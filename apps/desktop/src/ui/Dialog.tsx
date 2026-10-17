@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useMemo, useRef, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 
@@ -6,6 +6,7 @@ import { cx } from "./classes";
 import { chromeContentPaddingClassName } from "./chromePadding";
 import { islandSurfaceClassName } from "./islandSurfaceStyles";
 import type { OpacityExitPhase } from "./motion";
+import { useOverlayHistoryPresentation, type OverlayHistoryPresentation } from "./OverlayHistory";
 
 export type DialogProps = Readonly<{
   title: string;
@@ -53,6 +54,16 @@ export function Dialog({
   const titleId = useId();
   const dialogRef = useRef<HTMLElement | null>(null);
   const activeClose = dialogCloseHandler(closeDisabled, onClose);
+  const historyPresentation = useMemo<OverlayHistoryPresentation | null>(() => {
+    if (!open) {
+      return null;
+    }
+    if (closeDisabled || motionPhase === "exiting") {
+      return { kind: "dialog", dismissible: false };
+    }
+    return { kind: "dialog", dismissible: true, close: onClose };
+  }, [closeDisabled, motionPhase, onClose, open]);
+  useOverlayHistoryPresentation(historyPresentation);
   useModalDialogKeyboard(open, dialogRef, initialFocusRef, activeClose);
 
   if (!open) {

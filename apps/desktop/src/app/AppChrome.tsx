@@ -1,7 +1,7 @@
-import { Link, useLocation } from "@tanstack/react-router";
+import { Link, useLocation, useRouter, type BlockerFn } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, Home } from "lucide-react";
-import { useCallback, useRef, type MouseEvent, type ReactNode, type RefObject } from "react";
+import { useCallback, useLayoutEffect, useRef, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 
 import { TaskSearchGlobalTrigger, TaskSearchHost, TaskSearchProvider } from "@/features/board";
@@ -17,6 +17,7 @@ import { completeProjectDeletion, useProjectDeletedEvents } from "@/app-facade";
 import { SidebarHost } from "./sidebar";
 import { SidebarProvider } from "./sidebarProvider";
 import { sidebarDestinationPolicy } from "./sidebarDestinationPolicy";
+import { OverlayHistoryProvider, useOverlayHistoryBoundary } from "@/ui";
 import { useStatusController } from "@/app-facade";
 import { useAppServices } from "@/app-facade";
 import { useCurrentWindowChromeAction } from "@/app-facade";
@@ -28,13 +29,15 @@ export type AppChromeProps = Readonly<{
 export function AppChrome({ children }: AppChromeProps) {
   const mainPaneRef = useRef<HTMLDivElement>(null);
   return (
-    <TaskSearchProvider>
-      <SidebarProvider policy={sidebarDestinationPolicy} mainPaneRef={mainPaneRef}>
-        <SessionChatCatalogReturnProvider>
-          <AppChromeContent mainPaneRef={mainPaneRef}>{children}</AppChromeContent>
-        </SessionChatCatalogReturnProvider>
-      </SidebarProvider>
-    </TaskSearchProvider>
+    <OverlayHistoryProvider>
+      <TaskSearchProvider>
+        <SidebarProvider policy={sidebarDestinationPolicy} mainPaneRef={mainPaneRef}>
+          <SessionChatCatalogReturnProvider>
+            <AppChromeContent mainPaneRef={mainPaneRef}>{children}</AppChromeContent>
+          </SessionChatCatalogReturnProvider>
+        </SidebarProvider>
+      </TaskSearchProvider>
+    </OverlayHistoryProvider>
   );
 }
 
@@ -44,11 +47,56 @@ function AppChromeContent({
 }: AppChromeProps & { mainPaneRef: RefObject<HTMLDivElement | null> }) {
   const { t } = useTranslation();
   const { nativeBridge, logger } = useAppServices();
+  const router = useRouter();
+  const overlayHistory = useOverlayHistoryBoundary();
+  const blockHistoryForOverlay = useCallback<BlockerFn>(
+    ({ action, currentLocation, nextLocation }) => {
+      if (action === "PUSH" || action === "REPLACE") {
+        return false;
+      }
+
+      const direction =
+        action === "BACK"
+          ? "back"
+          : action === "FORWARD"
+            ? "forward"
+            : nextLocation.state.__TSR_index < currentLocation.state.__TSR_index
+              ? "back"
+              : nextLocation.state.__TSR_index > currentLocation.state.__TSR_index
+                ? "forward"
+                : null;
+      if (direction === null) {
+        return false;
+      }
+
+      const presentations = overlayHistory.current();
+      if (presentations.some((presentation) => presentation.kind === "menu")) {
+        return true;
+      }
+      const dialog = presentations.find((presentation) => presentation.kind === "dialog");
+      if (dialog === undefined) {
+        return false;
+      }
+      if (direction === "back" && dialog.dismissible) {
+        dialog.close();
+      }
+      return true;
+    },
+    [overlayHistory],
+  );
   const navigation = useAppNavigation();
   const stack = useNavigationStackState();
   const macOS = nativeBridge.capabilities.platform === "macos";
   const action = useCurrentWindowChromeAction();
   const update = useDesktopUpdate(nativeBridge, logger);
+  useLayoutEffect(
+    () =>
+      router.history.block({
+        blockerFn: blockHistoryForOverlay,
+        enableBeforeUnload: false,
+      }),
+    [blockHistoryForOverlay, router.history],
+  );
   return (
     <WindowChromeFrame
       floatingControls={<AppChromeFloatingUpdateChip state={update} visible={macOS} />}

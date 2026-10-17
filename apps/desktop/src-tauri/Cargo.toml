@@ -41,9 +41,14 @@ mac-usernotifications = "0.3.1"
 objc2 = "0.6.4"
 objc2-app-kit = { version = "0.3.2", features = ["NSColor", "NSGlassEffectView", "NSResponder", "NSView", "NSVisualEffectView", "NSWindow"] }
 objc2-foundation = { version = "0.3.2", features = ["NSProcessInfo"] }
+objc2-web-kit = { version = "0.3.2", features = ["WKWebView"] }
 
 [target.'cfg(windows)'.dependencies]
+webview2-com = "0.38.2"
 windows = { version = "0.61.3", features = ["UI_Notifications"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = { version = "2.0.2", features = ["v2_24"] }
 
 [profile.release]
 codegen-units = 1

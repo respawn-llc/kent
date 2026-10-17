@@ -7,6 +7,7 @@ import { cn } from "../classes";
 import { PopoverBody, popoverLayoutClassName } from "../popoverPresentation";
 import { radixIslandSurfaceContentClassName } from "./radix-island-surface";
 import type { IslandLevel } from "../islandSurfaceStyles";
+import { useMenuHistoryPresentationRef } from "../OverlayHistory";
 
 function Popover({ ...props }: React.ComponentProps<typeof PopoverPrimitive.Root>) {
   return <PopoverPrimitive.Root data-slot="popover" {...props} />;
@@ -25,6 +26,7 @@ function PopoverContent({
   sideOffset = 8,
   ...props
 }: React.ComponentProps<typeof PopoverPrimitive.Content> & Readonly<{ level?: IslandLevel | undefined }>) {
+  const contentRef = useMenuHistoryPresentationRef(ref);
   return (
     <PopoverPrimitive.Portal>
       <PopoverPrimitive.Content
@@ -38,7 +40,7 @@ function PopoverContent({
           className,
         )}
         data-slot="popover-content"
-        ref={ref}
+        ref={contentRef}
         sideOffset={sideOffset}
         {...props}
       >

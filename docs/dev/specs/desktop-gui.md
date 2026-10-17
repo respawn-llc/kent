@@ -68,6 +68,15 @@
 - Subscription loading, quota presentation, and icon Retry must follow [Desktop subscription usage](provider-connections.md#desktop-subscription-usage).
 
 - Home opens on Inbox unless a valid last-opened Project or Workflow destination can be restored. Back and forward use available navigation history. Otherwise Back returns Home.
+- The packaged Desktop app on macOS, Windows, and Linux must support system-configured trackpad Back/Forward gestures. Gesture handling must not change mouse scrolling or pinch zoom. Keyboard and button history requests must use the same dialog and menu rules as native history gestures.
+- Navigation swipes must use the same page history and draft and unsaved-change protections as the visible Back/Forward controls. A swipe must not return Home or leave Kent when no page history exists in that direction.
+- Navigation swipes must use built-in native history gestures. The system must own gesture feedback, cancellation thresholds, momentum handling, and reduced-motion treatment, including feedback at history boundaries.
+- Horizontally scrolling content and the Workflow canvas must keep gestures that start over them, including at scrolling boundaries. Those gestures must not become navigation swipes.
+- When a dismissible dialog is open, Back history requests must close it without changing the page. When a non-dismissible dialog is open, Back history requests must leave the page unchanged. Forward history requests must leave the page unchanged while either kind of dialog is open.
+- At a page-history boundary, a native Back gesture may produce no history request. Dialog dismissal must use ordinary Close or Escape when no Back request occurs.
+- While a menu is open, Back and Forward history requests must leave the page unchanged.
+- Native history gestures over ordinary sidebar content must use page history without special sidebar gesture handling.
+- If native gesture setup fails, debug builds must fail clearly. Production builds must log the failure and keep the application usable through its existing navigation controls.
 - Home has compact navigation and content side by side when both are usable, otherwise navigation stacks above content. It has no resizable splitter or temporary navigation drawer.
 - Home navigation provides Projects and Workflows catalog controls above the active catalog's infinite-scrolling list.
 - Home shows no destination title in the global window chrome.

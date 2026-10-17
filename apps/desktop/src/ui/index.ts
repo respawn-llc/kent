@@ -41,6 +41,12 @@ export type { HelpHintProps } from "./HelpHint";
 export { DisabledInteractionGuard } from "./DisabledInteractionGuard";
 export type { DisabledInteractionGuardProps } from "./DisabledInteractionGuard";
 export { compactDialogWidth, Dialog } from "./Dialog";
+export {
+  OverlayHistoryProvider,
+  useOverlayHistoryBoundary,
+  useOverlayHistoryPresentation,
+} from "./OverlayHistory";
+export type { OverlayHistoryBoundary, OverlayHistoryPresentation } from "./OverlayHistory";
 export { CommandPaletteDialog } from "./CommandPaletteDialog";
 export type { CommandPaletteDialogProps } from "./CommandPaletteDialog";
 export { FieldShell, TextArea, TextInput } from "./Field";

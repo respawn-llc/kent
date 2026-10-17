@@ -652,7 +652,7 @@
 }
 
 .project-task-list-scroll {
-  overscroll-behavior: contain;
+  overscroll-behavior-y: contain;
   scroll-behavior: auto;
   -webkit-mask-image: linear-gradient(
     to bottom,

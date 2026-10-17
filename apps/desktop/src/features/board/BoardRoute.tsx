@@ -441,7 +441,7 @@ function BoardContent({
           dropAnimation={pendingCardMove === null ? undefined : null}
         >
           <div
-            className="h-full min-h-0 min-w-0 w-full overflow-x-auto hide-scrollbar"
+            className="h-full min-h-0 min-w-0 w-full overflow-x-auto overscroll-x-contain hide-scrollbar"
             data-testid="board-scrollport"
             ref={scrollportRef}
             role="list"
