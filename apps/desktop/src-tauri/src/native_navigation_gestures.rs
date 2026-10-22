@@ -142,21 +142,21 @@ fn validate_policy(policy: &HistoryGesturePolicy) -> Result<(), String> {
 
 fn policy_allows(
     policy: &HistoryGesturePolicy,
-    direction: HistoryGestureDirection,
-    x: f64,
-    y: f64,
+    direction: Option<HistoryGestureDirection>,
+    origin: (f64, f64),
 ) -> bool {
     let available = match direction {
-        HistoryGestureDirection::Back => policy.can_go_back,
-        HistoryGestureDirection::Forward => policy.can_go_forward,
+        Some(HistoryGestureDirection::Back) => policy.can_go_back,
+        Some(HistoryGestureDirection::Forward) => policy.can_go_forward,
+        None => policy.can_go_back || policy.can_go_forward,
     };
     available
         && !policy.overlay_presented
         && !policy.protected_surfaces.iter().any(|surface| {
-            x >= surface.x
-                && x <= surface.x + surface.width
-                && y >= surface.y
-                && y <= surface.y + surface.height
+            origin.0 >= surface.x
+                && origin.0 <= surface.x + surface.width
+                && origin.1 >= surface.y
+                && origin.1 <= surface.y + surface.height
         })
 }
 
@@ -297,7 +297,12 @@ mod macos {
                 {
                     return event_pointer.as_ptr();
                 }
-                let Some(direction) = direction_for_delta(event.scrollingDeltaX()) else {
+                let delta_x = event.scrollingDeltaX();
+                let delta_y = event.scrollingDeltaY();
+                if delta_x.abs() <= delta_y.abs() {
+                    return event_pointer.as_ptr();
+                }
+                let Some(direction) = direction_for_delta(delta_x) else {
                     *event_monitor.borrow_mut() = Some(GestureDisposition::Ignored);
                     return event_pointer.as_ptr();
                 };
@@ -317,7 +322,8 @@ mod macos {
                         return event_pointer.as_ptr();
                     }
                 };
-                if !policy_allows(&current_policy, direction, point.x, y) {
+                let origin = (point.x, y);
+                if !policy_allows(&current_policy, Some(direction), origin) {
                     *event_monitor.borrow_mut() = Some(GestureDisposition::Ignored);
                     return event_pointer.as_ptr();
                 }
@@ -328,6 +334,7 @@ mod macos {
                     ended: false,
                 });
                 let app = app.clone();
+                let tracking_policy = Arc::clone(&policy);
                 let tracking_disposition = Rc::clone(&event_monitor);
                 let tracking_handler = RcBlock::new(
                     move |amount: CGFloat,
@@ -337,7 +344,7 @@ mod macos {
                         let mut disposition = tracking_disposition.borrow_mut();
                         let Some(GestureDisposition::Tracking {
                             direction,
-                            cancelled,
+                            cancelled: was_cancelled,
                             ended,
                         }) = *disposition
                         else {
@@ -350,8 +357,22 @@ mod macos {
                                 *ended = true;
                             }
                         }
-                        let cancellation_started =
-                            phase.contains(NSEventPhase::MayBegin) && !cancelled;
+                        let policy_allows_gesture = match tracking_policy.lock() {
+                            Ok(current_policy) => {
+                                policy_allows(&current_policy, Some(direction), origin)
+                            }
+                            Err(_) => {
+                                report_event_failure("History gesture policy lock poisoned.");
+                                false
+                            }
+                        };
+                        let reversed = direction_for_delta(amount)
+                            .is_some_and(|amount_direction| amount_direction != direction);
+                        let cancellation_started = !was_cancelled
+                            && (phase.contains(NSEventPhase::MayBegin)
+                                || !policy_allows_gesture
+                                || reversed);
+                        let cancelled = was_cancelled || cancellation_started;
                         if cancellation_started {
                             if let Some(GestureDisposition::Tracking { cancelled, .. }) =
                                 disposition.as_mut()
@@ -360,11 +381,12 @@ mod macos {
                             }
                             emit_progress(&app, direction, 0.0, HistoryGesturePhase::Cancelled);
                         }
-                        let cancelled = cancelled || cancellation_started;
                         if is_complete.as_bool() {
                             *disposition = None;
-                            let completed =
-                                (ended || phase.contains(NSEventPhase::Ended)) && !cancelled;
+                            let completed = (ended || phase.contains(NSEventPhase::Ended))
+                                && !cancelled
+                                && direction_for_delta(amount)
+                                    .is_some_and(|amount_direction| amount_direction == direction);
                             if completed {
                                 emit_progress(&app, direction, 1.0, HistoryGesturePhase::Completed);
                             } else if !cancelled {
@@ -381,7 +403,7 @@ mod macos {
                     },
                 );
                 event.trackSwipeEventWithOptions_dampenAmountThresholdMin_max_usingHandler(
-                    objc2_app_kit::NSEventSwipeTrackingOptions::empty(),
+                    objc2_app_kit::NSEventSwipeTrackingOptions::LockDirection,
                     -1.0,
                     1.0,
                     &tracking_handler,
@@ -446,6 +468,7 @@ mod linux {
             direction: HistoryGestureDirection,
             distance: f64,
             reversed: bool,
+            origin: (f64, f64),
         },
         Cancelled,
     }
@@ -467,10 +490,10 @@ mod linux {
             let Some(swipe) = event.downcast_ref::<gdk::EventTouchpadSwipe>() else {
                 return glib::Propagation::Proceed;
             };
-            if swipe.n_fingers() != 2 {
+            if swipe.n_fingers() < 3 {
                 return glib::Propagation::Proceed;
             }
-            let event_phase = swipe.as_ref().phase;
+            let event_phase = i32::from(swipe.as_ref().phase);
             let (x, y) = swipe.position();
             let (delta_x, _) = swipe.delta();
             match event_phase {
@@ -483,15 +506,7 @@ mod linux {
                             return glib::Propagation::Proceed;
                         }
                     };
-                    if current_policy.overlay_presented
-                        || !current_policy.can_go_back && !current_policy.can_go_forward
-                        || current_policy.protected_surfaces.iter().any(|surface| {
-                            x >= surface.x
-                                && x <= surface.x + surface.width
-                                && y >= surface.y
-                                && y <= surface.y + surface.height
-                        })
-                    {
+                    if !policy_allows(&current_policy, None, (x, y)) {
                         *disposition.borrow_mut() = Some(GestureDisposition::Ignored);
                     } else {
                         *disposition.borrow_mut() = Some(GestureDisposition::Pending { x, y });
@@ -515,7 +530,7 @@ mod linux {
                                     return glib::Propagation::Proceed;
                                 }
                             };
-                            if !policy_allows(&current_policy, direction, x, y) {
+                            if !policy_allows(&current_policy, Some(direction), (x, y)) {
                                 *current = Some(GestureDisposition::Ignored);
                                 return glib::Propagation::Proceed;
                             }
@@ -523,6 +538,7 @@ mod linux {
                                 direction,
                                 distance: delta_x,
                                 reversed: false,
+                                origin: (x, y),
                             });
                             let width = f64::from(widget.allocated_width()).max(1.0);
                             emit_progress(
@@ -537,6 +553,7 @@ mod linux {
                             direction,
                             distance,
                             reversed,
+                            origin,
                         }) => {
                             let distance = distance + delta_x;
                             let reversed = reversed
@@ -556,9 +573,7 @@ mod linux {
                                     return glib::Propagation::Stop;
                                 }
                             };
-                            if current_policy.overlay_presented
-                                || !policy_allows(&current_policy, direction, x, y)
-                                || reversed
+                            if !policy_allows(&current_policy, Some(direction), origin) || reversed
                             {
                                 *current = Some(GestureDisposition::Cancelled);
                                 emit_progress(&app, direction, 0.0, HistoryGesturePhase::Cancelled);
@@ -568,6 +583,7 @@ mod linux {
                                 direction,
                                 distance,
                                 reversed,
+                                origin,
                             });
                             let width = f64::from(widget.allocated_width()).max(1.0);
                             emit_progress(
@@ -588,9 +604,20 @@ mod linux {
                         direction,
                         distance,
                         reversed,
+                        origin,
                     }) = previous
                     {
-                        let completed = !reversed
+                        let policy_allows_gesture = match policy.lock() {
+                            Ok(current_policy) => {
+                                policy_allows(&current_policy, Some(direction), origin)
+                            }
+                            Err(_) => {
+                                report_event_failure("History gesture policy lock poisoned.");
+                                false
+                            }
+                        };
+                        let completed = policy_allows_gesture
+                            && !reversed
                             && direction_for_delta(distance).is_some_and(|next| next == direction);
                         emit_progress(
                             &app,
@@ -641,30 +668,28 @@ mod windows {
     use windows::Win32::UI::Controls::{POINTER_TYPE_INFO, POINTER_TYPE_INFO_0};
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::Input::Pointer::{
-        GetPointerFrameTouchInfo, GetPointerInfo, GetPointerType, SkipPointerFrameMessages,
-        POINTER_INFO, POINTER_TOUCH_INFO,
+        GetPointerInfo, GetPointerType, SkipPointerFrameMessages, POINTER_INFO, POINTER_TOUCH_INFO,
     };
     use windows::Win32::UI::InteractionContext::{
         CreateInteractionContext, DestroyInteractionContext,
         RegisterOutputCallbackInteractionContext, SetInteractionConfigurationInteractionContext,
-        HINTERACTIONCONTEXT, INTERACTION_CONFIGURATION_FLAGS,
-        INTERACTION_CONFIGURATION_FLAG_MANIPULATION,
+        SetPropertyInteractionContext, StopInteractionContext, HINTERACTIONCONTEXT,
+        INTERACTION_CONFIGURATION_FLAGS, INTERACTION_CONFIGURATION_FLAG_MANIPULATION,
         INTERACTION_CONFIGURATION_FLAG_MANIPULATION_TRANSLATION_X,
         INTERACTION_CONFIGURATION_FLAG_MANIPULATION_TRANSLATION_Y,
-        INTERACTION_CONTEXT_CONFIGURATION, INTERACTION_CONTEXT_OUTPUT, INTERACTION_FLAG_BEGIN,
-        INTERACTION_FLAG_CANCEL, INTERACTION_FLAG_END, INTERACTION_ID_MANIPULATION,
+        INTERACTION_CONTEXT_CONFIGURATION, INTERACTION_CONTEXT_OUTPUT,
+        INTERACTION_CONTEXT_PROPERTY_FILTER_POINTERS, INTERACTION_FLAG_CANCEL,
+        INTERACTION_FLAG_END, INTERACTION_ID_MANIPULATION,
     };
-    use windows::Win32::UI::Shell::{
-        DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass, SUBCLASSPROC,
-    };
+    use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        POINTER_INPUT_TYPE, PT_TOUCHPAD, WM_NCDESTROY, WM_POINTERCAPTURECHANGED, WM_POINTERDOWN,
-        WM_POINTERUP, WM_POINTERUPDATE,
+        POINTER_FLAG_INCONTACT, POINTER_INPUT_TYPE, PT_TOUCHPAD, WM_NCDESTROY,
+        WM_POINTERCAPTURECHANGED, WM_POINTERDOWN, WM_POINTERUP, WM_POINTERUPDATE,
     };
 
     use super::{
         direction_for_delta, emit_progress, policy_allows, report_event_failure,
-        HistoryGestureDirection, HistoryGesturePhase, HistoryGesturePolicy,
+        report_setup_failure, HistoryGestureDirection, HistoryGesturePhase, HistoryGesturePolicy,
     };
 
     const SUBCLASS_ID: usize = 0x4b45_4e54;
@@ -712,20 +737,112 @@ mod windows {
         }
     }
 
-    struct GestureProgress {
-        app: Box<dyn HistoryGestureEventSink>,
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct PointerIdentity {
+        id: u32,
+        source_device: usize,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct FrameIdentity {
+        source_device: usize,
+        frame_id: u32,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum ContextState {
+        NotStarted,
+        StopRequired,
+        Stopped,
+        Ended,
+    }
+
+    #[derive(Clone, Copy)]
+    enum GestureLifecycle {
+        Idle,
+        Candidate {
+            pointer: PointerIdentity,
+            origin: (f64, f64),
+        },
+        Tracking {
+            pointer: PointerIdentity,
+            origin: (f64, f64),
+            direction: HistoryGestureDirection,
+        },
+        PassingThrough {
+            pointer: PointerIdentity,
+            context: ContextState,
+        },
+        DrainingOwned {
+            pointer: PointerIdentity,
+            context: ContextState,
+        },
+        Retired,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum EventPropagation {
+        Forward,
+        Consume,
+    }
+
+    #[derive(Clone, Copy)]
+    struct GestureFeedback {
+        direction: HistoryGestureDirection,
+        progress: f64,
+        phase: HistoryGesturePhase,
+    }
+
+    #[derive(Clone, Copy)]
+    struct EventDecision {
+        propagation: EventPropagation,
+        stop_context: bool,
+        final_release: bool,
+        feedback: Option<GestureFeedback>,
+    }
+
+    #[derive(Clone, Copy)]
+    struct CachedFrame {
+        identity: FrameIdentity,
+        propagation: EventPropagation,
+    }
+
+    struct GestureModel {
+        lifecycle: GestureLifecycle,
+        last_frame: Option<CachedFrame>,
+    }
+
+    impl Default for GestureModel {
+        fn default() -> Self {
+            Self {
+                lifecycle: GestureLifecycle::Idle,
+                last_frame: None,
+            }
+        }
+    }
+
+    struct GestureCallbackState {
+        model: Mutex<GestureModel>,
         policy: Arc<Mutex<HistoryGesturePolicy>>,
-        origin: Option<(f64, f64)>,
-        direction: Option<HistoryGestureDirection>,
-        cancelled: bool,
-        capture: bool,
-        interaction_complete: bool,
+        app: Box<dyn HistoryGestureEventSink>,
     }
 
     struct GestureTracker {
         interaction_context: InteractionContext,
-        candidate_pointer_id: Option<u32>,
-        progress: Arc<Mutex<GestureProgress>>,
+        callback_state: Arc<GestureCallbackState>,
+    }
+
+    struct TouchpadFrame {
+        pointers: Vec<POINTER_TOUCH_INFO>,
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetPointerFrameTouchpadInfo(
+            pointer_id: u32,
+            pointer_count: *mut u32,
+            touch_info: *mut POINTER_TOUCH_INFO,
+        ) -> BOOL;
     }
 
     #[link(name = "user32")]
@@ -736,6 +853,440 @@ mod windows {
     fn unregister_touchpad_window(hwnd: HWND) {
         if !unsafe { RegisterTouchpadCapableWindow(hwnd, BOOL(0)) }.as_bool() {
             report_event_failure("Unregister the main window for Precision Touchpad input failed.");
+        }
+    }
+
+    fn pointer_identity(info: POINTER_INFO) -> PointerIdentity {
+        PointerIdentity {
+            id: info.pointerId,
+            source_device: info.sourceDevice.0 as usize,
+        }
+    }
+
+    fn frame_identity(info: POINTER_INFO) -> FrameIdentity {
+        FrameIdentity {
+            source_device: info.sourceDevice.0 as usize,
+            frame_id: info.frameId,
+        }
+    }
+
+    fn identity_matches(tracked: PointerIdentity, current: PointerIdentity) -> bool {
+        tracked.source_device == current.source_device
+            && (tracked.source_device != 0 || tracked.id == current.id)
+    }
+
+    impl GestureModel {
+        fn cached_frame(&self, identity: FrameIdentity) -> Option<EventPropagation> {
+            self.last_frame
+                .filter(|frame| frame.identity == identity)
+                .map(|frame| frame.propagation)
+        }
+
+        fn record_frame(&mut self, identity: FrameIdentity, propagation: EventPropagation) {
+            self.last_frame = Some(CachedFrame {
+                identity,
+                propagation,
+            });
+        }
+
+        fn pointer_for_device(&self, current: PointerIdentity) -> Option<PointerIdentity> {
+            match self.lifecycle {
+                GestureLifecycle::Candidate { pointer, .. }
+                | GestureLifecycle::Tracking { pointer, .. }
+                | GestureLifecycle::PassingThrough { pointer, .. }
+                | GestureLifecycle::DrainingOwned { pointer, .. }
+                    if identity_matches(pointer, current) =>
+                {
+                    Some(pointer)
+                }
+                _ => None,
+            }
+        }
+
+        fn is_idle(&self) -> bool {
+            matches!(self.lifecycle, GestureLifecycle::Idle)
+        }
+
+        fn should_feed_context(&self, current: PointerIdentity) -> bool {
+            self.pointer_for_device(current).is_some()
+                && matches!(
+                    self.lifecycle,
+                    GestureLifecycle::Candidate { .. } | GestureLifecycle::Tracking { .. }
+                )
+        }
+
+        fn stop_required(&self) -> bool {
+            matches!(
+                self.lifecycle,
+                GestureLifecycle::PassingThrough {
+                    context: ContextState::StopRequired,
+                    ..
+                } | GestureLifecycle::DrainingOwned {
+                    context: ContextState::StopRequired,
+                    ..
+                }
+            )
+        }
+
+        fn owns_input(&self) -> bool {
+            matches!(
+                self.lifecycle,
+                GestureLifecycle::Tracking { .. } | GestureLifecycle::DrainingOwned { .. }
+            )
+        }
+
+        fn admits_new_gesture(
+            &mut self,
+            pointer: PointerIdentity,
+            origin: (f64, f64),
+            policy: &HistoryGesturePolicy,
+        ) {
+            if !matches!(self.lifecycle, GestureLifecycle::Idle) {
+                return;
+            }
+            self.lifecycle = if policy_allows(policy, None, origin) {
+                GestureLifecycle::Candidate { pointer, origin }
+            } else {
+                GestureLifecycle::PassingThrough {
+                    pointer,
+                    context: ContextState::NotStarted,
+                }
+            };
+        }
+
+        fn observe_interaction(
+            &mut self,
+            translation_x: f64,
+            translation_y: f64,
+            flags: windows::Win32::UI::InteractionContext::INTERACTION_FLAGS,
+            policy: &HistoryGesturePolicy,
+        ) -> Option<GestureFeedback> {
+            if flags.contains(INTERACTION_FLAG_CANCEL) {
+                return self.cancel_native_interaction();
+            }
+
+            match self.lifecycle {
+                GestureLifecycle::Candidate { pointer, origin } => {
+                    if translation_x.abs() > translation_y.abs() {
+                        let Some(direction) = direction_for_delta(translation_x) else {
+                            if flags.contains(INTERACTION_FLAG_END) {
+                                self.lifecycle = GestureLifecycle::PassingThrough {
+                                    pointer,
+                                    context: ContextState::Ended,
+                                };
+                            }
+                            return None;
+                        };
+                        if !policy_allows(policy, Some(direction), origin) {
+                            self.lifecycle = GestureLifecycle::PassingThrough {
+                                pointer,
+                                context: if flags.contains(INTERACTION_FLAG_END) {
+                                    ContextState::Ended
+                                } else {
+                                    ContextState::StopRequired
+                                },
+                            };
+                            return None;
+                        }
+                        self.lifecycle = GestureLifecycle::Tracking {
+                            pointer,
+                            origin,
+                            direction,
+                        };
+                        let feedback = GestureFeedback {
+                            direction,
+                            progress: (translation_x.abs() / 160.0).clamp(0.0, 1.0),
+                            phase: HistoryGesturePhase::Tracking,
+                        };
+                        if flags.contains(INTERACTION_FLAG_END) {
+                            self.lifecycle = GestureLifecycle::DrainingOwned {
+                                pointer,
+                                context: ContextState::Ended,
+                            };
+                            return Some(GestureFeedback {
+                                progress: 1.0,
+                                phase: HistoryGesturePhase::Completed,
+                                ..feedback
+                            });
+                        }
+                        return Some(feedback);
+                    }
+                    if translation_y.abs() > translation_x.abs() && translation_y != 0.0 {
+                        self.lifecycle = GestureLifecycle::PassingThrough {
+                            pointer,
+                            context: if flags.contains(INTERACTION_FLAG_END) {
+                                ContextState::Ended
+                            } else {
+                                ContextState::StopRequired
+                            },
+                        };
+                    } else if flags.contains(INTERACTION_FLAG_END) {
+                        self.lifecycle = GestureLifecycle::PassingThrough {
+                            pointer,
+                            context: ContextState::Ended,
+                        };
+                    }
+                    None
+                }
+                GestureLifecycle::Tracking {
+                    pointer,
+                    origin,
+                    direction,
+                } => {
+                    let reversed = direction_for_delta(translation_x)
+                        .is_some_and(|next_direction| next_direction != direction);
+                    if reversed || !policy_allows(policy, Some(direction), origin) {
+                        self.lifecycle = GestureLifecycle::DrainingOwned {
+                            pointer,
+                            context: ContextState::StopRequired,
+                        };
+                        return Some(GestureFeedback {
+                            direction,
+                            progress: 0.0,
+                            phase: HistoryGesturePhase::Cancelled,
+                        });
+                    }
+                    if flags.contains(INTERACTION_FLAG_END) {
+                        self.lifecycle = GestureLifecycle::DrainingOwned {
+                            pointer,
+                            context: ContextState::Ended,
+                        };
+                        return Some(GestureFeedback {
+                            direction,
+                            progress: 1.0,
+                            phase: HistoryGesturePhase::Completed,
+                        });
+                    }
+                    Some(GestureFeedback {
+                        direction,
+                        progress: (translation_x.abs() / 160.0).clamp(0.0, 1.0),
+                        phase: HistoryGesturePhase::Tracking,
+                    })
+                }
+                GestureLifecycle::Idle
+                | GestureLifecycle::PassingThrough { .. }
+                | GestureLifecycle::DrainingOwned { .. }
+                | GestureLifecycle::Retired => None,
+            }
+        }
+
+        fn cancel_native_interaction(&mut self) -> Option<GestureFeedback> {
+            match self.lifecycle {
+                GestureLifecycle::Candidate { pointer, .. } => {
+                    self.lifecycle = GestureLifecycle::PassingThrough {
+                        pointer,
+                        context: ContextState::Ended,
+                    };
+                    None
+                }
+                GestureLifecycle::Tracking {
+                    pointer, direction, ..
+                } => {
+                    self.lifecycle = GestureLifecycle::DrainingOwned {
+                        pointer,
+                        context: ContextState::Ended,
+                    };
+                    Some(GestureFeedback {
+                        direction,
+                        progress: 0.0,
+                        phase: HistoryGesturePhase::Cancelled,
+                    })
+                }
+                GestureLifecycle::Idle
+                | GestureLifecycle::PassingThrough { .. }
+                | GestureLifecycle::DrainingOwned { .. }
+                | GestureLifecycle::Retired => None,
+            }
+        }
+
+        fn abort_current_interaction(&mut self) -> (EventPropagation, Option<GestureFeedback>) {
+            match self.lifecycle {
+                GestureLifecycle::Candidate { pointer, .. } => {
+                    self.lifecycle = GestureLifecycle::PassingThrough {
+                        pointer,
+                        context: ContextState::StopRequired,
+                    };
+                    (EventPropagation::Forward, None)
+                }
+                GestureLifecycle::Tracking {
+                    pointer, direction, ..
+                } => {
+                    self.lifecycle = GestureLifecycle::DrainingOwned {
+                        pointer,
+                        context: ContextState::StopRequired,
+                    };
+                    (
+                        EventPropagation::Consume,
+                        Some(GestureFeedback {
+                            direction,
+                            progress: 0.0,
+                            phase: HistoryGesturePhase::Cancelled,
+                        }),
+                    )
+                }
+                GestureLifecycle::PassingThrough { pointer, context } => {
+                    self.lifecycle = GestureLifecycle::PassingThrough {
+                        pointer,
+                        context: if matches!(
+                            context,
+                            ContextState::NotStarted | ContextState::Ended | ContextState::Stopped
+                        ) {
+                            context
+                        } else {
+                            ContextState::StopRequired
+                        },
+                    };
+                    (EventPropagation::Forward, None)
+                }
+                GestureLifecycle::DrainingOwned { pointer, context } => {
+                    self.lifecycle = GestureLifecycle::DrainingOwned {
+                        pointer,
+                        context: if matches!(context, ContextState::Ended | ContextState::Stopped) {
+                            context
+                        } else {
+                            ContextState::StopRequired
+                        },
+                    };
+                    (EventPropagation::Consume, None)
+                }
+                GestureLifecycle::Idle | GestureLifecycle::Retired => {
+                    (EventPropagation::Forward, None)
+                }
+            }
+        }
+
+        fn after_frame(&mut self, has_active_contacts: bool) -> EventDecision {
+            let was_owned = self.owns_input();
+            let mut feedback = None;
+            if !has_active_contacts {
+                match self.lifecycle {
+                    GestureLifecycle::Candidate { pointer, .. } => {
+                        self.lifecycle = GestureLifecycle::PassingThrough {
+                            pointer,
+                            context: ContextState::StopRequired,
+                        };
+                    }
+                    GestureLifecycle::Tracking {
+                        pointer, direction, ..
+                    } => {
+                        self.lifecycle = GestureLifecycle::DrainingOwned {
+                            pointer,
+                            context: ContextState::StopRequired,
+                        };
+                        feedback = Some(GestureFeedback {
+                            direction,
+                            progress: 0.0,
+                            phase: HistoryGesturePhase::Cancelled,
+                        });
+                    }
+                    GestureLifecycle::PassingThrough { context, .. }
+                    | GestureLifecycle::DrainingOwned { context, .. }
+                        if !matches!(context, ContextState::StopRequired) =>
+                    {
+                        self.lifecycle = GestureLifecycle::Idle;
+                    }
+                    GestureLifecycle::Idle | GestureLifecycle::Retired => {}
+                    GestureLifecycle::PassingThrough { .. }
+                    | GestureLifecycle::DrainingOwned { .. } => {}
+                }
+            }
+
+            let stop_context = matches!(
+                self.lifecycle,
+                GestureLifecycle::PassingThrough {
+                    context: ContextState::StopRequired,
+                    ..
+                } | GestureLifecycle::DrainingOwned {
+                    context: ContextState::StopRequired,
+                    ..
+                }
+            );
+            EventDecision {
+                propagation: if was_owned || self.owns_input() {
+                    EventPropagation::Consume
+                } else {
+                    EventPropagation::Forward
+                },
+                stop_context,
+                final_release: !has_active_contacts,
+                feedback,
+            }
+        }
+
+        fn capture_loss(&mut self) -> (bool, Option<GestureFeedback>) {
+            let (stop_context, feedback) = match self.lifecycle {
+                GestureLifecycle::Candidate { pointer, .. } => {
+                    self.lifecycle = GestureLifecycle::PassingThrough {
+                        pointer,
+                        context: ContextState::StopRequired,
+                    };
+                    (true, None)
+                }
+                GestureLifecycle::Tracking {
+                    pointer, direction, ..
+                } => {
+                    self.lifecycle = GestureLifecycle::DrainingOwned {
+                        pointer,
+                        context: ContextState::StopRequired,
+                    };
+                    (
+                        true,
+                        Some(GestureFeedback {
+                            direction,
+                            progress: 0.0,
+                            phase: HistoryGesturePhase::Cancelled,
+                        }),
+                    )
+                }
+                GestureLifecycle::PassingThrough { context, .. } => {
+                    (matches!(context, ContextState::StopRequired), None)
+                }
+                GestureLifecycle::DrainingOwned { context, .. } => {
+                    (matches!(context, ContextState::StopRequired), None)
+                }
+                GestureLifecycle::Idle | GestureLifecycle::Retired => (false, None),
+            };
+            (stop_context, feedback)
+        }
+
+        fn complete_stop(&mut self, final_release: bool) {
+            match self.lifecycle {
+                GestureLifecycle::PassingThrough { pointer, .. } => {
+                    self.lifecycle = if final_release {
+                        GestureLifecycle::Idle
+                    } else {
+                        GestureLifecycle::PassingThrough {
+                            pointer,
+                            context: ContextState::Stopped,
+                        }
+                    };
+                }
+                GestureLifecycle::DrainingOwned { pointer, .. } => {
+                    self.lifecycle = if final_release {
+                        GestureLifecycle::Idle
+                    } else {
+                        GestureLifecycle::DrainingOwned {
+                            pointer,
+                            context: ContextState::Stopped,
+                        }
+                    };
+                }
+                GestureLifecycle::Idle
+                | GestureLifecycle::Candidate { .. }
+                | GestureLifecycle::Tracking { .. }
+                | GestureLifecycle::Retired => {}
+            }
+        }
+
+        fn finish_capture_loss(&mut self) {
+            if !matches!(self.lifecycle, GestureLifecycle::Retired) {
+                self.lifecycle = GestureLifecycle::Idle;
+            }
+            self.last_frame = None;
+        }
+
+        fn retire(&mut self) {
+            self.lifecycle = GestureLifecycle::Retired;
         }
     }
 
@@ -772,6 +1323,16 @@ mod windows {
             InteractionContext(unsafe { CreateInteractionContext() }.map_err(|error| {
                 format!("Create Windows touchpad gesture context failed: {error}")
             })?);
+        unsafe {
+            SetPropertyInteractionContext(
+                interaction_context.0,
+                INTERACTION_CONTEXT_PROPERTY_FILTER_POINTERS,
+                0,
+            )
+            .map_err(|error| {
+                format!("Disable Windows gesture pointer filtering failed: {error}")
+            })?;
+        }
         let configuration = [INTERACTION_CONTEXT_CONFIGURATION {
             interactionId: INTERACTION_ID_MANIPULATION,
             enable: INTERACTION_CONFIGURATION_FLAGS(
@@ -787,26 +1348,21 @@ mod windows {
                 })?;
         }
 
-        let progress = Arc::new(Mutex::new(GestureProgress {
+        let callback_state = Arc::new(GestureCallbackState {
+            model: Mutex::new(GestureModel::default()),
             app: Box::new(AppHistoryGestureEventSink(app.clone())),
             policy,
-            origin: None,
-            direction: None,
-            cancelled: false,
-            capture: false,
-            interaction_complete: false,
-        }));
+        });
         let mut tracker = Box::new(GestureTracker {
             interaction_context,
-            candidate_pointer_id: None,
-            progress,
+            callback_state,
         });
         let tracker_pointer = (&mut *tracker) as *mut GestureTracker;
         unsafe {
             RegisterOutputCallbackInteractionContext(
                 tracker.interaction_context.0,
                 Some(interaction_output),
-                Some(Arc::as_ptr(&tracker.progress).cast()),
+                Some(Arc::as_ptr(&tracker.callback_state).cast()),
             )
             .map_err(|error| format!("Register Windows gesture output callback failed: {error}"))?;
         }
@@ -844,6 +1400,7 @@ mod windows {
         let tracker_pointer = reference_data as *mut GestureTracker;
         let tracker = unsafe { &mut *tracker_pointer };
         if message == WM_NCDESTROY {
+            tracker.capture_lost();
             unsafe {
                 if !RemoveWindowSubclass(hwnd, Some(window_subclass), SUBCLASS_ID).as_bool() {
                     report_event_failure("Remove the Windows touchpad message handler failed.");
@@ -855,121 +1412,77 @@ mod windows {
         }
 
         if message == WM_POINTERCAPTURECHANGED {
-            tracker.reset();
+            tracker.capture_lost();
             return unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
         }
 
         if matches!(message, WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP) {
             let pointer_id = (wparam.0 & 0xffff) as u32;
-            if let Some(pointer_info) = pointer_info(pointer_id) {
-                if pointer_info.pointerType == PT_TOUCHPAD {
-                    let position = match client_position(hwnd, pointer_info) {
-                        Ok(position) => position,
-                        Err(error) => {
-                            report_event_failure(error);
-                            return unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
-                        }
-                    };
-                    if message == WM_POINTERDOWN && tracker.candidate_pointer_id.is_none() {
-                        let policy_state = match tracker.progress.lock() {
-                            Ok(progress) => progress.policy.clone(),
-                            Err(_) => {
-                                report_event_failure("History gesture state lock poisoned.");
-                                return unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
-                            }
-                        };
-                        let policy = match policy_state.lock() {
-                            Ok(policy) => policy.clone(),
-                            Err(_) => {
-                                report_event_failure("History gesture policy lock poisoned.");
-                                return unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
-                            }
-                        };
-                        let any_direction = policy.can_go_back || policy.can_go_forward;
-                        let surface_owns_gesture =
-                            policy.protected_surfaces.iter().any(|surface| {
-                                position.0 >= surface.x
-                                    && position.0 <= surface.x + surface.width
-                                    && position.1 >= surface.y
-                                    && position.1 <= surface.y + surface.height
-                            });
-                        if !policy.overlay_presented && any_direction && !surface_owns_gesture {
-                            match tracker.progress.lock() {
-                                Ok(mut progress) => {
-                                    progress.origin = Some(position);
-                                    tracker.candidate_pointer_id = Some(pointer_id);
-                                }
-                                Err(_) => {
-                                    report_event_failure("History gesture state lock poisoned.");
-                                    return unsafe {
-                                        DefSubclassProc(hwnd, message, wparam, lparam)
-                                    };
-                                }
-                            }
-                        }
-                    }
-                    if tracker.candidate_pointer_id.is_some() {
-                        if let Err(error) = process_pointer_frame(tracker, pointer_id) {
-                            report_event_failure(error);
-                            tracker.reset();
-                        }
-                        let (capture, interaction_complete) = match tracker.progress.lock() {
-                            Ok(progress) => (progress.capture, progress.interaction_complete),
-                            Err(_) => {
-                                report_event_failure("History gesture state lock poisoned.");
-                                tracker.reset();
-                                (false, false)
-                            }
-                        };
-                        if message == WM_POINTERUP && interaction_complete {
-                            tracker.reset();
-                        }
-                        if capture {
-                            return LRESULT(0);
-                        }
-                    }
-                }
+            if tracker.handle_pointer_message(hwnd, message, pointer_id)
+                == EventPropagation::Consume
+            {
+                return LRESULT(0);
             }
         }
         unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
     }
 
-    fn process_pointer_frame(tracker: &mut GestureTracker, pointer_id: u32) -> Result<(), String> {
-        let mut pointer_count = 0;
-        unsafe { GetPointerFrameTouchInfo(pointer_id, &mut pointer_count, None) }
-            .map_err(|error| format!("Read Precision Touchpad pointer frame failed: {error}"))?;
-        if pointer_count == 0 || pointer_count > MAX_POINTERS_PER_FRAME {
+    fn pointer_info(pointer_id: u32) -> Result<Option<POINTER_INFO>, String> {
+        let mut pointer_type = POINTER_INPUT_TYPE::default();
+        unsafe { GetPointerType(pointer_id, &mut pointer_type) }
+            .map_err(|error| format!("Read native pointer type failed: {error}"))?;
+        if pointer_type != PT_TOUCHPAD {
+            return Ok(None);
+        }
+        let mut info = POINTER_INFO::default();
+        unsafe { GetPointerInfo(pointer_id, &mut info) }
+            .map_err(|error| format!("Read Precision Touchpad pointer failed: {error}"))?;
+        Ok(Some(info))
+    }
+
+    fn touchpad_frame(pointer_id: u32) -> Result<TouchpadFrame, String> {
+        let mut pointers = vec![POINTER_TOUCH_INFO::default(); MAX_POINTERS_PER_FRAME as usize];
+        let mut pointer_count = MAX_POINTERS_PER_FRAME;
+        if !unsafe {
+            GetPointerFrameTouchpadInfo(pointer_id, &mut pointer_count, pointers.as_mut_ptr())
+        }
+        .as_bool()
+        {
             return Err(format!(
-                "Precision Touchpad pointer frame had {pointer_count} pointers."
+                "Read Precision Touchpad pointer frame failed: {}",
+                windows::core::Error::from_win32()
             ));
         }
-        let mut touch_info = vec![POINTER_TOUCH_INFO::default(); pointer_count as usize];
-        unsafe {
-            GetPointerFrameTouchInfo(
-                pointer_id,
-                &mut pointer_count,
-                Some(touch_info.as_mut_ptr()),
-            )
-            .map_err(|error| format!("Read Precision Touchpad pointer frame failed: {error}"))?;
+        if pointer_count > MAX_POINTERS_PER_FRAME {
+            return Err(
+                "Precision Touchpad frame exceeded its reported pointer count.".to_string(),
+            );
         }
-        let pointer_info: Vec<POINTER_TYPE_INFO> = touch_info
-            .into_iter()
+        pointers.truncate(pointer_count as usize);
+        Ok(TouchpadFrame { pointers })
+    }
+
+    fn process_pointer_frame(
+        interaction_context: HINTERACTIONCONTEXT,
+        pointers: &[POINTER_TOUCH_INFO],
+    ) -> Result<(), String> {
+        let pointer_info: Vec<POINTER_TYPE_INFO> = pointers
+            .iter()
+            .copied()
             .map(|touch_info| POINTER_TYPE_INFO {
-                r#type: touch_info.pointerInfo.pointerType,
+                r#type: PT_TOUCHPAD,
                 Anonymous: POINTER_TYPE_INFO_0 {
                     touchInfo: touch_info,
                 },
             })
             .collect();
         process_pointer_frames_interaction_context2(
-            tracker.interaction_context.0,
-            pointer_count,
+            interaction_context,
+            u32::try_from(pointer_info.len()).map_err(|error| {
+                format!("Precision Touchpad pointer count was invalid: {error}")
+            })?,
             pointer_info.as_ptr(),
-        )?;
-        unsafe { SkipPointerFrameMessages(pointer_id) }.map_err(|error| {
-            format!("Skip processed Precision Touchpad frame messages failed: {error}")
-        })?;
-        Ok(())
+        )
     }
 
     fn process_pointer_frames_interaction_context2(
@@ -1002,16 +1515,9 @@ mod windows {
         if client_data.is_null() || output.is_null() {
             return;
         }
-        // SAFETY: the tracker owns this Arc until WM_NCDESTROY destroys the
-        // Interaction Context before dropping the tracker.
-        let progress = unsafe { &*(client_data as *const Mutex<GestureProgress>) };
-        let mut progress = match progress.lock() {
-            Ok(progress) => progress,
-            Err(_) => {
-                report_event_failure("History gesture state lock poisoned.");
-                return;
-            }
-        };
+        // SAFETY: GestureTracker keeps this Arc alive through Interaction
+        // Context destruction, including synchronous callbacks from Stop.
+        let callback_state = unsafe { &*(client_data as *const GestureCallbackState) };
         let output = unsafe { &*output };
         if output.interactionId != INTERACTION_ID_MANIPULATION {
             return;
@@ -1020,124 +1526,30 @@ mod windows {
         let translation_x = f64::from(manipulation.cumulative.translationX);
         let translation_y = f64::from(manipulation.cumulative.translationY);
         let flags = output.interactionFlags;
-
-        if flags.contains(INTERACTION_FLAG_BEGIN) {
-            progress.direction = None;
-            progress.cancelled = false;
-            progress.capture = false;
-            progress.interaction_complete = false;
-        }
-        if flags.contains(INTERACTION_FLAG_CANCEL) {
-            if let Some(direction) = progress.direction.filter(|_| !progress.cancelled) {
-                progress
-                    .app
-                    .emit(direction, 0.0, HistoryGesturePhase::Cancelled);
-            }
-            progress.cancelled = true;
-            progress.capture = false;
-            progress.interaction_complete = true;
-            return;
-        }
-        if progress.cancelled {
-            progress.capture = true;
-            if flags.contains(INTERACTION_FLAG_END) {
-                progress.interaction_complete = true;
-            }
-            return;
-        }
-
-        if progress.direction.is_none() && translation_x.abs() > translation_y.abs() {
-            let Some(direction) = direction_for_delta(translation_x) else {
-                if flags.contains(INTERACTION_FLAG_END) {
-                    progress.interaction_complete = true;
+        let policy = match callback_state.policy.lock() {
+            Ok(policy) => Some(policy.clone()),
+            Err(_) => None,
+        };
+        let feedback = match callback_state.model.lock() {
+            Ok(mut model) => match policy.as_ref() {
+                Some(policy) => {
+                    model.observe_interaction(translation_x, translation_y, flags, policy)
                 }
-                return;
-            };
-            let Some((x, y)) = progress.origin else {
-                if flags.contains(INTERACTION_FLAG_END) {
-                    progress.interaction_complete = true;
-                }
-                return;
-            };
-            let policy = match progress.policy.lock() {
-                Ok(policy) => policy.clone(),
-                Err(_) => {
-                    report_event_failure("History gesture policy lock poisoned.");
-                    progress.cancelled = true;
-                    progress.capture = true;
-                    if flags.contains(INTERACTION_FLAG_END) {
-                        progress.interaction_complete = true;
-                    }
-                    return;
-                }
-            };
-            if policy_allows(&policy, direction, x, y) {
-                progress.direction = Some(direction);
-                progress.capture = true;
-            } else {
-                progress.cancelled = true;
-                progress.capture = true;
-            }
-        }
-
-        if let Some(direction) = progress.direction {
-            let reversed = direction_for_delta(translation_x).is_some_and(|next| next != direction);
-            let policy_allows_gesture = match progress.policy.lock() {
-                Ok(policy) => progress
-                    .origin
-                    .is_some_and(|(x, y)| policy_allows(&policy, direction, x, y)),
-                Err(_) => {
-                    report_event_failure("History gesture policy lock poisoned.");
-                    false
-                }
-            };
-            if (reversed || !policy_allows_gesture) && !progress.cancelled {
-                progress
-                    .app
-                    .emit(direction, 0.0, HistoryGesturePhase::Cancelled);
-                progress.cancelled = true;
-            }
-            if progress.cancelled {
-                progress.capture = true;
-                if flags.contains(INTERACTION_FLAG_END) {
-                    progress.interaction_complete = true;
-                }
+                None => model.abort_current_interaction().1,
+            },
+            Err(_) => {
+                report_event_failure("History gesture state lock poisoned.");
                 return;
             }
-
-            progress.app.emit(
-                direction,
-                (translation_x.abs() / 160.0).clamp(0.0, 1.0),
-                HistoryGesturePhase::Tracking,
-            );
-            progress.capture = true;
-            if flags.contains(INTERACTION_FLAG_END) {
-                progress
-                    .app
-                    .emit(direction, 1.0, HistoryGesturePhase::Completed);
-                progress.capture = true;
-                progress.interaction_complete = true;
-            }
-        } else if flags.contains(INTERACTION_FLAG_END) {
-            progress.interaction_complete = true;
+        };
+        if policy.is_none() {
+            report_event_failure("History gesture policy lock poisoned.");
         }
-    }
-
-    fn pointer_info(pointer_id: u32) -> Option<POINTER_INFO> {
-        let mut pointer_type = POINTER_INPUT_TYPE::default();
-        if unsafe { GetPointerType(pointer_id, &mut pointer_type) }.is_err()
-            || pointer_type != PT_TOUCHPAD
-        {
-            return None;
+        if let Some(feedback) = feedback {
+            callback_state
+                .app
+                .emit(feedback.direction, feedback.progress, feedback.phase);
         }
-        let mut info = POINTER_INFO::default();
-        unsafe { GetPointerInfo(pointer_id, &mut info) }
-            .map(|()| info)
-            .map_err(|error| {
-                report_event_failure(format!("Read Precision Touchpad pointer failed: {error}"));
-                error
-            })
-            .ok()
     }
 
     fn client_position(hwnd: HWND, info: POINTER_INFO) -> Result<(f64, f64), String> {
@@ -1154,24 +1566,203 @@ mod windows {
     }
 
     impl GestureTracker {
-        fn reset(&mut self) {
-            self.candidate_pointer_id = None;
-            match self.progress.lock() {
-                Ok(mut progress) => {
-                    if !progress.cancelled && !progress.interaction_complete {
-                        if let Some(direction) = progress.direction {
-                            progress
-                                .app
-                                .emit(direction, 0.0, HistoryGesturePhase::Cancelled);
-                        }
+        fn handle_pointer_message(
+            &mut self,
+            hwnd: HWND,
+            message: u32,
+            pointer_id: u32,
+        ) -> EventPropagation {
+            let info = match pointer_info(pointer_id) {
+                Ok(Some(info)) => info,
+                Ok(None) => return EventPropagation::Forward,
+                Err(error) => return self.abort_for_input_failure(error, None, false),
+            };
+            let pointer = pointer_identity(info);
+            let frame_identity = frame_identity(info);
+
+            match self.callback_state.model.lock() {
+                Ok(model) => {
+                    if let Some(propagation) = model.cached_frame(frame_identity) {
+                        return propagation;
                     }
-                    progress.origin = None;
-                    progress.direction = None;
-                    progress.cancelled = false;
-                    progress.capture = false;
-                    progress.interaction_complete = false;
+                }
+                Err(_) => {
+                    report_event_failure("History gesture state lock poisoned.");
+                    return EventPropagation::Consume;
+                }
+            }
+
+            let should_admit = match self.callback_state.model.lock() {
+                Ok(model) => model.is_idle(),
+                Err(_) => {
+                    report_event_failure("History gesture state lock poisoned.");
+                    return EventPropagation::Consume;
+                }
+            };
+            if message == WM_POINTERDOWN && should_admit {
+                let origin = match client_position(hwnd, info) {
+                    Ok(origin) => origin,
+                    Err(error) => {
+                        report_event_failure(error);
+                        return EventPropagation::Forward;
+                    }
+                };
+                let policy = match self.callback_state.policy.lock() {
+                    Ok(policy) => policy.clone(),
+                    Err(_) => {
+                        report_event_failure("History gesture policy lock poisoned.");
+                        return EventPropagation::Forward;
+                    }
+                };
+                match self.callback_state.model.lock() {
+                    Ok(mut model) => model.admits_new_gesture(pointer, origin, &policy),
+                    Err(_) => {
+                        report_event_failure("History gesture state lock poisoned.");
+                        return EventPropagation::Consume;
+                    }
+                }
+            }
+
+            let should_handle = match self.callback_state.model.lock() {
+                Ok(model) => model.pointer_for_device(pointer).is_some(),
+                Err(_) => {
+                    report_event_failure("History gesture state lock poisoned.");
+                    return EventPropagation::Consume;
+                }
+            };
+            if !should_handle {
+                return EventPropagation::Forward;
+            }
+
+            let frame = match touchpad_frame(pointer_id) {
+                Ok(frame) => frame,
+                Err(error) => {
+                    return self.abort_for_input_failure(error, Some(frame_identity), false)
+                }
+            };
+            let should_feed = match self.callback_state.model.lock() {
+                Ok(model) => model.should_feed_context(pointer),
+                Err(_) => {
+                    report_event_failure("History gesture state lock poisoned.");
+                    return EventPropagation::Consume;
+                }
+            };
+            if should_feed && !frame.pointers.is_empty() {
+                if let Err(error) =
+                    process_pointer_frame(self.interaction_context.0, &frame.pointers)
+                {
+                    return self.abort_for_input_failure(error, Some(frame_identity), false);
+                }
+            }
+
+            let has_active_contacts = frame.pointers.iter().any(|pointer| {
+                pointer
+                    .pointerInfo
+                    .pointerFlags
+                    .contains(POINTER_FLAG_INCONTACT)
+            });
+            let decision = match self.callback_state.model.lock() {
+                Ok(mut model) => {
+                    let decision = model.after_frame(has_active_contacts);
+                    model.record_frame(frame_identity, decision.propagation);
+                    decision
+                }
+                Err(_) => {
+                    report_event_failure("History gesture state lock poisoned.");
+                    return EventPropagation::Consume;
+                }
+            };
+            self.emit_feedback(decision.feedback);
+            if decision.stop_context {
+                self.stop_context(decision.final_release, false);
+            }
+            if decision.propagation == EventPropagation::Consume {
+                if let Err(error) = unsafe { SkipPointerFrameMessages(pointer_id) } {
+                    report_event_failure(format!(
+                        "Discard owned Precision Touchpad frame siblings failed: {error}"
+                    ));
+                }
+            }
+            decision.propagation
+        }
+
+        fn abort_for_input_failure(
+            &mut self,
+            error: String,
+            frame_identity: Option<FrameIdentity>,
+            final_release: bool,
+        ) -> EventPropagation {
+            report_event_failure(error);
+            let (propagation, feedback, stop_context) = match self.callback_state.model.lock() {
+                Ok(mut model) => {
+                    let (propagation, feedback) = model.abort_current_interaction();
+                    let stop_context = model.stop_required();
+                    if let Some(identity) = frame_identity {
+                        model.record_frame(identity, propagation);
+                    }
+                    (propagation, feedback, stop_context)
+                }
+                Err(_) => {
+                    report_event_failure("History gesture state lock poisoned.");
+                    return EventPropagation::Consume;
+                }
+            };
+            self.emit_feedback(feedback);
+            if stop_context {
+                self.stop_context(final_release, false);
+            }
+            propagation
+        }
+
+        fn emit_feedback(&self, feedback: Option<GestureFeedback>) {
+            if let Some(feedback) = feedback {
+                self.callback_state
+                    .app
+                    .emit(feedback.direction, feedback.progress, feedback.phase);
+            }
+        }
+
+        fn stop_context(&mut self, final_release: bool, capture_loss: bool) {
+            if let Err(error) = unsafe { StopInteractionContext(self.interaction_context.0) } {
+                if let Ok(mut model) = self.callback_state.model.lock() {
+                    model.retire();
+                    if capture_loss {
+                        model.finish_capture_loss();
+                    }
+                }
+                report_setup_failure(format!(
+                    "Stop Windows touchpad gesture context failed: {error}"
+                ));
+                return;
+            }
+            match self.callback_state.model.lock() {
+                Ok(mut model) => {
+                    if capture_loss {
+                        model.finish_capture_loss();
+                    } else {
+                        model.complete_stop(final_release);
+                    }
                 }
                 Err(_) => report_event_failure("History gesture state lock poisoned."),
+            }
+        }
+
+        fn capture_lost(&mut self) {
+            let (stop_context, feedback) = match self.callback_state.model.lock() {
+                Ok(mut model) => model.capture_loss(),
+                Err(_) => {
+                    report_event_failure("History gesture state lock poisoned.");
+                    return;
+                }
+            };
+            self.emit_feedback(feedback);
+            if stop_context {
+                self.stop_context(false, true);
+            } else {
+                match self.callback_state.model.lock() {
+                    Ok(mut model) => model.finish_capture_loss(),
+                    Err(_) => report_event_failure("History gesture state lock poisoned."),
+                }
             }
         }
     }

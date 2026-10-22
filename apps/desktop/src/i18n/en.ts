@@ -17,6 +17,8 @@ export const englishResources = {
       home: "Home",
       back: "Back",
       forward: "Forward",
+      historyGestureUnavailable: "Trackpad navigation unavailable",
+      historyGestureUnavailableHelp: "Use the Back and Forward buttons instead.",
       toggleTheme: "Toggle theme",
       backHome: "Back to Home",
       update: {

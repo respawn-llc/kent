@@ -45,14 +45,14 @@ export {
   OverlayHistoryProvider,
   useOverlayHistoryBoundary,
   useOverlayHistoryPresentation,
-  useOverlayHistorySnapshot,
+  useOverlayHistoryPresentations,
 } from "./OverlayHistory";
 export type { OverlayHistoryBoundary, OverlayHistoryPresentation } from "./OverlayHistory";
 export {
   HistoryGestureSurfaceProvider,
   useHistoryGestureSurfaceBoundary,
+  useHistoryGestureSurfaceBounds,
   useHistoryGestureSurfaceRef,
-  useHistoryGestureSurfaceSnapshot,
 } from "./HistoryGestureSurfaces";
 export type { HistoryGestureSurfaceBoundary, HistoryGestureSurfaceBounds } from "./HistoryGestureSurfaces";
 export { CommandPaletteDialog } from "./CommandPaletteDialog";

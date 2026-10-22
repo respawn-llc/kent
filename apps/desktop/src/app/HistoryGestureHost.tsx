@@ -6,11 +6,17 @@ import * as Atom from "effect/reactivity/Atom";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import type { CSSProperties } from "react";
+import { useTranslation } from "react-i18next";
 
 import type { NativeHistoryGesturePolicy, NativeHistoryGestureProgress } from "@app/native-bridge";
 import { errorMessage } from "@/api";
-import { useAppServices } from "@/app-facade";
+import { useAppServices, useStatusController } from "@/app-facade";
 import { islandSurfaceClassName } from "@/ui";
+
+import "./HistoryGestureHost.css";
+
+type HistoryGestureIslandStyle = CSSProperties & Readonly<Record<"--history-gesture-progress", number>>;
 
 const inactivePolicy: NativeHistoryGesturePolicy = {
   overlayPresented: true,
@@ -21,6 +27,8 @@ const inactivePolicy: NativeHistoryGesturePolicy = {
 
 export function HistoryGestureHost({ policy }: Readonly<{ policy: NativeHistoryGesturePolicy }>) {
   const { logger, nativeBridge } = useAppServices();
+  const status = useStatusController();
+  const { t } = useTranslation();
   const router = useRouter();
 
   const model = useMemo(() => {
@@ -82,18 +90,28 @@ export function HistoryGestureHost({ policy }: Readonly<{ policy: NativeHistoryG
               }),
             ),
             Effect.catch((error) =>
-              Effect.promise(async () =>
-                logger.append("warn", "Native history gesture observation failed.", {
-                  error: errorMessage(error),
-                }),
-              ),
+              Effect.gen(function* () {
+                yield* Effect.sync(() => {
+                  status.push({
+                    id: "history-gesture-observation-failed",
+                    tone: "warning",
+                    title: t("app.historyGestureUnavailable"),
+                    body: t("app.historyGestureUnavailableHelp"),
+                  });
+                });
+                yield* Effect.promise(async () =>
+                  logger.append("warn", "Native history gesture observation failed.", {
+                    error: errorMessage(error),
+                  }),
+                );
+              }),
             ),
             Effect.as(null),
           ),
       { initialValue: null },
     );
     return { events, gesture, updatePolicy };
-  }, [logger, nativeBridge.window, router.history]);
+  }, [logger, nativeBridge.window, router.history, status, t]);
 
   const updatePolicy = useAtomSet(model.updatePolicy, { mode: "value" });
   const gesture = useAtomValue(model.gesture);
@@ -108,18 +126,16 @@ export function HistoryGestureHost({ policy }: Readonly<{ policy: NativeHistoryG
   }
   const back = gesture.direction === "back";
   const Arrow = back ? ArrowLeft : ArrowRight;
-  const size = Math.round(24 + gesture.progress * 24);
+  const islandStyle: HistoryGestureIslandStyle = {
+    "--history-gesture-progress": gesture.progress,
+  };
   return (
     <div
       aria-hidden="true"
-      className={`app-region-no-drag pointer-events-none fixed top-1/2 z-50 grid -translate-y-1/2 place-items-center rounded-full border border-[var(--color-outline)] text-[var(--color-on-island)] shadow-[var(--shadow-island-2)] backdrop-blur-[20px] ${back ? "left-[var(--space-4)]" : "right-[var(--space-4)]"} ${islandSurfaceClassName(2)}`}
-      style={{
-        width: size,
-        height: size,
-        opacity: 0.2 + gesture.progress * 0.8,
-      }}
+      className={`history-gesture-island app-region-no-drag pointer-events-none fixed top-1/2 z-50 grid -translate-y-1/2 place-items-center rounded-full border border-[var(--color-outline)] text-[var(--color-on-island)] shadow-[var(--shadow-island-2)] ${back ? "left-[var(--space-4)]" : "right-[var(--space-4)]"} ${islandSurfaceClassName(2)}`}
+      style={islandStyle}
     >
-      <Arrow aria-hidden="true" size={Math.round(14 + gesture.progress * 10)} strokeWidth={1.75} />
+      <Arrow aria-hidden="true" className="history-gesture-icon" strokeWidth={1.75} />
     </div>
   );
 }

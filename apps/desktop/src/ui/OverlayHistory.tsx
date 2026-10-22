@@ -1,4 +1,7 @@
 import { useMergeRefs } from "@floating-ui/react";
+import { useAtomSet, useAtomValue } from "@effect/atom-react";
+import * as Atom from "effect/reactivity/Atom";
+import * as Effect from "effect/Effect";
 import {
   createContext,
   useCallback,
@@ -6,7 +9,6 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
-  useSyncExternalStore,
   type Ref,
   type ReactNode,
   type RefCallback,
@@ -14,46 +16,25 @@ import {
 
 export type OverlayHistoryPresentation = Readonly<{ kind: "dialog" }> | Readonly<{ kind: "menu" }>;
 
+type PresentationRegistration = Readonly<{
+  id: symbol;
+  presentation: OverlayHistoryPresentation;
+}>;
+
+type OverlayHistoryChange =
+  | Readonly<{ type: "register"; registration: PresentationRegistration }>
+  | Readonly<{ type: "unregister"; id: symbol }>;
+
 export type OverlayHistoryBoundary = Readonly<{
-  current(): readonly OverlayHistoryPresentation[];
-  subscribe(listener: () => void): () => void;
-  register(presentation: OverlayHistoryPresentation): () => void;
+  presentations: Atom.Atom<readonly OverlayHistoryPresentation[]>;
+  change: Atom.AtomResultFn<OverlayHistoryChange, void>;
 }>;
 
 const OverlayHistoryContext = createContext<OverlayHistoryBoundary | null>(null);
 const menuHistoryPresentation: OverlayHistoryPresentation = { kind: "menu" };
 
 export function OverlayHistoryProvider({ children }: Readonly<{ children: ReactNode }>) {
-  const presentations = useRef(new Map<symbol, OverlayHistoryPresentation>());
-  const snapshot = useRef<readonly OverlayHistoryPresentation[]>([]);
-  const listeners = useRef(new Set<() => void>());
-  const publishOverlayHistory = useCallback(() => {
-    snapshot.current = [...presentations.current.values()];
-    for (const listener of listeners.current) {
-      listener();
-    }
-  }, []);
-  const boundary = useMemo<OverlayHistoryBoundary>(
-    () => ({
-      current: () => snapshot.current,
-      subscribe: (listener) => {
-        listeners.current.add(listener);
-        return () => {
-          listeners.current.delete(listener);
-        };
-      },
-      register: (presentation) => {
-        const key = Symbol();
-        presentations.current.set(key, presentation);
-        publishOverlayHistory();
-        return () => {
-          presentations.current.delete(key);
-          publishOverlayHistory();
-        };
-      },
-    }),
-    [publishOverlayHistory],
-  );
+  const boundary = useMemo(() => createOverlayHistoryBoundary(), []);
 
   return <OverlayHistoryContext.Provider value={boundary}>{children}</OverlayHistoryContext.Provider>;
 }
@@ -66,19 +47,25 @@ export function useOverlayHistoryBoundary(): OverlayHistoryBoundary {
   return boundary;
 }
 
-export function useOverlayHistorySnapshot(): readonly OverlayHistoryPresentation[] {
-  const boundary = useOverlayHistoryBoundary();
-  return useSyncExternalStore(boundary.subscribe, boundary.current, boundary.current);
+export function useOverlayHistoryPresentations(): readonly OverlayHistoryPresentation[] {
+  return useAtomValue(useOverlayHistoryBoundary().presentations);
 }
 
 export function useOverlayHistoryPresentation(presentation: OverlayHistoryPresentation | null): void {
   const boundary = useContext(OverlayHistoryContext);
+  const change = useAtomSet(boundary?.change ?? inertOverlayHistoryChange, { mode: "value" });
+  const id = useRef(Symbol("overlay-history-presentation"));
+
   useLayoutEffect(() => {
     if (boundary === null || presentation === null) {
       return undefined;
     }
-    return boundary.register(presentation);
-  }, [boundary, presentation]);
+    const registrationID = id.current;
+    change({ type: "register", registration: { id: registrationID, presentation } });
+    return () => {
+      change({ type: "unregister", id: registrationID });
+    };
+  }, [boundary, change, presentation]);
 }
 
 export function useMenuHistoryPresentation(isPresented: boolean): void {
@@ -89,14 +76,39 @@ export function useMenuHistoryPresentationRef<TElement extends HTMLElement>(
   forwardedRef: Ref<TElement> | undefined,
 ): RefCallback<TElement> | null {
   const boundary = useContext(OverlayHistoryContext);
+  const change = useAtomSet(boundary?.change ?? inertOverlayHistoryChange, { mode: "value" });
+  const id = useRef(Symbol("overlay-history-menu"));
   const presentationRef = useCallback<RefCallback<TElement>>(
     (element) => {
-      if (element === null) {
+      if (element === null || boundary === null) {
         return;
       }
-      return boundary?.register(menuHistoryPresentation);
+      change({ type: "register", registration: { id: id.current, presentation: menuHistoryPresentation } });
+      return () => {
+        change({ type: "unregister", id: id.current });
+      };
     },
-    [boundary],
+    [boundary, change],
   );
   return useMergeRefs([presentationRef, forwardedRef]);
+}
+
+const inertOverlayHistoryChange = Atom.fn<OverlayHistoryChange>()(() => Effect.void);
+
+function createOverlayHistoryBoundary(): OverlayHistoryBoundary {
+  const registrations = Atom.make<ReadonlyMap<symbol, OverlayHistoryPresentation>>(new Map());
+  const presentations = Atom.make((get) => [...get(registrations).values()]);
+  const change = Atom.fn<OverlayHistoryChange>()((update, get) =>
+    Effect.sync(() => {
+      const current = get(registrations);
+      const next = new Map(current);
+      if (update.type === "register") {
+        next.set(update.registration.id, update.registration.presentation);
+      } else {
+        next.delete(update.id);
+      }
+      get.set(registrations, next);
+    }),
+  );
+  return { presentations, change };
 }

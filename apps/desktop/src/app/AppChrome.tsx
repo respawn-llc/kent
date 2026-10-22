@@ -1,5 +1,6 @@
 import { Link, useLocation, useRouter, type BlockerFn } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
+import { useAtomSet } from "@effect/atom-react";
 import { ChevronLeft, ChevronRight, Home } from "lucide-react";
 import {
   useCallback,
@@ -29,9 +30,8 @@ import {
   HistoryGestureSurfaceProvider,
   OverlayHistoryProvider,
   useHistoryGestureSurfaceBoundary,
-  useHistoryGestureSurfaceSnapshot,
-  useOverlayHistoryBoundary,
-  useOverlayHistorySnapshot,
+  useHistoryGestureSurfaceBounds,
+  useOverlayHistoryPresentations,
 } from "@/ui";
 import { useStatusController } from "@/app-facade";
 import { useAppServices } from "@/app-facade";
@@ -66,34 +66,32 @@ function AppChromeContent({
   const { t } = useTranslation();
   const { nativeBridge, logger } = useAppServices();
   const router = useRouter();
-  const overlayHistory = useOverlayHistoryBoundary();
-  const overlayPresentations = useOverlayHistorySnapshot();
-  const surfaceBounds = useHistoryGestureSurfaceSnapshot();
+  const overlayPresentations = useOverlayHistoryPresentations();
+  const overlayPresentationsRef = useRef(overlayPresentations);
+  const surfaceBounds = useHistoryGestureSurfaceBounds();
   const surfaceBoundary = useHistoryGestureSurfaceBoundary();
-  const blockHistoryForOverlay = useCallback<BlockerFn>(
-    ({ action, currentLocation, nextLocation }) => {
-      if (action === "PUSH" || action === "REPLACE") {
-        return false;
-      }
+  const refreshGestureSurfaces = useAtomSet(surfaceBoundary.refresh, { mode: "value" });
+  const blockHistoryForOverlay = useCallback<BlockerFn>(({ action, currentLocation, nextLocation }) => {
+    if (action === "PUSH" || action === "REPLACE") {
+      return false;
+    }
 
-      const direction =
-        action === "BACK"
-          ? "back"
-          : action === "FORWARD"
-            ? "forward"
-            : nextLocation.state.__TSR_index < currentLocation.state.__TSR_index
-              ? "back"
-              : nextLocation.state.__TSR_index > currentLocation.state.__TSR_index
-                ? "forward"
-                : null;
-      if (direction === null) {
-        return false;
-      }
+    const direction =
+      action === "BACK"
+        ? "back"
+        : action === "FORWARD"
+          ? "forward"
+          : nextLocation.state.__TSR_index < currentLocation.state.__TSR_index
+            ? "back"
+            : nextLocation.state.__TSR_index > currentLocation.state.__TSR_index
+              ? "forward"
+              : null;
+    if (direction === null) {
+      return false;
+    }
 
-      return overlayHistory.current().length > 0;
-    },
-    [overlayHistory],
-  );
+    return overlayPresentationsRef.current.length > 0;
+  }, []);
   const navigation = useAppNavigation();
   const stack = useNavigationStackState();
   const historyGesturePolicy = useMemo(
@@ -108,6 +106,9 @@ function AppChromeContent({
   const macOS = nativeBridge.capabilities.platform === "macos";
   const action = useCurrentWindowChromeAction();
   const update = useDesktopUpdate(nativeBridge, logger);
+  useLayoutEffect(() => {
+    overlayPresentationsRef.current = overlayPresentations;
+  }, [overlayPresentations]);
   useLayoutEffect(
     () =>
       router.history.block({
@@ -117,7 +118,7 @@ function AppChromeContent({
     [blockHistoryForOverlay, router.history],
   );
   useLayoutEffect(() => {
-    surfaceBoundary.refresh();
+    refreshGestureSurfaces(undefined);
   });
   return (
     <WindowChromeFrame

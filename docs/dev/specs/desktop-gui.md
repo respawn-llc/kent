@@ -70,6 +70,7 @@
 - Home opens on Inbox unless a valid last-opened Project or Workflow destination can be restored. Back and forward use available navigation history. Otherwise Back returns Home.
 - The Windows Desktop app requires Windows 11 or later.
 - The packaged Desktop app on macOS, Windows, and Linux must support system-configured trackpad Back/Forward gestures. Gesture handling must not change mouse scrolling or pinch zoom. Keyboard and button history requests must use the same dialog and menu rules as trackpad gestures.
+- On Linux, history navigation must use native swipe events with three or more fingers when the desktop delivers them. Two-finger scrolling must not become history navigation. Desktop environments may reserve native swipe gestures.
 - Navigation swipes must use the same page history and unsaved-change protections as the visible Back/Forward controls. A swipe must not return Home or leave Kent when no page history exists in that direction.
 - Navigation gestures must show a directional arrow on a circular floating island at the edge for the requested direction. The arrow grows in size and transparency with gesture progress. The application must not slide or preview another page during the gesture.
 - Trackpad gesture progress and completion must use native platform input handling. The embedded webview must not animate or preview a destination page.
