@@ -1,7 +1,15 @@
 import { Link, useLocation, useRouter, type BlockerFn } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, Home } from "lucide-react";
-import { useCallback, useLayoutEffect, useRef, type MouseEvent, type ReactNode, type RefObject } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  type MouseEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { useTranslation } from "react-i18next";
 
 import { TaskSearchGlobalTrigger, TaskSearchHost, TaskSearchProvider } from "@/features/board";
@@ -17,10 +25,18 @@ import { completeProjectDeletion, useProjectDeletedEvents } from "@/app-facade";
 import { SidebarHost } from "./sidebar";
 import { SidebarProvider } from "./sidebarProvider";
 import { sidebarDestinationPolicy } from "./sidebarDestinationPolicy";
-import { OverlayHistoryProvider, useOverlayHistoryBoundary } from "@/ui";
+import {
+  HistoryGestureSurfaceProvider,
+  OverlayHistoryProvider,
+  useHistoryGestureSurfaceBoundary,
+  useHistoryGestureSurfaceSnapshot,
+  useOverlayHistoryBoundary,
+  useOverlayHistorySnapshot,
+} from "@/ui";
 import { useStatusController } from "@/app-facade";
 import { useAppServices } from "@/app-facade";
 import { useCurrentWindowChromeAction } from "@/app-facade";
+import { HistoryGestureHost } from "./HistoryGestureHost";
 
 export type AppChromeProps = Readonly<{
   children: ReactNode;
@@ -30,13 +46,15 @@ export function AppChrome({ children }: AppChromeProps) {
   const mainPaneRef = useRef<HTMLDivElement>(null);
   return (
     <OverlayHistoryProvider>
-      <TaskSearchProvider>
-        <SidebarProvider policy={sidebarDestinationPolicy} mainPaneRef={mainPaneRef}>
-          <SessionChatCatalogReturnProvider>
-            <AppChromeContent mainPaneRef={mainPaneRef}>{children}</AppChromeContent>
-          </SessionChatCatalogReturnProvider>
-        </SidebarProvider>
-      </TaskSearchProvider>
+      <HistoryGestureSurfaceProvider>
+        <TaskSearchProvider>
+          <SidebarProvider policy={sidebarDestinationPolicy} mainPaneRef={mainPaneRef}>
+            <SessionChatCatalogReturnProvider>
+              <AppChromeContent mainPaneRef={mainPaneRef}>{children}</AppChromeContent>
+            </SessionChatCatalogReturnProvider>
+          </SidebarProvider>
+        </TaskSearchProvider>
+      </HistoryGestureSurfaceProvider>
     </OverlayHistoryProvider>
   );
 }
@@ -49,6 +67,9 @@ function AppChromeContent({
   const { nativeBridge, logger } = useAppServices();
   const router = useRouter();
   const overlayHistory = useOverlayHistoryBoundary();
+  const overlayPresentations = useOverlayHistorySnapshot();
+  const surfaceBounds = useHistoryGestureSurfaceSnapshot();
+  const surfaceBoundary = useHistoryGestureSurfaceBoundary();
   const blockHistoryForOverlay = useCallback<BlockerFn>(
     ({ action, currentLocation, nextLocation }) => {
       if (action === "PUSH" || action === "REPLACE") {
@@ -69,23 +90,21 @@ function AppChromeContent({
         return false;
       }
 
-      const presentations = overlayHistory.current();
-      if (presentations.some((presentation) => presentation.kind === "menu")) {
-        return true;
-      }
-      const dialog = presentations.find((presentation) => presentation.kind === "dialog");
-      if (dialog === undefined) {
-        return false;
-      }
-      if (direction === "back" && dialog.dismissible) {
-        dialog.close();
-      }
-      return true;
+      return overlayHistory.current().length > 0;
     },
     [overlayHistory],
   );
   const navigation = useAppNavigation();
   const stack = useNavigationStackState();
+  const historyGesturePolicy = useMemo(
+    () => ({
+      overlayPresented: overlayPresentations.length > 0,
+      canGoBack: stack.canGoBack,
+      canGoForward: stack.canGoForward,
+      protectedSurfaces: surfaceBounds,
+    }),
+    [overlayPresentations.length, stack.canGoBack, stack.canGoForward, surfaceBounds],
+  );
   const macOS = nativeBridge.capabilities.platform === "macos";
   const action = useCurrentWindowChromeAction();
   const update = useDesktopUpdate(nativeBridge, logger);
@@ -97,6 +116,9 @@ function AppChromeContent({
       }),
     [blockHistoryForOverlay, router.history],
   );
+  useLayoutEffect(() => {
+    surfaceBoundary.refresh();
+  });
   return (
     <WindowChromeFrame
       floatingControls={<AppChromeFloatingUpdateChip state={update} visible={macOS} />}
@@ -143,6 +165,7 @@ function AppChromeContent({
         </>
       }
     >
+      <HistoryGestureHost policy={historyGesturePolicy} />
       <TaskSearchHost />
       <ProjectDeletionEventHandler />
       <MainWindowNavigation />

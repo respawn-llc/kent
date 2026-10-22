@@ -45,8 +45,16 @@ export {
   OverlayHistoryProvider,
   useOverlayHistoryBoundary,
   useOverlayHistoryPresentation,
+  useOverlayHistorySnapshot,
 } from "./OverlayHistory";
 export type { OverlayHistoryBoundary, OverlayHistoryPresentation } from "./OverlayHistory";
+export {
+  HistoryGestureSurfaceProvider,
+  useHistoryGestureSurfaceBoundary,
+  useHistoryGestureSurfaceRef,
+  useHistoryGestureSurfaceSnapshot,
+} from "./HistoryGestureSurfaces";
+export type { HistoryGestureSurfaceBoundary, HistoryGestureSurfaceBounds } from "./HistoryGestureSurfaces";
 export { CommandPaletteDialog } from "./CommandPaletteDialog";
 export type { CommandPaletteDialogProps } from "./CommandPaletteDialog";
 export { FieldShell, TextArea, TextInput } from "./Field";

@@ -13,7 +13,6 @@ use tauri_plugin_dialog::DialogExt;
 
 mod clipboard;
 mod native_glass;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod native_navigation_gestures;
 
 const CONFIG_FILE_NAME: &str = "config.toml";
@@ -640,9 +639,10 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AttentionNotificationState::default())
+        .manage(native_navigation_gestures::NativeHistoryGestureState::default())
         .setup(|app| {
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            native_navigation_gestures::enable_for_main_window(app.handle());
+            native_navigation_gestures::install_for_main_window(app.handle());
 
             #[cfg(any(target_os = "macos", windows))]
             if let Some(window) = app.get_webview_window("main") {
@@ -668,6 +668,7 @@ pub fn run() {
             remove_attention_notification,
             attention_notification_permission_state,
             request_attention_notification_permission,
+            native_navigation_gestures::update_history_gesture_policy,
             apply_native_window_glass,
             set_native_window_glass_tint,
         ])

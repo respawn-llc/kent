@@ -20,7 +20,7 @@ import { ProjectLabelsProvider, useProjectLabelFilter } from "@/shared/labels";
 import { BoardTaskDeleteDialog } from "./BoardTaskDeleteDialog";
 import { useBoardTaskDeletions } from "./BoardTaskDeletion";
 import { WorkflowValidationIssues } from "@/shared/workflow-validation";
-import { ErrorState, FloatingNoticeIsland, LoadingState } from "@/ui";
+import { ErrorState, FloatingNoticeIsland, LoadingState, useHistoryGestureSurfaceRef } from "@/ui";
 import { BoardHorizontalScrollbar } from "./BoardHorizontalScrollbar";
 import { BoardRailMotionController } from "./BoardRailMotionController";
 import { taskDeleteWindowOptions, type TaskDeleteTarget } from "./taskDeleteConfirmationModel";
@@ -211,6 +211,7 @@ function BoardContent({
   const { push } = useStatusController();
   const { api, nativeBridge, logger } = useAppServices();
   const scrollportRef = useRef<HTMLDivElement | null>(null);
+  const historyGestureSurfaceRef = useHistoryGestureSurfaceRef(scrollportRef);
   const actions = useBoardTaskActions(board.projectID);
   const deletions = useBoardTaskDeletions();
   const reportActionError = useCallback(
@@ -443,7 +444,7 @@ function BoardContent({
           <div
             className="h-full min-h-0 min-w-0 w-full overflow-x-auto overscroll-x-contain hide-scrollbar"
             data-testid="board-scrollport"
-            ref={scrollportRef}
+            ref={historyGestureSurfaceRef}
             role="list"
           >
             <BoardRailMotionController

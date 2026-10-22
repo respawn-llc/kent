@@ -52,11 +52,15 @@ name = "app-desktop"
 version = "0.0.0"
 dependencies = [
  "arboard",
+ "block2",
+ "gdk",
+ "gtk",
  "image",
  "mac-usernotifications",
  "notify-rust",
  "objc2",
  "objc2-app-kit",
+ "objc2-core-foundation",
  "objc2-foundation",
  "objc2-web-kit",
  "serde",

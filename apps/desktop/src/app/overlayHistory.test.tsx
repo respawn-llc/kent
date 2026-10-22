@@ -28,7 +28,7 @@ afterEach(() => {
   activeHistory = undefined;
 });
 
-it("Back closes a dismissible dialog without changing the page", async () => {
+it("Back and Forward leave a dismissible dialog and its page unchanged", async () => {
   const router = mountOverlayHistory(false);
 
   expect(await screen.findByTestId("previous-page")).toBeInTheDocument();
@@ -43,12 +43,24 @@ it("Back closes a dismissible dialog without changing the page", async () => {
   });
 
   await waitFor(() => {
-    if (screen.queryByRole("dialog") !== null) {
-      throw new Error("The dialog did not close after Back.");
+    if (window.location.pathname !== "/current") {
+      throw new Error("Back changed the page while a dialog was open.");
     }
   });
+  expect(screen.getByRole("dialog")).toBeInTheDocument();
   expect(screen.getByTestId("current-page")).toBeInTheDocument();
   expect(window.location.pathname).toBe("/current");
+
+  act(() => {
+    router.history.forward();
+  });
+  await waitFor(() => {
+    if (window.location.pathname !== "/current") {
+      throw new Error("Forward changed the page while a dialog was open.");
+    }
+  });
+  expect(screen.getByRole("dialog")).toBeInTheDocument();
+  expect(screen.getByTestId("current-page")).toBeInTheDocument();
 });
 
 it("Back leaves the page unchanged when a dialog cannot close", async () => {

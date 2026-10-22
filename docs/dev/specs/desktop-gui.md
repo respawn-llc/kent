@@ -68,12 +68,14 @@
 - Subscription loading, quota presentation, and icon Retry must follow [Desktop subscription usage](provider-connections.md#desktop-subscription-usage).
 
 - Home opens on Inbox unless a valid last-opened Project or Workflow destination can be restored. Back and forward use available navigation history. Otherwise Back returns Home.
-- The packaged Desktop app on macOS, Windows, and Linux must support system-configured trackpad Back/Forward gestures. Gesture handling must not change mouse scrolling or pinch zoom. Keyboard and button history requests must use the same dialog and menu rules as native history gestures.
-- Navigation swipes must use the same page history and draft and unsaved-change protections as the visible Back/Forward controls. A swipe must not return Home or leave Kent when no page history exists in that direction.
-- Navigation swipes must use built-in native history gestures. The system must own gesture feedback, cancellation thresholds, momentum handling, and reduced-motion treatment, including feedback at history boundaries.
+- The Windows Desktop app requires Windows 11 or later.
+- The packaged Desktop app on macOS, Windows, and Linux must support system-configured trackpad Back/Forward gestures. Gesture handling must not change mouse scrolling or pinch zoom. Keyboard and button history requests must use the same dialog and menu rules as trackpad gestures.
+- Navigation swipes must use the same page history and unsaved-change protections as the visible Back/Forward controls. A swipe must not return Home or leave Kent when no page history exists in that direction.
+- Navigation gestures must show a directional arrow on a circular floating island at the edge for the requested direction. The arrow grows in size and transparency with gesture progress. The application must not slide or preview another page during the gesture.
+- Trackpad gesture progress and completion must use native platform input handling. The embedded webview must not animate or preview a destination page.
+- A canceled or reversed gesture must not navigate. A history boundary must show no arrow or page transition.
 - Horizontally scrolling content and the Workflow canvas must keep gestures that start over them, including at scrolling boundaries. Those gestures must not become navigation swipes.
-- When a dismissible dialog is open, Back history requests must close it without changing the page. When a non-dismissible dialog is open, Back history requests must leave the page unchanged. Forward history requests must leave the page unchanged while either kind of dialog is open.
-- At a page-history boundary, a native Back gesture may produce no history request. Dialog dismissal must use ordinary Close or Escape when no Back request occurs.
+- While a dialog is open, Back and Forward history requests must leave both the dialog and page unchanged. A trackpad gesture must not start or show preview or feedback. Dismiss the dialog through its ordinary Close or Escape behavior before using history navigation.
 - While a menu is open, Back and Forward history requests must leave the page unchanged.
 - Native history gestures over ordinary sidebar content must use page history without special sidebar gesture handling.
 - If native gesture setup fails, debug builds must fail clearly. Production builds must log the failure and keep the application usable through its existing navigation controls.

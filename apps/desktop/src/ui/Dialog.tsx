@@ -55,14 +55,8 @@ export function Dialog({
   const dialogRef = useRef<HTMLElement | null>(null);
   const activeClose = dialogCloseHandler(closeDisabled, onClose);
   const historyPresentation = useMemo<OverlayHistoryPresentation | null>(() => {
-    if (!open) {
-      return null;
-    }
-    if (closeDisabled || motionPhase === "exiting") {
-      return { kind: "dialog", dismissible: false };
-    }
-    return { kind: "dialog", dismissible: true, close: onClose };
-  }, [closeDisabled, motionPhase, onClose, open]);
+    return open ? { kind: "dialog" } : null;
+  }, [open]);
   useOverlayHistoryPresentation(historyPresentation);
   useModalDialogKeyboard(open, dialogRef, initialFocusRef, activeClose);
 

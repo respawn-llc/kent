@@ -135,6 +135,10 @@ export type NativeBridge = Readonly<{
     mainNavigationRequests(
       reportOverflow: NativeOverflowReporter,
     ): Stream.Stream<NativeMainNavigation, Error>;
+    updateHistoryGesturePolicy(policy: NativeHistoryGesturePolicy): Promise<void>;
+    historyGestureProgress(
+      reportOverflow: NativeOverflowReporter,
+    ): Stream.Stream<NativeHistoryGestureProgress, Error>;
     focusChanges(reportOverflow: NativeOverflowReporter): Stream.Stream<boolean, Error>;
     fileDrops(reportOverflow: NativeOverflowReporter): Stream.Stream<readonly string[], Error>;
     fitCurrentToContent(size: NativeDialogContentSize): Promise<void>;
@@ -166,6 +170,27 @@ export type NativeMainNavigation =
   | Readonly<{ kind: "taskDetail"; taskID: string }>;
 
 const mainNavigationEvent = "app://main-navigation";
+const historyGestureProgressEvent = "app://history-gesture-progress";
+
+export type NativeHistoryGestureDirection = "back" | "forward";
+
+export type NativeHistoryGestureProgress = Readonly<{
+  direction: NativeHistoryGestureDirection;
+  progress: number;
+  phase: "tracking" | "completed" | "cancelled";
+}>;
+
+export type NativeHistoryGesturePolicy = Readonly<{
+  overlayPresented: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  protectedSurfaces: readonly Readonly<{
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  }>[];
+}>;
 
 const nativeWindowGlassTintChannels = ["red", "green", "blue", "alpha"] as const;
 
@@ -290,6 +315,11 @@ export function createBrowserNativeBridge(options: BrowserNativeBridgeOptions = 
       },
       mainNavigationRequests: (reportOverflow) =>
         nativeObservation(async () => () => undefined, reportOverflow),
+      async updateHistoryGesturePolicy(): Promise<void> {
+        return Promise.resolve();
+      },
+      historyGestureProgress: (reportOverflow) =>
+        nativeObservation(async () => () => undefined, reportOverflow),
       focusChanges: browserWindowFocus.focusChanges,
       fileDrops: (reportOverflow) => nativeObservation(async () => () => undefined, reportOverflow),
       async fitCurrentToContent(): Promise<void> {
@@ -393,6 +423,17 @@ export function createTauriNativeBridge(platform: NativePlatform = "unknown"): N
         nativeObservation(
           async (handler) =>
             listen<NativeMainNavigation>(mainNavigationEvent, (event) => {
+              handler(event.payload);
+            }),
+          reportOverflow,
+        ),
+      async updateHistoryGesturePolicy(policy): Promise<void> {
+        await invoke("update_history_gesture_policy", { policy });
+      },
+      historyGestureProgress: (reportOverflow) =>
+        nativeObservation(
+          async (handler) =>
+            listen<NativeHistoryGestureProgress>(historyGestureProgressEvent, (event) => {
               handler(event.payload);
             }),
           reportOverflow,
