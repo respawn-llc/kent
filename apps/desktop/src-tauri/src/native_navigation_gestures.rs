@@ -962,7 +962,7 @@ mod windows {
             policy: &HistoryGesturePolicy,
         ) -> Option<GestureFeedback> {
             if flags.contains(INTERACTION_FLAG_CANCEL) {
-                return self.cancel_native_interaction();
+                return self.cancel_ended_interaction();
             }
 
             match self.lifecycle {
@@ -1033,18 +1033,14 @@ mod windows {
                     origin,
                     direction,
                 } => {
-                    let reversed = direction_for_delta(translation_x)
-                        .is_some_and(|next_direction| next_direction != direction);
-                    if reversed || !policy_allows(policy, Some(direction), origin) {
-                        self.lifecycle = GestureLifecycle::DrainingOwned {
-                            pointer,
-                            context: ContextState::StopRequired,
-                        };
-                        return Some(GestureFeedback {
-                            direction,
-                            progress: 0.0,
-                            phase: HistoryGesturePhase::Cancelled,
-                        });
+                    let displacement_matches = translation_x != 0.0
+                        && direction_for_delta(translation_x)
+                            .is_some_and(|next_direction| next_direction == direction);
+                    if !displacement_matches || !policy_allows(policy, Some(direction), origin) {
+                        if flags.contains(INTERACTION_FLAG_END) {
+                            return self.cancel_ended_interaction();
+                        }
+                        return self.abort_current_interaction().1;
                     }
                     if flags.contains(INTERACTION_FLAG_END) {
                         self.lifecycle = GestureLifecycle::DrainingOwned {
@@ -1070,7 +1066,7 @@ mod windows {
             }
         }
 
-        fn cancel_native_interaction(&mut self) -> Option<GestureFeedback> {
+        fn cancel_ended_interaction(&mut self) -> Option<GestureFeedback> {
             match self.lifecycle {
                 GestureLifecycle::Candidate { pointer, .. } => {
                     self.lifecycle = GestureLifecycle::PassingThrough {
@@ -1157,50 +1153,16 @@ mod windows {
 
         fn after_frame(&mut self, has_active_contacts: bool) -> EventDecision {
             let was_owned = self.owns_input();
-            let mut feedback = None;
-            if !has_active_contacts {
-                match self.lifecycle {
-                    GestureLifecycle::Candidate { pointer, .. } => {
-                        self.lifecycle = GestureLifecycle::PassingThrough {
-                            pointer,
-                            context: ContextState::StopRequired,
-                        };
-                    }
-                    GestureLifecycle::Tracking {
-                        pointer, direction, ..
-                    } => {
-                        self.lifecycle = GestureLifecycle::DrainingOwned {
-                            pointer,
-                            context: ContextState::StopRequired,
-                        };
-                        feedback = Some(GestureFeedback {
-                            direction,
-                            progress: 0.0,
-                            phase: HistoryGesturePhase::Cancelled,
-                        });
-                    }
-                    GestureLifecycle::PassingThrough { context, .. }
-                    | GestureLifecycle::DrainingOwned { context, .. }
-                        if !matches!(context, ContextState::StopRequired) =>
-                    {
-                        self.lifecycle = GestureLifecycle::Idle;
-                    }
-                    GestureLifecycle::Idle | GestureLifecycle::Retired => {}
-                    GestureLifecycle::PassingThrough { .. }
-                    | GestureLifecycle::DrainingOwned { .. } => {}
-                }
+            let feedback = if has_active_contacts {
+                None
+            } else {
+                let (_, feedback) = self.abort_current_interaction();
+                feedback
+            };
+            let stop_context = self.stop_required();
+            if !has_active_contacts && !stop_context {
+                self.finish_final_release();
             }
-
-            let stop_context = matches!(
-                self.lifecycle,
-                GestureLifecycle::PassingThrough {
-                    context: ContextState::StopRequired,
-                    ..
-                } | GestureLifecycle::DrainingOwned {
-                    context: ContextState::StopRequired,
-                    ..
-                }
-            );
             EventDecision {
                 propagation: if was_owned || self.owns_input() {
                     EventPropagation::Consume
@@ -1214,39 +1176,25 @@ mod windows {
         }
 
         fn capture_loss(&mut self) -> (bool, Option<GestureFeedback>) {
-            let (stop_context, feedback) = match self.lifecycle {
-                GestureLifecycle::Candidate { pointer, .. } => {
-                    self.lifecycle = GestureLifecycle::PassingThrough {
-                        pointer,
-                        context: ContextState::StopRequired,
-                    };
-                    (true, None)
+            let (_, feedback) = self.abort_current_interaction();
+            (self.stop_required(), feedback)
+        }
+
+        fn finish_final_release(&mut self) {
+            match self.lifecycle {
+                GestureLifecycle::PassingThrough { context, .. }
+                | GestureLifecycle::DrainingOwned { context, .. }
+                    if context != ContextState::StopRequired =>
+                {
+                    self.lifecycle = GestureLifecycle::Idle;
                 }
-                GestureLifecycle::Tracking {
-                    pointer, direction, ..
-                } => {
-                    self.lifecycle = GestureLifecycle::DrainingOwned {
-                        pointer,
-                        context: ContextState::StopRequired,
-                    };
-                    (
-                        true,
-                        Some(GestureFeedback {
-                            direction,
-                            progress: 0.0,
-                            phase: HistoryGesturePhase::Cancelled,
-                        }),
-                    )
-                }
-                GestureLifecycle::PassingThrough { context, .. } => {
-                    (matches!(context, ContextState::StopRequired), None)
-                }
-                GestureLifecycle::DrainingOwned { context, .. } => {
-                    (matches!(context, ContextState::StopRequired), None)
-                }
-                GestureLifecycle::Idle | GestureLifecycle::Retired => (false, None),
-            };
-            (stop_context, feedback)
+                GestureLifecycle::Idle
+                | GestureLifecycle::Candidate { .. }
+                | GestureLifecycle::Tracking { .. }
+                | GestureLifecycle::PassingThrough { .. }
+                | GestureLifecycle::DrainingOwned { .. }
+                | GestureLifecycle::Retired => {}
+            }
         }
 
         fn complete_stop(&mut self, final_release: bool) {
