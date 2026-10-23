@@ -17,7 +17,6 @@ let productionContextMenuGuardInstalled = false;
 const stringValueSchema = z.string();
 
 export async function createDefaultAppServices(): Promise<AppServices> {
-  installProductionContextMenuGuard(import.meta.env.PROD);
   applyNativeDialogThemeOverride();
   const bootstrapNativeBridge = createAutoNativeBridge("unknown");
   const platform = await bootstrapNativeBridge.app.resolvePlatform().catch(() => "unknown" as const);
@@ -27,6 +26,9 @@ export async function createDefaultAppServices(): Promise<AppServices> {
   const context = await nativeBridge.app
     .resolveContext()
     .catch((error: unknown) => new StartupConfigurationError(errorMessage(error)));
+  installProductionContextMenuGuard(
+    import.meta.env.PROD && (context instanceof Error || !context.debugBuild),
+  );
   if (context instanceof Error) {
     await logger.append("error", "Native context resolution failed.", {
       error: context.message,

@@ -27,6 +27,7 @@ const GUI_LOG_MAX_ENTRY_BYTES: usize = 64 * 1024;
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct NativeContext {
+    debug_build: bool,
     server_endpoint: String,
     persistence_root: String,
     // persistence_root_id is the id a connected server must report
@@ -681,6 +682,7 @@ fn native_context() -> Result<NativeContext, String> {
     let home_path = home_dir()?.to_string_lossy().to_string();
     let persistence_root_id = expected_persistence_root_id(&settings.persistence_root)?;
     Ok(NativeContext {
+        debug_build: cfg!(debug_assertions),
         server_endpoint: server_rpc_url(&settings.server_host, settings.server_port),
         persistence_root: settings.persistence_root.to_string_lossy().to_string(),
         persistence_root_id,

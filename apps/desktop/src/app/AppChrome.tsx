@@ -1,6 +1,5 @@
 import { Link, useLocation, useRouter, type BlockerFn } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
-import { useAtomSet } from "@effect/atom-react";
 import { ChevronLeft, ChevronRight, Home } from "lucide-react";
 import {
   useCallback,
@@ -29,7 +28,6 @@ import { sidebarDestinationPolicy } from "./sidebarDestinationPolicy";
 import {
   HistoryGestureSurfaceProvider,
   OverlayHistoryProvider,
-  useHistoryGestureSurfaceBoundary,
   useHistoryGestureSurfaceBounds,
   useOverlayHistoryPresentations,
 } from "@/ui";
@@ -69,8 +67,6 @@ function AppChromeContent({
   const overlayPresentations = useOverlayHistoryPresentations();
   const overlayPresentationsRef = useRef(overlayPresentations);
   const surfaceBounds = useHistoryGestureSurfaceBounds();
-  const surfaceBoundary = useHistoryGestureSurfaceBoundary();
-  const refreshGestureSurfaces = useAtomSet(surfaceBoundary.refresh, { mode: "value" });
   const blockHistoryForOverlay = useCallback<BlockerFn>(({ action, currentLocation, nextLocation }) => {
     if (action === "PUSH" || action === "REPLACE") {
       return false;
@@ -117,9 +113,6 @@ function AppChromeContent({
       }),
     [blockHistoryForOverlay, router.history],
   );
-  useLayoutEffect(() => {
-    refreshGestureSurfaces(undefined);
-  });
   return (
     <WindowChromeFrame
       floatingControls={<AppChromeFloatingUpdateChip state={update} visible={macOS} />}

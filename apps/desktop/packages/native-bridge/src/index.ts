@@ -204,6 +204,7 @@ export type NativeLogEntry = Readonly<{
 export type NativeTheme = "auto" | "light" | "dark";
 
 export type NativeContext = Readonly<{
+  debugBuild: boolean;
   serverEndpoint: string;
   persistenceRoot: string;
   // persistenceRootId is the id a connected server must report
@@ -289,6 +290,7 @@ export function createBrowserNativeBridge(options: BrowserNativeBridgeOptions = 
       },
       async resolveContext(): Promise<NativeContext> {
         return {
+          debugBuild: false,
           serverEndpoint: "ws://127.0.0.1:53082/rpc",
           persistenceRoot: "",
           persistenceRootId: "",
