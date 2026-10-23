@@ -1029,9 +1029,7 @@ mod windows {
                     None
                 }
                 GestureLifecycle::Tracking {
-                    pointer,
-                    origin,
-                    direction,
+                    origin, direction, ..
                 } => {
                     let displacement_matches = translation_x != 0.0
                         && direction_for_delta(translation_x)
