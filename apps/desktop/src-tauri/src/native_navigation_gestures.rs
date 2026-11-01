@@ -211,6 +211,8 @@ fn report_event_failure(error: impl Display) {
 
 #[cfg(target_os = "macos")]
 mod macos {
+    #[cfg(debug_assertions)]
+    use std::cell::Cell;
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::sync::{Arc, Mutex};
@@ -245,6 +247,11 @@ mod macos {
 
     #[derive(Clone, Copy)]
     enum GestureDisposition {
+        Candidate {
+            origin: (f64, f64),
+            delta_x: f64,
+            delta_y: f64,
+        },
         Ignored,
         Tracking {
             direction: HistoryGestureDirection,
@@ -267,10 +274,34 @@ mod macos {
         let webview_pointer = webview.inner() as usize;
         let app = app.clone();
         let disposition = Rc::new(RefCell::new(None::<GestureDisposition>));
+        #[cfg(debug_assertions)]
+        let trace_remaining = Rc::new(Cell::new(32_u8));
         let event_monitor = Rc::clone(&disposition);
+        #[cfg(debug_assertions)]
+        let event_trace_remaining = Rc::clone(&trace_remaining);
         let handler = RcBlock::new(
             move |event_pointer: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
                 let event = unsafe { event_pointer.as_ref() };
+                #[cfg(debug_assertions)]
+                if event.hasPreciseScrollingDeltas() {
+                    let remaining = event_trace_remaining.get();
+                    if remaining > 0 {
+                        event_trace_remaining.set(remaining - 1);
+                        let phase = event.phase();
+                        eprintln!(
+                            "[history-gesture-debug] scroll window={} expected={} began={} changed={} ended={} cancelled={} may_begin={} dx={:.3} dy={:.3}",
+                            event.windowNumber(),
+                            window_number,
+                            phase.contains(NSEventPhase::Began),
+                            phase.contains(NSEventPhase::Changed),
+                            phase.contains(NSEventPhase::Ended),
+                            phase.contains(NSEventPhase::Cancelled),
+                            phase.contains(NSEventPhase::MayBegin),
+                            event.scrollingDeltaX(),
+                            event.scrollingDeltaY(),
+                        );
+                    }
+                }
                 if event.windowNumber() != window_number || !event.hasPreciseScrollingDeltas() {
                     return event_pointer.as_ptr();
                 }
@@ -289,30 +320,90 @@ mod macos {
                         }
                         return event_pointer.as_ptr();
                     }
-                    None => {}
+                    Some(GestureDisposition::Candidate { .. })
+                        if phase.contains(NSEventPhase::Ended)
+                            || phase.contains(NSEventPhase::Cancelled) =>
+                    {
+                        *event_monitor.borrow_mut() = None;
+                        return event_pointer.as_ptr();
+                    }
+                    _ => {}
                 }
 
-                if !phase.contains(NSEventPhase::Began)
-                    || !NSEvent::isSwipeTrackingFromScrollEventsEnabled()
-                {
+                let (origin, delta_x, delta_y) = match current_disposition {
+                    Some(GestureDisposition::Candidate {
+                        origin,
+                        delta_x,
+                        delta_y,
+                    }) => (
+                        origin,
+                        delta_x + event.scrollingDeltaX(),
+                        delta_y + event.scrollingDeltaY(),
+                    ),
+                    None => {
+                        if (!phase.contains(NSEventPhase::MayBegin)
+                            && !phase.contains(NSEventPhase::Began))
+                            || !NSEvent::isSwipeTrackingFromScrollEventsEnabled()
+                        {
+                            return event_pointer.as_ptr();
+                        }
+                        let webview = unsafe { &*(webview_pointer as *const NSView) };
+                        let point = webview.convertPoint_fromView(event.locationInWindow(), None);
+                        let bounds = webview.bounds();
+                        let y = if webview.isFlipped() {
+                            point.y
+                        } else {
+                            bounds.size.height - point.y
+                        };
+                        (
+                            (point.x, y),
+                            event.scrollingDeltaX(),
+                            event.scrollingDeltaY(),
+                        )
+                    }
+                    Some(GestureDisposition::Ignored)
+                    | Some(GestureDisposition::Tracking { .. }) => return event_pointer.as_ptr(),
+                };
+
+                let direction_is_decided =
+                    phase.contains(NSEventPhase::Began) || phase.contains(NSEventPhase::Changed);
+                if delta_x.abs() <= delta_y.abs() {
+                    #[cfg(debug_assertions)]
+                    eprintln!(
+                        "[history-gesture-debug] axis-undecided dx={delta_x:.3} dy={delta_y:.3}"
+                    );
+                    let current_policy = match policy.lock() {
+                        Ok(policy) => policy.clone(),
+                        Err(_) => {
+                            report_event_failure("History gesture policy lock poisoned.");
+                            *event_monitor.borrow_mut() = Some(GestureDisposition::Ignored);
+                            return event_pointer.as_ptr();
+                        }
+                    };
+                    if !policy_allows(&current_policy, None, origin) {
+                        *event_monitor.borrow_mut() = Some(GestureDisposition::Ignored);
+                        return event_pointer.as_ptr();
+                    }
+                    *event_monitor.borrow_mut() = Some(GestureDisposition::Candidate {
+                        origin,
+                        delta_x,
+                        delta_y,
+                    });
                     return event_pointer.as_ptr();
                 }
-                let delta_x = event.scrollingDeltaX();
-                let delta_y = event.scrollingDeltaY();
-                if delta_x.abs() <= delta_y.abs() {
+                if !direction_is_decided {
+                    *event_monitor.borrow_mut() = Some(GestureDisposition::Candidate {
+                        origin,
+                        delta_x,
+                        delta_y,
+                    });
                     return event_pointer.as_ptr();
                 }
                 let Some(direction) = direction_for_delta(delta_x) else {
+                    #[cfg(debug_assertions)]
+                    eprintln!("[history-gesture-debug] zero-horizontal-direction");
                     *event_monitor.borrow_mut() = Some(GestureDisposition::Ignored);
                     return event_pointer.as_ptr();
-                };
-                let webview = unsafe { &*(webview_pointer as *const NSView) };
-                let point = webview.convertPoint_fromView(event.locationInWindow(), None);
-                let bounds = webview.bounds();
-                let y = if webview.isFlipped() {
-                    point.y
-                } else {
-                    bounds.size.height - point.y
                 };
                 let current_policy = match policy.lock() {
                     Ok(policy) => policy.clone(),
@@ -322,8 +413,16 @@ mod macos {
                         return event_pointer.as_ptr();
                     }
                 };
-                let origin = (point.x, y);
-                if !policy_allows(&current_policy, Some(direction), origin) {
+                let admitted = policy_allows(&current_policy, Some(direction), origin);
+                #[cfg(debug_assertions)]
+                eprintln!(
+                    "[history-gesture-debug] admission direction={direction:?} allowed={admitted} back={} forward={} overlay={} surfaces={}",
+                    current_policy.can_go_back,
+                    current_policy.can_go_forward,
+                    current_policy.overlay_presented,
+                    current_policy.protected_surfaces.len(),
+                );
+                if !admitted {
                     *event_monitor.borrow_mut() = Some(GestureDisposition::Ignored);
                     return event_pointer.as_ptr();
                 }
@@ -336,11 +435,31 @@ mod macos {
                 let app = app.clone();
                 let tracking_policy = Arc::clone(&policy);
                 let tracking_disposition = Rc::clone(&event_monitor);
+                #[cfg(debug_assertions)]
+                let tracking_trace_remaining = Rc::clone(&event_trace_remaining);
+                #[cfg(debug_assertions)]
+                let tracking_callback_traced = Rc::new(Cell::new(false));
+                #[cfg(debug_assertions)]
+                let callback_traced = Rc::clone(&tracking_callback_traced);
                 let tracking_handler = RcBlock::new(
                     move |amount: CGFloat,
                           phase: NSEventPhase,
                           is_complete: Bool,
                           _stop: std::ptr::NonNull<Bool>| {
+                        #[cfg(debug_assertions)]
+                        if (!callback_traced.replace(true) || is_complete.as_bool())
+                            && tracking_trace_remaining.get() > 0
+                        {
+                            tracking_trace_remaining
+                                .set(tracking_trace_remaining.get().saturating_sub(1));
+                            eprintln!(
+                                "[history-gesture-debug] tracking direction={direction:?} amount={amount:.3} ended={} cancelled={} may_begin={} complete={}",
+                                phase.contains(NSEventPhase::Ended),
+                                phase.contains(NSEventPhase::Cancelled),
+                                phase.contains(NSEventPhase::MayBegin),
+                                is_complete.as_bool(),
+                            );
+                        }
                         let mut disposition = tracking_disposition.borrow_mut();
                         let Some(GestureDisposition::Tracking {
                             direction,
@@ -407,6 +526,10 @@ mod macos {
                     -1.0,
                     1.0,
                     &tracking_handler,
+                );
+                #[cfg(debug_assertions)]
+                eprintln!(
+                    "[history-gesture-debug] AppKit tracking started direction={direction:?}"
                 );
                 std::ptr::null_mut()
             },
