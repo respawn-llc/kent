@@ -18,6 +18,7 @@ import (
 	"core/shared/serverapi"
 	"core/shared/textutil"
 	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 func TestObservationCleanupClosesOnceAndPreservesPrimaryEnvelope(t *testing.T) {
@@ -137,12 +138,11 @@ func TestProjectRunWatchJSONQuestionUsesAnswerTargetAndOrderedSuggestions(t *tes
 
 func TestProjectTaskObservationJSONPreservesQuestionNodeAndKeepsDoneEmpty(t *testing.T) {
 	typedSessionID := runtimeids.NewSessionID()
-	sessionID := typedSessionID.String()
 	nodeKey := "build"
 	envelope, _, err := projectTaskObservationJSON("task-id", &taskpb.ObserveSuccess{
 		TaskId: "response-task", TaskShortId: "T-1",
 		Outcomes: []*taskpb.ObserveOutcome{
-			{Outcome: &taskpb.ObserveOutcome_Done{Done: &taskpb.ObserveDone{SessionId: &sessionID, NodeKey: &nodeKey}}},
+			{Outcome: &taskpb.ObserveOutcome_Done{Done: &emptypb.Empty{}}},
 			{Outcome: &taskpb.ObserveOutcome_Question{Question: &taskpb.ObserveQuestion{NodeKey: &nodeKey,
 				Question: observationQuestionForTest(t, serverapi.ObservationQuestion{Approval: &clientui.PendingApproval{
 					ToolCallID: "ask", SessionID: typedSessionID, StepID: questionCommandStepID(),

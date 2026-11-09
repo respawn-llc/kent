@@ -686,12 +686,6 @@ message ObserveRequest {
   }];
 }
 
-message ObserveDone {
-  optional string session_id = 1 [(buf.validate.field).string.uuid = true, (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true];
-  optional string script_path = 2 [(buf.validate.field).string.min_len = 1];
-  optional string node_key = 3 [(buf.validate.field).string.min_len = 1];
-}
-
 message ObserveQuestion {
   optional string script_path = 2 [(buf.validate.field).string.min_len = 1];
   optional string node_key = 3 [(buf.validate.field).string.min_len = 1];
@@ -714,7 +708,7 @@ message ObserveFailure {
 message ObserveOutcome {
   oneof outcome {
     option (buf.validate.oneof).required = true;
-    ObserveDone done = 1;
+    google.protobuf.Empty done = 1;
     ObserveQuestion question = 2;
     ObserveFailure execution_error = 3;
     ObserveFailure interrupted = 4;
