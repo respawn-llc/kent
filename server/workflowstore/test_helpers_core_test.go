@@ -82,7 +82,7 @@ func saveWorkflowGraphFixture(t *testing.T, ctx context.Context, store *Store, w
 		t.Fatalf("SaveWorkflowGraph workflow fixture: %v", err)
 	}
 	if !result.Saved {
-		t.Fatalf("SaveWorkflowGraph workflow fixture rejected: blockers=%+v validation=%+v", result.Blockers, result.ValidationErrors)
+		t.Fatalf("SaveWorkflowGraph workflow fixture rejected: blockers=%+v validation=%+v", result.Blockers, result.ValidationResults[workflow.ValidationContextDraft].Errors)
 	}
 	return result
 }

@@ -430,7 +430,7 @@ func TestCurrentNodeControllerAgentCompletionRequiresMatchingActiveProvenance(t 
 				}
 			}
 			if saved, err := task.store.SaveWorkflowGraph(t.Context(), graph); err != nil || !saved.Saved {
-				t.Fatalf("save completion graph: %+v, %v", saved.ValidationErrors, err)
+				t.Fatalf("save completion graph: %+v, %v", saved.ValidationResults[workflow.ValidationContextDraft].Errors, err)
 			}
 			current := task.moveBranches(t, task.branchPlan(t))[0]
 			source := current.Reference

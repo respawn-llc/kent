@@ -78,7 +78,6 @@ type WorkflowGraphSaveResult struct {
 	Impact               WorkflowGraphSaveImpact
 	EditPolicyImpact     WorkflowGraphEditPolicyImpact
 	Blockers             []WorkflowGraphSaveBlocker
-	ValidationErrors     []workflow.ValidationError
 	Definition           workflow.Definition
 	Record               WorkflowRecord
 	ValidationResults    map[workflow.ValidationContext]workflow.ValidationResult
@@ -97,7 +96,6 @@ type WorkflowGraphSavePlan struct {
 	Impact            WorkflowGraphSaveImpact
 	EditPolicy        WorkflowGraphEditPolicyResult
 	Blockers          []WorkflowGraphSaveBlocker
-	ValidationErrors  []workflow.ValidationError
 	Definition        workflow.Definition
 	Record            WorkflowRecord
 	ValidationResults map[workflow.ValidationContext]workflow.ValidationResult
@@ -239,12 +237,10 @@ func (s *Store) planWorkflowGraphSave(ctx context.Context, q *sqlitegen.Queries,
 		workflow.ValidationContextExecution,
 	}, s.roleResolver, nil)
 	validation := plan.ValidationResults[workflow.ValidationContextDraft]
-	plan.ValidationErrors = validation.Errors
 	if !graphChanged && !metadataChanged {
 		return plan, nil
 	}
 	blockingValidationErrors := validation.BlockingErrors()
-	plan.ValidationErrors = validation.Errors
 	blockers := workflowGraphSaveBlockers(req, evaluation)
 	blockers = append(blockers, evaluation.EditPolicy.Blockers...)
 	if len(blockingValidationErrors) > 0 {
@@ -400,7 +396,6 @@ func (p WorkflowGraphSavePlan) workflowGraphSaveResult(saved bool) WorkflowGraph
 		Impact:               p.Impact,
 		EditPolicyImpact:     p.EditPolicy.Impact,
 		Blockers:             p.Blockers,
-		ValidationErrors:     p.ValidationErrors,
 		Definition:           p.Definition,
 		Record:               p.Record,
 		ValidationResults:    p.ValidationResults,

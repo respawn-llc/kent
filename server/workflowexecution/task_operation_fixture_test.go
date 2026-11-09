@@ -137,7 +137,7 @@ func controllerTaskFixtureInStoreWithGraph(
 	}
 	saved, err := store.SaveWorkflowGraph(ctx, req)
 	if err != nil || !saved.Saved {
-		t.Fatalf("save controller workflow: %v, %v", saved.ValidationErrors, err)
+		t.Fatalf("save controller workflow: %v, %v", saved.ValidationResults[workflow.ValidationContextDraft].Errors, err)
 	}
 	if _, err := store.LinkWorkflowWithDefaultPolicy(ctx, binding.ProjectID, record.ID, workflowstore.WorkflowLinkDefaultAlways); err != nil {
 		t.Fatal(err)
@@ -274,7 +274,7 @@ func (f *controllerQueueFixture) seed(ctx context.Context, controller *CurrentNo
 		return workflow.CurrentNodeReference{}, err
 	}
 	if !saved.Saved {
-		return workflow.CurrentNodeReference{}, fmt.Errorf("queue graph validation: %+v", saved.ValidationErrors)
+		return workflow.CurrentNodeReference{}, fmt.Errorf("queue graph validation: %+v", saved.ValidationResults[workflow.ValidationContextDraft].Errors)
 	}
 	plan, err := task.store.PlanTaskStart(ctx, task.task.ID, task.candidate)
 	if err != nil {
