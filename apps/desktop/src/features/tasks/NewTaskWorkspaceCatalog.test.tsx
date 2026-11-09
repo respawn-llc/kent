@@ -705,8 +705,6 @@ function candidate(taskID: string): TaskSearchResult {
   return {
     key: taskID,
     group: {
-      projectID: "project-1",
-      projectKey: "KENT",
       totalHitCount: 1,
       hits: [
         {

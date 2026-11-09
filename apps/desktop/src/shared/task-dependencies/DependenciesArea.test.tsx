@@ -254,8 +254,6 @@ describe("TaskDependenciesArea", () => {
       {
         key: "candidate",
         group: {
-          projectID: "project-1",
-          projectKey: "KENT",
           taskID: "task-9",
           shortID: "KENT-9",
           workflowID: "workflow-1",

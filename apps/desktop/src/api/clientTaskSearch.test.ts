@@ -71,8 +71,6 @@ describe("ApiClient task search", () => {
       nextOffset: 25,
       groups: [
         {
-          projectID: "project-1",
-          projectKey: "KNT",
           taskID: "task-1",
           shortID: "KNT-1",
           workflowID,
@@ -93,7 +91,7 @@ describe("ApiClient task search", () => {
             },
             {
               ordinal: 2,
-              source: { kind: "comment", commentID: "comment-1" },
+              source: { kind: "comment" },
               literal: {
                 before: "Please ",
                 match: "search",
@@ -194,6 +192,19 @@ describe("ApiClient task search", () => {
     {
       name: "unordered hit ordinals",
       group: create(pb.SearchGroupSchema, { ...group, hits: [secondHit, firstHit] }),
+    },
+    {
+      name: "a Comment hit without identity",
+      group: create(pb.SearchGroupSchema, {
+        ...group,
+        hits: [
+          create(pb.SearchHitSchema, {
+            ordinal: 1,
+            source: { kind: pb.SearchSourceKind.COMMENT },
+            match: { case: "literal", value: { match: "search" } },
+          }),
+        ],
+      }),
     },
   ])("rejects $name", async ({ group }) => {
     const { client } = searchClient(

@@ -72,8 +72,6 @@ function page(taskID: string, nextOffset: number | null): TaskSearchResponse {
     nextOffset,
     groups: [
       {
-        projectID: "project-1",
-        projectKey: "KNT",
         taskID,
         shortID: "KNT-1",
         workflowID: "workflow-1",

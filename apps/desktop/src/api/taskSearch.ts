@@ -14,8 +14,7 @@ export type TaskSearchInput = Readonly<{
   offset?: number | undefined;
 }>;
 
-export type TaskSearchSource =
-  Readonly<{ kind: "short_id" | "title" | "body" }> | Readonly<{ kind: "comment"; commentID: string }>;
+export type TaskSearchSource = Readonly<{ kind: "short_id" | "title" | "body" | "comment" }>;
 
 export type TaskSearchLiteralMatch = Readonly<{
   before: string;
@@ -40,8 +39,6 @@ export type TaskSearchFTS5Hit = Readonly<{
 export type TaskSearchHit = TaskSearchLiteralHit | TaskSearchFTS5Hit;
 
 export type TaskSearchGroup = Readonly<{
-  projectID: string;
-  projectKey: string;
   taskID: string;
   shortID: string;
   workflowID: string;

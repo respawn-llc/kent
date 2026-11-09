@@ -46,8 +46,6 @@ export async function searchTasks(
     mode,
     nextOffset: response.nextOffset ?? null,
     groups: response.groups.map((group) => ({
-      projectID: group.projectId,
-      projectKey: group.projectKey,
       taskID: group.taskId,
       shortID: group.shortId,
       workflowID: group.workflowId,
@@ -61,9 +59,10 @@ export async function searchTasks(
 
 function taskSearchSource(value: SearchSource): TaskSearchSource {
   const kind = taskSearchSourceKind.decode(value.kind);
-  if (kind !== "comment") return { kind };
-  if (value.commentId === undefined) throw new ContractError("Task search Comment identity is required.");
-  return { kind, commentID: value.commentId };
+  if (kind === "comment" && value.commentId === undefined) {
+    throw new ContractError("Task search Comment identity is required.");
+  }
+  return { kind };
 }
 
 function taskSearchHit(value: SearchHitValid): TaskSearchHit {
