@@ -107,7 +107,6 @@ function questionRow(
       ResultSummary: null,
       CondensedText: null,
       Presentation: {
-        ToolName: "ask_question",
         Presentation: "ask_question",
         RenderBehavior: "ask_question",
         IsShell: false,

@@ -15,7 +15,7 @@ it.each([-1n, 0n, 255n, 2147483648n, 3221225477n, 4294967295n])(
       isShell: true,
       shellExitCode,
     });
-    expect(toolPresentation(validate(T.ToolPresentationSchema, value), "exec_command")?.ShellExitCode).toBe(
+    expect(toolPresentation(validate(T.ToolPresentationSchema, value))?.ShellExitCode).toBe(
       Number(shellExitCode),
     );
   },
@@ -80,7 +80,6 @@ it("keeps absent shell exit status absent", () => {
           isShell: true,
         }),
       ),
-      "exec_command",
     )?.ShellExitCode,
   ).toBeNull();
 });
@@ -97,7 +96,6 @@ it("rejects shell statuses outside the exact desktop integer range", () => {
           shellExitCode: 9007199254740992n,
         }),
       ),
-      "exec_command",
     ),
   ).toThrow();
 });

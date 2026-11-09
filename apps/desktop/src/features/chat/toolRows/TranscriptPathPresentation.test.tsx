@@ -21,7 +21,6 @@ it("formats the image label without changing its source or offering Copy", async
       ToolCallID: "image-call",
       ToolName: "view_image",
       Presentation: {
-        ToolName: "view_image",
         Presentation: "default",
         RenderBehavior: "plain",
         IsShell: false,

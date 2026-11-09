@@ -110,7 +110,7 @@ function tool(value: T.ToolStartValid): Payloads["tool_start"] {
     StepID: value.stepId,
     ToolCallID: value.toolCallId,
     ToolName: value.toolName,
-    Presentation: toolPresentation(value.presentation, value.toolName),
+    Presentation: toolPresentation(value.presentation),
   };
 }
 

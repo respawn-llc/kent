@@ -6,7 +6,7 @@ import type {
   ChatPatchPresentation,
   ChatToolPresentation,
 } from "./chatTranscriptTypes";
-import { enumValue, required, safeNumber } from "./chatWire";
+import { enumValue, safeNumber } from "./chatWire";
 import { ContractError } from "./errors";
 
 function presentationKind(value: T.ToolPresentationKind): ChatToolPresentation["Presentation"] {
@@ -17,13 +17,9 @@ function presentationKind(value: T.ToolPresentationKind): ChatToolPresentation["
   });
 }
 
-export function toolPresentation(
-  value: T.ToolPresentationValid | undefined,
-  toolName: string | undefined,
-): ChatToolPresentation | null {
+export function toolPresentation(value: T.ToolPresentationValid | undefined): ChatToolPresentation | null {
   if (value === undefined) return null;
   return {
-    ToolName: required(toolName),
     Presentation: presentationKind(value.presentation),
     RenderBehavior: presentationKind(value.renderBehavior),
     IsShell: value.isShell,

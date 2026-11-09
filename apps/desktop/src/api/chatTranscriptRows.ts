@@ -244,7 +244,7 @@ export function committedRow(value: T.CommittedRowValid): ChatCommittedRow {
           StepID: row.value.stepId,
           ToolCallID: row.value.toolCallId,
           ToolName: row.value.toolName,
-          Presentation: toolPresentation(row.value.presentation, row.value.toolName),
+          Presentation: toolPresentation(row.value.presentation),
         },
       };
     case "reasoningTrace":
@@ -332,7 +332,7 @@ function toolRow(value: T.ToolRowValid): NonNullable<ChatCommittedRow["Tool"]> {
     IsError: value.isError,
     ResultSummary: value.resultSummary ?? null,
     CondensedText: value.condensedText ?? null,
-    Presentation: toolPresentation(value.presentation, value.toolName),
+    Presentation: toolPresentation(value.presentation),
     AnsweredBySessionID: value.answeredBySessionId ?? null,
     AnsweredBySessionShortID: value.answeredBySessionShortId ?? null,
     WebSearch: value.webSearch === undefined ? null : webSearchDetail(value.webSearch),

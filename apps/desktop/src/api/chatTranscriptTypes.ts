@@ -80,7 +80,6 @@ export type ChatPatchPresentation =
       }>[];
     }>;
 export type ChatToolPresentation = Readonly<{
-  ToolName: string;
   Presentation: "default" | "shell" | "ask_question";
   RenderBehavior: string;
   IsShell: boolean;
