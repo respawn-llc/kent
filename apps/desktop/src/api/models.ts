@@ -14,7 +14,6 @@ import type {
 
 export { defaultWorkflowExecutionTargetPolicy } from "./workflowExecutionTarget";
 export type {
-  TaskApproveApplied,
   TaskApproveResponse,
   TaskMoveResponse,
   TaskMovePreviewChoice,

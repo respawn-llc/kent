@@ -230,7 +230,6 @@ export type {
   TaskDependencyMutationResponse,
   TaskDependencyProgress,
   TaskDependencySatisfaction,
-  TaskApproveApplied,
   TaskApproveResponse,
   TaskMoveResponse,
   TaskMovePreviewChoice,

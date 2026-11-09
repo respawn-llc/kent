@@ -92,7 +92,6 @@ describe("task lifecycle client", () => {
     });
     expect(client.approveApproval("11111111-1111-4111-8111-111111111111")).resolves.toMatchObject({
       outcome: "applied",
-      applied: { taskID: "task-1", currentNodes: [{ nodeID: "node-3" }] },
     });
     expect(transport.descriptorCalls[1]?.request).toMatchObject({
       branchName: "task-reopened",

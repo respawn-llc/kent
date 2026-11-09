@@ -69,10 +69,6 @@ export const defaultWorkflowExecutionTargetPolicy: WorkflowExecutionTargetPolicy
   customRef: null,
 };
 
-import type { TaskCurrentNode } from "./models";
-
-export type TaskApproveApplied = Readonly<{ taskID: string; currentNodes: readonly TaskCurrentNode[] }>;
-
 export type WorkflowExecutionTargetActionResponse =
   | Readonly<{ outcome: "applied" }>
   | Readonly<{
@@ -93,10 +89,7 @@ export type TaskResumeResponse =
       selectionRequired: WorkflowExecutionTargetSelectionRequirement;
     }>;
 export type TaskMoveResponse = WorkflowExecutionTargetActionResponse | Readonly<{ outcome: "no_op" }>;
-export type TaskApproveResponse = Readonly<{
-  outcome: "applied";
-  applied: TaskApproveApplied;
-}>;
+export type TaskApproveResponse = Readonly<{ outcome: "applied" }>;
 
 export type TaskMoveRequiredValue = Readonly<{
   nodeKey: string;
@@ -114,7 +107,7 @@ export type TaskMovePreviewChoice = Readonly<{
 
 export type TaskMovePreviewResponse =
   | Readonly<{ outcome: "no_op" }>
-  | Readonly<{ outcome: "direct"; direct: Readonly<Record<string, never>> }>
+  | Readonly<{ outcome: "direct" }>
   | Readonly<{
       outcome: "transition";
       transition: Readonly<{ choices: readonly TaskMovePreviewChoice[] }>;

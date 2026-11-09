@@ -7,7 +7,7 @@ import {
 import { requireUnarySuccess } from "./protobufRpc";
 import { ContractError } from "./errors";
 import { requireWorktreeSuccess } from "./clientWorktree";
-import { taskCurrentNode, taskTargetSelectionRequired } from "./clientTaskProjection";
+import { taskTargetSelectionRequired } from "./clientTaskProjection";
 import { workflowExecutionTargetMode } from "./workflowProtoValues";
 import { throwTaskExecutionFailure } from "./taskExecutionFailure";
 import type {
@@ -149,7 +149,7 @@ export async function previewMoveTask(
     case "noOp":
       return { outcome: "no_op" };
     case "direct":
-      return { outcome: "direct", direct: {} };
+      return { outcome: "direct" };
     case "blocked":
       return {
         outcome: "blocked",
@@ -189,13 +189,7 @@ export async function approveApproval(
   const response = requireUnarySuccess(method, result);
   switch (response.outcome.case) {
     case "applied":
-      return {
-        outcome: "applied",
-        applied: {
-          taskID: response.outcome.value.taskId,
-          currentNodes: response.outcome.value.currentNodes.map(taskCurrentNode),
-        },
-      };
+      return { outcome: "applied" };
     case undefined:
       throw new ContractError("Task Approval outcome is required.");
   }
