@@ -102,7 +102,6 @@ export function taskActivityPage(taskID: string, count: number) {
         activityId: `activity-${taskID}-${index.toString()}`,
         taskId: taskID,
         occurredAt: timestamp(1000 - index),
-        updatedAt: timestamp(1000 - index),
         activity: {
           case: "comment",
           value: {

@@ -6855,7 +6855,6 @@ SELECT
     'comment' AS kind,
     c.id AS source_id,
     c.updated_at_unix_ms AS occurred_at_unix_ms,
-    c.updated_at_unix_ms AS updated_at_unix_ms,
     CAST(NULL AS TEXT) AS session_name
 FROM task_comments c
 WHERE c.task_id = ?3
@@ -6867,7 +6866,6 @@ SELECT
     'session_started' AS kind,
     s.id AS source_id,
     s.created_at_unix_ms AS occurred_at_unix_ms,
-    s.created_at_unix_ms AS updated_at_unix_ms,
     s.name AS session_name
 FROM sessions s
 WHERE s.task_id = ?3
@@ -6887,7 +6885,6 @@ type ListWorkflowTaskActivityRowsRow struct {
 	Kind             string
 	SourceID         string
 	OccurredAtUnixMs int64
-	UpdatedAtUnixMs  int64
 	SessionName      sql.NullString
 }
 
@@ -6906,7 +6903,6 @@ func (q *Queries) ListWorkflowTaskActivityRows(ctx context.Context, arg ListWork
 			&i.Kind,
 			&i.SourceID,
 			&i.OccurredAtUnixMs,
-			&i.UpdatedAtUnixMs,
 			&i.SessionName,
 		), listWorkflowTaskActivityRows, 3); err != nil {
 			return nil, err

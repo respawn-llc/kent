@@ -2688,7 +2688,6 @@ SELECT
     'comment' AS kind,
     c.id AS source_id,
     c.updated_at_unix_ms AS occurred_at_unix_ms,
-    c.updated_at_unix_ms AS updated_at_unix_ms,
     CAST(NULL AS TEXT) AS session_name
 FROM task_comments c
 WHERE c.task_id = sqlc.arg(task_id)
@@ -2700,7 +2699,6 @@ SELECT
     'session_started' AS kind,
     s.id AS source_id,
     s.created_at_unix_ms AS occurred_at_unix_ms,
-    s.created_at_unix_ms AS updated_at_unix_ms,
     s.name AS session_name
 FROM sessions s
 WHERE s.task_id = sqlc.arg(task_id)

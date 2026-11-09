@@ -346,7 +346,6 @@ export const activityResponse = create(taskLifecycle.ActivityListSuccessSchema, 
       activityId: "activity-1",
       taskId: "task-1",
       occurredAt: { seconds: 0n, nanos: 2_000_000 },
-      updatedAt: { seconds: 0n, nanos: 2_000_000 },
       activity: {
         case: "comment",
         value: {

@@ -617,7 +617,6 @@ message ActivityItem {
   string activity_id = 1 [(buf.validate.field).string.min_len = 1];
   string task_id = 2 [(buf.validate.field).string.min_len = 1];
   google.protobuf.Timestamp occurred_at = 3 [(buf.validate.field).required = true];
-  google.protobuf.Timestamp updated_at = 4 [(buf.validate.field).required = true];
   oneof activity {
     option (buf.validate.oneof).required = true;
     Comment comment = 5;

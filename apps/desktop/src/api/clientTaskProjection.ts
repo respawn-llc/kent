@@ -224,7 +224,6 @@ export function taskActivity(value: GeneratedActivity): ActivityItem {
     id: value.activityId,
     taskID: value.taskId,
     occurredAt: timestampMillis(value.occurredAt),
-    updatedAt: timestampMillis(value.updatedAt),
   };
   switch (value.activity.case) {
     case "comment":

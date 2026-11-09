@@ -709,7 +709,6 @@ export type CommentActivityItem = Readonly<{
   type: "comment";
   taskID: string;
   occurredAt: number;
-  updatedAt: number;
   comment: TaskComment;
 }>;
 
@@ -718,7 +717,6 @@ export type SessionStartedActivityItem = Readonly<{
   type: "session_started";
   taskID: string;
   occurredAt: number;
-  updatedAt: number;
   sessionID: string;
   sessionName: string;
 }>;
