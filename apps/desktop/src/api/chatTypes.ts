@@ -197,7 +197,6 @@ export type ChatGoalStreamObservation =
   | Readonly<{ kind: "error"; error: Error }>;
 export type ChatSessionNameMutation = Readonly<{ kind: "set"; name: string }> | Readonly<{ kind: "clear" }>;
 export type ChatSettingsSnapshot = Readonly<{
-  sessionName: string | null;
   settings: ChatSettings;
   session: ChatSettingsSessionFacts;
 }>;

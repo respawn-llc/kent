@@ -141,14 +141,9 @@ func (s *Service) PublishSessionSettings(ctx context.Context, sessionID runtimei
 	if err != nil {
 		return
 	}
-	record, err := s.planner.PersistedSessions.ResolvePersistedSession(ctx, sessionID.String())
-	if err != nil {
-		return
-	}
 	settings := projected.GetSession()
 	err = s.settingsOwner.Changes.Publish(&chatsettingspb.SettingsSnapshot{
-		SessionName: record.Meta.Name,
-		Settings:    settings.Settings,
-		Session:     settings.Session,
+		Settings: settings.Settings,
+		Session:  settings.Session,
 	})
 }

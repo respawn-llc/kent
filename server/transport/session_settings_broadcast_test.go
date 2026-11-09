@@ -62,7 +62,7 @@ func testSessionSettingsBroadcast(t *testing.T, activate bool, activity runtimep
 	}); err != nil {
 		t.Fatal(err)
 	}
-	assertDeliveredSessionSettings(t, clients[0], subscriptions, fixture.ownSessionID, textutil.Value("Review  notes"))
+	assertDeliveredSessionSettings(t, clients, subscriptions, fixture.ownSessionID, textutil.Value("Review  notes"))
 	_, err := clients[0].MutateChatSettings(t.Context(), &settingspb.MutationRequest{
 		Session: &settingspb.SessionTarget{SessionId: requestfixture.Selector(t, fixture.ownSessionID)},
 		Operation: &settingspb.MutationOperation{
@@ -72,14 +72,14 @@ func testSessionSettingsBroadcast(t *testing.T, activate bool, activity runtimep
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertDeliveredSessionSettings(t, clients[0], subscriptions, fixture.ownSessionID, textutil.Value("Review  notes"))
+	assertDeliveredSessionSettings(t, clients, subscriptions, fixture.ownSessionID, textutil.Value("Review  notes"))
 	if err := clients[0].SetSessionName(t.Context(), &runtimepb.SetSessionNameRequest{
 		SessionId: fixture.ownSessionID,
 		Mutation:  &runtimepb.SessionNameMutation{Action: &runtimepb.SessionNameMutation_Clear{Clear: &emptypb.Empty{}}},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	assertDeliveredSessionSettings(t, clients[0], subscriptions, fixture.ownSessionID, nil)
+	assertDeliveredSessionSettings(t, clients, subscriptions, fixture.ownSessionID, nil)
 	view, err := clients[1].GetSessionMainView(t.Context(), &sessionpb.MainViewRequest{SessionId: requestfixture.Selector(t, fixture.ownSessionID)})
 	if err != nil {
 		t.Fatal(err)
@@ -89,9 +89,9 @@ func testSessionSettingsBroadcast(t *testing.T, activate bool, activity runtimep
 	}
 }
 
-func assertDeliveredSessionSettings(t *testing.T, client *remoteclient.Remote, subscriptions []apicontract.ChatSettingsSubscription, sessionID string, name *string) {
+func assertDeliveredSessionSettings(t *testing.T, clients []*remoteclient.Remote, subscriptions []apicontract.ChatSettingsSubscription, sessionID string, name *string) {
 	t.Helper()
-	expected, err := client.ReadChatSettings(t.Context(), &settingspb.ReadRequest{
+	expected, err := clients[0].ReadChatSettings(t.Context(), &settingspb.ReadRequest{
 		Target: &settingspb.ReadRequest_Session{Session: &settingspb.SessionTarget{SessionId: requestfixture.Selector(t, sessionID)}},
 	})
 	if err != nil {
@@ -104,10 +104,18 @@ func assertDeliveredSessionSettings(t *testing.T, client *remoteclient.Remote, s
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !textutil.EqualOptional(snapshot.SessionName, name) ||
-			!proto.Equal(snapshot.Settings, expected.GetSession().Settings) ||
+		if !proto.Equal(snapshot.Settings, expected.GetSession().Settings) ||
 			!proto.Equal(snapshot.Session, expected.GetSession().Session) {
 			t.Fatalf("broadcast did not deliver the authoritative snapshot: %v", snapshot)
+		}
+	}
+	for _, client := range clients {
+		view, err := client.GetSessionMainView(t.Context(), &sessionpb.MainViewRequest{SessionId: requestfixture.Selector(t, sessionID)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !textutil.EqualOptional(view.MainView.Session.SessionName, name) {
+			t.Fatalf("MainView did not deliver the authoritative Session name: %v", view.MainView)
 		}
 	}
 }
