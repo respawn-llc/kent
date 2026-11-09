@@ -136,22 +136,15 @@ func taskQuestion(
 ) (*taskpb.ObserveOutcome, error) {
 	detail := item.GetQuestion()
 	question := detail.GetQuestion()
-	var sessionID string
-	var shortID *int64
-	switch selected := question.GetQuestion().(type) {
-	case *promptpb.ObservationQuestion_Ask:
-		sessionID, shortID = selected.Ask.SessionId, selected.Ask.ShortId
-	case *promptpb.ObservationQuestion_Approval:
-		sessionID, shortID = selected.Approval.SessionId, selected.Approval.ShortId
+	switch question.GetQuestion().(type) {
+	case *promptpb.ObservationQuestion_Ask, *promptpb.ObservationQuestion_Approval:
 	default:
 		return nil, errors.New("task attention has no Question or Approval")
 	}
 	return &taskpb.ObserveOutcome{
 		Outcome: &taskpb.ObserveOutcome_Question{Question: &taskpb.ObserveQuestion{
-			ShortId:   shortID,
-			SessionId: &sessionID,
-			NodeKey:   nodeKey(detail.CurrentNode, keys),
-			Question:  question,
+			NodeKey:  nodeKey(detail.CurrentNode, keys),
+			Question: question,
 		}},
 	}, nil
 }

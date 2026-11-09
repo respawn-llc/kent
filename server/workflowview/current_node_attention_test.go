@@ -84,7 +84,6 @@ func TestAttentionProjectsPendingApprovalAndInterruptedCurrentNode(t *testing.T)
 		detail == nil || detail.CurrentNode == nil ||
 		detail.CurrentNode.NodeId != string(interruptedFixture.agentNodeID) ||
 		detail.CurrentNode.GetSessionId() != interruptedSessionID.String() ||
-		detail.GetSessionId() != interruptedSessionID.String() ||
 		detail.Details == nil || detail.Details.Code != "restart" {
 		t.Fatalf("interrupted attention item = %+v, want Current Node identity", interrupted)
 	}

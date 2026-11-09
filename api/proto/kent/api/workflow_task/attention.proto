@@ -239,10 +239,6 @@ message InterruptedAttention {
     }
   ];
   AttentionCurrentNode current_node = 2 [(buf.validate.field).required = true];
-  optional string session_id = 3 [
-    (buf.validate.field).string.uuid = true,
-    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
-  ];
   optional InterruptedCurrentNodeDetails details = 4;
 }
 

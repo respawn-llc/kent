@@ -208,7 +208,7 @@ func (a *Attention) durableCandidate(ctx context.Context, row sqlitegen.ListWork
 			TaskShortId: row.ShortID,
 			TaskTitle:   row.Title,
 			Detail: &taskpb.AttentionItem_InterruptedCurrentNode{InterruptedCurrentNode: &taskpb.InterruptedAttention{
-				CurrentNode: currentNode, SessionId: currentNode.SessionId, Details: details,
+				CurrentNode: currentNode, Details: details,
 			}},
 			OccurredAt: timestamppb.New(time.UnixMilli(row.OccurredAtUnixMs)),
 		}, nil

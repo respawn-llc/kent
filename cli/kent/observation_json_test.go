@@ -143,7 +143,7 @@ func TestProjectTaskObservationJSONPreservesQuestionNodeAndKeepsDoneEmpty(t *tes
 		TaskId: "response-task", TaskShortId: "T-1",
 		Outcomes: []*taskpb.ObserveOutcome{
 			{Outcome: &taskpb.ObserveOutcome_Done{Done: &taskpb.ObserveDone{SessionId: &sessionID, NodeKey: &nodeKey}}},
-			{Outcome: &taskpb.ObserveOutcome_Question{Question: &taskpb.ObserveQuestion{SessionId: &sessionID, NodeKey: &nodeKey,
+			{Outcome: &taskpb.ObserveOutcome_Question{Question: &taskpb.ObserveQuestion{NodeKey: &nodeKey,
 				Question: observationQuestionForTest(t, serverapi.ObservationQuestion{Approval: &clientui.PendingApproval{
 					ToolCallID: "ask", SessionID: typedSessionID, StepID: questionCommandStepID(),
 					Options:       []clientui.ApprovalOption{{Decision: clientui.ApprovalDecisionAllowOnce}},
