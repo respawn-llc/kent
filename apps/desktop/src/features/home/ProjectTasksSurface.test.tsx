@@ -782,7 +782,7 @@ function withQueryClient(children: React.ReactNode) {
   });
   vi.spyOn(services.api, "resumeTask").mockImplementation(async () => {
     fixture.resumeRequests += 1;
-    return { outcome: "applied", applied: { currentNodes: [] } };
+    return { outcome: "applied" };
   });
   recordProjectObservers(
     services.transport,

@@ -140,17 +140,6 @@ describe("task initiating action controller", () => {
         action,
         response: {
           outcome: "applied",
-          applied: {
-            currentNodes: [
-              {
-                effectiveAssignee: null,
-                effectiveThinking: null,
-                nodeID: "node-1",
-                transitionBranchKey: null,
-                sessionID: null,
-              },
-            ],
-          },
         },
       });
     });
@@ -171,17 +160,6 @@ describe("task initiating action controller", () => {
         action,
         response: {
           outcome: "applied",
-          applied: {
-            currentNodes: [
-              {
-                effectiveAssignee: null,
-                effectiveThinking: null,
-                nodeID: "node-2",
-                transitionBranchKey: null,
-                sessionID: null,
-              },
-            ],
-          },
         },
       };
     });
@@ -206,17 +184,6 @@ describe("task initiating action controller", () => {
         action: firstAction,
         response: {
           outcome: "applied",
-          applied: {
-            currentNodes: [
-              {
-                effectiveAssignee: null,
-                effectiveThinking: null,
-                nodeID: "node-1",
-                transitionBranchKey: null,
-                sessionID: null,
-              },
-            ],
-          },
         },
       });
     });
@@ -475,17 +442,6 @@ function appliedResume(
     action,
     response: {
       outcome: "applied",
-      applied: {
-        currentNodes: [
-          {
-            effectiveAssignee: null,
-            effectiveThinking: null,
-            nodeID: `node-${action.taskID}`,
-            transitionBranchKey: null,
-            sessionID: null,
-          },
-        ],
-      },
     },
   };
 }

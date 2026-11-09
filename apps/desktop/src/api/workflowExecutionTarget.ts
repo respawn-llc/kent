@@ -71,19 +71,10 @@ export const defaultWorkflowExecutionTargetPolicy: WorkflowExecutionTargetPolicy
 
 import type { TaskCurrentNode } from "./models";
 
-export type TaskStartApplied = Readonly<{ currentNodes: readonly TaskCurrentNode[] }>;
-export type TaskResumeApplied = Readonly<{ currentNodes: readonly TaskCurrentNode[] }>;
-
-export type TaskMoveApplied = Readonly<{ currentNodes: readonly TaskCurrentNode[] }>;
-export type TaskMoveNoOp = Readonly<{ currentNodes: readonly TaskCurrentNode[] }>;
-
 export type TaskApproveApplied = Readonly<{ taskID: string; currentNodes: readonly TaskCurrentNode[] }>;
 
-export type WorkflowExecutionTargetActionResponse<TApplied> =
-  | Readonly<{
-      outcome: "applied";
-      applied: TApplied;
-    }>
+export type WorkflowExecutionTargetActionResponse =
+  | Readonly<{ outcome: "applied" }>
   | Readonly<{
       outcome: "selection_required";
       selectionRequired: WorkflowExecutionTargetSelectionRequirement;
@@ -93,16 +84,15 @@ export type WorkflowExecutionTargetActionResponse<TApplied> =
       unsatisfiedDependencyCount: number;
     }>;
 
-export type TaskStartResponse = WorkflowExecutionTargetActionResponse<TaskStartApplied>;
+export type TaskStartResponse = WorkflowExecutionTargetActionResponse;
 export type TaskResumeResponse =
-  | Readonly<{ outcome: "applied"; applied: TaskResumeApplied }>
-  | Readonly<{ outcome: "no_op"; noOp: TaskResumeApplied }>
+  | Readonly<{ outcome: "applied" }>
+  | Readonly<{ outcome: "no_op" }>
   | Readonly<{
       outcome: "selection_required";
       selectionRequired: WorkflowExecutionTargetSelectionRequirement;
     }>;
-export type TaskMoveResponse =
-  WorkflowExecutionTargetActionResponse<TaskMoveApplied> | Readonly<{ outcome: "no_op"; noOp: TaskMoveNoOp }>;
+export type TaskMoveResponse = WorkflowExecutionTargetActionResponse | Readonly<{ outcome: "no_op" }>;
 export type TaskApproveResponse = Readonly<{
   outcome: "applied";
   applied: TaskApproveApplied;
@@ -123,7 +113,7 @@ export type TaskMovePreviewChoice = Readonly<{
 }>;
 
 export type TaskMovePreviewResponse =
-  | Readonly<{ outcome: "no_op"; noOp: TaskMoveNoOp }>
+  | Readonly<{ outcome: "no_op" }>
   | Readonly<{ outcome: "direct"; direct: Readonly<Record<string, never>> }>
   | Readonly<{
       outcome: "transition";

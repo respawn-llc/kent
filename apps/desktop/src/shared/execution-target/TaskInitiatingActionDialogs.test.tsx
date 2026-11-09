@@ -53,8 +53,8 @@ describe("TaskInitiatingActionDialogs", () => {
       await act(async () => {
         completion.resolve(
           action.kind === "start"
-            ? { kind: "start", action, response: { outcome: "applied", applied: { currentNodes: [] } } }
-            : { kind: "resume", action, response: { outcome: "applied", applied: { currentNodes: [] } } },
+            ? { kind: "start", action, response: { outcome: "applied" } }
+            : { kind: "resume", action, response: { outcome: "applied" } },
         );
       });
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -462,7 +462,6 @@ function appliedMove(action: TaskInitiatingAction | undefined): TaskInitiatingAc
     action: requireMove(action ?? startTaskInitiatingAction("invalid")),
     response: {
       outcome: "applied",
-      applied: { currentNodes: [] },
     },
   };
 }

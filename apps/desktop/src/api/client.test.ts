@@ -100,9 +100,6 @@ describe("ApiClient", () => {
     expect(transport.descriptorCalls[0]?.descriptor).toBe(ServerService.method.getReadiness);
     expect(client.startTask({ taskID: "task-1" })).resolves.toMatchObject({
       outcome: "applied",
-      applied: {
-        currentNodes: [{ nodeID: "node-1", transitionBranchKey: null, sessionID: null }],
-      },
     });
     const startCall = transport.descriptorCalls.find(
       (call) => call.descriptor === taskLifecycle.TaskLifecycleService.method.start,

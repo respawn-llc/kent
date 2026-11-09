@@ -116,7 +116,7 @@ it("resumes another Board card while the first Resume remains pending", async ()
     await waitFor(() => {
       expect(resume.mock.calls.map(([input]) => input.taskID)).toEqual(["task-a", "task-b"]);
     });
-    const applied: TaskResumeResponse = { outcome: "applied", applied: { currentNodes: [] } };
+    const applied: TaskResumeResponse = { outcome: "applied" };
     await act(async () => {
       b.resolve(applied);
     });

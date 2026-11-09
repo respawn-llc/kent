@@ -76,10 +76,7 @@ export async function startTask(transport: RpcTransport, input: TaskStartInput):
   const response = requireWorktreeSuccess(method, result);
   switch (response.outcome.case) {
     case "applied":
-      return {
-        outcome: "applied",
-        applied: { currentNodes: response.outcome.value.currentNodes.map(taskCurrentNode) },
-      };
+      return { outcome: "applied" };
     case "selectionRequired":
       return {
         outcome: "selection_required",
@@ -118,19 +115,9 @@ export async function moveTask(transport: RpcTransport, input: TaskMoveInput): P
   const response = requireWorktreeSuccess(method, result);
   switch (response.outcome.case) {
     case "noOp":
-      return {
-        outcome: "no_op",
-        noOp: {
-          currentNodes: response.outcome.value.currentNodes.map(taskCurrentNode),
-        },
-      };
+      return { outcome: "no_op" };
     case "applied":
-      return {
-        outcome: "applied",
-        applied: {
-          currentNodes: response.outcome.value.currentNodes.map(taskCurrentNode),
-        },
-      };
+      return { outcome: "applied" };
     case "selectionRequired":
       return {
         outcome: "selection_required",
@@ -160,10 +147,7 @@ export async function previewMoveTask(
   const response = requireUnarySuccess(method, result);
   switch (response.outcome.case) {
     case "noOp":
-      return {
-        outcome: "no_op",
-        noOp: { currentNodes: response.outcome.value.currentNodes.map(taskCurrentNode) },
-      };
+      return { outcome: "no_op" };
     case "direct":
       return { outcome: "direct", direct: {} };
     case "blocked":
@@ -237,15 +221,9 @@ export async function resumeTask(
   const response = requireWorktreeSuccess(method, result);
   switch (response.outcome.case) {
     case "applied":
-      return {
-        outcome: "applied",
-        applied: { currentNodes: response.outcome.value.currentNodes.map(taskCurrentNode) },
-      };
+      return { outcome: "applied" };
     case "noOp":
-      return {
-        outcome: "no_op",
-        noOp: { currentNodes: response.outcome.value.currentNodes.map(taskCurrentNode) },
-      };
+      return { outcome: "no_op" };
     case "selectionRequired":
       return {
         outcome: "selection_required",
