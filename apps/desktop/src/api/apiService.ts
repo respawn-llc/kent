@@ -32,7 +32,6 @@ import type {
   CommentPage,
   CreatedTaskSummary,
   PendingAsk,
-  ProjectMutationBinding,
   ProjectDeleteResponse,
   ProjectEdit,
   ProjectMutationResponse,
@@ -126,7 +125,7 @@ export interface ApiService {
     displayName: string,
     projectKey: string,
     workspaceRoot: string,
-  ): Promise<ProjectMutationBinding>;
+  ): Promise<Readonly<{ projectID: string }>>;
   attachWorkspace(projectID: string, workspaceRoot: string): Promise<ProjectWorkspaceAttachResponse>;
   updateProject(projectID: string, displayName: string, projectKey?: string): Promise<void>;
   setDefaultWorkspace(projectID: string, workspaceID: string): Promise<ProjectMutationResponse>;
@@ -178,7 +177,7 @@ export interface ApiService {
   listTasks(input: TaskListInput): Promise<TaskListPage>;
   getProjectTaskGroupCounts(input: ProjectTaskGroupCountsInput): Promise<ProjectTaskGroupCounts>;
   searchTasks(input: TaskSearchInput, signal?: AbortSignal): Promise<TaskSearchResponse>;
-  updateTask(input: TaskEditInput): Promise<string>;
+  updateTask(input: TaskEditInput): Promise<void>;
   startTask(input: TaskStartInput): Promise<TaskStartResponse>;
   moveTask(input: TaskMoveInput): Promise<TaskMoveResponse>;
   previewMoveTask(taskID: string, targetNodeID: string): Promise<TaskMovePreviewResponse>;

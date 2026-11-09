@@ -155,7 +155,6 @@ export type ProjectDeleteBlocker = Readonly<{
 }>;
 
 export type ProjectDeleteResponse = Readonly<{
-  projectID: string;
   deleted: boolean;
   blockers: readonly ProjectDeleteBlocker[];
 }>;

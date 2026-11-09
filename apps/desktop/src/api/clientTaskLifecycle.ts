@@ -22,7 +22,7 @@ import type {
 import { newSetupOperationID } from "./setupOperationID";
 import type { RpcTransport } from "./transport";
 
-export async function updateTask(transport: RpcTransport, input: TaskEditInput): Promise<string> {
+export async function updateTask(transport: RpcTransport, input: TaskEditInput): Promise<void> {
   const method = TaskLifecycleService.method.update;
   const result = await transport.callDescriptor(
     method,
@@ -33,8 +33,7 @@ export async function updateTask(transport: RpcTransport, input: TaskEditInput):
       sourceWorkspaceId: input.sourceWorkspaceID,
     }),
   );
-  const { task } = requireUnarySuccess(method, result);
-  return task.id;
+  requireUnarySuccess(method, result);
 }
 
 export async function deleteTask(transport: RpcTransport, taskID: string): Promise<TaskDeleteResponse> {

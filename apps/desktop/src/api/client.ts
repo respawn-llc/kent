@@ -321,7 +321,7 @@ export class ApiClient implements ApiService {
     return taskSearch.searchTasks(this.#transport, input, signal);
   }
 
-  async updateTask(input: TaskEditInput): Promise<string> {
+  async updateTask(input: TaskEditInput): Promise<void> {
     return taskLifecycle.updateTask(this.#transport, input);
   }
 

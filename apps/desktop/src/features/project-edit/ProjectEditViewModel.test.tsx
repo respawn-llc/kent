@@ -358,7 +358,7 @@ it("finishes Delete after navigation without taking over the replacement destina
   navigatorClose.mockReturnValue("stale");
   view.unmount();
   await act(async () => {
-    response.resolve({ projectID: project.projectID, deleted: true, blockers: [] });
+    response.resolve({ deleted: true, blockers: [] });
     await response.promise;
   });
   expect(view.openHome).not.toHaveBeenCalled();
