@@ -34,7 +34,58 @@ function detailClient(dependencies: read.TaskDependencies) {
   );
 }
 
+async function expectRejected(promise: Promise<unknown>): Promise<void> {
+  return promise.then(
+    () => {
+      throw new Error("Expected the generated response contract to reject the mutation result.");
+    },
+    (error: unknown) => {
+      expect(error).toBeInstanceOf(Error);
+    },
+  );
+}
+
 describe("task dependency client contract", () => {
+  it("rejects mutation outcomes that violate the generated response contract", async () => {
+    for (const { add, outcome } of [
+      { add: true, outcome: lifecycle.DependencyMutationOutcome.REMOVED },
+      { add: false, outcome: lifecycle.DependencyMutationOutcome.ADDED },
+      { add: true, outcome: lifecycle.DependencyMutationOutcome.UNSPECIFIED },
+      { add: false, outcome: lifecycle.DependencyMutationOutcome.UNSPECIFIED },
+    ]) {
+      const success = create(lifecycle.DependencyMutationSuccessSchema, {
+        outcome,
+        blockerTaskId: "task-1",
+        blockerShortId: "KENT-1",
+        blockedTaskId: "task-2",
+        blockedShortId: "KENT-2",
+      });
+      const transport = new FakeRpcTransport(
+        add
+          ? [
+              {
+                descriptor: lifecycle.TaskDependencyService.method.add,
+                result: create(lifecycle.DependencyAddResultSchema, {
+                  outcome: { case: "success", value: success },
+                }),
+              },
+            ]
+          : [
+              {
+                descriptor: lifecycle.TaskDependencyService.method.remove,
+                result: create(lifecycle.DependencyRemoveResultSchema, {
+                  outcome: { case: "success", value: success },
+                }),
+              },
+            ],
+      );
+      const client = new ApiClient(transport, unexpectedProjectOverflow);
+      await expectRejected(
+        add ? client.addTaskDependency("task-1", "task-2") : client.removeTaskDependency("task-1", "task-2"),
+      );
+    }
+  });
+
   it("projects detail availability and server-owned satisfaction", async () => {
     const client = detailClient(
       create(read.TaskDependenciesSchema, {
