@@ -30,7 +30,7 @@ import (
 var ErrHeadlessGoalSession = errors.New("headless runs cannot continue sessions with goals; clear the goal first")
 
 type promptHistoryStore interface {
-	RecordPromptHistoryEntry(ctx context.Context, entry metadata.PromptHistoryEntry) (metadata.PromptHistoryRecord, error)
+	RecordPromptHistoryEntry(ctx context.Context, entry metadata.PromptHistoryEntry) error
 }
 
 type LiveRunObserver interface {
@@ -444,7 +444,7 @@ func (r *headlessPromptRuntime) Complete(timeout time.Duration) (response *runpr
 		err = errors.Join(err, r.plan.CloseWithFailure(err != nil))
 	}()
 	if r.history != nil {
-		if _, err := r.history.RecordPromptHistoryEntry(r.ctx, metadata.PromptHistoryEntry{
+		if err := r.history.RecordPromptHistoryEntry(r.ctx, metadata.PromptHistoryEntry{
 			SessionID: r.plan.sessionID, Text: r.plan.PromptHistoryText(r.prompt),
 		}); err != nil {
 			return nil, err

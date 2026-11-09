@@ -153,7 +153,7 @@ func (s *Service) SubmitLiveSteer(ctx context.Context, queueItemID string, prepa
 		item, handle, accepted, err = engine.QueueUserMessageForActiveRunWithObservation(ctx, queueItemID, prepared.Text, observerCtx, accept)
 	}
 	if accepted {
-		if _, historyErr := s.recordPromptHistory(ctx, prepared.Identity.ID.String(), prepared.HistoryText()); historyErr != nil {
+		if historyErr := s.recordPromptHistory(ctx, prepared.Identity.ID.String(), prepared.HistoryText()); historyErr != nil {
 			engine.ReportPromptHistoryPersistError(historyErr.Error())
 		}
 	}

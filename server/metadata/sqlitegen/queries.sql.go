@@ -3114,7 +3114,7 @@ func (q *Queries) InsertProjectWorkflowLink(ctx context.Context, arg InsertProje
 	return err
 }
 
-const insertSessionPromptHistoryEntry = `-- name: InsertSessionPromptHistoryEntry :one
+const insertSessionPromptHistoryEntry = `-- name: InsertSessionPromptHistoryEntry :exec
 INSERT INTO session_prompt_history_entries (
     session_id,
     text,
@@ -3124,11 +3124,6 @@ INSERT INTO session_prompt_history_entries (
     ?2,
     ?3
 )
-RETURNING
-    sequence,
-    session_id,
-    text,
-    created_at_unix_ms
 `
 
 type InsertSessionPromptHistoryEntryParams struct {
@@ -3137,17 +3132,10 @@ type InsertSessionPromptHistoryEntryParams struct {
 	CreatedAtUnixMs int64
 }
 
-func (q *Queries) InsertSessionPromptHistoryEntry(ctx context.Context, arg InsertSessionPromptHistoryEntryParams) (SessionPromptHistoryEntry, error) {
-	row := q.db.QueryRowContext(ctx, insertSessionPromptHistoryEntry, arg.SessionID, arg.Text, arg.CreatedAtUnixMs)
-	var i SessionPromptHistoryEntry
-	err := recordQueryError(ctx, row.Scan(
-		&i.Sequence,
-		&i.SessionID,
-		&i.Text,
-		&i.CreatedAtUnixMs,
-	), insertSessionPromptHistoryEntry, 3)
-
-	return i, err
+func (q *Queries) InsertSessionPromptHistoryEntry(ctx context.Context, arg InsertSessionPromptHistoryEntryParams) error {
+	_, err := q.db.ExecContext(ctx, insertSessionPromptHistoryEntry, arg.SessionID, arg.Text, arg.CreatedAtUnixMs)
+	err = recordQueryError(ctx, err, insertSessionPromptHistoryEntry, 3)
+	return err
 }
 
 const insertTask = `-- name: InsertTask :exec

@@ -62,14 +62,14 @@ type recordingPromptHistoryStore struct {
 	recorded chan metadata.PromptHistoryEntry
 }
 
-func (s *recordingPromptHistoryStore) RecordPromptHistoryEntry(_ context.Context, entry metadata.PromptHistoryEntry) (metadata.PromptHistoryRecord, error) {
+func (s *recordingPromptHistoryStore) RecordPromptHistoryEntry(_ context.Context, entry metadata.PromptHistoryEntry) error {
 	s.mu.Lock()
 	s.entries = append(s.entries, entry)
 	s.mu.Unlock()
 	if s.recorded != nil {
 		s.recorded <- entry
 	}
-	return metadata.PromptHistoryRecord{}, nil
+	return nil
 }
 
 func TestRunPromptActiveContinuationWaitsForAcceptingExecution(t *testing.T) {
@@ -165,13 +165,13 @@ type gatedPromptHistoryStore struct {
 	releaseOnce sync.Once
 }
 
-func (s *gatedPromptHistoryStore) RecordPromptHistoryEntry(ctx context.Context, _ metadata.PromptHistoryEntry) (metadata.PromptHistoryRecord, error) {
+func (s *gatedPromptHistoryStore) RecordPromptHistoryEntry(ctx context.Context, _ metadata.PromptHistoryEntry) error {
 	s.startedOnce.Do(func() { close(s.started) })
 	select {
 	case <-s.release:
-		return metadata.PromptHistoryRecord{}, nil
+		return nil
 	case <-ctx.Done():
-		return metadata.PromptHistoryRecord{}, ctx.Err()
+		return ctx.Err()
 	}
 }
 
@@ -183,8 +183,8 @@ type failingPromptHistoryStore struct {
 	err error
 }
 
-func (s failingPromptHistoryStore) RecordPromptHistoryEntry(context.Context, metadata.PromptHistoryEntry) (metadata.PromptHistoryRecord, error) {
-	return metadata.PromptHistoryRecord{}, s.err
+func (s failingPromptHistoryStore) RecordPromptHistoryEntry(context.Context, metadata.PromptHistoryEntry) error {
+	return s.err
 }
 
 type fixedSessionExecutionTargetResolver struct {

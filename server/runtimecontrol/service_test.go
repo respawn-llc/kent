@@ -239,7 +239,7 @@ func mustQueueRuntimeControlMessage(t *testing.T, engine *runtime.Engine, text s
 
 type runtimeControlPromptHistoryStore struct {
 	mu            sync.Mutex
-	records       []metadata.PromptHistoryRecord
+	records       []metadata.PromptHistoryEntry
 	recordErr     error
 	recordCtxErr  error
 	recordEntered chan struct{}
@@ -253,14 +253,14 @@ func newRuntimeControlPromptHistoryStore(sessionID string) *runtimeControlPrompt
 	return store
 }
 
-func (s *runtimeControlPromptHistoryStore) RecordPromptHistoryEntry(ctx context.Context, entry metadata.PromptHistoryEntry) (metadata.PromptHistoryRecord, error) {
+func (s *runtimeControlPromptHistoryStore) RecordPromptHistoryEntry(ctx context.Context, entry metadata.PromptHistoryEntry) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.recordErr != nil {
-		return metadata.PromptHistoryRecord{}, s.recordErr
+		return s.recordErr
 	}
 	if s.recordCtxErr != nil && ctx.Err() != nil {
-		return metadata.PromptHistoryRecord{}, s.recordCtxErr
+		return s.recordCtxErr
 	}
 	if s.recordEntered != nil {
 		close(s.recordEntered)
@@ -269,16 +269,10 @@ func (s *runtimeControlPromptHistoryStore) RecordPromptHistoryEntry(ctx context.
 	if s.recordRelease != nil {
 		<-s.recordRelease
 	}
-	record := metadata.PromptHistoryRecord{
-		Sequence:  int64(len(s.records) + 1),
-		SessionID: entry.SessionID,
-		Text:      entry.Text,
-		CreatedAt: entry.CreatedAt,
-	}
-	s.records = append(s.records, record)
+	s.records = append(s.records, entry)
 	close(s.changed)
 	s.changed = make(chan struct{})
-	return record, nil
+	return nil
 }
 
 func (s *runtimeControlPromptHistoryStore) SetRecordError(err error) {

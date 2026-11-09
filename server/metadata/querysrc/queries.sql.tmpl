@@ -2535,7 +2535,7 @@ WHERE worktree_id = sqlc.arg(worktree_id)
 ORDER BY id ASC
 LIMIT sqlc.arg(page_size);
 
--- name: InsertSessionPromptHistoryEntry :one
+-- name: InsertSessionPromptHistoryEntry :exec
 INSERT INTO session_prompt_history_entries (
     session_id,
     text,
@@ -2544,12 +2544,7 @@ INSERT INTO session_prompt_history_entries (
     sqlc.arg(session_id),
     sqlc.arg(text),
     sqlc.arg(created_at_unix_ms)
-)
-RETURNING
-    sequence,
-    session_id,
-    text,
-    created_at_unix_ms;
+);
 
 -- name: ListSessionPromptHistoryText :many
 SELECT text

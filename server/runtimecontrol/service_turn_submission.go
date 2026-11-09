@@ -125,7 +125,7 @@ func (s *Service) recordAcceptedUserTurnHistory(
 	sessionID string,
 	projection PreparedUserTurn,
 ) error {
-	if _, err := s.recordPromptHistory(context.Background(), sessionID, projection.HistoryText); err != nil {
+	if err := s.recordPromptHistory(context.Background(), sessionID, projection.HistoryText); err != nil {
 		reportErr := s.withRuntime(context.Background(), sessionID, func(_ context.Context, engine *runtime.Engine) error {
 			engine.ReportPromptHistoryPersistError(err.Error())
 			return nil
