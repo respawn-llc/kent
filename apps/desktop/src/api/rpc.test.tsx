@@ -249,7 +249,7 @@ describe("RpcWebSocketTransport", () => {
     const transport = createRpcTransport("ws://127.0.0.1:53082/rpc");
     const method = QuestionService.method.listPending;
     const sessionID = "33333333-3333-4333-8333-333333333333";
-    const target = { projectID: "project-a", sessionID };
+    const target = { sessionID };
     const answer = transport.callDescriptorAttachedSession(
       target,
       method,

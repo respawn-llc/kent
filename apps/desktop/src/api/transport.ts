@@ -49,9 +49,6 @@ export type ProjectAttachment = Readonly<{
 }>;
 
 export type SessionAttachment = Readonly<{
-  projectID: string;
-  workspaceID: string;
-  workspaceRoot: string;
   sessionID: string;
 }>;
 export type SessionAttachmentTarget = Readonly<{ sessionID: string }>;
