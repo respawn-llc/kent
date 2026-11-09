@@ -550,16 +550,6 @@ export type TaskDependencies = Readonly<{
   directions: readonly TaskDependencyDirectionProjection[];
 }>;
 
-export type TaskDependencyMutationOutcome = "added" | "already_present" | "removed" | "already_absent";
-
-export type TaskDependencyMutationResponse = Readonly<{
-  outcome: TaskDependencyMutationOutcome;
-  blockerTaskID: string;
-  blockerShortID: string;
-  blockedTaskID: string;
-  blockedShortID: string;
-}>;
-
 export type TaskDependencyListDirection = Omit<TaskDependencyDirectionProjection, "addAvailability">;
 
 export type TaskDependencyListResponse = Readonly<{

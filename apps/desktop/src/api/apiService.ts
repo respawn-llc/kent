@@ -49,7 +49,6 @@ import type {
   TaskDeleteResponse,
   TaskDependencyDirection,
   TaskDependencyListResponse,
-  TaskDependencyMutationResponse,
   TaskMoveResponse,
   TaskResumeResponse,
   TaskMovePreviewResponse,
@@ -168,8 +167,8 @@ export interface ApiService {
   listAttention(pageToken: string | null): Promise<AttentionPage>;
   listTaskAttention(taskID: string): Promise<TaskAttention>;
   createTask(input: TaskMutationInput): Promise<CreatedTaskSummary>;
-  addTaskDependency(blockerTaskID: string, blockedTaskID: string): Promise<TaskDependencyMutationResponse>;
-  removeTaskDependency(blockerTaskID: string, blockedTaskID: string): Promise<TaskDependencyMutationResponse>;
+  addTaskDependency(blockerTaskID: string, blockedTaskID: string): Promise<void>;
+  removeTaskDependency(blockerTaskID: string, blockedTaskID: string): Promise<void>;
   listTaskDependencies(
     taskID: string,
     direction?: TaskDependencyDirection,

@@ -18,7 +18,6 @@ import {
   CreateSelectionReason,
   InitialBranchErrorReason,
   ExecutionTargetResolutionCode,
-  DependencyMutationOutcome,
   DependencyErrorReason,
   CommentAuthorKind,
 } from "@app/server-api-contract/gen/kent/api/workflow_task/lifecycle_pb";
@@ -153,13 +152,6 @@ export const taskDependencyDirection = workflowEnum([
 export const taskDependencySatisfaction = workflowEnum([
   [DependencySatisfaction.SATISFIED, "satisfied"],
   [DependencySatisfaction.UNSATISFIED, "unsatisfied"],
-]);
-
-export const taskDependencyMutationOutcome = workflowEnum([
-  [DependencyMutationOutcome.ADDED, "added"],
-  [DependencyMutationOutcome.ALREADY_PRESENT, "already_present"],
-  [DependencyMutationOutcome.REMOVED, "removed"],
-  [DependencyMutationOutcome.ALREADY_ABSENT, "already_absent"],
 ]);
 
 export const taskDependencyErrorReason = workflowEnum([

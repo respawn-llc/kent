@@ -110,22 +110,8 @@ describe("TaskDependenciesArea", () => {
   beforeEach(() => {
     searchFixture.results = [];
     services = createTestServices([]);
-    vi.spyOn(services.api, "addTaskDependency").mockImplementation(async (blockerTaskID, blockedTaskID) => ({
-      outcome: "added",
-      blockerTaskID,
-      blockedTaskID,
-      blockerShortID: "KNT-2",
-      blockedShortID: "KNT-1",
-    }));
-    vi.spyOn(services.api, "removeTaskDependency").mockImplementation(
-      async (blockerTaskID, blockedTaskID) => ({
-        outcome: "removed",
-        blockerTaskID,
-        blockedTaskID,
-        blockerShortID: "KNT-2",
-        blockedShortID: "KNT-1",
-      }),
-    );
+    vi.spyOn(services.api, "addTaskDependency").mockResolvedValue(undefined);
+    vi.spyOn(services.api, "removeTaskDependency").mockResolvedValue(undefined);
   });
 
   it("keeps both empty directions actionable without progress", () => {

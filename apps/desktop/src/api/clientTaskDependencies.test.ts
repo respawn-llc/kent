@@ -35,41 +35,6 @@ function detailClient(dependencies: read.TaskDependencies) {
 }
 
 describe("task dependency client contract", () => {
-  it("rejects outcomes belonging to the opposite dependency mutation", async () => {
-    for (const add of [true, false]) {
-      const value = create(lifecycle.DependencyMutationSuccessSchema, {
-        outcome: add
-          ? lifecycle.DependencyMutationOutcome.REMOVED
-          : lifecycle.DependencyMutationOutcome.ADDED,
-        blockerTaskId: "task-1",
-        blockerShortId: "KENT-1",
-        blockedTaskId: "task-2",
-        blockedShortId: "KENT-2",
-      });
-      const transport = new FakeRpcTransport(
-        add
-          ? [
-              {
-                descriptor: lifecycle.TaskDependencyService.method.add,
-                result: create(lifecycle.DependencyAddResultSchema, { outcome: { case: "success", value } }),
-              },
-            ]
-          : [
-              {
-                descriptor: lifecycle.TaskDependencyService.method.remove,
-                result: create(lifecycle.DependencyRemoveResultSchema, {
-                  outcome: { case: "success", value },
-                }),
-              },
-            ],
-      );
-      const client = new ApiClient(transport, unexpectedProjectOverflow);
-      expect(
-        add ? client.addTaskDependency("task-1", "task-2") : client.removeTaskDependency("task-1", "task-2"),
-      ).rejects.toThrow();
-    }
-  });
-
   it("projects detail availability and server-owned satisfaction", async () => {
     const client = detailClient(
       create(read.TaskDependenciesSchema, {
@@ -183,15 +148,14 @@ describe("task dependency client contract", () => {
       },
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
-    expect(client.addTaskDependency("task-1", "task-2")).resolves.toMatchObject({
-      outcome: "added",
-      blockerTaskID: "task-1",
-      blockedTaskID: "task-2",
-    });
-    expect(client.removeTaskDependency("task-1", "task-2")).resolves.toMatchObject({
-      outcome: "removed",
-    });
-    expect(client.listTaskDependencies("task-2", "blocked-by")).resolves.toMatchObject({
+    const [added, removed, dependencies] = await Promise.all([
+      client.addTaskDependency("task-1", "task-2"),
+      client.removeTaskDependency("task-1", "task-2"),
+      client.listTaskDependencies("task-2", "blocked-by"),
+    ]);
+    expect(added).toBeUndefined();
+    expect(removed).toBeUndefined();
+    expect(dependencies).toMatchObject({
       taskID: "task-2",
       shortID: "KENT-2",
       directions: [

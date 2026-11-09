@@ -227,7 +227,6 @@ export type {
   TaskDependencyDirectionProjection,
   TaskDependencyItem,
   TaskDependencyListResponse,
-  TaskDependencyMutationResponse,
   TaskDependencyProgress,
   TaskDependencySatisfaction,
   TaskApproveResponse,

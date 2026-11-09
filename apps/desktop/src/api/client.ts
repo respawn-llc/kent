@@ -67,7 +67,6 @@ import type {
   TaskDeleteResponse,
   TaskDependencyDirection,
   TaskDependencyListResponse,
-  TaskDependencyMutationResponse,
   TaskApproveResponse,
   TaskMoveResponse,
   TaskMovePreviewResponse,
@@ -288,17 +287,11 @@ export class ApiClient implements ApiService {
     return workflowLabels.createTask(this.#transport, input);
   }
 
-  async addTaskDependency(
-    blockerTaskID: string,
-    blockedTaskID: string,
-  ): Promise<TaskDependencyMutationResponse> {
+  async addTaskDependency(blockerTaskID: string, blockedTaskID: string): Promise<void> {
     return taskDependencies.addTaskDependency(this.#transport, blockerTaskID, blockedTaskID);
   }
 
-  async removeTaskDependency(
-    blockerTaskID: string,
-    blockedTaskID: string,
-  ): Promise<TaskDependencyMutationResponse> {
+  async removeTaskDependency(blockerTaskID: string, blockedTaskID: string): Promise<void> {
     return taskDependencies.removeTaskDependency(this.#transport, blockerTaskID, blockedTaskID);
   }
 
