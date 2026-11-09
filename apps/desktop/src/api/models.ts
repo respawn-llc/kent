@@ -393,14 +393,8 @@ export type WorkflowGraphSaveImpact = Readonly<{
   removedNodeCount: number;
   removedTransitionGroupCount: number;
   removedEdgeCount: number;
-  removedEntities: readonly WorkflowGraphEntityReference[];
   nodeTaskReferenceCount: number;
   edgeTaskReferenceCount: number;
-  activeCurrentNodeCount: number;
-  pendingApprovalCount: number;
-  startNodeChangeCount: number;
-  lastTerminalChangeCount: number;
-  taskReferencedNodeKindChangeCount: number;
 }>;
 
 export type WorkflowGraphSaveBlocker = Readonly<{

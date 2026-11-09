@@ -462,14 +462,8 @@ it("completes an accepted Save and invalidates saved content after the destinati
       removedNodeCount: 0,
       removedTransitionGroupCount: 0,
       removedEdgeCount: 0,
-      removedEntities: [],
       nodeTaskReferenceCount: 0,
       edgeTaskReferenceCount: 0,
-      activeCurrentNodeCount: 0,
-      pendingApprovalCount: 0,
-      startNodeChangeCount: 0,
-      lastTerminalChangeCount: 0,
-      taskReferencedNodeKindChangeCount: 0,
     },
   };
   vi.spyOn(view.services.api, "previewWorkflowGraphSave").mockResolvedValue(preview);

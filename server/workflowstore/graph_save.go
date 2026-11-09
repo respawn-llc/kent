@@ -92,9 +92,8 @@ type WorkflowGraphSavePlan struct {
 	GraphChanged      bool
 	MetadataChanged   bool
 	Structural        workflowGraphSaveStructuralDescriptor
-	Removed           removedWorkflowGraphRows
 	Impact            WorkflowGraphSaveImpact
-	EditPolicy        WorkflowGraphEditPolicyResult
+	EditPolicyImpact  WorkflowGraphEditPolicyImpact
 	Blockers          []WorkflowGraphSaveBlocker
 	Definition        workflow.Definition
 	Record            WorkflowRecord
@@ -228,9 +227,8 @@ func (s *Store) planWorkflowGraphSave(ctx context.Context, q *sqlitegen.Queries,
 		if err != nil {
 			return WorkflowGraphSavePlan{}, err
 		}
-		plan.Removed = structural.Removed
 		plan.Impact = evaluation.Impact
-		plan.EditPolicy = evaluation.EditPolicy
+		plan.EditPolicyImpact = evaluation.EditPolicy.Impact
 	}
 	plan.ValidationResults = workflowscript.EvaluateDefinition(def, []workflow.ValidationContext{
 		workflow.ValidationContextDraft,
@@ -306,16 +304,15 @@ func (s *Store) saveWorkflowGraph(ctx context.Context, req WorkflowGraphSaveRequ
 	blockers := workflowGraphSaveBlockers(req, evaluation)
 	blockers = append(blockers, evaluation.EditPolicy.Blockers...)
 	if len(blockers) > 0 {
-		plan.Removed = plan.Structural.Removed
 		plan.Impact = evaluation.Impact
-		plan.EditPolicy = evaluation.EditPolicy
+		plan.EditPolicyImpact = evaluation.EditPolicy.Impact
 		plan.Blockers = blockers
 		return plan.workflowGraphSaveResult(false), nil
 	}
 
 	version := plan.Version
 	if plan.GraphChanged {
-		if err := applyWorkflowGraphSave(ctx, q, plan.WorkflowID, plan.current, plan.Prepared, plan.Removed); err != nil {
+		if err := applyWorkflowGraphSave(ctx, q, plan.WorkflowID, plan.current, plan.Prepared, plan.Structural.Removed); err != nil {
 			return WorkflowGraphSaveResult{}, err
 		}
 		revision, err := s.incrementWorkflowVersion(ctx, q, plan.WorkflowID)
@@ -394,7 +391,7 @@ func (p WorkflowGraphSavePlan) workflowGraphSaveResult(saved bool) WorkflowGraph
 		ConfirmationRequired: workflowGraphSaveHasBlocker(p.Blockers, "confirmation_required"),
 		Version:              p.Version,
 		Impact:               p.Impact,
-		EditPolicyImpact:     p.EditPolicy.Impact,
+		EditPolicyImpact:     p.EditPolicyImpact,
 		Blockers:             p.Blockers,
 		Definition:           p.Definition,
 		Record:               p.Record,

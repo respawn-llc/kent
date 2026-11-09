@@ -216,14 +216,8 @@ function graphImpact(value: pb.GraphSaveImpact): WorkflowGraphSaveImpact {
     removedNodeCount: Number(value.removedNodeCount),
     removedTransitionGroupCount: Number(value.removedTransitionGroupCount),
     removedEdgeCount: Number(value.removedEdgeCount),
-    removedEntities: value.removedEntities.map(graphEntity),
     nodeTaskReferenceCount: Number(value.nodeTaskReferenceCount),
     edgeTaskReferenceCount: Number(value.edgeTaskReferenceCount),
-    activeCurrentNodeCount: Number(value.activeCurrentNodeCount),
-    pendingApprovalCount: Number(value.pendingApprovalCount),
-    startNodeChangeCount: Number(value.startNodeChangeCount),
-    lastTerminalChangeCount: Number(value.lastTerminalChangeCount),
-    taskReferencedNodeKindChangeCount: Number(value.taskReferencedNodeKindChangeCount),
   };
 }
 
