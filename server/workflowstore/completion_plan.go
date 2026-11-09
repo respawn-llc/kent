@@ -263,10 +263,5 @@ func (s *Store) CommitPendingApproval(ctx context.Context, prepared PendingAppro
 		Mutation: mutation, ResolvedApproval: *prepared.plan.approval,
 		Handoff: pendingApprovalHandoff(*prepared.plan.approval), TaskAttentionResolution: attention,
 	}
-	for _, target := range mutation.Created {
-		if target.Scheduling != nil {
-			result.AutomaticIntents = append(result.AutomaticIntents, target.Reference)
-		}
-	}
 	return result, nil
 }

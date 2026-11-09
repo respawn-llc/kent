@@ -17,7 +17,6 @@ type PendingApprovalApplyResult struct {
 	Mutation         workflow.CurrentNodeMutationResult
 	ResolvedApproval workflow.PendingApproval
 	Handoff          CompletionHandoff
-	AutomaticIntents []workflow.CurrentNodeReference
 	TaskAttentionResolution
 }
 
