@@ -455,12 +455,8 @@ it("completes an accepted Save and invalidates saved content after the destinati
   const response = deferred<Awaited<ReturnType<typeof view.services.api.saveWorkflowGraph>>>();
   const saved = definition(2, "Submitted");
   const preview: WorkflowGraphSavePreview = {
-    changed: true,
-    currentVersion: 1,
-    validationResults: { draft: { valid: true, errors: [] }, execution: { valid: true, errors: [] } },
     blockers: [],
     confirmationRequired: false,
-    canSave: true,
     impact: {
       removedNodeGroupCount: 0,
       removedNodeCount: 0,

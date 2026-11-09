@@ -25,7 +25,6 @@ it("preserves graph impact and blocker identities through generated validation",
     ],
   });
   expect(workflowSavePreview(validate(GraphSavePreviewSuccessSchema, preview))).toMatchObject({
-    changed: true,
     impact: { removedEntities: [{ entityID: edgeID, entityType: "edge" }] },
     blockers: [{ affectedEntities: [{ entityID: edgeID, entityType: "edge" }] }],
   });

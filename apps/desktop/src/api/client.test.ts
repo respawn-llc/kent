@@ -818,8 +818,6 @@ describe("ApiClient", () => {
         graph: workflowGraphDraft,
       }),
     ).resolves.toMatchObject({
-      changed: true,
-      currentVersion: 11,
       confirmationRequired: true,
       impact: { removedEdgeCount: 1 },
       blockers: [{ code: "confirmation_required" }],
@@ -845,8 +843,6 @@ describe("ApiClient", () => {
       }),
     ).resolves.toMatchObject({
       saved: true,
-      changed: true,
-      currentVersion: 12,
       definition: { workflow: { id: "11111111-1111-4111-8111-111111111111" } },
       blockers: [],
     });

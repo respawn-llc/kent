@@ -240,12 +240,8 @@ export function workflowSavePreview(
   value: pb.GraphSavePreviewSuccessValid | pb.GraphSaveSuccessValid,
 ): WorkflowGraphSavePreview {
   return {
-    changed: value.changed,
-    currentVersion: Number(value.currentVersion),
-    validationResults: workflowValidationResults(value.validationResults),
     impact: graphImpact(value.impact),
     blockers: value.blockers.map(graphBlocker),
-    canSave: value.canSave,
     confirmationRequired: value.confirmationRequired,
   };
 }

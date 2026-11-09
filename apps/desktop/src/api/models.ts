@@ -411,12 +411,8 @@ export type WorkflowGraphSaveBlocker = Readonly<{
 }>;
 
 export type WorkflowGraphSavePreview = Readonly<{
-  changed: boolean;
-  currentVersion: number;
-  validationResults: WorkflowGraphValidationResults;
   impact: WorkflowGraphSaveImpact;
   blockers: readonly WorkflowGraphSaveBlocker[];
-  canSave: boolean;
   confirmationRequired: boolean;
 }>;
 
@@ -455,7 +451,6 @@ export type WorkflowDeleteBlocker = Readonly<{
 
 export type WorkflowDeleteResponse = Readonly<{
   deleted: boolean;
-  impact: WorkflowDeleteImpact;
   blockers: readonly WorkflowDeleteBlocker[];
 }>;
 
