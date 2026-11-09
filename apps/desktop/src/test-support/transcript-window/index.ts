@@ -70,16 +70,9 @@ export function hydration(
       ExecutionTarget: null,
     },
     SessionStatus: {
-      ReviewerFrequency: "off",
-      ReviewerEnabled: false,
       AutoCompactionEnabled: true,
-      QuestionsEnabled: true,
-      FastModeAvailable: false,
-      FastModeEnabled: false,
-      ThinkingLevel: "medium",
       CompactionMode: "local",
       CompactionCount: count,
-      Workflow: null,
     },
     RuntimeReadModelUpdate: {
       Version: { Epoch: "epoch", Generation: 1, Sequence: 1 },

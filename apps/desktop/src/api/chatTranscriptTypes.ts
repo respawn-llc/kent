@@ -298,19 +298,9 @@ export interface ChatTranscriptPayloadByKind {
     Activity: ChatActivityFacts;
   }>;
   session_status: Readonly<{
-    ReviewerFrequency: string;
-    ReviewerEnabled: boolean;
     AutoCompactionEnabled: boolean;
-    QuestionsEnabled: boolean;
-    FastModeAvailable: boolean;
-    FastModeEnabled: boolean;
-    ThinkingLevel: string;
     CompactionMode: string;
     CompactionCount: number;
-    PreviousSessionID?: string | null;
-    ParentAgentSessionID?: string | null;
-    NavigationTargetSessionID?: string | null;
-    Workflow: Readonly<{ TaskID: string; WorkflowID: string }> | null;
   }>;
   session_identity: Readonly<{
     Category: SessionCategory;

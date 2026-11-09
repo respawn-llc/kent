@@ -35,22 +35,9 @@ function sessionIdentity(value: T.SessionIdentity): Payloads["session_identity"]
 
 function sessionStatus(value: T.SessionStatus): Payloads["session_status"] {
   return {
-    ReviewerFrequency: value.reviewerFrequency,
-    ReviewerEnabled: value.reviewerEnabled,
     AutoCompactionEnabled: value.autoCompactionEnabled,
-    QuestionsEnabled: value.questionsEnabled,
-    FastModeAvailable: value.fastModeAvailable,
-    FastModeEnabled: value.fastModeEnabled,
-    ThinkingLevel: value.thinkingLevel,
     CompactionMode: value.compactionMode,
     CompactionCount: value.compactionCount,
-    PreviousSessionID: value.previousSessionId ?? null,
-    ParentAgentSessionID: value.parentAgentSessionId ?? null,
-    NavigationTargetSessionID: value.navigationTargetSessionId ?? null,
-    Workflow:
-      value.workflow === undefined
-        ? null
-        : { TaskID: value.workflow.taskId, WorkflowID: value.workflow.workflowId },
   };
 }
 

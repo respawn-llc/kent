@@ -126,16 +126,7 @@ export type ChatExecutionTarget = Readonly<{
   effectiveWorkdir: string;
 }>;
 export type ChatRuntimeStatus = Readonly<{
-  reviewerFrequency: string;
-  reviewerEnabled: boolean;
   autoCompactionEnabled: boolean;
-  questionsEnabled: boolean;
-  fastModeAvailable: boolean;
-  fastModeEnabled: boolean;
-  previousSessionID: string | null;
-  parentAgentSessionID: string | null;
-  navigationTargetSessionID: string | null;
-  thinkingLevel: string;
   compactionMode: string;
   contextUsage: Readonly<{
     usedTokens: number;
@@ -144,7 +135,6 @@ export type ChatRuntimeStatus = Readonly<{
     hasCacheHitPercentage: boolean;
   }>;
   compactionCount: number;
-  workflowSession: Readonly<{ taskID: string; workflowID: string }> | null;
 }>;
 export type ChatRuntimeActivity = Readonly<{
   state:
