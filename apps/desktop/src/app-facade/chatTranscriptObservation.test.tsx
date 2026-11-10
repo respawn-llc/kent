@@ -58,7 +58,6 @@ const unavailable: ChatTranscriptMessage = {
       ActiveStep: null,
       Reviewer: "inactive",
       QueueAccepting: false,
-      DiagnosticRecovery: false,
     },
   },
 };

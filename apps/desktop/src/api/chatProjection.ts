@@ -25,6 +25,5 @@ export function chatRuntimeActivity(input: ChatActivityFacts): ChatRuntimeActivi
           },
     reviewer: input.Reviewer,
     queueAccepting: input.QueueAccepting,
-    diagnosticRecovery: input.DiagnosticRecovery,
   };
 }

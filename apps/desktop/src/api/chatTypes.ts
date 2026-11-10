@@ -147,7 +147,6 @@ export type ChatRuntimeActivity = Readonly<{
   }> | null;
   reviewer: "inactive" | "invoking" | "addressing_feedback";
   queueAccepting: boolean;
-  diagnosticRecovery: boolean;
 }>;
 export type ChatContext = Readonly<{
   contextWindowTokens: number;

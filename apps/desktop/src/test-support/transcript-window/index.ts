@@ -51,7 +51,6 @@ export const idle: ChatTranscriptPayloadByKind["runtime_read_model_update"]["Act
   ActiveStep: null,
   Reviewer: "inactive",
   QueueAccepting: true,
-  DiagnosticRecovery: false,
 };
 
 export function hydration(

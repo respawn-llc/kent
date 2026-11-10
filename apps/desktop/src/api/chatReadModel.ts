@@ -70,7 +70,6 @@ export function activityFacts(value: R.Activity): ChatActivityFacts {
       [R.ReviewerActivity.ADDRESSING_FEEDBACK]: "addressing_feedback",
     }),
     QueueAccepting: value.queueAccepting,
-    DiagnosticRecovery: value.diagnosticRecovery,
   };
 }
 

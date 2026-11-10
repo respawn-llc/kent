@@ -116,7 +116,6 @@ message Activity {
   }];
   optional ActiveStep active_step = 2;
   bool queue_accepting = 3;
-  bool diagnostic_recovery = 4;
   ReviewerActivity reviewer = 5 [(buf.validate.field).enum = {
     defined_only: true
     not_in: [0]

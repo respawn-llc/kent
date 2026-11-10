@@ -84,7 +84,6 @@ export function hydration(): ChatTranscriptPayloadByKind["hydration"] {
         },
         Reviewer: "inactive",
         QueueAccepting: true,
-        DiagnosticRecovery: false,
       },
     },
     TailSegment: { OlderCursor: null, HasMoreAbove: false, Entries: [] },
@@ -157,7 +156,6 @@ export function runtimeUpdate(
             : null,
         Reviewer: "inactive",
         QueueAccepting: state !== "closing",
-        DiagnosticRecovery: false,
       },
     },
   } as const;
@@ -171,7 +169,6 @@ export function runtimeUnavailablePayload(): ChatTranscriptPayloadByKind["runtim
       ActiveStep: null,
       Reviewer: "inactive",
       QueueAccepting: false,
-      DiagnosticRecovery: false,
     },
   };
 }
@@ -298,6 +295,5 @@ function runtimeActivity(state: "registered_idle") {
     activeStep: null,
     reviewer: "inactive" as const,
     queueAccepting: true,
-    diagnosticRecovery: false,
   };
 }

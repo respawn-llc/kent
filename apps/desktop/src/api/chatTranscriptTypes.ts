@@ -34,7 +34,6 @@ export type ChatActivityFacts = Readonly<{
   ActiveStep: Readonly<{ StepID: string; ActiveKind: ChatActiveKind }> | null;
   Reviewer: "inactive" | "invoking" | "addressing_feedback";
   QueueAccepting: boolean;
-  DiagnosticRecovery: boolean;
 }>;
 export type ChatGoalFacts = Readonly<{
   Goal: Readonly<{
