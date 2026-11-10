@@ -284,13 +284,6 @@ message SubmitUserTurnQueued {
     (buf.validate.field).string.uuid = true,
     (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
   ];
-  bool steered = 3;
-
-  option (buf.validate.message).cel = {
-    id: "kent.runtime.queued_is_steered"
-    message: "queued user turns must be steered"
-    expression: "this.steered"
-  };
 }
 
 message SubmitUserTurnNoFinal {}

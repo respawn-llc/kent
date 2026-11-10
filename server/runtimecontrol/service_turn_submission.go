@@ -32,7 +32,7 @@ func (p PreparedUserTurn) queuedInput() runtime.QueuedUserInput {
 
 func queuedUserTurnResponse(queueItemID string) *runtimepb.SubmitUserTurnSuccess {
 	return &runtimepb.SubmitUserTurnSuccess{Result: &runtimepb.SubmitUserTurnSuccess_Queued{
-		Queued: &runtimepb.SubmitUserTurnQueued{Steered: true, QueueItemId: queueItemID},
+		Queued: &runtimepb.SubmitUserTurnQueued{QueueItemId: queueItemID},
 	}}
 }
 

@@ -2957,8 +2957,8 @@ func TestServiceQueuedSteeringDrainsAtNextSafeBoundary(t *testing.T) {
 			t.Fatalf("Send during model generation: %v", result.err)
 		}
 		steered := result.response
-		if steered.GetQueued() == nil || !steered.GetQueued().GetSteered() || steered.GetQueued().GetQueueItemId() == "" {
-			t.Fatalf("Send = %+v, want steering acceptance", steered)
+		if steered.GetQueued() == nil || steered.GetQueued().GetQueueItemId() == "" {
+			t.Fatalf("Send = %+v, want queued acceptance", steered)
 		}
 		waitForRuntimeControlQueuedStatus(t, queuedStatuses, steered.GetQueued().GetQueueItemId(), runtime.QueuedUserMessageAccepted)
 	}
@@ -3034,8 +3034,8 @@ func TestServiceSubmitUserTurnPromptCommandResolvesBeforeActiveRunQueueAdmission
 		t.Fatalf("SubmitUserTurn prompt command while model was thinking: %v", steeringResult.err)
 	}
 	steered := steeringResult.response
-	if steered.GetQueued() == nil || !steered.GetQueued().GetSteered() || steered.GetQueued().GetQueueItemId() == "" {
-		t.Fatalf("SubmitUserTurn prompt command while model was thinking = %+v, want accepted steering", steered)
+	if steered.GetQueued() == nil || steered.GetQueued().GetQueueItemId() == "" {
+		t.Fatalf("SubmitUserTurn prompt command while model was thinking = %+v, want queued acceptance", steered)
 	}
 	status := waitForRuntimeControlQueuedStatus(t, queuedStatuses, steered.GetQueued().GetQueueItemId(), runtime.QueuedUserMessageAccepted)
 	if status.Text != "/review src" {
