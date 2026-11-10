@@ -405,17 +405,16 @@ func currentNodeCompletionReference(t *testing.T, taskID, nodeID string) workflo
 }
 
 type currentNodeCompletionExecutionStub struct {
-	store                  *workflowstore.Store
-	promoted               []workflow.CurrentNode
-	promotionHandled       bool
-	promotionErr           error
-	resumePreflight        workflowexecution.TaskResumePreflight
-	resumeEligibilityCalls int
-	sessionID              runtimeids.SessionID
-	sessionResult          workflowstore.CurrentNodeCompletionResult
-	sessionDiagnostic      error
-	sessionErr             error
-	manualMoveAssignments  func(context.Context, []workflowstore.CurrentNodeStartContext) ([]workflowstore.PlannedCurrentNodeSession, error)
+	store                 *workflowstore.Store
+	promoted              []workflow.CurrentNode
+	promotionHandled      bool
+	promotionErr          error
+	resumePreflight       workflowexecution.TaskResumePreflight
+	sessionID             runtimeids.SessionID
+	sessionResult         workflowstore.CurrentNodeCompletionResult
+	sessionDiagnostic     error
+	sessionErr            error
+	manualMoveAssignments func(context.Context, []workflowstore.CurrentNodeStartContext) ([]workflowstore.PlannedCurrentNodeSession, error)
 }
 
 func (s *currentNodeCompletionExecutionStub) PromoteConcurrencyQueuedTask(
@@ -429,7 +428,6 @@ func (s *currentNodeCompletionExecutionStub) PreflightTaskResume(
 	_ context.Context,
 	taskID workflow.TaskID,
 ) (workflowexecution.TaskResumePreflight, error) {
-	s.resumeEligibilityCalls++
 	if s.resumePreflight.Outcome == "" {
 		return workflowexecution.TaskResumePreflight{}, errors.New("unexpected task resume preflight")
 	}

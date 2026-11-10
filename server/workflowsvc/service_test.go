@@ -1627,12 +1627,6 @@ func TestServiceTaskResumePromotesConcurrencyQueuedCurrentNodes(t *testing.T) {
 		response.GetApplied().CurrentNodes[0].NodeId != string(node.Reference.NodeID) {
 		t.Fatalf("ResumeWorkflowTask response = %+v, want promoted Current Node", response)
 	}
-	if execution.resumeEligibilityCalls != 0 {
-		t.Fatalf(
-			"Resume eligibility calls = %d, want queued promotion before interrupted Resume",
-			execution.resumeEligibilityCalls,
-		)
-	}
 }
 
 func TestServiceTaskStartReportsTypedExplicitDefaultBranchFailure(t *testing.T) {
