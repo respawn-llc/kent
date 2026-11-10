@@ -1448,10 +1448,16 @@ func TestServiceTaskResumeNoOpsWhenTaskAlreadyResumed(t *testing.T) {
 	workflowID := createWorkflowServiceValidWorkflow(t, ctx, service)
 	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
-	if _, err := admitWorkflowServiceTask(ctx, service, workflow.TaskID(task.Task.Id)); err != nil {
+	started, err := admitWorkflowServiceTask(ctx, service, workflow.TaskID(task.Task.Id))
+	if err != nil {
 		t.Fatalf("StartTask: %v", err)
 	}
-	service.currentNodeExecution = &currentNodeCompletionExecutionStub{store: service.store}
+	service.currentNodeExecution = &currentNodeCompletionExecutionStub{
+		resumePreflight: workflowexecution.TaskResumePreflight{
+			Outcome:      workflowexecution.TaskResumePreflightNoOp,
+			CurrentNodes: started.Mutation.Created,
+		},
+	}
 
 	response, err := service.ResumeWorkflowTask(ctx, &taskpb.ResumeRequest{
 		TaskId:           task.Task.Id,
@@ -1464,7 +1470,6 @@ func TestServiceTaskResumeNoOpsWhenTaskAlreadyResumed(t *testing.T) {
 		t.Fatalf("ResumeWorkflowTask: %v", err)
 	}
 	if response.GetNoOp() == nil ||
-		response.GetNoOp() == nil ||
 		len(response.GetNoOp().CurrentNodes) != 1 {
 		t.Fatalf("ResumeWorkflowTask = %+v, want no-op with current ready node", response)
 	}

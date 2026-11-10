@@ -410,27 +410,12 @@ type currentNodeCompletionExecutionStub struct {
 	promotionHandled       bool
 	promotionErr           error
 	resumePreflight        workflowexecution.TaskResumePreflight
-	resumeEligibilityErr   error
 	resumeEligibilityCalls int
 	sessionID              runtimeids.SessionID
 	sessionResult          workflowstore.CurrentNodeCompletionResult
 	sessionDiagnostic      error
 	sessionErr             error
 	manualMoveAssignments  func(context.Context, []workflowstore.CurrentNodeStartContext) ([]workflowstore.PlannedCurrentNodeSession, error)
-}
-
-func (s *currentNodeCompletionExecutionStub) configuredResumePreflight(
-	taskID workflow.TaskID,
-) (workflowexecution.TaskResumePreflight, bool) {
-	if s.resumePreflight.Outcome == "" && s.resumePreflight.CurrentNodes == nil {
-		return workflowexecution.TaskResumePreflight{}, false
-	}
-	preflight := s.resumePreflight
-	preflight.CurrentNodes = append([]workflow.CurrentNode(nil), preflight.CurrentNodes...)
-	for index := range preflight.CurrentNodes {
-		preflight.CurrentNodes[index].Reference.TaskID = taskID
-	}
-	return preflight, true
 }
 
 func (s *currentNodeCompletionExecutionStub) PromoteConcurrencyQueuedTask(
@@ -441,43 +426,19 @@ func (s *currentNodeCompletionExecutionStub) PromoteConcurrencyQueuedTask(
 }
 
 func (s *currentNodeCompletionExecutionStub) PreflightTaskResume(
-	ctx context.Context,
+	_ context.Context,
 	taskID workflow.TaskID,
 ) (workflowexecution.TaskResumePreflight, error) {
 	s.resumeEligibilityCalls++
-	if s.resumeEligibilityErr != nil {
-		return workflowexecution.TaskResumePreflight{}, s.resumeEligibilityErr
+	if s.resumePreflight.Outcome == "" {
+		return workflowexecution.TaskResumePreflight{}, errors.New("unexpected task resume preflight")
 	}
-	if preflight, configured := s.configuredResumePreflight(taskID); configured {
-		return preflight, nil
+	preflight := s.resumePreflight
+	preflight.CurrentNodes = append([]workflow.CurrentNode(nil), preflight.CurrentNodes...)
+	for index := range preflight.CurrentNodes {
+		preflight.CurrentNodes[index].Reference.TaskID = taskID
 	}
-	selected, err := s.store.InterruptedExecutableCurrentNodes(ctx, taskID)
-	if err != nil {
-		return workflowexecution.TaskResumePreflight{}, err
-	}
-	if len(selected) != 0 {
-		return workflowexecution.TaskResumePreflight{
-			Outcome:      workflowexecution.TaskResumePreflightResumable,
-			CurrentNodes: selected,
-		}, nil
-	}
-	currentNodes, err := s.store.ListCurrentNodes(ctx, taskID)
-	if err != nil {
-		return workflowexecution.TaskResumePreflight{}, err
-	}
-	for _, currentNode := range currentNodes {
-		if currentNode.Scheduling == nil {
-			continue
-		}
-		switch currentNode.Scheduling.State {
-		case workflow.CurrentNodeSchedulingReady, workflow.CurrentNodeSchedulingAdmitted:
-			return workflowexecution.TaskResumePreflight{
-				Outcome:      workflowexecution.TaskResumePreflightNoOp,
-				CurrentNodes: currentNodes,
-			}, nil
-		}
-	}
-	return workflowexecution.TaskResumePreflight{}, &workflowexecution.TaskResumeConflictError{TaskID: taskID}
+	return preflight, nil
 }
 
 func (s *currentNodeCompletionExecutionStub) StartTask(
@@ -499,34 +460,8 @@ func (s *currentNodeCompletionExecutionStub) StartTask(
 	return s.store.CommitTaskStart(ctx, plan, sessions)
 }
 
-func (s *currentNodeCompletionExecutionStub) ResumeTask(ctx context.Context, taskID workflow.TaskID, candidate *workflowstore.ExecutionTargetCandidate) (workflowexecution.TaskResumeResult, error) {
-	if s.store == nil {
-		return workflowexecution.TaskResumeResult{}, errors.New("workflow store is required")
-	}
-	selected, err := s.store.InterruptedExecutableCurrentNodes(ctx, taskID)
-	if err != nil {
-		return workflowexecution.TaskResumeResult{}, err
-	}
-	references := make([]workflow.CurrentNodeReference, len(selected))
-	for i, node := range selected {
-		references[i] = node.Reference
-	}
-	plan, err := s.store.PlanTaskResume(ctx, taskID, references, candidate)
-	if err != nil {
-		return workflowexecution.TaskResumeResult{}, err
-	}
-	sessions, err := s.manualMoveAssignments(ctx, plan.StartContexts())
-	if err != nil {
-		return workflowexecution.TaskResumeResult{}, err
-	}
-	resumed, err := s.store.CommitTaskResume(ctx, plan, sessions)
-	if err != nil {
-		return workflowexecution.TaskResumeResult{}, err
-	}
-	return workflowexecution.TaskResumeResult{
-		Outcome:      workflowexecution.TaskResumeApplied,
-		CurrentNodes: resumed.CurrentNodes,
-	}, nil
+func (s *currentNodeCompletionExecutionStub) ResumeTask(context.Context, workflow.TaskID, *workflowstore.ExecutionTargetCandidate) (workflowexecution.TaskResumeResult, error) {
+	return workflowexecution.TaskResumeResult{}, errors.New("unexpected task resume")
 }
 
 func (s *currentNodeCompletionExecutionStub) ApplyPendingApproval(ctx context.Context, approvalID workflow.ApprovalID) (workflowstore.PendingApprovalApplyResult, error) {
