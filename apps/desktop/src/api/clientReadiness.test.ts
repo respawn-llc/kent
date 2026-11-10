@@ -27,8 +27,6 @@ it("keeps readiness facts used by startup and configuration views", async () => 
                 {
                   code: "unauthenticated",
                   severity: ReadinessSeverity.ERROR,
-                  summary: "Authentication is required.",
-                  nextAction: "Sign in to continue.",
                   diagnosticId: "auth-readiness",
                 },
               ],
@@ -46,7 +44,6 @@ it("keeps readiness facts used by startup and configuration views", async () => 
     globalConfigPath: "/kent/config.toml",
     protocolVersion,
     subagentRoles: [{ name: "default" }, { name: "coder" }],
-    causes: [{ summary: "Authentication is required.", nextAction: "Sign in to continue." }],
   });
 });
 
