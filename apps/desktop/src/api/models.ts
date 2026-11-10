@@ -35,11 +35,8 @@ export type {
 } from "./workflowExecutionTarget";
 
 export type ServerCause = Readonly<{
-  code: string;
-  severity: string;
   summary?: string;
   nextAction?: string;
-  diagnosticID?: string;
 }>;
 
 export type SubagentRoleSummary = Readonly<{

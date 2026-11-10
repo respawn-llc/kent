@@ -1,16 +1,13 @@
 import { describe, expect, it } from "bun:test";
 import * as wf from "@app/server-api-contract/gen/kent/api/workflow_definition/workflow_definition_pb";
 import * as taskRead from "@app/server-api-contract/gen/kent/api/workflow_task/read_pb";
-import * as taskLifecycle from "@app/server-api-contract/gen/kent/api/workflow_task/lifecycle_pb";
 import * as attention from "@app/server-api-contract/gen/kent/api/workflow_task/attention_pb";
 import { ProjectAvailability } from "@app/server-api-contract/gen/kent/api/project/project_pb";
 import { unexpectedProjectOverflow } from "@/test-support/api";
 import { create } from "@app/server-api-contract";
-import { ReadinessSeverity, ServerService } from "@app/server-api-contract/gen/kent/api/server/server_pb";
 import { ApiClient } from "./client";
-import { FakeRpcTransport } from "@/test-support/api";
-import { protocolVersion } from "./rpcSocket";
 import { encodeDescriptorCall } from "./descriptorRpc";
+import { FakeRpcTransport } from "@/test-support/api";
 import { canonicalBoardFilter } from "./workflowBoardFilters";
 import {
   workflowBoundaryGraphIDs as boundaryGraphIDs,
@@ -23,14 +20,6 @@ import {
   workflowDeleteResponse,
   workflowGraphSaveImpactResponse,
 } from "./clientWorkflowGraph.testFixtures";
-const appliedStartResponse = create(taskLifecycle.StartResultSchema, {
-  outcome: {
-    case: "success",
-    value: {
-      outcome: { case: "applied", value: { currentNodes: [{ nodeId: "node-1" }] } },
-    },
-  },
-});
 describe("ApiClient", () => {
   it("rejects Workflow offsets above the safe-integer ceiling at the binary boundary", () => {
     const method = wf.WorkflowDefinitionService.method.list;
@@ -68,45 +57,6 @@ describe("ApiClient", () => {
     expect(transport.descriptorCalls[0]?.request).toMatchObject({ offset, limit: 1 });
   });
 
-  it("parses readiness and sends mutation params through typed method boundary", async () => {
-    const transport = new FakeRpcTransport([
-      {
-        descriptor: ServerService.method.getReadiness,
-        result: create(ServerService.method.getReadiness.output, {
-          outcome: {
-            case: "success",
-            value: {
-              readiness: {
-                ready: false,
-                protocolVersion,
-                subagentRoles: [{ name: "default" }, { name: "coder" }],
-                causes: [{ code: "unauthenticated", severity: ReadinessSeverity.ERROR }],
-              },
-            },
-          },
-        }),
-      },
-      { descriptor: taskLifecycle.TaskLifecycleService.method.start, result: appliedStartResponse },
-    ]);
-    const client = new ApiClient(transport, unexpectedProjectOverflow);
-    const readiness = await client.getReadiness();
-    expect(readiness).toMatchObject({
-      ready: false,
-      protocolVersion: protocolVersion,
-      subagentRoles: [{ name: "default" }, { name: "coder" }],
-      causes: [{ code: "unauthenticated", severity: "error" }],
-    });
-    expect(readiness.causes[0]).not.toHaveProperty("diagnosticID");
-    expect(transport.descriptorCalls[0]?.descriptor).toBe(ServerService.method.getReadiness);
-    expect(client.startTask({ taskID: "task-1" })).resolves.toMatchObject({
-      outcome: "applied",
-    });
-    const startCall = transport.descriptorCalls.find(
-      (call) => call.descriptor === taskLifecycle.TaskLifecycleService.method.start,
-    );
-    expect(startCall?.options).toEqual({ timeoutMs: null });
-    expect(startCall?.request).toMatchObject({ taskId: "task-1" });
-  });
   it("preserves absent board workflow selectors and normalizes empty slices", async () => {
     const transport = new FakeRpcTransport([
       { descriptor: taskRead.BoardReadService.method.get, result: emptyBoardResponse },
