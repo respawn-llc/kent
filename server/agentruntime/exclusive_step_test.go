@@ -1136,7 +1136,7 @@ func collectRunStateStepIDs(events []Event) []string {
 	return stepIDs
 }
 
-func TestContextCompactorUsesExclusiveStepLifecycle(t *testing.T) {
+func TestManualCompactionReleasesActiveStep(t *testing.T) {
 	t.Parallel()
 	store := mustCreateTestSession(t)
 	client := &fakeClient{responses: []llm.Response{{
@@ -1149,7 +1149,7 @@ func TestContextCompactorUsesExclusiveStepLifecycle(t *testing.T) {
 	}
 
 	eng.compactionRuntimeState().SetManualCompactionEligible(true)
-	if _, err := eng.compactionFlow.CompactContextWithAcceptance(context.Background(), "", nil, nil); err != nil {
+	if err := eng.CompactContext(context.Background(), ""); err != nil {
 		t.Fatalf("compact context: %v", err)
 	}
 	waitEngineLifecycleTasks(t, eng)

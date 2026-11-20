@@ -206,7 +206,6 @@ type Engine struct {
 	phaseProtocol  phaseProtocolEnforcer
 	stepLifecycle  *defaultExclusiveStepLifecycle
 	backgroundFlow backgroundNoticeScheduler
-	compactionFlow contextCompactor
 	messageFlow    *defaultMessageLifecycle
 	stepFlow       *defaultStepExecutor
 	toolFlow       *defaultToolExecutor
