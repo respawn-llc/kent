@@ -207,7 +207,7 @@ type Engine struct {
 	stepLifecycle  *defaultExclusiveStepLifecycle
 	backgroundFlow backgroundNoticeScheduler
 	compactionFlow contextCompactor
-	messageFlow    messageLifecycle
+	messageFlow    *defaultMessageLifecycle
 	stepFlow       stepExecutor
 	toolFlow       toolExecutor
 

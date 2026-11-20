@@ -115,25 +115,6 @@ type toolExecutor interface {
 	) error
 }
 
-type messageLifecycle interface {
-	RestoreMessages() error
-	PreparePendingUserInjections(claim *queuedUserMessageClaim) (*preparedUserInjections, error)
-	ConsumeShellPrefix(ctx context.Context, stepID string) (bool, error)
-	ProcessPendingShellActions(ctx context.Context, stepID string, selection userInjectionSelection) (*queuedUserMessageClaim, error)
-	FinalizeShellOutcomes(stepID string) error
-	ReleasePendingInputClaim(claim *queuedUserMessageClaim)
-	CommitPreparedUserInjections(ctx context.Context, stepID string, prepared *preparedUserInjections, thinking nativeThinkingProjection) (userInjectionCommitResult, error)
-	DrainPendingUserInjections() []QueuedUserMessage
-	DrainPendingUserInjectionsByID(ids map[string]struct{}) []QueuedUserMessage
-	PendingUserMessages() []QueuedUserMessage
-	PendingUserMessageEntries() []queuedUserMessage
-	QueueUserMessage(input QueuedUserInput, association ...queuedUserMessageAssociation) (QueuedUserMessage, error)
-	QueueUserMessageWithID(item QueuedUserMessage, association ...queuedUserMessageAssociation) (QueuedUserMessage, error)
-	DiscardQueuedUserMessage(queueItemID string) (queuedUserMessage, bool)
-	HasPendingUserInjections() bool
-	HasPendingUserSteers() bool
-}
-
 type preparedReviewerRequest struct {
 	originStepID runtimeids.StepID
 	client       *observedModelClient

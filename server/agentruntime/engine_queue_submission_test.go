@@ -373,71 +373,89 @@ func TestConcurrentQueueRemovalDoesNotKeepLaterSendRunning(t *testing.T) {
 		t.Run(fmt.Sprintf("fail=%t", fail), func(t *testing.T) {
 			client, started, release := newGatedHookClient(finalTextResponse("initial"), finalTextResponse("later"))
 			defer release()
-			engine := mustNewTestEngine(t, mustCreateTestSession(t), client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+			holdNextAcceptance := make(chan struct{}, 1)
+			accepted := make(chan string, 1)
+			releaseAdmission := make(chan struct{})
+			finishAdmission := sync.OnceFunc(func() { close(releaseAdmission) })
+			defer finishAdmission()
+			engine := mustNewTestEngine(t, mustCreateTestSession(t), client, tools.NewRegistry(), Config{
+				Model: "gpt-6-sol",
+				OnEvent: func(event Event) {
+					status := event.QueuedUserMessageStatus
+					if status == nil || status.Status != QueuedUserMessageAccepted {
+						return
+					}
+					select {
+					case <-holdNextAcceptance:
+						// The item is in Pending Work, but admission has not scheduled it yet.
+						accepted <- status.QueueItemID
+						<-releaseAdmission
+					default:
+					}
+				},
+			})
+			waitDone := func(done <-chan error, operation string) {
+				t.Helper()
+				select {
+				case err := <-done:
+					if err != nil {
+						t.Fatalf("%s: %v", operation, err)
+					}
+				case <-time.After(runtimeTestSynchronizationTimeout):
+					t.Fatalf("%s did not finish", operation)
+				}
+			}
 			initialDone := make(chan error, 1)
 			go func() {
 				_, err := engine.SubmitUserMessage(t.Context(), "start")
 				initialDone <- err
 			}()
 			pendingWorkTestWait(t, started, "held provider")
-			inserted := make(chan QueuedUserMessage, 1)
-			releaseAdmission := make(chan struct{})
-			finishAdmission := sync.OnceFunc(func() { close(releaseAdmission) })
-			defer finishAdmission()
-			engine.messageFlow = &heldQueueInsertion{
-				messageLifecycle: engine.messageFlow,
-				inserted:         inserted,
-				release:          releaseAdmission,
-			}
+			holdNextAcceptance <- struct{}{}
 			admitted := make(chan error, 1)
 			go func() {
 				_, err := engine.QueueUserInput(t.Context(), plainQueuedUserInput("queued"))
 				admitted <- err
 			}()
-			var queued QueuedUserMessage
+			var queuedID string
 			select {
-			case queued = <-inserted:
+			case queuedID = <-accepted:
 			case <-time.After(runtimeTestSynchronizationTimeout):
-				t.Fatal("Queue was not inserted")
+				t.Fatal("Queue was not accepted")
 			}
-			if fail {
-				failed := engine.FailQueuedUserMessages(QueuedUserMessageFailureTerminalWorkflowCompletion)
-				if len(failed) != 1 || failed[0].ID != queued.ID {
-					t.Fatalf("failed inputs = %+v, want inserted Queue", failed)
+			id := mustQueueItemID(queuedID)
+			removed := make(chan error, 1)
+			go func() {
+				if fail {
+					failed := engine.FailQueuedUserMessages(QueuedUserMessageFailureTerminalWorkflowCompletion)
+					if len(failed) != 1 || failed[0].ID != queuedID {
+						removed <- fmt.Errorf("failed inputs = %+v, want accepted Queue item %s", failed, queuedID)
+						return
+					}
+					removed <- nil
+				} else {
+					_, err := engine.RemovePendingWork(t.Context(), id)
+					removed <- err
 				}
-			} else {
-				_, err := engine.RemovePendingWork(t.Context(), mustQueueItemID(queued.ID))
-				pendingWorkTestNoError(t, err)
-			}
+			}()
+			waitDone(removed, "Queue removal")
 			finishAdmission()
-			pendingWorkTestNoError(t, <-admitted)
+			waitDone(admitted, "Queue admission")
 			release()
-			pendingWorkTestNoError(t, <-initialDone)
-			waitEngineLifecycleTasks(t, engine)
-			_, err := engine.Steer(t.Context(), "subsequent send", nil)
-			pendingWorkTestNoError(t, err)
-			waitEngineLifecycleTasks(t, engine)
+			waitDone(initialDone, "initial Send")
+			laterDone := make(chan error, 1)
+			go func() {
+				engine.lifecycleWG.Wait()
+				_, err := engine.Steer(t.Context(), "subsequent send", nil)
+				if err == nil {
+					engine.lifecycleWG.Wait()
+				}
+				laterDone <- err
+			}()
+			waitDone(laterDone, "subsequent Send")
 			if engine.HasQueuedUserWork() || engine.HasScheduledQueuedUserWork() {
 				t.Fatal("removed Queue kept the subsequent Send running")
 			}
 		})
 	}
-}
-
-type heldQueueInsertion struct {
-	messageLifecycle
-	once     sync.Once
-	inserted chan<- QueuedUserMessage
-	release  <-chan struct{}
-}
-
-func (m *heldQueueInsertion) QueueUserMessageWithID(item QueuedUserMessage, association ...queuedUserMessageAssociation) (QueuedUserMessage, error) {
-	queued, err := m.messageLifecycle.QueueUserMessageWithID(item, association...)
-	if err == nil {
-		m.once.Do(func() {
-			m.inserted <- queued
-			<-m.release
-		})
-	}
-	return queued, err
 }

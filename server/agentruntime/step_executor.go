@@ -19,7 +19,7 @@ import (
 type defaultStepExecutor struct {
 	engine   *Engine
 	phase    phaseProtocolEnforcer
-	messages messageLifecycle
+	messages *defaultMessageLifecycle
 }
 
 type completedResponseNext uint8
