@@ -8,7 +8,6 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/textutil"
-	"core/shared/toolspec"
 	"errors"
 	"os"
 	"path/filepath"
@@ -22,16 +21,9 @@ func TestApplyRunPromptOverridesCLIModelOverridePreservesExplicitThreshold(t *te
 		"model = \"gpt-6-sol\"",
 		"context_compaction_threshold_tokens = 221000",
 	)
-	store := createTestSession(t, workspace)
-	plan := sessionPlanWithSnapshot(SessionPlan{
-		ActiveSettings:      loaded.Settings,
-		EnabledTools:        []toolspec.ID{toolspec.ToolExecCommand},
-		ConfiguredModelName: loaded.Settings.Model,
-		WorkspaceRoot:       workspace,
-		Source:              loaded.Source,
-	}, store, filepath.Dir(store.Dir()))
+	plan, store := newLoadedConfigPlan(t, workspace, loaded)
 
-	updated := applyRunPromptOverridesNoWarnings(t, plan, serverapi.RunPromptOverrides{Model: "gpt-6-luna"})
+	updated := applyRunPromptOverridesNoWarnings(t, plan, store, serverapi.RunPromptOverrides{Model: "gpt-6-luna"})
 	if updated.ActiveSettings.Model != "gpt-6-luna" {
 		t.Fatalf("model = %q, want gpt-6-luna", updated.ActiveSettings.Model)
 	}
