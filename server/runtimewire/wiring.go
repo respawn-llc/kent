@@ -122,10 +122,7 @@ func NewRuntimeWiringWithBackground(
 			EnabledTools: enabledTools, Sources: opts.Sources, Connection: connection,
 			RequestCapabilities: capabilities,
 		}
-		if opts.ConnectionRotation != nil {
-			request.RecordUsage = opts.ConnectionRotation.RecordUsage
-		}
-		return NewRuntimeClient(factoryContext, factory, request)
+		return NewRuntimeClient(factoryContext, factory, opts.ConnectionRotation, request)
 	}
 	preparedConnection, err := materializeConnection(store, active, opts, newClient)
 	if err != nil {

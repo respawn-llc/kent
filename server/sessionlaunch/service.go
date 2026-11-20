@@ -419,7 +419,7 @@ func prepareExistingSelection(ctx context.Context, planner launch.Planner, req P
 		req.Overrides.AgentRole = nil
 		roleOverride = serverapi.RunPromptAgentRoleOverride{}
 	}
-	preparation := launch.RunPromptPreparationContext{Mode: req.Mode, ModelLock: meta.Locked, ToolLock: meta.Locked,
+	preparation := launch.RunPromptPreparationContext{Mode: req.Mode, LockedContract: meta.Locked,
 		Rotation: planner.Rotation, ConnectionID: meta.ConnectionID, AllocateConnection: true}
 	if !roleOverride.Present {
 		target, err := planner.SelectedSessionPromptFacingTargetFromMeta(ctx, meta, true)

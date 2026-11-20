@@ -177,8 +177,7 @@ type RunPromptPreparationContext struct {
 	// It must still belong to the Agent's current connection set.
 	RetainedConnectionSelection     *config.ConnectionID
 	Mode                            Mode
-	ModelLock                       *session.LockedContract
-	ToolLock                        *session.LockedContract
+	LockedContract                  *session.LockedContract
 	OmittedTarget                   *PreparedBaseTarget
 	SkipProviderReadinessValidation bool
 }
@@ -638,7 +637,7 @@ func (p Planner) ApplyRunPromptOverridesWithStore(plan SessionPlan, store *sessi
 	if store == nil {
 		return SessionPlan{}, nil, errors.New("session store is required")
 	}
-	next, warnings, err := p.applyRunPromptOverridesWithBudgetApplier(plan, store, overrides, options, applyDerivedModelContextBudgetOverrides)
+	next, warnings, err := p.applyRunPromptOverrides(plan, store, overrides, options)
 	if err != nil {
 		return SessionPlan{}, nil, err
 	}
@@ -719,28 +718,27 @@ func withWorkflowThinking(plan SessionPlan, mutation workflow.ThinkingMutation) 
 	return plan, nil
 }
 
-func (p Planner) applyRunPromptOverridesWithBudgetApplier(plan SessionPlan, store *session.Store, overrides serverapi.RunPromptOverrides, options RunPromptOverrideOptions, applyBudget modelContextBudgetApplier) (SessionPlan, []string, error) {
+func (p Planner) applyRunPromptOverrides(plan SessionPlan, store *session.Store, overrides serverapi.RunPromptOverrides, options RunPromptOverrideOptions) (SessionPlan, []string, error) {
 	locked := store.Meta().Locked
 	effectiveOverrides := overrides
 	if locked != nil {
 		effectiveOverrides.AgentRole = nil
 	}
-	prepared, err := prepareRunPromptOverridesWithBudget(context.Background(), baseConfigForPlan(plan), effectiveOverrides, RunPromptPreparationContext{
-		Mode:      ModeInteractive,
-		ModelLock: locked,
-		ToolLock:  locked,
+	prepared, err := PrepareRunPromptOverridesWithContext(context.Background(), baseConfigForPlan(plan), effectiveOverrides, RunPromptPreparationContext{
+		Mode:           ModeInteractive,
+		LockedContract: locked,
 		OmittedTarget: &PreparedBaseTarget{
 			ConnectionScope: plan.ConnectionScope,
 			Settings:        plan.ActiveSettings,
 			Source:          plan.Source,
 			EnabledTools:    plan.EnabledTools,
 		},
-	}, applyBudget)
+	})
 
 	if err != nil {
 		return SessionPlan{}, nil, err
 	}
-	return p.applyPreparedRunPromptOverridesWithBudgetApplier(plan, store.Meta(), store.SetContinuationContext, effectiveOverrides, prepared, options, applyBudget)
+	return p.applyPreparedRunPromptTarget(plan, store.Meta(), store.SetContinuationContext, effectiveOverrides, prepared, options)
 }
 
 func baseConfigForPlan(plan SessionPlan) config.App {
@@ -759,30 +757,11 @@ func baseConfigForPlan(plan SessionPlan) config.App {
 	}
 }
 
-type modelContextBudgetApplier func(settings *config.Settings, explicitSources map[string]config.Origin, originalModel string, allowModelOverride bool) error
-
-// PrepareRunPromptOverrides resolves every config-backed part of a RunPrompt
+// PrepareRunPromptOverridesWithContext resolves every config-backed part of a RunPrompt
 // target from one loaded application snapshot. It intentionally performs no
 // store mutation, config reload, or session materialization.
-func PrepareRunPromptOverrides(app config.App, overrides serverapi.RunPromptOverrides) (PreparedRunPromptOverrides, error) {
-	return PrepareRunPromptOverridesWithContext(context.Background(), app, overrides, RunPromptPreparationContext{Mode: ModeInteractive})
-}
-
-func PrepareRunPromptOverridesForLockedSession(app config.App, overrides serverapi.RunPromptOverrides, locked *session.LockedContract) (PreparedRunPromptOverrides, error) {
-	return PrepareRunPromptOverridesWithContext(context.Background(), app, overrides, RunPromptPreparationContext{
-		Mode:      ModeInteractive,
-		ModelLock: locked,
-		ToolLock:  locked,
-	})
-
-}
-
 func PrepareRunPromptOverridesWithContext(ctx context.Context, app config.App, overrides serverapi.RunPromptOverrides, preparation RunPromptPreparationContext) (PreparedRunPromptOverrides, error) {
-	return prepareRunPromptOverridesWithBudget(ctx, app, overrides, preparation, applyDerivedModelContextBudgetOverrides)
-}
-
-func prepareRunPromptOverridesWithBudget(ctx context.Context, app config.App, overrides serverapi.RunPromptOverrides, preparation RunPromptPreparationContext, applyBudget modelContextBudgetApplier) (PreparedRunPromptOverrides, error) {
-	result, err := prepareAgent(ctx, app, overrides, preparation, applyBudget)
+	result, err := prepareAgent(ctx, app, overrides, preparation)
 	if err != nil {
 		return PreparedRunPromptOverrides{}, err
 	}
@@ -802,7 +781,7 @@ type agentPreparation struct {
 	Unavailable *unavailableAgent
 }
 
-func prepareAgent(ctx context.Context, app config.App, overrides serverapi.RunPromptOverrides, preparation RunPromptPreparationContext, applyBudget modelContextBudgetApplier) (agentPreparation, error) {
+func prepareAgent(ctx context.Context, app config.App, overrides serverapi.RunPromptOverrides, preparation RunPromptPreparationContext) (agentPreparation, error) {
 	switch preparation.Mode {
 	case ModeInteractive, ModeHeadless:
 	default:
@@ -829,7 +808,7 @@ func prepareAgent(ctx context.Context, app config.App, overrides serverapi.RunPr
 	}}
 	if !roleOverride.Present || roleOverride.Default {
 		if !roleOverride.Present && preparation.OmittedTarget != nil {
-			target, targetErr := preparePreparedBaseTarget(*preparation.OmittedTarget, overrideConfig, overrides, preparation.ModelLock, preparation.ToolLock, applyBudget)
+			target, targetErr := preparePreparedBaseTarget(*preparation.OmittedTarget, overrideConfig, overrides, preparation.LockedContract)
 			if targetErr != nil {
 				return agentPreparation{}, targetErr
 			}
@@ -842,7 +821,7 @@ func prepareAgent(ctx context.Context, app config.App, overrides serverapi.RunPr
 				prepared.ProviderCapabilities = &capabilities
 			}
 		} else {
-			resolved := EffectiveSettings(app.Settings, preparation.ModelLock)
+			resolved := EffectiveSettings(app.Settings, preparation.LockedContract)
 			source := cloneSourceReport(app.Source)
 			scope := config.ConnectionScope{Selection: resolved.Connection}
 			connectionErr := preparation.prepareConnection(ctx, &resolved, source, scope)
@@ -865,12 +844,12 @@ func prepareAgent(ctx context.Context, app config.App, overrides serverapi.RunPr
 				}
 				return prepared, nil
 			}
-			tools, err := ActiveToolIDsForPlan(resolved, source, preparation.ToolLock)
+			tools, err := ActiveToolIDsForPlan(resolved, source, preparation.LockedContract)
 			if err != nil {
 				return agentPreparation{}, err
 			}
 			target := PreparedBaseTarget{ConnectionScope: scope, Settings: resolved, Source: source, EnabledTools: tools}
-			target, err = preparePreparedBaseTarget(target, overrideConfig, overrides, preparation.ModelLock, preparation.ToolLock, applyBudget)
+			target, err = preparePreparedBaseTarget(target, overrideConfig, overrides, preparation.LockedContract)
 			if err != nil {
 				return agentPreparation{}, err
 			}
@@ -888,7 +867,7 @@ func prepareAgent(ctx context.Context, app config.App, overrides serverapi.RunPr
 	case config.SubagentRoleLookupMissing:
 		return agentPreparation{}, fmt.Errorf("%w: unrecognized role %q", errInvalidAgentRole, roleOverride.Role)
 	}
-	providerSettings := EffectiveSettings(app.Settings, preparation.ModelLock)
+	providerSettings := EffectiveSettings(app.Settings, preparation.LockedContract)
 	providerSettings.Connection = overrideConfig.Settings.Connection
 	providerSettings.Subagents = nil
 	providerSettings, err = config.OverlaySubagentRoleProviderSettings(config.App{Settings: providerSettings, Source: overrideConfig.Source}, lookup.Role)
@@ -915,8 +894,8 @@ func prepareAgent(ctx context.Context, app config.App, overrides serverapi.RunPr
 		}
 	}
 	roleSettings, err := prepareSubagentSettingsFromRole(
-		EffectiveSettings(app.Settings, preparation.ModelLock), app.Source,
-		*lookup.NormalizedSelector, lookup.Role, providerID, connection, preparation.ModelLock == nil, false)
+		EffectiveSettings(app.Settings, preparation.LockedContract), app.Source,
+		*lookup.NormalizedSelector, lookup.Role, providerID, connection, preparation.LockedContract == nil, false)
 	if err != nil {
 		return agentPreparation{}, err
 	}
@@ -932,10 +911,8 @@ func prepareAgent(ctx context.Context, app config.App, overrides serverapi.RunPr
 		overrideConfig,
 		overrides,
 		*lookup.NormalizedSelector,
-		preparation.ModelLock,
-		preparation.ToolLock,
+		preparation.LockedContract,
 		!preparation.SkipProviderReadinessValidation,
-		applyBudget,
 	)
 	if err != nil {
 		return agentPreparation{}, err
@@ -952,12 +929,12 @@ func prepareAgent(ctx context.Context, app config.App, overrides serverapi.RunPr
 	return prepared, nil
 }
 
-func preparePreparedBaseTarget(target PreparedBaseTarget, overrideConfig config.App, overrides serverapi.RunPromptOverrides, modelLock, toolLock *session.LockedContract, applyBudget modelContextBudgetApplier) (PreparedBaseTarget, error) {
+func preparePreparedBaseTarget(target PreparedBaseTarget, overrideConfig config.App, overrides serverapi.RunPromptOverrides, locked *session.LockedContract) (PreparedBaseTarget, error) {
 	resolved := cloneSettings(target.Settings)
 	source := cloneSourceReport(target.Source)
 	enabledTools := append([]toolspec.ID(nil), target.EnabledTools...)
 	var err error
-	resolved, source, enabledTools, err = applyPreparedConfigOverrides(resolved, source, enabledTools, overrideConfig, overrides, modelLock, toolLock, applyBudget)
+	resolved, source, enabledTools, err = applyPreparedConfigOverrides(resolved, source, enabledTools, overrideConfig, overrides, locked)
 	if err != nil {
 		return PreparedBaseTarget{}, err
 	}
@@ -976,16 +953,15 @@ func prepareNamedTarget(
 	overrideConfig config.App,
 	overrides serverapi.RunPromptOverrides,
 	selector string,
-	modelLock, toolLock *session.LockedContract,
+	locked *session.LockedContract,
 	validate bool,
-	applyBudget modelContextBudgetApplier,
 ) (PreparedSubagentTarget, error) {
 	resolved, source, warning := roleSettings.Settings, roleSettings.Source, roleSettings.Warning
-	enabledTools, err := ActiveToolIDsForPlan(resolved, source, toolLock)
+	enabledTools, err := ActiveToolIDsForPlan(resolved, source, locked)
 	if err != nil {
 		return PreparedSubagentTarget{}, err
 	}
-	resolved, source, enabledTools, err = applyPreparedConfigOverrides(resolved, source, enabledTools, overrideConfig, overrides, modelLock, toolLock, applyBudget)
+	resolved, source, enabledTools, err = applyPreparedConfigOverrides(resolved, source, enabledTools, overrideConfig, overrides, locked)
 	if err != nil {
 		return PreparedSubagentTarget{}, err
 	}
@@ -1004,24 +980,24 @@ func prepareNamedTarget(
 	}, nil
 }
 
-func applyPreparedConfigOverrides(settings config.Settings, source config.SourceReport, enabledTools []toolspec.ID, overrideConfig config.App, overrides serverapi.RunPromptOverrides, modelLock, toolLock *session.LockedContract, applyBudget modelContextBudgetApplier) (config.Settings, config.SourceReport, []toolspec.ID, error) {
+func applyPreparedConfigOverrides(settings config.Settings, source config.SourceReport, enabledTools []toolspec.ID, overrideConfig config.App, overrides serverapi.RunPromptOverrides, locked *session.LockedContract) (config.Settings, config.SourceReport, []toolspec.ID, error) {
 	if !overrides.HasConfigOverrides() {
 		return settings, source, enabledTools, nil
 	}
 	originalModel := settings.Model
-	settings, source.Sources = config.OverlayCLIOverrides(settings, source.Sources, overrideConfig.Settings, overrideConfig.Source.Sources, modelLock == nil, toolLock == nil)
-	if strings.TrimSpace(overrides.Model) != "" && modelLock == nil {
+	settings, source.Sources = config.OverlayCLIOverrides(settings, source.Sources, overrideConfig.Settings, overrideConfig.Source.Sources, locked == nil)
+	if strings.TrimSpace(overrides.Model) != "" && locked == nil {
 		explicitSources := map[string]config.Origin{}
 		for key, value := range source.Sources {
 			if value.Configured() {
 				explicitSources[key] = value
 			}
 		}
-		if err := applyBudget(&settings, explicitSources, originalModel, true); err != nil {
+		if err := applyDerivedModelContextBudgetOverrides(&settings, explicitSources, originalModel, true); err != nil {
 			return config.Settings{}, config.SourceReport{}, nil, err
 		}
 	}
-	if toolLock == nil && (strings.TrimSpace(overrides.Tools) != "" || strings.TrimSpace(overrides.Model) != "") {
+	if locked == nil && (strings.TrimSpace(overrides.Tools) != "" || strings.TrimSpace(overrides.Model) != "") {
 		var err error
 		enabledTools, err = ActiveToolIDsForPlan(settings, source, nil)
 		if err != nil {
@@ -1039,7 +1015,7 @@ func (p Planner) ApplyPreparedRunPromptOverridesWithStore(plan SessionPlan, stor
 }
 
 func (p Planner) applyPreparedRunPromptOverrides(plan SessionPlan, meta session.Meta, persistContinuation func(session.ContinuationContext) error, overrides serverapi.RunPromptOverrides, prepared PreparedRunPromptOverrides, options RunPromptOverrideOptions) (SessionPlan, []string, error) {
-	next, warnings, err := p.applyPreparedRunPromptOverridesWithBudgetApplier(plan, meta, persistContinuation, overrides, prepared, options, applyDerivedModelContextBudgetOverrides)
+	next, warnings, err := p.applyPreparedRunPromptTarget(plan, meta, persistContinuation, overrides, prepared, options)
 	if err != nil {
 		return SessionPlan{}, nil, err
 	}
@@ -1088,7 +1064,7 @@ func applySessionChatSettingsWithRunOverrides(
 	)
 }
 
-func (p Planner) applyPreparedRunPromptOverridesWithBudgetApplier(plan SessionPlan, meta session.Meta, persistContinuation func(session.ContinuationContext) error, overrides serverapi.RunPromptOverrides, prepared PreparedRunPromptOverrides, options RunPromptOverrideOptions, applyBudget modelContextBudgetApplier) (SessionPlan, []string, error) {
+func (p Planner) applyPreparedRunPromptTarget(plan SessionPlan, meta session.Meta, persistContinuation func(session.ContinuationContext) error, overrides serverapi.RunPromptOverrides, prepared PreparedRunPromptOverrides, options RunPromptOverrideOptions) (SessionPlan, []string, error) {
 	plan.ExplicitToolSelection = config.ExplicitToolSelection(prepared.OverrideConfig.Settings, prepared.OverrideConfig.Source.Sources)
 	var retainedErr error
 	prepared, retainedErr = retainedPreparedToolTargets(prepared, meta)
@@ -1202,7 +1178,6 @@ func (p Planner) applyPreparedRunPromptOverridesWithBudgetApplier(plan SessionPl
 		return sessionPlanWithMeta(next, meta, p.ContainerDir), warnings, nil
 	}
 	loaded := prepared.OverrideConfig
-	locked := meta.Locked
 	var err error
 	next.ActiveSettings, next.Source, next.EnabledTools, err = applyPreparedConfigOverrides(
 		cloneSettings(next.ActiveSettings),
@@ -1210,9 +1185,7 @@ func (p Planner) applyPreparedRunPromptOverridesWithBudgetApplier(plan SessionPl
 		append([]toolspec.ID(nil), next.EnabledTools...),
 		loaded,
 		overrides,
-		locked,
-		locked,
-		applyBudget,
+		meta.Locked,
 	)
 	if err != nil {
 		return SessionPlan{}, nil, err

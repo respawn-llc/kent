@@ -192,7 +192,7 @@ func testUsageFallbackReviewer(t *testing.T, explicit, unavailable, preparationF
 			if req.Connection.ID == "b" && req.Purpose == RuntimeClientPurposeReviewer {
 				return nil, errors.New("fixture Reviewer resource preparation failure")
 			}
-			return NewRuntimeClient(ctx, nil, req)
+			return NewRuntimeClient(ctx, nil, nil, req)
 		})
 	}
 	wiring, store := newUsageFallbackRuntimeWithReviewer(t, rotation, a.URL, b, config.CompactionModeLocal, reviewer, factory)

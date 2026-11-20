@@ -147,7 +147,7 @@ func ApplyRunPromptOverrides(plan SessionPlan, overrides serverapi.RunPromptOver
 	if store == nil {
 		return SessionPlan{}, nil, fmt.Errorf("no test store registered for session %q", plan.Descriptor.SessionID())
 	}
-	return planner.applyRunPromptOverridesWithBudgetApplier(plan, store, overrides, RunPromptOverrideOptions{}, applyDerivedModelContextBudgetOverrides)
+	return planner.applyRunPromptOverrides(plan, store, overrides, RunPromptOverrideOptions{})
 }
 
 func ApplyRunPromptOverridesWithOptions(plan SessionPlan, overrides serverapi.RunPromptOverrides, options RunPromptOverrideOptions) (SessionPlan, []string, error) {
@@ -159,7 +159,7 @@ func ApplyRunPromptOverridesWithOptions(plan SessionPlan, overrides serverapi.Ru
 	if store == nil {
 		return SessionPlan{}, nil, fmt.Errorf("no test store registered for session %q", plan.Descriptor.SessionID())
 	}
-	return planner.applyRunPromptOverridesWithBudgetApplier(plan, store, overrides, options, applyDerivedModelContextBudgetOverrides)
+	return planner.applyRunPromptOverrides(plan, store, overrides, options)
 }
 
 func ApplyPreparedRunPromptOverrides(plan SessionPlan, overrides serverapi.RunPromptOverrides, prepared PreparedRunPromptOverrides) (SessionPlan, []string, error) {
@@ -171,24 +171,14 @@ func ApplyPreparedRunPromptOverrides(plan SessionPlan, overrides serverapi.RunPr
 	if store == nil {
 		return SessionPlan{}, nil, fmt.Errorf("no test store registered for session %q", plan.Descriptor.SessionID())
 	}
-	return planner.applyPreparedRunPromptOverridesWithBudgetApplier(
+	return planner.applyPreparedRunPromptTarget(
 		plan,
 		store.Meta(),
 		store.SetContinuationContext,
 		overrides,
 		prepared,
 		RunPromptOverrideOptions{},
-		applyDerivedModelContextBudgetOverrides,
 	)
-}
-
-func applyRunPromptOverridesWithBudgetApplier(plan SessionPlan, overrides serverapi.RunPromptOverrides, options RunPromptOverrideOptions, applyBudget modelContextBudgetApplier) (SessionPlan, []string, error) {
-	planner, err := testPlannerForPlan(plan)
-	if err != nil {
-		return SessionPlan{}, nil, err
-	}
-	store := testStoreForPlanForOverride(plan)
-	return planner.applyRunPromptOverridesWithBudgetApplier(plan, store, overrides, options, applyBudget)
 }
 
 func testStoreForPlanForOverride(plan SessionPlan) *session.Store {

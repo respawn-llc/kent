@@ -1238,9 +1238,9 @@ func TestApplyPreparedRunPromptOverridesRejectsPersistedFastUnsupportedByActiveP
 	plan := newLoadedConfigPlan(t, workspace, loaded)
 	store := testStoreForPlan(t, plan)
 	sessiontest.CommitChatSettingsTestState(t, store, func(settings *session.ChatSettingsOverrides) { settings.Fast = textutil.Value(true) })
-	prepared, err := PrepareRunPromptOverrides(loaded, serverapi.RunPromptOverrides{})
+	prepared, err := PrepareRunPromptOverridesWithContext(t.Context(), loaded, serverapi.RunPromptOverrides{}, RunPromptPreparationContext{Mode: ModeInteractive})
 	if err != nil {
-		t.Fatalf("PrepareRunPromptOverrides: %v", err)
+		t.Fatalf("prepare run prompt overrides: %v", err)
 	}
 
 	_, _, err = (Planner{ContainerDir: filepath.Dir(store.Dir())}).ApplyPreparedRunPromptOverridesWithStore(
@@ -1267,9 +1267,9 @@ func TestApplyPreparedRunPromptOverridesRejectsPersistedThinkingUnsupportedAfter
 
 	reloaded := loaded
 	reloaded.Settings.Model = "gpt-6-sol"
-	prepared, err := PrepareRunPromptOverrides(reloaded, serverapi.RunPromptOverrides{})
+	prepared, err := PrepareRunPromptOverridesWithContext(t.Context(), reloaded, serverapi.RunPromptOverrides{}, RunPromptPreparationContext{Mode: ModeInteractive})
 	if err != nil {
-		t.Fatalf("PrepareRunPromptOverrides: %v", err)
+		t.Fatalf("prepare run prompt overrides: %v", err)
 	}
 	plan.ActiveSettings = reloaded.Settings
 	_, _, err = (Planner{ContainerDir: filepath.Dir(store.Dir())}).ApplyPreparedRunPromptOverridesWithStore(
@@ -1292,9 +1292,9 @@ func TestApplyPreparedRunPromptOverridesWithoutRolePreservesConfiguredModelAndCo
 		Model: "gpt-6-luna",
 	}
 
-	prepared, err := PrepareRunPromptOverrides(loaded, overrides)
+	prepared, err := PrepareRunPromptOverridesWithContext(t.Context(), loaded, overrides, RunPromptPreparationContext{Mode: ModeInteractive})
 	if err != nil {
-		t.Fatalf("PrepareRunPromptOverrides: %v", err)
+		t.Fatalf("prepare run prompt overrides: %v", err)
 	}
 	prepared.BaseTarget = nil
 	updated, _, err := ApplyPreparedRunPromptOverrides(plan, overrides, prepared)
@@ -1518,14 +1518,15 @@ func TestPrepareRunPromptOverridesLockedSessionFastRoleUsesLockedModelForProvide
 	loaded := loadLaunchConfig(t, workspace,
 		"model = \"claude-opus-4-6\"",
 	)
-	locked := &session.LockedContract{Model: "gpt-6-sol"}
+	locked := &session.LockedContract{Model: "gpt-6-sol", HasEnabledTools: true}
 
-	prepared, err := PrepareRunPromptOverridesForLockedSession(loaded, serverapi.RunPromptOverrides{
+	prepared, err := PrepareRunPromptOverridesWithContext(t.Context(), loaded, serverapi.RunPromptOverrides{
 		AgentRole: launchTestStringPtr(config.BuiltInSubagentRoleFast),
-	}, locked)
+		Tools:     "shell",
+	}, RunPromptPreparationContext{Mode: ModeInteractive, LockedContract: locked})
 
 	if err != nil {
-		t.Fatalf("PrepareRunPromptOverridesForLockedSession: %v", err)
+		t.Fatalf("prepare locked Session run prompt overrides: %v", err)
 	}
 	if prepared.NamedTarget == nil {
 		t.Fatal("expected named fast target")
@@ -1535,6 +1536,9 @@ func TestPrepareRunPromptOverridesLockedSessionFastRoleUsesLockedModelForProvide
 	}
 	if !prepared.NamedTarget.Settings.PriorityRequestMode {
 		t.Fatal("expected fast heuristic priority mode")
+	}
+	if len(prepared.NamedTarget.EnabledTools) != 0 {
+		t.Fatalf("enabled tools = %v, want explicitly locked empty toolset", prepared.NamedTarget.EnabledTools)
 	}
 }
 

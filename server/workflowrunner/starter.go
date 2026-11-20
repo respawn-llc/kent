@@ -793,10 +793,7 @@ func (s *Starter) newWorkflowProviderClient(ctx context.Context, plan launch.Ses
 		Sources: plan.Source.Sources, Connection: connection,
 		RequestCapabilities: capabilities,
 	}
-	if s.connectionRotation != nil {
-		request.RecordUsage = s.connectionRotation.RecordUsage
-	}
-	return runtimewire.NewRuntimeClient(ctx, s.runtimeClientFactory, request)
+	return runtimewire.NewRuntimeClient(ctx, s.runtimeClientFactory, s.connectionRotation, request)
 }
 
 func workflowPromptOverrides(role string) serverapi.RunPromptOverrides {

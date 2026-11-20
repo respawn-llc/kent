@@ -216,7 +216,7 @@ func (s *Starter) PrepareCurrentNode(
 		overridesPlan = *freshOverrides
 	} else {
 		overridesPlan, err = launch.PrepareRunPromptOverridesWithContext(ctx, cfg, overrides, launch.RunPromptPreparationContext{
-			Mode: launch.ModeHeadless, ModelLock: meta.Locked, ToolLock: meta.Locked,
+			Mode: launch.ModeHeadless, LockedContract: meta.Locked,
 			Rotation: s.connectionRotation, ConnectionID: meta.ConnectionID,
 			OmittedTarget: &launch.PreparedBaseTarget{ConnectionScope: plan.ConnectionScope, Settings: plan.ActiveSettings, Source: plan.Source, EnabledTools: plan.EnabledTools},
 		})

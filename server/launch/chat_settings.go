@@ -191,7 +191,7 @@ func prepareChatAgentEntry(ctx context.Context, app config.App, selector string,
 		}
 	}
 	invocation.AgentRole = &selector
-	prepared, err := prepareAgent(ctx, app, invocation, preparation, applyDerivedModelContextBudgetOverrides)
+	prepared, err := prepareAgent(ctx, app, invocation, preparation)
 	if err == nil && prepared.Unavailable != nil {
 		if allowUnavailable {
 			return partialChatAgentEntry(selector, *prepared.Unavailable), nil

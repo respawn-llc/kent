@@ -194,10 +194,10 @@ func OverlayAgentOverrides(base Settings, sources map[string]Origin, overrides S
 
 // OverlayCLIOverrides projects the decoded request options at the existing
 // model/tool contract boundary.
-func OverlayCLIOverrides(base Settings, sources map[string]Origin, overrides Settings, origins map[string]Origin, allowModelOverride, allowToolOverride bool) (Settings, map[string]Origin) {
+func OverlayCLIOverrides(base Settings, sources map[string]Origin, overrides Settings, origins map[string]Origin, allowContractOverride bool) (Settings, map[string]Origin) {
 	return overlayDeclaredSettings(base, sources, overrides, origins, func(key string, origin Origin) bool {
 		return origin.Kind == SourceCLI && origin.OverridesRole(key) &&
-			(allowModelOverride || key != "model") && (allowToolOverride || origin.Property.Key != "tools")
+			(allowContractOverride || (key != "model" && origin.Property.Key != "tools"))
 	}, true)
 }
 
