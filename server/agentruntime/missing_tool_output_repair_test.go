@@ -29,7 +29,7 @@ func TestMissingToolOutputRepairAppendsSyntheticOutputAndRetries(t *testing.T) {
 		}},
 	}
 	eng := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	steerDanglingToolCall(t, eng, "step", llm.ToolCall{ID: "missing", Name: "exec_command", Input: json.RawMessage(`{}`)})
+	seedDanglingToolCall(t, eng, llm.ToolCall{ID: "missing", Name: "exec_command", Input: json.RawMessage(`{}`)})
 
 	message, err := eng.SubmitUserMessage(context.Background(), "continue")
 	if err != nil {
@@ -104,8 +104,7 @@ func TestNormalGenerationLive400RepairWaitsForMatchingStartThenRetriesOnce(t *te
 		Custom:      true,
 		CustomInput: &customInput,
 	}
-	originalStepID := runtimeTestStepID("normal-live-original-step")
-	steerDanglingToolCall(t, eng, originalStepID, call)
+	originalStepID := seedDanglingToolCall(t, eng, call)
 	eng.rememberPendingToolCallStarts(map[string]int{call.ID: 1})
 
 	if _, err := eng.SubmitUserMessage(context.Background(), "blocked repair"); !llm.HasHTTPStatus(err, 400) {
@@ -188,7 +187,7 @@ func TestMissingToolOutputRepairRetryPreservesQueuedSteeringBoundary(t *testing.
 		},
 	}
 	eng = mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	steerDanglingToolCall(t, eng, "step", llm.ToolCall{ID: "missing", Name: "exec_command", Input: json.RawMessage(`{}`)})
+	seedDanglingToolCall(t, eng, llm.ToolCall{ID: "missing", Name: "exec_command", Input: json.RawMessage(`{}`)})
 
 	if _, err := eng.SubmitUserMessage(context.Background(), "continue"); err != nil {
 		t.Fatalf("submit user message: %v", err)
@@ -221,11 +220,10 @@ func TestMissingToolOutputRepairRetryPreservesQueuedSteeringBoundary(t *testing.
 func TestLiveMissingToolOutputRepairWaitsForOutputSteeringBoundary(t *testing.T) {
 	store := mustCreateTestSession(t)
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	stepID := runtimeTestStepID("serialized-live-repair")
-	steerDanglingToolCall(t, engine, stepID, llm.ToolCall{
+	seedDanglingToolCall(t, engine, llm.ToolCall{
 		ID: "serialized-repair", Name: "exec_command", Input: json.RawMessage(`{}`),
 	})
-	restoreStep := setTestActiveStep(engine, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 
 	type repairOutcome struct {
@@ -288,7 +286,7 @@ func TestRequiredToolChoiceRepairsDanglingOutputAndRebuildsRequest(t *testing.T)
 		},
 		Config{},
 	)
-	steerDanglingToolCall(t, eng, "step", llm.ToolCall{ID: "missing", Name: "exec_command", Input: json.RawMessage(`{}`)})
+	seedDanglingToolCall(t, eng, llm.ToolCall{ID: "missing", Name: "exec_command", Input: json.RawMessage(`{}`)})
 
 	if _, err := eng.SubmitUserMessage(context.Background(), "continue"); !llm.HasHTTPStatus(err, 401) {
 		t.Fatalf("submit error = %v, want unrepaired HTTP 401 after repaired retry", err)
@@ -333,24 +331,26 @@ func repairCompletionRecord(
 	return session.EventRecord{}, storedToolCompletion{}
 }
 
-func steerDanglingToolCall(t *testing.T, engine *Engine, stepID string, call llm.ToolCall) {
+func seedDanglingToolCall(t *testing.T, engine *Engine, call llm.ToolCall) string {
 	t.Helper()
-	restoreStep := setTestActiveStep(engine, stepID)
-	defer restoreStep()
-	if err := engine.steer(runtimeTestStepID(stepID), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}}})); err != nil {
+	var originalStepID string
+	if err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
+		originalStepID = stepID
+		return engine.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}}}))
+	}); err != nil {
 		t.Fatalf("append dangling tool call: %v", err)
 	}
+	return originalStepID
 }
 
 func TestRepairMissingToolOutputsPersistSyntheticErrorPresentation(t *testing.T) {
 	t.Parallel()
 	store := mustCreateTestSession(t)
 	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	stepID := runtimeTestStepID("synthetic-repair-presentation")
-	steerDanglingToolCall(t, eng, stepID, llm.ToolCall{
+	seedDanglingToolCall(t, eng, llm.ToolCall{
 		ID: "missing", Name: "exec_command", Input: json.RawMessage(`{"cmd":"true"}`),
 	})
-	restoreStep := setTestActiveStep(eng, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
 
 	if _, err := eng.repairMissingToolOutputsByAppending(textutil.Value(stepID), missingToolOutputRepairLiveProvider400); err != nil {
@@ -372,7 +372,7 @@ func TestCompactionMissingToolOutputRepairAppendsAndRetries(t *testing.T) {
 		}},
 	}
 	eng := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	steerDanglingToolCall(t, eng, "step", llm.ToolCall{ID: "missing", Name: "exec_command", Input: json.RawMessage(`{}`)})
+	seedDanglingToolCall(t, eng, llm.ToolCall{ID: "missing", Name: "exec_command", Input: json.RawMessage(`{}`)})
 	err := withActiveTestRun(t, eng, ActiveKindCompaction, func(ctx context.Context, stepID string) error {
 		dispatchFactory, factoryErr := eng.activeDispatchRequestFactory(stepID, nil)
 		if factoryErr != nil {
@@ -416,7 +416,7 @@ func TestCompactionCheckpointContractErrorReturnsExactRepairedInput(t *testing.T
 		},
 	}
 	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
-	steerDanglingToolCall(t, eng, "step", llm.ToolCall{ID: "missing", Name: "exec_command", Input: json.RawMessage(`{}`)})
+	seedDanglingToolCall(t, eng, llm.ToolCall{ID: "missing", Name: "exec_command", Input: json.RawMessage(`{}`)})
 	request := llm.CompactionRequest{
 		Model:          "gpt-6-sol",
 		ToolChoiceMode: llm.ToolChoiceModeAutomatic,
@@ -462,7 +462,7 @@ func TestMalformedRemoteCompactionFallbackUsesMissingToolRepairedInput(t *testin
 		Model:          "gpt-6-sol",
 		CompactionMode: "native",
 	})
-	steerDanglingToolCall(t, eng, "step", llm.ToolCall{
+	seedDanglingToolCall(t, eng, llm.ToolCall{
 		ID: "missing", Name: "exec_command", Input: json.RawMessage(`{}`),
 	})
 
@@ -495,7 +495,7 @@ func TestGenerationMissingToolOutputRebuildKeepsIdentityAndAllocatesFreshState(t
 		}},
 	}
 	engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
-	steerDanglingToolCall(t, engine, "seed", llm.ToolCall{
+	seedDanglingToolCall(t, engine, llm.ToolCall{
 		ID: "missing", Name: "exec_command", Input: json.RawMessage(`{}`),
 	})
 

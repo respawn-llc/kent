@@ -480,63 +480,82 @@ func mustNewTestEngine(t *testing.T, store *session.Store, client llm.Client, re
 	return engine
 }
 
-func setTestActiveStep(engine *Engine, stepID string) func() {
-	stepID = runtimeTestStepID(stepID)
-	previous := engine.stepLifecycle
-	engine.stepLifecycle = &stubExclusiveStepLifecycle{
-		activeStepID: stepID,
-		snapshot: &RunSnapshot{
-			StepID:     stepID,
-			ActiveKind: ActiveKindUserTurn,
-		},
+func holdActiveTestRun(t *testing.T, engine *Engine, kind ActiveKind) (string, func()) {
+	t.Helper()
+	started := make(chan string, 1)
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		defer cancel()
+		done <- withActiveTestRunContext(t, ctx, engine, kind, func(_ context.Context, stepID string) error {
+			started <- stepID
+			<-release
+			return nil
+		})
+	}()
+	finish := sync.OnceFunc(func() {
+		close(release)
+		if err := <-done; err != nil {
+			t.Errorf("finish active test Step: %v", err)
+		}
+	})
+	select {
+	case stepID := <-started:
+		t.Cleanup(finish)
+		return stepID, finish
+	case err := <-done:
+		t.Fatalf("start active test Step: %v", err)
+		return "", nil
+	case <-time.After(runtimeTestSynchronizationTimeout):
+		cancel()
+		close(release)
+		t.Fatalf("timed out waiting for active test Step (%s)", kind)
+		return "", nil
 	}
-	return func() {
-		engine.stepLifecycle = previous
-	}
 }
 
-func steerTestActiveStep(engine *Engine, stepID string, intents ...steeringIntent) error {
-	stepID = runtimeTestStepID(stepID)
-	restore := setTestActiveStep(engine, stepID)
-	defer restore()
-	return engine.steer(stepID, intents...)
+func steerInActiveTestRun(t *testing.T, engine *Engine, intents ...steeringIntent) error {
+	t.Helper()
+	return withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
+		return engine.steer(stepID, intents...)
+	})
 }
 
-func runTestActiveStep(engine *Engine, stepID string, operation func() error) error {
-	restore := setTestActiveStep(engine, stepID)
-	defer restore()
-	return operation()
-}
-
-func generateTestActiveStep(
+func generateInActiveTestRun(
+	t *testing.T,
 	ctx context.Context,
 	engine *Engine,
-	stepID string,
 	client llm.Client,
 	request llm.Request,
 ) (llm.Response, error) {
-	stepID = runtimeTestStepID(stepID)
-	restore := setTestActiveStep(engine, stepID)
-	defer restore()
-	candidate, err := engine.generateWithRetryClient(ctx, stepID, newObservedModelClient(client), request, llm.StreamCallbacks{}, nil)
-	return candidate.response, err
+	t.Helper()
+	var response llm.Response
+	err := withActiveTestRunContext(t, ctx, engine, ActiveKindUserTurn, func(runCtx context.Context, stepID string) error {
+		candidate, err := engine.generateWithRetryClient(runCtx, stepID, newObservedModelClient(client), request, llm.StreamCallbacks{}, nil)
+		response = candidate.response
+		return err
+	})
+	return response, err
 }
 
-func runReviewerSuggestionsTestActiveStep(
+func runReviewerSuggestionsInActiveTestRun(
+	t *testing.T,
 	ctx context.Context,
 	engine *Engine,
-	stepID string,
 	client llm.Client,
 ) (reviewerSuggestionsResult, error) {
-	stepID = runtimeTestStepID(stepID)
-	restore := setTestActiveStep(engine, stepID)
-	defer restore()
-	engine.ensureOrchestrationCollaborators()
-	prepared, err := engine.reviewerFlow.Prepare(ctx, stepID, newObservedModelClient(client))
+	t.Helper()
+	var prepared preparedReviewerRequest
+	err := withActiveTestRunContext(t, ctx, engine, ActiveKindUserTurn, func(runCtx context.Context, stepID string) error {
+		var err error
+		prepared, err = engine.prepareReviewerRequest(runCtx, stepID, newObservedModelClient(client))
+		return err
+	})
 	if err != nil {
 		return reviewerSuggestionsResult{}, err
 	}
-	result := engine.reviewerFlow.Run(ctx, prepared)
+	result := engine.runReviewer(ctx, prepared)
 	return result.suggestions, result.err
 }
 

@@ -81,16 +81,12 @@ func TestCompleteNodeBarrierCommitsReadySiblingBeforeWorkflowMutation(t *testing
 	)
 	workflowConfig := testWorkflowConfig(controller, config.WorkflowCompletionModeTool)
 	publishTestWorkflowExecution(t, engine, workflowConfig)
-	engine.stepLifecycle = &stubExclusiveStepLifecycle{
-		snapshot: &RunSnapshot{
-			StepID: "22222222-2222-4222-8222-222222222222",
-		},
-		activeStepID: "22222222-2222-4222-8222-222222222222",
-	}
+	stepID, finish := holdActiveTestRun(t, engine, ActiveKindWorkflowTurn)
+	defer finish()
 
 	results, err := engine.executeAcceptedToolCalls(
 		context.Background(),
-		"22222222-2222-4222-8222-222222222222",
+		stepID,
 		completeNodeBarrierAcceptedCalls(
 			json.RawMessage(`{"summary":"done"}`),
 		),
@@ -129,8 +125,7 @@ func TestCompleteNodeValidatesBeforeEffectBarrier(t *testing.T) {
 		},
 	)
 	publishTestWorkflowExecution(t, engine, testWorkflowConfig(controller, config.WorkflowCompletionModeTool))
-	stepID := runtimeTestStepID("step")
-	restoreStep := setTestActiveStep(engine, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	sequenceBefore := store.Meta().LastSequence
 	gate.FailWhen(func(snapshot session.PersistedStoreSnapshot) bool {
@@ -177,7 +172,7 @@ func TestCompleteNodeOperationalFailureDoesNotConsumeProtocolBudget(t *testing.T
 	)
 	publishTestWorkflowExecution(t, engine, testWorkflowConfig(controller, config.WorkflowCompletionModeTool))
 	stepID := "22222222-2222-4222-8222-222222222222"
-	restoreStep := setTestActiveStep(engine, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 
 	result, err := engine.executeCompleteNodeTool(

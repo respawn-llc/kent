@@ -15,7 +15,7 @@ func TestReopenedSessionDoesNotResumeUnfinishedHandoff(t *testing.T) {
 	t.Parallel()
 	store := mustCreateTestSession(t)
 	engine := mustNewHandoffTestEngine(t, store, &fakeClient{}, Config{})
-	if err := steerTestActiveStep(engine, "seed", steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
 		t.Fatalf("persist seed message: %v", err)
 	}
 
@@ -64,8 +64,7 @@ func TestHandoffReplacementStoresFutureMessageAtomically(t *testing.T) {
 	restored := mustNewHandoffTestEngine(t, mustOpenTestSession(t, store.Dir()), summaryClient, Config{})
 	restored.handoffRuntimeState().QueueRequest("summarize", "continue")
 	var applied bool
-	stepID := runtimeTestStepID("step")
-	err := runTestActiveStep(restored, stepID, func() error {
+	err := withActiveTestRun(t, restored, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
 		var applyErr error
 		applied, applyErr = restored.applyPendingHandoffIfNeeded(context.Background(), stepID)
 		return applyErr
@@ -167,8 +166,7 @@ func TestReopenedSessionDoesNotRestorePendingFutureMessage(t *testing.T) {
 				return
 			}
 
-			stepID := runtimeTestStepID("step")
-			err := runTestActiveStep(restored, stepID, func() error {
+			err := withActiveTestRun(t, restored, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
 				_, applyErr := restored.applyPendingHandoffIfNeeded(context.Background(), stepID)
 				return applyErr
 			})
@@ -193,13 +191,12 @@ func TestReopenedSessionAfterTriggerHandoffDoesNotRequeueWhenAnyCompactionAlread
 	t.Parallel()
 	store := mustCreateTestSession(t)
 	engine := mustNewHandoffTestEngine(t, store, &fakeClient{}, Config{})
-	if err := steerTestActiveStep(engine, "seed", steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
 		t.Fatalf("persist seed message: %v", err)
 	}
 	handoffCall := persistSuccessfulTriggerHandoff(t, engine, "satisfied-handoff-call")
 	var receipt session.CommitReceipt
-	stepID := runtimeTestStepID("compact")
-	err := runTestActiveStep(engine, stepID, func() error {
+	err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
 		var replaceErr error
 		receipt, replaceErr = replaceTestPreparedHistory(engine, stepID, "local", compactionModeManual, preparedCompactionHistory{items: llm.ItemsFromMessages([]llm.Message{{
 			Role:        llm.RoleDeveloper,
@@ -231,10 +228,10 @@ func TestReopenedSessionAfterFailedTriggerHandoffDoesNotRequeuePendingHandoff(t 
 	t.Parallel()
 	store := mustCreateTestSession(t)
 	engine := mustNewHandoffTestEngine(t, store, &fakeClient{}, Config{})
-	if err := steerTestActiveStep(engine, "seed", steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
 		t.Fatalf("persist seed message: %v", err)
 	}
-	restoreStep := setTestActiveStep(engine, "handoff")
+	activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	handoffCall := llm.ToolCall{
 		ID:   "failed-handoff-call",
@@ -243,7 +240,7 @@ func TestReopenedSessionAfterFailedTriggerHandoffDoesNotRequeuePendingHandoff(t 
 			"future_agent_message": "continue",
 		}),
 	}
-	if err := engine.steer(runtimeTestStepID("handoff"), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{
+	if err := engine.steer(activeStepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{
 		Role:      llm.RoleAssistant,
 		Phase:     textutil.Value(llm.MessagePhaseCommentary),
 		Content:   textutil.Value("handoff"),
@@ -251,7 +248,7 @@ func TestReopenedSessionAfterFailedTriggerHandoffDoesNotRequeuePendingHandoff(t 
 	}})); err != nil {
 		t.Fatalf("persist trigger-handoff call: %v", err)
 	}
-	if err := engine.steer(runtimeTestStepID("handoff"), steerToolCompletionIntent(tools.Result{
+	if err := engine.steer(activeStepID, steerToolCompletionIntent(tools.Result{
 		CallID:  handoffCall.ID,
 		Name:    toolspec.ToolTriggerHandoff,
 		IsError: true,
@@ -295,7 +292,7 @@ func TestManualCompactionClearsQueuedTriggerHandoff(t *testing.T) {
 		},
 	}}
 	engine := mustNewHandoffTestEngine(t, store, client, Config{})
-	if err := steerTestActiveStep(engine, "seed", steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
 		t.Fatalf("persist seed message: %v", err)
 	}
 	engine.compactionRuntimeState().SetSoonReminderIssued(true)
@@ -355,8 +352,7 @@ func TestReopenedSessionAfterTriggerHandoffUsesAtomicFutureMessageReplacement(t 
 	engine.handoffRuntimeState().QueueRequest("summarize", "continue")
 
 	var applied bool
-	stepID := runtimeTestStepID("step")
-	err := runTestActiveStep(engine, stepID, func() error {
+	err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
 		var applyErr error
 		applied, applyErr = engine.applyPendingHandoffIfNeeded(context.Background(), stepID)
 		return applyErr
@@ -395,15 +391,14 @@ func TestReopenedSessionAfterTriggerHandoffUsesStableRequestSessionAndOmitsLinge
 		Usage:     llm.Usage{InputTokens: textutil.Value(200), WindowTokens: 2_000, ContextUsage: &llm.ContextUsage{Tokens: 200, MeasurementPoint: llm.ContextMeasurementInput}},
 	}}}
 	engine := mustNewHandoffTestEngine(t, store, client, Config{})
-	if err := steerTestActiveStep(engine, "seed", steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
 		t.Fatalf("persist seed message: %v", err)
 	}
 	persistSuccessfulTriggerHandoff(t, engine, "reopened-handoff-call")
 	engine.handoffRuntimeState().QueueRequest("summarize", "continue")
 
 	var compacted bool
-	stepID := runtimeTestStepID("handoff")
-	err := runTestActiveStep(engine, stepID, func() error {
+	err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
 		var applyErr error
 		compacted, applyErr = engine.applyPendingHandoffIfNeeded(context.Background(), stepID)
 		return applyErr
@@ -501,7 +496,7 @@ func countHandoffFutureMessages(items []llm.ResponseItem) int {
 
 func persistSuccessfulTriggerHandoff(t *testing.T, engine *Engine, callID string) llm.ToolCall {
 	t.Helper()
-	restore := setTestActiveStep(engine, "handoff")
+	activeStepID, restore := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restore()
 	handoffCall := llm.ToolCall{
 		ID:   callID,
@@ -511,7 +506,7 @@ func persistSuccessfulTriggerHandoff(t *testing.T, engine *Engine, callID string
 			"future_agent_message": "continue",
 		}),
 	}
-	if err := engine.steer(runtimeTestStepID("handoff"), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{
+	if err := engine.steer(activeStepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{
 		Role:      llm.RoleAssistant,
 		Phase:     textutil.Value(llm.MessagePhaseCommentary),
 		Content:   textutil.Value("handoff"),
@@ -519,7 +514,7 @@ func persistSuccessfulTriggerHandoff(t *testing.T, engine *Engine, callID string
 	}})); err != nil {
 		t.Fatalf("persist trigger-handoff call: %v", err)
 	}
-	if err := engine.steer(runtimeTestStepID("handoff"), steerToolCompletionIntent(tools.Result{
+	if err := engine.steer(activeStepID, steerToolCompletionIntent(tools.Result{
 		CallID: handoffCall.ID,
 		Name:   toolspec.ToolTriggerHandoff,
 		Output: mustJSON(tools.TriggerHandoffResultPayload{

@@ -98,11 +98,11 @@ func TestCacheWarningObservationSerializesPersistProjectEmitOrder(t *testing.T) 
 		},
 	})
 	eng.ensureOrchestrationCollaborators()
-	stepID := runtimeTestStepID("cache-step")
-	restoreStep := setTestActiveStep(eng, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindRuntimeMaintenance)
 	defer restoreStep()
 
 	cachePersistEntered, releaseCachePersist := gate.BlockNext()
+	defer releaseCachePersist()
 
 	cacheDone := make(chan error, 1)
 	go func() {
@@ -184,8 +184,7 @@ func TestAssistantMessageAfterCacheWarningDoesNotOwnCacheWarningRange(t *testing
 		Model:   "gpt-6-sol",
 		OnEvent: func(evt Event) { events = append(events, evt) },
 	})
-	stepID := runtimeTestStepID("step-1")
-	restoreStep := setTestActiveStep(eng, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
 
 	if err := eng.observeProviderResponse(stepID, llm.Request{Model: "gpt-6-sol", ReasoningEffort: "high"}, modelcontract.ProviderOperationPurposeGeneration, preparedCacheRequestObservation{
@@ -214,12 +213,12 @@ func TestAssistantMessageAfterCacheWarningDoesNotOwnCacheWarningRange(t *testing
 			{ID: "call-2", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"command":"ps"}`)},
 		},
 	}
-	if err := eng.steer(runtimeTestStepID("step-1"), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{assistant})); err != nil {
+	if err := eng.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{assistant})); err != nil {
 		t.Fatalf("persist assistant message: %v", err)
 	}
 	assistantEntries := VisibleChatEntriesFromMessage(assistant)
 	assistantStart := eng.CommittedTranscriptEntryCount() - len(assistantEntries)
-	if err := eng.steer(runtimeTestStepID("step-1"), steerCommittedAssistantMessageIntent(assistant, &committedAssistantCoordinate{start: assistantStart})); err != nil {
+	if err := eng.steer(stepID, steerCommittedAssistantMessageIntent(assistant, &committedAssistantCoordinate{start: assistantStart})); err != nil {
 		t.Fatalf("publish assistant message: %v", err)
 	}
 
@@ -271,9 +270,10 @@ func TestHistoryReplacementSerializesAgainstCommittedLocalEntryAppend(t *testing
 			}
 		},
 	})
-	stepID := runtimeTestStepID("compact-step")
-	restoreStep := setTestActiveStep(eng, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindCompaction)
 	defer restoreStep()
+	releaseReplacement := sync.OnceFunc(func() { close(releaseReplacementEvent) })
+	defer releaseReplacement()
 
 	replaceDone := make(chan error, 1)
 	go func() {
@@ -300,7 +300,7 @@ func TestHistoryReplacementSerializesAgainstCommittedLocalEntryAppend(t *testing
 	case <-time.After(25 * time.Millisecond):
 	}
 
-	close(releaseReplacementEvent)
+	releaseReplacement()
 	if err := <-replaceDone; err != nil {
 		t.Fatalf("replace history: %v", err)
 	}
@@ -321,21 +321,20 @@ func TestToolResultMirrorMessageDoesNotEmitGenericCommittedAdvance(t *testing.T)
 		Model:   "gpt-6-sol",
 		OnEvent: func(evt Event) { events = append(events, evt) },
 	})
-	stepID := runtimeTestStepID("step-1")
-	restoreStep := setTestActiveStep(eng, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
 
 	call := llm.ToolCall{ID: "call-1", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"command":"pwd"}`)}
-	if err := eng.steer(runtimeTestStepID("step-1"), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}}})); err != nil {
+	if err := eng.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}}})); err != nil {
 		t.Fatalf("append assistant message: %v", err)
 	}
 	result := tools.Result{CallID: call.ID, Name: toolspec.ToolExecCommand, Output: json.RawMessage(`{"output":"/tmp","exit_code":0,"truncated":false}`)}
-	if err := eng.steer(runtimeTestStepID("step-1"), steerToolCompletionIntent(result)); err != nil {
+	if err := eng.steer(stepID, steerToolCompletionIntent(result)); err != nil {
 		t.Fatalf("persist tool completion: %v", err)
 	}
 
 	start := len(events)
-	if err := eng.steer(runtimeTestStepID("step-1"), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleTool, ToolCallID: textutil.Value(call.ID), Name: textutil.Value(string(result.Name)), Content: textutil.Value(string(result.Output))}})); err != nil {
+	if err := eng.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleTool, ToolCallID: textutil.Value(call.ID), Name: textutil.Value(string(result.Name)), Content: textutil.Value(string(result.Output))}})); err != nil {
 		t.Fatalf("append tool mirror message: %v", err)
 	}
 	if got := events[start:]; len(got) != 0 {
@@ -351,7 +350,7 @@ func TestVisibleToolMessageMutationPublishesCommittedEventBeforeLocalEntry(t *te
 		Model:   "gpt-6-sol",
 		OnEvent: func(evt Event) { events = append(events, evt) },
 	})
-	restoreStep := setTestActiveStep(eng, "step-1")
+	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
 
 	toolMessage := llm.Message{
@@ -360,10 +359,10 @@ func TestVisibleToolMessageMutationPublishesCommittedEventBeforeLocalEntry(t *te
 		Name:       textutil.Value(string(toolspec.ToolExecCommand)),
 		Content:    textutil.Value(string(mustJSON(map[string]any{"output": "done", "exit_code": 0, "truncated": false}))),
 	}
-	if err := eng.steer(runtimeTestStepID("step-1"), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{toolMessage})); err != nil {
+	if err := eng.steer(activeStepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{toolMessage})); err != nil {
 		t.Fatalf("append visible tool message: %v", err)
 	}
-	if err := eng.steer(runtimeTestStepID("step-1"), steerLocalEntryIntent(storedLocalEntry{Role: "system", Text: "local note"})); err != nil {
+	if err := eng.steer(activeStepID, steerLocalEntryIntent(storedLocalEntry{Role: "system", Text: "local note"})); err != nil {
 		t.Fatalf("append local entry: %v", err)
 	}
 
@@ -396,8 +395,7 @@ func TestFinalAnswerToolCallMaterializationPublishesToolCallRowsBeforeLocalEntry
 		Model:   "gpt-6-sol",
 		OnEvent: func(evt Event) { events = append(events, evt) },
 	})
-	stepID := runtimeTestStepID("step-1")
-	restoreStep := setTestActiveStep(eng, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
 	executor := defaultStepExecutor{
 		engine: eng,
@@ -422,7 +420,7 @@ func TestFinalAnswerToolCallMaterializationPublishesToolCallRowsBeforeLocalEntry
 	if err != nil {
 		t.Fatalf("materialize final-answer tool calls: %v", err)
 	}
-	if err := eng.steer(runtimeTestStepID("step-1"), steerLocalEntryIntent(storedLocalEntry{Role: "reasoning", Text: "local note"})); err != nil {
+	if err := eng.steer(stepID, steerLocalEntryIntent(storedLocalEntry{Role: "reasoning", Text: "local note"})); err != nil {
 		t.Fatalf("append local entry: %v", err)
 	}
 
@@ -465,10 +463,10 @@ func TestStepLoopPublishesCommentaryAssistantWithToolCallsBeforeReasoningAndTool
 		Model:   "gpt-6-sol",
 		OnEvent: func(evt Event) { events = append(events, evt) },
 	})
-	restoreStep := setTestActiveStep(eng, "step-1")
+	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
 
-	if _, err := eng.runStepLoopWithOptions(context.Background(), runtimeTestStepID("step-1"), "off", nil, false); err != nil {
+	if _, err := eng.runStepLoopWithOptions(context.Background(), activeStepID, "off", nil, false); err != nil {
 		t.Fatalf("run step loop: %v", err)
 	}
 
@@ -525,10 +523,10 @@ func TestStepLoopPersistsReasoningProgressAsDetailOnly(t *testing.T) {
 		Model:   "gpt-6-sol",
 		OnEvent: func(evt Event) { events = append(events, evt) },
 	})
-	restoreStep := setTestActiveStep(eng, "step-1")
+	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
 
-	if _, err := eng.runStepLoopWithOptions(context.Background(), runtimeTestStepID("step-1"), "off", nil, false); err != nil {
+	if _, err := eng.runStepLoopWithOptions(context.Background(), activeStepID, "off", nil, false); err != nil {
 		t.Fatalf("run step loop: %v", err)
 	}
 
@@ -611,8 +609,7 @@ func TestHistoryReplacementPublishesCompactionPreservedUserMessageBeforeLocalEnt
 		Model:   "gpt-6-sol",
 		OnEvent: func(evt Event) { events = append(events, evt) },
 	})
-	compactionStepID := runtimeTestStepID("compact-step")
-	restoreStep := setTestActiveStep(eng, compactionStepID)
+	compactionStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
 
 	carryover, ok := compactionPreservedUserMessage("keep the active requirement")

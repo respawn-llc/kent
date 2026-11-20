@@ -29,8 +29,7 @@ func TestAssistantMessageAfterCacheWarningOwnsOnlyAssistantRange(t *testing.T) {
 			OnEvent:          func(event Event) { events = append(events, event) },
 		},
 	)
-	stepID := runtimeTestStepID("step")
-	restoreStep := setTestActiveStep(engine, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	if err := engine.observeProviderResponse(stepID, llm.Request{Model: "gpt-6-sol", ReasoningEffort: "high"}, modelcontract.ProviderOperationPurposeGeneration, preparedCacheRequestObservation{
 		request: persistedCacheRequestObserved{
@@ -58,12 +57,12 @@ func TestAssistantMessageAfterCacheWarningOwnsOnlyAssistantRange(t *testing.T) {
 			{ID: "call-2", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{}`)},
 		},
 	}
-	if err := engine.steer(runtimeTestStepID("step"), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{assistant})); err != nil {
+	if err := engine.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{assistant})); err != nil {
 		t.Fatalf("persist assistant message: %v", err)
 	}
 	assistantEntries := TranscriptEntriesFromEvent(Event{Kind: EventAssistantMessage, Message: assistant})
 	assistantStart := engine.CommittedTranscriptEntryCount() - len(assistantEntries)
-	if err := engine.steer(runtimeTestStepID("step"), steerCommittedAssistantMessageIntent(assistant, &committedAssistantCoordinate{start: assistantStart})); err != nil {
+	if err := engine.steer(stepID, steerCommittedAssistantMessageIntent(assistant, &committedAssistantCoordinate{start: assistantStart})); err != nil {
 		t.Fatalf("publish assistant message: %v", err)
 	}
 
@@ -106,8 +105,7 @@ func TestFinalAnswerToolMaterializationPublishesToolCallBeforeLocalEntry(t *test
 			OnEvent: func(event Event) { events = append(events, event) },
 		},
 	)
-	stepID := runtimeTestStepID("step")
-	restoreStep := setTestActiveStep(engine, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	executor := defaultStepExecutor{
 		engine: engine,
@@ -131,7 +129,7 @@ func TestFinalAnswerToolMaterializationPublishesToolCallBeforeLocalEntry(t *test
 	); err != nil {
 		t.Fatalf("materialize final-answer tool call: %v", err)
 	}
-	if err := engine.steer(runtimeTestStepID("step"), steerLocalEntryIntent(storedLocalEntry{
+	if err := engine.steer(stepID, steerLocalEntryIntent(storedLocalEntry{
 		Role: string(transcript.EntryRoleReasoning),
 		Text: "reasoning",
 	}),
@@ -198,9 +196,9 @@ func TestStepLoopPublishesCommentaryToolEnvelopeBeforeReasoningAndToolResults(t 
 			OnEvent: func(event Event) { events = append(events, event) },
 		},
 	)
-	restoreStep := setTestActiveStep(engine, "step")
+	activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
-	if _, err := engine.runStepLoopWithOptions(context.Background(), runtimeTestStepID("step"), "off", nil, false); err != nil {
+	if _, err := engine.runStepLoopWithOptions(context.Background(), activeStepID, "off", nil, false); err != nil {
 		t.Fatalf("run step loop: %v", err)
 	}
 
@@ -269,10 +267,10 @@ func TestStepLoopPersistsReasoningAsDetailLocalEntry(t *testing.T) {
 			OnEvent: func(event Event) { events = append(events, event) },
 		},
 	)
-	restoreStep := setTestActiveStep(engine, "step")
+	activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 
-	if _, err := engine.runStepLoopWithOptions(context.Background(), runtimeTestStepID("step"), "off", nil, false); err != nil {
+	if _, err := engine.runStepLoopWithOptions(context.Background(), activeStepID, "off", nil, false); err != nil {
 		t.Fatalf("run step loop: %v", err)
 	}
 
@@ -427,7 +425,7 @@ func TestTranscriptHydrationRetainsAdjacentRowsAroundProviderEmptyAssistant(t *t
 	}
 
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	restoreStep := setTestActiveStep(engine, "compaction")
+	_, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	rows := mustNewestTranscriptFacts(t, engine)
 	if len(rows) != 2 {
@@ -453,8 +451,7 @@ func TestReopenedCompactionPublishesVisibleTranscriptCoordinates(t *testing.T) {
 			t.Fatalf("append pre-compaction entry: %v", err)
 		}
 	}
-	if err := steerTestActiveStep(engine,
-		"compaction",
+	if err := steerInActiveTestRun(t, engine,
 		steerTestPreparedHistoryIntent("local", compactionModeAuto, 1, nil, preparedCompactionHistory{items: llm.ItemsFromMessages([]llm.Message{{
 			Role:        llm.RoleUser,
 			MessageType: textutil.Value(llm.MessageTypeCompactionSummary),
@@ -517,13 +514,13 @@ func TestHistoryReplacementPublishesPreservedUserMessageBeforeFollowingLocalEntr
 			OnEvent: func(event Event) { events = append(events, event) },
 		},
 	)
-	restoreStep := setTestActiveStep(engine, "compaction")
+	activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	carryover, ok := compactionPreservedUserMessage("carryover")
 	if !ok {
 		t.Fatal("expected typed compaction-preserved user message")
 	}
-	if err := engine.steer(runtimeTestStepID("compaction"), steerTestPreparedHistoryIntent("local", compactionModeManual, 1, nil, preparedCompactionHistory{items: llm.ItemsFromMessages([]llm.Message{
+	if err := engine.steer(activeStepID, steerTestPreparedHistoryIntent("local", compactionModeManual, 1, nil, preparedCompactionHistory{items: llm.ItemsFromMessages([]llm.Message{
 		{
 			Role:        llm.RoleUser,
 			MessageType: textutil.Value(llm.MessageTypeCompactionSummary),
@@ -534,7 +531,7 @@ func TestHistoryReplacementPublishesPreservedUserMessageBeforeFollowingLocalEntr
 	); err != nil {
 		t.Fatalf("persist manual history replacement: %v", err)
 	}
-	if err := engine.steer(runtimeTestStepID("compaction"), steerLocalEntryIntent(storedLocalEntry{
+	if err := engine.steer(activeStepID, steerLocalEntryIntent(storedLocalEntry{
 		Role: string(transcript.EntryRoleSystem),
 		Text: "notice",
 	}),

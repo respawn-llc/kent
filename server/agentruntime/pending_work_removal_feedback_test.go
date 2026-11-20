@@ -4,97 +4,96 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 
 	"core/shared/clientui"
 	"core/shared/runtimeids"
 	"core/shared/runtimeinput"
 )
 
-type pendingRemovalSteps struct {
-	exclusiveStepLifecycle
-	runNext func(context.Context, exclusiveStepOptions, func(context.Context, string) error) error
-}
-
-func (s pendingRemovalSteps) RunNext(ctx context.Context, options exclusiveStepOptions, fn func(context.Context, string) error) error {
-	return s.runNext(ctx, options, fn)
-}
-
-type pendingRemovalObservedContext struct {
-	context.Context
-	observed chan struct{}
-	once     sync.Once
-}
-
-func (c *pendingRemovalObservedContext) Done() <-chan struct{} {
-	c.once.Do(func() { close(c.observed) })
-	return c.Context.Done()
-}
-
 func TestRemovedPendingOperationProducesNoFailureFeedback(t *testing.T) {
-	for _, timing := range []string{"waiting", "before entry"} {
-		t.Run(timing, func(t *testing.T) {
-			client := &fakeCompactionClient{}
-			var mu sync.Mutex
-			var events []Event
-			engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{
-				Model: "gpt-6-sol", CompactionMode: "local",
-				OnEvent: func(event Event) {
-					mu.Lock()
-					defer mu.Unlock()
-					events = append(events, event)
-				},
-			})
-			completeManualEligibilityAgentStep(t, engine)
-			release := sync.OnceFunc(pendingWorkTestHoldStep(t, engine, ActiveKindUserTurn))
-			t.Cleanup(release)
-			reached, proceed := make(chan struct{}), make(chan struct{})
-			unblock := sync.OnceFunc(func() { close(proceed) })
-			t.Cleanup(unblock)
-			steps := engine.stepLifecycle
-			engine.compactionFlow.(*defaultContextCompactor).steps = pendingRemovalSteps{
-				exclusiveStepLifecycle: steps,
-				runNext: func(ctx context.Context, options exclusiveStepOptions, fn func(context.Context, string) error) error {
-					if timing == "before entry" {
+	for _, beforeLaunch := range []bool{false, true} {
+		name := "waiting for active Step"
+		if beforeLaunch {
+			name = "before launch"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				client := &fakeCompactionClient{}
+				var mu sync.Mutex
+				var events []Event
+				engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{
+					Model: "gpt-6-sol", CompactionMode: "local",
+					OnEvent: func(event Event) {
+						mu.Lock()
+						defer mu.Unlock()
+						events = append(events, event)
+					},
+				})
+				completeManualEligibilityAgentStep(t, engine)
+				release := pendingWorkTestHoldStep(t, engine, ActiveKindUserTurn)
+				reached, proceed := make(chan struct{}), make(chan struct{})
+				unblock := sync.OnceFunc(func() { close(proceed) })
+				defer unblock()
+				before := engine.ChatSnapshot()
+				var accept CommandAcceptance
+				if beforeLaunch {
+					accept = func(commit func() (bool, error)) (bool, error) {
+						committed, err := commit()
 						close(reached)
 						<-proceed
-					} else {
-						ctx = &pendingRemovalObservedContext{Context: ctx, observed: reached}
+						return committed, err
 					}
-					return steps.RunNext(ctx, options, fn)
-				},
-			}
-			before := engine.ChatSnapshot()
-			id := schedulePendingManualCompaction(t, engine)
-			pendingWorkTestWait(t, reached, timing)
-			restored, err := engine.RemovePendingWork(t.Context(), id)
-			pendingWorkTestNoError(t, err)
-			if restored.Kind != runtimeinput.PendingWorkItemKindManualCompaction || restored.CanonicalInput != "/compact" {
-				t.Fatalf("removal response = %+v", restored)
-			}
-			if pendingWorkTestContains(pendingWorkTestSnapshot(t, engine), id) {
-				t.Fatal("removed operation remains pending")
-			}
-			unblock()
-			release()
-			waitEngineLifecycleTasks(t, engine)
-			client.mu.Lock()
-			defer client.mu.Unlock()
-			if len(client.calls) != 0 || len(client.compactionCalls) != 0 {
-				t.Fatal("removed compaction reached provider execution")
-			}
-			after := engine.ChatSnapshot()
-			if len(after.Entries) != len(before.Entries) || after.StreamingError != "" {
-				t.Fatalf("removed operation produced chat feedback: %+v", after)
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			for _, event := range events {
-				switch event.Kind {
-				case EventCompactionStarted, EventCompactionCompleted, EventCompactionFailed,
-					EventStreamingErrorUpdated, EventLocalEntryAdded, EventPendingWorkRestored:
-					t.Errorf("removed operation emitted %s", event.Kind)
 				}
-			}
+				admitted := make(chan error, 1)
+				go func() {
+					_, err := engine.CompactContextAdmissionWithAcceptance(t.Context(), runtimeinput.ManualCompactionAdmission{}, accept)
+					admitted <- err
+				}()
+				if beforeLaunch {
+					pendingWorkTestWait(t, reached, "compaction reservation committed")
+				} else {
+					pendingWorkTestNoError(t, <-admitted)
+					synctest.Wait()
+				}
+				pending := pendingWorkTestSnapshot(t, engine).Items
+				if len(pending) != 1 || pending[0].Kind != runtimeinput.PendingWorkItemKindManualCompaction {
+					t.Fatalf("pending compaction = %+v", pending)
+				}
+				id := pending[0].ID
+				restored, err := engine.RemovePendingWork(t.Context(), id)
+				pendingWorkTestNoError(t, err)
+				if restored.Kind != runtimeinput.PendingWorkItemKindManualCompaction || restored.CanonicalInput != "/compact" {
+					t.Fatalf("removal response = %+v", restored)
+				}
+				if pendingWorkTestContains(pendingWorkTestSnapshot(t, engine), id) {
+					t.Fatal("removed operation remains pending")
+				}
+				unblock()
+				if beforeLaunch {
+					pendingWorkTestNoError(t, <-admitted)
+				}
+				release()
+				waitEngineLifecycleTasks(t, engine)
+				client.mu.Lock()
+				defer client.mu.Unlock()
+				if len(client.calls) != 0 || len(client.compactionCalls) != 0 {
+					t.Fatal("removed compaction reached provider execution")
+				}
+				after := engine.ChatSnapshot()
+				if len(after.Entries) != len(before.Entries) || after.StreamingError != "" {
+					t.Fatalf("removed operation produced chat feedback: %+v", after)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				for _, event := range events {
+					switch event.Kind {
+					case EventCompactionStarted, EventCompactionCompleted, EventCompactionFailed,
+						EventStreamingErrorUpdated, EventLocalEntryAdded, EventPendingWorkRestored:
+						t.Errorf("removed operation emitted %s", event.Kind)
+					}
+				}
+			})
 		})
 	}
 }

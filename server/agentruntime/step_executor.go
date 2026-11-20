@@ -19,7 +19,6 @@ import (
 type defaultStepExecutor struct {
 	engine   *Engine
 	phase    phaseProtocolEnforcer
-	reviewer *defaultReviewerPipeline
 	messages messageLifecycle
 }
 
@@ -532,12 +531,12 @@ func (s *defaultStepExecutor) runStepLoopWithOptions(ctx context.Context, stepID
 			if options.RefreshReviewerConfigOnResolve {
 				effectiveReviewerFrequency, effectiveReviewerClient = e.reviewerTurnConfigSnapshot()
 			}
-			if !e.liveRun.supervisorTriggered() && s.reviewer.ShouldRunTurn(effectiveReviewerFrequency, effectiveReviewerClient, patchEditsApplied) {
+			if e.shouldRunReviewerTurn(effectiveReviewerFrequency, effectiveReviewerClient, patchEditsApplied) {
 				if !assistantEventEmitted {
 					_ = s.publishCommittedAssistantMessage(stepID, resolved, resolvedCommittedCoordinate, assistantProvenance)
 					assistantEventEmitted = true
 				}
-				if err := e.startReviewer(ctx, stepID, effectiveReviewerClient, s.reviewer); err != nil {
+				if err := e.startReviewer(ctx, stepID, effectiveReviewerClient); err != nil {
 					e.surfaceRunErrorForStep(stepID, err)
 				}
 			}

@@ -1161,8 +1161,7 @@ func TestCompletedResponseFinalizationUsesActiveSegmentCoordinatesAfterCompactio
 	if _, err := engine.SubmitUserMessage(context.Background(), "first input"); err != nil {
 		t.Fatalf("submit pre-compaction message: %v", err)
 	}
-	if err := steerTestActiveStep(engine,
-		"compaction",
+	if err := steerInActiveTestRun(t, engine,
 		steerTestPreparedHistoryIntent("local", compactionModeAuto, 1, nil, preparedCompactionHistory{items: nil}),
 	); err != nil {
 		t.Fatalf("persist history replacement: %v", err)

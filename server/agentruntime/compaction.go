@@ -80,7 +80,7 @@ func (e *manualCompactionSelectionFailure) Unwrap() error {
 
 type defaultContextCompactor struct {
 	engine *Engine
-	steps  exclusiveStepLifecycle
+	steps  *defaultExclusiveStepLifecycle
 }
 
 func (e *Engine) CompactContext(ctx context.Context, args string) error {

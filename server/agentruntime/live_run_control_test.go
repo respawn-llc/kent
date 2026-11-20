@@ -523,10 +523,14 @@ func TestStopDuringCompactionRestoresRetainedLiveRunContinuation(t *testing.T) {
 			}
 		},
 	})
-	// Let compaction release queued work before the Stop caller resumes.
-	eng.stepLifecycle = &settledInterruptStepLifecycle{
-		exclusiveStepLifecycle: eng.stepLifecycle,
-		settle:                 func() { waitEngineLifecycleTasks(t, eng) },
+	type cancellationObservation struct {
+		pending runtimeinput.PendingWork
+		err     error
+	}
+	pendingAtCancellation := make(chan cancellationObservation, 1)
+	client.onCancel = func() {
+		pending, err := eng.PendingWorkSnapshot()
+		pendingAtCancellation <- cancellationObservation{pending: pending, err: err}
 	}
 	started, release := make(chan struct{}), make(chan struct{})
 	done := make(chan error, 1)
@@ -558,6 +562,13 @@ func TestStopDuringCompactionRestoresRetainedLiveRunContinuation(t *testing.T) {
 		t.Fatal("Stop did not interrupt compaction")
 	}
 	waitEngineLifecycleTasks(t, eng)
+	observed := <-pendingAtCancellation
+	pendingWorkTestNoError(t, observed.err)
+	for _, item := range observed.pending.Items {
+		if item.ID.String() == steer.ID || item.ID.String() == queued.ID {
+			t.Fatalf("compaction cancellation could release retained input: %+v", observed.pending.Items)
+		}
+	}
 	if _, err := handle.Wait(); !errors.Is(err, context.Canceled) {
 		t.Fatalf("retained Live Run outcome = %v, want cancellation", err)
 	}
@@ -576,17 +587,6 @@ func TestStopDuringCompactionRestoresRetainedLiveRunContinuation(t *testing.T) {
 	if calls != 0 {
 		t.Fatalf("Stop launched continuation: provider calls = %d", calls)
 	}
-}
-
-type settledInterruptStepLifecycle struct {
-	exclusiveStepLifecycle
-	settle func()
-}
-
-func (s *settledInterruptStepLifecycle) InterruptCurrent(beforeCancel func(*RunSnapshot)) (*RunSnapshot, error) {
-	snapshot, err := s.exclusiveStepLifecycle.InterruptCurrent(beforeCancel)
-	s.settle()
-	return snapshot, err
 }
 
 func TestStopDuringCompactionSuspendsRetainedGoalLoop(t *testing.T) {
@@ -939,20 +939,6 @@ func TestTryInterruptActiveRunPreservesDifferentLiveGroupDuringActiveStep(t *tes
 	store := mustCreateTestSession(t)
 	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	eng.ensureOrchestrationCollaborators()
-	activeStepID := uuid.NewString()
-	canceled := false
-	eng.stepLifecycle = &defaultExclusiveStepLifecycle{
-		engine: eng,
-		active: &exclusiveRunState{
-			sequence:   2,
-			activeKind: ActiveKindUserTurn,
-			cancel: func() {
-				canceled = true
-			},
-			stepID:    activeStepID,
-			startedAt: time.Now().UTC(),
-		},
-	}
 	eng.liveRun.beginStep(&RunSnapshot{
 		StepID:     uuid.NewString(),
 		Status:     RunStatusRunning,
@@ -965,12 +951,18 @@ func TestTryInterruptActiveRunPreservesDifferentLiveGroupDuringActiveStep(t *tes
 	staleDone := staleGroup.done
 	eng.liveRun.mu.Unlock()
 
-	stopped, err := eng.TryInterruptActiveRun()
-	if err != nil || !stopped {
-		t.Fatalf("TryInterruptActiveRun stopped=%t err=%v, want exact active step interrupted", stopped, err)
-	}
-	if !canceled {
-		t.Fatal("exact active Agent Turn was not canceled")
+	err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(ctx context.Context, _ string) error {
+		stopped, err := eng.TryInterruptActiveRun()
+		if err != nil || !stopped {
+			return fmt.Errorf("TryInterruptActiveRun stopped=%t err=%v, want exact active Step interrupted", stopped, err)
+		}
+		if !errors.Is(context.Cause(ctx), context.Canceled) {
+			return errors.New("exact active Agent Turn was not canceled")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	eng.liveRun.mu.Lock()
 	current := eng.liveRun.current

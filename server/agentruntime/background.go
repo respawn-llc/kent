@@ -16,7 +16,7 @@ import (
 
 type defaultBackgroundNoticeScheduler struct {
 	engine *Engine
-	steps  exclusiveStepLifecycle
+	steps  *defaultExclusiveStepLifecycle
 
 	mu        sync.Mutex
 	pending   []*queuedBackgroundNotice

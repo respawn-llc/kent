@@ -8,17 +8,17 @@ import (
 
 func TestResultGroupFlushConsumesWorkflowPostCompletionBoundaryOnlyAfterCommit(t *testing.T) {
 	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
-	restoreStep := setTestActiveStep(engine, "step")
+	activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
-	prepareSimpleResultGroupCall(t, engine, "step", "first")
-	prepareSimpleResultGroupCall(t, engine, "step", "second")
+	prepareSimpleResultGroupCall(t, engine, activeStepID, "first")
+	prepareSimpleResultGroupCall(t, engine, activeStepID, "second")
 	mode := session.CompactionModeWorkflowPostCompletion
 	if err := engine.compactionRuntimeState().SetHistoryReplacementMode(&mode); err != nil {
 		t.Fatalf("set workflow post-completion boundary: %v", err)
 	}
 	collector := testResultGroupCollector(t, "first", "second")
 	var secondOutcome *resultGroupReportOutcome
-	if err := engine.steer(runtimeTestStepID("step"), steerResultGroupReportIntent(collector, "second", testResultGroupUnit("second"), &secondOutcome),
+	if err := engine.steer(activeStepID, steerResultGroupReportIntent(collector, "second", testResultGroupUnit("second"), &secondOutcome),
 		steerResultGroupFlushIntent(collector),
 	); err != nil {
 		t.Fatalf("flush blocked later result: %v", err)
@@ -27,7 +27,7 @@ func TestResultGroupFlushConsumesWorkflowPostCompletionBoundaryOnlyAfterCommit(t
 		t.Fatal("non-committing Result Group flush consumed the boundary")
 	}
 	var firstOutcome *resultGroupReportOutcome
-	if err := engine.steer(runtimeTestStepID("step"), steerResultGroupReportIntent(collector, "first", testResultGroupUnit("first"), &firstOutcome),
+	if err := engine.steer(activeStepID, steerResultGroupReportIntent(collector, "first", testResultGroupUnit("first"), &firstOutcome),
 		steerResultGroupFlushIntent(collector),
 	); err != nil {
 		t.Fatalf("flush committed Result Group: %v", err)
@@ -39,7 +39,7 @@ func TestResultGroupFlushConsumesWorkflowPostCompletionBoundaryOnlyAfterCommit(t
 
 func TestMissingToolOutputRepairConsumesWorkflowPostCompletionBoundaryOnlyAfterRepair(t *testing.T) {
 	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
-	restoreStep := setTestActiveStep(engine, "step")
+	_, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	mode := session.CompactionModeWorkflowPostCompletion
 	if err := engine.compactionRuntimeState().SetHistoryReplacementMode(&mode); err != nil {

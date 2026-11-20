@@ -45,7 +45,7 @@ func (e *Engine) RunWhenIdle(ctx context.Context, activeKind ActiveKind, fn func
 	})
 }
 
-func runExclusiveStepWhenIdle(ctx context.Context, steps exclusiveStepLifecycle, activeKind ActiveKind, reservation *exclusiveStepReservation, fn func(context.Context, string) error) error {
+func runExclusiveStepWhenIdle(ctx context.Context, steps *defaultExclusiveStepLifecycle, activeKind ActiveKind, reservation *exclusiveStepReservation, fn func(context.Context, string) error) error {
 	if steps == nil {
 		return errors.New("exclusive step lifecycle is required")
 	}

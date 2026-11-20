@@ -20,7 +20,7 @@ func TestAppendCommittedEntryEmitsRealtimeLocalEntryEvent(t *testing.T) {
 		OnEvent: func(evt Event) { events = append(events, evt) },
 	})
 
-	restoreStep := setTestActiveStep(eng, "step-1")
+	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
 	entry := storedLocalEntry{
 		Visibility:    transcript.EntryVisibilityAuto,
@@ -28,7 +28,7 @@ func TestAppendCommittedEntryEmitsRealtimeLocalEntryEvent(t *testing.T) {
 		Text:          "Supervisor suggested:\n1. Add verification notes.",
 		CondensedText: textutil.Value("Supervisor made 1 suggestion."),
 	}
-	if err := eng.steer(runtimeTestStepID("step-1"), steerLocalEntryIntent(entry)); err != nil {
+	if err := eng.steer(activeStepID, steerLocalEntryIntent(entry)); err != nil {
 		t.Fatalf("append persisted local entry: %v", err)
 	}
 	if len(events) != 1 || events[0].Kind != EventLocalEntryAdded || events[0].LocalEntry == nil {

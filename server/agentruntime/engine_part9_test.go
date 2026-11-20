@@ -28,8 +28,7 @@ func TestMultiRowCompactionEmitsPerRowCommittedCounts(t *testing.T) {
 			mu.Unlock()
 		},
 	})
-	stepID := runtimeTestStepID("step-compact")
-	restoreStep := setTestActiveStep(eng, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
 	if _, err := replaceTestPreparedHistory(eng, stepID, "local", compactionModeManual, preparedCompactionHistory{items: llm.ItemsFromMessages([]llm.Message{
 		{Role: llm.RoleUser, MessageType: textutil.Value(llm.MessageTypeCompactionSummary), Content: textutil.Value("summary one")},

@@ -1259,8 +1259,9 @@ func (h *heldRuntimeShell) Call(ctx context.Context, call tools.Call) (tools.Res
 
 type heldRuntimeCompactionClient struct {
 	*fakeCompactionClient
-	started chan struct{}
-	release chan struct{}
+	started  chan struct{}
+	release  chan struct{}
+	onCancel func()
 }
 
 func (c *heldRuntimeCompactionClient) Compact(
@@ -1272,6 +1273,9 @@ func (c *heldRuntimeCompactionClient) Compact(
 	case <-c.release:
 		return c.fakeCompactionClient.Compact(ctx, request)
 	case <-ctx.Done():
+		if c.onCancel != nil {
+			c.onCancel()
+		}
 		return llm.CompactionResponse{}, context.Cause(ctx)
 	}
 }

@@ -30,8 +30,7 @@ func TestRemoteCompactionReplacementOwnsExactlyOneTranscriptSummary(t *testing.T
 		CompactionMode: "native",
 		OnEvent:        func(event Event) { events = append(events, event) },
 	})
-	if err := steerTestActiveStep(engine,
-		"input",
+	if err := steerInActiveTestRun(t, engine,
 		steerMessagesWithPersistenceIntent(
 			steeringPriorityNormal,
 			steeringMessageEventNone,
@@ -171,8 +170,7 @@ func TestHistoryReplacementProjectsPreservedUserContextWithoutReplayingUserTurns
 		},
 	})
 
-	if err := steerTestActiveStep(engine,
-		"compaction",
+	if err := steerInActiveTestRun(t, engine,
 		steerTestPreparedHistoryIntent("local", compactionModeAuto, 1, nil, preparedCompactionHistory{items: items}),
 	); err != nil {
 		t.Fatalf("persist history replacement: %v", err)
@@ -305,9 +303,8 @@ func TestEligibleHistoryReplacementTimestampParityAcrossPersistedAndLiveProjecti
 			Content:     textutil.Value("replacement summary"),
 		},
 	})
-	if err := steerTestActiveStep(
-		engine,
-		"eligible replacement",
+	if err := steerInActiveTestRun(
+		t, engine,
 		steerTestPreparedHistoryIntent("local", compactionModeAuto, 1, nil, preparedCompactionHistory{items: items}),
 	); err != nil {
 		t.Fatalf("persist eligible history replacement: %v", err)

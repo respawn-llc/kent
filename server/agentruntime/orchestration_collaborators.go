@@ -28,24 +28,6 @@ type exclusiveStepReservation = struct {
 	pendingWork *pendingOperationalWork
 }
 
-type exclusiveStepLifecycle interface {
-	Run(ctx context.Context, options exclusiveStepOptions, fn func(stepCtx context.Context, stepID string) error) error
-	RunNext(ctx context.Context, options exclusiveStepOptions, fn func(stepCtx context.Context, stepID string) error) error
-	AcquireReservation(reservation *exclusiveStepReservation) error
-	ReleaseReservation(reservation *exclusiveStepReservation)
-	Interrupt() error
-	InterruptCurrent(beforeCancel func(*RunSnapshot)) (*RunSnapshot, error)
-	IsBusy() bool
-	Snapshot() *RunSnapshot
-	WithActiveStep(fn func(stepID string) error) (bool, error)
-	ApplyForActiveStep(stepID string, apply func() error) error
-	TurnStateLifetimeForStep(stepID string) (*llm.CodexTurnStateLifetime, bool)
-	BeginAgentStepBoundary(ctx context.Context) error
-	CompleteAgentStepBoundary(ctx context.Context) error
-	DrainAgentStepBoundary(ctx context.Context) error
-	EndAgentStepBoundary()
-}
-
 type backgroundNoticeScheduler interface {
 	HandleBackgroundShellUpdate(evt BackgroundShellEvent, queueNotice bool)
 	RecordBackgroundShellUpdate(BackgroundShellEvent) error
@@ -191,8 +173,8 @@ func (e *Engine) ensureOrchestrationCollaborators() {
 		if e.backgroundFlow == nil {
 			e.backgroundFlow = &defaultBackgroundNoticeScheduler{engine: e, steps: e.stepLifecycle}
 		}
-		if lifecycle, ok := e.stepLifecycle.(*defaultExclusiveStepLifecycle); ok && lifecycle.background == nil {
-			lifecycle.background = e.backgroundFlow
+		if e.stepLifecycle.background == nil {
+			e.stepLifecycle.background = e.backgroundFlow
 		}
 		if e.phaseProtocol == nil {
 			e.phaseProtocol = &defaultPhaseProtocol{engine: e}
@@ -206,14 +188,10 @@ func (e *Engine) ensureOrchestrationCollaborators() {
 		if e.compactionFlow == nil {
 			e.compactionFlow = &defaultContextCompactor{engine: e, steps: e.stepLifecycle}
 		}
-		if e.reviewerFlow == nil {
-			e.reviewerFlow = &defaultReviewerPipeline{engine: e}
-		}
 		if e.stepFlow == nil {
 			e.stepFlow = &defaultStepExecutor{
 				engine:   e,
 				phase:    e.phaseProtocol,
-				reviewer: e.reviewerFlow,
 				messages: e.messageFlow,
 			}
 		}

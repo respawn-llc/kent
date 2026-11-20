@@ -204,10 +204,9 @@ type Engine struct {
 	collaboratorsOnce    sync.Once
 
 	phaseProtocol  phaseProtocolEnforcer
-	stepLifecycle  exclusiveStepLifecycle
+	stepLifecycle  *defaultExclusiveStepLifecycle
 	backgroundFlow backgroundNoticeScheduler
 	compactionFlow contextCompactor
-	reviewerFlow   *defaultReviewerPipeline
 	messageFlow    messageLifecycle
 	stepFlow       stepExecutor
 	toolFlow       toolExecutor

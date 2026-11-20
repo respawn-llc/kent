@@ -267,7 +267,7 @@ func TestResultGroupFlushCommitsOutOfOrderReadyResultsInRosterOrder(t *testing.T
 			OnEvent: func(event Event) { events = append(events, event) },
 		},
 	)
-	restoreStep := setTestActiveStep(engine, "step")
+	activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	calls := []llm.ToolCall{
 		{ID: "first", Name: string(toolspec.ToolExecCommand), Input: []byte(`{"cmd":"one"}`)},
@@ -277,11 +277,11 @@ func TestResultGroupFlushCommitsOutOfOrderReadyResultsInRosterOrder(t *testing.T
 	for index, call := range calls {
 		normalized[index] = normalizeToolCallForTranscript(call, engine.transcriptWorkingDir())
 	}
-	if err := engine.steer(runtimeTestStepID("step"), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleAssistant, ToolCalls: normalized}})); err != nil {
+	if err := engine.steer(activeStepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleAssistant, ToolCalls: normalized}})); err != nil {
 		t.Fatalf("persist result group calls: %v", err)
 	}
 	for _, call := range normalized {
-		if _, err := engine.transcriptRuntimeState().RecordLiveToolStart(runtimeTestStepID("step"), call); err != nil {
+		if _, err := engine.transcriptRuntimeState().RecordLiveToolStart(activeStepID, call); err != nil {
 			t.Fatalf("record live tool %s: %v", call.ID, err)
 		}
 	}
@@ -297,7 +297,7 @@ func TestResultGroupFlushCommitsOutOfOrderReadyResultsInRosterOrder(t *testing.T
 		return snapshot.Meta.LastSequence != sequenceBefore+4
 	}, errors.New("ready prefix must commit all four records together"))
 	var secondOutcome *resultGroupReportOutcome
-	if err := engine.steer(runtimeTestStepID("step"), steerResultGroupReportIntent(
+	if err := engine.steer(activeStepID, steerResultGroupReportIntent(
 		collector,
 		"second",
 		resultGroupUnit{result: tools.Result{
@@ -320,7 +320,7 @@ func TestResultGroupFlushCommitsOutOfOrderReadyResultsInRosterOrder(t *testing.T
 		)
 	}
 	var firstOutcome *resultGroupReportOutcome
-	if err := engine.steer(runtimeTestStepID("step"), steerResultGroupReportIntent(
+	if err := engine.steer(activeStepID, steerResultGroupReportIntent(
 		collector,
 		"first",
 		resultGroupUnit{result: tools.Result{

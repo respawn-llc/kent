@@ -201,8 +201,7 @@ func TestPersistedSessionCrashWithBlockedPrefixRepairsWholeUncommittedGroup(t *t
 			{source: acceptedResponseCallLocal, index: 1},
 		},
 	}
-	const stepID = "crash-unclosed-step"
-	restoreStep := setTestActiveStep(engine, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	persistAcceptedToolCallIntents(t, engine, stepID, accepted)
 	collector, err := newResultGroupCollector([]resultGroupCallIdentity{
@@ -448,8 +447,7 @@ func runPersistedEffectRecoveryCase(
 		}),
 		Config{Model: "gpt-6-sol"},
 	)
-	stepID := runtimeTestStepID("effect-step")
-	restoreStep := setTestActiveStep(engine, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	calls := questionBarrierAcceptedCalls()
 	calls.local[0] = fixture.call

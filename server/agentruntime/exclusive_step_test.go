@@ -19,18 +19,6 @@ import (
 	"github.com/google/uuid"
 )
 
-type stubExclusiveStepLifecycle struct {
-	mu                       sync.Mutex
-	busy                     bool
-	runCalls                 int
-	runFn                    func(ctx context.Context, options exclusiveStepOptions, fn func(stepCtx context.Context, stepID string) error) error
-	snapshot                 *RunSnapshot
-	snapshotFn               func() *RunSnapshot
-	activeStepID             string
-	turnStateLifetime        *llm.CodexTurnStateLifetime
-	turnStateLifetimeForStep func(string) (*llm.CodexTurnStateLifetime, bool)
-}
-
 type stubBackgroundNoticeScheduler struct {
 	scheduleIfIdle func()
 }
@@ -477,139 +465,6 @@ func (s *stubBackgroundNoticeScheduler) ScheduleIfIdle() {
 	}
 }
 
-func (s *stubExclusiveStepLifecycle) Run(ctx context.Context, options exclusiveStepOptions, fn func(stepCtx context.Context, stepID string) error) error {
-	s.mu.Lock()
-	s.runCalls++
-	s.mu.Unlock()
-	if s.runFn != nil {
-		return s.runFn(ctx, options, fn)
-	}
-	return fn(ctx, runtimeTestStepID("stub-step"))
-}
-
-func (s *stubExclusiveStepLifecycle) RunNext(ctx context.Context, options exclusiveStepOptions, fn func(stepCtx context.Context, stepID string) error) error {
-	return s.Run(ctx, options, fn)
-}
-
-func (s *stubExclusiveStepLifecycle) AcquireReservation(*exclusiveStepReservation) error {
-	return nil
-}
-
-func (s *stubExclusiveStepLifecycle) ReleaseReservation(*exclusiveStepReservation) {}
-
-func (s *stubExclusiveStepLifecycle) Interrupt() error {
-	return nil
-}
-
-func (s *stubExclusiveStepLifecycle) InterruptCurrent(func(*RunSnapshot)) (*RunSnapshot, error) {
-	return nil, nil
-}
-
-func (s *stubExclusiveStepLifecycle) IsBusy() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.busy
-}
-
-func (s *stubExclusiveStepLifecycle) Snapshot() *RunSnapshot {
-	s.mu.Lock()
-	snapshotFn := s.snapshotFn
-	snapshot := cloneRunSnapshot(s.snapshot)
-	s.mu.Unlock()
-	if snapshotFn != nil {
-		return snapshotFn()
-	}
-	return snapshot
-}
-
-func (s *stubExclusiveStepLifecycle) WithActiveStep(fn func(stepID string) error) (bool, error) {
-	s.mu.Lock()
-	stepID := s.activeStepID
-	s.mu.Unlock()
-	if stepID == "" || fn == nil {
-		return false, nil
-	}
-	return true, fn(runtimeTestStepID(stepID))
-}
-
-func (s *stubExclusiveStepLifecycle) TurnStateLifetimeForStep(stepID string) (*llm.CodexTurnStateLifetime, bool) {
-	s.mu.Lock()
-	resolve := s.turnStateLifetimeForStep
-	if resolve != nil {
-		s.mu.Unlock()
-		return resolve(stepID)
-	}
-	if s.activeStepID == "" || runtimeTestStepID(s.activeStepID) != stepID {
-		s.mu.Unlock()
-		return nil, false
-	}
-	if s.turnStateLifetime == nil {
-		s.turnStateLifetime = llm.NewCodexTurnStateLifetime()
-	}
-	lifetime := s.turnStateLifetime
-	s.mu.Unlock()
-	return lifetime, true
-}
-
-func (s *stubExclusiveStepLifecycle) ResolveActiveOutputStep(expectedStepID *string) (*string, error) {
-	s.mu.Lock()
-	stepID := s.activeStepID
-	s.mu.Unlock()
-	if stepID == "" {
-		return nil, nil
-	}
-	if expectedStepID != nil && stepID != *expectedStepID {
-		return nil, ErrActiveStepInactive
-	}
-	return &stepID, nil
-}
-
-func (s *stubExclusiveStepLifecycle) ApplyForActiveStep(stepID string, apply func() error) error {
-	s.mu.Lock()
-	activeStepID := s.activeStepID
-	s.mu.Unlock()
-	if activeStepID == "" || activeStepID != stepID || apply == nil {
-		return ErrActiveStepInactive
-	}
-	return apply()
-}
-
-func (s *stubExclusiveStepLifecycle) BeginAgentStepBoundary(context.Context) error {
-	return nil
-}
-
-func (s *stubExclusiveStepLifecycle) CompleteAgentStepBoundary(context.Context) error {
-	return nil
-}
-
-func (s *stubExclusiveStepLifecycle) DrainAgentStepBoundary(context.Context) error {
-	return nil
-}
-
-func (s *stubExclusiveStepLifecycle) EndAgentStepBoundary() {}
-
-func (s *stubExclusiveStepLifecycle) ValidateExactOutput(stepID string, _ bool) error {
-	s.mu.Lock()
-	activeStepID := s.activeStepID
-	s.mu.Unlock()
-	if activeStepID == "" || activeStepID != stepID {
-		return ErrActiveStepInactive
-	}
-	return nil
-}
-
-func (s *stubExclusiveStepLifecycle) setBusy(busy bool) {
-	s.mu.Lock()
-	s.busy = busy
-	s.mu.Unlock()
-}
-
-func (s *stubExclusiveStepLifecycle) calls() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.runCalls
-}
-
 func TestExclusiveStepLifecycleRejectsConcurrentRun(t *testing.T) {
 	t.Parallel()
 	store := mustCreateTestSession(t)
@@ -826,10 +681,10 @@ func TestExclusiveStepLifecycleEmitsInterruptedRunStatePayloads(t *testing.T) {
 		t.Fatal("timed out waiting for interruptible step")
 	}
 
-	if err := lifecycle.Interrupt(); err != nil {
+	if _, err := lifecycle.InterruptCurrent(nil); err != nil {
 		t.Fatalf("interrupt: %v", err)
 	}
-	if err := lifecycle.Interrupt(); err != nil {
+	if _, err := lifecycle.InterruptCurrent(nil); err != nil {
 		t.Fatalf("interrupt replay: %v", err)
 	}
 	if err := <-done; !errors.Is(err, context.Canceled) {
@@ -954,7 +809,7 @@ func TestExclusiveStepLifecycleInterruptPreservesPendingRecoveryUntilTerminalCle
 		t.Fatal("timed out waiting for interruptible step")
 	}
 
-	if err := lifecycle.Interrupt(); err != nil {
+	if _, err := lifecycle.InterruptCurrent(nil); err != nil {
 		t.Fatalf("interrupt: %v", err)
 	}
 	if err := <-done; !errors.Is(err, context.Canceled) {
@@ -1012,7 +867,7 @@ func TestExclusiveStepLifecycleDiscardsStreamingMessageOnInterrupt(t *testing.T)
 		t.Fatal("timed out waiting for streaming step")
 	}
 
-	if err := lifecycle.Interrupt(); err != nil {
+	if _, err := lifecycle.InterruptCurrent(nil); err != nil {
 		t.Fatalf("interrupt: %v", err)
 	}
 	if err := <-done; !errors.Is(err, context.Canceled) {

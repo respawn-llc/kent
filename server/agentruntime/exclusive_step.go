@@ -325,11 +325,6 @@ func (s *defaultExclusiveStepLifecycle) publishTerminalStep(
 	return err, publicationErr, publishLiveRunFinished
 }
 
-func (s *defaultExclusiveStepLifecycle) Interrupt() error {
-	_, err := s.InterruptCurrent(nil)
-	return err
-}
-
 func (s *defaultExclusiveStepLifecycle) InterruptCurrent(beforeCancel func(*RunSnapshot)) (*RunSnapshot, error) {
 	s.mu.Lock()
 	active := s.active
