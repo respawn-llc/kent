@@ -152,12 +152,6 @@ type messageLifecycle interface {
 	HasPendingUserSteers() bool
 }
 
-type reviewerPipeline interface {
-	ShouldRunTurn(frequency string, reviewerClient *observedModelClient, patchEditsApplied bool) bool
-	Prepare(ctx context.Context, stepID string, reviewerClient *observedModelClient) (preparedReviewerRequest, error)
-	Run(ctx context.Context, prepared preparedReviewerRequest) reviewerProviderResult
-}
-
 type preparedReviewerRequest struct {
 	originStepID runtimeids.StepID
 	client       *observedModelClient

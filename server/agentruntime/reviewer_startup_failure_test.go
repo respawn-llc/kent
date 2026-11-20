@@ -3,9 +3,11 @@ package runtime
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"core/server/llm"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	"core/shared/transcriptmodel"
 )
@@ -45,14 +47,26 @@ func TestReviewerStartupFailureSurfacesWithoutReenteringProtectedRuntimeFIFO(t *
 }
 
 func TestReviewerPreparationFailureLeavesActivityInactive(t *testing.T) {
-	engine := mustNewExecTestEngine(t, mustCreateTestSession(t), &fakeClient{}, Config{Model: "gpt-6-sol"})
-	pipeline := reviewerPipelineWithPreparationError{err: errors.New("prepare Reviewer request")}
-	stepID := runtimeTestStepID("reviewer-preparation-failure")
+	reviewerClient := &fakeClient{}
+	cfg := reviewerPromptConfig(filepath.Join(t.TempDir(), "missing-reviewer-prompt.md"))
+	cfg.Reviewer.Frequency = "all"
+	cfg.Reviewer.Client = reviewerClient
+	engine := mustNewExecTestEngine(t, mustCreateTestSession(t), &fakeClient{responses: []llm.Response{finalTextResponse("done")}}, cfg)
 
-	if err := engine.startReviewer(t.Context(), stepID, newObservedModelClient(&fakeClient{}), pipeline); err != nil {
-		t.Fatalf("start Reviewer: %v", err)
+	if _, err := engine.SubmitUserMessage(t.Context(), "hello"); err != nil {
+		t.Fatalf("submit: %v", err)
 	}
 	waitEngineLifecycleTasks(t, engine)
+	assertModelCallCount(t, reviewerClient, 0)
+	var reviewerErrors int
+	for _, entry := range engine.ChatSnapshot().Entries {
+		if entry.ReviewerError != nil {
+			reviewerErrors++
+		}
+	}
+	if reviewerErrors != 1 {
+		t.Fatalf("Reviewer error rows = %d, want 1", reviewerErrors)
+	}
 	if got := engine.ReviewerActivity(); got != runtimepb.ReviewerActivity_REVIEWER_ACTIVITY_INACTIVE {
 		t.Fatalf("Reviewer activity after preparation failure = %q, want inactive", got)
 	}
@@ -72,20 +86,4 @@ func TestPreparedReviewerReservationBlocksRetirementBeforeInvocation(t *testing.
 		t.Fatal("BeginRetirement succeeded while prepared Reviewer work was reserved")
 	}
 	engine.releaseReviewerActivity(stepID)
-}
-
-type reviewerPipelineWithPreparationError struct {
-	err error
-}
-
-func (reviewerPipelineWithPreparationError) ShouldRunTurn(string, *observedModelClient, bool) bool {
-	return true
-}
-
-func (p reviewerPipelineWithPreparationError) Prepare(context.Context, string, *observedModelClient) (preparedReviewerRequest, error) {
-	return preparedReviewerRequest{}, p.err
-}
-
-func (reviewerPipelineWithPreparationError) Run(context.Context, preparedReviewerRequest) reviewerProviderResult {
-	panic("Reviewer provider must not run after preparation failure")
 }

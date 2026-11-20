@@ -531,7 +531,13 @@ func runReviewerSuggestionsTestActiveStep(
 	stepID = runtimeTestStepID(stepID)
 	restore := setTestActiveStep(engine, stepID)
 	defer restore()
-	return engine.runReviewerSuggestions(ctx, stepID, newObservedModelClient(client))
+	engine.ensureOrchestrationCollaborators()
+	prepared, err := engine.reviewerFlow.Prepare(ctx, stepID, newObservedModelClient(client))
+	if err != nil {
+		return reviewerSuggestionsResult{}, err
+	}
+	result := engine.reviewerFlow.Run(ctx, prepared)
+	return result.suggestions, result.err
 }
 
 func runStepLoopInActiveTestRun(

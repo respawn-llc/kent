@@ -207,7 +207,7 @@ type Engine struct {
 	stepLifecycle  exclusiveStepLifecycle
 	backgroundFlow backgroundNoticeScheduler
 	compactionFlow contextCompactor
-	reviewerFlow   reviewerPipeline
+	reviewerFlow   *defaultReviewerPipeline
 	messageFlow    messageLifecycle
 	stepFlow       stepExecutor
 	toolFlow       toolExecutor

@@ -165,7 +165,7 @@ func (e *Engine) startReviewer(
 	ctx context.Context,
 	stepID string,
 	reviewerClient *observedModelClient,
-	pipeline reviewerPipeline,
+	pipeline *defaultReviewerPipeline,
 ) error {
 	if e.ReviewerActive() {
 		return nil

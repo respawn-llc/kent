@@ -19,7 +19,7 @@ import (
 type defaultStepExecutor struct {
 	engine   *Engine
 	phase    phaseProtocolEnforcer
-	reviewer reviewerPipeline
+	reviewer *defaultReviewerPipeline
 	messages messageLifecycle
 }
 

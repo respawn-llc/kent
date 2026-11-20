@@ -29,13 +29,10 @@ func runReviewerPrompt(t *testing.T, eng *Engine) llm.Request {
 	if _, err := eng.ensureLocked(); err != nil {
 		t.Fatalf("ensure locked: %v", err)
 	}
-	stepID := runtimeTestStepID("review")
-	restoreStep := setTestActiveStep(eng, stepID)
-	defer restoreStep()
 	client := &fakeClient{responses: []llm.Response{{
 		Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value(`{"suggestions":[]}`)},
 	}}}
-	if _, err := eng.runReviewerSuggestions(context.Background(), stepID, newObservedModelClient(client)); err != nil {
+	if _, err := runReviewerSuggestionsTestActiveStep(t.Context(), eng, "review", client); err != nil {
 		t.Fatalf("run reviewer suggestions: %v", err)
 	}
 	assertModelCallCount(t, client, 1)
@@ -140,7 +137,8 @@ func TestReviewerSystemPromptFileMissingFailsWithoutSnapshot(t *testing.T) {
 	if _, err := eng.ensureLocked(); err != nil {
 		t.Fatalf("ensure locked: %v", err)
 	}
-	_, err := eng.runReviewerSuggestions(context.Background(), runtimeTestStepID("missing-reviewer-prompt"), newObservedModelClient(&fakeClient{}))
+	eng.ensureOrchestrationCollaborators()
+	_, err := eng.reviewerFlow.Prepare(t.Context(), runtimeTestStepID("missing-reviewer-prompt"), newObservedModelClient(&fakeClient{}))
 	if !errors.Is(err, errReadReviewerSystemPromptFile) {
 		t.Fatalf("expected errReadReviewerSystemPromptFile, got %v", err)
 	}
