@@ -2,13 +2,12 @@ import { classifyResultFailure, create } from "@app/server-api-contract";
 import {
   TaskReadService,
   type SearchHitValid,
-  type SearchSource,
 } from "@app/server-api-contract/gen/kent/api/workflow_task/read_pb";
 import { ContractError, TaskSearchError } from "./errors";
 import { protobufRpcError, requireUnarySuccess } from "./protobufRpc";
 import { taskStatus } from "./clientTaskProjection";
 import { taskSearchMode, taskSearchSourceKind, taskStatusKind } from "./workflowProtoValues";
-import type { TaskSearchHit, TaskSearchInput, TaskSearchResponse, TaskSearchSource } from "./taskSearch";
+import type { TaskSearchHit, TaskSearchInput, TaskSearchResponse } from "./taskSearch";
 import type { RpcTransport } from "./transport";
 
 export async function searchTasks(
@@ -57,16 +56,8 @@ export async function searchTasks(
   };
 }
 
-function taskSearchSource(value: SearchSource): TaskSearchSource {
-  const kind = taskSearchSourceKind.decode(value.kind);
-  if (kind === "comment" && value.commentId === undefined) {
-    throw new ContractError("Task search Comment identity is required.");
-  }
-  return { kind };
-}
-
 function taskSearchHit(value: SearchHitValid): TaskSearchHit {
-  const source = taskSearchSource(value.source);
+  const source = { kind: taskSearchSourceKind.decode(value.source.kind) };
   switch (value.match.case) {
     case "literal":
       return {

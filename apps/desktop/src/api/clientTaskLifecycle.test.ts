@@ -82,7 +82,7 @@ describe("task lifecycle client", () => {
       },
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
-    expect(client.startTask({ taskID: "task-1" })).resolves.toMatchObject({
+    expect(await client.startTask({ taskID: "task-1" })).toMatchObject({
       outcome: "applied",
     });
     expect(
@@ -92,6 +92,11 @@ describe("task lifecycle client", () => {
     });
     expect(client.approveApproval("11111111-1111-4111-8111-111111111111")).resolves.toMatchObject({
       outcome: "applied",
+    });
+    expect(transport.descriptorCalls[0]).toMatchObject({
+      descriptor: lifecycle.TaskLifecycleService.method.start,
+      request: { taskId: "task-1" },
+      options: { timeoutMs: null },
     });
     expect(transport.descriptorCalls[1]?.request).toMatchObject({
       branchName: "task-reopened",

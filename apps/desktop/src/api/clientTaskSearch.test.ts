@@ -1,8 +1,12 @@
 import { describe, expect, it } from "bun:test";
-import { create } from "@app/server-api-contract";
+import { toBinary } from "@bufbuild/protobuf";
+import { create, operationName } from "@app/server-api-contract";
+import { ResultSchema } from "@app/server-api-contract/gen/kent/api/shared/foundation_pb";
 import * as pb from "@app/server-api-contract/gen/kent/api/workflow_task/read_pb";
 import { FakeRpcTransport, unexpectedProjectOverflow } from "@/test-support/api";
 import { ApiClient } from "./client";
+import { completeDescriptorResponse } from "./descriptorRpc";
+import { ContractError } from "./errors";
 import { RpcError, TaskSearchError, type TaskSearchInput } from "./index";
 
 const method = pb.TaskReadService.method.search;
@@ -193,24 +197,29 @@ describe("ApiClient task search", () => {
       name: "unordered hit ordinals",
       group: create(pb.SearchGroupSchema, { ...group, hits: [secondHit, firstHit] }),
     },
-    {
-      name: "a Comment hit without identity",
-      group: create(pb.SearchGroupSchema, {
-        ...group,
-        hits: [
-          create(pb.SearchHitSchema, {
-            ordinal: 1,
-            source: { kind: pb.SearchSourceKind.COMMENT },
-            match: { case: "literal", value: { match: "search" } },
-          }),
-        ],
-      }),
-    },
   ])("rejects $name", async ({ group }) => {
     const { client } = searchClient(
       success(create(pb.SearchSuccessSchema, { ...response, groups: [group] })),
     );
     expect(client.searchTasks(input)).rejects.toThrow();
+  });
+
+  it("rejects a Comment hit without identity at the generated response boundary", () => {
+    const incompleteHit = create(pb.SearchHitSchema, {
+      ...secondHit,
+      source: create(pb.SearchSourceSchema, { kind: pb.SearchSourceKind.COMMENT }),
+    });
+    const invalidGroup = create(pb.SearchGroupSchema, { ...group, hits: [firstHit, incompleteHit] });
+    const result = success(create(pb.SearchSuccessSchema, { ...response, groups: [invalidGroup] }));
+    const payload = toBinary(method.output, result);
+
+    expect(() =>
+      completeDescriptorResponse(method, "search", {
+        kind: "result",
+        correlation: "search",
+        result: create(ResultSchema, { operation: operationName(method), payload }),
+      }),
+    ).toThrow(ContractError);
   });
 
   it("surfaces normalized-too-short as a typed outcome", async () => {

@@ -11,6 +11,7 @@ import { protocolVersion } from "./rpcSocket";
 
 it("keeps readiness facts used by startup and configuration views", async () => {
   const method = ServerService.method.getReadiness;
+  const guidance = { summary: "Fixture summary", nextAction: "Fixture next action" };
   const transport = new FakeRpcTransport([
     {
       descriptor: method,
@@ -28,6 +29,7 @@ it("keeps readiness facts used by startup and configuration views", async () => 
                   code: "unauthenticated",
                   severity: ReadinessSeverity.ERROR,
                   diagnosticId: "auth-readiness",
+                  ...guidance,
                 },
               ],
             },
@@ -44,6 +46,7 @@ it("keeps readiness facts used by startup and configuration views", async () => 
     globalConfigPath: "/kent/config.toml",
     protocolVersion,
     subagentRoles: [{ name: "default" }, { name: "coder" }],
+    causes: [guidance],
   });
 });
 
