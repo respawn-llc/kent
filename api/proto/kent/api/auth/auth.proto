@@ -27,7 +27,6 @@ message BootstrapCallbackTransport {
 
 message BootstrapStatus {
   bool auth_ready = 1;
-  bool auth_required = 2;
   repeated BootstrapMode supported_modes = 6 [
     (buf.validate.field).repeated = {
       unique: true
@@ -130,7 +129,6 @@ message CompleteBootstrapRequest {
 }
 
 message BootstrapCompletion {
-  bool auth_ready = 1;
   AuthMethod method = 3 [(buf.validate.field).enum.defined_only = true];
   optional string account_id = 4 [(buf.validate.field).string.min_len = 1];
   optional string email = 5 [(buf.validate.field).string.min_len = 1];

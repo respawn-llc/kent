@@ -253,7 +253,7 @@ func TestRuntimeAcceptsNextTurnAfterConnectionReauthentication(t *testing.T) {
 		Target: protoapi.ExistingConnectionTarget(fixture.id), Mode: authpb.BootstrapMode_BOOTSTRAP_MODE_BROWSER_CALLBACK_CODE,
 		CallbackInput: textutil.Value("synthetic-grant"), Continuation: start.Continuation, Force: true,
 	})
-	if err != nil || !result.AuthReady || result.ConnectionId != string(fixture.id) {
+	if err != nil || result.GetConnectionId() != string(fixture.id) {
 		t.Fatalf("re-authentication result = %+v, %v", result, err)
 	}
 	response, err := fixture.wiring.Engine.SubmitUserMessage(t.Context(), "new turn after sign-in")

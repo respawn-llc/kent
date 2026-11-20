@@ -824,7 +824,7 @@ func TestGatewayAuthBootstrapAuthlessConnectionIsReady(t *testing.T) {
 		Target: protoapi.ExistingConnectionTarget("test"),
 		Mode:   authpb.BootstrapMode_BOOTSTRAP_MODE_NONE,
 	})
-	if !complete.AuthReady || complete.Method != authpb.AuthMethod_AUTH_METHOD_NONE {
+	if complete.Method != authpb.AuthMethod_AUTH_METHOD_NONE {
 		t.Fatalf("CompleteBootstrap auth-less = %+v", complete)
 	}
 

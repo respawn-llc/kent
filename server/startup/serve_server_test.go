@@ -220,7 +220,7 @@ func TestStartupConvertsOldSubscriptionAndRequiresSignIn(t *testing.T) {
 				t.Fatal(err)
 			}
 			status, err := server.AuthBootstrapClient().GetBootstrapStatus(context.Background(), &authpb.GetBootstrapStatusRequest{Target: protoapi.ExistingConnectionTarget(*id)})
-			if err != nil || status.AuthReady || !status.AuthRequired {
+			if err != nil || status.AuthReady || status.Method != authpb.AuthMethod_AUTH_METHOD_OAUTH {
 				t.Fatalf("subscription must be available for sign-in: %+v, %v", status, err)
 			}
 		})
