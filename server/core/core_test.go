@@ -52,9 +52,6 @@ func TestNewBuildsReusableServerCore(t *testing.T) {
 	if appCore.ProjectID() == "" {
 		t.Fatal("expected project id")
 	}
-	if appCore.AuthManager() == nil {
-		t.Fatal("expected auth manager")
-	}
 	if appCore.Background() == nil {
 		t.Fatal("expected background manager")
 	}

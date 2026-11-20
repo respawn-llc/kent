@@ -509,7 +509,6 @@ func (s startupFinalizeService) Finalize(ctx context.Context, req *onboardingpb.
 	return resp, nil
 }
 
-func (d *startupGatewayDependencies) AuthManager() *auth.Manager { return d.authSupport.AuthManager() }
 func (d *startupGatewayDependencies) AuthBootstrapClient() apicontract.AuthBootstrapService {
 	return d.authSupport.Connections()
 }

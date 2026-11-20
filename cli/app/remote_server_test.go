@@ -7,15 +7,17 @@ import (
 	"testing"
 
 	"core/internal/testharness/testsetup"
+	"core/server/authmanager"
 	serverstartup "core/server/startup"
 	"core/shared/client"
 	"core/shared/config"
 )
 
 type remoteAuthTestFixture struct {
-	daemon *serverstartup.ServeServer
-	server *remoteAppServer
-	config config.App
+	daemon      *serverstartup.ServeServer
+	authManager *auth.Manager
+	server      *remoteAppServer
+	config      config.App
 }
 
 func startRemoteAuthTestFixture(t *testing.T) remoteAuthTestFixture {
@@ -44,7 +46,7 @@ func startRemoteAuthTestFixtureInWorkspace(t *testing.T, workspace string) remot
 	if _, err := store.RegisterWorkspaceBinding(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
-	daemon, _ := newMemoryAppTestServer(t, cfg, store, config.LoadOptions{})
+	daemon, authSupport := newMemoryAppTestServer(t, cfg, store, config.LoadOptions{})
 	t.Cleanup(serveAppServer(t, daemon))
 	waitForConfiguredRemoteIdentity(t, workspace)
 	remote, err := client.DialRemoteURL(context.Background(), config.ServerRPCURL(cfg))
@@ -52,7 +54,12 @@ func startRemoteAuthTestFixtureInWorkspace(t *testing.T, workspace string) remot
 		t.Fatalf("DialRemoteURL: %v", err)
 	}
 	t.Cleanup(func() { _ = remote.Close() })
-	return remoteAuthTestFixture{daemon: daemon, server: newRemoteAppServerWithAuth(remote, cfg.Connection(), config.LocalPreferences{Theme: cfg.Settings.Theme}), config: cfg}
+	return remoteAuthTestFixture{
+		daemon:      daemon,
+		authManager: authSupport.AuthManager(),
+		server:      newRemoteAppServerWithAuth(remote, cfg.Connection(), config.LocalPreferences{Theme: cfg.Settings.Theme}),
+		config:      cfg,
+	}
 }
 
 func TestRemoteAppServerReauthenticateConfiguresServerOwnedAuth(t *testing.T) {
@@ -62,7 +69,7 @@ func TestRemoteAppServerReauthenticateConfiguresServerOwnedAuth(t *testing.T) {
 		t.Fatalf("Reauthenticate: %v", err)
 	}
 
-	state, err := fixture.daemon.AuthManager().Load(context.Background())
+	state, err := fixture.authManager.Load(context.Background())
 	if err != nil {
 		t.Fatalf("StoredState: %v", err)
 	}
@@ -89,7 +96,7 @@ func TestRemoteAppServerEnsureAuthReadySkipsPickerWhenServerAuthAlreadyReady(t *
 		t.Fatalf("EnsureAuthReady: %v", err)
 	}
 
-	state, err := fixture.daemon.AuthManager().Load(context.Background())
+	state, err := fixture.authManager.Load(context.Background())
 	if err != nil {
 		t.Fatalf("StoredState: %v", err)
 	}

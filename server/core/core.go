@@ -377,13 +377,6 @@ func (s *Core) OAuthOptions() auth.OpenAIOAuthOptions {
 	return s.safeBundles().Auth.support.OAuthOptions()
 }
 
-func (s *Core) AuthManager() *auth.Manager {
-	if s == nil {
-		return nil
-	}
-	return s.safeBundles().Auth.support.AuthManager()
-}
-
 func (s *Core) Background() *shelltool.Manager {
 	if s == nil {
 		return nil
