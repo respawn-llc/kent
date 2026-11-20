@@ -1,10 +1,11 @@
 import { describe, expect, it } from "bun:test";
-import { create, validate } from "@app/server-api-contract";
+import { create, decode, validate, ValidationError } from "@app/server-api-contract";
+import { toBinary } from "@bufbuild/protobuf";
 import { SessionAttachmentSchema } from "@app/server-api-contract/gen/kent/api/connection/connection_pb";
 import { ConnectionReplacementSchema } from "@app/server-api-contract/gen/kent/api/chat_settings/chat_settings_pb";
 import {
-  ConnectionDefinitionSchema,
   AuthMethod,
+  ConnectionDefinitionSchema,
   BootstrapCompletionSchema,
   BootstrapStatusSchema,
   DeviceBootstrapContinuationSchema,
@@ -16,6 +17,7 @@ import {
   ConnectionSelectionSchema,
   ConnectionTargetSchema,
   ConfigureConnectionRequestSchema,
+  GetStatusResultSchema,
   ProviderSelectionSchema,
   ProviderKind,
   StatusFactsSchema,
@@ -35,6 +37,38 @@ it("rejects sign-in polling intervals that overflow a duration", () => {
       expect(check).toThrow();
     }
   }
+});
+
+it("requires both the Connection identity and auth method in decoded known Auth Status", () => {
+  const check = (
+    identityCase: "connectionId" | "sessionConnectionId" | undefined,
+    explicitNoAuth: boolean,
+  ) => {
+    const result = create(GetStatusResultSchema, {
+      outcome: {
+        case: "success",
+        value: {
+          resolution: {
+            resolution: {
+              case: "known",
+              value: {
+                connectionIdentity:
+                  identityCase === undefined ? { case: undefined } : { case: identityCase, value: "openai" },
+                provider: { kind: ProviderKind.OPENAI, identifier: "openai" },
+                methodFacts: explicitNoAuth ? { case: "noAuth", value: {} } : { case: undefined },
+              },
+            },
+          },
+          subscription: { applicable: false },
+        },
+      },
+    });
+    return decode(GetStatusResultSchema, toBinary(GetStatusResultSchema, result));
+  };
+  expect(() => check("connectionId", false)).toThrow(ValidationError);
+  expect(() => check(undefined, true)).toThrow(ValidationError);
+  expect(() => check("connectionId", true)).not.toThrow();
+  expect(() => check("sessionConnectionId", true)).not.toThrow();
 });
 
 describe("Session attachment capabilities", () => {
@@ -102,7 +136,7 @@ describe("Connection Selection identities", () => {
   });
 
   it("requires the same alphabet in Connection outputs", () => {
-    for (const id of ["openai", "local-2_api", "Bad", " padded ", "bad/name", "é"]) {
+    for (const id of ["openai", "local-2_api", "", "Bad", " padded ", "bad/name", "é"]) {
       const checks = [
         () => validate(BootstrapStatusSchema, create(BootstrapStatusSchema, { connectionId: id })),
         () => validate(BootstrapCompletionSchema, create(BootstrapCompletionSchema, { connectionId: id })),
@@ -126,8 +160,16 @@ describe("Connection Selection identities", () => {
           validate(
             StatusFactsSchema,
             create(StatusFactsSchema, {
-              connectionId: id,
-              method: AuthMethod.NONE,
+              connectionIdentity: { case: "connectionId", value: id },
+              provider: { kind: ProviderKind.OPENAI, identifier: "openai" },
+              methodFacts: { case: "noAuth", value: {} },
+            }),
+          ),
+        () =>
+          validate(
+            StatusFactsSchema,
+            create(StatusFactsSchema, {
+              connectionIdentity: { case: "sessionConnectionId", value: id },
               provider: { kind: ProviderKind.OPENAI, identifier: "openai" },
               methodFacts: { case: "noAuth", value: {} },
             }),

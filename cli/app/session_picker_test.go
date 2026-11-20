@@ -72,9 +72,8 @@ func (c *staticAuthStatusClient) GetStatus(_ context.Context, request *authpb.Ge
 
 func authStatusResponse(method authpb.AuthMethod) *authpb.Status {
 	facts := &authpb.StatusFacts{
-		Method:       method,
-		Provider:     &authpb.ProviderFacts{Kind: authpb.ProviderKind_PROVIDER_KIND_OPENAI, Identifier: "openai"},
-		ConnectionId: "test",
+		Provider:           &authpb.ProviderFacts{Kind: authpb.ProviderKind_PROVIDER_KIND_OPENAI, Identifier: "openai"},
+		ConnectionIdentity: &authpb.StatusFacts_ConnectionId{ConnectionId: "test"},
 	}
 	switch method {
 	case authpb.AuthMethod_AUTH_METHOD_NONE:

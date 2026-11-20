@@ -45,18 +45,19 @@ func TestConnectionStatusReadsCurrentSavedSessionBinding(t *testing.T) {
 	resolver := authServiceResolver(t, nil, func(string) (string, bool) { return "key", true })
 	service := NewStatusService(resolver, reader)
 	request := &authpb.GetStatusRequest{SessionId: &id, SkipSubscriptionUsage: true}
-	for _, tc := range []struct {
-		binding config.ConnectionID
-		method  authpb.AuthMethod
-	}{{"local", authpb.AuthMethod_AUTH_METHOD_NONE}, {"api", authpb.AuthMethod_AUTH_METHOD_API_KEY}} {
-		reader.record.Meta.ConnectionID = &tc.binding
+	for _, binding := range []config.ConnectionID{"local", "api"} {
+		reader.record.Meta.ConnectionID = &binding
 		result, err := service.GetStatus(t.Context(), request)
 		if err != nil {
 			t.Fatal(err)
 		}
-		connection := result.GetResolution().GetKnown().GetSessionConnection()
-		if connection == nil || connection.ConnectionId != string(tc.binding) || connection.Method != tc.method {
+		facts := result.GetResolution().GetKnown()
+		if facts.GetSessionConnectionId() != string(binding) {
 			t.Fatalf("current saved binding = %+v", result)
+		}
+		if (binding == "local" && facts.GetNoAuth() == nil) ||
+			(binding == "api" && facts.GetApiKey().GetEnvironmentVariable() != "SERVER_KEY") {
+			t.Fatalf("current saved binding's auth facts = %+v", facts)
 		}
 	}
 	reader.record.Meta.ConnectionID = nil
@@ -83,7 +84,7 @@ func TestConnectionStatusDoesNotLabelGlobalOrProviderTargetsAsSessions(t *testin
 		{Provider: &authpb.ProviderSelection{ConnectionId: "api"}, SkipSubscriptionUsage: true},
 	} {
 		result, err := service.GetStatus(t.Context(), request)
-		if err != nil || result.GetResolution().GetKnown() == nil || result.GetResolution().GetKnown().SessionConnection != nil {
+		if _, ok := result.GetResolution().GetKnown().GetConnectionIdentity().(*authpb.StatusFacts_ConnectionId); err != nil || !ok {
 			t.Fatalf("non-Session target must not have Session Connection facts: %+v, %v", result, err)
 		}
 	}
@@ -110,7 +111,7 @@ func TestConnectionStatusReadsStoredOAuthWithoutRefreshing(t *testing.T) {
 		t.Fatal(err)
 	}
 	facts := status.Resolution.GetKnown()
-	if facts == nil || facts.ConnectionId != "work" || facts.GetOauth().GetAccountId() != "account" {
+	if facts.GetConnectionId() != "work" || facts.GetOauth().GetAccountId() != "account" {
 		t.Fatalf("saved connection facts = %+v", facts)
 	}
 }
@@ -130,11 +131,32 @@ func TestConnectionStatusSeparatesFailuresAndSelectedConnection(t *testing.T) {
 			t.Fatal(err)
 		}
 		facts := status.Resolution.GetKnown()
-		if facts == nil || facts.ConnectionId != id || status.Subscription.Applicable {
+		if facts.GetConnectionId() != id || status.Subscription.Applicable {
 			t.Fatalf("broken default affected %s: %+v", id, status)
 		}
 		if id == "api" && facts.GetApiKey().EnvironmentVariable != "SERVER_KEY" {
 			t.Fatal("API-key facts must identify the environment reference")
+		}
+	}
+}
+
+func TestConnectionStatusRetainsKnownMethodOnMissingCredentials(t *testing.T) {
+	service := NewStatusService(authServiceResolver(t, nil, func(string) (string, bool) { return "", false }), nil)
+	for _, id := range []string{"work", "api"} {
+		status, err := service.GetStatus(t.Context(), &authpb.GetStatusRequest{
+			Provider: &authpb.ProviderSelection{ConnectionId: id}, SkipSubscriptionUsage: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resolution := status.GetResolution()
+		facts := resolution.GetKnown()
+		if facts.GetConnectionId() != id || resolution.GetPartialFailure() == nil {
+			t.Fatalf("missing credentials for %s must retain known Connection facts: %+v", id, resolution)
+		}
+		if (id == "work" && (facts.GetOauth() == nil || facts.GetOauth().AccountId != nil)) ||
+			(id == "api" && facts.GetApiKey().GetEnvironmentVariable() != "SERVER_KEY") {
+			t.Fatalf("missing credentials for %s changed the configured auth method: %+v", id, facts)
 		}
 	}
 }
@@ -340,6 +362,10 @@ func TestGrokStatusPreservesTotalAndProductContributionsForBothRoutes(t *testing
 			})
 			if err != nil {
 				t.Fatal(err)
+			}
+			facts := status.GetResolution().GetKnown()
+			if facts.GetConnectionId() != id || facts.GetOauth() == nil {
+				t.Fatalf("Grok OAuth status for %s = %+v", protocol, facts)
 			}
 			subscription := status.GetSubscription()
 			if len(subscription.GetWindows()) != 1 || subscription.GetWindows()[0].GetUsedPercent() != 87 {

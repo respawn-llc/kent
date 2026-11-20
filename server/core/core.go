@@ -419,14 +419,19 @@ func (s *Core) ProjectViewClient() apicontract.ProjectViewService {
 }
 
 func (s *Core) AuthBootstrapClient() apicontract.AuthBootstrapService {
-	if s == nil {
+	service := s.safeBundles().Auth.authBootstrap
+	if service == nil {
 		return nil
 	}
-	return s.safeBundles().Auth.authBootstrap
+	return service
 }
 
 func (s *Core) ConnectionManagementClient() apicontract.ConnectionManagementService {
-	return s.safeBundles().Auth.support.Connections()
+	service := s.safeBundles().Auth.authBootstrap
+	if service == nil {
+		return nil
+	}
+	return service
 }
 
 func (s *Core) AuthStatusClient() apicontract.AuthStatusService {

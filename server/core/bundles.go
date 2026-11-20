@@ -49,8 +49,7 @@ type Bundles struct {
 }
 
 type AuthBundle struct {
-	support       serverbootstrap.AuthSupport
-	authBootstrap apicontract.AuthBootstrapService
+	authBootstrap *authservice.BootstrapService
 	authStatus    apicontract.AuthStatusService
 	serverStatus  apicontract.ServerStatusService
 }
@@ -164,7 +163,6 @@ func emptySessionBundle() *SessionBundle {
 type bundleCompositionInput struct {
 	cfg                     config.App
 	workspaceConfigResolver chatcontext.FixedRootWorkspaceResolver
-	authSupport             serverbootstrap.AuthSupport
 	capabilityFactsService  *capabilityfacts.Service
 	speechService           apicontract.SpeechService
 	background              *shelltool.Manager
@@ -196,7 +194,7 @@ type bundleCompositionInput struct {
 
 func composeBundles(in bundleCompositionInput) *Bundles {
 	return &Bundles{
-		Auth:       newAuthBundle(in.authSupport, in.authBootstrapService, in.authStatusService, in.serverStatusService),
+		Auth:       newAuthBundle(in.authBootstrapService, in.authStatusService, in.serverStatusService),
 		Capability: in.capabilityFactsService,
 		Speech:     in.speechService,
 		Chat:       &ChatBundle{},
@@ -254,9 +252,8 @@ func composeBundles(in bundleCompositionInput) *Bundles {
 	}
 }
 
-func newAuthBundle(authSupport serverbootstrap.AuthSupport, bootstrapService *authservice.BootstrapService, statusService *authservice.StatusService, serverStatusService *serverstatus.ServerStatusService) *AuthBundle {
+func newAuthBundle(bootstrapService *authservice.BootstrapService, statusService *authservice.StatusService, serverStatusService *serverstatus.ServerStatusService) *AuthBundle {
 	return &AuthBundle{
-		support:       authSupport,
 		authBootstrap: bootstrapService,
 		authStatus:    statusService,
 		serverStatus:  serverStatusService,

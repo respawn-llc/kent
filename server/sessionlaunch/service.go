@@ -15,6 +15,7 @@ import (
 	"core/shared/authstatus"
 	"core/shared/config"
 	"core/shared/protoapi"
+	authpb "core/shared/protoapi/gen/kent/api/auth"
 	chatsettingspb "core/shared/protoapi/gen/kent/api/chat_settings"
 	runpromptpb "core/shared/protoapi/gen/kent/api/run_prompt"
 	sessionlaunchpb "core/shared/protoapi/gen/kent/api/session_launch"
@@ -224,9 +225,15 @@ func (s *Service) SessionChatSettings(
 			binding = selected.ConnectionID
 		}
 	}
-	facts.Connection, err = authstatus.SessionConnection(input.Configuration.Settings, binding)
+	connection, err := authstatus.SessionConnectionForDisplay(input.Configuration.Settings, binding)
 	if err != nil {
 		return nil, err
+	}
+	if connection != nil {
+		facts.Connection = &authpb.ConnectionFacts{
+			ConnectionId: string(*binding),
+			Method:       authstatus.ConnectionAuthMethod(*connection),
+		}
 	}
 	if record.Meta.PreviousSessionID != nil {
 		facts.PreviousSessionId = textutil.Value(record.Meta.PreviousSessionID.String())

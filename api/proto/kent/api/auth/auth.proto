@@ -316,24 +316,18 @@ message ConnectionFacts {
 }
 
 message StatusFacts {
-  AuthMethod method = 1 [(buf.validate.field).enum.defined_only = true];
   ProviderFacts provider = 2 [(buf.validate.field).required = true];
-  string connection_id = 7 [(buf.validate.field).string.(kent.api.shared.connection_id) = true];
-  ConnectionFacts session_connection = 8;
+  oneof connection_identity {
+    option (buf.validate.oneof).required = true;
+    string connection_id = 7 [(buf.validate.field).string.(kent.api.shared.connection_id) = true];
+    string session_connection_id = 8 [(buf.validate.field).string.(kent.api.shared.connection_id) = true];
+  }
   oneof method_facts {
+    option (buf.validate.oneof).required = true;
     OAuthFacts oauth = 4;
     APIKeyFacts api_key = 5;
     google.protobuf.Empty no_auth = 6;
   }
-
-  option (buf.validate.message).cel = {
-    id: "kent.auth.status.method_facts"
-    message: "auth method must match its facts"
-    expression:
-      "this.method == 1 ? has(this.no_auth) : "
-      "this.method == 2 ? has(this.api_key) : "
-      "this.method == 3 ? has(this.oauth) : false"
-  };
 }
 
 message StatusResolution {

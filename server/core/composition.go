@@ -398,7 +398,6 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 		}),
 		cfg:                     cfg,
 		workspaceConfigResolver: workspaceConfigResolver,
-		authSupport:             authSupport,
 		capabilityFactsService:  capabilityFactsService,
 		speechService:           speechService,
 		background:              background,
