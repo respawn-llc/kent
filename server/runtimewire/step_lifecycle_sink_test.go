@@ -13,12 +13,14 @@ import (
 )
 
 type recordingRuntimeReadModelPublisher struct {
-	snapshots []*runtimepb.ReadModelUpdate
-	registry  runtimeactivity.RegistrySnapshot
-	feed      func() (*runtimepb.ReadModelUpdate, error)
+	snapshots  []*runtimepb.ReadModelUpdate
+	sessionIDs []string
+	registry   runtimeactivity.RegistrySnapshot
+	feed       func(string) (*runtimepb.ReadModelUpdate, error)
 }
 
-func (p *recordingRuntimeReadModelPublisher) PublishRuntimeReadModelUpdate(_ string, snapshot *runtimepb.ReadModelUpdate) {
+func (p *recordingRuntimeReadModelPublisher) PublishRuntimeReadModelUpdate(sessionID string, snapshot *runtimepb.ReadModelUpdate) {
+	p.sessionIDs = append(p.sessionIDs, sessionID)
 	p.snapshots = append(p.snapshots, snapshot)
 }
 
@@ -26,8 +28,8 @@ func (p *recordingRuntimeReadModelPublisher) RuntimeActivityRegistrySnapshot(str
 	return p.registry
 }
 
-func (p *recordingRuntimeReadModelPublisher) RuntimeReadModelFeedSnapshot(context.Context, string) (*runtimepb.ReadModelUpdate, error) {
-	return p.feed()
+func (p *recordingRuntimeReadModelPublisher) RuntimeReadModelFeedSnapshot(_ context.Context, sessionID string) (*runtimepb.ReadModelUpdate, error) {
+	return p.feed(sessionID)
 }
 
 func lifecycleFeedSnapshot(t *testing.T, resolver runtimeactivity.ResolverSnapshot) *runtimepb.ReadModelUpdate {
@@ -53,18 +55,29 @@ func TestStepLifecycleSinkPublishesAuthoritativeFeed(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			update := lifecycleFeedSnapshot(t, resolver)
+			lifecycle := runtime.StepLifecycleSnapshot{SessionID: "session-feed"}
 			publisher := &recordingRuntimeReadModelPublisher{
-				feed: func() (*runtimepb.ReadModelUpdate, error) { return update, nil },
+				feed: func(sessionID string) (*runtimepb.ReadModelUpdate, error) {
+					if sessionID != lifecycle.SessionID {
+						t.Fatalf("feed read for %q, want %q", sessionID, lifecycle.SessionID)
+					}
+					return update, nil
+				},
 			}
-			sink := NewStepLifecycleSink("session-feed", publisher)
-			if err := sink.StepBegan(t.Context(), runtime.StepLifecycleSnapshot{}); err != nil {
+			sink := NewStepLifecycleSink(publisher)
+			if err := sink.StepBegan(t.Context(), lifecycle); err != nil {
 				t.Fatal(err)
 			}
-			if err := sink.StepEnded(t.Context(), runtime.StepLifecycleSnapshot{}); err != nil {
+			if err := sink.StepEnded(t.Context(), lifecycle); err != nil {
 				t.Fatal(err)
 			}
 			if len(publisher.snapshots) != 2 || publisher.snapshots[0] != update || publisher.snapshots[1] != update {
 				t.Fatalf("published snapshots = %+v, want authoritative feed for both transitions", publisher.snapshots)
+			}
+			for _, sessionID := range publisher.sessionIDs {
+				if sessionID != lifecycle.SessionID {
+					t.Fatalf("feed published for %q, want %q", sessionID, lifecycle.SessionID)
+				}
 			}
 		})
 	}
@@ -73,9 +86,9 @@ func TestStepLifecycleSinkPublishesAuthoritativeFeed(t *testing.T) {
 func TestStepLifecycleSinkNormalizesUnavailableFeed(t *testing.T) {
 	update := lifecycleFeedSnapshot(t, runtimeactivity.ResolverSnapshot{})
 	publisher := &recordingRuntimeReadModelPublisher{
-		feed: func() (*runtimepb.ReadModelUpdate, error) { return update, nil },
+		feed: func(string) (*runtimepb.ReadModelUpdate, error) { return update, nil },
 	}
-	if err := NewStepLifecycleSink("session-unavailable", publisher).StepEnded(t.Context(), runtime.StepLifecycleSnapshot{}); err != nil {
+	if err := NewStepLifecycleSink(publisher).StepEnded(t.Context(), runtime.StepLifecycleSnapshot{SessionID: "session-unavailable"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(publisher.snapshots) != 1 || publisher.snapshots[0].Activity.State != runtimepb.ActivityState_RUNTIME_ACTIVITY_REGISTERED_IDLE ||
@@ -95,7 +108,10 @@ func TestStepLifecycleSinkFeedFailureDiagnosticsAndTerminalRecovery(t *testing.T
 				calls := 0
 				publisher := &recordingRuntimeReadModelPublisher{
 					registry: runtimeactivity.RegistrySnapshot{Registered: true, Draining: true},
-					feed: func() (*runtimepb.ReadModelUpdate, error) {
+					feed: func(sessionID string) (*runtimepb.ReadModelUpdate, error) {
+						if sessionID != lifecycle.SessionID {
+							t.Fatalf("feed read for %q, want %q", sessionID, lifecycle.SessionID)
+						}
 						calls++
 						if calls == 1 {
 							return nil, failure
@@ -107,12 +123,14 @@ func TestStepLifecycleSinkFeedFailureDiagnosticsAndTerminalRecovery(t *testing.T
 					},
 				}
 				var diagnostics []invariant.Diagnostic
-				sink := NewStepLifecycleSinkWithInvariantPolicy(lifecycle.SessionID, publisher, invariant.NewPolicy(
+				sink := stepLifecycleSink{publisher: publisher, policy: invariant.NewPolicy(
 					invariant.WithMode(invariant.ModeDiagnostic),
 					invariant.WithSink(invariant.SinkFunc(func(d invariant.Diagnostic) { diagnostics = append(diagnostics, d) })),
-				))
+				)}
 				var err error
+				wantCause := "step_began"
 				if terminal {
+					wantCause = "step_ended"
 					err = sink.StepEnded(t.Context(), lifecycle)
 				} else {
 					err = sink.StepBegan(t.Context(), lifecycle)
@@ -129,6 +147,7 @@ func TestStepLifecycleSinkFeedFailureDiagnosticsAndTerminalRecovery(t *testing.T
 				}
 				d := diagnostics[0]
 				if d.Scope != invariant.ScopeReadModelPublication || d.Fields[invariant.FieldSessionID] != lifecycle.SessionID ||
+					d.Fields[invariant.FieldPublicationCause] != wantCause ||
 					d.Fields[invariant.FieldResolverInputs] != fmt.Sprintf("%+v", lifecycle) ||
 					d.Fields[invariant.FieldOwnerSnapshots] != fmt.Sprintf("%+v", publisher.registry) ||
 					d.Fields[invariant.FieldProviderError] != failure.Error() {
@@ -144,8 +163,9 @@ func TestStepLifecycleSinkFeedFailureDiagnosticsAndTerminalRecovery(t *testing.T
 				if calls != wantCalls || len(publisher.snapshots) != wantPublished {
 					t.Fatalf("feed reads = %d, publications = %d; want %d, %d", calls, len(publisher.snapshots), wantCalls, wantPublished)
 				}
-				if wantPublished == 1 && publisher.snapshots[0] != recovery {
-					t.Fatalf("published snapshot = %+v, want authoritative recovery", publisher.snapshots[0])
+				if wantPublished == 1 && (publisher.snapshots[0] != recovery || publisher.sessionIDs[0] != lifecycle.SessionID) {
+					t.Fatalf("published snapshot for %q = %+v, want authoritative recovery for %q",
+						publisher.sessionIDs[0], publisher.snapshots[0], lifecycle.SessionID)
 				}
 			})
 		}
@@ -154,9 +174,9 @@ func TestStepLifecycleSinkFeedFailureDiagnosticsAndTerminalRecovery(t *testing.T
 
 func TestStepLifecycleSinkPanicsOnPublicationInvariantFailureInPanicMode(t *testing.T) {
 	publisher := &recordingRuntimeReadModelPublisher{
-		feed: func() (*runtimepb.ReadModelUpdate, error) { return nil, errors.New("broken feed") },
+		feed: func(string) (*runtimepb.ReadModelUpdate, error) { return nil, errors.New("broken feed") },
 	}
-	sink := NewStepLifecycleSinkWithInvariantPolicy("session-panic", publisher, invariant.NewPolicy(invariant.WithMode(invariant.ModePanic)))
+	sink := stepLifecycleSink{publisher: publisher, policy: invariant.NewPolicy(invariant.WithMode(invariant.ModePanic))}
 	defer func() {
 		diagnostic, ok := recover().(invariant.Diagnostic)
 		if !ok || diagnostic.Scope != invariant.ScopeReadModelPublication {
@@ -166,5 +186,5 @@ func TestStepLifecycleSinkPanicsOnPublicationInvariantFailureInPanicMode(t *test
 			t.Fatalf("published snapshots after panic = %+v, want none", publisher.snapshots)
 		}
 	}()
-	_ = sink.StepEnded(t.Context(), runtime.StepLifecycleSnapshot{})
+	_ = sink.StepEnded(t.Context(), runtime.StepLifecycleSnapshot{SessionID: "session-panic"})
 }

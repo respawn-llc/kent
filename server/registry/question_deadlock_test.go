@@ -83,18 +83,6 @@ func (*questionDeadlockClient) ProviderCapabilities(context.Context) (llm.Provid
 	return llm.ProviderCapabilities{ProviderID: "openai", SupportsResponsesAPI: true}, nil
 }
 
-type questionDeadlockStepLifecycle struct {
-	registry *RuntimeRegistry
-}
-
-func (s questionDeadlockStepLifecycle) StepBegan(ctx context.Context, resource sessionruntime.AgentResourceDescriptor, snapshot runtime.StepLifecycleSnapshot) error {
-	return runtimewire.NewStepLifecycleSink(resource.Ref.SessionID().String(), s.registry).StepBegan(ctx, snapshot)
-}
-
-func (s questionDeadlockStepLifecycle) StepEnded(ctx context.Context, resource sessionruntime.AgentResourceDescriptor, snapshot runtime.StepLifecycleSnapshot) error {
-	return runtimewire.NewStepLifecycleSink(resource.Ref.SessionID().String(), s.registry).StepEnded(ctx, snapshot)
-}
-
 func exerciseQuestionResolution(t *testing.T, answer, delayedSupervisor bool) {
 	t.Helper()
 	root, workspace := t.TempDir(), t.TempDir()
@@ -174,7 +162,7 @@ func exerciseQuestionResolution(t *testing.T, answer, delayedSupervisor bool) {
 		StoreOptions:                  persistence.AuthoritativeSessionStoreOptions(),
 		ProjectWorkspaceContextReader: persistence,
 		ResourceLifecycle:             registry, PromptFeed: registry,
-		StepLifecycle: questionDeadlockStepLifecycle{registry: registry},
+		StepLifecycle: runtimewire.NewStepLifecycleSink(registry),
 		EventFeed: func(ref runtimeids.SessionResourceRef, event runtime.Event) {
 			if event.LocalEntry != nil && event.LocalEntry.ReviewerError != nil {
 				t.Logf("Supervisor error: %+v", event.LocalEntry.ReviewerError)

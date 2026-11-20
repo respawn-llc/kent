@@ -157,7 +157,7 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 			}
 		},
 		ResourceLifecycle: runtimeRegistry,
-		StepLifecycle:     authorityStepLifecycle{registry: runtimeRegistry},
+		StepLifecycle:     runtimewire.NewStepLifecycleSink(runtimeRegistry),
 	})
 	sleepManager, sleepErr := sleepguard.NewManager(cfg.Settings.PreventSleep, func(err error) {
 		if publishErr := runtimeRegistry.PublishRuntimeEventToAll(runtime.Event{
@@ -708,18 +708,6 @@ func (r authorityPromptResponder) SubscribePromptFollowUp(
 	toolCallID clientui.ToolCallID,
 ) (serverapi.PromptFollowUpSubscription, error) {
 	return r.authority.SubscribePromptFollowUp(ctx, sessionID, stepID, toolCallID)
-}
-
-type authorityStepLifecycle struct {
-	registry *registry.RuntimeRegistry
-}
-
-func (s authorityStepLifecycle) StepBegan(ctx context.Context, resource sessionruntime.AgentResourceDescriptor, snapshot runtime.StepLifecycleSnapshot) error {
-	return runtimewire.NewStepLifecycleSink(resource.Ref.SessionID().String(), s.registry).StepBegan(ctx, snapshot)
-}
-
-func (s authorityStepLifecycle) StepEnded(ctx context.Context, resource sessionruntime.AgentResourceDescriptor, snapshot runtime.StepLifecycleSnapshot) error {
-	return runtimewire.NewStepLifecycleSink(resource.Ref.SessionID().String(), s.registry).StepEnded(ctx, snapshot)
 }
 
 type workflowViewPendingPromptSource struct {

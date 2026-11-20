@@ -283,7 +283,6 @@ type lifecycleStepProbe struct {
 
 func (p *lifecycleStepProbe) StepBegan(
 	_ context.Context,
-	_ AgentResourceDescriptor,
 	snapshot runtime.StepLifecycleSnapshot,
 ) error {
 	p.began <- snapshot
@@ -292,7 +291,6 @@ func (p *lifecycleStepProbe) StepBegan(
 
 func (p *lifecycleStepProbe) StepEnded(
 	_ context.Context,
-	_ AgentResourceDescriptor,
 	snapshot runtime.StepLifecycleSnapshot,
 ) error {
 	p.ended <- snapshot

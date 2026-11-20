@@ -46,11 +46,6 @@ type AgentResourceLifecycle interface {
 	ResourceDraining(context.Context, AgentResourceDescriptor) error
 }
 
-type AgentResourceStepLifecycle interface {
-	StepBegan(context.Context, AgentResourceDescriptor, runtime.StepLifecycleSnapshot) error
-	StepEnded(context.Context, AgentResourceDescriptor, runtime.StepLifecycleSnapshot) error
-}
-
 type resourceObservation struct {
 	resource *agentResource
 	once     sync.Once
@@ -351,12 +346,11 @@ func (r *agentResource) StepBegan(ctx context.Context, snapshot runtime.StepLife
 		r.current.admission = executionAccepted
 	}
 	r.signalLocked()
-	descriptor := r.descriptorLocked()
 	r.mu.Unlock()
 	if r.authority.options.stepLifecycle == nil {
 		return nil
 	}
-	return r.authority.options.stepLifecycle.StepBegan(ctx, descriptor, snapshot)
+	return r.authority.options.stepLifecycle.StepBegan(ctx, snapshot)
 }
 
 func (r *agentResource) StepEnded(ctx context.Context, snapshot runtime.StepLifecycleSnapshot) error {
@@ -369,11 +363,10 @@ func (r *agentResource) StepEnded(ctx context.Context, snapshot runtime.StepLife
 		}
 		panic(fmt.Sprintf("agent resource %s generation %d engine step underflow", r.ref.SessionID(), r.ref.Generation()))
 	}
-	descriptor := r.descriptorLocked()
 	r.mu.Unlock()
 	var publishErr error
 	if r.authority.options.stepLifecycle != nil {
-		publishErr = r.authority.options.stepLifecycle.StepEnded(ctx, descriptor, snapshot)
+		publishErr = r.authority.options.stepLifecycle.StepEnded(ctx, snapshot)
 	}
 	pending, pendingErr := r.engine.PendingWorkSnapshot()
 	r.mu.Lock()

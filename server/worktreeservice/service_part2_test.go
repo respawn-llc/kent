@@ -222,26 +222,6 @@ func (l serviceTestResourceLifecycle) ResourceDraining(ctx context.Context, reso
 	return l.registry.ResourceDraining(ctx, resource)
 }
 
-type serviceTestStepLifecycle struct {
-	registry *registry.RuntimeRegistry
-}
-
-func (l serviceTestStepLifecycle) StepBegan(
-	ctx context.Context,
-	resource sessionruntime.AgentResourceDescriptor,
-	snapshot runtime.StepLifecycleSnapshot,
-) error {
-	return runtimewire.NewStepLifecycleSink(resource.Ref.SessionID().String(), l.registry).StepBegan(ctx, snapshot)
-}
-
-func (l serviceTestStepLifecycle) StepEnded(
-	ctx context.Context,
-	resource sessionruntime.AgentResourceDescriptor,
-	snapshot runtime.StepLifecycleSnapshot,
-) error {
-	return runtimewire.NewStepLifecycleSink(resource.Ref.SessionID().String(), l.registry).StepEnded(ctx, snapshot)
-}
-
 func newServiceTestEnv(t *testing.T) *serviceTestEnv {
 	return newServiceTestEnvWithResourceLifecycle(t, nil)
 }
@@ -281,7 +261,7 @@ func newServiceTestEnvWithResourceLifecycle(t *testing.T, lifecycle sessionrunti
 			}
 		},
 		ResourceLifecycle: serviceTestResourceLifecycle{delegate: lifecycle, registry: runtimeRegistry},
-		StepLifecycle:     serviceTestStepLifecycle{registry: runtimeRegistry},
+		StepLifecycle:     runtimewire.NewStepLifecycleSink(runtimeRegistry),
 	})
 	t.Cleanup(func() {
 		if err := authority.Close(context.Background()); err != nil {

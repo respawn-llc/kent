@@ -163,12 +163,12 @@ func TestExecutionStopCancelsScheduledWorkBeforeStep(t *testing.T) {
 	}
 }
 
-func (b *continuationStartupBarrier) StepBegan(context.Context, AgentResourceDescriptor, runtime.StepLifecycleSnapshot) error {
+func (b *continuationStartupBarrier) StepBegan(context.Context, runtime.StepLifecycleSnapshot) error {
 	b.once.Do(func() { close(b.entered); <-b.release })
 	return nil
 }
 
-func (*continuationStartupBarrier) StepEnded(context.Context, AgentResourceDescriptor, runtime.StepLifecycleSnapshot) error {
+func (*continuationStartupBarrier) StepEnded(context.Context, runtime.StepLifecycleSnapshot) error {
 	return nil
 }
 

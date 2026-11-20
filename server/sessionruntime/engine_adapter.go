@@ -130,7 +130,7 @@ type authorityRuntimeOptions struct {
 	storeOptions                  []session.StoreOption
 	eventFeed                     AgentResourceEventFeed
 	resourceLifecycle             AgentResourceLifecycle
-	stepLifecycle                 AgentResourceStepLifecycle
+	stepLifecycle                 runtime.StepLifecycleSink
 }
 
 func newAuthorityRuntimeOptions(options AuthorityOptions) authorityRuntimeOptions {

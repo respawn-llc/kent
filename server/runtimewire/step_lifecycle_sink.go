@@ -3,7 +3,6 @@ package runtimewire
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"core/server/agentruntime"
 	"core/server/runtimeactivity"
@@ -17,19 +16,14 @@ type RuntimeReadModelPublisher interface {
 	RuntimeReadModelFeedSnapshot(ctx context.Context, sessionID string) (*runtimepb.ReadModelUpdate, error)
 }
 
-func NewStepLifecycleSink(sessionID string, publisher RuntimeReadModelPublisher) runtime.StepLifecycleSink {
-	return NewStepLifecycleSinkWithInvariantPolicy(sessionID, publisher, invariant.NewPolicy())
-}
-
-func NewStepLifecycleSinkWithInvariantPolicy(sessionID string, publisher RuntimeReadModelPublisher, policy invariant.Policy) runtime.StepLifecycleSink {
+func NewStepLifecycleSink(publisher RuntimeReadModelPublisher) runtime.StepLifecycleSink {
 	if publisher == nil {
 		return nil
 	}
-	return stepLifecycleSink{sessionID: strings.TrimSpace(sessionID), publisher: publisher, policy: policy}
+	return stepLifecycleSink{publisher: publisher, policy: invariant.NewPolicy()}
 }
 
 type stepLifecycleSink struct {
-	sessionID string
 	publisher RuntimeReadModelPublisher
 	policy    invariant.Policy
 }
@@ -43,7 +37,7 @@ func (s stepLifecycleSink) StepEnded(_ context.Context, snapshot runtime.StepLif
 }
 
 func (s stepLifecycleSink) publish(cause string, terminal bool, lifecycle runtime.StepLifecycleSnapshot) error {
-	sessionID := s.sessionID
+	sessionID := lifecycle.SessionID
 	snapshot, err := s.publisher.RuntimeReadModelFeedSnapshot(context.Background(), sessionID)
 	if err != nil {
 		return s.handlePublicationFailure(cause, terminal, lifecycle, err)
@@ -60,7 +54,7 @@ func (s stepLifecycleSink) publish(cause string, terminal bool, lifecycle runtim
 }
 
 func (s stepLifecycleSink) handlePublicationFailure(cause string, terminal bool, lifecycle runtime.StepLifecycleSnapshot, failure error) error {
-	sessionID := s.sessionID
+	sessionID := lifecycle.SessionID
 	s.policy.Check(false, invariant.ReadModelPublicationDiagnostic(invariant.ReadModelPublicationDiagnosticInput{
 		Operation:        "runtime_step_lifecycle",
 		SessionID:        sessionID,
