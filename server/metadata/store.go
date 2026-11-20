@@ -203,7 +203,6 @@ func (s *Store) Queries() *sqlitegen.Queries {
 
 var registerWorkspaceBindingAfterLookupMissHook func()
 var insertWorkspaceBindingAfterProjectUpsertHook func()
-var rebindWorkspaceBeforeUpdateHook func()
 
 func Open(persistenceRoot string) (*Store, error) {
 	trimmedRoot := strings.TrimSpace(persistenceRoot)
@@ -1285,9 +1284,6 @@ func (s *Store) RebindWorkspaceWithExpectedBinding(
 	worktrees, err := q.ListWorktreesByWorkspaceID(ctx, oldWorkspace.WorkspaceID)
 	if err != nil {
 		return Binding{}, fmt.Errorf("list workspace worktrees: %w", err)
-	}
-	if rebindWorkspaceBeforeUpdateHook != nil {
-		rebindWorkspaceBeforeUpdateHook()
 	}
 	now := time.Now().UTC().UnixMilli()
 	updatedRows, err := q.UpdateWorkspaceBindingCanonicalRoot(ctx, sqlitegen.UpdateWorkspaceBindingCanonicalRootParams{
