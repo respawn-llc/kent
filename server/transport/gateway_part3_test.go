@@ -7,6 +7,7 @@ import (
 	serverbootstrap "core/server/bootstrap"
 	"core/server/core"
 	"core/server/sessionstore"
+	shelltool "core/server/tools/shell"
 	remoteclient "core/shared/client"
 	"core/shared/config"
 	"core/shared/protoapi"
@@ -100,10 +101,10 @@ func newGatewayTestServer(t *testing.T) (*core.Core, *httptest.Server) {
 	return appCore, server
 }
 
-func newGatewayTestServerWithAuth(t *testing.T, ready bool) (*core.Core, *httptest.Server, serverbootstrap.AuthSupport) {
+func newGatewayTestServerWithAuth(t *testing.T, ready bool) (*core.Core, *httptest.Server, *shelltool.Manager) {
 	t.Helper()
-	appCore, authSupport := newGatewayTestCore(t, true, ready)
-	return appCore, newGatewayHTTPTestServer(t, appCore), authSupport
+	appCore, background := newGatewayTestCore(t, true, ready)
+	return appCore, newGatewayHTTPTestServer(t, appCore), background
 }
 
 func newUnboundGatewayTestServer(t *testing.T) (*core.Core, *httptest.Server) {
@@ -115,7 +116,7 @@ func newUnboundGatewayTestServer(t *testing.T) (*core.Core, *httptest.Server) {
 	return appCore, newGatewayHTTPTestServer(t, appCore)
 }
 
-func newGatewayTestCore(t *testing.T, bindWorkspace bool, ready bool) (*core.Core, serverbootstrap.AuthSupport) {
+func newGatewayTestCore(t *testing.T, bindWorkspace bool, ready bool) (*core.Core, *shelltool.Manager) {
 	t.Helper()
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -154,7 +155,7 @@ func newGatewayTestCore(t *testing.T, bindWorkspace bool, ready bool) (*core.Cor
 	if err != nil {
 		t.Fatalf("core.New: %v", err)
 	}
-	return appCore, authSupport
+	return appCore, background
 }
 
 func newGatewayHTTPTestServer(t *testing.T, appCore *core.Core) *httptest.Server {

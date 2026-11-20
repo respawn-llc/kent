@@ -13,6 +13,7 @@ import (
 	"core/server/sessionstore"
 	serverstartup "core/server/startup"
 	"core/server/tools"
+	shelltool "core/server/tools/shell"
 	"core/shared/config"
 	"core/shared/sessioncontract"
 	"errors"
@@ -23,13 +24,13 @@ import (
 	"testing"
 )
 
-func newMemoryAppTestServer(t *testing.T, cfg config.App, store *metadata.Store, loadOptions config.LoadOptions) (*serverstartup.ServeServer, serverbootstrap.AuthSupport) {
+func newMemoryAppTestServer(t *testing.T, cfg config.App, store *metadata.Store, loadOptions config.LoadOptions) (*serverstartup.ServeServer, serverbootstrap.AuthSupport, *shelltool.Manager) {
 	t.Helper()
-	appCore, authSupport := corefixture.Open(t, cfg, store, core.Options{
+	appCore, authSupport, background := corefixture.Open(t, cfg, store, core.Options{
 		WorkspaceConfigLoadOptions: loadOptions,
 	})
 	server := &serverstartup.ServeServer{Core: appCore}
-	return server, authSupport
+	return server, authSupport, background
 }
 
 func newAppTestHome(t *testing.T) string {
@@ -99,7 +100,7 @@ func startStandingRunPromptServer(t *testing.T, workspace, openAIBaseURL string,
 	}
 	loadOptions := config.LoadOptions{Model: "gpt-6-sol"}
 	cfg.Settings.Model = loadOptions.Model
-	srv, _ := newMemoryAppTestServer(t, cfg, metadataStore, loadOptions)
+	srv, _, _ := newMemoryAppTestServer(t, cfg, metadataStore, loadOptions)
 	stop := serveAppServerAfter(t, srv, releasePortProbe)
 	cleanup := func() {
 		stop()

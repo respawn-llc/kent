@@ -78,7 +78,6 @@ type PromptBundle struct {
 }
 
 type RuntimeBundle struct {
-	background          *shelltool.Manager
 	runtimeRegistry     *registry.RuntimeRegistry
 	runtimeAuthority    *sessionruntime.Authority
 	runtimeControls     apicontract.RuntimeControlService
@@ -248,7 +247,7 @@ func composeBundles(in bundleCompositionInput) *Bundles {
 		Processes:   in.processService,
 		Projects:    newProjectBundle(in.cfg, in.workspaceConfigResolver, in.projectViews),
 		Prompts:     newPromptBundle(in.askService, in.approvalService, in.promptControlService, in.attentionService),
-		Runtime:     newRuntimeBundle(in.background, in.runtimeRegistry, in.runtimeAuthority, in.runtimeControlService),
+		Runtime:     newRuntimeBundle(in.runtimeRegistry, in.runtimeAuthority, in.runtimeControlService),
 		Sessions:    newSessionBundle(in.sessionViewService, in.sessionLifecycleService, in.settingsChanges),
 		Workflows:   newWorkflowBundle(in.workflowService),
 		Worktrees:   &WorktreeBundle{worktrees: in.worktreeService},
@@ -288,9 +287,8 @@ func newPromptBundle(askService *promptcontrol.AskViewService, approvalService *
 	}
 }
 
-func newRuntimeBundle(background *shelltool.Manager, runtimeRegistry *registry.RuntimeRegistry, runtimeAuthority *sessionruntime.Authority, runtimeControlService *runtimecontrol.Service) *RuntimeBundle {
+func newRuntimeBundle(runtimeRegistry *registry.RuntimeRegistry, runtimeAuthority *sessionruntime.Authority, runtimeControlService *runtimecontrol.Service) *RuntimeBundle {
 	return &RuntimeBundle{
-		background:          background,
 		runtimeRegistry:     runtimeRegistry,
 		runtimeAuthority:    runtimeAuthority,
 		runtimeControls:     runtimeControlService,

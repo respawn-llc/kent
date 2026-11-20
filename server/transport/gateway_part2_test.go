@@ -43,10 +43,12 @@ import (
 )
 
 func newGatewayTestServerForConfig(t *testing.T, cfg config.App, store *metadata.Store) (*core.Core, *httptest.Server) {
-	return newGatewayTestServerForConfigOptions(t, cfg, store, core.Options{})
+	t.Helper()
+	appCore, server, _ := newGatewayTestServerForConfigOptions(t, cfg, store, core.Options{})
+	return appCore, server
 }
 
-func newGatewayTestServerForConfigOptions(t *testing.T, cfg config.App, store *metadata.Store, options core.Options) (*core.Core, *httptest.Server) {
+func newGatewayTestServerForConfigOptions(t *testing.T, cfg config.App, store *metadata.Store, options core.Options) (*core.Core, *httptest.Server, *shelltool.Manager) {
 	t.Helper()
 	cfg.Settings = testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, cfg.Settings)
 	authSupport := newGatewayTestAuthSupport(t, cfg.PersistenceRoot, true)
@@ -69,7 +71,7 @@ func newGatewayTestServerForConfigOptions(t *testing.T, cfg config.App, store *m
 	}
 	server := httptest.NewServer(gateway.Handler())
 	t.Cleanup(server.Close)
-	return appCore, server
+	return appCore, server, background
 }
 
 func resolveGatewayTestConfig(t *testing.T, workspace string) serverbootstrap.ConfigPlan {
@@ -151,7 +153,7 @@ func TestGatewayProjectRemoteContinuesAfterActiveStepScheduledCrossProjectMove(t
 	targetBinding := registerGatewayTestBinding(t, metadataStore, targetConfig.Config)
 
 	modelClient := &gatewaySelfRebindLLMClient{}
-	appCore, server := newGatewayTestServerForConfigOptions(t, sourceConfig.Config, metadataStore, core.Options{
+	appCore, server, _ := newGatewayTestServerForConfigOptions(t, sourceConfig.Config, metadataStore, core.Options{
 		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			return modelClient, nil
 		}),
@@ -558,8 +560,8 @@ func TestGatewayScopesProcessListAndAllowsGlobalProcessAccess(t *testing.T) {
 	resolvedB := resolveGatewayTestConfig(t, workspaceB)
 	bindingB := registerGatewayTestBinding(t, metadataStore, resolvedB.Config)
 
-	appCore, server := newGatewayTestServerForConfig(t, resolvedA.Config, metadataStore)
-	appCore.Background().SetMinimumExecToBgTime(time.Millisecond)
+	appCore, server, background := newGatewayTestServerForConfigOptions(t, resolvedA.Config, metadataStore, core.Options{})
+	background.SetMinimumExecToBgTime(time.Millisecond)
 
 	storeA := createGatewayAuthoritativeSession(t, appCore)
 	storeB, err := session.Create(
@@ -574,7 +576,7 @@ func TestGatewayScopesProcessListAndAllowsGlobalProcessAccess(t *testing.T) {
 		t.Fatalf("EnsureDurable foreign: %v", err)
 	}
 
-	ownResult, err := appCore.Background().Start(context.Background(), shelltool.ExecRequest{
+	ownResult, err := background.Start(context.Background(), shelltool.ExecRequest{
 		OwnerSessionShortID: testsetup.ShellLogSessionShortID(t),
 		Postprocessor:       postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeBuiltin}),
 		Command:             []string{"/bin/sh", "-lc", "printf own\\n; sleep 1"},
@@ -587,7 +589,7 @@ func TestGatewayScopesProcessListAndAllowsGlobalProcessAccess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start own process: %v", err)
 	}
-	foreignResult, err := appCore.Background().Start(context.Background(), shelltool.ExecRequest{
+	foreignResult, err := background.Start(context.Background(), shelltool.ExecRequest{
 		OwnerSessionShortID: testsetup.ShellLogSessionShortID(t),
 		Postprocessor:       postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeBuiltin}),
 		Command:             []string{"/bin/sh", "-lc", "printf foreign\\n; sleep 1"},
@@ -653,10 +655,10 @@ func TestGatewayScopesProcessListAndAllowsGlobalProcessAccess(t *testing.T) {
 }
 
 func TestGatewayProcessAccessWithoutProviderCredentials(t *testing.T) {
-	appCore, server, _ := newGatewayTestServerWithAuth(t, false)
-	appCore.Background().SetMinimumExecToBgTime(time.Millisecond)
+	appCore, server, background := newGatewayTestServerWithAuth(t, false)
+	background.SetMinimumExecToBgTime(time.Millisecond)
 	store := createGatewayAuthoritativeSession(t, appCore)
-	started, err := appCore.Background().Start(context.Background(), shelltool.ExecRequest{
+	started, err := background.Start(context.Background(), shelltool.ExecRequest{
 		OwnerSessionShortID: testsetup.ShellLogSessionShortID(t),
 		Postprocessor:       postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeBuiltin}),
 		Command:             []string{"/bin/sh", "-lc", "sleep 1"},

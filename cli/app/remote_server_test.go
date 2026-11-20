@@ -46,7 +46,7 @@ func startRemoteAuthTestFixtureInWorkspace(t *testing.T, workspace string) remot
 	if _, err := store.RegisterWorkspaceBinding(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
-	daemon, authSupport := newMemoryAppTestServer(t, cfg, store, config.LoadOptions{})
+	daemon, authSupport, _ := newMemoryAppTestServer(t, cfg, store, config.LoadOptions{})
 	t.Cleanup(serveAppServer(t, daemon))
 	waitForConfiguredRemoteIdentity(t, workspace)
 	remote, err := client.DialRemoteURL(context.Background(), config.ServerRPCURL(cfg))

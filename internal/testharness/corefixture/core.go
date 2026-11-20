@@ -7,10 +7,11 @@ import (
 	serverbootstrap "core/server/bootstrap"
 	"core/server/core"
 	"core/server/metadata"
+	shelltool "core/server/tools/shell"
 	"core/shared/config"
 )
 
-func Open(t testing.TB, cfg config.App, store *metadata.Store, options core.Options) (*core.Core, serverbootstrap.AuthSupport) {
+func Open(t testing.TB, cfg config.App, store *metadata.Store, options core.Options) (*core.Core, serverbootstrap.AuthSupport, *shelltool.Manager) {
 	t.Helper()
 	if store == nil {
 		t.Fatal("Core fixture requires an in-memory metadata store")
@@ -44,5 +45,5 @@ func Open(t testing.TB, cfg config.App, store *metadata.Store, options core.Opti
 			t.Errorf("close fixture Core: %v", err)
 		}
 	})
-	return appCore, authSupport
+	return appCore, authSupport, background
 }
