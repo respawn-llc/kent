@@ -2135,8 +2135,37 @@ func (s *Store) ResolvePersistedSession(ctx context.Context, sessionID string) (
 		ContextFacts: session.SessionContextFacts{
 			CompletedCompactionCount: optionalContextFactInt(row.CompletedCompactionCount),
 			ManualCompactEligible:    optionalContextFactBool(row.ManualCompactEligible),
+			LastAgentActivityAt:      optionalActivityTime(row.LastAgentActivityAtUnixMs),
 		},
 	}, nil
+}
+
+func optionalActivityTime(value sql.NullInt64) *time.Time {
+	if !value.Valid {
+		return nil
+	}
+	resolved := time.UnixMilli(value.Int64)
+	return &resolved
+}
+
+func (s *Store) WriteAgentActivity(ctx context.Context, sessionID string, completedAt time.Time) (time.Time, error) {
+	if s == nil || s.queries == nil {
+		return time.Time{}, errors.New("metadata store is required")
+	}
+	value, err := s.queries.UpdateSessionAgentActivity(ctx, sqlitegen.UpdateSessionAgentActivityParams{
+		SessionID:         sessionID,
+		CompletedAtUnixMs: completedAt.UnixMilli(),
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, session.ErrSessionNotFound
+	}
+	if err != nil {
+		return time.Time{}, fmt.Errorf("update Session model/tool activity: %w", err)
+	}
+	if !value.Valid {
+		return time.Time{}, errors.New("persisted Session model/tool activity is absent after update")
+	}
+	return time.UnixMilli(value.Int64), nil
 }
 
 func (s *Store) WriteSessionContextFacts(
@@ -2355,6 +2384,11 @@ func (s *Store) upsertSessionSnapshotWithQueries(
 		}
 		if errors.Is(err, sql.ErrNoRows) {
 			return sqlitegen.UpsertSessionParams{}, serverapi.ErrWorkspaceNotRegistered
+		}
+		if errors.Is(err, serverapi.ErrWorkspaceBindingAmbiguous) {
+			invariant.NewPolicy(invariant.WithSink(invariant.SinkFunc(func(diagnostic invariant.Diagnostic) {
+				log.Printf("Session creation lost its Project scope: %+v", diagnostic)
+			}))).Check(false, invariant.FailureDiagnostic(invariant.ScopeSessionPersistence, "create_session_without_project_scope", err))
 		}
 		if err != nil {
 			return sqlitegen.UpsertSessionParams{}, err
