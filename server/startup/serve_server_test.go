@@ -114,7 +114,6 @@ func newMemoryServeTestServer(t *testing.T, request Request, store *metadata.Sto
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Environment = environment.Lookup
 	proxy, err := config.ResolveServerProxy(root, environment.FileLookup)
 	if err != nil {
 		t.Fatal(err)
@@ -129,7 +128,7 @@ func newMemoryServeTestServer(t *testing.T, request Request, store *metadata.Sto
 	cfg := resolved.Config
 	signInCtx, cancelSignIn := context.WithCancel(t.Context())
 	t.Cleanup(cancelSignIn)
-	authSupport, err := serverbootstrap.BuildAuthSupport(signInCtx, root, auth.NewFileStore(config.GlobalAuthConfigPath(cfg)), req.Environment)
+	authSupport, err := serverbootstrap.BuildAuthSupport(signInCtx, root, auth.NewFileStore(config.GlobalAuthConfigPath(cfg)), environment.Lookup)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +156,7 @@ func newMemoryServeTestServer(t *testing.T, request Request, store *metadata.Sto
 		finalizer, err := onboarding.NewFinalizer(onboarding.Options{
 			Baseline: cfg.Settings, BaselineSources: cfg.Source.Sources,
 			PersistenceRoot: root, WorkspaceRoot: cfg.WorkspaceRoot,
-			SettingsPath: cfg.Source.File(config.FileGlobal).Path, Connections: authSupport.Connections,
+			SettingsPath: cfg.Source.File(config.FileGlobal).Path, Connections: authSupport.Connections(),
 		})
 		if err != nil {
 			t.Fatal(err)

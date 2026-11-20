@@ -14,6 +14,7 @@ import (
 	"core/internal/testharness/scriptedllm"
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
+	"core/server/authservice"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/runtimewire"
@@ -239,6 +240,7 @@ func newRealSessionRetargetFixture(t *testing.T, useBlockingObserver bool, sourc
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
 		WorkspaceMembership:           metadataStore,
 		ProjectWorkspaceContextReader: metadataStore,
+		ConnectionResolver:            authservice.NewConnectionResolver(persistenceRoot, nil, nil),
 		PersistenceRoot:               persistenceRoot,
 		StoreOptions:                  storeOptions,
 	})

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"core/server/agentruntime"
-	"core/server/authmanager"
 	"core/server/authservice"
 	"core/server/launch"
 	"core/server/llm"
@@ -42,7 +41,6 @@ type RuntimeWiringOptions struct {
 	ConnectionScope                     config.ConnectionScope
 	ConnectionRotation                  *launch.ConnectionRotation
 	SubmitSessionNaming                 func(runtime.SessionNamingInput)
-	Environment                         func(string) (string, bool)
 	WorkspaceMembership                 WorkspaceMembership
 	ProjectWorkspaceContextReader       runtime.ProjectWorkspaceContextReader
 	MainWorkspaceRoot                   string
@@ -68,13 +66,12 @@ type RuntimeWiringOptions struct {
 	LifecycleRuntimeAbort               func() error
 	SubmitAgentSteer                    func(context.Context, runtime.AgentSteer) error
 	// GlobalConfigDir is the absolute persistence root that owns model-visible
-	// global context (AGENTS.md, system prompt, skills). Empty falls back to
-	// ~/.kent inside the runtime resolvers.
+	// global context (AGENTS.md, system prompt, skills).
 	GlobalConfigDir string
 }
 
-func NewRuntimeWiring(store *session.Store, eventLog session.MaterializedEventLog, active config.Settings, enabledTools []toolspec.ID, mgr *auth.Manager, logger Logger, opts RuntimeWiringOptions) (*RuntimeWiring, error) {
-	return NewRuntimeWiringWithBackground(store, eventLog, active, enabledTools, mgr, logger, nil, opts)
+func NewRuntimeWiring(store *session.Store, eventLog session.MaterializedEventLog, active config.Settings, enabledTools []toolspec.ID, resolver *authservice.ConnectionResolver, logger Logger, opts RuntimeWiringOptions) (*RuntimeWiring, error) {
+	return NewRuntimeWiringWithBackground(store, eventLog, active, enabledTools, resolver, logger, nil, opts)
 }
 
 func NewRuntimeWiringWithBackground(
@@ -82,7 +79,7 @@ func NewRuntimeWiringWithBackground(
 	eventLog session.MaterializedEventLog,
 	active config.Settings,
 	enabledTools []toolspec.ID,
-	mgr *auth.Manager,
+	resolver *authservice.ConnectionResolver,
 	logger Logger,
 	background *shelltool.Manager,
 	opts RuntimeWiringOptions,
@@ -92,6 +89,12 @@ func NewRuntimeWiringWithBackground(
 	}
 	if opts.Client != nil && opts.ClientFactory != nil {
 		return nil, ErrRuntimeClientFactoryConflict
+	}
+	if resolver == nil {
+		return nil, errors.New("connection resolver is required")
+	}
+	if err := resolver.ValidatePersistenceRoot(opts.GlobalConfigDir); err != nil {
+		return nil, err
 	}
 	shellPostprocessor, err := postprocess.NewRunner(postprocess.Settings{
 		PersistenceRoot: opts.GlobalConfigDir,
@@ -111,7 +114,6 @@ func NewRuntimeWiringWithBackground(
 		factoryContext = context.Background()
 	}
 
-	resolver := authservice.NewConnectionResolver(opts.GlobalConfigDir, mgr, opts.Environment)
 	newClient := func(settings config.Settings, purpose RuntimeClientPurpose, factory RuntimeClientFactory, capabilities llm.ProviderCapabilities) (llm.Client, error) {
 		connection, err := resolver.Resolve(settings)
 		if err != nil {

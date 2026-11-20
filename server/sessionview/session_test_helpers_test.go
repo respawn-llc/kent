@@ -9,6 +9,7 @@ import (
 
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
+	"core/server/authservice"
 	"core/server/llm"
 	"core/server/registry"
 	"core/server/runtimewire"
@@ -90,6 +91,7 @@ func newSessionViewRuntimeFixture(t *testing.T, store *session.Store, client llm
 	}
 	activity := registry.NewRuntimeRegistry(nil)
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
+		ConnectionResolver:            authservice.NewConnectionResolver(root, nil, nil),
 		PersistenceRoot:               root,
 		ProjectWorkspaceContextReader: metadataStore,
 		StoreOptions:                  sessionViewTestPersistence.Options(),

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"core/server/authservice"
 	"core/server/llm"
 	"core/server/runtimewire"
 	"core/server/sessionruntime"
@@ -103,9 +104,10 @@ func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) 
 	events := &exactScopeTaskWakeEvents{}
 	registry := NewRuntimeRegistry(nil).WithWorkflowEventPublisher(events.publish)
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot:   persistenceRoot,
-		ResourceLifecycle: registry,
-		StoreOptions:      persistence.Options(),
+		ConnectionResolver: authservice.NewConnectionResolver(persistenceRoot, nil, nil),
+		PersistenceRoot:    persistenceRoot,
+		ResourceLifecycle:  registry,
+		StoreOptions:       persistence.Options(),
 	})
 	t.Cleanup(func() {
 		if err := authority.Close(context.Background()); err != nil {

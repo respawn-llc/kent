@@ -12,6 +12,7 @@ import (
 
 	"core/internal/testharness/requestfixture"
 	"core/internal/testharness/testsetup"
+	"core/server/authservice"
 	"core/server/core"
 	"core/server/metadata"
 	"core/server/operation"
@@ -191,8 +192,9 @@ func newSessionRemovalGatewayFixture(t *testing.T) sessionRemovalGatewayFixture 
 		t.Fatalf("session.Create: %v", err)
 	}
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot: persistenceRoot,
-		StoreOptions:    metadataStore.AuthoritativeSessionStoreOptions(),
+		ConnectionResolver: authservice.NewConnectionResolver(persistenceRoot, nil, nil),
+		PersistenceRoot:    persistenceRoot,
+		StoreOptions:       metadataStore.AuthoritativeSessionStoreOptions(),
 	})
 	t.Cleanup(func() { _ = authority.Close(context.Background()) })
 	deleteGate := &blockingSessionRemovalMetadata{

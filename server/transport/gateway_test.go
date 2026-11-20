@@ -498,7 +498,7 @@ func newGatewayTestAuthSupport(t *testing.T, root string, ready bool) serverboot
 		t.Fatalf("BuildAuthSupport: %v", err)
 	}
 	if ready {
-		if err := authSupport.AuthManager.SaveOAuth(context.Background(), "test", auth.OAuthMethod{
+		if err := authSupport.AuthManager().SaveOAuth(context.Background(), "test", auth.OAuthMethod{
 			AccessToken: "test-token",
 		}); err != nil {
 			t.Fatalf("SaveOAuth: %v", err)

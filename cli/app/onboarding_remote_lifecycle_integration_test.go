@@ -236,7 +236,7 @@ func newGatedOnboardingServer(t *testing.T) *gatedOnboardingServer {
 		WorkspaceRoot:   workspace,
 		HomeDir:         os.Getenv("HOME"),
 		SettingsPath:    cfg.Source.File(config.FileGlobal).Path,
-		Connections:     authSupport.Connections,
+		Connections:     authSupport.Connections(),
 	})
 	if err != nil {
 		t.Fatal(err)

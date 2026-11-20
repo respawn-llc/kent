@@ -27,13 +27,13 @@ func TestBuildAuthSupportUsesDefaultIssuerAndEnvClientID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build auth support: %v", err)
 	}
-	if got := support.OAuthOptions.Issuer; got != auth.DefaultOpenAIIssuer {
+	if got := support.OAuthOptions().Issuer; got != auth.DefaultOpenAIIssuer {
 		t.Fatalf("oauth issuer = %q, want %q", got, auth.DefaultOpenAIIssuer)
 	}
-	if got := support.OAuthOptions.ClientID; got != "client-test" {
+	if got := support.OAuthOptions().ClientID; got != "client-test" {
 		t.Fatalf("oauth client id = %q", got)
 	}
-	if _, err := support.AuthManager.Load(context.Background()); err != nil {
+	if _, err := support.AuthManager().Load(context.Background()); err != nil {
 		t.Fatalf("load auth manager state: %v", err)
 	}
 }

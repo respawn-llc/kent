@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"core/server/agentruntime"
+	"core/server/authservice"
 	"core/server/metadata"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
@@ -76,8 +77,9 @@ func newSessionRemovalServiceFixture(t *testing.T) sessionRemovalServiceFixture 
 	t.Helper()
 	cfg, metadataStore, _, persisted := createAuthoritativeSessionLifecycleSession(t, t.TempDir())
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot: cfg.PersistenceRoot,
-		StoreOptions:    metadataStore.AuthoritativeSessionStoreOptions(),
+		ConnectionResolver: authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil),
+		PersistenceRoot:    cfg.PersistenceRoot,
+		StoreOptions:       metadataStore.AuthoritativeSessionStoreOptions(),
 	})
 	t.Cleanup(func() {
 		if err := authority.Close(context.Background()); err != nil {
@@ -269,8 +271,9 @@ func TestConnectedArchiveHasOverallTimeout(t *testing.T) {
 	cfg, metadataStore, _, persisted := createAuthoritativeSessionLifecycleSession(t, t.TempDir())
 	synctest.Test(t, func(t *testing.T) {
 		authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-			PersistenceRoot: cfg.PersistenceRoot,
-			StoreOptions:    metadataStore.AuthoritativeSessionStoreOptions(),
+			ConnectionResolver: authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil),
+			PersistenceRoot:    cfg.PersistenceRoot,
+			StoreOptions:       metadataStore.AuthoritativeSessionStoreOptions(),
 		})
 		defer func() {
 			if err := authority.Close(context.Background()); err != nil {
@@ -310,8 +313,9 @@ func runDisconnectedArchiveTimeoutCase(t *testing.T, debug bool) {
 	outputDir := t.TempDir()
 	synctest.Test(t, func(t *testing.T) {
 		authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-			PersistenceRoot: cfg.PersistenceRoot,
-			StoreOptions:    metadataStore.AuthoritativeSessionStoreOptions(),
+			ConnectionResolver: authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil),
+			PersistenceRoot:    cfg.PersistenceRoot,
+			StoreOptions:       metadataStore.AuthoritativeSessionStoreOptions(),
 		})
 		defer func() {
 			if err := authority.Close(context.Background()); err != nil {

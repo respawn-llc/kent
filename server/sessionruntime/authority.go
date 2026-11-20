@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 
 	"core/server/agentruntime"
-	"core/server/authmanager"
+	"core/server/authservice"
 	"core/server/launch"
 	"core/server/runtimewire"
 	"core/server/sessionstore"
@@ -28,12 +28,11 @@ var ErrAgentRuntimePlanRequired = errors.New("agent runtime plan is required")
 type AuthorityOptions struct {
 	SubmitSessionNaming           func(runtimeids.SessionID, string, runtime.SessionNamingInput)
 	ConnectionRotation            *launch.ConnectionRotation
-	Environment                   func(string) (string, bool)
+	ConnectionResolver            *authservice.ConnectionResolver
 	WorkspaceMembership           runtimewire.WorkspaceMembership
 	ProjectWorkspaceContextReader runtime.ProjectWorkspaceContextReader
 	Debug                         bool
 	PersistenceRoot               string
-	AuthManager                   *auth.Manager
 	Background                    *shelltool.Manager
 	StoreOptions                  []session.StoreOption
 	EventFeed                     AgentResourceEventFeed

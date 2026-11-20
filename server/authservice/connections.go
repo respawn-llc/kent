@@ -2,9 +2,11 @@ package authservice
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"core/server/authmanager"
 	"core/server/llm"
@@ -28,6 +30,24 @@ func NewConnectionResolver(root string, manager *auth.Manager, environment func(
 		environment = os.LookupEnv
 	}
 	return &ConnectionResolver{root: root, manager: manager, environment: environment}
+}
+
+func (r *ConnectionResolver) ValidatePersistenceRoot(expected string) error {
+	if strings.TrimSpace(r.root) == "" || strings.TrimSpace(expected) == "" {
+		return errors.New("connection resolver and consumer require explicit persistence roots")
+	}
+	resolverRoot, err := config.ResolvePersistenceRoot(r.root)
+	if err != nil {
+		return err
+	}
+	expectedRoot, err := config.ResolvePersistenceRoot(expected)
+	if err != nil {
+		return err
+	}
+	if resolverRoot != expectedRoot {
+		return errors.New("supplied connection resolver belongs to a different persistence root")
+	}
+	return nil
 }
 
 func (r *ConnectionResolver) Resolve(settings config.Settings) (ResolvedConnection, error) {

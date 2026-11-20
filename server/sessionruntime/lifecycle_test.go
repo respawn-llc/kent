@@ -216,9 +216,10 @@ func TestWatchingDefersRetirementUntilLastObserverLeaves(t *testing.T) {
 		sessionID := lifecycleSessionID(t, fixture)
 		lifecycle := &authorityLifecycleProbe{draining: make(chan struct{}, 1)}
 		authority := NewAuthority(AuthorityOptions{
-			PersistenceRoot:   fixture.config.PersistenceRoot,
-			StoreOptions:      fixture.metadata.AuthoritativeSessionStoreOptions(),
-			ResourceLifecycle: lifecycle,
+			ConnectionResolver: fixture.connections,
+			PersistenceRoot:    fixture.config.PersistenceRoot,
+			StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
+			ResourceLifecycle:  lifecycle,
 		})
 		t.Cleanup(func() {
 			if err := authority.Close(context.Background()); err != nil {
@@ -425,9 +426,10 @@ func TestRuntimeAbortRetiresCurrentOpenAndReplaceResourceGenerations(t *testing.
 			sessionID := lifecycleSessionID(t, fixture)
 			lifecycle := &authorityLifecycleProbe{draining: make(chan struct{}, 2)}
 			authority := NewAuthority(AuthorityOptions{
-				PersistenceRoot:   fixture.config.PersistenceRoot,
-				StoreOptions:      fixture.metadata.AuthoritativeSessionStoreOptions(),
-				ResourceLifecycle: lifecycle,
+				ConnectionResolver: fixture.connections,
+				PersistenceRoot:    fixture.config.PersistenceRoot,
+				StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
+				ResourceLifecycle:  lifecycle,
 			})
 			t.Cleanup(func() {
 				if err := authority.Close(context.Background()); err != nil {
@@ -504,6 +506,7 @@ func TestGoalLifecycleDurabilityAbortRetiresCurrentGeneration(t *testing.T) {
 	sessionID := lifecycleSessionID(t, fixture)
 	lifecycle := &authorityLifecycleProbe{draining: make(chan struct{}, 1)}
 	authority := NewAuthority(AuthorityOptions{
+		ConnectionResolver:            fixture.connections,
 		PersistenceRoot:               fixture.config.PersistenceRoot,
 		ProjectWorkspaceContextReader: fixture.metadata,
 		StoreOptions:                  fixture.metadata.AuthoritativeSessionStoreOptions(),
@@ -693,6 +696,7 @@ func TestOwnerlessRuntimeStepPublishesResourceLifecycle(t *testing.T) {
 		ended: make(chan runtime.StepLifecycleSnapshot, 1),
 	}
 	authority := NewAuthority(AuthorityOptions{
+		ConnectionResolver:            fixture.connections,
 		PersistenceRoot:               fixture.config.PersistenceRoot,
 		ProjectWorkspaceContextReader: fixture.metadata,
 		StoreOptions:                  fixture.metadata.AuthoritativeSessionStoreOptions(),
@@ -803,9 +807,10 @@ func newLifecycleAuthority(t *testing.T, fixture sessionRuntimeFixture, observer
 	t.Helper()
 	storeOptions := append(fixture.metadata.AuthoritativeSessionStoreOptions(), session.WithPersistenceObserver(observer))
 	authority := NewAuthority(AuthorityOptions{
-		PersistenceRoot:   fixture.config.PersistenceRoot,
-		StoreOptions:      storeOptions,
-		ResourceLifecycle: lifecycle,
+		ConnectionResolver: fixture.connections,
+		PersistenceRoot:    fixture.config.PersistenceRoot,
+		StoreOptions:       storeOptions,
+		ResourceLifecycle:  lifecycle,
 	})
 	t.Cleanup(func() {
 		if err := authority.Close(context.Background()); err != nil {
@@ -836,9 +841,10 @@ func TestFreshResourceRepairFailureDoesNotPublishResourceReady(t *testing.T) {
 
 	ready := &startupRepairReadyProbe{}
 	authority := NewAuthority(AuthorityOptions{
-		PersistenceRoot:   fixture.config.PersistenceRoot,
-		StoreOptions:      fixture.metadata.AuthoritativeSessionStoreOptions(),
-		ResourceLifecycle: ready,
+		ConnectionResolver: fixture.connections,
+		PersistenceRoot:    fixture.config.PersistenceRoot,
+		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
+		ResourceLifecycle:  ready,
 	})
 	t.Cleanup(func() {
 		if err := authority.Close(context.Background()); err != nil {
@@ -886,9 +892,10 @@ func TestFreshResourceRepairCompletesBeforeResourceReady(t *testing.T) {
 
 	ready := &startupRepairReadyProbe{callID: callID}
 	authority := NewAuthority(AuthorityOptions{
-		PersistenceRoot:   fixture.config.PersistenceRoot,
-		StoreOptions:      fixture.metadata.AuthoritativeSessionStoreOptions(),
-		ResourceLifecycle: ready,
+		ConnectionResolver: fixture.connections,
+		PersistenceRoot:    fixture.config.PersistenceRoot,
+		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
+		ResourceLifecycle:  ready,
 	})
 	t.Cleanup(func() {
 		if err := authority.Close(context.Background()); err != nil {
@@ -1216,9 +1223,10 @@ func TestAuthorityBlockingRuntimeActivityIncludesDrainingResource(t *testing.T) 
 	plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
 	lifecycle := &authorityLifecycleProbe{draining: make(chan struct{}, 1)}
 	authority := NewAuthority(AuthorityOptions{
-		PersistenceRoot:   fixture.config.PersistenceRoot,
-		StoreOptions:      fixture.metadata.AuthoritativeSessionStoreOptions(),
-		ResourceLifecycle: lifecycle,
+		ConnectionResolver: fixture.connections,
+		PersistenceRoot:    fixture.config.PersistenceRoot,
+		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
+		ResourceLifecycle:  lifecycle,
 	})
 	t.Cleanup(func() {
 		if err := authority.Close(context.Background()); err != nil {

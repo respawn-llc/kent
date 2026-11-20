@@ -9,6 +9,7 @@ import (
 
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
+	"core/server/authservice"
 	"core/server/llm"
 	"core/server/operation"
 	"core/server/promptcontrol"
@@ -146,6 +147,7 @@ func TestChatAdmissionAcknowledgesInputsDuringContinuingGoal(t *testing.T) {
 				t.Fatal(err)
 			}
 			authority = sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
+				ConnectionResolver:            authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil),
 				PersistenceRoot:               cfg.PersistenceRoot,
 				StoreOptions:                  metadata.AuthoritativeSessionStoreOptions(),
 				PromptFeed:                    prompts,

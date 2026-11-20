@@ -4,6 +4,7 @@ import (
 	"context"
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
+	"core/server/authservice"
 	"core/server/metadata"
 	"core/server/operation"
 	"core/server/registry"
@@ -251,6 +252,7 @@ func newServiceTestEnvWithResourceLifecycle(t *testing.T, lifecycle sessionrunti
 	sess := createServiceTestSession(t, store, cfg, binding)
 	runtimeRegistry := registry.NewRuntimeRegistry(store).WithExecutionTargetResolver(store.ResolveOptionalSessionExecutionTarget)
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
+		ConnectionResolver:            authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil),
 		PersistenceRoot:               cfg.PersistenceRoot,
 		ProjectWorkspaceContextReader: store,
 		StoreOptions:                  store.AuthoritativeSessionStoreOptions(),

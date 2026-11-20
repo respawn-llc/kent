@@ -35,6 +35,7 @@ import (
 
 	"core/server/agentruntime"
 	"core/server/authmanager"
+	"core/server/authservice"
 	"core/server/launch"
 	"core/server/llm"
 	"core/server/metadata"
@@ -228,7 +229,7 @@ func captureSessionRequest(
 		eventLog,
 		activeSettings,
 		activeToolIDs,
-		auth.NewManager(authStore, nil),
+		authservice.NewConnectionResolver(persistenceRoot, auth.NewManager(authStore, nil), nil),
 		nil,
 		runtimewire.RuntimeWiringOptions{
 			MainWorkspaceRoot:                   *bootstrap.MainWorkspaceRoot,

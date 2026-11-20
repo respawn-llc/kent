@@ -4,6 +4,7 @@ import (
 	"context"
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
+	"core/server/authservice"
 	"core/server/llm"
 	"core/server/registry"
 	"core/server/runtimeview"
@@ -307,6 +308,7 @@ func newProjectedAuthorityRuntime(
 	}
 	activity := registry.NewRuntimeRegistry(nil)
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
+		ConnectionResolver:            authservice.NewConnectionResolver(root, nil, nil),
 		PersistenceRoot:               root,
 		StoreOptions:                  persistence.Options(),
 		ProjectWorkspaceContextReader: metadataStore,

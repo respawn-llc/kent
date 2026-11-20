@@ -198,6 +198,50 @@ func TestNewWithContextNamesMissingRuntimeBundleResource(t *testing.T) {
 	}
 }
 
+func TestNewWithContextRequiresAuthSupportForItsPersistenceRoot(t *testing.T) {
+	cfg := config.App{
+		PersistenceRoot: t.TempDir(),
+		Settings: config.Settings{
+			NanoConcurrency: 5,
+			Shell:           config.ShellSettings{MaxConcurrent: config.DefaultMaxConcurrentShells, PostprocessingMode: config.ShellPostprocessingModeBuiltin},
+			Workflow:        config.WorkflowSettings{Concurrency: 1},
+		},
+	}
+	for _, tc := range []struct {
+		name     string
+		authRoot string
+		wantCore bool
+	}{
+		{name: "different root", authRoot: t.TempDir()},
+		{name: "same normalized root", authRoot: cfg.PersistenceRoot + "/.", wantCore: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			authSupport, err := serverbootstrap.BuildAuthSupport(t.Context(), tc.authRoot, auth.NewMemoryStore(auth.EmptyState()), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			background, err := serverbootstrap.BuildShellManager(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = background.Close() })
+
+			appCore, err := NewWithContextOptions(t.Context(), cfg, authSupport, background, Options{
+				MetadataStore: testsetup.OpenStore(t, cfg.PersistenceRoot),
+			})
+			if err == nil {
+				t.Cleanup(func() { _ = appCore.Close() })
+			}
+			if tc.wantCore && err != nil {
+				t.Fatalf("Core rejected auth support for its persistence root: %v", err)
+			}
+			if !tc.wantCore && err == nil {
+				t.Fatal("Core accepted auth support from a different persistence root")
+			}
+		})
+	}
+}
+
 func TestNewWithContextCleansPersistenceOnAuthBundleFailure(t *testing.T) {
 	cfg := config.App{
 		PersistenceRoot: t.TempDir(),

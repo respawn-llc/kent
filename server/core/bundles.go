@@ -318,11 +318,15 @@ func newSessionBundle(sessionViewService *sessionview.Service, sessionLifecycleS
 	}
 }
 
-func validateAuthBundleSupport(authSupport serverbootstrap.AuthSupport) error {
-	if authSupport.AuthManager == nil {
+func validateAuthBundleSupport(authSupport serverbootstrap.AuthSupport, persistenceRoot string) error {
+	if authSupport.AuthManager() == nil {
 		return bundleResourceRequiredError("auth", "auth manager")
 	}
-	return nil
+	resolver := authSupport.ConnectionResolver()
+	if resolver == nil {
+		return bundleResourceRequiredError("auth", "connection resolver")
+	}
+	return resolver.ValidatePersistenceRoot(persistenceRoot)
 }
 
 func validateRuntimeBundleSupport(background *shelltool.Manager) error {

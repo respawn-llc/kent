@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"core/internal/testharness/scriptedllm"
+	"core/server/authservice"
 	"core/server/runtimewire"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
@@ -106,7 +107,12 @@ func TestCompleteWorkflowTaskForceDoesNotRecloseTaskInterruptedApproval(t *testi
 
 	feed := &approvalCompletionFeed{pending: make(chan struct{}, 1), resolutionStarted: make(chan struct{}, 2), resolutionRelease: make(chan struct{})}
 	t.Cleanup(feed.release)
-	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{PersistenceRoot: metadataStore.PersistenceRoot(), StoreOptions: metadataStore.AuthoritativeSessionStoreOptions(), PromptFeed: feed})
+	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
+		ConnectionResolver: authservice.NewConnectionResolver(metadataStore.PersistenceRoot(), nil, nil),
+		PersistenceRoot:    metadataStore.PersistenceRoot(),
+		StoreOptions:       metadataStore.AuthoritativeSessionStoreOptions(),
+		PromptFeed:         feed,
+	})
 	controller, err := workflowexecution.NewCurrentNodeController(
 		service.store,
 		initialBranchControllerRunner{},

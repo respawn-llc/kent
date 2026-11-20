@@ -18,6 +18,7 @@ import (
 	"core/internal/testharness/testsetup"
 	"core/prompts"
 	runtimepkg "core/server/agentruntime"
+	"core/server/authservice"
 	"core/server/launch"
 	"core/server/llm"
 	"core/server/metadata"
@@ -1238,6 +1239,7 @@ func TestActivateSessionRuntimeUsesActiveShellPostprocessingWithSuppliedManager(
 	}
 	t.Cleanup(func() { _ = background.Close() })
 	authority := NewAuthority(AuthorityOptions{
+		ConnectionResolver:            fixture.connections,
 		PersistenceRoot:               fixture.config.PersistenceRoot,
 		WorkspaceMembership:           fixture.metadata,
 		ProjectWorkspaceContextReader: fixture.metadata,
@@ -1323,11 +1325,12 @@ func TestActivateSessionRuntimeUsesActiveShellPostprocessingWithSuppliedManager(
 }
 
 type sessionRuntimeFixture struct {
-	config    config.App
-	metadata  *metadata.Store
-	store     *session.Store
-	api       *API
-	authority *Authority
+	config      config.App
+	metadata    *metadata.Store
+	store       *session.Store
+	api         *API
+	authority   *Authority
+	connections *authservice.ConnectionResolver
 }
 
 func newSessionRuntimeFixture(t *testing.T) sessionRuntimeFixture {
@@ -1353,7 +1356,9 @@ func newSessionRuntimeFixture(t *testing.T) sessionRuntimeFixture {
 	if err := store.SetName(new("session-a")); err != nil {
 		t.Fatalf("SetName: %v", err)
 	}
+	connections := authservice.NewConnectionResolver(appCfg.PersistenceRoot, nil, nil)
 	authority := NewAuthority(AuthorityOptions{
+		ConnectionResolver:            connections,
 		PersistenceRoot:               appCfg.PersistenceRoot,
 		WorkspaceMembership:           metadataStore,
 		ProjectWorkspaceContextReader: metadataStore,
@@ -1365,5 +1370,5 @@ func newSessionRuntimeFixture(t *testing.T) sessionRuntimeFixture {
 		}
 	})
 	api := NewAPI(metadataStore, authority, APIOptions{})
-	return sessionRuntimeFixture{config: appCfg, metadata: metadataStore, store: store, api: api, authority: authority}
+	return sessionRuntimeFixture{config: appCfg, metadata: metadataStore, store: store, api: api, authority: authority, connections: connections}
 }

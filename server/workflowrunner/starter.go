@@ -13,7 +13,6 @@ import (
 
 	"core/prompts"
 	"core/server/agentruntime"
-	"core/server/authmanager"
 	"core/server/authservice"
 	"core/server/chatcontext"
 	"core/server/launch"
@@ -53,12 +52,11 @@ type WorkflowAttentionRegistry interface {
 
 type Starter struct {
 	connectionRotation   *launch.ConnectionRotation
-	environment          func(string) (string, bool)
+	connectionResolver   *authservice.ConnectionResolver
 	cfg                  config.App
 	workspaceConfig      chatcontext.FixedRootWorkspaceResolver
 	metadata             *metadata.Store
 	store                RuntimeStore
-	authManager          *auth.Manager
 	attention            WorkflowAttentionRegistry
 	runtimeAuthority     *sessionruntime.Authority
 	storeOptions         []session.StoreOption
@@ -70,18 +68,20 @@ type Starter struct {
 type StarterOptions struct {
 	ConnectionRotation         *launch.ConnectionRotation
 	WorkspaceConfigLoadOptions config.LoadOptions
-	Environment                func(string) (string, bool)
 	RuntimeClientFactory       runtimewire.RuntimeClientFactory
 	RuntimeAuthority           *sessionruntime.Authority
 	TaskDependencies           TaskDependencyCounter
 }
 
-func NewStarter(cfg config.App, metadataStore *metadata.Store, store RuntimeStore, authManager *auth.Manager, attention WorkflowAttentionRegistry, opts StarterOptions) (*Starter, error) {
+func NewStarter(cfg config.App, metadataStore *metadata.Store, store RuntimeStore, resolver *authservice.ConnectionResolver, attention WorkflowAttentionRegistry, opts StarterOptions) (*Starter, error) {
 	if strings.TrimSpace(cfg.PersistenceRoot) == "" {
 		return nil, errors.New("workflow runtime persistence root is required")
 	}
-	if metadataStore == nil || store == nil || opts.RuntimeAuthority == nil || opts.TaskDependencies == nil {
+	if metadataStore == nil || store == nil || resolver == nil || opts.RuntimeAuthority == nil || opts.TaskDependencies == nil {
 		return nil, errors.New("workflow runtime dependencies are required")
+	}
+	if err := resolver.ValidatePersistenceRoot(cfg.PersistenceRoot); err != nil {
+		return nil, err
 	}
 	taskAwarenessSource, err := NewTaskAwarenessSource(store, opts.TaskDependencies)
 	if err != nil {
@@ -89,12 +89,11 @@ func NewStarter(cfg config.App, metadataStore *metadata.Store, store RuntimeStor
 	}
 	return &Starter{
 		connectionRotation:   opts.ConnectionRotation,
-		environment:          opts.Environment,
+		connectionResolver:   resolver,
 		cfg:                  cfg,
 		workspaceConfig:      chatcontext.NewFixedRootWorkspaceResolver(metadataStore, cfg.WorkspaceRoot, opts.WorkspaceConfigLoadOptions),
 		metadata:             metadataStore,
 		store:                store,
-		authManager:          authManager,
 		attention:            attention,
 		runtimeAuthority:     opts.RuntimeAuthority,
 		storeOptions:         metadataStore.AuthoritativeSessionStoreOptions(),
@@ -779,7 +778,7 @@ func workflowCompletionModeNeedsProviderCapabilities(selection workflowruntime.C
 
 func (s *Starter) newWorkflowProviderClient(ctx context.Context, plan launch.SessionPlan) (llm.Client, error) {
 	active := plan.ActiveSettings
-	connection, err := authservice.NewConnectionResolver(s.cfg.PersistenceRoot, s.authManager, s.environment).Resolve(active)
+	connection, err := s.connectionResolver.Resolve(active)
 	if err != nil {
 		return nil, err
 	}

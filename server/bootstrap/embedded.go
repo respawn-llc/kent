@@ -22,7 +22,6 @@ type Request struct {
 	WorkspaceRootExplicit bool
 	SessionID             string
 	LoadOptions           config.LoadOptions
-	Environment           func(string) (string, bool)
 }
 
 type ConfigPlan struct {
@@ -31,11 +30,18 @@ type ConfigPlan struct {
 }
 
 type AuthSupport struct {
-	OAuthOptions auth.OpenAIOAuthOptions
-	AuthManager  *auth.Manager
-	Environment  func(string) (string, bool)
-	Connections  *authservice.BootstrapService
+	oauthOptions       auth.OpenAIOAuthOptions
+	authManager        *auth.Manager
+	connectionResolver *authservice.ConnectionResolver
+	connections        *authservice.BootstrapService
 }
+
+func (s AuthSupport) OAuthOptions() auth.OpenAIOAuthOptions { return s.oauthOptions }
+func (s AuthSupport) AuthManager() *auth.Manager            { return s.authManager }
+func (s AuthSupport) ConnectionResolver() *authservice.ConnectionResolver {
+	return s.connectionResolver
+}
+func (s AuthSupport) Connections() *authservice.BootstrapService { return s.connections }
 
 func ResolveConfig(req Request) (ConfigPlan, error) {
 	persistenceRoot, err := config.ResolvePersistenceRoot(req.LoadOptions.ConfigRoot)
@@ -57,6 +63,10 @@ func BuildAuthSupport(ctx context.Context, root string, store auth.Store, lookup
 	if store == nil {
 		return AuthSupport{}, errors.New("auth store is required")
 	}
+	root, err := config.ResolvePersistenceRoot(root)
+	if err != nil {
+		return AuthSupport{}, err
+	}
 	if lookupEnv == nil {
 		lookupEnv = os.LookupEnv
 	}
@@ -73,12 +83,12 @@ func BuildAuthSupport(ctx context.Context, root string, store auth.Store, lookup
 		config.ConnectionGrokCLIProxy: grokRefresher,
 		config.ConnectionGrokOAuthAPI: grokRefresher,
 	})
-	connections := authservice.NewBootstrapService(ctx, authservice.NewConnectionResolver(root, manager, lookupEnv), oauthOpts)
+	resolver := authservice.NewConnectionResolver(root, manager, lookupEnv)
 	return AuthSupport{
-		OAuthOptions: oauthOpts,
-		Environment:  lookupEnv,
-		AuthManager:  manager,
-		Connections:  connections,
+		oauthOptions:       oauthOpts,
+		authManager:        manager,
+		connectionResolver: resolver,
+		connections:        authservice.NewBootstrapService(ctx, resolver, oauthOpts),
 	}, nil
 }
 

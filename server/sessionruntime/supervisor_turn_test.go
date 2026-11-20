@@ -92,6 +92,7 @@ func newSupervisorTurnHarnessContext(t *testing.T, ctx context.Context, addition
 		t.Fatal(err)
 	}
 	h.authority = NewAuthority(AuthorityOptions{
+		ConnectionResolver:            fixture.connections,
 		PersistenceRoot:               fixture.config.PersistenceRoot,
 		WorkspaceMembership:           fixture.metadata,
 		ProjectWorkspaceContextReader: fixture.metadata,

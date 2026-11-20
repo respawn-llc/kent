@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"core/server/agentruntime"
+	"core/server/authservice"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/promptcommands"
@@ -807,6 +808,7 @@ func newRuntimeControlTestServiceWithFeeds(
 		t.Fatalf("new authority runtime plan: %v", err)
 	}
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
+		ConnectionResolver:            authservice.NewConnectionResolver(root, nil, nil),
 		PersistenceRoot:               root,
 		ProjectWorkspaceContextReader: cfg.ProjectWorkspaceContextReader,
 		StoreOptions:                  append(runtimeControlTestSessionPersistence.Options(), opts...),

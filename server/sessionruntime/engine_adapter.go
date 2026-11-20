@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"core/server/agentruntime"
-	"core/server/authmanager"
+	"core/server/authservice"
 	"core/server/launch"
 	"core/server/llm"
 	"core/server/runlog"
@@ -120,12 +120,11 @@ func cloneStringPointer(value *string) *string {
 type authorityRuntimeOptions struct {
 	submitSessionNaming           func(runtimeids.SessionID, string, runtime.SessionNamingInput)
 	connectionRotation            *launch.ConnectionRotation
-	environment                   func(string) (string, bool)
+	connectionResolver            *authservice.ConnectionResolver
 	workspaceMembership           runtimewire.WorkspaceMembership
 	projectWorkspaceContextReader runtime.ProjectWorkspaceContextReader
 	debug                         bool
 	persistenceRoot               string
-	authManager                   *auth.Manager
 	background                    *shelltool.Manager
 	storeOptions                  []session.StoreOption
 	eventFeed                     AgentResourceEventFeed
@@ -137,12 +136,11 @@ func newAuthorityRuntimeOptions(options AuthorityOptions) authorityRuntimeOption
 	return authorityRuntimeOptions{
 		submitSessionNaming:           options.SubmitSessionNaming,
 		connectionRotation:            options.ConnectionRotation,
-		environment:                   options.Environment,
+		connectionResolver:            options.ConnectionResolver,
 		workspaceMembership:           options.WorkspaceMembership,
 		projectWorkspaceContextReader: options.ProjectWorkspaceContextReader,
 		debug:                         options.Debug,
 		persistenceRoot:               options.PersistenceRoot,
-		authManager:                   options.AuthManager,
 		background:                    options.Background,
 		storeOptions:                  append([]session.StoreOption(nil), options.StoreOptions...),
 		eventFeed:                     options.EventFeed,
@@ -293,7 +291,6 @@ func (a *Authority) newRuntimeWiringFromPlan(ctx context.Context, resource *agen
 			resource.mu.Unlock()
 			a.options.submitSessionNaming(resource.ref.SessionID(), localTools.FilesystemContext().Access.ExecutionTargetRoot.RealPath, input)
 		},
-		Environment:                         a.options.environment,
 		WorkspaceMembership:                 a.options.workspaceMembership,
 		ProjectWorkspaceContextReader:       a.options.projectWorkspaceContextReader,
 		MainWorkspaceRoot:                   options.MainWorkspaceRoot,
@@ -362,7 +359,7 @@ func (a *Authority) newRuntimeWiringFromPlan(ctx context.Context, resource *agen
 		eventLog,
 		options.Settings,
 		options.EnabledTools,
-		a.options.authManager,
+		a.options.connectionResolver,
 		logger,
 		a.options.background,
 		wiringOptions,

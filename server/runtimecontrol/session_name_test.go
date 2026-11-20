@@ -8,6 +8,7 @@ import (
 
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
+	"core/server/authservice"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
@@ -37,8 +38,9 @@ func TestSetSessionNamePersistsWithoutStartingDormantRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot: root,
-		StoreOptions:    metadataStore.AuthoritativeSessionStoreOptions(),
+		ConnectionResolver: authservice.NewConnectionResolver(root, nil, nil),
+		PersistenceRoot:    root,
+		StoreOptions:       metadataStore.AuthoritativeSessionStoreOptions(),
 	})
 	t.Cleanup(func() {
 		if err := authority.Close(context.Background()); err != nil {

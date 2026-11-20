@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"core/internal/testharness/testsetup"
+	"core/server/authservice"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
@@ -1070,6 +1071,7 @@ func newProjectViewRuntimeAuthority(
 		t.Fatalf("parse session ID: %v", err)
 	}
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
+		ConnectionResolver:            authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil),
 		PersistenceRoot:               cfg.PersistenceRoot,
 		ProjectWorkspaceContextReader: store,
 		StoreOptions:                  store.AuthoritativeSessionStoreOptions(),

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"core/internal/testharness/testsetup"
+	"core/server/authservice"
 	"core/server/launch"
 	"core/server/metadata"
 	"core/server/registry"
@@ -900,7 +901,8 @@ func TestPlanLaunchSessionUsesResolvedCallerWorkflowOrigin(t *testing.T) {
 	blocked.AgentCallable = false
 	cfg.Settings.Subagents["worker"] = blocked
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot: persistenceRoot, StoreOptions: meta.AuthoritativeSessionStoreOptions(),
+		ConnectionResolver: authservice.NewConnectionResolver(persistenceRoot, nil, nil),
+		PersistenceRoot:    persistenceRoot, StoreOptions: meta.AuthoritativeSessionStoreOptions(),
 	})
 	t.Cleanup(func() { _ = authority.Close(context.Background()) })
 	settingsOwner := ChatSettingsOwner{Authority: authority, Registry: registry.NewRuntimeRegistry(nil)}

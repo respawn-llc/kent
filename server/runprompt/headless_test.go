@@ -23,6 +23,7 @@ import (
 	"core/server/agentruntime"
 	"core/server/attentionnotify"
 	"core/server/authmanager"
+	"core/server/authservice"
 	"core/server/launch"
 	"core/server/llm"
 	"core/server/metadata"
@@ -395,10 +396,10 @@ func (fixedSessionProjectResolver) ListManagedWorktreeRoots(context.Context) ([]
 
 func newTestHeadlessRuntimeAuthority(root string, authManager *auth.Manager, background *shelltool.Manager, storeOptions ...session.StoreOption) *sessionruntime.Authority {
 	return sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot: root,
-		AuthManager:     authManager,
-		Background:      background,
-		StoreOptions:    storeOptions,
+		PersistenceRoot:    root,
+		ConnectionResolver: authservice.NewConnectionResolver(root, authManager, nil),
+		Background:         background,
+		StoreOptions:       storeOptions,
 	})
 }
 
@@ -457,7 +458,7 @@ func newObservedTestHeadlessRuntime(
 	)
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
 		PersistenceRoot:               root,
-		AuthManager:                   authManager,
+		ConnectionResolver:            authservice.NewConnectionResolver(root, authManager, nil),
 		Background:                    background,
 		StoreOptions:                  storeOptions,
 		WorkspaceMembership:           emptyRunPromptWorkspaceMembership{},

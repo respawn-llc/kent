@@ -23,6 +23,7 @@ func TestConnectionReplacementPersistenceFailureDoesNotPublishOrDispatch(t *test
 	}, failure)
 	var notices int
 	authority := NewAuthority(AuthorityOptions{
+		ConnectionResolver:  fixture.connections,
 		PersistenceRoot:     fixture.config.PersistenceRoot,
 		WorkspaceMembership: fixture.metadata,
 		StoreOptions:        append(fixture.metadata.AuthoritativeSessionStoreOptions(), session.WithPersistenceObserver(gate)),

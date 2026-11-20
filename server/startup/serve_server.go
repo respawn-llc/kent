@@ -71,7 +71,6 @@ func StartServeServer(ctx context.Context, req Request) (*ServeServer, error) {
 	if err != nil {
 		return nil, err
 	}
-	bootstrapReq.Environment = environment.Lookup
 	proxy, err := config.ResolveServerProxy(root, environment.FileLookup)
 	if err != nil {
 		return nil, err
@@ -92,7 +91,7 @@ func StartServeServer(ctx context.Context, req Request) (*ServeServer, error) {
 			cancelSignIn()
 		}
 	}()
-	authSupport, err := serverbootstrap.BuildAuthSupport(signInCtx, root, store, bootstrapReq.Environment)
+	authSupport, err := serverbootstrap.BuildAuthSupport(signInCtx, root, store, environment.Lookup)
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +109,7 @@ func StartServeServer(ctx context.Context, req Request) (*ServeServer, error) {
 		PersistenceRoot: cfg.PersistenceRoot,
 		WorkspaceRoot:   cfg.WorkspaceRoot,
 		SettingsPath:    cfg.Source.File(config.FileGlobal).Path,
-		Connections:     authSupport.Connections,
+		Connections:     authSupport.Connections(),
 	})
 	if err != nil {
 		return nil, err
@@ -510,25 +509,25 @@ func (s startupFinalizeService) Finalize(ctx context.Context, req *onboardingpb.
 	return resp, nil
 }
 
-func (d *startupGatewayDependencies) AuthManager() *auth.Manager { return d.authSupport.AuthManager }
+func (d *startupGatewayDependencies) AuthManager() *auth.Manager { return d.authSupport.AuthManager() }
 func (d *startupGatewayDependencies) AuthBootstrapClient() apicontract.AuthBootstrapService {
-	return d.authSupport.Connections
+	return d.authSupport.Connections()
 }
 func (d *startupGatewayDependencies) ConnectionManagementClient() apicontract.ConnectionManagementService {
-	return d.authSupport.Connections
+	return d.authSupport.Connections()
 }
 func (d *startupGatewayDependencies) AuthStatusClient() apicontract.AuthStatusService {
 	if c := d.activeCore(); c != nil {
 		return c.AuthStatusClient()
 	}
-	return authservice.NewStatusService(authservice.NewConnectionResolver(d.snapshotConfig().PersistenceRoot, d.authSupport.AuthManager, d.authSupport.Environment), nil)
+	return authservice.NewStatusService(d.authSupport.ConnectionResolver(), nil)
 }
 func (d *startupGatewayDependencies) CapabilityFactsClient() apicontract.CapabilityFactsService {
 	snapshot := d.snapshot.Load()
 	if snapshot.core != nil {
 		return snapshot.core.CapabilityFactsClient()
 	}
-	return capabilityfacts.NewService(capabilityfacts.Options{Config: snapshot.cfg, Setup: d.authSupport.Connections})
+	return capabilityfacts.NewService(capabilityfacts.Options{Config: snapshot.cfg, Setup: d.authSupport.Connections()})
 }
 func (d *startupGatewayDependencies) SpeechClient() apicontract.SpeechService {
 	if c := d.activeCore(); c != nil {

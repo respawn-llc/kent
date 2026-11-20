@@ -374,14 +374,14 @@ func (s *Core) OAuthOptions() auth.OpenAIOAuthOptions {
 	if s == nil {
 		return auth.OpenAIOAuthOptions{}
 	}
-	return s.safeBundles().Auth.support.OAuthOptions
+	return s.safeBundles().Auth.support.OAuthOptions()
 }
 
 func (s *Core) AuthManager() *auth.Manager {
 	if s == nil {
 		return nil
 	}
-	return s.safeBundles().Auth.support.AuthManager
+	return s.safeBundles().Auth.support.AuthManager()
 }
 
 func (s *Core) Background() *shelltool.Manager {
@@ -453,7 +453,7 @@ func (s *Core) AuthBootstrapClient() apicontract.AuthBootstrapService {
 }
 
 func (s *Core) ConnectionManagementClient() apicontract.ConnectionManagementService {
-	return s.safeBundles().Auth.support.Connections
+	return s.safeBundles().Auth.support.Connections()
 }
 
 func (s *Core) AuthStatusClient() apicontract.AuthStatusService {

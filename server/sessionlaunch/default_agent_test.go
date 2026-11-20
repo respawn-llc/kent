@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"core/internal/testharness/testsetup"
+	"core/server/authservice"
 	"core/server/launch"
 	"core/server/registry"
 	"core/server/sessionruntime"
@@ -42,7 +43,8 @@ func TestChatAgentMutationAllocatesActualMemberAndPreservesUnchangedBinding(t *t
 	}
 	rotation := launch.NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), 0)
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot: cfg.PersistenceRoot, StoreOptions: db.AuthoritativeSessionStoreOptions(), ConnectionRotation: rotation,
+		ConnectionResolver: authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil),
+		PersistenceRoot:    cfg.PersistenceRoot, StoreOptions: db.AuthoritativeSessionStoreOptions(), ConnectionRotation: rotation,
 	})
 	t.Cleanup(func() { _ = authority.Close(context.Background()) })
 	changes := NewSettingsBroadcaster(func(runtimeids.SessionID) error { return nil })

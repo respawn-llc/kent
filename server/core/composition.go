@@ -110,7 +110,7 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 		}
 	}
 	workspaceConfigResolver := chatcontext.NewFixedRootWorkspaceResolver(metadataStore, cfg.WorkspaceRoot, opts.WorkspaceConfigLoadOptions)
-	if err := validateAuthBundleSupport(authSupport); err != nil {
+	if err := validateAuthBundleSupport(authSupport, cfg.PersistenceRoot); err != nil {
 		closeRootLeaseOnFailure()
 		_ = metadataStore.Close()
 		return nil, err
@@ -126,7 +126,7 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 	runtimeRegistry.WithTranscriptContractViolationPanic(cfg.Settings.Debug)
 	var workflowController *workflowexecution.CurrentNodeController
 	connectionRotation := launch.NewConnectionRotation(metadataStore, time.Duration(cfg.Settings.ConnectionUsageFallbackSeconds)*time.Second)
-	connections := authservice.NewConnectionResolver(cfg.PersistenceRoot, authSupport.AuthManager, authSupport.Environment)
+	connections := authSupport.ConnectionResolver()
 	nanoInference, err := nano.NewService(cfg.Settings.NanoConcurrency, connectionRotation, connections, opts.RuntimeClientFactory)
 	if err != nil {
 		closeRootLeaseOnFailure()
@@ -139,12 +139,11 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 			namingConsumer.Submit(id, root, input)
 		},
 		ConnectionRotation:            connectionRotation,
-		Environment:                   authSupport.Environment,
+		ConnectionResolver:            connections,
 		WorkspaceMembership:           metadataStore,
 		ProjectWorkspaceContextReader: metadataStore,
 		Debug:                         cfg.Settings.Debug,
 		PersistenceRoot:               cfg.PersistenceRoot,
-		AuthManager:                   authSupport.AuthManager,
 		Background:                    background,
 		StoreOptions:                  storeOptions,
 		PromptFeed:                    runtimeRegistry,
@@ -239,7 +238,7 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 	})
 	projectViews := projectService
 	speechService := speech.NewService(cfg.PersistenceRoot, connectionRotation, connections)
-	authBootstrapService := authSupport.Connections
+	authBootstrapService := authSupport.Connections()
 	authStatusService := authservice.NewStatusService(connections, metadataStore)
 	updateStatusService := serverstatus.NewUpdateStatusService(config.Version, cfg.Settings.Debug)
 	serverStatusService := serverstatus.NewServerStatusService(cfg, updateStatusService)
@@ -304,10 +303,9 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 	runtimeRegistry.WithWorkflowEventPublisher(workflowStore.PublishWorkflowEvent)
 	workflowTaskMutations := workflowexecution.NewTaskMutationCoordinator()
 	workflowExecutionTargets := taskExecutionTargetInfrastructure{service: worktreeService, git: gitInspector}
-	workflowRuntimeStarter, err = workflowrunner.NewStarter(cfg, metadataStore, workflowStore, authSupport.AuthManager, runtimeRegistry, workflowrunner.StarterOptions{
+	workflowRuntimeStarter, err = workflowrunner.NewStarter(cfg, metadataStore, workflowStore, connections, runtimeRegistry, workflowrunner.StarterOptions{
 		ConnectionRotation:         connectionRotation,
 		WorkspaceConfigLoadOptions: opts.WorkspaceConfigLoadOptions,
-		Environment:                authSupport.Environment,
 		RuntimeClientFactory:       opts.RuntimeClientFactory,
 		RuntimeAuthority:           runtimeAuthority,
 		TaskDependencies:           workflowTaskDependencyCounter,
