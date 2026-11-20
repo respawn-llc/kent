@@ -203,9 +203,8 @@ type Engine struct {
 	contextPolicy        chatcontext.Policy
 	collaboratorsOnce    sync.Once
 
-	phaseProtocol  phaseProtocolEnforcer
 	stepLifecycle  *defaultExclusiveStepLifecycle
-	backgroundFlow backgroundNoticeScheduler
+	backgroundFlow *defaultBackgroundNoticeScheduler
 	messageFlow    *defaultMessageLifecycle
 	stepFlow       *defaultStepExecutor
 	toolFlow       *defaultToolExecutor

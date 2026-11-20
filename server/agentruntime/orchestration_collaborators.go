@@ -1,8 +1,6 @@
 package runtime
 
 import (
-	"context"
-
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/shared/runtimeids"
@@ -25,18 +23,6 @@ type exclusiveStepReservation = struct {
 	Kind        exclusiveStepReservationKind
 	queueable   bool
 	pendingWork *pendingOperationalWork
-}
-
-type backgroundNoticeScheduler interface {
-	HandleBackgroundShellUpdate(evt BackgroundShellEvent, queueNotice bool)
-	RecordBackgroundShellUpdate(BackgroundShellEvent) error
-	QueueBackgroundShellContinuation(BackgroundShellEvent)
-	RunBackgroundShellContinuation(context.Context, BackgroundShellEvent) error
-	QueueDeveloperNotice(msg llm.Message)
-	flushPendingNotices(stepID string) (int, error)
-	HasPendingNotices() bool
-	ConsumePendingBackgroundNotice(sessionID string) bool
-	ScheduleIfIdle()
 }
 
 type stepLoopOptions struct {
@@ -110,11 +96,6 @@ type phaseProtocolTurn struct {
 	MissingAssistantPhase bool
 }
 
-type phaseProtocolEnforcer interface {
-	EnabledForModel(ctx context.Context) bool
-	Apply(ctx context.Context, resp llm.Response, assistant llm.Message, localToolCalls []llm.ToolCall, hostedToolExecutions []hostedToolExecution) (phaseProtocolTurn, error)
-}
-
 func (e *Engine) ensureOrchestrationCollaborators() {
 	e.collaboratorsOnce.Do(func() {
 		if e.liveRun == nil {
@@ -126,13 +107,7 @@ func (e *Engine) ensureOrchestrationCollaborators() {
 			e.stepLifecycle = &defaultExclusiveStepLifecycle{engine: e}
 		}
 		if e.backgroundFlow == nil {
-			e.backgroundFlow = &defaultBackgroundNoticeScheduler{engine: e, steps: e.stepLifecycle}
-		}
-		if e.stepLifecycle.background == nil {
-			e.stepLifecycle.background = e.backgroundFlow
-		}
-		if e.phaseProtocol == nil {
-			e.phaseProtocol = &defaultPhaseProtocol{engine: e}
+			e.backgroundFlow = &defaultBackgroundNoticeScheduler{engine: e}
 		}
 		if e.messageFlow == nil {
 			e.messageFlow = newDefaultMessageLifecycle(e)
@@ -143,7 +118,6 @@ func (e *Engine) ensureOrchestrationCollaborators() {
 		if e.stepFlow == nil {
 			e.stepFlow = &defaultStepExecutor{
 				engine:   e,
-				phase:    e.phaseProtocol,
 				messages: e.messageFlow,
 			}
 		}

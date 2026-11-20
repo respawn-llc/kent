@@ -255,7 +255,7 @@ func TestBackgroundFinalAnswerAppliesRuntimeMutationAtStepBoundary(t *testing.T)
 		Model:                   "gpt-6-sol",
 		SupportedThinkingValues: []string{"low", "medium"},
 	})
-	scheduler := engine.backgroundFlow.(*defaultBackgroundNoticeScheduler)
+	scheduler := engine.backgroundFlow
 	scheduler.queueDeveloperNotice(llm.Message{
 		Role:    llm.RoleDeveloper,
 		Content: textutil.Value("background process completed"),
@@ -421,7 +421,7 @@ func TestFlushPendingUserInjectionsRestoresOnlyLaterNoticeAfterCommittedObserver
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	stepID, finish := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer finish()
-	scheduler := engine.backgroundFlow.(*defaultBackgroundNoticeScheduler)
+	scheduler := engine.backgroundFlow
 	for _, sessionID := range []string{"first", "second"} {
 		scheduler.QueueDeveloperNotice(llm.Message{
 			Role:    llm.RoleDeveloper,

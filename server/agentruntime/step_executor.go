@@ -18,7 +18,6 @@ import (
 
 type defaultStepExecutor struct {
 	engine   *Engine
-	phase    phaseProtocolEnforcer
 	messages *defaultMessageLifecycle
 }
 
@@ -268,10 +267,8 @@ func (s *defaultStepExecutor) runStepLoopWithOptions(ctx context.Context, stepID
 		if err := e.stepLifecycle.BeginAgentStepBoundary(ctx); err != nil {
 			return stepLoopResult{}, err
 		}
-		if e.backgroundFlow != nil {
-			if _, err := e.backgroundFlow.flushPendingNotices(stepID); err != nil {
-				return stepLoopResult{}, err
-			}
+		if _, err := e.backgroundFlow.flushPendingNotices(stepID); err != nil {
+			return stepLoopResult{}, err
 		}
 		if terminal, err := s.workflowDurableCompletionTerminal(ctx, stepID); err != nil {
 			return stepLoopResult{}, err
@@ -475,7 +472,7 @@ func (s *defaultStepExecutor) runStepLoopWithOptions(ctx context.Context, stepID
 				}
 				continue
 			}
-			if s.messages.HasPendingUserSteers() || e.backgroundFlow != nil && e.backgroundFlow.HasPendingNotices() {
+			if s.messages.HasPendingUserSteers() || e.backgroundFlow.HasPendingNotices() {
 				if len(localToolCalls) == 0 && len(hostedToolExecutions) == 0 {
 					if err := e.stepLifecycle.DrainAgentStepBoundary(ctx); err != nil {
 						return stepLoopResult{}, err
@@ -646,7 +643,7 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 		return preparedCompletedResponse{}, err
 	}
 	hostedToolExecutions := hostedToolExecutionsFromOutputItems(resp.OutputItems, tools.DefinitionsFor(shape.EnabledTools))
-	phaseTurn, err := s.phase.Apply(ctx, resp, resp.Assistant, localToolCalls, hostedToolExecutions)
+	phaseTurn, err := e.applyPhaseProtocol(ctx, resp, resp.Assistant, localToolCalls, hostedToolExecutions)
 	if err != nil {
 		return preparedCompletedResponse{}, err
 	}

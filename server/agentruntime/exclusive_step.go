@@ -20,8 +20,7 @@ var ErrEngineClosed = errors.New("runtime engine is closed")
 var ErrExclusiveStepReservationPending = errors.New("manual compaction is already pending")
 
 type defaultExclusiveStepLifecycle struct {
-	engine     *Engine
-	background backgroundNoticeScheduler
+	engine *Engine
 
 	mu                 sync.Mutex
 	active             *exclusiveRunState
@@ -706,12 +705,8 @@ func (s *defaultExclusiveStepLifecycle) notifyNextWaiterLocked() {
 }
 
 func (s *defaultExclusiveStepLifecycle) scheduleIdleWork(scheduleQueuedUserWork bool) error {
-	if scheduleQueuedUserWork {
-		if !s.engine.scheduleQueuedUserInjections() && s.background != nil {
-			s.background.ScheduleIfIdle()
-		}
-	} else if s.background != nil {
-		s.background.ScheduleIfIdle()
+	if !scheduleQueuedUserWork || !s.engine.scheduleQueuedUserInjections() {
+		s.engine.backgroundFlow.ScheduleIfIdle()
 	}
 	return s.engine.startPendingGoalLoop()
 }

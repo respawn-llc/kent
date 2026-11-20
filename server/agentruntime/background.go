@@ -16,7 +16,6 @@ import (
 
 type defaultBackgroundNoticeScheduler struct {
 	engine *Engine
-	steps  *defaultExclusiveStepLifecycle
 
 	mu        sync.Mutex
 	pending   []*queuedBackgroundNotice
@@ -165,7 +164,7 @@ func (b *defaultBackgroundNoticeScheduler) QueueDeveloperNotice(msg llm.Message)
 
 func (b *defaultBackgroundNoticeScheduler) queueDeveloperNotice(msg llm.Message, schedule bool) {
 	notice := b.appendDeveloperNotice(msg, true)
-	if notice == nil || !schedule || (b.steps != nil && b.steps.IsBusy()) {
+	if notice == nil || !schedule || b.engine.stepLifecycle.IsBusy() {
 		return
 	}
 	b.scheduleReadyNotice()
@@ -202,7 +201,7 @@ func (b *defaultBackgroundNoticeScheduler) activateDeveloperNotice(notice *queue
 			continue
 		}
 		pending.ready = true
-		if !b.scheduled && (b.steps == nil || !b.steps.IsBusy()) {
+		if !b.scheduled && !b.engine.stepLifecycle.IsBusy() {
 			b.scheduled = true
 			shouldSchedule = true
 		}
@@ -318,7 +317,7 @@ func (b *defaultBackgroundNoticeScheduler) ConsumePendingBackgroundNotice(sessio
 }
 
 func (b *defaultBackgroundNoticeScheduler) ScheduleIfIdle() {
-	if b.steps != nil && b.steps.IsBusy() {
+	if b.engine.stepLifecycle.IsBusy() {
 		return
 	}
 	shouldSchedule := false
@@ -378,7 +377,7 @@ func (b *defaultBackgroundNoticeScheduler) runQueuedNotices(ctx context.Context)
 		b.clearScheduled()
 		return llm.Message{}, nil
 	}
-	err = b.steps.Run(ctx, exclusiveStepOptions{EmitRunState: true, ActiveKind: ActiveKindBackground}, func(stepCtx context.Context, stepID string) error {
+	err = b.engine.stepLifecycle.Run(ctx, exclusiveStepOptions{EmitRunState: true, ActiveKind: ActiveKindBackground}, func(stepCtx context.Context, stepID string) error {
 		if err := b.engine.ensureMetaContextForRequest(stepCtx, stepID); err != nil {
 			return err
 		}

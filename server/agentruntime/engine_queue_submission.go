@@ -335,13 +335,7 @@ func (e *Engine) SteerInput(ctx context.Context, input QueuedUserInput, accept C
 
 func (e *Engine) HasQueuedUserWork() bool {
 	e.ensureOrchestrationCollaborators()
-	if e.messageFlow.HasPendingUserInjections() {
-		return true
-	}
-	if e.backgroundFlow != nil && e.backgroundFlow.HasPendingNotices() {
-		return true
-	}
-	return false
+	return e.messageFlow.HasPendingUserInjections() || e.backgroundFlow.HasPendingNotices()
 }
 
 func (e *Engine) scheduleQueuedUserInjections() bool {
