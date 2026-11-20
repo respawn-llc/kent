@@ -138,7 +138,6 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 		SubmitSessionNaming: func(id runtimeids.SessionID, root string, input runtime.SessionNamingInput) {
 			namingConsumer.Submit(id, root, input)
 		},
-		RecordUsage:                   connectionRotation.RecordUsage,
 		ConnectionRotation:            connectionRotation,
 		Environment:                   authSupport.Environment,
 		WorkspaceMembership:           metadataStore,
@@ -306,7 +305,6 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 	workflowTaskMutations := workflowexecution.NewTaskMutationCoordinator()
 	workflowExecutionTargets := taskExecutionTargetInfrastructure{service: worktreeService, git: gitInspector}
 	workflowRuntimeStarter, err = workflowrunner.NewStarter(cfg, metadataStore, workflowStore, authSupport.AuthManager, runtimeRegistry, workflowrunner.StarterOptions{
-		RecordUsage:                connectionRotation.RecordUsage,
 		ConnectionRotation:         connectionRotation,
 		WorkspaceConfigLoadOptions: opts.WorkspaceConfigLoadOptions,
 		Environment:                authSupport.Environment,

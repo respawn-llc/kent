@@ -52,7 +52,6 @@ type WorkflowAttentionRegistry interface {
 }
 
 type Starter struct {
-	recordUsage          runtimewire.ConnectionUsageRecorder
 	connectionRotation   *launch.ConnectionRotation
 	environment          func(string) (string, bool)
 	cfg                  config.App
@@ -69,7 +68,6 @@ type Starter struct {
 }
 
 type StarterOptions struct {
-	RecordUsage                runtimewire.ConnectionUsageRecorder
 	ConnectionRotation         *launch.ConnectionRotation
 	WorkspaceConfigLoadOptions config.LoadOptions
 	Environment                func(string) (string, bool)
@@ -90,7 +88,6 @@ func NewStarter(cfg config.App, metadataStore *metadata.Store, store RuntimeStor
 		return nil, err
 	}
 	return &Starter{
-		recordUsage:          opts.RecordUsage,
 		connectionRotation:   opts.ConnectionRotation,
 		environment:          opts.Environment,
 		cfg:                  cfg,
@@ -790,13 +787,16 @@ func (s *Starter) newWorkflowProviderClient(ctx context.Context, plan launch.Ses
 	if err != nil {
 		return nil, err
 	}
-	return runtimewire.NewRuntimeClient(ctx, s.runtimeClientFactory, runtimewire.RuntimeClientRequest{
+	request := runtimewire.RuntimeClientRequest{
 		Purpose: runtimewire.RuntimeClientPurposeWorkflow, SessionID: plan.Descriptor.SessionID().String(),
 		ActiveSettings: active, EnabledTools: plan.EnabledTools,
 		Sources: plan.Source.Sources, Connection: connection,
 		RequestCapabilities: capabilities,
-		RecordUsage:         s.recordUsage,
-	})
+	}
+	if s.connectionRotation != nil {
+		request.RecordUsage = s.connectionRotation.RecordUsage
+	}
+	return runtimewire.NewRuntimeClient(ctx, s.runtimeClientFactory, request)
 }
 
 func workflowPromptOverrides(role string) serverapi.RunPromptOverrides {

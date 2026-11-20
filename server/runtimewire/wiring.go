@@ -42,7 +42,6 @@ type RuntimeWiringOptions struct {
 	ConnectionScope                     config.ConnectionScope
 	ConnectionRotation                  *launch.ConnectionRotation
 	SubmitSessionNaming                 func(runtime.SessionNamingInput)
-	RecordUsage                         ConnectionUsageRecorder
 	Environment                         func(string) (string, bool)
 	WorkspaceMembership                 WorkspaceMembership
 	ProjectWorkspaceContextReader       runtime.ProjectWorkspaceContextReader
@@ -118,12 +117,15 @@ func NewRuntimeWiringWithBackground(
 		if err != nil {
 			return nil, err
 		}
-		return NewRuntimeClient(factoryContext, factory, RuntimeClientRequest{
+		request := RuntimeClientRequest{
 			Purpose: purpose, SessionID: store.Meta().SessionID, ActiveSettings: settings,
 			EnabledTools: enabledTools, Sources: opts.Sources, Connection: connection,
 			RequestCapabilities: capabilities,
-			RecordUsage:         opts.RecordUsage,
-		})
+		}
+		if opts.ConnectionRotation != nil {
+			request.RecordUsage = opts.ConnectionRotation.RecordUsage
+		}
+		return NewRuntimeClient(factoryContext, factory, request)
 	}
 	preparedConnection, err := materializeConnection(store, active, opts, newClient)
 	if err != nil {

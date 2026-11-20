@@ -119,7 +119,6 @@ func cloneStringPointer(value *string) *string {
 
 type authorityRuntimeOptions struct {
 	submitSessionNaming           func(runtimeids.SessionID, string, runtime.SessionNamingInput)
-	recordUsage                   runtimewire.ConnectionUsageRecorder
 	connectionRotation            *launch.ConnectionRotation
 	environment                   func(string) (string, bool)
 	workspaceMembership           runtimewire.WorkspaceMembership
@@ -137,7 +136,6 @@ type authorityRuntimeOptions struct {
 func newAuthorityRuntimeOptions(options AuthorityOptions) authorityRuntimeOptions {
 	return authorityRuntimeOptions{
 		submitSessionNaming:           options.SubmitSessionNaming,
-		recordUsage:                   options.RecordUsage,
 		connectionRotation:            options.ConnectionRotation,
 		environment:                   options.Environment,
 		workspaceMembership:           options.WorkspaceMembership,
@@ -295,7 +293,6 @@ func (a *Authority) newRuntimeWiringFromPlan(ctx context.Context, resource *agen
 			resource.mu.Unlock()
 			a.options.submitSessionNaming(resource.ref.SessionID(), localTools.FilesystemContext().Access.ExecutionTargetRoot.RealPath, input)
 		},
-		RecordUsage:                         a.options.recordUsage,
 		Environment:                         a.options.environment,
 		WorkspaceMembership:                 a.options.workspaceMembership,
 		ProjectWorkspaceContextReader:       a.options.projectWorkspaceContextReader,
