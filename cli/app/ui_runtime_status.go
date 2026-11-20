@@ -109,7 +109,7 @@ func (m *uiModel) statusLineLabel() string {
 	if m == nil {
 		return ""
 	}
-	if m.hasPendingInputAdmission() && !m.runtimeActivityBusy() {
+	if m.hasPendingInputAdmission() && !m.isBusy() {
 		return "sending"
 	}
 	if m.isCompacting() {
@@ -138,7 +138,7 @@ func (m *uiModel) statusLineSpinning() bool {
 		(m.eventDispatcher != nil && m.eventDispatcher.initialHistoryPending) {
 		return true
 	}
-	return m.runtimeActivityBusy() && m.activity != uiActivityQuestion
+	return m.isBusy() && m.activity != uiActivityQuestion
 }
 
 func (m *uiModel) setRuntimeContextUsage(sessionID string, usage *runtimepb.ContextUsage) {

@@ -41,7 +41,6 @@ func TestStaleContentCompleteHydrationFailsBeforeAnySideEffect(t *testing.T) {
 	beforeView := runtimeClient.MainView()
 	beforeActivity := m.runtimeActivityProjection
 	beforeReasoning := m.reasoningStatusHeader
-	beforeLifecycle := m.runtimeLifecycle
 	beforeAsk := m.ask
 	beforePendingWorkRefresh := m.pendingWorkRefresh
 
@@ -54,7 +53,6 @@ func TestStaleContentCompleteHydrationFailsBeforeAnySideEffect(t *testing.T) {
 	assertUnchanged(t, "cached main view", runtimeClient.MainView(), beforeView)
 	assertUnchanged(t, "UI activity", m.runtimeActivityProjection, beforeActivity)
 	assertUnchanged(t, "UI reasoning", m.reasoningStatusHeader, beforeReasoning)
-	assertUnchanged(t, "UI lifecycle", m.runtimeLifecycle, beforeLifecycle)
 	assertUnchanged(t, "ask controller", m.ask, beforeAsk)
 	assertUnchanged(t, "Pending Work refresh", m.pendingWorkRefresh, beforePendingWorkRefresh)
 	if controller.hydrated || controller.lastSequence != 0 || len(controller.liveReadModel.sections) != 0 {
@@ -158,8 +156,8 @@ func TestNonStaleContentCompleteHydrationAppliesWholeEvent(t *testing.T) {
 	if m.reasoningStatusHeader != "reasoning" {
 		t.Fatalf("reasoning status = %q, want reasoning", m.reasoningStatusHeader)
 	}
-	if m.currentStepID == "" || !m.runtimeActivityBusy() {
-		t.Fatalf("hydrated running state missing: activity=%+v step=%q", m.runtimeActivityProjection, m.currentStepID)
+	if m.runtimeControlStep() == nil || !m.isBusy() {
+		t.Fatalf("hydrated running state missing: activity=%+v", m.runtimeActivityProjection)
 	}
 	if len(m.injectedQueue) != 0 {
 		t.Fatalf("foreign hydrated queue created local restoration ownership: %+v", m.injectedQueue)
@@ -347,10 +345,10 @@ func TestHydrationAdmissionSerializesUnaryAndStopRefreshUntilWholeEventCompletes
 		hydration.Event.GetHydration().RuntimeReadModelUpdate.Activity,
 	)
 	assertRuntimeTupleView(t, runtimeClient.MainView(), wantV11)
-	if !m.runtimeActivityBusy() || controller.lastSequence != 1 || !controller.hydrated {
+	if !m.isBusy() || controller.lastSequence != 1 || !controller.hydrated {
 		t.Fatalf(
 			"hydration admission was not coherent before terminal completion: busy=%t hydrated=%t sequence=%d",
-			m.runtimeActivityBusy(),
+			m.isBusy(),
 			controller.hydrated,
 			controller.lastSequence,
 		)
@@ -399,7 +397,7 @@ func TestHydrationAdmissionSerializesUnaryAndStopRefreshUntilWholeEventCompletes
 	if refreshAfterStop != nil || m.hasPendingInterrupt() {
 		t.Fatal("late Stop completion refreshed after authoritative idle acknowledged Interrupt")
 	}
-	if m.runtimeActivityBusy() || m.runtimeActivityBlocksInput() {
+	if m.blocksRuntimeInput() {
 		t.Fatalf("reduced monotonic candidates left runtime busy: %+v", m.runtimeActivityProjection)
 	}
 }
