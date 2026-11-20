@@ -98,23 +98,6 @@ type stepLoopResult struct {
 	AssistantCommittedStartSet bool
 }
 
-type stepExecutor interface {
-	RunStepLoopWithOptions(ctx context.Context, stepID string, options stepLoopOptions) (stepLoopResult, error)
-}
-
-type stepLoopRunner interface {
-	RunStepLoopWithOptions(ctx context.Context, stepID string, options stepLoopOptions) (stepLoopResult, error)
-}
-
-type toolExecutor interface {
-	ExecuteToolCalls(
-		ctx context.Context,
-		stepID string,
-		calls []executorToolCall,
-		collector *resultGroupCollector,
-	) error
-}
-
 type preparedReviewerRequest struct {
 	originStepID runtimeids.StepID
 	client       *observedModelClient

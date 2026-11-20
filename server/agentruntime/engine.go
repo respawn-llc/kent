@@ -208,8 +208,8 @@ type Engine struct {
 	backgroundFlow backgroundNoticeScheduler
 	compactionFlow contextCompactor
 	messageFlow    *defaultMessageLifecycle
-	stepFlow       stepExecutor
-	toolFlow       toolExecutor
+	stepFlow       *defaultStepExecutor
+	toolFlow       *defaultToolExecutor
 
 	generationContext generationContext
 }
