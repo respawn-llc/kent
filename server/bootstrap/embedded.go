@@ -30,14 +30,12 @@ type ConfigPlan struct {
 }
 
 type AuthSupport struct {
-	oauthOptions       auth.OpenAIOAuthOptions
 	authManager        *auth.Manager
 	connectionResolver *authservice.ConnectionResolver
 	connections        *authservice.BootstrapService
 }
 
-func (s AuthSupport) OAuthOptions() auth.OpenAIOAuthOptions { return s.oauthOptions }
-func (s AuthSupport) AuthManager() *auth.Manager            { return s.authManager }
+func (s AuthSupport) AuthManager() *auth.Manager { return s.authManager }
 func (s AuthSupport) ConnectionResolver() *authservice.ConnectionResolver {
 	return s.connectionResolver
 }
@@ -85,7 +83,6 @@ func BuildAuthSupport(ctx context.Context, root string, store auth.Store, lookup
 	})
 	resolver := authservice.NewConnectionResolver(root, manager, lookupEnv)
 	return AuthSupport{
-		oauthOptions:       oauthOpts,
 		authManager:        manager,
 		connectionResolver: resolver,
 		connections:        authservice.NewBootstrapService(ctx, resolver, oauthOpts),
