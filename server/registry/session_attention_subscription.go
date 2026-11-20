@@ -53,7 +53,7 @@ func (s *sessionAttentionSubscription) Next(ctx context.Context) (*attentionpb.N
 		if err != nil {
 			return nil, err
 		}
-		switch pending.Kind {
+		switch pending.ID.Kind {
 		case clientui.AttentionNotificationKindQuestion:
 			question, err := attentionQuestionState(pending.Question)
 			if err != nil {

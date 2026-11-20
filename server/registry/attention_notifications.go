@@ -124,12 +124,11 @@ func (r *RuntimeRegistry) publishAttentionResolved(sessionID string, snapshot Pe
 	if req.IsTaskScopedApprovalQuestion() {
 		return
 	}
-	kind := promptNotificationKind(req)
 	id := clientui.AttentionNotificationID{
-		Kind: kind,
+		Kind: promptNotificationKind(req),
 		UUID: strings.TrimSpace(req.ToolCallID),
 	}
-	if err := r.attentionBroker.PublishResolved(attentionScopeForRequest(sessionID, req), id, kind, time.Now().UTC()); err != nil {
+	if err := r.attentionBroker.PublishResolved(attentionScopeForRequest(sessionID, req), id, time.Now().UTC()); err != nil {
 		logAttentionNotificationOperationFailure("publish resolved prompt", sessionID, req.ToolCallID, err)
 	}
 }
@@ -142,7 +141,7 @@ func (r *RuntimeRegistry) MarkTaskApprovalQuestionCleared(target clientui.Attent
 		Kind: clientui.AttentionNotificationKindQuestion,
 		UUID: strings.TrimSpace(askID),
 	}
-	if err := r.attentionBroker.PublishResolved(attentionnotify.RoutingScope{Kind: attentionnotify.RoutingWorkflowTask, TaskID: target.TaskID, SessionID: target.SessionID}, id, clientui.AttentionNotificationKindQuestion, time.Now().UTC()); err != nil {
+	if err := r.attentionBroker.PublishResolved(attentionnotify.RoutingScope{Kind: attentionnotify.RoutingWorkflowTask, TaskID: target.TaskID, SessionID: target.SessionID}, id, time.Now().UTC()); err != nil {
 		logAttentionNotificationOperationFailure("publish task approval question resolved", target.SessionID, askID, err)
 	}
 }
@@ -196,7 +195,6 @@ func logAttentionNotificationOperationFailure(operation string, sessionID string
 }
 
 func (r *RuntimeRegistry) attentionPendingEventFromPrompt(sessionID string, snapshot PendingPromptSnapshot) (clientui.AttentionNotificationEvent, error) {
-	kind := promptNotificationKind(snapshot.Request)
 	target := clientui.AttentionNotificationTarget{
 		Kind:      clientui.AttentionNotificationTargetSessionPrompt,
 		SessionID: sessionID,
@@ -212,15 +210,14 @@ func (r *RuntimeRegistry) attentionPendingEventFromPrompt(sessionID string, snap
 	}
 	notification := clientui.AttentionNotification{
 		ID: clientui.AttentionNotificationID{
-			Kind: kind,
+			Kind: promptNotificationKind(snapshot.Request),
 			UUID: strings.TrimSpace(snapshot.Request.ToolCallID),
 		},
-		Kind:       kind,
 		OccurredAt: snapshot.CreatedAt,
 		Revision:   1,
 		Target:     target,
 	}
-	if snapshot.Request.Approval && !snapshot.Request.IsTaskScopedApprovalQuestion() {
+	if notification.ID.Kind == clientui.AttentionNotificationKindApproval {
 		notification.Approval = &clientui.AttentionNotificationApprovalState{
 			AccessTargets: append([]clientui.FileAccessTarget(nil), snapshot.Request.AccessTargets...),
 		}

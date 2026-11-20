@@ -366,10 +366,6 @@ message AttentionNotificationID {
 }
 
 message WorkflowApprovalState {
-  string approval_id = 1 [
-    (buf.validate.field).string.min_len = 1,
-    (buf.validate.field).string.(kent.api.shared.nonblank) = true
-  ];
   optional string message = 2;
 }
 
@@ -387,7 +383,10 @@ message QuestionFocus {
 }
 
 message ApprovalFocus {
-  string approval_id = 1 [(buf.validate.field).string.min_len = 1];
+  string approval_id = 1 [
+    (buf.validate.field).string.min_len = 1,
+    (buf.validate.field).string.(kent.api.shared.nonblank) = true
+  ];
 }
 
 message InterruptedCurrentNodeFocus {}
@@ -489,11 +488,10 @@ message AttentionNotification {
   };
   option (buf.validate.message).cel = {
     id: "kent.workflow_task.notification_workflow_approval_state"
-    message: "Workflow approval notifications require a matching Workflow Task approval focus"
+    message: "Workflow approval notifications require a Workflow Task approval focus"
     expression:
       "!has(this.workflow_approval) || "
-      "(has(this.target.workflow_task) && has(this.target.workflow_task.focus.approval) && "
-      "this.target.workflow_task.focus.approval.approval_id == this.workflow_approval.approval_id)"
+      "(has(this.target.workflow_task) && has(this.target.workflow_task.focus.approval))"
   };
   option (buf.validate.message).cel = {
     id: "kent.workflow_task.notification_interrupted_state"
