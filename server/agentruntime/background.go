@@ -29,22 +29,18 @@ type queuedBackgroundNotice struct {
 }
 
 func (e *Engine) HandleBackgroundShellUpdate(evt BackgroundShellEvent, queueNotice bool) {
-	e.ensureOrchestrationCollaborators()
 	e.backgroundFlow.HandleBackgroundShellUpdate(evt, queueNotice)
 }
 
 func (e *Engine) RecordBackgroundShellUpdate(evt BackgroundShellEvent) error {
-	e.ensureOrchestrationCollaborators()
 	return e.backgroundFlow.RecordBackgroundShellUpdate(evt)
 }
 
 func (e *Engine) QueueBackgroundShellContinuation(evt BackgroundShellEvent) {
-	e.ensureOrchestrationCollaborators()
 	e.backgroundFlow.QueueBackgroundShellContinuation(evt)
 }
 
 func (e *Engine) RunBackgroundShellContinuation(ctx context.Context, evt BackgroundShellEvent) error {
-	e.ensureOrchestrationCollaborators()
 	return e.backgroundFlow.RunBackgroundShellContinuation(ctx, evt)
 }
 

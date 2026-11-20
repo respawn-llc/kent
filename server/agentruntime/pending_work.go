@@ -30,7 +30,6 @@ func (e *Engine) PendingWorkSnapshot() (runtimeinput.PendingWork, error) {
 	if e == nil {
 		return runtimeinput.PendingWork{}, nil
 	}
-	e.ensureOrchestrationCollaborators()
 	return e.projectPendingWork()
 }
 
@@ -111,7 +110,6 @@ func (e *Engine) RemovePendingWork(ctx context.Context, id runtimeids.QueueItemI
 }
 
 func (e *Engine) removePendingWork(id runtimeids.QueueItemID) (runtimeinput.PendingWorkRestoration, error) {
-	e.ensureOrchestrationCollaborators()
 	var restoration runtimeinput.PendingWorkRestoration
 	if operational, removed := e.stepLifecycle.removePendingOperationalWork(id); removed {
 		restoration = operational.item.Restoration()

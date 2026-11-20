@@ -250,7 +250,7 @@ func (e *Engine) ApplyGoalForStep(stepID runtimeids.StepID, operation CurrentGoa
 }
 
 func (e *Engine) applyGoalForActiveStep(expectedStep *runtimeids.StepID, operation CurrentGoalOperation) (GoalCommandResult, bool, error) {
-	if e == nil || e.stepLifecycle == nil {
+	if e == nil {
 		return GoalCommandResult{}, false, ErrEngineClosed
 	}
 	var result GoalCommandResult
@@ -459,7 +459,6 @@ func (e *Engine) startGoalLoop(firstTurnAlreadyPrompted bool) error {
 	if e == nil {
 		return nil
 	}
-	e.ensureOrchestrationCollaborators()
 	if !e.goalActive() {
 		return nil
 	}
@@ -519,7 +518,6 @@ func (e *Engine) runGoalLoop(ctx context.Context, firstTurnAlreadyPrompted bool)
 }
 
 func (e *Engine) runGoalTurn(ctx context.Context, appendNudge bool) (assistant llm.Message, err error) {
-	e.ensureOrchestrationCollaborators()
 	err = e.stepLifecycle.Run(ctx, exclusiveStepOptions{EmitRunState: true, ActiveKind: ActiveKindGoalLoop}, func(stepCtx context.Context, stepID string) error {
 		if !e.shouldContinueGoalLoop(stepCtx) {
 			return errGoalLoopInactive

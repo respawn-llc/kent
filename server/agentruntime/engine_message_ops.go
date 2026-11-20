@@ -212,7 +212,6 @@ func (e *Engine) applyCommittedStoredToolCompletion(
 ) {
 	e.transcriptRuntimeState().RecordStoredToolCompletion(payload)
 	if hasBackgroundSession {
-		e.ensureOrchestrationCollaborators()
 		e.backgroundFlow.ConsumePendingBackgroundNotice(backgroundSessionID)
 	}
 }
@@ -807,7 +806,6 @@ func (e *Engine) emitInterruptedHumanInputs(items []QueuedUserMessage) {
 }
 
 func (e *Engine) FailQueuedUserMessages(reason QueuedUserMessageFailureReason) []QueuedUserMessage {
-	e.ensureOrchestrationCollaborators()
 	pending := e.messageFlow.DrainPendingUserInjections()
 	messages := append([]QueuedUserMessage(nil), pending...)
 	if len(pending) != 0 {
@@ -1098,6 +1096,5 @@ func formatUTCOffset(offsetSeconds int) string {
 }
 
 func (e *Engine) restoreMessages() error {
-	e.ensureOrchestrationCollaborators()
 	return e.messageFlow.RestoreMessages()
 }

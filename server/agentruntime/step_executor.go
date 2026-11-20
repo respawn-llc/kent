@@ -17,8 +17,7 @@ import (
 )
 
 type defaultStepExecutor struct {
-	engine   *Engine
-	messages *defaultMessageLifecycle
+	engine *Engine
 }
 
 type completedResponseNext uint8
@@ -256,7 +255,7 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 func (s *defaultStepExecutor) runStepLoopWithOptions(ctx context.Context, stepID string, options stepLoopOptions) (result stepLoopResult, runErr error) {
 	e := s.engine
 	defer func() {
-		runErr = errors.Join(runErr, s.messages.FinalizeShellOutcomes(stepID))
+		runErr = errors.Join(runErr, e.messageFlow.FinalizeShellOutcomes(stepID))
 	}()
 	executedToolCall := false
 	patchEditsApplied, mismatchWarningCommitted := false, false
@@ -472,7 +471,7 @@ func (s *defaultStepExecutor) runStepLoopWithOptions(ctx context.Context, stepID
 				}
 				continue
 			}
-			if s.messages.HasPendingUserSteers() || e.backgroundFlow.HasPendingNotices() {
+			if e.messageFlow.HasPendingUserSteers() || e.backgroundFlow.HasPendingNotices() {
 				if len(localToolCalls) == 0 && len(hostedToolExecutions) == 0 {
 					if err := e.stepLifecycle.DrainAgentStepBoundary(ctx); err != nil {
 						return stepLoopResult{}, err
@@ -557,7 +556,7 @@ func (s *defaultStepExecutor) buildActiveTurnRequestAtBoundary(
 		if err := ctx.Err(); err != nil {
 			return llm.Request{}, err
 		}
-		claim, err := s.messages.ProcessPendingShellActions(ctx, stepID, options.UserInputSelection)
+		claim, err := s.engine.messageFlow.ProcessPendingShellActions(ctx, stepID, options.UserInputSelection)
 		if err != nil {
 			return llm.Request{}, err
 		}
@@ -572,12 +571,12 @@ func (s *defaultStepExecutor) buildActiveTurnRequestAtBoundary(
 }
 
 func (s *defaultStepExecutor) prepareActiveTurnRequest(ctx context.Context, stepID string, options stepLoopOptions, mismatchWarningCommitted *bool, claim *queuedUserMessageClaim) (llm.Request, bool, error) {
-	defer s.messages.ReleasePendingInputClaim(claim)
-	prepared, err := s.messages.PreparePendingUserInjections(claim)
+	e := s.engine
+	defer e.messageFlow.ReleasePendingInputClaim(claim)
+	prepared, err := e.messageFlow.PreparePendingUserInjections(claim)
 	if err != nil {
 		return llm.Request{}, false, err
 	}
-	e := s.engine
 	hasConversation, unansweredReminder := e.transcriptRuntimeState().chat.idleResumeEvidence()
 	compactionCount := e.compactionRuntimeState().Count()
 	lastActivity := e.store.ContextFacts().LastAgentActivityAt
@@ -604,7 +603,7 @@ func (s *defaultStepExecutor) prepareActiveTurnRequest(ctx context.Context, step
 	if err != nil {
 		return llm.Request{}, false, err
 	}
-	if s.engine.HasPendingRuntimeOperations() || s.messages.HasPendingUserSteers() {
+	if s.engine.HasPendingRuntimeOperations() || e.messageFlow.HasPendingUserSteers() {
 		return llm.Request{}, true, nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -618,7 +617,7 @@ func (s *defaultStepExecutor) prepareActiveTurnRequest(ctx context.Context, step
 	if err != nil {
 		return llm.Request{}, false, err
 	}
-	result, err := s.messages.CommitPreparedUserInjections(ctx, stepID, prepared, assembly.thinking)
+	result, err := e.messageFlow.CommitPreparedUserInjections(ctx, stepID, prepared, assembly.thinking)
 	observeQueuedUserFlushCommit(options, result)
 	if result.startedStep {
 		*mismatchWarningCommitted = false

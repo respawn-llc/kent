@@ -138,7 +138,7 @@ func (e *Engine) ReviewerActivity() runtimepb.ReviewerActivity {
 	if e == nil {
 		return runtimepb.ReviewerActivity_REVIEWER_ACTIVITY_INACTIVE
 	}
-	if e.liveRun != nil && e.liveRun.supervisorTriggered() {
+	if e.liveRun.supervisorTriggered() {
 		return runtimepb.ReviewerActivity_REVIEWER_ACTIVITY_ADDRESSING_FEEDBACK
 	}
 	return e.reviewerRuntimeState().Activity()

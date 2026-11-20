@@ -172,7 +172,6 @@ func (e *Engine) HasActiveLiveRunGroup() bool {
 	if e == nil {
 		return false
 	}
-	e.ensureOrchestrationCollaborators()
 	return e.liveRun.hasActive()
 }
 
@@ -180,7 +179,6 @@ func (e *Engine) WaitForActiveRunResult(ctx context.Context) (LiveRunResult, err
 	if e == nil {
 		return LiveRunResult{}, ErrNoActiveLiveRun
 	}
-	e.ensureOrchestrationCollaborators()
 	handle, err := e.liveRun.captureWait(ctx)
 	if err != nil {
 		return LiveRunResult{}, err
@@ -192,7 +190,6 @@ func (e *Engine) CaptureActiveRunResult(ctx context.Context) (*LiveRunWaitHandle
 	if e == nil {
 		return nil, ErrNoActiveLiveRun
 	}
-	e.ensureOrchestrationCollaborators()
 	return e.liveRun.captureWait(ctx)
 }
 
@@ -200,7 +197,6 @@ func (e *Engine) TryInterruptActiveRun() (bool, error) {
 	if e == nil {
 		return false, nil
 	}
-	e.ensureOrchestrationCollaborators()
 	var (
 		liveRunInterrupted bool
 		stoppedMessages    []QueuedUserMessage
@@ -331,7 +327,6 @@ func (e *Engine) queueMessageForActiveRun(ctx context.Context, id string, messag
 	if message.Content == nil || strings.TrimSpace(*message.Content) == "" {
 		return QueuedUserMessage{}, false, errors.New("empty message")
 	}
-	e.ensureOrchestrationCollaborators()
 	if err := e.requirePendingWorkCapacity(); err != nil {
 		return QueuedUserMessage{}, false, err
 	}
@@ -404,7 +399,6 @@ func (e *Engine) beginLiveRunStep(snapshot *RunSnapshot) {
 	if e == nil || snapshot == nil {
 		return
 	}
-	e.ensureOrchestrationCollaborators()
 	e.liveRun.beginStep(snapshot)
 }
 
@@ -412,7 +406,6 @@ func (e *Engine) finishLiveRunStep(snapshot *RunSnapshot, status RunStatus, err 
 	if e == nil || snapshot == nil {
 		return nil
 	}
-	e.ensureOrchestrationCollaborators()
 	stoppedQueueItems, result := e.liveRun.finishStepDeferred(snapshot, status, err, e.shouldHoldLiveRunForGoalLoopContinuation(snapshot, status))
 	e.failStoppedLiveRunQueueItems(stoppedQueueItems)
 	if result == nil {
@@ -427,7 +420,6 @@ func (e *Engine) finishLiveRunGoalLoop() {
 	if e == nil {
 		return
 	}
-	e.ensureOrchestrationCollaborators()
 	e.liveRun.finishGoalLoop()
 }
 
@@ -435,7 +427,6 @@ func (e *Engine) recordLiveRunAssistantFinalAnswer(stepID string, message llm.Me
 	if e == nil {
 		return
 	}
-	e.ensureOrchestrationCollaborators()
 	e.liveRun.recordAssistantFinalAnswer(stepID, message)
 }
 
@@ -443,14 +434,12 @@ func (e *Engine) takeLiveRunStepResult(stepID string) (LiveRunResultKind, llm.Me
 	if e == nil {
 		return "", llm.Message{}, false
 	}
-	e.ensureOrchestrationCollaborators()
 	return e.liveRun.takeStepResult(stepID)
 }
 func (e *Engine) completeQueuedUserMessages(ids map[string]struct{}) {
 	if e == nil || len(ids) == 0 {
 		return
 	}
-	e.ensureOrchestrationCollaborators()
 	e.liveRun.completeQueueItems(typedQueueItemIDSet(ids))
 }
 

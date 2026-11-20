@@ -123,7 +123,6 @@ func withActiveTestRunContext(
 	fn func(context.Context, string) error,
 ) error {
 	t.Helper()
-	engine.ensureOrchestrationCollaborators()
 	return engine.stepLifecycle.Run(
 		ctx,
 		exclusiveStepOptions{ActiveKind: activeKind},

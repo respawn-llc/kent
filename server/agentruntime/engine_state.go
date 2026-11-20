@@ -161,7 +161,7 @@ func (e *Engine) CommittedTranscriptEntryCount() int {
 }
 
 func (e *Engine) ActiveRun() *RunSnapshot {
-	if e == nil || e.stepLifecycle == nil {
+	if e == nil {
 		return nil
 	}
 	return e.stepLifecycle.Snapshot()
@@ -186,7 +186,7 @@ func (e *Engine) ActiveStepSnapshot() *RunSnapshot {
 var ErrActiveStepInactive = errors.New("originating model step is no longer active")
 
 func (e *Engine) ApplyForActiveStep(stepID string, apply func() error) error {
-	if e == nil || e.stepLifecycle == nil {
+	if e == nil {
 		return ErrActiveStepInactive
 	}
 	return e.stepLifecycle.ApplyForActiveStep(stepID, apply)
@@ -995,7 +995,7 @@ func (e *Engine) modelRequests() *modelRequestRuntimeState {
 }
 
 func (e *Engine) emitRaw(evt Event) error {
-	if evt.Kind == EventToolCallStarted && e.liveRun != nil {
+	if evt.Kind == EventToolCallStarted {
 		stepID, _ := textutil.OptionalExact(evt.StepID)
 		e.liveRun.recordToolStart(stepID)
 	}

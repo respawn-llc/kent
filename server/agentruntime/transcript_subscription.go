@@ -58,7 +58,6 @@ func (e *Engine) WithTranscriptHydrationSnapshot(fn func(TranscriptHydrationSnap
 	if fn == nil {
 		return nil
 	}
-	e.ensureOrchestrationCollaborators()
 	return fn(e.transcriptHydrationSegmentLocked())
 }
 

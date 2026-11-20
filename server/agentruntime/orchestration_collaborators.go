@@ -95,31 +95,3 @@ type phaseProtocolTurn struct {
 	EnforcePhaseProtocol  bool
 	MissingAssistantPhase bool
 }
-
-func (e *Engine) ensureOrchestrationCollaborators() {
-	e.collaboratorsOnce.Do(func() {
-		if e.liveRun == nil {
-			e.liveRun = newLiveRunCoordinator(func(result LiveRunResult) {
-				e.publishLiveRunFinished(result)
-			})
-		}
-		if e.stepLifecycle == nil {
-			e.stepLifecycle = &defaultExclusiveStepLifecycle{engine: e}
-		}
-		if e.backgroundFlow == nil {
-			e.backgroundFlow = &defaultBackgroundNoticeScheduler{engine: e}
-		}
-		if e.messageFlow == nil {
-			e.messageFlow = newDefaultMessageLifecycle(e)
-		}
-		if e.toolFlow == nil {
-			e.toolFlow = &defaultToolExecutor{engine: e}
-		}
-		if e.stepFlow == nil {
-			e.stepFlow = &defaultStepExecutor{
-				engine:   e,
-				messages: e.messageFlow,
-			}
-		}
-	})
-}

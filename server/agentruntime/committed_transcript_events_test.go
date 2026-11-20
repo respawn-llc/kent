@@ -97,7 +97,6 @@ func TestCacheWarningObservationSerializesPersistProjectEmitOrder(t *testing.T) 
 			mu.Unlock()
 		},
 	})
-	eng.ensureOrchestrationCollaborators()
 	stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindRuntimeMaintenance)
 	defer restoreStep()
 

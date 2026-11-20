@@ -471,7 +471,6 @@ func TestTryInterruptActiveRunCancelsCompactionStep(t *testing.T) {
 	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	stepCtxSeen := make(chan context.Context, 1)
 	done := make(chan error, 1)
-	eng.ensureOrchestrationCollaborators()
 	go func() {
 		done <- eng.stepLifecycle.Run(context.Background(), exclusiveStepOptions{ActiveKind: ActiveKindCompaction}, func(ctx context.Context, stepID string) error {
 			stepCtxSeen <- ctx
@@ -938,7 +937,6 @@ func TestTryInterruptActiveRunPreservesGoalLoopInterruptBookkeeping(t *testing.T
 func TestTryInterruptActiveRunPreservesDifferentLiveGroupDuringActiveStep(t *testing.T) {
 	store := mustCreateTestSession(t)
 	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	eng.ensureOrchestrationCollaborators()
 	eng.liveRun.beginStep(&RunSnapshot{
 		StepID:     uuid.NewString(),
 		Status:     RunStatusRunning,

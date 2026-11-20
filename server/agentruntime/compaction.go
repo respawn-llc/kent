@@ -133,7 +133,6 @@ func (e *Engine) compactContextWithAcceptance(
 	onActive func(),
 	accept CommandAcceptance,
 ) (session.CommitReceipt, error) {
-	e.ensureOrchestrationCollaborators()
 	normalizedGuidance := runtimeinput.NormalizePendingWorkArgument(args)
 	admission := runtimeinput.ManualCompactionAdmission{}
 	if normalizedGuidance != "" {
@@ -151,7 +150,6 @@ func (e *Engine) CompactContextAdmissionWithAcceptance(
 	admission runtimeinput.ManualCompactionAdmission,
 	accept CommandAcceptance,
 ) (session.CommitReceipt, error) {
-	e.ensureOrchestrationCollaborators()
 	args := ""
 	if admission.Guidance != nil {
 		args = *admission.Guidance
@@ -225,7 +223,6 @@ func (e *Engine) manualCompactionAdmissionError() error {
 }
 
 func (e *Engine) CompactContextForWorkflowPostCompletion(ctx context.Context) (session.CommitReceipt, error) {
-	e.ensureOrchestrationCollaborators()
 	return e.compactContext(
 		ctx,
 		ActiveKindCompaction,
@@ -250,7 +247,6 @@ func isAgentStepKind(kind ActiveKind) bool {
 }
 
 func (e *Engine) TriggerHandoff(ctx context.Context, stepID string, activeCall llm.ToolCall, summarizerPrompt string, futureAgentMessage string) (string, bool, error) {
-	e.ensureOrchestrationCollaborators()
 	_ = activeCall
 	if strings.TrimSpace(stepID) == "" {
 		return "", false, errors.New("trigger_handoff requires an active step")
@@ -407,7 +403,6 @@ func (e *Engine) maybeReserveEagerCompaction(activeKind ActiveKind, resultKind L
 	}
 }
 func (e *Engine) autoCompactIfNeeded(ctx context.Context, stepID string, mode compactionMode, preview ...llm.ResponseItem) error {
-	e.ensureOrchestrationCollaborators()
 	// A completed summary is awaiting its first live request, not another
 	// compaction pass over the still-unprepared generation.
 	if _, pending := e.generationContextSnapshot().(pendingGenerationContext); pending {

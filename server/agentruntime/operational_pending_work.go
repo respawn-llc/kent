@@ -43,7 +43,6 @@ func (e *Engine) scheduleOperationalPendingWork(ctx context.Context, request ope
 		reservationKind = exclusiveStepReservationManualCompaction
 	}
 
-	e.ensureOrchestrationCollaborators()
 	reservation := &exclusiveStepReservation{
 		Kind:      reservationKind,
 		queueable: true,

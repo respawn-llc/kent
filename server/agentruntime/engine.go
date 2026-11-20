@@ -201,7 +201,6 @@ type Engine struct {
 	currentNodeExecution *currentNodeExecutionState
 	compactionPlanner    *compactionPlanner
 	contextPolicy        chatcontext.Policy
-	collaboratorsOnce    sync.Once
 
 	stepLifecycle  *defaultExclusiveStepLifecycle
 	backgroundFlow *defaultBackgroundNoticeScheduler
@@ -346,7 +345,12 @@ func New(
 	}
 	eng.contextPolicy = chatcontext.ResolvePolicy(policySettings, providerCapabilities, store.Meta().Locked)
 	eng.ensureLifecycle()
-	eng.ensureOrchestrationCollaborators()
+	eng.liveRun = newLiveRunCoordinator(eng.publishLiveRunFinished)
+	eng.stepLifecycle = &defaultExclusiveStepLifecycle{engine: eng}
+	eng.backgroundFlow = &defaultBackgroundNoticeScheduler{engine: eng}
+	eng.messageFlow = newDefaultMessageLifecycle(eng)
+	eng.toolFlow = &defaultToolExecutor{engine: eng}
+	eng.stepFlow = &defaultStepExecutor{engine: eng}
 
 	reviewerFrequency, ok := NormalizeReviewerFrequency(eng.cfg.Reviewer.Frequency)
 	if !ok {
@@ -445,7 +449,6 @@ func (e *Engine) BeginRetirement() bool {
 	if e == nil {
 		return true
 	}
-	e.ensureOrchestrationCollaborators()
 	e.lifecycleMu.Lock()
 	defer e.lifecycleMu.Unlock()
 	if e.lifecycleClosed || e.closed.Load() {
@@ -465,7 +468,6 @@ func (e *Engine) HasRetirementBlockers() bool {
 	if e == nil {
 		return false
 	}
-	e.ensureOrchestrationCollaborators()
 	e.lifecycleMu.Lock()
 	defer e.lifecycleMu.Unlock()
 	if e.lifecycleClosed || e.closed.Load() {
@@ -647,7 +649,6 @@ func (e *Engine) QueueShellInput(ctx context.Context, id runtimeids.QueueItemID,
 }
 
 func (e *Engine) queueActionRaw(liveItem QueuedUserMessage, namingTask *string, forceAutoDrain, autoStart bool, accept CommandAcceptance) (QueuedUserMessage, error) {
-	e.ensureOrchestrationCollaborators()
 	if err := e.requirePendingWorkCapacity(); err != nil {
 		return QueuedUserMessage{}, err
 	}
@@ -783,7 +784,7 @@ func (e *Engine) acceptPendingMessage(item QueuedUserMessage, lane runtimeinput.
 }
 
 func (e *Engine) waitingForLiveRunStepStart() bool {
-	if e == nil || e.stepLifecycle == nil {
+	if e == nil {
 		return false
 	}
 	snapshot := e.stepLifecycle.Snapshot()
@@ -807,7 +808,6 @@ func activeKindInterruptibleByLiveStop(kind ActiveKind) bool {
 }
 
 func (e *Engine) Interrupt() error {
-	e.ensureOrchestrationCollaborators()
 	goalLoopInterruptPending := false
 	interrupted, err := e.stepLifecycle.InterruptCurrent(func(snapshot *RunSnapshot) {
 		if e.goalActive() && snapshot != nil && snapshot.ActiveKind == ActiveKindGoalLoop {
@@ -864,7 +864,6 @@ func (e *Engine) SubmitAgentSteerWithHooks(ctx context.Context, steer AgentSteer
 	if e.closed.Load() {
 		return llm.Message{}, ErrEngineClosed
 	}
-	e.ensureOrchestrationCollaborators()
 	err = e.stepLifecycle.Run(ctx, exclusiveStepOptions{EmitRunState: true, ActiveKind: ActiveKindUserTurn}, func(stepCtx context.Context, stepID string) error {
 		if onActive != nil {
 			onActive()
@@ -911,7 +910,6 @@ func (e *Engine) submitUserMessageWithOutcome(ctx context.Context, text string, 
 		return UserTurnResult{}, ErrEngineClosed
 	}
 
-	e.ensureOrchestrationCollaborators()
 	err = e.stepLifecycle.Run(ctx, exclusiveStepOptions{EmitRunState: true, ActiveKind: ActiveKindUserTurn}, func(stepCtx context.Context, stepID string) error {
 		if onActive != nil {
 			onActive()
@@ -939,7 +937,6 @@ func (e *Engine) SubmitWorkflowTurn(ctx context.Context) (result WorkflowTurnRes
 		return WorkflowTurnResult{}, ErrEngineClosed
 	}
 
-	e.ensureOrchestrationCollaborators()
 	err = e.stepLifecycle.RunNext(ctx, exclusiveStepOptions{EmitRunState: true, ActiveKind: ActiveKindWorkflowTurn}, func(stepCtx context.Context, stepID string) error {
 		if err := e.ensureMetaContextForRequest(stepCtx, stepID); err != nil {
 			return err
@@ -1033,7 +1030,6 @@ func (e *Engine) runStepLoopWithOptions(ctx context.Context, stepID string, revi
 }
 
 func (e *Engine) runStepLoopWithQueuedUserFlushObserver(ctx context.Context, stepID string, reviewerFrequency string, reviewerClient *observedModelClient, refreshReviewerConfigOnResolve bool, onQueuedUserFlushCommitted func(userInjectionCommitResult), selection ...userInjectionSelection) (stepLoopResult, error) {
-	e.ensureOrchestrationCollaborators()
 	inputSelection := steerUserInjections()
 	if len(selection) > 0 {
 		inputSelection = selection[0]
@@ -1279,7 +1275,6 @@ func (e *Engine) executeAcceptedToolCallsCoordinated(
 	stepID string,
 	calls acceptedResponseCalls,
 ) ([]tools.Result, bool, error) {
-	e.ensureOrchestrationCollaborators()
 	prepared, err := prepareExecutorToolCalls(
 		e,
 		stepID,
