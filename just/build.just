@@ -1,5 +1,6 @@
 set working-directory := ".."
 set default-list
+set positional-arguments
 
 [parallel]
 [private]
@@ -19,14 +20,14 @@ tui *args:
 
 # Build Android debug (default), unsigned release, signed release, or the iOS simulator app.
 mobile variant="debug":
-    @bash scripts/quiet-on-success.sh --success done just build _mobile {{ variant }}
+    @bash scripts/quiet-on-success.sh --success done just -- build _mobile "$1"
 
 [private]
 _mobile variant:
     #!/usr/bin/env bash
     set -euo pipefail
     cd apps/mobile
-    case "{{ variant }}" in
+    case "$1" in
         debug) exec ./gradlew :androidApp:assembleDebug ;;
         release) exec ./gradlew :androidApp:assembleRelease -Pkent.signRelease=false ;;
         signed-release) exec ./gradlew :androidApp:assembleRelease -Pkent.signRelease=true ;;

@@ -9,7 +9,7 @@
 		AA0000000000000000000004 = {isa = PBXBuildFile; fileRef = AA0000000000000000000001; };
 		AA0000000000000000000005 = {
 			isa = PBXGroup;
-			children = (AA0000000000000000000001, AA0000000000000000000013, AA0000000000000000000006);
+			children = (AA0000000000000000000001, AA0000000000000000000013, AA0000000000000000000014, AA0000000000000000000006);
 			sourceTree = "<group>";
 		};
 		AA0000000000000000000006 = {isa = PBXGroup; children = (AA0000000000000000000002); name = Products; sourceTree = "<group>"; };
@@ -57,6 +57,7 @@
 		AA0000000000000000000011 = {isa = XCBuildConfiguration; buildSettings = {}; name = Debug; };
 		AA0000000000000000000012 = {isa = XCBuildConfiguration; buildSettings = {}; name = Release; };
 		AA0000000000000000000013 = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Kent.xcconfig; sourceTree = "<group>"; };
+		AA0000000000000000000014 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 	};
 	rootObject = AA000000000000000000000C;
 }

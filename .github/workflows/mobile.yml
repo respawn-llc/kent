@@ -36,9 +36,6 @@ jobs:
 
       - uses: extractions/setup-just@v3
 
-      - name: Install Android SDK packages
-        run: sdkmanager --install 'platforms;android-37.0' 'build-tools;37.0.0'
-
       - name: Check Android
         if: github.event_name == 'pull_request'
         run: just check mobile --dry-run
