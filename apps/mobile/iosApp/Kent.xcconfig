@@ -1,0 +1,17 @@
+#include "../App.xcconfig"
+
+PRODUCT_NAME = $(TARGET_NAME)
+SDKROOT = iphoneos
+SUPPORTED_PLATFORMS = iphoneos iphonesimulator
+TARGETED_DEVICE_FAMILY = 1,2
+SWIFT_VERSION = 5.0
+GENERATE_INFOPLIST_FILE = YES
+INFOPLIST_KEY_UILaunchScreen_Generation = YES
+CURRENT_PROJECT_VERSION = 1
+MARKETING_VERSION = 1.0
+CODE_SIGN_STYLE = Automatic
+ENABLE_USER_SCRIPT_SANDBOXING = NO
+ALWAYS_SEARCH_USER_PATHS = NO
+FRAMEWORK_SEARCH_PATHS = $(inherited) "$(SRCROOT)/../shared/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)"
+OTHER_LDFLAGS = $(inherited) -framework KentShared
+LD_RUNPATH_SEARCH_PATHS = $(inherited) @executable_path/Frameworks

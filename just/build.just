@@ -17,6 +17,26 @@ go *args:
 tui *args:
     @bash scripts/quiet-on-success.sh --success done just build go {{ args }}
 
+# Build Android debug (default), unsigned release, signed release, or the iOS simulator app.
+mobile variant="debug":
+    @bash scripts/quiet-on-success.sh --success done just build _mobile {{ variant }}
+
+[private]
+_mobile variant:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd apps/mobile
+    case "{{ variant }}" in
+        debug) exec ./gradlew :androidApp:assembleDebug ;;
+        release) exec ./gradlew :androidApp:assembleRelease -Pkent.signRelease=false ;;
+        signed-release) exec ./gradlew :androidApp:assembleRelease -Pkent.signRelease=true ;;
+        ios)
+            exec xcodebuild -project iosApp/Kent.xcodeproj -scheme Kent -configuration Debug \
+                -destination 'generic/platform=iOS Simulator' -derivedDataPath build/ios \
+                ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build ;;
+        *) echo "Usage: just build mobile [debug|release|signed-release|ios]" >&2; exit 2 ;;
+    esac
+
 # Frozen Rust is explicit-only while tui-rs/ remains frozen.
 rust *args:
     @bash scripts/quiet-on-success.sh --success done cargo build --manifest-path tui-rs/Cargo.toml --workspace --locked {{ args }}
