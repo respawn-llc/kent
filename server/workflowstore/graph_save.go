@@ -20,6 +20,7 @@ import (
 )
 
 type WorkflowGraphSaveRequest struct {
+	fileEdits                           *fileReferences
 	WorkflowID                          runtimeids.WorkflowID
 	ExpectedVersion                     int64
 	Metadata                            *WorkflowGraphSaveMetadata
@@ -171,18 +172,26 @@ func (s *Store) planWorkflowGraphSave(ctx context.Context, q *sqlitegen.Queries,
 	if err != nil {
 		return WorkflowGraphSavePlan{}, err
 	}
+	currentGraph, err := currentWorkflowGraphSavePrepared(ctx, q, workflowID)
+	if err != nil {
+		return WorkflowGraphSavePlan{}, err
+	}
+	return s.planGraph(ctx, q, req, workflowRecordFromGetWorkflow(current), currentGraph, nil)
+}
+
+func (s *Store) planGraph(ctx context.Context, q *sqlitegen.Queries, req WorkflowGraphSaveRequest, record WorkflowRecord, currentGraph preparedWorkflowGraphSave, file *FileApplyRequest) (WorkflowGraphSavePlan, error) {
+	workflowID := req.WorkflowID
 	plan := WorkflowGraphSavePlan{
 		WorkflowID: workflowID,
-		Version:    current.Version,
+		Version:    record.Version,
 	}
-	if current.Version != req.ExpectedVersion {
-		plan.Blockers = workflowGraphSaveVersionChangedBlockers(current.Version)
+	if record.Version != req.ExpectedVersion {
+		plan.Blockers = workflowGraphSaveVersionChangedBlockers(record.Version)
 		return plan, nil
 	}
 	if err := validateWorkflowGraphSaveIdentities(req); err != nil {
 		return WorkflowGraphSavePlan{}, err
 	}
-	record := workflowRecordFromGetWorkflow(current)
 	metadata, metadataChanged, err := prepareWorkflowGraphSaveMetadata(record.Name, record.Description, record.ExecutionTargetPolicy, req.Metadata)
 	if err != nil {
 		return WorkflowGraphSavePlan{}, err
@@ -199,10 +208,6 @@ func (s *Store) planWorkflowGraphSave(ctx context.Context, q *sqlitegen.Queries,
 	if err != nil {
 		return WorkflowGraphSavePlan{}, err
 	}
-	currentGraph, err := currentWorkflowGraphSavePrepared(ctx, q, workflowID)
-	if err != nil {
-		return WorkflowGraphSavePlan{}, err
-	}
 	if err := validateWorkflowGraphAdditionIdentityOwnership(currentGraph, prepared); err != nil {
 		return WorkflowGraphSavePlan{}, err
 	}
@@ -210,7 +215,7 @@ func (s *Store) planWorkflowGraphSave(ctx context.Context, q *sqlitegen.Queries,
 	structural := describeWorkflowGraphSave(currentGraph, prepared)
 	plan = WorkflowGraphSavePlan{
 		WorkflowID:      workflowID,
-		Version:         current.Version,
+		Version:         record.Version,
 		Prepared:        prepared,
 		current:         currentGraph,
 		Metadata:        metadata,
@@ -221,7 +226,7 @@ func (s *Store) planWorkflowGraphSave(ctx context.Context, q *sqlitegen.Queries,
 		Record:          record,
 	}
 	var evaluation workflowGraphSaveDynamicImpact
-	if (graphChanged || metadataChanged) && current.Version == req.ExpectedVersion {
+	if graphChanged || metadataChanged {
 		evaluation, err = evaluateWorkflowGraphSaveDynamicImpact(ctx, q, workflowID, structural)
 		if err != nil {
 			return WorkflowGraphSavePlan{}, err
@@ -230,13 +235,19 @@ func (s *Store) planWorkflowGraphSave(ctx context.Context, q *sqlitegen.Queries,
 		plan.Impact = evaluation.Impact
 		plan.EditPolicy = evaluation.EditPolicy
 	}
+	resolver := s.roleResolver
+	var root *string
+	if file != nil {
+		resolver = file.Roles
+		root = file.ValidationRoot
+	}
 	plan.ValidationResults = workflowscript.EvaluateDefinition(def, []workflow.ValidationContext{
 		workflow.ValidationContextDraft,
 		workflow.ValidationContextExecution,
-	}, s.roleResolver, nil)
+	}, resolver, root)
 	validation := plan.ValidationResults[workflow.ValidationContextDraft]
 	plan.ValidationErrors = validation.Errors
-	if !graphChanged && !metadataChanged {
+	if !graphChanged && !metadataChanged && file == nil {
 		return plan, nil
 	}
 	blockingValidationErrors := validation.BlockingErrors()
@@ -251,7 +262,11 @@ func (s *Store) planWorkflowGraphSave(ctx context.Context, q *sqlitegen.Queries,
 			AffectedEntities: workflowGraphEntityReferencesFromValidationErrors(blockingValidationErrors),
 		})
 	}
-	plan.Blockers = blockers
+	fileBlockers, _, err := s.fileImpact(ctx, q, req.fileEdits, def)
+	if err != nil {
+		return WorkflowGraphSavePlan{}, err
+	}
+	plan.Blockers = append(blockers, fileBlockers...)
 	return plan, nil
 }
 
@@ -262,15 +277,19 @@ func (s *Store) SaveWorkflowGraph(ctx context.Context, req WorkflowGraphSaveRequ
 }
 
 func (s *Store) saveWorkflowGraph(ctx context.Context, req WorkflowGraphSaveRequest) (WorkflowGraphSaveResult, error) {
-	workflowID := req.WorkflowID
 	plan, err := s.prepareWorkflowGraphSave(ctx, req)
 	if err != nil {
 		return WorkflowGraphSaveResult{}, err
 	}
+	return s.publishGraph(ctx, req, plan, nil, false)
+}
+
+func (s *Store) publishGraph(ctx context.Context, req WorkflowGraphSaveRequest, plan WorkflowGraphSavePlan, file *FileApplyRequest, first bool) (WorkflowGraphSaveResult, error) {
+	workflowID := req.WorkflowID
 	if len(plan.Blockers) > 0 {
 		return plan.workflowGraphSaveResult(false), nil
 	}
-	if !plan.GraphChanged && !plan.MetadataChanged {
+	if !plan.GraphChanged && !plan.MetadataChanged && file == nil {
 		return plan.workflowGraphSaveResult(true), nil
 	}
 
@@ -283,18 +302,40 @@ func (s *Store) saveWorkflowGraph(ctx context.Context, req WorkflowGraphSaveRequ
 		return WorkflowGraphSaveResult{}, err
 	}
 	q := s.queries.WithTx(tx)
-	locked, err := q.AcquireWorkflowGraphSaveWriteLock(ctx, workflowID)
-	if err != nil {
-		return WorkflowGraphSaveResult{}, err
-	}
-	if locked != 1 {
-		return WorkflowGraphSaveResult{}, sql.ErrNoRows
+	if first {
+		m := plan.Metadata
+		inserted, err := q.InsertWorkflow(ctx, sqlitegen.InsertWorkflowParams{ID: workflowID, Name: m.Name, Description: m.Description, Version: file.Definition.Revision, ExecutionTargetPolicy: string(m.ExecutionTargetPolicy.Mode), ExecutionTargetCustomRef: workflowCustomRefForQuery(m.ExecutionTargetPolicy.CustomRef), CreatedAtUnixMs: s.now().UnixMilli(), UpdatedAtUnixMs: s.now().UnixMilli()})
+		if err != nil {
+			return WorkflowGraphSaveResult{}, err
+		}
+		first = inserted == 1
+	} else {
+		locked, err := q.AcquireWorkflowGraphSaveWriteLock(ctx, workflowID)
+		if err != nil {
+			return WorkflowGraphSaveResult{}, err
+		}
+		if locked != 1 {
+			return WorkflowGraphSaveResult{}, sql.ErrNoRows
+		}
 	}
 	current, err := q.GetWorkflow(ctx, workflowID)
 	if err != nil {
 		return WorkflowGraphSaveResult{}, err
 	}
-	if current.Version != plan.Version {
+	var location metadata.WorkflowLocation
+	if file != nil {
+		source, err := metadata.ResolveWorkflowSource(ctx, q, workflowID, file.Path, file.WorkspaceID)
+		if err != nil {
+			return WorkflowGraphSaveResult{}, err
+		}
+		location = source.Location
+		if !first {
+			if status, done := file.RevisionOutcome(source); done {
+				return WorkflowGraphSaveResult{}, revisionDisposition{status}
+			}
+		}
+	}
+	if !first && current.Version != plan.Version {
 		plan.Version = current.Version
 		plan.Blockers = workflowGraphSaveVersionChangedBlockers(current.Version)
 		return plan.workflowGraphSaveResult(false), nil
@@ -305,6 +346,11 @@ func (s *Store) saveWorkflowGraph(ctx context.Context, req WorkflowGraphSaveRequ
 	}
 	blockers := workflowGraphSaveBlockers(req, evaluation)
 	blockers = append(blockers, evaluation.EditPolicy.Blockers...)
+	fileBlockers, updates, err := s.fileImpact(ctx, q, req.fileEdits, plan.Definition)
+	if err != nil {
+		return WorkflowGraphSaveResult{}, err
+	}
+	blockers = append(blockers, fileBlockers...)
 	if len(blockers) > 0 {
 		plan.Removed = plan.Structural.Removed
 		plan.Impact = evaluation.Impact
@@ -314,22 +360,27 @@ func (s *Store) saveWorkflowGraph(ctx context.Context, req WorkflowGraphSaveRequ
 	}
 
 	version := plan.Version
+	if err := updates.apply(ctx, q); err != nil {
+		return WorkflowGraphSaveResult{}, err
+	}
 	if plan.GraphChanged {
 		if err := applyWorkflowGraphSave(ctx, q, plan.WorkflowID, plan.current, plan.Prepared, plan.Removed); err != nil {
 			return WorkflowGraphSaveResult{}, err
 		}
-		revision, err := s.incrementWorkflowVersion(ctx, q, plan.WorkflowID)
-		if err != nil {
-			return WorkflowGraphSaveResult{}, err
+		if file == nil {
+			revision, err := s.incrementWorkflowVersion(ctx, q, plan.WorkflowID)
+			if err != nil {
+				return WorkflowGraphSaveResult{}, err
+			}
+			version = revision
 		}
-		version = revision
 	}
-	if plan.MetadataChanged && plan.Metadata != nil {
+	if !first && plan.MetadataChanged && plan.Metadata != nil {
 		if plan.Metadata.ExecutionTargetPolicy == nil {
 			return WorkflowGraphSaveResult{}, errors.New("prepared workflow execution target policy is required")
 		}
 		customRef := workflowCustomRefForQuery(plan.Metadata.ExecutionTargetPolicy.CustomRef)
-		if plan.GraphChanged {
+		if plan.GraphChanged || file != nil {
 			updated, err := q.UpdateWorkflowMetadataWithoutVersion(ctx, sqlitegen.UpdateWorkflowMetadataWithoutVersionParams{
 				ID:                       plan.WorkflowID,
 				Name:                     plan.Metadata.Name,
@@ -360,6 +411,21 @@ func (s *Store) saveWorkflowGraph(ctx context.Context, req WorkflowGraphSaveRequ
 				return WorkflowGraphSaveResult{}, sql.ErrNoRows
 			}
 			version++
+		}
+	}
+	if file != nil {
+		version = file.Definition.Revision
+		if !first {
+			if err := q.SetWorkflowFileRevision(ctx, sqlitegen.SetWorkflowFileRevisionParams{ID: workflowID, Version: version, UpdatedAtUnixMs: s.now().UnixMilli()}); err != nil {
+				return WorkflowGraphSaveResult{}, err
+			}
+		}
+		var ws sql.NullString
+		if location.WorkspaceID != nil {
+			ws = sql.NullString{String: *location.WorkspaceID, Valid: true}
+		}
+		if err := q.PutWorkflowSource(ctx, sqlitegen.PutWorkflowSourceParams{WorkflowID: workflowID, WorkspaceID: ws, Path: location.Path, AppliedHash: file.Hash[:]}); err != nil {
+			return WorkflowGraphSaveResult{}, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -793,7 +859,7 @@ func workflowGraphSaveComparable(prepared preparedWorkflowGraphSave) comparableW
 	}
 	for index, edge := range prepared.edges {
 		contextSource := workflow.CanonicalContextSource(edge.ContextSource)
-		out.Edges = append(out.Edges, comparableWorkflowGraphSaveEdge{ID: edge.ID, WorkflowID: edge.WorkflowID, TransitionGroupID: edge.TransitionGroupID, Key: edge.Key, TargetNodeID: edge.TargetNodeID, AssigneeSelection: workflow.CanonicalAssigneeSelection(edge.AssigneeSelection), ThinkingSelection: workflow.CanonicalThinkingSelection(edge.ThinkingSelection), RequiresApproval: edge.RequiresApproval, ContextMode: edge.ContextMode, ContextSource: contextSource, PromptTemplate: strings.TrimSpace(edge.PromptTemplate), Parameters: edge.Parameters, SortOrder: int64(index * 100)})
+		out.Edges = append(out.Edges, comparableWorkflowGraphSaveEdge{ID: edge.ID, WorkflowID: edge.WorkflowID, TransitionGroupID: edge.TransitionGroupID, Key: edge.Key, TargetNodeID: edge.TargetNodeID, AssigneeSelection: workflow.CanonicalAssigneeSelection(edge.AssigneeSelection), ThinkingSelection: workflow.CanonicalThinkingSelection(edge.ThinkingSelection), RequiresApproval: edge.RequiresApproval, ContextMode: edge.ContextMode, ContextSource: contextSource, PromptTemplate: edge.PromptTemplate, Parameters: edge.Parameters, SortOrder: int64(index * 100)})
 	}
 	return out
 }
@@ -1035,7 +1101,7 @@ func upsertWorkflowEdge(ctx context.Context, q *sqlitegen.Queries, edge EdgeReco
 		ContextMode:          string(edge.ContextMode),
 		ContextSourceKind:    string(contextSource.Kind),
 		ContextSourceNodeKey: string(contextSource.NodeKey),
-		PromptTemplate:       strings.TrimSpace(edge.PromptTemplate),
+		PromptTemplate:       edge.PromptTemplate,
 		SortOrder:            sortOrder,
 		WorkflowID:           edge.WorkflowID,
 	})

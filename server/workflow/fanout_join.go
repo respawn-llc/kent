@@ -5,6 +5,8 @@ import "strings"
 // FanoutJoinResolution is the current-definition topology that maps each
 // frozen fan-out branch to the one Join edge through which it arrives.
 type FanoutJoinResolution struct {
+	FanoutID        TransitionGroupID
+	InitialEdges    map[TransitionBranchKey]Edge
 	Join            Node
 	BranchJoinEdges map[TransitionBranchKey]Edge
 }
@@ -153,7 +155,7 @@ func ResolveFanoutJoin(def Definition, branchKeys []TransitionBranchKey) (Fanout
 	topology := newFanoutTopology(def)
 
 	initialEdges := map[TransitionBranchKey]Edge{}
-	foundFanout := false
+	var fanout *TransitionGroup
 	for _, group := range def.TransitionGroups {
 		edges := topology.edgesByGroup[group.ID]
 		if len(edges) != len(expected) {
@@ -174,13 +176,13 @@ func ResolveFanoutJoin(def Definition, branchKeys []TransitionBranchKey) (Fanout
 		if len(candidate) != len(expected) {
 			continue
 		}
-		if foundFanout {
+		if fanout != nil {
 			return FanoutJoinResolution{}, false
 		}
 		initialEdges = candidate
-		foundFanout = true
+		fanout = &group
 	}
-	if !foundFanout {
+	if fanout == nil {
 		return FanoutJoinResolution{}, false
 	}
 
@@ -210,7 +212,7 @@ func ResolveFanoutJoin(def Definition, branchKeys []TransitionBranchKey) (Fanout
 		}
 		branchJoinEdges[branchKey] = edge
 	}
-	return FanoutJoinResolution{Join: join, BranchJoinEdges: branchJoinEdges}, true
+	return FanoutJoinResolution{Join: join, BranchJoinEdges: branchJoinEdges, FanoutID: fanout.ID, InitialEdges: initialEdges}, true
 }
 
 func fanoutNearestCommonJoin(branchJoinDistances []map[NodeID]int) (NodeID, bool) {
