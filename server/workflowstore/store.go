@@ -396,7 +396,7 @@ func insertWorkflow(ctx context.Context, q *sqlitegen.Queries, now int64, req Cr
 		return WorkflowRecord{}, err
 	}
 	policy := workflow.DefaultExecutionTargetPolicy()
-	if err := q.InsertWorkflow(ctx, sqlitegen.InsertWorkflowParams{
+	if inserted, err := q.InsertWorkflow(ctx, sqlitegen.InsertWorkflowParams{
 		ID:                    workflowID,
 		Name:                  name,
 		Description:           description,
@@ -406,6 +406,8 @@ func insertWorkflow(ctx context.Context, q *sqlitegen.Queries, now int64, req Cr
 		UpdatedAtUnixMs:       now,
 	}); err != nil {
 		return WorkflowRecord{}, fmt.Errorf("insert workflow: %w", err)
+	} else if inserted != 1 {
+		return WorkflowRecord{}, fmt.Errorf("workflow ID %s already exists", workflowID)
 	}
 	if err := q.InsertWorkflowNode(ctx, sqlitegen.InsertWorkflowNodeParams{ID: startID, WorkflowID: workflowID, NodeKey: "backlog", Kind: string(workflow.NodeKindStart), DisplayName: "Backlog", SortOrder: 0}); err != nil {
 		return WorkflowRecord{}, fmt.Errorf("insert backlog node: %w", err)

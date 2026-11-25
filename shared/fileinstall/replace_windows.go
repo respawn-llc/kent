@@ -1,6 +1,6 @@
 //go:build windows
 
-package session
+package fileinstall
 
 import (
 	"fmt"
@@ -8,21 +8,21 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func atomicallyReplaceEventLog(stagedPath, eventsPath string) error {
+func Replace(stagedPath, path string) error {
 	staged, err := windows.UTF16PtrFromString(stagedPath)
 	if err != nil {
-		return fmt.Errorf("encode staged event-log path: %w", err)
+		return fmt.Errorf("encode staged file path: %w", err)
 	}
-	target, err := windows.UTF16PtrFromString(eventsPath)
+	target, err := windows.UTF16PtrFromString(path)
 	if err != nil {
-		return fmt.Errorf("encode event-log path: %w", err)
+		return fmt.Errorf("encode file path: %w", err)
 	}
 	if err := windows.MoveFileEx(
 		staged,
 		target,
 		windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH,
 	); err != nil {
-		return fmt.Errorf("install staged event log: %w", err)
+		return fmt.Errorf("install staged file: %w", err)
 	}
 	return nil
 }

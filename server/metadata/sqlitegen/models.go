@@ -426,6 +426,13 @@ type WorkflowParameter struct {
 	Purpose      string
 }
 
+type WorkflowSource struct {
+	WorkflowID  runtimeids.WorkflowID
+	WorkspaceID sql.NullString
+	Path        string
+	AppliedHash []byte
+}
+
 type WorkflowTaskStatusRecord struct {
 	TaskID             string
 	IsDone             int64
