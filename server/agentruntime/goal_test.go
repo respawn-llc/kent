@@ -1258,11 +1258,11 @@ func testManualCompactionSubmittedDuringGoalTurnRunsBeforeNextGoalTurn(t *testin
 }
 
 func TestNewDoesNotRestartPersistedActiveGoalLoop(t *testing.T) {
-	store := mustCreateNamedTestSession(t, "workspace-x", "/tmp/workspace-x")
+	store := mustCreateNamedFileTestSession(t, "workspace-x", "/tmp/workspace-x")
 	if _, _, err := store.SetGoal("ship goal mode", session.GoalActorUser); err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
-	reopenedStore := mustOpenTestSession(t, store.Dir())
+	reopenedStore := mustOpenFileTestSession(t, store.Dir())
 	client := newScriptedGoalLoopClient()
 	engine := mustNewTestEngine(t, reopenedStore, client, newTestToolRegistry(t), Config{EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}})
 	defer func() { _ = engine.Close() }()
@@ -1280,11 +1280,11 @@ func TestNewDoesNotRestartPersistedActiveGoalLoop(t *testing.T) {
 }
 
 func TestNewOpensPersistedActiveGoalWhenAskQuestionDisabled(t *testing.T) {
-	store := mustCreateNamedTestSession(t, "workspace-x", "/tmp/workspace-x")
+	store := mustCreateNamedFileTestSession(t, "workspace-x", "/tmp/workspace-x")
 	if _, _, err := store.SetGoal("ship goal mode", session.GoalActorUser); err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
-	reopenedStore := mustOpenTestSession(t, store.Dir())
+	reopenedStore := mustOpenFileTestSession(t, store.Dir())
 	client := newScriptedGoalLoopClient()
 	engine := mustNewTestEngine(t, reopenedStore, client, newTestToolRegistry(t), Config{EnabledTools: []toolspec.ID{toolspec.ToolExecCommand}})
 	defer func() { _ = engine.Close() }()

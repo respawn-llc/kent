@@ -3,7 +3,10 @@ package startup
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 
+	"core/prompts"
 	serverbootstrap "core/server/bootstrap"
 	"core/server/core"
 	"core/server/metadata"
@@ -21,6 +24,13 @@ func startConfiguredCore(ctx context.Context, bootstrapReq serverbootstrap.Reque
 	if !cfg.Source.SettingsFileExists() {
 		return nil, ErrOnboardingRequired
 	}
+	return startCore(ctx, cfg, authSupport, coreOptionsForBootstrap(bootstrapReq, lease))
+}
+
+func startCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.AuthSupport, opts core.Options) (*core.Core, error) {
+	if err := prompts.GeneratedSync(ctx, strings.TrimSpace(cfg.PersistenceRoot)); err != nil {
+		return nil, fmt.Errorf("persistence bundle: generated support: %w", err)
+	}
 	background, err := serverbootstrap.BuildShellManager(cfg)
 	if err != nil {
 		return nil, err
@@ -30,7 +40,7 @@ func startConfiguredCore(ctx context.Context, bootstrapReq serverbootstrap.Reque
 		cfg,
 		authSupport,
 		background,
-		coreOptionsForBootstrap(bootstrapReq, lease),
+		opts,
 	)
 	if err != nil {
 		_ = background.Close()

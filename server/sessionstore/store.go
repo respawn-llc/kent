@@ -64,7 +64,7 @@ type Store struct {
 	persistedMetaVersion     uint64
 	terminalPersistenceError *IndeterminatePersistenceError
 	options                  storeOptions
-	materializedEventLog     *currentEventLog
+	materializedEventLog     *materializedRecordLog
 	eventLogCreationVersion  *int
 	eventLogMaterialization  *eventLogMaterializationSnapshot
 }
@@ -345,11 +345,11 @@ func openPersistedSession(
 	if err := validateMetaCategory(&s.meta); err != nil {
 		return nil, err
 	}
-	lock, lockPath, err := acquireEventLogPersistenceLock(record.SessionDir)
+	release, err := storeOpts.records.LockMutation(recordLocationFor(record))
 	if err != nil {
 		return nil, err
 	}
-	defer joinEventLogPersistenceLockRelease(&resultErr, lock, lockPath)
+	defer joinRecordMutationRelease(&resultErr, release)
 	s.metadataVersion = 1
 	s.persistedMetaVersion = 1
 	return s, nil
@@ -485,7 +485,7 @@ func (s *Store) RunArtifactRelocation(target ArtifactRelocationTarget, relocate 
 	s.sessionDir = target.SessionDir
 	s.eventsFP = filepath.Join(target.SessionDir, eventsFile)
 	if s.materializedEventLog != nil {
-		s.materializedEventLog.path = s.eventsFP
+		s.materializedEventLog.snapshot = s.materializedEventLog.snapshot.Relocated(target.SessionDir)
 	}
 	s.meta.WorkspaceRoot = target.WorkspaceRoot
 	s.meta.WorkspaceContainer = target.WorkspaceContainer
@@ -1318,14 +1318,7 @@ func (s *Store) ensurePersistedLocked() error {
 	if err := os.MkdirAll(s.sessionDir, 0o755); err != nil {
 		return fmt.Errorf("create session dir: %w", err)
 	}
-	fp, err := os.OpenFile(s.eventsFP, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-	if err != nil {
-		return fmt.Errorf("initialize events file: %w", err)
-	}
-	if err := fp.Close(); err != nil {
-		return fmt.Errorf("close initialized events file: %w", err)
-	}
-	if err := initializeEventLogPersistenceLock(s.sessionDir); err != nil {
+	if err := s.options.records.Initialize(s.recordLocationLocked()); err != nil {
 		return err
 	}
 	s.persisted = true

@@ -34,7 +34,7 @@ func TestWorkflowThinkingTranscriptAfterCompaction(t *testing.T) {
 				client.responses = []llm.Response{completion("source"), finalOutputItemResponse("summary"), completion("target")}
 			}
 			var delivered []TranscriptCommittedRowFact
-			engine := mustNewFakeToolEngine(t, mustCreateTestSession(t), client, Config{
+			engine := mustNewFakeToolEngine(t, mustCreateFileTestSession(t), client, Config{
 				Model: "gpt-6-astra", ThinkingLevel: "medium", CompactionMode: mode,
 				OnEvent: func(event Event) {
 					if event.LocalEntry != nil && event.LocalEntry.ThinkingEffort != nil {
@@ -180,7 +180,7 @@ func TestThinkingSelectionWaitsForCommittedRequest(t *testing.T) {
 		caps:      llm.ProviderCapabilities{ProviderID: "openai", SupportsResponsesAPI: true, SupportsNativeThinkingUpdates: true},
 		responses: []llm.Response{finalOutputItemResponse("first"), finalOutputItemResponse("second")},
 	}
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, tools.NewRegistry(), Config{
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, tools.NewRegistry(), Config{
 		Model: "gpt-6-astra", ThinkingLevel: "medium",
 		OnEvent: func(event Event) {
 			if event.LocalEntry != nil && event.LocalEntry.ThinkingEffort != nil {

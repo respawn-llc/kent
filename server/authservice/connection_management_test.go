@@ -13,8 +13,10 @@ import (
 	"sync"
 	"testing"
 
+	"core/internal/testharness/databaseseed"
 	"core/internal/testharness/httpclient"
 	"core/server/authmanager"
+	metadatamigrations "core/server/metadata/migrations"
 	"core/shared/config"
 	authpb "core/shared/protoapi/gen/kent/api/auth"
 	"core/shared/serverapi"
@@ -25,6 +27,26 @@ import (
 
 func TestConnectionCatalogPreservesConfiguredSetsAndDefaultEdit(t *testing.T) {
 	root, workspace := t.TempDir(), t.TempDir()
+	db := databaseseed.OpenEmptyMetadataDatabase(t)
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Errorf("close metadata fixture: %v", err)
+		}
+	})
+	provider, err := metadatamigrations.NewProvider(db, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.Up(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	databaseDir := filepath.Join(root, "db")
+	if err := os.MkdirAll(databaseDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(t.Context(), "VACUUM INTO ?", filepath.Join(databaseDir, "main.sqlite3")); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(root, "config.toml"), []byte(`
 connection = ["a", "unknown", "b", "a"]
 [connections.a]

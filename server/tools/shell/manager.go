@@ -14,6 +14,7 @@ import (
 
 	"core/server/tools"
 	"core/shared/config"
+	"core/shared/runtimeids"
 	"core/shared/textutil"
 
 	"github.com/google/uuid"
@@ -25,7 +26,8 @@ type Manager struct {
 	nextID                 int
 	entries                sync.Map
 	accessSequence         atomic.Uint64
-	onEvent                func(Event) bool
+	prepareCapture         func(runtimeids.SessionIdentity) (captureSlotOpener, error)
+	onEvent                func(processSnapshot, processEvent) bool
 	onBackgroundListChange func(string)
 	minimumExecToBgTime    time.Duration
 	closeGracePeriod       time.Duration
@@ -67,6 +69,7 @@ func NewManager(persistenceRoot string, opts ...ManagerOption) (*Manager, error)
 	}
 	mgr := &Manager{
 		persistenceRoot:     persistenceRoot,
+		prepareCapture:      prepareFileCapture,
 		nextID:              initialProcessID,
 		minimumExecToBgTime: defaultMinimumExecToBgTime,
 		closeGracePeriod:    closeGracePeriod,
@@ -88,6 +91,19 @@ func NewManager(persistenceRoot string, opts ...ManagerOption) (*Manager, error)
 }
 
 func (m *Manager) SetEventHandler(handler func(Event) bool) {
+	if handler == nil {
+		m.setProcessEventHandler(nil)
+		return
+	}
+	m.setProcessEventHandler(func(snapshot processSnapshot, event processEvent) bool {
+		if snapshot.file == nil {
+			return false
+		}
+		return handler(event.publish(*snapshot.file))
+	})
+}
+
+func (m *Manager) setProcessEventHandler(handler func(processSnapshot, processEvent) bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.onEvent = handler
@@ -101,7 +117,7 @@ func (m *Manager) SetBackgroundListChangeHandler(handler func(string)) {
 	m.onBackgroundListChange = handler
 }
 
-func (m *Manager) notifyBackgroundListChange(snapshot Snapshot) {
+func (m *Manager) notifyBackgroundListChange(snapshot processSnapshot) {
 	if !snapshot.Backgrounded {
 		return
 	}
@@ -123,17 +139,39 @@ func (m *Manager) SetMinimumExecToBgTime(value time.Duration) {
 	m.minimumExecToBgTime = value
 }
 
+type processResult struct {
+	ExecResult
+	capture outputCapture
+}
+
+func (r processResult) withOutputPath(err error) (ExecResult, error) {
+	if err != nil {
+		return ExecResult{}, err
+	}
+	path := r.capture.FilePath()
+	if path == nil {
+		return ExecResult{}, errors.New("shell process has no output file")
+	}
+	r.OutputPath = *path
+	return r.ExecResult, nil
+}
+
 func (m *Manager) Start(ctx context.Context, req ExecRequest) (ExecResult, error) {
+	result, err := m.start(ctx, req)
+	return result.withOutputPath(err)
+}
+
+func (m *Manager) start(ctx context.Context, req ExecRequest) (processResult, error) {
 	if len(req.Command) == 0 {
-		return ExecResult{}, errors.New("command is required")
+		return processResult{}, errors.New("command is required")
 	}
 	workdir := strings.TrimSpace(req.Workdir)
 	if workdir == "" {
-		return ExecResult{}, errors.New("workdir is required")
+		return processResult{}, errors.New("workdir is required")
 	}
 	if req.ExecutionCorrelation != nil {
 		if err := req.ExecutionCorrelation.Validate(); err != nil {
-			return ExecResult{}, fmt.Errorf("validate execution correlation: %w", err)
+			return processResult{}, fmt.Errorf("validate execution correlation: %w", err)
 		}
 	}
 	yieldTime := m.normalizeExecYieldTime(req.YieldTime)
@@ -143,18 +181,18 @@ func (m *Manager) Start(ctx context.Context, req ExecRequest) (ExecResult, error
 	}
 	runner := req.Postprocessor
 	if runner == nil {
-		return ExecResult{}, errors.New("shell process postprocessor is required")
+		return processResult{}, errors.New("shell process postprocessor is required")
 	}
 
-	id, logFile, err := m.allocateProcessSlot(req.OwnerSessionID, req.OwnerSessionShortID)
+	id, capture, err := m.allocateProcessSlot(req.OwnerSessionID, req.OwnerSessionShortID)
 	if err != nil {
-		return ExecResult{}, err
+		return processResult{}, err
 	}
 	started := false
 	logHandedOff := false
 	defer func() {
 		if !logHandedOff {
-			_ = logFile.Close()
+			_ = capture.Destination().Close()
 		}
 		if !started {
 			m.releaseProcessSlot()
@@ -167,12 +205,12 @@ func (m *Manager) Start(ctx context.Context, req ExecRequest) (ExecResult, error
 	cmd.Env = tools.EnrichShellEnvForInvocation(os.Environ(), ownerSessionID, ownerStepID)
 	cmd.Env, err = tools.FilterCredentialEnvironment(m.persistenceRoot, cmd.Env)
 	if err != nil {
-		return ExecResult{}, fmt.Errorf("prepare shell environment: %w", err)
+		return processResult{}, fmt.Errorf("prepare shell environment: %w", err)
 	}
 	prepareManagedExec(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return ExecResult{}, fmt.Errorf("open stdin pipe: %w", err)
+		return processResult{}, fmt.Errorf("open stdin pipe: %w", err)
 	}
 	entry := &processEntry{
 		id:                   id,
@@ -188,7 +226,7 @@ func (m *Manager) Start(ctx context.Context, req ExecRequest) (ExecResult, error
 		startedAt:            time.Now().UTC(),
 		lastUpdatedAt:        time.Now().UTC(),
 		state:                "starting",
-		logPath:              logFile.Name(),
+		capture:              capture,
 		cmd:                  cmd,
 		stdin:                stdin,
 		running:              true,
@@ -197,7 +235,7 @@ func (m *Manager) Start(ctx context.Context, req ExecRequest) (ExecResult, error
 		done:                 make(chan struct{}),
 		outputFinalized:      make(chan struct{}),
 	}
-	entry.log = newAsyncLogWriter(logFile, entry.signal)
+	entry.log = newAsyncLogWriter(capture.Destination(), entry.signal)
 	m.touchEntry(entry)
 	logHandedOff = true
 	if entry.command == "" {
@@ -213,7 +251,7 @@ func (m *Manager) Start(ctx context.Context, req ExecRequest) (ExecResult, error
 		stdin, log := entry.detachResourcesLocked()
 		entry.mu.Unlock()
 		closeDetachedResources(stdin, log)
-		return ExecResult{}, errors.New("background shell manager is closed")
+		return processResult{}, errors.New("background shell manager is closed")
 	}
 	m.mu.Unlock()
 
@@ -223,7 +261,7 @@ func (m *Manager) Start(ctx context.Context, req ExecRequest) (ExecResult, error
 		entry.mu.Unlock()
 		closeDetachedResources(stdin, log)
 		m.releaseEntry(id)
-		return ExecResult{}, fmt.Errorf("start process: %w", err)
+		return processResult{}, fmt.Errorf("start process: %w", err)
 	}
 	if !req.KeepStdinOpen {
 		if err := stdin.Close(); err != nil {
@@ -238,7 +276,7 @@ func (m *Manager) Start(ctx context.Context, req ExecRequest) (ExecResult, error
 			entry.mu.Unlock()
 			closeDetachedResources(stdin, log)
 			m.releaseEntry(id)
-			return ExecResult{}, fmt.Errorf("close stdin: %w", err)
+			return processResult{}, fmt.Errorf("close stdin: %w", err)
 		}
 	}
 	entry.mu.Lock()
@@ -262,7 +300,7 @@ func (m *Manager) Start(ctx context.Context, req ExecRequest) (ExecResult, error
 		stdin, log := entry.detachResourcesLocked()
 		entry.mu.Unlock()
 		closeDetachedResources(stdin, log)
-		return ExecResult{}, errors.New("background shell manager is closed")
+		return processResult{}, errors.New("background shell manager is closed")
 	}
 	m.entries.Store(id, entry)
 	m.mu.Unlock()
@@ -274,14 +312,13 @@ func (m *Manager) Start(ctx context.Context, req ExecRequest) (ExecResult, error
 	output, err := m.collectUntil(ctx, entry, time.Now().Add(yieldTime))
 	if err != nil {
 		_ = killManagedProcess(cmd.Process)
-		return ExecResult{}, err
+		return processResult{}, err
 	}
-	result := ExecResult{
+	result := processResult{capture: capture, ExecResult: ExecResult{
 		SessionID:          id,
 		WallTime:           time.Since(start),
-		OutputPath:         logFile.Name(),
 		RawOutputRequested: req.Raw,
-	}
+	}}
 	entry.interactMu.Lock()
 	defer entry.interactMu.Unlock()
 	snapshot, backgrounded := entry.transitionToBackground()
@@ -291,7 +328,7 @@ func (m *Manager) Start(ctx context.Context, req ExecRequest) (ExecResult, error
 		}
 		processed, err := m.applyPostprocessing(ctx, entry, string(output), snapshot.ExitCode, false, maxOutputChars)
 		if err != nil {
-			return ExecResult{}, err
+			return processResult{}, err
 		}
 		display, truncated, _ := truncateWithTemplate(processed.Output, maxOutputChars, truncationBannerTemplate)
 		result.ExitCode = textutil.Pointer(snapshot.ExitCode)
@@ -303,11 +340,11 @@ func (m *Manager) Start(ctx context.Context, req ExecRequest) (ExecResult, error
 		return result, nil
 	}
 	m.notifyBackgroundListChange(snapshot)
-	m.emitEvent(newBackgroundedEvent(snapshot))
+	m.emitEvent(snapshot, processEvent{Type: EventBackgrounded})
 	_ = deprioritizeManagedProcess(cmd.Process)
 	processed, err := m.applyPostprocessing(ctx, entry, string(output), nil, true, maxOutputChars)
 	if err != nil {
-		return ExecResult{}, err
+		return processResult{}, err
 	}
 	display, truncated, _ := truncateWithTemplate(processed.Output, maxOutputChars, truncationBannerTemplate)
 	result.Running = true
@@ -320,14 +357,19 @@ func (m *Manager) Start(ctx context.Context, req ExecRequest) (ExecResult, error
 	return result, nil
 }
 
-func (m *Manager) WriteStdin(ctx context.Context, req WriteRequest) (result ExecResult, err error) {
+func (m *Manager) WriteStdin(ctx context.Context, req WriteRequest) (ExecResult, error) {
+	result, err := m.writeStdin(ctx, req)
+	return result.withOutputPath(err)
+}
+
+func (m *Manager) writeStdin(ctx context.Context, req WriteRequest) (result processResult, err error) {
 	id := strings.TrimSpace(req.SessionID)
 	if id == "" {
-		return ExecResult{}, errors.New("session_id is required")
+		return processResult{}, errors.New("session_id is required")
 	}
 	entry, err := m.entry(id)
 	if err != nil {
-		return ExecResult{}, err
+		return processResult{}, err
 	}
 	entry.interactMu.Lock()
 	awaitTerminalDelivery := false
@@ -335,7 +377,7 @@ func (m *Manager) WriteStdin(ctx context.Context, req WriteRequest) (result Exec
 		entry.interactMu.Unlock()
 		if awaitTerminalDelivery {
 			if deliveryErr := waitForTerminalDelivery(ctx, entry); deliveryErr != nil {
-				result = ExecResult{}
+				result = processResult{}
 				err = deliveryErr
 			}
 		}
@@ -352,45 +394,44 @@ func (m *Manager) WriteStdin(ctx context.Context, req WriteRequest) (result Exec
 		stdinOpen := entry.stdinOpen
 		entry.mu.Unlock()
 		if !running {
-			return ExecResult{}, fmt.Errorf("unknown session_id %s", id)
+			return processResult{}, fmt.Errorf("unknown session_id %s", id)
 		}
 		if stdin == nil || !stdinOpen {
-			return ExecResult{}, fmt.Errorf("stdin is closed for session %s", id)
+			return processResult{}, fmt.Errorf("stdin is closed for session %s", id)
 		}
 		if _, err := io.WriteString(stdin, req.Input); err != nil {
-			return ExecResult{}, fmt.Errorf("write stdin: %w", err)
+			return processResult{}, fmt.Errorf("write stdin: %w", err)
 		}
 	}
 
 	start := time.Now()
 	if err := m.waitUntil(ctx, entry, time.Now().Add(yieldTime)); err != nil {
 		if errors.Is(err, context.Canceled) {
-			return ExecResult{}, &PollingCanceledError{SessionID: id, Active: entry.snapshot().Running}
+			return processResult{}, &PollingCanceledError{SessionID: id, Active: entry.snapshot().Running}
 		}
-		return ExecResult{}, err
+		return processResult{}, err
 	}
 	snapshot := entry.snapshot()
 	harvestingCompletion := snapshot.Backgrounded && snapshot.ExitCode != nil
 	recentOutput, sourceTruncated := entry.recentOutputSnapshot()
 	processed, err := m.applyPostprocessing(ctx, entry, string(recentOutput), snapshot.ExitCode, snapshot.Backgrounded, maxRecentPreviewBytes)
 	if err != nil {
-		return ExecResult{}, err
+		return processResult{}, err
 	}
 	display, displayTruncated := truncateOutputTail(processed.Output, maxRecentPreviewBytes)
 	awaitTerminalDelivery = harvestingCompletion
-	return ExecResult{
+	return processResult{capture: entry.capture, ExecResult: ExecResult{
 		SessionID:          id,
 		WallTime:           time.Since(start),
 		Warning:            processed.Warning,
 		ToolError:          processed.UnrecoverableError,
 		Output:             display,
-		OutputPath:         snapshot.LogPath,
 		Running:            snapshot.Running,
 		Backgrounded:       snapshot.Backgrounded,
 		ExitCode:           textutil.Pointer(snapshot.ExitCode),
 		RawOutputRequested: snapshot.RawOutputRequested,
 		Truncated:          sourceTruncated || displayTruncated,
-	}, nil
+	}}, nil
 }
 
 func waitForTerminalDelivery(ctx context.Context, entry *processEntry) error {
@@ -434,6 +475,10 @@ func (m *Manager) InlineOutput(id string, maxChars int) (string, string, error) 
 		return "", "", err
 	}
 	m.touchEntry(entry)
+	path := entry.capture.FilePath()
+	if path == nil {
+		return "", "", ErrResultUnavailable
+	}
 	maxOutputChars := maxChars
 	if maxOutputChars <= 0 {
 		maxOutputChars = defaultOutputTokenCap * 4
@@ -441,19 +486,19 @@ func (m *Manager) InlineOutput(id string, maxChars int) (string, string, error) 
 	deadline := time.Now().Add(2 * logWriterFlushDelay)
 	for {
 		snapshot := entry.snapshot()
-		preview, _, err := readBackgroundSummaryFromFile(snapshot.LogPath, maxOutputChars, BackgroundOutputDefault, !snapshot.RawOutput)
+		preview, _, err := readCapturedBackgroundSummary(entry.capture.Open, maxOutputChars, BackgroundOutputDefault, !snapshot.RawOutput)
 		if err != nil {
 			return "", "", err
 		}
 		if strings.TrimSpace(preview) != "" {
-			return preview, snapshot.LogPath, nil
+			return preview, *path, nil
 		}
 		if strings.TrimSpace(snapshot.RecentOutput) != "" {
 			recent, _, _ := truncateWithTemplate(snapshot.RecentOutput, maxOutputChars, truncationBannerTemplate)
-			return recent, snapshot.LogPath, nil
+			return recent, *path, nil
 		}
 		if !snapshot.Running || time.Now().After(deadline) {
-			return preview, snapshot.LogPath, nil
+			return preview, *path, nil
 		}
 		time.Sleep(logWriterFlushDelay / 2)
 	}

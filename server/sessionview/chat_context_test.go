@@ -119,7 +119,8 @@ func TestReadDormantSessionChatContextUsesCurrentRoleBudgetWithLockedProvider(t 
 			},
 		},
 	}
-	resolver := &sessionChatContextWorkspaceResolver{app: testsetup.ProgrammaticConfig(t, settings)}
+	settings = testsetup.ProviderSettings(settings)
+	resolver := &sessionChatContextWorkspaceResolver{app: config.NewInputApp(t.TempDir(), t.TempDir(), settings, config.InputSourceReport(settings))}
 	service := NewService(
 		newTestSessionResolver(store),
 		nil,

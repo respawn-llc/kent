@@ -256,7 +256,7 @@ func TestResultGroupCollectorRejectsReportAfterClose(t *testing.T) {
 
 func TestResultGroupFlushCommitsOutOfOrderReadyResultsInRosterOrder(t *testing.T) {
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-	store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	var events []Event
 	engine := mustNewTestEngine(
 		t,

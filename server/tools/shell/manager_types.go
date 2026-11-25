@@ -59,6 +59,16 @@ type Event struct {
 	completion       *completionOutput
 }
 
+type processEvent struct {
+	Type             EventType
+	NoticeSuppressed bool
+	completion       *completionOutput
+}
+
+func (e processEvent) publish(snapshot Snapshot) Event {
+	return Event{Type: e.Type, Snapshot: cloneSnapshot(snapshot), NoticeSuppressed: e.NoticeSuppressed, completion: e.completion}
+}
+
 type completionOutputSource uint8
 
 const (
@@ -74,42 +84,38 @@ type completionOutput struct {
 
 type terminalEventCache struct {
 	eventType        EventType
-	snapshot         Snapshot
+	snapshot         processSnapshot
 	noticeSuppressed bool
 	completion       *terminalCompletionCache
 	err              error
 }
 
 type terminalCompletionCache struct {
-	source     completionOutputSource
-	outputPath *string
-	warning    postprocess.Warning
-	removed    int
+	source   completionOutputSource
+	artifact completionArtifact
+	warning  postprocess.Warning
+	removed  int
 }
 
-func newBackgroundedEvent(snapshot Snapshot) Event {
-	return Event{Type: EventBackgrounded, Snapshot: cloneSnapshot(snapshot)}
-}
-
-func newFinalizedBackgroundEvent(eventType EventType, snapshot Snapshot, output string, warning postprocess.Warning, noticeSuppressed bool) Event {
-	return newTerminalBackgroundEvent(eventType, snapshot, completionOutput{
+func newFinalizedBackgroundEvent(eventType EventType, output string, warning postprocess.Warning, noticeSuppressed bool) processEvent {
+	return newTerminalBackgroundEvent(eventType, completionOutput{
 		source: completionOutputFinalized,
 		output: newVisibleShellOutput(output, warning),
 	}, noticeSuppressed)
 }
 
-func newFallbackBackgroundEvent(eventType EventType, snapshot Snapshot, output string, warning postprocess.Warning, removed int, noticeSuppressed bool) Event {
+func newFallbackBackgroundEvent(eventType EventType, output string, warning postprocess.Warning, removed int, noticeSuppressed bool) processEvent {
 	if removed < 0 {
 		panic("background fallback removal count must not be negative")
 	}
-	return newTerminalBackgroundEvent(eventType, snapshot, completionOutput{
+	return newTerminalBackgroundEvent(eventType, completionOutput{
 		source:  completionOutputFallback,
 		output:  newVisibleShellOutput(output, warning),
 		removed: removed,
 	}, noticeSuppressed)
 }
 
-func newTerminalBackgroundEvent(eventType EventType, snapshot Snapshot, output completionOutput, noticeSuppressed bool) Event {
+func newTerminalBackgroundEvent(eventType EventType, output completionOutput, noticeSuppressed bool) processEvent {
 	switch eventType {
 	case EventCompleted, EventKilled:
 	default:
@@ -120,9 +126,8 @@ func newTerminalBackgroundEvent(eventType EventType, snapshot Snapshot, output c
 	default:
 		panic(fmt.Sprintf("terminal background event requires known output source, got %d", output.source))
 	}
-	return Event{
+	return processEvent{
 		Type:             eventType,
-		Snapshot:         cloneSnapshot(snapshot),
 		NoticeSuppressed: noticeSuppressed,
 		completion:       &output,
 	}
@@ -149,6 +154,20 @@ type Snapshot struct {
 	Backgrounded         bool
 	KillRequested        bool
 	LastUpdatedAt        time.Time
+}
+
+// The process machinery also runs before path-required presentation. Only an
+// actual file capture can produce an exported snapshot.
+type processSnapshot struct {
+	file               *Snapshot
+	OwnerSessionID     string
+	State              string
+	ExitCode           *int
+	RecentOutput       string
+	RawOutput          bool
+	RawOutputRequested bool
+	Running            bool
+	Backgrounded       bool
 }
 
 type ExecRequest struct {
@@ -244,7 +263,7 @@ type processEntry struct {
 	exitCode              *int
 	state                 string
 	backgrounded          bool
-	logPath               string
+	capture               outputCapture
 	cmd                   *exec.Cmd
 	stdin                 io.WriteCloser
 	log                   *asyncLogWriter
@@ -264,7 +283,7 @@ type processEntry struct {
 	accessOrder           atomic.Uint64
 	mu                    sync.Mutex
 	interactMu            sync.Mutex
-	publishedSnapshot     atomic.Pointer[Snapshot]
+	publishedSnapshot     atomic.Pointer[processSnapshot]
 }
 
 func (p *processEntry) signal() {
@@ -274,33 +293,43 @@ func (p *processEntry) signal() {
 	}
 }
 
-func (p *processEntry) snapshotLocked() Snapshot {
+func (p *processEntry) snapshotLocked() processSnapshot {
 	recentOutput := string(p.recentOutput)
 	if !p.preserveOutput {
 		recentOutput = postprocess.SanitizeOutput(recentOutput)
 	}
-	return Snapshot{
-		ID:                   p.id,
-		ActivityID:           p.activityID,
-		OwnerSessionID:       p.ownerSessionID,
-		OwnerStepID:          p.ownerStepID,
-		ExecutionCorrelation: cloneExecutionCorrelation(p.executionCorrelation),
-		State:                p.state,
-		Command:              p.command,
-		Workdir:              p.workdir,
-		StartedAt:            p.startedAt,
-		FinishedAt:           p.finishedAt,
-		ExitCode:             textutil.Pointer(p.exitCode),
-		LogPath:              p.logPath,
-		RecentOutput:         recentOutput,
-		RawOutputRequested:   p.raw,
-		RawOutput:            p.preserveOutput,
-		Running:              p.running,
-		StdinOpen:            p.stdinOpen,
-		Backgrounded:         p.backgrounded,
-		KillRequested:        p.killRequested,
-		LastUpdatedAt:        p.lastUpdatedAt,
+	snapshot := processSnapshot{
+		OwnerSessionID: p.ownerSessionID, State: p.state, ExitCode: textutil.Pointer(p.exitCode),
+		RecentOutput: recentOutput, RawOutput: p.preserveOutput, RawOutputRequested: p.raw,
+		Running: p.running, Backgrounded: p.backgrounded,
 	}
+	if p.capture != nil {
+		if path := p.capture.FilePath(); path != nil {
+			snapshot.file = &Snapshot{
+				ID:                   p.id,
+				ActivityID:           p.activityID,
+				OwnerSessionID:       snapshot.OwnerSessionID,
+				OwnerStepID:          p.ownerStepID,
+				ExecutionCorrelation: cloneExecutionCorrelation(p.executionCorrelation),
+				State:                snapshot.State,
+				Command:              p.command,
+				Workdir:              p.workdir,
+				StartedAt:            p.startedAt,
+				FinishedAt:           p.finishedAt,
+				ExitCode:             snapshot.ExitCode,
+				LogPath:              *path,
+				RecentOutput:         snapshot.RecentOutput,
+				RawOutputRequested:   snapshot.RawOutputRequested,
+				RawOutput:            snapshot.RawOutput,
+				Running:              snapshot.Running,
+				StdinOpen:            p.stdinOpen,
+				Backgrounded:         snapshot.Backgrounded,
+				KillRequested:        p.killRequested,
+				LastUpdatedAt:        p.lastUpdatedAt,
+			}
+		}
+	}
+	return snapshot
 }
 
 func cloneExecutionCorrelation(correlation *runtimeids.ExecutionCorrelation) *runtimeids.ExecutionCorrelation {
@@ -317,7 +346,7 @@ func cloneSnapshot(snapshot Snapshot) Snapshot {
 	return snapshot
 }
 
-func (p *processEntry) publishSnapshotLocked() Snapshot {
+func (p *processEntry) publishSnapshotLocked() processSnapshot {
 	snapshot := p.snapshotLocked()
 	p.publishedSnapshot.Store(&snapshot)
 	return snapshot
@@ -396,7 +425,7 @@ func (p *processEntry) isBackgrounded() bool {
 	return p.backgrounded
 }
 
-func (p *processEntry) closeOnExit(exitCode int, state string) Snapshot {
+func (p *processEntry) closeOnExit(exitCode int, state string) processSnapshot {
 	p.mu.Lock()
 	p.recordExitLocked(exitCode, state)
 	stdin, log := p.detachResourcesLocked()
@@ -420,15 +449,12 @@ func (p *processEntry) recordExitLocked(exitCode int, state string) {
 	}
 }
 
-func (p *processEntry) snapshot() Snapshot {
-	if p == nil {
-		return Snapshot{}
-	}
+func (p *processEntry) snapshot() processSnapshot {
 	snapshot := p.publishedSnapshot.Load()
 	if snapshot == nil {
 		panic("background shell process has no published snapshot")
 	}
-	return cloneSnapshot(*snapshot)
+	return *snapshot
 }
 
 func (p *processEntry) drainPending() []byte {
@@ -448,7 +474,7 @@ func (p *processEntry) isRunning() bool {
 	return p.running
 }
 
-func (p *processEntry) transitionToBackground() (Snapshot, bool) {
+func (p *processEntry) transitionToBackground() (processSnapshot, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !p.running {

@@ -1612,31 +1612,65 @@ func TestWriteStdinCompletionTruncationSetsPresentationMetadata(t *testing.T) {
 
 func TestWriteStdinPreservesBackgroundSummaryTruncationMetadata(t *testing.T) {
 	workspace := t.TempDir()
-	manager := newShellTestManager(t, 50*time.Millisecond)
-	execTool := NewExecCommandToolWithPostprocessor(workspace, 16_000, 200_000, manager, "", postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeBuiltin}))
-	stdinTool := NewWriteStdinTool(manager)
-
-	result := callExecCommand(t, execTool, "tty-summary-trunc-1", map[string]any{
-		"cmd":           "read line; head -c 2200000 /dev/zero | tr '\\0' x",
-		"shell":         "/bin/sh",
-		"login":         false,
-		"tty":           true,
-		"yield_time_ms": 50,
+	t.Chdir(workspace)
+	unrelated := filepath.Join(workspace, ".completion")
+	const unrelatedContents = "unrelated completion file"
+	if err := os.WriteFile(unrelated, []byte(unrelatedContents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manager := newMemoryCaptureShellTestManager(t)
+	const owner = "memory-truncation"
+	started := startLargeShellCapture(t, manager, owner, workspace, "read line; head -c 2200000 /dev/zero | tr '\\0' x", true)
+	poll, err := manager.writeStdin(t.Context(), WriteRequest{SessionID: started.SessionID, Input: "go\n", YieldTime: 5 * time.Second})
+	if err != nil || poll.ToolError != "" {
+		t.Fatalf("harvest completion: %+v, %v", poll, err)
+	}
+	if !poll.Truncated {
+		t.Fatalf("harvest did not retain source truncation: %+v", poll)
+	}
+	assertUnrelatedFile := func() {
+		t.Helper()
+		if data, err := os.ReadFile(unrelated); err != nil || string(data) != unrelatedContents {
+			t.Fatalf("completion changed unrelated file: %q, %v", data, err)
+		}
+	}
+	assertUnrelatedFile()
+	if _, err := manager.Snapshot(started.SessionID); !errors.Is(err, ErrResultUnavailable) {
+		t.Fatalf("pathless process was available through public snapshots: %v", err)
+	}
+	if len(manager.List()) != 0 || len(manager.CurrentSnapshots()) != 0 {
+		t.Fatal("pathless process appeared in public snapshot lists")
+	}
+	manager.SetEventHandler(func(event Event) bool {
+		t.Errorf("pathless process escaped to public event delivery: %+v", event)
+		return true
 	})
-	if result.IsError {
-		t.Fatalf("unexpected exec_command error: %s", string(result.Output))
-	}
-
-	stdinResult := callWriteStdin(t, stdinTool, "tty-summary-trunc-2", map[string]any{
-		"session_id":    1000,
-		"chars":         "go\n",
-		"yield_time_ms": 5_000,
+	manager.RetryTerminalEvents(owner)
+	var completions []processEvent
+	manager.setProcessEventHandler(func(_ processSnapshot, event processEvent) bool {
+		if event.Type != EventCompleted {
+			return false
+		}
+		completions = append(completions, event)
+		return len(completions) == 2
 	})
-	if stdinResult.IsError {
-		t.Fatalf("unexpected write_stdin error: %s", string(stdinResult.Output))
+	manager.RetryTerminalEvents(owner)
+	manager.RetryTerminalEvents(owner)
+	manager.RetryTerminalEvents(owner)
+	if len(completions) != 2 {
+		t.Fatalf("terminal deliveries = %d, want one declined retry and one accepted retry", len(completions))
 	}
-	if stdinResult.PresentationDelta == nil || !stdinResult.PresentationDelta.OutputTruncated {
-		t.Fatalf("expected source truncation presentation delta, got %+v", stdinResult.PresentationDelta)
+	var retainedOutput string
+	for _, event := range completions {
+		if event.NoticeSuppressed || event.completion == nil || event.completion.source != completionOutputFallback || event.completion.removed == 0 {
+			t.Fatalf("retry lost completion facts: %+v", event)
+		}
+		output := event.completion.output.Content()
+		if output == "" || retainedOutput != "" && retainedOutput != output {
+			t.Fatal("retry did not preserve nonempty completion output")
+		}
+		retainedOutput = output
 	}
+	assertUnrelatedFile()
 	waitForManagerCount(t, manager, 0, 3*time.Second)
 }

@@ -89,7 +89,7 @@ func TestSessionCommitFailureRecoversFromDatabaseOutcome(t *testing.T) {
 				t.Fatal(err)
 			}
 			root, workspace := t.TempDir(), t.TempDir()
-			store, err := metadata.NewStore(root, db)
+			store, err := metadata.NewStore(root, db, session.FileRecordStorage())
 			if err != nil {
 				t.Fatal(err)
 			}

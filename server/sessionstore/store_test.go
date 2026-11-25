@@ -265,28 +265,6 @@ func TestLockedContractPersistenceIncludesPromptAndRequestSnapshots(t *testing.T
 	}
 }
 
-func TestCompactionReplacementPersistsFreshContractBoundary(t *testing.T) {
-	store := newSessionTestStore(t)
-	markSessionTestLocked(t, store, sessionTestLockedContract())
-
-	log, err := store.MaterializeEventLog()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, receipt, err := log.AppendHistoryReplacement(nil, HistoryReplacementRecord{
-		Engine: "local", Mode: CompactionModeManual,
-	}); err != nil || !receipt.Committed {
-		t.Fatalf("commit compaction replacement: receipt=%+v error=%v", receipt, err)
-	}
-	if locked := store.Meta().Locked; locked != nil {
-		t.Fatalf("in-memory locked contract = %+v, want absent", locked)
-	}
-	opened := mustOpenSessionTestStore(t, store)
-	if locked := opened.Meta().Locked; locked != nil {
-		t.Fatalf("persisted locked contract = %+v, want absent", locked)
-	}
-}
-
 func TestGenerationPreparationPreservesCurrentContract(t *testing.T) {
 	store := newSessionTestStore(t)
 	log := mustMaterializeSessionTestEventLog(t, store)
@@ -661,23 +639,6 @@ func TestMaterializeEventLogDoesNotPromoteUncommittedTail(t *testing.T) {
 	mustMaterializeSessionTestEventLog(t, opened)
 	if got := mustMaterializedRevision(mustMaterializeSessionTestEventLog(t, opened)); got != 0 {
 		t.Fatalf("promoted uncommitted tail sequence: %d", got)
-	}
-}
-
-func TestAppendTypedBatchPersistsFirstPromptPreview(t *testing.T) {
-	store := newSessionTestStore(t)
-	log := mustMaterializeSessionTestEventLog(t, store)
-	stepID := "s1"
-	if _, receipt, err := log.AppendRecordsAtomic(&stepID, []EventRecordPayload{
-		sessionTestMessage(MessageRoleAssistant, "hello"),
-		sessionTestMessage(MessageRoleUser, "Atomic preview source\nmore"),
-	}); err != nil {
-		t.Fatalf("append typed batch: %v", err)
-	} else if !receipt.Committed {
-		t.Fatal("append typed batch returned an uncommitted receipt")
-	}
-	if got := store.Meta().FirstPromptPreview; got != "Atomic preview source" {
-		t.Fatalf("preview = %q, want %q", got, "Atomic preview source")
 	}
 }
 

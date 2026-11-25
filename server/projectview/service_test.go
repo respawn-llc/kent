@@ -58,7 +58,7 @@ func TestServiceUpdateProjectPersistsMetadataForSubsequentReads(t *testing.T) {
 }
 
 func TestServiceDeletesProjectMetadataAndSessionArtifacts(t *testing.T) {
-	store, cfg, binding := newProjectViewMetadataStore(t)
+	store, cfg, binding := openProjectViewMetadataFixture(t, t.TempDir(), testsetup.OpenStore)
 	sessionDir := filepath.Join(filepath.Join(cfg.PersistenceRoot, "projects"), binding.ProjectID, "sessions")
 	created, err := session.Create(sessionDir, filepath.Base(sessionDir), cfg.WorkspaceRoot, sessioncontract.SessionCategoryMain, store.AuthoritativeSessionStoreOptions()...)
 	if err != nil {
@@ -150,7 +150,7 @@ func TestServiceProjectDeleteRevalidatesWorkflowTasksAtCommit(t *testing.T) {
 }
 
 func TestServiceDeleteProjectBlocksActiveSession(t *testing.T) {
-	store, cfg, binding := newProjectViewMetadataStore(t)
+	store, cfg, binding := openProjectViewMetadataFixture(t, t.TempDir(), testsetup.OpenStore)
 	sessionDir := filepath.Join(filepath.Join(cfg.PersistenceRoot, "projects"), binding.ProjectID, "sessions")
 	created, err := session.Create(sessionDir, filepath.Base(sessionDir), cfg.WorkspaceRoot, sessioncontract.SessionCategoryMain, store.AuthoritativeSessionStoreOptions()...)
 	if err != nil {
@@ -1073,6 +1073,8 @@ func newProjectViewRuntimeAuthority(
 		PersistenceRoot:               cfg.PersistenceRoot,
 		ProjectWorkspaceContextReader: store,
 		StoreOptions:                  store.AuthoritativeSessionStoreOptions(),
+		ConfigLoaders:                 testsetup.StaticConfigLoaders(cfg),
+		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 	})
 	t.Cleanup(func() {
 		if err := authority.Close(context.Background()); err != nil {
@@ -1081,7 +1083,6 @@ func newProjectViewRuntimeAuthority(
 	})
 
 	settings := cfg.Settings
-	settings = testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, settings)
 	settings.Model = "gpt-6-sol"
 	settings.ModelContextWindow = 200000
 	settings.Reviewer.Frequency = "off"
@@ -1121,12 +1122,13 @@ func newProjectViewMetadataStore(t testing.TB) (*metadata.Store, config.App, met
 
 func newProjectViewMetadataStoreForWorkspace(t testing.TB, workspace string) (*metadata.Store, config.App, metadata.Binding) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
-	cfg, err := config.Load(workspace, workspace, config.LoadOptions{})
-	if err != nil {
-		t.Fatalf("config.Load: %v", err)
-	}
-	store := testsetup.OpenStore(t, cfg.PersistenceRoot)
+	return openProjectViewMetadataFixture(t, workspace, testsetup.OpenMemoryRecordStore)
+}
+
+func openProjectViewMetadataFixture(t testing.TB, workspace string, openStore func(testing.TB, string) *metadata.Store) (*metadata.Store, config.App, metadata.Binding) {
+	t.Helper()
+	cfg := testsetup.ProgrammaticConfigAt(t.TempDir(), workspace, config.DefaultOnboardingSettings())
+	store := openStore(t, cfg.PersistenceRoot)
 	binding, err := store.RegisterWorkspaceBinding(context.Background(), cfg.WorkspaceRoot)
 	if err != nil {
 		t.Fatalf("RegisterWorkspaceBinding: %v", err)

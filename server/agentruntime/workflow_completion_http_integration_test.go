@@ -67,7 +67,7 @@ func TestWorkflowCompatibleResponsesHTTPBlackBoxGatesUnphasedAnswer(t *testing.T
 	controller := &fakeWorkflowController{}
 	eng := mustNewWorkflowTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		llm.NewResponsesClient(transport, nil),
 		testWorkflowConfig(controller, config.WorkflowCompletionModeUnstructured),
 		Config{},

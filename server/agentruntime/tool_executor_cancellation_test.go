@@ -18,7 +18,7 @@ import (
 
 func TestExecuteToolCallsPropagatesContextCancellation(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	started := make(chan struct{})
 	engine := mustNewTestEngine(
 		t,
@@ -68,7 +68,7 @@ func TestExecuteToolCallsPropagatesContextCancellation(t *testing.T) {
 
 func TestExecuteToolCallsClosesCompletedAndInterruptedResultsInRosterOrder(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	started := make(chan struct{}, 3)
 	handler := &orderedCancellationTool{started: started}
 	engine := mustNewTestEngine(

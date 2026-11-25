@@ -202,85 +202,50 @@ func TestQuestionHistoryCursorRejectsCorruptReplacementAtBoundary(t *testing.T) 
 }
 
 func TestQuestionHistoryCursorStreamsLargeReplacementBoundaryWithoutMaterializingItems(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, eventsFile)
-	header, err := encodeEventLogHeader(EventLogVersionV2)
-	if err != nil {
-		t.Fatalf("encode header: %v", err)
-	}
 	newest := mustQuestionHistoryCursorRecord(t, 2, "newest")
 	newestLine, err := encodeEventRecordV2(newest)
 	if err != nil {
 		t.Fatalf("encode newest: %v", err)
 	}
-	fp, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		t.Fatalf("create cursor fixture: %v", err)
-	}
-	if _, err := fp.Write(append(header, '\n')); err != nil {
-		t.Fatalf("write header: %v", err)
-	}
-	if _, err := fp.WriteString(`{"seq":1,"kind":"history_replaced","payload":{"engine":"local","mode":"handoff","latest_rollback_candidate":{"user_message_seq":1,"candidate_page_end_byte":1},"items":[{"type":"other","raw":"`); err != nil {
-		t.Fatalf("write replacement prefix: %v", err)
-	}
+	var replacement bytes.Buffer
+	replacement.WriteString(`{"seq":1,"kind":"history_replaced","payload":{"engine":"local","mode":"handoff","latest_rollback_candidate":{"user_message_seq":1,"candidate_page_end_byte":1},"items":[{"type":"other","raw":"`)
 	chunk := bytes.Repeat([]byte{'x'}, int(eventLogScanChunkSize))
 	for range 2048 {
-		if _, err := fp.Write(chunk); err != nil {
-			t.Fatalf("write replacement item: %v", err)
-		}
+		replacement.Write(chunk)
 	}
-	if _, err := fp.WriteString(`"}]}}` + "\n"); err != nil {
-		t.Fatalf("write replacement suffix: %v", err)
-	}
-	if _, err := fp.Write(append(newestLine, '\n')); err != nil {
-		t.Fatalf("write newest: %v", err)
-	}
-	if err := fp.Close(); err != nil {
-		t.Fatalf("close cursor fixture: %v", err)
-	}
-
-	cursor, err := OpenQuestionHistoryCursor(dir, 2)
-	if err != nil {
-		t.Fatalf("open cursor: %v", err)
-	}
-	defer func() { _ = cursor.Close() }()
-	record, err := cursor.Next(t.Context())
+	replacement.WriteString(`"}]}}`)
+	scanner := newQuestionHistoryTestScanner(replacement.Bytes(), newestLine)
+	record, err := scanner.next(t.Context())
 	if err != nil || record == nil || record.Seq() != 2 {
 		t.Fatalf("newest Next = %#v, %v", record, err)
 	}
-	record, err = cursor.Next(t.Context())
+	record, err = scanner.next(t.Context())
 	if err != nil || record != nil {
 		t.Fatalf("terminal Next = %#v, %v", record, err)
 	}
 }
 
 func TestQuestionHistoryCursorLargeIgnoredScalarAllocationIsSizeIndependent(t *testing.T) {
-	smallDir := writeQuestionHistoryCursorIgnoredRecord(t, 1<<10)
-	largeDir := writeQuestionHistoryCursorIgnoredRecord(t, 16<<20)
-	allocated := func(sessionDir string) uint64 {
+	small := newQuestionHistoryTestScanner(questionHistoryCursorIgnoredRecord(t, 1<<10))
+	large := newQuestionHistoryTestScanner(questionHistoryCursorIgnoredRecord(t, 16<<20))
+	allocated := func(scanner *questionHistoryScanner) uint64 {
 		runtime.GC()
 		var before runtime.MemStats
 		var after runtime.MemStats
 		runtime.ReadMemStats(&before)
-		cursor, err := OpenQuestionHistoryCursor(sessionDir, 2)
-		if err != nil {
-			t.Fatalf("open ignored-record cursor: %v", err)
-		}
-		record, nextErr := cursor.Next(t.Context())
-		closeErr := cursor.Close()
-		if nextErr != nil || closeErr != nil || record != nil {
+		record, nextErr := scanner.next(t.Context())
+		if nextErr != nil || record != nil {
 			t.Fatalf(
-				"consume ignored record: record=%#v next error=%v close error=%v",
+				"consume ignored record: record=%#v next error=%v",
 				record,
 				nextErr,
-				closeErr,
 			)
 		}
 		runtime.ReadMemStats(&after)
 		return after.TotalAlloc - before.TotalAlloc
 	}
-	smallAllocated := allocated(smallDir)
-	largeAllocated := allocated(largeDir)
+	smallAllocated := allocated(small)
+	largeAllocated := allocated(large)
 	if largeAllocated > smallAllocated+(1<<20) {
 		t.Fatalf(
 			"large ignored record allocated %d bytes vs small %d; want size-independent bounded allocation",
@@ -317,45 +282,39 @@ func TestEventRecordV2FieldValidationLargePayloadAllocationIsSizeIndependent(t *
 
 func TestQuestionHistoryCursorSurfacesOversizedLegacyDiscriminatorsWithSizeIndependentAllocation(t *testing.T) {
 	tests := []struct {
-		name  string
-		write func(t *testing.T, tokenBytes int) string
+		name string
+		line func(t *testing.T, tokenBytes int) []byte
 	}{
 		{
-			name:  "event field name",
-			write: writeQuestionHistoryCursorOversizedFieldName,
+			name: "event field name",
+			line: questionHistoryCursorOversizedFieldName,
 		},
 		{
-			name:  "tool name",
-			write: writeQuestionHistoryCursorOversizedToolName,
+			name: "tool name",
+			line: questionHistoryCursorOversizedToolName,
 		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			smallDir := test.write(t, 1<<20)
-			largeDir := test.write(t, 8<<20)
-			allocated := func(sessionDir string) uint64 {
+			small := newQuestionHistoryTestScanner(test.line(t, 1<<20))
+			large := newQuestionHistoryTestScanner(test.line(t, 8<<20))
+			allocated := func(scanner *questionHistoryScanner) uint64 {
 				runtime.GC()
 				var before runtime.MemStats
 				var after runtime.MemStats
 				runtime.ReadMemStats(&before)
-				cursor, err := OpenQuestionHistoryCursor(sessionDir, 2)
-				if err != nil {
-					t.Fatalf("open oversized-token cursor: %v", err)
-				}
-				_, nextErr := cursor.Next(t.Context())
-				closeErr := cursor.Close()
-				if nextErr == nil || closeErr != nil {
+				_, nextErr := scanner.next(t.Context())
+				if nextErr == nil {
 					t.Fatalf(
-						"consume oversized token: next error=%v close error=%v",
+						"consume oversized token: next error=%v",
 						nextErr,
-						closeErr,
 					)
 				}
 				runtime.ReadMemStats(&after)
 				return after.TotalAlloc - before.TotalAlloc
 			}
-			smallAllocated := allocated(smallDir)
-			largeAllocated := allocated(largeDir)
+			smallAllocated := allocated(small)
+			largeAllocated := allocated(large)
 			if largeAllocated > smallAllocated+(1<<20) {
 				t.Fatalf(
 					"large ignored token allocated %d bytes vs small %d; want size-independent bounded allocation",
@@ -528,15 +487,25 @@ func TestQuestionHistoryCursorReadsCompleteUnterminatedTail(t *testing.T) {
 }
 
 func TestQuestionHistoryCursorCancellationInterruptsLargeRecordScan(t *testing.T) {
-	dir := writeQuestionHistoryCursorIgnoredRecord(t, 4<<20)
-	cursor, err := OpenQuestionHistoryCursor(dir, 2)
-	if err != nil {
-		t.Fatalf("open cursor: %v", err)
-	}
-	defer func() { _ = cursor.Close() }()
+	scanner := newQuestionHistoryTestScanner(questionHistoryCursorIgnoredRecord(t, 4<<20))
 	ctx := &cancelDuringQuestionHistoryReadContext{Context: t.Context()}
-	if _, err := cursor.Next(ctx); !errors.Is(err, context.Canceled) {
+	if _, err := scanner.next(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("large-record scan error = %v, want context canceled", err)
+	}
+}
+
+func newQuestionHistoryTestScanner(lines ...[]byte) *questionHistoryScanner {
+	var content bytes.Buffer
+	for _, line := range lines {
+		content.Write(line)
+		content.WriteByte('\n')
+	}
+	return &questionHistoryScanner{
+		reader:         bytes.NewReader(content.Bytes()),
+		version:        EventLogVersionV2,
+		position:       int64(content.Len()),
+		maxHandoffs:    2,
+		historyWindows: 1,
 	}
 }
 
@@ -549,48 +518,22 @@ func questionHistoryCursorIgnoredRecord(t *testing.T, scalarBytes int) []byte {
 	return buffer.Bytes()
 }
 
-func writeQuestionHistoryCursorIgnoredRecord(t *testing.T, scalarBytes int) string {
+func questionHistoryCursorOversizedFieldName(t *testing.T, tokenBytes int) []byte {
 	t.Helper()
-	dir := t.TempDir()
-	writeRawVersionedEventLog(
-		t,
-		filepath.Join(dir, eventsFile),
-		EventLogVersionV2,
-		[][]byte{questionHistoryCursorIgnoredRecord(t, scalarBytes)},
-	)
-	return dir
-}
-
-func writeQuestionHistoryCursorOversizedFieldName(t *testing.T, tokenBytes int) string {
-	t.Helper()
-	dir := t.TempDir()
 	var line bytes.Buffer
 	line.WriteString(`{"seq":1,"kind":"message","`)
 	line.Write(bytes.Repeat([]byte{'x'}, tokenBytes))
 	line.WriteString(`":null,"payload":{"role":"user","content":[]}}`)
-	writeRawVersionedEventLog(
-		t,
-		filepath.Join(dir, eventsFile),
-		EventLogVersionV2,
-		[][]byte{line.Bytes()},
-	)
-	return dir
+	return line.Bytes()
 }
 
-func writeQuestionHistoryCursorOversizedToolName(t *testing.T, tokenBytes int) string {
+func questionHistoryCursorOversizedToolName(t *testing.T, tokenBytes int) []byte {
 	t.Helper()
-	dir := t.TempDir()
 	var line bytes.Buffer
 	line.WriteString(`{"seq":1,"kind":"tool_completed","payload":{"name":"`)
 	line.Write(bytes.Repeat([]byte{'x'}, tokenBytes))
 	line.WriteString(`","is_error":false}}`)
-	writeRawVersionedEventLog(
-		t,
-		filepath.Join(dir, eventsFile),
-		EventLogVersionV2,
-		[][]byte{line.Bytes()},
-	)
-	return dir
+	return line.Bytes()
 }
 
 func TestQuestionHistoryCursorSurfacesCompleteDecodeFailure(t *testing.T) {

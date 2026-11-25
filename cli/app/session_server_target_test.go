@@ -360,7 +360,7 @@ func TestConfiguredDaemonEnvironmentContextUsesSessionWorkspaceRootForCWD(t *tes
 		WorkspaceRoot:         workspace,
 		WorkspaceRootExplicit: true,
 		LoadOptions:           config.LoadOptions{Model: "gpt-6-sol"},
-	}, nil)
+	}, testsetup.OpenMemoryRecordStore(t, cfg.PersistenceRoot))
 
 	server := fixture.attachRemoteSessionServer(t, Options{WorkspaceRoot: workspace, WorkspaceRootExplicit: true}, newHeadlessAuthInteractor())
 

@@ -242,7 +242,7 @@ func TestStoppedHumanInputPublishesPendingWorkChangedWithoutBlockingList(t *test
 
 func pendingWorkTestEngine(t *testing.T, cfg Config) *Engine {
 	t.Helper()
-	return mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, tools.NewRegistry(), cfg)
+	return mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), cfg)
 }
 
 func pendingWorkTestHoldMaintenance(t *testing.T, engine *Engine) func() {

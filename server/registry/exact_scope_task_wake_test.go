@@ -62,7 +62,7 @@ func (p *exactScopeTaskWakeEvents) snapshot() []workflowcontract.Event {
 func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) {
 	persistenceRoot := t.TempDir()
 	workspaceRoot := t.TempDir()
-	persistence := sessiontest.NewPersistence()
+	persistence := sessiontest.NewMemoryPersistence(session.EventLogVersionV2)
 	store, err := session.Create(
 		persistenceRoot,
 		"exact-scope-test",
@@ -80,7 +80,7 @@ func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) 
 
 	settings := config.DefaultOnboardingSettings()
 	settings.Model = "gpt-6-sol"
-	settings = testsetup.WriteProviderSettings(t, persistenceRoot, settings)
+	settings = testsetup.ProviderSettings(settings)
 	filesystemContext, err := runtimewire.NewFilesystemContext(
 		workspaceRoot,
 		workspaceRoot,
@@ -104,6 +104,8 @@ func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) 
 	registry := NewRuntimeRegistry(nil).WithWorkflowEventPublisher(events.publish)
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
 		PersistenceRoot:   persistenceRoot,
+		OpenRunLog:        testsetup.OpenMemoryRunLog,
+		ConfigLoaders:     testsetup.StaticConfigLoaders(testsetup.ProgrammaticConfigAt(persistenceRoot, workspaceRoot, settings)),
 		ResourceLifecycle: registry,
 		StoreOptions:      persistence.Options(),
 	})

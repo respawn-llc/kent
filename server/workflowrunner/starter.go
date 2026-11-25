@@ -72,6 +72,7 @@ type StarterOptions struct {
 	RecordUsage                runtimewire.ConnectionUsageRecorder
 	ConnectionRotation         *launch.ConnectionRotation
 	WorkspaceConfigLoadOptions config.LoadOptions
+	ConfigLoaders              config.Loaders
 	Environment                func(string) (string, bool)
 	RuntimeClientFactory       runtimewire.RuntimeClientFactory
 	RuntimeAuthority           *sessionruntime.Authority
@@ -94,7 +95,7 @@ func NewStarter(cfg config.App, metadataStore *metadata.Store, store RuntimeStor
 		connectionRotation:   opts.ConnectionRotation,
 		environment:          opts.Environment,
 		cfg:                  cfg,
-		workspaceConfig:      chatcontext.NewFixedRootWorkspaceResolver(metadataStore, cfg.WorkspaceRoot, opts.WorkspaceConfigLoadOptions),
+		workspaceConfig:      chatcontext.NewFixedRootWorkspaceResolver(metadataStore, cfg.WorkspaceRoot, opts.WorkspaceConfigLoadOptions, opts.ConfigLoaders),
 		metadata:             metadataStore,
 		store:                store,
 		authManager:          authManager,

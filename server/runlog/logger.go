@@ -3,6 +3,7 @@ package runlog
 import (
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"slices"
@@ -18,33 +19,47 @@ import (
 
 type RunLogger struct {
 	mu                   sync.Mutex
-	fp                   *os.File
+	writer               io.Writer
+	closer               io.Closer
 	onDiagnostic         func(string)
 	reportedWriteFailure bool
 }
 
-func NewRunLogger(sessionDir string, onDiagnostic func(string)) (*RunLogger, error) {
+type OpenSink func(sessionDir string) (io.Writer, io.Closer, error)
+
+func openFileSink(sessionDir string) (io.Writer, io.Closer, error) {
 	fp, err := os.OpenFile(session.RunLogPath(sessionDir), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return &RunLogger{onDiagnostic: onDiagnostic}, nil
+			return nil, nil, nil
 		}
-		return nil, fmt.Errorf("open run log: %w", err)
+		return nil, nil, fmt.Errorf("open run log: %w", err)
 	}
-	return &RunLogger{fp: fp, onDiagnostic: onDiagnostic}, nil
+	return fp, fp, nil
+}
+
+func NewRunLogger(sessionDir string, onDiagnostic func(string), open OpenSink) (*RunLogger, error) {
+	if open == nil {
+		open = openFileSink
+	}
+	writer, closer, err := open(sessionDir)
+	if err != nil {
+		return nil, err
+	}
+	return &RunLogger{writer: writer, closer: closer, onDiagnostic: onDiagnostic}, nil
 }
 
 func (l *RunLogger) Close() error {
-	if l == nil || l.fp == nil {
+	if l == nil || l.closer == nil {
 		return nil
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.fp.Close()
+	return l.closer.Close()
 }
 
 func (l *RunLogger) Logf(format string, args ...any) {
-	if l == nil || l.fp == nil {
+	if l == nil || l.writer == nil {
 		return
 	}
 	line := fmt.Sprintf(format, args...)
@@ -56,7 +71,7 @@ func (l *RunLogger) Logf(format string, args ...any) {
 	stamp := time.Now().UTC().Format(time.RFC3339Nano)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if _, err := l.fp.WriteString(stamp + " " + line + "\n"); err != nil && !l.reportedWriteFailure {
+	if _, err := io.WriteString(l.writer, stamp+" "+line+"\n"); err != nil && !l.reportedWriteFailure {
 		l.reportedWriteFailure = true
 		if l.onDiagnostic != nil {
 			l.onDiagnostic(fmt.Sprintf("run log write failed; observability degraded: %v", err))

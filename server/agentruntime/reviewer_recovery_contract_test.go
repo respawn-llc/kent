@@ -17,7 +17,7 @@ func TestReviewerSkippedWhenNoToolCalls(t *testing.T) {
 }
 
 func TestAppendCommittedEntryRecordDoesNotMutateChatOnAppendFailure(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	var events []Event
 	engine := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t), Config{
 		Model:   "gpt-6-sol",

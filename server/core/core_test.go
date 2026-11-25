@@ -318,12 +318,6 @@ func TestNewRejectsSecondCoreForSamePersistenceRoot(t *testing.T) {
 		t.Fatalf("ResolveConfig: %v", err)
 	}
 	newCoreTestApp(t, resolved.Config, auth.EmptyState())
-	generatedSkillsRoot := filepath.Join(home, brand.ConfigDirName, ".generated", "skills")
-	if entries, err := os.ReadDir(generatedSkillsRoot); err != nil {
-		t.Fatalf("expected first core to seed generated skills: %v", err)
-	} else if len(entries) == 0 {
-		t.Fatal("expected first core to seed at least one generated skill")
-	}
 
 	authSupportB, err := serverbootstrap.BuildAuthSupport(t.Context(), resolved.Config.PersistenceRoot, auth.NewMemoryStore(auth.EmptyState()), func(string) (string, bool) { return "", false })
 	if err != nil {
@@ -821,7 +815,9 @@ func newCoreTestAppWithOptions(t *testing.T, cfg brand.App, state auth.State, op
 	if store == nil {
 		store = testsetup.OpenStore(t, cfg.PersistenceRoot)
 	}
-	cfg.Settings = testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, cfg.Settings)
+	if options.ConfigLoaders.Workspace == nil {
+		cfg.Settings = testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, cfg.Settings)
+	}
 	authSupport, err := serverbootstrap.BuildAuthSupport(t.Context(), cfg.PersistenceRoot, auth.NewMemoryStore(state), nil)
 	if err != nil {
 		t.Fatalf("BuildAuthSupport: %v", err)
@@ -834,6 +830,8 @@ func newCoreTestAppWithOptions(t *testing.T, cfg brand.App, state auth.State, op
 	appCore, err := NewWithContextOptions(t.Context(), cfg, authSupport, background, Options{
 		MetadataStore: store, RuntimeClientFactory: options.RuntimeClientFactory,
 		RootLease: options.RootLease, WorkspaceConfigLoadOptions: options.WorkspaceConfigLoadOptions,
+		ConfigLoaders: options.ConfigLoaders, GitInspector: options.GitInspector,
+		OpenRunLog: testsetup.OpenMemoryRunLog,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)

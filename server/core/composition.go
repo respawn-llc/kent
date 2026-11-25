@@ -29,6 +29,7 @@ import (
 	"core/server/projectview"
 	"core/server/promptcontrol"
 	"core/server/registry"
+	"core/server/runlog"
 	"core/server/runtimecontrol"
 	"core/server/runtimewire"
 	"core/server/serverstatus"
@@ -73,6 +74,9 @@ type Options struct {
 	RuntimeClientFactory       runtimewire.RuntimeClientFactory
 	RootLease                  *RootLockLease
 	WorkspaceConfigLoadOptions config.LoadOptions
+	ConfigLoaders              config.Loaders
+	GitInspector               *worktree.GitInspector
+	OpenRunLog                 runlog.OpenSink
 }
 
 func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serverbootstrap.AuthSupport, background *shelltool.Manager, opts Options) (*Core, error) {
@@ -93,10 +97,6 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 			_ = rootLease.Close()
 		}
 	}
-	if err := prompts.GeneratedSync(ctx, strings.TrimSpace(cfg.PersistenceRoot)); err != nil {
-		closeRootLeaseOnFailure()
-		return nil, fmt.Errorf("persistence bundle: generated support: %w", err)
-	}
 	metadataStore := opts.MetadataStore
 	if metadataStore != nil && metadataStore.PersistenceRoot() != cfg.PersistenceRoot {
 		closeRootLeaseOnFailure()
@@ -110,7 +110,7 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 			return nil, fmt.Errorf("persistence bundle: metadata store: %w", err)
 		}
 	}
-	workspaceConfigResolver := chatcontext.NewFixedRootWorkspaceResolver(metadataStore, cfg.WorkspaceRoot, opts.WorkspaceConfigLoadOptions)
+	workspaceConfigResolver := chatcontext.NewFixedRootWorkspaceResolver(metadataStore, cfg.WorkspaceRoot, opts.WorkspaceConfigLoadOptions, opts.ConfigLoaders)
 	if err := validateAuthBundleSupport(authSupport); err != nil {
 		closeRootLeaseOnFailure()
 		_ = metadataStore.Close()
@@ -141,6 +141,8 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 		},
 		RecordUsage:                   connectionRotation.RecordUsage,
 		ConnectionRotation:            connectionRotation,
+		ConfigLoaders:                 opts.ConfigLoaders,
+		OpenRunLog:                    opts.OpenRunLog,
 		Environment:                   authSupport.Environment,
 		WorkspaceMembership:           metadataStore,
 		ProjectWorkspaceContextReader: metadataStore,
@@ -227,7 +229,10 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 		},
 		metadataStore: metadataStore,
 	})
-	gitInspector := worktree.NewGitInspector(nil)
+	gitInspector := opts.GitInspector
+	if gitInspector == nil {
+		gitInspector = worktree.NewGitInspector(nil)
+	}
 	sessionWorkspaceRetargeter := sessionservice.NewSessionWorkspaceRetargeter(metadataStore, runtimeAuthority, runtimeRegistry, background)
 	worktreeService := worktree.NewService(metadataStore, gitInspector, runtimeAuthority, runtimeRegistry, background, worktree.ServiceOptions{
 		Operations:                    operationOwner,
@@ -310,6 +315,7 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 		RecordUsage:                connectionRotation.RecordUsage,
 		ConnectionRotation:         connectionRotation,
 		WorkspaceConfigLoadOptions: opts.WorkspaceConfigLoadOptions,
+		ConfigLoaders:              opts.ConfigLoaders,
 		Environment:                authSupport.Environment,
 		RuntimeClientFactory:       opts.RuntimeClientFactory,
 		RuntimeAuthority:           runtimeAuthority,

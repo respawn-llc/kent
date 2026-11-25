@@ -26,7 +26,7 @@ func TestThinkingForkPortability(t *testing.T) {
 				name += "/unsupported"
 			}
 			t.Run(name, func(t *testing.T) {
-				parent := mustCreateTestSession(t)
+				parent := mustCreateFileTestSession(t)
 				log := mustMaterializeTestEventLog(t, parent)
 				update := llm.PrepareResponsesInputItems([]llm.ResponseItem{{
 					Type: llm.ResponseItemTypeConfigurationUpdate, ConfigurationEffort: textutil.Value("high"),
@@ -78,7 +78,7 @@ func TestThinkingForkPortability(t *testing.T) {
 				if !supported {
 					model = "gpt-6-sol"
 				}
-				reopened := mustOpenTestSession(t, child.Dir())
+				reopened := mustOpenFileTestSession(t, child.Dir())
 				engine := mustNewTestEngine(t, reopened, client, tools.NewRegistry(), Config{
 					Model: model, ThinkingLevel: *reopened.Meta().ChatSettings.Thinking,
 				})

@@ -15,7 +15,7 @@ func TestClientInputIdentitySurvivesDeliveryAndReopen(t *testing.T) {
 	var first sync.Once
 	var mu sync.Mutex
 	var live []TranscriptCommittedRowFact
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &hookClient{
 		response: finalTextResponse("done"),
 		beforeReturn: func() error {
@@ -100,7 +100,7 @@ func TestClientInputIdentitySurvivesDeliveryAndReopen(t *testing.T) {
 	}
 	checkProjection(TranscriptCommittedRowFactsFromSnapshot(mustEngineNewestSegmentPage(t, engine).Snapshot))
 	pendingWorkTestNoError(t, engine.Close())
-	reopened := mustNewTestEngine(t, mustOpenTestSession(t, store.Dir()), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+	reopened := mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	checkProjection(TranscriptCommittedRowFactsFromSnapshot(mustEngineNewestSegmentPage(t, reopened).Snapshot))
 	checkProjection(mustNewestTranscriptFacts(t, reopened))
 }

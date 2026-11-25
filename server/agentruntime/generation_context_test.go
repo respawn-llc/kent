@@ -54,7 +54,7 @@ func TestPreparedCompactionRetainsHeadlessTransitionOnReopen(t *testing.T) {
 	for _, headless := range []bool{false, true} {
 		t.Run(fmt.Sprint(headless), func(t *testing.T) {
 			t.Parallel()
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			if err := store.SetHeadlessActive(!headless); err != nil {
 				t.Fatal(err)
 			}
@@ -75,7 +75,7 @@ func TestPreparedCompactionRetainsHeadlessTransitionOnReopen(t *testing.T) {
 				t.Fatal(err)
 			}
 			client := &fakeClient{responses: []llm.Response{finalOutputItemResponse("done")}}
-			reopened := mustNewTestEngine(t, mustOpenTestSession(t, store.Dir()), client, tools.NewRegistry(), Config{
+			reopened := mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), client, tools.NewRegistry(), Config{
 				Model: "gpt-6-sol", HeadlessMode: !headless,
 			})
 			if _, err := reopened.SubmitUserMessage(t.Context(), "continue"); err != nil {

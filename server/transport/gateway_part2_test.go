@@ -682,9 +682,9 @@ func TestGatewayProcessAccessWithoutProviderCredentials(t *testing.T) {
 }
 
 func TestGatewayRemoteResolveWorktreeCreateTarget(t *testing.T) {
-	appCore, server := newGatewayTestServer(t)
+	appCore, _ := newGatewayTestCoreWithStore(t, true, true, testsetup.OpenMemoryRecordStore, true, false)
+	server := newGatewayHTTPTestServer(t, appCore)
 	defer server.Close()
-	initGatewayGitWorkspace(t, appCore.Config().WorkspaceRoot)
 
 	store := createGatewayAuthoritativeSession(t, appCore)
 

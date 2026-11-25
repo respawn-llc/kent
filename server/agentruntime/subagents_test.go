@@ -294,7 +294,7 @@ func TestSubagentCatalogUsesSamePolicyOnBaseInjectionAndCompaction(t *testing.T)
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			cfg := Config{
 				Model:           "gpt-6-astra",
 				ThinkingLevel:   "medium",
@@ -383,7 +383,7 @@ func TestSubagentCatalogRemainsVisibleAcrossDepthPreservingSessionPathsAndLimits
 
 func TestSubagentCatalogIgnoresPersistedCallerTargetPolicyInBaseAndCompaction(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	current := "current"
 	if err := store.SetContinuationContext(session.ContinuationContext{AgentRole: &current}); err != nil {
 		t.Fatalf("SetContinuationContext: %v", err)
@@ -433,7 +433,7 @@ func TestSubagentCatalogIgnoresPersistedCallerTargetPolicyInBaseAndCompaction(t 
 func runtimeCatalogStoreForPath(t *testing.T, path string) *session.Store {
 	t.Helper()
 	root := t.TempDir()
-	parentAgent := mustCreateTestSessionAt(t, root)
+	parentAgent := mustCreateFileTestSessionAt(t, root)
 	source := mustCreateCatalogDerivedStore(t, root, parentAgent, session.SessionCreationSourceParentAgent)
 
 	switch path {
@@ -457,7 +457,7 @@ func runtimeCatalogStoreForPath(t *testing.T, path string) *session.Store {
 		}
 		return cloned
 	case "resumed":
-		return mustOpenTestSession(t, source.Dir())
+		return mustOpenFileTestSession(t, source.Dir())
 	default:
 		t.Fatalf("unknown catalog path %q", path)
 		return nil
@@ -493,7 +493,7 @@ func mustCreateCatalogDerivedStore(
 func TestCompactionReinjectsSubagentsMetaContext(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	workspace := t.TempDir()
-	store := mustCreateNamedTestSession(t, "ws", workspace)
+	store := mustCreateNamedFileTestSession(t, "ws", workspace)
 	settings := config.Settings{
 		Model:         "gpt-6-sol",
 		ThinkingLevel: "medium",
@@ -553,7 +553,7 @@ func TestCompactionReinjectedSkillsFollowCurrentPolicy(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store := mustCreateNamedTestSession(t, "ws", workspace)
+			store := mustCreateNamedFileTestSession(t, "ws", workspace)
 			eng := mustNewExecTestEngine(t, store, &fakeClient{}, Config{
 				Model:       "gpt-6-sol",
 				SkillPolicy: tt.policy,
@@ -584,7 +584,7 @@ func TestCompactionReinjectedSkillsFollowCurrentPolicy(t *testing.T) {
 func TestManualCompactionPersistsSubagentCatalogInCanonicalTranscript(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	workspace := t.TempDir()
-	store := mustCreateNamedTestSession(t, "ws", workspace)
+	store := mustCreateNamedFileTestSession(t, "ws", workspace)
 	settings := config.Settings{
 		Model:         "gpt-6-sol",
 		ThinkingLevel: "medium",

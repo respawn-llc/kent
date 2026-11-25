@@ -13,7 +13,7 @@ import (
 
 func TestHistoryReplacementLocatorsSurviveReopenAsOneBoundedBatch(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	events := make([]Event, 0, 16)
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
 		Model:   "gpt-6-sol",
@@ -75,7 +75,7 @@ func TestHistoryReplacementLocatorsSurviveReopenAsOneBoundedBatch(t *testing.T) 
 	if err := engine.Close(); err != nil {
 		t.Fatalf("close engine: %v", err)
 	}
-	reopened := mustNewTestEngine(t, mustOpenTestSession(t, store.Dir()), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+	reopened := mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	reopenedFacts := TranscriptCommittedRowFactsFromSnapshot(mustEngineNewestSegmentPage(t, reopened).Snapshot)
 	if len(reopenedFacts) != len(live) {
 		t.Fatalf("reopened facts = %+v, live facts = %+v", reopenedFacts, live)
@@ -99,7 +99,7 @@ func TestHistoryReplacementLocatorsSurviveReopenAsOneBoundedBatch(t *testing.T) 
 }
 
 func TestHandoffContextPayloadAgreesAcrossPageAndHydration(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	var messages []llm.Message
 	for _, kind := range []llm.MessageType{
@@ -126,7 +126,7 @@ func TestHandoffContextPayloadAgreesAcrossPageAndHydration(t *testing.T) {
 
 func TestHistoryReplacementLocatorsSkipFilteredToolCallEntries(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	events := make([]Event, 0, 16)
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
 		Model:   "gpt-6-sol",
@@ -169,7 +169,7 @@ func TestHistoryReplacementLocatorsSkipFilteredToolCallEntries(t *testing.T) {
 }
 
 func TestHistoryReplacementEmissionReturnsMissingOrdinalError(t *testing.T) {
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	err := engine.emitProjectedHistoryReplacementEntriesRaw(
 		runtimeTestStepID("step-1"),
 		0,

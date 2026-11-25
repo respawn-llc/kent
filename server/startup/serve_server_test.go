@@ -141,12 +141,7 @@ func newMemoryServeTestServer(t *testing.T, request Request, store *metadata.Sto
 		if _, err := store.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot); err != nil {
 			t.Fatal(err)
 		}
-		background, err := serverbootstrap.BuildShellManager(cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = background.Close() })
-		appCore, err := corepkg.NewWithContextOptions(t.Context(), cfg, authSupport, background, corepkg.Options{
+		appCore, err := startCore(t.Context(), cfg, authSupport, corepkg.Options{
 			MetadataStore: store, RootLease: lease, WorkspaceConfigLoadOptions: req.LoadOptions,
 		})
 		if err != nil {
@@ -182,6 +177,12 @@ func TestConfiguredServerRetainsExclusiveRootOwnership(t *testing.T) {
 	first := startServeTestServer(t, request)
 
 	cfg := loadServeTestConfig(t, request)
+	generatedSkillsRoot := filepath.Join(cfg.PersistenceRoot, ".generated", "skills")
+	if entries, err := os.ReadDir(generatedSkillsRoot); err != nil {
+		t.Fatalf("expected startup to seed generated skills: %v", err)
+	} else if len(entries) == 0 {
+		t.Fatal("expected startup to seed at least one generated skill")
+	}
 	competing, err := corepkg.AcquireRootLock(cfg.PersistenceRoot)
 	if competing != nil {
 		_ = competing.Close()

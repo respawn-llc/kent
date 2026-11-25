@@ -389,20 +389,13 @@ func (d *startupGatewayDependencies) activate(ctx context.Context, resp *onboard
 		panicOnMetadataMigrationFailure(err)
 		return d.activationError(resp, err)
 	}
-	background, err := serverbootstrap.BuildShellManager(refreshed.Config)
-	if err != nil {
-		return d.activationError(resp, err)
-	}
-	appCore, err := core.NewWithContextOptions(
+	appCore, err := startCore(
 		ctx,
 		refreshed.Config,
 		d.authSupport,
-		background,
 		coreOptionsForBootstrap(d.bootstrap, d.rootLease),
 	)
 	if err != nil {
-		_ = background.Close()
-		panicOnMetadataMigrationFailure(err)
 		return d.activationError(resp, err)
 	}
 	d.rootLease = nil

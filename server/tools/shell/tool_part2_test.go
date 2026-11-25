@@ -1,19 +1,83 @@
 package shell
 
 import (
+	"bytes"
 	"context"
 	"core/internal/testharness/postprocessfixture"
 	"core/internal/testharness/testsetup"
 	"core/server/tools/shell/postprocess"
 	"core/shared/config"
+	"core/shared/runtimeids"
 	"encoding/json"
+	"io"
+	"sync"
 	"testing"
 	"time"
 )
 
-func runCompletionNoticeTest(t *testing.T, execID string, command string, pollID string, pollYieldMS int) (*Manager, <-chan Event) {
+type memoryShellCapture struct {
+	mu   sync.Mutex
+	data bytes.Buffer
+}
+
+func (c *memoryShellCapture) Write(data []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.data.Write(data)
+}
+
+func (*memoryShellCapture) Sync() error                       { return nil }
+func (*memoryShellCapture) Close() error                      { return nil }
+func (c *memoryShellCapture) Destination() captureDestination { return c }
+func (*memoryShellCapture) FilePath() *string                 { return nil }
+
+func (c *memoryShellCapture) Open() (io.ReadCloser, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return io.NopCloser(bytes.NewReader(bytes.Clone(c.data.Bytes()))), nil
+}
+
+func (c *memoryShellCapture) Release() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.data = bytes.Buffer{}
+}
+
+func (*memoryShellCapture) RetainCompletion(output string) (completionArtifact, error) {
+	return &memoryCompletionArtifact{output: output}, nil
+}
+
+type memoryCompletionArtifact struct{ output string }
+
+func (c *memoryCompletionArtifact) Read() (string, error) { return c.output, nil }
+func (c *memoryCompletionArtifact) Release()              { c.output = "" }
+
+func newMemoryCaptureShellTestManager(t *testing.T) *Manager {
 	t.Helper()
 	manager := newShellTestManager(t, 50*time.Millisecond)
+	manager.prepareCapture = func(runtimeids.SessionIdentity) (captureSlotOpener, error) {
+		return func(string) (outputCapture, error) { return new(memoryShellCapture), nil }, nil
+	}
+	return manager
+}
+
+func startLargeShellCapture(t *testing.T, manager *Manager, owner, workdir, command string, keepInput bool) processResult {
+	t.Helper()
+	started, err := manager.start(t.Context(), ExecRequest{
+		OwnerSessionShortID: testsetup.ShellLogSessionShortID(t),
+		OwnerSessionID:      owner,
+		Postprocessor:       postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeBuiltin}),
+		Command:             []string{"/bin/sh", "-c", command}, Workdir: workdir,
+		YieldTime: 50 * time.Millisecond, MaxOutputChars: 16_000, KeepStdinOpen: keepInput,
+	})
+	if err != nil || started.ToolError != "" || !started.Backgrounded {
+		t.Fatalf("start background capture: %+v, %v", started, err)
+	}
+	return started
+}
+
+func runCompletionNoticeTest(t *testing.T, manager *Manager, execID string, command string, pollID string, pollYieldMS int) <-chan Event {
+	t.Helper()
 	events := make(chan Event, 2)
 	manager.SetEventHandler(func(evt Event) bool {
 		if evt.Type == EventCompleted || evt.Type == EventKilled {
@@ -39,11 +103,12 @@ func runCompletionNoticeTest(t *testing.T, execID string, command string, pollID
 	if pollResult.IsError {
 		t.Fatalf("unexpected write_stdin error: %s", string(pollResult.Output))
 	}
-	return manager, events
+	return events
 }
 
 func TestWriteStdinCompletionLeavesBackgroundNoticeEventUnsuppressed(t *testing.T) {
-	manager, events := runCompletionNoticeTest(t, "bg-1", "sleep 0.15; echo done", "bg-2", 15_000)
+	manager := newShellTestManager(t, 50*time.Millisecond)
+	events := runCompletionNoticeTest(t, manager, "bg-1", "sleep 0.15; echo done", "bg-2", 15_000)
 
 	select {
 	case evt := <-events:
@@ -57,13 +122,18 @@ func TestWriteStdinCompletionLeavesBackgroundNoticeEventUnsuppressed(t *testing.
 }
 
 func TestWriteStdinFallbackCompletionLeavesBackgroundNoticeEventUnsuppressed(t *testing.T) {
-	manager, events := runCompletionNoticeTest(
-		t,
-		"bg-large-1",
-		"sleep 0.15; dd if=/dev/zero bs=1048576 count=3 2>/dev/null | tr '\\000' x",
-		"bg-large-2",
-		15_000,
-	)
+	manager := newMemoryCaptureShellTestManager(t)
+	events := make(chan processEvent, 1)
+	manager.setProcessEventHandler(func(_ processSnapshot, event processEvent) bool {
+		if event.Type == EventCompleted || event.Type == EventKilled {
+			events <- event
+		}
+		return true
+	})
+	started := startLargeShellCapture(t, manager, "bg-large", t.TempDir(), "sleep 0.15; dd if=/dev/zero bs=1048576 count=3 2>/dev/null | tr '\\000' x", false)
+	if poll, err := manager.writeStdin(t.Context(), WriteRequest{SessionID: started.SessionID, YieldTime: 15 * time.Second}); err != nil || poll.ToolError != "" {
+		t.Fatalf("harvest fallback completion: %+v, %v", poll, err)
+	}
 
 	select {
 	case evt := <-events:

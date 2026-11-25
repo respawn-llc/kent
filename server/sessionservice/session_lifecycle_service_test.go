@@ -150,10 +150,10 @@ func newTestGlobalSessionLifecycleService(t *testing.T, root string, authority *
 	return NewGlobalSessionLifecycleService(root, authority, metadata, owner)
 }
 
-func createPersistedSession(t *testing.T) (string, string, *session.Store, *metadata.Store) {
+func createPersistedSession(t *testing.T, openStore func(testing.TB, string) *metadata.Store) (string, string, *session.Store, *metadata.Store) {
 	t.Helper()
 	persistenceRoot := t.TempDir()
-	sessionServiceTestPersistence := testsetup.OpenStore(t, persistenceRoot)
+	sessionServiceTestPersistence := openStore(t, persistenceRoot)
 	workspace := t.TempDir()
 	binding, err := sessionServiceTestPersistence.RegisterWorkspaceBinding(t.Context(), workspace)
 	if err != nil {
@@ -196,7 +196,7 @@ func createAuthoritativeSessionLifecycleSession(t *testing.T, workspaceRoot stri
 }
 
 func TestServiceGetInitialInputPrefersStoredDraft(t *testing.T) {
-	root, _, store, sessionServiceTestPersistence := createPersistedSession(t)
+	root, _, store, sessionServiceTestPersistence := createPersistedSession(t, testsetup.OpenMemoryRecordStore)
 	if err := store.SetInputDraft("draft from store", nil); err != nil {
 		t.Fatalf("set input draft: %v", err)
 	}
@@ -231,7 +231,7 @@ func TestServiceGetInitialInputOverrideReturnsOnlyExactTransitionInput(t *testin
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			root, _, store, sessionServiceTestPersistence := createPersistedSession(t)
+			root, _, store, sessionServiceTestPersistence := createPersistedSession(t, testsetup.OpenMemoryRecordStore)
 			if err := store.SetName(textutil.Value("parent session")); err != nil {
 				t.Fatalf("persist parent session: %v", err)
 			}
@@ -274,7 +274,7 @@ func TestServiceGetInitialInputAllowsEmptySessionID(t *testing.T) {
 }
 
 func TestServicePersistInputDraftWritesBySessionID(t *testing.T) {
-	root, _, store, sessionServiceTestPersistence := createPersistedSession(t)
+	root, _, store, sessionServiceTestPersistence := createPersistedSession(t, testsetup.OpenStore)
 	if err := store.SetName(textutil.Value("session name")); err != nil {
 		t.Fatalf("set session name: %v", err)
 	}
@@ -303,7 +303,7 @@ func TestServicePersistInputDraftWritesBySessionID(t *testing.T) {
 }
 
 func TestPromoteDormantSubagentWithoutRuntime(t *testing.T) {
-	root, container, parent, persistence := createPersistedSession(t)
+	root, container, parent, persistence := createPersistedSession(t, testsetup.OpenStore)
 	child, err := session.Create(container, "child", parent.Meta().WorkspaceRoot, sessioncontract.SessionCategorySubagent, persistence.AuthoritativeSessionStoreOptions()...)
 	if err != nil {
 		t.Fatal(err)
@@ -338,7 +338,7 @@ func TestPromoteDormantSubagentWithoutRuntime(t *testing.T) {
 }
 
 func TestServiceRestoresAndClearsProtectedDraft(t *testing.T) {
-	_, containerDir, store, sessionServiceTestPersistence := createPersistedSession(t)
+	_, containerDir, store, sessionServiceTestPersistence := createPersistedSession(t, testsetup.OpenMemoryRecordStore)
 	service := newTestSessionLifecycleService(t, containerDir, sessionServiceTestPersistence)
 	protected := "draft A"
 	request := &sessionlaunchpb.SessionPersistInputDraftRequest{
@@ -438,7 +438,7 @@ func TestServiceRetargetSessionWorkspaceRequiresRetargeter(t *testing.T) {
 }
 
 func TestServicePersistInputDraftPersistsAndDedupes(t *testing.T) {
-	root, _, store, sessionServiceTestPersistence := createPersistedSession(t)
+	root, _, store, sessionServiceTestPersistence := createPersistedSession(t, testsetup.OpenStore)
 	if err := store.SetName(textutil.Value("session name")); err != nil {
 		t.Fatalf("set session name: %v", err)
 	}
@@ -477,7 +477,7 @@ func TestServiceResolveTransitionOpenSessionRequiresTarget(t *testing.T) {
 }
 
 func TestServiceResolveTransitionOpenSessionAuthorizesProvenanceTargetAndReturnsBinding(t *testing.T) {
-	root, containerDir, parent, sessionServiceTestPersistence := createPersistedSession(t)
+	root, containerDir, parent, sessionServiceTestPersistence := createPersistedSession(t, testsetup.OpenMemoryRecordStore)
 	child, err := session.NewLazy(
 		containerDir,
 		"workspace-x",
@@ -547,7 +547,7 @@ func TestServiceResolveTransitionOpenSessionAuthorizesProvenanceTargetAndReturns
 }
 
 func TestServiceResolveTransitionOpenSessionRejectsNonProvenanceTargetBeforeResolution(t *testing.T) {
-	root, containerDir, parent, sessionServiceTestPersistence := createPersistedSession(t)
+	root, containerDir, parent, sessionServiceTestPersistence := createPersistedSession(t, testsetup.OpenMemoryRecordStore)
 	child, err := session.NewLazy(
 		containerDir,
 		"workspace-x",
@@ -992,7 +992,7 @@ func TestServiceResolveTransitionForkRollbackActivatesChildInPreservedWorktree(t
 }
 
 func TestServiceResolveTransitionForkRollbackRejectsInvalidTargetToken(t *testing.T) {
-	root, _, store, sessionServiceTestPersistence := createPersistedSession(t)
+	root, _, store, sessionServiceTestPersistence := createPersistedSession(t, testsetup.OpenMemoryRecordStore)
 	appendSessionMessage(t, store, "step-1", session.MessageRoleUser, "u1")
 	appendSessionMessage(t, store, "step-1", session.MessageRoleAssistant, "a1")
 
@@ -1011,7 +1011,7 @@ func TestServiceResolveTransitionForkRollbackRejectsInvalidTargetToken(t *testin
 
 func TestServiceGetInitialInputResolvesSessionAcrossProjects(t *testing.T) {
 	root := t.TempDir()
-	sessionServiceTestPersistence := testsetup.OpenStore(t, root)
+	sessionServiceTestPersistence := testsetup.OpenMemoryRecordStore(t, root)
 	workspace := t.TempDir()
 	binding, err := sessionServiceTestPersistence.RegisterWorkspaceBinding(t.Context(), workspace)
 	if err != nil {
@@ -1044,7 +1044,7 @@ func TestServiceGetInitialInputResolvesSessionAcrossProjects(t *testing.T) {
 
 func TestServicePersistInputDraftResolvesSessionAcrossProjects(t *testing.T) {
 	root := t.TempDir()
-	sessionServiceTestPersistence := testsetup.OpenStore(t, root)
+	sessionServiceTestPersistence := testsetup.OpenMemoryRecordStore(t, root)
 	workspace := t.TempDir()
 	binding, err := sessionServiceTestPersistence.RegisterWorkspaceBinding(t.Context(), workspace)
 	if err != nil {

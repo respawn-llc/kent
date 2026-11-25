@@ -2,6 +2,7 @@ package sessionruntime
 
 import (
 	"context"
+	"core/internal/testharness/testsetup"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -92,6 +93,8 @@ func newSupervisorTurnHarnessContext(t *testing.T, ctx context.Context, addition
 		t.Fatal(err)
 	}
 	h.authority = NewAuthority(AuthorityOptions{
+		ConfigLoaders:                 fixture.loaders,
+		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		PersistenceRoot:               fixture.config.PersistenceRoot,
 		WorkspaceMembership:           fixture.metadata,
 		ProjectWorkspaceContextReader: fixture.metadata,

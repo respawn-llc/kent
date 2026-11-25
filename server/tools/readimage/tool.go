@@ -152,37 +152,51 @@ func (t *Tool) Call(ctx context.Context, c tools.Call) (tools.Result, error) {
 	if err != nil {
 		return tools.ErrorResult(c, err.Error()), nil
 	}
-	if strings.EqualFold(filepath.Ext(resolvedPath), ".pdf") && info.Size() > maxFileSizeBytes {
-		return tools.ErrorResult(c, fmt.Sprintf("file %q is too large (%d bytes). max supported size is %d bytes (800 KiB). compress the image or PDF and try again", resolvedPath, info.Size(), maxFileSizeBytes)), nil
-	}
-	if in.Raw && info.Size() > maxFileSizeBytes {
-		return tools.ErrorResult(c, fmt.Sprintf("file %q is too large (%d bytes). max supported size is %d bytes (800 KiB). compress the image or PDF and try again", resolvedPath, info.Size(), maxFileSizeBytes)+". raw=true bypasses compression and postprocessing, but the 800 KiB cap still applies; retry without raw=true to allow optimization"), nil
-	}
-	if info.Size() > maxOriginalRasterSizeBytes {
-		return tools.ErrorResult(c, fmt.Sprintf("file %q is too large (%d bytes). max readable size is %d bytes (10 MiB). resize or compress the image or PDF and try again", resolvedPath, info.Size(), maxOriginalRasterSizeBytes)), nil
+	if err := validateAttachmentInputSize(resolvedPath, info.Size(), in.Raw); err != nil {
+		return tools.ErrorResult(c, err.Error()), nil
 	}
 
 	data, err := imagefileio.Read(ctx, resolvedPath, maxOriginalRasterSizeBytes)
 	if err != nil {
 		return tools.ErrorResult(c, fmt.Sprintf("unable to read file at %q: %v", resolvedPath, err)), nil
 	}
-	if strings.EqualFold(filepath.Ext(resolvedPath), ".pdf") && int64(len(data)) > maxFileSizeBytes {
-		return tools.ErrorResult(c, fmt.Sprintf("file %q is too large (%d bytes). max supported size is %d bytes (800 KiB). compress the image or PDF and try again", resolvedPath, int64(len(data)), maxFileSizeBytes)), nil
+	return t.prepareAttachment(c, resolvedPath, data, in.Raw)
+}
+
+func validateAttachmentInputSize(path string, size int64, raw bool) error {
+	pdf := strings.EqualFold(filepath.Ext(path), ".pdf")
+	if (pdf || raw) && size > maxFileSizeBytes {
+		message := attachmentSizeMessage(path, size)
+		if raw && !pdf {
+			message += ". raw=true bypasses compression and postprocessing, but the 800 KiB cap still applies; retry without raw=true to allow optimization"
+		}
+		return errors.New(message)
 	}
-	if in.Raw && int64(len(data)) > maxFileSizeBytes {
-		return tools.ErrorResult(c, fmt.Sprintf("file %q is too large (%d bytes). max supported size is %d bytes (800 KiB). compress the image or PDF and try again", resolvedPath, int64(len(data)), maxFileSizeBytes)+". raw=true bypasses compression and postprocessing, but the 800 KiB cap still applies; retry without raw=true to allow optimization"), nil
+	if size > maxOriginalRasterSizeBytes {
+		return fmt.Errorf("file %q is too large (%d bytes). max readable size is %d bytes (10 MiB). resize or compress the image or PDF and try again", path, size, maxOriginalRasterSizeBytes)
+	}
+	return nil
+}
+
+func attachmentSizeMessage(path string, size int64) string {
+	return fmt.Sprintf("file %q is too large (%d bytes). max supported size is %d bytes (800 KiB). compress the image or PDF and try again", path, size, maxFileSizeBytes)
+}
+
+func (t *Tool) prepareAttachment(c tools.Call, resolvedPath string, data []byte, raw bool) (tools.Result, error) {
+	if err := validateAttachmentInputSize(resolvedPath, int64(len(data)), raw); err != nil {
+		return tools.ErrorResult(c, err.Error()), nil
 	}
 	mimeType := detectFileMIME(resolvedPath, data)
-	contentData, contentMIME, prepareErr := prepareFileForAttachment(resolvedPath, mimeType, data, in.Raw)
+	contentData, contentMIME, prepareErr := prepareFileForAttachment(resolvedPath, mimeType, data, raw)
 	if prepareErr != nil {
 		return tools.ErrorResult(c, prepareErr.Error()), nil
 	}
 	if int64(len(contentData)) > maxFileSizeBytes {
-		return tools.ErrorResult(c, fmt.Sprintf("file %q is too large (%d bytes). max supported size is %d bytes (800 KiB). compress the image or PDF and try again", resolvedPath, int64(len(contentData)), maxFileSizeBytes)), nil
+		return tools.ErrorResult(c, attachmentSizeMessage(resolvedPath, int64(len(contentData)))), nil
 	}
 
 	detail := "auto"
-	if in.Raw && t.rawImageOriginalDetail != nil && t.rawImageOriginalDetail() {
+	if raw && t.rawImageOriginalDetail != nil && t.rawImageOriginalDetail() {
 		detail = "original"
 	}
 	items, buildErr := buildContentItemsForFile(resolvedPath, contentMIME, contentData, detail)

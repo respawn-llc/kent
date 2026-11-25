@@ -14,7 +14,7 @@ import (
 
 func TestCurrentEventLogRejectsUnsupportedCacheDigestVersion(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	_, _, err := appendTestEvent(t, store, "legacy-request", persistedCacheRequestObserved{
 		DigestVersion: 999,
 		CacheKey:      "cache-key-1",
@@ -29,7 +29,7 @@ func TestCurrentEventLogRejectsUnsupportedCacheDigestVersion(t *testing.T) {
 
 func TestGenerateWithRetryClient_DoesNotInventCompactionCauseWithoutPriorLineageOnReopen(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	if _, _, err := appendTestEvent(t, store, "legacy-compact", historyReplacementPayload{
 		Engine: "local",
 		Mode:   string(compactionModeManual),

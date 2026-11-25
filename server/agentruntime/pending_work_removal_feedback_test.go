@@ -36,7 +36,7 @@ func TestRemovedPendingOperationProducesNoFailureFeedback(t *testing.T) {
 			client := &fakeCompactionClient{}
 			var mu sync.Mutex
 			var events []Event
-			engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{
+			engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{
 				Model: "gpt-6-sol", CompactionMode: "local",
 				OnEvent: func(event Event) {
 					mu.Lock()

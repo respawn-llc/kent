@@ -82,7 +82,7 @@ func TestCompactAndContinuePreservesAccountDespiteChangedAssignmentOrder(t *test
 		return server
 	}
 	endpointA, endpointB := proxy("a", a.URL()), proxy("b", b.URL())
-	f := newCurrentNodeRunnerFixture(t)
+	f := newCurrentNodeRunnerFixtureWithLoadOptions(t, config.LoadOptions{})
 	cfg := &f.starter.cfg
 	cfg.Settings.Model = "gpt-6-sol"
 	cfg.Settings.CompactionMode = config.CompactionModeNone
@@ -111,7 +111,7 @@ func TestCompactAndContinuePreservesAccountDespiteChangedAssignmentOrder(t *test
 		role.Settings.Model = "gpt-6-sol"
 		cfg.Settings.Subagents[roleName] = role
 	}
-	writeCurrentNodeConfig(t, *cfg)
+	f.changeConfig(t, *cfg)
 	f.starter.runtimeClientFactory = nil
 	workflowID := createCurrentNodeTwoStepWorkflowWithTransition(t, f.store, "Sticky Connection dispatch",
 		currentNodeWorkflowStep{kind: workflow.NodeKindAgent, role: "coder", prompt: "Complete.", completionMode: string(config.WorkflowCompletionModeUnstructured)},
@@ -130,7 +130,7 @@ func TestCompactAndContinuePreservesAccountDespiteChangedAssignmentOrder(t *test
 		}
 	}
 	cfg.Settings.CompactionMode = config.CompactionModeLocal
-	writeCurrentNodeConfig(t, *cfg)
+	f.changeConfig(t, *cfg)
 	if _, err := f.controller.ApplyPendingApproval(t.Context(), approval.ID); err != nil {
 		t.Fatalf("apply compact-and-continue Approval: %v", err)
 	}
@@ -221,7 +221,7 @@ func TestDirectCompactAndContinueTaskInterruptPreservesOutgoingConfiguration(t *
 	}
 	f := newCurrentNodeRunnerFixtureWithClient(t, client)
 	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNative
-	writeCurrentNodeConfig(t, f.starter.cfg)
+	f.changeConfig(t, f.starter.cfg)
 	configureCompactionThinking(t, f)
 	var once sync.Once
 	unblock := func() { once.Do(func() { close(client.release) }) }
@@ -296,7 +296,7 @@ func prepareLazyCompactionApproval(t *testing.T, client currentNodeRunnerClient)
 	// Enable compaction only after outgoing completion to exercise an
 	// un-precompacted Session at the lazy continuation boundary.
 	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNone
-	writeCurrentNodeConfig(t, f.starter.cfg)
+	f.changeConfig(t, f.starter.cfg)
 	configureCompactionThinking(t, f)
 	task := f.createTask(t, createCurrentNodeThreeStepWorkflow(
 		t, f.store, "Lazy compaction configuration",
@@ -308,7 +308,7 @@ func prepareLazyCompactionApproval(t *testing.T, client currentNodeRunnerClient)
 	approval := f.waitForPendingApproval(t, task.ID)
 	f.waitForTaskQuiescence(t, task.ID)
 	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNative
-	writeCurrentNodeConfig(t, f.starter.cfg)
+	f.changeConfig(t, f.starter.cfg)
 	return f, approval
 }
 
@@ -331,8 +331,8 @@ func configureCompactionThinking(t *testing.T, f *currentNodeRunnerFixture) {
 
 		f.starter.cfg.Settings.Subagents[role] = settings
 	}
-	f.starter.cfg.Settings = testsetup.WriteProviderSettings(t, f.cfg.PersistenceRoot, f.starter.cfg.Settings)
-	writeCurrentNodeConfig(t, f.starter.cfg)
+	f.starter.cfg.Settings = testsetup.ProviderSettings(f.starter.cfg.Settings)
+	f.changeConfig(t, f.starter.cfg)
 }
 
 func TestLazyCompactAndContinueFailureRetainsOutgoingConfiguration(t *testing.T) {

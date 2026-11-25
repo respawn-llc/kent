@@ -129,7 +129,7 @@ func (c *fakeTaskAwarenessSource) TaskAwareness(context.Context, workflow.TaskID
 }
 
 func TestSubmitWorkflowTurnFlushesTerminalBackgroundNotice(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	controller := &fakeWorkflowController{}
 	client := &hookClient{response: commentaryResponse(
 		"complete",
@@ -168,7 +168,7 @@ func TestSubmitWorkflowTurnReturnsCompletionDiagnosticWithoutTurnFailure(t *test
 	controller := &fakeWorkflowController{completionDiagnostic: diagnostic}
 	engine := mustNewWorkflowTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		&fakeClient{responses: []llm.Response{commentaryResponse(
 			"complete",
 			completeNodeCall("call_complete", json.RawMessage(`{"commentary":"complete","summary":"done"}`)),
@@ -231,7 +231,7 @@ func TestWorkflowCompletionSourcesReturnCanonicalExactTerminalSnapshot(t *testin
 			cfg.Controller = controller
 			engine := mustNewWorkflowTestEngine(
 				t,
-				mustCreateTestSession(t),
+				mustCreateFileTestSession(t),
 				&fakeClient{responses: []llm.Response{test.response}},
 				cfg,
 				Config{},
@@ -423,7 +423,7 @@ func compatibleCommentaryResponse(content string, toolCalls ...llm.ToolCall) llm
 
 func TestPhaseProtocolRejectsInconsistentProviderAndLegacyPhaseFacts(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{
 		caps: compatibleResponsesCapabilities(),
 		responses: []llm.Response{{
@@ -661,7 +661,7 @@ func testAcceptedLiveWorkflowSteeringToolChoice(t *testing.T, useAutomaticToolCh
 
 func TestWorkflowModePromptInjectedWithoutHeadlessOrUserPrompt(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	controller := &fakeWorkflowController{}
 	client := &fakeClient{responses: []llm.Response{commentaryResponse("complete",
 		llm.ToolCall{
@@ -699,7 +699,7 @@ func TestWorkflowModePromptInjectedWithoutHeadlessOrUserPrompt(t *testing.T) {
 
 func TestWorkflowModePromptResumedCurrentNodeMessageSkipsTaskAwarenessQueryAndRewrite(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	counter := &fakeTaskAwarenessSource{awareness: workflowruntime.TaskAwareness{CommentCount: 2, UnsatisfiedDependencyCount: 1}}
 	workflowCfg := testWorkflowConfig(&fakeWorkflowController{}, config.WorkflowCompletionModeTool)
 	workflowCfg.TaskAwarenessSource = counter
@@ -737,7 +737,7 @@ func TestWorkflowModePromptResumedCurrentNodeMessageSkipsTaskAwarenessQueryAndRe
 
 func TestWorkflowModePromptResumeRestoresMissingCurrentNodeAssignmentBeforeModelRequest(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	if _, _, err := appendTestEvent(t, store, "seed", llm.Message{
 		Role:        llm.RoleDeveloper,
 		MessageType: textutil.Value(llm.MessageTypeAgentsMD),
@@ -811,7 +811,7 @@ func TestWorkflowModePromptResumeRetriesAssignmentPersistenceBeforeProvider(t *t
 	t.Parallel()
 	cause := errors.New("workflow assignment persistence failed")
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-	store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	if _, _, err := appendTestEvent(t, store, "seed", llm.Message{
 		Role:        llm.RoleDeveloper,
 		MessageType: textutil.Value(llm.MessageTypeAgentsMD),
@@ -869,7 +869,7 @@ func TestWorkflowModePromptResumeRetriesAssignmentPersistenceBeforeProvider(t *t
 
 func TestWorkflowModePromptSameNodeReentryRefreshesAssignment(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	counter := &fakeTaskAwarenessSource{awareness: workflowruntime.TaskAwareness{CommentCount: 2, UnsatisfiedDependencyCount: 1}}
 	workflowCfg := testWorkflowConfig(&fakeWorkflowController{}, config.WorkflowCompletionModeTool)
 	workflowCfg.TaskAwarenessSource = counter
@@ -902,7 +902,7 @@ func TestWorkflowModeInitialAssignmentQueriesTaskAwarenessOnlyForNewInstructions
 	}}
 	workflowCfg := testWorkflowConfig(&fakeWorkflowController{}, config.WorkflowCompletionModeTool)
 	workflowCfg.TaskAwarenessSource = source
-	eng := mustNewWorkflowTestEngine(t, mustCreateTestSession(t), &fakeClient{}, workflowCfg, Config{})
+	eng := mustNewWorkflowTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, workflowCfg, Config{})
 
 	initialStepID := runtimeTestStepID("initial")
 	if err := runTestActiveStep(eng, initialStepID, func() error {
@@ -1016,7 +1016,7 @@ func TestWorkflowShellAndUnstructuredModesOmitDynamicCompletionMetadata(t *testi
 
 func TestWorkflowMixedCompleteNodeRunsSideEffects(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	sideEffect := &countingTool{name: toolspec.ToolExecCommand}
 	controller := &fakeWorkflowController{}
 	client := &fakeClient{responses: []llm.Response{
@@ -1044,7 +1044,7 @@ func TestWorkflowMixedCompleteNodeRunsSideEffects(t *testing.T) {
 
 func TestWorkflowTerminalCompleteNodePersistsHostedToolResults(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	controller := &fakeWorkflowController{}
 	client := &fakeClient{responses: []llm.Response{{
 		Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("complete"), Phase: textutil.Value(llm.MessagePhaseFinal)},
@@ -1103,7 +1103,7 @@ func TestWorkflowTerminalCompleteNodePersistsHostedToolResults(t *testing.T) {
 
 func TestWorkflowDuplicateCompleteNodePreflightSkipsSideEffects(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	controller := &fakeWorkflowController{}
 	client := &fakeClient{responses: []llm.Response{
 		commentaryResponse("duplicated",
@@ -1161,7 +1161,7 @@ func TestWorkflowDuplicateCompleteNodePreflightSkipsSideEffects(t *testing.T) {
 
 func TestWorkflowStructuredCompletionStopsWithoutAnotherTurn(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	controller := &fakeWorkflowController{}
 	client := &fakeClient{responses: []llm.Response{
 		structuredFinalResponse(`{"commentary":"complete","summary":"done"}`),
@@ -1191,7 +1191,7 @@ func TestWorkflowStructuredCompletionStopsWithoutAnotherTurn(t *testing.T) {
 
 func TestWorkflowUnstructuredFinalAnswerCompletesRun(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	controller := &fakeWorkflowController{}
 	client := &fakeClient{responses: []llm.Response{
 		structuredFinalResponse(`{"commentary":"complete","summary":"done"}`),
@@ -1241,7 +1241,7 @@ func TestCompatibleProviderPhaseAbsentWorkflowOutputCompletes(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			controller := &fakeWorkflowController{}
 			client := &fakeClient{
 				caps: compatibleResponsesCapabilities(),
@@ -1285,7 +1285,7 @@ func TestCompatibleProviderInvalidPhaseAbsentWorkflowOutputCanRetry(t *testing.T
 		config.WorkflowCompletionModeUnstructured,
 	} {
 		t.Run(string(mode), func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			controller := &fakeWorkflowController{}
 			client := &fakeClient{
 				caps: compatibleResponsesCapabilities(),
@@ -1319,7 +1319,7 @@ func TestCompatibleProviderInvalidPhaseAbsentWorkflowOutputCanRetry(t *testing.T
 
 func TestCompatibleProviderCommentaryContinuesWithoutCompletionSideEffects(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	controller := &fakeWorkflowController{}
 	client := &fakeClient{
 		caps: compatibleResponsesCapabilities(),
@@ -1347,7 +1347,7 @@ func TestCompatibleProviderCommentaryContinuesWithoutCompletionSideEffects(t *te
 func TestCompatibleProviderCommentaryFlushesAcceptedSteeringBeforeContinuing(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		store := mustCreateTestSession(t)
+		store := mustCreateFileTestSession(t)
 		controller := &fakeWorkflowController{}
 		started := make(chan struct{})
 		release := make(chan struct{})
@@ -1419,7 +1419,7 @@ func TestCompatibleProviderCommentaryFlushesAcceptedSteeringBeforeContinuing(t *
 
 func TestWorkflowTerminalCompletionFailsQueuedSteeringAtRunRelease(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	controller := &fakeWorkflowController{}
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -1507,7 +1507,7 @@ func hookClientCallCount(client *hookClient) int {
 
 func TestWorkflowShellToolDurableCompletionStopsAfterToolResult(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	diagnostic := errors.New("completion observer failed")
 	controller := &fakeWorkflowController{completionDiagnostic: diagnostic}
 	shellTool := &externalCompletionTool{}
@@ -1559,7 +1559,7 @@ func TestWorkflowShellToolDurableCompletionStopsAfterToolResult(t *testing.T) {
 
 func TestWorkflowInvalidCompletionAttemptsInterruptAtCap(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	controller := &fakeWorkflowController{}
 	client := &fakeClient{responses: []llm.Response{
 		commentaryResponse("bad", completeNodeCall("call_bad_1", json.RawMessage(`{"summary":""}`))),
@@ -1578,7 +1578,7 @@ func TestWorkflowInvalidCompletionAttemptsInterruptAtCap(t *testing.T) {
 
 func TestWorkflowFinalAnswersUseInvalidCompletionCap(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	controller := &fakeWorkflowController{}
 	client := &fakeClient{responses: []llm.Response{
 		structuredFinalResponse("done 1"),
@@ -1625,7 +1625,7 @@ func TestCompatibleProviderPhaseAbsentProseConsumesWorkflowViolationAndCanRecove
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			controller := &fakeWorkflowController{}
 			valid := compatibleCommentaryResponse("complete",
 				completeNodeCall("call_complete", json.RawMessage(`{"commentary":"complete","summary":"done"}`)),
@@ -1679,7 +1679,7 @@ func TestWorkflowBlankFinalUsesNormalIncompleteOutputHandling(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			controller := &fakeWorkflowController{}
 			client := &fakeClient{
 				caps: compatibleResponsesCapabilities(),
