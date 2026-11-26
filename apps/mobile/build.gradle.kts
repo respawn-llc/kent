@@ -1,3 +1,4 @@
+import com.android.build.api.dsl.ApplicationExtension
 import dev.detekt.gradle.Detekt
 import dev.detekt.gradle.extensions.DetektExtension
 import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
@@ -14,6 +15,7 @@ plugins {
 val detektPolicy = layout.projectDirectory.file("config/detekt.yml")
 val detektAutoCorrect = providers.gradleProperty("kent.detektAutoCorrect").map(String::toBooleanStrict).orElse(false)
 val rules = listOf(libs.detekt.compose, libs.detekt.ktlint)
+val releaseAnalysis = "detektRelease"
 allprojects {
     pluginManager.apply("dev.detekt")
     rules.forEach { dependencies.add("detektPlugins", it) }
@@ -26,13 +28,26 @@ allprojects {
     tasks.withType<Detekt>().configureEach {
         exclude { it.file.toPath().startsWith(outputDirectory.get().asFile.toPath()) }
     }
+    pluginManager.withPlugin("com.android.application") {
+        val android = extensions.getByType<ApplicationExtension>()
+        val releaseRoots = provider {
+            val release = android.sourceSets.getByName("release")
+            (release.kotlin.directories + release.java.directories).map { file(it).toPath() }
+        }
+        tasks.withType<Detekt>().configureEach {
+            if (name == releaseAnalysis) {
+                // Debug already analyzes the sources shared by both variants.
+                exclude { entry -> !entry.isDirectory && releaseRoots.get().none { entry.file.toPath().startsWith(it) } }
+            }
+        }
+    }
 }
 
 val compilationAnalyses = provider {
     subprojects.flatMap { module ->
         val tasks = when {
             module.pluginManager.hasPlugin("com.android.application") ->
-                listOf("detektDebug", "detektDebugUnitTest", "detektDebugAndroidTest")
+                listOf("detektDebug", "detektDebugUnitTest", "detektDebugAndroidTest", releaseAnalysis)
             module.pluginManager.hasPlugin("com.android.kotlin.multiplatform.library") ->
                 listOf("detektMainAndroid", "detektHostTestAndroid")
             else -> emptyList()
