@@ -1635,17 +1635,6 @@ func TestWriteStdinPreservesBackgroundSummaryTruncationMetadata(t *testing.T) {
 		}
 	}
 	assertUnrelatedFile()
-	if _, err := manager.Snapshot(started.SessionID); !errors.Is(err, ErrResultUnavailable) {
-		t.Fatalf("pathless process was available through public snapshots: %v", err)
-	}
-	if len(manager.List()) != 0 || len(manager.CurrentSnapshots()) != 0 {
-		t.Fatal("pathless process appeared in public snapshot lists")
-	}
-	manager.SetEventHandler(func(event Event) bool {
-		t.Errorf("pathless process escaped to public event delivery: %+v", event)
-		return true
-	})
-	manager.RetryTerminalEvents(owner)
 	var completions []processEvent
 	manager.setProcessEventHandler(func(_ processSnapshot, event processEvent) bool {
 		if event.Type != EventCompleted {

@@ -96,11 +96,7 @@ func (m *Manager) SetEventHandler(handler func(Event) bool) {
 		return
 	}
 	m.setProcessEventHandler(func(snapshot processSnapshot, event processEvent) bool {
-		projected, ok := snapshot.fileSnapshot()
-		if !ok {
-			return false
-		}
-		return handler(event.publish(projected))
+		return handler(event.publish(snapshot.fileSnapshot()))
 	})
 }
 
@@ -149,11 +145,7 @@ func (r processResult) withOutputPath(err error) (ExecResult, error) {
 	if err != nil {
 		return ExecResult{}, err
 	}
-	path := r.capture.FilePath()
-	if path == nil {
-		return ExecResult{}, errors.New("shell process has no output file")
-	}
-	r.OutputPath = *path
+	r.OutputPath = requireOutputPath(r.capture.FilePath())
 	return r.ExecResult, nil
 }
 
@@ -476,10 +468,7 @@ func (m *Manager) InlineOutput(id string, maxChars int) (string, string, error) 
 		return "", "", err
 	}
 	m.touchEntry(entry)
-	path := entry.capture.FilePath()
-	if path == nil {
-		return "", "", ErrResultUnavailable
-	}
+	path := requireOutputPath(entry.capture.FilePath())
 	maxOutputChars := maxChars
 	if maxOutputChars <= 0 {
 		maxOutputChars = defaultOutputTokenCap * 4
@@ -492,14 +481,14 @@ func (m *Manager) InlineOutput(id string, maxChars int) (string, string, error) 
 			return "", "", err
 		}
 		if strings.TrimSpace(preview) != "" {
-			return preview, *path, nil
+			return preview, path, nil
 		}
 		if strings.TrimSpace(snapshot.RecentOutput) != "" {
 			recent, _, _ := truncateWithTemplate(snapshot.RecentOutput, maxOutputChars, truncationBannerTemplate)
-			return recent, *path, nil
+			return recent, path, nil
 		}
 		if !snapshot.Running || time.Now().After(deadline) {
-			return preview, *path, nil
+			return preview, path, nil
 		}
 		time.Sleep(logWriterFlushDelay / 2)
 	}

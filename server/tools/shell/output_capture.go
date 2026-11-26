@@ -25,6 +25,13 @@ type completionArtifact interface {
 	Release()
 }
 
+func requireOutputPath(path *string) string {
+	if path == nil {
+		panic("shell process publication requires an output file")
+	}
+	return *path
+}
+
 type captureSlotOpener func(id string) (outputCapture, error)
 
 type fileCapture struct {
