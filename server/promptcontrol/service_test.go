@@ -177,7 +177,7 @@ func TestServiceAnswerPromptBatchAttributesUnrelatedAgent(t *testing.T) {
 
 func promptControlAgentSessions(t *testing.T) (*metadata.Store, *session.Store, *session.Store) {
 	t.Helper()
-	cfg := testsetup.ProgrammaticConfig(t, config.DefaultOnboardingSettings())
+	cfg := testsetup.ProgrammaticConfig(t, config.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow)
 	persistedSessions := testsetup.OpenStore(t, cfg.PersistenceRoot)
 	binding, err := persistedSessions.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
 	if err != nil {

@@ -163,7 +163,7 @@ func newGatewayTestCoreWithStore(t *testing.T, bindWorkspace bool, ready bool, o
 	if fileSettings {
 		resolved.Config.Settings = testsetup.WriteProviderSettings(t, resolved.Config.PersistenceRoot, resolved.Config.Settings)
 	} else {
-		resolved.Config = testsetup.ProgrammaticConfigAt(resolved.Config.PersistenceRoot, workspace, resolved.Config.Settings)
+		resolved.Config = testsetup.ProgrammaticConfigAt(resolved.Config.PersistenceRoot, workspace, resolved.Config.Settings, testsetup.OmitReviewerContextWindow)
 		loaders = testsetup.StaticConfigLoaders(resolved.Config)
 	}
 	background, err := serverbootstrap.BuildShellManager(resolved.Config)

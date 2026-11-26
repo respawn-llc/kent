@@ -73,7 +73,7 @@ func newWorktreeCommandFixtureWithGit(t *testing.T, git *testsetup.GitEmulator) 
 	openStore := testsetup.OpenStore
 	if git != nil {
 		openStore = testsetup.OpenMemoryRecordStore
-		cfg = testsetup.ProgrammaticConfigAt(cfg.PersistenceRoot, root, cfg.Settings)
+		cfg = testsetup.ProgrammaticConfigAt(cfg.PersistenceRoot, root, cfg.Settings, testsetup.OmitReviewerContextWindow)
 	} else {
 		cfg.Settings = testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, cfg.Settings)
 	}

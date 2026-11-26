@@ -115,7 +115,7 @@ func newCurrentNodeViewFixture(t *testing.T, requiresApproval bool) currentNodeV
 	home := t.TempDir()
 	workspaceRoot := t.TempDir()
 	t.Setenv(config.PersistenceRootEnvName, filepath.Join(home, "kent-root"))
-	cfg := testsetup.ProgrammaticConfigAt(filepath.Join(home, "kent-root"), workspaceRoot, config.DefaultOnboardingSettings())
+	cfg := testsetup.ProgrammaticConfigAt(filepath.Join(home, "kent-root"), workspaceRoot, config.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow)
 	metadataStore := testsetup.OpenMemoryRecordStore(t, cfg.PersistenceRoot)
 	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
 	if err != nil {

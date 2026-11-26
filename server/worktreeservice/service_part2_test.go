@@ -107,7 +107,7 @@ func TestBeginMutationReacquiresWorkspaceLaneWhenSessionWorkspaceChanges(t *test
 	env := newEmulatedServiceTestEnv(t)
 	secondWorkspace := t.TempDir()
 
-	secondCfg := testsetup.ProgrammaticConfigAt(env.cfg.PersistenceRoot, secondWorkspace, env.cfg.Settings)
+	secondCfg := testsetup.ProgrammaticConfigAt(env.cfg.PersistenceRoot, secondWorkspace, env.cfg.Settings, testsetup.OmitReviewerContextWindow)
 	secondBinding, err := env.store.AttachWorkspaceToProject(env.ctx, env.binding.ProjectID, secondCfg.WorkspaceRoot)
 	if err != nil {
 		t.Fatalf("AttachWorkspaceToProject second workspace: %v", err)
@@ -267,7 +267,7 @@ func newServiceTestEnvWithGit(t *testing.T, lifecycle sessionruntime.AgentResour
 		git.RegisterRepository(t, workspace)
 		inspector = NewGitInspector(git)
 	}
-	cfg := testsetup.ProgrammaticConfigAt(filepath.Join(home, ".kent-test"), workspace, config.DefaultOnboardingSettings())
+	cfg := testsetup.ProgrammaticConfigAt(filepath.Join(home, ".kent-test"), workspace, config.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow)
 	if err := os.MkdirAll(cfg.Settings.Worktrees.BaseDir, 0o755); err != nil {
 		t.Fatal(err)
 	}

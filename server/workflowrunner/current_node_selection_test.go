@@ -258,7 +258,7 @@ func newMaterializedRoleSelectionStart(t *testing.T, steps ...ScriptedRuntimeSte
 
 func newMaterializedRoleSelectionStartWithOptions(t *testing.T, options config.LoadOptions, steps ...ScriptedRuntimeStep) (*currentNodeRunnerFixture, workflowstore.CurrentNodeStartContext) {
 	t.Helper()
-	f := newCurrentNodeRunnerFixtureWithLoadOptions(t, options, steps...)
+	f := newMemoryCurrentNodeRunnerFixtureWithOptions(t, options, steps...)
 	workflowID := createCurrentNodeRoleSelectionWorkflow(t, f.store)
 	task := f.createTask(t, workflowID)
 	started, err := f.commitTaskStart(context.Background(), task.ID)

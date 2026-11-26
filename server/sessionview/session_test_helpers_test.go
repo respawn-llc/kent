@@ -77,7 +77,7 @@ func newSessionViewRuntimeFixture(t *testing.T, store *session.Store, client llm
 	root := t.TempDir()
 	settings.Model = "gpt-6-sol"
 	settings.Reviewer.Frequency = "off"
-	cfg := testsetup.ProgrammaticConfigAt(root, store.Meta().WorkspaceRoot, settings)
+	cfg := testsetup.ProgrammaticConfigAt(root, store.Meta().WorkspaceRoot, settings, testsetup.OmitReviewerContextWindow)
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
 		MainWorkspaceRoot:     store.Meta().WorkspaceRoot,
 		Settings:              cfg.Settings,

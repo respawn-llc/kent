@@ -1292,7 +1292,7 @@ func loadSessionLaunchTestConfig(t *testing.T, workspace string, persistenceRoot
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv(config.PersistenceRootEnvName, t.TempDir())
-	return testsetup.ProgrammaticConfigAt(persistenceRoot, workspace, config.DefaultOnboardingSettings())
+	return testsetup.ProgrammaticConfigAt(persistenceRoot, workspace, config.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow)
 }
 
 func TestPlanLaunchSessionDefaultRoleClearDoesNotRequireAuthState(t *testing.T) {

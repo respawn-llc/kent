@@ -66,7 +66,7 @@ type processEvent struct {
 }
 
 func (e processEvent) publish(snapshot Snapshot) Event {
-	return Event{Type: e.Type, Snapshot: cloneSnapshot(snapshot), NoticeSuppressed: e.NoticeSuppressed, completion: e.completion}
+	return Event{Type: e.Type, Snapshot: snapshot, NoticeSuppressed: e.NoticeSuppressed, completion: e.completion}
 }
 
 type completionOutputSource uint8
@@ -159,15 +159,40 @@ type Snapshot struct {
 // The process machinery also runs before path-required presentation. Only an
 // actual file capture can produce an exported snapshot.
 type processSnapshot struct {
-	file               *Snapshot
-	OwnerSessionID     string
-	State              string
-	ExitCode           *int
-	RecentOutput       string
-	RawOutput          bool
-	RawOutputRequested bool
-	Running            bool
-	Backgrounded       bool
+	filePath             *string
+	ID                   string
+	ActivityID           uuid.UUID
+	OwnerSessionID       string
+	OwnerStepID          string
+	ExecutionCorrelation *runtimeids.ExecutionCorrelation
+	State                string
+	Command              string
+	Workdir              string
+	StartedAt            time.Time
+	FinishedAt           time.Time
+	ExitCode             *int
+	RecentOutput         string
+	RawOutputRequested   bool
+	RawOutput            bool
+	Running              bool
+	StdinOpen            bool
+	Backgrounded         bool
+	KillRequested        bool
+	LastUpdatedAt        time.Time
+}
+
+func (s processSnapshot) fileSnapshot() (Snapshot, bool) {
+	if s.filePath == nil {
+		return Snapshot{}, false
+	}
+	return Snapshot{
+		ID: s.ID, ActivityID: s.ActivityID, OwnerSessionID: s.OwnerSessionID, OwnerStepID: s.OwnerStepID,
+		ExecutionCorrelation: cloneExecutionCorrelation(s.ExecutionCorrelation),
+		State:                s.State, Command: s.Command, Workdir: s.Workdir, StartedAt: s.StartedAt, FinishedAt: s.FinishedAt,
+		ExitCode: textutil.Pointer(s.ExitCode), LogPath: *s.filePath, RecentOutput: s.RecentOutput,
+		RawOutputRequested: s.RawOutputRequested, RawOutput: s.RawOutput, Running: s.Running, StdinOpen: s.StdinOpen,
+		Backgrounded: s.Backgrounded, KillRequested: s.KillRequested, LastUpdatedAt: s.LastUpdatedAt,
+	}, true
 }
 
 type ExecRequest struct {
@@ -299,35 +324,15 @@ func (p *processEntry) snapshotLocked() processSnapshot {
 		recentOutput = postprocess.SanitizeOutput(recentOutput)
 	}
 	snapshot := processSnapshot{
-		OwnerSessionID: p.ownerSessionID, State: p.state, ExitCode: textutil.Pointer(p.exitCode),
-		RecentOutput: recentOutput, RawOutput: p.preserveOutput, RawOutputRequested: p.raw,
-		Running: p.running, Backgrounded: p.backgrounded,
+		ID: p.id, ActivityID: p.activityID, OwnerSessionID: p.ownerSessionID, OwnerStepID: p.ownerStepID,
+		ExecutionCorrelation: cloneExecutionCorrelation(p.executionCorrelation),
+		State:                p.state, Command: p.command, Workdir: p.workdir, StartedAt: p.startedAt, FinishedAt: p.finishedAt,
+		ExitCode: textutil.Pointer(p.exitCode), RecentOutput: recentOutput,
+		RawOutputRequested: p.raw, RawOutput: p.preserveOutput, Running: p.running, StdinOpen: p.stdinOpen,
+		Backgrounded: p.backgrounded, KillRequested: p.killRequested, LastUpdatedAt: p.lastUpdatedAt,
 	}
 	if p.capture != nil {
-		if path := p.capture.FilePath(); path != nil {
-			snapshot.file = &Snapshot{
-				ID:                   p.id,
-				ActivityID:           p.activityID,
-				OwnerSessionID:       snapshot.OwnerSessionID,
-				OwnerStepID:          p.ownerStepID,
-				ExecutionCorrelation: cloneExecutionCorrelation(p.executionCorrelation),
-				State:                snapshot.State,
-				Command:              p.command,
-				Workdir:              p.workdir,
-				StartedAt:            p.startedAt,
-				FinishedAt:           p.finishedAt,
-				ExitCode:             snapshot.ExitCode,
-				LogPath:              *path,
-				RecentOutput:         snapshot.RecentOutput,
-				RawOutputRequested:   snapshot.RawOutputRequested,
-				RawOutput:            snapshot.RawOutput,
-				Running:              snapshot.Running,
-				StdinOpen:            p.stdinOpen,
-				Backgrounded:         snapshot.Backgrounded,
-				KillRequested:        p.killRequested,
-				LastUpdatedAt:        p.lastUpdatedAt,
-			}
-		}
+		snapshot.filePath = p.capture.FilePath()
 	}
 	return snapshot
 }
@@ -338,12 +343,6 @@ func cloneExecutionCorrelation(correlation *runtimeids.ExecutionCorrelation) *ru
 	}
 	copy := *correlation
 	return &copy
-}
-
-func cloneSnapshot(snapshot Snapshot) Snapshot {
-	snapshot.ExecutionCorrelation = cloneExecutionCorrelation(snapshot.ExecutionCorrelation)
-	snapshot.ExitCode = textutil.Pointer(snapshot.ExitCode)
-	return snapshot
 }
 
 func (p *processEntry) publishSnapshotLocked() processSnapshot {

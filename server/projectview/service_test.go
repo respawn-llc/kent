@@ -1127,7 +1127,7 @@ func newProjectViewMetadataStoreForWorkspace(t testing.TB, workspace string) (*m
 
 func openProjectViewMetadataFixture(t testing.TB, workspace string, openStore func(testing.TB, string) *metadata.Store) (*metadata.Store, config.App, metadata.Binding) {
 	t.Helper()
-	cfg := testsetup.ProgrammaticConfigAt(t.TempDir(), workspace, config.DefaultOnboardingSettings())
+	cfg := testsetup.ProgrammaticConfigAt(t.TempDir(), workspace, config.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow)
 	store := openStore(t, cfg.PersistenceRoot)
 	binding, err := store.RegisterWorkspaceBinding(context.Background(), cfg.WorkspaceRoot)
 	if err != nil {

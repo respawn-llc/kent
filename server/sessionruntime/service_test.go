@@ -1350,7 +1350,7 @@ func newSessionRuntimeFixtureWithPersistence(t *testing.T, open runlog.OpenSink,
 	workspace := t.TempDir()
 	t.Setenv("HOME", home)
 	root := filepath.Join(home, config.ConfigDirName)
-	appCfg := testsetup.ProgrammaticConfigAt(root, workspace, config.DefaultOnboardingSettings())
+	appCfg := testsetup.ProgrammaticConfigAt(root, workspace, config.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow)
 	loaders := testsetup.StaticConfigLoaders(appCfg)
 	openStore := testsetup.OpenMemoryRecordStore
 	if files {

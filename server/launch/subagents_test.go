@@ -180,7 +180,7 @@ func TestOverlaySubagentRoleSettingsAppliesRegistryAndDynamicSettings(t *testing
 		},
 	}
 
-	settings, _, err := config.OverlaySubagentRoleSettings(testsetup.ProgrammaticConfig(t, base), role, true)
+	settings, _, err := config.OverlaySubagentRoleSettings(testsetup.ProgrammaticConfig(t, base, testsetup.OmitReviewerContextWindow), role, true)
 	if err != nil {
 		t.Fatal(err)
 	}

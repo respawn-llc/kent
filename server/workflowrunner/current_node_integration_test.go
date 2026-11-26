@@ -176,9 +176,14 @@ func newCurrentNodeRunnerFixture(t *testing.T, steps ...ScriptedRuntimeStep) *cu
 
 func newMemoryCurrentNodeRunnerFixture(t *testing.T, steps ...ScriptedRuntimeStep) *currentNodeRunnerFixture {
 	t.Helper()
+	return newMemoryCurrentNodeRunnerFixtureWithOptions(t, config.LoadOptions{}, steps...)
+}
+
+func newMemoryCurrentNodeRunnerFixtureWithOptions(t *testing.T, options config.LoadOptions, steps ...ScriptedRuntimeStep) *currentNodeRunnerFixture {
+	t.Helper()
 	return newCurrentNodeRunnerFixtureForConfig(t, NewScriptedClient(
 		llm.ProviderCapabilities{ProviderID: "test", SupportsResponsesAPI: true}, steps...,
-	), false, config.LoadOptions{}, false, testsetup.OpenMemoryRecordStore)
+	), false, options, false, testsetup.OpenMemoryRecordStore)
 }
 
 func newCurrentNodeRunnerFixtureWithLoadOptions(t *testing.T, options config.LoadOptions, steps ...ScriptedRuntimeStep) *currentNodeRunnerFixture {
@@ -243,7 +248,7 @@ func newCurrentNodeRunnerFixtureForConfig(
 		Settings:    config.Settings{Model: "workflow-reviewer"},
 		Sources:     map[string]config.Origin{"model": {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "model"}}},
 	}
-	base := testsetup.ProgrammaticConfigAt(root, workspace, settings)
+	base := testsetup.ProgrammaticConfigAt(root, workspace, settings, testsetup.OmitReviewerContextWindow)
 	if err := os.MkdirAll(base.Settings.Worktrees.BaseDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -2696,7 +2701,7 @@ func TestCompletedReplacementSynchronizesRetainedResidentSessionTools(t *testing
 				})
 			})
 			task := f.createTask(t, workflowID)
-			initial, worktrees := prepareMissingWorktreeCompletion(t, f, task, nil)
+			initial, worktrees := prepareMissingWorktreeCompletion(t, f, task, testsetup.NewGitEmulator())
 			original := *initial.Root.Managed
 			source := f.startTaskWithExecutionTarget(t, task, &initial)
 			initialNodes := f.waitForCurrentNode(t, task.ID, func(nodes []workflow.CurrentNode) bool {

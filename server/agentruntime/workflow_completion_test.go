@@ -661,7 +661,7 @@ func testAcceptedLiveWorkflowSteeringToolChoice(t *testing.T, useAutomaticToolCh
 
 func TestWorkflowModePromptInjectedWithoutHeadlessOrUserPrompt(t *testing.T) {
 	t.Parallel()
-	store := mustCreateFileTestSession(t)
+	store := mustCreateTestSession(t)
 	controller := &fakeWorkflowController{}
 	client := &fakeClient{responses: []llm.Response{commentaryResponse("complete",
 		llm.ToolCall{
@@ -1016,7 +1016,7 @@ func TestWorkflowShellAndUnstructuredModesOmitDynamicCompletionMetadata(t *testi
 
 func TestWorkflowMixedCompleteNodeRunsSideEffects(t *testing.T) {
 	t.Parallel()
-	store := mustCreateFileTestSession(t)
+	store := mustCreateTestSession(t)
 	sideEffect := &countingTool{name: toolspec.ToolExecCommand}
 	controller := &fakeWorkflowController{}
 	client := &fakeClient{responses: []llm.Response{
@@ -1161,7 +1161,7 @@ func TestWorkflowDuplicateCompleteNodePreflightSkipsSideEffects(t *testing.T) {
 
 func TestWorkflowStructuredCompletionStopsWithoutAnotherTurn(t *testing.T) {
 	t.Parallel()
-	store := mustCreateFileTestSession(t)
+	store := mustCreateTestSession(t)
 	controller := &fakeWorkflowController{}
 	client := &fakeClient{responses: []llm.Response{
 		structuredFinalResponse(`{"commentary":"complete","summary":"done"}`),
@@ -1559,7 +1559,7 @@ func TestWorkflowShellToolDurableCompletionStopsAfterToolResult(t *testing.T) {
 
 func TestWorkflowInvalidCompletionAttemptsInterruptAtCap(t *testing.T) {
 	t.Parallel()
-	store := mustCreateFileTestSession(t)
+	store := mustCreateTestSession(t)
 	controller := &fakeWorkflowController{}
 	client := &fakeClient{responses: []llm.Response{
 		commentaryResponse("bad", completeNodeCall("call_bad_1", json.RawMessage(`{"summary":""}`))),

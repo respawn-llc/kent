@@ -50,7 +50,7 @@ func TestReadDormantSessionChatContextUsesExactExecutionRootAndBoundedFacts(t *t
 	settings.ModelContextWindow = 100_000
 	settings.ContextCompactionThresholdTokens = 75_000
 	settings.CompactionMode = config.CompactionModeLocal
-	resolver := &sessionChatContextWorkspaceResolver{app: testsetup.ProgrammaticConfig(t, settings)}
+	resolver := &sessionChatContextWorkspaceResolver{app: testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow)}
 	target := availableSessionExecutionTarget(executionRoot)
 	service := NewService(newTestSessionResolver(store), nil, staticExecutionTargetResolver{target: target}, nil).
 		WithChatContextWorkspaceResolver(resolver)
@@ -119,8 +119,7 @@ func TestReadDormantSessionChatContextUsesCurrentRoleBudgetWithLockedProvider(t 
 			},
 		},
 	}
-	settings = testsetup.ProviderSettings(settings)
-	resolver := &sessionChatContextWorkspaceResolver{app: config.NewInputApp(t.TempDir(), t.TempDir(), settings, config.InputSourceReport(settings))}
+	resolver := &sessionChatContextWorkspaceResolver{app: testsetup.ProgrammaticConfig(t, settings)}
 	service := NewService(
 		newTestSessionResolver(store),
 		nil,
@@ -174,7 +173,7 @@ func TestReadDormantSessionChatContextUsesProductionPersistenceResolverWithoutEv
 		nil,
 		metadataStore, nil,
 	).WithChatContextWorkspaceResolver(&sessionChatContextWorkspaceResolver{
-		app: testsetup.ProgrammaticConfig(t, settings),
+		app: testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow),
 	})
 
 	got, err := service.ReadSessionChatContext(t.Context(), sessionChatContextSessionID(t, store))

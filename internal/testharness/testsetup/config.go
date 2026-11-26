@@ -83,14 +83,16 @@ func WriteProviderSettings(t testing.TB, root string, settings config.Settings) 
 
 // ProgrammaticConfig supplies declaration evidence for a fully specified Go
 // fixture. These values are explicit inputs, not inferred configuration defaults.
-func ProgrammaticConfig(t testing.TB, settings config.Settings) config.App {
+func ProgrammaticConfig(t testing.TB, settings config.Settings, omitted ...string) config.App {
 	t.Helper()
-	return ProgrammaticConfigAt(t.TempDir(), t.TempDir(), settings)
+	return ProgrammaticConfigAt(t.TempDir(), t.TempDir(), settings, omitted...)
 }
 
-func ProgrammaticConfigAt(root, workspace string, settings config.Settings) config.App {
+const OmitReviewerContextWindow = "reviewer.model_context_window"
+
+func ProgrammaticConfigAt(root, workspace string, settings config.Settings, omitted ...string) config.App {
 	settings = ProviderSettings(settings)
-	return config.NewInputApp(root, workspace, settings, config.InputSourceReport(settings, "reviewer.model_context_window"))
+	return config.NewInputApp(root, workspace, settings, config.InputSourceReport(settings, omitted...))
 }
 
 func LoadConfigSnapshot(app config.App, workspace string, options config.LoadOptions) (config.App, error) {

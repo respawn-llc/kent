@@ -28,6 +28,19 @@ func startConfiguredCore(ctx context.Context, bootstrapReq serverbootstrap.Reque
 }
 
 func startCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.AuthSupport, opts core.Options) (*core.Core, error) {
+	transferred := false
+	if opts.RootLease == nil {
+		lease, err := core.AcquireRootLock(cfg.PersistenceRoot)
+		if err != nil {
+			return nil, fmt.Errorf("persistence bundle: root lock: %w", err)
+		}
+		opts.RootLease = lease
+		defer func() {
+			if !transferred {
+				_ = lease.Close()
+			}
+		}()
+	}
 	if err := prompts.GeneratedSync(ctx, strings.TrimSpace(cfg.PersistenceRoot)); err != nil {
 		return nil, fmt.Errorf("persistence bundle: generated support: %w", err)
 	}
@@ -47,6 +60,7 @@ func startCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.
 		panicOnMetadataMigrationFailure(err)
 		return nil, err
 	}
+	transferred = true
 	return appCore, nil
 }
 

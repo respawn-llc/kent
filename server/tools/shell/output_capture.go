@@ -55,11 +55,18 @@ func (c *fileCapture) Open() (io.ReadCloser, error)    { return os.Open(c.log.Na
 func (c *fileCapture) FilePath() *string               { return new(c.log.Name()) }
 
 func (c *fileCapture) RetainCompletion(output string) (completionArtifact, error) {
-	artifact := fileCompletionArtifact{id: c.id, path: c.log.Name() + ".completion"}
+	artifact := c.completionArtifact()
 	return artifact, os.WriteFile(artifact.path, []byte(output), 0o600)
 }
 
-func (c *fileCapture) Release() { removeShellArtifact(c.id, c.log.Name()) }
+func (c *fileCapture) completionArtifact() fileCompletionArtifact {
+	return fileCompletionArtifact{id: c.id, path: c.log.Name() + ".completion"}
+}
+
+func (c *fileCapture) Release() {
+	removeShellArtifact(c.id, c.log.Name())
+	c.completionArtifact().Release()
+}
 
 type fileCompletionArtifact struct{ id, path string }
 

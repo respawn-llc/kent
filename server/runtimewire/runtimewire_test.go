@@ -78,7 +78,7 @@ func newTestRuntimeWiringWithBackground(t *testing.T, store *session.Store, even
 	} else {
 		settings := config.DefaultOnboardingSettings()
 		settings.Connection, settings.ConnectionOrder, settings.Connections = active.Connection, active.ConnectionOrder, active.Connections
-		options.ConfigLoaders = testsetup.StaticConfigLoaders(testsetup.ProgrammaticConfigAt(options.GlobalConfigDir, options.MainWorkspaceRoot, settings))
+		options.ConfigLoaders = testsetup.StaticConfigLoaders(testsetup.ProgrammaticConfigAt(options.GlobalConfigDir, options.MainWorkspaceRoot, settings, testsetup.OmitReviewerContextWindow))
 	}
 	config.InheritReviewerSettings(&active, options.Sources)
 	return NewRuntimeWiringWithBackground(store, eventLog, active, enabled, manager, logger, background, options)

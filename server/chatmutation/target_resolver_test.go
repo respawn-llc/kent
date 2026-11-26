@@ -246,7 +246,7 @@ func newPlacementFixture(t *testing.T) (config.App, *metadata.Store, *session.St
 	root := t.TempDir()
 	t.Setenv(config.PersistenceRootEnvName, root)
 	workspace := t.TempDir()
-	cfg := testsetup.ProgrammaticConfigAt(root, workspace, config.DefaultOnboardingSettings())
+	cfg := testsetup.ProgrammaticConfigAt(root, workspace, config.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow)
 	store := testsetup.OpenMemoryRecordStore(t, cfg.PersistenceRoot)
 	binding, err := store.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
 	if err != nil {

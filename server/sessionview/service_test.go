@@ -75,7 +75,7 @@ func newDormantMainViewTestService(
 		nil,
 		staticExecutionTargetResolver{target: target}, nil,
 	).WithChatContextWorkspaceResolver(&sessionChatContextWorkspaceResolver{
-		app: testsetup.ProgrammaticConfig(t, settings),
+		app: testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow),
 	})
 }
 
@@ -219,7 +219,7 @@ func TestServiceGetSessionMainViewProjectsCompleteDormantStateWithoutGoal(t *tes
 		nil,
 		staticExecutionTargetResolver{target: target}, nil,
 	).WithChatContextWorkspaceResolver(&sessionChatContextWorkspaceResolver{
-		app: testsetup.ProgrammaticConfig(t, settings),
+		app: testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow),
 	})
 
 	response, err := service.GetSessionMainView(t.Context(), &sessionpb.MainViewRequest{

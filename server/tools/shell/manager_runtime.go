@@ -26,8 +26,8 @@ func (m *Manager) List() []Snapshot {
 	entries := m.processEntries()
 	out := make([]Snapshot, 0, len(entries))
 	for _, entry := range entries {
-		if snapshot := entry.snapshot().file; snapshot != nil {
-			out = append(out, cloneSnapshot(*snapshot))
+		if snapshot, ok := entry.snapshot().fileSnapshot(); ok {
+			out = append(out, snapshot)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -50,8 +50,8 @@ func (m *Manager) CurrentSnapshots() []Snapshot {
 	out := make([]Snapshot, 0, len(entries))
 	for _, entry := range entries {
 		entry.mu.Lock()
-		if snapshot := entry.snapshotLocked().file; snapshot != nil {
-			out = append(out, *snapshot)
+		if snapshot, ok := entry.snapshotLocked().fileSnapshot(); ok {
+			out = append(out, snapshot)
 		}
 		entry.mu.Unlock()
 	}
@@ -77,11 +77,11 @@ func (m *Manager) Snapshot(id string) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	m.touchEntry(entry)
-	snapshot := entry.snapshot().file
-	if snapshot == nil {
+	snapshot, ok := entry.snapshot().fileSnapshot()
+	if !ok {
 		return Snapshot{}, ErrResultUnavailable
 	}
-	return cloneSnapshot(*snapshot), nil
+	return snapshot, nil
 }
 
 func (m *Manager) Close() error {

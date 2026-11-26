@@ -22,7 +22,7 @@ import (
 func TestConnectionReplacementIsHydratedAfterCoreActivation(t *testing.T) {
 	settings := config.DefaultOnboardingSettings()
 	settings.Reviewer.Frequency = "off"
-	cfg := testsetup.ProgrammaticConfig(t, settings)
+	cfg := testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow)
 	metadataStore := testsetup.OpenStore(t, cfg.PersistenceRoot)
 	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
 	if err != nil {

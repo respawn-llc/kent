@@ -73,7 +73,7 @@ func TestConnectionDispatchPreservesEstablishedGenerationContract(t *testing.T) 
 			}
 			settings.Model, settings.ModelVerbosity = "operator-alias", config.ModelVerbosityHigh
 			settings.Reviewer.Frequency = "off"
-			cfg := testsetup.ProgrammaticConfig(t, settings)
+			cfg := testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow)
 			workspaceConfig := filepath.Join(cfg.WorkspaceRoot, config.ConfigDirName)
 			if err := os.MkdirAll(workspaceConfig, 0o700); err != nil {
 				t.Fatal(err)

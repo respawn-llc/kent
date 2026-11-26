@@ -574,6 +574,71 @@ func TestCurrentEventLogForwardKeepsCompletePrefixAfterShortRead(t *testing.T) {
 	assertCurrentRecordSequences(t, window.Records, 1, 2)
 }
 
+func TestPersistedViewForwardClampsValidCursorWhenFileShrinksBelowHeader(t *testing.T) {
+	for _, size := range []int64{0, 1} {
+		path := filepath.Join(t.TempDir(), eventsFile)
+		log, err := createCurrentEventLog(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		end, err := log.appendRecords([]EventRecord{currentTestMessageRecord(t, 1, "one")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		snapshot, err := FileRecordStorage().OpenSnapshot(RecordLocation{Dir: filepath.Dir(path), Revision: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		view := PersistedSessionView{eventLog: snapshot}
+		if err := os.Truncate(path, size); err != nil {
+			t.Fatal(err)
+		}
+		for _, start := range []int64{0, end} {
+			window, err := view.ReadSegmentForward(start, nil)
+			if err != nil || len(window.Records) != 0 || window.StartOffset != size ||
+				window.EndOffset != size || window.ReachedStart || !window.ReachedEnd {
+				t.Fatalf("size %d, start %d: want empty window at observed end, got %+v, %v", size, start, window, err)
+			}
+		}
+		if _, err := view.ReadSegmentForward(log.firstEventOffset-1, nil); err == nil {
+			t.Fatal("positive before-header cursor must still fail")
+		}
+	}
+}
+
+func TestCurrentEventLogForwardDistinguishesBoundedUnterminatedRecordFromShortRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), eventsFile)
+	log, err := createCurrentEventLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	end, err := log.appendRecords([]EventRecord{
+		currentTestMessageRecord(t, 1, "one"),
+		currentTestMessageRecord(t, 2, "two"),
+		currentTestMessageRecord(t, 3, "six"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	window, err := log.windows(1<<20).forward(0, func(record EventRecord) bool {
+		if record.Seq() == 2 {
+			if err := os.Truncate(path, end-1); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return false
+	})
+	if err != nil || !window.ReachedEnd {
+		t.Fatalf("read before unexpected tail loss: %+v, %v", window, err)
+	}
+	assertCurrentRecordSequences(t, window.Records, 1, 2)
+	window, err = log.windows(1<<20).forward(0, nil)
+	if err != nil || window.EndOffset != end-1 || !window.ReachedEnd {
+		t.Fatalf("read at actual unterminated boundary: %+v, %v", window, err)
+	}
+	assertCurrentRecordSequences(t, window.Records, 1, 2, 3)
+}
+
 func TestCurrentEventLogBackwardValidatesImmediateNewerRecord(t *testing.T) {
 	path := filepath.Join(t.TempDir(), eventsFile)
 	log, err := createCurrentEventLog(path)

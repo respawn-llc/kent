@@ -96,10 +96,11 @@ func (m *Manager) SetEventHandler(handler func(Event) bool) {
 		return
 	}
 	m.setProcessEventHandler(func(snapshot processSnapshot, event processEvent) bool {
-		if snapshot.file == nil {
+		projected, ok := snapshot.fileSnapshot()
+		if !ok {
 			return false
 		}
-		return handler(event.publish(*snapshot.file))
+		return handler(event.publish(projected))
 	})
 }
 

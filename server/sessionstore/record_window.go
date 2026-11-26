@@ -45,10 +45,17 @@ func (w recordWindows) read(offset *int64, direction RecordDirection, count *int
 	}
 	position := end
 	if offset != nil {
-		position = min(*offset, end)
+		position = *offset
 	}
-	if direction == RecordsForward && position <= 0 {
-		position = first
+	if direction == RecordsForward {
+		if position <= 0 {
+			position = first
+		}
+		if position >= first && position >= end {
+			return EventRecordWindow{StartOffset: end, EndOffset: end, ReachedStart: end == first, ReachedEnd: true}, nil
+		}
+	} else {
+		position = min(position, end)
 	}
 	if position < first {
 		return EventRecordWindow{}, fmt.Errorf("current event log cursor %d precedes first event offset %d", position, first)
@@ -56,9 +63,6 @@ func (w recordWindows) read(offset *int64, direction RecordDirection, count *int
 	if direction == RecordsForward {
 		window.StartOffset = position
 		window.ReachedStart = position == first
-		if position == end {
-			return window, nil
-		}
 	} else {
 		window.EndOffset = position
 		window.ReachedEnd = position == end

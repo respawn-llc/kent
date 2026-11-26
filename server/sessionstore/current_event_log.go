@@ -344,7 +344,9 @@ func readCurrentEventRecordAtOffset(
 		line = append(line, piece...)
 		position += int64(n)
 		if errors.Is(err, io.EOF) {
-			break
+			// A record without a newline is readable only at the observed
+			// snapshot boundary, not when that boundary disappeared mid-read.
+			return nil, size, nil
 		}
 	}
 	trimmed := bytes.TrimSpace(line)
