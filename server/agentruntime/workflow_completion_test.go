@@ -1191,7 +1191,7 @@ func TestWorkflowStructuredCompletionStopsWithoutAnotherTurn(t *testing.T) {
 
 func TestWorkflowUnstructuredFinalAnswerCompletesRun(t *testing.T) {
 	t.Parallel()
-	store := mustCreateFileTestSession(t)
+	store := mustCreateTestSession(t)
 	controller := &fakeWorkflowController{}
 	client := &fakeClient{responses: []llm.Response{
 		structuredFinalResponse(`{"commentary":"complete","summary":"done"}`),
@@ -1578,7 +1578,7 @@ func TestWorkflowInvalidCompletionAttemptsInterruptAtCap(t *testing.T) {
 
 func TestWorkflowFinalAnswersUseInvalidCompletionCap(t *testing.T) {
 	t.Parallel()
-	store := mustCreateFileTestSession(t)
+	store := mustCreateTestSession(t)
 	controller := &fakeWorkflowController{}
 	client := &fakeClient{responses: []llm.Response{
 		structuredFinalResponse("done 1"),

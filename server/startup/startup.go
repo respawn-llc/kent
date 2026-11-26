@@ -28,40 +28,23 @@ func startConfiguredCore(ctx context.Context, bootstrapReq serverbootstrap.Reque
 }
 
 func startCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.AuthSupport, opts core.Options) (*core.Core, error) {
-	transferred := false
-	if opts.RootLease == nil {
-		lease, err := core.AcquireRootLock(cfg.PersistenceRoot)
+	return core.WithActivationRootLease(cfg.PersistenceRoot, opts.RootLease, func(lease *core.RootLockLease) (*core.Core, error) {
+		if err := prompts.GeneratedSync(ctx, strings.TrimSpace(cfg.PersistenceRoot)); err != nil {
+			return nil, fmt.Errorf("persistence bundle: generated support: %w", err)
+		}
+		background, err := serverbootstrap.BuildShellManager(cfg)
 		if err != nil {
-			return nil, fmt.Errorf("persistence bundle: root lock: %w", err)
+			return nil, err
 		}
 		opts.RootLease = lease
-		defer func() {
-			if !transferred {
-				_ = lease.Close()
-			}
-		}()
-	}
-	if err := prompts.GeneratedSync(ctx, strings.TrimSpace(cfg.PersistenceRoot)); err != nil {
-		return nil, fmt.Errorf("persistence bundle: generated support: %w", err)
-	}
-	background, err := serverbootstrap.BuildShellManager(cfg)
-	if err != nil {
-		return nil, err
-	}
-	appCore, err := core.NewWithContextOptions(
-		ctx,
-		cfg,
-		authSupport,
-		background,
-		opts,
-	)
-	if err != nil {
-		_ = background.Close()
-		panicOnMetadataMigrationFailure(err)
-		return nil, err
-	}
-	transferred = true
-	return appCore, nil
+		appCore, err := core.NewWithContextOptions(ctx, cfg, authSupport, background, opts)
+		if err != nil {
+			_ = background.Close()
+			panicOnMetadataMigrationFailure(err)
+			return nil, err
+		}
+		return appCore, nil
+	})
 }
 
 func panicOnMetadataMigrationFailure(err error) {

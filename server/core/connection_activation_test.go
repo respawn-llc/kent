@@ -23,7 +23,7 @@ func TestConnectionReplacementIsHydratedAfterCoreActivation(t *testing.T) {
 	settings := config.DefaultOnboardingSettings()
 	settings.Reviewer.Frequency = "off"
 	cfg := testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow)
-	metadataStore := testsetup.OpenStore(t, cfg.PersistenceRoot)
+	metadataStore := testsetup.OpenMemoryRecordStore(t, cfg.PersistenceRoot)
 	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
 	if err != nil {
 		t.Fatal(err)
@@ -32,6 +32,7 @@ func TestConnectionReplacementIsHydratedAfterCoreActivation(t *testing.T) {
 	t.Cleanup(model.unblock)
 	app := newCoreTestAppWithOptions(t, cfg, auth.EmptyState(), Options{
 		MetadataStore: metadataStore,
+		ConfigLoaders: testsetup.StaticConfigLoaders(cfg),
 		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			return model, nil
 		}),

@@ -559,24 +559,20 @@ func TestChatSettingsReadUsesAuthoritativePersistenceRoot(t *testing.T) {
 }
 
 func TestChatSettingsMaterializedReadUsesDetachedSessionSnapshotWithoutRebinding(t *testing.T) {
-	workspace := t.TempDir()
-	resolved, err := serverbootstrap.ResolveConfig(serverbootstrap.Request{
-		WorkspaceRoot: workspace,
-		LoadOptions:   brand.LoadOptions{ConfigRoot: t.TempDir()},
-	})
-	if err != nil {
-		t.Fatalf("ResolveConfig: %v", err)
-	}
-	metadataStore := testsetup.OpenStore(t, resolved.Config.PersistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), workspace)
+	cfg := testsetup.ProgrammaticConfig(t, brand.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow)
+	metadataStore := testsetup.OpenMemoryRecordStore(t, cfg.PersistenceRoot)
+	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
 	if err != nil {
 		t.Fatalf("RegisterBinding: %v", err)
 	}
-	appCore := newCoreTestAppWithOptions(t, resolved.Config, auth.EmptyState(), Options{MetadataStore: metadataStore})
+	appCore := newCoreTestAppWithOptions(t, cfg, auth.EmptyState(), Options{
+		MetadataStore: metadataStore,
+		ConfigLoaders: testsetup.StaticConfigLoaders(cfg),
+	})
 	store, err := session.Create(
-		filepath.Join(resolved.Config.PersistenceRoot, "projects", binding.ProjectID, "sessions"),
+		filepath.Join(cfg.PersistenceRoot, "projects", binding.ProjectID, "sessions"),
 		"detached",
-		resolved.Config.WorkspaceRoot,
+		cfg.WorkspaceRoot,
 		sessioncontract.SessionCategoryMain,
 		appCore.MetadataStore().AuthoritativeSessionStoreOptions()...,
 	)
