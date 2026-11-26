@@ -1,7 +1,7 @@
-import com.android.build.api.dsl.ApplicationExtension
 import dev.detekt.gradle.Detekt
 import dev.detekt.gradle.extensions.DetektExtension
 import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
+import org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType
 
 plugins {
     alias(libs.plugins.android.application) apply false
@@ -28,19 +28,28 @@ allprojects {
     }
 }
 
-// One variant covers Android's main sources. Include the Android host compilations without linting main twice.
-val androidAnalyses = setOf("detektDebug", "detektDebugUnitTest", "detektDebugAndroidTest", "detektMainAndroid", "detektHostTestAndroid")
-val compilationAnalyses = subprojects.map { it.tasks.withType<Detekt>().matching { task -> task.name in androidAnalyses } }
+val compilationAnalyses = provider {
+    subprojects.flatMap { module ->
+        val tasks = when {
+            module.pluginManager.hasPlugin("com.android.application") ->
+                listOf("detektDebug", "detektDebugUnitTest", "detektDebugAndroidTest")
+            module.pluginManager.hasPlugin("com.android.kotlin.multiplatform.library") ->
+                listOf("detektMainAndroid", "detektHostTestAndroid")
+            else -> emptyList()
+        }
+        tasks.map { "${module.path}:$it" }
+    }
+}
 
 val sourceOnlyInputs = provider {
     val kotlinDirectories = subprojects.flatMap { module ->
-        val multiplatform = module.extensions.findByType<KotlinMultiplatformExtension>()
-        val directories = multiplatform?.sourceSets?.flatMap { it.kotlin.srcDirs }
-            ?: module.extensions.getByType<ApplicationExtension>().sourceSets.flatMap { sourceSet ->
-                sourceSet.kotlin.directories.map(module::file)
-            }
+        val multiplatform = module.extensions.findByType<KotlinMultiplatformExtension>() ?: return@flatMap emptyList()
+        val sourcesByPlatform = multiplatform.targets.groupBy { it.platformType }.mapValues { (_, targets) ->
+            targets.flatMap { target -> target.compilations.flatMap { it.allKotlinSourceSets } }.toSet()
+        }
+        val nativeOnly = sourcesByPlatform[KotlinPlatformType.native].orEmpty() - sourcesByPlatform[KotlinPlatformType.androidJvm].orEmpty()
         val outputDirectory = module.layout.buildDirectory.get().asFile.toPath()
-        directories.filterNot { it.toPath().startsWith(outputDirectory) }
+        nativeOnly.flatMap { it.kotlin.srcDirs }.filterNot { it.toPath().startsWith(outputDirectory) }
     }
     val scripts = allprojects.map { it.buildFile } + file("settings.gradle.kts")
     val buildLogic = gradle.includedBuilds.map { included ->
@@ -48,10 +57,7 @@ val sourceOnlyInputs = provider {
             include("*.gradle.kts", "src/**/*.kt", "src/**/*.kts")
         }
     }
-    val compilationSources = compilationAnalyses.flatten().flatMap { it.source.files }
-    files(kotlinDirectories, scripts, buildLogic).asFileTree.matching {
-        include("**/*.kt", "**/*.kts")
-    } - files(compilationSources)
+    files(kotlinDirectories, scripts, buildLogic)
 }
 
 tasks.named<Detekt>("detekt") {
