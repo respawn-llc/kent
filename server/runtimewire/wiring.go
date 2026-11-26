@@ -113,7 +113,7 @@ func NewRuntimeWiringWithBackground(
 		factoryContext = context.Background()
 	}
 
-	resolver := authservice.NewConnectionResolver(opts.GlobalConfigDir, mgr, opts.Environment)
+	resolver := authservice.NewConnectionResolver(opts.GlobalConfigDir, mgr, opts.Environment, opts.ConfigLoaders)
 	newClient := func(settings config.Settings, purpose RuntimeClientPurpose, factory RuntimeClientFactory, capabilities llm.ProviderCapabilities) (llm.Client, error) {
 		connection, err := resolver.Resolve(settings)
 		if err != nil {

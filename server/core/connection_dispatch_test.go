@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -74,19 +72,15 @@ func TestConnectionDispatchPreservesEstablishedGenerationContract(t *testing.T) 
 			settings.Model, settings.ModelVerbosity = "operator-alias", config.ModelVerbosityHigh
 			settings.Reviewer.Frequency = "off"
 			cfg := testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow)
-			workspaceConfig := filepath.Join(cfg.WorkspaceRoot, config.ConfigDirName)
-			if err := os.MkdirAll(workspaceConfig, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(workspaceConfig, "config.toml"), []byte("model = \"operator-alias\"\nmodel_verbosity = \"high\"\n[reviewer]\nfrequency = \"off\"\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			meta := testsetup.OpenStore(t, cfg.PersistenceRoot)
+			meta := testsetup.OpenMemoryRecordStore(t, cfg.PersistenceRoot)
 			binding, err := meta.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
 			if err != nil {
 				t.Fatal(err)
 			}
-			app := newCoreTestAppWithOptions(t, cfg, auth.EmptyState(), Options{MetadataStore: meta})
+			app := newCoreTestAppWithOptions(t, cfg, auth.EmptyState(), Options{
+				MetadataStore: meta,
+				ConfigLoaders: testsetup.StaticConfigLoaders(cfg),
+			})
 			store := createCoreSettingsSession(t, app, cfg, binding.ProjectID)
 			if bound {
 				if err := store.SetConnectionID(*selected); err != nil {

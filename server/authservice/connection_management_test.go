@@ -67,7 +67,7 @@ endpoint = "http://localhost:1234/v1"
 	resolver := NewConnectionResolver(root, nil, func(string) (string, bool) {
 		t.Fatal("catalog/default editing accessed credentials")
 		return "", false
-	})
+	}, config.Loaders{})
 	service := NewBootstrapService(t.Context(), resolver, auth.OpenAIOAuthOptions{})
 	for range 2 {
 		catalog, err := service.GetConnections(t.Context(), &authpb.GetConnectionsRequest{WorkspaceRoot: &workspace})
@@ -266,7 +266,7 @@ func TestConnectionReferenceSavingDoesNotCheckCredentials(t *testing.T) {
 	}
 	id := config.ConnectionID("new-api")
 	app.Settings.Connection = config.SingleConnection(id)
-	dispatchResolver := NewConnectionResolver(filepath.Dir(app.Source.File(config.FileGlobal).Path), resolver.manager, func(string) (string, bool) { return "", false })
+	dispatchResolver := NewConnectionResolver(filepath.Dir(app.Source.File(config.FileGlobal).Path), resolver.manager, func(string) (string, bool) { return "", false }, config.Loaders{})
 	connection, err := dispatchResolver.Resolve(app.Settings)
 	if err != nil {
 		t.Fatal(err)
@@ -291,7 +291,7 @@ func TestFirstAddedConnectionBecomesDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	service := NewBootstrapService(t.Context(), NewConnectionResolver(root,
-		auth.NewManager(auth.NewMemoryStore(auth.EmptyState()), nil), nil), auth.OpenAIOAuthOptions{})
+		auth.NewManager(auth.NewMemoryStore(auth.EmptyState()), nil), nil, config.Loaders{}), auth.OpenAIOAuthOptions{})
 	for _, id := range []string{"first", "second"} {
 		_, err := service.ConfigureConnection(t.Context(), &authpb.ConfigureConnectionRequest{
 			Change: &authpb.ConfigureConnectionRequest_Add{Add: &authpb.ConnectionDefinition{
@@ -328,7 +328,7 @@ func TestPendingOAuthSurvivesObserverLossButNotExplicitDiscard(t *testing.T) {
 				t.Fatal(err)
 			}
 			manager := auth.NewManager(auth.NewMemoryStore(auth.EmptyState()), nil)
-			service := NewBootstrapService(t.Context(), NewConnectionResolver(t.TempDir(), manager, nil), auth.OpenAIOAuthOptions{
+			service := NewBootstrapService(t.Context(), NewConnectionResolver(t.TempDir(), manager, nil, config.Loaders{}), auth.OpenAIOAuthOptions{
 				HTTPClient: &http.Client{Transport: httpclient.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
 					request := r.Clone(r.Context())
 					request.URL.Scheme, request.URL.Host = endpoint.Scheme, endpoint.Host

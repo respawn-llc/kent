@@ -16,6 +16,7 @@ import (
 
 	"core/internal/testharness/testsetup"
 	"core/internal/testharness/workflowfixture"
+	"core/prompts"
 	"core/server/authmanager"
 	serverbootstrap "core/server/bootstrap"
 	corepkg "core/server/core"
@@ -158,12 +159,6 @@ func newMemoryServeTestServer(t *testing.T, request Request, store *metadata.Sto
 			t.Fatal(err)
 		}
 		deps := newStartupGatewayDependencies(t.Context(), cfg, req, authSupport, lease, finalizer)
-		deps.finalizer = startupFinalizeService{
-			service: finalizer, activationContext: t.Context(),
-			activate: func(_ context.Context, response *onboardingpb.FinalizeSuccess) error {
-				return deps.activationError(response, errors.New("injected activation failure"))
-			},
-		}
 		server = &ServeServer{deps: deps, cfg: cfg}
 	}
 	server.cancelSignIn = cancelSignIn
@@ -177,12 +172,7 @@ func TestConfiguredServerRetainsExclusiveRootOwnership(t *testing.T) {
 	first := startServeTestServer(t, request)
 
 	cfg := loadServeTestConfig(t, request)
-	generatedSkillsRoot := filepath.Join(cfg.PersistenceRoot, ".generated", "skills")
-	if entries, err := os.ReadDir(generatedSkillsRoot); err != nil {
-		t.Fatalf("expected startup to seed generated skills: %v", err)
-	} else if len(entries) == 0 {
-		t.Fatal("expected startup to seed at least one generated skill")
-	}
+	assertGeneratedSkillsPublished(t, cfg.PersistenceRoot)
 	competing, err := corepkg.AcquireRootLock(cfg.PersistenceRoot)
 	if competing != nil {
 		_ = competing.Close()
@@ -192,6 +182,19 @@ func TestConfiguredServerRetainsExclusiveRootOwnership(t *testing.T) {
 	}
 	if first.Core == nil {
 		t.Fatal("first server lost its core after rejected second owner")
+	}
+}
+
+func assertGeneratedSkillsPublished(t *testing.T, root string) {
+	t.Helper()
+	layout, err := prompts.GeneratedLayoutFor(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(layout.GeneratedSkillsRoot); err != nil {
+		t.Fatalf("expected startup to seed generated skills: %v", err)
+	} else if len(entries) == 0 {
+		t.Fatal("expected startup to seed at least one generated skill")
 	}
 }
 
@@ -912,10 +915,10 @@ model = "blocked-model"
 	assertReadinessRoles(t, readiness.SubagentRoles, []string{"default", "fast", "blocked", "coder"})
 }
 
-func TestMissingConfigFinalizeActivationFailureIsTypedAndRetryConflicts(t *testing.T) {
-	home := t.TempDir()
+func startDeferredOnboarding(t *testing.T) *ServeServer {
+	t.Helper()
 	workspace := t.TempDir()
-	t.Setenv("HOME", home)
+	t.Setenv("HOME", t.TempDir())
 	configureServeTestServerPort(t)
 
 	server := startServeTestServer(t, Request{WorkspaceRoot: workspace, WorkspaceRootExplicit: true})
@@ -927,7 +930,42 @@ func TestMissingConfigFinalizeActivationFailureIsTypedAndRetryConflicts(t *testi
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	_, err := server.deps.OnboardingFinalizeClient().Finalize(context.Background(), &onboardingpb.FinalizeRequest{})
+	return server
+}
+
+func TestMissingConfigFinalizePublishesGeneratedSkillsAndActivatesCore(t *testing.T) {
+	server := startDeferredOnboarding(t)
+	layout, err := prompts.GeneratedLayoutFor(server.cfg.PersistenceRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(layout.GeneratedSkillsRoot); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("generated skills before onboarding: %v, want not found", err)
+	}
+	if _, err := server.deps.OnboardingFinalizeClient().Finalize(t.Context(), &onboardingpb.FinalizeRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	assertGeneratedSkillsPublished(t, server.cfg.PersistenceRoot)
+	if err := server.deps.RequireCoreActive(); err != nil {
+		t.Fatalf("Core after onboarding: %v", err)
+	}
+}
+
+func TestMissingConfigFinalizeActivationFailureIsTypedAndRetryConflicts(t *testing.T) {
+	server := startDeferredOnboarding(t)
+	layout, err := prompts.GeneratedLayoutFor(server.cfg.PersistenceRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An empty generated tree needs recovery. A file at the recovery
+	// directory blocks that operation even when tests run as root.
+	if err := os.Mkdir(layout.GeneratedRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(layout.RecoveryRoot, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = server.deps.OnboardingFinalizeClient().Finalize(context.Background(), &onboardingpb.FinalizeRequest{})
 	if !errors.Is(err, serverapi.ErrServerNotReadyActivationFailed) {
 		t.Fatalf("finalize error = %v, want activation_failed", err)
 	}
@@ -935,11 +973,15 @@ func TestMissingConfigFinalizeActivationFailureIsTypedAndRetryConflicts(t *testi
 	if !errors.As(err, &readyErr) {
 		t.Fatalf("finalize error = %T %v, want ServerNotReadyError", err, err)
 	}
+	var pathErr *os.PathError
+	if !errors.As(err, &pathErr) || pathErr.Path != layout.RecoveryRoot {
+		t.Fatalf("activation cause = %v, want generated recovery path error at %s", readyErr.Unwrap(), layout.RecoveryRoot)
+	}
 	details := readyErr.Details.(serverapi.ServerNotReadyDetails)
 	if !details.OnboardingCompleted || details.SettingsPath == nil || *details.SettingsPath == "" || details.Diagnostic == nil || *details.Diagnostic == "" {
 		t.Fatalf("activation details = %+v", details)
 	}
-	if _, statErr := os.Stat(filepath.Join(home, config.ConfigDirName, "config.toml")); statErr != nil {
+	if _, statErr := os.Stat(server.cfg.Source.File(config.FileGlobal).Path); statErr != nil {
 		t.Fatalf("config should remain written after activation failure: %v", statErr)
 	}
 	competingLease, competingErr := corepkg.AcquireRootLock(server.cfg.PersistenceRoot)

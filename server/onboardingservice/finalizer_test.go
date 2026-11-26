@@ -196,7 +196,7 @@ func TestFinalizerPersistsContextWindowForPendingConnection(t *testing.T) {
 					}
 					if protocol == authpb.ConnectionProtocol_CONNECTION_PROTOCOL_CHATGPT {
 						manager := auth.NewManager(auth.NewFileStore(config.GlobalAuthConfigPath(config.App{PersistenceRoot: root})), nil)
-						owner = authservice.NewBootstrapService(t.Context(), authservice.NewConnectionResolver(root, manager, nil), auth.OpenAIOAuthOptions{
+						owner = authservice.NewBootstrapService(t.Context(), authservice.NewConnectionResolver(root, manager, nil, config.Loaders{}), auth.OpenAIOAuthOptions{
 							HTTPClient: &http.Client{Transport: httpclient.RoundTripFunc(func(_ *http.Request) (*http.Response, error) {
 								return &http.Response{
 									StatusCode: http.StatusOK,
@@ -1089,7 +1089,7 @@ func newTestFinalizerAtEndpoint(t *testing.T, root string, home string, endpoint
 
 func newPendingConnection(t *testing.T, root string, endpoint string) *authservice.BootstrapService {
 	t.Helper()
-	owner := authservice.NewBootstrapService(t.Context(), authservice.NewConnectionResolver(root, auth.NewManager(auth.NewFileStore(config.GlobalAuthConfigPath(config.App{PersistenceRoot: root})), nil), nil), auth.OpenAIOAuthOptions{})
+	owner := authservice.NewBootstrapService(t.Context(), authservice.NewConnectionResolver(root, auth.NewManager(auth.NewFileStore(config.GlobalAuthConfigPath(config.App{PersistenceRoot: root})), nil), nil, config.Loaders{}), auth.OpenAIOAuthOptions{})
 	if _, err := os.Stat(filepath.Join(root, "config.toml")); err == nil {
 		return owner
 	}

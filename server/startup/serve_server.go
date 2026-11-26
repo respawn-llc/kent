@@ -514,7 +514,7 @@ func (d *startupGatewayDependencies) AuthStatusClient() apicontract.AuthStatusSe
 	if c := d.activeCore(); c != nil {
 		return c.AuthStatusClient()
 	}
-	return authservice.NewStatusService(authservice.NewConnectionResolver(d.snapshotConfig().PersistenceRoot, d.authSupport.AuthManager, d.authSupport.Environment), nil)
+	return authservice.NewStatusService(authservice.NewConnectionResolver(d.snapshotConfig().PersistenceRoot, d.authSupport.AuthManager, d.authSupport.Environment, config.Loaders{}), nil)
 }
 func (d *startupGatewayDependencies) CapabilityFactsClient() apicontract.CapabilityFactsService {
 	snapshot := d.snapshot.Load()

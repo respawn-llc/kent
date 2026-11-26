@@ -129,7 +129,7 @@ func (c *fakeTaskAwarenessSource) TaskAwareness(context.Context, workflow.TaskID
 }
 
 func TestSubmitWorkflowTurnFlushesTerminalBackgroundNotice(t *testing.T) {
-	store := mustCreateFileTestSession(t)
+	store := mustCreateTestSession(t)
 	controller := &fakeWorkflowController{}
 	client := &hookClient{response: commentaryResponse(
 		"complete",
@@ -168,7 +168,7 @@ func TestSubmitWorkflowTurnReturnsCompletionDiagnosticWithoutTurnFailure(t *test
 	controller := &fakeWorkflowController{completionDiagnostic: diagnostic}
 	engine := mustNewWorkflowTestEngine(
 		t,
-		mustCreateFileTestSession(t),
+		mustCreateTestSession(t),
 		&fakeClient{responses: []llm.Response{commentaryResponse(
 			"complete",
 			completeNodeCall("call_complete", json.RawMessage(`{"commentary":"complete","summary":"done"}`)),
@@ -231,7 +231,7 @@ func TestWorkflowCompletionSourcesReturnCanonicalExactTerminalSnapshot(t *testin
 			cfg.Controller = controller
 			engine := mustNewWorkflowTestEngine(
 				t,
-				mustCreateFileTestSession(t),
+				mustCreateTestSession(t),
 				&fakeClient{responses: []llm.Response{test.response}},
 				cfg,
 				Config{},
@@ -423,7 +423,7 @@ func compatibleCommentaryResponse(content string, toolCalls ...llm.ToolCall) llm
 
 func TestPhaseProtocolRejectsInconsistentProviderAndLegacyPhaseFacts(t *testing.T) {
 	t.Parallel()
-	store := mustCreateFileTestSession(t)
+	store := mustCreateTestSession(t)
 	client := &fakeClient{
 		caps: compatibleResponsesCapabilities(),
 		responses: []llm.Response{{
@@ -869,7 +869,7 @@ func TestWorkflowModePromptResumeRetriesAssignmentPersistenceBeforeProvider(t *t
 
 func TestWorkflowModePromptSameNodeReentryRefreshesAssignment(t *testing.T) {
 	t.Parallel()
-	store := mustCreateFileTestSession(t)
+	store := mustCreateTestSession(t)
 	counter := &fakeTaskAwarenessSource{awareness: workflowruntime.TaskAwareness{CommentCount: 2, UnsatisfiedDependencyCount: 1}}
 	workflowCfg := testWorkflowConfig(&fakeWorkflowController{}, config.WorkflowCompletionModeTool)
 	workflowCfg.TaskAwarenessSource = counter
@@ -902,7 +902,7 @@ func TestWorkflowModeInitialAssignmentQueriesTaskAwarenessOnlyForNewInstructions
 	}}
 	workflowCfg := testWorkflowConfig(&fakeWorkflowController{}, config.WorkflowCompletionModeTool)
 	workflowCfg.TaskAwarenessSource = source
-	eng := mustNewWorkflowTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, workflowCfg, Config{})
+	eng := mustNewWorkflowTestEngine(t, mustCreateTestSession(t), &fakeClient{}, workflowCfg, Config{})
 
 	initialStepID := runtimeTestStepID("initial")
 	if err := runTestActiveStep(eng, initialStepID, func() error {
@@ -1241,7 +1241,7 @@ func TestCompatibleProviderPhaseAbsentWorkflowOutputCompletes(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store := mustCreateFileTestSession(t)
+			store := mustCreateTestSession(t)
 			controller := &fakeWorkflowController{}
 			client := &fakeClient{
 				caps: compatibleResponsesCapabilities(),
@@ -1285,7 +1285,7 @@ func TestCompatibleProviderInvalidPhaseAbsentWorkflowOutputCanRetry(t *testing.T
 		config.WorkflowCompletionModeUnstructured,
 	} {
 		t.Run(string(mode), func(t *testing.T) {
-			store := mustCreateFileTestSession(t)
+			store := mustCreateTestSession(t)
 			controller := &fakeWorkflowController{}
 			client := &fakeClient{
 				caps: compatibleResponsesCapabilities(),
@@ -1319,7 +1319,7 @@ func TestCompatibleProviderInvalidPhaseAbsentWorkflowOutputCanRetry(t *testing.T
 
 func TestCompatibleProviderCommentaryContinuesWithoutCompletionSideEffects(t *testing.T) {
 	t.Parallel()
-	store := mustCreateFileTestSession(t)
+	store := mustCreateTestSession(t)
 	controller := &fakeWorkflowController{}
 	client := &fakeClient{
 		caps: compatibleResponsesCapabilities(),
@@ -1347,7 +1347,7 @@ func TestCompatibleProviderCommentaryContinuesWithoutCompletionSideEffects(t *te
 func TestCompatibleProviderCommentaryFlushesAcceptedSteeringBeforeContinuing(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		store := mustCreateFileTestSession(t)
+		store := mustCreateTestSession(t)
 		controller := &fakeWorkflowController{}
 		started := make(chan struct{})
 		release := make(chan struct{})
@@ -1419,7 +1419,7 @@ func TestCompatibleProviderCommentaryFlushesAcceptedSteeringBeforeContinuing(t *
 
 func TestWorkflowTerminalCompletionFailsQueuedSteeringAtRunRelease(t *testing.T) {
 	t.Parallel()
-	store := mustCreateFileTestSession(t)
+	store := mustCreateTestSession(t)
 	controller := &fakeWorkflowController{}
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -1625,7 +1625,7 @@ func TestCompatibleProviderPhaseAbsentProseConsumesWorkflowViolationAndCanRecove
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store := mustCreateFileTestSession(t)
+			store := mustCreateTestSession(t)
 			controller := &fakeWorkflowController{}
 			valid := compatibleCommentaryResponse("complete",
 				completeNodeCall("call_complete", json.RawMessage(`{"commentary":"complete","summary":"done"}`)),
@@ -1679,7 +1679,7 @@ func TestWorkflowBlankFinalUsesNormalIncompleteOutputHandling(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store := mustCreateFileTestSession(t)
+			store := mustCreateTestSession(t)
 			controller := &fakeWorkflowController{}
 			client := &fakeClient{
 				caps: compatibleResponsesCapabilities(),

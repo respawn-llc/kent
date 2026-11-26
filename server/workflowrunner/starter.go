@@ -54,12 +54,11 @@ type WorkflowAttentionRegistry interface {
 type Starter struct {
 	recordUsage          runtimewire.ConnectionUsageRecorder
 	connectionRotation   *launch.ConnectionRotation
-	environment          func(string) (string, bool)
+	connections          *authservice.ConnectionResolver
 	cfg                  config.App
 	workspaceConfig      chatcontext.FixedRootWorkspaceResolver
 	metadata             *metadata.Store
 	store                RuntimeStore
-	authManager          *auth.Manager
 	attention            WorkflowAttentionRegistry
 	runtimeAuthority     *sessionruntime.Authority
 	storeOptions         []session.StoreOption
@@ -93,12 +92,11 @@ func NewStarter(cfg config.App, metadataStore *metadata.Store, store RuntimeStor
 	return &Starter{
 		recordUsage:          opts.RecordUsage,
 		connectionRotation:   opts.ConnectionRotation,
-		environment:          opts.Environment,
+		connections:          authservice.NewConnectionResolver(cfg.PersistenceRoot, authManager, opts.Environment, opts.ConfigLoaders),
 		cfg:                  cfg,
 		workspaceConfig:      chatcontext.NewFixedRootWorkspaceResolver(metadataStore, cfg.WorkspaceRoot, opts.WorkspaceConfigLoadOptions, opts.ConfigLoaders),
 		metadata:             metadataStore,
 		store:                store,
-		authManager:          authManager,
 		attention:            attention,
 		runtimeAuthority:     opts.RuntimeAuthority,
 		storeOptions:         metadataStore.AuthoritativeSessionStoreOptions(),
@@ -783,7 +781,7 @@ func workflowCompletionModeNeedsProviderCapabilities(selection workflowruntime.C
 
 func (s *Starter) newWorkflowProviderClient(ctx context.Context, plan launch.SessionPlan) (llm.Client, error) {
 	active := plan.ActiveSettings
-	connection, err := authservice.NewConnectionResolver(s.cfg.PersistenceRoot, s.authManager, s.environment).Resolve(active)
+	connection, err := s.connections.Resolve(active)
 	if err != nil {
 		return nil, err
 	}

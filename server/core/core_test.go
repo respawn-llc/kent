@@ -701,23 +701,18 @@ func TestSessionChatSettingsPreparationUsesPersistedConnection(t *testing.T) {
 }
 
 func TestChatSettingsReadUsesLockedPromptFacingModelCapabilities(t *testing.T) {
-	workspace := t.TempDir()
-	persistenceRoot := t.TempDir()
-	resolved, err := serverbootstrap.ResolveConfig(serverbootstrap.Request{
-		WorkspaceRoot: workspace,
-		LoadOptions:   brand.LoadOptions{ConfigRoot: persistenceRoot},
-	})
-	if err != nil {
-		t.Fatalf("ResolveConfig: %v", err)
-	}
-	resolved.Config.Settings.Model = "gpt-6-sol"
-	metadataStore := testsetup.OpenStore(t, persistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), workspace)
+	cfg := testsetup.ProgrammaticConfig(t, brand.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow)
+	cfg.Settings.Model = "gpt-6-sol"
+	metadataStore := testsetup.OpenMemoryRecordStore(t, cfg.PersistenceRoot)
+	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
 	if err != nil {
 		t.Fatalf("RegisterBinding: %v", err)
 	}
-	appCore := newCoreTestAppWithOptions(t, resolved.Config, auth.EmptyState(), Options{MetadataStore: metadataStore})
-	store := createCoreSettingsSession(t, appCore, resolved.Config, binding.ProjectID)
+	appCore := newCoreTestAppWithOptions(t, cfg, auth.EmptyState(), Options{
+		MetadataStore: metadataStore,
+		ConfigLoaders: testsetup.StaticConfigLoaders(cfg),
+	})
+	store := createCoreSettingsSession(t, appCore, cfg, binding.ProjectID)
 	if err := store.MarkModelDispatchLocked(session.LockedContract{
 		Model: "gpt-6-sol",
 		ProviderContract: session.LockedProviderCapabilities{
