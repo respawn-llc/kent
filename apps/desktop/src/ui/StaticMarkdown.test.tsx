@@ -53,7 +53,9 @@ it("offers parsed local Markdown destinations to opt-in rendering without exposi
     <MarkdownLinkProvider openExternal={vi.fn()}>
       <StaticMarkdown
         localFiles={{ render: renderFile }}
-        value={"[file](<../a%20b.txt>) ![photo](./a%2520%23%3F.png) [escaped](../a\\(b\\).txt)"}
+        value={
+          "[file](<../a%20b.txt>) ![photo](./a%2520%23%3F.png) [escaped](../a\\(b\\).txt) [absolute](/work/link/../a%2520%23%3F.txt)"
+        }
       />
     </MarkdownLinkProvider>,
   );
@@ -61,6 +63,7 @@ it("offers parsed local Markdown destinations to opt-in rendering without exposi
     { kind: "file", path: "../a b.txt" },
     { kind: "file", path: "./a%20#?.png" },
     { kind: "file", path: "../a(b).txt" },
+    { kind: "file", path: "/work/link/../a%20#?.txt" },
   ]);
   expect(screen.queryByRole("img")).toBeNull();
 });

@@ -13,8 +13,8 @@ export function markdownLinkTarget(
 
   try {
     const absolutePath = value.startsWith("/");
-    if (allowRelative && !absolutePath && !URL.canParse(value) && value !== "") {
-      return relativeFileTarget(value);
+    if (allowRelative && !URL.canParse(value) && value !== "") {
+      return localPathTarget(value);
     }
     return absoluteFileTarget(value, absolutePath);
   } catch {
@@ -22,10 +22,13 @@ export function markdownLinkTarget(
   }
 }
 
-function relativeFileTarget(value: string): MarkdownLinkTarget | undefined {
+function localPathTarget(value: string): MarkdownLinkTarget | undefined {
   const uri = new URL(value, "file:///");
   const path = decodeURIComponent(value);
-  return uri.search === "" && uri.hash === "" && !invalidPathCharacters(path)
+  return uri.search === "" &&
+    uri.hash === "" &&
+    !(value.startsWith("/") && path.startsWith("//")) &&
+    !invalidPathCharacters(path)
     ? { kind: "file", path }
     : undefined;
 }

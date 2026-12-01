@@ -4,6 +4,12 @@ import { safeExternalUrl } from "./externalLinks";
 import { markdownLinkTarget } from "./markdownLinkTarget";
 
 describe("Markdown link targets", () => {
+  it("preserves absolute destination components only for opt-in local output", () => {
+    const value = "/work/link/../report.txt";
+    expect(markdownLinkTarget(value, true)).toEqual({ kind: "file", path: value });
+    expect(markdownLinkTarget(value)).toEqual({ kind: "file", path: "/work/report.txt" });
+    expect(markdownLinkTarget("/%2Fexample.com/file.ts", true)).toBeUndefined();
+  });
   it("retains a Windows file URI for platform-native conversion", () => {
     expect(markdownLinkTarget("file:///C:/work/a%2520%23%3F.png")).toEqual({
       kind: "file",

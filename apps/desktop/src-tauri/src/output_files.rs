@@ -136,6 +136,10 @@ mod tests {
             OutputFile::Image { bytes } => assert_eq!(bytes, expected),
             _ => panic!("exact image target was not loaded"),
         }
+        match load_file(work.join("link/../plot.png").to_str().unwrap(), None).unwrap() {
+            OutputFile::Image { bytes } => assert_eq!(bytes, expected),
+            _ => panic!("absolute exact image target was not loaded"),
+        }
     }
 
     fn load_file(path: &str, base_path: Option<&str>) -> Result<OutputFile, String> {
