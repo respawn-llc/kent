@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 
 	"core/server/metadata/sqlitegen"
 	"core/server/workflow"
@@ -64,14 +65,29 @@ func (s *Store) fileImpact(ctx context.Context, q *sqlitegen.Queries, edit *file
 	for task, keys := range byTask {
 		old, ok := workflow.ResolveFanoutJoin(edit.before, keys)
 		after, valid := workflow.ResolveFanoutJoin(next, keys)
-		ref := FileReferenceConflict{TaskID: workflow.TaskID(task)}
+		ref := FileReferenceConflict{Reason: FileFanoutIdentity, TaskID: workflow.TaskID(task)}
 		if !ok || !valid || old.Fanout.ID != after.Fanout.ID || workflow.NodeIDOf(old.Join) != workflow.NodeIDOf(after.Join) {
+			if ok {
+				ref.Transition = new(workflow.ModelKey(old.Fanout.TransitionID))
+				if slices.ContainsFunc(next.TransitionGroups, func(g workflow.TransitionGroup) bool { return g.ID == old.Fanout.ID }) {
+					for key, e := range old.InitialEdges {
+						if !slices.ContainsFunc(next.Edges, func(c workflow.Edge) bool {
+							return c.ID == e.ID && c.TransitionGroupID == old.Fanout.ID && c.Key == e.Key
+						}) {
+							ref.Reason = FileBranchIdentity
+							ref.Branch = &workflow.BranchKey{Transition: *ref.Transition, Branch: workflow.ModelKey(key)}
+							break
+						}
+					}
+				}
+			}
 			return block(ref, fmt.Sprintf("Task %s needs its original Fan-Out and Join", task))
 		}
 		for _, key := range keys {
 			a, b := old.InitialEdges[key], after.InitialEdges[key]
 			ref.Branch = &workflow.BranchKey{Transition: workflow.ModelKey(old.Fanout.TransitionID), Branch: workflow.ModelKey(key)}
 			if a.ID != b.ID || a.TargetNodeID != b.TargetNodeID || old.BranchJoinEdges[key].ID != after.BranchJoinEdges[key].ID {
+				ref.Reason = FileBranchIdentity
 				return block(ref, fmt.Sprintf("Task %s needs its original branch %s", task, key))
 			}
 			if values, arrived := arrivals[task][key]; arrived {
@@ -80,6 +96,7 @@ func (s *Store) fileImpact(ctx context.Context, q *sqlitegen.Queries, edit *file
 						continue
 					}
 					ref.Parameter = &field.Name
+					ref.Reason = FileMissingJoinValue
 					return block(ref, fmt.Sprintf("Task %s arrived without required value %s", task, field.Name))
 				}
 			}
@@ -97,7 +114,7 @@ func (s *Store) fileImpact(ctx context.Context, q *sqlitegen.Queries, edit *file
 			} // Already checked against its complete active Fan-Out.
 			for a, b := range edit.renames.Branches {
 				if a.Branch != b.Branch && string(a.Branch) == scope.TransitionBranchKey.String {
-					return block(FileReferenceConflict{TaskID: workflow.TaskID(scope.TaskID), Branch: &a}, fmt.Sprintf("Task %s has a saved branch scope without an originating Fan-Out", scope.TaskID))
+					return block(FileReferenceConflict{Reason: FileUnknownFanout, TaskID: workflow.TaskID(scope.TaskID), Branch: &a}, fmt.Sprintf("Task %s has a saved branch scope without an originating Fan-Out", scope.TaskID))
 				}
 			}
 		}
@@ -120,7 +137,7 @@ func (s *Store) fileImpact(ctx context.Context, q *sqlitegen.Queries, edit *file
 					if err != nil {
 						return nil, nil, err
 					}
-					return []WorkflowGraphSaveBlocker{{Code: "file_task_reference", Count: 1, FileReference: &FileReferenceConflict{TaskID: workflow.TaskID(session.TaskID), SessionID: &session.SessionID, NodeID: &node, Branch: &branch}}}, nil, nil
+					return []WorkflowGraphSaveBlocker{{Code: "file_task_reference", Count: 1, FileReference: &FileReferenceConflict{Reason: FileSavedSession, TaskID: workflow.TaskID(session.TaskID), SessionID: &session.SessionID, NodeID: &node, Branch: &branch}}}, nil, nil
 				}
 			}
 		}
@@ -149,7 +166,7 @@ func (s *Store) fileImpact(ctx context.Context, q *sqlitegen.Queries, edit *file
 				continue
 			}
 			if _, exists := v.TransitionParameters[workflow.ModelKey(b)]; exists {
-				return block(FileReferenceConflict{TaskID: workflow.TaskID(row.TaskID), Transition: &a, Destination: &b}, fmt.Sprintf("Task %s has earlier Parameters for both %s and %s", row.TaskID, a, b))
+				return block(FileReferenceConflict{Reason: FileParameterCollision, TaskID: workflow.TaskID(row.TaskID), Transition: &a, Destination: &b}, fmt.Sprintf("Task %s has earlier Parameters for both %s and %s", row.TaskID, a, b))
 			}
 			v.TransitionParameters[workflow.ModelKey(b)] = vals
 			changed = true

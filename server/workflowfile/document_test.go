@@ -111,6 +111,46 @@ func TestRenameInheritedBranchKeepsItsExtension(t *testing.T) {
 	}
 }
 
+func TestRenderInheritedNodesAndAliasedParameter(t *testing.T) {
+	input := strings.Replace(sample, "nodes:\n", "<<:\n  nodes:\n", 1)
+	a, b, _ := strings.Cut(input, "  start:")
+	nodes, rest, _ := strings.Cut("  start:"+b, "groups:")
+	input = a + "  " + strings.ReplaceAll(strings.TrimSpace(nodes), "\n  ", "\n    ") + "\ngroups:" + rest
+	input = strings.Replace(input, "  start:", "    start:", 1)
+	input = strings.Replace(input, "work: {kind: agent", "work: {x-owner: team, kind: agent", 1)
+	input = strings.Replace(input, "transitions:", "x-param: &p {key: two, x-hint: keep}\ntransitions:", 1)
+	input = strings.Replace(input, "[{key: two}, {key: one}]", "[*p, {key: one}]", 1)
+	d, err := Decode([]byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Nodes["verify"] = d.Nodes["work"]
+	delete(d.Nodes, "work")
+	raw, _, err := d.Render(Renames{Nodes: map[Key]Key{"work": "verify"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root yaml.Node
+	if err := yaml.Unmarshal(raw, &root); err != nil {
+		t.Fatal(err)
+	}
+	fields, err := effectiveFields(root.Content[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	graph, err := effectiveFields(fields.get("nodes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if graph.get("work") != nil || value(graph.get("verify"), "x-owner") == nil {
+		t.Fatalf("%s", raw)
+	}
+	list := value(value(value(value(value(root.Content[0], "transitions"), "finish"), "branches"), "next"), "parameters")
+	if value(target(list.Content[0]), "x-hint") == nil {
+		t.Fatalf("%s", raw)
+	}
+}
+
 func TestRenderAliasOfOmittedDefault(t *testing.T) {
 	input := strings.Replace(sample, "to: work", "to: work, assignee_selection: &choice default, x-choice: *choice", 1)
 	d, err := Decode([]byte(input))
@@ -175,6 +215,35 @@ func TestOrderedParametersRetainEarlierAliasValue(t *testing.T) {
 }
 
 func TestSchemaVersions(t *testing.T) {
+	var newer UnsupportedVersion
+	if _, err := Decode([]byte("<<: {schema_version: 2, revision: bad}\nnodes: null")); !errors.As(err, &newer) || newer.Version != 2 {
+		t.Fatal(err)
+	}
+	for _, header := range []string{`<<: {schema_version: "2", revision: 4}`, `<<: {schema_version: 1, revision: "4"}`} {
+		_, err := Decode([]byte(strings.Replace(sample, "schema_version: 1\nrevision: 4", header, 1)))
+		if err == nil || errors.As(err, &newer) {
+			t.Fatal(header, err)
+		}
+	}
+	for _, header := range []string{"<<: {schema_version: 1, revision: 4}", "<<: {schema_version: 2, revision: bad}\nschema_version: 1\nrevision: 4"} {
+		if _, err := Decode([]byte(strings.Replace(sample, "schema_version: 1\nrevision: 4", header, 1))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, body := range []string{"nodes: null", "nodes: []", "<<: {nodes: null}"} {
+		if _, err := Decode([]byte("schema_version: 1\nrevision: 4\nid: 73fa76c6-86a9-42fa-8408-24be6f5fd07b\n" + body)); err == nil {
+			t.Fatal(body)
+		}
+	}
+	for _, p := range []string{"<<: {prompt: null}", `prompt: {text: &v 3}`, `prompt: {x: &v 3, text: *v}`} {
+		if _, err := Decode([]byte(strings.Replace(sample, "to: work", "to: work, "+p, 1))); err == nil {
+			t.Fatal(p)
+		}
+	}
+	dAlias, errAlias := Decode([]byte(strings.Replace(sample, "to: work", `to: work, prompt: {x: &v " exact\n ", text: *v}`, 1)))
+	if errAlias != nil || dAlias.Transitions["begin"].Branches["next"].Prompt.Text != " exact\n " {
+		t.Fatal(errAlias)
+	}
 	_, err := Decode([]byte(strings.Replace(sample, "schema_version: 1", "schema_version: 2", 1)))
 	var unsupported UnsupportedVersion
 	if !errors.As(err, &unsupported) {

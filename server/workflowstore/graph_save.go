@@ -63,15 +63,16 @@ const (
 type WorkflowGraphEntityReference = workflowcontract.WorkflowGraphEntityReference
 
 type WorkflowGraphSaveBlocker struct {
-	InvalidCompletionMode *string
-	FileReference         *FileReferenceConflict
-	Code                  string
-	Message               string
-	Count                 int64
-	AffectedEntities      []WorkflowGraphEntityReference
+	CandidateError   error
+	FileReference    *FileReferenceConflict
+	Code             string
+	Message          string
+	Count            int64
+	AffectedEntities []WorkflowGraphEntityReference
 }
 
 type FileReferenceConflict struct {
+	Reason                  FileReferenceReason
 	Transition, Destination *workflow.ModelKey
 	TaskID                  workflow.TaskID
 	SessionID               *string
@@ -79,6 +80,16 @@ type FileReferenceConflict struct {
 	Branch                  *workflow.BranchKey
 	Parameter               *string
 }
+type FileReferenceReason string
+
+const (
+	FileFanoutIdentity     FileReferenceReason = "fanout_identity"
+	FileBranchIdentity     FileReferenceReason = "branch_identity"
+	FileUnknownFanout      FileReferenceReason = "unknown_fanout"
+	FileSavedSession       FileReferenceReason = "saved_session"
+	FileMissingJoinValue   FileReferenceReason = "missing_join_value"
+	FileParameterCollision FileReferenceReason = "parameter_collision"
+)
 
 type WorkflowGraphSaveResult struct {
 	Saved                bool
@@ -186,14 +197,20 @@ func (s *Store) planWorkflowGraphSave(ctx context.Context, q *sqlitegen.Queries,
 	if err != nil {
 		return WorkflowGraphSavePlan{}, err
 	}
-	plan, err := s.planGraph(ctx, q, req, workflowRecordFromGetWorkflow(current), currentGraph, s.roleResolver, nil)
-	if err == nil && !plan.GraphChanged && !plan.MetadataChanged && plan.Version == req.ExpectedVersion {
+	modes := map[workflow.NodeID]string{}
+	for _, n := range req.Nodes {
+		if n.CompletionMode != "" {
+			modes[n.ID] = n.CompletionMode
+		}
+	}
+	plan, err := s.planGraph(ctx, q, req, workflowRecordFromGetWorkflow(current), currentGraph, workflow.ValidationOptions{RoleResolver: s.roleResolver, AuthoredCompletionModes: modes}, nil)
+	if err == nil && !plan.GraphChanged && !plan.MetadataChanged && plan.Version == req.ExpectedVersion && !slices.ContainsFunc(plan.ValidationErrors, func(e workflow.ValidationError) bool { return e.CompletionMode != nil }) {
 		plan.Blockers = nil
 	}
 	return plan, err
 }
 
-func (s *Store) planGraph(ctx context.Context, q *sqlitegen.Queries, req WorkflowGraphSaveRequest, record WorkflowRecord, currentGraph preparedWorkflowGraphSave, resolver workflow.RoleResolver, root *string) (WorkflowGraphSavePlan, error) {
+func (s *Store) planGraph(ctx context.Context, q *sqlitegen.Queries, req WorkflowGraphSaveRequest, record WorkflowRecord, currentGraph preparedWorkflowGraphSave, opts workflow.ValidationOptions, root *string) (WorkflowGraphSavePlan, error) {
 	workflowID := req.WorkflowID
 	plan := WorkflowGraphSavePlan{
 		WorkflowID: workflowID,
@@ -252,17 +269,12 @@ func (s *Store) planGraph(ctx context.Context, q *sqlitegen.Queries, req Workflo
 	plan.ValidationResults = workflowscript.EvaluateDefinition(def, []workflow.ValidationContext{
 		workflow.ValidationContextDraft,
 		workflow.ValidationContextExecution,
-	}, resolver, root)
+	}, opts, root)
 	validation := plan.ValidationResults[workflow.ValidationContextDraft]
 	plan.ValidationErrors = validation.Errors
 	blockingValidationErrors := validation.BlockingErrors()
 	plan.ValidationErrors = validation.Errors
 	blockers := workflowGraphSaveBlockers(req, evaluation)
-	for _, node := range prepared.nodes {
-		if err := validateNodeCompletionMode(node.Kind, node.CompletionMode); err != nil {
-			blockers = append(blockers, WorkflowGraphSaveBlocker{Code: "validation_failed", InvalidCompletionMode: &node.CompletionMode, Message: err.Error(), Count: 1})
-		}
-	}
 	blockers = append(blockers, evaluation.EditPolicy.Blockers...)
 	if len(blockingValidationErrors) > 0 {
 		blockers = append(blockers, WorkflowGraphSaveBlocker{
@@ -949,9 +961,6 @@ func upsertWorkflowNode(ctx context.Context, q *sqlitegen.Queries, node NodeReco
 	}
 	groupID, err := nullableGraphIdentityArgument(node.GroupID)
 	if err != nil {
-		return err
-	}
-	if err := validateNodeCompletionMode(node.Kind, node.CompletionMode); err != nil {
 		return err
 	}
 	updated, err := q.UpsertWorkflowNode(ctx, sqlitegen.UpsertWorkflowNodeParams{
