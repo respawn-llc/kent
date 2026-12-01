@@ -15,14 +15,9 @@ import (
 	"core/shared/config"
 )
 
-type SavedFileRenames struct {
-	Hash    [sha256.Size]byte
-	Renames workflowfile.Renames
-}
-
 // ApplyWorkflowFile observes the selected file once. A GUI edit supplies its
 // rename information only for the exact bytes it installed.
-func (s *Service) ApplyWorkflowFile(ctx context.Context, path string, workspaceID *string, settings chatcontext.FixedRootWorkspaceResolver, saved *SavedFileRenames, confirmation *workflowstore.WorkflowGraphSaveImpact) (workflowstore.FileApplyResult, error) {
+func (s *Service) ApplyWorkflowFile(ctx context.Context, path string, workspaceID *string, settings chatcontext.FixedRootWorkspaceResolver, saved *workflowfile.SavedEdit, confirmation *workflowstore.WorkflowGraphSaveImpact) (workflowstore.FileApplyResult, error) {
 	sourceError := func(err error) (workflowstore.FileApplyResult, error) {
 		return workflowstore.FileApplyResult{Outcome: workflowstore.FileSourceError, SourceError: err}, nil
 	}
@@ -43,7 +38,7 @@ func (s *Service) ApplyWorkflowFile(ctx context.Context, path string, workspaceI
 	}
 	doc, err := workflowfile.Decode(data)
 	if err != nil {
-		return sourceError(err)
+		return sourceError(workflowfile.DecodeError{Path: resolved, Cause: err})
 	}
 	source, err := s.metadata.ResolveWorkflowSource(ctx, doc.ID, resolved, workspaceID)
 	if err != nil {
@@ -58,9 +53,7 @@ func (s *Service) ApplyWorkflowFile(ctx context.Context, path string, workspaceI
 	if status, done := req.RevisionOutcome(source); done {
 		return workflowstore.FileApplyResult{Outcome: status}, nil
 	}
-	if saved != nil && saved.Hash == hash {
-		req.Renames = saved.Renames
-	}
+	req.SavedEdit = saved
 	app, err := settings.ReadSettings(source.ValidationRoot)
 	if err != nil {
 		return workflowstore.FileApplyResult{}, err

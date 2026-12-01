@@ -4,24 +4,22 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 
 	"core/server/metadata/sqlitegen"
 	"core/server/workflow"
-	"core/server/workflowfile"
 	"core/shared/runtimeids"
 )
 
 type fileReferences struct {
 	before  workflow.Definition
-	renames workflowfile.Renames
+	renames workflow.KeyPairs
 }
 
 type referenceUpdates struct {
-	prior  []sqlitegen.UpdateWorkflowPriorParametersParams
-	remove []sqlitegen.DeleteWorkflowBranchSessionParams
-	insert []sqlitegen.UpsertBranchSessionWorkflowNodeAssociationParams
+	prior []sqlitegen.UpdateWorkflowPriorParametersParams
 }
 
 func (u *referenceUpdates) apply(ctx context.Context, q *sqlitegen.Queries) error {
@@ -33,43 +31,57 @@ func (u *referenceUpdates) apply(ctx context.Context, q *sqlitegen.Queries) erro
 			return err
 		}
 	}
-	for _, v := range u.remove {
-		if err := q.DeleteWorkflowBranchSession(ctx, v); err != nil {
-			return err
-		}
-	}
-	for _, v := range u.insert {
-		if err := q.UpsertBranchSessionWorkflowNodeAssociation(ctx, v); err != nil {
-			return err
-		}
-	}
 	return nil
 }
 func (s *Store) fileImpact(ctx context.Context, q *sqlitegen.Queries, edit *fileReferences, next workflow.Definition) ([]WorkflowGraphSaveBlocker, *referenceUpdates, error) {
 	if edit == nil {
 		return nil, nil, nil
 	}
-	block := func(message string) ([]WorkflowGraphSaveBlocker, *referenceUpdates, error) {
-		return []WorkflowGraphSaveBlocker{{Code: "file_task_reference", Message: message, Count: 1}}, nil, nil
+	block := func(ref FileReferenceConflict, message string) ([]WorkflowGraphSaveBlocker, *referenceUpdates, error) {
+		return []WorkflowGraphSaveBlocker{{Code: "file_task_reference", FileReference: &ref, Message: message, Count: 1}}, nil, nil
 	}
 	active, err := q.WorkflowActiveBranchKeys(ctx, next.ID)
 	if err != nil {
 		return nil, nil, err
 	}
 	byTask := map[string][]workflow.TransitionBranchKey{}
+	arrivals := map[string]map[workflow.TransitionBranchKey]map[string]string{}
 	for _, row := range active {
-		byTask[row.TaskID] = append(byTask[row.TaskID], workflow.TransitionBranchKey(row.TransitionBranchKey))
+		key := workflow.TransitionBranchKey(row.TransitionBranchKey)
+		byTask[row.TaskID] = append(byTask[row.TaskID], key)
+		if row.ArrivalValuesJson.Valid {
+			var values map[string]string
+			if err := workflow.UnmarshalString(row.ArrivalValuesJson.String, &values); err != nil {
+				return nil, nil, err
+			}
+			if arrivals[row.TaskID] == nil {
+				arrivals[row.TaskID] = map[workflow.TransitionBranchKey]map[string]string{}
+			}
+			arrivals[row.TaskID][key] = values
+		}
 	}
+	wiring := workflow.DeriveWiring(next)
 	for task, keys := range byTask {
 		old, ok := workflow.ResolveFanoutJoin(edit.before, keys)
 		after, valid := workflow.ResolveFanoutJoin(next, keys)
-		if !ok || !valid || old.FanoutID != after.FanoutID || workflow.NodeIDOf(old.Join) != workflow.NodeIDOf(after.Join) {
-			return block(fmt.Sprintf("Task %s needs its original Fan-Out and Join", task))
+		ref := FileReferenceConflict{TaskID: workflow.TaskID(task)}
+		if !ok || !valid || old.Fanout.ID != after.Fanout.ID || workflow.NodeIDOf(old.Join) != workflow.NodeIDOf(after.Join) {
+			return block(ref, fmt.Sprintf("Task %s needs its original Fan-Out and Join", task))
 		}
 		for _, key := range keys {
 			a, b := old.InitialEdges[key], after.InitialEdges[key]
+			ref.Branch = &workflow.BranchKey{Transition: workflow.ModelKey(old.Fanout.TransitionID), Branch: workflow.ModelKey(key)}
 			if a.ID != b.ID || a.TargetNodeID != b.TargetNodeID || old.BranchJoinEdges[key].ID != after.BranchJoinEdges[key].ID {
-				return block(fmt.Sprintf("Task %s needs its original branch %s", task, key))
+				return block(ref, fmt.Sprintf("Task %s needs its original branch %s", task, key))
+			}
+			if values, arrived := arrivals[task][key]; arrived {
+				for _, field := range wiring.RequiredProviderFieldsForJoinEdge(after.BranchJoinEdges[key].ID) {
+					if _, ok := requiredArrivalValue(values, field.Name); ok {
+						continue
+					}
+					ref.Parameter = &field.Name
+					return block(ref, fmt.Sprintf("Task %s arrived without required value %s", task, field.Name))
+				}
 			}
 		}
 	}
@@ -85,18 +97,32 @@ func (s *Store) fileImpact(ctx context.Context, q *sqlitegen.Queries, edit *file
 			} // Already checked against its complete active Fan-Out.
 			for a, b := range edit.renames.Branches {
 				if a.Branch != b.Branch && string(a.Branch) == scope.TransitionBranchKey.String {
-					return block(fmt.Sprintf("Task %s has a saved branch scope without an originating Fan-Out", scope.TaskID))
+					return block(FileReferenceConflict{TaskID: workflow.TaskID(scope.TaskID), Branch: &a}, fmt.Sprintf("Task %s has a saved branch scope without an originating Fan-Out", scope.TaskID))
 				}
 			}
 		}
-		sessions, err := q.WorkflowSavedBranchSessions(ctx, next.ID)
-		if err != nil {
-			return nil, nil, err
+		oldKeys, newKeys := map[workflow.BranchKey]bool{}, map[workflow.BranchKey]bool{}
+		for a, b := range edit.renames.Branches {
+			oldKeys[a] = true
+			newKeys[b] = true
 		}
-		if reason, err := updates.planSessions(edit, next, sessions); err != nil {
-			return nil, nil, err
-		} else if reason != "" {
-			return block(reason)
+		for _, scopes := range []map[workflow.BranchKey][]workflow.NodeID{workflow.BranchSessionScopes(edit.before, oldKeys), workflow.BranchSessionScopes(next, newKeys)} {
+			for branch, nodes := range scopes {
+				for _, node := range nodes {
+					id, err := runtimeids.GraphEntityIDBlob(string(node))
+					if err != nil {
+						return nil, nil, err
+					}
+					session, err := q.OngoingBranchSession(ctx, sqlitegen.OngoingBranchSessionParams{WorkflowID: next.ID, NodeID: id, BranchKey: sql.NullString{String: string(branch.Branch), Valid: true}})
+					if errors.Is(err, sql.ErrNoRows) {
+						continue
+					}
+					if err != nil {
+						return nil, nil, err
+					}
+					return []WorkflowGraphSaveBlocker{{Code: "file_task_reference", Count: 1, FileReference: &FileReferenceConflict{TaskID: workflow.TaskID(session.TaskID), SessionID: &session.SessionID, NodeID: &node, Branch: &branch}}}, nil, nil
+				}
+			}
 		}
 	}
 	if len(edit.renames.Transitions) == 0 {
@@ -123,7 +149,7 @@ func (s *Store) fileImpact(ctx context.Context, q *sqlitegen.Queries, edit *file
 				continue
 			}
 			if _, exists := v.TransitionParameters[workflow.ModelKey(b)]; exists {
-				return block(fmt.Sprintf("Task %s has earlier Parameters for both %s and %s", row.TaskID, a, b))
+				return block(FileReferenceConflict{TaskID: workflow.TaskID(row.TaskID), Transition: &a, Destination: &b}, fmt.Sprintf("Task %s has earlier Parameters for both %s and %s", row.TaskID, a, b))
 			}
 			v.TransitionParameters[workflow.ModelKey(b)] = vals
 			changed = true
@@ -137,59 +163,4 @@ func (s *Store) fileImpact(ctx context.Context, q *sqlitegen.Queries, edit *file
 		}
 	}
 	return nil, updates, nil
-}
-
-func (u *referenceUpdates) planSessions(edit *fileReferences, next workflow.Definition, rows []sqlitegen.WorkflowSavedBranchSessionsRow) (string, error) {
-	parents := map[workflow.TransitionGroupID]workflowfile.Key{}
-	for _, g := range edit.before.TransitionGroups {
-		parents[g.ID] = workflowfile.Key(g.TransitionID)
-	}
-	type address struct {
-		session string
-		node    workflow.NodeID
-		branch  workflow.TransitionBranchKey
-	}
-	destinations := map[address]bool{}
-	for _, row := range rows {
-		nodeText, err := runtimeids.GraphEntityIDText(row.NodeID)
-		if err != nil {
-			return "", err
-		}
-		node := workflow.NodeID(nodeText)
-		branch := workflow.TransitionBranchKey(row.TransitionBranchKey.String)
-		dst := address{row.SessionID, node, branch}
-		reason := fmt.Sprintf("Session %s has an ambiguous saved branch %s at Node %s", row.SessionID, branch, node)
-		for a, b := range edit.renames.Branches {
-			if a.Branch == b.Branch || a.Branch != workflowfile.Key(branch) {
-				continue
-			}
-			owners := workflow.BranchScopeOwners(edit.before, node, branch)
-			if len(owners) != 1 {
-				if row.IsDone != 0 {
-					continue
-				}
-				return reason, nil
-			}
-			for owner := range owners {
-				if parents[owner] != a.Transition {
-					continue
-				}
-				after := workflow.BranchScopeOwners(next, node, workflow.TransitionBranchKey(b.Branch))
-				if _, ok := after[owner]; !ok || len(after) != 1 {
-					if row.IsDone != 0 {
-						continue
-					}
-					return reason, nil
-				}
-				dst.branch = workflow.TransitionBranchKey(b.Branch)
-				u.remove = append(u.remove, sqlitegen.DeleteWorkflowBranchSessionParams{SessionID: row.SessionID, NodeID: row.NodeID, TransitionBranchKey: row.TransitionBranchKey})
-				u.insert = append(u.insert, sqlitegen.UpsertBranchSessionWorkflowNodeAssociationParams{SessionID: row.SessionID, NodeID: row.NodeID, AssociatedAtUnixMs: row.AssociatedAtUnixMs, TransitionBranchKey: sql.NullString{String: string(dst.branch), Valid: true}})
-			}
-		}
-		if destinations[dst] {
-			return reason, nil
-		}
-		destinations[dst] = true
-	}
-	return "", nil
 }

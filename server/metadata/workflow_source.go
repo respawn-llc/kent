@@ -22,9 +22,20 @@ type WorkflowSourceResolution struct {
 	ValidationRoot *string
 	AppliedHash    []byte
 }
+type SourceConflictReason string
+
+const (
+	SourceUUIDChanged     SourceConflictReason = "changed_uuid"
+	SourceUUIDAtOtherPath SourceConflictReason = "uuid_at_other_path"
+	SourceMultipleClaims  SourceConflictReason = "multiple_claims"
+)
+
 type WorkflowSourceConflict struct {
-	ID   runtimeids.WorkflowID
-	Path string
+	Reason    SourceConflictReason
+	Claims    []runtimeids.WorkflowID
+	KnownPath *string
+	ID        runtimeids.WorkflowID
+	Path      string
 }
 
 // PreserveWorkflowPaths runs in the detach/delete transaction before its
@@ -82,46 +93,37 @@ func ResolveWorkflowSource(ctx context.Context, q *sqlitegen.Queries, id runtime
 		return result, err
 	}
 	if len(matches) > 1 || len(matches) == 1 && matches[0].WorkflowID != id {
-		return result, WorkflowSourceConflict{id, path}
+		conflict := WorkflowSourceConflict{ID: id, Path: path, Reason: SourceUUIDChanged}
+		if len(matches) > 1 {
+			conflict.Reason = SourceMultipleClaims
+		}
+		for _, m := range matches {
+			conflict.Claims = append(conflict.Claims, m.WorkflowID)
+		}
+		return result, conflict
 	}
 	if len(matches) == 0 {
-		_, err := q.GetWorkflowSource(ctx, id)
+		known, err := q.GetWorkflowSource(ctx, id)
 		switch {
 		case err == nil:
-			return result, WorkflowSourceConflict{id, path}
+			p := known.Path
+			if known.WorkspaceID.Valid {
+				w, err := q.GetWorkspaceByID(ctx, known.WorkspaceID.String)
+				if err != nil {
+					return result, err
+				}
+				p = filepath.Join(w.CanonicalRootPath, p)
+			}
+			return result, WorkflowSourceConflict{ID: id, Path: path, KnownPath: &p, Reason: SourceUUIDAtOtherPath}
 		case !errors.Is(err, sql.ErrNoRows):
 			return result, err
 		}
 	}
-	var anchor *sqlitegen.Workspace
-	if selectedWorkspace != nil {
-		w, err := q.GetWorkspaceByID(ctx, *selectedWorkspace)
-		if err != nil {
-			return result, err
-		}
-		result.ValidationRoot = &w.CanonicalRootPath
-		if len(matches) == 0 {
-			anchor, err = containingProjectWorkspace(ctx, q, w.ProjectID, roots)
-			if err != nil {
-				return result, err
-			}
-		}
-	} else {
-		raw, err := json.Marshal(roots)
-		if err != nil {
-			return result, err
-		}
-		ws, err := q.NearestWorkflowWorkspaces(ctx, string(raw))
-		if err != nil {
-			return result, err
-		}
-		if len(ws) > 0 {
-			result.ValidationRoot = &ws[0].CanonicalRootPath
-		}
-		if len(ws) == 1 {
-			anchor = &ws[0]
-		}
+	root, anchor, err := workflowContext(ctx, q, roots, selectedWorkspace, len(matches) == 0)
+	if err != nil {
+		return result, err
 	}
+	result.ValidationRoot = root
 	result.Location.Path = path
 	record, e := q.GetWorkflow(ctx, id)
 	if e == nil {
@@ -141,4 +143,42 @@ func ResolveWorkflowSource(ctx context.Context, q *sqlitegen.Queries, id runtime
 		result.Location.Path, err = filepath.Rel(anchor.CanonicalRootPath, path)
 	}
 	return result, err
+}
+
+func (s *Store) WorkflowValidationRoot(ctx context.Context, path string, selectedWorkspace *string) (*string, error) {
+	roots, err := ancestorPaths(path)
+	if err != nil {
+		return nil, err
+	}
+	root, _, err := workflowContext(ctx, s.queries, roots, selectedWorkspace, false)
+	return root, err
+}
+func workflowContext(ctx context.Context, q *sqlitegen.Queries, roots []string, selectedWorkspace *string, needAnchor bool) (*string, *sqlitegen.Workspace, error) {
+	if selectedWorkspace != nil {
+		w, err := q.GetWorkspaceByID(ctx, *selectedWorkspace)
+		if err != nil {
+			return nil, nil, err
+		}
+		if needAnchor {
+			anchor, err := containingProjectWorkspace(ctx, q, w.ProjectID, roots)
+			return &w.CanonicalRootPath, anchor, err
+		}
+		return &w.CanonicalRootPath, nil, nil
+	} else {
+		raw, err := json.Marshal(roots)
+		if err != nil {
+			return nil, nil, err
+		}
+		ws, err := q.NearestWorkflowWorkspaces(ctx, string(raw))
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(ws) == 1 {
+			return &ws[0].CanonicalRootPath, &ws[0], nil
+		}
+		if len(ws) > 0 {
+			return &ws[0].CanonicalRootPath, nil, nil
+		}
+	}
+	return nil, nil, nil
 }

@@ -26,6 +26,12 @@ transitions:
 `
 
 func TestDecodeGraph(t *testing.T) {
+	for _, tr := range []string{"{from: start}", "{from: start, branches: null}", "{from: start, branches: {}}"} {
+		_, err := Decode([]byte(strings.Replace(sample, "{from: start, branches: {next: {to: work}, check: {to: check}}}", tr, 1)))
+		if (err == nil) != (tr == "{from: start, branches: {}}") {
+			t.Fatalf("branches: %s, %v", tr, err)
+		}
+	}
 	d, err := Decode([]byte(sample))
 	if err != nil {
 		t.Fatal(err)
@@ -57,7 +63,7 @@ func TestRenderRenamedDocument(t *testing.T) {
 	tr.Branches["work"] = tr.Branches["next"]
 	delete(tr.Branches, "next")
 	d.Transitions["launch"] = tr
-	data, err := d.Render(move)
+	data, _, err := d.Render(move)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,6 +84,93 @@ func TestRenderRenamedDocument(t *testing.T) {
 	b := again.Transitions["launch"].Branches
 	if len(b) != 1 || b["work"].Prompt.Text != " leading\ntrailing  " {
 		t.Fatal(b)
+	}
+}
+
+func TestRenameInheritedBranchKeepsItsExtension(t *testing.T) {
+	input := strings.Replace(sample, "branches: {next: {to: work}, check: {to: check}}", "branches: {<<: {next: {to: work, x-owner: Review}}, check: {to: check}}", 1)
+	d, err := Decode([]byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := d.Transitions["begin"].Branches
+	b["verify"] = b["next"]
+	delete(b, "next")
+	raw, _, err := d.Render(Renames{Branches: map[BranchRef]BranchRef{{"begin", "next"}: {"begin", "verify"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root yaml.Node
+	if err := yaml.Unmarshal(raw, &root); err != nil {
+		t.Fatal(err)
+	}
+	branches := value(value(value(root.Content[0], "transitions"), "begin"), "branches")
+	extension := value(value(branches, "verify"), "x-owner")
+	if extension == nil || extension.Value != "Review" || value(branches, "next") != nil {
+		t.Fatalf("%s", raw)
+	}
+}
+
+func TestRenderAliasOfOmittedDefault(t *testing.T) {
+	input := strings.Replace(sample, "to: work", "to: work, assignee_selection: &choice default, x-choice: *choice", 1)
+	d, err := Decode([]byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _, err := d.Render(Renames{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root map[string]any
+	if err = yaml.Unmarshal(data, &root); err != nil {
+		t.Fatal(err)
+	}
+	tr := root["transitions"].(map[string]any)["begin"].(map[string]any)
+	b := tr["branches"].(map[string]any)["next"].(map[string]any)
+	if b["x-choice"] != "default" || b["assignee_selection"] != nil {
+		t.Fatal(b)
+	}
+}
+
+func TestDefaultOverridesMerge(t *testing.T) {
+	input := strings.Replace(sample, "to: work", "<<: {assignee_selection: previous_node, extension: keep}, to: work", 1)
+	d, err := Decode([]byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := d.Transitions["begin"].Branches["next"]
+	b.AssigneeSelection = SelectionDefault
+	d.Transitions["begin"].Branches["next"] = b
+	data, _, err := d.Render(Renames{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := Decode(data)
+	if err != nil || again.Transitions["begin"].Branches["next"].AssigneeSelection != SelectionDefault || !strings.Contains(string(data), "extension: keep") {
+		t.Fatalf("%s: %v", data, err)
+	}
+}
+
+func TestOrderedParametersRetainEarlierAliasValue(t *testing.T) {
+	input := strings.Replace(sample, "[{key: two}, {key: one}]", "[{key: two, description: &label Review}, {key: one, x-help: *label}]", 1)
+	d, err := Decode([]byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := d.Transitions["finish"].Branches["next"].Parameters
+	params[0], params[1] = params[1], params[0]
+	data, _, err := d.Render(Renames{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root yaml.Node
+	if err := yaml.Unmarshal(data, &root); err != nil {
+		t.Fatal(err)
+	}
+	list := value(value(value(value(value(root.Content[0], "transitions"), "finish"), "branches"), "next"), "parameters")
+	var help string
+	if err := value(list.Content[0], "x-help").Decode(&help); err != nil || help != "Review" || value(list.Content[0], "key").Value != "one" {
+		t.Fatal(help, err)
 	}
 }
 
