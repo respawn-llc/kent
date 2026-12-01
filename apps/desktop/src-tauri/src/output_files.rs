@@ -120,6 +120,24 @@ fn load_target(target: &OutputFileTarget) -> Result<OutputFile, String> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn exact_paths_preserve_parent_components_across_symlinks() {
+        let root = tempfile::tempdir().unwrap();
+        let work = root.path().join("work");
+        let artifacts = root.path().join("artifacts");
+        std::fs::create_dir(&work).unwrap();
+        std::fs::create_dir_all(artifacts.join("build")).unwrap();
+        std::os::unix::fs::symlink(artifacts.join("build"), work.join("link")).unwrap();
+        let expected = b"\x89PNG\r\n\x1a\nartifact";
+        std::fs::write(artifacts.join("plot.png"), expected).unwrap();
+        std::fs::write(work.join("plot.png"), b"\x89PNG\r\n\x1a\nwrong").unwrap();
+        match load_file("link/../plot.png", Some(work.to_str().unwrap())).unwrap() {
+            OutputFile::Image { bytes } => assert_eq!(bytes, expected),
+            _ => panic!("exact image target was not loaded"),
+        }
+    }
+
     fn load_file(path: &str, base_path: Option<&str>) -> Result<OutputFile, String> {
         load_target(&OutputFileTarget::ExactPath {
             path: path.to_string(),

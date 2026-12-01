@@ -780,7 +780,7 @@ fn platform() -> &'static str {
 }
 
 fn resolve_user_file_path(path: &str, base_path: &str) -> Result<PathBuf, String> {
-    resolve_file_path(path.trim(), base_path.trim())
+    resolve_file_path(path.trim(), base_path.trim()).map(|path| clean_path(&path))
 }
 
 fn resolve_file_path(path: &str, base_path: &str) -> Result<PathBuf, String> {
@@ -789,7 +789,7 @@ fn resolve_file_path(path: &str, base_path: &str) -> Result<PathBuf, String> {
     }
     let path = PathBuf::from(path);
     if path.is_absolute() {
-        return Ok(clean_path(&path));
+        return Ok(path);
     }
     if base_path.is_empty() {
         return Err("Base path is required for relative file paths.".to_string());
@@ -798,7 +798,7 @@ fn resolve_file_path(path: &str, base_path: &str) -> Result<PathBuf, String> {
     if !base.is_absolute() {
         return Err("Base path must be absolute.".to_string());
     }
-    Ok(clean_path(&base.join(path)))
+    Ok(base.join(path))
 }
 
 fn home_dir() -> Result<PathBuf, String> {

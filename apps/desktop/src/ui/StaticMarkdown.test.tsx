@@ -7,6 +7,19 @@ import { StaticMarkdown } from "./MarkdownText";
 import { MarkdownLinkProvider } from "./markdownLinks";
 import type { MarkdownLocalFiles } from "./markdownLocalFiles";
 
+it("uses the first definition of a local Markdown reference", () => {
+  const renderFile = vi.fn<MarkdownLocalFiles["render"]>((_target, fallback) => <span>{fallback}</span>);
+  render(
+    <MarkdownLinkProvider openExternal={vi.fn()}>
+      <StaticMarkdown
+        localFiles={{ render: renderFile }}
+        value={"[report][r]\n\n[r]: ./first.txt\n[r]: ./second.txt"}
+      />
+    </MarkdownLinkProvider>,
+  );
+  expect(renderFile.mock.calls.map(([target]) => target)).toEqual([{ kind: "file", path: "./first.txt" }]);
+});
+
 it.each([
   { value: "/tmp/a%20#?.png", path: "/tmp/a%20#?.png" },
   { value: "C:/work/result%20#?.png", path: "C:/work/result%20#?.png" },

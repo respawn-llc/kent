@@ -56,7 +56,8 @@ export const markdownLocalFilesRemark: Plugin<[], MarkdownRoot> = () => {
     const state: MarkdownLocalFileState = { destinations: new Map(), whole: undefined };
     const definitions = new Map<string, string>();
     function collect(node: MarkdownNode): void {
-      if (node.type === "definition") definitions.set(node.identifier, node.url);
+      if (node.type === "definition" && !definitions.has(node.identifier))
+        definitions.set(node.identifier, node.url);
       if ("children" in node) for (const child of node.children) collect(child);
     }
     collect(root);
