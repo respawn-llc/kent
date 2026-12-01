@@ -31,6 +31,8 @@ type providerAttemptDiagnostic struct {
 	usage            *Usage
 	totalTokens      *int64
 	reasoningTokens  *int64
+	incremental      *bool
+	transmittedItems *int
 	localCompaction  bool
 	compactionOutput *compactionOutputDiagnostic
 }
@@ -114,6 +116,7 @@ func (a *providerAttemptDiagnostic) finish(ctx context.Context, response *http.R
 	var code *UnifiedErrorCode
 	var providerError *ProviderAPIError
 	if errors.As(err, &providerError) {
+		status = providerError.StatusCode
 		code = &providerError.Code
 		if requestID == nil {
 			requestID = providerError.ProviderRequestID
@@ -141,6 +144,8 @@ func (a *providerAttemptDiagnostic) finish(ctx context.Context, response *http.R
 		"output_tokens", diagnosticOptional(usage.OutputTokens),
 		"total_tokens", diagnosticOptional(a.totalTokens),
 		"reasoning_tokens", diagnosticOptional(a.reasoningTokens),
+		"incremental", diagnosticOptional(a.incremental),
+		"transmitted_items", diagnosticOptional(a.transmittedItems),
 	)
 }
 
@@ -149,4 +154,28 @@ func diagnosticOptional[T any](value *T) any {
 		return nil
 	}
 	return *value
+}
+
+func (a *providerAttemptDiagnostic) assistantTextConflict(outputIndex int64, streamed, completed string) {
+	if a == nil {
+		return
+	}
+	commonPrefix := 0
+	for commonPrefix < min(len(streamed), len(completed)) && streamed[commonPrefix] == completed[commonPrefix] {
+		commonPrefix++
+	}
+	offset := max(0, commonPrefix-32)
+	// Byte excerpts preserve exact evidence even when a difference splits UTF-8.
+	// JSON logs encode these bounded private excerpts as base64.
+	a.logger.Warn("assistant text conflict",
+		"kind", "assistant_text_conflict",
+		"response_id", diagnosticOptional(a.responseID),
+		"output_index", outputIndex,
+		"streamed_bytes", len(streamed),
+		"completed_bytes", len(completed),
+		"common_prefix_bytes", commonPrefix,
+		"excerpt_offset", offset,
+		"streamed_excerpt", []byte(streamed[offset:min(len(streamed), offset+256)]),
+		"completed_excerpt", []byte(completed[offset:min(len(completed), offset+256)]),
+	)
 }

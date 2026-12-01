@@ -12,12 +12,13 @@ import (
 
 	"core/internal/testharness/testsetup"
 	"core/internal/testharness/workflowfixture"
-	"core/server/auth"
+	"core/server/authmanager"
 	serverbootstrap "core/server/bootstrap"
 	"core/server/workflow"
+	"core/server/workflowconfig"
 	"core/server/workflowstore"
 	"core/server/workflowsvc"
-	"core/server/worktree"
+	"core/server/worktreeservice"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/serverapi"
@@ -46,7 +47,7 @@ func TestTaskStartReportsExplicitDefaultBranchFailureForNonGitSource(t *testing.
 	}
 	store, err := workflowstore.New(
 		appCore.MetadataStore(),
-		workflowstore.WithRoleResolver(configRoleResolver{app: resolved.Config}),
+		workflowstore.WithRoleResolver(workflowconfig.Catalog{App: resolved.Config}),
 	)
 	if err != nil {
 		t.Fatalf("workflowstore.New: %v", err)
@@ -133,7 +134,7 @@ func TestTaskExecutionTargetInfrastructureCarriesPostCreationBranchAssertion(t *
 	}
 	store, err := workflowstore.New(
 		appCore.bundles.Persistence.metadataStore,
-		workflowstore.WithRoleResolver(configRoleResolver{app: resolved.Config}),
+		workflowstore.WithRoleResolver(workflowconfig.Catalog{App: resolved.Config}),
 	)
 	if err != nil {
 		t.Fatalf("workflowstore.New: %v", err)

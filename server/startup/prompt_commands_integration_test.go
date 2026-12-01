@@ -12,21 +12,19 @@ import (
 	modelstub "core/internal/testharness/pty/blackbox"
 	"core/internal/testharness/requestfixture"
 	"core/internal/testharness/testsetup"
-	"core/server/auth"
+	"core/server/authmanager"
 	"core/server/authservice"
-	"core/server/metadata"
-	"core/server/onboarding"
 	"core/server/onboardingimports"
+	"core/server/onboardingservice"
 	"core/shared/client"
 	"core/shared/config"
 	"core/shared/protoapi"
 	authpb "core/shared/protoapi/gen/kent/api/auth"
+	chatpb "core/shared/protoapi/gen/kent/api/chat"
 	onboardingpb "core/shared/protoapi/gen/kent/api/onboarding"
 	promptcommandpb "core/shared/protoapi/gen/kent/api/prompt_command"
-	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	sessionlaunchpb "core/shared/protoapi/gen/kent/api/session_launch"
 	"core/shared/serverapi"
-	"core/shared/textutil"
 
 	"core/shared/runtimeids"
 	"github.com/google/uuid"
@@ -37,19 +35,12 @@ func TestRemotePromptCommandStartupCatalogAndInvocationUseImportedServerContent(
 	configureServeTestServerPort(t)
 	workspaceA := t.TempDir()
 	workspaceB := t.TempDir()
-	cfg, err := config.Load(workspaceA, workspaceA, config.LoadOptions{})
-	if err != nil {
-		t.Fatalf("config.Load: %v", err)
-	}
-	binding, err := metadata.RegisterBinding(context.Background(), cfg.PersistenceRoot, workspaceA)
+	cfg := loadServeTestConfig(t, Request{WorkspaceRoot: workspaceA})
+	store := testsetup.OpenStore(t, cfg.PersistenceRoot)
+	binding, err := store.RegisterWorkspaceBinding(t.Context(), workspaceA)
 	if err != nil {
 		t.Fatalf("RegisterBinding: %v", err)
 	}
-	store, err := metadata.Open(cfg.PersistenceRoot)
-	if err != nil {
-		t.Fatalf("metadata.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
 	if _, err := store.AttachWorkspaceToProject(context.Background(), binding.ProjectID, workspaceB); err != nil {
 		t.Fatalf("AttachWorkspaceToProject: %v", err)
 	}
@@ -103,22 +94,24 @@ func TestRemotePromptCommandStartupCatalogAndInvocationUseImportedServerContent(
 	}
 
 	testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, testsetup.WithResponsesProvider(cfg.Settings, responseServer.URL()))
-	server := startServeTestServer(t, Request{
+	request := Request{
 		WorkspaceRoot:         workspaceA,
 		WorkspaceRootExplicit: true,
 		LoadOptions: config.LoadOptions{
 			Model: "gpt-6-sol",
 		},
-	})
-	connection, err := server.Config().Settings.SelectedConnection()
+	}
+	cfg = loadServeTestConfig(t, request)
+	server := newMemoryServeTestServer(t, request, store)
+	connection, err := cfg.Settings.SelectedConnection()
 	if err != nil || connection.Endpoint == nil || *connection.Endpoint != responseServer.URL() {
 		t.Fatalf("selected connection = %+v, error = %v", connection, err)
 	}
-	startServingTestServer(t, server)
+	startServingTestServer(t, server, cfg)
 
 	var remote *client.Remote
 	testsetup.RequireUntil(t, time.Now().Add(5*time.Second), 10*time.Millisecond, func() bool {
-		remote, err = client.DialRemoteURLForProjectWorkspace(context.Background(), config.ServerRPCURL(server.Config()), binding.ProjectID, workspaceB)
+		remote, err = client.DialRemoteURLForProjectWorkspace(context.Background(), config.ServerRPCURL(cfg), binding.ProjectID, workspaceB)
 		return err == nil
 	}, "DialRemoteURLForProjectWorkspace")
 	defer func() { _ = remote.Close() }()
@@ -145,33 +138,16 @@ func TestRemotePromptCommandStartupCatalogAndInvocationUseImportedServerContent(
 	if err != nil {
 		t.Fatalf("PlanSession: %v", err)
 	}
-	activeSettings, err := protoapi.SessionSettingsFromProto(plan.Plan.ActiveSettings)
-	if err != nil {
-		t.Fatalf("convert active settings: %v", err)
-	}
-	source, err := protoapi.SessionSourceReportFromProto(plan.Plan.Source)
-	if err != nil {
-		t.Fatalf("convert source report: %v", err)
-	}
-	enabledToolIDs := make([]string, 0, len(plan.Plan.EnabledToolIds))
-	for _, generatedToolID := range plan.Plan.EnabledToolIds {
-		toolID := protoapi.SessionToolIDFromProto(generatedToolID)
-		enabledToolIDs = append(enabledToolIDs, string(toolID))
-	}
-	err = remote.ActivateSessionRuntime(context.Background(), serverapi.SessionRuntimeActivateRequest{
-		SessionID: requestfixture.SessionID(t, plan.Plan.SessionId), SessionRuntimePreparationOptions: serverapi.SessionRuntimePreparationOptions{ActiveSettings: activeSettings,
-			EnabledToolIDs:        enabledToolIDs,
-			QuestionsEnabled:      textutil.Value(plan.Plan.QuestionsEnabled),
-			AutoCompactionEnabled: textutil.Value(plan.Plan.AutoCompactionEnabled),
-			Source:                source},
-	})
-	if err != nil {
-		t.Fatalf("ActivateSessionRuntime: %v", err)
-	}
-	if _, err := remote.SubmitUserTurn(context.Background(), &runtimepb.SubmitUserTurnRequest{QueueItemId: runtimeids.NewQueueItemID().String(), SessionId: plan.Plan.SessionId,
-		Input: &runtimepb.UserTurnInput{Input: &runtimepb.UserTurnInput_PromptCommand{PromptCommand: &runtimepb.PromptCommandInput{Name: "prompt:remote_demo", Arguments: "hello world"}}},
+	if _, err := remote.Steer(context.Background(), &chatpb.SteerRequest{
+		QueueItemId: runtimeids.NewQueueItemID().String(),
+		Target: &chatpb.ChatTarget{Target: &chatpb.ChatTarget_Session{Session: &chatpb.ExistingSessionRequestTarget{
+			SessionId: requestfixture.Selector(t, plan.Plan.SessionId),
+		}}},
+		Activation: &chatpb.Activation{Input: &chatpb.Activation_Command{Command: &chatpb.CommandInvocation{
+			CatalogIdentity: "prompt:remote_demo", Token: "/prompt:remote_demo", SeparatorWhitespace: " ", Arguments: "hello world",
+		}}},
 	}); err != nil {
-		t.Fatalf("SubmitUserTurn: %v", err)
+		t.Fatalf("Steer: %v", err)
 	}
 	var body json.RawMessage
 	testsetup.RequireUntil(t, time.Now().Add(10*time.Second), 10*time.Millisecond, func() bool {

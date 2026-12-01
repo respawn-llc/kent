@@ -2,11 +2,10 @@ package app
 
 import worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 
-import transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
-
 import runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 
 import (
+	"context"
 	"time"
 
 	"core/cli/app/commands"
@@ -16,6 +15,8 @@ import (
 	"core/cli/tui/transcriptrender"
 	"core/shared/apicontract"
 	"core/shared/clientui"
+	chatpb "core/shared/protoapi/gen/kent/api/chat"
+	chatsettingspb "core/shared/protoapi/gen/kent/api/chat_settings"
 	"core/shared/runtimeids"
 	"core/shared/sessioncontract"
 
@@ -23,8 +24,9 @@ import (
 )
 
 type uiModel struct {
-	drafts          *uiDraftPersistence
-	eventDispatcher *uiEventDispatcher
+	drafts             *uiDraftPersistence
+	presentationTarget uiPresentationTarget
+	eventDispatcher    *uiEventDispatcher
 	uiRuntimeFeatureState
 	uiInputFeatureState
 	uiPresentationFeatureState
@@ -39,8 +41,24 @@ type uiModel struct {
 }
 
 type uiRuntimeFeatureState struct {
-	engine clientui.RuntimeClient
-	view   tui.Model
+	workspaceContext      uiWorkspaceContext
+	chatMutations         apicontract.ChatMutationService
+	chatSettings          apicontract.ChatSettingsService
+	sessionSettings       *chatsettingspb.Settings
+	sessionSettingsErr    error
+	agentPicker           *uiAgentPicker
+	sessionControls       apicontract.RuntimeControlService
+	sessionLiveControls   apicontract.RuntimeLiveControlService
+	pendingWorkClient     apicontract.RuntimePendingWorkService
+	createSession         func(context.Context, *chatpb.NewChatTarget, string) (*chatpb.ExistingSessionTarget, error)
+	observeSession        func(context.Context, runtimeids.SessionID) (sessionLaunchPlan, *runtimeLaunchPlan, error)
+	sessionObservation    *runtimeLaunchPlan
+	sessionObservationErr error
+	observationContext    context.Context
+	observationScope      context.Context
+	cancelObservation     context.CancelFunc
+	engine                clientui.RuntimeClient
+	view                  tui.Model
 
 	processClient         clientui.ProcessClient
 	processClientExplicit bool
@@ -61,6 +79,7 @@ type missingPromptRecoveryScope struct {
 }
 
 type uiInputFeatureState struct {
+	pendingNewChatActions  int
 	mainEditor             tuiinput.Editor
 	mainInputDraftToken    uint64
 	promptHistory          []string
@@ -73,25 +92,14 @@ type uiInputFeatureState struct {
 	reviewerMode           string
 	autoCompactionEnabled  bool
 	questionsEnabled       bool
-	conversationFreshness  runtimepb.ConversationFreshness
 	localConversationTurn  bool
 	runtimeControlToken    uint64
 	runtimeControlTokens   map[runtimeControlOperation]uint64
 	runtimeControlPending  map[runtimeControlOperation]runtimeControlPendingState
 
-	// UI-side post-turn input queue. It may contain slash commands, shell
-	// commands, and other client-only actions; server queues only runtime
-	// injected user work.
-	queued       []queuedInputItem
-	submitToken  uint64
-	activeSubmit activeSubmitState
-
-	injectedQueue               []*injectedRuntimeQueueItem
-	unownedQueuedTerminalStates map[string]*transcriptpb.QueuedMessageState
-	pendingInputSubmissionOrder uint64
-	interruptLifecycle          uiInterruptLifecycle
-	currentStepID               string
-	interruptStepID             string
+	injectedQueue    []*injectedRuntimeQueueItem
+	pendingInterrupt *uiPendingInterrupt
+	currentStepID    string
 
 	modelName                 string
 	configuredModelName       *string
@@ -117,29 +125,26 @@ type uiInputFeatureState struct {
 }
 
 type uiPresentationFeatureState struct {
-	theme                       string
-	tuiNativeProgressBar        bool
-	terminalOutput              *uiTerminalOutput
-	nativeProgress              uiNativeProgressState
-	markdownLinks               transcriptrender.MarkdownLinkPresentation
-	activeSurface               uiSurface
-	altScreenActive             bool
-	terminalFocus               *terminalFocusState
-	terminalCursor              *uiTerminalCursorState
-	rendererOutputGate          *uiRendererOutputGateState
-	ongoingSurface              *ongoing.Surface
-	ongoingTranscript           *ongoingTranscriptController
-	requestOngoingOpen          func()
-	ongoingWidthToken           uint64
-	pendingOngoingScratchReset  *ongoing.RehydrateReason
-	pendingOngoingWidthReset    bool
-	pendingOngoingResizeRepaint bool
-	terminalGeometry            terminalGeometry
-	ownershipReconciler         *ongoingOwnershipReconciler
-	pendingOwnershipCmd         tea.Cmd
-	helpVisible                 bool
-	startupCmds                 []tea.Cmd
-	uiMainThread                uiMainThreadState
+	theme                string
+	tuiNativeProgressBar bool
+	terminalOutput       *uiTerminalOutput
+	nativeProgress       uiNativeProgressState
+	markdownLinks        transcriptrender.MarkdownLinkPresentation
+	activeSurface        uiSurface
+	altScreenActive      bool
+	terminalFocus        *terminalFocusState
+	terminalCursor       *uiTerminalCursorState
+	rendererOutputGate   *uiRendererOutputGateState
+	ongoingSurface       *ongoing.Surface
+	ongoingTranscript    *ongoingTranscriptController
+	requestOngoingOpen   func(ongoing.RehydrateReason)
+	ongoingRehydration   ongoingRehydrationState
+	terminalGeometry     terminalGeometry
+	ownershipReconciler  *ongoingOwnershipReconciler
+	pendingOwnershipCmd  tea.Cmd
+	helpVisible          bool
+	startupCmds          []tea.Cmd
+	uiMainThread         uiMainThreadState
 }
 
 type uiConversationFeatureState struct {
@@ -165,25 +170,24 @@ type uiSessionTransitionFeatureState struct {
 	sessionName                             *string
 	sessionCategory                         *sessioncontract.SessionCategory
 	sessionShortID                          *runtimeids.SessionShortID
-	sessionID                               string
+	stopAttention                           func()
 	forcedLocalExit                         bool
 }
 
 type uiStatusFeatureState struct {
-	processList                 uiProcessListState
-	reasoningStatusHeader       string
-	turnQueueHook               turnQueueHook
-	statusConfig                uiStatusConfig
-	statusCollector             uiStatusCollector
-	statusRepository            uiStatusRepository
-	status                      uiStatusOverlayState
-	goal                        uiGoalOverlayState
-	goalRuntimeToken            uint64
-	goalRuntimeMutationSerial   uint64
-	goalRuntimePending          goalRuntimePendingState
-	statusGitBackgroundInFlight bool
-	clipboardPaster             uiClipboardPaster
-	clipboardTextCopier         uiClipboardTextCopier
+	processList               uiProcessListState
+	reasoningStatusHeader     string
+	turnQueueHook             turnQueueHook
+	statusConfig              uiStatusConfig
+	statusCollector           uiStatusCollector
+	statusRepository          uiStatusRepository
+	status                    uiStatusOverlayState
+	goal                      uiGoalOverlayState
+	goalRuntimeToken          uint64
+	goalRuntimeMutationSerial uint64
+	goalRuntimePending        goalRuntimePendingState
+	clipboardPaster           uiClipboardPaster
+	clipboardTextCopier       uiClipboardTextCopier
 
 	transientStatus              string
 	transientStatusKind          uiStatusNoticeKind
@@ -197,14 +201,13 @@ type uiStatusFeatureState struct {
 }
 
 type uiTranscriptFeatureState struct {
-	runtimeConnection                            clientui.RuntimeConnectionLifecycle
-	pendingWorkRefresh                           pendingWorkRefreshOwner
-	runtimeMainViewToken                         uint64
-	runtimeMainViewBusy                          bool
-	runtimeMainViewPendingSet                    bool
-	runtimeMainViewPendingInterruptedSubmitToken *uint64
-	detailTranscript                             uiDetailTranscriptWindow
-	pendingDetailTranscript                      *uiPendingDetailTranscriptRequest
+	runtimeConnection         clientui.RuntimeConnectionLifecycle
+	pendingWorkRefresh        pendingWorkRefreshOwner
+	runtimeMainViewToken      uint64
+	runtimeMainViewBusy       bool
+	runtimeMainViewPendingSet bool
+	detailTranscript          uiDetailTranscriptWindow
+	pendingDetailTranscript   *uiPendingDetailTranscriptRequest
 }
 
 type uiKeyboardFeatureState struct {

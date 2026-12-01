@@ -1,7 +1,8 @@
 ## Ownership And Selection
 
+- An Agent may opt into cybersecurity access through its model capabilities. Kent must request that access only through supported OpenAI connections; provider entitlement remains required, and unsupported connections must reject the selection rather than silently omit it.
 - Kent must own Provider Connection definitions in global server configuration. Workspace configuration must not define connections.
-- A connection must own provider implementation, endpoint, authentication selection, and connection/protocol capabilities. Agents or roles must own model, thinking, model-specific capabilities, and context/compaction policy.
+- A connection must own provider implementation, endpoint, authentication selection, and connection/protocol capabilities. Agents or roles must own Agent model, thinking, model-specific capabilities, and context/compaction policy. Speech-model configuration follows [Speech Input](speech-input.md).
 - The resolved Provider Connection's provider must own local context-token estimation. Saved Session Contracts and capability overrides must not select the estimator.
 - Providers must use shared default content and image estimates unless their implementation overrides them. Default reasoning estimates must treat reasoning as plain text. First-party OpenAI API and ChatGPT connections must use provider-specific encrypted-reasoning and encrypted-compaction estimates.
 - Local context-token estimation must not make remote token-count calls or fetch remote image content.
@@ -16,7 +17,20 @@
 - Workflow preparation must use completed connection and default edits without requiring a server restart. Saved Session bindings take precedence as defined by Session Binding.
 - The server must own credentials. Requests must use only the selected connection's credentials.
 - The server must own provider sign-in initiation, device polling, token exchange, and refresh. Clients must receive sign-in instructions without access or refresh credentials. Clients must own browser launch and callback or pasted-input collection.
-- Setup completion must apply server-wide. Credential readiness must be checked for the actual Session/role connection, with no default-connection gate before Session selection. A broken default must not block working connections. If credentials are missing when an interactive Session opens, Kent must open the affected connection's authentication flow. Headless credential failures must return actionable errors.
+- Setup completion must apply server-wide. Credential readiness must be checked for the actual Session/role connection, not as a default-connection gate before Session selection. A broken default must not block working connections. Interactive terminal authentication and connection-setup gating must follow [TUI Startup](tui-startup.md#auth-gate). Headless credential failures must return actionable errors.
+
+## Responses WebSockets
+
+- Kent must use Responses WebSockets for generation through first-party OpenAI API-key, ChatGPT Codex OAuth, and public xAI API-key and OAuth connections. Grok CLI proxy, generic Responses-compatible, and DeepSeek API-key connections must use HTTP generation.
+- A Session's socket must belong to its Active Session Runtime and follow that Runtime's existing idle retirement. Client observation must not own the socket or provider work. Ordinary completed turns must reuse the socket.
+- A WebSocket must use the credentials selected when it opens until that socket ends. Model requests on an open socket must not refresh credentials. Opening a new socket must resolve credentials through the selected Provider Connection's authentication owner.
+- Kent must send the complete prepared working context on a fresh socket. When subsequent prepared context extends the previous input and completed output unchanged, Kent must send only appended items with the prior response ID. Changed request settings or a non-prefix context must cause a complete current-context request without continuing the old response chain.
+- Public xAI continuation requests must omit `instructions` when sending `previous_response_id`. The response chain must supply the instructions for those requests. First and full-context requests must send the current instructions. Changed instructions must start a full-context request without the prior response ID.
+- Compaction must keep the socket open and send the complete replacement context on the next generation request.
+- Explicit Stop during provider generation must close that socket so generation cannot continue unobserved. A later invocation must start with the complete prepared context on a fresh socket.
+- Model-request retries, authentication handling, and allowance switching must follow their owning contracts. Kent must add no SDK recovery, automatic command replay, or WebSocket-to-HTTP fallback.
+- When the provider expires a Responses WebSocket, Kent must retry the model request on a new connection with the unchanged prepared context. Normal retry limits and cancellation apply; recovery must not rerun tools.
+- A socket must allow messages up to 256 MiB and bound queued incoming data to 64 MiB and 1,600 events. Exceeding a bound must use existing model-error/retry behavior without dropping or truncating events.
 
 ## Connection Sets
 
@@ -58,6 +72,7 @@
 - Confirmed usage allowance or credit exhaustion must make the affected connection unavailable during its server-wide cooldown. New Session allocations and subsequent model requests from already-bound Sessions must skip connections in cooldown.
 - Kent must identify exhaustion from provider-specific structured error codes or unambiguous provider-specific HTTP status semantics. A bare HTTP 429, temporary rate limit, authentication failure, overload, or unknown error must not trigger fallback.
 - Grok's exact WKE machine-tag format must be accepted as a provider error-code source. The `personal-team-blocked:spending-limit` code must identify exhaustion. English error wording must not determine exhaustion.
+- DeepSeek API-key HTTP 402 must identify exhaustion. DeepSeek HTTP 429, 401, 400, and 422 must not identify exhaustion.
 - Kent must select replacements only from the effective connection set configured for the affected Agent or role. Kent must not use the global list of connection definitions as an alternative set. Including incompatible members must be treated as user configuration error.
 - Fallback must use the same consumption-based selection as fresh Session allocation, excluding cooling and already-attempted members. Each replacement assignment must update the shared assignment order used to break consumption ties.
 - Kent must retry the failed Agent Step automatically on the replacement connection without confirmation. Fallback must not require keeping incomplete output from the failed attempt.
@@ -71,22 +86,28 @@
 
 - When more than one Provider Connection is configured, Session connection displays must show the Session's saved connection ID and authentication mode as `Session Connection: <id> (<mode>)`. The mode must be `Subscription`, `API Key`, or `No Auth`. With one configured connection, this row must be hidden. Reading this information must not allocate a connection or advance rotation.
 
-- Kent must offer OpenAI Subscription and API Key, Grok Subscription and API Key, and Generic Responses-compatible api key and No auth setup choices.
+- Kent must offer OpenAI Subscription and API Key, Grok Subscription and API Key, DeepSeek API Key, and Generic Responses-compatible api key and No auth setup choices.
 - The two Responses-compatible choices must share one connection model with an optional environment-variable reference. Absence must select auth-less access. A configured reference whose value is missing or empty must fail with an actionable error. It must not select anonymous access.
 - OpenAI and Grok API-key setup must use their official endpoints without an endpoint field and must request an environment-variable name. Generic API-key setup must request an endpoint and environment-variable name. Auth-less setup must require an endpoint.
+- DeepSeek API-key setup must request an environment-variable name and an endpoint. The endpoint field must default to `https://api.deepseek.com`. Saving that official base must omit `endpoint`. A different absolute HTTP or HTTPS URL must replace the base. An empty endpoint must be rejected.
 - Grok subscription setup must recommend public API OAuth and offer the CLI subscription proxy as experimental.
 - Global connection configuration must allow explicit `protocol` values `grok-cli-proxy` and `grok-oauth-api`. The first must select the official Grok Build subscription proxy. The second must select the official public xAI API with subscription OAuth.
+- Global connection configuration must allow explicit `protocol` value `deepseek-api-key`. It must select DeepSeek API-key access.
 - The terminal provider picker must offer “Grok Subscription via the API (recommended)”, “Grok Subscription via the CLI proxy (experimental)”, and “Grok API key” in that order within the Grok group.
-- The respective hints must be “Official integration path for Kent, but no free plan access”, “Emulate the official CLI. May be removed or break due to compatibility.”, and “Regular API Key billing”.
+- The terminal provider picker must offer “DeepSeek API key” in the DeepSeek group after the Grok group. Its hint must be “Regular API Key billing”.
+- The respective Grok hints must be “Official integration path for Kent, but no free plan access”, “Emulate the official CLI. May be removed or break due to compatibility.”, and “Regular API Key billing”.
 - Provider picker options must use bullets. They must not use numbers. Each hint must be faint and indented beneath its title. This rule must not change other onboarding single-choice pages.
 - Setup must save the selected protocol. Different subscription routes must form distinct Provider Connections even when they use the same account.
 - Manual changes between the two Grok subscription protocols must apply when the runtime opens or resumes. Such changes must not reroute an in-flight request.
 - Grok API-key access must use the official public xAI API and the connection's referenced server environment variable.
+- DeepSeek API-key access must use `https://api.deepseek.com` when `endpoint` is omitted, and the configured endpoint otherwise. It must read the connection's referenced server environment variable.
+- DeepSeek API-key requests must carry the complete prepared context over HTTP. They must not continue a stored response. The Session `store` setting must not enable provider-side storage for this connection. DeepSeek API-key connections must not advertise or dispatch native compaction.
 - Grok must not automatically switch between subscription routes or fall back to API-key access except between explicitly configured members under Automatic usage fallback.
 - First-run setup, Add, and reference edits must require a nonempty environment-variable name for API-key access but must not check the variable's value or probe the provider before saving. Credential failures must be reported when the connection is used.
 - Kent must not persist API keys in configuration or the OAuth credential store. API-key authentication must read the explicitly referenced server environment value.
 - Kent must not automatically adopt `OPENAI_API_KEY` or borrow another connection's credentials. Auth-less requests must send no authentication credentials.
 - ChatGPT must support browser and device sign-in, including browser callback or pasted callback URL/code. OAuth failure must not fall back to an API key. Refresh failures must be observable and actionable.
+- The server must own ongoing OAuth sign-in. Client disconnection or request cancellation must stop observation only and must not cancel sign-in. When the server shuts down, it must cancel ongoing sign-in before waiting for requests to finish.
 - OAuth credential expiry must be optional for both ChatGPT and Grok. If the provider omits expiry, Kent must store no expiry and must not schedule expiry-based refresh or invent an expiration time.
 - Grok subscription connections must use device authorization as their sole sign-in method. Kent must open the verification page automatically and keep the issued code visible while the server waits for authorization. The user must be able to compare that code with the browser before approving access. Successful authorization must complete the sign-in step.
 - Grok must identify Kent as the client while sending the selected service's required protocol headers. Kent must send proxy-specific authentication and version headers only to the CLI subscription proxy.
@@ -101,7 +122,7 @@
 - If a terminal Session has saved OAuth credentials, opening it must not attempt refresh. An expired refresh token must not close the terminal, block chat or `/login`, or require deleting saved credentials.
 - If refreshing a terminal Session's saved OAuth credentials fails during a request, Kent must persist a transcript error identifying the Provider Connection, preserving readable original diagnostics, and directing the user to sign in. The error must read: "Failed to authenticate the provider connection: <readable Go error>. Run /login to authenticate connection <conn-id>, used for this session."
 - Provider authentication failure must not automatically retry or replay the failed request or select another connection.
-- Re-authentication must be allowed during execution. Already-sent requests must continue. Subsequent requests must use the credentials saved by re-authentication without reopening the terminal Session. Re-authentication must not cancel, replay, or reroute work or change unrelated connections.
+- Re-authentication must be allowed during execution. Already-sent requests must continue. Subsequent HTTP requests and new WebSocket handshakes must use the credentials saved by re-authentication without reopening the terminal Session. Re-authentication must not replace credentials on an open WebSocket, cancel, replay, or reroute work, or change unrelated connections.
 
 ## Desktop subscription usage
 
@@ -141,7 +162,9 @@
 
 - When Kent adds reasoning or a native compaction checkpoint to context, it must attribute the item to its producing Reasoning Type. Connection IDs and model names must not determine Reasoning Type.
 - The selected Provider Connection's transport must determine the destination Reasoning Type. Capability overrides and saved Session Contracts must not change that type.
-- When an existing Session changes connection, Kent must omit encrypted reasoning in context that has a Reasoning Type incompatible with the destination or that the destination explicitly cannot consume. This is a narrow exception to the prohibition on filtering already-sent history.
+- When an existing Session changes connection, Kent must omit encrypted reasoning in context that has a Reasoning Type incompatible with the destination. This is a narrow exception to the prohibition on filtering already-sent history.
+- When the destination cannot consume encrypted content, Kent must omit encrypted-only reasoning. If an item also contains verbatim plaintext reasoning that the destination can represent and no known Reasoning Type mismatch exists, Kent must send the plaintext reasoning without the unsupported encrypted-content field. This is a narrow exception to frozen outgoing history. Persisted historical items must be unchanged.
+- Reasoning summaries are UI presentation only. Kent must never use a reasoning summary as verbatim plaintext reasoning or as a substitute for it.
 - Omission must apply to the entire incompatible reasoning item, including its readable summary. Its historical Reasoning Trace must be unchanged. Kent must not create substitute summary messages.
 - Outgoing context must include unencrypted reasoning when the destination can represent it. Other active messages and complete tool-call/result relationships must be unchanged.
 - Persisted historical entries, Session identity, and Workflow associations must be unchanged. Reasoning omission must not create a history replacement or require a recovery command or confirmation.
@@ -157,18 +180,18 @@
 
 ## Terminal Setup And Login
 
-- When no Provider Connections are defined, every interactive terminal open must enter connection setup. This includes terminal startup and subsequent Session opens. Headless agent launches must return an actionable setup error.
+- When no Provider Connections are defined, headless agent launches must return an actionable setup error.
 - First sign-in must be part of onboarding before provider-dependent choices. Kent must defer saving the connection, credentials, and settings until Finish. Slash commands must be unavailable before onboarding.
 - Explicitly canceling setup or restarting the server before Finish must discard the unsaved sign-in. Finish must write configuration last. A failed configuration write must leave onboarding incomplete and report the failure. Unused saved credentials are acceptable.
 - Kent must own one shared pending first-run connection per server. Opening another TUI must not reset it. Explicit setup changes or discard, Finish, and server restart must control its lifetime. An OAuth result arriving after explicit discard must not persist the discarded sign-in.
 - First-run onboarding must implicitly select the first connection as default without confirmation.
 - After onboarding, `/login` must list Add connection first and existing connections afterward. With zero connections it must enter Add directly. Config-authored connections must appear in the same flow.
 - Add must save the new connection in global configuration. When no connections or global default are configured, Add must select the first added connection as the global default without confirmation. Otherwise, Add must offer an explicit Make default choice. Make default must change only the global default and explain any overriding workspace default. Existing role assignments and Session bindings must stay unchanged.
-- Connection setup must group choices under OpenAI, Grok, and Generic headers, in that order. Each header must use the existing bold, full-foreground header style. Each section must use the choice order specified under Authentication.
+- Connection setup must group choices under OpenAI, Grok, DeepSeek, and Generic headers, in that order. Each header must use the existing bold, full-foreground header style. Each section must use the choice order specified under Authentication.
 - Connection setup must combine provider and authentication-method selection in one scrollable list. OpenAI subscription browser and device options must appear in that list without a second method picker. Grok subscription must lead directly to device authorization. Authentication must use the shared onboarding presentation and navigation.
-- Suggested connection IDs must use the selected provider's name and the next available numbered ID. Grok subscription and API-key connections must share the `grok` prefix.
+- Suggested connection IDs must use the selected provider's name and the next available numbered ID. Grok subscription and API-key connections must share the `grok` prefix. DeepSeek API-key connections must use the `deepseek` prefix.
 - Add for a subscription connection must save its definition only after successful sign-in. Failed sign-in or cancellation before the operation is accepted must leave no definition. Observer disconnect must not cancel accepted work.
-- Selecting an existing subscription connection must re-authenticate without changing its ID or creating a duplicate. Selecting an API-key connection must show and allow replacement of its environment-variable reference, never request the secret. Selecting an auth-less connection must explain that sign-in is unnecessary without editing its endpoint.
+- Selecting an existing subscription connection must re-authenticate without changing its ID or creating a duplicate. Selecting an API-key connection must show and allow replacement of its environment-variable reference, never request the secret. Selecting a DeepSeek API-key connection must also show its endpoint, prefilled with the configured base or `https://api.deepseek.com`. Saving that official base must omit `endpoint`. Selecting an auth-less connection must explain that sign-in is unnecessary without editing its endpoint.
 - The API-key field must show: "Don't paste your API key here. This is the name of the **environment variable** Kent will read **at the server's location** to get the api key from. Alternatively, place it in a ~/.kent/.env file."
 - Connection setup and management requests must show a full-screen animated spinner without loading labels while waiting for a response, except during device authorization. Device authorization must keep its verification instructions and code visible with a waiting indicator until authorization completes or the user navigates back.
 - The server must validate connection definitions and references. Terminal forms must not define separate validation rules.

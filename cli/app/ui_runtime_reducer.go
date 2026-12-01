@@ -12,9 +12,12 @@ import (
 func (m *uiModel) reduceRuntimeMessage(msg tea.Msg) uiFeatureUpdateResult {
 	switch msg := msg.(type) {
 	case runtimeConnectionStateChangedMsg:
+		if !m.isCurrentObservation(msg.scope) {
+			return handledUIFeatureUpdate(m, nil)
+		}
 		m.observeRuntimeRequestResult(msg.err)
 		m.layout().syncViewport()
-		return handledUIFeatureUpdate(m, m.batchWithNativeOngoingRepaint(waitRuntimeConnectionStateChange(m.runtimeConnectionEvents)))
+		return handledUIFeatureUpdate(m, m.batchWithNativeOngoingRepaint(waitRuntimeConnectionStateChange(m.runtimeConnectionEvents, m.observationScope)))
 	case runtimeMainViewRefreshedMsg:
 		cmd := m.handleRuntimeMainViewRefreshed(msg)
 		m.layout().syncViewport()
@@ -26,7 +29,7 @@ func (m *uiModel) reduceRuntimeMessage(msg tea.Msg) uiFeatureUpdateResult {
 		if cmd := m.drainPendingRuntimeMainViewRefresh(); cmd != nil {
 			return handledUIFeatureUpdate(m, cmd)
 		}
-		return handledUIFeatureUpdate(m, m.startRuntimeMainViewRefresh(nil))
+		return handledUIFeatureUpdate(m, m.startRuntimeMainViewRefresh())
 	case detailTranscriptLoadMsg:
 		cmd := m.handleDetailTranscriptLoad(msg)
 		m.layout().syncViewport()
@@ -128,8 +131,6 @@ func (m *uiModel) applyDetailTranscriptLoad(requestSessionID string, request *tr
 	m.detailTranscript.lastRequest = request
 	page := m.detailTranscript.page()
 	page.SessionId = responsePage.SessionId
-	page.SessionName = responsePage.SessionName
-	page.ConversationFreshness = responsePage.ConversationFreshness
 	m.forwardToView(tui.SetDetailTranscriptPageMsg{
 		Page:                  page,
 		Anchor:                anchor,
@@ -142,13 +143,13 @@ func (m *uiModel) detailTranscriptResponseCurrent(requestSessionID, responseSess
 	currentSessionID := strings.TrimSpace(m.currentRuntimeSessionID())
 	requestSessionID = strings.TrimSpace(requestSessionID)
 	responseSessionID = strings.TrimSpace(responseSessionID)
-	if currentSessionID != "" && requestSessionID != "" && currentSessionID != requestSessionID {
+	if currentSessionID != "" && currentSessionID != requestSessionID {
 		return false
 	}
-	if currentSessionID != "" && responseSessionID != "" && currentSessionID != responseSessionID {
+	if currentSessionID != "" && currentSessionID != responseSessionID {
 		return false
 	}
-	if requestSessionID != "" && responseSessionID != "" && requestSessionID != responseSessionID {
+	if requestSessionID != responseSessionID {
 		return false
 	}
 	return true

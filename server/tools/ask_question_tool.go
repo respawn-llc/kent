@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,7 +31,7 @@ type AskQuestionRequest struct {
 	AccessTargets          []FileAccessTarget                    `json:"-"`
 	Origin                 AskQuestionOrigin                     `json:"-"`
 	StepID                 string                                `json:"-"`
-	ToolCallID             string                                `json:"-"`
+	ToolCallID             runtimeids.ToolCallID                 `json:"-"`
 	QuestionBatch          *AskQuestionBatchMetadata             `json:"-"`
 	AttentionTarget        *clientui.AttentionNotificationTarget `json:"-"`
 }
@@ -127,36 +128,17 @@ type AskQuestionApprovalOption struct {
 
 type AskQuestionBroker struct {
 	mu    sync.Mutex
-	onAsk *synchronousAskHandler
-}
-
-type synchronousAskHandler struct {
-	resolve func(context.Context, AskQuestionRequest) (AskQuestionResolution, error)
-	finish  func(AskQuestionRequest, AskQuestionResolution) error
+	onAsk func(context.Context, AskQuestionRequest) (AskQuestionResolution, error)
 }
 
 func NewAskQuestionBroker() *AskQuestionBroker {
 	return &AskQuestionBroker{}
 }
 
-func (b *AskQuestionBroker) SetAskHandler(handler func(context.Context, AskQuestionRequest) (AskQuestionResolution, error)) {
-	b.setAskHandler(handler, func(req AskQuestionRequest, resolution AskQuestionResolution) error {
-		return req.acceptResolution(resolution)
-	})
-}
-
 func (b *AskQuestionBroker) SetLifecycleAskHandler(handler func(context.Context, AskQuestionRequest) (AskQuestionResolution, error)) {
-	b.setAskHandler(handler, ValidateAskQuestionResolution)
-}
-
-func (b *AskQuestionBroker) setAskHandler(handler func(context.Context, AskQuestionRequest) (AskQuestionResolution, error), finish func(AskQuestionRequest, AskQuestionResolution) error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if handler == nil {
-		b.onAsk = nil
-		return
-	}
-	b.onAsk = &synchronousAskHandler{resolve: handler, finish: finish}
+	b.onAsk = handler
 }
 
 func (b *AskQuestionBroker) Ask(ctx context.Context, req AskQuestionRequest) (AskQuestionResolution, error) {
@@ -174,7 +156,7 @@ func (b *AskQuestionBroker) Ask(ctx context.Context, req AskQuestionRequest) (As
 		if err != nil {
 			return nil, err
 		}
-		if string(identity.ToolCallID) != req.ToolCallID {
+		if identity.ToolCallID != req.ToolCallID {
 			return nil, fmt.Errorf(
 				"Approval Tool Call ID %q does not match executing Tool Call ID %q",
 				req.ToolCallID,
@@ -210,34 +192,34 @@ func (b *AskQuestionBroker) Ask(ctx context.Context, req AskQuestionRequest) (As
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	resolution, err := h.resolve(ctx, req)
+	resolution, err := h(ctx, req)
 	if err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := h.finish(req, resolution); err != nil {
+	if err := ValidateAskQuestionResolution(req, resolution); err != nil {
 		return nil, err
+	}
+	if internalApproval {
+		lifecycle, err := approvalLifecycleFromContext(ctx)
+		if err != nil {
+			return nil, err
+		}
+		lifecycle.resolve(resolution.(AskQuestionApproval).Decision)
 	}
 	return resolution, nil
 }
 
-func (b *AskQuestionBroker) askHandler() *synchronousAskHandler {
+func (b *AskQuestionBroker) askHandler() func(context.Context, AskQuestionRequest) (AskQuestionResolution, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.onAsk
 }
 
-func (r AskQuestionRequest) acceptResolution(resolution AskQuestionResolution) error {
-	if r.Approval {
-		return r.AcceptApproval(resolution)
-	}
-	return ValidateAskQuestionResolution(r, resolution)
-}
-
 func validateRequest(req AskQuestionRequest) error {
-	if err := clientui.ToolCallID(req.ToolCallID).Validate(); err != nil {
+	if err := req.ToolCallID.Validate(); err != nil {
 		return fmt.Errorf("invalid tool call identity: %w", err)
 	}
 	if len(req.AccessTargets) > 0 && (!req.Approval || req.Question != "") {
@@ -306,7 +288,7 @@ func selectedOptionToolOutputSummary(optionNumber int, freeform *string, answere
 	return base + " They also said: " + *freeform
 }
 
-func (r AskQuestionToolRequest) request(callID string) AskQuestionRequest {
+func (r AskQuestionToolRequest) request(callID runtimeids.ToolCallID) AskQuestionRequest {
 	return AskQuestionRequest{
 		ToolCallID:             callID,
 		Question:               r.Question,
@@ -315,7 +297,7 @@ func (r AskQuestionToolRequest) request(callID string) AskQuestionRequest {
 	}
 }
 
-func DecodeAskQuestionToolRequest(callID string, input json.RawMessage) (AskQuestionRequest, error) {
+func DecodeAskQuestionToolRequest(callID runtimeids.ToolCallID, input json.RawMessage) (AskQuestionRequest, error) {
 	var in AskQuestionToolRequest
 	if err := json.Unmarshal(input, &in); err != nil {
 		return AskQuestionRequest{}, fmt.Errorf("invalid input: %w", err)

@@ -12,9 +12,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"core/server/agentruntime"
 	"core/server/attentionnotify"
 	"core/server/metadata"
-	"core/server/runtime"
 	"core/server/runtimeactivity"
 	"core/server/runtimeview"
 	"core/server/sessionruntime"
@@ -461,6 +461,9 @@ func (r *RuntimeRegistry) publishRuntimeEvent(entry *authorityRuntimeEntry, evt 
 		}
 		entry.sessionFeed.Publish(messages)
 	}
+	if evt.Kind == runtime.EventLiveRunFinished {
+		return r.publishTurnEndAttention(entry, evt.LiveRunResult)
+	}
 	if runtimeEventShouldPublishSessionStatus(evt) {
 		return r.publishTranscriptAndMainView(entry, func() ([]*transcriptpb.Event, error) {
 			status, err := runtimeview.TranscriptSessionStatusFromRuntime(entry.engine)
@@ -524,6 +527,9 @@ func (r *RuntimeRegistry) PublishSessionSettingFeedback(
 	if r == nil {
 		return nil
 	}
+	if err := protoapi.Validate(feedback); err != nil {
+		return err
+	}
 	id := strings.TrimSpace(sessionID)
 	entry := r.authorityEntryBySession(id)
 	if entry == nil {
@@ -531,7 +537,7 @@ func (r *RuntimeRegistry) PublishSessionSettingFeedback(
 	}
 	return r.publishTranscriptAndMainView(entry, func() ([]*transcriptpb.Event, error) {
 		feedbackEvent := &transcriptpb.Event{Payload: &transcriptpb.Event_SessionSettingFeedback{SessionSettingFeedback: feedback}}
-		if feedback.Kind == transcriptpb.SessionSettingKind_SESSION_SETTING_KIND_SESSION_NAME {
+		if _, renamed := feedback.Value.(*transcriptpb.SessionSettingFeedback_SessionName); renamed {
 			identity, err := r.sessionIdentity(entry, id)
 			if err != nil {
 				return nil, err
@@ -850,7 +856,7 @@ func (r *RuntimeRegistry) publishPromptResolution(entry *authorityRuntimeEntry, 
 		logAttentionNotificationOperationFailure(
 			"publish workflow prompt resolution event",
 			sessionID,
-			snapshot.Request.ToolCallID,
+			string(snapshot.Request.ToolCallID),
 			err,
 		)
 	}

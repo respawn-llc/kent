@@ -1,20 +1,26 @@
-import { type ReactNode, type RefCallback, useCallback, useEffect, useId, useRef } from "react";
+import {
+  type ReactNode,
+  type RefCallback,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+} from "react";
 import { useTranslation } from "react-i18next";
 
 import { type ApprovalDecision, type FileAccessTarget, type QuestionAttentionItem } from "@/api";
 import { usePathFormatter, useTextFieldSubmitShortcut } from "@/app-facade";
-import {
-  Button,
-  RadioGroup,
-  PromptOptionRow as QuestionOption,
-  PromptAccessTargets,
-  StaticMarkdown,
-} from "@/ui";
-import { cx, fieldInputClassNameForRadius } from "@/ui";
+import { Button, RadioGroup, PromptAccessTargets, TextArea, ControlTooltip } from "@/ui";
+import { StaticMarkdown, PromptOptionRow as QuestionOption } from "@/ui/markdown";
+import { useSpeechField } from "@/shared/speech-input";
+import { useQuestionNumberShortcuts } from "@/shared/question-shortcuts";
+import { useTaskSpeech } from "./TaskDetailSpeech";
+import { promptAnswerKey } from "./PromptAnswerState";
+import { taskDetailAttentionRowKey } from "./TaskDetailAttentionRowKey";
 import { approvalDecisionLabel } from "@/shared/prompt-presentation";
 import type { QuestionAnswerAction } from "./TaskDetailQuestionAnswer";
 import type { PromptPrimaryControl } from "./PromptPrimaryControlRegistry";
-import { taskDetailIslandRadius } from "./taskDetailIslandStyles";
 import {
   canSubmitApprovalAnswer,
   canSubmitOrdinaryAnswer,
@@ -121,10 +127,19 @@ function OrdinaryQuestionForm({
 
   return (
     <QuestionFormFrame
+      attention={attention}
       answer={answer}
       answerID={answerID}
       answerRef={suggestions.length === 0 ? primaryControlRef : undefined}
       canSubmit={canSubmit}
+      canSubmitAfterRecording
+      optionCount={suggestions.length === 0 ? 0 : suggestions.length + 1}
+      neitherIndex={suggestions.length === 0 ? undefined : suggestions.length}
+      onOptionSelect={(index) => {
+        onSelectionStateChange(
+          withOrdinaryQuestionOption(selection, index === suggestions.length ? null : index + 1),
+        );
+      }}
       onAnswerChange={(nextAnswer) => {
         onSelectionStateChange(withQuestionCommentary(selection, nextAnswer));
       }}
@@ -143,6 +158,7 @@ function OrdinaryQuestionForm({
                 key={`${optionIndex.toString()}:${suggestion}`}
                 primaryControlRef={optionIndex === 0 ? primaryControlRef : undefined}
                 recommended={recommendedOption === optionIndex + 1}
+                shortcutNumber={optionIndex + 1}
                 text={suggestion}
                 value={suggestionRadioValue(optionIndex + 1)}
               />
@@ -150,6 +166,8 @@ function OrdinaryQuestionForm({
             <QuestionOption
               disabled={false}
               recommended={false}
+              shortcutNumber={suggestions.length + 1}
+              neitherShortcut
               text={t("task.neitherOption")}
               value={neitherRadioValue}
             />
@@ -225,10 +243,18 @@ function ApprovalQuestionForm({
 
   return (
     <QuestionFormFrame
+      attention={attention}
       accessTargets={accessTargets}
       answer={answer}
       answerID={answerID}
       canSubmit={canSubmit}
+      canSubmitAfterRecording={selectedDecision !== null}
+      optionCount={approvalDecisions.length}
+      onOptionSelect={(index) => {
+        const decision = approvalDecisions[index];
+        if (decision === undefined) throw new Error("Unknown approval option");
+        onSelectionStateChange(withApprovalQuestionDecision(selection, decision));
+      }}
       onAnswerChange={(nextAnswer) => {
         onSelectionStateChange(withQuestionCommentary(selection, nextAnswer));
       }}
@@ -244,6 +270,7 @@ function ApprovalQuestionForm({
           key={decision}
           primaryControlRef={decisionIndex === 0 ? primaryControlRef : undefined}
           recommended={false}
+          shortcutNumber={decisionIndex + 1}
           text={approvalDecisionLabel(decision, t)}
           value={decision}
         />
@@ -255,11 +282,16 @@ function ApprovalQuestionForm({
 }
 
 function QuestionFormFrame({
+  attention,
   accessTargets,
   answer,
   answerID,
   answerRef,
   canSubmit,
+  canSubmitAfterRecording,
+  optionCount,
+  neitherIndex,
+  onOptionSelect,
   onAnswerChange,
   onRadioValueChange,
   onSubmit,
@@ -267,11 +299,16 @@ function QuestionFormFrame({
   question,
   radioValue,
 }: Readonly<{
+  attention: QuestionAttentionItem;
   accessTargets?: readonly FileAccessTarget[] | undefined;
   answer: string;
   answerID: string;
   answerRef?: RefCallback<HTMLTextAreaElement> | undefined;
   canSubmit: boolean;
+  canSubmitAfterRecording: boolean;
+  optionCount: number;
+  neitherIndex?: number | undefined;
+  onOptionSelect: (index: number) => void;
   onAnswerChange: (answer: string) => void;
   onRadioValueChange: (value: string) => void;
   onSubmit: () => void;
@@ -280,25 +317,84 @@ function QuestionFormFrame({
   radioValue: string;
 }>) {
   const { t } = useTranslation();
+  const taskSpeech = useTaskSpeech();
+  const editor = useRef<HTMLTextAreaElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  useQuestionNumberShortcuts({
+    questionRef: formRef,
+    editorRef: editor,
+    optionCount,
+    neitherIndex,
+    enabled: true,
+    onSelect: onOptionSelect,
+  });
+  const identity = taskDetailAttentionRowKey(attention);
+  const speech = useSpeechField({
+    identity,
+    value: answer,
+    onChange: onAnswerChange,
+    editorRef: editor,
+    captureDraft: () => ({
+      ...taskSpeech.questionDraft(promptAnswerKey(attention)),
+      editor: () => editor.current,
+    }),
+  });
+  const submitEnabled = speech.phase === "recording" ? canSubmitAfterRecording : canSubmit && !speech.busy;
+  const submission = useRef<Readonly<{ identity: string; canSubmit: boolean; onSubmit(): void }> | null>(
+    null,
+  );
+  useLayoutEffect(() => {
+    submission.current = { identity, canSubmit, onSubmit };
+    return () => {
+      submission.current = null;
+    };
+  });
+  const bindEditor = useCallback(
+    (element: HTMLTextAreaElement | null) => {
+      editor.current = element;
+      return answerRef?.(element);
+    },
+    [answerRef],
+  );
   const hasAccessTargets = accessTargets !== undefined && accessTargets.length > 0;
   const formatPath = usePathFormatter();
   const formShortcut = useTextFieldSubmitShortcut({
-    available: canSubmit,
+    available: submitEnabled,
     kind: "form",
   });
   return (
     <form
+      ref={formRef}
+      data-question-number-shortcuts
       className="grid gap-[var(--space-2)]"
-      onKeyDown={formShortcut}
-      onSubmit={(event) => {
+      onKeyDown={(event) => {
+        formShortcut(event);
+        if (
+          !event.defaultPrevented &&
+          event.target === editor.current &&
+          event.key === "Enter" &&
+          !event.shiftKey &&
+          !event.metaKey &&
+          !event.ctrlKey &&
+          !event.altKey &&
+          !event.nativeEvent.isComposing
+        ) {
+          event.preventDefault();
+          if (!event.repeat && submitEnabled) event.currentTarget.requestSubmit();
+        }
+      }}
+      onSubmit={async (event) => {
         event.preventDefault();
-        if (canSubmit) onSubmit();
+        if (!submitEnabled) return;
+        if (speech.busy && !(await speech.finish())) return;
+        const current = submission.current;
+        if (current?.identity === identity && current.canSubmit) current.onSubmit();
       }}
     >
       {accessTargets === undefined ? null : (
         <PromptAccessTargets targets={accessTargets} formatPath={formatPath} />
       )}
-      {!hasAccessTargets && question !== undefined && question.length > 0 ? (
+      {!hasAccessTargets && question !== undefined ? (
         <div className="min-w-0 text-[var(--color-on-island)]">
           <StaticMarkdown value={question} />
         </div>
@@ -315,21 +411,28 @@ function QuestionFormFrame({
           </RadioGroup>
         </fieldset>
       )}
-      <textarea
+      <TextArea
+        floatingAction={speech.control}
         aria-label={t("task.commentary")}
-        className={cx(fieldInputClassNameForRadius(taskDetailIslandRadius), "min-h-24")}
+        className="min-h-24"
         id={answerID}
         onChange={(event) => {
           onAnswerChange(event.target.value);
         }}
         placeholder={t("task.answerPlaceholder")}
-        ref={answerRef}
+        ref={bindEditor}
         rows={3}
         value={answer}
       />
-      <Button disabled={!canSubmit} type="submit" variant="primary">
-        {t("task.submitAnswer")}
-      </Button>
+      <ControlTooltip
+        label={t(
+          speech.busy && speech.phase !== "recording" ? "speech.finishBeforeSubmit" : "task.submitAnswer",
+        )}
+      >
+        <Button disabled={!submitEnabled} type="submit" variant="primary">
+          {t("task.submitAnswer")}
+        </Button>
+      </ControlTooltip>
     </form>
   );
 }

@@ -76,6 +76,9 @@ func (m *uiModel) reduceNoticeMessage(msg tea.Msg) uiFeatureUpdateResult {
 func (m *uiModel) reduceInputAsyncMessage(msg tea.Msg) uiFeatureUpdateResult {
 	switch msg := msg.(type) {
 	case promptHistoryLoadedMsg:
+		if !m.isCurrentObservation(msg.scope) {
+			return handledUIFeatureUpdate(m, nil)
+		}
 		m.promptHistoryLoading = false
 		m.observeRuntimeRequestResult(msg.err)
 		if msg.err != nil {
@@ -122,6 +125,25 @@ func (m *uiModel) reduceInputAsyncMessage(msg tea.Msg) uiFeatureUpdateResult {
 		cmd := m.applyChatSettingsDone(msg)
 		m.layout().syncViewport()
 		return handledUIFeatureUpdate(m, cmd)
+	case agentPickerAppliedMsg:
+		cmd := m.applyAgentPickerResult(msg)
+		m.layout().syncViewport()
+		return handledUIFeatureUpdate(m, cmd)
+	case sessionSettingsLoadedMsg:
+		cmd := m.applySessionSettingsLoaded(msg)
+		m.layout().syncViewport()
+		return handledUIFeatureUpdate(m, m.batchWithNativeOngoingRepaint(cmd))
+	case newSessionSettingsLoadedMsg:
+		cmd := m.applyNewSessionSettingsLoaded(msg)
+		cmd = tea.Batch(cmd, m.reconcileNewChatAgentPicker(msg))
+		m.layout().syncViewport()
+		return handledUIFeatureUpdate(m, m.batchWithNativeOngoingRepaint(cmd))
+	case newSessionLoginDoneMsg:
+		return handledUIFeatureUpdate(m, m.batchWithNativeOngoingRepaint(m.applyNewSessionLoginDone(msg)))
+	case newSessionActionDoneMsg:
+		return handledUIFeatureUpdate(m, m.applyNewSessionActionDone(msg))
+	case sessionObservationLoadedMsg:
+		return handledUIFeatureUpdate(m, m.applySessionObservationLoaded(msg))
 	case goalRuntimeDoneMsg:
 		cmd := m.applyGoalRuntimeDone(msg)
 		m.layout().syncViewport()
@@ -132,16 +154,6 @@ func (m *uiModel) reduceInputAsyncMessage(msg tea.Msg) uiFeatureUpdateResult {
 		return handledUIFeatureUpdate(m, m.batchWithNativeOngoingRepaint(cmd))
 	case injectedQueueCreateDoneMsg:
 		next, cmd := m.inputController().handleInjectedQueueCreateDone(msg)
-		nextModel := next.(*uiModel)
-		nextModel.layout().syncViewport()
-		return handledUIFeatureUpdate(nextModel, cmd)
-	case injectedQueueDiscardDoneMsg:
-		next, cmd := m.inputController().handleInjectedQueueDiscardDone(msg)
-		nextModel := next.(*uiModel)
-		nextModel.layout().syncViewport()
-		return handledUIFeatureUpdate(nextModel, cmd)
-	case submitDoneMsg:
-		next, cmd := m.inputController().handleSubmitDone(msg)
 		nextModel := next.(*uiModel)
 		nextModel.layout().syncViewport()
 		return handledUIFeatureUpdate(nextModel, cmd)
@@ -170,10 +182,6 @@ func (m *uiModel) reduceProcessMessage(msg tea.Msg) uiFeatureUpdateResult {
 		m.layout().syncViewport()
 		return handledUIFeatureUpdate(m, tea.Batch(refreshCmd, tea.Tick(processListRefreshInterval, func(time.Time) tea.Msg { return processListRefreshTickMsg{} }), m.reconcileSpinnerTicking(false)))
 	case processListRefreshDoneMsg:
-		if msg.token != m.processList.refreshToken {
-			m.layout().syncViewport()
-			return handledUIFeatureUpdate(m, nil)
-		}
 		m.processList.refreshInFlight = false
 		m.processList.loading = false
 		if msg.err != nil {

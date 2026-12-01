@@ -1,7 +1,7 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Plus } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useState } from "react";
-import { useForm, useWatch } from "react-hook-form";
+import { useCallback, useEffect, useId, useImperativeHandle, useMemo, useState } from "react";
+import { useController, useForm, useWatch } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
 
@@ -32,15 +32,16 @@ import {
   type PreparedTaskDependency,
 } from "@/shared/task-dependencies";
 import { useCreateTask } from "@/shared/task-mutations";
+import { SpeechDestinationProvider, useSpeechField } from "@/shared/speech-input";
 import {
   Badge,
   Button,
   FieldShell,
   InfiniteListBoundary,
   SelectField,
-  Spinner,
   TextArea,
   TextInput,
+  ControlTooltip,
 } from "@/ui";
 import { cx } from "@/ui";
 import { useNewTaskWorkspaceCatalog } from "./NewTaskWorkspaceModel";
@@ -52,6 +53,7 @@ const newTaskSchema = (projectID: string) =>
       .trim()
       .refine((title) => taskCreateTitleViolations(projectID, title).length === 0),
     body: z.string(),
+    sourceURL: z.string(),
     sourceWorkspaceID: z.string().trim().min(1).optional(),
   });
 
@@ -86,6 +88,7 @@ const newTaskRetainedStateSchema = z.object({
   formValues: z.object({
     title: z.string(),
     body: z.string(),
+    sourceURL: z.string(),
     sourceWorkspaceID: z.string().trim().min(1).optional(),
   }),
   selectedLabelIDs: z.array(z.string().min(1)),
@@ -145,7 +148,9 @@ export function NewTaskForm(props: NewTaskFormProps) {
   );
   return (
     <ProjectLabelsProvider onBackgroundError={reportLabelError} projectID={projectID}>
-      <NewTaskFormContent {...props} />
+      <SpeechDestinationProvider>
+        <NewTaskFormContent {...props} />
+      </SpeechDestinationProvider>
     </ProjectLabelsProvider>
   );
 }
@@ -202,10 +207,24 @@ function NewTaskFormContent({
     defaultValues: restored?.formValues ?? {
       title: "",
       body: "",
+      sourceURL: "",
       sourceWorkspaceID: undefined,
     },
   });
   const selectedWorkspaceID = useWatch({ control: form.control, name: "sourceWorkspaceID" });
+  const { field: bodyField } = useController({ control: form.control, name: "body" });
+  const { editorRef: bodyEditor, ...speech } = useSpeechField({
+    value: bodyField.value,
+    onChange: bodyField.onChange,
+  });
+  useImperativeHandle(
+    bodyField.ref,
+    () => {
+      if (bodyEditor.current === null) throw new Error("Task body editor is not mounted.");
+      return bodyEditor.current;
+    },
+    [bodyEditor],
+  );
   useEffect(() => {
     if (selectedWorkspace !== undefined && selectedWorkspaceID !== selectedWorkspace.id) {
       form.setValue("sourceWorkspaceID", selectedWorkspace.id, {
@@ -224,9 +243,12 @@ function NewTaskFormContent({
       })),
     [effectiveSelectedLabelIDs, form, navigator, preparedDependencies],
   );
-  const canSubmit = [!labelCreatePending, catalog.data !== undefined, selectedWorkspace !== undefined].every(
-    Boolean,
-  );
+  const canSubmit = [
+    !speech.busy,
+    !labelCreatePending,
+    catalog.data !== undefined,
+    selectedWorkspace !== undefined,
+  ].every(Boolean);
   function submit(values: NewTaskFormValues): void {
     if (!canSubmit) {
       return;
@@ -242,6 +264,7 @@ function NewTaskFormContent({
         ...(workflowID === undefined ? {} : { workflowID }),
         title: values.title,
         body: values.body,
+        sourceURL: values.sourceURL.trim().length === 0 ? undefined : values.sourceURL,
         sourceWorkspaceID,
         labelIDs: effectiveSelectedLabelIDs,
         dependencyIntents: preparedDependencies.map((dependency) => ({
@@ -306,7 +329,14 @@ function NewTaskFormContent({
         label={t("task.body")}
         placeholder={t("task.bodyPlaceholder")}
         rows={6}
-        {...form.register("body")}
+        {...bodyField}
+        ref={bodyEditor}
+        floatingAction={speech.control}
+      />
+      <TextInput
+        label={t("task.sourceURL")}
+        placeholder={t("task.sourceURLPlaceholder")}
+        {...form.register("sourceURL")}
       />
       <NewTaskLabels
         onCreatePendingChange={setLabelCreatePending}
@@ -418,16 +448,37 @@ function NewTaskFormContent({
       {workspaceItems.length > 0 && workspacePaging.initialBoundary !== undefined ? (
         <InfiniteListBoundary direction="initial" state={workspacePaging.initialBoundary} />
       ) : null}
+      <NewTaskSubmitButton enabled={canSubmit} pending={createTask.isPending} speechBusy={speech.busy} />
+    </form>
+  );
+}
+
+function NewTaskSubmitButton({
+  enabled,
+  pending,
+  speechBusy,
+}: Readonly<{
+  enabled: boolean;
+  pending: boolean;
+  speechBusy: boolean;
+}>) {
+  const { t } = useTranslation();
+  return (
+    <ControlTooltip
+      label={t(speechBusy ? "speech.finishBeforeSubmit" : "task.create")}
+      className="mx-auto inline-flex w-full max-w-[400px]"
+    >
       <Button
-        className="mx-auto w-full max-w-[400px]"
-        disabled={!canSubmit}
-        aria-busy={createTask.isPending}
+        className="w-full"
+        disabled={!enabled}
+        aria-busy={pending}
+        loading={pending}
         type="submit"
         variant="primary"
       >
-        {createTask.isPending ? <Spinner /> : t("task.create")}
+        {t("task.create")}
       </Button>
-    </form>
+    </ControlTooltip>
   );
 }
 

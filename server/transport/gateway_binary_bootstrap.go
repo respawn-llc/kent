@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"core/server/auth"
+	"core/server/authmanager"
 	"core/shared/protoapi"
 	authpb "core/shared/protoapi/gen/kent/api/auth"
 	capabilitypb "core/shared/protoapi/gen/kent/api/capability"
@@ -91,7 +91,6 @@ func invokeBinaryServerReadiness(
 	if success.GetReadiness() == nil {
 		return nil, errors.New("server readiness is required")
 	}
-	success.Readiness.ServerId = g.identity.ServerID
 	success.Readiness.ProtocolVersion = g.identity.ProtocolVersion
 	return success, nil
 }

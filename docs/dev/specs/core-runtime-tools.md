@@ -6,7 +6,7 @@
 
 - Kent executes commands without virtualization or sandboxing. Isolation requires running Kent on a remote machine or in Docker.
 - The server is the single authority for tool calls, session and other durable data, agent execution, and provider communication. CLI and GUI clients control and observe that authority. They do not own parallel local state or execution.
-- Client presence and connection lifecycle are transport-only and are never server-work authority. Connecting, disconnecting, canceling or closing a client request, reconnecting, changing subscriber count, navigating away, or closing a UI may stop that client's observation or delivery only. It never starts, stops, pauses, cancels, retries, replays, duplicates, authorizes, or otherwise changes server-owned work. The detached Session archive lifetime defined by the [CLI Commands](cli-commands.md) specification is the sole exception. Server event publication never depends on subscriber count.
+- Client presence and connection lifecycle are transport-only and are never server-work authority. Connecting, disconnecting, canceling or closing a client request, reconnecting, changing subscriber count, navigating away, or closing a UI may stop that client's observation or delivery only. It never starts, stops, pauses, cancels, retries, replays, duplicates, authorizes, or otherwise changes server-owned work. Exceptions are the detached Session archive lifetime defined by [CLI Commands](cli-commands.md) and connection-bound speech requests defined by [Speech Input](speech-input.md). Server event publication never depends on subscriber count.
 - Core owns each Chat Operation from target resolution through completion. A Chat Operation runs independently after caller timeout, request cancellation, transport loss, navigation, or client shutdown.
 - Core shutdown atomically stops accepting new Chat Operations, cancels every in-flight Chat Operation, and joins them before closing Runtime Authority, metadata, or another dependency used by those operations.
 - The server must own Active Session Runtime lifetime independently of client connection identity. Activation must not grant a client ownership or a release right.
@@ -22,6 +22,8 @@
 - Each controlling TUI may run its configured read-only lifecycle command after it accepts a lifecycle event. Desktop, headless, subagent, and server-only use never run it. The server neither supplies nor overrides the command.
 - Each client transcript subscription is ordered and sequence-numbered. Hydration is the first message and carries the global newest bounded transcript segment, authoritative `has more above`, an opaque older cursor exactly when older history exists, and no newer cursor. Every later update has the next per-subscription sequence number. Each update contains the required content. Tool completions appear in committed order. Committed assistant entries use the identity of their streamed output. Clients apply every received message once and in order. Clients receive neither total transcript counts nor absolute offsets or revisions.
 - Opening or reopening Chat never activates an Active Session Runtime. It independently loads bounded transcript history and the latest completed server-owned projections for RuntimeActivity, Session identity and status, execution target, active execution, reasoning, Reviewer, compaction, tool, Queue, prompt, background-process, context-usage, and Goal state.
+- When an explicit Chat action prepares a dormant Session, the server must resolve its current saved Session settings, selected Agent, and configuration and apply the action's explicit invocation overrides. Opening-time settings must not determine that Runtime's settings.
+- An existing live Runtime must keep its frozen settings except for explicit supported settings changes and confirmed Agent replacement.
 - A dormant Session Main View projects complete status from persisted Session facts and current read-only settings and capability policy and reports unavailable RuntimeActivity without creating an Active Session Runtime.
 - A read-only transcript subscription may wait for an Active Session Runtime without creating one. Watching changes Runtime residency only and must not start or cancel agent work.
 - The non-transcript projections may be stale and may represent different completed moments. Server authority identifies the owner of each fact. It promises no read freshness or cross-owner snapshot.
@@ -38,12 +40,12 @@
 - When a Project has more than one attached Workspace, Kent must include a typed Workspaces reminder in fresh Session context and in fresh post-compaction context before model work. This requirement includes Workflow Sessions and Sessions targeting Worktrees.
 - Reopening a Session, retrying a prepared request, or changing attachments during the current context must not add another Workspaces reminder or rewrite historical context.
 - The reminder must use the Project Workspace catalog order defined in [Projects And Workspaces](project-workspaces.md#api).
-- The reminder must consider only the first five catalog rows. Kent must check only those paths for availability and omit a row when its path is missing, is not a directory, or its directory lookup fails. Kent must not backfill omitted rows or inspect directory contents, Git, or read/write access.
+- The reminder must list up to five available Workspaces in catalog order. Kent must skip a row when its path is missing, is not a directory, or its directory lookup fails and continue through the catalog until five available Workspaces are found or the catalog ends. Kent must not inspect directory contents, Git, or read/write access.
 - The reminder must report the total attached Workspace count even when it omits unavailable paths. Availability filtering must not change the Workspace catalog or command listings.
 - The reminder heading must be `This project <ProjectName> has <WorkspaceCount> workspaces:`.
 - Each included Workspace must appear as a path bullet. The Project default Workspace must have the suffix ` (default)`, independently of the Session's Main Workspace or Worktree.
 - Reminder paths under home must use `~` shortening. Reminder paths must not use Working Directory-relative shortening. Paths outside home must be absolute.
-- When more than five Workspaces are attached, the reminder must end with the bullet ``<WorkspaceCount minus 5> more. `kent project workspaces` to list all``. Otherwise it must omit that bullet.
+- When attached Workspaces are omitted, the reminder must end with the bullet ``<WorkspaceCount minus the number of listed Workspaces> more. `kent project workspaces` to list all``. Otherwise it must omit that bullet.
 - A Project or catalog read failure must prevent request preparation and surface the failure for explicit retry. An individual directory lookup failure must only omit that Workspace.
 - Client presentation is defined in [TUI Transcript](tui-transcript.md) and [Desktop Chat](desktop-chat.md).
 
@@ -54,6 +56,7 @@
 - Path shortening must affect only context rendered after shortening is applied. It must not affect file contents, source identity, or already-sent conversation history. Working Directory changes must not change rendered Skill paths. The Working Directory reminder supplies the changed location without rebuilding the Skills list.
 - Skills are discovered from `<persistence-root>/skills` (default `~/.kent/skills`), workspace `.kent/skills`, and `<persistence-root>/.generated/skills`. Global `AGENTS.md` and the global system-prompt file use the selected persistence root. An empty root means `~/.kent`. Symlinks are followed when these files are discovered or read.
 - File-only `[skills]` boolean settings enable or disable a skill for new-session model context. Clients show disabled skills.
+- When several skill paths resolve to the same `SKILL.md`, the first successfully parsed entry in discovery order must own that file. Later aliases must remain duplicate diagnostics and must not enter model context, even when the first entry is disabled and a later alias has an enabled fallback name.
 - The generated `prompting` skill owns on-demand prompt-writing and agent-coordination guidance. Its enabled or disabled state must affect only ordinary skill visibility. It must not select system-prompt content, role guidance, reminders, or other model context.
 - System-prompt templates must accept `DefaultSystemPromptDelegation` and render it as empty text, independent of skill visibility.
 - Kent seeds preinstalled skills into `<persistence-root>/.generated/skills`. This generated directory is overwritten whenever the server starts, is not user-owned, and must not be edited. A user skill with the same normalized name shadows its generated skill.
@@ -68,6 +71,7 @@
 ## Core Tools And Runtime Integration
 
 - The core model tools are `exec_command`, `write_stdin`, `view_image`, `patch`, `ask_question`, and `trigger_handoff`.
+- The server must supply one shared typed Web Search presentation family to TUI and Desktop for saved and live rows. The current tool definition must determine this family. Clients must not infer this family from tool names. Deriving this family must not modify saved conversation or search results.
 - Outside Workflow-controlled Sessions, model-callable Goal, worktree, Task, and Workflow tools are unavailable. Adding a tool requires explicit human approval and a spec update.
 - Model/transcript-visible Session mutations follow the Active Session Runtime's accepted mutation order unless the Runtime Steering specification assigns the operation to an exact or direct owner.
 - Tool definitions advertise one canonical tool name and canonical parameter names. Their schemas allow only recognized parameters. Kent accepts the hidden aliases below only for incoming model tool calls, and they do not expand accepted configuration names.
@@ -97,7 +101,6 @@
 | `write_stdin` | `session_id` | `process_id`, `shell_id` |
 | `write_stdin` | `chars` | `input`, `stdin`, `text` |
 | `write_stdin` | `yield_time_ms` | `yield_ms`, `wait_ms` |
-| `write_stdin` | `max_output_tokens` | `max_tokens`, `output_token_limit` |
 | `view_image` | `path` | `file_path`, `image_path`, `file`, `pdf_path`, `filename` |
 | `view_image` | `raw` | `raw_output`, `unoptimized`, `disable_optimization`, `original_quality` |
 | `patch` | `patch` | `diff`, `patch_text`, `content`, `patch_content`, `input` |
@@ -146,6 +149,7 @@ You can use `kent run steer <source-session-id> "message"` to respond.
 
 ## Command Execution
 
+- Sessions without a Session Short ID must be able to execute shell commands. Their shell logs must use the Session UUID in place of the absent Short ID.
 - A user-run shell command must execute without invoking the model and must enter model context as a User Message, not as an assistant Tool Call or tool output.
 - The User Message must contain `User ran a shell command:`, a newline, `<command>` followed by the command and `</command>`, a newline, and the shell tool's plaintext result. Failures must include their plaintext diagnostics.
 - A user-run shell command must appear as a compact shell command in ongoing and collapsed transcript views. Its full User Message text and output must appear only in expanded Desktop or expanded detail views. It must not become a prompt-history entry or a Rollback Target.
@@ -164,6 +168,9 @@ You can use `kent run steer <source-session-id> "message"` to respond.
 - Kent applies a foreground command's terminal output or typed failure before another provider request starts.
 - A backgrounded command cannot block unrelated provider or tool work.
 - The process owner later records and delivers the background terminal result when the Session can receive it.
+- The result that moves a shell to the background must report `Shell moved to background with ID <id> after <duration>s` and the output-file path without command output. The duration must report elapsed time before backgrounding in seconds to one decimal place.
+- Each explicit output check must include wall time and the output-file path and show a bounded tail of the command output, even if it repeats output shown earlier. Automatic completion must show full output or use head-and-tail truncation. Kent must not track which output the model has viewed.
+- `write_stdin` must return a fixed bounded output tail without a `max_output_tokens` parameter. The model must be able to read the complete original command output from the reported file with `exec_command` during the existing temporary-log lifetime, including while the command runs and after completion. Raw or processed previews, truncation, and concise output must not remove command content from that file. This requirement must not change completed-process retention.
 - For output-only `write_stdin` checks, Kent must clamp a negative requested duration to zero. A check requesting zero must return available output without waiting for more output. A check requesting 1–14,999 ms must fail with `Avoid polling repeatedly for short intervals, prefer 3-15min polls depending on task. Pick a better interval and retry`. A check requesting 15 seconds through 24 hours must wait normally for its requested duration or command completion. A check requesting more than 24 hours must fail with `This poll is too long. Consider using system cron jobs and \`kent run\` headless runs for tasks that require such long wait periods`. Sending non-empty input, including whitespace, must be exempt from these output-check limits and collection-window rules.
 - A non-zero command exit is recoverable without aborting the model turn. Launch failures are not retried automatically. Interruption sends `SIGINT`, then `SIGKILL` after 10 seconds.
 - If Kent's shell-log temporary directory has been deleted, Kent must recreate the same directory before launching the next command and run that command within the same tool call without requiring a server restart.
@@ -173,9 +180,10 @@ You can use `kent run steer <source-session-id> "message"` to respond.
 - Except in `none` and `raw` modes, generic command-output sanitization runs before built-ins and the optional hook. Built-ins run before the hook. A built-in halt stops only later built-ins. In `user` and `all` modes, Kent runs the user-hook stage only when `[shell].postprocess_hook` is configured. An omitted hook silently skips that stage. A user hook receives JSON on stdin containing the original raw output before sanitization and the current output after sanitization and enabled built-in processing, and returns JSON on stdout. If a configured hook executable is missing, times out, exits nonzero, or returns invalid JSON, the current model-facing output is unchanged and Kent reports a warning.
 - The post-processing architecture must support adding processors without replacing the processing pipeline.
 - `/ps` shows background processes whose owning Session belongs to the selected Project and operates on processes selected from that list.
-- Process recent-output previews are UTF-8 text. A preview leaves valid UTF-8 unchanged and converts each contiguous run of invalid bytes to one Unicode replacement character. This preview projection must not change raw shell output, saved logs, Inline Output, or raw byte offsets.
-- Background process IDs are unique for one server lifetime. Their Session association controls Project list membership, notices, and history. Process termination uses the process ID without revalidating Project membership.
-- Kent exposes at most 1,000 completed background processes per server lifetime. Completing another process removes the completed process with the oldest direct-access time and its saved log and completion output from `/ps` and process controls.
+- Process recent-output previews are UTF-8 text. A preview leaves valid UTF-8 unchanged and converts each contiguous run of invalid bytes to one Unicode replacement character. This preview projection must not change raw shell output, saved logs, or Inline Output.
+- Background process IDs are unique for one server lifetime. Their Session association controls Project list membership, notices, and history. Process Get, Inline Output, and termination use the process ID without requiring an attached Project or revalidating Project membership.
+- Kent must keep at most 1,000 completed background processes per server lifetime, except processes whose terminal notices await delivery. When completed processes exceed this limit, Kent must remove the already-delivered completed process with the oldest direct-access time and its saved log and completion output from `/ps` and process controls.
+- If no already-delivered completed process is eligible for removal, Kent must temporarily exceed the limit without discarding pending terminal notices. Kent must panic in debug mode and report an operator diagnostic in production mode for this overflow.
 - Kent performs terminal event creation, delivery/finalization, and only then retention eviction and artifact cleanup.
 - Direct process access refreshes completed-process recency. Listing `/ps` has no effect on recency.
 - The completed-process retention limit never removes a running process.
@@ -199,6 +207,7 @@ You can use `kent run steer <source-session-id> "message"` to respond.
 - Approved outside-workspace image reads appear in run logs with the requested and resolved paths.
 - `view_image` opens and reads each local file in an isolated worker. Kent terminates the worker and returns a recoverable tool error when opening or reading takes longer than 10 seconds or the Agent Step is interrupted.
 - When a successful patch cannot accurately describe its whole-file deletion count, Kent never invents a count or reverses the filesystem change. Debug mode fails fast with diagnostics. Production returns the successful path-only result and records an operator diagnostic excluded from model context without stopping execution.
+- Clients must use server-provided Patch presentation facts without recalculating them or checking their aggregate consistency. Patch presentation calculations must be server-owned and must not be duplicated in Protobuf validation.
 - `view_image` must support non-animated WebP input. Optimization to WebP must not change transparency.
 - `view_image` must use automatic image detail by default. When `raw: true` is used with a first-party OpenAI API or ChatGPT connection, it must skip optimization and request original image detail. Other connections must use automatic image detail when `raw: true` is used and must also skip optimization. These image rules must not change PDF or file attachment behavior.
 - For supported non-raw raster images of at least 100 KiB, `view_image` must attempt WebP re-encoding after validation. Kent must validate the generated image with an independent decoder before accepting it as provider-bound output. Kent keeps the validated original when optimization fails or is not smaller, and always enforces the attachment-size limit.
@@ -208,25 +217,30 @@ You can use `kent run steer <source-session-id> "message"` to respond.
 - `exec_command` and `write_stdin` must return model-visible plaintext for execution, polling, and error results. Polling must use the same shell-output formatting as command execution. Process lifecycle metadata must not wrap that text in a model-visible JSON object.
 - Kent truncates large tool output for model context with standardized head/tail content and truncation metadata. The threshold is configurable and applies after command post-processing.
 - Foreground shell output is evaluated after sanitization, post-processing, warnings, truncation, and presentation trimming. Whitespace-only content is no output.
-- Each `shell` and `write_stdin` call independently applies the oversized-output guard after output processing and ordinary truncation. The guard carries no state between calls.
+- Each `exec_command` call must independently apply the oversized-output guard after output processing and ordinary truncation. The guard carries no state between calls. `write_stdin` must not apply this parameter-dependent guard.
 - The oversized-output threshold is half of the active Session's established context window.
 - The oversized-output guard is eligible only when the current call explicitly requests `max_output_tokens` above the threshold.
 - For an eligible call, Kent applies its standard token estimate to the final model-visible result. When that estimate exceeds the threshold, Kent omits all command output and returns a failed tool result.
 - An oversized-output failure must say `Command was executed but the output you requested exceeded 0.5 of your memory size. It was forcibly truncated still to prevent your memory overload, and the output written to ${command.output_path} . Next time be more careful with larger outputs.`, replacing `${command.output_path}` with the saved shell-log path.
 - An oversized-output failure never stops a running command or changes command execution, the complete shell log, or later independent polls.
 - When `max_output_tokens` is omitted, the requested cap is at or below the threshold, or the estimated final result is at or below the threshold, the oversized-output guard has no effect on the call.
-- A successful foreground command with output returns only that plaintext. Any completed foreground command without output returns `Exit code N, no output.`. An unsuccessful foreground command with output returns `Exit code N, output:` followed by the output.
+- A successful foreground command with full output must return only that plaintext. A successful foreground command with truncated output must return the output-file path and preview without an exit-code line.
+- A completed command without output must return `Shell <id> exited with code <N> and no output`. An unsuccessful foreground command with full output must return `Shell <id> exited with code <N>, output:` followed by a newline and the output. If that output is truncated, it must return `Shell <id> exited with code <N>, output written to <path>:` followed by a newline and the output preview.
 - Windows shell results must report the original numeric process exit status, including values above the signed 32-bit maximum. Such statuses must work in live output, background completion, and reopened transcript history without truncation, negative reinterpretation, or rejection.
-- Background completion and polling always include the exit code. Completion with no output says `Exit code N, no output.`. Lifecycle facts are separate from output summaries.
-- Completed background polling with output must list wall time, the output-file path when available, and `Exit code N, output:` in that order, followed by the command output.
-- Concise background output may hide an inline preview, but completion must expose the exit code and output-file location when output exists and must not claim there was no output. Recoverable warnings are visible and count as output, but do not imply command-log content.
+- Background completion and completed polling must include the shell ID and exit code, including code 0. Full output must use `Shell <id> exited with code <N>, output:` followed by a newline and the output. Truncated output must use `Shell <id> exited with code <N>, output written to <path>:` followed by a newline and the output preview. Completed polls must also include wall time and the output-file path without duplicating that path within the result. Full output, no output, and truncated output must be determined from that result's processed output, not from what the model saw earlier.
+- Each shell result must report each status, exit code, and output-file path at most once within that result. Paths and output tails may repeat across explicit polls.
+- Automatic completion must expose the output-file path only when the output shown to the model is truncated. Foreground results must expose the output-file path only when output is truncated.
+- Successful concise background completion must show the output-file path instead of nonempty command output. Failed completions must show failure output, and recoverable warnings must stay visible. Omitting nonempty successful output counts as truncation for completion path visibility, and the result must not claim there was no output. A concise completion must show its path only once. Recoverable warnings count as output but do not imply command-log content.
 - An invalid background-completion state fails fast with diagnostics in debug mode. Production reports the terminal process facts unchanged, records the diagnostic, and reports an explicit Kent error. It must not invent successful or empty output.
 - Transient model-step failures retry after `1s`, `2s`, `4s`, `8s`, and `16s`. Ongoing mode shows concise model/API errors. Detail and logs include full details.
+- An incomplete model response with reason `max_messages` must be treated as transient and retried at most three times after `1s`, `2s`, and `4s`. These retries must not change the request or conversation history.
 - After a provider HTTP 400, Kent may append error results for tool calls that were interrupted without output only when no matching live operation exists, rebuild the request, and retry. Each synthetic error uses the original call's output kind and states that the call was interrupted with no output. Kent never rewrites or removes history, never fabricates success, and leaves matching live operations alone. A 400 without missing outputs surfaces unchanged. Each live repair records a user-only warning with the number of closed calls.
 - Speculative compaction must use this bounded missing-tool-output repair. Each corrected request fails immediately on ordinary provider failures.
 - Before another provider request, Agent Step completion, history replacement, compaction, Question, Approval, or Workflow effect, every compatible complete tool result already owned by the current Agent Step is durable. A delayed background result becomes durable through its own Steering delivery rather than as part of an unrelated Agent Step.
 - Interruption, user cancellation, provider failure, validation failure, and other recoverable errors finish the Agent Step. Kent makes their honest interruption or error results, notices, and warnings durable before it exposes committed transcript entries or terminal presentation for that outcome.
 - A persistence failure before a Result Group becomes durable leaves that Result Group absent from the committed transcript and from committed client presentation. Kent surfaces the persistence error and ends the Exact Execution Scope without retrying that persistence operation or creating pending-persistence state. It must not invent a semantic terminal transcript outcome for the absent group.
+- A complete Result Group and the Session state it changes share one authoritative commit decision.
+- Reopening a Session must not promote uncommitted transcript content into committed history.
 - Once a Result Group is durable, later persistence observation or live-delivery failure never rolls it back or causes Kent to append it again. Reconnect and reopen hydration restore the authoritative committed Result Group.
 - A failure while making an effect barrier durable blocks its pending Question, Approval, or Workflow effect and ends the Exact Execution Scope. Any already-durable Result Group is authoritative and is never appended again.
 - A failure that prevents a model turn from starting is persisted as a user-visible developer diagnostic. Local command and validation failures that do not block a turn are ordinary errors.
@@ -241,7 +255,7 @@ You can use `kent run steer <source-session-id> "message"` to respond.
 - Before an outside-workspace tool call presents its Approval, Kent must discover every attempted path that requires approval. One Approval covers the complete path set. The disclosure follows first-attempt order and includes each distinct path string supplied by the model once. Different aliases are separate even when they resolve to one target. A repeated identical supplied path appears once. Each disclosed path includes its different real resolved path when applicable. `Allow once` authorizes the separately deduplicated canonical target set. Kent revalidates each disclosed path-to-target mapping before access. A changed target or a later undisclosed target fails the tool call visibly and never opens another Approval.
 - A Question or Approval is not presented when its preceding durability barrier fails. Kent surfaces the failure and ends the affected exact execution without replaying the blocked interaction.
 - A live Agent execution waiting for a Question or Approval is interruptible even when no model or tool step is active.
-- Ordinary Runtime Interrupt, Runtime Live Stop, Workflow Task Interrupt, Workflow Manual Move, an Approval answer, and a declined Approval race at the exact live tool call owner. An Approval action is accepted only after the waiting tool accepts its decision or cancellation and any selected session-wide grant takes effect. If the Approval action is accepted first, those effects occur once before Interrupt or Manual Move may stop any continuing tool work. If Interrupt or Manual Move closes the tool call first, the Approval submission is Skipped without applying commentary.
+- Session Stop, Workflow Task Interrupt, Workflow Manual Move, an Approval answer, and a declined Approval race at the exact live tool call owner. An Approval action is accepted only after the waiting tool accepts its decision or cancellation and any selected session-wide grant takes effect. If the Approval action is accepted first, those effects occur once before Interrupt or Manual Move may stop any continuing tool work. If Interrupt or Manual Move closes the tool call first, the Approval submission is Skipped without applying commentary.
 - The UI must not separately identify the Question's asking agent. Stored answers explicitly include the selected option number and commentary.
 - An agent's Question answer must identify the answering agent's Session in both suggested-answer and freeform results delivered to the asking agent. Agent attribution must not change human-answer result wording or contents.
 - When an answer request includes an invoking agent Session identity, Kent must validate that identity against persisted Session data and must not infer it from answer text or a display label. A request without that identity uses sessionless human-answer behavior and has no agent attribution.
@@ -282,9 +296,13 @@ You can use `kent run steer <source-session-id> "message"` to respond.
 
 ## Sessions, Location, And Transcript Bounds
 
+Idle-resume reminder behavior is defined in [Idle Resume Reminder](idle-resume-reminder.md).
+
 - Sessions can stop and resume. The persistence root is configurable and defaults to `~/.kent`. Their durable location model is Project, Workspace, then Worktree.
 - A user-driven Edit or Fork must create a new interactive main Session with a new Session ID and no Task ownership, Workflow execution, inherited Agent-role continuation, or parent-agent ancestry. It must never continue the source Workflow.
 - A user fork must resolve fresh interactive settings, including model, provider, prompt, and completion settings captured in the source snapshot. It must inherit the source execution location, Worktree reminder, previous-Session provenance, complete Goal, and current desired Thinking selection unchanged. Goal and Thinking inheritance do not confer Workflow ownership.
+- A user fork must use the source Session's saved Project when creating the child, including when the workspace path belongs to several Projects.
+- If Session creation loses its required Project scope, Kent must panic in debug mode. In production, Kent must report the original failure and diagnostics.
 - A user fork must leave the parent unchanged. The copied conversation prefix must follow the fork history rules without changes. Historical Workflow instructions may appear in that history. They must not confer Workflow ownership or authorize Workflow execution in the child.
 - Workflow-internal clones are separate from user-driven forks and must follow the Workflow context-preservation contract.
 - Session rebinds must follow the execution-target transition rules below for every caller, including cross-Project moves.
@@ -302,9 +320,13 @@ You can use `kent run steer <source-session-id> "message"` to respond.
 - A session selected for an interactive workspace prompts to rebind only when its attached workspace differs from the open workspace. Detached workspace-location records neither trigger nor supply a rebind. Attached location has one authority. A detached location record is not an execution fallback.
 - Interactive Sessions are created lazily, at the first trigger that needs model work.
 - A Session stores one unsent input draft for recovery. Clients restore the draft verbatim when opening the Session.
+- Saving input drafts and prompt-history entries must not require or activate a Session Runtime.
 - Session listings expose the first-prompt preview when available. Clients decide whether to display it.
 - Immediately before a Session's first model request, and after every compaction before subsequent model work, Kent locks or refreshes the model/provider setup, generation parameters, effective tool declarations and enabled tool set, system and developer context, skills, workspace information, current model-facing date/time, and conversation context for the current Session Contract. The main prompt-cache key is the Kent Session ID throughout.
 - Transcript order is immutable for prompt-cache stability. A pre-commit Result Group persistence failure ends the Exact Execution Scope and makes no committed transcript change. Kent must not replay or reconcile a lost Session operation. A later explicit invocation is a new operation. Process death may lose the current Agent Step and process-local pending Steering as defined by the Runtime Steering specification.
+- When Kent accepts a provider response, it must save native item identities, content and ordering once. Subsequent provider requests must use those items unchanged. Visible answer and tool presentation must derive from that saved content. Kent must not rewrite existing Message history to recover unavailable native information.
+- An accepted native tool call must keep its original saved transcript position while its result is pending and when the result completes. Desktop result delivery must update that tool's stable presentation without rewriting saved events or changing tool execution and Result Group timing.
+- TUI Ongoing emission must follow [TUI Transcript](tui-transcript.md#ongoing-mode). Commentary visibility must not depend on local tool-call acceptance. Tool execution must require accepted calls without changing subsequent provider input or cache continuity.
 - An explicit confirmed Agent replacement is an exception to the frozen Session Contract. The server must reject unavailable or known incompatible targets before stopping where possible, apply ordinary Stop semantics including input restoration, wait for execution shutdown, and revalidate before replacing the Agent with its complete baseline. New execution must not start during replacement. The server must rebuild the runtime configuration without rewriting historical content, changing the Session ID, forcing compaction, or automatically resuming. Workflow-controlled Agents must be locked. Accepted replacement must survive client disconnection.
 
 ## Automatic Session Naming
@@ -353,6 +375,7 @@ You can use `kent run steer <source-session-id> "message"` to respond.
 
 ## Configuration Resolution
 
+- Speech transcription prompt configuration must follow [Speech Input](speech-input.md).
 - Global settings default to `~/.kent/config.toml` unless the persistence root changes. Shared workspace settings use `.kent/config.toml`. Private Main Workspace settings use `.kent/config.local.toml`.
 - Sources must apply in ascending precedence: built-in defaults, global settings, shared workspace settings, private Main Workspace settings, environment, and command-line overrides.
 - Kent must merge explicitly supplied settings by full property key. A later value must replace only the same property. Omitted properties must inherit. This rule must apply to default-agent and nested settings, same-named subagent roles, tool and skill toggles, and Supervisor settings. An explicit `false` must override an earlier value.
@@ -371,6 +394,21 @@ You can use `kent run steer <source-session-id> "message"` to respond.
 - Main-agent, subagent, Supervisor, Workflow, worktree-setup, and read-only settings operations must use the same configuration resolution rules. Worktree setup must validate the full configuration, including agent settings.
 - If global and workspace settings resolve to the same physical file, Kent must apply it once as global settings, disable that shared workspace layer, and provide diagnostics for both resolved locations.
 
+### Proxy configuration
+
+- Proxy configuration must follow this subsection. General configuration precedence and private-file discovery rules must apply to other settings.
+- The server must resolve each proxy setting in descending precedence from process environment, the persistence-root `.env`, and global configuration. Workspace files must not configure the server proxy.
+- CLI/TUI clients must resolve each proxy setting in descending precedence from process environment, `.kent/config.local.toml` in the process's current directory, `.kent/config.toml` in that directory, and global configuration. Clients must not search parent directories or obtain proxy settings from the server.
+- TOML proxy settings must use `[proxy]` keys `http`, `https`, and `no_proxy`, corresponding to `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY`. Missing and empty values must inherit independently from the next source. Uppercase environment names must take precedence over their lowercase equivalents within the same source.
+- Each process must resolve proxy settings once at startup. Changes must require restarting that process, including changes used by TUI reconnects.
+- All Kent-owned outbound HTTP(S) and CLI/TUI server connections must use the process's resolved proxy rules. Provider, authentication, status, catalog, and release requests must use those rules.
+- HTTP and `ws://` destinations must use the HTTP proxy setting. HTTPS and `wss://` destinations must use the HTTPS proxy setting. An omitted HTTPS proxy must not inherit the HTTP proxy.
+- Localhost, loopback addresses, and destinations matched by `NO_PROXY` must connect directly.
+- Kent must support HTTP and HTTPS proxy URLs with optional URL username/password and normal certificate verification. Kent must accept `host:port` shorthand for an HTTP proxy.
+- `NO_PROXY` must use Go's existing host/domain, IP/range, optional-port, and wildcard matching rules. The library must ignore invalid entries. `NO_PROXY=*` must bypass all proxies.
+- Kent must perform only basic proxy-address validation and must not probe connectivity at startup. Network failures must follow existing operation-specific error presentation, timeouts, and retries. Kent must not fall back to a direct connection when a selected proxy fails. Diagnostics must not disclose proxy credentials.
+- Agent-run commands and external browsers must use their existing environment behavior. Kent must not inject proxy settings resolved from `.env` or TOML into agent shells.
+
 ## Model Requests And Cache Continuity
 
 - Kent must group captured Session properties by Snapshot Policy. Refresh eligibility must be separate from permission to apply a change to the active context.
@@ -380,8 +418,12 @@ You can use `kent run steer <source-session-id> "message"` to respond.
 - Every model generation request uses the provider's streaming response protocol. Kent has no non-streaming generation or fallback path.
 - Callers that expose only a completed response consume the generation stream internally and return the assembled response only after the stream completes successfully.
 - One generation-stream contract carries assistant output, reasoning output, provider-hosted output, and stream activity.
-- When Kent records a response, its Reasoning Traces must precede assistant `final` text from the same Agent Turn in persisted transcript order. Reasoning Traces may follow assistant `commentary` text from that Agent Turn.
-- This persisted-order requirement must not buffer or reorder TUI Ongoing Mode output. Assistant text must continue streaming immediately.
+- Responses-native output must have the provider's complete item order through acceptance, saved history, Desktop presentation, and subsequent model requests. Each assistant message must have a separate identity across intervening local or provider-hosted tool calls.
+- Kent must not regroup saved native output by assistant phase or move saved tool calls around a final answer. Provider-hosted calls must occupy their original saved positions before, between, or after assistant messages. TUI Ongoing emission eligibility must follow [TUI Transcript](tui-transcript.md#ongoing-mode).
+- Native output must be saved once without changing its item bytes. Answer, reasoning, and tool presentation must be derived from that output without a second saved representation of its text or tool arguments. Existing saved generic Messages must keep their existing reader and prepared input.
+- Existing tool parallelism and Result Group persistence timing must be unchanged. Concurrent completion order must not reorder the provider's original output.
+- For other response bodies, recorded Reasoning Traces must precede assistant `final` text from the same Agent Turn and may follow assistant `commentary` text.
+- Assistant text must continue streaming immediately. TUI Ongoing Mode must not rewrite emitted scrollback.
 - Every generation request has a required tool-choice mode: automatic or required. Missing or unknown modes are invalid.
 - Required tool choice validates against the complete advertised tool set, including local, custom, and enabled provider-hosted tools. An empty set is invalid. A provider that cannot represent required choice returns a policy error before dispatch. Automatic and required requests use the same bounded provider- and transport-failure retry policy. A retry must use the request's tool-choice mode and advertised tools unchanged. Kent never falls back from required to automatic choice.
 - Tool-choice mode changes only tool selection. It never changes the advertised tools or their order, parallel-tool behavior, or prompt-cache identity. Exact counting of a built request must use its tool mode and complete tool set unchanged. Standalone estimation uses automatic choice.
@@ -421,6 +463,15 @@ You can use `kent run steer <source-session-id> "message"` to respond.
 - Grok public-API OAuth and API-key access must support native compaction through the selected service's `/responses/compact` endpoint. The Grok CLI subscription proxy must not advertise or dispatch native compaction. Kent must report rejected compaction without automatic fallback.
 - When current capabilities govern, a configured native mode unsupported by the Grok CLI proxy must resolve to local compaction. A Session whose locked contract selects native compaction must receive an unsupported-compaction error without a proxy-native request. Kent must not migrate that contract or retry a rejected provider request through another compaction mode.
 
+## DeepSeek Model Behavior
+
+- Kent's built-in DeepSeek catalog must include `deepseek-flash` and `deepseek-v4-pro`.
+- Both models must use a 1,000,000-token context window.
+- `deepseek-flash` must support image input. `deepseek-v4-pro` must not.
+- Both models must support Thinking efforts `none`, `low`, `high`, and `max`. DeepSeek Thinking must default to high.
+- DeepSeek must not advertise native Web Search, native compaction, fast mode, verbosity, or encrypted reasoning.
+- Consumption estimates for these models must use DeepSeek's peak cache-miss input, peak cache-hit input, and peak output prices. Off-peak discounts must not change the estimate.
+
 ## Fast Mode And Context Usage
 
 - Fast Mode is a persisted Session Chat setting available when current capability metadata for the selected Provider Connection declares support for Kent's priority service behavior. Built-in OpenAI and ChatGPT/Codex connections declare support by default. All other connections default to unsupported unless their current metadata explicitly declares support.
@@ -453,6 +504,7 @@ You can use `kent run steer <source-session-id> "message"` to respond.
 
 ## Compaction
 
+- Reopening a Session must not resume an unfinished handoff or compaction.
 - Compaction starts a new bounded active conversation while retaining the full durable Session history. Every successful compaction must commit its immutable output independently of later model work. Kent must show the compaction summary when compaction finishes. The first live request using that output must prepare and commit only its fresh generation context without modifying or saving another copy of the output.
 - All compaction triggers must share one context-replacement operation. Preparing a saved summary for its next operation must not run compaction again, increment the completed-compaction count, or repeat compaction completion feedback.
 - When configuration selects no mode, `compaction_mode=dynamic` must be the default. Explicit `local`, `native`, and `none` selections must use their defined behavior.
@@ -512,6 +564,7 @@ You can use `kent run steer <source-session-id> "message"` to respond.
 - Human-facing text calls this operation `compact`. Model-facing context calls it `handoff`. Manual compaction carries the last visible user prompt. Agent handoff may carry a future-agent message visible only in detail.
 - The main-agent prompt-cache key is always the Kent Session ID. Compaction and Session Contract changes add no cache-key suffix, namespace, or generation. Reviewer requests use the Session's reviewer key.
 - Every production model dispatch must record the exact dispatched cache lineage before sending and the provider-reported cache reuse after a successful response. Generation, Reviewer, local compaction, and provider-native compaction provide no unobserved dispatch path.
+- For incremental WebSocket requests, cache lineage must describe the effective prepared context, including the prefix already available on that connection. Sending only appended items must not itself produce a cache-invalidation warning.
 - Native and local compaction requests must use saved history unchanged within their protocol's request shape. OpenAI V2 compaction must use the maximal unchanged prefix of the preceding model request, using the ordinary Session Contract, system prompt, tools, and active history before its compaction trigger. Local compaction must use the maximal unchanged prefix and include the complete current active history, including the prior compaction replacement.
 - Every provider's compaction request must use the original tool declarations, system prompt, and other cache-snapshotted content unchanged. Kent must not rebuild the system prompt or insert a substitute system message during compaction.
 - Grok native compaction must use the actual Session cache key, effective priority tier, instructions, and configured controls. It must omit the OpenAI compaction trigger.
@@ -555,6 +608,7 @@ You can use `kent run steer <source-session-id> "message"` to respond.
 - That terminal cascade must observe only the Goal already durable when completion commits. A Goal mutation must persist during its admission, including within the same Agent Step.
 - A same-Step Goal mutation that leaves an active Goal after terminal Workflow completion must not start Goal continuation from that completion boundary. The Goal is active and idle until later explicit human input starts ordinary work.
 - With an Active Session Runtime, Goal mutations must persist immediately and atomically in Goal admission order. Their model-facing notices must enter the Engine Intent Queue in the same order and wait for the next Step Boundary.
+- Outside Workflow-controlled execution, when a Goal is set before startup context has been prepared, the first Goal-set notice must prepare that context and occupy its Goal reminder slot. Startup context must not add a separate Goal nudge for that notice. Existing transcript history must remain unchanged.
 - Without an Active Session Runtime, the dormant Goal owner persists the durable Goal update and corresponding model-facing notice without starting a Runtime.
 - Goal mutation requests from every client must return the persisted Goal result without waiting for a Step Boundary or model-visible reminder delivery. An allowed agent `goal set` or confirmed `goal complete` must validate the current Exact Execution Scope and Live Execution's Step ID and persist the mutation within that admission.
 - If the originating Agent Step ends first, the agent Goal mutation must reject without changing the Goal. If admission completes first, it must return the committed Goal, including its identity and timestamps. Terminal Workflow completion earlier in that open Step must not by itself reject or revoke the Goal admission.

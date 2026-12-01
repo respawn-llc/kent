@@ -6,15 +6,17 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"core/internal/testharness/testsetup"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
+	"core/server/operation"
 	"core/server/runtimewire"
-	"core/server/session"
 	"core/server/sessionruntime"
+	"core/server/sessionstore"
 	"core/server/tools"
 	"core/server/workflow"
 	"core/server/workflowexecution"
@@ -26,6 +28,34 @@ import (
 	"core/shared/sessioncontract"
 	"core/shared/textutil"
 )
+
+func TestServiceUpdateProjectPersistsMetadataForSubsequentReads(t *testing.T) {
+	store, _, binding := newProjectViewMetadataStore(t)
+	svc := newProjectViewMetadataService(t, store)
+	ctx := t.Context()
+	for _, update := range []struct {
+		name string
+		key  *string
+	}{
+		{name: "Renamed project", key: new("RENAMED")},
+		{name: "Name-only edit"},
+	} {
+		if _, err := svc.UpdateProject(ctx, &projectpb.UpdateProjectRequest{
+			ProjectId:   binding.ProjectID,
+			DisplayName: update.name,
+			ProjectKey:  update.key,
+		}); err != nil {
+			t.Fatalf("UpdateProject: %v", err)
+		}
+		edit, err := svc.GetProjectEdit(ctx, &projectpb.ProjectEditGetRequest{ProjectId: binding.ProjectID})
+		if err != nil {
+			t.Fatalf("GetProjectEdit after update: %v", err)
+		}
+		if edit.DisplayName != update.name || edit.ProjectKey != "RENAMED" {
+			t.Fatalf("persisted metadata = %v, want name %q and key RENAMED", edit, update.name)
+		}
+	}
+}
 
 func TestServiceDeletesProjectMetadataAndSessionArtifacts(t *testing.T) {
 	store, cfg, binding := newProjectViewMetadataStore(t)
@@ -196,49 +226,51 @@ func TestDeleteProjectSessionArtifactsRejectsRelativeProjectIDs(t *testing.T) {
 }
 
 func TestMetadataServicePaginatesProjectWorkspaceCatalog(t *testing.T) {
-	store, _, binding := newProjectViewMetadataStore(t)
-	first := attachProjectViewWorkspace(t, store, binding.ProjectID)
-	time.Sleep(2 * time.Millisecond)
-	second := attachProjectViewWorkspace(t, store, binding.ProjectID)
-	svc := newProjectViewMetadataService(t, store)
+	synctest.Test(t, func(t *testing.T) {
+		store, _, binding := newProjectViewMetadataStore(t)
+		first := attachProjectViewWorkspace(t, store, binding.ProjectID)
+		time.Sleep(2 * time.Millisecond)
+		second := attachProjectViewWorkspace(t, store, binding.ProjectID)
+		svc := newProjectViewMetadataService(t, store)
 
-	page1, err := svc.ListProjectWorkspaces(context.Background(), &projectpb.ProjectWorkspaceListRequest{
-		ProjectId: binding.ProjectID,
-		Offset:    0,
-		Limit:     2,
-	})
-	if err != nil {
-		t.Fatalf("ListProjectWorkspaces page1: %v", err)
-	}
-	if got := catalogWorkspaceIDs(page1.Workspaces); len(got) != 2 || got[0] != binding.WorkspaceID || got[1] != second.WorkspaceID {
-		t.Fatalf("page1 workspace ids = %+v, want [%s %s]", got, binding.WorkspaceID, second.WorkspaceID)
-	}
-	if !page1.Workspaces[0].IsDefault || page1.Workspaces[1].IsDefault {
-		t.Fatalf("page1 default markers = %+v, want only first row default", page1.Workspaces)
-	}
-	if page1.NextOffset == nil || *page1.NextOffset != 2 {
-		t.Fatalf("page1 next offset = %v, want 2", page1.NextOffset)
-	}
+		page1, err := svc.ListProjectWorkspaces(context.Background(), &projectpb.ProjectWorkspaceListRequest{
+			ProjectId: binding.ProjectID,
+			Offset:    0,
+			Limit:     2,
+		})
+		if err != nil {
+			t.Fatalf("ListProjectWorkspaces page1: %v", err)
+		}
+		if got := catalogWorkspaceIDs(page1.Workspaces); len(got) != 2 || got[0] != binding.WorkspaceID || got[1] != second.WorkspaceID {
+			t.Fatalf("page1 workspace ids = %+v, want [%s %s]", got, binding.WorkspaceID, second.WorkspaceID)
+		}
+		if !page1.Workspaces[0].IsDefault || page1.Workspaces[1].IsDefault {
+			t.Fatalf("page1 default markers = %+v, want only first row default", page1.Workspaces)
+		}
+		if page1.NextOffset == nil || *page1.NextOffset != 2 {
+			t.Fatalf("page1 next offset = %v, want 2", page1.NextOffset)
+		}
 
-	page2, err := svc.ListProjectWorkspaces(context.Background(), &projectpb.ProjectWorkspaceListRequest{
-		ProjectId: binding.ProjectID,
-		Offset:    *page1.NextOffset,
-		Limit:     2,
+		page2, err := svc.ListProjectWorkspaces(context.Background(), &projectpb.ProjectWorkspaceListRequest{
+			ProjectId: binding.ProjectID,
+			Offset:    *page1.NextOffset,
+			Limit:     2,
+		})
+		if err != nil {
+			t.Fatalf("ListProjectWorkspaces page2: %v", err)
+		}
+		if got := catalogWorkspaceIDs(page2.Workspaces); len(got) != 1 || got[0] != first.WorkspaceID {
+			t.Fatalf("page2 workspace ids = %+v, want [%s]", got, first.WorkspaceID)
+		}
+		if page2.NextOffset != nil {
+			t.Fatalf("page2 next offset = %v, want nil", page2.NextOffset)
+		}
 	})
-	if err != nil {
-		t.Fatalf("ListProjectWorkspaces page2: %v", err)
-	}
-	if got := catalogWorkspaceIDs(page2.Workspaces); len(got) != 1 || got[0] != first.WorkspaceID {
-		t.Fatalf("page2 workspace ids = %+v, want [%s]", got, first.WorkspaceID)
-	}
-	if page2.NextOffset != nil {
-		t.Fatalf("page2 next offset = %v, want nil", page2.NextOffset)
-	}
 }
 
 func TestMetadataServiceSetsDefaultWorkspaceByProjectScopedPath(t *testing.T) {
 	store, _, binding := newProjectViewMetadataStore(t)
-	second, err := store.CreateProjectForWorkspace(context.Background(), t.TempDir(), "Second project")
+	second, err := store.CreateProjectForWorkspaceWithKey(context.Background(), t.TempDir(), "Second project", "")
 	if err != nil {
 		t.Fatalf("CreateProjectForWorkspace: %v", err)
 	}
@@ -533,7 +565,7 @@ func TestServiceListsSessionPageWithOffsetWindow(t *testing.T) {
 
 func TestMetadataServiceUnlinksOnlySelectedProjectBindingByPath(t *testing.T) {
 	store, _, binding := newProjectViewMetadataStore(t)
-	second, err := store.CreateProjectForWorkspace(context.Background(), t.TempDir(), "Second project")
+	second, err := store.CreateProjectForWorkspaceWithKey(context.Background(), t.TempDir(), "Second project", "")
 	if err != nil {
 		t.Fatalf("CreateProjectForWorkspace: %v", err)
 	}
@@ -615,7 +647,7 @@ func TestMetadataServiceConcurrentWorkspaceDetachSucceeds(t *testing.T) {
 
 func TestMetadataServiceUnlinkWrongProjectIDSelectorDoesNotMutate(t *testing.T) {
 	store, _, binding := newProjectViewMetadataStore(t)
-	other, err := store.CreateProjectForWorkspace(context.Background(), t.TempDir(), "Other project")
+	other, err := store.CreateProjectForWorkspaceWithKey(context.Background(), t.TempDir(), "Other project", "")
 	if err != nil {
 		t.Fatalf("CreateProjectForWorkspace: %v", err)
 	}
@@ -719,10 +751,6 @@ func TestMetadataServiceListsProjectHomeForGUI(t *testing.T) {
 	if first.AttentionCount != 0 {
 		t.Fatalf("attention count = %d, want 0", first.AttentionCount)
 	}
-	if firstPage.GeneratedAt == nil || firstPage.GeneratedAt.AsTime().UnixMilli() <= 0 {
-		t.Fatalf("generated_at = %v, want positive", firstPage.GeneratedAt)
-	}
-
 	secondPage, err := svc.ListProjectHome(context.Background(), &projectpb.ProjectHomeListRequest{
 		PageSize:  int32Pointer(1),
 		PageToken: firstPage.NextPageToken,
@@ -796,11 +824,98 @@ func TestMetadataServicePlansInteractiveLocalUnboundWorkspace(t *testing.T) {
 	}
 }
 
-func TestMetadataServicePlansAmbiguousDuplicateWorkspaceBinding(t *testing.T) {
+func TestMetadataServicePlansSharedWorkspaceForUniqueDefaultProject(t *testing.T) {
 	store, cfg, first := newProjectViewMetadataStore(t)
-	second, err := store.CreateProjectForWorkspace(context.Background(), cfg.WorkspaceRoot, "second")
+	second, err := store.CreateProjectForWorkspaceWithKey(context.Background(), cfg.WorkspaceRoot, "second", "")
 	if err != nil {
 		t.Fatalf("CreateProjectForWorkspace second: %v", err)
+	}
+	secondWorkspace, err := store.AttachWorkspaceToProject(context.Background(), second.ProjectID, t.TempDir())
+	if err != nil {
+		t.Fatalf("AttachWorkspaceToProject second: %v", err)
+	}
+	if _, err := store.SetProjectDefaultWorkspaceAndGetSummary(context.Background(), second.ProjectID, secondWorkspace.WorkspaceID); err != nil {
+		t.Fatalf("SetProjectDefaultWorkspace second: %v", err)
+	}
+	svc := newProjectViewMetadataService(t, store)
+
+	plan, err := svc.PlanWorkspaceBinding(context.Background(), &projectpb.PlanWorkspaceBindingRequest{
+		Path: cfg.WorkspaceRoot,
+		Mode: projectpb.WorkspaceBindingPlanMode_WORKSPACE_BINDING_PLAN_MODE_INTERACTIVE,
+	})
+	if err != nil {
+		t.Fatalf("PlanWorkspaceBinding: %v", err)
+	}
+	if plan.Kind != projectpb.WorkspaceBindingPlanKind_WORKSPACE_BINDING_PLAN_KIND_BOUND ||
+		plan.Binding == nil || plan.Binding.ProjectId != first.ProjectID ||
+		plan.Binding.WorkspaceId != first.WorkspaceID {
+		t.Fatalf("shared Workspace plan = %+v, want the unique default Project %s/%s", plan, first.ProjectID, first.WorkspaceID)
+	}
+}
+
+func TestMetadataServicePlansAttachedWorkspaceSelectionWithoutDefaultProject(t *testing.T) {
+	store, cfg, first := newProjectViewMetadataStore(t)
+	firstOther, err := store.AttachWorkspaceToProject(context.Background(), first.ProjectID, t.TempDir())
+	if err != nil {
+		t.Fatalf("AttachWorkspaceToProject first: %v", err)
+	}
+	if _, err := store.SetProjectDefaultWorkspaceAndGetSummary(context.Background(), first.ProjectID, firstOther.WorkspaceID); err != nil {
+		t.Fatalf("SetProjectDefaultWorkspace first: %v", err)
+	}
+	second, err := store.CreateProjectForWorkspaceWithKey(context.Background(), cfg.WorkspaceRoot, "second", "")
+	if err != nil {
+		t.Fatalf("CreateProjectForWorkspace second: %v", err)
+	}
+	secondOther, err := store.AttachWorkspaceToProject(context.Background(), second.ProjectID, t.TempDir())
+	if err != nil {
+		t.Fatalf("AttachWorkspaceToProject second: %v", err)
+	}
+	if _, err := store.SetProjectDefaultWorkspaceAndGetSummary(context.Background(), second.ProjectID, secondOther.WorkspaceID); err != nil {
+		t.Fatalf("SetProjectDefaultWorkspace second: %v", err)
+	}
+	unrelated, err := store.CreateProjectForWorkspaceWithKey(context.Background(), t.TempDir(), "unrelated", "")
+	if err != nil {
+		t.Fatalf("CreateProjectForWorkspace unrelated: %v", err)
+	}
+	svc := newProjectViewMetadataService(t, store)
+
+	plan, err := svc.PlanWorkspaceBinding(context.Background(), &projectpb.PlanWorkspaceBindingRequest{
+		Path: cfg.WorkspaceRoot,
+		Mode: projectpb.WorkspaceBindingPlanMode_WORKSPACE_BINDING_PLAN_MODE_INTERACTIVE,
+	})
+	if err != nil {
+		t.Fatalf("PlanWorkspaceBinding: %v", err)
+	}
+	if plan.Kind != projectpb.WorkspaceBindingPlanKind_WORKSPACE_BINDING_PLAN_KIND_ATTACHED_WORKSPACE_PROJECT_SELECTION ||
+		plan.Binding != nil || plan.Workspace != nil || plan.CanonicalRoot != first.CanonicalRoot {
+		t.Fatalf("attached Workspace plan = %+v, want unresolved attached-Workspace Project selection", plan)
+	}
+	projectIDs := make(map[string]struct{}, len(plan.Projects))
+	for _, project := range plan.Projects {
+		projectIDs[project.ProjectId] = struct{}{}
+	}
+	if len(projectIDs) != 2 {
+		t.Fatalf("selection Project IDs = %v, want only shared-Workspace Projects %s and %s", projectIDs, first.ProjectID, second.ProjectID)
+	}
+	for _, projectID := range []string{first.ProjectID, second.ProjectID} {
+		if _, ok := projectIDs[projectID]; !ok {
+			t.Fatalf("selection omitted attached Project %s: %v", projectID, projectIDs)
+		}
+	}
+	if _, ok := projectIDs[unrelated.ProjectID]; ok {
+		t.Fatalf("selection included unrelated Project %s", unrelated.ProjectID)
+	}
+}
+
+func TestMetadataServicePlansAmbiguousDuplicateWorkspaceBinding(t *testing.T) {
+	store, cfg, first := newProjectViewMetadataStore(t)
+	second, err := store.CreateProjectForWorkspaceWithKey(context.Background(), cfg.WorkspaceRoot, "second", "")
+	if err != nil {
+		t.Fatalf("CreateProjectForWorkspace second: %v", err)
+	}
+	unrelated, err := store.CreateProjectForWorkspaceWithKey(context.Background(), t.TempDir(), "unrelated", "")
+	if err != nil {
+		t.Fatalf("CreateProjectForWorkspace unrelated: %v", err)
 	}
 	svc := newProjectViewMetadataService(t, store)
 
@@ -814,11 +929,16 @@ func TestMetadataServicePlansAmbiguousDuplicateWorkspaceBinding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PlanWorkspaceBinding interactive duplicate: %v", err)
 	}
-	if plan.Kind != projectpb.WorkspaceBindingPlanKind_WORKSPACE_BINDING_PLAN_KIND_SERVER_WORKSPACE_SELECTION {
-		t.Fatalf("interactive plan kind = %v, want server workspace selection", plan.Kind)
+	if plan.Kind != projectpb.WorkspaceBindingPlanKind_WORKSPACE_BINDING_PLAN_KIND_ATTACHED_WORKSPACE_PROJECT_SELECTION {
+		t.Fatalf("interactive plan kind = %v, want attached Workspace Project selection", plan.Kind)
 	}
 	if len(plan.Projects) != 2 {
 		t.Fatalf("interactive plan projects = %+v, want two projects", plan.Projects)
+	}
+	for _, project := range plan.Projects {
+		if project.ProjectId == unrelated.ProjectID {
+			t.Fatalf("interactive plan included unrelated Project %s", unrelated.ProjectID)
+		}
 	}
 	if plan.CanonicalRoot != first.CanonicalRoot || second.CanonicalRoot != first.CanonicalRoot {
 		t.Fatalf("duplicate canonical roots = %q/%q, want %q", first.CanonicalRoot, second.CanonicalRoot, cfg.WorkspaceRoot)
@@ -874,7 +994,9 @@ func TestMetadataServicePlansHeadlessAmbiguousRemoteWorkspaces(t *testing.T) {
 
 func newProjectViewMetadataService(t testing.TB, store *metadata.Store) *Service {
 	t.Helper()
-	svc, err := NewMetadataService(store)
+	owner := operation.NewOperationOwner()
+	t.Cleanup(func() { _ = owner.Close() })
+	svc, err := NewMetadataService(store, owner)
 	if err != nil {
 		t.Fatalf("NewMetadataService: %v", err)
 	}

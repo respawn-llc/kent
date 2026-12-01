@@ -9,11 +9,11 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"core/server/auth"
+	"core/server/agentruntime"
+	"core/server/authmanager"
 	"core/server/launch"
-	"core/server/runtime"
 	"core/server/runtimewire"
-	"core/server/session"
+	"core/server/sessionstore"
 	shelltool "core/server/tools/shell"
 	"core/server/workflow"
 	"core/server/workflowruntime"
@@ -55,9 +55,23 @@ type Authority struct {
 	resources          map[runtimeids.SessionID]*agentResource
 	gates              map[runtimeids.SessionID]*sessionAdmissionGate
 	promptFeed         ExecutionPromptFeed
+	workflowSessions   WorkflowSessionExecutionOwner
 	options            authorityRuntimeOptions
 	invariantPolicy    invariant.Policy
 	workflowTaskReads  atomic.Pointer[workflowTaskExecutionReadSnapshot]
+}
+
+// WorkflowSessionExecutionOwner resolves durable Current Node ownership before
+// input admission. A nil handle means the Session is not a Current Node.
+type WorkflowSessionExecutionOwner interface {
+	ResolveSessionWorkflow(context.Context, runtimeids.SessionID) (*workflow.CurrentNodeReference, error)
+	EnsureSessionExecution(context.Context, runtimeids.SessionID) (ExecutionHandle, error)
+}
+
+func (a *Authority) SetWorkflowSessionExecutionOwner(owner WorkflowSessionExecutionOwner) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.workflowSessions = owner
 }
 
 func NewAuthority(options AuthorityOptions) *Authority {
@@ -119,23 +133,6 @@ func (a *Authority) runLifecycleTask(ctx context.Context, task func(context.Cont
 	close(result)
 }
 
-func (a *Authority) ExecutionByWorkflow(ref WorkflowExecutionRef) (ExecutionHandle, bool) {
-	if a == nil {
-		return nil, false
-	}
-	key, err := workflowExecutionKeyFor(ref)
-	if err != nil {
-		return nil, false
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	execution := a.workflowExecutionLocked(ref, key)
-	if execution == nil {
-		return nil, false
-	}
-	return executionHandle{execution: execution}, true
-}
-
 func (a *Authority) ExecutionByCurrentNode(
 	projectID string,
 	workflowID runtimeids.WorkflowID,
@@ -186,10 +183,6 @@ func (a *Authority) workflowTaskExecutionsLocked(taskID workflow.TaskID) []*exec
 		return executions[i].scope.ID().String() < executions[j].scope.ID().String()
 	})
 	return executions
-}
-
-func (a *Authority) workflowExecutionLocked(ref WorkflowExecutionRef, key workflow.CurrentNodeReferenceKey) *execution {
-	return a.workflowExecutionByCurrentNodeLocked(ref, key)
 }
 
 func (a *Authority) workflowExecutionByCurrentNodeLocked(ref WorkflowExecutionRef, key workflow.CurrentNodeReferenceKey) *execution {
@@ -452,15 +445,18 @@ func (a *Authority) ValidateLiveWorkflowAgentExecution(
 	live, exists := a.SessionExecution(sessionID)
 	if !exists {
 		return nil, fmt.Errorf(
-			"workflow Session %s returned execution scope %s before publication",
+			"workflow Session %s no longer has execution scope %s: %w",
 			sessionID,
 			scope.ID(),
+			ErrExecutionNoLongerLive,
 		)
 	}
 	liveScope := live.Scope()
+	if liveScope.ID() != scope.ID() {
+		return nil, ErrExecutionNoLongerLive
+	}
 	liveWorkflowRef, liveWorkflowScoped := liveScope.Workflow()
-	if liveScope.ID() != scope.ID() ||
-		!liveWorkflowScoped ||
+	if !liveWorkflowScoped ||
 		!liveWorkflowRef.CurrentNode.Equal(currentNode) {
 		return nil, fmt.Errorf(
 			"workflow Session %s returned execution scope %s that does not match live scope %s",
@@ -540,23 +536,4 @@ func (a *Authority) Close(ctx context.Context) error {
 		}
 	}
 	return errors.Join(closeErrs...)
-}
-
-func (a *Authority) reserveScriptExecutionLocked(req ScriptExecutionRequest) (*execution, error) {
-	if a.closed {
-		return nil, ErrAuthorityClosed
-	}
-	scopeID := runtimeids.NewExecutionScopeID()
-	scope := newScriptExecutionScope(scopeID, nil)
-	runCtx, cancel := context.WithCancel(context.Background())
-	reserved := &execution{
-		authority: a,
-		scope:     scope,
-		ctx:       runCtx,
-		cancel:    cancel,
-		done:      make(chan struct{}),
-		prompts:   newExecutionPromptStore(a, scope, a.promptFeed),
-		phase:     executionPhaseRunning,
-	}
-	return reserved, nil
 }

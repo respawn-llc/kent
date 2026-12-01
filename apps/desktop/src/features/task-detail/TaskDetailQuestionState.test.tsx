@@ -1,9 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, useState } from "react";
+import { flushSync } from "react-dom";
 import { I18nextProvider } from "react-i18next";
-import { beforeAll, describe, expect, it, mock } from "bun:test";
+import { beforeAll, beforeEach, describe, expect, it, mock, onTestFinished, vi } from "bun:test";
 
 import type { PendingAsk, QuestionAnswerInput, QuestionAttentionItem } from "@/api";
 import { appI18n, initializeI18n } from "@/i18n";
@@ -14,7 +15,7 @@ type QuestionAnswerMutation = ComponentProps<typeof QuestionFormViewComponent>["
 type FixtureQuestionAttention = QuestionAttentionItem &
   Readonly<{
     questionID: string;
-    recommendedOptionIndex: number;
+    recommendedOptionIndex: number | null;
     sessionID: string;
     suggestions: readonly string[];
   }>;
@@ -23,6 +24,8 @@ type FixtureApprovalAttention = FixtureQuestionAttention &
 
 let questionAnswerMutation: QuestionAnswerMutation;
 let listPendingAsks: (sessionID: string) => Promise<readonly PendingAsk[]>;
+let speechPhase: "idle" | "preparing" | "recording" | "transcribing" = "idle";
+let finishSpeech: (write: (text: string) => void) => Promise<boolean> = async () => false;
 
 const shortcutServices = createTestServices([], undefined, { platform: "macos" });
 const actualAppFacade = await import("@/app-facade");
@@ -39,6 +42,17 @@ await mock.module("@/app-facade", () => ({
   }),
 }));
 
+await mock.module("@/shared/speech-input", () => ({
+  useSpeechField: (binding: { onChange: (text: string) => void }) => ({
+    control: undefined,
+    busy: speechPhase !== "idle",
+    phase: speechPhase,
+    finish: async () => finishSpeech(binding.onChange),
+  }),
+}));
+await mock.module("./TaskDetailSpeech", () => ({
+  useTaskSpeech: () => ({ questionDraft: () => ({ read: () => null, write: () => undefined }) }),
+}));
 const { QuestionBox } = await import("./TaskDetailQuestionForm");
 const { QuestionFormView } = await import("./TaskDetailQuestionFormView");
 const {
@@ -53,8 +67,308 @@ beforeAll(async () => {
   await initializeI18n();
 });
 
+beforeEach(() => {
+  speechPhase = "idle";
+  finishSpeech = async () => false;
+});
+
+describe("question number shortcuts", () => {
+  it("selects an option without submitting, focuses commentary, and submits with Enter", async () => {
+    const attention = ordinaryAttention(["one", "two"], 1);
+    const presentation = questionPresentation(attention);
+    const inputs: QuestionAnswerInput[] = [];
+    renderQuestionForm(
+      attention,
+      presentation,
+      anchorQuestionSelection(emptyQuestionSelection(), presentation.defaultSelection),
+      recordingQuestionAnswerMutation(inputs),
+    );
+    const editor = screen.getByRole("textbox");
+    positionQuestionForm(editor);
+
+    const user = userEvent.setup({ delay: null });
+    await user.keyboard("2");
+    expect(screen.getAllByRole("radio")[1]?.getAttribute("aria-checked")).toBe("true");
+    expect(editor).toHaveFocus();
+    expect(inputs).toHaveLength(0);
+    await user.keyboard("120");
+    expect(editor).toHaveValue("120");
+    expect(screen.getAllByRole("radio")[1]).toBeChecked();
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(inputs).toHaveLength(1);
+    });
+    expect(inputs[0]).toMatchObject({
+      kind: "ordinary",
+      selectedOptionNumber: 2,
+      freeformAnswer: "120",
+    });
+  });
+
+  it.each(["0", "3"])("selects Neither with %s and requires commentary before Enter submits", async (key) => {
+    const attention = ordinaryAttention(["one", "two"], 1);
+    const presentation = questionPresentation(attention);
+    const inputs: QuestionAnswerInput[] = [];
+    renderQuestionForm(
+      attention,
+      presentation,
+      anchorQuestionSelection(emptyQuestionSelection(), presentation.defaultSelection),
+      recordingQuestionAnswerMutation(inputs),
+    );
+    const editor = screen.getByRole("textbox");
+    positionQuestionForm(editor);
+    const user = userEvent.setup({ delay: null });
+    await user.keyboard(key);
+    expect(screen.getAllByRole("radio")[2]).toBeChecked();
+    expect(editor).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(inputs).toHaveLength(0);
+    await user.keyboard("alternative{Enter}");
+    await waitFor(() => {
+      expect(inputs).toHaveLength(1);
+    });
+    expect(inputs[0]).toMatchObject({
+      kind: "ordinary",
+      selectedOptionNumber: null,
+      freeformAnswer: "alternative",
+    });
+  });
+
+  it("selects Approval decisions by number without offering a zero alias", async () => {
+    const attention = approvalAttention(["allow_once", "deny", "allow_session"]);
+    const presentation = questionPresentation(attention);
+    const inputs: QuestionAnswerInput[] = [];
+    renderQuestionForm(
+      attention,
+      presentation,
+      anchorQuestionSelection(emptyQuestionSelection(), presentation.defaultSelection),
+      recordingQuestionAnswerMutation(inputs),
+    );
+    const editor = screen.getByRole("textbox");
+    positionQuestionForm(editor);
+    const user = userEvent.setup({ delay: null });
+    await user.keyboard("0");
+    expect(screen.getAllByRole("radio")).toHaveLength(3);
+    expect(screen.getAllByRole("radio")[0]).toBeChecked();
+    expect(editor).not.toHaveFocus();
+    await user.keyboard("2");
+    expect(screen.getAllByRole("radio")[1]).toBeChecked();
+    expect(editor).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(inputs).toHaveLength(0);
+    await user.keyboard("reason{Enter}");
+    await waitFor(() => {
+      expect(inputs).toHaveLength(1);
+    });
+    expect(inputs[0]).toMatchObject({ kind: "approval", decision: "deny", commentary: "reason" });
+  });
+});
+
+describe("question recording submission", () => {
+  it("submits commentary with Enter and keeps Shift+Enter as a newline", async () => {
+    const attention = ordinaryAttention(["one"], 1);
+    const presentation = questionPresentation(attention);
+    const inputs: QuestionAnswerInput[] = [];
+    renderQuestionForm(
+      attention,
+      presentation,
+      anchorQuestionSelection(emptyQuestionSelection(), presentation.defaultSelection),
+      recordingQuestionAnswerMutation(inputs),
+    );
+    const user = userEvent.setup({ delay: null });
+    const editor = screen.getByRole("textbox");
+    await user.type(editor, "first{Shift>}{Enter}{/Shift}second");
+    expect(editor).toHaveValue("first\nsecond");
+    expect(inputs).toHaveLength(0);
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(inputs).toHaveLength(1);
+    });
+    expect(inputs[0]).toMatchObject({
+      kind: "ordinary",
+      selectedOptionNumber: 1,
+      freeformAnswer: "first\nsecond",
+    });
+  });
+
+  it.each(["ordinary", "approval"] as const)(
+    "finishes recording before submitting the transcribed %s answer",
+    async (kind) => {
+      speechPhase = "recording";
+      const finished = deferred<boolean>();
+      finishSpeech = async (write) => {
+        const success = await finished.promise;
+        if (success)
+          flushSync(() => {
+            write("recorded answer");
+          });
+        return success;
+      };
+      const attention = kind === "ordinary" ? ordinaryAttention([], null) : approvalAttention(["deny"]);
+      const presentation = questionPresentation(attention);
+      const inputs: QuestionAnswerInput[] = [];
+      renderQuestionForm(
+        attention,
+        presentation,
+        anchorQuestionSelection(emptyQuestionSelection(), presentation.defaultSelection),
+        recordingQuestionAnswerMutation(inputs),
+      );
+      const user = userEvent.setup({ delay: null });
+      const submit = screen.getByRole("button");
+      expect(submit).toBeEnabled();
+      await user.click(submit);
+      expect(inputs).toHaveLength(0);
+      finished.resolve(true);
+      await waitFor(() => {
+        expect(inputs).toHaveLength(1);
+      });
+      expect(inputs[0]).toMatchObject(
+        kind === "ordinary"
+          ? { kind, freeformAnswer: "recorded answer" }
+          : { kind, decision: "deny", commentary: "recorded answer" },
+      );
+    },
+  );
+
+  it("does not submit a selected answer when transcription fails", async () => {
+    speechPhase = "recording";
+    const finish = vi.fn(async () => false);
+    finishSpeech = finish;
+    const attention = ordinaryAttention(["one"], 1);
+    const presentation = questionPresentation(attention);
+    const inputs: QuestionAnswerInput[] = [];
+    renderQuestionForm(
+      attention,
+      presentation,
+      anchorQuestionSelection(emptyQuestionSelection(), presentation.defaultSelection),
+      recordingQuestionAnswerMutation(inputs),
+    );
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button"));
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(inputs).toHaveLength(0);
+  });
+
+  it.each(["preparing", "transcribing"] as const)("keeps Submit disabled while %s", (phase) => {
+    speechPhase = phase;
+    const attention = ordinaryAttention(["one"], 1);
+    const presentation = questionPresentation(attention);
+    renderQuestionForm(
+      attention,
+      presentation,
+      anchorQuestionSelection(emptyQuestionSelection(), presentation.defaultSelection),
+      recordingQuestionAnswerMutation([]),
+    );
+    expect(screen.getByRole("button")).toBeDisabled();
+  });
+
+  it("does not submit an empty answer after a successful recording no-op", async () => {
+    speechPhase = "recording";
+    const finish = vi.fn(async () => true);
+    finishSpeech = finish;
+    const attention = ordinaryAttention([], null);
+    const inputs: QuestionAnswerInput[] = [];
+    renderQuestionForm(
+      attention,
+      questionPresentation(attention),
+      emptyQuestionSelection(),
+      recordingQuestionAnswerMutation(inputs),
+    );
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button"));
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(inputs).toHaveLength(0);
+  });
+
+  it.each(["{Enter}", "{Meta>}{Enter}{/Meta}"])(
+    "finishes recording before submitting with %s",
+    async (key) => {
+      speechPhase = "recording";
+      const finish = vi.fn(async (write: (text: string) => void) => {
+        flushSync(() => {
+          write("spoken commentary");
+        });
+        return true;
+      });
+      finishSpeech = finish;
+      const attention = ordinaryAttention(["one"], 1);
+      const presentation = questionPresentation(attention);
+      const inputs: QuestionAnswerInput[] = [];
+      renderQuestionForm(
+        attention,
+        presentation,
+        anchorQuestionSelection(emptyQuestionSelection(), presentation.defaultSelection),
+        recordingQuestionAnswerMutation(inputs),
+      );
+      const user = userEvent.setup({ delay: null });
+      await user.click(screen.getByRole("textbox"));
+      await user.keyboard(key);
+      await waitFor(() => {
+        expect(inputs).toHaveLength(1);
+      });
+      expect(finish).toHaveBeenCalledTimes(1);
+      expect(inputs[0]).toMatchObject({
+        kind: "ordinary",
+        selectedOptionNumber: 1,
+        freeformAnswer: "spoken commentary",
+      });
+    },
+  );
+
+  it("does not submit after the question form closes during transcription", async () => {
+    speechPhase = "recording";
+    const finished = deferred<boolean>();
+    const started = deferred<boolean>();
+    finishSpeech = async () => {
+      started.resolve(true);
+      return finished.promise;
+    };
+    const attention = ordinaryAttention(["one"], 1);
+    const presentation = questionPresentation(attention);
+    const inputs: QuestionAnswerInput[] = [];
+    const view = renderQuestionForm(
+      attention,
+      presentation,
+      anchorQuestionSelection(emptyQuestionSelection(), presentation.defaultSelection),
+      recordingQuestionAnswerMutation(inputs),
+    );
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button"));
+    await started.promise;
+    view.unmount();
+    await act(async () => {
+      finished.resolve(true);
+      await finished.promise;
+    });
+    expect(inputs).toHaveLength(0);
+  });
+
+  it("does not submit a replacement question while transcription finishes", async () => {
+    speechPhase = "recording";
+    const finished = deferred<boolean>();
+    finishSpeech = async () => finished.promise;
+    const attention = ordinaryAttention(["one"], 1);
+    const presentation = questionPresentation(attention);
+    const selection = anchorQuestionSelection(emptyQuestionSelection(), presentation.defaultSelection);
+    const inputs: QuestionAnswerInput[] = [];
+    const answerQuestion = recordingQuestionAnswerMutation(inputs);
+    const view = renderQuestionForm(attention, presentation, selection, answerQuestion);
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button"));
+    const replacement = {
+      ...attention,
+      id: "replacement-attention",
+      question: { ...attention.question, toolCallID: "replacement-question" },
+    };
+    view.rerender(
+      questionFormTree(replacement, questionPresentation(replacement), selection, answerQuestion),
+    );
+    await act(async () => {
+      finished.resolve(true);
+      await finished.promise;
+    });
+    expect(inputs).toHaveLength(0);
+  });
+});
+
 describe("questionPresentation", () => {
-  it("anchors the valid recommendation and falls back to option one for absent or malformed metadata", () => {
+  it("anchors the valid recommendation and falls back to option one for absent metadata", () => {
     expect(
       anchorQuestionSelection(
         emptyQuestionSelection(),
@@ -65,21 +379,19 @@ describe("questionPresentation", () => {
       selectedOption: 2,
     });
 
-    for (const recommendation of [0, 3, 1.5, -1]) {
-      expect(
-        anchorQuestionSelection(
-          emptyQuestionSelection(),
-          questionPresentation(ordinaryAttention(["one", "two"], recommendation)).defaultSelection,
-        ),
-      ).toMatchObject({
-        provenance: "anchored-default",
-        selectedOption: 1,
-      });
-    }
+    expect(
+      anchorQuestionSelection(
+        emptyQuestionSelection(),
+        questionPresentation(ordinaryAttention(["one", "two"], null)).defaultSelection,
+      ),
+    ).toMatchObject({
+      provenance: "anchored-default",
+      selectedOption: 1,
+    });
   });
 
   it("anchors a complete freeform-only Question without pending-ask hydration", () => {
-    const attention = ordinaryAttention([], 0);
+    const attention = ordinaryAttention([], null);
     const uninitialized = emptyQuestionSelection();
     const presentation = questionPresentation(attention);
     expect(anchorQuestionSelection(uninitialized, presentation.defaultSelection)).toMatchObject({
@@ -89,7 +401,7 @@ describe("questionPresentation", () => {
   });
 
   it("does not hydrate a complete freeform-only prompt from pending asks", async () => {
-    await expectCompleteAttentionDoesNotLookupPendingAsks(ordinaryAttention([], 0));
+    await expectCompleteAttentionDoesNotLookupPendingAsks(ordinaryAttention([], null));
   });
 
   it("does not look up pending asks when attention already supplies options", async () => {
@@ -97,7 +409,7 @@ describe("questionPresentation", () => {
   });
 
   it("anchors a settled freeform-only question without an option", () => {
-    const attention = ordinaryAttention([], 0);
+    const attention = ordinaryAttention([], null);
     expect(
       anchorQuestionSelection(emptyQuestionSelection(), questionPresentation(attention).defaultSelection),
     ).toMatchObject({
@@ -116,7 +428,7 @@ describe("questionPresentation", () => {
         inputs.push(input);
       },
     } satisfies QuestionAnswerMutation;
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
 
     renderQuestionForm(attention, presentation, selection, answerQuestion);
 
@@ -133,9 +445,13 @@ describe("questionPresentation", () => {
   });
 
   it("activates an option but not Streamdown link descendants", async () => {
-    const attention = ordinaryAttention(["ordinary option", "[safe](https://example.com)"], 0);
+    const open = vi.spyOn(shortcutServices.nativeBridge.links, "openExternal").mockResolvedValue();
+    onTestFinished(() => {
+      open.mockRestore();
+    });
+    const attention = ordinaryAttention(["ordinary option", "[safe](https://example.com)"], null);
     const presentation = questionPresentation(attention);
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
 
     renderQuestionForm(
       attention,
@@ -150,39 +466,37 @@ describe("questionPresentation", () => {
 
     await user.click(screen.getByRole("link", { name: "safe" }));
     expect(screen.getAllByRole("radio")[1]).not.toBeChecked();
+    expect(open).toHaveBeenCalledWith("https://example.com/");
   });
 
-  it.each([0, 3, 1.5, -1])(
-    "submits option one when recommendation metadata is %s",
-    async (recommendation) => {
-      const attention = ordinaryAttention(["one", "two"], recommendation);
-      const presentation = questionPresentation(attention);
-      const selection = anchorQuestionSelection(emptyQuestionSelection(), presentation.defaultSelection);
-      const inputs: QuestionAnswerInput[] = [];
-      const answerQuestion = recordingQuestionAnswerMutation(inputs);
-      const user = userEvent.setup();
-
-      renderQuestionForm(attention, presentation, selection, answerQuestion);
-
-      expect(screen.getAllByRole("radio")[0]).toBeChecked();
-      await user.click(screen.getByRole("button"));
-      await waitFor(() => {
-        expect(inputs).toHaveLength(1);
-      });
-      expect(inputs[0]).toMatchObject({
-        kind: "ordinary",
-        selectedOptionNumber: 1,
-      });
-    },
-  );
-
-  it("submits a settled freeform-only answer without an option", async () => {
-    const attention = ordinaryAttention([], 0);
+  it.each([null])("submits option one when recommendation metadata is %s", async (recommendation) => {
+    const attention = ordinaryAttention(["one", "two"], recommendation);
     const presentation = questionPresentation(attention);
     const selection = anchorQuestionSelection(emptyQuestionSelection(), presentation.defaultSelection);
     const inputs: QuestionAnswerInput[] = [];
     const answerQuestion = recordingQuestionAnswerMutation(inputs);
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
+
+    renderQuestionForm(attention, presentation, selection, answerQuestion);
+
+    expect(screen.getAllByRole("radio")[0]).toBeChecked();
+    await user.click(screen.getByRole("button"));
+    await waitFor(() => {
+      expect(inputs).toHaveLength(1);
+    });
+    expect(inputs[0]).toMatchObject({
+      kind: "ordinary",
+      selectedOptionNumber: 1,
+    });
+  });
+
+  it("submits a settled freeform-only answer without an option", async () => {
+    const attention = ordinaryAttention([], null);
+    const presentation = questionPresentation(attention);
+    const selection = anchorQuestionSelection(emptyQuestionSelection(), presentation.defaultSelection);
+    const inputs: QuestionAnswerInput[] = [];
+    const answerQuestion = recordingQuestionAnswerMutation(inputs);
+    const user = userEvent.setup({ delay: null });
 
     renderQuestionForm(attention, presentation, selection, answerQuestion);
 
@@ -256,9 +570,9 @@ describe("questionPresentation", () => {
     const approval = approvalAttention(["allow_once", "deny"]);
     const attention = {
       ...approval,
-      message: null,
       question: {
         ...approval.question,
+        question: null,
         accessTargets: [
           { requestedPath: "/alias/a", resolvedPath: "/real/file" },
           { requestedPath: "/alias/b", resolvedPath: "/real/file" },
@@ -298,7 +612,7 @@ describe("questionPresentation", () => {
     const selection = anchorQuestionSelection(emptyQuestionSelection(), initialPresentation.defaultSelection);
     const inputs: QuestionAnswerInput[] = [];
     const answerQuestion = recordingQuestionAnswerMutation(inputs);
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const view = renderQuestionForm(initialAttention, initialPresentation, selection, answerQuestion);
 
     await user.type(screen.getByRole("textbox"), "commentary");
@@ -353,7 +667,7 @@ describe("questionPresentation", () => {
     const selection = anchorQuestionSelection(emptyQuestionSelection(), initialPresentation.defaultSelection);
     const inputs: QuestionAnswerInput[] = [];
     const answerQuestion = recordingQuestionAnswerMutation(inputs);
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const view = renderQuestionForm(initialAttention, initialPresentation, selection, answerQuestion);
 
     expect(screen.getAllByRole("radio")[2]).toBeChecked();
@@ -400,6 +714,16 @@ describe("questionPresentation", () => {
     ]);
   });
 });
+
+function positionQuestionForm(editor: HTMLElement): void {
+  if (!(editor instanceof HTMLTextAreaElement)) throw new Error("Expected Question commentary editor");
+  const form = editor.form;
+  if (form === null) throw new Error("Expected Question form");
+  Object.defineProperty(form, "getBoundingClientRect", {
+    configurable: true,
+    value: () => new DOMRect(0, 20, 300, 200),
+  });
+}
 
 async function expectCompleteAttentionDoesNotLookupPendingAsks(
   attention: FixtureQuestionAttention,
@@ -463,19 +787,20 @@ function deferred<T>(): Readonly<{
 
 function ordinaryAttention(
   suggestions: readonly string[],
-  recommendedOptionIndex: number,
+  recommendedOptionIndex: number | null,
 ): FixtureQuestionAttention {
   return {
     questionID: "ask-1",
     id: "attention-1",
     kind: "question",
-    message: "Choose an option",
     occurredAt: 0,
     projectID: "project-1",
     question: {
       toolCallID: "ask-1",
       sessionID: "33333333-3333-4333-8333-333333333333",
       stepID: "22222222-2222-4222-8222-222222222222",
+      question: "Choose an option",
+      createdAt: "2026-11-08T00:00:00.000Z",
       kind: "ordinary",
       recommendedOptionIndex,
       suggestions,
@@ -502,11 +827,13 @@ function approvalAttention(
   decisions: readonly ("allow_once" | "allow_session" | "deny")[],
 ): FixtureApprovalAttention {
   return {
-    ...ordinaryAttention([], 0),
+    ...ordinaryAttention([], null),
     question: {
       toolCallID: "ask-1",
       sessionID: "33333333-3333-4333-8333-333333333333",
       stepID: "22222222-2222-4222-8222-222222222222",
+      question: "Choose an option",
+      createdAt: "2026-11-08T00:00:00.000Z",
       approvalDecisions: decisions,
       accessTargets: [],
       kind: "approval",

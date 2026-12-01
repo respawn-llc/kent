@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"core/server/agentruntime"
 	"core/server/llm"
-	"core/server/runtime"
 )
 
 type interruptReplacementLLMClient struct {
@@ -116,7 +116,7 @@ func TestInterruptSessionDoesNotCancelSuccessorStep(t *testing.T) {
 	if err := <-interruptDone; err != nil {
 		t.Fatalf("interrupt original execution: %v", err)
 	}
-	if _, err := original.Wait(t.Context()); !errors.Is(err, context.Canceled) {
+	if err := original.Wait(t.Context()); !errors.Is(err, context.Canceled) {
 		t.Fatalf("original execution outcome = %v, want cancellation", err)
 	}
 	successor := <-successorDone

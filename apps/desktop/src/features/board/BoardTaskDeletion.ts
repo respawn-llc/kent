@@ -1,10 +1,13 @@
-import { MutationObserver, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { MutationObserver, useIsMutating, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
 import * as Effect from "effect/Effect";
-import type { ApiService } from "@/api";
-import { queryAction, useAppServices, useAppNavigation } from "@/app-facade";
+import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
+import type { ApiService, TaskDeleteResponse } from "@/api";
+import { queryAction, useAppServices, useStatusController, type StatusController } from "@/app-facade";
+import { notifyTaskDeletionCleanup } from "@/shared/task-delete";
 import { refreshBoardAfterTaskDelete } from "./useBoardData";
 
 export type BoardDeleteCompletion = Readonly<{
@@ -12,12 +15,23 @@ export type BoardDeleteCompletion = Readonly<{
   onError(error: unknown): void;
 }>;
 
-function createBoardTaskDeletions(api: ApiService, client: QueryClient) {
+const taskDeletionMutationKey = ["board-task-delete"] as const;
+
+function createBoardTaskDeletions(
+  api: ApiService,
+  client: QueryClient,
+  push: StatusController["push"],
+  t: TFunction,
+) {
   const task = Atom.family((taskID: string) =>
     queryAction(
-      new MutationObserver<void, Error, BoardDeleteCompletion>(client, {
+      new MutationObserver<TaskDeleteResponse, Error, BoardDeleteCompletion>(client, {
+        mutationKey: taskDeletionMutationKey,
         mutationFn: async () => api.deleteTask(taskID),
-        onSuccess: async (_result, input) => input.onDeleted(),
+        onSuccess: async (result, input) => {
+          notifyTaskDeletionCleanup(result, push, t);
+          await input.onDeleted();
+        },
         onError: (error, input) => {
           input.onError(error);
         },
@@ -40,9 +54,15 @@ function createBoardTaskDeletions(api: ApiService, client: QueryClient) {
 
 export function useBoardTaskDeletions() {
   const { api } = useAppServices();
+  const { push } = useStatusController();
+  const { t } = useTranslation();
   const client = useQueryClient();
-  const model = useMemo(() => createBoardTaskDeletions(api, client), [api, client]);
-  return { task: model.task, submit: useAtomSet(model.submit, { mode: "value" }) };
+  const model = useMemo(() => createBoardTaskDeletions(api, client, push, t), [api, client, push, t]);
+  return {
+    task: model.task,
+    submit: useAtomSet(model.submit, { mode: "value" }),
+    pending: useIsMutating({ mutationKey: taskDeletionMutationKey }) > 0,
+  };
 }
 
 export function useBoardTaskDeletion(owner: ReturnType<typeof useBoardTaskDeletions>, taskID: string) {
@@ -56,32 +76,19 @@ export function useBoardTaskDeletion(owner: ReturnType<typeof useBoardTaskDeleti
 
 export function useBoardDeleteConfirmation(
   input: Readonly<{
-    taskID: string;
     projectID: string;
-    workflowID: string;
-    selectedTaskID: string;
-    onClose(): void;
     onError(error: unknown): void;
-    onNavigationError(error: unknown): void;
     deletions: ReturnType<typeof useBoardTaskDeletions>;
   }>,
 ) {
-  const deletion = useBoardTaskDeletion(input.deletions, input.taskID);
   const client = useQueryClient();
-  const navigation = useAppNavigation();
   return {
-    isPending: deletion.isPending,
-    confirm: () => {
-      deletion.submit({
+    confirm: (taskID: string) => {
+      input.deletions.submit({
+        taskID,
         onError: input.onError,
         onDeleted: async () => {
-          await refreshBoardAfterTaskDelete(client, input.projectID, input.taskID);
-          if (input.taskID === input.selectedTaskID) {
-            await navigation
-              .closeProjectTask(input.projectID, input.workflowID)
-              .catch(input.onNavigationError);
-          }
-          input.onClose();
+          await refreshBoardAfterTaskDelete(client, input.projectID, taskID);
         },
       });
     },

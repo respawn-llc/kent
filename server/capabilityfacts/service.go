@@ -98,9 +98,8 @@ func (s *Service) GetFacts(ctx context.Context, req *capabilitypb.GetFactsReques
 			CurrentEffective: providerFact(currentProvider, providerRoleCurrentEffective),
 			Explicit:         explicitProviders,
 		},
-		Imports:         importFacts(imports),
-		Defaults:        defaults,
-		Recommendations: &capabilitypb.RecommendationFacts{},
+		Imports:  importFacts(imports),
+		Defaults: defaults,
 	}, nil
 }
 
@@ -203,6 +202,7 @@ func providerFact(caps llm.ProviderCapabilities, role string) *capabilitypb.Prov
 		Role:                          role,
 		SupportsResponsesApi:          caps.SupportsResponsesAPI,
 		SupportsFastMode:              caps.SupportsFastMode,
+		SupportsSpeechToText:          caps.SupportsSpeechToText,
 		SupportsNativeCompaction:      caps.SupportsResponsesCompact,
 		SupportsPromptCacheKey:        caps.SupportsPromptCacheKey,
 		SupportsNativeWebSearch:       caps.SupportsNativeWebSearch,
@@ -322,10 +322,8 @@ func importChoiceFacts(choices []onboardingimports.Choice) []*capabilitypb.Impor
 	out := make([]*capabilitypb.ImportChoiceFact, 0, len(choices))
 	for _, choice := range choices {
 		out = append(out, &capabilitypb.ImportChoiceFact{
-			Ref:              choiceRefFact(choice.Ref),
-			ImportProviderId: providerIDPtr(choice.ProviderID),
-			SourceRootPath:   textutil.Pointer(choice.SourceRoot),
-			ItemCount:        uint32(choice.ItemCount),
+			Ref:       choiceRefFact(choice.Ref),
+			ItemCount: uint32(choice.ItemCount),
 		})
 	}
 	return out

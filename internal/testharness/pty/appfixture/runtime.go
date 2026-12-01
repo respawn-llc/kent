@@ -2,6 +2,7 @@ package appfixture
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,15 +13,15 @@ import (
 
 	"core/internal/testharness/pty/blackbox"
 	"core/internal/testharness/scriptedllm"
+	serverruntime "core/server/agentruntime"
 	"core/server/llm"
 	"core/server/metadata"
-	serverruntime "core/server/runtime"
-	"core/server/session"
+	"core/server/sessionstore"
 	"core/server/tools"
 	"core/shared/sessioncontract"
 	"core/shared/textutil"
-	"core/shared/transcript"
-	patchformat "core/shared/transcript/patchformat"
+	"core/shared/transcriptmodel"
+	patchformat "core/shared/transcriptmodel/patchformat"
 
 	"github.com/google/uuid"
 )
@@ -117,12 +118,8 @@ func (r *Runtime) Close() error {
 	return r.provider.Stop()
 }
 
-func (r *Runtime) SeedSession(ctx context.Context, persistenceRoot string, workspaceRoot string) (string, error) {
-	store, err := metadata.Open(persistenceRoot)
-	if err != nil {
-		return "", fmt.Errorf("open metadata store for seed session: %w", err)
-	}
-	defer func() { _ = store.Close() }()
+func (r *Runtime) SeedSession(ctx context.Context, store *metadata.Store, workspaceRoot string) (string, error) {
+	persistenceRoot := store.PersistenceRoot()
 	binding, err := store.EnsureWorkspaceBinding(ctx, workspaceRoot)
 	if err != nil {
 		return "", fmt.Errorf("resolve seed workspace binding: %w", err)
@@ -227,7 +224,7 @@ func scriptSteps(file ScriptFile) ([]scriptedllm.Step, error) {
 		if err != nil {
 			return nil, err
 		}
-		step.Response.ServedModel = servedModel
+		step.Response.ProviderEvidence.ServedModel = servedModel
 		step.StreamDeltas = assistantDeltas(file.StreamDeltas)
 		delay, err := streamDeltaDelay(file.StreamDelayMS)
 		if err != nil {
@@ -256,7 +253,7 @@ func scriptStep(spec StepFile) (scriptedllm.Step, error) {
 			if call.ID == "" || call.Name == "" || len(call.Input) == 0 {
 				return scriptedllm.Step{}, fmt.Errorf("tool step requires id, name, and input")
 			}
-			calls = append(calls, llm.ToolCall{ID: call.ID, Name: call.Name, Input: call.Input, Custom: call.Custom})
+			calls = append(calls, llm.ToolCall{ID: runtimeids.ToolCallID(call.ID), Name: call.Name, Input: call.Input, Custom: call.Custom})
 		}
 		step = scriptedllm.ToolBatch(spec.Commentary, calls...)
 	case spec.Final != "":
@@ -269,7 +266,7 @@ func scriptStep(spec StepFile) (scriptedllm.Step, error) {
 	if err != nil {
 		return scriptedllm.Step{}, err
 	}
-	step.Response.ServedModel = servedModel
+	step.Response.ProviderEvidence.ServedModel = servedModel
 	delay, err := streamDeltaDelay(spec.StreamDelayMS)
 	if err != nil {
 		return scriptedllm.Step{}, err
@@ -447,7 +444,7 @@ func seedToolResult(workspaceRoot string, entry SeedTranscriptEntryFile) (sessio
 	return completion, llm.Message{
 		Role:           llm.RoleTool,
 		Name:           optionalText(toolName),
-		ToolCallID:     optionalText(callID),
+		ToolCallID:     (*runtimeids.ToolCallID)(optionalText(callID)),
 		Content:        optionalText(string(output)),
 		MessageType:    seedToolMessageType(entry.ToolCustom),
 		CompactContent: optionalTrimmedText(entry.ToolCondensed),

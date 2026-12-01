@@ -2,7 +2,7 @@ package sessionruntime
 
 import (
 	"context"
-	"core/server/runtime"
+	"core/server/agentruntime"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"errors"
@@ -34,9 +34,6 @@ func (a *Authority) WithRuntime(ctx context.Context, ref runtimeids.SessionResou
 func (a *Authority) WithCurrentRuntime(ctx context.Context, sessionID runtimeids.SessionID, callback func(context.Context, *runtime.Engine) error) error {
 	if a == nil {
 		return errors.New("session runtime authority is required")
-	}
-	if sessionID.IsZero() {
-		return errors.New("session id is required")
 	}
 	a.mu.Lock()
 	resource := a.resources[sessionID]
@@ -82,10 +79,21 @@ func (a *Authority) WithRetainedWorkflowRuntime(
 	sessionID runtimeids.SessionID,
 	callback func(context.Context, *runtime.Engine) error,
 ) error {
+	if a == nil {
+		return errors.New("session runtime authority is required")
+	}
 	if callback == nil {
 		return errors.New("retained workflow runtime callback is required")
 	}
-	return a.WithCurrentRuntime(ctx, sessionID, func(ctx context.Context, engine *runtime.Engine) error {
+	admission, _, err := a.admitAgentTurn(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	defer admission.release()
+	if admission.resource == nil {
+		return runtimeUnavailableErr(sessionID.String())
+	}
+	return admission.resource.withEngineUnderAdmission(ctx, func(ctx context.Context, engine *runtime.Engine) error {
 		if !engine.CurrentNodeExecutionConfigured() {
 			return errors.Join(
 				serverapi.ErrRuntimeNoActiveRun,
@@ -177,9 +185,6 @@ func (a *Authority) InterruptSession(
 ) (bool, error) {
 	if a == nil {
 		return false, errors.New("session runtime authority is required")
-	}
-	if sessionID.IsZero() {
-		return false, errors.New("session id is required")
 	}
 	if ctx == nil {
 		ctx = context.Background()

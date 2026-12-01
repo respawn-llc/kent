@@ -33,13 +33,13 @@ import (
 	"strings"
 	"time"
 
-	"core/server/auth"
+	"core/server/agentruntime"
+	"core/server/authmanager"
 	"core/server/launch"
 	"core/server/llm"
 	"core/server/metadata"
-	"core/server/runtime"
 	"core/server/runtimewire"
-	"core/server/session"
+	"core/server/sessionstore"
 	"core/server/workflowrunner"
 	"core/server/workflowruntime"
 	"core/server/workflowstore"
@@ -258,16 +258,10 @@ func captureSessionRequest(
 			)
 		}
 		if wiring.Background != nil {
-			tempDir := wiring.Background.TempDir()
 			if err := wiring.Background.Close(); err != nil {
 				closeErr = errors.Join(
 					closeErr,
 					fmt.Errorf("close diagnostic background shell manager: %w", err),
-				)
-			} else if err := os.RemoveAll(tempDir); err != nil {
-				closeErr = errors.Join(
-					closeErr,
-					fmt.Errorf("remove diagnostic background shell artifacts: %w", err),
 				)
 			}
 		}

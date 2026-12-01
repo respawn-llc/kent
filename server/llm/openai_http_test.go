@@ -2,8 +2,9 @@ package llm
 
 import (
 	"context"
-	"core/server/auth"
+	"core/server/authmanager"
 	"core/shared/config"
+	"core/shared/runtimeids"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 	"encoding/json"
@@ -91,7 +92,7 @@ func TestBuildPayload_SerializesAssistantToolCalls(t *testing.T) {
 					{ID: "call-1", Name: "shell", Input: json.RawMessage(`{"command":"pwd"}`)},
 				},
 			},
-			{Role: RoleTool, ToolCallID: textutil.Value("call-1"), Name: textutil.Value("shell"), Content: textutil.Value("{}")},
+			{Role: RoleTool, ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call-1")), Name: textutil.Value("shell"), Content: textutil.Value("{}")},
 		}), ReasoningEffort: "high",
 	}, OpenAIAuthMode{}, requireProviderCapabilities(t, transport, OpenAIAuthMode{}))
 	if err != nil {
@@ -168,7 +169,7 @@ func TestItemsFromMessagesNormalizesEscapedHTMLToolArguments(t *testing.T) {
 func TestItemsFromMessagesReplaysCustomToolCallWithoutInventingProviderItemID(t *testing.T) {
 	items := ItemsFromMessages([]Message{
 		{Role: RoleAssistant, ToolCalls: []ToolCall{{ID: "call_patch", Name: "patch", Custom: true, CustomInput: textutil.Value("*** Begin Patch\n*** End Patch\n")}}},
-		{Role: RoleTool, MessageType: textutil.Value(MessageTypeCustomToolCallOutput), ToolCallID: textutil.Value("call_patch"), Content: textutil.Value(`{"ok":true}`)},
+		{Role: RoleTool, MessageType: textutil.Value(MessageTypeCustomToolCallOutput), ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call_patch")), Content: textutil.Value(`{"ok":true}`)},
 	})
 	input := mustMarshalItems(t, mustBuildResponsesInput(t, items))
 	if len(input) != 2 || input[0]["type"] != "custom_tool_call" || input[0]["call_id"] != "call_patch" || input[1]["call_id"] != "call_patch" {
@@ -275,7 +276,7 @@ func TestBuildResponsesInput_ToolOutputSupportsStructuredInputImageItems(t *test
 	items := mustBuildResponsesInput(t, ItemsFromMessages([]Message{
 		{
 			Role:       RoleTool,
-			ToolCallID: textutil.Value("call_1"),
+			ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call_1")),
 			Content:    textutil.Value(`[{"type":"input_image","image_url":"data:image/png;base64,abc","detail":"original"}]`),
 		},
 	}))
@@ -607,7 +608,7 @@ func TestBuildResponsesInput_MessageToolOutputPromotesPDFToInputMessage(t *testi
 	items := mustBuildResponsesInput(t, ItemsFromMessages([]Message{
 		{
 			Role:       RoleTool,
-			ToolCallID: textutil.Value("call_1"),
+			ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call_1")),
 			Name:       textutil.Value(string(toolspec.ToolViewImage)),
 			Content:    textutil.Value(`[{"type":"input_file","file_data":"data:application/pdf;base64,Zm9v","filename":"doc.pdf"}]`),
 		},
@@ -710,7 +711,7 @@ func TestGenerateSendsConfiguredProviderIdentityHeaders(t *testing.T) {
 	requestHeaders := make(chan http.Header, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requestHeaders <- r.Header.Clone()
-		writeCompletedResponseSSE(w)
+		serveResponsesTestWebsocket(t, w, r, func(json.RawMessage) []string { return []string{completedResponseSSEJSON} })
 	}))
 	defer server.Close()
 
@@ -740,8 +741,8 @@ func TestNewOpenAIProviderContractErrorPreservesMissingResponseStatus(t *testing
 	if !errors.Is(err, cause) {
 		t.Fatalf("provider contract error does not preserve cause: %v", err)
 	}
-	var missingStatus *providerContractErrorWithoutStatus
-	if !errors.As(err, &missingStatus) {
+	var missingStatus *ProviderAPIError
+	if !errors.As(err, &missingStatus) || missingStatus.StatusCode != nil {
 		t.Fatalf("error = %T, want typed missing-status provider contract error", err)
 	}
 }
@@ -774,7 +775,7 @@ func TestGenerate_ExplicitBaseURLAllowsAnonymousRequests(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_anon_1\",\"object\":\"response\",\"output\":[{\"type\":\"message\",\"id\":\"msg_anon_1\",\"role\":\"assistant\",\"status\":\"completed\",\"phase\":\"final_answer\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello from anonymous compatible server\"}]}],\"usage\":{\"input_tokens\":11,\"output_tokens\":7,\"total_tokens\":18}}}\n\ndata: [DONE]\n\n")
+		_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_anon_1\",\"role\":\"assistant\",\"status\":\"completed\",\"phase\":\"final_answer\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello from anonymous compatible server\"}]}}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_anon_1\",\"object\":\"response\",\"output\":[{\"type\":\"message\",\"id\":\"msg_anon_1\",\"role\":\"assistant\",\"status\":\"completed\",\"phase\":\"final_answer\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello from anonymous compatible server\"}]}],\"usage\":{\"input_tokens\":11,\"output_tokens\":7,\"total_tokens\":18}}}\n\ndata: [DONE]\n\n")
 	}))
 	defer server.Close()
 	transport := newTestHTTPTransport(t, anonymousAuth{}, testConnectionRegistration(t, config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value("https://example.openrouter.ai/v1")}))

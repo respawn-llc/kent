@@ -1,5 +1,7 @@
 set working-directory := ".."
+set default-list
 
+# Build and install the native Desktop application locally.
 desktop:
     @bash scripts/quiet-on-success.sh just install _desktop
 
@@ -26,6 +28,10 @@ apps-lock: _docs-dependencies
 # Resolve intentional docs manifest changes without upgrading locked dependencies.
 docs-lock:
     bun install --cwd docs
+
+# Resolve intentional native manifest changes without upgrading locked dependencies.
+desktop-lock:
+    cargo fetch --manifest-path apps/desktop/src-tauri/Cargo.toml
 
 [private]
 _effect-compiler:

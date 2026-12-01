@@ -11,10 +11,10 @@ import (
 	"slices"
 	"testing"
 
-	"core/server/auth"
+	"core/server/authmanager"
 	serverbootstrap "core/server/bootstrap"
 	"core/server/metadata"
-	"core/server/session"
+	"core/server/sessionstore"
 	"core/shared/clientui"
 	brand "core/shared/config"
 	"core/shared/protoapi"
@@ -325,7 +325,7 @@ func TestNewRejectsSecondCoreForSamePersistenceRoot(t *testing.T) {
 		t.Fatal("expected first core to seed at least one generated skill")
 	}
 
-	authSupportB, err := serverbootstrap.BuildAuthSupport(t.Context(), resolved.Config.PersistenceRoot, auth.NewMemoryStore(auth.EmptyState()), nil, nil)
+	authSupportB, err := serverbootstrap.BuildAuthSupport(t.Context(), resolved.Config.PersistenceRoot, auth.NewMemoryStore(auth.EmptyState()), func(string) (string, bool) { return "", false })
 	if err != nil {
 		t.Fatalf("BuildAuthSupport B: %v", err)
 	}
@@ -335,7 +335,9 @@ func TestNewRejectsSecondCoreForSamePersistenceRoot(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = backgroundB.Close() })
 
-	_, err = New(resolved.Config, authSupportB, backgroundB)
+	_, err = NewWithContextOptions(t.Context(), resolved.Config, authSupportB, backgroundB, Options{
+		MetadataStore: testsetup.OpenStore(t, resolved.Config.PersistenceRoot),
+	})
 	if !errors.Is(err, ErrPersistenceRootBusy) {
 		t.Fatalf("New second error = %v, want ErrPersistenceRootBusy", err)
 	}
@@ -443,6 +445,58 @@ func TestSessionLaunchClientForProjectWorkspaceUsesWorkspaceLocalConfig(t *testi
 	}
 	if plan.Plan.ActiveSettings.Model != "workspace-b-model" || plan.Plan.ActiveSettings.ThinkingLevel != "high" {
 		t.Fatalf("unexpected active settings: %+v", plan.Plan.ActiveSettings)
+	}
+}
+
+func TestSessionLaunchClientForProjectWorkspaceSelectsSharedWorkspaceByProject(t *testing.T) {
+	home := t.TempDir()
+	workspaceA := t.TempDir()
+	sharedWorkspace := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.MkdirAll(filepath.Join(sharedWorkspace, brand.ConfigDirName), 0o755); err != nil {
+		t.Fatalf("create shared Workspace config dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(sharedWorkspace, brand.ConfigDirName, "config.toml"), []byte("model = \"shared-workspace-model\"\n"), 0o644); err != nil {
+		t.Fatalf("write shared Workspace config: %v", err)
+	}
+
+	resolvedA, err := serverbootstrap.ResolveConfig(serverbootstrap.Request{WorkspaceRoot: workspaceA})
+	if err != nil {
+		t.Fatalf("ResolveConfig A: %v", err)
+	}
+	metadataStore := testsetup.OpenStore(t, resolvedA.Config.PersistenceRoot)
+	bindingA, err := metadataStore.RegisterWorkspaceBinding(t.Context(), resolvedA.Config.WorkspaceRoot)
+	if err != nil {
+		t.Fatalf("RegisterWorkspaceBinding A: %v", err)
+	}
+	sharedA, err := metadataStore.AttachWorkspaceToProject(t.Context(), bindingA.ProjectID, sharedWorkspace)
+	if err != nil {
+		t.Fatalf("AttachWorkspaceToProject A: %v", err)
+	}
+	if _, err := metadataStore.CreateProjectForWorkspaceWithKey(t.Context(), sharedWorkspace, "Shared workspace", ""); err != nil {
+		t.Fatalf("CreateProjectForWorkspace B: %v", err)
+	}
+	appCore := newCoreTestAppWithOptions(t, resolvedA.Config, auth.EmptyState(), Options{MetadataStore: metadataStore})
+
+	launch, err := appCore.SessionLaunchClientForProjectWorkspace(t.Context(), bindingA.ProjectID, sharedWorkspace)
+	if err != nil {
+		t.Fatalf("SessionLaunchClientForProjectWorkspace: %v", err)
+	}
+	intent, err := protoapi.SessionLaunchRequestIntentToProto(
+		serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()),
+	)
+	if err != nil {
+		t.Fatalf("convert Session launch intent: %v", err)
+	}
+	plan, err := launch.PlanSession(t.Context(), &sessionlaunchpb.SessionPlanRequest{
+		Mode:   sessionlaunchpb.SessionLaunchMode_SESSION_LAUNCH_MODE_INTERACTIVE,
+		Intent: intent,
+	})
+	if err != nil {
+		t.Fatalf("PlanSession: %v", err)
+	}
+	if plan.Plan.ActiveSettings.Model != "shared-workspace-model" {
+		t.Fatalf("active model = %q, want settings from Workspace %s", plan.Plan.ActiveSettings.Model, sharedA.CanonicalRoot)
 	}
 }
 
@@ -763,11 +817,12 @@ func newCoreTestAppWithLoadOptions(t *testing.T, cfg brand.App, state auth.State
 
 func newCoreTestAppWithOptions(t *testing.T, cfg brand.App, state auth.State, options Options) *Core {
 	t.Helper()
-	if options.MetadataStore == nil {
-		options.MetadataStore = testsetup.OpenStore(t, cfg.PersistenceRoot)
+	store := options.MetadataStore
+	if store == nil {
+		store = testsetup.OpenStore(t, cfg.PersistenceRoot)
 	}
 	cfg.Settings = testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, cfg.Settings)
-	authSupport, err := serverbootstrap.BuildAuthSupport(t.Context(), cfg.PersistenceRoot, auth.NewMemoryStore(state), nil, nil)
+	authSupport, err := serverbootstrap.BuildAuthSupport(t.Context(), cfg.PersistenceRoot, auth.NewMemoryStore(state), nil)
 	if err != nil {
 		t.Fatalf("BuildAuthSupport: %v", err)
 	}
@@ -776,7 +831,10 @@ func newCoreTestAppWithOptions(t *testing.T, cfg brand.App, state auth.State, op
 		t.Fatalf("BuildShellManager: %v", err)
 	}
 	t.Cleanup(func() { _ = background.Close() })
-	appCore, err := NewWithContextOptions(t.Context(), cfg, authSupport, background, options)
+	appCore, err := NewWithContextOptions(t.Context(), cfg, authSupport, background, Options{
+		MetadataStore: store, RuntimeClientFactory: options.RuntimeClientFactory,
+		RootLease: options.RootLease, WorkspaceConfigLoadOptions: options.WorkspaceConfigLoadOptions,
+	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

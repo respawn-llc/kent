@@ -3,13 +3,14 @@ package runtimeview
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"testing"
 	"time"
 
 	"core/internal/testharness/scriptedllm"
+	"core/server/agentruntime"
 	"core/server/llm"
-	"core/server/runtime"
-	"core/server/session"
+	"core/server/sessionstore"
 	"core/server/tools"
 	"core/shared/protoapi"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
@@ -20,8 +21,8 @@ import (
 	"core/shared/runtimeinput"
 	"core/shared/textutil"
 	"core/shared/toolspec"
-	"core/shared/transcript"
-	patchformat "core/shared/transcript/patchformat"
+	"core/shared/transcriptmodel"
+	patchformat "core/shared/transcriptmodel/patchformat"
 
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
@@ -45,6 +46,62 @@ func assertTranscriptRoundTrip(t *testing.T, message *transcriptpb.Message) {
 	}
 	if !proto.Equal(message, decoded) {
 		t.Fatalf("transcript binary round trip differs: got %v want %v", decoded, message)
+	}
+}
+
+func TestSavedWebSearchFamilyProjectionPreservesResultFacts(t *testing.T) {
+	meta := &transcript.ToolCallMeta{
+		ToolName: string(toolspec.ToolWebSearch), Presentation: transcript.ToolPresentationDefault,
+		RenderBehavior: transcript.ToolCallRenderBehaviorDefault, Command: "saved query",
+		CompactText: "saved compact query", OutputTruncated: true,
+	}
+	saved := *meta
+	starts, err := transcriptToolStartsFromRuntime([]runtime.TranscriptLiveToolStart{{
+		StepID: "22222222-2222-4222-8222-222222222222", ToolCallID: "saved-search",
+		ToolName: meta.ToolName, Presentation: meta,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(starts) != 1 || starts[0].Presentation.Presentation != transcriptpb.ToolPresentationKind_TOOL_PRESENTATION_KIND_WEB_SEARCH {
+		t.Fatalf("projected Web Search start = %v", starts)
+	}
+	locator := transcript.CommittedRowLocator{EventSequence: 17, RowOrdinal: 1}
+	detail := &transcript.WebSearchDetail{
+		Action: transcript.WebSearchSearch{Queries: []string{"first query", "second query"}},
+		Results: []transcript.WebSearchResult{{
+			Title: textutil.Value("saved title"), Destination: textutil.Value("https://example.com"),
+		}},
+		Sources: []string{"https://example.com"},
+	}
+	fact := runtime.TranscriptCommittedRowFact{
+		Kind: runtime.TranscriptCommittedRowFactTool, Locator: locator,
+		Visibility: transcript.EntryVisibilityOngoingCollapsed, Integrity: transcript.RowIntegrityValid,
+		Tool: &runtime.TranscriptToolRowFact{
+			ToolCallID: "saved-search", ToolName: meta.ToolName, Presentation: meta,
+			WebSearch: detail, IsError: false,
+		},
+	}
+	row, err := transcriptRowFromFact(fact, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapted := protoapi.ToolPresentationFromProto(meta.ToolName, row.GetTool().Presentation)
+	if adapted.Presentation != transcript.ToolPresentationWebSearch {
+		t.Fatalf("saved search family = %q", adapted.Presentation)
+	}
+	expectedDetail, err := webSearchDetailToProto(detail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !proto.Equal(row.GetTool().WebSearch, expectedDetail) ||
+		row.Locator.EventSequence != locator.EventSequence || int64(row.Locator.RowOrdinal) != locator.RowOrdinal ||
+		row.GetTool().GetToolCallId() != string(fact.Tool.ToolCallID) {
+		t.Fatalf("saved search result facts changed: %v", row)
+	}
+	adapted.Presentation = saved.Presentation
+	if !reflect.DeepEqual(*adapted, saved) || !reflect.DeepEqual(*meta, saved) {
+		t.Fatalf("reprojection changed saved metadata: source=%+v adapted=%+v", meta, adapted)
 	}
 }
 
@@ -235,35 +292,33 @@ func TestTranscriptHydrationPreservesDeletionDispositionPresence(t *testing.T) {
 			if test.disposition != nil {
 				removed = textutil.Value(test.disposition.Removed)
 			}
-			hydration := mustTranscriptHydration(t, runtime.TranscriptHydrationSnapshot{
-				CommittedRows: []runtime.TranscriptCommittedRowFact{{
-					StepID:     runtimeStepIDPointer(transcriptProjectionStepID),
-					Visibility: transcript.EntryVisibilityOngoingCollapsed,
-					Integrity:  transcript.RowIntegrityValid,
-					Kind:       runtime.TranscriptCommittedRowFactTool,
-					Locator:    transcript.CommittedRowLocator{EventSequence: 1, RowOrdinal: 1},
-					Provenance: &runtime.TranscriptCommittedRowProvenance{EventSequence: 1},
-					Tool: &runtime.TranscriptToolRowFact{
-						ToolCallID: "call-delete",
-						ToolName:   "patch",
-						Presentation: &transcript.ToolCallMeta{
-							ToolName:       "patch",
-							Presentation:   transcript.ToolPresentationDefault,
-							RenderBehavior: transcript.ToolCallRenderBehaviorDefault,
-							PatchPresentation: &patchformat.Presentation{
-								Variant: patchformat.PresentationVariantChanges,
-								Changes: &patchformat.Changes{
-									Files: []patchformat.FileChange{
-										{
-											Path:    patchformat.Path{Absolute: "/workspace/target.txt", Relative: "target.txt"},
-											Removed: removed,
-											Operations: []patchformat.FileOperation{
-												{
-													Kind: patchformat.FileOperationDelete,
-													Deletion: &patchformat.WholeFileDeletionOperation{
-														ID:          id,
-														Disposition: test.disposition,
-													},
+			hydration := mustTranscriptHydration(t, runtime.TranscriptHydrationSnapshot{}, []runtime.TranscriptCommittedRowFact{{
+				StepID:     runtimeStepIDPointer(transcriptProjectionStepID),
+				Visibility: transcript.EntryVisibilityOngoingCollapsed,
+				Integrity:  transcript.RowIntegrityValid,
+				Kind:       runtime.TranscriptCommittedRowFactTool,
+				Locator:    transcript.CommittedRowLocator{EventSequence: 1, RowOrdinal: 1},
+				Provenance: &runtime.TranscriptCommittedRowProvenance{EventSequence: 1},
+				Tool: &runtime.TranscriptToolRowFact{
+					ToolCallID: "call-delete",
+					ToolName:   "patch",
+					Presentation: &transcript.ToolCallMeta{
+						ToolName:       "patch",
+						Presentation:   transcript.ToolPresentationDefault,
+						RenderBehavior: transcript.ToolCallRenderBehaviorDefault,
+						PatchPresentation: &patchformat.Presentation{
+							Variant: patchformat.PresentationVariantChanges,
+							Changes: &patchformat.Changes{
+								Files: []patchformat.FileChange{
+									{
+										Path:    patchformat.Path{Absolute: "/workspace/target.txt", Relative: "target.txt"},
+										Removed: removed,
+										Operations: []patchformat.FileOperation{
+											{
+												Kind: patchformat.FileOperationDelete,
+												Deletion: &patchformat.WholeFileDeletionOperation{
+													ID:          id,
+													Disposition: test.disposition,
 												},
 											},
 										},
@@ -272,9 +327,9 @@ func TestTranscriptHydrationPreservesDeletionDispositionPresence(t *testing.T) {
 							},
 						},
 					},
-				}},
-			}, nil)
-
+				},
+			}},
+			)
 			if len(hydration.TailSegment.Entries) != 1 ||
 				hydration.TailSegment.Entries[0].GetTool() == nil ||
 				hydration.TailSegment.Entries[0].GetTool().Presentation == nil ||
@@ -303,9 +358,13 @@ const (
 	transcriptProjectionStepID = "10000000-0000-4000-8000-000000000012"
 )
 
-func mustTranscriptHydration(t *testing.T, snapshot runtime.TranscriptHydrationSnapshot, identities map[runtimeids.SessionID]runtimeids.SessionIdentity) *transcriptpb.Hydration {
+func mustTranscriptHydration(t *testing.T, snapshot runtime.TranscriptHydrationSnapshot, committedRows []runtime.TranscriptCommittedRowFact, identityMaps ...map[runtimeids.SessionID]runtimeids.SessionIdentity) *transcriptpb.Hydration {
 	t.Helper()
-	tailSegment, err := transcriptTailSegmentFromFactsChecked(snapshot.CommittedRows, nil, false, identities)
+	var identities map[runtimeids.SessionID]runtimeids.SessionIdentity
+	if len(identityMaps) > 0 {
+		identities = identityMaps[0]
+	}
+	tailSegment, err := transcriptTailSegmentFromFactsChecked(committedRows, nil, false, identities)
 	if err != nil {
 		t.Fatalf("project transcript hydration tail: %v", err)
 	}
@@ -319,23 +378,23 @@ func mustTranscriptHydration(t *testing.T, snapshot runtime.TranscriptHydrationS
 func TestTranscriptHydrationCarriesRuntimeNativeAssistantStreamIdentity(t *testing.T) {
 	streamID := uuid.MustParse("f84c7d21-4c94-4a54-87fd-b41f5bd01d38")
 	hydration := mustTranscriptHydration(t, runtime.TranscriptHydrationSnapshot{
-		ActiveAssistantText:     "hello",
-		ActiveAssistantMetadata: &runtime.AssistantStreamMetadata{StepID: transcriptProjectionStepID},
-		ActiveAssistantStreamID: &streamID,
-		ActiveAssistantPhase:    llm.MessagePhaseFinal,
+		ActiveAssistants: []runtime.AssistantStreamSnapshot{{
+			Text: "hello", Metadata: runtime.AssistantStreamMetadata{StepID: transcriptProjectionStepID},
+			StreamID: streamID, Phase: llm.MessagePhaseFinal,
+		}},
 	}, nil)
 
-	if hydration.ActiveAssistant == nil {
+	if len(hydration.ActiveAssistants) != 1 {
 		t.Fatal("expected active assistant stream in hydration")
 	}
-	if got := hydration.ActiveAssistant.StreamId; got != streamID.String() {
+	if got := hydration.ActiveAssistants[0].StreamId; got != streamID.String() {
 		t.Fatalf("active assistant stream id = %q, want %q", got, streamID.String())
 	}
-	if hydration.ActiveAssistant.Text != "hello" {
-		t.Fatalf("active assistant stream text = %q, want hello", hydration.ActiveAssistant.Text)
+	if hydration.ActiveAssistants[0].Text != "hello" {
+		t.Fatalf("active assistant stream text = %q, want hello", hydration.ActiveAssistants[0].Text)
 	}
-	if hydration.ActiveAssistant.Phase != transcriptpb.AssistantPhase_ASSISTANT_PHASE_FINAL {
-		t.Fatalf("active assistant stream phase = %q, want final", hydration.ActiveAssistant.Phase)
+	if hydration.ActiveAssistants[0].Phase != transcriptpb.AssistantPhase_ASSISTANT_PHASE_FINAL {
+		t.Fatalf("active assistant stream phase = %q, want final", hydration.ActiveAssistants[0].Phase)
 	}
 }
 
@@ -487,19 +546,17 @@ func TestTranscriptCommittedRowsPreserveRuntimeVisibility(t *testing.T) {
 		t.Fatalf("committed row visibility = %q, want detail", got)
 	}
 
-	hydration := mustTranscriptHydration(t, runtime.TranscriptHydrationSnapshot{
-		CommittedRows: []runtime.TranscriptCommittedRowFact{{
-			StepID:     runtimeStepIDPointer(transcriptProjectionStepID),
-			Visibility: transcript.EntryVisibilityHidden,
-			Kind:       runtime.TranscriptCommittedRowFactUser,
-			Locator:    transcript.CommittedRowLocator{EventSequence: 2, RowOrdinal: 1},
-			User:       &runtime.TranscriptUserRowFact{Text: "hidden row"},
-			Provenance: &runtime.TranscriptCommittedRowProvenance{
-				EventSequence: 2,
-			},
-		}},
-	}, nil)
-
+	hydration := mustTranscriptHydration(t, runtime.TranscriptHydrationSnapshot{}, []runtime.TranscriptCommittedRowFact{{
+		StepID:     runtimeStepIDPointer(transcriptProjectionStepID),
+		Visibility: transcript.EntryVisibilityHidden,
+		Kind:       runtime.TranscriptCommittedRowFactUser,
+		Locator:    transcript.CommittedRowLocator{EventSequence: 2, RowOrdinal: 1},
+		User:       &runtime.TranscriptUserRowFact{Text: "hidden row"},
+		Provenance: &runtime.TranscriptCommittedRowProvenance{
+			EventSequence: 2,
+		},
+	}},
+	)
 	if len(hydration.TailSegment.Entries) != 1 {
 		t.Fatalf("hydration rows = %+v, want one committed row", hydration.TailSegment.Entries)
 	}
@@ -530,12 +587,10 @@ func TestDeveloperMessageProjectsAsRegularNotice(t *testing.T) {
 		t.Fatalf("native reminder events = %d, want one", len(messages))
 	}
 	live := messages[0].GetCommittedRow()
-	hydration := mustTranscriptHydration(t, runtime.TranscriptHydrationSnapshot{
-		CommittedRows: runtime.TranscriptCommittedRowFactsFromSnapshot(runtime.ChatSnapshot{
-			Entries: []runtime.ChatEntry{entry},
-		}),
-	}, nil)
-
+	hydration := mustTranscriptHydration(t, runtime.TranscriptHydrationSnapshot{}, runtime.TranscriptCommittedRowFactsFromSnapshot(runtime.ChatSnapshot{
+		Entries: []runtime.ChatEntry{entry},
+	}),
+	)
 	if len(hydration.TailSegment.Entries) != 1 {
 		t.Fatalf("hydrated native reminder rows = %d, want one", len(hydration.TailSegment.Entries))
 	}
@@ -559,9 +614,12 @@ func TestTranscriptCommittedRowsProjectCommitTime(t *testing.T) {
 			Visibility: transcript.EntryVisibilityOngoing,
 			Integrity:  transcript.RowIntegrityValid,
 			Kind:       runtime.TranscriptCommittedRowFactUser,
-			User: &runtime.TranscriptUserRowFact{
-				Text:              "user",
+			Provenance: &runtime.TranscriptCommittedRowProvenance{
+				EventSequence:     1,
 				CommittedAtUnixMs: &committedAt,
+			},
+			User: &runtime.TranscriptUserRowFact{
+				Text: "user",
 			},
 		},
 		{
@@ -569,10 +627,13 @@ func TestTranscriptCommittedRowsProjectCommitTime(t *testing.T) {
 			Visibility: transcript.EntryVisibilityOngoing,
 			Integrity:  transcript.RowIntegrityValid,
 			Kind:       runtime.TranscriptCommittedRowFactAssistant,
-			Assistant: &runtime.TranscriptAssistantRowFact{
-				Text:              "assistant",
-				Phase:             llm.MessagePhaseFinal,
+			Provenance: &runtime.TranscriptCommittedRowProvenance{
+				EventSequence:     1,
 				CommittedAtUnixMs: &committedAt,
+			},
+			Assistant: &runtime.TranscriptAssistantRowFact{
+				Text:  "assistant",
+				Phase: llm.MessagePhaseFinal,
 			},
 		},
 	} {
@@ -588,6 +649,46 @@ func TestTranscriptCommittedRowsProjectCommitTime(t *testing.T) {
 		case row.GetAssistant() != nil:
 			if row.GetAssistant().CommittedAt == nil || row.GetAssistant().CommittedAt.AsTime().UnixMilli() != committedAt.UnixMs() {
 				t.Fatalf("assistant committed time = %v, want %d", row.GetAssistant().CommittedAt, committedAt.UnixMs())
+			}
+		default:
+			t.Fatalf("projected row = %+v, want user or assistant", row)
+		}
+	}
+}
+
+func TestTranscriptCommittedRowsOmitCommitTimeWithoutProvenanceTimestamp(t *testing.T) {
+	stepID := runtimeStepIDPointer(transcriptProjectionStepID)
+	for _, fact := range []runtime.TranscriptCommittedRowFact{
+		{
+			Visibility: transcript.EntryVisibilityOngoing,
+			Integrity:  transcript.RowIntegrityValid,
+			Kind:       runtime.TranscriptCommittedRowFactUser,
+			User:       &runtime.TranscriptUserRowFact{Text: "user"},
+		},
+		{
+			StepID:     stepID,
+			Visibility: transcript.EntryVisibilityOngoing,
+			Integrity:  transcript.RowIntegrityValid,
+			Kind:       runtime.TranscriptCommittedRowFactAssistant,
+			Provenance: &runtime.TranscriptCommittedRowProvenance{EventSequence: 1},
+			Assistant: &runtime.TranscriptAssistantRowFact{
+				Text:  "assistant",
+				Phase: llm.MessagePhaseFinal,
+			},
+		},
+	} {
+		row, err := transcriptRowFromFact(fact, nil)
+		if err != nil {
+			t.Fatalf("project committed row without timestamp: %v", err)
+		}
+		switch {
+		case row.GetUser() != nil:
+			if row.GetUser().CommittedAt != nil {
+				t.Fatalf("user committed time = %v, want omission", row.GetUser().CommittedAt)
+			}
+		case row.GetAssistant() != nil:
+			if row.GetAssistant().CommittedAt != nil {
+				t.Fatalf("assistant committed time = %v, want omission", row.GetAssistant().CommittedAt)
 			}
 		default:
 			t.Fatalf("projected row = %+v, want user or assistant", row)
@@ -654,27 +755,25 @@ func TestRuntimeScopedToolCompletionProjectsLiveAndHydratedWithoutExactStep(t *t
 		t.Fatalf("Runtime live tool Step provenance = %+v, want absent", liveRow.GetTool())
 	}
 
-	hydration := mustTranscriptHydration(t, runtime.TranscriptHydrationSnapshot{
-		CommittedRows: []runtime.TranscriptCommittedRowFact{
-			{
-				Visibility: transcript.EntryVisibilityOngoing,
-				Integrity:  transcript.RowIntegrityValid,
-				Kind:       runtime.TranscriptCommittedRowFactUser,
-				Locator:    transcript.CommittedRowLocator{EventSequence: 3, RowOrdinal: 1},
-				Provenance: &runtime.TranscriptCommittedRowProvenance{EventSequence: 3},
-				User:       &runtime.TranscriptUserRowFact{Text: "idle input"},
-			},
-			{
-				Visibility: transcript.EntryVisibilityOngoingCollapsed,
-				Integrity:  transcript.RowIntegrityValid,
-				Kind:       runtime.TranscriptCommittedRowFactTool,
-				Locator:    transcript.CommittedRowLocator{EventSequence: 4, RowOrdinal: 1},
-				Provenance: &runtime.TranscriptCommittedRowProvenance{EventSequence: 4},
-				Tool: &runtime.TranscriptToolRowFact{
-					ToolCallID: "call-runtime",
-					ToolName:   string(toolspec.ToolExecCommand),
-					Text:       "done",
-				},
+	hydration := mustTranscriptHydration(t, runtime.TranscriptHydrationSnapshot{}, []runtime.TranscriptCommittedRowFact{
+		{
+			Visibility: transcript.EntryVisibilityOngoing,
+			Integrity:  transcript.RowIntegrityValid,
+			Kind:       runtime.TranscriptCommittedRowFactUser,
+			Locator:    transcript.CommittedRowLocator{EventSequence: 3, RowOrdinal: 1},
+			Provenance: &runtime.TranscriptCommittedRowProvenance{EventSequence: 3},
+			User:       &runtime.TranscriptUserRowFact{Text: "idle input"},
+		},
+		{
+			Visibility: transcript.EntryVisibilityOngoingCollapsed,
+			Integrity:  transcript.RowIntegrityValid,
+			Kind:       runtime.TranscriptCommittedRowFactTool,
+			Locator:    transcript.CommittedRowLocator{EventSequence: 4, RowOrdinal: 1},
+			Provenance: &runtime.TranscriptCommittedRowProvenance{EventSequence: 4},
+			Tool: &runtime.TranscriptToolRowFact{
+				ToolCallID: "call-runtime",
+				ToolName:   string(toolspec.ToolExecCommand),
+				Text:       "done",
 			},
 		},
 	}, nil)
@@ -683,9 +782,8 @@ func TestRuntimeScopedToolCompletionProjectsLiveAndHydratedWithoutExactStep(t *t
 		t.Fatalf("Runtime hydration rows = %+v, want user and tool", hydration.TailSegment.Entries)
 	}
 	hydration.SessionIdentity = &transcriptpb.SessionIdentity{
-		Category:              projectpb.SessionCategory_SESSION_CATEGORY_MAIN,
-		SessionId:             projectionWorkspaceID,
-		ConversationFreshness: runtimepb.ConversationFreshness_CONVERSATION_FRESHNESS_ESTABLISHED,
+		Category:  projectpb.SessionCategory_SESSION_CATEGORY_MAIN,
+		SessionId: projectionWorkspaceID,
 	}
 	hydration.SessionStatus = &transcriptpb.SessionStatus{
 		ReviewerFrequency: "off",
@@ -763,8 +861,6 @@ func TestQuestionAnswererProjectsAcrossLiveHydrationAndPageRows(t *testing.T) {
 	}}}
 	page, err := TranscriptPageFromSegment(
 		"12345678-1234-4234-8234-123456789012",
-		textutil.Value("session"),
-		runtimepb.ConversationFreshness_CONVERSATION_FRESHNESS_ESTABLISHED,
 		runtime.TranscriptSegmentPage{Snapshot: snapshot},
 		identities,
 	)
@@ -776,9 +872,8 @@ func TestQuestionAnswererProjectsAcrossLiveHydrationAndPageRows(t *testing.T) {
 	}
 	assertQuestionAnswererToolRow(t, page.Entries[0].GetTool(), answerer)
 
-	hydration := mustTranscriptHydration(t, runtime.TranscriptHydrationSnapshot{
-		CommittedRows: runtime.TranscriptCommittedRowFactsFromSnapshot(snapshot),
-	}, identities)
+	hydration := mustTranscriptHydration(t, runtime.TranscriptHydrationSnapshot{},
+		runtime.TranscriptCommittedRowFactsFromSnapshot(snapshot), identities)
 	if len(hydration.TailSegment.Entries) != 1 || hydration.TailSegment.Entries[0].GetTool() == nil {
 		t.Fatalf("Question hydration rows = %+v, want one ToolRow", hydration.TailSegment.Entries)
 	}
@@ -852,10 +947,7 @@ func TestTranscriptReasoningDurationProjectsHydrationAndBoundedPage(t *testing.T
 			DurationMs:  &durationMs,
 		},
 	}
-	hydration := mustTranscriptHydration(t, runtime.TranscriptHydrationSnapshot{
-		CommittedRows: []runtime.TranscriptCommittedRowFact{fact},
-	}, nil)
-
+	hydration := mustTranscriptHydration(t, runtime.TranscriptHydrationSnapshot{}, []runtime.TranscriptCommittedRowFact{fact})
 	if len(hydration.TailSegment.Entries) != 1 || hydration.TailSegment.Entries[0].GetReasoningTrace() == nil ||
 		hydration.TailSegment.Entries[0].GetReasoningTrace().Duration == nil ||
 		hydration.TailSegment.Entries[0].GetReasoningTrace().Duration.AsDuration().Milliseconds() != durationMs {
@@ -864,8 +956,6 @@ func TestTranscriptReasoningDurationProjectsHydrationAndBoundedPage(t *testing.T
 
 	page, err := TranscriptPageFromSegment(
 		"58e121b5-30f7-4d0f-a1fa-fb3e6695e39c",
-		textutil.Value("name"),
-		runtimepb.ConversationFreshness_CONVERSATION_FRESHNESS_ESTABLISHED,
 		runtime.TranscriptSegmentPage{Snapshot: runtime.ChatSnapshot{Entries: []runtime.ChatEntry{{
 			StepID:     runtimeStepIDPointer(transcriptProjectionStepID),
 			Role:       string(transcript.EntryRoleReasoning),
@@ -898,7 +988,7 @@ func TestUnknownToolExecutionProjectsFinalizedFailedInput(t *testing.T) {
 			scriptedllm.ToolBatch("", call),
 			{
 				ExpectedToolResults: []scriptedllm.ExpectedToolResult{{
-					CallID: call.ID,
+					CallID: string(call.ID),
 					Name:   call.Name,
 				}},
 				Response: scriptedllm.FinalAnswer("done").Response,
@@ -1036,7 +1126,7 @@ func TestWebSearchLiveAndReopenedPage(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			page, err := TranscriptPageFromSegment(projectionWorkspaceID, textutil.Value("search"), runtimepb.ConversationFreshness_CONVERSATION_FRESHNESS_ESTABLISHED, segment, nil)
+			page, err := TranscriptPageFromSegment(projectionWorkspaceID, segment, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1075,8 +1165,6 @@ func TestTranscriptPagePreservesRollbackTargetIdentity(t *testing.T) {
 	}
 	page, err := TranscriptPageFromSegment(
 		"58e121b5-30f7-4d0f-a1fa-fb3e6695e39c",
-		textutil.Value("name"),
-		runtimepb.ConversationFreshness_CONVERSATION_FRESHNESS_ESTABLISHED,
 		runtime.TranscriptSegmentPage{
 			LatestRollbackCandidate: locator,
 			Snapshot: runtime.ChatSnapshot{Entries: []runtime.ChatEntry{{
@@ -1109,19 +1197,17 @@ func TestTranscriptPagePreservesRollbackTargetIdentity(t *testing.T) {
 }
 
 func TestTranscriptProjectionCanonicalizesBlankPersistedAssistantPhase(t *testing.T) {
-	hydration := mustTranscriptHydration(t, runtime.TranscriptHydrationSnapshot{
-		CommittedRows: []runtime.TranscriptCommittedRowFact{{
-			Visibility: transcript.EntryVisibilityOngoing,
-			Integrity:  transcript.RowIntegrityValid,
-			StepID:     runtimeStepIDPointer(transcriptProjectionStepID),
-			Kind:       runtime.TranscriptCommittedRowFactAssistant,
-			Locator:    transcript.CommittedRowLocator{EventSequence: 3, RowOrdinal: 1},
-			Assistant: &runtime.TranscriptAssistantRowFact{
-				Text: "legacy final answer",
-			},
-		}},
-	}, nil)
-
+	hydration := mustTranscriptHydration(t, runtime.TranscriptHydrationSnapshot{}, []runtime.TranscriptCommittedRowFact{{
+		Visibility: transcript.EntryVisibilityOngoing,
+		Integrity:  transcript.RowIntegrityValid,
+		StepID:     runtimeStepIDPointer(transcriptProjectionStepID),
+		Kind:       runtime.TranscriptCommittedRowFactAssistant,
+		Locator:    transcript.CommittedRowLocator{EventSequence: 3, RowOrdinal: 1},
+		Assistant: &runtime.TranscriptAssistantRowFact{
+			Text: "legacy final answer",
+		},
+	}},
+	)
 	if len(hydration.TailSegment.Entries) != 1 || hydration.TailSegment.Entries[0].GetAssistant() == nil {
 		t.Fatalf("hydration rows = %+v, want one assistant row", hydration.TailSegment.Entries)
 	}
@@ -1133,7 +1219,7 @@ func TestTranscriptProjectionCanonicalizesBlankPersistedAssistantPhase(t *testin
 func TestTranscriptPageProjectsReviewerAndBackgroundMetadata(t *testing.T) {
 	exitCode := 9
 	activityID := uuid.New()
-	page, err := TranscriptPageFromSegment("58e121b5-30f7-4d0f-a1fa-fb3e6695e39c", textutil.Value("name"), runtimepb.ConversationFreshness_CONVERSATION_FRESHNESS_ESTABLISHED, runtime.TranscriptSegmentPage{
+	page, err := TranscriptPageFromSegment("58e121b5-30f7-4d0f-a1fa-fb3e6695e39c", runtime.TranscriptSegmentPage{
 		Snapshot: runtime.ChatSnapshot{Entries: []runtime.ChatEntry{
 			{Role: "reviewer_status", Text: "review complete", CommittedProvenance: &runtime.TranscriptCommittedRowProvenance{EventSequence: 6}},
 			{
@@ -1173,8 +1259,9 @@ func TestTranscriptPageProjectsReviewerAndBackgroundMetadata(t *testing.T) {
 
 func TestTranscriptHydrationRejectsAssistantStreamWithoutRuntimeIdentity(t *testing.T) {
 	_, err := TranscriptHydrationFromSnapshotChecked(runtime.TranscriptHydrationSnapshot{
-		ActiveAssistantText:     "hello",
-		ActiveAssistantMetadata: &runtime.AssistantStreamMetadata{StepID: transcriptProjectionStepID},
+		ActiveAssistants: []runtime.AssistantStreamSnapshot{{
+			Text: "hello", Metadata: runtime.AssistantStreamMetadata{StepID: transcriptProjectionStepID},
+		}},
 	}, &transcriptpb.TailSegment{})
 	if err == nil {
 		t.Fatal("expected missing assistant stream identity to be rejected")

@@ -10,7 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { Maximize2 } from "lucide-react";
+import { Maximize2, Minimize2 } from "lucide-react";
 import { useDragSource, useDropTarget } from "@app/ui-kit";
 
 import { formatRelativeTime } from "@/app-facade";
@@ -23,13 +23,15 @@ import {
   ContextMenuItem,
   ContextMenuTrigger,
   InfiniteListBoundary,
-  TaskBodyMarkdown,
   OneLineOverflowRow,
+  Popover,
+  PopoverAnchor,
   Spinner,
   VirtualizedInfiniteList,
   type VirtualizedInfiniteListBoundaryState,
 } from "@/ui";
 import { cx } from "@/ui";
+import { TaskBodyMarkdown } from "@/ui/markdown";
 import { type BoardColumnDropState } from "./BoardDragTypes";
 import type { ActiveBoardCardDrag } from "./BoardDragState";
 import { boardCardInstanceKey, type BoardCardInstance } from "./BoardCardInstance";
@@ -39,6 +41,10 @@ import { useBoardCardMotion } from "./BoardCardMotionContext";
 import { BoardDependencyProgressChip } from "./BoardDependencyProgressChip";
 import { BoardTaskCardActions } from "./BoardTaskCardActions";
 import { useOwnedSidebarRoots } from "@/app-facade";
+import { TaskSessionPicker } from "@/shared/task-session-chat";
+import { useBoardTaskChat } from "./BoardTaskChat";
+
+export type BoardColumnDisclosureAction = "collapse" | "expand";
 
 export type KanbanColumnProps = Readonly<{
   cards: readonly KanbanCardVM[];
@@ -60,7 +66,7 @@ export type KanbanColumnProps = Readonly<{
   onCardClick: (taskID: string) => void;
   onCardDragStart: (drag: ActiveBoardCardDrag) => void;
   onDeleteTask: (taskID: string) => void;
-  onExpandColumn?: () => void;
+  onColumnDisclosure: (action: BoardColumnDisclosureAction) => void;
   onInterruptTask: (taskID: string) => void;
   onLoadMoreCards: () => void;
   onLoadPreviousCards?: (() => void) | undefined;
@@ -122,7 +128,7 @@ export function KanbanColumn({
   onCardClick,
   onCardDragStart,
   onDeleteTask,
-  onExpandColumn,
+  onColumnDisclosure,
   onInterruptTask,
   onLoadMoreCards,
   onLoadPreviousCards,
@@ -183,7 +189,11 @@ export function KanbanColumn({
       role="listitem"
     >
       {isCollapsed ? (
-        <CollapsedColumnHeader column={column} onExpand={onExpandColumn} />
+        <CollapsedColumnHeader
+          column={column}
+          isFirstActive={isFirstActive}
+          onColumnDisclosure={onColumnDisclosure}
+        />
       ) : (
         <>
           <div className="pointer-events-none absolute top-0 right-0 left-0 z-10" ref={chromeRef}>
@@ -194,14 +204,26 @@ export function KanbanColumn({
                   <p className="m-0 font-mono text-sm text-[var(--color-muted)]">{column.assigneeRole}</p>
                 ) : null}
               </div>
-              <Badge
-                title={t("board.taskCount", { count: column.taskCount })}
-                tone={isFirstActive ? "info" : "neutral"}
-              >
-                <span data-testid={`kanban-column-task-count-${column.id}`}>
-                  {t("board.taskCount", { count: column.taskCount })}
-                </span>
-              </Badge>
+              <div className="pointer-events-none flex shrink-0 items-center gap-[var(--space-1)]">
+                <Badge
+                  title={t("board.taskCount", { count: column.taskCount })}
+                  tone={isFirstActive ? "info" : "neutral"}
+                >
+                  <span data-testid={`kanban-column-task-count-${column.id}`}>
+                    {t("board.taskCount", { count: column.taskCount })}
+                  </span>
+                </Badge>
+                <button
+                  aria-label={t("app.collapse")}
+                  className={columnToggleButtonClassName}
+                  onClick={() => {
+                    onColumnDisclosure("collapse");
+                  }}
+                  type="button"
+                >
+                  <Minimize2 aria-hidden="true" size={16} strokeWidth={1.7} />
+                </button>
+              </div>
             </header>
             {replacementBoundary === undefined ? null : (
               <div className="pointer-events-auto px-[var(--space-3)] pb-[var(--space-2)]">
@@ -221,7 +243,6 @@ export function KanbanColumn({
             isFetchingNextPage={isLoadingMoreCards}
             isFetchingPreviousPage={isLoadingPreviousCards}
             items={cards}
-            loadingLabel={t("app.loadingMore")}
             nextBoundary={visibleNextBoundary}
             onLoadMore={onLoadMoreCards}
             onLoadPrevious={onLoadPreviousCards}
@@ -259,25 +280,35 @@ export function KanbanColumn({
 }
 
 const emptyPendingTaskIDs: ReadonlySet<string> = new Set();
+const columnToggleButtonClassName =
+  "pointer-events-auto grid size-[28px] shrink-0 place-items-center rounded-full text-[var(--color-on-island)] opacity-60 outline-none transition-[background-color,box-shadow,opacity] duration-150 hover:bg-[var(--color-island-2)] hover:opacity-85 focus-visible:opacity-100 focus-visible:shadow-[0_0_0_3px_color-mix(in_srgb,var(--color-primary)_26%,transparent)]";
 
 function CollapsedColumnHeader({
   column,
-  onExpand,
+  isFirstActive,
+  onColumnDisclosure,
 }: Readonly<{
   column: KanbanColumnVM;
-  onExpand: (() => void) | undefined;
+  isFirstActive: boolean;
+  onColumnDisclosure: (action: BoardColumnDisclosureAction) => void;
 }>) {
   const { t } = useTranslation();
+  const taskCountLabel = t("board.taskCount", { count: column.taskCount });
   return (
-    <div className="grid h-full min-h-0 w-full grid-rows-[auto_minmax(0,1fr)] justify-items-center gap-[var(--space-2)]">
+    <div className="grid h-full min-h-0 w-full grid-rows-[auto_auto_minmax(0,1fr)] justify-items-center gap-[var(--space-2)]">
       <button
         aria-label={t("board.expandColumn", { name: column.name })}
-        className="grid size-[28px] place-items-center rounded-full text-[var(--color-on-island)] opacity-60 outline-none transition-[background-color,box-shadow,opacity] duration-150 hover:bg-[var(--color-island-2)] hover:opacity-85 focus-visible:opacity-100 focus-visible:shadow-[0_0_0_3px_color-mix(in_srgb,var(--color-primary)_26%,transparent)]"
-        onClick={onExpand}
+        className={columnToggleButtonClassName}
+        onClick={() => {
+          onColumnDisclosure("expand");
+        }}
         type="button"
       >
         <Maximize2 aria-hidden="true" size={16} strokeWidth={1.7} />
       </button>
+      <Badge size="compact" title={taskCountLabel} tone={isFirstActive ? "info" : "neutral"}>
+        {column.taskCount}
+      </Badge>
       <div className="relative min-h-0 w-full overflow-hidden">
         <div className="board-column-collapsed-label flex items-center justify-start text-left">
           <h2 className="m-0 max-w-[180px] truncate text-[1rem] leading-none">{column.name}</h2>
@@ -342,6 +373,7 @@ const TaskCard = memo(function TaskCard({
 }>) {
   const { t } = useTranslation();
   const { cardClassName, cardStyle, registerCard: registerMotionCard } = useBoardCardMotion();
+  const chat = useBoardTaskChat(card.id);
   const { listeners, setNodeRef } = useDragSource({
     id: boardCardInstanceKey(instance),
     disabled: dragDisabled,
@@ -377,112 +409,128 @@ const TaskCard = memo(function TaskCard({
       })),
     [card.labels],
   );
-  const footer = taskCardFooter(card, pendingStartMove);
+  const footer = taskCardFooter(card, pendingStartMove || chat.pending);
   return (
-    <ContextMenu>
-      <ContextMenuTrigger asChild>
-        <article
-          {...listeners}
-          onPointerDown={(event) => {
-            if (!isInteractiveEventTarget(event.target)) listeners?.onPointerDown?.(event);
-          }}
-          aria-label={card.title}
-          className={cx(
-            "board-task-card grid cursor-pointer gap-0 rounded-[var(--radius-l)] border border-[var(--color-outline)] bg-[var(--color-island-1)] p-[var(--space-3)] shadow-[var(--shadow-island-0)] outline-none focus-visible:border-[var(--color-primary)] focus-visible:shadow-[0_0_0_3px_color-mix(in_srgb,var(--color-primary)_26%,transparent)]",
-            cardClassName(card.id),
-          )}
-          data-task-card-border-tone={card.borderTone}
-          data-task-card-state={waitingForAnswer ? "waiting-answer" : card.statusKind}
-          data-testid="task-card"
-          onClick={() => {
-            onCardClick(card.id);
-          }}
-          onKeyDown={(event) => {
-            activateCardFromKeyboard(event, () => {
-              onCardClick(card.id);
-            });
-          }}
-          ref={registerCard}
-          style={cardStyle(card.id)}
-          tabIndex={0}
-        >
-          <header className="grid gap-[var(--space-1)]">
-            <span className="flex min-w-0 items-center justify-between gap-[var(--space-2)] text-left text-xs leading-5 text-[var(--color-muted)]">
-              <span className="shrink-0 font-mono font-medium tracking-wide">{card.shortID}</span>
-              <span className="min-w-0 truncate text-right">{formatRelativeTime(card.updatedAt)}</span>
-            </span>
-            <strong
-              className="task-card-title text-left text-base leading-snug font-semibold text-[var(--color-on-island)]"
-              data-testid="task-card-title"
+    <Popover open={chat.pickerOpen} onOpenChange={chat.setPickerOpen}>
+      <ContextMenu>
+        <ContextMenuTrigger asChild>
+          <PopoverAnchor asChild>
+            <article
+              {...listeners}
+              onPointerDown={(event) => {
+                if (!isInteractiveEventTarget(event.target)) listeners?.onPointerDown?.(event);
+              }}
+              aria-label={card.title}
+              className={cx(
+                "board-task-card grid cursor-pointer gap-0 rounded-[var(--radius-l)] border border-[var(--color-outline)] bg-[var(--color-island-1)] p-[var(--space-3)] shadow-[var(--shadow-island-0)] outline-none focus-visible:border-[var(--color-primary)] focus-visible:shadow-[0_0_0_3px_color-mix(in_srgb,var(--color-primary)_26%,transparent)]",
+                cardClassName(card.id),
+              )}
+              data-task-card-border-tone={card.borderTone}
+              data-task-card-state={waitingForAnswer ? "waiting-answer" : card.statusKind}
+              data-testid="task-card"
+              aria-busy={chat.pending}
+              onClick={(event) => {
+                if (event.shiftKey) chat.open();
+                else onCardClick(card.id);
+              }}
+              onKeyDown={(event) => {
+                activateCardFromKeyboard(event, () => {
+                  onCardClick(card.id);
+                });
+              }}
+              ref={registerCard}
+              style={cardStyle(card.id)}
+              tabIndex={0}
             >
-              {card.title}
-            </strong>
-          </header>
-          <AdaptiveLineClamp
-            className="mt-[var(--space-3)] text-sm leading-relaxed text-[var(--color-muted)]"
-            data-testid="task-card-body"
-          >
-            <TaskCardPreview instance={instance} preview={card.preview} />
-          </AdaptiveLineClamp>
-          {footer.visible ? (
-            <div
-              className="task-card-footer flex min-w-0 items-center justify-between gap-[var(--space-3)]"
-              data-testid="task-card-footer"
-            >
-              <div
-                className="flex min-w-0 flex-1 items-center gap-[var(--space-2)] overflow-hidden text-xs text-[var(--color-muted)]"
-                data-testid="task-card-chips"
+              <header className="grid gap-[var(--space-1)]">
+                <span className="flex min-w-0 items-center justify-between gap-[var(--space-2)] text-left text-xs leading-5 text-[var(--color-muted)]">
+                  <span className="shrink-0 font-mono font-medium tracking-wide">{card.shortID}</span>
+                  <span className="min-w-0 truncate text-right">{formatRelativeTime(card.updatedAt)}</span>
+                </span>
+                <strong
+                  className="task-card-title text-left text-base leading-snug font-semibold text-[var(--color-on-island)]"
+                  data-testid="task-card-title"
+                >
+                  {card.title}
+                </strong>
+              </header>
+              <AdaptiveLineClamp
+                className="mt-[var(--space-3)] text-sm leading-relaxed text-[var(--color-muted)]"
+                data-testid="task-card-body"
               >
-                {footer.loading ? (
-                  <Spinner
-                    className="h-[20px] w-[20px] shrink-0"
-                    strokeWidth={1.8}
-                    testID="task-card-active-run-spinner"
+                <TaskCardPreview instance={instance} preview={card.preview} />
+              </AdaptiveLineClamp>
+              {footer.visible ? (
+                <div
+                  className="task-card-footer flex min-w-0 items-center justify-between gap-[var(--space-3)]"
+                  data-testid="task-card-footer"
+                >
+                  <div
+                    className="flex min-w-0 flex-1 items-center gap-[var(--space-2)] overflow-hidden text-xs text-[var(--color-muted)]"
+                    data-testid="task-card-chips"
+                  >
+                    {footer.loading ? (
+                      <Spinner
+                        className="h-[20px] w-[20px] shrink-0"
+                        strokeWidth={1.8}
+                        testID="task-card-active-run-spinner"
+                      />
+                    ) : null}
+                    {card.workspaceChipLabel !== null ? (
+                      <span className="inline-flex shrink-0 items-center" data-testid="task-card-chip-slot">
+                        <Badge tone="neutral">{card.workspaceChipLabel}</Badge>
+                      </span>
+                    ) : null}
+                    <TaskCardDependencyProgress card={card} />
+                    {labelItems.length === 0 ? null : (
+                      <OneLineOverflowRow
+                        ariaLabel={t("labels.filter")}
+                        className="min-w-0 flex-1"
+                        items={labelItems}
+                        renderOverflow={(hiddenCount) => <Badge tone="neutral">+{hiddenCount}</Badge>}
+                      />
+                    )}
+                  </div>
+                  <BoardTaskCardActions
+                    card={card}
+                    onInterrupt={onInterruptTask}
+                    onResume={onResumeTask}
+                    pendingInterrupt={pendingInterrupt}
+                    pendingResume={pendingResume}
                   />
-                ) : null}
-                {card.workspaceChipLabel !== null ? (
-                  <span className="inline-flex shrink-0 items-center" data-testid="task-card-chip-slot">
-                    <Badge tone="neutral">{card.workspaceChipLabel}</Badge>
-                  </span>
-                ) : null}
-                <TaskCardDependencyProgress card={card} />
-                {labelItems.length === 0 ? null : (
-                  <OneLineOverflowRow
-                    ariaLabel={t("labels.filter")}
-                    className="min-w-0 flex-1"
-                    items={labelItems}
-                    renderOverflow={(hiddenCount) => <Badge tone="neutral">+{hiddenCount}</Badge>}
-                  />
-                )}
-              </div>
-              <BoardTaskCardActions
-                card={card}
-                onInterrupt={onInterruptTask}
-                onResume={onResumeTask}
-                pendingInterrupt={pendingInterrupt}
-                pendingResume={pendingResume}
-              />
-            </div>
+                </div>
+              ) : null}
+            </article>
+          </PopoverAnchor>
+        </ContextMenuTrigger>
+        <ContextMenuContent>
+          {card.statusKind !== "backlog" && card.statusKind !== "done" ? (
+            <ContextMenuItem onSelect={chat.open}>{t("task.openInChat")}</ContextMenuItem>
           ) : null}
-        </article>
-      </ContextMenuTrigger>
-      <ContextMenuContent>
-        <ContextMenuItem
-          className="text-[var(--color-error)]"
-          disabled={!card.actions.canDelete}
-          onSelect={() => {
-            onDeleteTask(card.id);
-          }}
-        >
-          {t("board.deleteTask")}
-        </ContextMenuItem>
-      </ContextMenuContent>
-    </ContextMenu>
+          <ContextMenuItem
+            className="text-[var(--color-error)]"
+            disabled={!card.actions.canDelete}
+            onSelect={() => {
+              onDeleteTask(card.id);
+            }}
+          >
+            {t("board.deleteTask")}
+          </ContextMenuItem>
+        </ContextMenuContent>
+      </ContextMenu>
+      <TaskSessionPicker
+        sessions={chat.sessions}
+        defaultIntent="ordinary"
+        nativeWindowsAvailable={false}
+        pendingSessionID={null}
+        onOpen={chat.select}
+      />
+    </Popover>
   );
 });
 
-function taskCardFooter(card: KanbanCardVM, pendingStartMove: boolean) {
-  const loading = pendingStartMove || card.statusKind === "running";
+function taskCardFooter(card: KanbanCardVM, pendingAction: boolean) {
+  const loading = pendingAction || card.statusKind === "running";
   return {
     loading,
     visible:

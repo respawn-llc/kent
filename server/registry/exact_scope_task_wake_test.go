@@ -10,9 +10,9 @@ import (
 
 	"core/server/llm"
 	"core/server/runtimewire"
-	"core/server/session"
-	"core/server/session/sessiontest"
 	"core/server/sessionruntime"
+	"core/server/sessionstore"
+	"core/server/sessionstore/sessiontest"
 	askquestion "core/server/tools"
 	"core/server/workflow"
 	"core/server/workflowruntime"
@@ -185,10 +185,10 @@ func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) 
 		event.PrimaryEntityID != string(workflowRef.CurrentNode.TaskID) ||
 		len(event.RelatedIDs) != 2 ||
 		event.RelatedIDs[0] != sessionID.String() ||
-		event.RelatedIDs[1] != request.ToolCallID {
+		event.RelatedIDs[1] != string(request.ToolCallID) {
 		t.Fatalf("workflow wake event = %+v", event)
 	}
-	if err := registry.PromptResolvedScope(workflowHandle.Scope(), request.ToolCallID); err != nil {
+	if err := registry.PromptResolvedScope(workflowHandle.Scope(), string(request.ToolCallID)); err != nil {
 		t.Fatalf("resolve workflow prompt projection: %v", err)
 	}
 	projected = events.snapshot()
@@ -203,12 +203,10 @@ func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) 
 		cleared.PrimaryEntityID != string(workflowRef.CurrentNode.TaskID) ||
 		len(cleared.RelatedIDs) != 2 ||
 		cleared.RelatedIDs[0] != sessionID.String() ||
-		cleared.RelatedIDs[1] != request.ToolCallID {
+		cleared.RelatedIDs[1] != string(request.ToolCallID) {
 		t.Fatalf("workflow cleared event = %+v", cleared)
 	}
-	stopCtx, cancelStop := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancelStop()
-	if err := workflowHandle.Stop(stopCtx); err != nil {
+	if err := workflowHandle.Stop(t.Context()); err != nil {
 		t.Fatalf("stop workflow execution: %v", err)
 	}
 
@@ -251,9 +249,7 @@ func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) 
 	); !errors.Is(err, serverapi.ErrStreamUnavailable) {
 		t.Fatalf("prompt publication after feed drain = %v, want stream unavailable", err)
 	}
-	nonWorkflowStopCtx, cancelNonWorkflowStop := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancelNonWorkflowStop()
-	if err := nonWorkflowHandle.Stop(nonWorkflowStopCtx); err != nil {
+	if err := nonWorkflowHandle.Stop(t.Context()); err != nil {
 		t.Fatalf("stop non-workflow execution: %v", err)
 	}
 }

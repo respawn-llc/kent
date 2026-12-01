@@ -12,14 +12,15 @@ import (
 	"time"
 
 	"core/internal/testharness/testsetup"
+	"core/server/agentruntime"
 	"core/server/launch"
 	"core/server/metadata"
+	"core/server/operation"
 	"core/server/registry"
-	"core/server/runtime"
 	"core/server/runtimewire"
-	"core/server/session"
 	"core/server/sessionruntime"
 	"core/server/sessionservice"
+	"core/server/sessionstore"
 	"core/shared/config"
 	chatsettingspb "core/shared/protoapi/gen/kent/api/chat_settings"
 	sessionlaunchpb "core/shared/protoapi/gen/kent/api/session_launch"
@@ -31,7 +32,9 @@ import (
 func TestChatSettingsRefreshOnlyWhenAppliedToLiveRuntime(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg, service, db, id := agentReplacementFixture(t)
-		lifecycle := sessionservice.NewGlobalSessionLifecycleService(cfg.PersistenceRoot, service.settingsOwner.Authority, nil, db)
+		operations := operation.NewOperationOwner()
+		t.Cleanup(func() { _ = operations.Close() })
+		lifecycle := sessionservice.NewGlobalSessionLifecycleService(cfg.PersistenceRoot, service.settingsOwner.Authority, db, operations)
 		saveDraft := func() {
 			t.Helper()
 			if _, err := lifecycle.PersistInputDraft(t.Context(), &sessionlaunchpb.SessionPersistInputDraftRequest{
@@ -209,7 +212,7 @@ func replaceAgentDuringStop(t *testing.T, cfg config.App, service *Service, id r
 	release <- struct{}{}
 	select {
 	case outcome := <-done:
-		if _, err := handle.Wait(t.Context()); !errors.Is(err, context.Canceled) {
+		if err := handle.Wait(t.Context()); !errors.Is(err, context.Canceled) {
 			t.Fatalf("stopped execution: %v", err)
 		}
 		return outcome.result, outcome.err

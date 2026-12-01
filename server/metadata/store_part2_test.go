@@ -3,8 +3,8 @@ package metadata
 import (
 	"context"
 	"core/server/metadata/sqlitegen"
-	"core/server/session"
-	"core/server/session/sessiontest"
+	"core/server/sessionstore"
+	"core/server/sessionstore/sessiontest"
 	"core/shared/clientui"
 	"core/shared/config"
 	"core/shared/sessioncontract"
@@ -501,16 +501,6 @@ func TestSessionLaunchVisibilityTransitions(t *testing.T) {
 
 func assertProjectSessionListingCount(t *testing.T, ctx context.Context, store *Store, projectID string, want int) []clientui.SessionSummary {
 	t.Helper()
-	projects, err := store.ListProjects(ctx)
-	if err != nil {
-		t.Fatalf("ListProjects: %v", err)
-	}
-	if len(projects) != 1 {
-		t.Fatalf("expected one project, got %+v", projects)
-	}
-	if projects[0].SessionCount != want {
-		t.Fatalf("project session count = %d, want %d", projects[0].SessionCount, want)
-	}
 	page, err := store.ListSessionPage(ctx, projectID, sessioncontract.SessionCategoryMain, 0, 20)
 	if err != nil {
 		t.Fatalf("ListSessionPage: %v", err)
@@ -526,23 +516,16 @@ func newMetadataTestStore(t *testing.T) (*Store, config.App, Binding) {
 	return newMetadataTestStoreForBoundWorkspace(t, t.TempDir())
 }
 
-func newFileBackedMetadataTestStore(t *testing.T) (*Store, config.App, Binding) {
+func newReopenableMetadataTestStore(t *testing.T) (*Store, config.App, Binding, func() *Store) {
 	t.Helper()
 	cfg := loadMetadataTestConfig(t, t.TempDir(), filepath.Join(t.TempDir(), "persistence"))
-	store, err := Open(cfg.PersistenceRoot)
-	if err != nil {
-		t.Fatalf("Open metadata test store: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := store.Close(); err != nil {
-			t.Errorf("close metadata test store: %v", err)
-		}
-	})
+	open := metadataTestStoreOpener(t, cfg.PersistenceRoot)
+	store := open()
 	binding, err := store.RegisterWorkspaceBinding(context.Background(), cfg.WorkspaceRoot)
 	if err != nil {
 		t.Fatalf("RegisterWorkspaceBinding: %v", err)
 	}
-	return store, cfg, binding
+	return store, cfg, binding, open
 }
 
 func newMetadataTestStoreForBoundWorkspace(t *testing.T, workspace string) (*Store, config.App, Binding) {

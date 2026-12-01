@@ -10,10 +10,10 @@ import (
 	"time"
 
 	"core/internal/testharness/requestfixture"
+	"core/server/agentruntime"
 	"core/server/llm"
 	"core/server/metadata"
-	"core/server/runtime"
-	"core/server/session"
+	"core/server/sessionstore"
 	sessionlaunchpb "core/shared/protoapi/gen/kent/api/session_launch"
 	"core/shared/textutil"
 	"core/shared/toolspec"
@@ -83,7 +83,7 @@ func TestCrossProjectSelfRebindContinuesWithoutAnotherUserMessage(t *testing.T) 
 					if !sourceBelongs {
 						return llm.Response{}, errors.New("originating model Step started without source Project ownership")
 					}
-					_, err = retargeter.ScheduleWorkspaceRetarget(
+					_, err = retargeter.scheduleWorkspaceRetarget(t,
 						ctx,
 						request,
 						&sessionlaunchpb.RuntimeStepOrigin{StepId: active.StepID},
@@ -129,10 +129,9 @@ func TestCrossProjectSelfRebindContinuesWithoutAnotherUserMessage(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = fixture.authority.RunCurrentAgentExecution(ctx, descriptor, func(ctx context.Context, current *runtime.Engine) error {
-				_, err := current.SubmitUserMessage(ctx, "move and keep working")
-				return err
-			})
+			_, err = fixture.authority.SubmitAgentInput(ctx, descriptor,
+				runtime.QueuedUserInput{ID: runtimeids.NewQueueItemID().String(), ExecutionText: "move and keep working", CanonicalPresentation: "move and keep working"},
+				func(commit func() (bool, error)) (bool, error) { return commit() })
 			if err != nil {
 				t.Fatalf("rebind interrupted the originating execution: %v", err)
 			}
@@ -153,7 +152,7 @@ func TestCrossProjectSelfRebindContinuesWithoutAnotherUserMessage(t *testing.T) 
 
 func TestHumanRebindPreservesExecutionAndQueuedInputAfterCallerDisconnects(t *testing.T) {
 	fixture := newRealSessionRetargetFixture(t, false)
-	service := NewGlobalSessionLifecycleService(fixture.metadata.PersistenceRoot(), fixture.authority, nil, fixture.metadata).
+	service := newTestGlobalSessionLifecycleService(t, fixture.metadata.PersistenceRoot(), fixture.authority, fixture.metadata).
 		WithWorkspaceRetargeter(fixture.retargeter(fixture.metadata, retargetProcessSource{}))
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -196,15 +195,19 @@ func TestHumanRebindPreservesExecutionAndQueuedInputAfterCallerDisconnects(t *te
 	}
 	done := make(chan error, 1)
 	go func() {
-		done <- fixture.authority.RunCurrentAgentExecution(ctx, descriptor, func(ctx context.Context, current *runtime.Engine) error {
-			_, err := current.SubmitUserMessage(ctx, "keep working")
-			return err
-		})
+		_, err := fixture.authority.SubmitAgentInput(ctx, descriptor,
+			runtime.QueuedUserInput{ID: runtimeids.NewQueueItemID().String(), ExecutionText: "keep working", CanonicalPresentation: "keep working"},
+			func(commit func() (bool, error)) (bool, error) { return commit() })
+		done <- err
 	}()
 	select {
 	case <-firstStarted:
 	case <-ctx.Done():
 		t.Fatal(context.Cause(ctx))
+	}
+	execution, active := fixture.authority.SessionExecution(fixture.childID)
+	if !active {
+		t.Fatal("originating execution is not active")
 	}
 	callerCtx, disconnect := context.WithCancel(ctx)
 	targetProject := fixture.targetProject.ProjectID
@@ -239,6 +242,9 @@ func TestHumanRebindPreservesExecutionAndQueuedInputAfterCallerDisconnects(t *te
 		}
 	case <-ctx.Done():
 		t.Fatal(context.Cause(ctx))
+	}
+	if err := execution.Wait(ctx); err != nil {
+		t.Fatalf("wait for rebind continuation: %v", err)
 	}
 	close(requests)
 	foundInput := false
@@ -283,7 +289,7 @@ func TestSelfRebindRejectsAStaleOriginWithoutInterruptingExecution(t *testing.T)
 	rejected := make(chan error, 1)
 	fixture.openRuntimeWithClient(t, rebindContinuationClient(func(ctx context.Context, _ llm.Request) (llm.Response, error) {
 		targetProject := fixture.targetProject.ProjectID
-		_, err := retargeter.ScheduleWorkspaceRetarget(ctx, metadata.SessionWorkspaceRetargetRequest{
+		_, err := retargeter.scheduleWorkspaceRetarget(t, ctx, metadata.SessionWorkspaceRetargetRequest{
 			SessionID: fixture.childID.String(), WorkspaceRoot: fixture.targetWorkspaceRoot, ProjectID: &targetProject,
 		}, &sessionlaunchpb.RuntimeStepOrigin{StepId: uuid.NewString()}, worktreecontract.NewOperationID())
 		rejected <- err
@@ -296,10 +302,9 @@ func TestSelfRebindRejectsAStaleOriginWithoutInterruptingExecution(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := fixture.authority.RunCurrentAgentExecution(ctx, descriptor, func(ctx context.Context, current *runtime.Engine) error {
-		_, err := current.SubmitUserMessage(ctx, "keep working")
-		return err
-	}); err != nil {
+	if _, err := fixture.authority.SubmitAgentInput(ctx, descriptor,
+		runtime.QueuedUserInput{ID: runtimeids.NewQueueItemID().String(), ExecutionText: "keep working", CanonicalPresentation: "keep working"},
+		func(commit func() (bool, error)) (bool, error) { return commit() }); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-rejected; !errors.Is(err, runtime.ErrActiveStepInactive) {

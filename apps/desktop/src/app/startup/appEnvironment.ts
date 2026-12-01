@@ -1,27 +1,49 @@
-import { createAutoNativeBridge, type NativePlatform } from "@app/native-bridge";
+import {
+  createAutoNativeBridge,
+  parseBrowserServerAddress,
+  type NativeBridge,
+  type NativePlatform,
+  type SettingsSnapshot,
+} from "@app/native-bridge";
 import { z } from "zod";
 
 import { StartupConfigurationError } from "@/api";
 import { ApiClient, createRpcTransport, protocolVersion, type RpcTransport } from "@/api/composition";
 import { projectEventDiagnostics, type AppServices, type AppStorageNamespace } from "@/app-facade";
-import { readEffectiveTheme, type AppTheme } from "@/ui";
 import { createGuiLogger } from "../logging";
+import { createSpeechTransfer } from "./speechTransfer";
 
 const defaultServerEndpoint = "ws://127.0.0.1:53082/rpc";
-const browserRpcEndpointSearchParam = "appRpcEndpoint";
-const browserRpcEndpointEnvVar = "VITE_APP_RPC_ENDPOINT";
 const platformAttribute = "data-platform";
 const themeAttribute = "data-theme";
-const nativeDialogThemeSearchParam = "__appTheme";
 let productionContextMenuGuardInstalled = false;
-const stringValueSchema = z.string();
 
-export async function createDefaultAppServices(): Promise<AppServices> {
-  applyNativeDialogThemeOverride();
+export type SettingsStartupFailure = Readonly<{
+  kind: "settings";
+  nativeBridge: NativeBridge;
+  error: unknown;
+  recovered: boolean;
+}>;
+
+export async function createDefaultAppServices(): Promise<AppServices | SettingsStartupFailure> {
   const bootstrapNativeBridge = createAutoNativeBridge("unknown");
   const platform = await bootstrapNativeBridge.app.resolvePlatform().catch(() => "unknown" as const);
   applyNativePlatform(platform);
-  const nativeBridge = createAutoNativeBridge(platform);
+  const browserEndpoint = platform === "browser" ? readBrowserRpcEndpoint() : null;
+  const nativeBridge = createAutoNativeBridge(
+    platform,
+    browserEndpoint === null || browserEndpoint instanceof Error ? undefined : browserEndpoint,
+  );
+  let initialSettings: SettingsSnapshot;
+  try {
+    initialSettings = await nativeBridge.settings.read();
+  } catch (error) {
+    return { kind: "settings", nativeBridge, error, recovered: false };
+  }
+  if (initialSettings.launch === null) {
+    return { kind: "settings", nativeBridge, error: null, recovered: true };
+  }
+  applyConfiguredTheme(initialSettings.saved.theme);
   const logger = createGuiLogger(nativeBridge);
   const context = await nativeBridge.app
     .resolveContext()
@@ -35,7 +57,8 @@ export async function createDefaultAppServices(): Promise<AppServices> {
     });
     return {
       api: new ApiClient(new BootstrapErrorTransport(context), projectEventDiagnostics(logger)),
-      debugThemeOverrideEnabled: import.meta.env.DEV,
+      initialSettings,
+      speech: createSpeechTransfer(nativeBridge, defaultServerEndpoint),
       endpoint: defaultServerEndpoint,
       homePath: "",
       logger,
@@ -44,16 +67,14 @@ export async function createDefaultAppServices(): Promise<AppServices> {
       storageNamespace: null,
     };
   }
-  applyConfiguredTheme(context.theme);
-  applyNativeDialogThemeOverride();
-  const browserEndpoint = nativeBridge.capabilities.platform === "browser" ? readBrowserRpcEndpoint() : null;
   if (browserEndpoint instanceof Error) {
     await logger.append("error", "Browser RPC endpoint configuration failed.", {
       error: browserEndpoint.message,
     });
     return {
       api: new ApiClient(new BootstrapErrorTransport(browserEndpoint), projectEventDiagnostics(logger)),
-      debugThemeOverrideEnabled: import.meta.env.DEV,
+      initialSettings,
+      speech: createSpeechTransfer(nativeBridge, defaultServerEndpoint),
       endpoint: defaultServerEndpoint,
       homePath: context.homePath,
       logger,
@@ -62,59 +83,30 @@ export async function createDefaultAppServices(): Promise<AppServices> {
       storageNamespace: null,
     };
   }
-  const endpoint =
-    browserEndpoint ?? (context.serverEndpoint.length > 0 ? context.serverEndpoint : defaultServerEndpoint);
-  // Browser QA points at an arbitrary endpoint, so root validation only applies
-  // to the native-resolved server. context.persistenceRootId is empty for the
-  // default root (validation skipped).
-  const expectedRootId = browserEndpoint === null ? context.persistenceRootId : "";
+  const endpoint = browserEndpoint ?? context.serverEndpoint;
   const api = new ApiClient(
-    createRpcTransport(
-      endpoint,
-      (error) => {
-        void logger.append("error", "Invalid server response.", {
-          error: error instanceof Error ? (error.stack ?? error.message) : String(error),
-        });
-      },
-      expectedRootId,
-    ),
+    createRpcTransport(endpoint, (error) => {
+      void logger.append("error", "Invalid server response.", {
+        error: error instanceof Error ? (error.stack ?? error.message) : String(error),
+      });
+    }),
     projectEventDiagnostics(logger),
   );
   return {
     api,
-    debugThemeOverrideEnabled: import.meta.env.DEV,
+    initialSettings,
+    speech: createSpeechTransfer(nativeBridge, endpoint),
     endpoint,
     homePath: context.homePath,
     logger,
     nativeBridge,
     protocolVersion,
-    storageNamespace: resolveAppStorageNamespace(nativeBridge.capabilities.platform, {
-      endpoint,
-      persistenceRoot: context.persistenceRoot,
-    }),
+    storageNamespace: resolveAppStorageNamespace(endpoint),
   };
 }
 
-export function resolveAppStorageNamespace(
-  platform: NativePlatform,
-  source: Readonly<{
-    endpoint: string;
-    persistenceRoot: string | null;
-  }>,
-): AppStorageNamespace | null {
-  if (platform === "browser") {
-    return {
-      kind: "browser-endpoint",
-      identity: source.endpoint,
-    };
-  }
-  if (source.persistenceRoot === null || source.persistenceRoot.trim().length === 0) {
-    return null;
-  }
-  return {
-    kind: "native-persistence-root",
-    identity: source.persistenceRoot,
-  };
+export function resolveAppStorageNamespace(endpoint: string): AppStorageNamespace {
+  return { kind: "server-address", identity: endpoint };
 }
 
 export function applyNativePlatform(platform: NativePlatform): void {
@@ -122,44 +114,6 @@ export function applyNativePlatform(platform: NativePlatform): void {
     return;
   }
   document.documentElement.setAttribute(platformAttribute, platform);
-}
-
-export function readBrowserRpcEndpoint(): string | null | StartupConfigurationError {
-  const raw = firstNonEmptyString(
-    readBrowserRpcEndpointSearchParam(),
-    import.meta.env[browserRpcEndpointEnvVar],
-  );
-  if (raw === null) {
-    return defaultServerEndpoint;
-  }
-  const endpoint = parseBrowserRpcEndpoint(raw);
-  if (endpoint instanceof Error) {
-    return endpoint;
-  }
-  return endpoint;
-}
-
-export function parseBrowserRpcEndpoint(raw: string): string | StartupConfigurationError {
-  const trimmed = raw.trim();
-  if (trimmed.length === 0) {
-    return new StartupConfigurationError("Browser RPC endpoint is empty.");
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return new StartupConfigurationError("Browser RPC endpoint must be an absolute ws:// or wss:// URL.");
-  }
-  if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") {
-    return new StartupConfigurationError("Browser RPC endpoint must use ws:// or wss://.");
-  }
-  if (parsed.username.length > 0 || parsed.password.length > 0) {
-    return new StartupConfigurationError("Browser RPC endpoint must not include credentials.");
-  }
-  if (parsed.hash.length > 0) {
-    return new StartupConfigurationError("Browser RPC endpoint must not include a URL fragment.");
-  }
-  return parsed.toString();
 }
 
 export function applyConfiguredTheme(theme: string): void {
@@ -173,50 +127,14 @@ export function applyConfiguredTheme(theme: string): void {
   document.documentElement.removeAttribute(themeAttribute);
 }
 
-export function applyNativeDialogThemeOverride(): void {
-  if (!import.meta.env.DEV) return;
-  const theme = readNativeDialogThemeOverride();
-  if (theme !== null) {
-    setInMemoryThemeOverride(theme);
+function readBrowserRpcEndpoint(): string | StartupConfigurationError {
+  const address =
+    new URLSearchParams(window.location.search).get("appRpcEndpoint") ?? __KENT_BROWSER_RPC_ENDPOINT__;
+  try {
+    return parseBrowserServerAddress(address);
+  } catch (error) {
+    return new StartupConfigurationError(errorMessage(error));
   }
-}
-
-export function setInMemoryThemeOverride(theme: AppTheme): void {
-  if (typeof document === "undefined") {
-    return;
-  }
-  document.documentElement.setAttribute(themeAttribute, theme);
-}
-
-function readBrowserRpcEndpointSearchParam(): string | null {
-  if (typeof window === "undefined") {
-    return null;
-  }
-  return new URLSearchParams(window.location.search).get(browserRpcEndpointSearchParam);
-}
-
-function firstNonEmptyString(...values: readonly unknown[]): string | null {
-  for (const value of values) {
-    const parsed = stringValueSchema.safeParse(value);
-    if (parsed.success && parsed.data.trim().length > 0) {
-      return parsed.data;
-    }
-  }
-  return null;
-}
-
-function readNativeDialogThemeOverride(): AppTheme | null {
-  if (typeof window === "undefined" || !window.location.pathname.startsWith("/native-dialog/")) {
-    return null;
-  }
-  const theme = new URLSearchParams(window.location.search).get(nativeDialogThemeSearchParam);
-  return theme === "light" || theme === "dark" ? theme : null;
-}
-
-export function toggleInMemoryThemeOverride(): AppTheme {
-  const nextTheme = readEffectiveTheme() === "dark" ? "light" : "dark";
-  setInMemoryThemeOverride(nextTheme);
-  return nextTheme;
 }
 
 export function installProductionContextMenuGuard(isProduction: boolean): void {
@@ -262,9 +180,7 @@ function errorMessage(error: unknown): string {
   if (error instanceof Error) {
     return error.message;
   }
-  const parsed = stringValueSchema.safeParse(error);
-  if (parsed.success) {
-    return parsed.data;
-  }
+  const text = z.string().safeParse(error);
+  if (text.success) return text.data;
   return "Unknown native context error.";
 }

@@ -1,21 +1,29 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo, useRef, type ReactNode, type RefObject } from "react";
 import type { NativeMainNavigation } from "@app/native-bridge";
 import { useStableCallback } from "@/ui";
 import { ChatDestination } from "@/features/chat";
-import { SidebarRootOwner, useAppServices, openNativeChat, useStatusController } from "@/app-facade";
+import {
+  SidebarRootOwner,
+  useAppServices,
+  openNativeChat,
+  useStatusController,
+  useAppNavigation,
+} from "@/app-facade";
 import { errorMessage } from "@/api";
 import { useTranslation } from "react-i18next";
 import { SidebarProvider } from "./sidebarProvider";
 import { sidebarDestinationPolicy } from "./sidebarDestinationPolicy";
 import { SidebarHost } from "./sidebar";
 import { WindowChromeFrame } from "./WindowChromeFrame";
-import { WindowChromeThemeToggle } from "./WindowChromeThemeToggle";
+import { NewSessionShortcuts } from "./NewSessionShortcuts";
 
 export function NativeChatRoute({
   projectID,
   sessionID,
 }: Readonly<{ projectID: string; sessionID: string }>) {
   const { nativeBridge } = useAppServices();
+  const appNavigation = useAppNavigation();
+  const mainPaneRef = useRef<HTMLDivElement>(null);
   const { push } = useStatusController();
   const { t } = useTranslation();
   const reportFailure = useStableCallback((error: unknown, title: string) => {
@@ -56,8 +64,12 @@ export function NativeChatRoute({
     [projectID, requestMainNavigation, openChildSession],
   );
   return (
-    <SidebarProvider policy={sidebarDestinationPolicy}>
-      <NativeChatFrame sessionID={sessionID}>
+    <SidebarProvider policy={sidebarDestinationPolicy} mainPaneRef={mainPaneRef}>
+      <NewSessionShortcuts
+        source={{ kind: "session", projectID, sessionID }}
+        openNewChat={appNavigation.openNewChat}
+      />
+      <NativeChatFrame sessionID={sessionID} mainPaneRef={mainPaneRef}>
         <SidebarRootOwner>
           <ChatDestination
             opening={{ kind: "session", projectID, sessionID }}
@@ -70,10 +82,20 @@ export function NativeChatRoute({
   );
 }
 
-function NativeChatFrame({ children, sessionID }: Readonly<{ children: ReactNode; sessionID: string }>) {
+function NativeChatFrame({
+  children,
+  sessionID,
+  mainPaneRef,
+}: Readonly<{ children: ReactNode; sessionID: string; mainPaneRef: RefObject<HTMLDivElement | null> }>) {
   return (
-    <WindowChromeFrame controls={<WindowChromeThemeToggle />} defaultTitle={sessionID}>
-      <div className="min-h-0 min-w-0 flex-1 overflow-visible">{children}</div>
+    <WindowChromeFrame defaultTitle={sessionID}>
+      <div
+        className="min-h-0 min-w-0 flex-1 overflow-visible"
+        ref={mainPaneRef}
+        data-testid="app-main-content"
+      >
+        {children}
+      </div>
       <SidebarHost />
     </WindowChromeFrame>
   );

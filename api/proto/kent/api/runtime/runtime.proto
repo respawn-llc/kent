@@ -19,12 +19,6 @@ import "kent/api/worktree/worktree.proto";
 
 option go_package = "core/shared/protoapi/gen/kent/api/runtime;runtimepb";
 
-enum ConversationFreshness {
-  CONVERSATION_FRESHNESS_UNSPECIFIED = 0;
-  CONVERSATION_FRESHNESS_FRESH = 1;
-  CONVERSATION_FRESHNESS_ESTABLISHED = 2;
-}
-
 enum GoalStatus {
   RUNTIME_GOAL_STATUS_UNSPECIFIED = 0;
   RUNTIME_GOAL_STATUS_ACTIVE = 1;
@@ -179,10 +173,6 @@ message Status {
   bool questions_enabled = 4;
   bool fast_mode_available = 5;
   bool fast_mode_enabled = 6;
-  ConversationFreshness conversation_freshness = 7 [(buf.validate.field).enum = {
-    defined_only: true
-    not_in: [0]
-  }];
   optional string previous_session_id = 8 [(buf.validate.field).string.uuid = true, (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true];
   optional string parent_agent_session_id = 9 [(buf.validate.field).string.uuid = true, (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true];
   optional string navigation_target_session_id = 10 [(buf.validate.field).string.uuid = true, (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true];
@@ -214,10 +204,6 @@ message SessionView {
   string session_id = 1 [(buf.validate.field).string.uuid = true, (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true];
   optional string session_name = 2 [(buf.validate.field).string.min_len = 1];
   optional string agent_role = 3 [(buf.validate.field).string.min_len = 1];
-  ConversationFreshness conversation_freshness = 4 [(buf.validate.field).enum = {
-    defined_only: true
-    not_in: [0]
-  }];
   kent.api.worktree.SessionExecutionTarget execution_target = 5 [(buf.validate.field).required = true];
   optional int64 short_id = 6 [(buf.validate.field).int64 = {gt: 0 lte: 9007199254740991}];
 }
@@ -351,13 +337,6 @@ message ManualCompactionAdmission {
   ];
 }
 
-message InterruptRequest {
-  string session_id = 1 [
-    (buf.validate.field).string.uuid = true,
-    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
-  ];
-}
-
 message ReadModelUpdate {
   ReadModelVersion version = 1 [(buf.validate.field).required = true];
   Activity activity = 2 [(buf.validate.field).required = true];
@@ -387,14 +366,6 @@ message LiveSteerSuccess {
   string queue_item_id = 1 [
     (buf.validate.field).string.uuid = true,
     (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
-  ];
-  string text = 2 [
-    (buf.validate.field).string.min_len = 1,
-    (buf.validate.field).cel = {
-      id: "kent.runtime.live_steer_success_text_nonblank"
-      message: "text must be non-blank"
-      expression: "this.trim() != ''"
-    }
   ];
 }
 
@@ -501,6 +472,7 @@ enum PendingWorkItemKind {
   PENDING_WORK_ITEM_KIND_MESSAGE = 1;
   PENDING_WORK_ITEM_KIND_MANUAL_COMPACTION = 2;
   PENDING_WORK_ITEM_KIND_WORKTREE_TRANSITION = 3;
+  PENDING_WORK_ITEM_KIND_SHELL = 4;
 }
 
 enum PendingWorkItemState {
@@ -548,15 +520,12 @@ message PendingWorkItem {
     defined_only: true
     not_in: [0]
   }];
-  PendingWorkItemKind kind = 3 [(buf.validate.field).enum = {
-    defined_only: true
-    not_in: [0]
-  }];
   oneof payload {
     option (buf.validate.oneof).required = true;
     PendingWorkMessage message = 4;
     ManualCompactionAdmission manual_compaction = 5;
     PendingWorkWorktreeTransition worktree_transition = 8;
+    kent.api.chat.ShellCommand shell = 9;
   }
   PendingWorkItemState state = 6 [(buf.validate.field).enum = {
     defined_only: true
@@ -568,11 +537,12 @@ message PendingWorkItem {
   ];
   option (buf.validate.message).cel = {
     id: "kent.runtime.pending_work_item_payload"
-    message: "Pending Work kind, lane, payload, and canonical input must agree"
+    message: "Pending Work lane, payload, and canonical input must agree"
     expression:
-      "(this.kind == 1 && has(this.message) && this.canonical_input == this.message.text) || "
-      "(this.kind == 2 && this.lane == 1 && has(this.manual_compaction) && this.canonical_input == (has(this.manual_compaction.guidance) ? '/compact ' + this.manual_compaction.guidance : '/compact')) || "
-      "(this.kind == 3 && this.lane == 1 && has(this.worktree_transition) && this.canonical_input == (this.worktree_transition.transition == 1 ? '/wt switch ' + this.worktree_transition.selector : '/wt leave'))"
+      "(has(this.message) && this.canonical_input == this.message.text) || "
+      "(this.lane == 1 && has(this.manual_compaction) && this.canonical_input == (has(this.manual_compaction.guidance) ? '/compact ' + this.manual_compaction.guidance : '/compact')) || "
+      "(this.lane == 1 && has(this.worktree_transition) && this.canonical_input == (this.worktree_transition.transition == 1 ? '/wt switch ' + this.worktree_transition.selector : '/wt leave')) || "
+      "(has(this.shell) && this.canonical_input == '$' + this.shell.command)"
   };
 }
 
@@ -675,7 +645,10 @@ message GoalMutationRequest {
       expression: "this.trim() in ['user', 'agent', 'system']"
     }
   ];
-  optional string step_id = 4 [(buf.validate.field).string.min_len = 1];
+  optional string step_id = 4 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
 
   option (buf.validate.message).cel = {
     id: "kent.runtime.goal_mutation_actor_step"
@@ -710,12 +683,8 @@ message GoalSetRequest {
   }];
   optional string initial_input_draft = 5;
   optional string step_id = 7 [
-    (buf.validate.field).string.min_len = 1,
-    (buf.validate.field).cel = {
-      id: "kent.runtime.goal_set_step_id_nonblank"
-      message: "step_id must not be blank when present"
-      expression: "this.trim() != ''"
-    }
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
   ];
 
   option (buf.validate.message).cel = {
@@ -934,36 +903,6 @@ message SubmitUserTurnError {
   }
 }
 
-message InterruptError {
-  string code = 1 [
-    (buf.validate.field).string.min_len = 1,
-    (kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR_CODE
-  ];
-  oneof detail {
-    RuntimeCommandNotAcceptedDetails runtime_command_not_accepted = 2 [(kent.api.shared.kent_result_field) = {
-      role: RESULT_FIELD_ROLE_ERROR_DETAIL
-      error_code: "runtime_command_not_accepted"
-    }];
-    RuntimeUnavailableDetails runtime_unavailable = 3 [(kent.api.shared.kent_result_field) = {
-      role: RESULT_FIELD_ROLE_ERROR_DETAIL
-      error_code: "runtime_unavailable"
-    }];
-    kent.api.shared.InternalFailureDetails internal_failure = 4 [(kent.api.shared.kent_result_field) = {
-      role: RESULT_FIELD_ROLE_ERROR_DETAIL
-      error_code: "internal_failure"
-    }];
-    kent.api.auth.AuthRequiredDetails auth_required = 5 [(kent.api.shared.kent_result_field) = {
-      role: RESULT_FIELD_ROLE_ERROR_DETAIL
-      error_code: "auth_required"
-    }];
-
-    kent.api.server.ServerNotReadyDetails server_not_ready = 6 [(kent.api.shared.kent_result_field) = {
-      role: RESULT_FIELD_ROLE_ERROR_DETAIL
-      error_code: "server_not_ready"
-    }];
-  }
-}
-
 message CompactContextError {
   string code = 1 [
     (buf.validate.field).string.min_len = 1,
@@ -1161,14 +1100,6 @@ message GoalSetError {
     }];
   }
 
-  option (buf.validate.message).cel = {
-    id: "kent.runtime.goal_set_error_detail"
-    message: "Goal Set error code and detail must match"
-    expression:
-      "(this.code == 'runtime_unavailable' && has(this.runtime_unavailable)) || "
-      "(this.code == 'internal_failure' && has(this.internal_failure)) || "
-      "(this.code != 'runtime_unavailable' && this.code != 'internal_failure')"
-  };
 }
 
 message GoalSetSuccess {
@@ -1335,14 +1266,6 @@ message SubmitUserTurnResult {
   }
 }
 
-message InterruptResult {
-  oneof outcome {
-    option (buf.validate.oneof).required = true;
-    ReadModelUpdate success = 1 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_SUCCESS];
-    InterruptError error = 2 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR];
-  }
-}
-
 message LiveSteerResult {
   oneof outcome {
     option (buf.validate.oneof).required = true;
@@ -1458,15 +1381,6 @@ service TurnService {
     };
   }
   rpc CompactContext(CompactContextRequest) returns (CompactContextResult) {
-    option (kent.api.shared.kent_method) = {
-      kind: OPERATION_KIND_UNARY
-      authentication_stage: AUTHENTICATION_STAGE_SERVER
-      scope_policy: SCOPE_POLICY_SESSION_ACTIVE_PROJECT
-      direction: DIRECTION_CLIENT_TO_SERVER
-      unary_connection: UNARY_CONNECTION_DEDICATED
-    };
-  }
-  rpc Interrupt(InterruptRequest) returns (InterruptResult) {
     option (kent.api.shared.kent_method) = {
       kind: OPERATION_KIND_UNARY
       authentication_stage: AUTHENTICATION_STAGE_SERVER

@@ -4,8 +4,8 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { QueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { SidebarHeaderActionProvider, SidebarHeaderActionSlot } from "@/app-facade";
-import { createTestSidebarNavigator } from "@/test-support/sidebar";
+import { queryKeys, SidebarHeaderActionProvider, SidebarHeaderActionSlot } from "@/app-facade";
+import { createTestSidebarNavigator, createTestWorktreeBinding } from "@/test-support/sidebar";
 import { WorktreeBrowser } from "./WorktreeBrowser";
 
 import {
@@ -13,12 +13,15 @@ import {
   pendingWorkItemIDFromProto,
   type ChatInputMutationResult,
   type ChatSettingsRead,
+  type ChatSettingsMutationResponse,
+  type ChatMainView,
 } from "@/api";
 import { createTestServices } from "@/test-support/app-services";
 import {
   changedIdentity,
   deferred,
   hydration,
+  mainViewRead,
   target as sessionTarget,
   transcriptPage,
 } from "@/test-support/chat-runtime";
@@ -28,6 +31,7 @@ import { row } from "@/test-support/transcript-window";
 import { installVirtualizedScrollGeometry } from "@/test-support/resize-observer";
 import { installAnimationFrameTestSupport } from "@/test-support/scheduling";
 import { appI18n } from "@/i18n";
+import * as ui from "@/ui";
 
 import {
   opening,
@@ -35,7 +39,9 @@ import {
   navigation,
   renderDestination,
   sessionWithPrompts,
+  sessionSettingsRead,
 } from "@/test-support/chat-destination";
+import { workspaceWorktreeBrowserFixtureRoute } from "@/test-support/api";
 let restoreStorage: (() => void) | undefined;
 beforeEach(() => {
   restoreStorage = installChatStorageFixture();
@@ -45,6 +51,69 @@ afterEach(() => {
   restoreStorage = undefined;
 });
 
+it.each([
+  { kind: "rejected", reason: "thinking_unavailable" },
+  { kind: "applied", changed: true },
+  { kind: "applied", changed: false },
+] satisfies ChatSettingsMutationResponse["result"][])(
+  "applies a $kind Settings response to the displayed Session Context without a broadcast",
+  async (result) => {
+    const read = sessionSettingsRead();
+    const response: ChatSettingsMutationResponse = {
+      ...read,
+      result,
+      settings: {
+        ...read.settings,
+        questions: { ...read.settings.questions, enabled: result.kind === "rejected" },
+      },
+      context: {
+        usedTokens: 750,
+        contextWindowTokens: 1000,
+        remainingTokens: 250,
+        automaticThresholdTokens: 800,
+        autoCompactionEnabled: false,
+        compactionMode: "disabled",
+        completedCompactionCount: 3,
+        compactionRunning: false,
+        manualCompactAvailable: false,
+      },
+    };
+    const view = sessionWithPrompts((services) => {
+      vi.spyOn(services.api.chat, "mutateSettings").mockResolvedValue(response);
+    });
+    expect(await screen.findByRole("button", { name: "10%" })).toBeInTheDocument();
+    const user = userEvent.setup({ delay: null });
+    await user.click(await screen.findByRole("button", { name: appI18n.t("chatSettings.open") }));
+    await user.click(await screen.findByRole("switch", { name: appI18n.t("chatSettings.questions") }));
+    await waitFor(() => {
+      expect(view.services.api.chat.mutateSettings).toHaveBeenCalledTimes(1);
+    });
+    expect(await screen.findByRole("button", { name: "75%" })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: appI18n.t("chatSettings.questions") })).toHaveAttribute(
+      "aria-checked",
+      String(response.settings.questions.enabled),
+    );
+    const original = mainViewRead().mainView;
+    expect(view.client.getQueryData<ChatMainView>(queryKeys.chatMainView(sessionTarget.sessionID))).toEqual({
+      ...original,
+      status: {
+        ...original.status,
+        autoCompactionEnabled: false,
+        compactionMode: "disabled",
+        compactionCount: 3,
+        contextUsage: { ...original.status.contextUsage, usedTokens: 750, windowTokens: 1000 },
+      },
+    });
+    await user.keyboard("{Escape}");
+    await user.hover(screen.getByRole("button", { name: "75%" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: appI18n.t("chatComposer.context.compact") })).toBeDisabled();
+    });
+    expect(view.services.api.chat.getMainView).toHaveBeenCalledTimes(1);
+    view.unmount();
+  },
+);
+
 it.each([question(), approval()])(
   "hides navigation and position for a single $kind prompt",
   async (prompt) => {
@@ -52,7 +121,7 @@ it.each([question(), approval()])(
     await waitFor(() => {
       expect(view.handlers).toHaveLength(1);
     });
-    act(() =>
+    await act(async () =>
       view.handlers[0]?.onEvent({
         sequence: 1,
         kind: "hydration",
@@ -66,7 +135,7 @@ it.each([question(), approval()])(
       screen.queryByText(appI18n.t("chat.picker.position", { current: 1, count: 1 })),
     ).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: appI18n.t("chatComposer.stop") })).not.toBeInTheDocument();
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     await user.click(screen.getByRole("button", { name: appI18n.t("chat.picker.decline") }));
     await waitFor(() => {
       expect(view.answer).toHaveBeenCalledTimes(1);
@@ -88,7 +157,7 @@ it("shows original batch navigation while the remaining questions are still arri
   await waitFor(() => {
     expect(view.handlers).toHaveLength(1);
   });
-  act(() =>
+  await act(async () =>
     view.handlers[0]?.onEvent({
       sequence: 1,
       kind: "hydration",
@@ -102,7 +171,7 @@ it("shows original batch navigation while the remaining questions are still arri
   expect(screen.getByRole("button", { name: appI18n.t("chat.picker.next") })).toBeDisabled();
   const first = screen.getAllByRole("radio")[0];
   if (first === undefined) throw new Error("Question must offer an answer.");
-  await userEvent.setup().click(first);
+  await userEvent.setup({ delay: null }).click(first);
   expect(view.answer).not.toHaveBeenCalled();
   view.unmount();
 });
@@ -114,14 +183,14 @@ it("keeps navigation for a five-question batch when four questions are answered"
   await waitFor(() => {
     expect(view.handlers).toHaveLength(1);
   });
-  act(() =>
+  await act(async () =>
     view.handlers[0]?.onEvent({
       sequence: 1,
       kind: "hydration",
       payload: { ...hydration(), PendingPrompts: prompts.map((prompt) => ({ state: "pending", prompt })) },
     }),
   );
-  const user = userEvent.setup();
+  const user = userEvent.setup({ delay: null });
   for (let index = 0; index < 4; index += 1) {
     expect(
       await screen.findByText(appI18n.t("chat.picker.position", { current: index + 1, count: 5 })),
@@ -129,6 +198,13 @@ it("keeps navigation for a five-question batch when four questions are answered"
     const first = screen.getAllByRole("radio")[0];
     if (first === undefined) throw new Error("Question must offer an answer.");
     await user.click(first);
+    if (index === 0) {
+      await user.keyboard("{ArrowLeft}");
+      expect(
+        screen.getByText(appI18n.t("chat.picker.position", { current: 1, count: 5 })),
+      ).toBeInTheDocument();
+      await user.keyboard("{ArrowRight}");
+    }
   }
   expect(screen.getByText(appI18n.t("chat.picker.position", { current: 5, count: 5 }))).toBeInTheDocument();
   expect(screen.getByRole("button", { name: appI18n.t("chat.picker.previous") })).toBeInTheDocument();
@@ -147,14 +223,14 @@ it("declines the current prompt from composer actions without stopping the run a
   await waitFor(() => {
     expect(view.handlers).toHaveLength(1);
   });
-  act(() =>
+  await act(async () =>
     view.handlers[0]?.onEvent({
       sequence: 1,
       kind: "hydration",
       payload: { ...hydration(), PendingPrompts: prompts.map((prompt) => ({ state: "pending", prompt })) },
     }),
   );
-  const user = userEvent.setup();
+  const user = userEvent.setup({ delay: null });
   const decline = await screen.findByRole("button", { name: appI18n.t("chat.picker.decline") });
   expect(screen.getAllByRole("button", { name: appI18n.t("chat.picker.decline") })).toHaveLength(1);
   expect(screen.queryByRole("button", { name: appI18n.t("chatComposer.stop") })).not.toBeInTheDocument();
@@ -208,7 +284,7 @@ it("holds busy Send readonly until acceptance during compaction, then allows con
       },
     });
   });
-  const user = userEvent.setup();
+  const user = userEvent.setup({ delay: null });
   const editor = await screen.findByRole("textbox");
   await user.type(editor, "steer during compaction");
   await user.click(screen.getByRole("button", { name: appI18n.t("chatComposer.send") }));
@@ -246,8 +322,9 @@ it("keeps streamed output and drafts usable when reviewer suggestions are follow
       expect(view.client.isFetching()).toBe(0);
     });
     const editor = await screen.findByRole("textbox");
-    const user = userEvent.setup();
-    await user.type(editor, "Keep this draft");
+    const user = userEvent.setup({ delay: null });
+    await user.click(editor);
+    await user.paste("Keep this draft");
     await act(async () => {
       view.handlers[0]?.onEvent({
         sequence: 1,
@@ -255,12 +332,15 @@ it("keeps streamed output and drafts usable when reviewer suggestions are follow
         payload: {
           ...hydration(),
           TailSegment: { OlderCursor: null, HasMoreAbove: false, Entries: [row(1)] },
-          ActiveAssistant: {
-            StepID: prompt.stepID,
-            StreamID: "stream",
-            Phase: "commentary",
-            Text: "Current response",
-          },
+          ActiveAssistants: [
+            {
+              StepID: prompt.stepID,
+              StreamID: "stream",
+              Phase: "commentary",
+              Text: "Current response",
+              SourceState: "streaming",
+            },
+          ],
         },
       });
     });
@@ -344,7 +424,7 @@ function ContextualWorktrees() {
           <WorktreeBrowser
             onOpenSession={vi.fn()}
             projectID={sessionTarget.projectID}
-            sessionID={sessionTarget.sessionID}
+            chat={createTestWorktreeBinding({ kind: "session", ...sessionTarget })}
             navigator={navigator}
             onCreate={vi.fn()}
             onSwitch={vi.fn()}
@@ -357,9 +437,13 @@ function ContextualWorktrees() {
 }
 
 it("keeps transcript and composer usable through a sidebar-owned Worktree refresh failure", async () => {
+  const notice = vi.spyOn(ui, "showStatusToast").mockImplementation(() => undefined);
+  onTestFinished(() => {
+    notice.mockRestore();
+  });
   const view = sessionWithPrompts(undefined, { kind: "session", ...sessionTarget }, <ContextualWorktrees />);
   const list = vi.spyOn(view.services.api, "listWorktrees");
-  const user = userEvent.setup();
+  const user = userEvent.setup({ delay: null });
   await user.type(screen.getByRole("textbox"), "retained input");
   await waitFor(() => {
     expect(view.client.isFetching()).toBe(0);
@@ -378,20 +462,26 @@ it("keeps transcript and composer usable through a sidebar-owned Worktree refres
   await waitFor(() => {
     expect(view.client.isFetching()).toBe(0);
   });
+  const noticesBeforeRefresh = notice.mock.calls.length;
   list.mockRejectedValueOnce(new Error("sidebar read unavailable"));
   await user.click(screen.getByRole("button", { name: appI18n.t("chat.worktree.refresh") }));
-  expect(await screen.findByTestId("error-state")).toBeInTheDocument();
+  await waitFor(() => {
+    expect(notice).toHaveBeenCalledTimes(noticesBeforeRefresh + 1);
+  });
+  expect(screen.queryByTestId("error-state")).not.toBeInTheDocument();
   expect(screen.getByRole("textbox")).toHaveValue("retained input");
   expect(screen.getByText("Message 1")).toBeInTheDocument();
   const calls = list.mock.calls.length;
-  await user.click(screen.getByRole("button", { name: appI18n.t("app.retry") }));
+  await user.click(screen.getByRole("button", { name: appI18n.t("chat.worktree.refresh") }));
   await waitFor(() => {
-    expect(screen.queryByTestId("error-state")).not.toBeInTheDocument();
+    expect(view.client.isFetching()).toBe(0);
   });
   expect(list).toHaveBeenCalledTimes(calls + 1);
   list.mockRejectedValueOnce(new Error("sidebar failed again"));
   await user.click(screen.getByRole("button", { name: appI18n.t("chat.worktree.refresh") }));
-  expect(await screen.findByTestId("error-state")).toBeInTheDocument();
+  await waitFor(() => {
+    expect(notice).toHaveBeenCalledTimes(noticesBeforeRefresh + 2);
+  });
   await user.click(screen.getByRole("button", { name: "Toggle contextual Worktrees" }));
   expect(screen.getByRole("textbox")).toHaveValue("retained input");
   expect(screen.queryByTestId("error-state")).not.toBeInTheDocument();
@@ -400,7 +490,7 @@ it("keeps transcript and composer usable through a sidebar-owned Worktree refres
 it("keeps a failed Chat Worktree-label read owned by Chat through targeted Retry", async () => {
   const view = sessionWithPrompts();
   const list = vi.spyOn(view.services.api, "listWorktrees");
-  const user = userEvent.setup();
+  const user = userEvent.setup({ delay: null });
   await user.type(screen.getByRole("textbox"), "preserved label draft");
   await waitFor(() => {
     expect(view.client.isFetching()).toBe(0);
@@ -426,7 +516,7 @@ it("keeps a failed Chat Worktree-label read owned by Chat through targeted Retry
 it("keeps the opening editor usable and delays its one control indicator", async () => {
   vi.useFakeTimers();
   try {
-    const services = createTestServices([]);
+    const services = createTestServices([workspaceWorktreeBrowserFixtureRoute()]);
     const loading = deferred<ChatSettingsRead>();
     vi.spyOn(services.api.chat, "getSettings").mockReturnValue(loading.promise);
     vi.spyOn(services.api.chat, "getCommandCatalog").mockResolvedValue([]);
@@ -458,7 +548,7 @@ it("keeps the opening editor usable and delays its one control indicator", async
 it("does not show opening indicators when settings arrive within the reveal delay", async () => {
   vi.useFakeTimers();
   try {
-    const services = createTestServices([]);
+    const services = createTestServices([workspaceWorktreeBrowserFixtureRoute()]);
     const settingsRead = Promise.resolve(catalog);
     vi.spyOn(services.api.chat, "getSettings").mockReturnValue(settingsRead);
     vi.spyOn(services.api.chat, "getCommandCatalog").mockResolvedValue([]);
@@ -487,7 +577,7 @@ it("opens Session editing independently of settings and merges the late saved dr
     vi.spyOn(services.api.chat, "getDraft").mockReturnValue(draft.promise);
     vi.spyOn(services.api.chat, "getSettings").mockReturnValue(deferred<ChatSettingsRead>().promise);
   });
-  const user = userEvent.setup();
+  const user = userEvent.setup({ delay: null });
   await user.type(screen.getByRole("textbox"), "new typing");
   expect(screen.getByRole("button", { name: appI18n.t("chatComposer.send") })).toBeDisabled();
   await act(async () => {
@@ -509,7 +599,7 @@ it("blocks parent interaction while Edit is pending and restores its draft after
       ],
     });
   });
-  const user = userEvent.setup();
+  const user = userEvent.setup({ delay: null });
   await user.type(screen.getByRole("textbox"), "parent draft");
   await user.click(await screen.findByRole("button", { name: appI18n.t("chatTranscript.edit") }));
   expect(view.services.api.chat.forkEdit).toHaveBeenCalledWith(expect.objectContaining(sessionTarget), {
@@ -538,7 +628,7 @@ it("keeps the parent draft when child creation succeeds but departure saving fai
       params: { projectId: sessionTarget.projectID, sessionId: sessionID },
     }),
   );
-  const user = userEvent.setup();
+  const user = userEvent.setup({ delay: null });
   await user.type(screen.getByRole("textbox"), "preserve parent");
   vi.spyOn(view.services.api.chat, "persistDraft").mockRejectedValue(new Error("save unavailable"));
   await user.click(await screen.findByRole("button", { name: appI18n.t("chatTranscript.edit") }));
@@ -569,7 +659,7 @@ it("preserves focus, selection and continued typing across successive deliveries
       deferred<Awaited<ReturnType<typeof services.api.chat.getTranscriptPage>>>().promise,
     );
   }, opening);
-  const user = userEvent.setup();
+  const user = userEvent.setup({ delay: null });
   const send = () => screen.getByRole("button", { name: appI18n.t("chatComposer.send") });
   // Populate setup drafts in one input operation; only the final keystroke
   // exercises selection replacement after the asynchronous deliveries.
@@ -647,12 +737,12 @@ it("preserves focus, selection and continued typing across successive deliveries
 
 it("retains committed history and input during explicit observation Retry without replay", async () => {
   const view = sessionWithPrompts();
-  const user = userEvent.setup();
+  const user = userEvent.setup({ delay: null });
   await user.type(screen.getByRole("textbox"), "unsent");
   await waitFor(() => {
     expect(view.handlers).toHaveLength(1);
   });
-  act(() =>
+  await act(async () =>
     view.handlers[0]?.onEvent({
       sequence: 1,
       kind: "hydration",
@@ -664,7 +754,7 @@ it("retains committed history and input during explicit observation Retry withou
   );
   const priorRows = screen.getAllByText("Message 1");
   const failure = new Error("observation lost");
-  act(() => view.handlers[0]?.onError(failure));
+  await act(async () => view.handlers[0]?.onError(failure));
   const finalRow = within(screen.getByRole("list")).getAllByRole("listitem").at(-1);
   if (finalRow === undefined) throw new Error("Expected an inline transcript error.");
   expect(within(finalRow).getByText(failure.message)).toBeInTheDocument();
@@ -693,7 +783,7 @@ it("retries the failed opening page and observation independently once per activ
   await waitFor(() => {
     expect(pageRetry).toBeEnabled();
   });
-  const user = userEvent.setup();
+  const user = userEvent.setup({ delay: null });
   await user.type(screen.getByRole("textbox"), "keep input");
   await user.click(pageRetry);
   await waitFor(() => {
@@ -769,7 +859,7 @@ it("shows a newly arriving question in the open Chat without a notification clic
     view.handlers[0]?.onEvent({ sequence: 1, kind: "hydration", payload: hydration() });
   });
   const editor = screen.getByRole("textbox");
-  const user = userEvent.setup();
+  const user = userEvent.setup({ delay: null });
   await user.type(editor, "unsent draft");
   await act(async () => {
     view.handlers[0]?.onEvent({
@@ -815,49 +905,21 @@ it("shows every accepted Pending Work item and restores only a discarded item", 
   const last = accepted.at(-1);
   const button = discard.at(-1);
   if (last === undefined || button === undefined) throw new Error("Missing accepted item.");
-  await userEvent.setup().click(button);
+  const editor = screen.getByRole<HTMLTextAreaElement>("textbox");
+  await userEvent.setup({ delay: null }).click(button);
   await waitFor(() => {
-    expect(screen.getByRole("textbox")).toHaveValue(last.canonicalInput);
-  });
-  await waitFor(() => {
-    expect(button).not.toBeInTheDocument();
+    expect(editor.value).toBe(last.canonicalInput);
+    expect(button.isConnected).toBe(false);
   });
   expect(screen.getAllByRole("button", { name: appI18n.t("chatComposer.discard") })).toHaveLength(104);
   view.unmount();
 });
 
-it.each(["radio", "label"] as const)(
-  "confirms an option with one %s click when commentary is empty",
-  async (surface) => {
-    const view = sessionWithPrompts();
-    const prompt = question("quick-answer", { recommendedOptionIndex: 1 });
-    await waitFor(() => {
-      expect(view.handlers).toHaveLength(1);
-    });
-    await act(async () => {
-      view.handlers[0]?.onEvent({
-        sequence: 1,
-        kind: "hydration",
-        payload: { ...hydration(), PendingPrompts: [{ state: "pending", prompt }] },
-      });
-    });
-    const option = await screen.findByRole("radio", { name: "one" });
-    await userEvent.setup().click(surface === "radio" ? option : screen.getByText("one"));
-    await waitFor(() => {
-      expect(view.answer).toHaveBeenCalledTimes(1);
-    });
-    expect(view.answer.mock.calls[0]?.[0].entries).toMatchObject([
-      { selectedOptionNumber: 1, freeform: null },
-    ]);
-    view.unmount();
-  },
-);
-
 it.each(["enter", "send"] as const)(
   "Neither focuses commentary and waits for explicit %s",
   async (method) => {
     const view = sessionWithPrompts();
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     await user.type(screen.getByRole("textbox"), "unsent message draft");
     const prompt = question("neither-test");
     await waitFor(() => {
@@ -899,38 +961,6 @@ it.each(["enter", "send"] as const)(
   },
 );
 
-it("protects typed commentary even for the preselected recommendation and resets protection after more typing", async () => {
-  const view = sessionWithPrompts();
-  const prompt = question("recommended-test", { recommendedOptionIndex: 1 });
-  await waitFor(() => {
-    expect(view.handlers).toHaveLength(1);
-  });
-  await act(async () => {
-    view.handlers[0]?.onEvent({
-      sequence: 1,
-      kind: "hydration",
-      payload: { ...hydration(), PendingPrompts: [{ state: "pending", prompt }] },
-    });
-  });
-  const user = userEvent.setup();
-  const field = await screen.findByRole("textbox", { name: appI18n.t("task.commentary") });
-  const option = screen.getByRole("radio", { name: "one" });
-  await user.type(field, "still writing");
-  await user.click(option);
-  expect(view.answer).not.toHaveBeenCalled();
-  await user.type(field, " commentary");
-  await user.click(option);
-  expect(view.answer).not.toHaveBeenCalled();
-  await user.click(option);
-  await waitFor(() => {
-    expect(view.answer).toHaveBeenCalledTimes(1);
-  });
-  expect(view.answer.mock.calls[0]?.[0].entries).toMatchObject([
-    { selectedOptionNumber: 1, freeform: "still writing commentary" },
-  ]);
-  view.unmount();
-});
-
 it("preserves failed answer diagnostics separately while retaining answers for explicit resubmission", async () => {
   const failure = new RpcError({
     code: "internal_failure",
@@ -942,21 +972,24 @@ it("preserves failed answer diagnostics separately while retaining answers for e
   await waitFor(() => {
     expect(view.handlers).toHaveLength(1);
   });
-  act(() =>
+  await act(async () =>
     view.handlers[0]?.onEvent({
       sequence: 1,
       kind: "hydration",
       payload: { ...hydration(), PendingPrompts: [{ state: "pending", prompt }] },
     }),
   );
-  const user = userEvent.setup();
+  const user = userEvent.setup({ delay: null });
   await user.type(
     await screen.findByRole("textbox", { name: appI18n.t("task.commentary") }),
     "retained answer",
   );
-  await user.click(screen.getByRole("radio", { name: "one" }));
+  const option = screen.getByRole("radio", { name: "one" });
+  await user.click(option);
   expect(view.answer).not.toHaveBeenCalled();
-  await user.click(screen.getByRole("radio", { name: "one" }));
+  await user.click(option);
+  expect(view.answer).not.toHaveBeenCalled();
+  await user.dblClick(option);
   await waitFor(() => {
     expect(view.answer).toHaveBeenCalledTimes(1);
   });
@@ -989,17 +1022,16 @@ it("retains pending prompt answers and commentary through a Settings read failur
   await waitFor(() => {
     expect(view.handlers).toHaveLength(1);
   });
-  act(() =>
+  await act(async () =>
     view.handlers[0]?.onEvent({
       sequence: 1,
       kind: "hydration",
       payload: { ...hydration(), PendingPrompts: prompts.map((prompt) => ({ state: "pending", prompt })) },
     }),
   );
-  const user = userEvent.setup();
+  const user = userEvent.setup({ delay: null });
   await user.type(await screen.findByRole("textbox", { name: appI18n.t("task.commentary") }), "first answer");
-  await user.click(screen.getByRole("radio", { name: "one" }));
-  await user.click(screen.getByRole("radio", { name: "one" }));
+  await user.dblClick(screen.getByRole("radio", { name: "one" }));
   await user.click(screen.getByRole("button", { name: appI18n.t("chat.picker.decline") }));
   await user.type(screen.getByRole("textbox", { name: appI18n.t("task.commentary") }), "last draft");
   view.settings.mockRejectedValueOnce(new Error("offline"));
@@ -1010,8 +1042,10 @@ it("retains pending prompt answers and commentary through a Settings read failur
   await user.click(screen.getByRole("button", { name: appI18n.t("app.retry") }));
   expect(await screen.findByDisplayValue("last draft")).toBeInTheDocument();
   expect(view.answer).not.toHaveBeenCalled();
-  await user.click(screen.getByRole("radio", { name: "two" }));
-  await user.click(screen.getByRole("radio", { name: "two" }));
+  const lastOption = screen.getByRole("radio", { name: "two" });
+  await user.click(lastOption);
+  expect(view.answer).not.toHaveBeenCalled();
+  await user.dblClick(lastOption);
   await waitFor(() => {
     expect(view.answer).toHaveBeenCalledTimes(1);
   });
@@ -1033,21 +1067,24 @@ it("keeps an admitted prompt submission pending through Pending Work read recove
   await waitFor(() => {
     expect(view.handlers).toHaveLength(1);
   });
-  act(() =>
+  await act(async () =>
     view.handlers[0]?.onEvent({
       sequence: 1,
       kind: "hydration",
       payload: { ...hydration(), PendingPrompts: [{ state: "pending", prompt }] },
     }),
   );
-  const user = userEvent.setup();
+  const user = userEvent.setup({ delay: null });
   await user.type(
     await screen.findByRole("textbox", { name: appI18n.t("task.commentary") }),
     "approval commentary",
   );
   const option = approvalDecisionLabel("allow_once", appI18n.t);
-  await user.click(screen.getByRole("radio", { name: option }));
-  await user.click(screen.getByRole("radio", { name: option }));
+  const decision = screen.getByRole("radio", { name: option });
+  expect(decision.getAttribute("aria-checked")).toBe("false");
+  await user.click(decision);
+  expect(view.answer).not.toHaveBeenCalled();
+  await user.dblClick(decision);
   await waitFor(() => {
     expect(view.answer).toHaveBeenCalledTimes(1);
   });

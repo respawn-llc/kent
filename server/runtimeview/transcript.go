@@ -1,16 +1,12 @@
 package runtimeview
 
 import (
-	"core/server/runtime"
-	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
+	"core/server/agentruntime"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/runtimeids"
-	"core/shared/textutil"
 )
 
-const RecentTailEntryLimit = 500
-
-func TranscriptPageFromSegment(sessionID string, sessionName *string, freshness runtimepb.ConversationFreshness, page runtime.TranscriptSegmentPage, identities map[runtimeids.SessionID]runtimeids.SessionIdentity) (*transcriptpb.Page, error) {
+func TranscriptPageFromSegment(sessionID string, page runtime.TranscriptSegmentPage, identities map[runtimeids.SessionID]runtimeids.SessionIdentity) (*transcriptpb.Page, error) {
 	segment, err := TranscriptTailSegmentFromSegment(page, identities)
 	if err != nil {
 		return nil, err
@@ -24,8 +20,6 @@ func TranscriptPageFromSegment(sessionID string, sessionName *string, freshness 
 	}
 	return &transcriptpb.Page{
 		SessionId:               sessionID,
-		SessionName:             textutil.Pointer(sessionName),
-		ConversationFreshness:   freshness,
 		OlderCursor:             segment.OlderCursor,
 		HasMoreAbove:            segment.HasMoreAbove,
 		NewerCursor:             transcriptCursor(page.HasMoreBelow, page.NewerCursor),

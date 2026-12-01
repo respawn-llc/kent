@@ -1,3 +1,15 @@
+export { ValidationErrorCode } from "@app/server-api-contract/gen/kent/api/workflow_definition/workflow_definition_pb";
+export { MovePreviewBlocker } from "@app/server-api-contract/gen/kent/api/workflow_task/lifecycle_pb";
+export {
+  assertSpeechSize,
+  SpeechFailure,
+  SpeechOperationError,
+  SpeechTransportError,
+  type SpeechAvailable,
+  type SpeechEncoding,
+  type SpeechResult,
+  type SpeechFailureKind,
+} from "./speech";
 export type { ApiService, ApiSubscription } from "./apiService";
 export { projectUpdateViolations } from "./projectValidation";
 export { taskCreateTitleViolations } from "./taskValidation";
@@ -9,7 +21,7 @@ export type {
 } from "./subscriptionUsage";
 export { SubscriptionReadError } from "./subscriptionUsage";
 export { sessionDisplayID, sessionDisplayTitle } from "./sessionIdentity";
-export type { DesktopProcess } from "./processes";
+export type { DesktopProcess, ProcessScope } from "./processes";
 export type {
   ChatSettingsAgent,
   ChatSettingsAgentChoice,
@@ -56,8 +68,8 @@ export type {
   ChatSettingsTarget,
   ChatTranscriptCompletion,
   ChatTranscriptCommittedRow,
-  ChatTranscriptHandler,
-  ChatGoalObservationHandler,
+  ChatTranscriptObservation,
+  ChatGoalStreamObservation,
   ChatGoal,
   ChatGoalSetResult,
   ChatGoalSetTarget,
@@ -162,6 +174,7 @@ export {
   CreateTargetResolutionKind,
   SelectorErrorKind,
 } from "@app/server-api-contract/gen/kent/api/worktree/worktree_pb";
+export type { BranchCleanupOutcome } from "@app/server-api-contract/gen/kent/api/worktree/worktree_pb";
 export { WorktreeError, hasDeletableWorktreeBranch } from "./clientWorktree";
 export type { WorktreeErrorDetail } from "./clientWorktree";
 export { workflowIDSchema } from "./schemas/workflowID";
@@ -207,6 +220,7 @@ export type {
   CreatedTaskSummary,
   OffsetPage,
   TaskDetail,
+  TaskDeleteResponse,
   TaskDependencies,
   TaskDependencyAddAvailability,
   TaskDependencyDirection,
@@ -221,7 +235,6 @@ export type {
   TaskMoveApplied,
   TaskMoveNoOp,
   TaskMoveResponse,
-  TaskMovePreviewBlocker,
   TaskMovePreviewChoice,
   TaskMovePreviewResponse,
   TaskMoveRequiredValue,

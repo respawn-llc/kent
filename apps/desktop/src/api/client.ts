@@ -1,4 +1,5 @@
 import type { AttentionNotificationLifecycle } from "./attentionNotifications";
+import { speechAvailability } from "./speech";
 import type * as Stream from "effect/Stream";
 import { attentionNotifications } from "./attentionNotificationSubscription";
 import { create } from "@app/server-api-contract";
@@ -9,7 +10,7 @@ import {
 } from "@app/server-api-contract/gen/kent/api/server/server_pb";
 import type { ApiService, ApiSubscription } from "./apiService";
 import type { ChatApi } from "./chat";
-import type { ChatSessionTarget } from "./chatTypes";
+import type { ProcessScope } from "./processes";
 import { createChatApi } from "./chat";
 import { listSessionPage as listSessionCatalogPage } from "./clientCatalog";
 import * as attention from "./clientAttention";
@@ -63,6 +64,7 @@ import type {
   TaskAttention,
   TaskComment,
   TaskDetail,
+  TaskDeleteResponse,
   TaskDependencyDirection,
   TaskDependencyListResponse,
   TaskDependencyMutationResponse,
@@ -116,13 +118,14 @@ export class ApiClient implements ApiService {
   }
 
   readonly chat: ChatApi;
+  speechAvailability = async () => speechAvailability(this.#transport);
   getSubscriptionConnections = async () => subscriptionUsage.getSubscriptionConnections(this.#transport);
   getSubscriptionBinding = async (sessionID: string) =>
     subscriptionUsage.getSubscriptionBinding(this.#transport, sessionID);
   getSubscriptionUsage = async (connectionID: string) =>
     subscriptionUsage.getSubscriptionUsage(this.#transport, connectionID);
 
-  observeProcesses = (target: ChatSessionTarget) => processes.observeProcesses(this.#transport, target);
+  observeProcesses = (target: ProcessScope) => processes.observeProcesses(this.#transport, target);
   killProcess = async (processID: string) => processes.killProcess(this.#transport, processID);
 
   async getReadiness(): Promise<ServerReadiness> {
@@ -220,7 +223,7 @@ export class ApiClient implements ApiService {
 
   async createAndLinkWorkflowToProject(
     input: WorkflowCreateAndLinkInput,
-  ): Promise<Readonly<{ workflow: WorkflowRecord; link: ProjectWorkflowLink }>> {
+  ): Promise<Readonly<{ workflow: WorkflowRecord }>> {
     return workflow.createAndLinkWorkflowToProject(this.#transport, input);
   }
 
@@ -346,8 +349,8 @@ export class ApiClient implements ApiService {
     return taskLifecycle.approveApproval(this.#transport, approvalID);
   }
 
-  async deleteTask(taskID: string): Promise<void> {
-    await taskLifecycle.deleteTask(this.#transport, taskID);
+  async deleteTask(taskID: string): Promise<TaskDeleteResponse> {
+    return taskLifecycle.deleteTask(this.#transport, taskID);
   }
 
   async getTask(taskID: string): Promise<TaskDetail> {
@@ -401,33 +404,32 @@ export class ApiClient implements ApiService {
   }
 
   getWorktreeStatus = async (sessionID: string) => worktree.getWorktreeStatus(this.#transport, sessionID);
-  listWorktrees = async (sessionID: string) => worktree.listWorktrees(this.#transport, sessionID);
+  listWorktrees = async (scope: worktreeModels.WorktreeScope) =>
+    worktree.listWorktrees(this.#transport, scope);
   resolveWorktreeSelector = async (sessionID: string, selector: string) =>
     worktree.resolveWorktreeSelector(this.#transport, sessionID, selector);
-  resolveWorktreeCreateTarget = async (sessionID: string, target: string) =>
-    worktree.resolveWorktreeCreateTarget(this.#transport, sessionID, target);
-  previewWorktreeDelete = async (sessionID: string, selector: string) =>
-    worktree.previewWorktreeDelete(this.#transport, sessionID, selector);
+  resolveWorktreeCreateTarget = async (scope: worktreeModels.WorktreeScope, target: string) =>
+    worktree.resolveWorktreeCreateTarget(this.#transport, scope, target);
+  previewWorktreeDelete = async (scope: worktreeModels.WorktreeScope, selector: string) =>
+    worktree.previewWorktreeDelete(this.#transport, scope, selector);
   createWorktree = async (input: worktreeModels.WorktreeCreateInput) =>
     worktree.createWorktree(this.#transport, input);
   switchWorktree = async (sessionID: string, operation: worktreeModels.WorktreeTransition) =>
     worktree.switchWorktree(this.#transport, sessionID, operation);
   deleteWorktree = async (
-    sessionID: string,
+    scope: worktreeModels.WorktreeScope,
     preview: worktreeModels.WorktreeDeletePreview,
     confirmation: worktreeModels.WorktreeDeleteConfirmationChoice,
-  ) => worktree.deleteWorktree(this.#transport, sessionID, preview, confirmation);
+  ) => worktree.deleteWorktree(this.#transport, scope, preview, confirmation);
   subscribeWorktreeSetup = (setupOperationID: SetupOperationID, handler: WorktreeSetupEventHandler) =>
     subscribeWorktreeSetup(this.#transport, setupOperationID, handler);
 }
 
 function projectReadiness(readiness: Readiness): ServerReadiness {
   return {
+    globalConfigPath: readiness.globalConfigPath ?? null,
     ready: readiness.ready,
-    serverID: readiness.serverId,
-    serverVersion: readiness.serverVersion,
     protocolVersion: readiness.protocolVersion,
-    endpoint: readiness.endpoint,
     subagentRoles: readiness.subagentRoles.map((role) => ({ name: role.name })),
     causes: readiness.causes.map((cause) => ({
       code: cause.code,

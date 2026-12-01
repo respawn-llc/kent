@@ -5,7 +5,7 @@ import (
 	"net/url"
 	"strings"
 
-	"core/server/session"
+	"core/server/sessionstore"
 	"core/shared/config"
 	"core/shared/textutil"
 )
@@ -60,6 +60,7 @@ func (variant ProviderVariantContract) capabilitiesWithOverride(override *Provid
 		caps = *override
 	}
 	caps.SupportsNativeThinkingUpdates = variant.Capabilities.SupportsNativeThinkingUpdates
+	caps.SupportsSpeechToText = variant.Speech != nil
 	caps.ReasoningType = textutil.Pointer(variant.ReasoningType)
 	return caps
 }
@@ -86,6 +87,17 @@ func ResolveConnectionVariant(connection config.ProviderConnection) (ProviderVar
 		if !ok {
 			return ProviderVariantRegistration{}, fmt.Errorf("unregistered connection protocol %q", connection.Protocol)
 		}
+		return registration, nil
+	case config.ConnectionDeepSeekAPIKey:
+		registration, ok := lookupProviderVariantContract(string(connection.Protocol))
+		if !ok {
+			return ProviderVariantRegistration{}, fmt.Errorf("unregistered connection protocol %q", connection.Protocol)
+		}
+		base, err := config.DeepSeekBase(connection.Endpoint)
+		if err != nil {
+			return ProviderVariantRegistration{}, err
+		}
+		registration.Variant.BaseURL = textutil.Value(base)
 		return registration, nil
 	}
 	rawURL := ""

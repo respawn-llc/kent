@@ -4,7 +4,6 @@ import (
 	"context"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"errors"
-	"io"
 	"os"
 	"strings"
 	"sync"
@@ -13,13 +12,8 @@ import (
 	"core/shared/apicontract"
 	"core/shared/lifecyclecontract"
 	"core/shared/protoapi"
-	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	"core/shared/serverapi"
 )
-
-type goalSetClient interface {
-	SetGoal(context.Context, *runtimepb.GoalSetRequest) (*runtimepb.GoalSetSuccess, error)
-}
 
 type sessionUISource interface {
 	SessionUIClients() sessionUIClients
@@ -31,15 +25,16 @@ type sessionUIClients struct {
 	ProcessViews           apicontract.ProcessViewService
 	PromptControl          apicontract.PromptControlService
 	RuntimeControls        apicontract.RuntimeControlService
+	RuntimeLiveControls    apicontract.RuntimeLiveControlService
+	PendingWork            apicontract.RuntimePendingWorkService
 	ChatMutations          apicontract.ChatMutationService
-	GoalSet                goalSetClient
 	ChatSettings           apicontract.ChatSettingsService
 	SessionTranscript      apicontract.SessionTranscriptService
 	SessionViews           apicontract.SessionViewService
 	Worktrees              apicontract.WorktreeService
 }
 
-func prepareSharedRuntime(ctx context.Context, source sessionUISource, plan sessionLaunchPlan, diagnosticWriter io.Writer, startLogLine string) (*runtimeLaunchPlan, error) {
+func prepareSharedRuntime(ctx context.Context, source sessionUISource, plan sessionLaunchPlan) (*runtimeLaunchPlan, error) {
 	if source == nil {
 		return nil, errors.New("server is required")
 	}
@@ -47,8 +42,6 @@ func prepareSharedRuntime(ctx context.Context, source sessionUISource, plan sess
 	if clients.SessionTranscript == nil {
 		return nil, errors.New("session transcript service is required")
 	}
-	_ = diagnosticWriter
-	_ = startLogLine
 	wiring, stopTranscriptEvents, err := prepareSharedRuntimeWiring(
 		ctx,
 		clients,
@@ -74,30 +67,11 @@ func prepareSharedRuntimeWiring(
 	clients sessionUIClients,
 	plan sessionLaunchPlan,
 ) (*runtimeWiring, func(), error) {
-	toolIDs := make([]string, len(plan.EnabledTools))
-	for index, id := range plan.EnabledTools {
-		toolIDs[index] = string(id)
-	}
-	preparation, err := protoapi.SessionRuntimePreparationToProto(serverapi.SessionRuntimePreparationOptions{
-		ConnectionScope: plan.ConnectionScope,
-		ActiveSettings:  plan.ActiveSettings, EnabledToolIDs: toolIDs,
-		QuestionsEnabled: &plan.QuestionsEnabled, AutoCompactionEnabled: &plan.AutoCompactionEnabled,
-		ThinkingOverrideExplicit: plan.ThinkingOverrideExplicit,
-		AgentSelection:           plan.ActivationAgentSelection, ExplicitToolSelection: plan.ExplicitToolSelection,
-		Source: plan.Source,
-	})
+	invocation, err := protoapi.RunPromptOverridesToProto(plan.Invocation)
 	if err != nil {
 		return nil, nil, err
 	}
-	runtimeClient := newUIRuntimeClientWithReads(
-		plan.SessionID,
-		clients.SessionViews,
-		clients.RuntimeControls,
-		clients.GoalSet,
-		clients.ChatSettings,
-	).(*sessionRuntimeClient)
-	runtimeClient.chatMutations = clients.ChatMutations
-	runtimeClient.preparation = preparation
+	runtimeClient := newUIRuntimeClientWithReads(plan.SessionID, clients.SessionViews).(*sessionRuntimeClient)
 	terminalFocus := newTerminalFocusState()
 	initialLifecycleContext := lifecyclecontract.Context{}
 	if len(plan.ClientLifecycleCommand) > 0 {
@@ -118,9 +92,9 @@ func prepareSharedRuntimeWiring(
 	}
 	var transcriptStream ongoingTranscriptEventStream
 	if lifecycleProxy != nil {
-		transcriptStream = startSessionTranscriptEvents(ctx, plan.SessionID, subscribeTranscript, lifecycleProxy.AcceptTranscript)
+		transcriptStream = startSessionTranscriptEvents(ctx, plan.SessionID, clients.SessionViews.GetSessionTranscriptPage, subscribeTranscript, lifecycleProxy.AcceptTranscript)
 	} else {
-		transcriptStream = startSessionTranscriptEvents(ctx, plan.SessionID, subscribeTranscript)
+		transcriptStream = startSessionTranscriptEvents(ctx, plan.SessionID, clients.SessionViews.GetSessionTranscriptPage, subscribeTranscript)
 	}
 	transcriptEvents := transcriptStream.Events
 	eventDispatcher := newUIEventDispatcher(transcriptEvents)
@@ -136,11 +110,18 @@ func prepareSharedRuntimeWiring(
 		}
 		return strings.TrimSpace(*plan.SessionTitle)
 	}, terminalFocus.FocusedForAttention)
-	var queueHook turnQueueHook = notificationHooks
+	var completionSink taskCompletionSink
 	if lifecycleProxy != nil {
-		queueHook = newTurnQueueHooks(notificationHooks, lifecycleProxy)
+		completionSink = lifecycleProxy
 	}
+	queueHook := newTurnQueueHooks(notificationHooks, completionSink)
 	wiring := &runtimeWiring{
+		chatMutations:          clients.ChatMutations,
+		chatSettings:           clients.ChatSettings,
+		controls:               clients.RuntimeControls,
+		liveControls:           clients.RuntimeLiveControls,
+		pendingWork:            clients.PendingWork,
+		invocation:             invocation,
 		attentionNotifications: clients.AttentionNotifications,
 		eventDispatcher:        eventDispatcher,
 		requestTranscriptOpen:  requestTranscriptOpen,

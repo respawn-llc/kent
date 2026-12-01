@@ -10,7 +10,6 @@ import (
 	"core/shared/apicontract"
 	"core/shared/clientui"
 	connectionpb "core/shared/protoapi/gen/kent/api/connection"
-	projectpb "core/shared/protoapi/gen/kent/api/project"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
@@ -48,17 +47,22 @@ func (g *Gateway) resolveAttachedProjectWorkspace(ctx context.Context, request *
 		}
 		return binding.WorkspaceID, strings.TrimSpace(binding.CanonicalRoot), nil
 	case *connectionpb.AttachProjectRequest_WorkspaceRoot:
-		resolved, err := g.deps.ProjectViewClient().ResolveProjectPath(ctx, &projectpb.ResolvePathRequest{Path: workspace.WorkspaceRoot})
+		store := g.deps.MetadataStore()
+		resolution, err := store.ResolveProjectWorkspacePath(ctx, request.ProjectId, workspace.WorkspaceRoot)
 		if err != nil {
 			return "", "", err
 		}
-		if resolved.Binding == nil {
-			return "", "", errors.Join(serverapi.ErrWorkspaceNotRegistered, fmt.Errorf("workspace %q is not registered", resolved.CanonicalRoot))
+		switch resolution.Kind {
+		case metadata.ProjectWorkspacePathUnregistered:
+			return "", "", errors.Join(
+				serverapi.ErrWorkspaceNotRegistered,
+				fmt.Errorf("workspace %q is not attached to project %q", resolution.CanonicalRoot, request.ProjectId),
+			)
+		case metadata.ProjectWorkspacePathWorkspace, metadata.ProjectWorkspacePathWorktree:
+			return resolution.Binding.WorkspaceID, strings.TrimSpace(resolution.Binding.CanonicalRoot), nil
+		default:
+			return "", "", fmt.Errorf("invalid Project Workspace path resolution kind %d", resolution.Kind)
 		}
-		if strings.TrimSpace(resolved.Binding.ProjectId) != request.ProjectId {
-			return "", "", fmt.Errorf("workspace %q is not bound to project %q", resolved.Binding.CanonicalRoot, request.ProjectId)
-		}
-		return strings.TrimSpace(resolved.Binding.WorkspaceId), strings.TrimSpace(resolved.Binding.CanonicalRoot), nil
 	default:
 		return "", "", errors.New("AttachProject workspace selection is invalid")
 	}
@@ -81,9 +85,6 @@ func (g *Gateway) resolveSessionAttachmentTargetWithCapability(
 		}
 	}()
 	trimmedSessionID := strings.TrimSpace(sessionID)
-	if trimmedSessionID == "" {
-		return &worktreepb.SessionExecutionTarget{}, metadata.Binding{}, errors.New("session id is required")
-	}
 	metadataStore := g.deps.MetadataStore()
 	if metadataStore == nil {
 		return &worktreepb.SessionExecutionTarget{}, metadata.Binding{}, errors.New("metadata store is required")
@@ -133,11 +134,6 @@ func (e sessionAttachmentTargetError) Error() string {
 
 func (e sessionAttachmentTargetError) Unwrap() error {
 	return e.cause
-}
-
-func (g *Gateway) resolveSessionAttachment(ctx context.Context, state *connectionState, sessionID string) (metadata.Binding, error) {
-	_, binding, err := g.resolveSessionAttachmentTarget(ctx, state, sessionID)
-	return binding, err
 }
 
 func (g *Gateway) promptCommandWorkspaceRootForState(ctx context.Context, state *connectionState, sessionID *runtimeids.SessionID) (string, error) {

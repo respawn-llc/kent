@@ -2,12 +2,13 @@ package llm
 
 import (
 	"context"
-	"core/server/session"
+	"core/server/sessionstore"
 	"core/shared/clientui"
 	"core/shared/jsoncontract"
 	"core/shared/modelcontract"
+	"core/shared/runtimeids"
 	"core/shared/textutil"
-	"core/shared/transcript"
+	"core/shared/transcriptmodel"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -48,6 +49,7 @@ const (
 	MessageTypeInterruption                   = clientui.MessageTypeInterruption
 	MessageTypeErrorFeedback                  = clientui.MessageTypeErrorFeedback
 	MessageTypeCompactionSoonReminder         = clientui.MessageTypeCompactionSoonReminder
+	MessageTypeIdleResumeReminder             = clientui.MessageTypeIdleResumeReminder
 	MessageTypeHandoffFutureMessage           = clientui.MessageTypeHandoffFutureMessage
 	MessageTypeReviewerFeedback               = clientui.MessageTypeReviewerFeedback
 	MessageTypeBackgroundNotice               = clientui.MessageTypeBackgroundNotice
@@ -68,6 +70,7 @@ const (
 )
 
 type Message struct {
+	NativeResponse       *NativeResponse          `json:"-"`
 	Role                 Role                     `json:"role"`
 	MessageType          *MessageType             `json:"message_type,omitempty"`
 	SourcePath           *string                  `json:"source_path,omitempty"`
@@ -75,7 +78,7 @@ type Message struct {
 	Content              *string                  `json:"content,omitempty"`
 	CompactContent       *string                  `json:"compact_content,omitempty"`
 	Name                 *string                  `json:"name,omitempty"`
-	ToolCallID           *string                  `json:"tool_call_id,omitempty"`
+	ToolCallID           *runtimeids.ToolCallID   `json:"tool_call_id,omitempty"`
 	Phase                *MessagePhase            `json:"phase,omitempty"`
 	BackgroundActivityID *string                  `json:"background_activity_id,omitempty"`
 	BackgroundExitCode   *int                     `json:"background_exit_code,omitempty"`
@@ -141,11 +144,13 @@ type ResponseItem struct {
 	CustomInput          *string                             `json:"custom_input,omitempty"`
 	Output               json.RawMessage                     `json:"output,omitempty"`
 	ReasoningSummary     []ReasoningEntry                    `json:"reasoning_summary,omitempty"`
-	ConfigurationEffort  *string                             `json:"configuration_effort,omitempty"`
-	EncryptedContent     *string                             `json:"encrypted_content,omitempty"`
-	Raw                  json.RawMessage                     `json:"raw,omitempty"`
-	LinkedCallID         *string                             `json:"linked_call_id,omitempty"`
-	LinkKind             *ResponseItemLinkKind               `json:"link_kind,omitempty"`
+	// VerbatimReasoning contains provider reasoning_text parts, never UI summaries.
+	VerbatimReasoning   []string              `json:"-"`
+	ConfigurationEffort *string               `json:"configuration_effort,omitempty"`
+	EncryptedContent    *string               `json:"encrypted_content,omitempty"`
+	Raw                 json.RawMessage       `json:"raw,omitempty"`
+	LinkedCallID        *string               `json:"linked_call_id,omitempty"`
+	LinkKind            *ResponseItemLinkKind `json:"link_kind,omitempty"`
 }
 
 func CloneResponseItems(items []ResponseItem) []ResponseItem {
@@ -188,6 +193,9 @@ func CloneResponseItems(items []ResponseItem) []ResponseItem {
 		if len(item.ReasoningSummary) > 0 {
 			copyItem.ReasoningSummary = append([]ReasoningEntry(nil), item.ReasoningSummary...)
 		}
+		if len(item.VerbatimReasoning) > 0 {
+			copyItem.VerbatimReasoning = append([]string(nil), item.VerbatimReasoning...)
+		}
 		out = append(out, copyItem)
 	}
 	return out
@@ -196,6 +204,10 @@ func CloneResponseItems(items []ResponseItem) []ResponseItem {
 func ItemsFromMessages(messages []Message) []ResponseItem {
 	out := make([]ResponseItem, 0, len(messages))
 	for _, msg := range messages {
+		if msg.NativeResponse != nil {
+			out = append(out, CloneResponseItems(msg.NativeResponse.items)...)
+			continue
+		}
 		switch msg.Role {
 		case RoleAssistant:
 			if msg.Content != nil {
@@ -213,7 +225,7 @@ func ItemsFromMessages(messages []Message) []ResponseItem {
 				})
 			}
 			for _, tc := range msg.ToolCalls {
-				callID := strings.TrimSpace(tc.ID)
+				callID := strings.TrimSpace(string(tc.ID))
 				if callID == "" && strings.TrimSpace(tc.Name) == "" {
 					continue
 				}
@@ -337,7 +349,7 @@ func MessagesFromItems(items []ResponseItem) []Message {
 			}
 			name, _ := textutil.OptionalExact(item.Name)
 			out[lastAssistantIdx].ToolCalls = append(out[lastAssistantIdx].ToolCalls, ToolCall{
-				ID:           callID,
+				ID:           runtimeids.ToolCallID(callID),
 				Name:         name,
 				Presentation: append(json.RawMessage(nil), item.ToolPresentation...),
 				Input:        normalizeToolInput(string(item.Arguments)),
@@ -353,7 +365,7 @@ func MessagesFromItems(items []ResponseItem) []Message {
 			name, _ := textutil.OptionalExact(item.Name)
 			customInput, _ := textutil.OptionalExact(item.CustomInput)
 			out[lastAssistantIdx].ToolCalls = append(out[lastAssistantIdx].ToolCalls, ToolCall{
-				ID:           callID,
+				ID:           runtimeids.ToolCallID(callID),
 				Name:         name,
 				Presentation: append(json.RawMessage(nil), item.ToolPresentation...),
 				Input:        normalizeToolInput(customInput),
@@ -367,7 +379,7 @@ func MessagesFromItems(items []ResponseItem) []Message {
 			}
 			out = append(out, Message{
 				Role:       RoleTool,
-				ToolCallID: textutil.Value(callID),
+				ToolCallID: textutil.Value(runtimeids.ToolCallID(callID)),
 				Name:       textutil.Pointer(item.Name),
 				Content:    textutil.OptionalTrimmedString(stringFromJSONRaw(item.Output)),
 			})
@@ -379,7 +391,7 @@ func MessagesFromItems(items []ResponseItem) []Message {
 			}
 			out = append(out, Message{
 				Role: RoleTool, MessageType: textutil.Value(MessageTypeCustomToolCallOutput),
-				ToolCallID: textutil.Value(callID), Name: textutil.Pointer(item.Name),
+				ToolCallID: textutil.Value(runtimeids.ToolCallID(callID)), Name: textutil.Pointer(item.Name),
 				Content: textutil.OptionalTrimmedString(stringFromJSONRaw(item.Output)),
 			})
 			lastAssistantIdx = -1
@@ -457,20 +469,21 @@ eof_line: "*** End of File" LF
 `
 
 type ToolCall struct {
-	ID           string          `json:"id"`
-	Name         string          `json:"name"`
-	Presentation json.RawMessage `json:"presentation,omitempty"`
-	Input        json.RawMessage `json:"input"`
-	Custom       bool            `json:"custom,omitempty"`
-	CustomInput  *string         `json:"custom_input,omitempty"`
-	ProviderItem json.RawMessage `json:"provider_item,omitempty"`
+	OutputIndex  *int64                `json:"-"`
+	ID           runtimeids.ToolCallID `json:"id"`
+	Name         string                `json:"name"`
+	Presentation json.RawMessage       `json:"presentation,omitempty"`
+	Input        json.RawMessage       `json:"input"`
+	Custom       bool                  `json:"custom,omitempty"`
+	CustomInput  *string               `json:"custom_input,omitempty"`
+	ProviderItem json.RawMessage       `json:"provider_item,omitempty"`
 }
 
 type ToolResult struct {
-	CallID  string          `json:"call_id"`
-	Name    string          `json:"name"`
-	Output  json.RawMessage `json:"output"`
-	IsError bool            `json:"is_error"`
+	CallID  runtimeids.ToolCallID `json:"call_id"`
+	Name    string                `json:"name"`
+	Output  json.RawMessage       `json:"output"`
+	IsError bool                  `json:"is_error"`
 }
 
 type StructuredOutput struct {
@@ -686,31 +699,11 @@ type ReasoningItem struct {
 	EncryptedContent string                              `json:"encrypted_content,omitempty"`
 }
 
-func (u Usage) CacheHitPercent() (int, bool) {
-	if u.CachedInputTokens == nil || u.InputTokens == nil || *u.InputTokens <= 0 {
-		return 0, false
-	}
-	cached := *u.CachedInputTokens
-	if cached < 0 {
-		cached = 0
-	}
-	if cached > *u.InputTokens {
-		cached = *u.InputTokens
-	}
-	pct := (cached * 100) / *u.InputTokens
-	if pct < 0 {
-		return 0, false
-	}
-	if pct > 100 {
-		return 100, true
-	}
-	return pct, true
-}
-
 type Response struct {
-	Assistant         Message                             `json:"assistant"`
+	Assistant Message `json:"assistant"`
+	// EndTurn is absent when the provider supplies no turn-completion fact.
+	EndTurn           *bool                               `json:"-"`
 	ProviderPhase     *ProviderPhase                      `json:"-"`
-	ServedModel       *string                             `json:"served_model,omitempty"`
 	ProviderEvidence  modelcontract.ProviderUsageEvidence `json:"-"`
 	ReasoningIncluded bool                                `json:"reasoning_included,omitempty"`
 	ToolCalls         []ToolCall                          `json:"tool_calls,omitempty"`
@@ -744,8 +737,15 @@ type Client interface {
 }
 
 type AssistantDelta struct {
-	Text  string
-	Phase MessagePhase
+	Text        string
+	Phase       MessagePhase
+	OutputIndex *int64
+}
+
+type AssistantSource struct {
+	Text        string
+	Phase       MessagePhase
+	OutputIndex int64
 }
 
 type ReasoningStatus struct {
@@ -761,11 +761,9 @@ type ReasoningSummaryDelta struct {
 }
 
 type StreamCallbacks struct {
-	OnAssistantDelta        func(delta AssistantDelta)
-	OnReasoningSummaryDelta func(delta ReasoningSummaryDelta)
-	OnStreamActivity        func()
-}
-
-type ModelContextWindowClient interface {
-	ResolveModelContextWindow(ctx context.Context, model string) (int, error)
+	OnAssistantDelta          func(delta AssistantDelta)
+	OnAssistantSourceComplete func(source AssistantSource)
+	OnOutputItem              func(item ResponseItem)
+	OnReasoningSummaryDelta   func(delta ReasoningSummaryDelta)
+	OnStreamActivity          func()
 }

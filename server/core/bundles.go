@@ -8,8 +8,8 @@ import (
 	serverbootstrap "core/server/bootstrap"
 	"core/server/capabilityfacts"
 	"core/server/chatcontext"
-	"core/server/chatmutation"
 	"core/server/metadata"
+	"core/server/operation"
 
 	"core/server/processview"
 	"core/server/promptcontrol"
@@ -27,7 +27,7 @@ import (
 	"core/server/workflowexecution"
 	"core/server/workflowrunner"
 	"core/server/workflowsvc"
-	"core/server/worktree"
+	"core/server/worktreeservice"
 	"core/shared/apicontract"
 	"core/shared/config"
 )
@@ -35,6 +35,7 @@ import (
 type Bundles struct {
 	Auth        *AuthBundle
 	Capability  *capabilityfacts.Service
+	Speech      apicontract.SpeechService
 	Chat        *ChatBundle
 	cleanup     []lifecycleResource
 	Persistence *PersistenceBundle
@@ -55,12 +56,10 @@ type AuthBundle struct {
 }
 
 type ChatBundle struct {
-	operations *chatmutation.OperationOwner
-	mutations  apicontract.ChatMutationService
+	mutations apicontract.ChatMutationService
 }
 
 type PersistenceBundle struct {
-	rootLock      *RootLockLease
 	metadataStore *metadata.Store
 }
 
@@ -85,7 +84,6 @@ type RuntimeBundle struct {
 	runtimeControls     apicontract.RuntimeControlService
 	runtimeLiveControls apicontract.RuntimeLiveControlService
 	liveRunObserver     runprompt.LiveRunObserver
-	sessionRuntime      apicontract.SessionRuntimeService
 	sessionTranscript   apicontract.SessionTranscriptService
 }
 
@@ -108,8 +106,8 @@ type WorktreeBundle struct {
 }
 
 type WorkflowBundle struct {
-	workflows  apicontract.WorkflowService
-	controller *workflowexecution.CurrentNodeController
+	workflows apicontract.WorkflowService
+	imports   apicontract.TaskImportService
 }
 
 func (s *Core) safeBundles() *Bundles {
@@ -170,6 +168,7 @@ type bundleCompositionInput struct {
 	workspaceConfigResolver chatcontext.FixedRootWorkspaceResolver
 	authSupport             serverbootstrap.AuthSupport
 	capabilityFactsService  *capabilityfacts.Service
+	speechService           apicontract.SpeechService
 	background              *shelltool.Manager
 	rootLease               *RootLockLease
 	metadataStore           *metadata.Store
@@ -185,24 +184,25 @@ type bundleCompositionInput struct {
 	attentionService        apicontract.AttentionNotificationService
 	runtimeControlService   *runtimecontrol.Service
 	serverStatusService     *serverstatus.ServerStatusService
-	sessionRuntimeAPI       *sessionruntime.API
 	sessionViewService      *sessionview.Service
 	settingsChanges         *sessionlaunch.SettingsBroadcaster
 	sessionLifecycleService *sessionservice.SessionLifecycleService
 	updateStatusService     *serverstatus.UpdateStatusService
 	workflowService         *workflowsvc.Service
+	taskImports             apicontract.TaskImportService
 	workflowController      *workflowexecution.CurrentNodeController
 	workflowRuntimeStarter  *workflowrunner.Starter
 	worktreeService         *worktree.Service
 	sleepManager            *sleepguard.Manager
-	chatOperationOwner      *chatmutation.OperationOwner
+	operationOwner          *operation.OperationOwner
 }
 
 func composeBundles(in bundleCompositionInput) *Bundles {
 	return &Bundles{
 		Auth:       newAuthBundle(in.authSupport, in.authBootstrapService, in.authStatusService, in.serverStatusService),
 		Capability: in.capabilityFactsService,
-		Chat:       &ChatBundle{operations: in.chatOperationOwner},
+		Speech:     in.speechService,
+		Chat:       &ChatBundle{},
 		cleanup: []lifecycleResource{
 			{name: "Session settings observation", close: in.settingsChanges.Close},
 			{name: "persistence root lock", close: in.rootLease.Close},
@@ -239,20 +239,20 @@ func composeBundles(in bundleCompositionInput) *Bundles {
 				}
 				return nil
 			}},
-			{name: "Chat operations", close: func() error {
-				if in.chatOperationOwner == nil {
+			{name: "server operations", close: func() error {
+				if in.operationOwner == nil {
 					return nil
 				}
-				return in.chatOperationOwner.Close()
+				return in.operationOwner.Close()
 			}},
 		},
-		Persistence: newPersistenceBundle(in.rootLease, in.metadataStore),
+		Persistence: newPersistenceBundle(in.metadataStore),
 		Processes:   in.processService,
 		Projects:    newProjectBundle(in.cfg, in.workspaceConfigResolver, in.projectViews),
 		Prompts:     newPromptBundle(in.askService, in.approvalService, in.promptControlService, in.attentionService),
-		Runtime:     newRuntimeBundle(in.background, in.runtimeRegistry, in.runtimeAuthority, in.runtimeControlService, in.sessionRuntimeAPI),
+		Runtime:     newRuntimeBundle(in.background, in.runtimeRegistry, in.runtimeAuthority, in.runtimeControlService),
 		Sessions:    newSessionBundle(in.sessionViewService, in.sessionLifecycleService, in.settingsChanges),
-		Workflows:   newWorkflowBundle(in.workflowService, in.workflowController),
+		Workflows:   &WorkflowBundle{workflows: in.workflowService, imports: in.taskImports},
 		Worktrees:   &WorktreeBundle{worktrees: in.worktreeService},
 	}
 }
@@ -266,11 +266,8 @@ func newAuthBundle(authSupport serverbootstrap.AuthSupport, bootstrapService *au
 	}
 }
 
-func newPersistenceBundle(rootLease *RootLockLease, metadataStore *metadata.Store) *PersistenceBundle {
-	return &PersistenceBundle{
-		rootLock:      rootLease,
-		metadataStore: metadataStore,
-	}
+func newPersistenceBundle(metadataStore *metadata.Store) *PersistenceBundle {
+	return &PersistenceBundle{metadataStore: metadataStore}
 }
 
 func newProjectBundle(cfg config.App, workspaceConfigResolver chatcontext.FixedRootWorkspaceResolver, projectViews apicontract.ProjectViewService) *ProjectBundle {
@@ -293,7 +290,7 @@ func newPromptBundle(askService *promptcontrol.AskViewService, approvalService *
 	}
 }
 
-func newRuntimeBundle(background *shelltool.Manager, runtimeRegistry *registry.RuntimeRegistry, runtimeAuthority *sessionruntime.Authority, runtimeControlService *runtimecontrol.Service, sessionRuntimeAPI *sessionruntime.API) *RuntimeBundle {
+func newRuntimeBundle(background *shelltool.Manager, runtimeRegistry *registry.RuntimeRegistry, runtimeAuthority *sessionruntime.Authority, runtimeControlService *runtimecontrol.Service) *RuntimeBundle {
 	return &RuntimeBundle{
 		background:          background,
 		runtimeRegistry:     runtimeRegistry,
@@ -301,13 +298,8 @@ func newRuntimeBundle(background *shelltool.Manager, runtimeRegistry *registry.R
 		runtimeControls:     runtimeControlService,
 		runtimeLiveControls: runtimeControlService,
 		liveRunObserver:     runtimeControlService,
-		sessionRuntime:      sessionRuntimeAPI,
 		sessionTranscript:   runtimeRegistry,
 	}
-}
-
-func newWorkflowBundle(workflowService *workflowsvc.Service, controller *workflowexecution.CurrentNodeController) *WorkflowBundle {
-	return &WorkflowBundle{workflows: workflowService, controller: controller}
 }
 
 func newSessionBundle(sessionViewService *sessionview.Service, sessionLifecycleService *sessionservice.SessionLifecycleService, settingsChanges *sessionlaunch.SettingsBroadcaster) *SessionBundle {

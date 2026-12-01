@@ -23,7 +23,7 @@ import {
 
 import { requireProjectAttachment } from "./chatAttachment";
 import { requireChatSuccess } from "./chatErrors";
-import { initialChatSettingsToWire } from "./chatSettings";
+import { newChatToWire } from "./newChat";
 import { required } from "./chatWire";
 import type { ChatActivation, ChatApi, ChatMutationTarget } from "./chatTypes";
 import { ContractError } from "./errors";
@@ -254,6 +254,8 @@ function inputAdmissionDisposition(value: InputAdmissionDisposition) {
   switch (value) {
     case InputAdmissionDisposition.STARTED_TURN:
       return "started_turn" as const;
+    case InputAdmissionDisposition.STARTED_SHELL:
+      return "started_shell" as const;
     case InputAdmissionDisposition.PENDING_STEER:
       return "pending_steer" as const;
     case InputAdmissionDisposition.PENDING_QUEUE:
@@ -264,27 +266,11 @@ function inputAdmissionDisposition(value: InputAdmissionDisposition) {
   }
 }
 
-function mutationTarget(
-  target: Extract<ChatMutationTarget, { kind: "new_chat" }>,
-  workspaceID: string,
-): {
-  target: {
-    case: "newChat";
-    value: {
-      projectId: string;
-      workspaceId: string;
-      initialSettings: ReturnType<typeof initialChatSettingsToWire>;
-    };
-  };
-} {
+function mutationTarget(target: Extract<ChatMutationTarget, { kind: "new_chat" }>, workspaceID: string) {
   return {
     target: {
-      case: "newChat",
-      value: {
-        projectId: target.projectID,
-        workspaceId: workspaceID,
-        initialSettings: initialChatSettingsToWire(target.initialSettings),
-      },
+      case: "newChat" as const,
+      value: newChatToWire(target, workspaceID),
     },
   };
 }
@@ -394,6 +380,14 @@ function pendingWorkFromWire(input: WirePendingWork): PendingWork {
         canonicalInput: item.canonicalInput,
       };
       switch (item.payload.case) {
+        case "shell":
+          return {
+            ...shared,
+            id: pendingWorkItemIDFromProto(item.id),
+            lane: pendingWorkLane(item.lane),
+            kind: "shell",
+            shell: { command: item.payload.value.command },
+          };
         case "message":
           return {
             ...shared,
@@ -441,6 +435,8 @@ function pendingWorkLane(value: PendingWorkLane): "steer" | "queue" {
 
 export function pendingWorkKind(value: PendingWorkItemKind) {
   switch (value) {
+    case PendingWorkItemKind.SHELL:
+      return "shell" as const;
     case PendingWorkItemKind.MESSAGE:
       return "message" as const;
     case PendingWorkItemKind.MANUAL_COMPACTION:

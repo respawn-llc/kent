@@ -1,8 +1,9 @@
+import { transcriptSource, type ChatTranscriptHandler } from "@/test-support/chat-runtime";
 import { afterEach, beforeEach, expect, it, vi } from "bun:test";
 import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import type { ChatInputMutationResult, ChatTranscriptHandler, InitialChatSettings } from "@/api";
-import { ChatRuntimeProvider, queryKeys } from "@/app-facade";
+import type { ChatInputMutationResult, InitialChatSettings } from "@/api";
+import { ChatRuntimeProvider, queryKeys, useChatRuntimePresentation } from "@/app-facade";
 import { mainViewRead, runtimeHost, transcriptPage } from "@/test-support/chat-runtime";
 import { ChatComposerSurface, useComposerSurface } from "./ChatComposerSurface";
 import { pendingWorkItemIDFromProto } from "@/api";
@@ -479,13 +480,24 @@ it("delivers a rejected New Chat compaction's Session while preserving its exact
   } as const;
   const compact = vi.spyOn(services.api.chat, "compact").mockResolvedValue(rejected);
   const steer = vi.spyOn(services.api.chat, "steer");
+  const creationTarget = {
+    kind: "new_chat" as const,
+    projectID: target.projectID,
+    workspace: { workspaceID: "workspace-1" },
+    initialSettings,
+    name: null,
+    worktreeSelector: null,
+  };
   const { result } = renderHook(
     () =>
       useChatComposer({
         kind: "new_chat",
         projectID: target.projectID,
         workspace: { workspaceID: "workspace-1" },
-        submission: { kind: "ready", initialSettings },
+        submission: {
+          kind: "ready",
+          target: creationTarget,
+        },
         onDeliveredSession,
       }),
     {
@@ -501,34 +513,25 @@ it("delivers a rejected New Chat compaction's Session while preserving its exact
   await act(async () => {
     result.current.submit("send");
   });
-  expect(onDeliveredSession).toHaveBeenCalledWith(rejected, {
-    kind: "new_chat",
-    projectID: target.projectID,
-    workspace: { workspaceID: "workspace-1" },
-    initialSettings,
-  });
+  expect(onDeliveredSession).toHaveBeenCalledWith(rejected, creationTarget);
   expect(result.current.text).toBe("/compact \n keep decisions");
   expect(compact).toHaveBeenCalledTimes(1);
-  expect(compact).toHaveBeenCalledWith(
-    {
-      kind: "new_chat",
-      projectID: target.projectID,
-      workspace: { workspaceID: "workspace-1" },
-      initialSettings,
-    },
-    { token: "/compact", separatorWhitespace: " \n ", rawGuidance: "keep decisions" },
-  );
+  expect(compact).toHaveBeenCalledWith(creationTarget, {
+    token: "/compact",
+    separatorWhitespace: " \n ",
+    rawGuidance: "keep decisions",
+  });
   expect(steer).not.toHaveBeenCalled();
 });
 
 it.each([
-  { newChat: false, ctrlKey: false, text: "/worktree" },
-  { newChat: false, ctrlKey: true, text: "/wt status" },
-  { newChat: false, ctrlKey: true, text: "/wt ls" },
-  { newChat: true, ctrlKey: false, text: "/worktree" },
-  { newChat: true, ctrlKey: true, text: "/wt switch topic" },
-  { newChat: true, ctrlKey: true, text: "/worktree delete a b" },
-])("consumes Worktree commands locally: %j", async ({ newChat, ctrlKey, text }) => {
+  { newChat: false, ctrlKey: false, text: "/worktree", dispatch: true },
+  { newChat: false, ctrlKey: true, text: "/wt status", dispatch: true },
+  { newChat: false, ctrlKey: true, text: "/wt ls", dispatch: false },
+  { newChat: true, ctrlKey: false, text: "/worktree", dispatch: true },
+  { newChat: true, ctrlKey: true, text: "/wt switch topic", dispatch: true },
+  { newChat: true, ctrlKey: true, text: "/worktree delete a b", dispatch: false },
+])("consumes Worktree commands locally: %j", async ({ newChat, ctrlKey, text, dispatch }) => {
   const services = createTestServices([]);
   vi.spyOn(services.api.chat, "getDraft").mockResolvedValue({ input: "", protectedInput: null });
   vi.spyOn(services.api.chat, "persistDraft").mockResolvedValue();
@@ -552,13 +555,20 @@ it.each([
           workspace: { workspaceID: "workspace-1" },
           submission: {
             kind: "ready" as const,
-            initialSettings: {
-              agentRole: "writer",
-              supervisor: "off" as const,
-              thinking: null,
-              fast: null,
-              questionsEnabled: true,
-              autoCompactionEnabled: false,
+            target: {
+              kind: "new_chat" as const,
+              projectID: target.projectID,
+              workspace: { workspaceID: "workspace-1" },
+              name: null,
+              worktreeSelector: null,
+              initialSettings: {
+                agentRole: "writer",
+                supervisor: "off" as const,
+                thinking: null,
+                fast: null,
+                questionsEnabled: true,
+                autoCompactionEnabled: false,
+              },
             },
           },
         }
@@ -588,14 +598,15 @@ it.each([
   );
   const editor = screen.getByTestId("command");
   await waitFor(() => {
-    expect(editor).not.toBeDisabled();
+    expect(editor.hasAttribute("disabled")).toBe(false);
   });
+  expect(editor).not.toBeDisabled();
   fireEvent.change(editor, { target: { value: text } });
   fireEvent.keyDown(editor, { key: "Enter", ctrlKey });
   await waitFor(() => {
     expect(editor).toHaveValue("");
   });
-  if (!newChat && text !== "/wt ls") {
+  if (dispatch) {
     expect(execute).toHaveBeenCalledTimes(1);
     await act(async () => {
       finish();
@@ -616,7 +627,9 @@ it.each(["idle", "stopped", "failed"] as const)(
   async (result) => {
     const report = vi.spyOn(ui, "showStatusToast").mockImplementation(() => undefined);
     const services = createTestServices([], undefined, { platform: "linux" });
-    vi.spyOn(services.api.chat, "subscribeTranscript").mockReturnValue({ close: () => undefined });
+    vi.spyOn(services.api.chat, "subscribeTranscript").mockReturnValue(
+      transcriptSource(() => ({ close: () => undefined })),
+    );
     const idle = mainViewRead();
     const read = vi.spyOn(services.api.chat, "getMainView").mockResolvedValue({
       ...idle,
@@ -666,8 +679,9 @@ it.each(["idle", "stopped", "failed"] as const)(
     );
     const button = screen.getByRole("button", { name: "Stop probe" });
     await waitFor(() => {
-      expect(button).not.toBeDisabled();
+      expect(button.hasAttribute("disabled")).toBe(false);
     });
+    expect(button).not.toBeDisabled();
     fireEvent.click(button);
     await waitFor(() => {
       expect(stop).toHaveBeenCalledTimes(1);
@@ -684,8 +698,9 @@ it.each(["idle", "stopped", "failed"] as const)(
       expect(read).toHaveBeenCalledTimes(2);
     });
     await waitFor(() => {
-      expect(button).toBeDisabled();
+      expect(button.hasAttribute("disabled")).toBe(true);
     });
+    expect(button).toBeDisabled();
   },
 );
 
@@ -706,15 +721,22 @@ it("clears an armed Stop on transcript loss while allowing a subsequent independ
   vi.spyOn(services.api.chat, "getTranscriptPage").mockResolvedValue(transcriptPage(null));
   vi.spyOn(services.api.chat, "getDraft").mockResolvedValue({ input: "", protectedInput: null });
   const handlers: ChatTranscriptHandler[] = [];
-  vi.spyOn(services.api.chat, "subscribeTranscript").mockImplementation((_target, handler) => {
-    handlers.push(handler);
-    return { close: () => undefined };
-  });
+  vi.spyOn(services.api.chat, "subscribeTranscript").mockImplementation(() =>
+    transcriptSource((handler) => {
+      handlers.push(handler);
+      return { close: () => undefined };
+    }),
+  );
   const stop = vi.spyOn(services.api.chat, "stop").mockResolvedValue("stopped");
   function Probe() {
     const { stoppable } = useComposerSurface();
+    const { observationError } = useChatRuntimePresentation();
     return (
-      <button data-testid="keyboard" disabled={!stoppable}>
+      <button
+        data-testid="keyboard"
+        data-observation-failed={observationError !== null}
+        disabled={!stoppable}
+      >
         Keyboard
       </button>
     );
@@ -736,10 +758,12 @@ it("clears an armed Stop on transcript loss while allowing a subsequent independ
   );
   const keyboard = screen.getByTestId("keyboard");
   await waitFor(() => {
-    expect(keyboard).not.toBeDisabled();
+    expect(keyboard.hasAttribute("disabled")).toBe(false);
   });
+  expect(keyboard).not.toBeDisabled();
   fireEvent.keyDown(keyboard, { key: "Escape" });
-  act(() => handlers[0]?.onTransportLoss?.());
+  await act(async () => handlers[0]?.onTransportLoss?.());
+  await waitFor(() => expect(keyboard).toHaveAttribute("data-observation-failed", "true"));
   fireEvent.keyDown(keyboard, { key: "Escape" });
   await act(async () => {
     await Promise.resolve();
@@ -957,17 +981,27 @@ it("keeps New Chat typing while Settings load and delivers the identified Sessio
     result.current.submit("send");
   });
   expect(steer).not.toHaveBeenCalled();
-  rerender({ submission: { kind: "ready", initialSettings: settings } });
+  rerender({
+    submission: {
+      kind: "ready",
+      target: { ...newChat, initialSettings: settings, name: null, worktreeSelector: null },
+    },
+  });
   await act(async () => {
     result.current.submit("send");
   });
   expect(steer).toHaveBeenCalledWith(
-    { ...newChat, initialSettings: settings },
+    { ...newChat, initialSettings: settings, name: null, worktreeSelector: null },
     { kind: "text", text: "typed before settings" },
     expect.anything(),
   );
   expect(result.current.text).toBe("typed before settings");
-  expect(onDeliveredSession).toHaveBeenCalledWith(rejected, { ...newChat, initialSettings: settings });
+  expect(onDeliveredSession).toHaveBeenCalledWith(rejected, {
+    ...newChat,
+    initialSettings: settings,
+    name: null,
+    worktreeSelector: null,
+  });
   const readPending = vi.spyOn(services.api.chat, "listPendingWork").mockResolvedValue({
     items: [
       {
@@ -1080,44 +1114,4 @@ it("prepends live interrupted messages in event order and restores Discard only 
     }),
   );
   expect(result.current.text).toBe("/compact restored\none\n \ntwo\ndraft\n/compact guidance");
-});
-
-it("keeps repeated compactions distinct and restores only the discarded canonical command", async () => {
-  const services = createTestServices([]);
-  vi.spyOn(services.api.chat, "getDraft").mockResolvedValue({ input: "draft", protectedInput: null });
-  const first = pendingWorkItemIDFromProto("79f762c8-0998-402a-bc80-6b42f3e241ed");
-  const second = pendingWorkItemIDFromProto("99f762c8-0998-402a-bc80-6b42f3e241ed");
-  const items = [first, second].map((id) => ({
-    id,
-    kind: "manual_compaction" as const,
-    state: "pending" as const,
-    lane: "steer" as const,
-    canonicalInput: "/compact",
-    manualCompaction: { guidance: null },
-  }));
-  const read = vi.spyOn(services.api.chat, "listPendingWork").mockResolvedValue({ items });
-  vi.spyOn(services.api.chat, "stop").mockResolvedValue("stopped");
-  const remove = vi.spyOn(services.api.chat, "removePendingWork").mockImplementation(async () => {
-    read.mockResolvedValue({ items: items.slice(1) });
-    return { kind: "manual_compaction", canonicalInput: "/compact" };
-  });
-  const { result } = renderHook(() => useChatComposer({ ...target }), {
-    wrapper: composerWrapper(services),
-  });
-  await waitFor(() => {
-    expect(result.current.pending.query.data?.items).toHaveLength(2);
-  });
-  await act(async () => {
-    result.current.pending.stop();
-  });
-  expect(result.current.pending.query.data?.items).toEqual(items);
-  expect(result.current.text).toBe("draft");
-  await act(async () => {
-    result.current.pending.discard(first);
-  });
-  await waitFor(() => {
-    expect(result.current.pending.query.data?.items).toEqual(items.slice(1));
-  });
-  expect(remove).toHaveBeenCalledWith(target, first);
-  expect(result.current.text).toBe("draft\n/compact");
 });

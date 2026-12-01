@@ -1,6 +1,7 @@
 package protoapi_test
 
 import (
+	configurationpb "core/shared/protoapi/gen/kent/api/configuration"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -8,13 +9,54 @@ import (
 
 	"core/shared/config"
 	"core/shared/protoapi"
-	sessionlaunchpb "core/shared/protoapi/gen/kent/api/session_launch"
+	invocationpb "core/shared/protoapi/gen/kent/api/invocation"
 	"core/shared/serverapi"
 	"core/shared/textutil"
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
+
+func TestIdleResumePolicySurvivesRuntimeSettingsTransport(t *testing.T) {
+	root, workspace := t.TempDir(), t.TempDir()
+	app, err := config.Load(workspace, workspace, config.LoadOptions{ConfigRoot: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, seconds := range []int{3600, 2, 0, 31_536_000} {
+		settings := app.Settings
+		settings.IdleResumeReminderSeconds = seconds
+		wire, err := protoapi.SessionSettingsToProto(settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := proto.Marshal(wire)
+		if err != nil {
+			t.Fatal(err)
+		}
+		received := &configurationpb.Settings{}
+		if err := proto.Unmarshal(data, received); err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := protoapi.SessionSettingsFromProto(received)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if decoded.IdleResumeReminderSeconds != seconds {
+			t.Fatalf("runtime threshold after transport = %d, want %d", decoded.IdleResumeReminderSeconds, seconds)
+		}
+	}
+}
+
+func TestIdleResumeSettingsTransportRejectsOutOfRangeThreshold(t *testing.T) {
+	for _, seconds := range []int64{-1, 31_536_001} {
+		wire := testSessionSettings(t)
+		wire.IdleResumeReminderSeconds = seconds
+		if err := protoapi.Validate(wire); err == nil {
+			t.Fatalf("out-of-range idle threshold %d accepted by Settings contract", seconds)
+		}
+	}
+}
 
 func TestRoleDeclarationsSurviveSettingsTransportUnderEnvironmentOverride(t *testing.T) {
 	root, workspace := t.TempDir(), t.TempDir()
@@ -49,40 +91,40 @@ func TestRoleDeclarationsSurviveSettingsTransportUnderEnvironmentOverride(t *tes
 func TestToolSelectionGeneratedOriginValidation(t *testing.T) {
 	for _, test := range []struct {
 		name   string
-		change func(*sessionlaunchpb.ConfigOrigin)
+		change func(*configurationpb.ConfigOrigin)
 		valid  bool
 	}{
 		{name: "CLI", valid: true},
-		{name: "environment", valid: true, change: func(o *sessionlaunchpb.ConfigOrigin) {
-			o.Source = &sessionlaunchpb.ConfigOrigin_Environment{Environment: "KENT_TOOLS"}
+		{name: "environment", valid: true, change: func(o *configurationpb.ConfigOrigin) {
+			o.Source = &configurationpb.ConfigOrigin_Environment{Environment: "KENT_TOOLS"}
 		}},
-		{name: "default", change: func(o *sessionlaunchpb.ConfigOrigin) {
-			o.Source = &sessionlaunchpb.ConfigOrigin_DefaultValue{DefaultValue: &emptypb.Empty{}}
+		{name: "default", change: func(o *configurationpb.ConfigOrigin) {
+			o.Source = &configurationpb.ConfigOrigin_DefaultValue{DefaultValue: &emptypb.Empty{}}
 		}},
-		{name: "file", change: func(o *sessionlaunchpb.ConfigOrigin) {
-			o.Source = &sessionlaunchpb.ConfigOrigin_File{File: &sessionlaunchpb.ConfigFileSource{Layer: sessionlaunchpb.ConfigFileLayer_CONFIG_FILE_LAYER_GLOBAL, Path: "/config.toml"}}
+		{name: "file", change: func(o *configurationpb.ConfigOrigin) {
+			o.Source = &configurationpb.ConfigOrigin_File{File: &configurationpb.ConfigFileSource{Layer: configurationpb.ConfigFileLayer_CONFIG_FILE_LAYER_GLOBAL, Path: "/config.toml"}}
 		}},
-		{name: "input", change: func(o *sessionlaunchpb.ConfigOrigin) {
-			o.Source = &sessionlaunchpb.ConfigOrigin_Input{Input: &emptypb.Empty{}}
+		{name: "input", change: func(o *configurationpb.ConfigOrigin) {
+			o.Source = &configurationpb.ConfigOrigin_Input{Input: &emptypb.Empty{}}
 		}},
-		{name: "session", change: func(o *sessionlaunchpb.ConfigOrigin) {
-			o.Source = &sessionlaunchpb.ConfigOrigin_Session{Session: &emptypb.Empty{}}
+		{name: "session", change: func(o *configurationpb.ConfigOrigin) {
+			o.Source = &configurationpb.ConfigOrigin_Session{Session: &emptypb.Empty{}}
 		}},
-		{name: "wrong key", change: func(o *sessionlaunchpb.ConfigOrigin) { o.Property.Key = "model" }},
-		{name: "role", change: func(o *sessionlaunchpb.ConfigOrigin) { o.Property.Role = textutil.Value("worker") }},
-		{name: "blank CLI", change: func(o *sessionlaunchpb.ConfigOrigin) {
-			o.Source = &sessionlaunchpb.ConfigOrigin_CliOption{CliOption: " "}
+		{name: "wrong key", change: func(o *configurationpb.ConfigOrigin) { o.Property.Key = "model" }},
+		{name: "role", change: func(o *configurationpb.ConfigOrigin) { o.Property.Role = textutil.Value("worker") }},
+		{name: "blank CLI", change: func(o *configurationpb.ConfigOrigin) {
+			o.Source = &configurationpb.ConfigOrigin_CliOption{CliOption: " "}
 		}},
-		{name: "blank environment", change: func(o *sessionlaunchpb.ConfigOrigin) {
-			o.Source = &sessionlaunchpb.ConfigOrigin_Environment{Environment: "\t"}
+		{name: "blank environment", change: func(o *configurationpb.ConfigOrigin) {
+			o.Source = &configurationpb.ConfigOrigin_Environment{Environment: "\t"}
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			origin := &sessionlaunchpb.ConfigOrigin{Property: &sessionlaunchpb.ConfigPropertyAddress{Key: "tools"}, Source: &sessionlaunchpb.ConfigOrigin_CliOption{CliOption: "--tools"}}
+			origin := &configurationpb.ConfigOrigin{Property: &configurationpb.ConfigPropertyAddress{Key: "tools"}, Source: &configurationpb.ConfigOrigin_CliOption{CliOption: "--tools"}}
 			if test.change != nil {
 				test.change(origin)
 			}
-			err := protoapi.Validate(&sessionlaunchpb.ToolSelection{Origin: origin})
+			err := protoapi.Validate(&configurationpb.ToolSelection{Origin: origin})
 			if (err == nil) != test.valid {
 				t.Fatalf("generated validation: valid=%v error=%v", test.valid, err)
 			}
@@ -90,7 +132,7 @@ func TestToolSelectionGeneratedOriginValidation(t *testing.T) {
 	}
 }
 
-func TestRuntimeAgentSelectionRolePresence(t *testing.T) {
+func TestInvocationAgentRolePresence(t *testing.T) {
 	for _, test := range []struct {
 		name  string
 		role  *string
@@ -103,18 +145,7 @@ func TestRuntimeAgentSelectionRolePresence(t *testing.T) {
 		{name: "blank role", role: textutil.Value(" ")},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			encoded, err := proto.Marshal(protoapi.SessionRuntimeAgentSelectionToProto(&serverapi.SessionRuntimeAgentSelection{
-				AgentRole: test.role,
-				Baseline:  serverapi.SessionRuntimeChatSettings{Supervisor: "off", Thinking: "low"},
-			}))
-			if err != nil {
-				t.Fatal(err)
-			}
-			var wire sessionlaunchpb.SessionRuntimeAgentSelection
-			if err := proto.Unmarshal(encoded, &wire); err != nil {
-				t.Fatal(err)
-			}
-			err = protoapi.Validate(&wire)
+			invocation, err := protoapi.RunPromptOverridesToProto(serverapi.RunPromptOverrides{AgentRole: test.role})
 			if !test.valid {
 				if err == nil {
 					t.Fatal("present invalid role accepted")
@@ -124,7 +155,19 @@ func TestRuntimeAgentSelectionRolePresence(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			selection, err := protoapi.SessionRuntimeAgentSelectionFromProto(&wire)
+			encoded, err := proto.Marshal(invocation)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wire invocationpb.RunPromptOverrides
+			if err := proto.Unmarshal(encoded, &wire); err != nil {
+				t.Fatal(err)
+			}
+			err = protoapi.Validate(&wire)
+			if err != nil {
+				t.Fatal(err)
+			}
+			selection, err := protoapi.RunPromptOverridesFromProto(&wire)
 			if err != nil {
 				t.Fatal(err)
 			}

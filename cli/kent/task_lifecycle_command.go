@@ -189,22 +189,7 @@ func writeTaskCreateError(stderr io.Writer, err error, commandContext taskCreate
 		fmt.Fprintln(stderr, projectionErr)
 		return
 	}
-	switch recovery.Kind {
-	case taskWorkflowRecoveryNoLinkedWorkflows:
-		fmt.Fprintln(stderr, "This project doesn't have any linked workflows yet. First, create a workflow or link an existing one, then retry.")
-	case taskWorkflowRecoveryWorkflowNotLinked:
-		fmt.Fprintln(stderr, "The selected workflow isn't linked to this project.")
-	case taskWorkflowRecoveryAmbiguousWithoutDefault:
-		fmt.Fprintf(
-			stderr,
-			"Tasks need both a project and a workflow binding, but your input leaves workflow choice ambiguous. Run `%s`, then retry with `--workflow <uuid>` or set a default with `%s`.\n",
-			commandString(recovery.Commands[0].Args),
-			commandString(recovery.Commands[2].Args),
-		)
-	}
-	for _, command := range recovery.Commands {
-		fmt.Fprintf(stderr, "  %s\n", commandString(command.Args))
-	}
+	writeTaskWorkflowSelectionRecovery(stderr, recovery)
 }
 
 func taskEditSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
@@ -544,7 +529,8 @@ func taskDeleteSubcommand(args []string, stdout io.Writer, stderr io.Writer) int
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), workflowCommandTimeout)
 		defer cancel()
-		if _, err := remote.DeleteWorkflowTask(ctx, &taskpb.DeleteRequest{TaskId: taskID}); err != nil {
+		response, err := remote.DeleteWorkflowTask(ctx, &taskpb.DeleteRequest{TaskId: taskID})
+		if err != nil {
 			if errors.Is(err, worktreecontract.ErrWorktreeBlocked) {
 				fmt.Fprintln(stderr, "Task deletion is blocked by its worktree. Finish or move the other work using it, then retry.")
 			} else {
@@ -552,9 +538,17 @@ func taskDeleteSubcommand(args []string, stdout io.Writer, stderr io.Writer) int
 			}
 			return 1
 		}
-		fmt.Fprintf(stdout, "Deleted task %s.\n", displayID)
-		return 0
+		return writeTaskDeleteSuccess(stdout, stderr, displayID, response)
 	})
+}
+
+func writeTaskDeleteSuccess(stdout io.Writer, stderr io.Writer, displayID string, response *taskpb.DeleteSuccess) int {
+	fmt.Fprintf(stdout, "Deleted task %s.\n", displayID)
+	cleanup := response.GetBranchCleanup()
+	if cleanup.GetKind() == worktreepb.BranchCleanupOutcomeKind_WORKTREE_BRANCH_CLEANUP_OUTCOME_RETAINED {
+		fmt.Fprintf(stderr, "Warning: task %s was deleted, but branch %s was retained: %s\n", displayID, cleanup.GetBranchName(), cleanup.GetDiagnostic())
+	}
+	return 0
 }
 
 func taskResumeSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
@@ -1139,11 +1133,7 @@ func projectTaskSetupGuidance(action taskSetupObservedActionKind, taskRef string
 		retained = terminal.GetNotRequired().GetRetainedPreviousWorktree()
 	case terminal.GetFailed() != nil:
 		failed := terminal.GetFailed()
-		diagnostic, err := taskSetupDiagnostic(failed.Diagnostic)
-		if err != nil {
-			return taskSetupGuidance{}, err
-		}
-		result := taskSetupGuidance{Outcome: taskSetupOutcomeObservedSetupFailure, Diagnostic: diagnostic, ScriptPath: failed.ScriptPath}
+		result := taskSetupGuidance{Outcome: taskSetupOutcomeObservedSetupFailure, Diagnostic: proto.String(failed.Diagnostic), ScriptPath: failed.ScriptPath}
 		if failed.RetainedWorktree != nil {
 			result.RetainedRoot = &failed.RetainedWorktree.Git.CanonicalRoot
 		}

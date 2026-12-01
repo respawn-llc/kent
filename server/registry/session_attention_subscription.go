@@ -27,6 +27,8 @@ func (s *sessionAttentionSubscription) Next(ctx context.Context) (*attentionpb.N
 	}
 	result := &attentionpb.NotificationEvent{Sequence: event.Sequence}
 	switch event.Type {
+	case clientui.AttentionNotificationEventSessionTurnEnd:
+		result.Payload = &attentionpb.NotificationEvent_SessionTurnEnd{SessionTurnEnd: event.SessionTurnEnd}
 	case clientui.AttentionNotificationEventSessionNamingFailure:
 		result.Payload = &attentionpb.NotificationEvent_SessionNamingFailure{SessionNamingFailure: event.SessionNamingFailure}
 	case clientui.AttentionNotificationEventResolved:
@@ -71,14 +73,8 @@ func attentionQuestionState(question *clientui.AttentionNotificationQuestionStat
 	if err != nil {
 		return nil, err
 	}
-	materializedCount, err := protoapi.Int32(question.MaterializedCount, "materialized count")
-	if err != nil {
-		return nil, err
-	}
 	return &attentionpb.QuestionState{
-		PreparedAskIds: question.PreparedAskIDs, MaterializedAskIds: question.MaterializedAskIDs,
-		CurrentUnresolvedAskIds: question.CurrentUnresolvedAskIDs, SkippedAskIds: question.SkippedAskIDs,
-		Preview: question.Preview, DisplayCount: displayCount, MaterializedCount: materializedCount,
+		Preview: question.Preview, DisplayCount: displayCount,
 	}, nil
 }
 

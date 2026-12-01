@@ -12,15 +12,15 @@ import (
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/runtimewire"
-	"core/server/session"
 	"core/server/sessionruntime"
+	"core/server/sessionstore"
 	"core/server/tools"
 	"core/server/workflow"
 	"core/server/workflowexecution"
 	"core/server/workflowruntime"
 	"core/server/workflowstore"
-	"core/shared/clientui"
 	"core/shared/config"
+	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
 
@@ -75,6 +75,13 @@ type startedCurrentNodeViewTask struct {
 	currentNode workflow.CurrentNodeReference
 }
 
+func (f currentNodeViewFixture) makeCurrentNodeReady(t *testing.T, taskID workflow.TaskID) {
+	t.Helper()
+	if _, err := f.metadata.DB().ExecContext(f.ctx, `UPDATE task_current_nodes SET scheduling_state = 'ready' WHERE task_id = ?`, string(taskID)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 type currentNodeViewPrompt struct {
 	authority *sessionruntime.Authority
 	sessionID runtimeids.SessionID
@@ -92,7 +99,7 @@ func workflowViewQuestionAnswer(answer string) tools.AskQuestionAnswer {
 
 func workflowViewApprovalRequest() tools.AskQuestionRequest {
 	return tools.AskQuestionRequest{
-		ToolCallID: uuid.NewString(),
+		ToolCallID: runtimeids.ToolCallID(uuid.NewString()),
 		StepID:     uuid.NewString(),
 		Question:   "Approve this workflow action?",
 		Approval:   true,
@@ -366,7 +373,10 @@ func (f currentNodeViewFixture) setCurrentNodeInterruptedAt(
 ) {
 	t.Helper()
 	branchKey, branchScoped := reference.TransitionBranchKey()
-	var err error
+	nodeID, err := runtimeids.GraphEntityIDBlob(string(reference.NodeID))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if branchScoped {
 		_, err = f.metadata.DB().ExecContext(
 			f.ctx,
@@ -375,7 +385,7 @@ SET interrupted_at_unix_ms = ?
 WHERE task_id = ? AND node_id = ? AND transition_branch_key = ?`,
 			unixMs,
 			string(reference.TaskID),
-			string(reference.NodeID),
+			nodeID,
 			string(branchKey),
 		)
 	} else {
@@ -386,7 +396,7 @@ SET interrupted_at_unix_ms = ?
 WHERE task_id = ? AND node_id = ? AND transition_branch_key IS NULL`,
 			unixMs,
 			string(reference.TaskID),
-			string(reference.NodeID),
+			nodeID,
 		)
 	}
 	if err != nil {
@@ -412,7 +422,7 @@ func (f currentNodeViewFixture) newAgentAuthority(t *testing.T) (*sessionruntime
 func (f currentNodeViewFixture) startCurrentNodeQuestion(t *testing.T, started startedCurrentNodeViewTask) currentNodeViewQuestion {
 	t.Helper()
 	request := tools.AskQuestionRequest{
-		ToolCallID:             uuid.NewString(),
+		ToolCallID:             runtimeids.ToolCallID(uuid.NewString()),
 		StepID:                 uuid.NewString(),
 		Question:               "Proceed?",
 		Suggestions:            []string{"Yes", "No"},
@@ -485,7 +495,7 @@ func (p currentNodeViewPrompt) resolve(t *testing.T, ctx context.Context, resolu
 	if err := resolveWorkflowViewPrompt(p.authority, p.sessionID, p.request, resolution); err != nil {
 		t.Fatalf("ResolvePromptBatch: %v", err)
 	}
-	if _, err := p.handle.Wait(ctx); err != nil {
+	if err := p.handle.Wait(ctx); err != nil {
 		t.Fatalf("wait prompt execution: %v", err)
 	}
 }
@@ -510,7 +520,7 @@ func resolveWorkflowViewPrompt(
 		return fmt.Errorf("unsupported prompt resolution %T", resolution)
 	}
 	_, err = authority.ResolvePromptBatch(context.Background(), sessionID, stepID, []sessionruntime.PromptAnswerCommand{{
-		ToolCallID: clientui.ToolCallID(request.ToolCallID),
+		ToolCallID: runtimeids.ToolCallID(request.ToolCallID),
 		Payload:    payload,
 	}})
 	return err
@@ -696,15 +706,15 @@ func (currentNodeViewLLMClient) ProviderCapabilities(context.Context) (llm.Provi
 }
 
 type currentNodeViewPrompts struct {
-	bySession map[string][]PendingPromptSnapshot
+	bySession map[string][]*promptpb.ObservationQuestion
 }
 
-func (p currentNodeViewPrompts) ListPendingPrompts(sessionID string) ([]PendingPromptSnapshot, error) {
-	return append([]PendingPromptSnapshot(nil), p.bySession[sessionID]...), nil
+func (p currentNodeViewPrompts) ListPendingPrompts(sessionID string) ([]*promptpb.ObservationQuestion, error) {
+	return append([]*promptpb.ObservationQuestion(nil), p.bySession[sessionID]...), nil
 }
 
 type emptyCurrentNodeViewPrompts struct{}
 
-func (emptyCurrentNodeViewPrompts) ListPendingPrompts(string) ([]PendingPromptSnapshot, error) {
-	return []PendingPromptSnapshot{}, nil
+func (emptyCurrentNodeViewPrompts) ListPendingPrompts(string) ([]*promptpb.ObservationQuestion, error) {
+	return nil, nil
 }

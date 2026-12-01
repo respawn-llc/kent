@@ -92,7 +92,7 @@ describe("task lifecycle client", () => {
       outcome: "applied",
       applied: { currentNodes: [{ nodeID: "node-2" }] },
     });
-    expect(client.approveApproval("approval-1")).resolves.toMatchObject({
+    expect(client.approveApproval("11111111-1111-4111-8111-111111111111")).resolves.toMatchObject({
       outcome: "applied",
       applied: { taskID: "task-1", currentNodes: [{ nodeID: "node-3" }] },
     });
@@ -102,7 +102,9 @@ describe("task lifecycle client", () => {
     });
     expect(transport.descriptorCalls[2]).toMatchObject({
       descriptor: lifecycle.TaskLifecycleService.method.approve,
-      request: create(lifecycle.ApproveRequestSchema, { approvalId: "approval-1" }),
+      request: create(lifecycle.ApproveRequestSchema, {
+        approvalId: "11111111-1111-4111-8111-111111111111",
+      }),
       options: { timeoutMs: null },
     });
   });
@@ -198,18 +200,21 @@ describe("task lifecycle client", () => {
     const previews = [
       {
         response: create(lifecycle.MovePreviewSuccessSchema, { outcome: { case: "direct", value: {} } }),
-        expected: "direct",
+        expected: { outcome: "direct" },
       },
       {
         response: create(lifecycle.MovePreviewSuccessSchema, {
           outcome: { case: "blocked", value: { reason: lifecycle.MovePreviewBlocker.LIFECYCLE_CONFLICT } },
         }),
-        expected: "blocked",
+        expected: {
+          outcome: "blocked",
+          blocked: { reason: lifecycle.MovePreviewBlocker.LIFECYCLE_CONFLICT },
+        },
       },
     ] as const;
     for (const { response, expected } of previews) {
       const result = await previewClient(response).previewMoveTask("task-1", "node-2");
-      expect(result.outcome).toBe(expected);
+      expect(result).toMatchObject(expected);
     }
   });
 

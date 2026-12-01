@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"core/internal/testharness/testsetup"
-	"core/server/session"
 	"core/server/sessionruntime"
+	"core/server/sessionstore"
 	"core/shared/config"
 	"core/shared/protoapi"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
@@ -125,11 +125,6 @@ func TestServiceTranscriptReadsHonorCanceledContext(t *testing.T) {
 			}
 		})
 	}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	if _, err := service.SessionTranscriptTailEntries(ctx, store.Meta().SessionID); !errors.Is(err, context.Canceled) {
-		t.Fatalf("tail error = %v, want context canceled", err)
-	}
 }
 
 func TestRuntimeMainViewSnapshotDoesNotRequirePersistedSessionResolution(t *testing.T) {
@@ -146,7 +141,7 @@ func TestRuntimeMainViewSnapshotDoesNotRequirePersistedSessionResolution(t *test
 	}
 
 	release()
-	if _, err := handle.Wait(context.Background()); err != nil {
+	if err := handle.Wait(context.Background()); err != nil {
 		t.Fatalf("submit user message: %v", err)
 	}
 }

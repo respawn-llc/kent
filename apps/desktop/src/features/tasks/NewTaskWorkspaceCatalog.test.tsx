@@ -89,9 +89,6 @@ await mock.module("@/shared/labels", () => ({
   orderedAssignedLabels: () => [],
   useProjectLabelCatalog: () => ({ data: state.labels }),
 }));
-await mock.module("@/shared/native-dialog", () => ({
-  NativeDialogWindow: ({ children }: Readonly<{ children: ReactNode }>) => <>{children}</>,
-}));
 await mock.module("@/ui", () => ({
   ...actualUi,
   Badge: ({ children }: Readonly<{ children: ReactNode }>) => <>{children}</>,
@@ -440,6 +437,9 @@ describe("New Task Workspace catalog integration", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "task.body" }), {
       target: { value: "Parent body" },
     });
+    fireEvent.change(screen.getByRole("textbox", { name: "task.sourceURL" }), {
+      target: { value: "original ticket text" },
+    });
     fireEvent.click(screen.getByTestId("dependency-add-blocks"));
     fireEvent.click(screen.getByRole("button", { name: "task.dependenciesCreateTask" }));
 
@@ -456,6 +456,7 @@ describe("New Task Workspace catalog integration", () => {
     expect(capture()).toEqual({
       formValues: {
         body: "Parent body",
+        sourceURL: "original ticket text",
         sourceWorkspaceID: "source",
         title: "Parent title",
       },
@@ -468,13 +469,19 @@ describe("New Task Workspace catalog integration", () => {
     loadAttachedCatalog();
     state.labels = undefined;
     const retainedState = {
-      formValues: { body: "Body", sourceWorkspaceID: "source", title: "" },
+      formValues: {
+        body: "Body",
+        sourceURL: "arbitrary source text",
+        sourceWorkspaceID: "source",
+        title: "",
+      },
       preparedDependencies: [preparedDependency("blocked-by", "task-restored")],
       selectedLabelIDs: ["label-restored"],
     };
     const view = render(<NewTaskForm {...props} retainedState={retainedState} />);
     expect(screen.getByRole("textbox", { name: "task.name" })).toHaveValue("");
     expect(screen.getByRole("textbox", { name: "task.body" })).toHaveValue("Body");
+    expect(screen.getByRole("textbox", { name: "task.sourceURL" })).toHaveValue("arbitrary source text");
     expect(screen.getByTestId("dependency-row-task-restored")).toBeInTheDocument();
     expect(screen.queryByText("form.required")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "task.create" })).toBeDisabled();
@@ -488,6 +495,7 @@ describe("New Task Workspace catalog integration", () => {
       expect(state.create).toHaveBeenCalledWith(
         expect.objectContaining({
           labelIDs: ["label-restored"],
+          sourceURL: "arbitrary source text",
         }),
       );
     });
@@ -501,7 +509,7 @@ describe("New Task Workspace catalog integration", () => {
         {...props}
         navigator={navigator}
         retainedState={{
-          formValues: { body: "", sourceWorkspaceID: "source", title: "" },
+          formValues: { body: "", sourceURL: "", sourceWorkspaceID: "source", title: "" },
           preparedDependencies: [
             preparedDependency("blocks", "task-origin"),
             preparedDependency("blocked-by", "task-blocked"),
@@ -532,12 +540,12 @@ describe("New Task Workspace catalog integration", () => {
   it("stages searched dependencies through the 49→50 limit and cannot select a 51st", async () => {
     loadAttachedCatalog();
     state.searchResults = [candidate("task-49"), candidate("task-50"), candidate("task-51")];
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(
       <NewTaskForm
         {...props}
         retainedState={{
-          formValues: { body: "", sourceWorkspaceID: "source", title: "" },
+          formValues: { body: "", sourceURL: "", sourceWorkspaceID: "source", title: "" },
           preparedDependencies: Array.from({ length: 48 }, (_, index) =>
             preparedDependency("blocked-by", `task-${String(index)}`),
           ),
@@ -634,12 +642,12 @@ describe("New Task Workspace catalog integration", () => {
         },
       ),
     );
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(
       <NewTaskForm
         {...props}
         retainedState={{
-          formValues: { body: "Keep body", sourceWorkspaceID: "source", title: "Keep title" },
+          formValues: { body: "Keep body", sourceURL: "", sourceWorkspaceID: "source", title: "Keep title" },
           preparedDependencies: [preparedDependency("blocks", "task-related")],
           selectedLabelIDs: [],
         }}

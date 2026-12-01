@@ -1,4 +1,4 @@
-import { getRouteApi, Outlet, useMatch } from "@tanstack/react-router";
+import { getRouteApi, Outlet, useLocation, useMatch } from "@tanstack/react-router";
 import { lazy, Suspense, useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -8,6 +8,9 @@ import { createProjectTasksViewMemory, HomeRoute, ProjectTasksSurface } from "@/
 import { StartupGate } from "@/features/startup";
 import { StandaloneTaskRoute } from "@/features/task-detail";
 import { LoadingState } from "@/ui";
+import { SettingsDestination } from "@/features/settings";
+import { useQuery } from "@tanstack/react-query";
+import { queryKeys, useAppServices, type HomeDestination } from "@/app-facade";
 import { AppChrome } from "./AppChrome";
 import {
   readBrowserStorage,
@@ -20,6 +23,8 @@ import {
   useOwnedSidebarRoots,
   writeBrowserStorage,
   writeLastProjectRoute,
+  appStorageKey,
+  sessionChatHistoryStateSchema,
 } from "@/app-facade";
 import { RouteTransitionFrame } from "./RouteTransitionFrame";
 import { useWindowChromeTitle } from "@/app-facade";
@@ -47,8 +52,8 @@ const routeRestoreSessionKey = "desktop.routeRestoreChecked";
 let routeRestoreCheckedFallback = false;
 
 export function RootRoute() {
-  const isNativeDialogWindow =
-    typeof window !== "undefined" && window.location.pathname.startsWith("/native-dialog/");
+  const pathname = useLocation({ select: (location) => location.pathname });
+  const isNativeDialogWindow = pathname.startsWith("/native-dialog/");
   if (isNativeDialogWindow) {
     return (
       <StartupGate>
@@ -68,17 +73,22 @@ export function RootRoute() {
 }
 
 function RoutePersistence() {
+  const { storageNamespace } = useAppServices();
   const navigate = rootRouteApi.useNavigate();
   const homeMatch = useMatch({ from: "/", shouldThrow: false });
   const homeProjectId = homeMatch?.search.projectId ?? null;
-  const isUnselectedHomeRoute = homeMatch !== undefined && homeMatch.search.projectId === undefined;
+  const isUnselectedHomeRoute =
+    homeMatch !== undefined &&
+    homeMatch.search.projectId === undefined &&
+    homeMatch.search.view === undefined;
   const projectMatch = useMatch({ from: "/projects/$projectId", shouldThrow: false });
   const projectId = projectMatch?.params.projectId ?? null;
   const workflowId = projectMatch?.search.workflowId;
 
   useEffect(() => {
-    if (claimRouteRestoreCheck()) {
-      const restored = readLastProjectRoute();
+    if (storageNamespace === null) return;
+    if (claimRouteRestoreCheck(appStorageKey(storageNamespace, routeRestoreSessionKey))) {
+      const restored = readLastProjectRoute(storageNamespace);
       if (isUnselectedHomeRoute && restored !== null) {
         // Session restore is startup state hydration, not a user-initiated destination change, so it
         // intentionally bypasses the animated app navigation API.
@@ -97,25 +107,20 @@ function RoutePersistence() {
       }
     }
     if (homeProjectId !== null) {
-      const current = readLastProjectRoute();
-      writeLastProjectRoute({
-        contentTab:
-          current?.kind === "home_project" && current.projectId === homeProjectId
-            ? current.contentTab
-            : "tasks",
+      writeLastProjectRoute(storageNamespace, {
         kind: "home_project",
         projectId: homeProjectId,
       });
     } else if (projectId !== null) {
-      writeLastProjectRoute({ kind: "workflow_board", projectId, workflowId });
+      writeLastProjectRoute(storageNamespace, { kind: "workflow_board", projectId, workflowId });
     }
-  }, [homeProjectId, isUnselectedHomeRoute, projectId, workflowId, navigate]);
+  }, [homeProjectId, isUnselectedHomeRoute, projectId, workflowId, navigate, storageNamespace]);
 
   return null;
 }
 
-function claimRouteRestoreCheck(): boolean {
-  const stored = readBrowserStorage("session", routeRestoreSessionKey);
+function claimRouteRestoreCheck(key: string): boolean {
+  const stored = readBrowserStorage("session", key);
   if (!stored.ok) {
     const shouldRestore = !routeRestoreCheckedFallback;
     routeRestoreCheckedFallback = true;
@@ -124,7 +129,7 @@ function claimRouteRestoreCheck(): boolean {
   if (stored.value !== null) {
     return false;
   }
-  const written = writeBrowserStorage("session", routeRestoreSessionKey, "1");
+  const written = writeBrowserStorage("session", key, "1");
   if (!written.ok) {
     const shouldRestore = !routeRestoreCheckedFallback;
     routeRestoreCheckedFallback = true;
@@ -158,26 +163,37 @@ export function ProjectTasksRoute() {
 
 export function HomeShellRoute() {
   const search = homeRouteApi.useSearch();
+  const services = useAppServices();
+  const readiness = useQuery({
+    queryKey: queryKeys.readiness,
+    queryFn: async () => services.api.getReadiness(),
+    enabled: false,
+  });
+  const destination: HomeDestination =
+    search.view === "settings"
+      ? { kind: "settings" }
+      : search.projectId === undefined
+        ? { kind: "inbox" }
+        : { kind: "project", projectID: search.projectId };
   useWindowChromeTitle(null);
-  return <HomeRoute selectedProjectID={search.projectId ?? null} />;
+  return (
+    <SettingsDestination
+      active={destination.kind === "settings"}
+      configPath={readiness.data?.globalConfigPath ?? null}
+    >
+      {({ page, sidebar }) => (
+        <HomeRoute destination={destination} settingsPage={page} settingsSidebar={sidebar} />
+      )}
+    </SettingsDestination>
+  );
 }
 
 export function WorkflowEditorShellRoute() {
-  const { t } = useTranslation();
   const params = workflowEditorRouteApi.useParams();
   const search = workflowEditorRouteApi.useSearch();
   useWindowChromeTitle(null);
   return (
-    <Suspense
-      fallback={
-        <LoadingState
-          appearanceDelayMs={0}
-          chromePadding
-          contentWidth="full"
-          title={t("workflowEditor.loadingTitle")}
-        />
-      }
-    >
+    <Suspense fallback={<LoadingState appearanceDelayMs={0} chromePadding contentWidth="full" />}>
       <LazyWorkflowEditorRoute projectID={search.projectId} workflowID={params.workflowId} />
     </Suspense>
   );
@@ -187,7 +203,7 @@ export function WorkflowLibraryShellRoute() {
   const { t } = useTranslation();
   useWindowChromeTitle(t("workflowLibrary.title"));
   return (
-    <Suspense fallback={<LoadingState appearanceDelayMs={0} title={t("workflowLibrary.title")} />}>
+    <Suspense fallback={<LoadingState appearanceDelayMs={0} />}>
       <LazyWorkflowLibraryRoute />
     </Suspense>
   );
@@ -213,16 +229,28 @@ export function ChatRoute() {
 
 export function NewChatRoute() {
   const params = newChatRouteApi.useParams();
-  return <ChatRouteOpening key={params.projectId} projectID={params.projectId} sessionID={null} />;
+  const { agentRole } = newChatRouteApi.useSearch();
+  const historyState = useLocation({ select: (location) => location.state });
+  const bookmark = sessionChatHistoryStateSchema.parse(historyState).sessionChat;
+  const openingKey = bookmark?.projectID === params.projectId ? bookmark.openingID : undefined;
+  return (
+    <ChatRouteOpening
+      key={openingKey ?? params.projectId}
+      projectID={params.projectId}
+      sessionID={null}
+      initialAgentRole={agentRole}
+    />
+  );
 }
 
 function ChatRouteOpening({
   projectID,
   sessionID,
-}: Readonly<{ projectID: string; sessionID: string | null }>) {
+  initialAgentRole,
+}: Readonly<{ projectID: string; sessionID: string | null; initialAgentRole?: string | undefined }>) {
   return (
     <SidebarRootOwner>
-      <ChatRouteContent projectID={projectID} sessionID={sessionID} />
+      <ChatRouteContent projectID={projectID} sessionID={sessionID} initialAgentRole={initialAgentRole} />
     </SidebarRootOwner>
   );
 }
@@ -230,7 +258,8 @@ function ChatRouteOpening({
 function ChatRouteContent({
   projectID,
   sessionID,
-}: Readonly<{ projectID: string; sessionID: string | null }>) {
+  initialAgentRole,
+}: Readonly<{ projectID: string; sessionID: string | null; initialAgentRole?: string | undefined }>) {
   const bookmark = useChatHistoryBookmark(projectID, sessionID);
   const appNavigation = useAppNavigation();
   const { open } = useOwnedSidebarRoots();
@@ -248,7 +277,7 @@ function ChatRouteContent({
     <ChatDestination
       opening={
         bookmark.sessionID === null
-          ? { kind: "new_chat", projectID, workspace: null }
+          ? { kind: "new_chat", projectID, workspace: null, initialAgentRole }
           : { kind: "session", projectID, sessionID: bookmark.sessionID }
       }
       navigation={navigation}

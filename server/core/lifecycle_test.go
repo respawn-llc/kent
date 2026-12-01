@@ -1,14 +1,77 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"testing"
 
-	"core/server/auth"
+	"core/internal/testharness/testsetup"
+	"core/server/authmanager"
 	serverbootstrap "core/server/bootstrap"
+	"core/server/operation"
 	"core/shared/config"
 )
+
+func TestCoreShutdownJoinsServerOperationsBeforeClosingPersistence(t *testing.T) {
+	cfg := config.App{
+		PersistenceRoot: t.TempDir(),
+		Settings: config.Settings{
+			Shell: config.ShellSettings{MaxConcurrent: config.DefaultMaxConcurrentShells, PostprocessingMode: config.ShellPostprocessingModeBuiltin},
+		},
+	}
+	store := testsetup.OpenStore(t, cfg.PersistenceRoot)
+	background, err := serverbootstrap.BuildShellManager(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = background.Close() })
+	owner := operation.NewOperationOwner()
+	appCore := &Core{bundles: composeBundles(bundleCompositionInput{
+		cfg: cfg, metadataStore: store, background: background, operationOwner: owner,
+	})}
+	started := make(chan struct{})
+	canceled := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	work, err := owner.Start(t.Context(), func(scope operation.OperationScope) error {
+		close(started)
+		<-scope.Context().Done()
+		close(canceled)
+		<-release
+		_, err := store.ListProjects(t.Context())
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	closed := make(chan error, 1)
+	go func() { closed <- appCore.Close() }()
+	<-canceled
+	if _, err := owner.Start(t.Context(), func(operation.OperationScope) error { return nil }); !errors.Is(err, operation.ErrOperationOwnerClosed) {
+		t.Fatalf("new operation during shutdown: %v", err)
+	}
+	select {
+	case err := <-closed:
+		t.Fatalf("Core closed while work was still running: %v", err)
+	default:
+	}
+	if _, err := store.ListProjects(t.Context()); err != nil {
+		t.Fatalf("persistence closed before accepted work joined: %v", err)
+	}
+	// Release without closing the channel twice if an earlier assertion fails.
+	release <- struct{}{}
+	if err := <-closed; err != nil {
+		t.Fatal(err)
+	}
+	if err := work.Await(t.Context()); err != nil {
+		t.Fatalf("operation lost persistence during shutdown: %v", err)
+	}
+	if _, err := store.ListProjects(context.Background()); err == nil {
+		t.Fatal("Core did not close persistence after joining work")
+	}
+}
 
 func TestCoreCloseClosesResourcesOnceInReverseRegistrationOrder(t *testing.T) {
 	var calls []string
@@ -96,13 +159,16 @@ func TestNewWithContextNamesMissingAuthBundleResource(t *testing.T) {
 			Shell: config.ShellSettings{MaxConcurrent: config.DefaultMaxConcurrentShells, PostprocessingMode: config.ShellPostprocessingModeBuiltin},
 		},
 	}
+	metadataStore := testsetup.OpenStore(t, cfg.PersistenceRoot)
 	background, err := serverbootstrap.BuildShellManager(cfg)
 	if err != nil {
 		t.Fatalf("BuildShellManager: %v", err)
 	}
 	t.Cleanup(func() { _ = background.Close() })
 
-	_, err = NewWithContext(t.Context(), cfg, serverbootstrap.AuthSupport{}, background)
+	_, err = NewWithContextOptions(t.Context(), cfg, serverbootstrap.AuthSupport{}, background, Options{
+		MetadataStore: metadataStore,
+	})
 	if err == nil {
 		t.Fatal("expected NewWithContext error")
 	}
@@ -114,12 +180,15 @@ func TestNewWithContextNamesMissingAuthBundleResource(t *testing.T) {
 
 func TestNewWithContextNamesMissingRuntimeBundleResource(t *testing.T) {
 	cfg := config.App{PersistenceRoot: t.TempDir()}
-	authSupport, err := serverbootstrap.BuildAuthSupport(t.Context(), cfg.PersistenceRoot, auth.NewMemoryStore(auth.EmptyState()), nil, nil)
+	metadataStore := testsetup.OpenStore(t, cfg.PersistenceRoot)
+	authSupport, err := serverbootstrap.BuildAuthSupport(t.Context(), cfg.PersistenceRoot, auth.NewMemoryStore(auth.EmptyState()), func(string) (string, bool) { return "", false })
 	if err != nil {
 		t.Fatalf("BuildAuthSupport: %v", err)
 	}
 
-	_, err = NewWithContext(t.Context(), cfg, authSupport, nil)
+	_, err = NewWithContextOptions(t.Context(), cfg, authSupport, nil, Options{
+		MetadataStore: metadataStore,
+	})
 	if err == nil {
 		t.Fatal("expected NewWithContext error")
 	}
@@ -138,18 +207,21 @@ func TestNewWithContextCleansPersistenceOnAuthBundleFailure(t *testing.T) {
 			Workflow:        config.WorkflowSettings{Concurrency: 1},
 		},
 	}
+	metadataStore := testsetup.OpenStore(t, cfg.PersistenceRoot)
 	background, err := serverbootstrap.BuildShellManager(cfg)
 	if err != nil {
 		t.Fatalf("BuildShellManager first: %v", err)
 	}
 	t.Cleanup(func() { _ = background.Close() })
 
-	_, err = NewWithContext(t.Context(), cfg, serverbootstrap.AuthSupport{}, background)
+	_, err = NewWithContextOptions(t.Context(), cfg, serverbootstrap.AuthSupport{}, background, Options{
+		MetadataStore: metadataStore,
+	})
 	if err == nil {
 		t.Fatal("expected first NewWithContext error")
 	}
 
-	authSupport, err := serverbootstrap.BuildAuthSupport(t.Context(), cfg.PersistenceRoot, auth.NewMemoryStore(auth.EmptyState()), nil, nil)
+	authSupport, err := serverbootstrap.BuildAuthSupport(t.Context(), cfg.PersistenceRoot, auth.NewMemoryStore(auth.EmptyState()), func(string) (string, bool) { return "", false })
 	if err != nil {
 		t.Fatalf("BuildAuthSupport: %v", err)
 	}
@@ -157,7 +229,9 @@ func TestNewWithContextCleansPersistenceOnAuthBundleFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildShellManager second: %v", err)
 	}
-	appCore, err := NewWithContext(t.Context(), cfg, authSupport, backgroundSecond)
+	appCore, err := NewWithContextOptions(t.Context(), cfg, authSupport, backgroundSecond, Options{
+		MetadataStore: testsetup.OpenStore(t, cfg.PersistenceRoot),
+	})
 	if err != nil {
 		t.Fatalf("NewWithContext after failed construction: %v", err)
 	}

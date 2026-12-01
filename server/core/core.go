@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	"core/server/auth"
+	"core/server/authmanager"
 	"core/server/chatcontext"
 	"core/server/launch"
 	"core/server/metadata"
@@ -74,9 +74,6 @@ func (s *Core) ProjectExists(ctx context.Context, projectID string) error {
 
 func (s *Core) SessionBelongsToProject(ctx context.Context, sessionID string, projectID string) error {
 	trimmedSessionID := strings.TrimSpace(sessionID)
-	if trimmedSessionID == "" {
-		return fmt.Errorf("session id is required")
-	}
 	trimmedProjectID := strings.TrimSpace(projectID)
 	if trimmedProjectID == "" {
 		return fmt.Errorf("project id is required")
@@ -179,11 +176,14 @@ func (s *Core) resolveProjectContext(ctx context.Context, projectID string, work
 	}
 	trimmedWorkspaceRoot := strings.TrimSpace(workspaceRoot)
 	if trimmedWorkspaceRoot != "" {
-		binding, err := s.safeBundles().Persistence.metadataStore.EnsureWorkspaceBinding(ctx, trimmedWorkspaceRoot)
-		if err == nil {
-			if strings.TrimSpace(binding.ProjectID) != trimmedProjectID {
-				return projectContext{}, fmt.Errorf("workspace %q is not bound to project %q", binding.CanonicalRoot, trimmedProjectID)
-			}
+		store := s.safeBundles().Persistence.metadataStore
+		resolution, err := store.ResolveProjectWorkspacePath(ctx, trimmedProjectID, trimmedWorkspaceRoot)
+		if err != nil {
+			return projectContext{}, err
+		}
+		switch resolution.Kind {
+		case metadata.ProjectWorkspacePathWorkspace:
+			binding := resolution.Binding
 			projectCfg, err := s.configForWorkspace(binding.CanonicalRoot)
 			if err != nil {
 				return projectContext{}, err
@@ -195,9 +195,12 @@ func (s *Core) resolveProjectContext(ctx context.Context, projectID string, work
 				projectRoot:    binding.CanonicalRoot,
 				projectSession: filepath.Join(filepath.Join(projectCfg.PersistenceRoot, "projects"), trimmedProjectID, "sessions"),
 			}, nil
-		}
-		if !errors.Is(err, serverapi.ErrWorkspaceNotRegistered) {
-			return projectContext{}, err
+		case metadata.ProjectWorkspacePathWorktree:
+			return projectContext{}, serverapi.ErrWorkspaceNotRegistered
+		case metadata.ProjectWorkspacePathUnregistered:
+			// An entirely unregistered root may use the Project default below.
+		default:
+			return projectContext{}, fmt.Errorf("invalid Project Workspace path resolution kind %d", resolution.Kind)
 		}
 	}
 	_, err := s.safeBundles().Persistence.metadataStore.GetProjectEditMetadata(ctx, trimmedProjectID)
@@ -296,7 +299,7 @@ func (s *Core) newSessionLaunchService(projectCtx projectContext) *sessionlaunch
 		Rotation:          s.connectionRotation,
 		Config:            projectCtx.config,
 		ContainerDir:      projectCtx.projectSession,
-		StoreOptions:      s.safeBundles().Persistence.metadataStore.AuthoritativeSessionStoreOptions(),
+		StoreOptions:      s.safeBundles().Persistence.metadataStore.ProjectSessionStoreOptions(projectCtx.projectID),
 		PersistedSessions: s.safeBundles().Persistence.metadataStore,
 		CallerSessions:    s.safeBundles().Persistence.metadataStore,
 		ExecutionTargets:  s.safeBundles().Persistence.metadataStore,
@@ -471,6 +474,13 @@ func (s *Core) CapabilityFactsClient() apicontract.CapabilityFactsService {
 	return capability
 }
 
+func (s *Core) SpeechClient() apicontract.SpeechService {
+	if s == nil {
+		return nil
+	}
+	return s.safeBundles().Speech
+}
+
 func (s *Core) OnboardingFinalizeClient() apicontract.OnboardingFinalizeService {
 	if s == nil {
 		return nil
@@ -598,13 +608,6 @@ func (s *Core) SessionLaunchClient() apicontract.SessionLaunchService {
 		return nil
 	}
 	return s.safeBundles().Sessions.sessionLaunch
-}
-
-func (s *Core) SessionRuntimeClient() apicontract.SessionRuntimeService {
-	if s == nil {
-		return nil
-	}
-	return s.safeBundles().Runtime.sessionRuntime
 }
 
 func (s *Core) SessionLifecycleClient() apicontract.SessionLifecycleService {

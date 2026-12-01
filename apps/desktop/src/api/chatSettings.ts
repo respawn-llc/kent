@@ -97,8 +97,6 @@ export function createChatSettingsApi(
       const response = requireChatSuccess(method, result);
       if (target.kind === "session" && response.target.case === "session") {
         const replacement = response.target.value.connectionReplacement;
-        if (replacement !== undefined && (!replacement.previous.trim() || !replacement.current.trim()))
-          throw new ContractError("Chat Settings Connection replacement is invalid.");
         return {
           kind: "session",
           settings: settings(response.target.value.settings),
@@ -113,8 +111,8 @@ export function createChatSettingsApi(
       }
       return {
         kind: "new_chat",
-        initialSettings: initialSettings(response.target.value.initialSettings),
         catalog: {
+          initialAgentRole: response.target.value.initialAgentRole,
           choices: response.target.value.choices.map((choice) => ({
             agent: completeAgentChoice(choice.agent),
             baseline: initialSettings(choice.baseline),
@@ -270,10 +268,6 @@ function agentChoice(value: AgentChoice) {
     role: value.role,
     model: value.model ?? null,
     thinking: value.thinking ?? null,
-    tools: value.tools,
-    customSystemPrompt: value.customSystemPrompt,
-    customCapabilities: value.customCapabilities,
-    agentCallable: value.agentCallable,
   };
 }
 

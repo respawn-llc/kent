@@ -11,8 +11,8 @@ import (
 	"core/internal/testharness/testsetup"
 	"core/server/launch"
 	"core/server/registry"
-	"core/server/session"
 	"core/server/sessionruntime"
+	"core/server/sessionstore"
 	"core/shared/config"
 	chatsettingspb "core/shared/protoapi/gen/kent/api/chat_settings"
 	"core/shared/runtimeids"
@@ -59,7 +59,7 @@ func TestChatAgentMutationAllocatesActualMemberAndPreservesUnchangedBinding(t *t
 	}
 	id := initial.Plan.Descriptor.SessionID()
 	for range 2 {
-		if _, err := service.NewChatSettings(t.Context()); err != nil {
+		if _, err := service.NewChatSettings(t.Context(), serverapi.RunPromptOverrides{}); err != nil {
 			t.Fatal(err)
 		}
 		read, err := service.SessionChatSettings(t.Context(), id)
@@ -294,7 +294,7 @@ func TestDefaultHeadlessChatSettingsUseRoleBaseline(t *testing.T) {
 		t.Fatalf("headless thinking=%s, want low", prepared.Effective.Thinking)
 	}
 	entry, ok := prepared.Catalog.Lookup(config.DefaultSubagentRole)
-	if !ok || entry.Choice.GetModel() != "gpt-6-luna" || entry.Choice.AgentCallable {
+	if !ok || entry.Choice.GetModel() != "gpt-6-luna" {
 		t.Fatalf("headless default choice=%+v, exists=%t", entry.Choice, ok)
 	}
 	resolved, rejected, err := resolveChatSettingsSelection(prepared, &chatsettingspb.MutationOperation{

@@ -25,10 +25,8 @@ message BackgroundProcess {
   optional int64 exit_code = 10;
   string log_path = 11;
   bool running = 15;
-  bool stdin_open = 16;
   bool backgrounded = 17;
   bool kill_requested = 18;
-  google.protobuf.Timestamp last_updated_at = 19 [(buf.validate.field).required = true];
   string recent_output = 20;
 }
 
@@ -50,7 +48,11 @@ message ListSuccess {
 }
 
 message ObserveRequest {
-  string session_id = 2 [(buf.validate.field).string.uuid = true, (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true];
+  oneof scope {
+    option (buf.validate.oneof).required = true;
+    string session_id = 2 [(buf.validate.field).string.uuid = true, (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true];
+    string project_id = 3 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
+  }
 }
 
 message ObserveResult {
@@ -223,7 +225,7 @@ service ViewService {
     option (kent.api.shared.kent_method) = {
       kind: OPERATION_KIND_SUBSCRIPTION
       authentication_stage: AUTHENTICATION_STAGE_SERVER
-      scope_policy: SCOPE_POLICY_SESSION_ATTACHED_PROJECT
+      scope_policy: SCOPE_POLICY_PROCESS_OBSERVATION
       direction: DIRECTION_CLIENT_TO_SERVER
       event: {
         package: "kent.api.process"
@@ -266,7 +268,7 @@ service ViewService {
     option (kent.api.shared.kent_method) = {
       kind: OPERATION_KIND_UNARY
       authentication_stage: AUTHENTICATION_STAGE_PRE_SERVER
-      scope_policy: SCOPE_POLICY_PROCESS_ACTIVE_PROJECT
+      scope_policy: SCOPE_POLICY_NONE
       direction: DIRECTION_CLIENT_TO_SERVER
       unary_connection: UNARY_CONNECTION_MULTIPLEXED
     };
@@ -287,7 +289,7 @@ service ControlService {
     option (kent.api.shared.kent_method) = {
       kind: OPERATION_KIND_UNARY
       authentication_stage: AUTHENTICATION_STAGE_SERVER
-      scope_policy: SCOPE_POLICY_PROCESS_ACTIVE_PROJECT
+      scope_policy: SCOPE_POLICY_NONE
       direction: DIRECTION_CLIENT_TO_SERVER
       unary_connection: UNARY_CONNECTION_MULTIPLEXED
     };

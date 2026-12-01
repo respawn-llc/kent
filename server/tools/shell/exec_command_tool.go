@@ -15,7 +15,7 @@ import (
 	"core/server/tools/shell/postprocess"
 	"core/shared/runtimeids"
 	"core/shared/toolspec"
-	"core/shared/transcript"
+	"core/shared/transcriptmodel"
 )
 
 type execCommandInput struct {
@@ -134,7 +134,12 @@ func (t *ExecCommandTool) Call(ctx context.Context, c tools.Call) (tools.Result,
 	if in.MaxOutputTokens != nil && *in.MaxOutputTokens > 0 {
 		maxChars = *in.MaxOutputTokens * 4
 	}
+	identity, err := tools.ExecutionIdentityFromContext(ctx)
+	if err != nil {
+		return ErrorResult(c, err.Error()), nil
+	}
 	result, err := t.background.Start(ctx, ExecRequest{
+		OwnerSessionShortID:  identity.SessionShortID,
 		Command:              argv,
 		DisplayCommand:       cmdText,
 		OwnerSessionID:       t.ownerSessionID,

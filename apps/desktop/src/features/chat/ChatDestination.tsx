@@ -31,8 +31,17 @@ import { useWorktreeList } from "./useWorktreeList";
 import { ChatProcessesChip } from "./ChatProcessesChip";
 import { chatOperationFailureMessage } from "./chatSettingsPresentation";
 import { useSessionSettingsObservation } from "./useSessionSettingsObservation";
+import { SpeechDestinationProvider } from "@/shared/speech-input";
 
-export function ChatDestination(
+export function ChatDestination(props: Parameters<typeof ChatDestinationContent>[0]) {
+  return (
+    <SpeechDestinationProvider>
+      <ChatDestinationContent {...props} />
+    </SpeechDestinationProvider>
+  );
+}
+
+function ChatDestinationContent(
   props: Readonly<{
     opening: ChatDestinationOpening;
     navigation: ChatDestinationNavigation;
@@ -92,7 +101,8 @@ function ChatDestinationShell({
   const target = destination.target?.kind === "session" ? destination.target : null;
   useSessionSettingsObservation(target, destination.settingsModel);
   const executionTarget = mainView.kind === "session" ? (mainView.data?.executionTarget ?? null) : null;
-  const worktrees = useWorktreeList(target?.sessionID ?? null, executionTarget, "chat-label");
+  const worktreeScope = useAtomValue(destination.worktreeBinding.scope);
+  const worktrees = useWorktreeList(worktreeScope, executionTarget, "chat-label");
   const newGoal = destination.goalState;
   const shownGoal =
     target !== null
@@ -114,11 +124,7 @@ function ChatDestinationShell({
       target === null || onPopOutCreated === undefined || !nativeBridge.capabilities.dialogWindows ? null : (
         <IconTooltipButton
           label={t("app.popOut")}
-          tooltip={
-            destination.popOutRequest.isPending || editRequest.isPending
-              ? t("states.loading")
-              : t("app.popOut")
-          }
+          tooltip={t("app.popOut")}
           size="icon-sm"
           variant="ghost"
           disabled={destination.popOutRequest.isPending || editRequest.isPending}
@@ -153,7 +159,7 @@ function ChatDestinationShell({
     <ChatComposerSurface composer={destination.composer} enabled={!editRequest.isPending}>
       <ChatShell
         selectedSession={destination.target}
-        sessionName={sessionName}
+        sessionName={target === null ? destination.temporaryName : sessionName}
         state={state}
         chromeAction={chromeAction}
         content={(_, bottomInset) => (
@@ -194,10 +200,10 @@ function ChatDestinationShell({
                     />
                   </div>
                 )}
-                {target !== null && (
+                {worktreeScope !== null && (
                   <WorktreeControl
-                    projectID={target.projectID}
-                    sessionID={target.sessionID}
+                    projectID={destination.projectID}
+                    chat={destination.worktreeBinding}
                     target={executionTarget}
                     query={worktrees}
                     openSession={navigation.openParentSession}
@@ -234,13 +240,18 @@ function chatReadState(
   if (composer.draft.kind === "failed") return readFailure(composer.draft.error, composer.retryDraft);
   if (mainView.kind === "session" && mainView.status === "error")
     return readFailure(mainView.error, () => {
-      void mainView.retry();
+      mainView.retry();
     });
   if (composer.pending.query.isError)
     return readFailure(composer.pending.query.error, composer.pending.refresh);
   const workspaceFailure = workspaceReadFailure(destination, t);
   if (workspaceFailure !== null) return workspaceFailure;
-  if (worktrees.isError) return readFailure(worktrees.error, worktrees.refresh);
+  if (worktrees.isError)
+    return {
+      kind: "error",
+      diagnostic: t("chat.worktree.readFailed"),
+      onRetry: worktrees.refresh,
+    };
   return { kind: "ready" };
 }
 

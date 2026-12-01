@@ -10,8 +10,10 @@ type uiSurface string
 
 const (
 	uiSurfaceOngoingTranscript uiSurface = "ongoing"
+	uiSurfaceAsk               uiSurface = "ask"
 	uiSurfaceTranscriptDetail  uiSurface = "transcript_detail"
 	uiSurfaceStatus            uiSurface = "status"
+	uiSurfaceAgent             uiSurface = "agent"
 	uiSurfaceGoal              uiSurface = "goal"
 	uiSurfaceConnectionRemoval uiSurface = "connection_removal"
 	uiSurfaceWorktree          uiSurface = "worktree"
@@ -28,6 +30,10 @@ func (m *uiModel) surface() uiSurface {
 
 func (m *uiModel) surfaceHasPendingOperation() bool {
 	switch m.surface() {
+	case uiSurfaceStatus:
+		return len(m.status.pendingSections) > 0
+	case uiSurfaceAgent:
+		return m.agentPickerLoading()
 	case uiSurfaceConnectionRemoval:
 		return m.connectionRemoval.isLoading() || m.connectionRemoval.isRemoving()
 	default:
@@ -55,7 +61,7 @@ func (surface uiSurface) isTranscript() bool {
 
 func (surface uiSurface) wantsAltScreen() bool {
 	switch surface {
-	case uiSurfaceTranscriptDetail, uiSurfaceStatus, uiSurfaceGoal, uiSurfaceConnectionRemoval, uiSurfaceWorktree, uiSurfaceProcessList, uiSurfaceRollbackSelection:
+	case uiSurfaceAgent, uiSurfaceAsk, uiSurfaceTranscriptDetail, uiSurfaceStatus, uiSurfaceGoal, uiSurfaceConnectionRemoval, uiSurfaceWorktree, uiSurfaceProcessList, uiSurfaceRollbackSelection:
 		return true
 	default:
 		return false
@@ -72,7 +78,7 @@ func isOngoingNormalBufferRestoreTransition(prev, next uiSurface) bool {
 // renders inside alt-screen but ignores mouse and keeps alt-scroll off).
 func (surface uiSurface) wantsAlternateScroll() bool {
 	switch surface {
-	case uiSurfaceTranscriptDetail, uiSurfaceStatus, uiSurfaceGoal, uiSurfaceConnectionRemoval, uiSurfaceWorktree, uiSurfaceProcessList:
+	case uiSurfaceAgent, uiSurfaceAsk, uiSurfaceTranscriptDetail, uiSurfaceStatus, uiSurfaceGoal, uiSurfaceConnectionRemoval, uiSurfaceWorktree, uiSurfaceProcessList:
 		return true
 	default:
 		return false
@@ -92,6 +98,13 @@ func (m *uiModel) activateSurface(surface uiSurface) tea.Cmd {
 func (m *uiModel) activateSurfaceFrom(prev, surface uiSurface, suppressAltScreen bool) tea.Cmd {
 	if surface == "" {
 		surface = surfaceForTranscriptMode(m.view.Mode())
+	}
+	if surface == uiSurfaceOngoingTranscript && m.ask.hasCurrent() {
+		m.setInputMode(uiInputModeAsk)
+		m.prepareAskPresentation(nil)
+		if m.ask.dedicated != nil {
+			surface = uiSurfaceAsk
+		}
 	}
 	m.activeSurface = surface
 	m.syncRendererOutputGate()

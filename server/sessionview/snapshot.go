@@ -5,11 +5,11 @@ import (
 	"errors"
 	"strings"
 
+	"core/server/agentruntime"
 	"core/server/goalview"
 	"core/server/metadata"
-	"core/server/runtime"
 	"core/server/runtimeview"
-	"core/server/session"
+	"core/server/sessionstore"
 	"core/shared/config"
 	"core/shared/protoapi"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
@@ -90,13 +90,11 @@ func (s dormantSessionSnapshot) MainView(ctx context.Context) (*runtimepb.MainVi
 		return nil, errors.New("persisted Session view is required")
 	}
 	meta := s.view.Meta()
-	sessionFreshness := s.view.ConversationFreshness()
 	version := protoapi.NewReadModelVersion(
 		"persisted-session-"+meta.SessionID,
 		1,
 		uint64(meta.LastSequence)+1,
 	)
-	freshness := runtimeview.ConversationFreshnessFromSession(sessionFreshness)
 	goalAvailability, err := session.GoalAvailabilityFromMeta(meta)
 	if err != nil {
 		return nil, err
@@ -124,7 +122,6 @@ func (s dormantSessionSnapshot) MainView(ctx context.Context) (*runtimepb.MainVi
 		QuestionsEnabled:          s.projection.questionsEnabled,
 		FastModeAvailable:         s.projection.fastModeAvailable,
 		FastModeEnabled:           s.projection.fastModeAvailable && s.projection.settings.PriorityRequestMode,
-		ConversationFreshness:     freshness,
 		PreviousSessionId:         protoapi.OptionalSessionIDToProto(meta.PreviousSessionID),
 		ParentAgentSessionId:      protoapi.OptionalSessionIDToProto(meta.ParentAgentSessionID),
 		NavigationTargetSessionId: protoapi.OptionalSessionIDToProto(session.NavigationTargetSessionID(meta)),
@@ -146,13 +143,12 @@ func (s dormantSessionSnapshot) MainView(ctx context.Context) (*runtimepb.MainVi
 		Version: version,
 		Status:  status,
 		Session: &runtimepb.SessionView{
-			Category:              category,
-			SessionId:             meta.SessionID,
-			ShortId:               protoapi.SessionShortIDToProto(s.view.Identity().ShortID),
-			SessionName:           textutil.Pointer(meta.Name),
-			AgentRole:             session.ContinuationAgentRole(meta),
-			ConversationFreshness: freshness,
-			ExecutionTarget:       s.projection.target,
+			Category:        category,
+			SessionId:       meta.SessionID,
+			ShortId:         protoapi.SessionShortIDToProto(s.view.Identity().ShortID),
+			SessionName:     textutil.Pointer(meta.Name),
+			AgentRole:       session.ContinuationAgentRole(meta),
+			ExecutionTarget: s.projection.target,
 		},
 		Activity: &runtimepb.Activity{
 			State:    runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE,
@@ -208,17 +204,6 @@ func (s dormantSessionSnapshot) TranscriptPage(ctx context.Context, req *transcr
 	return resultWithContext(ctx, page)
 }
 
-func (s dormantSessionSnapshot) TranscriptTailEntries(ctx context.Context) ([]runtime.ChatEntry, error) {
-	if s.view == nil {
-		return nil, errors.New("persisted Session view is required")
-	}
-	segment, err := s.newestSegment(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return resultWithContext(ctx, append([]runtime.ChatEntry(nil), segment.Snapshot.Entries...))
-}
-
 func (s dormantSessionSnapshot) newestSegment(ctx context.Context) (runtime.TranscriptSegmentPage, error) {
 	return readWithContext(ctx, func() (runtime.TranscriptSegmentPage, error) {
 		return runtime.TranscriptNewestSegmentPageFromEventLog(s.view, s.cacheWarningModeOrDefault())
@@ -237,8 +222,6 @@ func (s dormantSessionSnapshot) transcriptPage(ctx context.Context, segment runt
 	}
 	return runtimeview.TranscriptPageFromSegment(
 		meta.SessionID,
-		meta.Name,
-		runtimeview.ConversationFreshnessFromSession(s.view.ConversationFreshness()),
 		segment,
 		identities,
 	)

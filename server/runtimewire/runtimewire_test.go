@@ -18,30 +18,30 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/executionfixture"
 	"core/internal/testharness/postprocessfixture"
 	"core/internal/testharness/runtimewirefixture"
 	"core/internal/testharness/scriptedllm"
 	"core/internal/testharness/testsetup"
-	"core/server/auth"
+	"core/server/agentruntime"
+	"core/server/authmanager"
 	"core/server/llm"
 	"core/server/metadata/sqlitegen"
-	"core/server/runtime"
 	"core/server/runtimewire/toolcontracts"
-	"core/server/session"
-	"core/server/session/sessiontest"
+	"core/server/sessionstore"
+	"core/server/sessionstore/sessiontest"
 	"core/server/tools"
 	askquestion "core/server/tools"
 	shelltool "core/server/tools/shell"
 	"core/server/tools/shell/postprocess"
-	"core/shared/clientui"
 	"core/shared/config"
 	"core/shared/imagefileio"
 	"core/shared/jsoncontract"
 	"core/shared/runtimeids"
 	"core/shared/textutil"
 	"core/shared/toolspec"
-	"core/shared/transcript"
-	patchformat "core/shared/transcript/patchformat"
+	"core/shared/transcriptmodel"
+	patchformat "core/shared/transcriptmodel/patchformat"
 
 	"core/shared/sessioncontract"
 )
@@ -107,7 +107,7 @@ func TestRuntimeWireAdvertisesOnlyCanonicalToolAndParameterNames(t *testing.T) {
 			"raw": true, "yield_time_ms": true, "max_output_tokens": true,
 		},
 		toolspec.ToolWriteStdin: {
-			"session_id": true, "chars": true, "yield_time_ms": true, "max_output_tokens": true,
+			"session_id": true, "chars": true, "yield_time_ms": true,
 		},
 		toolspec.ToolViewImage: {"path": true, "raw": true},
 		toolspec.ToolPatch:     {"patch": true},
@@ -417,9 +417,10 @@ func TestLocalToolRegistrySiblingWorkspaceBypassesNativeToolApprovals(t *testing
 		t.Fatalf("NewLocalToolRegistryBinding: %v", err)
 	}
 	var approvalRequests int
-	broker.SetAskHandler(func(_ context.Context, _ askquestion.AskQuestionRequest) (askquestion.AskQuestionResolution, error) {
+	broker.SetLifecycleAskHandler(func(_ context.Context, req askquestion.AskQuestionRequest) (askquestion.AskQuestionResolution, error) {
 		approvalRequests++
-		return askquestion.AskQuestionApproval{Decision: askquestion.AskQuestionApprovalDecisionDeny}, nil
+		resolution := askquestion.AskQuestionApproval{Decision: askquestion.AskQuestionApprovalDecisionDeny}
+		return resolution, req.AcceptApproval(resolution)
 	})
 
 	patchHandler, ok := binding.registry.Get(toolspec.ToolPatch)
@@ -479,9 +480,10 @@ func TestLocalToolRegistryTemporaryPathsBypassNativeToolApprovals(t *testing.T) 
 		t.Fatalf("NewLocalToolRegistryBinding: %v", err)
 	}
 	var approvalRequests int
-	broker.SetAskHandler(func(_ context.Context, _ askquestion.AskQuestionRequest) (askquestion.AskQuestionResolution, error) {
+	broker.SetLifecycleAskHandler(func(_ context.Context, req askquestion.AskQuestionRequest) (askquestion.AskQuestionResolution, error) {
 		approvalRequests++
-		return askquestion.AskQuestionApproval{Decision: askquestion.AskQuestionApprovalDecisionDeny}, nil
+		resolution := askquestion.AskQuestionApproval{Decision: askquestion.AskQuestionApprovalDecisionDeny}
+		return resolution, req.AcceptApproval(resolution)
 	})
 
 	patchHandler, ok := binding.registry.Get(toolspec.ToolPatch)
@@ -609,7 +611,7 @@ func TestOutsideWorkspaceToolsInheritTypedApprovalBarrierFromCallContext(t *test
 		toolspec.ToolViewImage,
 	)
 	handlerCalled := false
-	broker.SetAskHandler(func(_ context.Context, _ askquestion.AskQuestionRequest) (askquestion.AskQuestionResolution, error) {
+	broker.SetLifecycleAskHandler(func(_ context.Context, req askquestion.AskQuestionRequest) (askquestion.AskQuestionResolution, error) {
 		handlerCalled = true
 		return askquestion.AskQuestionApproval{
 			Decision: askquestion.AskQuestionApprovalDecisionAllowOnce,
@@ -666,7 +668,7 @@ func TestOutsideWorkspaceToolsInheritTypedApprovalBarrierFromCallContext(t *test
 			)
 			ctx = tools.WithExecutionIdentity(ctx, tools.ExecutionIdentity{
 				StepID:     "22222222-2222-4222-8222-222222222222",
-				ToolCallID: clientui.ToolCallID(toolCallID),
+				ToolCallID: runtimeids.ToolCallID(toolCallID),
 			})
 			ctx = tools.WithApprovalLifecycle(ctx, tools.NewApprovalLifecycle())
 			handler, ok := registry.Get(test.toolID)
@@ -675,7 +677,7 @@ func TestOutsideWorkspaceToolsInheritTypedApprovalBarrierFromCallContext(t *test
 			}
 
 			result, err := handler.Call(ctx, tools.Call{
-				ID:    toolCallID,
+				ID:    runtimeids.ToolCallID(toolCallID),
 				Name:  test.toolID,
 				Input: test.input,
 			})
@@ -823,11 +825,12 @@ func TestRuntimewireViewImageReadsGeneratedFileWithNormalApproval(t *testing.T) 
 		t.Fatalf("write generated pdf: %v", err)
 	}
 	registry, broker := newRuntimeWireToolRegistryWithConfig(t, workspace, configRoot, false, toolspec.ToolPatch, toolspec.ToolViewImage)
-	broker.SetAskHandler(func(_ context.Context, req askquestion.AskQuestionRequest) (askquestion.AskQuestionResolution, error) {
+	broker.SetLifecycleAskHandler(func(_ context.Context, req askquestion.AskQuestionRequest) (askquestion.AskQuestionResolution, error) {
 		if !req.Approval || len(req.ApprovalOptions) != 3 {
 			t.Fatalf("generated-file request = %+v, want structured approval", req)
 		}
-		return askquestion.AskQuestionApproval{Decision: askquestion.AskQuestionApprovalDecisionAllowOnce}, nil
+		resolution := askquestion.AskQuestionApproval{Decision: askquestion.AskQuestionApprovalDecisionAllowOnce}
+		return resolution, req.AcceptApproval(resolution)
 	})
 
 	viewImageHandler, ok := registry.Get(toolspec.ToolViewImage)
@@ -888,7 +891,7 @@ func TestReplaceFilesystemContextReplacesNativeToolTrustAndProjectWorkspaces(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	projectB, err := store.CreateProjectForWorkspace(t.Context(), rootB, "B")
+	projectB, err := store.CreateProjectForWorkspaceWithKey(t.Context(), rootB, "B", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -937,9 +940,10 @@ func TestReplaceFilesystemContextReplacesNativeToolTrustAndProjectWorkspaces(t *
 		t.Fatalf("new local tool registry binding: %v", err)
 	}
 	approvalRequests := 0
-	broker.SetAskHandler(func(_ context.Context, _ askquestion.AskQuestionRequest) (askquestion.AskQuestionResolution, error) {
+	broker.SetLifecycleAskHandler(func(_ context.Context, req askquestion.AskQuestionRequest) (askquestion.AskQuestionResolution, error) {
 		approvalRequests++
-		return askquestion.AskQuestionApproval{Decision: askquestion.AskQuestionApprovalDecisionDeny}, nil
+		resolution := askquestion.AskQuestionApproval{Decision: askquestion.AskQuestionApprovalDecisionDeny}
+		return resolution, req.AcceptApproval(resolution)
 	})
 
 	next, err := NewFilesystemContext(rootB, rootB, projectB.ProjectID)
@@ -1054,9 +1058,10 @@ func TestReplaceFilesystemContextPreservesSessionApprovalsAcrossRebuildAndReject
 		t.Fatalf("new local tool registry binding: %v", err)
 	}
 	approvalRequests := 0
-	broker.SetAskHandler(func(_ context.Context, _ askquestion.AskQuestionRequest) (askquestion.AskQuestionResolution, error) {
+	broker.SetLifecycleAskHandler(func(_ context.Context, req askquestion.AskQuestionRequest) (askquestion.AskQuestionResolution, error) {
 		approvalRequests++
-		return askquestion.AskQuestionApproval{Decision: askquestion.AskQuestionApprovalDecisionAllowSession}, nil
+		resolution := askquestion.AskQuestionApproval{Decision: askquestion.AskQuestionApprovalDecisionAllowSession}
+		return resolution, req.AcceptApproval(resolution)
 	})
 
 	assertRuntimeWireToolSuccess(t, binding.registry, toolspec.ToolPatch, map[string]any{
@@ -1112,13 +1117,15 @@ func callRuntimeWireTool(t *testing.T, registry *tools.Registry, id toolspec.ID,
 		t.Fatalf("marshal %s input: %v", id, err)
 	}
 	toolCallID := "runtimewire-" + string(id)
+	shortID := testsetup.ShellLogSessionShortID(t)
 	ctx := tools.WithExecutionIdentity(context.Background(), tools.ExecutionIdentity{
-		StepID:     "22222222-2222-4222-8222-222222222222",
-		ToolCallID: clientui.ToolCallID(toolCallID),
+		StepID:         "22222222-2222-4222-8222-222222222222",
+		ToolCallID:     runtimeids.ToolCallID(toolCallID),
+		SessionShortID: shortID,
 	})
 	ctx = tools.WithApprovalLifecycle(ctx, tools.NewApprovalLifecycle())
 	result, err := handler.Call(ctx, tools.Call{
-		ID:    toolCallID,
+		ID:    runtimeids.ToolCallID(toolCallID),
 		Name:  id,
 		Input: encoded,
 	})
@@ -1172,16 +1179,17 @@ func TestLocalToolRegistryBindingBindsExecutionCorrelationPerSuccessiveScope(t *
 			t.Fatal("expected exec_command handler")
 		}
 		input, err := json.Marshal(map[string]any{
-			"cmd":           "sleep 1",
+			"cmd":           "read -r release",
 			"shell":         "/bin/sh",
 			"login":         false,
+			"tty":           true,
 			"yield_time_ms": 50,
 		})
 		if err != nil {
 			t.Fatalf("marshal exec_command input: %v", err)
 		}
-		result, err := handler.Call(context.Background(), tools.Call{
-			ID:    callID,
+		result, err := handler.Call(executionfixture.ExecutionContext(t, context.Background(), callID), tools.Call{
+			ID:    runtimeids.ToolCallID(callID),
 			Name:  toolspec.ToolExecCommand,
 			Input: input,
 		})
@@ -1251,6 +1259,13 @@ func TestLocalToolRegistryBindingBindsExecutionCorrelationPerSuccessiveScope(t *
 		snapshotA.ID:        &correlationA,
 		snapshotB.ID:        &correlationB,
 		snapshotUnscoped.ID: nil,
+	}
+	for processID := range expectedByProcessID {
+		if _, err := manager.WriteStdin(context.Background(), shelltool.WriteRequest{
+			SessionID: processID, Input: "\n", YieldTime: time.Millisecond,
+		}); err != nil {
+			t.Fatalf("release background process %s: %v", processID, err)
+		}
 	}
 	for remaining := len(expectedByProcessID); remaining > 0; remaining-- {
 		event := nextEvent()
@@ -1391,7 +1406,7 @@ func callRuntimeWireExec(t *testing.T, registry *tools.Registry, command string)
 	if err != nil {
 		t.Fatalf("marshal exec_command input: %v", err)
 	}
-	result, err := handler.Call(context.Background(), tools.Call{
+	result, err := handler.Call(executionfixture.ExecutionContext(t, context.Background(), "runtimewire-exec"), tools.Call{
 		ID:    "runtimewire-exec",
 		Name:  toolspec.ToolExecCommand,
 		Input: input,
@@ -1859,7 +1874,7 @@ func shellPwdOutput(t *testing.T, registry *tools.Registry) string {
 	if !ok {
 		t.Fatal("expected exec_command handler")
 	}
-	result, err := handler.Call(context.Background(), tools.Call{ID: "call-pwd", Name: toolspec.ToolExecCommand, Input: json.RawMessage(`{"cmd":"pwd"}`)})
+	result, err := handler.Call(executionfixture.ExecutionContext(t, context.Background(), "call-pwd"), tools.Call{ID: "call-pwd", Name: toolspec.ToolExecCommand, Input: json.RawMessage(`{"cmd":"pwd"}`)})
 	if err != nil {
 		t.Fatalf("exec_command call: %v", err)
 	}

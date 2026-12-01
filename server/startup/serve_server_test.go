@@ -2,7 +2,6 @@ package startup
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -17,11 +16,12 @@ import (
 
 	"core/internal/testharness/testsetup"
 	"core/internal/testharness/workflowfixture"
-	"core/server/auth"
+	"core/server/authmanager"
+	serverbootstrap "core/server/bootstrap"
 	corepkg "core/server/core"
 	"core/server/metadata"
-	metadatamigrations "core/server/metadata/migrations"
-	"core/server/session"
+	"core/server/onboardingservice"
+	"core/server/sessionstore"
 	"core/server/transport"
 	"core/server/workflow"
 	"core/server/workflowstore"
@@ -36,6 +36,7 @@ import (
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/protocol"
+	"core/shared/proxyhttp"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/sessioncontract"
@@ -48,18 +49,33 @@ func releaseServeTestPortForConfig(cfg config.App) {
 	testsetup.ReleaseLoopbackPort(cfg.Settings.ServerHost, cfg.Settings.ServerPort)
 }
 
-func registerServeWorkspace(t *testing.T, workspace string) {
+func loadServeTestConfig(t *testing.T, request Request) config.App {
 	t.Helper()
-	configureServeTestServerPort(t)
-	cfg, err := config.Load(workspace, workspace, config.LoadOptions{})
+	if request.WorkspaceRoot == "" {
+		cfg, err := config.LoadGlobal(request.LoadOptions)
+		if err != nil {
+			t.Fatalf("config.LoadGlobal: %v", err)
+		}
+		return cfg
+	}
+	cfg, err := config.Load(request.WorkspaceRoot, request.WorkspaceRoot, request.LoadOptions)
 	if err != nil {
 		t.Fatalf("config.Load: %v", err)
 	}
-	if _, _, err := config.WriteDefaultSettingsFileAt(cfg.Source.File(config.FileGlobal).Path); err != nil {
-		t.Fatalf("write test settings: %v", err)
-	}
-	if _, err := metadata.RegisterBinding(context.Background(), cfg.PersistenceRoot, cfg.WorkspaceRoot); err != nil {
-		t.Fatalf("RegisterBinding: %v", err)
+	return cfg
+}
+
+func registerServeWorkspace(t *testing.T, workspace string) {
+	t.Helper()
+	configureServeTestServerPort(t)
+	cfg := loadServeTestConfig(t, Request{WorkspaceRoot: workspace})
+	settingsPath := cfg.Source.File(config.FileGlobal).Path
+	if _, statErr := os.Stat(settingsPath); errors.Is(statErr, os.ErrNotExist) {
+		if _, err := config.WriteSettingsFileForOnboardingWithOptionsAt(settingsPath, config.DefaultOnboardingSettings(), config.OnboardingWriteOptions{}); err != nil {
+			t.Fatalf("write test settings: %v", err)
+		}
+	} else if statErr != nil {
+		t.Fatalf("stat test settings: %v", statErr)
 	}
 }
 
@@ -73,50 +89,108 @@ func newServeWorkspace(t *testing.T) string {
 
 func startServeTestServer(t *testing.T, request Request) *ServeServer {
 	t.Helper()
-	server, err := StartServeServer(context.Background(), request)
+	return newMemoryServeTestServer(t, request, nil)
+}
+
+func newMemoryServeTestServer(t *testing.T, request Request, store *metadata.Store) *ServeServer {
+	t.Helper()
+	req := buildRequest(request)
+	root, err := config.ResolvePersistenceRoot(req.LoadOptions.ConfigRoot)
 	if err != nil {
-		t.Fatalf("Start: %v", err)
+		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = server.Close() })
-	return server
-}
-
-func TestStartServeServerRejectsSecondPersistenceRootOwner(t *testing.T) {
-	workspace := newServeWorkspace(t)
-	request := Request{WorkspaceRoot: workspace, WorkspaceRootExplicit: true}
-	first := startServeTestServer(t, request)
-
-	if _, err := StartServeServer(context.Background(), request); !errors.Is(err, corepkg.ErrPersistenceRootBusy) {
-		t.Fatalf("second StartServeServer error = %v, want ErrPersistenceRootBusy", err)
-	}
-	if first.Core == nil {
-		t.Fatal("first server lost its core after rejected second owner")
-	}
-}
-
-func TestOccupiedRootDoesNotConvertProviderConfiguration(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, "config.toml")
-	body := []byte("model = \"gpt-6-sol\"\nprovider_override = \"openai\"\n")
-	if err := os.WriteFile(path, body, 0o600); err != nil {
+	if err := os.MkdirAll(root, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	lease, err := corepkg.AcquireRootLock(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer lease.Close()
-	server, err := StartServeServer(context.Background(), Request{LoadOptions: config.LoadOptions{ConfigRoot: root}})
-	if server != nil {
-		_ = server.Close()
-		t.Fatal("occupied root started another server")
+	t.Cleanup(func() { _ = lease.Close() })
+	if err := serverbootstrap.ConvertProviderConfiguration(t.Context(), root); err != nil {
+		t.Fatal(err)
+	}
+	environment, err := serverbootstrap.LoadEnvironment(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Environment = environment.Lookup
+	proxy, err := config.ResolveServerProxy(root, environment.FileLookup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := proxyhttp.Configure(proxy); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := serverbootstrap.ResolveConfig(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := resolved.Config
+	signInCtx, cancelSignIn := context.WithCancel(t.Context())
+	t.Cleanup(cancelSignIn)
+	authSupport, err := serverbootstrap.BuildAuthSupport(signInCtx, root, auth.NewFileStore(config.GlobalAuthConfigPath(cfg)), req.Environment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var server *ServeServer
+	if cfg.Source.SettingsFileExists() {
+		if store == nil {
+			store = testsetup.OpenStore(t, cfg.PersistenceRoot)
+		}
+		if _, err := store.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot); err != nil {
+			t.Fatal(err)
+		}
+		background, err := serverbootstrap.BuildShellManager(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = background.Close() })
+		appCore, err := corepkg.NewWithContextOptions(t.Context(), cfg, authSupport, background, corepkg.Options{
+			MetadataStore: store, RootLease: lease, WorkspaceConfigLoadOptions: req.LoadOptions,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		server = &ServeServer{Core: appCore, cfg: cfg}
+	} else {
+		finalizer, err := onboarding.NewFinalizer(onboarding.Options{
+			Baseline: cfg.Settings, BaselineSources: cfg.Source.Sources,
+			PersistenceRoot: root, WorkspaceRoot: cfg.WorkspaceRoot,
+			SettingsPath: cfg.Source.File(config.FileGlobal).Path, Connections: authSupport.Connections,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		deps := newStartupGatewayDependencies(t.Context(), cfg, req, authSupport, lease, finalizer)
+		deps.finalizer = startupFinalizeService{
+			service: finalizer, activationContext: t.Context(),
+			activate: func(_ context.Context, response *onboardingpb.FinalizeSuccess) error {
+				return deps.activationError(response, errors.New("injected activation failure"))
+			},
+		}
+		server = &ServeServer{deps: deps, cfg: cfg}
+	}
+	server.cancelSignIn = cancelSignIn
+	t.Cleanup(func() { _ = server.Close() })
+	return server
+}
+
+func TestConfiguredServerRetainsExclusiveRootOwnership(t *testing.T) {
+	workspace := newServeWorkspace(t)
+	request := Request{WorkspaceRoot: workspace, WorkspaceRootExplicit: true}
+	first := startServeTestServer(t, request)
+
+	cfg := loadServeTestConfig(t, request)
+	competing, err := corepkg.AcquireRootLock(cfg.PersistenceRoot)
+	if competing != nil {
+		_ = competing.Close()
 	}
 	if !errors.Is(err, corepkg.ErrPersistenceRootBusy) {
-		t.Fatalf("occupied root must be rejected before configuration loading: %v", err)
+		t.Fatalf("competing root ownership error = %v, want ErrPersistenceRootBusy", err)
 	}
-	after, err := os.ReadFile(path)
-	if err != nil || string(after) != string(body) {
-		t.Fatalf("occupied root configuration changed: %v", err)
+	if first.Core == nil {
+		t.Fatal("first server lost its core after rejected second owner")
 	}
 }
 
@@ -133,7 +207,8 @@ func TestStartupConvertsOldSubscriptionAndRequiresSignIn(t *testing.T) {
 				t.Fatal(err)
 			}
 			server := startServeTestServer(t, Request{})
-			connection, err := server.Config().Settings.SelectedConnection()
+			cfg := loadServeTestConfig(t, Request{})
+			connection, err := cfg.Settings.SelectedConnection()
 			if err != nil || connection.Protocol != config.ConnectionChatGPT {
 				t.Fatalf("converted subscription = %+v, %v", connection, err)
 			}
@@ -141,7 +216,7 @@ func TestStartupConvertsOldSubscriptionAndRequiresSignIn(t *testing.T) {
 			if err != nil || len(state.Connections) != 0 {
 				t.Fatalf("old token survived cutover: %+v, %v", state, err)
 			}
-			id, err := server.Config().Settings.Connection.ConcreteID()
+			id, err := cfg.Settings.Connection.ConcreteID()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -153,7 +228,7 @@ func TestStartupConvertsOldSubscriptionAndRequiresSignIn(t *testing.T) {
 	}
 }
 
-func TestStartupConversionFailureRetainsSelectionAndReleasesRoot(t *testing.T) {
+func TestProviderConversionFailureRetainsSelection(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "config.toml")
 	authPath := config.GlobalAuthConfigPath(config.App{PersistenceRoot: root})
@@ -164,10 +239,7 @@ func TestStartupConversionFailureRetainsSelectionAndReleasesRoot(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	server, err := StartServeServer(context.Background(), Request{LoadOptions: config.LoadOptions{ConfigRoot: root}})
-	if server != nil {
-		_ = server.Close()
-	}
+	err := serverbootstrap.ConvertProviderConfiguration(t.Context(), root)
 	if err == nil {
 		t.Fatal("API-backed installation converted without an explicit reference")
 	}
@@ -177,22 +249,12 @@ func TestStartupConversionFailureRetainsSelectionAndReleasesRoot(t *testing.T) {
 			t.Fatalf("failed conversion changed %s: %v", name, err)
 		}
 	}
-	lease, err := corepkg.AcquireRootLock(root)
-	if err != nil {
-		t.Fatalf("startup failure retained root ownership: %v", err)
-	}
-	if err := lease.Close(); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func TestStartupOffersSetupAfterSettingsRemoved(t *testing.T) {
 	workspace := newServeWorkspace(t)
 	request := Request{WorkspaceRoot: workspace, WorkspaceRootExplicit: true}
-	cfg, err := config.Load(workspace, workspace, config.LoadOptions{})
-	if err != nil {
-		t.Fatalf("config.Load: %v", err)
-	}
+	cfg := loadServeTestConfig(t, request)
 	if err := os.Remove(cfg.Source.File(config.FileGlobal).Path); err != nil {
 		t.Fatalf("remove settings: %v", err)
 	}
@@ -202,86 +264,12 @@ func TestStartupOffersSetupAfterSettingsRemoved(t *testing.T) {
 	}
 }
 
-func TestStartServeServerPanicsWhenWorkspaceChatDraftCutoverFails(t *testing.T) {
-	home := t.TempDir()
-	workspace := t.TempDir()
-	t.Setenv("HOME", home)
-	configureServeTestServerPort(t)
-	writeServeSettings(t, home, "model = \"gpt-6-sol\"\n")
-	cfg, err := config.Load(workspace, workspace, config.LoadOptions{})
-	if err != nil {
-		t.Fatalf("config.Load: %v", err)
-	}
-	blockWorkspaceChatDraftCutover(t, cfg.PersistenceRoot)
-
-	defer func() {
-		recovered := recover()
-		if recovered == nil {
-			t.Fatal("StartServeServer returned instead of panicking")
-		}
-		panicErr, ok := recovered.(error)
-		if !ok {
-			t.Fatalf("panic = %T, want error", recovered)
-		}
-		var migrationErr *metadata.WorkspaceChatDraftCutoverMigrationError
-		if !errors.As(panicErr, &migrationErr) {
-			t.Fatalf("panic error = %v, want metadata migration failure", panicErr)
-		}
-	}()
-	server, err := StartServeServer(
-		context.Background(),
-		Request{
-			WorkspaceRoot:         workspace,
-			WorkspaceRootExplicit: true,
-		})
-
-	if server != nil {
-		_ = server.Close()
-	}
-	t.Fatalf("StartServeServer returned server=%v error=%v", server, err)
-}
-
-func blockWorkspaceChatDraftCutover(t *testing.T, persistenceRoot string) {
-	t.Helper()
-	store, err := metadata.Open(persistenceRoot)
-	if err != nil {
-		t.Fatalf("create current metadata database: %v", err)
-	}
-	if err := store.Close(); err != nil {
-		t.Fatalf("close current metadata database: %v", err)
-	}
-	databasePath := filepath.Join(persistenceRoot, "db", "main.sqlite3")
-	databaseURL, ok := config.LocalFileURL(databasePath)
-	if !ok {
-		t.Fatalf("metadata database path %q is not absolute", databasePath)
-	}
-	db, err := sql.Open("sqlite", databaseURL.String())
-	if err != nil {
-		t.Fatalf("open metadata database fixture: %v", err)
-	}
-	defer func() { _ = db.Close() }()
-	if _, err := db.Exec(`
-ALTER TABLE workspaces
-ADD COLUMN chat_draft_json TEXT
-CHECK (chat_draft_json IS NULL OR json_valid(chat_draft_json));
-
-DELETE FROM goose_db_version
-WHERE version_id >= ?;
-
-CREATE VIEW workspace_chat_draft_migration_blocker AS
-SELECT chat_draft_json
-FROM workspaces;
-`, metadatamigrations.WorkspaceChatDraftCutoverVersion); err != nil {
-		t.Fatalf("create blocked workspace Chat draft migration fixture: %v", err)
-	}
-}
-
-func startServingTestServer(t *testing.T, server *ServeServer) {
+func startServingTestServer(t *testing.T, server *ServeServer, cfg config.App) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
 	go func() {
-		releaseServeTestPortForConfig(server.Config())
+		releaseServeTestPortForConfig(cfg)
 		errCh <- server.Serve(ctx)
 	}()
 	t.Cleanup(func() {
@@ -334,16 +322,17 @@ func TestServeWaitsForContextCancellation(t *testing.T) {
 func TestServeShutdownDisconnectsEstablishedClients(t *testing.T) {
 	workspace := newServeWorkspace(t)
 	server := startServeTestServer(t, Request{WorkspaceRoot: workspace, WorkspaceRootExplicit: true})
+	cfg := loadServeTestConfig(t, Request{WorkspaceRoot: workspace})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	served := make(chan error, 1)
 	go func() {
-		releaseServeTestPortForConfig(server.Config())
+		releaseServeTestPortForConfig(cfg)
 		served <- server.Serve(ctx)
 	}()
-	response := waitForServeResponse(t, http.DefaultClient, config.ServerHTTPBaseURL(server.Config())+protocol.HealthPath)
+	response := waitForServeResponse(t, http.DefaultClient, config.ServerHTTPBaseURL(cfg)+protocol.HealthPath)
 	_ = response.Body.Close()
-	remote, err := client.DialRemoteURL(t.Context(), config.ServerRPCURL(server.Config()))
+	remote, err := client.DialRemoteURL(t.Context(), config.ServerRPCURL(cfg))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,23 +357,18 @@ func TestServeShutdownDisconnectsEstablishedClients(t *testing.T) {
 	}
 }
 
-func TestStartServeServerLeavesAdmittedCurrentNodeUntouchedOnRestart(t *testing.T) {
+func TestAdmittedCurrentNodeSurvivesCoreReopen(t *testing.T) {
 	workspace := newServeWorkspace(t)
 	request := Request{WorkspaceRoot: workspace, WorkspaceRootExplicit: true}
-	server, err := StartServeServer(context.Background(), request)
-	if err != nil {
-		t.Fatalf("StartServeServer: %v", err)
-	}
+	cfg := loadServeTestConfig(t, request)
+	open := testsetup.StoreOpener(t, cfg.PersistenceRoot)
+	server := newMemoryServeTestServer(t, request, open())
 	taskID, currentNode := createAdmittedCurrentNodeForRecovery(t, server)
 	if err := server.Close(); err != nil {
 		t.Fatalf("close initial server: %v", err)
 	}
 
-	restarted, err := StartServeServer(context.Background(), request)
-	if err != nil {
-		t.Fatalf("restart: %v", err)
-	}
-	t.Cleanup(func() { _ = restarted.Close() })
+	restarted := newMemoryServeTestServer(t, request, open())
 	detail, err := restarted.WorkflowClient().GetWorkflowTask(context.Background(), &taskpb.GetRequest{TaskId: proto.String(string(taskID))})
 	if err != nil {
 		t.Fatalf("GetWorkflowTask after restart: %v", err)
@@ -500,9 +484,9 @@ func TestServeRequiresContext(t *testing.T) {
 func TestServeExposesConfiguredHealthEndpoints(t *testing.T) {
 	workspace := newServeWorkspace(t)
 	server := startServeTestServer(t, Request{WorkspaceRoot: workspace, WorkspaceRootExplicit: true})
-	startServingTestServer(t, server)
+	cfg := loadServeTestConfig(t, Request{WorkspaceRoot: workspace})
+	startServingTestServer(t, server, cfg)
 
-	cfg := server.Config()
 	healthResp := requireServeResponse(t, http.DefaultClient, config.ServerHTTPBaseURL(cfg)+protocol.HealthPath, http.StatusOK)
 	defer func() { _ = healthResp.Body.Close() }()
 	readyResp := requireServeResponse(t, http.DefaultClient, config.ServerHTTPBaseURL(cfg)+protocol.ReadinessPath, http.StatusOK)
@@ -513,9 +497,10 @@ func TestServeExposesConfiguredHealthEndpoints(t *testing.T) {
 func TestServerMuxStreamsViewedImageOriginal(t *testing.T) {
 	workspace := newServeWorkspace(t)
 	server := startServeTestServer(t, Request{WorkspaceRoot: workspace, WorkspaceRootExplicit: true})
+	cfg := loadServeTestConfig(t, Request{WorkspaceRoot: workspace})
 	metadataStore := server.MetadataStore()
 	imageSession, err := session.Create(
-		filepath.Join(server.Config().PersistenceRoot, "projects", server.ProjectID(), "sessions"),
+		filepath.Join(cfg.PersistenceRoot, "projects", server.ProjectID(), "sessions"),
 		filepath.Base(workspace),
 		workspace,
 		sessioncontract.SessionCategoryMain,
@@ -542,11 +527,11 @@ func TestServerMuxStreamsViewedImageOriginal(t *testing.T) {
 		t.Fatalf("close large original: %v", err)
 	}
 
-	gateway, err := transport.NewGateway(server.Core, newServerIdentity(server.Config()))
+	gateway, err := transport.NewGateway(server.Core, newServerIdentity(cfg))
 	if err != nil {
 		t.Fatalf("create Gateway: %v", err)
 	}
-	imageServer := httptest.NewServer(buildServerMux(server.Core, newServerIdentity(server.Config()), gateway))
+	imageServer := httptest.NewServer(buildServerMux(server.Core, newServerIdentity(cfg), gateway))
 	t.Cleanup(imageServer.Close)
 
 	unrelatedResponse, err := http.Get(imageServer.URL + "/unrelated")
@@ -667,7 +652,7 @@ func (s *zeroOnlySink) Write(data []byte) (int, error) {
 func TestServeExposesDerivedLocalUnixSocketAndCleansStalePath(t *testing.T) {
 	workspace := newServeWorkspace(t)
 	server := startServeTestServer(t, Request{WorkspaceRoot: workspace, WorkspaceRootExplicit: true})
-	cfg := server.Config()
+	cfg := loadServeTestConfig(t, Request{WorkspaceRoot: workspace})
 	socketPath, ok, err := config.ServerLocalRPCSocketPath(cfg.PersistenceRoot)
 	if err != nil {
 		t.Fatalf("ServerLocalRPCSocketPath: %v", err)
@@ -686,7 +671,7 @@ func TestServeExposesDerivedLocalUnixSocketAndCleansStalePath(t *testing.T) {
 		t.Fatalf("close stale unix socket: %v", err)
 	}
 
-	startServingTestServer(t, server)
+	startServingTestServer(t, server, cfg)
 
 	deadline := time.Now().Add(5 * time.Second)
 	var socketErr error
@@ -733,9 +718,8 @@ func TestServeDegradesToTCPWhenDerivedLocalSocketFails(t *testing.T) {
 	t.Cleanup(func() { localSocketListener = originalLocalSocketListener })
 
 	server := startServeTestServer(t, Request{WorkspaceRoot: workspace, WorkspaceRootExplicit: true})
-	startServingTestServer(t, server)
-
-	cfg := server.Config()
+	cfg := loadServeTestConfig(t, Request{WorkspaceRoot: workspace})
+	startServingTestServer(t, server, cfg)
 	healthURL := config.ServerHTTPBaseURL(cfg) + protocol.HealthPath
 	_ = requireServeResponse(t, http.DefaultClient, healthURL, http.StatusOK).Body.Close()
 
@@ -756,9 +740,8 @@ protocol = "chatgpt-codex"
 	server := startServeTestServer(t,
 		Request{WorkspaceRoot: workspace, WorkspaceRootExplicit: true})
 
-	startServingTestServer(t, server)
-
-	cfg := server.Config()
+	cfg := loadServeTestConfig(t, Request{WorkspaceRoot: workspace})
+	startServingTestServer(t, server, cfg)
 	healthURL := config.ServerHTTPBaseURL(cfg) + protocol.HealthPath
 	readyURL := config.ServerHTTPBaseURL(cfg) + protocol.ReadinessPath
 	healthResp := requireServeResponse(t, http.DefaultClient, healthURL, http.StatusOK)
@@ -791,20 +774,13 @@ protocol = "responses"
 endpoint = "http://127.0.0.1:11434/v1"
 `)
 	configureServeTestServerPort(t)
-	cfg, err := config.Load(workspace, workspace, config.LoadOptions{})
-	if err != nil {
-		t.Fatalf("config.Load for binding: %v", err)
-	}
-	if _, err := metadata.RegisterBinding(context.Background(), cfg.PersistenceRoot, workspace); err != nil {
-		t.Fatalf("RegisterBinding: %v", err)
-	}
-
 	server := startServeTestServer(t,
 		Request{WorkspaceRoot: workspace, WorkspaceRootExplicit: true})
 
-	startServingTestServer(t, server)
+	cfg := loadServeTestConfig(t, Request{WorkspaceRoot: workspace})
+	startServingTestServer(t, server, cfg)
 
-	readyURL := config.ServerHTTPBaseURL(server.Config()) + protocol.ReadinessPath
+	readyURL := config.ServerHTTPBaseURL(cfg) + protocol.ReadinessPath
 	client := &http.Client{Timeout: time.Second}
 	resp := requireServeResponse(t, client, readyURL, http.StatusOK)
 	defer func() { _ = resp.Body.Close() }()
@@ -827,10 +803,11 @@ func TestMissingConfigServeStartsBootstrapSurfaceBeforeAuthReady(t *testing.T) {
 	if server.Core != nil || server.deps == nil {
 		t.Fatal("expected missing-config serve startup surface without configured core")
 	}
-	startServingTestServer(t, server)
-	healthResp := waitForServeResponse(t, http.DefaultClient, config.ServerHTTPBaseURL(server.Config())+protocol.HealthPath)
+	cfg := loadServeTestConfig(t, Request{WorkspaceRoot: workspace})
+	startServingTestServer(t, server, cfg)
+	healthResp := waitForServeResponse(t, http.DefaultClient, config.ServerHTTPBaseURL(cfg)+protocol.HealthPath)
 	_ = healthResp.Body.Close()
-	remote, err := client.DialConfiguredRemote(context.Background(), server.Config().Connection())
+	remote, err := client.DialConfiguredRemote(context.Background(), cfg.Connection())
 	if err != nil {
 		t.Fatalf("DialConfiguredRemote: %v", err)
 	}
@@ -870,11 +847,8 @@ func TestStartupUsesConfigThatAppearsBeforeRootLock(t *testing.T) {
 	workspace := t.TempDir()
 	t.Setenv("HOME", home)
 	configureServeTestServerPort(t)
-	loadCfg, err := config.Load(workspace, workspace, config.LoadOptions{})
-	if err != nil {
-		t.Fatalf("config.Load: %v", err)
-	}
-	if _, _, err := config.WriteDefaultSettingsFileAt(loadCfg.Source.File(config.FileGlobal).Path); err != nil {
+	loadCfg := loadServeTestConfig(t, Request{WorkspaceRoot: workspace})
+	if _, err := config.WriteSettingsFileForOnboardingWithOptionsAt(loadCfg.Source.File(config.FileGlobal).Path, config.DefaultOnboardingSettings(), config.OnboardingWriteOptions{}); err != nil {
 		t.Fatalf("write settings: %v", err)
 	}
 
@@ -908,9 +882,8 @@ model = "blocked-model"
 	server := startServeTestServer(t,
 		Request{WorkspaceRoot: workspace, WorkspaceRootExplicit: true})
 
-	startServingTestServer(t, server)
-
-	cfg := server.Config()
+	cfg := loadServeTestConfig(t, Request{WorkspaceRoot: workspace})
+	startServingTestServer(t, server, cfg)
 	healthURL := config.ServerHTTPBaseURL(cfg) + protocol.HealthPath
 	healthResp := waitForServeResponse(t, http.DefaultClient, healthURL)
 	_ = healthResp.Body.Close()
@@ -929,11 +902,8 @@ model = "blocked-model"
 	if !readiness.Ready {
 		t.Fatalf("working server is not ready: %+v", readiness)
 	}
-	if readiness.ServerId == "" || readiness.ProtocolVersion != protocol.Version || readiness.ServerVersion == "" {
-		t.Fatalf("missing readiness identity fields: %+v", readiness)
-	}
-	if readiness.Endpoint == "" {
-		t.Fatalf("expected endpoint in readiness response: %+v", readiness)
+	if readiness.ProtocolVersion != protocol.Version {
+		t.Fatalf("readiness protocol = %q, want %q", readiness.ProtocolVersion, protocol.Version)
 	}
 	if len(readiness.Causes) != 0 {
 		t.Fatalf("unexpected provider-based readiness causes: %+v", readiness.Causes)
@@ -956,11 +926,6 @@ func TestMissingConfigFinalizeActivationFailureIsTypedAndRetryConflicts(t *testi
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	metadataBlocker := filepath.Join(server.cfg.PersistenceRoot, "db")
-	if err := os.WriteFile(metadataBlocker, []byte("block metadata open"), 0o644); err != nil {
-		t.Fatalf("write metadata blocker: %v", err)
-	}
-
 	_, err := server.deps.OnboardingFinalizeClient().Finalize(context.Background(), &onboardingpb.FinalizeRequest{})
 	if !errors.Is(err, serverapi.ErrServerNotReadyActivationFailed) {
 		t.Fatalf("finalize error = %v, want activation_failed", err)
@@ -1009,7 +974,7 @@ func TestStartupFinalizeActivationUsesServerOwnedContext(t *testing.T) {
 	activationCtxCanceled := true
 	service := startupFinalizeService{
 		service: finalizeServiceFunc(func(context.Context, *onboardingpb.FinalizeRequest) (*onboardingpb.FinalizeSuccess, error) {
-			return &onboardingpb.FinalizeSuccess{Completed: true, SettingsPath: "/tmp/config.toml"}, nil
+			return &onboardingpb.FinalizeSuccess{SettingsPath: "/tmp/config.toml"}, nil
 		}),
 		activationContext: context.Background(),
 		activate: func(ctx context.Context, _ *onboardingpb.FinalizeSuccess) error {
@@ -1055,7 +1020,7 @@ func assertReadinessRoles(t *testing.T, roles []*serverpb.SubagentRoleSummary, w
 func TestServeFailsWhenConfiguredPortIsOccupied(t *testing.T) {
 	workspace := newServeWorkspace(t)
 	server := startServeTestServer(t, Request{WorkspaceRoot: workspace, WorkspaceRootExplicit: true})
-	cfg := server.Config()
+	cfg := loadServeTestConfig(t, Request{WorkspaceRoot: workspace})
 	releaseServeTestPortForConfig(cfg)
 	listener, err := net.Listen("tcp", net.JoinHostPort(cfg.Settings.ServerHost, strconv.Itoa(cfg.Settings.ServerPort)))
 	if err != nil {

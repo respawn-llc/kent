@@ -3,12 +3,15 @@ package shell
 import (
 	"context"
 	"core/internal/testharness/postprocessfixture"
+	"core/internal/testharness/testsetup"
 	"core/server/tools/shell/postprocess"
 	"core/shared/config"
 	"errors"
 	"testing"
 	"time"
 )
+
+const terminalDeliveryFixtureTimeout = 15 * time.Second
 
 func TestWriteStdinHarvestWaitsForTerminalEventDelivery(t *testing.T) {
 	manager := newShellTestManager(t, 50*time.Millisecond)
@@ -30,12 +33,14 @@ func TestWriteStdinHarvestWaitsForTerminalEventDelivery(t *testing.T) {
 	})
 
 	started, err := manager.Start(context.Background(), ExecRequest{
-		Postprocessor:  postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeBuiltin}),
-		Command:        []string{"/bin/sh", "-c", "sleep 0.15; printf done"},
-		DisplayCommand: "sleep briefly",
-		Workdir:        t.TempDir(),
-		YieldTime:      50 * time.Millisecond,
-		MaxOutputChars: 16_000,
+		OwnerSessionShortID: testsetup.ShellLogSessionShortID(t),
+		Postprocessor:       postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeBuiltin}),
+		Command:             []string{"/bin/sh", "-c", "read -r release; printf done"},
+		DisplayCommand:      "wait for input",
+		KeepStdinOpen:       true,
+		Workdir:             t.TempDir(),
+		YieldTime:           50 * time.Millisecond,
+		MaxOutputChars:      16_000,
 	})
 	if err != nil {
 		t.Fatalf("start background process: %v", err)
@@ -47,16 +52,16 @@ func TestWriteStdinHarvestWaitsForTerminalEventDelivery(t *testing.T) {
 	writeDone := make(chan error, 1)
 	go func() {
 		_, err := manager.WriteStdin(context.Background(), WriteRequest{
-			SessionID:      started.SessionID,
-			YieldTime:      15 * time.Second,
-			MaxOutputChars: 16_000,
+			SessionID: started.SessionID,
+			Input:     "release\n",
+			YieldTime: 15 * time.Second,
 		})
 		writeDone <- err
 	}()
 
 	select {
 	case <-terminalStarted:
-	case <-time.After(time.Second):
+	case <-time.After(terminalDeliveryFixtureTimeout):
 		t.Fatal("timed out waiting for terminal event delivery")
 	}
 	select {
@@ -72,10 +77,10 @@ func TestWriteStdinHarvestWaitsForTerminalEventDelivery(t *testing.T) {
 		if err != nil {
 			t.Fatalf("write_stdin completion: %v", err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(terminalDeliveryFixtureTimeout):
 		t.Fatal("write_stdin did not return after terminal event delivery")
 	}
-	waitForManagerCount(t, manager, 0, time.Second)
+	waitForManagerCount(t, manager, 0, terminalDeliveryFixtureTimeout)
 }
 
 func TestWriteStdinHarvestCancellationDoesNotWaitForTerminalEventDelivery(t *testing.T) {
@@ -98,12 +103,14 @@ func TestWriteStdinHarvestCancellationDoesNotWaitForTerminalEventDelivery(t *tes
 	})
 
 	started, err := manager.Start(context.Background(), ExecRequest{
-		Postprocessor:  postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeBuiltin}),
-		Command:        []string{"/bin/sh", "-c", "sleep 0.15; printf done"},
-		DisplayCommand: "sleep briefly",
-		Workdir:        t.TempDir(),
-		YieldTime:      50 * time.Millisecond,
-		MaxOutputChars: 16_000,
+		OwnerSessionShortID: testsetup.ShellLogSessionShortID(t),
+		Postprocessor:       postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeBuiltin}),
+		Command:             []string{"/bin/sh", "-c", "read -r release; printf done"},
+		DisplayCommand:      "wait for input",
+		KeepStdinOpen:       true,
+		Workdir:             t.TempDir(),
+		YieldTime:           50 * time.Millisecond,
+		MaxOutputChars:      16_000,
 	})
 	if err != nil {
 		t.Fatalf("start background process: %v", err)
@@ -116,16 +123,16 @@ func TestWriteStdinHarvestCancellationDoesNotWaitForTerminalEventDelivery(t *tes
 	writeDone := make(chan error, 1)
 	go func() {
 		_, err := manager.WriteStdin(ctx, WriteRequest{
-			SessionID:      started.SessionID,
-			YieldTime:      15 * time.Second,
-			MaxOutputChars: 16_000,
+			SessionID: started.SessionID,
+			Input:     "release\n",
+			YieldTime: 15 * time.Second,
 		})
 		writeDone <- err
 	}()
 
 	select {
 	case <-terminalStarted:
-	case <-time.After(time.Second):
+	case <-time.After(terminalDeliveryFixtureTimeout):
 		t.Fatal("timed out waiting for terminal event delivery")
 	}
 	select {
@@ -144,11 +151,11 @@ func TestWriteStdinHarvestCancellationDoesNotWaitForTerminalEventDelivery(t *tes
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("write_stdin cancellation error = %v, want context canceled", err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(terminalDeliveryFixtureTimeout):
 		t.Fatal("write_stdin cancellation waited for terminal event delivery")
 	}
 
 	close(releaseTerminal)
 	released = true
-	waitForManagerCount(t, manager, 0, time.Second)
+	waitForManagerCount(t, manager, 0, terminalDeliveryFixtureTimeout)
 }

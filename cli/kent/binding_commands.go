@@ -163,10 +163,6 @@ func rebindSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stdout, "Session rebind scheduled between agent steps.")
 		return 0
 	}
-	if response.Binding == nil {
-		fmt.Fprintln(stderr, "session rebind response omitted its result")
-		return 1
-	}
 	_, _ = fmt.Fprintln(stdout, response.Binding.WorkspaceId)
 	if response.WorkspaceBindingCreated {
 		_, _ = fmt.Fprintf(
@@ -387,7 +383,7 @@ func loadBindingCommandConfig(path string) (config.Connection, error) {
 	if info, statErr := os.Stat(absPath); statErr == nil && !info.IsDir() {
 		absPath = filepath.Dir(absPath)
 	}
-	return config.LoadConnectionDiscovery(absPath, config.LoadOptions{})
+	return loadCommandConnection(absPath)
 }
 
 var errWorkspaceNotRegistered = serverapi.ErrWorkspaceNotRegistered

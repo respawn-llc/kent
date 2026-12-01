@@ -1,6 +1,5 @@
 import type { StreamFailureCode } from "@app/server-api-contract/gen/kent/api/shared/foundation_pb";
 import type { SessionCategory } from "./models";
-import type { ApiSubscription } from "./apiService";
 import type * as Stream from "effect/Stream";
 import type { PendingPrompt } from "./promptModels";
 import type { PromptAnswerBatchInput, PromptAnswerBatchResponse } from "./clientInputs";
@@ -50,7 +49,13 @@ export type InitialChatSettings = Readonly<{
 }>;
 export type ChatMutationTarget =
   | (ChatSessionTarget & Readonly<{ kind: "session" }>)
-  | (ChatProjectTarget & Readonly<{ kind: "new_chat"; initialSettings: InitialChatSettings }>);
+  | (ChatProjectTarget &
+      Readonly<{
+        kind: "new_chat";
+        initialSettings: InitialChatSettings;
+        name: string | null;
+        worktreeSelector: string | null;
+      }>);
 export type ChatActivation =
   | Readonly<{ kind: "text"; text: string }>
   | Readonly<{
@@ -66,7 +71,7 @@ export type ChatInputMutationResult = Readonly<{
     | Readonly<{
         kind: "accepted";
         queueItemID: PendingWorkItemID;
-        disposition: "started_turn" | "pending_steer" | "pending_queue";
+        disposition: "started_turn" | "started_shell" | "pending_steer" | "pending_queue";
         diagnostic: ChatAcceptedDiagnostic | null;
       }>
     | Readonly<{
@@ -133,7 +138,6 @@ export type ChatRuntimeStatus = Readonly<{
   questionsEnabled: boolean;
   fastModeAvailable: boolean;
   fastModeEnabled: boolean;
-  conversationFreshness: 0 | 1;
   previousSessionID: string | null;
   parentAgentSessionID: string | null;
   navigationTargetSessionID: string | null;
@@ -174,8 +178,6 @@ export type ChatContext = Readonly<{
 }>;
 export type ChatTranscriptPage = Readonly<{
   sessionID: string;
-  sessionName: string | null;
-  conversationFreshness: number;
   olderCursor: number | null;
   hasMoreAbove: boolean;
   newerCursor: number | null;
@@ -189,19 +191,16 @@ export type ChatTranscriptCompletion = Readonly<{
   message: string | null;
   reason: "subscriber_overflow" | "contract_violation" | null;
 }>;
-export type ChatTranscriptHandler = Readonly<{
-  onOpen?(): void;
-  onTransportLoss?(): void;
-  onEvent(event: ChatTranscriptMessage): void;
-  onComplete(completion: ChatTranscriptCompletion): void;
-  onError(error: Error): void;
-}>;
-export type ChatGoalObservationHandler = Readonly<{
-  onOpen?(): void;
-  onEvent(observation: ChatGoalObservation): void;
-  onComplete(code: StreamFailureCode | null, message: string | null): void;
-  onError(error: Error): void;
-}>;
+export type ChatTranscriptObservation =
+  | Readonly<{ kind: "open" }>
+  | Readonly<{ kind: "event"; event: ChatTranscriptMessage }>
+  | Readonly<{ kind: "complete"; completion: ChatTranscriptCompletion }>
+  | Readonly<{ kind: "error"; error: Error }>;
+export type ChatGoalStreamObservation =
+  | Readonly<{ kind: "open" }>
+  | Readonly<{ kind: "event"; event: ChatGoalObservation }>
+  | Readonly<{ kind: "complete"; code: StreamFailureCode | null; message: string | null }>
+  | Readonly<{ kind: "error"; error: Error }>;
 export type ChatSessionNameMutation = Readonly<{ kind: "set"; name: string }> | Readonly<{ kind: "clear" }>;
 export type ChatSettingsSnapshot = Readonly<{
   sessionName: string | null;
@@ -211,6 +210,7 @@ export type ChatSettingsSnapshot = Readonly<{
 export type ChatSettingsObservation =
   Readonly<{ kind: "snapshot"; snapshot: ChatSettingsSnapshot }> | Readonly<{ kind: "error"; error: Error }>;
 export type ChatApi = Readonly<{
+  planNewChat(target: Extract<ChatMutationTarget, { kind: "new_chat" }>, draft: string): Promise<string>;
   subscribeSettings(
     target: ChatSessionTarget,
     reportOverflow: () => Promise<void>,
@@ -261,7 +261,12 @@ export type ChatApi = Readonly<{
     target: ChatSessionTarget,
     cursor?: Readonly<{ direction: "older" | "newer"; value: number }>,
   ): Promise<ChatTranscriptPage>;
-  activateRuntime(target: ChatSessionTarget): Promise<void>;
-  subscribeTranscript(target: ChatSessionTarget, handler: ChatTranscriptHandler): ApiSubscription;
-  subscribeGoal(target: ChatSessionTarget, handler: ChatGoalObservationHandler): ApiSubscription;
+  subscribeTranscript(
+    target: ChatSessionTarget,
+    reportOverflow: () => Promise<void>,
+  ): Stream.Stream<ChatTranscriptObservation>;
+  subscribeGoal(
+    target: ChatSessionTarget,
+    reportOverflow: (value: ChatGoalStreamObservation) => Promise<void>,
+  ): Stream.Stream<ChatGoalStreamObservation>;
 }>;

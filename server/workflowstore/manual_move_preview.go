@@ -141,7 +141,7 @@ func (s *Store) resolveManualMove(ctx context.Context, q *sqlitegen.Queries, req
 			}, nil
 		}
 	}
-	definition, _, err := workflowDefinitionFromQueries(ctx, q, runtimeids.WorkflowID(task.WorkflowID))
+	definition, _, err := manualMoveDefinition(ctx, q, task, req.TargetNodeID)
 	if err != nil {
 		return ManualMovePreview{}, err
 	}
@@ -170,6 +170,43 @@ func (s *Store) resolveManualMove(ctx context.Context, q *sqlitegen.Queries, req
 	default:
 		return ManualMovePreview{Outcome: ManualMovePreviewOutcomeBlocked, Blocker: ManualMoveBlockerUnsupportedDestination}, nil
 	}
+}
+
+func manualMoveDefinition(ctx context.Context, q *sqlitegen.Queries, task sqlitegen.TaskRecord, targetID workflow.NodeID) (workflow.Definition, WorkflowRecord, error) {
+	nodeID, err := runtimeids.GraphEntityIDBlob(string(targetID))
+	if err != nil {
+		return workflow.Definition{}, WorkflowRecord{}, err
+	}
+	target, err := q.GetWorkflowNode(ctx, nodeID)
+	if err != nil {
+		return workflow.Definition{}, WorkflowRecord{}, err
+	}
+	if target.WorkflowID != task.WorkflowID {
+		if _, err := q.GetActiveProjectWorkflowLinkByWorkflow(ctx, sqlitegen.GetActiveProjectWorkflowLinkByWorkflowParams{ProjectID: task.ProjectID, WorkflowID: target.WorkflowID}); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return workflow.Definition{}, WorkflowRecord{}, ErrManualMoveDestinationUnlinked
+			}
+			return workflow.Definition{}, WorkflowRecord{}, err
+		}
+		if target.Kind != string(workflow.NodeKindStart) && target.Kind != string(workflow.NodeKindTerminal) {
+			return workflow.Definition{}, WorkflowRecord{}, ErrManualMoveDestinationExecutable
+		}
+		nodes, err := q.ListTaskCurrentNodes(ctx, task.ID)
+		if err != nil {
+			return workflow.Definition{}, WorkflowRecord{}, err
+		}
+		if len(nodes) != 1 {
+			return workflow.Definition{}, WorkflowRecord{}, ErrManualMoveSourceInProgress
+		}
+		source, err := q.GetWorkflowNode(ctx, nodes[0].NodeID)
+		if err != nil {
+			return workflow.Definition{}, WorkflowRecord{}, err
+		}
+		if source.Kind != string(workflow.NodeKindStart) && source.Kind != string(workflow.NodeKindTerminal) {
+			return workflow.Definition{}, WorkflowRecord{}, ErrManualMoveSourceInProgress
+		}
+	}
+	return workflowDefinitionFromQueries(ctx, q, target.WorkflowID)
 }
 
 func (s *Store) resolveManualMoveExecutablePreview(
@@ -370,18 +407,8 @@ func (s *Store) manualMoveProtectedParameterPolicies(
 			return nil, nil, err
 		}
 		contracts[edge.ID] = planned
-		policy := planned.Consumption
 		for _, parameter := range edge.Parameters {
-			var parameterPolicy workflow.ProtectedParameterConsumptionPolicy
-			switch workflow.CanonicalParameterPurpose(parameter.Purpose) {
-			case workflow.ParameterPurposeTargetAssignee:
-				parameterPolicy = policy.Assignee
-			case workflow.ParameterPurposeTargetThinking:
-				parameterPolicy = policy.Thinking
-			default:
-				continue
-			}
-			if parameterPolicy == workflow.ProtectedParameterConsumptionIgnoreAuthorized {
+			if planned.Consumption.ForParameter(parameter) == workflow.ProtectedParameterConsumptionIgnoreAuthorized {
 				authorized[manualMoveValueIdentity{
 					NodeKey:    workflow.NodeKey(choice.SourceNode),
 					OutputName: parameter.Key,
@@ -673,7 +700,7 @@ func (s *Store) manualMoveValueEnvironment(
 		return manualMoveValueEnvironment{}, err
 	}
 	for _, row := range rows {
-		approval, err := pendingApprovalFromRow(ctx, q, pendingApprovalRecordFromListRow(row))
+		approval, err := pendingApprovalHeaderFromRow(row)
 		if err != nil {
 			return manualMoveValueEnvironment{}, err
 		}
@@ -683,17 +710,6 @@ func (s *Store) manualMoveValueEnvironment(
 		}
 		for outputName, value := range approval.OutputValues {
 			environment.add(workflow.NodeKey(source), outputName, value)
-		}
-		for _, branch := range approval.Branches {
-			if err := addManualMoveCurrentNodeValues(
-				definition,
-				wiring,
-				branch.Target.CurrentNode,
-				targetNodeID,
-				&environment,
-			); err != nil {
-				return manualMoveValueEnvironment{}, err
-			}
 		}
 	}
 	return environment, nil

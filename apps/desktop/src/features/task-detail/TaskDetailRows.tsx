@@ -1,9 +1,11 @@
 import { useState, type MouseEvent } from "react";
+import { useTaskSpeech } from "./TaskDetailSpeech";
+import { ControlTooltip } from "@/ui";
 import { Save } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import type { TaskDetail } from "@/api";
-import { errorMessage, sessionDisplayID } from "@/api";
+import { errorMessage } from "@/api";
 import {
   useAppServices,
   useNativeChatOpening,
@@ -15,19 +17,19 @@ import {
 import { useOpenExternalLink } from "@/app-facade";
 import { writeClipboardText } from "@/shared/native-clipboard";
 import { taskStatusTone } from "@/shared/task-status";
+import { TaskSessionPicker } from "@/shared/task-session-chat";
 import {
   Button,
-  CollapsibleMarkdownField,
   Island,
   compactExternalUrlLabel,
   safeExternalUrl,
   showStatusToast,
   Spinner,
   Popover,
-  PopoverContent,
   PopoverTrigger,
 } from "@/ui";
 import { cx, fieldIslandInputClassName } from "@/ui";
+import { CollapsibleMarkdownField } from "@/ui/markdown";
 import type { DescriptionPresentationState } from "./TaskDetailDescriptionPresentation";
 import type { TaskDetailSessionChatEntry } from "./taskDetailSessionChat";
 import { TaskExecutionTargetFacts } from "./TaskExecutionTargetFacts";
@@ -126,33 +128,16 @@ function TaskSessionOpenAction({
           <span className="min-w-0 truncate">{label}</span>
         </Button>
       </PopoverTrigger>
-      <PopoverContent
-        align="start"
-        collisionPadding={12}
-        level={3}
-        className="w-[min(26rem,calc(100vw-24px))] gap-0 p-[var(--space-2)]"
-      >
-        <div className="grid max-h-[min(20rem,var(--radix-popover-content-available-height))] min-w-0 gap-[var(--space-1)] overflow-y-auto">
-          {sessions.map((session) => {
-            const sessionLabel = session.sessionName ?? sessionDisplayID(session.sessionID, session.shortID);
-            const sessionAction = t("task.openChat", { name: sessionLabel });
-            return (
-              <TaskSessionOpenButton
-                key={session.sessionID}
-                pending={pendingSessionID === session.sessionID}
-                label={sessionLabel}
-                tooltip={actionTooltip(sessionAction)}
-                className="w-full justify-start rounded-[var(--radius-s)] border-0 bg-transparent text-left font-sans text-sm hover:bg-[var(--color-island-2)]"
-                onClick={(event) => {
-                  const intent = event.shiftKey && nativeWindowsAvailable ? "native_window" : pickerIntent;
-                  setOpen(false);
-                  onOpen(session.sessionID, intent);
-                }}
-              />
-            );
-          })}
-        </div>
-      </PopoverContent>
+      <TaskSessionPicker
+        sessions={sessions}
+        defaultIntent={pickerIntent}
+        nativeWindowsAvailable={nativeWindowsAvailable}
+        pendingSessionID={pendingSessionID}
+        onOpen={(sessionID, intent) => {
+          setOpen(false);
+          onOpen(sessionID, intent);
+        }}
+      />
     </Popover>
   );
 }
@@ -173,6 +158,7 @@ export function TaskHeaderIsland({
   onSave: SaveTaskDraft;
 }>) {
   const { t } = useTranslation();
+  const { description: speech } = useTaskSpeech();
   const title = draft.title;
   const dirty = draft.title !== detail.title || draft.body !== detail.body;
   const formShortcut = useTextFieldSubmitShortcut({
@@ -216,22 +202,30 @@ export function TaskHeaderIsland({
       />
       {dirty || detail.actions.canDelete ? (
         <span className="relative block h-9 w-9 shrink-0" data-testid="task-detail-title-action-slot">
-          <Button
-            aria-label={t("task.save")}
-            aria-hidden={!dirty}
-            className={`absolute inset-0 transition-opacity motion-reduce:transition-none ${
-              dirty ? "pointer-events-auto opacity-100" : "pointer-events-none opacity-0 disabled:opacity-0!"
-            }`}
-            data-testid="task-detail-save"
-            disabled={!canSaveDraft || !dirty}
-            aria-busy={saving}
-            size="icon"
-            tabIndex={dirty ? undefined : -1}
-            type="submit"
-            variant="primary"
+          <ControlTooltip
+            label={t(speech.busy ? "speech.finishBeforeSubmit" : "task.save")}
+            className="absolute inset-0"
           >
-            {saving ? <Spinner /> : <Save aria-hidden="true" size={16} strokeWidth={1.75} />}
-          </Button>
+            <Button
+              aria-label={t("task.save")}
+              aria-hidden={!dirty}
+              className={`absolute inset-0 transition-opacity motion-reduce:transition-none ${
+                dirty
+                  ? "pointer-events-auto opacity-100"
+                  : "pointer-events-none opacity-0 disabled:opacity-0!"
+              }`}
+              data-testid="task-detail-save"
+              disabled={!canSaveDraft || !dirty}
+              aria-busy={saving}
+              loading={saving}
+              size="icon"
+              tabIndex={dirty ? undefined : -1}
+              type="submit"
+              variant="primary"
+            >
+              <Save aria-hidden="true" size={16} strokeWidth={1.75} />
+            </Button>
+          </ControlTooltip>
           {detail.actions.canDelete ? <TaskDeleteButton active={!dirty} disabled={false} /> : null}
         </span>
       ) : null}
@@ -259,10 +253,11 @@ export function DescriptionIsland({
   submitting: boolean;
 }>) {
   const { t } = useTranslation();
+  const { description: speech } = useTaskSpeech();
   const descriptionError = error == null ? undefined : errorMessage(error);
   const submitPolicy = useTextFieldSubmitShortcutPolicy();
   const submitIntent = {
-    available: !submitting && draft.title.trim().length > 0 && presentation.editing,
+    available: !submitting && !speech.busy && draft.title.trim().length > 0 && presentation.editing,
     onSubmitIntent: () => {
       if (!draftDirty) {
         onPresentationChange({ ...presentation, editing: false });
@@ -281,6 +276,8 @@ export function DescriptionIsland({
       data-testid="task-description-input-frame"
     >
       <CollapsibleMarkdownField
+        editorRef={speech.editorRef}
+        floatingAction={speech.control}
         collapsedHeightClamp={{ kind: "lines", maximumLines: 10, minimumLines: 5, viewportPercent: 50 }}
         editorMinHeight={220}
         error={descriptionError}
@@ -546,7 +543,7 @@ function SourceLine({
   if (trimmed.length === 0) {
     return null;
   }
-  const href = safeExternalUrl(trimmed);
+  const href = safeExternalUrl(trimmed) === undefined ? undefined : trimmed;
   if (href === undefined) {
     return <TaskPropertyLine label={label} value={trimmed} />;
   }

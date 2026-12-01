@@ -2,16 +2,22 @@ package processview
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"core/internal/testharness/executionfixture"
 	"core/internal/testharness/postprocessfixture"
 	"core/internal/testharness/testsetup"
+	"core/server/sessionstore"
 	"core/server/tools"
 	shelltool "core/server/tools/shell"
 	"core/server/tools/shell/postprocess"
@@ -23,11 +29,125 @@ import (
 )
 
 const processViewTestWaitTimeout = 10 * time.Second
-const processViewTestProjectID = "project-1"
+
+func TestProjectObservationFiltersAndSuppressesUnchangedLifecycle(t *testing.T) {
+	membership := &mutableProjectSessionMembership{byProject: make(map[string][]string)}
+	fixture := newProcessViewFixtureWithMembership(t, membership)
+	membership.setProject(fixture.projectID, "session-1")
+	membership.setProject("other-project", "other-session")
+	marker := filepath.Join(t.TempDir(), "continue")
+	fixture.startCommand(t, "background", fmt.Sprintf("printf initial; while [ ! -f %q ]; do sleep 0.01; done; printf later; sleep 30", marker), processViewTestStepID)
+	other := fixture
+	other.tool = shelltool.NewExecCommandToolWithPostprocessor(t.TempDir(), 16_000, 200_000, fixture.manager, "other-session", postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeBuiltin}))
+	other.startCommand(t, "other-project", "sleep 30", processViewTestStepID)
+	sub, err := fixture.service.ObserveProcesses(t.Context(), &processpb.ObserveRequest{
+		Scope: &processpb.ObserveRequest_ProjectId{ProjectId: fixture.projectID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	initial, err := sub.Next(t.Context())
+	if err != nil || len(initial.Processes) != 1 {
+		t.Fatalf("initial: %v (%v)", initial, err)
+	}
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitForProcessSnapshot(t, processViewTestWaitTimeout, func() (shelltool.Snapshot, bool) {
+		for _, snapshot := range fixture.manager.List() {
+			if snapshot.ID == initial.Processes[0].Id {
+				return snapshot, snapshot.RecentOutput != initial.Processes[0].RecentOutput
+			}
+		}
+		return shelltool.Snapshot{}, false
+	})
+	fixture.service.BackgroundListChanged("other-session")
+	ctx, cancel := context.WithTimeout(t.Context(), 650*time.Millisecond)
+	defer cancel()
+	if _, err := sub.Next(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("unchanged projection emitted: %v", err)
+	}
+	if _, err := fixture.service.KillProcess(t.Context(), &processpb.KillRequest{ProcessId: initial.Processes[0].Id}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel = context.WithTimeout(t.Context(), processViewTestWaitTimeout)
+	defer cancel()
+	updated, err := sub.Next(ctx)
+	if err != nil || len(updated.Processes) != 1 || (!updated.Processes[0].KillRequested && updated.Processes[0].Running) {
+		t.Fatalf("update: %v (%v)", updated, err)
+	}
+}
+
+func TestProjectObservationReadDoesNotBlockShellTermination(t *testing.T) {
+	for _, readError := range []error{nil, errors.New("membership unavailable")} {
+		t.Run(fmt.Sprint(readError), func(t *testing.T) {
+			membership := &mutableProjectSessionMembership{byProject: make(map[string][]string)}
+			fixture := newProcessViewFixtureWithMembership(t, membership)
+			membership.setProject(fixture.projectID, "session-1")
+			fixture.startCommand(t, "background", "sleep 30", processViewTestStepID)
+			sub, err := fixture.service.ObserveProcesses(t.Context(), &processpb.ObserveRequest{Scope: &processpb.ObserveRequest_ProjectId{ProjectId: fixture.projectID}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sub.Close()
+			initial, err := sub.Next(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			release := make(chan struct{})
+			entered := make(chan struct{}, 1)
+			membership.mu.Lock()
+			membership.hold, membership.entered, membership.failure = release, entered, readError
+			membership.mu.Unlock()
+			defer func() {
+				select {
+				case <-release:
+				default:
+					close(release)
+				}
+			}()
+			fixture.service.BackgroundListChanged("other-session")
+			select {
+			case <-entered:
+			case <-time.After(processViewTestWaitTimeout):
+				t.Fatal("observation read did not start")
+			}
+			killed := make(chan error, 1)
+			go func() {
+				_, err := fixture.service.KillProcess(t.Context(), &processpb.KillRequest{ProcessId: initial.Processes[0].Id})
+				killed <- err
+			}()
+			select {
+			case err := <-killed:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("termination waited for observation read")
+			}
+			waitForProcessSnapshot(t, processViewTestWaitTimeout, func() (shelltool.Snapshot, bool) {
+				process := fixture.manager.List()[0]
+				return process, !process.Running
+			})
+			close(release)
+			ctx, cancel := context.WithTimeout(t.Context(), processViewTestWaitTimeout)
+			defer cancel()
+			update, err := sub.Next(ctx)
+			if readError != nil {
+				if !errors.Is(err, readError) {
+					t.Fatalf("failure = %v", err)
+				}
+			} else if err != nil || len(update.Processes) != 1 || update.Processes[0].Running {
+				t.Fatalf("completed projection: %v (%v)", update, err)
+			}
+		})
+	}
+}
 
 func TestServiceListProcessesIncludesStepOwnership(t *testing.T) {
 	fixture := newProcessViewFixture(t)
-	result := fixture.startCommand(t, "call-1", "printf 'working\n'; sleep 30", "step-1")
+	result := fixture.startCommand(t, "call-1", "printf 'working\n'; sleep 30", processViewTestStepID)
 	if result.IsError {
 		t.Fatalf("expected successful tool result, got %+v", result)
 	}
@@ -44,9 +164,9 @@ func TestServiceListProcessesIncludesStepOwnership(t *testing.T) {
 		return process, true
 	})
 	ownerSessionID := "session-1"
-	ownerStepID := "step-1"
+	ownerStepID := processViewTestStepID
 	resp, err := fixture.service.ListProcesses(context.Background(), &processpb.ListRequest{
-		ProjectId:      processViewTestProjectID,
+		ProjectId:      fixture.projectID,
 		OwnerSessionId: &ownerSessionID,
 		OwnerStepId:    &ownerStepID,
 	})
@@ -57,7 +177,7 @@ func TestServiceListProcessesIncludesStepOwnership(t *testing.T) {
 		t.Fatalf("expected one process, got %+v", resp.Processes)
 	}
 	process := resp.Processes[0]
-	if process.OwnerSessionId != "session-1" || process.GetOwnerStepId() != "step-1" {
+	if process.OwnerSessionId != "session-1" || process.GetOwnerStepId() != processViewTestStepID {
 		t.Fatalf("unexpected ownership: %+v", process)
 	}
 	if !process.Backgrounded || !process.Running {
@@ -71,7 +191,7 @@ func TestServiceListProcessesIncludesStepOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetProcess: %v", err)
 	}
-	if got.Process == nil || got.Process.GetOwnerStepId() != "step-1" {
+	if got.Process == nil || got.Process.GetOwnerStepId() != processViewTestStepID {
 		t.Fatalf("unexpected process payload: %+v", got.Process)
 	}
 	if got.Process.LogPath != process.LogPath || got.Process.RecentOutput == "" {
@@ -82,7 +202,7 @@ func TestServiceListProcessesIncludesStepOwnership(t *testing.T) {
 func TestServiceListExcludesForegroundProcesses(t *testing.T) {
 	fixture := newProcessViewFixture(t)
 	sub, err := fixture.service.ObserveProcesses(context.Background(), &processpb.ObserveRequest{
-		SessionId: "session-1",
+		Scope: &processpb.ObserveRequest_SessionId{SessionId: "session-1"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -94,10 +214,10 @@ func TestServiceListExcludesForegroundProcesses(t *testing.T) {
 	fixture.manager.SetMinimumExecToBgTime(2 * time.Second)
 	done := make(chan tools.Result, 1)
 	go func() {
-		done <- fixture.startCommand(t, "foreground", "sleep 1", "step-1")
+		done <- fixture.startCommand(t, "foreground", "sleep 1", processViewTestStepID)
 	}()
 	waitForProcessCount(t, fixture.manager, 1)
-	list, err := fixture.service.ListProcesses(context.Background(), &processpb.ListRequest{ProjectId: processViewTestProjectID})
+	list, err := fixture.service.ListProcesses(context.Background(), &processpb.ListRequest{ProjectId: fixture.projectID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +235,7 @@ func TestServiceListExcludesForegroundProcesses(t *testing.T) {
 func TestObservationReplacesWithLatestCompletedListInServerOrder(t *testing.T) {
 	fixture := newProcessViewFixture(t)
 	sub, err := fixture.service.ObserveProcesses(context.Background(), &processpb.ObserveRequest{
-		SessionId: "session-1",
+		Scope: &processpb.ObserveRequest_SessionId{SessionId: "session-1"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -126,7 +246,7 @@ func TestObservationReplacesWithLatestCompletedListInServerOrder(t *testing.T) {
 		t.Fatalf("initial contents: %v (%v)", empty, err)
 	}
 	for _, id := range []string{"first", "second"} {
-		fixture.startCommand(t, id, "sleep 30", "step-1")
+		fixture.startCommand(t, id, "sleep 30", processViewTestStepID)
 	}
 	initial, err := sub.Next(context.Background())
 	if err != nil {
@@ -151,7 +271,7 @@ func TestObservationReplacesWithLatestCompletedListInServerOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	current, err := fixture.service.ListProcesses(ctx, &processpb.ListRequest{
-		ProjectId: processViewTestProjectID, OwnerSessionId: proto.String("session-1"),
+		ProjectId: fixture.projectID, OwnerSessionId: proto.String("session-1"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -163,10 +283,10 @@ func TestObservationReplacesWithLatestCompletedListInServerOrder(t *testing.T) {
 
 func TestObservationInitialSessionScopeAndClose(t *testing.T) {
 	fixture := newProcessViewFixture(t)
-	fixture.startCommand(t, "background", "sleep 30", "step-1")
+	fixture.startCommand(t, "background", "sleep 30", processViewTestStepID)
 	for _, sessionID := range []string{"session-1", "session-2"} {
 		sub, err := fixture.service.ObserveProcesses(context.Background(), &processpb.ObserveRequest{
-			SessionId: sessionID,
+			Scope: &processpb.ObserveRequest_SessionId{SessionId: sessionID},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -193,13 +313,10 @@ func TestObservationInitialSessionScopeAndClose(t *testing.T) {
 
 func TestObservationFollowsSessionAfterProjectMembershipChanges(t *testing.T) {
 	sessionID := "session-1"
-	membership := &mutableProjectSessionMembership{
-		byProject: map[string][]string{
-			processViewTestProjectID: {sessionID},
-		},
-	}
+	membership := &mutableProjectSessionMembership{byProject: make(map[string][]string)}
 	fixture := newProcessViewFixtureWithMembership(t, membership)
-	if result := fixture.startCommand(t, "moved-session", "sleep 30", "step-1"); result.IsError {
+	membership.setProject(fixture.projectID, sessionID)
+	if result := fixture.startCommand(t, "moved-session", "sleep 30", processViewTestStepID); result.IsError {
 		t.Fatalf("expected successful tool result, got %+v", result)
 	}
 	process := waitForProcessSnapshot(t, processViewTestWaitTimeout, func() (shelltool.Snapshot, bool) {
@@ -213,7 +330,7 @@ func TestObservationFollowsSessionAfterProjectMembershipChanges(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), processViewTestWaitTimeout)
 	defer cancel()
 	openedBeforeMove, err := fixture.service.ObserveProcesses(ctx, &processpb.ObserveRequest{
-		SessionId: sessionID,
+		Scope: &processpb.ObserveRequest_SessionId{SessionId: sessionID},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -224,7 +341,7 @@ func TestObservationFollowsSessionAfterProjectMembershipChanges(t *testing.T) {
 		t.Fatalf("initial observation: %+v (%v)", initial, err)
 	}
 
-	membership.setProject(processViewTestProjectID)
+	membership.setProject(fixture.projectID)
 	membership.setProject("project-2", sessionID)
 	fixture.service.BackgroundListChanged(sessionID)
 	updated, err := openedBeforeMove.Next(ctx)
@@ -236,7 +353,7 @@ func TestObservationFollowsSessionAfterProjectMembershipChanges(t *testing.T) {
 	}
 
 	openedAfterMove, err := fixture.service.ObserveProcesses(ctx, &processpb.ObserveRequest{
-		SessionId: sessionID,
+		Scope: &processpb.ObserveRequest_SessionId{SessionId: sessionID},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -255,7 +372,7 @@ func TestObservationBatchesOnlyMatchingChanges(t *testing.T) {
 	fixture := newProcessViewFixture(t)
 	synctest.Test(t, func(t *testing.T) {
 		sub, err := fixture.service.ObserveProcesses(context.Background(), &processpb.ObserveRequest{
-			SessionId: "session-1",
+			Scope: &processpb.ObserveRequest_SessionId{SessionId: "session-1"},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -319,7 +436,7 @@ func TestObservationFailsWhenReplacementCannotBeDelivered(t *testing.T) {
 	fixture := newProcessViewFixture(t)
 	synctest.Test(t, func(t *testing.T) {
 		sub, err := fixture.service.ObserveProcesses(context.Background(), &processpb.ObserveRequest{
-			SessionId: "session-1",
+			Scope: &processpb.ObserveRequest_SessionId{SessionId: "session-1"},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -337,13 +454,16 @@ func TestObservationFailsWhenReplacementCannotBeDelivered(t *testing.T) {
 }
 
 type processViewFixture struct {
-	manager *shelltool.Manager
-	tool    tools.Handler
-	service *ProcessViewService
+	manager   *shelltool.Manager
+	tool      tools.Handler
+	service   *ProcessViewService
+	projectID string
 }
 
+const processViewTestStepID = "11111111-1111-4111-8111-111111111111"
+
 func newProcessViewFixture(t *testing.T) processViewFixture {
-	return newProcessViewFixtureWithMembership(t, allProjectSessionMembership{})
+	return newProcessViewFixtureWithMembership(t, nil)
 }
 
 func newProcessViewFixtureWithMembership(
@@ -358,13 +478,33 @@ func newProcessViewFixtureWithMembership(
 	t.Cleanup(func() { _ = manager.Close() })
 
 	workspace := t.TempDir()
+	root := t.TempDir()
+	owner := testsetup.OpenStore(t, root)
+	binding, err := owner.RegisterWorkspaceBinding(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.ImportSessionSnapshot(t.Context(), session.PersistedStoreSnapshot{
+		SessionDir: filepath.Join(root, "projects", binding.ProjectID, "sessions", "session-1"),
+		Meta: session.Meta{
+			SessionID: "session-1", Name: proto.String("session-1"),
+			WorkspaceRoot: workspace, WorkspaceContainer: filepath.Base(workspace),
+			CreatedAt: time.Now(), UpdatedAt: time.Now(),
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if membership == nil {
+		membership = owner
+	}
 	tool := shelltool.NewExecCommandToolWithPostprocessor(workspace, 16_000, 200_000, manager, "session-1", postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeBuiltin}))
 	service := NewProcessViewService(manager, membership)
 	manager.SetBackgroundListChangeHandler(service.BackgroundListChanged)
 	return processViewFixture{
-		manager: manager,
-		tool:    tool,
-		service: service,
+		manager:   manager,
+		tool:      tool,
+		service:   service,
+		projectID: binding.ProjectID,
 	}
 }
 
@@ -379,8 +519,14 @@ func (f processViewFixture) startCommand(t *testing.T, id string, command string
 	if err != nil {
 		t.Fatalf("marshal input: %v", err)
 	}
-	result, err := f.tool.Call(context.Background(), tools.Call{
-		ID:     id,
+	ctx := executionfixture.ExecutionContext(t, context.Background(), id)
+	identity, err := tools.ExecutionIdentityFromContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity.StepID = stepID
+	result, err := f.tool.Call(tools.WithExecutionIdentity(ctx, identity), tools.Call{
+		ID:     runtimeids.ToolCallID(id),
 		Name:   toolspec.ToolExecCommand,
 		Input:  input,
 		StepID: stepID,
@@ -393,28 +539,29 @@ func (f processViewFixture) startCommand(t *testing.T, id string, command string
 
 func TestServiceListProcessesFiltersByOwnerStepID(t *testing.T) {
 	fixture := newProcessViewFixture(t)
-	for _, stepID := range []string{"step-a", "step-b"} {
+	secondStepID := "22222222-2222-4222-8222-222222222222"
+	for _, stepID := range []string{processViewTestStepID, secondStepID} {
 		fixture.startCommand(t, stepID, "sleep 1", stepID)
 	}
 
 	waitForProcessCount(t, fixture.manager, 2)
 
-	ownerStepID := "step-b"
+	ownerStepID := secondStepID
 	resp, err := fixture.service.ListProcesses(context.Background(), &processpb.ListRequest{
-		ProjectId:   processViewTestProjectID,
+		ProjectId:   fixture.projectID,
 		OwnerStepId: &ownerStepID,
 	})
 	if err != nil {
 		t.Fatalf("ListProcesses: %v", err)
 	}
-	if len(resp.Processes) != 1 || resp.Processes[0].GetOwnerStepId() != "step-b" {
+	if len(resp.Processes) != 1 || resp.Processes[0].GetOwnerStepId() != secondStepID {
 		t.Fatalf("unexpected filtered processes: %+v", resp.Processes)
 	}
 }
 
 func TestServiceGetInlineOutputReturnsManagerPreview(t *testing.T) {
 	fixture := newProcessViewFixture(t)
-	result := fixture.startCommand(t, "call-inline", "printf 'inline-preview\n'; sleep 1", "step-1")
+	result := fixture.startCommand(t, "call-inline", "printf 'inline-preview\n'; sleep 1", processViewTestStepID)
 	if result.IsError {
 		t.Fatalf("expected successful tool result, got %+v", result)
 	}
@@ -435,7 +582,7 @@ func TestServiceGetInlineOutputReturnsManagerPreview(t *testing.T) {
 
 func TestServiceKillProcessHonorsCancellationAndSignalsManagerEntry(t *testing.T) {
 	fixture := newProcessViewFixture(t)
-	result := fixture.startCommand(t, "call-kill", "sleep 30", "step-1")
+	result := fixture.startCommand(t, "call-kill", "sleep 30", processViewTestStepID)
 	if result.IsError {
 		t.Fatalf("expected successful tool result, got %+v", result)
 	}
@@ -464,27 +611,96 @@ func TestServiceKillProcessHonorsCancellationAndSignalsManagerEntry(t *testing.T
 	waitForProcessKilled(t, fixture.manager, id)
 }
 
-type allProjectSessionMembership struct{}
+func TestServiceListProcessesMembershipAndFilters(t *testing.T) {
+	fixture := newProcessViewFixture(t)
+	for _, stepID := range []string{processViewTestStepID, "22222222-2222-4222-8222-222222222222"} {
+		if result := fixture.startCommand(t, stepID, "sleep 30", stepID); result.IsError {
+			t.Fatalf("start: %+v", result)
+		}
+	}
+	for _, test := range []struct {
+		name    string
+		project string
+		session *string
+		want    int
+	}{
+		{"members", fixture.projectID, nil, 2},
+		{"foreign project", "foreign", nil, 0},
+		{"session filter", fixture.projectID, new("foreign"), 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := fixture.service.ListProcesses(t.Context(), &processpb.ListRequest{
+				ProjectId: test.project, OwnerSessionId: test.session,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Processes) != test.want {
+				t.Fatalf("process count = %d, want %d", len(got.Processes), test.want)
+			}
+			if test.want == 2 {
+				for i, snapshot := range fixture.manager.List() {
+					if got.Processes[i].Id != snapshot.ID {
+						t.Fatal("process ordering differs from manager")
+					}
+				}
+			}
+		})
+	}
+}
 
-func (allProjectSessionMembership) ListProjectSessionIDs(
-	_ context.Context,
-	_ string,
-) ([]string, error) {
-	return []string{"session-1"}, nil
+func TestServiceListProcessesPropagatesMembershipError(t *testing.T) {
+	fixture := newProcessViewFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := fixture.service.ListProcesses(ctx, &processpb.ListRequest{ProjectId: fixture.projectID})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want canceled", err)
+	}
 }
 
 type mutableProjectSessionMembership struct {
 	mu        sync.RWMutex
 	byProject map[string][]string
+	hold      <-chan struct{}
+	entered   chan<- struct{}
+	failure   error
 }
 
-func (m *mutableProjectSessionMembership) ListProjectSessionIDs(
-	_ context.Context,
+func (m *mutableProjectSessionMembership) FilterProjectSessionIDs(
+	ctx context.Context,
 	projectID string,
+	sessionIDs []string,
 ) ([]string, error) {
 	m.mu.RLock()
+	hold, entered, failure := m.hold, m.entered, m.failure
+	m.mu.RUnlock()
+	if hold != nil {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		select {
+		case <-hold:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		if failure != nil {
+			return nil, failure
+		}
+	}
+	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return append([]string{}, m.byProject[projectID]...), nil
+	result := make([]string, 0, len(sessionIDs))
+	for _, sessionID := range sessionIDs {
+		for _, member := range m.byProject[projectID] {
+			if sessionID == member {
+				result = append(result, sessionID)
+				break
+			}
+		}
+	}
+	return result, nil
 }
 
 func (m *mutableProjectSessionMembership) setProject(projectID string, sessionIDs ...string) {

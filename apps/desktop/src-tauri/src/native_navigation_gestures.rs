@@ -552,12 +552,6 @@ mod macos {
         };
         EVENT_MONITOR.with(|current| {
             let mut current = current.borrow_mut();
-            if current.is_some() {
-                unsafe {
-                    NSEvent::removeMonitor(&monitor);
-                }
-                return Err("macOS scroll-event monitor is already installed.".to_string());
-            }
             *current = Some(LocalEventMonitor(monitor));
             Ok(())
         })

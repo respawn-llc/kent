@@ -1,5 +1,6 @@
-import { createBrowserNativeBridge, type NativePlatform } from "@app/native-bridge";
+import { browserSettingsFixture, createBrowserNativeBridge, type NativePlatform } from "@app/native-bridge";
 import { create } from "@app/server-api-contract";
+import { SpeechService } from "@app/server-api-contract/gen/kent/api/speech/speech_pb";
 import {
   GetReadinessResultSchema,
   ServerService,
@@ -21,7 +22,7 @@ import { MotionConfig } from "motion/react";
 import { createElement, useMemo, type ReactNode } from "react";
 import { I18nextProvider } from "react-i18next";
 
-import { ApiClient, protocolVersion } from "@/api/composition";
+import { ApiClient, protocolVersion, type RpcTransport } from "@/api/composition";
 import {
   AppServicesProvider,
   createAppLogger,
@@ -35,7 +36,8 @@ import {
   type AppServices,
 } from "@/app-facade";
 import { appI18n, initializeI18n } from "@/i18n";
-import { FakeRpcTransport, type FakeRoute } from "../api";
+import { SpeechRecoveryProvider } from "@/shared/speech-input";
+import { FakeRpcTransport, unexpectedProjectOverflow, type FakeRoute } from "../api";
 
 void initializeI18n();
 
@@ -52,6 +54,10 @@ export type TestLogger = AppObservationLogger &
 
 export const clientProtocolVersion = protocolVersion;
 
+export function createTestApiClient(transport: RpcTransport) {
+  return new ApiClient(transport, unexpectedProjectOverflow);
+}
+
 export type TestAppServices = Omit<AppServices, "logger"> &
   Readonly<{
     logger: TestLogger;
@@ -59,7 +65,6 @@ export type TestAppServices = Omit<AppServices, "logger"> &
   }>;
 
 export type CreateTestServicesOptions = Readonly<{
-  debugThemeOverrideEnabled?: boolean | undefined;
   homePath?: string | undefined;
   platform?: NativePlatform | undefined;
 }>;
@@ -98,7 +103,9 @@ export function TestAppProviders({
           children: createElement(WindowFocusProvider, {
             children: createElement(WindowChromeTitleProvider, {
               children: createElement(StatusProvider, {
-                children: createElement(TaskSearchMemoryProvider, { children }),
+                children: createElement(TaskSearchMemoryProvider, {
+                  children: createElement(SpeechRecoveryProvider, { children }),
+                }),
               }),
             }),
           }),
@@ -116,21 +123,33 @@ export function createTestServices(
   nativeBridge?: ReturnType<typeof createBrowserNativeBridge>,
   options: CreateTestServicesOptions = {},
 ): TestAppServices {
-  const transport = new FakeRpcTransport(routes);
+  const transport = new FakeRpcTransport([speechUnavailableRoute, ...routes]);
   const logger = createTestLogger();
+  const speechUnavailable = async (): Promise<never> => {
+    throw new Error("This fixture has no speech transfer.");
+  };
   const resolvedNativeBridge =
     nativeBridge ??
     createBrowserNativeBridge(options.platform === undefined ? {} : { platform: options.platform });
   return {
     api: new ApiClient(transport, projectEventDiagnostics(logger)),
-    debugThemeOverrideEnabled: options.debugThemeOverrideEnabled ?? false,
+    initialSettings: browserSettingsFixture,
+    speech: {
+      microphone: "browser",
+      begin: speechUnavailable,
+      retry: speechUnavailable,
+      discard: speechUnavailable,
+      reveal: speechUnavailable,
+      saveCopy: speechUnavailable,
+      limitSound: speechUnavailable,
+    },
     endpoint: "ws://127.0.0.1:53082/rpc",
     homePath: options.homePath ?? "",
     logger,
     nativeBridge: resolvedNativeBridge,
     protocolVersion,
     storageNamespace: {
-      kind: "browser-endpoint",
+      kind: "server-address",
       identity: "ws://127.0.0.1:53082/rpc",
     },
     transport,
@@ -149,6 +168,13 @@ function createTestLogger(): TestLogger {
     },
   };
 }
+
+const speechUnavailableRoute: FakeRoute = {
+  descriptor: SpeechService.method.getAvailability,
+  result: create(SpeechService.method.getAvailability.output, {
+    outcome: { case: "success", value: { state: { case: "unavailable", value: {} } } },
+  }),
+};
 
 export const startupRoutes: readonly FakeRoute[] = [
   {
@@ -177,10 +203,7 @@ export const startupRoutes: readonly FakeRoute[] = [
         value: {
           readiness: {
             ready: true,
-            serverId: "server-1",
-            serverVersion: "1.3.0",
             protocolVersion,
-            endpoint: "ws://127.0.0.1:53082/rpc",
             subagentRoles: [{ name: "default" }, { name: "fast" }, { name: "coder" }, { name: "reviewer" }],
             causes: [],
           },
@@ -195,7 +218,6 @@ export const startupRoutes: readonly FakeRoute[] = [
         case: "success",
         value: {
           projects: [],
-          generatedAt: { seconds: 1n, nanos: 0 },
         },
       },
     }),
@@ -205,9 +227,7 @@ export const startupRoutes: readonly FakeRoute[] = [
     result: create(AttentionReadService.method.list.output, {
       outcome: {
         case: "success",
-        value: {
-          generatedAt: { seconds: 0n, nanos: 1_000_000 },
-        },
+        value: {},
       },
     }),
   },

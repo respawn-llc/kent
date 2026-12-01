@@ -861,7 +861,6 @@ message ProjectWorkflowLink {
 
 message CreateAndLinkProjectSuccess {
   WorkflowRecord workflow = 1 [(buf.validate.field).required = true];
-  ProjectWorkflowLink link = 2 [(buf.validate.field).required = true];
 }
 
 message UpdateRequest {
@@ -1068,6 +1067,11 @@ message DeleteBlocker {
 }
 
 message DeleteSuccess {
+  option (buf.validate.message).cel = {
+    id: "workflow_delete.outcome"
+    message: "deleted must be true exactly when there are no blockers"
+    expression: "this.deleted == (size(this.blockers) == 0)"
+  };
   bool deleted = 1;
   DeleteImpact impact = 2 [(buf.validate.field).required = true];
   repeated DeleteBlocker blockers = 3;

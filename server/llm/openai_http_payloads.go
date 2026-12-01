@@ -19,6 +19,7 @@ var ErrCustomToolNameRequired = errors.New("custom tool name is required")
 type responsesRequestPayloadBuilder struct {
 	policy         responsesPolicy
 	store          bool
+	cyberAccess    bool
 	modelVerbosity string
 	capabilities   ProviderCapabilities
 }
@@ -45,8 +46,9 @@ func (t *HTTPTransport) effectiveRequestCapabilities(connectionCapabilities Prov
 
 func (t *HTTPTransport) requestPayloadBuilder(connectionCapabilities ProviderCapabilities, policy responsesPolicy) responsesRequestPayloadBuilder {
 	return responsesRequestPayloadBuilder{
-		policy: policy,
-		store:  t.Store, modelVerbosity: strings.ToLower(strings.TrimSpace(t.ModelVerbosity)),
+		policy:      policy,
+		cyberAccess: t.CyberAccess,
+		store:       t.Store, modelVerbosity: strings.ToLower(strings.TrimSpace(t.ModelVerbosity)),
 		capabilities: t.effectiveRequestCapabilities(connectionCapabilities),
 	}
 }
@@ -67,7 +69,7 @@ func (t *HTTPTransport) buildDispatchPayload(
 	if err != nil {
 		return responses.ResponseNewParams{}, err
 	}
-	applyCodexClientMetadata(&payload, projection)
+	applyCodexClientMetadata(&payload, projection, nil)
 	return payload, nil
 }
 
@@ -86,12 +88,10 @@ func (b responsesRequestPayloadBuilder) BuildResponse(request ResponsesRequest, 
 
 	out := responses.ResponseNewParams{
 		Model: request.Model,
+		Input: responses.ResponseNewParamsInputUnion{OfInputItemList: input},
 	}
 	if cacheKey := strings.TrimSpace(request.PromptCacheKey); cacheKey != "" && SupportsPromptCacheKeyProvider(b.capabilities) {
 		out.PromptCacheKey = openai.String(cacheKey)
-	}
-	if len(input) > 0 {
-		out.Input = responses.ResponseNewParamsInputUnion{OfInputItemList: input}
 	}
 	if instructions := strings.TrimSpace(request.SystemPrompt); instructions != "" {
 		out.Instructions = openai.String(instructions)
@@ -152,15 +152,15 @@ func (b responsesRequestPayloadBuilder) BuildCompactV2(request ResponsesRequest,
 	return out, nil
 }
 
-func applyCodexClientMetadata(payload *responses.ResponseNewParams, projection *codexDispatchProjection) {
+func applyCodexClientMetadata(payload interface{ SetExtraFields(map[string]any) }, projection *codexDispatchProjection, turnState *string) {
 	if projection == nil {
 		return
 	}
-	payload.SetExtraFields(map[string]any{
-		"client_metadata": map[string]string{
-			"x-codex-turn-metadata": projection.TurnMetadataJSON,
-		},
-	})
+	metadata := map[string]string{"x-codex-turn-metadata": projection.TurnMetadataJSON}
+	if turnState != nil {
+		metadata[codexTurnStateHeader] = *turnState
+	}
+	payload.SetExtraFields(map[string]any{"client_metadata": metadata})
 }
 
 func (b responsesRequestPayloadBuilder) buildTools(requestTools []Tool, enableNativeWebSearch bool) ([]responses.ToolUnionParam, error) {

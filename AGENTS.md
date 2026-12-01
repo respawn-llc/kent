@@ -3,10 +3,8 @@ This repository contains Kent - a coding agent focused on output quality, built 
 ## Repository Layout
 - `cli/app`
   - Startup orchestration, auth gating, session selection, and top-level UI composition.
-- `server/runtime`
-  - Agent step loop, retries, transcript assembly, tool orchestration, lock handling, interrupts.
-- `server/runtimecommand`
-  - Runtime Command ordering and dormant goal-command mutation authority.
+- `server/agentruntime`
+  - Agent step loop, retries, transcript assembly, tool orchestration, Pending Work admission and ordering, lock handling, interrupts.
 - `server/bootstrap`
   - Server-owned bootstrap composition for config/container resolution, auth-manager creation, and runtime-support setup.
 - `server/startup`
@@ -21,13 +19,13 @@ This repository contains Kent - a coding agent focused on output quality, built 
   - Server-owned bootstrap continuation resolution and session open/create/hydration planning shared by interactive and headless flows.
 - `server/runtimewire`
   - Server-owned runtime preparation, local tool registry construction, background-event routing, outside-workspace approvals, and runtime event bridging.
-- `server/session`
+- `server/sessionstore`
   - Session persistence (`events.jsonl`) and resume/list primitives.
 - `server/tools`
   - Tool contracts and concrete tools (`shell`, `patch`, `ask_question`).
 - `server/llm`
   - Model-facing contracts and OpenAI transport/client adapters.
-- `server/auth`
+- `server/authmanager`
   - Global auth state, method switching policy, startup gate, OAuth refresh plumbing.
 - `cli/tui`
   - Mode-specific UI behavior (`ongoing`/`detail`) and rendering helpers.
@@ -44,10 +42,12 @@ This repository contains Kent - a coding agent focused on output quality, built 
 - `server/tools/definitions.go`
   - Centralized compile-time tool interface declarations (name, descriptions, JSON schemas).
 - `docs/dev/specs/terminology.md` - DDD's ubiquitous language, must read during design phases to communicate with user.
+- `docs/dev/specs/mobile.md` - Android and iOS product requirements.
 
 ## Product Principles 
 These should guide default architectural choices in addition to user preferences.
 
+- Reduced motion is a supported GUI mode, including when enabled through Low Power. Transitions must settle immediately with outgoing content removed and incoming content visible. Handle preference changes during active transitions. Verify navigation, chat handoffs, queue popups, and drag completion.
 - General system concurrency model - maximum 100 concurrent agent runs, with only 3-10 realistically in the same filesystem dir. Which means using mutexes/locks to cover large scopes when that simplifies the architecture a lot is okay even if agents can wait for 1-10 seconds for another operation to finish.
 - General amount of concurrent clients - maximum 3: one desktop, one TUI, and one CLI, with only ONE HUMAN driving the full set at any time. This isn't a high load system that needs tight locking scopes or complicated concurrency scheduling. This makes a lot of concurrency guarantees redundant.
 - CLI operations may wait/block for up to 15 seconds, that is fine for all commands.
@@ -61,14 +61,15 @@ Just is the sole public developer command interface. Do not add standalone devel
 # Critical Rules - Authoritative Guidance Applicable Always and Everywhere.
 ---
 
-- Public documentation edits are prohibited without Nikita's prior approval of the exact, line-by-line before/after diff. This includes additions, deletions, rewrites, and review fixes. Task approval, implementation approval, reviewer requests, and documentation-update requirements do not authorize public documentation edits. Present the proposed diff and wait for explicit approval before editing. Any subsequent change requires approval of its revised diff.
-- Treat human-authored documentation as read-only outside the exact approved diff. Do not polish, simplify, correct grammar, capitalize domain terms, restructure, or delete surrounding text. Preserve the author's wording and tone.
+- Complete user requests in the order received. Queue later requests behind the active task unless Nikita explicitly changes the priority or cancels it. A new message alone is not permission to switch tasks.
+- Meaningful public documentation changes require Nikita's prior approval of the exact, line-by-line before/after diff. This includes wording additions, deletions, rewrites, and review fixes. Task approval, implementation approval, reviewer requests, and documentation-update requirements do not authorize these changes. Present the proposed diff and wait for explicit approval before editing. Any subsequent meaningful change requires approval of its revised diff. Formatting-only changes, such as whitespace, table alignment, and formatter output that leave wording, meaning, links, and document structure unchanged, require no approval. Do not ask for approval of these mechanical changes.
+- Treat human-authored public documentation as read-only outside the exact approved diff. Do not polish, simplify, correct grammar, capitalize domain terms, restructure, or delete surrounding text. Preserve the author's wording and tone.
 - Public documentation must never narrate agent work, completed changes, implementation progress, internal architecture, or the virtues of a solution. Do not add claims about what Kent preserves, now supports, continues to do, or handles internally merely because code changed.
-- A code change, a passing test, a reviewer suggestion, or a linter finding is not permission to edit prose. Mechanical lint corrections must be isolated to the reported syntax or formatting issue and included in the proposed diff. Do not rewrite surrounding sentences to satisfy a wording checker.
-- Before requesting approval, map each proposed documentation hunk to the explicit user request it serves. For each added sentence, state the reader's concrete question and the action its answer enables. Delete proposals without both.
-- During review, compare the complete final diff with the approved diff and the human-authored baseline. Reject every unapproved wording change, removal, and addition. Check meaning, not just banned words. If validation conflicts with approved human wording, report the conflict and stop; do not rewrite it.
+- A code change, a passing test, a reviewer suggestion, or a linter finding is not permission to edit public documentation prose. Lint corrections must be isolated to the reported issue. Corrections that change wording, meaning, links, or document structure require an approved diff. Formatting-only corrections require no approval. Do not rewrite surrounding sentences to satisfy a wording checker.
+- Before requesting approval, map each proposed public documentation hunk to the explicit user request it serves. For each added sentence, state the reader's concrete question and the action its answer enables. Delete proposals without both.
+- During public documentation review, compare the complete final diff with the approved diff and the human-authored baseline. Reject every unapproved wording change, removal, and addition. Check meaning, not just banned words. If validation conflicts with approved human wording, report the conflict and stop; do not rewrite it.
 
-- `docs/dev/specs/` is authoritative for locked product and product-architecture decisions. Do not create or change a spec without prior explicit user approval, and do not alter a spec to match implementation drift.
+- `docs/dev/specs/` is authoritative for locked product and product-architecture decisions. Create or update specs to record approved product decisions without asking for separate spec-edit approval. New or changed product decisions still require user approval. Do not alter a spec to match implementation drift.
   - When the user explicitly changes product behavior or architecture, update the owning spec.
   - Before writing, rewriting, reviewing, or validating specs, read and follow `.kent/skills/spec-writing/SKILL.md`.
 - **No guarantee maximalism or non-functional-requirement gold-plating.** Match consistency, atomicity, durability, ordering, rollback, retry, and recovery guarantees to explicitly approved product behavior and risk.
@@ -129,7 +130,7 @@ Just is the sole public developer command interface. Do not add standalone devel
 - Documentation review must verify technical accuracy and apply the same reader-question and action-or-decision test to each added sentence.
 - Do not add request-time sanitizers over persisted conversation/tool items. Perform ANSI stripping and command-output cleanup in shell post-processing before persisting tool results. Never perform that cleanup in model request assembly.
 - Do not add provider-adapter history shapers in model request serialization. Provider-specific input payload shape must be materialized at transcript/persistence projection boundaries. Provider adapters must serialize prepared items and reject invalid unprepared items. They must not silently drop, promote, prefix, stringify, or normalize historical items.
-- Runtime output mutations belong behind the `server/runtime` steer/queue boundary. Do not add ad-hoc appenders, prompt injectors, direct runtime event emitters, or bespoke queue flush paths for model-visible context, transcript rows, tool completions, local diagnostics, or runtime status events. Build typed steering calls. Queues store those calls. Compaction starts a new active list from compacting output and then steers runtime context into it.
+- Runtime output mutations belong behind the `server/agentruntime` steer/queue boundary. Do not add ad-hoc appenders, prompt injectors, direct runtime event emitters, or bespoke queue flush paths for model-visible context, transcript rows, tool completions, local diagnostics, or runtime status events. Build typed steering calls. Queues store those calls. Compaction starts a new active list from compacting output and then steers runtime context into it.
 - When a server contract change is incompatible with existing GUI/TUI clients, raise the protocol version in `shared/protocol/version.json`. This version bump requires no explicit user approval.
 - Kent's exact protocol-version gate rejects incompatible clients. Do not maintain Protobuf compatibility shims, legacy definitions, or reserved field names/numbers solely for older Kent clients. Unchanged fields keep their numbers. Persisted or externally consumed formats require their own explicit product contract.
 

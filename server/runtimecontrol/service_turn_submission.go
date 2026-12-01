@@ -5,10 +5,9 @@ import (
 	"errors"
 	"strings"
 
+	"core/server/agentruntime"
 	"core/server/promptcommands"
-	"core/server/runtime"
-	"core/server/session"
-	"core/server/sessionruntime"
+	"core/server/sessionstore"
 	"core/shared/protoapi"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	"core/shared/runtimeids"
@@ -18,7 +17,6 @@ import (
 
 type PreparedUserTurn struct {
 	QueueItemID   string
-	Input         runtimeinput.Input
 	Placement     promptcommands.Placement
 	ExecutionText string
 	HistoryText   string
@@ -38,21 +36,6 @@ func queuedUserTurnResponse(queueItemID string) *runtimepb.SubmitUserTurnSuccess
 	}}
 }
 
-func canonicalUserTurnRequest(sessionID string, input runtimeinput.Input) sessionUserTurnRequest {
-	request := sessionUserTurnRequest{
-		SessionID: strings.TrimSpace(sessionID),
-		Kind:      input.Kind,
-	}
-	if input.Text != nil {
-		request.Text = *input.Text
-	}
-	if input.PromptCommand != nil {
-		request.Name = strings.TrimSpace(input.PromptCommand.Name)
-		request.Arguments = input.PromptCommand.Arguments
-	}
-	return request
-}
-
 func (s *Service) PrepareUserTurn(ctx context.Context, sessionID string, input runtimeinput.Input) (PreparedUserTurn, error) {
 	if input.Kind == runtimeinput.KindPromptCommand && (s == nil || s.promptCommands == nil) {
 		return PreparedUserTurn{}, errors.New("prompt command resolver is required")
@@ -67,7 +50,7 @@ func (s *Service) PrepareUserTurn(ctx context.Context, sessionID string, input r
 		return PreparedUserTurn{}, err
 	}
 	history := input.CanonicalHistoryText()
-	return PreparedUserTurn{Input: input, Placement: placement, ExecutionText: execution, HistoryText: history}, nil
+	return PreparedUserTurn{Placement: placement, ExecutionText: execution, HistoryText: history}, nil
 }
 
 func (s *Service) SubmitUserTurn(ctx context.Context, req *runtimepb.SubmitUserTurnRequest) (*runtimepb.SubmitUserTurnSuccess, error) {
@@ -97,10 +80,10 @@ func (s *Service) admitUserTurn(
 	sessionID string,
 	projection PreparedUserTurn,
 ) (*runtimepb.SubmitUserTurnSuccess, serverapi.ChatInputAdmissionResult, error) {
-	request := canonicalUserTurnRequest(sessionID, projection.Input)
+	sessionID = strings.TrimSpace(sessionID)
 	attempt := newRuntimeCommandAttempt(ctx)
 	defer attempt.Finish()
-	response, queued, commandErr := s.submitUserTurn(attempt, request, projection)
+	response, queued, commandErr := s.submitUserTurn(attempt, sessionID, projection)
 	accepted := attempt.Accepted()
 	var admission serverapi.ChatInputAdmissionResult
 	if accepted {
@@ -109,7 +92,7 @@ func (s *Service) admitUserTurn(
 			QueueItemID:          queueItemID,
 			Disposition:          queued.Disposition,
 			Accepted:             true,
-			PromptHistoryFailure: s.recordAcceptedUserTurnHistory(request, projection),
+			PromptHistoryFailure: s.recordAcceptedUserTurnHistory(sessionID, projection),
 		}
 		commandErr = errors.Join(commandErr, parseErr)
 	}
@@ -118,12 +101,12 @@ func (s *Service) admitUserTurn(
 
 func (s *Service) submitUserTurn(
 	attempt *runtimeCommandAttempt,
-	request sessionUserTurnRequest,
+	sessionIDText string,
 	projection PreparedUserTurn,
 ) (*runtimepb.SubmitUserTurnSuccess, runtime.QueuedUserMessage, error) {
 	var response *runtimepb.SubmitUserTurnSuccess
 	var admitted runtime.QueuedUserMessage
-	sessionID := runtimeids.SessionIDFromProto(request.SessionID)
+	sessionID := runtimeids.SessionIDFromProto(sessionIDText)
 	if s == nil || s.authority == nil {
 		return nil, admitted, errors.New("session runtime authority is required")
 	}
@@ -131,98 +114,19 @@ func (s *Service) submitUserTurn(
 	if err != nil {
 		return nil, admitted, err
 	}
-	runTurn := func(runCtx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) error {
-		queued, err := engine.SteerInput(
-			runCtx,
-			projection.queuedInput(),
-			accept,
-		)
-		if err != nil {
-			return err
-		}
-		response = queuedUserTurnResponse(queued.ID)
-		admitted = queued
-		return nil
-	}
-	executeTurn := func() error {
-		return s.authority.RunCurrentTurn(
-			attempt.Context(),
-			descriptor,
-			attempt.Accept,
-			runTurn,
-		)
-	}
-	err = executeTurn()
-	if errors.Is(err, sessionruntime.ErrSessionWorkflowActivationActive) {
-		preparing := false
-		var preparingErr error
-		if s.preparations != nil {
-			preparing, preparingErr = s.preparations.WorkflowSessionPreparing(attempt.Context(), sessionID)
-		}
-		switch {
-		case preparingErr != nil:
-			err = preparingErr
-		case preparing:
-			submit := func() error {
-				return s.withRuntime(attempt.Context(), request.SessionID, func(runCtx context.Context, engine *runtime.Engine) error {
-					return runTurn(runCtx, engine, attempt.Accept)
-				})
-			}
-			err = submit()
-			for {
-				var unavailable *runtime.LiveRunAdmissionUnavailable
-				if !errors.As(err, &unavailable) {
-					break
-				}
-				if err = unavailable.Wait(attempt.Context(), nil); err != nil {
-					break
-				}
-				err = submit()
-			}
-		case s.reactivator != nil:
-			var workflowState *runtime.WorkflowSessionState
-			stateErr := s.withRuntime(attempt.Context(), request.SessionID, func(_ context.Context, engine *runtime.Engine) error {
-				var err error
-				workflowState, err = engine.WorkflowSessionState()
-				return err
-			})
-			if stateErr != nil {
-				err = stateErr
-				break
-			}
-			if workflowState == nil {
-				err = errors.New("retained Workflow Session has no Current Node binding")
-				break
-			}
-			handle, reactivateErr := s.reactivator.ReactivateWorkflowSession(attempt.Context(), sessionID)
-			if reactivateErr != nil {
-				err = reactivateErr
-			} else {
-				_, err = s.authority.ValidateLiveWorkflowAgentExecution(
-					handle,
-					sessionID,
-					workflowState.CurrentNode,
-				)
-				if err == nil {
-					err = s.authority.RunCurrentTurn(
-						attempt.Context(),
-						descriptor,
-						attempt.Accept,
-						runTurn,
-					)
-				}
-			}
-		}
+	admitted, err = s.authority.SubmitAgentInput(attempt.Context(), descriptor, projection.queuedInput(), attempt.Accept)
+	if err == nil {
+		response = queuedUserTurnResponse(admitted.ID)
 	}
 	return response, admitted, err
 }
 
 func (s *Service) recordAcceptedUserTurnHistory(
-	request sessionUserTurnRequest,
+	sessionID string,
 	projection PreparedUserTurn,
 ) error {
-	if _, err := s.recordPromptHistory(context.Background(), request.SessionID, projection.HistoryText); err != nil {
-		reportErr := s.withRuntime(context.Background(), request.SessionID, func(_ context.Context, engine *runtime.Engine) error {
+	if _, err := s.recordPromptHistory(context.Background(), sessionID, projection.HistoryText); err != nil {
+		reportErr := s.withRuntime(context.Background(), sessionID, func(_ context.Context, engine *runtime.Engine) error {
 			engine.ReportPromptHistoryPersistError(err.Error())
 			return nil
 		})

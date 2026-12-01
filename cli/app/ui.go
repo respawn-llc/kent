@@ -26,16 +26,8 @@ func NewProjectedUIModel(runtimeClient clientui.RuntimeClient, opts ...UIOption)
 		m.pathReferenceEvents = m.pathReferenceSearch.Events()
 	}
 	m.refreshAutocompleteFromInput()
-	if configurable, ok := m.engine.(interface{ SetConnectionStateObserver(func(error)) }); ok {
-		runtimeConnectionEvents := make(chan runtimeConnectionStateChangedMsg, 1)
-		m.runtimeConnectionEvents = runtimeConnectionEvents
-		configurable.SetConnectionStateObserver(func(err error) {
-			enqueueRuntimeConnectionStateChange(runtimeConnectionEvents, err)
-		})
-	}
-	if gitStartupCmd := m.statusLineGitRefreshCmd(); gitStartupCmd != nil {
-		m.statusGitBackgroundInFlight = true
-		m.startupCmds = append(m.startupCmds, gitStartupCmd)
+	if m.observationScope == nil {
+		m.bindRuntimeConnectionObserver()
 	}
 	if m.pathReferenceSearch != nil && strings.TrimSpace(m.statusConfig.WorkspaceRoot) != "" {
 		m.startupCmds = append(m.startupCmds, func() tea.Msg {
@@ -49,18 +41,18 @@ func NewProjectedUIModel(runtimeClient clientui.RuntimeClient, opts ...UIOption)
 
 func (m *uiModel) Init() tea.Cmd {
 	cmds := []tea.Cmd{
-		m.eventDispatcher.wait(),
 		waitPathReferenceSearchEvent(m.pathReferenceEvents),
 		tea.SetWindowTitle(m.sessionTitle()),
 		tea.WindowSize(),
-		m.loadPromptHistoryCmd(),
-		m.startRuntimeMainViewRefresh(nil),
+	}
+	if gitStartupCmd := m.statusLineGitRefreshCmd(); gitStartupCmd != nil {
+		cmds = append(cmds, gitStartupCmd)
+	}
+	if m.observationScope == nil {
+		cmds = append(cmds, m.startSessionObservationLoads())
 	}
 	if cmd := m.reconcileOngoingOwnership(); cmd != nil {
 		cmds = append(cmds, cmd)
-	}
-	if m.runtimeConnectionEvents != nil {
-		cmds = append(cmds, waitRuntimeConnectionStateChange(m.runtimeConnectionEvents))
 	}
 	cmds = append([]tea.Cmd{tea.ClearScreen}, cmds...)
 	if startupSubmitCmd := m.startupSubmitCmd(); startupSubmitCmd != nil {
@@ -85,17 +77,24 @@ func (m *uiModel) startupSubmitCmd() tea.Cmd {
 	if startupText == "" {
 		return nil
 	}
+	if m.newSessionTarget() != nil && !m.newSessionConnectionReady() {
+		return nil
+	}
+	m.startupSubmit = ""
 	if m.startupSubmitPromptHistoryRecorded {
 		if input, ok := promptCommandInput(startupText); ok {
-			return m.inputController().startTypedSubmissionWithPreSubmitQueuePosition(startupText, input, preSubmitQueueBack, "", activeSubmitOriginDirect)
+			return m.inputController().startTypedSubmission(startupText, input)
 		}
-		return m.inputController().startSubmissionWithPreSubmitQueuePosition(startupText, preSubmitQueueBack, "")
+		return m.inputController().startSubmission(startupText)
 	}
-	return m.inputController().startSubmissionWithPromptHistoryAndQueuePositionAndID(startupText, preSubmitQueueBack, "")
+	return m.inputController().startSubmission(startupText)
 }
 
 func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	defer m.enterUIMainThread("Update")()
+	if done, ok := msg.(initialCommandCatalogDoneMsg); ok {
+		return finalizeUIUpdate(m, m.installInitialCommandCatalog(done))
+	}
 	if done, ok := msg.(draftSaveDoneMsg); ok {
 		return finalizeUIUpdate(m, m.finishDraftSave(done))
 	}
@@ -128,6 +127,12 @@ func finalizeUIUpdate(model *uiModel, cmd tea.Cmd) (tea.Model, tea.Cmd) {
 	if model == nil {
 		return model, cmd
 	}
+	if statusCmd := model.reconcileStatusDestination(); statusCmd != nil {
+		cmd = tea.Batch(cmd, statusCmd)
+	}
+	if presentationCmd := model.reconcileAskPresentation(); presentationCmd != nil {
+		cmd = tea.Batch(cmd, presentationCmd)
+	}
 	progressCmd := model.reconcileNativeProgress()
 	draftCmd := model.saveEditedDraft()
 	if draftCmd != nil {
@@ -150,10 +155,6 @@ func (m *uiModel) setDebugKeyTransientStatus(raw tea.Msg, normalized tea.KeyMsg,
 	m.transientStatusToken++
 	m.transientStatus = fmt.Sprintf("key src=%s raw=%q norm=%q type=%d", source, rawString, normalized.String(), normalized.Type)
 	m.transientStatusKind = uiStatusNoticeInfo
-}
-
-func statusHasAuthData(snapshot uiStatusSnapshot) bool {
-	return snapshot.Auth.Visible || snapshot.Subscription.Applicable || strings.TrimSpace(snapshot.Subscription.Summary) != "" || len(snapshot.Subscription.Windows) > 0
 }
 
 func (m *uiModel) forwardToView(msg tea.Msg) tea.Cmd {
@@ -180,6 +181,7 @@ func (m *uiModel) Close() {
 	if m == nil {
 		return
 	}
+	m.stopSessionObservation()
 	m.dropNativeSurface()
 	m.syncRendererOutputGate()
 	if m.pathReferenceSearch != nil {
@@ -221,14 +223,14 @@ func (m *uiModel) inputController() uiInputController {
 
 func worktreeDeleteSuccessStatus(target string, result *worktreepb.DeleteSuccess) string {
 	status := "Deleted worktree " + strings.TrimSpace(target)
-	if result != nil && result.Cleanup != nil && result.Cleanup.Diagnostic != nil {
+	if result.Cleanup.Diagnostic != nil {
 		status += ". Kept branch: " + strings.TrimSpace(*result.Cleanup.Diagnostic)
 	}
 	return status
 }
 
 func worktreeDeleteForceConfirmation(state *worktreepb.DirtyState) string {
-	if state != nil && state.Kind == worktreepb.DirtyStateKind_DIRTY_STATE_DIRTY && state.DirtyFileCount != nil {
+	if state.Kind == worktreepb.DirtyStateKind_DIRTY_STATE_DIRTY {
 		return fmt.Sprintf("Worktree has %d modified or untracked file(s). Press Delete again to force folder removal.", *state.DirtyFileCount)
 	}
 	return "Worktree cleanliness could not be determined. Press Delete again to force folder removal."

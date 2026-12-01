@@ -1,5 +1,5 @@
 import { expect, it, vi } from "bun:test";
-import { act, fireEvent, render, screen, waitForElementToBeRemoved } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, waitForElementToBeRemoved } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { HoverPopover } from "./HoverPopover";
@@ -34,7 +34,9 @@ it.each(["click", "enter", "space", "touch"] as const)("opens without hover usin
   const action = await screen.findByRole("button", { name: "Popup action" });
   expect(action).toBeVisible();
   await user.keyboard("{Escape}");
-  await waitForElementToBeRemoved(action);
+  await waitFor(() => {
+    expect(action.isConnected).toBe(false);
+  });
   expect(screen.queryByRole("button", { name: "Popup action" })).not.toBeInTheDocument();
 });
 
@@ -94,6 +96,27 @@ it("opens tooltips from hover but not keyboard focus", async () => {
   expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
   await user.hover(trigger);
   expect(await screen.findByRole("tooltip")).toBeInTheDocument();
+});
+
+it("dismisses a tooltip when its list scrolls without consuming the scroll", async () => {
+  const scroll = vi.fn();
+  render(
+    <div data-testid="scroll-container" style={{ overflow: "auto", height: 100 }} onScroll={scroll}>
+      <TooltipProvider>
+        <Tooltip>
+          <TooltipTrigger>Copy path</TooltipTrigger>
+          <TooltipContent>Path</TooltipContent>
+        </Tooltip>
+      </TooltipProvider>
+    </div>,
+  );
+  const user = userEvent.setup();
+  await user.hover(screen.getByRole("button"));
+  const tooltip = await screen.findByRole("tooltip");
+  const container = screen.getByTestId("scroll-container");
+  expect(fireEvent.scroll(container)).toBe(true);
+  expect(scroll).toHaveBeenCalledTimes(1);
+  await waitForElementToBeRemoved(tooltip);
 });
 
 it("keeps the parent popup open through a nested portalled tooltip and closes after leaving both", async () => {

@@ -7,12 +7,12 @@ import (
 	"strings"
 	"time"
 
-	"core/server/auth"
+	"core/server/agentruntime"
+	"core/server/authmanager"
 	"core/server/authservice"
 	"core/server/launch"
 	"core/server/llm"
-	"core/server/runtime"
-	"core/server/session"
+	"core/server/sessionstore"
 	"core/server/tools"
 	askquestion "core/server/tools"
 	triggerhandofftool "core/server/tools"
@@ -68,7 +68,6 @@ type RuntimeWiringOptions struct {
 	RuntimeWriteAccepted                func()
 	LifecycleRuntimeAbort               func() error
 	SubmitAgentSteer                    func(context.Context, runtime.AgentSteer) error
-	DurabilityObserver                  runtime.ResultGroupDurabilityObserver
 	// GlobalConfigDir is the absolute persistence root that owns model-visible
 	// global context (AGENTS.md, system prompt, skills). Empty falls back to
 	// ~/.kent inside the runtime resolvers.
@@ -260,6 +259,7 @@ func NewRuntimeWiringWithBackground(
 		EffectiveContextWindowPercent:   95,
 		LocalCompactionCarryoverLimit:   20_000,
 		CompactionMode:                  string(active.CompactionMode),
+		IdleResumeReminderSeconds:       config.ResolveIdleResumeReminderSeconds(active),
 		CacheWarningMode:                active.CacheWarningMode,
 		AutoCompactionEnabled:           textutil.Pointer(opts.AutoCompactionEnabled),
 		QuestionsEnabled:                textutil.Pointer(opts.QuestionsEnabled),
@@ -294,7 +294,6 @@ func NewRuntimeWiringWithBackground(
 		RuntimeWriteAccepted:  opts.RuntimeWriteAccepted,
 		LifecycleRuntimeAbort: opts.LifecycleRuntimeAbort,
 		SubmitAgentSteer:      opts.SubmitAgentSteer,
-		DurabilityObserver:    opts.DurabilityObserver,
 	})
 	if err != nil {
 		return nil, err

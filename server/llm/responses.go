@@ -3,11 +3,12 @@ package llm
 import (
 	"context"
 	"fmt"
+	"io"
 	"strings"
 
 	"core/shared/modelcontract"
 	"core/shared/textutil"
-	"core/shared/transcript"
+	"core/shared/transcriptmodel"
 )
 
 type ResponsesRequest struct {
@@ -60,10 +61,11 @@ func RequestAsResponses(request Request) ResponsesRequest {
 }
 
 type ResponsesResponse struct {
+	NativeResponse    *NativeResponse
+	EndTurn           *bool
 	attemptDiagnostic *providerAttemptDiagnostic
 	AssistantText     *string
 	ProviderPhase     *ProviderPhase
-	ServedModel       *string
 	ProviderEvidence  modelcontract.ProviderUsageEvidence
 	ReasoningIncluded bool
 	ToolCalls         []ToolCall
@@ -84,10 +86,6 @@ type ResponsesTransport interface {
 	Compact(ctx context.Context, request ResponsesRequest) (ResponsesCompactionResponse, error)
 }
 
-type ResponsesModelContextWindowTransport interface {
-	ResolveModelContextWindow(ctx context.Context, model string) (int, error)
-}
-
 type ResponsesProviderCapabilitiesTransport interface {
 	ProviderCapabilities(ctx context.Context) (ProviderCapabilities, error)
 }
@@ -98,6 +96,13 @@ type ResponsesClient struct {
 }
 
 type UsageObserver func(context.Context, string, Usage)
+
+func (c *ResponsesClient) Close() error {
+	if closer, ok := c.transport.(io.Closer); ok {
+		return closer.Close()
+	}
+	return nil
+}
 
 func NewResponsesClient(transport ResponsesTransport, observer UsageObserver) *ResponsesClient {
 	return &ResponsesClient{transport: transport, usageObserver: observer}
@@ -118,7 +123,7 @@ func (c *ResponsesClient) Generate(ctx context.Context, request Request, callbac
 		return Response{}, fmt.Errorf("responses generate: %w", err)
 	}
 	// Runtime acceptance can still fail; the provider has already consumed these tokens.
-	c.observeUsage(ctx, request.Model, providerResp.ServedModel, providerResp.Usage)
+	c.observeUsage(ctx, request.Model, providerResp.ProviderEvidence.ServedModel, providerResp.Usage)
 	response, err := responseFromResponses(providerResp)
 	if err == nil {
 		providerResp.attemptDiagnostic.diagnoseEmptyLocalCompaction(ctx, providerResp, response)
@@ -144,7 +149,8 @@ func responseFromResponses(providerResp ResponsesResponse) (Response, error) {
 	if assistantPhase != "" {
 		typedAssistantPhase = textutil.Value(assistantPhase)
 	}
-	return Response{
+	result := Response{
+		EndTurn: textutil.Pointer(providerResp.EndTurn),
 		Assistant: Message{
 			Role:           RoleAssistant,
 			Content:        resolveAssistantContent(RoleAssistant, assistantPhase, providerResp.AssistantText),
@@ -153,7 +159,6 @@ func responseFromResponses(providerResp ResponsesResponse) (Response, error) {
 			ReasoningItems: append([]ReasoningItem(nil), providerResp.ReasoningItems...),
 		},
 		ProviderPhase:     providerResp.ProviderPhase,
-		ServedModel:       textutil.Pointer(providerResp.ServedModel),
 		ProviderEvidence:  providerResp.ProviderEvidence.Clone(),
 		ReasoningIncluded: providerResp.ReasoningIncluded,
 		ToolCalls:         providerResp.ToolCalls,
@@ -161,7 +166,9 @@ func responseFromResponses(providerResp ResponsesResponse) (Response, error) {
 		ReasoningItems:    append([]ReasoningItem(nil), providerResp.ReasoningItems...),
 		OutputItems:       CloneResponseItems(providerResp.OutputItems),
 		Usage:             providerResp.Usage,
-	}, nil
+	}
+	result.Assistant.NativeResponse = providerResp.NativeResponse
+	return result, nil
 }
 
 func resolveAssistantContent(role Role, phase MessagePhase, content *string) *string {
@@ -208,15 +215,4 @@ func (c *ResponsesClient) ProviderCapabilities(ctx context.Context) (ProviderCap
 		return transport.ProviderCapabilities(ctx)
 	}
 	return ProviderCapabilities{}, fmt.Errorf("provider capabilities are not supported by Responses transport %T", c.transport)
-}
-
-func (c *ResponsesClient) ResolveModelContextWindow(ctx context.Context, model string) (int, error) {
-	if c == nil || c.transport == nil {
-		return 0, ErrMissingTransport
-	}
-	resolver, ok := c.transport.(ResponsesModelContextWindowTransport)
-	if !ok {
-		return 0, fmt.Errorf("model context window resolution is not supported by Responses transport")
-	}
-	return resolver.ResolveModelContextWindow(ctx, model)
 }

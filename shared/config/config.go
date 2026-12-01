@@ -186,10 +186,12 @@ type Settings struct {
 	Connections                      map[ConnectionID]ProviderConnection
 	ConnectionOrder                  []ConnectionID
 	ConnectionUsageFallbackSeconds   int
+	IdleResumeReminderSeconds        int
 	Model                            string
 	ThinkingLevel                    string
 	ModelVerbosity                   ModelVerbosity
 	SystemPromptFile                 *SystemPromptFile
+	SpeechToTextPrompt               string
 	ModelCapabilities                ModelCapabilitiesOverride
 	Theme                            string
 	NotificationMethod               string
@@ -224,6 +226,7 @@ type Settings struct {
 }
 
 type ModelCapabilitiesOverride struct {
+	CyberAccess             bool
 	SupportsReasoningEffort bool
 	SupportsVisionInputs    bool
 }
@@ -255,9 +258,8 @@ type ReviewerSettings struct {
 }
 
 type SourceReport struct {
-	Files                []ConfigFileReport
-	CreatedDefaultConfig bool
-	Sources              map[string]Origin
+	Files   []ConfigFileReport
+	Sources map[string]Origin
 }
 
 type ConfigFileReport struct {

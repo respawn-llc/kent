@@ -3,7 +3,6 @@ import { vi, type Mock } from "bun:test";
 import type {
   ChatMainViewRead,
   ChatSessionTarget,
-  ChatTranscriptHandler,
   ChatTranscriptPage,
   ChatTranscriptPayloadByKind,
 } from "@/api";
@@ -15,6 +14,11 @@ import {
   type ChatRuntimeHost,
 } from "@/app-facade";
 import { row } from "@/test-support/transcript-window";
+import { transcriptSource, type ChatTranscriptHandler } from "./observation";
+export { transcriptSource, observeTranscript, type ChatTranscriptHandler } from "./observation";
+export { goalSource, observeGoal, type GoalObservationHandler } from "./goalObservation";
+export { RuntimeHarness } from "./runtime";
+export { TranscriptHarness } from "./transcript";
 
 export const target: ChatSessionTarget = {
   projectID: "project-1",
@@ -46,7 +50,6 @@ export function mainViewRead(sequence = 1): ChatMainViewRead {
         questionsEnabled: true,
         fastModeAvailable: false,
         fastModeEnabled: false,
-        conversationFreshness: 0,
         previousSessionID: null,
         parentAgentSessionID: null,
         navigationTargetSessionID: null,
@@ -74,7 +77,6 @@ export function hydration(): ChatTranscriptPayloadByKind["hydration"] {
       ShortID: null,
       SessionID: target.sessionID,
       SessionName: null,
-      ConversationFreshness: 1,
       ExecutionTarget: null,
     },
     SessionStatus: {
@@ -106,7 +108,7 @@ export function hydration(): ChatTranscriptPayloadByKind["hydration"] {
       },
     },
     TailSegment: { OlderCursor: null, HasMoreAbove: false, Entries: [] },
-    ActiveAssistant: null,
+    ActiveAssistants: [],
     ActiveThinkingStatus: null,
     ActiveReasoningTraces: [],
     ActiveStep: null,
@@ -149,7 +151,6 @@ export function seededProjection(sequence = 1): ChatProjectionState {
   return reduceChatProjection(emptyChatProjectionState(), {
     kind: "authoritative-read",
     read: mainViewRead(sequence),
-    metadataRevisionAtStart: 0,
     goalGenerationAtStart: 0,
     currentGoalGeneration: 0,
   }).state;
@@ -201,7 +202,6 @@ export function changedIdentity(): ChatTranscriptPayloadByKind["session_identity
     ShortID: null,
     SessionID: target.sessionID,
     SessionName: null,
-    ConversationFreshness: 1,
     ExecutionTarget: {
       WorkspaceID: "workspace-2",
       WorkspaceName: "Workspace 2",
@@ -247,8 +247,6 @@ export function worktreeOutcome(): ChatTranscriptPayloadByKind["worktree_transit
 export function transcriptPage(olderCursor: number | null): ChatTranscriptPage {
   return {
     sessionID: target.sessionID,
-    sessionName: null,
-    conversationFreshness: 0,
     olderCursor,
     hasMoreAbove: olderCursor !== null,
     newerCursor: null,
@@ -289,10 +287,12 @@ export function runtimeApi({
     const page = pages[pageIndex++];
     return page ?? Promise.reject(new Error("Unexpected transcript page call."));
   });
-  const subscribeTranscript = vi.fn((_target: ChatSessionTarget, handler: ChatTranscriptHandler) => {
-    handlers.push(handler);
-    return { close: vi.fn() };
-  });
+  const subscribeTranscript = vi.fn(() =>
+    transcriptSource((handler) => {
+      handlers.push(handler);
+      return { close: vi.fn() };
+    }),
+  );
   const api: ChatRuntimeApi = { getMainView, getTranscriptPage, subscribeTranscript };
   return { api, getMainView, getTranscriptPage, subscribeTranscript, handlers };
 }

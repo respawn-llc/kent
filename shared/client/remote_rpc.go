@@ -142,11 +142,7 @@ func dialRemoteWithTransport(ctx context.Context, plan remoteDialPlan, transport
 		return nil, err
 	}
 	if state.attachment != nil && state.attachment.session != nil {
-		attachIntent, err = newRemoteSessionReattachmentIntent(*state.attachment.session)
-		if err != nil {
-			cleanup()
-			return nil, err
-		}
+		attachIntent = newRemoteSessionReattachmentIntent(*state.attachment.session)
 	}
 	control := newRemoteControlConn(conn)
 	return &Remote{
@@ -301,11 +297,7 @@ func (c *Remote) prepareDraftHandoff(ctx context.Context, selector runtimeids.Se
 		cleanup()
 		return nil, false, errors.New("Session handoff attachment is required")
 	}
-	handoffIntent, err := newRemoteSessionReattachmentIntent(*state.attachment.session)
-	if err != nil {
-		cleanup()
-		return nil, false, err
-	}
+	handoffIntent := newRemoteSessionReattachmentIntent(*state.attachment.session)
 	handoffControl := newRemoteControlConn(conn)
 	handoffRemote := &Remote{
 		plan:         c.plan,
@@ -497,8 +489,12 @@ func (c *remoteControlConn) fail(err error) {
 		c.errMu.Unlock()
 		close(c.done)
 		c.pendingMu.Lock()
+		pending := c.pending
 		c.pending = map[string]chan remoteControlResponse{}
 		c.pendingMu.Unlock()
+		for _, response := range pending {
+			response <- remoteControlResponse{err: err}
+		}
 	})
 }
 
@@ -540,10 +536,10 @@ func receiveFrame(ctx context.Context, conn rpcwire.Conn) (rpcwire.Frame, error)
 		return rpcwire.Frame{}, ctx.Err()
 	case event, ok := <-conn.Events():
 		if !ok {
-			return rpcwire.Frame{}, io.EOF
+			return rpcwire.Frame{}, errors.Join(io.EOF, ctx.Err())
 		}
 		if event.Err != nil {
-			return rpcwire.Frame{}, event.Err
+			return rpcwire.Frame{}, errors.Join(event.Err, ctx.Err())
 		}
 		return event.Frame, nil
 	}

@@ -13,6 +13,7 @@ const (
 	AttentionNotificationEventPending              AttentionNotificationEventType = "pending"
 	AttentionNotificationEventResolved             AttentionNotificationEventType = "resolved"
 	AttentionNotificationEventSessionNamingFailure AttentionNotificationEventType = "session_naming_failure"
+	AttentionNotificationEventSessionTurnEnd       AttentionNotificationEventType = "session_turn_end"
 )
 
 type AttentionNotificationKind string
@@ -40,6 +41,7 @@ const (
 )
 
 type AttentionNotificationEvent struct {
+	SessionTurnEnd       *attentionpb.SessionTurnEnd       `json:"session_turn_end,omitempty"`
 	SessionNamingFailure *attentionpb.SessionNamingFailure `json:"session_naming_failure,omitempty"`
 	Sequence             uint64                            `json:"sequence"`
 	Type                 AttentionNotificationEventType    `json:"type"`
@@ -67,13 +69,8 @@ type AttentionNotification struct {
 }
 
 type AttentionNotificationQuestionState struct {
-	PreparedAskIDs          []string `json:"prepared_ask_ids"`
-	MaterializedAskIDs      []string `json:"materialized_ask_ids"`
-	CurrentUnresolvedAskIDs []string `json:"current_unresolved_ask_ids"`
-	SkippedAskIDs           []string `json:"skipped_ask_ids"`
-	Preview                 string   `json:"preview,omitempty"`
-	DisplayCount            int      `json:"display_count"`
-	MaterializedCount       int      `json:"materialized_count"`
+	Preview      string `json:"preview,omitempty"`
+	DisplayCount int    `json:"display_count"`
 }
 
 type AttentionNotificationApprovalState struct {

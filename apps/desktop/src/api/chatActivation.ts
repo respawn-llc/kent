@@ -3,49 +3,33 @@ import {
   SessionLaunchMode,
   SessionLaunchService,
 } from "@app/server-api-contract/gen/kent/api/session_launch/session_launch_pb";
-import { SessionRuntimeService } from "@app/server-api-contract/gen/kent/api/session_launch/session_lifecycle_pb";
-
-import { ContractError } from "./errors";
 import { requireUnarySuccess } from "./protobufRpc";
 import type { RpcTransport } from "./transport";
-import type { ChatSessionTarget } from "./chatTypes";
+import type { ChatMutationTarget } from "./chatTypes";
+import { newChatToWire } from "./newChat";
+import { requireProjectAttachment } from "./chatAttachment";
 
-export async function activateRuntime(transport: RpcTransport, target: ChatSessionTarget): Promise<void> {
-  const sessionID = target.sessionID;
-  const planMethod = SessionLaunchService.method.plan;
-  const result = await transport.callDescriptorAttachedSession(
-    target,
-    planMethod,
-    create(planMethod.input, {
-      mode: SessionLaunchMode.INTERACTIVE,
-      intent: {
-        intent: { case: "openExistingSessionId", value: { value: { case: "sessionId", value: sessionID } } },
-      },
-    }),
-  );
-  const plan = requireUnarySuccess(planMethod, result).plan;
-  if (plan.sessionId !== sessionID)
-    throw new ContractError("Session Plan does not match the requested Session.");
-  const method = SessionRuntimeService.method.activate;
-  requireUnarySuccess(
+export async function planNewChat(
+  transport: RpcTransport,
+  target: Extract<ChatMutationTarget, { kind: "new_chat" }>,
+  draft: string,
+): Promise<string> {
+  const method = SessionLaunchService.method.plan;
+  const call = await transport.callDescriptorAttachedProject({
+    projectID: target.projectID,
+    selector: target.workspace,
     method,
-    await transport.callDescriptorAttachedSession(
-      target,
-      method,
-      create(method.input, {
-        sessionId: { value: { case: "sessionId", value: sessionID } },
-        options: {
-          connectionScope: plan.connectionScope,
-          activeSettings: plan.activeSettings,
-          enabledToolIds: plan.enabledToolIds,
-          questionsEnabled: plan.questionsEnabled,
-          autoCompactionEnabled: plan.autoCompactionEnabled,
-          thinkingOverrideExplicit: plan.thinkingOverrideExplicit,
-          source: plan.source,
-          agentSelection: plan.activationAgentSelection,
-          explicitToolSelection: plan.explicitToolSelection,
-        },
-      }),
-    ),
-  );
+    createRequest: (attachment) => {
+      const creation = newChatToWire(target, attachment.workspaceID);
+      return create(method.input, {
+        mode: SessionLaunchMode.INTERACTIVE,
+        intent: { intent: { case: "createNew", value: { origin: { case: "independent", value: {} } } } },
+        initialChatSettings: creation.initialSettings,
+        initialName: creation.name,
+        initialInputDraft: draft,
+      });
+    },
+  });
+  requireProjectAttachment(call.attachment, target);
+  return requireUnarySuccess(method, call.result).plan.sessionId;
 }

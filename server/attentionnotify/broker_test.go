@@ -7,9 +7,27 @@ import (
 	"time"
 
 	"core/shared/clientui"
+	attentionpb "core/shared/protoapi/gen/kent/api/attention"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 )
+
+func TestTurnEndReachesGlobalAndMatchingSessionOnly(t *testing.T) {
+	fixture := newBrokerFixture(t)
+	global := fixture.subscribeDesktop()
+	matching := fixture.subscribeSession("session-1")
+	other := fixture.subscribeSession("session-2")
+	if err := fixture.PublishSessionTurnEnd(&attentionpb.SessionTurnEnd{SessionId: "session-1", ProjectId: "project-1"}); err != nil {
+		t.Fatal(err)
+	}
+	first, second := fixture.next(global), fixture.next(matching)
+	if first.Type != clientui.AttentionNotificationEventSessionTurnEnd || first.SessionTurnEnd == nil ||
+		second.Sequence != first.Sequence || second.SessionTurnEnd.SessionId != "session-1" {
+		t.Fatalf("turn-end routing = %+v, %+v", first, second)
+	}
+	fixture.requireNoEvent(other, "another Session received completion")
+	fixture.requireNoEvent(fixture.subscribeDesktop(), "completion replayed to a later subscriber")
+}
 
 func TestBrokerDeliversTaskDetailPendingAndTargetlessResolvedToDesktop(t *testing.T) {
 	fixture := newBrokerFixture(t)
@@ -108,7 +126,7 @@ func TestQuestionBatchTrackerPublishesOncePerBatchAndResolvesAfterClears(t *test
 	fixture.noError("Prepare", tracker.Prepare(batch))
 	fixture.noError("MarkMaterialized ask-1", tracker.MarkMaterialized(batch.StepID, "ask-1"))
 	first := fixture.next(sub)
-	if first.Pending.Question.DisplayCount != 2 || len(first.Pending.Question.CurrentUnresolvedAskIDs) != 1 {
+	if first.Pending.Question.DisplayCount != 2 {
 		t.Fatalf("first question state = %+v", first.Pending.Question)
 	}
 	if first.Pending.Question.Preview != "question from agent" {
@@ -239,12 +257,8 @@ func testQuestionNotification(id string, revision uint64) clientui.AttentionNoti
 		OccurredAt: testTime(),
 		Revision:   revision,
 		Question: &clientui.AttentionNotificationQuestionState{
-			PreparedAskIDs:          []string{"ask-1", "ask-2"},
-			MaterializedAskIDs:      []string{"ask-1"},
-			CurrentUnresolvedAskIDs: []string{"ask-1"},
-			Preview:                 "question from agent",
-			DisplayCount:            2,
-			MaterializedCount:       1,
+			Preview:      "question from agent",
+			DisplayCount: 2,
 		},
 		Target: testQuestionTarget(),
 	}
@@ -262,12 +276,8 @@ func testSessionPromptNotification(id string) clientui.AttentionNotification {
 			SessionID: "session-1",
 		},
 		Question: &clientui.AttentionNotificationQuestionState{
-			PreparedAskIDs:          []string{id},
-			MaterializedAskIDs:      []string{id},
-			CurrentUnresolvedAskIDs: []string{id},
-			Preview:                 "question from agent",
-			DisplayCount:            1,
-			MaterializedCount:       1,
+			Preview:      "question from agent",
+			DisplayCount: 1,
 		},
 	}
 }

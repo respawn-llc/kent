@@ -1,7 +1,5 @@
 package app
 
-import runtimepb "core/shared/protoapi/gen/kent/api/runtime"
-
 import (
 	"fmt"
 	"strings"
@@ -33,13 +31,14 @@ type UITransition struct {
 }
 
 const (
-	UIActionNone         UIAction = "none"
-	UIActionExit         UIAction = "exit"
-	UIActionNewSession   UIAction = "new_session"
-	UIActionResume       UIAction = "resume"
-	UIActionLogout       UIAction = "logout"
-	UIActionForkRollback UIAction = "fork_rollback"
-	UIActionOpenSession  UIAction = "open_session"
+	UIActionNone                  UIAction = "none"
+	UIActionExit                  UIAction = "exit"
+	UIActionNewSession            UIAction = "new_session"
+	UIActionResume                UIAction = "resume"
+	UIActionLogout                UIAction = "logout"
+	UIActionForkRollback          UIAction = "fork_rollback"
+	UIActionOpenSession           UIAction = "open_session"
+	UIActionFollowSelectedSession UIAction = "follow_selected_session"
 )
 
 func (a UIAction) transitionAction() (sessionlaunchpb.SessionTransitionAction, error) {
@@ -106,12 +105,6 @@ func WithUIConfiguredModelName(model *string) UIOption {
 func WithUIThinkingLevel(thinkingLevel string) UIOption {
 	return func(m *uiModel) {
 		m.thinkingLevel = strings.TrimSpace(thinkingLevel)
-	}
-}
-
-func WithUIConversationFreshness(freshness runtimepb.ConversationFreshness) UIOption {
-	return func(m *uiModel) {
-		m.conversationFreshness = freshness
 	}
 }
 
@@ -209,7 +202,7 @@ func WithUISessionName(name *string) UIOption {
 
 func WithUISessionID(sessionID string) UIOption {
 	return func(m *uiModel) {
-		m.sessionID = strings.TrimSpace(sessionID)
+		m.setKnownSessionTarget(sessionID)
 	}
 }
 
@@ -220,29 +213,15 @@ func WithUIProcessClient(client clientui.ProcessClient) UIOption {
 	}
 }
 
-func WithUIWorktreeClient(client apicontract.WorktreeService) UIOption {
-	return func(m *uiModel) {
-		m.worktreeClient = client
-	}
-}
-
 func WithUIConnectionManagementClient(client apicontract.ConnectionManagementService) UIOption {
 	return func(m *uiModel) {
 		m.connectionManagement = client
 	}
 }
 
-func WithUITurnQueueHook(hook turnQueueHook) UIOption {
+func WithUIWorktreeClient(client apicontract.WorktreeService) UIOption {
 	return func(m *uiModel) {
-		m.turnQueueHook = hook
-	}
-}
-
-func WithUITerminalFocusState(state *terminalFocusState) UIOption {
-	return func(m *uiModel) {
-		if state != nil {
-			m.terminalFocus = state
-		}
+		m.worktreeClient = client
 	}
 }
 

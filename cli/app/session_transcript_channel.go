@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"core/cli/tui/ongoing"
 	"errors"
+	"fmt"
 	"time"
 
 	"core/cli/app/internal/runtimeattach"
@@ -16,40 +18,69 @@ const transcriptSubscriptionRetryDelay = 250 * time.Millisecond
 type ongoingTranscriptEventKind string
 
 const (
+	ongoingTranscriptEventHistory ongoingTranscriptEventKind = "history"
 	ongoingTranscriptEventMessage ongoingTranscriptEventKind = "message"
 	ongoingTranscriptEventLoss    ongoingTranscriptEventKind = "loss"
 	ongoingTranscriptEventFailure ongoingTranscriptEventKind = "failure"
+	ongoingTranscriptEventCutover ongoingTranscriptEventKind = "cutover"
+	ongoingTranscriptEventClosed  ongoingTranscriptEventKind = "closed"
 )
 
 type ongoingTranscriptEvent struct {
 	Kind    ongoingTranscriptEventKind
 	Message *transcriptpb.Message
+	Page    *transcriptpb.Page
 	Err     error
+	Reason  *ongoing.RehydrateReason
 }
 
 type ongoingTranscriptEventStream struct {
 	Events             <-chan ongoingTranscriptEvent
-	RequestRehydration func()
+	RequestRehydration func(ongoing.RehydrateReason)
 	Stop               func()
 }
 
 type sessionTranscriptSubscriber func(context.Context, *transcriptpb.SubscribeRequest) (serverapi.TranscriptSubscription, error)
 
+type sessionTranscriptHistoryReader func(context.Context, *transcriptpb.PageRequest) (*transcriptpb.PageSuccess, error)
+
 func startSessionTranscriptEvents(
 	ctx context.Context,
 	sessionID string,
+	readHistory sessionTranscriptHistoryReader,
 	subscribe sessionTranscriptSubscriber,
 	observers ...func(*transcriptpb.Message),
 ) ongoingTranscriptEventStream {
 	out := make(chan ongoingTranscriptEvent, 64)
-	requests := make(chan struct{}, 1)
+	requests := make(chan ongoing.RehydrateReason, 1)
 	if subscribe == nil {
 		close(out)
-		return ongoingTranscriptEventStream{Events: out, RequestRehydration: func() {}, Stop: func() {}}
+		return ongoingTranscriptEventStream{Events: out, RequestRehydration: func(ongoing.RehydrateReason) {}, Stop: func() {}}
 	}
 	pollCtx, cancel := context.WithCancel(ctx)
 	go func() {
 		defer close(out)
+		historyCtx, cancelHistory := context.WithTimeout(pollCtx, uiRuntimeHydrationReadTimeout)
+		history, historyErr := readHistory(historyCtx, &transcriptpb.PageRequest{
+			SessionId: &sharedpb.SessionSelector{Value: &sharedpb.SessionSelector_SessionId{SessionId: sessionID}},
+		})
+		cancelHistory()
+		if pollCtx.Err() != nil {
+			return
+		}
+		var page *transcriptpb.Page
+		if historyErr == nil {
+			page = history.GetTranscript()
+			if page == nil || page.GetSessionId() != sessionID {
+				historyErr = fmt.Errorf("transcript page session %q does not match requested session %q", page.GetSessionId(), sessionID)
+				page = nil
+			}
+		}
+		select {
+		case <-pollCtx.Done():
+			return
+		case out <- ongoingTranscriptEvent{Kind: ongoingTranscriptEventHistory, Page: page, Err: historyErr}:
+		}
 		connectionFailureReported := false
 		for {
 			sub, err := subscribeSessionTranscript(pollCtx, sessionID, subscribe)
@@ -75,14 +106,19 @@ func startSessionTranscriptEvents(
 			if stop {
 				return
 			}
-			if !reopen {
+			if reopen == nil {
 				return
+			}
+			select {
+			case <-pollCtx.Done():
+				return
+			case out <- ongoingTranscriptEvent{Kind: ongoingTranscriptEventCutover, Reason: reopen}:
 			}
 		}
 	}()
-	requestRehydration := func() {
+	requestRehydration := func(reason ongoing.RehydrateReason) {
 		select {
-		case requests <- struct{}{}:
+		case requests <- reason:
 		default:
 		}
 	}
@@ -98,9 +134,9 @@ func pumpSessionTranscriptSubscription(
 	ctx context.Context,
 	sub serverapi.TranscriptSubscription,
 	out chan<- ongoingTranscriptEvent,
-	requests <-chan struct{},
+	requests <-chan ongoing.RehydrateReason,
 	observers ...func(*transcriptpb.Message),
-) (reopen bool, stop bool, lossErr error) {
+) (reopen *ongoing.RehydrateReason, stop bool, lossErr error) {
 	subClosed := false
 	closeSub := func() {
 		if subClosed {
@@ -120,15 +156,15 @@ func pumpSessionTranscriptSubscription(
 		select {
 		case <-ctx.Done():
 			cancel()
-			return false, true, nil
-		case <-requests:
+			return nil, true, nil
+		case reason := <-requests:
 			cancel()
-			return true, false, nil
+			return &reason, false, nil
 		case result := <-next:
 			cancel()
 			if result.err != nil {
 				if errors.Is(result.err, context.Canceled) && ctx.Err() != nil {
-					return false, true, nil
+					return nil, true, nil
 				}
 				closeSub()
 				emitSessionTranscriptLoss(ctx, out, result.err)
@@ -142,19 +178,19 @@ func pumpSessionTranscriptSubscription(
 			}
 			select {
 			case <-ctx.Done():
-				return false, true, nil
+				return nil, true, nil
 			case out <- ongoingTranscriptEvent{Kind: ongoingTranscriptEventMessage, Message: result.message}:
 			}
 		}
 	}
 }
 
-func waitForTranscriptRehydrationRequest(ctx context.Context, requests <-chan struct{}) (reopen bool, stop bool) {
+func waitForTranscriptRehydrationRequest(ctx context.Context, requests <-chan ongoing.RehydrateReason) (reopen *ongoing.RehydrateReason, stop bool) {
 	select {
 	case <-ctx.Done():
-		return false, true
-	case <-requests:
-		return true, false
+		return nil, true
+	case reason := <-requests:
+		return &reason, false
 	}
 }
 

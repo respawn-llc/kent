@@ -27,11 +27,12 @@ import (
 	"core/server/workflowscript"
 	"core/server/workflowstore"
 	"core/server/workflowview"
-	"core/server/worktree"
+	"core/server/worktreeservice"
 	"core/shared/apicontract"
 	"core/shared/config"
 	"core/shared/labelcontract"
 	"core/shared/protoapi"
+	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
@@ -1063,7 +1064,7 @@ func TestServiceWorkflowTaskReadDoesNotWaitForRuntimeLifecycleOwnership(t *testi
 	if err != nil {
 		t.Fatalf("PrepareDetachedScriptExecution: %v", err)
 	}
-	handle, launch, err := detached.Publish(ctx, func() error { return nil }, nil)
+	handle, launch, err := detached.Publish(ctx, func() error { return nil })
 	if err != nil {
 		t.Fatalf("Publish detached Script execution: %v", err)
 	}
@@ -2171,7 +2172,7 @@ func TestServiceMapsWorkflowTaskLabelScopeFailures(t *testing.T) {
 	workflowID := createWorkflowServiceValidWorkflow(t, ctx, service)
 	linkDefaultWorkflowServiceProject(t, ctx, service, binding.ProjectID, workflowID)
 	task := createDefaultWorkflowServiceTask(t, ctx, service, binding.ProjectID)
-	other, err := metadataStore.CreateProjectForWorkspace(ctx, t.TempDir(), "Other")
+	other, err := metadataStore.CreateProjectForWorkspaceWithKey(ctx, t.TempDir(), "Other", "")
 	if err != nil {
 		t.Fatalf("CreateProjectForWorkspace other: %v", err)
 	}
@@ -2531,9 +2532,6 @@ func TestServiceWorkflowListPaginatesAndCreateLinkIsAtomic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateAndLinkWorkflowToProject: %v", err)
 	}
-	if workflowServiceID(t, created.Workflow.Id).IsZero() || workflowServiceID(t, created.Link.WorkflowId) != workflowServiceID(t, created.Workflow.Id) || !created.Link.Default {
-		t.Fatalf("created = %+v, want first default link", created)
-	}
 	projectID := binding.ProjectID
 	projectLimit := int32(10)
 	projectPage, err := service.ListWorkflows(ctx, &pb.ListRequest{ProjectId: &projectID, Limit: &projectLimit})
@@ -2543,7 +2541,7 @@ func TestServiceWorkflowListPaginatesAndCreateLinkIsAtomic(t *testing.T) {
 	if projectPage.ProjectId == nil || *projectPage.ProjectId != projectID || len(projectPage.Workflows) != 1 {
 		t.Fatalf("project page = %+v, want one project-scoped workflow", projectPage)
 	}
-	if projectPage.Workflows[0].ProjectLink == nil || !projectPage.Workflows[0].ProjectLink.Default {
+	if projectPage.Workflows[0].Id != created.Workflow.Id || projectPage.Workflows[0].ProjectLink == nil || !projectPage.Workflows[0].ProjectLink.Default {
 		t.Fatalf("project workflow = %+v, want default project metadata", projectPage.Workflows[0])
 	}
 	exactWorkflowID := workflowServiceID(t, created.Workflow.Id)
@@ -3370,7 +3368,7 @@ func bindWorkflowServiceManagedWorktree(
 
 func TestNewRejectsEveryMissingReadModelCapability(t *testing.T) {
 	service, _, metadataStore := newWorkflowServiceTestServiceWithMetadata(t)
-	complete := newWorkflowServiceReadModels(t, metadataStore, service.store, service.roleResolver, nil, nil)
+	complete := newWorkflowServiceReadModels(t, metadataStore, service.store, service.roleResolver, nil)
 	tests := []struct {
 		name       string
 		readModels ReadModels
@@ -3418,7 +3416,7 @@ func newWorkflowServiceTestServiceWithRoleResolver(t *testing.T, resolver workfl
 	if err != nil {
 		t.Fatalf("workflowstore.New: %v", err)
 	}
-	readModels := newWorkflowServiceReadModels(t, metadataStore, store, resolver, nil, nil)
+	readModels := newWorkflowServiceReadModels(t, metadataStore, store, resolver, nil)
 	execution := &currentNodeCompletionExecutionStub{
 		store:                 store,
 		manualMoveAssignments: workflowServiceTestManualMoveAssignments(t, metadataStore),
@@ -3437,7 +3435,6 @@ func newWorkflowServiceReadModels(
 	metadataStore *metadata.Store,
 	store *workflowstore.Store,
 	resolver workflow.RoleResolver,
-	transcripts workflowview.SessionActiveTranscriptProvider,
 	prompts workflowview.PendingPromptSource,
 ) ReadModels {
 	t.Helper()
@@ -3509,7 +3506,6 @@ func newWorkflowServiceReadModels(
 		TaskSessions:     taskSessions,
 		Activity:         activity,
 		Attention:        attention,
-		PendingPrompts:   observationPendingPromptSourceStub{},
 	}
 }
 
@@ -3540,7 +3536,7 @@ func (s workflowViewStatusObservationSource) ObserveWorkflowTaskExecutions(taskI
 
 type emptyWorkflowPendingPromptSource struct{}
 
-func (emptyWorkflowPendingPromptSource) ListPendingPrompts(string) ([]workflowview.PendingPromptSnapshot, error) {
+func (emptyWorkflowPendingPromptSource) ListPendingPrompts(string) ([]*promptpb.ObservationQuestion, error) {
 	return nil, nil
 }
 

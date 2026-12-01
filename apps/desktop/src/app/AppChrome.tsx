@@ -1,5 +1,4 @@
-import { Link, useLocation, useRouter, type BlockerFn } from "@tanstack/react-router";
-import { useQueryClient } from "@tanstack/react-query";
+import { Link, useRouter, type BlockerFn } from "@tanstack/react-router";
 import { ChevronLeft, ChevronRight, Home } from "lucide-react";
 import {
   useCallback,
@@ -14,14 +13,12 @@ import { useTranslation } from "react-i18next";
 
 import { TaskSearchGlobalTrigger, TaskSearchHost, TaskSearchProvider } from "@/features/board";
 import { AttentionController } from "./AttentionController";
-import { WindowChromeThemeToggle } from "./WindowChromeThemeToggle";
 import { AppUpdateChip } from "./AppUpdateChip";
 import { AppSubscriptionUsage } from "./AppSubscriptionUsage";
 import { useDesktopUpdate, type DesktopUpdateState } from "./useDesktopUpdate";
 import { WindowChromeFrame } from "./WindowChromeFrame";
 import { MainWindowNavigation } from "./MainWindowNavigation";
 import { SessionChatCatalogReturnProvider, useAppNavigation, useNavigationStackState } from "@/app-facade";
-import { completeProjectDeletion, useProjectDeletedEvents } from "@/app-facade";
 import { SidebarHost } from "./sidebar";
 import { SidebarProvider } from "./sidebarProvider";
 import { sidebarDestinationPolicy } from "./sidebarDestinationPolicy";
@@ -31,10 +28,10 @@ import {
   useHistoryGestureSurfaceBounds,
   useOverlayHistoryPresentations,
 } from "@/ui";
-import { useStatusController } from "@/app-facade";
 import { useAppServices } from "@/app-facade";
 import { useCurrentWindowChromeAction } from "@/app-facade";
 import { HistoryGestureHost } from "./HistoryGestureHost";
+import { MainNewSessionShortcuts } from "./MainNewSessionShortcuts";
 
 export type AppChromeProps = Readonly<{
   children: ReactNode;
@@ -155,15 +152,18 @@ function AppChromeContent({
           <AppChromeGlobalSearch macOS={macOS} position="trailing" />
           {action}
           <AppSubscriptionUsage />
-          <WindowChromeThemeToggle />
         </>
       }
     >
       <HistoryGestureHost policy={historyGesturePolicy} />
       <TaskSearchHost />
-      <ProjectDeletionEventHandler />
-      <MainWindowNavigation />
-      <AttentionController />
+      <MainNewSessionShortcuts />
+      {nativeBridge.app.isMainWindow() ? (
+        <>
+          <MainWindowNavigation />
+          <AttentionController />
+        </>
+      ) : null}
       <div
         className="min-h-0 min-w-0 flex-1 overflow-visible"
         data-testid="app-main-content"
@@ -199,53 +199,6 @@ function AppChromeFloatingUpdateChip({
       <AppUpdateChip state={state} />
     </div>
   ) : null;
-}
-
-function ProjectDeletionEventHandler() {
-  const { t } = useTranslation();
-  const location = useLocation();
-  const queryClient = useQueryClient();
-  const { nativeBridge } = useAppServices();
-  const navigation = useAppNavigation();
-  const { push } = useStatusController();
-  useProjectDeletedEvents(
-    nativeBridge,
-    useCallback(
-      async (event) => {
-        const routeMatches = routeReferencesProject(
-          location.pathname,
-          new URLSearchParams(location.searchStr).get("projectId"),
-          event.projectID,
-        );
-        return completeProjectDeletion({
-          navigateHome: routeMatches ? navigation.openHome : undefined,
-          projectID: event.projectID,
-          pushDeletedToast: () => {
-            push({
-              id: "project-delete-deleted",
-              tone: "success",
-              title: t("projectEdit.deleteDeleted"),
-            });
-          },
-          queryClient,
-        });
-      },
-      [location.pathname, location.searchStr, navigation.openHome, push, queryClient, t],
-    ),
-  );
-  return null;
-}
-
-function routeReferencesProject(
-  pathname: string,
-  selectedHomeProjectID: string | null,
-  projectID: string,
-): boolean {
-  if (pathname === "/" && selectedHomeProjectID === projectID) {
-    return true;
-  }
-  const segments = pathname.split("/").filter((segment) => segment.length > 0);
-  return segments[0] === "projects" && segments[1] === projectID;
 }
 
 function isPlainPrimaryClick(event: MouseEvent): boolean {

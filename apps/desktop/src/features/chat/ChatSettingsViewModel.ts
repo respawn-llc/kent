@@ -4,14 +4,14 @@ import * as Effect from "effect/Effect";
 import type { TFunction } from "i18next";
 import {
   ContractError,
-  type ChatContext,
+  type ChatMainView,
   type ChatSettingsTarget,
   type ChatSettingsRead,
   type ChatSettingsMutation,
   type ChatSettingsMutationResponse,
   type ChatSettingsSnapshot,
 } from "@/api";
-import { queryAtom, type AppServices } from "@/app-facade";
+import { queryAtom, queryKeys, type AppServices } from "@/app-facade";
 import { showStatusToast } from "@/ui";
 import { chatOperationFailureMessage } from "./chatSettingsPresentation";
 import { loadedState, loadingState, settingsReducer, type SettingsState } from "./chatSettingsState";
@@ -22,11 +22,13 @@ export function createChatSettingsViewModel({
   client,
   target,
   t,
+  initialAgentRole,
 }: Readonly<{
   services: AppServices;
   client: QueryClient;
   target: Atom.Atom<ChatSettingsTarget | null>;
   t: TFunction;
+  initialAgentRole?: string | undefined;
 }>) {
   const report = (body: string) => {
     showStatusToast({
@@ -50,6 +52,12 @@ export function createChatSettingsViewModel({
               const result = await services.api.chat.getSettings(selected);
               if (result.kind !== selected.kind)
                 throw new ContractError("Chat Settings returned a different target kind.");
+              if (
+                result.kind === "new_chat" &&
+                initialAgentRole !== undefined &&
+                !result.catalog.choices.some((choice) => choice.agent.role === initialAgentRole)
+              )
+                throw new ContractError("Requested Agent is not in the New Chat catalog.");
               if (
                 result.kind === "session" &&
                 result.connectionReplacement !== undefined &&
@@ -76,7 +84,7 @@ export function createChatSettingsViewModel({
           error: result.error,
         };
       if (result.data !== undefined)
-        return edit?.source === result.data ? edit.state : loadedState(result.data);
+        return edit?.source === result.data ? edit.state : loadedState(result.data, initialAgentRole);
       return loadingState(selected?.kind ?? "new_chat");
     });
     const publishSettings = (snapshot: Pick<ChatSettingsSnapshot, "settings" | "session">) => {
@@ -94,13 +102,28 @@ export function createChatSettingsViewModel({
       read,
       state,
       publishSettings,
-      publish(
-        response: ChatSettingsMutationResponse,
-        onContextChange: ((context: ChatContext) => void) | undefined,
-      ) {
+      publish(response: ChatSettingsMutationResponse) {
         if (get.get(target) !== selected || !observer.hasListeners()) return;
         publishSettings(response);
-        onContextChange?.(response.context);
+        const context = response.context;
+        client.setQueryData<ChatMainView>(queryKeys.chatMainView(response.session.sessionID), (view) =>
+          view === undefined
+            ? undefined
+            : {
+                ...view,
+                status: {
+                  ...view.status,
+                  autoCompactionEnabled: context.autoCompactionEnabled,
+                  compactionMode: context.compactionMode,
+                  compactionCount: context.completedCompactionCount,
+                  contextUsage: {
+                    ...view.status.contextUsage,
+                    usedTokens: context.usedTokens,
+                    windowTokens: context.contextWindowTokens,
+                  },
+                },
+              },
+        );
         if (response.result.kind === "rejected")
           report(t(`chatSettings.rejections.${response.result.reason}`));
       },
@@ -115,7 +138,6 @@ export function createChatSettingsViewModel({
   const activate = Atom.fn<
     Readonly<{
       operation: ChatSettingsMutation;
-      onContextChange?(context: ChatContext): void;
       completed(result: ChatSettingsMutationResponse | null): void;
       rejected(error: Error): void;
     }>
@@ -163,7 +185,6 @@ export function createChatSettingsViewModel({
         session: Extract<ChatSettingsTarget, { kind: "session" }>;
         input: Readonly<{
           operation: ChatSettingsMutation;
-          onContextChange?(context: ChatContext): void;
           completed(result: Response | null): void;
           rejected(error: Error): void;
         }>;
@@ -171,7 +192,7 @@ export function createChatSettingsViewModel({
       }>,
     ) => services.api.chat.mutateSettings(input.session, input.input.operation),
     onSuccess: (result, { scope, input }) => {
-      scope.publish(result, input.onContextChange);
+      scope.publish(result);
       input.completed(result);
     },
     onError: (error: Error, { scope, input }) => {

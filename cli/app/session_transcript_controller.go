@@ -9,6 +9,8 @@ import (
 	"core/cli/tui/ongoing"
 	"core/cli/tui/transcriptrender"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
+	transcript "core/shared/transcriptmodel"
+	"google.golang.org/protobuf/proto"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -17,8 +19,10 @@ const ongoingTranscriptQueueLimit = 1000
 
 type ongoingTranscriptSurface interface {
 	ApplyTerminalMessage(*transcriptpb.Message, ongoing.FrameInput) (ongoing.Result, error)
+	ApplyHistoryRows([]*transcriptpb.CommittedRow, ongoing.FrameInput) (ongoing.Result, error)
 	Render(ongoing.FrameInput) (ongoing.Result, error)
 	Resize(ongoing.Size, ongoing.FrameInput) (ongoing.Result, error)
+	ResetForScratchHydration(ongoing.RehydrateReason, ongoing.FrameInput) (ongoing.Result, error)
 }
 
 type ongoingFrameProvider func() ongoing.FrameInput
@@ -28,17 +32,19 @@ type ongoingTranscriptRuntimeAdmission func(*transcriptpb.Message) (runtimeTuple
 type ongoingTranscriptAdmittedStateObserver func(*transcriptpb.Message, runtimeTupleMergeResult) tea.Cmd
 
 type ongoingTranscriptController struct {
-	surface          ongoingTranscriptSurface
-	frameProvider    ongoingFrameProvider
-	runtimeAdmission ongoingTranscriptRuntimeAdmission
-	stateObserver    ongoingTranscriptAdmittedStateObserver
-	normalOwned      bool
-	hydrated         bool
-	lastSequence     uint64
-	queue            []*transcriptpb.Message
-	queueOverflowed  bool
-	renderPending    bool
-	liveReadModel    ongoingTranscriptReadModel
+	surface             ongoingTranscriptSurface
+	frameProvider       ongoingFrameProvider
+	runtimeAdmission    ongoingTranscriptRuntimeAdmission
+	stateObserver       ongoingTranscriptAdmittedStateObserver
+	normalOwned         bool
+	hydrated            bool
+	lastSequence        uint64
+	initialHistoryEnd   *transcriptpb.CommittedRowLocator
+	initialHistoryTools map[transcript.CommittedRowLocator]struct{}
+	queue               []ongoing.TerminalWork
+	queueOverflowed     bool
+	renderPending       bool
+	liveReadModel       ongoingTranscriptReadModel
 }
 
 func newOngoingTranscriptController(
@@ -78,15 +84,69 @@ func (c *ongoingTranscriptController) Accept(message *transcriptpb.Message) (ong
 	c.commitDelivery(message)
 	stateChanged := c.applyState(message)
 	stateCmd := c.stateObserver(message, admission)
+	message = c.initialHydrationAfterHistory(message)
 	if !c.normalOwned {
 		if !isAppOwnedOngoingMessage(message.Event) {
-			c.enqueue(message)
+			c.enqueue(ongoing.TerminalMessage{Message: message})
 		}
 		c.renderPending = c.renderPending || stateChanged
 		return ongoing.Result{}, stateCmd, nil
 	}
 	result, err := c.applyNow(message, stateChanged)
 	return result, stateCmd, err
+}
+
+func (c *ongoingTranscriptController) AcceptHistory(page *transcriptpb.Page) (ongoing.Result, error) {
+	if c.hydrated {
+		return ongoing.Result{}, fmt.Errorf("initial history arrived after transcript hydration")
+	}
+	if len(page.Entries) > 0 {
+		c.initialHistoryEnd = proto.CloneOf(page.Entries[len(page.Entries)-1].Locator)
+	}
+	for _, row := range page.Entries {
+		if row.GetToolCall() != nil {
+			if c.initialHistoryTools == nil {
+				c.initialHistoryTools = make(map[transcript.CommittedRowLocator]struct{})
+			}
+			c.initialHistoryTools[historyRowLocator(row.Locator)] = struct{}{}
+		}
+	}
+	work := ongoing.TerminalHistory{Rows: page.Entries}
+	if !c.normalOwned {
+		c.enqueue(work)
+		return ongoing.Result{}, nil
+	}
+	return c.applyTerminalWork(work)
+}
+
+// The bounded page precedes subscription creation. Its source cursor belongs
+// only to that first snapshot handoff, never to emitted scrollback or recovery.
+func (c *ongoingTranscriptController) initialHydrationAfterHistory(message *transcriptpb.Message) *transcriptpb.Message {
+	hydration := message.Event.GetHydration()
+	if hydration == nil || c.initialHistoryEnd == nil {
+		return message
+	}
+	end := c.initialHistoryEnd
+	c.initialHistoryEnd = nil
+	next := proto.CloneOf(message)
+	rows := next.Event.GetHydration().TailSegment.Entries
+	retained := rows[:0]
+	for _, row := range rows {
+		locator := row.Locator
+		_, unfinishedTool := c.initialHistoryTools[historyRowLocator(locator)]
+		if locator.EventSequence > end.EventSequence ||
+			(locator.EventSequence == end.EventSequence && locator.RowOrdinal > end.RowOrdinal) ||
+			(unfinishedTool && row.GetTool() != nil) {
+			retained = append(retained, row)
+		}
+	}
+	c.initialHistoryTools = nil
+	next.Event.GetHydration().TailSegment.Entries = retained
+	return next
+}
+
+func historyRowLocator(locator *transcriptpb.CommittedRowLocator) transcript.CommittedRowLocator {
+	return transcript.CommittedRowLocator{EventSequence: locator.EventSequence, RowOrdinal: int64(locator.RowOrdinal)}
 }
 
 func (c *ongoingTranscriptController) diagnoseRuntimeAdmissionError(
@@ -100,7 +160,6 @@ func (c *ongoingTranscriptController) diagnoseRuntimeAdmissionError(
 	frame := c.frameProvider()
 	facts := conflict.facts()
 	facts["terminal_size"] = frame.Size
-	facts["terminal_cursor"] = frame.Cursor
 	hydration := message.Event.GetHydration()
 	facts["quoted_payload"] = strconv.Quote(fmt.Sprintf("%+v", hydration))
 	return ongoing.NewDeveloperError(
@@ -119,10 +178,11 @@ func (c *ongoingTranscriptController) SetNormalBufferOwned(owned bool) (ongoing.
 		return ongoing.Result{}, nil
 	}
 	if c.queueOverflowed {
-		c.queue = nil
-		c.queueOverflowed = false
-		c.renderPending = false
+		c.ResetForScratchHydration()
 		return ongoing.Result{Action: ongoing.ResultRequestScratchRehydration, Reason: ongoing.RehydrateReasonQueueOverflow}, nil
+	}
+	if len(c.queue) == 0 {
+		c.renderPending = true
 	}
 	return c.drainQueued()
 }
@@ -130,10 +190,51 @@ func (c *ongoingTranscriptController) SetNormalBufferOwned(owned bool) (ongoing.
 func (c *ongoingTranscriptController) ResetForScratchHydration() {
 	c.queue = nil
 	c.queueOverflowed = false
+	c.resetAdmission()
+}
+
+func (c *ongoingTranscriptController) resetAdmission() {
 	c.hydrated = false
+	c.initialHistoryEnd = nil
+	c.initialHistoryTools = nil
 	c.lastSequence = 0
 	c.renderPending = false
 	c.liveReadModel.reset()
+}
+
+func (c *ongoingTranscriptController) AcceptCutover(reason ongoing.RehydrateReason) (ongoing.Result, error) {
+	if reason == ongoing.RehydrateReasonResize && !c.queueOverflowed {
+		c.resetAdmission()
+	} else {
+		c.ResetForScratchHydration()
+	}
+	work := ongoing.TerminalReset{Reason: reason}
+	if !c.normalOwned {
+		c.enqueue(work)
+		return ongoing.Result{}, nil
+	}
+	return c.applyTerminalWork(work)
+}
+
+func (c *ongoingTranscriptController) applyTerminalWork(work ongoing.TerminalWork) (ongoing.Result, error) {
+	switch work := work.(type) {
+	case ongoing.TerminalMessage:
+		return c.surface.ApplyTerminalMessage(work.Message, c.frameInput())
+	case ongoing.TerminalHistory:
+		return c.surface.ApplyHistoryRows(work.Rows, c.frameInput())
+	case ongoing.TerminalReset:
+		return c.surface.ResetForScratchHydration(work.Reason, c.frameInput())
+	default:
+		frame := c.frameInput()
+		ongoing.PanicDeveloperError(ongoing.NewDeveloperError(
+			"apply_terminal_work", "invalid ongoing terminal work", map[string]any{
+				"terminal_size":  frame.Size,
+				"quoted_payload": strconv.Quote(fmt.Sprintf("%#v", work)),
+				"quoted_frame":   strconv.Quote(fmt.Sprintf("%+v", frame)),
+			},
+		))
+		return ongoing.Result{}, nil
+	}
 }
 
 func (c *ongoingTranscriptController) Render() (ongoing.Result, error) {
@@ -187,13 +288,10 @@ func (c *ongoingTranscriptController) acceptedHydration(message *transcriptpb.Me
 func (c *ongoingTranscriptController) requestScratchRehydration() {
 	c.queue = nil
 	c.queueOverflowed = true
-	c.hydrated = false
-	c.lastSequence = 0
-	c.renderPending = false
-	c.liveReadModel.reset()
+	c.resetAdmission()
 }
 
-func (c *ongoingTranscriptController) enqueue(message *transcriptpb.Message) {
+func (c *ongoingTranscriptController) enqueue(work ongoing.TerminalWork) {
 	if c.queueOverflowed {
 		return
 	}
@@ -202,7 +300,7 @@ func (c *ongoingTranscriptController) enqueue(message *transcriptpb.Message) {
 		c.queueOverflowed = true
 		return
 	}
-	c.queue = append(c.queue, message)
+	c.queue = append(c.queue, work)
 }
 
 func (c *ongoingTranscriptController) drainQueued() (ongoing.Result, error) {
@@ -210,8 +308,8 @@ func (c *ongoingTranscriptController) drainQueued() (ongoing.Result, error) {
 	c.queue = nil
 	needsRender := c.renderPending
 	c.renderPending = false
-	for _, message := range queued {
-		if _, err := c.surface.ApplyTerminalMessage(message, c.frameInput()); err != nil {
+	for _, work := range queued {
+		if _, err := c.applyTerminalWork(work); err != nil {
 			return ongoing.Result{}, err
 		}
 	}
@@ -230,7 +328,7 @@ func (c *ongoingTranscriptController) applyNow(message *transcriptpb.Message, st
 	}
 	if message.Event.GetHydration() != nil {
 		hydration := message.Event.GetHydration()
-		result, err := c.surface.ApplyTerminalMessage(message, c.frameInput())
+		result, err := c.applyTerminalWork(ongoing.TerminalMessage{Message: message})
 		if err != nil {
 			return ongoing.Result{}, err
 		}
@@ -239,7 +337,7 @@ func (c *ongoingTranscriptController) applyNow(message *transcriptpb.Message, st
 		}
 		return result, nil
 	}
-	return c.surface.ApplyTerminalMessage(message, c.frameInput())
+	return c.applyTerminalWork(ongoing.TerminalMessage{Message: message})
 }
 
 func (c *ongoingTranscriptController) applyState(message *transcriptpb.Message) bool {
@@ -262,8 +360,7 @@ func (c *ongoingTranscriptController) applyState(message *transcriptpb.Message) 
 
 func (c *ongoingTranscriptController) applyAppOwnedMessage(message *transcriptpb.Message) bool {
 	switch message.Event.Payload.(type) {
-	case *transcriptpb.Event_StepState,
-		*transcriptpb.Event_RuntimeReadModelUpdate:
+	case *transcriptpb.Event_RuntimeReadModelUpdate:
 		// Canonical runtime state is represented by the app status line.
 	case *transcriptpb.Event_UserMessageFlushed:
 		// The state observer owns input reconciliation. Re-render the client-local
@@ -311,9 +408,6 @@ func (c *ongoingTranscriptController) applyAppOwnedMessage(message *transcriptpb
 }
 
 func (c *ongoingTranscriptController) applyHydrationAppOwnedFacts(hydration *transcriptpb.Hydration) bool {
-	if hydration == nil {
-		return false
-	}
 	changed := false
 	if len(hydration.InFlightTools) > 0 {
 		for _, tool := range hydration.InFlightTools {
@@ -331,10 +425,7 @@ func (c *ongoingTranscriptController) applyHydrationAppOwnedFacts(hydration *tra
 }
 
 func hydrationHasNoTerminalRows(hydration *transcriptpb.Hydration) bool {
-	if hydration == nil {
-		return true
-	}
-	if hydration.ActiveAssistant != nil {
+	if len(hydration.ActiveAssistants) > 0 {
 		return false
 	}
 	for _, row := range hydration.TailSegment.Entries {
@@ -347,65 +438,22 @@ func hydrationHasNoTerminalRows(hydration *transcriptpb.Hydration) bool {
 }
 
 func (c *ongoingTranscriptController) frameInput() ongoing.FrameInput {
-	frame := c.frameProvider()
+	return c.composeFrame(c.frameProvider())
+}
+
+func (c *ongoingTranscriptController) composeFrame(frame ongoing.FrameInput) ongoing.FrameInput {
 	c.liveReadModel.refreshPendingToolSection(frame.Size.Width, frame.SpinnerFrame, frame.Theme)
 	c.liveReadModel.refreshPendingPromptSection(frame.Size.Width)
-	cursorSectionRow, cursorTargetsInput := ongoingFrameInputCursorSectionRow(frame)
 	sections := make([]ongoing.FrameSection, 0, len(c.liveReadModel.sectionOrder))
 	for _, kind := range c.liveReadModel.sectionOrder {
 		sections = append(sections, c.liveReadModel.sections[kind])
 	}
 	frame.Sections = append(sections, frame.Sections...)
-	if cursorTargetsInput {
-		frame.Cursor.Row = ongoingFrameInputCursorTerminalRow(frame, cursorSectionRow)
-	}
 	return frame
 }
 
-func queuedOrSteeredText(state *transcriptpb.QueuedMessageState) string {
-	if state == nil {
-		return ""
-	}
-	if state.Text != nil && strings.TrimSpace(*state.Text) != "" {
-		return *state.Text
-	}
-	failureReason := ""
-	if state.FailureReason != nil {
-		switch *state.FailureReason {
-		case transcriptpb.QueuedMessageFailureReason_QUEUED_MESSAGE_FAILURE_REASON_CLOSING:
-			failureReason = "closing"
-		case transcriptpb.QueuedMessageFailureReason_QUEUED_MESSAGE_FAILURE_REASON_TERMINAL_WORKFLOW_COMPLETION:
-			failureReason = "terminal_workflow_completion"
-		case transcriptpb.QueuedMessageFailureReason_QUEUED_MESSAGE_FAILURE_REASON_RUNTIME_UNAVAILABLE:
-			failureReason = "runtime_unavailable"
-		case transcriptpb.QueuedMessageFailureReason_QUEUED_MESSAGE_FAILURE_REASON_STOPPED:
-			failureReason = "stopped"
-		default:
-			panic("invalid queued message failure reason")
-		}
-	}
-	status := ""
-	switch state.Status {
-	case transcriptpb.QueuedMessageStatus_QUEUED_MESSAGE_STATUS_ACCEPTED:
-		status = "accepted"
-	case transcriptpb.QueuedMessageStatus_QUEUED_MESSAGE_STATUS_SUBMITTED:
-		status = "submitted"
-	case transcriptpb.QueuedMessageStatus_QUEUED_MESSAGE_STATUS_FAILED:
-		status = "failed"
-	case transcriptpb.QueuedMessageStatus_QUEUED_MESSAGE_STATUS_DISCARDED:
-		status = "discarded"
-	default:
-		panic("invalid queued message status")
-	}
-	lines := joinFacts(compactNonEmptyStrings(humanizeTranscriptFact(status), humanizeTranscriptFact(failureReason)))
-	if len(lines) == 0 {
-		return ""
-	}
-	return lines[0]
-}
-
 func pendingPromptLines(prompt *transcriptpb.Prompt) []string {
-	if prompt == nil || prompt.Status != transcriptpb.PromptStatus_PROMPT_STATUS_PENDING {
+	if prompt.Status != transcriptpb.PromptStatus_PROMPT_STATUS_PENDING {
 		return nil
 	}
 	return joinFacts(compactNonEmptyStrings(transcriptPromptQuestion(prompt)))
@@ -468,8 +516,7 @@ func humanizeTranscriptFact(value string) string {
 
 func isAppOwnedOngoingMessage(event *transcriptpb.Event) bool {
 	switch event.Payload.(type) {
-	case *transcriptpb.Event_StepState,
-		*transcriptpb.Event_RuntimeReadModelUpdate,
+	case *transcriptpb.Event_RuntimeReadModelUpdate,
 		*transcriptpb.Event_QueuedMessageState,
 		*transcriptpb.Event_PendingWorkChanged,
 		*transcriptpb.Event_PendingWorkRestored,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,7 +32,6 @@ type TaskStatusInput struct {
 }
 
 type TaskFactsInput struct {
-	Task              sqlitegen.TaskRecord
 	Status            workflowTaskStatusFact
 	CurrentNodes      []workflow.CurrentNode
 	LiveExecutions    []sessionruntime.TaskExecution
@@ -41,7 +41,6 @@ type TaskFactsInput struct {
 }
 
 type TaskFacts struct {
-	Summary *taskpb.TaskSummary
 	Status  *taskpb.TaskStatus
 	Actions *taskpb.TaskActions
 	Done    bool
@@ -82,8 +81,7 @@ func (*TaskProjector) DecodeStatus(input TaskStatusInput) (workflowTaskStatusFac
 func (*TaskProjector) ProjectTaskFacts(input TaskFactsInput) TaskFacts {
 	done := input.Status.Done || currentNodesContainTerminal(input.CurrentNodes, input.Definition.nodeKinds)
 	return TaskFacts{
-		Summary: taskSummary(input.Task, input.Status.Status, done),
-		Status:  input.Status.Status,
+		Status: input.Status.Status,
 		Actions: taskActions(
 			done,
 			input.Status.Status,
@@ -106,7 +104,7 @@ func Comment(comment workflowstore.CommentRecord) (*taskpb.Comment, error) {
 		authorID = &comment.AuthorID
 	}
 	return &taskpb.Comment{
-		Id: comment.ID, TaskId: string(comment.TaskID), Body: comment.Body, Author: author, AuthorId: authorID,
+		Id: comment.ID, Body: comment.Body, Author: author, AuthorId: authorID,
 		CreatedAt: timestamppb.New(time.UnixMilli(comment.CreatedAt)),
 		UpdatedAt: timestamppb.New(time.UnixMilli(comment.UpdatedAt)),
 	}, nil
@@ -233,11 +231,18 @@ func taskActions(
 	for _, execution := range live {
 		hasInterruptibleExecution = hasInterruptibleExecution || !execution.Queued
 	}
+	hasResumableInterruptedNode := slices.ContainsFunc(currentNodes, func(node workflow.CurrentNode) bool {
+		return node.Scheduling != nil &&
+			node.Scheduling.State == workflow.CurrentNodeSchedulingInterrupted &&
+			!slices.ContainsFunc(live, func(execution sessionruntime.TaskExecution) bool {
+				return execution.Ref.CurrentNode.Equal(node.Reference)
+			})
+	})
 	actions := &taskpb.TaskActions{
 		CanStart:     !done && !hasLiveExecution && status.Kind == taskpb.TaskStatusKind_TASK_STATUS_KIND_BACKLOG,
 		CanInterrupt: !done && hasInterruptibleExecution,
 		CanResume: !done &&
-			(len(concurrencyQueued) != 0 ||
+			(hasResumableInterruptedNode || len(concurrencyQueued) != 0 ||
 				(!hasLiveExecution &&
 					(status.Kind == taskpb.TaskStatusKind_TASK_STATUS_KIND_INTERRUPTED ||
 						status.Kind == taskpb.TaskStatusKind_TASK_STATUS_KIND_ACTIVE))),

@@ -7,9 +7,9 @@ import (
 	"slices"
 	"strings"
 
+	"core/server/agentruntime"
 	"core/server/llm"
-	"core/server/runtime"
-	"core/server/session"
+	"core/server/sessionstore"
 	"core/shared/config"
 	chatsettingspb "core/shared/protoapi/gen/kent/api/chat_settings"
 	"core/shared/serverapi"
@@ -25,12 +25,13 @@ type PreparedChatSettings struct {
 }
 
 type PreparedChatAgentCatalogEntry struct {
+	Defaults             PreparedBaseTarget
 	ConnectionID         *config.ConnectionID
+	ConnectionSelection  *config.ConnectionSelection
 	Choice               *chatsettingspb.AgentChoice
 	Settings             *PreparedChatSettings
 	SelectionError       error
 	providerCapabilities llm.ProviderCapabilities
-	systemPromptFile     *config.SystemPromptFile
 }
 
 func (e PreparedChatAgentCatalogEntry) ProviderCapabilities() llm.ProviderCapabilities {
@@ -44,24 +45,25 @@ type PreparedChatAgentCatalog struct {
 func PrepareChatAgentCatalog(
 	app config.App,
 	skipProviderReadinessValidation bool,
+	invocation serverapi.RunPromptOverrides,
 ) (PreparedChatAgentCatalog, error) {
 	return prepareChatAgentCatalog(context.Background(), app, RunPromptPreparationContext{
 		Mode:                            ModeInteractive,
 		SkipProviderReadinessValidation: skipProviderReadinessValidation,
-	})
+	}, invocation)
 
 }
 
 func PrepareChatAgentSelection(ctx context.Context, app config.App, selector string, meta session.Meta, rotation *ConnectionRotation) (PreparedChatAgentCatalogEntry, error) {
 	return prepareChatAgentEntry(ctx, app, selector, RunPromptPreparationContext{
 		Mode: defaultAgentMode(meta), Rotation: rotation, AllocateConnection: true,
-	}, false)
+	}, false, serverapi.RunPromptOverrides{})
 }
 
 func RevalidateChatAgentSelection(app config.App, selector string, meta session.Meta, connection config.ConnectionID) (PreparedChatAgentCatalogEntry, error) {
 	return prepareChatAgentEntry(context.Background(), app, selector, RunPromptPreparationContext{
 		Mode: defaultAgentMode(meta), RetainedConnectionSelection: &connection,
-	}, false)
+	}, false, serverapi.RunPromptOverrides{})
 }
 
 func PrepareSessionChatAgentCatalog(ctx context.Context, app config.App, meta session.Meta, rotation *ConnectionRotation) (PreparedChatAgentCatalog, error) {
@@ -92,9 +94,21 @@ func defaultAgentMode(meta session.Meta) Mode {
 	return ModeInteractive
 }
 
-func prepareChatAgentCatalog(ctx context.Context, app config.App, preparation RunPromptPreparationContext) (PreparedChatAgentCatalog, error) {
-	return buildChatAgentCatalog(app, nil, func(selector string) (PreparedChatAgentCatalogEntry, error) {
-		return prepareChatAgentEntry(ctx, app, selector, preparation, false)
+func prepareChatAgentCatalog(ctx context.Context, app config.App, preparation RunPromptPreparationContext, invocation serverapi.RunPromptOverrides) (PreparedChatAgentCatalog, error) {
+	selection, err := invocation.AgentRoleOverride()
+	if err != nil {
+		return PreparedChatAgentCatalog{}, err
+	}
+	var selected *string
+	if selection.Present {
+		role := selection.Role
+		if selection.Default {
+			role = config.DefaultSubagentRole
+		}
+		selected = &role
+	}
+	return buildChatAgentCatalog(app, selected, func(selector string) (PreparedChatAgentCatalogEntry, error) {
+		return prepareChatAgentEntry(ctx, app, selector, preparation, false, invocation)
 	})
 }
 
@@ -105,9 +119,9 @@ func prepareChatAgentCatalogForSession(ctx context.Context, app config.App, prep
 			if err != nil {
 				return PreparedChatAgentCatalogEntry{}, err
 			}
-			return chatAgentCatalogEntry(app, selector, currentTarget, capabilities, llm.SupportsFastModeProvider(capabilities))
+			return chatAgentCatalogEntry(selector, currentTarget, capabilities, llm.SupportsFastModeProvider(capabilities))
 		}
-		return prepareChatAgentEntry(ctx, app, selector, preparation, true)
+		return prepareChatAgentEntry(ctx, app, selector, preparation, true, serverapi.RunPromptOverrides{})
 	})
 }
 
@@ -125,14 +139,25 @@ func buildChatAgentCatalog(app config.App, current *string, prepare func(string)
 		if err != nil {
 			return PreparedChatAgentCatalog{}, err
 		}
+		configured := app.Settings
+		if selector != config.DefaultSubagentRole {
+			var err error
+			configured, err = config.OverlaySubagentRoleProviderSettings(app, app.Settings.Subagents[selector])
+			if err != nil {
+				return PreparedChatAgentCatalog{}, err
+			}
+		}
+		members, _, membershipErr := ConnectionMembership(configured)
+		if membershipErr == nil {
+			selection := config.ConnectionSelection(members)
+			entry.ConnectionSelection = &selection
+		} else {
+			var reference *config.ConnectionReferenceError
+			if !errors.As(membershipErr, &reference) {
+				return PreparedChatAgentCatalog{}, membershipErr
+			}
+		}
 		entries = append(entries, entry)
-	}
-	defaultPrompt := entries[0].systemPromptFile
-	for index := range entries {
-		entries[index].Choice.CustomSystemPrompt = !textutil.EqualOptional(
-			entries[index].systemPromptFile,
-			defaultPrompt,
-		)
 	}
 	return PreparedChatAgentCatalog{entries: entries}, nil
 }
@@ -159,16 +184,17 @@ func (c PreparedChatAgentCatalog) Lookup(agent string) (PreparedChatAgentCatalog
 	return PreparedChatAgentCatalogEntry{}, false
 }
 
-func prepareChatAgentEntry(ctx context.Context, app config.App, selector string, preparation RunPromptPreparationContext, allowUnavailable bool) (PreparedChatAgentCatalogEntry, error) {
+func prepareChatAgentEntry(ctx context.Context, app config.App, selector string, preparation RunPromptPreparationContext, allowUnavailable bool, invocation serverapi.RunPromptOverrides) (PreparedChatAgentCatalogEntry, error) {
 	fail := func(category serverapi.ChatSettingsAgentPreparationCategory) (PreparedChatAgentCatalogEntry, error) {
 		return PreparedChatAgentCatalogEntry{}, &serverapi.ChatSettingsAgentPreparationError{
 			Agent: selector, Category: category,
 		}
 	}
-	prepared, err := prepareAgent(ctx, app, serverapi.RunPromptOverrides{AgentRole: &selector}, preparation, applyDerivedModelContextBudgetOverrides)
+	invocation.AgentRole = &selector
+	prepared, err := prepareAgent(ctx, app, invocation, preparation, applyDerivedModelContextBudgetOverrides)
 	if err == nil && prepared.Unavailable != nil {
 		if allowUnavailable {
-			return partialChatAgentEntry(app, selector, *prepared.Unavailable), nil
+			return partialChatAgentEntry(selector, *prepared.Unavailable), nil
 		}
 		err = prepared.Unavailable.Cause
 	}
@@ -195,49 +221,41 @@ func prepareChatAgentEntry(ctx context.Context, app config.App, selector string,
 		capabilities = *prepared.ProviderCapabilities
 		fastAvailable = llm.SupportsFastModeProvider(capabilities)
 	}
-	return chatAgentCatalogEntry(app, selector, *target, capabilities, fastAvailable)
+	return chatAgentCatalogEntry(selector, *target, capabilities, fastAvailable)
 }
 
-func chatAgentCatalogEntry(app config.App, selector string, target PreparedBaseTarget, capabilities llm.ProviderCapabilities, fastAvailable bool) (PreparedChatAgentCatalogEntry, error) {
+func chatAgentCatalogEntry(selector string, target PreparedBaseTarget, capabilities llm.ProviderCapabilities, fastAvailable bool) (PreparedChatAgentCatalogEntry, error) {
 	settings, err := PrepareChatSettingsForPreparedTarget(target, fastAvailable)
 	if err != nil {
 		return PreparedChatAgentCatalogEntry{}, fmt.Errorf("%w: %w", &serverapi.ChatSettingsAgentPreparationError{
 			Agent: selector, Category: serverapi.ChatSettingsAgentInvalidConfiguration,
 		}, err)
 	}
-	tools := append([]toolspec.ID(nil), target.EnabledTools...)
-	role := app.Settings.Subagents[selector]
 	connection, err := target.Settings.Connection.ConcreteID()
 	if err != nil {
 		return PreparedChatAgentCatalogEntry{}, err
 	}
 	entry := PreparedChatAgentCatalogEntry{
+		Defaults:     target,
 		ConnectionID: connection,
 		Choice: &chatsettingspb.AgentChoice{
-			Role:               selector,
-			Model:              textutil.OptionalTrimmedString(target.Settings.Model),
-			Thinking:           textutil.Value(settings.Baseline.Thinking),
-			Tools:              toolspec.IDStrings(tools),
-			CustomCapabilities: config.SubagentRoleHasCapabilityOverrides(role),
-			AgentCallable:      config.SubagentRoleCallable(role),
+			Role:     selector,
+			Model:    textutil.OptionalTrimmedString(target.Settings.Model),
+			Thinking: textutil.Value(settings.Baseline.Thinking),
+			Fast:     textutil.Value(settings.Baseline.Fast),
 		},
 		Settings: &settings,
 	}
 	entry.providerCapabilities = capabilities
-	entry.systemPromptFile = target.Settings.SystemPromptFile
 	return entry, nil
 }
 
-func partialChatAgentEntry(app config.App, selector string, partial unavailableAgent) PreparedChatAgentCatalogEntry {
-	role := app.Settings.Subagents[selector]
+func partialChatAgentEntry(selector string, partial unavailableAgent) PreparedChatAgentCatalogEntry {
 	return PreparedChatAgentCatalogEntry{
 		Choice: &chatsettingspb.AgentChoice{
 			Role: selector, Model: partial.Role.Model, Thinking: partial.Role.Thinking,
-			CustomCapabilities: config.SubagentRoleHasCapabilityOverrides(role),
-			AgentCallable:      config.SubagentRoleCallable(role),
 		},
-		SelectionError:   partial.Cause,
-		systemPromptFile: partial.Role.Settings.SystemPromptFile,
+		SelectionError: partial.Cause,
 	}
 }
 

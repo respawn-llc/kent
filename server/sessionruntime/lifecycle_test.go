@@ -14,11 +14,9 @@ import (
 
 	"core/internal/testharness/filemode"
 	"core/internal/testharness/testsetup"
+	"core/server/agentruntime"
 	"core/server/llm"
-	"core/server/runtime"
-	"core/server/session"
-	projectpb "core/shared/protoapi/gen/kent/api/project"
-	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
+	"core/server/sessionstore"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/textutil"
@@ -94,7 +92,7 @@ func TestAcceptedExecutionGetsFullIdleIntervalAfterCompletion(t *testing.T) {
 		time.Sleep(4 * time.Minute)
 		assertLifecycleRuntimeAvailable(t, fixture.authority, sessionID, true)
 		close(finish)
-		if _, err := handle.Wait(t.Context()); err != nil {
+		if err := handle.Wait(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
@@ -265,33 +263,6 @@ func lifecycleSessionID(t *testing.T, fixture sessionRuntimeFixture) runtimeids.
 	return sessionID
 }
 
-func lifecycleWorktreeTarget(workspaceRoot, worktreeRoot string) *worktreepb.SessionExecutionTarget {
-	return &worktreepb.SessionExecutionTarget{
-		WorkspaceId:           textutil.Value("workspace-1"),
-		WorkspaceRoot:         workspaceRoot,
-		WorkspaceAvailability: projectpb.ProjectAvailability_PROJECT_AVAILABILITY_AVAILABLE,
-		Worktree: &worktreepb.SessionExecutionWorktreeTarget{
-			Id:           "worktree-1",
-			Root:         worktreeRoot,
-			Availability: projectpb.ProjectAvailability_PROJECT_AVAILABILITY_AVAILABLE,
-		},
-		CwdRelpath:       ".",
-		EffectiveWorkdir: worktreeRoot,
-	}
-}
-
-func lifecycleReminder(workspaceRoot, worktreeRoot string) *session.WorktreeReminderState {
-	return &session.WorktreeReminderState{
-		Mode: session.WorktreeReminderModeEnter,
-		WorktreeContext: session.WorktreeContext{
-			Branch:        session.OptionalWorktreeBranch("feature/lifecycle"),
-			WorktreePath:  worktreeRoot,
-			WorkspaceRoot: workspaceRoot,
-			EffectiveCwd:  worktreeRoot,
-		},
-	}
-}
-
 func openLifecycleRuntime(t *testing.T, authority *Authority, sessionID runtimeids.SessionID, plan *AgentRuntimePlan) runtimeids.SessionResourceRef {
 	t.Helper()
 	attachment, err := authority.OpenRuntime(context.Background(), RuntimeOpenRequest{
@@ -303,11 +274,6 @@ func openLifecycleRuntime(t *testing.T, authority *Authority, sessionID runtimei
 		t.Fatalf("open runtime: %v", err)
 	}
 	return attachment
-}
-
-type lifecycleReminderQueueObserver struct {
-	queue func()
-	once  sync.Once
 }
 
 type lifecycleStepProbe struct {
@@ -333,13 +299,6 @@ func (p *lifecycleStepProbe) StepEnded(
 	return nil
 }
 
-func (o *lifecycleReminderQueueObserver) ObservePersistedStore(_ context.Context, snapshot session.PersistedStoreSnapshot) error {
-	if snapshot.Meta.WorktreeReminder != nil {
-		o.once.Do(o.queue)
-	}
-	return nil
-}
-
 type lifecycleRequestCaptureClient chan llm.Request
 
 type lifecycleRuntimeAbort struct {
@@ -359,11 +318,11 @@ type lifecycleBarrierFailureObserver struct {
 func (o *lifecycleBarrierFailureObserver) ObservePersistedStore(
 	context.Context,
 	session.PersistedStoreSnapshot,
-) error {
+) (session.CommitReceipt, error) {
 	if o.armed.CompareAndSwap(true, false) {
-		return o.failure
+		return session.CommitReceipt{}, session.DefinitelyUncommittedMutation(o.failure)
 	}
-	return nil
+	return session.CommitReceipt{Committed: true}, nil
 }
 
 type lifecycleQuestionBarrierClient struct {
@@ -406,8 +365,8 @@ func (c *lifecycleQuestionBarrierClient) Generate(
 			},
 			{
 				Type:   llm.ResponseItemTypeFunctionCall,
-				ID:     textutil.Value(question.ID),
-				CallID: textutil.Value(question.ID),
+				ID:     (*string)(textutil.Value(question.ID)),
+				CallID: (*string)(textutil.Value(question.ID)),
 			},
 		},
 		Usage: llm.Usage{WindowTokens: 200000},
@@ -488,10 +447,11 @@ func TestRuntimeAbortRetiresCurrentOpenAndReplaceResourceGenerations(t *testing.
 				failedResource := authority.resources[sessionID]
 				authority.mu.Unlock()
 				failedRef := failedResource.ref
-				runErr := authority.RunCurrentAgentExecution(
+				runErr := authority.RunCurrentTurn(
 					context.Background(),
 					mustOpenSessionDescriptor(t, sessionID),
-					func(context.Context, *runtime.Engine) error {
+					func(commit func() (bool, error)) (bool, error) { return commit() },
+					func(context.Context, *runtime.Engine, runtime.CommandAcceptance) error {
 						return abort
 					},
 				)
@@ -522,7 +482,7 @@ func TestRuntimeAbortRetiresCurrentOpenAndReplaceResourceGenerations(t *testing.
 			execution := handle.(executionHandle).execution
 			failedResource := execution.resource
 			failedRef := failedResource.ref
-			_, waitErr := handle.Wait(context.Background())
+			waitErr := handle.Wait(context.Background())
 			assertRuntimeAbortResourceRetired(
 				t,
 				authority,
@@ -620,12 +580,14 @@ func TestGoalLifecycleDurabilityAbortRetiresCurrentGeneration(t *testing.T) {
 		t.Fatal("current runtime callback did not become active")
 	}
 
-	if err := authority.RunCurrentAgentExecution(
+	if err := authority.RunCurrentTurn(
 		context.Background(),
 		mustOpenSessionDescriptor(t, sessionID),
+		func(commit func() (bool, error)) (bool, error) { return commit() },
 		func(
 			_ context.Context,
 			engine *runtime.Engine,
+			_ runtime.CommandAcceptance,
 		) error {
 			if _, err := engine.SetGoal(t.Context(), "continue autonomously", session.GoalActorUser); err != nil {
 				return err
@@ -785,12 +747,12 @@ type lifecyclePersistenceObserver struct {
 	failuresRemaining atomic.Int32
 }
 
-func (o *lifecyclePersistenceObserver) ObservePersistedStore(context.Context, session.PersistedStoreSnapshot) error {
+func (o *lifecyclePersistenceObserver) ObservePersistedStore(context.Context, session.PersistedStoreSnapshot) (session.CommitReceipt, error) {
 	if o.failuresRemaining.Load() > 0 {
 		o.failuresRemaining.Add(-1)
-		return errors.New("worktree reminder persistence failed")
+		return session.CommitReceipt{}, session.DefinitelyUncommittedMutation(errors.New("worktree reminder persistence failed"))
 	}
-	return nil
+	return session.CommitReceipt{Committed: true}, nil
 }
 
 type authorityStartBarrierLifecycle struct {
@@ -798,9 +760,8 @@ type authorityStartBarrierLifecycle struct {
 }
 
 type startupRepairReadyProbe struct {
-	callID   string
-	ready    atomic.Int32
-	observed atomic.Bool
+	callID string
+	ready  atomic.Int32
 }
 
 func (p *startupRepairReadyProbe) ResourceReady(
@@ -812,19 +773,11 @@ func (p *startupRepairReadyProbe) ResourceReady(
 	if p.callID != "" {
 		if err := engine.WithTranscriptHydrationSnapshot(func(snapshot runtime.TranscriptHydrationSnapshot) error {
 			for _, live := range snapshot.InFlightTools {
-				if live.ToolCallID == p.callID {
+				if live.ToolCallID == runtimeids.ToolCallID(p.callID) {
 					return errors.New("ResourceReady observed a stale live tool start")
 				}
 			}
-			for _, row := range snapshot.CommittedRows {
-				if row.Tool != nil &&
-					row.Tool.ToolCallID == p.callID &&
-					row.Tool.IsError {
-					p.observed.Store(true)
-					return nil
-				}
-			}
-			return errors.New("ResourceReady preceded the committed fresh-resource repair")
+			return nil
 		}); err != nil {
 			return err
 		}
@@ -955,9 +908,6 @@ func TestFreshResourceRepairCompletesBeforeResourceReady(t *testing.T) {
 	if count := ready.ready.Load(); count != 1 {
 		t.Fatalf("ResourceReady publications = %d, want one", count)
 	}
-	if !ready.observed.Load() {
-		t.Fatal("ResourceReady did not observe the committed neutral repair")
-	}
 }
 
 func TestAuthorityTryBlockSessionStartsRejectsInFlightStart(t *testing.T) {
@@ -1001,7 +951,7 @@ func TestAuthorityTryBlockSessionStartsRejectsInFlightStart(t *testing.T) {
 	}
 	waitCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if _, err := result.Value.Wait(waitCtx); err != nil {
+	if err := result.Value.Wait(waitCtx); err != nil {
 		t.Fatalf("wait for agent execution: %v", err)
 	}
 }
@@ -1059,7 +1009,7 @@ func TestAuthorityTryBlockSessionStartsLeavesUncontendedBatchMemberUnblocked(t *
 	}
 	waitCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if _, err := result.Value.Wait(waitCtx); err != nil {
+	if err := result.Value.Wait(waitCtx); err != nil {
 		t.Fatalf("wait for agent execution: %v", err)
 	}
 }

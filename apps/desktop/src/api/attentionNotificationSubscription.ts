@@ -64,12 +64,23 @@ function attentionID(value: pb.AttentionNotificationID): AttentionNotificationID
 function attentionEvent(event: pb.AttentionNotificationEventValid): AttentionNotificationEvent {
   const sequence = Number(event.sequence);
   switch (event.payload.case) {
+    case "sessionTurnEnd": {
+      const completion = event.payload.value;
+      return {
+        type: "session_turn_end",
+        sequence,
+        shortID: completion.shortId === undefined ? null : Number(completion.shortId),
+        sessionName: completion.sessionName ?? null,
+        assistantContent: completion.assistantContent,
+        completedAt: timestampMillis(completion.completedAt),
+        target: { kind: "session_prompt", projectID: completion.projectId, sessionID: completion.sessionId },
+      };
+    }
     case "sessionNamingFailure": {
       const failure = event.payload.value;
       return {
         type: "session_naming_failure",
         sequence,
-        shortID: failure.shortId === undefined ? null : Number(failure.shortId),
         target: { kind: "session_prompt", projectID: failure.projectId, sessionID: failure.sessionId },
         error: { cause: failure.error.cause ?? null },
       };
@@ -111,13 +122,8 @@ function attentionNotification(value: pb.AttentionNotificationValid): AttentionN
       return {
         ...base,
         question: {
-          preparedAskIDs: state.preparedAskIds,
-          materializedAskIDs: state.materializedAskIds,
-          currentUnresolvedAskIDs: state.currentUnresolvedAskIds,
-          skippedAskIDs: state.skippedAskIds,
           preview: state.preview,
           displayCount: state.displayCount,
-          materializedCount: state.materializedCount,
         },
       };
     }

@@ -212,7 +212,7 @@ describe("ProjectTasksSurface", () => {
   });
 
   it("offers the Project Task Sort choices with immediate retained-direction selection", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     renderSurface();
 
     const trigger = getSortTrigger();
@@ -236,7 +236,7 @@ describe("ProjectTasksSurface", () => {
   });
 
   it("retains the local sort selection across Home tab unmounts", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const memory = createProjectTasksViewMemory();
     const view = renderSurface(memory);
     await user.click(getSortTrigger());
@@ -253,18 +253,32 @@ describe("ProjectTasksSurface", () => {
   });
 
   it("opens the server-defined Status legend from hover, not keyboard focus", async () => {
-    const user = userEvent.setup();
-    renderSurface();
+    vi.useFakeTimers();
+    try {
+      renderSurface();
 
-    const statusLegendTriggers = screen.getAllByRole("button", { name: appI18n.t("task.status") });
-    const statusLegendTrigger = statusLegendTriggers[0];
-    if (statusLegendTrigger === undefined) {
-      throw new Error("Expected a Task Status legend trigger.");
+      const statusLegendTriggers = screen.getAllByRole("button", { name: appI18n.t("task.status") });
+      expect(statusLegendTriggers).toHaveLength(projectTaskGroupDefinitions.length);
+      const statusLegendTrigger = statusLegendTriggers[0];
+      if (statusLegendTrigger === undefined) {
+        throw new Error("Expected a Task Status legend trigger.");
+      }
+      fireEvent.focus(statusLegendTrigger);
+      expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+      fireEvent.mouseEnter(statusLegendTrigger);
+      await act(async () => {
+        vi.advanceTimersByTime(0);
+      });
+
+      const tooltip = screen.getByRole("tooltip");
+      for (const definition of projectTaskGroupDefinitions) {
+        for (const status of definition.statusKinds) {
+          expect(within(tooltip).getByText(appI18n.t(`task.statusKinds.${status}`))).toBeInTheDocument();
+        }
+      }
+    } finally {
+      vi.useRealTimers();
     }
-    fireEvent.focus(statusLegendTrigger);
-    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
-    await user.hover(statusLegendTrigger);
-    expect(await screen.findByRole("tooltip")).toBeVisible();
   });
 
   it("hides zero-count groups and opens Project-scoped New Task when the Project has no Tasks", () => {
@@ -838,7 +852,7 @@ function countsQuery(
 ) {
   return {
     data: established
-      ? { projectID: "project-1", definitions: projectTaskGroupDefinitions, counts, generatedAt: 1 }
+      ? { projectID: "project-1", definitions: projectTaskGroupDefinitions, counts }
       : undefined,
     error,
     isError: error !== null,
@@ -876,7 +890,6 @@ function groupData(
             scope: { projectID: "project-1", workflowID: null },
             matchingWorkflowCardinality: workflowCardinality(fixture.board.data.workflows.length),
             nextOffset: null,
-            generatedAt: 1,
             tasks: establishedTasks,
           },
         ]

@@ -3,21 +3,17 @@ package runtimewirefixture
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
+	"testing"
 	"time"
 
+	"core/internal/testharness/testsetup"
 	shelltool "core/server/tools/shell"
 	"core/server/tools/shell/postprocess"
 	"core/shared/config"
 )
 
-func BackgroundCompletionEvent(ctx context.Context, id string, ownerSessionID string, root string) shelltool.Event {
-	sourcePath := filepath.Join(root, id+".fixture-output")
-	if err := os.WriteFile(sourcePath, []byte("done"), 0o644); err != nil {
-		panic(fmt.Sprintf("write background shell fixture output: %v", err))
-	}
-	releasePath := filepath.Join(root, id+".fixture-release")
+func BackgroundCompletionEvent(t testing.TB, ctx context.Context, id string, ownerSessionID string, root string) shelltool.Event {
+	t.Helper()
 	manager, err := shelltool.NewManager(root, shelltool.WithMinimumExecToBgTime(time.Millisecond))
 	if err != nil {
 		panic(fmt.Sprintf("create background shell manager fixture: %v", err))
@@ -36,16 +32,18 @@ func BackgroundCompletionEvent(ctx context.Context, id string, ownerSessionID st
 		return true
 	})
 	result, err := manager.Start(ctx, shelltool.ExecRequest{
-		Postprocessor: runner,
+		OwnerSessionShortID: testsetup.ShellLogSessionShortID(t),
+		Postprocessor:       runner,
 		Command: []string{
 			"/bin/sh",
 			"-c",
-			fmt.Sprintf("while [ ! -f %q ]; do sleep 0.01; done; cat %q", releasePath, sourcePath),
+			"read -r release; echo done",
 		},
 		DisplayCommand: "fixture background completion",
 		OwnerSessionID: ownerSessionID,
 		Workdir:        root,
 		YieldTime:      time.Millisecond,
+		KeepStdinOpen:  true,
 	})
 	if err != nil {
 		panic(fmt.Sprintf("start background shell fixture: %v", err))
@@ -53,7 +51,9 @@ func BackgroundCompletionEvent(ctx context.Context, id string, ownerSessionID st
 	if !result.MovedToBackground {
 		panic("background shell fixture completed before background transition")
 	}
-	if err := os.WriteFile(releasePath, nil, 0o644); err != nil {
+	if _, err := manager.WriteStdin(ctx, shelltool.WriteRequest{
+		SessionID: result.SessionID, Input: "\n", YieldTime: time.Millisecond,
+	}); err != nil {
 		panic(fmt.Sprintf("release background shell fixture: %v", err))
 	}
 	select {

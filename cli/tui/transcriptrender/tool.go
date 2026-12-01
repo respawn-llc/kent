@@ -9,8 +9,8 @@ import (
 	"core/shared/protoapi"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/toolspec"
-	"core/shared/transcript"
-	patchformat "core/shared/transcript/patchformat"
+	"core/shared/transcriptmodel"
+	patchformat "core/shared/transcriptmodel/patchformat"
 
 	"github.com/alecthomas/chroma/v2"
 	"github.com/alecthomas/chroma/v2/lexers"
@@ -110,9 +110,24 @@ func renderAnsweredQuestion(
 }
 
 func RenderPendingTool(tool *transcriptpb.ToolStart, width int, themeName string, spinner string) Line {
-	meta := projectedToolMeta(tool.ToolName, tool.Presentation)
 	syntax := newSyntaxProjector(themeName)
-	meta.syntax = &syntax
+	var symbol *string
+	if spinner != "" {
+		symbol = &spinner
+	}
+	lines := pendingToolLines(tool, width, &syntax, symbol)
+	if len(lines) == 0 {
+		return Line{}
+	}
+	return lines[0]
+}
+
+func pendingToolLines(tool *transcriptpb.ToolStart, width int, syntax *syntaxProjector, symbol *string) []Line {
+	meta := projectedToolMeta(tool.ToolName, tool.Presentation)
+	meta.syntax = syntax
+	if symbol != nil {
+		meta.SymbolText = symbol
+	}
 	role := toolRole(meta)
 	text := compactToolText(meta, tool.ToolName)
 	inlineMeta := ""
@@ -136,14 +151,7 @@ func RenderPendingTool(tool *transcriptpb.ToolStart, width int, themeName string
 	} else {
 		lines = renderTextBlockWithInlineMeta(role, text, inlineMeta, width, ModeOngoing, meta)
 	}
-	if len(lines) == 0 {
-		return Line{}
-	}
-	line := lines[0]
-	if spinner == "" {
-		return line
-	}
-	return line.WithLeadingSymbolText(spinner)
+	return lines
 }
 
 type toolMeta struct {
@@ -155,10 +163,7 @@ type toolMeta struct {
 }
 
 func projectedToolMeta(toolName string, presentation *transcriptpb.ToolPresentation) toolMeta {
-	in, err := protoapi.ToolPresentationFromProto(toolName, presentation)
-	if err != nil {
-		panic(fmt.Sprintf("render invalid tool presentation: %v", err))
-	}
+	in := protoapi.ToolPresentationFromProto(toolName, presentation)
 	adapted := transcript.ToolCallMeta{ToolName: strings.TrimSpace(toolName)}
 	if in != nil {
 		adapted = *in
@@ -174,7 +179,7 @@ func toolRole(meta toolMeta) StyleRole {
 	if meta.Presentation == transcript.ToolPresentationAskQuestion {
 		return StyleRoleToolQuestion
 	}
-	if isWebSearchTool(meta.ToolName) {
+	if meta.Presentation == transcript.ToolPresentationWebSearch {
 		return StyleRoleToolWebSearch
 	}
 	if meta.IsShell {
@@ -203,8 +208,11 @@ type toolDisplay struct {
 func toolDisplayText(row *transcriptpb.ToolRow, meta toolMeta, mode Mode) toolDisplay {
 	if mode == ModeOngoing || mode == ModeOngoingCollapsed || mode == ModeDetailCollapsed {
 		text := compactToolText(meta, firstNonEmpty(optionalString(row.CondensedText), row.Text))
+		if meta.Presentation == transcript.ToolPresentationWebSearch && row.WebSearch != nil {
+			text = webActionDisplayText(row.WebSearch)
+		}
 		status := ""
-		if !isWebSearchTool(meta.ToolName) {
+		if meta.Presentation != transcript.ToolPresentationWebSearch {
 			resultSummary := optionalString(row.ResultSummary)
 			if isPatchTool(meta) && !meta.IsError {
 				return toolDisplay{Text: text}
@@ -316,8 +324,7 @@ func viewImageDisplayText(meta toolMeta) (string, bool) {
 }
 
 func webSearchDisplayText(meta toolMeta) (string, bool) {
-	toolID, ok := toolspec.ParseID(meta.ToolName)
-	if !ok || toolID != toolspec.ToolWebSearch {
+	if meta.Presentation != transcript.ToolPresentationWebSearch {
 		return "", false
 	}
 	query := strings.TrimSpace(meta.Command)
@@ -656,9 +663,4 @@ func wrapPatchSourceLine(kind patchformat.ChangedLineKind, source []Span, width 
 
 func isPatchTool(meta toolMeta) bool {
 	return transcript.IsPatchFamilyToolName(meta.ToolName)
-}
-
-func isWebSearchTool(toolName string) bool {
-	toolID, ok := toolspec.ParseID(toolName)
-	return ok && toolID == toolspec.ToolWebSearch
 }

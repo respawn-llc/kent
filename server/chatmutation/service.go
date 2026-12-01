@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"strings"
 
+	"core/server/operation"
 	"core/server/promptcommands"
 	"core/server/runtimecontrol"
 	"core/shared/protoapi"
 	chatpb "core/shared/protoapi/gen/kent/api/chat"
-	chatshellpb "core/shared/protoapi/gen/kent/api/chat_shell"
 	promptcommandpb "core/shared/protoapi/gen/kent/api/prompt_command"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
@@ -28,11 +28,11 @@ type TargetResolutionService interface {
 }
 
 type RuntimeOpeningService interface {
-	Open(context.Context, runtimeids.SessionID, *serverapi.SessionRuntimePreparationOptions) error
+	Open(context.Context, runtimeids.SessionID, *serverapi.RunPromptOverrides) error
 }
 
 type RuntimeAdmissionService interface {
-	AdmitUserShellCommand(context.Context, runtimeids.SessionID, string) error
+	AdmitChatShellInput(context.Context, runtimeids.SessionID, runtimeids.QueueItemID, runtimeinput.ShellCommand, runtimeinput.PendingWorkLane) (serverapi.ChatInputAdmissionResult, error)
 	PrepareUserTurn(context.Context, string, runtimeinput.Input) (runtimecontrol.PreparedUserTurn, error)
 	AdmitChatUserTurn(
 		context.Context,
@@ -50,29 +50,12 @@ type RuntimeAdmissionService interface {
 	) (bool, error)
 }
 
-func (s *Service) SubmitUserShellCommand(ctx context.Context, request *chatshellpb.ShellCommandRequest) error {
-	if err := protoapi.Validate(request); err != nil {
-		return err
-	}
-	operation, err := s.operations.Start(ctx, func(scope OperationScope) error {
-		target, err := s.prepareRuntimeWithDraft(scope, request.Target, nil)
-		if err != nil {
-			return err
-		}
-		return s.admissions.AdmitUserShellCommand(scope.Context(), target.SessionID, request.Command)
-	})
-	if err != nil {
-		return err
-	}
-	return operation.Await(ctx)
-}
-
 type ResolvedGoalSetInvoker interface {
 	SetResolvedGoal(context.Context, *runtimepb.GoalSetRequest) (serverapi.ResolvedGoalSetCommit, error)
 }
 
 type Service struct {
-	operations *OperationOwner
+	operations *operation.OperationOwner
 	targets    TargetResolutionService
 	runtimes   RuntimeOpeningService
 	admissions RuntimeAdmissionService
@@ -80,7 +63,7 @@ type Service struct {
 }
 
 func NewService(
-	operations *OperationOwner,
+	operations *operation.OperationOwner,
 	targets TargetResolutionService,
 	runtimes RuntimeOpeningService,
 	admissions RuntimeAdmissionService,
@@ -102,23 +85,13 @@ func (s *Service) SetGoal(
 	if s == nil || s.operations == nil {
 		return nil, errors.New("Chat operation owner is required")
 	}
-	var result *runtimepb.GoalSetSuccess
-	operation, err := s.operations.Start(ctx, func(scope OperationScope) error {
-		var operationErr error
-		result, operationErr = s.setGoal(scope, request)
-		return operationErr
+	return operation.Run(ctx, s.operations, func(scope operation.OperationScope) (*runtimepb.GoalSetSuccess, error) {
+		return s.setGoal(scope, request)
 	})
-	if err != nil {
-		return nil, err
-	}
-	if err := operation.Await(ctx); err != nil {
-		return nil, err
-	}
-	return result, nil
 }
 
 func (s *Service) setGoal(
-	scope OperationScope,
+	scope operation.OperationScope,
 	request *runtimepb.GoalSetRequest,
 ) (*runtimepb.GoalSetSuccess, error) {
 	target, err := s.resolveTarget(scope, request.Target, request.InitialInputDraft)
@@ -136,7 +109,7 @@ func (s *Service) setGoal(
 }
 
 func (s *Service) settleGoalSet(
-	scope OperationScope,
+	scope operation.OperationScope,
 	request *runtimepb.GoalSetRequest,
 	target ResolvedTarget,
 ) (*runtimepb.GoalSetSuccess, error) {
@@ -176,7 +149,7 @@ type goalSetInvocation struct {
 }
 
 func (s *Service) invokeGoal(
-	scope OperationScope,
+	scope operation.OperationScope,
 	request *runtimepb.GoalSetRequest,
 	target ResolvedTarget,
 ) (goalSetInvocation, error) {
@@ -226,7 +199,7 @@ func goalSetSuccess(
 }
 
 func (s *Service) prepareRuntimeWithDraft(
-	scope OperationScope,
+	scope operation.OperationScope,
 	targetRequest *chatpb.ChatTarget,
 	initialDraft *string,
 ) (ResolvedTarget, error) {
@@ -238,7 +211,7 @@ func (s *Service) prepareRuntimeWithDraft(
 }
 
 func (s *Service) resolveTarget(
-	scope OperationScope,
+	scope operation.OperationScope,
 	targetRequest *chatpb.ChatTarget,
 	initialDraft *string,
 ) (ResolvedTarget, error) {
@@ -250,19 +223,19 @@ func (s *Service) resolveTarget(
 		InitialDraft: initialDraft,
 	})
 	if err != nil {
-		return ResolvedTarget{}, err
+		return target, err
 	}
 	return target, nil
 }
 
 func (s *Service) openRuntime(
-	scope OperationScope,
+	scope operation.OperationScope,
 	target ResolvedTarget,
 ) (ResolvedTarget, error) {
 	if s == nil || s.runtimes == nil {
 		return target, errors.New("Session Runtime planner is required")
 	}
-	return target, s.runtimes.Open(scope.Context(), target.SessionID, target.Preparation)
+	return target, s.runtimes.Open(scope.Context(), target.SessionID, target.Invocation)
 }
 
 func goalSetSuccessRejected(
@@ -281,14 +254,14 @@ func (s *Service) Steer(
 	ctx context.Context,
 	request *chatpb.SteerRequest,
 ) (*chatpb.InputMutationSuccess, error) {
-	return s.runInputMutation(ctx, request.Target, request.Activation, request.QueueItemId, inputMutationSteer)
+	return s.runInputMutation(ctx, request.Target, request.Activation, request.QueueItemId, request.InitialInputDraft, inputMutationSteer)
 }
 
 func (s *Service) Queue(
 	ctx context.Context,
 	request *chatpb.QueueRequest,
 ) (*chatpb.InputMutationSuccess, error) {
-	return s.runInputMutation(ctx, request.Target, request.Activation, request.QueueItemId, inputMutationQueue)
+	return s.runInputMutation(ctx, request.Target, request.Activation, request.QueueItemId, request.InitialInputDraft, inputMutationQueue)
 }
 
 func (s *Service) Compact(
@@ -302,23 +275,13 @@ func (s *Service) Compact(
 	if s == nil || s.operations == nil {
 		return nil, errors.New("Chat operation owner is required")
 	}
-	var result *chatpb.CompactionMutationSuccess
-	operation, err := s.operations.Start(ctx, func(scope OperationScope) error {
-		var operationErr error
-		result, operationErr = s.compact(scope, request, draft, admission)
-		return operationErr
+	return operation.Run(ctx, s.operations, func(scope operation.OperationScope) (*chatpb.CompactionMutationSuccess, error) {
+		return s.compact(scope, request, draft, admission)
 	})
-	if err != nil {
-		return nil, err
-	}
-	if err := operation.Await(ctx); err != nil {
-		return nil, err
-	}
-	return result, nil
 }
 
 func (s *Service) compact(
-	scope OperationScope,
+	scope operation.OperationScope,
 	request *chatpb.CompactRequest,
 	draft string,
 	admission runtimeinput.ManualCompactionAdmission,
@@ -363,18 +326,25 @@ const (
 )
 
 func (s *Service) mutateInput(
-	scope OperationScope,
+	scope operation.OperationScope,
 	targetRequest *chatpb.ChatTarget,
 	activation *chatpb.Activation,
 	queueItemID string,
+	initialDraft *string,
 	operation inputMutationOperation,
 ) (*chatpb.InputMutationSuccess, error) {
 	ctx := scope.Context()
-	draft, input, err := activationInput(activation)
-	if err != nil {
-		return nil, err
+	draft := initialDraft
+	var input runtimeinput.Input
+	shell := activation.GetShell()
+	if shell == nil {
+		text, parsed, err := activationInput(activation)
+		if err != nil {
+			return nil, err
+		}
+		draft, input = &text, parsed
 	}
-	target, err := s.resolveTarget(scope, targetRequest, &draft)
+	target, err := s.resolveTarget(scope, targetRequest, draft)
 	if err != nil {
 		if target.SessionID.IsZero() {
 			return nil, err
@@ -384,23 +354,41 @@ func (s *Service) mutateInput(
 	if s.admissions == nil {
 		return inputNotAccepted(target.SessionID, operation, errors.New("user-turn admission service is required")), nil
 	}
-	prepared, err := s.admissions.PrepareUserTurn(ctx, target.SessionID.String(), input)
-	if err != nil {
-		return inputNotAccepted(target.SessionID, operation, err), nil
-	}
-	prepared.QueueItemID = queueItemID
-	target, err = s.targets.SelectPlacement(ctx, target, prepared.Placement)
-	if err != nil {
-		return inputNotAccepted(target.SessionID, operation, err), nil
-	}
-	if prepared.Placement == promptcommands.PlacementFresh {
-		operation = inputMutationSteer
+	var prepared *runtimecontrol.PreparedUserTurn
+	if shell == nil {
+		turn, err := s.admissions.PrepareUserTurn(ctx, target.SessionID.String(), input)
+		if err != nil {
+			return inputNotAccepted(target.SessionID, operation, err), nil
+		}
+		turn.QueueItemID = queueItemID
+		prepared = &turn
+		target, err = s.targets.SelectPlacement(ctx, target, turn.Placement)
+		if err != nil {
+			return inputNotAccepted(target.SessionID, operation, err), nil
+		}
+		if turn.Placement == promptcommands.PlacementFresh {
+			operation = inputMutationSteer
+		}
 	}
 	target, err = s.openRuntime(scope, target)
 	if err != nil {
 		return inputNotAccepted(target.SessionID, operation, err), nil
 	}
-	admissionResult, admissionErr := s.admitInput(ctx, operation, target.SessionID.String(), prepared)
+	var admissionResult serverapi.ChatInputAdmissionResult
+	var admissionErr error
+	if shell != nil {
+		id, err := runtimeids.QueueItemIDFromProto(queueItemID)
+		if err != nil {
+			return nil, err
+		}
+		lane := runtimeinput.PendingWorkLaneSteer
+		if operation == inputMutationQueue {
+			lane = runtimeinput.PendingWorkLaneQueue
+		}
+		admissionResult, admissionErr = s.admissions.AdmitChatShellInput(ctx, target.SessionID, id, runtimeinput.ShellCommand{Command: shell.Command}, lane)
+	} else {
+		admissionResult, admissionErr = s.admitInput(ctx, operation, target.SessionID.String(), *prepared)
+	}
 	if !admissionResult.Accepted {
 		return inputNotAccepted(target.SessionID, operation, admissionErr), nil
 	}
@@ -416,6 +404,8 @@ func (s *Service) mutateInput(
 	switch admissionResult.Disposition {
 	case runtimeinput.InputAdmissionStartedTurn:
 		acceptedResult.Disposition = chatpb.InputAdmissionDisposition_INPUT_ADMISSION_DISPOSITION_STARTED_TURN
+	case runtimeinput.InputAdmissionStartedShell:
+		acceptedResult.Disposition = chatpb.InputAdmissionDisposition_INPUT_ADMISSION_DISPOSITION_STARTED_SHELL
 	case runtimeinput.InputAdmissionPendingSteer:
 		acceptedResult.Disposition = chatpb.InputAdmissionDisposition_INPUT_ADMISSION_DISPOSITION_PENDING_STEER
 	case runtimeinput.InputAdmissionPendingQueue:
@@ -442,28 +432,19 @@ func (s *Service) runInputMutation(
 	target *chatpb.ChatTarget,
 	activation *chatpb.Activation,
 	queueItemID string,
+	initialDraft *string,
 	kind inputMutationOperation,
 ) (*chatpb.InputMutationSuccess, error) {
 	if s == nil || s.operations == nil {
 		return nil, errors.New("Chat operation owner is required")
 	}
-	var result *chatpb.InputMutationSuccess
-	operation, err := s.operations.Start(ctx, func(scope OperationScope) error {
-		var operationErr error
-		result, operationErr = s.mutateInput(scope, target, activation, queueItemID, kind)
-		return operationErr
+	return operation.Run(ctx, s.operations, func(scope operation.OperationScope) (*chatpb.InputMutationSuccess, error) {
+		return s.mutateInput(scope, target, activation, queueItemID, initialDraft, kind)
 	})
-	if err != nil {
-		return nil, err
-	}
-	if err := operation.Await(ctx); err != nil {
-		return nil, err
-	}
-	return result, nil
 }
 
 func (s *Service) prepareRuntime(
-	scope OperationScope,
+	scope operation.OperationScope,
 	targetRequest *chatpb.ChatTarget,
 	initialDraft string,
 ) (ResolvedTarget, error) {

@@ -5,9 +5,36 @@ import (
 	"fmt"
 	"testing"
 
-	"core/shared/auth"
+	"core/shared/authmodel"
 	"core/shared/config"
+	"core/shared/textutil"
 )
+
+func TestMessageLimitClassification(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		providerType string
+		providerCode string
+		code         UnifiedErrorCode
+		status       *int
+		wantLimit    bool
+		wantFatal    bool
+	}{
+		{"message limit", "response.incomplete", "max_messages", UnifiedErrorCodeUnknown, textutil.Value(200), true, false},
+		{"other incomplete", "response.incomplete", "max_output_tokens", UnifiedErrorCodeUnknown, textutil.Value(200), false, true},
+		{"different event", "response.failed", "max_messages", UnifiedErrorCodeUnknown, textutil.Value(200), false, false},
+		{"authentication", "response.incomplete", "max_messages", UnifiedErrorCodeAuthentication, textutil.Value(200), true, true},
+		{"bad request", "response.incomplete", "max_messages", UnifiedErrorCodeUnknown, textutil.Value(400), true, true},
+		{"contract", "response.incomplete", "max_messages", UnifiedErrorCodeProviderContract, textutil.Value(200), true, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := fmt.Errorf("wrapped: %w", &ProviderAPIError{ProviderType: test.providerType, ProviderCode: test.providerCode, Code: test.code, StatusCode: test.status})
+			if IsMessageLimitError(err) != test.wantLimit || IsNonRetriableModelError(err) != test.wantFatal {
+				t.Fatalf("limit=%v fatal=%v", IsMessageLimitError(err), IsNonRetriableModelError(err))
+			}
+		})
+	}
+}
 
 func TestConnectionDiagnosticsPreserveNonRefreshFailures(t *testing.T) {
 	connectionID := config.ConnectionID("removed-connection")
@@ -34,10 +61,10 @@ func TestHasHTTPStatus(t *testing.T) {
 		want   bool
 	}{
 		{name: "nil", err: nil, status: 400, want: false},
-		{name: "provider match", err: &ProviderAPIError{StatusCode: 400}, status: 400, want: true},
-		{name: "provider mismatch", err: &ProviderAPIError{StatusCode: 429}, status: 400, want: false},
-		{name: "wrapped provider", err: fmt.Errorf("send: %w", &ProviderAPIError{StatusCode: 400}), status: 400, want: true},
-		{name: "joined provider", err: errors.Join(errors.New("x"), &ProviderAPIError{StatusCode: 400}), status: 400, want: true},
+		{name: "provider match", err: &ProviderAPIError{StatusCode: textutil.Value(400)}, status: 400, want: true},
+		{name: "provider mismatch", err: &ProviderAPIError{StatusCode: textutil.Value(429)}, status: 400, want: false},
+		{name: "wrapped provider", err: fmt.Errorf("send: %w", &ProviderAPIError{StatusCode: textutil.Value(400)}), status: 400, want: true},
+		{name: "joined provider", err: errors.Join(errors.New("x"), &ProviderAPIError{StatusCode: textutil.Value(400)}), status: 400, want: true},
 		{name: "unrelated", err: errors.New("boom"), status: 400, want: false},
 	}
 	for _, tc := range cases {
@@ -46,6 +73,23 @@ func TestHasHTTPStatus(t *testing.T) {
 				t.Fatalf("HasHTTPStatus(%v, %d) = %v, want %v", tc.err, tc.status, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestExpiredResponsesConnectionIsRetryableWithoutRetryingOtherBadRequests(t *testing.T) {
+	for _, test := range []struct {
+		code string
+		want bool
+	}{
+		{code: "websocket_connection_limit_reached", want: false},
+		{code: "missing_required_parameter", want: true},
+	} {
+		err := fmt.Errorf("generation failed: %w", &ProviderAPIError{
+			ProviderID: "chatgpt-codex", StatusCode: textutil.Value(400), ProviderCode: test.code,
+		})
+		if got := IsNonRetriableModelError(err); got != test.want {
+			t.Fatalf("code %s nonretryable=%t, want %t", test.code, got, test.want)
+		}
 	}
 }
 
@@ -65,7 +109,7 @@ func TestUserFacingAuthenticationErrorIncludesProviderDiagnosticsWhenPresent(t *
 		t.Run(test.name, func(t *testing.T) {
 			providerErr := &ProviderAPIError{
 				ProviderID:              "chatgpt-codex",
-				StatusCode:              401,
+				StatusCode:              textutil.Value(401),
 				Code:                    UnifiedErrorCodeAuthentication,
 				ProviderRequestID:       test.requestID,
 				AuthorizationDiagnostic: test.diagnostic,
@@ -74,7 +118,7 @@ func TestUserFacingAuthenticationErrorIncludesProviderDiagnosticsWhenPresent(t *
 				t.Fatal("provider diagnostics changed authentication or retry classification")
 			}
 			got := UserFacingError(providerErr)
-			want := authenticationFailedWarning("chatgpt-codex", 401) + test.suffix
+			want := authenticationFailedWarning("chatgpt-codex", textutil.Value(401)) + test.suffix
 			if got != want {
 				t.Fatalf("user-facing error = %q, want %q", got, want)
 			}

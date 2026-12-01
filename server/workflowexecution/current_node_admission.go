@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"sync"
 
-	"core/server/session"
 	"core/server/sessionruntime"
+	"core/server/sessionstore"
 	"core/server/workflow"
 	"core/server/workflowruntime"
 )
@@ -290,7 +290,7 @@ func (c *CurrentNodeController) admitPreparedScript(
 				return admissionErr
 			}
 			return nil
-		}, nil)
+		})
 		if publishErr != nil {
 			return currentNodeAdmissionError{cause: publishErr, admitted: admitted}
 		}

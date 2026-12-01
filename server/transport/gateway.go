@@ -10,7 +10,7 @@ import (
 	"strings"
 	"sync"
 
-	"core/server/auth"
+	"core/server/authmanager"
 	"core/server/chatcontext"
 	"core/server/metadata"
 	"core/shared/apicontract"
@@ -47,6 +47,7 @@ type GatewayDependencies interface {
 	GatewayServerStatusDependencies
 	GatewayAuthDependencies
 	GatewayCapabilityFactsDependencies
+	GatewaySpeechDependencies
 	GatewayOnboardingDependencies
 	GatewayProjectDependencies
 	GatewaySessionDependencies
@@ -77,6 +78,10 @@ type GatewayCapabilityFactsDependencies interface {
 	CapabilityFactsClient() apicontract.CapabilityFactsService
 }
 
+type GatewaySpeechDependencies interface {
+	SpeechClient() apicontract.SpeechService
+}
+
 type GatewayOnboardingDependencies interface {
 	OnboardingFinalizeClient() apicontract.OnboardingFinalizeService
 }
@@ -87,6 +92,7 @@ type GatewayProjectDependencies interface {
 	ProjectExists(context.Context, string) error
 	ProjectViewClient() apicontract.ProjectViewService
 	WorkflowClient() apicontract.WorkflowService
+	TaskImportClient() apicontract.TaskImportService
 }
 
 type GatewaySessionDependencies interface {
@@ -94,7 +100,6 @@ type GatewaySessionDependencies interface {
 	ChatSettingsClient() apicontract.ChatSettingsService
 	SessionViewClient() apicontract.SessionViewService
 	SessionLifecycleClient() apicontract.SessionLifecycleService
-	SessionRuntimeClient() apicontract.SessionRuntimeService
 	SessionTranscriptClient() apicontract.SessionTranscriptService
 	GoalObservationClient() apicontract.GoalObservationService
 	SessionLaunchClientForProjectWorkspace(context.Context, string, string) (apicontract.SessionLaunchService, error)

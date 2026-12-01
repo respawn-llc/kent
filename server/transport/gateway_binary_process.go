@@ -15,11 +15,20 @@ func registerProcessGatewayBinaryBindings(bindings map[string]gatewayBinaryBindi
 	view := processpb.File_kent_api_process_process_proto.Services().ByName("ViewService")
 	control := processpb.File_kent_api_process_process_proto.Services().ByName("ControlService")
 	return errors.Join(
-		registerSessionBinarySubscription(bindings, view, "Observe",
+		registerGatewayBinarySubscription(bindings, view, "Observe",
 			func() *processpb.ObserveRequest { return &processpb.ObserveRequest{} },
+			func(request *processpb.ObserveRequest) (routeScopeParams, error) {
+				switch request.Scope.(type) {
+				case *processpb.ObserveRequest_SessionId, *processpb.ObserveRequest_ProjectId:
+					return routeScopeParams{processObservation: request}, nil
+				default:
+					return routeScopeParams{}, errors.New("process observation scope is required")
+				}
+			},
 			func(g *Gateway, ctx context.Context, request *processpb.ObserveRequest) (serverapi.ProcessObservationSubscription, error) {
 				return g.deps.ProcessObservationClient().ObserveProcesses(ctx, request)
-			}),
+			},
+			func(_ *processpb.ObserveRequest, err error) proto.Message { return binaryAuthReadinessFailure(err) }),
 		registerProcessUnary(bindings, view, "List", GatewayDependencies.ProcessViewClient,
 			func() *processpb.ListRequest { return &processpb.ListRequest{} },
 			func(request *processpb.ListRequest) (routeScopeParams, error) {
@@ -27,17 +36,13 @@ func registerProcessGatewayBinaryBindings(bindings map[string]gatewayBinaryBindi
 			}, apicontract.ProcessViewService.ListProcesses),
 		registerProcessUnary(bindings, view, "Get", GatewayDependencies.ProcessViewClient,
 			func() *processpb.GetRequest { return &processpb.GetRequest{} },
-			func(request *processpb.GetRequest) (routeScopeParams, error) {
-				return routeScopeParams{processID: request.ProcessId}, nil
-			}, apicontract.ProcessViewService.GetProcess),
+			nil, apicontract.ProcessViewService.GetProcess),
 		registerProcessUnary(bindings, control, "Kill", GatewayDependencies.ProcessControlClient,
 			func() *processpb.KillRequest { return &processpb.KillRequest{} },
 			nil, apicontract.ProcessControlService.KillProcess),
 		registerProcessUnary(bindings, control, "InlineOutput", GatewayDependencies.ProcessControlClient,
 			func() *processpb.InlineOutputRequest { return &processpb.InlineOutputRequest{} },
-			func(request *processpb.InlineOutputRequest) (routeScopeParams, error) {
-				return routeScopeParams{processID: request.ProcessId}, nil
-			}, apicontract.ProcessControlService.GetInlineOutput),
+			nil, apicontract.ProcessControlService.GetInlineOutput),
 	)
 }
 

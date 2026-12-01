@@ -30,19 +30,12 @@ func NewDefinitionProjection(store *workflowstore.Store) (*DefinitionProjection,
 	return &DefinitionProjection{store: store, catalog: store.TargetAgentCatalog()}, nil
 }
 
-func (p *DefinitionProjection) GetDefinition(ctx context.Context, workflowID runtimeids.WorkflowID) (*pb.WorkflowDefinition, map[string]workflow.NodeKind, error) {
+func (p *DefinitionProjection) GetDefinition(ctx context.Context, workflowID runtimeids.WorkflowID) (*pb.WorkflowDefinition, error) {
 	snapshot, err := p.snapshot(ctx, workflowID)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	return snapshot.api, snapshot.nodeKinds, nil
-}
-
-func (p *DefinitionProjection) CurrentNodesByTask(ctx context.Context, taskIDs []workflow.TaskID) (map[workflow.TaskID][]workflow.CurrentNode, error) {
-	if p == nil || p.store == nil {
-		return nil, errors.New("definition projection is required")
-	}
-	return p.store.ListCurrentNodesByTask(ctx, taskIDs)
+	return snapshot.api, nil
 }
 
 func workflowNodesByID(def *pb.WorkflowDefinition) map[string]*pb.WorkflowNode {

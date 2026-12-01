@@ -1,5 +1,6 @@
 import {
   CircleX,
+  RotateCcw,
   Database,
   GitBranch,
   Hourglass,
@@ -29,6 +30,7 @@ export type TranscriptNoticePolicy =
       kind: "compact";
       summary: string;
       icon: LucideIcon;
+      tone: "neutral" | "warning";
     }>
   | Readonly<{
       kind: "disclosure";
@@ -64,6 +66,7 @@ const markdownMessageTypes = new Set([
 const contextMessageTypes = new Set([
   ...markdownMessageTypes,
   "compaction_soon_reminder",
+  "idle_resume_reminder",
   "handoff_future_message",
   "manual_compaction_carryover",
   "workflow_mode_exit",
@@ -81,10 +84,15 @@ export function projectNotice(
   const notice = row.Notice;
   if (notice === null || shouldOmitNotice(row, notice)) return null;
   if (notice.Reason === "thinking_update") {
-    return { kind: "compact", summary: prose.compact, icon: Settings };
+    return { kind: "compact", summary: prose.compact, icon: Settings, tone: "neutral" };
   }
   if (notice.Reason === "reasoning_omission" || notice.Reason === "connection_fallback") {
-    return { kind: "compact", summary: prose.expanded, icon: noticeIcon(notice) };
+    return {
+      kind: "compact",
+      summary: prose.expanded,
+      icon: noticeIcon(notice),
+      tone: notice.Reason === "connection_fallback" ? "warning" : "neutral",
+    };
   }
 
   const body = isMarkdownNotice(notice)
@@ -171,7 +179,12 @@ function noticeRawText(notice: TranscriptNotice): string | undefined {
 }
 
 function noticeCompactText(notice: TranscriptNotice, compactText: string): string {
-  if (notice.MessageType === "agent_steer" || notice.MessageType === "workspaces") return compactText;
+  if (
+    notice.MessageType === "agent_steer" ||
+    notice.MessageType === "workspaces" ||
+    notice.MessageType === "idle_resume_reminder"
+  )
+    return compactText;
   const typedText = firstPresent(
     notice.CompactLabel,
     notice.CondensedText,
@@ -238,6 +251,8 @@ function noticeMessageTypeIcon(notice: TranscriptNotice): LucideIcon | undefined
       return Terminal;
     case "compaction_soon_reminder":
       return TriangleAlert;
+    case "idle_resume_reminder":
+      return RotateCcw;
     case "worktree_mode":
     case "worktree_mode_exit":
       return GitBranch;
@@ -258,9 +273,10 @@ function noticeReasonIcon(notice: TranscriptNotice): LucideIcon | undefined {
     case "tool_output_repair":
       return Wrench;
     case "provider_model_mismatch":
-    case "connection_fallback":
     case "connections_unavailable":
       return Server;
+    case "connection_fallback":
+      return TriangleAlert;
     case "legacy_untyped_notice":
     case "runtime_diagnostic":
     case "thinking_update":

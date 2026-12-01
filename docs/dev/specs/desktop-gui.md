@@ -1,5 +1,11 @@
 ## Authority, connection, and shared behavior
 
+- Desktop must support window-level New Chat shortcuts: Cmd+N and Cmd+Shift+N on macOS, and Ctrl+N and Ctrl+Shift+N on Linux and Windows. The current sidebar must take Project authority over the page behind it. If the current context does not identify one Project, the shortcuts must do nothing. Shortcut actions must run asynchronously without a loading spinner.
+- Desktop must queue shortcut presses in their window and execute them sequentially, checking the current destination before each action. The unshifted shortcut must do nothing on a not-yet-created New Chat page. On that page in the main window, the shifted shortcut may open a new Chat window. In a not-yet-created Chat popup, both shortcuts must do nothing. Queued presses must not open further windows after focus transfers to the new Chat window.
+- From Home with a selected Project, a Kanban board, or Task details, the unshifted shortcut must push an empty Chat with the default Agent onto the current window's navigation stack; the shifted shortcut must open it in a popup window. From an existing Session's Chat, the unshifted shortcut must push an empty Chat onto the current window's navigation stack so Back returns to the preceding Chat; the shifted shortcut must open it in a popup window. Both shortcuts must use that Session's Agent and that Agent's default settings, without copying other Session settings.
+
+- Tooltips must not intercept pointer or scroll input. Tooltips must dismiss when their containing scroll surface scrolls.
+
 - Across all destinations, the global sidebar owner selects shifting only when the measured main pane has at least 400 pixels after reserving the sidebar's preferred width and inset, and selects overlay otherwise. Destinations may explicitly require a mode. Home measures its inner main pane, excluding the Project catalog. A shifted sidebar cannot be widened far enough to reduce the main pane below 400 pixels. Any sidebar closes when its available width falls below 400 pixels. An open sidebar keeps its chosen mode until it closes.
 
 - Read-only filesystem paths projected from structured data are home-relative when inside the user's home directory. This applies to labels, tooltips, execution-target facts, approvals, and image-tool labels. Editable path fields, clipboard values, and action/link targets must use their canonical values.
@@ -7,20 +13,22 @@
 
 - All surface elevations use the shared global shadow styles in light and dark themes. Shadows must provide soft, low-contrast separation with diffuse edges. Individual screens use those shared styles rather than defining their own shadow treatments.
 
-- Desktop must buffer at most 1,000 pending events per discrete shell observation: notification activation, file drops, Project deletion, attention events, and navigation history. When an observation reaches this limit, production Desktop must drop each incoming overflow event, log it, and continue observing. Debug Desktop must surface a fatal UI error without a retryable status. The native process and browser may stay open after this error. Desktop must not replay dropped events. Overflow must not change server-owned work.
+- Desktop must buffer at most 1,000 pending events per discrete shell observation: notification activation, file drops, attention events, and navigation history. When an observation reaches this limit, production Desktop must drop each incoming overflow event, log it, and continue observing. Debug Desktop must surface a fatal UI error without a retryable status. The native process and browser may stay open after this error. Desktop must not replay dropped events. Overflow must not change server-owned work.
 
-- On macOS and Linux, dropping local files into a Desktop window must insert their absolute paths as plain text at the focused editable text input's selection. Multiple paths must be separated by spaces. If no editable text input is focused, Desktop must ignore the drop.
+- On macOS and Linux, dropping local files into a Desktop window must insert their absolute paths as plain text at the focused editable text input's selection. Multiple paths must be separated by spaces. If no editable text input is focused, Desktop must insert into the sole visible editable text input. With no visible editable input or several visible editable inputs and none focused, Desktop must ignore the drop.
+- Dropped URLs must use the same input-target selection as file paths and insert as plain text without navigating away.
 - File drops must never replace the application with the dropped file or create attachments. Windows and browser presentation must ignore file drops and support internal board dragging.
 
 - Desktop is a thin remote-control client of an already-running Kent server. The server is authoritative for Projects, workspaces, Workflows, Tasks, runtime, Workflow Execution live state, validation, Approvals, Questions, comments, worktrees, and durable state.
-- Desktop never starts or bundles the Kent server. It connects using Kent's configured host and port without storing a separate endpoint. It maps configured listener host `0.0.0.0` to `127.0.0.1` and `::` to `::1`, uses the configured port, and leaves concrete hosts unchanged. It must not edit Kent configuration.
+- Desktop must never start or bundle the Kent server or edit server configuration. Desktop must connect using its locally saved WebSocket address, defaulting to `ws://127.0.0.1:53082/rpc`. Address acceptance must match CLI and server WebSocket behavior. Desktop must not read connection or theme preferences from config.toml or environment or import those values into Desktop settings.
+- The saved address must select the server without requiring its data root to match a local Desktop path.
 - A compatible, ready server is required before feature content opens. If protocols are incompatible, show `Update Kent`, the client and server protocol values, instructions to update the service and desktop from the same build, and Retry. Use the same blocker whichever side is newer.
 - If the server is unavailable or authentication is not ready, show a concise failure and next action, including instructions to run the server when unreachable.
 - When startup fails, the application shell must be available. Home omits endpoint, version, authentication mode, and other runtime identity.
 - Every Desktop request or observation must make one independent attempt and complete or fail. Desktop must not automatically retry, replace a failed observation, replay an operation, or issue a repair read after failure.
 - Desktop must permit otherwise valid subsequent actions and destination/input-driven reads without a global connectivity gate. Desktop must not pause operations for online status or resume them when connectivity changes. Desktop must support internal transport reuse and required authentication.
 - After failure, Desktop must not discard available content or required drafts and must show the failure in the owning operation or destination. Read failures must offer Retry in their failure state, which may be shared by the screen. Retrying a write must use its ordinary action path. Desktop must not show a global recovery banner.
-- Desktop must not refresh reads because of generic window-focus, online, or reconnection changes. Ordinary domain events, successful actions, destination/input changes, and explicit actions may start their normal independent reads.
+- Desktop must not refresh reads because of generic window-focus changes, except for the selected Workflow source focus checks defined in [Declarative workflows](declarative-workflows.md#editing-and-external-changes). Online or reconnection changes must not refresh reads. Ordinary domain events, successful actions, destination/input changes, and explicit actions may start their normal independent reads.
 - Processes observation and its failure presentation must follow the [Desktop Chat Processes contract](desktop-chat.md#tools-and-processes).
 - When the operator leaves a destination, Desktop must stop its observations and dispose of its pending local action handling. Submitted mutations must use their ordinary completion behavior, including feedback and content refresh after navigation. Local disposal must not cancel accepted server work or discard navigation-owned drafts.
 - After a failed Script-path validation check, the Workflow editor must run checks on its five-second schedule. Each check must make one attempt. This scheduled observation must not enable generic focus, online, or reconnection-driven recovery.
@@ -44,13 +52,32 @@
 - A plain click or tap with no text selection enters editing. Dragging selects rendered Markdown without editing. Links and task-list checkboxes perform their own actions. Keyboard focus keeps the rendered presentation, and Enter or Space enters editing.
 - In disabled mode, the field renders read-only rich Markdown or its empty placeholder. It offers no editing focus or task-list interaction, and it must not change destination-owned presentation state.
 - Leaving the active editor returns the field to rendered Markdown without discarding its Draft.
+- Pressing a floating field action must keep the editor in place until the pointer click completes, including when the button does not take focus. Keyboard activation of the action must remain available.
 - When focus is in a Desktop text field outside the Workflow editor, Command+Enter on macOS and Ctrl+Enter on Windows or Linux must invoke that field's configured submit, save, or selection action. The shortcut must follow the same validation, disabled state, and confirmation behavior as that action.
 - The shortcut must do nothing when the focused text field has no submission action.
 - The shortcut must not change the field's ordinary Enter behavior.
 - Desktop uses localized user-facing text, accessible controls, standard compact loading, error, and empty states, and motion that respects reduced-motion preference. On macOS, Linux, and browser presentation, top chrome uses a contrast fade for readability. Windows uses progressive blur without a darkening fade.
 - Dialogs, popups, confirmation flows, and dropdowns only collect an operator result, except for read-only subscription-usage inspection. Result-collecting surfaces close before returning that result to their parent destination. The parent destination owns navigation, server requests, pending state, failures, and retries through its action paths.
+- Project creation and Project and Task deletion use in-window dialogs. Confirmation results that are inapplicable do nothing.
 - Cards are reserved for board Task cards. Navigation, browsing, and selection collections use list rows.
-- Workflow browsing rows show the Workflow name, description, version, and an Edit action. Selecting the row opens the Workflow editor. Edit opens Workflow settings without loading the Workflow graph.
+- Workflow browsing rows must show available name, description, and revision from remembered or applied metadata and an Edit action. Directory discovery rows must follow the [file-listing contract](declarative-workflows.md#listing-and-opening). Selecting the row opens the Workflow editor. Edit opens Workflow settings without loading the Workflow graph.
+
+- Loading and busy presentation throughout Desktop must use spinners or skeletons without transient loading or busy copy. Loading buttons must crossfade between their action label and a replacing spinner without changing width. Numeric progress, error and empty explanations, and Session, Task, and tool states must not change.
+
+## Worktree deletion
+
+- The origin Session action must display the Session name when present, otherwise its numeric Session ID, otherwise its UUID. Opening the origin Session must use its canonical Session ID.
+
+- The Worktree list destination must own deletion preparation, confirmation choices, and request state. The confirmation popup must only present those values and forward operator actions.
+- The operator must click Delete to start deletion preparation and open the confirmation popup. Hovering Delete must not start preparation or open the popup. The operator must click Confirm separately to submit deletion.
+- The popup must use click-away and Escape dismissal. Its controls must be Confirm and Include branch, without a Close action or a Clean status label.
+- Include branch must default to selected when the list destination opens. Its choice must remain in memory across popup openings and deletions within that destination, and must reset when a new list destination opens. The choice must not be saved to settings or disk.
+- When Include branch is unavailable, confirmation must retain the branch. When the operator clears Include branch, confirmation must retain the branch, including a branch created by Kent.
+- Confirm must close the popup immediately and submit the captured deletion choice. Closing the popup or navigating away must not cancel an accepted deletion.
+- Preparation and deletion must replace only the affected row's actions with a spinner. The popup must have no loading state. Other Delete actions must be unavailable while a deletion is pending.
+- Refresh must keep loaded rows mounted without a full-list loading state. Successful deletion must remove its row with a smooth exit that settles immediately when reduced motion is enabled.
+- Removing a Worktree must not reset the list's scroll position. Restoring focus after removal must not scroll the list to the focused control.
+- Deletion preparation, deletion, and refresh failures with a loaded list must use temporary error notifications without replacing the list. Failed deletion must restore the affected row's actions. Reopening the popup must permit a new attempt.
 
 ## Transcript configuration notices
 
@@ -59,6 +86,13 @@
 - Workflow Mode entry/exit notices must use a graph icon. Headless Mode entry/exit notices must use an information icon. Worktree Mode entry/exit notices must use a branch icon, and Session rebind notices must use an information icon.
 
 ## Home and navigation
+
+- All resizable Desktop windows must use a minimum content size of 320 × 213 logical pixels, regardless of which page is open.
+
+- Closing a Desktop window must close only that window. Desktop must exit when its last window closes.
+- While a Chat popup is open, the operator must be able to open the main Project list on macOS, Windows, and Linux.
+- On macOS, reopening Desktop from the Dock must show the main window.
+- Activating a native notification must open its destination even when the main window has been closed and another Desktop window is open.
 
 - Navigation Chrome must show a small gauge icon beside the theme control with a `Subscription usage` tooltip when at least one configured connection supports subscription usage. It must hide this control when no configured connection supports subscription usage. Determining visibility must not fetch provider quota.
 - When the loaded catalog has no supported subscriptions and the control is hidden, Desktop must discover connections added while it is hidden only after restart or reload. Desktop must not add focus refresh, periodic catalog polling, or background quota requests for this discovery. Opening an available usage popup must refresh its catalog.
@@ -81,23 +115,49 @@
 - Native history gestures over ordinary sidebar content must use page history without special sidebar gesture handling.
 - If native gesture setup fails, debug builds must fail clearly. Production builds must log the failure and keep the application usable through its existing navigation controls.
 - Home has compact navigation and content side by side when both are usable, otherwise navigation stacks above content. It has no resizable splitter or temporary navigation drawer.
-- Home navigation provides Projects and Workflows catalog controls above the active catalog's infinite-scrolling list.
+- Home navigation must provide Projects and Workflows catalog controls and a Settings destination above the active catalog's infinite-scrolling list. Settings must follow Projects and Workflows.
 - Home shows no destination title in the global window chrome.
 - Selecting a Project opens its workspace. Selecting the open Project again or selecting a catalog control returns Home content to aggregate Inbox.
 - A Project workspace has no repeated Project identity header or header action.
-- A Project workspace has `Tasks`, `Sessions`, and `Subagents` tabs. `Tasks` is the default. The mounted Project workspace owns the selected tab, which resets when that workspace remounts.
+- A Project workspace has `Tasks`, `Sessions`, and `Subagents` tabs. The Project opening preference must offer Last used, Tasks, and Sessions and default to Last used. Last used must remember each Project's tab, including Subagents, across restarts and isolate this memory by server. A Project without a remembered tab must open Tasks. Explicit deep links must open their requested destination.
 - Switching among a Project workspace's `Tasks`, `Sessions`, and `Subagents` tabs crossfades overlapping outgoing and incoming content and respects reduced-motion preference.
 - Selecting an Inbox item opens Task Detail using the global adaptive sidebar presentation without replacing Home content or navigating away from Home.
 - An Inbox item shows at most five lines of its detail message before truncation. Selecting the item opens its complete Task Detail.
 - The Project workspace Workflow strip uses infinite scroll. The visible content of each Workflow chip is its name. Selecting one opens that Project's Workflow board.
 - `Manage workflows` is available from `Link workflow` for reusable Workflows, including those not linked to the selected Project. Project Task and board destinations are Project-scoped.
 - Board actions belong in board chrome. Workflow selection uses a click-controlled non-modal popover that closes after selection or outside activation. Desktop has no default browser-style hover effects beyond explicitly designed interaction feedback.
+- Each Workflow row in the board's Workflow selection popover must offer a small pen action on the right. The action must close the popover and open that Workflow's editor in the current Project context without changing the board's selected Workflow.
 - An empty Inbox says `All caught up` without showing recent Projects or choosing a Project automatically.
 - Project navigation rows show Project identity and editing. Project name and default-workspace path use at most two lines. Selection is communicated accessibly as well as visually.
 
-## Projects and workspaces
+## Desktop settings
 
-- If native Project-created notifications exceed Home's bounded observation capacity, Home must stop that observation and show a temporary error. Home must not automatically restart the observation or replay notifications. This failure must not affect Project creation or accepted server work.
+- Desktop settings must contain only Desktop-local preferences. The server owns context, Agent, model, and Workflow configuration.
+- Selecting Settings must replace Home's detail pane and replace the sidebar catalog with a table of contents. The Projects, Workflows, and Settings destination rows must be above it. The table of contents must contain only category heading titles. Selecting a title must smoothly scroll the single Settings page to that section, respecting reduced-motion preference. When the page fits without overflow, selecting a title must not scroll. The highlighted title must follow the visible section as the page scrolls.
+- Settings must use one scrollable page. General must group Server connection, Notifications, and Project opening. The server-config action must accompany Server connection. General must contain options without a separate category. Appearance must group Theme, Low-power mode, Transparency, and Reduced motion. Categories with fewer than three options must not have headings.
+- Table-of-contents highlighting must use the scroll-spy library defaults. Limited overflow may leave General highlighted at the bottom while Appearance is visible.
+- Settings must not show dividers between options. Only genuinely non-obvious settings must have concise, actionable hover help. Settings must use existing UI-kit components unless a component change has explicit User approval.
+- The connection field must have an explicit save action. In Settings, Save must be an icon button matching the Task Details header Save button, aligned with the address when space permits and wrapping otherwise. Other preferences must save on change. A failed save must not change the effective setting and must show failure feedback.
+- Every startup blocker, including protocol mismatch and authentication or setup failure, must provide the connection form, its failure explanation, and Retry. An unreachable server must show server-start guidance. During the main window's initial startup, Connect must validate and save the address even when unreachable, then make one connection attempt without restarting or automatically retrying.
+- A connection change from a secondary window's startup blocker must require whole-app restart. Secondary windows must use the main window's active server even when another address is saved for the next restart.
+- A connection change from Settings must save for the next restart and keep the current server active until then. Switching servers must not mix server-specific local client state or stop server work. The unsent New Chat draft must be shared across servers.
+- Settings must not display the connected server's config path or a Server configuration tooltip. Settings must provide an open-file link action alongside Server connection. When the exact server-reported path exists locally, Desktop must enable opening it in the default platform application, including for remote connections, without machine verification.
+- The server-configuration action must occupy a full-width clickable row, with its label on the left and Open plus an outward-arrow icon on the right.
+- The server-configuration action must precede the WebSocket address. Open must use bright primary color, including when the unavailable action is disabled.
+- Settings option rows must have equal heights and evenly spaced labels and control centers. Adjacent three-option selectors must have approximately 8px between them. The gap between sections must be larger than the heading-to-content gap.
+- Theme must offer System, Light, and Dark and default to System. System must follow OS theme changes. The theme setting must replace the debug theme toggle.
+- Reduced motion must offer Off and On and default to Off. On must disable animations. OS reduced motion must disable animations even when Off is selected.
+- Transparency must default to On. Off must make the window opaque without disabling in-window blur.
+- When Transparency is Off or Low-power mode is enabled, Desktop must create opaque native windows rather than painting opaque content over transparent windows.
+- Low-power mode must be a boolean defaulting to Off. When enabled, it must disable all blur, behind-window transparency, and animations. Enabling it must not change the saved Transparency and Reduced motion values. Their controls must be disabled with tooltips showing `Low-power mode overrides this`.
+- Connection changes from Settings, Transparency, and Low-power mode must require restart and show a dismissible Sonner with Restart. Theme, Reduced motion, Notifications, and Project opening changes must apply immediately. Global settings must govern every Desktop window after taking effect.
+- Selecting Restart must dismiss the notice and start relaunch without a loading toast. Relaunch failure must show error feedback.
+- Permission, I/O, memory, and disk-storage failures must not trigger settings recreation and must show failure with Retry.
+- Adding settings must not change valid saved preferences, including self-update. Missing preferences and unknown enum values must use that preference's default. Unknown fields must be ignored. Only a missing or structurally invalid whole document must trigger recreation with defaults.
+- A crash during a Desktop preference write may cause the next launch to reset those preferences to defaults.
+- When a settings read failure prevents normal startup, Desktop must show an opaque error shell with Retry without overwriting the file or connecting with guessed settings. After Retry reads the settings successfully, Desktop must offer Restart to create the window with those settings.
+
+## Projects and workspaces
 
 - Shared Project-workspace relationships and detach safety follow the [Projects And Workspaces](project-workspaces.md) specification.
 - Choosing a directory already attached to a Project opens that Project. Choosing an unattached directory opens Project creation with an editable name and Project Key. The default name is the directory basename.
@@ -108,6 +168,9 @@
 - After a workspace-catalog page-edge failure, loaded rows must be visible with Retry at that edge. A first-page failure uses the standard retryable error state.
 - Raw Project Settings catalog pages are not deduplicated or reconciled. Detach must refresh the loaded Workspace catalog from the server, including when the Workspace was already detached. Other Workspace mutations do not refresh loaded pages, which may overlap or be stale.
 - Workspace detach confirmation must use an in-window modal over the destination, outside the sidebar layout. Confirm must close the modal and submit the detach through Project Settings. Project Settings must show request progress and success, blocker, or error feedback in the main window.
+- Desktop must present every Workspace detach blocker in the existing failure notification with a localized explanation, a positive count when supplied, and a short next step. Retry must use the explicit unlink action without automatic cleanup or new navigation actions.
+- For known Workspace detach blockers, Desktop must use the remedies in [Detach blocker guidance](cli-commands.md#detach-blocker-guidance), phrased for Desktop without CLI commands.
+- For an unrecognized Workspace detach blocker, Desktop must show localized generic guidance, the blocker code, and any positive count. It must advise updating Desktop and server together without guessing a remedy.
 - A workspace row shows the shared shortened-path presentation, default status, and unlink action. Choosing an already attached path focuses its row or gives equivalent feedback.
 - Choosing an already attached path outside the loaded pages keeps the current list and scroll position and shows success-style feedback without adding or finding its row.
 - Project Settings loads Project metadata and the Workspace catalog independently.
@@ -179,8 +242,17 @@
 
 ## Workflow boards
 
+- Workflow attachment, file opening, and deletion must follow [Declarative workflows](declarative-workflows.md).
+- Workflow definition updates must follow the [Apply contract](declarative-workflows.md#applying-definitions).
 - A board is scoped to one Project and one Workflow, and shows Tasks from all attached workspaces. Workspace supplies context without restricting the board scope.
 - Workflow selection orders the Project default first, then Workflows by last use, then display name. Backlog is fixed left, Workflow Nodes follow their defined order, and Done is fixed right. Join Nodes are not columns. Groups follow their Workflow grouping.
+- Every board column must offer an expand/collapse button, including Backlog, the first Active column, and columns containing Tasks.
+- An expanded column must place its collapse icon to the right of its Task-count chip and use the same collapse icon for every column.
+- A collapsed column must show its Task count.
+- By default, Backlog, the first Active column, and columns containing Tasks must be expanded. Other empty columns must be collapsed.
+- Manual column choices must last only while the user stays on the current Project/Workflow board and reset after leaving and returning.
+- Task arrivals, departures, Questions, and Approvals must not clear a manual collapse choice.
+- A Task drop may temporarily expand a manually collapsed column for the move and its confirmation, but must restore the user's choice afterward.
 - An unnamed Node Group must have a blank board header. Its columns must keep the existing vertical offset below that header.
 - A Task card shows Task Short ID, title, server-native status text, and workspace context only when the Project has multiple workspaces and the Task source differs from the default workspace. It must not show Execution Target facts.
 - A Task card with one or more direct Blocker Tasks shows a dependency-progress chip before its Labels.
@@ -195,6 +267,7 @@
 - Board cards use infinite scroll in both directions, 25 cards per page, and hold at most three nearby pages per active column. Cards outside the nearby area release their loaded pages. Returning starts at that column's first page in the selected order without changing its expanded state.
 - Card bodies show previews with outer whitespace removed, content limited to 512 Unicode code points, and explicit truncation. They must not show full bodies. Only visible cards render Markdown previews. An ellipsis indicates either truncated content or insufficient card space.
 - Questions and Approvals have distinct semantic card emphasis. Card selection opens Task Detail.
+- Opening Task Detail must not show a loading spinner on its board card. Board card action loading must use the existing footer action area, not the card header.
 - Resume appears only when the server says it is available. For a Task queued by the automatic Agent concurrency limit, Resume promotes its queued Current Nodes into explicit admission and starts them immediately despite the limit. The board card renders that queued Resume action as a warning-colored stop sign with the tooltip `Waiting due to concurrency limits`. Task Detail uses the ordinary Resume button. Interrupt appears in the same action position only for exactly one interruptible live agent Session and acts immediately. Several live agent Sessions use Task Detail for per-Session control. Scripts use the Task-wide action.
 - Board states include Backlog, idle, queued, running, interrupted, Approval-blocked, Question-blocked, and done.
 - Dragging a Backlog Task to its first executable Node starts it immediately without confirmation. That target says `Drag here to start automation`. A drop onto Done performs a manual archive move without normal Workflow completion.
@@ -278,6 +351,8 @@
 
 ## Labels and board sorting
 
+- An ordinary Board Task card click must open Task Detail. Shift-click must open an existing Task Session in ordinary Chat navigation. The card context menu must offer `Open in Chat` for active and paused Tasks. These Chat entry points must use the same applicable Sessions, direct-open behavior, and multiple-Session picker as Task Detail. Opening Chat must not create a Session or resume the Task. Pending Question actions must be separate.
+
 - Boards have one transparent filter-and-sort row. Its controls appear in this order: `Labels`, `Sort`, `Unblocked`, `Search`. It has no status, attention, or column filter.
 - `Sort` uses an icon followed by text and opens a popover styled like the Label chooser.
 - The Sort popover lists `Updated`, `Created`, `Labels`, and `Short ID`, in that order. An `Asc`/`Desc` segmented selector controls the direction.
@@ -320,9 +395,16 @@
 
 ## Tasks
 
+- Ordinary navigation that opens or reopens Task Detail must start at the top, regardless of the Task's attention state or Comment scroll position.
+- Back and Forward that reopen Task Detail must start at the top without replaying an earlier focus request.
+- Clicking an already-open Task without an explicit target must be a no-op.
+- An explicit attention, Approval, or “view dependencies” action must jump to its requested target, including when the Task is already open or the operator has scrolled away from that target.
+- An explicit focus request must not affect later ordinary openings.
+
 - Task Detail must identify Current Nodes by their workflow display names in effective Agent and thinking labels and their tooltips, not by Node IDs.
 
-- New Task requires title and accepts optional body, Project Labels, hidden source information, and source workspace. Workflow selection is outside the form.
+- New Task requires title and accepts optional body, Project Labels, Source URL, and source workspace. Workflow selection is outside the form.
+- Every New Task entry point must show an optional Source URL text input after the description. It must default to empty and accept arbitrary text without URL validation. Its placeholder must be `Full URL of the original issue or task`.
 - The source-workspace selector uses the Project Workspace catalog with infinite scroll and bounded page retention.
 - Source-workspace options use the Workspace-name presentation.
 - The source workspace defaults to the opened attached Workspace or Project default Workspace. A detached initiating Workspace is omitted and the Project default is selected.
@@ -355,7 +437,9 @@
 - Task Detail shows Task Short ID, title, Markdown body, Project, Workflow, source workspace name and root, all Current Nodes and states, completion state, and available actions including Task Delete. When available, it also shows Execution Target, managed worktree, requested revision, resolved commit, branch, Agent role and execution state, Session identity, source URL, and assignee or column.
 - Source root and Execution Root are not separate facts. Unavailable expected facts are hidden. Useful continuity facts may be empty or unassigned. Unexpected meaningful absence is an unavailable or error state. Unavailable managed worktrees have no managed-worktree fact.
 - Visible values copy by selecting the value itself, with clipboard feedback that identifies the copied value on success and includes the error on failure. Short commit display copies the complete commit. Actions that copy deliberately hidden content must use explicit controls.
-- Source URL is read-only. Valid web, secure web, and mail links use their host as the label and open externally. Other values are plain source text.
+- Source URL is read-only in Task Detail. GitHub issue links must display as `owner/repo#123`, show the full URL on hover, and open the full URL externally. Other valid web, secure web, and mail links use their host as the label and open externally. Other values are plain source text.
+- Source display must also recognize standard Jira, Linear, and Confluence URLs without fetching their content, including self-hosted Jira and Confluence. Jira links must display as `site · ABC-123`, Linear links as `workspace · ABC-123`, and Confluence links as `site · Page title` when a title is available in the URL or `site · Page 12345` when only the page ID is available. These links must use the full original URL for hover and opening.
+- Source display must also recognize GitLab, Azure DevOps, and YouTrack issue links using URL-only formatting. This display behavior must not require importing from those services.
 - Core Task Detail, Task attention, Comments, and Activity load independently. Comments and Activity start their first page asynchronously and in parallel without blocking other Task Detail content. Attention loading must not block core detail. Opening from Inbox focuses its requested attention item once available. Live server changes update open Task Detail without replacing unsaved title or body edits or collapsing the surface.
 - Comments and Activity use 50 rows per page, newest first, and hold at most 10 nearby pages per feed.
 - A Comment header's author title must occupy all width left after its icon, timestamp, and delete action. The title must ellipsize only when that space is exhausted, both while editing and viewing the Comment.
@@ -458,11 +542,12 @@
 - Inbox-opened Task Detail can move through the live Inbox order with Previous and Next. After resolution removes the open Task, Next advances to the replacement item. These controls are unavailable outside Inbox.
 - The top Task Detail action opens or focuses the highest-priority unresolved attention. Every unresolved item not awaiting an answer result must offer its applicable inline controls. Preparation failures use the ordinary Task action failure presentation defined by [Workflow Orchestration](workflow-orchestration.md#execution-targets-and-worktrees).
 - Home Inbox shows only task-scoped attention. It has no Workflow-validity badge or section.
-- Task Detail must label its Session action `Open in Chat`, or `Open in CLI` where Chat is unavailable. With one live Session, it must execute the action directly. With multiple live Sessions, it must show a scrollable popup using the Task search popup's row treatment. Each one-line row must show the Session name, or its ID when unnamed, in the small body font. Activating a row must act only on that Session. Open in CLI must keep its command-copy behavior. The `Interrupt` action must keep its Task-wide behavior without a Session picker.
+- Task Detail must label its Session action `Open in Chat`, or `Open in CLI` where Chat is unavailable. The action must include Sessions referenced by Current Nodes, even when the Task is paused, alongside live Sessions. Opening Chat must not resume the Task or start an Agent. With no applicable Session, the action must be absent. With one applicable Session, it must execute the action directly. With multiple applicable Sessions, it must show a scrollable popup using the Task search popup's row treatment. Each one-line row must show one label in the small body font: the Session name, otherwise its Current Node's Agent role name, otherwise its numeric Session ID. A historical Session without any of those labels must use its UUID. Rows must not show a Node label alongside the Session label. Activating a row must act only on that Session. Open in CLI must keep its command-copy behavior. The `Interrupt` action must keep its Task-wide behavior without a Session picker.
 - Home Inbox items must highlight their complete area on hover, including the Open in Chat action. That action must occupy the header row and reduce only the title's available width. The body must use the full item width. Session list titles and bodies must use the full item width without reserving space for an absent action.
 - Questions support suggestions, freeform commentary, recommendations, pointer or keyboard selection, and ordinary focus navigation. An option Question selects its valid recommended option by default and otherwise selects option 1. Malformed recommendation metadata follows the same option-1 fallback. Live refresh must not change the user's selection or draft. Selection and recommendation are distinct states. A Question with no suggestions has only freeform response and must not offer `Neither`.
-- Runtime Approvals use the actual prompt and approval-specific choices. They select the one-time allow choice when offered and otherwise the first offered choice. They must not offer `Neither`. Deny requires commentary. A consolidated outside-workspace Approval begins with `Agent wants to access a batch of files, but <count> are outside workspace dir:`, shows every unique model-provided path and any different real resolved path as an ordered bullet, and ends with `Allow this access?` before its choices. Workflow transition approval offers only Approve and shows source Node, Transition Key and label, target Nodes, required values, commentary, Workflow Version, and stale warning.
+- Runtime Approvals use the actual prompt and approval-specific choices. They select the one-time allow choice when offered and otherwise the first offered choice. They must not offer `Neither`. Deny requires commentary. A consolidated outside-workspace Approval begins with `Agent wants to access a batch of files, but <count> are outside workspace dir:`, shows every unique model-provided path and any different real resolved path as an ordered bullet, and ends with `Allow this access?` before its choices. Workflow Transition Approval must offer only Approve and show the current source Node, Transition Key and label, target Nodes, required values, and commentary where available, with typed choice unavailability as defined by [Pending Approvals](declarative-workflows.md#pending-approvals).
 - Task Detail sends each `Submit answer` independently and must not collect responses across Questions or runtime Approvals.
+- In Chat and Task Detail, unmodified number keys `1`–`9` select the corresponding choice of the first Question or runtime Approval whose top is visible, then focus its commentary field. `0` always selects `Neither` when offered, including when its numbered choice also has a `1`–`9` shortcut. Each radio button must be followed by the choice number and a dot before the option text; `Neither` must show only `0.` as its number. Hovering the radio button must show its available shortcuts in a tooltip. Number shortcuts must not intercept typing in editable fields. Enter sends the selected answer; Shift+Enter inserts a newline.
 - Selecting `Submit answer` removes that prompt from local attention before Kent reports the result.
 - Task Detail moves focus to the next unresolved prompt's first answer control.
 - The next prompt accepts edits and submission while earlier answer deliveries are in progress. Answer deliveries may finish in a different order.
@@ -478,12 +563,19 @@
 - Interrupt acts immediately without confirmation.
 - Task Detail opened from Inbox must not close after resolution while Inbox updates in the background.
 - Desktop attention includes workflow Questions, workflow Approvals, ordinary Session Questions and Approvals with a Desktop response surface, and executable Nodes interrupted by errors. It excludes user interruptions.
-- A focused window shows a persistent in-app attention notification. Selecting it opens Task Detail or Session Chat at the relevant attention item. Every notification can be closed regardless of duration. An ordinary Session prompt must not show a duplicate notification while its owning Session Chat and picker are already the focused destination.
-- An unfocused window attempts a system notification when available. Activation focuses the main window and opens the matching Task Detail or Session Chat target. Question notifications select the first unresolved Question in their batch. Approval and error-interruption notifications select their matching item.
+- Notifications must offer Automatic, Native, and In-app and default to Automatic. This setting must govern all attention alerts, including Task attention, Session prompts, Session turn-end alerts, and Session naming failures. This setting must not change ordinary action and error feedback.
+- In Automatic mode, a focused window must show a persistent in-app attention notification. An ordinary Session prompt must not show a duplicate notification while its owning Session Chat and picker are already the focused destination. An unfocused window must attempt a system notification when available.
+- Native mode must send native-capable attention alerts to the OS even when focused, without duplicate Sonners. In-app mode must deliver attention alerts as Sonners even when unfocused.
+- Selecting an in-app attention notification must open Task Detail or Session Chat at the relevant attention item. Every notification can be closed regardless of duration. System notification activation must focus the main window and open the matching Task Detail or Session Chat target. Question notifications must select the first unresolved Question in their batch. Approval and error-interruption notifications must select their matching item.
 - Notification batches are server-authoritative. Resolved notifications dismiss matching persistent in-app notifications. Notification delivery never changes Workflow state. Development failures fail immediately with diagnostics, while production proceeds without delivery.
 - Notification messages are optional structured context. Desktop owns and localizes fallback copy when a message is absent. The server never supplies fallback UI copy.
+- Desktop must receive global Session turn-end attention through the [Runtime Steering And Model Loop](runtime-steering-loop.md#turn-end-attention) contract, including for Sessions without an open Chat.
+- Desktop must deliver turn-end notifications according to the Notifications setting.
+- Selecting a turn-end notification must open its Session through ordinary Desktop Session navigation.
+- Turn-end system notifications must identify Kent as the app, use `Session ended: <name>` as the title, and show a plain-text preview of the turn-ending assistant final message as the body. Desktop must localize the copy and ellipsize the title and preview independently to at most 80 Unicode code points each.
+- Desktop must not run TUI client lifecycle hooks.
 
 ## Logs
 
-- The desktop log is stored under the Kent persistence root and is limited to 10 MB.
+- The Desktop log must use the fixed path `~/.kent/gui/desktop.log`, independent of KENT_PERSISTENCE_ROOT, and be limited to 10 MB.
 - By default, logs redact authentication headers, tokens, environment values, and request bodies.

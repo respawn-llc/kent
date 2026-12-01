@@ -43,12 +43,16 @@ const (
 	terminalDestinationRollback terminalDestination = "rollback"
 )
 
-func desiredOngoingOwnership(geometry terminalGeometry, destination terminalDestination) bool {
-	size := geometry.Size()
+func (g terminalGeometry) canRenderOwnedFrame() bool {
+	size := g.Size()
 	return size != nil &&
 		size.width >= 40 &&
-		size.height >= 10 &&
-		destination == terminalDestinationOngoing
+		size.height >= 10
+}
+
+func desiredOngoingOwnership(geometry terminalGeometry, destination terminalDestination) bool {
+	size := geometry.Size()
+	return size != nil && size.width >= 40 && size.height >= 4 && destination == terminalDestinationOngoing
 }
 
 type ownershipAppliedState struct {
@@ -98,6 +102,22 @@ func (m *uiModel) ensureOwnershipReconciler() *ongoingOwnershipReconciler {
 		m.ownershipReconciler.applied = &ownershipAppliedState{owned: true}
 	}
 	return m.ownershipReconciler
+}
+
+func (m *uiModel) adoptOngoingTranscriptOwnership() tea.Cmd {
+	if m == nil || m.ongoingTranscript == nil {
+		return nil
+	}
+	desired := desiredOngoingOwnership(m.terminalGeometry, terminalDestinationForSurface(m.surface()))
+	result, err := m.ongoingTranscript.SetNormalBufferOwned(desired)
+	if err != nil {
+		return m.handleOngoingSurfaceError(err)
+	}
+	reconciler := m.ensureOwnershipReconciler()
+	if reconciler != nil {
+		reconciler.applied = &ownershipAppliedState{owned: desired}
+	}
+	return m.handleOngoingResult(result)
 }
 
 func (m *uiModel) reconcileOngoingOwnership() tea.Cmd {

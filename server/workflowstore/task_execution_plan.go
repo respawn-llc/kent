@@ -33,6 +33,7 @@ type taskExecutionPlan struct {
 	approval        *workflow.PendingApproval
 	joinArrival     *sqlitegen.UpdateTaskActiveFanoutBranchArrivalParams
 	joinBefore      []sqlitegen.TaskActiveFanoutBranch
+	destination     *WorkflowRecord
 }
 
 type TaskStartPlan struct{ plan taskExecutionPlan }
@@ -120,8 +121,15 @@ func (s *Store) PlanTaskResume(ctx context.Context, taskID workflow.TaskID, refe
 	if err != nil {
 		return TaskResumePlan{}, err
 	}
-	if err := s.preflightInitialExecution(definition); err != nil {
-		return TaskResumePlan{}, err
+	executionNodes := make(map[workflow.NodeID]bool, len(selected))
+	for _, node := range selected {
+		executionNodes[node.Reference.NodeID] = true
+	}
+	validation := workflow.ValidateDefinition(definition, workflow.ValidationOptions{
+		Context: workflow.ValidationContextResume, RoleResolver: s.roleResolver, ExecutionNodes: executionNodes,
+	})
+	if validation.HasBlockingErrors() {
+		return TaskResumePlan{}, WorkflowValidationError{Diagnostics: validation.BlockingErrors()}
 	}
 	plan, err := s.planTaskExecution(ctx, task, record.Version, selected, selected, candidate)
 	return TaskResumePlan{plan: plan}, err
@@ -156,6 +164,15 @@ func (s *Store) PlanManualMove(ctx context.Context, prepared ManualMovePreparati
 		return ManualMovePlan{}, errors.New("workflow changed during Manual Move preparation")
 	}
 	plan := taskExecutionPlan{task: task, workflowVersion: record.Version, sources: current.currentNodes}
+	if !current.noOp {
+		_, destination, err := manualMoveDefinition(ctx, s.queries, task, current.request.TargetNodeID)
+		if err != nil {
+			return ManualMovePlan{}, err
+		}
+		if destination.ID != task.WorkflowID {
+			plan.destination = &destination
+		}
+	}
 	plan.sources, err = s.listTaskCurrentNodes(ctx, s.queries, prepared.request.TaskID)
 	if err != nil {
 		return ManualMovePlan{}, err
@@ -367,7 +384,7 @@ func (s *Store) commitTaskExecution(
 	var empty workflow.CurrentNodeMutationResult
 	var attention TaskAttentionResolution
 	if plan.task.ID == "" || len(plan.sources) == 0 ||
-		(len(plan.targets) == 0 && plan.completion == nil) {
+		(len(plan.targets) == 0 && plan.completion == nil && plan.joinArrival == nil) {
 		return empty, attention, errors.New("task execution plan is invalid")
 	}
 	lease, err := s.graphSaves.AcquireShared(ctx, plan.task.WorkflowID)
@@ -391,6 +408,15 @@ func (s *Store) commitTaskExecution(
 	task, err := s.validateTaskExecutionPlan(ctx, q, plan, action)
 	if err != nil {
 		return empty, attention, err
+	}
+	if plan.destination != nil {
+		_, destination, err := manualMoveDefinition(ctx, q, task, plan.targets[0].Reference.NodeID)
+		if err != nil {
+			return empty, attention, err
+		}
+		if destination.ID != plan.destination.ID || destination.Version != plan.destination.Version {
+			return empty, attention, errors.New("destination workflow changed after move preparation")
+		}
 	}
 	now := s.now().UTC()
 	if plan.executionTarget != nil {
@@ -458,6 +484,16 @@ func (s *Store) commitTaskExecution(
 	}
 	if action == taskExecutionMove || (plan.joinArrival != nil && len(targets) != 0) {
 		if _, err := q.DeleteTaskActiveFanout(ctx, task.ID); err != nil {
+			return empty, attention, err
+		}
+	}
+	if plan.destination != nil {
+		destination := plan.destination
+		link, err := q.GetActiveProjectWorkflowLinkByWorkflow(ctx, sqlitegen.GetActiveProjectWorkflowLinkByWorkflowParams{ProjectID: task.ProjectID, WorkflowID: destination.ID})
+		if err != nil {
+			return empty, attention, err
+		}
+		if err := q.MoveTaskToWorkflow(ctx, sqlitegen.MoveTaskToWorkflowParams{ID: task.ID, WorkflowRevisionSeen: destination.Version, ProjectWorkflowLinkID: link.ID}); err != nil {
 			return empty, attention, err
 		}
 	}
@@ -537,7 +573,7 @@ func (s *Store) validateTaskExecutionPlan(ctx context.Context, q *sqlitegen.Quer
 				return task, errors.New("current node is no longer interrupted")
 			}
 			if action == taskExecutionResume {
-				_, pending, err := currentNodePendingApprovalID(ctx, q, actual.Reference)
+				pending, err := currentNodeHasPendingApproval(ctx, q, actual.Reference)
 				if err != nil {
 					return task, err
 				}
@@ -546,7 +582,7 @@ func (s *Store) validateTaskExecutionPlan(ctx context.Context, q *sqlitegen.Quer
 				}
 			}
 			if action == taskExecutionComplete {
-				if _, pending, err := currentNodePendingApprovalID(ctx, q, actual.Reference); err != nil {
+				if pending, err := currentNodeHasPendingApproval(ctx, q, actual.Reference); err != nil {
 					return task, err
 				} else if pending {
 					return task, ErrCurrentNodePendingApproval

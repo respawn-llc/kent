@@ -1,3 +1,4 @@
+import { transcriptSource, type ChatTranscriptHandler } from "@/test-support/chat-runtime";
 import { render } from "@testing-library/react";
 import { vi } from "bun:test";
 import { MotionConfig } from "motion/react";
@@ -13,7 +14,11 @@ import {
 import type { ChatSettingsRead, InitialChatSettings } from "@/api";
 import { createTestServices, TestAppProviders, type TestAppServices } from "@/test-support/app-services";
 import { deferred, mainViewRead, target as sessionTarget, transcriptPage } from "@/test-support/chat-runtime";
-import { worktreeBrowserFixtureRoute, sessionSettingsSubscriptionRoute } from "@/test-support/api";
+import {
+  worktreeBrowserFixtureRoute,
+  workspaceWorktreeBrowserFixtureRoute,
+  sessionSettingsSubscriptionRoute,
+} from "@/test-support/api";
 import {
   ChatPromptPresenceProvider,
   SidebarRootContext,
@@ -22,7 +27,7 @@ import {
 } from "@/app-facade";
 import { createTestSidebarController, createTestSidebarShell } from "@/test-support/sidebar";
 import { ChatDestination, type ChatDestinationOpening } from "@/features/chat";
-import type { ChatTranscriptHandler, PromptAnswerBatchResponse } from "@/api";
+import type { PromptAnswerBatchResponse } from "@/api";
 
 const opening = {
   kind: "new_chat",
@@ -44,18 +49,14 @@ const baseline: InitialChatSettings = {
 };
 const catalog: Extract<ChatSettingsRead, { kind: "new_chat" }> = {
   kind: "new_chat",
-  initialSettings: baseline,
   catalog: {
+    initialAgentRole: baseline.agentRole,
     choices: [
       {
         agent: {
           role: "default",
           model: "local",
           thinking: "none",
-          tools: [],
-          customSystemPrompt: false,
-          customCapabilities: false,
-          agentCallable: true,
         },
         baseline,
         supervisor: { value: "edits", baseline: "edits", editability: { kind: "editable" } },
@@ -134,7 +135,7 @@ function renderDestination(
     </RouterContextProvider>,
     { reactStrictMode: true },
   );
-  return { unmount: view.unmount, router };
+  return { unmount: view.unmount, container: view.container, router };
 }
 
 function sessionWithPrompts(
@@ -143,7 +144,11 @@ function sessionWithPrompts(
   contextualContent?: ReactNode,
   skipAnimations = true,
 ) {
-  const services = createTestServices([worktreeBrowserFixtureRoute(), sessionSettingsSubscriptionRoute()]);
+  const services = createTestServices([
+    worktreeBrowserFixtureRoute(),
+    workspaceWorktreeBrowserFixtureRoute(),
+    sessionSettingsSubscriptionRoute(),
+  ]);
   const settings = vi.spyOn(services.api.chat, "getSettings").mockResolvedValue(sessionSettingsRead());
   vi.spyOn(services.api.chat, "getDraft").mockResolvedValue({ input: "", protectedInput: null });
   vi.spyOn(services.api.chat, "persistDraft").mockResolvedValue();
@@ -151,10 +156,12 @@ function sessionWithPrompts(
   vi.spyOn(services.api.chat, "getTranscriptPage").mockResolvedValue(transcriptPage(null));
   const pending = vi.spyOn(services.api.chat, "listPendingWork").mockResolvedValue({ items: [] });
   const handlers: ChatTranscriptHandler[] = [];
-  vi.spyOn(services.api.chat, "subscribeTranscript").mockImplementation((_target, handler) => {
-    handlers.push(handler);
-    return { close: vi.fn() };
-  });
+  vi.spyOn(services.api.chat, "subscribeTranscript").mockImplementation(() =>
+    transcriptSource((handler) => {
+      handlers.push(handler);
+      return { close: vi.fn() };
+    }),
+  );
   const response = deferred<PromptAnswerBatchResponse>();
   const answer = vi.spyOn(services.api.chat, "answerPromptBatch").mockReturnValue(response.promise);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

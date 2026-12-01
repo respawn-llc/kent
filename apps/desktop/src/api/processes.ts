@@ -1,3 +1,8 @@
+import type { ChatProjectTarget, ChatSessionTarget } from "./chatTypes";
+
+export type ProcessScope =
+  (Readonly<{ kind: "project" }> & ChatProjectTarget) | (Readonly<{ kind: "session" }> & ChatSessionTarget);
+
 export type DesktopProcess = Readonly<{
   id: string;
   state: string;
@@ -8,7 +13,6 @@ export type DesktopProcess = Readonly<{
   exitCode: number | null;
   recentOutput: string;
   running: boolean;
-  backgrounded: boolean;
   killRequested: boolean;
 }>;
 

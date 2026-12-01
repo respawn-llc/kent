@@ -15,17 +15,17 @@ import (
 
 	"golang.org/x/net/websocket"
 
+	"core/internal/testharness/chatfixture"
 	"core/internal/testharness/requestfixture"
 	"core/internal/testharness/testsetup"
-	"core/server/auth"
+	"core/server/authmanager"
 	serverbootstrap "core/server/bootstrap"
 	"core/server/chatmutation"
 	"core/server/core"
-	"core/server/metadata"
+	"core/server/operation"
 	"core/server/promptcommands"
 	"core/server/runtimecontrol"
-	"core/server/session"
-	"core/server/sessionruntime"
+	"core/server/sessionstore"
 
 	"core/shared/apicontract"
 	remoteclient "core/shared/client"
@@ -34,7 +34,6 @@ import (
 	authpb "core/shared/protoapi/gen/kent/api/auth"
 	chatpb "core/shared/protoapi/gen/kent/api/chat"
 	chatsettingspb "core/shared/protoapi/gen/kent/api/chat_settings"
-	chatshellpb "core/shared/protoapi/gen/kent/api/chat_shell"
 	connectionpb "core/shared/protoapi/gen/kent/api/connection"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
@@ -51,7 +50,6 @@ import (
 	"core/shared/runtimeinput"
 	"core/shared/serverapi"
 	"core/shared/sessioncontract"
-	"core/shared/textutil"
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -95,7 +93,7 @@ type gatewayChatLifecyclePlanner struct{}
 func (p gatewayChatLifecyclePlanner) Open(
 	context.Context,
 	runtimeids.SessionID,
-	*serverapi.SessionRuntimePreparationOptions,
+	*serverapi.RunPromptOverrides,
 ) error {
 	return nil
 }
@@ -149,12 +147,8 @@ type gatewayChatAuthorizationService struct {
 	sessionID string
 }
 
-func (gatewayChatAuthorizationService) SubmitUserShellCommand(context.Context, *chatshellpb.ShellCommandRequest) error {
-	panic("unexpected shell command")
-}
-
-func (gatewayChatLifecycleAdmission) AdmitUserShellCommand(context.Context, runtimeids.SessionID, string) error {
-	panic("unexpected shell command")
+func (gatewayChatLifecycleAdmission) AdmitChatShellInput(context.Context, runtimeids.SessionID, runtimeids.QueueItemID, runtimeinput.ShellCommand, runtimeinput.PendingWorkLane) (serverapi.ChatInputAdmissionResult, error) {
+	panic("unexpected Shell admission")
 }
 
 func (s gatewayChatAuthorizationService) Steer(
@@ -303,7 +297,7 @@ func TestGatewayDisconnectStopsDeliveryWithoutCancelingChatOperation(t *testing.
 	if err != nil {
 		t.Fatalf("parse Session ID: %v", err)
 	}
-	owner := chatmutation.NewOperationOwner()
+	owner := operation.NewOperationOwner()
 	t.Cleanup(func() { _ = owner.Close() })
 	resolver := &gatewayChatLifecycleResolver{
 		started: make(chan context.Context, 1),
@@ -394,13 +388,6 @@ func gatewaySessionExecutionTarget(t *testing.T, conn *websocket.Conn, requestID
 		&response,
 	)
 	return response.GetSuccess().GetMainView().GetSession().GetExecutionTarget()
-}
-
-func registerGatewayWorkspace(t *testing.T, workspace string) {
-	t.Helper()
-	configureGatewayTestServerPort(t)
-	resolved := resolveGatewayTestConfig(t, workspace)
-	registerGatewayTestBinding(t, resolved.Config)
 }
 
 func configureGatewayTestServerPort(t *testing.T) {
@@ -506,7 +493,7 @@ func TestNewGatewayRejectsTypedNilDependencies(t *testing.T) {
 func newGatewayTestAuthSupport(t *testing.T, root string, ready bool) serverbootstrap.AuthSupport {
 	t.Helper()
 	store := auth.NewMemoryStore(auth.EmptyState())
-	authSupport, err := serverbootstrap.BuildAuthSupport(t.Context(), root, store, nil, nil)
+	authSupport, err := serverbootstrap.BuildAuthSupport(t.Context(), root, store, nil)
 	if err != nil {
 		t.Fatalf("BuildAuthSupport: %v", err)
 	}
@@ -522,87 +509,13 @@ func newGatewayTestAuthSupport(t *testing.T, root string, ready bool) serverboot
 
 func activateGatewayController(t *testing.T, appCore *core.Core, sessionID string) {
 	t.Helper()
-	settings := appCore.Config().Settings
-	if strings.TrimSpace(settings.Model) == "" {
-		settings.Model = "gpt-6-sol"
-	}
-	settings = testsetup.WriteProviderSettings(t, appCore.Config().PersistenceRoot, settings)
-	err := appCore.SessionRuntimeClient().ActivateSessionRuntime(context.Background(), serverapi.SessionRuntimeActivateRequest{
-		SessionID: requestfixture.SessionID(t, strings.TrimSpace(sessionID)), SessionRuntimePreparationOptions: serverapi.SessionRuntimePreparationOptions{ActiveSettings: settings,
-			QuestionsEnabled:      textutil.Value(true),
-			AutoCompactionEnabled: textutil.Value(true),
-			Source:                appCore.Config().Source},
-	})
-	if err != nil {
-		t.Fatalf("ActivateSessionRuntime: %v", err)
-	}
-}
-
-func gatewayRuntimeActivateRequest(appCore *core.Core, sessionID string) serverapi.SessionRuntimeActivateRequest {
-	id, err := runtimeids.ParseSessionID(strings.TrimSpace(sessionID))
-	if err != nil {
-		panic(err)
-	}
-	settings := appCore.Config().Settings
-	if strings.TrimSpace(settings.Model) == "" {
-		settings.Model = "gpt-6-sol"
-	}
-	settings = testsetup.ProviderSettings(settings)
-	return serverapi.SessionRuntimeActivateRequest{
-		SessionID: id, SessionRuntimePreparationOptions: serverapi.SessionRuntimePreparationOptions{ActiveSettings: settings,
-			QuestionsEnabled:      textutil.Value(true),
-			AutoCompactionEnabled: textutil.Value(true),
-			Source:                appCore.Config().Source},
-	}
+	testsetup.WriteProviderSettings(t, appCore.Config().PersistenceRoot, appCore.Config().Settings)
+	chatfixture.OpenRuntime(t, appCore.ChatMutationClient(), appCore.SessionTranscriptClient(), sessionID)
 }
 
 func waitForGatewayCondition(t *testing.T, label string, condition func() bool) {
 	t.Helper()
 	testsetup.RequireUntil(t, time.Now().Add(3*time.Second), 10*time.Millisecond, condition, "timed out waiting for %s", label)
-}
-
-type gatewayRuntimeClientOverride struct {
-	*core.Core
-	runtimeClient apicontract.SessionRuntimeService
-}
-
-func (d *gatewayRuntimeClientOverride) SessionRuntimeClient() apicontract.SessionRuntimeService {
-	return d.runtimeClient
-}
-
-type closedAuthoritySessionRuntimeClient struct {
-	apicontract.SessionRuntimeService
-}
-
-func (closedAuthoritySessionRuntimeClient) ActivateSessionRuntime(
-	context.Context,
-	serverapi.SessionRuntimeActivateRequest,
-) error {
-	return sessionruntime.ErrAuthorityClosed
-}
-
-func TestGatewayActivationTransportsClosedAuthorityAsRuntimeUnavailable(t *testing.T) {
-	appCore, _ := newGatewayTestCore(t, true, true)
-	defer func() { _ = appCore.Close() }()
-	store := createGatewayAuthoritativeSession(t, appCore)
-
-	runtimeClient := closedAuthoritySessionRuntimeClient{SessionRuntimeService: appCore.SessionRuntimeClient()}
-	gateway, err := NewGateway(&gatewayRuntimeClientOverride{Core: appCore, runtimeClient: runtimeClient}, gatewayTestIdentity())
-	if err != nil {
-		t.Fatalf("NewGateway: %v", err)
-	}
-	server := httptest.NewServer(gateway.Handler())
-	defer server.Close()
-	remote, err := remoteclient.DialRemoteURL(t.Context(), "ws"+server.URL[len("http"):])
-	if err != nil {
-		t.Fatalf("DialRemoteURL: %v", err)
-	}
-	defer func() { _ = remote.Close() }()
-
-	err = remote.ActivateSessionRuntime(t.Context(), gatewayRuntimeActivateRequest(appCore, store.Meta().SessionID))
-	if !errors.Is(err, serverapi.ErrRuntimeUnavailable) {
-		t.Fatalf("activation error = %v, want runtime unavailable", err)
-	}
 }
 
 func TestGatewayDisconnectKeepsRuntimeAvailable(t *testing.T) {
@@ -617,10 +530,7 @@ func TestGatewayDisconnectKeepsRuntimeAvailable(t *testing.T) {
 	store := createGatewayAuthoritativeSession(t, appCore)
 
 	first := dialGatewayRemote(t, server)
-	err = first.ActivateSessionRuntime(t.Context(), gatewayRuntimeActivateRequest(appCore, store.Meta().SessionID))
-	if err != nil {
-		t.Fatal(err)
-	}
+	chatfixture.OpenRuntime(t, first, first, store.Meta().SessionID)
 	if err := first.Close(); err != nil {
 		t.Fatalf("close first gateway connection: %v", err)
 	}
@@ -1056,14 +966,10 @@ func TestGatewayRejectsSessionAccessOutsideAttachedProject(t *testing.T) {
 	configureGatewayTestServerPort(t)
 
 	resolvedA := resolveGatewayTestConfig(t, workspaceA)
-	bindingA := registerGatewayTestBinding(t, resolvedA.Config)
+	metadataStore := testsetup.OpenStore(t, resolvedA.Config.PersistenceRoot)
+	bindingA := registerGatewayTestBinding(t, metadataStore, resolvedA.Config)
 	resolvedB := resolveGatewayTestConfig(t, workspaceB)
-	bindingB := registerGatewayTestBinding(t, resolvedB.Config)
-	metadataStore, err := metadata.Open(resolvedA.Config.PersistenceRoot)
-	if err != nil {
-		t.Fatalf("metadata.Open: %v", err)
-	}
-	defer func() { _ = metadataStore.Close() }()
+	bindingB := registerGatewayTestBinding(t, metadataStore, resolvedB.Config)
 	foreignSession, err := session.Create(
 		filepath.Join(filepath.Join(resolvedB.Config.PersistenceRoot, "projects"), bindingB.ProjectID, "sessions"),
 		"workspace-b",
@@ -1090,7 +996,7 @@ func TestGatewayRejectsSessionAccessOutsideAttachedProject(t *testing.T) {
 	}
 	_ = opened
 
-	_, server := newGatewayTestServerForConfig(t, resolvedA.Config)
+	_, server := newGatewayTestServerForConfig(t, resolvedA.Config, metadataStore)
 
 	remote, err := remoteclient.DialRemoteURLForProject(context.Background(), "ws"+server.URL[len("http"):], bindingA.ProjectID)
 	if err != nil {
@@ -1240,14 +1146,10 @@ func TestGatewayAllowsUnscopedSessionRetargetOutsideServerDefaultProject(t *test
 	configureGatewayTestServerPort(t)
 
 	resolvedA := resolveGatewayTestConfig(t, workspaceA)
-	bindingA := registerGatewayTestBinding(t, resolvedA.Config)
+	metadataStore := testsetup.OpenStore(t, resolvedA.Config.PersistenceRoot)
+	bindingA := registerGatewayTestBinding(t, metadataStore, resolvedA.Config)
 	resolvedB := resolveGatewayTestConfig(t, workspaceB)
-	bindingB := registerGatewayTestBinding(t, resolvedB.Config)
-	metadataStore, err := metadata.Open(resolvedA.Config.PersistenceRoot)
-	if err != nil {
-		t.Fatalf("metadata.Open: %v", err)
-	}
-	defer func() { _ = metadataStore.Close() }()
+	bindingB := registerGatewayTestBinding(t, metadataStore, resolvedB.Config)
 	foreignSession, err := session.Create(
 		filepath.Join(filepath.Join(resolvedB.Config.PersistenceRoot, "projects"), bindingB.ProjectID, "sessions"),
 		"workspace-b",
@@ -1266,7 +1168,9 @@ func TestGatewayAllowsUnscopedSessionRetargetOutsideServerDefaultProject(t *test
 		t.Fatalf("BuildShellManager: %v", err)
 	}
 	defer func() { _ = background.Close() }()
-	appCore, err := core.New(resolvedA.Config, authSupport, background)
+	appCore, err := core.NewWithContextOptions(t.Context(), resolvedA.Config, authSupport, background, core.Options{
+		MetadataStore: metadataStore,
+	})
 	if err != nil {
 		t.Fatalf("core.New: %v", err)
 	}
@@ -1287,14 +1191,12 @@ func TestGatewayAllowsOptionalSessionLifecycleRequestsWithoutSessionID(t *testin
 	home := t.TempDir()
 	workspace := t.TempDir()
 	t.Setenv("HOME", home)
-	registerGatewayWorkspace(t, workspace)
+	configureGatewayTestServerPort(t)
 
 	resolved := resolveGatewayTestConfig(t, workspace)
-	binding, err := metadata.ResolveBinding(context.Background(), resolved.Config.PersistenceRoot, resolved.Config.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("ResolveBinding: %v", err)
-	}
-	_, server := newGatewayTestServerForConfig(t, resolved.Config)
+	metadataStore := testsetup.OpenStore(t, resolved.Config.PersistenceRoot)
+	binding := registerGatewayTestBinding(t, metadataStore, resolved.Config)
+	_, server := newGatewayTestServerForConfig(t, resolved.Config, metadataStore)
 
 	remote, err := remoteclient.DialRemoteURLForProject(context.Background(), "ws"+server.URL[len("http"):], binding.ProjectID)
 	if err != nil {
@@ -1383,11 +1285,12 @@ func TestGatewayProjectReattachClearsStaleSessionAttachment(t *testing.T) {
 	configureGatewayTestServerPort(t)
 
 	resolvedA := resolveGatewayTestConfig(t, workspaceA)
-	bindingA := registerGatewayTestBinding(t, resolvedA.Config)
+	metadataStore := testsetup.OpenStore(t, resolvedA.Config.PersistenceRoot)
+	bindingA := registerGatewayTestBinding(t, metadataStore, resolvedA.Config)
 	resolvedB := resolveGatewayTestConfig(t, workspaceB)
-	bindingB := registerGatewayTestBinding(t, resolvedB.Config)
+	bindingB := registerGatewayTestBinding(t, metadataStore, resolvedB.Config)
 
-	appCore, server := newGatewayTestServerForConfig(t, resolvedA.Config)
+	appCore, server := newGatewayTestServerForConfig(t, resolvedA.Config, metadataStore)
 	storeA := createGatewayAuthoritativeSession(t, appCore)
 
 	conn := dialGateway(t, server)
@@ -1413,10 +1316,11 @@ func TestGatewayPreservesAttachProjectWorkspaceNotRegistered(t *testing.T) {
 	configureGatewayTestServerPort(t)
 
 	resolvedA := resolveGatewayTestConfig(t, workspaceA)
-	bindingA := registerGatewayTestBinding(t, resolvedA.Config)
+	metadataStore := testsetup.OpenStore(t, resolvedA.Config.PersistenceRoot)
+	bindingA := registerGatewayTestBinding(t, metadataStore, resolvedA.Config)
 	resolvedB := resolveGatewayTestConfig(t, workspaceB)
 
-	_, server := newGatewayTestServerForConfig(t, resolvedA.Config)
+	_, server := newGatewayTestServerForConfig(t, resolvedA.Config, metadataStore)
 
 	conn := dialGateway(t, server)
 	defer func() { _ = conn.Close() }()

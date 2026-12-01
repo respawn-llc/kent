@@ -12,8 +12,10 @@ import {
   type ProjectContentTab,
   useSessionChatCatalogReturn,
   useAppNavigation,
-  readLastProjectRoute,
+  projectOpeningTab,
+  useDesktopSettings,
   writeLastProjectContentTab,
+  useStatusController,
 } from "@/app-facade";
 import {
   directionalBoundary,
@@ -64,18 +66,20 @@ function ProjectContentTabs({
 }>) {
   const navigation = useAppNavigation();
   const { t } = useTranslation();
+  const { push } = useStatusController();
+  const { storageNamespace } = useAppServices();
+  const settings = useDesktopSettings();
   const [tab, setTab] = useState<ProjectContentTab>(() => {
-    if (catalogReturn === "main") return "sessions";
-    if (catalogReturn === "subagent") return "subagents";
-    const lastProjectRoute = readLastProjectRoute();
-    if (lastProjectRoute?.kind === "home_project" && lastProjectRoute.projectId === projectID) {
-      return lastProjectRoute.contentTab;
-    }
-    return "tasks";
+    return projectOpeningTab(
+      storageNamespace,
+      projectID,
+      settings.saved.projectOpening,
+      catalogReturn === "main" ? "sessions" : catalogReturn === "subagent" ? "subagents" : null,
+    );
   });
   useEffect(() => {
-    writeLastProjectContentTab(projectID, tab);
-  }, [projectID, tab]);
+    writeLastProjectContentTab(storageNamespace, projectID, tab);
+  }, [storageNamespace, projectID, tab]);
   const mainSessionsQuery = useHomeSessionPages(projectID, "main", tab === "sessions");
   const subagentSessionsQuery = useHomeSessionPages(projectID, "subagent", tab === "subagents");
 
@@ -94,7 +98,14 @@ function ProjectContentTabs({
                 ariaLabel: t("chat.newChat"),
                 children: <Plus size={14} />,
                 onClick: () => {
-                  void navigation.openNewChat(projectID);
+                  void navigation.openNewChat(projectID).catch((error: unknown) => {
+                    push({
+                      id: "new-chat-navigation-error",
+                      tone: "danger",
+                      title: t("states.error"),
+                      body: errorMessage(error),
+                    });
+                  });
                 },
               },
             },
@@ -156,7 +167,6 @@ function SessionList({
   const initialBoundary = directionalBoundary({
     failed: query.isError,
     loading: query.isPending,
-    loadingLabel: t("states.loading"),
     message: query.isError ? errorMessage(query.error) : "",
     onRetry: () => {
       query.refetch();
@@ -182,7 +192,6 @@ function SessionList({
       hasNextPage={query.hasNextPage}
       isFetchingNextPage={query.isFetchingNextPage}
       items={sessions}
-      loadingLabel={t("app.loadingMore")}
       onLoadMore={() => {
         query.fetchNextPage();
       }}
@@ -216,7 +225,7 @@ function SessionCatalogRow({
 }>) {
   const { t } = useTranslation();
   const nativeChat = useNativeChatOpening();
-  const title = sessionDisplayTitle(session, (id) => t("home.subagentTitle", { id }));
+  const title = sessionDisplayTitle({ ...session, category }, (id) => t("home.subagentTitle", { id }));
   const pending = nativeChat.pendingSessionID === session.id;
   const target = { projectID, sessionID: session.id };
   return (

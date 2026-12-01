@@ -1,4 +1,5 @@
 import type { AttentionNotificationLifecycle } from "./attentionNotifications";
+import type { SpeechAvailable } from "./speech";
 import type * as Stream from "effect/Stream";
 import type { ProjectObservation } from "./projectEvents";
 import type {
@@ -46,6 +47,7 @@ import type {
   TaskApproveResponse,
   TaskComment,
   TaskDetail,
+  TaskDeleteResponse,
   TaskDependencyDirection,
   TaskDependencyListResponse,
   TaskDependencyMutationResponse,
@@ -82,7 +84,6 @@ import type {
   CreateSuccess,
   CreateTargetResolveSuccess,
   DeleteSuccess,
-  ListSuccessValid as ListSuccess,
   ScheduledAcknowledgement,
   SelectorResolveSuccessValid as SelectorResolveSuccess,
   StatusSuccess,
@@ -90,9 +91,8 @@ import type {
 import type { WorkflowProjectEventHandler } from "./workflowProjectEvents";
 import type { TaskSearchInput, TaskSearchResponse } from "./taskSearch";
 import type { ChatApi } from "./chat";
-import type { ChatSessionTarget } from "./chatTypes";
 import type { PendingPrompt } from "./promptModels";
-import type { DesktopProcess, ProcessObservationError } from "./processes";
+import type { DesktopProcess, ProcessObservationError, ProcessScope } from "./processes";
 import type { SubscriptionConnection, SubscriptionBinding, SubscriptionUsage } from "./subscriptionUsage";
 
 export type ApiSubscription = Readonly<{
@@ -100,14 +100,13 @@ export type ApiSubscription = Readonly<{
 }>;
 
 export interface ApiService {
+  speechAvailability(): Promise<SpeechAvailable | null>;
   getSubscriptionConnections(): Promise<readonly SubscriptionConnection[]>;
   getSubscriptionBinding(sessionID: string): Promise<SubscriptionBinding | null>;
   getSubscriptionUsage(connectionID: string): Promise<SubscriptionUsage | null>;
   readonly chat: ChatApi;
 
-  observeProcesses(
-    target: ChatSessionTarget,
-  ): Stream.Stream<readonly DesktopProcess[], ProcessObservationError>;
+  observeProcesses(target: ProcessScope): Stream.Stream<readonly DesktopProcess[], ProcessObservationError>;
   killProcess(processID: string): Promise<void>;
   getReadiness(): Promise<ServerReadiness>;
   listProjects(pageToken: string | null): Promise<ProjectPage>;
@@ -125,11 +124,7 @@ export interface ApiService {
     workspaceRoot: string,
   ): Promise<ProjectMutationBinding>;
   attachWorkspace(projectID: string, workspaceRoot: string): Promise<ProjectWorkspaceAttachResponse>;
-  updateProject(
-    projectID: string,
-    displayName: string,
-    projectKey?: string,
-  ): Promise<ProjectMutationResponse>;
+  updateProject(projectID: string, displayName: string, projectKey?: string): Promise<void>;
   setDefaultWorkspace(projectID: string, workspaceID: string): Promise<ProjectMutationResponse>;
   unlinkWorkspace(projectID: string, workspaceID: string): Promise<WorkspaceUnlinkResponse>;
   deleteProject(projectID: string): Promise<ProjectDeleteResponse>;
@@ -150,7 +145,7 @@ export interface ApiService {
   createWorkflow(input: WorkflowCreateInput): Promise<WorkflowRecord>;
   createAndLinkWorkflowToProject(
     input: WorkflowCreateAndLinkInput,
-  ): Promise<Readonly<{ workflow: WorkflowRecord; link: ProjectWorkflowLink }>>;
+  ): Promise<Readonly<{ workflow: WorkflowRecord }>>;
   linkWorkflowToProject(input: WorkflowProjectLinkInput): Promise<ProjectWorkflowLink>;
   validateWorkflow(
     workflowID: string,
@@ -186,7 +181,7 @@ export interface ApiService {
   interruptTask(taskID: string, sessionID?: string): Promise<void>;
   resumeTask(input: TaskResumeInput): Promise<TaskResumeResponse>;
   approveApproval(approvalID: string): Promise<TaskApproveResponse>;
-  deleteTask(taskID: string): Promise<void>;
+  deleteTask(taskID: string): Promise<TaskDeleteResponse>;
   getTask(taskID: string): Promise<TaskDetail>;
   listTaskActivity(taskID: string, offset: number): Promise<ActivityPage>;
   listTaskComments(taskID: string, offset: number): Promise<CommentPage>;
@@ -202,17 +197,23 @@ export interface ApiService {
     reportOverflow: () => Promise<void>,
   ): Stream.Stream<AttentionNotificationLifecycle>;
   getWorktreeStatus(sessionID: string): Promise<StatusSuccess>;
-  listWorktrees(sessionID: string): Promise<ListSuccess>;
+  listWorktrees(scope: worktree.WorktreeScope): Promise<worktree.WorktreeList>;
   resolveWorktreeSelector(sessionID: string, selector: string): Promise<SelectorResolveSuccess>;
-  resolveWorktreeCreateTarget(sessionID: string, target: string): Promise<CreateTargetResolveSuccess>;
-  previewWorktreeDelete(sessionID: string, selector: string): Promise<worktree.WorktreeDeletePreview>;
+  resolveWorktreeCreateTarget(
+    scope: worktree.WorktreeScope,
+    target: string,
+  ): Promise<CreateTargetResolveSuccess>;
+  previewWorktreeDelete(
+    scope: worktree.WorktreeScope,
+    selector: string,
+  ): Promise<worktree.WorktreeDeletePreview>;
   createWorktree(input: worktree.WorktreeCreateInput): Promise<CreateSuccess>;
   switchWorktree(
     sessionID: string,
     operation: worktree.WorktreeTransition,
   ): Promise<ScheduledAcknowledgement>;
   deleteWorktree(
-    sessionID: string,
+    scope: worktree.WorktreeScope,
     preview: worktree.WorktreeDeletePreview,
     confirmation: worktree.WorktreeDeleteConfirmationChoice,
   ): Promise<DeleteSuccess>;

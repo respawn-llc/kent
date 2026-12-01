@@ -4,10 +4,54 @@ import { chatSettingsEnglish } from "./chatSettingsEn";
 import { chatEnglish } from "./chatEn";
 import { chatGoalEnglish } from "./chatGoalEn";
 import { executionTargetEnglish } from "./executionTargetEn";
+import { speechEnglish } from "./speechEn";
 import { subscriptionUsageEnglish } from "./subscriptionUsageEn";
 
 export const englishResources = {
   translation: {
+    settings: {
+      title: "Settings",
+      readFailed: "Could not read Desktop settings",
+      restartRequired: "Restart Kent to apply these settings.",
+      restart: "Restart",
+      connection: "Server connection",
+      serverAddress: "Server WebSocket address",
+      invalidAddress: "Enter a complete ws:// or wss:// server address.",
+      connect: "Connect",
+      saveConnection: "Save connection",
+      appearance: "Appearance",
+      general: "General",
+      help: {
+        connection: "Save, then restart Kent to connect to this server.",
+        connect: "Saves this address and tries connecting once.",
+        notifications:
+          "Choose Native for OS alerts, In-app for Kent alerts, or Automatic to use OS alerts when Kent is unfocused.",
+        projectOpening: "Last used restores each Project’s previous tab. Unseen Projects open Tasks.",
+        lowPower: "Restart to disable all blur, window transparency, and animations.",
+        transparency: "Restart to apply. Turning this off keeps in-window blur.",
+        reducedMotion: "Your system’s reduced-motion setting still applies when this is off.",
+      },
+      overridden: "Low-power mode overrides this",
+      serverConfig: "Server configuration",
+      open: "Open",
+      configUnavailable: "This configuration file is not available on this device.",
+      theme: "Theme",
+      system: "System",
+      light: "Light",
+      dark: "Dark",
+      lowPower: "Low-power mode",
+      transparency: "Transparency",
+      reducedMotion: "Reduced motion",
+      notifications: "Notifications",
+      automatic: "Automatic",
+      native: "Native",
+      inApp: "In-app",
+      projectOpening: "Project opening",
+      lastUsed: "Last used",
+      tasks: "Tasks",
+      sessions: "Sessions",
+    },
+    speech: speechEnglish,
     subscriptionUsage: subscriptionUsageEnglish,
     chatComposer: chatComposerEnglish,
     chatSettings: chatSettingsEnglish,
@@ -23,8 +67,7 @@ export const englishResources = {
       backHome: "Back to Home",
       update: {
         available: "Update",
-        installing: "Updating…",
-        installingPercent: "Updating… {{percent}}%",
+        progressPercent: "{{percent}}%",
         retry: "Retry",
         installAria: "Install the available update and restart",
         dismiss: "Not now",
@@ -42,9 +85,9 @@ export const englishResources = {
       fileOpenFailed: "Could not open the file",
       inboxPrevious: "Previous inbox item",
       inboxNext: "Next inbox item",
-      invalidNativeDialogTitle: "Invalid native dialog",
+      invalidNativeDialogTitle: "Invalid window",
       invalidNativeDialogBody:
-        "This dialog link is missing required delete context. Close it and try again from the main window.",
+        "This window link is missing required context. Close it and try again from the main window.",
       resizeSidebar: "Resize sidebar",
       cancel: "Cancel",
       continue: "Continue",
@@ -52,8 +95,8 @@ export const englishResources = {
       retry: "Try again",
       collapse: "Collapse",
       expand: "Expand",
-      loadingMore: "Loading more",
       attention: {
+        sessionEnded: "Session ended: {{name}}",
         sessionNamingFailed: "Session naming failed",
         sessionNamingFailureHelp: "You can name this session manually. Check the server logs for details.",
         listenerFailed: "Live attention updates stopped",
@@ -86,11 +129,10 @@ export const englishResources = {
       edit: "Edit in a new Session",
       editFailed: "Could not create an edited Session.",
       editUnknownFailure: "Could not create an edited Session ({{code}}).",
-      editFailureRecovery:
-        "Your draft is unchanged. Try Edit again. If it keeps failing, report these details:\n\n{{diagnostic}}",
       reviewerSuggestions_one: "Supervisor made {{count}} suggestion",
       reviewerSuggestions_other: "Supervisor made {{count}} suggestions",
       notice: {
+        idleResumeReminder: "Resumed session reminder",
         thinkingSet: "Thinking set: {{effort}}",
         cacheMiss: "Cache miss: {{reason}}",
         cacheMissWithTokens: "Cache miss: {{reason}}, -{{tokens}} tokens",
@@ -166,7 +208,6 @@ export const englishResources = {
       title: "Search tasks",
       input: "Search tasks",
       results: "Task search results",
-      searching: "Searching tasks",
       failed: "Task search failed.",
       loadMoreFailed: "More search results could not be loaded.",
       commentHit: "Comment match",
@@ -174,8 +215,6 @@ export const englishResources = {
       moreHits_other: "{{count}} more hits",
     },
     startup: {
-      loadingTitle: "Connecting to Kent service",
-      loadingBody: "Checking readiness and authentication state.",
       readyTitle: "Kent service ready",
       errorTitle: "Startup blocked",
       updateTitle: "Update Kent",
@@ -183,6 +222,8 @@ export const englishResources = {
       unknownBody: "Check local GUI logs and retry after the service is healthy.",
       unknownFailure: "Unknown startup failure",
       readinessFailed: "Readiness check failed.",
+      readFailureHelp:
+        "Kent could not check whether the server is ready. Try again. If it keeps failing, check the server logs and include the details below when reporting the problem.",
       clientProtocol: "Client protocol {{protocol}}.",
       serverProtocol: "Server protocol {{protocol}}.",
       updateSameBuild: "Update Kent CLI/service and desktop app from the same build.",
@@ -209,13 +250,9 @@ export const englishResources = {
       chooseWorkspace: "Choose workspace",
       workspacePickerError: "Workspace picker failed",
       workspacePlanError: "Workspace check failed",
-      projectCreateWindowError: "Project creation window failed",
-      projectCreationObservationOverflow:
-        "Project creation notifications stopped because too many events arrived.",
       workspaceSelectionRequired: "Choose an existing project",
       workspaceSelectionRequiredBody:
         "This workspace is already linked to Kent projects. Open one from the project list instead of creating another.",
-      boundWorkspace: "Workspace already belongs to a project. Opening existing project.",
       unboundWorkspace: "Workspace is unbound. Create a project before opening board.",
       noAttentionBody: "Blocked tasks and approvals will appear here.",
       primaryWorkspace: "Primary workspace",
@@ -264,7 +301,6 @@ export const englishResources = {
     chat: { ...chatEnglish, goal: chatGoalEnglish },
     projectEdit: {
       title: "Project",
-      loadingTitle: "Loading project",
       missingProject: "Project edit data is unavailable.",
       back: "Back",
       name: "Name",
@@ -281,6 +317,7 @@ export const englishResources = {
       attachWorkspace: "Attach workspace",
       chooseWorkspace: "Choose workspace to attach",
       noWorkspaces: "No workspaces linked to this project.",
+      workspaceCatalogLoadFailed: "Could not load workspaces. Try again.",
       filesStayOnDisk: "Files stay on disk",
       workspaceAlreadyLinked: "Workspace is already linked to this project.",
       workspaceAttached: "Workspace linked.",
@@ -288,6 +325,24 @@ export const englishResources = {
       projectSaved: "Project saved.",
       defaultWorkspaceSaved: "Default workspace saved.",
       workspaceUnlinkBlocked: "Workspace cannot be unlinked yet.",
+      workspaceUnlinkBlockers: {
+        defaultWorkspace:
+          "This is the Project's default Workspace. Set another attached Workspace as default, then retry.",
+        activeSessions:
+          "Active Sessions use this Workspace ({{count}}). Stop active runs or rebind the Sessions to another Workspace, then retry.",
+        nonTerminalTasks:
+          "Non-terminal Tasks use this Workspace ({{count}}). Move editable Backlog Tasks to another source Workspace; complete, manually move, or delete dependent Tasks, then retry.",
+        executableCurrentNodes:
+          "Tasks with executable Current Nodes use this Workspace ({{count}}). Stop execution, then move, complete, or delete those Tasks before retrying.",
+        managedOwnedWorktrees:
+          "Managed Worktrees depend on this Workspace ({{count}}). Delete the Worktrees or their owning quiescent Tasks, then retry.",
+        missingHistorySnapshot:
+          "Historical references without saved Workspace details remain ({{count}}). Re-save an editable Task's source Workspace; if that history cannot be edited, keep this Workspace attached and report the issue.",
+        unknown:
+          "Workspace unlink is blocked by an unfamiliar reason ({{code}}). Update Desktop and server together, then retry.",
+        unknownCount:
+          "Workspace unlink is blocked by an unfamiliar reason ({{code}}; reported count {{count}}). Update Desktop and server together, then retry.",
+      },
       unlinkWorkspace: "Unlink {{path}}",
       unlinkTitle: "Unlink workspace?",
       unlinkBody:
@@ -300,10 +355,6 @@ export const englishResources = {
       deleteConfirm: "Delete project",
       deleteBlocked: "Project cannot be deleted yet.",
       deleteDeleted: "Project deleted",
-      deleteWindowError: "Project delete window failed",
-      deleteCommittedNotifyError:
-        "Project was deleted, but the main window could not be updated: {{message}}",
-      deleteCommittedCloseError: "Project was deleted, but this dialog could not close: {{message}}",
     },
     board: {
       title: "Workflow board",
@@ -353,8 +404,6 @@ export const englishResources = {
       deleteTaskTitle: "Delete task?",
       deleteTaskBody: "This will permanently delete this task and all associated task data.",
       deleteTaskConfirm: "Delete",
-      deleteTaskWindowError: "Task delete failed",
-      deleteTaskWindowCloseError: "Task deleted, but closing the window failed",
       rollbackStartTitle: "Rollback and start the agent?",
       rollbackStartBody: "Code and task changes are not rolled back",
       rollbackStartConfirm: "Rollback and start agent",
@@ -406,7 +455,6 @@ export const englishResources = {
       createWorkflow: "Create workflow",
       newWorkflow: "New workflow",
       createFailed: "Workflow creation failed",
-      creating: "Creating workflow",
       name: "Workflow name",
       namePlaceholder: "Delivery",
       description: "Description",
@@ -425,9 +473,8 @@ export const englishResources = {
     processes: {
       activeCount_one: "{{count}} shell",
       activeCount_other: "{{count}} shells",
-      sessionRequired: "Create a Session before opening its processes.",
+      projectTitle: "Project processes",
       title: "Processes",
-      loading: "Loading processes",
       loadFailed: "Processes could not be loaded",
       emptyTitle: "No background processes",
       emptyBody: "Background processes will appear here.",
@@ -436,6 +483,7 @@ export const englishResources = {
       stopping: "Stopping",
     },
     task: {
+      approvalChoiceUnavailable: "The selected transition is unavailable. Move this Task to continue.",
       contextSelectionRequired:
         "Move this Task and choose its context to continue. Move replaces all parallel positions and Join progress; existing conversations and files are preserved.",
       accessApprovalIntro: "Agent wants to access a batch of files, but {{count}} are outside workspace dir:",
@@ -502,6 +550,8 @@ export const englishResources = {
       workspace: "Workspace",
       workflow: "Workflow",
       source: "Source",
+      sourceURL: "Source URL",
+      sourceURLPlaceholder: "Full URL of the original issue or task",
       currentNodeAssignee: "Node {{nodeName}} effective assignee",
       currentNodeThinking: "Node {{nodeName}} effective thinking",
       sourceWorkspaceLocked: "Source workspace locked after start.",
@@ -538,9 +588,10 @@ export const englishResources = {
       interruptionDetailCopyFailed: "Could not copy interruption details",
       answer: "Answer",
       answerPlaceholder: "Type answer or commentary",
-      submitAnswer: "Submit answer",
+      submitAnswer: "Submit",
       submittingAnswer: "Submitting…",
       optionNumber: "Option number",
+      selectOptionShortcut: "Select option ({{shortcut}})",
       recommended: "Recommended",
       recommendedByAgent: "Recommended by the agent",
       neitherOption: "Neither",
@@ -560,8 +611,6 @@ export const englishResources = {
       targetUnavailable: "Target unavailable",
       targetNodes: "Target nodes",
       commentary: "Commentary",
-      staleApproval: "Stale",
-      staleApprovalBody: "Workflow changed since this approval was prepared.",
       status: "Status",
       statusKinds: {
         done: "Done",
@@ -577,7 +626,6 @@ export const englishResources = {
       noDescription: "No description.",
     },
     states: {
-      loading: "Loading",
       empty: "Empty",
       error: "Error",
     },

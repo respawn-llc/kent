@@ -44,23 +44,48 @@ func TestResponsesClientSelectsServedModelMetadata(t *testing.T) {
 			headers:        http.Header{"Openai-Model": {"header-model"}},
 			want:           stringPointer("completed-model"),
 		},
+		{
+			name:    "secondary provider header",
+			headers: http.Header{"Openai-Model": {" "}, "X-Openai-Model": {" fallback-model "}},
+			want:    stringPointer("fallback-model"),
+		},
+		{
+			name: "absent metadata",
+		},
+		{
+			name:           "blank metadata",
+			createdModel:   " ",
+			completedModel: " ",
+			headers:        http.Header{"Openai-Model": {" "}, "X-Openai-Model": {" "}},
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			var capturedModel string
-			transport := newResponseMetadataTransport(t, test.headers, func(w http.ResponseWriter, request *http.Request) {
-				capturedModel = decodeRequestedModel(t, request)
-				writeSuccessfulMetadataResponse(t, w, test.createdModel, test.completedModel)
+			transport := newResponseMetadataTransport(t, test.headers, func(raw json.RawMessage) []string {
+				capturedModel = decodeRequestedModel(t, raw)
+				return successfulMetadataEvents(test.createdModel, test.completedModel)
 			})
 			request := Request{SessionID: stringPointer("metadata-session"), Model: "requested-model", ToolChoiceMode: ToolChoiceModeAutomatic}
-			client := NewResponsesClient(transport, nil)
+			var pricedModels []string
+			client := NewResponsesClient(transport, func(_ context.Context, model string, _ Usage) {
+				pricedModels = append(pricedModels, model)
+			})
 			response, err := client.Generate(context.Background(), request, StreamCallbacks{})
 			if err != nil {
 				t.Fatalf("generate: %v", err)
 			}
-			if (response.ServedModel == nil) != (test.want == nil) ||
-				response.ServedModel != nil && *response.ServedModel != *test.want {
-				t.Fatalf("served model = %#v, want %#v", response.ServedModel, test.want)
+			servedModel := response.ProviderEvidence.ServedModel
+			if (servedModel == nil) != (test.want == nil) ||
+				servedModel != nil && *servedModel != *test.want {
+				t.Fatalf("evidence served model = %#v, want %#v", servedModel, test.want)
+			}
+			wantPricedModel := request.Model
+			if test.want != nil {
+				wantPricedModel = *test.want
+			}
+			if len(pricedModels) != 1 || pricedModels[0] != wantPricedModel {
+				t.Fatalf("priced models = %v, want [%s]", pricedModels, wantPricedModel)
 			}
 			if request.Model != "requested-model" || capturedModel != "requested-model" {
 				t.Fatalf("requested model changed: request=%q wire=%q", request.Model, capturedModel)
@@ -84,8 +109,8 @@ func TestResponsesClientParsesStrictReasoningIncludedHeader(t *testing.T) {
 			if header.value != nil {
 				responseHeaders.Set("x-reasoning-included", *header.value)
 			}
-			transport := newResponseMetadataTransport(t, responseHeaders, func(w http.ResponseWriter, _ *http.Request) {
-				writeSuccessfulMetadataResponse(t, w, "", "")
+			transport := newResponseMetadataTransport(t, responseHeaders, func(json.RawMessage) []string {
+				return successfulMetadataEvents("", "")
 			})
 
 			request := Request{SessionID: stringPointer("metadata-session"), Model: "requested-model", ToolChoiceMode: ToolChoiceModeAutomatic}
@@ -131,7 +156,7 @@ func TestResponsesResponseErrorsPreserveHeaderDiagnostics(t *testing.T) {
 	}
 }
 
-func newResponseMetadataTransport(t *testing.T, headers http.Header, writeResponse func(http.ResponseWriter, *http.Request)) *HTTPTransport {
+func newResponseMetadataTransport(t *testing.T, headers http.Header, respond func(json.RawMessage) []string) *HTTPTransport {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		for name, values := range headers {
@@ -139,7 +164,7 @@ func newResponseMetadataTransport(t *testing.T, headers http.Header, writeRespon
 				w.Header().Add(name, value)
 			}
 		}
-		writeResponse(w, request)
+		serveResponsesTestWebsocket(t, w, request, respond)
 	}))
 	t.Cleanup(server.Close)
 	transport := newTestHTTPTransport(t, staticAuth{}, testConnectionRegistration(t, config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value(defaultOpenAIBaseURL)}))
@@ -148,28 +173,28 @@ func newResponseMetadataTransport(t *testing.T, headers http.Header, writeRespon
 	return transport
 }
 
-func decodeRequestedModel(t *testing.T, request *http.Request) string {
+func decodeRequestedModel(t *testing.T, raw json.RawMessage) string {
 	t.Helper()
 	var payload struct {
 		Model string `json:"model"`
 	}
-	if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+	if err := json.Unmarshal(raw, &payload); err != nil {
 		t.Fatalf("decode request: %v", err)
 	}
 	return payload.Model
 }
 
-func writeSuccessfulMetadataResponse(t *testing.T, w http.ResponseWriter, createdModel string, completedModel string) {
-	t.Helper()
+func successfulMetadataEvents(createdModel string, completedModel string) []string {
 	response := fmt.Sprintf(
 		`{"id":"resp_1","object":"response","model":%q,"output":[{"type":"message","id":"msg_1","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"done"}]}],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`,
 		completedModel,
 	)
-	w.Header().Set("Content-Type", "text/event-stream")
+	var events []string
 	if createdModel != "" {
-		_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.created\",\"response\":{\"model\":%q}}\n\n", createdModel)
+		events = append(events, fmt.Sprintf(`{"type":"response.created","response":{"model":%q}}`, createdModel))
 	}
-	_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.completed\",\"response\":%s}\n\ndata: [DONE]\n\n", response)
+	events = append(events, `{"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"done"}]}}`)
+	return append(events, fmt.Sprintf(`{"type":"response.completed","response":%s}`, response))
 }
 func stringPointer(value string) *string {
 	return &value

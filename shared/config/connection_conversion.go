@@ -400,7 +400,8 @@ func convertMainConnection(raw settingsFile, selection *LegacyConnectionAuth, in
 
 func equalConnection(a, b ProviderConnection) bool {
 	return a.Protocol == b.Protocol && equalOptionalString(a.Endpoint, b.Endpoint) &&
-		equalOptionalString(a.EnvironmentVariable, b.EnvironmentVariable) && a.Capabilities == b.Capabilities
+		equalOptionalString(a.EnvironmentVariable, b.EnvironmentVariable) &&
+		equalOptionalString(a.SpeechToTextModel, b.SpeechToTextModel) && a.Capabilities == b.Capabilities
 }
 
 func equalOptionalString(a, b *string) bool {
@@ -413,6 +414,8 @@ func SuggestConnectionID(protocol ConnectionProtocol, connections map[Connection
 		prefix = "chatgpt"
 	} else if protocol == ConnectionGrokCLIProxy || protocol == ConnectionGrokOAuthAPI || protocol == ConnectionGrokAPIKey {
 		prefix = "grok"
+	} else if protocol == ConnectionDeepSeekAPIKey {
+		prefix = "deepseek"
 	}
 	for number := 1; ; number++ {
 		id := ConnectionID(fmt.Sprintf("%s-%d", prefix, number))

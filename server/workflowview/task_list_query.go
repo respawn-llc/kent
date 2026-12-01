@@ -55,16 +55,8 @@ type workflowTaskListNarrowedQueryFacts struct {
 	columnKeys []string
 }
 
-type workflowTaskListRow struct {
-	item                  *taskpb.ListItem
-	titleSort             string
-	primaryStatusRank     int
-	columnRank            *int
-	matchingWorkflowCount int
-}
-
 type workflowTaskListPageResult struct {
-	rows                  []workflowTaskListRow
+	rows                  []*taskpb.ListItem
 	matchingWorkflowCount int
 }
 
@@ -92,10 +84,7 @@ func (l *TaskList) queryRows(ctx context.Context, req workflowTaskListQueryReque
 	}
 	statusKinds := make([]string, 0, len(req.statusKinds))
 	for _, kind := range req.statusKinds {
-		name, err := protoapi.TaskStatusKind.Decode(kind)
-		if err != nil {
-			return workflowTaskListPageResult{}, err
-		}
+		name := protoapi.TaskStatusKind.FromProto(kind)
 		statusKinds = append(statusKinds, name)
 	}
 	statusKindsJSON, err := workflowTaskKindsJSON(statusKinds)
@@ -104,10 +93,7 @@ func (l *TaskList) queryRows(ctx context.Context, req workflowTaskListQueryReque
 	}
 	attentionKinds := make([]string, 0, len(req.attentionKinds))
 	for _, kind := range req.attentionKinds {
-		name, err := protoapi.TaskAttentionKind.Decode(kind)
-		if err != nil {
-			return workflowTaskListPageResult{}, err
-		}
+		name := protoapi.TaskAttentionKind.FromProto(kind)
 		attentionKinds = append(attentionKinds, name)
 	}
 	attentionKindsJSON, err := workflowTaskKindsJSON(attentionKinds)
@@ -116,10 +102,7 @@ func (l *TaskList) queryRows(ctx context.Context, req workflowTaskListQueryReque
 	}
 	var sortFields [7]string
 	for index, selector := range req.sortSelectors {
-		name, err := protoapi.TaskListSortField.Decode(selector.Field)
-		if err != nil {
-			return workflowTaskListPageResult{}, err
-		}
+		name := protoapi.TaskListSortField.FromProto(selector.Field)
 		sortFields[index] = name
 	}
 	labelFilterArgs := req.labelFilter
@@ -164,7 +147,7 @@ func (l *TaskList) queryRows(ctx context.Context, req workflowTaskListQueryReque
 		return workflowTaskListPageResult{}, errors.New("workflow task list query omitted its summary row")
 	}
 	result := workflowTaskListPageResult{
-		rows:                  make([]workflowTaskListRow, 0, len(rows)-1),
+		rows:                  make([]*taskpb.ListItem, 0, len(rows)-1),
 		matchingWorkflowCount: int(rows[0].MatchingWorkflowCount),
 	}
 	for _, row := range rows {
@@ -207,22 +190,16 @@ func (l *TaskList) queryRows(ctx context.Context, req workflowTaskListQueryReque
 			value := row.WorkflowName.String
 			workflowName = &value
 		}
-		result.rows = append(result.rows, workflowTaskListRow{
-			item: &taskpb.ListItem{
-				TaskId:       row.ID.String,
-				ShortId:      row.ShortID.String,
-				WorkflowId:   row.WorkflowID.String(),
-				WorkflowName: workflowName,
-				Title:        row.Title.String,
-				CreatedAt:    timestamppb.New(time.UnixMilli(row.CreatedAtUnixMs.Int64)),
-				UpdatedAt:    timestamppb.New(time.UnixMilli(row.UpdatedAtUnixMs.Int64)),
-				ColumnKeys:   columnKeys,
-				Status:       statusFact.Status,
-			},
-			titleSort:             row.TitleSort.String,
-			primaryStatusRank:     int(row.PrimaryStatusRank.Int64),
-			columnRank:            columnRank,
-			matchingWorkflowCount: int(row.MatchingWorkflowCount),
+		result.rows = append(result.rows, &taskpb.ListItem{
+			TaskId:       row.ID.String,
+			ShortId:      row.ShortID.String,
+			WorkflowId:   row.WorkflowID.String(),
+			WorkflowName: workflowName,
+			Title:        row.Title.String,
+			CreatedAt:    timestamppb.New(time.UnixMilli(row.CreatedAtUnixMs.Int64)),
+			UpdatedAt:    timestamppb.New(time.UnixMilli(row.UpdatedAtUnixMs.Int64)),
+			ColumnKeys:   columnKeys,
+			Status:       statusFact.Status,
 		})
 	}
 	return result, nil

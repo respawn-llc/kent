@@ -312,8 +312,6 @@ func TestRemoteControlConnectionIsolatesCancellationAndMalformedFrames(t *testin
 					Outcome: &serverpb.GetReadinessResult_Success{Success: &serverpb.GetReadinessSuccess{
 						Readiness: &serverpb.Readiness{
 							Ready:           true,
-							ServerId:        "server-1",
-							ServerVersion:   "test",
 							ProtocolVersion: protocol.Version,
 						},
 					}},
@@ -347,6 +345,7 @@ func TestRemoteControlConnectionIsolatesCancellationAndMalformedFrames(t *testin
 					reportHandlerError(handlerErrs, "send late first response: %w", err)
 					return
 				}
+				<-conn.Closed()
 				return
 			case rpcwire.FrameText:
 				reportHandlerError(handlerErrs, "unexpected frame kind %d", event.Frame.Kind)
@@ -389,8 +388,8 @@ func TestRemoteControlConnectionIsolatesCancellationAndMalformedFrames(t *testin
 	if err := remote.callBinary(context.Background(), method, &emptypb.Empty{}, readiness); err != nil {
 		t.Fatalf("binary GetReadiness: %v", err)
 	}
-	if readiness.GetSuccess().GetReadiness().GetServerId() != "server-1" {
-		t.Fatalf("readiness = %+v, want server-1", readiness)
+	if !readiness.GetSuccess().GetReadiness().GetReady() {
+		t.Fatalf("readiness = %+v, want ready", readiness)
 	}
 	if got := connectionCount.Load(); got != 1 {
 		t.Fatalf("connectionCount = %d, want 1", got)
@@ -489,15 +488,13 @@ func TestRemoteSessionAttachmentSurvivesUnaryControlReconnect(t *testing.T) {
 		MainView: &runtimepb.MainView{
 			Version: version,
 			Status: &runtimepb.Status{
-				ReviewerFrequency:     "never",
-				ConversationFreshness: runtimepb.ConversationFreshness_CONVERSATION_FRESHNESS_FRESH,
-				ThinkingLevel:         "medium", CompactionMode: "none",
+				ReviewerFrequency: "never",
+				ThinkingLevel:     "medium", CompactionMode: "none",
 				ContextUsage: &runtimepb.ContextUsage{WindowTokens: 1000},
 			},
 			Session: &runtimepb.SessionView{
-				Category:              projectpb.SessionCategory_SESSION_CATEGORY_MAIN,
-				SessionId:             "11111111-1111-4111-8111-111111111111",
-				ConversationFreshness: runtimepb.ConversationFreshness_CONVERSATION_FRESHNESS_FRESH,
+				Category:  projectpb.SessionCategory_SESSION_CATEGORY_MAIN,
+				SessionId: "11111111-1111-4111-8111-111111111111",
 				ExecutionTarget: &worktreepb.SessionExecutionTarget{
 					WorkspaceId: proto.String("workspace-1"), WorkspaceName: "workspace",
 					WorkspaceRoot: "/workspace", WorkspaceAvailability: projectpb.ProjectAvailability_PROJECT_AVAILABILITY_AVAILABLE,
@@ -673,11 +670,11 @@ func TestRemoteProjectRootAttachmentRejectsDifferentWorkspaceOnReconnect(t *test
 	requireNoHandlerError(t, handlerErrs)
 }
 
-func TestRemoteInterruptUsesDedicatedConnWhileSubmitIsInFlight(t *testing.T) {
+func TestRemoteLiveStopUsesDedicatedConnWhileSubmitIsInFlight(t *testing.T) {
 	sessionID := runtimeids.NewSessionID().String()
 	service := runtimepb.File_kent_api_runtime_runtime_proto.Services().ByName("TurnService")
 	submitMethod := service.Methods().ByName("SubmitUserTurn")
-	interruptMethod := service.Methods().ByName("Interrupt")
+	interruptMethod := runtimepb.File_kent_api_runtime_runtime_proto.Services().ByName("LiveService").Methods().ByName("Stop")
 	submitOperation, err := protoapi.OperationFromDescriptor(submitMethod)
 	if err != nil {
 		t.Fatal(err)
@@ -754,15 +751,8 @@ func TestRemoteInterruptUsesDedicatedConnWhileSubmitIsInFlight(t *testing.T) {
 				case interruptSeen <- struct{}{}:
 				default:
 				}
-				version := protoapi.NewReadModelVersion("epoch-1", 1, 1)
-				response := &runtimepb.ReadModelUpdate{
-					Version: version,
-					Activity: &runtimepb.Activity{
-						State:    runtimepb.ActivityState_RUNTIME_ACTIVITY_REGISTERED_IDLE,
-						Reviewer: runtimepb.ReviewerActivity_REVIEWER_ACTIVITY_INACTIVE,
-					},
-				}
-				frame, err := remoteDescriptorResultFrame(interruptMethod, call.Correlation, &runtimepb.InterruptResult{Outcome: &runtimepb.InterruptResult_Success{Success: response}}, protoapi.Encode)
+				response := &runtimepb.LiveStopSuccess{Status: runtimepb.LiveStopStatus_RUNTIME_LIVE_STOP_STATUS_STOPPED}
+				frame, err := remoteDescriptorResultFrame(interruptMethod, call.Correlation, &runtimepb.LiveStopResult{Outcome: &runtimepb.LiveStopResult_Success{Success: response}}, protoapi.Encode)
 				if err != nil {
 					reportHandlerError(handlerErrs, "encode interrupt response: %v", err)
 					return
@@ -801,7 +791,7 @@ func TestRemoteInterruptUsesDedicatedConnWhileSubmitIsInFlight(t *testing.T) {
 
 	interruptCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
-	if _, err := remote.Interrupt(interruptCtx, &runtimepb.InterruptRequest{SessionId: sessionID}); err != nil {
+	if _, err := remote.LiveStop(interruptCtx, &runtimepb.LiveStopRequest{SessionId: protoapi.SessionSelectorToProto(runtimeids.SessionIDFromProto(sessionID))}); err != nil {
 		t.Fatalf("Interrupt: %v", err)
 	}
 	select {

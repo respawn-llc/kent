@@ -8,16 +8,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"core/internal/testharness/testsetup"
+	"core/server/agentruntime"
 	"core/server/llm"
-	"core/server/runtime"
 	"core/server/runtimewire"
-	"core/server/session"
 	"core/server/sessionruntime"
+	"core/server/sessionstore"
 	"core/server/tools"
-	"core/shared/clientui"
 	"core/shared/config"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
@@ -214,7 +212,7 @@ func exerciseQuestionResolution(t *testing.T, answer, delayedSupervisor bool) {
 		t.Fatal(err)
 	}
 	if delayedSupervisor {
-		if _, err := handle.Wait(t.Context()); err != nil {
+		if err := handle.Wait(t.Context()); err != nil {
 			t.Fatalf("complete original execution before Supervisor returns: %v", err)
 		}
 		if _, live := authority.SessionExecution(id); live {
@@ -222,11 +220,9 @@ func exerciseQuestionResolution(t *testing.T, answer, delayedSupervisor bool) {
 		}
 		release()
 	}
-	var pendingToolCallID clientui.ToolCallID
-	promptCtx, cancelPrompt := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancelPrompt()
+	var pendingToolCallID runtimeids.ToolCallID
 	for {
-		message, err := subscription.Next(promptCtx)
+		message, err := subscription.Next(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -237,7 +233,7 @@ func exerciseQuestionResolution(t *testing.T, answer, delayedSupervisor bool) {
 		if prompt.Status != transcriptpb.PromptStatus_PROMPT_STATUS_PENDING {
 			continue
 		}
-		pendingToolCallID = clientui.ToolCallID(prompt.GetQuestion().ToolCallId)
+		pendingToolCallID = runtimeids.ToolCallID(prompt.GetQuestion().ToolCallId)
 		if delayedSupervisor {
 			followUp, live := authority.SessionExecution(id)
 			if !live || followUp.Scope().ID() == handle.Scope().ID() {
@@ -251,7 +247,7 @@ func exerciseQuestionResolution(t *testing.T, answer, delayedSupervisor bool) {
 				t.Fatal(err)
 			}
 			answers, err := authority.ResolvePromptBatch(t.Context(), id, stepID, []sessionruntime.PromptAnswerCommand{{
-				ToolCallID: clientui.ToolCallID(prompt.GetQuestion().ToolCallId),
+				ToolCallID: runtimeids.ToolCallID(prompt.GetQuestion().ToolCallId),
 				Payload: sessionruntime.PromptQuestionAnswerCommand{
 					Answer: tools.AskQuestionAnswer{Freeform: textutil.Value("Native steering")},
 				},
@@ -331,10 +327,29 @@ func exerciseQuestionResolution(t *testing.T, answer, delayedSupervisor bool) {
 			t.Fatalf("publish: %v", err)
 		}
 	}
-	if _, err := handle.Wait(t.Context()); err != nil && !errors.Is(err, context.Canceled) {
+	if err := handle.Wait(t.Context()); err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatalf("execution: %v", err)
 	}
 	if delayedSupervisor {
+		// Execution completion does not join the Supervisor that submitted its
+		// follow-up turn. Observe that Supervisor's completed activity publication.
+		completionSub, err := registry.SubscribeSessionTranscript(t.Context(), &transcriptpb.SubscribeRequest{SessionId: &sharedpb.SessionSelector{Value: &sharedpb.SessionSelector_SessionId{SessionId: id.String()}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer completionSub.Close()
+		for {
+			event := nextTranscriptMessage(t, completionSub).Event
+			update := event.GetRuntimeReadModelUpdate()
+			if hydration := event.GetHydration(); hydration != nil {
+				update = hydration.RuntimeReadModelUpdate
+			}
+			if update != nil &&
+				update.Activity.Reviewer == runtimepb.ReviewerActivity_REVIEWER_ACTIVITY_INACTIVE &&
+				update.Activity.State == runtimepb.ActivityState_RUNTIME_ACTIVITY_REGISTERED_IDLE {
+				break
+			}
+		}
 		view, available := registry.RuntimeMainViewSnapshot(id.String())
 		if !available || view.Activity.Reviewer != runtimepb.ReviewerActivity_REVIEWER_ACTIVITY_INACTIVE ||
 			view.Activity.State != runtimepb.ActivityState_RUNTIME_ACTIVITY_REGISTERED_IDLE {

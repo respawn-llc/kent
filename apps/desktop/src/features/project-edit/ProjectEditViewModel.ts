@@ -9,7 +9,7 @@ import * as Atom from "effect/reactivity/Atom";
 import type { TFunction } from "i18next";
 import { useAtomMount, useAtomSet } from "@effect/atom-react";
 
-import { errorMessage, type WorkspaceCatalogRow } from "@/api";
+import { errorMessage, type WorkspaceCatalogRow, type WorkspaceUnlinkBlocker } from "@/api";
 import {
   completeProjectDeletion,
   queryAtom,
@@ -24,7 +24,6 @@ import {
   invalidateProjectEditQueries,
   invalidateProjectWorkspaceOwners,
   invalidateProjectWorkspaceMetadata,
-  projectDeleteMutationOptions,
 } from "./useProjectEditData";
 
 const explicitRequestOptions = { retry: false, networkMode: "always" } as const;
@@ -33,6 +32,30 @@ const explicitReadOptions = {
   refetchOnReconnect: false,
   refetchOnWindowFocus: false,
 } as const;
+
+function workspaceUnlinkBlockerFeedback(blocker: WorkspaceUnlinkBlocker, t: TFunction): string {
+  switch (blocker.code) {
+    case "default_workspace":
+      return t("projectEdit.workspaceUnlinkBlockers.defaultWorkspace");
+    case "active_sessions":
+      return t("projectEdit.workspaceUnlinkBlockers.activeSessions", { count: blocker.count });
+    case "non_terminal_tasks":
+      return t("projectEdit.workspaceUnlinkBlockers.nonTerminalTasks", { count: blocker.count });
+    case "executable_current_nodes":
+      return t("projectEdit.workspaceUnlinkBlockers.executableCurrentNodes", { count: blocker.count });
+    case "managed_owned_worktrees":
+      return t("projectEdit.workspaceUnlinkBlockers.managedOwnedWorktrees", { count: blocker.count });
+    case "missing_history_snapshot":
+      return t("projectEdit.workspaceUnlinkBlockers.missingHistorySnapshot", { count: blocker.count });
+    default:
+      return blocker.count === undefined
+        ? t("projectEdit.workspaceUnlinkBlockers.unknown", { code: blocker.code })
+        : t("projectEdit.workspaceUnlinkBlockers.unknownCount", {
+            code: blocker.code,
+            count: blocker.count,
+          });
+  }
+}
 
 export function createProjectEditViewModel({
   services,
@@ -129,7 +152,7 @@ export function createProjectEditViewModel({
     mutationFn: async (path: string) => services.api.attachWorkspace(projectID, path),
     ...explicitRequestOptions,
     onSuccess: async (response) => {
-      await invalidateProjectWorkspaceMetadata(client, projectID);
+      await invalidateProjectWorkspaceOwners(client, projectID);
       push({
         id: "project-edit-workspace-attached",
         tone: "success",
@@ -169,7 +192,7 @@ export function createProjectEditViewModel({
           tone: "danger",
           title: t("projectEdit.workspaceUnlinkBlocked"),
           body:
-            response.blockers.map((blocker) => blocker.message).join("\n") ||
+            response.blockers.map((blocker) => workspaceUnlinkBlockerFeedback(blocker, t)).join("\n") ||
             t("projectEdit.workspaceUnlinkBlocked"),
         });
       }
@@ -185,9 +208,9 @@ export function createProjectEditViewModel({
   });
   const unlinking = queryAtom(unlinkObserver);
   const deleteObserver = new MutationObserver(client, {
-    ...projectDeleteMutationOptions(services.api, projectID),
+    mutationFn: async () => services.api.deleteProject(projectID),
     ...explicitRequestOptions,
-    onSuccess: async (response, input: { close(): void; openHome: () => Promise<void> }) => {
+    onSuccess: async (response, input: { openHome: () => Promise<void> }) => {
       if (!response.deleted) {
         await invalidateProjectEditQueries(client, projectID);
         push({
@@ -198,9 +221,9 @@ export function createProjectEditViewModel({
         });
         return;
       }
-      input.close();
       const outcome = navigator?.close();
       await completeProjectDeletion({
+        storageNamespace: services.storageNamespace,
         projectID,
         queryClient: client,
         navigateHome: outcome === "accepted" ? input.openHome : undefined,
@@ -219,7 +242,7 @@ export function createProjectEditViewModel({
     },
   });
   const deleting = queryAtom(deleteObserver);
-  const deleteProject = Atom.fn<{ close(): void; openHome: () => Promise<void> }>()(
+  const deleteProject = Atom.fn<{ openHome: () => Promise<void> }>()(
     (input, get) =>
       Effect.gen(function* () {
         if (navigator === undefined || requestPending() || get(picker).waiting) return;
@@ -227,11 +250,10 @@ export function createProjectEditViewModel({
       }),
     { concurrent: true },
   );
-  const unlink = Atom.fn<{ workspaceID: string; close(): void }>()(
+  const unlink = Atom.fn<{ workspaceID: string }>()(
     (input, get) =>
       Effect.gen(function* () {
         if (requestPending() || get(picker).waiting) return;
-        input.close();
         yield* Effect.tryPromise(async () => unlinkObserver.mutate(input.workspaceID)).pipe(Effect.ignore);
       }),
     { concurrent: true },
@@ -311,6 +333,7 @@ export function createProjectEditViewModel({
       ...draft,
       pending,
       unlinkPending: get(unlinking).isPending,
+      deletePending: get(deleting).isPending,
       canSave: draft.dirty && draft.nameErrors.length === 0 && draft.keyErrors.length === 0 && !pending,
     };
   });

@@ -9,15 +9,15 @@ import {
 import type { ChatTranscriptMessage, ChatTranscriptPayloadByKind as Payloads } from "./chatTranscriptTypes";
 import type { ChatTranscriptPage } from "./chatTypes";
 import { enumValue, safeNumber } from "./chatWire";
-import {
-  activeKind,
-  contextUsage,
-  conversationFreshness,
-  executionFacts,
-  readModelUpdate,
-} from "./chatReadModel";
+import { activeKind, contextUsage, executionFacts, readModelUpdate } from "./chatReadModel";
 import { goalFacts } from "./chatGoal";
-import { committedRow, assistantPhase, diagnostic, reasoningIdentity } from "./chatTranscriptRows";
+import {
+  committedRow,
+  assistantPhase,
+  assistantSourceState,
+  diagnostic,
+  reasoningIdentity,
+} from "./chatTranscriptRows";
 import { toolPresentation } from "./chatToolPresentation";
 import { pendingWorkKind } from "./chatMutations";
 import { timestampMillis } from "./clientTime";
@@ -29,7 +29,6 @@ function sessionIdentity(value: T.SessionIdentity): Payloads["session_identity"]
     SessionName: value.sessionName ?? null,
     Category: sessionCategoryFromGenerated(value.category),
     ShortID: value.shortId ?? null,
-    ConversationFreshness: conversationFreshness(value.conversationFreshness),
     ExecutionTarget: value.executionTarget === undefined ? null : executionFacts(value.executionTarget),
   };
 }
@@ -61,6 +60,7 @@ function thinking(value: T.ThinkingStatusUpdate): Payloads["thinking_status_upda
 
 function reasoning(value: T.ReasoningTraceUpdateValid): Payloads["reasoning_trace_update"] {
   return {
+    ...(value.outputIndex === undefined ? {} : { OutputIndex: safeNumber(value.outputIndex) }),
     StepID: value.stepId,
     Identity: reasoningIdentity(value.identity),
     CompactText: value.compactText,
@@ -104,8 +104,9 @@ function compaction(value: T.CompactionStatus): Payloads["compaction_status"] {
   };
 }
 
-function tool(value: T.ToolStart): Payloads["tool_start"] {
+function tool(value: T.ToolStartValid): Payloads["tool_start"] {
   return {
+    ...(value.outputIndex === undefined ? {} : { OutputIndex: safeNumber(value.outputIndex) }),
     StepID: value.stepId,
     ToolCallID: value.toolCallId,
     ToolName: value.toolName,
@@ -150,6 +151,17 @@ function connectionReplacement(value: T.ConnectionReplacement): Payloads["connec
   return { PreviousID: value.previousId, CurrentID: value.currentId };
 }
 
+function assistantSource(value: T.AssistantStream): Payloads["hydration"]["ActiveAssistants"][number] {
+  return {
+    StepID: value.stepId,
+    StreamID: value.streamId,
+    Phase: assistantPhase(value.phase),
+    Text: value.text,
+    SourceState: assistantSourceState(value.sourceState),
+    ...(value.outputIndex === undefined ? {} : { OutputIndex: safeNumber(value.outputIndex) }),
+  };
+}
+
 function hydration(value: T.HydrationValid): Payloads["hydration"] {
   const tail = value.tailSegment;
   return {
@@ -163,15 +175,7 @@ function hydration(value: T.HydrationValid): Payloads["hydration"] {
       HasMoreAbove: tail.hasMoreAbove,
       Entries: tail.entries.map(committedRow),
     },
-    ActiveAssistant:
-      value.activeAssistant === undefined
-        ? null
-        : {
-            StepID: value.activeAssistant.stepId,
-            StreamID: value.activeAssistant.streamId,
-            Phase: assistantPhase(value.activeAssistant.phase),
-            Text: value.activeAssistant.text,
-          },
+    ActiveAssistants: value.activeAssistants.map(assistantSource),
     ActiveThinkingStatus:
       value.activeThinkingStatus === undefined ? null : thinking(value.activeThinkingStatus),
     ActiveReasoningTraces: value.activeReasoningTraces.map(reasoning),
@@ -270,6 +274,11 @@ const eventProjections: {
     return { sequence, kind: "hydration", payload: hydration(value) };
   },
   committedRow: (value, sequence) => ({ sequence, kind: "committed_row", payload: committedRow(value) }),
+  assistantSourceComplete: (value, sequence) => ({
+    sequence,
+    kind: "assistant_source_complete",
+    payload: assistantSource(value),
+  }),
   assistantDelta: (value, sequence) => ({
     sequence,
     kind: "assistant_delta",
@@ -278,6 +287,7 @@ const eventProjections: {
       StreamID: value.streamId,
       Phase: assistantPhase(value.phase),
       Delta: value.delta,
+      ...(value.outputIndex === undefined ? {} : { OutputIndex: safeNumber(value.outputIndex) }),
     },
   }),
   assistantStreamAbort: (value, sequence) => ({
@@ -372,25 +382,13 @@ const eventProjections: {
   }),
   sessionSettingFeedback: (value, sequence) => {
     const field = value.value;
+    if (field.case === undefined) throw new ContractError("Session setting feedback value is required.");
     return {
       sequence,
       kind: "session_setting_feedback",
       payload: {
-        Kind: enumValue(value.kind, {
-          [T.SessionSettingKind.SESSION_NAME]: "session_name",
-          [T.SessionSettingKind.THINKING]: "thinking",
-          [T.SessionSettingKind.FAST_MODE]: "fast_mode",
-          [T.SessionSettingKind.SUPERVISOR]: "supervisor",
-          [T.SessionSettingKind.QUESTIONS]: "questions",
-          [T.SessionSettingKind.AUTO_COMPACTION]: "auto_compaction",
-        }),
         Changed: value.changed,
-        SessionName: field.case === "sessionName" ? (field.value.name ?? null) : null,
-        Thinking: field.case === "thinking" ? field.value : null,
-        FastMode: field.case === "fastMode" ? field.value : null,
-        Supervisor: field.case === "supervisor" ? field.value : null,
-        Questions: field.case === "questions" ? field.value : null,
-        AutoCompaction: field.case === "autoCompaction" ? field.value : null,
+        Value: field,
       },
     };
   },
@@ -472,8 +470,6 @@ export function transcriptPage(value: T.PageValid, sessionID: string): ChatTrans
     throw new ContractError("Transcript page does not match the requested Session.");
   return {
     sessionID: value.sessionId,
-    sessionName: value.sessionName ?? null,
-    conversationFreshness: conversationFreshness(value.conversationFreshness),
     olderCursor: value.olderCursor === undefined ? null : safeNumber(value.olderCursor),
     hasMoreAbove: value.hasMoreAbove,
     newerCursor: value.newerCursor === undefined ? null : safeNumber(value.newerCursor),

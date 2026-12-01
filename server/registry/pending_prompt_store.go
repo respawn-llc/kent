@@ -1,7 +1,6 @@
 package registry
 
 import (
-	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -15,23 +14,6 @@ import (
 	"core/shared/clientui"
 	"core/shared/runtimeids"
 )
-
-func (s *pendingPromptStore) Visit(ctx context.Context, emit func(string, PendingPromptSnapshot) error) error {
-	var err error
-	s.sessions.Range(func(key, _ any) bool {
-		sessionID := key.(string)
-		for _, prompt := range s.List(sessionID) {
-			if err = ctx.Err(); err != nil {
-				return false
-			}
-			if err = emit(sessionID, prompt); err != nil {
-				return false
-			}
-		}
-		return true
-	})
-	return err
-}
 
 type PendingPromptSnapshot struct {
 	Request   askquestion.AskQuestionRequest
@@ -66,7 +48,7 @@ func (s *pendingPromptStore) Prepare(resource runtimeids.SessionResourceRef, ste
 	}
 	unmaterialized := make(map[string]struct{}, len(toolCallIDs))
 	for _, id := range toolCallIDs {
-		if err := clientui.ToolCallID(id).Validate(); err != nil {
+		if err := runtimeids.ToolCallID(id).Validate(); err != nil {
 			return err
 		}
 		if _, exists := unmaterialized[id]; exists {
@@ -120,7 +102,7 @@ func (s *pendingPromptStore) projectBatchLocked(pending map[string]PendingPrompt
 }
 
 func (s *pendingPromptStore) Begin(sessionID string, resource runtimeids.SessionResourceRef, scopeID runtimeids.ExecutionScopeID, req askquestion.AskQuestionRequest, createdAt time.Time) (PendingPromptSnapshot, bool) {
-	id, toolCallID := strings.TrimSpace(sessionID), strings.TrimSpace(req.ToolCallID)
+	id, toolCallID := strings.TrimSpace(sessionID), strings.TrimSpace(string(req.ToolCallID))
 	snapshot := PendingPromptSnapshot{Request: req.Clone(), CreatedAt: createdAt, Resource: resource, ScopeID: scopeID}
 	s.mu.Lock()
 	pending := maps.Clone(s.load(id))

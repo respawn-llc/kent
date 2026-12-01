@@ -94,10 +94,8 @@ type Root struct {
 }
 
 type Choice struct {
-	Ref        ChoiceRef
-	ProviderID *ProviderID
-	SourceRoot *string
-	ItemCount  int
+	Ref       ChoiceRef
+	ItemCount int
 }
 
 type ChoiceRef struct {
@@ -218,19 +216,6 @@ func Discover(opts Options) (Result, error) {
 	return result, nil
 }
 
-func ValidateChoice(result Result, ref ChoiceRef, itemKind ItemKind) error {
-	choices := result.Skills.Choices
-	if itemKind == ItemKindCommand {
-		choices = result.Commands.Choices
-	}
-	for _, choice := range choices {
-		if choiceRefEqual(choice.Ref, ref) {
-			return nil
-		}
-	}
-	return ErrInvalidChoice
-}
-
 func resolveWorkspaceRoot(root *string) (string, bool, error) {
 	if root == nil {
 		return "", false, nil
@@ -314,8 +299,8 @@ func discoverDirectSkills(providerID ProviderID, root string) ([]Item, error) {
 	items := make([]Item, 0, len(entries))
 	for _, entry := range entries {
 		skillPath := filepath.Join(root, entry.Name(), skillcatalog.SkillFileName)
-		skill, ok := skillcatalog.ParseSkillMetadata(skillPath)
-		if !ok {
+		skill := skillcatalog.InspectSkillAtPath(entry.Name(), skillPath)
+		if !skill.Loaded() {
 			continue
 		}
 		info, err := os.Stat(skillPath)
@@ -373,7 +358,7 @@ func generatedSkillItems(configRoot string, policy brand.SkillPolicy) ([]Item, e
 	}
 	items := make([]Item, 0)
 	for _, skill := range inspections {
-		if skill.SourceKind != skillcatalog.SourceKindGenerated || !skill.Loaded {
+		if skill.SourceKind != skillcatalog.SourceKindGenerated || !skill.Loaded() {
 			continue
 		}
 		sourcePath := filepath.Dir(filepath.FromSlash(skill.Path))
@@ -407,7 +392,7 @@ func choicesForItems(items []Item, kind ItemKind) []Choice {
 	choices := make([]Choice, 0, len(keys))
 	for _, key := range keys {
 		ref := refs[key]
-		choices = append(choices, Choice{Ref: ref, ProviderID: ref.ProviderID, SourceRoot: ref.SourceRoot, ItemCount: len(grouped[key])})
+		choices = append(choices, Choice{Ref: ref, ItemCount: len(grouped[key])})
 	}
 	return choices
 }
@@ -421,13 +406,13 @@ func recommendationForChoices(choices []Choice, items []Item, target Target) *Mo
 		if choice.Ref.Mode != ChoiceModeSymlinkSource || choice.ItemCount == 0 {
 			continue
 		}
-		if best.Ref.Mode != ChoiceModeSymlinkSource || choice.ItemCount > best.ItemCount || choice.ItemCount == best.ItemCount && providerRank(*choice.ProviderID) < providerRank(*best.ProviderID) {
+		if best.Ref.Mode != ChoiceModeSymlinkSource || choice.ItemCount > best.ItemCount || choice.ItemCount == best.ItemCount && providerRank(*choice.Ref.ProviderID) < providerRank(*best.Ref.ProviderID) {
 			best = choice
 		}
 	}
 	paths := make([]string, 0)
 	for _, item := range items {
-		if best.Ref.Mode == ChoiceModeSymlinkSource && item.Ref.ProviderID != nil && best.ProviderID != nil && *item.Ref.ProviderID == *best.ProviderID && item.Ref.SourcePath != nil {
+		if best.Ref.Mode == ChoiceModeSymlinkSource && item.Ref.ProviderID != nil && best.Ref.ProviderID != nil && *item.Ref.ProviderID == *best.Ref.ProviderID && item.Ref.SourcePath != nil {
 			paths = append(paths, *item.Ref.SourcePath)
 		}
 	}
@@ -519,8 +504,8 @@ func existingSkillNames(configRoot string, workspaceRoot *string) (map[string]bo
 			continue
 		}
 		for _, entry := range entries {
-			skill, ok := skillcatalog.ParseSkillMetadata(filepath.Join(root, entry.Name(), skillcatalog.SkillFileName))
-			if ok {
+			skill := skillcatalog.InspectSkillAtPath(entry.Name(), filepath.Join(root, entry.Name(), skillcatalog.SkillFileName))
+			if skill.Loaded() {
 				names[normalizeName(skill.Name)] = true
 			}
 		}
@@ -577,10 +562,6 @@ func addProviderError(result *Result, providerID ProviderID, path string, itemKi
 
 func itemKindPointer(value ItemKind) *ItemKind {
 	return &value
-}
-
-func choiceRefEqual(left, right ChoiceRef) bool {
-	return left.Mode == right.Mode && textutil.EqualOptional(left.ProviderID, right.ProviderID) && textutil.EqualOptional(left.SourceRoot, right.SourceRoot)
 }
 
 func choiceItemEqual(left, right ItemRef) bool {

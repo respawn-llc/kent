@@ -12,6 +12,7 @@ export function row(sequence: number): ChatTranscriptPayloadByKind["committed_ro
     User: { Text: `Message ${String(sequence)}`, QueueItemIDs: [] },
     Assistant: null,
     Tool: null,
+    ToolCall: null,
     ReasoningTrace: null,
     Notice: null,
     ReviewerFeedback: null,
@@ -26,8 +27,6 @@ export function page(
 ): ChatTranscriptPage {
   return {
     sessionID: "session",
-    sessionName: null,
-    conversationFreshness: 0,
     latestRollbackCandidate: null,
     entries,
     olderCursor,
@@ -68,7 +67,6 @@ export function hydration(
       ShortID: null,
       SessionID: "session",
       SessionName: null,
-      ConversationFreshness: 0,
       ExecutionTarget: null,
     },
     SessionStatus: {
@@ -88,7 +86,7 @@ export function hydration(
       Activity: activity,
     },
     TailSegment: { Entries: entries, OlderCursor: 300, HasMoreAbove: true },
-    ActiveAssistant: null,
+    ActiveAssistants: [],
     ActiveThinkingStatus: null,
     ActiveReasoningTraces: [],
     InFlightTools: [],

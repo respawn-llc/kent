@@ -13,15 +13,15 @@ import (
 	"core/shared/config"
 	processpb "core/shared/protoapi/gen/kent/api/process"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
+	"core/shared/runtimeids"
 	"core/shared/serverapi"
-	"io"
 	"strings"
 	"testing"
 	"time"
 )
 
 func TestStartSessionServerListsPendingPromptSnapshotOverRemoteReads(t *testing.T) {
-	_, workspace := newRegisteredAppWorkspace(t)
+	_, workspace := newConfiguredAppWorkspace(t)
 	t.Setenv("KENT_REVIEWER_FREQUENCY", "off")
 	model := newAppTestModelServer(t,
 		appTestModelStep{Calls: []appTestModelToolCall{
@@ -37,14 +37,14 @@ func TestStartSessionServerListsPendingPromptSnapshotOverRemoteReads(t *testing.
 	fixture := startConfiguredDaemonFixture(t, workspace, serverstartup.Request{
 		WorkspaceRoot:         workspace,
 		WorkspaceRootExplicit: true,
-		Model:                 "gpt-6-sol",
-	})
+		LoadOptions:           config.LoadOptions{Model: "gpt-6-sol"},
+	}, nil)
 
 	server := fixture.attachRemoteSessionServer(t, Options{WorkspaceRoot: workspace, WorkspaceRootExplicit: true}, newHeadlessAuthInteractor())
-	_, runtimePlan := prepareAppRuntimePlan(t, server, sessionLaunchRequest{Mode: launchModeInteractive, Intent: requestfixture.LaunchIntent(t, serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()))}, io.Discard, "test remote prompt snapshot reads")
+	_, runtimePlan := prepareAppRuntimePlan(t, server, sessionLaunchRequest{Mode: launchModeInteractive, Intent: requestfixture.LaunchIntent(t, serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()))})
 	defer closeRuntimeLaunchPlan(t, runtimePlan)
 
-	submissionDone, submissionFailed := startAppTestRuntimeSubmission(t, runtimePlan.Wiring.runtimeClient, "start prompt snapshot")
+	submissionDone, submissionFailed := startAppTestRuntimeSubmission(t, runtimePlan.Wiring, "start prompt snapshot")
 	requireQueuedAppTestRuntimeSubmission(t, submissionDone)
 	prompts := waitForRemoteTranscriptPrompts(t, runtimePlan.Wiring.eventDispatcher.transcriptEvents, 2, "", submissionFailed)
 	for _, prompt := range prompts {
@@ -54,12 +54,12 @@ func TestStartSessionServerListsPendingPromptSnapshotOverRemoteReads(t *testing.
 				t.Fatalf("unexpected question prompt: %+v", prompt)
 			}
 			answerRemoteTranscriptPrompt(t, runtimePlan.Wiring.promptAnswers, prompt, clientui.PromptAnswer{
-				ToolCallID:     clientui.ToolCallID(transcriptPromptToolCallID(prompt)),
+				ToolCallID:     runtimeids.ToolCallID(transcriptPromptToolCallID(prompt)),
 				FreeformAnswer: "done",
 			})
 		case *transcriptpb.Prompt_Approval:
 			answerRemoteTranscriptPrompt(t, runtimePlan.Wiring.promptAnswers, prompt, clientui.PromptAnswer{
-				ToolCallID: clientui.ToolCallID(transcriptPromptToolCallID(prompt)),
+				ToolCallID: runtimeids.ToolCallID(transcriptPromptToolCallID(prompt)),
 				Approval:   &clientui.ApprovalPromptAnswer{Decision: clientui.ApprovalDecisionAllowOnce},
 			})
 		default:
@@ -77,13 +77,13 @@ func TestStartSessionServerListsPendingPromptSnapshotOverRemoteReads(t *testing.
 }
 
 func TestStartSessionServerUsesConfiguredDaemonForProcessFlows(t *testing.T) {
-	_, workspace := newRegisteredAppWorkspace(t)
+	_, workspace := newConfiguredAppWorkspace(t)
 
 	fixture := startConfiguredDaemonFixture(t, workspace, serverstartup.Request{
 		WorkspaceRoot:         workspace,
 		WorkspaceRootExplicit: true,
-		Model:                 "gpt-6-sol",
-	})
+		LoadOptions:           config.LoadOptions{Model: "gpt-6-sol"},
+	}, nil)
 
 	fixture.daemon.Background().SetMinimumExecToBgTime(time.Millisecond)
 
@@ -97,13 +97,14 @@ func TestStartSessionServerUsesConfiguredDaemonForProcessFlows(t *testing.T) {
 	}
 
 	result, err := fixture.daemon.Background().Start(context.Background(), shelltool.ExecRequest{
-		Postprocessor:  postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeBuiltin}),
-		Command:        []string{"/bin/sh", "-lc", "printf 'daemon process output\n'; sleep 0.2"},
-		DisplayCommand: "printf 'daemon process output'; sleep 0.2",
-		Workdir:        workspace,
-		YieldTime:      time.Millisecond,
-		OwnerSessionID: plan.SessionID,
-		OwnerStepID:    "step-1",
+		OwnerSessionShortID: testsetup.ShellLogSessionShortID(t),
+		Postprocessor:       postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeBuiltin}),
+		Command:             []string{"/bin/sh", "-lc", "printf 'daemon process output\n'; sleep 0.2"},
+		DisplayCommand:      "printf 'daemon process output'; sleep 0.2",
+		Workdir:             workspace,
+		YieldTime:           time.Millisecond,
+		OwnerSessionID:      plan.SessionID,
+		OwnerStepID:         "step-1",
 	})
 	if err != nil {
 		t.Fatalf("Background().Start: %v", err)

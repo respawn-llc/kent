@@ -12,10 +12,14 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+cc = "1"
 
 [dependencies]
 arboard = { version = "3.6.1", features = ["wayland-data-control"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
+futures-util = "0.3"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
+tokio-util = { version = "0.7", features = ["io", "rt"] }
 tempfile = "3"
 serde = { version = "1", features = ["derive"] }
 # Required at the crate root by tauri::generate_context! once the updater plugin
@@ -24,7 +28,6 @@ serde_json = "1"
 # `preview-macos-un` makes macOS `show()` submit through UNUserNotificationCenter
 # before returning, so JS can fall back to Sonner if native delivery is rejected.
 notify-rust = { version = "4.18.0", features = ["preview-macos-un"] }
-sha2 = "0.10"
 tauri = { version = "2", features = ["macos-private-api"] }
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-dialog = "2"
@@ -33,26 +36,25 @@ tauri-plugin-notification = "2.3.3"
 tauri-plugin-process = "2"
 tauri-plugin-store = "2"
 tauri-plugin-updater = "2"
-tokio = { version = "1", features = ["sync"] }
-toml = "0.9"
+tokio = { version = "1", features = ["sync", "fs", "io-util", "macros"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6.2"
 mac-usernotifications = "0.3.1"
 objc2 = "0.6.4"
-objc2-app-kit = { version = "0.3.2", features = ["NSEvent", "NSColor", "NSGlassEffectView", "NSResponder", "NSView", "NSVisualEffectView", "NSWindow", "block2"] }
+objc2-app-kit = { version = "0.3.2", features = ["NSEvent", "NSColor", "NSGraphics", "NSGlassEffectView", "NSResponder", "NSView", "NSVisualEffectView", "NSWindow", "block2"] }
 objc2-core-foundation = "0.3.2"
 objc2-foundation = { version = "0.3.2", features = ["NSProcessInfo"] }
 objc2-web-kit = { version = "0.3.2", features = ["WKWebView"] }
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.38.2"
-windows = { version = "0.61.3", features = ["UI_Notifications", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_Pointer", "Win32_UI_InteractionContext", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.61.3", features = ["UI_Notifications", "Win32_Graphics_Gdi", "Win32_System_Diagnostics_Debug", "Win32_System_LibraryLoader", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_Pointer", "Win32_UI_InteractionContext", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gdk = "0.18.2"
-gtk = "0.18.2"
-webkit2gtk = { version = "2.0.2", features = ["v2_24"] }
+gtk = "0.18"
+webkit2gtk = { version = "2.0.2", features = ["v2_40"] }
 
 [profile.release]
 codegen-units = 1
@@ -60,3 +62,6 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }

@@ -3,25 +3,22 @@ package app
 import runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 
 import (
-	"strings"
-
 	"core/shared/clientui"
 	"core/shared/protoapi"
+	"core/shared/runtimeids"
 )
 
 type uiRuntimeLifecycle struct {
 	Run clientui.RunLifecycle
 }
 
-type uiInterruptLifecycle string
-
-const (
-	uiInterruptIdle    uiInterruptLifecycle = "idle"
-	uiInterruptPending uiInterruptLifecycle = "pending"
-)
+type uiPendingInterrupt struct {
+	sessionID runtimeids.SessionID
+	stepID    *runtimeids.StepID
+}
 
 func (m *uiModel) isBusy() bool {
-	return m != nil && (m.runtimeLifecycle.Run.IsRunning() || m.hasLocalDispatchPending())
+	return m != nil && m.runtimeLifecycle.Run.IsRunning()
 }
 
 func (m *uiModel) runtimeActivityBusy() bool {
@@ -77,8 +74,7 @@ func runtimeRunModeFromActivityKind(kind runtimepb.ActivityActiveKind) clientui.
 
 func (m *uiModel) isCompacting() bool {
 	if m == nil ||
-		m.runtimeActivityProjection.GetState() != runtimepb.ActivityState_RUNTIME_ACTIVITY_RUNNING ||
-		m.runtimeActivityProjection.ActiveStep == nil {
+		m.runtimeActivityProjection.GetState() != runtimepb.ActivityState_RUNTIME_ACTIVITY_RUNNING {
 		return false
 	}
 	switch m.runtimeActivityProjection.ActiveStep.ActiveKind {
@@ -102,26 +98,9 @@ func (m *uiModel) isReviewerActive() bool {
 }
 
 func (m *uiModel) hasPendingInterrupt() bool {
-	return m != nil && m.interruptLifecycle == uiInterruptPending
-}
-
-func (m *uiModel) hasLocalDispatchPending() bool {
-	return m != nil && m.activeSubmit.token != 0
+	return m != nil && m.pendingInterrupt != nil
 }
 
 func (m *uiModel) blocksRuntimeInput() bool {
-	return m != nil && (m.finalAnswerOperation != nil || m.isBusy() || m.runtimeActivityBlocksInput() || m.hasLocalDispatchPending())
-}
-
-func (m *uiModel) setPendingInterrupt(pending bool) {
-	if m == nil {
-		return
-	}
-	if pending {
-		m.interruptLifecycle = uiInterruptPending
-		m.interruptStepID = strings.TrimSpace(m.currentStepID)
-		return
-	}
-	m.interruptLifecycle = uiInterruptIdle
-	m.interruptStepID = ""
+	return m != nil && (m.finalAnswerOperation != nil || m.isBusy() || m.runtimeActivityBlocksInput())
 }

@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"core/shared/runtimeids"
 	"encoding/json"
 	"fmt"
 	"path"
@@ -11,8 +12,8 @@ import (
 
 	"core/shared/jsoncontract"
 	"core/shared/toolspec"
-	"core/shared/transcript"
-	patchformat "core/shared/transcript/patchformat"
+	"core/shared/transcriptmodel"
+	patchformat "core/shared/transcriptmodel/patchformat"
 )
 
 const noOutputText = "No output"
@@ -710,14 +711,7 @@ func decodeHostedWebSearchOutput(item HostedToolOutput) (HostedExecution, bool) 
 	}
 	if strings.EqualFold(actionType, "search") {
 		input["query"] = searchQuery
-	} else if query != "" || searchQuery != "" {
-		input["query"] = query
-	} else if query == "" {
-		if actionType != "" {
-			query = actionType
-		} else {
-			query = "web search"
-		}
+	} else if query != "" {
 		input["query"] = query
 	}
 	inputRaw, err := json.Marshal(input)
@@ -739,15 +733,17 @@ func decodeHostedWebSearchOutput(item HostedToolOutput) (HostedExecution, bool) 
 	}
 	return HostedExecution{
 		Call: HostedCall{
-			ID:    callID,
-			Name:  toolspec.ToolWebSearch,
-			Input: inputRaw,
+			ID:           runtimeids.ToolCallID(callID),
+			Name:         toolspec.ToolWebSearch,
+			Input:        inputRaw,
+			ProviderItem: append(json.RawMessage(nil), raw...),
 		},
 		Result: Result{
-			CallID:  callID,
-			Name:    toolspec.ToolWebSearch,
-			Output:  output,
-			IsError: isError,
+			CallID:           runtimeids.ToolCallID(callID),
+			Name:             toolspec.ToolWebSearch,
+			Output:           output,
+			IsError:          isError,
+			ProviderItemOnly: true,
 		},
 	}, true
 }
@@ -785,8 +781,8 @@ func decodeHostedCustomToolOutput(item HostedToolOutput) (HostedExecution, bool)
 		return HostedExecution{}, false
 	}
 	return HostedExecution{
-		Call:   HostedCall{ID: callID, Name: toolspec.ID(name), Input: append(json.RawMessage(nil), input...), ProviderItem: append(json.RawMessage(nil), item.Raw...)},
-		Result: Result{CallID: callID, Name: toolspec.ID(name), Output: append(json.RawMessage(nil), item.Raw...), IsError: strings.EqualFold(payload.Status, "failed"), ProviderItemOnly: true},
+		Call:   HostedCall{ID: runtimeids.ToolCallID(callID), Name: toolspec.ID(name), Input: append(json.RawMessage(nil), input...), ProviderItem: append(json.RawMessage(nil), item.Raw...)},
+		Result: Result{CallID: runtimeids.ToolCallID(callID), Name: toolspec.ID(name), Output: append(json.RawMessage(nil), item.Raw...), IsError: strings.EqualFold(payload.Status, "failed"), ProviderItemOnly: true},
 	}, true
 }
 

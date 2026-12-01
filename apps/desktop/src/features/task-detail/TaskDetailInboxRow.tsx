@@ -32,13 +32,12 @@ export function TaskDetailInboxRow({
   promptAnswerState: PromptAnswerState;
 }>): ReactNode {
   if (attentionPending) {
-    return <LoadingState appearanceDelayMs={0} fullPage={false} reveal={false} title={undefined} />;
+    return <LoadingState appearanceDelayMs={0} fullPage={false} reveal={false} />;
   }
   return (
     <TaskInbox
       attentionItems={attentionItems}
       answerQuestion={answerQuestion}
-      currentVersion={detail.workflowVersion}
       detail={detail}
       initialFocus={initialFocus}
       mutations={mutations}

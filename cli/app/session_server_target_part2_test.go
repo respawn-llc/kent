@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"io"
 	"testing"
 
 	"core/cli/app/internal/projectbinding"
@@ -14,23 +13,22 @@ import (
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
-	"core/shared/toolspec"
 )
 
-func TestTUIOpeningDormantSessionReadsStateWithoutHydration(t *testing.T) {
-	_, workspace := newRegisteredAppWorkspace(t)
+func TestTUIOpeningDormantSessionReadsHistoryWithoutActivatingRuntime(t *testing.T) {
+	_, workspace := newConfiguredAppWorkspace(t)
 	provider, hits := newFakeResponsesServer(t, nil)
 	defer provider.Close()
 	cfg := loadAppTestConfig(t, workspace, config.LoadOptions{})
 	testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, testsetup.WithResponsesProvider(cfg.Settings, provider.URL))
 	fixture := startConfiguredDaemonFixture(t, workspace, serverstartup.Request{
-		WorkspaceRoot: workspace, WorkspaceRootExplicit: true, Model: "gpt-6-sol",
-	})
+		WorkspaceRoot: workspace, WorkspaceRootExplicit: true, LoadOptions: config.LoadOptions{Model: "gpt-6-sol"},
+	}, nil)
 	server := fixture.attachRemoteSessionServer(t, Options{WorkspaceRoot: workspace}, newHeadlessAuthInteractor())
 	created, opening := prepareAppRuntimePlan(t, server, sessionLaunchRequest{
 		Mode:   launchModeInteractive,
 		Intent: requestfixture.LaunchIntent(t, serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin())),
-	}, io.Discard, "create dormant fixture")
+	})
 	closeRuntimeLaunchPlan(t, opening)
 	id, err := runtimeids.ParseSessionID(created.SessionID)
 	if err != nil {
@@ -38,8 +36,12 @@ func TestTUIOpeningDormantSessionReadsStateWithoutHydration(t *testing.T) {
 	}
 	_, reopened := prepareAppRuntimePlan(t, server, sessionLaunchRequest{
 		Mode: launchModeInteractive, Intent: requestfixture.LaunchIntent(t, serverapi.OpenExistingSessionLaunchIntent(id)),
-	}, io.Discard, "open dormant fixture")
+	})
 	defer closeRuntimeLaunchPlan(t, reopened)
+	history := nextTranscriptEvent(t, reopened.Wiring.eventDispatcher.transcriptEvents)
+	if history.Kind != ongoingTranscriptEventHistory || history.Err != nil || history.Page == nil || history.Page.SessionId != id.String() {
+		t.Fatalf("dormant history = %+v", history)
+	}
 	view, err := reopened.Wiring.runtimeClient.RefreshMainView()
 	if err != nil {
 		t.Fatal(err)
@@ -65,16 +67,10 @@ func TestRemoteNoAuthUnregisteredWorkspaceBindingCanPrepareRuntime(t *testing.T)
 	fakeResponses, hits := newFakeResponsesServer(t, []string{"rebound no-auth reply"})
 	defer fakeResponses.Close()
 	cfg := loadAppTestConfig(t, workspace, config.LoadOptions{})
-	testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, testsetup.WithResponsesProvider(cfg.Settings, fakeResponses.URL))
-
-	srv, err := serverstartup.StartServeServer(context.Background(), serverstartup.Request{
-		Model: "gpt-6-sol",
-	})
-
-	if err != nil {
-		t.Fatalf("serve.Start: %v", err)
-	}
-	defer func() { _ = srv.Close() }()
+	cfg.Settings = testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, testsetup.WithResponsesProvider(cfg.Settings, fakeResponses.URL))
+	loadOptions := config.LoadOptions{Model: "gpt-6-sol"}
+	cfg.Settings.Model = loadOptions.Model
+	srv, _ := newMemoryAppTestServer(t, cfg, testsetup.OpenStore(t, cfg.PersistenceRoot), loadOptions)
 	stopServing := serveAppServer(t, srv)
 	defer stopServing()
 	waitForConfiguredRunPromptDaemon(t, workspace)
@@ -112,8 +108,8 @@ func TestRemoteNoAuthUnregisteredWorkspaceBindingCanPrepareRuntime(t *testing.T)
 	if err != nil {
 		t.Fatalf("ensureInteractiveProjectBinding: %v", err)
 	}
-	_, runtimePlan := prepareAppRuntimePlan(t, bound, sessionLaunchRequest{Mode: launchModeInteractive, Intent: requestfixture.LaunchIntent(t, serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()))}, io.Discard, "test remote no-auth rebound runtime")
-	submission, err := submitRuntimeClientForTest(t, runtimePlan.Wiring.runtimeClient, "hello after rebound no auth")
+	_, runtimePlan := prepareAppRuntimePlan(t, bound, sessionLaunchRequest{Mode: launchModeInteractive, Intent: requestfixture.LaunchIntent(t, serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()))})
+	submission, err := submitRuntimeClientForTest(t, runtimePlan.Wiring, "hello after rebound no auth")
 	requireQueuedAppTestUserTurn(t, submission, err)
 	waitForRemoteTranscriptAssistantFinal(
 		t,
@@ -127,7 +123,7 @@ func TestRemoteNoAuthUnregisteredWorkspaceBindingCanPrepareRuntime(t *testing.T)
 }
 
 func TestStartSessionServerUsesInvocationOverridesWhenAttachingToDiscoveredDaemon(t *testing.T) {
-	_, workspace := newRegisteredAppWorkspace(t)
+	_, workspace := newConfiguredAppWorkspace(t)
 
 	defaultResponses, defaultHits := newFakeResponsesServer(t, []string{"interactive daemon default"})
 	defer defaultResponses.Close()
@@ -137,8 +133,8 @@ func TestStartSessionServerUsesInvocationOverridesWhenAttachingToDiscoveredDaemo
 	fixture := startConfiguredDaemonFixture(t, workspace, serverstartup.Request{
 		WorkspaceRoot:         workspace,
 		WorkspaceRootExplicit: true,
-		Model:                 "gpt-6-sol",
-	})
+		LoadOptions:           config.LoadOptions{Model: "gpt-6-sol"},
+	}, nil)
 
 	options := Options{
 		WorkspaceRoot:         workspace,
@@ -151,16 +147,13 @@ func TestStartSessionServerUsesInvocationOverridesWhenAttachingToDiscoveredDaemo
 	plan, runtimePlan := prepareAppRuntimePlan(t, server, sessionLaunchRequest{
 		Mode: launchModeInteractive, Intent: requestfixture.LaunchIntent(t, serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin())),
 		Overrides: runPromptOverridesFromOptions(options),
-	}, io.Discard, "test remote interactive runtime override")
+	})
 	defer closeRuntimeLaunchPlan(t, runtimePlan)
 	if plan.ActiveSettings.Model != "gpt-6-luna" {
 		t.Fatalf("model = %q, want gpt-6-luna", plan.ActiveSettings.Model)
 	}
-	if len(plan.EnabledTools) != 1 || plan.EnabledTools[0] != toolspec.ToolExecCommand {
-		t.Fatalf("enabled tools = %+v, want only shell", plan.EnabledTools)
-	}
 
-	submission, err := submitRuntimeClientForTest(t, runtimePlan.Wiring.runtimeClient, "hello through interactive override")
+	submission, err := submitRuntimeClientForTest(t, runtimePlan.Wiring, "hello through interactive override")
 	requireQueuedAppTestUserTurn(t, submission, err)
 	waitForRemoteTranscriptAssistantFinal(
 		t,
@@ -173,7 +166,7 @@ func TestStartSessionServerUsesInvocationOverridesWhenAttachingToDiscoveredDaemo
 }
 
 func TestStartSessionServerUsesConfiguredDaemonForPromptRoundTrip(t *testing.T) {
-	_, workspace := newRegisteredAppWorkspace(t)
+	_, workspace := newConfiguredAppWorkspace(t)
 	t.Setenv("KENT_REVIEWER_FREQUENCY", "off")
 	model := newAppTestModelServer(t,
 		appTestModelStep{Calls: []appTestModelToolCall{
@@ -191,21 +184,21 @@ func TestStartSessionServerUsesConfiguredDaemonForPromptRoundTrip(t *testing.T) 
 	fixture := startConfiguredDaemonFixture(t, workspace, serverstartup.Request{
 		WorkspaceRoot:         workspace,
 		WorkspaceRootExplicit: true,
-		Model:                 "gpt-6-sol",
-	})
+		LoadOptions:           config.LoadOptions{Model: "gpt-6-sol"},
+	}, nil)
 
 	server := fixture.attachRemoteSessionServer(t, Options{WorkspaceRoot: workspace, WorkspaceRootExplicit: true}, newHeadlessAuthInteractor())
-	_, runtimePlan := prepareAppRuntimePlan(t, server, sessionLaunchRequest{Mode: launchModeInteractive, Intent: requestfixture.LaunchIntent(t, serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()))}, io.Discard, "test remote prompt round trip")
+	_, runtimePlan := prepareAppRuntimePlan(t, server, sessionLaunchRequest{Mode: launchModeInteractive, Intent: requestfixture.LaunchIntent(t, serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()))})
 	defer closeRuntimeLaunchPlan(t, runtimePlan)
 
-	submissionDone, submissionFailed := startAppTestRuntimeSubmission(t, runtimePlan.Wiring.runtimeClient, "start prompt round trip")
+	submissionDone, submissionFailed := startAppTestRuntimeSubmission(t, runtimePlan.Wiring, "start prompt round trip")
 	requireQueuedAppTestRuntimeSubmission(t, submissionDone)
 	askPrompt := waitForRemoteTranscriptPrompt(t, runtimePlan.Wiring.eventDispatcher.transcriptEvents, "ask-1", submissionFailed)
 	if askPrompt.GetQuestion() == nil || transcriptPromptQuestion(askPrompt) != "Pick one" {
 		t.Fatalf("unexpected ask prompt: %+v", askPrompt)
 	}
 	answerRemoteTranscriptPrompt(t, runtimePlan.Wiring.promptAnswers, askPrompt, clientui.PromptAnswer{
-		ToolCallID:           clientui.ToolCallID(transcriptPromptToolCallID(askPrompt)),
+		ToolCallID:           runtimeids.ToolCallID(transcriptPromptToolCallID(askPrompt)),
 		SelectedOptionNumber: func() *int { selected := 2; return &selected }(),
 	})
 	approvalPrompt := waitForRemoteTranscriptPrompt(t, runtimePlan.Wiring.eventDispatcher.transcriptEvents, "", submissionFailed)
@@ -213,7 +206,7 @@ func TestStartSessionServerUsesConfiguredDaemonForPromptRoundTrip(t *testing.T) 
 		t.Fatalf("unexpected approval prompt: %+v", approvalPrompt)
 	}
 	answerRemoteTranscriptPrompt(t, runtimePlan.Wiring.promptAnswers, approvalPrompt, clientui.PromptAnswer{
-		ToolCallID: clientui.ToolCallID(transcriptPromptToolCallID(approvalPrompt)),
+		ToolCallID: runtimeids.ToolCallID(transcriptPromptToolCallID(approvalPrompt)),
 		Approval: &clientui.ApprovalPromptAnswer{
 			Decision:   clientui.ApprovalDecisionAllowOnce,
 			Commentary: "trusted",

@@ -13,10 +13,9 @@ import (
 	"time"
 
 	"core/internal/testharness/testsetup"
+	"core/server/agentruntime"
 	"core/server/llm"
-	"core/server/runtime"
 	"core/server/tools"
-	"core/shared/clientui"
 	"core/shared/runtimeids"
 	"core/shared/textutil"
 	"core/shared/toolspec"
@@ -89,7 +88,7 @@ func TestQueuedImageApprovalKeepsOwnerWhileCompactionIsBusy(t *testing.T) {
 				t.Fatal("approval moved to a different execution")
 			}
 			results, err := h.authority.ResolvePromptBatch(h.ctx, h.sessionID, pending.stepID, []PromptAnswerCommand{{
-				ToolCallID: clientui.ToolCallID(pending.requestID),
+				ToolCallID: runtimeids.ToolCallID(pending.requestID),
 				Payload:    PromptApprovalAnswerCommand{Answer: tools.AskQuestionApproval{Decision: tools.AskQuestionApprovalDecisionAllowOnce}},
 			}})
 			if err != nil {
@@ -111,7 +110,7 @@ func TestQueuedImageApprovalKeepsOwnerWhileCompactionIsBusy(t *testing.T) {
 		var followup supervisorModelExchange
 		finished := make(chan error, 1)
 		go func() {
-			_, err := current.Wait(h.ctx)
+			err := current.Wait(h.ctx)
 			finished <- err
 		}()
 		select {
@@ -140,7 +139,7 @@ func TestQueuedImageApprovalKeepsOwnerWhileCompactionIsBusy(t *testing.T) {
 			t.Fatal("approved image was not delivered to the model")
 		}
 		followup.reply <- supervisorFinalResponse("read complete")
-		if _, err := current.Wait(h.ctx); err != nil {
+		if err := current.Wait(h.ctx); err != nil {
 			t.Fatal(err)
 		}
 	})

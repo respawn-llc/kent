@@ -8,7 +8,6 @@ import (
 
 	"core/cli/app/internal/runtimeattach"
 	"core/cli/tui"
-	"core/shared/protoapi"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -17,26 +16,18 @@ type runtimeMainViewCandidateClient interface {
 	fetchMainView() (*runtimepb.MainView, error)
 }
 
-func (m *uiModel) startRuntimeMainViewRefresh(interruptedSubmitToken *uint64) tea.Cmd {
+func (m *uiModel) startRuntimeMainViewRefresh() tea.Cmd {
 	if m == nil || !m.hasRuntimeClient() {
 		return nil
 	}
 	if m.runtimeMainViewBusy {
 		m.runtimeMainViewPendingSet = true
-		if interruptedSubmitToken != nil {
-			m.runtimeMainViewPendingInterruptedSubmitToken = interruptedSubmitToken
-		}
 		return nil
 	}
 	m.runtimeMainViewToken++
 	token := m.runtimeMainViewToken
 	client := m.runtimeClient()
 	m.runtimeMainViewBusy = true
-	var metadataBaselineRevision *uint64
-	if sessionClient, ok := client.(*sessionRuntimeClient); ok {
-		revision := sessionClient.mainViewMetadataRevision()
-		metadataBaselineRevision = &revision
-	}
 	return func() tea.Msg {
 		var (
 			view *runtimepb.MainView
@@ -48,11 +39,9 @@ func (m *uiModel) startRuntimeMainViewRefresh(interruptedSubmitToken *uint64) te
 			view, err = client.RefreshMainView()
 		}
 		return runtimeMainViewRefreshedMsg{
-			token:                    token,
-			interruptedSubmitToken:   interruptedSubmitToken,
-			metadataBaselineRevision: metadataBaselineRevision,
-			view:                     view,
-			err:                      err,
+			token: token,
+			view:  view,
+			err:   err,
 		}
 	}
 }
@@ -62,9 +51,7 @@ func (m *uiModel) drainPendingRuntimeMainViewRefresh() tea.Cmd {
 		return nil
 	}
 	m.runtimeMainViewPendingSet = false
-	interruptedSubmitToken := m.runtimeMainViewPendingInterruptedSubmitToken
-	m.runtimeMainViewPendingInterruptedSubmitToken = nil
-	return m.startRuntimeMainViewRefresh(interruptedSubmitToken)
+	return m.startRuntimeMainViewRefresh()
 }
 
 func (m *uiModel) handleRuntimeMainViewRefreshed(msg runtimeMainViewRefreshedMsg) tea.Cmd {
@@ -80,7 +67,13 @@ func (m *uiModel) handleRuntimeMainViewRefreshed(msg runtimeMainViewRefreshedMsg
 				return runtimeMainViewRetryMsg{token: msg.token}
 			})
 		}
-		return m.drainPendingRuntimeMainViewRefresh()
+		return tea.Batch(
+			m.drainPendingRuntimeMainViewRefresh(),
+			m.sendTransientStatusWithNoticeID(
+				"Runtime state refresh failed: "+runtimeattach.FormatSubmissionError(msg.err),
+				uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, "",
+			),
+		)
 	}
 	m.observeRuntimeRequestResult(nil)
 	canonical := msg.view
@@ -88,31 +81,23 @@ func (m *uiModel) handleRuntimeMainViewRefreshed(msg runtimeMainViewRefreshedMsg
 		canonical = client.mergeMainViewCandidate(
 			msg.view,
 			runtimeTupleIngressAuthoritativeSnapshot,
-			msg.metadataBaselineRevision,
 		).view
 	}
 	applyCmd := m.applyRuntimeMainViewState(canonical)
-	var restoreCmd tea.Cmd
-	if msg.interruptedSubmitToken != nil && m.activeSubmit.token == *msg.interruptedSubmitToken &&
-		canonical.Activity != nil && !protoapi.RuntimeActivityActiveForControl(canonical.Activity) {
-		m.activeSubmit = activeSubmitState{}
-		restoreCmd = m.inputController().restoreInterruptedInputsIntoComposer()
-	}
-	return sequenceCmds(applyCmd, restoreCmd, m.applyRuntimeSessionMetadata(canonical.Session), m.drainPendingRuntimeMainViewRefresh())
+	return sequenceCmds(applyCmd, m.applyRuntimeSessionMetadata(canonical.Session), m.drainPendingRuntimeMainViewRefresh())
 }
 
 func (m *uiModel) applyRuntimeSessionMetadata(session *runtimepb.SessionView) tea.Cmd {
 	if m == nil {
 		return nil
 	}
-	previousSessionID := strings.TrimSpace(m.sessionID)
+	previousSessionID := strings.TrimSpace(m.currentRuntimeSessionID())
 	nextSessionID := strings.TrimSpace(session.SessionId)
 	if nextSessionID != "" {
-		m.sessionID = nextSessionID
+		m.setKnownSessionTarget(nextSessionID)
 	}
 	m.sessionName = session.SessionName
-	m.conversationFreshness = session.ConversationFreshness
-	if previousSessionID == "" || nextSessionID == "" || previousSessionID == nextSessionID {
+	if previousSessionID == "" || previousSessionID == nextSessionID {
 		return nil
 	}
 	rollbackCmd := m.discardRollbackStateForSessionReplacement()

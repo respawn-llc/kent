@@ -9,16 +9,15 @@ import (
 	"time"
 
 	"core/internal/testharness/workflowfixture"
+	agentruntime "core/server/agentruntime"
 	"core/server/llm"
-	agentruntime "core/server/runtime"
-	"core/server/session"
 	"core/server/sessionruntime"
+	"core/server/sessionstore"
 	"core/server/tools"
 	"core/server/workflow"
 	"core/server/workflowexecution"
 	"core/server/workflowruntime"
 	"core/server/workflowstore"
-	"core/shared/clientui"
 	"core/shared/config"
 	"core/shared/runtimeids"
 	"core/shared/sessioncontract"
@@ -72,7 +71,7 @@ func TestTransitionSelectedQuestionsSurviveRetainedToolsAndCompaction(t *testing
 					t.Fatal(err)
 				}
 				results, err := f.authority.ResolvePromptBatch(t.Context(), id, stepID, []sessionruntime.PromptAnswerCommand{{
-					ToolCallID: clientui.ToolCallID(pending[0].Request.ToolCallID),
+					ToolCallID: runtimeids.ToolCallID(pending[0].Request.ToolCallID),
 					Payload:    sessionruntime.PromptQuestionAnswerCommand{Answer: tools.AskQuestionAnswer{Freeform: textutil.Value("continue")}},
 				}})
 				if err != nil || len(results) != 1 || results[0].Outcome != sessionruntime.PromptAnswerOutcomeResolved {
@@ -85,7 +84,7 @@ func TestTransitionSelectedQuestionsSurviveRetainedToolsAndCompaction(t *testing
 		t.Fatal("Transition-selected Agent did not expose a pending Question")
 	}
 	answer()
-	_, _ = handle.Wait(t.Context())
+	_ = handle.Wait(t.Context())
 	f.waitForTaskQuiescence(t, input.Task.ID)
 	before, err := f.metadata.ResolvePersistedSession(t.Context(), id.String())
 	if err != nil {

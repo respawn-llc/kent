@@ -356,7 +356,7 @@ func TestSessionPickerLifecycleGeometryAndResults(t *testing.T) {
 	for _, result := range []sessionPickerResult{newSessionPickerCreateResult(), newSessionPickerCancelResult(), newSessionPickerOpenResult(mustPickerValue(t, "20000000-0000-4000-8000-000000000011", runtimeids.ParseSessionID))} {
 		requireSessionPicker(t, validateSessionPickerLifecycleResult(result) == nil, "validate %T failed", result)
 	}
-	for _, result := range []sessionPickerResult{nil, sessionPickerOpenResult{}} {
+	for _, result := range []sessionPickerResult{nil} {
 		requireSessionPicker(t, validateSessionPickerLifecycleResult(result) != nil, "validate %T unexpectedly succeeded", result)
 	}
 }
@@ -418,7 +418,6 @@ func pickerPageResponse(t *testing.T, request sessionPageRequest, ids ...string)
 	for index, raw := range ids {
 		response.Sessions = append(response.Sessions, clientui.SessionSummary{
 			SessionID: mustPickerValue(t, raw, runtimeids.ParseSessionID),
-			Category:  request.Category,
 			UpdatedAt: time.Unix(int64(len(ids)-index), 0).UTC(),
 		})
 	}

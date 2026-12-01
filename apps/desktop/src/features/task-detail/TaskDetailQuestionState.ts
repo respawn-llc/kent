@@ -48,13 +48,14 @@ export function emptyQuestionSelection(): QuestionSelectionState {
 }
 
 export function questionPresentation(attention: QuestionAttentionItem): QuestionPresentation {
+  const question = attention.question.question;
   if (attention.question.kind === "approval") {
-    return approvalQuestionPresentation(attention.message ?? undefined, attention.question.approvalDecisions);
+    return approvalQuestionPresentation(question ?? undefined, attention.question.approvalDecisions);
   }
-  if (attention.message === null) {
+  if (question === null) {
     throw new Error("Ordinary question requires a message");
   }
-  return ordinaryQuestionPresentation(attention.message, attention.question);
+  return ordinaryQuestionPresentation(question, attention.question);
 }
 
 function approvalQuestionPresentation(
@@ -80,7 +81,7 @@ function ordinaryQuestionPresentation(
     defaultSelection: ordinaryQuestionSelectionDefault(suggestions.length, recommendation),
     kind: "ordinary",
     question,
-    recommendedOption: recommendedOptionNumber(suggestions.length, recommendation),
+    recommendedOption: recommendation,
     suggestions,
   };
 }
@@ -148,8 +149,7 @@ function ordinaryQuestionSelectionDefault(
 ): QuestionSelectionDefault {
   return {
     kind: "ordinary",
-    selectedOption:
-      suggestionCount === 0 ? null : (recommendedOptionNumber(suggestionCount, recommendation) ?? 1),
+    selectedOption: suggestionCount === 0 ? null : (recommendation ?? 1),
   };
 }
 
@@ -158,13 +158,4 @@ function approvalQuestionSelectionDefault(decisions: readonly ApprovalDecision[]
     approvalDecision: decisions.find((decision) => decision === "allow_once") ?? decisions[0] ?? null,
     kind: "approval",
   };
-}
-
-function recommendedOptionNumber(suggestionCount: number, recommendation: number | null): number | null {
-  return recommendation !== null &&
-    Number.isInteger(recommendation) &&
-    recommendation >= 1 &&
-    recommendation <= suggestionCount
-    ? recommendation
-    : null;
 }

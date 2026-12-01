@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
-import { cx, StaticMarkdown } from "@/ui";
+import { cx } from "@/ui";
+import { StaticMarkdown } from "@/ui/markdown";
 
 import type { ChatTranscriptCommittedRow } from "@/api";
 import { basename, usePathFormatter } from "@/app-facade";
@@ -22,7 +23,10 @@ export function TranscriptNoticeRow({ row }: Readonly<{ row: ChatTranscriptCommi
   if (policy.kind === "compact") {
     return (
       <p
-        className="chat-transcript-row-body flex min-w-0 items-center gap-[var(--space-2)] px-[var(--space-2)] py-[var(--space-1)] text-sm text-[var(--color-muted)]"
+        className={cx(
+          "chat-transcript-row-body flex min-w-0 items-start gap-[var(--space-2)] px-[var(--space-2)] py-[var(--space-1)] text-sm",
+          policy.tone === "warning" ? "text-[var(--color-warning)]" : "text-[var(--color-muted)]",
+        )}
         data-transcript-collapsed
       >
         <Icon className="size-4 shrink-0" />
@@ -102,13 +106,27 @@ function noticeProse(
     expanded: structuredNoticeText(notice, t, true, formatPath),
     copyText: structuredNoticeText(notice, t, true, (path) => path),
     sourcePath: notice.SourcePath == null ? null : formatPath(notice.SourcePath),
-    compact:
-      notice.MessageType === "agent_steer"
-        ? t("chatTranscript.notice.agentSteer")
-        : notice.MessageType === "workspaces"
-          ? t("chatTranscript.notice.projectWorkspaces")
-          : structuredNoticeText(notice, t, false, formatPath),
+    compact: compactNoticeText(notice, t, formatPath),
   };
+}
+
+function compactNoticeText(
+  notice: TranscriptNotice,
+  t: Translate,
+  formatPath: (path: string) => string,
+): string {
+  switch (notice.MessageType) {
+    case "agent_steer":
+      return t("chatTranscript.notice.agentSteer");
+    case "workspaces":
+      return t("chatTranscript.notice.projectWorkspaces");
+    case "idle_resume_reminder":
+      return t("chatTranscript.notice.idleResumeReminder");
+    case undefined:
+    case null:
+    default:
+      return structuredNoticeText(notice, t, false, formatPath);
+  }
 }
 
 function structuredNoticeText(
@@ -206,11 +224,7 @@ function cacheWarningText(notice: TranscriptNotice, t: Translate): string | unde
             : "chatTranscript.notice.cacheReasonReuseDropped"
           : "chatTranscript.notice.cacheReasonUnknown";
   const reasonText = t(reasonKey, { reason: warning.Reason });
-  if (
-    warning.LostInputTokens === undefined ||
-    warning.LostInputTokens === null ||
-    warning.LostInputTokens <= 0
-  ) {
+  if (warning.LostInputTokens === undefined || warning.LostInputTokens === null) {
     return t("chatTranscript.notice.cacheMiss", { reason: reasonText });
   }
   return t("chatTranscript.notice.cacheMissWithTokens", {

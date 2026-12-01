@@ -3,18 +3,15 @@ package runtimecontrol
 import (
 	"context"
 	"errors"
-	"fmt"
-	"log/slog"
 	"strings"
 	"sync"
 
+	"core/server/agentruntime"
 	"core/server/metadata"
 	"core/server/promptcommands"
 	"core/server/promptcontrol"
-	"core/server/runtime"
-	"core/server/runtimeactivity"
-	"core/server/session"
 	"core/server/sessionruntime"
+	"core/server/sessionstore"
 	servicecontract "core/shared/apicontract"
 	"core/shared/protoapi"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
@@ -23,14 +20,12 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/runtimeinput"
 	"core/shared/serverapi"
-	"core/shared/transcript"
+	"core/shared/transcriptmodel"
+
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
-type RuntimeActivityResolver interface {
-	RuntimeReadModelFeedSnapshot(ctx context.Context, sessionID string) (*runtimepb.ReadModelUpdate, error)
-}
-
-type sessionSettingPublisher interface {
+type SessionSettingFeedbackPublisher interface {
 	PublishSessionSettingFeedback(sessionID string, feedback *transcriptpb.SessionSettingFeedback) error
 }
 
@@ -46,61 +41,16 @@ type PromptCommandResolver interface {
 	ResolvePromptCommand(ctx context.Context, sessionID, name, arguments string) (promptcommands.ResolvedCommand, error)
 }
 
-type WorkflowTaskSessionResolver interface {
-	SessionHasWorkflowTask(ctx context.Context, sessionID string) (bool, error)
-}
-
-type WorkflowSessionReactivator interface {
-	ReactivateWorkflowSession(
-		context.Context,
-		runtimeids.SessionID,
-	) (sessionruntime.ExecutionHandle, error)
-}
-
-type WorkflowSessionPreparationReader interface {
-	WorkflowSessionPreparing(context.Context, runtimeids.SessionID) (bool, error)
-}
-
-var errWorkflowTaskSessionAutoCompactionDisable = errors.New("auto-compaction cannot be disabled for workflow task sessions")
-
 type Service struct {
 	metadata       *metadata.Store
 	authority      *sessionruntime.Authority
-	activity       RuntimeActivityResolver
+	feedback       SessionSettingFeedbackPublisher
 	promptStore    PromptHistoryStore
 	promptCommands PromptCommandResolver
-	workflowTasks  WorkflowTaskSessionResolver
-	reactivator    WorkflowSessionReactivator
-	preparations   WorkflowSessionPreparationReader
 	persisted      session.PersistedSessionResolver
 	pendingPrompts promptcontrol.PendingPromptSource
 	attention      servicecontract.AttentionNotificationService
 	settings       SessionSettingsPublisher
-}
-
-type sessionUserTurnRequest struct {
-	SessionID string
-	Kind      runtimeinput.Kind
-	Text      string
-	Name      string
-	Arguments string
-}
-
-type goalSetRequest struct {
-	SessionID string
-	Objective string
-	Actor     string
-}
-
-type goalStatusRequest struct {
-	SessionID string
-	Status    string
-	Actor     string
-}
-
-type goalClearRequest struct {
-	SessionID string
-	Actor     string
 }
 
 func NewService(authority *sessionruntime.Authority, metadataStore *metadata.Store) *Service {
@@ -112,23 +62,7 @@ func (s *Service) WithSessionSettingsPublisher(publisher SessionSettingsPublishe
 	return s
 }
 
-func (s *Service) runAgentExecution(
-	ctx context.Context,
-	sessionID string,
-	run func(context.Context, *runtime.Engine) error,
-) error {
-	if s == nil || s.authority == nil {
-		return errors.New("session runtime authority is required")
-	}
-	id := runtimeids.SessionIDFromProto(sessionID)
-	descriptor, err := session.NewOpenSessionDescriptor(id)
-	if err != nil {
-		return err
-	}
-	err = s.authority.RunCurrentAgentExecution(ctx, descriptor, run)
-	if err == nil {
-		return nil
-	}
+func agentCommandError(err error) error {
 	if errors.Is(err, sessionruntime.ErrSessionRunActive) ||
 		errors.Is(err, sessionruntime.ErrSessionWorkflowActivationActive) {
 		return errors.Join(serverapi.ErrSessionRunStarting, err)
@@ -136,11 +70,11 @@ func (s *Service) runAgentExecution(
 	return err
 }
 
-func (s *Service) WithRuntimeActivityResolver(resolver RuntimeActivityResolver) *Service {
+func (s *Service) WithSessionSettingFeedbackPublisher(publisher SessionSettingFeedbackPublisher) *Service {
 	if s == nil {
 		return nil
 	}
-	s.activity = resolver
+	s.feedback = publisher
 	return s
 }
 
@@ -157,30 +91,6 @@ func (s *Service) WithPromptCommandResolver(resolver PromptCommandResolver) *Ser
 		return nil
 	}
 	s.promptCommands = resolver
-	return s
-}
-
-func (s *Service) WithWorkflowTaskSessionResolver(resolver WorkflowTaskSessionResolver) *Service {
-	if s == nil {
-		return nil
-	}
-	s.workflowTasks = resolver
-	return s
-}
-
-func (s *Service) WithWorkflowSessionReactivator(reactivator WorkflowSessionReactivator) *Service {
-	if s == nil {
-		return nil
-	}
-	s.reactivator = reactivator
-	return s
-}
-
-func (s *Service) WithWorkflowSessionPreparationReader(reader WorkflowSessionPreparationReader) *Service {
-	if s == nil {
-		return nil
-	}
-	s.preparations = reader
 	return s
 }
 
@@ -322,14 +232,12 @@ func (s *Service) SetSessionName(ctx context.Context, req *runtimepb.SetSessionN
 		return errors.New("Session settings authority is required")
 	}
 	var mutation session.NameMutationResult
-	var resultingName *string
 	var live bool
 	err = s.authority.WithSessionChatSettings(ctx, req.SessionId, func(
 		_ context.Context, store *session.Store, engine *runtime.Engine,
 	) (bool, error) {
 		var err error
 		mutation, err = store.MutateName(name)
-		resultingName = store.Meta().Name
 		live = engine != nil
 		return false, err
 	})
@@ -340,11 +248,10 @@ func (s *Service) SetSessionName(ctx context.Context, req *runtimepb.SetSessionN
 		responseCtx := context.WithoutCancel(ctx)
 		s.settings.PublishSessionSettings(responseCtx, req.SessionId)
 	}
-	if publisher, ok := s.activity.(sessionSettingPublisher); ok && live {
-		publishErr := publisher.PublishSessionSettingFeedback(req.SessionId, &transcriptpb.SessionSettingFeedback{
-			Kind:    transcriptpb.SessionSettingKind_SESSION_SETTING_KIND_SESSION_NAME,
+	if s.feedback != nil && live {
+		publishErr := s.feedback.PublishSessionSettingFeedback(req.SessionId, &transcriptpb.SessionSettingFeedback{
 			Changed: mutation.Changed,
-			Value:   &transcriptpb.SessionSettingFeedback_SessionName{SessionName: &transcriptpb.SessionNameValue{Name: resultingName}},
+			Value:   &transcriptpb.SessionSettingFeedback_SessionName{SessionName: &emptypb.Empty{}},
 		})
 		return errors.Join(err, publishErr)
 	}
@@ -364,45 +271,16 @@ func (s *Service) AppendCommittedEntry(ctx context.Context, req *transcriptpb.Ap
 	})
 }
 
-func (s *Service) AppendSessionEntry(ctx context.Context, sessionID string, role string, text string) error {
-	trimmedSessionID := strings.TrimSpace(sessionID)
-	trimmedRole := strings.TrimSpace(role)
-	trimmedText := strings.TrimSpace(text)
-	if trimmedSessionID == "" {
-		return fmt.Errorf("session id is required")
-	}
-	if trimmedRole == "" {
-		return fmt.Errorf("role is required")
-	}
-	if trimmedText == "" {
-		return fmt.Errorf("text is required")
-	}
-	return s.withRuntime(ctx, trimmedSessionID, func(callbackCtx context.Context, engine *runtime.Engine) error {
-		return engine.AppendCommittedEntry(callbackCtx, trimmedRole, trimmedText)
-	})
-}
-
-func (s *Service) AdmitUserShellCommand(ctx context.Context, sessionID runtimeids.SessionID, command string) error {
-	_, err := runRuntimeCommand(ctx, func(ctx context.Context) (struct{}, bool, error) {
-		attempt := newRuntimeCommandAttempt(ctx)
-		defer attempt.Finish()
-		commandErr := s.runAgentExecution(attempt.Context(), sessionID.String(), func(runCtx context.Context, engine *runtime.Engine) error {
-			_, err := engine.SubmitUserShellCommandWithAcceptance(runCtx, command, attempt.Accept)
-			return err
-		})
-		return struct{}{}, attempt.Accepted(), commandErr
-	})
-	return err
-}
-
 func (s *Service) CompactContext(ctx context.Context, req *runtimepb.CompactContextRequest) error {
 	_, err := runRuntimeCommand(ctx, func(ctx context.Context) (struct{}, bool, error) {
 		attempt := newRuntimeCommandAttempt(ctx)
 		defer attempt.Finish()
-		commandErr := s.runAgentExecution(attempt.Context(), req.SessionId, func(runCtx context.Context, engine *runtime.Engine) error {
-			return admitManualCompaction(runCtx, engine, req, attempt.Accept)
-		})
-		return struct{}{}, attempt.Accepted(), commandErr
+		descriptor, err := session.NewOpenSessionDescriptor(runtimeids.SessionIDFromProto(req.SessionId))
+		if err != nil {
+			return struct{}{}, false, err
+		}
+		commandErr := s.authority.CompactSession(attempt.Context(), descriptor, protoapi.ManualCompactionAdmissionFromProto(req.Admission), attempt.Accept)
+		return struct{}{}, attempt.Accepted(), agentCommandError(commandErr)
 	})
 	return err
 }
@@ -440,50 +318,6 @@ func admitManualCompaction(
 		accept,
 	)
 	return err
-}
-
-func (s *Service) Interrupt(ctx context.Context, req *runtimepb.InterruptRequest) (*runtimepb.ReadModelUpdate, error) {
-	if s == nil || s.authority == nil {
-		return nil, errors.New("session runtime authority is required")
-	}
-	sessionID := strings.TrimSpace(req.SessionId)
-	return s.interrupt(ctx, sessionID)
-}
-
-func (s *Service) interrupt(ctx context.Context, sessionID string) (*runtimepb.ReadModelUpdate, error) {
-	sessionID = strings.TrimSpace(sessionID)
-	id := runtimeids.SessionIDFromProto(sessionID)
-	_, err := s.authority.InterruptSession(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	return s.runtimeInterruptResponse(ctx, sessionID)
-}
-
-func (s *Service) runtimeInterruptResponse(ctx context.Context, sessionID string) (*runtimepb.ReadModelUpdate, error) {
-	var snapshot *runtimepb.ReadModelUpdate
-	var err error
-	if s.activity != nil {
-		snapshot, err = s.activity.RuntimeReadModelFeedSnapshot(ctx, sessionID)
-	} else {
-		err = errors.New("runtime activity resolver is unavailable")
-	}
-	if err != nil {
-		slog.WarnContext(ctx, "runtime interrupt activity snapshot unavailable", "session_id", sessionID, "error", err)
-		version := runtimeactivity.NextReadModelVersion(sessionID)
-		return &runtimepb.ReadModelUpdate{
-			Version: version,
-			Activity: &runtimepb.Activity{
-				State:              runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE,
-				Reviewer:           runtimepb.ReviewerActivity_REVIEWER_ACTIVITY_INACTIVE,
-				DiagnosticRecovery: true,
-			},
-		}, nil
-	}
-	return &runtimepb.ReadModelUpdate{
-		Version:  snapshot.Version,
-		Activity: snapshot.Activity,
-	}, nil
 }
 
 func (s *Service) ListPendingWork(ctx context.Context, req *runtimepb.ListPendingWorkRequest) (*runtimepb.ListPendingWorkSuccess, error) {
@@ -536,10 +370,8 @@ func (s *Service) RemovePendingWork(ctx context.Context, req *runtimepb.RemovePe
 }
 
 func (s *Service) RecordPromptHistory(ctx context.Context, req *promptpb.RecordHistoryRequest) error {
-	return s.withRuntime(ctx, req.SessionId, func(_ context.Context, _ *runtime.Engine) error {
-		_, err := s.recordPromptHistory(ctx, strings.TrimSpace(req.SessionId), req.Text)
-		return err
-	})
+	_, err := s.recordPromptHistory(ctx, req.SessionId, req.Text)
+	return err
 }
 
 func (s *Service) recordPromptHistory(ctx context.Context, sessionID string, text string) (metadata.PromptHistoryRecord, error) {
@@ -550,37 +382,6 @@ func (s *Service) recordPromptHistory(ctx context.Context, sessionID string, tex
 		SessionID: strings.TrimSpace(sessionID),
 		Text:      text,
 	})
-}
-
-func (s *Service) rejectWorkflowAutoCompactionDisable(ctx context.Context, sessionID string, engine *runtime.Engine) error {
-	workflowSession, err := s.workflowTaskSession(ctx, sessionID, engine)
-	if err != nil {
-		return err
-	}
-	if workflowSession {
-		return errWorkflowTaskSessionAutoCompactionDisable
-	}
-	return nil
-}
-
-func (s *Service) workflowTaskSession(ctx context.Context, sessionID string, engine *runtime.Engine) (bool, error) {
-	if engine != nil {
-		workflowState, err := engine.WorkflowSessionState()
-		if err != nil {
-			return false, err
-		}
-		if workflowState != nil && workflowState.TaskID != "" {
-			return true, nil
-		}
-	}
-	if s != nil && s.workflowTasks != nil {
-		workflow, err := s.workflowTasks.SessionHasWorkflowTask(ctx, sessionID)
-		if err != nil {
-			return false, err
-		}
-		return workflow, nil
-	}
-	return false, nil
 }
 
 var _ servicecontract.RuntimeControlService = (*Service)(nil)

@@ -2,8 +2,8 @@ package sessionruntime
 
 import (
 	"context"
-	"core/server/runtime"
-	"core/server/session"
+	"core/server/agentruntime"
+	"core/server/sessionstore"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"errors"
@@ -49,9 +49,6 @@ func (a *Authority) openRuntime(
 	if err := context.Cause(ctx); err != nil {
 		return runtimeids.SessionResourceRef{}, err
 	}
-	if request.SessionID.IsZero() {
-		return runtimeids.SessionResourceRef{}, errors.New("session id is required")
-	}
 	gate, releaseGate := a.gateFor(request.SessionID)
 	defer releaseGate()
 	gate.lock.Lock()
@@ -63,14 +60,14 @@ func (a *Authority) openRuntime(
 	if err != nil {
 		return runtimeids.SessionResourceRef{}, err
 	}
-	var admittedStore *runtimeStoreAdmission
+	var admittedStore *session.Store
 	var resourceSelection AgentResourceSelection = OpenAgentResource{}
 	if resolvePlan != nil {
 		admittedStore, err = a.materializeRuntimeStore(descriptor)
 		if err != nil {
 			return runtimeids.SessionResourceRef{}, err
 		}
-		request.Runtime, resourceSelection, err = resolvePlan(ctx, admittedStore.store)
+		request.Runtime, resourceSelection, err = resolvePlan(ctx, admittedStore)
 		if err != nil {
 			return runtimeids.SessionResourceRef{}, err
 		}
@@ -181,7 +178,7 @@ func (a *Authority) openResource(
 	ctx context.Context,
 	descriptor session.SessionDescriptor,
 	plan *AgentRuntimePlan,
-	admittedStore *runtimeStoreAdmission,
+	admittedStore *session.Store,
 ) (*agentResource, error) {
 	sessionID := descriptor.SessionID()
 	a.mu.Lock()
@@ -257,7 +254,7 @@ func (a *Authority) replaceResource(
 	ctx context.Context,
 	descriptor session.SessionDescriptor,
 	plan *AgentRuntimePlan,
-	admittedStore *runtimeStoreAdmission,
+	admittedStore *session.Store,
 ) (*agentResource, error) {
 	sessionID := descriptor.SessionID()
 	a.mu.Lock()
