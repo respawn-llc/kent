@@ -13,8 +13,8 @@ type KeyPairs struct {
 	Branches                   map[BranchKey]BranchKey
 }
 type KeyMatch struct {
-	Retained       KeyPairs
-	Removed, Added GraphKeys
+	Retained KeyPairs
+	Added    GraphKeys
 }
 type RenameFailure string
 
@@ -34,7 +34,7 @@ func (e RenameError[K]) Error() string {
 	return fmt.Sprintf("%s rename %v to %v: %s", e.Collection, e.From, e.To, e.Reason)
 }
 
-func matchKeys[K comparable](collection string, old, next []K, explicit map[K]K, ordinary func(K) (K, bool), documentOnly bool) (map[K]K, []K, []K, error) {
+func matchKeys[K comparable](collection string, old, next []K, explicit map[K]K, ordinary func(K) (K, bool), documentOnly bool) (map[K]K, []K, error) {
 	present := map[K]bool{}
 	original := map[K]bool{}
 	reserved := map[K]bool{}
@@ -48,7 +48,7 @@ func matchKeys[K comparable](collection string, old, next []K, explicit map[K]K,
 	used := map[K]bool{}
 	for a, b := range explicit {
 		if !present[b] || reserved[b] || !original[a] && !documentOnly {
-			return nil, nil, nil, RenameError[K]{InvalidRename, collection, a, b}
+			return nil, nil, RenameError[K]{InvalidRename, collection, a, b}
 		}
 		reserved[b] = true
 		if original[a] {
@@ -56,7 +56,7 @@ func matchKeys[K comparable](collection string, old, next []K, explicit map[K]K,
 			used[b] = true
 		}
 	}
-	var removed, added []K
+	var added []K
 	for _, a := range old {
 		if _, ok := pairs[a]; ok {
 			continue
@@ -64,7 +64,7 @@ func matchKeys[K comparable](collection string, old, next []K, explicit map[K]K,
 		b, ok := ordinary(a)
 		if ok && present[b] {
 			if used[b] {
-				return nil, nil, nil, RenameError[K]{OverlappingRename, collection, a, b}
+				return nil, nil, RenameError[K]{OverlappingRename, collection, a, b}
 			}
 			if !reserved[b] {
 				pairs[a] = b
@@ -72,29 +72,28 @@ func matchKeys[K comparable](collection string, old, next []K, explicit map[K]K,
 				continue
 			}
 		}
-		removed = append(removed, a)
 	}
 	for _, b := range next {
 		if !used[b] {
 			added = append(added, b)
 		}
 	}
-	return pairs, removed, added, nil
+	return pairs, added, nil
 }
 
 // BindGraphKeys accepts missing originals only when the document already
 // verified the edit. Such destinations are additions, not ordinary matches.
 func BindGraphKeys(old, next GraphKeys, renames KeyPairs, verified bool) (m KeyMatch, err error) {
 	same := func(k ModelKey) (ModelKey, bool) { return k, true }
-	m.Retained.Groups, m.Removed.Groups, m.Added.Groups, err = matchKeys("groups", old.Groups, next.Groups, renames.Groups, same, verified)
+	m.Retained.Groups, m.Added.Groups, err = matchKeys("groups", old.Groups, next.Groups, renames.Groups, same, verified)
 	if err != nil {
 		return
 	}
-	m.Retained.Nodes, m.Removed.Nodes, m.Added.Nodes, err = matchKeys("nodes", old.Nodes, next.Nodes, renames.Nodes, same, verified)
+	m.Retained.Nodes, m.Added.Nodes, err = matchKeys("nodes", old.Nodes, next.Nodes, renames.Nodes, same, verified)
 	if err != nil {
 		return
 	}
-	m.Retained.Transitions, m.Removed.Transitions, m.Added.Transitions, err = matchKeys("transitions", old.Transitions, next.Transitions, renames.Transitions, same, verified)
+	m.Retained.Transitions, m.Added.Transitions, err = matchKeys("transitions", old.Transitions, next.Transitions, renames.Transitions, same, verified)
 	if err != nil {
 		return
 	}
@@ -108,6 +107,6 @@ func BindGraphKeys(old, next GraphKeys, renames KeyPairs, verified bool) (m KeyM
 			return m, RenameError[BranchKey]{ChangedRenameOwner, "branches", a, b}
 		}
 	}
-	m.Retained.Branches, m.Removed.Branches, m.Added.Branches, err = matchKeys("branches", old.Branches, next.Branches, renames.Branches, parent, verified)
+	m.Retained.Branches, m.Added.Branches, err = matchKeys("branches", old.Branches, next.Branches, renames.Branches, parent, verified)
 	return
 }

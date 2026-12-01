@@ -141,24 +141,6 @@ func (s *validationState) indexNodes() {
 		if strings.TrimSpace(string(nodeID)) != "" {
 			ref.NodeID = &nodeID
 		}
-		mode, authored := s.opts.AuthoredCompletionModes[nodeID]
-		if !authored {
-			mode = NodeCompletionMode(node)
-		}
-		if authored || mode != "" {
-			r := ref
-			key, kind := NodeKey(node), node.Kind()
-			r.FieldName, r.CompletionMode, r.NodeKey, r.NodeKind = "completion_mode", &mode, &key, &kind
-			if kind != NodeKindAgent {
-				s.addHard(CodeNonAgentCompletionMode, "completion mode overrides require an Agent Node", r)
-			} else {
-				switch strings.TrimSpace(mode) {
-				case "auto", "structured_output", "tool", "shell_command", "unstructured_output":
-				default:
-					s.addHard(CodeUnsupportedCompletionMode, "unsupported completion mode", r)
-				}
-			}
-		}
 		nodeWorkflowID := NodeWorkflowID(node)
 		if nodeWorkflowID == nil || nodeWorkflowID.IsZero() {
 			s.addHard(CodeMissingWorkflowID, "node workflow id is required", ref)

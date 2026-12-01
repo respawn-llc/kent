@@ -197,17 +197,33 @@ func (s *Store) planWorkflowGraphSave(ctx context.Context, q *sqlitegen.Queries,
 	if err != nil {
 		return WorkflowGraphSavePlan{}, err
 	}
-	modes := map[workflow.NodeID]string{}
-	for _, n := range req.Nodes {
-		if n.CompletionMode != "" {
-			modes[n.ID] = n.CompletionMode
+	record := workflowRecordFromGetWorkflow(current)
+	if record.Version == req.ExpectedVersion {
+		var issues []workflow.ValidationError
+		for _, n := range req.Nodes {
+			settings := workflow.AuthoredNodeSettings{Assignee: textutil.OptionalExactString(n.SubagentRole), ScriptPath: textutil.OptionalExactString(n.ScriptPath), CompletionMode: textutil.OptionalExactString(n.CompletionMode), HasJoinInputs: len(n.JoinInputProviders) > 0}
+			issues = append(issues, settings.Validate(workflow.NodeIdentity{WorkflowID: req.WorkflowID, ID: n.ID, Key: n.Key}, n.Kind)...)
+		}
+		if len(issues) > 0 {
+			plan := WorkflowGraphSavePlan{WorkflowID: req.WorkflowID, Version: record.Version, Record: record}
+			plan.rejectCandidate(issues)
+			return plan, nil
 		}
 	}
-	plan, err := s.planGraph(ctx, q, req, workflowRecordFromGetWorkflow(current), currentGraph, workflow.ValidationOptions{RoleResolver: s.roleResolver, AuthoredCompletionModes: modes}, nil)
-	if err == nil && !plan.GraphChanged && !plan.MetadataChanged && plan.Version == req.ExpectedVersion && !slices.ContainsFunc(plan.ValidationErrors, func(e workflow.ValidationError) bool { return e.CompletionMode != nil }) {
+	plan, err := s.planGraph(ctx, q, req, record, currentGraph, workflow.ValidationOptions{RoleResolver: s.roleResolver}, nil)
+	if err == nil && !plan.GraphChanged && !plan.MetadataChanged && plan.Version == req.ExpectedVersion {
 		plan.Blockers = nil
 	}
 	return plan, err
+}
+
+func (plan *WorkflowGraphSavePlan) rejectCandidate(issues []workflow.ValidationError) {
+	plan.ValidationErrors = issues
+	plan.ValidationResults = map[workflow.ValidationContext]workflow.ValidationResult{workflow.ValidationContextDraft: {Context: workflow.ValidationContextDraft, Errors: issues}}
+	plan.Blockers = []WorkflowGraphSaveBlocker{draftValidationBlocker(issues)}
+}
+func draftValidationBlocker(issues []workflow.ValidationError) WorkflowGraphSaveBlocker {
+	return WorkflowGraphSaveBlocker{Code: "validation_failed", Message: "Workflow graph has blocking validation errors.", Count: int64(len(issues)), AffectedEntities: workflowGraphEntityReferencesFromValidationErrors(issues)}
 }
 
 func (s *Store) planGraph(ctx context.Context, q *sqlitegen.Queries, req WorkflowGraphSaveRequest, record WorkflowRecord, currentGraph preparedWorkflowGraphSave, opts workflow.ValidationOptions, root *string) (WorkflowGraphSavePlan, error) {
@@ -277,12 +293,7 @@ func (s *Store) planGraph(ctx context.Context, q *sqlitegen.Queries, req Workflo
 	blockers := workflowGraphSaveBlockers(req, evaluation)
 	blockers = append(blockers, evaluation.EditPolicy.Blockers...)
 	if len(blockingValidationErrors) > 0 {
-		blockers = append(blockers, WorkflowGraphSaveBlocker{
-			Code:             "validation_failed",
-			Message:          "Workflow graph has blocking validation errors.",
-			Count:            int64(len(blockingValidationErrors)),
-			AffectedEntities: workflowGraphEntityReferencesFromValidationErrors(blockingValidationErrors),
-		})
+		blockers = append(blockers, draftValidationBlocker(blockingValidationErrors))
 	}
 	plan.Blockers = blockers
 	return plan, nil

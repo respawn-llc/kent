@@ -54,6 +54,23 @@ func TestFileApplyRevisions(t *testing.T) {
 		}
 	}
 	delete(req.Definition.Nodes, "extra")
+	for _, tc := range []struct {
+		field string
+		n     workflowfile.Node
+	}{
+		{"script_path", workflowfile.Node{Kind: "agent", ScriptPath: new("run.sh")}},
+		{"join_inputs", workflowfile.Node{Kind: "agent", JoinInputProviders: []workflowfile.JoinProvider{{InputName: "report", Provider: workflowfile.BranchRef{Transition: "unknown", Branch: "unknown"}}}}},
+		{"subagent_role", workflowfile.Node{Kind: "terminal", Assignee: new("coder")}},
+	} {
+		req.Definition.Nodes["extra"] = tc.n
+		r, err := s.ApplyWorkflowFile(ctx, req)
+		if err != nil || r.Outcome != FileBlocked || !slices.ContainsFunc(r.Graph.ValidationResults[workflow.ValidationContextDraft].BlockingErrors(), func(v workflow.ValidationError) bool {
+			return v.FieldName == tc.field && v.NodeKey != nil && *v.NodeKey == "extra" && v.NodeID != nil
+		}) {
+			t.Fatal(tc.field, r.Outcome, err)
+		}
+	}
+	delete(req.Definition.Nodes, "extra")
 	assertIssue := func(check func(FileGraphIssue) bool) {
 		t.Helper()
 		result, err := s.ApplyWorkflowFile(ctx, req)

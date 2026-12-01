@@ -57,22 +57,59 @@ func (f yamlFields) positive(key string) (int64, error) {
 type Keyed[V any] map[Key]V
 
 func (m *Keyed[V]) UnmarshalYAML(n *yaml.Node) error {
-	if n.Kind != yaml.MappingNode {
-		return errors.New("expected a keyed workflow mapping")
+	if err := checkKeyTags(n, map[*yaml.Node]bool{}); err != nil {
+		return err
 	}
-	for i := 0; i < len(n.Content); i += 2 {
-		k, v := n.Content[i], n.Content[i+1]
-		if k.ShortTag() == "!!merge" {
-			continue
+	fields, err := effectiveFields(n)
+	if err != nil {
+		return err
+	}
+	items := make(Keyed[V], len(fields))
+	for name := range fields {
+		var key Key
+		if err := key.UnmarshalText([]byte(name)); err != nil {
+			return err
 		}
-		if v.Kind == yaml.AliasNode {
-			v = v.Alias
+		node := fields.get(name)
+		if node.Kind != yaml.MappingNode {
+			return fmt.Errorf("expected a mapping for %q", name)
 		}
-		if k.ShortTag() != "!!str" || v.Kind != yaml.MappingNode {
-			return fmt.Errorf("expected a keyed mapping at line %d", k.Line)
+		var item V
+		if err := node.Decode(&item); err != nil {
+			return err
+		}
+		items[key] = item
+	}
+	*m = items
+	return nil
+}
+
+func checkKeyTags(n *yaml.Node, seen map[*yaml.Node]bool) error {
+	n = target(n)
+	if seen[n] {
+		return nil
+	}
+	seen[n] = true
+	switch n.Kind {
+	case yaml.SequenceNode:
+		for _, part := range n.Content {
+			if err := checkKeyTags(part, seen); err != nil {
+				return err
+			}
+		}
+	case yaml.MappingNode:
+		for i := 0; i < len(n.Content); i += 2 {
+			k := target(n.Content[i])
+			if k.ShortTag() == "!!merge" {
+				if err := checkKeyTags(n.Content[i+1], seen); err != nil {
+					return err
+				}
+			} else if k.Kind != yaml.ScalarNode || k.ShortTag() != "!!str" {
+				return fmt.Errorf("expected a string key at line %d", k.Line)
+			}
 		}
 	}
-	return n.Decode((*map[Key]V)(m))
+	return nil
 }
 
 func (k *Key) UnmarshalText(text []byte) error {
@@ -321,6 +358,11 @@ func decode(data []byte, current int, steps map[int]upgrade) (*Document, error) 
 	}
 	if n := fields.get("nodes"); n == nil || n.Kind != yaml.MappingNode {
 		return nil, errors.New("expected a nodes mapping")
+	}
+	for _, key := range []string{"groups", "transitions"} {
+		if n := fields.get(key); n != nil && n.Kind != yaml.MappingNode {
+			return nil, fmt.Errorf("expected a %s mapping", key)
+		}
 	}
 	if err := d.tree.Decode(&d.Definition); err != nil {
 		return nil, err
