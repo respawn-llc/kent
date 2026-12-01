@@ -4,7 +4,7 @@
 build/
 *.iml
 /local.properties
-/keystore.properties
+/androidApp/release/
 *.jks
 *.keystore
 *.p12

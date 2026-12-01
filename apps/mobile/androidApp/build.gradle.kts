@@ -27,19 +27,21 @@ android {
         proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
 
         if (signRelease.get()) {
-            val signingFile = rootProject.file("keystore.properties")
-            require(signingFile.isFile) { "Signed release requires apps/mobile/keystore.properties." }
+            val signingFile = rootProject.file("local.properties")
+            require(signingFile.isFile) { "Signed release requires apps/mobile/local.properties." }
             val signing = Properties().apply { signingFile.inputStream().use(::load) }
             fun requiredProperty(name: String): String = requireNotNull(signing.getProperty(name)?.takeIf(String::isNotBlank)) {
-                "Signed release requires $name in apps/mobile/keystore.properties."
+                "Signed release requires $name in apps/mobile/local.properties."
             }
 
+            val keystore = rootProject.file("keystore.jks")
+            require(keystore.isFile) { "Signed release requires apps/mobile/keystore.jks." }
+            val password = requiredProperty("keystore.password")
             signingConfig = signingConfigs.create("localRelease") {
-                storeFile = signingFile.canonicalFile.parentFile.resolve(requiredProperty("storeFile"))
-                require(storeFile?.isFile == true) { "The keystore specified in apps/mobile/keystore.properties does not exist." }
-                storePassword = requiredProperty("storePassword")
-                keyAlias = requiredProperty("keyAlias")
-                keyPassword = requiredProperty("keyPassword")
+                storeFile = keystore
+                storePassword = password
+                keyAlias = requiredProperty("keystore.key")
+                keyPassword = password
             }
         }
     }
