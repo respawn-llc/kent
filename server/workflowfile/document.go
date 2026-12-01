@@ -98,6 +98,7 @@ func checkKeyTags(n *yaml.Node, seen map[*yaml.Node]bool) error {
 			}
 		}
 	case yaml.MappingNode:
+		names := map[string]bool{}
 		for i := 0; i < len(n.Content); i += 2 {
 			k := target(n.Content[i])
 			if k.ShortTag() == "!!merge" {
@@ -106,6 +107,10 @@ func checkKeyTags(n *yaml.Node, seen map[*yaml.Node]bool) error {
 				}
 			} else if k.Kind != yaml.ScalarNode || k.ShortTag() != "!!str" {
 				return fmt.Errorf("expected a string key at line %d", k.Line)
+			} else if names[k.Value] {
+				return fmt.Errorf("duplicate key %q at line %d", k.Value, n.Content[i].Line)
+			} else {
+				names[k.Value] = true
 			}
 		}
 	}
@@ -138,6 +143,26 @@ type ExecutionTarget struct {
 	CustomRef *string                      `yaml:"custom_ref"`
 }
 
+func (p *ExecutionTarget) Effective() workflow.ExecutionTargetPolicy {
+	if p == nil {
+		return workflow.DefaultExecutionTargetPolicy()
+	}
+	v := workflow.ExecutionTargetPolicy{Mode: p.Mode, CustomRef: p.CustomRef}.Canonical()
+	switch v.Mode {
+	case workflow.ExecutionTargetModeHead, workflow.ExecutionTargetModeDefaultBranch, workflow.ExecutionTargetModeNone, workflow.ExecutionTargetModeAskOnFirstExecution:
+		v.CustomRef = nil
+	}
+	return v
+}
+func (p *ExecutionTarget) UnmarshalYAML(n *yaml.Node) error {
+	type fields ExecutionTarget
+	if err := n.Decode((*fields)(p)); err != nil {
+		return err
+	}
+	*p = ExecutionTarget(p.Effective())
+	return nil
+}
+
 type Group struct {
 	Name *string `yaml:"name"`
 }
@@ -150,6 +175,34 @@ type Node struct {
 	ScriptPath         *string           `yaml:"script_path"`
 	JoinInputProviders []JoinProvider    `yaml:"join_inputs"`
 }
+
+func (f yamlFields) checkList(name string) error {
+	n := f.get(name)
+	if n == nil {
+		return nil
+	}
+	if n.Kind != yaml.SequenceNode {
+		return fmt.Errorf("expected a %s sequence", name)
+	}
+	for _, item := range n.Content {
+		if target(item).Kind != yaml.MappingNode {
+			return fmt.Errorf("expected a mapping in %s at line %d", name, item.Line)
+		}
+	}
+	return nil
+}
+func (v *Node) UnmarshalYAML(n *yaml.Node) error {
+	f, err := effectiveFields(n)
+	if err != nil {
+		return err
+	}
+	if err := f.checkList("join_inputs"); err != nil {
+		return err
+	}
+	type fields Node
+	return n.Decode((*fields)(v))
+}
+
 type BranchRef struct {
 	Transition Key `yaml:"transition"`
 	Branch     Key `yaml:"branch"`
@@ -198,6 +251,9 @@ func (b *Branch) UnmarshalYAML(n *yaml.Node) error {
 	}
 	if p := fieldsMap.get("prompt"); p != nil && p.Kind != yaml.MappingNode {
 		return errors.New("expected an inline text prompt")
+	}
+	if err := fieldsMap.checkList("parameters"); err != nil {
+		return err
 	}
 	type fields Branch
 	if err := n.Decode((*fields)(b)); err != nil {

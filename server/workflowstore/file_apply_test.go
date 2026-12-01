@@ -34,12 +34,22 @@ func TestFileApplyRevisions(t *testing.T) {
 	req.Definition.Revision = 2
 	apply(FileIneligible)
 	req.Definition.Revision = 9
+	for _, mode := range []workflow.ExecutionTargetMode{"", workflow.ExecutionTargetModeAskOnFirstExecution} {
+		req.Definition.ExecutionTargetPolicy = &workflowfile.ExecutionTarget{Mode: mode, CustomRef: new("ignored")}
+		req.Definition.Revision++
+		apply(FileApplied)
+		def, _, err := s.GetDefinition(ctx, id)
+		if err != nil || def.ExecutionTargetPolicy != workflow.DefaultExecutionTargetPolicy() {
+			t.Fatal(def.ExecutionTargetPolicy, err)
+		}
+	}
+	req.Definition.Revision++
 	apply(FileApplied)
 	_, record, err := s.GetDefinition(ctx, id)
-	if err != nil || record.Version != 9 {
+	if err != nil || record.Version != req.Definition.Revision {
 		t.Fatal(record, err)
 	}
-	req.Definition.Revision = 10
+	req.Definition.Revision++
 	for _, k := range []workflow.NodeKind{"agent", "terminal", "script"} {
 		req.Definition.Nodes["extra"] = workflowfile.Node{Kind: k, CompletionMode: new("unknown")}
 		result, err := s.ApplyWorkflowFile(ctx, req)
@@ -101,7 +111,7 @@ func TestFileApplyRevisions(t *testing.T) {
 	}
 	apply(FileBlocked)
 	source, err := s.metadata.ResolveWorkflowSource(ctx, id, req.Path, nil)
-	if err != nil || source.Applied.Version != 9 || !bytes.Equal(source.AppliedHash, req.Hash[:]) {
+	if err != nil || source.Applied.Version != record.Version || !bytes.Equal(source.AppliedHash, req.Hash[:]) {
 		t.Fatal(source, err)
 	}
 }

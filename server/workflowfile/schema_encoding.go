@@ -1,6 +1,9 @@
 package workflowfile
 
-import "go.yaml.in/yaml/v3"
+import (
+	"core/server/workflow"
+	"go.yaml.in/yaml/v3"
+)
 
 // In the typed tree, null marks a known but omitted field. Absence means the
 // schema does not own the key. Only Render interprets these markers.
@@ -21,6 +24,18 @@ func (d Definition) MarshalYAML() (any, error) {
 		omitField(&n, "groups")
 	}
 	return &n, nil
+}
+func (p ExecutionTarget) MarshalYAML() (any, error) {
+	type fields ExecutionTarget
+	v := p.Effective()
+	var tree yaml.Node
+	if err := tree.Encode(fields(v)); err != nil {
+		return nil, err
+	}
+	if v.Mode == workflow.DefaultExecutionTargetPolicy().Mode {
+		omitField(&tree, "mode")
+	}
+	return &tree, nil
 }
 func (n Node) MarshalYAML() (any, error) {
 	type fields Node
