@@ -3,6 +3,10 @@
 - The Android app must support Android 10 (API level 29) and later.
 - The iOS app must support iOS 26.0 and later.
 
+## Launcher
+
+- The Android and iOS apps must display the Kent icon in the platform launcher.
+
 ## Android release signing
 
 - The Android release build must support optional local signing with a supplied keystore.

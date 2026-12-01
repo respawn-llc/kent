@@ -4,6 +4,7 @@ on:
   pull_request:
     paths: &mobile_paths
       - 'apps/mobile/**'
+      - 'apps/assets/apple/Kent.icon/**'
       - '.github/workflows/mobile.yml'
       - 'justfile'
       - 'just/build.just'
