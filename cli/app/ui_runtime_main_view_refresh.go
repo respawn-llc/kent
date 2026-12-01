@@ -84,6 +84,9 @@ func (m *uiModel) handleRuntimeMainViewRefreshed(msg runtimeMainViewRefreshedMsg
 		).view
 	}
 	applyCmd := m.applyRuntimeMainViewState(canonical)
+	if fatal := m.reportReadyProgramStatus(); fatal != nil {
+		return fatal
+	}
 	return sequenceCmds(applyCmd, m.applyRuntimeSessionMetadata(canonical.Session), m.drainPendingRuntimeMainViewRefresh())
 }
 

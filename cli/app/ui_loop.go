@@ -67,10 +67,6 @@ func runUILoop(request uiLoopRequest) (tea.Model, error) {
 	return runUIProgram(composition, composition.model)
 }
 
-func terminalSupportsNativeProgress(output io.Writer) bool {
-	return terminalOutputIsTerminal(output)
-}
-
 func terminalOutputIsTerminal(output io.Writer) bool {
 	file, ok := output.(terminalCursorFile)
 	return ok && term.IsTerminal(int(file.Fd()))
@@ -105,7 +101,7 @@ func runUIProgram(composition *uiProgramComposition, initialModel tea.Model) (te
 		}
 		return nil, runErr
 	}
-	if err := writeForcedLocalExitStatus(composition.output, finalModel); err != nil {
+	if err := writeFatalUIExitStatus(composition.output, finalModel); err != nil {
 		if composition.logger != nil {
 			composition.logger.Logf("app.exit fatal_status_error=%q", err.Error())
 		}
@@ -123,9 +119,10 @@ func composeUIProgram(request uiLoopRequest, output io.Writer) (*uiProgramCompos
 	// Preserve terminal-file identity (Fd/Read/Close) so Bubble Tea can detect
 	// the real terminal and emit WindowSizeMsg.
 	terminalOutput := newUITerminalOutputFile(output)
+	terminal := terminalOutputIsTerminal(output)
 	keyboardReporting := newUITerminalKeyboardReportingOwner(
 		terminalOutput.uiTerminalOutput,
-		terminalOutputIsTerminal(output),
+		terminal,
 	)
 	terminalOutput.keyboardReporting = keyboardReporting
 	terminalCapabilities := currentTerminalCapabilities()
@@ -162,7 +159,7 @@ func composeUIProgram(request uiLoopRequest, output io.Writer) (*uiProgramCompos
 		}
 		return nil, errors.New("transcript event stream is required")
 	}
-	nativeProgressEnabled := request.active.TUINativeProgressBar && terminalSupportsNativeProgress(output)
+	nativeProgressEnabled := request.active.TUINativeProgressBar && terminal
 	var nativeProgressOutput *uiTerminalOutput
 	if nativeProgressEnabled {
 		nativeProgressOutput = terminalOutput.uiTerminalOutput
@@ -217,6 +214,9 @@ func composeUIProgram(request uiLoopRequest, output io.Writer) (*uiProgramCompos
 		return nil, errors.New("projected UI model has unexpected type")
 	}
 	model.keyboardReporting = keyboardReporting
+	if terminal {
+		model.programStatus = &programStatusEmitter{output: terminalOutput.uiTerminalOutput}
+	}
 	model.workspaceContext = uiWorkspaceContext{
 		projectID:   request.projectID,
 		workspaceID: request.statusConfig.ExecutionTarget.GetWorkspaceId(),
@@ -293,15 +293,15 @@ func composeUIProgram(request uiLoopRequest, output io.Writer) (*uiProgramCompos
 	}, nil
 }
 
-func writeForcedLocalExitStatus(output io.Writer, finalModel tea.Model) error {
+func writeFatalUIExitStatus(output io.Writer, finalModel tea.Model) error {
 	if output == nil {
 		return nil
 	}
 	model, ok := finalModel.(*uiModel)
-	if !ok || model == nil || !model.forcedLocalExit {
+	if !ok || model == nil || model.fatalExitMessage == nil {
 		return nil
 	}
-	message := strings.TrimSpace(model.transientStatus)
+	message := strings.TrimSpace(*model.fatalExitMessage)
 	if message == "" {
 		return nil
 	}

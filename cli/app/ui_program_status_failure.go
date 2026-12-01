@@ -1,0 +1,51 @@
+package app
+
+import (
+	"fmt"
+
+	"core/shared/authmodel"
+	"core/shared/llmerrors"
+	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
+)
+
+func (m *uiModel) stepFailurePreview(failure *transcriptpb.StepFailure) string {
+	var message string
+	switch reason := failure.GetReason().(type) {
+	case *transcriptpb.StepFailure_ModelStreamStalled:
+		message = llmerrors.UserFacingError(llmerrors.ErrModelStreamStalled)
+	case *transcriptpb.StepFailure_AuthenticationRequired:
+		message = llmerrors.UserFacingError(auth.ErrAuthNotConfigured)
+	case *transcriptpb.StepFailure_ProviderSelection:
+		message = llmerrors.UserFacingError(&llmerrors.ProviderSelectionError{Model: reason.ProviderSelection.GetModel()})
+	case *transcriptpb.StepFailure_ProviderFailure:
+		message = providerStepFailureMessage(reason.ProviderFailure)
+	}
+	if message == "" {
+		return ""
+	}
+	return notificationMarkdownPreview(message, m.markdownLinks)
+}
+
+func providerStepFailureMessage(failure *transcriptpb.StepProviderFailure) string {
+	switch failure.Reason {
+	case transcriptpb.StepProviderFailure_REASON_AUTHENTICATION:
+		provider := &llmerrors.ProviderAPIError{
+			ProviderID: failure.GetProviderId(), ProviderRequestID: failure.RequestId,
+			Code: llmerrors.UnifiedErrorCodeAuthentication,
+		}
+		if failure.HttpStatus != nil {
+			status := int(*failure.HttpStatus)
+			provider.StatusCode = &status
+		}
+		return llmerrors.UserFacingError(provider)
+	case transcriptpb.StepProviderFailure_REASON_PROTOCOL_VERSION:
+		return llmerrors.UserFacingError(&llmerrors.ProviderAPIError{
+			ProviderID: failure.GetProviderId(), Code: llmerrors.UnifiedErrorCodeProtocolVersion,
+		})
+	default:
+		if failure.HttpStatus != nil {
+			return fmt.Sprintf("The provider rejected the model request (HTTP %d).", *failure.HttpStatus)
+		}
+		return "The provider rejected the model request."
+	}
+}

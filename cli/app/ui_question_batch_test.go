@@ -67,7 +67,11 @@ func testQuestionBatchAnswers(t *testing.T, hydrated, resolutionFirst, freeform 
 		nextProjection = apply(askEventMsg{event: askEvent{resolvedToolCallID: "batch-first"}})
 		apply(result)
 	} else {
-		nextProjection = apply(result)
+		apply(result)
+		if active := testActiveAsk(model); active == nil || transcriptPromptToolCallID(active.prompt) != transcriptPromptToolCallID(first) {
+			t.Fatal("the delivery reply replaced the first Question before ordered resolution")
+		}
+		nextProjection = apply(askEventMsg{event: askEvent{resolvedToolCallID: "batch-first"}})
 	}
 	firstRequest := requirePromptAnswerBatchRequest(t, control)
 	if entry := requireQuestionAnswerEntry(t, firstRequest); entry.ToolCallId != first.GetQuestion().ToolCallId ||
@@ -76,7 +80,7 @@ func testQuestionBatchAnswers(t *testing.T, hydrated, resolutionFirst, freeform 
 	}
 	apply(requireQuestionRenderResult(t, nextProjection))
 
-	if model.inputMode() != uiInputModeAsk || model.activity != uiActivityQuestion {
+	if model.inputMode() != uiInputModeAsk {
 		t.Fatal("second Question did not retain input focus")
 	}
 	visible, cursor := testVisibleAskPaneContent(model, 80)
@@ -113,7 +117,8 @@ func testQuestionBatchAnswers(t *testing.T, hydrated, resolutionFirst, freeform 
 		secondRequest.StepId != firstRequest.StepId {
 		t.Fatalf("second answer targeted the wrong Question or Step: %v", secondRequest)
 	}
-	if model.ask.hasCurrent() || model.inputMode() != uiInputModeMain || model.activity != uiActivityRunning {
+	apply(askEventMsg{event: askEvent{resolvedToolCallID: "batch-second"}})
+	if model.ask.hasCurrent() || model.inputMode() != uiInputModeMain {
 		t.Fatal("answering the batch did not restore the main composer and running activity")
 	}
 }

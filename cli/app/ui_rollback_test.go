@@ -574,7 +574,6 @@ func TestRollbackCtrlCClosesPickerBeforeGlobalAction(t *testing.T) {
 			model = openRollbackPicker(t, model)
 			if tc.busy {
 				model.setRuntimeActivityBusyForTest(true)
-				model.activity = uiActivityRunning
 			}
 
 			next, cmd := model.Update(tea.KeyMsg{Type: tea.KeyCtrlC})

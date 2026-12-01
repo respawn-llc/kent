@@ -31,7 +31,10 @@ func (m *uiModel) applyAdmittedTranscriptMessageState(
 	}
 	switch message.Event.Payload.(type) {
 	case *transcriptpb.Event_Hydration:
-		return m.applyTranscriptHydration(message.Event.GetHydration(), admission)
+		hydration := message.Event.GetHydration()
+		cmd := m.applyTranscriptHydration(hydration, admission)
+		m.turnActiveStep = hydration.GetRuntimeReadModelUpdate().GetActivity().GetActiveStep()
+		return tea.Batch(cmd, m.applyTurnActivity(true))
 	case *transcriptpb.Event_ThinkingStatusUpdate:
 		m.applyTranscriptThinkingStatusUpdate(message.Event.GetThinkingStatusUpdate())
 	case *transcriptpb.Event_ReasoningTraceReset:
@@ -51,10 +54,13 @@ func (m *uiModel) applyAdmittedTranscriptMessageState(
 	case *transcriptpb.Event_HumanInputInterrupted:
 		return m.applyTranscriptHumanInputInterrupted(message.Event.GetHumanInputInterrupted())
 	case *transcriptpb.Event_StepState:
-		m.applyTranscriptStepState(message.Event.GetStepState())
+		step := message.Event.GetStepState()
+		m.applyTranscriptStepState(step)
+		return m.applyTurnFinish(step)
 	case *transcriptpb.Event_RuntimeReadModelUpdate:
 		cmd := m.applyTranscriptRuntimeReadModelUpdate(admission)
-		return sequenceCmds(cmd, m.missingPromptRehydrationCmd(admission.view.Session.SessionId))
+		m.turnActiveStep = message.Event.GetRuntimeReadModelUpdate().GetActivity().GetActiveStep()
+		return sequenceCmds(cmd, m.applyTurnActivity(false), m.missingPromptRehydrationCmd(admission.view.Session.SessionId))
 	case *transcriptpb.Event_SessionStatus:
 		m.applyTranscriptSessionStatus(message.Event.GetSessionStatus())
 	case *transcriptpb.Event_SessionIdentity:
@@ -84,11 +90,12 @@ func (m *uiModel) applyAdmittedTranscriptMessageState(
 	case *transcriptpb.Event_Prompt:
 		prompt := message.Event.GetPrompt()
 		if prompt.Status == transcriptpb.PromptStatus_PROMPT_STATUS_RESOLVED {
-			return m.askController().resolvePrompt(string(transcriptPromptToolCallID(prompt)))
+			cmd := m.askController().resolvePrompt(string(transcriptPromptToolCallID(prompt)))
+			return tea.Batch(cmd, m.applyTurnActivity(false))
 		}
 		cmd := m.askController().acceptEvent(m.transcriptPromptEvent(prompt))
 		m.reconcileMissingPromptRecoveryScope()
-		return cmd
+		return tea.Batch(cmd, m.applyTurnActivity(false))
 	case *transcriptpb.Event_WorktreeTransitionOutcome:
 		return m.reconcileTranscriptWorktreeTransitionOutcome(message.Event.GetWorktreeTransitionOutcome())
 	case *transcriptpb.Event_OperationalDiagnostic:

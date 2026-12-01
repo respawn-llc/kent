@@ -138,9 +138,6 @@ func TestAskDeadlineKeepsEditedRetryDraftActionableUntilCanonicalResolution(t *t
 	if testActiveAsk(model) == nil {
 		t.Fatal("deadline locally resolved the prompt")
 	}
-	if model.activity != uiActivityQuestion {
-		t.Fatalf("deadline activity = %d, want question", model.activity)
-	}
 	if got := testAskInput(model); got != "original edited" {
 		t.Fatalf("retry draft = %q after deadline, want edited draft preserved", got)
 	}
@@ -154,11 +151,12 @@ func TestAskDeadlineKeepsEditedRetryDraftActionableUntilCanonicalResolution(t *t
 		t.Fatal("resubmitting the edited draft did not return a delivery command")
 	}
 	model = updateUIModel(t, model, secondDelivery())
-	if testPromptAnswerDeliveryActive(model) || testActiveAsk(model) != nil {
-		t.Fatal("Skipped delivery did not immediately finish the prompt")
+	if testPromptAnswerDeliveryActive(model) || testActiveAsk(model) == nil {
+		t.Fatal("the reply should end delivery without changing the active prompt")
 	}
-	if model.activity != uiActivityRunning || model.inputMode() != uiInputModeMain {
-		t.Fatalf("pre-successor completion = activity %d input %q", model.activity, model.inputMode())
+	model = updateUIModel(t, model, askEventMsg{event: askEvent{resolvedToolCallID: runtimeids.ToolCallID(testActiveAsk(model).toolCallID())}})
+	if model.inputMode() != uiInputModeMain {
+		t.Fatalf("pre-successor input = %q, want main", model.inputMode())
 	}
 	successor := testQuestionPrompt("ask-successor", "Next?", "Continue", "Stop")
 	model = updateUIModel(t, model, askEventMsg{event: model.transcriptPromptEvent(successor)})
@@ -255,7 +253,7 @@ func TestAskDeliveryRejectionKeepsQuestionActivity(t *testing.T) {
 	for _, message := range collectCmdMessages(t, command) {
 		model = updateUIModel(t, model, message)
 	}
-	if model.activity != uiActivityQuestion || testActiveAsk(model) == nil || testPromptAnswerDeliveryActive(model) {
+	if testActiveAsk(model) == nil || testPromptAnswerDeliveryActive(model) {
 		t.Fatalf(
 			"setup failure state = activity %d prompt %v delivery %t, want actionable question",
 			model.activity,
@@ -300,7 +298,7 @@ func TestAskUnavailableDeliveryKeepsPromptGroupAndDraft(t *testing.T) {
 			if model.ask.current != current || len(model.ask.queue) != 1 || testAskInput(model) != "retry draft" || model.surface() != surface {
 				t.Fatal("unavailable delivery advanced the prompt group or discarded the draft/surface")
 			}
-			if model.activity != uiActivityQuestion || model.inputMode() != uiInputModeAsk || testPromptAnswerDeliveryActive(model) {
+			if model.inputMode() != uiInputModeAsk || testPromptAnswerDeliveryActive(model) {
 				t.Fatal("unavailable delivery did not leave the active prompt actionable")
 			}
 			if model.transientStatusKind != uiStatusNoticeError || model.transientStatus == "" {
@@ -318,7 +316,7 @@ func TestAskInvalidIdentityKeepsPromptPending(t *testing.T) {
 	model = updateUIModel(t, model, askEventMsg{event: model.transcriptPromptEvent(prompt)})
 	model = updateUIModel(t, model, tea.KeyMsg{Type: tea.KeyDown})
 	model = updateUIModel(t, model, tea.KeyMsg{Type: tea.KeyEnter})
-	if testActiveAsk(model) == nil || model.inputMode() != uiInputModeAsk || model.activity != uiActivityQuestion {
+	if testActiveAsk(model) == nil || model.inputMode() != uiInputModeAsk {
 		t.Fatal("invalid identity dismissed the prompt")
 	}
 	if model.transientStatusKind != uiStatusNoticeError || model.transientStatus == "" || len(control.batchRequests) != 0 {
@@ -561,6 +559,7 @@ func TestApprovalCommentaryRetriesAreDeliberateAndKeepToolCallIdentity(t *testin
 				}
 			}
 
+			model = applyDeliveredPromptResolution(t, model, "stable-tool-call")
 			requests := control.requests()
 			if len(requests) != len(wantCommentary) || testActiveAsk(model) != nil {
 				t.Fatalf("requests = %d active=%t, want three completed deliberate submissions", len(requests), testActiveAsk(model) != nil)

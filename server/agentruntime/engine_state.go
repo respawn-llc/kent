@@ -177,6 +177,9 @@ func (e *Engine) ActiveStepSnapshot() *RunSnapshot {
 		return snapshot
 	}
 	projected := *snapshot
+	if isAgentStepKind(snapshot.ActiveKind) {
+		projected.OwningAgentTurnStepID = &snapshot.StepID
+	}
 	projected.StepID = stepID
 	projected.ActiveKind = activeKind
 	projected.GoalLoop = false

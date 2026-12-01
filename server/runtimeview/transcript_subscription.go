@@ -728,10 +728,14 @@ func transcriptStepStateMessages(evt runtime.Event) ([]*transcriptpb.Event, erro
 		state.Status = transcriptpb.RunStatus_RUN_STATUS_RUNNING
 	case runtime.RunStatusCompleted:
 		state.Status = transcriptpb.RunStatus_RUN_STATUS_COMPLETED
+		if evt.RunState.AssistantFinal != nil {
+			state.FinishDetail = &transcriptpb.StepState_AssistantFinal{AssistantFinal: *evt.RunState.AssistantFinal}
+		}
 	case runtime.RunStatusInterrupted:
 		state.Status = transcriptpb.RunStatus_RUN_STATUS_INTERRUPTED
 	case runtime.RunStatusFailed:
 		state.Status = transcriptpb.RunStatus_RUN_STATUS_FAILED
+		state.FinishDetail = &transcriptpb.StepState_Failure{Failure: transcriptStepFailure(evt.RunState)}
 	}
 	switch evt.RunState.Lifecycle.Phase {
 	case runtime.RunLifecycleRunning:

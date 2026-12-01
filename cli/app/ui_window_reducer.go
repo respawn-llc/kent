@@ -16,6 +16,9 @@ func (m *uiModel) reduceWindowMessage(msg tea.Msg) uiFeatureUpdateResult {
 		} else {
 			m.terminalGeometry = terminalGeometryUnknown()
 		}
+		if fatal := m.reportReadyProgramStatus(); fatal != nil {
+			return handledUIFeatureUpdate(m, fatal)
+		}
 		presentationCmd := m.reconcileAskPresentation()
 		m.updateConnectionRemovalPickerSize()
 		m.syncRendererOutputGate()

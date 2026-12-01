@@ -52,11 +52,7 @@ func (m *uiModel) applyRuntimeActivityProjection(activity *runtimepb.Activity) e
 	} else {
 		m.runtimeLifecycle.Run = clientui.IdleRunLifecycle()
 	}
-	if activity.State == runtimepb.ActivityState_RUNTIME_ACTIVITY_AWAITING_PROMPT {
-		m.activity = uiActivityQuestion
-	} else {
-		m.activity = uiActivityRunning
-	}
+	m.activity = uiActivityIdle
 	if activity.ActiveStep != nil {
 		m.currentStepID = activity.ActiveStep.StepId
 	} else {

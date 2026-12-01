@@ -27,6 +27,9 @@ type uiModel struct {
 	drafts             *uiDraftPersistence
 	presentationTarget uiPresentationTarget
 	eventDispatcher    *uiEventDispatcher
+	programStatus      *programStatusEmitter
+	turnStatus         *programStatusReport
+	turnActiveStep     *runtimepb.ActiveStep
 	uiRuntimeFeatureState
 	uiInputFeatureState
 	uiPresentationFeatureState
@@ -172,6 +175,7 @@ type uiSessionTransitionFeatureState struct {
 	sessionShortID                          *runtimeids.SessionShortID
 	stopAttention                           func()
 	forcedLocalExit                         bool
+	fatalExitMessage                        *string
 }
 
 type uiStatusFeatureState struct {

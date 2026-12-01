@@ -134,5 +134,10 @@ func (m *uiModel) handleOngoingTranscriptEvent(event ongoingTranscriptEvent) tea
 	if err != nil {
 		return m.handleOngoingSurfaceError(err)
 	}
+	if event.Kind == ongoingTranscriptEventCutover {
+		if fatal := m.reportReadyProgramStatus(); fatal != nil {
+			return fatal
+		}
+	}
 	return tea.Batch(m.handleOngoingResult(result), recovery)
 }

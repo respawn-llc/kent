@@ -15,8 +15,9 @@ type RegistrySnapshot struct {
 }
 
 type ActiveStepSnapshot struct {
-	StepID     string
-	ActiveKind runtimepb.ActivityActiveKind
+	StepID                string
+	ActiveKind            runtimepb.ActivityActiveKind
+	OwningAgentTurnStepID *string
 }
 
 type ResolverSnapshot struct {
@@ -52,8 +53,9 @@ func resolveRuntimeFeedActivity(snapshot ResolverSnapshot) (*runtimepb.Activity,
 			return &runtimepb.Activity{}, fmt.Errorf("parse runtime active step id: %w", err)
 		}
 		activity.ActiveStep = &runtimepb.ActiveStep{
-			StepId:     stepID.String(),
-			ActiveKind: snapshot.Active.ActiveKind,
+			StepId:                stepID.String(),
+			ActiveKind:            snapshot.Active.ActiveKind,
+			OwningAgentTurnStepId: snapshot.Active.OwningAgentTurnStepID,
 		}
 		activity.QueueAccepting = snapshot.Registry.QueueAccepting
 	} else if snapshot.LiveRunActive {

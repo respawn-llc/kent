@@ -106,11 +106,19 @@ func runPTYFixtureProcess(t *testing.T, ctx context.Context, processConfig appfi
 		return err
 	}
 	defer runtimePlan.Close()
+	var statusFeed *programStatusFeedPTY
+	if scenario := os.Getenv(programStatusFeedPTYEnv); scenario != "" {
+		statusFeed, err = configureProgramStatusFeedPTY(ctx, request.wiring, scenario)
+		if err != nil {
+			return err
+		}
+	}
 	composition, err := composeUIProgram(request, terminal)
 	if err != nil {
 		return err
 	}
 	wrapped := newPTYCheckpointModel(composition.model, terminal.writer, scenarioState)
+	wrapped.programStatusFeed = statusFeed
 	finalModel, err := runUIProgram(composition, wrapped)
 	if err != nil {
 		return err

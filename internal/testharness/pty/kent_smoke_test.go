@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,10 +19,13 @@ import (
 	"core/internal/testharness/pty/analyzer"
 	"core/internal/testharness/pty/blackbox"
 	"core/internal/testharness/pty/driver"
+	"core/internal/testharness/pty/programstatus"
 	"core/shared/client"
 	"core/shared/protoapi"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
+	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	sessionlaunchpb "core/shared/protoapi/gen/kent/api/session_launch"
+	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	"core/shared/serverapi"
 
 	"github.com/google/uuid"
@@ -31,6 +36,187 @@ const (
 	smokeCleanupWait = 5 * time.Second
 )
 
+func TestProductionKentBinaryPTYNewChatProgramStatus(t *testing.T) {
+	binary, err := filepath.Abs("../../../.generated/test-binaries/kent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := uuid.NewString()
+	failureProbe, stopProbe := uuid.NewString(), uuid.NewString()
+	output := "First answer\n\n" + strings.Repeat("𐍈", 130)
+	release := make(chan struct{})
+	failed := make(chan struct{})
+	badRequest := http.StatusBadRequest
+	environment := newMemorySmokeEnvironment(t, []blackbox.RequiredOperation{{
+		ID: uuid.New(), Route: blackbox.RouteResponses, Probe: &probe,
+		Outcome: blackbox.OutcomeStream, Output: &output, SessionCacheKey: true,
+		ResponsePhase: blackbox.NewResponsePhase(blackbox.ResponsePhaseFinal), Release: release,
+	}, {
+		ID: uuid.New(), Route: blackbox.RouteResponses, Probe: &failureProbe,
+		Outcome: blackbox.OutcomeProviderFailure, FailureHTTPStatus: &badRequest, Release: failed,
+	}, {
+		ID: uuid.New(), Route: blackbox.RouteResponses, Probe: &stopProbe, Outcome: blackbox.OutcomeHoldSSE,
+	}})
+	var session *driver.Session
+	t.Cleanup(func() { cleanupPTYSmoke(t, session, environment) })
+	if err := environment.WaitReady(); err != nil {
+		t.Fatal(err)
+	}
+	if err := environment.BindProject(); err != nil {
+		t.Fatal(err)
+	}
+	clientEnvironment, err := environment.ClientEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	openTerminal := func(args ...string) *driver.Session {
+		t.Helper()
+		session, err := driver.StartSession(driver.SessionSpec{
+			Path: binary, Args: append([]string{"--force-interactive", "--persistence-root", environment.Root}, args...),
+			Dir: environment.Workspace, Env: clientEnvironment, Dimensions: pty.MustDimensions(40, 120),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return session
+	}
+	session = openTerminal()
+	var decoder programstatus.Decoder
+	waitProgramStatusReports(t, session, environment, &decoder, 1)
+	if want := (programstatus.Report{State: "idle", App: "kent"}); len(decoder.Reports) != 1 || decoder.Reports[0] != want {
+		t.Fatalf("initial reports = %+v, want one %+v", decoder.Reports, want)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), smokeEventWait)
+	defer cancel()
+	rpcURL := "ws://" + net.JoinHostPort(environment.Host, strconv.Itoa(environment.Port)) + "/rpc"
+	remote, err := client.DialRemoteURL(ctx, rpcURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = remote.Close() }()
+	binding, err := remote.PlanWorkspaceBinding(ctx, &projectpb.PlanWorkspaceBindingRequest{
+		Path: environment.Workspace, Mode: projectpb.WorkspaceBindingPlanMode_WORKSPACE_BINDING_PLAN_MODE_INTERACTIVE,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pageRequest := &projectpb.SessionPageRequest{
+		ProjectId: binding.Binding.ProjectId, Category: projectpb.SessionCategory_SESSION_CATEGORY_MAIN,
+	}
+	page, err := remote.ListSessionPage(ctx, pageRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Sessions) != 0 {
+		t.Fatalf("ready New Chat created %d Sessions without input", len(page.Sessions))
+	}
+	submit := func(text string) {
+		t.Helper()
+		if err := session.Enqueue(driver.SessionCommand{
+			ID: uuid.New(), Kind: driver.SessionCommandWrite, Bytes: []byte(text + "\r"),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	submit(probe)
+	waitProgramStatusReports(t, session, environment, &decoder, 2)
+	if want := (programstatus.Report{State: "working", App: "kent"}); len(decoder.Reports) != 2 || decoder.Reports[1] != want {
+		t.Fatalf("reports while first turn is held = %+v, want idle then %+v", decoder.Reports, want)
+	}
+	page, err = remote.ListSessionPage(ctx, pageRequest)
+	if err != nil || len(page.GetSessions()) != 1 {
+		t.Fatalf("live turn did not belong to one created Session: %v %v", page, err)
+	}
+	close(release)
+	waitProgramStatusReports(t, session, environment, &decoder, 3)
+	if len(decoder.Reports) != 3 || decoder.Reports[2].State != "done" || decoder.Reports[2].App != "kent" ||
+		decoder.Reports[2].Kind != "" || decoder.Reports[2].Message == nil ||
+		!strings.HasPrefix(*decoder.Reports[2].Message, "First answer ") ||
+		!strings.ContainsRune(*decoder.Reports[2].Message, '𐍈') {
+		t.Fatalf("live completion reports = %+v", decoder.Reports)
+	}
+	submit(failureProbe)
+	waitProgramStatusReports(t, session, environment, &decoder, 4)
+	close(failed)
+	waitProgramStatusReports(t, session, environment, &decoder, 5)
+	if decoder.Reports[3].State != "working" || decoder.Reports[4].State != "error" ||
+		decoder.Reports[4].Message == nil || !strings.Contains(*decoder.Reports[4].Message, "400") {
+		t.Fatalf("provider failure reports = %+v", decoder.Reports)
+	}
+	submit(stopProbe)
+	waitProgramStatusReports(t, session, environment, &decoder, 6)
+	if decoder.Reports[5] != (programstatus.Report{State: "working", App: "kent"}) {
+		t.Fatalf("new turn did not replace failed result: %+v", decoder.Reports)
+	}
+	scoped, err := client.DialRemoteURLForProjectWorkspace(ctx, rpcURL, binding.Binding.ProjectId, environment.Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = scoped.Close() }()
+	if err := waitForHeldModelRequest(ctx, environment); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.ForceKill(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-session.Done():
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	session = openTerminal("--session", page.Sessions[0].SessionId)
+	decoder = programstatus.Decoder{}
+	waitProgramStatusReports(t, session, environment, &decoder, 1)
+	if decoder.Reports[0] != (programstatus.Report{State: "working", App: "kent"}) {
+		t.Fatalf("reopening the active Session reported %+v", decoder.Reports)
+	}
+	stopped, err := scoped.LiveStop(ctx, &runtimepb.LiveStopRequest{
+		SessionId: &sharedpb.SessionSelector{Value: &sharedpb.SessionSelector_SessionId{SessionId: page.Sessions[0].SessionId}},
+	})
+	if err != nil || stopped.GetStatus() != runtimepb.LiveStopStatus_RUNTIME_LIVE_STOP_STATUS_STOPPED {
+		t.Fatalf("stop active turn: %v, %v", stopped, err)
+	}
+	waitProgramStatusReports(t, session, environment, &decoder, 2)
+	if decoder.Reports[1] != (programstatus.Report{State: "idle", App: "kent"}) {
+		t.Fatalf("ordinary stop reports = %+v", decoder.Reports)
+	}
+}
+
+func waitForHeldModelRequest(ctx context.Context, environment *memorySmokeEnvironment) error {
+	for {
+		snapshot := environment.Stub.Snapshot()
+		if snapshot.Failure != nil {
+			return snapshot.Failure
+		}
+		if snapshot.RequiredIndex == snapshot.RequiredTotal && snapshot.ActiveRequests > 0 {
+			return nil
+		}
+		select {
+		case <-environment.Stub.Events():
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+func waitProgramStatusReports(t *testing.T, session *driver.Session, environment *memorySmokeEnvironment, decoder *programstatus.Decoder, count int) {
+	t.Helper()
+	deadline := time.NewTimer(smokeEventWait)
+	defer deadline.Stop()
+	for len(decoder.Reports) < count {
+		select {
+		case event, ok := <-session.Events():
+			if !ok || event.Err != nil || event.ProcessExit != nil {
+				t.Fatalf("PTY ended before reporting status: %+v; %s", event, smokeDiagnostics(session, environment))
+			}
+			decoder.Feed(event.TerminalBytes)
+			if decoder.Err != nil {
+				t.Fatal(decoder.Err)
+			}
+		case <-deadline.C:
+			t.Fatalf("wanted %d Program Status reports; got %+v; %s", count, decoder.Reports, smokeDiagnostics(session, environment))
+		}
+	}
+}
 func TestProductionKentBinaryPTYSmoke(t *testing.T) {
 	binary, err := filepath.Abs("../../../.generated/test-binaries/kent")
 	if err != nil {

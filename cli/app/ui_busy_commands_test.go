@@ -124,7 +124,6 @@ func TestBusyCatalogPromptCommandRemainsTypedRuntimeSubmission(t *testing.T) {
 		WithUIPromptCommandCatalogEntries([]commands.PromptCommandCatalogEntry{{Name: "prompt:inspect", Preview: "Inspect"}}))
 	model.commandRegistry = commands.NewDefaultRegistryWithPromptCatalog(model.promptCatalogEntries)
 	model.setRuntimeActivityBusyForTest(true)
-	model.activity = uiActivityRunning
 	testSetMainInput(model, "/prompt:inspect cli/app")
 	next, cmd := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	model = next.(*uiModel)
@@ -236,7 +235,6 @@ func busyCommandTestModel() *uiModel {
 	model.sessionControls = &runtimeControlFakeClient{}
 	model.statusConfig.ExecutionTarget = testMainWorktreeListResponse().Target
 	model.setRuntimeActivityBusyForTest(true)
-	model.activity = uiActivityRunning
 	return model
 }
 

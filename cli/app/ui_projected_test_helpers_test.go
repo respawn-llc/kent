@@ -216,9 +216,17 @@ func submitAskPromptKey(t *testing.T, model *uiModel, control *recordingPromptCo
 	t.Helper()
 	next, command := model.Update(key)
 	updated := runPromptDeliveryCommand(t, next.(*uiModel), command)
-	return updated, requirePromptAnswerBatchRequest(t, control)
+	request := requirePromptAnswerBatchRequest(t, control)
+	return applyDeliveredPromptResolution(t, updated, request.Entries[0].ToolCallId), request
 }
 
+func applyDeliveredPromptResolution(t *testing.T, model *uiModel, toolCallID string) *uiModel {
+	t.Helper()
+	if active := testActiveAsk(model); active == nil || active.toolCallID() != toolCallID || testPromptAnswerDeliveryActive(model) {
+		t.Fatal("delivery acknowledgement must end feedback without advancing the prompt")
+	}
+	return updateUIModel(t, model, askEventMsg{event: askEvent{resolvedToolCallID: runtimeids.ToolCallID(toolCallID)}})
+}
 func requirePromptAnswerBatchRequest(t *testing.T, control *recordingPromptControl) *promptpb.AnswerBatchRequest {
 	t.Helper()
 	select {
