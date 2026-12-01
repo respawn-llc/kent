@@ -181,15 +181,19 @@ type processSnapshot struct {
 	LastUpdatedAt        time.Time
 }
 
-func (s processSnapshot) fileSnapshot() Snapshot {
+func (s processSnapshot) fileSnapshot() (Snapshot, error) {
+	path, err := requireOutputPath(s.filePath, s.ID)
+	if err != nil {
+		return Snapshot{}, err
+	}
 	return Snapshot{
 		ID: s.ID, ActivityID: s.ActivityID, OwnerSessionID: s.OwnerSessionID, OwnerStepID: s.OwnerStepID,
 		ExecutionCorrelation: cloneExecutionCorrelation(s.ExecutionCorrelation),
 		State:                s.State, Command: s.Command, Workdir: s.Workdir, StartedAt: s.StartedAt, FinishedAt: s.FinishedAt,
-		ExitCode: textutil.Pointer(s.ExitCode), LogPath: requireOutputPath(s.filePath), RecentOutput: s.RecentOutput,
+		ExitCode: textutil.Pointer(s.ExitCode), LogPath: path, RecentOutput: s.RecentOutput,
 		RawOutputRequested: s.RawOutputRequested, RawOutput: s.RawOutput, Running: s.Running, StdinOpen: s.StdinOpen,
 		Backgrounded: s.Backgrounded, KillRequested: s.KillRequested, LastUpdatedAt: s.LastUpdatedAt,
-	}
+	}, nil
 }
 
 type ExecRequest struct {

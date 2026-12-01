@@ -96,7 +96,11 @@ func (m *Manager) SetEventHandler(handler func(Event) bool) {
 		return
 	}
 	m.setProcessEventHandler(func(snapshot processSnapshot, event processEvent) bool {
-		return handler(event.publish(snapshot.fileSnapshot()))
+		projected, err := snapshot.fileSnapshot()
+		if err != nil {
+			return false
+		}
+		return handler(event.publish(projected))
 	})
 }
 
@@ -145,7 +149,10 @@ func (r processResult) withOutputPath(err error) (ExecResult, error) {
 	if err != nil {
 		return ExecResult{}, err
 	}
-	r.OutputPath = requireOutputPath(r.capture.FilePath())
+	r.OutputPath, err = requireOutputPath(r.capture.FilePath(), r.SessionID)
+	if err != nil {
+		return ExecResult{}, err
+	}
 	return r.ExecResult, nil
 }
 
@@ -468,7 +475,10 @@ func (m *Manager) InlineOutput(id string, maxChars int) (string, string, error) 
 		return "", "", err
 	}
 	m.touchEntry(entry)
-	path := requireOutputPath(entry.capture.FilePath())
+	path, err := requireOutputPath(entry.capture.FilePath(), entry.id)
+	if err != nil {
+		return "", "", err
+	}
 	maxOutputChars := maxChars
 	if maxOutputChars <= 0 {
 		maxOutputChars = defaultOutputTokenCap * 4

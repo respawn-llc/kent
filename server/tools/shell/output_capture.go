@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 
+	"core/shared/invariant"
 	"core/shared/runtimeids"
 )
 
@@ -25,11 +26,19 @@ type completionArtifact interface {
 	Release()
 }
 
-func requireOutputPath(path *string) string {
-	if path == nil {
-		panic("shell process publication requires an output file")
+func requireOutputPath(path *string, processID string) (string, error) {
+	if path != nil && *path != "" {
+		return *path, nil
 	}
-	return *path
+	err := errors.New("shell process publication requires an output file")
+	invariant.NewPolicy(invariant.WithSink(invariant.SinkFunc(func(diagnostic invariant.Diagnostic) {
+		slog.Error("shell publication invariant", "diagnostic", diagnostic)
+	}))).Check(false, invariant.BackgroundEventDiagnostic(invariant.BackgroundEventDiagnosticInput{
+		Operation: "publish_shell_output",
+		ProcessID: processID,
+		Cause:     err.Error(),
+	}))
+	return "", err
 }
 
 type captureSlotOpener func(id string) (outputCapture, error)

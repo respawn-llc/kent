@@ -283,20 +283,22 @@ func TestWorktreeCommandRejectsTrailingOptionBeforeServerContact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	worktrees := func() []byte {
+	observeGit := func(args ...string) []byte {
 		t.Helper()
-		out, err := git.Output(t.Context(), f.b.CanonicalRoot, "worktree", "list", "--porcelain")
+		out, err := git.Output(t.Context(), f.b.CanonicalRoot, args...)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return out
 	}
-	beforeWorktrees := worktrees()
-	const branch = "trailing-option"
+	worktreeArgs := []string{"worktree", "list", "--porcelain"}
+	branchArgs := []string{"for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"}
+	beforeWorktrees := observeGit(worktreeArgs...)
+	beforeBranches := observeGit(branchArgs...)
 	t.Setenv("KENT_SERVER_PORT", "1")
 
 	var out, stderr bytes.Buffer
-	code := worktreeSubcommand([]string{"create", "--project", f.b.ProjectID, branch, "--json"}, &out, &stderr)
+	code := worktreeSubcommand([]string{"create", "--project", f.b.ProjectID, "trailing-option", "--json"}, &out, &stderr)
 	if code != 2 || out.Len() != 0 || stderr.Len() == 0 {
 		t.Fatalf("trailing option exit %d stdout=%q stderr=%q", code, &out, &stderr)
 	}
@@ -308,11 +310,11 @@ func TestWorktreeCommandRejectsTrailingOptionBeforeServerContact(t *testing.T) {
 	if !reflect.DeepEqual(beforeRecords, afterRecords) {
 		t.Fatalf("rejection changed records: %v", afterRecords)
 	}
-	if got := worktrees(); !bytes.Equal(got, beforeWorktrees) {
+	if got := observeGit(worktreeArgs...); !bytes.Equal(got, beforeWorktrees) {
 		t.Fatalf("rejection changed Git worktrees: %s", got)
 	}
-	if _, status, err := git.Run(t.Context(), f.b.CanonicalRoot, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch); status != 1 {
-		t.Fatalf("expected rejected branch to be absent: status %d, %v", status, err)
+	if got := observeGit(branchArgs...); !bytes.Equal(got, beforeBranches) {
+		t.Fatalf("rejection changed branches: %s", got)
 	}
 }
 

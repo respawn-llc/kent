@@ -115,6 +115,12 @@ func (r *fixtureGitRepository) run(dir string, tree fixtureGitWorktree, args []s
 			}
 		}
 		return out.String(), nil
+	case slices.Equal(args, []string{"for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"}):
+		var out strings.Builder
+		for _, branch := range slices.Sorted(maps.Keys(r.branches)) {
+			fmt.Fprintf(&out, "refs/heads/%s %s\n", branch, r.branches[branch])
+		}
+		return out.String(), nil
 	case len(args) == 4 && slices.Equal(args[:3], []string{"rev-parse", "--verify", "--quiet"}):
 		ref := strings.TrimSuffix(strings.TrimSuffix(args[3], "^{object}"), "^{commit}")
 		commit, _, err := r.resolve(ref, tree)
