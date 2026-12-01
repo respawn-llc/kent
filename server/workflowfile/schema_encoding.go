@@ -13,6 +13,9 @@ func omitField(n *yaml.Node, field string) {
 
 func (d Definition) MarshalYAML() (any, error) {
 	type fields Definition
+	if d.ExecutionTargetPolicy == nil {
+		d.ExecutionTargetPolicy = &ExecutionTarget{}
+	}
 	var n yaml.Node
 	if err := n.Encode(fields(d)); err != nil {
 		return nil, err
@@ -35,8 +38,12 @@ func (p ExecutionTarget) MarshalYAML() (any, error) {
 	if v.Mode == workflow.DefaultExecutionTargetPolicy().Mode {
 		omitField(&tree, "mode")
 	}
+	tree.Tag = omitEmptyMapping
 	return &tree, nil
 }
+
+const omitEmptyMapping = "!omit-empty"
+
 func (n Node) MarshalYAML() (any, error) {
 	type fields Node
 	var tree yaml.Node

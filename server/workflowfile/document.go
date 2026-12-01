@@ -101,7 +101,7 @@ func checkKeyTags(n *yaml.Node, seen map[*yaml.Node]bool) error {
 		names := map[string]bool{}
 		for i := 0; i < len(n.Content); i += 2 {
 			k := target(n.Content[i])
-			if k.ShortTag() == "!!merge" {
+			if isMergeKey(n.Content[i]) {
 				if err := checkKeyTags(n.Content[i+1], seen); err != nil {
 					return err
 				}
@@ -148,8 +148,7 @@ func (p *ExecutionTarget) Effective() workflow.ExecutionTargetPolicy {
 		return workflow.DefaultExecutionTargetPolicy()
 	}
 	v := workflow.ExecutionTargetPolicy{Mode: p.Mode, CustomRef: p.CustomRef}.Canonical()
-	switch v.Mode {
-	case workflow.ExecutionTargetModeHead, workflow.ExecutionTargetModeDefaultBranch, workflow.ExecutionTargetModeNone, workflow.ExecutionTargetModeAskOnFirstExecution:
+	if v.Mode.ValidPolicyMode() && v.Mode != workflow.ExecutionTargetModeCustomRef {
 		v.CustomRef = nil
 	}
 	return v
