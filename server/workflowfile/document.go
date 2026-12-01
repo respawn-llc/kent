@@ -18,6 +18,41 @@ import (
 type Key string
 
 const SchemaVersion = 1
+const defaultContextMode = workflow.ContextModeNewSession
+const defaultParameterPurpose = workflow.ParameterPurposeOrdinary
+
+type yamlFields map[string]yaml.Node
+
+func target(n *yaml.Node) *yaml.Node {
+	for n != nil && n.Kind == yaml.AliasNode {
+		n = n.Alias
+	}
+	return n
+}
+func effectiveFields(n *yaml.Node) (yamlFields, error) {
+	n = target(n)
+	if n == nil || n.Kind != yaml.MappingNode {
+		return nil, errors.New("expected a YAML mapping")
+	}
+	var fields yamlFields
+	err := n.Decode(&fields)
+	return fields, err
+}
+func (f yamlFields) get(key string) *yaml.Node {
+	n, ok := f[key]
+	if !ok {
+		return nil
+	}
+	return target(&n)
+}
+func (f yamlFields) positive(key string) (int64, error) {
+	n := f.get(key)
+	var v int64
+	if n == nil || n.ShortTag() != "!!int" || n.Decode(&v) != nil || v <= 0 {
+		return 0, fmt.Errorf("expected positive integer %s", key)
+	}
+	return v, nil
+}
 
 type Keyed[V any] map[Key]V
 
@@ -120,19 +155,18 @@ type ContextSource struct {
 }
 
 func (b *Branch) UnmarshalYAML(n *yaml.Node) error {
+	fieldsMap, err := effectiveFields(n)
+	if err != nil {
+		return err
+	}
+	if p := fieldsMap.get("prompt"); p != nil && p.Kind != yaml.MappingNode {
+		return errors.New("expected an inline text prompt")
+	}
 	type fields Branch
 	if err := n.Decode((*fields)(b)); err != nil {
 		return err
 	}
-	if n.Kind != yaml.MappingNode {
-		return errors.New("expected a branch mapping")
-	}
 	*b = b.Effective()
-	for k, v := range n.Content {
-		if k%2 == 0 && v.Value == "prompt" && n.Content[k+1].ShortTag() == "!!null" {
-			return errors.New("null prompt: expected an inline text prompt")
-		}
-	}
 	return nil
 }
 
@@ -140,12 +174,12 @@ func (b *Branch) UnmarshalYAML(n *yaml.Node) error {
 // authored branches without modifying the caller's ordered Parameters.
 func (b Branch) Effective() Branch {
 	if b.ContextMode == "" {
-		b.ContextMode = workflow.ContextModeNewSession
+		b.ContextMode = defaultContextMode
 	}
 	b.Parameters = slices.Clone(b.Parameters)
 	for i, p := range b.Parameters {
 		if p.Purpose == "" {
-			b.Parameters[i].Purpose = workflow.ParameterPurposeOrdinary
+			b.Parameters[i].Purpose = defaultParameterPurpose
 		}
 	}
 	return b
@@ -198,14 +232,14 @@ type Prompt struct {
 }
 
 func (p *Prompt) UnmarshalYAML(n *yaml.Node) error {
-	var fields map[string]yaml.Node
-	if err := n.Decode(&fields); err != nil {
+	fields, err := effectiveFields(n)
+	if err != nil {
 		return err
 	}
-	text, ok := fields["text"]
+	text := fields.get("text")
 	_, path := fields["path"]
 	_, discriminator := fields["type"]
-	if !ok || text.Kind != yaml.ScalarNode || text.ShortTag() != "!!str" || path || discriminator {
+	if text == nil || text.Kind != yaml.ScalarNode || text.ShortTag() != "!!str" || path || discriminator {
 		return errors.New("expected an inline text prompt")
 	}
 	p.Text = text.Value
@@ -247,19 +281,16 @@ func decode(data []byte, current int, steps map[int]upgrade) (*Document, error) 
 	if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
 		return nil, errors.New("expected one workflow document")
 	}
-	var header struct {
-		Version *int `yaml:"schema_version"`
-	}
-	if err := d.tree.Decode(&header); err != nil {
+	root := d.tree.Content[0]
+	fields, err := effectiveFields(root)
+	if err != nil {
 		return nil, err
 	}
-	if header.Version == nil || *header.Version < 1 {
-		return nil, errors.New("expected a positive schema version")
+	v, err := fields.positive("schema_version")
+	if err != nil {
+		return nil, err
 	}
-	if v := value(d.tree.Content[0], "schema_version"); v == nil || v.ShortTag() != "!!int" {
-		return nil, errors.New("expected an integer schema version")
-	}
-	version := *header.Version
+	version := int(v)
 	if version > current {
 		return nil, UnsupportedVersion{version}
 	}
@@ -268,19 +299,33 @@ func decode(data []byte, current int, steps map[int]upgrade) (*Document, error) 
 		if step == nil {
 			return nil, UnsupportedVersion{version}
 		}
-		root := d.tree.Content[0]
 		if err := step(root); err != nil {
 			return nil, err
 		}
 		version++
-		if err := value(root, "schema_version").Encode(version); err != nil {
+		node := value(root, "schema_version")
+		if node == nil {
+			node = &yaml.Node{}
+			root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "schema_version"}, node)
+		}
+		if err := node.Encode(version); err != nil {
 			return nil, err
 		}
+		fields, err = effectiveFields(root)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if _, err := fields.positive("revision"); err != nil {
+		return nil, err
+	}
+	if n := fields.get("nodes"); n == nil || n.Kind != yaml.MappingNode {
+		return nil, errors.New("expected a nodes mapping")
 	}
 	if err := d.tree.Decode(&d.Definition); err != nil {
 		return nil, err
 	}
-	if v := value(d.tree.Content[0], "revision"); v == nil || v.ShortTag() != "!!int" || d.Revision < 1 || d.ID.IsZero() {
+	if d.ID.IsZero() {
 		return nil, errors.New("expected a workflow UUID and positive revision")
 	}
 	return &d, nil

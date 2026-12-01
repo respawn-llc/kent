@@ -58,82 +58,6 @@ func (r Renames) domainPairs() workflow.KeyPairs {
 	}
 	return out
 }
-func expandAlias(n *yaml.Node) {
-	if n != nil && n.Kind == yaml.AliasNode {
-		copy := cloneNode(n.Alias)
-		copy.Anchor = ""
-		copy.HeadComment = strings.TrimSpace(copy.HeadComment + "\n" + n.HeadComment)
-		*n = *copy
-	}
-}
-func readdress(tree *yaml.Node, match workflow.KeyMatch) error {
-	p := match.Retained
-	retain := func(n *yaml.Node, lookup func(workflow.ModelKey) (workflow.ModelKey, bool)) error {
-		if n == nil {
-			return nil
-		}
-		expandAlias(n)
-		if err := normalizeMerge(n, func(name string) bool {
-			key := workflow.ModelKey(name)
-			dest, ok := lookup(key)
-			return !ok || dest != key
-		}); err != nil {
-			return err
-		}
-		kept := n.Content[:0]
-		for i := 0; i < len(n.Content); i += 2 {
-			k, v := n.Content[i], n.Content[i+1]
-			if k.ShortTag() == "!!merge" {
-				kept = append(kept, k, v)
-				continue
-			}
-			if name, ok := lookup(workflow.ModelKey(k.Value)); ok {
-				k.Value = string(name)
-				kept = append(kept, k, v)
-			}
-		}
-		n.Content = kept
-		return nil
-	}
-	ts := value(tree, "transitions")
-	if ts != nil {
-		expandAlias(ts)
-		changed := map[workflow.ModelKey]bool{}
-		for a, b := range p.Branches {
-			if a != b {
-				changed[a.Transition] = true
-			}
-		}
-		for _, a := range match.Removed.Branches {
-			changed[a.Transition] = true
-		}
-		if err := normalizeMerge(ts, func(key string) bool { return changed[workflow.ModelKey(key)] }); err != nil {
-			return err
-		}
-		for i := 0; i < len(ts.Content); i += 2 {
-			parent := workflow.ModelKey(ts.Content[i].Value)
-			if !changed[parent] {
-				continue
-			}
-			expandAlias(ts.Content[i+1])
-			if err := normalizeMerge(ts.Content[i+1], func(k string) bool { return k == "branches" }); err != nil {
-				return err
-			}
-			if err := retain(value(ts.Content[i+1], "branches"), func(k workflow.ModelKey) (workflow.ModelKey, bool) {
-				b, ok := p.Branches[workflow.BranchKey{Transition: parent, Branch: k}]
-				return b.Branch, ok
-			}); err != nil {
-				return err
-			}
-		}
-	}
-	for name, m := range map[string]map[workflow.ModelKey]workflow.ModelKey{"transitions": p.Transitions, "groups": p.Groups, "nodes": p.Nodes} {
-		if err := retain(value(tree, name), func(k workflow.ModelKey) (workflow.ModelKey, bool) { v, ok := m[k]; return v, ok }); err != nil {
-			return err
-		}
-	}
-	return nil
-}
 
 type SavedEdit struct {
 	hash  [sha256.Size]byte
@@ -165,10 +89,20 @@ func (d Document) Render(r Renames) ([]byte, *SavedEdit, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := readdress(source, match); err != nil {
-		return nil, nil, err
+	p := match.Retained
+	ts := value(&next, "transitions")
+	merger := documentMerger{collections: map[*yaml.Node]map[workflow.ModelKey]workflow.ModelKey{
+		value(&next, "groups"): p.Groups, value(&next, "nodes"): p.Nodes, ts: p.Transitions,
+	}}
+	if ts != nil {
+		for i := 1; i < len(ts.Content); i += 2 {
+			merger.collections[value(ts.Content[i], "branches")] = map[workflow.ModelKey]workflow.ModelKey{}
+		}
 	}
-	var merger documentMerger
+	for a, b := range p.Branches {
+		branches := value(value(ts, string(b.Transition)), "branches")
+		merger.collections[branches][a.Branch] = b.Branch
+	}
 	root := merger.merge(source, &next, "")
 	if merger.err != nil {
 		return nil, nil, merger.err
@@ -235,8 +169,8 @@ func normalizeMerge(src *yaml.Node, affected func(string) bool) error {
 	if src.Kind != yaml.MappingNode || value(src, "<<") == nil {
 		return nil
 	}
-	var effective map[string]yaml.Node
-	if err := src.Decode(&effective); err != nil {
+	effective, err := effectiveFields(src)
+	if err != nil {
 		return err
 	}
 	for name := range effective {
@@ -263,7 +197,10 @@ func normalizeMerge(src *yaml.Node, affected func(string) bool) error {
 	return nil
 }
 
-type documentMerger struct{ err error }
+type documentMerger struct {
+	err         error
+	collections map[*yaml.Node]map[workflow.ModelKey]workflow.ModelKey
+}
 
 func (m *documentMerger) merge(src, next *yaml.Node, field string) *yaml.Node {
 	if src == nil {
@@ -278,7 +215,15 @@ func (m *documentMerger) merge(src, next *yaml.Node, field string) *yaml.Node {
 		return target
 	}
 	if next.Kind == yaml.MappingNode {
-		if err := normalizeMerge(src, func(name string) bool { b := value(next, name); return b != nil && b.ShortTag() == "!!null" }); err != nil {
+		addresses, keyed := m.collections[next]
+		if err := normalizeMerge(src, func(name string) bool {
+			if keyed {
+				dest, ok := addresses[workflow.ModelKey(name)]
+				return !ok || string(dest) != name
+			}
+			b := value(next, name)
+			return b != nil && b.ShortTag() == "!!null"
+		}); err != nil {
 			m.err = err
 			return next
 		}
@@ -298,6 +243,14 @@ func (m *documentMerger) merge(src, next *yaml.Node, field string) *yaml.Node {
 		if src.Kind == yaml.MappingNode {
 			for i := 0; i < len(src.Content); i += 2 {
 				k, v := src.Content[i], src.Content[i+1]
+				if keyed && k.ShortTag() != "!!merge" {
+					dest, ok := addresses[workflow.ModelKey(k.Value)]
+					if !ok {
+						continue
+					}
+					k = cloneNode(k)
+					k.Value = string(dest)
+				}
 				b := value(next, k.Value)
 				used[k.Value] = true
 				switch {
@@ -310,9 +263,11 @@ func (m *documentMerger) merge(src, next *yaml.Node, field string) *yaml.Node {
 				}
 			}
 		}
-		var inherited map[string]yaml.Node
+		var inherited yamlFields
 		if value(src, "<<") != nil {
-			if err := src.Decode(&inherited); err != nil {
+			var err error
+			inherited, err = effectiveFields(src)
+			if err != nil {
 				m.err = err
 				return next
 			}
@@ -343,15 +298,20 @@ func (m *documentMerger) merge(src, next *yaml.Node, field string) *yaml.Node {
 			id = "input_name"
 		}
 		index := func(seq *yaml.Node) map[string]*yaml.Node {
-			m := map[string]*yaml.Node{}
+			items := map[string]*yaml.Node{}
 			if seq != nil {
 				for _, item := range seq.Content {
-					if k := value(item, id); k != nil {
-						m[k.Value] = item
+					fields, err := effectiveFields(item)
+					if err != nil {
+						m.err = err
+						break
+					}
+					if k := fields.get(id); k != nil {
+						items[k.Value] = item
 					}
 				}
 			}
-			return m
+			return items
 		}
 		source := index(src)
 		for i, item := range next.Content {

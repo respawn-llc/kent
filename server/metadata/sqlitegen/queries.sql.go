@@ -8462,7 +8462,7 @@ JOIN sessions s ON s.id = a.session_id
 JOIN task_records t ON t.id = s.task_id
 WHERE a.node_id = ?1 AND a.transition_branch_key = ?2
 AND t.workflow_id = ?3
-AND NOT EXISTS (SELECT 1 FROM task_current_nodes c JOIN workflow_nodes n ON n.id = c.node_id WHERE c.task_id = t.id AND n.kind = 'terminal')
+AND EXISTS (SELECT 1 FROM workflow_task_status_records status WHERE status.task_id = t.id AND status.is_done = 0)
 LIMIT 1
 `
 

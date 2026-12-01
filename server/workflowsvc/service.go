@@ -538,7 +538,7 @@ func (s *Service) ValidateWorkflow(ctx context.Context, req *pb.ValidateRequest)
 		value := protoapi.WorkflowValidationMode.FromProto(*req.Mode)
 		mode = workflow.ValidationContext(value)
 	}
-	result := workflowscript.EvaluateDefinition(def, []workflow.ValidationContext{mode}, s.roleResolver, nil)[mode]
+	result := workflowscript.EvaluateDefinition(def, []workflow.ValidationContext{mode}, workflow.ValidationOptions{RoleResolver: s.roleResolver}, nil)[mode]
 	return workflowValidationResponse(def.ID, result)
 }
 
@@ -2550,7 +2550,7 @@ func (s *Service) workflowGraphValidationResultsForDefinition(def workflow.Defin
 		value := protoapi.WorkflowValidationMode.FromProto(mode)
 		contexts = append(contexts, workflow.ValidationContext(value))
 	}
-	results := workflowscript.EvaluateDefinition(def, contexts, s.roleResolver, nil)
+	results := workflowscript.EvaluateDefinition(def, contexts, workflow.ValidationOptions{RoleResolver: s.roleResolver}, nil)
 	return workflowValidationResults(def.ID, contexts, results)
 }
 

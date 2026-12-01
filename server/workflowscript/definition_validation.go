@@ -6,13 +6,14 @@ import (
 	"core/server/workflow"
 )
 
-func EvaluateDefinition(def workflow.Definition, contexts []workflow.ValidationContext, resolver workflow.RoleResolver, scriptRoot *string) map[workflow.ValidationContext]workflow.ValidationResult {
+func EvaluateDefinition(def workflow.Definition, contexts []workflow.ValidationContext, options workflow.ValidationOptions, scriptRoot *string) map[workflow.ValidationContext]workflow.ValidationResult {
 	results := make(map[workflow.ValidationContext]workflow.ValidationResult, len(contexts))
 	for _, context := range contexts {
 		if _, exists := results[context]; exists {
 			continue
 		}
-		result := workflow.ValidateDefinition(def, workflow.ValidationOptions{Context: context, RoleResolver: resolver})
+		options.Context = context
+		result := workflow.ValidateDefinition(def, options)
 		if context == workflow.ValidationContextExecution {
 			result.Errors = append(result.Errors, definitionScriptPathErrors(def, scriptRoot)...)
 		}

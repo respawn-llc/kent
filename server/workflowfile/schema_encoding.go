@@ -1,9 +1,6 @@
 package workflowfile
 
-import (
-	"core/server/workflow"
-	"go.yaml.in/yaml/v3"
-)
+import "go.yaml.in/yaml/v3"
 
 // In the typed tree, null marks a known but omitted field. Absence means the
 // schema does not own the key. Only Render interprets these markers.
@@ -49,7 +46,7 @@ func (b Branch) MarshalYAML() (any, error) {
 	if b.ThinkingSelection == SelectionDefault {
 		omitField(&n, "thinking_selection")
 	}
-	if b.ContextMode == workflow.ContextModeNewSession {
+	if b.ContextMode == defaultContextMode {
 		omitField(&n, "context_mode")
 	}
 	if !b.RequiresApproval {
@@ -60,7 +57,7 @@ func (b Branch) MarshalYAML() (any, error) {
 	} else {
 		for i, p := range b.Parameters {
 			item := value(&n, "parameters").Content[i]
-			if p.Purpose == workflow.ParameterPurposeOrdinary {
+			if p.Purpose == defaultParameterPurpose {
 				omitField(item, "purpose")
 			}
 			if p.Description == "" {

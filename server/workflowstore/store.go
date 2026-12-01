@@ -470,22 +470,6 @@ func (s *Store) ListWorkflows(ctx context.Context, req ListWorkflowsRequest) (Li
 	return ListWorkflowsResult{Workflows: out, ProjectID: responseProjectID, NextOffset: nextOffset}, nil
 }
 
-func validateNodeCompletionMode(kind workflow.NodeKind, mode string) error {
-	trimmed := strings.TrimSpace(mode)
-	if trimmed == "" {
-		return nil
-	}
-	if kind != workflow.NodeKindAgent {
-		return fmt.Errorf("workflow completion mode override is only valid for agent nodes")
-	}
-	switch trimmed {
-	case "auto", "structured_output", "tool", "shell_command", "unstructured_output":
-		return nil
-	default:
-		return fmt.Errorf("invalid workflow node completion mode %q", mode)
-	}
-}
-
 func nodeCompletionMode(node NodeRecord) string {
 	mode := strings.TrimSpace(node.CompletionMode)
 	if node.Kind != workflow.NodeKindAgent {

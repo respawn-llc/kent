@@ -40,15 +40,42 @@ func TestFileApplyRevisions(t *testing.T) {
 		t.Fatal(record, err)
 	}
 	req.Definition.Revision = 10
-	req.Definition.Nodes["agent"] = workflowfile.Node{Kind: "agent", CompletionMode: new("unknown")}
-	result, err := s.ApplyWorkflowFile(ctx, req)
-	if err != nil || result.Outcome != FileBlocked || !slices.ContainsFunc(result.Graph.Blockers, func(b WorkflowGraphSaveBlocker) bool {
-		return b.InvalidCompletionMode != nil && *b.InvalidCompletionMode == "unknown"
-	}) {
-		t.Fatal(result, err)
+	for _, k := range []workflow.NodeKind{"agent", "terminal", "script"} {
+		req.Definition.Nodes["extra"] = workflowfile.Node{Kind: k, CompletionMode: new("unknown")}
+		result, err := s.ApplyWorkflowFile(ctx, req)
+		if err != nil || result.Outcome != FileBlocked || !slices.ContainsFunc(result.Graph.ValidationResults[workflow.ValidationContextDraft].BlockingErrors(), func(v workflow.ValidationError) bool {
+			reason := workflow.CodeNonAgentCompletionMode
+			if k == "agent" {
+				reason = workflow.CodeUnsupportedCompletionMode
+			}
+			return v.Code == reason && v.FieldName == "completion_mode" && v.NodeID != nil && v.CompletionMode != nil && *v.CompletionMode == "unknown" && v.NodeKey != nil && *v.NodeKey == "extra" && v.NodeKind != nil && *v.NodeKind == k
+		}) {
+			t.Fatal(k, result.Outcome, err)
+		}
 	}
-	delete(req.Definition.Nodes, "agent")
+	delete(req.Definition.Nodes, "extra")
+	assertIssue := func(check func(FileGraphIssue) bool) {
+		t.Helper()
+		result, err := s.ApplyWorkflowFile(ctx, req)
+		if err != nil || result.Outcome != FileBlocked || !slices.ContainsFunc(result.Graph.Blockers, func(b WorkflowGraphSaveBlocker) bool {
+			var issue FileGraphIssue
+			return errors.As(b.CandidateError, &issue) && check(issue)
+		}) {
+			t.Fatal(result, err)
+		}
+	}
+	req.Definition.Nodes["join"] = workflowfile.Node{Kind: "join", JoinInputProviders: []workflowfile.JoinProvider{{InputName: "report", Provider: workflowfile.BranchRef{Transition: "finish", Branch: "missing"}}}}
+	assertIssue(func(e FileGraphIssue) bool {
+		return e.Reason == FileUnknownJoinProvider && e.Node != nil && *e.Node == "join" && e.Provider != nil && e.Provider.Transition == "finish" && e.Provider.Branch == "missing" && e.Input != nil && *e.Input == "report"
+	})
+	delete(req.Definition.Nodes, "join")
 	tr := req.Definition.Transitions["finish"]
+	original := tr.Branches["done"]
+	tr.Branches["done"] = workflowfile.Branch{Target: "missing"}
+	assertIssue(func(e FileGraphIssue) bool {
+		return e.Reason == FileUnknownTarget && e.Branch != nil && e.Branch.Transition == "finish" && e.Branch.Branch == "done" && e.ReferencedKey != nil && *e.ReferencedKey == "missing"
+	})
+	tr.Branches["done"] = original
 	tr.Name = nil
 	req.Definition.Transitions["finish"] = tr
 	apply(FileBlocked)

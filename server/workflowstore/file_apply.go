@@ -110,9 +110,10 @@ func (s *Store) prepareFileApply(ctx context.Context, f FileApplyRequest) (req W
 			return
 		}
 	}
-	def, moves, err := resolveFileGraph(d, before, f.SavedEdit.PairsFor(f.Hash))
+	modes := map[workflow.NodeID]string{}
+	def, moves, err := resolveFileGraph(d, before, f.SavedEdit.PairsFor(f.Hash), modes)
 	if err != nil {
-		plan.Blockers = []WorkflowGraphSaveBlocker{{Code: "validation_failed", Message: err.Error(), Count: 1}}
+		plan.Blockers = []WorkflowGraphSaveBlocker{{Code: "validation_failed", CandidateError: err, Message: err.Error(), Count: 1}}
 		err = nil
 		return
 	}
@@ -128,7 +129,7 @@ func (s *Store) prepareFileApply(ctx context.Context, f FileApplyRequest) (req W
 		req.ExpectedNodeTaskReferenceCount = c.NodeTaskReferenceCount
 		req.ExpectedEdgeTaskReferenceCount = c.EdgeTaskReferenceCount
 	}
-	plan, err = s.planGraph(ctx, q, req, record, current, f.Roles, f.ValidationRoot)
+	plan, err = s.planGraph(ctx, q, req, record, current, workflow.ValidationOptions{RoleResolver: f.Roles, AuthoredCompletionModes: modes}, f.ValidationRoot)
 	if err == nil {
 		var blockers []WorkflowGraphSaveBlocker
 		blockers, _, err = s.fileImpact(ctx, q, publication.references, plan.Definition)

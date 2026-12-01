@@ -2,7 +2,6 @@ package workflowstore
 
 import (
 	"cmp"
-	"fmt"
 	"slices"
 
 	"core/server/workflow"
@@ -14,6 +13,26 @@ type fileIdentity[K comparable] struct {
 	key K
 	id  string
 }
+
+type FileGraphReason string
+
+const (
+	FileUnknownGroup        FileGraphReason = "unknown_group"
+	FileUnknownJoinProvider FileGraphReason = "unknown_join_provider"
+	FileUnknownSource       FileGraphReason = "unknown_source"
+	FileUnknownTarget       FileGraphReason = "unknown_target"
+	FileInvalidNodeKind     FileGraphReason = "invalid_node_kind"
+)
+
+type FileGraphIssue struct {
+	Reason                          FileGraphReason
+	Node, Transition, ReferencedKey *workflow.ModelKey
+	Branch, Provider                *workflow.BranchKey
+	Input                           *string
+	Kind                            *workflow.NodeKind
+}
+
+func (e FileGraphIssue) Error() string { return string(e.Reason) }
 
 func fileOrder[K comparable](old []fileIdentity[K], retained map[K]K, added []K, compare func(K, K) int) ([]fileIdentity[K], map[K]string) {
 	ids := map[K]string{}
@@ -39,7 +58,7 @@ func fileText[T ~string](p *T) string {
 	return string(*p)
 }
 
-func resolveFileGraph(doc f.Definition, applied workflow.Definition, r workflow.KeyPairs) (workflow.Definition, workflow.KeyPairs, error) {
+func resolveFileGraph(doc f.Definition, applied workflow.Definition, r workflow.KeyPairs, modes map[workflow.NodeID]string) (workflow.Definition, workflow.KeyPairs, error) {
 	d := workflow.Definition{ID: doc.ID, DisplayName: doc.Name, ExecutionTargetPolicy: workflow.DefaultExecutionTargetPolicy()}
 	if p := doc.ExecutionTargetPolicy; p != nil {
 		d.ExecutionTargetPolicy = workflow.ExecutionTargetPolicy{Mode: p.Mode, CustomRef: p.CustomRef}
@@ -84,11 +103,14 @@ func resolveFileGraph(doc f.Definition, applied workflow.Definition, r workflow.
 	}
 	for _, item := range nodes {
 		n := doc.Nodes[f.Key(item.key)]
+		if n.CompletionMode != nil {
+			modes[workflow.NodeID(item.id)] = *n.CompletionMode
+		}
 		identity := workflow.NodeIdentity{WorkflowID: d.ID, ID: workflow.NodeID(item.id), Key: workflow.ModelKey(item.key), DisplayName: fileText(n.Name)}
 		if n.Group != nil {
 			id, ok := gids[workflow.ModelKey(*n.Group)]
 			if !ok {
-				return d, pairs, fmt.Errorf("unknown group %q", *n.Group)
+				return d, pairs, FileGraphIssue{Reason: FileUnknownGroup, Node: &item.key, ReferencedKey: new(workflow.ModelKey(*n.Group))}
 			}
 			identity.GroupID = &id
 		}
@@ -99,13 +121,13 @@ func resolveFileGraph(doc f.Definition, applied workflow.Definition, r workflow.
 		for _, p := range n.JoinInputProviders {
 			id, ok := eids[workflow.BranchKey{Transition: workflow.ModelKey(p.Provider.Transition), Branch: workflow.ModelKey(p.Provider.Branch)}]
 			if !ok {
-				return d, pairs, fmt.Errorf("unknown Join provider %v", p.Provider)
+				return d, pairs, FileGraphIssue{Reason: FileUnknownJoinProvider, Node: &item.key, Input: &p.InputName, Provider: &workflow.BranchKey{Transition: workflow.ModelKey(p.Provider.Transition), Branch: workflow.ModelKey(p.Provider.Branch)}}
 			}
 			fields.JoinInputProviders = append(fields.JoinInputProviders, workflow.JoinInputProvider{InputName: p.InputName, ProviderEdgeID: workflow.EdgeID(id)})
 		}
 		node, err := workflow.NewNode(identity, n.Kind, fields)
 		if err != nil {
-			return d, pairs, err
+			return d, pairs, FileGraphIssue{Reason: FileInvalidNodeKind, Node: &item.key, Kind: &n.Kind}
 		}
 		d.Nodes = append(d.Nodes, node)
 	}
@@ -113,7 +135,7 @@ func resolveFileGraph(doc f.Definition, applied workflow.Definition, r workflow.
 		t := doc.Transitions[f.Key(item.key)]
 		src, ok := nids[workflow.ModelKey(t.Source)]
 		if !ok {
-			return d, pairs, fmt.Errorf("unknown source %q", t.Source)
+			return d, pairs, FileGraphIssue{Reason: FileUnknownSource, Transition: &item.key, ReferencedKey: new(workflow.ModelKey(t.Source))}
 		}
 		d.TransitionGroups = append(d.TransitionGroups, workflow.TransitionGroup{WorkflowID: d.ID, ID: workflow.TransitionGroupID(item.id), TransitionID: workflow.TransitionID(item.key), SourceNodeID: workflow.NodeID(src), DisplayName: fileText(t.Name), Description: fileText(t.Description)})
 	}
@@ -121,7 +143,7 @@ func resolveFileGraph(doc f.Definition, applied workflow.Definition, r workflow.
 		b := doc.Transitions[f.Key(item.key.Transition)].Branches[f.Key(item.key.Branch)].Effective()
 		target, ok := nids[workflow.ModelKey(b.Target)]
 		if !ok {
-			return d, pairs, fmt.Errorf("unknown target %q", b.Target)
+			return d, pairs, FileGraphIssue{Reason: FileUnknownTarget, Branch: &item.key, ReferencedKey: new(workflow.ModelKey(b.Target))}
 		}
 		e := workflow.Edge{WorkflowID: d.ID, ID: workflow.EdgeID(item.id), Key: workflow.ModelKey(item.key.Branch), TransitionGroupID: workflow.TransitionGroupID(tids[item.key.Transition]), TargetNodeID: workflow.NodeID(target), RequiresApproval: b.RequiresApproval, AssigneeSelection: b.AssigneeSelection.Assignee(), ThinkingSelection: b.ThinkingSelection.Thinking(), ContextMode: b.ContextMode, Parameters: slices.Clone(b.Parameters)}
 		if b.ContextSource != nil {

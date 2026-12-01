@@ -29,7 +29,7 @@ func TestFileGraphMatchesScopedRenamesBeforeKeys(t *testing.T) {
 		"done":   {Source: "agent", Branches: map[workflowfile.Key]workflowfile.Branch{"done": {Target: workflowfile.Key(workflow.NodeKey(nodeByKind(t, f.def, workflow.NodeKindTerminal)))}}},
 	}
 	r := workflow.KeyPairs{Transitions: map[workflow.ModelKey]workflow.ModelKey{"start": "launch"}, Branches: map[workflow.BranchKey]workflow.BranchKey{{Transition: "start", Branch: "start"}: {Transition: "launch", Branch: "done"}}}
-	def, _, err := resolveFileGraph(doc, f.def, r)
+	def, _, err := resolveFileGraph(doc, f.def, r, map[workflow.NodeID]string{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestFileGraphMatchesScopedRenamesBeforeKeys(t *testing.T) {
 	delete(doc.Transitions["launch"].Branches, "done")
 	doc.Transitions["start"] = workflowfile.Transition{Source: "agent", Branches: map[workflowfile.Key]workflowfile.Branch{"start": {Target: "agent"}}}
 	r.Branches = nil
-	changed, _, err := resolveFileGraph(doc, f.def, r)
+	changed, _, err := resolveFileGraph(doc, f.def, r, map[workflow.NodeID]string{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +177,16 @@ transitions:
 			req.Confirmation = &WorkflowGraphSaveImpact{RemovedEdgeCount: 2, RemovedTransitionGroupCount: 1}
 		}
 		result, err := s.ApplyWorkflowFile(ctx, req)
-		if err != nil || result.Outcome != FileBlocked || !slices.ContainsFunc(result.Graph.Blockers, func(b WorkflowGraphSaveBlocker) bool { return b.Code == "file_task_reference" }) {
+		if err != nil || result.Outcome != FileBlocked || !slices.ContainsFunc(result.Graph.Blockers, func(b WorkflowGraphSaveBlocker) bool {
+			r := b.FileReference
+			if r == nil || r.TaskID != task.ID {
+				return false
+			}
+			if replace {
+				return r.Reason == FileFanoutIdentity && r.Transition != nil && *r.Transition == "split"
+			}
+			return r.Reason == FileBranchIdentity && r.Branch != nil && r.Branch.Branch == "review"
+		}) {
 			t.Fatal(result.Graph.Blockers, err)
 		}
 		after, current, err := s.GetDefinition(ctx, id)
@@ -201,7 +210,7 @@ transitions:
 		if incoming == "join_a" {
 			if result.Outcome != FileBlocked || !slices.ContainsFunc(result.Graph.Blockers, func(b WorkflowGraphSaveBlocker) bool {
 				r := b.FileReference
-				return r != nil && r.TaskID == task.ID && r.Branch != nil && r.Branch.Branch == "review" && r.Parameter != nil && *r.Parameter == "report"
+				return r != nil && r.Reason == FileMissingJoinValue && r.TaskID == task.ID && r.Branch != nil && r.Branch.Branch == "review" && r.Parameter != nil && *r.Parameter == "report"
 			}) {
 				t.Fatal(result.Outcome, result.Graph.Blockers)
 			}
@@ -261,7 +270,7 @@ transitions:
 		result, err := s.ApplyWorkflowFile(ctx, req)
 		if err != nil || result.Outcome != FileBlocked || !slices.ContainsFunc(result.Graph.Blockers, func(b WorkflowGraphSaveBlocker) bool {
 			r := b.FileReference
-			return r != nil && r.TaskID == task.ID && r.SessionID != nil && *r.SessionID == session && r.Branch != nil && string(r.Branch.Branch) == key
+			return r != nil && r.Reason == FileSavedSession && r.TaskID == task.ID && r.SessionID != nil && *r.SessionID == session && r.Branch != nil && string(r.Branch.Branch) == key
 		}) {
 			t.Fatal(result.Outcome, result.Graph.Blockers, err)
 		}
