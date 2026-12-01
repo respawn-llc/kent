@@ -434,7 +434,7 @@ func (s *Starter) buildCurrentNodeAgentRuntimePlan(
 		ExplicitToolSelection: prepared.plan.ExplicitToolSelection,
 		RequiredTools:         prepared.plan.RequiredTools,
 		Settings:              prepared.plan.ActiveSettings, EnabledTools: workflowRuntimeEnabledTools(prepared.plan.EnabledTools),
-		FilesystemContext: askquestion.FilesystemContext{Access: filesystemContext.Access, ManagedWorktree: pathContext}, Sources: prepared.plan.Source.Sources, Headless: true, Client: prepared.client,
+		FilesystemContext: askquestion.FilesystemContext{Access: filesystemContext.Access, ManagedWorktree: pathContext}, Sources: prepared.plan.Source.Sources, Client: prepared.client,
 		QuestionsEnabled:      textutil.Value(prepared.plan.QuestionsEnabled),
 		AutoCompactionEnabled: textutil.Value(prepared.plan.AutoCompactionEnabled),
 		ReviewerClientFactory: s.runtimeClientFactory,
