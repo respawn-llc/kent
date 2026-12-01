@@ -59,6 +59,22 @@ func (m *Manager) CurrentSnapshots() []Snapshot {
 	return out
 }
 
+// RunningProcesses reports live process facts without opening or projecting output.
+func (m *Manager) RunningProcesses() []RunningProcess {
+	if m == nil {
+		return nil
+	}
+	var running []RunningProcess
+	for _, entry := range m.processEntries() {
+		entry.mu.Lock()
+		if entry.running {
+			running = append(running, RunningProcess{ID: entry.id, Command: entry.command, Workdir: entry.workdir})
+		}
+		entry.mu.Unlock()
+	}
+	return running
+}
+
 func (m *Manager) Count() int {
 	if m == nil {
 		return 0

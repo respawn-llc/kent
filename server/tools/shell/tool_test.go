@@ -1621,6 +1621,9 @@ func TestWriteStdinPreservesBackgroundSummaryTruncationMetadata(t *testing.T) {
 	manager := newMemoryCaptureShellTestManager(t)
 	const owner = "memory-truncation"
 	started := startLargeShellCapture(t, manager, owner, workspace, "read line; head -c 2200000 /dev/zero | tr '\\0' x", true)
+	if running := manager.RunningProcesses(); len(running) != 1 || running[0].ID != started.SessionID || running[0].Workdir != workspace {
+		t.Fatalf("live shell facts without output file: %+v", running)
+	}
 	poll, err := manager.writeStdin(t.Context(), WriteRequest{SessionID: started.SessionID, Input: "go\n", YieldTime: 5 * time.Second})
 	if err != nil || poll.ToolError != "" {
 		t.Fatalf("harvest completion: %+v, %v", poll, err)

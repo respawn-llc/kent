@@ -33,16 +33,16 @@ func TestDeleteWorktreeBlocksWhenBackgroundProcessUsesDescendantPath(t *testing.
 	busySession := createServiceTestSession(t, env.store, env.cfg, env.binding)
 	updateServiceTestSessionTarget(t, env, busySession.Meta().SessionID, env.binding.WorkspaceID, busy.WorktreeID, ".")
 	state := captureDeleteTargetState(t, env, busySession.Meta().SessionID, busy)
-	env.processes.snapshots = []shelltool.Snapshot{{ID: "proc-1", Command: "sleep 30", Workdir: filepath.Join(busy.CanonicalRoot, "tmp"), Running: true}}
+	process := shelltool.RunningProcess{ID: "proc-1", Command: "sleep 30", Workdir: filepath.Join(busy.CanonicalRoot, "tmp")}
+	env.processes.running = []shelltool.RunningProcess{process}
 
 	_, err := env.service.DeleteWorktree(env.ctx, worktreeDeleteRequest(env, busy.WorktreeID))
 	if !errors.Is(err, worktreecontract.ErrWorktreeBlocked) {
 		t.Fatalf("DeleteWorktree error = %v, want ErrWorktreeBlocked", err)
 	}
-	snapshots := env.processes.CurrentSnapshots()
 	assertForeignManagementDeleteBlocked(t, env, busy.WorktreeID)
-	if len(snapshots) != 1 || !snapshots[0].Running {
-		t.Fatalf("background process snapshot changed after blocked delete: %+v", snapshots)
+	if running := env.processes.RunningProcesses(); len(running) != 1 || running[0] != process {
+		t.Fatalf("running process changed after blocked delete: %+v", running)
 	}
 	state.assertUnchanged(t, env, busySession.Meta().SessionID, busy.WorktreeID)
 

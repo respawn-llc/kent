@@ -133,6 +133,12 @@ func newTerminalBackgroundEvent(eventType EventType, output completionOutput, no
 	}
 }
 
+type RunningProcess struct {
+	ID      string
+	Command string
+	Workdir string
+}
+
 type Snapshot struct {
 	ID                   string
 	ActivityID           uuid.UUID
