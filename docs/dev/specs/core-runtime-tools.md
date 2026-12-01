@@ -670,6 +670,7 @@ Idle-resume reminder behavior is defined in [Idle Resume Reminder](idle-resume-r
 - Clients report server-authoritative live activity and do not infer busy state locally.
 - A client must consider a question or approval answered only after the server accepts the answer and returns or publishes the resolved shared state.
 - A running Workflow Task is steerable from every attached client, including chat, queued input, Goal control, settings, compaction, worktree, and process controls. The model may not submit a structured final answer invalid for the current Node. Inability to reach active execution is a runtime-unavailable error.
+- Workflow execution is not headless mode. When a Node has completed and the Workflow is waiting for Transition Approval, ordinary chat input to that Node's Session from Desktop or TUI must run interactively.
 - Worktree controls are available from every client. List and status are reads. Creation and deletion that do not switch the calling Session execute immediately.
 - Entering or leaving a Worktree for an Active Session Runtime accepts one typed Pending Work item carrying the domain Worktree Operation identity.
 - Acceptance returns the established acknowledgement without waiting for the next Step Boundary or transition completion.
