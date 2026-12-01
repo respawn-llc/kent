@@ -58,7 +58,7 @@ func fileText[T ~string](p *T) string {
 	return string(*p)
 }
 
-func resolveFileGraph(doc f.Definition, applied workflow.Definition, r workflow.KeyPairs, modes map[workflow.NodeID]string) (workflow.Definition, workflow.KeyPairs, error) {
+func resolveFileGraph(doc f.Definition, applied workflow.Definition, r workflow.KeyPairs) (workflow.Definition, workflow.KeyPairs, error) {
 	d := workflow.Definition{ID: doc.ID, DisplayName: doc.Name, ExecutionTargetPolicy: workflow.DefaultExecutionTargetPolicy()}
 	if p := doc.ExecutionTargetPolicy; p != nil {
 		d.ExecutionTargetPolicy = workflow.ExecutionTargetPolicy{Mode: p.Mode, CustomRef: p.CustomRef}
@@ -103,10 +103,11 @@ func resolveFileGraph(doc f.Definition, applied workflow.Definition, r workflow.
 	}
 	for _, item := range nodes {
 		n := doc.Nodes[f.Key(item.key)]
-		if n.CompletionMode != nil {
-			modes[workflow.NodeID(item.id)] = *n.CompletionMode
-		}
 		identity := workflow.NodeIdentity{WorkflowID: d.ID, ID: workflow.NodeID(item.id), Key: workflow.ModelKey(item.key), DisplayName: fileText(n.Name)}
+		settings := workflow.AuthoredNodeSettings{Assignee: n.Assignee, CompletionMode: n.CompletionMode, ScriptPath: n.ScriptPath, HasJoinInputs: len(n.JoinInputProviders) > 0}
+		if issues := settings.Validate(identity, n.Kind); len(issues) > 0 {
+			return d, pairs, WorkflowValidationError{Diagnostics: issues}
+		}
 		if n.Group != nil {
 			id, ok := gids[workflow.ModelKey(*n.Group)]
 			if !ok {

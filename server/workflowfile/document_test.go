@@ -26,6 +26,19 @@ transitions:
 `
 
 func TestDecodeGraph(t *testing.T) {
+	for _, c := range []struct {
+		extra string
+		valid bool
+	}{
+		{"groups: null", false}, {"transitions: null", false}, {"transitions: {<<: {finish: null}}", false},
+		{"groups: {true: {}}", false}, {"groups: {<<: {true: {}}}", false}, {`groups: {<<: {"true": {}}}`, true},
+		{"groups: {<<: {team: null}, team: {}}", true},
+	} {
+		_, err := Decode([]byte("schema_version: 1\nrevision: 1\nid: 73fa76c6-86a9-42fa-8408-24be6f5fd07b\nnodes: {}\n" + c.extra))
+		if (err == nil) != c.valid {
+			t.Fatal(c, err)
+		}
+	}
 	for _, tr := range []string{"{from: start}", "{from: start, branches: null}", "{from: start, branches: {}}"} {
 		_, err := Decode([]byte(strings.Replace(sample, "{from: start, branches: {next: {to: work}, check: {to: check}}}", tr, 1)))
 		if (err == nil) != (tr == "{from: start, branches: {}}") {
@@ -169,6 +182,50 @@ func TestRenderAliasOfOmittedDefault(t *testing.T) {
 	b := tr["branches"].(map[string]any)["next"].(map[string]any)
 	if b["x-choice"] != "default" || b["assignee_selection"] != nil {
 		t.Fatal(b)
+	}
+}
+
+func TestSurvivingAliasesShareOriginalValue(t *testing.T) {
+	input := strings.Replace(sample, "groups: {team: {name: Team}}", "groups: {team: {name: Team}, old: {x: &shared {label: kept, parent: *shared}}}\nx-a: *shared\nx-b: *shared", 1)
+	d, err := Decode([]byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(d.Groups, "old")
+	raw, _, err := d.Render(Renames{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tree yaml.Node
+	if err := yaml.Unmarshal(raw, &tree); err != nil {
+		t.Fatal(err)
+	}
+	a, b := value(tree.Content[0], "x-a"), value(tree.Content[0], "x-b")
+	if b.Alias != a || value(a, "parent").Alias != a {
+		t.Fatal("surviving aliases lost their shared target")
+	}
+}
+
+func TestEditAliasedParameterKeepsDocumentAndUseComments(t *testing.T) {
+	input := "# detached header\n\n" + strings.Replace(sample, "transitions:", "x-param: &p {key: two, description: original, x-label: kept}\ntransitions:", 1)
+	input = strings.Replace(input, "{from: work, branches: {next: {to: done, parameters: [{key: two}, {key: one}]}}}", "\n    from: work\n    branches:\n      next:\n        to: done\n        parameters:\n          - *p # use note\n          - {key: one}", 1)
+	d, err := Decode([]byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Transitions["finish"].Branches["next"].Parameters[0].Description = "edited"
+	raw, _, err := d.Render(Renames{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var root yaml.Node
+	if err := yaml.Unmarshal(raw, &root); err != nil {
+		t.Fatal(err)
+	}
+	list := value(value(value(value(value(root.Content[0], "transitions"), "finish"), "branches"), "next"), "parameters")
+	item := list.Content[0]
+	if !strings.Contains(comments(&root), "detached header") || !strings.Contains(comments(item), "use note") || value(item, "x-label") == nil || value(item, "description").Value != "edited" || value(value(root.Content[0], "x-param"), "description").Value != "original" {
+		t.Fatalf("%s", raw)
 	}
 }
 

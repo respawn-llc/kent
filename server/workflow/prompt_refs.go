@@ -258,23 +258,30 @@ type memberships map[TransitionGroupID][]branchMembership
 func sessionMemberships(def Definition, t fanoutTopology, affected map[BranchKey]bool) memberships {
 	result := memberships{}
 	for _, g := range def.TransitionGroups {
-		edges := t.edgesByGroup[g.ID]
-		if len(edges) < 2 {
-			continue
-		}
-		for _, e := range edges {
-			k := BranchKey{Transition: ModelKey(g.TransitionID), Branch: ModelKey(strings.TrimSpace(string(e.Key)))}
-			if k.Branch == "" || affected != nil && !affected[k] {
-				continue
-			}
-			path, ok := fanoutBranchTraversal(t.nodesByID, t.groupsBySource, t.edgesByGroup, t.outgoingByNode, e.TargetNodeID)
-			if !ok {
-				continue
-			}
-			result[g.ID] = append(result[g.ID], branchMembership{k, path.pathNodes})
-		}
+		result.loadGroup(g, t, affected)
 	}
 	return result
+}
+func (result memberships) loadGroup(g TransitionGroup, t fanoutTopology, affected map[BranchKey]bool) {
+	if _, ok := result[g.ID]; ok {
+		return
+	}
+	result[g.ID] = nil
+	edges := t.edgesByGroup[g.ID]
+	if len(edges) < 2 {
+		return
+	}
+	for _, e := range edges {
+		k := BranchKey{Transition: ModelKey(g.TransitionID), Branch: ModelKey(strings.TrimSpace(string(e.Key)))}
+		if k.Branch == "" || affected != nil && !affected[k] {
+			continue
+		}
+		path, ok := fanoutBranchTraversal(t.nodesByID, t.groupsBySource, t.edgesByGroup, t.outgoingByNode, e.TargetNodeID)
+		if !ok {
+			continue
+		}
+		result[g.ID] = append(result[g.ID], branchMembership{k, path.pathNodes})
+	}
 }
 
 func promptSessionFanoutGroupsForCurrentNode(
@@ -364,7 +371,7 @@ func ResolvePromptSessionReference(
 	}
 	topology := newFanoutTopology(def)
 	candidates := []promptSessionReferenceCandidate{}
-	scopes := sessionMemberships(def, topology, nil)
+	scopes := memberships{}
 	for _, group := range def.TransitionGroups {
 		if strings.TrimSpace(string(group.TransitionID)) != strings.TrimSpace(string(transitionKey)) {
 			continue
@@ -387,6 +394,7 @@ func ResolvePromptSessionReference(
 				!nodeDominatesFromStart(startNodeID, joinID, consumerSourceNodeID, topology.outgoingByNode) {
 				continue
 			}
+			scopes.loadGroup(fanoutGroup, topology, nil)
 			for _, m := range scopes[fanoutGroup.ID] {
 				if _, exists := m.nodes[group.SourceNodeID]; !exists {
 					continue

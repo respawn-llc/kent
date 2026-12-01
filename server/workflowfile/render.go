@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -77,12 +78,13 @@ func (d Document) Render(r Renames) ([]byte, *SavedEdit, error) {
 		return nil, nil, err
 	}
 	source := &yaml.Node{Kind: yaml.MappingNode}
+	origins := nodeOrigins{}
 	var original Definition
 	if len(d.tree.Content) > 0 {
 		if err := d.tree.Decode(&original); err != nil {
 			return nil, nil, err
 		}
-		source = cloneNode(d.tree.Content[0])
+		source = origins.clone(d.tree.Content[0])
 	}
 	pairs := r.domainPairs()
 	match, err := workflow.BindGraphKeys(original.GraphKeys(), d.Definition.GraphKeys(), pairs, false)
@@ -91,7 +93,7 @@ func (d Document) Render(r Renames) ([]byte, *SavedEdit, error) {
 	}
 	p := match.Retained
 	ts := value(&next, "transitions")
-	merger := documentMerger{collections: map[*yaml.Node]map[workflow.ModelKey]workflow.ModelKey{
+	merger := documentMerger{origins: origins, collections: map[*yaml.Node]map[workflow.ModelKey]workflow.ModelKey{
 		value(&next, "groups"): p.Groups, value(&next, "nodes"): p.Nodes, ts: p.Transitions,
 	}}
 	if ts != nil {
@@ -107,33 +109,54 @@ func (d Document) Render(r Renames) ([]byte, *SavedEdit, error) {
 	if merger.err != nil {
 		return nil, nil, merger.err
 	}
-	restoreAliasOrder(root, map[string]*yaml.Node{})
-	data, err := yaml.Marshal(root)
+	bindings := aliasBindings{origins: origins, used: map[string]bool{}, active: map[*yaml.Node]string{}}
+	bindings.repair(root)
+	wrapper := d.tree
+	wrapper.Kind = yaml.DocumentNode
+	wrapper.Content = []*yaml.Node{root}
+	data, err := yaml.Marshal(&wrapper)
 	if err != nil {
 		return nil, nil, err
 	}
 	return data, &SavedEdit{hash: sha256.Sum256(data), pairs: pairs}, nil
 }
 
-func restoreAliasOrder(n *yaml.Node, anchors map[string]*yaml.Node) {
+type aliasBindings struct {
+	origins nodeOrigins
+	used    map[string]bool
+	active  map[*yaml.Node]string
+}
+
+func (b *aliasBindings) repair(n *yaml.Node) {
 	if n.Kind == yaml.AliasNode {
-		if target := anchors[n.Value]; target != nil && target.Line == n.Alias.Line && target.Column == n.Alias.Column && sameYAMLValue(target, n.Alias) {
+		source := n.Alias
+		if name, ok := b.active[source]; ok {
+			n.Value = name
 			return
 		}
-		materialized := cloneNode(n.Alias)
-		materialized.Anchor = ""
-		materialized.HeadComment = strings.TrimSpace(materialized.HeadComment + "\n" + n.HeadComment)
-		if n.LineComment != "" {
-			materialized.LineComment = n.LineComment
-		}
+		materialized := b.origins.clone(source)
+		retainUseComments(materialized, n)
 		*n = *materialized
+		b.origins[n] = source
 	}
 	if n.Anchor != "" {
-		anchors[n.Anchor] = n
+		base := n.Anchor
+		for i := 2; b.used[n.Anchor]; i++ {
+			n.Anchor = base + "_" + strconv.Itoa(i)
+		}
+		b.used[n.Anchor] = true
+		if original := b.origins[n]; original != nil && sameYAMLValue(n, original) {
+			b.active[original] = n.Anchor
+		}
 	}
 	for _, child := range n.Content {
-		restoreAliasOrder(child, anchors)
+		b.repair(child)
 	}
+}
+
+func retainUseComments(n, use *yaml.Node) {
+	n.HeadComment = strings.TrimSpace(strings.Join([]string{n.HeadComment, use.HeadComment, use.LineComment}, "\n"))
+	n.FootComment = strings.TrimSpace(n.FootComment + "\n" + use.FootComment)
 }
 
 func sameYAMLValue(a, b *yaml.Node) bool {
@@ -148,11 +171,23 @@ func sameYAMLValue(a, b *yaml.Node) bool {
 	return true
 }
 
-func cloneNode(n *yaml.Node) *yaml.Node {
+type nodeOrigins map[*yaml.Node]*yaml.Node
+
+func (o nodeOrigins) record(dest, src *yaml.Node) {
+	if src.Anchor != "" {
+		if origin := o[src]; origin != nil {
+			o[dest] = origin
+		} else {
+			o[dest] = src
+		}
+	}
+}
+func (o nodeOrigins) clone(n *yaml.Node) *yaml.Node {
 	c := *n
+	o.record(&c, n)
 	c.Content = make([]*yaml.Node, len(n.Content))
 	for i, v := range n.Content {
-		c.Content[i] = cloneNode(v)
+		c.Content[i] = o.clone(v)
 	}
 	return &c
 }
@@ -165,7 +200,7 @@ func comments(n *yaml.Node) string {
 	return strings.TrimSpace(strings.Join(lines, "\n"))
 }
 
-func normalizeMerge(src *yaml.Node, affected func(string) bool) error {
+func (m *documentMerger) normalizeMerge(src *yaml.Node, affected func(string) bool) error {
 	if src.Kind != yaml.MappingNode || value(src, "<<") == nil {
 		return nil
 	}
@@ -190,7 +225,7 @@ func normalizeMerge(src *yaml.Node, affected func(string) bool) error {
 		src.Content = kept
 		for _, k := range slices.Sorted(maps.Keys(effective)) {
 			v := effective[k]
-			src.Content = append(src.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: k}, cloneNode(&v))
+			src.Content = append(src.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: k}, m.origins.clone(&v))
 		}
 		break
 	}
@@ -198,6 +233,7 @@ func normalizeMerge(src *yaml.Node, affected func(string) bool) error {
 }
 
 type documentMerger struct {
+	origins     nodeOrigins
 	err         error
 	collections map[*yaml.Node]map[workflow.ModelKey]workflow.ModelKey
 }
@@ -207,16 +243,17 @@ func (m *documentMerger) merge(src, next *yaml.Node, field string) *yaml.Node {
 		src = &yaml.Node{}
 	}
 	if src.Kind == yaml.AliasNode {
-		target := m.merge(cloneNode(src.Alias), next, field)
+		target := m.merge(m.origins.clone(src.Alias), next, field)
 		if sameYAMLValue(src.Alias, target) {
 			return src
 		}
 		target.Anchor = ""
+		retainUseComments(target, src)
 		return target
 	}
 	if next.Kind == yaml.MappingNode {
 		addresses, keyed := m.collections[next]
-		if err := normalizeMerge(src, func(name string) bool {
+		if err := m.normalizeMerge(src, func(name string) bool {
 			if keyed {
 				dest, ok := addresses[workflow.ModelKey(name)]
 				return !ok || string(dest) != name
@@ -228,6 +265,7 @@ func (m *documentMerger) merge(src, next *yaml.Node, field string) *yaml.Node {
 			return next
 		}
 		out := *src
+		m.origins.record(&out, src)
 		out.Kind = next.Kind
 		out.Tag = next.Tag
 		out.Content = nil
@@ -248,7 +286,7 @@ func (m *documentMerger) merge(src, next *yaml.Node, field string) *yaml.Node {
 					if !ok {
 						continue
 					}
-					k = cloneNode(k)
+					k = m.origins.clone(k)
 					k.Value = string(dest)
 				}
 				b := value(next, k.Value)
@@ -276,7 +314,7 @@ func (m *documentMerger) merge(src, next *yaml.Node, field string) *yaml.Node {
 			k, v := next.Content[i], next.Content[i+1]
 			if !used[k.Value] && v.ShortTag() != "!!null" {
 				if original, ok := inherited[k.Value]; ok {
-					merged := m.merge(cloneNode(&original), v, k.Value)
+					merged := m.merge(m.origins.clone(&original), v, k.Value)
 					if !sameYAMLValue(&original, merged) {
 						appendPair(k, merged)
 					}
@@ -289,6 +327,7 @@ func (m *documentMerger) merge(src, next *yaml.Node, field string) *yaml.Node {
 		return &out
 	}
 	out := *next
+	m.origins.record(&out, src)
 	out.Line, out.Column = src.Line, src.Column
 	out.HeadComment, out.LineComment, out.FootComment = src.HeadComment, src.LineComment, src.FootComment
 	out.Anchor = src.Anchor

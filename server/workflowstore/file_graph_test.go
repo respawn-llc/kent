@@ -29,7 +29,7 @@ func TestFileGraphMatchesScopedRenamesBeforeKeys(t *testing.T) {
 		"done":   {Source: "agent", Branches: map[workflowfile.Key]workflowfile.Branch{"done": {Target: workflowfile.Key(workflow.NodeKey(nodeByKind(t, f.def, workflow.NodeKindTerminal)))}}},
 	}
 	r := workflow.KeyPairs{Transitions: map[workflow.ModelKey]workflow.ModelKey{"start": "launch"}, Branches: map[workflow.BranchKey]workflow.BranchKey{{Transition: "start", Branch: "start"}: {Transition: "launch", Branch: "done"}}}
-	def, _, err := resolveFileGraph(doc, f.def, r, map[workflow.NodeID]string{})
+	def, _, err := resolveFileGraph(doc, f.def, r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestFileGraphMatchesScopedRenamesBeforeKeys(t *testing.T) {
 	delete(doc.Transitions["launch"].Branches, "done")
 	doc.Transitions["start"] = workflowfile.Transition{Source: "agent", Branches: map[workflowfile.Key]workflowfile.Branch{"start": {Target: "agent"}}}
 	r.Branches = nil
-	changed, _, err := resolveFileGraph(doc, f.def, r, map[workflow.NodeID]string{})
+	changed, _, err := resolveFileGraph(doc, f.def, r)
 	if err != nil {
 		t.Fatal(err)
 	}
