@@ -112,14 +112,6 @@ func (s *Store) ListWorkflowTaskIDs(ctx context.Context, workflowID runtimeids.W
 	return taskIDs, nil
 }
 
-func (s *Store) incrementWorkflowVersion(ctx context.Context, q *sqlitegen.Queries, workflowID runtimeids.WorkflowID) (int64, error) {
-	revision, err := q.IncrementWorkflowVersion(ctx, sqlitegen.IncrementWorkflowVersionParams{ID: workflowID, UpdatedAtUnixMs: s.now().UnixMilli()})
-	if err != nil {
-		return 0, fmt.Errorf("increment workflow version: %w", err)
-	}
-	return revision, nil
-}
-
 type WorkflowRecord struct {
 	ID                    runtimeids.WorkflowID
 	Name                  string

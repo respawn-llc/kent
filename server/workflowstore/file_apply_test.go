@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
+	"core/server/workflow"
 	"core/server/workflowfile"
 	"core/shared/runtimeids"
 	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -38,6 +40,14 @@ func TestFileApplyRevisions(t *testing.T) {
 		t.Fatal(record, err)
 	}
 	req.Definition.Revision = 10
+	req.Definition.Nodes["agent"] = workflowfile.Node{Kind: "agent", CompletionMode: new("unknown")}
+	result, err := s.ApplyWorkflowFile(ctx, req)
+	if err != nil || result.Outcome != FileBlocked || !slices.ContainsFunc(result.Graph.Blockers, func(b WorkflowGraphSaveBlocker) bool {
+		return b.InvalidCompletionMode != nil && *b.InvalidCompletionMode == "unknown"
+	}) {
+		t.Fatal(result, err)
+	}
+	delete(req.Definition.Nodes, "agent")
 	tr := req.Definition.Transitions["finish"]
 	tr.Name = nil
 	req.Definition.Transitions["finish"] = tr
@@ -48,6 +58,59 @@ func TestFileApplyRevisions(t *testing.T) {
 	apply(FileBlocked)
 	source, err := s.metadata.ResolveWorkflowSource(ctx, id, req.Path, nil)
 	if err != nil || source.Applied.Version != 9 || !bytes.Equal(source.AppliedHash, req.Hash[:]) {
+		t.Fatal(source, err)
+	}
+}
+
+func TestFileApplyBindsExistingWorkflow(t *testing.T) {
+	ctx, s, b := newTestStoreContext(t)
+	id := createValidWorkflow(t, ctx, s)
+	linkWorkflow(t, ctx, s, b.ProjectID, id, true)
+	task := createDefaultTask(t, ctx, s, b.ProjectID)
+	current := startTask(t, ctx, s, task.ID).Mutation.Created[0]
+	before, record, err := s.GetDefinition(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := workflowfile.Key(workflow.NodeKey(nodeByKind(t, before, workflow.NodeKindStart)))
+	end := workflowfile.Key(workflow.NodeKey(nodeByKind(t, before, workflow.NodeKindTerminal)))
+	d := workflowfile.Definition{ID: id, Revision: record.Version, Name: "From file", Nodes: workflowfile.Keyed[workflowfile.Node]{start: {Kind: "start"}, end: {Kind: "terminal"}, "agent": {Kind: "agent", Assignee: new("coder")}}, Transitions: workflowfile.Keyed[workflowfile.Transition]{
+		"start": {Source: start, Name: new("Start"), Branches: workflowfile.Keyed[workflowfile.Branch]{"start": {Target: "agent", Prompt: &workflowfile.Prompt{Text: "Do work."}}}},
+		"done":  {Source: "agent", Name: new("Done"), Branches: workflowfile.Keyed[workflowfile.Branch]{"done": {Target: end}}},
+	}}
+	req := FileApplyRequest{Definition: d, Path: filepath.Join(b.CanonicalRoot, "owned.kwf"), Roles: s.roleResolver, Hash: sha256.Sum256([]byte("owned"))}
+	apply := func(want ApplyOutcome) {
+		t.Helper()
+		r, err := s.ApplyWorkflowFile(ctx, req)
+		if err != nil || r.Outcome != want {
+			t.Fatal(r, err)
+		}
+	}
+	apply(FileIneligible)
+	req.Definition.Revision--
+	apply(FileIneligible)
+	req.Definition.Revision = record.Version + 3
+	node := d.Nodes["agent"]
+	node.CompletionMode = new("unknown")
+	d.Nodes["agent"] = node
+	apply(FileBlocked)
+	if _, err := s.queries.GetWorkflowSource(ctx, id); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal(err)
+	}
+	node.CompletionMode = nil
+	d.Nodes["agent"] = node
+	apply(FileApplied)
+	after, r, err := s.GetDefinition(ctx, id)
+	if err != nil || r.Version != req.Definition.Revision || workflow.NodeIDOf(nodeByKind(t, after, workflow.NodeKindAgent)) != current.Reference.NodeID {
+		t.Fatal(after, r, err)
+	}
+	for i, e := range before.Edges {
+		if after.Edges[i].ID != e.ID {
+			t.Fatal(after.Edges)
+		}
+	}
+	source, err := s.queries.GetWorkflowSource(ctx, id)
+	if err != nil || !bytes.Equal(source.AppliedHash, req.Hash[:]) {
 		t.Fatal(source, err)
 	}
 }
@@ -71,7 +134,7 @@ func TestFileApplyChecksBothSourceOwnersAtCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	var conflict metadata.WorkflowSourceConflict
-	if _, err := s.publishGraph(ctx, r, p, &f, first); !errors.As(err, &conflict) {
+	if _, err := s.publishFile(ctx, r, p, f, first); !errors.As(err, &conflict) {
 		t.Fatal(err)
 	}
 	if _, err := s.queries.GetWorkflow(ctx, d.ID); !errors.Is(err, sql.ErrNoRows) {
@@ -85,7 +148,7 @@ func TestFileApplyChecksBothSourceOwnersAtCommit(t *testing.T) {
 	if err := s.queries.SetWorkflowAbsoluteSource(ctx, sqlitegen.SetWorkflowAbsoluteSourceParams{WorkflowID: other.Definition.ID, Path: f.Path + ".moved"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.publishGraph(ctx, r, p, &other, first); !errors.As(err, &conflict) {
+	if _, err := s.publishFile(ctx, r, p, other, first); !errors.As(err, &conflict) {
 		t.Fatal(err)
 	}
 	row, err := s.queries.GetWorkflow(ctx, other.Definition.ID)

@@ -212,6 +212,7 @@
 - Renaming a Node key through the GUI must update affected Task references to the new key.
 - Renaming a Node key through direct file edits must undergo ordinary Apply validation.
 - GUI key renames must update affected saved references for every graph entity, including Transitions and Transition Branches.
+- If a Task has saved Parameters under the destination Transition key but none under the old key, Apply must allow the rename and keep those Parameters available under the destination key.
 - Apply must block a GUI Fan-Out Transition Branch key rename if it would leave a saved or running reference without an unambiguous match, except for ambiguous Session associations on completed Tasks. Kent must explain the affected reference without changing the applied definition.
 - Apply must leave ambiguous Session associations on completed Tasks unchanged.
 - The immediate GUI Save and Apply must use its explicit key-rename information to update those references.

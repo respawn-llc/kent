@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"core/shared/fileinstall"
 	"core/shared/pathutil"
@@ -12,17 +11,8 @@ import (
 
 func Filename(name string) *string {
 	stem := pathutil.NormalizedStem(name)
-	if stem == nil {
+	if stem == nil || pathutil.WindowsReservedFilename(*stem) {
 		return nil
-	}
-	switch *stem {
-	case "con", "prn", "aux", "nul":
-		return nil
-	}
-	for _, prefix := range []string{"com", "lpt"} {
-		if suffix, ok := strings.CutPrefix(*stem, prefix); ok && len([]rune(suffix)) == 1 && strings.ContainsAny(suffix, "123456789¹²³") {
-			return nil
-		}
 	}
 	filename := *stem + ".kwf"
 	return &filename

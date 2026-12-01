@@ -235,9 +235,30 @@ func filterPromptSessionReferenceCandidates(
 	return filtered
 }
 
-// BranchScopeOwners finds the Fan-Outs compatible with a saved Node/branch pair.
-func BranchScopeOwners(def Definition, node NodeID, branch TransitionBranchKey) map[TransitionGroupID]struct{} {
-	return promptSessionFanoutGroupsForCurrentNode(newFanoutTopology(def), node, branch)
+// BranchSessionScopes returns selectable Nodes for just the affected Fan-Out branches.
+func BranchSessionScopes(def Definition, affected map[BranchKey]bool) map[BranchKey][]NodeID {
+	t := newFanoutTopology(def)
+	result := map[BranchKey][]NodeID{}
+	for _, g := range def.TransitionGroups {
+		edges := t.edgesByGroup[g.ID]
+		if len(edges) < 2 {
+			continue
+		}
+		for _, e := range edges {
+			k := BranchKey{Transition: ModelKey(g.TransitionID), Branch: e.Key}
+			if !affected[k] {
+				continue
+			}
+			path, ok := fanoutBranchTraversal(t.nodesByID, t.groupsBySource, t.edgesByGroup, t.outgoingByNode, e.TargetNodeID)
+			if !ok {
+				continue
+			}
+			for id := range path.pathNodes {
+				result[k] = append(result[k], id)
+			}
+		}
+	}
+	return result
 }
 
 func promptSessionFanoutGroupsForCurrentNode(

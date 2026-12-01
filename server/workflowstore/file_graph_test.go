@@ -3,12 +3,14 @@ package workflowstore
 import (
 	"bytes"
 	"crypto/sha256"
+	"database/sql"
 	"fmt"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
 
+	"core/server/metadata/sqlitegen"
 	"core/server/workflow"
 	"core/server/workflowfile"
 	"core/shared/runtimeids"
@@ -26,8 +28,8 @@ func TestFileGraphMatchesScopedRenamesBeforeKeys(t *testing.T) {
 		"launch": {Source: workflowfile.Key(workflow.NodeKey(nodeByKind(t, f.def, workflow.NodeKindStart))), Branches: map[workflowfile.Key]workflowfile.Branch{"done": {Target: "agent"}}},
 		"done":   {Source: "agent", Branches: map[workflowfile.Key]workflowfile.Branch{"done": {Target: workflowfile.Key(workflow.NodeKey(nodeByKind(t, f.def, workflow.NodeKindTerminal)))}}},
 	}
-	r := workflowfile.Renames{Transitions: map[workflowfile.Key]workflowfile.Key{"start": "launch"}, Branches: map[workflowfile.BranchRef]workflowfile.BranchRef{{Transition: "start", Branch: "start"}: {Transition: "launch", Branch: "done"}}}
-	def, err := resolveFileGraph(doc, f.def, r)
+	r := workflow.KeyPairs{Transitions: map[workflow.ModelKey]workflow.ModelKey{"start": "launch"}, Branches: map[workflow.BranchKey]workflow.BranchKey{{Transition: "start", Branch: "start"}: {Transition: "launch", Branch: "done"}}}
+	def, _, err := resolveFileGraph(doc, f.def, r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,6 +39,70 @@ func TestFileGraphMatchesScopedRenamesBeforeKeys(t *testing.T) {
 	for i, e := range def.Edges {
 		if e.ID != f.def.Edges[i].ID || e.Key != "done" {
 			t.Fatal(e)
+		}
+	}
+	// Reusing the old parent's spelling does not give its new branch the
+	// identity of a branch deleted beneath the renamed logical parent.
+	delete(doc.Transitions["launch"].Branches, "done")
+	doc.Transitions["start"] = workflowfile.Transition{Source: "agent", Branches: map[workflowfile.Key]workflowfile.Branch{"start": {Target: "agent"}}}
+	r.Branches = nil
+	changed, _, err := resolveFileGraph(doc, f.def, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range changed.Edges {
+		if e.Key == "start" && slices.ContainsFunc(f.def.Edges, func(old workflow.Edge) bool { return e.ID == old.ID }) {
+			t.Fatal("new parent's branch reused a removed branch identity")
+		}
+	}
+	result, err := f.store.PreviewWorkflowGraphSave(f.ctx, NewWorkflowGraphSaveRequest(changed, f.record.Version))
+	if err != nil || !result.ConfirmationRequired || result.Impact.RemovedEdgeCount != 1 {
+		t.Fatal(result, err)
+	}
+}
+
+func TestFileApplyDocumentOnlyRenames(t *testing.T) {
+	ctx, s, b := newTestStoreContext(t)
+	d, err := workflowfile.Decode([]byte(fmt.Sprintf(`schema_version: 1
+revision: 1
+id: %s
+name: Review
+nodes:
+  start: {kind: start}
+  review: {kind: terminal, x-owner: original}
+transitions: {}
+`, runtimeids.NewWorkflowID())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []workflowfile.Key{"review", "extra"} {
+		if key == "extra" {
+			d.Revision++
+			d.Nodes[key] = workflowfile.Node{Kind: workflow.NodeKindAgent, Assignee: new("coder")}
+			raw, _, err := d.Render(workflowfile.Renames{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			d, err = workflowfile.Decode(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		dest := key + "_v2"
+		d.Nodes[dest] = d.Nodes[key]
+		delete(d.Nodes, key)
+		raw, edit, err := d.Render(workflowfile.Renames{Nodes: map[workflowfile.Key]workflowfile.Key{key: dest}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err = workflowfile.Decode(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := FileApplyRequest{Definition: d.Definition, Path: filepath.Join(b.CanonicalRoot, "renames.kwf"), Hash: sha256.Sum256(raw), SavedEdit: edit, Roles: s.roleResolver}
+		result, err := s.ApplyWorkflowFile(ctx, req)
+		if err != nil || result.Outcome != FileApplied || !slices.ContainsFunc(result.Graph.Definition.Nodes, func(n workflow.Node) bool { return workflow.NodeKey(n) == workflow.ModelKey(dest) }) {
+			t.Fatal(result, err)
 		}
 	}
 }
@@ -123,7 +189,95 @@ transitions:
 			t.Fatal(saved, err)
 		}
 	}
-	if joined := complete(sibling, "join_b", nil); len(joined.Mutation.Created) != 1 {
+	for _, incoming := range []workflowfile.Key{"join_a", "join_b"} {
+		req := observe(2, "split", "review")
+		branch := req.Definition.Transitions[incoming].Branches["next"]
+		branch.Parameters = []workflow.Parameter{{Key: "report", Description: "Review result"}}
+		req.Definition.Transitions[incoming].Branches["next"] = branch
+		result, err := s.ApplyWorkflowFile(ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if incoming == "join_a" {
+			if result.Outcome != FileBlocked || !slices.ContainsFunc(result.Graph.Blockers, func(b WorkflowGraphSaveBlocker) bool {
+				r := b.FileReference
+				return r != nil && r.TaskID == task.ID && r.Branch != nil && r.Branch.Branch == "review" && r.Parameter != nil && *r.Parameter == "report"
+			}) {
+				t.Fatal(result.Outcome, result.Graph.Blockers)
+			}
+			after, record, err := s.GetDefinition(ctx, id)
+			if err != nil || record.Version != 1 || !reflect.DeepEqual(after, def) {
+				t.Fatal(record, err)
+			}
+			source, err := s.queries.GetWorkflowSource(ctx, id)
+			if err != nil || !bytes.Equal(source.AppliedHash, initial.Hash[:]) {
+				t.Fatal(source, err)
+			}
+		} else if result.Outcome != FileApplied {
+			t.Fatal(result.Outcome, result.Graph.Blockers)
+		}
+	}
+	joined := complete(sibling, "join_b", map[string]string{"report": "ok"})
+	if len(joined.Mutation.Created) != 1 {
 		t.Fatal(joined)
+	}
+	req := observe(3, "split", "review")
+	doc := workflowfile.Document{Definition: req.Definition}
+	original, _, err := doc.Render(workflowfile.Renames{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, err := workflowfile.Decode(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	branches := opened.Transitions["split"].Branches
+	branches["verify"] = branches["review"]
+	delete(branches, "review")
+	raw, edit, err := opened.Render(workflowfile.Renames{Branches: map[workflowfile.BranchRef]workflowfile.BranchRef{{Transition: "split", Branch: "review"}: {Transition: "split", Branch: "verify"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Definition, req.Hash, req.SavedEdit = opened.Definition, sha256.Sum256(raw), edit
+	var node workflow.NodeID
+	for _, n := range def.Nodes {
+		if workflow.NodeKey(n) == "left" {
+			node = workflow.NodeIDOf(n)
+		}
+	}
+	nodeID, err := runtimeids.GraphEntityIDBlob(string(node))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var session string
+	if err := s.db.QueryRowContext(ctx, `SELECT session_id FROM session_workflow_node_associations WHERE node_id=? AND transition_branch_key='review' LIMIT 1`, nodeID).Scan(&session); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"review", "verify"} {
+		row := sqlitegen.UpsertBranchSessionWorkflowNodeAssociationParams{SessionID: session, NodeID: nodeID, TransitionBranchKey: sql.NullString{Valid: true, String: key}, AssociatedAtUnixMs: 123}
+		if err := s.queries.UpsertBranchSessionWorkflowNodeAssociation(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+		result, err := s.ApplyWorkflowFile(ctx, req)
+		if err != nil || result.Outcome != FileBlocked || !slices.ContainsFunc(result.Graph.Blockers, func(b WorkflowGraphSaveBlocker) bool {
+			r := b.FileReference
+			return r != nil && r.TaskID == task.ID && r.SessionID != nil && *r.SessionID == session && r.Branch != nil && string(r.Branch.Branch) == key
+		}) {
+			t.Fatal(result.Outcome, result.Graph.Blockers, err)
+		}
+		if key == "review" {
+			if _, err := s.db.ExecContext(ctx, `DELETE FROM session_workflow_node_associations WHERE node_id=? AND transition_branch_key=?`, nodeID, key); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	complete(joined.Mutation.Created[0].Reference, "done", nil)
+	result, err := s.ApplyWorkflowFile(ctx, req)
+	if err != nil || result.Outcome != FileApplied {
+		t.Fatal(result.Outcome, result.Graph.Blockers, err)
+	}
+	retained, err := s.queries.GetLatestBranchTaskSessionAssociationForNode(ctx, sqlitegen.GetLatestBranchTaskSessionAssociationForNodeParams{TaskID: sql.NullString{Valid: true, String: string(task.ID)}, NodeID: nodeID, TransitionBranchKey: sql.NullString{Valid: true, String: "verify"}})
+	if err != nil || retained.SessionID != session || retained.AssociatedAtUnixMs != 123 {
+		t.Fatal(retained, err)
 	}
 }

@@ -5,7 +5,7 @@ import "strings"
 // FanoutJoinResolution is the current-definition topology that maps each
 // frozen fan-out branch to the one Join edge through which it arrives.
 type FanoutJoinResolution struct {
-	FanoutID        TransitionGroupID
+	Fanout          TransitionGroup
 	InitialEdges    map[TransitionBranchKey]Edge
 	Join            Node
 	BranchJoinEdges map[TransitionBranchKey]Edge
@@ -212,7 +212,7 @@ func ResolveFanoutJoin(def Definition, branchKeys []TransitionBranchKey) (Fanout
 		}
 		branchJoinEdges[branchKey] = edge
 	}
-	return FanoutJoinResolution{Join: join, BranchJoinEdges: branchJoinEdges, FanoutID: fanout.ID, InitialEdges: initialEdges}, true
+	return FanoutJoinResolution{Join: join, BranchJoinEdges: branchJoinEdges, Fanout: *fanout, InitialEdges: initialEdges}, true
 }
 
 func fanoutNearestCommonJoin(branchJoinDistances []map[NodeID]int) (NodeID, bool) {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"core/server/workflow"
@@ -91,6 +92,18 @@ type Transition struct {
 	Description *string       `yaml:"description"`
 	Branches    Keyed[Branch] `yaml:"branches"`
 }
+
+func (t *Transition) UnmarshalYAML(n *yaml.Node) error {
+	type fields Transition
+	if err := n.Decode((*fields)(t)); err != nil {
+		return err
+	}
+	if t.Branches == nil {
+		return errors.New("transition requires a branches mapping")
+	}
+	return nil
+}
+
 type Branch struct {
 	Target            Key                  `yaml:"to"`
 	AssigneeSelection Selection            `yaml:"assignee_selection"`
@@ -114,20 +127,28 @@ func (b *Branch) UnmarshalYAML(n *yaml.Node) error {
 	if n.Kind != yaml.MappingNode {
 		return errors.New("expected a branch mapping")
 	}
-	if b.ContextMode == "" {
-		b.ContextMode = workflow.ContextModeNewSession
-	}
-	for i, p := range b.Parameters {
-		if p.Purpose == "" {
-			b.Parameters[i].Purpose = workflow.ParameterPurposeOrdinary
-		}
-	}
+	*b = b.Effective()
 	for k, v := range n.Content {
 		if k%2 == 0 && v.Value == "prompt" && n.Content[k+1].ShortTag() == "!!null" {
 			return errors.New("null prompt: expected an inline text prompt")
 		}
 	}
 	return nil
+}
+
+// Effective applies v1 defaults equally to decoded and programmatically
+// authored branches without modifying the caller's ordered Parameters.
+func (b Branch) Effective() Branch {
+	if b.ContextMode == "" {
+		b.ContextMode = workflow.ContextModeNewSession
+	}
+	b.Parameters = slices.Clone(b.Parameters)
+	for i, p := range b.Parameters {
+		if p.Purpose == "" {
+			b.Parameters[i].Purpose = workflow.ParameterPurposeOrdinary
+		}
+	}
+	return b
 }
 
 type Selection uint8
@@ -196,6 +217,16 @@ type Document struct {
 	tree yaml.Node
 }
 type UnsupportedVersion struct{ Version int }
+
+// DecodeError identifies a readable source that cannot be opened as a
+// Workflow. UnsupportedVersion is available through errors.As.
+type DecodeError struct {
+	Path  string
+	Cause error
+}
+
+func (e DecodeError) Error() string { return fmt.Sprintf("%s: %v", e.Path, e.Cause) }
+func (e DecodeError) Unwrap() error { return e.Cause }
 
 func (e UnsupportedVersion) Error() string {
 	return fmt.Sprintf("unsupported workflow schema version %d", e.Version)

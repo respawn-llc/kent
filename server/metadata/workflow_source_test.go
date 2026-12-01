@@ -3,6 +3,7 @@ package metadata
 import (
 	"bytes"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -51,6 +52,21 @@ func TestWorkflowSourceNearestContext(t *testing.T) {
 	across, err := s.ResolveWorkflowSource(t.Context(), id, path, &other.WorkspaceID)
 	if err != nil || across.Location.WorkspaceID == nil || *across.Location.WorkspaceID != w.WorkspaceID || *across.ValidationRoot != other.CanonicalRoot {
 		t.Fatal(across, err)
+	}
+	for _, tc := range []struct {
+		id     runtimeids.WorkflowID
+		path   string
+		reason SourceConflictReason
+	}{{runtimeids.NewWorkflowID(), path, SourceUUIDChanged}, {id, path + ".copy", SourceUUIDAtOtherPath}} {
+		root, err := s.WorkflowValidationRoot(t.Context(), tc.path, nil)
+		if err != nil || root == nil || *root != w.CanonicalRoot {
+			t.Fatal(root, err)
+		}
+		_, err = s.ResolveWorkflowSource(t.Context(), tc.id, tc.path, nil)
+		var conflict WorkflowSourceConflict
+		if !errors.As(err, &conflict) || conflict.Reason != tc.reason || conflict.Path != tc.path || conflict.ID != tc.id {
+			t.Fatal(err)
+		}
 	}
 	blockers, err := s.UnlinkProjectWorkspaceWithRuntimeBlockers(t.Context(), owner.ProjectID, w.WorkspaceID, nil, nil)
 	if err != nil || len(blockers) != 0 {
