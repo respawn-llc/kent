@@ -91,6 +91,7 @@ func (c uiAskController) resolvePrompt(toolCallID string) tea.Cmd {
 		return nil
 	}
 	c.cancelActiveDelivery()
+	m.ask.answerAccepted = false
 	if len(m.ask.queue) > 0 {
 		next := m.ask.queue[0]
 		m.ask.queue = m.ask.queue[1:]
@@ -213,6 +214,9 @@ func (c uiAskController) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		if m.ask.activeDelivery != nil {
 			return m, m.sendTransientStatusWithNoticeID("Answer is already sending", uiStatusNoticeInfo, transientStatusDuration, uiStatusNoticeReplace, "")
+		}
+		if m.ask.answerAccepted {
+			return m, nil
 		}
 		if !m.ask.freeform && askOptionCount(req) > 0 && m.ask.selectedOption == nil {
 			return m, nil
@@ -457,6 +461,7 @@ func (c uiAskController) answer(resp clientui.PromptAnswer, err error) tea.Cmd {
 func (c uiAskController) setActiveAsk(evt askEvent) {
 	m := c.model
 	c.cancelActiveDelivery()
+	m.ask.answerAccepted = false
 	current := evt
 	m.ask.currentToken = nextNonZeroToken(m.ask.currentToken)
 	m.ask.current = &current
@@ -498,7 +503,11 @@ func (c uiAskController) applyDeliveryResult(result promptAnswerDeliveryResultMs
 		return nil
 	}
 	c.cancelActiveDelivery()
-	if result.err == nil || errors.Is(result.err, context.Canceled) || runtimeattach.IsRuntimeConnectionError(result.err) {
+	if result.err == nil {
+		m.ask.answerAccepted = true
+		return nil
+	}
+	if errors.Is(result.err, context.Canceled) || runtimeattach.IsRuntimeConnectionError(result.err) {
 		return nil
 	}
 	return m.sendTransientStatusWithNoticeID(result.err.Error(), uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, "")

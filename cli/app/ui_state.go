@@ -24,12 +24,15 @@ import (
 )
 
 type uiModel struct {
-	drafts             *uiDraftPersistence
-	presentationTarget uiPresentationTarget
-	eventDispatcher    *uiEventDispatcher
-	programStatus      *programStatusEmitter
-	turnStatus         *programStatusReport
-	turnActiveStep     *runtimepb.ActiveStep
+	drafts                *uiDraftPersistence
+	presentationTarget    uiPresentationTarget
+	eventDispatcher       *uiEventDispatcher
+	programStatus         *programStatusEmitter
+	programStatusDue      bool
+	forceProgramStatus    bool
+	semanticPromptRedrawn bool
+	turnStatus            *uiTurnPresentation
+	dormantTurnBaseline   dormantTurnBaseline
 	uiRuntimeFeatureState
 	uiInputFeatureState
 	uiPresentationFeatureState

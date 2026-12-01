@@ -107,7 +107,7 @@ message ActiveStep {
     defined_only: true
     not_in: [0]
   }];
-  // Present only when the visible Step masks its owning Agent Turn.
+  // The Agent Turn owning current execution, even while a boundary Step is visible.
   optional string owning_agent_turn_step_id = 4 [
     (buf.validate.field).string.uuid = true,
     (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true

@@ -308,15 +308,20 @@ func (c *ongoingTranscriptController) drainQueued() (ongoing.Result, error) {
 	c.queue = nil
 	needsRender := c.renderPending
 	c.renderPending = false
+	var result ongoing.Result
 	for _, work := range queued {
-		if _, err := c.applyTerminalWork(work); err != nil {
+		paint, err := c.applyTerminalWork(work)
+		if err != nil {
 			return ongoing.Result{}, err
 		}
+		result.RedrewSemanticPrompt = result.RedrewSemanticPrompt || paint.RedrewSemanticPrompt
 	}
 	if needsRender {
-		return c.surface.Render(c.frameInput())
+		paint, err := c.surface.Render(c.frameInput())
+		paint.RedrewSemanticPrompt = paint.RedrewSemanticPrompt || result.RedrewSemanticPrompt
+		return paint, err
 	}
-	return ongoing.Result{}, nil
+	return result, nil
 }
 
 func (c *ongoingTranscriptController) applyNow(message *transcriptpb.Message, stateChanged bool) (ongoing.Result, error) {

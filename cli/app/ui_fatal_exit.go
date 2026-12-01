@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 
+	"core/shared/textutil"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -19,14 +20,10 @@ func (m *uiModel) handleFatalUIError(operatorMessage string, err error) tea.Cmd 
 	m.exitAction = UIActionExit
 	m.forcedLocalExit = true
 	if m.programStatus != nil {
-		writeErr := m.writeProgramStatus(programStatusReport{
-			state:   programStatusError,
-			message: notificationMarkdownPreview(operatorMessage, m.markdownLinks),
+		m.setTurnStatus(uiTurnPresentation{
+			state:   uiTurnError,
+			message: textutil.OptionalExactString(notificationMarkdownPreview(operatorMessage, m.markdownLinks)),
 		}, true)
-		if writeErr != nil {
-			m.logf("app.fatal program_status_error=%q", writeErr)
-			operatorMessage = errors.Join(errors.New(operatorMessage), writeErr).Error()
-		}
 	}
 	m.fatalExitMessage = &operatorMessage
 	return tea.Quit

@@ -480,6 +480,9 @@ func (e *Engine) runGoalTurn(ctx context.Context, appendNudge bool) (assistant l
 	e.ensureOrchestrationCollaborators()
 	err = e.stepLifecycle.Run(ctx, exclusiveStepOptions{EmitRunState: true, ActiveKind: ActiveKindGoalLoop}, func(stepCtx context.Context, stepID string) error {
 		if !e.shouldContinueGoalLoop(stepCtx) {
+			if cause := context.Cause(stepCtx); cause != nil {
+				return cause
+			}
 			return errGoalLoopInactive
 		}
 		if err := e.ensureMetaContextForRequest(stepCtx, stepID); err != nil {
@@ -487,6 +490,9 @@ func (e *Engine) runGoalTurn(ctx context.Context, appendNudge bool) (assistant l
 		}
 		nudge, active := e.goalContinuation().nudgeMessage()
 		if !active {
+			if cause := context.Cause(stepCtx); cause != nil {
+				return cause
+			}
 			return errGoalLoopInactive
 		}
 		if appendNudge {

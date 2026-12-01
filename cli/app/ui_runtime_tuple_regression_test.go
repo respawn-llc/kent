@@ -142,6 +142,9 @@ func TestDelayedTranscriptRuntimeTupleCannotRollBackNewerUnaryState(t *testing.T
 	if m.currentStepID != "" {
 		t.Fatalf("delayed running state restored active Step %q", m.currentStepID)
 	}
+	if m.turnStatus == nil || m.turnStatus.state != uiTurnIdle || m.statusLineSpinning() {
+		t.Fatal("delayed running state changed Session status or spinner")
+	}
 }
 
 func TestRuntimeTupleEqualityIncludesReviewerActivity(t *testing.T) {
@@ -343,8 +346,9 @@ func runtimeTupleTestRunningActivity() *runtimepb.Activity {
 		Reviewer:       runtimepb.ReviewerActivity_REVIEWER_ACTIVITY_INACTIVE,
 		QueueAccepting: true,
 		ActiveStep: &runtimepb.ActiveStep{
-			StepId:     ongoingTestStepID().String(),
-			ActiveKind: runtimepb.ActivityActiveKind_RUNTIME_ACTIVITY_ACTIVE_KIND_USER_TURN,
+			StepId:                ongoingTestStepID().String(),
+			ActiveKind:            runtimepb.ActivityActiveKind_RUNTIME_ACTIVITY_ACTIVE_KIND_USER_TURN,
+			OwningAgentTurnStepId: proto.String(ongoingTestStepID().String()),
 		},
 	}
 }

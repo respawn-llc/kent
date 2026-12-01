@@ -69,22 +69,54 @@ func TestProductionKentBinaryPTYNewChatProgramStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	openTerminal := func(args ...string) *driver.Session {
+	openTerminal := func(size pty.Dimensions, args ...string) *driver.Session {
 		t.Helper()
 		session, err := driver.StartSession(driver.SessionSpec{
 			Path: binary, Args: append([]string{"--force-interactive", "--persistence-root", environment.Root}, args...),
-			Dir: environment.Workspace, Env: clientEnvironment, Dimensions: pty.MustDimensions(40, 120),
+			Dir: environment.Workspace, Env: append(clientEnvironment, "TERM_PROGRAM=ghostty"), Dimensions: size,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return session
 	}
-	session = openTerminal()
-	var decoder programstatus.Decoder
+	session = openTerminal(pty.MustDimensions(3, 120))
+	decoder := programstatus.Decoder{Distinct: true}
+	smallCtx, stopSmall := context.WithTimeout(t.Context(), smokeEventWait)
+	defer stopSmall()
+smallFrame:
+	for {
+		select {
+		case event, ok := <-session.Events():
+			if !ok || event.Err != nil {
+				t.Fatalf("undersized terminal exited: %+v", event)
+			}
+			decoder.Feed(event.TerminalBytes)
+			if decoder.Err != nil || len(decoder.Reports) != 0 {
+				t.Fatalf("undersized terminal reported status: %+v, %v", decoder.Reports, decoder.Err)
+			}
+			if event.Analysis != nil {
+				for _, change := range event.Analysis.PrivateModeChanges {
+					// The Session TUI, unlike the startup picker, enables focus reporting.
+					if change.Mode == 1004 && change.Enabled {
+						break smallFrame
+					}
+				}
+			}
+		case <-smallCtx.Done():
+			t.Fatal("undersized terminal did not enter the Session TUI")
+		}
+	}
+	size := pty.MustDimensions(40, 120)
+	if err := session.Enqueue(driver.SessionCommand{ID: uuid.New(), Kind: driver.SessionCommandResize, Dimensions: &size}); err != nil {
+		t.Fatal(err)
+	}
 	waitProgramStatusReports(t, session, environment, &decoder, 1)
 	if want := (programstatus.Report{State: "idle", App: "kent"}); len(decoder.Reports) != 1 || decoder.Reports[0] != want {
 		t.Fatalf("initial reports = %+v, want one %+v", decoder.Reports, want)
+	}
+	if decoder.ReportRedrawCounts[0] == 0 {
+		t.Fatalf("first idle did not follow its semantic prompt marker: %+v", decoder.Redraws)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), smokeEventWait)
 	defer cancel()
@@ -164,8 +196,8 @@ func TestProductionKentBinaryPTYNewChatProgramStatus(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	session = openTerminal("--session", page.Sessions[0].SessionId)
-	decoder = programstatus.Decoder{}
+	session = openTerminal(size, "--session", page.Sessions[0].SessionId)
+	decoder = programstatus.Decoder{Distinct: true}
 	waitProgramStatusReports(t, session, environment, &decoder, 1)
 	if decoder.Reports[0] != (programstatus.Report{State: "working", App: "kent"}) {
 		t.Fatalf("reopening the active Session reported %+v", decoder.Reports)

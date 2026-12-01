@@ -23,6 +23,8 @@ type RunSnapshot struct {
 
 type ActiveKind string
 
+func (k ActiveKind) IsAgentTurn() bool { return isAgentStepKind(k) }
+
 const (
 	ActiveKindUserTurn           ActiveKind = "user_turn"
 	ActiveKindWorkflowTurn       ActiveKind = "workflow_turn"

@@ -67,7 +67,7 @@ func (s *Surface) writeFrameTransaction(frame FrameInput, allocation FrameAlloca
 		nextHeight,
 		immutableRows,
 	)
-	writeRetainedMutableBand(
+	redraw := writeRetainedMutableBand(
 		&transaction,
 		frame.Size.Height,
 		nextHeight,
@@ -82,7 +82,7 @@ func (s *Surface) writeFrameTransaction(frame FrameInput, allocation FrameAlloca
 	s.viewportInvalid = false
 	paintedSize := frame.Size
 	s.lastPaintedSize = &paintedSize
-	return Result{}, nil
+	return Result{RedrewSemanticPrompt: redraw}, nil
 }
 
 func composeInputOverlay(frame FrameInput, layout []liveBandLine) []liveBandLine {

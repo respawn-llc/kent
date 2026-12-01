@@ -217,7 +217,7 @@ func TestAskRepeatedEnterWhileDeliveryActiveDoesNotSubmitAgain(t *testing.T) {
 
 func TestAskCtrlCInterruptsRuntimeWithoutSubmittingPromptCancellation(t *testing.T) {
 	disableTransientStatusClearForTest(t)
-	control := &scriptedAskPromptControl{results: []error{context.DeadlineExceeded}}
+	control := &scriptedAskPromptControl{}
 	runtimeClient := &runtimeControlFakeClient{}
 	model := newProjectedTestUIModel(runtimeClient)
 	model.promptAnswers = newTranscriptPromptAnswerer(context.Background(), control)
@@ -226,6 +226,15 @@ func TestAskCtrlCInterruptsRuntimeWithoutSubmittingPromptCancellation(t *testing
 	model = updateUIModel(t, model, askEventMsg{event: model.transcriptPromptEvent(
 		testQuestionPrompt("ask-interrupt-order", "Proceed?", "Yes", "No"),
 	)})
+	model = updateUIModel(t, model, tea.KeyMsg{Type: tea.KeyDown})
+	next, reply := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model = runPromptDeliveryCommand(t, next.(*uiModel), reply)
+	next, duplicate := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model = next.(*uiModel)
+	_ = collectCmdMessages(t, duplicate)
+	if testActiveAsk(model) == nil || len(control.requests()) != 1 {
+		t.Fatal("accepted answer should keep the Question visible without submitting it twice")
+	}
 
 	next, interruptCommand := model.askController().handleKey(tea.KeyMsg{Type: tea.KeyCtrlC})
 	model = next.(*uiModel)
@@ -236,8 +245,8 @@ func TestAskCtrlCInterruptsRuntimeWithoutSubmittingPromptCancellation(t *testing
 	if runtimeClient.interruptCalls != 1 {
 		t.Fatalf("runtime interrupt calls = %d, want one", runtimeClient.interruptCalls)
 	}
-	if requests := control.requests(); len(requests) != 0 {
-		t.Fatalf("prompt cancellation requests = %d, want none", len(requests))
+	if requests := control.requests(); len(requests) != 1 || requests[0].Entries[0].GetQuestionAnswer() == nil {
+		t.Fatalf("Ctrl+C submitted an unexpected prompt request: %+v", requests)
 	}
 }
 

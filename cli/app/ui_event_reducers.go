@@ -135,9 +135,6 @@ func (m *uiModel) reduceInputAsyncMessage(msg tea.Msg) uiFeatureUpdateResult {
 		return handledUIFeatureUpdate(m, m.batchWithNativeOngoingRepaint(cmd))
 	case newSessionSettingsLoadedMsg:
 		cmd := m.applyNewSessionSettingsLoaded(msg)
-		if fatal := m.reportReadyProgramStatus(); fatal != nil {
-			return handledUIFeatureUpdate(m, fatal)
-		}
 		cmd = tea.Batch(cmd, m.reconcileNewChatAgentPicker(msg))
 		m.layout().syncViewport()
 		return handledUIFeatureUpdate(m, m.batchWithNativeOngoingRepaint(cmd))

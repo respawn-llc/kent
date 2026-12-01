@@ -84,8 +84,17 @@ func (m *uiModel) handleRuntimeMainViewRefreshed(msg runtimeMainViewRefreshedMsg
 		).view
 	}
 	applyCmd := m.applyRuntimeMainViewState(canonical)
-	if fatal := m.reportReadyProgramStatus(); fatal != nil {
-		return fatal
+	if runtimeTupleMatchesView(runtimeTupleFromMainView(msg.view), canonical) &&
+		canonical.GetSession().GetSessionId() == m.currentRuntimeSessionID() {
+		cutover := m.ongoingRehydration.refreshAtCutover
+		switch {
+		case canonical.GetActivity().GetState() != runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE:
+			m.dormantTurnBaseline = noDormantTurnBaseline
+		case cutover != nil && msg.token > *cutover:
+			m.dormantTurnBaseline = replacementDormantTurnBaseline
+		case cutover == nil && m.turnStatus == nil:
+			m.dormantTurnBaseline = initialDormantTurnBaseline
+		}
 	}
 	return sequenceCmds(applyCmd, m.applyRuntimeSessionMetadata(canonical.Session), m.drainPendingRuntimeMainViewRefresh())
 }

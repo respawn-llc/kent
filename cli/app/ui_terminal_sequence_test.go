@@ -39,7 +39,8 @@ func TestProgramStatusWriteFailureUsesFatalTerminalErrorPolicy(t *testing.T) {
 			model := newProjectedStaticUIModel()
 			writer := &shortProgramStatusWriter{err: test.err}
 			model.programStatus = &programStatusEmitter{output: newUITerminalOutput(writer)}
-			cmd := model.setTurnStatus(programStatusReport{state: programStatusIdle}, false)
+			model.setTurnStatus(uiTurnPresentation{state: uiTurnIdle}, false)
+			_, cmd := finalizeUIUpdate(model, nil)
 			if cmd == nil || !model.Transition().Exit || model.fatalExitMessage == nil ||
 				model.transientStatus != "" || writer.writes != 1 {
 				t.Fatalf("terminal write: exit=%t writes=%d status notice=%q", model.Transition().Exit, writer.writes, model.transientStatus)

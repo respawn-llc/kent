@@ -35,7 +35,14 @@ func TestComposeNewSessionAllowsEditingWithoutRuntime(t *testing.T) {
 		t.Fatalf("draft = %q", got)
 	}
 	model.newSessionTarget().settingsLoad = uiNewSettingsReady{}
+	model.Update(tea.WindowSizeMsg{Width: 100, Height: 3})
+	if model.turnStatus != nil {
+		t.Fatal("an undersized composer announced readiness")
+	}
 	model.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	if model.turnStatus == nil || model.turnStatus.state != uiTurnIdle {
+		t.Fatal("the usable composer did not establish an idle baseline")
+	}
 	var decoder programstatus.Decoder
 	decoder.Feed(output.Bytes())
 	if decoder.Err != nil || len(decoder.Reports) != 0 || composition.nativeProgressEnabled {

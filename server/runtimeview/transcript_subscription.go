@@ -720,8 +720,9 @@ func transcriptStepStateMessages(evt runtime.Event) ([]*transcriptpb.Event, erro
 		return nil, err
 	}
 	state := &transcriptpb.StepState{
-		StepId:     stepID,
-		ActiveKind: activeKind,
+		StepId:      stepID,
+		ActiveKind:  activeKind,
+		IsAgentTurn: evt.RunState.ActiveKind.IsAgentTurn(),
 	}
 	switch evt.RunState.Status {
 	case runtime.RunStatusRunning:

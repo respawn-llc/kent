@@ -215,14 +215,14 @@ type GoalStatusUpdate struct {
 }
 
 type RunState struct {
-	Lifecycle                        RunLifecycle
-	ActiveKind                       ActiveKind
-	Status                           RunStatus
-	StartedAt                        time.Time
-	FinishedAt                       time.Time
-	AssistantFinal                   *string
-	Failure                          error
-	RuntimeAbortResultGroupCommitted *bool
+	Lifecycle      RunLifecycle
+	ActiveKind     ActiveKind
+	Status         RunStatus
+	StartedAt      time.Time
+	FinishedAt     time.Time
+	AssistantFinal *string
+	Failure        error
+	RuntimeAborted bool
 }
 
 type BackgroundShellEvent struct {

@@ -69,7 +69,8 @@ func (m *uiModel) Init() tea.Cmd {
 			cmds = append(cmds, cmd)
 		}
 	}
-	return tea.Batch(cmds...)
+	_, cmd := finalizeUIUpdate(m, tea.Batch(cmds...))
+	return cmd
 }
 
 func (m *uiModel) startupSubmitCmd() tea.Cmd {
@@ -127,9 +128,6 @@ func finalizeUIUpdate(model *uiModel, cmd tea.Cmd) (tea.Model, tea.Cmd) {
 	if model == nil {
 		return model, cmd
 	}
-	if model.fatalExitMessage != nil {
-		return model, tea.Quit
-	}
 	if statusCmd := model.reconcileStatusDestination(); statusCmd != nil {
 		cmd = tea.Batch(cmd, statusCmd)
 	}
@@ -140,6 +138,13 @@ func finalizeUIUpdate(model *uiModel, cmd tea.Cmd) (tea.Model, tea.Cmd) {
 	draftCmd := model.saveEditedDraft()
 	if draftCmd != nil {
 		cmd = tea.Batch(cmd, draftCmd, model.renderNativeOngoingSurface())
+	}
+	cmd = tea.Batch(cmd, model.reconcileTurnBaseline())
+	if fatal := model.flushProgramStatus(); fatal != nil {
+		return model, fatal
+	}
+	if model.fatalExitMessage != nil {
+		return model, tea.Quit
 	}
 	if cmd == nil {
 		return model, progressCmd

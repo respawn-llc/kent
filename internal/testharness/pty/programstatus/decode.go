@@ -27,9 +27,12 @@ func (r Report) Equal(other Report) bool {
 }
 
 type Decoder struct {
-	parser  *ansi.Parser
-	Reports []Report
-	Err     error
+	parser             *ansi.Parser
+	Reports            []Report
+	Redraws            []int
+	ReportRedrawCounts []int
+	Distinct           bool
+	Err                error
 }
 
 func (d *Decoder) Feed(data []byte) {
@@ -44,6 +47,9 @@ func (d *Decoder) Feed(data []byte) {
 }
 
 func (d *Decoder) handleOSC(command int, data []byte) {
+	if command == 133 && string(data) == "133;A;redraw=1" {
+		d.Redraws = append(d.Redraws, len(d.Reports))
+	}
 	if command != 7501 || d.Err != nil {
 		return
 	}
@@ -81,5 +87,8 @@ func (d *Decoder) handleOSC(command int, data []byte) {
 			return
 		}
 	}
-	d.Reports = append(d.Reports, report)
+	if !d.Distinct || len(d.Reports) == 0 || !d.Reports[len(d.Reports)-1].Equal(report) {
+		d.Reports = append(d.Reports, report)
+		d.ReportRedrawCounts = append(d.ReportRedrawCounts, len(d.Redraws))
+	}
 }

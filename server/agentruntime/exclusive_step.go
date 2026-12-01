@@ -161,7 +161,7 @@ func (s *defaultExclusiveStepLifecycle) run(ctx context.Context, options exclusi
 		return err
 	}
 	if isAgentStepKind(options.ActiveKind) {
-		if pauseErr := s.engine.pauseRuntimeOperations(ctx); pauseErr != nil {
+		if pauseErr := s.engine.pauseRuntimeOperations(stepCtx); pauseErr != nil {
 			return s.finishStep(stepID, options, pauseErr)
 		}
 	}
@@ -339,9 +339,7 @@ func (s *defaultExclusiveStepLifecycle) publishStepFinished(
 		state.AssistantFinal = assistantFinal
 	case RunStatusFailed:
 		state.Failure = err
-		if runtimeAbort != nil {
-			state.RuntimeAbortResultGroupCommitted = &runtimeAbort.Committed
-		}
+		state.RuntimeAborted = runtimeAbort != nil
 	}
 	_ = s.engine.steer(stepID, steerEventIntent(Event{
 		Kind: EventRunStateChanged, StepID: exactStepIDPointer(stepID), RunState: state,
@@ -922,9 +920,11 @@ func (s *defaultExclusiveStepLifecycle) snapshotLocked() *RunSnapshot {
 		GoalLoop:   active.activeKind == ActiveKindGoalLoop,
 		StartedAt:  active.startedAt,
 	}
-	if s.suspended != nil && active != s.suspended && isAgentStepKind(s.suspended.activeKind) {
-		stepID := s.suspended.stepID
-		snapshot.OwningAgentTurnStepID = &stepID
+	if isAgentStepKind(active.activeKind) {
+		snapshot.OwningAgentTurnStepID = &snapshot.StepID
+	}
+	if s.suspended != nil && isAgentStepKind(s.suspended.activeKind) {
+		snapshot.OwningAgentTurnStepID = &s.suspended.stepID
 	}
 	return snapshot
 }

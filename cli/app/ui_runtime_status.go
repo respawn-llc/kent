@@ -99,7 +99,7 @@ func (m *uiModel) statusLinePhase() statusLinePhase {
 	if goalIsActive(m.cachedRuntimeStatus().Goal) {
 		return statusLinePhasePrimary
 	}
-	if m.activity == uiActivityError || (m.turnStatus != nil && m.turnStatus.state == programStatusError) {
+	if m.activity == uiActivityError || (m.turnStatus != nil && m.turnStatus.state == uiTurnError) {
 		return statusLinePhaseError
 	}
 	return statusLinePhasePrimary
@@ -124,7 +124,7 @@ func (m *uiModel) statusLineLabel() string {
 	if goalIsPresent(m.cachedRuntimeStatus().Goal) {
 		return "goal"
 	}
-	if m.activity == uiActivityError || (m.turnStatus != nil && m.turnStatus.state == programStatusError) {
+	if m.activity == uiActivityError || (m.turnStatus != nil && m.turnStatus.state == uiTurnError) {
 		return "error"
 	}
 	return ""
@@ -140,14 +140,13 @@ func (m *uiModel) statusLineSpinning() bool {
 	}
 	if m.turnStatus != nil {
 		switch m.turnStatus.state {
-		case programStatusWorking:
+		case uiTurnWorking:
 			return true
-		case programStatusBlocked:
+		case uiTurnBlocked:
 			return false
 		}
 	}
-	step := m.runtimeActivityProjection.GetActiveStep()
-	return m.runtimeActivityBusy() && step != nil && agentTurnStepID(step) == nil
+	return m.runtimeActivityBusy() && m.owningTurnID() == nil
 }
 
 func (m *uiModel) setRuntimeContextUsage(sessionID string, usage *runtimepb.ContextUsage) {

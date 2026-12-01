@@ -89,8 +89,9 @@ const (
 )
 
 type Result struct {
-	Action ResultAction
-	Reason RehydrateReason
+	Action               ResultAction
+	Reason               RehydrateReason
+	RedrewSemanticPrompt bool
 }
 
 type ResultAction string
@@ -519,9 +520,11 @@ func (s *Surface) SetNormalBufferOwned(_ bool, _ FrameInput) (Result, error) {
 func (s *Surface) Resize(size Size, frame FrameInput) (Result, error) {
 	result := s.observeResize(size)
 	frame.Size = size
-	if _, err := s.Render(frame); err != nil {
+	paint, err := s.Render(frame)
+	if err != nil {
 		return Result{}, err
 	}
+	result.RedrewSemanticPrompt = paint.RedrewSemanticPrompt
 	return result, nil
 }
 

@@ -29,9 +29,10 @@ import (
 const programStatusFeedPTYEnv = "KENT_TEST_PTY_PROGRAM_STATUS_FEED"
 
 func TestProgramStatusAdmittedTurnFinishesPTY(t *testing.T) {
-	reports := runProgramStatusFeedPTY(t, "finishes")
+	reports := runProgramStatusFeedPTY(t, "finishes").Reports
 	start := slices.IndexFunc(reports, func(report programstatus.Report) bool { return report.State != "idle" })
 	want := []programstatus.Report{
+		{State: "error", App: "kent"},
 		{State: "error", App: "kent"},
 		{State: "error", App: "kent"},
 		{State: "error", App: "kent"},
@@ -39,13 +40,22 @@ func TestProgramStatusAdmittedTurnFinishesPTY(t *testing.T) {
 		{State: "working", App: "kent"},
 		{State: "idle", App: "kent"},
 	}
-	if start < 0 || !slices.EqualFunc(reports[start:], want, programstatus.Report.Equal) {
+	if start < 0 || len(reports[start:]) != len(want) {
+		t.Fatalf("reports = %+v, want initial idle followed by %+v", reports, want)
+	}
+	reports = reports[start:]
+	if reports[2].Message == nil || !strings.Contains(*reports[2].Message, "recorded or applied") ||
+		reports[3].Message == nil || !strings.Contains(*reports[3].Message, "/login") || !strings.Contains(*reports[3].Message, "nightly-dev") {
+		t.Fatalf("reports omit Runtime-abort or connection action: %+v", reports)
+	}
+	reports[2].Message, reports[3].Message = nil, nil
+	if !slices.EqualFunc(reports, want, programstatus.Report.Equal) {
 		t.Fatalf("reports = %+v, want initial idle followed by %+v", reports, want)
 	}
 }
 
 func TestProgramStatusFatalExitPTY(t *testing.T) {
-	reports := runProgramStatusFeedPTY(t, "fatal")
+	reports := runProgramStatusFeedPTY(t, "fatal").Reports
 	if len(reports) == 0 {
 		t.Fatal("fatal exit emitted no Program Status")
 	}
@@ -63,14 +73,42 @@ func TestProgramStatusReplacementBaselineAndResizePTY(t *testing.T) {
 	}{
 		{scenario: "fallback-resize", wantIdle: true},
 		{scenario: "repaint"},
+		{scenario: "active-repaint"},
+		{scenario: "active-replacement"},
+		{scenario: "dormant-replacement"},
 	} {
 		t.Run(test.scenario, func(t *testing.T) {
-			reports := runProgramStatusFeedPTY(t, test.scenario)
+			decoded := runProgramStatusFeedPTY(t, test.scenario)
+			reports := decoded.Reports
 			want := []programstatus.Report{
-				{State: "idle", App: "kent"},
 				{State: "working", App: "kent"},
 				{State: "working", App: "kent"},
 				{State: "done", App: "kent", Message: proto.String(turnCompletionNotificationMessage(""))},
+			}
+			if len(reports) > 0 && reports[0].State == "idle" {
+				reports = reports[1:]
+			}
+			switch test.scenario {
+			case "active-repaint":
+				if len(decoded.Redraws) == 0 {
+					t.Fatal("active repaint did not emit a semantic prompt marker")
+				}
+				marker := decoded.Redraws[len(decoded.Redraws)-1]
+				if marker == len(decoded.Reports) || decoded.Reports[marker].State != "working" ||
+					decoded.ReportRedrawCounts[marker] != len(decoded.Redraws) {
+					t.Fatalf("active repaint did not restore working after its marker: %+v", decoded)
+				}
+				return
+			case "repaint":
+				reports = slices.CompactFunc(reports, programstatus.Report.Equal)
+				want = append(want[:1], want[2:]...)
+			case "active-replacement":
+				want[1], want[2] = want[2], want[1]
+			case "dormant-replacement":
+				if len(reports) != 3 || reports[0].State != "blocked" || reports[1].State != "idle" || reports[2].State != "idle" {
+					t.Fatalf("dormant replacement reports = %+v, want blocked followed by two idle baselines", reports)
+				}
+				return
 			}
 			if test.wantIdle {
 				want = append(want, programstatus.Report{State: "idle", App: "kent"})
@@ -82,7 +120,7 @@ func TestProgramStatusReplacementBaselineAndResizePTY(t *testing.T) {
 	}
 }
 
-func runProgramStatusFeedPTY(t *testing.T, scenario string) []programstatus.Report {
+func runProgramStatusFeedPTY(t *testing.T, scenario string) programstatus.Decoder {
 	t.Helper()
 	root := t.TempDir()
 	script := filepath.Join(root, "unused-provider.json")
@@ -94,7 +132,7 @@ func runProgramStatusFeedPTY(t *testing.T, scenario string) []programstatus.Repo
 	ctx, cancel := context.WithTimeout(t.Context(), ptyFixtureTestTimeout)
 	defer cancel()
 	envVars := append(os.Environ(), env, programStatusFeedPTYEnv+"="+scenario, "TMUX=", "KITTY_WINDOW_ID=", "TERM_PROGRAM=")
-	if scenario == "repaint" {
+	if scenario == "repaint" || scenario == "active-repaint" {
 		envVars = append(envVars, "TERM_PROGRAM=ghostty")
 	}
 	session, err := driver.StartSession(driver.SessionSpec{
@@ -138,7 +176,11 @@ func runProgramStatusFeedPTY(t *testing.T, scenario string) []programstatus.Repo
 				case pty.PhaseReadyForQuit:
 					if !quitting {
 						quitting = true
-						if err := session.Enqueue(driver.SessionCommand{ID: uuid.New(), Kind: driver.SessionCommandWrite, Bytes: []byte{0x03}}); err != nil {
+						input := []byte{0x03}
+						if scenario == "active-repaint" || scenario == "active-replacement" {
+							input = []byte("/exit\r")
+						}
+						if err := session.Enqueue(driver.SessionCommand{ID: uuid.New(), Kind: driver.SessionCommandWrite, Bytes: input}); err != nil {
 							t.Fatal(err)
 						}
 					}
@@ -159,13 +201,14 @@ exited:
 	if decode.Err != nil {
 		t.Fatal(decode.Err)
 	}
-	return decode.Reports
+	return decode
 }
 
 func programStatusFinishState(id string, kind runtimepb.ActivityActiveKind, status transcriptpb.RunStatus) *transcriptpb.StepState {
 	return &transcriptpb.StepState{
 		StepId: id, ActiveKind: kind, Status: status,
-		Lifecycle: transcriptpb.StepLifecycle_STEP_LIFECYCLE_FINISHED,
+		IsAgentTurn: kind == runtimepb.ActivityActiveKind_RUNTIME_ACTIVITY_ACTIVE_KIND_USER_TURN,
+		Lifecycle:   transcriptpb.StepLifecycle_STEP_LIFECYCLE_FINISHED,
 	}
 }
 
@@ -184,6 +227,8 @@ type programStatusFeedPTY struct {
 	resizeRequested bool
 	resizeBaseline  *transcriptpb.Message
 	resizeReopen    chan ongoing.RehydrateReason
+	dormantView     *runtimepb.MainView
+	dormantReads    int
 }
 
 func configureProgramStatusFeedPTY(ctx context.Context, wiring *runtimeWiring, scenario string) (*programStatusFeedPTY, error) {
@@ -199,11 +244,34 @@ func configureProgramStatusFeedPTY(ctx context.Context, wiring *runtimeWiring, s
 		feed.events = []ongoingTranscriptEvent{{
 			Kind: ongoingTranscriptEventFailure, Err: errors.New("𐍈 failed\ninput"),
 		}}
-	case "fallback-resize", "repaint":
+	case "fallback-resize", "repaint", "active-repaint", "active-replacement", "dormant-replacement":
 		feed.resizeScenario = true
 		feed.events, feed.resizeBaseline = programStatusReconnectFeed(view)
 		if scenario == "repaint" {
 			feed.resizeBaseline = nil
+		}
+		if scenario == "active-repaint" {
+			feed.events = feed.events[:1]
+			feed.resizeBaseline = nil
+		}
+		if scenario == "active-replacement" {
+			feed.resizeScenario = false
+			events := feed.events
+			feed.events = []ongoingTranscriptEvent{events[0], events[4]}
+			feed.events[1].Message.Sequence = 2
+			feed.events = append(feed.events, events[1:4]...)
+		}
+		if scenario == "dormant-replacement" {
+			feed.resizeScenario = false
+			hydration := feed.events[0].Message.Event.GetHydration()
+			hydration.RuntimeReadModelUpdate.Activity.State = runtimepb.ActivityState_RUNTIME_ACTIVITY_AWAITING_PROMPT
+			prompt := testQuestionPrompt(uuid.NewString(), "Still waiting?")
+			prompt.GetQuestion().SessionId = view.Session.SessionId
+			prompt.GetQuestion().StepId = hydration.RuntimeReadModelUpdate.Activity.ActiveStep.StepId
+			hydration.PendingPrompts = []*transcriptpb.Prompt{prompt}
+			feed.events = feed.events[:3]
+			feed.dormantView = proto.CloneOf(view)
+			feed.dormantView.Version.Sequence = hydration.RuntimeReadModelUpdate.Version.Sequence + 1
 		}
 	default:
 		return nil, fmt.Errorf("unknown Program Status PTY scenario %q", scenario)
@@ -230,7 +298,7 @@ func programStatusReconnectFeed(view *runtimepb.MainView) ([]ongoingTranscriptEv
 	stepID := uuid.NewString()
 	const kind = runtimepb.ActivityActiveKind_RUNTIME_ACTIVITY_ACTIVE_KIND_USER_TURN
 	read.Activity.State = runtimepb.ActivityState_RUNTIME_ACTIVITY_RUNNING
-	read.Activity.ActiveStep = &runtimepb.ActiveStep{StepId: stepID, ActiveKind: kind}
+	read.Activity.ActiveStep = &runtimepb.ActiveStep{StepId: stepID, ActiveKind: kind, OwningAgentTurnStepId: &stepID}
 	idle := programStatusFixtureHydration(view)
 	idle.Event.GetHydration().RuntimeReadModelUpdate.Version.Sequence = read.Version.Sequence + 1
 	cutover := ongoing.RehydrateReasonSequenceGap
@@ -250,14 +318,19 @@ func programStatusTranscriptEvent(message *transcriptpb.Message) ongoingTranscri
 
 func programStatusTurnFinishFeed(view *runtimepb.MainView) []ongoingTranscriptEvent {
 	const turn = runtimepb.ActivityActiveKind_RUNTIME_ACTIVITY_ACTIVE_KIND_USER_TURN
-	runtimeFailure := func(kind runtimepb.ActivityActiveKind, abort *bool) *transcriptpb.StepState {
+	runtimeFailure := func(kind runtimepb.ActivityActiveKind, disposition *transcriptpb.StepFailure_Disposition) *transcriptpb.StepState {
 		state := programStatusFinishState(uuid.NewString(), kind, transcriptpb.RunStatus_RUN_STATUS_FAILED)
 		state.FinishDetail = &transcriptpb.StepState_Failure{Failure: &transcriptpb.StepFailure{
-			Reason:                           &transcriptpb.StepFailure_InternalFailure{InternalFailure: &emptypb.Empty{}},
-			RuntimeAbortResultGroupCommitted: abort,
+			Reason:      &transcriptpb.StepFailure_InternalFailure{InternalFailure: &emptypb.Empty{}},
+			Disposition: disposition,
 		}}
 		return state
 	}
+	authFailure := runtimeFailure(turn, nil)
+	authFailure.GetFailure().Reason = &transcriptpb.StepFailure_ProviderFailure{ProviderFailure: &transcriptpb.StepProviderFailure{
+		Reason:       transcriptpb.StepProviderFailure_REASON_AUTHENTICATION,
+		ConnectionId: proto.String("nightly-dev"),
+	}}
 	version := proto.CloneOf(view.Version)
 	version.Sequence++
 	hydrate := programStatusFixtureHydration(view)
@@ -270,7 +343,7 @@ func programStatusTurnFinishFeed(view *runtimepb.MainView) []ongoingTranscriptEv
 		Version: proto.CloneOf(version),
 		Activity: &runtimepb.Activity{
 			State:      runtimepb.ActivityState_RUNTIME_ACTIVITY_RUNNING,
-			ActiveStep: &runtimepb.ActiveStep{StepId: stopID, ActiveKind: turn},
+			ActiveStep: &runtimepb.ActiveStep{StepId: stopID, ActiveKind: turn, OwningAgentTurnStepId: &stopID},
 			Reviewer:   runtimepb.ReviewerActivity_REVIEWER_ACTIVITY_INACTIVE,
 		},
 	}
@@ -282,9 +355,11 @@ func programStatusTurnFinishFeed(view *runtimepb.MainView) []ongoingTranscriptEv
 		event(hydrate),
 		event(transcriptTestMessage(2, runtimeFailure(turn, nil))),
 		event(transcriptTestMessage(3, runtimeFailure(turn, nil))),
-		event(transcriptTestMessage(4, runtimeFailure(runtimepb.ActivityActiveKind_RUNTIME_ACTIVITY_ACTIVE_KIND_USER_SHELL, proto.Bool(false)))),
+		event(transcriptTestMessage(4, runtimeFailure(runtimepb.ActivityActiveKind_RUNTIME_ACTIVITY_ACTIVE_KIND_USER_SHELL,
+			transcriptpb.StepFailure_DISPOSITION_RUNTIME_ABORTED.Enum()))),
+		event(transcriptTestMessage(5, authFailure)),
 		{Kind: ongoingTranscriptEventLoss, Err: io.EOF},
-		event(transcriptTestMessage(5, runtimeFailure(turn, nil))),
+		event(transcriptTestMessage(6, runtimeFailure(turn, nil))),
 		{Kind: ongoingTranscriptEventCutover, Reason: &resize},
 		event(reconnect),
 		event(transcriptTestMessage(2, running)),
@@ -313,11 +388,31 @@ func (f *programStatusFeedPTY) after(msg tea.Msg, terminal *checkpoint.Writer, m
 		if value.event.Kind == "" {
 			return nil
 		}
+	case runtimeMainViewRefreshedMsg:
+		if f.dormantView == nil || app.ongoingRehydration.refreshAtCutover == nil && app.ask.hasCurrent() {
+			return nil
+		}
+		if value.view != f.dormantView {
+			return nil
+		}
+		if app.ask.hasCurrent() || app.inputMode() != uiInputModeMain {
+			panic("dormant observation retained the detached Question")
+		}
+		f.dormantReads++
+		if f.dormantReads == 1 {
+			reason := ongoing.RehydrateReasonSequenceGap
+			return func() tea.Msg {
+				return uiDispatchedEventMsg{source: app.eventDispatcher, event: ongoingTranscriptEvent{Kind: ongoingTranscriptEventCutover, Reason: &reason}}
+			}
+		}
 	default:
 		return nil
 	}
 	if len(f.events) == 0 {
 		if app.exitAction != UIActionNone {
+			return nil
+		}
+		if f.dormantView != nil && f.dormantReads < 2 {
 			return nil
 		}
 		if f.resizeScenario && !f.resizeRequested {

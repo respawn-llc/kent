@@ -232,7 +232,7 @@ func UserFacingError(err error) string {
 		if authErr.ConnectionID != nil {
 			if errors.Is(authErr.Err, auth.ErrOAuthRefreshFailed) {
 				detail := strings.TrimRight(authErr.Error(), ".")
-				return fmt.Sprintf("Failed to authenticate the provider connection: %s.\nRun /login to authenticate connection %s, used for this session.", detail, *authErr.ConnectionID)
+				return fmt.Sprintf("Failed to authenticate the provider connection: %s.\n%s, used for this session.", detail, NamedConnectionLoginAction(*authErr.ConnectionID))
 			}
 			return authErr.Error()
 		}
@@ -247,7 +247,7 @@ func UserFacingError(err error) string {
 		}
 		if IsAuthenticationError(providerErr) {
 			if providerErr.ConnectionID != nil {
-				return fmt.Sprintf("Failed to authenticate the provider connection: %s. Run /login to authenticate connection %s, used for this session.", strings.TrimRight(providerErr.Error(), "."), *providerErr.ConnectionID)
+				return fmt.Sprintf("Failed to authenticate the provider connection: %s. %s, used for this session.", strings.TrimRight(providerErr.Error(), "."), NamedConnectionLoginAction(*providerErr.ConnectionID))
 			}
 			message := authenticationFailedWarning(providerErr.ProviderID, providerErr.StatusCode)
 			if diagnostic := optionalDiagnosticValue(providerErr.AuthorizationDiagnostic); diagnostic != "" {
@@ -260,6 +260,10 @@ func UserFacingError(err error) string {
 		}
 	}
 	return ""
+}
+
+func NamedConnectionLoginAction(connectionID config.ConnectionID) string {
+	return fmt.Sprintf("Run /login to authenticate connection %s", connectionID)
 }
 
 func optionalDiagnosticValue(value *string) string {

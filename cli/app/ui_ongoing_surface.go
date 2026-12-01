@@ -96,6 +96,7 @@ func (m *uiModel) setOngoingNormalBufferOwned(owned bool) tea.Cmd {
 }
 
 func (m *uiModel) handleOngoingResult(result ongoing.Result) tea.Cmd {
+	m.semanticPromptRedrawn = m.semanticPromptRedrawn || result.RedrewSemanticPrompt
 	switch result.Action {
 	case ongoing.ResultNoop:
 		return nil

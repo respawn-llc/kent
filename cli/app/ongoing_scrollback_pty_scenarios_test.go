@@ -4,6 +4,7 @@ import (
 	"context"
 	"core/cli/tui/transcriptrender"
 	"core/internal/testharness/pty"
+	checkpoint "core/internal/testharness/pty/analyzer"
 	"core/internal/testharness/pty/appfixture"
 	"core/internal/testharness/pty/programstatus"
 	"core/internal/testharness/testsetup"
@@ -143,6 +144,7 @@ func TestOngoingNativeScrollbackPTYScenarios(t *testing.T) {
 					Bytes:     []byte("\x1b[B\r"),
 				}},
 			}},
+			phaseInputs:         []pty.PhaseInputEvent{{Phase: checkpoint.KindPromptAnswerAccepted, Bytes: []byte("\r")}},
 			expectedAppends:     []string{"? PTY_LIVE_QUESTION", "❮ question lifecycle complete"},
 			forbiddenAnyAppends: []string{"? tool call"},
 			completionDrain:     &modelMismatchCompletionDrain,
@@ -310,6 +312,7 @@ func TestProgramStatusApprovalInDetailPTY(t *testing.T) {
 		ptyFixtureInputPlan{phaseInputs: []pty.PhaseInputEvent{
 			{Phase: pty.PhaseToolStarted, Bytes: []byte(detailFrameShiftTab)},
 			{Phase: pty.PhasePromptReady, Bytes: []byte(detailFrameTab)},
+			{Phase: checkpoint.KindPromptAnswerAccepted, Bytes: []byte("\r")},
 		}, frameSequences: []pty.FrameInputSequence{{
 			Phase: pty.PhasePromptReady,
 			Inputs: []pty.FrameInput{{
@@ -321,7 +324,7 @@ func TestProgramStatusApprovalInDetailPTY(t *testing.T) {
 	decode.Feed(capture.Raw)
 	want := []programstatus.Report{
 		{State: "working", App: "kent"},
-		{State: "blocked", App: "kent", Kind: "permission", Message: proto.String("Waits for approval")},
+		{State: "blocked", App: "kent", Kind: "permission", Message: proto.String(approvalWaitPreview)},
 		{State: "working", App: "kent"},
 	}
 	got := slices.DeleteFunc(decode.Reports, func(report programstatus.Report) bool {

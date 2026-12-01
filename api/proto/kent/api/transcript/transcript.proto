@@ -911,6 +911,7 @@ message StepState {
     string assistant_final = 6;
     StepFailure failure = 7;
   }
+  bool is_agent_turn = 8;
   option (buf.validate.message).cel = {
     id: "kent.transcript.step_lifecycle_status"
     message: "step lifecycle must match status"
@@ -932,8 +933,12 @@ message StepFailure {
     StepProviderFailure provider_failure = 4;
     StepProviderSelectionFailure provider_selection = 5;
   }
-  // Present when a result-group failure abnormally ended the Session Runtime.
-  optional bool runtime_abort_result_group_committed = 6;
+  enum Disposition {
+    DISPOSITION_UNSPECIFIED = 0;
+    DISPOSITION_RUNTIME_ABORTED = 1;
+  }
+  // Present when the failure abnormally ended the Session Runtime.
+  optional Disposition disposition = 7 [(buf.validate.field).enum = {defined_only: true not_in: [0]}];
 }
 
 message StepProviderSelectionFailure {
@@ -951,7 +956,6 @@ message StepProviderFailure {
   optional string provider_id = 2 [(buf.validate.field).string.min_len = 1];
   optional string connection_id = 3 [(buf.validate.field).string.min_len = 1];
   optional int32 http_status = 4 [(buf.validate.field).int32 = {gte: 100 lte: 599}];
-  optional string request_id = 5 [(buf.validate.field).string.min_len = 1];
 }
 
 enum CompactionMode {

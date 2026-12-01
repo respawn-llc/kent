@@ -24,6 +24,8 @@ type ongoingRehydrationState struct {
 	pending *ongoingPendingResize
 	reopen  *ongoingReopenPhase
 	closed  bool
+	// The latest refresh token at cutover. An older request cannot establish the new baseline.
+	refreshAtCutover *uint64
 }
 
 func (s ongoingRehydrationState) resizeDue() bool {
@@ -62,6 +64,7 @@ func (m *uiModel) admitDueOngoingResize() {
 }
 
 func (m *uiModel) finishOngoingRehydration() {
+	m.ongoingRehydration.refreshAtCutover = nil
 	if m.ongoingRehydration.reopen != nil && *m.ongoingRehydration.reopen == ongoingReopenRequested {
 		return
 	}
@@ -73,5 +76,6 @@ func (m *uiModel) closeOngoingRehydration() {
 	m.ongoingRehydration.closed = true
 	m.ongoingRehydration.reopen = nil
 	m.ongoingRehydration.pending = nil
+	m.ongoingRehydration.refreshAtCutover = nil
 	m.ongoingRehydration.token++
 }

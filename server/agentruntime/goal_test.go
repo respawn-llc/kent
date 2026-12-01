@@ -942,6 +942,47 @@ func TestGoalLoopInterruptSuspendsUntilResumeRestarts(t *testing.T) {
 	}
 }
 
+func TestStopDuringGoalStartupFinishesInterrupted(t *testing.T) {
+	start := newGatedStepStartSink()
+	finished := make(chan RunStatus, 1)
+	client := newScriptedGoalLoopClient()
+	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{
+		EnabledTools:  []toolspec.ID{toolspec.ToolAskQuestion},
+		StepLifecycle: start,
+		OnEvent: func(event Event) {
+			if run := event.RunState; run != nil && run.ActiveKind == ActiveKindGoalLoop && run.Lifecycle.Phase == RunLifecycleFinished {
+				finished <- run.Status
+			}
+		},
+	})
+	t.Cleanup(start.unblock)
+	if _, err := engine.SetGoal(t.Context(), "test startup stop", session.GoalActorUser); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.StartGoalLoop(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), runtimeTestSynchronizationTimeout)
+	defer cancel()
+	select {
+	case <-start.started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := engine.Interrupt(); err != nil {
+		t.Fatal(err)
+	}
+	start.unblock()
+	select {
+	case status := <-finished:
+		if status != RunStatusInterrupted || client.callCount() != 0 {
+			t.Fatalf("startup Stop = %v, provider calls = %d", status, client.callCount())
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}
+
 func TestStoppedGoalContinuesAfterSuccessfulUserTurn(t *testing.T) {
 	store := mustCreateNamedTestSession(t, "workspace-x", "/tmp/workspace-x")
 	client := newScriptedGoalLoopClient()

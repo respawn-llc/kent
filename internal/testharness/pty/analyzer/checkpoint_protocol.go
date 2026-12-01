@@ -29,6 +29,7 @@ const (
 	KindToolStarted
 	KindPromptReady
 	KindLifecycleHooksObserved
+	KindPromptAnswerAccepted
 )
 
 func (kind Kind) Valid() bool {
@@ -53,6 +54,7 @@ var kindDescriptors = [...]kindDescriptor{
 	{kind: KindToolStarted, protocolName: "ToolStarted"},
 	{kind: KindPromptReady, protocolName: "PromptReady"},
 	{kind: KindLifecycleHooksObserved, protocolName: "LifecycleHooksObserved"},
+	{kind: KindPromptAnswerAccepted, protocolName: "PromptAnswerAccepted"},
 }
 
 func descriptorForKind(kind Kind) (kindDescriptor, bool) {
