@@ -196,6 +196,21 @@ func TestRenderAliasOfOmittedDefault(t *testing.T) {
 }
 
 func TestRenderAliasedKeysAndInheritedAnchor(t *testing.T) {
+	unknown, err := Decode([]byte(sample + "x-key: &merge !!merge '<<'\n*merge: 99999\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawUnknown, _, err := unknown.Render(Renames{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unknownAgain, err := Decode(rawUnknown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if field := value(unknownAgain.tree.Content[0], "<<"); field == nil || field.Value != "99999" {
+		t.Fatal(string(rawUnknown))
+	}
 	input := strings.Replace(sample, "name: Example", "x-field: &field name\n*field: Example\nx-key: &node_key work", 1)
 	input = strings.Replace(input, "  work: {kind: agent", "  *node_key: {x-note: keep, kind: agent", 1)
 	d, err := Decode([]byte(input))
@@ -262,6 +277,29 @@ func TestBranchAliasOverridesInheritedKey(t *testing.T) {
 }
 
 func TestDefaultPolicyOmissionPreservesExtensions(t *testing.T) {
+	for _, declaration := range []string{"execution_target_policy: *empty", "<<: {execution_target_policy: *empty}", "execution_target_policy: {mode: custom_ref, custom_ref: ref, x-owner: team}"} {
+		input := strings.Replace(sample, "execution_target_policy: {mode: custom_ref, custom_ref: refs/heads/example}", "x-empty: &empty {}\n"+declaration+" # policy comment", 1)
+		d, err := Decode([]byte(input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(declaration, "x-owner") {
+			d.ExecutionTargetPolicy = nil
+		}
+		raw, _, err := d.Render(Renames{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		again, err := Decode(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields, err := effectiveFields(again.tree.Content[0])
+		p := fields.get("execution_target_policy")
+		if err != nil || !strings.Contains(comments(&again.tree), "policy comment") || (p != nil) != strings.Contains(declaration, "x-owner") || (p != nil && (value(p, "x-owner") == nil || len(p.Content) != 2)) {
+			t.Fatal(string(raw), err)
+		}
+	}
 	for _, mode := range []string{"", "mode: ask_on_first_execution, "} {
 		for _, extension := range []string{"", ", x-owner: team"} {
 			input := strings.Replace(sample, "{mode: custom_ref, custom_ref: refs/heads/example}", "{"+mode+"custom_ref: stray"+extension+"} # policy note", 1)
@@ -353,6 +391,39 @@ func TestDefaultOverridesMerge(t *testing.T) {
 }
 
 func TestOrderedParametersRetainEarlierAliasValue(t *testing.T) {
+	for _, edited := range []bool{false, true} {
+		input := strings.Replace(sample, "[{key: two}, {key: one}]", "[{key: summary, x-id: first}, # first note\n {key: summary, x-id: second} # second note\n]", 1)
+		d, err := Decode([]byte(input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		params := d.Transitions["finish"].Branches["next"].Parameters
+		edit := Renames{}
+		if edited {
+			params[0].Key = "title"
+			params[0], params[1] = params[1], params[0]
+			branch := BranchRef{"finish", "next"}
+			edit.ParameterLists = []ParameterListEdit{{branch, branch, map[int]int{0: 1, 1: 0}}}
+		}
+		raw, _, err := d.Render(edit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		again, err := Decode(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		list := value(value(value(value(value(again.tree.Content[0], "transitions"), "finish"), "branches"), "next"), "parameters")
+		for i, item := range list.Content {
+			id := []string{"first", "second"}[i]
+			if edited {
+				id = []string{"second", "first"}[i]
+			}
+			if value(item, "key").Value != string(params[i].Key) || value(item, "x-id").Value != id || !strings.Contains(comments(item), id+" note") {
+				t.Fatal(string(raw))
+			}
+		}
+	}
 	input := strings.Replace(sample, "[{key: two}, {key: one}]", "[{key: two, description: &label Review}, {key: one, x-help: *label}]", 1)
 	d, err := Decode([]byte(input))
 	if err != nil {

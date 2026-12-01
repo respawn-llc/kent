@@ -103,7 +103,7 @@ func (s ExecutionTargetSelection) Equal(other ExecutionTargetSelection) bool {
 	return *s.CustomRef == *other.CustomRef
 }
 
-func validExecutionTargetPolicyMode(mode ExecutionTargetMode) bool {
+func (mode ExecutionTargetMode) ValidPolicyMode() bool {
 	switch mode {
 	case ExecutionTargetModeNone, ExecutionTargetModeHead, ExecutionTargetModeDefaultBranch, ExecutionTargetModeCustomRef, ExecutionTargetModeAskOnFirstExecution:
 		return true

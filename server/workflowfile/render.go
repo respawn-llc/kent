@@ -3,6 +3,7 @@ package workflowfile
 import (
 	"core/server/workflow"
 	"crypto/sha256"
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -14,6 +15,13 @@ import (
 type Renames struct {
 	Nodes, Groups, Transitions map[Key]Key
 	Branches                   map[BranchRef]BranchRef
+	ParameterLists             []ParameterListEdit
+}
+
+// Positions maps retained original row positions to edited positions.
+type ParameterListEdit struct {
+	Original, Edited BranchRef
+	Positions        map[int]int
 }
 
 func value(n *yaml.Node, key string) *yaml.Node {
@@ -93,7 +101,7 @@ func (d Document) Render(r Renames) ([]byte, *SavedEdit, error) {
 	}
 	p := match.Retained
 	ts := value(&next, "transitions")
-	merger := documentMerger{origins: origins, policy: value(&next, "execution_target_policy"), collections: map[*yaml.Node]map[workflow.ModelKey]workflow.ModelKey{
+	merger := documentMerger{origins: origins, collections: map[*yaml.Node]map[workflow.ModelKey]workflow.ModelKey{
 		value(&next, "groups"): p.Groups, value(&next, "nodes"): p.Nodes, ts: p.Transitions,
 	}}
 	if ts != nil {
@@ -104,6 +112,28 @@ func (d Document) Render(r Renames) ([]byte, *SavedEdit, error) {
 	for a, b := range p.Branches {
 		branches := value(value(ts, string(b.Transition)), "branches")
 		merger.collections[branches][a.Branch] = b.Branch
+	}
+	merger.tracked = map[*yaml.Node]map[int]int{}
+	for _, edit := range r.ParameterLists {
+		a, b := edit.Original, edit.Edited
+		oldKey := workflow.BranchKey{Transition: workflow.ModelKey(a.Transition), Branch: workflow.ModelKey(a.Branch)}
+		newKey, ok := p.Branches[oldKey]
+		if !ok || string(newKey.Transition) != string(b.Transition) || string(newKey.Branch) != string(b.Branch) {
+			return nil, nil, fmt.Errorf("unmatched Parameter list %v -> %v", a, b)
+		}
+		list := value(value(value(value(ts, string(b.Transition)), "branches"), string(b.Branch)), "parameters")
+		if _, exists := merger.tracked[list]; exists {
+			return nil, nil, fmt.Errorf("repeated Parameter list %v", b)
+		}
+		positions := map[int]int{}
+		for from, to := range edit.Positions {
+			_, repeated := positions[to]
+			if repeated || from < 0 || from >= len(original.Transitions[a.Transition].Branches[a.Branch].Parameters) || to < 0 || to >= len(d.Transitions[b.Transition].Branches[b.Branch].Parameters) {
+				return nil, nil, fmt.Errorf("invalid Parameter positions %d -> %d", from, to)
+			}
+			positions[to] = from
+		}
+		merger.tracked[list] = positions
 	}
 	root := merger.merge(source, &next, "")
 	if merger.err != nil {
@@ -202,6 +232,10 @@ func comments(n *yaml.Node) string {
 
 type sourceEntry struct{ key, val *yaml.Node }
 
+func isMergeKey(n *yaml.Node) bool {
+	return n.Kind == yaml.ScalarNode && n.Value == "<<" && n.ShortTag() == "!!merge"
+}
+
 // Let yaml.v3 choose entries using its merge rules, while keeping the
 // original key and value occurrences (including anchor identity).
 func effectiveEntries(src *yaml.Node) (map[string]sourceEntry, error) {
@@ -227,7 +261,7 @@ func effectiveEntries(src *yaml.Node) (map[string]sourceEntry, error) {
 			for i := 0; i < len(n.Content); i += 2 {
 				k, val := n.Content[i], n.Content[i+1]
 				v.Content = append(v.Content, k)
-				if target(k).ShortTag() == "!!merge" {
+				if isMergeKey(k) {
 					v.Content = append(v.Content, view(val))
 					continue
 				}
@@ -243,49 +277,16 @@ func effectiveEntries(src *yaml.Node) (map[string]sourceEntry, error) {
 	}
 	out := make(map[string]sourceEntry, len(winners))
 	for k, i := range winners {
+		if i < 0 || i >= len(entries) {
+			return nil, fmt.Errorf("invalid YAML entry reference %d for %q", i, k)
+		}
 		out[k] = entries[i]
 	}
 	return out, nil
 }
-func (m *documentMerger) normalizeMerge(src *yaml.Node, affected func(string, *yaml.Node) bool) error {
-	if src.Kind != yaml.MappingNode || value(src, "<<") == nil {
-		return nil
-	}
-	effective, err := effectiveEntries(src)
-	if err != nil {
-		return err
-	}
-	for name, entry := range effective {
-		if !affected(name, entry.val) {
-			continue
-		}
-		for i := 0; i < len(src.Content); i += 2 {
-			k := target(src.Content[i])
-			if k.ShortTag() != "!!merge" {
-				delete(effective, k.Value)
-			}
-		}
-		var kept []*yaml.Node
-		for i := 0; i < len(src.Content); i += 2 {
-			k, v := src.Content[i], src.Content[i+1]
-			if target(k).ShortTag() == "!!merge" {
-				src.HeadComment = strings.TrimSpace(src.HeadComment + "\n" + comments(k) + "\n" + comments(v))
-				for _, name := range slices.Sorted(maps.Keys(effective)) {
-					entry := effective[name]
-					kept = append(kept, m.origins.clone(entry.key), m.origins.clone(entry.val))
-				}
-				continue
-			}
-			kept = append(kept, k, v)
-		}
-		src.Content = kept
-		break
-	}
-	return nil
-}
 
 type documentMerger struct {
-	policy      *yaml.Node
+	tracked     map[*yaml.Node]map[int]int
 	origins     nodeOrigins
 	err         error
 	collections map[*yaml.Node]map[workflow.ModelKey]workflow.ModelKey
@@ -297,6 +298,9 @@ func (m *documentMerger) merge(src, next *yaml.Node, field string) *yaml.Node {
 	}
 	if src.Kind == yaml.AliasNode {
 		target := m.merge(m.origins.clone(src.Alias), next, field)
+		if target == nil {
+			return nil
+		}
 		if sameYAMLValue(src.Alias, target) {
 			return src
 		}
@@ -306,85 +310,27 @@ func (m *documentMerger) merge(src, next *yaml.Node, field string) *yaml.Node {
 	}
 	if next.Kind == yaml.MappingNode {
 		addresses, keyed := m.collections[next]
-		if err := m.normalizeMerge(src, func(name string, original *yaml.Node) bool {
-			if keyed {
-				dest, ok := addresses[workflow.ModelKey(name)]
-				return !ok || string(dest) != name
-			}
-			b := value(next, name)
-			if b != nil && b == m.policy && b.Kind == yaml.MappingNode {
-				for i := 1; i < len(b.Content); i += 2 {
-					if b.Content[i].ShortTag() != "!!null" {
-						return false
-					}
-				}
-				fields, err := effectiveFields(original)
-				if err != nil {
-					m.err = err
-					return false
-				}
-				for k := range fields {
-					if value(b, k) == nil {
-						return false
-					}
-				}
-				return true
-			}
-			return b != nil && b.ShortTag() == "!!null"
-		}); err != nil {
-			m.err = err
-			return next
-		}
 		out := *src
 		m.origins.record(&out, src)
 		out.Kind = next.Kind
-		out.Tag = next.Tag
+		out.Tag = "!!map"
 		out.Content = nil
 		used := map[string]bool{}
 		pending := ""
 		appendPair := func(k, v *yaml.Node) {
-			if value(next, target(k).Value) == m.policy && m.policy != nil && v.Kind == yaml.MappingNode && len(v.Content) == 0 {
-				pending = strings.TrimSpace(pending + "\n" + comments(k) + "\n" + comments(v))
-				return
-			}
 			if pending != "" {
 				k.HeadComment = strings.TrimSpace(pending + "\n" + k.HeadComment)
 				pending = ""
 			}
 			out.Content = append(out.Content, k, v)
 		}
-		if src.Kind == yaml.MappingNode {
-			for i := 0; i < len(src.Content); i += 2 {
-				k, v := src.Content[i], src.Content[i+1]
-				name := target(k).Value
-				if keyed && target(k).ShortTag() != "!!merge" {
-					dest, ok := addresses[workflow.ModelKey(name)]
-					if !ok {
-						continue
-					}
-					if name != string(dest) {
-						k = m.origins.clone(k)
-						k.Kind = yaml.ScalarNode
-						k.Tag = "!!str"
-						k.Alias = nil
-						k.Value = string(dest)
-						name = k.Value
-					}
-				}
-				b := value(next, name)
-				used[name] = true
-				switch {
-				case b != nil && b.ShortTag() != "!!null":
-					appendPair(k, m.merge(v, b, name))
-				case b == nil:
-					appendPair(k, v)
-				case b != nil:
-					pending = strings.TrimSpace(strings.Join([]string{pending, comments(k), comments(v)}, "\n"))
-				}
-			}
+		type result struct {
+			sourceEntry
+			dropped bool
+			changed bool
 		}
 		var inherited map[string]sourceEntry
-		if value(src, "<<") != nil {
+		if src.Kind == yaml.MappingNode {
 			var err error
 			inherited, err = effectiveEntries(src)
 			if err != nil {
@@ -392,20 +338,97 @@ func (m *documentMerger) merge(src, next *yaml.Node, field string) *yaml.Node {
 				return next
 			}
 		}
+		reconcile := func(k, v *yaml.Node) result {
+			name := target(k).Value
+			changed := false
+			if keyed {
+				dest, ok := addresses[workflow.ModelKey(name)]
+				if !ok {
+					return result{sourceEntry{k, v}, true, true}
+				}
+				if name != string(dest) {
+					k = m.origins.clone(k)
+					k.Kind = yaml.ScalarNode
+					k.Tag = "!!str"
+					k.Alias = nil
+					k.Value = string(dest)
+					name = k.Value
+					changed = true
+				}
+			}
+			b := value(next, name)
+			used[name] = true
+			switch {
+			case b != nil && b.ShortTag() != "!!null":
+				child := m.merge(v, b, name)
+				if child != nil {
+					return result{sourceEntry{k, child}, false, changed || !sameYAMLValue(child, v)}
+				}
+			case b == nil:
+				return result{sourceEntry{k, v}, false, changed}
+			}
+			return result{sourceEntry{k, v}, true, true}
+		}
+		emit := func(r result) {
+			if r.dropped {
+				pending = strings.TrimSpace(pending + "\n" + comments(r.key) + "\n" + comments(r.val))
+				return
+			}
+			appendPair(r.key, r.val)
+		}
+		for i := 0; i < len(src.Content); i += 2 {
+			if !isMergeKey(src.Content[i]) {
+				delete(inherited, target(src.Content[i]).Value)
+			}
+		}
+		flatten := false
+		var inheritedResults []result
+		for _, name := range slices.Sorted(maps.Keys(inherited)) {
+			e := inherited[name]
+			r := reconcile(m.origins.clone(e.key), m.origins.clone(e.val))
+			flatten = flatten || r.dropped || name != target(r.key).Value
+			inheritedResults = append(inheritedResults, r)
+		}
+		survives := false
+		for _, r := range inheritedResults {
+			survives = survives || !r.dropped
+		}
+		for i := 0; i < len(src.Content); i += 2 {
+			k, v := src.Content[i], src.Content[i+1]
+			if !isMergeKey(k) {
+				r := reconcile(k, v)
+				emit(r)
+				survives = survives || !r.dropped
+				continue
+			}
+			if flatten {
+				pending = strings.TrimSpace(pending + "\n" + comments(k) + "\n" + comments(v))
+				for _, r := range inheritedResults {
+					emit(r)
+				}
+				inheritedResults = nil
+			} else {
+				appendPair(k, v)
+			}
+		}
+		for _, r := range inheritedResults {
+			if flatten || r.changed {
+				emit(r)
+			}
+		}
 		for i := 0; i < len(next.Content); i += 2 {
 			k, v := next.Content[i], next.Content[i+1]
 			if !used[k.Value] && v.ShortTag() != "!!null" {
-				if original, ok := inherited[k.Value]; ok {
-					merged := m.merge(m.origins.clone(original.val), v, k.Value)
-					if !sameYAMLValue(original.val, merged) {
-						appendPair(m.origins.clone(original.key), merged)
-					}
-					continue
+				if child := m.merge(nil, v, k.Value); child != nil {
+					appendPair(k, child)
+					survives = true
 				}
-				appendPair(k, m.merge(nil, v, k.Value))
 			}
 		}
 		out.FootComment = strings.TrimSpace(pending + "\n" + out.FootComment)
+		if next.Tag == omitEmptyMapping && !survives {
+			return nil
+		}
 		return &out
 	}
 	out := *next
@@ -414,12 +437,22 @@ func (m *documentMerger) merge(src, next *yaml.Node, field string) *yaml.Node {
 	out.HeadComment, out.LineComment, out.FootComment = src.HeadComment, src.LineComment, src.FootComment
 	out.Anchor = src.Anchor
 	if next.Kind == yaml.SequenceNode {
+		if positions, tracked := m.tracked[next]; tracked {
+			for i, item := range next.Content {
+				var original *yaml.Node
+				if pos, ok := positions[i]; ok {
+					original = src.Content[pos]
+				}
+				out.Content[i] = m.merge(original, item, "")
+			}
+			return &out
+		}
 		id := "key"
 		if field == "join_inputs" {
 			id = "input_name"
 		}
-		index := func(seq *yaml.Node) map[string]*yaml.Node {
-			items := map[string]*yaml.Node{}
+		index := func(seq *yaml.Node) map[string][]*yaml.Node {
+			items := map[string][]*yaml.Node{}
 			if seq != nil {
 				for _, item := range seq.Content {
 					fields, err := effectiveFields(item)
@@ -428,7 +461,7 @@ func (m *documentMerger) merge(src, next *yaml.Node, field string) *yaml.Node {
 						break
 					}
 					if k := fields.get(id); k != nil {
-						items[k.Value] = item
+						items[k.Value] = append(items[k.Value], item)
 					}
 				}
 			}
@@ -438,7 +471,12 @@ func (m *documentMerger) merge(src, next *yaml.Node, field string) *yaml.Node {
 		for i, item := range next.Content {
 			k := value(item, id)
 			if k != nil {
-				out.Content[i] = m.merge(source[k.Value], item, "")
+				var original *yaml.Node
+				if queue := source[k.Value]; len(queue) > 0 {
+					original = queue[0]
+					source[k.Value] = queue[1:]
+				}
+				out.Content[i] = m.merge(original, item, "")
 			}
 		}
 	}
