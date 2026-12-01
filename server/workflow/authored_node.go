@@ -1,6 +1,9 @@
 package workflow
 
-import "strings"
+import (
+	"core/shared/config"
+	"strings"
+)
 
 // AuthoredNodeSettings retains field presence until a candidate has been
 // checked against its Node kind. NewNode projects only applicable fields.
@@ -32,12 +35,8 @@ func (s AuthoredNodeSettings) Validate(id NodeIdentity, kind NodeKind) []Validat
 	if s.CompletionMode != nil {
 		if kind != NodeKindAgent {
 			add(CodeNonAgentCompletionMode, "completion_mode", "completion mode overrides require an Agent Node")
-		} else {
-			switch strings.TrimSpace(*s.CompletionMode) {
-			case "auto", "structured_output", "tool", "shell_command", "unstructured_output":
-			default:
-				add(CodeUnsupportedCompletionMode, "completion_mode", "unsupported completion mode")
-			}
+		} else if !config.WorkflowCompletionMode(strings.TrimSpace(*s.CompletionMode)).Valid() {
+			add(CodeUnsupportedCompletionMode, "completion_mode", "unsupported completion mode")
 		}
 	}
 	return issues

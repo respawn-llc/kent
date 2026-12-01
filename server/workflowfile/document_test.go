@@ -26,6 +26,16 @@ transitions:
 `
 
 func TestDecodeGraph(t *testing.T) {
+	for _, test := range []struct{ before, after string }{
+		{"next: {to: work}, check:", `&branch_name review: {to: work}, *branch_name:`},
+		{"parameters: [{key: two}, {key: one}]", "<<: {parameters: null}"},
+		{"parameters: [{key: two}, {key: one}]", "x-list: &items [{key: one}, null], parameters: *items"},
+		{"join_inputs: [{input_name: summary, provider: {transition: finish, branch: next}}]", "join_inputs: [null]"},
+	} {
+		if _, err := Decode([]byte(strings.Replace(sample, test.before, test.after, 1))); err == nil {
+			t.Fatal(test.after)
+		}
+	}
 	for _, c := range []struct {
 		extra string
 		valid bool
@@ -182,6 +192,100 @@ func TestRenderAliasOfOmittedDefault(t *testing.T) {
 	b := tr["branches"].(map[string]any)["next"].(map[string]any)
 	if b["x-choice"] != "default" || b["assignee_selection"] != nil {
 		t.Fatal(b)
+	}
+}
+
+func TestRenderAliasedKeysAndInheritedAnchor(t *testing.T) {
+	input := strings.Replace(sample, "name: Example", "x-field: &field name\n*field: Example\nx-key: &node_key work", 1)
+	input = strings.Replace(input, "  work: {kind: agent", "  *node_key: {x-note: keep, kind: agent", 1)
+	d, err := Decode([]byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Name = "Edited"
+	d.Nodes["verify"] = d.Nodes["work"]
+	delete(d.Nodes, "work")
+	raw, _, err := d.Render(Renames{Nodes: map[Key]Key{"work": "verify"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Decode(raw)
+	if err != nil || reopened.Name != "Edited" || len(reopened.Nodes) != len(d.Nodes) {
+		t.Fatal(err, string(raw))
+	}
+	extension := value(value(value(reopened.tree.Content[0], "nodes"), "verify"), "x-note")
+	if extension == nil || extension.Value != "keep" {
+		t.Fatal(string(raw))
+	}
+}
+
+func TestInheritedCollectionKeepsAnchorBinding(t *testing.T) {
+	input := `schema_version: 1
+revision: 1
+id: 73fa76c6-86a9-42fa-8408-24be6f5fd07b
+name: Example
+<<: {description: "", nodes: &graph {start: {kind: start}}}
+x-graph: *graph
+`
+	d, err := Decode([]byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _, err := d.Render(Renames{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tree yaml.Node
+	if err := yaml.Unmarshal(raw, &tree); err != nil {
+		t.Fatal(err)
+	}
+	root := tree.Content[0]
+	if value(root, "x-graph").Alias != value(root, "nodes") {
+		t.Fatal(string(raw))
+	}
+}
+
+func TestBranchAliasOverridesInheritedKey(t *testing.T) {
+	input := strings.Replace(sample, "branches: {next: {to: work}, check: {to: check}}", "branches: {<<: {&branch_name review: {to: check}}, *branch_name: {to: work}}", 1)
+	d, err := Decode([]byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _, err := d.Render(Renames{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err = Decode(raw)
+	if err != nil || len(d.Transitions["begin"].Branches) != 1 || d.Transitions["begin"].Branches["review"].Target != "work" {
+		t.Fatal(string(raw), err)
+	}
+}
+
+func TestDefaultPolicyOmissionPreservesExtensions(t *testing.T) {
+	for _, mode := range []string{"", "mode: ask_on_first_execution, "} {
+		for _, extension := range []string{"", ", x-owner: team"} {
+			input := strings.Replace(sample, "{mode: custom_ref, custom_ref: refs/heads/example}", "{"+mode+"custom_ref: stray"+extension+"} # policy note", 1)
+			d, err := Decode([]byte(input))
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, _, err := d.Render(Renames{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			again, err := Decode(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := again.ExecutionTargetPolicy.Effective()
+			policy := value(again.tree.Content[0], "execution_target_policy")
+			if p.Mode != "ask_on_first_execution" || p.CustomRef != nil || (policy == nil) != (extension == "") || value(policy, "mode") != nil || value(policy, "custom_ref") != nil || !strings.Contains(comments(&again.tree), "policy note") {
+				t.Fatal(string(raw))
+			}
+			if extension != "" && value(policy, "x-owner") == nil {
+				t.Fatal(string(raw))
+			}
+		}
 	}
 }
 

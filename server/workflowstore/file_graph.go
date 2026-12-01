@@ -59,10 +59,7 @@ func fileText[T ~string](p *T) string {
 }
 
 func resolveFileGraph(doc f.Definition, applied workflow.Definition, r workflow.KeyPairs) (workflow.Definition, workflow.KeyPairs, error) {
-	d := workflow.Definition{ID: doc.ID, DisplayName: doc.Name, ExecutionTargetPolicy: workflow.DefaultExecutionTargetPolicy()}
-	if p := doc.ExecutionTargetPolicy; p != nil {
-		d.ExecutionTargetPolicy = workflow.ExecutionTargetPolicy{Mode: p.Mode, CustomRef: p.CustomRef}
-	}
+	d := workflow.Definition{ID: doc.ID, DisplayName: doc.Name, ExecutionTargetPolicy: doc.ExecutionTargetPolicy.Effective()}
 	var old workflow.GraphKeys
 	var oldGroups, oldNodes, oldTransitions []fileIdentity[workflow.ModelKey]
 	var oldBranches []fileIdentity[workflow.BranchKey]
