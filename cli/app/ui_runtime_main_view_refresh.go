@@ -26,6 +26,8 @@ func (m *uiModel) startRuntimeMainViewRefresh() tea.Cmd {
 	}
 	m.runtimeMainViewToken++
 	token := m.runtimeMainViewToken
+	cutover := m.ongoingRehydration.refreshAtCutover
+	dormantBaseline := cutover != nil && token == *cutover
 	client := m.runtimeClient()
 	m.runtimeMainViewBusy = true
 	return func() tea.Msg {
@@ -39,15 +41,22 @@ func (m *uiModel) startRuntimeMainViewRefresh() tea.Cmd {
 			view, err = client.RefreshMainView()
 		}
 		return runtimeMainViewRefreshedMsg{
-			token: token,
-			view:  view,
-			err:   err,
+			token:           token,
+			view:            view,
+			err:             err,
+			dormantBaseline: dormantBaseline,
 		}
 	}
 }
 
 func (m *uiModel) drainPendingRuntimeMainViewRefresh() tea.Cmd {
-	if m == nil || !m.runtimeMainViewPendingSet || m.runtimeMainViewBusy {
+	if m == nil || m.runtimeMainViewBusy {
+		return nil
+	}
+	if cutover := m.ongoingRehydration.refreshAtCutover; cutover != nil && *cutover == m.runtimeMainViewToken+1 {
+		return m.startRuntimeMainViewRefresh()
+	}
+	if !m.runtimeMainViewPendingSet {
 		return nil
 	}
 	m.runtimeMainViewPendingSet = false
@@ -59,9 +68,19 @@ func (m *uiModel) handleRuntimeMainViewRefreshed(msg runtimeMainViewRefreshedMsg
 		return nil
 	}
 	m.runtimeMainViewBusy = false
+	if msg.dormantBaseline {
+		cutover := m.ongoingRehydration.refreshAtCutover
+		if cutover == nil || *cutover != msg.token {
+			return m.drainPendingRuntimeMainViewRefresh()
+		}
+		if msg.err == nil {
+			m.observeRuntimeRequestResult(nil)
+			return m.admitDormantBaselineRefresh(msg.view)
+		}
+	}
 	if msg.err != nil {
 		m.observeRuntimeRequestResult(msg.err)
-		if m.runtimeDisconnectStatusVisible() &&
+		if !msg.dormantBaseline && m.runtimeDisconnectStatusVisible() &&
 			(runtimeattach.IsRuntimeConnectionError(msg.err) || runtimeattach.IsRuntimeTimeoutError(msg.err)) {
 			return tea.Tick(transcriptSubscriptionRetryDelay, func(time.Time) tea.Msg {
 				return runtimeMainViewRetryMsg{token: msg.token}
@@ -86,17 +105,34 @@ func (m *uiModel) handleRuntimeMainViewRefreshed(msg runtimeMainViewRefreshedMsg
 	applyCmd := m.applyRuntimeMainViewState(canonical)
 	if runtimeTupleMatchesView(runtimeTupleFromMainView(msg.view), canonical) &&
 		canonical.GetSession().GetSessionId() == m.currentRuntimeSessionID() {
-		cutover := m.ongoingRehydration.refreshAtCutover
 		switch {
-		case canonical.GetActivity().GetState() != runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE:
+		case canonical.GetActivity().GetState() != runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE &&
+			m.dormantTurnBaseline == initialDormantTurnBaseline:
 			m.dormantTurnBaseline = noDormantTurnBaseline
-		case cutover != nil && msg.token > *cutover:
-			m.dormantTurnBaseline = replacementDormantTurnBaseline
-		case cutover == nil && m.turnStatus == nil:
+		case canonical.GetActivity().GetState() == runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE &&
+			m.ongoingRehydration.refreshAtCutover == nil && m.turnStatus == nil:
 			m.dormantTurnBaseline = initialDormantTurnBaseline
 		}
 	}
 	return sequenceCmds(applyCmd, m.applyRuntimeSessionMetadata(canonical.Session), m.drainPendingRuntimeMainViewRefresh())
+}
+
+func (m *uiModel) admitDormantBaselineRefresh(view *runtimepb.MainView) tea.Cmd {
+	if view.GetActivity().GetState() != runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE ||
+		view.GetSession().GetSessionId() != m.currentRuntimeSessionID() {
+		return m.drainPendingRuntimeMainViewRefresh()
+	}
+	candidate := runtimeTupleFromMainView(view)
+	canonical := view
+	if client, ok := m.runtimeClient().(*sessionRuntimeClient); ok {
+		canonical = client.mergeRuntimeTuple(candidate, runtimeTupleIngressAuthoritativeSnapshot).view
+	}
+	if !runtimeTupleMatchesView(candidate, canonical) {
+		return m.drainPendingRuntimeMainViewRefresh()
+	}
+	m.dormantTurnBaseline = replacementDormantTurnBaseline
+	cmd := m.applyTranscriptRuntimeReadModelUpdate(runtimeTupleMergeResult{view: canonical, project: true})
+	return sequenceCmds(cmd, m.drainPendingRuntimeMainViewRefresh())
 }
 
 func (m *uiModel) applyRuntimeSessionMetadata(session *runtimepb.SessionView) tea.Cmd {

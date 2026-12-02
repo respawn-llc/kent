@@ -31,10 +31,11 @@ func (m *uiModel) applyAdmittedTranscriptMessageState(
 	}
 	switch message.Event.Payload.(type) {
 	case *transcriptpb.Event_Hydration:
+		admittedDormant := m.dormantTurnBaseline == admittedDormantTurnBaseline
 		m.dormantTurnBaseline = noDormantTurnBaseline
 		hydration := message.Event.GetHydration()
 		cmd := m.applyTranscriptHydration(hydration, admission)
-		m.applyTurnActivity(true)
+		m.applyTurnActivity(!admittedDormant)
 		return cmd
 	case *transcriptpb.Event_ThinkingStatusUpdate:
 		m.applyTranscriptThinkingStatusUpdate(message.Event.GetThinkingStatusUpdate())
@@ -299,7 +300,6 @@ func (m *uiModel) applyTranscriptSessionIdentity(identity *transcriptpb.SessionI
 }
 
 func (m *uiModel) resetSessionTranscriptPresentation() tea.Cmd {
-	m.askController().cancelActiveDelivery()
 	promptCmd := m.reconcileTranscriptPrompts(nil)
 	rollbackCmd := m.discardRollbackStateForSessionReplacement()
 	cancelCmd := m.cancelPendingDetailTranscriptRequest()
@@ -394,25 +394,14 @@ func (m *uiModel) transcriptPromptEvent(prompt *transcriptpb.Prompt) askEvent {
 
 func (m *uiModel) reconcileTranscriptPrompts(prompts []*transcriptpb.Prompt) tea.Cmd {
 	cmds := make([]tea.Cmd, 0, len(prompts)+1)
-	present := make(map[string]struct{}, len(prompts))
-	for _, prompt := range prompts {
-		present[string(transcriptPromptToolCallID(prompt))] = struct{}{}
-	}
-	var stale []string
+	// The snapshot owns FIFO order. Only a still-current first prompt keeps
+	// its editor and any reply in flight.
+	m.ask.queue = nil
 	if m.ask.hasCurrent() {
 		id := m.ask.current.toolCallID()
-		if _, exists := present[id]; !exists {
-			stale = append(stale, id)
+		if len(prompts) == 0 || id != transcriptPromptToolCallID(prompts[0]) {
+			cmds = append(cmds, m.askController().resolvePrompt(id))
 		}
-	}
-	for _, queued := range m.ask.queue {
-		id := queued.toolCallID()
-		if _, exists := present[id]; !exists {
-			stale = append(stale, id)
-		}
-	}
-	for _, id := range stale {
-		cmds = append(cmds, m.askController().resolvePrompt(id))
 	}
 	for _, prompt := range prompts {
 		event := m.transcriptPromptEvent(prompt)

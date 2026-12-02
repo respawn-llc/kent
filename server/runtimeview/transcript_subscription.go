@@ -720,9 +720,8 @@ func transcriptStepStateMessages(evt runtime.Event) ([]*transcriptpb.Event, erro
 		return nil, err
 	}
 	state := &transcriptpb.StepState{
-		StepId:      stepID,
-		ActiveKind:  activeKind,
-		IsAgentTurn: evt.RunState.ActiveKind.IsAgentTurn(),
+		StepId:     stepID,
+		ActiveKind: activeKind,
 	}
 	switch evt.RunState.Status {
 	case runtime.RunStatusRunning:
@@ -743,6 +742,7 @@ func transcriptStepStateMessages(evt runtime.Event) ([]*transcriptpb.Event, erro
 		state.Lifecycle = transcriptpb.StepLifecycle_STEP_LIFECYCLE_STARTED
 	case runtime.RunLifecycleFinished:
 		state.Lifecycle = transcriptpb.StepLifecycle_STEP_LIFECYCLE_FINISHED
+		state.IsAgentTurnFinish = evt.RunState.ActiveKind.IsAgentTurn()
 	}
 	return []*transcriptpb.Event{{Payload: &transcriptpb.Event_StepState{StepState: state}}}, nil
 }

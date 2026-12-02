@@ -136,9 +136,10 @@ type runtimeConnectionStateChangedMsg struct {
 }
 
 type runtimeMainViewRefreshedMsg struct {
-	token uint64
-	view  *runtimepb.MainView
-	err   error
+	token           uint64
+	view            *runtimepb.MainView
+	err             error
+	dormantBaseline bool
 }
 
 type runtimeMainViewRetryMsg struct {

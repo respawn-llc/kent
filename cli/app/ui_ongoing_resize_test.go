@@ -329,7 +329,7 @@ func TestWindowResizeKeepsControllerLiveFrameSections(t *testing.T) {
 	surface := &ongoingSurfaceSpy{}
 	m := sizedTestUIModel(newProjectedStaticUIModel(
 		WithUIOngoingSurface(nativeSurface)), 40, 10)
-	m.ongoingTranscript = newNoopOngoingTranscriptController(surface, m.ongoingFrameInput)
+	m.ongoingTranscript = newOngoingTranscriptController(surface, m.ongoingFrameInput, noopOngoingTranscriptRuntimeAdmission, m.applyAdmittedTranscriptMessageState)
 	if _, _, err := m.ongoingTranscript.Accept(ongoingHydrationMessage(1)); err != nil {
 		t.Fatalf("accept hydration: %v", err)
 	}
@@ -348,6 +348,49 @@ func TestWindowResizeKeepsControllerLiveFrameSections(t *testing.T) {
 	}
 	if got, want := surface.lastFrameSectionLines(ongoing.FrameSectionPendingPrompt), []string{"Approve command?"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("prompt section lines = %v, want %v", got, want)
+	}
+	if _, err := m.ongoingTranscript.AcceptCutover(ongoing.RehydrateReasonResize); err != nil {
+		t.Fatal(err)
+	}
+	if got := surface.lastFrameSectionLines(ongoing.FrameSectionPendingPrompt); !reflect.DeepEqual(got, []string{"Approve command?"}) ||
+		!m.ask.hasCurrent() || m.turnStatus.state != uiTurnBlocked {
+		t.Fatalf("cutover changed the pending prompt before replacement admission: lines=%v, status=%+v", got, m.turnStatus)
+	}
+	first := testQuestionPrompt("ask-1", "Approve command?")
+	second := testQuestionPrompt("ask-2", "Confirm workspace?")
+	third := testQuestionPrompt("ask-3", "Inspect logs?")
+	hydration := ongoingHydrationMessage(1)
+	hydration.Event.GetHydration().PendingPrompts = []*transcriptpb.Prompt{first, second, third}
+	if _, _, err := m.ongoingTranscript.Accept(hydration); err != nil {
+		t.Fatal(err)
+	}
+	assertPending := func(prompts ...*transcriptpb.Prompt) {
+		t.Helper()
+		want := make([]string, 0, len(prompts))
+		for _, prompt := range prompts {
+			want = append(want, transcriptPromptQuestion(prompt))
+		}
+		if got := surface.lastFrameSectionLines(ongoing.FrameSectionPendingPrompt); !slices.Equal(got, want) ||
+			!m.ask.hasCurrent() || m.ask.current.toolCallID() != transcriptPromptToolCallID(prompts[0]) ||
+			m.turnStatus.state != uiTurnBlocked || m.turnStatus.message == nil || *m.turnStatus.message != want[0] {
+			t.Fatalf("prompt surfaces disagree: lines=%v, want=%v, status=%+v", got, want, m.turnStatus)
+		}
+	}
+	assertPending(first, second, third)
+	first.Status = transcriptpb.PromptStatus_PROMPT_STATUS_RESOLVED
+	if _, _, err := m.ongoingTranscript.Accept(transcriptTestMessage(2, first)); err != nil {
+		t.Fatal(err)
+	}
+	assertPending(second, third)
+	if _, err := m.ongoingTranscript.AcceptCutover(ongoing.RehydrateReasonResize); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := m.ongoingTranscript.Accept(ongoingHydrationMessage(1)); err != nil {
+		t.Fatal(err)
+	}
+	if got := surface.lastFrameSectionLines(ongoing.FrameSectionPendingPrompt); len(got) != 0 ||
+		m.ask.hasCurrent() || m.turnStatus.state != uiTurnIdle {
+		t.Fatalf("empty hydration did not clear prompt presentation: lines=%v, status=%+v", got, m.turnStatus)
 	}
 }
 

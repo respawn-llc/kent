@@ -41,6 +41,7 @@ type activePromptAnswerDelivery struct {
 type promptAnswerDeliveryResultMsg struct {
 	key        transcriptPromptKey
 	generation uint64
+	outcome    *promptpb.AnswerBatchOutcome
 	err        error
 }
 
@@ -96,13 +97,14 @@ func (a *transcriptPromptAnswerer) delivery(
 	}
 	return active, func() tea.Msg {
 		err := context.Cause(deliveryCtx)
+		var outcome *promptpb.AnswerBatchOutcome
 		if err == nil {
-			err = submit(deliveryCtx)
+			outcome, err = submit(deliveryCtx)
 			if a.connectionOutcomeSink != nil {
 				a.connectionOutcomeSink(err)
 			}
 		}
-		return promptAnswerDeliveryResultMsg{key: key, generation: generation, err: err}
+		return promptAnswerDeliveryResultMsg{key: key, generation: generation, outcome: outcome, err: err}
 	}, nil
 }
 
@@ -110,7 +112,7 @@ func (a *transcriptPromptAnswerer) submitter(
 	prompt *transcriptpb.Prompt,
 	answer clientui.PromptAnswer,
 	answerErr error,
-) (func(context.Context) error, error) {
+) (func(context.Context) (*promptpb.AnswerBatchOutcome, error), error) {
 	entry := &promptpb.AnswerBatchEntry{ToolCallId: transcriptPromptToolCallID(prompt)}
 	switch {
 	case answerErr != nil:
@@ -145,9 +147,13 @@ func (a *transcriptPromptAnswerer) submitter(
 		StepId:    transcriptPromptStepID(prompt),
 		Entries:   []*promptpb.AnswerBatchEntry{entry},
 	}
-	return func(ctx context.Context) error {
-		_, err := a.control.AnswerPromptBatch(ctx, request)
-		return err
+	return func(ctx context.Context) (*promptpb.AnswerBatchOutcome, error) {
+		reply, err := a.control.AnswerPromptBatch(ctx, request)
+		if err != nil {
+			return nil, err
+		}
+		// AnswerPromptBatch validates and correlates the one-entry reply.
+		return &reply.Results[0].Outcome, nil
 	}, nil
 }
 

@@ -39,8 +39,28 @@ type uiTurnPresentation struct {
 }
 
 type programStatusEmitter struct {
-	output *uiTerminalOutput
-	last   *string
+	output   *uiTerminalOutput
+	last     *string
+	due      bool
+	semantic bool
+	redrawn  bool
+}
+
+func (e *programStatusEmitter) semanticPromptRedrawn() {
+	e.redrawn = true
+}
+
+func (e *programStatusEmitter) flush(report *uiTurnPresentation) error {
+	due, semantic, redrawn := e.due, e.semantic, e.redrawn
+	e.due, e.semantic, e.redrawn = false, false, false
+	if report == nil {
+		return nil
+	}
+	reassert := redrawn && (report.state == uiTurnWorking || report.state == uiTurnBlocked)
+	if !due && !reassert {
+		return nil
+	}
+	return e.write(*report, semantic || reassert)
 }
 
 func (e *programStatusEmitter) write(report uiTurnPresentation, force bool) error {
@@ -107,6 +127,7 @@ const (
 	noDormantTurnBaseline dormantTurnBaseline = iota
 	initialDormantTurnBaseline
 	replacementDormantTurnBaseline
+	admittedDormantTurnBaseline
 )
 
 func (m *uiModel) reconcileTurnBaseline() tea.Cmd {
@@ -115,7 +136,7 @@ func (m *uiModel) reconcileTurnBaseline() tea.Cmd {
 	}
 	switch m.dormantTurnBaseline {
 	case replacementDormantTurnBaseline:
-		m.dormantTurnBaseline = noDormantTurnBaseline
+		m.dormantTurnBaseline = admittedDormantTurnBaseline
 		m.finishOngoingRehydration()
 		cmd := m.reconcileTranscriptPrompts(nil)
 		m.setTurnStatus(uiTurnPresentation{state: uiTurnIdle}, true)
@@ -125,6 +146,7 @@ func (m *uiModel) reconcileTurnBaseline() tea.Cmd {
 			m.dormantTurnBaseline = noDormantTurnBaseline
 			m.setTurnStatus(uiTurnPresentation{state: uiTurnIdle}, false)
 		}
+	case admittedDormantTurnBaseline:
 	default:
 		if m.turnStatus == nil && m.newSessionConnectionReady() && m.nativeOngoingSurfaceActive() && m.inputMode() == uiInputModeMain {
 			m.setTurnStatus(uiTurnPresentation{state: uiTurnIdle}, false)
@@ -133,25 +155,22 @@ func (m *uiModel) reconcileTurnBaseline() tea.Cmd {
 	return nil
 }
 
-func (m *uiModel) setTurnStatus(report uiTurnPresentation, force bool) {
-	if current := m.turnStatus; !force && current != nil && current.state == report.state &&
-		textutil.EqualOptional(current.kind, report.kind) && textutil.EqualOptional(current.message, report.message) &&
-		textutil.EqualOptional(current.finishedStepID, report.finishedStepID) {
-		return
-	}
+func (m *uiModel) setTurnStatus(report uiTurnPresentation, semantic bool) {
 	m.turnStatus = &report
-	m.programStatusDue = true
-	m.forceProgramStatus = m.forceProgramStatus || force
+	if e := m.programStatus; e != nil {
+		e.due = true
+		e.semantic = e.semantic || semantic
+	}
 }
 
 func (m *uiModel) flushProgramStatus() tea.Cmd {
-	redrawn, due, force := m.semanticPromptRedrawn, m.programStatusDue, m.forceProgramStatus
-	m.semanticPromptRedrawn, m.programStatusDue, m.forceProgramStatus = false, false, false
-	report := m.turnStatus
-	if report == nil || (!due && !(redrawn && (report.state == uiTurnWorking || report.state == uiTurnBlocked))) {
+	e := m.programStatus
+	if e == nil {
 		return nil
 	}
-	if err := m.writeProgramStatus(*report, force || redrawn); err != nil {
+	if err := e.flush(m.turnStatus); err != nil {
+		m.programStatus = nil
+		err = fmt.Errorf("program status output failed: %w", err)
 		m.logf("app.fatal program_status_error=%q", err)
 		if m.fatalExitMessage != nil {
 			message := *m.fatalExitMessage + "\n" + err.Error()
@@ -159,16 +178,6 @@ func (m *uiModel) flushProgramStatus() tea.Cmd {
 			return tea.Quit
 		}
 		return m.handleFatalUIError(err.Error(), err)
-	}
-	return nil
-}
-
-func (m *uiModel) writeProgramStatus(report uiTurnPresentation, force bool) error {
-	if e := m.programStatus; e != nil {
-		if err := e.write(report, force); err != nil {
-			m.programStatus = nil
-			return fmt.Errorf("program status output failed: %w", err)
-		}
 	}
 	return nil
 }
@@ -216,7 +225,7 @@ func (m *uiModel) applyTurnFinish(step *transcriptpb.StepState) {
 	}
 	failure := step.GetFailure()
 	isAbort := failure.GetDisposition() == transcriptpb.StepFailure_DISPOSITION_RUNTIME_ABORTED
-	if !step.IsAgentTurn && !isAbort {
+	if step.Status != transcriptpb.RunStatus_RUN_STATUS_INTERRUPTED && !step.IsAgentTurnFinish && !isAbort {
 		return
 	}
 	report := uiTurnPresentation{finishedStepID: &step.StepId}

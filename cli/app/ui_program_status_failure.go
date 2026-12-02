@@ -9,9 +9,11 @@ import (
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 )
 
+const runtimeAbortPreview = "Session Runtime stopped: a result could not be recorded or applied."
+
 func (m *uiModel) stepFailurePreview(failure *transcriptpb.StepFailure) string {
 	if failure.GetDisposition() == transcriptpb.StepFailure_DISPOSITION_RUNTIME_ABORTED {
-		return notificationMarkdownPreview("Session Runtime stopped: a result could not be recorded or applied.", m.markdownLinks)
+		return notificationMarkdownPreview(runtimeAbortPreview, m.markdownLinks)
 	}
 	var message string
 	switch reason := failure.GetReason().(type) {
@@ -46,7 +48,7 @@ func providerStepFailureMessage(failure *transcriptpb.StepProviderFailure) strin
 		}
 		return llmerrors.UserFacingError(provider)
 	case transcriptpb.StepProviderFailure_REASON_PROTOCOL_VERSION:
-		return "The provider rejected this client version. Update Kent before trying again."
+		return llmerrors.ProviderVersionRecoveryAction
 	default:
 		if failure.HttpStatus != nil {
 			return fmt.Sprintf("The provider rejected the model request (HTTP %d).", *failure.HttpStatus)

@@ -24,15 +24,12 @@ import (
 )
 
 type uiModel struct {
-	drafts                *uiDraftPersistence
-	presentationTarget    uiPresentationTarget
-	eventDispatcher       *uiEventDispatcher
-	programStatus         *programStatusEmitter
-	programStatusDue      bool
-	forceProgramStatus    bool
-	semanticPromptRedrawn bool
-	turnStatus            *uiTurnPresentation
-	dormantTurnBaseline   dormantTurnBaseline
+	drafts              *uiDraftPersistence
+	presentationTarget  uiPresentationTarget
+	eventDispatcher     *uiEventDispatcher
+	programStatus       *programStatusEmitter
+	turnStatus          *uiTurnPresentation
+	dormantTurnBaseline dormantTurnBaseline
 	uiRuntimeFeatureState
 	uiInputFeatureState
 	uiPresentationFeatureState

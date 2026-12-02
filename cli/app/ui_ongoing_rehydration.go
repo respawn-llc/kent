@@ -24,7 +24,7 @@ type ongoingRehydrationState struct {
 	pending *ongoingPendingResize
 	reopen  *ongoingReopenPhase
 	closed  bool
-	// The latest refresh token at cutover. An older request cannot establish the new baseline.
+	// Only this cutover's Main View read may offer a dormant baseline.
 	refreshAtCutover *uint64
 }
 

@@ -241,7 +241,7 @@ func (model *ptyCheckpointModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if feed := model.programStatusFeed; feed != nil && feed.dormantView != nil {
 		if refreshed, ok := msg.(runtimeMainViewRefreshedMsg); ok {
 			app := model.inner.(*uiModel)
-			if token := app.ongoingRehydration.refreshAtCutover; token != nil && refreshed.token > *token {
+			if token := app.ongoingRehydration.refreshAtCutover; token != nil && refreshed.token == *token {
 				refreshed.view = feed.dormantView
 				msg = refreshed
 			}

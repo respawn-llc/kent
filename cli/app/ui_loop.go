@@ -126,11 +126,18 @@ func composeUIProgram(request uiLoopRequest, output io.Writer) (*uiProgramCompos
 	)
 	terminalOutput.keyboardReporting = keyboardReporting
 	terminalCapabilities := currentTerminalCapabilities()
+	var programStatus *programStatusEmitter
+	var semanticPromptRedrawn func()
+	if terminal {
+		programStatus = &programStatusEmitter{output: terminalOutput.uiTerminalOutput}
+		semanticPromptRedrawn = programStatus.semanticPromptRedrawn
+	}
 	ongoingSurface := ongoing.NewSurfaceWithOptions(
 		terminalOutput,
 		ongoing.SurfaceOptions{
-			TerminalResize: terminalCapabilities.ResizePolicy,
-			MarkdownLinks:  terminalCapabilities.MarkdownLinks,
+			TerminalResize:        terminalCapabilities.ResizePolicy,
+			MarkdownLinks:         terminalCapabilities.MarkdownLinks,
+			SemanticPromptRedrawn: semanticPromptRedrawn,
 		},
 	)
 	options := mainUIProgramOptionsWithOutput(
@@ -214,9 +221,7 @@ func composeUIProgram(request uiLoopRequest, output io.Writer) (*uiProgramCompos
 		return nil, errors.New("projected UI model has unexpected type")
 	}
 	model.keyboardReporting = keyboardReporting
-	if terminal {
-		model.programStatus = &programStatusEmitter{output: terminalOutput.uiTerminalOutput}
-	}
+	model.programStatus = programStatus
 	model.workspaceContext = uiWorkspaceContext{
 		projectID:   request.projectID,
 		workspaceID: request.statusConfig.ExecutionTarget.GetWorkspaceId(),

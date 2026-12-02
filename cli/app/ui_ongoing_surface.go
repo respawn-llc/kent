@@ -96,7 +96,6 @@ func (m *uiModel) setOngoingNormalBufferOwned(owned bool) tea.Cmd {
 }
 
 func (m *uiModel) handleOngoingResult(result ongoing.Result) tea.Cmd {
-	m.semanticPromptRedrawn = m.semanticPromptRedrawn || result.RedrewSemanticPrompt
 	switch result.Action {
 	case ongoing.ResultNoop:
 		return nil
@@ -127,6 +126,13 @@ func (m *uiModel) ongoingFrameInput() ongoing.FrameInput {
 			return
 		}
 		sections = append(sections, ongoing.FrameSection{Kind: kind, Lines: append([]string(nil), lines...)})
+	}
+	if m.ask.hasCurrent() {
+		lines := joinFacts(compactNonEmptyStrings(transcriptPromptQuestion(m.ask.current.prompt)))
+		for _, queued := range m.ask.queue {
+			lines = append(lines, joinFacts(compactNonEmptyStrings(transcriptPromptQuestion(queued.prompt)))...)
+		}
+		appendSection(ongoing.FrameSectionPendingPrompt, terminalSafeFrameLinesForWidth(lines, width))
 	}
 	inputPane := layout.inputPaneProjectionWithBudget(width, max(1, height-3), style)
 	if entries := layout.queuedMessages(); len(entries) > 0 {

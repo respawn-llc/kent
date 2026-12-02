@@ -99,9 +99,6 @@ func TestOngoingTranscriptControllerHydrationCarriesNoPendingWork(t *testing.T) 
 		t.Fatalf("accept hydration: %v", err)
 	}
 
-	if got, want := surface.callKinds(), []string{"apply"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("surface calls = %v, want %v", got, want)
-	}
 	lines := surface.lastFrameSectionLines(ongoing.FrameSectionQueuedOrSteered)
 	if len(lines) != 0 {
 		t.Fatalf("hydration produced Pending Work lines = %v", lines)
@@ -337,12 +334,6 @@ func TestOngoingTranscriptControllerDrainsQueuedNonRowsInArrivalOrderWithOneRend
 
 	if got, want := surface.callKinds(), []string{"render"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("surface calls = %v, want %v", got, want)
-	}
-	wantSections := []ongoing.FrameSectionKind{
-		ongoing.FrameSectionPendingPrompt,
-	}
-	if got := surface.lastFrameSectionKinds(); !reflect.DeepEqual(got, wantSections) {
-		t.Fatalf("frame sections = %v, want %v", got, wantSections)
 	}
 }
 

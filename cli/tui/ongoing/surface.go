@@ -89,9 +89,8 @@ const (
 )
 
 type Result struct {
-	Action               ResultAction
-	Reason               RehydrateReason
-	RedrewSemanticPrompt bool
+	Action ResultAction
+	Reason RehydrateReason
 }
 
 type ResultAction string
@@ -130,13 +129,14 @@ func (p TerminalResizePolicy) usesResizeRehydration() bool {
 }
 
 type Surface struct {
-	writer             io.Writer
-	retainedBandHeight int
-	source             sourceFormatter
-	terminalResize     TerminalResizePolicy
-	lastPaintedSize    *Size
-	lastObservedSize   *Size
-	viewportInvalid    bool
+	semanticPromptRedrawn func()
+	writer                io.Writer
+	retainedBandHeight    int
+	source                sourceFormatter
+	terminalResize        TerminalResizePolicy
+	lastPaintedSize       *Size
+	lastObservedSize      *Size
+	viewportInvalid       bool
 }
 
 type sourceFormatter struct {
@@ -181,8 +181,9 @@ func NewSurface(writers ...io.Writer) *Surface {
 }
 
 type SurfaceOptions struct {
-	TerminalResize TerminalResizePolicy
-	MarkdownLinks  transcriptrender.MarkdownLinkPresentation
+	TerminalResize        TerminalResizePolicy
+	MarkdownLinks         transcriptrender.MarkdownLinkPresentation
+	SemanticPromptRedrawn func()
 }
 
 func NewSurfaceWithOptions(writer io.Writer, options SurfaceOptions) *Surface {
@@ -198,9 +199,10 @@ func NewSurfaceWithOptions(writer io.Writer, options SurfaceOptions) *Surface {
 		panic(fmt.Sprintf("ongoing surface received invalid Markdown link presentation %d", options.MarkdownLinks))
 	}
 	return &Surface{
-		writer:         writer,
-		terminalResize: options.TerminalResize,
-		source:         sourceFormatter{markdownLinks: options.MarkdownLinks},
+		semanticPromptRedrawn: options.SemanticPromptRedrawn,
+		writer:                writer,
+		terminalResize:        options.TerminalResize,
+		source:                sourceFormatter{markdownLinks: options.MarkdownLinks},
 	}
 }
 
@@ -520,11 +522,9 @@ func (s *Surface) SetNormalBufferOwned(_ bool, _ FrameInput) (Result, error) {
 func (s *Surface) Resize(size Size, frame FrameInput) (Result, error) {
 	result := s.observeResize(size)
 	frame.Size = size
-	paint, err := s.Render(frame)
-	if err != nil {
+	if _, err := s.Render(frame); err != nil {
 		return Result{}, err
 	}
-	result.RedrewSemanticPrompt = paint.RedrewSemanticPrompt
 	return result, nil
 }
 

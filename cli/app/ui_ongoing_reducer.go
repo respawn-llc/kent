@@ -80,9 +80,9 @@ func (m *uiModel) handleOngoingTranscriptEvent(event ongoingTranscriptEvent) tea
 		result, err = m.ongoingTranscript.AcceptCutover(*event.Reason)
 		if err == nil {
 			m.dormantTurnBaseline = noDormantTurnBaseline
-			token := m.runtimeMainViewToken
+			token := m.runtimeMainViewToken + 1
 			m.ongoingRehydration.refreshAtCutover = &token
-			recovery = m.startRuntimeMainViewRefresh()
+			recovery = m.drainPendingRuntimeMainViewRefresh()
 		}
 	case ongoingTranscriptEventMessage:
 		wasRuntimeDisconnected := m.runtimeDisconnectStatusVisible()

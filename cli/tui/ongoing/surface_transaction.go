@@ -78,11 +78,14 @@ func (s *Surface) writeFrameTransaction(frame FrameInput, allocation FrameAlloca
 	if err := s.writeTerminalFrame(transaction.String()); err != nil {
 		return Result{}, err
 	}
+	if redraw && s.semanticPromptRedrawn != nil {
+		s.semanticPromptRedrawn()
+	}
 	s.retainedBandHeight = nextHeight
 	s.viewportInvalid = false
 	paintedSize := frame.Size
 	s.lastPaintedSize = &paintedSize
-	return Result{RedrewSemanticPrompt: redraw}, nil
+	return Result{}, nil
 }
 
 func composeInputOverlay(frame FrameInput, layout []liveBandLine) []liveBandLine {

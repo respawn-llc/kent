@@ -1,11 +1,13 @@
 package app
 
 import (
+	"bytes"
 	"io"
 	"reflect"
 	"testing"
 
 	"core/cli/tui/ongoing"
+	"core/internal/testharness/pty/programstatus"
 	"core/shared/protoapi"
 	chatpb "core/shared/protoapi/gen/kent/api/chat"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
@@ -144,6 +146,51 @@ func TestDelayedTranscriptRuntimeTupleCannotRollBackNewerUnaryState(t *testing.T
 	}
 	if m.turnStatus == nil || m.turnStatus.state != uiTurnIdle || m.statusLineSpinning() {
 		t.Fatal("delayed running state changed Session status or spinner")
+	}
+}
+
+func TestMatchingOrderedRuntimeTupleReportsWorkingInEitherArrivalOrder(t *testing.T) {
+	for _, order := range []string{"refresh first", "stream first"} {
+		t.Run(order, func(t *testing.T) {
+			client := newTestSessionRuntimeClient(&countingSessionViewClient{})
+			client.storeMainView(runtimeTupleTestView(9, runtimeTupleTestIdleActivity()))
+			m := newProjectedTestUIModel(client)
+			var raw bytes.Buffer
+			m.programStatus = &programStatusEmitter{output: newUITerminalOutput(&raw)}
+			controller := newOngoingTranscriptController(&ongoingSurfaceSpy{}, m.ongoingFrameInput, client.admitTranscriptMessageState, m.applyAdmittedTranscriptMessageState)
+			accept := func(message *transcriptpb.Message) {
+				t.Helper()
+				_, cmd, err := controller.Accept(message)
+				if err != nil {
+					t.Fatal(err)
+				}
+				finalizeUIUpdate(m, cmd)
+			}
+			accept(runtimeTupleTestHydration(9, runtimeTupleTestIdleActivity()))
+			activity := runtimeTupleTestRunningActivity()
+			refresh := func() {
+				cmd := m.applyRuntimeMainViewState(client.storeMainView(runtimeTupleTestView(10, activity)))
+				finalizeUIUpdate(m, cmd)
+			}
+			if order == "refresh first" {
+				refresh()
+				if m.statusLineSpinning() || m.turnStatus.state != uiTurnIdle {
+					t.Fatal("unary refresh alone started Turn presentation")
+				}
+			}
+			accept(runtimeTupleTestUpdateMessage(2, 10, activity))
+			if !m.statusLineSpinning() {
+				t.Fatal("ordered activity did not start the Turn spinner")
+			}
+			if order == "stream first" {
+				refresh()
+			}
+			var decoded programstatus.Decoder
+			decoded.Feed(raw.Bytes())
+			if decoded.Err != nil || len(decoded.Reports) != 2 || decoded.Reports[0].State != "idle" || decoded.Reports[1].State != "working" {
+				t.Fatalf("expected idle and one working report, got %+v", decoded)
+			}
+		})
 	}
 }
 

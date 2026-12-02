@@ -150,10 +150,23 @@ func TestAskDeadlineKeepsEditedRetryDraftActionableUntilCanonicalResolution(t *t
 	if secondDelivery == nil {
 		t.Fatal("resubmitting the edited draft did not return a delivery command")
 	}
-	model = updateUIModel(t, model, secondDelivery())
-	if testPromptAnswerDeliveryActive(model) || testActiveAsk(model) == nil {
-		t.Fatal("the reply should end delivery without changing the active prompt")
+	model = updateUIModel(t, model, tea.KeyMsg{Type: tea.KeyEnter})
+	if model.transientStatus == "" || model.transientStatusKind != uiStatusNoticeInfo {
+		t.Fatal("duplicate Enter did not show sending feedback")
 	}
+	model = updateUIModel(t, model, secondDelivery())
+	if testPromptAnswerDeliveryActive(model) || testActiveAsk(model) == nil || model.transientStatus != "" {
+		t.Fatal("the reply should end sending feedback without changing the active prompt")
+	}
+	if len(control.requests()) != 2 || testAskInput(model) != "original edited" {
+		t.Fatal("Skipped retried automatically or changed the draft")
+	}
+	next, thirdDelivery := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model = next.(*uiModel)
+	if thirdDelivery == nil {
+		t.Fatal("Skipped did not allow another explicit submission")
+	}
+	model = updateUIModel(t, model, thirdDelivery())
 	model = updateUIModel(t, model, askEventMsg{event: askEvent{resolvedToolCallID: runtimeids.ToolCallID(testActiveAsk(model).toolCallID())}})
 	if model.inputMode() != uiInputModeMain {
 		t.Fatalf("pre-successor input = %q, want main", model.inputMode())
@@ -165,8 +178,8 @@ func TestAskDeadlineKeepsEditedRetryDraftActionableUntilCanonicalResolution(t *t
 	}
 
 	requests := control.requests()
-	if len(requests) != 2 {
-		t.Fatalf("ask requests = %d, want deadline attempt plus user resubmission", len(requests))
+	if len(requests) != 3 {
+		t.Fatalf("ask requests = %d, want deadline attempt plus two explicit resubmissions", len(requests))
 	}
 	if freeform := requireQuestionAnswerEntry(t, requests[0]).GetQuestionAnswer().Freeform; freeform == nil || *freeform != "original" {
 		t.Fatalf("first immutable request = %+v, want original draft", requests[0])

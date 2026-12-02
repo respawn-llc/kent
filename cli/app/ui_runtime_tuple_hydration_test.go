@@ -14,10 +14,11 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/runtimeinput"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"google.golang.org/protobuf/proto"
 )
 
-func TestStaleContentCompleteHydrationFailsBeforeAnySideEffect(t *testing.T) {
+func TestEqualVersionConflictingHydrationFailsBeforeAnySideEffect(t *testing.T) {
 	runtimeClient := newTestSessionRuntimeClient(&countingSessionViewClient{})
 	current := runtimeTupleTestView(11, runtimeTupleTestIdleActivity())
 	current.Status.ThinkingLevel = "current"
@@ -45,7 +46,7 @@ func TestStaleContentCompleteHydrationFailsBeforeAnySideEffect(t *testing.T) {
 	beforeAsk := m.ask
 	beforePendingWorkRefresh := m.pendingWorkRefresh
 
-	hydration := runtimeTupleTestRichHydration(10)
+	hydration := runtimeTupleTestRichHydration(11)
 	_, cmd, err := controller.Accept(hydration)
 	assertRuntimeTupleHydrationError(t, err)
 	if cmd != nil {
@@ -70,7 +71,7 @@ func TestStaleContentCompleteHydrationFailsBeforeAnySideEffect(t *testing.T) {
 	}
 }
 
-func TestStaleHydrationDeveloperErrorPanicsInEveryModeBeforeSideEffects(t *testing.T) {
+func TestConflictingHydrationDeveloperErrorPanicsInEveryModeBeforeSideEffects(t *testing.T) {
 	for _, debugMode := range []bool{false, true} {
 		t.Run(map[bool]string{false: "release", true: "debug"}[debugMode], func(t *testing.T) {
 			runtimeClient := newTestSessionRuntimeClient(&countingSessionViewClient{})
@@ -85,7 +86,7 @@ func TestStaleHydrationDeveloperErrorPanicsInEveryModeBeforeSideEffects(t *testi
 				m.applyAdmittedTranscriptMessageState,
 			)
 			beforeView := runtimeClient.MainView()
-			hydration := runtimeTupleTestRichHydration(10)
+			hydration := runtimeTupleTestRichHydration(11)
 
 			recovered := capturePanic(func() {
 				_ = m.handleOngoingTranscriptEvent(ongoingTranscriptEvent{
@@ -166,6 +167,65 @@ func TestNonStaleContentCompleteHydrationAppliesWholeEvent(t *testing.T) {
 	}
 	if len(controller.liveReadModel.sections) == 0 {
 		t.Fatal("hydrated tools/prompts/queue did not reach controller live state")
+	}
+}
+
+func TestOlderHydrationAdmitsRowsAndPromptsWithoutRollingBackControls(t *testing.T) {
+	client := newTestSessionRuntimeClient(&countingSessionViewClient{})
+	current := runtimeTupleTestView(11, runtimeTupleTestIdleActivity())
+	client.storeMainView(current)
+	m := newProjectedTestUIModel(client)
+	surface := &ongoingSurfaceSpy{}
+	controller := newOngoingTranscriptController(surface, m.ongoingFrameInput, client.admitTranscriptMessageState, m.applyAdmittedTranscriptMessageState)
+	hydration := runtimeTupleTestRichHydration(10)
+	if _, _, err := controller.Accept(hydration); err != nil {
+		t.Fatalf("accept older hydration: %v", err)
+	}
+	assertRuntimeTupleView(t, client.MainView(), current)
+	if m.runtimeActivityBusy() || m.runtimeActivityBlocksInput() {
+		t.Fatal("older hydration rolled back the controls to running")
+	}
+	events := surface.appliedEvents()
+	if len(events) != 1 || !proto.Equal(events[0].GetHydration().TailSegment, hydration.Event.GetHydration().TailSegment) {
+		t.Fatalf("surface did not receive the ordered hydration rows: %v", events)
+	}
+	if !m.ask.hasCurrent() || m.turnStatus.state != uiTurnBlocked {
+		t.Fatal("older activity prevented ordered prompt presentation")
+	}
+}
+
+func TestReplacementHydrationWinsOverLateDormantRead(t *testing.T) {
+	client := newTestSessionRuntimeClient(&countingSessionViewClient{})
+	client.storeMainView(runtimeTupleTestView(9, runtimeTupleTestIdleActivity()))
+	m := newProjectedTestUIModel(client)
+	m.ongoingTranscript = newOngoingTranscriptController(&ongoingSurfaceSpy{}, m.ongoingFrameInput, client.admitTranscriptMessageState, m.applyAdmittedTranscriptMessageState)
+	update := func(event ongoingTranscriptEvent) tea.Cmd {
+		_, cmd := m.Update(event)
+		return cmd
+	}
+	update(ongoingTranscriptEvent{Kind: ongoingTranscriptEventMessage, Message: runtimeTupleTestHydration(9, runtimeTupleTestIdleActivity())})
+	reason := ongoing.RehydrateReasonResize
+	cmd := update(ongoingTranscriptEvent{Kind: ongoingTranscriptEventCutover, Reason: &reason})
+	replies := collectCmdMessages(t, cmd)
+	var reply *runtimeMainViewRefreshedMsg
+	for _, msg := range replies {
+		if refreshed, ok := msg.(runtimeMainViewRefreshedMsg); ok {
+			reply = &refreshed
+		}
+	}
+	if reply == nil {
+		t.Fatal("cutover did not start its Main View read")
+	}
+	active := runtimeTupleTestRunningActivity()
+	update(ongoingTranscriptEvent{Kind: ongoingTranscriptEventMessage, Message: runtimeTupleTestHydration(10, active)})
+	dormant := runtimeTupleTestIdleActivity()
+	dormant.State = runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE
+	dormant.QueueAccepting = false
+	reply.view, reply.err = runtimeTupleTestView(11, dormant), nil
+	m.Update(*reply)
+	assertRuntimeTupleView(t, client.MainView(), runtimeTupleTestView(10, active))
+	if !m.statusLineSpinning() || !m.runtimeActivityBusy() || m.turnStatus.state != uiTurnWorking {
+		t.Fatal("obsolete dormant reply replaced working hydration")
 	}
 }
 

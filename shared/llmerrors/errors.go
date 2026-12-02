@@ -243,7 +243,7 @@ func UserFacingError(err error) string {
 	var providerErr *ProviderAPIError
 	if errors.As(err, &providerErr) {
 		if providerErr.Code == UnifiedErrorCodeProtocolVersion {
-			return fmt.Sprintf("The provider rejected this client version. Update Kent before trying again. %s", providerErr.Error())
+			return ProviderVersionRecoveryAction + " " + providerErr.Error()
 		}
 		if IsAuthenticationError(providerErr) {
 			if providerErr.ConnectionID != nil {
@@ -261,6 +261,8 @@ func UserFacingError(err error) string {
 	}
 	return ""
 }
+
+const ProviderVersionRecoveryAction = "The provider rejected this client version. Update Kent before trying again."
 
 func NamedConnectionLoginAction(connectionID config.ConnectionID) string {
 	return fmt.Sprintf("Run /login to authenticate connection %s", connectionID)

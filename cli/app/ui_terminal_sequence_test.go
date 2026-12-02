@@ -1,10 +1,15 @@
 package app
 
 import (
+	"bytes"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 
+	"core/cli/tui/ongoing"
+	"core/cli/tui/transcriptrender"
+	"core/internal/testharness/pty/programstatus"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -24,6 +29,73 @@ func TestTerminalSequenceWriteFailureUsesFatalTerminalErrorPolicy(t *testing.T) 
 	model := updateUIModel(t, newProjectedStaticUIModel(), msg)
 	if !model.Transition().Exit || !model.forcedLocalExit {
 		t.Fatalf("terminal write failure did not request a clean local exit: transition=%+v forced=%t", model.Transition(), model.forcedLocalExit)
+	}
+}
+
+func TestProgramStatusFlushKeepsMarkerAcrossCompositeFrameWrites(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		before, after uiTurnPhase
+		want          string
+		semantic      bool
+		message       *string
+	}{
+		{name: "working repaint", before: uiTurnWorking, want: "working"},
+		{name: "ready composer", after: uiTurnIdle, want: "idle"},
+		{name: "Stop", before: uiTurnWorking, after: uiTurnIdle, want: "idle", semantic: true},
+		{name: "replacement idle", before: uiTurnIdle, after: uiTurnIdle, want: "idle", semantic: true},
+		{name: "new completion", before: uiTurnDone, after: uiTurnDone, want: "done", semantic: true},
+		{name: "held completion", before: uiTurnDone},
+		{name: "bounded UTF-8", after: uiTurnDone, want: "done", message: new("Line one\n" + strings.Repeat("𐍈", 600))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newProjectedStaticUIModel()
+			var raw bytes.Buffer
+			output := newUITerminalOutput(&raw)
+			emitter := &programStatusEmitter{output: output}
+			m.programStatus = emitter
+			if tc.before != 0 {
+				m.setTurnStatus(uiTurnPresentation{state: tc.before}, false)
+				finalizeUIUpdate(m, nil)
+				raw.Reset()
+			}
+			surface := ongoing.NewSurfaceWithOptions(output, ongoing.SurfaceOptions{
+				TerminalResize:        ongoing.TerminalResizeSemanticPrompt,
+				MarkdownLinks:         transcriptrender.MarkdownLinkLabelOnly,
+				SemanticPromptRedrawn: emitter.semanticPromptRedrawn,
+			})
+			frame := ongoing.FrameInput{Size: ongoing.Size{Width: 80, Height: 24},
+				Sections: []ongoing.FrameSection{{Kind: ongoing.FrameSectionInput, Lines: []string{"composer"}}}}
+			if _, err := surface.Render(frame); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := surface.ResetForScratchHydration(ongoing.RehydrateReasonSequenceGap, frame); err != nil {
+				t.Fatal(err)
+			}
+			if tc.after != 0 {
+				m.setTurnStatus(uiTurnPresentation{state: tc.after, message: tc.message}, tc.semantic)
+			}
+			finalizeUIUpdate(m, nil)
+			var decoded programstatus.Decoder
+			decoded.Feed(raw.Bytes())
+			if decoded.Err != nil || len(decoded.Redraws) != 1 || decoded.Redraws[0] != 0 {
+				t.Fatalf("expected one marker before the flush: %+v", decoded)
+			}
+			if tc.want == "" {
+				if len(decoded.Reports) != 0 {
+					t.Fatalf("replayed held result: %+v", decoded.Reports)
+				}
+			} else if len(decoded.Reports) != 1 || decoded.Reports[0].State != tc.want || decoded.ReportRedrawCounts[0] != 1 {
+				t.Fatalf("expected %s after the marker and marker-free frame: %+v", tc.want, decoded)
+			}
+			if tc.message != nil {
+				message := decoded.Reports[0].Message
+				want := "Line one " + strings.Repeat("𐍈", 509)
+				if message == nil || *message != want {
+					t.Fatal("message was not flattened and capped at a UTF-8 boundary")
+				}
+			}
+		})
 	}
 }
 

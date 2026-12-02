@@ -911,7 +911,8 @@ message StepState {
     string assistant_final = 6;
     StepFailure failure = 7;
   }
-  bool is_agent_turn = 8;
+  // True only on a finished Step that executed an Agent Turn.
+  bool is_agent_turn_finish = 8;
   option (buf.validate.message).cel = {
     id: "kent.transcript.step_lifecycle_status"
     message: "step lifecycle must match status"
@@ -921,6 +922,11 @@ message StepState {
     id: "kent.transcript.step_finish_detail"
     message: "failed steps require failure details; only completed steps may carry an assistant final"
     expression: "has(this.failure) == (this.status == 4) && (!has(this.assistant_final) || this.status == 2)"
+  };
+  option (buf.validate.message).cel = {
+    id: "kent.transcript.step_agent_turn_finish"
+    message: "only finished steps may classify an Agent Turn finish"
+    expression: "!this.is_agent_turn_finish || this.lifecycle == 2"
   };
 }
 

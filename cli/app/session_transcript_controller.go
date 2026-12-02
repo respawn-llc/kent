@@ -308,20 +308,15 @@ func (c *ongoingTranscriptController) drainQueued() (ongoing.Result, error) {
 	c.queue = nil
 	needsRender := c.renderPending
 	c.renderPending = false
-	var result ongoing.Result
 	for _, work := range queued {
-		paint, err := c.applyTerminalWork(work)
-		if err != nil {
+		if _, err := c.applyTerminalWork(work); err != nil {
 			return ongoing.Result{}, err
 		}
-		result.RedrewSemanticPrompt = result.RedrewSemanticPrompt || paint.RedrewSemanticPrompt
 	}
 	if needsRender {
-		paint, err := c.surface.Render(c.frameInput())
-		paint.RedrewSemanticPrompt = paint.RedrewSemanticPrompt || result.RedrewSemanticPrompt
-		return paint, err
+		return c.surface.Render(c.frameInput())
 	}
-	return result, nil
+	return ongoing.Result{}, nil
 }
 
 func (c *ongoingTranscriptController) applyNow(message *transcriptpb.Message, stateChanged bool) (ongoing.Result, error) {
@@ -347,8 +342,11 @@ func (c *ongoingTranscriptController) applyNow(message *transcriptpb.Message, st
 
 func (c *ongoingTranscriptController) applyState(message *transcriptpb.Message) bool {
 	if message.Event.GetHydration() != nil {
-		hydration := message.Event.GetHydration()
-		return c.applyHydrationAppOwnedFacts(hydration)
+		for _, tool := range message.Event.GetHydration().InFlightTools {
+			c.liveReadModel.addPendingTool(tool)
+		}
+		// Hydration may remove pending prompts even without terminal rows.
+		return true
 	}
 	if message.Event.GetCommittedRow() != nil {
 		row := message.Event.GetCommittedRow()
@@ -388,9 +386,7 @@ func (c *ongoingTranscriptController) applyAppOwnedMessage(message *transcriptpb
 	case *transcriptpb.Event_CompactionStatus:
 		// Compaction status is already represented by the app status line.
 	case *transcriptpb.Event_Prompt:
-		payload := message.Event.GetPrompt()
-		c.liveReadModel.applyPendingPrompt(payload)
-		return true
+		// Ask owns the ordered prompts; its projection is read with the frame.
 	case *transcriptpb.Event_ContextUsage:
 		// Context usage is already represented by the app status line.
 	case *transcriptpb.Event_GoalStatus:
@@ -412,23 +408,6 @@ func (c *ongoingTranscriptController) applyAppOwnedMessage(message *transcriptpb
 	return true
 }
 
-func (c *ongoingTranscriptController) applyHydrationAppOwnedFacts(hydration *transcriptpb.Hydration) bool {
-	changed := false
-	if len(hydration.InFlightTools) > 0 {
-		for _, tool := range hydration.InFlightTools {
-			c.liveReadModel.addPendingTool(tool)
-		}
-		changed = true
-	}
-	if len(hydration.PendingPrompts) > 0 {
-		for _, prompt := range hydration.PendingPrompts {
-			c.liveReadModel.applyPendingPrompt(prompt)
-		}
-		changed = true
-	}
-	return changed
-}
-
 func hydrationHasNoTerminalRows(hydration *transcriptpb.Hydration) bool {
 	if len(hydration.ActiveAssistants) > 0 {
 		return false
@@ -448,28 +427,12 @@ func (c *ongoingTranscriptController) frameInput() ongoing.FrameInput {
 
 func (c *ongoingTranscriptController) composeFrame(frame ongoing.FrameInput) ongoing.FrameInput {
 	c.liveReadModel.refreshPendingToolSection(frame.Size.Width, frame.SpinnerFrame, frame.Theme)
-	c.liveReadModel.refreshPendingPromptSection(frame.Size.Width)
 	sections := make([]ongoing.FrameSection, 0, len(c.liveReadModel.sectionOrder))
 	for _, kind := range c.liveReadModel.sectionOrder {
 		sections = append(sections, c.liveReadModel.sections[kind])
 	}
 	frame.Sections = append(sections, frame.Sections...)
 	return frame
-}
-
-func pendingPromptLines(prompt *transcriptpb.Prompt) []string {
-	if prompt.Status != transcriptpb.PromptStatus_PROMPT_STATUS_PENDING {
-		return nil
-	}
-	return joinFacts(compactNonEmptyStrings(transcriptPromptQuestion(prompt)))
-}
-
-func pendingPromptListLines(prompts []*transcriptpb.Prompt) []string {
-	lines := make([]string, 0, len(prompts))
-	for _, prompt := range prompts {
-		lines = append(lines, pendingPromptLines(prompt)...)
-	}
-	return lines
 }
 
 func compactNonEmptyStrings(values ...string) []string {
