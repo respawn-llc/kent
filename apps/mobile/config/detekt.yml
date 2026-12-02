@@ -23,7 +23,6 @@ complexity:
     allowedDefinitions: 12
     ignoreOverloaded: true
   CyclomaticComplexMethod:
-    active: false
     allowedComplexity: 15
     ignoreSingleWhenExpression: true
     ignoreSimpleWhenEntries: true
@@ -59,14 +58,11 @@ coroutines:
   GlobalCoroutineUsage:
     active: true
   InjectDispatcher:
-    active: false
     dispatcherNames:
     - IO
     - Default
     - Unconfined
     - Main
-  RedundantSuspendModifier:
-    active: false
   SuspendFunInFinallySection:
     active: true
   SuspendFunSwallowedCancellation:
@@ -120,10 +116,7 @@ naming:
   LambdaParameterNaming:
     active: true
   MatchingDeclarationName:
-    active: false
     mustBeFirst: false
-  NoNameShadowing:
-    active: false
   TopLevelPropertyNaming:
     constantPattern: "[A-Z][_A-Za-z0-9]*"
   VariableMaxLength:
@@ -154,7 +147,6 @@ potential-bugs:
   ExitOutsideMain:
     active: true
   IgnoredReturnValue:
-    active: false
     returnValueAnnotations:
     - CheckResult
     - "*.CheckResult"
@@ -172,10 +164,6 @@ potential-bugs:
     active: true
   UnnecessaryNotNullCheck:
     active: true
-  UnreachableCode:
-    active: false
-  UnsafeCallOnNullableType:
-    active: false
 style:
   AlsoCouldBeApply:
     active: true
@@ -202,10 +190,6 @@ style:
     active: true
   DoubleNegativeLambda:
     active: true
-  ExplicitItLambdaMultipleParameters:
-    active: false
-  ExplicitItLambdaParameter:
-    active: false
   ExpressionBodySyntax:
     active: true
   ForbiddenAnnotation:
@@ -313,12 +297,6 @@ style:
     active: true
   UnusedParameter:
     allowedNames: ignored|expected|unused
-  UnusedPrivateFunction:
-    active: false
-  UnusedPrivateProperty:
-    active: false
-  UnusedVariable:
-    active: false
   UseDataClass:
     active: true
   UseEmptyCounterpart:
@@ -331,22 +309,16 @@ style:
     active: true
   UseSumOfInsteadOfFlatMapSize:
     active: true
-  WildcardImport:
-    active: false
 ktlint:
   ArgumentListWrapping:
     maxLineLength: 160
-  BackingPropertyNaming:
-    active: false
   BinaryExpressionWrapping:
     maxLineLength: 160
   BlankLineBetweenWhenConditions:
-    active: false
     lineBreakAfterWhenEntries: false
   ChainMethodContinuation:
     maxLineLength: 160
   ClassSignature:
-    active: false
     maxLineLength: 160
   ContextReceiverListWrapping:
     maxLineLength: 160
@@ -359,33 +331,20 @@ ktlint:
   FunctionReturnTypeSpacing:
     maxLineLength: 160
   FunctionSignature:
-    active: false
     forceMultilineWhenParameterCountGreaterOrEqualThan: 6
     maxLineLength: 160
   IfElseBracing:
     active: true
   ImportOrdering:
     layout: "*,java.**,javax.**,kotlin.**,^"
-  Indentation:
-    active: false
-  Kdoc:
-    active: false
   MaximumLineLength:
     maxLineLength: 160
-  MixedConditionOperators:
-    active: false
-  MultiLineIfElse:
-    active: false
   NoBlankLineInList:
     active: true
   NoConsecutiveComments:
     active: true
-  NoEmptyFile:
-    active: false
   NoSingleLineBlockComment:
     active: true
-  NoWildcardImports:
-    active: false
   ParameterListSpacing:
     maxLineLength: 160
   ParameterListWrapping:
@@ -396,15 +355,11 @@ ktlint:
     constantNamingStyle: pascal_case
   PropertyWrapping:
     maxLineLength: 160
-  SpacingAroundSquareBrackets:
-    active: false
   StringTemplateIndent:
     active: true
   TrailingCommaOnCallSite:
-    active: false
     useTrailingCommaOnCallSite: true
   TrailingCommaOnDeclarationSite:
-    active: false
     useTrailingCommaOnDeclarationSite: true
   TryCatchFinallySpacing:
     active: true
