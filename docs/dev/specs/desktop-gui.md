@@ -92,6 +92,7 @@
 - Closing a Desktop window must close only that window. Desktop must exit when its last window closes.
 - While a Chat popup is open, the operator must be able to open the main Project list on macOS, Windows, and Linux.
 - On macOS, reopening Desktop from the Dock must show the main window.
+- On Windows and Linux, launching Desktop again while it is running must bring its main window forward. If the main window is closed, Desktop must open it.
 - Activating a native notification must open its destination even when the main window has been closed and another Desktop window is open.
 
 - Navigation Chrome must show a small gauge icon beside the theme control with a `Subscription usage` tooltip when at least one configured connection supports subscription usage. It must hide this control when no configured connection supports subscription usage. Determining visibility must not fetch provider quota.

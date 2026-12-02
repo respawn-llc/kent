@@ -5,14 +5,15 @@ import { useLocation, useNavigate } from "@tanstack/react-router";
 
 import { ErrorState, LoadingState } from "@/ui";
 import { ServerSetupGuide } from "./ServerSetupGuide";
-import { useStartup } from "./useStartup";
+import { useStartup, type StartupStatus } from "./useStartup";
 import { ConnectionForm } from "@/shared/connection";
 
 export type StartupGateProps = Readonly<{
   children: ReactNode;
+  persistentChildren?: (startupStatus: StartupStatus) => ReactNode;
 }>;
 
-export function StartupGate({ children }: StartupGateProps): ReactElement {
+export function StartupGate({ children, persistentChildren }: StartupGateProps): ReactElement {
   const startup = useStartup();
   const location = useLocation();
   const navigate = useNavigate();
@@ -29,20 +30,17 @@ export function StartupGate({ children }: StartupGateProps): ReactElement {
     void navigate({ to: "/", search: {}, replace: true });
   }, [location.pathname, navigate, startupTitleKey]);
 
+  let content: ReactNode;
   if (startup.kind === "loading") {
-    return <LoadingState chromePadding reveal={false} />;
-  }
-
-  if (startup.kind === "server-missing") {
-    return (
+    content = <LoadingState chromePadding reveal={false} />;
+  } else if (startup.kind === "server-missing") {
+    content = (
       <StartupConnection>
         <ServerSetupGuide detail={startup.detail} onCheckAgain={startup.retry} />
       </StartupConnection>
     );
-  }
-
-  if (startup.kind === "error") {
-    return (
+  } else if (startup.kind === "error") {
+    content = (
       <StartupConnection>
         <ErrorState
           body={startup.body}
@@ -55,9 +53,16 @@ export function StartupGate({ children }: StartupGateProps): ReactElement {
         />
       </StartupConnection>
     );
+  } else {
+    content = children;
   }
 
-  return <>{children}</>;
+  return (
+    <>
+      {content}
+      {persistentChildren?.(startup.kind)}
+    </>
+  );
 }
 
 function StartupConnection({ children }: Readonly<{ children: ReactNode }>) {

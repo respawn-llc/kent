@@ -1,7 +1,10 @@
 import { safeExternalUrl } from "./externalLinks";
 
 export type MarkdownFileLinkTarget = Readonly<{ kind: "file"; path: string; fileUrl?: string }>;
-export type MarkdownLinkTarget = Readonly<{ kind: "external"; url: string }> | MarkdownFileLinkTarget;
+export type MarkdownLinkTarget =
+  | Readonly<{ kind: "external"; url: string }>
+  | MarkdownFileLinkTarget
+  | Readonly<{ kind: "session"; url: string }>;
 
 export function markdownLinkTarget(value: string | undefined): MarkdownLinkTarget | undefined {
   const external = safeExternalUrl(value);
@@ -9,6 +12,9 @@ export function markdownLinkTarget(value: string | undefined): MarkdownLinkTarge
   if (value === undefined || value.startsWith("//") || invalidPathCharacters(value)) return undefined;
 
   try {
+    if (URL.canParse(value) && new URL(value).protocol === "kent:") {
+      return { kind: "session", url: value };
+    }
     const absolutePath = value.startsWith("/");
     return absoluteFileTarget(value, absolutePath);
   } catch {

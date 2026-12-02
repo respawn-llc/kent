@@ -13,7 +13,7 @@ export const chatSettingsEnglish = {
   },
   toParentChat: "To parent chat",
   copied: "Copied to clipboard",
-  clickToCopy: "Click to copy",
+  copySessionLink: "Copy session link",
   copyFailed: "Could not copy Session ID",
   errors: {
     sessionNotFound: "This Session no longer exists.",

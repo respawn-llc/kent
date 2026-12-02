@@ -65,6 +65,7 @@ export type AttachedProjectDescriptorCall<Method extends DescMethod> = Readonly<
 }>;
 
 export type RpcTransport = Readonly<{
+  attachSession(target: SessionAttachmentTarget): Promise<SessionAttachment>;
   callDescriptorAttachedSession<Method extends DescMethod>(
     target: SessionAttachmentTarget,
     method: Method,

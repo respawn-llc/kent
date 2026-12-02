@@ -45,6 +45,14 @@ describe("Markdown link targets", () => {
     },
   );
 
+  it.each(["kent://session/7cb6142f-40ee-4a68-a65c-dc8f0ca1e78f", "kent://session/not-a-uuid"])(
+    "keeps Session links as in-app candidates: %s",
+    (url) => {
+      expect(markdownLinkTarget(url)).toEqual({ kind: "session", url });
+      expect(safeExternalUrl(url)).toBeUndefined();
+    },
+  );
+
   it.each([
     undefined,
     "",

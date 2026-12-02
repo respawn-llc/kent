@@ -6,6 +6,7 @@ import { errorMessage } from "@/api";
 import type { ChatDestinationOpening } from "./ChatDestinationViewModel";
 import {
   ChatRuntimeProvider,
+  useAppNavigation,
   useAppServices,
   useChatRuntimePresentation,
   useStatusController,
@@ -54,6 +55,7 @@ function ChatDestinationContent(
   const { target, settings, composer } = destination;
   useBlocker({ enableBeforeUnload: false, shouldBlockFn: async () => !(await composer.flushDraft()) });
   const { api, logger } = useAppServices();
+  const appNavigation = useAppNavigation();
   const openingVisible = useDelayedAppearance();
   const openingPending =
     destination.workspaceUnresolved || !("settingsChip" in settings) || composer.draft.kind === "loading";
@@ -75,6 +77,7 @@ function ChatDestinationContent(
         openingVisible={openingVisible}
         navigation={props.navigation}
         onPopOutCreated={props.onPopOutCreated}
+        onSessionLink={appNavigation.openSessionLink}
       />
     </ChatRuntimeProvider>
   );
@@ -86,12 +89,14 @@ function ChatDestinationShell({
   openingVisible,
   navigation,
   onPopOutCreated,
+  onSessionLink,
 }: Readonly<{
   destination: ReturnType<typeof useChatDestination>;
   chips: ReactNode;
   openingVisible: boolean;
   navigation: ChatDestinationNavigation;
   onPopOutCreated: ((projectID: string) => Promise<void>) | undefined;
+  onSessionLink: (url: string) => Promise<void>;
 }>) {
   const { sessionName, goal, mainView, activeProcessCount } = useChatRuntimePresentation();
   const { t } = useTranslation();
@@ -168,6 +173,7 @@ function ChatDestinationShell({
             effectiveWorkdir={executionTarget?.effectiveWorkdir ?? null}
             bottomInset={bottomInset}
             openingVisible={openingVisible}
+            onSessionLink={onSessionLink}
             edit={{
               onEdit: (item) => {
                 edit.activate({

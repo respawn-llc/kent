@@ -13,6 +13,8 @@ pub enum Destination {
         project_id: String,
         session_id: String,
     },
+    #[serde(rename = "sessionLink", rename_all = "camelCase")]
+    SessionLink { url: String },
     #[serde(rename = "taskDetail", rename_all = "camelCase")]
     TaskDetail { task_id: String },
 }
@@ -188,6 +190,11 @@ pub async fn open_main_window(
     destination: Option<Destination>,
 ) -> Result<(), String> {
     open(&app, destination.map(Request::Navigation))
+}
+
+pub fn activate_from_os(app: &tauri::AppHandle, url: Option<String>) -> Result<(), String> {
+    let request = url.map(|url| Request::Navigation(Destination::SessionLink { url }));
+    open(app, request)
 }
 
 enum Request {

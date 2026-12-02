@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import { BoardRoute } from "@/features/board";
 import { ChatDestination } from "@/features/chat";
 import { createProjectTasksViewMemory, HomeRoute, ProjectTasksSurface } from "@/features/home";
-import { StartupGate } from "@/features/startup";
+import { StartupGate, type StartupStatus } from "@/features/startup";
 import { StandaloneTaskRoute } from "@/features/task-detail";
 import { LoadingState } from "@/ui";
 import { SettingsDestination } from "@/features/settings";
@@ -28,6 +28,7 @@ import {
 } from "@/app-facade";
 import { RouteTransitionFrame } from "./RouteTransitionFrame";
 import { useWindowChromeTitle } from "@/app-facade";
+import { MainWindowNavigation } from "./MainWindowNavigation";
 
 const LazyWorkflowEditorRoute = lazy(async () => {
   const module = await import("@/features/workflow-editor");
@@ -53,6 +54,7 @@ let routeRestoreCheckedFallback = false;
 
 export function RootRoute() {
   const pathname = useLocation({ select: (location) => location.pathname });
+  const { nativeBridge } = useAppServices();
   const isNativeDialogWindow = pathname.startsWith("/native-dialog/");
   if (isNativeDialogWindow) {
     return (
@@ -61,11 +63,14 @@ export function RootRoute() {
       </StartupGate>
     );
   }
+  const persistentChildren = nativeBridge.app.isMainWindow()
+    ? (startupStatus: StartupStatus) => <MainWindowNavigation startupStatus={startupStatus} />
+    : undefined;
 
   return (
     <AppChrome>
       <RoutePersistence />
-      <StartupGate>
+      <StartupGate {...(persistentChildren === undefined ? {} : { persistentChildren })}>
         <RouteTransitionFrame />
       </StartupGate>
     </AppChrome>

@@ -53,6 +53,49 @@ func TestLiveControlSubcommandPreservesHeadlessControlVerbPrompts(t *testing.T) 
 	}
 }
 
+func TestRunCommandsRejectMalformedLinksOnlyInSelectorPositions(t *testing.T) {
+	t.Setenv(sessionenv.SessionIDEnv, "")
+	previousSteer, previousStop, previousPrompt := runLiveSteerApp, runLiveStopApp, runPromptApp
+	t.Cleanup(func() {
+		runLiveSteerApp, runLiveStopApp, runPromptApp = previousSteer, previousStop, previousPrompt
+	})
+	steers, stops, prompts := 0, 0, 0
+	runLiveSteerApp = func(context.Context, app.Options, runtimeids.SessionSelector, string) (*runtimepb.LiveSteerSuccess, error) {
+		steers++
+		return &runtimepb.LiveSteerSuccess{}, nil
+	}
+	runLiveStopApp = func(context.Context, app.Options, runtimeids.SessionSelector) (*runtimepb.LiveStopSuccess, error) {
+		stops++
+		return &runtimepb.LiveStopSuccess{}, nil
+	}
+	runPromptApp = func(context.Context, app.Options, string, time.Duration, serverapi.RunPromptProgressSink) (app.RunPromptResult, error) {
+		prompts++
+		return app.RunPromptResult{}, nil
+	}
+
+	for _, input := range []struct {
+		args []string
+	}{
+		{args: []string{"stop", "kent://session/not-a-uuid"}},
+		{args: []string{"steer", "kent://session/not-a-uuid", "continue"}},
+	} {
+		if code := runSubcommand(input.args); code != 2 {
+			t.Fatalf("malformed selector %v exit = %d, want 2", input.args, code)
+		}
+	}
+	for _, args := range [][]string{
+		{"stop", "kent://session/not-a-uuid", "because the link is invalid"},
+		{"--", "stop", "kent://session/not-a-uuid"},
+	} {
+		if code := runSubcommand(args); code != 0 {
+			t.Fatalf("prompt %v exit = %d, want 0", args, code)
+		}
+	}
+	if steers != 0 || stops != 0 || prompts != 2 {
+		t.Fatalf("dispatch counts: steer=%d stop=%d prompt=%d", steers, stops, prompts)
+	}
+}
+
 func TestRunSteerAndStopRouteNumericSelectorsBeforePromptLaunch(t *testing.T) {
 	t.Setenv(sessionenv.SessionIDEnv, "")
 	previousSteer, previousStop, previousPrompt := runLiveSteerApp, runLiveStopApp, runPromptApp

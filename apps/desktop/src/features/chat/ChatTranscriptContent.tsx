@@ -24,12 +24,14 @@ export function ChatTranscriptContent({
   bottomInset,
   target,
   effectiveWorkdir,
+  onSessionLink,
 }: Readonly<{
   edit: ChatMessageEditControl;
   openingVisible: boolean;
   bottomInset: number;
   target: ChatSessionTarget | null;
   effectiveWorkdir: string | null;
+  onSessionLink: (url: string) => void;
 }>) {
   const snapshot = useOptionalChatRuntimeSnapshot();
   const { composer } = useComposerSurface();
@@ -43,9 +45,9 @@ export function ChatTranscriptContent({
         .filter((input) => input.placement === "bubble")
         .map((input) => ({
           inputID: input.inputID.toJSONValue(),
-          content: <ChatUserMessage preview={input} />,
+          content: <ChatUserMessage onSessionLink={onSessionLink} preview={input} />,
         })),
-    [composer.outgoing],
+    [composer.outgoing, onSessionLink],
   );
   return (
     <ChatTranscriptTail
@@ -54,9 +56,21 @@ export function ChatTranscriptContent({
       estimateSize={estimateSize}
       localMessages={localMessages}
       slots={{
-        user: (item) => <ChatUserMessage item={item} {...neighbors.get(item.key)} edit={editControl} />,
+        user: (item) => (
+          <ChatUserMessage
+            item={item}
+            {...neighbors.get(item.key)}
+            edit={editControl}
+            onSessionLink={onSessionLink}
+          />
+        ),
         assistant: (item, enter) => (
-          <ChatAssistantMessage item={item} enter={enter} {...neighbors.get(item.key)} />
+          <ChatAssistantMessage
+            item={item}
+            enter={enter}
+            {...neighbors.get(item.key)}
+            onSessionLink={onSessionLink}
+          />
         ),
         tool: (item) => {
           if (target === null) throw new Error("Transcript tool requires a Session.");

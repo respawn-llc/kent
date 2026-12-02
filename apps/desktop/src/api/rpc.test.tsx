@@ -237,6 +237,45 @@ describe("RpcWebSocketTransport", () => {
     expect(socket.readyState).toBe(MockWebSocket.CLOSED);
   });
 
+  it("resolves Session attachment on its own short-lived socket", async () => {
+    const transport = createRpcTransport("ws://127.0.0.1:53082/rpc");
+    const sessionID = "33333333-3333-4333-8333-333333333333";
+    const attachment = transport.attachSession({ sessionID });
+    const socket = sockets[0] ?? failTest("Session attachment socket missing");
+
+    await setupMockSocket(socket);
+    expect(descriptorOperation(socket, 1)).toBe(operationName(ConnectionService.method.attachSession));
+    binaryAck(socket, 1, ConnectionService.method.attachSession, {
+      result: create(AttachSessionResultSchema, {
+        outcome: {
+          case: "success",
+          value: {
+            attachment: {
+              case: "session",
+              value: {
+                projectId: "linked-project",
+                workspaceId: "workspace-2",
+                workspaceRoot: "/workspace-2",
+                sessionId: sessionID,
+                reattachCapability: "discarded-capability",
+              },
+            },
+          },
+        },
+      }),
+    });
+
+    expect(attachment).resolves.toEqual({
+      projectID: "linked-project",
+      sessionID,
+      workspaceID: "workspace-2",
+      workspaceRoot: "/workspace-2",
+    });
+    expect(socket.sent).toHaveLength(2);
+    expect(socket.readyState).toBe(MockWebSocket.CLOSED);
+    expect(sockets).toHaveLength(1);
+  });
+
   it("cancels a viewed-image source call and closes its dedicated Session socket", async () => {
     const sessionID = "123e4567-e89b-42d3-a456-426614174000";
     const transport = createRpcTransport("ws://127.0.0.1:53082/rpc");

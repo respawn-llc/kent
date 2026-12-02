@@ -17,6 +17,7 @@ import {
   type MessageShape,
   type MessageValidType,
 } from "@app/server-api-contract";
+import { ConnectionService } from "@app/server-api-contract/gen/kent/api/connection/connection_pb";
 import { ProjectAvailability } from "@app/server-api-contract/gen/kent/api/project/project_pb";
 import {
   BranchCleanupOutcomeKind,
@@ -45,9 +46,11 @@ import {
   type DescriptorSubscriptionInput,
   type AttachedProjectDescriptorCall,
   type ProjectAttachment,
+  type SessionAttachment,
   type RpcDedicatedCallOptions,
   type RpcSubscription,
 } from "@/api/composition";
+import { RpcError } from "@/api";
 
 export { worktreeCommandFixture, worktreeCommandFixtureRoutes } from "./worktreeCommandFixtures";
 export { StreamFailureCode } from "@app/server-api-contract/gen/kent/api/shared/foundation_pb";
@@ -365,6 +368,39 @@ export class FakeRpcTransport implements RpcTransport {
         this.#descriptorSubscriptionRoutes.set(operationName(route.subscriptionDescriptor), route);
       } else {
         this.#descriptorRoutes.set(operationName(route.descriptor), route);
+      }
+    }
+  }
+
+  async attachSession(target: Readonly<{ sessionID: string }>): Promise<SessionAttachment> {
+    const method = ConnectionService.method.attachSession;
+    const result = await this.callDescriptor(
+      method,
+      create(method.input, {
+        sessionId: { value: { case: "sessionId", value: target.sessionID } },
+      }),
+    );
+    switch (result.outcome.case) {
+      case "error":
+        throw new RpcError({
+          code: result.outcome.value.code,
+          message: `${operationName(method)} failed with code ${result.outcome.value.code}.`,
+          method: operationName(method),
+          data: result.outcome.value,
+        });
+      case undefined:
+        throw new Error(`${operationName(method)} returned no outcome.`);
+      case "success": {
+        const attachment = result.outcome.value.attachment;
+        if (attachment.case !== "session") {
+          throw new Error("Session attachment returned an unexpected attachment arm.");
+        }
+        return {
+          projectID: attachment.value.projectId,
+          workspaceID: attachment.value.workspaceId,
+          workspaceRoot: attachment.value.workspaceRoot,
+          sessionID: attachment.value.sessionId,
+        };
       }
     }
   }

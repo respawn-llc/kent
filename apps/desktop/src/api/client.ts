@@ -9,6 +9,7 @@ import {
   type Readiness,
 } from "@app/server-api-contract/gen/kent/api/server/server_pb";
 import type { ApiService, ApiSubscription } from "./apiService";
+import { resolveSessionLink as resolveLinkedSession } from "./clientSessionLink";
 import type { ChatApi } from "./chat";
 import type { ProcessScope } from "./processes";
 import { createChatApi } from "./chat";
@@ -136,6 +137,8 @@ export class ApiClient implements ApiService {
     );
     return projectReadiness(success.readiness);
   }
+
+  resolveSessionLink = async (sessionID: string) => resolveLinkedSession(this.#transport, sessionID);
 
   async listProjects(pageToken: string | null): Promise<ProjectPage> {
     return project.listProjectHome(this.#transport, pageToken);

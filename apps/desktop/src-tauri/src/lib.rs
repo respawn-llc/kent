@@ -9,6 +9,8 @@ use std::sync::{
 };
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
+#[cfg(target_os = "macos")]
+use tauri_plugin_deep_link::DeepLinkExt;
 
 mod clipboard;
 mod main_window;
@@ -649,9 +651,17 @@ pub fn run() {
         context
     };
     let builder = tauri::Builder::default();
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+        let url = session_link_argument(args.into_iter().skip(1));
+        if let Err(error) = main_window::activate_from_os(app, url) {
+            eprintln!("Open main window from second launch failed: {error}");
+        }
+    }));
     #[cfg(target_os = "linux")]
     let builder = builder.plugin(speech_linux::init());
     builder
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -682,6 +692,19 @@ pub fn run() {
             app.manage(owner);
             app.manage(launch);
             main_window::create(app.handle()).map_err(std::io::Error::other)?;
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
+            if let Some(url) = session_link_argument(std::env::args().skip(1)) {
+                main_window::activate_from_os(app.handle(), Some(url))
+                    .map_err(std::io::Error::other)?;
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(urls) = app
+                .deep_link()
+                .get_current()
+                .map_err(std::io::Error::other)?
+            {
+                open_mac_session_link(app.handle(), urls);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -728,6 +751,10 @@ pub fn run() {
         .expect("error while building the desktop application")
         .run(|app, event| {
             #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = &event {
+                open_mac_session_link(app, urls.clone());
+            }
+            #[cfg(target_os = "macos")]
             if matches!(event, tauri::RunEvent::Reopen { .. }) {
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
@@ -738,6 +765,32 @@ pub fn run() {
             }
             let _ = (app, event);
         });
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn session_link_argument(arguments: impl IntoIterator<Item = String>) -> Option<String> {
+    arguments
+        .into_iter()
+        .filter_map(|argument| {
+            let url = tauri::Url::parse(&argument).ok()?;
+            (url.scheme() == "kent").then_some(argument)
+        })
+        .last()
+}
+
+#[cfg(target_os = "macos")]
+fn open_mac_session_link(app: &tauri::AppHandle, urls: Vec<tauri::Url>) {
+    let Some(url) = urls
+        .into_iter()
+        .filter(|url| url.scheme() == "kent")
+        .map(|url| url.to_string())
+        .last()
+    else {
+        return;
+    };
+    if let Err(error) = main_window::activate_from_os(app, Some(url)) {
+        eprintln!("Open Session link from macOS failed: {error}");
+    }
 }
 
 // clean_path performs the lexical normalization Go's filepath.Clean applies:

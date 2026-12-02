@@ -135,6 +135,18 @@ class RpcWebSocketTransport implements RpcTransport {
     );
   }
 
+  async attachSession(target: SessionAttachmentTarget): Promise<SessionAttachment> {
+    const sessionID = target.sessionID.trim();
+    if (sessionID.length === 0) {
+      throw new TransportError("Session attachment requires a Session ID.");
+    }
+    return this.#withDedicatedSocket(
+      undefined,
+      async (_socket, _requestOptions, attachment) => requireSessionAttachment(attachment, { sessionID }),
+      { sessionID },
+    );
+  }
+
   async #withDedicatedSocket<Result>(
     options: RpcDedicatedCallOptions | undefined,
     run: (

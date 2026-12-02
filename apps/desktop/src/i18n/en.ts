@@ -94,6 +94,11 @@ export const englishResources = {
       continue: "Continue",
       confirm: "Confirm",
       retry: "Try again",
+      sessionLink: {
+        invalid: "This Session link is malformed.",
+        opening: "Opening Session…",
+        unavailable: "Session not found or unavailable",
+      },
       collapse: "Collapse",
       expand: "Expand",
       attention: {

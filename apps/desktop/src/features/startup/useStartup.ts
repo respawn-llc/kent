@@ -30,6 +30,7 @@ type StartupState =
   | Readonly<{ kind: "error"; titleKey: string; body: string; details: string | null }>;
 
 export type StartupViewModel = ReturnType<typeof useStartup>;
+export type StartupStatus = StartupViewModel["kind"];
 
 export function useStartup() {
   const services = useAppServices();

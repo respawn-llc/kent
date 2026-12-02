@@ -20,6 +20,10 @@ A specially configured inference role that performs one model Step and returns i
 
 A positive incrementing number used to address a Session in CLI commands and agent-facing output. It is unique within a Kent persistence root and is never reassigned after deletion. The Session's UUID is its authoritative identity.
 
+### Session link
+
+A URL that addresses an existing Session by its full UUID. See [Session links](desktop-chat.md#session-links) for the accepted format.
+
 ## Workflow
 
 ### Task

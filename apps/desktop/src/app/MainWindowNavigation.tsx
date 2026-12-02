@@ -1,5 +1,5 @@
-import { useMemo } from "react";
-import { useAtomSuspense } from "@effect/atom-react";
+import { useEffect, useMemo, useRef } from "react";
+import { useAtomSet, useAtomSuspense } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
@@ -9,12 +9,16 @@ import { errorMessage } from "@/api";
 import { useAppNavigation, useAppServices, useStatusController } from "@/app-facade";
 import { useStableCallback } from "@/ui";
 import type { NativeMainNavigation } from "@app/native-bridge";
+import type { StartupStatus } from "@/features/startup";
 
-export function MainWindowNavigation() {
+type SessionLinkNavigation = Extract<NativeMainNavigation, { kind: "sessionLink" }>;
+
+export function MainWindowNavigation({ startupStatus }: Readonly<{ startupStatus: StartupStatus }>) {
   const { nativeBridge, logger } = useAppServices();
   const navigation = useAppNavigation();
   const { push } = useStatusController();
   const { t } = useTranslation();
+  const deferredSessionLink = useRef<SessionLinkNavigation | null>(null);
   const reportFailure = useStableCallback((error: unknown) => {
     push({
       id: "main-window-navigation-error",
@@ -25,6 +29,15 @@ export function MainWindowNavigation() {
   });
   const handle = useStableCallback(async (destination: NativeMainNavigation) => {
     await nativeBridge.window.focusMain();
+    if (destination.kind === "sessionLink") {
+      if (startupStatus === "loading") {
+        deferredSessionLink.current = destination;
+        return;
+      }
+      if (startupStatus !== "ready") return;
+      await navigation.openSessionLink(destination.url);
+      return;
+    }
     if (destination.kind === "home") {
       await navigation.openHome();
     } else if (destination.kind === "sessionChat") {
@@ -67,7 +80,14 @@ export function MainWindowNavigation() {
     );
     return { action, requests };
   }, [nativeBridge.window, logger, handle, reportFailure]);
+  const dispatch = useAtomSet(model.action);
   useAtomSuspense(model.action);
   useAtomSuspense(model.requests);
+  useEffect(() => {
+    if (startupStatus === "loading") return;
+    const destination = deferredSessionLink.current;
+    deferredSessionLink.current = null;
+    if (startupStatus === "ready" && destination !== null) dispatch(destination);
+  }, [dispatch, startupStatus]);
   return null;
 }

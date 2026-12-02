@@ -3,6 +3,7 @@ package runtimeids
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -43,7 +44,16 @@ type InvalidSessionShortIDError struct{ Cause error }
 func (e *InvalidSessionShortIDError) Error() string { return e.Cause.Error() }
 func (e *InvalidSessionShortIDError) Unwrap() error { return e.Cause }
 
+type InvalidSessionLinkError struct{ Cause error }
+
+func (e *InvalidSessionLinkError) Error() string { return e.Cause.Error() }
+func (e *InvalidSessionLinkError) Unwrap() error { return e.Cause }
+
 func ParseSessionSelector(raw string) (SessionSelector, error) {
+	if id, isLink, err := parseSessionLink(raw); isLink {
+		return id, err
+	}
+
 	value, parseErr := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
 	if parseErr == nil || errors.Is(parseErr, strconv.ErrRange) {
 		if parseErr != nil {
@@ -65,6 +75,35 @@ func ParseSessionSelector(raw string) (SessionSelector, error) {
 		return nil, err
 	}
 	return id, nil
+}
+
+func parseSessionLink(raw string) (SessionID, bool, error) {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		trimmed := strings.TrimSpace(raw)
+		scheme, _, hasScheme := strings.Cut(trimmed, ":")
+		if hasScheme && strings.EqualFold(scheme, "kent") {
+			return SessionID{}, true, &InvalidSessionLinkError{Cause: fmt.Errorf("invalid Session link: %w", err)}
+		}
+		return SessionID{}, false, nil
+	}
+	if !strings.EqualFold(parsed.Scheme, "kent") {
+		return SessionID{}, false, nil
+	}
+	if parsed.Scheme != "kent" || parsed.Host != "session" || parsed.User != nil ||
+		parsed.Opaque != "" || parsed.RawQuery != "" || parsed.ForceQuery ||
+		parsed.Fragment != "" || parsed.RawFragment != "" || parsed.RawPath != "" {
+		return SessionID{}, true, &InvalidSessionLinkError{Cause: fmt.Errorf("invalid Session link")}
+	}
+
+	id, err := ParseSessionID(strings.TrimPrefix(parsed.Path, "/"))
+	if err != nil || parsed.Path != "/"+id.String() || raw != "kent://session/"+id.String() {
+		if err == nil {
+			err = fmt.Errorf("Session link must use its canonical URL form")
+		}
+		return SessionID{}, true, &InvalidSessionLinkError{Cause: fmt.Errorf("invalid Session link: %w", err)}
+	}
+	return id, true, nil
 }
 
 // SessionIdentity is a read projection; the optional number is owned by metadata.
