@@ -368,11 +368,11 @@ describe("Desktop Chat read client", () => {
     ]);
     const client = new ApiClient(transport, unexpectedProjectOverflow);
 
-    await expect(client.chat.getGoal(target)).resolves.toEqual({
+    expect(await client.chat.getGoal(target)).toEqual({
       goal: { id: sessionID, objective: "ship", status: "active", createdAt: now, updatedAt: now },
       availability: "available",
     });
-    await expect(client.chat.pauseGoal(target)).resolves.toEqual({
+    expect(await client.chat.pauseGoal(target)).toEqual({
       kind: "authoritative_goal",
       fact: {
         goal: {
@@ -393,7 +393,9 @@ describe("Desktop Chat read client", () => {
       onComplete: () => undefined,
       onError: (error) => observationErrors.push(error),
     });
-    await waitFor(() => expect(transport.descriptorSubscriptions).toContain(R.GoalService.method.observe));
+    await waitFor(() => {
+      expect(transport.descriptorSubscriptions).toContain(R.GoalService.method.observe);
+    });
     transport.emitDescriptor(
       R.GoalService.method.observe,
       R.GoalService.method.observation,
@@ -403,21 +405,23 @@ describe("Desktop Chat read client", () => {
         status: { availability: R.GoalAvailability.AVAILABLE },
       }),
     );
-    await waitFor(() =>
+    await waitFor(() => {
       expect(observations).toEqual([
         {
           sequence: 1,
           kind: "hydration",
           fact: { goal: null, availability: "available" },
         },
-      ]),
-    );
+      ]);
+    });
     transport.failDescriptor(
       R.GoalService.method.observe,
       new RpcError({ code: "internal_failure", message: "Session unavailable", method: "goal.observe" }),
     );
     transport.failDescriptor(R.GoalService.method.observe, new TransportError("Subscription socket closed."));
-    await waitFor(() => expect(observationErrors).toHaveLength(2));
+    await waitFor(() => {
+      expect(observationErrors).toHaveLength(2);
+    });
     expect(observationErrors[0]).toBeInstanceOf(RpcError);
     expect(observationErrors[1]).toBeInstanceOf(TransportError);
     goalObservation.close();
