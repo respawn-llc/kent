@@ -1,0 +1,53 @@
+{
+  "default-configuration": "Release",
+  "configurations": ["Debug", "Release"],
+  "localizations": {
+    "development": "en",
+    "supported": ["Base"]
+  },
+  "files": [
+    { "path": "KentApp.swift", "target-membership": ["Kent/compile-sources"] },
+    { "path": "Kent.xcconfig" },
+    { "path": "Info.plist" },
+    { "path": "../../assets/apple/Kent.icon", "target-membership": ["Kent/resources"] },
+    {
+      "kind": "group",
+      "name": "Products",
+      "children": [
+        { "path": "<PRODUCTS>/Kent.app", "id": "AA0000000000000000000002", "type": "wrapper.application", "index": false }
+      ]
+    }
+  ],
+  "targets": [
+    {
+      "name": "Kent",
+      "id": "AA000000000000000000000B",
+      "product": "Products/Kent.app",
+      "product-type": "application",
+      "specialized-configurations": [
+        { "name": "Debug", "file": "Kent.xcconfig" },
+        { "name": "Release", "file": "Kent.xcconfig" }
+      ],
+      "build-phases": [
+        {
+          "kind": "script",
+          "name": "Build and embed KentShared",
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": [
+            "set -eu",
+            "cd \"$SRCROOT/..\"",
+            "./gradlew :shared:embedAndSignAppleFrameworkForXcode",
+            ""
+          ]
+        },
+        "compile-sources",
+        "frameworks",
+        "resources"
+      ],
+      "build-settings": {
+        "SWIFT_OPTIMIZATION_LEVEL[config=Debug]": "-Onone"
+      }
+    }
+  ]
+}
