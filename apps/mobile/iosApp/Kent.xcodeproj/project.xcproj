@@ -53,7 +53,6 @@
       "build-settings": {
         "CLANG_ENABLE_OBJC_WEAK": "YES",
         "INFOPLIST_KEY_LSApplicationCategoryType": "public.app-category.developer-tools",
-        "INFOPLIST_KEY_UILaunchScreen_Generation": "YES",
         "INFOPLIST_KEY_UIStatusBarHidden": "YES",
         "INFOPLIST_KEY_UISupportedInterfaceOrientations": "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown",
         "SWIFT_OPTIMIZATION_LEVEL[config=Debug]": "-Onone",

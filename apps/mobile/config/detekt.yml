@@ -195,8 +195,10 @@ style:
   ForbiddenAnnotation:
     active: true
     annotations:
-    - reason: it is a java annotation. Use `Suppress` instead.
+    - reason: Fix the underlying violation instead of suppressing it.
       value: java.lang.SuppressWarnings
+    - reason: Fix the underlying violation instead of suppressing it.
+      value: kotlin.Suppress
     - reason: it is a java annotation. Use `kotlin.Deprecated` instead.
       value: java.lang.Deprecated
     - reason: it is a java annotation. Use `kotlin.annotation.MustBeDocumented` instead.
