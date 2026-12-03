@@ -3,7 +3,6 @@ package app
 import (
 	"fmt"
 
-	"core/cli/tui/transcriptrender"
 	"core/shared/authmodel"
 	"core/shared/config"
 	"core/shared/llmerrors"
@@ -12,7 +11,7 @@ import (
 
 const runtimeAbortPreview = "Session Runtime stopped: a result could not be recorded or applied."
 
-func stepFailurePreview(failure *transcriptpb.StepFailure, links transcriptrender.MarkdownLinkPresentation) string {
+func stepFailurePreview(failure *transcriptpb.StepFailure) string {
 	if failure.GetDisposition() == transcriptpb.StepFailure_DISPOSITION_RUNTIME_ABORTED {
 		return runtimeAbortPreview
 	}
@@ -26,7 +25,7 @@ func stepFailurePreview(failure *transcriptpb.StepFailure, links transcriptrende
 		message = llmerrors.ConnectionsUnavailableRecoveryAction
 	case *transcriptpb.StepFailure_ProviderSelection:
 		message = llmerrors.ProviderSelectionRecoveryAction
-		if model := reason.ProviderSelection.GetModel(); model != "" {
+		if model := boundProgramStatusMessage(reason.ProviderSelection.GetModel()); model != "" {
 			message += fmt.Sprintf("; model %q", model)
 		}
 	case *transcriptpb.StepFailure_ProviderFailure:
@@ -35,17 +34,17 @@ func stepFailurePreview(failure *transcriptpb.StepFailure, links transcriptrende
 	if message == "" {
 		return ""
 	}
-	return boundProgramStatusMessage(notificationMarkdownPreview(message, links))
+	return boundProgramStatusMessage(terminalNotificationSingleLine(message))
 }
 
 func providerStepFailureMessage(failure *transcriptpb.StepProviderFailure) string {
 	switch failure.Reason {
 	case transcriptpb.StepProviderFailure_REASON_AUTHENTICATION:
 		if failure.ConnectionId != nil {
-			return llmerrors.NamedConnectionLoginAction(config.ConnectionID(*failure.ConnectionId))
+			return llmerrors.NamedConnectionLoginAction(config.ConnectionID(boundProgramStatusMessage(*failure.ConnectionId)))
 		}
 		provider := &llmerrors.ProviderAPIError{
-			ProviderID: failure.GetProviderId(),
+			ProviderID: boundProgramStatusMessage(failure.GetProviderId()),
 			Code:       llmerrors.UnifiedErrorCodeAuthentication,
 		}
 		if failure.HttpStatus != nil {

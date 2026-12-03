@@ -243,7 +243,7 @@ func TestAskCtrlCInterruptsRuntimeWithoutSubmittingPromptCancellation(t *testing
 	disableTransientStatusClearForTest(t)
 	control := &scriptedAskPromptControl{}
 	runtimeClient := &runtimeControlFakeClient{}
-	model := newProjectedTestUIModel(runtimeClient)
+	model := newProjectedStaticUIModel(withTestSessionServices(runtimeClient))
 	model.promptAnswers = newTranscriptPromptAnswerer(context.Background(), control)
 	model.setKnownSessionTarget(ongoingTestSessionID().String())
 	model.setRuntimeActivityBusyForTest(true)

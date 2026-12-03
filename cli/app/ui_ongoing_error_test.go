@@ -19,8 +19,7 @@ func TestProtocolMismatchAfterRestartKeepsTUIOpen(t *testing.T) {
 	for _, debug := range []bool{false, true} {
 		t.Run(fmt.Sprintf("debug=%t", debug), func(t *testing.T) {
 			controller := newNoopOngoingTranscriptController(&ongoingSurfaceSpy{}, ongoingTestFrameProvider)
-			m := newProjectedTestUIModel(&runtimeControlFakeClient{},
-				withUIOngoingTranscriptController(controller), WithUIDebug(debug))
+			m := newProjectedStaticUIModel(withUIOngoingTranscriptController(controller), WithUIDebug(debug))
 			mismatch := &client.ProtocolVersionMismatchError{}
 			err := fmt.Errorf("handshake: %w", mismatch)
 			m.setRuntimeDisconnected(true)
@@ -89,9 +88,7 @@ func TestOngoingTranscriptNonTransportOpenFailureExitsTUI(t *testing.T) {
 
 func TestOngoingTranscriptTransportOpenFailureKeepsTUIAndShowsDisconnect(t *testing.T) {
 	controller := newNoopOngoingTranscriptController(&ongoingSurfaceSpy{}, ongoingTestFrameProvider)
-	m := newProjectedTestUIModel(
-		&runtimeControlFakeClient{},
-		withUIOngoingTranscriptController(controller))
+	m := newProjectedStaticUIModel(withUIOngoingTranscriptController(controller))
 	err := &net.OpError{Err: errors.New("connection refused")}
 
 	cmd := m.handleOngoingTranscriptEvent(ongoingTranscriptEvent{Kind: ongoingTranscriptEventFailure, Err: err})
@@ -142,9 +139,7 @@ func TestDormantTranscriptReconnectReadsMainViewWithoutHydration(t *testing.T) {
 
 func TestRecoveredTranscriptHydrationClearsDisconnectStatusLine(t *testing.T) {
 	surface := &ongoingSurfaceSpy{}
-	m := newProjectedTestUIModel(
-		&runtimeControlFakeClient{},
-		WithUIOngoingSurface(ongoing.NewSurface(nil)))
+	m := newProjectedStaticUIModel(WithUIOngoingSurface(ongoing.NewSurface(nil)))
 	m.ongoingTranscript = newNoopOngoingTranscriptController(surface, m.ongoingFrameInput)
 	m.terminalGeometry = terminalGeometryKnown(80, 24)
 	m.setRuntimeDisconnected(true)
@@ -170,9 +165,7 @@ func TestRecoveredTranscriptHydrationClearsDisconnectStatusLine(t *testing.T) {
 
 func TestRejectedPostReconnectTranscriptMessageRetainsDisconnectStatus(t *testing.T) {
 	controller := newNoopOngoingTranscriptController(&ongoingSurfaceSpy{}, ongoingTestFrameProvider)
-	m := newProjectedTestUIModel(
-		&runtimeControlFakeClient{},
-		withUIOngoingTranscriptController(controller))
+	m := newProjectedStaticUIModel(withUIOngoingTranscriptController(controller))
 	m.setRuntimeDisconnected(true)
 
 	_ = m.handleOngoingTranscriptEvent(ongoingTranscriptEvent{

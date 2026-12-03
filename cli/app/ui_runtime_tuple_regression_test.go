@@ -232,6 +232,58 @@ func TestDormantBaselineReplacesPreviousSessionResultInSameComposer(t *testing.T
 	}
 }
 
+func TestDormantReplacementWaitsForCurrentSurfaceGeometry(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		surface    uiSurface
+		superseded bool
+	}{
+		{"Ongoing", uiSurfaceOngoingTranscript, false},
+		{"Detail", uiSurfaceTranscriptDetail, false},
+		{"superseded", uiSurfaceOngoingTranscript, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var raw bytes.Buffer
+			view := runtimeTupleTestView(1, runtimeTupleTestIdleActivity())
+			view.Activity.State = runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE
+			client := newTestSessionRuntimeClient(&countingSessionViewClient{view: view})
+			client.storeMainView(runtimeTupleTestView(1, runtimeTupleTestIdleActivity()))
+			view.Version.Sequence++
+			m := sizedTestUIModel(newProjectedTestUIModel(client, WithUIOngoingSurface(ongoing.NewSurface(&raw))), 80, 24)
+			defer m.Close()
+			m.activeSurface = test.surface
+			m.programStatus = &programStatusEmitter{output: newUITerminalOutput(&raw)}
+			m.setTurnStatus(uiTurnPresentation{state: uiTurnDone}, true)
+			finalizeUIUpdate(m, nil)
+			height := 3
+			if test.surface == uiSurfaceTranscriptDetail {
+				height = 9
+			}
+			m.Update(tea.WindowSizeMsg{Width: 80, Height: height})
+			replacement := &ongoingReplacementObservation{cutover: true}
+			m.ongoingRehydration.replacement = replacement
+			m.Update(m.readReplacementDormancy(replacement)())
+			var before programstatus.Decoder
+			before.Feed(raw.Bytes())
+			if before.Err != nil || len(before.Reports) != 1 || before.Reports[0].State != "done" {
+				t.Fatalf("undersized terminal replaced the settled report: %+v", before)
+			}
+			expected := 2
+			if test.superseded {
+				client.reads.(*countingSessionViewClient).view = runtimeTupleTestView(3, runtimeTupleTestRunningActivity())
+				m.Update(m.startRuntimeMainViewRefresh()())
+				expected = 1
+			}
+			m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+			var after programstatus.Decoder
+			after.Feed(raw.Bytes())
+			if after.Err != nil || len(after.Reports) != expected || (expected == 2 && after.Reports[1].State != "idle") {
+				t.Fatalf("usable terminal did not honor the current baseline: %+v", after)
+			}
+		})
+	}
+}
+
 func TestRuntimeMainViewRefreshCoalescesAndDrainsAfterCompletion(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -368,7 +420,7 @@ func TestMatchingOrderedRuntimeTupleReportsWorkingInEitherArrivalOrder(t *testin
 		t.Run(order, func(t *testing.T) {
 			client := newTestSessionRuntimeClient(&countingSessionViewClient{})
 			client.storeMainView(runtimeTupleTestView(9, runtimeTupleTestIdleActivity()))
-			m := newProjectedTestUIModel(client)
+			m := sizedTestUIModel(newProjectedTestUIModel(client), 80, 24)
 			var raw bytes.Buffer
 			m.programStatus = &programStatusEmitter{output: newUITerminalOutput(&raw)}
 			controller := newOngoingTranscriptController(&ongoingSurfaceSpy{}, m.ongoingFrameInput, client.admitTranscriptMessageState, m.applyPreparedTranscriptState)
@@ -411,7 +463,7 @@ func TestMatchingOrderedRuntimeTupleReportsWorkingInEitherArrivalOrder(t *testin
 func TestOrderedPromptResolutionRevealsTurnDespiteNewerUnaryIdle(t *testing.T) {
 	client := newTestSessionRuntimeClient(&countingSessionViewClient{})
 	client.storeMainView(runtimeTupleTestView(9, runtimeTupleTestIdleActivity()))
-	m := newProjectedTestUIModel(client)
+	m := sizedTestUIModel(newProjectedTestUIModel(client), 80, 24)
 	var raw bytes.Buffer
 	m.programStatus = &programStatusEmitter{output: newUITerminalOutput(&raw)}
 	controller := newOngoingTranscriptController(&ongoingSurfaceSpy{}, m.ongoingFrameInput, client.admitTranscriptMessageState, m.applyPreparedTranscriptState)

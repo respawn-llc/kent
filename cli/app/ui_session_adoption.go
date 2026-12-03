@@ -143,6 +143,9 @@ func (m *uiModel) installSessionObservation(wiring *runtimeWiring, plan sessionL
 	}
 	m.sessionRuntime = wiring.runtimeClient
 	m.eventDispatcher = wiring.eventDispatcher
+	if m.observationScope != nil {
+		m.eventDispatcher.observationDone = m.observationScope.Done()
+	}
 	m.eventDispatcher.lifecycleHookIssues = wiring.lifecycleHookIssues
 	m.eventDispatcher.lifecycleHookDone = wiring.lifecycleHookDone
 	if wiring.attentionNotifications != nil {
@@ -184,7 +187,8 @@ func (m *uiModel) startSessionObservationLoads() tea.Cmd {
 	}
 	return tea.Batch(
 		m.reconcileSpinnerTicking(false),
-		m.eventDispatcher.wait(),
+		m.eventDispatcher.waitSideEvents(),
+		m.armTranscriptDispatch(),
 		waitRuntimeConnectionStateChange(m.runtimeConnectionEvents, m.observationScope),
 		m.loadPromptHistoryCmd(),
 		m.startRuntimeMainViewRefresh(),

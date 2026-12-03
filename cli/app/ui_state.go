@@ -176,6 +176,7 @@ type uiSessionTransitionFeatureState struct {
 	stopAttention                           func()
 	forcedLocalExit                         bool
 	fatalExitMessage                        *string
+	fatalExitWriteError                     error
 }
 
 type uiStatusFeatureState struct {

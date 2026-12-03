@@ -56,12 +56,20 @@ func (m *uiModel) offerDormantBaseline(replacement *ongoingReplacementObservatio
 	if replacement == nil || m.ongoingRehydration.replacement != replacement {
 		return
 	}
-	if !replacement.cutover {
-		replacement.dormantVersion = version
-		return
+	replacement.dormantVersion = version
+	if replacement.cutover {
+		m.dormantTurnBaseline = replacementDormantTurnBaseline
 	}
-	m.ongoingRehydration.replacement = nil
-	m.dormantTurnBaseline = replacementDormantTurnBaseline
+}
+
+func (m *uiModel) currentDormantReplacement() bool {
+	replacement := m.ongoingRehydration.replacement
+	if replacement == nil || !replacement.cutover || replacement.dormantVersion == nil || m.sessionRuntime == nil {
+		return false
+	}
+	canonical, ok := m.sessionRuntime.cachedMainView()
+	return ok && m.isDormantSessionView(canonical) &&
+		protoapi.ReadModelVersionsEqual(replacement.dormantVersion, canonical.Version)
 }
 
 func (s ongoingRehydrationState) resizeDue() bool {

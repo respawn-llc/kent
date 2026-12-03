@@ -14,7 +14,7 @@ func TestSessionWorkspaceIdentityChangeReopensMovedSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseSessionID: %v", err)
 	}
-	model := newProjectedClosedUIModel(&runtimeControlFakeClient{}, WithUISessionID(sessionID.String()))
+	model := newProjectedStaticUIModel(WithUISessionID(sessionID.String()))
 	identity := func(sequence uint64, workspaceID, root string) {
 		target := &worktreepb.SessionExecutionTarget{WorkspaceId: textutil.Value(workspaceID),
 			WorkspaceName:         workspaceID,

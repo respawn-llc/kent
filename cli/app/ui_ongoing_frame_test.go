@@ -250,11 +250,11 @@ func TestOngoingFrameInputIgnoresRuntimeMainViewCopiesOfTranscriptOwnedFacts(t *
 
 func TestOngoingFrameInputRendersAvailabilityOnlyGoalProjection(t *testing.T) {
 	availability := runtimepb.GoalAvailability_GOAL_AVAILABILITY_AVAILABLE
-	client := &runtimeControlFakeClient{
-		mainView: &runtimepb.MainView{
-			Session: &runtimepb.SessionView{},
-			Status: &runtimepb.Status{
-				Goal: &runtimepb.GoalView{Availability: &availability}}}}
+	client := newTestSessionRuntimeClient(&countingSessionViewClient{})
+	client.storeMainView(&runtimepb.MainView{
+		Session: &runtimepb.SessionView{SessionId: detailTestSessionID},
+		Status:  &runtimepb.Status{Goal: &runtimepb.GoalView{Availability: &availability}},
+	})
 	m := sizedTestUIModel(newProjectedTestUIModel(client), 48, 10)
 
 	m.ongoingFrameInput()
@@ -379,7 +379,7 @@ func ongoingScreenFromOutput(t *testing.T, size ongoing.Size, output []byte) ana
 }
 
 func TestOngoingFrameInputKeepsServerBackedQueuedStateTranscriptOwned(t *testing.T) {
-	m := sizedTestUIModel(newProjectedTestUIModel(&runtimeControlFakeClient{}), 48, 10)
+	m := sizedTestUIModel(newProjectedStaticUIModel(), 48, 10)
 	m.injectedQueue = []*injectedRuntimeQueueItem{{
 
 		Request: inputAdmissionRequest{QueueItemID: runtimeids.NewQueueItemID()},

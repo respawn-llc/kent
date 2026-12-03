@@ -120,7 +120,7 @@ func TestBusyEnterRoutesDirectWorktreeCommands(t *testing.T) {
 
 func TestBusyCatalogPromptCommandRemainsTypedRuntimeSubmission(t *testing.T) {
 	client := &runtimeControlFakeClient{}
-	model := newProjectedTestUIModel(client,
+	model := newProjectedStaticUIModel(withTestSessionServices(client),
 		WithUIPromptCommandCatalogEntries([]commands.PromptCommandCatalogEntry{{Name: "prompt:inspect", Preview: "Inspect"}}))
 	model.commandRegistry = commands.NewDefaultRegistryWithPromptCatalog(model.promptCatalogEntries)
 	model.setRuntimeActivityBusyForTest(true)
@@ -172,7 +172,7 @@ func TestBusyNavigationCommandsStartTheirExistingTransitions(t *testing.T) {
 
 func TestCompactionDispatchKeepsInputEditableWithoutLocalRuntimeBlocking(t *testing.T) {
 	client := &runtimeControlFakeClient{}
-	model := newProjectedTestUIModel(client)
+	model := newProjectedStaticUIModel(withTestSessionServices(client))
 	model.startupCmds = nil
 
 	if cmd := model.inputController().startCompaction("  /compact   tighten  summary  ", "tighten  summary"); cmd == nil {
@@ -187,7 +187,7 @@ func TestCompactionDispatchKeepsInputEditableWithoutLocalRuntimeBlocking(t *test
 		t.Fatalf("compaction admission = %+v", client.compactGuidance)
 	}
 	buttonClient := &runtimeControlFakeClient{}
-	_ = newProjectedTestUIModel(buttonClient).inputController().compactCmd("", nil)()
+	_ = newProjectedStaticUIModel(withTestSessionServices(buttonClient)).inputController().compactCmd("", nil)()
 	if buttonClient.compactGuidance != nil {
 		t.Fatalf("button compaction guidance = %v, want absent", buttonClient.compactGuidance)
 	}
@@ -215,7 +215,7 @@ func TestRejectedCompactionAtPendingWorkCapacityRestoresVerbatimInput(t *testing
 	client := &runtimeControlFakeClient{
 		err: serverapi.NewRuntimeCommandNotAcceptedError(&serverapi.PendingWorkCapacityError{}),
 	}
-	model := newProjectedTestUIModel(client)
+	model := newProjectedStaticUIModel(withTestSessionServices(client))
 	submittedText := "  /compact   preserve guidance  "
 
 	cmd := model.inputController().startCompaction(submittedText, "preserve guidance")

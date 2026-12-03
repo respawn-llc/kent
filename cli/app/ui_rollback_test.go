@@ -783,7 +783,7 @@ func detailTestRollbackUserRow(text, rollbackTargetID string) *transcriptpb.Comm
 func newRollbackTestModel(page *transcriptpb.Page) (*uiModel, *countingSessionViewClient) {
 	sessionViews := &countingSessionViewClient{page: page}
 	model := newSizedProjectedClosedUIModel(
-		&runtimeControlFakeClient{},
+		nil,
 		100,
 		20,
 		WithUISessionID(detailTestSessionID),

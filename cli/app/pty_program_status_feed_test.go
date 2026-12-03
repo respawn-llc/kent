@@ -21,6 +21,7 @@ import (
 	"core/internal/testharness/pty/programstatus"
 	"core/shared/config"
 	"core/shared/llmerrors"
+	attentionpb "core/shared/protoapi/gen/kent/api/attention"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 
@@ -31,6 +32,7 @@ import (
 )
 
 const programStatusFeedPTYEnv = "KENT_TEST_PTY_PROGRAM_STATUS_FEED"
+const programStatusFatalCaptureEnv = "KENT_TEST_PTY_PROGRAM_STATUS_FATAL_CAPTURE"
 
 func TestProgramStatusAdmittedTurnFinishesPTY(t *testing.T) {
 	reports := runProgramStatusFeedPTY(t, "finishes").Reports
@@ -71,7 +73,8 @@ func TestProgramStatusAdmittedTurnFinishesPTY(t *testing.T) {
 		t.Fatal("the transcript notice and Program Status did not offer the same connection recovery action")
 	}
 	selection := reports[6].Message
-	if selection == nil || !strings.HasPrefix(*selection, llmerrors.ProviderSelectionRecoveryAction) {
+	if selection == nil || !strings.HasPrefix(*selection, llmerrors.ProviderSelectionRecoveryAction) ||
+		!strings.Contains(*selection, "**𐍈**") || strings.Contains(*selection, "model tail") {
 		t.Fatalf("report lost leading provider selection guidance: %+v", reports[6])
 	}
 	reports[6].Message = nil
@@ -95,6 +98,19 @@ func TestProgramStatusFatalExitPTY(t *testing.T) {
 		last.Message == nil || !strings.Contains(*last.Message, "**𐍈 failed** input") ||
 		strings.Contains(*last.Message, "diagnostic tail") {
 		t.Fatalf("fatal exit report = %+v", last)
+	}
+}
+
+func TestProgramStatusUndersizeKeepsAttentionAndOrderedFinishesPTY(t *testing.T) {
+	decoded := runProgramStatusFeedPTY(t, "held-repaint")
+	var finishes []programstatus.Report
+	for _, report := range decoded.Reports {
+		if report.State == "done" || report.State == "error" {
+			finishes = append(finishes, report)
+		}
+	}
+	if len(finishes) != 3 || finishes[0].State != "done" || !finishes[0].Equal(finishes[1]) || finishes[2].State != "error" {
+		t.Fatalf("held finishes did not resume in feed order: %+v", finishes)
 	}
 }
 
@@ -167,12 +183,18 @@ func runProgramStatusFeedPTY(t *testing.T, scenario string) programstatus.Decode
 	ctx, cancel := context.WithTimeout(t.Context(), ptyFixtureTestTimeout)
 	defer cancel()
 	envVars := append(os.Environ(), env, programStatusFeedPTYEnv+"="+scenario, "TMUX=", "KITTY_WINDOW_ID=", "TERM_PROGRAM=")
-	if scenario == "repaint" || scenario == "active-repaint" {
+	size := pty.MustDimensions(24, 80)
+	diagnosticPath := filepath.Join(root, "fatal-output")
+	if scenario == "fatal" {
+		envVars = append(envVars, programStatusFatalCaptureEnv+"="+diagnosticPath)
+		size = pty.MustDimensions(3, 80)
+	}
+	if scenario == "repaint" || scenario == "active-repaint" || scenario == "held-repaint" {
 		envVars = append(envVars, "TERM_PROGRAM=ghostty")
 	}
 	session, err := driver.StartSession(driver.SessionSpec{
 		Path: ptyFixtureExecutable(t), Args: []string{appfixture.ProcessTestRunArgument},
-		Env: envVars, Dimensions: pty.MustDimensions(24, 80),
+		Env: envVars, Dimensions: size,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -201,8 +223,21 @@ func runProgramStatusFeedPTY(t *testing.T, scenario string) programstatus.Decode
 			for _, phase := range event.Analysis.PhaseEvents {
 				switch phase.Phase {
 				case pty.PhaseScenarioComplete:
+					if scenario == "fatal" {
+						continue
+					}
 					if !resizing {
 						resizing = true
+						size := pty.MustDimensions(28, 93)
+						if scenario == "held-repaint" {
+							size = pty.MustDimensions(3, 80)
+						}
+						if err := session.Enqueue(driver.SessionCommand{ID: uuid.New(), Kind: driver.SessionCommandResize, Dimensions: &size}); err != nil {
+							t.Fatal(err)
+						}
+					}
+				case pty.PhaseScenarioFinalApplied:
+					if scenario == "held-repaint" {
 						size := pty.MustDimensions(28, 93)
 						if err := session.Enqueue(driver.SessionCommand{ID: uuid.New(), Kind: driver.SessionCommandResize, Dimensions: &size}); err != nil {
 							t.Fatal(err)
@@ -212,7 +247,7 @@ func runProgramStatusFeedPTY(t *testing.T, scenario string) programstatus.Decode
 					if !quitting {
 						quitting = true
 						input := []byte{0x03}
-						if scenario == "active-repaint" || scenario == "active-replacement" {
+						if scenario == "active-repaint" || scenario == "active-replacement" || scenario == "held-repaint" {
 							input = []byte("/exit\r")
 						}
 						if err := session.Enqueue(driver.SessionCommand{ID: uuid.New(), Kind: driver.SessionCommandWrite, Bytes: input}); err != nil {
@@ -232,16 +267,47 @@ exited:
 		t.Fatalf("Program Status feed exit = %+v, %v\n%s", capture.ProcessExit, err, capture.Raw)
 	}
 	var decode programstatus.Decoder
-	if scenario == "fatal" {
-		output := bytes.ReplaceAll(capture.Raw, []byte("\r\n"), []byte("\n"))
-		before, _, ok := bytes.Cut(output, []byte(programStatusFatalDiagnostic))
-		if !ok {
-			t.Fatalf("full fatal diagnostic was not printed on exit (captured %d bytes, diagnostic head=%t, tail=%t)",
-				len(output), bytes.Contains(output, []byte("**𐍈 failed**")), bytes.Contains(output, []byte("diagnostic tail")))
+	if scenario == "held-repaint" {
+		analysis, err := checkpoint.Analyze(capture)
+		if err != nil {
+			t.Fatal(err)
 		}
-		decode.Feed(before)
-		if len(decode.Reports) == 0 || decode.Reports[len(decode.Reports)-1].State != "error" {
-			t.Fatal("fatal report was not delivered before the exit diagnostic")
+		notification := slices.IndexFunc(analysis.PhaseEvents, func(event checkpoint.PhaseEvent) bool {
+			return event.Phase == checkpoint.KindScenarioFinalApplied
+		})
+		if notification < 0 {
+			t.Fatal("no unfocused notification was requested at the small size")
+		}
+		var small programstatus.Decoder
+		small.Feed(capture.Raw[:analysis.PhaseEvents[notification].ByteRange.Start])
+		for _, report := range small.Reports {
+			if report.State == "done" || report.State == "error" {
+				t.Fatal("a finish was reported before the notification and enlargement")
+			}
+		}
+	}
+	if scenario == "fatal" {
+		diagnostic, err := os.ReadFile(diagnosticPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "ongoing transcript failed: open transcript subscription: " + programStatusFatalDiagnostic + "\n"
+		if string(diagnostic) != want {
+			t.Fatalf("exit writer did not print the complete fatal diagnostic: got %d bytes, want %d", len(diagnostic), len(want))
+		}
+		analysis, err := checkpoint.Analyze(capture)
+		if err != nil {
+			t.Fatal(err)
+		}
+		boundary := slices.IndexFunc(analysis.PhaseEvents, func(event checkpoint.PhaseEvent) bool {
+			return event.Phase == checkpoint.KindScenarioComplete
+		})
+		if boundary < 0 {
+			t.Fatal("exit reporter checkpoint was not captured")
+		}
+		decode.Feed(capture.Raw[:analysis.PhaseEvents[boundary].ByteRange.Start])
+		if len(decode.Reports) != 1 || decode.Reports[0].State != "error" {
+			t.Fatal("fatal report was not the sole report before the exit diagnostic at unusable size")
 		}
 		decode = programstatus.Decoder{}
 	}
@@ -281,6 +347,24 @@ type programStatusFeedPTY struct {
 	dormantView               *runtimepb.MainView
 	dormantReads              int
 	releaseResizeAfterRefresh bool
+	heldRepaint               *programStatusHeldRepaint
+}
+
+type programStatusHeldRepaint struct {
+	feed          chan ongoingTranscriptEvent
+	attention     chan sessionAttentionEvent
+	hydration     ongoingTranscriptEvent
+	finishes      []ongoingTranscriptEvent
+	attentionSent bool
+}
+
+type programStatusCheckpointNotifier struct{ terminal *checkpoint.Writer }
+
+func (programStatusCheckpointNotifier) Bell() {}
+func (n programStatusCheckpointNotifier) Notify(string) {
+	if err := n.terminal.Emit(checkpoint.KindScenarioFinalApplied, nil); err != nil {
+		panic(err)
+	}
 }
 
 const resizeReplacementUserText = "replacement hydration user row"
@@ -294,6 +378,30 @@ func configureProgramStatusFeedPTY(ctx context.Context, wiring *runtimeWiring, s
 	}
 	feed := &programStatusFeedPTY{resizeReopen: make(chan ongoing.RehydrateReason, 1)}
 	switch scenario {
+	case "held-repaint":
+		reconnect, _ := programStatusReconnectFeed(view)
+		hydration := reconnect[0]
+		step := hydration.Message.Event.GetHydration().RuntimeReadModelUpdate.Activity.ActiveStep
+		held := &programStatusHeldRepaint{
+			feed: make(chan ongoingTranscriptEvent, 3), attention: make(chan sessionAttentionEvent, 1),
+			hydration: hydration,
+		}
+		for i, status := range []transcriptpb.RunStatus{
+			transcriptpb.RunStatus_RUN_STATUS_COMPLETED, transcriptpb.RunStatus_RUN_STATUS_COMPLETED, transcriptpb.RunStatus_RUN_STATUS_FAILED,
+		} {
+			finish := programStatusFinishState(uuid.NewString(), step.ActiveKind, status)
+			if status == transcriptpb.RunStatus_RUN_STATUS_FAILED {
+				finish.FinishDetail = &transcriptpb.StepState_Failure{Failure: &transcriptpb.StepFailure{
+					Reason: &transcriptpb.StepFailure_InternalFailure{InternalFailure: &emptypb.Empty{}},
+				}}
+			}
+			held.finishes = append(held.finishes, programStatusTranscriptEvent(transcriptTestMessage(uint64(i+2), finish)))
+		}
+		feed.heldRepaint = held
+		wiring.attentionNotifications = nil
+		wiring.eventDispatcher.attentionEvents = held.attention
+		wiring.eventDispatcher.transcriptEvents = held.feed
+		return feed, nil
 	case "finishes":
 		feed.events = programStatusTurnFinishFeed(view)
 	case "fatal":
@@ -416,7 +524,7 @@ func programStatusTurnFinishFeed(view *runtimepb.MainView) []ongoingTranscriptEv
 	aggregateFailure.GetFailure().Reason = &transcriptpb.StepFailure_ConnectionsUnavailable{ConnectionsUnavailable: &emptypb.Empty{}}
 	selectionFailure := runtimeFailure(turn, nil)
 	selectionFailure.GetFailure().Reason = &transcriptpb.StepFailure_ProviderSelection{ProviderSelection: &transcriptpb.StepProviderSelectionFailure{
-		Model: proto.String(strings.Repeat("𐍈model\n", 1200)),
+		Model: proto.String("**𐍈**\x1b" + strings.Repeat("𐍈model\n", 1200) + "model tail"),
 	}}
 	version := proto.CloneOf(view.Version)
 	version.Sequence++
@@ -489,6 +597,36 @@ func (f *programStatusFeedPTY) after(msg tea.Msg, terminal *checkpoint.Writer, m
 		return nil
 	}
 	app := model.(*uiModel)
+	if held := f.heldRepaint; held != nil {
+		switch value := msg.(type) {
+		case tea.WindowSizeMsg:
+			if !f.started {
+				f.started = true
+				app.turnQueueHook = newTurnQueueHooks(newBellHooks(programStatusCheckpointNotifier{terminal}, nil), nil)
+				held.feed <- held.hydration
+			} else if value.Height == 3 && !f.resizeRequested {
+				f.resizeRequested = true
+				for _, finish := range held.finishes {
+					held.feed <- finish
+				}
+			}
+		case uiDispatchedEventMsg:
+			switch value.event.Message.GetSequence() {
+			case 1:
+				if err := terminal.Emit(checkpoint.KindScenarioComplete, nil); err != nil {
+					panic(err)
+				}
+			case 2:
+				if !held.attentionSent {
+					held.attentionSent = true
+					held.attention <- sessionAttentionEvent{turnEnd: &attentionpb.SessionTurnEnd{AssistantContent: "finished while unfocused"}}
+				}
+			case 4:
+				f.readyToQuit(terminal)
+			}
+		}
+		return nil
+	}
 	switch value := msg.(type) {
 	case tea.WindowSizeMsg:
 		if f.resizeRequested && f.resizeBaseline == nil && value.Width == 93 {

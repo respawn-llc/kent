@@ -34,15 +34,12 @@ func TestStatusDestinationRejectsPreviousSessionCompletion(t *testing.T) {
 func TestStatusOpenReloadsWhenExecutionDestinationChanges(t *testing.T) {
 	root := t.TempDir()
 	target := &worktreepb.SessionExecutionTarget{WorkspaceRoot: root, EffectiveWorkdir: root}
-	client := &runtimeControlFakeClient{sessionView: &runtimepb.SessionView{
-		SessionId: detailTestSessionID, ExecutionTarget: target,
-	}}
 	collector := &stubProgressiveStatusCollector{
 		gitResult: uiStatusGitStageResult{Git: uiStatusGitInfo{Visible: true, Branch: "previous"}},
 	}
-	model := newProjectedTestUIModel(client,
+	model := newProjectedStaticUIModel(
 		WithUISessionID(detailTestSessionID),
-		WithUIStatusConfig(uiStatusConfig{WorkspaceRoot: root}),
+		WithUIStatusConfig(uiStatusConfig{WorkspaceRoot: root, ExecutionTarget: target}),
 		WithUIStatusCollector(collector))
 	defer model.Close()
 	old := statusReadMessages(t, model.inputController().startStatusFlowCmd())

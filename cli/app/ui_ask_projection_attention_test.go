@@ -133,7 +133,7 @@ func TestAskInitialProjectionReadinessKeepsHelpAndGlobalCtrlC(t *testing.T) {
 	t.Run("ctrl c interrupts the pending question before projection completes", func(t *testing.T) {
 		client := &runtimeControlFakeClient{}
 		control := newRecordingPromptControl()
-		model := newProjectedTestUIModel(client)
+		model := newProjectedStaticUIModel(withTestSessionServices(client))
 		model.promptAnswers = newTranscriptPromptAnswerer(context.Background(), control)
 		model = sizedTestUIModel(model, 64, 20)
 		next, _ := model.Update(askEventMsg{event: testQuestionAskEvent("ask-1", "Question?")})

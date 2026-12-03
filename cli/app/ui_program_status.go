@@ -143,14 +143,20 @@ func (m *uiModel) reconcileTurnBaseline() tea.Cmd {
 	}
 	switch m.dormantTurnBaseline {
 	case replacementDormantTurnBaseline:
+		if !m.turnBaselineSurfaceReady() {
+			return nil
+		}
+		if !m.currentDormantReplacement() {
+			m.dormantTurnBaseline = noDormantTurnBaseline
+			return nil
+		}
 		m.dormantTurnBaseline = admittedDormantTurnBaseline
 		m.finishOngoingRehydration()
 		cmd := m.askController().reconcileSnapshot(nil, nil)
 		m.setTurnStatus(uiTurnPresentation{state: uiTurnIdle}, true)
 		return m.batchWithNativeOngoingRepaint(cmd)
 	case initialDormantTurnBaseline:
-		if m.nativeOngoingSurfaceActive() ||
-			(m.surface() == uiSurfaceTranscriptDetail && m.terminalGeometry.canRenderOwnedFrame()) {
+		if m.turnBaselineSurfaceReady() {
 			m.dormantTurnBaseline = noDormantTurnBaseline
 			m.setTurnStatus(uiTurnPresentation{state: uiTurnIdle}, true)
 		}
@@ -163,6 +169,19 @@ func (m *uiModel) reconcileTurnBaseline() tea.Cmd {
 	return nil
 }
 
+func (m *uiModel) programStatusGeometryReady() bool {
+	destination := terminalDestinationForSurface(m.surface())
+	if destination == terminalDestinationOngoing {
+		return desiredOngoingOwnership(m.terminalGeometry, destination)
+	}
+	return m.terminalGeometry.canRenderOwnedFrame()
+}
+
+func (m *uiModel) turnBaselineSurfaceReady() bool {
+	return (m.surface() == uiSurfaceOngoingTranscript || m.surface() == uiSurfaceTranscriptDetail) &&
+		m.programStatusGeometryReady()
+}
+
 func (m *uiModel) setTurnStatus(report uiTurnPresentation, semantic bool) {
 	m.turnStatus = &report
 	if e := m.programStatus; e != nil {
@@ -173,7 +192,7 @@ func (m *uiModel) setTurnStatus(report uiTurnPresentation, semantic bool) {
 
 func (m *uiModel) flushProgramStatus() tea.Cmd {
 	e := m.programStatus
-	if e == nil {
+	if e == nil || (m.fatalExitMessage == nil && !m.programStatusGeometryReady()) {
 		return nil
 	}
 	if err := e.flush(m.turnStatus); err != nil {
@@ -181,8 +200,7 @@ func (m *uiModel) flushProgramStatus() tea.Cmd {
 		err = fmt.Errorf("program status output failed: %w", err)
 		m.logf("app.fatal program_status_error=%q", err)
 		if m.fatalExitMessage != nil {
-			message := *m.fatalExitMessage + "\n" + err.Error()
-			m.fatalExitMessage = &message
+			m.fatalExitWriteError = err
 			return tea.Quit
 		}
 		return m.handleFatalUIError(err.Error(), err)

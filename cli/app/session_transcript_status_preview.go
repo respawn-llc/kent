@@ -36,7 +36,7 @@ func prepareTranscriptEvent(message *transcriptpb.Message, links transcriptrende
 		case *transcriptpb.StepState_AssistantFinal:
 			event.Previews.finish = textutil.OptionalExactString(notificationMarkdownPreview(detail.AssistantFinal, links))
 		case *transcriptpb.StepState_Failure:
-			event.Previews.finish = textutil.OptionalExactString(stepFailurePreview(detail.Failure, links))
+			event.Previews.finish = textutil.OptionalExactString(stepFailurePreview(detail.Failure))
 		}
 	}
 	return event

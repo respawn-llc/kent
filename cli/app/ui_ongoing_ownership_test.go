@@ -135,20 +135,20 @@ func TestScratchResetWhileDetailActiveDefersRawSurfaceWriteUntilOngoingOwnsTermi
 	if _, err := nativeSurface.Render(ongoingTestFrameProvider()); err != nil {
 		t.Fatalf("prime native surface: %v", err)
 	}
-	raw.Reset()
 	controller := newNoopOngoingTranscriptController(nativeSurface, ongoingTestFrameProvider)
 	if _, _, err := controller.Accept(ongoingHydrationMessage(1)); err != nil {
 		t.Fatalf("accept hydration: %v", err)
 	}
 	reopenCount := 0
-	m := newProjectedStaticUIModel(
+	m := sizedTestUIModel(newProjectedStaticUIModel(
 		WithUIOngoingSurface(nativeSurface),
 		withUIOngoingTranscriptController(controller),
-		WithUIOngoingTranscriptReopen(func(ongoing.RehydrateReason) { reopenCount++ }))
+		WithUIOngoingTranscriptReopen(func(ongoing.RehydrateReason) { reopenCount++ })), 80, 24)
 
 	if cmd := m.activateSurface(uiSurfaceTranscriptDetail); cmd == nil {
 		t.Fatal("expected detail activation command")
 	}
+	raw.Reset()
 	if cmd := m.handleOngoingResult(ongoing.Result{Action: ongoing.ResultRequestScratchRehydration, Reason: ongoing.RehydrateReasonSequenceGap}); cmd != nil {
 		t.Fatalf("scratch request while detail active returned command, want nil")
 	}

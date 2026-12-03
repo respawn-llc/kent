@@ -9,10 +9,12 @@ import (
 )
 
 type uiDispatchedEventMsg struct {
-	source    *uiEventDispatcher
-	event     ongoingTranscriptEvent
-	issue     *lifecycleHookIssue
-	attention *sessionAttentionEvent
+	source          *uiEventDispatcher
+	event           ongoingTranscriptEvent
+	issue           *lifecycleHookIssue
+	attention       *sessionAttentionEvent
+	attentionClosed bool
+	issuesClosed    bool
 }
 
 type uiEventDispatcher struct {
@@ -21,40 +23,69 @@ type uiEventDispatcher struct {
 	initialHistoryPending bool
 	lifecycleHookIssues   <-chan lifecycleHookIssue
 	lifecycleHookDone     <-chan struct{}
+	observationDone       <-chan struct{}
+	transcriptOutstanding bool
+	heldTranscript        *ongoingTranscriptEvent
 }
 
 func newUIEventDispatcher(transcriptEvents <-chan ongoingTranscriptEvent) *uiEventDispatcher {
 	return &uiEventDispatcher{transcriptEvents: transcriptEvents}
 }
 
-func (d *uiEventDispatcher) wait() tea.Cmd {
-	if d == nil || (d.transcriptEvents == nil && d.lifecycleHookIssues == nil && d.attentionEvents == nil) {
+func (d *uiEventDispatcher) waitSideEvents() tea.Cmd {
+	if d == nil || (d.lifecycleHookIssues == nil && d.attentionEvents == nil) {
 		return nil
 	}
+	issues, attentionEvents := d.lifecycleHookIssues, d.attentionEvents
 	return func() tea.Msg {
-		transcriptEvents := d.transcriptEvents
-		issues := d.lifecycleHookIssues
-		attentionEvents := d.attentionEvents
-		for transcriptEvents != nil || issues != nil || attentionEvents != nil {
-			select {
-			case attention, ok := <-attentionEvents:
-				if !ok {
-					attentionEvents = nil
-					continue
-				}
-				return uiDispatchedEventMsg{source: d, attention: &attention}
-			case <-d.lifecycleHookDone:
-				return nil
-			case event, ok := <-transcriptEvents:
-				if !ok {
-					return uiDispatchedEventMsg{event: ongoingTranscriptEvent{Kind: ongoingTranscriptEventClosed}}
-				}
-				return uiDispatchedEventMsg{source: d, event: event}
-			case issue := <-issues:
-				return uiDispatchedEventMsg{source: d, issue: &issue}
+		select {
+		case <-d.observationDone:
+			return nil
+		case <-d.lifecycleHookDone:
+			return uiDispatchedEventMsg{source: d, issuesClosed: true}
+		case attention, ok := <-attentionEvents:
+			if !ok {
+				return uiDispatchedEventMsg{source: d, attentionClosed: true}
 			}
+			return uiDispatchedEventMsg{source: d, attention: &attention}
+		case issue, ok := <-issues:
+			if !ok {
+				return uiDispatchedEventMsg{source: d, issuesClosed: true}
+			}
+			return uiDispatchedEventMsg{source: d, issue: &issue}
 		}
+	}
+}
+
+func (m *uiModel) armTranscriptDispatch() tea.Cmd {
+	d := m.eventDispatcher
+	if d == nil || d.transcriptOutstanding || m.exitAction != UIActionNone {
 		return nil
+	}
+	if d.heldTranscript != nil {
+		if !m.programStatusGeometryReady() {
+			return nil
+		}
+		event := *d.heldTranscript
+		d.heldTranscript = nil
+		d.transcriptOutstanding = true
+		return func() tea.Msg { return uiDispatchedEventMsg{source: d, event: event} }
+	}
+	events := d.transcriptEvents
+	if events == nil {
+		return nil
+	}
+	d.transcriptOutstanding = true
+	return func() tea.Msg {
+		select {
+		case <-d.observationDone:
+			return nil
+		case event, ok := <-events:
+			if !ok {
+				event = ongoingTranscriptEvent{Kind: ongoingTranscriptEventClosed}
+			}
+			return uiDispatchedEventMsg{source: d, event: event}
+		}
 	}
 }
 
@@ -66,13 +97,22 @@ func (m *uiModel) reduceDispatchedEvent(message tea.Msg) uiFeatureUpdateResult {
 	if dispatched.source != m.eventDispatcher {
 		return handledUIFeatureUpdate(m, nil)
 	}
+	if dispatched.attentionClosed {
+		m.eventDispatcher.attentionEvents = nil
+		return handledUIFeatureUpdate(m, m.eventDispatcher.waitSideEvents())
+	}
+	if dispatched.issuesClosed {
+		m.eventDispatcher.lifecycleHookIssues = nil
+		m.eventDispatcher.lifecycleHookDone = nil
+		return handledUIFeatureUpdate(m, m.eventDispatcher.waitSideEvents())
+	}
 	if dispatched.attention != nil {
 		event := dispatched.attention
 		if event.turnEnd != nil {
 			if m.turnQueueHook != nil {
 				m.turnQueueHook.OnSessionTurnEnd(event.turnEnd.AssistantContent)
 			}
-			return handledUIFeatureUpdate(m, m.eventDispatcher.wait())
+			return handledUIFeatureUpdate(m, m.eventDispatcher.waitSideEvents())
 		}
 		message := "Session naming failed"
 		if event.err != nil {
@@ -82,7 +122,7 @@ func (m *uiModel) reduceDispatchedEvent(message tea.Msg) uiFeatureUpdateResult {
 			m.logf("session.naming.failed session_id=%q cause=%q", event.failure.SessionId, event.failure.Error.GetCause())
 		}
 		cmd := m.sendTransientStatusWithNoticeID(message, uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, "")
-		return handledUIFeatureUpdate(m, tea.Batch(m.batchWithNativeOngoingRepaint(cmd), m.eventDispatcher.wait()))
+		return handledUIFeatureUpdate(m, tea.Batch(m.batchWithNativeOngoingRepaint(cmd), m.eventDispatcher.waitSideEvents()))
 	}
 	if dispatched.issue != nil {
 		issue := *dispatched.issue
@@ -124,12 +164,17 @@ func (m *uiModel) reduceDispatchedEvent(message tea.Msg) uiFeatureUpdateResult {
 		m.layout().syncViewport()
 		return handledUIFeatureUpdate(
 			m,
-			tea.Batch(m.batchWithNativeOngoingRepaint(cmd), m.eventDispatcher.wait()),
+			tea.Batch(m.batchWithNativeOngoingRepaint(cmd), m.eventDispatcher.waitSideEvents()),
 		)
 	}
 	if dispatched.event.Kind == ongoingTranscriptEventClosed {
 		m.eventDispatcher.transcriptEvents = nil
 	}
+	m.eventDispatcher.transcriptOutstanding = false
+	if dispatched.event.Kind == ongoingTranscriptEventMessage && !m.programStatusGeometryReady() {
+		m.eventDispatcher.heldTranscript = &dispatched.event
+		return handledUIFeatureUpdate(m, nil)
+	}
 	result := m.reduceOngoingMessage(dispatched.event)
-	return handledUIFeatureUpdate(result.model, tea.Batch(result.cmd, result.model.eventDispatcher.wait()))
+	return handledUIFeatureUpdate(result.model, result.cmd)
 }

@@ -142,6 +142,7 @@ func finalizeUIUpdate(model *uiModel, cmd tea.Cmd) (tea.Model, tea.Cmd) {
 	if model.fatalExitMessage != nil {
 		return model, tea.Quit
 	}
+	cmd = tea.Batch(cmd, model.armTranscriptDispatch())
 	if cmd == nil {
 		return model, progressCmd
 	}

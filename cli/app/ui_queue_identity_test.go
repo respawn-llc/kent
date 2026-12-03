@@ -17,7 +17,7 @@ func TestInputTerminalBeforeAdmissionReceipt(t *testing.T) {
 	} {
 		t.Run(status.String(), func(t *testing.T) {
 			client := &inputAdmissionTestClient{}
-			model := newProjectedTestUIModel(client)
+			model := newProjectedStaticUIModel(withTestSessionServices(client))
 			testSetMainInput(model, "pending input")
 			_, command := model.Update(tea.KeyMsg{Type: tea.KeyTab})
 			id := model.injectedQueue[0].Request.QueueItemID.String()
@@ -46,7 +46,7 @@ func TestInputTerminalBeforeAdmissionReceipt(t *testing.T) {
 }
 
 func TestStopBeforeReceiptsRestoresServerOrderWithoutResubmission(t *testing.T) {
-	model := newProjectedTestUIModel(&inputAdmissionTestClient{})
+	model := newProjectedStaticUIModel(withTestSessionServices(&inputAdmissionTestClient{}))
 	testSetMainInput(model, "first")
 	_, first := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	testSetMainInput(model, "$echo second")

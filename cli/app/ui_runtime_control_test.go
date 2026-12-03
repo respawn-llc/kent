@@ -17,7 +17,6 @@ import (
 	chatsettingspb "core/shared/protoapi/gen/kent/api/chat_settings"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
-	sessionpb "core/shared/protoapi/gen/kent/api/session"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/runtimeids"
@@ -36,9 +35,6 @@ type runtimeControlFakeClient struct {
 	apicontract.RuntimeLiveControlService
 	apicontract.ChatSettingsService
 	apicontract.RuntimePendingWorkService
-	status                *runtimepb.Status
-	sessionView           *runtimepb.SessionView
-	mainView              *runtimepb.MainView
 	setSessionNameArg     *runtimepb.SessionNameMutation
 	goal                  *runtimepb.GoalView
 	showGoalCalls         int
@@ -60,14 +56,12 @@ type runtimeControlFakeClient struct {
 	discardQueuedCalls    int
 	discardQueuedResult   bool
 	recordedPromptHistory string
-	refreshMainViewCalls  int
 	compactGuidance       *string
 	err                   error
 	appendErr             error
 	submitErr             error
 	submitDiagnostic      error
 	interruptErr          error
-	collaborative         bool
 }
 
 type timeoutNetError struct{}
@@ -76,38 +70,6 @@ func (timeoutNetError) Error() string   { return "timeout" }
 func (timeoutNetError) Timeout() bool   { return true }
 func (timeoutNetError) Temporary() bool { return false }
 
-func (f *runtimeControlFakeClient) MainView() *runtimepb.MainView {
-	if f.mainView != nil {
-		view := proto.Clone(f.mainView).(*runtimepb.MainView)
-		if view.Status == nil {
-			view.Status = f.Status()
-		}
-		if view.Session == nil {
-			view.Session = f.SessionView()
-		}
-		return view
-	}
-	return &runtimepb.MainView{Status: f.Status(), Session: f.SessionView()}
-}
-func (f *runtimeControlFakeClient) IsCollaborativeRuntime() bool { return f.collaborative }
-func (f *runtimeControlFakeClient) GetSessionMainView(_ context.Context, request *sessionpb.MainViewRequest) (*sessionpb.MainViewSuccess, error) {
-	f.refreshMainViewCalls++
-	view := f.MainView()
-	view.Session.SessionId = request.SessionId.GetSessionId()
-	return &sessionpb.MainViewSuccess{MainView: view}, f.err
-}
-func (f *runtimeControlFakeClient) Status() *runtimepb.Status {
-	if f.status == nil {
-		return &runtimepb.Status{}
-	}
-	return proto.Clone(f.status).(*runtimepb.Status)
-}
-func (f *runtimeControlFakeClient) SessionView() *runtimepb.SessionView {
-	if f.sessionView == nil {
-		return &runtimepb.SessionView{}
-	}
-	return proto.Clone(f.sessionView).(*runtimepb.SessionView)
-}
 func (f *runtimeControlFakeClient) SetSessionName(_ context.Context, request *runtimepb.SetSessionNameRequest) error {
 	f.setSessionNameArg = request.Mutation
 	return f.err
@@ -121,10 +83,6 @@ func (f *runtimeControlFakeClient) MutateChatSettings(_ context.Context, request
 	switch operation := operation.Operation.(type) {
 	case *chatsettingspb.MutationOperation_Thinking:
 		settings.SelectedAgent.Thinking = operation.Thinking
-		if f.status == nil {
-			f.status = &runtimepb.Status{}
-		}
-		f.status.ThinkingLevel = settings.SelectedAgent.Thinking
 	case *chatsettingspb.MutationOperation_Supervisor:
 		settings.Supervisor.Value = operation.Supervisor
 	case *chatsettingspb.MutationOperation_FastEnabled:
@@ -294,7 +252,7 @@ func (f *runtimeControlFakeClient) RecordPromptHistory(_ context.Context, reques
 }
 
 func TestGoalShowSupersededByMutationDoesNotOverwriteMutationResult(t *testing.T) {
-	m := newProjectedClosedUIModel(&runtimeControlFakeClient{})
+	m := newProjectedStaticUIModel()
 	m.setKnownSessionTarget(detailTestSessionID)
 	m.openGoalOverlay(nil, nil)
 
@@ -346,7 +304,7 @@ func TestGoalSetSettlesWarningBeforePendingFollowUp(t *testing.T) {
 	t.Cleanup(func() { scheduleTransientStatusClear = previousSchedule })
 
 	client := &runtimeControlFakeClient{goalCallEvents: &events}
-	m := newProjectedClosedUIModel(client)
+	m := newProjectedStaticUIModel(withTestSessionServices(client))
 	m.setKnownSessionTarget(detailTestSessionID)
 	if cmd := m.goalRuntimeCommand(goalRuntimeSet, "first"); cmd == nil {
 		t.Fatal("initial Goal Set did not start")
@@ -408,7 +366,7 @@ func TestGoalFollowUpRetainsCapturedSessionAndClient(t *testing.T) {
 	eventsB := []string{}
 	clientA := &runtimeControlFakeClient{goalCallEvents: &eventsA}
 	clientB := &runtimeControlFakeClient{goalCallEvents: &eventsB}
-	m := newProjectedClosedUIModel(clientA)
+	m := newProjectedStaticUIModel(withTestSessionServices(clientA))
 	m.setKnownSessionTarget(detailTestSessionID)
 
 	setCmd := m.goalRuntimeCommand(goalRuntimeSet, "first")
@@ -460,10 +418,12 @@ func TestGoalFollowUpRetainsCapturedSessionAndClient(t *testing.T) {
 }
 
 func TestRuntimeInterruptNotAcceptedClearsPendingAttempt(t *testing.T) {
+	disableTransientStatusClearForTest(t)
 	client := &runtimeControlFakeClient{
 		interruptErr: serverapi.NewRuntimeCommandNotAcceptedError(errors.New("no active Agent Turn"))}
-	m := newProjectedClosedUIModel(client)
-	m.setKnownSessionTarget(detailTestSessionID)
+	view := runtimeTupleTestView(1, runtimeTupleTestIdleActivity())
+	reads := &countingSessionViewClient{view: view}
+	m := newProjectedTestUIModel(newTestSessionRuntimeClient(reads), withTestSessionServices(client))
 	m.setRuntimeActivityBusyForTest(true)
 	m.enqueueInput("keep me", runtimeinput.Text("keep me"), runtimeinput.PendingWorkLaneSteer)
 	pending := m.injectedQueue[0]
@@ -473,37 +433,27 @@ func TestRuntimeInterruptNotAcceptedClearsPendingAttempt(t *testing.T) {
 		t.Fatal("interrupt attempt was not marked pending")
 	}
 	done := cmd().(runtimeControlDoneMsg)
-	next, _ := m.Update(done)
+	next, refresh := m.Update(done)
 	updated := next.(*uiModel)
 
 	if updated.hasPendingInterrupt() {
 		t.Fatal("not-accepted interrupt remained pending")
 	}
-	if !updated.runtimeMainViewBusy {
+	completion := awaitMainView(t, refresh)
+	if reads.mainViewCount.Load() != 1 {
 		t.Fatal("failed interrupt did not request authoritative state")
 	}
 	if len(updated.injectedQueue) != 1 || updated.injectedQueue[0] != pending {
 		t.Fatal("not-accepted interrupt changed outstanding admission")
 	}
-	updated.handleRuntimeMainViewRefreshed(runtimeMainViewRefreshedMsg{
-		token: updated.runtimeMainViewToken,
-		view: &runtimepb.MainView{
-			Status:  &runtimepb.Status{},
-			Session: &runtimepb.SessionView{SessionId: detailTestSessionID},
-			Activity: &runtimepb.Activity{
-				State:          runtimepb.ActivityState_RUNTIME_ACTIVITY_REGISTERED_IDLE,
-				Reviewer:       runtimepb.ReviewerActivity_REVIEWER_ACTIVITY_INACTIVE,
-				QueueAccepting: true,
-			},
-		},
-	})
+	updated.Update(completion)
 	if updated.isBusy() || updated.runtimeMainViewBusy {
 		t.Fatal("authoritative idle refresh left the TUI busy")
 	}
 }
 
 func TestInterruptedHumanInputRestoresServerOrderBeforeComposer(t *testing.T) {
-	m := newProjectedClosedUIModel(&runtimeControlFakeClient{})
+	m := newProjectedStaticUIModel()
 	firstID := runtimeids.NewQueueItemID()
 	secondID := runtimeids.NewQueueItemID()
 	m.injectedQueue = []*injectedRuntimeQueueItem{
@@ -527,7 +477,7 @@ func TestInterruptedHumanInputRestoresServerOrderBeforeComposer(t *testing.T) {
 }
 
 func TestPendingWorkTechnicalRestorationMergesBeforeComposer(t *testing.T) {
-	m := newProjectedClosedUIModel(&runtimeControlFakeClient{})
+	m := newProjectedStaticUIModel()
 	testSetMainInput(m, "composer")
 
 	m.applyAdmittedTranscriptMessageState(transcriptTestMessage(2, &transcriptpb.PendingWorkRestored{
@@ -572,7 +522,7 @@ func TestTranscriptSessionSettingFeedbackUsesTransientStatusWithoutTranscriptRow
 		t.Run(name, func(t *testing.T) {
 			disableTransientStatusClearForTest(t)
 			client := &runtimeControlFakeClient{}
-			model := newProjectedClosedUIModel(client)
+			model := newProjectedStaticUIModel(withTestSessionServices(client))
 			feedback.Changed = true
 			cmd := model.applyAdmittedTranscriptMessageState(transcriptTestMessage(2, feedback),
 				runtimeTupleMergeResult{})
@@ -606,8 +556,9 @@ func TestTranscriptSessionSettingFeedbackUsesTransientStatusWithoutTranscriptRow
 func TestThinkingQueryUsesStatusOnly(t *testing.T) {
 	disableTransientStatusClearForTest(t)
 
-	client := &runtimeControlFakeClient{status: &runtimepb.Status{ThinkingLevel: "medium"}}
-	m := newProjectedTestUIModel(client)
+	client := &runtimeControlFakeClient{}
+	m := newProjectedStaticUIModel(withTestSessionServices(client))
+	m.thinkingLevel = "medium"
 
 	next, cmd := m.inputController().handleThinkingLevelCommand("")
 	updated := next.(*uiModel)
@@ -627,7 +578,7 @@ func TestThinkingQueryUsesStatusOnly(t *testing.T) {
 func TestThinkingSetUsesChatSettingsService(t *testing.T) {
 	disableTransientStatusClearForTest(t)
 
-	m := newProjectedTestUIModel(&runtimeControlFakeClient{})
+	m := newProjectedStaticUIModel()
 
 	next, cmd := m.inputController().handleThinkingLevelCommand("low")
 	updated := next.(*uiModel)
@@ -648,7 +599,7 @@ func TestThinkingRuntimeCompletionUsesStatusOnly(t *testing.T) {
 	disableTransientStatusClearForTest(t)
 
 	client := &runtimeControlFakeClient{}
-	m := newProjectedTestUIModel(client)
+	m := newProjectedStaticUIModel(withTestSessionServices(client))
 	cmd := m.chatSettingsMutationCommand(&chatsettingspb.MutationOperation{Operation: &chatsettingspb.MutationOperation_Thinking{Thinking: "high"}})
 	msgs := collectCmdMessages(t, cmd)
 
@@ -678,7 +629,7 @@ func TestThinkingRuntimeCompletionUsesStatusOnly(t *testing.T) {
 
 func TestRuntimeControlCompletionsAreScopedPerOperation(t *testing.T) {
 	client := &runtimeControlFakeClient{}
-	m := newProjectedTestUIModel(client)
+	m := newProjectedStaticUIModel(withTestSessionServices(client))
 	m.startupCmds = nil
 
 	sessionCmd := m.runtimeControlCommand(runtimeControlSetSessionName, sessionNameCommandMutation("incident triage"))
@@ -711,7 +662,7 @@ func TestSubmitErrorShowsTransientStatusWithoutPersisting(t *testing.T) {
 	disableTransientStatusClearForTest(t)
 
 	client := &runtimeControlFakeClient{}
-	m := newProjectedTestUIModel(client)
+	m := newProjectedStaticUIModel(withTestSessionServices(client))
 	m.setRuntimeActivityBusyForTest(true)
 	m.enqueueInput("prompt", runtimeinput.Text("prompt"), runtimeinput.PendingWorkLaneSteer)
 
@@ -740,7 +691,7 @@ func observeRuntimeOutcomeForTest(model *uiModel, err error) (struct{}, error) {
 
 func TestRuntimeControlMarksDisconnectOnTransportError(t *testing.T) {
 	client := &runtimeControlFakeClient{submitErr: io.EOF}
-	m := newProjectedTestUIModel(client)
+	m := newProjectedStaticUIModel(withTestSessionServices(client))
 
 	if _, err := observeRuntimeOutcomeForTest(m, client.submitErr); !errors.Is(err, io.EOF) {
 		t.Fatalf("submit runtime user message err = %v, want EOF", err)
@@ -752,7 +703,7 @@ func TestRuntimeControlMarksDisconnectOnTransportError(t *testing.T) {
 
 func TestRuntimeControlClearsDisconnectOnReachableServerError(t *testing.T) {
 	client := &runtimeControlFakeClient{submitErr: errors.New("request rejected")}
-	m := newProjectedTestUIModel(client)
+	m := newProjectedStaticUIModel(withTestSessionServices(client))
 	m.setRuntimeDisconnected(true)
 
 	if _, err := observeRuntimeOutcomeForTest(m, client.submitErr); err == nil {
@@ -765,7 +716,7 @@ func TestRuntimeControlClearsDisconnectOnReachableServerError(t *testing.T) {
 
 func TestRuntimeControlTimeoutDoesNotMarkDisconnect(t *testing.T) {
 	client := &runtimeControlFakeClient{submitErr: context.DeadlineExceeded}
-	m := newProjectedTestUIModel(client)
+	m := newProjectedStaticUIModel(withTestSessionServices(client))
 
 	if _, err := observeRuntimeOutcomeForTest(m, client.submitErr); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("submit runtime user message err = %v, want deadline exceeded", err)
@@ -777,7 +728,7 @@ func TestRuntimeControlTimeoutDoesNotMarkDisconnect(t *testing.T) {
 
 func TestRuntimeControlTimeoutDoesNotClearExistingDisconnect(t *testing.T) {
 	client := &runtimeControlFakeClient{submitErr: context.DeadlineExceeded}
-	m := newProjectedTestUIModel(client)
+	m := newProjectedStaticUIModel(withTestSessionServices(client))
 	m.setRuntimeDisconnected(true)
 
 	if _, err := observeRuntimeOutcomeForTest(m, client.submitErr); !errors.Is(err, context.DeadlineExceeded) {
@@ -790,7 +741,7 @@ func TestRuntimeControlTimeoutDoesNotClearExistingDisconnect(t *testing.T) {
 
 func TestRuntimeControlURLTimeoutDoesNotMarkDisconnect(t *testing.T) {
 	client := &runtimeControlFakeClient{submitErr: &url.Error{Op: "Get", URL: "http://example.test", Err: timeoutNetError{}}}
-	m := newProjectedTestUIModel(client)
+	m := newProjectedStaticUIModel(withTestSessionServices(client))
 
 	if _, err := observeRuntimeOutcomeForTest(m, client.submitErr); err == nil {
 		t.Fatal("expected submit runtime user message error")
@@ -802,7 +753,7 @@ func TestRuntimeControlURLTimeoutDoesNotMarkDisconnect(t *testing.T) {
 
 func TestRuntimeControlOpTimeoutDoesNotMarkDisconnect(t *testing.T) {
 	client := &runtimeControlFakeClient{submitErr: &net.OpError{Op: "read", Net: "tcp", Err: timeoutNetError{}}}
-	m := newProjectedTestUIModel(client)
+	m := newProjectedStaticUIModel(withTestSessionServices(client))
 
 	if _, err := observeRuntimeOutcomeForTest(m, client.submitErr); err == nil {
 		t.Fatal("expected submit runtime user message error")

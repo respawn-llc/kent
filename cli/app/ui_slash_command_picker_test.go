@@ -223,8 +223,8 @@ func TestSlashCommandPickerKeepsAuthCommandsWhenAuthStateCannotLoad(t *testing.T
 }
 
 func TestSlashCommandPickerAlwaysShowsCopyWithoutReadingCachedRuntimeStatus(t *testing.T) {
-	client := &runtimeControlFakeClient{}
-	m := newProjectedTestUIModel(client)
+	reads := &countingSessionViewClient{}
+	m := newProjectedTestUIModel(newTestSessionRuntimeClient(reads))
 	testSetMainInput(m, "/co")
 	m.refreshSlashCommandFilterFromInput()
 
@@ -232,7 +232,7 @@ func TestSlashCommandPickerAlwaysShowsCopyWithoutReadingCachedRuntimeStatus(t *t
 	if !slashPickerContainsCommand(state, "copy") {
 		t.Fatalf("expected /copy without runtime status, got %+v", slashPickerCommandNames(state))
 	}
-	if client.refreshMainViewCalls != 0 {
-		t.Fatalf("slash picker refreshed runtime status %d times, want 0", client.refreshMainViewCalls)
+	if calls := reads.mainViewCount.Load(); calls != 0 {
+		t.Fatalf("slash picker refreshed runtime status %d times, want 0", calls)
 	}
 }

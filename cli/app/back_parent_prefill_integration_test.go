@@ -149,8 +149,9 @@ func TestRemoteBackRebindsToParentProjectBeforeRuntimePreparation(t *testing.T) 
 	if err != nil {
 		t.Fatalf("load child main view: %v", err)
 	}
-	childModel := newProjectedClosedUIModel(&runtimeControlFakeClient{
-		mainView: &runtimepb.MainView{Status: childView.MainView.Status, Session: childView.MainView.Session}}, WithUISessionID(child.Meta().SessionID))
+	childRuntime := newUIRuntimeClientWithReads(child.Meta().SessionID, sourceServer.SessionViewClient())
+	childRuntime.storeMainView(childView.MainView)
+	childModel := newProjectedClosedUIModel(childRuntime, WithUISessionID(child.Meta().SessionID))
 	childModel.statusConfig.SessionViews = sourceServer.SessionViewClient()
 	next, lookupCmd := childModel.inputController().handleBackCommand()
 	childModel = next.(*uiModel)
@@ -304,10 +305,8 @@ func runBackParentPrefillScenario(t *testing.T, store *metadata.Store, server ba
 			if err != nil {
 				t.Fatalf("load child main view: %v", err)
 			}
-			childRuntime := &runtimeControlFakeClient{
-				mainView: &runtimepb.MainView{
-					Status:  childView.MainView.Status,
-					Session: childView.MainView.Session}}
+			childRuntime := newUIRuntimeClientWithReads(child.Meta().SessionID, server.SessionViewClient())
+			childRuntime.storeMainView(childView.MainView)
 			childModel := newProjectedClosedUIModel(childRuntime, WithUISessionID(child.Meta().SessionID))
 			childModel.statusConfig.SessionViews = server.SessionViewClient()
 

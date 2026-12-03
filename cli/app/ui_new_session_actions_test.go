@@ -136,44 +136,40 @@ func TestNewSessionAdoptionLoadsMetadataWithoutTranscriptHydration(t *testing.T)
 	loads := model.installSessionObservation(&runtimeWiring{
 		runtimeClient: client, eventDispatcher: newUIEventDispatcher(nil), terminalFocus: newTerminalFocusState(),
 	}, sessionLaunchPlan{})
-	model.Update(awaitAdoptedMainView(t, loads))
+	model.Update(awaitMainView(t, loads))
 	if model.sessionName == nil || *model.sessionName != name {
 		t.Fatal("adopted Session metadata was not loaded independently")
 	}
 }
 
-func awaitAdoptedMainView(t *testing.T, loads tea.Cmd) runtimeMainViewRefreshedMsg {
+func awaitMainView(t *testing.T, loads tea.Cmd) runtimeMainViewRefreshedMsg {
 	t.Helper()
-	results := make(chan runtimeMainViewRefreshedMsg, 1)
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	var dispatch func(tea.Cmd)
-	dispatch = func(cmd tea.Cmd) {
-		if cmd == nil {
-			return
-		}
-		go func() {
-			message := cmd()
-			if batch, ok := message.(tea.BatchMsg); ok {
-				for _, nested := range batch {
-					dispatch(nested)
-				}
-			} else if view, ok := message.(runtimeMainViewRefreshedMsg); ok {
-				select {
-				case results <- view:
-				case <-ctx.Done():
-				}
-			}
-		}()
+	observer := &mainViewCommandObserver{start: loads}
+	program := tea.NewProgram(observer, tea.WithContext(ctx), tea.WithInput(nil), tea.WithOutput(io.Discard), tea.WithoutRenderer(), tea.WithoutSignalHandler())
+	if _, err := program.Run(); err != nil {
+		t.Fatalf("wait for Main View reply: %v", err)
 	}
-	dispatch(loads)
-	select {
-	case view := <-results:
-		return view
-	case <-ctx.Done():
-		t.Fatal("adoption waited for transcript hydration before loading its Main View")
-		return runtimeMainViewRefreshedMsg{}
+	if observer.result == nil {
+		t.Fatal("command did not yield a Main View reply")
 	}
+	return *observer.result
+}
+
+type mainViewCommandObserver struct {
+	start  tea.Cmd
+	result *runtimeMainViewRefreshedMsg
+}
+
+func (m *mainViewCommandObserver) Init() tea.Cmd { return m.start }
+func (*mainViewCommandObserver) View() string    { return "" }
+func (m *mainViewCommandObserver) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if result, ok := msg.(runtimeMainViewRefreshedMsg); ok {
+		m.result = &result
+		return m, tea.Quit
+	}
+	return m, nil
 }
 
 func TestNewSessionOldObservationHistoryCannotReplaceCurrentRecall(t *testing.T) {
@@ -354,7 +350,7 @@ func TestNewSessionConfirmedWorktreeCreateKeepsSessionOnSetupFailure(t *testing.
 		t.Fatal(err)
 	}
 	_, loads := model.Update(sessionObservationLoadedMsg{scope: scope, sessionID: id, plan: observedPlan, observation: observed})
-	completion := awaitAdoptedMainView(t, loads)
+	completion := awaitMainView(t, loads)
 	model.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	var before programstatus.Decoder
 	before.Feed(raw.Bytes())

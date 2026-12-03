@@ -19,7 +19,6 @@ import (
 	"core/shared/protoapi"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
-	sessionpb "core/shared/protoapi/gen/kent/api/session"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/runtimeids"
 	"core/shared/textutil"
@@ -100,63 +99,38 @@ func waitForTestCondition(t *testing.T, timeout time.Duration, label string, con
 	testsetup.RequireUntil(t, time.Now().Add(timeout), 10*time.Millisecond, condition, "timed out waiting for %s", label)
 }
 
-func newProjectedTestUIModel(runtimeClient clientui.RuntimeClient, opts ...UIOption) *uiModel {
-	var selected *sessionRuntimeClient
-	if client, ok := runtimeClient.(*sessionRuntimeClient); ok {
-		selected = client
-	} else if runtimeClient != nil {
-		view := runtimeClient.MainView()
-		if view.Session == nil {
-			view.Session = &runtimepb.SessionView{}
-		}
-		if view.Session.SessionId == "" {
-			view.Session.SessionId = detailTestSessionID
-		}
-		if view.Status == nil {
-			view.Status = &runtimepb.Status{}
-		}
-		var reads apicontract.SessionViewService = &countingSessionViewClient{view: view}
-		if reader, ok := runtimeClient.(interface {
-			GetSessionMainView(context.Context, *sessionpb.MainViewRequest) (*sessionpb.MainViewSuccess, error)
-		}); ok {
-			reads = stubSessionViewClient{getSessionMainView: reader.GetSessionMainView}
-		}
-		selected = newUIRuntimeClientWithReads(view.Session.SessionId, reads)
-		selected.storeMainView(view)
-	}
-	model := NewProjectedUIModel(selected, opts...).(*uiModel)
-	services := &runtimeControlFakeClient{}
-	model.chatMutations = services
-	model.sessionControls = services
-	model.sessionLiveControls = services
-	model.pendingWorkClient = services
-	model.chatSettings = services
+func newProjectedTestUIModel(runtimeClient *sessionRuntimeClient, opts ...UIOption) *uiModel {
+	options := append([]UIOption{withTestSessionServices(&runtimeControlFakeClient{})}, opts...)
+	model := NewProjectedUIModel(runtimeClient, options...).(*uiModel)
 	if runtimeClient != nil && model.presentationTarget == nil {
-		model.setKnownSessionTarget(detailTestSessionID)
-	}
-	if service, ok := runtimeClient.(apicontract.ChatMutationService); ok {
-		model.chatMutations = service
-	}
-	if service, ok := runtimeClient.(apicontract.RuntimeControlService); ok {
-		model.sessionControls = service
-	}
-	if service, ok := runtimeClient.(apicontract.RuntimeLiveControlService); ok {
-		model.sessionLiveControls = service
-	}
-	if service, ok := runtimeClient.(apicontract.RuntimePendingWorkService); ok {
-		model.pendingWorkClient = service
-	}
-	if service, ok := runtimeClient.(apicontract.ChatSettingsService); ok {
-		model.chatSettings = service
+		model.setKnownSessionTarget(runtimeClient.sessionID)
 	}
 	return model
 }
 
-func newProjectedClosedUIModel(runtimeClient clientui.RuntimeClient, opts ...UIOption) *uiModel {
+type testSessionServices interface {
+	apicontract.ChatMutationService
+	apicontract.RuntimeControlService
+	apicontract.RuntimeLiveControlService
+	apicontract.RuntimePendingWorkService
+	apicontract.ChatSettingsService
+}
+
+func withTestSessionServices(services testSessionServices) UIOption {
+	return func(model *uiModel) {
+		model.chatMutations = services
+		model.sessionControls = services
+		model.sessionLiveControls = services
+		model.pendingWorkClient = services
+		model.chatSettings = services
+	}
+}
+
+func newProjectedClosedUIModel(runtimeClient *sessionRuntimeClient, opts ...UIOption) *uiModel {
 	return newProjectedTestUIModel(runtimeClient, opts...)
 }
 
-func newSizedProjectedClosedUIModel(runtimeClient clientui.RuntimeClient, width, height int, opts ...UIOption) *uiModel {
+func newSizedProjectedClosedUIModel(runtimeClient *sessionRuntimeClient, width, height int, opts ...UIOption) *uiModel {
 	return sizedTestUIModel(newProjectedClosedUIModel(runtimeClient, opts...), width, height)
 }
 
@@ -279,7 +253,7 @@ func requireApprovalAnswerEntry(t *testing.T, request *promptpb.AnswerBatchReque
 }
 
 type projectedAuthorityRuntime struct {
-	client    clientui.RuntimeClient
+	client    *sessionRuntimeClient
 	reads     *sessionview.Service
 	sessionID string
 }

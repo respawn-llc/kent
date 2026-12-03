@@ -307,11 +307,15 @@ func writeFatalUIExitStatus(output io.Writer, finalModel tea.Model) error {
 		return nil
 	}
 	message := strings.TrimSpace(*model.fatalExitMessage)
-	if message == "" {
-		return nil
+	if message != "" {
+		if _, err := fmt.Fprintln(output, message); err != nil {
+			return fmt.Errorf("write fatal UI status after terminal restoration: %w", err)
+		}
 	}
-	if _, err := fmt.Fprintln(output, message); err != nil {
-		return fmt.Errorf("write fatal UI status after terminal restoration: %w", err)
+	if model.fatalExitWriteError != nil {
+		if _, err := fmt.Fprintln(output, model.fatalExitWriteError); err != nil {
+			return fmt.Errorf("write fatal UI output error after terminal restoration: %w", err)
+		}
 	}
 	return nil
 }

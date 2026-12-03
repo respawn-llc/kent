@@ -49,7 +49,7 @@ func TestProgramStatusFlushKeepsMarkerAcrossCompositeFrameWrites(t *testing.T) {
 		{name: "bounded UTF-8", after: uiTurnDone, want: "done", message: new("Line one\n" + strings.Repeat("𐍈", 600))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m := newProjectedStaticUIModel()
+			m := sizedTestUIModel(newProjectedStaticUIModel(), 80, 24)
 			var raw bytes.Buffer
 			output := newUITerminalOutput(&raw)
 			emitter := &programStatusEmitter{output: output}
@@ -108,7 +108,7 @@ func TestProgramStatusWriteFailureUsesFatalTerminalErrorPolicy(t *testing.T) {
 		{name: "short write"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			model := newProjectedStaticUIModel()
+			model := sizedTestUIModel(newProjectedStaticUIModel(), 80, 24)
 			writer := &shortProgramStatusWriter{err: test.err}
 			model.programStatus = &programStatusEmitter{output: newUITerminalOutput(writer)}
 			model.setTurnStatus(uiTurnPresentation{state: uiTurnIdle}, false)
@@ -121,6 +121,29 @@ func TestProgramStatusWriteFailureUsesFatalTerminalErrorPolicy(t *testing.T) {
 				t.Fatal("terminal write failure did not request immediate quit")
 			}
 		})
+	}
+}
+
+func TestFatalProgramStatusWriteFailurePrintsBothDiagnosticsAfterExit(t *testing.T) {
+	model := sizedTestUIModel(newProjectedStaticUIModel(), 80, 3)
+	writer := &shortProgramStatusWriter{err: io.ErrClosedPipe}
+	model.programStatus = &programStatusEmitter{output: newUITerminalOutput(writer)}
+	primary := programStatusFatalDiagnostic
+	model.handleFatalUIError(primary, errors.New(primary))
+	_, cmd := finalizeUIUpdate(model, nil)
+	if cmd == nil || writer.writes != 1 || !model.Transition().Exit {
+		t.Fatalf("failed terminal output did not exit after one write: writes=%d", writer.writes)
+	}
+	if _, quit := cmd().(tea.QuitMsg); !quit {
+		t.Fatal("failed terminal output did not immediately quit")
+	}
+	var exit bytes.Buffer
+	if err := writeFatalUIExitStatus(&exit, model); err != nil {
+		t.Fatal(err)
+	}
+	gotPrimary, gotWriteError, ok := strings.Cut(exit.String(), "diagnostic tail\n")
+	if !ok || gotPrimary+"diagnostic tail" != primary || !strings.Contains(gotWriteError, io.ErrClosedPipe.Error()) {
+		t.Fatal("exit reporter did not write both diagnostics in full")
 	}
 }
 

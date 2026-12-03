@@ -30,11 +30,13 @@ func TestStatusLineGitStartupUsesRuntimeWorktreeRootBranch(t *testing.T) {
 	t.Setenv("GIT_DIR", filepath.Join(processRoot, ".git"))
 	t.Setenv("GIT_WORK_TREE", processRoot)
 
-	runtimeClient := &runtimeControlFakeClient{sessionView: &runtimepb.SessionView{
-		ExecutionTarget: &worktreepb.SessionExecutionTarget{
+	view := &runtimepb.MainView{Status: &runtimepb.Status{}, Session: &runtimepb.SessionView{
+		SessionId: detailTestSessionID, ExecutionTarget: &worktreepb.SessionExecutionTarget{
 			WorkspaceRoot:    workspaceRoot,
 			Worktree:         &worktreepb.SessionExecutionWorktreeTarget{Id: "worktree-1", Root: worktreeRoot},
 			EffectiveWorkdir: processRoot}}}
+	runtimeClient := newTestSessionRuntimeClient(&countingSessionViewClient{view: view})
+	runtimeClient.storeMainView(view)
 	search := newStubUIPathReferenceSearch()
 	close(search.events)
 	model := newProjectedTestUIModel(
@@ -95,7 +97,7 @@ func TestTranscriptSessionIdentityUpdatesStatusExecutionTarget(t *testing.T) {
 
 func TestStatusRequestCarriesCachedRuntimeAgentRole(t *testing.T) {
 	role := "worker"
-	model := newProjectedTestUIModel(&runtimeControlFakeClient{})
+	model := newProjectedStaticUIModel()
 	model.status.snapshot.AgentRole = &role
 	request := model.newStatusRequest(time.Now())
 	if request.AgentRole == nil || *request.AgentRole != role {
