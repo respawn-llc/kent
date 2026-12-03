@@ -12,13 +12,7 @@ Source-of-truth for commands and public docs:
 You can use `curl -S` directly on each of the docs pages, adding an `.md` suffix to its URL, to get its content. Avoid using web fetch tools on those.
 
 ## Projects And Workspace Bindings
-Kent tracks projects and workspace roots so sessions can move across checkouts and remote/local server boundaries. If your subagent commands fail with errors about workspace binding or projects, simply attach a workspace folder where you want to run the subagent to the project where you are running, or rebind yourself:
-
-```bash
-$ kent attach <path/to/subagent/workspace>
-```
-
-More info in `--help`.
+Kent tracks projects and workspace roots so sessions can move across checkouts and remote/local server boundaries. If your subagent commands fail with errors about workspace binding or projects, simply attach a workspace folder where you want to run the subagent to the project where you are running (`kent attach /path/to/subagent/cwd`), or rebind yourself (`kent rebind /new/workspace`). More info in `--help`.
 
 ## Worktrees
 Kent can dynamically manage your worktrees: setting them up for you, running hooks, and changing your CWD, so prefer `kent worktree` commands to plain `git worktree`. Prefer entering a worktree rather than constantly supplying paths to your edit tool or `cd`s for shell commands. Proactively enter worktrees as needed for your coding work, for example when the user wants to make a new branch or starts a new line of work.
@@ -39,7 +33,7 @@ Worktree setup scripts prepare new checkouts with local files, credentials, syml
 Global config (applies to all projects) is at `~/.kent/config.toml` (`%USERPROFILE%\.kent\` on Windows); local config is at `<workspace-root>/.kent/config.toml`. Workspace root is usually your cwd, or your worktree's main workspace cwd. Config schema and full notes at `https://kent.sh/config.md`. The database and session logs that kent uses are colocated with the config file. Session logs are `.json` files with a full history of events, split per-project. Careful: session logs are very long and can weigh gigabytes.
 
 - Do not write directly to the live metadata database for normal operations. Manual edits can bypass Kent's invariants and leave the database broken; use first-party CLI, API, or store operations instead.
-- If Kent cannot perform an operation without direct database edits, file an issue. Carefully repairing an already-corrupted database is the only valid exception.
+- If Kent cannot perform an operation without direct database edits, ask if the user would like to file an issue. Carefully repairing an already-corrupted database is the only valid exception.
 
 CLI and server logs use the persistence root (default `~/.kent`; override with `$KENT_PERSISTENCE_ROOT`):
 
@@ -47,14 +41,14 @@ CLI and server logs use the persistence root (default `~/.kent`; override with `
 - CLI: `<persistence-root>/logs/tui.log`.
 - Server: `<persistence-root>/logs/server.log` and `<persistence-root>/logs/server.err.log`; `kent service status` prints the exact paths.
 
-Most behavior changes you make affect only **new sessions** and only **after server restart**. Existing sessions will keep captured conversation logs and settings. After changing config, ask the user to restart the service with `kent service restart`, restart the Kent GUI, and then start a new session, for changes to apply.
+Most behavior changes you make affect only **new sessions** and only **after server restart**. Existing sessions will keep captured conversation logs and settings. After changing config, ask the user to restart the service with `kent service restart`, and then start a new session, for changes to apply.
 
 Important: do not make changes to your configuration that were not authorized or directly asked for by the user. If your environment is buggy/broken, ask the user for help instead of messing with your internals.
 
 ## Change Agent Behavior
 Use prompt files for broad behavior changes, skills for reusable on-demand workflows, and subagent roles for specialized headless agents. Start by reading docs at `https://kent.sh/prompts.md`
 
-Note that you shouldn't be rewriting main agent's system prompt: the output can be biased and low-quality. System prompts need to be crafted carefully and vary strongly per LLM model family and use-case. Either the user should supply an existing prompt they want to use, or use `{{.DefaultSystemPrompt}}` for sane defaults, and add additional instructions to it.
+Note that you shouldn't be rewriting main agent's system prompt: the output can be biased and low-quality. System prompts need to be crafted carefully and vary strongly per LLM model family and use-case. Either the user should supply an existing prompt they want to use, or use `{{.DefaultSystemPrompt}}` for sane defaults, and add additional instructions to it, or ask for users approval for any changes you propose.
 
 ## Subagent roles
 The user may ask you to define new "subagents" or "agent roles". Subagents are `kent run` commands you call. You can also use them to script the user's LLM-based work. More info in `kent run --help`, the prompting skill, and `https://kent.sh/headless.md`.
@@ -67,9 +61,9 @@ You can disable this feature with `raw=true` in your `exec_command` tool. This h
 
 ## Goals 
 
-The user can set you a goal, or you may set a goal for yourself proactively by running `kent goal set "<objective>"`. This goal will nudge you and all future agents across handoffs to work on a shared objective until completion. You should proactively set goals for yourself for larger tasks (this is encouraged) that might take multiple handoffs to complete. Goal text is a clear and exhaustive .md-formatted description of what needs to be done. In the goal text, provide paths to relevant context (plan/doc files, checklists, etc.), a clear Definition of Done, and explicit, measurable completion criteria.
+The user can set you a goal, or you should set a goal for yourself proactively, by running `kent goal set '<objective>'`. This goal will nudge you and all future agents across handoffs to work on a shared objective until completion. You should proactively set goals for yourself for larger tasks (this is encouraged) that might take multiple handoffs to complete. Goal text is a clear and exhaustive .md-formatted description of what needs to be done. In the goal text, provide paths to relevant context (plan/doc files, checklists, etc.), a clear Definition of Done, and explicit, measurable completion criteria.
 
-Assume the agents that will read your goal text will know nothing about this conversation or session. Avoid assigning subtasks, phases of a larger plan, or implementation slices, as goals - instead, assign the overall task as a goal and keep a file-based worklog or checklist. If you are blocked and unable to complete your goal, ask the user a question to summon them to help you.
+Assume the agents that will read your goal text will know nothing about this conversation or session. Avoid assigning subtasks, phases of a larger plan, or implementation slices, as goals - instead, assign the overall task as a goal and mention a file-based worklog or checklist you will keep. If you are blocked and unable to complete your goal, ask the user a question to summon them to help you.
 
 ## Sessions
 
@@ -83,9 +77,9 @@ kent session delete <id> # permanently irreversibly nuke a session
 Prefer archiving sessions unless users say they don't need them. In both cases, the session can no longer be opened in the apps. Never archive/delete sessions that are currently needed by unfinished tasks or workflows, your own session, or any currently open sessions. The format of those session files is not a public contract, so no backward compatibility is preserved there; avoid relying on it unless no other choice exists.
 
 ## Bug Reports
-File Kent bugs with `gh issue create --repo respawn-llc/kent`.
+File Kent bugs with `gh issue create --repo respawn-llc/kent` after explicit user request or approval only.
 
-Include the observed and expected behavior, minimal reproduction steps, Kent version, operating system, and relevant redacted log excerpts. Do not attach full logs or secrets.
+Include the observed and expected behavior, minimal reproduction steps, Kent version, operating system, and relevant redacted log excerpts (if applicable). Do not attach full logs or secrets.
 
 Append this exact line at the end of every issue: `Filed by Kent on behalf of the user`
 

@@ -49,16 +49,16 @@ This isn't optional for significant changes. Ask subagents to check this:
 To create a workflow, inspect its generated start/terminal graph, add nodes and edges, link it to a project, then validate it. Use graph inspect/apply when deletion, rewiring, or several related changes must be saved together.
 
 ```bash
-kent workflow create --description "Implement and review changes" "Implementation Review"
+kent workflow create --description 'Implement and review changes' 'Implementation Review'
 kent workflow list
-wid="<uuid-from-workflow-list>"
+wid='<uuid-from-workflow-list>'
 kent workflow inspect "$wid"
 
 kent workflow node add "$wid" --key implement --kind agent --agent <implementer-role>
 kent workflow node add "$wid" --key review --kind agent --agent <reviewer-role>
 
-kent workflow edge add "$wid" --from backlog --transition start --edge-key start --to implement --context new_session --prompt "Implement the task."
-kent workflow edge add "$wid" --from implement --transition review --edge-key review --to review --context new_session --prompt "Review the implementation."
+kent workflow edge add "$wid" --from backlog --transition start --edge-key start --to implement --context new_session --prompt 'Implement the task.'
+kent workflow edge add "$wid" --from implement --transition review --edge-key review --to review --context new_session --prompt 'Review the implementation.'
 kent workflow edge add "$wid" --from review --transition done --edge-key done --to done --context new_session
 
 kent workflow link . "$wid" --default
@@ -86,7 +86,7 @@ Use node and edge commands for focused changes:
 
 ```sh
 kent workflow node update "$wid" implement --agent <implementer-role>
-kent workflow edge update "$wid" edge-abc123 --transition needs_review --transition-display-name "Needs Review" --edge-key review --to review --context compact_and_continue_session --prompt "Review the implementation."
+kent workflow edge update "$wid" edge-abc123 --transition needs_review --transition-display-name 'Needs Review' --edge-key review --to review --context compact_and_continue_session --prompt 'Review the implementation.'
 ```
 
 Use the public graph commands for complete-graph edits:
@@ -152,9 +152,9 @@ The transition prompt is the task the target agent runs; parameters are the type
 
 ```bash
 kent workflow edge update "$wid" edge-abc123 \
-  --transition-description "Implementation is complete; send for review." \
-  --param "plan_file_path=Path to the plan document the implementer followed." \
-  --prompt "Review the changes against the plan at {{.Params.plan_file_path}}."
+  --transition-description 'Implementation is complete; send for review.' \
+  --param 'plan_file_path=Path to the plan document the implementer followed.' \
+  --prompt 'Review the changes against the plan at {{.Params.plan_file_path}}.'
 ```
 
 Prompt placeholders are Go template fields:

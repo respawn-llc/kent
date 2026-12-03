@@ -27,7 +27,7 @@ func (e *Engine) ensureMainPromptFacingContractFresh(ctx context.Context, locked
 	if locked.HasSystemPrompt || strings.TrimSpace(locked.SystemPrompt) != "" {
 		return locked, nil
 	}
-	snapshot, err := e.prepareMainPromptSnapshot(ctx, locked, e.systemPromptWorkspaceRoot())
+	snapshot, err := e.prepareMainPromptSnapshot(ctx, e.systemPromptWorkspaceRoot())
 	if err != nil {
 		return session.LockedContract{}, err
 	}
@@ -44,17 +44,17 @@ func (e *Engine) ensureMainPromptFacingContractFresh(ctx context.Context, locked
 	return session.LockedContract{}, errors.New("locked main prompt snapshot refresh did not commit")
 }
 
-func (e *Engine) prepareMainPromptSnapshot(ctx context.Context, locked session.LockedContract, workspaceRoot string) (session.LockedMainPromptSnapshot, error) {
+func (e *Engine) prepareMainPromptSnapshot(ctx context.Context, workspaceRoot string) (session.LockedMainPromptSnapshot, error) {
 	reloaded, err := e.reloadPromptFacingSnapshotConfig(ctx)
 	if err != nil {
 		return session.LockedMainPromptSnapshot{}, err
 	}
-	return e.mainPromptSnapshotFromConfig(locked, workspaceRoot, reloaded)
+	return e.mainPromptSnapshotFromConfig(workspaceRoot, reloaded)
 }
 
-func (e *Engine) mainPromptSnapshotFromConfig(locked session.LockedContract, workspaceRoot string, reloaded PromptFacingSnapshotConfig) (session.LockedMainPromptSnapshot, error) {
-	locked.ToolPreambles = e.promptRefreshToolPreambles(reloaded.Settings.ToolPreambles)
-	prompt, err := e.buildSystemPromptSnapshotFromConfig(locked, workspaceRoot, systemPromptSnapshotOptions{
+func (e *Engine) mainPromptSnapshotFromConfig(workspaceRoot string, reloaded PromptFacingSnapshotConfig) (session.LockedMainPromptSnapshot, error) {
+	toolPreambles := e.toolPreamblesEnabled(reloaded.Settings.ToolPreambles)
+	prompt, err := e.buildSystemPromptSnapshotFromConfig(toolPreambles, workspaceRoot, systemPromptSnapshotOptions{
 		WorkspaceRoot:    workspaceRoot,
 		GlobalConfigDir:  e.cfg.GlobalConfigDir,
 		SystemPromptFile: reloaded.Settings.SystemPromptFile,
@@ -63,7 +63,7 @@ func (e *Engine) mainPromptSnapshotFromConfig(locked session.LockedContract, wor
 		return session.LockedMainPromptSnapshot{}, err
 	}
 	return session.LockedMainPromptSnapshot{
-		SystemPrompt: prompt, HasSystemPrompt: true, ToolPreambles: locked.ToolPreambles,
+		SystemPrompt: prompt, HasSystemPrompt: true, ToolPreambles: &toolPreambles,
 	}, nil
 }
 
@@ -125,9 +125,8 @@ func (e *Engine) reconstructionSkillPolicy(ctx context.Context) (config.SkillPol
 	return config.ResolveSkillPolicy(reloaded.Settings), nil
 }
 
-func (e *Engine) promptRefreshToolPreambles(enabled bool) *bool {
-	value := !e.cfg.HeadlessMode && enabled
-	return &value
+func (e *Engine) toolPreamblesEnabled(enabled bool) bool {
+	return enabled && !e.cfg.HeadlessMode && !e.workflowPromptActive()
 }
 
 func (e *Engine) lockedToolIDsFromConfigFallback() []toolspec.ID {
