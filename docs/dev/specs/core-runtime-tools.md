@@ -233,7 +233,7 @@ You can use `kent run steer <source-session-id> "message"` to respond.
 - Automatic completion must expose the output-file path only when the output shown to the model is truncated. Foreground results must expose the output-file path only when output is truncated.
 - Successful concise background completion must show the output-file path instead of nonempty command output. Failed completions must show failure output, and recoverable warnings must stay visible. Omitting nonempty successful output counts as truncation for completion path visibility, and the result must not claim there was no output. A concise completion must show its path only once. Recoverable warnings count as output but do not imply command-log content.
 - An invalid background-completion state fails fast with diagnostics in debug mode. Production reports the terminal process facts unchanged, records the diagnostic, and reports an explicit Kent error. It must not invent successful or empty output.
-- Transient model-step failures retry after `1s`, `2s`, `4s`, `8s`, and `16s`. Ongoing mode shows concise model/API errors. Detail and logs include full details.
+- Ordinary transient model-step failures retry after `1s`, `2s`, `4s`, `8s`, and `16s`. Confirmed overload follows [Model provider overload](#model-provider-overload). Ongoing mode shows concise model/API errors. Detail and logs include full details.
 - An incomplete model response with reason `max_messages` must be treated as transient and retried at most three times after `1s`, `2s`, and `4s`. These retries must not change the request or conversation history.
 - After a provider HTTP 400, Kent may append error results for tool calls that were interrupted without output only when no matching live operation exists, rebuild the request, and retry. Each synthetic error uses the original call's output kind and states that the call was interrupted with no output. Kent never rewrites or removes history, never fabricates success, and leaves matching live operations alone. A 400 without missing outputs surfaces unchanged. Each live repair records a user-only warning with the number of closed calls.
 - Speculative compaction must use this bounded missing-tool-output repair. Each corrected request fails immediately on ordinary provider failures.
@@ -447,6 +447,18 @@ Idle-resume reminder behavior is defined in [Idle Resume Reminder](idle-resume-r
 - When constructing the separate Reviewer input, Kent must exclude the main agent's configuration updates without changing the Reviewer's independent Thinking selection. This exclusion must not alter the main Session's recorded history or replay.
 - When a new fork targets a model or provider without native Thinking update support, Kent must exclude those updates from the child's initial input without failing because of them. Parent history and the order of the remaining child input must be unchanged. This exception must not change input already dispatched by the child.
 - A fork must inherit the parent's current desired Thinking selection subject to the target model's existing settings rules. Its next Agent Step must reconcile that selection with the copied history.
+
+### Model provider overload
+
+- When a supported model provider reports confirmed overload during a main Agent Step or regular compaction, Kent must keep that work active and retry on the same Provider Connection unless the Grok CLI proxy veto below applies. This applies to interactive, Headless, and Workflow Sessions. Speculative compaction, Reviewer, and helper requests must keep their existing retry behavior.
+- Kent must recognize overload from documented provider-specific error codes, error types, or HTTP statuses with documented overload meaning. A generic Responses-compatible endpoint must report an explicit structured overload code. Error-message wording and undocumented signals must not trigger extended retries.
+- When a confirmed overload response from the Grok CLI proxy explicitly says not to retry an otherwise eligible main Agent Step or regular compaction request, Kent must report the original provider error without another attempt.
+- A failed attempt with unfinished streamed output must remain eligible for overload retries when Kent's ordinary retry rules permit retrying that attempt.
+- Kent must wait 20 seconds before the first retry and double the scheduled delay for each subsequent overload up to five minutes. When the provider specifies a longer minimum wait, Kent must honor it without extending the retry window.
+- Kent must not start an overload retry at or after 30 minutes from the first confirmed overload. An in-flight attempt must keep its normal request timeout.
+- Terminal and Desktop chat must tell the operator that the model provider is overloaded and Kent is retrying. The notice must use an existing presentation and must not require a new interaction.
+- Ordinary Stop must interrupt the work as usual, including while it waits for an overload retry. A successful attempt must continue the work without reporting an overload error.
+- If the retry window prevents another attempt and the provider still reports overload, Kent must report the provider error through its ordinary failure presentation. If an attempt fails with a different error, Kent must exit overload polling and apply that error's ordinary handling.
 
 ## Grok Model Behavior
 

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"core/shared/llmerrors"
 	"core/shared/textutil"
@@ -16,9 +17,13 @@ import (
 )
 
 type responsesErrorReducer struct {
-	providerID string
-	decode     func([]byte) (responsesErrorPayload, bool)
-	classify   func(*int, string, string) UnifiedErrorCode
+	providerID                  string
+	decode                      func([]byte) (responsesErrorPayload, bool)
+	classify                    func(*int, string, string) UnifiedErrorCode
+	pollableOverload            func(*ProviderAPIError, ProviderErrorSource) bool
+	eventRetryAfter             func(string, []byte) *time.Time
+	honorRetryVeto              bool
+	honorRetryAfterMilliseconds bool
 }
 
 type opaqueProviderErrorReducer struct {
@@ -29,6 +34,8 @@ func newOpenAICompatibleErrorReducer(providerID string) ProviderErrorReducer {
 	return responsesErrorReducer{
 		providerID: strings.TrimSpace(providerID),
 		decode:     decodeResponsesErrorPayload, classify: classifyOpenAIUnifiedErrorCode,
+		pollableOverload:            isOpenAIResponsesPollableOverload,
+		honorRetryAfterMilliseconds: providerID == "openai",
 	}
 }
 
@@ -42,6 +49,9 @@ func newChatGPTErrorReducer(providerID string) ProviderErrorReducer {
 			}
 			return category
 		},
+		pollableOverload:            isOpenAIResponsesPollableOverload,
+		eventRetryAfter:             chatGPTEventRetryNotBefore,
+		honorRetryAfterMilliseconds: true,
 	}
 }
 
@@ -51,15 +61,35 @@ func newOpaqueProviderErrorReducer(providerID string) ProviderErrorReducer {
 
 func (r responsesErrorReducer) Reduce(err error, rawResp *http.Response) (*ProviderAPIError, bool) {
 	if reduced, ok := r.reduceFromStreamError(err, newResponsesStatus(rawResp)); ok {
-		return reduced, true
+		return r.applyHTTPRetryMetadata(reduced, rawResp, ProviderErrorSourceStreamEvent), true
 	}
 	if reduced, ok := r.reduceFromSDK(err); ok {
-		return reduced, true
+		return r.applyHTTPRetryMetadata(reduced, rawResp, ProviderErrorSourceHTTPResponse), true
 	}
 	if reduced, ok := r.reduceFromResponse(rawResp); ok {
-		return reduced, true
+		return r.applyHTTPRetryMetadata(reduced, rawResp, ProviderErrorSourceHTTPResponse), true
 	}
 	return nil, false
+}
+
+func (r responsesErrorReducer) applyHTTPRetryMetadata(
+	providerErr *ProviderAPIError,
+	rawResp *http.Response,
+	source ProviderErrorSource,
+) *ProviderAPIError {
+	if providerErr.Code == UnifiedErrorCodeProviderOverload && rawResp != nil {
+		providerErr.RetryNotBefore = laterRetryNotBefore(
+			providerErr.RetryNotBefore,
+			retryNotBeforeFromHTTPHeaders(rawResp.Header, r.honorRetryAfterMilliseconds),
+		)
+	}
+	if r.honorRetryVeto && source == ProviderErrorSourceHTTPResponse &&
+		rawResp != nil && rawResp.StatusCode >= http.StatusBadRequest &&
+		rawResp.Header.Get("x-should-retry") == "false" &&
+		r.IsPollableOverload(providerErr, ProviderErrorSourceHTTPResponse) {
+		providerErr.RetryVeto = true
+	}
+	return providerErr
 }
 
 func (r opaqueProviderErrorReducer) Reduce(err error, rawResp *http.Response) (*ProviderAPIError, bool) {
@@ -80,6 +110,20 @@ func (r opaqueProviderErrorReducer) Reduce(err error, rawResp *http.Response) (*
 	return nil, false
 }
 
+func (r opaqueProviderErrorReducer) IsPollableOverload(*ProviderAPIError, ProviderErrorSource) bool {
+	return false
+}
+
+func (r responsesErrorReducer) IsPollableOverload(providerErr *ProviderAPIError, source ProviderErrorSource) bool {
+	if providerErr == nil {
+		return false
+	}
+	if providerErr.Code == UnifiedErrorCodeProviderOverload {
+		return true
+	}
+	return r.pollableOverload != nil && r.pollableOverload(providerErr, source)
+}
+
 func (r responsesErrorReducer) reduceFromStreamError(err error, responseStatus *responsesStatus) (*ProviderAPIError, bool) {
 	if err == nil {
 		return nil, false
@@ -92,28 +136,56 @@ func (r responsesErrorReducer) reduceFromStreamError(err error, responseStatus *
 	if responseStatus != nil {
 		status = &responseStatus.Code
 	}
-	reduced, ok := r.reducePayload(streamErr.Event.Data, err, status)
+	reduced, ok := r.reducePayload(
+		streamErr.Event.Data,
+		err,
+		status,
+		ProviderErrorSourceStreamEvent,
+		streamErr.Event.Type,
+	)
 	if !ok {
 		raw := truncateError(streamErr.Event.Data)
-		return r.providerError(status, responsesErrorPayload{Message: raw}, raw, err), true
+		return r.providerError(status, responsesErrorPayload{Message: raw}, raw, err, ProviderErrorSourceStreamEvent), true
 	}
 	return reduced, true
 }
 
-func (r responsesErrorReducer) reducePayload(data []byte, cause error, status *int) (*ProviderAPIError, bool) {
+func (r responsesErrorReducer) reducePayload(
+	data []byte,
+	cause error,
+	status *int,
+	source ProviderErrorSource,
+	eventKind string,
+) (*ProviderAPIError, bool) {
 	payload, ok := r.decode(data)
 	if !ok {
 		return nil, false
 	}
-	return r.providerError(status, payload, string(data), cause), true
+	providerErr := r.providerError(status, payload, string(data), cause, source)
+	if source == ProviderErrorSourceStreamEvent &&
+		providerErr.Code == UnifiedErrorCodeProviderOverload &&
+		r.eventRetryAfter != nil {
+		providerErr.RetryNotBefore = r.eventRetryAfter(eventKind, data)
+	}
+	return providerErr, true
 }
 
-func (r responsesErrorReducer) providerError(status *int, payload responsesErrorPayload, raw string, cause error) *ProviderAPIError {
-	return &ProviderAPIError{
+func (r responsesErrorReducer) providerError(
+	status *int,
+	payload responsesErrorPayload,
+	raw string,
+	cause error,
+	source ProviderErrorSource,
+) *ProviderAPIError {
+	providerErr := &ProviderAPIError{
 		ProviderID: r.providerID, StatusCode: status, Code: r.classify(status, payload.Code, payload.Type),
 		ProviderCode: payload.Code, ProviderType: payload.Type, ProviderParam: payload.Param,
 		Message: payload.Message, Raw: raw, Err: cause,
 	}
+	if r.IsPollableOverload(providerErr, source) {
+		providerErr.Code = UnifiedErrorCodeProviderOverload
+	}
+	return providerErr
 }
 
 func (r responsesErrorReducer) reduceFromSDK(err error) (*ProviderAPIError, bool) {
@@ -124,12 +196,18 @@ func (r responsesErrorReducer) reduceFromSDK(err error) (*ProviderAPIError, bool
 	if !errors.As(err, &sdkErr) {
 		return nil, false
 	}
-	if reduced, ok := r.reducePayload([]byte(sdkErr.RawJSON()), err, &sdkErr.StatusCode); ok {
+	if reduced, ok := r.reducePayload(
+		[]byte(sdkErr.RawJSON()),
+		err,
+		&sdkErr.StatusCode,
+		ProviderErrorSourceHTTPResponse,
+		"",
+	); ok {
 		return reduced, true
 	}
 	return r.providerError(&sdkErr.StatusCode, responsesErrorPayload{
 		Code: sdkErr.Code, Type: sdkErr.Type, Param: sdkErr.Param, Message: sdkErr.Message,
-	}, sdkErr.RawJSON(), err), true
+	}, sdkErr.RawJSON(), err, ProviderErrorSourceHTTPResponse), true
 }
 
 func (r responsesErrorReducer) reduceFromResponse(rawResp *http.Response) (*ProviderAPIError, bool) {
@@ -137,32 +215,45 @@ func (r responsesErrorReducer) reduceFromResponse(rawResp *http.Response) (*Prov
 		return nil, false
 	}
 	if rawResp.Body == nil {
-		return &ProviderAPIError{
-			ProviderID: r.providerID,
-			StatusCode: textutil.Value(rawResp.StatusCode),
-			Code:       r.classify(&rawResp.StatusCode, "", ""),
-			Message:    http.StatusText(rawResp.StatusCode),
-			Raw:        "<empty error body>",
-		}, true
+		message := http.StatusText(rawResp.StatusCode)
+		return r.providerError(
+			&rawResp.StatusCode,
+			responsesErrorPayload{Message: message},
+			"<empty error body>",
+			nil,
+			ProviderErrorSourceHTTPResponse,
+		), true
 	}
 	body, readErr := io.ReadAll(rawResp.Body)
 	rawResp.Body.Close()
 	rawResp.Body = io.NopCloser(bytes.NewReader(body))
 	raw := truncateError(body)
 	if readErr != nil {
-		return r.providerError(&rawResp.StatusCode, responsesErrorPayload{Message: raw}, raw, readErr), true
+		return r.providerError(
+			&rawResp.StatusCode,
+			responsesErrorPayload{Message: raw},
+			raw,
+			readErr,
+			ProviderErrorSourceHTTPResponse,
+		), true
 	}
-	if reduced, ok := r.reducePayload(body, nil, &rawResp.StatusCode); ok {
+	if reduced, ok := r.reducePayload(
+		body,
+		nil,
+		&rawResp.StatusCode,
+		ProviderErrorSourceHTTPResponse,
+		"",
+	); ok {
 		return reduced, true
 	}
 
-	return &ProviderAPIError{
-		ProviderID: r.providerID,
-		StatusCode: textutil.Value(rawResp.StatusCode),
-		Code:       r.classify(&rawResp.StatusCode, "", ""),
-		Message:    raw,
-		Raw:        raw,
-	}, true
+	return r.providerError(
+		&rawResp.StatusCode,
+		responsesErrorPayload{Message: raw},
+		raw,
+		nil,
+		ProviderErrorSourceHTTPResponse,
+	), true
 }
 
 func (r opaqueProviderErrorReducer) reduceFromResponse(rawResp *http.Response) (*ProviderAPIError, bool) {
@@ -290,6 +381,10 @@ func classifyOpenAIUnifiedErrorCode(statusCode *int, providerCode, providerType 
 	return UnifiedErrorCodeUnknown
 }
 
+func isOpenAIResponsesPollableOverload(providerErr *ProviderAPIError, _ ProviderErrorSource) bool {
+	return providerErr.Code == UnifiedErrorCodeUnknown && providerErr.ProviderCode == "server_is_overloaded"
+}
+
 func classifyResponsesErrorCode(statusCode *int, providerCode string) UnifiedErrorCode {
 	if statusCode != nil && *statusCode == 401 {
 		return UnifiedErrorCodeAuthentication
@@ -305,11 +400,6 @@ func classifyResponsesErrorCode(statusCode *int, providerCode string) UnifiedErr
 		"prompt_too_long",
 		"input_too_long":
 		return UnifiedErrorCodeContextLengthOverflow
-	case "server_is_overloaded":
-		if providerCode == "server_is_overloaded" {
-			return UnifiedErrorCodeProviderOverload
-		}
-		return UnifiedErrorCodeUnknown
 	default:
 		return UnifiedErrorCodeUnknown
 	}

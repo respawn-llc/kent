@@ -9,7 +9,7 @@
   4. Context meter bar — disappears whole.
   5. Background process count (`ps N`) — always shown while running processes exist, never truncates.
   6. Status notices / error messages — truncate at the end. Items below (7–9) disappear entirely before this truncation kicks in. Items above (2, 4) engage their disappearance only once this item has zero space left.
-  7. Thinking Status — disappears whole.
+  7. Thinking Status or model provider overload polling — disappears whole.
   8. Model label (model id / thinking level / fast) — disappears whole.
   9. Git branch — disappears whole.
   10. Help slot: idle help hint, detail `Enter to expand`/`Enter to collapse` hint, or dedicated-ask scrolling guidance (one shown at a time) — disappears whole, yields first.
@@ -33,6 +33,7 @@
 - The status line has no server-ownership segment because the TUI is always a client.
 - The context meter is the rightmost item. It shows used-context percentage and a proportional bar. Below 50% uses Success, 50–79% uses Warning, and 80% or more uses Error. It is hidden when the context-window size is unknown.
 - Live Thinking Status while the model is reasoning (ladder rung 7), in a right-aligned slot immediately before the context meter. Visibility is governed by the space ladder.
+- While the server reports [model provider overload polling](core-runtime-tools.md#model-provider-overload) for the active Agent Step, the TUI must show the live wait explanation instead of Thinking Status at rung 7. Ordinary notices at rung 6 take precedence. The explanation follows live activity and does not use the transient notice timer or queue.
 - While a Question or Approval waits for the operator, Thinking Status is hidden. Resumed model work begins without retaining the stale pre-prompt Thinking Status.
 - Post-interrupt feedback appears as the ordinary status notice `interrupted`.
 - The help slot shows one item at a time. In Detail Mode it shows `Enter to expand` or `Enter to collapse`. On the dedicated ask surface it must show scrolling guidance. Otherwise it shows the idle help hint. The hint is hidden while busy, compacting, reviewing, or while help is open.

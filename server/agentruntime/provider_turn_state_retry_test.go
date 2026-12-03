@@ -512,9 +512,10 @@ func TestReviewerMismatchedRouteKeepsInvocationStateIsolated(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				if _, err := engine.generateWithRetryClient(ctx,
+				if _, err := engine.generateWithRetryMode(ctx,
 					stepID,
 					newObservedModelClient(reviewerClient),
+					llm.RetryModeOrdinary,
 					reviewerRequest, llm.StreamCallbacks{}, nil); err != nil {
 					return err
 				}
@@ -834,7 +835,7 @@ func TestGenerateWithRetryIgnoresRejectedHandshakeTurnState(t *testing.T) {
 	transport := newProviderTurnStateTransport(t, server, "account-1")
 	client := llm.NewResponsesClient(transport, nil)
 	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
-	_, err = engine.generateWithRetryClient(context.Background(), runtimeTestStepID("provider-turn-state"), newObservedModelClient(client), llm.Request{
+	_, err = engine.generateWithRetryMode(context.Background(), runtimeTestStepID("provider-turn-state"), newObservedModelClient(client), llm.RetryModeOrdinary, llm.Request{
 		Model: "gpt-6-sol", SessionID: textutil.Value("session-1"), CodexDispatch: dispatch,
 		ToolChoiceMode: llm.ToolChoiceModeAutomatic, ReasoningEffort: "high",
 	}, llm.StreamCallbacks{}, nil)
@@ -871,7 +872,7 @@ func TestGenerationMissingOutputRebuildIgnoresRejectedHandshakeTurnState(t *test
 	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
 	steerDanglingToolCall(t, engine, "seed", llm.ToolCall{ID: "missing", Name: "exec_command", Input: []byte(`{}`)})
 	err := engine.stepLifecycle.Run(t.Context(), exclusiveStepOptions{ActiveKind: ActiveKindUserTurn}, func(ctx context.Context, stepID string) error {
-		_, err := engine.generateWithMissingToolOutputRepair(ctx, stepID, func() (llm.Request, error) {
+		_, err := engine.generateWithMissingToolOutputRepair(ctx, stepID, llm.RetryModeOrdinary, func() (llm.Request, error) {
 			return engine.buildActiveTurnDispatchRequest(ctx, stepID, nil, true)
 		}, llm.StreamCallbacks{}, nil)
 		return err

@@ -4,6 +4,7 @@ import type { SessionExecutionTarget } from "@app/server-api-contract/gen/kent/a
 import type {
   ChatActivityFacts,
   ChatActiveKind,
+  ChatActiveStepReason,
   ChatExecutionFacts,
   ChatTranscriptPayloadByKind,
 } from "./chatTranscriptTypes";
@@ -23,6 +24,13 @@ export function activeKind(value: R.ActivityActiveKind): ChatActiveKind {
     [R.ActivityActiveKind.RUNTIME_ACTIVITY_ACTIVE_KIND_USER_SHELL]: "user_shell",
     [R.ActivityActiveKind.RUNTIME_ACTIVITY_ACTIVE_KIND_BACKGROUND]: "background",
     [R.ActivityActiveKind.RUNTIME_ACTIVITY_ACTIVE_KIND_RUNTIME_MAINTENANCE]: "runtime_maintenance",
+  });
+}
+
+function activeStepReason(value: R.ActiveStepReason): ChatActiveStepReason {
+  return enumValue(value, {
+    [R.ActiveStepReason.RUNTIME_ACTIVE_STEP_REASON_MODEL_PROVIDER_OVERLOAD_POLLING]:
+      "provider_overload_polling",
   });
 }
 
@@ -63,6 +71,9 @@ export function activityFacts(value: R.Activity): ChatActivityFacts {
         : {
             StepID: value.activeStep.stepId,
             ActiveKind: activeKind(value.activeStep.activeKind),
+            ...(value.activeStep.reason === undefined
+              ? {}
+              : { Reason: activeStepReason(value.activeStep.reason) }),
           },
     Reviewer: enumValue(value.reviewer, {
       [R.ReviewerActivity.INACTIVE]: "inactive",

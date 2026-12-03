@@ -843,6 +843,31 @@ func TestOAuthCompactRequestPreservesProviderHTTPErrorDiagnostics(t *testing.T) 
 	}
 }
 
+func TestOAuthCompactRequestPreservesOverloadRetryAfter(t *testing.T) {
+	start := time.Now()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Retry-After", "120")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":{"code":"server_is_overloaded","message":"capacity unavailable"}}`))
+	}))
+	t.Cleanup(server.Close)
+
+	_, err := newCanonicalOAuthTestTransport(t, server).Compact(context.Background(), testOAuthCompactionRequest(t, "gpt-5.6-sol"))
+	var providerErr *ProviderAPIError
+	if !errors.As(err, &providerErr) {
+		t.Fatalf("error = %v, want ProviderAPIError", err)
+	}
+	minimum := start.Add(2 * time.Minute)
+	if providerErr.Code != UnifiedErrorCodeProviderOverload ||
+		!HasHTTPStatus(providerErr, http.StatusServiceUnavailable) ||
+		providerErr.RetryNotBefore == nil ||
+		providerErr.RetryNotBefore.Before(minimum) ||
+		providerErr.RetryNotBefore.After(minimum.Add(time.Second)) {
+		t.Fatalf("provider error = %+v, want overload and retry-not-before near %s", providerErr, minimum)
+	}
+}
+
 func TestOAuthCompactRequestHonorsCancellationWithoutTransportRetry(t *testing.T) {
 	requests := make(chan struct{}, 2)
 	releaseHandler := make(chan struct{})

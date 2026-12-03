@@ -60,5 +60,11 @@ func newDeepSeekErrorReducer(providerID string) ProviderErrorReducer {
 			}
 			return classifyResponsesErrorCode(status, code)
 		},
+		pollableOverload: func(providerErr *ProviderAPIError, source ProviderErrorSource) bool {
+			return source == ProviderErrorSourceHTTPResponse &&
+				providerErr.Code == UnifiedErrorCodeUnknown &&
+				providerErr.StatusCode != nil &&
+				*providerErr.StatusCode == http.StatusServiceUnavailable
+		},
 	}
 }

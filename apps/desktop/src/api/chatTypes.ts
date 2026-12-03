@@ -18,7 +18,11 @@ import type {
   ChatSettingsMutationResponse,
 } from "./chatSettingsTypes";
 export type { ChatSettings } from "./chatSettingsTypes";
-import type { ChatTranscriptMessage, ChatTranscriptPayloadByKind } from "./chatTranscriptTypes";
+import type {
+  ChatActiveStepReason,
+  ChatTranscriptMessage,
+  ChatTranscriptPayloadByKind,
+} from "./chatTranscriptTypes";
 import type {
   PendingWork,
   PendingWorkIdentity,
@@ -160,6 +164,7 @@ export type ChatRuntimeActivity = Readonly<{
     activeKind: NonNullable<
       ChatTranscriptPayloadByKind["runtime_read_model_update"]["Activity"]["ActiveStep"]
     >["ActiveKind"];
+    reason?: ChatActiveStepReason;
   }> | null;
   reviewer: "inactive" | "invoking" | "addressing_feedback";
   queueAccepting: boolean;

@@ -8,7 +8,15 @@ import (
 
 type ProviderErrorReducer interface {
 	Reduce(err error, rawResp *http.Response) (*ProviderAPIError, bool)
+	IsPollableOverload(providerErr *ProviderAPIError, source ProviderErrorSource) bool
 }
+
+type ProviderErrorSource uint8
+
+const (
+	ProviderErrorSourceHTTPResponse ProviderErrorSource = iota
+	ProviderErrorSourceStreamEvent
+)
 
 func providerErrorReducerForID(providerID string) (ProviderErrorReducer, error) {
 	normalizedID := strings.TrimSpace(providerID)

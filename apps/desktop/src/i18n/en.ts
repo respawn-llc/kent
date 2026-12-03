@@ -118,6 +118,7 @@ export const englishResources = {
       compacting: "Compacting…",
       running: "Running…",
       reviewing: "Reviewing…",
+      "provider-overload": "The model provider is overloaded; Kent is retrying…",
       thoughtDuration: "Thought for {{seconds}} seconds",
       copy: "Copy",
       copied: "Copied",
