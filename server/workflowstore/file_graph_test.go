@@ -110,7 +110,13 @@ transitions: {}
 func TestFileGraphProtectsArrivedBranchAndFanoutIdentity(t *testing.T) {
 	ctx, s, b := newTestStoreContext(t)
 	id := runtimeids.NewWorkflowID()
-	observe := func(revision int, fanout, key string) FileApplyRequest {
+	observe := func(revision int, fanout, key string, reportOn *workflowfile.Key) FileApplyRequest {
+		report := func(join workflowfile.Key) string {
+			if reportOn != nil && *reportOn == join {
+				return ", parameters: [{key: report, description: Review result}]"
+			}
+			return ""
+		}
 		raw := []byte(fmt.Sprintf(`schema_version: 1
 revision: %d
 id: %s
@@ -128,18 +134,18 @@ transitions:
   start: {name: Start, from: start, branches: {next: {to: plan, prompt: {text: Plan}}}}
   %s: {name: Split, from: plan, branches: {%s: {to: left, prompt: {text: Review}}, split_b: {to: right, prompt: {text: Work}}}}
   check: {name: Check, from: right, branches: {next: {to: check, prompt: {text: Check}}}}
-  join_a: {name: Join, from: left, branches: {next: {to: join}}}
-  join_b: {name: Join, from: check, branches: {next: {to: join}}}
+  join_a: {name: Join, from: left, branches: {next: {to: join%s}}}
+  join_b: {name: Join, from: check, branches: {next: {to: join%s}}}
   finish: {name: Finish, from: join, branches: {next: {to: finish, prompt: {text: Finish}}}}
   done: {name: Done, from: finish, branches: {next: {to: done}}}
-`, revision, id, fanout, key))
+`, revision, id, fanout, key, report("join_a"), report("join_b")))
 		doc, err := workflowfile.Decode(raw)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return FileApplyRequest{Definition: doc.Definition, Path: filepath.Join(b.CanonicalRoot, "flow.kwf"), Hash: sha256.Sum256(raw), Roles: s.roleResolver}
 	}
-	initial := observe(1, "split", "review")
+	initial := observe(1, "split", "review", nil)
 	res, err := s.ApplyWorkflowFile(ctx, initial)
 	if err != nil || res.Outcome != FileApplied {
 		t.Fatal(res, err)
@@ -170,10 +176,10 @@ transitions:
 		t.Fatal(err)
 	}
 	for _, replace := range []bool{false, true} {
-		req := observe(2, "split", "verify")
+		req := observe(2, "split", "verify", nil)
 		req.Confirmation = &WorkflowGraphSaveImpact{RemovedEdgeCount: 1}
 		if replace {
-			req = observe(2, "replacement", "review")
+			req = observe(2, "replacement", "review", nil)
 			req.Confirmation = &WorkflowGraphSaveImpact{RemovedEdgeCount: 2, RemovedTransitionGroupCount: 1}
 		}
 		result, err := s.ApplyWorkflowFile(ctx, req)
@@ -199,10 +205,7 @@ transitions:
 		}
 	}
 	for _, incoming := range []workflowfile.Key{"join_a", "join_b"} {
-		req := observe(2, "split", "review")
-		branch := req.Definition.Transitions[incoming].Branches["next"]
-		branch.Parameters = []workflowfile.Parameter{{Key: new("report"), Description: "Review result"}}
-		req.Definition.Transitions[incoming].Branches["next"] = branch
+		req := observe(2, "split", "review", &incoming)
 		result, err := s.ApplyWorkflowFile(ctx, req)
 		if err != nil {
 			t.Fatal(err)
@@ -230,7 +233,7 @@ transitions:
 	if len(joined.Mutation.Created) != 1 {
 		t.Fatal(joined)
 	}
-	req := observe(3, "split", "review")
+	req := observe(3, "split", "review", nil)
 	doc := workflowfile.Document{Definition: req.Definition}
 	original, _, err := doc.Render(workflowfile.Renames{})
 	if err != nil {

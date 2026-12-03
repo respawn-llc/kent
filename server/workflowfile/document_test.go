@@ -26,6 +26,17 @@ transitions:
 `
 
 func TestDecodeGraph(t *testing.T) {
+	missing, err := Decode([]byte(strings.NewReplacer("from: start, ", "", "to: work", "", "transition: finish, branch: next", "").Replace(sample)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, _, err := missing.Render(Renames{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Decode(saved); err != nil {
+		t.Fatal(err, string(saved))
+	}
 	draft, err := Decode([]byte(strings.Replace(sample, "{key: two}, {key: one}", "{description: absent}, {key: '', description: blank}", 1)))
 	if err != nil {
 		t.Fatal(err)
@@ -98,21 +109,22 @@ func TestRenderRenamedDocument(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, retained := range []string{"branch note", "assignee note", "thinking note", "nested", "language"} {
-		if !strings.Contains(string(data), retained) {
-			t.Errorf("lost %s:\n%s", retained, data)
-		}
-	}
-	for _, omitted := range []string{"assignee_selection:", "thinking_selection:", "begin:"} {
-		if strings.Contains(string(data), omitted) {
-			t.Errorf("retained %s:\n%s", omitted, data)
-		}
-	}
 	again, err := Decode(data)
 	if err != nil {
 		t.Fatal(err)
 	}
 	b := again.Transitions["launch"].Branches
+	trs := value(again.tree.Content[0], "transitions")
+	branches := value(value(trs, "launch"), "branches")
+	row := value(branches, "work")
+	if value(trs, "begin") != nil || value(row, "assignee_selection") != nil || value(row, "thinking_selection") != nil || value(value(row, "extra"), "nested") == nil || value(value(row, "prompt"), "language") == nil {
+		t.Fatal(string(data))
+	}
+	for _, note := range []string{"branch note", "assignee note", "thinking note"} {
+		if !strings.Contains(comments(branches), note) {
+			t.Fatal(string(data))
+		}
+	}
 	if len(b) != 1 || b["work"].Prompt.Text != " leading\ntrailing  " {
 		t.Fatal(b)
 	}
@@ -217,16 +229,17 @@ func TestRenderAliasOfOmittedDefault(t *testing.T) {
 	}
 	tr := root["transitions"].(map[string]any)["begin"].(map[string]any)
 	b := tr["branches"].(map[string]any)["next"].(map[string]any)
-	if b["x-choice"] != "default" || b["assignee_selection"] != nil {
+	if _, present := b["assignee_selection"]; b["x-choice"] != "default" || present {
 		t.Fatal(b)
 	}
 }
 
 func TestRenderAliasedKeysAndInheritedAnchor(t *testing.T) {
-	unknown, err := Decode([]byte(sample + "x-key: &merge !!merge '<<'\n*merge: 99999\n"))
+	unknown, err := Decode([]byte(strings.Replace(sample, "team: {name: Team}", "team: {name: Team}, removed: {x-key: &merge !!merge '<<'}", 1) + "*merge: 99999\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	delete(unknown.Groups, "removed")
 	rawUnknown, _, err := unknown.Render(Renames{})
 	if err != nil {
 		t.Fatal(err)
@@ -413,13 +426,34 @@ func TestDefaultOverridesMerge(t *testing.T) {
 			t.Fatal(err)
 		}
 		again, err := Decode(data)
-		if err != nil || again.Transitions["begin"].Branches["next"].AssigneeSelection != SelectionDefault || !strings.Contains(string(data), "extension: keep") {
+		if err != nil {
+			t.Fatal(err)
+		}
+		row := value(value(value(value(again.tree.Content[0], "transitions"), "begin"), "branches"), "next")
+		if ext := value(row, "extension"); again.Transitions["begin"].Branches["next"].AssigneeSelection != SelectionDefault || ext == nil || ext.Value != "keep" {
 			t.Fatalf("%s: %v", data, err)
 		}
 	}
 }
 
 func TestOrderedParametersRetainEarlierAliasValue(t *testing.T) {
+	binary, err := Decode([]byte(strings.Replace(strings.Replace(sample, "name: Example", "!!binary bmFtZQ==: Example", 1), "{key: two}", "{key: !!binary dHdv, x-row: original}", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary.Name = "Changed"
+	rawBinary, _, err := binary.Render(Renames{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := Decode(rawBinary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := value(value(value(value(value(decoded.tree.Content[0], "transitions"), "finish"), "branches"), "next"), "parameters").Content[0]
+	if ext := value(item, "x-row"); decoded.Name != "Changed" || ext == nil || ext.Value != "original" {
+		t.Fatal(string(rawBinary))
+	}
 	draft, err := Decode([]byte(strings.Replace(sample, "{key: two}, {key: one}", "{description: keyless, x-id: absent}, # keyless note\n {key: '', description: empty, x-id: present}, {key: null, description: explicit, x-id: nullable}", 1)))
 	if err != nil {
 		t.Fatal(err)

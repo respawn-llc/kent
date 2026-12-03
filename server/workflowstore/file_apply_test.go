@@ -52,6 +52,8 @@ func TestFileApplyRevisions(t *testing.T) {
 	}
 	req.Definition.Revision++
 	branch := req.Definition.Transitions["finish"].Branches["done"]
+	appliedHash := req.Hash
+	req.Hash = sha256.Sum256([]byte("rejected revision"))
 	var baseline []workflow.ValidationError
 	for _, key := range []*string{new(""), nil} {
 		invalid := branch
@@ -126,7 +128,7 @@ func TestFileApplyRevisions(t *testing.T) {
 	}
 	apply(FileBlocked)
 	source, err := s.metadata.ResolveWorkflowSource(ctx, id, req.Path, nil)
-	if err != nil || source.Applied.Version != record.Version || !bytes.Equal(source.AppliedHash, req.Hash[:]) {
+	if err != nil || source.Applied.Version != record.Version || !bytes.Equal(source.AppliedHash, appliedHash[:]) {
 		t.Fatal(source, err)
 	}
 }

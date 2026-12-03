@@ -17,6 +17,13 @@ import (
 
 type Key string
 
+func (k Key) MarshalYAML() (any, error) {
+	if k == "" {
+		return nil, nil
+	}
+	return string(k), nil
+}
+
 const SchemaVersion = 1
 const defaultContextMode = workflow.ContextModeNewSession
 const defaultParameterPurpose = workflow.ParameterPurposeOrdinary

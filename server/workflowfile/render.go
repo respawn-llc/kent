@@ -140,7 +140,7 @@ func (d Document) Render(r Renames) ([]byte, *SavedEdit, error) {
 		return nil, nil, merger.err
 	}
 	bindings := aliasBindings{origins: origins, used: map[string]bool{}, active: map[*yaml.Node]string{}}
-	bindings.repair(root)
+	bindings.repair(root, false)
 	wrapper := d.tree
 	wrapper.Kind = yaml.DocumentNode
 	wrapper.Content = []*yaml.Node{root}
@@ -157,7 +157,7 @@ type aliasBindings struct {
 	active  map[*yaml.Node]string
 }
 
-func (b *aliasBindings) repair(n *yaml.Node) {
+func (b *aliasBindings) repair(n *yaml.Node, key bool) {
 	if n.Kind == yaml.AliasNode {
 		source := n.Alias
 		if name, ok := b.active[source]; ok {
@@ -167,6 +167,9 @@ func (b *aliasBindings) repair(n *yaml.Node) {
 		materialized := b.origins.clone(source)
 		retainUseComments(materialized, n)
 		*n = *materialized
+		if key && isMergeKey(n) {
+			n.Tag = "!!str"
+		}
 		b.origins[n] = source
 	}
 	if n.Anchor != "" {
@@ -179,8 +182,8 @@ func (b *aliasBindings) repair(n *yaml.Node) {
 			b.active[original] = n.Anchor
 		}
 	}
-	for _, child := range n.Content {
-		b.repair(child)
+	for i, child := range n.Content {
+		b.repair(child, n.Kind == yaml.MappingNode && i%2 == 0)
 	}
 }
 
@@ -292,6 +295,14 @@ type documentMerger struct {
 	collections map[*yaml.Node]map[workflow.ModelKey]workflow.ModelKey
 }
 
+func (m *documentMerger) text(n *yaml.Node) string {
+	var s string
+	if err := n.Decode(&s); err != nil {
+		m.err = err
+	}
+	return s
+}
+
 func (m *documentMerger) merge(src, next *yaml.Node, field string) *yaml.Node {
 	if src == nil {
 		src = &yaml.Node{}
@@ -344,8 +355,7 @@ func (m *documentMerger) merge(src, next *yaml.Node, field string) *yaml.Node {
 				return next
 			}
 		}
-		reconcile := func(k, v *yaml.Node) result {
-			name := target(k).Value
+		reconcile := func(name string, k, v *yaml.Node) result {
 			changed := false
 			if keyed {
 				dest, ok := addresses[workflow.ModelKey(name)]
@@ -388,10 +398,10 @@ func (m *documentMerger) merge(src, next *yaml.Node, field string) *yaml.Node {
 		direct := make([]result, len(src.Content)/2)
 		for i := 0; i < len(src.Content); i += 2 {
 			if !isMergeKey(src.Content[i]) {
-				name := target(src.Content[i]).Value
-				r := reconcile(src.Content[i], src.Content[i+1])
+				name := m.text(src.Content[i])
+				r := reconcile(name, src.Content[i], src.Content[i+1])
 				direct[i/2] = r
-				if _, shadowed := inherited[name]; shadowed && (r.dropped || target(r.key).Value != name) {
+				if _, shadowed := inherited[name]; shadowed && (r.dropped || r.key != src.Content[i]) {
 					flatten = true
 				}
 				delete(inherited, name)
@@ -400,8 +410,9 @@ func (m *documentMerger) merge(src, next *yaml.Node, field string) *yaml.Node {
 		var inheritedResults []result
 		for _, name := range slices.Sorted(maps.Keys(inherited)) {
 			e := inherited[name]
-			r := reconcile(m.origins.clone(e.key), m.origins.clone(e.val))
-			flatten = flatten || r.dropped || name != target(r.key).Value
+			key := m.origins.clone(e.key)
+			r := reconcile(name, key, m.origins.clone(e.val))
+			flatten = flatten || r.dropped || key != r.key
 			inheritedResults = append(inheritedResults, r)
 		}
 		survives := false
@@ -474,7 +485,7 @@ func (m *documentMerger) merge(src, next *yaml.Node, field string) *yaml.Node {
 			if n == nil || omitted(n) {
 				return listKey{}
 			}
-			return listKey{n.Value, true}
+			return listKey{m.text(n), true}
 		}
 		index := func(seq *yaml.Node) map[listKey][]*yaml.Node {
 			items := map[listKey][]*yaml.Node{}
