@@ -298,6 +298,7 @@
 - Run must present a pending Question or access Approval through the same Question presentation and directly targeted answer template as Run watch, including in quiet mode.
 - Run JSON output must distinguish a pending Question or access Approval from a Final answer and include the structured pending prompt and its Session answer target.
 - For an existing Session selected with `--continue` or `--session`, Run must steer already-active execution and wait for that execution's ordinary outcome. An idle Session must use ordinary continuation behavior.
+- A saved Goal must not block headless continuation. Run observes work that continues an Active Goal after the submitted prompt as part of the same run, under the ordinary Goal rules.
 - The server must coordinate active steering and idle continuation without returning a busy or retry error for a start/finish race. Steering acceptance and selection of the execution to observe must happen together. Run must observe the execution that accepted its message.
 - Active-target continuation must use ordinary Run progress, Final and pending-Question output, exit codes, completion timeout, and client-disconnection behavior. It must not introduce automatic replay after acceptance, crash recovery, or guaranteed message completion after Stop or failure.
 - When Run steers already-active execution, it must include `Note: session was already running, your message was steered instead` as a warning.
@@ -574,8 +575,10 @@
 - Selection-required output identifies the reason and concrete rerun flags.
 - Task start exposes the same typed outcome in JSON.
 - `kent task start`, `kent task resume`, and `kent task move` must report success only after the server completes preparation and commits the action's atomic cutover. They must not wait for Agent or Script execution to finish. If a command stops waiting or loses its connection, the server operation must continue. The CLI must not replay it and must direct the operator to inspect authoritative Task state.
-- `kent task edit <task>` changes a Task's title, body, or source workspace.
-- Task edit requires at least one of `--title`, `--body`, `--body-file`, or `--source-workspace`.
+- `kent task edit <task>` changes a Task's title, body, source workspace, or pull request URL.
+- Task edit requires at least one of `--title`, `--body`, `--body-file`, `--source-workspace`, or `--pr-url`.
+- `kent task edit <task> --pr-url <url>` must set or replace the pull request URL. An explicitly empty `--pr-url` value must clear it. Omitting the option must leave it unchanged.
+- Human and JSON `kent task show` output must expose the Task's pull request URL when present.
 - When `--title` is absent, Task edit must not change the current title.
 - Agents can use Task edit.
 - `--json` prints the Task edit result.

@@ -732,7 +732,6 @@ func (f *currentNodeRunnerFixture) openRetainedRuntime(
 		EnabledTools:          prepared.EnabledTools,
 		FilesystemContext:     askquestion.FilesystemContext{Access: filesystemContext.Access},
 		Sources:               prepared.Sources,
-		Headless:              true,
 		QuestionsEnabled:      textutil.Value(true),
 		AutoCompactionEnabled: textutil.Value(true),
 		Client:                f.client,
@@ -1356,6 +1355,13 @@ func TestCompletedWorkflowSessionAllowsOrdinaryInteractiveContinuation(t *testin
 	}
 	f.waitForModelRequests(t, 3)
 	f.waitForAssistantFinal(t, sessionID, "ordinary answer")
+	for index, request := range f.client.Requests() {
+		for _, item := range request.Items {
+			if item.MessageType != nil && (*item.MessageType == llm.MessageTypeHeadlessMode || *item.MessageType == llm.MessageTypeHeadlessModeExit) {
+				t.Fatalf("request %d received unexpected headless transition %s", index+1, *item.MessageType)
+			}
+		}
+	}
 
 	after := f.conversationState(t, task.ID, source, sessionID)
 	assertConversationWorkflowStateUnchanged(t, before, after)
