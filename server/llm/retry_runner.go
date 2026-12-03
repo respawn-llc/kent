@@ -35,6 +35,20 @@ type retryDecision struct {
 	err   error
 }
 
+type retryDisposition uint8
+
+const (
+	retryDispositionNone retryDisposition = iota
+	retryDispositionRetryable
+	retryDispositionTerminal
+)
+
+type retryAttemptResult[T any] struct {
+	value       T
+	err         error
+	disposition retryDisposition
+}
+
 func retryAfter(delay time.Duration) retryDecision {
 	return retryDecision{kind: retryDecisionRetry, delay: delay}
 }
@@ -44,10 +58,9 @@ func stopRetrying(err error) retryDecision {
 }
 
 type retryOperation[T any] struct {
-	attempt           func(context.Context) (T, error)
-	isTerminalFailure func(error) bool
-	ordinaryRetry     func(error, int) retryDecision
-	wrapExhausted     func(error) error
+	attempt       func(context.Context) retryAttemptResult[T]
+	ordinaryRetry func(error, int) retryDecision
+	wrapExhausted func(error) error
 }
 
 type retryRunnerOptions struct {
@@ -78,31 +91,37 @@ func runWithRetry[T any](ctx context.Context, operation retryOperation[T], optio
 	}()
 
 	for {
-		result, err := operation.attempt(ctx)
+		attempt := operation.attempt(ctx)
 		failureAt := time.Now()
-		if err != nil && ctx.Err() != nil {
+		if attempt.err != nil && ctx.Err() != nil {
 			return empty, ctx.Err()
 		}
-		if err == nil {
-			return result, nil
+		if attempt.err == nil {
+			if attempt.disposition != retryDispositionNone {
+				panic("successful retry attempt returned a failure disposition")
+			}
+			return attempt.value, nil
 		}
-		if operation.isTerminalFailure(err) {
+		if attempt.disposition == retryDispositionTerminal {
 			setPolling(false)
-			return empty, err
+			return empty, attempt.err
+		}
+		if attempt.disposition != retryDispositionRetryable {
+			panic("failed retry attempt returned no valid disposition")
 		}
 		if options.mode == RetryModeSingleAttempt {
 			setPolling(false)
-			return empty, err
+			return empty, attempt.err
 		}
 
 		var overloadErr *ProviderAPIError
 		if options.mode == RetryModeOverloadPolling {
-			overloadErr = pollableOverloadProviderError(err)
+			overloadErr = pollableOverloadProviderError(attempt.err)
 		}
 		if overloadErr != nil {
 			if overloadErr.RetryVeto {
 				setPolling(false)
-				return empty, err
+				return empty, attempt.err
 			}
 			if overloadDeadline == nil {
 				deadline := failureAt.Add(providerOverloadRetryWindow)
@@ -114,7 +133,7 @@ func runWithRetry[T any](ctx context.Context, operation retryOperation[T], optio
 			}
 			if !nextAttempt.Before(*overloadDeadline) {
 				setPolling(false)
-				return empty, operation.wrapExhausted(err)
+				return empty, operation.wrapExhausted(attempt.err)
 			}
 			setPolling(true)
 			if err := rpcwire.WaitForRetry(ctx, time.Until(nextAttempt)); err != nil {
@@ -125,14 +144,14 @@ func runWithRetry[T any](ctx context.Context, operation retryOperation[T], optio
 			}
 			if !time.Now().Before(*overloadDeadline) {
 				setPolling(false)
-				return empty, operation.wrapExhausted(err)
+				return empty, operation.wrapExhausted(attempt.err)
 			}
 			overloadDelay = min(overloadDelay*2, maxProviderOverloadRetryDelay)
 			continue
 		}
 
 		setPolling(false)
-		decision := operation.ordinaryRetry(err, ordinaryFailures)
+		decision := operation.ordinaryRetry(attempt.err, ordinaryFailures)
 		switch decision.kind {
 		case retryDecisionStop:
 			return empty, decision.err

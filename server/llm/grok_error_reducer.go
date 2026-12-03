@@ -10,7 +10,8 @@ import (
 
 func newGrokErrorReducer(providerID string) ProviderErrorReducer {
 	return responsesErrorReducer{
-		providerID: providerID, decode: decodeGrokErrorPayload,
+		providerID:     providerID,
+		adaptPayload:   adaptGrokErrorPayload,
 		honorRetryVeto: providerID == string(config.ConnectionGrokCLIProxy),
 		classify: func(status *int, code, typ string) UnifiedErrorCode {
 			category := classifyGrokError(status, code, typ)
@@ -26,13 +27,13 @@ func newGrokErrorReducer(providerID string) ProviderErrorReducer {
 			if providerErr.Code != UnifiedErrorCodeUnknown {
 				return false
 			}
-			if source == ProviderErrorSourceHTTPResponse &&
-				providerErr.StatusCode != nil && *providerErr.StatusCode == grokOverloadedStatus {
-				return true
+			if source == ProviderErrorSourceHTTPResponse {
+				return providerErr.StatusCode != nil && *providerErr.StatusCode == grokOverloadedStatus
 			}
-			return source == ProviderErrorSourceStreamEvent &&
-				providerID == string(config.ConnectionGrokCLIProxy) &&
-				isGrokPollableOverloadType(providerErr.ProviderType)
+			if source != ProviderErrorSourceStreamEvent || providerID != string(config.ConnectionGrokCLIProxy) {
+				return false
+			}
+			return isGrokPollableOverloadType(providerErr.ProviderType)
 		},
 	}
 }
@@ -43,106 +44,23 @@ func isGrokPollableOverloadType(providerType string) bool {
 	return providerType == "overloaded_error" || providerType == "service_unavailable_error"
 }
 
-type grokErrorEnvelope struct {
-	Type     string          `json:"type"`
-	Code     json.RawMessage `json:"code"`
-	Param    string          `json:"param"`
-	Message  string          `json:"message"`
-	Error    json.RawMessage `json:"error"`
-	Response json.RawMessage `json:"response"`
-}
-
-func decodeGrokErrorPayload(data []byte) (responsesErrorPayload, bool) {
-	var envelope grokErrorEnvelope
-	if err := json.Unmarshal(data, &envelope); err != nil {
-		return responsesErrorPayload{}, false
-	}
-	if len(envelope.Response) != 0 {
-		var response struct {
-			IncompleteDetails struct {
-				Reason string `json:"reason"`
-			} `json:"incomplete_details"`
-			Error json.RawMessage `json:"error"`
+func adaptGrokErrorPayload(payload responsesErrorPayload) responsesErrorPayload {
+	if payload.Origin == responsesErrorOriginTopLevel && payload.flatErrorPresent {
+		flatCode := payload.flatErrorCode
+		flatError := payload.flatError
+		flatCodeIsString := payload.flatErrorCodeIsString
+		payload = responsesErrorPayload{
+			Code:    flatCode,
+			Message: flatError,
+			Origin:  responsesErrorOriginFlatError,
 		}
-		if err := json.Unmarshal(envelope.Response, &response); err == nil {
-			if len(response.Error) != 0 {
-				return decodeGrokErrorPayload(envelope.Response)
-			}
-			reason := strings.TrimSpace(response.IncompleteDetails.Reason)
-			if strings.TrimSpace(envelope.Type) == "response.incomplete" && reason != "" {
-				return grokWKEPayload(responsesErrorPayload{
-					Type: envelope.Type, Code: reason, Param: "response.incomplete_details.reason",
-					Message: "response incomplete: " + reason,
-				}), true
-			}
+		if flatCodeIsString {
+			payload.Type = flatCode
 		}
+	} else if payload.Origin == responsesErrorOriginTopLevel {
+		payload.Type = ""
 	}
-	if len(envelope.Error) != 0 {
-		var nested grokErrorEnvelope
-		if err := json.Unmarshal(envelope.Error, &nested); err == nil {
-			code := grokErrorCode(nested.Code)
-			nested.Type = strings.TrimSpace(nested.Type)
-			nested.Param = strings.TrimSpace(nested.Param)
-			nested.Message = strings.TrimSpace(nested.Message)
-			if nested.Type != "" || code != "" || nested.Message != "" {
-				return grokWKEPayload(responsesErrorPayload{
-					Type: nested.Type, Code: code, Param: nested.Param, Message: nested.Message,
-				}), true
-			}
-		}
-		var message string
-		if err := json.Unmarshal(envelope.Error, &message); err == nil {
-			code, isString := grokStringCode(envelope.Code)
-			if isString && code != "" {
-				return grokWKEPayload(responsesErrorPayload{
-					Type: code, Code: code, Message: strings.TrimSpace(message),
-				}), true
-			}
-			if message != "" {
-				return grokWKEPayload(responsesErrorPayload{Message: strings.TrimSpace(message)}), true
-			}
-			return responsesErrorPayload{}, false
-		}
-	}
-	code, isString := grokStringCode(envelope.Code)
-	message := strings.TrimSpace(envelope.Message)
-	if !isString {
-		code = ""
-	}
-	if code != "" || message != "" {
-		return grokWKEPayload(responsesErrorPayload{
-			Code: code, Param: strings.TrimSpace(envelope.Param), Message: message,
-		}), true
-	}
-	return responsesErrorPayload{}, false
-}
-
-func grokStringCode(raw json.RawMessage) (string, bool) {
-	var code string
-	if err := json.Unmarshal(raw, &code); err != nil {
-		return "", false
-	}
-	return strings.TrimSpace(code), true
-}
-
-func grokErrorCode(raw json.RawMessage) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	var code string
-	if json.Unmarshal(raw, &code) == nil {
-		return strings.TrimSpace(code)
-	}
-	var number json.Number
-	if json.Unmarshal(raw, &number) == nil {
-		return number.String()
-	}
-	return ""
-}
-
-func grokWKEPayload(payload responsesErrorPayload) responsesErrorPayload {
-	var numeric json.Number
-	if json.Unmarshal([]byte(payload.Code), &numeric) == nil {
+	if payload.codeIsNumber || isGrokNumericCode(payload.Code) {
 		payload.Code = ""
 	}
 	if payload.Code != "" {
@@ -157,6 +75,11 @@ func grokWKEPayload(payload responsesErrorPayload) responsesErrorPayload {
 		payload.Code = tag
 	}
 	return payload
+}
+
+func isGrokNumericCode(code string) bool {
+	var number json.Number
+	return json.Unmarshal([]byte(code), &number) == nil
 }
 
 func classifyGrokError(status *int, code, providerType string) UnifiedErrorCode {

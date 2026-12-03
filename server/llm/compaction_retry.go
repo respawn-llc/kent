@@ -20,11 +20,23 @@ func CompactWithRetry(ctx context.Context, attempt CompactionAttempt, options Co
 		return fmt.Errorf("compaction request failed after retries: %w", err)
 	}
 	return runWithRetry(ctx, retryOperation[CompactionResponse]{
-		attempt: attempt,
-		isTerminalFailure: func(err error) bool {
-			return (options.NonRetryable != nil && options.NonRetryable(err)) ||
-				IsNonRetriableModelError(err) ||
-				IsContextLengthOverflowError(err)
+		attempt: func(ctx context.Context) retryAttemptResult[CompactionResponse] {
+			response, err := attempt(ctx)
+			if err == nil {
+				return retryAttemptResult[CompactionResponse]{value: response}
+			}
+			terminal := false
+			if ctx.Err() == nil && options.NonRetryable != nil {
+				terminal = options.NonRetryable(err)
+			}
+			terminal = terminal || IsNonRetriableModelError(err) || IsContextLengthOverflowError(err)
+			disposition := retryDispositionRetryable
+			if terminal {
+				disposition = retryDispositionTerminal
+			}
+			return retryAttemptResult[CompactionResponse]{
+				value: response, err: err, disposition: disposition,
+			}
 		},
 		ordinaryRetry: func(err error, failures int) retryDecision {
 			if failures >= len(options.FailureDelays) {
