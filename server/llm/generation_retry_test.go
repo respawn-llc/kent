@@ -16,20 +16,33 @@ import (
 )
 
 func TestGenerationRetryBudgets(t *testing.T) {
+	incomplete := func(reason string) func() error {
+		return func() error {
+			return newResponsesRequestErrorMapper(string(config.ConnectionGrokCLIProxy)).Map(
+				&ssestream.StreamError{Event: ssestream.Event{
+					Type: "response.incomplete",
+					Data: []byte(`{"type":"response.incomplete","response":{"error":null,"incomplete_details":{"reason":"` + reason + `"}}}`),
+				}},
+				nil,
+				"generate",
+			)
+		}
+	}
 	for _, test := range []struct {
 		name         string
-		err          error
+		failure      func() error
 		succeedAt    int
 		wantAttempts int
 		wantWait     time.Duration
 	}{
-		{"message limit exhausted", &ProviderAPIError{ProviderType: "response.incomplete", ProviderCode: "max_messages"}, 0, 4, 7 * time.Second},
-		{"message limit recovers", &ProviderAPIError{ProviderType: "response.incomplete", ProviderCode: "max_messages"}, 3, 3, 3 * time.Second},
-		{"other incomplete", &ProviderAPIError{ProviderType: "response.incomplete", ProviderCode: "max_output_tokens"}, 0, 1, 0},
-		{"ordinary transient", io.ErrUnexpectedEOF, 0, 6, 31 * time.Second},
+		{"message limit exhausted", incomplete("max_messages"), 0, 4, 7 * time.Second},
+		{"message limit recovers", incomplete("max_messages"), 3, 3, 3 * time.Second},
+		{"other incomplete", incomplete("max_output_tokens"), 0, 1, 0},
+		{"ordinary transient", func() error { return io.ErrUnexpectedEOF }, 0, 6, 31 * time.Second},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
+				failure := test.failure()
 				start := time.Now()
 				attempts := 0
 				_, err := GenerateWithRetry(t.Context(), func(context.Context, StreamCallbacks, func()) (Response, error) {
@@ -37,7 +50,7 @@ func TestGenerationRetryBudgets(t *testing.T) {
 					if attempts == test.succeedAt {
 						return Response{}, nil
 					}
-					return Response{}, test.err
+					return Response{}, failure
 				}, GenerationRetryOptions{Schedule: DefaultGenerationRetrySchedule()})
 				if attempts != test.wantAttempts || time.Since(start) != test.wantWait {
 					t.Fatalf("attempts=%d elapsed=%s", attempts, time.Since(start))
@@ -46,7 +59,7 @@ func TestGenerationRetryBudgets(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-				} else if !errors.Is(err, test.err) {
+				} else if !errors.Is(err, failure) {
 					t.Fatalf("lost provider error: %v", err)
 				}
 			})

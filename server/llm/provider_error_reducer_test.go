@@ -105,24 +105,6 @@ func TestGrokCLIProxyClassifiesDocumentedOverloadStreamTypes(t *testing.T) {
 	}
 }
 
-func TestGrokCLIProxyClassifiesFlatErrorCodeAsStreamType(t *testing.T) {
-	reducer, err := providerErrorReducerForID(string(config.ConnectionGrokCLIProxy))
-	if err != nil {
-		t.Fatalf("get provider error reducer: %v", err)
-	}
-
-	providerErr, ok := reducer.Reduce(
-		&ssestream.StreamError{Event: ssestream.Event{Data: []byte(`{"code":"overloaded_error","error":"Service overloaded"}`)}},
-		&http.Response{StatusCode: http.StatusOK},
-	)
-	if !ok {
-		t.Fatal("expected flat stream error to map to provider error")
-	}
-	if providerErr.Code != UnifiedErrorCodeProviderOverload {
-		t.Fatalf("provider error = %+v, want pollable flat stream overload type", providerErr)
-	}
-}
-
 func TestGrokCLIProxyDoesNotInferStreamOverloadFromTopLevelType(t *testing.T) {
 	reducer, err := providerErrorReducerForID(string(config.ConnectionGrokCLIProxy))
 	if err != nil {
@@ -132,6 +114,7 @@ func TestGrokCLIProxyDoesNotInferStreamOverloadFromTopLevelType(t *testing.T) {
 	for _, data := range []string{
 		`{"type":"overloaded_error"}`,
 		`{"type":"overloaded_error","error":"ordinary failure"}`,
+		`{"code":"overloaded_error","error":null}`,
 	} {
 		providerErr, ok := reducer.Reduce(
 			&ssestream.StreamError{Event: ssestream.Event{Type: "error", Data: []byte(data)}},
@@ -162,6 +145,31 @@ func TestGrokCLIProxyReadsNestedOverloadTypeWithNumericCodeAndNoMessage(t *testi
 	if providerErr.Code != UnifiedErrorCodeProviderOverload ||
 		providerErr.ProviderType != "overloaded_error" {
 		t.Fatalf("provider error = %+v, want documented nested overload type despite numeric code and absent message", providerErr)
+	}
+}
+
+func TestGrokCLIProxyPreservesIncompleteReasonWhenResponseErrorIsNull(t *testing.T) {
+	reducer, err := providerErrorReducerForID(string(config.ConnectionGrokCLIProxy))
+	if err != nil {
+		t.Fatalf("get provider error reducer: %v", err)
+	}
+
+	for _, reason := range []string{"max_output_tokens", "max_messages"} {
+		t.Run(reason, func(t *testing.T) {
+			providerErr, ok := reducer.Reduce(
+				&ssestream.StreamError{Event: ssestream.Event{Type: "response.incomplete", Data: []byte(`{"type":"response.incomplete","response":{"error":null,"incomplete_details":{"reason":"` + reason + `"}}}`)}},
+				nil,
+			)
+			if !ok {
+				t.Fatal("expected incomplete response to map to provider error")
+			}
+			if providerErr.ProviderType != "response.incomplete" ||
+				providerErr.ProviderCode != reason ||
+				providerErr.ProviderParam != "response.incomplete_details.reason" ||
+				providerErr.Code == UnifiedErrorCodeProviderOverload {
+				t.Fatalf("provider error = %+v, want the incomplete reason without overload classification", providerErr)
+			}
+		})
 	}
 }
 

@@ -40,10 +40,8 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 	wrapExhausted := func(err error) error {
 		return fmt.Errorf("model generation failed after retries: %w", err)
 	}
-	callerDeclaredTerminalFailure := false
 	operation := retryOperation[Response]{
-		attempt: func(ctx context.Context) (Response, error) {
-			callerDeclaredTerminalFailure = false
+		attempt: func(ctx context.Context) retryAttemptResult[Response] {
 			var emitted, reasoningEmitted bool
 			var done atomic.Bool
 			callbacks := options.Callbacks
@@ -95,25 +93,29 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 				}
 			})
 			if err == nil {
-				return response, nil
+				return retryAttemptResult[Response]{value: response}
 			}
+			callerDeclaredTerminalFailure := false
 			if ctx.Err() == nil && options.NonRetryable != nil {
 				callerDeclaredTerminalFailure = options.NonRetryable(err)
 			}
-			terminalProvider400 := HasHTTPStatus(err, 400) &&
-				(IsNonRetriableModelError(err) || IsContextLengthOverflowError(err))
+			terminalModelFailure := IsNonRetriableModelError(err) || IsContextLengthOverflowError(err)
+			terminalProvider400 := HasHTTPStatus(err, 400) && terminalModelFailure
 			if ctx.Err() == nil && !callerDeclaredTerminalFailure && !terminalProvider400 {
 				resetAttempt()
 			}
-			return response, err
-		},
-		isTerminalFailure: func(err error) bool {
 			var socketReadTimeout *responsesSocketReadTimeout
-			return callerDeclaredTerminalFailure ||
+			disposition := retryDispositionRetryable
+			if ctx.Err() != nil ||
+				callerDeclaredTerminalFailure ||
 				errors.Is(err, context.Canceled) ||
 				(errors.Is(err, context.DeadlineExceeded) && !errors.As(err, &socketReadTimeout)) ||
-				IsNonRetriableModelError(err) ||
-				IsContextLengthOverflowError(err)
+				terminalModelFailure {
+				disposition = retryDispositionTerminal
+			}
+			return retryAttemptResult[Response]{
+				value: response, err: err, disposition: disposition,
+			}
 		},
 		ordinaryRetry: func(err error, failures int) retryDecision {
 			delays := options.Schedule.Failures
