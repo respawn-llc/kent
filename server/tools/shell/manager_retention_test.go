@@ -118,22 +118,29 @@ func fillPendingShellRetention(t *testing.T, atLimit func()) *Manager {
 
 func TestManagerRetainsMostRecentlyAccessedCompletedShellsWithoutEvictingRunningShells(t *testing.T) {
 	const completedRetentionLimit = 1_000
+	const victimOwner = "session-1"
 
 	manager := newShellTestManager(t, time.Millisecond)
 	runner := postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeBuiltin})
+	hook := writeExecutableScript(t, "#!/bin/sh\nprintf '{\"processed\":true,\"replaced_output\":\"completed\"}'\n")
+	victimRunner := postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeUser, HookPath: &hook})
 	completed := make(chan Event, 1)
 	manager.SetEventHandler(func(event Event) bool {
 		if event.Type == EventCompleted || event.Type == EventKilled {
 			completed <- event
 		}
-		return true
+		return event.Snapshot.OwnerSessionID != victimOwner
 	})
 	workdir := t.TempDir()
 	completedIDs := make([]string, 0, completedRetentionLimit)
 	for index := range completedRetentionLimit {
+		processRunner := runner
+		if index == 1 {
+			processRunner = victimRunner
+		}
 		completedIDs = append(
 			completedIDs,
-			startAndCompleteRetainedShell(t, manager, runner, completed, workdir, index),
+			startAndCompleteRetainedShell(t, manager, processRunner, completed, workdir, index),
 		)
 	}
 
@@ -147,6 +154,44 @@ func TestManagerRetainsMostRecentlyAccessedCompletedShellsWithoutEvictingRunning
 	}
 	if victim == nil {
 		t.Fatal("completed shell missing from process list")
+	}
+	completionPath := victim.LogPath + ".completion"
+	obstruction := filepath.Join(completionPath, "entry")
+	var diagnostics bytes.Buffer
+	logger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&diagnostics, nil)))
+	defer slog.SetDefault(logger)
+	manager.SetEventHandler(func(event Event) bool {
+		if event.Snapshot.OwnerSessionID == victimOwner {
+			if event.completion == nil || event.completion.output.Content() == "" {
+				t.Errorf("retry lost the retained completion: %+v", event)
+			}
+			if err := os.Rename(completionPath, filepath.Join(t.TempDir(), "retained")); err != nil {
+				t.Error(err)
+			}
+			if err := os.Mkdir(completionPath, 0o700); err != nil {
+				t.Error(err)
+			}
+			if err := os.WriteFile(obstruction, []byte("obstruct release"), 0o600); err != nil {
+				t.Error(err)
+			}
+			return true
+		}
+		if event.Type == EventCompleted || event.Type == EventKilled {
+			completed <- event
+		}
+		return true
+	})
+	manager.RetryTerminalEvents(victimOwner)
+	var failure struct {
+		Path  string `json:"path"`
+		Error string `json:"error"`
+	}
+	if err := json.NewDecoder(&diagnostics).Decode(&failure); err != nil || failure.Path != completionPath || failure.Error == "" {
+		t.Fatalf("failed delivery cleanup diagnostic: %+v, %v", failure, err)
+	}
+	if err := os.Remove(obstruction); err != nil {
+		t.Fatal(err)
 	}
 	if _, _, err := manager.InlineOutput(completedIDs[0], 100); err != nil {
 		t.Fatalf("access oldest completed shell: %v", err)
@@ -197,6 +242,9 @@ func TestManagerRetainsMostRecentlyAccessedCompletedShellsWithoutEvictingRunning
 	}
 	if _, err := os.Stat(victim.LogPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("evicted shell log error = %v, want not found", err)
+	}
+	if _, err := os.Stat(completionPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("evicted shell completion error = %v, want not found", err)
 	}
 }
 

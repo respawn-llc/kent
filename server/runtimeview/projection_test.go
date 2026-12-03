@@ -9,6 +9,7 @@ import (
 	"core/server/agentruntime"
 	"core/server/llm"
 	"core/server/sessionstore"
+	"core/server/sessionstore/sessiontest"
 	"core/server/tools"
 	"core/server/workflow"
 	"core/server/workflowruntime"
@@ -90,7 +91,7 @@ func (projectionUsageClient) ProviderCapabilities(context.Context) (llm.Provider
 func newRuntimeViewStore(t *testing.T) *session.Store {
 	t.Helper()
 	dir := t.TempDir()
-	store := newRuntimeViewSession(t, dir, projectionWorkspaceID, dir)
+	store := newRuntimeViewSession(t, sessiontest.NewMemoryPersistence(session.EventLogVersionV2), dir, projectionWorkspaceID, dir)
 	return store
 }
 

@@ -60,7 +60,7 @@ func completeNodeBarrierAcceptedCalls(input json.RawMessage) acceptedResponseCal
 }
 
 func TestCompleteNodeBarrierCommitsReadySiblingBeforeWorkflowMutation(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	controller := &completeNodeBarrierController{}
 	var (
 		engine                  *Engine
@@ -118,7 +118,7 @@ func TestCompleteNodeBarrierCommitsReadySiblingBeforeWorkflowMutation(t *testing
 
 func TestCompleteNodeValidatesBeforeEffectBarrier(t *testing.T) {
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-	store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	controller := &completeNodeBarrierController{}
 	engine := mustNewTestEngine(
 		t,
@@ -171,7 +171,7 @@ func TestCompleteNodeOperationalFailureDoesNotConsumeProtocolBudget(t *testing.T
 	controller := &completeNodeBarrierController{completeError: failure}
 	engine := mustNewTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		&fakeClient{},
 		tools.NewRegistry(),
 		Config{Model: "gpt-6-sol"},

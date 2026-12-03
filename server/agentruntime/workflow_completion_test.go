@@ -699,7 +699,7 @@ func TestWorkflowModePromptInjectedWithoutHeadlessOrUserPrompt(t *testing.T) {
 
 func TestWorkflowModePromptResumedCurrentNodeMessageSkipsTaskAwarenessQueryAndRewrite(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	counter := &fakeTaskAwarenessSource{awareness: workflowruntime.TaskAwareness{CommentCount: 2, UnsatisfiedDependencyCount: 1}}
 	workflowCfg := testWorkflowConfig(&fakeWorkflowController{}, config.WorkflowCompletionModeTool)
 	workflowCfg.TaskAwarenessSource = counter
@@ -737,7 +737,7 @@ func TestWorkflowModePromptResumedCurrentNodeMessageSkipsTaskAwarenessQueryAndRe
 
 func TestWorkflowModePromptResumeRestoresMissingCurrentNodeAssignmentBeforeModelRequest(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	if _, _, err := appendTestEvent(t, store, "seed", llm.Message{
 		Role:        llm.RoleDeveloper,
 		MessageType: textutil.Value(llm.MessageTypeAgentsMD),
@@ -811,7 +811,7 @@ func TestWorkflowModePromptResumeRetriesAssignmentPersistenceBeforeProvider(t *t
 	t.Parallel()
 	cause := errors.New("workflow assignment persistence failed")
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-	store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	if _, _, err := appendTestEvent(t, store, "seed", llm.Message{
 		Role:        llm.RoleDeveloper,
 		MessageType: textutil.Value(llm.MessageTypeAgentsMD),
@@ -1044,7 +1044,7 @@ func TestWorkflowMixedCompleteNodeRunsSideEffects(t *testing.T) {
 
 func TestWorkflowTerminalCompleteNodePersistsHostedToolResults(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	controller := &fakeWorkflowController{}
 	client := &fakeClient{responses: []llm.Response{{
 		Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("complete"), Phase: textutil.Value(llm.MessagePhaseFinal)},
@@ -1103,7 +1103,7 @@ func TestWorkflowTerminalCompleteNodePersistsHostedToolResults(t *testing.T) {
 
 func TestWorkflowDuplicateCompleteNodePreflightSkipsSideEffects(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	controller := &fakeWorkflowController{}
 	client := &fakeClient{responses: []llm.Response{
 		commentaryResponse("duplicated",
@@ -1507,7 +1507,7 @@ func hookClientCallCount(client *hookClient) int {
 
 func TestWorkflowShellToolDurableCompletionStopsAfterToolResult(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	diagnostic := errors.New("completion observer failed")
 	controller := &fakeWorkflowController{completionDiagnostic: diagnostic}
 	shellTool := &externalCompletionTool{}

@@ -43,12 +43,12 @@ func TestShellRepairOutputsArePlaintext(t *testing.T) {
 				name = string(tool) + "/fresh"
 			}
 			t.Run(name, func(t *testing.T) {
-				store := mustCreateTestSession(t)
+				store := mustCreateFileTestSession(t)
 				client := &fakeClient{responses: []llm.Response{finalTextResponse("done")}}
 				call := llm.ToolCall{ID: "missing-shell", Name: string(tool), Input: json.RawMessage(`{}`)}
 				if fresh {
 					mustAppendTestEvent(t, store, "step", llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}})
-					store = mustOpenTestSession(t, store.Dir())
+					store = mustOpenFileTestSession(t, store.Dir())
 				} else {
 					client.errors = []error{&llm.ProviderAPIError{ProviderID: "openai", StatusCode: textutil.Value(400), Code: llm.UnifiedErrorCodeUnknown}}
 				}
@@ -98,7 +98,7 @@ func TestInterruptedShellOutputsArePlaintext(t *testing.T) {
 	t.Parallel()
 	for _, tool := range []toolspec.ID{toolspec.ToolExecCommand, toolspec.ToolWriteStdin} {
 		t.Run(string(tool), func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			started := make(chan struct{})
 			engine := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{
 				ID: tool, Handler: interruptedShellTool{started: started},

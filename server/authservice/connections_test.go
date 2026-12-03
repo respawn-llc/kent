@@ -74,7 +74,7 @@ func TestGrokConnectionCredentialIsolation(t *testing.T) {
 			t.Fatalf("read unrelated credential %q", name)
 		}
 		return "selected-api-key", true
-	})
+	}, config.Loaders{})
 	for id := range app.Settings.Connections {
 		t.Run(string(id), func(t *testing.T) {
 			settings := app.Settings
@@ -198,7 +198,7 @@ endpoint = "https://compatible.example/v1"
 		values := map[string]string{"SELECTED_KEY": "selected-key", "REPLACEMENT_KEY": "replacement-key"}
 		value, present := values[name]
 		return value, present
-	})
+	}, config.Loaders{})
 	headers := make(chan http.Header, 8)
 	started, release := make(chan struct{}), make(chan struct{})
 	var releaseOnce sync.Once
@@ -367,7 +367,7 @@ endpoint = "http://127.0.0.1:1/v1"
 		}
 		settings := app.Settings
 		settings.Connection = config.SingleConnection(id)
-		resolved, err := NewConnectionResolver(root, nil, func(string) (string, bool) { return "", present }).Resolve(settings)
+		resolved, err := NewConnectionResolver(root, nil, func(string) (string, bool) { return "", present }, config.Loaders{}).Resolve(settings)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -440,7 +440,7 @@ endpoint = %q
 	}
 	concrete := settings
 	concrete.Connection = config.SingleConnection(id)
-	resolved, err := NewConnectionResolver(root, nil, nil).Resolve(concrete)
+	resolved, err := NewConnectionResolver(root, nil, nil, config.Loaders{}).Resolve(concrete)
 	if err != nil {
 		t.Fatal(err)
 	}

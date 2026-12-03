@@ -18,7 +18,7 @@ func TestConfigurationHistoryReopensWithDetailRows(t *testing.T) {
 }
 
 func testConfigurationHistoryReopen(t *testing.T, replacement bool) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	item := llm.PrepareResponsesInputItems([]llm.ResponseItem{{
 		Type: llm.ResponseItemTypeConfigurationUpdate, ConfigurationEffort: textutil.Value("low"),
 	}})[0]
@@ -43,7 +43,7 @@ func testConfigurationHistoryReopen(t *testing.T, replacement bool) {
 	if err := engine.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reopened := mustNewTestEngine(t, mustOpenTestSession(t, store.Dir()), &fakeClient{}, tools.NewRegistry(), Config{})
+	reopened := mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), &fakeClient{}, tools.NewRegistry(), Config{})
 	request, err := reopened.buildRequest(t.Context(), "", false)
 	if err != nil {
 		t.Fatal(err)
@@ -86,7 +86,7 @@ func testConfigurationHistoryReopen(t *testing.T, replacement bool) {
 }
 
 func TestThinkingReestablishesAfterCheckpointWithSynthesizedToolOutput(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	log := mustMaterializeTestEventLog(t, store)
 	items := llm.PrepareResponsesInputItems([]llm.ResponseItem{
 		{Type: llm.ResponseItemTypeFunctionCall, CallID: textutil.Value("call"), Name: textutil.Value("tool"), Arguments: []byte(`{}`)},

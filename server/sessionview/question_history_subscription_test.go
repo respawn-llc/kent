@@ -450,6 +450,7 @@ func TestQuestionHistorySubscriptionPullsThroughLargeSingleWindow(t *testing.T) 
 }
 
 type persistedOnlySessionResolver struct {
+	fileRecordSource
 	record session.PersistedSessionRecord
 }
 

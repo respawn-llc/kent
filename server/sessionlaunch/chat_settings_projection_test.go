@@ -254,7 +254,7 @@ func testChatSettingsApp(t *testing.T) config.App {
 			Sources: map[string]config.Origin{"tools.ask_question": {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "tools.ask_question"}}},
 		},
 	}
-	return testsetup.ProgrammaticConfig(t, settings)
+	return testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow)
 }
 
 func testNewChatSettingsApp(t *testing.T) config.App {

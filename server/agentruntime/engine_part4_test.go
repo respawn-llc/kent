@@ -15,7 +15,7 @@ import (
 
 func TestSubmitUserMessageMissingPhaseOpenAILegacyResponseRemainsTerminal(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &fakeClient{responses: []llm.Response{
 		{
@@ -57,7 +57,7 @@ func TestSubmitUserMessageMissingPhaseOpenAILegacyResponseRemainsTerminal(t *tes
 
 func TestSubmitUserMessageCommentaryWithoutToolsNonOpenAIRemainsTerminal(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &fakeClient{responses: []llm.Response{
 		{
@@ -101,7 +101,7 @@ func TestSubmitUserMessageCommentaryWithoutToolsNonOpenAIRemainsTerminal(t *test
 
 func TestSubmitUserMessageCommentaryWithoutToolsEmitsRealtimeAssistantEvent(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &fakeClient{responses: []llm.Response{
 		{
@@ -162,7 +162,7 @@ func TestSubmitUserMessageCommentaryWithoutToolsEmitsRealtimeAssistantEvent(t *t
 
 func TestSubmitUserMessageCommentaryWithToolCallsEmitsContiguousAssistantEvent(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &fakeClient{responses: []llm.Response{
 		{
@@ -228,7 +228,7 @@ func TestSubmitUserMessageCommentaryWithToolCallsEmitsContiguousAssistantEvent(t
 
 func TestSubmitUserMessageCommentaryWithToolCallsPublishesCommittedEntryStartMetadata(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &fakeClient{responses: []llm.Response{
 		{
@@ -364,7 +364,7 @@ func TestSubmitUserMessageCommentaryWithToolCallsPublishesCommittedEntryStartMet
 
 func TestSubmitUserMessageMissingPhaseWithToolCallsPublishesContiguousAssistantEvent(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &fakeClient{responses: []llm.Response{
 		{
@@ -425,7 +425,7 @@ func TestSubmitUserMessageMissingPhaseWithToolCallsPublishesContiguousAssistantE
 
 func TestSubmitUserMessageDoesNotRetainPendingToolStartForHostedExecutions(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &fakeClient{responses: []llm.Response{
 		{
@@ -476,7 +476,7 @@ func TestSubmitUserMessageDoesNotRetainPendingToolStartForHostedExecutions(t *te
 
 func TestSubmitUserMessageLegacyArtifactContentRemainsTerminal(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &fakeClient{responses: []llm.Response{
 		{
@@ -521,7 +521,7 @@ func TestSubmitUserMessageLegacyArtifactContentRemainsTerminal(t *testing.T) {
 
 func TestSubmitUserMessageFinalAnswerWithoutContentFailsProviderContract(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &fakeClient{responses: []llm.Response{{
 		Assistant: llm.Message{
@@ -544,7 +544,7 @@ func TestSubmitUserMessageFinalAnswerWithoutContentFailsProviderContract(t *test
 
 func TestSubmitUserMessageCommentaryBeforeMissingFinalContinues(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{
 		{
 			Assistant: llm.Message{
@@ -582,7 +582,7 @@ func TestSubmitUserMessageCommentaryBeforeMissingFinalContinues(t *testing.T) {
 
 func TestSubmitUserMessagePhaseOnlyCommentaryWithoutContentFailsProviderContract(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{{
 		Assistant: llm.Message{
 			Role:    llm.RoleAssistant,
@@ -604,7 +604,7 @@ func TestSubmitUserMessagePhaseOnlyCommentaryWithoutContentFailsProviderContract
 
 func TestSubmitUserMessageMissingFinalContentWithToolCallsExecutesTools(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{
 		{
 			Assistant: llm.Message{

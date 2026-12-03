@@ -245,7 +245,8 @@ func TestWorkflowBinaryTaskUnicodeBodyCreateReadEditRoundTrip(t *testing.T) {
 func TestTaskDeleteBranchCleanupRoundTrip(t *testing.T) {
 	for _, mode := range []string{"unmerged", "merged", "no worktree"} {
 		t.Run(mode, func(t *testing.T) {
-			app, server := newGatewayTestServer(t)
+			app, _ := newFileGatewayTestCore(t, true, true)
+			server := newGatewayHTTPTestServer(t, app)
 			task := createGatewaySearchableTask(t, app)
 			store := app.MetadataStore()
 			workspace, err := store.ResolveProjectSourceWorkspace(t.Context(), app.ProjectID())

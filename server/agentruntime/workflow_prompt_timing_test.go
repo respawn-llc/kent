@@ -74,7 +74,7 @@ func TestWorkflowPromptIdentityUsesNaturalCurrentNodeAcrossExecutionScopes(t *te
 	}
 	engine := mustNewWorkflowTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		&fakeClient{},
 		&workflowruntime.CurrentNodeExecutionConfig{
 			ScopeID:        currentScopeID,
@@ -198,7 +198,7 @@ func TestSelectWorkflowTaskPromptResumeRestoresMissingOrDifferentAssignment(t *t
 
 func TestSelectWorkflowTaskPromptForFanoutCloneWithInheritedAssignment(t *testing.T) {
 	t.Parallel()
-	source := mustCreateTestSession(t)
+	source := mustCreateFileTestSession(t)
 	mustAppendTestEvent(t, source, "previous-assignment", llm.Message{
 		Role:        llm.RoleDeveloper,
 		MessageType: textutil.Value(llm.MessageTypeWorkflowMode),

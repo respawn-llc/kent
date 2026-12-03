@@ -10,7 +10,7 @@ import (
 )
 
 func TestOrdinaryCommittedTimePersistsAcrossPageRestartAndLiveProjection(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	userRecord := mustAppendTestEvent(t, store, "step", llm.Message{
 		Role:    llm.RoleUser,
 		Content: textutil.Value("persisted user"),
@@ -42,7 +42,7 @@ func TestOrdinaryCommittedTimePersistsAcrossPageRestartAndLiveProjection(t *test
 	}
 
 	assertProjection(t, store)
-	reopened := mustOpenTestSession(t, store.Dir())
+	reopened := mustOpenFileTestSession(t, store.Dir())
 	assertProjection(t, reopened)
 
 	for _, fixture := range []struct {

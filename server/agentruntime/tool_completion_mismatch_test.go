@@ -19,7 +19,7 @@ import (
 
 func TestToolCompletionDeletionMismatchPanicsBeforePersistenceInDebug(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
 		Model: "gpt-6-sol",
 		Debug: true,
@@ -62,7 +62,7 @@ func TestToolCompletionDeletionMismatchPanicsBeforePersistenceInDebug(t *testing
 
 func TestToolCompletionDeletionMismatchReleaseFallbackPersistsRecovery(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
 		Model: "gpt-6-sol",
 	})
@@ -76,7 +76,7 @@ func TestToolCompletionDeletionMismatchReleaseFallbackPersistsRecovery(t *testin
 	}
 	assertDeletionMismatchFallback(t, engine, store, result)
 
-	reopened := mustOpenTestSession(t, store.Dir())
+	reopened := mustOpenFileTestSession(t, store.Dir())
 	restored := mustNewTestEngine(t, reopened, &fakeClient{}, tools.NewRegistry(), Config{
 		Model: "gpt-6-sol",
 	})
@@ -85,7 +85,7 @@ func TestToolCompletionDeletionMismatchReleaseFallbackPersistsRecovery(t *testin
 
 func TestToolCompletionDeletionMismatchDoesNotApplyUncommittedFallback(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	var emitted []Event
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
 		Model:   "gpt-6-sol",
@@ -126,7 +126,7 @@ func TestToolCompletionDeletionMismatchAppliesCommittedFallbackAfterObserverErro
 	t.Parallel()
 	observerErr := errors.New("mismatch observer failure")
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-	store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	var emitted []Event
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
 		Model:   "gpt-6-sol",
@@ -161,7 +161,7 @@ func (mismatchedDeletionTool) Call(_ context.Context, call tools.Call) (tools.Re
 
 func TestExecuteToolCallsCommitsCompletionDiagnosticInResultGroup(t *testing.T) {
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-	store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	engine := mustNewTestEngine(
 		t,
 		store,

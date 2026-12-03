@@ -27,7 +27,7 @@ func testProviderCompactionFailurePreservesThinkingBaseline(t *testing.T) {
 		responses:     []llm.Response{finalOutputItemResponse("seed")},
 		compactionErr: providerErr,
 	}
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{
 		Model: "gpt-6-astra", ThinkingLevel: "medium", CompactionMode: "native",
 	})
@@ -70,7 +70,7 @@ func testProviderCompactionFailurePreservesThinkingBaseline(t *testing.T) {
 	if err := engine.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reopened := mustOpenTestSession(t, store.Dir())
+	reopened := mustOpenFileTestSession(t, store.Dir())
 	if locked := reopened.Meta().Locked; locked == nil || locked.Model != "gpt-6-astra" {
 		t.Fatal("provider failure cleared the durable contract without a replacement")
 	}
@@ -87,7 +87,7 @@ func TestLocalCompactionKeepsCommittedThinkingAcrossToolRetry(t *testing.T) {
 			name = "deferred adjacent update"
 		}
 		t.Run(name, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			seed := mustNewTestEngine(t, store, &fakeClient{responses: []llm.Response{finalOutputItemResponse("seed")}}, tools.NewRegistry(), Config{
 				Model: "gpt-6-astra", ThinkingLevel: "high",
 			})
@@ -126,11 +126,11 @@ func TestLocalCompactionKeepsCommittedThinkingAcrossToolRetry(t *testing.T) {
 				client.response = finalOutputItemResponse("summary")
 				client.mu.Unlock()
 				if call == 1 {
-					persisted = collectThinkingForkItems(t, mustMaterializeTestEventLog(t, mustOpenTestSession(t, store.Dir())))
+					persisted = collectThinkingForkItems(t, mustMaterializeTestEventLog(t, mustOpenFileTestSession(t, store.Dir())))
 				}
 				return nil
 			}
-			engine := mustNewTestEngine(t, mustOpenTestSession(t, store.Dir()), client, tools.NewRegistry(), Config{
+			engine := mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), client, tools.NewRegistry(), Config{
 				Model: "gpt-6-astra", ThinkingLevel: "low", CompactionMode: "local",
 			})
 			scheduleManualCompactionAndWait(t, engine)
@@ -171,7 +171,7 @@ func TestIndependentSessionsAdoptIndependentThinking(t *testing.T) {
 			caps:      llm.ProviderCapabilities{ProviderID: "openai", SupportsResponsesAPI: true, SupportsNativeThinkingUpdates: true},
 			responses: []llm.Response{finalOutputItemResponse("done")},
 		}
-		store := mustCreateTestSession(t)
+		store := mustCreateFileTestSession(t)
 		engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-astra", ThinkingLevel: effort})
 		if _, err := engine.SubmitUserMessage(t.Context(), "independent input"); err != nil {
 			t.Fatal(err)
@@ -198,7 +198,7 @@ func TestCompactionReestablishesThinking(t *testing.T) {
 			if mode == "local" {
 				client.responses = append([]llm.Response{finalOutputItemResponse("seed"), finalOutputItemResponse("summary")}, client.responses[1:]...)
 			}
-			engine := mustNewTestEngine(t, mustCreateTestSession(t), client, tools.NewRegistry(), Config{
+			engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, tools.NewRegistry(), Config{
 				Model: "gpt-6-astra", ThinkingLevel: "high", CompactionMode: mode,
 				Reviewer: ReviewerConfig{Model: "gpt-6-astra", ThinkingLevel: "medium"},
 			})
@@ -270,7 +270,7 @@ func TestUnsupportedThinkingCompactionIgnoresNativeBaseline(t *testing.T) {
 		{name: "Astra custom endpoint local compaction", model: "gpt-6-astra", mode: "local", provider: "openai-compatible"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			if err := store.AdoptOriginalThinkingEffort("medium"); err != nil {
 				t.Fatal(err)
 			}
@@ -334,7 +334,7 @@ func TestCompactionThinkingBaselineReopensBeforeNextRequest(t *testing.T) {
 		responses:           []llm.Response{finalOutputItemResponse("seed")},
 		compactionResponses: []llm.CompactionResponse{remoteCompactionReplacement(100, 10, 200000)},
 	}
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{
 		Model: "gpt-6-astra", ThinkingLevel: "medium", CompactionMode: "native",
 	})
@@ -347,7 +347,7 @@ func TestCompactionThinkingBaselineReopensBeforeNextRequest(t *testing.T) {
 	if err := engine.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reopenedStore := mustOpenTestSession(t, store.Dir())
+	reopenedStore := mustOpenFileTestSession(t, store.Dir())
 	if reopenedStore.Meta().OriginalThinkingEffort != nil {
 		t.Fatal("reopen restored the previous context's baseline")
 	}

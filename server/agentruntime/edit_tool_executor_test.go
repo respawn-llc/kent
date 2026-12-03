@@ -15,7 +15,7 @@ import (
 
 func TestExecuteToolCallsCanonicalizesEditAliases(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	var events []Event
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolEdit, Handler: &capturingTool{name: toolspec.ToolEdit}}), Config{
 		Model:        "claude",
@@ -75,7 +75,7 @@ func TestExecuteToolCallsCanonicalizesEditAliases(t *testing.T) {
 
 func TestExecuteToolCallsCanonicalizesHiddenToolAndParameterAliases(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	var events []Event
 	handler := &capturingTool{name: toolspec.ToolExecCommand}
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{
@@ -135,7 +135,7 @@ func TestExecuteToolCallsCanonicalizesHiddenToolAndParameterAliases(t *testing.T
 
 func TestExecuteToolCallsRetainsCanonicalInvalidInputAndSkipsHandler(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	handler := &capturingTool{name: toolspec.ToolAskQuestion}
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{
 		ID:      toolspec.ToolAskQuestion,
@@ -174,7 +174,7 @@ func TestExecuteToolCallsRetainsCanonicalInvalidInputAndSkipsHandler(t *testing.
 
 func TestExecuteToolCallsRetainsCanonicalInvalidExecInputAndSkipsHandler(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	handler := &capturingTool{name: toolspec.ToolExecCommand}
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{
 		ID:      toolspec.ToolExecCommand,
@@ -232,7 +232,7 @@ func TestInvalidAliasedCallsPersistCanonicalHistoryAndProviderContext(t *testing
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			handler := &capturingTool{name: test.id}
 			client := &fakeClient{responses: []llm.Response{
 				{
@@ -314,7 +314,7 @@ func TestInvalidAliasedCallsPersistCanonicalHistoryAndProviderContext(t *testing
 
 func TestExecuteToolCallsAcceptsCustomEditJSONAndRejectsPlainText(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolEdit, Handler: &capturingTool{name: toolspec.ToolEdit}}), Config{Model: "claude", EnabledTools: []toolspec.ID{toolspec.ToolEdit}})
 
 	jsonStepID := runtimeTestStepID("step-json")

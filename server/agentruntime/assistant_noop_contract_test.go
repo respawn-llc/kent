@@ -14,7 +14,7 @@ import (
 
 func TestBlankFinalStaysHiddenAndSkipsReviewer(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	mainClient := &fakeClient{responses: []llm.Response{{
 		Assistant: llm.Message{
 			Role:    llm.RoleAssistant,
@@ -99,7 +99,7 @@ func TestBlankFinalStaysHiddenAndSkipsReviewer(t *testing.T) {
 
 func TestBlankFinalWhitespaceStaysHiddenAndSkipsReviewer(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	mainClient := &fakeClient{responses: []llm.Response{{
 		Assistant: llm.Message{
 			Role:    llm.RoleAssistant,
@@ -138,7 +138,7 @@ func TestBlankFinalWhitespaceStaysHiddenAndSkipsReviewer(t *testing.T) {
 
 func TestBlankFinalWithAcceptedToolCallsFailsBeforeExecution(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	var toolStarts atomic.Int32
 	client := &fakeClient{responses: []llm.Response{{
 		Assistant: llm.Message{
@@ -184,7 +184,7 @@ func TestBlankFinalWithAcceptedToolCallsFailsBeforeExecution(t *testing.T) {
 }
 
 func TestFormerMarkerIsOrdinaryFinal(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{finalTextResponse("NO_OP")}}
 	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 

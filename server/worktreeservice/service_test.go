@@ -80,11 +80,11 @@ func (p *serviceTestPublisher) PublishWorktreeTransitionOutcome(_ string, outcom
 }
 
 type serviceTestProcessSource struct {
-	snapshots []shelltool.Snapshot
+	running []shelltool.RunningProcess
 }
 
-func (s *serviceTestProcessSource) CurrentSnapshots() []shelltool.Snapshot {
-	return append([]shelltool.Snapshot(nil), s.snapshots...)
+func (s *serviceTestProcessSource) RunningProcesses() []shelltool.RunningProcess {
+	return append([]shelltool.RunningProcess(nil), s.running...)
 }
 
 type serviceTestEnv struct {

@@ -14,7 +14,7 @@ import (
 
 func TestLatestRollbackCandidateLocatorSurvivesCandidateFreeCompactionsAndRestart(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{})
 
 	if err := steerTestActiveStep(eng,
@@ -63,7 +63,7 @@ func TestLatestRollbackCandidateLocatorSurvivesCandidateFreeCompactionsAndRestar
 	if err := eng.Close(); err != nil {
 		t.Fatalf("close compacted engine: %v", err)
 	}
-	reopened := mustNewTestEngine(t, mustOpenTestSession(t, store.Dir()), &fakeClient{}, tools.NewRegistry(), Config{})
+	reopened := mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), &fakeClient{}, tools.NewRegistry(), Config{})
 	t.Cleanup(func() {
 		if err := reopened.Close(); err != nil {
 			t.Errorf("close reopened engine: %v", err)
@@ -144,7 +144,7 @@ func TestLatestRollbackCandidateLocatorSurvivesCandidateFreeCompactionsAndRestar
 
 func TestRuntimeRestoreRejectsMalformedPersistedRollbackCandidateLocator(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	store = appendMalformedRollbackCandidateHistoryReplacement(t, store)
 	if _, err := store.MaterializeEventLog(); err == nil {
 		t.Fatal("committed malformed rollback candidate was accepted")

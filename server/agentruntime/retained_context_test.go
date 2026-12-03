@@ -20,7 +20,7 @@ import (
 
 func TestDispatchOmitsForeignReasoningAndPreservesConversation(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	items := llm.PrepareResponsesInputItems([]llm.ResponseItem{
 		{Type: llm.ResponseItemTypeMessage, Role: textutil.Value(llm.RoleUser), Content: textutil.Value("retained user")},
 		{
@@ -74,7 +74,7 @@ func persistRetainedItems(t *testing.T, store *session.Store, items []llm.Respon
 
 func TestAgentProviderChangeRejectsIncompatibleCheckpoint(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	persistRetainedItems(t, store, []llm.ResponseItem{{
 		Type:             llm.ResponseItemTypeCompaction,
 		EncryptedContent: textutil.Value("checkpoint"),
@@ -115,7 +115,7 @@ func TestRetainedReasoningDispatchCompatibility(t *testing.T) {
 		{"grok-foreign-overridden-identity", &modelcontract.ReasoningAttribution{Type: textutil.Value(modelcontract.ReasoningTypeOpenAI)}, textutil.Value("opaque"), "grok-oauth-api", true, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			item := llm.PrepareResponsesInputItems([]llm.ResponseItem{{
 				Type: llm.ResponseItemTypeReasoning, ID: textutil.Value("rs_matrix"), Attribution: test.attribution,
 				EncryptedContent: test.encrypted, ReasoningSummary: []llm.ReasoningEntry{{Text: "readable trace"}},
@@ -166,7 +166,7 @@ func TestActiveCheckpointIsBlockedRatherThanOmitted(t *testing.T) {
 		{"grok-foreign-overridden-identity", &modelcontract.ReasoningAttribution{Type: textutil.Value(modelcontract.ReasoningTypeOpenAI)}, "grok-api-key", true, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			checkpoint := llm.PrepareResponsesInputItems([]llm.ResponseItem{{
 				Type: llm.ResponseItemTypeCompaction, ID: textutil.Value("cmp_kept"),
 				EncryptedContent: textutil.Value("checkpoint"), Attribution: test.origin,
@@ -225,7 +225,7 @@ func TestLegacyCheckpointAttributionUsesOnlyActiveCompactionEvidence(t *testing.
 		{"recorded-unknown", modelcontract.ProviderOperationPurposeCompaction, false, &modelcontract.ReasoningAttribution{}, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			log := mustMaterializeTestEventLog(t, store)
 			stepID := runtimeTestStepID("retained")
 			appendObservation := func() {
@@ -320,7 +320,7 @@ func TestLegacyReasoningIgnoresUnrelatedEvidence(t *testing.T) {
 
 func testLegacyReasoningEvidence(t *testing.T, providers []string, want *modelcontract.ReasoningType, overrides ...func(*session.CacheResponseObservationRecord) string) {
 	t.Helper()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	stepID := runtimeTestStepID("producer")
 	log := mustMaterializeTestEventLog(t, store)
 	if _, _, err := log.AppendRecord(&stepID, session.MessageRecord{
@@ -351,7 +351,7 @@ func testLegacyReasoningEvidence(t *testing.T, providers []string, want *modelco
 			caps.ProviderID = "openai-compatible"
 		}
 		client := &fakeClient{caps: caps, responses: []llm.Response{finalTextResponse("done")}}
-		engine := mustNewTestEngine(t, mustOpenTestSession(t, store.Dir()), client, tools.NewRegistry(), Config{})
+		engine := mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), client, tools.NewRegistry(), Config{})
 		if _, err := engine.SubmitUserMessage(context.Background(), "continue"); err != nil {
 			t.Fatal(err)
 		}
@@ -376,7 +376,7 @@ func testLegacyReasoningEvidence(t *testing.T, providers []string, want *modelco
 			t.Fatal(err)
 		}
 	}
-	window, err := mustMaterializeTestEventLog(t, mustOpenTestSession(t, store.Dir())).ReadNewestSegmentBackward(nil)
+	window, err := mustMaterializeTestEventLog(t, mustOpenFileTestSession(t, store.Dir())).ReadNewestSegmentBackward(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,7 +405,7 @@ func TestRecordedUnknownCheckpointSurvivesResume(t *testing.T) {
 
 func testProducedCheckpointAttributionSurvivesResume(t *testing.T, caps llm.ProviderCapabilities, want *modelcontract.ReasoningType, provider *string) {
 	t.Helper()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	raw := json.RawMessage(`{"type":"compaction","id":"cmp_origin","encrypted_content":"checkpoint-opaque"}`)
 	client := &fakeCompactionClient{
 		caps: caps,
@@ -423,7 +423,7 @@ func testProducedCheckpointAttributionSurvivesResume(t *testing.T, caps llm.Prov
 		t.Fatal(err)
 	}
 	reopenedClient := &fakeClient{responses: []llm.Response{finalTextResponse("continued")}}
-	reopened := mustNewTestEngine(t, mustOpenTestSession(t, store.Dir()), reopenedClient, tools.NewRegistry(), Config{})
+	reopened := mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), reopenedClient, tools.NewRegistry(), Config{})
 	if _, err := reopened.SubmitUserMessage(context.Background(), "continue"); err != nil {
 		t.Fatal(err)
 	}
@@ -458,7 +458,7 @@ func TestRecordedUnknownReasoningDoesNotInheritOldContractOnResume(t *testing.T)
 
 func testProducedReasoningAttributionSurvivesResume(t *testing.T, producingCaps llm.ProviderCapabilities, want *modelcontract.ReasoningType, provider *string) {
 	t.Helper()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	original := mustNewTestEngine(t, store, &fakeClient{responses: []llm.Response{finalTextResponse("original")}}, tools.NewRegistry(), Config{})
 	if _, err := original.SubmitUserMessage(context.Background(), "original"); err != nil {
 		t.Fatal(err)
@@ -484,7 +484,7 @@ func testProducedReasoningAttributionSurvivesResume(t *testing.T, producingCaps 
 		t.Fatal(err)
 	}
 	client := &fakeClient{responses: []llm.Response{{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("continued"), Phase: textutil.Value(llm.MessagePhaseFinal)}}}}
-	reopened := mustNewTestEngine(t, mustOpenTestSession(t, store.Dir()), client, tools.NewRegistry(), Config{})
+	reopened := mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), client, tools.NewRegistry(), Config{})
 	if _, err := reopened.SubmitUserMessage(context.Background(), "continue"); err != nil {
 		t.Fatal(err)
 	}

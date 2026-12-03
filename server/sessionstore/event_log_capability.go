@@ -10,8 +10,10 @@ import (
 // close operation and cannot outlive the Store that issued it.
 type MaterializedEventLog struct {
 	store *Store
-	log   *currentEventLog
+	log   *materializedRecordLog
 }
+
+type materializedRecordLog struct{ snapshot MutableRecordSnapshot }
 
 func (c MaterializedEventLog) ValidateOwner(store *Store) error {
 	if store == nil {
@@ -60,7 +62,15 @@ func (s *Store) materializeDurableEventLogWithMutationHeld() (MaterializedEventL
 	}
 	s.mu.Unlock()
 
-	return s.materializePreparedDurableEventLogWithMutationHeld()
+	snapshot, err := s.options.records.Materialize(s)
+	if snapshot == nil {
+		return MaterializedEventLog{}, err
+	}
+	log := &materializedRecordLog{snapshot: snapshot}
+	s.mu.Lock()
+	s.materializedEventLog = log
+	s.mu.Unlock()
+	return MaterializedEventLog{store: s, log: log}, err
 }
 
 func (c MaterializedEventLog) Revision() (int64, error) {
@@ -69,7 +79,13 @@ func (c MaterializedEventLog) Revision() (int64, error) {
 		return 0, err
 	}
 	defer release()
-	return log.lastSequence, nil
+	return log.Revision(), nil
+}
+
+func (c MaterializedEventLog) version() int {
+	c.store.mu.Lock()
+	defer c.store.mu.Unlock()
+	return c.log.snapshot.Version()
 }
 
 func (c MaterializedEventLog) ConversationFreshness() (ConversationFreshness, error) {
@@ -85,47 +101,43 @@ func (c MaterializedEventLog) ConversationFreshness() (ConversationFreshness, er
 }
 
 func (c MaterializedEventLog) ReadRecentRecords(maxRecords int) (EventRecordWindow, error) {
-	log, release, err := c.currentLogForUse()
+	log, err := c.currentLogForUse()
 	if err != nil {
 		return EventRecordWindow{}, err
 	}
-	defer release()
-	return log.readRecentRecords(maxRecords, activeTailReverseChunkBytes)
+	return windowsFor(log).recent(maxRecords)
 }
 
 func (c MaterializedEventLog) ReadNewestSegmentBackward(
 	match func(EventRecord) bool,
 ) (EventRecordWindow, error) {
-	log, release, err := c.currentLogForUse()
+	log, err := c.currentLogForUse()
 	if err != nil {
 		return EventRecordWindow{}, err
 	}
-	defer release()
-	return log.readNewestSegmentBackward(activeTailReverseChunkBytes, match)
+	return windowsFor(log).newest(match)
 }
 
 func (c MaterializedEventLog) ReadSegmentBackward(
 	endOffset int64,
 	match func(EventRecord) bool,
 ) (EventRecordWindow, error) {
-	log, release, err := c.currentLogForUse()
+	log, err := c.currentLogForUse()
 	if err != nil {
 		return EventRecordWindow{}, err
 	}
-	defer release()
-	return log.readSegmentBackward(endOffset, activeTailReverseChunkBytes, match)
+	return windowsFor(log).backward(endOffset, match)
 }
 
 func (c MaterializedEventLog) ReadSegmentForward(
 	startOffset int64,
 	match func(EventRecord) bool,
 ) (EventRecordWindow, error) {
-	log, release, err := c.currentLogForUse()
+	log, err := c.currentLogForUse()
 	if err != nil {
 		return EventRecordWindow{}, err
 	}
-	defer release()
-	return log.readSegmentForward(startOffset, activeTailReverseChunkBytes, match)
+	return windowsFor(log).forward(startOffset, match)
 }
 
 // WalkRecords is reserved for explicit whole-history materialization such as
@@ -146,16 +158,15 @@ func (c MaterializedEventLog) WalkRecords(visit func(EventRecord) error) error {
 		s.mu.Unlock()
 		return errors.New("event walk requires materialized event-log capability")
 	}
-	path := s.materializedEventLog.path
-	sequence := s.meta.LastSequence
+	snapshot := c.log.snapshot
+	revision := s.meta.LastSequence
 	s.mu.Unlock()
-	log, err := openCommittedEventLog(path, currentEventLogReadOnly, sequence)
+	log, offset, err := snapshot.OpenReplaySnapshot(revision)
 	if err != nil {
 		return err
 	}
-	offset := log.firstEventOffset
 	for {
-		window, err := log.readSegmentForward(offset, activeTailReverseChunkBytes, nil)
+		window, err := windowsFor(log).forward(offset, nil)
 		if err != nil {
 			return err
 		}
@@ -174,39 +185,19 @@ func (c MaterializedEventLog) WalkRecords(visit func(EventRecord) error) error {
 	}
 }
 
-func (c MaterializedEventLog) currentLogForUse() (*currentEventLog, func(), error) {
-	if c.store == nil {
-		err := errors.New("materialized event log invariant violated: owning Store is missing")
-		invariant.NewPolicy().Check(false, invariant.FailureDiagnostic(
-			invariant.ScopeSessionPersistence,
-			"use_materialized_event_log",
-			err,
-		))
-		return nil, nil, err
+func (c MaterializedEventLog) currentLogForUse() (MutableRecordSnapshot, error) {
+	log, release, err := c.currentLogForQuery()
+	if err == nil {
+		release()
 	}
-	c.store.mu.Lock()
-	if c.log == nil || c.store.materializedEventLog != c.log {
-		c.store.mu.Unlock()
-		err := errors.New(
-			"materialized event log invariant violated: Store capability is missing",
-		)
-		invariant.NewPolicy().Check(false, invariant.FailureDiagnostic(
-			invariant.ScopeSessionPersistence,
-			"use_materialized_event_log",
-			err,
-		))
-		return nil, nil, err
-	}
-	log := *c.log
-	c.store.mu.Unlock()
-	return &log, func() {}, nil
+	return log, err
 }
 
 // currentLogForQuery snapshots event-derived scalar state while holding only
 // Store.mu. Persistence observers run while mutationMu remains held so later
 // mutations cannot overtake their committed snapshot; scalar queries must
 // remain reentrant from those observers.
-func (c MaterializedEventLog) currentLogForQuery() (*currentEventLog, func(), error) {
+func (c MaterializedEventLog) currentLogForQuery() (MutableRecordSnapshot, func(), error) {
 	if c.store == nil {
 		err := errors.New("materialized event log invariant violated: owning Store is missing")
 		invariant.NewPolicy().Check(false, invariant.FailureDiagnostic(
@@ -229,5 +220,5 @@ func (c MaterializedEventLog) currentLogForQuery() (*currentEventLog, func(), er
 		))
 		return nil, nil, err
 	}
-	return c.log, c.store.mu.Unlock, nil
+	return c.log.snapshot, c.store.mu.Unlock, nil
 }

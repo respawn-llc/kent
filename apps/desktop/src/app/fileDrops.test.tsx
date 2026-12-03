@@ -132,7 +132,9 @@ describe("window file drops", () => {
     await act(async () => {
       drop(["/tmp/one.png", "/tmp/two.txt"]);
     });
-    expect(draft.value).toBe("draft /tmp/one.png /tmp/two.txt");
+    await waitFor(() => {
+      expect(draft.value).toBe("draft /tmp/one.png /tmp/two.txt");
+    });
   });
 
   it.each(["hidden", "inert", "offscreen"] as const)(
