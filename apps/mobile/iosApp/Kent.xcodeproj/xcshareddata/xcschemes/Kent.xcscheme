@@ -5,6 +5,23 @@
    <BuildAction
       parallelizeBuildables = "YES"
       buildImplicitDependencies = "YES">
+      <PreActions>
+         <ExecutionAction ActionType = "Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
+            <ActionContent
+               title = "Read Kent release version"
+               scriptText = "set -eu&#10;version=$(tr -d '[:space:]' &lt; &quot;$SRCROOT/../../../VERSION&quot;)&#10;test -n &quot;$version&quot;&#10;mkdir -p &quot;$SRCROOT/../build&quot;&#10;output=$(mktemp &quot;$SRCROOT/../build/ReleaseVersion.XXXXXX&quot;)&#10;printf 'MARKETING_VERSION = %s\n' &quot;$version&quot; &gt; &quot;$output&quot;&#10;mv -f &quot;$output&quot; &quot;$SRCROOT/../build/ReleaseVersion.xcconfig&quot;&#10;">
+               <EnvironmentBuildable>
+                  <BuildableReference
+                     BuildableIdentifier = "primary"
+                     BlueprintIdentifier = "AA000000000000000000000B"
+                     BuildableName = "Kent.app"
+                     BlueprintName = "Kent"
+                     ReferencedContainer = "container:Kent.xcodeproj">
+                  </BuildableReference>
+               </EnvironmentBuildable>
+            </ActionContent>
+         </ExecutionAction>
+      </PreActions>
       <BuildActionEntries>
          <BuildActionEntry
             buildForTesting = "YES"

@@ -1,4 +1,4 @@
-package sh.kent.mobile.android
+package sh.kent.mobile.androidapp
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity

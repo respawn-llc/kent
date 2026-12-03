@@ -3,29 +3,17 @@ import java.util.Properties
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.compose.compiler)
-    id("kent.android-platform")
-}
-
-val appConfig = Properties().apply {
-    rootProject.file("App.xcconfig").reader().use(::load)
+    id("mobile.android")
 }
 
 val signRelease = providers.gradleProperty("kent.signRelease").map(String::toBooleanStrict).orElse(false)
 
 android {
-    namespace = "sh.kent.mobile.android"
-
     defaultConfig {
-        applicationId = requireNotNull(appConfig.getProperty("PRODUCT_BUNDLE_IDENTIFIER"))
-        targetSdk = 37
         versionCode = 1
-        versionName = "1.0"
     }
 
     buildTypes.named("release") {
-        isMinifyEnabled = true
-        proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
-
         if (signRelease.get()) {
             val signingFile = rootProject.file("local.properties")
             require(signingFile.isFile) { "Signed release requires apps/mobile/local.properties." }

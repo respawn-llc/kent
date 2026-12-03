@@ -3,6 +3,7 @@ name: Mobile
 on:
   pull_request:
     paths: &mobile_paths
+      - 'VERSION'
       - 'apps/mobile/**'
       - 'apps/assets/apple/Kent.icon/**'
       - '.github/workflows/mobile.yml'
@@ -29,11 +30,24 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Read the mobile Gradle JVM version
+        id: mobile-jvm
+        shell: bash
+        run: |
+          jshell --feedback silent <<'EOF'
+          var settings = new java.util.Properties();
+          try (var input = java.nio.file.Files.newBufferedReader(java.nio.file.Path.of("apps/mobile/build.properties"))) { settings.load(input); }
+          var version = Runtime.Version.parse(settings.getProperty("GRADLE_JAVA_VERSION")).feature();
+          java.nio.file.Files.writeString(java.nio.file.Path.of(System.getenv("GITHUB_OUTPUT")), "version=" + version + "\n", java.nio.file.StandardOpenOption.APPEND);
+          /exit
+          EOF
+          test -s "$GITHUB_OUTPUT"
+
       - name: Set up Java
         uses: actions/setup-java@v6.3.0
         with:
           distribution: temurin
-          java-version: '27'
+          java-version: ${{ steps.mobile-jvm.outputs.version }}
 
       - uses: extractions/setup-just@v3
 

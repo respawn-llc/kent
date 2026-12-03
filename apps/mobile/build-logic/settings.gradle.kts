@@ -9,4 +9,4 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "kent-mobile-build-logic"
+rootProject.name = "mobile-build-logic"
