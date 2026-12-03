@@ -5,14 +5,14 @@ import SwiftUI
 struct KentApp: App {
     var body: some Scene {
         WindowGroup {
-            KentRootView().ignoresSafeArea()
+            AppRootView().ignoresSafeArea()
         }
     }
 }
 
-private struct KentRootView: UIViewControllerRepresentable {
+private struct AppRootView: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIViewController {
-        KentViewControllerKt.KentViewController()
+        AppViewControllerKt.AppViewController()
     }
 
     func updateUIViewController(_ controller: UIViewController, context: Context) {}

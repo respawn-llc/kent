@@ -58,4 +58,5 @@ if (":androidApp:assembleRelease" in gradle.startParameter.taskNames) {
 dependencies {
     implementation(project(":shared"))
     implementation(libs.activity.compose)
+    implementation(libs.splashscreen)
 }

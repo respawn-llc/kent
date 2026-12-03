@@ -4,13 +4,16 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import sh.kent.mobile.startKent
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import sh.kent.mobile.App
+import sh.kent.mobile.createAppGraph
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val root = startKent()
-        setContent { root.Content() }
+        val graph = createAppGraph()
+        setContent { App(graph) }
     }
 }

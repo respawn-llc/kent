@@ -7,22 +7,22 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import dev.zacsweers.metro.DependencyGraph
-import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.createGraph
 
 @DependencyGraph
-internal interface KentGraph {
-    val root: KentApp
-}
+interface AppGraph
 
-fun startKent(): KentApp = createGraph<KentGraph>().root
+internal val LocalAppGraph = staticCompositionLocalOf<AppGraph> { error("App graph was not provided") }
 
-@Inject
-class KentApp internal constructor() {
-    @Composable
-    fun Content() {
+fun createAppGraph(): AppGraph = createGraph<AppGraph>()
+
+@Composable
+fun App(graph: AppGraph) {
+    CompositionLocalProvider(LocalAppGraph provides graph) {
         MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
             Surface(modifier = Modifier.fillMaxSize()) {}
         }
