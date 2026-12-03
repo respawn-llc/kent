@@ -9,8 +9,6 @@ use std::sync::{
 };
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
-#[cfg(target_os = "macos")]
-use tauri_plugin_deep_link::DeepLinkExt;
 
 mod clipboard;
 mod main_window;
@@ -661,7 +659,6 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     let builder = builder.plugin(speech_linux::init());
     builder
-        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -696,14 +693,6 @@ pub fn run() {
             if let Some(url) = session_link_argument(std::env::args().skip(1)) {
                 main_window::activate_from_os(app.handle(), Some(url))
                     .map_err(std::io::Error::other)?;
-            }
-            #[cfg(target_os = "macos")]
-            if let Some(urls) = app
-                .deep_link()
-                .get_current()
-                .map_err(std::io::Error::other)?
-            {
-                open_mac_session_link(app.handle(), urls);
             }
             Ok(())
         })
@@ -771,9 +760,11 @@ pub fn run() {
 fn session_link_argument(arguments: impl IntoIterator<Item = String>) -> Option<String> {
     arguments
         .into_iter()
-        .filter_map(|argument| {
-            let url = tauri::Url::parse(&argument).ok()?;
-            (url.scheme() == "kent").then_some(argument)
+        .filter(|argument| {
+            argument
+                .split_once(':')
+                .map(|(scheme, _)| scheme.eq_ignore_ascii_case("kent"))
+                .unwrap_or(false)
         })
         .last()
 }

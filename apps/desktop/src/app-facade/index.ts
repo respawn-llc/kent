@@ -39,6 +39,7 @@ export * from "./servicesContext";
 export * from "./SessionChatCatalogReturnProvider";
 export * from "./sessionChatCatalogReturn";
 export * from "./sessionLink";
+export * from "./sessionLinkAction";
 export * from "./sessionChatHistory";
 export * from "./chatHistoryBookmark";
 export * from "./sidebarContext";

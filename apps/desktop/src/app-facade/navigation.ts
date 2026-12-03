@@ -1,14 +1,11 @@
 import { useNavigate, useRouter, useRouterState, type RouterHistory } from "@tanstack/react-router";
 import { createContext, useCallback, useContext, useMemo } from "react";
 import { nativeObservation } from "@app/native-bridge";
-import { useTranslation } from "react-i18next";
 
 import { errorMessage } from "@/api";
 import { runNavigationTransition } from "./navigationTransitions";
-import { parseSessionLink } from "./sessionLink";
 import type { SessionChatCatalogOrigin, SessionChatHistoryState } from "./sessionChatHistory";
 import { useAppServices } from "./useAppServices";
-import { useStatusController } from "./useStatusController";
 
 type NavigationStackAction = "PUSH" | "REPLACE" | "FORWARD" | "BACK" | "GO";
 
@@ -43,7 +40,6 @@ export type AppNavigation = Readonly<{
   replaceTask(taskID: string): Promise<void>;
   openProjectTask(projectID: string, workflowID: string, taskID: string): Promise<void>;
   openSessionChat(target: SessionChatTarget): Promise<void>;
-  openSessionLink(url: string): Promise<void>;
   openNewChat(projectID: string, agentRole?: string): Promise<void>;
   closeProjectTask(projectID: string, workflowID?: string): Promise<void>;
 }>;
@@ -69,9 +65,7 @@ export function useAppNavigation(): AppNavigation {
       searchStr: state.location.searchStr,
     }),
   });
-  const { api, logger, nativeBridge } = useAppServices();
-  const status = useStatusController();
-  const { t } = useTranslation();
+  const { logger } = useAppServices();
   const runNavigation = useCallback(
     async (action: () => Promise<void>): Promise<"completed" | "failed"> => {
       try {
@@ -114,72 +108,6 @@ export function useAppNavigation(): AppNavigation {
       });
     },
     [navigate, runNavigation],
-  );
-  const openSessionLinkTarget = useCallback(
-    async (sessionID: string): Promise<void> => {
-      const attempt = async (): Promise<void> => {
-        status.push({
-          id: "session-link-opening",
-          tone: "info",
-          title: t("app.sessionLink.opening"),
-          durationMs: Number.POSITIVE_INFINITY,
-        });
-        try {
-          const resolution = await api.resolveSessionLink(sessionID);
-          status.dismiss("session-link-opening");
-          if (resolution.kind === "unavailable") {
-            status.push({
-              id: "session-link-unavailable",
-              tone: "danger",
-              title: t("app.sessionLink.unavailable"),
-            });
-            return;
-          }
-          await openSessionChat({
-            projectID: resolution.projectID,
-            sessionID: resolution.sessionID,
-          });
-        } catch (error) {
-          status.dismiss("session-link-opening");
-          await logger.append("warn", "Session link lookup failed.", {
-            error: errorMessage(error),
-          });
-          status.push({
-            id: "session-link-retry",
-            tone: "danger",
-            title: t("states.error"),
-            body: errorMessage(error),
-            actionLabel: t("app.retry"),
-            onAction: () => {
-              status.dismiss("session-link-retry");
-              void attempt();
-            },
-          });
-        }
-      };
-      await attempt();
-    },
-    [api, logger, openSessionChat, status, t],
-  );
-  const openSessionLink = useCallback(
-    async (url: string): Promise<void> => {
-      const parsed = parseSessionLink(url);
-      if (parsed.kind === "invalid") {
-        status.push({
-          id: "session-link-invalid",
-          tone: "danger",
-          title: t("states.error"),
-          body: t("app.sessionLink.invalid"),
-        });
-        return;
-      }
-      if (!nativeBridge.app.isMainWindow()) {
-        await nativeBridge.window.requestMainNavigation({ kind: "sessionLink", url });
-        return;
-      }
-      await openSessionLinkTarget(parsed.sessionID);
-    },
-    [nativeBridge, openSessionLinkTarget, status, t],
   );
   return useMemo(
     () => ({
@@ -282,7 +210,6 @@ export function useAppNavigation(): AppNavigation {
         });
       },
       openSessionChat,
-      openSessionLink,
       async openNewChat(projectID, agentRole) {
         await runNavigationTransition(async () => {
           await navigate({
@@ -316,7 +243,6 @@ export function useAppNavigation(): AppNavigation {
       location.searchStr,
       navigate,
       openSessionChat,
-      openSessionLink,
       router.history,
       runImmediateNavigation,
       runNavigation,

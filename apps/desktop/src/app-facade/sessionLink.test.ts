@@ -10,6 +10,13 @@ it("decodes a canonical Session link to the Session UUID and formats it unchange
   expect(formatSessionLink(sessionID)).toBe(sessionLink);
 });
 
+it("accepts parser-normalized Session links only at the OS boundary", () => {
+  const normalized = `KENT://session/${sessionID}`;
+
+  expect(parseSessionLink(normalized)).toEqual({ kind: "invalid" });
+  expect(parseSessionLink(normalized, "normalized_os")).toEqual({ kind: "valid", sessionID });
+});
+
 it.each([
   `kent://session/${sessionID}/`,
   `kent://session/${sessionID}/extra`,

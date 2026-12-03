@@ -1,2 +1,3 @@
 export { StartupGate } from "./StartupGate";
-export type { StartupStatus } from "./useStartup";
+export { useStartup } from "./useStartup";
+export type { StartupInitialAttempt, StartupStatus, StartupViewModel } from "./useStartup";

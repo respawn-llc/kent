@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import type { ChatSessionTarget } from "@/api";
+import type { SessionLinkSubmission } from "@/ui/markdown";
 import { useOptionalChatRuntimeSnapshot, type TranscriptRenderItem } from "@/app-facade";
 import { useStableCallback } from "@/ui";
 import { useComposerSurface } from "./ChatComposerSurface";
@@ -31,7 +32,7 @@ export function ChatTranscriptContent({
   bottomInset: number;
   target: ChatSessionTarget | null;
   effectiveWorkdir: string | null;
-  onSessionLink: (url: string) => void;
+  onSessionLink: (submission: SessionLinkSubmission) => void;
 }>) {
   const snapshot = useOptionalChatRuntimeSnapshot();
   const { composer } = useComposerSurface();

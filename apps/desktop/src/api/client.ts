@@ -8,8 +8,7 @@ import {
   ServerService,
   type Readiness,
 } from "@app/server-api-contract/gen/kent/api/server/server_pb";
-import type { ApiService, ApiSubscription } from "./apiService";
-import { resolveSessionLink as resolveLinkedSession } from "./clientSessionLink";
+import type { ApiService, ApiSubscription, SessionLinkResolution } from "./apiService";
 import type { ChatApi } from "./chat";
 import type { ProcessScope } from "./processes";
 import { createChatApi } from "./chat";
@@ -138,7 +137,15 @@ export class ApiClient implements ApiService {
     return projectReadiness(success.readiness);
   }
 
-  resolveSessionLink = async (sessionID: string) => resolveLinkedSession(this.#transport, sessionID);
+  resolveSessionLink = async (sessionID: string): Promise<SessionLinkResolution> => {
+    const result = await this.#transport.attachSession({ sessionID });
+    if (result.kind === "unavailable") return result;
+    return {
+      kind: "resolved",
+      projectID: result.attachment.projectID,
+      sessionID: result.attachment.sessionID,
+    };
+  };
 
   async listProjects(pageToken: string | null): Promise<ProjectPage> {
     return project.listProjectHome(this.#transport, pageToken);

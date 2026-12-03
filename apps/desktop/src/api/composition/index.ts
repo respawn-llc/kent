@@ -10,5 +10,6 @@ export type {
   RpcSubscription,
   ProjectAttachment,
   SessionAttachment,
+  SessionAttachmentResult,
   AttachedProjectDescriptorCall,
 } from "../transport";

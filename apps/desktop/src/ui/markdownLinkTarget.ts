@@ -1,25 +1,48 @@
 import { safeExternalUrl } from "./externalLinks";
+import { parse as parseUri } from "uri-js";
 
-export type MarkdownFileLinkTarget = Readonly<{ kind: "file"; path: string; fileUrl?: string }>;
 export type MarkdownLinkTarget =
   | Readonly<{ kind: "external"; url: string }>
-  | MarkdownFileLinkTarget
+  | Readonly<{ kind: "file"; path: string; fileUrl?: string }>
   | Readonly<{ kind: "session"; url: string }>;
 
-export function markdownLinkTarget(value: string | undefined): MarkdownLinkTarget | undefined {
+export function markdownLinkTarget(
+  value: string | undefined,
+  allowRelative = false,
+): MarkdownLinkTarget | undefined {
   const external = safeExternalUrl(value);
   if (external !== undefined) return { kind: "external", url: external };
   if (value === undefined || value.startsWith("//") || invalidPathCharacters(value)) return undefined;
+  if (hasSessionLinkScheme(value)) return { kind: "session", url: value };
 
+  return localFileTarget(value, allowRelative);
+}
+
+function localFileTarget(value: string, allowRelative: boolean): MarkdownLinkTarget | undefined {
   try {
-    if (URL.canParse(value) && new URL(value).protocol === "kent:") {
-      return { kind: "session", url: value };
-    }
     const absolutePath = value.startsWith("/");
+    if (allowRelative && !URL.canParse(value) && value !== "") {
+      return localPathTarget(value);
+    }
+    const url = absolutePath ? new URL(value, "file:///") : new URL(value);
+    if (!absolutePath && !value.slice(url.protocol.length).startsWith("//")) {
+      return undefined;
+    }
     return absoluteFileTarget(value, absolutePath);
   } catch {
     return undefined;
   }
+}
+
+function localPathTarget(value: string): MarkdownLinkTarget | undefined {
+  const uri = new URL(value, "file:///");
+  const path = decodeURIComponent(value);
+  return uri.search === "" &&
+    uri.hash === "" &&
+    !(value.startsWith("/") && path.startsWith("//")) &&
+    !invalidPathCharacters(path)
+    ? { kind: "file", path }
+    : undefined;
 }
 
 function absoluteFileTarget(value: string, absolutePath: boolean): MarkdownLinkTarget | undefined {
@@ -29,6 +52,14 @@ function absoluteFileTarget(value: string, absolutePath: boolean): MarkdownLinkT
   return path === undefined
     ? undefined
     : { kind: "file", path, ...(absolutePath ? {} : { fileUrl: url.href }) };
+}
+
+function hasSessionLinkScheme(value: string): boolean {
+  try {
+    return parseUri(value).scheme?.toLowerCase() === "kent";
+  } catch {
+    return false;
+  }
 }
 
 function localFilePath(url: URL): string | undefined {

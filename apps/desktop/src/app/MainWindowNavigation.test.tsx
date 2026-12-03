@@ -1,97 +1,176 @@
-import {
-  createMemoryHistory,
-  createRootRoute,
-  createRouter,
-  RouterContextProvider,
-} from "@tanstack/react-router";
-import { afterEach, expect, it, vi } from "bun:test";
-import { render, waitFor } from "@testing-library/react";
+import { createMemoryHistory, Outlet, RouterProvider } from "@tanstack/react-router";
+import { afterEach, expect, it, mock, vi } from "bun:test";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import * as Stream from "effect/Stream";
 
-import type { NativeMainNavigation } from "@app/native-bridge";
-import { sessionChatRoutePath } from "@/app-facade";
+import {
+  ChatPromptPresenceProvider,
+  SessionChatCatalogReturnProvider,
+  SidebarRootContext,
+  SidebarShellContext,
+  useAppServices,
+  useSessionLinkAction,
+  type AppServices,
+} from "@/app-facade";
+import { StatusContext } from "@/app-facade";
+import type { StartupViewModel } from "@/features/startup";
+import { sessionSettingsRead } from "@/test-support/chat-destination";
+import {
+  subagentSessionReadFixture,
+  sessionSettingsSubscriptionRoute,
+  worktreeBrowserFixtureRoute,
+  workspaceWorktreeBrowserFixtureRoute,
+} from "@/test-support/api";
+import { transcriptPage } from "@/test-support/chat-runtime";
 import { TestAppProviders, createTestServices } from "@/test-support/app-services";
+import { createTestSidebarController, createTestSidebarShell } from "@/test-support/sidebar";
+import { StaticMarkdown } from "@/ui/markdown";
+import type { StatusNotice } from "@/ui";
 import { MainWindowNavigation } from "./MainWindowNavigation";
 
-const sessionID = "7fd3bc93-f11c-4814-87d0-b60f10e6dd5c";
+const sessionID = "123e4567-e89b-42d3-a456-426614174000";
+const sidebarRoots = createTestSidebarController();
+const sidebarShell = createTestSidebarShell();
+let currentMarkdown = "";
+
+const actualRouteComponents = await import("./routeComponents");
+await mock.module("./routeComponents", () => ({
+  ...actualRouteComponents,
+  RootRoute: () => {
+    const services = useAppServices();
+    return (
+      <SidebarRootContext.Provider value={sidebarRoots}>
+        <SidebarShellContext.Provider value={sidebarShell}>
+          <SessionChatCatalogReturnProvider>
+            <ChatPromptPresenceProvider>
+              <MainWindowNavigation startup={readyStartup(services)}>
+                <Outlet />
+              </MainWindowNavigation>
+            </ChatPromptPresenceProvider>
+          </SessionChatCatalogReturnProvider>
+        </SidebarShellContext.Provider>
+      </SidebarRootContext.Provider>
+    );
+  },
+  ProjectRoute: () => <TestProjectDestination markdown={currentMarkdown} />,
+}));
+const { createAppRouter } = await import("./routes");
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("opens a linked Session in its server-returned Project without runtime activation", async () => {
-  const services = createTestServices([]);
+it("opens a dormant Subagent Session in another Project from Chat Markdown using ordinary Chat reads", async () => {
+  const linkedSession = subagentSessionReadFixture(sessionID);
+  const services = createTestServices(chatReadRoutes(linkedSession.route));
+  configureChat(services);
   const resolveSessionLink = vi.spyOn(services.api, "resolveSessionLink").mockResolvedValue({
     kind: "resolved",
     projectID: "linked-project",
     sessionID,
   });
-  deliver(services.nativeBridge.window, { kind: "sessionLink", url: `kent://session/${sessionID}` });
-  const { navigate } = renderMainNavigation(services);
+  const attachment = vi.spyOn(services.transport, "attachSession");
+  const { router } = await renderLinkedProject(
+    services,
+    `[Open linked Session](kent://session/${sessionID})`,
+  );
 
-  await waitFor(() => {
-    expect(navigate).toHaveBeenCalledTimes(1);
-  });
-  const navigation = navigate.mock.calls[0]?.[0];
-  expect(navigation).toMatchObject({
-    to: sessionChatRoutePath,
-    params: { projectId: "linked-project", sessionId: sessionID },
-  });
-  expect(typeof navigation?.state).toBe("function");
+  fireEvent.click(screen.getByText("Open linked Session"));
+  expect(await screen.findByTestId("chat-shell")).toBeInTheDocument();
+  expect(linkedSession.hasMainViewRead(services.transport.attachedSessionCalls)).toBe(true);
+  expect(router.state.location.pathname).toBe(`/projects/linked-project/sessions/${sessionID}`);
   expect(resolveSessionLink).toHaveBeenCalledWith(sessionID);
-  expect(services.transport.descriptorCalls).toEqual([]);
+  expect(attachment).not.toHaveBeenCalled();
+  expect(linkedSession.hasRuntimeActivation(services.transport.descriptorCalls)).toBe(false);
 });
 
-it("rejects malformed Session links before asking the server or navigating", async () => {
+it.each([
+  `KENT://session/${sessionID}`,
+  `kent://session:bad/${sessionID}`,
+  `&#107;ent://session/${sessionID}`,
+])("rejects a malformed Chat Markdown Session destination without attachment", async (destination) => {
   const services = createTestServices([]);
   const resolveSessionLink = vi.spyOn(services.api, "resolveSessionLink");
-  deliver(services.nativeBridge.window, {
-    kind: "sessionLink",
-    url: `kent://session/${sessionID}?`,
-  });
-  const { navigate, focusMain } = renderMainNavigation(services);
+  const attachment = vi.spyOn(services.transport, "attachSession");
+  const { notices, router } = await renderLinkedProject(services, `[Open linked Session](${destination})`);
+
+  fireEvent.click(screen.getByText("Open linked Session"));
 
   await waitFor(() => {
-    expect(focusMain).toHaveBeenCalledTimes(1);
+    expect(notices).toHaveLength(1);
   });
+  expect(notices[0]?.tone).toBe("danger");
+  expect(router.state.location.pathname).toBe("/projects/project-a");
   expect(resolveSessionLink).not.toHaveBeenCalled();
-  expect(navigate).not.toHaveBeenCalled();
+  expect(attachment).not.toHaveBeenCalled();
 });
 
-it("does not navigate when the server reports a linked Session as unavailable", async () => {
-  const services = createTestServices([]);
-  const resolveSessionLink = vi
-    .spyOn(services.api, "resolveSessionLink")
-    .mockResolvedValue({ kind: "unavailable" });
-  deliver(services.nativeBridge.window, { kind: "sessionLink", url: `kent://session/${sessionID}` });
-  const { navigate } = renderMainNavigation(services);
-
-  await waitFor(() => {
-    expect(resolveSessionLink).toHaveBeenCalledWith(sessionID);
-  });
-  expect(navigate).not.toHaveBeenCalled();
-});
-
-function deliver(
-  windowBridge: ReturnType<typeof createTestServices>["nativeBridge"]["window"],
-  destination: NativeMainNavigation,
-): void {
-  vi.spyOn(windowBridge, "mainNavigationRequests").mockReturnValue(Stream.make(destination));
+function chatReadRoutes(mainViewRoute: ReturnType<typeof subagentSessionReadFixture>["route"]) {
+  return [
+    worktreeBrowserFixtureRoute(),
+    workspaceWorktreeBrowserFixtureRoute(),
+    sessionSettingsSubscriptionRoute(),
+    mainViewRoute,
+  ] as const;
 }
 
-function renderMainNavigation(services: ReturnType<typeof createTestServices>) {
-  const router = createRouter({
-    history: createMemoryHistory({ initialEntries: ["/"] }),
-    routeTree: createRootRoute(),
+function configureChat(services: ReturnType<typeof createTestServices>): void {
+  vi.spyOn(services.api.chat, "getSettings").mockResolvedValue(sessionSettingsRead());
+  vi.spyOn(services.api.chat, "getDraft").mockResolvedValue({ input: "", protectedInput: null });
+  vi.spyOn(services.api.chat, "persistDraft").mockResolvedValue();
+  vi.spyOn(services.api.chat, "getTranscriptPage").mockResolvedValue(transcriptPage(null));
+  vi.spyOn(services.api.chat, "listPendingWork").mockResolvedValue({ items: [] });
+  vi.spyOn(services.api.chat, "getCommandCatalog").mockResolvedValue([]);
+  vi.spyOn(services.api.chat, "subscribeTranscript").mockReturnValue(Stream.never);
+}
+
+async function renderLinkedProject(
+  services: ReturnType<typeof createTestServices>,
+  markdown: string,
+): Promise<Readonly<{ notices: StatusNotice[]; router: ReturnType<typeof createAppRouter> }>> {
+  const notices: StatusNotice[] = [];
+  const status = {
+    push(notice: StatusNotice) {
+      notices.push(notice);
+    },
+    dismiss: vi.fn(),
+  };
+  currentMarkdown = markdown;
+  const router = createAppRouter();
+  router.update({
+    history: createMemoryHistory({ initialEntries: ["/projects/project-a"] }),
   });
-  const navigate = vi.spyOn(router, "navigate").mockResolvedValue();
-  const focusMain = vi.spyOn(services.nativeBridge.window, "focusMain");
+  vi.spyOn(services.nativeBridge.window, "mainNavigationRequests").mockReturnValue(Stream.never);
   render(
-    <TestAppProviders services={services}>
-      <RouterContextProvider router={router}>
-        <MainWindowNavigation startupStatus="ready" />
-      </RouterContextProvider>
+    <TestAppProviders services={services} skipAnimations>
+      <StatusContext.Provider value={status}>
+        <RouterProvider router={router} />
+      </StatusContext.Provider>
     </TestAppProviders>,
   );
-  return { focusMain, navigate };
+  await screen.findByTestId("project-a");
+  return { notices, router };
+}
+
+function TestProjectDestination({ markdown }: Readonly<{ markdown: string }>) {
+  const openSessionLink = useSessionLinkAction();
+  return (
+    <main data-testid="project-a">
+      <StaticMarkdown onSessionLink={openSessionLink} value={markdown} />
+    </main>
+  );
+}
+
+function readyStartup(services: Pick<AppServices, "protocolVersion">): StartupViewModel {
+  return {
+    kind: "ready",
+    readiness: {
+      globalConfigPath: null,
+      ready: true,
+      protocolVersion: services.protocolVersion,
+      subagentRoles: [],
+      causes: [],
+    },
+    initialAttempt: Promise.resolve({ kind: "ready" }),
+  };
 }

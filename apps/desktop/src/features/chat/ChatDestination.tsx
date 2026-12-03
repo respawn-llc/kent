@@ -6,9 +6,9 @@ import { errorMessage } from "@/api";
 import type { ChatDestinationOpening } from "./ChatDestinationViewModel";
 import {
   ChatRuntimeProvider,
-  useAppNavigation,
   useAppServices,
   useChatRuntimePresentation,
+  useSessionLinkAction,
   useStatusController,
 } from "@/app-facade";
 import { useQueryClient } from "@tanstack/react-query";
@@ -33,6 +33,7 @@ import { ChatProcessesChip } from "./ChatProcessesChip";
 import { chatOperationFailureMessage } from "./chatSettingsPresentation";
 import { useSessionSettingsObservation } from "./useSessionSettingsObservation";
 import { SpeechDestinationProvider } from "@/shared/speech-input";
+import type { SessionLinkSubmission } from "@/ui/markdown";
 
 export function ChatDestination(props: Parameters<typeof ChatDestinationContent>[0]) {
   return (
@@ -55,7 +56,7 @@ function ChatDestinationContent(
   const { target, settings, composer } = destination;
   useBlocker({ enableBeforeUnload: false, shouldBlockFn: async () => !(await composer.flushDraft()) });
   const { api, logger } = useAppServices();
-  const appNavigation = useAppNavigation();
+  const sessionLinkAction = useSessionLinkAction();
   const openingVisible = useDelayedAppearance();
   const openingPending =
     destination.workspaceUnresolved || !("settingsChip" in settings) || composer.draft.kind === "loading";
@@ -77,7 +78,7 @@ function ChatDestinationContent(
         openingVisible={openingVisible}
         navigation={props.navigation}
         onPopOutCreated={props.onPopOutCreated}
-        onSessionLink={appNavigation.openSessionLink}
+        onSessionLink={sessionLinkAction}
       />
     </ChatRuntimeProvider>
   );
@@ -96,7 +97,7 @@ function ChatDestinationShell({
   openingVisible: boolean;
   navigation: ChatDestinationNavigation;
   onPopOutCreated: ((projectID: string) => Promise<void>) | undefined;
-  onSessionLink: (url: string) => Promise<void>;
+  onSessionLink: (submission: SessionLinkSubmission) => Promise<void>;
 }>) {
   const { sessionName, goal, mainView, activeProcessCount } = useChatRuntimePresentation();
   const { t } = useTranslation();

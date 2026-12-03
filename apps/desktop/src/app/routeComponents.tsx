@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import { BoardRoute } from "@/features/board";
 import { ChatDestination } from "@/features/chat";
 import { createProjectTasksViewMemory, HomeRoute, ProjectTasksSurface } from "@/features/home";
-import { StartupGate, type StartupStatus } from "@/features/startup";
+import { StartupGate, useStartup } from "@/features/startup";
 import { StandaloneTaskRoute } from "@/features/task-detail";
 import { LoadingState } from "@/ui";
 import { SettingsDestination } from "@/features/settings";
@@ -55,25 +55,27 @@ let routeRestoreCheckedFallback = false;
 export function RootRoute() {
   const pathname = useLocation({ select: (location) => location.pathname });
   const { nativeBridge } = useAppServices();
+  const startup = useStartup();
   const isNativeDialogWindow = pathname.startsWith("/native-dialog/");
   if (isNativeDialogWindow) {
     return (
-      <StartupGate>
+      <StartupGate startup={startup}>
         <Outlet />
       </StartupGate>
     );
   }
-  const persistentChildren = nativeBridge.app.isMainWindow()
-    ? (startupStatus: StartupStatus) => <MainWindowNavigation startupStatus={startupStatus} />
-    : undefined;
-
-  return (
+  const application = (
     <AppChrome>
       <RoutePersistence />
-      <StartupGate {...(persistentChildren === undefined ? {} : { persistentChildren })}>
+      <StartupGate startup={startup}>
         <RouteTransitionFrame />
       </StartupGate>
     </AppChrome>
+  );
+  return nativeBridge.app.isMainWindow() ? (
+    <MainWindowNavigation startup={startup}>{application}</MainWindowNavigation>
+  ) : (
+    application
   );
 }
 

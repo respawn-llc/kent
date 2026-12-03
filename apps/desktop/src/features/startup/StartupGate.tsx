@@ -1,20 +1,19 @@
-import type { ReactElement, ReactNode } from "react";
+import type { ReactNode } from "react";
 import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 
 import { ErrorState, LoadingState } from "@/ui";
 import { ServerSetupGuide } from "./ServerSetupGuide";
-import { useStartup, type StartupStatus } from "./useStartup";
+import type { StartupViewModel } from "./useStartup";
 import { ConnectionForm } from "@/shared/connection";
 
 export type StartupGateProps = Readonly<{
   children: ReactNode;
-  persistentChildren?: (startupStatus: StartupStatus) => ReactNode;
+  startup: StartupViewModel;
 }>;
 
-export function StartupGate({ children, persistentChildren }: StartupGateProps): ReactElement {
-  const startup = useStartup();
+export function StartupGate({ children, startup }: StartupGateProps): ReactNode {
   const location = useLocation();
   const navigate = useNavigate();
   const { t } = useTranslation();
@@ -57,12 +56,7 @@ export function StartupGate({ children, persistentChildren }: StartupGateProps):
     content = children;
   }
 
-  return (
-    <>
-      {content}
-      {persistentChildren?.(startup.kind)}
-    </>
-  );
+  return content;
 }
 
 function StartupConnection({ children }: Readonly<{ children: ReactNode }>) {

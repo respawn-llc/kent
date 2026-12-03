@@ -14,9 +14,19 @@ pub enum Destination {
         session_id: String,
     },
     #[serde(rename = "sessionLink", rename_all = "camelCase")]
-    SessionLink { url: String },
+    SessionLink {
+        url: String,
+        source: SessionLinkSource,
+    },
     #[serde(rename = "taskDetail", rename_all = "camelCase")]
     TaskDetail { task_id: String },
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SessionLinkSource {
+    Os,
+    Chat,
 }
 
 #[derive(Default)]
@@ -193,7 +203,12 @@ pub async fn open_main_window(
 }
 
 pub fn activate_from_os(app: &tauri::AppHandle, url: Option<String>) -> Result<(), String> {
-    let request = url.map(|url| Request::Navigation(Destination::SessionLink { url }));
+    let request = url.map(|url| {
+        Request::Navigation(Destination::SessionLink {
+            url,
+            source: SessionLinkSource::Os,
+        })
+    });
     open(app, request)
 }
 

@@ -29,6 +29,7 @@ type StartupState =
   | Readonly<{ kind: "server-missing"; detail: string }>
   | Readonly<{ kind: "error"; titleKey: string; body: string; details: string | null }>;
 
+export type StartupInitialAttempt = Readonly<{ kind: "ready" }> | Readonly<{ kind: "failed" }>;
 export type StartupViewModel = ReturnType<typeof useStartup>;
 export type StartupStatus = StartupViewModel["kind"];
 
@@ -39,29 +40,67 @@ export function useStartup() {
   const [model] = useState(() => createStartupModel(services, client, t));
   const state = useAtomValue(model.state);
   const retry = useAtomSet(model.retry);
-  return state.kind === "error" || state.kind === "server-missing" ? { ...state, retry } : state;
+  return state.kind === "error" || state.kind === "server-missing"
+    ? { ...state, initialAttempt: model.initialAttempt, retry }
+    : { ...state, initialAttempt: model.initialAttempt };
 }
 
 function createStartupModel(services: AppServices, client: QueryClient, t: TFunction) {
   const { api, protocolVersion } = services;
+  let resolveInitialAttempt: ((result: StartupInitialAttempt) => void) | undefined;
+  const initialAttempt = new Promise<StartupInitialAttempt>((resolve) => {
+    resolveInitialAttempt = resolve;
+  });
+  let initialAttemptSettled = false;
+  const finishInitialAttempt = (result: StartupInitialAttempt) => {
+    if (initialAttemptSettled) return;
+    if (resolveInitialAttempt === undefined) {
+      throw new Error("Startup initial attempt resolver is not initialized.");
+    }
+    initialAttemptSettled = true;
+    resolveInitialAttempt(result);
+  };
   const observer = new QueryObserver(client, {
     queryKey: queryKeys.readiness,
     queryFn: async () => {
-      const readiness = await api.getReadiness();
-      if (readiness.ready && readiness.protocolVersion === protocolVersion) {
-        await services.nativeBridge.settings.completeStartup();
-        client.setQueryData<SettingsSnapshot>(desktopSettingsOptions(services).queryKey, (current) => ({
-          ...(current ?? services.initialSettings),
-          initialStartup: false,
-        }));
+      try {
+        const readiness = await api.getReadiness();
+        if (readiness.ready && readiness.protocolVersion === protocolVersion) {
+          await services.nativeBridge.settings.completeStartup();
+          client.setQueryData<SettingsSnapshot>(desktopSettingsOptions(services).queryKey, (current) => ({
+            ...(current ?? services.initialSettings),
+            initialStartup: false,
+          }));
+        }
+        finishInitialAttempt(startupInitialAttempt(readiness, protocolVersion));
+        return readiness;
+      } catch (error) {
+        finishInitialAttempt({ kind: "failed" });
+        throw error;
       }
-      return readiness;
     },
   });
+  const cachedReadiness = observer.getCurrentResult();
+  if (!cachedReadiness.isPending && !cachedReadiness.isFetching && !cachedReadiness.isStale) {
+    finishInitialAttempt(
+      cachedReadiness.isError
+        ? { kind: "failed" }
+        : startupInitialAttempt(cachedReadiness.data, protocolVersion),
+    );
+  }
   const request = queryAtom(observer);
   const retry = Atom.fn(() => Effect.promise(async () => observer.refetch()), { concurrent: true });
   const state = Atom.make((get) => projectStartup(get(request), protocolVersion, t));
-  return { state, retry } as const;
+  return { state, retry, initialAttempt } as const;
+}
+
+function startupInitialAttempt(
+  readiness: ServerReadiness,
+  protocolVersion: AppServices["protocolVersion"],
+): StartupInitialAttempt {
+  return readiness.ready && readiness.protocolVersion === protocolVersion
+    ? { kind: "ready" }
+    : { kind: "failed" };
 }
 
 function projectStartup(

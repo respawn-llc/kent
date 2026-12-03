@@ -19,6 +19,8 @@ import {
   sendSocketDescriptorRequest,
   runSocketDescriptorSubscription,
   setupSocket,
+  prepareSessionAttachmentTarget,
+  isSessionAttachmentUnavailable,
   requireSessionAttachment,
 } from "./rpcSocket";
 import { TerminalSubscriptionError } from "./subscriptionErrors";
@@ -31,7 +33,7 @@ import type {
   RpcSubscription,
   RpcTransport,
   ProjectAttachment,
-  SessionAttachment,
+  SessionAttachmentResult,
   SessionAttachmentTarget,
 } from "./transport";
 
@@ -100,6 +102,7 @@ class RpcWebSocketTransport implements RpcTransport {
     return this.#withDedicatedSocket(
       options,
       async (socket, requestOptions, attachment) => {
+        if (isSessionAttachmentUnavailable(attachment)) throw attachment.error;
         const validatedAttachment = requireProjectAttachment(attachment, { projectID, workspace: selector });
         return {
           result: await sendSocketDescriptorRequest(
@@ -121,29 +124,31 @@ class RpcWebSocketTransport implements RpcTransport {
     request: MessageShape<Method["input"]>,
     options?: RpcDedicatedCallOptions,
   ): Promise<MessageValidType<Method["output"]>> {
-    const attachedSessionID = target.sessionID.trim();
-    if (attachedSessionID.length === 0) {
-      throw new TransportError("Session attachment requires a Session ID.");
-    }
+    const preparedTarget = prepareSessionAttachmentTarget(target);
     return this.#withDedicatedSocket(
       options,
       async (socket, requestOptions, attachment) => {
-        requireSessionAttachment(attachment, { sessionID: attachedSessionID });
+        requireSessionAttachment(attachment, preparedTarget);
         return sendSocketDescriptorRequest(socket, method, request, requestOptions);
       },
-      { sessionID: attachedSessionID },
+      preparedTarget,
     );
   }
 
-  async attachSession(target: SessionAttachmentTarget): Promise<SessionAttachment> {
-    const sessionID = target.sessionID.trim();
-    if (sessionID.length === 0) {
-      throw new TransportError("Session attachment requires a Session ID.");
-    }
+  async attachSession(target: SessionAttachmentTarget): Promise<SessionAttachmentResult> {
+    const preparedTarget = prepareSessionAttachmentTarget(target);
     return this.#withDedicatedSocket(
       undefined,
-      async (_socket, _requestOptions, attachment) => requireSessionAttachment(attachment, { sessionID }),
-      { sessionID },
+      async (_socket, _requestOptions, attachment) => {
+        if (isSessionAttachmentUnavailable(attachment)) {
+          return { kind: "unavailable" };
+        }
+        return {
+          kind: "attached",
+          attachment: requireSessionAttachment(attachment, preparedTarget),
+        };
+      },
+      preparedTarget,
     );
   }
 
@@ -152,7 +157,7 @@ class RpcWebSocketTransport implements RpcTransport {
     run: (
       socket: WebSocket,
       requestOptions: Readonly<{ timeoutMilliseconds: number | null; signal?: AbortSignal }>,
-      attachment: ProjectAttachment | SessionAttachment | null,
+      attachment: Awaited<ReturnType<typeof setupSocket>>,
     ) => Promise<Result>,
     attachmentTarget?: Readonly<{
       sessionID?: string;
@@ -375,6 +380,10 @@ class RpcWebSocketTransport implements RpcTransport {
     run: (socket: WebSocket) => Promise<void>,
     attachmentTarget?: DescriptorSubscriptionInput<DescMethod, DescMessage, DescMessage>["attachment"],
   ): Promise<void> {
+    const preparedTarget =
+      attachmentTarget !== undefined && "sessionID" in attachmentTarget
+        ? { ...attachmentTarget, ...prepareSessionAttachmentTarget(attachmentTarget) }
+        : attachmentTarget;
     const socket = await openSocket(this.#endpoint, socketOpenTimeoutMs, signal);
     const abort = () => {
       socket.close();
@@ -383,11 +392,14 @@ class RpcWebSocketTransport implements RpcTransport {
     try {
       const attachment = await setupSocket(
         socket,
-        socketSetupOptions(this.#expectedRootId, { signal }, attachmentTarget),
+        socketSetupOptions(this.#expectedRootId, { signal }, preparedTarget),
       );
-      if (attachmentTarget !== undefined) {
-        if ("sessionID" in attachmentTarget) requireSessionAttachment(attachment, attachmentTarget);
-        else requireProjectAttachment(attachment, attachmentTarget);
+      if (preparedTarget !== undefined) {
+        if ("sessionID" in preparedTarget) requireSessionAttachment(attachment, preparedTarget);
+        else {
+          if (isSessionAttachmentUnavailable(attachment)) throw attachment.error;
+          requireProjectAttachment(attachment, preparedTarget);
+        }
       }
       await run(socket);
     } finally {

@@ -4,7 +4,69 @@ import userEvent from "@testing-library/user-event";
 import { Streamdown } from "streamdown";
 
 import { StaticMarkdown } from "./MarkdownText";
+import { MarkdownLinkProvider } from "./markdownLinks";
+import type { MarkdownLocalFiles } from "./markdownLocalFiles";
 
+it("uses the first definition of a local Markdown reference", () => {
+  const renderFile = vi.fn<MarkdownLocalFiles["render"]>((_target, fallback) => <span>{fallback}</span>);
+  render(
+    <MarkdownLinkProvider openExternal={vi.fn()}>
+      <StaticMarkdown
+        localFiles={{ render: renderFile }}
+        value={"[report][r]\n\n[r]: ./first.txt\n[r]: ./second.txt"}
+      />
+    </MarkdownLinkProvider>,
+  );
+  expect(renderFile.mock.calls.map(([target]) => target)).toEqual([{ kind: "file", path: "./first.txt" }]);
+});
+
+it.each([
+  { value: "/tmp/a%20#?.png", path: "/tmp/a%20#?.png" },
+  { value: "C:/work/result%20#?.png", path: "C:/work/result%20#?.png" },
+  { value: "C:\\work\\result%20#?.png", path: "C:\\work\\result%20#?.png" },
+  { value: "file:///tmp/a%2520%23%3F.png", path: "/tmp/a%20#?.png", fileUrl: "file:///tmp/a%2520%23%3F.png" },
+  {
+    value: "file:///C:/work/a%2520%23%3F.png",
+    path: "/C:/work/a%20#?.png",
+    fileUrl: "file:///C:/work/a%2520%23%3F.png",
+  },
+  { value: "https://example.com/file.png", path: null },
+  { value: "See **this** file", path: null },
+])(
+  "classifies a whole output value without rewriting literal filenames: $value",
+  ({ value, path, fileUrl }) => {
+    const renderFile = vi.fn<MarkdownLocalFiles["render"]>((_target, fallback) => <span>{fallback}</span>);
+    render(
+      <MarkdownLinkProvider openExternal={vi.fn()}>
+        <StaticMarkdown localFiles={{ render: renderFile }} value={value} />
+      </MarkdownLinkProvider>,
+    );
+    expect(renderFile.mock.calls.map(([target]) => target)).toEqual(
+      path === null ? [] : [{ kind: "file", path, ...(fileUrl === undefined ? {} : { fileUrl }) }],
+    );
+  },
+);
+
+it("offers parsed local Markdown destinations to opt-in rendering without exposing local image sources", () => {
+  const renderFile = vi.fn<MarkdownLocalFiles["render"]>((_target, fallback) => <span>{fallback}</span>);
+  render(
+    <MarkdownLinkProvider openExternal={vi.fn()}>
+      <StaticMarkdown
+        localFiles={{ render: renderFile }}
+        value={
+          "[file](<../a%20b.txt>) ![photo](./a%2520%23%3F.png) [escaped](../a\\(b\\).txt) [absolute](/work/link/../a%2520%23%3F.txt)"
+        }
+      />
+    </MarkdownLinkProvider>,
+  );
+  expect(renderFile.mock.calls.map(([target]) => target)).toEqual([
+    { kind: "file", path: "../a b.txt" },
+    { kind: "file", path: "./a%20#?.png" },
+    { kind: "file", path: "../a(b).txt" },
+    { kind: "file", path: "/work/link/../a%20#?.txt" },
+  ]);
+  expect(screen.queryByRole("img")).toBeNull();
+});
 it("parses each static Markdown value once without a hydration reparse", () => {
   const parsed = vi.fn();
   const plugins = [() => parsed];
@@ -65,5 +127,56 @@ describe("StaticMarkdown task lists", () => {
     await user.click(screen.getByRole("checkbox"));
 
     expect(onChange).toHaveBeenCalledWith("Before\n\n3. [ ] **Keep this formatting**\n\nAfter");
+  });
+});
+
+describe("Chat Session-link destinations", () => {
+  const sessionID = "7cb6142f-40ee-4a68-a65c-dc8f0ca1e78f";
+  const canonical = `kent://session/${sessionID}`;
+
+  it.each([
+    { destination: canonical, expected: { kind: "url", source: "raw", value: canonical } },
+    {
+      destination: `KENT://session/${sessionID}`,
+      expected: { kind: "url", source: "raw", value: `KENT://session/${sessionID}` },
+    },
+    {
+      destination: `kent://session:bad/${sessionID}`,
+      expected: { kind: "url", source: "raw", value: `kent://session:bad/${sessionID}` },
+    },
+    {
+      destination: `&#107;ent://session/${sessionID}`,
+      expected: { kind: "url", source: "raw", value: `&#107;ent://session/${sessionID}` },
+    },
+  ])("keeps the original Session-link destination inert in the DOM", async ({ destination, expected }) => {
+    const onSessionLink = vi.fn();
+    const user = userEvent.setup({ delay: null });
+    render(
+      <MarkdownLinkProvider openExternal={vi.fn()}>
+        <StaticMarkdown onSessionLink={onSessionLink} value={`[link](${destination})`} />
+      </MarkdownLinkProvider>,
+    );
+    const anchor = screen.getByText("link", { selector: "a" });
+
+    expect(anchor).not.toHaveAttribute("href");
+    await user.click(anchor);
+
+    expect(onSessionLink).toHaveBeenCalledWith(expected);
+  });
+
+  it("captures a reference definition's original Session destination", async () => {
+    const onSessionLink = vi.fn();
+    const user = userEvent.setup({ delay: null });
+    render(
+      <MarkdownLinkProvider openExternal={vi.fn()}>
+        <StaticMarkdown onSessionLink={onSessionLink} value={`[link][session]\n\n[session]: ${canonical}`} />
+      </MarkdownLinkProvider>,
+    );
+    const anchor = screen.getByText("link", { selector: "a" });
+
+    expect(anchor).not.toHaveAttribute("href");
+    await user.click(anchor);
+
+    expect(onSessionLink).toHaveBeenCalledWith({ kind: "url", source: "raw", value: canonical });
   });
 });

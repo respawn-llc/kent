@@ -10,6 +10,7 @@ import {
   type MessageValidType,
 } from "@app/server-api-contract";
 import { ConnectionService } from "@app/server-api-contract/gen/kent/api/connection/connection_pb";
+import type { AttachSessionError } from "@app/server-api-contract/gen/kent/api/connection/connection_pb";
 import {
   binaryFrameBytes,
   binaryFramePayload,
@@ -274,7 +275,7 @@ export async function setupSocket(
       workspace: Readonly<{ workspaceID: string } | { workspaceRoot: string }>;
     }>;
   }>,
-): Promise<ProjectAttachment | SessionAttachment | null> {
+): Promise<ProjectAttachment | SessionAttachmentSetup | null> {
   const requestOptions =
     options.signal === undefined
       ? { timeoutMilliseconds: options.timeoutMilliseconds }
@@ -314,12 +315,7 @@ export async function setupSocket(
       }),
       requestOptions,
     );
-    requireDescriptorSuccess(ConnectionService.method.attachSession, attachment);
-    const attached = attachSessionFromResult(attachment);
-    if (options.sessionID !== attached.sessionID) {
-      throw new TransportError("Session attachment does not match its requested Session.");
-    }
-    return attached;
+    return sessionAttachmentFromResult(attachment);
   }
   return attachment;
 }
@@ -350,30 +346,79 @@ function projectAttachmentFromResult(
   };
 }
 
-function attachSessionFromResult(
+type SessionAttachmentSetup = SessionAttachment | Readonly<{ kind: "unavailable"; error: Error }>;
+
+function sessionAttachmentFromResult(
   result: MessageShape<typeof ConnectionService.method.attachSession.output>,
-): SessionAttachment {
-  if (result.outcome.case !== "success" || result.outcome.value.attachment.case !== "session") {
-    throw new TransportError("Session attachment returned an unexpected attachment arm.");
+): SessionAttachmentSetup {
+  switch (result.outcome.case) {
+    case "error": {
+      const error = protobufRpcError(ConnectionService.method.attachSession, result.outcome.value);
+      if (isUnavailableSessionAttachment(result.outcome.value)) return { kind: "unavailable", error };
+      throw error;
+    }
+    case undefined:
+      throw new TransportError(
+        `${operationName(ConnectionService.method.attachSession)} returned no outcome.`,
+      );
+    case "success": {
+      if (result.outcome.value.attachment.case !== "session") {
+        throw new TransportError("Session attachment returned an unexpected attachment arm.");
+      }
+      const attachment = result.outcome.value.attachment.value;
+      return {
+        projectID: attachment.projectId,
+        workspaceID: attachment.workspaceId,
+        workspaceRoot: attachment.workspaceRoot,
+        sessionID: attachment.sessionId,
+      };
+    }
   }
-  const attachment = result.outcome.value.attachment.value;
-  return {
-    projectID: attachment.projectId,
-    workspaceID: attachment.workspaceId,
-    workspaceRoot: attachment.workspaceRoot,
-    sessionID: attachment.sessionId,
-  };
+}
+
+function isUnavailableSessionAttachment(failure: AttachSessionError): boolean {
+  switch (failure.detail.case) {
+    case "sessionNotFound":
+      return failure.code === "session_not_found";
+    case "projectNotFound":
+      return failure.code === "project_not_found";
+    case "workspaceNotRegistered":
+      return failure.code === "workspace_not_registered";
+    case "projectUnavailable":
+      return failure.code === "project_unavailable";
+    case "internalFailure":
+    case "serverNotReady":
+    case undefined:
+      return false;
+  }
+}
+
+export function prepareSessionAttachmentTarget(target: SessionAttachmentTarget): SessionAttachmentTarget {
+  const sessionID = target.sessionID.trim();
+  if (sessionID.length === 0) {
+    throw new TransportError("Session attachment requires a Session ID.");
+  }
+  return { sessionID };
+}
+
+export function isSessionAttachmentUnavailable(
+  attachment: ProjectAttachment | SessionAttachmentSetup | null,
+): attachment is Extract<SessionAttachmentSetup, { kind: "unavailable" }> {
+  return attachment !== null && "kind" in attachment;
 }
 
 export function requireSessionAttachment(
-  attachment: ProjectAttachment | SessionAttachment | null,
+  attachment: ProjectAttachment | SessionAttachmentSetup | null,
   target: SessionAttachmentTarget,
 ): SessionAttachment {
+  if (isSessionAttachmentUnavailable(attachment)) {
+    throw attachment.error;
+  }
   if (attachment === null || !("sessionID" in attachment)) {
     throw new ContractError("Session attachment was not established.");
   }
   if (attachment.sessionID !== target.sessionID) {
-    throw new ContractError("Session attachment does not match the requested Session.");
+    throw new TransportError("Session attachment does not match its requested Session.");
   }
   return attachment;
 }

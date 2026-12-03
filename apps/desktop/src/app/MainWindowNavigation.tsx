@@ -1,43 +1,88 @@
-import { useEffect, useMemo, useRef } from "react";
-import { useAtomSet, useAtomSuspense } from "@effect/atom-react";
+import { useMemo, type ReactNode } from "react";
+import { useAtomSuspense } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { useTranslation } from "react-i18next";
 
 import { errorMessage } from "@/api";
-import { useAppNavigation, useAppServices, useStatusController } from "@/app-facade";
-import { useStableCallback } from "@/ui";
+import {
+  parseSessionLink,
+  SessionLinkActionProvider,
+  useAppNavigation,
+  useAppServices,
+  useStatusController,
+  type AppNavigation,
+  type AppServices,
+  type StatusController,
+} from "@/app-facade";
+import { dismissStatusToast, showStatusLoadingToast, useStableCallback } from "@/ui";
+import type { SessionLinkSubmission } from "@/ui/markdown";
 import type { NativeMainNavigation } from "@app/native-bridge";
-import type { StartupStatus } from "@/features/startup";
+import type { StartupViewModel } from "@/features/startup";
+import type { TFunction } from "i18next";
 
-type SessionLinkNavigation = Extract<NativeMainNavigation, { kind: "sessionLink" }>;
-
-export function MainWindowNavigation({ startupStatus }: Readonly<{ startupStatus: StartupStatus }>) {
-  const { nativeBridge, logger } = useAppServices();
+export function MainWindowNavigation({
+  children,
+  startup,
+}: Readonly<{ children: ReactNode; startup: StartupViewModel }>) {
+  const { api, logger, nativeBridge } = useAppServices();
   const navigation = useAppNavigation();
-  const { push } = useStatusController();
+  const status = useStatusController();
   const { t } = useTranslation();
-  const deferredSessionLink = useRef<SessionLinkNavigation | null>(null);
   const reportFailure = useStableCallback((error: unknown) => {
-    push({
-      id: "main-window-navigation-error",
+    status.push({
+      id: `main-window-navigation-error-${crypto.randomUUID()}`,
       tone: "danger",
       title: t("states.error"),
       body: errorMessage(error),
     });
   });
-  const handle = useStableCallback(async (destination: NativeMainNavigation) => {
-    await nativeBridge.window.focusMain();
-    if (destination.kind === "sessionLink") {
-      if (startupStatus === "loading") {
-        deferredSessionLink.current = destination;
-        return;
-      }
-      if (startupStatus !== "ready") return;
-      await navigation.openSessionLink(destination.url);
+  const lookupSession = useStableCallback(async (sessionID: string) =>
+    lookupSessionLink({ api, logger, navigation, sessionID, status, t }),
+  );
+  const submitSessionLink = useStableCallback(async (submission: SessionLinkSubmission) => {
+    if (startup.kind === "loading") {
+      const initialAttempt = await startup.initialAttempt;
+      if (initialAttempt.kind !== "ready") return;
+    } else if (startup.kind !== "ready") {
       return;
     }
+
+    if (submission.kind === "malformed") {
+      status.push({
+        id: `session-link-invalid-${crypto.randomUUID()}`,
+        tone: "danger",
+        title: t("states.error"),
+        body: t("app.sessionLink.invalid"),
+      });
+      return;
+    }
+
+    const mode =
+      submission.source === "os" && nativeBridge.capabilities.platform === "macos" ? "normalized_os" : "raw";
+    const parsed = parseSessionLink(submission.value, mode);
+    if (parsed.kind === "invalid") {
+      status.push({
+        id: `session-link-invalid-${crypto.randomUUID()}`,
+        tone: "danger",
+        title: t("states.error"),
+        body: t("app.sessionLink.invalid"),
+      });
+      return;
+    }
+    await lookupSession(parsed.sessionID);
+  });
+  const handle = useStableCallback(async (destination: NativeMainNavigation) => {
+    if (destination.kind === "sessionLink") {
+      await submitSessionLink({
+        kind: "url",
+        source: destination.source === "os" ? "os" : "raw",
+        value: destination.url,
+      });
+      return;
+    }
+    await nativeBridge.window.focusMain();
     if (destination.kind === "home") {
       await navigation.openHome();
     } else if (destination.kind === "sessionChat") {
@@ -80,14 +125,54 @@ export function MainWindowNavigation({ startupStatus }: Readonly<{ startupStatus
     );
     return { action, requests };
   }, [nativeBridge.window, logger, handle, reportFailure]);
-  const dispatch = useAtomSet(model.action);
-  useAtomSuspense(model.action);
   useAtomSuspense(model.requests);
-  useEffect(() => {
-    if (startupStatus === "loading") return;
-    const destination = deferredSessionLink.current;
-    deferredSessionLink.current = null;
-    if (startupStatus === "ready" && destination !== null) dispatch(destination);
-  }, [dispatch, startupStatus]);
-  return null;
+  return <SessionLinkActionProvider action={submitSessionLink}>{children}</SessionLinkActionProvider>;
+}
+
+type SessionLinkLookupInput = Readonly<{
+  api: Pick<AppServices["api"], "resolveSessionLink">;
+  logger: AppServices["logger"];
+  navigation: Pick<AppNavigation, "openSessionChat">;
+  sessionID: string;
+  status: StatusController;
+  t: TFunction;
+}>;
+
+async function lookupSessionLink(input: SessionLinkLookupInput): Promise<void> {
+  const { api, logger, navigation, sessionID, status, t } = input;
+  const attemptID = `session-link-${crypto.randomUUID()}`;
+  const loadingID = `${attemptID}-loading`;
+  showStatusLoadingToast(loadingID);
+  try {
+    const resolution = await api.resolveSessionLink(sessionID);
+    if (resolution.kind === "unavailable") {
+      status.push({
+        id: attemptID,
+        tone: "danger",
+        title: t("app.sessionLink.unavailable"),
+      });
+      return;
+    }
+    await navigation.openSessionChat({
+      projectID: resolution.projectID,
+      sessionID: resolution.sessionID,
+    });
+  } catch (error) {
+    await logger.append("warn", "Session link lookup failed.", {
+      error: errorMessage(error),
+    });
+    status.push({
+      id: attemptID,
+      tone: "danger",
+      title: t("states.error"),
+      body: errorMessage(error),
+      actionLabel: t("app.retry"),
+      onAction: () => {
+        status.dismiss(attemptID);
+        void lookupSessionLink(input);
+      },
+    });
+  } finally {
+    dismissStatusToast(loadingID);
+  }
 }

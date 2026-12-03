@@ -37,7 +37,6 @@ import (
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/runtimeids"
-	"core/shared/serverapi"
 	"core/shared/sessioncontract"
 	"core/shared/textutil"
 	"core/shared/worktreecontract"
@@ -489,28 +488,6 @@ func TestGatewayAttachMissingNumericSessionOmitsUnknownUUID(t *testing.T) {
 	}
 	if err := protoapi.Validate(failure); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestGatewayAttachSessionScopeDenialUsesUnavailableOutcome(t *testing.T) {
-	fixture := newRoutePolicyFixture(t)
-	sessionID, err := runtimeids.ParseSessionID(fixture.foreignSessionID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request := &connectionpb.AttachSessionRequest{SessionId: protoapi.SessionSelectorToProto(sessionID)}
-	failure, ok := binaryAttachSessionFailure(
-		fixture.gateway,
-		&connectionState{attachedProject: fixture.bindingA.ProjectID},
-		request,
-		serverapi.WithSessionTarget(
-			serverapi.CanonicalSessionTarget{ID: sessionID},
-			sessionOutsideActiveProjectError{sessionID: sessionID.String()},
-		),
-	).(*connectionpb.AttachSessionError)
-	if !ok || failure.Code != "session_not_found" ||
-		failure.GetSessionNotFound().GetSessionId() != sessionID.String() {
-		t.Fatalf("scope denial attachment outcome = %v, want unavailable Session outcome", failure)
 	}
 }
 

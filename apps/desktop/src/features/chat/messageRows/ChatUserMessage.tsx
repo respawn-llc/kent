@@ -3,6 +3,7 @@ import { Pencil } from "lucide-react";
 import { memo, useEffectEvent, useLayoutEffect, useMemo, useRef } from "react";
 
 import type { TranscriptRenderItem } from "@/app-facade";
+import type { SessionLinkSubmission } from "@/ui/markdown";
 import { AnimatedSize, IconTooltipButton, Island, Spinner } from "@/ui";
 import { StaticMarkdown } from "@/ui/markdown";
 import type { OutgoingInput } from "../OutgoingInputPresentation";
@@ -16,14 +17,17 @@ export type ChatUserMessageItem = Extract<TranscriptRenderItem, { kind: "user" }
 export type ChatMessageEditControl = Readonly<{ onEdit(item: ChatUserMessageItem): void }>;
 
 export const ChatUserMessage = memo(function ChatUserMessage(
-  props: Readonly<{ previous?: boolean | undefined; next?: boolean | undefined }> &
+  props: Readonly<{
+    previous?: boolean | undefined;
+    next?: boolean | undefined;
+    onSessionLink?: ((submission: SessionLinkSubmission) => void) | undefined;
+  }> &
     (
       | Readonly<{
           item: ChatUserMessageItem;
           edit: ChatMessageEditControl;
-          onSessionLink?: ((url: string) => void) | undefined;
         }>
-      | Readonly<{ preview: OutgoingInput; onSessionLink?: ((url: string) => void) | undefined }>
+      | Readonly<{ preview: OutgoingInput }>
     ),
 ) {
   const item = "item" in props ? props.item : null;
