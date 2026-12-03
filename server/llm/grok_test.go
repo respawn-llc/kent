@@ -89,6 +89,44 @@ func TestGrokFailedStreamRetainsEmittedTraceAndTypedFailure(t *testing.T) {
 	}
 }
 
+func TestGrokBlankStreamCodePreservesSpendingLimitMarker(t *testing.T) {
+	for _, code := range []string{"", "   "} {
+		t.Run("code="+code, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = fmt.Fprintf(w,
+					"data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":%q,\"message\":\"account restriction [WKE=personal-team-blocked:spending-limit]\"}}}\n\n",
+					code,
+				)
+			}))
+			defer server.Close()
+			selected, err := ResolveConnectionVariant(config.ProviderConnection{Protocol: config.ConnectionGrokCLIProxy})
+			if err != nil {
+				t.Fatal(err)
+			}
+			provider, err := NewProviderClient(ProviderClientOptions{
+				Registration: selected, Auth: oauthStaticAuth{},
+				HTTPClient: newRewritingHTTPClient(t, server), ContextWindowTokens: 256_000,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			_, err = provider.Generate(t.Context(), Request{
+				Model: "grok-4.7", SessionID: textutil.Value("fixture"),
+				ToolChoiceMode: ToolChoiceModeAutomatic, ReasoningEffort: "high",
+			}, StreamCallbacks{})
+			var providerErr *ProviderAPIError
+			if !errors.As(err, &providerErr) ||
+				!IsUsageExhaustionError(err) ||
+				providerErr.ProviderCode != "personal-team-blocked:spending-limit" ||
+				providerErr.Code == UnifiedErrorCodeProviderOverload {
+				t.Fatalf("provider error = %+v, want spending-limit usage exhaustion without overload", err)
+			}
+		})
+	}
+}
+
 func TestGrokCLIProxyClassifiesFlatOverloadThroughSSE(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")

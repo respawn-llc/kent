@@ -18,9 +18,8 @@ import (
 
 type responsesErrorReducer struct {
 	providerID                  string
-	classify                    func(*int, string, string) UnifiedErrorCode
-	pollableOverload            func(*ProviderAPIError, ProviderErrorSource) bool
-	validOverloadEnvelope       func(responsesErrorPayload, ProviderErrorSource, string) bool
+	classify                    func(*int, responsesErrorPayload, ProviderErrorSource, string) UnifiedErrorCode
+	validateStreamError         func(responsesErrorPayload, string) error
 	adaptPayload                func(responsesErrorPayload) responsesErrorPayload
 	eventRetryAfter             func(string, []byte) *time.Time
 	honorRetryVeto              bool
@@ -34,9 +33,8 @@ type opaqueProviderErrorReducer struct {
 func newOpenAICompatibleErrorReducer(providerID string) ProviderErrorReducer {
 	return responsesErrorReducer{
 		providerID:                  strings.TrimSpace(providerID),
-		classify:                    classifyOpenAIUnifiedErrorCode,
-		pollableOverload:            isOpenAIResponsesPollableOverload,
-		validOverloadEnvelope:       isOpenAIResponsesOverloadEnvelope,
+		classify:                    classifyOpenAIResponsesError,
+		validateStreamError:         validateOpenAIResponsesStreamError,
 		honorRetryAfterMilliseconds: providerID == "openai",
 	}
 }
@@ -44,15 +42,15 @@ func newOpenAICompatibleErrorReducer(providerID string) ProviderErrorReducer {
 func newChatGPTErrorReducer(providerID string) ProviderErrorReducer {
 	return responsesErrorReducer{
 		providerID: providerID,
-		classify: func(status *int, code, typ string) UnifiedErrorCode {
-			category := classifyOpenAIUnifiedErrorCode(status, code, typ)
-			if category == UnifiedErrorCodeUnknown && (code == "usage_limit_reached" || typ == "usage_limit_reached") {
+		classify: func(status *int, payload responsesErrorPayload, source ProviderErrorSource, eventKind string) UnifiedErrorCode {
+			category := classifyOpenAIResponsesError(status, payload, source, eventKind)
+			if category == UnifiedErrorCodeUnknown &&
+				(responsesErrorCodeText(payload.Code) == "usage_limit_reached" || payload.Type == "usage_limit_reached") {
 				return UnifiedErrorCodeUsageExhausted
 			}
 			return category
 		},
-		pollableOverload:            isOpenAIResponsesPollableOverload,
-		validOverloadEnvelope:       isOpenAIResponsesOverloadEnvelope,
+		validateStreamError:         validateOpenAIResponsesStreamError,
 		eventRetryAfter:             chatGPTEventRetryNotBefore,
 		honorRetryAfterMilliseconds: true,
 	}
@@ -65,6 +63,12 @@ func newOpaqueProviderErrorReducer(providerID string) ProviderErrorReducer {
 func (r responsesErrorReducer) Reduce(err error, rawResp *http.Response) (*ProviderAPIError, bool) {
 	if reduced, ok := r.reduceFromStreamError(err, newResponsesStatus(rawResp)); ok {
 		return r.applyHTTPRetryMetadata(reduced, rawResp, ProviderErrorSourceStreamEvent), true
+	}
+	if rawResp != nil && rawResp.StatusCode >= http.StatusBadRequest &&
+		rawResp.Body != nil && rawResp.Body != http.NoBody {
+		if reduced, ok := r.reduceFromResponse(rawResp, err); ok {
+			return r.applyHTTPRetryMetadata(reduced, rawResp, ProviderErrorSourceHTTPResponse), true
+		}
 	}
 	if reduced, ok := r.reduceFromSDK(err, rawResp); ok {
 		return r.applyHTTPRetryMetadata(reduced, rawResp, ProviderErrorSourceHTTPResponse), true
@@ -89,7 +93,7 @@ func (r responsesErrorReducer) applyHTTPRetryMetadata(
 	if r.honorRetryVeto && source == ProviderErrorSourceHTTPResponse &&
 		rawResp != nil && rawResp.StatusCode >= http.StatusBadRequest &&
 		rawResp.Header.Get("x-should-retry") == "false" &&
-		r.IsPollableOverload(providerErr, ProviderErrorSourceHTTPResponse) {
+		providerErr.Code == UnifiedErrorCodeProviderOverload {
 		providerErr.RetryVeto = true
 	}
 	return providerErr
@@ -111,20 +115,6 @@ func (r opaqueProviderErrorReducer) Reduce(err error, rawResp *http.Response) (*
 		}, true
 	}
 	return nil, false
-}
-
-func (r opaqueProviderErrorReducer) IsPollableOverload(*ProviderAPIError, ProviderErrorSource) bool {
-	return false
-}
-
-func (r responsesErrorReducer) IsPollableOverload(providerErr *ProviderAPIError, source ProviderErrorSource) bool {
-	if providerErr == nil {
-		return false
-	}
-	if providerErr.Code == UnifiedErrorCodeProviderOverload {
-		return true
-	}
-	return r.pollableOverload != nil && r.pollableOverload(providerErr, source)
 }
 
 func (r responsesErrorReducer) reduceFromStreamError(err error, responseStatus *responsesStatus) (*ProviderAPIError, bool) {
@@ -162,18 +152,15 @@ func (r responsesErrorReducer) reducePayload(
 ) (*ProviderAPIError, bool) {
 	payload, ok := decodeResponsesErrorPayload(data)
 	if !ok {
+		if source == ProviderErrorSourceStreamEvent && r.validateStreamError != nil {
+			return r.providerContractError(data, cause, status), true
+		}
 		return nil, false
 	}
-	if source == ProviderErrorSourceStreamEvent &&
-		r.validOverloadEnvelope != nil &&
-		payload.ErrorFieldKind == responsesErrorFieldMalformed {
-		contractErr := llmerrors.NewProviderContractError(
-			r.providerID,
-			status,
-			errors.Join(errors.New("Responses stream error field has an invalid JSON kind"), cause),
-		)
-		contractErr.Raw = string(data)
-		return contractErr, true
+	if source == ProviderErrorSourceStreamEvent && r.validateStreamError != nil {
+		if validationErr := r.validateStreamError(payload, eventKind); validationErr != nil {
+			return r.providerContractError(data, errors.Join(validationErr, cause), status), true
+		}
 	}
 	if r.adaptPayload != nil {
 		payload = r.adaptPayload(payload)
@@ -187,6 +174,16 @@ func (r responsesErrorReducer) reducePayload(
 	return providerErr, true
 }
 
+func (r responsesErrorReducer) providerContractError(data []byte, cause error, status *int) *ProviderAPIError {
+	contractErr := llmerrors.NewProviderContractError(
+		r.providerID,
+		status,
+		cause,
+	)
+	contractErr.Raw = truncateError(data)
+	return contractErr
+}
+
 func (r responsesErrorReducer) providerError(
 	status *int,
 	payload responsesErrorPayload,
@@ -195,15 +192,10 @@ func (r responsesErrorReducer) providerError(
 	source ProviderErrorSource,
 	eventKind string,
 ) *ProviderAPIError {
-	providerCode := responsesErrorCodeText(payload.Code)
 	providerErr := &ProviderAPIError{
-		ProviderID: r.providerID, StatusCode: status, Code: r.classify(status, providerCode, payload.Type),
-		ProviderCode: providerCode, ProviderType: payload.Type, ProviderParam: payload.Param,
+		ProviderID: r.providerID, StatusCode: status, Code: r.classify(status, payload, source, eventKind),
+		ProviderCode: responsesErrorCodeText(payload.Code), ProviderType: payload.Type, ProviderParam: payload.Param,
 		Message: payload.Message, Raw: raw, Err: cause,
-	}
-	validEnvelope := r.validOverloadEnvelope == nil || r.validOverloadEnvelope(payload, source, eventKind)
-	if validEnvelope && r.IsPollableOverload(providerErr, source) {
-		providerErr.Code = UnifiedErrorCodeProviderOverload
 	}
 	return providerErr
 }
@@ -216,27 +208,11 @@ func (r responsesErrorReducer) reduceFromSDK(err error, rawResp *http.Response) 
 	if !errors.As(err, &sdkErr) {
 		return nil, false
 	}
-	if reduced, ok := r.reducePayload(
-		[]byte(sdkErr.RawJSON()),
-		err,
-		&sdkErr.StatusCode,
-		ProviderErrorSourceHTTPResponse,
-		"",
-	); ok {
-		if r.validOverloadEnvelope != nil &&
-			reduced.Code == UnifiedErrorCodeUnknown &&
-			reduced.ProviderCode == "server_is_overloaded" &&
-			rawResp != nil {
-			if responseReduced, responseOK := r.reduceFromResponse(rawResp, err); responseOK {
-				return responseReduced, true
-			}
-		}
-		return reduced, true
+	status := sdkErr.StatusCode
+	if rawResp != nil {
+		status = rawResp.StatusCode
 	}
-	if reduced, ok := r.reduceFromResponse(rawResp, err); ok {
-		return reduced, true
-	}
-	return r.providerError(&sdkErr.StatusCode, responsesErrorPayload{
+	return r.providerError(&status, responsesErrorPayload{
 		Code: responsesErrorCodeFromString(sdkErr.Code), Type: sdkErr.Type, Param: sdkErr.Param, Message: sdkErr.Message,
 	}, sdkErr.RawJSON(), err, ProviderErrorSourceHTTPResponse, ""), true
 }
@@ -531,8 +507,21 @@ func classifyOpenAIUnifiedErrorCode(statusCode *int, providerCode, providerType 
 	return UnifiedErrorCodeUnknown
 }
 
-func isOpenAIResponsesPollableOverload(providerErr *ProviderAPIError, _ ProviderErrorSource) bool {
-	return providerErr.Code == UnifiedErrorCodeUnknown && providerErr.ProviderCode == "server_is_overloaded"
+func classifyOpenAIResponsesError(
+	status *int,
+	payload responsesErrorPayload,
+	source ProviderErrorSource,
+	eventKind string,
+) UnifiedErrorCode {
+	category := classifyOpenAIUnifiedErrorCode(status, responsesErrorCodeText(payload.Code), payload.Type)
+	if category != UnifiedErrorCodeUnknown {
+		return category
+	}
+	if !responsesErrorCodeIsString(payload.Code) || payload.Code.text != "server_is_overloaded" ||
+		!isOpenAIResponsesOverloadEnvelope(payload, source, eventKind) {
+		return UnifiedErrorCodeUnknown
+	}
+	return UnifiedErrorCodeProviderOverload
 }
 
 func isOpenAIResponsesOverloadEnvelope(
@@ -551,13 +540,24 @@ func isOpenAIResponsesOverloadEnvelope(
 	case responsesErrorOriginTopLevel:
 		return payload.EventType == "error" && payload.ErrorFieldKind == responsesErrorFieldMissing
 	case responsesErrorOriginError:
-		return (payload.EventType == "error" || eventKind == "error") &&
+		return (payload.EventType == "error" || payload.EventType == "" && eventKind == "error") &&
 			payload.ErrorFieldKind == responsesErrorFieldObject
 	case responsesErrorOriginResponseError:
 		return payload.EventType == "response.failed"
 	default:
 		return false
 	}
+}
+
+func validateOpenAIResponsesStreamError(payload responsesErrorPayload, eventKind string) error {
+	if payload.ErrorFieldKind == responsesErrorFieldMalformed {
+		return errors.New("Responses stream error field has an invalid JSON kind")
+	}
+	if eventKind == "error" && payload.EventType != "" &&
+		payload.EventType != "error" && payload.EventType != "response.failed" {
+		return errors.New("Responses stream transport error conflicts with the explicit event type")
+	}
+	return nil
 }
 
 func classifyResponsesErrorCode(statusCode *int, providerCode string) UnifiedErrorCode {
