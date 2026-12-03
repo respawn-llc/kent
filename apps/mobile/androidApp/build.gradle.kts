@@ -1,3 +1,7 @@
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.NoSuchFileException
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.Properties
 
 plugins {
@@ -6,30 +10,46 @@ plugins {
     id("mobile.android")
 }
 
-val signRelease = providers.gradleProperty("kent.signRelease").map(String::toBooleanStrict).orElse(false)
-
 android {
     defaultConfig {
         versionCode = 1
     }
+}
 
-    buildTypes.named("release") {
-        if (signRelease.get()) {
-            val signingFile = rootProject.file("local.properties")
-            require(signingFile.isFile) { "Signed release requires apps/mobile/local.properties." }
-            val signing = Properties().apply { signingFile.inputStream().use(::load) }
-            fun requiredProperty(name: String): String = requireNotNull(signing.getProperty(name)?.takeIf(String::isNotBlank)) {
-                "Signed release requires $name in apps/mobile/local.properties."
-            }
-
-            val keystore = rootProject.file("keystore.jks")
-            require(keystore.isFile) { "Signed release requires apps/mobile/keystore.jks." }
-            val password = requiredProperty("keystore.password")
-            signingConfig = signingConfigs.create("localRelease") {
+val signingFile = rootProject.layout.projectDirectory.file("local.properties").asFile
+val keystore = rootProject.layout.projectDirectory.file("keystore.jks").asFile
+// Just selects this task for release builds. Keep release discovery out of debug and IDE sync.
+if (":androidApp:assembleRelease" in gradle.startParameter.taskNames) {
+    val settings = Properties()
+    try {
+        Files.newInputStream(signingFile.toPath()).use(settings::load)
+    } catch (_: NoSuchFileException) {
+        // Missing local settings are normal for an unsigned build.
+    } catch (error: IOException) {
+        throw GradleException("Cannot read Android signing settings from local.properties.", error)
+    } catch (_: IllegalArgumentException) {
+        throw GradleException("Cannot parse Android signing settings in local.properties.")
+    }
+    val keystorePresent = try {
+        Files.readAttributes(keystore.toPath(), BasicFileAttributes::class.java)
+        true
+    } catch (_: NoSuchFileException) {
+        false
+    } catch (error: IOException) {
+        throw GradleException("Cannot inspect Android signing input keystore.jks.", error)
+    }
+    val alias = settings.getProperty("keystore.key")
+    val password = settings.getProperty("keystore.password")
+    if (keystorePresent && alias != null && password != null) {
+        android {
+            val localRelease = signingConfigs.create("localRelease") {
                 storeFile = keystore
                 storePassword = password
-                keyAlias = requiredProperty("keystore.key")
+                keyAlias = alias
                 keyPassword = password
+            }
+            buildTypes.named("release") {
+                signingConfig = localRelease
             }
         }
     }
