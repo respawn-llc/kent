@@ -164,8 +164,12 @@ const historyGestureProgressEvent = "app://history-gesture-progress";
 
 export type NativeHistoryGestureDirection = "back" | "forward";
 
+export type NativeHistoryGestureIntent =
+  | Readonly<{ kind: "history"; direction: NativeHistoryGestureDirection }>
+  | Readonly<{ kind: "sidebarDismissal" }>;
+
 export type NativeHistoryGestureProgress = Readonly<{
-  direction: NativeHistoryGestureDirection;
+  intent: NativeHistoryGestureIntent;
   progress: number;
   phase: "tracking" | "completed" | "cancelled";
 }>;
@@ -180,6 +184,15 @@ export type NativeHistoryGesturePolicy = Readonly<{
     width: number;
     height: number;
   }>[];
+  sidebar: Readonly<{
+    bounds: Readonly<{
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+    }>;
+    closeAvailable: boolean;
+  }> | null;
 }>;
 
 const nativeWindowGlassTintChannels = ["red", "green", "blue", "alpha"] as const;

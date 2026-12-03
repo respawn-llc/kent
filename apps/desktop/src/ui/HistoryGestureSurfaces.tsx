@@ -22,19 +22,34 @@ export type HistoryGestureSurfaceBounds = Readonly<{
 }>;
 
 type SurfaceAction =
-  | Readonly<{ type: "register"; id: symbol; element: HTMLElement }>
+  | Readonly<{ type: "registerProtected"; id: symbol; element: HTMLElement }>
+  | Readonly<{ type: "registerSidebar"; id: symbol; element: HTMLElement; closeAvailable: boolean }>
   | Readonly<{ type: "unregister"; id: symbol }>;
 
-type SurfaceEntry = Readonly<{
-  element: HTMLElement;
-  bounds: HistoryGestureSurfaceBounds;
-}>;
+type SurfaceEntry =
+  | Readonly<{
+      role: "protected";
+      element: HTMLElement;
+      bounds: HistoryGestureSurfaceBounds;
+    }>
+  | Readonly<{
+      role: "sidebar";
+      element: HTMLElement;
+      bounds: HistoryGestureSurfaceBounds;
+      closeAvailable: boolean;
+    }>;
 
 type SurfaceRegistration = ReadonlyMap<symbol, SurfaceEntry>;
+
+export type HistoryGestureSidebarBounds = Readonly<{
+  bounds: HistoryGestureSurfaceBounds;
+  closeAvailable: boolean;
+}>;
 
 export type HistoryGestureSurfaceBoundary = Readonly<{
   bounds: Atom.Atom<readonly HistoryGestureSurfaceBounds[]>;
   elements: Atom.Atom<readonly HTMLElement[]>;
+  sidebar: Atom.Atom<HistoryGestureSidebarBounds | null>;
   change: Atom.AtomResultFn<SurfaceAction, void>;
   refresh: Atom.AtomResultFn<undefined, void>;
 }>;
@@ -90,7 +105,26 @@ export function useHistoryGestureSurfaceBounds(): readonly HistoryGestureSurface
   return useAtomValue(useHistoryGestureSurfaceBoundary().bounds);
 }
 
+export function useHistoryGestureSidebar(): HistoryGestureSidebarBounds | null {
+  return useAtomValue(useHistoryGestureSurfaceBoundary().sidebar);
+}
+
 export function useHistoryGestureSurfaceRef<TElement extends HTMLElement>(
+  forwardedRef?: Ref<TElement>,
+): RefCallback<TElement> {
+  return useRegisteredHistoryGestureRef("protected", false, forwardedRef);
+}
+
+export function useHistoryGestureSidebarRef<TElement extends HTMLElement>(
+  closeAvailable: boolean,
+  forwardedRef?: Ref<TElement>,
+): RefCallback<TElement> {
+  return useRegisteredHistoryGestureRef("sidebar", closeAvailable, forwardedRef);
+}
+
+function useRegisteredHistoryGestureRef<TElement extends HTMLElement>(
+  role: "protected" | "sidebar",
+  closeAvailable: boolean,
   forwardedRef?: Ref<TElement>,
 ): RefCallback<TElement> {
   const boundary = useContext(HistoryGestureSurfaceContext);
@@ -101,12 +135,16 @@ export function useHistoryGestureSurfaceRef<TElement extends HTMLElement>(
       if (element === null || boundary === null) {
         return;
       }
-      change({ type: "register", id: id.current, element });
+      change(
+        role === "protected"
+          ? { type: "registerProtected", id: id.current, element }
+          : { type: "registerSidebar", id: id.current, element, closeAvailable },
+      );
       return () => {
         change({ type: "unregister", id: id.current });
       };
     },
-    [boundary, change],
+    [boundary, change, closeAvailable, role],
   );
   return useMergeRefs([surfaceRef, forwardedRef]) ?? surfaceRef;
 }
@@ -118,16 +156,42 @@ function createHistoryGestureSurfaceBoundary(): HistoryGestureSurfaceBoundary {
   );
   const bounds = Atom.make((get) =>
     [...get(registrations).values()]
+      .filter((entry) => entry.role === "protected")
       .map((entry) => entry.bounds)
       .filter((rect) => rect.width > 0 && rect.height > 0),
   );
+  const sidebar = Atom.make<HistoryGestureSidebarBounds | null>((get) => {
+    const entry = [...get(registrations).values()].find((registration) => registration.role === "sidebar");
+    if (entry === undefined || entry.bounds.width <= 0 || entry.bounds.height <= 0) {
+      return null;
+    }
+    return {
+      bounds: entry.bounds,
+      closeAvailable: entry.closeAvailable,
+    };
+  });
   const change = Atom.fn<SurfaceAction>()((action, get) =>
     Effect.sync(() => {
       const next = new Map(get(registrations));
-      if (action.type === "register") {
-        next.set(action.id, { element: action.element, bounds: measureBounds(action.element) });
-      } else {
-        next.delete(action.id);
+      switch (action.type) {
+        case "registerProtected":
+          next.set(action.id, {
+            role: "protected",
+            element: action.element,
+            bounds: measureBounds(action.element),
+          });
+          break;
+        case "registerSidebar":
+          next.set(action.id, {
+            role: "sidebar",
+            element: action.element,
+            bounds: measureBounds(action.element),
+            closeAvailable: action.closeAvailable,
+          });
+          break;
+        case "unregister":
+          next.delete(action.id);
+          break;
       }
       get.set(registrations, next);
     }),
@@ -139,7 +203,7 @@ function createHistoryGestureSurfaceBoundary(): HistoryGestureSurfaceBoundary {
       let changed = false;
       for (const [id, entry] of current) {
         const bounds = measureBounds(entry.element);
-        next.set(id, { element: entry.element, bounds });
+        next.set(id, { ...entry, bounds });
         changed ||= !sameBounds(entry.bounds, bounds);
       }
       if (changed) {
@@ -147,7 +211,7 @@ function createHistoryGestureSurfaceBoundary(): HistoryGestureSurfaceBoundary {
       }
     }),
   );
-  return { bounds, elements, change, refresh };
+  return { bounds, elements, sidebar, change, refresh };
 }
 
 function measureBounds(element: HTMLElement): HistoryGestureSurfaceBounds {

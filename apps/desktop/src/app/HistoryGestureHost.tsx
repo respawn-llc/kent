@@ -23,9 +23,16 @@ const inactivePolicy: NativeHistoryGesturePolicy = {
   canGoBack: false,
   canGoForward: false,
   protectedSurfaces: [],
+  sidebar: null,
 };
 
-export function HistoryGestureHost({ policy }: Readonly<{ policy: NativeHistoryGesturePolicy }>) {
+export function HistoryGestureHost({
+  onSidebarGesture,
+  policy,
+}: Readonly<{
+  onSidebarGesture(event: NativeHistoryGestureProgress): void;
+  policy: NativeHistoryGesturePolicy;
+}>) {
   const { logger, nativeBridge } = useAppServices();
   const status = useStatusController();
   const { t } = useTranslation();
@@ -61,16 +68,27 @@ export function HistoryGestureHost({ policy }: Readonly<{ policy: NativeHistoryG
       }),
     );
     const events = Atom.make(
-      (get) =>
-        nativeBridge.window
+      (get) => {
+        // Keep this imperative-only state alive without restarting the native stream on writes.
+        get.mount(currentPolicy);
+        return nativeBridge.window
           .historyGestureProgress(async () => logger.reportObservationOverflow("history-gesture-progress"))
           .pipe(
             Stream.runForEach((event) =>
               Effect.sync(() => {
-                const activePolicy = get.get(currentPolicy);
+                const activePolicy = get.once(currentPolicy);
+                if (event.intent.kind === "sidebarDismissal") {
+                  onSidebarGesture(
+                    !activePolicy.overlayPresented && activePolicy.sidebar?.closeAvailable
+                      ? event
+                      : { ...event, progress: 0, phase: "cancelled" },
+                  );
+                  get.set(gesture, null);
+                  return;
+                }
                 const available =
                   !activePolicy.overlayPresented &&
-                  (event.direction === "back" ? activePolicy.canGoBack : activePolicy.canGoForward);
+                  (event.intent.direction === "back" ? activePolicy.canGoBack : activePolicy.canGoForward);
                 if (!available) {
                   get.set(gesture, null);
                   return;
@@ -81,7 +99,7 @@ export function HistoryGestureHost({ policy }: Readonly<{ policy: NativeHistoryG
                 }
                 get.set(gesture, null);
                 if (event.phase === "completed") {
-                  if (event.direction === "back") {
+                  if (event.intent.direction === "back") {
                     router.history.back();
                   } else {
                     router.history.forward();
@@ -107,11 +125,12 @@ export function HistoryGestureHost({ policy }: Readonly<{ policy: NativeHistoryG
               }),
             ),
             Effect.as(null),
-          ),
+          );
+      },
       { initialValue: null },
     );
     return { events, gesture, updatePolicy };
-  }, [logger, nativeBridge.window, router.history, status, t]);
+  }, [logger, nativeBridge.window, onSidebarGesture, router.history, status, t]);
 
   const updatePolicy = useAtomSet(model.updatePolicy, { mode: "value" });
   const gesture = useAtomValue(model.gesture);
@@ -121,10 +140,10 @@ export function HistoryGestureHost({ policy }: Readonly<{ policy: NativeHistoryG
     updatePolicy(policy);
   }, [policy, updatePolicy]);
 
-  if (gesture === null || policy.overlayPresented) {
+  if (gesture?.intent.kind !== "history" || policy.overlayPresented) {
     return null;
   }
-  const back = gesture.direction === "back";
+  const back = gesture.intent.direction === "back";
   const Arrow = back ? ArrowLeft : ArrowRight;
   const islandStyle: HistoryGestureIslandStyle = {
     "--history-gesture-progress": gesture.progress,

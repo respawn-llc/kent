@@ -5,6 +5,7 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
   type MouseEvent,
   type ReactNode,
   type RefObject,
@@ -26,8 +27,10 @@ import {
   HistoryGestureSurfaceProvider,
   OverlayHistoryProvider,
   useHistoryGestureSurfaceBounds,
+  useHistoryGestureSidebar,
   useOverlayHistoryPresentations,
 } from "@/ui";
+import type { NativeHistoryGestureProgress } from "@app/native-bridge";
 import { useAppServices } from "@/app-facade";
 import { useCurrentWindowChromeAction } from "@/app-facade";
 import { HistoryGestureHost } from "./HistoryGestureHost";
@@ -64,6 +67,14 @@ function AppChromeContent({
   const overlayPresentations = useOverlayHistoryPresentations();
   const overlayPresentationsRef = useRef(overlayPresentations);
   const surfaceBounds = useHistoryGestureSurfaceBounds();
+  const registeredSidebar = useHistoryGestureSidebar();
+  const [sidebarGesture, setSidebarGesture] = useState<NativeHistoryGestureProgress | null>(null);
+  const clearSidebarGesture = useCallback(() => {
+    setSidebarGesture(null);
+  }, []);
+  const onSidebarGesture = useCallback((event: NativeHistoryGestureProgress) => {
+    setSidebarGesture(event);
+  }, []);
   const blockHistoryForOverlay = useCallback<BlockerFn>(({ action, currentLocation, nextLocation }) => {
     if (action === "PUSH" || action === "REPLACE") {
       return false;
@@ -93,8 +104,9 @@ function AppChromeContent({
       canGoBack: stack.canGoBack,
       canGoForward: stack.canGoForward,
       protectedSurfaces: surfaceBounds,
+      sidebar: registeredSidebar,
     }),
-    [overlayPresentations.length, stack.canGoBack, stack.canGoForward, surfaceBounds],
+    [overlayPresentations.length, registeredSidebar, stack.canGoBack, stack.canGoForward, surfaceBounds],
   );
   const macOS = nativeBridge.capabilities.platform === "macos";
   const action = useCurrentWindowChromeAction();
@@ -155,7 +167,7 @@ function AppChromeContent({
         </>
       }
     >
-      <HistoryGestureHost policy={historyGesturePolicy} />
+      <HistoryGestureHost onSidebarGesture={onSidebarGesture} policy={historyGesturePolicy} />
       <TaskSearchHost />
       <MainNewSessionShortcuts />
       {nativeBridge.app.isMainWindow() ? (
@@ -171,7 +183,7 @@ function AppChromeContent({
       >
         {children}
       </div>
-      <SidebarHost />
+      <SidebarHost gesture={sidebarGesture} onGestureHandled={clearSidebarGesture} />
     </WindowChromeFrame>
   );
 }

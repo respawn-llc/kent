@@ -103,7 +103,7 @@
 
 - Home opens on Inbox unless a valid last-opened Project or Workflow destination can be restored. Back and forward use available navigation history. Otherwise Back returns Home.
 - The Windows Desktop app requires Windows 11 or later.
-- The packaged Desktop app on macOS, Windows, and Linux must support system-configured trackpad Back/Forward gestures. Gesture handling must not change mouse scrolling or pinch zoom. Keyboard and button history requests must use the same dialog and menu rules as trackpad gestures.
+- The packaged Desktop app on macOS, Windows, and Linux must support system-configured trackpad Back/Forward gestures. On macOS, a rightward two-finger swipe must navigate Back and a leftward swipe must navigate Forward. Gesture handling must not change mouse scrolling or pinch zoom. Keyboard and button history requests must use the same dialog and menu rules as trackpad gestures.
 - On Linux, history navigation must use native swipe events with three or more fingers when the desktop delivers them. Two-finger scrolling must not become history navigation. Desktop environments may reserve native swipe gestures.
 - Navigation swipes must use the same page history and unsaved-change protections as the visible Back/Forward controls. A swipe must not return Home or leave Kent when no page history exists in that direction.
 - Navigation gestures must provide directional feedback without duplicated translucent page content or white corner flashes. Page backgrounds must stay transparent outside an active gesture. Feedback may use the platform's native presentation or a directional arrow on a circular floating island.
@@ -112,7 +112,7 @@
 - Horizontally scrolling content and the Workflow canvas must keep gestures that start over them, including at scrolling boundaries. Those gestures must not become navigation swipes.
 - While a dialog is open, Back and Forward history requests must leave both the dialog and page unchanged. A trackpad gesture must not start or show preview or feedback. Dismiss the dialog through its ordinary Close or Escape behavior before using history navigation.
 - While a menu is open, Back and Forward history requests must leave the page unchanged. A trackpad gesture must not start or show preview or feedback.
-- Native history gestures over ordinary sidebar content must use page history without special sidebar gesture handling.
+- An outward native trackpad swipe that starts over an unprotected area of an open sidebar must move the sidebar with the gesture. When the gesture completes, the sidebar must close with a spring-based settling animation. When the gesture is canceled or reversed, the sidebar must spring back open. The gesture must only close the sidebar. It must not navigate page history or show history-arrow feedback. Reduced-motion settings must settle the sidebar immediately.
 - If native gesture setup fails, debug builds must fail clearly. Production builds must log the failure and keep the application usable through its existing navigation controls.
 - Home has compact navigation and content side by side when both are usable, otherwise navigation stacks above content. It has no resizable splitter or temporary navigation drawer.
 - Home navigation must provide Projects and Workflows catalog controls and a Settings destination above the active catalog's infinite-scrolling list. Settings must follow Projects and Workflows.

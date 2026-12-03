@@ -665,6 +665,10 @@
   animation: sidebar-slide-out var(--motion-fast) both;
 }
 
+.app-sidebar-panel-gesture-closing {
+  animation: none;
+}
+
 .app-sidebar-page {
   will-change: opacity, transform;
 }

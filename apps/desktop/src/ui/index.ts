@@ -56,9 +56,15 @@ export {
   HistoryGestureSurfaceProvider,
   useHistoryGestureSurfaceBoundary,
   useHistoryGestureSurfaceBounds,
+  useHistoryGestureSidebar,
   useHistoryGestureSurfaceRef,
+  useHistoryGestureSidebarRef,
 } from "./HistoryGestureSurfaces";
-export type { HistoryGestureSurfaceBoundary, HistoryGestureSurfaceBounds } from "./HistoryGestureSurfaces";
+export type {
+  HistoryGestureSidebarBounds,
+  HistoryGestureSurfaceBoundary,
+  HistoryGestureSurfaceBounds,
+} from "./HistoryGestureSurfaces";
 export { CommandPaletteDialog } from "./CommandPaletteDialog";
 export type { CommandPaletteDialogProps } from "./CommandPaletteDialog";
 export { FieldShell, TextArea, TextInput } from "./Field";

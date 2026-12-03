@@ -15,6 +15,13 @@ struct SurfaceBounds {
     height: f64,
 }
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SidebarGesturePolicy {
+    bounds: SurfaceBounds,
+    close_available: bool,
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryGesturePolicy {
@@ -22,6 +29,7 @@ pub struct HistoryGesturePolicy {
     can_go_back: bool,
     can_go_forward: bool,
     protected_surfaces: Vec<SurfaceBounds>,
+    sidebar: Option<SidebarGesturePolicy>,
 }
 
 impl Default for HistoryGesturePolicy {
@@ -31,6 +39,7 @@ impl Default for HistoryGesturePolicy {
             can_go_back: false,
             can_go_forward: false,
             protected_surfaces: Vec::new(),
+            sidebar: None,
         }
     }
 }
@@ -66,7 +75,30 @@ enum HistoryGestureDirection {
     Forward,
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum HistoryGestureIntent {
+    History { direction: HistoryGestureDirection },
+    SidebarDismissal,
+}
+
+impl HistoryGestureIntent {
+    fn direction(self) -> HistoryGestureDirection {
+        match self {
+            Self::History { direction } => direction,
+            Self::SidebarDismissal => HistoryGestureDirection::Back,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GesturePolicyDecision {
+    Denied,
+    Pending,
+    Allowed(HistoryGestureIntent),
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum HistoryGesturePhase {
     Tracking,
@@ -77,7 +109,7 @@ enum HistoryGesturePhase {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct HistoryGestureProgress {
-    direction: HistoryGestureDirection,
+    intent: HistoryGestureIntent,
     progress: f64,
     phase: HistoryGesturePhase,
 }
@@ -127,37 +159,65 @@ fn install_for_webview<R: Runtime>(
 }
 
 fn validate_policy(policy: &HistoryGesturePolicy) -> Result<(), String> {
-    if policy.protected_surfaces.iter().any(|surface| {
-        !surface.x.is_finite()
-            || !surface.y.is_finite()
-            || !surface.width.is_finite()
-            || !surface.height.is_finite()
-            || surface.width <= 0.0
-            || surface.height <= 0.0
-    }) {
+    let valid_bounds = |surface: &SurfaceBounds| {
+        surface.x.is_finite()
+            && surface.y.is_finite()
+            && surface.width.is_finite()
+            && surface.height.is_finite()
+            && surface.width > 0.0
+            && surface.height > 0.0
+    };
+    if policy
+        .protected_surfaces
+        .iter()
+        .any(|surface| !valid_bounds(surface))
+        || policy
+            .sidebar
+            .is_some_and(|sidebar| !valid_bounds(&sidebar.bounds))
+    {
         return Err("History gesture surface bounds must be finite and non-empty.".to_string());
     }
     Ok(())
 }
 
-fn policy_allows(
+fn gesture_policy_decision(
     policy: &HistoryGesturePolicy,
     direction: Option<HistoryGestureDirection>,
     origin: (f64, f64),
-) -> bool {
-    let available = match direction {
-        Some(HistoryGestureDirection::Back) => policy.can_go_back,
-        Some(HistoryGestureDirection::Forward) => policy.can_go_forward,
-        None => policy.can_go_back || policy.can_go_forward,
+) -> GesturePolicyDecision {
+    let contains = |surface: &SurfaceBounds| {
+        origin.0 >= surface.x
+            && origin.0 <= surface.x + surface.width
+            && origin.1 >= surface.y
+            && origin.1 <= surface.y + surface.height
     };
-    available
-        && !policy.overlay_presented
-        && !policy.protected_surfaces.iter().any(|surface| {
-            origin.0 >= surface.x
-                && origin.0 <= surface.x + surface.width
-                && origin.1 >= surface.y
-                && origin.1 <= surface.y + surface.height
-        })
+    if policy.overlay_presented || policy.protected_surfaces.iter().any(contains) {
+        return GesturePolicyDecision::Denied;
+    }
+
+    if let Some(sidebar) = policy.sidebar.filter(|sidebar| contains(&sidebar.bounds)) {
+        return match (sidebar.close_available, direction) {
+            (true, None) => GesturePolicyDecision::Pending,
+            (true, Some(HistoryGestureDirection::Back)) => {
+                GesturePolicyDecision::Allowed(HistoryGestureIntent::SidebarDismissal)
+            }
+            _ => GesturePolicyDecision::Denied,
+        };
+    }
+
+    match direction {
+        Some(direction)
+            if match direction {
+                HistoryGestureDirection::Back => policy.can_go_back,
+                HistoryGestureDirection::Forward => policy.can_go_forward,
+            } =>
+        {
+            GesturePolicyDecision::Allowed(HistoryGestureIntent::History { direction })
+        }
+        Some(_) => GesturePolicyDecision::Denied,
+        None if policy.can_go_back || policy.can_go_forward => GesturePolicyDecision::Pending,
+        None => GesturePolicyDecision::Denied,
+    }
 }
 
 fn direction_for_delta(delta_x: f64) -> Option<HistoryGestureDirection> {
@@ -170,7 +230,7 @@ fn direction_for_delta(delta_x: f64) -> Option<HistoryGestureDirection> {
 
 fn emit_progress<R: Runtime>(
     app: &AppHandle<R>,
-    direction: HistoryGestureDirection,
+    intent: HistoryGestureIntent,
     progress: f64,
     phase: HistoryGesturePhase,
 ) {
@@ -179,7 +239,7 @@ fn emit_progress<R: Runtime>(
         return;
     }
     let event = HistoryGestureProgress {
-        direction,
+        intent,
         progress: progress.clamp(0.0, 1.0),
         phase,
     };
@@ -227,9 +287,54 @@ mod macos {
     use tauri::{AppHandle, Runtime};
 
     use super::{
-        direction_for_delta, emit_progress, policy_allows, report_event_failure,
-        HistoryGestureDirection, HistoryGesturePhase, HistoryGesturePolicy,
+        direction_for_delta, emit_progress, gesture_policy_decision, report_event_failure,
+        GesturePolicyDecision, HistoryGestureDirection, HistoryGestureIntent, HistoryGesturePhase,
+        HistoryGesturePolicy,
     };
+
+    #[cfg(debug_assertions)]
+    fn trace_progress_emission(
+        remaining: &Cell<u8>,
+        direction: HistoryGestureDirection,
+        progress: f64,
+        phase: HistoryGesturePhase,
+    ) {
+        let count = remaining.get();
+        if count == 0 {
+            return;
+        }
+        remaining.set(count - 1);
+        eprintln!(
+            "[history-gesture-debug] progress emission direction={direction:?} progress={progress:.3} phase={phase:?}"
+        );
+    }
+
+    fn device_delta_x(delta_x: CGFloat, direction_inverted: bool) -> CGFloat {
+        if direction_inverted {
+            -delta_x
+        } else {
+            delta_x
+        }
+    }
+
+    fn mac_direction_for_delta(delta_x: f64) -> Option<HistoryGestureDirection> {
+        if delta_x == 0.0 {
+            None
+        } else {
+            // AppKit's scroll-delta sign is opposite the macOS page-history swipe direction.
+            direction_for_delta(-delta_x)
+        }
+    }
+
+    fn tracking_completed(
+        direction: HistoryGestureDirection,
+        direction_delta: f64,
+        cancelled: bool,
+    ) -> bool {
+        !cancelled
+            && mac_direction_for_delta(direction_delta)
+                .is_some_and(|amount_direction| amount_direction == direction)
+    }
 
     struct LocalEventMonitor(Retained<AnyObject>);
 
@@ -254,9 +359,8 @@ mod macos {
         },
         Ignored,
         Tracking {
-            direction: HistoryGestureDirection,
+            intent: HistoryGestureIntent,
             cancelled: bool,
-            ended: bool,
         },
     }
 
@@ -275,21 +379,29 @@ mod macos {
         let app = app.clone();
         let disposition = Rc::new(RefCell::new(None::<GestureDisposition>));
         #[cfg(debug_assertions)]
-        let trace_remaining = Rc::new(Cell::new(32_u8));
+        let scroll_trace_remaining = Rc::new(Cell::new(32_u8));
+        #[cfg(debug_assertions)]
+        let callback_trace_remaining = Rc::new(Cell::new(16_u8));
+        #[cfg(debug_assertions)]
+        let progress_trace_remaining = Rc::new(Cell::new(16_u8));
         let event_monitor = Rc::clone(&disposition);
         #[cfg(debug_assertions)]
-        let event_trace_remaining = Rc::clone(&trace_remaining);
+        let event_scroll_trace_remaining = Rc::clone(&scroll_trace_remaining);
+        #[cfg(debug_assertions)]
+        let event_callback_trace_remaining = Rc::clone(&callback_trace_remaining);
+        #[cfg(debug_assertions)]
+        let event_progress_trace_remaining = Rc::clone(&progress_trace_remaining);
         let handler = RcBlock::new(
             move |event_pointer: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
                 let event = unsafe { event_pointer.as_ref() };
                 #[cfg(debug_assertions)]
                 if event.hasPreciseScrollingDeltas() {
-                    let remaining = event_trace_remaining.get();
+                    let remaining = event_scroll_trace_remaining.get();
                     if remaining > 0 {
-                        event_trace_remaining.set(remaining - 1);
+                        event_scroll_trace_remaining.set(remaining - 1);
                         let phase = event.phase();
                         eprintln!(
-                            "[history-gesture-debug] scroll window={} expected={} began={} changed={} ended={} cancelled={} may_begin={} dx={:.3} dy={:.3}",
+                            "[history-gesture-debug] scroll window={} expected={} began={} changed={} ended={} cancelled={} may_begin={} inverted={} dx={:.3} dy={:.3}",
                             event.windowNumber(),
                             window_number,
                             phase.contains(NSEventPhase::Began),
@@ -297,6 +409,7 @@ mod macos {
                             phase.contains(NSEventPhase::Ended),
                             phase.contains(NSEventPhase::Cancelled),
                             phase.contains(NSEventPhase::MayBegin),
+                            event.isDirectionInvertedFromDevice(),
                             event.scrollingDeltaX(),
                             event.scrollingDeltaY(),
                         );
@@ -337,7 +450,11 @@ mod macos {
                         delta_y,
                     }) => (
                         origin,
-                        delta_x + event.scrollingDeltaX(),
+                        delta_x
+                            + device_delta_x(
+                                event.scrollingDeltaX(),
+                                event.isDirectionInvertedFromDevice(),
+                            ),
                         delta_y + event.scrollingDeltaY(),
                     ),
                     None => {
@@ -357,7 +474,10 @@ mod macos {
                         };
                         (
                             (point.x, y),
-                            event.scrollingDeltaX(),
+                            device_delta_x(
+                                event.scrollingDeltaX(),
+                                event.isDirectionInvertedFromDevice(),
+                            ),
                             event.scrollingDeltaY(),
                         )
                     }
@@ -380,7 +500,9 @@ mod macos {
                             return event_pointer.as_ptr();
                         }
                     };
-                    if !policy_allows(&current_policy, None, origin) {
+                    if gesture_policy_decision(&current_policy, None, origin)
+                        == GesturePolicyDecision::Denied
+                    {
                         *event_monitor.borrow_mut() = Some(GestureDisposition::Ignored);
                         return event_pointer.as_ptr();
                     }
@@ -399,7 +521,7 @@ mod macos {
                     });
                     return event_pointer.as_ptr();
                 }
-                let Some(direction) = direction_for_delta(delta_x) else {
+                let Some(direction) = mac_direction_for_delta(delta_x) else {
                     #[cfg(debug_assertions)]
                     eprintln!("[history-gesture-debug] zero-horizontal-direction");
                     *event_monitor.borrow_mut() = Some(GestureDisposition::Ignored);
@@ -413,30 +535,32 @@ mod macos {
                         return event_pointer.as_ptr();
                     }
                 };
-                let admitted = policy_allows(&current_policy, Some(direction), origin);
+                let decision = gesture_policy_decision(&current_policy, Some(direction), origin);
                 #[cfg(debug_assertions)]
                 eprintln!(
-                    "[history-gesture-debug] admission direction={direction:?} allowed={admitted} back={} forward={} overlay={} surfaces={}",
+                    "[history-gesture-debug] admission direction={direction:?} decision={decision:?} back={} forward={} overlay={} surfaces={}",
                     current_policy.can_go_back,
                     current_policy.can_go_forward,
                     current_policy.overlay_presented,
                     current_policy.protected_surfaces.len(),
                 );
-                if !admitted {
+                let GesturePolicyDecision::Allowed(intent) = decision else {
                     *event_monitor.borrow_mut() = Some(GestureDisposition::Ignored);
                     return event_pointer.as_ptr();
-                }
+                };
 
                 *event_monitor.borrow_mut() = Some(GestureDisposition::Tracking {
-                    direction,
+                    intent,
                     cancelled: false,
-                    ended: false,
                 });
                 let app = app.clone();
                 let tracking_policy = Arc::clone(&policy);
                 let tracking_disposition = Rc::clone(&event_monitor);
+                let direction_inverted = event.isDirectionInvertedFromDevice();
                 #[cfg(debug_assertions)]
-                let tracking_trace_remaining = Rc::clone(&event_trace_remaining);
+                let tracking_trace_remaining = Rc::clone(&event_callback_trace_remaining);
+                #[cfg(debug_assertions)]
+                let progress_trace_remaining = Rc::clone(&event_progress_trace_remaining);
                 #[cfg(debug_assertions)]
                 let tracking_callback_traced = Rc::new(Cell::new(false));
                 #[cfg(debug_assertions)]
@@ -453,7 +577,7 @@ mod macos {
                             tracking_trace_remaining
                                 .set(tracking_trace_remaining.get().saturating_sub(1));
                             eprintln!(
-                                "[history-gesture-debug] tracking direction={direction:?} amount={amount:.3} ended={} cancelled={} may_begin={} complete={}",
+                                "[history-gesture-debug] tracking intent={intent:?} amount={amount:.3} inverted={direction_inverted} ended={} cancelled={} may_begin={} complete={}",
                                 phase.contains(NSEventPhase::Ended),
                                 phase.contains(NSEventPhase::Cancelled),
                                 phase.contains(NSEventPhase::MayBegin),
@@ -462,31 +586,28 @@ mod macos {
                         }
                         let mut disposition = tracking_disposition.borrow_mut();
                         let Some(GestureDisposition::Tracking {
-                            direction,
+                            intent,
                             cancelled: was_cancelled,
-                            ended,
                         }) = *disposition
                         else {
                             return;
                         };
-                        if phase.contains(NSEventPhase::Ended) {
-                            if let Some(GestureDisposition::Tracking { ended, .. }) =
-                                disposition.as_mut()
-                            {
-                                *ended = true;
-                            }
-                        }
                         let policy_allows_gesture = match tracking_policy.lock() {
                             Ok(current_policy) => {
-                                policy_allows(&current_policy, Some(direction), origin)
+                                gesture_policy_decision(
+                                    &current_policy,
+                                    Some(intent.direction()),
+                                    origin,
+                                ) == GesturePolicyDecision::Allowed(intent)
                             }
                             Err(_) => {
                                 report_event_failure("History gesture policy lock poisoned.");
                                 false
                             }
                         };
-                        let reversed = direction_for_delta(amount)
-                            .is_some_and(|amount_direction| amount_direction != direction);
+                        let direction_delta = device_delta_x(amount, direction_inverted);
+                        let reversed = mac_direction_for_delta(direction_delta)
+                            .is_some_and(|amount_direction| amount_direction != intent.direction());
                         let cancellation_started = !was_cancelled
                             && (phase.contains(NSEventPhase::MayBegin)
                                 || !policy_allows_gesture
@@ -498,23 +619,49 @@ mod macos {
                             {
                                 *cancelled = true;
                             }
-                            emit_progress(&app, direction, 0.0, HistoryGesturePhase::Cancelled);
+                            #[cfg(debug_assertions)]
+                            trace_progress_emission(
+                                &progress_trace_remaining,
+                                intent.direction(),
+                                0.0,
+                                HistoryGesturePhase::Cancelled,
+                            );
+                            emit_progress(&app, intent, 0.0, HistoryGesturePhase::Cancelled);
                         }
                         if is_complete.as_bool() {
                             *disposition = None;
-                            let completed = (ended || phase.contains(NSEventPhase::Ended))
-                                && !cancelled
-                                && direction_for_delta(amount)
-                                    .is_some_and(|amount_direction| amount_direction == direction);
+                            let completed =
+                                tracking_completed(intent.direction(), direction_delta, cancelled);
                             if completed {
-                                emit_progress(&app, direction, 1.0, HistoryGesturePhase::Completed);
+                                #[cfg(debug_assertions)]
+                                trace_progress_emission(
+                                    &progress_trace_remaining,
+                                    intent.direction(),
+                                    1.0,
+                                    HistoryGesturePhase::Completed,
+                                );
+                                emit_progress(&app, intent, 1.0, HistoryGesturePhase::Completed);
                             } else if !cancelled {
-                                emit_progress(&app, direction, 0.0, HistoryGesturePhase::Cancelled);
+                                #[cfg(debug_assertions)]
+                                trace_progress_emission(
+                                    &progress_trace_remaining,
+                                    intent.direction(),
+                                    0.0,
+                                    HistoryGesturePhase::Cancelled,
+                                );
+                                emit_progress(&app, intent, 0.0, HistoryGesturePhase::Cancelled);
                             }
                         } else if !cancelled {
+                            #[cfg(debug_assertions)]
+                            trace_progress_emission(
+                                &progress_trace_remaining,
+                                intent.direction(),
+                                amount.abs(),
+                                HistoryGesturePhase::Tracking,
+                            );
                             emit_progress(
                                 &app,
-                                direction,
+                                intent,
                                 amount.abs(),
                                 HistoryGesturePhase::Tracking,
                             );
@@ -570,8 +717,9 @@ mod linux {
     use webkit2gtk::{SettingsExt, WebViewExt};
 
     use super::{
-        direction_for_delta, emit_progress, policy_allows, report_event_failure,
-        HistoryGestureDirection, HistoryGesturePhase, HistoryGesturePolicy,
+        direction_for_delta, emit_progress, gesture_policy_decision, report_event_failure,
+        GesturePolicyDecision, HistoryGestureDirection, HistoryGestureIntent, HistoryGesturePhase,
+        HistoryGesturePolicy,
     };
 
     #[derive(Clone, Copy)]
@@ -582,7 +730,7 @@ mod linux {
             y: f64,
         },
         Tracking {
-            direction: HistoryGestureDirection,
+            intent: HistoryGestureIntent,
             distance: f64,
             reversed: bool,
             origin: (f64, f64),
@@ -623,7 +771,9 @@ mod linux {
                             return glib::Propagation::Proceed;
                         }
                     };
-                    if !policy_allows(&current_policy, None, (x, y)) {
+                    if gesture_policy_decision(&current_policy, None, (x, y))
+                        == GesturePolicyDecision::Denied
+                    {
                         *disposition.borrow_mut() = Some(GestureDisposition::Ignored);
                     } else {
                         *disposition.borrow_mut() = Some(GestureDisposition::Pending { x, y });
@@ -647,27 +797,35 @@ mod linux {
                                     return glib::Propagation::Proceed;
                                 }
                             };
-                            if !policy_allows(&current_policy, Some(direction), (x, y)) {
+                            let decision =
+                                gesture_policy_decision(&current_policy, Some(direction), (x, y));
+                            let GesturePolicyDecision::Allowed(intent) = decision else {
                                 *current = Some(GestureDisposition::Ignored);
                                 return glib::Propagation::Proceed;
-                            }
+                            };
                             *current = Some(GestureDisposition::Tracking {
-                                direction,
+                                intent,
                                 distance: delta_x,
                                 reversed: false,
                                 origin: (x, y),
                             });
                             let width = f64::from(widget.allocated_width()).max(1.0);
+                            let progress_span = match intent {
+                                HistoryGestureIntent::History { .. } => width * 0.35,
+                                HistoryGestureIntent::SidebarDismissal => current_policy
+                                    .sidebar
+                                    .map_or(width, |sidebar| sidebar.bounds.width),
+                            };
                             emit_progress(
                                 &app,
-                                direction,
-                                (delta_x.abs() / (width * 0.35)).clamp(0.0, 1.0),
+                                intent,
+                                (delta_x.abs() / progress_span).clamp(0.0, 1.0),
                                 HistoryGesturePhase::Tracking,
                             );
                             glib::Propagation::Stop
                         }
                         Some(GestureDisposition::Tracking {
-                            direction,
+                            intent,
                             distance,
                             reversed,
                             origin,
@@ -675,7 +833,7 @@ mod linux {
                             let distance = distance + delta_x;
                             let reversed = reversed
                                 || direction_for_delta(distance)
-                                    .is_some_and(|next| next != direction);
+                                    .is_some_and(|next| next != intent.direction());
                             let current_policy = match policy.lock() {
                                 Ok(policy) => policy.clone(),
                                 Err(_) => {
@@ -683,30 +841,41 @@ mod linux {
                                     *current = Some(GestureDisposition::Cancelled);
                                     emit_progress(
                                         &app,
-                                        direction,
+                                        intent,
                                         0.0,
                                         HistoryGesturePhase::Cancelled,
                                     );
                                     return glib::Propagation::Stop;
                                 }
                             };
-                            if !policy_allows(&current_policy, Some(direction), origin) || reversed
+                            if gesture_policy_decision(
+                                &current_policy,
+                                Some(intent.direction()),
+                                origin,
+                            ) != GesturePolicyDecision::Allowed(intent)
+                                || reversed
                             {
                                 *current = Some(GestureDisposition::Cancelled);
-                                emit_progress(&app, direction, 0.0, HistoryGesturePhase::Cancelled);
+                                emit_progress(&app, intent, 0.0, HistoryGesturePhase::Cancelled);
                                 return glib::Propagation::Stop;
                             }
                             *current = Some(GestureDisposition::Tracking {
-                                direction,
+                                intent,
                                 distance,
                                 reversed,
                                 origin,
                             });
                             let width = f64::from(widget.allocated_width()).max(1.0);
+                            let progress_span = match intent {
+                                HistoryGestureIntent::History { .. } => width * 0.35,
+                                HistoryGestureIntent::SidebarDismissal => current_policy
+                                    .sidebar
+                                    .map_or(width, |sidebar| sidebar.bounds.width),
+                            };
                             emit_progress(
                                 &app,
-                                direction,
-                                (distance.abs() / (width * 0.35)).clamp(0.0, 1.0),
+                                intent,
+                                (distance.abs() / progress_span).clamp(0.0, 1.0),
                                 HistoryGesturePhase::Tracking,
                             );
                             glib::Propagation::Stop
@@ -718,7 +887,7 @@ mod linux {
                     let mut current = disposition.borrow_mut();
                     let previous = current.take();
                     if let Some(GestureDisposition::Tracking {
-                        direction,
+                        intent,
                         distance,
                         reversed,
                         origin,
@@ -726,7 +895,11 @@ mod linux {
                     {
                         let policy_allows_gesture = match policy.lock() {
                             Ok(current_policy) => {
-                                policy_allows(&current_policy, Some(direction), origin)
+                                gesture_policy_decision(
+                                    &current_policy,
+                                    Some(intent.direction()),
+                                    origin,
+                                ) == GesturePolicyDecision::Allowed(intent)
                             }
                             Err(_) => {
                                 report_event_failure("History gesture policy lock poisoned.");
@@ -735,10 +908,11 @@ mod linux {
                         };
                         let completed = policy_allows_gesture
                             && !reversed
-                            && direction_for_delta(distance).is_some_and(|next| next == direction);
+                            && direction_for_delta(distance)
+                                .is_some_and(|next| next == intent.direction());
                         emit_progress(
                             &app,
-                            direction,
+                            intent,
                             if completed { 1.0 } else { 0.0 },
                             if completed {
                                 HistoryGesturePhase::Completed
@@ -755,8 +929,8 @@ mod linux {
                 }
                 gdk::ffi::GDK_TOUCHPAD_GESTURE_PHASE_CANCEL => {
                     let previous = disposition.borrow_mut().take();
-                    if let Some(GestureDisposition::Tracking { direction, .. }) = previous {
-                        emit_progress(&app, direction, 0.0, HistoryGesturePhase::Cancelled);
+                    if let Some(GestureDisposition::Tracking { intent, .. }) = previous {
+                        emit_progress(&app, intent, 0.0, HistoryGesturePhase::Cancelled);
                         glib::Propagation::Stop
                     } else if matches!(previous, Some(GestureDisposition::Cancelled)) {
                         glib::Propagation::Stop
@@ -805,8 +979,9 @@ mod windows {
     };
 
     use super::{
-        direction_for_delta, emit_progress, policy_allows, report_event_failure,
-        report_setup_failure, HistoryGestureDirection, HistoryGesturePhase, HistoryGesturePolicy,
+        direction_for_delta, emit_progress, gesture_policy_decision, report_event_failure,
+        report_setup_failure, GesturePolicyDecision, HistoryGestureDirection, HistoryGestureIntent,
+        HistoryGesturePhase, HistoryGesturePolicy,
     };
 
     const SUBCLASS_ID: usize = 0x4b45_4e54;
@@ -823,24 +998,14 @@ mod windows {
         ) -> windows::core::HRESULT;
 
     trait HistoryGestureEventSink: Send + Sync {
-        fn emit(
-            &self,
-            direction: HistoryGestureDirection,
-            progress: f64,
-            phase: HistoryGesturePhase,
-        );
+        fn emit(&self, intent: HistoryGestureIntent, progress: f64, phase: HistoryGesturePhase);
     }
 
     struct AppHistoryGestureEventSink<R: Runtime>(AppHandle<R>);
 
     impl<R: Runtime> HistoryGestureEventSink for AppHistoryGestureEventSink<R> {
-        fn emit(
-            &self,
-            direction: HistoryGestureDirection,
-            progress: f64,
-            phase: HistoryGesturePhase,
-        ) {
-            emit_progress(&self.0, direction, progress, phase);
+        fn emit(&self, intent: HistoryGestureIntent, progress: f64, phase: HistoryGesturePhase) {
+            emit_progress(&self.0, intent, progress, phase);
         }
     }
 
@@ -884,7 +1049,7 @@ mod windows {
         Tracking {
             pointer: PointerIdentity,
             origin: (f64, f64),
-            direction: HistoryGestureDirection,
+            intent: HistoryGestureIntent,
         },
         PassingThrough {
             pointer: PointerIdentity,
@@ -905,7 +1070,7 @@ mod windows {
 
     #[derive(Clone, Copy)]
     struct GestureFeedback {
-        direction: HistoryGestureDirection,
+        intent: HistoryGestureIntent,
         progress: f64,
         phase: HistoryGesturePhase,
     }
@@ -992,6 +1157,21 @@ mod windows {
             && (tracked.source_device != 0 || tracked.id == current.id)
     }
 
+    fn gesture_progress(
+        policy: &HistoryGesturePolicy,
+        intent: HistoryGestureIntent,
+        distance: f64,
+        history_span: f64,
+    ) -> f64 {
+        let span = match intent {
+            HistoryGestureIntent::History { .. } => history_span,
+            HistoryGestureIntent::SidebarDismissal => policy
+                .sidebar
+                .map_or(history_span, |sidebar| sidebar.bounds.width),
+        };
+        (distance / span.max(1.0)).clamp(0.0, 1.0)
+    }
+
     impl GestureModel {
         fn cached_frame(&self, identity: FrameIdentity) -> Option<EventPropagation> {
             self.last_frame
@@ -1061,12 +1241,13 @@ mod windows {
             if !matches!(self.lifecycle, GestureLifecycle::Idle) {
                 return;
             }
-            self.lifecycle = if policy_allows(policy, None, origin) {
-                GestureLifecycle::Candidate { pointer, origin }
-            } else {
-                GestureLifecycle::PassingThrough {
+            self.lifecycle = match gesture_policy_decision(policy, None, origin) {
+                GesturePolicyDecision::Denied => GestureLifecycle::PassingThrough {
                     pointer,
                     context: ContextState::NotStarted,
+                },
+                GesturePolicyDecision::Pending | GesturePolicyDecision::Allowed(_) => {
+                    GestureLifecycle::Candidate { pointer, origin }
                 }
             };
         }
@@ -1094,7 +1275,9 @@ mod windows {
                             }
                             return None;
                         };
-                        if !policy_allows(policy, Some(direction), origin) {
+                        let GesturePolicyDecision::Allowed(intent) =
+                            gesture_policy_decision(policy, Some(direction), origin)
+                        else {
                             self.lifecycle = GestureLifecycle::PassingThrough {
                                 pointer,
                                 context: if flags.contains(INTERACTION_FLAG_END) {
@@ -1104,15 +1287,15 @@ mod windows {
                                 },
                             };
                             return None;
-                        }
+                        };
                         self.lifecycle = GestureLifecycle::Tracking {
                             pointer,
                             origin,
-                            direction,
+                            intent,
                         };
                         let feedback = GestureFeedback {
-                            direction,
-                            progress: (translation_x.abs() / 160.0).clamp(0.0, 1.0),
+                            intent,
+                            progress: gesture_progress(policy, intent, translation_x.abs(), 160.0),
                             phase: HistoryGesturePhase::Tracking,
                         };
                         if flags.contains(INTERACTION_FLAG_END) {
@@ -1148,12 +1331,15 @@ mod windows {
                 GestureLifecycle::Tracking {
                     pointer,
                     origin,
-                    direction,
+                    intent,
                 } => {
                     let displacement_matches = translation_x != 0.0
                         && direction_for_delta(translation_x)
-                            .is_some_and(|next_direction| next_direction == direction);
-                    if !displacement_matches || !policy_allows(policy, Some(direction), origin) {
+                            .is_some_and(|next_direction| next_direction == intent.direction());
+                    if !displacement_matches
+                        || gesture_policy_decision(policy, Some(intent.direction()), origin)
+                            != GesturePolicyDecision::Allowed(intent)
+                    {
                         if flags.contains(INTERACTION_FLAG_END) {
                             return self.cancel_ended_interaction();
                         }
@@ -1165,14 +1351,14 @@ mod windows {
                             context: ContextState::Ended,
                         };
                         return Some(GestureFeedback {
-                            direction,
+                            intent,
                             progress: 1.0,
                             phase: HistoryGesturePhase::Completed,
                         });
                     }
                     Some(GestureFeedback {
-                        direction,
-                        progress: (translation_x.abs() / 160.0).clamp(0.0, 1.0),
+                        intent,
+                        progress: gesture_progress(policy, intent, translation_x.abs(), 160.0),
                         phase: HistoryGesturePhase::Tracking,
                     })
                 }
@@ -1193,14 +1379,14 @@ mod windows {
                     None
                 }
                 GestureLifecycle::Tracking {
-                    pointer, direction, ..
+                    pointer, intent, ..
                 } => {
                     self.lifecycle = GestureLifecycle::DrainingOwned {
                         pointer,
                         context: ContextState::Ended,
                     };
                     Some(GestureFeedback {
-                        direction,
+                        intent,
                         progress: 0.0,
                         phase: HistoryGesturePhase::Cancelled,
                     })
@@ -1222,7 +1408,7 @@ mod windows {
                     (EventPropagation::Forward, None)
                 }
                 GestureLifecycle::Tracking {
-                    pointer, direction, ..
+                    pointer, intent, ..
                 } => {
                     self.lifecycle = GestureLifecycle::DrainingOwned {
                         pointer,
@@ -1231,7 +1417,7 @@ mod windows {
                     (
                         EventPropagation::Consume,
                         Some(GestureFeedback {
-                            direction,
+                            intent,
                             progress: 0.0,
                             phase: HistoryGesturePhase::Cancelled,
                         }),
@@ -1613,7 +1799,7 @@ mod windows {
         if let Some(feedback) = feedback {
             callback_state
                 .app
-                .emit(feedback.direction, feedback.progress, feedback.phase);
+                .emit(feedback.intent, feedback.progress, feedback.phase);
         }
     }
 
@@ -1783,7 +1969,7 @@ mod windows {
             if let Some(feedback) = feedback {
                 self.callback_state
                     .app
-                    .emit(feedback.direction, feedback.progress, feedback.phase);
+                    .emit(feedback.intent, feedback.progress, feedback.phase);
             }
         }
 
