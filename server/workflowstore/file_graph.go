@@ -143,7 +143,14 @@ func resolveFileGraph(doc f.Definition, applied workflow.Definition, r workflow.
 		if !ok {
 			return d, pairs, FileGraphIssue{Reason: FileUnknownTarget, Branch: &item.key, ReferencedKey: new(workflow.ModelKey(b.Target))}
 		}
-		e := workflow.Edge{WorkflowID: d.ID, ID: workflow.EdgeID(item.id), Key: workflow.ModelKey(item.key.Branch), TransitionGroupID: workflow.TransitionGroupID(tids[item.key.Transition]), TargetNodeID: workflow.NodeID(target), RequiresApproval: b.RequiresApproval, AssigneeSelection: b.AssigneeSelection.Assignee(), ThinkingSelection: b.ThinkingSelection.Thinking(), ContextMode: b.ContextMode, Parameters: slices.Clone(b.Parameters)}
+		e := workflow.Edge{WorkflowID: d.ID, ID: workflow.EdgeID(item.id), Key: workflow.ModelKey(item.key.Branch), TransitionGroupID: workflow.TransitionGroupID(tids[item.key.Transition]), TargetNodeID: workflow.NodeID(target), RequiresApproval: b.RequiresApproval, AssigneeSelection: b.AssigneeSelection.Assignee(), ThinkingSelection: b.ThinkingSelection.Thinking(), ContextMode: b.ContextMode}
+		for i, p := range b.Parameters {
+			if p.Key == nil {
+				ref := workflow.ValidationError{WorkflowID: &d.ID, EdgeID: &e.ID, TransitionGroupID: &e.TransitionGroupID}
+				return d, pairs, WorkflowValidationError{Diagnostics: []workflow.ValidationError{*workflow.ValidateParameterKey(e, i, nil, ref)}}
+			}
+			e.Parameters = append(e.Parameters, workflow.Parameter{Key: *p.Key, Description: p.Description, Purpose: p.Purpose})
+		}
 		if b.ContextSource != nil {
 			e.ContextSource = workflow.ContextSource{Kind: b.ContextSource.Kind, NodeKey: workflow.ModelKey(fileText(b.ContextSource.NodeKey))}
 		}
