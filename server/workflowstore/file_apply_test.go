@@ -11,6 +11,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 )
@@ -51,16 +52,17 @@ func TestFileApplyRevisions(t *testing.T) {
 	}
 	req.Definition.Revision++
 	branch := req.Definition.Transitions["finish"].Branches["done"]
-	for _, key := range []*string{nil, new("")} {
+	var baseline []workflow.ValidationError
+	for _, key := range []*string{new(""), nil} {
 		invalid := branch
-		invalid.Parameters = []workflowfile.Parameter{{Key: key, Description: "Repair me"}}
+		invalid.Parameters = []workflowfile.Parameter{{Key: key, Description: "Repair me"}, {Key: new(""), Description: "Also invalid"}}
 		req.Definition.Transitions["finish"].Branches["done"] = invalid
 		result, err := s.ApplyWorkflowFile(ctx, req)
-		if err != nil || result.Outcome != FileBlocked || !slices.ContainsFunc(result.Graph.ValidationResults[workflow.ValidationContextDraft].BlockingErrors(), func(v workflow.ValidationError) bool {
-			return v.Code == workflow.CodeInvalidParameter && v.EdgeID != nil && v.TransitionGroupID != nil
-		}) {
+		issues := result.Graph.ValidationResults[workflow.ValidationContextDraft].BlockingErrors()
+		if err != nil || result.Outcome != FileBlocked || !slices.ContainsFunc(issues, func(v workflow.ValidationError) bool { return v.Code == workflow.CodeDuplicateParameter }) || (baseline != nil && !reflect.DeepEqual(baseline, issues)) {
 			t.Fatal(result, err)
 		}
+		baseline = issues
 	}
 	req.Definition.Transitions["finish"].Branches["done"] = branch
 	for _, k := range []workflow.NodeKind{"agent", "terminal", "script"} {
