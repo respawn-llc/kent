@@ -442,8 +442,9 @@ func TestOrderedParametersRetainEarlierAliasValue(t *testing.T) {
 	if value(row, "key") != nil || value(row, "description").Value != "keyless" || value(row, "x-id") == nil || value(row, "x-id").Value != "absent" || !strings.Contains(comments(row), "keyless note") || value(listDraft.Content[1], "x-id").Value != "present" {
 		t.Fatal(string(dataDraft))
 	}
-	for _, edited := range []bool{false, true} {
-		input := strings.Replace(sample, "[{key: two}, {key: one}]", "[{key: summary, x-id: first}, # first note\n {key: summary, x-id: second} # second note\n]", 1)
+	for _, editKind := range []string{"unchanged", "rename", "clear"} {
+		edited := editKind != "unchanged"
+		input := strings.Replace(sample, "[{key: two}, {key: one}]", "[{key: summary, description: retained, x-id: first}, # first note\n {key: summary, x-id: second} # second note\n]", 1)
 		d, err := Decode([]byte(input))
 		if err != nil {
 			t.Fatal(err)
@@ -452,6 +453,9 @@ func TestOrderedParametersRetainEarlierAliasValue(t *testing.T) {
 		edit := Renames{}
 		if edited {
 			params[0].Key = new("title")
+			if editKind == "clear" {
+				params[0].Key = nil
+			}
 			params[0], params[1] = params[1], params[0]
 			branch := BranchRef{"finish", "next"}
 			edit.ParameterLists = []ParameterListEdit{{branch, branch, map[int]int{0: 1, 1: 0}}}
@@ -470,7 +474,8 @@ func TestOrderedParametersRetainEarlierAliasValue(t *testing.T) {
 			if edited {
 				id = []string{"second", "first"}[i]
 			}
-			if value(item, "key").Value != *params[i].Key || value(item, "x-id").Value != id || !strings.Contains(comments(item), id+" note") {
+			key := value(item, "key")
+			if (params[i].Key == nil) != (key == nil) || (key != nil && key.Value != *params[i].Key) || (id == "first" && value(item, "description").Value != "retained") || value(item, "x-id").Value != id || !strings.Contains(comments(item), id+" note") {
 				t.Fatal(string(raw))
 			}
 		}

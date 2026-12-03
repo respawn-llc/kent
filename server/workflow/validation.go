@@ -542,8 +542,8 @@ func (s *validationState) validateParameters(edge Edge, ref ValidationError) {
 			}
 			seenPurposes[purpose] = true
 		}
-		if issue := ValidateParameterKey(edge, index, &parameter.Key, parameterRef); issue != nil {
-			s.errors = append(s.errors, *issue)
+		if key == "" || !workflowkey.Valid(key) || len(key) > MaxParameterKeyChars || workflowkey.ReservedParameter(key) {
+			s.addHard(CodeInvalidParameter, fmt.Sprintf("%s: parameter #%d %s", edgeMessageSubject(edge), ordinal, "key is invalid"), parameterRef)
 		}
 		if seen[key] {
 			s.addHard(CodeDuplicateParameter, fmt.Sprintf("%s: parameter #%d %s", edgeMessageSubject(edge), ordinal, "key must be unique per transition branch"), parameterRef)
@@ -1288,19 +1288,6 @@ func edgeMessageSubject(edge Edge) string {
 		return fmt.Sprintf("Transition branch %s", id)
 	}
 	return "Transition branch unknown"
-}
-
-func ValidateParameterKey(edge Edge, index int, authored *string, ref ValidationError) *ValidationError {
-	if authored != nil {
-		key := strings.TrimSpace(*authored)
-		if workflowkey.Valid(key) && len(key) <= MaxParameterKeyChars && !workflowkey.ReservedParameter(key) {
-			return nil
-		}
-		ref.FieldName = key
-	}
-	ref.Code, ref.BlocksContext = CodeInvalidParameter, true
-	ref.Message = fmt.Sprintf("%s: parameter #%d key is invalid", edgeMessageSubject(edge), index+1)
-	return &ref
 }
 
 func nodeDisplayName(node Node) string {

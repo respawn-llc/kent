@@ -365,7 +365,9 @@ func (m *documentMerger) merge(src, next *yaml.Node, field string) *yaml.Node {
 			b := value(next, name)
 			used[name] = true
 			switch {
-			case b != nil && b.ShortTag() != "!!null":
+			case b != nil && b.Tag == retainAuthoredNull && target(v).ShortTag() == "!!null":
+				return result{sourceEntry{k, v}, false, changed}
+			case b != nil && !omitted(b):
 				child := m.merge(v, b, name)
 				if child != nil {
 					return result{sourceEntry{k, child}, false, changed || !sameYAMLValue(child, v)}
@@ -431,7 +433,7 @@ func (m *documentMerger) merge(src, next *yaml.Node, field string) *yaml.Node {
 		}
 		for i := 0; i < len(next.Content); i += 2 {
 			k, v := next.Content[i], next.Content[i+1]
-			if !used[k.Value] && v.ShortTag() != "!!null" {
+			if !used[k.Value] && !omitted(v) {
 				if child := m.merge(nil, v, k.Value); child != nil {
 					appendPair(k, child)
 					survives = true
@@ -469,7 +471,7 @@ func (m *documentMerger) merge(src, next *yaml.Node, field string) *yaml.Node {
 			present bool
 		}
 		identity := func(n *yaml.Node) listKey {
-			if n == nil || n.ShortTag() == "!!null" {
+			if n == nil || omitted(n) {
 				return listKey{}
 			}
 			return listKey{n.Value, true}

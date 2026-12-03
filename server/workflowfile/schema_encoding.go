@@ -43,6 +43,11 @@ func (p ExecutionTarget) MarshalYAML() (any, error) {
 }
 
 const omitEmptyMapping = "!omit-empty"
+const retainAuthoredNull = "!retain-authored-null"
+
+func omitted(n *yaml.Node) bool {
+	return n.ShortTag() == "!!null" || n.Tag == retainAuthoredNull
+}
 
 func (n Node) MarshalYAML() (any, error) {
 	type fields Node
@@ -79,6 +84,9 @@ func (b Branch) MarshalYAML() (any, error) {
 	} else {
 		for i, p := range b.Parameters {
 			item := value(&n, "parameters").Content[i]
+			if p.Key == nil {
+				value(item, "key").Tag = retainAuthoredNull
+			}
 			if p.Purpose == defaultParameterPurpose {
 				omitField(item, "purpose")
 			}

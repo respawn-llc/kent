@@ -239,7 +239,7 @@ type Branch struct {
 	Parameters        []Parameter          `yaml:"parameters"`
 }
 type Parameter struct {
-	Key         *string                   `yaml:"key,omitempty"`
+	Key         *string                   `yaml:"key"`
 	Description string                    `yaml:"description"`
 	Purpose     workflow.ParameterPurpose `yaml:"purpose"`
 }
