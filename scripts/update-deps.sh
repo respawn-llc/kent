@@ -174,14 +174,14 @@ update_rust_deps() {
 if [[ "$only_mobile" == "true" ]]; then
 	cd "$repo_root/apps/mobile"
 	if [[ "$dry_run" == "true" ]]; then
-		run_cmd sh gradle/launch wrapper --gradle-version latest --gradle-distribution-sha256-sum '<official checksum>'
+		run_cmd ./gradlew wrapper --gradle-version latest --gradle-distribution-sha256-sum '<official checksum>'
 	else
 		gradle_release="$(curl -fsSL https://services.gradle.org/versions/current)"
 		gradle_version="$(jq -er '.version' <<<"$gradle_release")"
 		gradle_checksum="$(curl -fsSL "$(jq -er '.checksumUrl' <<<"$gradle_release")")"
-		sh gradle/launch wrapper --gradle-version "$gradle_version" --gradle-distribution-sha256-sum "$gradle_checksum"
+		./gradlew wrapper --gradle-version "$gradle_version" --gradle-distribution-sha256-sum "$gradle_checksum"
 	fi
-	run_cmd sh gradle/launch versionCatalogUpdate
+	run_cmd ./gradlew versionCatalogUpdate
 	exit
 fi
 

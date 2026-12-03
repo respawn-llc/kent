@@ -53,7 +53,7 @@
             "fi",
             "export JAVA_HOME",
             "cd \"$SRCROOT/..\"",
-            "sh gradle/launch :shared:embedAndSignAppleFrameworkForXcode",
+            "./gradlew :shared:embedAndSignAppleFrameworkForXcode",
             "",
           ],
         },
