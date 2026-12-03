@@ -85,7 +85,7 @@ func (m *uiModel) handleOngoingTranscriptEvent(event ongoingTranscriptEvent) tea
 	case ongoingTranscriptEventMessage:
 		wasRuntimeDisconnected := m.runtimeDisconnectStatusVisible()
 		var stateCmd tea.Cmd
-		result, stateCmd, err = m.ongoingTranscript.Accept(event.Message)
+		result, stateCmd, err = m.ongoingTranscript.AcceptEvent(event)
 		if err != nil {
 			var developerErr ongoing.DeveloperError
 			if errors.As(err, &developerErr) {

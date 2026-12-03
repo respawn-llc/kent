@@ -40,7 +40,7 @@ func testQuestionBatchAnswers(t *testing.T, hydrated, resolutionFirst, freeform 
 			&ongoingSurfaceSpy{},
 			model.ongoingFrameInput,
 			noopOngoingTranscriptRuntimeAdmission,
-			model.applyAdmittedTranscriptMessageState,
+			model.applyPreparedTranscriptState,
 		)
 		message := questionHydrationMessage(first)
 		message.Event.GetHydration().PendingPrompts = append(message.Event.GetHydration().PendingPrompts, second)

@@ -16,10 +16,11 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func (m *uiModel) applyAdmittedTranscriptMessageState(
-	message *transcriptpb.Message,
+func (m *uiModel) applyPreparedTranscriptState(
+	event ongoingTranscriptEvent,
 	admission runtimeTupleMergeResult,
 ) (command tea.Cmd) {
+	message := event.Message
 	if m == nil {
 		return nil
 	}
@@ -34,7 +35,7 @@ func (m *uiModel) applyAdmittedTranscriptMessageState(
 		admittedDormant := m.dormantTurnBaseline == admittedDormantTurnBaseline
 		m.dormantTurnBaseline = noDormantTurnBaseline
 		hydration := message.Event.GetHydration()
-		cmd := m.applyTranscriptHydration(hydration, admission)
+		cmd := m.applyPreparedTranscriptHydration(hydration, admission, event.Previews.questions)
 		m.applyTurnActivity(admission.view.GetActivity(), true, !admittedDormant)
 		return cmd
 	case *transcriptpb.Event_ThinkingStatusUpdate:
@@ -58,7 +59,7 @@ func (m *uiModel) applyAdmittedTranscriptMessageState(
 	case *transcriptpb.Event_StepState:
 		step := message.Event.GetStepState()
 		m.applyTranscriptStepState(step)
-		m.applyTurnFinish(step)
+		m.applyTurnFinish(step, event.Previews.final)
 	case *transcriptpb.Event_RuntimeReadModelUpdate:
 		cmd := m.applyTranscriptRuntimeReadModelUpdate(admission)
 		if admission.project {
@@ -98,7 +99,9 @@ func (m *uiModel) applyAdmittedTranscriptMessageState(
 			m.refreshTurnPrompt()
 			return cmd
 		}
-		cmd := m.askController().acceptEvent(m.transcriptPromptEvent(prompt))
+		ask := m.transcriptPromptEvent(prompt)
+		ask.statusPreview = event.Previews.questions[ask.toolCallID()]
+		cmd := m.askController().acceptEvent(ask)
 		m.reconcileMissingPromptRecoveryScope()
 		m.refreshTurnPrompt()
 		return cmd
@@ -122,9 +125,10 @@ func (m *uiModel) applyConnectionReplacement(replacement *transcriptpb.Connectio
 	)
 }
 
-func (m *uiModel) applyTranscriptHydration(
+func (m *uiModel) applyPreparedTranscriptHydration(
 	hydration *transcriptpb.Hydration,
 	admission runtimeTupleMergeResult,
+	previews map[string]string,
 ) tea.Cmd {
 	var cmds []tea.Cmd
 	cmds = append(cmds, m.applyConnectionReplacement(hydration.ConnectionReplacement))
@@ -142,7 +146,7 @@ func (m *uiModel) applyTranscriptHydration(
 		m.applyTranscriptStepState(hydration.ActiveStep)
 	}
 
-	cmds = append(cmds, m.reconcileTranscriptPrompts(hydration.PendingPrompts))
+	cmds = append(cmds, m.askController().reconcileSnapshot(hydration.PendingPrompts, previews))
 	cmds = append(cmds, m.missingPromptRehydrationCmd(hydration.SessionIdentity.SessionId))
 	currentSessionID := strings.TrimSpace(m.currentRuntimeSessionID())
 	preserved := m.processList.entries[:0]
@@ -301,7 +305,9 @@ func (m *uiModel) applyTranscriptSessionIdentity(identity *transcriptpb.SessionI
 
 func (m *uiModel) resetSessionTranscriptPresentation() tea.Cmd {
 	m.ongoingRehydration.replacement = nil
-	promptCmd := m.reconcileTranscriptPrompts(nil)
+	m.dormantTurnBaseline = noDormantTurnBaseline
+	m.turnStatus = nil
+	promptCmd := m.askController().reconcileSnapshot(nil, nil)
 	rollbackCmd := m.discardRollbackStateForSessionReplacement()
 	cancelCmd := m.cancelPendingDetailTranscriptRequest()
 	m.detailTranscript.reset()
@@ -391,10 +397,6 @@ func (m *uiModel) transcriptPromptEvent(prompt *transcriptpb.Prompt) askEvent {
 	return askEvent{
 		prompt: cloneTranscriptPromptForAsk(prompt),
 	}
-}
-
-func (m *uiModel) reconcileTranscriptPrompts(prompts []*transcriptpb.Prompt) tea.Cmd {
-	return m.askController().reconcileSnapshot(prompts)
 }
 
 func (m *uiModel) applyTranscriptOperationalDiagnostic(diagnostic *transcriptpb.OperationalDiagnostic) tea.Cmd {

@@ -21,6 +21,8 @@ func (m *uiModel) stepFailurePreview(failure *transcriptpb.StepFailure) string {
 		message = llmerrors.UserFacingError(llmerrors.ErrModelStreamStalled)
 	case *transcriptpb.StepFailure_AuthenticationRequired:
 		message = llmerrors.UserFacingError(auth.ErrAuthNotConfigured)
+	case *transcriptpb.StepFailure_ConnectionsUnavailable:
+		message = llmerrors.ConnectionsUnavailableRecoveryAction
 	case *transcriptpb.StepFailure_ProviderSelection:
 		message = llmerrors.UserFacingError(&llmerrors.ProviderSelectionError{Model: reason.ProviderSelection.GetModel()})
 	case *transcriptpb.StepFailure_ProviderFailure:
@@ -29,7 +31,7 @@ func (m *uiModel) stepFailurePreview(failure *transcriptpb.StepFailure) string {
 	if message == "" {
 		return ""
 	}
-	return notificationMarkdownPreview(programStatusSourcePrefix(message), m.markdownLinks)
+	return notificationMarkdownPreview(message, m.markdownLinks)
 }
 
 func providerStepFailureMessage(failure *transcriptpb.StepProviderFailure) string {

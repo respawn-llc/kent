@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"reflect"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	sessionpb "core/shared/protoapi/gen/kent/api/session"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
+	"core/shared/runtimeids"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"google.golang.org/protobuf/proto"
@@ -52,7 +54,7 @@ func TestRecoveryReadSuppliesDormantBaselineAcrossCutover(t *testing.T) {
 			client := newTestSessionRuntimeClient(reads)
 			client.storeMainView(start)
 			m := sizedTestUIModel(newProjectedTestUIModel(client), 80, 24)
-			m.ongoingTranscript = newOngoingTranscriptController(&ongoingSurfaceSpy{}, m.ongoingFrameInput, client.admitTranscriptMessageState, m.applyAdmittedTranscriptMessageState)
+			m.ongoingTranscript = newOngoingTranscriptController(&ongoingSurfaceSpy{}, m.ongoingFrameInput, client.admitTranscriptMessageState, m.applyPreparedTranscriptState)
 			var raw bytes.Buffer
 			m.programStatus = &programStatusEmitter{output: newUITerminalOutput(&raw)}
 			finalizeUIUpdate(m, nil)
@@ -107,26 +109,126 @@ func TestRecoveryReadSuppliesDormantBaselineAcrossCutover(t *testing.T) {
 	}
 }
 
-func TestInitialDormantSessionReportsIdleInDetail(t *testing.T) {
-	activity := runtimeTupleTestIdleActivity()
-	activity.State = runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE
-	activity.QueueAccepting = false
-	reads := &countingSessionViewClient{view: runtimeTupleTestView(10, activity)}
-	client := newTestSessionRuntimeClient(reads)
-	client.storeMainView(runtimeTupleTestView(9, runtimeTupleTestIdleActivity()))
-	m := sizedTestUIModel(newProjectedTestUIModel(client), 80, 24)
-	var raw bytes.Buffer
-	m.programStatus = &programStatusEmitter{output: newUITerminalOutput(&raw)}
-	read := m.startRuntimeMainViewRefresh()
-	m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
-	if m.view.Mode() != tui.ModeDetail {
-		t.Fatal("did not enter Detail before the read")
+func TestInitialDormantSessionReportsIdleInOngoingAndDetail(t *testing.T) {
+	for _, detail := range []bool{false, true} {
+		t.Run(map[bool]string{false: "ongoing at 80x6", true: "detail"}[detail], func(t *testing.T) {
+			activity := runtimeTupleTestIdleActivity()
+			activity.State = runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE
+			activity.QueueAccepting = false
+			reads := &countingSessionViewClient{view: runtimeTupleTestView(10, activity)}
+			client := newTestSessionRuntimeClient(reads)
+			client.storeMainView(runtimeTupleTestView(9, runtimeTupleTestIdleActivity()))
+			var raw bytes.Buffer
+			height := 6
+			if detail {
+				height = 24
+			}
+			m := sizedTestUIModel(newProjectedTestUIModel(client, WithUIOngoingSurface(ongoing.NewSurface(&raw))), 80, height)
+			m.programStatus = &programStatusEmitter{output: newUITerminalOutput(&raw)}
+			read := m.startRuntimeMainViewRefresh()
+			if detail {
+				m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+				if m.view.Mode() != tui.ModeDetail {
+					t.Fatal("did not enter Detail before the read")
+				}
+			}
+			before := m.surface()
+			m.Update(read())
+			var decoded programstatus.Decoder
+			decoded.Feed(raw.Bytes())
+			if decoded.Err != nil || len(decoded.Reports) != 1 || decoded.Reports[0].State != "idle" || m.surface() != before {
+				t.Fatalf("expected idle on the current surface: %+v", decoded)
+			}
+		})
 	}
-	m.Update(read())
+}
+
+func TestDormantCaptureCannotReplaceAcceptedLiveEpoch(t *testing.T) {
+	idle := runtimeTupleTestView(9, runtimeTupleTestIdleActivity())
+	dormant := proto.CloneOf(idle)
+	dormant.Version.Epoch = "dormant"
+	dormant.Activity.State = runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE
+	dormant.Activity.QueueAccepting = false
+	running := runtimeTupleTestView(1, runtimeTupleTestRunningActivity())
+	running.Version.Epoch = "live"
+	reads := &flakySessionViewClient{responses: []*sessionpb.MainViewSuccess{{MainView: dormant}, {MainView: running}}}
+	client := newTestSessionRuntimeClient(reads)
+	client.storeMainView(idle)
+	m := newProjectedTestUIModel(client)
+	m.ongoingTranscript = newOngoingTranscriptController(&ongoingSurfaceSpy{}, m.ongoingFrameInput, client.admitTranscriptMessageState, m.applyPreparedTranscriptState)
+	m.setTurnStatus(uiTurnPresentation{state: uiTurnDone}, true)
+	reason := ongoing.RehydrateReasonResize
+	value := m.handleOngoingTranscriptEvent(ongoingTranscriptEvent{Kind: ongoingTranscriptEventCutover, Reason: &reason})()
+	m.Update(m.startRuntimeMainViewRefresh()())
+	m.Update(value)
+	assertRuntimeTupleView(t, client.MainView(), running)
+	if !m.runtimeActivityBlocksInput() || m.turnStatus.state != uiTurnDone {
+		t.Fatal("late dormant capture replaced active controls or the held report")
+	}
+	hydration := runtimeTupleTestHydration(1, running.Activity)
+	hydration.Event.GetHydration().RuntimeReadModelUpdate.Version = running.Version
+	m.Update(prepareTranscriptEvent(hydration, m.markdownLinks))
+	if m.turnStatus.state != uiTurnWorking {
+		t.Fatal("ordered hydration did not establish the running baseline")
+	}
+}
+
+func TestDormantBaselineReplacesPreviousSessionResultInSameComposer(t *testing.T) {
+	var raw bytes.Buffer
+	m := sizedTestUIModel(newProjectedStaticUIModel(WithUIOngoingSurface(ongoing.NewSurface(&raw))), 80, 6)
+	defer m.Close()
+	m.programStatus = &programStatusEmitter{output: newUITerminalOutput(&raw)}
+	m.observeSession = func(_ context.Context, id runtimeids.SessionID) (sessionLaunchPlan, *runtimeLaunchPlan, error) {
+		activity := runtimeTupleTestIdleActivity()
+		activity.State = runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE
+		activity.QueueAccepting = false
+		view := runtimeTupleTestView(1, activity)
+		view.Session.SessionId = id.String()
+		client := newUIRuntimeClientWithReads(id.String(), &countingSessionViewClient{view: view})
+		return sessionLaunchPlan{}, &runtimeLaunchPlan{Wiring: &runtimeWiring{
+			runtimeClient: client, eventDispatcher: newUIEventDispatcher(nil), terminalFocus: newTerminalFocusState(),
+		}}, nil
+	}
+	adopt := func(id runtimeids.SessionID) {
+		t.Helper()
+		m.pendingNewChatActions++
+		message := newSessionActionDoneMsg{origin: m, chatActionResult: chatActionResult{
+			session: &chatpb.ExistingSessionTarget{SessionId: id.String()},
+		}}
+		_, observe := m.Update(message)
+		var installed bool
+		for _, result := range collectCmdMessages(t, observe) {
+			if loaded, ok := result.(sessionObservationLoadedMsg); ok {
+				m.applySessionObservationLoaded(loaded)
+				installed = true
+			}
+		}
+		if !installed {
+			t.Fatal("Session observation was not installed")
+		}
+	}
+	a, b := runtimeids.NewSessionID(), runtimeids.NewSessionID()
+	adopt(a)
+	active := runtimeTupleTestRunningActivity()
+	hydration := runtimeTupleTestHydration(2, active)
+	hydration.Event.GetHydration().SessionIdentity.SessionId = a.String()
+	m.Update(prepareTranscriptEvent(hydration, m.markdownLinks))
+	m.Update(prepareTranscriptEvent(transcriptTestMessage(2, programStatusFinishState(active.ActiveStep.StepId,
+		active.ActiveStep.ActiveKind, transcriptpb.RunStatus_RUN_STATUS_COMPLETED)), m.markdownLinks))
+	adopt(b)
+	// Installation already started the ordinary read. Deliver a fresh RPC
+	// through the same handler before any transcript hydration is available.
+	view, err := m.sessionRuntime.fetchMainView()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Update(runtimeMainViewRefreshedMsg{token: m.runtimeMainViewToken, scope: m.observationScope, view: view})
 	var decoded programstatus.Decoder
 	decoded.Feed(raw.Bytes())
-	if decoded.Err != nil || len(decoded.Reports) != 1 || decoded.Reports[0].State != "idle" || m.view.Mode() != tui.ModeDetail {
-		t.Fatalf("expected idle in Detail: %+v", decoded)
+	if decoded.Err != nil || len(decoded.Reports) != 3 || decoded.Reports[0].State != "working" ||
+		decoded.Reports[1].State != "done" || decoded.Reports[2].State != "idle" ||
+		m.owningTurnID() != nil || m.ask.hasCurrent() {
+		t.Fatalf("new dormant Session did not replace the old Turn: %+v", decoded)
 	}
 }
 
@@ -233,7 +335,7 @@ func TestDelayedTranscriptRuntimeTupleCannotRollBackNewerUnaryState(t *testing.T
 		&ongoingSurfaceSpy{},
 		m.ongoingFrameInput,
 		runtimeClient.admitTranscriptMessageState,
-		m.applyAdmittedTranscriptMessageState,
+		m.applyPreparedTranscriptState,
 	)
 	if _, _, err := controller.Accept(runtimeTupleTestHydration(9, runtimeTupleTestIdleActivity())); err != nil {
 		t.Fatalf("accept initial hydration: %v", err)
@@ -269,7 +371,7 @@ func TestMatchingOrderedRuntimeTupleReportsWorkingInEitherArrivalOrder(t *testin
 			m := newProjectedTestUIModel(client)
 			var raw bytes.Buffer
 			m.programStatus = &programStatusEmitter{output: newUITerminalOutput(&raw)}
-			controller := newOngoingTranscriptController(&ongoingSurfaceSpy{}, m.ongoingFrameInput, client.admitTranscriptMessageState, m.applyAdmittedTranscriptMessageState)
+			controller := newOngoingTranscriptController(&ongoingSurfaceSpy{}, m.ongoingFrameInput, client.admitTranscriptMessageState, m.applyPreparedTranscriptState)
 			accept := func(message *transcriptpb.Message) {
 				t.Helper()
 				_, cmd, err := controller.Accept(message)
@@ -312,7 +414,7 @@ func TestOrderedPromptResolutionRevealsTurnDespiteNewerUnaryIdle(t *testing.T) {
 	m := newProjectedTestUIModel(client)
 	var raw bytes.Buffer
 	m.programStatus = &programStatusEmitter{output: newUITerminalOutput(&raw)}
-	controller := newOngoingTranscriptController(&ongoingSurfaceSpy{}, m.ongoingFrameInput, client.admitTranscriptMessageState, m.applyAdmittedTranscriptMessageState)
+	controller := newOngoingTranscriptController(&ongoingSurfaceSpy{}, m.ongoingFrameInput, client.admitTranscriptMessageState, m.applyPreparedTranscriptState)
 	accept := func(message *transcriptpb.Message) {
 		t.Helper()
 		_, cmd, err := controller.Accept(message)
@@ -323,7 +425,7 @@ func TestOrderedPromptResolutionRevealsTurnDespiteNewerUnaryIdle(t *testing.T) {
 	}
 	activity := runtimeTupleTestRunningActivity()
 	hydration := runtimeTupleTestHydration(10, activity)
-	prompt := testQuestionPrompt("pending", "**Continue?**\n\n"+strings.Repeat("𐍈", 1200))
+	prompt := testQuestionPrompt("pending", "<!--"+strings.Repeat("hidden", 1200)+"-->\n\n**Continue?**\n\n"+strings.Repeat("𐍈", 1200))
 	hydration.Event.GetHydration().PendingPrompts = []*transcriptpb.Prompt{prompt}
 	accept(hydration)
 	accept(runtimeTupleTestUpdateMessage(2, 10, activity))
@@ -384,7 +486,7 @@ func TestRuntimeMainViewRefreshCommitsOnlyWhenReducerHandlesCandidate(t *testing
 		&ongoingSurfaceSpy{},
 		m.ongoingFrameInput,
 		runtimeClient.admitTranscriptMessageState,
-		m.applyAdmittedTranscriptMessageState,
+		m.applyPreparedTranscriptState,
 	)
 	if _, _, err := controller.Accept(runtimeTupleTestHydration(9, v9.Activity)); err != nil {
 		t.Fatalf("accept initial hydration: %v", err)
@@ -508,6 +610,7 @@ func runtimeTupleTestHydration(
 ) *transcriptpb.Message {
 	message := ongoingHydrationMessage(1)
 	payload := message.Event.GetHydration()
+	payload.SessionIdentity.SessionId = detailTestSessionID
 	payload.RuntimeReadModelUpdate = &runtimepb.ReadModelUpdate{
 		Version:  &runtimepb.ReadModelVersion{Epoch: "runtime-tuple-test", Generation: 1, Sequence: sequence},
 		Activity: activity,

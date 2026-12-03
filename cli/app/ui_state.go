@@ -61,6 +61,7 @@ type uiRuntimeFeatureState struct {
 	observationScope      context.Context
 	cancelObservation     context.CancelFunc
 	engine                clientui.RuntimeClient
+	sessionRuntime        *sessionRuntimeClient
 	view                  tui.Model
 
 	processClient         clientui.ProcessClient

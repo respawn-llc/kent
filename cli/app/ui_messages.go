@@ -144,10 +144,11 @@ type runtimeMainViewRefreshedMsg struct {
 }
 
 type runtimeDormancyReadMsg struct {
-	scope       context.Context
-	replacement *ongoingReplacementObservation
-	view        *runtimepb.MainView
-	err         error
+	scope           context.Context
+	replacement     *ongoingReplacementObservation
+	dispatchVersion *runtimepb.ReadModelVersion
+	view            *runtimepb.MainView
+	err             error
 }
 
 type runtimeMainViewRetryMsg struct {
@@ -191,6 +192,7 @@ const (
 
 type askEvent struct {
 	prompt             *transcriptpb.Prompt
+	statusPreview      string
 	resolvedToolCallID runtimeids.ToolCallID
 	origin             promptDeliveryOrigin
 }

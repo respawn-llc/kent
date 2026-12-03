@@ -3,7 +3,9 @@
 package pty_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -43,7 +45,7 @@ func TestProductionKentBinaryPTYNewChatProgramStatus(t *testing.T) {
 	}
 	probe := uuid.NewString()
 	failureProbe, stopProbe := uuid.NewString(), uuid.NewString()
-	output := "First answer\n\n" + strings.Repeat("𐍈", 130)
+	output := "<!--" + strings.Repeat("hidden", 1200) + "-->\n\nFirst answer\n\n" + strings.Repeat("𐍈", 130)
 	release := make(chan struct{})
 	failed := make(chan struct{})
 	badRequest := http.StatusBadRequest
@@ -250,6 +252,15 @@ func waitProgramStatusReports(t *testing.T, session *driver.Session, environment
 	}
 }
 func TestProductionKentBinaryPTYSmoke(t *testing.T) {
+	runProductionSessionSmoke(t, false)
+}
+
+func TestProductionKentBinaryPTYProgramStatusOutputGating(t *testing.T) {
+	runProductionSessionSmoke(t, true)
+}
+
+func runProductionSessionSmoke(t *testing.T, checkOutputGating bool) {
+	t.Helper()
 	binary, err := filepath.Abs("../../../.generated/test-binaries/kent")
 	if err != nil {
 		t.Fatalf("locate worktree Kent binary: %v", err)
@@ -282,18 +293,37 @@ func TestProductionKentBinaryPTYSmoke(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build isolated client environment: %v; %s", err, smokeDiagnostics(session, environment))
 	}
-	session, err = driver.StartSession(driver.SessionSpec{
+	spec := driver.SessionSpec{
 		Path:       binary,
 		Args:       []string{"--force-interactive", "--persistence-root", environment.Root, "--session", sessionID},
 		Dir:        environment.Workspace,
 		Env:        clientEnvironment,
 		Dimensions: pty.MustDimensions(40, 120),
-	})
+	}
+	redirected := filepath.Join(t.TempDir(), "redirected-stdout")
+	if checkOutputGating {
+		// The executable sees a pipe on stdout; tee independently captures its
+		// output and forwards a copy to the PTY readiness observer.
+		spec.Args = append([]string{"-c", `output=$1; shift; exec "$@" > >(tee "$output")`, "kent-redirect", redirected, binary}, spec.Args...)
+		spec.Path = "/bin/bash"
+	}
+	session, err = driver.StartSession(spec)
 	if err != nil {
 		t.Fatalf("start production Kent PTY: %v; %s", err, smokeDiagnostics(session, environment))
 	}
 
-	processExit, err := runModelBoundarySmoke(session, environment, probe)
+	ready := promptReady
+	if checkOutputGating {
+		ready = func(analysis analyzer.Analysis) bool {
+			for _, change := range analysis.PrivateModeChanges {
+				if change.Enabled && change.Mode == 1004 {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	processExit, err := runModelBoundarySmoke(session, environment, probe, ready)
 	if err != nil {
 		t.Fatalf("run typed model-boundary smoke: %v; %s", err, smokeDiagnostics(session, environment))
 	}
@@ -321,6 +351,47 @@ func TestProductionKentBinaryPTYSmoke(t *testing.T) {
 	}
 	if err := environment.Stub.Verify(); err != nil {
 		t.Fatalf("verify model-boundary operation after client exit: %v; %s", err, smokeDiagnostics(session, environment))
+	}
+	if checkOutputGating {
+		stdout, err := os.ReadFile(redirected)
+		if err != nil || len(stdout) == 0 || bytes.Contains(stdout, []byte("\x1b]7501;")) {
+			t.Fatalf("unexpected redirected stdout (%d bytes): %v", len(stdout), err)
+		}
+		assertTerminalSessionJSON(t, binary, environment, clientEnvironment, sessionID)
+	}
+}
+
+func assertTerminalSessionJSON(t *testing.T, binary string, environment *memorySmokeEnvironment, env []string, id string) {
+	t.Helper()
+	session, err := driver.StartSession(driver.SessionSpec{
+		// Disable the terminal color probe, not the PTY.
+		Path: binary, Dir: environment.Workspace, Env: append(env, "CI=1"), Dimensions: pty.MustDimensions(40, 120),
+		Args: []string{"questions", "list", "--session", id, "--json"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanupPTYSmoke(t, session, nil) })
+	ctx, cancel := context.WithTimeout(t.Context(), smokeEventWait)
+	defer cancel()
+	for {
+		select {
+		case event, ok := <-session.Events():
+			if !ok {
+				goto exited
+			}
+			if event.Err != nil {
+				t.Fatal(event.Err)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+exited:
+	capture, err := session.Capture()
+	if err != nil || capture.ProcessExit == nil || capture.ProcessExit.Code != 0 ||
+		bytes.Contains(capture.Raw, []byte("\x1b]7501;")) || !json.Valid(capture.Raw) {
+		t.Fatalf("terminal JSON output: %q, exit=%+v, err=%v", capture.Raw, capture.ProcessExit, err)
 	}
 }
 
@@ -400,6 +471,7 @@ func runModelBoundarySmoke(
 	session *driver.Session,
 	environment *memorySmokeEnvironment,
 	probe string,
+	ready func(analyzer.Analysis) bool,
 ) (*analyzer.ProcessExit, error) {
 	submitID := uuid.New()
 	terminateID := uuid.New()
@@ -439,7 +511,7 @@ func runModelBoundarySmoke(
 			}
 			switch stage {
 			case smokeAwaitingPrompt:
-				if event.Analysis != nil && promptReady(*event.Analysis) {
+				if event.Analysis != nil && ready(*event.Analysis) {
 					if err := session.Enqueue(driver.SessionCommand{
 						ID: submitID, Kind: driver.SessionCommandWrite, Bytes: []byte(probe + "\r"),
 					}); err != nil {
@@ -500,7 +572,7 @@ func cleanupPTYSmoke(t *testing.T, session *driver.Session, environment *memoryS
 			t.Errorf("client process exit could not be confirmed: %v", captureErr)
 		}
 	}
-	if environment.Server != nil {
+	if environment != nil && environment.Server != nil {
 		select {
 		case <-environment.Server.Done():
 		default:
@@ -512,7 +584,7 @@ func cleanupPTYSmoke(t *testing.T, session *driver.Session, environment *memoryS
 			}
 		}
 	}
-	if environment.Stub != nil {
+	if environment != nil && environment.Stub != nil {
 		if err := environment.Stub.Stop(); err != nil {
 			t.Errorf("stop Responses stub: %v", err)
 		}

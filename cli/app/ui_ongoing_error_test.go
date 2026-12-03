@@ -116,7 +116,9 @@ func TestOngoingTranscriptTransportOpenFailureKeepsTUIAndShowsDisconnect(t *test
 
 func TestDormantTranscriptReconnectReadsMainViewWithoutHydration(t *testing.T) {
 	controller := newNoopOngoingTranscriptController(&ongoingSurfaceSpy{}, ongoingTestFrameProvider)
-	m := newProjectedTestUIModel(&runtimeControlFakeClient{}, withUIOngoingTranscriptController(controller))
+	m := newProjectedTestUIModel(newTestSessionRuntimeClient(&countingSessionViewClient{
+		view: runtimeTupleTestView(1, runtimeTupleTestIdleActivity()),
+	}), withUIOngoingTranscriptController(controller))
 	connectionErr := errors.Join(serverapi.ErrStreamFailed, io.EOF)
 	cmd := m.handleOngoingTranscriptEvent(ongoingTranscriptEvent{Kind: ongoingTranscriptEventFailure, Err: connectionErr})
 	if !m.runtimeMainViewBusy || cmd == nil {

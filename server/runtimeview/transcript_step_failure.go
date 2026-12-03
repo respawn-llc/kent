@@ -21,23 +21,22 @@ func transcriptStepFailure(state *runtime.RunState) *transcriptpb.StepFailure {
 	var selection *llmerrors.ProviderSelectionError
 	var provider *llmerrors.ProviderAPIError
 	var authentication *llmerrors.AuthError
+	var unavailable *llmerrors.ConnectionsUnavailableError
+	dispatchAuth := errors.As(err, &authentication)
 	switch {
+	case errors.As(err, &unavailable):
+		failure.Reason = &transcriptpb.StepFailure_ConnectionsUnavailable{ConnectionsUnavailable: &emptypb.Empty{}}
 	case errors.Is(err, llmerrors.ErrModelStreamStalled):
 		failure.Reason = &transcriptpb.StepFailure_ModelStreamStalled{ModelStreamStalled: &emptypb.Empty{}}
 	case errors.As(err, &selection):
 		failure.Reason = &transcriptpb.StepFailure_ProviderSelection{
 			ProviderSelection: &transcriptpb.StepProviderSelectionFailure{Model: textutil.OptionalExactString(selection.Model)},
 		}
-	case errors.As(err, &authentication):
-		if authentication.ConnectionID == nil && errors.Is(err, auth.ErrAuthNotConfigured) {
-			failure.Reason = &transcriptpb.StepFailure_AuthenticationRequired{AuthenticationRequired: &emptypb.Empty{}}
-		} else {
-			detail := &transcriptpb.StepProviderFailure{Reason: transcriptpb.StepProviderFailure_REASON_AUTHENTICATION}
-			if authentication.ConnectionID != nil {
-				detail.ConnectionId = textutil.OptionalExactString(string(*authentication.ConnectionID))
-			}
-			failure.Reason = &transcriptpb.StepFailure_ProviderFailure{ProviderFailure: detail}
-		}
+	case dispatchAuth && authentication.ConnectionID != nil:
+		failure.Reason = &transcriptpb.StepFailure_ProviderFailure{ProviderFailure: &transcriptpb.StepProviderFailure{
+			Reason:       transcriptpb.StepProviderFailure_REASON_AUTHENTICATION,
+			ConnectionId: textutil.OptionalExactString(string(*authentication.ConnectionID)),
+		}}
 	case errors.As(err, &provider):
 		detail := &transcriptpb.StepProviderFailure{Reason: transcriptpb.StepProviderFailure_REASON_REJECTED}
 		switch {
@@ -60,6 +59,10 @@ func transcriptStepFailure(state *runtime.RunState) *transcriptpb.StepFailure {
 		failure.Reason = &transcriptpb.StepFailure_ProviderFailure{ProviderFailure: detail}
 	case errors.Is(err, auth.ErrAuthNotConfigured):
 		failure.Reason = &transcriptpb.StepFailure_AuthenticationRequired{AuthenticationRequired: &emptypb.Empty{}}
+	case dispatchAuth:
+		failure.Reason = &transcriptpb.StepFailure_ProviderFailure{ProviderFailure: &transcriptpb.StepProviderFailure{
+			Reason: transcriptpb.StepProviderFailure_REASON_AUTHENTICATION,
+		}}
 	default:
 		failure.Reason = &transcriptpb.StepFailure_InternalFailure{InternalFailure: &emptypb.Empty{}}
 	}

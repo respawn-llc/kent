@@ -468,6 +468,7 @@ func TestRuntimeInterruptNotAcceptedClearsPendingAttempt(t *testing.T) {
 	client := &runtimeControlFakeClient{
 		interruptErr: serverapi.NewRuntimeCommandNotAcceptedError(errors.New("no active Agent Turn"))}
 	m := newProjectedClosedUIModel(client)
+	m.sessionRuntime = newTestSessionRuntimeClient(&countingSessionViewClient{})
 	m.setKnownSessionTarget(detailTestSessionID)
 	m.setRuntimeActivityBusyForTest(true)
 	m.enqueueInput("keep me", runtimeinput.Text("keep me"), runtimeinput.PendingWorkLaneSteer)

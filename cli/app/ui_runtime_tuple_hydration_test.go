@@ -37,7 +37,7 @@ func TestEqualVersionConflictingHydrationFailsBeforeAnySideEffect(t *testing.T) 
 		surface,
 		m.ongoingFrameInput,
 		runtimeClient.admitTranscriptMessageState,
-		m.applyAdmittedTranscriptMessageState,
+		m.applyPreparedTranscriptState,
 	)
 	beforeView := runtimeClient.MainView()
 	beforeActivity := m.runtimeActivityProjection
@@ -83,7 +83,7 @@ func TestConflictingHydrationDeveloperErrorPanicsInEveryModeBeforeSideEffects(t 
 				surface,
 				m.ongoingFrameInput,
 				runtimeClient.admitTranscriptMessageState,
-				m.applyAdmittedTranscriptMessageState,
+				m.applyPreparedTranscriptState,
 			)
 			beforeView := runtimeClient.MainView()
 			hydration := runtimeTupleTestRichHydration(11)
@@ -137,7 +137,7 @@ func TestNonStaleContentCompleteHydrationAppliesWholeEvent(t *testing.T) {
 		surface,
 		m.ongoingFrameInput,
 		runtimeClient.admitTranscriptMessageState,
-		m.applyAdmittedTranscriptMessageState,
+		m.applyPreparedTranscriptState,
 	)
 	hydration := runtimeTupleTestRichHydration(11)
 
@@ -176,7 +176,7 @@ func TestOlderHydrationAdmitsRowsAndPromptsWithoutRollingBackControls(t *testing
 	client.storeMainView(current)
 	m := newProjectedTestUIModel(client)
 	surface := &ongoingSurfaceSpy{}
-	controller := newOngoingTranscriptController(surface, m.ongoingFrameInput, client.admitTranscriptMessageState, m.applyAdmittedTranscriptMessageState)
+	controller := newOngoingTranscriptController(surface, m.ongoingFrameInput, client.admitTranscriptMessageState, m.applyPreparedTranscriptState)
 	hydration := runtimeTupleTestRichHydration(10)
 	payload := hydration.Event.GetHydration()
 	prompt := payload.PendingPrompts[0]
@@ -214,7 +214,7 @@ func TestReplacementHydrationWinsOverLateDormantRead(t *testing.T) {
 	client := newTestSessionRuntimeClient(&countingSessionViewClient{})
 	client.storeMainView(runtimeTupleTestView(9, runtimeTupleTestIdleActivity()))
 	m := newProjectedTestUIModel(client)
-	m.ongoingTranscript = newOngoingTranscriptController(&ongoingSurfaceSpy{}, m.ongoingFrameInput, client.admitTranscriptMessageState, m.applyAdmittedTranscriptMessageState)
+	m.ongoingTranscript = newOngoingTranscriptController(&ongoingSurfaceSpy{}, m.ongoingFrameInput, client.admitTranscriptMessageState, m.applyPreparedTranscriptState)
 	update := func(event ongoingTranscriptEvent) tea.Cmd {
 		_, cmd := m.Update(event)
 		return cmd
@@ -258,7 +258,7 @@ func TestHydrationReplacesStaleBackgroundProcessEntries(t *testing.T) {
 		&ongoingSurfaceSpy{},
 		m.ongoingFrameInput,
 		runtimeClient.admitTranscriptMessageState,
-		m.applyAdmittedTranscriptMessageState,
+		m.applyPreparedTranscriptState,
 	)
 	hydration := runtimeTupleTestRichHydration(11)
 	payload := hydration.Event.GetHydration()
@@ -291,7 +291,7 @@ func TestHydrationReplacesStaleCompletedCompactionCountWithoutActiveCompaction(t
 		surface,
 		m.ongoingFrameInput,
 		runtimeClient.admitTranscriptMessageState,
-		m.applyAdmittedTranscriptMessageState,
+		m.applyPreparedTranscriptState,
 	)
 	hydration := runtimeTupleTestRichHydration(11)
 	payload := hydration.Event.GetHydration()
@@ -321,7 +321,7 @@ func TestAcceptedHydrationDoesNotAdvanceCacheWithUnaryRead(t *testing.T) {
 		surface,
 		m.ongoingFrameInput,
 		runtimeClient.admitTranscriptMessageState,
-		m.applyAdmittedTranscriptMessageState,
+		m.applyPreparedTranscriptState,
 	)
 	hydration := runtimeTupleTestRichHydration(11)
 
@@ -366,7 +366,7 @@ func TestRejectedDuplicateHydrationDoesNotStartUnaryRefresh(t *testing.T) {
 		&ongoingSurfaceSpy{},
 		m.ongoingFrameInput,
 		runtimeClient.admitTranscriptMessageState,
-		m.applyAdmittedTranscriptMessageState,
+		m.applyPreparedTranscriptState,
 	)
 	hydration := runtimeTupleTestRichHydration(11)
 	if _, _, err := m.ongoingTranscript.Accept(hydration); err != nil {
@@ -408,7 +408,7 @@ func TestHydrationAdmissionSerializesUnaryAndStopRefreshUntilWholeEventCompletes
 		surface,
 		m.ongoingFrameInput,
 		runtimeClient.admitTranscriptMessageState,
-		m.applyAdmittedTranscriptMessageState,
+		m.applyPreparedTranscriptState,
 	)
 	hydration := runtimeTupleTestRichHydration(11)
 	acceptDone := make(chan error, 1)

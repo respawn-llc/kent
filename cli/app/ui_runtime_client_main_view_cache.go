@@ -6,6 +6,12 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+func (c *sessionRuntimeClient) activityVersion() *runtimepb.ReadModelVersion {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return proto.CloneOf(c.mainView.Version)
+}
+
 func (c *sessionRuntimeClient) cachedMainView() (*runtimepb.MainView, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()

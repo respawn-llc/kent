@@ -22,7 +22,7 @@ func (m *uiModel) handleFatalUIError(operatorMessage string, err error) tea.Cmd 
 	if m.programStatus != nil {
 		m.setTurnStatus(uiTurnPresentation{
 			state:   uiTurnError,
-			message: textutil.OptionalExactString(notificationMarkdownPreview(programStatusSourcePrefix(operatorMessage), m.markdownLinks)),
+			message: textutil.OptionalExactString(notificationMarkdownPreview(operatorMessage, m.markdownLinks)),
 		}, true)
 	}
 	m.fatalExitMessage = &operatorMessage

@@ -9,21 +9,24 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func (c *sessionRuntimeClient) mergeRuntimeTuple(
+func (c *sessionRuntimeClient) admitDormantActivity(
 	candidate runtimeTupleCandidate,
-	ingress runtimeTupleIngress,
-) runtimeTupleMergeResult {
-	if c == nil {
-		return runtimeTupleMergeResult{}
-	}
+	dispatchVersion *runtimepb.ReadModelVersion,
+) *runtimepb.MainView {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	decision := decideRuntimeTuple(c.mainView.Version, candidate.Version, ingress)
+	if !protoapi.ReadModelVersionsEqual(dispatchVersion, c.mainView.Version) {
+		return nil
+	}
+	decision := decideRuntimeTuple(c.mainView.Version, candidate.Version, runtimeTupleIngressAuthoritativeSnapshot)
 	if decision == runtimeTupleApply {
 		applyRuntimeTuple(c.mainView, candidate)
 		c.hasMainView = true
 	}
-	return runtimeTupleMergeResult{decision: decision, view: proto.CloneOf(c.mainView), project: decision == runtimeTupleApply}
+	if !runtimeTupleMatchesView(candidate, c.mainView) {
+		return nil
+	}
+	return proto.CloneOf(c.mainView)
 }
 
 func (c *sessionRuntimeClient) admitTranscriptMessageState(message *transcriptpb.Message) (runtimeTupleMergeResult, error) {

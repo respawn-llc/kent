@@ -40,6 +40,7 @@ func TestProgramStatusAdmittedTurnFinishesPTY(t *testing.T) {
 		{State: "error", App: "kent", Message: proto.String(runtimeAbortPreview)},
 		{State: "error", App: "kent", Message: proto.String(llmerrors.NamedConnectionLoginAction(config.ConnectionID(programStatusFixtureConnection)))},
 		{State: "error", App: "kent", Message: proto.String(llmerrors.ProviderVersionRecoveryAction)},
+		{State: "error", App: "kent", Message: proto.String(llmerrors.ConnectionsUnavailableRecoveryAction)},
 		{State: "idle", App: "kent"},
 		{State: "working", App: "kent"},
 		{State: "idle", App: "kent"},
@@ -349,7 +350,7 @@ func programStatusReconnectFeed(view *runtimepb.MainView) ([]ongoingTranscriptEv
 }
 
 func programStatusTranscriptEvent(message *transcriptpb.Message) ongoingTranscriptEvent {
-	return ongoingTranscriptEvent{Kind: ongoingTranscriptEventMessage, Message: message}
+	return prepareTranscriptEvent(message, currentTerminalCapabilities().MarkdownLinks)
 }
 
 const programStatusFixtureConnection = "nightly-dev"
@@ -373,6 +374,8 @@ func programStatusTurnFinishFeed(view *runtimepb.MainView) []ongoingTranscriptEv
 	versionFailure.GetFailure().Reason = &transcriptpb.StepFailure_ProviderFailure{ProviderFailure: &transcriptpb.StepProviderFailure{
 		Reason: transcriptpb.StepProviderFailure_REASON_PROTOCOL_VERSION,
 	}}
+	aggregateFailure := runtimeFailure(turn, nil)
+	aggregateFailure.GetFailure().Reason = &transcriptpb.StepFailure_ConnectionsUnavailable{ConnectionsUnavailable: &emptypb.Empty{}}
 	version := proto.CloneOf(view.Version)
 	version.Sequence++
 	hydrate := programStatusFixtureHydration(view)
@@ -407,7 +410,7 @@ func programStatusTurnFinishFeed(view *runtimepb.MainView) []ongoingTranscriptEv
 	compactionIdle := proto.CloneOf(shellIdle)
 	compactionIdle.Version.Sequence = compaction.Version.Sequence + 1
 	largeFinish := programStatusFinishState(uuid.NewString(), turn, transcriptpb.RunStatus_RUN_STATUS_COMPLETED)
-	largeFinish.FinishDetail = &transcriptpb.StepState_AssistantFinal{AssistantFinal: "**Completed**\n" + strings.Repeat("𐍈", 1200)}
+	largeFinish.FinishDetail = &transcriptpb.StepState_AssistantFinal{AssistantFinal: "<!--" + strings.Repeat("hidden", 1200) + "-->\n\n**Completed**\n" + strings.Repeat("𐍈", 1200)}
 	event := programStatusTranscriptEvent
 	return []ongoingTranscriptEvent{
 		event(hydrate),
@@ -417,8 +420,9 @@ func programStatusTurnFinishFeed(view *runtimepb.MainView) []ongoingTranscriptEv
 			transcriptpb.StepFailure_DISPOSITION_RUNTIME_ABORTED.Enum()))),
 		event(transcriptTestMessage(5, authFailure)),
 		event(transcriptTestMessage(6, versionFailure)),
+		event(transcriptTestMessage(7, aggregateFailure)),
 		{Kind: ongoingTranscriptEventLoss, Err: io.EOF},
-		event(transcriptTestMessage(7, runtimeFailure(turn, nil))),
+		event(transcriptTestMessage(8, runtimeFailure(turn, nil))),
 		{Kind: ongoingTranscriptEventCutover, Reason: &resize},
 		event(reconnect),
 		event(transcriptTestMessage(2, running)),

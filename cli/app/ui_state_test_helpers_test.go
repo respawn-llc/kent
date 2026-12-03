@@ -1,12 +1,37 @@
 package app
 
 import (
+	"context"
+	"core/cli/tui/ongoing"
+	"core/cli/tui/transcriptrender"
 	"core/shared/protoapi"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/google/uuid"
 	"testing"
 )
 
+func startTestSessionTranscriptEvents(ctx context.Context, sessionID string, readHistory sessionTranscriptHistoryReader, subscribe sessionTranscriptSubscriber, observers ...func(*transcriptpb.Message)) ongoingTranscriptEventStream {
+	return startSessionTranscriptEvents(ctx, sessionID, readHistory, subscribe, transcriptrender.MarkdownLinkLabelOnly, observers...)
+}
+
+func (c *ongoingTranscriptController) Accept(message *transcriptpb.Message) (ongoing.Result, tea.Cmd, error) {
+	return c.AcceptEvent(prepareTranscriptEvent(message, transcriptrender.MarkdownLinkLabelOnly))
+}
+
+func (m *uiModel) applyAdmittedTranscriptMessageState(message *transcriptpb.Message, admission runtimeTupleMergeResult) tea.Cmd {
+	return m.applyPreparedTranscriptState(prepareTranscriptEvent(message, m.markdownLinks), admission)
+}
+
+func (m *uiModel) applyTranscriptHydration(hydration *transcriptpb.Hydration, admission runtimeTupleMergeResult) tea.Cmd {
+	prepared := prepareTranscriptEvent(transcriptTestMessage(1, hydration), m.markdownLinks)
+	return m.applyPreparedTranscriptHydration(hydration, admission, prepared.Previews.questions)
+}
+
+func (m *uiModel) reconcileTranscriptPrompts(prompts []*transcriptpb.Prompt) tea.Cmd {
+	prepared := prepareTranscriptEvent(transcriptTestMessage(1, &transcriptpb.Hydration{PendingPrompts: prompts}), m.markdownLinks)
+	return m.askController().reconcileSnapshot(prompts, prepared.Previews.questions)
+}
 func testActiveAsk(m *uiModel) *askEvent {
 	if m == nil {
 		return nil

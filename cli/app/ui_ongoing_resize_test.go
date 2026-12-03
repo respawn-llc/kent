@@ -329,7 +329,7 @@ func TestWindowResizeKeepsControllerLiveFrameSections(t *testing.T) {
 	surface := &ongoingSurfaceSpy{}
 	m := sizedTestUIModel(newProjectedStaticUIModel(
 		WithUIOngoingSurface(nativeSurface)), 40, 10)
-	m.ongoingTranscript = newOngoingTranscriptController(surface, m.ongoingFrameInput, noopOngoingTranscriptRuntimeAdmission, m.applyAdmittedTranscriptMessageState)
+	m.ongoingTranscript = newOngoingTranscriptController(surface, m.ongoingFrameInput, noopOngoingTranscriptRuntimeAdmission, m.applyPreparedTranscriptState)
 	if _, _, err := m.ongoingTranscript.Accept(ongoingHydrationMessage(1)); err != nil {
 		t.Fatalf("accept hydration: %v", err)
 	}

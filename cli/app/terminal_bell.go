@@ -246,6 +246,7 @@ func attentionNotificationApprovalMessage(notification clientui.AttentionNotific
 }
 
 const compactionCompletionNotificationMessage = "Compaction finished"
+const turnCompletionWithoutAnswer = "turn complete"
 
 func (h *bellHooks) OnUserCompactionCompleted() {
 	if h == nil {
@@ -255,14 +256,10 @@ func (h *bellHooks) OnUserCompactionCompleted() {
 }
 
 func turnCompletionNotificationMessage(assistantContent string) string {
-	return turnCompletionPreview(assistantContent, currentTerminalCapabilities().MarkdownLinks)
-}
-
-func turnCompletionPreview(assistantContent string, links transcriptrender.MarkdownLinkPresentation) string {
-	if preview := notificationMarkdownPreview(assistantContent, links); preview != "" {
+	if preview := notificationMarkdownPreview(assistantContent, currentTerminalCapabilities().MarkdownLinks); preview != "" {
 		return preview
 	}
-	return "turn complete"
+	return turnCompletionWithoutAnswer
 }
 
 func notificationMarkdownPreview(

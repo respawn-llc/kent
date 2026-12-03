@@ -51,6 +51,7 @@ func (m *uiModel) applyNewSessionActionDone(msg newSessionActionDoneMsg) tea.Cmd
 		m.resetPendingWorkRefreshScope(m.presentationTarget.(uiKnownSessionTarget).id)
 		m.reconcileMissingPromptRecoveryScope()
 		m.engine = nil
+		m.sessionRuntime = nil
 		m.runtimeActivityProjection = nil
 		m.runtimeLifecycle.Run = clientui.IdleRunLifecycle()
 		m.sessionExecutionTarget = nil
@@ -141,6 +142,7 @@ func (m *uiModel) installSessionObservation(wiring *runtimeWiring, plan sessionL
 		}
 	}
 	m.engine = wiring.runtimeClient
+	m.sessionRuntime = wiring.runtimeClient
 	m.bindRuntimeConnectionObserver()
 	m.eventDispatcher = wiring.eventDispatcher
 	m.eventDispatcher.lifecycleHookIssues = wiring.lifecycleHookIssues
@@ -164,8 +166,8 @@ func (m *uiModel) installSessionObservation(wiring *runtimeWiring, plan sessionL
 	}
 	m.terminalFocus = wiring.terminalFocus
 	m.statusConfig = plan.StatusConfig
-	client := wiring.runtimeClient.(*sessionRuntimeClient)
-	m.ongoingTranscript = newOngoingTranscriptController(m.ongoingSurface, m.ongoingFrameInput, client.admitTranscriptMessageState, m.applyAdmittedTranscriptMessageState)
+	client := wiring.runtimeClient
+	m.ongoingTranscript = newOngoingTranscriptController(m.ongoingSurface, m.ongoingFrameInput, client.admitTranscriptMessageState, m.applyPreparedTranscriptState)
 	// The replacement controller starts owned. Sync it to the current terminal
 	// before the transcript wait starts, or a fast history page is painted at
 	// the fallback size and the first real WindowSize erases it.

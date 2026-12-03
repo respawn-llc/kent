@@ -59,6 +59,25 @@ func TestTranscriptFinishProjectsNamedDispatchMissingCredentials(t *testing.T) {
 	if events[0].GetStepState().GetFailure().GetAuthenticationRequired() == nil {
 		t.Fatalf("unnamed dispatch auth failure = %v", events[0].GetStepState().GetFailure())
 	}
+	event.RunState.Failure = auth.ErrAuthNotConfigured
+	events, err = TranscriptMessagesFromRuntimeEventChecked(event, nil)
+	if err != nil || len(events) != 1 || events[0].GetStepState().GetFailure().GetAuthenticationRequired() == nil {
+		t.Fatalf("bare missing credentials = %v, %v", events, err)
+	}
+	for _, causes := range [][]error{nil, {&llmerrors.ProviderAPIError{Code: llmerrors.UnifiedErrorCodeAuthentication}}} {
+		event.RunState.Failure = &llmerrors.ConnectionsUnavailableError{
+			Members: []llmerrors.UnavailableConnection{{ID: connection}},
+			Causes:  causes,
+		}
+		events, err = TranscriptMessagesFromRuntimeEventChecked(event, nil)
+		if err != nil || len(events) != 1 {
+			t.Fatalf("aggregate finish = %v, %v", events, err)
+		}
+		failure := events[0].GetStepState().GetFailure()
+		if failure.GetConnectionsUnavailable() == nil || protoapi.Validate(failure) != nil {
+			t.Fatalf("expected only the validated aggregate reason, got %v", failure)
+		}
+	}
 }
 
 func TestTranscriptAgentTurnClassificationIsFinishOnly(t *testing.T) {

@@ -29,7 +29,7 @@ type ongoingFrameProvider func() ongoing.FrameInput
 
 type ongoingTranscriptRuntimeAdmission func(*transcriptpb.Message) (runtimeTupleMergeResult, error)
 
-type ongoingTranscriptAdmittedStateObserver func(*transcriptpb.Message, runtimeTupleMergeResult) tea.Cmd
+type ongoingTranscriptAdmittedStateObserver func(ongoingTranscriptEvent, runtimeTupleMergeResult) tea.Cmd
 
 type ongoingTranscriptController struct {
 	surface             ongoingTranscriptSurface
@@ -72,7 +72,8 @@ func newOngoingTranscriptController(
 	}
 }
 
-func (c *ongoingTranscriptController) Accept(message *transcriptpb.Message) (ongoing.Result, tea.Cmd, error) {
+func (c *ongoingTranscriptController) AcceptEvent(event ongoingTranscriptEvent) (ongoing.Result, tea.Cmd, error) {
+	message := event.Message
 	if result, ok := c.classifyDelivery(message); ok {
 		c.requestScratchRehydration()
 		return result, nil, nil
@@ -83,7 +84,7 @@ func (c *ongoingTranscriptController) Accept(message *transcriptpb.Message) (ong
 	}
 	c.commitDelivery(message)
 	stateChanged := c.applyState(message)
-	stateCmd := c.stateObserver(message, admission)
+	stateCmd := c.stateObserver(event, admission)
 	message = c.initialHydrationAfterHistory(message)
 	if !c.normalOwned {
 		if !isAppOwnedOngoingMessage(message.Event) {

@@ -41,9 +41,9 @@ func (m *uiModel) cutoverReplacementObservation() tea.Cmd {
 	}
 	replacement := state.replacement
 	replacement.cutover = true
-	if version := replacement.dormantVersion; version != nil {
-		canonical := m.cachedRuntimeMainView()
-		if m.isDormantSessionView(canonical) && protoapi.ReadModelVersionsEqual(version, canonical.Version) {
+	if version := replacement.dormantVersion; version != nil && m.sessionRuntime != nil {
+		canonical, ok := m.sessionRuntime.cachedMainView()
+		if ok && m.isDormantSessionView(canonical) && protoapi.ReadModelVersionsEqual(version, canonical.Version) {
 			m.offerDormantBaseline(replacement, canonical.Version)
 			return nil
 		}

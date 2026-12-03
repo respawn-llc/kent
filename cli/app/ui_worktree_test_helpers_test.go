@@ -144,7 +144,7 @@ func (c *worktreeCommandTestClient) consumeReconnectFailure(kind string) bool {
 
 func newWorktreeTestRuntimeClient(sessionID string) *sessionRuntimeClient {
 	reads := &countingSessionViewClient{view: &runtimepb.MainView{Session: &runtimepb.SessionView{SessionId: sessionID}}}
-	return newUIRuntimeClientWithReads(sessionID, reads).(*sessionRuntimeClient)
+	return newUIRuntimeClientWithReads(sessionID, reads)
 }
 
 func newWorktreeTestModel(t *testing.T, client *worktreeCommandTestClient, opts ...UIOption) *uiModel {

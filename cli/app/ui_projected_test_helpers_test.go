@@ -101,6 +101,7 @@ func waitForTestCondition(t *testing.T, timeout time.Duration, label string, con
 
 func newProjectedTestUIModel(runtimeClient clientui.RuntimeClient, opts ...UIOption) *uiModel {
 	model := NewProjectedUIModel(runtimeClient, opts...).(*uiModel)
+	model.sessionRuntime, _ = runtimeClient.(*sessionRuntimeClient)
 	services := &runtimeControlFakeClient{}
 	model.chatMutations = services
 	model.sessionControls = services
@@ -338,7 +339,7 @@ func newProjectedAuthorityRuntime(
 		}
 	})
 	reads := sessionview.NewService(persistence, activity, nil, nil)
-	runtimeClient := newUIRuntimeClientWithReads(sessionID.String(), reads).(*sessionRuntimeClient)
+	runtimeClient := newUIRuntimeClientWithReads(sessionID.String(), reads)
 	snapshot, err := activity.RuntimeReadModelFeedSnapshot(context.Background(), sessionID.String())
 	if err != nil {
 		t.Fatalf("projected runtime snapshot: %v", err)
@@ -366,7 +367,7 @@ func newProjectedAuthorityRuntime(
 }
 
 func newTestSessionRuntimeClient(reads apicontract.SessionViewService) *sessionRuntimeClient {
-	return newUIRuntimeClientWithReads(detailTestSessionID, reads).(*sessionRuntimeClient)
+	return newUIRuntimeClientWithReads(detailTestSessionID, reads)
 }
 
 func testQuestionPrompt(id, question string, suggestions ...string) *transcriptpb.Prompt {

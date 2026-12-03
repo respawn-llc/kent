@@ -304,12 +304,12 @@ func newPTYCheckpointOngoingModel(t *testing.T, writer *analyzer.Writer) *uiMode
 	surface := ongoing.NewSurface(writer)
 	model := sizedTestUIModel(newProjectedStaticUIModel(
 		WithUIOngoingSurface(surface)), 40, 10)
-	runtimeClient := newUIRuntimeClientWithReads(ongoingTestSessionID().String(), &countingSessionViewClient{}).(*sessionRuntimeClient)
+	runtimeClient := newUIRuntimeClientWithReads(ongoingTestSessionID().String(), &countingSessionViewClient{})
 	model.ongoingTranscript = newOngoingTranscriptController(
 		surface,
 		model.ongoingFrameInput,
 		runtimeClient.admitTranscriptMessageState,
-		model.applyAdmittedTranscriptMessageState)
+		model.applyPreparedTranscriptState)
 	if _, _, err := model.ongoingTranscript.Accept(ongoingHydrationMessage(1)); err != nil {
 		t.Fatalf("accept initial hydration: %v", err)
 	}

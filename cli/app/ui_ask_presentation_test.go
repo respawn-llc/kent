@@ -556,7 +556,7 @@ func TestAskIncomingAssistantOverflowPromotesBeforePainting(t *testing.T) {
 	model := sizedTestUIModel(newProjectedStaticUIModel(WithUIOngoingSurface(surface)), 80, 11)
 	model.ongoingTranscript = newOngoingTranscriptController(surface, model.ongoingFrameInput,
 		func(*transcriptpb.Message) (runtimeTupleMergeResult, error) { return runtimeTupleMergeResult{}, nil },
-		model.applyAdmittedTranscriptMessageState)
+		model.applyPreparedTranscriptState)
 	if _, _, err := model.ongoingTranscript.Accept(ongoingHydrationMessage(1)); err != nil {
 		t.Fatal(err)
 	}
@@ -612,7 +612,7 @@ func TestAskDeferredReturnMeasuresQueuedAssistantBeforeRestoringOwnership(t *tes
 			model := sizedTestUIModel(newProjectedStaticUIModel(WithUIOngoingSurface(surface)), 80, 10)
 			model.ongoingTranscript = newOngoingTranscriptController(surface, model.ongoingFrameInput,
 				func(*transcriptpb.Message) (runtimeTupleMergeResult, error) { return runtimeTupleMergeResult{}, nil },
-				model.applyAdmittedTranscriptMessageState)
+				model.applyPreparedTranscriptState)
 			if _, _, err := model.ongoingTranscript.Accept(ongoingHydrationMessage(1)); err != nil {
 				t.Fatal(err)
 			}

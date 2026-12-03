@@ -64,6 +64,7 @@ func (c uiAskController) acceptEvent(evt askEvent) tea.Cmd {
 	incomingToolCallID := strings.TrimSpace(transcriptPromptToolCallID(evt.prompt))
 	if m.ask.hasCurrent() && strings.TrimSpace(transcriptPromptToolCallID(m.ask.current.prompt)) == incomingToolCallID {
 		m.ask.current.prompt = evt.prompt
+		m.ask.current.statusPreview = evt.statusPreview
 		return m.scheduleCurrentQuestionProjection()
 	}
 	if !m.ask.hasCurrent() {
@@ -100,7 +101,7 @@ func (c uiAskController) resolvePrompt(toolCallID string) tea.Cmd {
 	return c.advancePromptHead()
 }
 
-func (c uiAskController) reconcileSnapshot(prompts []*transcriptpb.Prompt) tea.Cmd {
+func (c uiAskController) reconcileSnapshot(prompts []*transcriptpb.Prompt, previews map[string]string) tea.Cmd {
 	m := c.model
 	m.ask.queue = nil
 	if len(prompts) == 0 && !m.ask.hasCurrent() {
@@ -108,6 +109,7 @@ func (c uiAskController) reconcileSnapshot(prompts []*transcriptpb.Prompt) tea.C
 	}
 	eventAt := func(prompt *transcriptpb.Prompt) askEvent {
 		event := m.transcriptPromptEvent(prompt)
+		event.statusPreview = previews[event.toolCallID()]
 		event.origin = promptDeliveryHydration
 		return event
 	}

@@ -938,6 +938,7 @@ message StepFailure {
     google.protobuf.Empty authentication_required = 3;
     StepProviderFailure provider_failure = 4;
     StepProviderSelectionFailure provider_selection = 5;
+    google.protobuf.Empty connections_unavailable = 8;
   }
   enum Disposition {
     DISPOSITION_UNSPECIFIED = 0;

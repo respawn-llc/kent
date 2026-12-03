@@ -71,7 +71,7 @@ func prepareSharedRuntimeWiring(
 	if err != nil {
 		return nil, nil, err
 	}
-	runtimeClient := newUIRuntimeClientWithReads(plan.SessionID, clients.SessionViews).(*sessionRuntimeClient)
+	runtimeClient := newUIRuntimeClientWithReads(plan.SessionID, clients.SessionViews)
 	terminalFocus := newTerminalFocusState()
 	initialLifecycleContext := lifecyclecontract.Context{}
 	if len(plan.ClientLifecycleCommand) > 0 {
@@ -91,10 +91,11 @@ func prepareSharedRuntimeWiring(
 		return clients.SessionTranscript.SubscribeSessionTranscript(ctx, req)
 	}
 	var transcriptStream ongoingTranscriptEventStream
+	links := currentTerminalCapabilities().MarkdownLinks
 	if lifecycleProxy != nil {
-		transcriptStream = startSessionTranscriptEvents(ctx, plan.SessionID, clients.SessionViews.GetSessionTranscriptPage, subscribeTranscript, lifecycleProxy.AcceptTranscript)
+		transcriptStream = startSessionTranscriptEvents(ctx, plan.SessionID, clients.SessionViews.GetSessionTranscriptPage, subscribeTranscript, links, lifecycleProxy.AcceptTranscript)
 	} else {
-		transcriptStream = startSessionTranscriptEvents(ctx, plan.SessionID, clients.SessionViews.GetSessionTranscriptPage, subscribeTranscript)
+		transcriptStream = startSessionTranscriptEvents(ctx, plan.SessionID, clients.SessionViews.GetSessionTranscriptPage, subscribeTranscript, links)
 	}
 	transcriptEvents := transcriptStream.Events
 	eventDispatcher := newUIEventDispatcher(transcriptEvents)

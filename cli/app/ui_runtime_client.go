@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"core/shared/apicontract"
-	"core/shared/clientui"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	sessionpb "core/shared/protoapi/gen/kent/api/session"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
@@ -36,7 +35,7 @@ type sessionRuntimeClient struct {
 func newUIRuntimeClientWithReads(
 	sessionID string,
 	reads apicontract.SessionViewService,
-) clientui.RuntimeClient {
+) *sessionRuntimeClient {
 	if reads == nil {
 		return nil
 	}

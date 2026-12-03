@@ -32,7 +32,7 @@ const (
 
 const approvalWaitPreview = "Waits for approval"
 
-func programStatusSourcePrefix(text string) string {
+func boundProgramStatusMessage(text string) string {
 	const limit = 2048
 	if len(text) <= limit {
 		return text
@@ -50,7 +50,6 @@ type uiTurnPresentation struct {
 	message        *string
 	finishedStepID *string
 	owningTurnID   *string
-	questionSource *string
 }
 
 type programStatusEmitter struct {
@@ -106,7 +105,7 @@ func (e *programStatusEmitter) write(report uiTurnPresentation, force bool) erro
 		}
 	}
 	if report.message != nil {
-		message := programStatusSourcePrefix(terminalNotificationSingleLine(*report.message))
+		message := boundProgramStatusMessage(terminalNotificationSingleLine(*report.message))
 		if message != "" {
 			frame += ":msg=" + base64.StdEncoding.EncodeToString([]byte(message))
 		}
@@ -146,11 +145,12 @@ func (m *uiModel) reconcileTurnBaseline() tea.Cmd {
 	case replacementDormantTurnBaseline:
 		m.dormantTurnBaseline = admittedDormantTurnBaseline
 		m.finishOngoingRehydration()
-		cmd := m.reconcileTranscriptPrompts(nil)
+		cmd := m.askController().reconcileSnapshot(nil, nil)
 		m.setTurnStatus(uiTurnPresentation{state: uiTurnIdle}, true)
 		return m.batchWithNativeOngoingRepaint(cmd)
 	case initialDormantTurnBaseline:
-		if m.terminalGeometry.canRenderOwnedFrame() {
+		if m.nativeOngoingSurfaceActive() ||
+			(m.surface() == uiSurfaceTranscriptDetail && m.terminalGeometry.canRenderOwnedFrame()) {
 			m.dormantTurnBaseline = noDormantTurnBaseline
 			m.setTurnStatus(uiTurnPresentation{state: uiTurnIdle}, false)
 		}
@@ -211,20 +211,14 @@ func (m *uiModel) applyTurnOverlay(turnStepID *string, baseline, semantic bool) 
 	if m.ask.hasCurrent() && (finishedStepID == nil || transcriptPromptStepID(m.ask.current.prompt) != *finishedStepID) {
 		prompt := m.ask.current.prompt
 		kind := uiTurnQuestion
-		var message, source *string
+		var message *string
 		if transcriptPromptIsApproval(prompt) {
 			kind = uiTurnApproval
 			message = textutil.Value(approvalWaitPreview)
 		} else {
-			input := programStatusSourcePrefix(transcriptPromptQuestion(prompt))
-			source = &input
-			if current != nil && textutil.EqualOptional(source, current.questionSource) {
-				message = current.message
-			} else {
-				message = textutil.OptionalExactString(notificationMarkdownPreview(input, m.markdownLinks))
-			}
+			message = textutil.OptionalExactString(m.ask.current.statusPreview)
 		}
-		m.setTurnStatus(uiTurnPresentation{state: uiTurnBlocked, kind: &kind, message: message, owningTurnID: turnStepID, questionSource: source}, semantic)
+		m.setTurnStatus(uiTurnPresentation{state: uiTurnBlocked, kind: &kind, message: message, owningTurnID: turnStepID}, semantic)
 		return
 	}
 	if finishedStepID != nil && (turnStepID == nil || *turnStepID == *finishedStepID) {
@@ -245,7 +239,7 @@ func (m *uiModel) owningTurnID() *string {
 	return m.turnStatus.owningTurnID
 }
 
-func (m *uiModel) applyTurnFinish(step *transcriptpb.StepState) {
+func (m *uiModel) applyTurnFinish(step *transcriptpb.StepState, finalPreview *string) {
 	if step.Lifecycle != transcriptpb.StepLifecycle_STEP_LIFECYCLE_FINISHED {
 		return
 	}
@@ -258,7 +252,11 @@ func (m *uiModel) applyTurnFinish(step *transcriptpb.StepState) {
 	switch step.Status {
 	case transcriptpb.RunStatus_RUN_STATUS_COMPLETED:
 		report.state = uiTurnDone
-		report.message = textutil.OptionalExactString(turnCompletionPreview(programStatusSourcePrefix(step.GetAssistantFinal()), m.markdownLinks))
+		if _, ok := step.FinishDetail.(*transcriptpb.StepState_AssistantFinal); !ok {
+			report.message = textutil.Value(turnCompletionWithoutAnswer)
+		} else if finalPreview != nil {
+			report.message = textutil.OptionalExactString(*finalPreview)
+		}
 	case transcriptpb.RunStatus_RUN_STATUS_INTERRUPTED:
 		report.state = uiTurnIdle
 	case transcriptpb.RunStatus_RUN_STATUS_FAILED:

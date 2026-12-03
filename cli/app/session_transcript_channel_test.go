@@ -10,14 +10,46 @@ import (
 	"io"
 	"net"
 	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
 
+func TestTranscriptWorkerPreparesVisibleQuestionAndFinalBeforeDelivery(t *testing.T) {
+	comment := "<!--" + strings.Repeat("hidden", 1200) + "-->\n\n"
+	question := testQuestionPrompt("prepared", comment+"**Question**\n\n𐍈")
+	finish := programStatusFinishState(ongoingTestStepID().String(),
+		runtimeTupleTestRunningActivity().ActiveStep.ActiveKind, transcriptpb.RunStatus_RUN_STATUS_COMPLETED)
+	final := comment + "**Answer**\n\n𐍈"
+	finish.FinishDetail = &transcriptpb.StepState_AssistantFinal{AssistantFinal: final}
+	empty := programStatusFinishState(ongoingTestStepID().String(),
+		finish.ActiveKind, transcriptpb.RunStatus_RUN_STATUS_COMPLETED)
+	empty.FinishDetail = &transcriptpb.StepState_AssistantFinal{AssistantFinal: comment}
+	sub := &recordingTranscriptSubscriber{subs: []*scriptedTranscriptSubscription{{messages: []*transcriptpb.Message{
+		transcriptTestMessage(1, &transcriptpb.Hydration{PendingPrompts: []*transcriptpb.Prompt{question}}),
+		transcriptTestMessage(2, finish), transcriptTestMessage(3, empty),
+	}}}}
+	stream := startTestSessionTranscriptEvents(t.Context(), "session-1", newTranscriptHistoryReader(t), sub.SubscribeSessionTranscript)
+	defer stream.Stop()
+	expectTranscriptHistory(t, stream.Events)
+	hydration := nextTranscriptEvent(t, stream.Events)
+	if hydration.Previews.questions["prepared"] != "Question 𐍈" {
+		t.Fatalf("prepared preview: %+v", hydration.Previews.questions)
+	}
+	result := nextTranscriptEvent(t, stream.Events)
+	if result.Previews.final == nil || *result.Previews.final != "Answer 𐍈" || result.Message.GetEvent().GetStepState().GetAssistantFinal() != final {
+		t.Fatal("ordered finish did not preserve both the preview and the full answer")
+	}
+	invisible := nextTranscriptEvent(t, stream.Events)
+	if invisible.Previews.final == nil || *invisible.Previews.final != "" {
+		t.Fatal("present but invisible Markdown was not distinguished from a missing answer")
+	}
+}
+
 func TestTranscriptProtocolMismatchSurfacesOnceWithoutRetry(t *testing.T) {
 	mismatch := &client.ProtocolVersionMismatchError{}
-	stream := startSessionTranscriptEvents(t.Context(), "session-1",
+	stream := startTestSessionTranscriptEvents(t.Context(), "session-1",
 		newTranscriptHistoryReader(t),
 		func(context.Context, *transcriptpb.SubscribeRequest) (serverapi.TranscriptSubscription, error) {
 			return nil, mismatch
@@ -45,7 +77,7 @@ func TestStartSessionTranscriptEventsWaitsForExplicitRehydrationAfterLoss(t *tes
 				messages: []*transcriptpb.Message{ongoingHydrationMessage(1)},
 				err:      serverapi.ErrStreamGap},
 			{messages: []*transcriptpb.Message{ongoingHydrationMessage(1)}}}}
-	stream := startSessionTranscriptEvents(context.Background(), "session-1", newTranscriptHistoryReader(t), subscriber.SubscribeSessionTranscript)
+	stream := startTestSessionTranscriptEvents(context.Background(), "session-1", newTranscriptHistoryReader(t), subscriber.SubscribeSessionTranscript)
 	defer stream.Stop()
 	expectTranscriptHistory(t, stream.Events)
 
@@ -78,7 +110,7 @@ func TestStartSessionTranscriptEventsWaitsForExplicitRehydrationAfterLoss(t *tes
 
 func TestStartSessionTranscriptEventsLocalCancelClosesChannel(t *testing.T) {
 	subscriber := &recordingTranscriptSubscriber{subs: []*scriptedTranscriptSubscription{{}}}
-	stream := startSessionTranscriptEvents(context.Background(), "session-1", newTranscriptHistoryReader(t), subscriber.SubscribeSessionTranscript)
+	stream := startTestSessionTranscriptEvents(context.Background(), "session-1", newTranscriptHistoryReader(t), subscriber.SubscribeSessionTranscript)
 	expectTranscriptHistory(t, stream.Events)
 
 	stream.Stop()
@@ -98,7 +130,7 @@ func TestStartSessionTranscriptEventsReopensOnLocalRehydrationRequest(t *testing
 		subs: []*scriptedTranscriptSubscription{
 			{messages: []*transcriptpb.Message{ongoingHydrationMessage(1)}},
 			{messages: []*transcriptpb.Message{ongoingHydrationMessage(1)}}}}
-	stream := startSessionTranscriptEvents(context.Background(), "session-1", newTranscriptHistoryReader(t), subscriber.SubscribeSessionTranscript)
+	stream := startTestSessionTranscriptEvents(context.Background(), "session-1", newTranscriptHistoryReader(t), subscriber.SubscribeSessionTranscript)
 	defer stream.Stop()
 	expectTranscriptHistory(t, stream.Events)
 
@@ -125,7 +157,7 @@ func TestStartSessionTranscriptEventsReopensOnLocalRehydrationRequest(t *testing
 
 func TestStartSessionTranscriptEventsSurfacesSubscriptionOpenFailure(t *testing.T) {
 	subscribeErr := errors.New("canonical hydration is invalid")
-	stream := startSessionTranscriptEvents(
+	stream := startTestSessionTranscriptEvents(
 		context.Background(),
 		"session-1",
 		newTranscriptHistoryReader(t),
@@ -160,7 +192,7 @@ func TestStartSessionTranscriptEventsRetriesTransportFailureUntilServerReturns(t
 	var historyReads atomic.Int32
 	readHistory := newTranscriptHistoryReader(t)
 	connectionFailure := errors.Join(serverapi.ErrStreamFailed, io.EOF)
-	stream := startSessionTranscriptEvents(
+	stream := startTestSessionTranscriptEvents(
 		context.Background(),
 		"session-1",
 		func(ctx context.Context, req *transcriptpb.PageRequest) (*transcriptpb.PageSuccess, error) {
@@ -210,7 +242,7 @@ func TestStartSessionTranscriptEventsRetriesTransportFailureUntilServerReturns(t
 
 func TestStartSessionTranscriptEventsDeliversHistoryWhileSubscriptionWaits(t *testing.T) {
 	subscribing := make(chan struct{})
-	stream := startSessionTranscriptEvents(t.Context(), "session-1", newTranscriptHistoryReader(t),
+	stream := startTestSessionTranscriptEvents(t.Context(), "session-1", newTranscriptHistoryReader(t),
 		func(ctx context.Context, _ *transcriptpb.SubscribeRequest) (serverapi.TranscriptSubscription, error) {
 			close(subscribing)
 			<-ctx.Done()
@@ -230,7 +262,7 @@ func TestStartSessionTranscriptEventsReadsHistoryBeforeSubscribing(t *testing.T)
 	releaseHistory := make(chan struct{})
 	subscribing := make(chan struct{})
 	reader := newTranscriptHistoryReader(t)
-	stream := startSessionTranscriptEvents(t.Context(), "session-1",
+	stream := startTestSessionTranscriptEvents(t.Context(), "session-1",
 		func(ctx context.Context, req *transcriptpb.PageRequest) (*transcriptpb.PageSuccess, error) {
 			close(historyStarted)
 			select {
@@ -279,7 +311,7 @@ func TestStartSessionTranscriptEventsHistoryFailureStillSubscribes(t *testing.T)
 		{name: "missing response"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			stream := startSessionTranscriptEvents(t.Context(), "session-1",
+			stream := startTestSessionTranscriptEvents(t.Context(), "session-1",
 				func(context.Context, *transcriptpb.PageRequest) (*transcriptpb.PageSuccess, error) {
 					return test.response, test.err
 				},
@@ -304,7 +336,7 @@ func TestStartSessionTranscriptEventsHistoryFailureStillSubscribes(t *testing.T)
 func TestStartSessionTranscriptEventsCancelStopsHistoryWithoutSubscribing(t *testing.T) {
 	historyStarted := make(chan struct{})
 	var subscriptions atomic.Int32
-	stream := startSessionTranscriptEvents(t.Context(), "session-1",
+	stream := startTestSessionTranscriptEvents(t.Context(), "session-1",
 		func(ctx context.Context, _ *transcriptpb.PageRequest) (*transcriptpb.PageSuccess, error) {
 			close(historyStarted)
 			<-ctx.Done()

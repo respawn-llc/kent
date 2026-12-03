@@ -8,35 +8,24 @@ import (
 
 	"core/cli/app/internal/runtimeattach"
 	"core/cli/tui"
-	"core/shared/clientui"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-type runtimeMainViewCandidateClient interface {
-	fetchMainView() (*runtimepb.MainView, error)
-}
-
-func readMainViewCandidate(client clientui.RuntimeClient) (*runtimepb.MainView, error) {
-	if candidate, ok := client.(runtimeMainViewCandidateClient); ok {
-		return candidate.fetchMainView()
-	}
-	return client.RefreshMainView()
-}
-
 func (m *uiModel) readReplacementDormancy(replacement *ongoingReplacementObservation) tea.Cmd {
-	if !m.hasRuntimeClient() {
+	client, scope := m.sessionRuntime, m.observationScope
+	if client == nil {
 		return nil
 	}
-	client, scope := m.runtimeClient(), m.observationScope
+	dispatchVersion := client.activityVersion()
 	return func() tea.Msg {
-		view, err := readMainViewCandidate(client)
-		return runtimeDormancyReadMsg{scope: scope, replacement: replacement, view: view, err: err}
+		view, err := client.fetchMainView()
+		return runtimeDormancyReadMsg{scope: scope, replacement: replacement, dispatchVersion: dispatchVersion, view: view, err: err}
 	}
 }
 
 func (m *uiModel) startRuntimeMainViewRefresh() tea.Cmd {
-	if m == nil || !m.hasRuntimeClient() {
+	if m == nil || m.sessionRuntime == nil {
 		return nil
 	}
 	if m.runtimeMainViewBusy {
@@ -46,10 +35,10 @@ func (m *uiModel) startRuntimeMainViewRefresh() tea.Cmd {
 	m.runtimeMainViewToken++
 	token := m.runtimeMainViewToken
 	scope, replacement := m.observationScope, m.ongoingRehydration.replacement
-	client := m.runtimeClient()
+	client := m.sessionRuntime
 	m.runtimeMainViewBusy = true
 	return func() tea.Msg {
-		view, err := readMainViewCandidate(client)
+		view, err := client.fetchMainView()
 		return runtimeMainViewRefreshedMsg{
 			token: token, scope: scope, replacement: replacement, view: view, err: err,
 		}
@@ -68,7 +57,7 @@ func (m *uiModel) drainPendingRuntimeMainViewRefresh() tea.Cmd {
 }
 
 func (m *uiModel) handleRuntimeMainViewRefreshed(msg runtimeMainViewRefreshedMsg) tea.Cmd {
-	if m == nil || msg.token != m.runtimeMainViewToken || !m.isCurrentObservation(msg.scope) {
+	if m == nil || m.sessionRuntime == nil || msg.token != m.runtimeMainViewToken || !m.isCurrentObservation(msg.scope) {
 		return nil
 	}
 	m.runtimeMainViewBusy = false
@@ -82,13 +71,10 @@ func (m *uiModel) handleRuntimeMainViewRefreshed(msg runtimeMainViewRefreshedMsg
 		}
 		return tea.Batch(m.drainPendingRuntimeMainViewRefresh(), m.runtimeMainViewErrorNotice(msg.err))
 	}
-	canonical := msg.view
-	if client, ok := m.runtimeClient().(*sessionRuntimeClient); ok {
-		canonical = client.mergeMainViewCandidate(
-			msg.view,
-			runtimeTupleIngressAuthoritativeSnapshot,
-		).view
+	if msg.view.GetSession().GetSessionId() != m.currentRuntimeSessionID() {
+		return m.drainPendingRuntimeMainViewRefresh()
 	}
+	canonical := m.sessionRuntime.mergeMainViewCandidate(msg.view, runtimeTupleIngressAuthoritativeSnapshot).view
 	applyCmd := m.applyRuntimeMainViewState(canonical)
 	if runtimeTupleMatchesView(runtimeTupleFromMainView(msg.view), canonical) &&
 		canonical.GetSession().GetSessionId() == m.currentRuntimeSessionID() {
@@ -119,7 +105,7 @@ func (m *uiModel) isDormantSessionView(view *runtimepb.MainView) bool {
 }
 
 func (m *uiModel) handleReplacementDormancy(msg runtimeDormancyReadMsg) tea.Cmd {
-	if !m.isCurrentObservation(msg.scope) {
+	if m.sessionRuntime == nil || !m.isCurrentObservation(msg.scope) {
 		return nil
 	}
 	m.observeRuntimeRequestResult(msg.err)
@@ -132,12 +118,8 @@ func (m *uiModel) handleReplacementDormancy(msg runtimeDormancyReadMsg) tea.Cmd 
 	if msg.replacement != m.ongoingRehydration.replacement || !m.isDormantSessionView(msg.view) {
 		return nil
 	}
-	candidate := runtimeTupleFromMainView(msg.view)
-	canonical := msg.view
-	if client, ok := m.runtimeClient().(*sessionRuntimeClient); ok {
-		canonical = client.mergeRuntimeTuple(candidate, runtimeTupleIngressAuthoritativeSnapshot).view
-	}
-	if !runtimeTupleMatchesView(candidate, canonical) {
+	canonical := m.sessionRuntime.admitDormantActivity(runtimeTupleFromMainView(msg.view), msg.dispatchVersion)
+	if canonical == nil {
 		return nil
 	}
 	m.offerDormantBaseline(msg.replacement, canonical.Version)

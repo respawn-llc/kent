@@ -112,7 +112,8 @@ func TestOngoingTranscriptControllerLeavesUserMessageFlushPresentationToStateObs
 		surface,
 		ongoingTestFrameProvider,
 		noopOngoingTranscriptRuntimeAdmission,
-		func(message *transcriptpb.Message, _ runtimeTupleMergeResult) tea.Cmd {
+		func(event ongoingTranscriptEvent, _ runtimeTupleMergeResult) tea.Cmd {
+			message := event.Message
 			observed = append(observed, reflect.TypeOf(message.Event.Payload))
 			return nil
 		})
@@ -374,7 +375,7 @@ func newNoopOngoingTranscriptController(surface ongoingTranscriptSurface, frameP
 		surface,
 		frameProvider,
 		noopOngoingTranscriptRuntimeAdmission,
-		func(*transcriptpb.Message, runtimeTupleMergeResult) tea.Cmd {
+		func(ongoingTranscriptEvent, runtimeTupleMergeResult) tea.Cmd {
 			return nil
 		})
 }
