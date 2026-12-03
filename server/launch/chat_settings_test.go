@@ -231,7 +231,7 @@ func TestPrepareChatAgentCatalogProjectsChoicesAndPreservesNamedAgents(t *testin
 			AgentCallable: false,
 		},
 	}
-	catalog, err := PrepareChatAgentCatalog(testsetup.ProgrammaticConfig(t, settings), true, serverapi.RunPromptOverrides{})
+	catalog, err := PrepareChatAgentCatalog(testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow), true, serverapi.RunPromptOverrides{})
 	if err != nil {
 		t.Fatalf("PrepareChatAgentCatalog: %v", err)
 	}
@@ -251,7 +251,7 @@ func TestPrepareChatAgentCatalogProjectsChoicesAndPreservesNamedAgents(t *testin
 			"thinking_level": {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "thinking_level"}},
 		},
 	}
-	_, err = PrepareChatAgentCatalog(testsetup.ProgrammaticConfig(t, settings), true, serverapi.RunPromptOverrides{})
+	_, err = PrepareChatAgentCatalog(testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow), true, serverapi.RunPromptOverrides{})
 	var typed *serverapi.ChatSettingsAgentPreparationError
 	if !errors.As(err, &typed) ||
 		typed.Agent != "broken" ||

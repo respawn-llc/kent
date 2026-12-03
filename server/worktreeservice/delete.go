@@ -11,6 +11,7 @@ import (
 
 	"core/server/metadata"
 	"core/server/operation"
+	"core/shared/config"
 	"core/shared/protoapi"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/worktreecontract"
@@ -230,10 +231,22 @@ func (s *Service) checkDeleteTargetActivity(
 }
 
 func (s *Service) checkDeleteBackgroundProcesses(worktreeRoot *string) error {
-	if worktreeRoot != nil {
-		if processBlockers := s.backgroundProcessBlockers(*worktreeRoot); len(processBlockers) > 0 {
-			return errors.Join(worktreecontract.ErrWorktreeBlocked, fmt.Errorf("worktree has active background processes: %s", strings.Join(processBlockers, ", ")))
+	if worktreeRoot == nil || s.processes == nil {
+		return nil
+	}
+	canonicalTarget, err := config.CanonicalWorkspaceRoot(*worktreeRoot)
+	if err != nil {
+		return errors.Join(worktreecontract.ErrWorktreeBlocked, err)
+	}
+	var blockers []*worktreepb.BlockingShell
+	for _, entry := range s.processes.RunningProcesses() {
+		candidate, err := config.CanonicalWorkspaceRoot(entry.Workdir)
+		if err == nil && sameOrDescendantPath(canonicalTarget, candidate) {
+			blockers = append(blockers, &worktreepb.BlockingShell{Id: entry.ID, Command: entry.Command})
 		}
+	}
+	if len(blockers) > 0 {
+		return &worktreecontract.BlockedError{Details: &worktreepb.BlockedDetails{RunningShells: blockers}}
 	}
 	return nil
 }

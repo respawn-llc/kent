@@ -32,7 +32,7 @@ func TestSelectedPendingInputTriggersCompactionBeforeCommit(t *testing.T) {
 }
 
 func TestPendingBudgetRebuildSelectsNewSteerAndExcludesQueue(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	configuration := Config{Model: "gpt-6-sol", ContextWindowTokens: 200000, AutoCompactTokenLimit: 100000, CompactionMode: "native"}
 	seed := mustNewTestEngine(t, store, &fakeClient{responses: []llm.Response{{
 		Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("seeded"), Phase: textutil.Value(llm.MessagePhaseFinal)},
@@ -59,7 +59,7 @@ func TestPendingBudgetRebuildSelectsNewSteerAndExcludesQueue(t *testing.T) {
 		},
 		started: make(chan struct{}), release: make(chan struct{}),
 	}
-	engine := mustNewTestEngine(t, mustOpenTestSession(t, store.Dir()), client, tools.NewRegistry(), configuration)
+	engine := mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), client, tools.NewRegistry(), configuration)
 	done := make(chan error, 1)
 	go func() {
 		_, err := engine.SubmitUserMessage(t.Context(), "selected")
@@ -116,7 +116,7 @@ func testSelectedPendingInputBudget(t *testing.T, toolContinuation bool) {
 		client.responses[0].Assistant.Phase = textutil.Value(llm.MessagePhaseCommentary)
 		client.responses[0].ToolCalls = []llm.ToolCall{{ID: "budget-tool", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"command":"pwd"}`)}}
 	}
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, registry, Config{
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, registry, Config{
 		Model: "gpt-6-sol", EnabledTools: enabled, ContextWindowTokens: 200000, AutoCompactTokenLimit: 100000, CompactionMode: "native",
 	})
 	pending := strings.Repeat("pending ", 6000)

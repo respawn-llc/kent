@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"core/server/worktreeservice"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -41,31 +42,60 @@ type worktreeCommandFixture struct {
 	sessionID   string
 }
 
+func newRealGitWorktreeCommandFixture(t *testing.T) worktreeCommandFixture {
+	t.Helper()
+	return newWorktreeCommandFixtureWithGit(t, nil)
+}
+
 func newWorktreeCommandFixture(t *testing.T) worktreeCommandFixture {
+	t.Helper()
+	return newWorktreeCommandFixtureWithGit(t, testsetup.NewGitEmulator())
+}
+
+func newWorktreeCommandFixtureWithGit(t *testing.T, git *testsetup.GitEmulator) worktreeCommandFixture {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("KENT_SESSION_ID", "")
 	t.Setenv(config.PersistenceRootEnvName, t.TempDir())
 	root := t.TempDir()
 	t.Chdir(root)
-	testsetup.InitializeGitRepository(t, root)
+	initialize := testsetup.InitializeGitRepository
+	var inspector *worktree.GitInspector
+	if git != nil {
+		initialize = func(t *testing.T, root string) { git.RegisterRepository(t, root) }
+		inspector = worktree.NewGitInspector(git)
+	}
+	initialize(t, root)
 	cfg, err := config.Load(root, root, config.LoadOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	metadataStore := testsetup.OpenStore(t, cfg.PersistenceRoot)
+	openStore := testsetup.OpenStore
+	if git != nil {
+		openStore = testsetup.OpenMemoryRecordStore
+		cfg = testsetup.ProgrammaticConfigAt(cfg.PersistenceRoot, root, cfg.Settings, testsetup.OmitReviewerContextWindow)
+	} else {
+		cfg.Settings = testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, cfg.Settings)
+	}
+	metadataStore := openStore(t, cfg.PersistenceRoot)
 	authSupport, err := bootstrap.BuildAuthSupport(t.Context(), cfg.PersistenceRoot, auth.NewMemoryStore(auth.EmptyState()), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Settings = testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, cfg.Settings)
 	background, err := bootstrap.BuildShellManager(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = background.Close() })
+	var loaders config.Loaders
+	if git != nil {
+		loaders = testsetup.StaticConfigLoaders(cfg)
+	}
 	app, err := core.NewWithContextOptions(t.Context(), cfg, authSupport, background, core.Options{
 		MetadataStore: metadataStore,
+		GitInspector:  inspector,
+		OpenRunLog:    testsetup.OpenMemoryRunLog,
+		ConfigLoaders: loaders,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -77,8 +107,8 @@ func newWorktreeCommandFixture(t *testing.T) worktreeCommandFixture {
 		t.Fatal(err)
 	}
 	bRoot, otherRoot := t.TempDir(), t.TempDir()
-	testsetup.InitializeGitRepository(t, bRoot)
-	testsetup.InitializeGitRepository(t, otherRoot)
+	initialize(t, bRoot)
+	initialize(t, otherRoot)
 	other, err := store.RegisterWorkspaceBinding(context.Background(), otherRoot)
 	if err != nil {
 		t.Fatal(err)
@@ -247,13 +277,24 @@ func TestWorktreeCommandSessionlessCreate(t *testing.T) {
 }
 
 func TestWorktreeCommandRejectsTrailingOptionBeforeServerContact(t *testing.T) {
-	f := newWorktreeCommandFixture(t)
+	git := testsetup.NewGitEmulator()
+	f := newWorktreeCommandFixtureWithGit(t, git)
 	beforeRecords, err := f.core.MetadataStore().ListWorktreeRecordsByWorkspaceID(context.Background(), f.b.WorkspaceID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	beforeWorktrees := testsetup.RunGit(t, f.b.CanonicalRoot, "worktree", "list", "--porcelain")
-	beforeBranches := testsetup.RunGit(t, f.b.CanonicalRoot, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads")
+	observeGit := func(args ...string) []byte {
+		t.Helper()
+		out, err := git.Output(t.Context(), f.b.CanonicalRoot, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	worktreeArgs := []string{"worktree", "list", "--porcelain"}
+	branchArgs := []string{"for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"}
+	beforeWorktrees := observeGit(worktreeArgs...)
+	beforeBranches := observeGit(branchArgs...)
 	t.Setenv("KENT_SERVER_PORT", "1")
 
 	var out, stderr bytes.Buffer
@@ -269,10 +310,10 @@ func TestWorktreeCommandRejectsTrailingOptionBeforeServerContact(t *testing.T) {
 	if !reflect.DeepEqual(beforeRecords, afterRecords) {
 		t.Fatalf("rejection changed records: %v", afterRecords)
 	}
-	if got := testsetup.RunGit(t, f.b.CanonicalRoot, "worktree", "list", "--porcelain"); got != beforeWorktrees {
+	if got := observeGit(worktreeArgs...); !bytes.Equal(got, beforeWorktrees) {
 		t.Fatalf("rejection changed Git worktrees: %s", got)
 	}
-	if got := testsetup.RunGit(t, f.b.CanonicalRoot, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"); got != beforeBranches {
+	if got := observeGit(branchArgs...); !bytes.Equal(got, beforeBranches) {
 		t.Fatalf("rejection changed branches: %s", got)
 	}
 }
@@ -303,7 +344,7 @@ func TestWorktreeCommandRejectsMisplacedOptionArguments(t *testing.T) {
 }
 
 func TestWorktreeCommandCreateUsesPositionedBaseOption(t *testing.T) {
-	f := newWorktreeCommandFixture(t)
+	f := newRealGitWorktreeCommandFixture(t)
 	testsetup.RunGit(t, f.b.CanonicalRoot, "switch", "-c", "selected-base")
 	testsetup.RunGit(t, f.b.CanonicalRoot, "commit", "--allow-empty", "-m", "selected base")
 	selectedBase := testsetup.RunGit(t, f.b.CanonicalRoot, "rev-parse", "selected-base")
@@ -369,7 +410,7 @@ func TestWorktreeCommandCreateAcceptsExplicitLiteralDashPath(t *testing.T) {
 }
 
 func TestWorktreeCommandCrossProjectCreate(t *testing.T) {
-	f := newWorktreeCommandFixture(t)
+	f := newRealGitWorktreeCommandFixture(t)
 	t.Setenv("KENT_SESSION_ID", f.sessionID)
 	t.Chdir(t.TempDir())
 	if err := os.Mkdir(filepath.Join(f.a.CanonicalRoot, "nested"), 0o755); err != nil {
@@ -454,7 +495,7 @@ func TestWorktreeCommandCrossProjectCreate(t *testing.T) {
 }
 
 func TestWorktreeCommandSessionlessCreateFromDirectory(t *testing.T) {
-	f := newWorktreeCommandFixture(t)
+	f := newRealGitWorktreeCommandFixture(t)
 	t.Chdir(f.other.CanonicalRoot)
 	var out, stderr bytes.Buffer
 	if code := worktreeSubcommand([]string{"create", "human-directory"}, &out, &stderr); code != 0 {
@@ -539,7 +580,7 @@ func TestWorktreeCommandCreateEnterHint(t *testing.T) {
 }
 
 func TestWorktreeCommandCrossProjectDelete(t *testing.T) {
-	f := newWorktreeCommandFixture(t)
+	f := newRealGitWorktreeCommandFixture(t)
 	before, err := f.core.MetadataStore().ResolveSessionExecutionTarget(context.Background(), f.sessionID)
 	if err != nil {
 		t.Fatal(err)
@@ -633,7 +674,7 @@ func TestWorktreeCommandCrossProjectDelete(t *testing.T) {
 }
 
 func TestWorktreeCommandRejectedManagementLeavesStateUnchanged(t *testing.T) {
-	f := newWorktreeCommandFixture(t)
+	f := newRealGitWorktreeCommandFixture(t)
 	t.Setenv("KENT_SESSION_ID", f.sessionID)
 	var out, stderr bytes.Buffer
 	if code := worktreeSubcommand([]string{"create", "--project", f.b.ProjectID, "--json", "protected"}, &out, &stderr); code != 0 {
@@ -734,7 +775,7 @@ func TestWorktreeDeleteTimeoutRejectsInvalidDuration(t *testing.T) {
 }
 
 func TestWorktreeDeleteExpiredTimeoutPreservesWorktree(t *testing.T) {
-	f := newWorktreeCommandFixture(t)
+	f := newRealGitWorktreeCommandFixture(t)
 	var out, stderr bytes.Buffer
 	if code := worktreeSubcommand([]string{"create", "--project", f.b.ProjectID, "--json", "timeout-test"}, &out, &stderr); code != 0 {
 		t.Fatalf("create exit %d: %s", code, &stderr)

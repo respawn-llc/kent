@@ -75,10 +75,9 @@ func availableTemplateFields(data any) map[string]struct{} {
 	if value.Kind() != reflect.Struct {
 		return nil
 	}
-	fields := value.Type()
-	available := make(map[string]struct{}, fields.NumField())
-	for i := 0; i < fields.NumField(); i++ {
-		field := fields.Field(i)
+	fields := reflect.VisibleFields(value.Type())
+	available := make(map[string]struct{}, len(fields))
+	for _, field := range fields {
 		if field.PkgPath != "" {
 			continue // unexported
 		}
@@ -159,21 +158,14 @@ type defaultSystemPromptTemplateData struct {
 	DefaultSystemPromptHarnessWorkflowAutonomy   string
 	DefaultSystemPromptAmbiguityAndOutputQuality string
 	DefaultSystemPromptFinalAnswerAndFormatting  string
+	DefaultSystemPromptResponseChannels          string
 	// This accepted placeholder intentionally renders no content.
 	DefaultSystemPromptDelegation string
 }
 
 type systemPromptTemplateData struct {
-	LaunchCommand                                string
-	EstimatedToolCallsForContext                 int
-	EditingToolName                              string
-	DefaultSystemPrompt                          string
-	DefaultSystemPromptPersonality               string
-	DefaultSystemPromptHarnessWorkflowAutonomy   string
-	DefaultSystemPromptAmbiguityAndOutputQuality string
-	DefaultSystemPromptFinalAnswerAndFormatting  string
-	// This accepted placeholder intentionally renders no content.
-	DefaultSystemPromptDelegation string
+	defaultSystemPromptTemplateData
+	DefaultSystemPrompt string
 }
 
 type WorkflowNodeContextArgs struct {
@@ -285,7 +277,7 @@ var (
 	SystemPromptHarness                              = mustPrompt("system_prompt/harness_workflow_autonomy.md")
 	SystemPromptAmbiguityAndQuality                  = mustPrompt("system_prompt/ambiguity_output_quality.md")
 	SystemPromptFinalAnswerAndFormatting             = mustPrompt("system_prompt/final_answer_formatting.md")
-	ToolPreamblesPrompt                              = mustPrompt("tool_preambles_prompt.md")
+	SystemPromptResponseChannels                     = mustPrompt("system_prompt/response_channels.md")
 	CompactionPrompt                                 = mustPrompt("compaction_prompt.md")
 	CompactionContinuationReminder                   = strings.TrimSpace(mustPrompt("compaction_continuation_reminder.md"))
 	CompactionRunningShellsReminder                  = strings.TrimSpace(mustPrompt("compaction_running_shells_reminder.md"))
@@ -337,7 +329,7 @@ var (
 var GeneratedSkillsFS embed.FS
 
 func RenderCustomSystemPrompt(text string, includeToolPreambles bool, args SystemPromptTemplateArgs) (string, error) {
-	sections, err := renderSystemPromptSections(args)
+	sections, err := renderSystemPromptSections(args, includeToolPreambles)
 	if err != nil {
 		return "", err
 	}
@@ -349,26 +341,11 @@ func RenderCustomSystemPrompt(text string, includeToolPreambles bool, args Syste
 	if err != nil {
 		return "", err
 	}
-	return WithToolPreambles(rendered, includeToolPreambles), nil
+	return strings.TrimSpace(rendered), nil
 }
 
-func WithToolPreambles(base string, includeToolPreambles bool) string {
-	base = strings.TrimSpace(base)
-	if !includeToolPreambles {
-		return base
-	}
-	preambles := strings.TrimSpace(ToolPreamblesPrompt)
-	if preambles == "" {
-		return base
-	}
-	if base == "" {
-		return preambles
-	}
-	return base + "\n\n" + preambles
-}
-
-func BaseSystemPrompt(args SystemPromptTemplateArgs) string {
-	sections, err := renderSystemPromptSections(args)
+func BaseSystemPrompt(args SystemPromptTemplateArgs, includeToolPreambles bool) string {
+	sections, err := renderSystemPromptSections(args, includeToolPreambles)
 	if err != nil {
 		panic(err)
 	}
@@ -376,7 +353,7 @@ func BaseSystemPrompt(args SystemPromptTemplateArgs) string {
 	if err != nil {
 		panic(err)
 	}
-	return rendered
+	return strings.TrimSpace(rendered)
 }
 
 type compactionSoonReminderTemplateData struct {
@@ -848,33 +825,15 @@ func normalizedWorkflowCompletionParameters(parameters []WorkflowCompletionParam
 	return out
 }
 
-func renderSystemPromptTemplate(text string, args SystemPromptTemplateArgs, defaultSystemPrompt string) string {
-	rendered, err := renderSystemPromptTemplateErr(text, args, defaultSystemPrompt)
-	if err != nil {
-		panic(err)
-	}
-	return rendered
-}
-
-func renderSystemPromptTemplateErr(text string, args SystemPromptTemplateArgs, defaultSystemPrompt string) (string, error) {
-	sections, err := renderSystemPromptSections(args)
-	if err != nil {
-		return "", err
-	}
-	if strings.TrimSpace(defaultSystemPrompt) == "" {
-		return renderDefaultSystemPromptTemplateWithSections(text, args, sections)
-	}
-	return renderSystemPromptTemplateWithSections(text, args, defaultSystemPrompt, sections)
-}
-
 type systemPromptSections struct {
 	personality              string
 	harness                  string
 	ambiguityAndQuality      string
 	finalAnswerAndFormatting string
+	responseChannels         string
 }
 
-func renderSystemPromptSections(args SystemPromptTemplateArgs) (systemPromptSections, error) {
+func renderSystemPromptSections(args SystemPromptTemplateArgs, includeToolPreambles bool) (systemPromptSections, error) {
 	runtimeTemplateData := systemPromptRuntimeTemplateData{
 		LaunchCommand:                LaunchCommand(),
 		EstimatedToolCallsForContext: args.EstimatedToolCallsForContext,
@@ -896,20 +855,28 @@ func renderSystemPromptSections(args SystemPromptTemplateArgs) (systemPromptSect
 	if err != nil {
 		return systemPromptSections{}, err
 	}
+	var responseChannels string
+	if includeToolPreambles {
+		responseChannels, err = renderNamedTemplate("system prompt response channels", SystemPromptResponseChannels, runtimeTemplateData)
+		if err != nil {
+			return systemPromptSections{}, err
+		}
+	}
 	return systemPromptSections{
 		personality:              personality,
 		harness:                  harness,
 		ambiguityAndQuality:      ambiguityAndQuality,
 		finalAnswerAndFormatting: finalAnswerAndFormatting,
+		responseChannels:         responseChannels,
 	}, nil
 }
 
 func renderDefaultSystemPromptTemplateWithSections(text string, args SystemPromptTemplateArgs, sections systemPromptSections) (string, error) {
-	trimmed := strings.TrimSpace(text)
-	if trimmed == "" {
-		return "", nil
-	}
-	data := defaultSystemPromptTemplateData{
+	return renderSystemPrompt(text, newDefaultSystemPromptTemplateData(args, sections))
+}
+
+func newDefaultSystemPromptTemplateData(args SystemPromptTemplateArgs, sections systemPromptSections) defaultSystemPromptTemplateData {
+	return defaultSystemPromptTemplateData{
 		LaunchCommand:                                LaunchCommand(),
 		EstimatedToolCallsForContext:                 args.EstimatedToolCallsForContext,
 		EditingToolName:                              strings.TrimSpace(args.EditingToolName),
@@ -917,27 +884,21 @@ func renderDefaultSystemPromptTemplateWithSections(text string, args SystemPromp
 		DefaultSystemPromptHarnessWorkflowAutonomy:   strings.TrimSpace(sections.harness),
 		DefaultSystemPromptAmbiguityAndOutputQuality: strings.TrimSpace(sections.ambiguityAndQuality),
 		DefaultSystemPromptFinalAnswerAndFormatting:  strings.TrimSpace(sections.finalAnswerAndFormatting),
+		DefaultSystemPromptResponseChannels:          strings.TrimSpace(sections.responseChannels),
 	}
-	if err := validateTemplatePlaceholders("system prompt", trimmed, data); err != nil {
-		return "", err
-	}
-	return renderNamedTemplate("system prompt", trimmed, data)
 }
 
 func renderSystemPromptTemplateWithSections(text string, args SystemPromptTemplateArgs, defaultSystemPrompt string, sections systemPromptSections) (string, error) {
+	return renderSystemPrompt(text, systemPromptTemplateData{
+		defaultSystemPromptTemplateData: newDefaultSystemPromptTemplateData(args, sections),
+		DefaultSystemPrompt:             strings.TrimSpace(defaultSystemPrompt),
+	})
+}
+
+func renderSystemPrompt(text string, data any) (string, error) {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
 		return "", nil
-	}
-	data := systemPromptTemplateData{
-		LaunchCommand:                                LaunchCommand(),
-		EstimatedToolCallsForContext:                 args.EstimatedToolCallsForContext,
-		EditingToolName:                              strings.TrimSpace(args.EditingToolName),
-		DefaultSystemPrompt:                          strings.TrimSpace(defaultSystemPrompt),
-		DefaultSystemPromptPersonality:               strings.TrimSpace(sections.personality),
-		DefaultSystemPromptHarnessWorkflowAutonomy:   strings.TrimSpace(sections.harness),
-		DefaultSystemPromptAmbiguityAndOutputQuality: strings.TrimSpace(sections.ambiguityAndQuality),
-		DefaultSystemPromptFinalAnswerAndFormatting:  strings.TrimSpace(sections.finalAnswerAndFormatting),
 	}
 	if err := validateTemplatePlaceholders("system prompt", trimmed, data); err != nil {
 		return "", err

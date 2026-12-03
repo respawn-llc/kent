@@ -108,7 +108,7 @@ func TestWorktreeReminderWorkspaceRootUsesHomeInsteadOfWorkingDirectory(t *testi
 
 func TestPersistedWorktreeContextRejectsDuplicateSourcePath(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	target := mustSetWorktreeReminderState(t, store, testWorktreeReminderState(
 		session.WorktreeReminderModeEnter,
 		"feature/typed-only",
@@ -144,7 +144,7 @@ func TestFirstMetaInjectionUsesPendingWorktreeCWD(t *testing.T) {
 	}
 	writeTestFile(t, filepath.Join(workspace, agentsFileName), "stale workspace instruction")
 	writeTestFile(t, filepath.Join(worktree, agentsFileName), "active worktree instruction")
-	store := mustCreateTestSession(t, workspace)
+	store := mustCreateFileTestSession(t, workspace)
 	mustSetWorktreeReminderState(t, store, testWorktreeReminderState(
 		session.WorktreeReminderModeEnter,
 		"feature/new",
@@ -192,7 +192,7 @@ func TestSubmitUserMessageInjectsPendingWorktreeEnterReminder(t *testing.T) {
 	prompts.WorktreeModePrompt = "enter {{branch}} {{cwd}} {{worktree_path}} {{workspace_root}}"
 	defer func() { prompts.WorktreeModePrompt = prevPrompt }()
 
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	target := mustSetWorktreeReminderState(t, store, testWorktreeReminderState(
 		session.WorktreeReminderModeEnter,
 		"feature/enter",
@@ -254,7 +254,7 @@ func TestRunStepLoopMaterializesPendingWorktreeReminder(t *testing.T) {
 	prompts.WorktreeModePrompt = "enter {{branch}}"
 	defer func() { prompts.WorktreeModePrompt = prevPrompt }()
 
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	target := mustSetWorktreeReminderState(t, store, testWorktreeReminderState(
 		session.WorktreeReminderModeEnter,
 		"feature/direct",
@@ -299,7 +299,7 @@ func TestRunStepLoopCountsPendingWorktreeReminderBeforeAutoCompaction(t *testing
 	prompts.WorktreeModePrompt = "enter {{branch}}"
 	defer func() { prompts.WorktreeModePrompt = prevPrompt }()
 
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	target := mustSetWorktreeReminderState(t, store, testWorktreeReminderState(
 		session.WorktreeReminderModeEnter,
 		"feature/compact",
@@ -355,7 +355,7 @@ func TestManualCompactionReinjectsWorktreeReminderExactlyOnce(t *testing.T) {
 	defer func() { prompts.WorktreePostCompactionPrompt = prevPrompt }()
 	compactionDone := make(chan EventKind, 1)
 
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	target := mustSetWorktreeReminderState(t, store, testWorktreeReminderState(
 		session.WorktreeReminderModeEnter,
 		"feature/manual-compact",
@@ -447,7 +447,7 @@ func TestWorktreeSwitchAfterManualCompactionUsesSwitchTemplate(t *testing.T) {
 	t.Cleanup(func() {
 		prompts.WorktreeModePrompt, prompts.WorktreePostCompactionPrompt = previousSwitch, previousCompaction
 	})
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	initial := mustSetWorktreeReminderState(t, store, testWorktreeReminderState(
 		session.WorktreeReminderModeEnter, "feature/before-compaction",
 		"/tmp/worktree-before-compaction", "/tmp/workspace", "/tmp/worktree-before-compaction",
@@ -508,7 +508,7 @@ func TestResumePreparesCompactedWorktreeContextOnce(t *testing.T) {
 	for _, mode := range []string{"local", "native"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			target := mustSetWorktreeReminderState(t, store, testWorktreeReminderState(
 				session.WorktreeReminderModeEnter, "feature/resume-compaction",
 				"/tmp/resume-worktree", "/tmp/workspace", "/tmp/resume-worktree",
@@ -539,7 +539,7 @@ func TestResumePreparesCompactedWorktreeContextOnce(t *testing.T) {
 				t.Fatal(err)
 			}
 			resumedClient := &fakeClient{responses: []llm.Response{finalOutputItemResponse("done")}}
-			resumed := mustNewTestEngine(t, mustOpenTestSession(t, store.Dir()), resumedClient, tools.NewRegistry(), Config{
+			resumed := mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), resumedClient, tools.NewRegistry(), Config{
 				Model: "gpt-6-sol", CompactionMode: mode,
 			})
 			if _, err := resumed.SubmitUserMessage(t.Context(), "continue"); err != nil {
@@ -598,7 +598,7 @@ func TestRepeatedSubmissionsDoNotDuplicateMaterializedWorktreeReminder(t *testin
 	prompts.WorktreeModePrompt = "enter {{branch}}"
 	defer func() { prompts.WorktreeModePrompt = prevPrompt }()
 
-	store := mustCreateNamedTestSession(t, "ws", t.TempDir())
+	store := mustCreateNamedFileTestSession(t, "ws", t.TempDir())
 	mustSetWorktreeReminderState(t, store, testWorktreeReminderState(
 		session.WorktreeReminderModeEnter,
 		"feature/stable",
@@ -631,7 +631,7 @@ func TestSameCWDChangedWorktreeTargetMaterializesNewContext(t *testing.T) {
 	defer func() { prompts.WorktreeModePrompt = prevPrompt }()
 
 	const sharedCWD = "/tmp/shared-cwd"
-	store := mustCreateNamedTestSession(t, "ws", t.TempDir())
+	store := mustCreateNamedFileTestSession(t, "ws", t.TempDir())
 	mustSetWorktreeReminderState(t, store, testWorktreeReminderState(
 		session.WorktreeReminderModeEnter,
 		"feature/first",
@@ -686,7 +686,7 @@ func TestConfirmedSameCWDTargetChangeBypassesLegacyFallback(t *testing.T) {
 	defer func() { prompts.WorktreeModePrompt = prevPrompt }()
 
 	const sharedCWD = "/tmp/legacy-shared-cwd"
-	store := mustCreateNamedTestSession(t, "ws", t.TempDir())
+	store := mustCreateNamedFileTestSession(t, "ws", t.TempDir())
 	mustSetWorktreeReminderState(t, store, testWorktreeReminderState(
 		session.WorktreeReminderModeEnter,
 		"feature/legacy",
@@ -767,7 +767,7 @@ func TestLegacyCompactionWithoutWorktreeReminderSelfHealsOnceAcrossResume(t *tes
 	prompts.WorktreeModePrompt = "enter {{branch}}"
 	defer func() { prompts.WorktreeModePrompt = prevPrompt }()
 
-	store := mustCreateNamedTestSession(t, "ws", t.TempDir())
+	store := mustCreateNamedFileTestSession(t, "ws", t.TempDir())
 	target := mustSetWorktreeReminderState(t, store, testWorktreeReminderState(
 		session.WorktreeReminderModeEnter,
 		"feature/resume",
@@ -892,7 +892,7 @@ func TestSubmitUserMessageInjectsPendingWorktreeExitReminder(t *testing.T) {
 	prompts.WorktreeModeExitPrompt = "exit {{branch}} {{cwd}} {{worktree_path}} {{workspace_root}}"
 	defer func() { prompts.WorktreeModeExitPrompt = prevPrompt }()
 
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	target := mustSetWorktreeReminderState(t, store, testWorktreeReminderState(
 		session.WorktreeReminderModeExit,
 		"feature/exit",
@@ -929,7 +929,7 @@ func TestSubmitUserMessageMaterializesWorktreeReminderBeforeModelFailure(t *test
 	prompts.WorktreeModePrompt = "enter {{branch}}"
 	defer func() { prompts.WorktreeModePrompt = prevPrompt }()
 
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	mustSetWorktreeReminderState(t, store, testWorktreeReminderState(
 		session.WorktreeReminderModeEnter,
 		"feature/retry",
@@ -973,7 +973,7 @@ func TestSubmitUserMessageUsesLatestPendingWorktreeReminder(t *testing.T) {
 	prompts.WorktreeModePrompt = "enter {{branch}}"
 	defer func() { prompts.WorktreeModePrompt = prevPrompt }()
 
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	mustSetWorktreeReminderState(t, store, testWorktreeReminderState(
 		session.WorktreeReminderModeEnter,
 		"feature/old",
@@ -1018,7 +1018,7 @@ func TestSubmitUserMessagePreservesHistoricalWorktreeRemindersInRequest(t *testi
 		prompts.WorktreeModeExitPrompt = prevExitPrompt
 	}()
 
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	firstOutput := llm.ResponseItem{Type: llm.ResponseItemTypeMessage, Role: textutil.Value(llm.RoleAssistant), Phase: textutil.Value(llm.MessagePhaseFinal), Content: textutil.Value("ok-1")}
 	secondOutput := llm.ResponseItem{Type: llm.ResponseItemTypeMessage, Role: textutil.Value(llm.RoleAssistant), Phase: textutil.Value(llm.MessagePhaseFinal), Content: textutil.Value("ok-2")}
 	client := &fakeClient{responses: []llm.Response{

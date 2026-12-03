@@ -208,7 +208,7 @@ func newSessionRemovalGatewayFixture(t *testing.T) sessionRemovalGatewayFixture 
 
 func newSessionRemovalGatewayRemote(t *testing.T, service apicontract.SessionLifecycleService) *client.Remote {
 	t.Helper()
-	appCore, _ := newGatewayTestCore(t, true, true)
+	appCore, _ := newFileGatewayTestCore(t, true, true)
 	gateway, err := NewGateway(&sessionRemovalGatewayDependencies{
 		Core:      appCore,
 		lifecycle: service,

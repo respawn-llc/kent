@@ -11,7 +11,7 @@ import (
 
 func newTranscriptHydrationSnapshotTestEngine(t *testing.T, client llm.Client) *Engine {
 	t.Helper()
-	return mustNewTestEngine(t, mustCreateTestSession(t), client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+	return mustNewTestEngine(t, mustCreateFileTestSession(t), client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 }
 
 func hydrationSnapshot(t *testing.T, engine *Engine) TranscriptHydrationSnapshot {
@@ -106,9 +106,6 @@ func TestTranscriptHydrationSnapshotProjectsAndResetsRuntimeOwners(t *testing.T)
 	if _, err := engine.SetGoal(t.Context(), "ship the owner snapshot", session.GoalActorUser); err != nil {
 		t.Fatalf("set goal: %v", err)
 	}
-	engine.goalLoopState().Start()
-	engine.goalLoopState().Suspend()
-
 	snapshot := hydrationSnapshot(t, engine)
 	if snapshot.ActiveCompaction == nil || snapshot.ActiveCompaction.StepID != stepID ||
 		snapshot.ActiveCompaction.Count != 8 {
@@ -119,8 +116,8 @@ func TestTranscriptHydrationSnapshotProjectsAndResetsRuntimeOwners(t *testing.T)
 		snapshot.ContextUsage.UsedTokens <= 0 {
 		t.Fatalf("context usage = %+v", snapshot.ContextUsage)
 	}
-	if snapshot.Goal == nil || !snapshot.GoalSuspended {
-		t.Fatalf("goal = %+v suspended=%t", snapshot.Goal, snapshot.GoalSuspended)
+	if snapshot.Goal == nil || snapshot.Goal.Status != session.GoalStatusActive {
+		t.Fatalf("goal = %+v", snapshot.Goal)
 	}
 
 	if err := engine.steer(stepID,
@@ -137,7 +134,7 @@ func TestTranscriptHydrationSnapshotProjectsAndResetsRuntimeOwners(t *testing.T)
 
 func TestEngineCloseAbortsLiveToolsWithTheirRecordedExactStep(t *testing.T) {
 	var events []Event
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{
 		Model:   "gpt-6-sol",
 		OnEvent: func(event Event) { events = append(events, event) },
 	})

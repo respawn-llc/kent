@@ -155,6 +155,29 @@ model_context_window = 39999
 	}
 }
 
+func TestTypedReviewerContextWindowHonorsExplicitSource(t *testing.T) {
+	settings := DefaultOnboardingSettings()
+	settings.ModelContextWindow = 128_000
+	settings.ContextCompactionThresholdTokens = 121_600
+	settings.Reviewer.ModelContextWindow = 0
+	root := t.TempDir()
+	workspace := t.TempDir()
+
+	declared := NewInputApp(root, workspace, settings, InputSourceReport(settings))
+	if _, err := ApplyLoadOptionsToSnapshot(declared, LoadOptions{}); !errors.Is(err, errModelContextWindowBelowMinimum) {
+		t.Fatalf("explicit zero must fail context-window validation: %v", err)
+	}
+
+	omitted := NewInputApp(root, workspace, settings, InputSourceReport(settings, "reviewer.model_context_window"))
+	app, err := ApplyLoadOptionsToSnapshot(omitted, LoadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := app.Settings.Reviewer.ModelContextWindow; got != settings.ModelContextWindow {
+		t.Fatalf("omitted context window = %d, want inherited %d", got, settings.ModelContextWindow)
+	}
+}
+
 func TestLoadPriorityRequestModeFromFile(t *testing.T) {
 	_, _, cfg := loadConfigTestFileApp(t, "priority_request_mode = true\n", LoadOptions{})
 	if !cfg.Settings.PriorityRequestMode {

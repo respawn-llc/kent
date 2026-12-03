@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"time"
 	"unicode"
@@ -279,15 +278,19 @@ func InvariantFailureBackgroundNotice(evt Event, cause error) BackgroundNoticeSu
 }
 
 func readBackgroundSummaryFromFile(path string, maxChars int, mode BackgroundOutputMode, sanitize bool) (string, bool, error) {
-	fp, err := os.Open(path)
+	return readCapturedBackgroundSummary(fileOutputReader(path), maxChars, mode, sanitize)
+}
+
+func readCapturedBackgroundSummary(open outputReader, maxChars int, mode BackgroundOutputMode, sanitize bool) (string, bool, error) {
+	reader, err := open()
 	if err != nil {
 		return "", false, err
 	}
-	defer fp.Close()
+	defer reader.Close()
 	builder := newBackgroundPreviewBuilder(maxChars, mode, sanitize)
 	buf := make([]byte, 32*1024)
 	for {
-		n, readErr := fp.Read(buf)
+		n, readErr := reader.Read(buf)
 		if n > 0 {
 			builder.WriteRaw(buf[:n])
 		}

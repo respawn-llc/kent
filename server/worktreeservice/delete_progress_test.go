@@ -169,7 +169,7 @@ func TestDeleteWorktreeRetainsAcceptedWorkAfterEarlierSessionMoveAndRetries(t *t
 }
 
 func TestDeleteWorktreeRejectsLaterSessionStartWithoutUndoingCompletedMoves(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	target := mustCreateWorktree(t, env, "feature/delete-later-start")
 	for range 51 {
 		sess := createServiceTestSession(t, env.store, env.cfg, env.binding)
@@ -215,7 +215,7 @@ func TestDeleteWorktreeRejectsLaterSessionStartWithoutUndoingCompletedMoves(t *t
 }
 
 func TestDeleteWorktreeKeepsAtomicSessionMoveWhenPublicationFails(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	target := mustCreateWorktree(t, env, "feature/delete-publication-failure")
 	sess := createServiceTestSession(t, env.store, env.cfg, env.binding)
 	id := sess.Meta().SessionID
@@ -257,7 +257,7 @@ func TestDeleteWorktreeKeepsAtomicSessionMoveWhenPublicationFails(t *testing.T) 
 }
 
 func TestStaleSessionMoveDoesNotWriteTargetOrReminder(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	target := mustCreateWorktree(t, env, "feature/delete-stale-move")
 	sess := createServiceTestSession(t, env.store, env.cfg, env.binding)
 	id := sess.Meta().SessionID

@@ -13,7 +13,7 @@ import (
 
 func TestCompactionSoonReminderRemainsSingleShotAcrossAdmissionToggle(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	var events []Event
 	engine := newReminderRecoveryEngine(t, store, &fakeClient{}, func(event Event) {
 		events = append(events, event)
@@ -45,7 +45,7 @@ func TestCompactionSoonReminderRemainsSingleShotAcrossAdmissionToggle(t *testing
 
 func TestReopenPreservesCompactionSoonReminderAdmission(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := newReminderRecoveryEngine(t, store, &fakeClient{}, nil)
 	seedReminderUsage(t, engine)
 	stepID := runtimeTestStepID("issued")
@@ -55,7 +55,7 @@ func TestReopenPreservesCompactionSoonReminderAdmission(t *testing.T) {
 		t.Fatalf("append reminder: %v", err)
 	}
 
-	reopenedStore := mustOpenTestSession(t, store.Dir())
+	reopenedStore := mustOpenFileTestSession(t, store.Dir())
 	reopened := newReminderRecoveryEngine(t, reopenedStore, &fakeClient{}, nil)
 	seedReminderUsage(t, reopened)
 	if !reopened.compactionRuntimeState().SoonReminderIssued() || !reopenedStore.Meta().CompactionSoonReminderIssued {
@@ -71,7 +71,7 @@ func TestReopenPreservesCompactionSoonReminderAdmission(t *testing.T) {
 
 func TestForkBeforeReminderDoesNotInheritReminderAdmission(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := newReminderRecoveryEngine(t, store, &fakeClient{}, nil)
 	if err := steerTestActiveStep(engine, "seed", steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
 		t.Fatalf("persist fork anchor: %v", err)
@@ -96,7 +96,7 @@ func TestForkBeforeReminderDoesNotInheritReminderAdmission(t *testing.T) {
 
 func TestForkAfterReminderPreservesReminderAdmission(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := newReminderRecoveryEngine(t, store, &fakeClient{}, nil)
 	if err := steerTestActiveStep(engine, "seed", steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("before")}})); err != nil {
 		t.Fatalf("persist seed: %v", err)

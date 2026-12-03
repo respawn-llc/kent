@@ -14,7 +14,7 @@ func TestCompactionRefreshesFullContract(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"native", "local"} {
 		t.Run(mode, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			reloader := &mutablePromptFacingSnapshotReloader{}
 			if err := store.MarkModelDispatchLocked(session.LockedContract{
 				Model: "gpt-6-astra", Temperature: 0.5, MaxOutputToken: 100,
@@ -56,7 +56,7 @@ func TestCompactionRefreshesFullContract(t *testing.T) {
 			if store.Meta().Locked != nil {
 				t.Fatal("committed compaction retained part of the contract")
 			}
-			if reopened := mustOpenTestSession(t, store.Dir()); reopened.Meta().Locked != nil {
+			if reopened := mustOpenFileTestSession(t, store.Dir()); reopened.Meta().Locked != nil {
 				t.Fatal("committed compaction retained a durable contract")
 			}
 			if _, err := engine.SubmitUserMessage(t.Context(), "after compaction"); err != nil {
@@ -80,7 +80,7 @@ func TestRepeatedManualCompactionLeavesSummaryPending(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"native", "local"} {
 		t.Run(mode, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			client := &fakeCompactionClient{
 				caps: llm.ProviderCapabilities{
 					ProviderID: "openai", SupportsResponsesAPI: true,
@@ -117,7 +117,7 @@ func TestRepeatedManualCompactionLeavesSummaryPending(t *testing.T) {
 			if engine.CompactionCount() != count {
 				t.Fatal("repeated compaction replaced the saved summary")
 			}
-			reopened := mustOpenTestSession(t, store.Dir())
+			reopened := mustOpenFileTestSession(t, store.Dir())
 			resumed := mustNewTestEngine(t, reopened, client, tools.NewRegistry(), Config{
 				Model: "gpt-6-astra", ThinkingLevel: "medium", CompactionMode: mode,
 			})

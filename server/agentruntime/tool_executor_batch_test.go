@@ -50,7 +50,7 @@ func assertWorkflowToolSiblingsConcurrent(t *testing.T, call llm.ToolCall) {
 	started := make(chan string, len(calls))
 	release := make(chan struct{})
 	handler := concurrentSiblingTool{started: started, release: release}
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{},
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{},
 		newTestToolRegistry(t,
 			tools.HandlerRegistration{ID: toolspec.ID(call.Name), Handler: handler},
 		), Config{Model: "gpt-6-sol"})
@@ -185,7 +185,7 @@ func (h durableIntentToolHandler) Call(_ context.Context, call tools.Call) (tool
 }
 
 func TestLocalToolHandlerStartsAfterAcceptedIntentIsDurable(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	observed := make(chan durableIntentObservation, 1)
 	call := llm.ToolCall{
 		ID:    "durable-intent",
@@ -226,7 +226,7 @@ func TestExecuteToolCallsCommitsHandlerErrorAsHonestResult(t *testing.T) {
 	handlerErr := errors.New("handler failed")
 	engine := mustNewTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		&fakeClient{},
 		newTestToolRegistry(t, tools.HandlerRegistration{
 			ID:      toolspec.ToolExecCommand,
@@ -261,7 +261,7 @@ func TestExecuteToolCallsCommitsHandlerErrorAsHonestResult(t *testing.T) {
 }
 
 func TestExecuteSiblingToolCallsIndependentlyAdmitOneApprovalAndCommitOneGroup(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(
 		t,
 		store,

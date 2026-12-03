@@ -42,7 +42,7 @@ func TestTransitionSelectedQuestionsSurviveRetainedToolsAndCompaction(t *testing
 		t.Fatal(err)
 	}
 	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNative
-	writeCurrentNodeConfig(t, f.starter.cfg)
+	f.changeConfig(t, f.starter.cfg)
 	prepared, err := f.starter.PrepareCurrentNode(t.Context(), input, workflowruntime.TaskPromptDeliveryResume)
 	if err != nil {
 		t.Fatal(err)
@@ -110,7 +110,7 @@ func TestTransitionSelectedQuestionsSurviveRetainedToolsAndCompaction(t *testing
 		t.Fatal(err)
 	}
 	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNative
-	writeCurrentNodeConfig(t, f.starter.cfg)
+	f.changeConfig(t, f.starter.cfg)
 	f.restartRuntime(t)
 	if _, err := f.controller.ResumeTask(t.Context(), input.Task.ID, nil); err != nil {
 		t.Fatal(err)
@@ -243,7 +243,7 @@ func TestCurrentNodeStartUsesConfiguredFallbackThinking(t *testing.T) {
 func TestCurrentNodeStartFailsWhenMaterializedRoleIsRemovedFromConfig(t *testing.T) {
 	f, input := newMaterializedRoleSelectionStart(t)
 	delete(f.starter.cfg.Settings.Subagents, "reviewer")
-	writeCurrentNodeConfig(t, f.starter.cfg)
+	f.changeConfig(t, f.starter.cfg)
 	if input.ExecutionRoot == nil {
 		t.Fatal("current node start context omitted execution root")
 	}
@@ -258,7 +258,7 @@ func newMaterializedRoleSelectionStart(t *testing.T, steps ...ScriptedRuntimeSte
 
 func newMaterializedRoleSelectionStartWithOptions(t *testing.T, options config.LoadOptions, steps ...ScriptedRuntimeStep) (*currentNodeRunnerFixture, workflowstore.CurrentNodeStartContext) {
 	t.Helper()
-	f := newCurrentNodeRunnerFixtureWithLoadOptions(t, options, steps...)
+	f := newMemoryCurrentNodeRunnerFixtureWithOptions(t, options, steps...)
 	workflowID := createCurrentNodeRoleSelectionWorkflow(t, f.store)
 	task := f.createTask(t, workflowID)
 	started, err := f.commitTaskStart(context.Background(), task.ID)

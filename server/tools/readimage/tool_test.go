@@ -66,6 +66,15 @@ func writeReadImageTestFile(t *testing.T, workspace string, name string, data []
 	writeReadImageTestPath(t, filepath.Join(workspace, name), data)
 }
 
+func writeZeroReadImageTestFile(t *testing.T, workspace, name string, size int64) {
+	t.Helper()
+	path := filepath.Join(workspace, name)
+	writeReadImageTestPath(t, path, nil)
+	if err := os.Truncate(path, size); err != nil {
+		t.Fatalf("size %s: %v", name, err)
+	}
+}
+
 func writeReadImageTestPath(t *testing.T, path string, data []byte) {
 	t.Helper()
 	if err := os.WriteFile(path, data, 0o644); err != nil {
@@ -201,8 +210,7 @@ func TestCall_CancelledBlockedFileOpenReturnsToolError(t *testing.T) {
 
 func TestCall_OversizedFileReturnsCompressionGuidance(t *testing.T) {
 	workspace := t.TempDir()
-	oversized := make([]byte, int(maxFileSizeBytes)+1)
-	writeReadImageTestFile(t, workspace, "huge.pdf", oversized)
+	writeZeroReadImageTestFile(t, workspace, "huge.pdf", maxFileSizeBytes+1)
 
 	tool := newReadImageTestTool(t, workspace, true)
 	result := callReadImageTool(t, tool, "call-oversized", `{"path":"huge.pdf"}`)
@@ -220,8 +228,8 @@ func TestCall_OversizedFileReturnsCompressionGuidance(t *testing.T) {
 
 func TestCall_FileSizeBoundary(t *testing.T) {
 	workspace := t.TempDir()
-	writeReadImageTestFile(t, workspace, "exact.pdf", make([]byte, int(maxFileSizeBytes)))
-	writeReadImageTestFile(t, workspace, "oversized.pdf", make([]byte, int(maxFileSizeBytes)+1))
+	writeZeroReadImageTestFile(t, workspace, "exact.pdf", maxFileSizeBytes)
+	writeZeroReadImageTestFile(t, workspace, "oversized.pdf", maxFileSizeBytes+1)
 
 	tool := newReadImageTestTool(t, workspace, true)
 	exactResult := callReadImageTool(t, tool, "call-exact-size", `{"path":"exact.pdf"}`)

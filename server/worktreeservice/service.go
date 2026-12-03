@@ -49,7 +49,7 @@ type runtimePublisher interface {
 }
 
 type processSource interface {
-	CurrentSnapshots() []shelltool.Snapshot
+	RunningProcesses() []shelltool.RunningProcess
 }
 
 type sessionWorkspaceRetargeter interface {
@@ -2235,32 +2235,6 @@ func (s *Service) resolveSessionWorkspaceContext(ctx context.Context, sessionID 
 		workspaceRoot: strings.TrimSpace(target.WorkspaceRoot),
 		sessionID:     strings.TrimSpace(sessionID),
 	}, nil
-}
-
-func (s *Service) backgroundProcessBlockers(worktreeRoot string) []string {
-	if s == nil || s.processes == nil {
-		return nil
-	}
-	canonicalTarget, err := config.CanonicalWorkspaceRoot(worktreeRoot)
-	if err != nil {
-		return []string{strings.TrimSpace(worktreeRoot)}
-	}
-	entries := s.processes.CurrentSnapshots()
-	blockers := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		if !entry.Running {
-			continue
-		}
-		candidate, err := config.CanonicalWorkspaceRoot(entry.Workdir)
-		if err != nil {
-			continue
-		}
-		if !sameOrDescendantPath(canonicalTarget, candidate) {
-			continue
-		}
-		blockers = append(blockers, fmt.Sprintf("%s (%s)", entry.ID, strings.TrimSpace(entry.Command)))
-	}
-	return blockers
 }
 
 type setupExecutionRequest struct {

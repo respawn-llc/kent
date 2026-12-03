@@ -750,12 +750,8 @@ func newCurrentNodeQuestionFixtureWithPromptFeed(
 	home := t.TempDir()
 	workspace := t.TempDir()
 	t.Setenv("HOME", home)
-	appCfg, err := config.Load(workspace, workspace, config.LoadOptions{})
-	if err != nil {
-		t.Fatalf("config.Load: %v", err)
-	}
-	appCfg.Settings = testsetup.WriteProviderSettings(t, appCfg.PersistenceRoot, appCfg.Settings)
-	metadataStore := testsetup.OpenStore(t, appCfg.PersistenceRoot)
+	appCfg := testsetup.ProgrammaticConfigAt(filepath.Join(home, config.ConfigDirName), workspace, config.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow)
+	metadataStore := testsetup.OpenMemoryRecordStore(t, appCfg.PersistenceRoot)
 	binding, err := metadataStore.RegisterWorkspaceBinding(context.Background(), appCfg.WorkspaceRoot)
 	if err != nil {
 		t.Fatalf("RegisterWorkspaceBinding: %v", err)
@@ -763,7 +759,9 @@ func newCurrentNodeQuestionFixtureWithPromptFeed(
 	store := &currentNodeControllerStore{}
 	var controller *CurrentNodeController
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
+		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		PersistenceRoot:               appCfg.PersistenceRoot,
+		ConfigLoaders:                 testsetup.StaticConfigLoaders(appCfg),
 		ProjectWorkspaceContextReader: metadataStore,
 		StoreOptions:                  metadataStore.AuthoritativeSessionStoreOptions(),
 		PromptFeed:                    promptFeed,

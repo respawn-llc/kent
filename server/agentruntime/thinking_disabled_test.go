@@ -17,7 +17,7 @@ func TestDisabledThinkingInitialNativeRequest(t *testing.T) {
 				caps:      llm.ProviderCapabilities{ProviderID: "openai", SupportsResponsesAPI: true, SupportsNativeThinkingUpdates: true},
 				responses: []llm.Response{finalOutputItemResponse("done")},
 			}
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: model})
 			if _, err := engine.SubmitUserMessage(t.Context(), "hello"); err != nil {
 				t.Fatal(err)
@@ -41,7 +41,7 @@ func TestDisabledThinkingDuringNativeCompaction(t *testing.T) {
 		responses:           []llm.Response{finalOutputItemResponse("seed"), finalOutputItemResponse("disabled"), finalOutputItemResponse("after")},
 		compactionResponses: []llm.CompactionResponse{remoteCompactionReplacement(100, 10, 200000)},
 	}
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol", ThinkingLevel: "high", CompactionMode: "native"})
 	if _, err := engine.SubmitUserMessage(t.Context(), "seed"); err != nil {
 		t.Fatal(err)
@@ -80,7 +80,7 @@ func TestDisabledThinkingDuringNativeCompaction(t *testing.T) {
 	if err := engine.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reopenedStore := mustOpenTestSession(t, store.Dir())
+	reopenedStore := mustOpenFileTestSession(t, store.Dir())
 	if reopenedStore.Meta().ChatSettings.Thinking == nil || *reopenedStore.Meta().ChatSettings.Thinking != "none" {
 		t.Fatal("disabled Thinking was not persisted")
 	}
@@ -111,7 +111,7 @@ func TestDisabledThinkingReviewerSelection(t *testing.T) {
 		caps:      llm.ProviderCapabilities{ProviderID: "openai", SupportsResponsesAPI: true, SupportsNativeThinkingUpdates: true},
 		responses: []llm.Response{{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value(`{"suggestions":[]}`)}}},
 	}
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{
 		Model: "gpt-6-astra", ThinkingLevel: "high", Reviewer: ReviewerConfig{
 			Model: "gpt-6-luna", ModelCapabilities: session.LockedModelCapabilities{SupportsReasoningEffort: true},
 		},
@@ -128,7 +128,7 @@ func TestDisabledThinkingUnsupportedNativeEffortFailsBeforeDispatch(t *testing.T
 	client := &fakeClient{
 		caps: llm.ProviderCapabilities{ProviderID: "openai", SupportsResponsesAPI: true, SupportsNativeThinkingUpdates: true},
 	}
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, tools.NewRegistry(), Config{Model: "gpt-6-astra"})
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, tools.NewRegistry(), Config{Model: "gpt-6-astra"})
 	if _, err := engine.SubmitUserMessage(t.Context(), "hello"); err == nil {
 		t.Fatal("Astra accepted an unsupported disabled native effort")
 	}

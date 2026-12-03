@@ -4,6 +4,30 @@ import { safeExternalUrl } from "./externalLinks";
 import { markdownLinkTarget } from "./markdownLinkTarget";
 
 describe("Markdown link targets", () => {
+  it("preserves absolute destination components only for opt-in local output", () => {
+    const value = "/work/link/../report.txt";
+    expect(markdownLinkTarget(value, true)).toEqual({ kind: "file", path: value });
+    expect(markdownLinkTarget(value)).toEqual({ kind: "file", path: "/work/report.txt" });
+    expect(markdownLinkTarget("/%2Fexample.com/file.ts", true)).toBeUndefined();
+  });
+  it("retains a Windows file URI for platform-native conversion", () => {
+    expect(markdownLinkTarget("file:///C:/work/a%2520%23%3F.png")).toEqual({
+      kind: "file",
+      path: "/C:/work/a%20#?.png",
+      fileUrl: "file:///C:/work/a%2520%23%3F.png",
+    });
+  });
+  it("keeps literal filesystem names separate from URI decoding", () => {
+    expect(markdownLinkTarget("file:///tmp/a%2520%23%3F.png")).toEqual({
+      kind: "file",
+      path: "/tmp/a%20#?.png",
+      fileUrl: "file:///tmp/a%2520%23%3F.png",
+    });
+    expect(markdownLinkTarget("../images/a%20b.png", true)).toEqual({
+      kind: "file",
+      path: "../images/a b.png",
+    });
+  });
   it.each([
     "/Users/nek/My Project/源.ts",
     "/Users/nek/My%20Project/%E6%BA%90.ts",
@@ -14,6 +38,7 @@ describe("Markdown link targets", () => {
     expect(markdownLinkTarget(destination)).toEqual({
       kind: "file",
       path: "/Users/nek/My Project/源.ts",
+      ...(destination.startsWith("/") ? {} : { fileUrl: new URL(destination).href }),
     });
     expect(safeExternalUrl(destination)).toBeUndefined();
   });

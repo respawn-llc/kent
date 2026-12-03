@@ -322,13 +322,14 @@ func materializeCommittedCreation(ctx context.Context, plan CreationPlan, source
 	if record.Meta.CreatedAt.UnixMilli() != plan.snapshot.Meta.CreatedAt.UnixMilli() {
 		return nil, errors.New("committed Session identity does not match creation plan")
 	}
-	if err := materializeCreationArtifacts(ctx, plan, record, source, opts); err != nil {
+	if err := opts.records.InstallCreation(ctx, RecordCreation{plan: plan, record: record, source: source, opts: opts}); err != nil {
 		return nil, err
 	}
 	return Open(record.SessionDir, options...)
 }
 
-func materializeCreationArtifacts(ctx context.Context, plan CreationPlan, record PersistedSessionRecord, source *MaterializedEventLog, opts storeOptions) (resultErr error) {
+func (fileRecordStorage) InstallCreation(ctx context.Context, creation RecordCreation) (resultErr error) {
+	plan, record, source, opts := creation.plan, creation.record, creation.source, creation.opts
 	eventsPath := filepath.Join(record.SessionDir, eventsFile)
 	_, err := os.Lstat(eventsPath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -386,7 +387,7 @@ func materializeCreationArtifacts(ctx context.Context, plan CreationPlan, record
 	stagedPath := filepath.Join(stagingDir, eventsFile)
 	version := EventLogVersionV2
 	if plan.clone != nil {
-		version = source.log.version
+		version = source.version()
 	}
 	log, err := createCurrentEventLogVersion(stagedPath, version)
 	if err != nil {

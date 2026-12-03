@@ -12,6 +12,7 @@ import (
 )
 
 func TestParentAgentChildrenAllocateFreshConnectionsAndResumeSticky(t *testing.T) {
+	persistence := newSessionLaunchTestPersistence()
 	cfg := loadSessionLaunchTestConfig(t, t.TempDir(), t.TempDir())
 	selection := config.ConnectionSelection{"a", "b"}
 	cfg.Settings.Connection = &selection
@@ -24,9 +25,9 @@ func TestParentAgentChildrenAllocateFreshConnectionsAndResumeSticky(t *testing.T
 		Settings:      config.Settings{Model: "gpt-6-luna"},
 		AgentCallable: true,
 	}
-	service := newSessionLaunchTestService(cfg, t.TempDir())
+	service := newSessionLaunchTestService(persistence, cfg, t.TempDir())
 	service.planner.Rotation = launch.NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), 0)
-	service.planner.CallerSessions = serviceTestPersistence
+	service.planner.CallerSessions = persistence
 	parent, err := service.PlanLaunchSession(t.Context(), PlanRequest{
 		Mode: launch.ModeInteractive,
 		Intent: serverapi.CreateNewSessionLaunchIntent(
@@ -54,7 +55,7 @@ func TestParentAgentChildrenAllocateFreshConnectionsAndResumeSticky(t *testing.T
 			t.Fatal(err)
 		}
 		childID := child.Plan.Descriptor.SessionID()
-		record, err := serviceTestPersistence.ResolvePersistedSession(t.Context(), childID.String())
+		record, err := persistence.ResolvePersistedSession(t.Context(), childID.String())
 		if err != nil {
 			t.Fatal(err)
 		}

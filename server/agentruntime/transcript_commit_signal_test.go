@@ -17,7 +17,7 @@ import (
 
 func TestSubmitUserMessageDoesNotEmitCommittedConversationUpdatedAfterFlushedUserTurn(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{{
 		Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("done"), Phase: textutil.Value(llm.MessagePhaseFinal)},
 		Usage:     llm.Usage{WindowTokens: 200000},
@@ -37,7 +37,7 @@ func TestSubmitUserMessageDoesNotEmitCommittedConversationUpdatedAfterFlushedUse
 
 func TestSubmitUserMessageWithToolCallDoesNotEmitCommittedConversationUpdatedAfterUserFlush(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{
 		{
 			Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("working"), Phase: textutil.Value(llm.MessagePhaseCommentary)},
@@ -71,7 +71,7 @@ func TestSubmitUserMessageWithToolCallDoesNotEmitCommittedConversationUpdatedAft
 func TestPatchToolCallStartedUsesTranscriptWorkingDir(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	store := mustCreateNamedTestSessionAt(t, dir, "ws", "/main")
+	store := mustCreateNamedFileTestSessionAt(t, dir, "ws", "/main")
 	patchText := "*** Begin Patch\n*** Add File: probe.txt\n+hello\n*** End Patch\n"
 	client := &fakeClient{responses: []llm.Response{
 		{
@@ -111,7 +111,7 @@ func TestPatchToolCallStartedUsesTranscriptWorkingDir(t *testing.T) {
 
 func TestHostedToolOnlyTurnUsesCommittedToolCompletionBeforeFollowUpAssistantMessage(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{
 		{
 			Assistant: llm.Message{Role: llm.RoleAssistant},
@@ -164,7 +164,7 @@ func TestHostedToolOnlyTurnUsesCommittedToolCompletionBeforeFollowUpAssistantMes
 
 func TestHostedToolOnlyMissingPhaseTurnUsesCommittedToolCompletion(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{
 		{
 			Assistant:     llm.Message{Role: llm.RoleAssistant},
@@ -215,7 +215,7 @@ func TestHostedToolOnlyMissingPhaseTurnUsesCommittedToolCompletion(t *testing.T)
 
 func TestReviewerTranscriptPathsUseRichEventsWithoutCommittedConversationUpdatedAfterUserFlush(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	mainClient := &fakeClient{responses: []llm.Response{
 		{
 			Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("original final"), Phase: textutil.Value(llm.MessagePhaseFinal)},

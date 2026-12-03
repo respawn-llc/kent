@@ -66,9 +66,10 @@ func TestCompactAndContinueChildSessionsAllocateFreshConnections(t *testing.T) {
 	f := newCurrentNodeRunnerFixtureWithClient(t, client)
 	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNative
 	f.starter.cfg.Settings.Connections["other"] = f.starter.cfg.Settings.Connections["test"]
+	f.starter.cfg.Settings.ConnectionOrder = []config.ConnectionID{"other", "test"}
 	selection := config.ConnectionSelection{"test", "other"}
 	f.starter.cfg.Settings.Connection = &selection
-	writeCurrentNodeConfig(t, f.starter.cfg)
+	f.changeConfig(t, f.starter.cfg)
 	workflowID, _ := createCurrentNodeFanoutWorkflow(t, f.store, true, workflow.ContextModeCompactAndContinueSession)
 	task := f.createTask(t, workflowID)
 	f.startTask(t, task)
@@ -116,7 +117,7 @@ func TestApprovalCloneStartupWaitsForSourcePostTurnCompaction(t *testing.T) {
 	}
 	f := newCurrentNodeRunnerFixtureWithClient(t, client)
 	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNative
-	writeCurrentNodeConfig(t, f.starter.cfg)
+	f.changeConfig(t, f.starter.cfg)
 	release := sync.OnceFunc(func() { close(client.release) })
 	t.Cleanup(release)
 	workflowID, _ := createCurrentNodeFanoutWorkflow(t, f.store, true, workflow.ContextModeCompactAndContinueSession)
@@ -306,7 +307,7 @@ func TestManualMoveDrainAndShutdownCanFinishTogether(t *testing.T) {
 }
 
 func TestPreparationDoesNotPublishSessionBeforeCutover(t *testing.T) {
-	f := newCurrentNodeRunnerFixture(t)
+	f := newMemoryCurrentNodeRunnerFixture(t)
 	ctx := context.Background()
 	task := f.createTask(t, createCurrentNodeAgentWorkflow(t, f.store))
 	plan, err := f.store.PlanTaskStart(ctx, task.ID, &workflowstore.ExecutionTargetCandidate{

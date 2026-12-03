@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"os"
+	"io"
 	"sync"
 	"time"
 )
@@ -15,8 +15,13 @@ const (
 	logWriterFlushDelay  = 25 * time.Millisecond
 )
 
+type captureDestination interface {
+	io.WriteCloser
+	Sync() error
+}
+
 type asyncLogWriter struct {
-	file    *os.File
+	file    captureDestination
 	ch      chan []byte
 	done    chan struct{}
 	onFlush func()
@@ -28,7 +33,7 @@ type asyncLogWriter struct {
 	once   sync.Once
 }
 
-func newAsyncLogWriter(file *os.File, onFlush func()) *asyncLogWriter {
+func newAsyncLogWriter(file captureDestination, onFlush func()) *asyncLogWriter {
 	w := &asyncLogWriter{
 		file:    file,
 		ch:      make(chan []byte, logWriterQueueChunks),

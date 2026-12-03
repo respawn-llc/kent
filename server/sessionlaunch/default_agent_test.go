@@ -13,6 +13,7 @@ import (
 	"core/server/registry"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
+	"core/server/sessionstore/sessiontest"
 	"core/shared/config"
 	chatsettingspb "core/shared/protoapi/gen/kent/api/chat_settings"
 	"core/shared/runtimeids"
@@ -153,6 +154,7 @@ func TestChatAgentMutationAllocatesActualMemberAndPreservesUnchangedBinding(t *t
 }
 
 func TestDistinctConnectionSetInitialSelectionAndUnavailableAgentRepair(t *testing.T) {
+	persistence := sessiontest.NewPersistence()
 	cfg := loadSessionLaunchTestConfig(t, t.TempDir(), t.TempDir())
 	defaultSelection := config.ConnectionSelection{"a", "b"}
 	roleSelection := config.ConnectionSelection{"a", "c"}
@@ -166,7 +168,7 @@ func TestDistinctConnectionSetInitialSelectionAndUnavailableAgentRepair(t *testi
 		Settings: config.Settings{Connection: &roleSelection},
 		Sources:  map[string]config.Origin{"connection": {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "connection"}}},
 	}
-	service := newSessionLaunchTestService(cfg, t.TempDir())
+	service := newSessionLaunchTestService(persistence, cfg, t.TempDir())
 	service.planner.Config = cfg
 	service.planner.Rotation = launch.NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), 0)
 	for _, want := range []config.ConnectionID{"a", "c"} {
@@ -219,6 +221,7 @@ func (workflowChatSettingsTaskIdentityResolver) ChatSettingsTaskIdentityForSessi
 }
 
 func TestDefaultHeadlessAgentSettingsAndInteractiveIsolation(t *testing.T) {
+	persistence := newSessionLaunchTestPersistence()
 	cfg := loadSessionLaunchTestConfig(t, t.TempDir(), t.TempDir())
 	cfg.Settings.Subagents[config.DefaultSubagentRole] = config.SubagentRole{
 		Settings: config.Settings{
@@ -227,7 +230,7 @@ func TestDefaultHeadlessAgentSettingsAndInteractiveIsolation(t *testing.T) {
 		},
 		Sources: map[string]config.Origin{"model": {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "model"}}, "thinking_level": {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "thinking_level"}}, "tools.shell": {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "tools.shell"}}},
 	}
-	service := newSessionLaunchTestService(cfg, t.TempDir())
+	service := newSessionLaunchTestService(persistence, cfg, t.TempDir())
 	for _, explicit := range []bool{false, true} {
 		overrides := serverapi.RunPromptOverrides{}
 		if explicit {
@@ -271,6 +274,7 @@ func TestDefaultHeadlessAgentSettingsAndInteractiveIsolation(t *testing.T) {
 }
 
 func TestDefaultHeadlessChatSettingsUseRoleBaseline(t *testing.T) {
+	persistence := newSessionLaunchTestPersistence()
 	cfg := loadSessionLaunchTestConfig(t, t.TempDir(), t.TempDir())
 	cfg.Settings.ThinkingLevel = "high"
 	cfg.Settings.Subagents[config.DefaultSubagentRole] = config.SubagentRole{
@@ -279,8 +283,8 @@ func TestDefaultHeadlessChatSettingsUseRoleBaseline(t *testing.T) {
 
 		AgentCallable: false,
 	}
-	service := newSessionLaunchTestService(cfg, t.TempDir())
-	store := createLaunchTestSession(t, service.planner.ContainerDir, "default", cfg.WorkspaceRoot)
+	service := newSessionLaunchTestService(persistence, cfg, t.TempDir())
+	store := createLaunchTestSession(t, persistence, service.planner.ContainerDir, "default", cfg.WorkspaceRoot)
 	if err := store.SetContinuationContext(session.ContinuationContext{
 		AgentRole: textutil.Value(config.DefaultSubagentRole),
 	}); err != nil {
@@ -322,6 +326,7 @@ func TestDefaultHeadlessChatSettingsUseRoleBaseline(t *testing.T) {
 }
 
 func TestWorkflowLockedUnavailableAgentAllowsSettingsEditsAndRejectsAgentChange(t *testing.T) {
+	persistence := newSessionLaunchTestPersistence()
 	cfg := loadSessionLaunchTestConfig(t, t.TempDir(), t.TempDir())
 	workerSettings := cfg.Settings
 	workerSettings.Model = "gpt-6-luna"
@@ -331,11 +336,11 @@ func TestWorkflowLockedUnavailableAgentAllowsSettingsEditsAndRejectsAgentChange(
 		Sources:       map[string]config.Origin{"model": {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "model"}}},
 		AgentCallable: true,
 	}
-	service := newSessionLaunchTestService(cfg, t.TempDir())
+	service := newSessionLaunchTestService(persistence, cfg, t.TempDir())
 	service.planner.PersistedSessions = workflowChatSettingsTaskIdentityResolver{
 		PersistedSessionResolver: service.planner.PersistedSessions,
 	}
-	store := createLaunchTestSession(t, service.planner.ContainerDir, "workflow-chat", cfg.WorkspaceRoot)
+	store := createLaunchTestSession(t, persistence, service.planner.ContainerDir, "workflow-chat", cfg.WorkspaceRoot)
 	if err := store.SetContinuationContext(session.ContinuationContext{
 		AgentRole: textutil.Value("removed"),
 	}); err != nil {
@@ -411,14 +416,15 @@ func TestWorkflowLockedUnavailableAgentAllowsSettingsEditsAndRejectsAgentChange(
 }
 
 func TestExplicitDefaultSelectionPersistsLaunchMode(t *testing.T) {
+	persistence := newSessionLaunchTestPersistence()
 	cfg := loadSessionLaunchTestConfig(t, t.TempDir(), t.TempDir())
 	cfg.Settings.Subagents[config.DefaultSubagentRole] = config.SubagentRole{
 		Settings: config.Settings{Model: "gpt-6-luna"},
 		Sources:  map[string]config.Origin{"model": {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "model"}}},
 	}
-	service := newSessionLaunchTestService(cfg, t.TempDir())
+	service := newSessionLaunchTestService(persistence, cfg, t.TempDir())
 	for _, mode := range []launch.Mode{launch.ModeHeadless, launch.ModeInteractive} {
-		store := createLaunchTestSession(t, service.planner.ContainerDir, "default", cfg.WorkspaceRoot)
+		store := createLaunchTestSession(t, persistence, service.planner.ContainerDir, "default", cfg.WorkspaceRoot)
 		if mode == launch.ModeInteractive {
 			if err := store.SetContinuationContext(session.ContinuationContext{
 				AgentRole: textutil.Value(config.DefaultSubagentRole),

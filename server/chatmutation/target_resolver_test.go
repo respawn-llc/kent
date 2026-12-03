@@ -243,14 +243,11 @@ func TestFreshPlacementCreatesDurablePreviousSessionChild(t *testing.T) {
 
 func newPlacementFixture(t *testing.T) (config.App, *metadata.Store, *session.Store, *sessionlaunch.Service) {
 	t.Helper()
-	t.Setenv(config.PersistenceRootEnvName, t.TempDir())
+	root := t.TempDir()
+	t.Setenv(config.PersistenceRootEnvName, root)
 	workspace := t.TempDir()
-	cfg, err := config.Load(workspace, workspace, config.LoadOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.Settings = testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, cfg.Settings)
-	store := testsetup.OpenStore(t, cfg.PersistenceRoot)
+	cfg := testsetup.ProgrammaticConfigAt(root, workspace, config.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow)
+	store := testsetup.OpenMemoryRecordStore(t, cfg.PersistenceRoot)
 	binding, err := store.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
 	if err != nil {
 		t.Fatal(err)

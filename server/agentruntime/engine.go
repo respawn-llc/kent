@@ -183,11 +183,9 @@ type Engine struct {
 	queuedUserWorkPauseCount int
 	liveRun                  *liveRunCoordinator
 	// Goal commits and notice admission share an order, independently of EIQ execution.
-	goalMutationMu         sync.Mutex
-	pendingGoalLoopStartMu sync.Mutex
-	pendingGoalLoopStart   bool
-	diagnostics            *diagnosticDedupeStore
-	toolCallStarts         *pendingToolCallStartStore
+	goalMutationMu sync.Mutex
+	diagnostics    *diagnosticDedupeStore
+	toolCallStarts *pendingToolCallStartStore
 
 	usageState           *usageTrackingState
 	goalLoop             *goalLoopState
@@ -1097,7 +1095,7 @@ func (e *Engine) ensureLocked() (session.LockedContract, error) {
 			return session.LockedContract{}, err
 		}
 	}
-	mainPrompt, err := e.mainPromptSnapshotFromConfig(lock, e.systemPromptWorkspaceRootLocked(), reloaded)
+	mainPrompt, err := e.mainPromptSnapshotFromConfig(e.systemPromptWorkspaceRootLocked(), reloaded)
 	if err != nil {
 		return session.LockedContract{}, err
 	}

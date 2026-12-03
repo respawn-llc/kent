@@ -13,6 +13,7 @@ import (
 )
 
 type identityLocationRecord struct {
+	fileRecordSource
 	record session.PersistedSessionRecord
 	err    error
 }

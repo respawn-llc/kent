@@ -172,7 +172,7 @@ func TestPersistedSessionViewImageProjectionFailureRecoversWithoutEffectReplay(t
 }
 
 func TestPersistedSessionCrashWithBlockedPrefixRepairsWholeUncommittedGroup(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(
 		t,
 		store,
@@ -242,7 +242,7 @@ func TestPersistedSessionCrashWithBlockedPrefixRepairsWholeUncommittedGroup(t *t
 		t.Fatal("later in-memory result became durable before graceful close")
 	}
 
-	firstStore := mustOpenTestSession(t, store.Dir())
+	firstStore := mustOpenFileTestSession(t, store.Dir())
 	first := mustNewTestEngine(
 		t,
 		firstStore,
@@ -285,7 +285,7 @@ func TestPersistedSessionCrashWithBlockedPrefixRepairsWholeUncommittedGroup(t *t
 		}
 	}
 
-	secondStore := mustOpenTestSession(t, store.Dir())
+	secondStore := mustOpenFileTestSession(t, store.Dir())
 	second := mustNewTestEngine(
 		t,
 		secondStore,
@@ -309,7 +309,7 @@ func TestPersistedSessionCrashWithBlockedPrefixRepairsWholeUncommittedGroup(t *t
 }
 
 func TestPersistedSessionGroupCommitPrecedesNextProviderAndStepCompletion(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	callIDs := []string{"boundary-first", "boundary-second"}
 	client := &persistedBoundaryClient{
 		eventLog: mustMaterializeTestEventLog(t, store),
@@ -404,14 +404,14 @@ func runPersistedEffectRecoveryCase(
 	switch failure {
 	case persistedEffectObserverFailure:
 		gate = sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-		store = mustCreateTestSessionAt(
+		store = mustCreateFileTestSessionAt(
 			t,
 			t.TempDir(),
 			session.WithPersistenceObserver(gate),
 		)
 	case persistedEffectProjectionFailure:
 		callbackObserver = newCallbackPersistenceObserver(runtimeTestSessionPersistence)
-		store = mustCreateTestSessionAt(
+		store = mustCreateFileTestSessionAt(
 			t,
 			t.TempDir(),
 			session.WithPersistenceObserver(callbackObserver),

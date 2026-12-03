@@ -53,6 +53,7 @@ func TestProtocolErrorReconstructsModelStreamStalled(t *testing.T) {
 func TestProtocolErrorDecodesWorktreeBlocked(t *testing.T) {
 	for _, details := range []*worktreepb.BlockedDetails{
 		{},
+		{RunningShells: []*worktreepb.BlockingShell{{Id: "1001", Command: "sleep 30"}}},
 		{ActiveSessions: &worktreepb.ActiveSessionBlockers{Sessions: []*worktreepb.BlockingSession{
 			{SessionId: "named-session", Name: proto.String("working session")},
 			{SessionId: "unnamed-session"},

@@ -8,24 +8,40 @@ import (
 	"core/internal/testharness/databaseseed"
 	"core/server/metadata"
 	"core/server/sessionstore"
+	"core/server/sessionstore/sessiontest"
 )
 
 func OpenStore(t testing.TB, persistenceRoot string) *metadata.Store {
 	t.Helper()
-	return openStoreDatabase(t, persistenceRoot, databaseseed.OpenCurrentMetadataDatabase(t))
+	return openStoreDatabase(t, persistenceRoot, databaseseed.OpenCurrentMetadataDatabase(t), session.FileRecordStorage())
 }
 
 func StoreOpener(t testing.TB, persistenceRoot string) func() *metadata.Store {
 	t.Helper()
+	return storeOpener(t, persistenceRoot, session.FileRecordStorage())
+}
+
+func OpenMemoryRecordStore(t testing.TB, persistenceRoot string) *metadata.Store {
+	t.Helper()
+	return openStoreDatabase(t, persistenceRoot, databaseseed.OpenCurrentMetadataDatabase(t), sessiontest.NewMemoryRecordStorage(session.EventLogVersionV2))
+}
+
+func MemoryRecordStoreOpener(t testing.TB, persistenceRoot string) func() *metadata.Store {
+	t.Helper()
+	return storeOpener(t, persistenceRoot, sessiontest.NewMemoryRecordStorage(session.EventLogVersionV2))
+}
+
+func storeOpener(t testing.TB, persistenceRoot string, records session.RecordStorage) func() *metadata.Store {
+	t.Helper()
 	open := databaseseed.CurrentMetadataDatabaseOpener(t)
 	return func() *metadata.Store {
-		return openStoreDatabase(t, persistenceRoot, open())
+		return openStoreDatabase(t, persistenceRoot, open(), records)
 	}
 }
 
-func openStoreDatabase(t testing.TB, persistenceRoot string, db *sql.DB) *metadata.Store {
+func openStoreDatabase(t testing.TB, persistenceRoot string, db *sql.DB, records session.RecordStorage) *metadata.Store {
 	t.Helper()
-	store, err := metadata.NewStore(persistenceRoot, db)
+	store, err := metadata.NewStore(persistenceRoot, db, records)
 	if err != nil {
 		_ = db.Close()
 		t.Fatalf("metadata.NewStore: %v", err)

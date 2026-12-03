@@ -216,6 +216,8 @@ func TestWatchingDefersRetirementUntilLastObserverLeaves(t *testing.T) {
 		sessionID := lifecycleSessionID(t, fixture)
 		lifecycle := &authorityLifecycleProbe{draining: make(chan struct{}, 1)}
 		authority := NewAuthority(AuthorityOptions{
+			ConfigLoaders:     fixture.loaders,
+			OpenRunLog:        testsetup.OpenMemoryRunLog,
 			PersistenceRoot:   fixture.config.PersistenceRoot,
 			StoreOptions:      fixture.metadata.AuthoritativeSessionStoreOptions(),
 			ResourceLifecycle: lifecycle,
@@ -427,6 +429,8 @@ func TestRuntimeAbortRetiresCurrentOpenAndReplaceResourceGenerations(t *testing.
 			sessionID := lifecycleSessionID(t, fixture)
 			lifecycle := &authorityLifecycleProbe{draining: make(chan struct{}, 2)}
 			authority := NewAuthority(AuthorityOptions{
+				ConfigLoaders:     fixture.loaders,
+				OpenRunLog:        testsetup.OpenMemoryRunLog,
 				PersistenceRoot:   fixture.config.PersistenceRoot,
 				StoreOptions:      fixture.metadata.AuthoritativeSessionStoreOptions(),
 				ResourceLifecycle: lifecycle,
@@ -502,10 +506,12 @@ func TestGoalLifecycleDurabilityAbortRetiresCurrentGeneration(t *testing.T) {
 	previousMaxProcs := goruntime.GOMAXPROCS(1)
 	defer goruntime.GOMAXPROCS(previousMaxProcs)
 
-	fixture := newSessionRuntimeFixture(t)
+	fixture := newFileSessionRuntimeFixture(t)
 	sessionID := lifecycleSessionID(t, fixture)
 	lifecycle := &authorityLifecycleProbe{draining: make(chan struct{}, 1)}
 	authority := NewAuthority(AuthorityOptions{
+		ConfigLoaders:                 fixture.loaders,
+		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		PersistenceRoot:               fixture.config.PersistenceRoot,
 		ProjectWorkspaceContextReader: fixture.metadata,
 		StoreOptions:                  fixture.metadata.AuthoritativeSessionStoreOptions(),
@@ -695,6 +701,8 @@ func TestOwnerlessRuntimeStepPublishesResourceLifecycle(t *testing.T) {
 		ended: make(chan runtime.StepLifecycleSnapshot, 1),
 	}
 	authority := NewAuthority(AuthorityOptions{
+		ConfigLoaders:                 fixture.loaders,
+		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		PersistenceRoot:               fixture.config.PersistenceRoot,
 		ProjectWorkspaceContextReader: fixture.metadata,
 		StoreOptions:                  fixture.metadata.AuthoritativeSessionStoreOptions(),
@@ -805,6 +813,8 @@ func newLifecycleAuthority(t *testing.T, fixture sessionRuntimeFixture, observer
 	t.Helper()
 	storeOptions := append(fixture.metadata.AuthoritativeSessionStoreOptions(), session.WithPersistenceObserver(observer))
 	authority := NewAuthority(AuthorityOptions{
+		ConfigLoaders:     fixture.loaders,
+		OpenRunLog:        testsetup.OpenMemoryRunLog,
 		PersistenceRoot:   fixture.config.PersistenceRoot,
 		StoreOptions:      storeOptions,
 		ResourceLifecycle: lifecycle,
@@ -838,6 +848,8 @@ func TestFreshResourceRepairFailureDoesNotPublishResourceReady(t *testing.T) {
 
 	ready := &startupRepairReadyProbe{}
 	authority := NewAuthority(AuthorityOptions{
+		ConfigLoaders:     fixture.loaders,
+		OpenRunLog:        testsetup.OpenMemoryRunLog,
 		PersistenceRoot:   fixture.config.PersistenceRoot,
 		StoreOptions:      fixture.metadata.AuthoritativeSessionStoreOptions(),
 		ResourceLifecycle: ready,
@@ -888,6 +900,8 @@ func TestFreshResourceRepairCompletesBeforeResourceReady(t *testing.T) {
 
 	ready := &startupRepairReadyProbe{callID: callID}
 	authority := NewAuthority(AuthorityOptions{
+		ConfigLoaders:     fixture.loaders,
+		OpenRunLog:        testsetup.OpenMemoryRunLog,
 		PersistenceRoot:   fixture.config.PersistenceRoot,
 		StoreOptions:      fixture.metadata.AuthoritativeSessionStoreOptions(),
 		ResourceLifecycle: ready,
@@ -1218,6 +1232,8 @@ func TestAuthorityBlockingRuntimeActivityIncludesDrainingResource(t *testing.T) 
 	plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
 	lifecycle := &authorityLifecycleProbe{draining: make(chan struct{}, 1)}
 	authority := NewAuthority(AuthorityOptions{
+		ConfigLoaders:     fixture.loaders,
+		OpenRunLog:        testsetup.OpenMemoryRunLog,
 		PersistenceRoot:   fixture.config.PersistenceRoot,
 		StoreOptions:      fixture.metadata.AuthoritativeSessionStoreOptions(),
 		ResourceLifecycle: lifecycle,

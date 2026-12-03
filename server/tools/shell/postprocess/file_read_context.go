@@ -17,7 +17,15 @@ import (
 const maxFileReadContextFileBytes int64 = 1024 * 1024
 const unknownSedScript = "\x00unknown-sed-script"
 
-type fileReadContextProcessor struct{}
+type fileReadContextProcessor struct {
+	inspect func(string) (fileReadFacts, error)
+}
+
+type fileReadFacts struct {
+	regular bool
+	size    int64
+	open    func() (io.ReadCloser, error)
+}
 
 type fileReadCandidate struct {
 	path                      string
@@ -59,7 +67,7 @@ func (p fileReadContextProcessor) Process(_ context.Context, envelope Envelope) 
 	if !ok {
 		return Skip(envelope), nil
 	}
-	lineCount, ok := countSmallRegularFileLines(path)
+	lineCount, ok := p.countSmallRegularFileLines(path)
 	if !ok {
 		return Skip(envelope), nil
 	}
@@ -122,13 +130,25 @@ func resolveReadPath(workdir string, rawPath string) (string, bool) {
 	return filepath.Clean(filepath.Join(base, path)), true
 }
 
-func countSmallRegularFileLines(path string) (int, bool) {
+func inspectFileRead(path string) (fileReadFacts, error) {
 	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxFileReadContextFileBytes {
+	if err != nil {
+		return fileReadFacts{}, err
+	}
+	return fileReadFacts{
+		regular: info.Mode().IsRegular(),
+		size:    info.Size(),
+		open:    func() (io.ReadCloser, error) { return os.Open(path) },
+	}, nil
+}
+
+func (p fileReadContextProcessor) countSmallRegularFileLines(path string) (int, bool) {
+	facts, err := p.inspect(path)
+	if err != nil || !facts.regular || facts.size > maxFileReadContextFileBytes {
 		return 0, false
 	}
 
-	file, err := os.Open(path)
+	file, err := facts.open()
 	if err != nil {
 		return 0, false
 	}

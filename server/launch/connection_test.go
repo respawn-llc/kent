@@ -232,7 +232,7 @@ func TestBindingOneAllowedConnectionParticipatesInGlobalLRU(t *testing.T) {
 		`protocol = "chatgpt-codex"`,
 	)
 	allocator := NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), 0)
-	persistence := sessiontest.NewPersistence()
+	persistence := sessiontest.NewMemoryPersistence(session.EventLogVersionV2)
 	store := createTestSessionInContainer(t, t.TempDir(), "sessions", app.WorkspaceRoot, persistence.Options()...)
 	scope := config.ConnectionScope{Selection: app.Settings.Connection}
 	if _, err := allocator.BindSessionConnection(t.Context(), store, &app.Settings, app.Source.Sources, scope); err != nil {
@@ -301,7 +301,7 @@ func TestFreshLaunchUsesAllocatedConnectionWithoutSecondSelection(t *testing.T) 
 		`protocol = "chatgpt-codex"`,
 	)
 	rotation := NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), 0)
-	planner := newTestPlanner(app, t.TempDir(), sessiontest.NewPersistence().Options()...)
+	planner := newTestPlanner(app, t.TempDir(), sessiontest.NewMemoryPersistence(session.EventLogVersionV2).Options()...)
 	planner.Rotation = rotation
 	for _, want := range []config.ConnectionID{"a", "b", "a"} {
 		plan, err := planner.PlanSession(t.Context(), SessionRequest{
@@ -372,7 +372,7 @@ func TestSavedConnectionPrecedesCurrentRoleProviderPreparation(t *testing.T) {
 				lines = append(lines, fmt.Sprintf("connection = %q", *test.roleConnection))
 			}
 			app := loadLaunchConfig(t, workspace, lines...)
-			persistence := sessiontest.NewPersistence()
+			persistence := sessiontest.NewMemoryPersistence(session.EventLogVersionV2)
 			store := createTestSessionInContainer(t, t.TempDir(), "sessions", workspace, persistence.Options()...)
 			if err := store.SetContinuationContext(session.ContinuationContext{AgentRole: sessiontest.AgentRole("worker")}); err != nil {
 				t.Fatal(err)

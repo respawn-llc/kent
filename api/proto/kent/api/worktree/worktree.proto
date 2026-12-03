@@ -426,6 +426,12 @@ message ActiveSessionBlockers {
 
 message BlockedDetails {
   optional ActiveSessionBlockers active_sessions = 1;
+  repeated BlockingShell running_shells = 2;
+}
+
+message BlockingShell {
+  string id = 1 [(buf.validate.field).string.min_len = 1];
+  string command = 2 [(buf.validate.field).string.min_len = 1];
 }
 
 message PendingWorkCapacityDetails {}

@@ -389,20 +389,13 @@ func (d *startupGatewayDependencies) activate(ctx context.Context, resp *onboard
 		panicOnMetadataMigrationFailure(err)
 		return d.activationError(resp, err)
 	}
-	background, err := serverbootstrap.BuildShellManager(refreshed.Config)
-	if err != nil {
-		return d.activationError(resp, err)
-	}
-	appCore, err := core.NewWithContextOptions(
+	appCore, err := startCore(
 		ctx,
 		refreshed.Config,
 		d.authSupport,
-		background,
 		coreOptionsForBootstrap(d.bootstrap, d.rootLease),
 	)
 	if err != nil {
-		_ = background.Close()
-		panicOnMetadataMigrationFailure(err)
 		return d.activationError(resp, err)
 	}
 	d.rootLease = nil
@@ -521,7 +514,7 @@ func (d *startupGatewayDependencies) AuthStatusClient() apicontract.AuthStatusSe
 	if c := d.activeCore(); c != nil {
 		return c.AuthStatusClient()
 	}
-	return authservice.NewStatusService(authservice.NewConnectionResolver(d.snapshotConfig().PersistenceRoot, d.authSupport.AuthManager, d.authSupport.Environment), nil)
+	return authservice.NewStatusService(authservice.NewConnectionResolver(d.snapshotConfig().PersistenceRoot, d.authSupport.AuthManager, d.authSupport.Environment, config.Loaders{}), nil)
 }
 func (d *startupGatewayDependencies) CapabilityFactsClient() apicontract.CapabilityFactsService {
 	snapshot := d.snapshot.Load()

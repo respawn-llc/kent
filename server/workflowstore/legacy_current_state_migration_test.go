@@ -12,6 +12,7 @@ import (
 	"core/internal/testharness/testsetup"
 	"core/server/metadata"
 	metadatamigrations "core/server/metadata/migrations"
+	"core/server/sessionstore"
 	"core/server/workflow"
 	"core/shared/runtimeids"
 
@@ -515,7 +516,7 @@ func migrateLegacyCurrentStateDatabase(t *testing.T, root string, db *sql.DB) *m
 	if _, err := provider.Up(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	store, err := metadata.NewStore(root, db)
+	store, err := metadata.NewStore(root, db, session.FileRecordStorage())
 	if err != nil {
 		t.Fatal(err)
 	}

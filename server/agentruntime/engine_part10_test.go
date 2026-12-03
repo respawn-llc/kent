@@ -39,7 +39,7 @@ func TestInjectsGlobalAndWorkspaceAgentsBeforeFirstUserMessage(t *testing.T) {
 	}
 
 	storeRoot := t.TempDir()
-	store := mustCreateNamedTestSessionAt(t, storeRoot, "ws", workspace)
+	store := mustCreateNamedFileTestSessionAt(t, storeRoot, "ws", workspace)
 
 	client := &fakeClient{responses: []llm.Response{
 		{
@@ -122,7 +122,7 @@ func TestFreshChildSessionReinjectsDeveloperContextEvenWhenParentAlreadyInjected
 	writeTestSkill(t, filepath.Join(workspace, brand.ConfigDirName, "skills", "workspace-skill"), "workspace-skill", "from workspace")
 
 	storeRoot := t.TempDir()
-	parent := mustCreateNamedTestSessionAt(t, storeRoot, "parent", workspace)
+	parent := mustCreateNamedFileTestSessionAt(t, storeRoot, "parent", workspace)
 	child, err := session.NewLazy(storeRoot, "child", workspace, sessioncontract.SessionCategorySubagent, runtimeTestSessionPersistence.Options()...)
 	if err != nil {
 		t.Fatalf("create child: %v", err)
@@ -179,7 +179,7 @@ func TestInjectsSkillsContextBeforeEnvironmentAndPersists(t *testing.T) {
 	writeTestSkill(t, filepath.Join(workspace, brand.ConfigDirName, "skills", "workspace-skill"), "workspace-skill", "from workspace")
 
 	storeRoot := t.TempDir()
-	store := mustCreateNamedTestSessionAt(t, storeRoot, "ws", workspace)
+	store := mustCreateNamedFileTestSessionAt(t, storeRoot, "ws", workspace)
 
 	client := &fakeClient{responses: []llm.Response{
 		{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("ok-1")}, Usage: llm.Usage{WindowTokens: 200000}},
@@ -247,7 +247,7 @@ func TestDisabledSkillsAreNotInjectedIntoNewSessions(t *testing.T) {
 	writeTestSkill(t, filepath.Join(workspace, brand.ConfigDirName, "skills", "workspace-skill"), "Workspace Skill", "from workspace")
 
 	storeRoot := t.TempDir()
-	store := mustCreateNamedTestSessionAt(t, storeRoot, "ws", workspace)
+	store := mustCreateNamedFileTestSessionAt(t, storeRoot, "ws", workspace)
 
 	client := &fakeClient{responses: []llm.Response{{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("ok")}, Usage: llm.Usage{WindowTokens: 200000}}}}
 	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{
@@ -290,7 +290,7 @@ func TestBrokenSymlinkedSkillsAreSkippedAndWarnedInTranscript(t *testing.T) {
 		t.Fatalf("symlink broken skill dir: %v", err)
 	}
 
-	store := mustCreateNamedTestSessionAt(t, t.TempDir(), "ws", workspace)
+	store := mustCreateNamedFileTestSessionAt(t, t.TempDir(), "ws", workspace)
 	client := &fakeClient{responses: []llm.Response{finalOutputItemResponse("ok")}}
 	eng := mustNewExecTestEngine(t, store, client, Config{Model: "gpt-6-sol"})
 
@@ -368,7 +368,7 @@ func TestNewRejectsEmptyModel(t *testing.T) {
 	t.Parallel()
 	storeRoot := t.TempDir()
 	workspace := t.TempDir()
-	store := mustCreateNamedTestSessionAt(t, storeRoot, "ws", workspace)
+	store := mustCreateNamedFileTestSessionAt(t, storeRoot, "ws", workspace)
 
 	_, err := New(store, mustMaterializeTestEventLog(t, store), &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{})
 	if !errors.Is(err, ErrModelRequired) {
@@ -380,7 +380,7 @@ func TestSubmitInjectsEnvironmentLineWithLabeledModelIdentifier(t *testing.T) {
 	t.Parallel()
 
 	workspace := t.TempDir()
-	store := mustCreateNamedTestSessionAt(t, t.TempDir(), "ws", workspace)
+	store := mustCreateNamedFileTestSessionAt(t, t.TempDir(), "ws", workspace)
 	client := &fakeClient{responses: []llm.Response{finalOutputItemResponse("ok")}}
 	eng := mustNewExecTestEngine(t, store, client, Config{
 		Model:                 "gpt-6-luna",
@@ -432,7 +432,7 @@ func TestManualCompactionReinjectsOnlyActiveHeadlessState(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			client := &fakeClient{responses: []llm.Response{{
 				Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("condensed summary")},
 				Usage:     llm.Usage{InputTokens: textutil.Value(200), WindowTokens: 2_000, ContextUsage: &llm.ContextUsage{Tokens: 200, MeasurementPoint: llm.ContextMeasurementInput}},
@@ -548,7 +548,7 @@ func TestSubmitUserMessagePersistsHeadlessModeTransitions(t *testing.T) {
 func newHeadlessTransitionStore(t *testing.T, seedHeadlessMode bool) *session.Store {
 	t.Helper()
 
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	seedClient := &fakeClient{responses: []llm.Response{finalOutputItemResponse("seeded")}}
 	seedEngine := mustNewExecTestEngine(t, store, seedClient, Config{Model: "gpt-6-sol"})
 	if _, err := seedEngine.SubmitUserMessage(context.Background(), "seed"); err != nil {
