@@ -11,6 +11,7 @@ import (
 	"core/shared/config"
 
 	"github.com/google/uuid"
+	"github.com/pelletier/go-toml/v2"
 )
 
 func TestResolveMainWorkspaceRootWithoutDatabaseDoesNotCreateStorage(t *testing.T) {
@@ -86,7 +87,11 @@ func TestWorkflowValidationReadsSettingsWithoutSetup(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "unusable"), []byte("file"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "config.toml"), []byte("[worktrees]\nbase_dir = \""+filepath.Join(root, "unusable", "child")+"\"\n"), 0600); err != nil {
+	data, err := toml.Marshal(map[string]map[string]string{"worktrees": {"base_dir": filepath.Join(root, "unusable", "child")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "config.toml"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
 	resolver := NewFixedRootWorkspaceResolver(store, "", config.LoadOptions{})
