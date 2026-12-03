@@ -351,7 +351,7 @@ func (c *defaultContextCompactor) compactContext(
 			}
 			return err
 		}
-		_, compactReceipt, err := e.compactNowWithAcceptance(stepCtx, stepID, activeKind, mode, instructions, includePreservedUserMessage, accept, modelRequestRetriesAllowed)
+		_, compactReceipt, err := e.compactNowWithAcceptance(stepCtx, stepID, activeKind, mode, instructions, includePreservedUserMessage, accept, llm.RetryModeOverloadPolling)
 		receipt = compactReceipt
 		if err == nil || receipt.Committed {
 			e.handoffRuntimeState().ClearRequest()
@@ -437,7 +437,7 @@ func (e *Engine) maybeReserveEagerCompaction(activeKind ActiveKind, resultKind L
 				compactionInstructionsInput{},
 				false,
 				nil,
-				modelRequestSingleAttempt,
+				llm.RetryModeSingleAttempt,
 			)
 			if compactErr == nil || receipt.Committed {
 				e.handoffRuntimeState().ClearRequest()
@@ -539,7 +539,7 @@ func (e *Engine) currentTokenUsage() int {
 }
 
 func (e *Engine) compactNow(ctx context.Context, stepID string, mode compactionMode, instructionsInput compactionInstructionsInput, includePreservedUserMessage bool) (compactionResult, session.CommitReceipt, error) {
-	return e.compactNowWithAcceptance(ctx, stepID, ActiveKindCompaction, mode, instructionsInput, includePreservedUserMessage, nil, modelRequestRetriesAllowed)
+	return e.compactNowWithAcceptance(ctx, stepID, ActiveKindCompaction, mode, instructionsInput, includePreservedUserMessage, nil, llm.RetryModeOverloadPolling)
 }
 
 func (e *Engine) compactNowWithAcceptance(
@@ -551,7 +551,7 @@ func (e *Engine) compactNowWithAcceptance(
 	instructionsInput compactionInstructionsInput,
 	includePreservedUserMessage bool,
 	accept CommandAcceptance,
-	retryPolicy modelRequestRetryPolicy,
+	retryMode llm.RetryMode,
 ) (compactionResult, session.CommitReceipt, error) {
 	if _, pending := e.generationContextSnapshot().(pendingGenerationContext); pending {
 		return compactionResult{}, session.CommitReceipt{}, nil
@@ -631,7 +631,7 @@ func (e *Engine) compactNowWithAcceptance(
 	}
 	if enginePlan == compactionEngineRemote {
 		var remoteInput []llm.ResponseItem
-		result, remoteInput, err = e.compactRemote(ctx, stepID, input, instructions, dispatchFactory, retryPolicy)
+		result, remoteInput, err = e.compactRemote(ctx, stepID, input, instructions, dispatchFactory, retryMode)
 		var checkpointErr *llm.CompactionCheckpointContractError
 		if err != nil && errors.As(err, &checkpointErr) {
 			if e.cfg.Debug {
@@ -655,12 +655,12 @@ func (e *Engine) compactNowWithAcceptance(
 			}
 			slog.LogAttrs(ctx, slog.LevelError, "remote compaction returned a malformed checkpoint", attrs...)
 
-			if retryPolicy == modelRequestRetriesAllowed {
+			if retryMode != llm.RetryModeSingleAttempt {
 				localFactory, factoryErr := e.localCompactionDispatchRequestFactory(stepID)
 				if factoryErr != nil {
 					err = errors.Join(err, factoryErr)
 				} else {
-					localResult, localErr := e.compactLocal(ctx, stepID, remoteInput, instructions, localFactory, retryPolicy)
+					localResult, localErr := e.compactLocal(ctx, stepID, remoteInput, instructions, localFactory, retryMode)
 					localResult.overflowRepair = result.overflowRepair.Add(localResult.overflowRepair)
 					result = localResult
 					if localErr != nil {
@@ -672,7 +672,7 @@ func (e *Engine) compactNowWithAcceptance(
 			}
 		}
 	} else {
-		result, err = e.compactLocal(ctx, stepID, input, instructions, dispatchFactory, retryPolicy)
+		result, err = e.compactLocal(ctx, stepID, input, instructions, dispatchFactory, retryMode)
 	}
 	if err != nil {
 		return compactionResult{}, session.CommitReceipt{}, compactionFailure(result, err)

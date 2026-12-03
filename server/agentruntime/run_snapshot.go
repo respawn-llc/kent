@@ -12,13 +12,18 @@ const (
 )
 
 type RunSnapshot struct {
-	StepID     string
-	Status     RunStatus
-	ActiveKind ActiveKind
-	GoalLoop   bool
-	StartedAt  time.Time
-	FinishedAt time.Time
+	StepID                 string
+	Status                 RunStatus
+	ActiveKind             ActiveKind
+	GoalLoop               bool
+	ProviderOverloadReason *ActiveStepReason
+	StartedAt              time.Time
+	FinishedAt             time.Time
 }
+
+type ActiveStepReason uint8
+
+const ActiveStepReasonModelProviderOverloadPolling ActiveStepReason = 1
 
 type ActiveKind string
 

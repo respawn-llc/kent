@@ -8,6 +8,7 @@ import (
 
 	"core/server/llm"
 	"core/server/sessionstore"
+	"core/shared/runtimeids"
 )
 
 type workflowPostCompletionActivity uint8
@@ -38,6 +39,7 @@ type compactionRuntimeState struct {
 	historyReplacementMode         *session.CompactionMode
 	workflowPostCompletionBoundary bool
 	active                         *activeCompactionState
+	providerOverloadPollingStep    *runtimeids.StepID
 }
 
 type activeCompactionState struct {
@@ -110,6 +112,38 @@ func (s *compactionRuntimeState) ActiveKindSnapshot() (string, ActiveKind, bool)
 		return "", "", false
 	}
 	return s.active.transcript.StepID, s.active.activeKind, true
+}
+
+func (s *compactionRuntimeState) SetProviderOverloadPolling(stepID runtimeids.StepID) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.providerOverloadPollingStep = &stepID
+	s.mu.Unlock()
+}
+
+func (s *compactionRuntimeState) ClearProviderOverloadPolling(stepID runtimeids.StepID) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.providerOverloadPollingStep != nil && *s.providerOverloadPollingStep == stepID {
+		s.providerOverloadPollingStep = nil
+	}
+	s.mu.Unlock()
+}
+
+func (s *compactionRuntimeState) ProviderOverloadPollingStep() (runtimeids.StepID, bool) {
+	if s == nil {
+		return runtimeids.StepID{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.providerOverloadPollingStep == nil {
+		return runtimeids.StepID{}, false
+	}
+	return *s.providerOverloadPollingStep, true
 }
 
 func (s *compactionRuntimeState) ActiveSnapshot() *TranscriptCompactionState {
