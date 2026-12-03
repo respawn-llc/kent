@@ -1,7 +1,6 @@
 package llm
 
 import (
-	"encoding/json"
 	"strings"
 
 	"core/shared/config"
@@ -45,25 +44,21 @@ func isGrokPollableOverloadType(providerType string) bool {
 }
 
 func adaptGrokErrorPayload(payload responsesErrorPayload) responsesErrorPayload {
-	if payload.Origin == responsesErrorOriginTopLevel && payload.flatErrorPresent {
-		flatCode := payload.flatErrorCode
-		flatError := payload.flatError
-		flatCodeIsString := payload.flatErrorCodeIsString
-		payload = responsesErrorPayload{
-			Code:    flatCode,
-			Message: flatError,
-			Origin:  responsesErrorOriginFlatError,
-		}
-		if flatCodeIsString {
-			payload.Type = flatCode
+	if payload.Origin == responsesErrorOriginTopLevel && payload.flatError != nil {
+		payload.Message = *payload.flatError
+		payload.Origin = responsesErrorOriginFlatError
+		if responsesErrorCodeIsString(payload.Code) {
+			payload.Type = payload.Code.text
+		} else {
+			payload.Type = ""
 		}
 	} else if payload.Origin == responsesErrorOriginTopLevel {
 		payload.Type = ""
 	}
-	if payload.codeIsNumber || isGrokNumericCode(payload.Code) {
-		payload.Code = ""
+	if grokCodeIsNonSemantic(payload.Code) {
+		payload.Code = nil
 	}
-	if payload.Code != "" {
+	if payload.Code != nil {
 		return payload
 	}
 	_, rest, present := strings.Cut(payload.Message, "[WKE=")
@@ -72,14 +67,66 @@ func adaptGrokErrorPayload(payload responsesErrorPayload) responsesErrorPayload 
 	}
 	tag, _, closed := strings.Cut(rest, "]")
 	if closed && tag == "personal-team-blocked:spending-limit" {
-		payload.Code = tag
+		payload.Code = &responsesErrorCode{kind: responsesErrorCodeString, text: tag}
 	}
 	return payload
 }
 
-func isGrokNumericCode(code string) bool {
-	var number json.Number
-	return json.Unmarshal([]byte(code), &number) == nil
+func grokCodeIsNonSemantic(code *responsesErrorCode) bool {
+	if code == nil {
+		return false
+	}
+	if code.kind == responsesErrorCodeNumber {
+		return true
+	}
+	return code.kind == responsesErrorCodeString && isJSONNumberText(code.text)
+}
+
+// Grok numeric-text codes remain strings on the wire but are non-semantic.
+func isJSONNumberText(value string) bool {
+	if value == "" {
+		return false
+	}
+	index := 0
+	if value[index] == '-' {
+		index++
+		if index == len(value) {
+			return false
+		}
+	}
+	if value[index] == '0' {
+		index++
+	} else if value[index] >= '1' && value[index] <= '9' {
+		for index < len(value) && value[index] >= '0' && value[index] <= '9' {
+			index++
+		}
+	} else {
+		return false
+	}
+	if index < len(value) && value[index] == '.' {
+		index++
+		start := index
+		for index < len(value) && value[index] >= '0' && value[index] <= '9' {
+			index++
+		}
+		if index == start {
+			return false
+		}
+	}
+	if index < len(value) && (value[index] == 'e' || value[index] == 'E') {
+		index++
+		if index < len(value) && (value[index] == '+' || value[index] == '-') {
+			index++
+		}
+		start := index
+		for index < len(value) && value[index] >= '0' && value[index] <= '9' {
+			index++
+		}
+		if index == start {
+			return false
+		}
+	}
+	return index == len(value)
 }
 
 func classifyGrokError(status *int, code, providerType string) UnifiedErrorCode {
