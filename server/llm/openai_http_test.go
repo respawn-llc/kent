@@ -326,6 +326,43 @@ func TestMapResponsesRequestError_UsesOpenAISDKContractError(t *testing.T) {
 	}
 }
 
+func TestMapResponsesRequestErrorUsesResponseAttachedToSDKError(t *testing.T) {
+	const body = `{"error":{"type":"service_unavailable_error","code":"server_is_overloaded","message":"capacity unavailable"}}`
+	start := time.Now()
+	response := &http.Response{
+		StatusCode: http.StatusServiceUnavailable,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+	response.Header.Set("Retry-After", "120")
+	response.Header.Set("x-request-id", "attached-request")
+	response.Header.Set("x-openai-authorization-error", "attached-auth-diagnostic")
+	sdkErr := &openai.Error{StatusCode: http.StatusBadRequest}
+	if err := json.Unmarshal([]byte(`{"type":"service_unavailable_error","code":"server_is_overloaded","message":"capacity unavailable"}`), sdkErr); err != nil {
+		t.Fatal(err)
+	}
+	sdkErr.StatusCode = http.StatusBadRequest
+	sdkErr.Response = response
+
+	err := newResponsesRequestErrorMapper("openai").Map(sdkErr, nil, "openai request failed")
+
+	var providerErr *ProviderAPIError
+	var mappedSDKErr *openai.Error
+	if !errors.As(err, &providerErr) || !errors.As(err, &mappedSDKErr) || mappedSDKErr != sdkErr {
+		t.Fatalf("error = %T %v, want provider error wrapping SDK error", err, err)
+	}
+	if providerErr.Code != UnifiedErrorCodeProviderOverload ||
+		!HasHTTPStatus(err, http.StatusServiceUnavailable) ||
+		providerErr.Raw != body ||
+		providerErr.ProviderRequestID == nil || *providerErr.ProviderRequestID != "attached-request" ||
+		providerErr.AuthorizationDiagnostic == nil || *providerErr.AuthorizationDiagnostic != "attached-auth-diagnostic" ||
+		providerErr.RetryNotBefore == nil ||
+		providerErr.RetryNotBefore.Before(start.Add(120*time.Second)) ||
+		providerErr.RetryNotBefore.After(start.Add(121*time.Second)) {
+		t.Fatalf("provider error = %#v, want attached response envelope and metadata", providerErr)
+	}
+}
+
 func TestGenerateSelectsFullSDKHTTPRejectionBeforeReducing(t *testing.T) {
 	const body = `{"error":{"type":"service_unavailable_error","code":"server_is_overloaded","message":"capacity unavailable"}}`
 	start := time.Now()

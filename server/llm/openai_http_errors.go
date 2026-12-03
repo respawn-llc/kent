@@ -32,7 +32,6 @@ func (m responsesRequestErrorMapper) Map(err error, rawResp *http.Response, pref
 	}
 	reducedErr, ok := reducer.Reduce(err, rawResp)
 	if ok && reducedErr != nil {
-		enrichProviderAPIErrorFromResponseHeaders(reducedErr, rawResp)
 		return fmt.Errorf("%s: %w", prefix, reducedErr)
 	}
 	var providerErr *ProviderAPIError
