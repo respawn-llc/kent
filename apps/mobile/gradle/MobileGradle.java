@@ -1,8 +1,10 @@
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Properties;
+import org.gradle.wrapper.GradleWrapperMain;
 
-class CheckLauncher {
+class MobileGradle {
     public static void main(String[] args) throws Exception {
         var settings = new Properties();
         try (var reader = Files.newBufferedReader(Path.of(args[0]))) {
@@ -15,5 +17,6 @@ class CheckLauncher {
                 required, actual, required);
             System.exit(1);
         }
+        GradleWrapperMain.main(Arrays.copyOfRange(args, 1, args.length));
     }
 }

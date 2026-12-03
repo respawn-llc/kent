@@ -23,9 +23,9 @@ versionCatalogUpdate {
     }
 }
 
-// Keep the generated scripts separate so wrapper updates preserve the launcher check.
+// Only the generated JAR and distribution properties are used by our guarded launchers.
 tasks.named<Wrapper>("wrapper") {
-    scriptFile = layout.projectDirectory.file("gradle/wrapper/gradlew").asFile
+    scriptFile = layout.buildDirectory.file("wrapper/gradlew").get().asFile
 }
 
 val detektPolicy = layout.projectDirectory.file("config/detekt.yml")

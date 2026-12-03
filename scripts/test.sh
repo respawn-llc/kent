@@ -259,6 +259,11 @@ run_docs() {
 	run_suite docs bun test "${native_timeout_args[@]}" docs/scripts docs/src "${tool_args[@]}"
 }
 
+run_mobile_tests() (
+	cd apps/mobile
+	exec ./gradlew :shared:testAndroidHostTest "$@"
+)
+
 run_rust() {
 	run_suite rust cargo test --manifest-path tui-rs/Cargo.toml --workspace --locked "${tool_args[@]}"
 }
@@ -273,7 +278,7 @@ server) run_server ;;
 desktop) run_desktop ;;
 integration) run_integration ;;
 docs) run_docs ;;
-mobile) run_suite mobile apps/mobile/gradlew -p apps/mobile :shared:testAndroidHostTest "${tool_args[@]}" ;;
+mobile) run_suite mobile run_mobile_tests "${tool_args[@]}" ;;
 tui) run_tui ;;
 rust) run_rust ;;
 esac

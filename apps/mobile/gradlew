@@ -6,5 +6,6 @@ java=java
 if [ -n "${JAVA_HOME:-}" ]; then
     java=$JAVA_HOME/bin/java
 fi
-"$java" "$app_home/gradle/CheckLauncher.java" "$app_home/build.properties"
-exec "$app_home/gradle/wrapper/gradlew" "$@"
+exec "$java" --enable-native-access=ALL-UNNAMED -Dorg.gradle.appname=gradlew \
+    -cp "$app_home/gradle/wrapper/gradle-wrapper.jar" \
+    "$app_home/gradle/MobileGradle.java" "$app_home/build.properties" "$@"
