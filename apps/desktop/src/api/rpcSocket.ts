@@ -269,13 +269,12 @@ export async function setupSocket(
     timeoutMilliseconds: number;
     expectedRootId: string;
     signal?: AbortSignal;
-    sessionID?: string;
     projectSelector?: Readonly<{
       projectID: string;
       workspace: Readonly<{ workspaceID: string } | { workspaceRoot: string }>;
     }>;
   }>,
-): Promise<ProjectAttachment | SessionAttachmentSetup | null> {
+): Promise<ProjectAttachment | null> {
   const requestOptions =
     options.signal === undefined
       ? { timeoutMilliseconds: options.timeoutMilliseconds }
@@ -289,7 +288,7 @@ export async function setupSocket(
   requireDescriptorSuccess(ConnectionService.method.handshake, handshake);
   const identity = handshake.outcome.case === "success" ? handshake.outcome.value.identity : undefined;
   assertReportedRoot(identity?.persistenceRootId, options.expectedRootId);
-  let attachment: ProjectAttachment | SessionAttachment | null = null;
+  let attachment: ProjectAttachment | null = null;
   if (options.projectSelector !== undefined) {
     const request = create(ConnectionService.method.attachProject.input, {
       projectId: options.projectSelector.projectID,
@@ -305,17 +304,6 @@ export async function setupSocket(
       requestOptions,
     );
     attachment = requireProjectAttachment(projectAttachmentFromResult(result), options.projectSelector);
-  }
-  if (options.sessionID !== undefined) {
-    const attachment = await sendSocketDescriptorRequest(
-      socket,
-      ConnectionService.method.attachSession,
-      create(ConnectionService.method.attachSession.input, {
-        sessionId: { value: { case: "sessionId", value: options.sessionID } },
-      }),
-      requestOptions,
-    );
-    return sessionAttachmentFromResult(attachment);
   }
   return attachment;
 }
@@ -346,54 +334,56 @@ function projectAttachmentFromResult(
   };
 }
 
-type SessionAttachmentSetup = SessionAttachment | Readonly<{ kind: "unavailable"; error: Error }>;
+export type SessionAttachmentAttempt =
+  | Readonly<{ kind: "attached"; attachment: SessionAttachment }>
+  | Readonly<{ kind: "failed"; error: Error; failure: AttachSessionError }>;
 
-function sessionAttachmentFromResult(
-  result: MessageShape<typeof ConnectionService.method.attachSession.output>,
-): SessionAttachmentSetup {
+export async function requestSessionAttachment(
+  socket: WebSocket,
+  target: SessionAttachmentTarget,
+  options: SocketRequestOptions,
+): Promise<SessionAttachmentAttempt> {
+  const preparedTarget = prepareSessionAttachmentTarget(target);
+  const method = ConnectionService.method.attachSession;
+  const result = await sendSocketDescriptorRequest(
+    socket,
+    method,
+    create(method.input, {
+      sessionId: { value: { case: "sessionId", value: preparedTarget.sessionID } },
+    }),
+    options,
+  );
   switch (result.outcome.case) {
-    case "error": {
-      const error = protobufRpcError(ConnectionService.method.attachSession, result.outcome.value);
-      if (isUnavailableSessionAttachment(result.outcome.value)) return { kind: "unavailable", error };
-      throw error;
-    }
+    case "error":
+      return {
+        kind: "failed",
+        error: protobufRpcError(method, result.outcome.value),
+        failure: result.outcome.value,
+      };
     case undefined:
-      throw new TransportError(
-        `${operationName(ConnectionService.method.attachSession)} returned no outcome.`,
-      );
+      throw new TransportError(`${operationName(method)} returned no outcome.`);
     case "success": {
       if (result.outcome.value.attachment.case !== "session") {
         throw new TransportError("Session attachment returned an unexpected attachment arm.");
       }
       const attachment = result.outcome.value.attachment.value;
+      if (attachment.sessionId !== preparedTarget.sessionID) {
+        throw new TransportError("Session attachment does not match its requested Session.");
+      }
       return {
-        projectID: attachment.projectId,
-        workspaceID: attachment.workspaceId,
-        workspaceRoot: attachment.workspaceRoot,
-        sessionID: attachment.sessionId,
+        kind: "attached",
+        attachment: {
+          projectID: attachment.projectId,
+          workspaceID: attachment.workspaceId,
+          workspaceRoot: attachment.workspaceRoot,
+          sessionID: attachment.sessionId,
+        },
       };
     }
   }
 }
 
-function isUnavailableSessionAttachment(failure: AttachSessionError): boolean {
-  switch (failure.detail.case) {
-    case "sessionNotFound":
-      return failure.code === "session_not_found";
-    case "projectNotFound":
-      return failure.code === "project_not_found";
-    case "workspaceNotRegistered":
-      return failure.code === "workspace_not_registered";
-    case "projectUnavailable":
-      return failure.code === "project_unavailable";
-    case "internalFailure":
-    case "serverNotReady":
-    case undefined:
-      return false;
-  }
-}
-
-export function prepareSessionAttachmentTarget(target: SessionAttachmentTarget): SessionAttachmentTarget {
+function prepareSessionAttachmentTarget(target: SessionAttachmentTarget): SessionAttachmentTarget {
   const sessionID = target.sessionID.trim();
   if (sessionID.length === 0) {
     throw new TransportError("Session attachment requires a Session ID.");
@@ -401,26 +391,11 @@ export function prepareSessionAttachmentTarget(target: SessionAttachmentTarget):
   return { sessionID };
 }
 
-export function isSessionAttachmentUnavailable(
-  attachment: ProjectAttachment | SessionAttachmentSetup | null,
-): attachment is Extract<SessionAttachmentSetup, { kind: "unavailable" }> {
-  return attachment !== null && "kind" in attachment;
-}
-
-export function requireSessionAttachment(
-  attachment: ProjectAttachment | SessionAttachmentSetup | null,
-  target: SessionAttachmentTarget,
-): SessionAttachment {
-  if (isSessionAttachmentUnavailable(attachment)) {
-    throw attachment.error;
+export function requireSessionAttachment(attempt: SessionAttachmentAttempt): SessionAttachment {
+  if (attempt.kind === "failed") {
+    throw attempt.error;
   }
-  if (attachment === null || !("sessionID" in attachment)) {
-    throw new ContractError("Session attachment was not established.");
-  }
-  if (attachment.sessionID !== target.sessionID) {
-    throw new TransportError("Session attachment does not match its requested Session.");
-  }
-  return attachment;
+  return attempt.attachment;
 }
 
 async function sendSocketFrame<Result>(
@@ -491,12 +466,10 @@ async function sendSocketFrame<Result>(
 function requireDescriptorSuccess(
   method:
     | typeof ConnectionService.method.handshake
-    | typeof ConnectionService.method.attachProject
-    | typeof ConnectionService.method.attachSession,
+    | typeof ConnectionService.method.attachProject,
   result:
     | MessageShape<typeof ConnectionService.method.handshake.output>
-    | MessageShape<typeof ConnectionService.method.attachProject.output>
-    | MessageShape<typeof ConnectionService.method.attachSession.output>,
+    | MessageShape<typeof ConnectionService.method.attachProject.output>,
 ): void {
   switch (result.outcome.case) {
     case "success":

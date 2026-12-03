@@ -8,20 +8,22 @@ import {
 } from "./descriptorRpc";
 import { TransportError } from "./errors";
 import {
+  classifyResultFailure,
   unaryConnectionPolicy,
   type DescMessage,
   type DescMethod,
   type MessageShape,
   type MessageValidType,
 } from "@app/server-api-contract";
+import { ConnectionService } from "@app/server-api-contract/gen/kent/api/connection/connection_pb";
 import {
   openSocket,
+  requestSessionAttachment,
   sendSocketDescriptorRequest,
   runSocketDescriptorSubscription,
   setupSocket,
-  prepareSessionAttachmentTarget,
-  isSessionAttachmentUnavailable,
   requireSessionAttachment,
+  type SessionAttachmentAttempt,
 } from "./rpcSocket";
 import { TerminalSubscriptionError } from "./subscriptionErrors";
 import { requireProjectAttachment } from "./chatAttachment";
@@ -102,7 +104,6 @@ class RpcWebSocketTransport implements RpcTransport {
     return this.#withDedicatedSocket(
       options,
       async (socket, requestOptions, attachment) => {
-        if (isSessionAttachmentUnavailable(attachment)) throw attachment.error;
         const validatedAttachment = requireProjectAttachment(attachment, { projectID, workspace: selector });
         return {
           result: await sendSocketDescriptorRequest(
@@ -124,32 +125,57 @@ class RpcWebSocketTransport implements RpcTransport {
     request: MessageShape<Method["input"]>,
     options?: RpcDedicatedCallOptions,
   ): Promise<MessageValidType<Method["output"]>> {
-    const preparedTarget = prepareSessionAttachmentTarget(target);
-    return this.#withDedicatedSocket(
+    return this.#withDedicatedSessionSocket(
+      target,
       options,
-      async (socket, requestOptions, attachment) => {
-        requireSessionAttachment(attachment, preparedTarget);
+      async (socket, requestOptions, attempt) => {
+        requireSessionAttachment(attempt);
         return sendSocketDescriptorRequest(socket, method, request, requestOptions);
       },
-      preparedTarget,
     );
   }
 
   async attachSession(target: SessionAttachmentTarget): Promise<SessionAttachmentResult> {
-    const preparedTarget = prepareSessionAttachmentTarget(target);
-    return this.#withDedicatedSocket(
-      undefined,
-      async (_socket, _requestOptions, attachment) => {
-        if (isSessionAttachmentUnavailable(attachment)) {
+    return this.#withDedicatedSessionSocket(target, undefined, async (_socket, _requestOptions, attempt) => {
+      if (attempt.kind === "attached") {
+        return { kind: "attached", attachment: attempt.attachment };
+      }
+      if (
+        classifyResultFailure(ConnectionService.method.attachSession.output, attempt.failure).kind === "generic"
+      ) {
+        throw attempt.error;
+      }
+      switch (attempt.failure.detail.case) {
+        case "sessionNotFound":
+        case "projectNotFound":
+        case "workspaceNotRegistered":
+        case "projectUnavailable":
           return { kind: "unavailable" };
-        }
-        return {
-          kind: "attached",
-          attachment: requireSessionAttachment(attachment, preparedTarget),
-        };
-      },
-      preparedTarget,
-    );
+        case "internalFailure":
+        case "serverNotReady":
+        case undefined:
+          throw attempt.error;
+      }
+    });
+  }
+
+  async #withDedicatedSessionSocket<Result>(
+    target: SessionAttachmentTarget,
+    options: RpcDedicatedCallOptions | undefined,
+    run: (
+      socket: WebSocket,
+      requestOptions: Readonly<{ timeoutMilliseconds: number | null; signal?: AbortSignal }>,
+      attempt: SessionAttachmentAttempt,
+    ) => Promise<Result>,
+  ): Promise<Result> {
+    return this.#withDedicatedSocket(options, async (socket, requestOptions) => {
+      const attempt = await requestSessionAttachment(
+        socket,
+        target,
+        sessionAttachmentRequestOptions(options?.signal),
+      );
+      return run(socket, requestOptions, attempt);
+    });
   }
 
   async #withDedicatedSocket<Result>(
@@ -160,9 +186,8 @@ class RpcWebSocketTransport implements RpcTransport {
       attachment: Awaited<ReturnType<typeof setupSocket>>,
     ) => Promise<Result>,
     attachmentTarget?: Readonly<{
-      sessionID?: string;
-      projectID?: string;
-      workspace?: Readonly<{ workspaceID: string } | { workspaceRoot: string }>;
+      projectID: string;
+      workspace: Readonly<{ workspaceID: string } | { workspaceRoot: string }>;
     }>,
   ): Promise<Result> {
     const socket = await openSocket(this.#endpoint, socketOpenTimeoutMs, options?.signal);
@@ -380,10 +405,6 @@ class RpcWebSocketTransport implements RpcTransport {
     run: (socket: WebSocket) => Promise<void>,
     attachmentTarget?: DescriptorSubscriptionInput<DescMethod, DescMessage, DescMessage>["attachment"],
   ): Promise<void> {
-    const preparedTarget =
-      attachmentTarget !== undefined && "sessionID" in attachmentTarget
-        ? { ...attachmentTarget, ...prepareSessionAttachmentTarget(attachmentTarget) }
-        : attachmentTarget;
     const socket = await openSocket(this.#endpoint, socketOpenTimeoutMs, signal);
     const abort = () => {
       socket.close();
@@ -392,14 +413,21 @@ class RpcWebSocketTransport implements RpcTransport {
     try {
       const attachment = await setupSocket(
         socket,
-        socketSetupOptions(this.#expectedRootId, { signal }, preparedTarget),
+        socketSetupOptions(
+          this.#expectedRootId,
+          { signal },
+          attachmentTarget === undefined || "sessionID" in attachmentTarget ? undefined : attachmentTarget,
+        ),
       );
-      if (preparedTarget !== undefined) {
-        if ("sessionID" in preparedTarget) requireSessionAttachment(attachment, preparedTarget);
-        else {
-          if (isSessionAttachmentUnavailable(attachment)) throw attachment.error;
-          requireProjectAttachment(attachment, preparedTarget);
-        }
+      if (attachmentTarget !== undefined && "sessionID" in attachmentTarget) {
+        const attempt = await requestSessionAttachment(
+          socket,
+          attachmentTarget,
+          sessionAttachmentRequestOptions(signal),
+        );
+        requireSessionAttachment(attempt);
+      } else if (attachmentTarget !== undefined) {
+        requireProjectAttachment(attachment, attachmentTarget);
       }
       await run(socket);
     } finally {
@@ -413,14 +441,21 @@ function abortSignalWasRequested(signal: AbortSignal): boolean {
   return signal.aborted;
 }
 
+function sessionAttachmentRequestOptions(
+  signal: AbortSignal | undefined,
+): Readonly<{ timeoutMilliseconds: number; signal?: AbortSignal }> {
+  return signal === undefined
+    ? { timeoutMilliseconds: rpcRequestTimeoutMs }
+    : { timeoutMilliseconds: rpcRequestTimeoutMs, signal };
+}
+
 function socketSetupOptions(
   expectedRootId: string,
   options: RpcDedicatedCallOptions | undefined,
   attachmentTarget:
     | Readonly<{
-        sessionID?: string;
-        projectID?: string;
-        workspace?: Readonly<{ workspaceID: string } | { workspaceRoot: string }>;
+        projectID: string;
+        workspace: Readonly<{ workspaceID: string } | { workspaceRoot: string }>;
       }>
     | undefined,
 ): Parameters<typeof setupSocket>[1] {
@@ -428,7 +463,6 @@ function socketSetupOptions(
     timeoutMilliseconds: number;
     expectedRootId: string;
     signal?: AbortSignal;
-    sessionID?: string;
     projectSelector?: Readonly<{
       projectID: string;
       workspace: Readonly<{ workspaceID: string } | { workspaceRoot: string }>;
@@ -440,10 +474,7 @@ function socketSetupOptions(
   if (options?.signal !== undefined) {
     result.signal = options.signal;
   }
-  if (attachmentTarget?.sessionID !== undefined) {
-    result.sessionID = attachmentTarget.sessionID;
-  }
-  if (attachmentTarget?.projectID !== undefined && attachmentTarget.workspace !== undefined) {
+  if (attachmentTarget !== undefined) {
     result.projectSelector = {
       projectID: attachmentTarget.projectID,
       workspace: attachmentTarget.workspace,

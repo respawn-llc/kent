@@ -3,9 +3,6 @@ import { SessionCategory } from "@app/server-api-contract/gen/kent/api/project/s
 import { ProjectAvailability } from "@app/server-api-contract/gen/kent/api/project/project_pb";
 import * as Runtime from "@app/server-api-contract/gen/kent/api/runtime/runtime_pb";
 import { ReadService as SessionReadService } from "@app/server-api-contract/gen/kent/api/session/session_pb";
-import { SessionLifecycleService } from "@app/server-api-contract/gen/kent/api/session_launch/session_lifecycle_pb";
-import { SessionLaunchService } from "@app/server-api-contract/gen/kent/api/session_launch/session_launch_pb";
-import type { DescMethod } from "@app/server-api-contract";
 
 export function subagentSessionReadFixture(sessionID: string) {
   const mainViewMethod = SessionReadService.method.getMainView;
@@ -50,13 +47,6 @@ export function subagentSessionReadFixture(sessionID: string) {
     hasMainViewRead(calls: readonly Readonly<{ sessionID: string; method: string }>[]): boolean {
       return calls.some(
         (call) => call.sessionID === sessionID && call.method === operationName(mainViewMethod),
-      );
-    },
-    hasRuntimeActivation(calls: readonly Readonly<{ descriptor: DescMethod }>[]): boolean {
-      return calls.some(
-        ({ descriptor }) =>
-          descriptor === SessionLaunchService.method.plan ||
-          descriptor === SessionLifecycleService.method.promote,
       );
     },
   };

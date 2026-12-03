@@ -1,3 +1,9 @@
+import { operationName } from "@app/server-api-contract";
+import { ChatService } from "@app/server-api-contract/gen/kent/api/chat/chat_pb";
+import { GoalService, TurnService } from "@app/server-api-contract/gen/kent/api/runtime/runtime_pb";
+import { SessionLifecycleService } from "@app/server-api-contract/gen/kent/api/session_launch/session_lifecycle_pb";
+import { SessionLaunchService } from "@app/server-api-contract/gen/kent/api/session_launch/session_launch_pb";
+import { TaskLifecycleService } from "@app/server-api-contract/gen/kent/api/workflow_task/lifecycle_pb";
 import { createMemoryHistory, Outlet, RouterProvider } from "@tanstack/react-router";
 import { afterEach, expect, it, mock, vi } from "bun:test";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -81,7 +87,23 @@ it("opens a dormant Subagent Session in another Project from Chat Markdown using
   expect(router.state.location.pathname).toBe(`/projects/linked-project/sessions/${sessionID}`);
   expect(resolveSessionLink).toHaveBeenCalledWith(sessionID);
   expect(attachment).not.toHaveBeenCalled();
-  expect(linkedSession.hasRuntimeActivation(services.transport.descriptorCalls)).toBe(false);
+  const rpcOperations = [
+    ...services.transport.descriptorCalls.map(({ descriptor }) => operationName(descriptor)),
+    ...services.transport.attachedProjectDescriptorCalls.map(({ descriptor }) => operationName(descriptor)),
+    ...services.transport.attachedSessionCalls.map(({ method }) => method),
+    ...services.transport.descriptorSubscriptionStarts.map(({ descriptor }) => operationName(descriptor)),
+  ];
+  const workStartingOperations = [
+    ChatService.method.steer,
+    ChatService.method.queue,
+    TurnService.method.submitUserTurn,
+    SessionLaunchService.method.plan,
+    GoalService.method.resume,
+    TaskLifecycleService.method.start,
+    TaskLifecycleService.method.resume,
+    SessionLifecycleService.method.promote,
+  ].map(operationName);
+  expect(rpcOperations.filter((operation) => workStartingOperations.includes(operation))).toEqual([]);
 });
 
 it.each([
