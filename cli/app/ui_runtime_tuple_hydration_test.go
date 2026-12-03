@@ -251,7 +251,7 @@ func TestHydrationReplacesStaleBackgroundProcessEntries(t *testing.T) {
 	runtimeClient.storeMainView(current)
 	m := newProjectedTestUIModel(runtimeClient)
 	m.processList.entries = []*processpb.BackgroundProcess{
-		{Id: "completed-while-disconnected", OwnerSessionId: ongoingTestSessionID().String(), Running: true, Backgrounded: true},
+		{Id: "completed-while-disconnected", OwnerSessionId: m.currentRuntimeSessionID(), Running: true, Backgrounded: true},
 		{Id: "other-session", OwnerSessionId: "other-session", Running: true, Backgrounded: true},
 	}
 	m.ongoingTranscript = newOngoingTranscriptController(
@@ -393,13 +393,11 @@ func TestRejectedDuplicateHydrationDoesNotStartUnaryRefresh(t *testing.T) {
 
 func TestHydrationAdmissionSerializesUnaryAndStopRefreshUntilWholeEventCompletes(t *testing.T) {
 	v12 := runtimeTupleTestView(12, runtimeTupleTestIdleActivity())
-	v12.Session.SessionId = ongoingTestSessionID().String()
 	v12.Status.ThinkingLevel = "captured unary"
 	reads := &countingSessionViewClient{view: v12}
 	controls := &reconnectRetryRuntimeControlClient{stopStatus: runtimepb.LiveStopStatus_RUNTIME_LIVE_STOP_STATUS_STOPPED}
 	runtimeClient := newTestSessionRuntimeClient(reads)
 	v10 := runtimeTupleTestView(10, runtimeTupleTestIdleActivity())
-	v10.Session.SessionId = ongoingTestSessionID().String()
 	runtimeClient.storeMainView(v10)
 	m := newProjectedTestUIModel(runtimeClient)
 	m.sessionLiveControls = controls

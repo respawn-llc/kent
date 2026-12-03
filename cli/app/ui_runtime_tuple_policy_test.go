@@ -25,7 +25,7 @@ func TestRuntimeMainViewCacheOwnsIndependentSnapshots(t *testing.T) {
 		t.Fatalf("cache changed through the input or stored result: got %v, want %v", got, expected)
 	}
 
-	cached, ok := runtimeClient.CachedMainView()
+	cached, ok := runtimeClient.cachedMainView()
 	if !ok {
 		t.Fatal("stored snapshot is unavailable")
 	}
@@ -91,20 +91,20 @@ func TestHydrationRuntimeTupleAdmissionMapping(t *testing.T) {
 			wantProject: true,
 		},
 		{
-			name: "lower sequence is developer error",
+			name: "lower sequence keeps canonical activity",
 			incoming: &runtimepb.ReadModelUpdate{
 				Version:  &runtimepb.ReadModelVersion{Epoch: current.Version.Epoch, Generation: current.Version.Generation, Sequence: 10},
 				Activity: current.Activity,
 			},
-			wantErr: true,
+			wantProject: true,
 		},
 		{
-			name: "older generation is developer error",
+			name: "older generation keeps canonical activity",
 			incoming: &runtimepb.ReadModelUpdate{
 				Version:  &runtimepb.ReadModelVersion{Epoch: current.Version.Epoch, Generation: current.Version.Generation - 1, Sequence: 99},
 				Activity: current.Activity,
 			},
-			wantErr: true,
+			wantProject: true,
 		},
 		{
 			name: "same version conflict is developer error",
@@ -119,7 +119,7 @@ func TestHydrationRuntimeTupleAdmissionMapping(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			client := &sessionRuntimeClient{
 				sessionID:   "session-1",
-				mainView:    current,
+				mainView:    proto.CloneOf(current),
 				hasMainView: true,
 			}
 			message := ongoingHydrationMessage(1)
@@ -135,6 +135,8 @@ func TestHydrationRuntimeTupleAdmissionMapping(t *testing.T) {
 			}
 			if tt.wantErr {
 				assertUnchanged(t, "cache after rejected hydration", client.mainView, current)
+			} else {
+				assertRuntimeTupleView(t, result.view, current)
 			}
 		})
 	}

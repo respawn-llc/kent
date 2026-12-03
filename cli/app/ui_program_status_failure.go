@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 
+	"core/cli/tui/transcriptrender"
 	"core/shared/authmodel"
 	"core/shared/config"
 	"core/shared/llmerrors"
@@ -11,9 +12,9 @@ import (
 
 const runtimeAbortPreview = "Session Runtime stopped: a result could not be recorded or applied."
 
-func (m *uiModel) stepFailurePreview(failure *transcriptpb.StepFailure) string {
+func stepFailurePreview(failure *transcriptpb.StepFailure, links transcriptrender.MarkdownLinkPresentation) string {
 	if failure.GetDisposition() == transcriptpb.StepFailure_DISPOSITION_RUNTIME_ABORTED {
-		return notificationMarkdownPreview(runtimeAbortPreview, m.markdownLinks)
+		return runtimeAbortPreview
 	}
 	var message string
 	switch reason := failure.GetReason().(type) {
@@ -24,14 +25,17 @@ func (m *uiModel) stepFailurePreview(failure *transcriptpb.StepFailure) string {
 	case *transcriptpb.StepFailure_ConnectionsUnavailable:
 		message = llmerrors.ConnectionsUnavailableRecoveryAction
 	case *transcriptpb.StepFailure_ProviderSelection:
-		message = llmerrors.UserFacingError(&llmerrors.ProviderSelectionError{Model: reason.ProviderSelection.GetModel()})
+		message = llmerrors.ProviderSelectionRecoveryAction
+		if model := reason.ProviderSelection.GetModel(); model != "" {
+			message += fmt.Sprintf("; model %q", model)
+		}
 	case *transcriptpb.StepFailure_ProviderFailure:
 		message = providerStepFailureMessage(reason.ProviderFailure)
 	}
 	if message == "" {
 		return ""
 	}
-	return notificationMarkdownPreview(message, m.markdownLinks)
+	return boundProgramStatusMessage(notificationMarkdownPreview(message, links))
 }
 
 func providerStepFailureMessage(failure *transcriptpb.StepProviderFailure) string {

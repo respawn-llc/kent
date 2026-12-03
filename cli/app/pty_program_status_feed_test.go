@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"core/cli/tui/ongoing"
+	"core/cli/tui/transcriptrender"
 	"core/internal/testharness/pty"
 	checkpoint "core/internal/testharness/pty/analyzer"
 	"core/internal/testharness/pty/appfixture"
@@ -41,6 +42,7 @@ func TestProgramStatusAdmittedTurnFinishesPTY(t *testing.T) {
 		{State: "error", App: "kent", Message: proto.String(llmerrors.NamedConnectionLoginAction(config.ConnectionID(programStatusFixtureConnection)))},
 		{State: "error", App: "kent", Message: proto.String(llmerrors.ProviderVersionRecoveryAction)},
 		{State: "error", App: "kent", Message: proto.String(llmerrors.ConnectionsUnavailableRecoveryAction)},
+		{State: "error", App: "kent"},
 		{State: "idle", App: "kent"},
 		{State: "working", App: "kent"},
 		{State: "idle", App: "kent"},
@@ -53,6 +55,26 @@ func TestProgramStatusAdmittedTurnFinishesPTY(t *testing.T) {
 		t.Fatalf("reports = %+v, want initial idle followed by %+v", reports, want)
 	}
 	reports = reports[start:]
+	notice := transcriptrender.RenderCommittedRow(&transcriptpb.CommittedRow{
+		Visibility: transcriptpb.EntryVisibility_ENTRY_VISIBILITY_ONGOING,
+		Integrity:  transcriptpb.RowIntegrity_ROW_INTEGRITY_VALID,
+		Row: &transcriptpb.CommittedRow_Notice{Notice: &transcriptpb.NoticeRow{
+			Reason:   transcriptpb.NoticeReason_NOTICE_REASON_CONNECTIONS_UNAVAILABLE,
+			Severity: transcriptpb.NoticeSeverity_NOTICE_SEVERITY_ERROR,
+			ConnectionsUnavailable: &transcriptpb.ConnectionsUnavailable{
+				Members: []*transcriptpb.UnavailableConnection{{Id: programStatusFixtureConnection}},
+			},
+		}},
+	}, 120, "dark", transcriptrender.ModeOngoing)
+	if aggregate := reports[5].Message; aggregate == nil ||
+		!strings.Contains(strings.Join(transcriptrender.PlainLines(notice.Lines), " "), *aggregate) {
+		t.Fatal("the transcript notice and Program Status did not offer the same connection recovery action")
+	}
+	selection := reports[6].Message
+	if selection == nil || !strings.HasPrefix(*selection, llmerrors.ProviderSelectionRecoveryAction) {
+		t.Fatalf("report lost leading provider selection guidance: %+v", reports[6])
+	}
+	reports[6].Message = nil
 	large := reports[len(reports)-2].Message
 	if large == nil || !strings.HasPrefix(*large, "Completed 𐍈") {
 		t.Fatalf("bounded final preview: %v", large)
@@ -70,7 +92,8 @@ func TestProgramStatusFatalExitPTY(t *testing.T) {
 	}
 	last := reports[len(reports)-1]
 	if last.State != "error" || last.App != "kent" || last.Kind != "" ||
-		last.Message == nil || !strings.ContainsRune(*last.Message, '𐍈') {
+		last.Message == nil || !strings.Contains(*last.Message, "**𐍈 failed** input") ||
+		strings.Contains(*last.Message, "diagnostic tail") {
 		t.Fatalf("fatal exit report = %+v", last)
 	}
 }
@@ -209,6 +232,19 @@ exited:
 		t.Fatalf("Program Status feed exit = %+v, %v\n%s", capture.ProcessExit, err, capture.Raw)
 	}
 	var decode programstatus.Decoder
+	if scenario == "fatal" {
+		output := bytes.ReplaceAll(capture.Raw, []byte("\r\n"), []byte("\n"))
+		before, _, ok := bytes.Cut(output, []byte(programStatusFatalDiagnostic))
+		if !ok {
+			t.Fatalf("full fatal diagnostic was not printed on exit (captured %d bytes, diagnostic head=%t, tail=%t)",
+				len(output), bytes.Contains(output, []byte("**𐍈 failed**")), bytes.Contains(output, []byte("diagnostic tail")))
+		}
+		decode.Feed(before)
+		if len(decode.Reports) == 0 || decode.Reports[len(decode.Reports)-1].State != "error" {
+			t.Fatal("fatal report was not delivered before the exit diagnostic")
+		}
+		decode = programstatus.Decoder{}
+	}
 	decode.Feed(capture.Raw)
 	if decode.Err != nil {
 		t.Fatal(decode.Err)
@@ -249,8 +285,10 @@ type programStatusFeedPTY struct {
 
 const resizeReplacementUserText = "replacement hydration user row"
 
+var programStatusFatalDiagnostic = "**𐍈 failed**\ninput " + strings.Repeat("𐍈 diagnostic\n", 220) + "diagnostic tail"
+
 func configureProgramStatusFeedPTY(ctx context.Context, wiring *runtimeWiring, scenario string) (*programStatusFeedPTY, error) {
-	view, err := wiring.runtimeClient.RefreshMainView()
+	view, err := wiring.runtimeClient.fetchMainView()
 	if err != nil {
 		return nil, err
 	}
@@ -260,7 +298,7 @@ func configureProgramStatusFeedPTY(ctx context.Context, wiring *runtimeWiring, s
 		feed.events = programStatusTurnFinishFeed(view)
 	case "fatal":
 		feed.events = []ongoingTranscriptEvent{{
-			Kind: ongoingTranscriptEventFailure, Err: errors.New("𐍈 failed\ninput"),
+			Kind: ongoingTranscriptEventFailure, Err: errors.New(programStatusFatalDiagnostic),
 		}}
 	case "fallback-resize", "resize-refresh-before-hydration", "repaint", "active-repaint", "active-replacement", "dormant-replacement":
 		feed.resizeScenario = true
@@ -376,6 +414,10 @@ func programStatusTurnFinishFeed(view *runtimepb.MainView) []ongoingTranscriptEv
 	}}
 	aggregateFailure := runtimeFailure(turn, nil)
 	aggregateFailure.GetFailure().Reason = &transcriptpb.StepFailure_ConnectionsUnavailable{ConnectionsUnavailable: &emptypb.Empty{}}
+	selectionFailure := runtimeFailure(turn, nil)
+	selectionFailure.GetFailure().Reason = &transcriptpb.StepFailure_ProviderSelection{ProviderSelection: &transcriptpb.StepProviderSelectionFailure{
+		Model: proto.String(strings.Repeat("𐍈model\n", 1200)),
+	}}
 	version := proto.CloneOf(view.Version)
 	version.Sequence++
 	hydrate := programStatusFixtureHydration(view)
@@ -421,8 +463,9 @@ func programStatusTurnFinishFeed(view *runtimepb.MainView) []ongoingTranscriptEv
 		event(transcriptTestMessage(5, authFailure)),
 		event(transcriptTestMessage(6, versionFailure)),
 		event(transcriptTestMessage(7, aggregateFailure)),
+		event(transcriptTestMessage(8, selectionFailure)),
 		{Kind: ongoingTranscriptEventLoss, Err: io.EOF},
-		event(transcriptTestMessage(8, runtimeFailure(turn, nil))),
+		event(transcriptTestMessage(9, runtimeFailure(turn, nil))),
 		{Kind: ongoingTranscriptEventCutover, Reason: &resize},
 		event(reconnect),
 		event(transcriptTestMessage(2, running)),

@@ -38,11 +38,11 @@ func TestTranscriptWorkerPreparesVisibleQuestionAndFinalBeforeDelivery(t *testin
 		t.Fatalf("prepared preview: %+v", hydration.Previews.questions)
 	}
 	result := nextTranscriptEvent(t, stream.Events)
-	if result.Previews.final == nil || *result.Previews.final != "Answer 𐍈" || result.Message.GetEvent().GetStepState().GetAssistantFinal() != final {
+	if result.Previews.finish == nil || *result.Previews.finish != "Answer 𐍈" || result.Message.GetEvent().GetStepState().GetAssistantFinal() != final {
 		t.Fatal("ordered finish did not preserve both the preview and the full answer")
 	}
 	invisible := nextTranscriptEvent(t, stream.Events)
-	if invisible.Previews.final == nil || *invisible.Previews.final != "" {
+	if invisible.Previews.finish != nil || invisible.Message.GetEvent().GetStepState().GetAssistantFinal() != comment {
 		t.Fatal("present but invisible Markdown was not distinguished from a missing answer")
 	}
 }

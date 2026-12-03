@@ -25,14 +25,14 @@ func (m *uiModel) selectedSessionSettingsClient() sessionChatSettingsClient {
 }
 
 func (m *uiModel) runtimeClient() clientui.RuntimeClient {
-	if m == nil {
+	if m == nil || m.sessionRuntime == nil {
 		return nil
 	}
-	return m.engine
+	return m.sessionRuntime
 }
 
 func (m *uiModel) hasRuntimeClient() bool {
-	return m.runtimeClient() != nil
+	return m != nil && m.sessionRuntime != nil
 }
 
 func (m *uiModel) chatSettingsMutationCommand(operation *chatsettingspb.MutationOperation) tea.Cmd {

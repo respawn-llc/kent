@@ -92,15 +92,17 @@ type ProviderSelectionError struct {
 	Err   error
 }
 
+const ProviderSelectionRecoveryAction = "select a named connection with the connection setting"
+
 func (e *ProviderSelectionError) Error() string {
 	if e == nil {
 		return "provider selection error"
 	}
 	model := strings.TrimSpace(e.Model)
 	if model == "" {
-		return "could not resolve provider access; select a named connection with the connection setting"
+		return "could not resolve provider access; " + ProviderSelectionRecoveryAction
 	}
-	return fmt.Sprintf("could not resolve provider access for model %q; select a named connection with the connection setting", model)
+	return fmt.Sprintf("could not resolve provider access for model %q; %s", model, ProviderSelectionRecoveryAction)
 }
 
 func (e *ProviderSelectionError) Unwrap() error {

@@ -3,6 +3,7 @@ package runtimeview
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -63,6 +64,15 @@ func TestTranscriptFinishProjectsNamedDispatchMissingCredentials(t *testing.T) {
 	events, err = TranscriptMessagesFromRuntimeEventChecked(event, nil)
 	if err != nil || len(events) != 1 || events[0].GetStepState().GetFailure().GetAuthenticationRequired() == nil {
 		t.Fatalf("bare missing credentials = %v, %v", events, err)
+	}
+	event.RunState.Failure = &llmerrors.AuthError{Err: errors.New("dispatch authentication refused")}
+	events, err = TranscriptMessagesFromRuntimeEventChecked(event, nil)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("unnamed dispatch projection = %v, %v", events, err)
+	}
+	detail = events[0].GetStepState().GetFailure().GetProviderFailure()
+	if detail.GetReason() != transcriptpb.StepProviderFailure_REASON_AUTHENTICATION || detail.ConnectionId != nil {
+		t.Fatalf("unnamed dispatch auth failure = %v", detail)
 	}
 	for _, causes := range [][]error{nil, {&llmerrors.ProviderAPIError{Code: llmerrors.UnifiedErrorCodeAuthentication}}} {
 		event.RunState.Failure = &llmerrors.ConnectionsUnavailableError{

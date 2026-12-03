@@ -59,7 +59,7 @@ func (m *uiModel) applyPreparedTranscriptState(
 	case *transcriptpb.Event_StepState:
 		step := message.Event.GetStepState()
 		m.applyTranscriptStepState(step)
-		m.applyTurnFinish(step, event.Previews.final)
+		m.applyTurnFinish(step, event.Previews.finish)
 	case *transcriptpb.Event_RuntimeReadModelUpdate:
 		cmd := m.applyTranscriptRuntimeReadModelUpdate(admission)
 		if admission.project {

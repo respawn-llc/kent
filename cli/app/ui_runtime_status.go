@@ -60,11 +60,8 @@ func (m *uiModel) runtimeMainView() *runtimepb.MainView {
 }
 
 func (m *uiModel) cachedRuntimeMainView() *runtimepb.MainView {
-	client := m.runtimeClient()
-	if cached, ok := client.(interface {
-		CachedMainView() (*runtimepb.MainView, bool)
-	}); ok {
-		if cachedView, hasCached := cached.CachedMainView(); hasCached {
+	if m.hasRuntimeClient() {
+		if cachedView, hasCached := m.sessionRuntime.cachedMainView(); hasCached {
 			return cachedView
 		}
 	}

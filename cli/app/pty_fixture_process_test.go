@@ -123,10 +123,11 @@ func runPTYFixtureProcess(t *testing.T, ctx context.Context, processConfig appfi
 	if err != nil {
 		return err
 	}
-	if _, ok := finalModel.(*ptyCheckpointModel); !ok {
+	final, ok := finalModel.(*ptyCheckpointModel)
+	if !ok {
 		return fmt.Errorf("PTY fixture final model has unexpected type %T", finalModel)
 	}
-	return nil
+	return writeFatalUIExitStatus(composition.output, final.inner)
 }
 
 func serverStartupRequest(t *testing.T, workspaceRoot, persistenceRoot string) serverstartup.Request {

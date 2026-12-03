@@ -22,17 +22,6 @@ func (c *sessionRuntimeClient) cachedMainView() (*runtimepb.MainView, bool) {
 	return view, true
 }
 
-func (c *sessionRuntimeClient) CachedMainView() (*runtimepb.MainView, bool) {
-	if c == nil {
-		return &runtimepb.MainView{}, false
-	}
-	return c.cachedMainView()
-}
-
-func (c *sessionRuntimeClient) storeMainView(view *runtimepb.MainView) *runtimepb.MainView {
-	return c.mergeMainViewCandidate(view, runtimeTupleIngressAuthoritativeSnapshot).view
-}
-
 func (c *sessionRuntimeClient) mergeMainViewCandidate(
 	view *runtimepb.MainView,
 	ingress runtimeTupleIngress,
@@ -48,11 +37,4 @@ func (c *sessionRuntimeClient) mergeMainViewCandidate(
 	}
 	c.hasMainView = true
 	return runtimeTupleMergeResult{decision: decision, view: proto.Clone(c.mainView).(*runtimepb.MainView), project: decision == runtimeTupleApply}
-}
-
-func (c *sessionRuntimeClient) patchMainView(apply func(view *runtimepb.MainView)) {
-	c.mu.Lock()
-	apply(c.mainView)
-	c.hasMainView = true
-	c.mu.Unlock()
 }

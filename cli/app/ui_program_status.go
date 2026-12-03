@@ -152,7 +152,7 @@ func (m *uiModel) reconcileTurnBaseline() tea.Cmd {
 		if m.nativeOngoingSurfaceActive() ||
 			(m.surface() == uiSurfaceTranscriptDetail && m.terminalGeometry.canRenderOwnedFrame()) {
 			m.dormantTurnBaseline = noDormantTurnBaseline
-			m.setTurnStatus(uiTurnPresentation{state: uiTurnIdle}, false)
+			m.setTurnStatus(uiTurnPresentation{state: uiTurnIdle}, true)
 		}
 	case admittedDormantTurnBaseline:
 	default:
@@ -239,7 +239,7 @@ func (m *uiModel) owningTurnID() *string {
 	return m.turnStatus.owningTurnID
 }
 
-func (m *uiModel) applyTurnFinish(step *transcriptpb.StepState, finalPreview *string) {
+func (m *uiModel) applyTurnFinish(step *transcriptpb.StepState, preview *string) {
 	if step.Lifecycle != transcriptpb.StepLifecycle_STEP_LIFECYCLE_FINISHED {
 		return
 	}
@@ -248,20 +248,17 @@ func (m *uiModel) applyTurnFinish(step *transcriptpb.StepState, finalPreview *st
 	if step.Status != transcriptpb.RunStatus_RUN_STATUS_INTERRUPTED && !step.IsAgentTurnFinish && !isAbort {
 		return
 	}
-	report := uiTurnPresentation{finishedStepID: &step.StepId, owningTurnID: m.owningTurnID()}
+	report := uiTurnPresentation{finishedStepID: &step.StepId, owningTurnID: m.owningTurnID(), message: preview}
 	switch step.Status {
 	case transcriptpb.RunStatus_RUN_STATUS_COMPLETED:
 		report.state = uiTurnDone
 		if _, ok := step.FinishDetail.(*transcriptpb.StepState_AssistantFinal); !ok {
 			report.message = textutil.Value(turnCompletionWithoutAnswer)
-		} else if finalPreview != nil {
-			report.message = textutil.OptionalExactString(*finalPreview)
 		}
 	case transcriptpb.RunStatus_RUN_STATUS_INTERRUPTED:
 		report.state = uiTurnIdle
 	case transcriptpb.RunStatus_RUN_STATUS_FAILED:
 		report.state = uiTurnError
-		report.message = textutil.OptionalExactString(m.stepFailurePreview(failure))
 		if isAbort {
 			if owner := m.owningTurnID(); owner != nil {
 				report.finishedStepID = owner

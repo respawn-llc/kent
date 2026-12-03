@@ -258,7 +258,7 @@ func (m *uiModel) statusRefreshCmd() tea.Cmd {
 		collector = defaultUIStatusCollector()
 	}
 	collectorRequest := request
-	collectorRequest.Runtime = m.engine
+	collectorRequest.Runtime = m.runtimeClient()
 	seed := m.seedStatusSnapshot(request)
 	m.ensureStatusCollection(request, seed)
 	owner := m.status.uiStatusCollection
@@ -295,7 +295,7 @@ func (m *uiModel) statusLineGitRefreshCmd() tea.Cmd {
 	cacheKey := status.GitCacheKey(gitRoot)
 	m.ensureStatusCollection(request, seed)
 	m.startStatusSectionRefresh(uiStatusSectionGit)
-	request.Runtime = m.engine
+	request.Runtime = m.runtimeClient()
 	return m.statusGitRefreshCmd(m.status.uiStatusCollection, cacheKey, request, collector, seed.Snapshot)
 }
 

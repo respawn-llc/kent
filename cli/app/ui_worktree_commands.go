@@ -1,7 +1,5 @@
 package app
 
-import runtimepb "core/shared/protoapi/gen/kent/api/runtime"
-
 import (
 	"core/cli/app/internal/worktreeui"
 	"fmt"
@@ -136,10 +134,8 @@ func (m *uiModel) suggestedWorktreeSessionName() *string {
 	if m.sessionName != nil {
 		return m.sessionName
 	}
-	if cached, ok := m.runtimeClient().(interface {
-		CachedMainView() (*runtimepb.MainView, bool)
-	}); ok {
-		if view, hasCached := cached.CachedMainView(); hasCached {
+	if m.hasRuntimeClient() {
+		if view, hasCached := m.sessionRuntime.cachedMainView(); hasCached {
 			return view.Session.SessionName
 		}
 	}

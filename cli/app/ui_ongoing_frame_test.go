@@ -251,11 +251,10 @@ func TestOngoingFrameInputIgnoresRuntimeMainViewCopiesOfTranscriptOwnedFacts(t *
 func TestOngoingFrameInputRendersAvailabilityOnlyGoalProjection(t *testing.T) {
 	availability := runtimepb.GoalAvailability_GOAL_AVAILABILITY_AVAILABLE
 	client := &runtimeControlFakeClient{
-		cachedMainView: &runtimepb.MainView{
+		mainView: &runtimepb.MainView{
 			Session: &runtimepb.SessionView{},
 			Status: &runtimepb.Status{
-				Goal: &runtimepb.GoalView{Availability: &availability}}},
-		hasCachedMainView: true}
+				Goal: &runtimepb.GoalView{Availability: &availability}}}}
 	m := sizedTestUIModel(newProjectedTestUIModel(client), 48, 10)
 
 	m.ongoingFrameInput()

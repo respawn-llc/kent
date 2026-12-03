@@ -212,22 +212,22 @@ func TestStatusRefreshSectionFailurePreservesProgressiveResults(t *testing.T) {
 	}
 }
 
-func TestStatusRefreshDefersRuntimeAndAuthReadsToCommands(t *testing.T) {
+func TestStatusRefreshDefersAuthReadAndUsesCachedRuntime(t *testing.T) {
 	authStatus := &staticAuthStatusClient{response: authStatusResponse(authpb.AuthMethod_AUTH_METHOD_NONE)}
-	runtimeClient := &statusRefreshRuntimeClient{}
-	model := newProjectedStaticUIModel(WithUIStatusConfig(uiStatusConfig{AuthStatus: authStatus}))
-	model.engine = runtimeClient
+	reads := &countingSessionViewClient{}
+	runtimeClient := newTestSessionRuntimeClient(reads)
+	model := newProjectedTestUIModel(runtimeClient, WithUIStatusConfig(uiStatusConfig{AuthStatus: authStatus}))
 
 	cmd := model.statusRefreshCmd()
 	if cmd == nil {
 		t.Fatal("expected status refresh command")
 	}
-	if runtimeClient.statusCalls != 0 || authStatus.calls != 0 {
-		t.Fatalf("status refresh performed eager reads: runtime=%d auth=%d", runtimeClient.statusCalls, authStatus.calls)
+	if authStatus.calls != 0 {
+		t.Fatalf("status refresh performed eager auth read: %d", authStatus.calls)
 	}
 	_ = collectCmdMessages(t, cmd)
-	if runtimeClient.statusCalls == 0 || authStatus.calls == 0 {
-		t.Fatalf("status refresh command reads: runtime=%d auth=%d", runtimeClient.statusCalls, authStatus.calls)
+	if reads.mainViewCount.Load() != 0 || authStatus.calls == 0 {
+		t.Fatalf("status refresh command RPCs: runtime=%d auth=%d", reads.mainViewCount.Load(), authStatus.calls)
 	}
 }
 
@@ -244,16 +244,6 @@ func TestStatusRefreshAlwaysReloadsRemotelyMutableAuth(t *testing.T) {
 			t.Fatalf("auth status calls after refresh %d = %d, want %d", refresh, authStatus.calls, refresh)
 		}
 	}
-}
-
-type statusRefreshRuntimeClient struct {
-	runtimeControlFakeClient
-	statusCalls int
-}
-
-func (c *statusRefreshRuntimeClient) Status() *runtimepb.Status {
-	c.statusCalls++
-	return &runtimepb.Status{}
 }
 
 func initStatusLineGitRepo(t *testing.T, branch string) string {

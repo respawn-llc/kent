@@ -406,7 +406,7 @@ func runBackParentPrefillScenario(t *testing.T, store *metadata.Store, server ba
 				t.Fatalf("parent input admissions leaked: %+v", parentModel.injectedQueue)
 			}
 
-			beforeEdit, err := parentRuntimePlan.Wiring.runtimeClient.RefreshMainView()
+			beforeEdit, err := parentRuntimePlan.Wiring.runtimeClient.fetchMainView()
 			if err != nil {
 				t.Fatalf("refresh parent runtime before edit: %v", err)
 			}
@@ -421,7 +421,7 @@ func runBackParentPrefillScenario(t *testing.T, store *metadata.Store, server ba
 			if testMainInput(edited) != wantInput+"x" {
 				t.Fatalf("edited parent input = %q, want %q", testMainInput(edited), wantInput+"x")
 			}
-			afterEdit, err := parentRuntimePlan.Wiring.runtimeClient.RefreshMainView()
+			afterEdit, err := parentRuntimePlan.Wiring.runtimeClient.fetchMainView()
 			if err != nil {
 				t.Fatalf("refresh parent runtime after edit: %v", err)
 			}

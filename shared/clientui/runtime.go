@@ -92,7 +92,6 @@ func SessionExecutionWorkspaceRoot(target *worktreepb.SessionExecutionTarget, fa
 
 type RuntimeClient interface {
 	MainView() *runtimepb.MainView
-	RefreshMainView() (*runtimepb.MainView, error)
 	Status() *runtimepb.Status
 	SessionView() *runtimepb.SessionView
 }

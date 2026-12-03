@@ -19,6 +19,7 @@ import (
 	"core/shared/protoapi"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
+	sessionpb "core/shared/protoapi/gen/kent/api/session"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/runtimeids"
 	"core/shared/textutil"
@@ -100,8 +101,30 @@ func waitForTestCondition(t *testing.T, timeout time.Duration, label string, con
 }
 
 func newProjectedTestUIModel(runtimeClient clientui.RuntimeClient, opts ...UIOption) *uiModel {
-	model := NewProjectedUIModel(runtimeClient, opts...).(*uiModel)
-	model.sessionRuntime, _ = runtimeClient.(*sessionRuntimeClient)
+	var selected *sessionRuntimeClient
+	if client, ok := runtimeClient.(*sessionRuntimeClient); ok {
+		selected = client
+	} else if runtimeClient != nil {
+		view := runtimeClient.MainView()
+		if view.Session == nil {
+			view.Session = &runtimepb.SessionView{}
+		}
+		if view.Session.SessionId == "" {
+			view.Session.SessionId = detailTestSessionID
+		}
+		if view.Status == nil {
+			view.Status = &runtimepb.Status{}
+		}
+		var reads apicontract.SessionViewService = &countingSessionViewClient{view: view}
+		if reader, ok := runtimeClient.(interface {
+			GetSessionMainView(context.Context, *sessionpb.MainViewRequest) (*sessionpb.MainViewSuccess, error)
+		}); ok {
+			reads = stubSessionViewClient{getSessionMainView: reader.GetSessionMainView}
+		}
+		selected = newUIRuntimeClientWithReads(view.Session.SessionId, reads)
+		selected.storeMainView(view)
+	}
+	model := NewProjectedUIModel(selected, opts...).(*uiModel)
 	services := &runtimeControlFakeClient{}
 	model.chatMutations = services
 	model.sessionControls = services
@@ -368,6 +391,10 @@ func newProjectedAuthorityRuntime(
 
 func newTestSessionRuntimeClient(reads apicontract.SessionViewService) *sessionRuntimeClient {
 	return newUIRuntimeClientWithReads(detailTestSessionID, reads)
+}
+
+func (c *sessionRuntimeClient) storeMainView(view *runtimepb.MainView) *runtimepb.MainView {
+	return c.mergeMainViewCandidate(view, runtimeTupleIngressAuthoritativeSnapshot).view
 }
 
 func testQuestionPrompt(id, question string, suggestions ...string) *transcriptpb.Prompt {

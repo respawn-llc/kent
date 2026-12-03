@@ -10,7 +10,7 @@ import (
 // The map is scoped to a single envelope, not a prompt collection.
 type transcriptStatusPreviews struct {
 	questions map[string]string
-	final     *string
+	finish    *string
 }
 
 func prepareTranscriptEvent(message *transcriptpb.Message, links transcriptrender.MarkdownLinkPresentation) ongoingTranscriptEvent {
@@ -32,8 +32,11 @@ func prepareTranscriptEvent(message *transcriptpb.Message, links transcriptrende
 	case *transcriptpb.Event_Prompt:
 		prepareQuestion(payload.Prompt)
 	case *transcriptpb.Event_StepState:
-		if final, ok := payload.StepState.GetFinishDetail().(*transcriptpb.StepState_AssistantFinal); ok {
-			event.Previews.final = textutil.Value(notificationMarkdownPreview(final.AssistantFinal, links))
+		switch detail := payload.StepState.GetFinishDetail().(type) {
+		case *transcriptpb.StepState_AssistantFinal:
+			event.Previews.finish = textutil.OptionalExactString(notificationMarkdownPreview(detail.AssistantFinal, links))
+		case *transcriptpb.StepState_Failure:
+			event.Previews.finish = textutil.OptionalExactString(stepFailurePreview(detail.Failure, links))
 		}
 	}
 	return event

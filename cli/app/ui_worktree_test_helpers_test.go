@@ -157,8 +157,8 @@ func newWorktreeTestModel(t *testing.T, client *worktreeCommandTestClient, opts 
 	allOpts = append(allOpts, opts...)
 	model := newProjectedTestUIModel(newWorktreeTestRuntimeClient(detailTestSessionID), allOpts...)
 	model.workspaceContext = uiWorkspaceContext{projectID: "project-1", workspaceID: "workspace-1", root: "/repo"}
-	if runtimeClient, ok := model.runtimeClient().(*sessionRuntimeClient); ok && model.sessionName != nil {
-		runtimeClient.storeMainView(&runtimepb.MainView{Session: &runtimepb.SessionView{SessionId: model.currentRuntimeSessionID(), SessionName: model.sessionName}})
+	if model.sessionName != nil {
+		model.sessionRuntime.storeMainView(&runtimepb.MainView{Session: &runtimepb.SessionView{SessionId: model.currentRuntimeSessionID(), SessionName: model.sessionName}})
 	}
 	return model
 }

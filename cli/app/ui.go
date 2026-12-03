@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"core/cli/tui"
-	"core/shared/clientui"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -16,7 +15,7 @@ type uiLogger interface {
 	Logf(format string, args ...any)
 }
 
-func NewProjectedUIModel(runtimeClient clientui.RuntimeClient, opts ...UIOption) tea.Model {
+func NewProjectedUIModel(runtimeClient *sessionRuntimeClient, opts ...UIOption) tea.Model {
 	m := newUIModelDefaults(runtimeClient)
 	for _, opt := range opts {
 		opt(m)
@@ -26,9 +25,6 @@ func NewProjectedUIModel(runtimeClient clientui.RuntimeClient, opts ...UIOption)
 		m.pathReferenceEvents = m.pathReferenceSearch.Events()
 	}
 	m.refreshAutocompleteFromInput()
-	if m.observationScope == nil {
-		m.bindRuntimeConnectionObserver()
-	}
 	if m.pathReferenceSearch != nil && strings.TrimSpace(m.statusConfig.WorkspaceRoot) != "" {
 		m.startupCmds = append(m.startupCmds, func() tea.Msg {
 			m.pathReferenceSearch.StartPrewarm(strings.TrimSpace(m.statusConfig.WorkspaceRoot))

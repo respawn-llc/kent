@@ -5,6 +5,7 @@ import (
 
 	"core/server/agentruntime"
 	"core/shared/authmodel"
+	"core/shared/config"
 	"core/shared/llmerrors"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/textutil"
@@ -33,10 +34,7 @@ func transcriptStepFailure(state *runtime.RunState) *transcriptpb.StepFailure {
 			ProviderSelection: &transcriptpb.StepProviderSelectionFailure{Model: textutil.OptionalExactString(selection.Model)},
 		}
 	case dispatchAuth && authentication.ConnectionID != nil:
-		failure.Reason = &transcriptpb.StepFailure_ProviderFailure{ProviderFailure: &transcriptpb.StepProviderFailure{
-			Reason:       transcriptpb.StepProviderFailure_REASON_AUTHENTICATION,
-			ConnectionId: textutil.OptionalExactString(string(*authentication.ConnectionID)),
-		}}
+		failure.Reason = dispatchAuthenticationFailure(authentication.ConnectionID)
 	case errors.As(err, &provider):
 		detail := &transcriptpb.StepProviderFailure{Reason: transcriptpb.StepProviderFailure_REASON_REJECTED}
 		switch {
@@ -60,11 +58,17 @@ func transcriptStepFailure(state *runtime.RunState) *transcriptpb.StepFailure {
 	case errors.Is(err, auth.ErrAuthNotConfigured):
 		failure.Reason = &transcriptpb.StepFailure_AuthenticationRequired{AuthenticationRequired: &emptypb.Empty{}}
 	case dispatchAuth:
-		failure.Reason = &transcriptpb.StepFailure_ProviderFailure{ProviderFailure: &transcriptpb.StepProviderFailure{
-			Reason: transcriptpb.StepProviderFailure_REASON_AUTHENTICATION,
-		}}
+		failure.Reason = dispatchAuthenticationFailure(authentication.ConnectionID)
 	default:
 		failure.Reason = &transcriptpb.StepFailure_InternalFailure{InternalFailure: &emptypb.Empty{}}
 	}
 	return failure
+}
+
+func dispatchAuthenticationFailure(connectionID *config.ConnectionID) *transcriptpb.StepFailure_ProviderFailure {
+	detail := &transcriptpb.StepProviderFailure{Reason: transcriptpb.StepProviderFailure_REASON_AUTHENTICATION}
+	if connectionID != nil {
+		detail.ConnectionId = textutil.OptionalExactString(string(*connectionID))
+	}
+	return &transcriptpb.StepFailure_ProviderFailure{ProviderFailure: detail}
 }

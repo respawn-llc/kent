@@ -17,6 +17,7 @@ import (
 	chatsettingspb "core/shared/protoapi/gen/kent/api/chat_settings"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
+	sessionpb "core/shared/protoapi/gen/kent/api/session"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/runtimeids"
@@ -38,8 +39,6 @@ type runtimeControlFakeClient struct {
 	status                *runtimepb.Status
 	sessionView           *runtimepb.SessionView
 	mainView              *runtimepb.MainView
-	cachedMainView        *runtimepb.MainView
-	hasCachedMainView     bool
 	setSessionNameArg     *runtimepb.SessionNameMutation
 	goal                  *runtimepb.GoalView
 	showGoalCalls         int
@@ -91,15 +90,11 @@ func (f *runtimeControlFakeClient) MainView() *runtimepb.MainView {
 	return &runtimepb.MainView{Status: f.Status(), Session: f.SessionView()}
 }
 func (f *runtimeControlFakeClient) IsCollaborativeRuntime() bool { return f.collaborative }
-func (f *runtimeControlFakeClient) CachedMainView() (*runtimepb.MainView, bool) {
-	if f.hasCachedMainView {
-		return proto.Clone(f.cachedMainView).(*runtimepb.MainView), true
-	}
-	return f.MainView(), true
-}
-func (f *runtimeControlFakeClient) RefreshMainView() (*runtimepb.MainView, error) {
+func (f *runtimeControlFakeClient) GetSessionMainView(_ context.Context, request *sessionpb.MainViewRequest) (*sessionpb.MainViewSuccess, error) {
 	f.refreshMainViewCalls++
-	return f.MainView(), f.err
+	view := f.MainView()
+	view.Session.SessionId = request.SessionId.GetSessionId()
+	return &sessionpb.MainViewSuccess{MainView: view}, f.err
 }
 func (f *runtimeControlFakeClient) Status() *runtimepb.Status {
 	if f.status == nil {
@@ -447,7 +442,7 @@ func TestGoalFollowUpRetainsCapturedSessionAndClient(t *testing.T) {
 	}
 
 	m.setKnownSessionTarget(runtimeids.NewSessionID().String())
-	m.engine = clientB
+	m.sessionControls = clientB
 	rawMessage := followUp()
 	msg, ok := rawMessage.(goalRuntimeDoneMsg)
 	if !ok {
@@ -468,7 +463,6 @@ func TestRuntimeInterruptNotAcceptedClearsPendingAttempt(t *testing.T) {
 	client := &runtimeControlFakeClient{
 		interruptErr: serverapi.NewRuntimeCommandNotAcceptedError(errors.New("no active Agent Turn"))}
 	m := newProjectedClosedUIModel(client)
-	m.sessionRuntime = newTestSessionRuntimeClient(&countingSessionViewClient{})
 	m.setKnownSessionTarget(detailTestSessionID)
 	m.setRuntimeActivityBusyForTest(true)
 	m.enqueueInput("keep me", runtimeinput.Text("keep me"), runtimeinput.PendingWorkLaneSteer)
@@ -717,8 +711,7 @@ func TestSubmitErrorShowsTransientStatusWithoutPersisting(t *testing.T) {
 	disableTransientStatusClearForTest(t)
 
 	client := &runtimeControlFakeClient{}
-	m := newProjectedStaticUIModel()
-	m.engine = client
+	m := newProjectedTestUIModel(client)
 	m.setRuntimeActivityBusyForTest(true)
 	m.enqueueInput("prompt", runtimeinput.Text("prompt"), runtimeinput.PendingWorkLaneSteer)
 

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"core/cli/app/commands"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/pty/programstatus"
 	"core/internal/testharness/testsetup"
 	"core/shared/apicontract"
 	"core/shared/protoapi"
@@ -131,10 +133,20 @@ func TestNewSessionAdoptionLoadsMetadataWithoutTranscriptHydration(t *testing.T)
 	client := newUIRuntimeClientWithReads(id.String(), reads)
 	model.setKnownSessionTarget(id.String())
 	model.observationScope, model.cancelObservation = context.WithCancel(t.Context())
-	model.startupCmds = append(model.startupCmds, model.installSessionObservation(&runtimeWiring{
+	loads := model.installSessionObservation(&runtimeWiring{
 		runtimeClient: client, eventDispatcher: newUIEventDispatcher(nil), terminalFocus: newTerminalFocusState(),
-	}, sessionLaunchPlan{}))
-	results := make(chan tea.Msg, 16)
+	}, sessionLaunchPlan{})
+	model.Update(awaitAdoptedMainView(t, loads))
+	if model.sessionName == nil || *model.sessionName != name {
+		t.Fatal("adopted Session metadata was not loaded independently")
+	}
+}
+
+func awaitAdoptedMainView(t *testing.T, loads tea.Cmd) runtimeMainViewRefreshedMsg {
+	t.Helper()
+	results := make(chan runtimeMainViewRefreshedMsg, 1)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
 	var dispatch func(tea.Cmd)
 	dispatch = func(cmd tea.Cmd) {
 		if cmd == nil {
@@ -146,28 +158,21 @@ func TestNewSessionAdoptionLoadsMetadataWithoutTranscriptHydration(t *testing.T)
 				for _, nested := range batch {
 					dispatch(nested)
 				}
-			} else if message != nil {
-				results <- message
+			} else if view, ok := message.(runtimeMainViewRefreshedMsg); ok {
+				select {
+				case results <- view:
+				case <-ctx.Done():
+				}
 			}
 		}()
 	}
-	for _, cmd := range model.startupCmds {
-		dispatch(cmd)
-	}
-	for {
-		select {
-		case msg := <-results:
-			if _, ok := msg.(runtimeMainViewRefreshedMsg); !ok {
-				continue
-			}
-			model.Update(msg)
-			if model.sessionName == nil || *model.sessionName != name {
-				t.Fatal("adopted Session metadata was not loaded independently")
-			}
-			return
-		case <-time.After(3 * time.Second):
-			t.Fatal("adoption waited for transcript hydration before loading metadata")
-		}
+	dispatch(loads)
+	select {
+	case view := <-results:
+		return view
+	case <-ctx.Done():
+		t.Fatal("adoption waited for transcript hydration before loading its Main View")
+		return runtimeMainViewRefreshedMsg{}
 	}
 }
 
@@ -299,16 +304,18 @@ func TestNewSessionConfirmedWorktreeCreateKeepsSessionOnSetupFailure(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	composition, err := composeUIProgram(request, io.Discard)
+	var raw bytes.Buffer
+	composition, err := composeUIProgram(request, &raw)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer composition.close()
 	model := composition.model
+	model.programStatus = &programStatusEmitter{output: newUITerminalOutput(&raw)}
+	model.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	model.Update(newSessionSettingsReadResult(t, model.loadNewSessionSettingsCmd(nil)))
 	model.mainEditor.SetText("draft across setup failure")
 	model.newChatTarget().Name = appStringPointer("future Worktree Session")
-	model.observeSession = nil
 	worktrees := &worktreeCommandTestClient{createErr: io.ErrUnexpectedEOF}
 	model.worktreeClient = worktrees
 	model.worktrees.open = true
@@ -336,6 +343,45 @@ func TestNewSessionConfirmedWorktreeCreateKeepsSessionOnSetupFailure(t *testing.
 	}
 	if stored.Input != model.mainEditor.Text() {
 		t.Fatal("ordinary creation lost the initial visible draft")
+	}
+	id, err := runtimeids.ParseSessionID(result.session.SessionId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := model.observationScope
+	observedPlan, observed, err := request.observeSession(scope, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, loads := model.Update(sessionObservationLoadedMsg{scope: scope, sessionID: id, plan: observedPlan, observation: observed})
+	completion := awaitAdoptedMainView(t, loads)
+	model.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	var before programstatus.Decoder
+	before.Feed(raw.Bytes())
+	if before.Err != nil || len(before.Reports) != 1 || before.Reports[0].State != "idle" {
+		t.Fatalf("expected only New Chat idle before dormant admission: %+v", before)
+	}
+	if completion.err != nil || completion.view.GetActivity().GetState() != runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE {
+		t.Fatalf("adopted Session did not return a dormant view: %v, %v", completion.view, completion.err)
+	}
+	model.Update(completion)
+	var after programstatus.Decoder
+	after.Feed(raw.Bytes())
+	if after.Err != nil || len(after.Reports) != 2 || !after.Reports[0].Equal(after.Reports[1]) {
+		t.Fatalf("adopted dormant Session did not deliver a second identical idle: %+v", after.Reports)
+	}
+	if after.ReportRedrawCounts[1] != len(after.Redraws) {
+		t.Fatal("adopted baseline preceded the frame's redraw marker")
+	}
+	if view := model.cachedRuntimeMainView(); view.GetSession().GetSessionId() != id.String() ||
+		view.GetActivity().GetState() != runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE {
+		t.Fatal("the adopted Session did not own the cached controls")
+	}
+	model.Update(tea.WindowSizeMsg{Width: 81, Height: 24})
+	var repainted programstatus.Decoder
+	repainted.Feed(raw.Bytes())
+	if repainted.Err != nil || len(repainted.Reports) != 2 {
+		t.Fatalf("repaint replayed the adopted baseline: %+v", repainted.Reports)
 	}
 }
 
