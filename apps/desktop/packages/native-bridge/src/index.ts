@@ -135,6 +135,10 @@ export type NativeBridge = Readonly<{
     mainNavigationRequests(
       reportOverflow: NativeOverflowReporter,
     ): Stream.Stream<NativeMainNavigation, Error>;
+    updateHistoryGesturePolicy(policy: NativeHistoryGesturePolicy): Promise<void>;
+    historyGestureProgress(
+      reportOverflow: NativeOverflowReporter,
+    ): Stream.Stream<NativeHistoryGestureProgress, Error>;
     focusChanges(reportOverflow: NativeOverflowReporter): Stream.Stream<boolean, Error>;
     fileDrops(reportOverflow: NativeOverflowReporter): Stream.Stream<readonly string[], Error>;
     setCurrentGlassTint(tint: NativeWindowGlassTint | null): Promise<NativeWindowGlassStatus>;
@@ -157,6 +161,40 @@ export type NativeMainNavigation =
   | Readonly<{ kind: "taskDetail"; taskID: string }>;
 
 const mainNavigationEvent = "app://main-navigation";
+const historyGestureProgressEvent = "app://history-gesture-progress";
+
+export type NativeHistoryGestureDirection = "back" | "forward";
+
+export type NativeHistoryGestureIntent =
+  | Readonly<{ kind: "history"; direction: NativeHistoryGestureDirection }>
+  | Readonly<{ kind: "sidebarDismissal" }>;
+
+export type NativeHistoryGestureProgress = Readonly<{
+  intent: NativeHistoryGestureIntent;
+  progress: number;
+  phase: "tracking" | "completed" | "cancelled";
+}>;
+
+export type NativeHistoryGesturePolicy = Readonly<{
+  overlayPresented: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  protectedSurfaces: readonly Readonly<{
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  }>[];
+  sidebar: Readonly<{
+    bounds: Readonly<{
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+    }>;
+    closeAvailable: boolean;
+  }> | null;
+}>;
 
 const nativeWindowGlassTintChannels = ["red", "green", "blue", "alpha"] as const;
 
@@ -168,6 +206,7 @@ export type NativeLogEntry = Readonly<{
 }>;
 
 export type NativeContext = Readonly<{
+  debugBuild: boolean;
   serverEndpoint: string;
   platform: NativePlatform;
   homePath: string;
@@ -226,6 +265,7 @@ export function createBrowserNativeBridge(options: BrowserNativeBridgeOptions = 
       },
       async resolveContext(): Promise<NativeContext> {
         return {
+          debugBuild: false,
           serverEndpoint: "ws://127.0.0.1:53082/rpc",
           platform: capabilities.platform,
           homePath: "",
@@ -248,6 +288,11 @@ export function createBrowserNativeBridge(options: BrowserNativeBridgeOptions = 
         throw new Error("Native navigation is unavailable in this shell.");
       },
       mainNavigationRequests: (reportOverflow) =>
+        nativeObservation(async () => () => undefined, reportOverflow),
+      async updateHistoryGesturePolicy(): Promise<void> {
+        return Promise.resolve();
+      },
+      historyGestureProgress: (reportOverflow) =>
         nativeObservation(async () => () => undefined, reportOverflow),
       focusChanges: browserWindowFocus.focusChanges,
       fileDrops: (reportOverflow) => nativeObservation(async () => () => undefined, reportOverflow),
@@ -333,6 +378,17 @@ export function createTauriNativeBridge(platform: NativePlatform = "unknown"): N
             throw error;
           }
         }, reportOverflow),
+      async updateHistoryGesturePolicy(policy): Promise<void> {
+        await invoke("update_history_gesture_policy", { policy });
+      },
+      historyGestureProgress: (reportOverflow) =>
+        nativeObservation(
+          async (handler) =>
+            listen<NativeHistoryGestureProgress>(historyGestureProgressEvent, (event) => {
+              handler(event.payload);
+            }),
+          reportOverflow,
+        ),
       focusChanges: tauriWindowFocus.focusChanges,
       fileDrops: (reportOverflow) =>
         nativeObservation(async (handler) => {

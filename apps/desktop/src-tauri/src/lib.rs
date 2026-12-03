@@ -13,6 +13,7 @@ use tauri_plugin_dialog::DialogExt;
 mod clipboard;
 mod main_window;
 mod native_glass;
+mod native_navigation_gestures;
 mod output_files;
 mod settings;
 mod speech;
@@ -26,6 +27,7 @@ const GUI_LOG_MAX_ENTRY_BYTES: usize = 64 * 1024;
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct NativeContext {
+    debug_build: bool,
     server_endpoint: String,
     platform: String,
     home_path: String,
@@ -81,6 +83,7 @@ fn resolve_native_context(
         .as_ref()
         .ok_or("Desktop settings require recovery and restart.")?;
     Ok(NativeContext {
+        debug_build: cfg!(debug_assertions),
         server_endpoint: address.as_str().to_string(),
         platform: platform().to_string(),
         home_path: home_dir()?.to_string_lossy().to_string(),
@@ -660,6 +663,7 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AttentionNotificationState::default())
+        .manage(native_navigation_gestures::NativeHistoryGestureState::default())
         .manage(speech::SpeechState::default())
         .manage(main_window::State::default())
         .on_window_event(|window, event| {
@@ -722,6 +726,7 @@ pub fn run() {
             remove_attention_notification,
             attention_notification_permission_state,
             request_attention_notification_permission,
+            native_navigation_gestures::update_history_gesture_policy,
             apply_native_window_glass,
             set_native_window_glass_tint,
         ])
