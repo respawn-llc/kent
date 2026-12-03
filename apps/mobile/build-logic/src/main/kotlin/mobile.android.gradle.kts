@@ -1,7 +1,9 @@
 import com.android.build.api.dsl.ApplicationExtension
 import com.android.build.api.dsl.KotlinMultiplatformAndroidLibraryTarget
-import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
+import org.jetbrains.kotlin.gradle.plugin.mpp.Framework
+import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask
 import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
 import java.util.Properties
@@ -69,9 +71,9 @@ plugins.withId("com.android.kotlin.multiplatform.library") {
                 }
             }
         }
-        targets.withType<org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget>().configureEach {
+        targets.withType<KotlinNativeTarget>().configureEach {
             val minimum = settings.getProperty("IOS_MINIMUM")
-            binaries.withType<org.jetbrains.kotlin.gradle.plugin.mpp.Framework>().configureEach {
+            binaries.withType<Framework>().configureEach {
                 freeCompilerArgs += "-Xoverride-konan-properties=minVersion.ios=$minimum"
             }
         }
