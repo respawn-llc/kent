@@ -273,7 +273,7 @@ server) run_server ;;
 desktop) run_desktop ;;
 integration) run_integration ;;
 docs) run_docs ;;
-mobile) run_suite mobile apps/mobile/gradlew -p apps/mobile :shared:testAndroidHostTest "${tool_args[@]}" ;;
+mobile) run_suite mobile sh apps/mobile/gradle/launch :shared:testAndroidHostTest "${tool_args[@]}" ;;
 tui) run_tui ;;
 rust) run_rust ;;
 esac

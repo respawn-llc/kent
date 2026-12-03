@@ -48,6 +48,7 @@ plugins.withId("com.android.application") {
         }
         buildTypes.named("release") {
             isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
             if (moduleRules.isFile) proguardFiles(moduleRules)
         }

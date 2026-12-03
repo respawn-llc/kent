@@ -52,7 +52,7 @@ mobile mode="":
         *) echo "Usage: just lint mobile [--dry-run]" >&2; exit 2 ;;
     esac
     cd apps/mobile
-    exec ./gradlew :detekt :androidApp:lintDebug :shared:lint "-Pkent.detektAutoCorrect=$auto_correct"
+    exec sh gradle/launch :detekt :androidApp:lintDebug :shared:lint "-Pkent.detektAutoCorrect=$auto_correct"
 
 tui mode="":
     #!/usr/bin/env bash

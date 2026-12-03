@@ -28,8 +28,8 @@ _mobile variant:
     set -euo pipefail
     cd apps/mobile
     case "$1" in
-        debug) exec ./gradlew :androidApp:assembleDebug ;;
-        release) exec ./gradlew :androidApp:assembleRelease ;;
+        debug) exec sh gradle/launch :androidApp:assembleDebug ;;
+        release) exec sh gradle/launch :androidApp:assembleRelease ;;
         ios)
             exec xcodebuild -project iosApp/Kent.xcodeproj -scheme Kent -configuration Debug \
                 -destination 'generic/platform=iOS Simulator' -derivedDataPath build/ios \
