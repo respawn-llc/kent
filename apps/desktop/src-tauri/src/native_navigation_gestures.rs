@@ -718,8 +718,7 @@ mod linux {
 
     use super::{
         direction_for_delta, emit_progress, gesture_policy_decision, report_event_failure,
-        GesturePolicyDecision, HistoryGestureDirection, HistoryGestureIntent, HistoryGesturePhase,
-        HistoryGesturePolicy,
+        GesturePolicyDecision, HistoryGestureIntent, HistoryGesturePhase, HistoryGesturePolicy,
     };
 
     #[derive(Clone, Copy)]
@@ -744,8 +743,7 @@ mod linux {
         webview: tauri::webview::PlatformWebview,
     ) -> Result<(), String> {
         let native_webview = webview.inner();
-        let settings = native_webview
-            .settings()
+        let settings = WebViewExt::settings(&native_webview)
             .ok_or_else(|| "Resolve WebKitGTK settings failed.".to_string())?;
         settings.set_enable_back_forward_navigation_gestures(false);
         native_webview.add_events(gdk::EventMask::TOUCHPAD_GESTURE_MASK);
@@ -952,14 +950,15 @@ mod windows {
 
     use tauri::{AppHandle, Runtime};
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings6;
-    use windows::core::{w, Interface, PCSTR};
-    use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, WPARAM};
+    use windows::core::{w, Interface, BOOL, PCSTR};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::Graphics::Gdi::ScreenToClient;
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     use windows::Win32::UI::Controls::{POINTER_TYPE_INFO, POINTER_TYPE_INFO_0};
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::Input::Pointer::{
-        GetPointerInfo, GetPointerType, SkipPointerFrameMessages, POINTER_INFO, POINTER_TOUCH_INFO,
+        GetPointerInfo, GetPointerType, SkipPointerFrameMessages, POINTER_FLAG_INCONTACT,
+        POINTER_INFO, POINTER_TOUCH_INFO,
     };
     use windows::Win32::UI::InteractionContext::{
         CreateInteractionContext, DestroyInteractionContext,
@@ -974,14 +973,14 @@ mod windows {
     };
     use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        POINTER_FLAG_INCONTACT, POINTER_INPUT_TYPE, PT_TOUCHPAD, WM_NCDESTROY,
-        WM_POINTERCAPTURECHANGED, WM_POINTERDOWN, WM_POINTERUP, WM_POINTERUPDATE,
+        POINTER_INPUT_TYPE, PT_TOUCHPAD, WM_NCDESTROY, WM_POINTERCAPTURECHANGED, WM_POINTERDOWN,
+        WM_POINTERUP, WM_POINTERUPDATE,
     };
 
     use super::{
         direction_for_delta, emit_progress, gesture_policy_decision, report_event_failure,
-        report_setup_failure, GesturePolicyDecision, HistoryGestureDirection, HistoryGestureIntent,
-        HistoryGesturePhase, HistoryGesturePolicy,
+        report_setup_failure, GesturePolicyDecision, HistoryGestureIntent, HistoryGesturePhase,
+        HistoryGesturePolicy,
     };
 
     const SUBCLASS_ID: usize = 0x4b45_4e54;
@@ -1133,7 +1132,7 @@ mod windows {
     }
 
     fn unregister_touchpad_window(hwnd: HWND) {
-        if !unsafe { RegisterTouchpadCapableWindow(hwnd, BOOL(0)) }.as_bool() {
+        if unsafe { RegisterTouchpadCapableWindow(hwnd, 0) } == 0 {
             report_event_failure("Unregister the main window for Precision Touchpad input failed.");
         }
     }
@@ -1546,9 +1545,9 @@ mod windows {
         policy: Arc<Mutex<HistoryGesturePolicy>>,
         webview: tauri::webview::PlatformWebview,
     ) -> Result<(), String> {
+        let controller = webview.controller();
         let core_webview = unsafe {
-            webview
-                .controller()
+            controller
                 .CoreWebView2()
                 .map_err(|error| format!("Resolve WebView2 instance failed: {error}"))?
         };
@@ -1566,10 +1565,12 @@ mod windows {
                 .map_err(|error| format!("Disable WebView2 swipe navigation failed: {error}"))?;
         }
 
-        let hwnd = webview
-            .window()
-            .hwnd()
-            .map_err(|error| format!("Resolve native window handle failed: {error}"))?;
+        let mut hwnd = HWND::default();
+        unsafe {
+            controller
+                .ParentWindow(&mut hwnd)
+                .map_err(|error| format!("Resolve native window handle failed: {error}"))?;
+        }
         let interaction_context =
             InteractionContext(unsafe { CreateInteractionContext() }.map_err(|error| {
                 format!("Create Windows touchpad gesture context failed: {error}")
@@ -1618,20 +1619,19 @@ mod windows {
             .map_err(|error| format!("Register Windows gesture output callback failed: {error}"))?;
         }
 
-        if !unsafe { RegisterTouchpadCapableWindow(hwnd, BOOL(1)) }.as_bool() {
+        if unsafe { RegisterTouchpadCapableWindow(hwnd, 1) } == 0 {
             return Err(
                 "Register the main window for Precision Touchpad input failed.".to_string(),
             );
         }
-        if !unsafe {
+        if unsafe {
             SetWindowSubclass(
                 hwnd,
                 Some(window_subclass),
                 SUBCLASS_ID,
                 tracker_pointer as usize,
             )
-        }
-        .as_bool()
+        } == 0
         {
             unregister_touchpad_window(hwnd);
             return Err("Register the Windows touchpad message handler failed.".to_string());
@@ -1653,7 +1653,7 @@ mod windows {
         if message == WM_NCDESTROY {
             tracker.capture_lost();
             unsafe {
-                if !RemoveWindowSubclass(hwnd, Some(window_subclass), SUBCLASS_ID).as_bool() {
+                if RemoveWindowSubclass(hwnd, Some(window_subclass), SUBCLASS_ID) == 0 {
                     report_event_failure("Remove the Windows touchpad message handler failed.");
                 }
                 unregister_touchpad_window(hwnd);
@@ -1694,10 +1694,9 @@ mod windows {
     fn touchpad_frame(pointer_id: u32) -> Result<TouchpadFrame, String> {
         let mut pointers = vec![POINTER_TOUCH_INFO::default(); MAX_POINTERS_PER_FRAME as usize];
         let mut pointer_count = MAX_POINTERS_PER_FRAME;
-        if !unsafe {
+        if unsafe {
             GetPointerFrameTouchpadInfo(pointer_id, &mut pointer_count, pointers.as_mut_ptr())
-        }
-        .as_bool()
+        } == 0
         {
             return Err(format!(
                 "Read Precision Touchpad pointer frame failed: {}",
@@ -1805,7 +1804,7 @@ mod windows {
 
     fn client_position(hwnd: HWND, info: POINTER_INFO) -> Result<(f64, f64), String> {
         let mut point = info.ptPixelLocation;
-        if !unsafe { ScreenToClient(hwnd, &mut point) }.as_bool() {
+        if unsafe { ScreenToClient(hwnd, &mut point) } == 0 {
             return Err("Convert Precision Touchpad position failed.".to_string());
         }
         let dpi = unsafe { GetDpiForWindow(hwnd) };
