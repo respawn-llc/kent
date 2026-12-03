@@ -621,7 +621,9 @@ Idle-resume reminder behavior is defined in [Idle Resume Reminder](idle-resume-r
 - Each Goal mutation invocation is a new operation. A repeated invocation follows the current Goal state and the ordinary validation and no-op rules. Kent must not replay an earlier response or error.
 - Goal CLI never mutates Session storage directly. It submits the Goal operation to the server, which selects the live Steering path or dormant Store path.
 - Any `kent service` commands that affect the server state (restart, stop, start it) detect invocation by kent itself and refuse to run, being human-only.
-- Ctrl+C during active goal work keeps persisted status `active` and creates runtime-local suspension only. The next user message auto-resumes the suspended goal loop after its turn completes, without requiring `/goal resume`. An explicit `/goal pause` is a hard pause. A user turn that is itself interrupted leaves the loop suspended.
+- Stop interrupts current Goal work without changing the Goal's Active status. Opening a Session alone must not start Goal work.
+- Outside Workflow Execution, a successful user turn must continue an Active Goal if its loop is not already running. This applies equally after Stop, after reopening a Session, and when continuing headlessly. A failed or interrupted turn must not start Goal work.
+- An explicitly Paused Goal must stay paused when the user sends a message.
 - The goal status-line indicator in TUI shows the animated spinner only while a goal run is executing. When the goal is `active` but idle (e.g. after Ctrl+C), it shows the idle status dot.
 
 ## Reviewer
@@ -668,6 +670,7 @@ Idle-resume reminder behavior is defined in [Idle Resume Reminder](idle-resume-r
 - Clients report server-authoritative live activity and do not infer busy state locally.
 - A client must consider a question or approval answered only after the server accepts the answer and returns or publishes the resolved shared state.
 - A running Workflow Task is steerable from every attached client, including chat, queued input, Goal control, settings, compaction, worktree, and process controls. The model may not submit a structured final answer invalid for the current Node. Inability to reach active execution is a runtime-unavailable error.
+- Workflow execution is not headless mode. When a Node has completed and the Workflow is waiting for Transition Approval, ordinary chat input to that Node's Session from Desktop or TUI must run interactively.
 - Worktree controls are available from every client. List and status are reads. Creation and deletion that do not switch the calling Session execute immediately.
 - Entering or leaving a Worktree for an Active Session Runtime accepts one typed Pending Work item carrying the domain Worktree Operation identity.
 - Acceptance returns the established acknowledgement without waiting for the next Step Boundary or transition completion.
