@@ -4,8 +4,12 @@ set -eu
 app_home=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 java=java
 if [ -n "${JAVA_HOME:-}" ]; then
-    java=$JAVA_HOME/bin/java
+    # Match the generated wrapper's JDK layout selection, including IBM's AIX layout.
+    if [ -x "$JAVA_HOME/jre/sh/java" ]; then
+        java=$JAVA_HOME/jre/sh/java
+    else
+        java=$JAVA_HOME/bin/java
+    fi
 fi
-exec "$java" --enable-native-access=ALL-UNNAMED -Dorg.gradle.appname=gradlew \
-    -cp "$app_home/gradle/wrapper/gradle-wrapper.jar" \
-    "$app_home/gradle/MobileGradle.java" "$app_home/build.properties" "$@"
+"$java" "$app_home/gradle/CheckLauncher.java" "$app_home/build.properties"
+exec "$app_home/gradle/wrapper/gradlew" "$@"
