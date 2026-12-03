@@ -195,9 +195,7 @@ func validateWorkflowSettings(state settingsState, _ map[string]Origin) error {
 		state.Settings.Workflow.MaxInvalidCompletionAttempts == 0 {
 		return nil
 	}
-	switch state.Settings.Workflow.CompletionMode {
-	case WorkflowCompletionModeAuto, WorkflowCompletionModeStructuredOutput, WorkflowCompletionModeTool, WorkflowCompletionModeShellCommand, WorkflowCompletionModeUnstructured:
-	default:
+	if !state.Settings.Workflow.CompletionMode.Valid() {
 		return fmt.Errorf("%w: invalid workflow.completion_mode %q (expected auto|structured_output|tool|shell_command|unstructured_output)", errInvalidWorkflowSettings, state.Settings.Workflow.CompletionMode)
 	}
 	if state.Settings.Workflow.Concurrency <= 0 {
@@ -207,6 +205,15 @@ func validateWorkflowSettings(state settingsState, _ map[string]Origin) error {
 		return fmt.Errorf("%w: workflow.max_invalid_completion_attempts must be > 0", errInvalidWorkflowSettings)
 	}
 	return nil
+}
+
+func (mode WorkflowCompletionMode) Valid() bool {
+	switch mode {
+	case WorkflowCompletionModeAuto, WorkflowCompletionModeStructuredOutput, WorkflowCompletionModeTool, WorkflowCompletionModeShellCommand, WorkflowCompletionModeUnstructured:
+		return true
+	default:
+		return false
+	}
 }
 
 func validateMaxSubagentDepth(state settingsState, _ map[string]Origin) error {

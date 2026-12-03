@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"core/shared/fileinstall"
 	"core/shared/textutil"
 )
 
@@ -498,7 +499,7 @@ func installCurrentEventLog(
 			return err
 		}
 	}
-	if err := atomicallyReplaceEventLog(stagePath, eventsPath); err != nil {
+	if err := fileinstall.Replace(stagePath, eventsPath); err != nil {
 		return err
 	}
 	onCommitted()

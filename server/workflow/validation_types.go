@@ -141,6 +141,9 @@ const (
 )
 
 type ValidationError struct {
+	CompletionMode    *string
+	NodeKey           *ModelKey
+	NodeKind          *NodeKind
 	Code              ValidationErrorCode
 	Message           string
 	WorkflowID        *runtimeids.WorkflowID
@@ -157,6 +160,11 @@ type ValidationError struct {
 	RequiredTool      *toolspec.ID
 	BlocksContext     bool
 }
+
+const (
+	CodeUnsupportedCompletionMode ValidationErrorCode = "workflow.validation.unsupported_completion_mode"
+	CodeNonAgentCompletionMode    ValidationErrorCode = "workflow.validation.non_agent_completion_mode"
+)
 
 func (e ValidationError) withRelatedEntity(entityType workflowcontract.WorkflowGraphEntityType, entityID string) ValidationError {
 	e.RelatedEntities = append(e.RelatedEntities, workflowcontract.WorkflowGraphEntityReference{EntityType: entityType, EntityID: entityID})

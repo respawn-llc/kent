@@ -112,14 +112,6 @@ func (s *Store) ListWorkflowTaskIDs(ctx context.Context, workflowID runtimeids.W
 	return taskIDs, nil
 }
 
-func (s *Store) incrementWorkflowVersion(ctx context.Context, q *sqlitegen.Queries, workflowID runtimeids.WorkflowID) (int64, error) {
-	revision, err := q.IncrementWorkflowVersion(ctx, sqlitegen.IncrementWorkflowVersionParams{ID: workflowID, UpdatedAtUnixMs: s.now().UnixMilli()})
-	if err != nil {
-		return 0, fmt.Errorf("increment workflow version: %w", err)
-	}
-	return revision, nil
-}
-
 type WorkflowRecord struct {
 	ID                    runtimeids.WorkflowID
 	Name                  string
@@ -396,7 +388,7 @@ func insertWorkflow(ctx context.Context, q *sqlitegen.Queries, now int64, req Cr
 		return WorkflowRecord{}, err
 	}
 	policy := workflow.DefaultExecutionTargetPolicy()
-	if err := q.InsertWorkflow(ctx, sqlitegen.InsertWorkflowParams{
+	if inserted, err := q.InsertWorkflow(ctx, sqlitegen.InsertWorkflowParams{
 		ID:                    workflowID,
 		Name:                  name,
 		Description:           description,
@@ -406,6 +398,8 @@ func insertWorkflow(ctx context.Context, q *sqlitegen.Queries, now int64, req Cr
 		UpdatedAtUnixMs:       now,
 	}); err != nil {
 		return WorkflowRecord{}, fmt.Errorf("insert workflow: %w", err)
+	} else if inserted != 1 {
+		return WorkflowRecord{}, fmt.Errorf("workflow ID %s already exists", workflowID)
 	}
 	if err := q.InsertWorkflowNode(ctx, sqlitegen.InsertWorkflowNodeParams{ID: startID, WorkflowID: workflowID, NodeKey: "backlog", Kind: string(workflow.NodeKindStart), DisplayName: "Backlog", SortOrder: 0}); err != nil {
 		return WorkflowRecord{}, fmt.Errorf("insert backlog node: %w", err)
@@ -474,22 +468,6 @@ func (s *Store) ListWorkflows(ctx context.Context, req ListWorkflowsRequest) (Li
 		responseProjectID = &value
 	}
 	return ListWorkflowsResult{Workflows: out, ProjectID: responseProjectID, NextOffset: nextOffset}, nil
-}
-
-func validateNodeCompletionMode(kind workflow.NodeKind, mode string) error {
-	trimmed := strings.TrimSpace(mode)
-	if trimmed == "" {
-		return nil
-	}
-	if kind != workflow.NodeKindAgent {
-		return fmt.Errorf("workflow completion mode override is only valid for agent nodes")
-	}
-	switch trimmed {
-	case "auto", "structured_output", "tool", "shell_command", "unstructured_output":
-		return nil
-	default:
-		return fmt.Errorf("invalid workflow node completion mode %q", mode)
-	}
 }
 
 func nodeCompletionMode(node NodeRecord) string {

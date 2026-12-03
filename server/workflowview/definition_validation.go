@@ -9,7 +9,7 @@ func definitionExecutionValidation(def workflow.Definition, roleResolver workflo
 	return workflowscript.EvaluateDefinition(
 		def,
 		[]workflow.ValidationContext{workflow.ValidationContextExecution},
-		roleResolver,
+		workflow.ValidationOptions{RoleResolver: roleResolver},
 		nil,
 	)[workflow.ValidationContextExecution]
 }

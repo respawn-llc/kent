@@ -30,10 +30,12 @@
 
 ## Linked locations
 
-- A Workflow file inside an attached workspace must be linked by that workspace and its relative file path.
-- A Workflow file outside attached workspaces must be linked by its absolute server-side path.
+- When establishing a source from a Project, Kent must record the containing attached workspace and relative file path. If no attached workspace contains the file, Kent must record the absolute server-side path.
+- On first Apply without a Project, Kent must record the nearest known containing workspace and relative file path when only one Workspace uses that root. If no known workspace contains the file or multiple Workspaces use the nearest root, Kent must record the absolute server-side path.
+- Attaching a Workflow through an equivalent path must keep its existing source location. If that location is absolute, moving a linked Project's workspace must not retarget it.
 - Changing a Project's default workspace must not retarget existing links.
 - If an attached workspace's root changes, its relative Workflow links must follow that workspace.
+- If the Workspace a source follows is detached or its Project is deleted, Kent must keep the source at its last absolute server-side path without requiring Locate or blocking the removal.
 
 ## File content
 
@@ -42,6 +44,9 @@
 - A Workflow file must contain its schema version, definition revision, and Workflow identity.
 - The Workflow file must own its name, description, Execution Target Policy, and applicable custom Git ref.
 - The Workflow file must own its complete authored Nodes, Node Groups, Transitions, Transition Branches, prompts, Parameters, Assignee names, thinking-selection rules, Approval settings, continuation settings, Join settings, and Script paths.
+- Schema version 1 must use YAML maps keyed by readable graph keys for `nodes`, `groups`, and `transitions`. Each Transition must contain its keyed `branches` map. Collections whose order matters, including Parameters, must use YAML lists.
+- A Parameter with a missing, null, or empty key must open for repair. Saving an unrelated edit must preserve the authored form. All three forms block Apply with the same invalid-key diagnostic.
+- Kent must derive Transition input bindings and output requirements from the authored Workflow. The file schema must not define fields for those computed lists.
 - Project links and defaults, remembered file locations, Recent files, Tasks, Sessions, pending answers and Approvals, worktree locations, and local activity dates must belong to local Kent state.
 - Role definitions, role system prompts, Provider Connections, credentials, and executable scripts must be external to the Workflow file.
 - Kent must accept unknown extra fields, ignore them during execution, and keep them on Save without warnings.
@@ -64,6 +69,7 @@
 - If the file saves but Apply fails, Kent must report that the file was saved but not applied.
 - A saved file whose Apply fails must use the ordinary external-update notice and Apply action. Kent must not roll back the file or introduce a separate reconciliation flow.
 - Kent must keep YAML comments when saving. Formatting normalization is allowed.
+- Save must keep comments from omitted default-valued fields as nearby standalone comments. End-of-line comments may move above their associated line.
 - When a file changes while the editor has local changes, Kent must offer a warning dialog with Cancel, Save copy, Overwrite, and Drop local changes.
 - The user must be able to force-overwrite the file from that dialog.
 - Users must be able to edit Workflows while Tasks run.
@@ -87,8 +93,11 @@
 - Compatible changes may apply while Tasks run.
 - Apply must block changes that invalidate existing Task references.
 - Apply must use the same Workflow validation and Task-impact rules for editor saves and external file updates.
-- An unchanged definition revision must not count as an update, even when the file contents differ.
+- A file whose revision and content match the applied file must report that it is already applied without changing the applied definition.
+- A same-revision file with different content or a lower-revision file must be ineligible for Apply and must not count as an update.
 - Applying an update must require a higher definition revision than the applied revision.
+- If a database-owned Workflow has no source, explicit Apply must accept its first source only at a higher revision and after ordinary Apply checks pass.
+- A higher revision must undergo full Apply validation even if the authored graph is unchanged.
 - Kent must keep the applied file's content hash and definition revision.
 - If the source file is missing, unreadable, malformed, or uses an unsupported schema, Kent must show a persistent source error and use the last successfully applied definition for ordinary execution and new Task starts.
 - Apply must be unavailable until the source is repaired or relocated.
@@ -181,7 +190,7 @@
 
 - Workflow execution must use the Task's workspace configuration.
 - An editor opened from a Project must validate against the selected Project workspace.
-- An isolated editor must use the known workspace containing the Workflow file, or global settings when no containing workspace is known.
+- An isolated editor must use the nearest known workspace containing the Workflow file. Workspaces from different Projects with the same root must count as one validation context. If no known workspace contains the file, the editor must use global settings.
 - The editor must identify its validation context.
 - Moving a Workflow file must not change the role configuration used by existing linked Tasks.
 
@@ -204,6 +213,9 @@
 - Renaming a Node key through the GUI must update affected Task references to the new key.
 - Renaming a Node key through direct file edits must undergo ordinary Apply validation.
 - GUI key renames must update affected saved references for every graph entity, including Transitions and Transition Branches.
+- If a Task has saved Parameters under the destination Transition key but none under the old key, Apply must allow the rename and keep those Parameters available under the destination key, unless that destination Transition is also being renamed. In a chain of renames, saved Parameters follow their original Transition to its new key.
+- Apply must block a GUI Fan-Out Transition Branch key rename if it would leave a saved or running reference without an unambiguous match, except for ambiguous Session associations on completed Tasks. Kent must explain the affected reference without changing the applied definition.
+- Apply must leave ambiguous Session associations on completed Tasks unchanged.
 - The immediate GUI Save and Apply must use its explicit key-rename information to update those references.
 - If a later Apply lacks that rename information, it must use ordinary external-file validation and may block on references to old keys.
 - Kent must not persist rename information for retry or reconcile lost rename information.

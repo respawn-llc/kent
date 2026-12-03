@@ -1,10 +1,14 @@
 package workflowstore
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"errors"
+	"path/filepath"
 	"testing"
 
+	"core/server/metadata/sqlitegen"
 	"core/shared/serverapi"
 )
 
@@ -91,6 +95,20 @@ func TestDeleteProjectMissingReturnsNotFound(t *testing.T) {
 
 func TestDeleteProjectCommitsMetadata(t *testing.T) {
 	ctx, store, binding, _ := newTestStoreWithConfigContext(t)
+	id := createValidWorkflow(t, ctx, store)
+	hash := bytes.Repeat([]byte{7}, 32)
+	if err := store.queries.PutWorkflowSource(ctx, sqlitegen.PutWorkflowSourceParams{WorkflowID: id, Path: "example.kwf", WorkspaceID: sql.NullString{String: binding.WorkspaceID, Valid: true}, AppliedHash: hash}); err != nil {
+		t.Fatal(err)
+	}
+	moved, err := store.metadata.RebindWorkspace(ctx, binding.CanonicalRoot, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(moved.CanonicalRoot, "example.kwf")
+	source, err := store.metadata.ResolveWorkflowSource(ctx, id, path, nil)
+	if err != nil || source.Location.WorkspaceID == nil || *source.Location.WorkspaceID != binding.WorkspaceID {
+		t.Fatal(source, err)
+	}
 
 	blockers, err := store.DeleteProject(ctx, ProjectDeleteRequest{
 		ProjectID: binding.ProjectID,
@@ -103,6 +121,10 @@ func TestDeleteProjectCommitsMetadata(t *testing.T) {
 		t.Fatalf("DeleteProject blockers = %+v, want none", blockers)
 	}
 	assertProjectAbsent(t, ctx, store, binding.ProjectID)
+	source, err = store.metadata.ResolveWorkflowSource(ctx, id, path, nil)
+	if err != nil || source.Location.WorkspaceID != nil || source.Location.Path != path || !bytes.Equal(source.AppliedHash, hash) {
+		t.Fatal(source, err)
+	}
 }
 
 func assertProjectExists(t *testing.T, ctx context.Context, store *Store, projectID string) {

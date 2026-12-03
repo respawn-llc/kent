@@ -323,6 +323,47 @@ func (q *Queries) AllocateSessionShortID(ctx context.Context, maxShortID int64) 
 	return column_1, err
 }
 
+const anchoredWorkflowPaths = `-- name: AnchoredWorkflowPaths :many
+SELECT s.workflow_id, w.canonical_root_path, s.path
+FROM workspaces w JOIN workflow_sources s ON s.workspace_id = w.id
+WHERE w.project_id = ?1 AND (?2 IS NULL OR w.id = ?2)
+`
+
+type AnchoredWorkflowPathsParams struct {
+	ProjectID   string
+	WorkspaceID interface{}
+}
+
+type AnchoredWorkflowPathsRow struct {
+	WorkflowID        runtimeids.WorkflowID
+	CanonicalRootPath string
+	Path              string
+}
+
+func (q *Queries) AnchoredWorkflowPaths(ctx context.Context, arg AnchoredWorkflowPathsParams) ([]AnchoredWorkflowPathsRow, error) {
+	rows, err := q.db.QueryContext(ctx, anchoredWorkflowPaths, arg.ProjectID, arg.WorkspaceID)
+	err = recordQueryError(ctx, err, anchoredWorkflowPaths, 2)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AnchoredWorkflowPathsRow
+	for rows.Next() {
+		var i AnchoredWorkflowPathsRow
+		if err := recordQueryError(ctx, rows.Scan(&i.WorkflowID, &i.CanonicalRootPath, &i.Path), anchoredWorkflowPaths, 2); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := recordQueryError(ctx, rows.Close(), anchoredWorkflowPaths, 2); err != nil {
+		return nil, err
+	}
+	if err := recordQueryError(ctx, rows.Err(), anchoredWorkflowPaths, 2); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const bindInitialTaskManagedWorktree = `-- name: BindInitialTaskManagedWorktree :execrows
 UPDATE tasks
 SET
@@ -2683,6 +2724,23 @@ func (q *Queries) GetWorkflowNode(ctx context.Context, id []byte) (GetWorkflowNo
 	return i, err
 }
 
+const getWorkflowSource = `-- name: GetWorkflowSource :one
+SELECT workflow_id, workspace_id, path, applied_hash FROM workflow_sources WHERE workflow_id = ?
+`
+
+func (q *Queries) GetWorkflowSource(ctx context.Context, workflowID runtimeids.WorkflowID) (WorkflowSource, error) {
+	row := q.db.QueryRowContext(ctx, getWorkflowSource, workflowID)
+	var i WorkflowSource
+	err := recordQueryError(ctx, row.Scan(
+		&i.WorkflowID,
+		&i.WorkspaceID,
+		&i.Path,
+		&i.AppliedHash,
+	), getWorkflowSource, 1)
+
+	return i, err
+}
+
 const getWorkspaceBindingByID = `-- name: GetWorkspaceBindingByID :one
 SELECT
     p.id AS project_id,
@@ -2910,28 +2968,6 @@ func (q *Queries) HasTaskPendingApprovalForCurrentNode(ctx context.Context, arg 
 	err := recordQueryError(ctx, row.Scan(&exists), hasTaskPendingApprovalForCurrentNode, 3)
 
 	return exists, err
-}
-
-const incrementWorkflowVersion = `-- name: IncrementWorkflowVersion :one
-UPDATE workflows
-SET
-    version = version + 1,
-    updated_at_unix_ms = ?1
-WHERE id = ?2
-RETURNING version
-`
-
-type IncrementWorkflowVersionParams struct {
-	UpdatedAtUnixMs int64
-	ID              runtimeids.WorkflowID
-}
-
-func (q *Queries) IncrementWorkflowVersion(ctx context.Context, arg IncrementWorkflowVersionParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, incrementWorkflowVersion, arg.UpdatedAtUnixMs, arg.ID)
-	var version int64
-	err := recordQueryError(ctx, row.Scan(&version), incrementWorkflowVersion, 2)
-
-	return version, err
 }
 
 const insertProjectLabel = `-- name: InsertProjectLabel :one
@@ -3383,7 +3419,7 @@ func (q *Queries) InsertTaskPendingApproval(ctx context.Context, arg InsertTaskP
 	return err
 }
 
-const insertWorkflow = `-- name: InsertWorkflow :exec
+const insertWorkflow = `-- name: InsertWorkflow :execrows
 INSERT INTO workflows (
     id,
     name,
@@ -3402,7 +3438,7 @@ INSERT INTO workflows (
     ?6,
     ?7,
     ?8
-)
+) ON CONFLICT(id) DO NOTHING
 `
 
 type InsertWorkflowParams struct {
@@ -3416,8 +3452,8 @@ type InsertWorkflowParams struct {
 	UpdatedAtUnixMs          int64
 }
 
-func (q *Queries) InsertWorkflow(ctx context.Context, arg InsertWorkflowParams) error {
-	_, err := q.db.ExecContext(ctx, insertWorkflow,
+func (q *Queries) InsertWorkflow(ctx context.Context, arg InsertWorkflowParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertWorkflow,
 		arg.ID,
 		arg.Name,
 		arg.Description,
@@ -3429,7 +3465,10 @@ func (q *Queries) InsertWorkflow(ctx context.Context, arg InsertWorkflowParams) 
 	)
 	err = recordQueryError(ctx, err, insertWorkflow, 8)
 
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const insertWorkflowInputBinding = `-- name: InsertWorkflowInputBinding :exec
@@ -8377,6 +8416,99 @@ func (q *Queries) MoveTaskToWorkflow(ctx context.Context, arg MoveTaskToWorkflow
 	return err
 }
 
+const nearestWorkflowWorkspaces = `-- name: NearestWorkflowWorkspaces :many
+SELECT w.id, w.project_id, w.canonical_root_path, w.git_metadata_json, w.created_at_unix_ms, w.updated_at_unix_ms FROM workspaces w
+WHERE canonical_root_path = (
+    SELECT a.value FROM json_each(CAST(?1 AS TEXT)) a
+    WHERE EXISTS (SELECT 1 FROM workspaces hit WHERE hit.canonical_root_path = a.value)
+    ORDER BY CAST(a.key AS INTEGER) LIMIT 1
+) LIMIT 2
+`
+
+func (q *Queries) NearestWorkflowWorkspaces(ctx context.Context, ancestorsJson string) ([]Workspace, error) {
+	rows, err := q.db.QueryContext(ctx, nearestWorkflowWorkspaces, ancestorsJson)
+	err = recordQueryError(ctx, err, nearestWorkflowWorkspaces, 1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Workspace
+	for rows.Next() {
+		var i Workspace
+		if err := recordQueryError(ctx, rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.CanonicalRootPath,
+			&i.GitMetadataJson,
+			&i.CreatedAtUnixMs,
+			&i.UpdatedAtUnixMs,
+		), nearestWorkflowWorkspaces, 1); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := recordQueryError(ctx, rows.Close(), nearestWorkflowWorkspaces, 1); err != nil {
+		return nil, err
+	}
+	if err := recordQueryError(ctx, rows.Err(), nearestWorkflowWorkspaces, 1); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const ongoingBranchSession = `-- name: OngoingBranchSession :one
+SELECT a.session_id,t.id AS task_id FROM session_workflow_node_associations a
+JOIN sessions s ON s.id = a.session_id
+JOIN task_records t ON t.id = s.task_id
+WHERE a.node_id = ?1 AND a.transition_branch_key = ?2
+AND t.workflow_id = ?3
+AND EXISTS (SELECT 1 FROM workflow_task_status_records status WHERE status.task_id = t.id AND status.is_done = 0)
+LIMIT 1
+`
+
+type OngoingBranchSessionParams struct {
+	NodeID     []byte
+	BranchKey  sql.NullString
+	WorkflowID runtimeids.WorkflowID
+}
+
+type OngoingBranchSessionRow struct {
+	SessionID string
+	TaskID    string
+}
+
+func (q *Queries) OngoingBranchSession(ctx context.Context, arg OngoingBranchSessionParams) (OngoingBranchSessionRow, error) {
+	row := q.db.QueryRowContext(ctx, ongoingBranchSession, arg.NodeID, arg.BranchKey, arg.WorkflowID)
+	var i OngoingBranchSessionRow
+	err := recordQueryError(ctx, row.Scan(&i.SessionID, &i.TaskID), ongoingBranchSession, 3)
+
+	return i, err
+}
+
+const putWorkflowSource = `-- name: PutWorkflowSource :exec
+INSERT INTO workflow_sources(workflow_id, workspace_id, path, applied_hash) VALUES (?, ?, ?, ?)
+ON CONFLICT(workflow_id) DO UPDATE SET workspace_id = excluded.workspace_id, path = excluded.path, applied_hash = excluded.applied_hash
+`
+
+type PutWorkflowSourceParams struct {
+	WorkflowID  runtimeids.WorkflowID
+	WorkspaceID sql.NullString
+	Path        string
+	AppliedHash []byte
+}
+
+func (q *Queries) PutWorkflowSource(ctx context.Context, arg PutWorkflowSourceParams) error {
+	_, err := q.db.ExecContext(ctx, putWorkflowSource,
+		arg.WorkflowID,
+		arg.WorkspaceID,
+		arg.Path,
+		arg.AppliedHash,
+	)
+	err = recordQueryError(ctx, err, putWorkflowSource, 4)
+
+	return err
+}
+
 const reconcileSessionEventLog = `-- name: ReconcileSessionEventLog :execrows
 UPDATE sessions
 SET
@@ -8919,6 +9051,21 @@ func (q *Queries) SetProjectPrimaryWorkspace(ctx context.Context, arg SetProject
 	return result.RowsAffected()
 }
 
+const setWorkflowAbsoluteSource = `-- name: SetWorkflowAbsoluteSource :exec
+UPDATE workflow_sources SET workspace_id = NULL, path = ? WHERE workflow_id = ?
+`
+
+type SetWorkflowAbsoluteSourceParams struct {
+	Path       string
+	WorkflowID runtimeids.WorkflowID
+}
+
+func (q *Queries) SetWorkflowAbsoluteSource(ctx context.Context, arg SetWorkflowAbsoluteSourceParams) error {
+	_, err := q.db.ExecContext(ctx, setWorkflowAbsoluteSource, arg.Path, arg.WorkflowID)
+	err = recordQueryError(ctx, err, setWorkflowAbsoluteSource, 2)
+	return err
+}
+
 const touchTaskUpdatedAt = `-- name: TouchTaskUpdatedAt :execrows
 UPDATE tasks
 SET updated_at_unix_ms = ?1
@@ -9341,9 +9488,9 @@ SET
     description = ?2,
     execution_target_policy = ?3,
     execution_target_custom_ref = ?4,
-    version = version + 1,
-    updated_at_unix_ms = ?5
-WHERE id = ?6
+    version = ?5,
+    updated_at_unix_ms = ?6
+WHERE id = ?7
 `
 
 type UpdateWorkflowMetadataParams struct {
@@ -9351,6 +9498,7 @@ type UpdateWorkflowMetadataParams struct {
 	Description              string
 	ExecutionTargetPolicy    string
 	ExecutionTargetCustomRef sql.NullString
+	Version                  int64
 	UpdatedAtUnixMs          int64
 	ID                       runtimeids.WorkflowID
 }
@@ -9361,47 +9509,11 @@ func (q *Queries) UpdateWorkflowMetadata(ctx context.Context, arg UpdateWorkflow
 		arg.Description,
 		arg.ExecutionTargetPolicy,
 		arg.ExecutionTargetCustomRef,
+		arg.Version,
 		arg.UpdatedAtUnixMs,
 		arg.ID,
 	)
-	err = recordQueryError(ctx, err, updateWorkflowMetadata, 6)
-
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const updateWorkflowMetadataWithoutVersion = `-- name: UpdateWorkflowMetadataWithoutVersion :execrows
-UPDATE workflows
-SET
-    name = ?1,
-    description = ?2,
-    execution_target_policy = ?3,
-    execution_target_custom_ref = ?4,
-    updated_at_unix_ms = ?5
-WHERE id = ?6
-`
-
-type UpdateWorkflowMetadataWithoutVersionParams struct {
-	Name                     string
-	Description              string
-	ExecutionTargetPolicy    string
-	ExecutionTargetCustomRef sql.NullString
-	UpdatedAtUnixMs          int64
-	ID                       runtimeids.WorkflowID
-}
-
-func (q *Queries) UpdateWorkflowMetadataWithoutVersion(ctx context.Context, arg UpdateWorkflowMetadataWithoutVersionParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, updateWorkflowMetadataWithoutVersion,
-		arg.Name,
-		arg.Description,
-		arg.ExecutionTargetPolicy,
-		arg.ExecutionTargetCustomRef,
-		arg.UpdatedAtUnixMs,
-		arg.ID,
-	)
-	err = recordQueryError(ctx, err, updateWorkflowMetadataWithoutVersion, 6)
+	err = recordQueryError(ctx, err, updateWorkflowMetadata, 7)
 
 	if err != nil {
 		return 0, err
@@ -9445,6 +9557,29 @@ func (q *Queries) UpdateWorkflowNodeKey(ctx context.Context, arg UpdateWorkflowN
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const updateWorkflowPriorParameters = `-- name: UpdateWorkflowPriorParameters :exec
+UPDATE task_current_nodes SET prior_node_values_json = ? WHERE task_id = ? AND node_id = ? AND transition_branch_key IS ?4
+`
+
+type UpdateWorkflowPriorParametersParams struct {
+	PriorNodeValuesJson string
+	TaskID              string
+	NodeID              []byte
+	TransitionBranchKey sql.NullString
+}
+
+func (q *Queries) UpdateWorkflowPriorParameters(ctx context.Context, arg UpdateWorkflowPriorParametersParams) error {
+	_, err := q.db.ExecContext(ctx, updateWorkflowPriorParameters,
+		arg.PriorNodeValuesJson,
+		arg.TaskID,
+		arg.NodeID,
+		arg.TransitionBranchKey,
+	)
+	err = recordQueryError(ctx, err, updateWorkflowPriorParameters, 4)
+
+	return err
 }
 
 const updateWorkflowTransitionGroupKey = `-- name: UpdateWorkflowTransitionGroupKey :execrows
@@ -10146,6 +10281,42 @@ func (q *Queries) ValidateTaskSearchFTS5Expression(ctx context.Context, fts5Expr
 	return items, nil
 }
 
+const workflowActiveBranchKeys = `-- name: WorkflowActiveBranchKeys :many
+SELECT b.task_id,b.transition_branch_key,b.arrival_values_json FROM task_records t
+JOIN task_active_fanout_branches b ON b.task_id = t.id
+WHERE t.workflow_id = ? ORDER BY b.task_id
+`
+
+type WorkflowActiveBranchKeysRow struct {
+	TaskID              string
+	TransitionBranchKey string
+	ArrivalValuesJson   sql.NullString
+}
+
+func (q *Queries) WorkflowActiveBranchKeys(ctx context.Context, workflowID runtimeids.WorkflowID) ([]WorkflowActiveBranchKeysRow, error) {
+	rows, err := q.db.QueryContext(ctx, workflowActiveBranchKeys, workflowID)
+	err = recordQueryError(ctx, err, workflowActiveBranchKeys, 1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkflowActiveBranchKeysRow
+	for rows.Next() {
+		var i WorkflowActiveBranchKeysRow
+		if err := recordQueryError(ctx, rows.Scan(&i.TaskID, &i.TransitionBranchKey, &i.ArrivalValuesJson), workflowActiveBranchKeys, 1); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := recordQueryError(ctx, rows.Close(), workflowActiveBranchKeys, 1); err != nil {
+		return nil, err
+	}
+	if err := recordQueryError(ctx, rows.Err(), workflowActiveBranchKeys, 1); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const workflowHasContinueSessionEdge = `-- name: WorkflowHasContinueSessionEdge :one
 SELECT CAST(EXISTS (
     SELECT 1
@@ -10163,4 +10334,124 @@ func (q *Queries) WorkflowHasContinueSessionEdge(ctx context.Context, workflowID
 	err := recordQueryError(ctx, row.Scan(&has_continue_session_edge), workflowHasContinueSessionEdge, 1)
 
 	return has_continue_session_edge, err
+}
+
+const workflowLiveBranchScopes = `-- name: WorkflowLiveBranchScopes :many
+SELECT c.task_id,c.transition_branch_key FROM task_records t JOIN task_current_nodes c ON c.task_id = t.id
+WHERE t.workflow_id = ?1 AND c.transition_branch_key IS NOT NULL
+UNION
+SELECT p.source_task_id,p.source_transition_branch_key FROM task_records t JOIN task_pending_approvals p ON p.source_task_id = t.id
+WHERE t.workflow_id = ?1 AND p.source_transition_branch_key IS NOT NULL
+`
+
+type WorkflowLiveBranchScopesRow struct {
+	TaskID              string
+	TransitionBranchKey sql.NullString
+}
+
+func (q *Queries) WorkflowLiveBranchScopes(ctx context.Context, workflowID runtimeids.WorkflowID) ([]WorkflowLiveBranchScopesRow, error) {
+	rows, err := q.db.QueryContext(ctx, workflowLiveBranchScopes, workflowID)
+	err = recordQueryError(ctx, err, workflowLiveBranchScopes, 1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkflowLiveBranchScopesRow
+	for rows.Next() {
+		var i WorkflowLiveBranchScopesRow
+		if err := recordQueryError(ctx, rows.Scan(&i.TaskID, &i.TransitionBranchKey), workflowLiveBranchScopes, 1); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := recordQueryError(ctx, rows.Close(), workflowLiveBranchScopes, 1); err != nil {
+		return nil, err
+	}
+	if err := recordQueryError(ctx, rows.Err(), workflowLiveBranchScopes, 1); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const workflowPriorParameters = `-- name: WorkflowPriorParameters :many
+SELECT c.task_id,c.node_id,c.transition_branch_key,c.prior_node_values_json FROM task_records t
+JOIN task_current_nodes c ON c.task_id = t.id WHERE t.workflow_id = ?
+`
+
+type WorkflowPriorParametersRow struct {
+	TaskID              string
+	NodeID              []byte
+	TransitionBranchKey sql.NullString
+	PriorNodeValuesJson string
+}
+
+func (q *Queries) WorkflowPriorParameters(ctx context.Context, workflowID runtimeids.WorkflowID) ([]WorkflowPriorParametersRow, error) {
+	rows, err := q.db.QueryContext(ctx, workflowPriorParameters, workflowID)
+	err = recordQueryError(ctx, err, workflowPriorParameters, 1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkflowPriorParametersRow
+	for rows.Next() {
+		var i WorkflowPriorParametersRow
+		if err := recordQueryError(ctx, rows.Scan(
+			&i.TaskID,
+			&i.NodeID,
+			&i.TransitionBranchKey,
+			&i.PriorNodeValuesJson,
+		), workflowPriorParameters, 1); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := recordQueryError(ctx, rows.Close(), workflowPriorParameters, 1); err != nil {
+		return nil, err
+	}
+	if err := recordQueryError(ctx, rows.Err(), workflowPriorParameters, 1); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const workflowSourcesAtPath = `-- name: WorkflowSourcesAtPath :many
+SELECT s.workflow_id, s.workspace_id, s.path, s.applied_hash FROM workflow_sources s WHERE s.workspace_id IS NULL AND s.path = ?1
+UNION
+SELECT s.workflow_id, s.workspace_id, s.path, s.applied_hash FROM json_each(CAST(?2 AS TEXT)) a
+CROSS JOIN workspaces w ON w.canonical_root_path = json_extract(a.value, '$.root')
+CROSS JOIN workflow_sources s ON s.workspace_id = w.id AND s.path = json_extract(a.value, '$.path')
+`
+
+type WorkflowSourcesAtPathParams struct {
+	Path          string
+	LocationsJson string
+}
+
+func (q *Queries) WorkflowSourcesAtPath(ctx context.Context, arg WorkflowSourcesAtPathParams) ([]WorkflowSource, error) {
+	rows, err := q.db.QueryContext(ctx, workflowSourcesAtPath, arg.Path, arg.LocationsJson)
+	err = recordQueryError(ctx, err, workflowSourcesAtPath, 2)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkflowSource
+	for rows.Next() {
+		var i WorkflowSource
+		if err := recordQueryError(ctx, rows.Scan(
+			&i.WorkflowID,
+			&i.WorkspaceID,
+			&i.Path,
+			&i.AppliedHash,
+		), workflowSourcesAtPath, 2); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := recordQueryError(ctx, rows.Close(), workflowSourcesAtPath, 2); err != nil {
+		return nil, err
+	}
+	if err := recordQueryError(ctx, rows.Err(), workflowSourcesAtPath, 2); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

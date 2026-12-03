@@ -101,6 +101,36 @@ FROM workspaces
 WHERE id = sqlc.arg(id)
 LIMIT 1;
 
+-- name: NearestWorkflowWorkspaces :many
+SELECT w.* FROM workspaces w
+WHERE canonical_root_path = (
+    SELECT a.value FROM json_each(CAST(sqlc.arg(ancestors_json) AS TEXT)) a
+    WHERE EXISTS (SELECT 1 FROM workspaces hit WHERE hit.canonical_root_path = a.value)
+    ORDER BY CAST(a.key AS INTEGER) LIMIT 1
+) LIMIT 2;
+
+-- name: WorkflowSourcesAtPath :many
+SELECT s.* FROM workflow_sources s WHERE s.workspace_id IS NULL AND s.path = sqlc.arg(path)
+UNION
+SELECT s.* FROM json_each(CAST(sqlc.arg(locations_json) AS TEXT)) a
+CROSS JOIN workspaces w ON w.canonical_root_path = json_extract(a.value, '$.root')
+CROSS JOIN workflow_sources s ON s.workspace_id = w.id AND s.path = json_extract(a.value, '$.path');
+
+-- name: GetWorkflowSource :one
+SELECT * FROM workflow_sources WHERE workflow_id = ?;
+
+-- name: PutWorkflowSource :exec
+INSERT INTO workflow_sources(workflow_id, workspace_id, path, applied_hash) VALUES (?, ?, ?, ?)
+ON CONFLICT(workflow_id) DO UPDATE SET workspace_id = excluded.workspace_id, path = excluded.path, applied_hash = excluded.applied_hash;
+
+-- name: AnchoredWorkflowPaths :many
+SELECT s.workflow_id, w.canonical_root_path, s.path
+FROM workspaces w JOIN workflow_sources s ON s.workspace_id = w.id
+WHERE w.project_id = sqlc.arg(project_id) AND (sqlc.narg(workspace_id) IS NULL OR w.id = sqlc.narg(workspace_id));
+
+-- name: SetWorkflowAbsoluteSource :exec
+UPDATE workflow_sources SET workspace_id = NULL, path = ? WHERE workflow_id = ?;
+
 -- name: FindContainingProjectWorkspace :one
 SELECT p.id AS project_id,
     w.id AS workspace_id,
@@ -256,7 +286,7 @@ SET
 WHERE id = sqlc.arg(project_id)
 RETURNING project_key, next_task_seq;
 
--- name: InsertWorkflow :exec
+-- name: InsertWorkflow :execrows
 INSERT INTO workflows (
     id,
     name,
@@ -275,7 +305,7 @@ INSERT INTO workflows (
     sqlc.narg(execution_target_custom_ref),
     sqlc.arg(created_at_unix_ms),
     sqlc.arg(updated_at_unix_ms)
-);
+) ON CONFLICT(id) DO NOTHING;
 
 -- name: UpdateWorkflowInfo :execrows
 UPDATE workflows
@@ -301,27 +331,9 @@ SET
     description = sqlc.arg(description),
     execution_target_policy = sqlc.arg(execution_target_policy),
     execution_target_custom_ref = sqlc.narg(execution_target_custom_ref),
-    version = version + 1,
+    version = sqlc.arg(version),
     updated_at_unix_ms = sqlc.arg(updated_at_unix_ms)
 WHERE id = sqlc.arg(id);
-
--- name: UpdateWorkflowMetadataWithoutVersion :execrows
-UPDATE workflows
-SET
-    name = sqlc.arg(name),
-    description = sqlc.arg(description),
-    execution_target_policy = sqlc.arg(execution_target_policy),
-    execution_target_custom_ref = sqlc.narg(execution_target_custom_ref),
-    updated_at_unix_ms = sqlc.arg(updated_at_unix_ms)
-WHERE id = sqlc.arg(id);
-
--- name: IncrementWorkflowVersion :one
-UPDATE workflows
-SET
-    version = version + 1,
-    updated_at_unix_ms = sqlc.arg(updated_at_unix_ms)
-WHERE id = sqlc.arg(id)
-RETURNING version;
 
 -- name: AcquireWorkflowGraphSaveWriteLock :execrows
 UPDATE workflows
@@ -3093,6 +3105,34 @@ SELECT EXISTS (
           OR source_transition_branch_key = sqlc.narg(transition_branch_key)
       )
 );
+
+-- name: WorkflowActiveBranchKeys :many
+SELECT b.task_id,b.transition_branch_key,b.arrival_values_json FROM task_records t
+JOIN task_active_fanout_branches b ON b.task_id = t.id
+WHERE t.workflow_id = ? ORDER BY b.task_id;
+
+-- name: WorkflowPriorParameters :many
+SELECT c.task_id,c.node_id,c.transition_branch_key,c.prior_node_values_json FROM task_records t
+JOIN task_current_nodes c ON c.task_id = t.id WHERE t.workflow_id = ?;
+
+-- name: UpdateWorkflowPriorParameters :exec
+UPDATE task_current_nodes SET prior_node_values_json = ? WHERE task_id = ? AND node_id = ? AND transition_branch_key IS sqlc.narg(transition_branch_key);
+
+-- name: OngoingBranchSession :one
+SELECT a.session_id,t.id AS task_id FROM session_workflow_node_associations a
+JOIN sessions s ON s.id = a.session_id
+JOIN task_records t ON t.id = s.task_id
+WHERE a.node_id = sqlc.arg(node_id) AND a.transition_branch_key = sqlc.arg(branch_key)
+AND t.workflow_id = sqlc.arg(workflow_id)
+AND EXISTS (SELECT 1 FROM workflow_task_status_records status WHERE status.task_id = t.id AND status.is_done = 0)
+LIMIT 1;
+
+-- name: WorkflowLiveBranchScopes :many
+SELECT c.task_id,c.transition_branch_key FROM task_records t JOIN task_current_nodes c ON c.task_id = t.id
+WHERE t.workflow_id = sqlc.arg(workflow_id) AND c.transition_branch_key IS NOT NULL
+UNION
+SELECT p.source_task_id,p.source_transition_branch_key FROM task_records t JOIN task_pending_approvals p ON p.source_task_id = t.id
+WHERE t.workflow_id = sqlc.arg(workflow_id) AND p.source_transition_branch_key IS NOT NULL;
 
 -- name: GetTaskActiveFanout :one
 SELECT task_id

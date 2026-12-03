@@ -258,8 +258,8 @@ func aggregateCurrentFanoutJoinValues(
 		if !exists {
 			return nil, currentFanoutJoinTopologyError(definition, "")
 		}
-		value, exists := arrivalsByBranch[branchKey][inputName]
-		if !exists || strings.TrimSpace(value) == "" {
+		value, valid := requiredArrivalValue(arrivalsByBranch[branchKey], inputName)
+		if !valid {
 			return nil, CompletionValidationError{Issues: []CompletionValidationIssue{{
 				Code:  CompletionCodeRequiredOutputMissing,
 				Field: inputName,
@@ -268,6 +268,11 @@ func aggregateCurrentFanoutJoinValues(
 		values[inputName] = value
 	}
 	return values, nil
+}
+
+func requiredArrivalValue(values map[string]string, field string) (string, bool) {
+	value := values[field]
+	return value, strings.TrimSpace(value) != ""
 }
 
 func currentFanoutJoinOutgoingTarget(definition workflow.Definition, join workflow.Node) (currentNodeCompletionTarget, error) {
