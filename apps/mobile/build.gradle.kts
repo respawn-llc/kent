@@ -23,11 +23,6 @@ versionCatalogUpdate {
     }
 }
 
-// Keep the generated scripts separate so wrapper updates preserve the launcher check.
-tasks.named<Wrapper>("wrapper") {
-    scriptFile = layout.projectDirectory.file("gradle/wrapper/gradlew").asFile
-}
-
 val detektPolicy = layout.projectDirectory.file("config/detekt.yml")
 val detektAutoCorrect = providers.gradleProperty("kent.detektAutoCorrect").map(String::toBooleanStrict).orElse(false)
 val rules = listOf(libs.detekt.compose, libs.detekt.ktlint)
