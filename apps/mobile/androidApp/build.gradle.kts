@@ -1,7 +1,9 @@
+import com.android.build.api.variant.SigningConfigInfo
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.NoSuchFileException
 import java.nio.file.attribute.BasicFileAttributes
+import java.security.KeyStore
 import java.util.Properties
 
 plugins {
@@ -16,10 +18,9 @@ android {
     }
 }
 
-val signingFile = rootProject.layout.projectDirectory.file("local.properties").asFile
-val keystore = rootProject.layout.projectDirectory.file("keystore.jks").asFile
-// Just selects this task for release builds. Keep release discovery out of debug and IDE sync.
-if (":androidApp:assembleRelease" in gradle.startParameter.taskNames) {
+fun discoverReleaseSigning(): SigningConfigInfo? {
+    val signingFile = rootProject.layout.projectDirectory.file("local.properties").asFile
+    val keystore = rootProject.layout.projectDirectory.file("keystore.jks").asFile
     val settings = Properties()
     try {
         Files.newInputStream(signingFile.toPath()).use(settings::load)
@@ -40,18 +41,22 @@ if (":androidApp:assembleRelease" in gradle.startParameter.taskNames) {
     }
     val alias = settings.getProperty("keystore.key")
     val password = settings.getProperty("keystore.password")
-    if (keystorePresent && alias != null && password != null) {
-        android {
-            val localRelease = signingConfigs.create("localRelease") {
-                storeFile = keystore
-                storePassword = password
-                keyAlias = alias
-                keyPassword = password
-            }
-            buildTypes.named("release") {
-                signingConfig = localRelease
-            }
-        }
+    return if (keystorePresent && alias != null && password != null) {
+        SigningConfigInfo(keystore, password, alias, password, KeyStore.getDefaultType())
+    } else {
+        null
+    }
+}
+
+androidComponents.onVariants(androidComponents.selector().withBuildType("release")) { variant ->
+    // Registering even an empty provider enables AGP signing validation.
+    val signing = try {
+        discoverReleaseSigning()?.let { config -> providers.provider { config } }
+    } catch (error: GradleException) {
+        providers.provider<SigningConfigInfo> { throw error }
+    }
+    if (signing != null) {
+        variant.signingConfig.from(signing)
     }
 }
 
