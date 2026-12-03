@@ -1,1 +1,1 @@
-No active goal present. Last goal was already completed, `{{.LaunchCommand}} goal complete` to show.
+The last goal is already complete. Run `{{.LaunchCommand}} goal show` to view it.

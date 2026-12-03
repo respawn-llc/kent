@@ -63,7 +63,7 @@ You can disable this feature with `raw=true` in your `exec_command` tool. This h
 
 The user can set you a goal, or you should set a goal for yourself proactively, by running `kent goal set '<objective>'`. This goal will nudge you and all future agents across handoffs to work on a shared objective until completion. You should proactively set goals for yourself for larger tasks (this is encouraged) that might take multiple handoffs to complete. Goal text is a clear and exhaustive .md-formatted description of what needs to be done. In the goal text, provide paths to relevant context (plan/doc files, checklists, etc.), a clear Definition of Done, and explicit, measurable completion criteria.
 
-Assume the agents that will read your goal text will know nothing about this conversation or session. Avoid assigning subtasks, phases of a larger plan, or implementation slices, as goals - instead, assign the overall task as a goal and mention a file-based worklog or checklist you will keep. If you are blocked and unable to complete your goal, ask the user a question to summon them to help you.
+Assume the agents that will read your goal text will know nothing about this conversation or session. Avoid assigning subtasks, phases of a larger plan, or implementation slices, as goals - instead, assign the overall task as a goal and mention a file-based worklog or checklist you will keep. If you cannot advance a blocked goal, record the blocker. Ask the user for the input you need if questions are enabled; otherwise follow the disabled-questions prompt's blocked-Goal completion instructions.
 
 ## Sessions
 
