@@ -50,6 +50,19 @@ func TestFileApplyRevisions(t *testing.T) {
 		t.Fatal(record, err)
 	}
 	req.Definition.Revision++
+	branch := req.Definition.Transitions["finish"].Branches["done"]
+	for _, key := range []*string{nil, new("")} {
+		invalid := branch
+		invalid.Parameters = []workflowfile.Parameter{{Key: key, Description: "Repair me"}}
+		req.Definition.Transitions["finish"].Branches["done"] = invalid
+		result, err := s.ApplyWorkflowFile(ctx, req)
+		if err != nil || result.Outcome != FileBlocked || !slices.ContainsFunc(result.Graph.ValidationResults[workflow.ValidationContextDraft].BlockingErrors(), func(v workflow.ValidationError) bool {
+			return v.Code == workflow.CodeInvalidParameter && v.EdgeID != nil && v.TransitionGroupID != nil
+		}) {
+			t.Fatal(result, err)
+		}
+	}
+	req.Definition.Transitions["finish"].Branches["done"] = branch
 	for _, k := range []workflow.NodeKind{"agent", "terminal", "script"} {
 		req.Definition.Nodes["extra"] = workflowfile.Node{Kind: k, CompletionMode: new("unknown")}
 		result, err := s.ApplyWorkflowFile(ctx, req)

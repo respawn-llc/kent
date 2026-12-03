@@ -26,6 +26,14 @@ transitions:
 `
 
 func TestDecodeGraph(t *testing.T) {
+	draft, err := Decode([]byte(strings.Replace(sample, "{key: two}, {key: one}", "{description: absent}, {key: '', description: blank}", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := draft.Transitions["finish"].Branches["next"].Parameters
+	if params[0].Key != nil || params[1].Key == nil || *params[1].Key != "" {
+		t.Fatal("omitted and empty keys must be distinct")
+	}
 	for _, test := range []struct{ before, after string }{
 		{"next: {to: work}, check:", `&branch_name review: {to: work}, *branch_name:`},
 		{"parameters: [{key: two}, {key: one}]", "<<: {parameters: null}"},
@@ -62,7 +70,7 @@ func TestDecodeGraph(t *testing.T) {
 	if d.Transitions["begin"].Branches["next"].Target != "work" || d.Transitions["finish"].Branches["next"].Target != "done" {
 		t.Fatal(d.Transitions)
 	}
-	if d.Nodes["joined"].JoinInputProviders[0].Provider != (BranchRef{"finish", "next"}) || *d.Nodes["work"].Assignee != "absent_role" || d.Transitions["finish"].Branches["next"].Parameters[1].Key != "one" {
+	if d.Nodes["joined"].JoinInputProviders[0].Provider != (BranchRef{"finish", "next"}) || *d.Nodes["work"].Assignee != "absent_role" || *d.Transitions["finish"].Branches["next"].Parameters[1].Key != "one" {
 		t.Fatal(d.Definition)
 	}
 }
@@ -135,6 +143,25 @@ func TestRenameInheritedBranchKeepsItsExtension(t *testing.T) {
 }
 
 func TestRenderInheritedNodesAndAliasedParameter(t *testing.T) {
+	overlay := strings.Replace(sample, "nodes:\n", "nodes:\n  <<: {work: {kind: agent, x-owner: inherited}}\n", 1)
+	overlay = strings.Replace(overlay, "work: {kind: agent, group:", "work: {kind: agent, x-owner: direct, group:", 1)
+	direct, err := Decode([]byte(overlay))
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct.Nodes["verify"] = direct.Nodes["work"]
+	delete(direct.Nodes, "work")
+	saved, _, err := direct.Render(Renames{Nodes: map[Key]Key{"work": "verify"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Decode(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, present := reopened.Nodes["work"]; present || value(value(value(reopened.tree.Content[0], "nodes"), "verify"), "x-owner").Value != "direct" {
+		t.Fatal(string(saved))
+	}
 	input := strings.Replace(sample, "nodes:\n", "<<:\n  nodes:\n", 1)
 	a, b, _ := strings.Cut(input, "  start:")
 	nodes, rest, _ := strings.Cut("  start:"+b, "groups:")
@@ -372,25 +399,49 @@ func TestEditAliasedParameterKeepsDocumentAndUseComments(t *testing.T) {
 }
 
 func TestDefaultOverridesMerge(t *testing.T) {
-	input := strings.Replace(sample, "to: work", "<<: {assignee_selection: previous_node, extension: keep}, to: work", 1)
-	d, err := Decode([]byte(input))
-	if err != nil {
-		t.Fatal(err)
-	}
-	b := d.Transitions["begin"].Branches["next"]
-	b.AssigneeSelection = SelectionDefault
-	d.Transitions["begin"].Branches["next"] = b
-	data, _, err := d.Render(Renames{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	again, err := Decode(data)
-	if err != nil || again.Transitions["begin"].Branches["next"].AssigneeSelection != SelectionDefault || !strings.Contains(string(data), "extension: keep") {
-		t.Fatalf("%s: %v", data, err)
+	for _, direct := range []string{"", "assignee_selection: default, "} {
+		input := strings.Replace(sample, "to: work", "<<: {assignee_selection: previous_node, extension: keep}, "+direct+"to: work", 1)
+		d, err := Decode([]byte(input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := d.Transitions["begin"].Branches["next"]
+		b.AssigneeSelection = SelectionDefault
+		d.Transitions["begin"].Branches["next"] = b
+		data, _, err := d.Render(Renames{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		again, err := Decode(data)
+		if err != nil || again.Transitions["begin"].Branches["next"].AssigneeSelection != SelectionDefault || !strings.Contains(string(data), "extension: keep") {
+			t.Fatalf("%s: %v", data, err)
+		}
 	}
 }
 
 func TestOrderedParametersRetainEarlierAliasValue(t *testing.T) {
+	draft, err := Decode([]byte(strings.Replace(sample, "{key: two}, {key: one}", "{description: keyless, x-id: absent}, # keyless note\n {key: '', description: empty, x-id: present}, {key: null, description: explicit, x-id: nullable}", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft.Name = "Edited"
+	dataDraft, _, err := draft.Render(Renames{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := Decode(dataDraft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listDraft := value(value(value(value(value(again.tree.Content[0], "transitions"), "finish"), "branches"), "next"), "parameters")
+	row := listDraft.Content[0]
+	nullable := listDraft.Content[2]
+	if key := value(nullable, "key"); key == nil || key.ShortTag() != "!!null" || value(nullable, "x-id").Value != "nullable" {
+		t.Fatal(string(dataDraft))
+	}
+	if value(row, "key") != nil || value(row, "description").Value != "keyless" || value(row, "x-id") == nil || value(row, "x-id").Value != "absent" || !strings.Contains(comments(row), "keyless note") || value(listDraft.Content[1], "x-id").Value != "present" {
+		t.Fatal(string(dataDraft))
+	}
 	for _, edited := range []bool{false, true} {
 		input := strings.Replace(sample, "[{key: two}, {key: one}]", "[{key: summary, x-id: first}, # first note\n {key: summary, x-id: second} # second note\n]", 1)
 		d, err := Decode([]byte(input))
@@ -400,7 +451,7 @@ func TestOrderedParametersRetainEarlierAliasValue(t *testing.T) {
 		params := d.Transitions["finish"].Branches["next"].Parameters
 		edit := Renames{}
 		if edited {
-			params[0].Key = "title"
+			params[0].Key = new("title")
 			params[0], params[1] = params[1], params[0]
 			branch := BranchRef{"finish", "next"}
 			edit.ParameterLists = []ParameterListEdit{{branch, branch, map[int]int{0: 1, 1: 0}}}
@@ -419,7 +470,7 @@ func TestOrderedParametersRetainEarlierAliasValue(t *testing.T) {
 			if edited {
 				id = []string{"second", "first"}[i]
 			}
-			if value(item, "key").Value != string(params[i].Key) || value(item, "x-id").Value != id || !strings.Contains(comments(item), id+" note") {
+			if value(item, "key").Value != *params[i].Key || value(item, "x-id").Value != id || !strings.Contains(comments(item), id+" note") {
 				t.Fatal(string(raw))
 			}
 		}

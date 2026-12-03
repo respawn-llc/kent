@@ -236,7 +236,12 @@ type Branch struct {
 	ContextSource     *ContextSource       `yaml:"context_source"`
 	RequiresApproval  bool                 `yaml:"requires_approval"`
 	Prompt            *Prompt              `yaml:"prompt"`
-	Parameters        []workflow.Parameter `yaml:"parameters"`
+	Parameters        []Parameter          `yaml:"parameters"`
+}
+type Parameter struct {
+	Key         *string                   `yaml:"key,omitempty"`
+	Description string                    `yaml:"description"`
+	Purpose     workflow.ParameterPurpose `yaml:"purpose"`
 }
 type ContextSource struct {
 	Kind    workflow.ContextSourceKind `yaml:"kind"`

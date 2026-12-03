@@ -201,7 +201,7 @@ transitions:
 	for _, incoming := range []workflowfile.Key{"join_a", "join_b"} {
 		req := observe(2, "split", "review")
 		branch := req.Definition.Transitions[incoming].Branches["next"]
-		branch.Parameters = []workflow.Parameter{{Key: "report", Description: "Review result"}}
+		branch.Parameters = []workflowfile.Parameter{{Key: new("report"), Description: "Review result"}}
 		req.Definition.Transitions[incoming].Branches["next"] = branch
 		result, err := s.ApplyWorkflowFile(ctx, req)
 		if err != nil {

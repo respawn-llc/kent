@@ -330,9 +330,15 @@ func (m *documentMerger) merge(src, next *yaml.Node, field string) *yaml.Node {
 			changed bool
 		}
 		var inherited map[string]sourceEntry
-		if src.Kind == yaml.MappingNode {
+		merges := yaml.Node{Kind: yaml.MappingNode}
+		for i := 0; i < len(src.Content); i += 2 {
+			if isMergeKey(src.Content[i]) {
+				merges.Content = append(merges.Content, src.Content[i:i+2]...)
+			}
+		}
+		if len(merges.Content) > 0 {
 			var err error
-			inherited, err = effectiveEntries(src)
+			inherited, err = effectiveEntries(&merges)
 			if err != nil {
 				m.err = err
 				return next
@@ -376,12 +382,19 @@ func (m *documentMerger) merge(src, next *yaml.Node, field string) *yaml.Node {
 			}
 			appendPair(r.key, r.val)
 		}
+		flatten := false
+		direct := make([]result, len(src.Content)/2)
 		for i := 0; i < len(src.Content); i += 2 {
 			if !isMergeKey(src.Content[i]) {
-				delete(inherited, target(src.Content[i]).Value)
+				name := target(src.Content[i]).Value
+				r := reconcile(src.Content[i], src.Content[i+1])
+				direct[i/2] = r
+				if _, shadowed := inherited[name]; shadowed && (r.dropped || target(r.key).Value != name) {
+					flatten = true
+				}
+				delete(inherited, name)
 			}
 		}
-		flatten := false
 		var inheritedResults []result
 		for _, name := range slices.Sorted(maps.Keys(inherited)) {
 			e := inherited[name]
@@ -396,7 +409,7 @@ func (m *documentMerger) merge(src, next *yaml.Node, field string) *yaml.Node {
 		for i := 0; i < len(src.Content); i += 2 {
 			k, v := src.Content[i], src.Content[i+1]
 			if !isMergeKey(k) {
-				r := reconcile(k, v)
+				r := direct[i/2]
 				emit(r)
 				survives = survives || !r.dropped
 				continue
@@ -451,8 +464,18 @@ func (m *documentMerger) merge(src, next *yaml.Node, field string) *yaml.Node {
 		if field == "join_inputs" {
 			id = "input_name"
 		}
-		index := func(seq *yaml.Node) map[string][]*yaml.Node {
-			items := map[string][]*yaml.Node{}
+		type listKey struct {
+			value   string
+			present bool
+		}
+		identity := func(n *yaml.Node) listKey {
+			if n == nil || n.ShortTag() == "!!null" {
+				return listKey{}
+			}
+			return listKey{n.Value, true}
+		}
+		index := func(seq *yaml.Node) map[listKey][]*yaml.Node {
+			items := map[listKey][]*yaml.Node{}
 			if seq != nil {
 				for _, item := range seq.Content {
 					fields, err := effectiveFields(item)
@@ -460,24 +483,21 @@ func (m *documentMerger) merge(src, next *yaml.Node, field string) *yaml.Node {
 						m.err = err
 						break
 					}
-					if k := fields.get(id); k != nil {
-						items[k.Value] = append(items[k.Value], item)
-					}
+					k := identity(fields.get(id))
+					items[k] = append(items[k], item)
 				}
 			}
 			return items
 		}
 		source := index(src)
 		for i, item := range next.Content {
-			k := value(item, id)
-			if k != nil {
-				var original *yaml.Node
-				if queue := source[k.Value]; len(queue) > 0 {
-					original = queue[0]
-					source[k.Value] = queue[1:]
-				}
-				out.Content[i] = m.merge(original, item, "")
+			k := identity(value(item, id))
+			var original *yaml.Node
+			if queue := source[k]; len(queue) > 0 {
+				original = queue[0]
+				source[k] = queue[1:]
 			}
+			out.Content[i] = m.merge(original, item, "")
 		}
 	}
 	return &out

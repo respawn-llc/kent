@@ -45,6 +45,7 @@
 - The Workflow file must own its name, description, Execution Target Policy, and applicable custom Git ref.
 - The Workflow file must own its complete authored Nodes, Node Groups, Transitions, Transition Branches, prompts, Parameters, Assignee names, thinking-selection rules, Approval settings, continuation settings, Join settings, and Script paths.
 - Schema version 1 must use YAML maps keyed by readable graph keys for `nodes`, `groups`, and `transitions`. Each Transition must contain its keyed `branches` map. Collections whose order matters, including Parameters, must use YAML lists.
+- A Parameter with a missing, null, or empty key must open for repair. Saving an unrelated edit must preserve the authored form. All three forms block Apply with the same invalid-key diagnostic.
 - Kent must derive Transition input bindings and output requirements from the authored Workflow. The file schema must not define fields for those computed lists.
 - Project links and defaults, remembered file locations, Recent files, Tasks, Sessions, pending answers and Approvals, worktree locations, and local activity dates must belong to local Kent state.
 - Role definitions, role system prompts, Provider Connections, credentials, and executable scripts must be external to the Workflow file.
