@@ -40,6 +40,13 @@ func TestDeleteWorktreeBlocksWhenBackgroundProcessUsesDescendantPath(t *testing.
 	if !errors.Is(err, worktreecontract.ErrWorktreeBlocked) {
 		t.Fatalf("DeleteWorktree error = %v, want ErrWorktreeBlocked", err)
 	}
+	var blocked *worktreecontract.BlockedError
+	if !errors.As(err, &blocked) {
+		t.Fatalf("DeleteWorktree did not return blocker details: %v", err)
+	}
+	if shells := blocked.Details.GetRunningShells(); len(shells) != 1 || shells[0].GetId() != process.ID || shells[0].GetCommand() != process.Command {
+		t.Fatalf("blocking shells = %v, want %v", shells, process)
+	}
 	assertForeignManagementDeleteBlocked(t, env, busy.WorktreeID)
 	if running := env.processes.RunningProcesses(); len(running) != 1 || running[0] != process {
 		t.Fatalf("running process changed after blocked delete: %+v", running)

@@ -2237,29 +2237,6 @@ func (s *Service) resolveSessionWorkspaceContext(ctx context.Context, sessionID 
 	}, nil
 }
 
-func (s *Service) backgroundProcessBlockers(worktreeRoot string) []string {
-	if s == nil || s.processes == nil {
-		return nil
-	}
-	canonicalTarget, err := config.CanonicalWorkspaceRoot(worktreeRoot)
-	if err != nil {
-		return []string{strings.TrimSpace(worktreeRoot)}
-	}
-	entries := s.processes.RunningProcesses()
-	blockers := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		candidate, err := config.CanonicalWorkspaceRoot(entry.Workdir)
-		if err != nil {
-			continue
-		}
-		if !sameOrDescendantPath(canonicalTarget, candidate) {
-			continue
-		}
-		blockers = append(blockers, fmt.Sprintf("%s (%s)", entry.ID, strings.TrimSpace(entry.Command)))
-	}
-	return blockers
-}
-
 type setupExecutionRequest struct {
 	SourceWorkspaceRoot string
 	ResolvedSettings    *config.WorktreeSettings
