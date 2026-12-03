@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
 	"slices"
 
@@ -38,8 +37,8 @@ func (s *Store) fileImpact(ctx context.Context, q *sqlitegen.Queries, edit *file
 	if edit == nil {
 		return nil, nil, nil
 	}
-	block := func(ref FileReferenceConflict, message string) ([]WorkflowGraphSaveBlocker, *referenceUpdates, error) {
-		return []WorkflowGraphSaveBlocker{{Code: "file_task_reference", FileReference: &ref, Message: message, Count: 1}}, nil, nil
+	block := func(ref FileReferenceConflict) ([]WorkflowGraphSaveBlocker, *referenceUpdates, error) {
+		return []WorkflowGraphSaveBlocker{{Code: "file_task_reference", FileReference: &ref, Count: 1}}, nil, nil
 	}
 	active, err := q.WorkflowActiveBranchKeys(ctx, next.ID)
 	if err != nil {
@@ -81,14 +80,14 @@ func (s *Store) fileImpact(ctx context.Context, q *sqlitegen.Queries, edit *file
 					}
 				}
 			}
-			return block(ref, fmt.Sprintf("Task %s needs its original Fan-Out and Join", task))
+			return block(ref)
 		}
 		for _, key := range keys {
 			a, b := old.InitialEdges[key], after.InitialEdges[key]
 			ref.Branch = &workflow.BranchKey{Transition: workflow.ModelKey(old.Fanout.TransitionID), Branch: workflow.ModelKey(key)}
 			if a.ID != b.ID || a.TargetNodeID != b.TargetNodeID || old.BranchJoinEdges[key].ID != after.BranchJoinEdges[key].ID {
 				ref.Reason = FileBranchIdentity
-				return block(ref, fmt.Sprintf("Task %s needs its original branch %s", task, key))
+				return block(ref)
 			}
 			if values, arrived := arrivals[task][key]; arrived {
 				for _, field := range wiring.RequiredProviderFieldsForJoinEdge(after.BranchJoinEdges[key].ID) {
@@ -97,7 +96,7 @@ func (s *Store) fileImpact(ctx context.Context, q *sqlitegen.Queries, edit *file
 					}
 					ref.Parameter = &field.Name
 					ref.Reason = FileMissingJoinValue
-					return block(ref, fmt.Sprintf("Task %s arrived without required value %s", task, field.Name))
+					return block(ref)
 				}
 			}
 		}
@@ -114,7 +113,7 @@ func (s *Store) fileImpact(ctx context.Context, q *sqlitegen.Queries, edit *file
 			} // Already checked against its complete active Fan-Out.
 			for a, b := range edit.renames.Branches {
 				if a.Branch != b.Branch && string(a.Branch) == scope.TransitionBranchKey.String {
-					return block(FileReferenceConflict{Reason: FileUnknownFanout, TaskID: workflow.TaskID(scope.TaskID), Branch: &a}, fmt.Sprintf("Task %s has a saved branch scope without an originating Fan-Out", scope.TaskID))
+					return block(FileReferenceConflict{Reason: FileUnknownFanout, TaskID: workflow.TaskID(scope.TaskID), Branch: &a})
 				}
 			}
 		}
@@ -137,7 +136,7 @@ func (s *Store) fileImpact(ctx context.Context, q *sqlitegen.Queries, edit *file
 					if err != nil {
 						return nil, nil, err
 					}
-					return []WorkflowGraphSaveBlocker{{Code: "file_task_reference", Count: 1, FileReference: &FileReferenceConflict{Reason: FileSavedSession, TaskID: workflow.TaskID(session.TaskID), SessionID: &session.SessionID, NodeID: &node, Branch: &branch}}}, nil, nil
+					return block(FileReferenceConflict{Reason: FileSavedSession, TaskID: workflow.TaskID(session.TaskID), SessionID: &session.SessionID, NodeID: &node, Branch: &branch})
 				}
 			}
 		}
@@ -166,7 +165,7 @@ func (s *Store) fileImpact(ctx context.Context, q *sqlitegen.Queries, edit *file
 				continue
 			}
 			if _, exists := v.TransitionParameters[workflow.ModelKey(b)]; exists {
-				return block(FileReferenceConflict{Reason: FileParameterCollision, TaskID: workflow.TaskID(row.TaskID), Transition: &a, Destination: &b}, fmt.Sprintf("Task %s has earlier Parameters for both %s and %s", row.TaskID, a, b))
+				return block(FileReferenceConflict{Reason: FileParameterCollision, TaskID: workflow.TaskID(row.TaskID), Transition: &a, Destination: &b})
 			}
 			v.TransitionParameters[workflow.ModelKey(b)] = vals
 			changed = true
