@@ -54,17 +54,18 @@ func (deepseekResponsesPolicy) configurePayload(_ responsesRequestPayloadBuilder
 func newDeepSeekErrorReducer(providerID string) ProviderErrorReducer {
 	return responsesErrorReducer{
 		providerID: providerID,
-		classify: func(status *int, code, _ string) UnifiedErrorCode {
+		classify: func(status *int, payload responsesErrorPayload, source ProviderErrorSource, _ string) UnifiedErrorCode {
 			if status != nil && *status == http.StatusPaymentRequired {
 				return UnifiedErrorCodeUsageExhausted
 			}
-			return classifyResponsesErrorCode(status, code)
-		},
-		pollableOverload: func(providerErr *ProviderAPIError, source ProviderErrorSource) bool {
-			return source == ProviderErrorSourceHTTPResponse &&
-				providerErr.Code == UnifiedErrorCodeUnknown &&
-				providerErr.StatusCode != nil &&
-				*providerErr.StatusCode == http.StatusServiceUnavailable
+			category := classifyResponsesErrorCode(status, responsesErrorCodeText(payload.Code))
+			if category != UnifiedErrorCodeUnknown {
+				return category
+			}
+			if source == ProviderErrorSourceHTTPResponse && status != nil && *status == http.StatusServiceUnavailable {
+				return UnifiedErrorCodeProviderOverload
+			}
+			return UnifiedErrorCodeUnknown
 		},
 	}
 }

@@ -1,6 +1,8 @@
 package llm
 
 import (
+	"encoding/json"
+	"net/http"
 	"strings"
 
 	"core/shared/config"
@@ -12,27 +14,30 @@ func newGrokErrorReducer(providerID string) ProviderErrorReducer {
 		providerID:     providerID,
 		adaptPayload:   adaptGrokErrorPayload,
 		honorRetryVeto: providerID == string(config.ConnectionGrokCLIProxy),
-		classify: func(status *int, code, typ string) UnifiedErrorCode {
-			category := classifyGrokError(status, code, typ)
-			if category == UnifiedErrorCodeUnknown && status != nil && *status == 402 {
+		classify: func(status *int, payload responsesErrorPayload, source ProviderErrorSource, _ string) UnifiedErrorCode {
+			category := classifyGrokError(status, responsesErrorCodeText(payload.Code), payload.Type)
+			if category != UnifiedErrorCodeUnknown {
+				return category
+			}
+			if status != nil && *status == http.StatusPaymentRequired {
 				if providerID == string(config.ConnectionGrokCLIProxy) {
 					return UnifiedErrorCodeUsageExhausted
 				}
 				return llmerrors.UnifiedErrorCodeEntitlement
 			}
-			return category
-		},
-		pollableOverload: func(providerErr *ProviderAPIError, source ProviderErrorSource) bool {
-			if providerErr.Code != UnifiedErrorCodeUnknown {
-				return false
-			}
 			if source == ProviderErrorSourceHTTPResponse {
-				return providerErr.StatusCode != nil && *providerErr.StatusCode == grokOverloadedStatus
+				if status != nil && *status == grokOverloadedStatus {
+					return UnifiedErrorCodeProviderOverload
+				}
+				return UnifiedErrorCodeUnknown
 			}
 			if source != ProviderErrorSourceStreamEvent || providerID != string(config.ConnectionGrokCLIProxy) {
-				return false
+				return UnifiedErrorCodeUnknown
 			}
-			return isGrokPollableOverloadType(providerErr.ProviderType)
+			if isGrokCLIProxyOverloadStreamPayload(payload) {
+				return UnifiedErrorCodeProviderOverload
+			}
+			return UnifiedErrorCodeUnknown
 		},
 	}
 }
@@ -41,6 +46,15 @@ const grokOverloadedStatus = 529
 
 func isGrokPollableOverloadType(providerType string) bool {
 	return providerType == "overloaded_error" || providerType == "service_unavailable_error"
+}
+
+func isGrokCLIProxyOverloadStreamPayload(payload responsesErrorPayload) bool {
+	if payload.Origin == responsesErrorOriginError {
+		return isGrokPollableOverloadType(payload.Type)
+	}
+	return payload.Origin == responsesErrorOriginFlatError &&
+		responsesErrorCodeIsString(payload.Code) &&
+		isGrokPollableOverloadType(payload.Code.text)
 }
 
 func adaptGrokErrorPayload(payload responsesErrorPayload) responsesErrorPayload {
@@ -79,54 +93,19 @@ func grokCodeIsNonSemantic(code *responsesErrorCode) bool {
 	if code.kind == responsesErrorCodeNumber {
 		return true
 	}
-	return code.kind == responsesErrorCodeString && isJSONNumberText(code.text)
+	if code.kind != responsesErrorCodeString {
+		return false
+	}
+	trimmed := strings.TrimSpace(code.text)
+	return trimmed == "" || isJSONNumberText(trimmed)
 }
 
-// Grok numeric-text codes remain strings on the wire but are non-semantic.
 func isJSONNumberText(value string) bool {
-	if value == "" {
+	value = strings.TrimSpace(value)
+	if value == "" || value[0] != '-' && (value[0] < '0' || value[0] > '9') {
 		return false
 	}
-	index := 0
-	if value[index] == '-' {
-		index++
-		if index == len(value) {
-			return false
-		}
-	}
-	if value[index] == '0' {
-		index++
-	} else if value[index] >= '1' && value[index] <= '9' {
-		for index < len(value) && value[index] >= '0' && value[index] <= '9' {
-			index++
-		}
-	} else {
-		return false
-	}
-	if index < len(value) && value[index] == '.' {
-		index++
-		start := index
-		for index < len(value) && value[index] >= '0' && value[index] <= '9' {
-			index++
-		}
-		if index == start {
-			return false
-		}
-	}
-	if index < len(value) && (value[index] == 'e' || value[index] == 'E') {
-		index++
-		if index < len(value) && (value[index] == '+' || value[index] == '-') {
-			index++
-		}
-		start := index
-		for index < len(value) && value[index] >= '0' && value[index] <= '9' {
-			index++
-		}
-		if index == start {
-			return false
-		}
-	}
-	return index == len(value)
+	return json.Valid([]byte(value))
 }
 
 func classifyGrokError(status *int, code, providerType string) UnifiedErrorCode {

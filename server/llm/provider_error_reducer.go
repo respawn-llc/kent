@@ -8,7 +8,6 @@ import (
 
 type ProviderErrorReducer interface {
 	Reduce(err error, rawResp *http.Response) (*ProviderAPIError, bool)
-	IsPollableOverload(providerErr *ProviderAPIError, source ProviderErrorSource) bool
 }
 
 type ProviderErrorSource uint8

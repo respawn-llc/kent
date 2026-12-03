@@ -1212,6 +1212,26 @@ func TestGenerateRejectsOverloadCodeOnNonErrorEventWithMalformedErrorField(t *te
 	}
 }
 
+func TestGenerateRejectsTransportErrorLabelConflictingWithExplicitEventType(t *testing.T) {
+	transport := newOpenAIRawStreamTestTransport(t,
+		"event: error\n"+
+			`data: {"type":"response.created","error":{"code":"server_is_overloaded"}}`+
+			"\n\n",
+	)
+	_, err := transport.Generate(context.Background(), ResponsesRequest{
+		SessionID: textutil.Value("invalid-event-kind"), ToolChoiceMode: ToolChoiceModeAutomatic,
+		Model: "gpt-6-sol", ReasoningEffort: "high",
+	}, StreamCallbacks{})
+
+	var providerErr *ProviderAPIError
+	if !errors.As(err, &providerErr) ||
+		providerErr.Code != UnifiedErrorCodeProviderContract ||
+		!IsNonRetriableModelError(err) ||
+		providerErr.RetryNotBefore != nil {
+		t.Fatalf("provider error = %+v, want non-retriable contract error without overload advice", err)
+	}
+}
+
 func TestGenerate_MapsResponseErrorEventToProviderAPIError(t *testing.T) {
 	transport := newOpenAIStreamTestTransport(t,
 		`{"type":"error","code":"context_length_exceeded","param":"input","message":"too many tokens","sequence_number":1}`,
