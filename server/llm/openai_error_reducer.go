@@ -20,6 +20,7 @@ type responsesErrorReducer struct {
 	providerID                  string
 	classify                    func(*int, string, string) UnifiedErrorCode
 	pollableOverload            func(*ProviderAPIError, ProviderErrorSource) bool
+	validOverloadEnvelope       func(responsesErrorPayload, ProviderErrorSource, string) bool
 	adaptPayload                func(responsesErrorPayload) responsesErrorPayload
 	eventRetryAfter             func(string, []byte) *time.Time
 	honorRetryVeto              bool
@@ -35,6 +36,7 @@ func newOpenAICompatibleErrorReducer(providerID string) ProviderErrorReducer {
 		providerID:                  strings.TrimSpace(providerID),
 		classify:                    classifyOpenAIUnifiedErrorCode,
 		pollableOverload:            isOpenAIResponsesPollableOverload,
+		validOverloadEnvelope:       isOpenAIResponsesOverloadEnvelope,
 		honorRetryAfterMilliseconds: providerID == "openai",
 	}
 }
@@ -50,6 +52,7 @@ func newChatGPTErrorReducer(providerID string) ProviderErrorReducer {
 			return category
 		},
 		pollableOverload:            isOpenAIResponsesPollableOverload,
+		validOverloadEnvelope:       isOpenAIResponsesOverloadEnvelope,
 		eventRetryAfter:             chatGPTEventRetryNotBefore,
 		honorRetryAfterMilliseconds: true,
 	}
@@ -63,10 +66,10 @@ func (r responsesErrorReducer) Reduce(err error, rawResp *http.Response) (*Provi
 	if reduced, ok := r.reduceFromStreamError(err, newResponsesStatus(rawResp)); ok {
 		return r.applyHTTPRetryMetadata(reduced, rawResp, ProviderErrorSourceStreamEvent), true
 	}
-	if reduced, ok := r.reduceFromSDK(err); ok {
+	if reduced, ok := r.reduceFromSDK(err, rawResp); ok {
 		return r.applyHTTPRetryMetadata(reduced, rawResp, ProviderErrorSourceHTTPResponse), true
 	}
-	if reduced, ok := r.reduceFromResponse(rawResp); ok {
+	if reduced, ok := r.reduceFromResponse(rawResp, nil); ok {
 		return r.applyHTTPRetryMetadata(reduced, rawResp, ProviderErrorSourceHTTPResponse), true
 	}
 	return nil, false
@@ -145,7 +148,7 @@ func (r responsesErrorReducer) reduceFromStreamError(err error, responseStatus *
 	)
 	if !ok {
 		raw := truncateError(streamErr.Event.Data)
-		return r.providerError(status, responsesErrorPayload{Message: raw}, raw, err, ProviderErrorSourceStreamEvent), true
+		return r.providerError(status, responsesErrorPayload{Message: raw}, raw, err, ProviderErrorSourceStreamEvent, streamErr.Event.Type), true
 	}
 	return reduced, true
 }
@@ -161,10 +164,21 @@ func (r responsesErrorReducer) reducePayload(
 	if !ok {
 		return nil, false
 	}
+	if source == ProviderErrorSourceStreamEvent &&
+		r.validOverloadEnvelope != nil &&
+		payload.ErrorFieldKind == responsesErrorFieldMalformed {
+		contractErr := llmerrors.NewProviderContractError(
+			r.providerID,
+			status,
+			errors.Join(errors.New("Responses stream error field has an invalid JSON kind"), cause),
+		)
+		contractErr.Raw = string(data)
+		return contractErr, true
+	}
 	if r.adaptPayload != nil {
 		payload = r.adaptPayload(payload)
 	}
-	providerErr := r.providerError(status, payload, string(data), cause, source)
+	providerErr := r.providerError(status, payload, string(data), cause, source, eventKind)
 	if source == ProviderErrorSourceStreamEvent &&
 		providerErr.Code == UnifiedErrorCodeProviderOverload &&
 		r.eventRetryAfter != nil {
@@ -179,19 +193,22 @@ func (r responsesErrorReducer) providerError(
 	raw string,
 	cause error,
 	source ProviderErrorSource,
+	eventKind string,
 ) *ProviderAPIError {
+	providerCode := responsesErrorCodeText(payload.Code)
 	providerErr := &ProviderAPIError{
-		ProviderID: r.providerID, StatusCode: status, Code: r.classify(status, payload.Code, payload.Type),
-		ProviderCode: payload.Code, ProviderType: payload.Type, ProviderParam: payload.Param,
+		ProviderID: r.providerID, StatusCode: status, Code: r.classify(status, providerCode, payload.Type),
+		ProviderCode: providerCode, ProviderType: payload.Type, ProviderParam: payload.Param,
 		Message: payload.Message, Raw: raw, Err: cause,
 	}
-	if r.IsPollableOverload(providerErr, source) {
+	validEnvelope := r.validOverloadEnvelope == nil || r.validOverloadEnvelope(payload, source, eventKind)
+	if validEnvelope && r.IsPollableOverload(providerErr, source) {
 		providerErr.Code = UnifiedErrorCodeProviderOverload
 	}
 	return providerErr
 }
 
-func (r responsesErrorReducer) reduceFromSDK(err error) (*ProviderAPIError, bool) {
+func (r responsesErrorReducer) reduceFromSDK(err error, rawResp *http.Response) (*ProviderAPIError, bool) {
 	if err == nil {
 		return nil, false
 	}
@@ -206,14 +223,25 @@ func (r responsesErrorReducer) reduceFromSDK(err error) (*ProviderAPIError, bool
 		ProviderErrorSourceHTTPResponse,
 		"",
 	); ok {
+		if r.validOverloadEnvelope != nil &&
+			reduced.Code == UnifiedErrorCodeUnknown &&
+			reduced.ProviderCode == "server_is_overloaded" &&
+			rawResp != nil {
+			if responseReduced, responseOK := r.reduceFromResponse(rawResp, err); responseOK {
+				return responseReduced, true
+			}
+		}
+		return reduced, true
+	}
+	if reduced, ok := r.reduceFromResponse(rawResp, err); ok {
 		return reduced, true
 	}
 	return r.providerError(&sdkErr.StatusCode, responsesErrorPayload{
-		Code: sdkErr.Code, Type: sdkErr.Type, Param: sdkErr.Param, Message: sdkErr.Message,
-	}, sdkErr.RawJSON(), err, ProviderErrorSourceHTTPResponse), true
+		Code: responsesErrorCodeFromString(sdkErr.Code), Type: sdkErr.Type, Param: sdkErr.Param, Message: sdkErr.Message,
+	}, sdkErr.RawJSON(), err, ProviderErrorSourceHTTPResponse, ""), true
 }
 
-func (r responsesErrorReducer) reduceFromResponse(rawResp *http.Response) (*ProviderAPIError, bool) {
+func (r responsesErrorReducer) reduceFromResponse(rawResp *http.Response, cause error) (*ProviderAPIError, bool) {
 	if rawResp == nil || rawResp.StatusCode < 300 {
 		return nil, false
 	}
@@ -223,8 +251,9 @@ func (r responsesErrorReducer) reduceFromResponse(rawResp *http.Response) (*Prov
 			&rawResp.StatusCode,
 			responsesErrorPayload{Message: message},
 			"<empty error body>",
-			nil,
+			cause,
 			ProviderErrorSourceHTTPResponse,
+			"",
 		), true
 	}
 	body, readErr := io.ReadAll(rawResp.Body)
@@ -236,13 +265,14 @@ func (r responsesErrorReducer) reduceFromResponse(rawResp *http.Response) (*Prov
 			&rawResp.StatusCode,
 			responsesErrorPayload{Message: raw},
 			raw,
-			readErr,
+			errors.Join(cause, readErr),
 			ProviderErrorSourceHTTPResponse,
+			"",
 		), true
 	}
 	if reduced, ok := r.reducePayload(
 		body,
-		nil,
+		cause,
 		&rawResp.StatusCode,
 		ProviderErrorSourceHTTPResponse,
 		"",
@@ -254,8 +284,9 @@ func (r responsesErrorReducer) reduceFromResponse(rawResp *http.Response) (*Prov
 		&rawResp.StatusCode,
 		responsesErrorPayload{Message: raw},
 		raw,
-		nil,
+		cause,
 		ProviderErrorSourceHTTPResponse,
+		"",
 	), true
 }
 
@@ -303,18 +334,37 @@ const (
 	responsesErrorOriginFlatError
 )
 
-type responsesErrorPayload struct {
-	Type    string
-	Code    string
-	Param   string
-	Message string
-	Origin  responsesErrorOrigin
+type responsesErrorCodeKind uint8
 
-	codeIsNumber          bool
-	flatError             string
-	flatErrorPresent      bool
-	flatErrorCode         string
-	flatErrorCodeIsString bool
+const (
+	responsesErrorCodeString responsesErrorCodeKind = iota + 1
+	responsesErrorCodeNumber
+)
+
+type responsesErrorCode struct {
+	kind responsesErrorCodeKind
+	text string
+}
+
+type responsesErrorFieldKind uint8
+
+const (
+	responsesErrorFieldMissing responsesErrorFieldKind = iota
+	responsesErrorFieldNull
+	responsesErrorFieldObject
+	responsesErrorFieldString
+	responsesErrorFieldMalformed
+)
+
+type responsesErrorPayload struct {
+	EventType      string
+	Type           string
+	Code           *responsesErrorCode
+	Param          string
+	Message        string
+	Origin         responsesErrorOrigin
+	ErrorFieldKind responsesErrorFieldKind
+	flatError      *string
 }
 
 func decodeResponsesErrorPayload(data []byte) (responsesErrorPayload, bool) {
@@ -334,14 +384,17 @@ func decodeResponsesErrorPayload(data []byte) (responsesErrorPayload, bool) {
 	}
 	eventType := strings.TrimSpace(envelope.Type)
 	payload := responsesErrorPayload{
-		Type:    eventType,
-		Code:    responseErrorCode(envelope.Code),
-		Param:   strings.TrimSpace(envelope.Param),
-		Message: strings.TrimSpace(envelope.Message),
-		Origin:  responsesErrorOriginTopLevel,
+		EventType: eventType,
+		Type:      eventType,
+		Code:      decodeResponsesErrorCode(envelope.Code),
+		Param:     strings.TrimSpace(envelope.Param),
+		Message:   strings.TrimSpace(envelope.Message),
+		Origin:    responsesErrorOriginTopLevel,
 	}
-	payload.codeIsNumber = responseErrorCodeIsNumber(envelope.Code)
+	payload.ErrorFieldKind = responsesErrorField(envelope.Error)
 	if nested, ok := decodeResponsesErrorObject(envelope.Error, responsesErrorOriginError); ok {
+		nested.EventType = eventType
+		nested.ErrorFieldKind = payload.ErrorFieldKind
 		payload = nested
 	}
 	var response struct {
@@ -354,32 +407,31 @@ func decodeResponsesErrorPayload(data []byte) (responsesErrorPayload, bool) {
 		_ = json.Unmarshal(envelope.Response, &response)
 	}
 	if nested, ok := decodeResponsesErrorObject(response.Error, responsesErrorOriginResponseError); ok {
+		nested.EventType = eventType
+		nested.ErrorFieldKind = payload.ErrorFieldKind
 		payload = nested
 	}
 	if eventType == "response.incomplete" {
 		reason := strings.TrimSpace(response.IncompleteDetails.Reason)
 		if reason != "" {
 			payload = responsesErrorPayload{
-				Type:    eventType,
-				Code:    reason,
-				Param:   "response.incomplete_details.reason",
-				Message: "response incomplete: " + reason,
-				Origin:  responsesErrorOriginIncomplete,
+				EventType: eventType, Type: eventType,
+				Code:  &responsesErrorCode{kind: responsesErrorCodeString, text: reason},
+				Param: "response.incomplete_details.reason", Message: "response incomplete: " + reason,
+				Origin: responsesErrorOriginIncomplete, ErrorFieldKind: payload.ErrorFieldKind,
 			}
 		}
 	}
-	if rawError := bytes.TrimSpace(envelope.Error); len(rawError) != 0 && rawError[0] == '"' {
-		if json.Unmarshal(rawError, &payload.flatError) == nil {
-			payload.flatError = strings.TrimSpace(payload.flatError)
-			payload.flatErrorPresent = true
-			var code string
-			if json.Unmarshal(envelope.Code, &code) == nil {
-				payload.flatErrorCode = strings.TrimSpace(code)
-				payload.flatErrorCodeIsString = true
-			}
+	if payload.Origin == responsesErrorOriginTopLevel &&
+		payload.ErrorFieldKind == responsesErrorFieldString {
+		var flatError string
+		if json.Unmarshal(envelope.Error, &flatError) == nil {
+			flatError = strings.TrimSpace(flatError)
+			payload.flatError = &flatError
 		}
 	}
-	if payload.Code == "" && payload.Message == "" && payload.Type == "" && !payload.flatErrorPresent {
+	if payload.Code == nil && payload.Message == "" && payload.Type == "" &&
+		payload.flatError == nil && payload.ErrorFieldKind != responsesErrorFieldMalformed {
 		return responsesErrorPayload{}, false
 	}
 	return payload, true
@@ -399,31 +451,70 @@ func decodeResponsesErrorObject(raw json.RawMessage, origin responsesErrorOrigin
 		return responsesErrorPayload{}, false
 	}
 	payload := responsesErrorPayload{
-		Type: strings.TrimSpace(object.Type), Code: responseErrorCode(object.Code),
+		Type: strings.TrimSpace(object.Type), Code: decodeResponsesErrorCode(object.Code),
 		Param: strings.TrimSpace(object.Param), Message: strings.TrimSpace(object.Message),
-		Origin: origin, codeIsNumber: responseErrorCodeIsNumber(object.Code),
+		Origin: origin,
 	}
-	if payload.Code == "" && payload.Message == "" && payload.Type == "" {
+	if payload.Code == nil && payload.Message == "" && payload.Type == "" {
 		return responsesErrorPayload{}, false
 	}
 	return payload, true
 }
 
-func responseErrorCode(raw json.RawMessage) string {
-	var code string
-	if json.Unmarshal(raw, &code) == nil {
-		return strings.TrimSpace(code)
+func decodeResponsesErrorCode(raw json.RawMessage) *responsesErrorCode {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return nil
+	}
+	if raw[0] == '"' {
+		var code string
+		if json.Unmarshal(raw, &code) != nil {
+			return nil
+		}
+		code = strings.TrimSpace(code)
+		return &responsesErrorCode{kind: responsesErrorCodeString, text: code}
 	}
 	var number json.Number
-	if json.Unmarshal(raw, &number) == nil {
-		return number.String()
+	if json.Unmarshal(raw, &number) != nil {
+		return nil
 	}
-	return ""
+	return &responsesErrorCode{kind: responsesErrorCodeNumber, text: number.String()}
 }
 
-func responseErrorCodeIsNumber(raw json.RawMessage) bool {
-	var number json.Number
-	return json.Unmarshal(raw, &number) == nil
+func responsesErrorCodeFromString(value string) *responsesErrorCode {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil
+	}
+	return &responsesErrorCode{kind: responsesErrorCodeString, text: value}
+}
+
+func responsesErrorField(raw json.RawMessage) responsesErrorFieldKind {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		return responsesErrorFieldMissing
+	}
+	switch raw[0] {
+	case 'n':
+		return responsesErrorFieldNull
+	case '{':
+		return responsesErrorFieldObject
+	case '"':
+		return responsesErrorFieldString
+	default:
+		return responsesErrorFieldMalformed
+	}
+}
+
+func responsesErrorCodeText(code *responsesErrorCode) string {
+	if code == nil {
+		return ""
+	}
+	return code.text
+}
+
+func responsesErrorCodeIsString(code *responsesErrorCode) bool {
+	return code != nil && code.kind == responsesErrorCodeString
 }
 
 func classifyOpenAIUnifiedErrorCode(statusCode *int, providerCode, providerType string) UnifiedErrorCode {
@@ -442,6 +533,31 @@ func classifyOpenAIUnifiedErrorCode(statusCode *int, providerCode, providerType 
 
 func isOpenAIResponsesPollableOverload(providerErr *ProviderAPIError, _ ProviderErrorSource) bool {
 	return providerErr.Code == UnifiedErrorCodeUnknown && providerErr.ProviderCode == "server_is_overloaded"
+}
+
+func isOpenAIResponsesOverloadEnvelope(
+	payload responsesErrorPayload,
+	source ProviderErrorSource,
+	eventKind string,
+) bool {
+	if source == ProviderErrorSourceHTTPResponse {
+		return payload.Origin == responsesErrorOriginError &&
+			payload.ErrorFieldKind == responsesErrorFieldObject
+	}
+	if source != ProviderErrorSourceStreamEvent {
+		return false
+	}
+	switch payload.Origin {
+	case responsesErrorOriginTopLevel:
+		return payload.EventType == "error" && payload.ErrorFieldKind == responsesErrorFieldMissing
+	case responsesErrorOriginError:
+		return (payload.EventType == "error" || eventKind == "error") &&
+			payload.ErrorFieldKind == responsesErrorFieldObject
+	case responsesErrorOriginResponseError:
+		return payload.EventType == "response.failed"
+	default:
+		return false
+	}
 }
 
 func classifyResponsesErrorCode(statusCode *int, providerCode string) UnifiedErrorCode {

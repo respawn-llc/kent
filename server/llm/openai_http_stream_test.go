@@ -1167,6 +1167,51 @@ func TestGenerate_MapsProviderOverloadCodeWithoutMessageMatching(t *testing.T) {
 		t.Fatalf("terminal HTTP status classification = %q, want %q", got, UnifiedErrorCodeAuthentication)
 	}
 }
+
+func TestGenerateMapsTopLevelErrorEventOverloadCode(t *testing.T) {
+	transport := newOpenAIStreamTestTransport(t,
+		`{"type":"error","code":"server_is_overloaded","message":"capacity unavailable"}`,
+		`[DONE]`,
+	)
+	_, err := transport.Generate(context.Background(), ResponsesRequest{
+		SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic,
+		Model: "gpt-6-sol", ReasoningEffort: "high",
+	}, StreamCallbacks{})
+	var providerErr *ProviderAPIError
+	if !errors.As(err, &providerErr) ||
+		providerErr.Code != UnifiedErrorCodeProviderOverload ||
+		providerErr.ProviderCode != "server_is_overloaded" {
+		t.Fatalf("provider error = %+v, want overload from a valid top-level error event", err)
+	}
+}
+
+func TestGenerateRejectsOverloadCodeOnNonErrorEventWithMalformedErrorField(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		event string
+	}{
+		{name: "response.created", event: `{"type":"response.created","error":true,"code":"server_is_overloaded"}`},
+		{name: "error event", event: `{"type":"error","error":true,"code":"server_is_overloaded"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			transport := newOpenAIStreamTestTransport(t, test.event)
+			_, err := transport.Generate(context.Background(), ResponsesRequest{
+				SessionID: textutil.Value("test-session"), ToolChoiceMode: ToolChoiceModeAutomatic,
+				Model: "gpt-6-sol", ReasoningEffort: "high",
+			}, StreamCallbacks{})
+			var providerErr *ProviderAPIError
+			if !errors.As(err, &providerErr) {
+				t.Fatalf("error = %T %v, want ProviderAPIError", err, err)
+			}
+			if providerErr.Code != UnifiedErrorCodeProviderContract ||
+				!IsNonRetriableModelError(err) ||
+				providerErr.RetryNotBefore != nil {
+				t.Fatalf("provider error = %+v, want non-retriable contract error without overload advice", providerErr)
+			}
+		})
+	}
+}
+
 func TestGenerate_MapsResponseErrorEventToProviderAPIError(t *testing.T) {
 	transport := newOpenAIStreamTestTransport(t,
 		`{"type":"error","code":"context_length_exceeded","param":"input","message":"too many tokens","sequence_number":1}`,
