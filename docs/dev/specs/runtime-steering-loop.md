@@ -294,7 +294,6 @@
 - Kent retargets dormant Sessions before physical deletion.
 - A targeting Session without an Active Session Runtime is retargeted directly in durable state before physical deletion.
 - A live background process whose Working Directory is inside the target Worktree blocks deletion.
-- When a live shell blocks Worktree deletion, the CLI must identify the shell and tell the user to let it finish or stop it before retrying.
 - If human input is accepted first, deletion fails.
 - If deletion retires and retargets first, later input uses the new target.
 - Worktree operations are independent requests. Each repeated request is distinct.
