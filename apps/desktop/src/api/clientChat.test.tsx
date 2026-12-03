@@ -393,7 +393,9 @@ describe("Desktop Chat read client", () => {
       onComplete: () => undefined,
       onError: (error) => observationErrors.push(error),
     });
-    await waitFor(() => expect(transport.descriptorSubscriptions).toContain(R.GoalService.method.observe));
+    await waitFor(() => {
+      expect(transport.descriptorSubscriptions).toContain(R.GoalService.method.observe);
+    });
     transport.emitDescriptor(
       R.GoalService.method.observe,
       R.GoalService.method.observation,
@@ -403,7 +405,9 @@ describe("Desktop Chat read client", () => {
         status: { availability: R.GoalAvailability.AVAILABLE },
       }),
     );
-    await waitFor(() => expect(observations).toHaveLength(1));
+    await waitFor(() => {
+      expect(observations).toHaveLength(1);
+    });
     expect(observations).toEqual([
       {
         sequence: 1,
@@ -416,7 +420,9 @@ describe("Desktop Chat read client", () => {
       new RpcError({ code: "internal_failure", message: "Session unavailable", method: "goal.observe" }),
     );
     transport.failDescriptor(R.GoalService.method.observe, new TransportError("Subscription socket closed."));
-    await waitFor(() => expect(observationErrors).toHaveLength(2));
+    await waitFor(() => {
+      expect(observationErrors).toHaveLength(2);
+    });
     expect(observationErrors[0]).toBeInstanceOf(RpcError);
     expect(observationErrors[1]).toBeInstanceOf(TransportError);
     goalObservation.close();
