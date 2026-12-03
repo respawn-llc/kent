@@ -2,6 +2,8 @@ import com.android.build.api.dsl.ApplicationExtension
 import com.android.build.api.dsl.KotlinMultiplatformAndroidLibraryTarget
 import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask
+import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
 import java.util.Properties
 
 val settings = Properties().apply {
@@ -14,6 +16,15 @@ val compileMinor = settings.getProperty("ANDROID_COMPILE_SDK_MINOR").toInt()
 val javaTarget = settings.getProperty("ANDROID_JVM_TARGET")
 val moduleNamespace = providers.gradleProperty("namespace$path")
     .orElse("$appID.${path.removePrefix(":").replace(':', '.').replace('-', '.').lowercase()}")
+
+tasks.withType<KotlinCompilationTask<*>>().configureEach {
+    compilerOptions.freeCompilerArgs.addAll(settings.getProperty("KOTLIN_COMPILER_FLAGS").split(' '))
+    compilerOptions.optIn.addAll(settings.getProperty("KOTLIN_OPT_INS").split(' '))
+    compilerOptions.progressiveMode.set(true)
+}
+tasks.withType<KotlinJvmCompile>().configureEach {
+    compilerOptions.freeCompilerArgs.addAll(settings.getProperty("KOTLIN_JVM_COMPILER_FLAGS").split(' '))
+}
 
 plugins.withId("com.android.application") {
     val releaseVersion = providers.fileContents(rootProject.layout.projectDirectory.file("../../VERSION")).asText.map(String::trim)

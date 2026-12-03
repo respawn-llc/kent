@@ -8,7 +8,7 @@ cd "$repo_root"
 
 usage() {
 	cat <<'USAGE'
-Usage: scripts/update-deps.sh [--dry-run] [--skip-apps] [--skip-go] [--skip-docs] [--skip-rust]
+Usage: scripts/update-deps.sh [--dry-run] [--skip-apps] [--skip-go] [--skip-docs] [--skip-rust] [--only-mobile]
 
 Updates repository dependencies for the currently supported package managers:
   - root Go module (`go.mod` / `go.sum`)
@@ -25,6 +25,7 @@ Options:
   --skip-go    Skip Go module dependency updates.
   --skip-docs  Skip docs Bun dependency updates.
   --skip-rust  Skip Rust Cargo dependency updates.
+  --only-mobile  Update only the mobile Gradle wrapper and version catalog.
 USAGE
 }
 
@@ -33,6 +34,7 @@ skip_apps="false"
 skip_go="false"
 skip_docs="false"
 skip_rust="false"
+only_mobile="false"
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
@@ -54,6 +56,10 @@ while [[ $# -gt 0 ]]; do
 		;;
 	--skip-rust)
 		skip_rust="true"
+		shift
+		;;
+	--only-mobile)
+		only_mobile="true"
 		shift
 		;;
 	-h | --help)
@@ -164,6 +170,20 @@ update_rust_deps() {
 		updated_any="true"
 	done
 }
+
+if [[ "$only_mobile" == "true" ]]; then
+	cd "$repo_root/apps/mobile"
+	if [[ "$dry_run" == "true" ]]; then
+		run_cmd ./gradlew wrapper --gradle-version latest --gradle-distribution-sha256-sum '<official checksum>'
+	else
+		gradle_release="$(curl -fsSL https://services.gradle.org/versions/current)"
+		gradle_version="$(jq -er '.version' <<<"$gradle_release")"
+		gradle_checksum="$(curl -fsSL "$(jq -er '.checksumUrl' <<<"$gradle_release")")"
+		./gradlew wrapper --gradle-version "$gradle_version" --gradle-distribution-sha256-sum "$gradle_checksum"
+	fi
+	run_cmd ./gradlew versionCatalogUpdate
+	exit
+fi
 
 update_go_deps
 update_apps_deps

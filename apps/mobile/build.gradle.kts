@@ -10,6 +10,18 @@ plugins {
     alias(libs.plugins.kotlin.multiplatform) apply false
     alias(libs.plugins.compose.compiler) apply false
     alias(libs.plugins.detekt) apply false
+    alias(libs.plugins.version.catalog.update)
+}
+
+versionCatalogUpdate {
+    versionSelector {
+        it.candidate.version.split('.').all { part -> part.isNotEmpty() && part.all(Char::isDigit) }
+    }
+    keep {
+        keepUnusedVersions.set(true)
+        keepUnusedLibraries.set(true)
+        keepUnusedPlugins.set(true)
+    }
 }
 
 val detektPolicy = layout.projectDirectory.file("config/detekt.yml")
