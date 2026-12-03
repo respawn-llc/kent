@@ -1132,7 +1132,7 @@ mod windows {
     }
 
     fn unregister_touchpad_window(hwnd: HWND) {
-        if unsafe { RegisterTouchpadCapableWindow(hwnd, 0) } == 0 {
+        if !unsafe { RegisterTouchpadCapableWindow(hwnd, BOOL::from(false)) }.as_bool() {
             report_event_failure("Unregister the main window for Precision Touchpad input failed.");
         }
     }
@@ -1619,19 +1619,20 @@ mod windows {
             .map_err(|error| format!("Register Windows gesture output callback failed: {error}"))?;
         }
 
-        if unsafe { RegisterTouchpadCapableWindow(hwnd, 1) } == 0 {
+        if !unsafe { RegisterTouchpadCapableWindow(hwnd, BOOL::from(true)) }.as_bool() {
             return Err(
                 "Register the main window for Precision Touchpad input failed.".to_string(),
             );
         }
-        if unsafe {
+        if !unsafe {
             SetWindowSubclass(
                 hwnd,
                 Some(window_subclass),
                 SUBCLASS_ID,
                 tracker_pointer as usize,
             )
-        } == 0
+        }
+        .as_bool()
         {
             unregister_touchpad_window(hwnd);
             return Err("Register the Windows touchpad message handler failed.".to_string());
@@ -1653,7 +1654,7 @@ mod windows {
         if message == WM_NCDESTROY {
             tracker.capture_lost();
             unsafe {
-                if RemoveWindowSubclass(hwnd, Some(window_subclass), SUBCLASS_ID) == 0 {
+                if !RemoveWindowSubclass(hwnd, Some(window_subclass), SUBCLASS_ID).as_bool() {
                     report_event_failure("Remove the Windows touchpad message handler failed.");
                 }
                 unregister_touchpad_window(hwnd);
@@ -1694,9 +1695,10 @@ mod windows {
     fn touchpad_frame(pointer_id: u32) -> Result<TouchpadFrame, String> {
         let mut pointers = vec![POINTER_TOUCH_INFO::default(); MAX_POINTERS_PER_FRAME as usize];
         let mut pointer_count = MAX_POINTERS_PER_FRAME;
-        if unsafe {
+        if !unsafe {
             GetPointerFrameTouchpadInfo(pointer_id, &mut pointer_count, pointers.as_mut_ptr())
-        } == 0
+        }
+        .as_bool()
         {
             return Err(format!(
                 "Read Precision Touchpad pointer frame failed: {}",
@@ -1804,7 +1806,7 @@ mod windows {
 
     fn client_position(hwnd: HWND, info: POINTER_INFO) -> Result<(f64, f64), String> {
         let mut point = info.ptPixelLocation;
-        if unsafe { ScreenToClient(hwnd, &mut point) } == 0 {
+        if !unsafe { ScreenToClient(hwnd, &mut point) }.as_bool() {
             return Err("Convert Precision Touchpad position failed.".to_string());
         }
         let dpi = unsafe { GetDpiForWindow(hwnd) };
