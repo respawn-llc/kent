@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openai/openai-go/v3/packages/ssestream"
 	"github.com/openai/openai-go/v3/responses"
 )
 
@@ -865,6 +866,50 @@ func TestOAuthCompactRequestPreservesOverloadRetryAfter(t *testing.T) {
 		providerErr.RetryNotBefore.Before(minimum) ||
 		providerErr.RetryNotBefore.After(minimum.Add(time.Second)) {
 		t.Fatalf("provider error = %+v, want overload and retry-not-before near %s", providerErr, minimum)
+	}
+}
+
+func TestOAuthCompactRequestUsesValidatedCodexEventKindForRetryAfter(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		label   string
+		payload string
+	}{
+		{
+			name:    "JSON error kind under message label",
+			label:   "message",
+			payload: `{"type":"error","error":{"code":"server_is_overloaded","headers":{"Retry-After":"120"},"message":"capacity unavailable"}}`,
+		},
+		{
+			name:    "failed response kind under error label",
+			label:   "error",
+			payload: `{"type":"response.failed","response":{"error":{"code":"server_is_overloaded","headers":{"Retry-After":"120"},"message":"capacity unavailable"}}}`,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			start := time.Now()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", test.label, test.payload)
+			}))
+			t.Cleanup(server.Close)
+
+			_, err := newCanonicalOAuthTestTransport(t, server).Compact(
+				context.Background(),
+				testOAuthCompactionRequest(t, "gpt-5.6-sol"),
+			)
+			var providerErr *ProviderAPIError
+			var streamErr *ssestream.StreamError
+			if !errors.As(err, &providerErr) ||
+				!errors.As(err, &streamErr) ||
+				providerErr.Code != UnifiedErrorCodeProviderOverload ||
+				!HasHTTPStatus(err, http.StatusOK) ||
+				providerErr.RetryNotBefore == nil ||
+				providerErr.RetryNotBefore.Before(start.Add(120*time.Second)) ||
+				providerErr.RetryNotBefore.After(start.Add(121*time.Second)) {
+				t.Fatalf("provider error = %#v, want overload with a 120-second minimum", providerErr)
+			}
+		})
 	}
 }
 

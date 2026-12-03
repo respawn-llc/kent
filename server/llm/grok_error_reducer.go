@@ -14,27 +14,27 @@ func newGrokErrorReducer(providerID string) ProviderErrorReducer {
 		providerID:     providerID,
 		adaptPayload:   adaptGrokErrorPayload,
 		honorRetryVeto: providerID == string(config.ConnectionGrokCLIProxy),
-		classify: func(status *int, payload responsesErrorPayload, source ProviderErrorSource, _ string) UnifiedErrorCode {
-			category := classifyGrokError(status, responsesErrorCodeText(payload.Code), payload.Type)
+		classify: func(evidence ProviderErrorEvidence) UnifiedErrorCode {
+			category := classifyGrokError(evidence.StatusCode, responsesErrorCodeText(evidence.Code), evidence.ProviderType)
 			if category != UnifiedErrorCodeUnknown {
 				return category
 			}
-			if status != nil && *status == http.StatusPaymentRequired {
+			if evidence.StatusCode != nil && *evidence.StatusCode == http.StatusPaymentRequired {
 				if providerID == string(config.ConnectionGrokCLIProxy) {
 					return UnifiedErrorCodeUsageExhausted
 				}
 				return llmerrors.UnifiedErrorCodeEntitlement
 			}
-			if source == ProviderErrorSourceHTTPResponse {
-				if status != nil && *status == grokOverloadedStatus {
+			if evidence.Source == ProviderErrorSourceHTTPResponse {
+				if evidence.StatusCode != nil && *evidence.StatusCode == grokOverloadedStatus {
 					return UnifiedErrorCodeProviderOverload
 				}
 				return UnifiedErrorCodeUnknown
 			}
-			if source != ProviderErrorSourceStreamEvent || providerID != string(config.ConnectionGrokCLIProxy) {
+			if evidence.Source != ProviderErrorSourceStreamEvent || providerID != string(config.ConnectionGrokCLIProxy) {
 				return UnifiedErrorCodeUnknown
 			}
-			if isGrokCLIProxyOverloadStreamPayload(payload) {
+			if isGrokCLIProxyOverloadEvidence(evidence) {
 				return UnifiedErrorCodeProviderOverload
 			}
 			return UnifiedErrorCodeUnknown
@@ -48,25 +48,25 @@ func isGrokPollableOverloadType(providerType string) bool {
 	return providerType == "overloaded_error" || providerType == "service_unavailable_error"
 }
 
-func isGrokCLIProxyOverloadStreamPayload(payload responsesErrorPayload) bool {
-	if payload.Origin == responsesErrorOriginError {
-		return isGrokPollableOverloadType(payload.Type)
+func isGrokCLIProxyOverloadEvidence(evidence ProviderErrorEvidence) bool {
+	if evidence.EnvelopeOrigin == ProviderErrorEnvelopeOriginError {
+		return isGrokPollableOverloadType(evidence.ProviderType)
 	}
-	return payload.Origin == responsesErrorOriginFlatError &&
-		responsesErrorCodeIsString(payload.Code) &&
-		isGrokPollableOverloadType(payload.Code.text)
+	return evidence.EnvelopeOrigin == ProviderErrorEnvelopeOriginFlatError &&
+		responsesErrorCodeIsString(evidence.Code) &&
+		isGrokPollableOverloadType(evidence.Code.Text)
 }
 
 func adaptGrokErrorPayload(payload responsesErrorPayload) responsesErrorPayload {
-	if payload.Origin == responsesErrorOriginTopLevel && payload.flatError != nil {
+	if payload.Origin == ProviderErrorEnvelopeOriginTopLevel && payload.flatError != nil {
 		payload.Message = *payload.flatError
-		payload.Origin = responsesErrorOriginFlatError
+		payload.Origin = ProviderErrorEnvelopeOriginFlatError
 		if responsesErrorCodeIsString(payload.Code) {
-			payload.Type = payload.Code.text
+			payload.Type = payload.Code.Text
 		} else {
 			payload.Type = ""
 		}
-	} else if payload.Origin == responsesErrorOriginTopLevel {
+	} else if payload.Origin == ProviderErrorEnvelopeOriginTopLevel {
 		payload.Type = ""
 	}
 	if grokCodeIsNonSemantic(payload.Code) {
@@ -81,22 +81,22 @@ func adaptGrokErrorPayload(payload responsesErrorPayload) responsesErrorPayload 
 	}
 	tag, _, closed := strings.Cut(rest, "]")
 	if closed && tag == "personal-team-blocked:spending-limit" {
-		payload.Code = &responsesErrorCode{kind: responsesErrorCodeString, text: tag}
+		payload.Code = &ProviderErrorCode{Kind: ProviderErrorCodeKindString, Text: tag}
 	}
 	return payload
 }
 
-func grokCodeIsNonSemantic(code *responsesErrorCode) bool {
+func grokCodeIsNonSemantic(code *ProviderErrorCode) bool {
 	if code == nil {
 		return false
 	}
-	if code.kind == responsesErrorCodeNumber {
+	if code.Kind == ProviderErrorCodeKindNumber {
 		return true
 	}
-	if code.kind != responsesErrorCodeString {
+	if code.Kind != ProviderErrorCodeKindString {
 		return false
 	}
-	trimmed := strings.TrimSpace(code.text)
+	trimmed := strings.TrimSpace(code.Text)
 	return trimmed == "" || isJSONNumberText(trimmed)
 }
 
