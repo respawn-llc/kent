@@ -28,11 +28,13 @@ import (
 	"core/shared/toolspec"
 )
 
-var serviceTestPersistence = sessiontest.NewPersistence()
+func newSessionLaunchTestPersistence() *sessiontest.Persistence {
+	return sessiontest.NewMemoryPersistence(session.EventLogVersionV2)
+}
 
-func createLaunchTestSession(t *testing.T, containerDir, name, workspace string) *session.Store {
+func createLaunchTestSession(t *testing.T, persistence *sessiontest.Persistence, containerDir, name, workspace string) *session.Store {
 	t.Helper()
-	store, err := session.Create(containerDir, name, workspace, sessioncontract.SessionCategoryMain, serviceTestPersistence.Options()...)
+	store, err := session.Create(containerDir, name, workspace, sessioncontract.SessionCategoryMain, persistence.Options()...)
 	if err != nil {
 		t.Fatalf("create session: %v", err)
 	}
@@ -44,6 +46,7 @@ func sessionLaunchStringPtr(value string) *string {
 }
 
 func TestSessionLaunchSharesRotationAcrossDefaultAndRolesAndRetainsBinding(t *testing.T) {
+	persistence := newSessionLaunchTestPersistence()
 	cfg := loadSessionLaunchTestConfig(t, t.TempDir(), t.TempDir())
 	selection := config.ConnectionSelection{"b", "a"}
 	cfg.Settings.Connection = &selection
@@ -59,7 +62,7 @@ func TestSessionLaunchSharesRotationAcrossDefaultAndRolesAndRetainsBinding(t *te
 			"model":      {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "model"}},
 		},
 	}
-	service := newSessionLaunchTestService(cfg, t.TempDir())
+	service := newSessionLaunchTestService(persistence, cfg, t.TempDir())
 	service.planner.Rotation = launch.NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), 0)
 	for index, want := range []config.ConnectionID{"a", "b", "a", "b"} {
 		overrides := serverapi.RunPromptOverrides{}
@@ -77,7 +80,7 @@ func TestSessionLaunchSharesRotationAcrossDefaultAndRolesAndRetainsBinding(t *te
 			t.Fatalf("launch %d = %v; want %s", index, result.Plan.ActiveSettings.Connection, want)
 		}
 		id := result.Plan.Descriptor.SessionID()
-		record, err := serviceTestPersistence.ResolvePersistedSession(t.Context(), id.String())
+		record, err := persistence.ResolvePersistedSession(t.Context(), id.String())
 		if err != nil || record.Meta.ConnectionID == nil || *record.Meta.ConnectionID != want {
 			t.Fatalf("saved selection = %+v, %v", record.Meta, err)
 		}
@@ -95,6 +98,7 @@ func TestSessionLaunchSharesRotationAcrossDefaultAndRolesAndRetainsBinding(t *te
 }
 
 func TestDeletedSessionBindingAllocatesNextMember(t *testing.T) {
+	persistence := sessiontest.NewPersistence()
 	cfg := loadSessionLaunchTestConfig(t, t.TempDir(), t.TempDir())
 	selection := config.ConnectionSelection{"a", "b"}
 	cfg.Settings.Connection = &selection
@@ -102,7 +106,7 @@ func TestDeletedSessionBindingAllocatesNextMember(t *testing.T) {
 	cfg.Settings.Connections = map[config.ConnectionID]config.ProviderConnection{
 		"a": cfg.Settings.Connections["test"], "b": cfg.Settings.Connections["test"],
 	}
-	service := newSessionLaunchTestService(cfg, t.TempDir())
+	service := newSessionLaunchTestService(persistence, cfg, t.TempDir())
 	service.planner.Rotation = launch.NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), 0)
 	fresh, err := service.PlanLaunchSession(t.Context(), PlanRequest{
 		Mode: launch.ModeInteractive, Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()),
@@ -110,7 +114,7 @@ func TestDeletedSessionBindingAllocatesNextMember(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := session.Open(filepath.Join(service.planner.ContainerDir, fresh.Plan.Descriptor.SessionID().String()), serviceTestPersistence.Options()...)
+	store, err := session.Open(filepath.Join(service.planner.ContainerDir, fresh.Plan.Descriptor.SessionID().String()), persistence.Options()...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,6 +144,7 @@ func TestPreviousSessionChildrenAllocateFreshConnectionsAndResumeSticky(t *testi
 				name = string(mode) + "/worker"
 			}
 			t.Run(name, func(t *testing.T) {
+				persistence := sessiontest.NewPersistence()
 				cfg := loadSessionLaunchTestConfig(t, t.TempDir(), t.TempDir())
 				selection := config.ConnectionSelection{"a", "b", "c", "d"}
 				cfg.Settings.Connection = &selection
@@ -156,7 +161,7 @@ func TestPreviousSessionChildrenAllocateFreshConnectionsAndResumeSticky(t *testi
 						"model":      {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "model"}},
 					},
 				}
-				service := newSessionLaunchTestService(cfg, t.TempDir())
+				service := newSessionLaunchTestService(persistence, cfg, t.TempDir())
 				service.planner.Rotation = launch.NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), 0)
 				overrides := serverapi.RunPromptOverrides{AgentRole: role}
 				parent, err := service.PlanLaunchSession(t.Context(), PlanRequest{
@@ -167,7 +172,7 @@ func TestPreviousSessionChildrenAllocateFreshConnectionsAndResumeSticky(t *testi
 					t.Fatal(err)
 				}
 				parentID := parent.Plan.Descriptor.SessionID()
-				parentRecord, err := serviceTestPersistence.ResolvePersistedSession(t.Context(), parentID.String())
+				parentRecord, err := persistence.ResolvePersistedSession(t.Context(), parentID.String())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -184,7 +189,7 @@ func TestPreviousSessionChildrenAllocateFreshConnectionsAndResumeSticky(t *testi
 						t.Fatal(err)
 					}
 					childID := child.Plan.Descriptor.SessionID()
-					record, err := serviceTestPersistence.ResolvePersistedSession(t.Context(), childID.String())
+					record, err := persistence.ResolvePersistedSession(t.Context(), childID.String())
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -205,7 +210,7 @@ func TestPreviousSessionChildrenAllocateFreshConnectionsAndResumeSticky(t *testi
 						}
 					}
 				}
-				after, err := serviceTestPersistence.ResolvePersistedSession(t.Context(), parentID.String())
+				after, err := persistence.ResolvePersistedSession(t.Context(), parentID.String())
 				if err != nil || !reflect.DeepEqual(after.Meta.ConnectionID, parentRecord.Meta.ConnectionID) {
 					t.Fatalf("child launch changed parent binding: %+v, %v", after.Meta, err)
 				}
@@ -215,6 +220,7 @@ func TestPreviousSessionChildrenAllocateFreshConnectionsAndResumeSticky(t *testi
 }
 
 func TestExplicitUnchangedAgentReplacesDeletedBindingOnce(t *testing.T) {
+	persistence := newSessionLaunchTestPersistence()
 	cfg := loadSessionLaunchTestConfig(t, t.TempDir(), t.TempDir())
 	selection := config.ConnectionSelection{"a", "b"}
 	cfg.Settings.Connection = &selection
@@ -226,9 +232,9 @@ func TestExplicitUnchangedAgentReplacesDeletedBindingOnce(t *testing.T) {
 		Settings: config.Settings{Model: "gpt-6-luna"},
 		Sources:  map[string]config.Origin{"model": {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "model"}}},
 	}
-	service := newSessionLaunchTestService(cfg, t.TempDir())
+	service := newSessionLaunchTestService(persistence, cfg, t.TempDir())
 	service.planner.Rotation = launch.NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), 0)
-	store := createLaunchTestSession(t, service.planner.ContainerDir, "retained", cfg.WorkspaceRoot)
+	store := createLaunchTestSession(t, persistence, service.planner.ContainerDir, "retained", cfg.WorkspaceRoot)
 	if err := store.SetContinuationContext(session.ContinuationContext{AgentRole: textutil.Value("worker")}); err != nil {
 		t.Fatal(err)
 	}
@@ -271,13 +277,13 @@ func TestExplicitUnchangedAgentReplacesDeletedBindingOnce(t *testing.T) {
 	fresh("a")
 }
 
-func newSessionLaunchTestService(cfg config.App, containerDir string) *Service {
+func newSessionLaunchTestService(persistence *sessiontest.Persistence, cfg config.App, containerDir string) *Service {
 	cfg.Settings = testsetup.ProviderSettings(cfg.Settings)
 	return NewService(launch.Planner{
 		Config:            cfg,
 		ContainerDir:      containerDir,
-		StoreOptions:      serviceTestPersistence.Options(),
-		PersistedSessions: serviceTestPersistence,
+		StoreOptions:      persistence.Options(),
+		PersistedSessions: persistence,
 		SessionProjects:   sessionLaunchProjectResolver{}, ManagedWorktreeRoots: sessionLaunchProjectResolver{},
 	}, ChatSettingsOwner{}, nil)
 }
@@ -293,11 +299,12 @@ func (sessionLaunchProjectResolver) ListManagedWorktreeRoots(context.Context) ([
 }
 
 func TestServicePlanSessionProjectsTypedOptionalSessionName(t *testing.T) {
+	persistence := newSessionLaunchTestPersistence()
 	root := t.TempDir()
 	workspace := t.TempDir()
 	containerDir := filepath.Join(root, "sessions")
-	store := createLaunchTestSession(t, containerDir, "initial", workspace)
-	service := newSessionLaunchTestService(loadSessionLaunchTestConfig(t, workspace, root), containerDir)
+	store := createLaunchTestSession(t, persistence, containerDir, "initial", workspace)
+	service := newSessionLaunchTestService(persistence, loadSessionLaunchTestConfig(t, workspace, root), containerDir)
 	intent, err := protoapi.SessionLaunchRequestIntentToProto(
 		serverapi.OpenExistingSessionLaunchIntent(mustSessionLaunchIntentID(t, store.Meta().SessionID)),
 	)
@@ -334,9 +341,10 @@ func TestServicePlanSessionProjectsTypedOptionalSessionName(t *testing.T) {
 }
 
 func TestPlanLaunchSessionReturnsPlanWithoutRegisteringStore(t *testing.T) {
+	persistence := newSessionLaunchTestPersistence()
 	persistenceRoot := t.TempDir()
 	containerDir := t.TempDir()
-	service := newSessionLaunchTestService(config.App{
+	service := newSessionLaunchTestService(persistence, config.App{
 		WorkspaceRoot:   "/tmp/workspace-a",
 		PersistenceRoot: persistenceRoot,
 		Settings:        testsetup.WithResponsesProvider(config.Settings{Model: "gpt-6-sol"}, "http://config.local/v1"),
@@ -359,6 +367,7 @@ func TestPlanLaunchSessionReturnsPlanWithoutRegisteringStore(t *testing.T) {
 }
 
 func TestPlanLaunchSessionCreatesIndependentMainSessionWithInitialChatState(t *testing.T) {
+	persistence := sessiontest.NewPersistence()
 	workspace := t.TempDir()
 	persistenceRoot := t.TempDir()
 	containerDir := t.TempDir()
@@ -367,7 +376,7 @@ func TestPlanLaunchSessionCreatesIndependentMainSessionWithInitialChatState(t *t
 	cfg.Settings.Reviewer.Frequency = "edits"
 	cfg.Settings.ThinkingLevel = "medium"
 	cfg.Settings.EnabledTools = map[toolspec.ID]bool{toolspec.ToolAskQuestion: true}
-	service := newSessionLaunchTestService(cfg, containerDir)
+	service := newSessionLaunchTestService(persistence, cfg, containerDir)
 	draft := " exact unsent\ncomposer text "
 
 	result, err := service.PlanLaunchSession(t.Context(), PlanRequest{
@@ -391,7 +400,7 @@ func TestPlanLaunchSessionCreatesIndependentMainSessionWithInitialChatState(t *t
 
 	reopened, err := session.Open(
 		filepath.Join(containerDir, result.Plan.Descriptor.SessionID().String()),
-		serviceTestPersistence.Options()...,
+		persistence.Options()...,
 	)
 	if err != nil {
 		t.Fatalf("open created Session: %v", err)
@@ -431,10 +440,11 @@ func TestPlanLaunchSessionCreatesIndependentMainSessionWithInitialChatState(t *t
 }
 
 func TestInitialChatThinkingUsesInvocationModelCapabilities(t *testing.T) {
+	persistence := newSessionLaunchTestPersistence()
 	cfg := loadSessionLaunchTestConfig(t, t.TempDir(), t.TempDir())
 	cfg.Settings.Model = "gpt-6-sol"
 	cfg.Settings.ThinkingLevel = "medium"
-	service := newSessionLaunchTestService(cfg, t.TempDir())
+	service := newSessionLaunchTestService(persistence, cfg, t.TempDir())
 	result, err := service.PlanLaunchSession(t.Context(), PlanRequest{
 		Mode:      launch.ModeInteractive,
 		Intent:    serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()),
@@ -448,7 +458,7 @@ func TestInitialChatThinkingUsesInvocationModelCapabilities(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	record, err := serviceTestPersistence.ResolvePersistedSession(t.Context(), result.Identity.ID.String())
+	record, err := persistence.ResolvePersistedSession(t.Context(), result.Identity.ID.String())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -459,9 +469,10 @@ func TestInitialChatThinkingUsesInvocationModelCapabilities(t *testing.T) {
 }
 
 func TestInitialChatComposerThinkingSupersedesInvocation(t *testing.T) {
+	persistence := newSessionLaunchTestPersistence()
 	cfg := loadSessionLaunchTestConfig(t, t.TempDir(), t.TempDir())
 	cfg.Settings.Model = "gpt-6-sol"
-	service := newSessionLaunchTestService(cfg, t.TempDir())
+	service := newSessionLaunchTestService(persistence, cfg, t.TempDir())
 	result, err := service.PlanLaunchSession(t.Context(), PlanRequest{
 		Mode:      launch.ModeInteractive,
 		Intent:    serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()),
@@ -475,7 +486,7 @@ func TestInitialChatComposerThinkingSupersedesInvocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	record, err := serviceTestPersistence.ResolvePersistedSession(t.Context(), result.Identity.ID.String())
+	record, err := persistence.ResolvePersistedSession(t.Context(), result.Identity.ID.String())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -710,6 +721,7 @@ func TestPlanLaunchSessionRebasesRemovedInitialAgentToReloadedDefaultBaseline(t 
 }
 
 func TestPlanLaunchSessionUsesOneConfigSnapshotForNamedRole(t *testing.T) {
+	persistence := newSessionLaunchTestPersistence()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	workspace := t.TempDir()
@@ -727,9 +739,9 @@ func TestPlanLaunchSessionUsesOneConfigSnapshotForNamedRole(t *testing.T) {
 	service := NewService(launch.Planner{
 		Config:          snapshot,
 		ContainerDir:    t.TempDir(),
-		StoreOptions:    serviceTestPersistence.Options(),
+		StoreOptions:    persistence.Options(),
 		SessionProjects: sessionLaunchProjectResolver{}, ManagedWorktreeRoots: sessionLaunchProjectResolver{},
-		PersistedSessions: serviceTestPersistence,
+		PersistedSessions: persistence,
 		ReloadConfig: func() (config.App, error) {
 			reloads++
 			if reloads != 1 {
@@ -767,6 +779,7 @@ func TestPlanLaunchSessionUsesOneConfigSnapshotForNamedRole(t *testing.T) {
 }
 
 func TestPlanLaunchSessionRejectsInvalidPreparedNamedTargetBeforeCreatingSession(t *testing.T) {
+	persistence := newSessionLaunchTestPersistence()
 	t.Setenv("HOME", t.TempDir())
 	workspace := t.TempDir()
 	snapshot := loadSessionLaunchTestConfig(t, workspace, t.TempDir())
@@ -788,7 +801,7 @@ func TestPlanLaunchSessionRejectsInvalidPreparedNamedTargetBeforeCreatingSession
 		},
 	}
 	containerDir := t.TempDir()
-	service := newSessionLaunchTestService(snapshot, containerDir)
+	service := newSessionLaunchTestService(persistence, snapshot, containerDir)
 	role := "invalid"
 	_, err := service.PlanLaunchSession(context.Background(), PlanRequest{
 		Mode:      launch.ModeHeadless,
@@ -808,7 +821,8 @@ func TestPlanLaunchSessionRejectsInvalidPreparedNamedTargetBeforeCreatingSession
 }
 
 func TestPlanLaunchSessionRejectsUnknownParentBeforeRegisteringStore(t *testing.T) {
-	service := newSessionLaunchTestService(config.App{
+	persistence := newSessionLaunchTestPersistence()
+	service := newSessionLaunchTestService(persistence, config.App{
 		WorkspaceRoot:   t.TempDir(),
 		PersistenceRoot: t.TempDir(),
 		Settings:        config.Settings{Model: "gpt-6-sol"},
@@ -1153,11 +1167,12 @@ func sessionLaunchRoleWithDepthLimit(name string, depth int) config.SubagentRole
 	}
 }
 func TestPlanLaunchSessionPreservesLockedAgentRoleAndTools(t *testing.T) {
+	persistence := newSessionLaunchTestPersistence()
 	t.Setenv("HOME", t.TempDir())
 	workspace := t.TempDir()
 	persistenceRoot := t.TempDir()
 	containerDir := t.TempDir()
-	store := createLaunchTestSession(t, containerDir, "workspace-a", workspace)
+	store := createLaunchTestSession(t, persistence, containerDir, "workspace-a", workspace)
 	persistedRole := "old_role"
 	if err := store.SetContinuationContext(session.ContinuationContext{AgentRole: &persistedRole}); err != nil {
 		t.Fatalf("SetContinuationContext: %v", err)
@@ -1175,7 +1190,7 @@ func TestPlanLaunchSessionPreservesLockedAgentRoleAndTools(t *testing.T) {
 			AgentCallable: true,
 		},
 	}
-	service := newSessionLaunchTestService(cfg, containerDir)
+	service := newSessionLaunchTestService(persistence, cfg, containerDir)
 	requestedRole := "removed_role"
 
 	resp, err := service.PlanLaunchSession(context.Background(), PlanRequest{
@@ -1204,11 +1219,12 @@ func TestPlanLaunchSessionPreservesLockedAgentRoleAndTools(t *testing.T) {
 }
 
 func TestPlanLaunchSessionPreparesOmittedSelectedRoleBeforeMaterialization(t *testing.T) {
+	persistence := newSessionLaunchTestPersistence()
 	t.Setenv("HOME", t.TempDir())
 	workspace := t.TempDir()
 	persistenceRoot := t.TempDir()
 	containerDir := t.TempDir()
-	store := createLaunchTestSession(t, containerDir, "workspace-a", workspace)
+	store := createLaunchTestSession(t, persistence, containerDir, "workspace-a", workspace)
 	role := "worker"
 	if err := store.SetContinuationContext(session.ContinuationContext{AgentRole: &role}); err != nil {
 		t.Fatalf("SetContinuationContext: %v", err)
@@ -1223,7 +1239,7 @@ func TestPlanLaunchSessionPreparesOmittedSelectedRoleBeforeMaterialization(t *te
 			AgentCallable: true,
 		},
 	}
-	service := newSessionLaunchTestService(cfg, containerDir)
+	service := newSessionLaunchTestService(persistence, cfg, containerDir)
 
 	resp, err := service.PlanLaunchSession(context.Background(), PlanRequest{
 		Mode:      launch.ModeHeadless,
@@ -1242,6 +1258,7 @@ func TestPlanLaunchSessionPreparesOmittedSelectedRoleBeforeMaterialization(t *te
 }
 
 func TestPlanLaunchSessionRejectsOmittedTargetBeforeMaterializingSession(t *testing.T) {
+	persistence := newSessionLaunchTestPersistence()
 	t.Setenv("HOME", t.TempDir())
 	workspace := t.TempDir()
 	containerDir := t.TempDir()
@@ -1252,7 +1269,7 @@ func TestPlanLaunchSessionRejectsOmittedTargetBeforeMaterializingSession(t *test
 
 	cfg.Source.Sources["tools.edit"] = config.Origin{Kind: config.SourceDefault, Property: config.PropertyAddress{Key: "tools.edit"}}
 
-	service := newSessionLaunchTestService(cfg, containerDir)
+	service := newSessionLaunchTestService(persistence, cfg, containerDir)
 
 	_, err := service.PlanLaunchSession(context.Background(), PlanRequest{
 		Mode:      launch.ModeHeadless,
@@ -1275,19 +1292,14 @@ func loadSessionLaunchTestConfig(t *testing.T, workspace string, persistenceRoot
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv(config.PersistenceRootEnvName, t.TempDir())
-	cfg, err := config.Load(workspace, workspace, config.LoadOptions{})
-	if err != nil {
-		t.Fatalf("config.Load: %v", err)
-	}
-	cfg.PersistenceRoot = persistenceRoot
-	cfg.Settings = testsetup.WriteProviderSettings(t, persistenceRoot, cfg.Settings)
-	return cfg
+	return testsetup.ProgrammaticConfigAt(persistenceRoot, workspace, config.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow)
 }
 
 func TestPlanLaunchSessionDefaultRoleClearDoesNotRequireAuthState(t *testing.T) {
+	persistence := newSessionLaunchTestPersistence()
 	workspace := t.TempDir()
 	containerDir := t.TempDir()
-	service := newSessionLaunchTestService(config.App{
+	service := newSessionLaunchTestService(persistence, config.App{
 		WorkspaceRoot:   workspace,
 		PersistenceRoot: t.TempDir(),
 		Settings:        config.Settings{Model: "gpt-6-sol"},
@@ -1303,11 +1315,12 @@ func TestPlanLaunchSessionDefaultRoleClearDoesNotRequireAuthState(t *testing.T) 
 }
 
 func TestPlanLaunchSessionCanProjectDefaultRoleBeforeValidation(t *testing.T) {
+	persistence := newSessionLaunchTestPersistence()
 	t.Setenv("HOME", t.TempDir())
 	workspace := t.TempDir()
 	persistenceRoot := t.TempDir()
 	containerDir := t.TempDir()
-	store := createLaunchTestSession(t, containerDir, "workspace-a", workspace)
+	store := createLaunchTestSession(t, persistence, containerDir, "workspace-a", workspace)
 	if err := store.SetContinuationContext(session.ContinuationContext{AgentRole: sessiontest.AgentRole("worker")}); err != nil {
 		t.Fatalf("SetContinuationContext: %v", err)
 	}
@@ -1321,7 +1334,7 @@ func TestPlanLaunchSessionCanProjectDefaultRoleBeforeValidation(t *testing.T) {
 			Sources:  map[string]config.Origin{"model": {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "model"}}, "context_compaction_threshold_tokens": {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "context_compaction_threshold_tokens"}}},
 		},
 	}
-	service := newSessionLaunchTestService(cfg, containerDir)
+	service := newSessionLaunchTestService(persistence, cfg, containerDir)
 
 	resp, err := service.PlanLaunchSession(context.Background(), PlanRequest{
 		Mode:      launch.ModeInteractive,
@@ -1337,11 +1350,12 @@ func TestPlanLaunchSessionCanProjectDefaultRoleBeforeValidation(t *testing.T) {
 }
 
 func TestPlanLaunchSessionAgentSelectionUsesCompletePreparedBaseline(t *testing.T) {
+	persistence := newSessionLaunchTestPersistence()
 	t.Setenv("HOME", t.TempDir())
 	workspace := t.TempDir()
 	persistenceRoot := t.TempDir()
 	containerDir := t.TempDir()
-	store := createLaunchTestSession(t, containerDir, "workspace-a", workspace)
+	store := createLaunchTestSession(t, persistence, containerDir, "workspace-a", workspace)
 	setSessionLaunchChatSettings(t, store, session.ChatSettings{
 		Supervisor:     "off",
 		Thinking:       "low",
@@ -1370,7 +1384,7 @@ func TestPlanLaunchSessionAgentSelectionUsesCompletePreparedBaseline(t *testing.
 			},
 		},
 	}
-	service := newSessionLaunchTestService(cfg, containerDir)
+	service := newSessionLaunchTestService(persistence, cfg, containerDir)
 	worker := "worker"
 	selected, err := service.PlanLaunchSession(t.Context(), PlanRequest{
 		Mode:      launch.ModeInteractive,
@@ -1409,11 +1423,12 @@ func TestPlanLaunchSessionAgentSelectionUsesCompletePreparedBaseline(t *testing.
 }
 
 func TestPlanLaunchSessionProjectsUnavailableAgentWithCompleteDefaultBaseline(t *testing.T) {
+	persistence := newSessionLaunchTestPersistence()
 	t.Setenv("HOME", t.TempDir())
 	workspace := t.TempDir()
 	persistenceRoot := t.TempDir()
 	containerDir := t.TempDir()
-	store := createLaunchTestSession(t, containerDir, "workspace-a", workspace)
+	store := createLaunchTestSession(t, persistence, containerDir, "workspace-a", workspace)
 	removed := "removed"
 	target := sessiontest.CompleteChatSettingsState(t, removed, "all", "high", true, false, false)
 	if _, err := store.CommitChatSettingsState(target); err != nil {
@@ -1430,7 +1445,7 @@ func TestPlanLaunchSessionProjectsUnavailableAgentWithCompleteDefaultBaseline(t 
 	cfg.Settings.ThinkingLevel = "medium"
 	cfg.Settings.PriorityRequestMode = false
 	cfg.Settings.EnabledTools = map[toolspec.ID]bool{toolspec.ToolAskQuestion: true}
-	service := newSessionLaunchTestService(cfg, containerDir)
+	service := newSessionLaunchTestService(persistence, cfg, containerDir)
 
 	repaired, err := service.PlanLaunchSession(t.Context(), PlanRequest{
 		Mode:   launch.ModeInteractive,
@@ -1449,10 +1464,11 @@ func TestPlanLaunchSessionProjectsUnavailableAgentWithCompleteDefaultBaseline(t 
 }
 
 func TestPlanLaunchSessionAppliesPersistedChatSettingPrecedence(t *testing.T) {
+	persistence := sessiontest.NewPersistence()
 	t.Setenv("HOME", t.TempDir())
 	workspace := t.TempDir()
 	containerDir := t.TempDir()
-	store := createLaunchTestSession(t, containerDir, "workspace-a", workspace)
+	store := createLaunchTestSession(t, persistence, containerDir, "workspace-a", workspace)
 	setSessionLaunchChatSettings(t, store, session.ChatSettings{
 		Supervisor:     "off",
 		Thinking:       "medium",
@@ -1465,7 +1481,7 @@ func TestPlanLaunchSessionAppliesPersistedChatSettingPrecedence(t *testing.T) {
 	cfg.Settings.ThinkingLevel = "high"
 	cfg.Settings.PriorityRequestMode = true
 	cfg.Settings.EnabledTools = map[toolspec.ID]bool{toolspec.ToolAskQuestion: true}
-	service := newSessionLaunchTestService(cfg, containerDir)
+	service := newSessionLaunchTestService(persistence, cfg, containerDir)
 
 	response, err := service.PlanLaunchSession(t.Context(), PlanRequest{
 		Mode:   launch.ModeInteractive,
@@ -1482,7 +1498,7 @@ func TestPlanLaunchSessionAppliesPersistedChatSettingPrecedence(t *testing.T) {
 		t.Fatalf("effective Session Chat settings = %+v questions=%t auto_compaction=%t", response.Plan.ActiveSettings, response.Plan.QuestionsEnabled, response.Plan.AutoCompactionEnabled)
 	}
 
-	withoutOverrides := createLaunchTestSession(t, containerDir, "workspace-b", workspace)
+	withoutOverrides := createLaunchTestSession(t, persistence, containerDir, "workspace-b", workspace)
 	fallback, err := service.PlanLaunchSession(t.Context(), PlanRequest{
 		Mode:   launch.ModeInteractive,
 		Intent: serverapi.OpenExistingSessionLaunchIntent(mustSessionLaunchIntentID(t, withoutOverrides.Meta().SessionID)),
@@ -1510,9 +1526,9 @@ func setSessionLaunchChatSettings(t *testing.T, store *session.Store, settings s
 	}
 }
 
-func assertSessionLaunchChatSettings(t *testing.T, sessionDir string, want session.ChatSettingsState) {
+func assertSessionLaunchChatSettings(t *testing.T, persistence *sessiontest.Persistence, sessionDir string, want session.ChatSettingsState) {
 	t.Helper()
-	reopened, err := session.Open(sessionDir, serviceTestPersistence.Options()...)
+	reopened, err := session.Open(sessionDir, persistence.Options()...)
 	if err != nil {
 		t.Fatalf("reopen Session: %v", err)
 	}
@@ -1528,11 +1544,12 @@ func assertSessionLaunchChatSettings(t *testing.T, sessionDir string, want sessi
 }
 
 func TestPlanLaunchSessionConfigOnlyOverrideDoesNotSkipInvalidPersistedRoleValidation(t *testing.T) {
+	persistence := newSessionLaunchTestPersistence()
 	t.Setenv("HOME", t.TempDir())
 	workspace := t.TempDir()
 	persistenceRoot := t.TempDir()
 	containerDir := t.TempDir()
-	store := createLaunchTestSession(t, containerDir, "workspace-a", workspace)
+	store := createLaunchTestSession(t, persistence, containerDir, "workspace-a", workspace)
 	if err := store.SetContinuationContext(session.ContinuationContext{AgentRole: sessiontest.AgentRole("worker")}); err != nil {
 		t.Fatalf("SetContinuationContext: %v", err)
 	}
@@ -1546,7 +1563,7 @@ func TestPlanLaunchSessionConfigOnlyOverrideDoesNotSkipInvalidPersistedRoleValid
 			Sources:  map[string]config.Origin{"model": {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "model"}}, "context_compaction_threshold_tokens": {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "context_compaction_threshold_tokens"}}},
 		},
 	}
-	service := newSessionLaunchTestService(cfg, containerDir)
+	service := newSessionLaunchTestService(persistence, cfg, containerDir)
 
 	_, err := service.PlanLaunchSession(context.Background(), PlanRequest{
 		Mode:      launch.ModeInteractive,
@@ -1562,9 +1579,10 @@ func TestPlanLaunchSessionConfigOnlyOverrideDoesNotSkipInvalidPersistedRoleValid
 }
 
 func TestPlanLaunchSessionHeadlessSelectedSessionAllowsHumanContinuationOfNonCallableRole(t *testing.T) {
+	persistence := newSessionLaunchTestPersistence()
 	workspace := t.TempDir()
 	containerDir := t.TempDir()
-	store := createLaunchTestSession(t, containerDir, "workspace-a", workspace)
+	store := createLaunchTestSession(t, persistence, containerDir, "workspace-a", workspace)
 	if err := store.SetContinuationContext(session.ContinuationContext{AgentRole: sessiontest.AgentRole("worker")}); err != nil {
 		t.Fatalf("SetContinuationContext: %v", err)
 	}
@@ -1575,7 +1593,7 @@ func TestPlanLaunchSessionHeadlessSelectedSessionAllowsHumanContinuationOfNonCal
 			AgentCallable: false, Sources: map[string]config.Origin{"agent_callable": {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "agent_callable"}}},
 		},
 	}
-	service := newSessionLaunchTestService(cfg, containerDir)
+	service := newSessionLaunchTestService(persistence, cfg, containerDir)
 
 	result, err := service.PlanLaunchSession(context.Background(), PlanRequest{
 		Mode:   launch.ModeHeadless,
@@ -1590,14 +1608,15 @@ func TestPlanLaunchSessionHeadlessSelectedSessionAllowsHumanContinuationOfNonCal
 }
 
 func TestPlanLaunchSessionHeadlessSelectedSessionAllowsRemovedContinuationRole(t *testing.T) {
+	persistence := newSessionLaunchTestPersistence()
 	workspace := t.TempDir()
 	containerDir := t.TempDir()
-	store := createLaunchTestSession(t, containerDir, "workspace-a", workspace)
+	store := createLaunchTestSession(t, persistence, containerDir, "workspace-a", workspace)
 	if err := store.SetContinuationContext(session.ContinuationContext{AgentRole: sessiontest.AgentRole("removed")}); err != nil {
 		t.Fatalf("SetContinuationContext: %v", err)
 	}
 	cfg := loadSessionLaunchTestConfig(t, workspace, t.TempDir())
-	service := newSessionLaunchTestService(cfg, containerDir)
+	service := newSessionLaunchTestService(persistence, cfg, containerDir)
 
 	result, err := service.PlanLaunchSession(context.Background(), PlanRequest{
 		Mode:   launch.ModeHeadless,
@@ -1612,11 +1631,12 @@ func TestPlanLaunchSessionHeadlessSelectedSessionAllowsRemovedContinuationRole(t
 }
 
 func TestPlanLaunchSessionHeadlessSelectedSessionKeepsOmittedContinuationRoleDefault(t *testing.T) {
+	persistence := newSessionLaunchTestPersistence()
 	workspace := t.TempDir()
 	containerDir := t.TempDir()
-	store := createLaunchTestSession(t, containerDir, "workspace-a", workspace)
+	store := createLaunchTestSession(t, persistence, containerDir, "workspace-a", workspace)
 	cfg := loadSessionLaunchTestConfig(t, workspace, t.TempDir())
-	service := newSessionLaunchTestService(cfg, containerDir)
+	service := newSessionLaunchTestService(persistence, cfg, containerDir)
 
 	result, err := service.PlanLaunchSession(context.Background(), PlanRequest{
 		Mode:   launch.ModeHeadless,
@@ -1631,11 +1651,12 @@ func TestPlanLaunchSessionHeadlessSelectedSessionKeepsOmittedContinuationRoleDef
 }
 
 func TestPlanLaunchSessionInvalidRoleOverridePrecedesPersistedRoleValidation(t *testing.T) {
+	persistence := newSessionLaunchTestPersistence()
 	t.Setenv("HOME", t.TempDir())
 	workspace := t.TempDir()
 	persistenceRoot := t.TempDir()
 	containerDir := t.TempDir()
-	store := createLaunchTestSession(t, containerDir, "workspace-a", workspace)
+	store := createLaunchTestSession(t, persistence, containerDir, "workspace-a", workspace)
 	if err := store.SetContinuationContext(session.ContinuationContext{AgentRole: sessiontest.AgentRole("worker")}); err != nil {
 		t.Fatalf("SetContinuationContext: %v", err)
 	}
@@ -1649,7 +1670,7 @@ func TestPlanLaunchSessionInvalidRoleOverridePrecedesPersistedRoleValidation(t *
 			Sources:  map[string]config.Origin{"model": {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "model"}}, "context_compaction_threshold_tokens": {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "context_compaction_threshold_tokens"}}},
 		},
 	}
-	service := newSessionLaunchTestService(cfg, containerDir)
+	service := newSessionLaunchTestService(persistence, cfg, containerDir)
 
 	for _, role := range []string{"none", "self"} {
 		t.Run(role, func(t *testing.T) {

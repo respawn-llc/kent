@@ -191,6 +191,10 @@ type Runner struct {
 }
 
 func NewRunner(settings Settings) (*Runner, error) {
+	return newRunner(settings, inspectFileRead)
+}
+
+func newRunner(settings Settings, inspect func(string) (fileReadFacts, error)) (*Runner, error) {
 	switch settings.Mode {
 	case config.ShellPostprocessingModeNone, config.ShellPostprocessingModeBuiltin, config.ShellPostprocessingModeUser, config.ShellPostprocessingModeAll:
 	default:
@@ -209,7 +213,7 @@ func NewRunner(settings Settings) (*Runner, error) {
 		mode:             settings.Mode,
 		hookPath:         hookPath,
 		globalProcessors: []Processor{sanitizerProcessor{}},
-		processors:       []Processor{gitWorktreeAdvisoryProcessor{}, goTestSuccessProcessor{}, fileReadContextProcessor{}},
+		processors:       []Processor{gitWorktreeAdvisoryProcessor{}, goTestSuccessProcessor{}, fileReadContextProcessor{inspect: inspect}},
 	}, nil
 }
 

@@ -39,7 +39,7 @@ func TestIdleResumeEligibility(t *testing.T) {
 }
 
 func TestSuccessfulNoToolTurnsRemainActiveAcrossAnHour(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{}
 	for range 7 {
 		client.responses = append(client.responses, llm.Response{
@@ -77,7 +77,7 @@ func TestSuccessfulNoToolTurnsRemainActiveAcrossAnHour(t *testing.T) {
 }
 
 func TestIdleReminderPrecedesAccompanyingHumanInput(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{
 		{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("first")}},
 		{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("second")}},
@@ -155,7 +155,7 @@ func TestIdleReminderInputFreeContinuationEligibility(t *testing.T) {
 		{name: "fresh session", activity: true, age: 2 * time.Hour},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			client := &fakeClient{responses: []llm.Response{{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("done")}}}}
 			threshold := 3600
 			policy := &threshold
@@ -198,7 +198,7 @@ func idleReminderCount(request llm.Request) int {
 }
 
 func TestFirstPostCompactionInputExcludesIdleReminder(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeCompactionClient{responses: []llm.Response{
 		{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("summary")}},
 		{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("first answer")}},
@@ -239,7 +239,7 @@ func TestFirstPostCompactionInputExcludesIdleReminder(t *testing.T) {
 }
 
 func TestIdleReminderReusesUnansweredTailOnRetry(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{
 		errors: []error{&llm.ProviderAPIError{ProviderID: "openai", StatusCode: textutil.Value(401), Code: llm.UnifiedErrorCodeAuthentication}, nil},
 		responses: []llm.Response{
@@ -277,7 +277,7 @@ func TestIdleReminderReusesUnansweredTailOnRetry(t *testing.T) {
 }
 
 func TestWorkflowResumeChecksIdleWithoutHumanInput(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{
 		commentaryResponse("complete", completeNodeCall("complete", json.RawMessage(`{"commentary":"complete","summary":"done"}`))),
 	}}
@@ -307,7 +307,7 @@ func TestWorkflowResumeChecksIdleWithoutHumanInput(t *testing.T) {
 }
 
 func TestFreshGoalStartExcludesIdleReminder(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{finalTextResponse("done")}}
 	engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{
 		Model: "gpt-6-sol", EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
@@ -331,7 +331,7 @@ func TestFreshGoalStartExcludesIdleReminder(t *testing.T) {
 }
 
 func TestFreshWorkflowPromptExcludesIdleReminder(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{
 		commentaryResponse("complete", completeNodeCall("complete", json.RawMessage(`{"commentary":"complete","summary":"done"}`))),
 	}}
@@ -358,7 +358,7 @@ func TestFreshWorkflowPromptExcludesIdleReminder(t *testing.T) {
 }
 
 func TestReopenedSessionRetainsIdleEligibility(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("first")}}}}
 	engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{Model: "gpt-6-sol", IdleResumeReminderSeconds: textutil.Value(3600)})
 	engine.transcriptRuntimeState().now = func() time.Time { return time.Now().Add(-2 * time.Hour) }

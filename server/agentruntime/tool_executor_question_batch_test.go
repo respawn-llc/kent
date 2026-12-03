@@ -39,7 +39,7 @@ func (h questionBatchCompletionHandler) Call(ctx context.Context, call tools.Cal
 func TestSkippedQuestionCandidatePublishesFinishedBeforeEarlierQuestionAnswer(t *testing.T) {
 	handler := questionBatchCompletionHandler{pending: make(chan struct{}), release: make(chan struct{})}
 	finished := make(chan string, 2)
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{},
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{},
 		newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolAskQuestion, Handler: handler}),
 		Config{Model: "gpt-6-sol", EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}, OnEvent: func(event Event) {
 			if event.Kind == EventQuestionCandidateFinished && event.FinishedQuestionCandidate != nil {
@@ -99,7 +99,7 @@ func TestExecuteToolCallsMaterializesEveryQuestionBeforeAnyAnswer(t *testing.T) 
 			return nil, context.Cause(ctx)
 		}
 	})
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{},
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{},
 		newTestToolRegistry(t, tools.HandlerRegistration{
 			ID: toolspec.ToolAskQuestion, Handler: tools.NewAskQuestionTool(broker, func() bool { return true }),
 		}), Config{
@@ -176,7 +176,7 @@ func TestFiveSlowQuestionsEmitOneReminderOnlyWhenBatchResumes(t *testing.T) {
 			return nil, context.Cause(ctx)
 		}
 	})
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{
 		{Assistant: llm.Message{Role: llm.RoleAssistant}, ToolCalls: calls},
 		{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("done")}},
@@ -263,7 +263,7 @@ func TestOrdinaryCompletionRecordsActivityBeforeSiblingQuestionAnswer(t *testing
 			return nil, context.Cause(ctx)
 		}
 	})
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t,
 		tools.HandlerRegistration{ID: toolspec.ToolAskQuestion, Handler: tools.NewAskQuestionTool(broker, func() bool { return true })},
 		tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}},

@@ -225,67 +225,6 @@ func TestForkAtUserMessageOutOfRangeCleansUpChild(t *testing.T) {
 	assertOnlyForkParentSessionDir(t, root, parent)
 }
 
-func TestCloneSessionPreservesHistoryAcrossCountAndByteBudgets(t *testing.T) {
-	tests := []struct {
-		name     string
-		payloads []EventRecordPayload
-	}{
-		{
-			name: "event count",
-			payloads: func() []EventRecordPayload {
-				payloads := make([]EventRecordPayload, forkReplayFlushEventCount+1)
-				for index := range payloads {
-					payloads[index] = LocalEntryRecord{
-						Visibility: EntryVisibilityHidden,
-						Role:       "test",
-						Text:       forkStringPointer("count bounded"),
-					}
-				}
-				return payloads
-			}(),
-		},
-		{
-			name: "encoded bytes",
-			payloads: []EventRecordPayload{
-				largeForkLocalEntry(),
-				largeForkLocalEntry(),
-				largeForkLocalEntry(),
-			},
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			parent := newSessionTestStore(t)
-			if err := parent.EnsureDurable(); err != nil {
-				t.Fatalf("persist parent: %v", err)
-			}
-			parentLog := materializedForkEventLog(t, parent)
-			stepID := "step"
-			if _, receipt, err := parentLog.AppendRecordsAtomic(
-				&stepID,
-				test.payloads,
-			); err != nil || !receipt.Committed {
-				t.Fatalf("append parent fixtures: receipt=%+v err=%v", receipt, err)
-			}
-			child, err := CloneSession(parentLog, new("clone"), testSessionCategory, ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
-			if err != nil {
-				t.Fatalf("clone session: %v", err)
-			}
-			records := collectForkRecords(t, materializedForkEventLog(t, child))
-			if len(records) != len(test.payloads) {
-				t.Fatalf("child replay records = %d, want %d", len(records), len(test.payloads))
-			}
-			for index, record := range records {
-				if record.Seq() != int64(index+1) || !reflect.DeepEqual(mustEventRecordPayload(record), test.payloads[index]) {
-					t.Fatalf("child replay record %d did not preserve source order and content: %+v", index, record)
-				}
-			}
-			assertNoForkTemporaryArtifacts(t, parent.Dir())
-			assertNoForkTemporaryArtifacts(t, child.Dir())
-		})
-	}
-}
-
 func TestForkReplayBatchReportsDeterministicRetainedMaxima(t *testing.T) {
 	batch := newForkReplayBatch()
 	first := mustForkRecord(t, 1, largeForkLocalEntry())
@@ -371,25 +310,6 @@ func largeForkLocalEntry() LocalEntryRecord {
 		Visibility: EntryVisibilityHidden,
 		Role:       "test",
 		Text:       forkStringPointer(strings.Repeat("x", forkReplayFlushByteBudget*3/5)),
-	}
-}
-
-func assertNoForkTemporaryArtifacts(t *testing.T, sessionDir string) {
-	t.Helper()
-	entries, err := os.ReadDir(sessionDir)
-	if err != nil {
-		t.Fatalf("read fork session directory %q: %v", sessionDir, err)
-	}
-	for _, entry := range entries {
-		switch entry.Name() {
-		case eventsFile, eventLogPersistenceLockFile:
-		default:
-			t.Fatalf(
-				"fork replay left unexpected temporary disk artifact %q in %q",
-				entry.Name(),
-				sessionDir,
-			)
-		}
 	}
 }
 

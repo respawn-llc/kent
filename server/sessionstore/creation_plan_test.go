@@ -30,10 +30,12 @@ func (o *blockedCloneClock) now() time.Time {
 func TestCommittedCloneReplaysThroughTheOwningSourceStore(t *testing.T) {
 	parent := newSessionTestStoreAt(t, t.TempDir())
 	parentLog := mustMaterializeSessionTestEventLog(t, parent)
-	for range forkReplayFlushEventCount + 1 {
-		if _, _, err := parentLog.AppendRecord(nil, userMessagePayload(t, "before clone")); err != nil {
-			t.Fatal(err)
-		}
+	inputs := make([]EventRecordAppendInput, forkReplayFlushEventCount+1)
+	for index := range inputs {
+		inputs[index] = EventRecordAppendInput{Payload: userMessagePayload(t, "before clone")}
+	}
+	if _, _, err := parentLog.AppendRecordBatchAtomic(inputs); err != nil {
+		t.Fatal(err)
 	}
 	parentMeta := parent.Meta()
 	descriptor, err := NewCreateSessionDescriptor(runtimeids.NewSessionID(), filepath.Dir(parent.Dir()), "workspace", parentMeta.WorkspaceRoot, testSessionCategory)
@@ -251,10 +253,12 @@ func TestCommittedClonePreservesSourceContextAndDoesNotReplayTwice(t *testing.T)
 		t.Fatal(err)
 	}
 	parentLog := mustMaterializeSessionTestEventLog(t, parent)
-	for range forkReplayFlushEventCount + 1 {
-		if _, _, err := parentLog.AppendRecord(nil, userMessagePayload(t, "cloned history")); err != nil {
-			t.Fatal(err)
-		}
+	inputs := make([]EventRecordAppendInput, forkReplayFlushEventCount+1)
+	for index := range inputs {
+		inputs[index] = EventRecordAppendInput{Payload: userMessagePayload(t, "cloned history")}
+	}
+	if _, _, err := parentLog.AppendRecordBatchAtomic(inputs); err != nil {
+		t.Fatal(err)
 	}
 	descriptor, err := NewCreateSessionDescriptor(runtimeids.NewSessionID(), filepath.Dir(parent.Dir()), "workspace", parent.Meta().WorkspaceRoot, testSessionCategory)
 	if err != nil {

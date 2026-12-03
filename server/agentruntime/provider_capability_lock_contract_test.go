@@ -9,7 +9,7 @@ import (
 
 func TestFastModeAvailabilityUsesCurrentConnectionCapabilityWithOldSessionContract(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	if err := store.MarkModelDispatchLocked(session.LockedContract{
 		Model: "custom-model",
 		ProviderContract: session.LockedProviderCapabilities{

@@ -25,7 +25,8 @@ func TestCompactionOperationContextSurvivesReopen(t *testing.T) {
 }
 
 func testCompactionOutputReopen(t *testing.T, fullBundle bool) {
-	store, globalConfigDir := mustCreateBaseMetaContextTestSession(t)
+	workspace, globalConfigDir := metaContextTestDirectories(t)
+	store := mustCreateFileTestSession(t, workspace)
 	client := &fakeCompactionClient{compactionResponses: []llm.CompactionResponse{
 		remoteCompactionReplacement(1_000, 100, 200_000),
 	}}
@@ -105,7 +106,7 @@ func testCompactionOutputReopen(t *testing.T, fullBundle bool) {
 	})
 	assertReplacement(request.Items)
 
-	reopenedStore := mustOpenTestSession(t, store.Dir())
+	reopenedStore := mustOpenFileTestSession(t, store.Dir())
 	reopenedClient := &fakeCompactionClient{compactionResponses: []llm.CompactionResponse{{
 		ProviderEvidence: modelcontract.ProviderUsageEvidence{ProviderID: textutil.Value("openai")},
 		OutputItems:      llm.CloneResponseItems(bundle),

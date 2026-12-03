@@ -13,7 +13,7 @@ import (
 )
 
 func TestForkedSessionPreservesHandoffHistoryWithoutResumingIt(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewHandoffTestEngine(t, store, &fakeClient{}, Config{})
 	if err := steerTestActiveStep(engine, "seed", steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("first")}})); err != nil {
 		t.Fatalf("persist first user message: %v", err)
@@ -40,7 +40,7 @@ func TestForkedSessionPreservesHandoffHistoryWithoutResumingIt(t *testing.T) {
 }
 
 func TestTriggerHandoffRejectsUnavailableAdmissionWithoutQueueing(t *testing.T) {
-	engine := mustNewHandoffTestEngine(t, mustCreateTestSession(t), &fakeClient{}, Config{})
+	engine := mustNewHandoffTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, Config{})
 	tests := []struct {
 		name  string
 		setup func(*Engine)

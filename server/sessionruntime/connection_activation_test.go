@@ -2,6 +2,7 @@ package sessionruntime
 
 import (
 	"context"
+	"core/internal/testharness/testsetup"
 	"errors"
 	"testing"
 
@@ -23,6 +24,8 @@ func TestConnectionReplacementPersistenceFailureDoesNotPublishOrDispatch(t *test
 	}, failure)
 	var notices int
 	authority := NewAuthority(AuthorityOptions{
+		ConfigLoaders:       fixture.loaders,
+		OpenRunLog:          testsetup.OpenMemoryRunLog,
 		PersistenceRoot:     fixture.config.PersistenceRoot,
 		WorkspaceMembership: fixture.metadata,
 		StoreOptions:        append(fixture.metadata.AuthoritativeSessionStoreOptions(), session.WithPersistenceObserver(gate)),

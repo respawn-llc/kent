@@ -15,7 +15,7 @@ func TestEnvironmentContextRequiresModel(t *testing.T) {
 
 func TestEngineNewRequiresModel(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	_, err := New(
 		store,
 		mustMaterializeTestEventLog(t, store),

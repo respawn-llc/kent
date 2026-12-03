@@ -29,6 +29,7 @@ import (
 	"core/server/projectview"
 	"core/server/promptcontrol"
 	"core/server/registry"
+	"core/server/runlog"
 	"core/server/runtimecontrol"
 	"core/server/runtimewire"
 	"core/server/serverstatus"
@@ -73,51 +74,39 @@ type Options struct {
 	RuntimeClientFactory       runtimewire.RuntimeClientFactory
 	RootLease                  *RootLockLease
 	WorkspaceConfigLoadOptions config.LoadOptions
+	ConfigLoaders              config.Loaders
+	GitInspector               *worktree.GitInspector
+	OpenRunLog                 runlog.OpenSink
 }
 
 func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serverbootstrap.AuthSupport, background *shelltool.Manager, opts Options) (*Core, error) {
+	return WithActivationRootLease(cfg.PersistenceRoot, opts.RootLease, func(lease *RootLockLease) (*Core, error) {
+		opts.RootLease = lease
+		return newCore(ctx, cfg, authSupport, background, opts)
+	})
+}
+
+func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.AuthSupport, background *shelltool.Manager, opts Options) (*Core, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	rootLease := opts.RootLease
-	ownsIncomingRootLease := rootLease != nil
-	if rootLease == nil {
-		var err error
-		rootLease, err = AcquireRootLock(cfg.PersistenceRoot)
-		if err != nil {
-			return nil, fmt.Errorf("persistence bundle: root lock: %w", err)
-		}
-	}
-	closeRootLeaseOnFailure := func() {
-		if !ownsIncomingRootLease {
-			_ = rootLease.Close()
-		}
-	}
-	if err := prompts.GeneratedSync(ctx, strings.TrimSpace(cfg.PersistenceRoot)); err != nil {
-		closeRootLeaseOnFailure()
-		return nil, fmt.Errorf("persistence bundle: generated support: %w", err)
-	}
 	metadataStore := opts.MetadataStore
 	if metadataStore != nil && metadataStore.PersistenceRoot() != cfg.PersistenceRoot {
-		closeRootLeaseOnFailure()
 		return nil, errors.New("supplied metadata store belongs to a different persistence root")
 	}
 	if metadataStore == nil {
 		var err error
 		metadataStore, err = metadata.Open(cfg.PersistenceRoot)
 		if err != nil {
-			closeRootLeaseOnFailure()
 			return nil, fmt.Errorf("persistence bundle: metadata store: %w", err)
 		}
 	}
-	workspaceConfigResolver := chatcontext.NewFixedRootWorkspaceResolver(metadataStore, cfg.WorkspaceRoot, opts.WorkspaceConfigLoadOptions)
+	workspaceConfigResolver := chatcontext.NewFixedRootWorkspaceResolver(metadataStore, cfg.WorkspaceRoot, opts.WorkspaceConfigLoadOptions, opts.ConfigLoaders)
 	if err := validateAuthBundleSupport(authSupport); err != nil {
-		closeRootLeaseOnFailure()
 		_ = metadataStore.Close()
 		return nil, err
 	}
 	if err := validateRuntimeBundleSupport(background); err != nil {
-		closeRootLeaseOnFailure()
 		_ = metadataStore.Close()
 		return nil, err
 	}
@@ -127,10 +116,9 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 	runtimeRegistry.WithTranscriptContractViolationPanic(cfg.Settings.Debug)
 	var workflowController *workflowexecution.CurrentNodeController
 	connectionRotation := launch.NewConnectionRotation(metadataStore, time.Duration(cfg.Settings.ConnectionUsageFallbackSeconds)*time.Second)
-	connections := authservice.NewConnectionResolver(cfg.PersistenceRoot, authSupport.AuthManager, authSupport.Environment)
+	connections := authservice.NewConnectionResolver(cfg.PersistenceRoot, authSupport.AuthManager, authSupport.Environment, opts.ConfigLoaders)
 	nanoInference, err := nano.NewService(cfg.Settings.NanoConcurrency, connectionRotation, connections, opts.RuntimeClientFactory)
 	if err != nil {
-		closeRootLeaseOnFailure()
 		_ = metadataStore.Close()
 		return nil, err
 	}
@@ -141,6 +129,8 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 		},
 		RecordUsage:                   connectionRotation.RecordUsage,
 		ConnectionRotation:            connectionRotation,
+		ConfigLoaders:                 opts.ConfigLoaders,
+		OpenRunLog:                    opts.OpenRunLog,
 		Environment:                   authSupport.Environment,
 		WorkspaceMembership:           metadataStore,
 		ProjectWorkspaceContextReader: metadataStore,
@@ -181,7 +171,6 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 	operationOwner := operation.NewOperationOwner()
 	projectService, err := projectview.NewMetadataService(metadataStore, operationOwner)
 	if err != nil {
-		closeRootLeaseOnFailure()
 		_ = metadataStore.Close()
 		return nil, fmt.Errorf("projects bundle: metadata service: %w", err)
 	}
@@ -227,7 +216,10 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 		},
 		metadataStore: metadataStore,
 	})
-	gitInspector := worktree.NewGitInspector(nil)
+	gitInspector := opts.GitInspector
+	if gitInspector == nil {
+		gitInspector = worktree.NewGitInspector(nil)
+	}
 	sessionWorkspaceRetargeter := sessionservice.NewSessionWorkspaceRetargeter(metadataStore, runtimeAuthority, runtimeRegistry, background)
 	worktreeService := worktree.NewService(metadataStore, gitInspector, runtimeAuthority, runtimeRegistry, background, worktree.ServiceOptions{
 		Operations:                    operationOwner,
@@ -266,7 +258,6 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 			_ = workflowRuntimeStarter.Close()
 		}
 		_ = runtimeAuthority.Close(context.Background())
-		closeRootLeaseOnFailure()
 		_ = metadataStore.Close()
 		_ = background.Close()
 	}
@@ -310,6 +301,7 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 		RecordUsage:                connectionRotation.RecordUsage,
 		ConnectionRotation:         connectionRotation,
 		WorkspaceConfigLoadOptions: opts.WorkspaceConfigLoadOptions,
+		ConfigLoaders:              opts.ConfigLoaders,
 		Environment:                authSupport.Environment,
 		RuntimeClientFactory:       opts.RuntimeClientFactory,
 		RuntimeAuthority:           runtimeAuthority,
@@ -411,7 +403,7 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 		capabilityFactsService:  capabilityFactsService,
 		speechService:           speechService,
 		background:              background,
-		rootLease:               rootLease,
+		rootLease:               opts.RootLease,
 		metadataStore:           metadataStore,
 		runtimeRegistry:         runtimeRegistry,
 		runtimeAuthority:        runtimeAuthority,

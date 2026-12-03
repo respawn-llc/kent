@@ -114,11 +114,8 @@ func newTestStoreWithConfig(t *testing.T) (*Store, metadata.Binding, config.App)
 	workspaceRoot := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv(config.PersistenceRootEnvName, filepath.Join(home, "kent-root"))
-	cfg, err := config.Load(workspaceRoot, workspaceRoot, config.LoadOptions{})
-	if err != nil {
-		t.Fatalf("config.Load: %v", err)
-	}
-	metadataStore := testsetup.OpenStore(t, cfg.PersistenceRoot)
+	cfg := testsetup.ProgrammaticConfigAt(filepath.Join(home, "kent-root"), workspaceRoot, config.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow)
+	metadataStore := testsetup.OpenMemoryRecordStore(t, cfg.PersistenceRoot)
 	binding, err := metadataStore.RegisterWorkspaceBinding(context.Background(), cfg.WorkspaceRoot)
 	if err != nil {
 		t.Fatalf("RegisterWorkspaceBinding: %v", err)

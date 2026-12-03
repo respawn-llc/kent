@@ -151,6 +151,17 @@ func isPathInsideTempDir(path string) bool {
 }
 
 func prepareWorktreeBaseDir(persistenceRoot string, path string) (string, error) {
+	absRoot, err := resolveWorktreeBaseDir(persistenceRoot, path)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(absRoot, 0o755); err != nil {
+		return "", fmt.Errorf("create worktree base dir: %w", err)
+	}
+	return absRoot, nil
+}
+
+func resolveWorktreeBaseDir(persistenceRoot string, path string) (string, error) {
 	raw := strings.TrimSpace(path)
 	if raw == "" {
 		raw = filepath.Join(persistenceRoot, "worktrees")
@@ -166,9 +177,6 @@ func prepareWorktreeBaseDir(persistenceRoot string, path string) (string, error)
 	absRoot, err := filepath.Abs(resolved)
 	if err != nil {
 		return "", fmt.Errorf("resolve worktree base dir: %w", err)
-	}
-	if err := os.MkdirAll(absRoot, 0o755); err != nil {
-		return "", fmt.Errorf("create worktree base dir: %w", err)
 	}
 	return absRoot, nil
 }

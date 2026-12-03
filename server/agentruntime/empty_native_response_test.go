@@ -81,7 +81,7 @@ func TestEmptyNativeResponsePreservesContinuation(t *testing.T) {
 				openings.Add(1)
 				handler.ServeHTTP(w, r)
 			}))
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 			result, err := engine.SubmitUserMessageWithOutcomeWithHooks(t.Context(), "first", nil, nil)
 			if err != nil {
@@ -131,7 +131,7 @@ func TestEmptyNativeResponsePreservesContinuation(t *testing.T) {
 			if err := engine.Close(); err != nil {
 				t.Fatal(err)
 			}
-			reopened := mustNewTestEngine(t, mustOpenTestSession(t, store.Dir()), client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+			reopened := mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 			assertNative(reopened)
 		})
 	}

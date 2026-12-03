@@ -27,7 +27,7 @@ func TestAcceptedResponsePersistsProviderModelMismatchAndAdjustedUsage(t *testin
 		{name: "ongoing in debug", debug: true, visibility: transcript.EntryVisibilityOngoing},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			response := finalTextResponse("done")
 			response.ProviderEvidence.ServedModel = stringPointer("served-model")
 			response.Usage = llm.Usage{InputTokens: textutil.Value(42), OutputTokens: textutil.Value(3), WindowTokens: 200000, ContextUsage: &llm.ContextUsage{Tokens: 42, MeasurementPoint: llm.ContextMeasurementInput}}
@@ -65,7 +65,7 @@ func TestAcceptedResponseWithoutModelMismatch(t *testing.T) {
 		{name: "normalized same model", servedModel: stringPointer(" requested-model ")},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			response := finalTextResponse("done")
 			response.ProviderEvidence.ServedModel = test.servedModel
 			engine := mustNewTestEngine(t, store, &fakeClient{responses: []llm.Response{response}}, newTestToolRegistry(t), Config{
@@ -82,7 +82,7 @@ func TestAcceptedResponseWithoutModelMismatch(t *testing.T) {
 }
 
 func TestConsecutiveAcceptedToolLoopResponsesPersistOneMismatchEach(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	first := commentaryResponse("working", llm.ToolCall{ID: "call-1", Name: "exec_command", Input: json.RawMessage(`{"cmd":"true"}`)})
 	first.ProviderEvidence.ServedModel = stringPointer("served-model")
 	second := finalTextResponse("done")
@@ -102,7 +102,7 @@ func TestQueuedAgentSteerStartsNewMismatchWarningStep(t *testing.T) {
 	second := finalTextResponse("done")
 	second.ProviderEvidence.ServedModel = stringPointer("served-model")
 	client, started, release := newGatedHookClient(first, second)
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), client,
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client,
 		newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}),
 		Config{Model: "requested-model"})
 	done := make(chan error, 1)
@@ -179,7 +179,7 @@ func TestAcceptedResponsePersistenceAttemptsWarningAndUsageIndependently(t *test
 func newAcceptedPersistenceTest(t *testing.T) (*session.Store, *Engine, *sessiontest.PersistenceGate) {
 	t.Helper()
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-	store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	return store, mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t), Config{Model: "requested-model"}), gate
 }
 func requireErrorIs(t *testing.T, got, want error) {

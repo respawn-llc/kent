@@ -40,7 +40,7 @@ func TestUnknownCommitStopsFurtherSessionMutations(t *testing.T) {
 	t.Setenv("KENT_DEBUG", "0")
 	t.Setenv("KENT_INVARIANT_MODE", "diagnostic")
 	root, workspace := t.TempDir(), t.TempDir()
-	db, err := metadata.NewStore(root, databaseseed.OpenCurrentMetadataDatabase(t))
+	db, err := metadata.NewStore(root, databaseseed.OpenCurrentMetadataDatabase(t), session.FileRecordStorage())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestUnknownCommitStopsFurtherSessionMutations(t *testing.T) {
 
 func TestReopenDoesNotCommitFailedResultGroup(t *testing.T) {
 	root, workspace := t.TempDir(), t.TempDir()
-	metadataStore, err := metadata.NewStore(root, databaseseed.OpenCurrentMetadataDatabase(t))
+	metadataStore, err := metadata.NewStore(root, databaseseed.OpenCurrentMetadataDatabase(t), session.FileRecordStorage())
 	if err != nil {
 		t.Fatal(err)
 	}

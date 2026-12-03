@@ -56,7 +56,7 @@ func TestConfigTargetAgentCatalogSeparatesFallbackAndExplicitCallableRoles(t *te
 			"implicit": {},
 		},
 	}
-	catalog := workflowconfig.Catalog{App: testsetup.ProgrammaticConfig(t, settings)}
+	catalog := workflowconfig.Catalog{App: testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow)}
 
 	fallback, ok := catalog.ResolveConfiguredRole("blocked")
 	if !ok || fallback.Identity != "blocked" {
@@ -89,7 +89,7 @@ func TestConfigTargetAgentCatalogUsesEffectiveQuestionsForFallbackButSelectionFo
 			},
 		},
 	}
-	catalog := workflowconfig.Catalog{App: testsetup.ProgrammaticConfig(t, settings)}
+	catalog := workflowconfig.Catalog{App: testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow)}
 	role, ok := catalog.ResolveConfiguredRole("SILENT")
 	if !ok || role.QuestionsEnabled {
 		t.Fatalf("fallback questions = %#v, %v", role, ok)
@@ -143,7 +143,7 @@ func TestConfigTargetAgentCatalogResolvesFiniteAndOpenThinkingContracts(t *testi
 			},
 		},
 	}
-	catalog := workflowconfig.Catalog{App: testsetup.ProgrammaticConfig(t, settings)}
+	catalog := workflowconfig.Catalog{App: testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow)}
 	finite, ok := catalog.ResolveConfiguredRole("finite")
 	if !ok || !finite.Thinking.Finite || len(finite.Thinking.Levels) == 0 || finite.ConfiguredThinking != "high" {
 		t.Fatalf("finite role = %#v, %v", finite, ok)

@@ -812,7 +812,8 @@ func TestGatewayRejectsMethodsBeforeHandshake(t *testing.T) {
 }
 
 func TestGatewayAuthBootstrapAuthlessConnectionIsReady(t *testing.T) {
-	appCore, server := newGatewayTestServer(t)
+	appCore, _ := newFileGatewayTestCore(t, true, true)
+	server := newGatewayHTTPTestServer(t, appCore)
 	defer func() { _ = appCore.Close() }()
 	defer server.Close()
 
@@ -883,7 +884,8 @@ func TestGatewaySessionTranscriptSubscriptionReturnsHydrationOnDedicatedRoute(t 
 }
 
 func TestGatewayQuestionHistorySubscriptionPassesAttachedSessionPreflight(t *testing.T) {
-	appCore, server := newGatewayTestServer(t)
+	appCore, _ := newFileGatewayTestCore(t, true, true)
+	server := newGatewayHTTPTestServer(t, appCore)
 	defer func() { _ = appCore.Close() }()
 	defer server.Close()
 	store := createGatewayAuthoritativeSession(t, appCore)

@@ -76,6 +76,7 @@ type WorktreeSessionPage struct {
 
 type Store struct {
 	persistenceRoot  string
+	sessionRecords   session.RecordStorage
 	db               *sql.DB
 	queries          *sqlitegen.Queries
 	goalObservations *goalObservationBroker
@@ -242,7 +243,7 @@ func OpenAtPath(persistenceRoot string, databasePath string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	store, err := NewStore(trimmedRoot, db)
+	store, err := NewStore(trimmedRoot, db, session.FileRecordStorage())
 	if err != nil {
 		_ = db.Close()
 	}
@@ -250,7 +251,7 @@ func OpenAtPath(persistenceRoot string, databasePath string) (*Store, error) {
 }
 
 // NewStore takes ownership of an initialized metadata database on success.
-func NewStore(persistenceRoot string, db *sql.DB) (*Store, error) {
+func NewStore(persistenceRoot string, db *sql.DB, sessionRecords session.RecordStorage) (*Store, error) {
 	trimmedRoot := strings.TrimSpace(persistenceRoot)
 	if trimmedRoot == "" {
 		return nil, errors.New("persistence root is required")
@@ -258,10 +259,14 @@ func NewStore(persistenceRoot string, db *sql.DB) (*Store, error) {
 	if db == nil {
 		return nil, errors.New("metadata database is required")
 	}
+	if sessionRecords == nil {
+		return nil, errors.New("Session record storage is required")
+	}
 	db.SetMaxOpenConns(sqlitegen.ConnectionPoolSize)
 	db.SetMaxIdleConns(sqlitegen.ConnectionPoolSize)
 	store := &Store{
 		persistenceRoot:  trimmedRoot,
+		sessionRecords:   sessionRecords,
 		db:               db,
 		queries:          sqlitegen.New(db),
 		goalObservations: newGoalObservationBroker(),
@@ -304,7 +309,12 @@ func (s *Store) sessionStoreOptions(observer sessionObserver) []session.StoreOpt
 		session.WithPersistenceObserver(observer),
 		session.WithPersistedSessionResolver(s),
 		session.WithSessionContextFactWriter(s),
+		session.WithRecordStorage(s.sessionRecords),
 	}
+}
+
+func (s *Store) OpenRecordSnapshot(location session.RecordLocation) (session.RecordSnapshot, error) {
+	return s.sessionRecords.OpenSnapshot(location)
 }
 
 func (s *Store) EnsureWorkspaceBinding(ctx context.Context, workspaceRoot string) (Binding, error) {

@@ -39,7 +39,7 @@ func TestCategorylessSessionMainView(t *testing.T) {
 	}}, nil, staticExecutionTargetResolver{target: &worktreepb.SessionExecutionTarget{
 		WorkspaceRoot: dir, EffectiveWorkdir: dir, CwdRelpath: ".",
 	}}, nil).WithChatContextWorkspaceResolver(&sessionChatContextWorkspaceResolver{
-		app: testsetup.ProgrammaticConfig(t, config.DefaultOnboardingSettings()),
+		app: testsetup.ProgrammaticConfig(t, config.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow),
 	})
 	view := mustMainView(t, service, meta.SessionID)
 	category := protoapi.SessionCategoryFromProto(view.Session.Category)

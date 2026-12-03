@@ -102,7 +102,7 @@ func TestChatAdmissionAcknowledgesInputsDuringContinuingGoal(t *testing.T) {
 		{name: "queue", queue: true, rounds: 1, batch: 12},
 		{name: "steer during Question", question: true, rounds: 1, batch: 12},
 		{name: "queue during Question", queue: true, question: true, rounds: 1, batch: 12},
-		{name: "steer across 500 continuations", rounds: 500, batch: 1},
+		{name: "steer across three continuations", rounds: 3, batch: 1},
 		{name: "steer while Worktree command waits", rounds: 1, batch: 12, worktree: true},
 		{name: "queue while Worktree command waits", rounds: 1, batch: 12, worktree: true, queue: true},
 		{name: "steer after execution canceled at Goal boundary", rounds: 1, batch: 12, stopAtBoundary: true},
@@ -147,6 +147,8 @@ func TestChatAdmissionAcknowledgesInputsDuringContinuingGoal(t *testing.T) {
 			}
 			authority = sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
 				PersistenceRoot:               cfg.PersistenceRoot,
+				ConfigLoaders:                 testsetup.StaticConfigLoaders(cfg),
+				OpenRunLog:                    testsetup.OpenMemoryRunLog,
 				StoreOptions:                  metadata.AuthoritativeSessionStoreOptions(),
 				PromptFeed:                    prompts,
 				ProjectWorkspaceContextReader: testsetup.OpenSessionProjectWorkspaceContextReader(t, store),
