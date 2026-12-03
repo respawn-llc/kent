@@ -80,9 +80,7 @@ func (m *uiModel) handleOngoingTranscriptEvent(event ongoingTranscriptEvent) tea
 		result, err = m.ongoingTranscript.AcceptCutover(*event.Reason)
 		if err == nil {
 			m.dormantTurnBaseline = noDormantTurnBaseline
-			token := m.runtimeMainViewToken + 1
-			m.ongoingRehydration.refreshAtCutover = &token
-			recovery = m.drainPendingRuntimeMainViewRefresh()
+			recovery = m.cutoverReplacementObservation()
 		}
 	case ongoingTranscriptEventMessage:
 		wasRuntimeDisconnected := m.runtimeDisconnectStatusVisible()
@@ -108,6 +106,7 @@ func (m *uiModel) handleOngoingTranscriptEvent(event ongoingTranscriptEvent) tea
 		return tea.Batch(stateCmd, m.handleOngoingResult(result), m.reconcileSpinnerTicking(true), connectionStatusCmd)
 	case ongoingTranscriptEventLoss:
 		m.ongoingRehydration.reopen = nil
+		m.ongoingRehydration.replacement = &ongoingReplacementObservation{}
 		if runtimeattach.IsRuntimeConnectionError(event.Err) {
 			m.observeRuntimeRequestResult(event.Err)
 			recovery = m.startRuntimeMainViewRefresh()

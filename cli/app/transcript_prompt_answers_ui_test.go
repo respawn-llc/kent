@@ -1,7 +1,9 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"core/cli/tui/ongoing"
 	"core/shared/clientui"
 	"core/shared/protoapi"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
@@ -98,7 +100,8 @@ func TestAskDeadlineKeepsEditedRetryDraftActionableUntilCanonicalResolution(t *t
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	model := newProjectedStaticUIModel()
+	var frame bytes.Buffer
+	model := sizedTestUIModel(newProjectedStaticUIModel(WithUIOngoingSurface(ongoing.NewSurface(&frame))), 120, 24)
 	model.promptAnswers = newTranscriptPromptAnswerer(ctx, control)
 	model.setRuntimeActivityBusyForTest(true)
 	model = updateUIModel(t, model, askEventMsg{event: model.transcriptPromptEvent(
@@ -154,9 +157,17 @@ func TestAskDeadlineKeepsEditedRetryDraftActionableUntilCanonicalResolution(t *t
 	if model.transientStatus == "" || model.transientStatusKind != uiStatusNoticeInfo {
 		t.Fatal("duplicate Enter did not show sending feedback")
 	}
+	sendingNotice := model.transientStatus
+	if !strings.Contains(frame.String(), sendingNotice) {
+		t.Fatal("sending notice did not reach the native frame")
+	}
+	frame.Reset()
 	model = updateUIModel(t, model, secondDelivery())
 	if testPromptAnswerDeliveryActive(model) || testActiveAsk(model) == nil || model.transientStatus != "" {
 		t.Fatal("the reply should end sending feedback without changing the active prompt")
+	}
+	if frame.Len() == 0 || strings.Contains(frame.String(), sendingNotice) {
+		t.Fatal("the matched reply did not repaint the native frame without the sending notice")
 	}
 	if len(control.requests()) != 2 || testAskInput(model) != "original edited" {
 		t.Fatal("Skipped retried automatically or changed the draft")

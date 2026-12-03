@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"io"
 	"reflect"
+	"strings"
 	"testing"
 
+	"core/cli/tui"
 	"core/cli/tui/ongoing"
 	"core/internal/testharness/pty/programstatus"
 	"core/shared/protoapi"
@@ -15,8 +17,118 @@ import (
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"google.golang.org/protobuf/proto"
 )
+
+func TestRecoveryReadSuppliesDormantBaselineAcrossCutover(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		oneShotErr error
+		early      bool
+		superseded bool
+	}{
+		{name: "ineligible success before scheduled retry"},
+		{name: "connection failure before scheduled retry", oneShotErr: io.EOF},
+		{name: "early dormant reply", early: true},
+		{name: "early dormant reply superseded", early: true, superseded: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			early := tc.early
+			start := runtimeTupleTestView(9, runtimeTupleTestIdleActivity())
+			dormant := runtimeTupleTestIdleActivity()
+			dormant.State = runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE
+			dormant.QueueAccepting = false
+			earlyDormant := runtimeTupleTestView(10, dormant)
+			laterDormant := runtimeTupleTestView(12, dormant)
+			laterIdle := runtimeTupleTestView(11, runtimeTupleTestIdleActivity())
+			reads := &flakySessionViewClient{}
+			if early {
+				reads.responses = []*sessionpb.MainViewSuccess{{MainView: earlyDormant}, {MainView: laterDormant}}
+			} else {
+				reads.responses = []*sessionpb.MainViewSuccess{{MainView: start}, {MainView: laterIdle}, {MainView: laterDormant}}
+				reads.errs = []error{io.EOF, tc.oneShotErr}
+			}
+			client := newTestSessionRuntimeClient(reads)
+			client.storeMainView(start)
+			m := sizedTestUIModel(newProjectedTestUIModel(client), 80, 24)
+			m.ongoingTranscript = newOngoingTranscriptController(&ongoingSurfaceSpy{}, m.ongoingFrameInput, client.admitTranscriptMessageState, m.applyAdmittedTranscriptMessageState)
+			var raw bytes.Buffer
+			m.programStatus = &programStatusEmitter{output: newUITerminalOutput(&raw)}
+			finalizeUIUpdate(m, nil)
+			m.setTurnStatus(uiTurnPresentation{state: uiTurnDone}, true)
+			finalizeUIUpdate(m, nil)
+			loss := m.handleOngoingTranscriptEvent(ongoingTranscriptEvent{Kind: ongoingTranscriptEventLoss, Err: io.EOF})
+			ordinary := loss().(runtimeMainViewRefreshedMsg)
+			retry := m.handleRuntimeMainViewRefreshed(ordinary)
+			finalizeUIUpdate(m, nil)
+			if m.turnStatus.state != uiTurnDone {
+				t.Fatal("detachment or early reply changed the report before cutover")
+			}
+			if tc.superseded {
+				m.applyRuntimeMainViewState(client.storeMainView(laterIdle))
+			}
+			reason := ongoing.RehydrateReasonResize
+			oneShot := m.handleOngoingTranscriptEvent(ongoingTranscriptEvent{Kind: ongoingTranscriptEventCutover, Reason: &reason})
+			finalizeUIUpdate(m, nil)
+			if early && !tc.superseded {
+				if oneShot != nil || reads.count != 1 {
+					t.Fatal("cutover re-read an eligible early dormant offer")
+				}
+			} else {
+				if oneShot == nil || m.turnStatus.state != uiTurnDone {
+					t.Fatal("cutover published before receiving an eligible offer")
+				}
+				m.Update(oneShot())
+				if !early {
+					if m.runtimeDisconnectStatusVisible() != (tc.oneShotErr != nil) || m.turnStatus.state != uiTurnDone {
+						t.Fatal("one-shot connection outcome or baseline was incorrect")
+					}
+					if tc.oneShotErr == nil {
+						assertRuntimeTupleView(t, client.MainView(), start)
+					}
+					retryCommand := m.reduceRuntimeMessage(retry().(runtimeMainViewRetryMsg)).cmd
+					if retryCommand == nil {
+						t.Fatal("ordinary retry was lost after the one-shot")
+					}
+					m.Update(retryCommand())
+					if reads.count != 3 {
+						t.Fatalf("Main View reads = %d, want ordinary read, one-shot and ordinary retry", reads.count)
+					}
+				}
+			}
+			var decoded programstatus.Decoder
+			decoded.Feed(raw.Bytes())
+			if decoded.Err != nil || len(decoded.Reports) != 2 || decoded.Reports[0].State != "done" ||
+				decoded.Reports[1].State != "idle" || m.runtimeDisconnectStatusVisible() {
+				t.Fatalf("want held result then one dormant baseline: %+v", decoded)
+			}
+		})
+	}
+}
+
+func TestInitialDormantSessionReportsIdleInDetail(t *testing.T) {
+	activity := runtimeTupleTestIdleActivity()
+	activity.State = runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE
+	activity.QueueAccepting = false
+	reads := &countingSessionViewClient{view: runtimeTupleTestView(10, activity)}
+	client := newTestSessionRuntimeClient(reads)
+	client.storeMainView(runtimeTupleTestView(9, runtimeTupleTestIdleActivity()))
+	m := sizedTestUIModel(newProjectedTestUIModel(client), 80, 24)
+	var raw bytes.Buffer
+	m.programStatus = &programStatusEmitter{output: newUITerminalOutput(&raw)}
+	read := m.startRuntimeMainViewRefresh()
+	m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+	if m.view.Mode() != tui.ModeDetail {
+		t.Fatal("did not enter Detail before the read")
+	}
+	m.Update(read())
+	var decoded programstatus.Decoder
+	decoded.Feed(raw.Bytes())
+	if decoded.Err != nil || len(decoded.Reports) != 1 || decoded.Reports[0].State != "idle" || m.view.Mode() != tui.ModeDetail {
+		t.Fatalf("expected idle in Detail: %+v", decoded)
+	}
+}
 
 func TestRuntimeMainViewRefreshCoalescesAndDrainsAfterCompletion(t *testing.T) {
 	for _, tc := range []struct {
@@ -191,6 +303,43 @@ func TestMatchingOrderedRuntimeTupleReportsWorkingInEitherArrivalOrder(t *testin
 				t.Fatalf("expected idle and one working report, got %+v", decoded)
 			}
 		})
+	}
+}
+
+func TestOrderedPromptResolutionRevealsTurnDespiteNewerUnaryIdle(t *testing.T) {
+	client := newTestSessionRuntimeClient(&countingSessionViewClient{})
+	client.storeMainView(runtimeTupleTestView(9, runtimeTupleTestIdleActivity()))
+	m := newProjectedTestUIModel(client)
+	var raw bytes.Buffer
+	m.programStatus = &programStatusEmitter{output: newUITerminalOutput(&raw)}
+	controller := newOngoingTranscriptController(&ongoingSurfaceSpy{}, m.ongoingFrameInput, client.admitTranscriptMessageState, m.applyAdmittedTranscriptMessageState)
+	accept := func(message *transcriptpb.Message) {
+		t.Helper()
+		_, cmd, err := controller.Accept(message)
+		if err != nil {
+			t.Fatal(err)
+		}
+		finalizeUIUpdate(m, cmd)
+	}
+	activity := runtimeTupleTestRunningActivity()
+	hydration := runtimeTupleTestHydration(10, activity)
+	prompt := testQuestionPrompt("pending", "**Continue?**\n\n"+strings.Repeat("𐍈", 1200))
+	hydration.Event.GetHydration().PendingPrompts = []*transcriptpb.Prompt{prompt}
+	accept(hydration)
+	accept(runtimeTupleTestUpdateMessage(2, 10, activity))
+	finalizeUIUpdate(m, m.applyRuntimeMainViewState(client.storeMainView(runtimeTupleTestView(11, runtimeTupleTestIdleActivity()))))
+	resolved := proto.CloneOf(prompt)
+	resolved.Status = transcriptpb.PromptStatus_PROMPT_STATUS_RESOLVED
+	accept(transcriptTestMessage(3, resolved))
+	accept(transcriptTestMessage(4, programStatusFinishState(activity.ActiveStep.StepId, activity.ActiveStep.ActiveKind, transcriptpb.RunStatus_RUN_STATUS_COMPLETED)))
+	var decoded programstatus.Decoder
+	decoded.Feed(raw.Bytes())
+	if decoded.Err != nil || len(decoded.Reports) != 3 || decoded.Reports[0].State != "blocked" ||
+		decoded.Reports[1].State != "working" || decoded.Reports[2].State != "done" {
+		t.Fatalf("want blocked, working, done; got %+v", decoded)
+	}
+	if preview := decoded.Reports[0].Message; preview == nil || !strings.HasPrefix(*preview, "Continue? 𐍈") {
+		t.Fatalf("bounded Question preview: %v", preview)
 	}
 }
 

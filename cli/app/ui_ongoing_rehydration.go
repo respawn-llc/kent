@@ -4,6 +4,8 @@ import (
 	"time"
 
 	"core/cli/tui/ongoing"
+	"core/shared/protoapi"
+	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -20,12 +22,46 @@ const (
 )
 
 type ongoingRehydrationState struct {
-	token   uint64
-	pending *ongoingPendingResize
-	reopen  *ongoingReopenPhase
-	closed  bool
-	// Only this cutover's Main View read may offer a dormant baseline.
-	refreshAtCutover *uint64
+	token       uint64
+	pending     *ongoingPendingResize
+	reopen      *ongoingReopenPhase
+	closed      bool
+	replacement *ongoingReplacementObservation
+}
+
+type ongoingReplacementObservation struct {
+	cutover        bool
+	dormantVersion *runtimepb.ReadModelVersion
+}
+
+func (m *uiModel) cutoverReplacementObservation() tea.Cmd {
+	state := &m.ongoingRehydration
+	if state.replacement == nil || state.replacement.cutover {
+		state.replacement = &ongoingReplacementObservation{}
+	}
+	replacement := state.replacement
+	replacement.cutover = true
+	if version := replacement.dormantVersion; version != nil {
+		canonical := m.cachedRuntimeMainView()
+		if m.isDormantSessionView(canonical) && protoapi.ReadModelVersionsEqual(version, canonical.Version) {
+			m.offerDormantBaseline(replacement, canonical.Version)
+			return nil
+		}
+		replacement.dormantVersion = nil
+	}
+	return m.readReplacementDormancy(replacement)
+}
+
+func (m *uiModel) offerDormantBaseline(replacement *ongoingReplacementObservation, version *runtimepb.ReadModelVersion) {
+	if replacement == nil || m.ongoingRehydration.replacement != replacement {
+		return
+	}
+	if !replacement.cutover {
+		replacement.dormantVersion = version
+		return
+	}
+	m.ongoingRehydration.replacement = nil
+	m.dormantTurnBaseline = replacementDormantTurnBaseline
 }
 
 func (s ongoingRehydrationState) resizeDue() bool {
@@ -64,7 +100,7 @@ func (m *uiModel) admitDueOngoingResize() {
 }
 
 func (m *uiModel) finishOngoingRehydration() {
-	m.ongoingRehydration.refreshAtCutover = nil
+	m.ongoingRehydration.replacement = nil
 	if m.ongoingRehydration.reopen != nil && *m.ongoingRehydration.reopen == ongoingReopenRequested {
 		return
 	}
@@ -76,6 +112,6 @@ func (m *uiModel) closeOngoingRehydration() {
 	m.ongoingRehydration.closed = true
 	m.ongoingRehydration.reopen = nil
 	m.ongoingRehydration.pending = nil
-	m.ongoingRehydration.refreshAtCutover = nil
+	m.ongoingRehydration.replacement = nil
 	m.ongoingRehydration.token++
 }

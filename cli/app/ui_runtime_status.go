@@ -146,7 +146,8 @@ func (m *uiModel) statusLineSpinning() bool {
 			return false
 		}
 	}
-	return m.runtimeActivityBusy() && m.owningTurnID() == nil
+	active := m.runtimeActivityProjection.GetActiveStep()
+	return m.runtimeActivityBusy() && (active == nil || active.OwningAgentTurnStepId == nil)
 }
 
 func (m *uiModel) setRuntimeContextUsage(sessionID string, usage *runtimepb.ContextUsage) {

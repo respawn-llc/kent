@@ -95,6 +95,7 @@ func (c *sessionRuntimeClient) readContext(timeout time.Duration) (context.Conte
 
 func (c *sessionRuntimeClient) refreshMainViewSync(timeout time.Duration) (*runtimepb.MainView, error) {
 	view, err := c.fetchMainViewSync(timeout)
+	c.notifyConnectionState(err)
 	if err != nil {
 		c.mu.Lock()
 		c.hasMainView = true
@@ -113,10 +114,8 @@ func (c *sessionRuntimeClient) fetchMainViewSync(timeout time.Duration) (*runtim
 	ctx, cancel := c.readContext(timeout)
 	defer cancel()
 	resp, err := c.reads.GetSessionMainView(ctx, &sessionpb.MainViewRequest{SessionId: &sharedpb.SessionSelector{Value: &sharedpb.SessionSelector_SessionId{SessionId: c.sessionID}}})
-	c.notifyConnectionState(err)
 	if err != nil {
-		view, _ := c.cachedMainView()
-		return view, err
+		return nil, err
 	}
 	view := proto.Clone(resp.MainView).(*runtimepb.MainView)
 	return view, nil

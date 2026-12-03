@@ -33,7 +33,6 @@ func (m *uiModel) reduceAskMessage(msg tea.Msg) uiFeatureUpdateResult {
 		return handledUIFeatureUpdate(m, nil)
 	case promptAnswerDeliveryResultMsg:
 		cmd := m.askController().applyDeliveryResult(msg)
-		m.layout().syncViewport()
 		return handledUIFeatureUpdate(m, cmd)
 	}
 	return uiFeatureUpdateResult{}

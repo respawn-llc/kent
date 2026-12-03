@@ -178,6 +178,9 @@ func TestOlderHydrationAdmitsRowsAndPromptsWithoutRollingBackControls(t *testing
 	surface := &ongoingSurfaceSpy{}
 	controller := newOngoingTranscriptController(surface, m.ongoingFrameInput, client.admitTranscriptMessageState, m.applyAdmittedTranscriptMessageState)
 	hydration := runtimeTupleTestRichHydration(10)
+	payload := hydration.Event.GetHydration()
+	prompt := payload.PendingPrompts[0]
+	payload.PendingPrompts = nil
 	if _, _, err := controller.Accept(hydration); err != nil {
 		t.Fatalf("accept older hydration: %v", err)
 	}
@@ -185,12 +188,25 @@ func TestOlderHydrationAdmitsRowsAndPromptsWithoutRollingBackControls(t *testing
 	if m.runtimeActivityBusy() || m.runtimeActivityBlocksInput() {
 		t.Fatal("older hydration rolled back the controls to running")
 	}
+	if m.turnStatus.state != uiTurnIdle || m.statusLineSpinning() {
+		t.Fatal("stale running Activity changed the idle Turn presentation")
+	}
 	events := surface.appliedEvents()
 	if len(events) != 1 || !proto.Equal(events[0].GetHydration().TailSegment, hydration.Event.GetHydration().TailSegment) {
 		t.Fatalf("surface did not receive the ordered hydration rows: %v", events)
 	}
+	if _, _, err := controller.Accept(transcriptTestMessage(2, prompt)); err != nil {
+		t.Fatal(err)
+	}
 	if !m.ask.hasCurrent() || m.turnStatus.state != uiTurnBlocked {
 		t.Fatal("older activity prevented ordered prompt presentation")
+	}
+	step := payload.ActiveStep
+	if _, _, err := controller.Accept(transcriptTestMessage(3, programStatusFinishState(step.StepId, step.ActiveKind, transcriptpb.RunStatus_RUN_STATUS_COMPLETED))); err != nil {
+		t.Fatal(err)
+	}
+	if m.turnStatus.state != uiTurnDone {
+		t.Fatal("eligible finish did not replace the stale hydration baseline")
 	}
 }
 
@@ -207,9 +223,9 @@ func TestReplacementHydrationWinsOverLateDormantRead(t *testing.T) {
 	reason := ongoing.RehydrateReasonResize
 	cmd := update(ongoingTranscriptEvent{Kind: ongoingTranscriptEventCutover, Reason: &reason})
 	replies := collectCmdMessages(t, cmd)
-	var reply *runtimeMainViewRefreshedMsg
+	var reply *runtimeDormancyReadMsg
 	for _, msg := range replies {
-		if refreshed, ok := msg.(runtimeMainViewRefreshedMsg); ok {
+		if refreshed, ok := msg.(runtimeDormancyReadMsg); ok {
 			reply = &refreshed
 		}
 	}

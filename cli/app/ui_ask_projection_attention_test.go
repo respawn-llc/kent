@@ -236,3 +236,26 @@ func TestAskHydrationAdmissionEmitsNoAttentionBeforeOrAfterProjection(t *testing
 		t.Fatalf("hydrated visible activation notifications = %d, want 0", ringer.total())
 	}
 }
+
+func TestAskHydrationPromotesSurvivingHeadWithoutLeavingDedicatedScreen(t *testing.T) {
+	model, _ := newProjectedPromptTestUIModel(t)
+	model = sizedTestUIModel(model, 80, 10)
+	first := testQuestionAskEvent("first", "Long question", "Continue")
+	testSetActiveAsk(model, &first)
+	model.ask.activeProjection.rows = make([]string, 20)
+	model = updateUIModel(t, model, tea.WindowSizeMsg{Width: 80, Height: 10})
+	if model.surface() != uiSurfaceAsk {
+		t.Fatal("first prompt did not promote its group")
+	}
+	second := testQuestionPrompt("next", "Short?", "Yes")
+	model.askController().acceptEvent(model.transcriptPromptEvent(second))
+	command := model.reconcileTranscriptPrompts([]*transcriptpb.Prompt{second})
+	runPromptDeliveryCommand(t, model, command)
+	if model.surface() != uiSurfaceAsk || !model.ask.hasCurrent() || model.ask.current.toolCallID() != transcriptPromptToolCallID(second) {
+		t.Fatal("replacement hydration left the dedicated screen")
+	}
+	model.reconcileTranscriptPrompts(nil)
+	if model.surface() != uiSurfaceOngoingTranscript || model.ask.hasCurrent() {
+		t.Fatal("empty hydration did not close the prompt group")
+	}
+}

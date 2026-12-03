@@ -267,14 +267,14 @@ func (s *defaultExclusiveStepLifecycle) publishTerminalStep(
 	runtimeAbort *resultGroupFatal,
 ) (error, error, func()) {
 	publishExternalLifecycle := s.activeOwnsExternalLifecycle()
-	s.beginTerminalPublication()
+	stoppedStandaloneCompaction := s.beginTerminalPublication(stepID)
 	var resultKind LiveRunResultKind
 	var assistant llm.Message
 	var observed bool
 	if status == RunStatusCompleted && err == nil && snapshot != nil {
 		resultKind, assistant, observed = s.engine.takeLiveRunStepResult(stepID)
 	}
-	if options.EmitRunState || runtimeAbort != nil {
+	if options.EmitRunState || runtimeAbort != nil || (status == RunStatusInterrupted && stoppedStandaloneCompaction) {
 		s.publishStepFinished(stepID, snapshot, err, assistant.Content, runtimeAbort)
 	}
 	var publicationErr error
@@ -653,7 +653,7 @@ func (s *defaultExclusiveStepLifecycle) publishStepBegan(options exclusiveStepOp
 	if snapshot := s.Snapshot(); s.activeOwnsExternalLifecycle() && snapshot != nil && s.engine.cfg.StepLifecycle != nil {
 		if err := s.engine.cfg.StepLifecycle.StepBegan(context.Background(), stepLifecycleSnapshot(s.engine.SessionID(), StepLifecycleTransitionBegan, *snapshot)); err != nil {
 			finished := s.snapshotWithFinishedAt(time.Now().UTC(), RunStatusFailed)
-			s.beginTerminalPublication()
+			s.beginTerminalPublication(stepID)
 			if options.EmitRunState {
 				s.publishStepFinished(stepID, finished, err, nil, nil)
 			}
@@ -739,12 +739,15 @@ func (s *defaultExclusiveStepLifecycle) end() {
 	s.mu.Unlock()
 }
 
-func (s *defaultExclusiveStepLifecycle) beginTerminalPublication() {
+func (s *defaultExclusiveStepLifecycle) beginTerminalPublication(stepID string) (stoppedStandaloneCompaction bool) {
 	s.mu.Lock()
 	s.waitForPublicationLocked()
+	stoppedStandaloneCompaction = s.active != nil && s.active.stepID == stepID &&
+		s.active.activeKind == ActiveKindCompaction && s.active.interrupted && s.suspended == nil
 	s.active = nil
 	s.beginPublicationLocked()
 	s.mu.Unlock()
+	return stoppedStandaloneCompaction
 }
 
 func (s *defaultExclusiveStepLifecycle) finishTerminalPublication() {

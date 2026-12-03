@@ -255,10 +255,11 @@ func (h *bellHooks) OnUserCompactionCompleted() {
 }
 
 func turnCompletionNotificationMessage(assistantContent string) string {
-	if preview := notificationMarkdownPreview(
-		assistantContent,
-		currentTerminalCapabilities().MarkdownLinks,
-	); preview != "" {
+	return turnCompletionPreview(assistantContent, currentTerminalCapabilities().MarkdownLinks)
+}
+
+func turnCompletionPreview(assistantContent string, links transcriptrender.MarkdownLinkPresentation) string {
+	if preview := notificationMarkdownPreview(assistantContent, links); preview != "" {
 		return preview
 	}
 	return "turn complete"

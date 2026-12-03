@@ -45,11 +45,18 @@ func TestProgramStatusAdmittedTurnFinishesPTY(t *testing.T) {
 		{State: "idle", App: "kent"},
 		{State: "done", App: "kent", Message: proto.String(turnCompletionNotificationMessage(""))},
 		{State: "idle", App: "kent"},
+		{State: "done", App: "kent"},
+		{State: "idle", App: "kent"},
 	}
 	if start < 0 || len(reports[start:]) != len(want) {
 		t.Fatalf("reports = %+v, want initial idle followed by %+v", reports, want)
 	}
 	reports = reports[start:]
+	large := reports[len(reports)-2].Message
+	if large == nil || !strings.HasPrefix(*large, "Completed 𐍈") {
+		t.Fatalf("bounded final preview: %v", large)
+	}
+	reports[len(reports)-2].Message = nil
 	if !slices.EqualFunc(reports, want, programstatus.Report.Equal) {
 		t.Fatalf("reports = %+v, want initial idle followed by %+v", reports, want)
 	}
@@ -392,6 +399,15 @@ func programStatusTurnFinishFeed(view *runtimepb.MainView) []ongoingTranscriptEv
 	shellActivity.Activity.ActiveStep = &runtimepb.ActiveStep{StepId: shellStepID, ActiveKind: shell}
 	shellIdle := proto.CloneOf(idle)
 	shellIdle.Version.Sequence = shellActivity.Version.Sequence + 1
+	compaction := proto.CloneOf(shellActivity)
+	compaction.Version.Sequence = shellIdle.Version.Sequence + 1
+	compaction.Activity.ActiveStep = &runtimepb.ActiveStep{
+		StepId: uuid.NewString(), ActiveKind: runtimepb.ActivityActiveKind_RUNTIME_ACTIVITY_ACTIVE_KIND_COMPACTION,
+	}
+	compactionIdle := proto.CloneOf(shellIdle)
+	compactionIdle.Version.Sequence = compaction.Version.Sequence + 1
+	largeFinish := programStatusFinishState(uuid.NewString(), turn, transcriptpb.RunStatus_RUN_STATUS_COMPLETED)
+	largeFinish.FinishDetail = &transcriptpb.StepState_AssistantFinal{AssistantFinal: "**Completed**\n" + strings.Repeat("𐍈", 1200)}
 	event := programStatusTranscriptEvent
 	return []ongoingTranscriptEvent{
 		event(hydrate),
@@ -413,6 +429,10 @@ func programStatusTurnFinishFeed(view *runtimepb.MainView) []ongoingTranscriptEv
 		event(transcriptTestMessage(7, shellActivity)),
 		event(transcriptTestMessage(8, programStatusFinishState(shellStepID, shell, transcriptpb.RunStatus_RUN_STATUS_INTERRUPTED))),
 		event(transcriptTestMessage(9, shellIdle)),
+		event(transcriptTestMessage(10, largeFinish)),
+		event(transcriptTestMessage(11, compaction)),
+		event(transcriptTestMessage(12, programStatusFinishState(compaction.Activity.ActiveStep.StepId, compaction.Activity.ActiveStep.ActiveKind, transcriptpb.RunStatus_RUN_STATUS_INTERRUPTED))),
+		event(transcriptTestMessage(13, compactionIdle)),
 		{Kind: ongoingTranscriptEventClosed},
 	}
 }
@@ -439,11 +459,8 @@ func (f *programStatusFeedPTY) after(msg tea.Msg, terminal *checkpoint.Writer, m
 		if f.releaseResizeAfterRefresh && value.event.Kind == ongoingTranscriptEventCutover {
 			return nil
 		}
-	case runtimeMainViewRefreshedMsg:
-		if f.dormantView == nil || app.ongoingRehydration.refreshAtCutover == nil && app.ask.hasCurrent() {
-			return nil
-		}
-		if value.view != f.dormantView {
+	case runtimeDormancyReadMsg:
+		if f.dormantView == nil || value.view != f.dormantView {
 			return nil
 		}
 		if f.releaseResizeAfterRefresh {

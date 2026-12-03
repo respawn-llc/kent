@@ -239,9 +239,9 @@ type ptyScenarioCompletedMsg struct{}
 
 func (model *ptyCheckpointModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if feed := model.programStatusFeed; feed != nil && feed.dormantView != nil {
-		if refreshed, ok := msg.(runtimeMainViewRefreshedMsg); ok {
+		if refreshed, ok := msg.(runtimeDormancyReadMsg); ok {
 			app := model.inner.(*uiModel)
-			if token := app.ongoingRehydration.refreshAtCutover; token != nil && refreshed.token == *token {
+			if refreshed.replacement == app.ongoingRehydration.replacement {
 				refreshed.view = feed.dormantView
 				msg = refreshed
 			}

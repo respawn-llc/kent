@@ -136,14 +136,23 @@ type runtimeConnectionStateChangedMsg struct {
 }
 
 type runtimeMainViewRefreshedMsg struct {
-	token           uint64
-	view            *runtimepb.MainView
-	err             error
-	dormantBaseline bool
+	token       uint64
+	scope       context.Context
+	replacement *ongoingReplacementObservation
+	view        *runtimepb.MainView
+	err         error
+}
+
+type runtimeDormancyReadMsg struct {
+	scope       context.Context
+	replacement *ongoingReplacementObservation
+	view        *runtimepb.MainView
+	err         error
 }
 
 type runtimeMainViewRetryMsg struct {
 	token uint64
+	scope context.Context
 }
 
 type detailTranscriptLoadMsg struct {

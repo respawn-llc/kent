@@ -29,7 +29,7 @@ func (m *uiModel) stepFailurePreview(failure *transcriptpb.StepFailure) string {
 	if message == "" {
 		return ""
 	}
-	return notificationMarkdownPreview(message, m.markdownLinks)
+	return notificationMarkdownPreview(programStatusSourcePrefix(message), m.markdownLinks)
 }
 
 func providerStepFailureMessage(failure *transcriptpb.StepProviderFailure) string {

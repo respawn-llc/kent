@@ -85,7 +85,6 @@ func (c uiAskController) acceptEvent(evt askEvent) tea.Cmd {
 
 func (c uiAskController) resolvePrompt(toolCallID string) tea.Cmd {
 	m := c.model
-	ownsInput := m.surface() == uiSurfaceOngoingTranscript || m.surface() == uiSurfaceAsk
 	targetID := strings.TrimSpace(toolCallID)
 	filteredQueue := m.ask.queue[:0]
 	for _, queued := range m.ask.queue {
@@ -98,6 +97,40 @@ func (c uiAskController) resolvePrompt(toolCallID string) tea.Cmd {
 	if !m.ask.hasCurrent() || strings.TrimSpace(transcriptPromptToolCallID(m.ask.current.prompt)) != targetID {
 		return nil
 	}
+	return c.advancePromptHead()
+}
+
+func (c uiAskController) reconcileSnapshot(prompts []*transcriptpb.Prompt) tea.Cmd {
+	m := c.model
+	m.ask.queue = nil
+	if len(prompts) == 0 && !m.ask.hasCurrent() {
+		return nil
+	}
+	eventAt := func(prompt *transcriptpb.Prompt) askEvent {
+		event := m.transcriptPromptEvent(prompt)
+		event.origin = promptDeliveryHydration
+		return event
+	}
+	if len(prompts) == 0 {
+		return c.advancePromptHead()
+	}
+	head := eventAt(prompts[0])
+	replaceHead := m.ask.hasCurrent() && head.toolCallID() != m.ask.current.toolCallID()
+	if replaceHead {
+		m.ask.queue = append(m.ask.queue, head)
+	}
+	for _, prompt := range prompts[1:] {
+		m.ask.queue = append(m.ask.queue, eventAt(prompt))
+	}
+	if replaceHead {
+		return c.advancePromptHead()
+	}
+	return c.acceptEvent(head)
+}
+
+func (c uiAskController) advancePromptHead() tea.Cmd {
+	m := c.model
+	ownsInput := m.surface() == uiSurfaceOngoingTranscript || m.surface() == uiSurfaceAsk
 	deliveryCmd := c.cancelActiveDelivery()
 	m.ask.answerAccepted = false
 	if len(m.ask.queue) > 0 {
@@ -517,12 +550,11 @@ func (c uiAskController) applyDeliveryResult(result promptAnswerDeliveryResultMs
 	deliveryCmd := c.cancelActiveDelivery()
 	if result.err == nil {
 		m.ask.answerAccepted = result.outcome != nil && *result.outcome == promptpb.AnswerBatchOutcome_ANSWER_BATCH_OUTCOME_RESOLVED
-		return deliveryCmd
+	} else if !errors.Is(result.err, context.Canceled) && !runtimeattach.IsRuntimeConnectionError(result.err) {
+		deliveryCmd = batchCmds(deliveryCmd, m.sendTransientStatusWithNoticeID(result.err.Error(), uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, ""))
 	}
-	if errors.Is(result.err, context.Canceled) || runtimeattach.IsRuntimeConnectionError(result.err) {
-		return deliveryCmd
-	}
-	return m.sendTransientStatusWithNoticeID(result.err.Error(), uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, "")
+	m.layout().syncViewport()
+	return m.batchWithNativeOngoingRepaint(deliveryCmd)
 }
 
 func askVisibleOptions(req *transcriptpb.Prompt) []string {

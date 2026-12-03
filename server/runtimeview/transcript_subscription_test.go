@@ -33,7 +33,7 @@ import (
 
 func TestTranscriptFinishProjectsNamedDispatchMissingCredentials(t *testing.T) {
 	connection := config.ConnectionID("nightly-dev")
-	events, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+	event := runtime.Event{
 		Kind:   runtime.EventRunStateChanged,
 		StepID: proto.String(uuid.NewString()),
 		RunState: &runtime.RunState{
@@ -42,13 +42,22 @@ func TestTranscriptFinishProjectsNamedDispatchMissingCredentials(t *testing.T) {
 			Status:     runtime.RunStatusFailed,
 			Failure:    &llmerrors.AuthError{ConnectionID: &connection, Err: auth.ErrAuthNotConfigured},
 		},
-	}, nil)
+	}
+	events, err := TranscriptMessagesFromRuntimeEventChecked(event, nil)
 	if err != nil || len(events) != 1 {
 		t.Fatalf("finish projection = %v, %v", events, err)
 	}
 	detail := events[0].GetStepState().GetFailure().GetProviderFailure()
 	if detail.GetReason() != transcriptpb.StepProviderFailure_REASON_AUTHENTICATION || detail.GetConnectionId() != string(connection) {
 		t.Fatalf("named dispatch auth failure = %v", events[0].GetStepState().GetFailure())
+	}
+	event.RunState.Failure = &llmerrors.AuthError{Err: auth.ErrAuthNotConfigured}
+	events, err = TranscriptMessagesFromRuntimeEventChecked(event, nil)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("unnamed finish projection = %v, %v", events, err)
+	}
+	if events[0].GetStepState().GetFailure().GetAuthenticationRequired() == nil {
+		t.Fatalf("unnamed dispatch auth failure = %v", events[0].GetStepState().GetFailure())
 	}
 }
 
