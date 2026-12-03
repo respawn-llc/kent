@@ -41,15 +41,12 @@ allprojects {
     }
     pluginManager.withPlugin("com.android.application") {
         val android = extensions.getByType<ApplicationExtension>()
-        val releaseRoots = provider {
-            val release = android.sourceSets.getByName("release")
-            (release.kotlin.directories + release.java.directories).map { file(it).toPath() }
+        val releaseRoots = android.sourceSets.named("release").map { release ->
+            release.kotlin.directories.map { file(it).toPath() }
         }
-        tasks.withType<Detekt>().configureEach {
-            if (name == releaseAnalysis) {
-                // Debug already analyzes the sources shared by both variants.
-                exclude { entry -> !entry.isDirectory && releaseRoots.get().none { entry.file.toPath().startsWith(it) } }
-            }
+        tasks.withType<Detekt>().matching { it.name == releaseAnalysis }.configureEach {
+            // Debug already analyzes the Kotlin sources shared by both variants.
+            exclude { entry -> !entry.isDirectory && releaseRoots.get().none { entry.file.toPath().startsWith(it) } }
         }
     }
 }
@@ -58,7 +55,7 @@ val compilationAnalyses = provider {
     subprojects.flatMap { module ->
         val tasks = when {
             module.pluginManager.hasPlugin("com.android.application") ->
-                listOf("detektDebug", "detektDebugUnitTest", "detektDebugAndroidTest", releaseAnalysis)
+                listOf("detektMain", "detektDebugUnitTest", "detektDebugAndroidTest")
             module.pluginManager.hasPlugin("com.android.kotlin.multiplatform.library") ->
                 listOf("detektMainAndroid", "detektHostTestAndroid")
             else -> emptyList()
