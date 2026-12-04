@@ -2,29 +2,11 @@ package app
 
 import (
 	"core/shared/clientui"
-	"core/shared/protoapi"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/textutil"
 	"google.golang.org/protobuf/proto"
 )
-
-func (c *sessionRuntimeClient) mergeRuntimeTuple(
-	candidate runtimeTupleCandidate,
-	ingress runtimeTupleIngress,
-) runtimeTupleMergeResult {
-	if c == nil {
-		return runtimeTupleMergeResult{}
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	decision := decideRuntimeTuple(c.mainView.Version, candidate.Version, ingress)
-	if decision == runtimeTupleApply {
-		applyRuntimeTuple(c.mainView, candidate)
-		c.hasMainView = true
-	}
-	return runtimeTupleMergeResult{decision: decision, view: proto.CloneOf(c.mainView), project: decision == runtimeTupleApply}
-}
 
 func (c *sessionRuntimeClient) admitTranscriptMessageState(message *transcriptpb.Message) (runtimeTupleMergeResult, error) {
 	if c == nil {
@@ -38,25 +20,27 @@ func (c *sessionRuntimeClient) admitTranscriptMessageState(message *transcriptpb
 	case *transcriptpb.Event_Hydration:
 		hydration := message.Event.GetHydration()
 		candidate := runtimeTupleFromReadModelUpdate(hydration.RuntimeReadModelUpdate)
-		decision := decideRuntimeTuple(c.mainView.Version, candidate.Version, runtimeTupleIngressHydration)
-		if decision == runtimeTupleIgnore && protoapi.ReadModelVersionsEqual(candidate.Version, c.mainView.Version) &&
-			!runtimeActivitiesEqual(candidate.Activity, c.mainView.Activity) {
-			return runtimeTupleMergeResult{}, hydrationRuntimeTupleError(c.mainView, candidate)
+		decision, err := classifyRuntimeTuple(c.mainView, candidate, runtimeTupleIngressHydration)
+		if err != nil {
+			return runtimeTupleMergeResult{}, err
 		}
 		if decision == runtimeTupleApply {
 			applyRuntimeTuple(c.mainView, candidate)
 		}
 		applyTranscriptHydrationMetadataToMainView(c.mainView, hydration)
 		c.hasMainView = true
-		result = runtimeTupleMergeResult{decision: decision, view: proto.CloneOf(c.mainView), project: true}
+		result = runtimeTupleMergeResult{decision: decision, view: proto.CloneOf(c.mainView)}
 	case *transcriptpb.Event_RuntimeReadModelUpdate:
 		candidate := runtimeTupleFromReadModelUpdate(message.Event.GetRuntimeReadModelUpdate())
-		decision := decideRuntimeTuple(c.mainView.Version, candidate.Version, runtimeTupleIngressIncremental)
+		decision, err := classifyRuntimeTuple(c.mainView, candidate, runtimeTupleIngressIncremental)
+		if err != nil {
+			return runtimeTupleMergeResult{}, err
+		}
 		if decision == runtimeTupleApply {
 			applyRuntimeTuple(c.mainView, candidate)
 			c.hasMainView = true
 		}
-		result = runtimeTupleMergeResult{decision: decision, view: proto.CloneOf(c.mainView), project: decision == runtimeTupleApply}
+		result = runtimeTupleMergeResult{decision: decision, view: proto.CloneOf(c.mainView)}
 	default:
 		applyTranscriptMetadataToMainView(c.mainView, message)
 		c.hasMainView = true

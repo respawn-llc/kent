@@ -77,10 +77,10 @@ func TestHydrationRuntimeTupleAdmissionMapping(t *testing.T) {
 		runtimeTupleTestIdleActivity(),
 	)
 	tests := []struct {
-		name        string
-		incoming    *runtimepb.ReadModelUpdate
-		wantErr     bool
-		wantProject bool
+		name         string
+		incoming     *runtimepb.ReadModelUpdate
+		wantErr      bool
+		wantDecision runtimeTupleDecision
 	}{
 		{
 			name: "exact current tuple is accepted",
@@ -88,7 +88,7 @@ func TestHydrationRuntimeTupleAdmissionMapping(t *testing.T) {
 				Version:  current.Version,
 				Activity: current.Activity,
 			},
-			wantProject: true,
+			wantDecision: runtimeTupleMatch,
 		},
 		{
 			name: "lower sequence keeps current Activity",
@@ -96,7 +96,6 @@ func TestHydrationRuntimeTupleAdmissionMapping(t *testing.T) {
 				Version:  &runtimepb.ReadModelVersion{Epoch: current.Version.Epoch, Generation: current.Version.Generation, Sequence: 10},
 				Activity: current.Activity,
 			},
-			wantProject: true,
 		},
 		{
 			name: "older generation keeps current Activity",
@@ -104,7 +103,6 @@ func TestHydrationRuntimeTupleAdmissionMapping(t *testing.T) {
 				Version:  &runtimepb.ReadModelVersion{Epoch: current.Version.Epoch, Generation: current.Version.Generation - 1, Sequence: 99},
 				Activity: current.Activity,
 			},
-			wantProject: true,
 		},
 		{
 			name: "same version conflict is developer error",
@@ -130,11 +128,13 @@ func TestHydrationRuntimeTupleAdmissionMapping(t *testing.T) {
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("admission error = %v, wantErr=%t", err, tt.wantErr)
 			}
-			if result.project != tt.wantProject {
-				t.Fatalf("project = %t, want %t", result.project, tt.wantProject)
+			if result.decision != tt.wantDecision {
+				t.Fatalf("Activity decision = %v, want %v", result.decision, tt.wantDecision)
 			}
 			if tt.wantErr {
 				assertUnchanged(t, "cache after rejected hydration", client.mainView, current)
+			} else {
+				assertRuntimeTupleView(t, result.view, current)
 			}
 		})
 	}

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -126,6 +127,16 @@ func runPTYFixtureProcess(t *testing.T, ctx context.Context, processConfig appfi
 	final, ok := finalModel.(*ptyCheckpointModel)
 	if !ok {
 		return fmt.Errorf("PTY fixture final model has unexpected type %T", finalModel)
+	}
+	if os.Getenv(programStatusFeedPTYEnv) == "fatal" {
+		if err := terminal.writer.Emit(checkpoint.KindScenarioComplete, nil); err != nil {
+			return err
+		}
+		var diagnostic bytes.Buffer
+		if err := writeForcedLocalExitStatus(&diagnostic, final.inner); err != nil {
+			return err
+		}
+		return os.WriteFile(os.Getenv(programStatusFatalDiagnosticPathEnv), diagnostic.Bytes(), 0o600)
 	}
 	return writeForcedLocalExitStatus(composition.output, final.inner)
 }

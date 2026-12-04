@@ -279,7 +279,7 @@ func TestRuntimeCtrlCExitsWhenInterruptIsPendingForCurrentRun(t *testing.T) {
 	model.setRuntimeActivityBusyForTest(true)
 	writer := &shortProgramStatusWriter{err: errors.New("unexpected terminal write")}
 	model.programStatus = &programStatusEmitter{output: newUITerminalOutput(writer)}
-	model.setTurnStatus(uiTurnPresentation{state: uiTurnWorking}, false)
+	model.setTurnStatus(uiTurnPresentation{state: uiTurnWorking}, programStatusOrdinary)
 	model.transientStatus = "existing notice"
 	model.transientStatusKind = uiStatusNoticeError
 

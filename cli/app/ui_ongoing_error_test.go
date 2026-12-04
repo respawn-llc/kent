@@ -166,6 +166,77 @@ func TestDormantTranscriptReconnectReadsMainViewWithoutHydration(t *testing.T) {
 			}
 		})
 	}
+	for _, scenario := range []string{"active read", "held hydration", "second dormant read"} {
+		t.Run(scenario, func(t *testing.T) {
+			client := newTestSessionRuntimeClient(&countingSessionViewClient{})
+			initial := runtimeTupleTestView(9, runtimeTupleTestIdleActivity())
+			client.storeMainView(initial)
+			m := sizedTestUIModel(newProjectedTestUIModel(client, WithUIOngoingSurface(ongoing.NewSurface(nil))), 80, 24)
+			m.setKnownSessionTarget(initial.Session.SessionId)
+			m.eventDispatcher = newUIEventDispatcher(nil)
+			m.ongoingTranscript = newOngoingTranscriptController(&ongoingSurfaceSpy{}, m.ongoingFrameInput,
+				client.admitTranscriptMessageState, m.applyPreparedTranscriptState)
+			var output bytes.Buffer
+			m.programStatus = &programStatusEmitter{output: newUITerminalOutput(&output)}
+			_ = m.askController().acceptEvent(m.transcriptPromptEvent(testQuestionPrompt("old", "Old question?", "Yes")))
+			m.refreshTurnPrompt()
+			_ = m.flushProgramStatus()
+			blocked := output.String()
+			if blocked != "\x1b]7501;state=blocked:app=kent:kind=question\x1b\\" {
+				t.Fatalf("initial report = %q", blocked)
+			}
+			setTestUITerminalSize(m, 80, 3)
+			reply := func(version uint64, activity *runtimepb.Activity) {
+				_, _ = m.Update(runtimeMainViewRefreshedMsg{token: m.runtimeMainViewToken, view: runtimeTupleTestView(version, activity)})
+			}
+			dormant := &runtimepb.Activity{State: runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE}
+			reply(10, dormant)
+			if m.ask.hasCurrent() {
+				t.Fatal("dormant recovery kept the old prompt")
+			}
+			running := runtimeTupleTestRunningActivity()
+			running.ActiveStep.OwningAgentTurnStepId = &running.ActiveStep.StepId
+			hydration := uiDispatchedEventMsg{source: m.eventDispatcher, event: programStatusTranscriptEvent(runtimeTupleTestHydration(11, running))}
+			switch scenario {
+			case "active read":
+				reply(11, running)
+			case "held hydration":
+				_, _ = m.Update(hydration)
+			case "second dormant read":
+				reply(11, running)
+				reply(12, dormant)
+			}
+			if output.String() != blocked {
+				t.Fatalf("undersized recovery wrote a status: %q", output.String())
+			}
+			_, resume := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+			want := blocked
+			if scenario == "second dormant read" {
+				want += "\x1b]7501;state=idle:app=kent\x1b\\"
+			}
+			if output.String() != want {
+				t.Fatalf("terminal immediately after enlargement = %q, want %q", output.String(), want)
+			}
+			switch scenario {
+			case "active read":
+				_, _ = m.Update(hydration)
+			case "held hydration":
+				// An unrelated update can run before the resumed command is delivered.
+				_, _ = finalizeUIUpdate(m, nil)
+				for _, msg := range collectCmdMessages(t, resume) {
+					if _, ok := msg.(uiDispatchedEventMsg); ok {
+						_, _ = m.Update(msg)
+					}
+				}
+			}
+			if scenario != "second dormant read" {
+				want += "\x1b]7501;state=working:app=kent\x1b\\"
+			}
+			if output.String() != want {
+				t.Fatalf("terminal after recovery = %q, want %q", output.String(), want)
+			}
+		})
+	}
 }
 
 func TestRecoveredTranscriptHydrationClearsDisconnectStatusLine(t *testing.T) {

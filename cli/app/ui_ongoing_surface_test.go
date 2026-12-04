@@ -625,7 +625,6 @@ func TestAwaitingPromptWithoutPromptRequestsTranscriptRehydration(t *testing.T) 
 		runtimeTupleTestUpdateMessage(2, 2, activity),
 		runtimeTupleMergeResult{
 			decision: runtimeTupleApply,
-			project:  true,
 			view:     runtimeTupleTestView(2, activity)})
 	if command == nil {
 		t.Fatal("awaiting-prompt activity without a prompt did not schedule recovery")

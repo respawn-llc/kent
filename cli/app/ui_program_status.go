@@ -52,13 +52,21 @@ type uiTurnPresentation struct {
 	owningTurnID   *string
 }
 
+type programStatusDelivery uint8
+
+const (
+	programStatusNotDue programStatusDelivery = iota
+	programStatusOrdinary
+	programStatusSemantic
+	programStatusDormant
+	programStatusFatal
+)
+
 type programStatusEmitter struct {
-	output   *uiTerminalOutput
-	last     *string
-	due      bool
-	semantic bool
-	redrawn  bool
-	fatal    bool
+	output  *uiTerminalOutput
+	last    *string
+	pending programStatusDelivery
+	redrawn bool
 }
 
 func (e *programStatusEmitter) semanticPromptRedrawn() {
@@ -66,16 +74,16 @@ func (e *programStatusEmitter) semanticPromptRedrawn() {
 }
 
 func (e *programStatusEmitter) flush(report *uiTurnPresentation) error {
-	due, semantic, redrawn := e.due, e.semantic, e.redrawn
-	e.due, e.semantic, e.redrawn = false, false, false
+	pending, redrawn := e.pending, e.redrawn
+	e.pending, e.redrawn = programStatusNotDue, false
 	if report == nil {
 		return nil
 	}
 	reassert := redrawn && (report.state == uiTurnWorking || report.state == uiTurnBlocked)
-	if !due && !reassert {
+	if pending == programStatusNotDue && !reassert {
 		return nil
 	}
-	return e.write(*report, semantic || reassert)
+	return e.write(*report, pending == programStatusSemantic || pending == programStatusFatal || redrawn)
 }
 
 func (e *programStatusEmitter) write(report uiTurnPresentation, force bool) error {
@@ -134,7 +142,7 @@ func (m *uiModel) reconcileTurnBaseline() {
 		return
 	}
 	if m.turnStatus == nil && m.newSessionConnectionReady() && m.nativeOngoingSurfaceActive() && m.inputMode() == uiInputModeMain {
-		m.setTurnStatus(uiTurnPresentation{state: uiTurnIdle}, false)
+		m.setTurnStatus(uiTurnPresentation{state: uiTurnIdle}, programStatusOrdinary)
 	}
 }
 
@@ -148,23 +156,20 @@ func (m *uiModel) turnBaselineSurfaceReady() bool {
 		(m.surface() == uiSurfaceTranscriptDetail && m.terminalGeometry.canRenderOwnedFrame())
 }
 
-func (m *uiModel) setTurnStatus(report uiTurnPresentation, semantic bool) {
+func (m *uiModel) setTurnStatus(report uiTurnPresentation, delivery programStatusDelivery) {
 	m.turnStatus = &report
 	if e := m.programStatus; e != nil {
-		e.due = true
-		e.semantic = e.semantic || semantic
+		e.pending = delivery
 	}
 }
 
 func (m *uiModel) flushProgramStatus() tea.Cmd {
 	e := m.programStatus
-	if e == nil || (!e.fatal && (m.ongoingTranscriptBelowMinimum() ||
-		(m.pendingDormantBaseline && !m.turnBaselineSurfaceReady()))) {
+	if e == nil || (e.pending != programStatusFatal && (m.ongoingTranscriptBelowMinimum() ||
+		(e.pending == programStatusDormant && (!m.turnBaselineSurfaceReady() || m.eventDispatcher.hasHeldHydration())))) {
 		return nil
 	}
-	m.pendingDormantBaseline = false
-	fatal := e.fatal
-	e.fatal = false
+	fatal := e.pending == programStatusFatal
 	if err := e.flush(m.turnStatus); err != nil {
 		m.programStatus = nil
 		err = fmt.Errorf("program status output failed: %w", err)
@@ -191,6 +196,10 @@ func (m *uiModel) refreshTurnPrompt() {
 
 func (m *uiModel) applyTurnOverlay(turnStepID *string, baseline, semantic bool) {
 	current := m.turnStatus
+	delivery := programStatusOrdinary
+	if semantic {
+		delivery = programStatusSemantic
+	}
 	var finishedStepID *string
 	if !baseline && current != nil {
 		finishedStepID = current.finishedStepID
@@ -205,7 +214,7 @@ func (m *uiModel) applyTurnOverlay(turnStepID *string, baseline, semantic bool) 
 		} else {
 			message = textutil.OptionalExactString(m.ask.current.statusPreview)
 		}
-		m.setTurnStatus(uiTurnPresentation{state: uiTurnBlocked, kind: &kind, message: message, owningTurnID: turnStepID}, semantic)
+		m.setTurnStatus(uiTurnPresentation{state: uiTurnBlocked, kind: &kind, message: message, owningTurnID: turnStepID}, delivery)
 		return
 	}
 	if finishedStepID != nil && (turnStepID == nil || *turnStepID == *finishedStepID) {
@@ -213,10 +222,10 @@ func (m *uiModel) applyTurnOverlay(turnStepID *string, baseline, semantic bool) 
 		return
 	}
 	if turnStepID != nil {
-		m.setTurnStatus(uiTurnPresentation{state: uiTurnWorking, owningTurnID: turnStepID}, semantic)
+		m.setTurnStatus(uiTurnPresentation{state: uiTurnWorking, owningTurnID: turnStepID}, delivery)
 		return
 	}
-	m.setTurnStatus(uiTurnPresentation{state: uiTurnIdle}, semantic)
+	m.setTurnStatus(uiTurnPresentation{state: uiTurnIdle}, delivery)
 }
 
 func (m *uiModel) owningTurnID() *string {
@@ -254,5 +263,5 @@ func (m *uiModel) applyTurnFinish(step *transcriptpb.StepState, preview *string)
 	default:
 		return
 	}
-	m.setTurnStatus(report, true)
+	m.setTurnStatus(report, programStatusSemantic)
 }

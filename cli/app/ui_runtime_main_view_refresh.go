@@ -76,23 +76,25 @@ func (m *uiModel) handleRuntimeMainViewRefreshed(msg runtimeMainViewRefreshedMsg
 		)
 	}
 	m.observeRuntimeRequestResult(nil)
-	canonical := msg.view
+	admission := runtimeTupleMergeResult{decision: runtimeTupleApply, view: msg.view}
 	if client, ok := m.runtimeClient().(*sessionRuntimeClient); ok {
-		canonical = client.mergeMainViewCandidate(
+		admission = client.mergeMainViewCandidate(
 			msg.view,
 			runtimeTupleIngressAuthoritativeSnapshot,
-		).view
+		)
 	}
+	canonical := admission.view
 	applyCmd := m.applyRuntimeMainViewState(canonical)
 	var dormantCmd tea.Cmd
-	if canonical.GetSession().GetSessionId() == m.currentRuntimeSessionID() &&
-		canonical.GetActivity().GetState() == runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE &&
-		runtimeTupleMatchesView(runtimeTupleFromMainView(msg.view), canonical) &&
-		(m.ongoingTranscript == nil || !m.ongoingTranscript.hydrated) &&
-		(m.turnStatus == nil || m.turnStatus.state != uiTurnIdle || m.ask.hasCurrent()) {
-		dormantCmd = m.reconcilePreparedTranscriptPrompts(nil, nil)
-		m.setTurnStatus(uiTurnPresentation{state: uiTurnIdle}, true)
-		m.pendingDormantBaseline = true
+	if canonical.GetSession().GetSessionId() == m.currentRuntimeSessionID() && admission.decision.admitsActivity() {
+		if canonical.GetActivity().GetState() == runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE {
+			if m.ongoingTranscript == nil || !m.ongoingTranscript.hydrated {
+				dormantCmd = m.reconcilePreparedTranscriptPrompts(nil, nil)
+				m.setTurnStatus(uiTurnPresentation{state: uiTurnIdle}, programStatusDormant)
+			}
+		} else if e := m.programStatus; e != nil && e.pending == programStatusDormant {
+			e.pending = programStatusNotDue
+		}
 	}
 	return sequenceCmds(applyCmd, dormantCmd, m.applyRuntimeSessionMetadata(canonical.Session), m.drainPendingRuntimeMainViewRefresh())
 }

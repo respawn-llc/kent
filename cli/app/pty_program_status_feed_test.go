@@ -32,6 +32,7 @@ import (
 )
 
 const programStatusFeedPTYEnv = "KENT_TEST_PTY_PROGRAM_STATUS_FEED"
+const programStatusFatalDiagnosticPathEnv = "KENT_TEST_PTY_PROGRAM_STATUS_FATAL_DIAGNOSTIC_PATH"
 
 func TestProgramStatusAdmittedTurnFinishesPTY(t *testing.T) {
 	reports := runProgramStatusFeedPTY(t, "finishes").Reports
@@ -189,8 +190,10 @@ func runProgramStatusFeedPTY(t *testing.T, scenario string) programstatus.Decode
 	defer cancel()
 	envVars := append(os.Environ(), env, programStatusFeedPTYEnv+"="+scenario, "TMUX=", "KITTY_WINDOW_ID=", "TERM_PROGRAM=")
 	size := pty.MustDimensions(24, 80)
+	diagnosticPath := filepath.Join(root, "fatal-diagnostic")
 	if scenario == "fatal" {
 		size = pty.MustDimensions(3, 80)
+		envVars = append(envVars, programStatusFatalDiagnosticPathEnv+"="+diagnosticPath)
 	}
 	if scenario == "detail-finishes" {
 		size = pty.MustDimensions(9, 80)
@@ -274,10 +277,27 @@ exited:
 	}
 	var decode programstatus.Decoder
 	if scenario == "fatal" {
-		diagnostic := []byte(programStatusFatalDiagnostic + "\n")
-		restored := bytes.ReplaceAll(capture.Raw, []byte("\r\n"), []byte("\n"))
-		if !bytes.HasSuffix(restored, diagnostic) {
-			t.Fatal("PTY exit did not print the full diagnostic after terminal restoration")
+		diagnostic, err := os.ReadFile(diagnosticPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := []byte("ongoing transcript failed: open transcript subscription: " + programStatusFatalDiagnostic + "\n"); !bytes.Equal(diagnostic, want) {
+			t.Fatalf("post-loop diagnostic length = %d bytes, want %d bytes with exact content", len(diagnostic), len(want))
+		}
+		analysis, err := checkpoint.Analyze(capture)
+		if err != nil {
+			t.Fatal(err)
+		}
+		postLoop := slices.IndexFunc(analysis.PhaseEvents, func(event checkpoint.PhaseEvent) bool {
+			return event.Phase == checkpoint.KindScenarioComplete
+		})
+		if postLoop < 0 {
+			t.Fatal("missing post-loop checkpoint")
+		}
+		var beforeExit programstatus.Decoder
+		beforeExit.Feed(capture.Raw[:analysis.PhaseEvents[postLoop].ByteRange.Start])
+		if beforeExit.Err != nil || len(beforeExit.Reports) != 1 || beforeExit.Reports[0].State != "error" {
+			t.Fatalf("fatal report before post-loop checkpoint: %+v", beforeExit)
 		}
 	}
 	if scenario == "held-repaint" {

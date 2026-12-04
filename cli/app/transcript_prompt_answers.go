@@ -151,15 +151,7 @@ func (a *transcriptPromptAnswerer) submitter(
 		if err != nil {
 			return promptpb.AnswerBatchOutcome_ANSWER_BATCH_OUTCOME_UNSPECIFIED, err
 		}
-		results := response.GetResults()
-		if len(results) == 1 && results[0].GetToolCallId() == entry.ToolCallId {
-			switch outcome := results[0].GetOutcome(); outcome {
-			case promptpb.AnswerBatchOutcome_ANSWER_BATCH_OUTCOME_RESOLVED,
-				promptpb.AnswerBatchOutcome_ANSWER_BATCH_OUTCOME_SKIPPED:
-				return outcome, nil
-			}
-		}
-		return promptpb.AnswerBatchOutcome_ANSWER_BATCH_OUTCOME_UNSPECIFIED, errors.New("invalid prompt answer response")
+		return response.Results[0].Outcome, nil
 	}, nil
 }
 

@@ -10,6 +10,7 @@ import (
 	"core/cli/tui/ongoing"
 	"core/cli/tui/transcriptrender"
 	"core/internal/testharness/pty/programstatus"
+	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -61,7 +62,7 @@ func TestProgramStatusFlushKeepsMarkerAcrossCompositeFrameWrites(t *testing.T) {
 				if tc.before == uiTurnBlocked {
 					report.kind = new(uiTurnQuestion)
 				}
-				m.setTurnStatus(report, false)
+				m.setTurnStatus(report, programStatusOrdinary)
 				finalizeUIUpdate(m, nil)
 				raw.Reset()
 			}
@@ -79,7 +80,11 @@ func TestProgramStatusFlushKeepsMarkerAcrossCompositeFrameWrites(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.after != 0 {
-				m.setTurnStatus(uiTurnPresentation{state: tc.after, message: tc.message}, tc.semantic)
+				delivery := programStatusOrdinary
+				if tc.semantic {
+					delivery = programStatusSemantic
+				}
+				m.setTurnStatus(uiTurnPresentation{state: tc.after, message: tc.message}, delivery)
 			}
 			finalizeUIUpdate(m, nil)
 			var decoded programstatus.Decoder
@@ -117,7 +122,7 @@ func TestProgramStatusWriteFailureUsesFatalTerminalErrorPolicy(t *testing.T) {
 			model := sizedTestUIModel(newProjectedStaticUIModel(), 80, 24)
 			writer := &shortProgramStatusWriter{err: test.err}
 			model.programStatus = &programStatusEmitter{output: newUITerminalOutput(writer)}
-			model.setTurnStatus(uiTurnPresentation{state: uiTurnIdle}, false)
+			model.setTurnStatus(uiTurnPresentation{state: uiTurnIdle}, programStatusOrdinary)
 			_, cmd := finalizeUIUpdate(model, nil)
 			if cmd == nil || !model.Transition().Exit || !model.forcedLocalExit ||
 				model.transientStatusKind != uiStatusNoticeError || writer.writes != 1 {
@@ -139,6 +144,26 @@ func TestProgramStatusWriteFailureUsesFatalTerminalErrorPolicy(t *testing.T) {
 				t.Fatal("failed fatal status write did not request immediate quit")
 			}
 		})
+	}
+}
+
+func TestProgramStatusLiveReportReplacesDormantReadinessInBlankDetail(t *testing.T) {
+	m := sizedTestUIModel(newProjectedStaticUIModel(), 80, 9)
+	m.activeSurface = uiSurfaceTranscriptDetail
+	var out bytes.Buffer
+	m.programStatus = &programStatusEmitter{output: newUITerminalOutput(&out)}
+	dormant := runtimeTupleTestView(11, &runtimepb.Activity{State: runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE})
+	dormant.Session.SessionId = detailTestSessionID
+	_, _ = m.Update(runtimeMainViewRefreshedMsg{token: m.runtimeMainViewToken, view: dormant})
+	if out.Len() != 0 {
+		t.Fatal("dormant baseline was written in blank Detail")
+	}
+	m.setTurnStatus(uiTurnPresentation{state: uiTurnDone}, programStatusSemantic)
+	_, _ = finalizeUIUpdate(m, nil)
+	var decoded programstatus.Decoder
+	decoded.Feed(out.Bytes())
+	if decoded.Err != nil || len(decoded.Reports) != 1 || decoded.Reports[0].State != "done" {
+		t.Fatalf("replacement live report in blank Detail: %+v", decoded)
 	}
 }
 

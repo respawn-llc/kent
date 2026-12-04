@@ -32,7 +32,6 @@ func (m *uiModel) applyPreparedTranscriptState(
 	}
 	switch message.Event.Payload.(type) {
 	case *transcriptpb.Event_Hydration:
-		m.pendingDormantBaseline = false
 		hydration := message.Event.GetHydration()
 		cmd := m.applyPreparedTranscriptHydration(hydration, admission, event.Previews.questions)
 		m.applyTurnActivity(admission.view.GetActivity(), true, true)
@@ -61,8 +60,7 @@ func (m *uiModel) applyPreparedTranscriptState(
 		m.applyTurnFinish(step, event.Previews.finish)
 	case *transcriptpb.Event_RuntimeReadModelUpdate:
 		cmd := m.applyTranscriptRuntimeReadModelUpdate(admission)
-		if admission.view != nil &&
-			runtimeTupleMatchesView(runtimeTupleFromReadModelUpdate(message.Event.GetRuntimeReadModelUpdate()), admission.view) {
+		if admission.decision.admitsActivity() {
 			m.applyTurnActivity(admission.view.GetActivity(), false, false)
 		}
 		return sequenceCmds(cmd, m.missingPromptRehydrationCmd(admission.view.GetSession().GetSessionId()))
@@ -136,7 +134,9 @@ func (m *uiModel) applyPreparedTranscriptHydration(
 	cmds = append(cmds, m.advancePendingWorkRefreshScope(sessionID))
 	cmds = append(cmds, m.applyTranscriptSessionIdentity(hydration.SessionIdentity))
 	m.applyTranscriptSessionStatus(hydration.SessionStatus)
-	cmds = append(cmds, m.applyTranscriptRuntimeReadModelUpdate(admission))
+	if admission.view != nil {
+		cmds = append(cmds, m.applyTranscriptRuntimeControls(admission.view))
+	}
 
 	m.reasoningStatusHeader = ""
 	if hydration.ActiveThinkingStatus != nil {
@@ -228,10 +228,13 @@ func (m *uiModel) applyTranscriptRuntimeReadModelUpdate(admission runtimeTupleMe
 	case runtimeTupleRefresh:
 		return m.startRuntimeMainViewRefresh()
 	}
-	if !admission.project {
+	if admission.decision != runtimeTupleApply {
 		return nil
 	}
-	view := admission.view
+	return m.applyTranscriptRuntimeControls(admission.view)
+}
+
+func (m *uiModel) applyTranscriptRuntimeControls(view *runtimepb.MainView) tea.Cmd {
 	if err := m.applyRuntimeActivityProjection(view.Activity); err != nil {
 		m.activity = uiActivityError
 		return m.sendTransientStatusWithNoticeID(
@@ -304,7 +307,9 @@ func (m *uiModel) applyTranscriptSessionIdentity(identity *transcriptpb.SessionI
 }
 
 func (m *uiModel) resetSessionTranscriptPresentation() tea.Cmd {
-	m.pendingDormantBaseline = false
+	if e := m.programStatus; e != nil {
+		e.pending = programStatusNotDue
+	}
 	m.turnStatus = nil
 	m.askController().cancelActiveDelivery()
 	promptCmd := m.reconcilePreparedTranscriptPrompts(nil, nil)

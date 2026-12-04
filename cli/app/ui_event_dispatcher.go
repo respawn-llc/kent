@@ -67,7 +67,6 @@ func (m *uiModel) armTranscriptDispatch() tea.Cmd {
 			return nil
 		}
 		event := *d.heldTranscript
-		d.heldTranscript = nil
 		d.transcriptOutstanding = true
 		return func() tea.Msg { return uiDispatchedEventMsg{source: d, event: event} }
 	}
@@ -87,6 +86,10 @@ func (m *uiModel) armTranscriptDispatch() tea.Cmd {
 			return uiDispatchedEventMsg{source: d, event: event}
 		}
 	}
+}
+
+func (d *uiEventDispatcher) hasHeldHydration() bool {
+	return d != nil && d.heldTranscript != nil && d.heldTranscript.Message.GetEvent().GetHydration() != nil
 }
 
 func (m *uiModel) reduceDispatchedEvent(message tea.Msg) uiFeatureUpdateResult {
@@ -171,6 +174,7 @@ func (m *uiModel) reduceDispatchedEvent(message tea.Msg) uiFeatureUpdateResult {
 		m.eventDispatcher.transcriptEvents = nil
 	}
 	m.eventDispatcher.transcriptOutstanding = false
+	m.eventDispatcher.heldTranscript = nil
 	if dispatched.event.Kind == ongoingTranscriptEventMessage && m.ongoingTranscriptBelowMinimum() {
 		m.eventDispatcher.heldTranscript = &dispatched.event
 		return handledUIFeatureUpdate(m, nil)
