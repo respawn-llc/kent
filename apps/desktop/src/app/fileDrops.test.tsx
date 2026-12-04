@@ -159,7 +159,9 @@ describe("window file drops", () => {
       await act(async () => {
         drop(["/tmp/file.txt"]);
       });
-      expect(draft.value).toBe("/tmp/file.txt");
+      await waitFor(() => {
+        expect(draft.value).toBe("/tmp/file.txt");
+      });
       expect(other.value).toBe("");
     },
   );
