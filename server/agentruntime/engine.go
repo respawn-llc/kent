@@ -1095,7 +1095,7 @@ func (e *Engine) ensureLocked() (session.LockedContract, error) {
 			return session.LockedContract{}, err
 		}
 	}
-	mainPrompt, err := e.mainPromptSnapshotFromConfig(lock, e.systemPromptWorkspaceRootLocked(), reloaded)
+	mainPrompt, err := e.mainPromptSnapshotFromConfig(e.systemPromptWorkspaceRootLocked(), reloaded)
 	if err != nil {
 		return session.LockedContract{}, err
 	}
