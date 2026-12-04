@@ -30,7 +30,6 @@ tasks.withType<KotlinJvmCompile>().configureEach {
 
 plugins.withId("com.android.application") {
     val releaseVersion = providers.fileContents(rootProject.layout.projectDirectory.file("../../VERSION")).asText.map(String::trim)
-    val moduleRules = layout.projectDirectory.file("proguard-rules.pro").asFile
     extensions.configure<ApplicationExtension> {
         namespace = moduleNamespace.get()
         compileSdk {
@@ -40,6 +39,7 @@ plugins.withId("com.android.application") {
             applicationId = appID
             minSdk = minimumSdk
             targetSdk = settings.getProperty("ANDROID_TARGET_SDK").toInt()
+            versionCode = settings.getProperty("ANDROID_VERSION_CODE").toInt()
             versionName = releaseVersion.get()
         }
         compileOptions {
@@ -47,16 +47,12 @@ plugins.withId("com.android.application") {
             targetCompatibility = JavaVersion.toVersion(javaTarget)
         }
         buildTypes.named("release") {
-            isMinifyEnabled = true
-            isShrinkResources = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
-            if (moduleRules.isFile) proguardFiles(moduleRules)
+            optimization.enable = true
         }
     }
 }
 
 plugins.withId("com.android.kotlin.multiplatform.library") {
-    val moduleRules = layout.projectDirectory.file("consumer-rules.pro").asFile
     extensions.configure<KotlinMultiplatformExtension> {
         targets.withType<KotlinMultiplatformAndroidLibraryTarget>().configureEach {
             namespace = moduleNamespace.get()
@@ -65,12 +61,6 @@ plugins.withId("com.android.kotlin.multiplatform.library") {
             }
             minSdk = minimumSdk
             compilerOptions.jvmTarget.set(JvmTarget.fromTarget(javaTarget))
-            if (moduleRules.isFile) {
-                optimization.consumerKeepRules.apply {
-                    publish = true
-                    file(moduleRules)
-                }
-            }
         }
         targets.withType<KotlinNativeTarget>().configureEach {
             val minimum = settings.getProperty("IOS_MINIMUM")

@@ -23,6 +23,7 @@ kotlin {
         api(libs.compose.runtime)
         implementation(libs.compose.foundation)
         implementation(libs.compose.material3)
+        implementation(libs.compose.resources)
     }
 
     sourceSets.named("androidHostTest") {
@@ -31,6 +32,11 @@ kotlin {
             runtimeOnly(libs.junit.platform.launcher)
         }
     }
+}
+
+compose.resources {
+    packageOfResClass = "sh.kent.mobile.resources"
+    generateResClass = always
 }
 
 tasks.withType<Test>().configureEach {

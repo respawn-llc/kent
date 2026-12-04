@@ -16,7 +16,9 @@ plugins {
 
 versionCatalogUpdate {
     versionSelector {
-        it.candidate.version.split('.').all { part -> part.isNotEmpty() && part.all(Char::isDigit) }
+        it.candidate.version.split('.', '-', '_').none { part ->
+            part.trimEnd { it.isDigit() }.equals("alpha", ignoreCase = true)
+        }
     }
     keep {
         keepUnusedVersions.set(true)

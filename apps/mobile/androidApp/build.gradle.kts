@@ -12,12 +12,6 @@ plugins {
     id("mobile.android")
 }
 
-android {
-    defaultConfig {
-        versionCode = 1
-    }
-}
-
 fun discoverReleaseSigning(): SigningConfigInfo? {
     val signingFile = rootProject.layout.projectDirectory.file("local.properties").asFile
     val keystore = rootProject.layout.projectDirectory.file("keystore.jks").asFile
