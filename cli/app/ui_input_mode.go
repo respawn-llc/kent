@@ -42,6 +42,7 @@ type uiAskState struct {
 	freeformMode            askFreeformMode
 	chosenApproval          *clientui.ApprovalDecision
 	activeDelivery          *activePromptAnswerDelivery
+	answerAccepted          bool
 	editor                  tuiinput.Editor
 	activeProjection        *activeQuestionProjection
 	inFlightProjection      *questionRenderRequest

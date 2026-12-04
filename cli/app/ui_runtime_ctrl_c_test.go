@@ -275,8 +275,13 @@ func TestRuntimeCtrlCInterruptsRestartedAgentLoopInsteadOfQuitting(t *testing.T)
 
 func TestRuntimeCtrlCExitsWhenInterruptIsPendingForCurrentRun(t *testing.T) {
 	client := &runtimeControlFakeClient{}
-	model := newProjectedClosedUIModel(client)
+	model := newSizedProjectedClosedUIModel(client, 80, 3)
 	model.setRuntimeActivityBusyForTest(true)
+	writer := &shortProgramStatusWriter{err: errors.New("unexpected terminal write")}
+	model.programStatus = &programStatusEmitter{output: newUITerminalOutput(writer)}
+	model.setTurnStatus(uiTurnPresentation{state: uiTurnWorking}, false)
+	model.transientStatus = "existing notice"
+	model.transientStatusKind = uiStatusNoticeError
 
 	_, firstInterrupt := model.inputController().handleRuntimeCtrlC(nil)
 	_ = collectCmdMessages(t, firstInterrupt)
@@ -289,6 +294,10 @@ func TestRuntimeCtrlCExitsWhenInterruptIsPendingForCurrentRun(t *testing.T) {
 	}
 
 	_, secondInterrupt := model.inputController().handleRuntimeCtrlC(nil)
+	_, secondInterrupt = finalizeUIUpdate(model, secondInterrupt)
+	if writer.writes != 0 {
+		t.Fatalf("undersized forced detach attempted %d status writes", writer.writes)
+	}
 	messages := collectCmdMessages(t, secondInterrupt)
 	if len(messages) != 1 {
 		t.Fatalf("second Ctrl+C messages = %d, want one Quit message", len(messages))

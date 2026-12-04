@@ -58,6 +58,7 @@ type programStatusEmitter struct {
 	due      bool
 	semantic bool
 	redrawn  bool
+	fatal    bool
 }
 
 func (e *programStatusEmitter) semanticPromptRedrawn() {
@@ -132,10 +133,7 @@ func (m *uiModel) reconcileTurnBaseline() {
 	if m.exitAction != UIActionNone {
 		return
 	}
-	if m.pendingDormantBaseline && m.turnBaselineSurfaceReady() {
-		m.pendingDormantBaseline = false
-		m.setTurnStatus(uiTurnPresentation{state: uiTurnIdle}, true)
-	} else if m.turnStatus == nil && m.newSessionConnectionReady() && m.nativeOngoingSurfaceActive() && m.inputMode() == uiInputModeMain {
+	if m.turnStatus == nil && m.newSessionConnectionReady() && m.nativeOngoingSurfaceActive() && m.inputMode() == uiInputModeMain {
 		m.setTurnStatus(uiTurnPresentation{state: uiTurnIdle}, false)
 	}
 }
@@ -160,10 +158,13 @@ func (m *uiModel) setTurnStatus(report uiTurnPresentation, semantic bool) {
 
 func (m *uiModel) flushProgramStatus() tea.Cmd {
 	e := m.programStatus
-	fatal := m.forcedLocalExit && m.transientStatusKind == uiStatusNoticeError
-	if e == nil || (!fatal && m.ongoingTranscriptBelowMinimum()) {
+	if e == nil || (!e.fatal && (m.ongoingTranscriptBelowMinimum() ||
+		(m.pendingDormantBaseline && !m.turnBaselineSurfaceReady()))) {
 		return nil
 	}
+	m.pendingDormantBaseline = false
+	fatal := e.fatal
+	e.fatal = false
 	if err := e.flush(m.turnStatus); err != nil {
 		m.programStatus = nil
 		err = fmt.Errorf("program status output failed: %w", err)

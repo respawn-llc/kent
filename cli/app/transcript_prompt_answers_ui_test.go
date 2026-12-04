@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"core/shared/clientui"
 	"core/shared/protoapi"
@@ -104,8 +105,16 @@ func TestAskDeadlineKeepsEditedRetryDraftActionableUntilCanonicalResolution(t *t
 	model = updateUIModel(t, model, askEventMsg{event: model.transcriptPromptEvent(
 		testQuestionPrompt("ask-deadline", "How should I proceed?", "Use the draft", "Stop"),
 	)})
+	var output bytes.Buffer
+	model.programStatus = &programStatusEmitter{output: newUITerminalOutput(&output)}
+	turn := ongoingTestStepID().String()
+	model.applyTurnOverlay(&turn, true, false)
 	model = updateUIModel(t, model, tea.KeyMsg{Type: tea.KeyTab})
 	model = updateUIModel(t, model, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("original")})
+	blocked := "\x1b]7501;state=blocked:app=kent:kind=question\x1b\\"
+	if output.String() != blocked {
+		t.Fatalf("pending Question report = %q", output.String())
+	}
 
 	next, firstDelivery := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	model = next.(*uiModel)
@@ -154,11 +163,16 @@ func TestAskDeadlineKeepsEditedRetryDraftActionableUntilCanonicalResolution(t *t
 		t.Fatal("resubmitting the edited draft did not return a delivery command")
 	}
 	model = updateUIModel(t, model, secondDelivery())
-	if testPromptAnswerDeliveryActive(model) || testActiveAsk(model) != nil {
-		t.Fatal("Skipped delivery did not immediately finish the prompt")
+	if testPromptAnswerDeliveryActive(model) || testActiveAsk(model) == nil {
+		t.Fatal("Skipped delivery did not leave the prompt pending")
 	}
-	if model.activity != uiActivityRunning || model.inputMode() != uiInputModeMain {
-		t.Fatalf("pre-successor completion = activity %d input %q", model.activity, model.inputMode())
+	if output.String() != blocked {
+		t.Fatalf("Skipped response changed terminal status: %q", output.String())
+	}
+	resolveAnsweredTestAskThroughTranscript(t, model)
+	_, _ = finalizeUIUpdate(model, nil)
+	if output.String() != blocked+"\x1b]7501;state=working:app=kent\x1b\\" {
+		t.Fatalf("ordered resolution did not restore working: %q", output.String())
 	}
 	successor := testQuestionPrompt("ask-successor", "Next?", "Continue", "Stop")
 	model = updateUIModel(t, model, askEventMsg{event: model.transcriptPromptEvent(successor)})
@@ -215,11 +229,37 @@ func TestAskRepeatedEnterWhileDeliveryActiveDoesNotSubmitAgain(t *testing.T) {
 	if testPromptAnswerDeliveryActive(model) {
 		t.Fatal("deadline result left the delivery active")
 	}
+
+	resolved := &scriptedAskPromptControl{}
+	model.promptAnswers = newTranscriptPromptAnswerer(ctx, resolved)
+	next, delivery = model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model = runPromptDeliveryCommand(t, next.(*uiModel), delivery)
+	if !model.ask.hasCurrent() || testPromptAnswerDeliveryActive(model) {
+		t.Fatal("Resolved response must end sending and leave ordered prompt state in place")
+	}
+	next, delivery = model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model = next.(*uiModel)
+	if delivery != nil {
+		t.Fatal("repeat submission started another command")
+	}
+	if len(resolved.requests()) != 1 {
+		t.Fatal("repeated submission followed a Resolved response")
+	}
+	next, delivery = model.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	model = runPromptDeliveryCommand(t, next.(*uiModel), delivery)
+	requests := resolved.requests()
+	if len(requests) != 2 || requests[1].GetEntries()[0].GetDeclined() == nil {
+		t.Fatal("Esc did not request prompt cancellation after Resolved")
+	}
+	resolveAnsweredTestAskThroughTranscript(t, model)
+	if model.ask.hasCurrent() {
+		t.Fatal("ordered resolution did not retire the prompt")
+	}
 }
 
 func TestAskCtrlCInterruptsRuntimeWithoutSubmittingPromptCancellation(t *testing.T) {
 	disableTransientStatusClearForTest(t)
-	control := &scriptedAskPromptControl{results: []error{context.DeadlineExceeded}}
+	control := &scriptedAskPromptControl{}
 	runtimeClient := &runtimeControlFakeClient{}
 	model := newProjectedTestUIModel(runtimeClient)
 	model.promptAnswers = newTranscriptPromptAnswerer(context.Background(), control)
@@ -228,6 +268,12 @@ func TestAskCtrlCInterruptsRuntimeWithoutSubmittingPromptCancellation(t *testing
 	model = updateUIModel(t, model, askEventMsg{event: model.transcriptPromptEvent(
 		testQuestionPrompt("ask-interrupt-order", "Proceed?", "Yes", "No"),
 	)})
+	model = updateUIModel(t, model, tea.KeyMsg{Type: tea.KeyDown})
+	next, delivery := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	model = runPromptDeliveryCommand(t, next.(*uiModel), delivery)
+	if !model.ask.hasCurrent() || testPromptAnswerDeliveryActive(model) {
+		t.Fatal("Resolved response must leave the prompt visible without an active delivery")
+	}
 
 	next, interruptCommand := model.askController().handleKey(tea.KeyMsg{Type: tea.KeyCtrlC})
 	model = next.(*uiModel)
@@ -238,8 +284,8 @@ func TestAskCtrlCInterruptsRuntimeWithoutSubmittingPromptCancellation(t *testing
 	if runtimeClient.interruptCalls != 1 {
 		t.Fatalf("runtime interrupt calls = %d, want one", runtimeClient.interruptCalls)
 	}
-	if requests := control.requests(); len(requests) != 0 {
-		t.Fatalf("prompt cancellation requests = %d, want none", len(requests))
+	if requests := control.requests(); len(requests) != 1 {
+		t.Fatalf("prompt requests = %d, want only the original answer", len(requests))
 	}
 }
 
@@ -562,6 +608,7 @@ func TestApprovalCommentaryRetriesAreDeliberateAndKeepToolCallIdentity(t *testin
 			}
 
 			requests := control.requests()
+			resolveAnsweredTestAskThroughTranscript(t, model)
 			if len(requests) != len(wantCommentary) || testActiveAsk(model) != nil {
 				t.Fatalf("requests = %d active=%t, want three completed deliberate submissions", len(requests), testActiveAsk(model) != nil)
 			}

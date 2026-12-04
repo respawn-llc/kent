@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -272,6 +273,13 @@ exited:
 		t.Fatalf("Program Status feed exit = %+v, %v\n%s", capture.ProcessExit, err, capture.Raw)
 	}
 	var decode programstatus.Decoder
+	if scenario == "fatal" {
+		diagnostic := []byte(programStatusFatalDiagnostic + "\n")
+		restored := bytes.ReplaceAll(capture.Raw, []byte("\r\n"), []byte("\n"))
+		if !bytes.HasSuffix(restored, diagnostic) {
+			t.Fatal("PTY exit did not print the full diagnostic after terminal restoration")
+		}
+	}
 	if scenario == "held-repaint" {
 		analysis, err := checkpoint.Analyze(capture)
 		if err != nil {
@@ -280,15 +288,16 @@ exited:
 		notification := slices.IndexFunc(analysis.PhaseEvents, func(event checkpoint.PhaseEvent) bool {
 			return event.Phase == checkpoint.KindScenarioFinalApplied
 		})
-		if notification < 0 {
+		shrink := slices.IndexFunc(analysis.PhaseEvents, func(event checkpoint.PhaseEvent) bool {
+			return event.Phase == checkpoint.KindWindowStart
+		})
+		if shrink < 0 || notification <= shrink {
 			t.Fatal("no unfocused notification was requested at the small size")
 		}
 		var small programstatus.Decoder
-		small.Feed(capture.Raw[:analysis.PhaseEvents[notification].ByteRange.Start])
-		for _, report := range small.Reports {
-			if report.State == "done" || report.State == "error" {
-				t.Fatal("a finish was reported before the notification and enlargement")
-			}
+		small.Feed(capture.Raw[analysis.PhaseEvents[shrink].ByteRange.End:analysis.PhaseEvents[notification].ByteRange.Start])
+		if small.Err != nil || len(small.Reports) != 0 {
+			t.Fatalf("terminal reported status before the notification and enlargement: %+v", small)
 		}
 	}
 	decode.Feed(capture.Raw)
@@ -568,6 +577,13 @@ func (f *programStatusFeedPTY) after(msg tea.Msg, terminal *checkpoint.Writer, m
 				held.feed <- held.hydration
 			} else if value.Height == 3 && !f.resizeRequested {
 				f.resizeRequested = true
+				window, err := checkpoint.NewWindowID(uuid.NewString())
+				if err != nil {
+					panic(err)
+				}
+				if err := terminal.Emit(checkpoint.KindWindowStart, &window); err != nil {
+					panic(err)
+				}
 				for _, finish := range held.finishes {
 					held.feed <- finish
 				}

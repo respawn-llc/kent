@@ -2,6 +2,7 @@ package app
 
 import (
 	"core/shared/clientui"
+	"core/shared/protoapi"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/textutil"
@@ -38,7 +39,8 @@ func (c *sessionRuntimeClient) admitTranscriptMessageState(message *transcriptpb
 		hydration := message.Event.GetHydration()
 		candidate := runtimeTupleFromReadModelUpdate(hydration.RuntimeReadModelUpdate)
 		decision := decideRuntimeTuple(c.mainView.Version, candidate.Version, runtimeTupleIngressHydration)
-		if decision == runtimeTupleIgnore && !runtimeTupleMatchesView(candidate, c.mainView) {
+		if decision == runtimeTupleIgnore && protoapi.ReadModelVersionsEqual(candidate.Version, c.mainView.Version) &&
+			!runtimeActivitiesEqual(candidate.Activity, c.mainView.Activity) {
 			return runtimeTupleMergeResult{}, hydrationRuntimeTupleError(c.mainView, candidate)
 		}
 		if decision == runtimeTupleApply {

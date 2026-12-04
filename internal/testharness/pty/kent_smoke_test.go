@@ -213,6 +213,18 @@ smallFrame:
 	if decoder.Reports[1] != (programstatus.Report{State: "idle", App: "kent"}) {
 		t.Fatalf("ordinary stop reports = %+v", decoder.Reports)
 	}
+	if err := session.Enqueue(driver.SessionCommand{ID: uuid.New(), Kind: driver.SessionCommandWrite, Bytes: []byte("/exit\r")}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-session.Done():
+		capture, err := session.Capture()
+		if err != nil || capture.ProcessExit == nil || capture.ProcessExit.Code != 0 {
+			t.Fatalf("reopened Session did not quit normally: %+v, %v", capture.ProcessExit, err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
 }
 
 func waitForHeldModelRequest(ctx context.Context, environment *memorySmokeEnvironment) error {

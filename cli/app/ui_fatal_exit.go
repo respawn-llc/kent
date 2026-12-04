@@ -24,6 +24,7 @@ func (m *uiModel) exitWithUIError(operatorMessage string) tea.Cmd {
 				state: uiTurnError, message: textutil.OptionalExactString(
 					terminalNotificationSingleLine(boundProgramStatusMessage(operatorMessage))),
 			}, true)
+			m.programStatus.fatal = true
 		}
 		m.exitAction = UIActionExit
 		m.forcedLocalExit = true

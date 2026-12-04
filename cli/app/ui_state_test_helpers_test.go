@@ -168,9 +168,6 @@ func resolveAnsweredTestAskThroughTranscript(t *testing.T, m *uiModel) {
 	if active == nil {
 		t.Fatal("answered ask was resolved before the canonical transcript resolution")
 	}
-	if m.ask.activeDelivery == nil {
-		t.Fatal("answered ask is not awaiting the canonical transcript resolution")
-	}
 	resolved := cloneTranscriptPromptForAsk(active.prompt)
 	resolved.Status = transcriptpb.PromptStatus_PROMPT_STATUS_RESOLVED
 	message := transcriptTestMessage(2, resolved)

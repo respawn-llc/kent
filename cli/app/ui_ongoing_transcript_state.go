@@ -61,7 +61,8 @@ func (m *uiModel) applyPreparedTranscriptState(
 		m.applyTurnFinish(step, event.Previews.finish)
 	case *transcriptpb.Event_RuntimeReadModelUpdate:
 		cmd := m.applyTranscriptRuntimeReadModelUpdate(admission)
-		if admission.project {
+		if admission.view != nil &&
+			runtimeTupleMatchesView(runtimeTupleFromReadModelUpdate(message.Event.GetRuntimeReadModelUpdate()), admission.view) {
 			m.applyTurnActivity(admission.view.GetActivity(), false, false)
 		}
 		return sequenceCmds(cmd, m.missingPromptRehydrationCmd(admission.view.GetSession().GetSessionId()))

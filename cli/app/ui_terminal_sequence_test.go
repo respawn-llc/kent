@@ -41,11 +41,13 @@ func TestProgramStatusFlushKeepsMarkerAcrossCompositeFrameWrites(t *testing.T) {
 		message       *string
 	}{
 		{name: "working repaint", before: uiTurnWorking, want: "working"},
+		{name: "blocked repaint", before: uiTurnBlocked, want: "blocked"},
 		{name: "ready composer", after: uiTurnIdle, want: "idle"},
 		{name: "Stop", before: uiTurnWorking, after: uiTurnIdle, want: "idle", semantic: true},
 		{name: "replacement idle", before: uiTurnIdle, after: uiTurnIdle, want: "idle", semantic: true},
 		{name: "new completion", before: uiTurnDone, after: uiTurnDone, want: "done", semantic: true},
 		{name: "held completion", before: uiTurnDone},
+		{name: "held failure", before: uiTurnError},
 		{name: "bounded UTF-8", after: uiTurnDone, want: "done", message: new("Line one\n" + strings.Repeat("𐍈", 600))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -55,7 +57,11 @@ func TestProgramStatusFlushKeepsMarkerAcrossCompositeFrameWrites(t *testing.T) {
 			emitter := &programStatusEmitter{output: output}
 			m.programStatus = emitter
 			if tc.before != 0 {
-				m.setTurnStatus(uiTurnPresentation{state: tc.before}, false)
+				report := uiTurnPresentation{state: tc.before}
+				if tc.before == uiTurnBlocked {
+					report.kind = new(uiTurnQuestion)
+				}
+				m.setTurnStatus(report, false)
 				finalizeUIUpdate(m, nil)
 				raw.Reset()
 			}
@@ -119,6 +125,18 @@ func TestProgramStatusWriteFailureUsesFatalTerminalErrorPolicy(t *testing.T) {
 			}
 			if _, quit := cmd().(tea.QuitMsg); !quit {
 				t.Fatal("terminal write failure did not request immediate quit")
+			}
+
+			model = sizedTestUIModel(newProjectedStaticUIModel(), 80, 3)
+			writer.writes = 0
+			model.programStatus = &programStatusEmitter{output: newUITerminalOutput(writer)}
+			const diagnostic = "primary fatal diagnostic"
+			_, cmd = finalizeUIUpdate(model, model.exitWithUIError(diagnostic))
+			if cmd == nil || writer.writes != 1 || model.transientStatus != diagnostic {
+				t.Fatalf("fatal status write: writes=%d diagnostic=%q", writer.writes, model.transientStatus)
+			}
+			if _, quit := cmd().(tea.QuitMsg); !quit {
+				t.Fatal("failed fatal status write did not request immediate quit")
 			}
 		})
 	}

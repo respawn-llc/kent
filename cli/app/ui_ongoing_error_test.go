@@ -1,8 +1,10 @@
 package app
 
 import (
+	"bytes"
 	"core/cli/tui/ongoing"
 	"core/shared/client"
+	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/serverapi"
 	"errors"
@@ -135,6 +137,34 @@ func TestDormantTranscriptReconnectReadsMainViewWithoutHydration(t *testing.T) {
 	m.handleRuntimeMainViewRefreshed(runtimeMainViewRefreshedMsg{token: m.runtimeMainViewToken, view: view})
 	if m.runtimeDisconnectStatusVisible() {
 		t.Fatal("successful read must restore reachability without transcript hydration")
+	}
+
+	for _, surface := range []uiSurface{uiSurfaceOngoingTranscript, uiSurfaceAsk} {
+		t.Run(string(surface), func(t *testing.T) {
+			m := newSizedProjectedClosedUIModel(&runtimeControlFakeClient{}, 80, 3, WithUISessionID(detailTestSessionID),
+				WithUIOngoingSurface(ongoing.NewSurface(nil)),
+				withUIOngoingTranscriptController(newNoopOngoingTranscriptController(&ongoingSurfaceSpy{}, ongoingTestFrameProvider)))
+			var output bytes.Buffer
+			m.programStatus = &programStatusEmitter{output: newUITerminalOutput(&output)}
+			_ = m.askController().acceptEvent(m.transcriptPromptEvent(testQuestionPrompt("old", "Old question?", "Yes")))
+			m.activeSurface = surface
+			m.refreshTurnPrompt()
+			view := runtimeTupleTestView(11, &runtimepb.Activity{State: runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE})
+			view.Session.SessionId = detailTestSessionID
+			m = updateUIModel(t, m, runtimeMainViewRefreshedMsg{token: m.runtimeMainViewToken, view: view})
+			if m.ask.hasCurrent() || m.surface() != uiSurfaceOngoingTranscript || m.turnStatus.state != uiTurnIdle {
+				t.Fatal("dormant recovery did not retire the old prompt and restore the idle composer")
+			}
+			if output.Len() != 0 {
+				t.Fatal("dormant recovery emitted a report below the Ongoing minimum")
+			}
+			setTestUITerminalSize(m, 80, 24)
+			m.reconcileTurnBaseline()
+			_ = m.flushProgramStatus()
+			if output.String() != "\x1b]7501;state=idle:app=kent\x1b\\" {
+				t.Fatalf("dormant report after enlargement = %q", output.String())
+			}
+		})
 	}
 }
 

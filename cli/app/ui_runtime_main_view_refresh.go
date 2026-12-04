@@ -84,11 +84,17 @@ func (m *uiModel) handleRuntimeMainViewRefreshed(msg runtimeMainViewRefreshedMsg
 		).view
 	}
 	applyCmd := m.applyRuntimeMainViewState(canonical)
-	m.pendingDormantBaseline = canonical.GetSession().GetSessionId() == m.currentRuntimeSessionID() &&
+	var dormantCmd tea.Cmd
+	if canonical.GetSession().GetSessionId() == m.currentRuntimeSessionID() &&
 		canonical.GetActivity().GetState() == runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE &&
 		runtimeTupleMatchesView(runtimeTupleFromMainView(msg.view), canonical) &&
-		(m.turnStatus == nil || (m.turnStatus.state != uiTurnIdle && m.ongoingTranscript != nil && !m.ongoingTranscript.hydrated))
-	return sequenceCmds(applyCmd, m.applyRuntimeSessionMetadata(canonical.Session), m.drainPendingRuntimeMainViewRefresh())
+		(m.ongoingTranscript == nil || !m.ongoingTranscript.hydrated) &&
+		(m.turnStatus == nil || m.turnStatus.state != uiTurnIdle || m.ask.hasCurrent()) {
+		dormantCmd = m.reconcilePreparedTranscriptPrompts(nil, nil)
+		m.setTurnStatus(uiTurnPresentation{state: uiTurnIdle}, true)
+		m.pendingDormantBaseline = true
+	}
+	return sequenceCmds(applyCmd, dormantCmd, m.applyRuntimeSessionMetadata(canonical.Session), m.drainPendingRuntimeMainViewRefresh())
 }
 
 func (m *uiModel) applyRuntimeSessionMetadata(session *runtimepb.SessionView) tea.Cmd {
