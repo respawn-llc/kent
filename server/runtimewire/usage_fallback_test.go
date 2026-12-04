@@ -155,28 +155,34 @@ func TestUsageFallbackReviewerPreparationFailureKeepsBinding(t *testing.T) {
 
 func testUsageFallbackReviewer(t *testing.T, explicit, unavailable, preparationFailure bool) {
 	healthy, err := blackbox.StartResponsesStub([]blackbox.RequiredOperation{
-		{ID: uuid.New(), Route: blackbox.RouteResponses, Outcome: blackbox.OutcomeStream, Output: textutil.Value("done"), ResponsePhase: blackbox.NewResponsePhase(blackbox.ResponsePhaseFinal)},
 		{ID: uuid.New(), Route: blackbox.RouteResponses, Outcome: blackbox.OutcomeStream, Output: textutil.Value(`{"suggestions":[]}`), ResponsePhase: blackbox.NewResponsePhase(blackbox.ResponsePhaseFinal)},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = healthy.Stop() })
-	target, err := url.Parse(healthy.URL())
-	if err != nil {
-		t.Fatal(err)
-	}
-	proxy := httputil.NewSingleHostReverseProxy(target)
 	var calls atomic.Int32
 	fault := usageExhaustionFixture(t)
 	a := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if calls.Add(1) == 2 {
+		calls.Add(1)
+		var request struct {
+			Text struct {
+				Format *struct {
+					Type string `json:"type"`
+				} `json:"format"`
+			} `json:"text"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&request); err != nil {
+			http.Error(w, "invalid fixture request", http.StatusBadRequest)
+			return
+		}
+		if request.Text.Format != nil && request.Text.Format.Type == "json_schema" {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusTooManyRequests)
 			_, _ = w.Write(fault)
 			return
 		}
-		proxy.ServeHTTP(w, req)
+		blackbox.WriteCompletedResponseStream(w, "done", 1, 1)
 	}))
 	t.Cleanup(a.Close)
 	reviewer := config.ReviewerSettings{Frequency: "all", Model: "operator-alias"}
@@ -216,12 +222,12 @@ func testUsageFallbackReviewer(t *testing.T, explicit, unavailable, preparationF
 		case <-tick.C:
 		}
 	}
-	wantID, wantRequests := config.ConnectionID("b"), 2
+	wantID, wantRequests := config.ConnectionID("b"), 1
 	if explicit || preparationFailure {
-		wantID, wantRequests = "a", 1
+		wantID, wantRequests = "a", 0
 	}
 	if unavailable {
-		wantRequests = 1
+		wantRequests = 0
 	}
 	if got := store.Meta().ConnectionID; got == nil || *got != wantID {
 		_ = wiring.Engine.WithTranscriptHydrationSnapshot(func(value runtime.TranscriptHydrationSnapshot) error {

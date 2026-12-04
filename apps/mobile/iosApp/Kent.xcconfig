@@ -1,0 +1,20 @@
+#include "../build.properties"
+#include? "../build/ReleaseVersion.xcconfig"
+
+PRODUCT_BUNDLE_IDENTIFIER = $(APP_ID)
+IPHONEOS_DEPLOYMENT_TARGET = $(IOS_MINIMUM)
+PRODUCT_NAME = $(TARGET_NAME)
+SDKROOT = iphoneos
+SUPPORTED_PLATFORMS = iphoneos iphonesimulator
+TARGETED_DEVICE_FAMILY = 1,2
+GENERATE_INFOPLIST_FILE = YES
+INFOPLIST_FILE = Info.plist
+INFOPLIST_KEY_UILaunchScreen_Generation = YES
+ASSETCATALOG_COMPILER_APPICON_NAME = Kent
+CURRENT_PROJECT_VERSION = 1
+CODE_SIGN_STYLE = Automatic
+ENABLE_USER_SCRIPT_SANDBOXING = NO
+ALWAYS_SEARCH_USER_PATHS = NO
+FRAMEWORK_SEARCH_PATHS = $(inherited) "$(SRCROOT)/../shared/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)"
+OTHER_LDFLAGS = $(inherited) -framework KentShared
+LD_RUNPATH_SEARCH_PATHS = $(inherited) @executable_path/Frameworks
