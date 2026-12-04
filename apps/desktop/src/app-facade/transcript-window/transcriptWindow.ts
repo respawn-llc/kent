@@ -364,7 +364,7 @@ export class TranscriptWindow {
     const older = input.request.direction === "older";
     const trimEdge = older ? "newer" : "older";
     const retained = trimOutsideViewport(segments, trimEdge, viewport);
-    if (retained.length >= residentPageLimit && viewport?.fits !== true) {
+    if (retained.length >= residentPageLimit && viewport?.edges[input.request.direction] !== true) {
       this.state = {
         ...this.state,
         pending: null,

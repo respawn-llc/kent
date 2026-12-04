@@ -88,18 +88,21 @@ export function resolveLoadMore({
 }
 
 export function resolvePreviousLoadEdge<TItem>({
+  exactEdge,
   getItemKey,
   itemStartIndex,
   items,
   previousLoadItemKey,
   visibleIndexes,
 }: Readonly<{
+  exactEdge?: boolean | undefined;
   getItemKey: (item: TItem) => string;
   itemStartIndex: number;
   items: readonly TItem[];
   previousLoadItemKey: string | undefined;
   visibleIndexes: readonly number[];
 }>): boolean {
+  if (exactEdge !== undefined) return exactEdge;
   const firstVisibleIndex = visibleIndexes[0];
   if (previousLoadItemKey === undefined) {
     return firstVisibleIndex !== undefined && firstVisibleIndex <= itemStartIndex;
@@ -117,7 +120,9 @@ export function resolveNextLoadEdge(
   itemStartIndex: number,
   itemCount: number,
   visibleIndexes: readonly number[],
+  exactEdge?: boolean,
 ): boolean {
+  if (exactEdge !== undefined) return exactEdge;
   const lastVisibleIndex = visibleIndexes.at(-1);
   const lastDataIndex = itemStartIndex + itemCount - 1;
   return lastVisibleIndex !== undefined && lastVisibleIndex >= lastDataIndex;

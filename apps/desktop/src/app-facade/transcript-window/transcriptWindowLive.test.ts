@@ -310,7 +310,11 @@ describe("transcript live membership and compaction", () => {
       request: visit(window, "older"),
       page: page([row(10)], null, 200),
     });
-    window.dispatch({ kind: "history-viewport", fits: false, rows: [row(10), row(20)] });
+    window.dispatch({
+      kind: "history-viewport",
+      edges: { older: false, newer: false },
+      rows: [row(10), row(20)],
+    });
     expect(sequences(window)).toEqual([10, 20]);
     const historical = window.snapshot.items;
     window.dispatch({
@@ -448,7 +452,11 @@ describe("transcript live membership and compaction", () => {
 
     expect(sequences(window)).toEqual([20, 30, 50]);
     expect(window.snapshot.items.slice(0, 2).map((item) => item.key)).toEqual(keys);
-    window.dispatch({ kind: "history-viewport", fits: false, rows: [row(30), row(50)] });
+    window.dispatch({
+      kind: "history-viewport",
+      edges: { older: false, newer: false },
+      rows: [row(30), row(50)],
+    });
     expect(sequences(window)).toEqual([30, 50]);
     expect(window.snapshot.newer.cursor).toBeNull();
     window.dispatch({ kind: "page-success", request: visit(window, "older"), page: older });
@@ -471,7 +479,11 @@ describe("transcript live membership and compaction", () => {
       request: visit(window, "older"),
       page: page([row(10)], 100, 200),
     });
-    window.dispatch({ kind: "history-viewport", fits: false, rows: [row(10), row(20)] });
+    window.dispatch({
+      kind: "history-viewport",
+      edges: { older: false, newer: false },
+      rows: [row(10), row(20)],
+    });
     const failed = visit(window, "older");
     const error = new Error("Read failed");
     window.dispatch({ kind: "page-failure", request: failed, error });
@@ -514,7 +526,11 @@ describe("transcript live membership and compaction", () => {
       request: visit(window, "older"),
       page: page([row(10)], 100, 200),
     });
-    window.dispatch({ kind: "history-viewport", fits: false, rows: [row(10), row(20)] });
+    window.dispatch({
+      kind: "history-viewport",
+      edges: { older: false, newer: false },
+      rows: [row(10), row(20)],
+    });
     window.dispatch({ kind: "runtime-activity", activity: compacting });
     window.dispatch({ kind: "compaction-status", status: started });
     window.dispatch({ kind: "committed-row", row: row(50) });

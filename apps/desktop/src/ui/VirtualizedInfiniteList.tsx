@@ -25,6 +25,7 @@ import {
 import {
   pinnedVirtualRangeExtractor,
   useViewportItems,
+  type ViewportEdges,
   virtualizedVisibleIndexes,
   resolveVirtualizedFlowBlock,
 } from "./virtualizedPinnedRange";
@@ -101,7 +102,7 @@ export type VirtualizedInfiniteListProps<TItem> = Readonly<{
   pinnedItemKeys?: ReadonlySet<string> | undefined;
   stickyItemKeys?: ReadonlySet<string> | undefined;
   visibilityTriggers?: readonly VirtualizedItemVisibilityTrigger[] | undefined;
-  onViewportItems?: ((items: readonly TItem[], fits: boolean) => void) | undefined;
+  onViewportItems?: ((items: readonly TItem[], edges: ViewportEdges) => void) | undefined;
   pixelOffsetRequest?: VirtualizedPixelOffsetRequest | undefined;
   orientation?: "vertical" | "horizontal" | undefined;
   endAnchoring?: VirtualizedEndAnchoring | undefined;
@@ -291,7 +292,7 @@ function VirtualizedInfiniteListContent<TItem>({
   const virtualItems = virtualizer.getVirtualItems();
   const flowBlock = resolveVirtualizedFlowBlock(virtualItems, virtualizer.range, flowLayout);
   const visibleIndexes = virtualizedVisibleIndexes(virtualizer);
-  useViewportItems(onViewportItems, items, itemStartIndex, virtualizer);
+  const viewportEdges = useViewportItems(onViewportItems, items, itemStartIndex, virtualizer);
 
   useEffect(() => {
     if (initialScrollKey === undefined) {
@@ -363,6 +364,7 @@ function VirtualizedInfiniteListContent<TItem>({
       items,
       previousLoadItemKey,
       visibleIndexes,
+      exactEdge: viewportEdges.older,
     }),
     hasNextPage: historyDirection.older,
     isFetchingNextPage: isFetchingPreviousPage,
@@ -382,7 +384,7 @@ function VirtualizedInfiniteListContent<TItem>({
   });
 
   useVirtualizedLoadMore({
-    atEdge: resolveNextLoadEdge(itemStartIndex, items.length, visibleIndexes),
+    atEdge: resolveNextLoadEdge(itemStartIndex, items.length, visibleIndexes, viewportEdges.newer),
     hasNextPage: historyDirection.newer,
     isFetchingNextPage,
     lastLoadMoreKeyRef,

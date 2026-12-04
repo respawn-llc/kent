@@ -123,7 +123,11 @@ it.each(["wheel", "touch", "PageDown", "End", "ArrowDown", " "])(
       request: visit(transcript, "older"),
       page: page([row(10)], null, 200),
     });
-    transcript.dispatch({ kind: "history-viewport", fits: false, rows: [row(10), row(20)] });
+    transcript.dispatch({
+      kind: "history-viewport",
+      edges: { older: false, newer: false },
+      rows: [row(10), row(20)],
+    });
     const onInput = vi.fn();
     const view = render(
       <TranscriptWindowView
@@ -247,13 +251,13 @@ it.each(["older", "newer"] as const)(
       page: page(rows(201), 200, 250),
     });
     if (direction === "newer") {
-      window.dispatch({ kind: "history-viewport", fits: false, rows: rows(201) });
+      window.dispatch({ kind: "history-viewport", edges: { older: false, newer: false }, rows: rows(201) });
       window.dispatch({
         kind: "page-success",
         request: visit(window, "older"),
         page: page(rows(101), null, 200),
       });
-      window.dispatch({ kind: "history-viewport", fits: false, rows: rows(101) });
+      window.dispatch({ kind: "history-viewport", edges: { older: false, newer: false }, rows: rows(101) });
     }
     const onInput = vi.fn(
       (input: Parameters<React.ComponentProps<typeof TranscriptWindowView>["onInput"]>[0]) => {
@@ -434,7 +438,11 @@ it.each(["following", "reading", "historical-end"])(
           view.rerender(content());
         }
         await act(async () => {
-          host.dispatch({ kind: "history-viewport", fits: false, rows: [row(100), row(101)] });
+          host.dispatch({
+            kind: "history-viewport",
+            edges: { older: false, newer: false },
+            rows: [row(100), row(101)],
+          });
         });
         view.rerender(content());
         expect(host.snapshot.newer.cursor).not.toBeNull();
@@ -683,7 +691,7 @@ it("retains the live renderer across historical page eviction without showing it
     const list = screen.getByRole("list");
     list.scrollTop = 0;
     fireEvent.scroll(list);
-    window.dispatch({ kind: "history-viewport", fits: false, rows: [row(1)] });
+    window.dispatch({ kind: "history-viewport", edges: { older: false, newer: false }, rows: [row(1)] });
     renderSnapshot();
     expect(window.snapshot.showsLive).toBe(false);
     expect(screen.getByTestId("live-response")).toBe(bubble);

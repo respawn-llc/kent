@@ -88,9 +88,11 @@ export function TranscriptWindowView({
   const items = useReasoningDisplayGroups(sourceItems);
   const entering = useArrivals(items, presentationUpdate, localMessages);
   const emitInput = useStableCallback(onInput);
-  const observeViewport = useStableCallback((visible: readonly ViewItem[], fits: boolean) => {
-    emitInput({ kind: "history-viewport", rows: visible.flatMap(visibleCommittedRows), fits });
-  });
+  const observeViewport = useStableCallback(
+    (visible: readonly ViewItem[], edges: Readonly<Record<TranscriptDirection, boolean>>) => {
+      emitInput({ kind: "history-viewport", rows: visible.flatMap(visibleCommittedRows), edges });
+    },
+  );
   const edges = windowEdges(snapshot);
   const { olderAvailable, newerAvailable, older, newer, opening, thinkingStatus } = edges;
   const olderPage = transcriptPagination(older);
