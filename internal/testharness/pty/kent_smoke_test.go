@@ -173,8 +173,7 @@ smallFrame:
 	waitProgramStatusReports(t, session, environment, &decoder, 4)
 	close(failed)
 	waitProgramStatusReports(t, session, environment, &decoder, 5)
-	if decoder.Reports[3].State != "working" || decoder.Reports[4].State != "error" ||
-		decoder.Reports[4].Message == nil || !strings.Contains(*decoder.Reports[4].Message, "400") {
+	if decoder.Reports[3].State != "working" || decoder.Reports[4] != (programstatus.Report{State: "error", App: "kent"}) {
 		t.Fatalf("provider failure reports = %+v", decoder.Reports)
 	}
 	submit(stopProbe)
