@@ -25,18 +25,15 @@ func (e *Engine) buildSystemPromptSnapshotForRoot(locked session.LockedContract,
 	if len(enabledTools) == 0 && !locked.HasEnabledTools {
 		enabledTools = e.cfg.EnabledTools
 	}
-	return e.buildSystemPromptSnapshotFromConfig(locked, workspaceRoot, systemPromptSnapshotOptions{
+	includeToolPreambles := e.toolPreamblesEnabled(locked.ToolPreambles == nil || *locked.ToolPreambles)
+	return e.buildSystemPromptSnapshotFromConfig(includeToolPreambles, workspaceRoot, systemPromptSnapshotOptions{
 		WorkspaceRoot:    workspaceRoot,
 		GlobalConfigDir:  e.cfg.GlobalConfigDir,
 		SystemPromptFile: e.cfg.SystemPromptFile,
 	}, enabledTools)
 }
 
-func (e *Engine) buildSystemPromptSnapshotFromConfig(locked session.LockedContract, workspaceRoot string, opts systemPromptSnapshotOptions, enabledTools []toolspec.ID) (string, error) {
-	includeToolPreambles := true
-	if locked.ToolPreambles != nil {
-		includeToolPreambles = *locked.ToolPreambles
-	}
+func (e *Engine) buildSystemPromptSnapshotFromConfig(includeToolPreambles bool, workspaceRoot string, opts systemPromptSnapshotOptions, enabledTools []toolspec.ID) (string, error) {
 	args := prompts.SystemPromptTemplateArgs{
 		EstimatedToolCallsForContext: config.EstimatedToolCallsForContextWindow(int(e.contextPolicy.ContextWindowTokens), e.cfg.EffectiveContextWindowPercent),
 		EditingToolName:              editingToolName(enabledTools),
@@ -53,7 +50,7 @@ func (e *Engine) buildSystemPromptSnapshotFromConfig(locked session.LockedContra
 		}
 		return rendered, nil
 	}
-	return prompts.WithToolPreambles(prompts.BaseSystemPrompt(args), includeToolPreambles), nil
+	return prompts.BaseSystemPrompt(args, includeToolPreambles), nil
 }
 
 func editingToolName(enabled []toolspec.ID) string {
