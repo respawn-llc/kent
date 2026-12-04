@@ -28,13 +28,18 @@ export function useViewportItems<TItem>(
   const start = range?.startIndex;
   const end = range?.endIndex;
   const { older, newer } = measureViewportEdges(virtualizer);
+  const visible = start !== undefined && end !== undefined && end >= first;
+  const observed = visible || items.length === 0;
   useEffect(() => {
-    if (onViewportItems === undefined || start === undefined || end === undefined || end < first) return;
-    onViewportItems(items.slice(Math.max(0, start - first), end - first + 1), { older, newer });
-  }, [onViewportItems, items, first, start, end, older, newer]);
+    if (onViewportItems === undefined || !observed) return;
+    onViewportItems(visible ? items.slice(Math.max(0, start - first), end - first + 1) : [], {
+      older,
+      newer,
+    });
+  }, [onViewportItems, items, first, start, end, older, newer, observed, visible]);
   return {
-    older: onViewportItems === undefined ? undefined : older,
-    newer: onViewportItems === undefined ? undefined : newer,
+    older: onViewportItems === undefined ? undefined : observed && older,
+    newer: onViewportItems === undefined ? undefined : observed && newer,
   };
 }
 
