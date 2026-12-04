@@ -1,4 +1,25 @@
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
+
+export function useHistoryPagingDirection(enabled: boolean, hasOlder: boolean, hasNewer: boolean) {
+  const [direction, setDirection] = useState<"older" | "newer">("older");
+  const touchY = useRef<number | null>(null);
+  const move = (delta: number) => {
+    if (enabled && delta !== 0) setDirection(delta < 0 ? "older" : "newer");
+  };
+  return {
+    older: hasOlder && (!enabled || direction === "older"),
+    newer: hasNewer && (!enabled || direction === "newer"),
+    wheel: move,
+    touchStart: (y: number | undefined) => {
+      touchY.current = y ?? null;
+    },
+    touchMove: (y: number | undefined) => {
+      if (y === undefined || touchY.current === null) return;
+      move(touchY.current - y);
+      touchY.current = y;
+    },
+  };
+}
 
 export type LoadMoreDecision = Readonly<{
   shouldLoad: boolean;

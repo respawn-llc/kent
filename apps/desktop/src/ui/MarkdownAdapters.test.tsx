@@ -87,6 +87,28 @@ describe("Markdown adapters", () => {
     });
   });
 
+  it.each(["`", "~"])("does not flash a partial %s closing fence as code", async (marker) => {
+    const fence = marker.repeat(3);
+    const code = "const value = 1;";
+    const source = `${fence}text\n${code}\n`;
+    const view = render(<StreamingMarkdown value={`${source}${marker}`} />);
+    await waitFor(() => {
+      expect(codeText(view).map((text) => text.trimEnd())).toEqual([code]);
+    });
+    view.rerender(<StreamingMarkdown value={`${source}${marker.repeat(2)} continues`} />);
+    await waitFor(() => {
+      expect(codeText(view).map((text) => text.trimEnd())).toEqual([`${code}${marker.repeat(2)} continues`]);
+    });
+    view.rerender(<StreamingMarkdown value={`${source}${marker}\n${fence}`} />);
+    await waitFor(() => {
+      expect(codeText(view).map((text) => text.trimEnd())).toEqual([`${code}${marker}`]);
+    });
+    view.rerender(<StaticMarkdown value={`${source}${marker}`} />);
+    await waitFor(() => {
+      expect(codeText(view).map((text) => text.trimEnd())).toEqual([`${code}${marker}`]);
+    });
+  });
+
   it("sanitizes HTML and blocks hostile links", async () => {
     render(
       <TestAppProviders services={createTestServices([])}>

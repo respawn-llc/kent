@@ -52,7 +52,9 @@ export function ChatTranscriptContent({
       localMessages={localMessages}
       slots={{
         user: (item) => <ChatUserMessage item={item} neighbors={neighbors.get(item.key)} edit={edit} />,
-        assistant: (item) => <ChatAssistantMessage item={item} neighbors={neighbors.get(item.key)} />,
+        assistant: (item, enter) => (
+          <ChatAssistantMessage item={item} enter={enter} neighbors={neighbors.get(item.key)} />
+        ),
         tool: (item) => {
           if (target === null) throw new Error("Transcript tool requires a Session.");
           return <Tool item={item} target={target} effectiveWorkdir={effectiveWorkdir} />;

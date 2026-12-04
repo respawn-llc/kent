@@ -23,7 +23,7 @@ export type Segment = Pick<
   ChatTranscriptPage,
   "entries" | "olderCursor" | "hasMoreAbove" | "newerCursor" | "hasMoreBelow"
 >;
-export type ResidentSegments = readonly [] | readonly [Segment] | readonly [Segment, Segment];
+export type ResidentSegments = readonly Segment[];
 export type TranscriptDirection = "older" | "newer";
 /** Reducer-owned edge admission, independent of the physical request and resident membership. */
 export type TranscriptPageRequest = Readonly<{
@@ -36,6 +36,8 @@ export type TranscriptWindowInput =
   | Readonly<{ kind: "live-fact"; fact: TranscriptLiveFact }>
   | Readonly<{ kind: "runtime-activity"; activity: RuntimeActivity }>
   | Readonly<{ kind: "compaction-status"; status: CompactionStatus }>
+  | Readonly<{ kind: "tail-following"; following: boolean }>
+  | Readonly<{ kind: "history-viewport"; rows: readonly CommittedRow[] }>
   | Readonly<{ kind: "opening-success"; permit: symbol; page: ChatTranscriptPage }>
   | Readonly<{ kind: "opening-failure"; permit: symbol; error: Error }>
   | Readonly<{
@@ -58,6 +60,7 @@ export type TranscriptBoundary =
   | Readonly<{ kind: "loading"; cursor: number }>
   | Readonly<{ kind: "error"; cursor: number; error: Error }>;
 export type TranscriptWindowSnapshot = Readonly<{
+  canTrimHistory?: boolean;
   showsLive: boolean;
   thinkingStatus: ThinkingStatusPresentation | null;
   items: readonly TranscriptRenderItem[];
@@ -71,6 +74,7 @@ export type ThinkingStatusPresentation =
   | Readonly<{ kind: "text"; text: string }>;
 export type TranscriptWindowEffect =
   | Readonly<{ kind: "hydration-replaced" }>
+  | Readonly<{ kind: "compaction-appended" }>
   | Readonly<{ kind: "scratch-rehydration" }>
   | Readonly<{ kind: "page-request"; request: TranscriptPageRequest }>
   | Readonly<{ kind: "opening-page-request"; permit: symbol }>

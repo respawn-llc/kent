@@ -26,6 +26,8 @@ async function history() {
         owner.snapshot.transcript.older.kind === "idle" && owner.snapshot.transcript.older.cursor === cursor,
     );
   }
+  owner.transcript.dispatch({ kind: "history-viewport", rows: [row(10), row(20)] });
+  await waitForSnapshot(owner, () => owner.snapshot.transcript.newer.cursor === 300);
   const onReady = vi.fn();
   const onError = vi.fn();
   const jumpInput = { onReady, onError };
@@ -102,6 +104,8 @@ it("starts another independent newest read after hydration fulfills a still-unre
       expect(view.owner.snapshot.transcript.older).toEqual({ kind: "idle", cursor });
     });
   }
+  view.owner.transcript.dispatch({ kind: "history-viewport", rows: [row(30), row(40)] });
+  await waitForSnapshot(view.owner, () => view.owner.snapshot.transcript.newer.cursor === 500);
   view.jump();
   await waitFor(() => {
     expect(view.onReady).toHaveBeenCalledTimes(2);

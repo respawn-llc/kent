@@ -183,16 +183,17 @@
 
 - Transcript history uses server-authoritative infinite scroll. The desktop never loads or holds the complete transcript.
 - While an assistant response is streaming, scrolling away and back must not recreate its rendered bubble. Returning to the response must not restart animations for already received text or shrink and regrow the bubble solely because it returned into view. After the response commits, ordinary transcript virtualization applies.
+- During streaming at a fixed Chat width, the assistant bubble must animate width and height growth as needed to fit the message. Bubble growth and text rendering must not restart one another's animations. Reduced motion must apply growth immediately.
 - Bounded transcript pages, hydration, and live committed delivery carry the same committed time from its Session event on eligible user and assistant message rows. They do not derive, look up, sort by, or reconcile through time.
 - A Session event without committed time must be readable. Kent must not synthesize its missing time.
 - Every eligible message event written by Kent includes committed time. Kent must not change earlier events. Committed time is optional in persisted and wire contracts.
 - Clients and servers must use matching protocol versions. Kent provides no timestamp capability negotiation or fallback.
-- The visible transcript holds the newest segment and at most one adjacent segment. Loading an adjacent segment occurs at that transcript edge without replacing visible content or the viewport. On failure, only that boundary row changes to an actionable Retry for the same opaque cursor. At the oldest edge, no start-of-session marker is shown.
+- The transcript holds up to three adjacent segments. The third segment lets the reader cross a history boundary while keeping the previous content in view. Once the reader has passed the segment opposite the direction of travel, Chat can discard it. Loading an adjacent segment occurs at that transcript edge without replacing visible content or the viewport. On failure, only that boundary row changes to an actionable Retry for the same opaque cursor. At the oldest edge, no start-of-session marker is shown.
 - Transcript hydration contains one bounded newest segment and its authoritative older-history boundary. When older history exists, that boundary contains the opaque cursor required to load it.
 - Committed live rows must be available when the operator browses an older segment.
 - While compaction is active, rows committed during that compaction must be outside the visible transcript. If compaction ends without successful replacement, those rows enter the transcript in committed order.
-- Successful compaction must install the bounded transcript once through authoritative hydration. An observation failure must not discard committed content or change the operator's loaded-history position.
-- Each admitted history page settles independently from its latest completed server projection, including while compaction is active. Successful compaction must not alter settled page boundaries before authoritative hydration supplies other boundaries.
+- Successful live compaction adds a new page at the end of the transcript. Keep the pages being read and their viewport position. At the live end, append the new page and keep following; when reading older pages, load the new page as the operator scrolls toward it. An observation failure must not discard committed content or change the operator's loaded-history position.
+- Each admitted history page settles independently from its latest completed server projection, including while compaction is active. Compaction changes the history boundary only when the server supplies the new cursor.
 - Every Chat entry opens at the newest transcript content and composer, never at a specific message, Question, Approval, tool, or workflow event. Reopening a Chat begins at the newest content. Chat has no durable read state or saved scroll position.
 - When the operator has scrolled away from the tail, incoming content must not change the viewport. A `Jump to latest` control appears when a newer server segment exists or when the viewport is more than 80px from the end of the loaded newest segment. The control has no unseen count. When the newest segment is not loaded, activating the control fetches it in one request without walking intermediate segments.
 - Chat must hide its transcript scrollbar. Chat must use native wheel, trackpad, and touch scrolling.
@@ -241,7 +242,8 @@
 - The composer must use 8px inner padding.
 - Composer chips must have transparent backgrounds and borders at rest and show a subtle background highlight on hover. Their text and icons must use semantic colors.
 - Composer control icons and loading indicators must have optically balanced sizes. The Processes chip must use a terminal icon. The Goal chip must use a literal goal icon rather than a target.
-- New message, tool, and notice rows must enter with a bottom-up fade and slide. Their height must expand with ease-out motion so existing content moves smoothly. User-message delivery must follow the shared-text motion contract below.
+- New user message, tool, and notice rows must enter with a bottom-up fade and slide. Their height must expand with ease-out motion so existing content moves smoothly. User-message delivery must follow the shared-text motion contract below.
+- A new assistant bubble must expand from its lower-left corner and settle with a small rebound. Its text must fade into focus and stay clipped inside the bubble as it streams. Reduced motion must show the bubble and its text immediately.
 
 - When text moves from the composer or a Pending Work row into a message bubble, it must travel continuously along the full straight line between source and destination, including the first message near the top of Chat.
 - Text must visibly morph into its destination presentation before blurring during movement. Each text transition must use ease-in-out motion and take 350 milliseconds regardless of distance.

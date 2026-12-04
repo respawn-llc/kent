@@ -568,7 +568,12 @@ describe("mounted Chat Runtime owner", () => {
       retry.onOpen?.();
     });
     await act(async () => {
-      retry.onEvent({ sequence: 1, kind: "hydration", payload: hydrationWithCursor(29) });
+      const payload = hydrationWithCursor(29);
+      retry.onEvent({
+        sequence: 1,
+        kind: "hydration",
+        payload: { ...payload, SessionStatus: { ...payload.SessionStatus, CompactionCount: 1 } },
+      });
     });
     expect(owner.snapshot.transcript.older).toEqual({ kind: "idle", cursor: 29 });
     replacementPage.resolve(transcriptPage(null));

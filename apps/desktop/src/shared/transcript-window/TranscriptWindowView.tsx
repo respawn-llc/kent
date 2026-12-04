@@ -18,7 +18,10 @@ import type {
 } from "@/app-facade";
 import "./transcriptWindow.css";
 
-type TranscriptWindowViewInput = Extract<TranscriptWindowInput, { kind: "edge-visit" | "retry" }>;
+type TranscriptWindowViewInput = Extract<
+  TranscriptWindowInput,
+  { kind: "edge-visit" | "retry" | "history-viewport" }
+>;
 
 export type TranscriptWindowViewProps = Readonly<{
   snapshot: TranscriptWindowSnapshot | null;
@@ -28,6 +31,7 @@ export type TranscriptWindowViewProps = Readonly<{
   retryLabel: string;
   boundaryErrorMessage: (error: Error) => string;
   onInput: (input: TranscriptWindowViewInput) => void;
+  onTailFollowingChange?: ((following: boolean) => void) | undefined;
   presentationUpdate?: ChatTranscriptPresentationUpdate | undefined;
   scrollRequest?: symbol | null | undefined;
   bottomInset?: number | undefined;
@@ -71,6 +75,7 @@ export function TranscriptWindowView({
   retryLabel,
   boundaryErrorMessage,
   onInput,
+  onTailFollowingChange,
   presentationUpdate,
   scrollRequest,
   overlay,
@@ -78,10 +83,14 @@ export function TranscriptWindowView({
   tailFailure,
 }: TranscriptWindowViewProps) {
   const [atEnd, setAtEnd] = useState(false);
+  const [atTail, setAtTail] = useState(false);
   const sourceItems = transcriptViewItems(snapshot, tailFailure !== undefined, localMessages);
   const items = useReasoningDisplayGroups(sourceItems);
   const entering = useArrivals(items, presentationUpdate, localMessages);
   const emitInput = useStableCallback(onInput);
+  const observeViewport = useStableCallback((visible: readonly ViewItem[]) => {
+    emitInput({ kind: "history-viewport", rows: visible.flatMap(visibleCommittedRows) });
+  });
   const edges = windowEdges(snapshot);
   const { olderAvailable, newerAvailable, older, newer, opening, thinkingStatus } = edges;
   const olderPage = transcriptPagination(older);
@@ -95,11 +104,18 @@ export function TranscriptWindowView({
       bottomInset,
       newerAvailable,
       localMessages,
+      assistantArrived: items.some((item) => item.kind === "assistant" && entering.has(item.key)),
     },
     following,
+    atTail && !newerAvailable,
   );
   const visit = useStableCallback((direction: TranscriptDirection) => {
-    emitInput({ kind: "edge-visit", direction, older: olderAvailable, newer: newerAvailable });
+    emitInput({
+      kind: "edge-visit",
+      direction,
+      older: direction === "older" && olderAvailable,
+      newer: direction === "newer" && newerAvailable,
+    });
   });
   const previousBoundary = transcriptBoundary(
     older,
@@ -127,6 +143,10 @@ export function TranscriptWindowView({
           threshold: 80,
           scrollRequest: nativeRequest,
           onEndChange: setAtEnd,
+          onTailFollowingChange: (atTail) => {
+            setAtTail(atTail);
+            onTailFollowingChange?.(atTail);
+          },
         }}
         estimateSize={estimateSize}
         paddingEnd={bottomInset}
@@ -138,6 +158,7 @@ export function TranscriptWindowView({
         isFetchingNextPage={newerPage.fetching}
         isFetchingPreviousPage={olderPage.fetching}
         items={items}
+        onViewportItems={snapshot?.canTrimHistory ? observeViewport : undefined}
         pinnedItemKeys={pinnedItemKeys}
         loadMoreKey={newerPage.key}
         nextBoundary={nextBoundary}
@@ -149,20 +170,33 @@ export function TranscriptWindowView({
         }}
         previousBoundary={previousBoundary}
         previousLoadKey={olderPage.key}
-        renderItem={(item) => (
-          <AnimatedReveal className={transcriptContentClassName} enter={entering.has(presentationKey(item))}>
-            <ViewItemContent
-              item={item}
-              tailFailure={tailFailure}
-              slots={slots}
-              thinkingStatus={thinkingStatus}
-            />
-          </AnimatedReveal>
-        )}
+        renderItem={(item) => {
+          const enter = entering.has(presentationKey(item));
+          if (item.kind === "assistant") {
+            return <div className={transcriptContentClassName}>{slots.assistant(item, enter)}</div>;
+          }
+          return (
+            <AnimatedReveal className={transcriptContentClassName} enter={enter}>
+              <ViewItemContent
+                item={item}
+                tailFailure={tailFailure}
+                slots={slots}
+                thinkingStatus={thinkingStatus}
+              />
+            </AnimatedReveal>
+          );
+        }}
       />
       {overlay?.(following)}
     </div>
   );
+}
+
+function visibleCommittedRows(
+  item: ViewItem | ReasoningMembers["members"][number],
+): Extract<TranscriptRenderItem, { state: "committed" }>["row"][] {
+  if (item.kind === "reasoning_group") return item.members.flatMap(visibleCommittedRows);
+  return "row" in item ? [item.row] : [];
 }
 
 function windowEdges(snapshot: TranscriptWindowSnapshot | null) {
@@ -191,7 +225,9 @@ function useArrivals(
   if (arrivals.update !== presentationUpdate || arrivals.localMessages !== localMessages) {
     const keys = new Set(items.map(presentationKey));
     entering =
-      presentationUpdate?.kind === "content" || arrivals.localMessages !== localMessages
+      presentationUpdate?.kind === "content" ||
+      presentationUpdate?.kind === "append" ||
+      arrivals.localMessages !== localMessages
         ? new Set([...keys].filter((key) => !arrivals.keys.has(key)))
         : new Set<string>();
     setArrivals({ update: presentationUpdate, localMessages, keys, entering });
@@ -221,7 +257,7 @@ function ViewItemContent({
   slots,
   thinkingStatus,
 }: Readonly<{
-  item: ViewItem;
+  item: Exclude<ViewItem, { kind: "assistant" }>;
   tailFailure: ReactElement | undefined;
   slots: TranscriptWindowViewProps["slots"];
   thinkingStatus: TranscriptWindowSnapshot["thinkingStatus"];
@@ -235,8 +271,6 @@ function ViewItemContent({
       return slots.thinkingStatus(thinkingStatus);
     case "user":
       return slots.user(item);
-    case "assistant":
-      return slots.assistant(item);
     case "tool":
     case "tool_call":
       return slots.tool(item);
@@ -264,6 +298,7 @@ type TranscriptEndInput = Readonly<{
   bottomInset: number;
   newerAvailable: boolean;
   localMessages: NonNullable<TranscriptWindowViewProps["localMessages"]>;
+  assistantArrived: boolean;
 }>;
 
 function sameLocalMessageMembership(
@@ -453,10 +488,11 @@ function sameReasoningGroupIdentities(
 function useTranscriptEndRequest(
   input: TranscriptEndInput,
   following: boolean,
+  followingTail: boolean,
 ): VirtualizedEndAnchoring["scrollRequest"] {
   const [previous, setPrevious] = useState(input);
   const [request, setRequest] = useState<VirtualizedEndAnchoring["scrollRequest"]>(() =>
-    input.opening === "ready" ? { behavior: "auto" } : null,
+    input.opening === "ready" ? { kind: "open" } : null,
   );
   if (
     previous.update === input.update &&
@@ -469,27 +505,41 @@ function useTranscriptEndRequest(
     return request;
   }
   setPrevious(input);
-  const behavior = transcriptEndBehavior(previous, input, following && !previous.newerAvailable);
-  if (behavior !== null) setRequest({ behavior });
+  const kind = transcriptEndRequestKind(
+    previous,
+    input,
+    previous.update === input.update ? undefined : input.update?.kind,
+    {
+      near: following && !previous.newerAvailable,
+      exact: followingTail && !previous.newerAvailable,
+    },
+  );
+  if (kind !== null) setRequest({ kind });
   return request;
 }
 
-function transcriptEndBehavior(
+function transcriptEndRequestKind(
   previous: TranscriptEndInput,
   current: TranscriptEndInput,
-  following: boolean,
-): "auto" | "smooth" | null {
-  if (previous.opening !== "ready" && current.opening === "ready") return "auto";
-  if (following && previous.bottomInset !== current.bottomInset) return "auto";
-  if (following && !sameLocalMessageMembership(previous.localMessages, current.localMessages)) return "auto";
-  if (current.explicit != null && previous.explicit !== current.explicit) return "smooth";
-  if (!following || previous.update === current.update || current.update === undefined) return null;
-  const behavior: Record<ChatTranscriptPresentationUpdate["kind"], "auto" | "smooth" | null> = {
-    replacement: "auto",
-    content: "smooth",
-    membership: null,
-  };
-  return behavior[current.update.kind];
+  update: ChatTranscriptPresentationUpdate["kind"] | undefined,
+  following: Readonly<{ near: boolean; exact: boolean }>,
+): NonNullable<VirtualizedEndAnchoring["scrollRequest"]>["kind"] | null {
+  if (current.explicit != null && previous.explicit !== current.explicit) return "jump";
+  if (previous.opening !== "ready" && current.opening === "ready") return "open";
+  // New rows go before Thinking Status, so the virtualizer's last key is stable.
+  if (following.exact && rowsArrivedBeforeThinkingStatus(update, current.assistantArrived)) return "follow";
+  if (!following.near) return null;
+  if (previous.bottomInset !== current.bottomInset) return "follow";
+  if (!sameLocalMessageMembership(previous.localMessages, current.localMessages)) return "follow";
+  if (update === "replacement") return "follow";
+  return null;
+}
+
+function rowsArrivedBeforeThinkingStatus(
+  update: ChatTranscriptPresentationUpdate["kind"] | undefined,
+  assistantArrived: boolean,
+) {
+  return update === "append" || (update === "content" && assistantArrived);
 }
 
 function transcriptBoundary(

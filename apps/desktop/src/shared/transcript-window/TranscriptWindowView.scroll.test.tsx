@@ -18,6 +18,111 @@ const scrollSlots: TranscriptRenderSlots<ReactElement | null> = {
   thinkingStatus: () => null,
 };
 
+it.each([
+  { kind: "append", distance: 0 },
+  { kind: "append", distance: 30 },
+  { kind: "content", distance: 0 },
+  { kind: "content", distance: 30 },
+] as const)("follows $kind only from the exact tail ($distance px away)", async ({ kind, distance }) => {
+  const geometry = installVirtualizedScrollGeometry(600);
+  const transcript = new TranscriptWindow();
+  const rows = Array.from({ length: 100 }, (_, index) => row(index + 1));
+  transcript.dispatch({ kind: "initial-hydration", hydration: hydration(rows) });
+  const content = (append = false) => (
+    <TranscriptWindowView
+      snapshot={transcript.snapshot}
+      estimateSize={() => 40}
+      retryLabel="Retry"
+      boundaryErrorMessage={(error) => error.message}
+      onInput={() => undefined}
+      slots={scrollSlots}
+      presentationUpdate={append ? { kind } : undefined}
+    />
+  );
+  const view = render(content());
+  try {
+    const list = screen.getByRole("list");
+    await waitFor(() => {
+      expect(list.scrollTop).toBeGreaterThan(0);
+    });
+    const previousEnd = list.scrollTop;
+    if (distance > 0) {
+      fireEvent.wheel(list, { deltaY: -distance });
+      list.scrollTop -= distance;
+      fireEvent.scroll(list);
+    }
+    if (kind === "append") {
+      for (const entry of [row(101), row(102)]) transcript.dispatch({ kind: "committed-row", row: entry });
+    } else {
+      transcript.dispatch({
+        kind: "live-fact",
+        fact: {
+          kind: "assistant_delta",
+          payload: {
+            StepID: "step",
+            StreamID: "stream",
+            Phase: "commentary",
+            Delta: "Response",
+          },
+        },
+      });
+    }
+    view.rerender(content(true));
+    if (distance === 0) {
+      expect(list.scrollTop).toBeGreaterThan(previousEnd);
+    } else {
+      expect(list.scrollTop).toBe(previousEnd - distance);
+    }
+  } finally {
+    view.unmount();
+    geometry.restore();
+  }
+});
+
+it.each(["wheel", "touch"])("keeps the older page open until the reader scrolls forward by %s", (input) => {
+  const geometry = installVirtualizedScrollGeometry(600);
+  const transcript = new TranscriptWindow();
+  transcript.dispatch({ kind: "initial-hydration", hydration: hydration([row(30)]) });
+  transcript.dispatch({
+    kind: "page-success",
+    request: visit(transcript, "older"),
+    page: page([row(20)], 200, 300),
+  });
+  transcript.dispatch({
+    kind: "page-success",
+    request: visit(transcript, "older"),
+    page: page([row(10)], null, 200),
+  });
+  transcript.dispatch({ kind: "history-viewport", rows: [row(10), row(20)] });
+  const onInput = vi.fn();
+  const view = render(
+    <TranscriptWindowView
+      snapshot={transcript.snapshot}
+      estimateSize={() => 40}
+      retryLabel="Retry"
+      boundaryErrorMessage={(error) => error.message}
+      onInput={onInput}
+      slots={scrollSlots}
+    />,
+  );
+  try {
+    const list = screen.getByRole("list");
+    expect(onInput).not.toHaveBeenCalled();
+    fireEvent.wheel(list, { deltaY: -50 });
+    expect(onInput).not.toHaveBeenCalled();
+    if (input === "wheel") {
+      fireEvent.wheel(list, { deltaY: 50 });
+    } else {
+      fireEvent.touchStart(list, { touches: [{ clientY: 180 }] });
+      fireEvent.touchMove(list, { touches: [{ clientY: 130 }] });
+    }
+    expect(onInput).toHaveBeenCalledWith(expect.objectContaining({ kind: "edge-visit", direction: "newer" }));
+  } finally {
+    view.unmount();
+    geometry.restore();
+  }
+});
+
 it("loads pre-compaction history while live observation is unavailable", async () => {
   const geometry = installVirtualizedScrollGeometry(600);
   let hostCleanup: (() => void) | undefined;
@@ -107,11 +212,13 @@ it.each(["older", "newer"] as const)(
       page: page(rows(201), 200, 250),
     });
     if (direction === "newer") {
+      window.dispatch({ kind: "history-viewport", rows: rows(201) });
       window.dispatch({
         kind: "page-success",
         request: visit(window, "older"),
         page: page(rows(101), null, 200),
       });
+      window.dispatch({ kind: "history-viewport", rows: rows(101) });
     }
     const onInput = vi.fn();
     const content = () => (
@@ -126,6 +233,7 @@ it.each(["older", "newer"] as const)(
     );
     const view = render(content());
     try {
+      if (direction === "newer") fireEvent.wheel(screen.getByRole("list"), { deltaY: 50 });
       expect(onInput).toHaveBeenCalledWith(expect.objectContaining({ kind: "edge-visit", direction }));
       onInput.mockClear();
       const request = visit(window, direction);
@@ -286,6 +394,10 @@ it.each(["following", "reading", "historical-end"])(
           });
           view.rerender(content());
         }
+        await act(async () => {
+          host.dispatch({ kind: "history-viewport", rows: [row(100), row(101)] });
+        });
+        view.rerender(content());
         expect(host.snapshot.newer.cursor).not.toBeNull();
         list.scrollTop = list.scrollHeight - list.clientHeight;
         fireEvent.scroll(list);
@@ -398,6 +510,36 @@ it.each([
   }
 });
 
+it("keeps the first upward movement when the live row grows before the scroll event", async () => {
+  const geometry = installVirtualizedScrollGeometry(600);
+  const { view } = streamingView(Array.from({ length: 100 }, (_, index) => row(index + 1)));
+  try {
+    const list = screen.getByRole("list");
+    const response = screen
+      .getAllByRole("listitem")
+      .find((row) => within(row).queryByTestId("live-response"));
+    if (response === undefined) throw new Error("Live response is missing its transcript row");
+    act(() => {
+      geometry.resize(response, 120);
+    });
+    await act(async () => {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    });
+    expect(list.scrollTop).toBe(list.scrollHeight - list.clientHeight);
+    expect(list.scrollTop).toBeGreaterThan(96);
+    fireEvent.wheel(list, { deltaY: -96 });
+    list.scrollTop -= 96;
+    const intendedOffset = list.scrollTop;
+    act(() => {
+      geometry.resize(response, 163);
+    });
+    expect(list.scrollTop).toBe(intendedOffset);
+  } finally {
+    view.unmount();
+    geometry.restore();
+  }
+});
+
 it("keeps a streaming response and its measured height intact offscreen until it commits", () => {
   const geometry = installVirtualizedScrollGeometry(600);
   const originalOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
@@ -502,6 +644,8 @@ it("retains the live renderer across historical page eviction without showing it
     const list = screen.getByRole("list");
     list.scrollTop = 0;
     fireEvent.scroll(list);
+    window.dispatch({ kind: "history-viewport", rows: [row(1)] });
+    renderSnapshot();
     expect(window.snapshot.showsLive).toBe(false);
     expect(screen.getByTestId("live-response")).toBe(bubble);
     expect(bubble).not.toBeVisible();
@@ -719,6 +863,11 @@ it("opens at the bottom and keeps the latest content clear as composer padding g
     });
     expect(list.scrollHeight).toBe(originalHeight + 80);
     expect(list.scrollTop).toBe(list.scrollHeight - list.clientHeight);
+    fireEvent.wheel(list, { deltaY: -96 });
+    list.scrollTop -= 96;
+    const intendedOffset = list.scrollTop;
+    view.rerender(content(160));
+    expect(list.scrollTop).toBe(intendedOffset);
     list.scrollTop = 500;
     fireEvent.scroll(list);
     view.rerender(content(240));

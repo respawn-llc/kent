@@ -16,6 +16,42 @@ function observeExpectedCancellation(animation: Animation) {
   });
 }
 
+function watchFlight(target: HTMLElement, followDestination: () => void, finish: () => void) {
+  let updateFrame: number | null = null;
+  const invalidatePosition = () => {
+    if (updateFrame !== null) return;
+    updateFrame = requestAnimationFrame(() => {
+      updateFrame = null;
+      followDestination();
+    });
+  };
+  const layout = new ResizeObserver(invalidatePosition);
+  layout.observe(target);
+  const position = new MutationObserver(invalidatePosition);
+  // Scroll, size changes and virtualized row repositioning can all move the landing point.
+  for (let ancestor = target.parentElement; ancestor !== null; ancestor = ancestor.parentElement) {
+    position.observe(ancestor, { attributeFilter: ["style"] });
+  }
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const checkReducedMotion = () => {
+    if (prefersReducedMotion()) finish();
+  };
+  const preference = new MutationObserver(checkReducedMotion);
+  preference.observe(document.documentElement, { attributeFilter: ["data-reduced-motion"] });
+  reduced.addEventListener("change", checkReducedMotion);
+  window.addEventListener("scroll", invalidatePosition, true);
+  window.addEventListener("resize", finish);
+  return () => {
+    layout.disconnect();
+    position.disconnect();
+    preference.disconnect();
+    reduced.removeEventListener("change", checkReducedMotion);
+    window.removeEventListener("scroll", invalidatePosition, true);
+    window.removeEventListener("resize", finish);
+    if (updateFrame !== null) cancelAnimationFrame(updateFrame);
+  };
+}
+
 /** Destination-owned visual continuity, never an authority for submitted or pending work. */
 export class SharedTextMotion {
   private readonly sources = new Map<string, Source>();
@@ -121,6 +157,7 @@ export class SharedTextMotion {
       fontSize: handoff.fontSize,
     };
     handoff.finish();
+    handoff.visual.style.transform = "";
     return snapshot;
   }
 
@@ -134,8 +171,9 @@ export class SharedTextMotion {
     const destination = textMotionSnapshot(target, "full");
     if (destination === null) return;
     const end = deadline ?? performance.now() + 350;
-    const duration = Math.max(0, end - performance.now()) / 1000;
-    if (duration === 0) return;
+    const durationMs = Math.max(0, end - performance.now());
+    if (durationMs === 0) return;
+    const duration = durationMs / 1000;
     const theme = getComputedStyle(document.documentElement);
     const blur = `blur(${theme.getPropertyValue("--space-1").trim() || "4px"})`;
     const layer = document.createElement("div");
@@ -168,12 +206,37 @@ export class SharedTextMotion {
       element.style.visibility = "hidden";
       return { element, previous };
     });
+    const flightFrames = (rect: DOMRect): Keyframe[] => [
+      { transform: "translate(0px, 0px)" },
+      { transform: `translate(${String(rect.x - source.rect.x)}px, ${String(rect.y - source.rect.y)}px)` },
+    ];
+    const flight = visual.animate(flightFrames(destination.rect), {
+      duration: durationMs,
+      easing: "ease-in-out",
+      fill: "forwards",
+    });
+    const effect = flight.effect;
+    if (!(effect instanceof KeyframeEffect)) throw new Error("Expected a text flight keyframe effect.");
+    let endpoint = destination.rect;
+    const followDestination = () => {
+      if (!target.isConnected) {
+        finish();
+        return;
+      }
+      const rect = target.getBoundingClientRect();
+      if (rect.x === endpoint.x && rect.y === endpoint.y) return;
+      endpoint = rect;
+      effect.setKeyframes(flightFrames(rect));
+    };
     const controls: AnimationPlaybackControls[] = [];
     const stop = () => {
       // Motion's controls cancel WAAPI animations, which rejects their native `finished` promises.
       for (const element of [source.element, destination.element, visual]) {
-        for (const animation of element.getAnimations()) observeExpectedCancellation(animation);
+        for (const animation of element.getAnimations()) {
+          if (animation !== flight) observeExpectedCancellation(animation);
+        }
       }
+      flight.cancel();
       for (const control of controls.splice(0)) control.stop();
     };
     const freeze = () => {
@@ -197,30 +260,18 @@ export class SharedTextMotion {
       target.style.visibility = previous;
       for (const { element, previous } of originVisibility) element.style.visibility = previous;
       layer.remove();
-      window.removeEventListener("resize", finish);
+      unwatchFlight();
     };
+    const unwatchFlight = watchFlight(target, followDestination, finish);
     this.handoffs.set(target, { finish, freeze, visual, fontSize: measuredFontSize(visual), deadline: end });
-    window.addEventListener("resize", finish);
+    void flight.finished.then(finish, (error: unknown) => {
+      if (error instanceof DOMException && error.name === "AbortError") return;
+      throw error;
+    });
     // Capture the full destination layout, not its temporarily clipped entrance.
-    // Motion owns the clock. Geometry follows ordinary scrolling without driving it.
     const fontScale =
       source.fontSize !== null && destination.fontSize !== null ? destination.fontSize / source.fontSize : 1;
     controls.push(
-      animate(0, 1, {
-        duration,
-        ease: "easeInOut",
-        onUpdate: (progress) => {
-          if (prefersReducedMotion()) {
-            finish();
-            return;
-          }
-          if (!target.isConnected) return;
-          const current = target.getBoundingClientRect();
-          visual.style.left = `${String(source.rect.x + (current.x - source.rect.x) * progress)}px`;
-          visual.style.top = `${String(source.rect.y + (current.y - source.rect.y) * progress)}px`;
-        },
-        onComplete: finish,
-      }),
       animate(
         source.element,
         { opacity: [1, 1, 0, 0], scale: [1, fontScale, fontScale, fontScale] },
