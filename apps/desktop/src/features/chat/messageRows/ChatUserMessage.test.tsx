@@ -10,8 +10,9 @@ import type { OutgoingInput } from "../OutgoingInputPresentation";
 import { ChatUserMessage } from "./ChatUserMessage";
 
 it.each([100, 400])("preserves the original text flight when commitment arrives at %ims", async (delay) => {
-  let now = Math.ceil(performance.now());
-  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  vi.useFakeTimers();
+  const start = Date.now();
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => Date.now() - start);
   const bounds = vi
     .spyOn(HTMLElement.prototype, "getBoundingClientRect")
     .mockReturnValue(new DOMRect(20, 20, 240, 30));
@@ -52,10 +53,9 @@ it.each([100, 400])("preserves the original text flight when commitment arrives 
     </TestAppProviders>
   );
   const view = render(content(false));
-  const frame = async () => {
+  const advanceFlight = async (ms: number) => {
     await act(async () => {
-      await new Promise(requestAnimationFrame);
-      await new Promise(requestAnimationFrame);
+      vi.advanceTimersByTime(ms);
     });
   };
   try {
@@ -63,20 +63,16 @@ it.each([100, 400])("preserves the original text flight when commitment arrives 
     const flyingText = screen.getAllByText(input.text).find((element) => element !== text);
     expect(flyingText).toBeInTheDocument();
     expect(text).not.toBeVisible();
-    await frame();
-    now += delay;
-    await frame();
+    await advanceFlight(delay);
     view.rerender(content(true));
 
     expect(within(view.container).getByText(input.text)).toBe(text);
     if (delay < 350) {
       expect(flyingText).toBeInTheDocument();
       expect(text).not.toBeVisible();
-      now += 349 - delay;
-      await frame();
+      await advanceFlight(349 - delay);
       expect(text).not.toBeVisible();
-      now += 1;
-      await frame();
+      await advanceFlight(1);
     }
     expect(text).toBeVisible();
     expect(flyingText).not.toBeInTheDocument();
@@ -85,5 +81,6 @@ it.each([100, 400])("preserves the original text flight when commitment arrives 
     motion.dispose();
     bounds.mockRestore();
     clock.mockRestore();
+    vi.useRealTimers();
   }
 });
