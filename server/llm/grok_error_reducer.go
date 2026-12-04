@@ -61,18 +61,12 @@ func adaptGrokErrorPayload(payload responsesErrorPayload) responsesErrorPayload 
 	if payload.Origin == ProviderErrorEnvelopeOriginTopLevel && payload.flatError != nil {
 		payload.Message = *payload.flatError
 		payload.Origin = ProviderErrorEnvelopeOriginFlatError
-		if responsesErrorCodeIsString(payload.Code) {
-			payload.Type = payload.Code.Text
-		} else {
-			payload.Type = ""
-		}
-	} else if payload.Origin == ProviderErrorEnvelopeOriginTopLevel {
-		payload.Type = ""
 	}
-	if grokCodeIsNonSemantic(payload.Code) {
+	if grokCodeIsNumeric(payload.Code) {
 		payload.Code = nil
 	}
-	if payload.Code != nil {
+	if payload.Code != nil &&
+		!(payload.Code.Kind == ProviderErrorCodeKindString && strings.TrimSpace(payload.Code.Text) == "") {
 		return payload
 	}
 	_, rest, present := strings.Cut(payload.Message, "[WKE=")
@@ -86,7 +80,7 @@ func adaptGrokErrorPayload(payload responsesErrorPayload) responsesErrorPayload 
 	return payload
 }
 
-func grokCodeIsNonSemantic(code *ProviderErrorCode) bool {
+func grokCodeIsNumeric(code *ProviderErrorCode) bool {
 	if code == nil {
 		return false
 	}
@@ -97,7 +91,7 @@ func grokCodeIsNonSemantic(code *ProviderErrorCode) bool {
 		return false
 	}
 	trimmed := strings.TrimSpace(code.Text)
-	return trimmed == "" || isJSONNumberText(trimmed)
+	return isJSONNumberText(trimmed)
 }
 
 func isJSONNumberText(value string) bool {

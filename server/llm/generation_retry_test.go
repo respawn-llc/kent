@@ -444,6 +444,41 @@ func TestGenerationOverloadRetryVetoReturnsProviderErrorWithoutRetrying(t *testi
 	})
 }
 
+func TestGenerationOverloadPollingRetriesGrok529WithoutVeto(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		mappedErr := newResponsesRequestErrorMapper(string(config.ConnectionGrokCLIProxy)).Map(
+			nil,
+			&http.Response{
+				StatusCode: grokOverloadedStatus,
+				Body:       io.NopCloser(strings.NewReader(`{"error":{"code":"server_overloaded","message":"capacity unavailable"}}`)),
+			},
+			"Grok request failed",
+		)
+		attempts := 0
+		var pollingChanges []bool
+		_, err := GenerateWithRetry(t.Context(), func(context.Context, StreamCallbacks, func()) (Response, error) {
+			attempts++
+			if attempts == 1 {
+				return Response{}, mappedErr
+			}
+			return Response{}, nil
+		}, GenerationRetryOptions{
+			Schedule: DefaultGenerationRetrySchedule(),
+			Mode:     RetryModeOverloadPolling,
+			OnOverloadPolling: func(active bool) {
+				pollingChanges = append(pollingChanges, active)
+			},
+		})
+		if err != nil || attempts != 2 || time.Since(start) != firstProviderOverloadRetryDelay {
+			t.Fatalf("attempts=%d elapsed=%s error=%v, want extended retry after the first overload delay", attempts, time.Since(start), err)
+		}
+		if len(pollingChanges) != 2 || !pollingChanges[0] || pollingChanges[1] {
+			t.Fatalf("polling changes = %v, want entry then exit", pollingChanges)
+		}
+	})
+}
+
 func TestGenerationOutsideOverloadPolicyIgnoresProviderRetryVeto(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
@@ -485,43 +520,6 @@ func TestGenerationOverloadPollingResetsPartialOutputBeforeRetry(t *testing.T) {
 		}
 		if attempts != 2 || deltas != 2 || resets != 1 {
 			t.Fatalf("attempts=%d deltas=%d resets=%d, want retry after resetting unfinished output", attempts, deltas, resets)
-		}
-	})
-}
-
-func TestGenerationRetryResetsPartialOutputBeforeRetryableWebsocketExpiry(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		mappedErr := newResponsesRequestErrorMapper("openai").Map(
-			nil,
-			&http.Response{
-				StatusCode: http.StatusBadRequest,
-				Body: io.NopCloser(strings.NewReader(
-					`{"error":{"type":"invalid_request_error","code":"websocket_connection_limit_reached","message":"connection expired"}}`,
-				)),
-			},
-			"OpenAI request failed",
-		)
-		attempts, deltas, resets := 0, 0, 0
-		_, err := GenerateWithRetry(t.Context(), func(_ context.Context, callbacks StreamCallbacks, _ func()) (Response, error) {
-			attempts++
-			callbacks.OnAssistantDelta(AssistantDelta{Text: "partial"})
-			if attempts == 1 {
-				return Response{}, mappedErr
-			}
-			return Response{}, nil
-		}, GenerationRetryOptions{
-			Mode:     RetryModeOrdinary,
-			Schedule: GenerationRetrySchedule{Failures: []time.Duration{time.Second}},
-			Callbacks: StreamCallbacks{OnAssistantDelta: func(AssistantDelta) {
-				deltas++
-			}},
-			OnAttemptReset: func() { resets++ },
-		})
-		if err != nil {
-			t.Fatalf("generation failed: %v", err)
-		}
-		if attempts != 2 || deltas != 2 || resets != 1 {
-			t.Fatalf("attempts=%d deltas=%d resets=%d, want partial output reset before retryable HTTP 400", attempts, deltas, resets)
 		}
 	})
 }

@@ -111,20 +111,23 @@ func TestGrokCLIProxyDoesNotInferStreamOverloadFromTopLevelType(t *testing.T) {
 		t.Fatalf("get provider error reducer: %v", err)
 	}
 
-	for _, data := range []string{
-		`{"type":"overloaded_error"}`,
-		`{"type":"overloaded_error","error":"ordinary failure"}`,
-		`{"code":"overloaded_error","error":null}`,
+	for _, test := range []struct {
+		payload  string
+		wantType string
+	}{
+		{payload: `{"type":"overloaded_error"}`, wantType: "overloaded_error"},
+		{payload: `{"type":"overloaded_error","error":"ordinary failure"}`, wantType: "overloaded_error"},
+		{payload: `{"code":"overloaded_error","error":null}`},
 	} {
 		providerErr, ok := reducer.Reduce(
-			&ssestream.StreamError{Event: ssestream.Event{Type: "error", Data: []byte(data)}},
+			&ssestream.StreamError{Event: ssestream.Event{Type: "error", Data: []byte(test.payload)}},
 			nil,
 		)
 		if !ok {
 			t.Fatal("expected stream error to map to provider error")
 		}
-		if providerErr.Code == UnifiedErrorCodeProviderOverload {
-			t.Fatalf("provider error = %+v, top-level event type is not a documented overload signal", providerErr)
+		if providerErr.Code == UnifiedErrorCodeProviderOverload || providerErr.ProviderType != test.wantType {
+			t.Fatalf("provider error = %+v, top-level type should be preserved without overload classification", providerErr)
 		}
 	}
 }
