@@ -431,6 +431,7 @@ function VirtualizedInfiniteListContent<TItem>({
       className={containerClassName}
       data-testid={testId}
       id={id}
+      onKeyDown={historyDirection.keyDown}
       onScroll={onScroll}
       onWheel={(event) => {
         onScrollIntent();

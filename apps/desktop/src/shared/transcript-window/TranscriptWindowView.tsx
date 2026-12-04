@@ -104,7 +104,13 @@ export function TranscriptWindowView({
       bottomInset,
       newerAvailable,
       localMessages,
-      assistantArrived: items.some((item) => item.kind === "assistant" && entering.has(item.key)),
+      transcriptRowArrived: items.some(
+        (item) =>
+          item.kind !== "status" &&
+          item.kind !== "failure" &&
+          item.kind !== "local-message" &&
+          entering.has(presentationKey(item)),
+      ),
     },
     following,
     atTail && !newerAvailable,
@@ -298,7 +304,7 @@ type TranscriptEndInput = Readonly<{
   bottomInset: number;
   newerAvailable: boolean;
   localMessages: NonNullable<TranscriptWindowViewProps["localMessages"]>;
-  assistantArrived: boolean;
+  transcriptRowArrived: boolean;
 }>;
 
 function sameLocalMessageMembership(
@@ -527,7 +533,7 @@ function transcriptEndRequestKind(
   if (current.explicit != null && previous.explicit !== current.explicit) return "jump";
   if (previous.opening !== "ready" && current.opening === "ready") return "open";
   // New rows go before Thinking Status, so the virtualizer's last key is stable.
-  if (following.exact && rowsArrivedBeforeThinkingStatus(update, current.assistantArrived)) return "follow";
+  if (following.exact && insertsTranscriptRows(update, current.transcriptRowArrived)) return "follow";
   if (!following.near) return null;
   if (previous.bottomInset !== current.bottomInset) return "follow";
   if (!sameLocalMessageMembership(previous.localMessages, current.localMessages)) return "follow";
@@ -535,11 +541,11 @@ function transcriptEndRequestKind(
   return null;
 }
 
-function rowsArrivedBeforeThinkingStatus(
+function insertsTranscriptRows(
   update: ChatTranscriptPresentationUpdate["kind"] | undefined,
-  assistantArrived: boolean,
+  transcriptRowArrived: boolean,
 ) {
-  return update === "append" || (update === "content" && assistantArrived);
+  return update === "append" || (update === "content" && transcriptRowArrived);
 }
 
 function transcriptBoundary(

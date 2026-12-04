@@ -8,7 +8,6 @@ import {
 
 import { prefersReducedMotion } from "./motion";
 import { useStableCallback } from "./useStableCallback";
-import { hasUnobservedUpwardScroll } from "./virtualizedResizePolicy";
 
 export type VirtualizedEndAnchoring = Readonly<{
   followEnabled: boolean;
@@ -45,7 +44,7 @@ export function useVirtualizedEndAnchoring(mode: VirtualizedEndAnchoring | undef
   const observeRect = useCallback<ListOptions["observeElementRect"]>(
     (instance, callback) =>
       observeElementRect(instance, (rect) => {
-        const following = canFollow() && !hasUnobservedUpwardScroll(instance);
+        const following = canFollow() && !instance.hasUnobservedScrollAwayFromEnd();
         callback(rect);
         // Resize already moves the viewport. Keep its tail aligned in the same
         // frame rather than restarting a second, lagging scroll animation.
@@ -59,7 +58,7 @@ export function useVirtualizedEndAnchoring(mode: VirtualizedEndAnchoring | undef
     if (request == null) return;
     // The browser can move before delivering its scroll event. A late
     // composer/layout update must not send that reader back to the end.
-    if (request.kind === "follow" && hasUnobservedUpwardScroll(instance)) return;
+    if (request.kind === "follow" && instance.hasUnobservedScrollAwayFromEnd()) return;
     const smooth = request.kind === "jump" && !prefersReducedMotion();
     // An instant bottom request remains a bottom target while opening hydration
     // changes membership, rather than an index in the previous short window.

@@ -1,4 +1,22 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+
+const verticalScrollKeys = new Map([
+  ["ArrowUp", -1],
+  ["PageUp", -1],
+  ["Home", -1],
+  ["ArrowDown", 1],
+  ["PageDown", 1],
+  ["End", 1],
+]);
+
+function keyboardScrollDelta(event: KeyboardEvent<HTMLDivElement>): number {
+  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return 0;
+  const { key, target } = event;
+  if (!(target instanceof Element) || target.closest("input, textarea, select, [contenteditable]")) return 0;
+  if (key !== " ") return verticalScrollKeys.get(key) ?? 0;
+  if (target.closest("button, [role=button], summary")) return 0;
+  return event.shiftKey ? -1 : 1;
+}
 
 export function useHistoryPagingDirection(enabled: boolean, hasOlder: boolean, hasNewer: boolean) {
   const [direction, setDirection] = useState<"older" | "newer">("older");
@@ -10,6 +28,11 @@ export function useHistoryPagingDirection(enabled: boolean, hasOlder: boolean, h
     older: hasOlder && (!enabled || direction === "older"),
     newer: hasNewer && (!enabled || direction === "newer"),
     wheel: move,
+    keyDown: enabled
+      ? (event: KeyboardEvent<HTMLDivElement>) => {
+          move(keyboardScrollDelta(event));
+        }
+      : undefined,
     touchStart: (y: number | undefined) => {
       touchY.current = y ?? null;
     },

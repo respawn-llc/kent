@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "bun:test";
+import { installVirtualizedScrollGeometry } from "@/test-support/resize-observer";
 import { SharedTextMotion } from "./SharedTextMotion";
 
 let restoreMatchMedia: (() => void) | undefined;
@@ -189,6 +190,35 @@ it("reveals the live destination without freezing its opening layout", async () 
   } finally {
     motion.dispose();
     clock.restore();
+  }
+});
+
+it("lands at the new position when earlier content grows during delivery", async () => {
+  const geometry = installVirtualizedScrollGeometry(600);
+  const motion = new SharedTextMotion();
+  try {
+    const origin = textElement(300);
+    motion.capture("first", origin);
+    origin.remove();
+    const earlier = textElement(0);
+    const target = textElement(100);
+    expect(motion.arrive(["first"], target)).toBe(true);
+    vi.spyOn(target, "getBoundingClientRect").mockReturnValue(new DOMRect(20, 150, 240, 30));
+    geometry.resize(earlier, 150);
+    await layoutSettled();
+    const transforms = Array.from(document.body.querySelectorAll("*")).flatMap((element) =>
+      element
+        .getAnimations()
+        .flatMap((animation) =>
+          animation.effect instanceof KeyframeEffect
+            ? [animation.effect.getKeyframes().at(-1)?.transform]
+            : [],
+        ),
+    );
+    expect(transforms).toContain("translate(0px, -150px)");
+  } finally {
+    motion.dispose();
+    geometry.restore();
   }
 });
 

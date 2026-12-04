@@ -1,14 +1,5 @@
 import type { Virtualizer } from "@tanstack/react-virtual";
 
-export function hasUnobservedUpwardScroll(instance: Virtualizer<HTMLDivElement, Element>): boolean {
-  const { scrollElement, scrollOffset } = instance;
-  if (scrollElement === null || scrollOffset === null) return false;
-  const nativeOffset = scrollElement.scrollTop + 1;
-  return (
-    nativeOffset < scrollOffset && nativeOffset < scrollElement.scrollHeight - scrollElement.clientHeight
-  );
-}
-
 export function resolveVirtualizedResizePolicy(
   nonAdjustingItemKey: string | undefined,
   endAnchored: boolean,
@@ -20,7 +11,7 @@ export function resolveVirtualizedResizePolicy(
     // spans the fold. Later resizes must not drag a reader inside a growing row.
     (!endAnchored ||
       (instance.scrollOffset !== null &&
-        !hasUnobservedUpwardScroll(instance) &&
+        !instance.hasUnobservedScrollAwayFromEnd() &&
         (instance.itemSizeCache.has(item.key) ? item.end + delta : item.start) <=
           instance.scrollOffset + instance.scrollAdjustments));
 }

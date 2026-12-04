@@ -28,9 +28,20 @@ function watchFlight(target: HTMLElement, followDestination: () => void, finish:
   const layout = new ResizeObserver(invalidatePosition);
   layout.observe(target);
   const position = new MutationObserver(invalidatePosition);
-  // Scroll, size changes and virtualized row repositioning can all move the landing point.
-  for (let ancestor = target.parentElement; ancestor !== null; ancestor = ancestor.parentElement) {
-    position.observe(ancestor, { attributeFilter: ["style"] });
+  // Earlier layout can move the destination without resizing it.
+  for (
+    let node: Element | null = target;
+    node !== null && node !== document.body;
+    node = node.parentElement
+  ) {
+    for (
+      let sibling = node.previousElementSibling;
+      sibling !== null;
+      sibling = sibling.previousElementSibling
+    ) {
+      layout.observe(sibling, { box: "border-box" });
+    }
+    if (node.parentElement !== null) position.observe(node.parentElement, { attributeFilter: ["style"] });
   }
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
   const checkReducedMotion = () => {

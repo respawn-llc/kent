@@ -143,6 +143,30 @@ describe("bounded transcript window", () => {
     expect(window.snapshot.older.cursor).toBe(200);
   });
 
+  it("keeps the visible page when the reader reverses while an adjacent page is loading", () => {
+    const window = new TranscriptWindow();
+    open(window, page([row(40)], 400));
+    window.dispatch({
+      kind: "page-success",
+      request: visit(window, "older"),
+      page: page([row(30)], 300, 400),
+    });
+    window.dispatch({
+      kind: "page-success",
+      request: visit(window, "older"),
+      page: page([row(20)], 200, 300),
+    });
+    const request = visit(window, "older");
+    window.dispatch({ kind: "history-viewport", rows: [row(40)] });
+    const older = page([row(10)], null, 200);
+    window.dispatch({ kind: "page-success", request, page: older });
+    expect(sequences(window)).toEqual([20, 30, 40]);
+    expect(window.snapshot.older).toEqual({ kind: "idle", cursor: 200 });
+    window.dispatch({ kind: "history-viewport", rows: [row(20), row(30)] });
+    window.dispatch({ kind: "page-success", request: visit(window, "older"), page: older });
+    expect(sequences(window)).toEqual([10, 20, 30]);
+  });
+
   it("opens one admitted tail once, retaining source rows and opaque edges", () => {
     const window = new TranscriptWindow();
     expect(window.snapshot.items).toEqual([]);
@@ -195,11 +219,13 @@ describe("bounded transcript window", () => {
     expect(sequences(window)).toEqual([10, 20, 30]);
     expect(window.snapshot.items[1]?.key).toBe(retained);
     expect(window.snapshot.newer.cursor).toBeNull();
+    window.dispatch({ kind: "history-viewport", rows: [row(10)] });
     window.dispatch({ kind: "page-success", request: visit(window, "older"), page: oldest });
     expect(sequences(window)).toEqual([5, 10, 20]);
     expect(window.snapshot.older.cursor).toBeNull();
     expect(window.snapshot.newer.cursor).toBe(987);
 
+    window.dispatch({ kind: "history-viewport", rows: [row(20)] });
     const newer = visit(window, "newer");
     expect(newer).toMatchObject({ direction: "newer", cursor: 987 });
     window.dispatch({ kind: "page-success", request: newer, page: tail });

@@ -1,3 +1,21 @@
+diff --git a/dist/cjs/index.d.cts b/dist/cjs/index.d.cts
+--- a/dist/cjs/index.d.cts
++++ b/dist/cjs/index.d.cts
+@@ -175,4 +175,5 @@ export declare class Virtualizer<TScrollElement extends Element | Window, TItemEl
+     getVirtualItemForOffset: (offset: number) => VirtualItem | undefined;
+     private getMaxScrollOffset;
++    hasUnobservedScrollAwayFromEnd: () => boolean;
+     private getVirtualDistanceFromEnd;
+     getDistanceFromEnd: () => number;
+diff --git a/dist/esm/index.d.ts b/dist/esm/index.d.ts
+--- a/dist/esm/index.d.ts
++++ b/dist/esm/index.d.ts
+@@ -175,4 +175,5 @@ export declare class Virtualizer<TScrollElement extends Element | Window, TItemEl
+     getVirtualItemForOffset: (offset: number) => VirtualItem | undefined;
+     private getMaxScrollOffset;
++    hasUnobservedScrollAwayFromEnd: () => boolean;
+     private getVirtualDistanceFromEnd;
+     getDistanceFromEnd: () => number;
 diff --git a/dist/cjs/index.cjs b/dist/cjs/index.cjs
 index 177ba90915d511b4aa61f48b4fa89fbe411550a2..5f2881f480f6799647a48d0339d5da539e9ee5b8 100644
 --- a/dist/cjs/index.cjs
@@ -89,7 +107,7 @@ index 38989f0f0120687f0494fbc8835fda46707ce48e..7512489b7651227eadf251de1a2b48f5
    }
 -
 +
-+  private hasUnobservedScrollAwayFromEnd = () => {
++  hasUnobservedScrollAwayFromEnd = () => {
 +    // ResizeObserver can run before the native scroll event. A readback still
 +    // at the physical end can instead be a clamped write awaiting a sizer update.
 +    const el = this.scrollElement
