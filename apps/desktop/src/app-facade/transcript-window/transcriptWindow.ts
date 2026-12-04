@@ -32,7 +32,7 @@ const residentPageLimit = 3;
 type State = Readonly<{
   segments: ResidentSegments;
   trimEdge: TranscriptDirection;
-  viewport: readonly CommittedRow[] | null;
+  viewport: Extract<TranscriptWindowInput, { kind: "history-viewport" }> | null;
   pool: readonly CommittedRow[];
   checkpoint: number | null;
   activity: RuntimeActivity | null;
@@ -116,7 +116,7 @@ function install(
       pending: null,
       snapshot: {
         ...state.snapshot,
-        canTrimHistory: segments.length === residentPageLimit,
+        canTrimHistory: segments.length >= residentPageLimit,
         older: boundary("older", segments[0]?.olderCursor ?? null),
         newer: boundary("newer", segments.at(-1)?.newerCursor ?? null),
         opening: { kind: "ready" },
@@ -151,17 +151,53 @@ function emptyState(opening: "loading" | "disposed"): State {
   };
 }
 
-function outsideViewport(state: State, edge: TranscriptDirection): boolean {
-  const candidate = state.segments.at(edge === "older" ? 0 : -1);
+function outsideViewport(
+  candidate: Segment | undefined,
+  edge: TranscriptDirection,
+  viewport: State["viewport"],
+): boolean {
   const boundary = candidate?.entries.at(edge === "older" ? -1 : 0);
   if (boundary === undefined) return true;
-  if (state.viewport === null) return false;
+  if (viewport === null) return false;
   return (
-    state.viewport.length > 0 &&
-    state.viewport.every((row) =>
+    viewport.rows.length > 0 &&
+    viewport.rows.every((row) =>
       edge === "older" ? compareRows(row, boundary) > 0 : compareRows(row, boundary) < 0,
     )
   );
+}
+
+function trimOutsideViewport(
+  segments: ResidentSegments,
+  edge: TranscriptDirection,
+  viewport: State["viewport"],
+): ResidentSegments {
+  let count = 0;
+  while (
+    segments.length - count >= residentPageLimit &&
+    outsideViewport(segments.at(edge === "older" ? count : -1 - count), edge, viewport)
+  )
+    count++;
+  if (count === 0) return segments;
+  return edge === "older" ? segments.slice(count) : segments.slice(0, -count);
+}
+
+function extendHistory(segments: ResidentSegments, page: Segment, older: boolean): ResidentSegments {
+  const edge = segments.at(older ? 0 : -1);
+  // A page without visible rows can advance the boundary without taking up a viewport slot.
+  if (
+    segments.length >= residentPageLimit &&
+    edge !== undefined &&
+    page.entries.every((row) => row.Visibility === "hidden")
+  ) {
+    return older
+      ? [{ ...edge, olderCursor: page.olderCursor, hasMoreAbove: page.hasMoreAbove }, ...segments.slice(1)]
+      : [
+          ...segments.slice(0, -1),
+          { ...edge, newerCursor: page.newerCursor, hasMoreBelow: page.hasMoreBelow },
+        ];
+  }
+  return older ? [page, ...segments] : [...segments, page];
 }
 
 function withCompactionTrim(state: State, pages: ResidentSegments | null, tail: Segment): State {
@@ -260,7 +296,7 @@ export class TranscriptWindow {
       case "compaction-status":
         return this.compaction(input.status);
       case "history-viewport":
-        return this.trimHistory(input.rows);
+        return this.trimHistory(input);
     }
   }
 
@@ -323,11 +359,12 @@ export class TranscriptWindow {
       return { kind: "accepted", effects: [] };
     }
     validateAdjacent(input.page, input.request);
-    const segments = this.state.segments;
+    const { segments, viewport } = this.state;
     if (segments.length === 0) throw new ContractError("Transcript edge request has no resident neighbor.");
     const older = input.request.direction === "older";
     const trimEdge = older ? "newer" : "older";
-    if (segments.length === residentPageLimit && !outsideViewport(this.state, trimEdge)) {
+    const retained = trimOutsideViewport(segments, trimEdge, viewport);
+    if (retained.length >= residentPageLimit && viewport?.fits !== true) {
       this.state = {
         ...this.state,
         pending: null,
@@ -342,9 +379,7 @@ export class TranscriptWindow {
     this.state = install(
       { ...this.state, trimEdge },
       {
-        segments: older
-          ? [page, ...segments].slice(0, residentPageLimit)
-          : [...segments, page].slice(-residentPageLimit),
+        segments: extendHistory(retained, page, older),
         operation: "insert",
         admitted: input.page.entries,
         stagingPresentation: input.page.hasMoreBelow ? "preserve-live" : "page-only",
@@ -353,14 +388,19 @@ export class TranscriptWindow {
     return { kind: "accepted", effects: [] };
   }
 
-  private trimHistory(rows: readonly CommittedRow[]): TranscriptWindowResult {
+  private trimHistory(viewport: NonNullable<State["viewport"]>): TranscriptWindowResult {
     const { segments, trimEdge, pending } = this.state;
-    if (segments.length !== residentPageLimit) return { kind: "obsolete", effects: [] };
-    this.state = { ...this.state, viewport: rows };
-    if (pending !== null || rows.length === 0 || !outsideViewport(this.state, trimEdge))
-      return { kind: "obsolete", effects: [] };
+    if (segments.length < residentPageLimit) return { kind: "obsolete", effects: [] };
+    this.state = { ...this.state, viewport };
+    if (pending !== null || viewport.rows.length === 0) return { kind: "obsolete", effects: [] };
+    const trimmed = trimOutsideViewport(segments, trimEdge, viewport);
+    const retained =
+      trimmed.length > residentPageLimit
+        ? trimOutsideViewport(trimmed, trimEdge === "older" ? "newer" : "older", viewport)
+        : trimmed;
+    if (retained === segments) return { kind: "obsolete", effects: [] };
     this.state = install(this.state, {
-      segments: trimEdge === "older" ? segments.slice(1) : segments.slice(0, -1),
+      segments: retained,
       operation: "insert",
       admitted: [],
       stagingPresentation: "preserve-live",
@@ -476,9 +516,9 @@ export class TranscriptWindow {
     if (tail.olderCursor === cursor) return [...segments.slice(0, -1), compacted];
     const previous = { ...tail, newerCursor: cursor, hasMoreBelow: true };
     const history = [...segments.slice(0, -1), previous];
-    return history.length === residentPageLimit && !this.followingTail
+    return history.length >= residentPageLimit && !this.followingTail
       ? history
-      : [...history, compacted].slice(-residentPageLimit);
+      : [...trimOutsideViewport(history, "older", this.state.viewport), compacted];
   }
 
   private activity(activity: RuntimeActivity): TranscriptWindowResult {

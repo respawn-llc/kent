@@ -4,6 +4,24 @@ import {
   type Virtualizer,
   type VirtualItem,
 } from "@tanstack/react-virtual";
+import { useEffect } from "react";
+
+export function useViewportItems<TItem>(
+  onViewportItems: ((items: readonly TItem[], fits: boolean) => void) | undefined,
+  items: readonly TItem[],
+  first: number,
+  virtualizer: Virtualizer<HTMLDivElement, Element>,
+) {
+  const { range, scrollRect } = virtualizer;
+  const start = range?.startIndex;
+  const end = range?.endIndex;
+  const extent = virtualizer.options.horizontal ? scrollRect?.width : scrollRect?.height;
+  const fits = extent !== undefined && virtualizer.getTotalSize() <= extent;
+  useEffect(() => {
+    if (onViewportItems === undefined || start === undefined || end === undefined || end < first) return;
+    onViewportItems(items.slice(Math.max(0, start - first), end - first + 1), fits);
+  }, [onViewportItems, items, first, start, end, fits]);
+}
 
 export type VirtualizedFlowBlock = Readonly<{
   first: VirtualItem;

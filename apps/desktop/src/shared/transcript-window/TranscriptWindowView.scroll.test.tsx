@@ -123,7 +123,7 @@ it.each(["wheel", "touch", "PageDown", "End", "ArrowDown", " "])(
       request: visit(transcript, "older"),
       page: page([row(10)], null, 200),
     });
-    transcript.dispatch({ kind: "history-viewport", rows: [row(10), row(20)] });
+    transcript.dispatch({ kind: "history-viewport", fits: false, rows: [row(10), row(20)] });
     const onInput = vi.fn();
     const view = render(
       <TranscriptWindowView
@@ -241,21 +241,25 @@ it.each(["older", "newer"] as const)(
       request: visit(window, "older"),
       page: page(rows(251), 250, 300),
     });
+    window.dispatch({
+      kind: "page-success",
+      request: visit(window, "older"),
+      page: page(rows(201), 200, 250),
+    });
     if (direction === "newer") {
-      window.dispatch({
-        kind: "page-success",
-        request: visit(window, "older"),
-        page: page(rows(201), 200, 250),
-      });
-      window.dispatch({ kind: "history-viewport", rows: rows(201) });
+      window.dispatch({ kind: "history-viewport", fits: false, rows: rows(201) });
       window.dispatch({
         kind: "page-success",
         request: visit(window, "older"),
         page: page(rows(101), null, 200),
       });
-      window.dispatch({ kind: "history-viewport", rows: rows(101) });
+      window.dispatch({ kind: "history-viewport", fits: false, rows: rows(101) });
     }
-    const onInput = vi.fn();
+    const onInput = vi.fn(
+      (input: Parameters<React.ComponentProps<typeof TranscriptWindowView>["onInput"]>[0]) => {
+        if (input.kind === "history-viewport") window.dispatch(input);
+      },
+    );
     const content = () => (
       <TranscriptWindowView
         snapshot={window.snapshot}
@@ -276,7 +280,7 @@ it.each(["older", "newer"] as const)(
       window.dispatch({
         kind: "page-success",
         request,
-        page: direction === "older" ? page(rows(201), 200, 250) : page(rows(251), 250, 300),
+        page: direction === "older" ? page(rows(101), 100, 200) : page(rows(251), 250, 300),
       });
       view.rerender(content());
       expect(onInput).toHaveBeenCalledWith(expect.objectContaining({ kind: "edge-visit", direction }));
@@ -430,7 +434,7 @@ it.each(["following", "reading", "historical-end"])(
           view.rerender(content());
         }
         await act(async () => {
-          host.dispatch({ kind: "history-viewport", rows: [row(100), row(101)] });
+          host.dispatch({ kind: "history-viewport", fits: false, rows: [row(100), row(101)] });
         });
         view.rerender(content());
         expect(host.snapshot.newer.cursor).not.toBeNull();
@@ -679,7 +683,7 @@ it("retains the live renderer across historical page eviction without showing it
     const list = screen.getByRole("list");
     list.scrollTop = 0;
     fireEvent.scroll(list);
-    window.dispatch({ kind: "history-viewport", rows: [row(1)] });
+    window.dispatch({ kind: "history-viewport", fits: false, rows: [row(1)] });
     renderSnapshot();
     expect(window.snapshot.showsLive).toBe(false);
     expect(screen.getByTestId("live-response")).toBe(bubble);

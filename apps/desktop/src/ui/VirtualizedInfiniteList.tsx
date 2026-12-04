@@ -24,6 +24,7 @@ import {
 } from "./virtualizedInfiniteListLoadMore";
 import {
   pinnedVirtualRangeExtractor,
+  useViewportItems,
   virtualizedVisibleIndexes,
   resolveVirtualizedFlowBlock,
 } from "./virtualizedPinnedRange";
@@ -100,7 +101,7 @@ export type VirtualizedInfiniteListProps<TItem> = Readonly<{
   pinnedItemKeys?: ReadonlySet<string> | undefined;
   stickyItemKeys?: ReadonlySet<string> | undefined;
   visibilityTriggers?: readonly VirtualizedItemVisibilityTrigger[] | undefined;
-  onViewportItems?: ((items: readonly TItem[]) => void) | undefined;
+  onViewportItems?: ((items: readonly TItem[], fits: boolean) => void) | undefined;
   pixelOffsetRequest?: VirtualizedPixelOffsetRequest | undefined;
   orientation?: "vertical" | "horizontal" | undefined;
   endAnchoring?: VirtualizedEndAnchoring | undefined;
@@ -290,7 +291,7 @@ function VirtualizedInfiniteListContent<TItem>({
   const virtualItems = virtualizer.getVirtualItems();
   const flowBlock = resolveVirtualizedFlowBlock(virtualItems, virtualizer.range, flowLayout);
   const visibleIndexes = virtualizedVisibleIndexes(virtualizer);
-  useViewportItems(onViewportItems, items, itemStartIndex, virtualizer.range);
+  useViewportItems(onViewportItems, items, itemStartIndex, virtualizer);
 
   useEffect(() => {
     if (initialScrollKey === undefined) {
@@ -465,20 +466,6 @@ function VirtualizedInfiniteListContent<TItem>({
       {footer}
     </div>
   );
-}
-
-function useViewportItems<TItem>(
-  onViewportItems: ((items: readonly TItem[]) => void) | undefined,
-  items: readonly TItem[],
-  first: number,
-  range: Readonly<{ startIndex: number; endIndex: number }> | null,
-) {
-  const start = range?.startIndex;
-  const end = range?.endIndex;
-  useEffect(() => {
-    if (onViewportItems === undefined || start === undefined || end === undefined || end < first) return;
-    onViewportItems(items.slice(Math.max(0, start - first), end - first + 1));
-  }, [onViewportItems, items, first, start, end]);
 }
 
 function useVirtualizedLeadingAnchor<TItem>({

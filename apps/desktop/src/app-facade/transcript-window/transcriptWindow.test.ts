@@ -100,7 +100,7 @@ describe("bounded transcript window", () => {
         page: page([row(10)], null, 200),
       }).kind,
     ).toBe("accepted");
-    window.dispatch({ kind: "history-viewport", rows: [row(10), row(20)] });
+    window.dispatch({ kind: "history-viewport", fits: false, rows: [row(10), row(20)] });
     expect(
       window.dispatch({
         kind: "page-success",
@@ -130,15 +130,15 @@ describe("bounded transcript window", () => {
       request: visit(window, "older"),
       page: page([row(10)], null, 200),
     });
-    window.dispatch({ kind: "history-viewport", rows: [row(20), row(30)] });
+    window.dispatch({ kind: "history-viewport", fits: false, rows: [row(20), row(30)] });
     expect(sequences(window)).toEqual([10, 20, 30]);
-    window.dispatch({ kind: "history-viewport", rows: [row(10), row(20)] });
+    window.dispatch({ kind: "history-viewport", fits: false, rows: [row(10), row(20)] });
     expect(sequences(window)).toEqual([10, 20]);
     expect(window.snapshot.newer.cursor).toBe(300);
     window.dispatch({ kind: "page-success", request: visit(window, "newer"), page: page([row(30)], 300) });
-    window.dispatch({ kind: "history-viewport", rows: [row(10), row(20), row(30)] });
+    window.dispatch({ kind: "history-viewport", fits: false, rows: [row(10), row(20), row(30)] });
     expect(sequences(window)).toEqual([10, 20, 30]);
-    window.dispatch({ kind: "history-viewport", rows: [row(20), row(30)] });
+    window.dispatch({ kind: "history-viewport", fits: false, rows: [row(20), row(30)] });
     expect(sequences(window)).toEqual([20, 30]);
     expect(window.snapshot.older.cursor).toBe(200);
   });
@@ -157,14 +157,35 @@ describe("bounded transcript window", () => {
       page: page([row(20)], 200, 300),
     });
     const request = visit(window, "older");
-    window.dispatch({ kind: "history-viewport", rows: [row(40)] });
+    window.dispatch({ kind: "history-viewport", fits: false, rows: [row(40)] });
     const older = page([row(10)], null, 200);
     window.dispatch({ kind: "page-success", request, page: older });
     expect(sequences(window)).toEqual([20, 30, 40]);
     expect(window.snapshot.older).toEqual({ kind: "idle", cursor: 200 });
-    window.dispatch({ kind: "history-viewport", rows: [row(20), row(30)] });
+    window.dispatch({ kind: "history-viewport", fits: false, rows: [row(20), row(30)] });
     window.dispatch({ kind: "page-success", request: visit(window, "older"), page: older });
     expect(sequences(window)).toEqual([10, 20, 30]);
+  });
+
+  it("loads past three short pages while the window fits and trims after scrolling", () => {
+    const window = new TranscriptWindow();
+    open(window, page([row(50)], 500));
+    for (const sequence of [40, 30, 20, 10]) {
+      window.dispatch({
+        kind: "history-viewport",
+        rows: Array.from({ length: (50 - sequence) / 10 }, (_, index) => row(50 - index * 10)),
+        fits: true,
+      });
+      window.dispatch({
+        kind: "page-success",
+        request: visit(window, "older"),
+        page: page([row(sequence)], sequence === 10 ? null : sequence * 10, (sequence + 10) * 10),
+      });
+    }
+    expect(sequences(window)).toEqual([10, 20, 30, 40, 50]);
+    window.dispatch({ kind: "history-viewport", fits: false, rows: [row(10), row(20), row(30)] });
+    expect(sequences(window)).toEqual([10, 20, 30]);
+    expect(window.snapshot.newer.cursor).toBe(400);
   });
 
   it("opens one admitted tail once, retaining source rows and opaque edges", () => {
@@ -219,13 +240,13 @@ describe("bounded transcript window", () => {
     expect(sequences(window)).toEqual([10, 20, 30]);
     expect(window.snapshot.items[1]?.key).toBe(retained);
     expect(window.snapshot.newer.cursor).toBeNull();
-    window.dispatch({ kind: "history-viewport", rows: [row(10)] });
+    window.dispatch({ kind: "history-viewport", fits: false, rows: [row(10)] });
     window.dispatch({ kind: "page-success", request: visit(window, "older"), page: oldest });
     expect(sequences(window)).toEqual([5, 10, 20]);
     expect(window.snapshot.older.cursor).toBeNull();
     expect(window.snapshot.newer.cursor).toBe(987);
 
-    window.dispatch({ kind: "history-viewport", rows: [row(20)] });
+    window.dispatch({ kind: "history-viewport", fits: false, rows: [row(20)] });
     const newer = visit(window, "newer");
     expect(newer).toMatchObject({ direction: "newer", cursor: 987 });
     window.dispatch({ kind: "page-success", request: newer, page: tail });
@@ -269,7 +290,7 @@ describe("bounded transcript window", () => {
       request: visit(window, "older"),
       page: page([row(20)], 200, 300),
     });
-    window.dispatch({ kind: "history-viewport", rows: [row(20), row(30)] });
+    window.dispatch({ kind: "history-viewport", fits: false, rows: [row(20), row(30)] });
     const newer = visit(window, "newer");
     expect(newer).toMatchObject({ direction: "newer", cursor: 400 });
     expect(
@@ -333,7 +354,7 @@ describe("bounded transcript window", () => {
         request: visit(window, "older"),
         page: page([row(20)], 200, 300),
       });
-      window.dispatch({ kind: "history-viewport", rows: [row(20), row(30)] });
+      window.dispatch({ kind: "history-viewport", fits: false, rows: [row(20), row(30)] });
       const failed = visit(window, "older");
       window.dispatch({ kind: "page-failure", request: failed, error: new Error("Edge failed") });
       window.dispatch({

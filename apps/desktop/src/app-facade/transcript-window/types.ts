@@ -37,7 +37,7 @@ export type TranscriptWindowInput =
   | Readonly<{ kind: "runtime-activity"; activity: RuntimeActivity }>
   | Readonly<{ kind: "compaction-status"; status: CompactionStatus }>
   | Readonly<{ kind: "tail-following"; following: boolean }>
-  | Readonly<{ kind: "history-viewport"; rows: readonly CommittedRow[] }>
+  | Readonly<{ kind: "history-viewport"; rows: readonly CommittedRow[]; fits: boolean }>
   | Readonly<{ kind: "opening-success"; permit: symbol; page: ChatTranscriptPage }>
   | Readonly<{ kind: "opening-failure"; permit: symbol; error: Error }>
   | Readonly<{
