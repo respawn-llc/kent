@@ -4,6 +4,7 @@ Before writing, rewriting, reviewing, or validating a spec, follow the [spec-wri
 
 Area specs:
 
+- `developer-tooling.md`: test execution, executable reuse, and full-project test disk-write requirements.
 - `speech-input.md`: Desktop speech capture, provider selection, final insertion, and recording recovery.
 - `core-runtime-tools.md`: product scope, sessions, authentication, configuration, tools, runtime control, and compaction.
 - `idle-resume-reminder.md`: idle timing, reminder eligibility, configuration, and conversation placement.

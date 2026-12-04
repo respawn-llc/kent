@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"core/server/sessionstore"
+
 	_ "modernc.org/sqlite"
 )
 
@@ -166,7 +168,7 @@ func TestIndependentMetadataStoresOpenConcurrently(t *testing.T) {
 		go func() {
 			defer workers.Done()
 			<-start
-			store, err := NewStore(root, databases[index])
+			store, err := NewStore(root, databases[index], session.FileRecordStorage())
 			if err == nil {
 				err = store.Close()
 			}
@@ -368,7 +370,7 @@ func migrateMetadataTestStore(t *testing.T, root string, db *sql.DB) *Store {
 	if err := runMigrations(db); err != nil {
 		t.Fatalf("migrate metadata database: %v", err)
 	}
-	store, err := NewStore(root, db)
+	store, err := NewStore(root, db, session.FileRecordStorage())
 	if err != nil {
 		t.Fatalf("initialize migrated metadata store: %v", err)
 	}

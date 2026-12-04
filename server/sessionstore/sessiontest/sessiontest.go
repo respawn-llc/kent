@@ -72,13 +72,22 @@ func WriteUnsupportedEventLogVersion(
 type Persistence struct {
 	observeMu       sync.Mutex
 	records         *recordstore.Store[session.PersistedSessionRecord]
+	recordStorage   session.RecordStorage
 	contextWriteErr error
 }
 
 var sessionShortIDs atomic.Int64
 
 func NewPersistence() *Persistence {
-	return &Persistence{records: recordstore.New(clonePersistedSessionRecord)}
+	return newPersistence(session.FileRecordStorage())
+}
+
+func NewMemoryPersistence(version int) *Persistence {
+	return newPersistence(NewMemoryRecordStorage(version))
+}
+
+func newPersistence(storage session.RecordStorage) *Persistence {
+	return &Persistence{records: recordstore.New(clonePersistedSessionRecord), recordStorage: storage}
 }
 
 func (p *Persistence) Options() []session.StoreOption {
@@ -86,7 +95,12 @@ func (p *Persistence) Options() []session.StoreOption {
 		session.WithPersistenceObserver(p),
 		session.WithPersistedSessionResolver(p),
 		session.WithSessionContextFactWriter(p),
+		session.WithRecordStorage(p.recordStorage),
 	}
+}
+
+func (p *Persistence) OpenRecordSnapshot(location session.RecordLocation) (session.RecordSnapshot, error) {
+	return p.recordStorage.OpenSnapshot(location)
 }
 
 func (p *Persistence) ObservePersistedStore(_ context.Context, snapshot session.PersistedStoreSnapshot) (session.CommitReceipt, error) {

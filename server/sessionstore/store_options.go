@@ -11,6 +11,7 @@ type storeOptions struct {
 	reconciler        EventLogReconciliationObserver
 	resolver          PersistedSessionResolver
 	contextFactWriter SessionContextFactWriter
+	records           RecordStorage
 	now               func() time.Time
 }
 
@@ -41,8 +42,14 @@ func WithClock(now func() time.Time) StoreOption {
 	}
 }
 
+func WithRecordStorage(records RecordStorage) StoreOption {
+	return func(options *storeOptions) {
+		options.records = records
+	}
+}
+
 func normalizeStoreOptions(options ...StoreOption) storeOptions {
-	result := storeOptions{}
+	result := storeOptions{records: fileRecordStorage{}}
 	for _, option := range options {
 		if option == nil {
 			continue

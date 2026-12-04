@@ -52,7 +52,7 @@ func TestConfigRoleResolverUsesConfiguredRoleIdentity(t *testing.T) {
 			},
 		},
 	}
-	resolver := workflowconfig.Catalog{App: testsetup.ProgrammaticConfig(t, settings)}
+	resolver := workflowconfig.Catalog{App: testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow)}
 
 	tests := []struct {
 		name string
@@ -99,7 +99,7 @@ func TestWorkflowDefaultAssigneeUsesHeadlessSettings(t *testing.T) {
 			},
 		},
 	}
-	role, ok := (workflowconfig.Catalog{App: testsetup.ProgrammaticConfig(t, settings)}).ResolveConfiguredRole(workflow.DefaultAgentRole)
+	role, ok := (workflowconfig.Catalog{App: testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow)}).ResolveConfiguredRole(workflow.DefaultAgentRole)
 	if !ok || role.Model != "gpt-6-luna" {
 		t.Fatalf("direct default assignment = %+v, exists=%t", role, ok)
 	}
@@ -134,7 +134,7 @@ func TestWorkflowValidationUsesConfigRoleResolverIdentity(t *testing.T) {
 	t.Run("configured no-op role", func(t *testing.T) {
 		result := workflow.ValidateDefinition(coreWorkflowValidationDefinition("planner"), workflow.ValidationOptions{
 			Context:      workflow.ValidationContextTaskCreation,
-			RoleResolver: workflowconfig.Catalog{App: testsetup.ProgrammaticConfig(t, settings)},
+			RoleResolver: workflowconfig.Catalog{App: testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow)},
 		})
 
 		assertCoreWorkflowHasNoCode(t, result, workflow.CodeAgentRoleMissing)
@@ -146,7 +146,7 @@ func TestWorkflowValidationUsesConfigRoleResolverIdentity(t *testing.T) {
 	t.Run("workflow-hidden configured role", func(t *testing.T) {
 		result := workflow.ValidateDefinition(coreWorkflowValidationDefinition("role_hidden"), workflow.ValidationOptions{
 			Context:      workflow.ValidationContextTaskCreation,
-			RoleResolver: workflowconfig.Catalog{App: testsetup.ProgrammaticConfig(t, settings)},
+			RoleResolver: workflowconfig.Catalog{App: testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow)},
 		})
 		assertCoreWorkflowHasNoCode(t, result, workflow.CodeAgentRoleMissing)
 		if result.HasErrors() {
@@ -158,7 +158,7 @@ func TestWorkflowValidationUsesConfigRoleResolverIdentity(t *testing.T) {
 		t.Run(role, func(t *testing.T) {
 			result := workflow.ValidateDefinition(coreWorkflowValidationDefinition(role), workflow.ValidationOptions{
 				Context:      workflow.ValidationContextTaskCreation,
-				RoleResolver: workflowconfig.Catalog{App: testsetup.ProgrammaticConfig(t, settings)},
+				RoleResolver: workflowconfig.Catalog{App: testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow)},
 			})
 
 			assertCoreWorkflowHasCode(t, result, workflow.CodeAgentRoleMissing)
@@ -172,7 +172,7 @@ func TestWorkflowValidationRejectsDefaultRoleWithoutAskQuestion(t *testing.T) {
 		Context: workflow.ValidationContextExecution,
 		RoleResolver: workflowconfig.Catalog{App: testsetup.ProgrammaticConfig(t, config.Settings{
 			EnabledTools: map[toolspec.ID]bool{toolspec.ToolAskQuestion: false},
-		})},
+		}, testsetup.OmitReviewerContextWindow)},
 	})
 
 	var diagnostics []workflow.ValidationError
@@ -214,7 +214,7 @@ func TestWorkflowValidationRejectsConfiguredRoleDisablingAskQuestion(t *testing.
 	}
 	result := workflow.ValidateDefinition(coreWorkflowValidationDefinition("planner"), workflow.ValidationOptions{
 		Context:      workflow.ValidationContextExecution,
-		RoleResolver: workflowconfig.Catalog{App: testsetup.ProgrammaticConfig(t, settings)},
+		RoleResolver: workflowconfig.Catalog{App: testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow)},
 	})
 
 	assertCoreWorkflowHasCode(t, result, workflow.CodeAgentRoleRequiredToolDisabled)
@@ -235,7 +235,7 @@ func TestWorkflowValidationAcceptsConfiguredRoleReenablingAskQuestion(t *testing
 	}
 	result := workflow.ValidateDefinition(coreWorkflowValidationDefinition("planner"), workflow.ValidationOptions{
 		Context:      workflow.ValidationContextExecution,
-		RoleResolver: workflowconfig.Catalog{App: testsetup.ProgrammaticConfig(t, settings)},
+		RoleResolver: workflowconfig.Catalog{App: testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow)},
 	})
 
 	assertCoreWorkflowHasNoCode(t, result, workflow.CodeAgentRoleRequiredToolDisabled)
@@ -256,7 +256,7 @@ func TestWorkflowValidationRejectsBuiltInRoleDisablingAskQuestion(t *testing.T) 
 	}
 	result := workflow.ValidateDefinition(coreWorkflowValidationDefinition(config.BuiltInSubagentRoleFast), workflow.ValidationOptions{
 		Context:      workflow.ValidationContextExecution,
-		RoleResolver: workflowconfig.Catalog{App: testsetup.ProgrammaticConfig(t, settings)},
+		RoleResolver: workflowconfig.Catalog{App: testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow)},
 	})
 
 	assertCoreWorkflowHasCode(t, result, workflow.CodeAgentRoleRequiredToolDisabled)

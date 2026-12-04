@@ -22,7 +22,7 @@ func TestResumeDerivesNewProtectedPromptInputsWithoutBackfillingHistory(t *testi
 	role := f.cfg.Settings.Subagents["reviewer"]
 	role.Settings.Model = "gpt-6-sol"
 	f.cfg.Settings.Subagents["reviewer"] = role
-	writeCurrentNodeConfig(t, f.cfg)
+	f.changeConfig(t, f.cfg)
 	input.EnteringEdge.ThinkingSelection = workflow.ThinkingSelectionPreviousNode
 	input.EnteringEdge.Parameters = append(input.EnteringEdge.Parameters, workflow.Parameter{
 		Key: "effort", Purpose: workflow.ParameterPurposeTargetThinking,
@@ -70,7 +70,7 @@ func TestResumeRetainsSavedModelWhenAgentRoleWasDeleted(t *testing.T) {
 	}
 	saved := current[0].AgentExecutionSelection.Clone()
 	delete(f.cfg.Settings.Subagents, saved.Assignee)
-	writeCurrentNodeConfig(t, f.cfg)
+	f.changeConfig(t, f.cfg)
 	f.restartRuntime(t)
 	if _, err := f.controller.ResumeTask(t.Context(), task.ID, nil); err != nil {
 		t.Fatal(err)
@@ -158,7 +158,7 @@ func TestResumeAfterWorkflowEditRecoversDeletedAgentAndProjectsNewThinkingInput(
 	)
 	f.cfg.Settings.CompactionMode = config.CompactionModeNone
 	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNone
-	writeCurrentNodeConfig(t, f.cfg)
+	f.changeConfig(t, f.cfg)
 	var err error
 	f.store, err = workflowstore.New(f.metadata, workflowstore.WithRoleResolver(workflowconfig.Catalog{App: f.cfg}))
 	if err != nil {
@@ -195,7 +195,7 @@ func TestResumeAfterWorkflowEditRecoversDeletedAgentAndProjectsNewThinkingInput(
 	})
 	delete(f.cfg.Settings.Subagents, "reviewer")
 	delete(f.cfg.Settings.Subagents, "coder")
-	writeCurrentNodeConfig(t, f.cfg)
+	f.changeConfig(t, f.cfg)
 	f.restartRuntime(t)
 	if _, err := f.controller.ResumeTask(t.Context(), task.ID, nil); err != nil {
 		t.Fatal(err)

@@ -73,7 +73,7 @@ func BuildAuthSupport(ctx context.Context, root string, store auth.Store, lookup
 		config.ConnectionGrokCLIProxy: grokRefresher,
 		config.ConnectionGrokOAuthAPI: grokRefresher,
 	})
-	connections := authservice.NewBootstrapService(ctx, authservice.NewConnectionResolver(root, manager, lookupEnv), oauthOpts)
+	connections := authservice.NewBootstrapService(ctx, authservice.NewConnectionResolver(root, manager, lookupEnv, config.Loaders{}), oauthOpts)
 	return AuthSupport{
 		OAuthOptions: oauthOpts,
 		Environment:  lookupEnv,

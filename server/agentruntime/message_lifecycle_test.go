@@ -56,7 +56,7 @@ func TestSteeringDrainIncludesMessagesAcceptedDuringDrain(t *testing.T) {
 func TestQueuedInputBatchRemainsCommittedOnObserverFailure(t *testing.T) {
 	observerErr := errors.New("queued steer observer failed")
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-	store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	client := &fakeClient{responses: []llm.Response{finalTextResponse("done")}}
 	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	metaStepID := runtimeTestStepID("queued-steer-meta")

@@ -64,7 +64,7 @@ func (s *scheduledSessionRetargeterStub) RetargetWorkspace(
 }
 
 func TestEnterWorktreeSchedulesCrossWorkspaceResolutionBeforeSelectorExists(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	sourceSession := createNonGitSourceSession(t, env)
 	retargeter := &scheduledSessionRetargeterStub{}
 	env.service.sessionRetargeter = retargeter
@@ -105,7 +105,7 @@ func TestEnterWorktreeSchedulesCrossWorkspaceResolutionBeforeSelectorExists(t *t
 }
 
 func TestEnterWorktreeSchedulesCrossProjectRetargetFromNonGitWorkspace(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	next := mustCreateWorktree(t, env, "feature/scheduled-cross-project-enter")
 	sourceSession := createNonGitSourceSession(t, env)
 	retargeter := &scheduledSessionRetargeterStub{}
@@ -156,7 +156,7 @@ func TestEnterWorktreeSchedulesCrossProjectRetargetFromNonGitWorkspace(t *testin
 }
 
 func TestEnterWorktreeMovesDormantSessionFromNonGitWorkspaceAcrossProjects(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	next := mustCreateWorktree(t, env, "feature/cross-project-enter")
 	sourceSession := createNonGitSourceSession(t, env)
 	env.service.sessionRetargeter = sessionservice.NewSessionWorkspaceRetargeter(
@@ -261,7 +261,7 @@ func TestWorktreeTransitionTerminalCases(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			env := newServiceTestEnv(t)
+			env := newEmulatedServiceTestEnv(t)
 			operationID := clientui.NewWorktreeTransitionID()
 			next := mustCreateWorktree(t, env, "feature/terminal-"+operationID.String())
 			previous := mustResolveServiceTestTarget(t, env)

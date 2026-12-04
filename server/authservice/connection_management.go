@@ -45,7 +45,7 @@ func (s *BootstrapService) GetConnections(_ context.Context, req *authpb.GetConn
 		if err != nil {
 			return nil, err
 		}
-		workspace, resolveErr := chatcontext.NewFixedRootWorkspaceResolver(store, "", config.LoadOptions{}).Resolve(*req.WorkspaceRoot)
+		workspace, resolveErr := chatcontext.NewFixedRootWorkspaceResolver(store, "", config.LoadOptions{}, config.Loaders{}).Resolve(*req.WorkspaceRoot)
 		err = errors.Join(resolveErr, store.Close())
 		if err != nil {
 			return nil, err

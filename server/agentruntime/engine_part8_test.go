@@ -97,7 +97,7 @@ func forwardBackgroundEvents(t *testing.T, manager *shelltool.Manager, eng *Engi
 }
 
 func TestMultipleBackgroundShellNoticesFlushTogetherOnFirstAvailableSlot(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &fakeClient{responses: []llm.Response{
 		{
@@ -239,7 +239,7 @@ func TestMultipleBackgroundShellNoticesFlushTogetherOnFirstAvailableSlot(t *test
 }
 
 func TestCompletedWriteStdinPollConsumesPendingBackgroundNotice(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	fifoPath := filepath.Join(t.TempDir(), "release-command")
 	if err := unix.Mkfifo(fifoPath, 0o600); err != nil {
 		t.Fatal(err)
@@ -350,7 +350,7 @@ func TestCompletedWriteStdinPollConsumesPendingBackgroundNotice(t *testing.T) {
 }
 
 func TestSubmitUserShellCommandKeepsCompactHumanPresentation(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand, out: mustJSON("fixture output")}}), Config{Model: "gpt-6-sol"})
 
@@ -382,7 +382,7 @@ func TestParallelToolsReturnDeclaredOrder(t *testing.T) {
 }
 
 func testParallelToolsReturnDeclaredOrder(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &fakeClient{responses: []llm.Response{
 		{
@@ -453,7 +453,7 @@ func TestParallelToolCompletionsStayPendingUntilResultGroupClose(t *testing.T) {
 }
 
 func testParallelToolCompletionsStayPendingUntilResultGroupClose(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	watchdog, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 
@@ -562,7 +562,7 @@ func testParallelToolCompletionsStayPendingUntilResultGroupClose(t *testing.T) {
 }
 
 func TestAskQuestionToolCallsMaterializeConcurrentlyAndReturnDeclaredOrder(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	sequencer := &serialPairProbeTool{
 		firstID:       "call-ask-1",
 		secondID:      "call-ask-2",
@@ -619,7 +619,7 @@ func TestAskQuestionToolCallsMaterializeConcurrentlyAndReturnDeclaredOrder(t *te
 }
 
 func TestWorkflowPromptCapableToolCallsDoNotBlockAskQuestion(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	sequencer := &serialPairProbeTool{
 		firstID:       "call-patch",
 		secondID:      "call-ask",
@@ -672,7 +672,7 @@ func TestWorkflowPromptCapableToolCallsDoNotBlockAskQuestion(t *testing.T) {
 }
 
 func TestPersistedAssistantToolCallsContainNoUIDisplayMarkers(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &fakeClient{responses: []llm.Response{
 		{
@@ -748,7 +748,7 @@ func TestExecuteToolCallsAppliesToolCompletionByCommitReceipt(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name+"/uncommitted", func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			eng := mustNewTestEngine(t, store, &fakeClient{}, tc.registry, Config{Model: "gpt-6-sol"})
 			mustBlockTestEventLogAppends(t, store)
 			stepID := runtimeTestStepID(tc.name + "/uncommitted")
@@ -770,7 +770,7 @@ func TestExecuteToolCallsAppliesToolCompletionByCommitReceipt(t *testing.T) {
 		t.Run(tc.name+"/committed_observer_error", func(t *testing.T) {
 			observerErr := errors.New("tool completion observer failed")
 			gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-			store := mustCreateNamedTestSession(t, "ws", t.TempDir(), session.WithPersistenceObserver(gate))
+			store := mustCreateNamedFileTestSession(t, "ws", t.TempDir(), session.WithPersistenceObserver(gate))
 			eng := mustNewTestEngine(t, store, &fakeClient{}, tc.registry, Config{Model: "gpt-6-sol"})
 			gate.FailAfterCommit(observerErr)
 			stepID := runtimeTestStepID(tc.name + "/committed-observer-error")

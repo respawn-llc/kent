@@ -15,7 +15,7 @@ func TestMetadataMigrationIgnoresObsoleteSessionJournal(t *testing.T) {
 	if err := runMigrations(db); err != nil {
 		t.Fatal(err)
 	}
-	store, err := NewStore(cfg.PersistenceRoot, db)
+	store, err := NewStore(cfg.PersistenceRoot, db, session.FileRecordStorage())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -33,13 +33,16 @@ func writeAll(fp *os.File, payload []byte) (int, error) {
 }
 
 func lastNewlineOffset(reader io.ReaderAt, fileSize int64) (int64, error) {
+	return lastNewlineOffsetBuffered(reader, fileSize, make([]byte, eventLogScanChunkSize))
+}
+
+func lastNewlineOffsetBuffered(reader io.ReaderAt, fileSize int64, buffer []byte) (int64, error) {
 	if fileSize == 0 {
 		return -1, nil
 	}
-	buffer := make([]byte, eventLogScanChunkSize)
 	position := fileSize
 	for position > 0 {
-		chunkSize := eventLogScanChunkSize
+		chunkSize := int64(len(buffer))
 		if position < chunkSize {
 			chunkSize = position
 		}
@@ -61,6 +64,10 @@ func previousCurrentEventLineRange(
 	endOffset int64,
 	firstEventOffset int64,
 ) (startOffset int64, lineEnd int64, terminated bool, err error) {
+	return previousCurrentEventLineRangeBuffered(reader, endOffset, firstEventOffset, make([]byte, eventLogScanChunkSize))
+}
+
+func previousCurrentEventLineRangeBuffered(reader io.ReaderAt, endOffset, firstEventOffset int64, buffer []byte) (startOffset, lineEnd int64, terminated bool, err error) {
 	if endOffset <= firstEventOffset {
 		return firstEventOffset, firstEventOffset, false, nil
 	}
@@ -76,7 +83,7 @@ func previousCurrentEventLineRange(
 	if lineEnd <= firstEventOffset {
 		return firstEventOffset, firstEventOffset, terminated, nil
 	}
-	previousNewline, err := lastNewlineOffset(reader, lineEnd)
+	previousNewline, err := lastNewlineOffsetBuffered(reader, lineEnd, buffer)
 	if err != nil {
 		return 0, 0, false, err
 	}

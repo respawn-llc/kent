@@ -279,7 +279,7 @@ func TestReopenedSessionReusesProjectWorkspacesContext(t *testing.T) {
 		t.Fatalf("close Engine: %v", err)
 	}
 
-	reopenedStore := mustOpenTestSession(t, store.Dir())
+	reopenedStore := mustOpenFileTestSession(t, store.Dir())
 	reopenedClient := &fakeClient{responses: []llm.Response{finalOutputItemResponse("resumed")}}
 	reopenedEngine := mustNewTestEngine(
 		t,

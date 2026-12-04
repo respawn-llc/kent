@@ -454,7 +454,13 @@ func worktreeDeleteSubcommand(args []string, stdout io.Writer, stderr io.Writer)
 
 func writeWorktreeDeleteError(stderr io.Writer, err error) {
 	var blocked *worktreecontract.BlockedError
-	if !errors.As(err, &blocked) || blocked.Details.GetActiveSessions() == nil {
+	if !errors.As(err, &blocked) {
+		fmt.Fprintln(stderr, err)
+		return
+	}
+	sessions := blocked.Details.GetActiveSessions()
+	shells := blocked.Details.GetRunningShells()
+	if sessions == nil && len(shells) == 0 {
 		fmt.Fprintln(stderr, err)
 		return
 	}
@@ -462,9 +468,17 @@ func writeWorktreeDeleteError(stderr io.Writer, err error) {
 	if errors.As(err, &partial) {
 		fmt.Fprintln(stderr, partial)
 	}
-	details := blocked.Details.ActiveSessions
+	if len(shells) > 0 {
+		fmt.Fprintln(stderr, "Can't delete this worktree while a shell is running inside it. Wait for the shell to finish or stop it, then retry.")
+		for _, shell := range shells {
+			fmt.Fprintf(stderr, "- Shell %s: %q\n", shell.Id, shell.Command)
+		}
+	}
+	if sessions == nil {
+		return
+	}
 	fmt.Fprintln(stderr, "Can't delete a worktree that is used by other agents! First, ask the Sessions to leave that worktree or finish their work, then retry.")
-	for _, session := range details.Sessions {
+	for _, session := range sessions.Sessions {
 		name := "Unnamed session"
 		if session.Name != nil {
 			name = *session.Name
@@ -472,7 +486,7 @@ func writeWorktreeDeleteError(stderr io.Writer, err error) {
 		identity := protoapi.SessionIdentityFromProto(session.SessionId, session.ShortId)
 		fmt.Fprintf(stderr, "- %s (%s)\n", name, identity.String())
 	}
-	if details.HasMore {
+	if sessions.HasMore {
 		fmt.Fprintln(stderr, "More Sessions are using this worktree; only the first 50 are shown.")
 	}
 }

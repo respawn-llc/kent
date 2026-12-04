@@ -18,7 +18,7 @@ func TestCommittedCacheResponseObserverFailureRetainsLineage(t *testing.T) {
 	t.Parallel()
 	observerErr := errors.New("cache response observer failure")
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-	store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	client := &fakeClient{responses: []llm.Response{
 		{Usage: llm.Usage{CachedInputTokens: textutil.Value(7)}},
 		{Usage: llm.Usage{CachedInputTokens: textutil.Value(0)}},
@@ -56,7 +56,7 @@ func TestCommittedCacheResponseObserverFailureRetainsLineage(t *testing.T) {
 
 func TestVerboseCacheReuseDropPersistsTypedWarning(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{
 		{Usage: llm.Usage{CachedInputTokens: textutil.Value(4)}},
 		{Usage: llm.Usage{CachedInputTokens: textutil.Value(0)}},
@@ -90,7 +90,7 @@ func TestVerboseCacheReuseDropPersistsTypedWarning(t *testing.T) {
 
 func TestReviewerCacheLineagePersistsScopedWarning(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{
 		{Usage: llm.Usage{CachedInputTokens: textutil.Value(8)}},
 		{Usage: llm.Usage{CachedInputTokens: textutil.Value(6)}},
@@ -118,7 +118,7 @@ func TestReviewerCacheLineagePersistsScopedWarning(t *testing.T) {
 
 func TestRebuiltAgentModelChangeWarnsAtDispatch(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{{}, {}}}
 	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{
 		Model: "gpt-6-sol", CacheWarningMode: config.CacheWarningModeVerbose,
@@ -133,7 +133,7 @@ func TestRebuiltAgentModelChangeWarnsAtDispatch(t *testing.T) {
 	if err := engine.Close(); err != nil {
 		t.Fatalf("close original Agent: %v", err)
 	}
-	reopened := mustOpenTestSession(t, store.Dir())
+	reopened := mustOpenFileTestSession(t, store.Dir())
 	replacementClient := &fakeClient{responses: []llm.Response{{}, {}}}
 	var warningsEmitted []Event
 	replacement := mustNewTestEngine(t, reopened, replacementClient, tools.NewRegistry(), Config{

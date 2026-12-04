@@ -584,9 +584,6 @@ func newMetadataTestStoreForWorkspace(t *testing.T, workspace string) (*Store, c
 
 func loadMetadataTestConfig(t *testing.T, workspace string, persistenceRoot string) config.App {
 	t.Helper()
-	cfg, err := config.Load(workspace, workspace, config.LoadOptions{ConfigRoot: persistenceRoot})
-	if err != nil {
-		t.Fatalf("config.Load: %v", err)
-	}
-	return cfg
+	settings := config.DefaultOnboardingSettings()
+	return config.NewInputApp(persistenceRoot, workspace, settings, config.InputSourceReport(settings, "reviewer.model_context_window"))
 }

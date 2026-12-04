@@ -384,6 +384,7 @@
 - Worktree management must never infer a Session from Workspace history.
 - CLI Worktree deletion must leave branches undeleted by default for both humans and agents. `--delete-branch` must attempt safe branch deletion without confirmation. `--delete-branch --force-delete-branch` must authorize deletion even when the branch is unmerged. A failed branch deletion must report the undeleted branch and its diagnostic.
 - When active Sessions block Worktree deletion, CLI must tell the caller to ask those Sessions to leave the Worktree or finish their work, then retry. CLI must present the bounded Session details defined in [Worktree Management](tui-transcript.md#worktree-management) as `<name> (<id>)`, using “Sessions” rather than “runs”.
+- When live background shells block `kent worktree delete`, the CLI must show each blocking shell's ID and command and tell the caller to wait for the shells to finish or stop them before retrying.
 - CLI Worktree creation must stop after setup without entering the created Worktree.
 - CLI Worktree creation must require options before its branch/ref and optional destination arguments.
 - CLI Worktree creation must reject positional arguments beginning with `-`, including after `--`. Literal destinations with dash-prefixed names must use `./` or an absolute path.

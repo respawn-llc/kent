@@ -53,7 +53,7 @@ func TestTaskResumeReusesSessionRunningAfterInteractiveSend(t *testing.T) {
 				t.Cleanup(initialResponse.Unblock)
 				t.Cleanup(interactiveResponse.Unblock)
 				f.starter.cfg.Settings.CompactionMode = config.CompactionModeNone
-				writeCurrentNodeConfig(t, f.starter.cfg)
+				f.changeConfig(t, f.starter.cfg)
 				task := f.createTask(t, createCurrentNodeAgentWorkflow(t, f.store))
 				currentNode := f.startTask(t, task)
 				waitForInteractiveResumeResponse(t, initialResponse)
@@ -213,7 +213,7 @@ func testTaskResumeContinuesSiblingAfterSelectedInteractiveSend(t *testing.T, un
 		t.Cleanup(barrier.Unblock)
 	}
 	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNone
-	writeCurrentNodeConfig(t, f.starter.cfg)
+	f.changeConfig(t, f.starter.cfg)
 	workflowID, branchNodes := createCurrentNodeDirectStartFanoutWorkflow(t, f.store)
 	workflowfixture.SaveStoreGraph(t, t.Context(), f.store, workflowID, func(_ workflow.Definition, request *workflowstore.WorkflowGraphSaveRequest) {
 		for i := range request.Nodes {

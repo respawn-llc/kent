@@ -47,7 +47,7 @@ func TestNativeThinkingProjection(t *testing.T) {
 }
 
 func TestThinkingInspectionDoesNotAdoptOrCommit(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{caps: llm.ProviderCapabilities{
 		ProviderID: "openai", SupportsResponsesAPI: true, SupportsNativeThinkingUpdates: true,
 	}}
@@ -80,7 +80,7 @@ func TestThinkingInspectionDoesNotAdoptOrCommit(t *testing.T) {
 }
 
 func TestThinkingRejectsUnsupportedCatalogEffortBeforeNativeProjection(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{caps: llm.ProviderCapabilities{
 		ProviderID: "openai", SupportsResponsesAPI: true, SupportsNativeThinkingUpdates: true,
 	}}
@@ -119,7 +119,7 @@ func TestThinkingEligibilityUsesPreparedTransportDespiteOverride(t *testing.T) {
 		caps := llm.ProviderCapabilities{ProviderID: "openai", SupportsResponsesAPI: true, SupportsNativeThinkingUpdates: supported}
 		override := caps
 		override.SupportsNativeThinkingUpdates = !supported
-		store := mustCreateTestSession(t)
+		store := mustCreateFileTestSession(t)
 		if err := store.AdoptOriginalThinkingEffort("high"); err != nil {
 			t.Fatal(err)
 		}
