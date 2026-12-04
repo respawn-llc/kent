@@ -21,7 +21,7 @@ func TestNewSessionWorktreeDeletionExcludesDistinctGitMainWorktree(t *testing.T)
 		workspaceResp: &worktreepb.WorkspaceListSuccess{WorkspaceId: "workspace", Worktrees: []*worktreepb.ListEntry{entry}},
 	}
 	model := newWorktreeTestModel(t, client)
-	model.sessionRuntime = nil
+	model.engine = nil
 	model.presentationTarget = &uiNewSessionTarget{creation: &chatpb.NewChatTarget{ProjectId: "project", WorkspaceId: "workspace"}}
 	_, cmd := model.inputController().handleWorktreeCommand("")
 	model = applyWorktreeCmdMessages(t, model, cmd)
@@ -48,7 +48,7 @@ func TestNewSessionWorktreeBrowseSelectLeaveAndDeleteStayUncreated(t *testing.T)
 		}},
 	}
 	model := newWorktreeTestModel(t, client)
-	model.sessionRuntime = nil
+	model.engine = nil
 	model.presentationTarget = &uiNewSessionTarget{creation: &chatpb.NewChatTarget{ProjectId: "project", WorkspaceId: "workspace"}}
 	_, cmd := model.inputController().handleWorktreeCommand("")
 	model = applyWorktreeCmdMessages(t, model, cmd)

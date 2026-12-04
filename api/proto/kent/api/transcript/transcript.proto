@@ -932,12 +932,10 @@ message StepState {
 
 message StepFailure {
   oneof reason {
-    option (buf.validate.oneof).required = true;
-    google.protobuf.Empty internal_failure = 1;
     google.protobuf.Empty model_stream_stalled = 2;
-    google.protobuf.Empty authentication_required = 3;
-    StepProviderFailure provider_failure = 4;
-    StepProviderSelectionFailure provider_selection = 5;
+    StepSignIn sign_in = 3;
+    google.protobuf.Empty update_kent = 4;
+    google.protobuf.Empty provider_selection = 5;
     google.protobuf.Empty connections_unavailable = 8;
   }
   enum Disposition {
@@ -948,21 +946,8 @@ message StepFailure {
   optional Disposition disposition = 7 [(buf.validate.field).enum = {defined_only: true not_in: [0]}];
 }
 
-message StepProviderSelectionFailure {
-  optional string model = 1 [(buf.validate.field).string.min_len = 1];
-}
-
-message StepProviderFailure {
-  enum Reason {
-    REASON_UNSPECIFIED = 0;
-    REASON_REJECTED = 1;
-    REASON_AUTHENTICATION = 2;
-    REASON_PROTOCOL_VERSION = 3;
-  }
-  Reason reason = 1 [(buf.validate.field).enum = {defined_only: true not_in: [0]}];
-  optional string provider_id = 2 [(buf.validate.field).string.min_len = 1];
+message StepSignIn {
   optional string connection_id = 3 [(buf.validate.field).string.min_len = 1];
-  optional int32 http_status = 4 [(buf.validate.field).int32 = {gte: 100 lte: 599}];
 }
 
 enum CompactionMode {

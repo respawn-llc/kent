@@ -24,12 +24,12 @@ import (
 )
 
 type uiModel struct {
-	drafts              *uiDraftPersistence
-	presentationTarget  uiPresentationTarget
-	eventDispatcher     *uiEventDispatcher
-	programStatus       *programStatusEmitter
-	turnStatus          *uiTurnPresentation
-	dormantTurnBaseline dormantTurnBaseline
+	drafts                 *uiDraftPersistence
+	presentationTarget     uiPresentationTarget
+	eventDispatcher        *uiEventDispatcher
+	programStatus          *programStatusEmitter
+	turnStatus             *uiTurnPresentation
+	pendingDormantBaseline bool
 	uiRuntimeFeatureState
 	uiInputFeatureState
 	uiPresentationFeatureState
@@ -60,7 +60,7 @@ type uiRuntimeFeatureState struct {
 	observationContext    context.Context
 	observationScope      context.Context
 	cancelObservation     context.CancelFunc
-	sessionRuntime        *sessionRuntimeClient
+	engine                clientui.RuntimeClient
 	view                  tui.Model
 
 	processClient         clientui.ProcessClient
@@ -175,8 +175,6 @@ type uiSessionTransitionFeatureState struct {
 	sessionShortID                          *runtimeids.SessionShortID
 	stopAttention                           func()
 	forcedLocalExit                         bool
-	fatalExitMessage                        *string
-	fatalExitWriteError                     error
 }
 
 type uiStatusFeatureState struct {

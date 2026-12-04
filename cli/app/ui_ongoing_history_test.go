@@ -12,6 +12,7 @@ import (
 	"core/cli/tui/transcriptrender"
 	"core/internal/testharness/pty"
 	"core/internal/testharness/pty/analyzer"
+	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/serverapi"
 
@@ -31,7 +32,8 @@ func TestReopenHistoryPaintedBeforeWindowSizeRemainsVisible(t *testing.T) {
 				TerminalResize: policy,
 				MarkdownLinks:  transcriptrender.MarkdownLinkLabelOnly,
 			})
-			model := newProjectedStaticUIModel(
+			model := newProjectedClosedUIModel(
+				&runtimeControlFakeClient{sessionView: &runtimepb.SessionView{SessionId: detailTestSessionID}},
 				WithUISessionID(detailTestSessionID),
 				WithUIOngoingSurface(surface),
 			)
@@ -77,7 +79,8 @@ func TestOngoingOpeningShowsStoredHistoryBeforeTranscriptStreamArrives(t *testin
 	}}
 	var output bytes.Buffer
 	surface := ongoing.NewSurface(&output)
-	model := sizedTestUIModel(newProjectedStaticUIModel(
+	model := sizedTestUIModel(newProjectedClosedUIModel(
+		&runtimeControlFakeClient{sessionView: &runtimepb.SessionView{SessionId: detailTestSessionID}},
 		WithUISessionID(detailTestSessionID),
 		WithUIStatusConfig(uiStatusConfig{SessionViews: sessionPromptHistoryClient{sessionViews}}),
 		WithUIOngoingSurface(surface),

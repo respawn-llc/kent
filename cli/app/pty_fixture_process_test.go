@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"testing"
 
@@ -128,18 +127,7 @@ func runPTYFixtureProcess(t *testing.T, ctx context.Context, processConfig appfi
 	if !ok {
 		return fmt.Errorf("PTY fixture final model has unexpected type %T", finalModel)
 	}
-	if path := os.Getenv(programStatusFatalCaptureEnv); path != "" {
-		capture, err := os.Create(path)
-		if err != nil {
-			return err
-		}
-		defer func() { runErr = errors.Join(runErr, capture.Close()) }()
-		if err := terminal.writer.Emit(checkpoint.KindScenarioComplete, nil); err != nil {
-			return err
-		}
-		return writeFatalUIExitStatus(io.MultiWriter(capture, composition.output), final.inner)
-	}
-	return writeFatalUIExitStatus(composition.output, final.inner)
+	return writeForcedLocalExitStatus(composition.output, final.inner)
 }
 
 func serverStartupRequest(t *testing.T, workspaceRoot, persistenceRoot string) serverstartup.Request {

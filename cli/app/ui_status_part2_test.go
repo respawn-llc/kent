@@ -30,13 +30,11 @@ func TestStatusLineGitStartupUsesRuntimeWorktreeRootBranch(t *testing.T) {
 	t.Setenv("GIT_DIR", filepath.Join(processRoot, ".git"))
 	t.Setenv("GIT_WORK_TREE", processRoot)
 
-	view := &runtimepb.MainView{Status: &runtimepb.Status{}, Session: &runtimepb.SessionView{
-		SessionId: detailTestSessionID, ExecutionTarget: &worktreepb.SessionExecutionTarget{
+	runtimeClient := &runtimeControlFakeClient{sessionView: &runtimepb.SessionView{
+		ExecutionTarget: &worktreepb.SessionExecutionTarget{
 			WorkspaceRoot:    workspaceRoot,
 			Worktree:         &worktreepb.SessionExecutionWorktreeTarget{Id: "worktree-1", Root: worktreeRoot},
 			EffectiveWorkdir: processRoot}}}
-	runtimeClient := newTestSessionRuntimeClient(&countingSessionViewClient{view: view})
-	runtimeClient.storeMainView(view)
 	search := newStubUIPathReferenceSearch()
 	close(search.events)
 	model := newProjectedTestUIModel(
@@ -97,7 +95,7 @@ func TestTranscriptSessionIdentityUpdatesStatusExecutionTarget(t *testing.T) {
 
 func TestStatusRequestCarriesCachedRuntimeAgentRole(t *testing.T) {
 	role := "worker"
-	model := newProjectedStaticUIModel()
+	model := newProjectedTestUIModel(&runtimeControlFakeClient{})
 	model.status.snapshot.AgentRole = &role
 	request := model.newStatusRequest(time.Now())
 	if request.AgentRole == nil || *request.AgentRole != role {
@@ -214,22 +212,22 @@ func TestStatusRefreshSectionFailurePreservesProgressiveResults(t *testing.T) {
 	}
 }
 
-func TestStatusRefreshDefersAuthReadAndUsesCachedRuntime(t *testing.T) {
+func TestStatusRefreshDefersRuntimeAndAuthReadsToCommands(t *testing.T) {
 	authStatus := &staticAuthStatusClient{response: authStatusResponse(authpb.AuthMethod_AUTH_METHOD_NONE)}
-	reads := &countingSessionViewClient{}
-	runtimeClient := newTestSessionRuntimeClient(reads)
-	model := newProjectedTestUIModel(runtimeClient, WithUIStatusConfig(uiStatusConfig{AuthStatus: authStatus}))
+	runtimeClient := &statusRefreshRuntimeClient{}
+	model := newProjectedStaticUIModel(WithUIStatusConfig(uiStatusConfig{AuthStatus: authStatus}))
+	model.engine = runtimeClient
 
 	cmd := model.statusRefreshCmd()
 	if cmd == nil {
 		t.Fatal("expected status refresh command")
 	}
-	if authStatus.calls != 0 {
-		t.Fatalf("status refresh performed eager auth read: %d", authStatus.calls)
+	if runtimeClient.statusCalls != 0 || authStatus.calls != 0 {
+		t.Fatalf("status refresh performed eager reads: runtime=%d auth=%d", runtimeClient.statusCalls, authStatus.calls)
 	}
 	_ = collectCmdMessages(t, cmd)
-	if reads.mainViewCount.Load() != 0 || authStatus.calls == 0 {
-		t.Fatalf("status refresh command RPCs: runtime=%d auth=%d", reads.mainViewCount.Load(), authStatus.calls)
+	if runtimeClient.statusCalls == 0 || authStatus.calls == 0 {
+		t.Fatalf("status refresh command reads: runtime=%d auth=%d", runtimeClient.statusCalls, authStatus.calls)
 	}
 }
 
@@ -246,6 +244,16 @@ func TestStatusRefreshAlwaysReloadsRemotelyMutableAuth(t *testing.T) {
 			t.Fatalf("auth status calls after refresh %d = %d, want %d", refresh, authStatus.calls, refresh)
 		}
 	}
+}
+
+type statusRefreshRuntimeClient struct {
+	runtimeControlFakeClient
+	statusCalls int
+}
+
+func (c *statusRefreshRuntimeClient) Status() *runtimepb.Status {
+	c.statusCalls++
+	return &runtimepb.Status{}
 }
 
 func initStatusLineGitRepo(t *testing.T, branch string) string {

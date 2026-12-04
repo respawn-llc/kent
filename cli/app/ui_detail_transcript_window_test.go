@@ -2,6 +2,7 @@ package app
 
 import (
 	"core/cli/tui"
+	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"errors"
 	tea "github.com/charmbracelet/bubbletea"
@@ -13,7 +14,9 @@ import (
 func TestDetailModeTransitionLoadsServerBackedTranscriptPage(t *testing.T) {
 	sessionViews := &countingSessionViewClient{page: &transcriptpb.Page{SessionId: detailTestSessionID,
 		Entries: []*transcriptpb.CommittedRow{detailTestUserRow("first page")}}}
-	model := newProjectedStaticUIModel(
+	runtimeClient := &runtimeControlFakeClient{sessionView: &runtimepb.SessionView{SessionId: detailTestSessionID}}
+	model := newProjectedClosedUIModel(
+		runtimeClient,
 		WithUISessionID(detailTestSessionID),
 		WithUIStatusConfig(uiStatusConfig{SessionViews: sessionViews}),
 	)
@@ -49,7 +52,9 @@ func TestDetailModeReentryShowsCachedPageWhileRefreshingNewestPage(t *testing.T)
 		Entries: []*transcriptpb.CommittedRow{
 			detailTestAssistantRow("cached detail page\nsecond line")}}
 	cached.Entries[0].Visibility = transcriptpb.EntryVisibility_ENTRY_VISIBILITY_ONGOING
-	model := newProjectedStaticUIModel(WithUISessionID(detailTestSessionID),
+	model := newProjectedClosedUIModel(
+		&runtimeControlFakeClient{},
+		WithUISessionID(detailTestSessionID),
 		WithUIStatusConfig(uiStatusConfig{SessionViews: sessionViews}),
 	)
 	model.detailTranscript.replace(cached)
@@ -87,7 +92,9 @@ func TestDetailModeNewestRefreshPreservesCachedNavigationWhenSelectedRowSurvives
 		Entries: []*transcriptpb.CommittedRow{
 			selected,
 			detailTestUserRow("cached newest")}}
-	model := newProjectedStaticUIModel(WithUISessionID(detailTestSessionID),
+	model := newProjectedClosedUIModel(
+		&runtimeControlFakeClient{},
+		WithUISessionID(detailTestSessionID),
 		WithUIStatusConfig(uiStatusConfig{SessionViews: sessionViews}),
 	)
 	model.detailTranscript.replace(cached)
@@ -135,7 +142,9 @@ func TestDetailModeNewestRefreshAnchorsAtEndWhenCachedWindowHasNewerContent(t *t
 		Entries: []*transcriptpb.CommittedRow{
 			selected,
 			detailTestUserRow("cached page end")}}
-	model := newProjectedStaticUIModel(WithUISessionID(detailTestSessionID))
+	model := newProjectedClosedUIModel(
+		&runtimeControlFakeClient{},
+		WithUISessionID(detailTestSessionID))
 	model.detailTranscript.replace(cached)
 	model.view = tui.NewModel()
 	model.forwardToView(tui.SetViewportSizeMsg{Lines: 1, Width: 80})
@@ -170,7 +179,9 @@ func TestDetailModeReentryReloadsNewestPageAndSelectsItsEnd(t *testing.T) {
 			detailTestAssistantRow("fresh expandable\nline two\nline three\nline four"),
 			detailTestUserRow("fresh newest")}}
 	sessionViews := &countingSessionViewClient{page: fresh}
-	model := newProjectedStaticUIModel(WithUISessionID(detailTestSessionID),
+	model := newProjectedClosedUIModel(
+		&runtimeControlFakeClient{},
+		WithUISessionID(detailTestSessionID),
 		WithUIStatusConfig(uiStatusConfig{SessionViews: sessionViews}),
 	)
 	model.detailTranscript.replace(stale)
@@ -204,7 +215,7 @@ func TestDetailModeReentryReloadsNewestPageAndSelectsItsEnd(t *testing.T) {
 }
 
 func TestDetailTranscriptLoadMergesAdjacentCursorPages(t *testing.T) {
-	model := newProjectedStaticUIModel()
+	model := newProjectedClosedUIModel(&runtimeControlFakeClient{})
 	newest := &transcriptpb.Page{SessionId: detailTestSessionID,
 		OlderCursor:  appInt64Ptr(40),
 		HasMoreAbove: true,
@@ -234,7 +245,7 @@ func TestDetailTranscriptLoadMergesAdjacentCursorPages(t *testing.T) {
 }
 
 func TestDetailTranscriptLoadIgnoresDuplicateAdjacentCursorResponse(t *testing.T) {
-	model := newProjectedStaticUIModel()
+	model := newProjectedClosedUIModel(&runtimeControlFakeClient{})
 	newest := &transcriptpb.Page{SessionId: detailTestSessionID,
 		OlderCursor:  appInt64Ptr(40),
 		HasMoreAbove: true,
@@ -262,7 +273,7 @@ func TestDetailTranscriptLoadIgnoresDuplicateAdjacentCursorResponse(t *testing.T
 }
 
 func TestDetailTranscriptNewestRefreshReplacesResidentWindow(t *testing.T) {
-	model := newProjectedStaticUIModel()
+	model := newProjectedClosedUIModel(&runtimeControlFakeClient{})
 	newest := &transcriptpb.Page{SessionId: detailTestSessionID,
 		OlderCursor:  appInt64Ptr(40),
 		HasMoreAbove: true,
@@ -294,7 +305,7 @@ func TestDetailTranscriptNewestRefreshReplacesResidentWindow(t *testing.T) {
 }
 
 func TestDetailTranscriptNewestRefreshReplacesChangedSelectedRow(t *testing.T) {
-	model := newProjectedStaticUIModel()
+	model := newProjectedClosedUIModel(&runtimeControlFakeClient{})
 	model.view = tui.NewModel()
 	model.view = mustUpdateTUIModel(t, model.view, tui.SetViewportSizeMsg{Lines: 2, Width: 80})
 	model.view = mustUpdateTUIModel(t, model.view, tui.SetModeMsg{Mode: tui.ModeDetail})
@@ -404,7 +415,7 @@ func TestDetailTranscriptWindowTrimsFarSegmentByCountAfterPrepend(t *testing.T) 
 }
 
 func TestDetailTranscriptPageDeepClonesPatchPresentation(t *testing.T) {
-	model := newProjectedStaticUIModel()
+	model := newProjectedClosedUIModel(&runtimeControlFakeClient{})
 	sourcePatch := detailTestPatchPresentation(3)
 	sourceFile := sourcePatch.GetChanges().Files[0]
 	sourceFile.Operations = append([]*transcriptpb.PatchFileOperation{{
@@ -448,7 +459,7 @@ func TestDetailTranscriptPageDeepClonesPatchPresentation(t *testing.T) {
 }
 
 func TestDetailTranscriptPagePreservesKnownZeroDeletionCount(t *testing.T) {
-	model := newProjectedStaticUIModel()
+	model := newProjectedClosedUIModel(&runtimeControlFakeClient{})
 	page := &transcriptpb.Page{SessionId: detailTestSessionID,
 		Entries: []*transcriptpb.CommittedRow{
 			detailTestToolRow(&transcriptpb.ToolRow{ToolCallId: proto.String(string("da35dc7a-02e8-4993-aa45-5cfba6eb4546")),
@@ -516,7 +527,7 @@ func detailTestEntries(first int, last int) []*transcriptpb.CommittedRow {
 }
 
 func TestDetailTranscriptLoadIgnoresStaleSessionResponse(t *testing.T) {
-	model := newProjectedStaticUIModel(WithUISessionID(detailTestSessionID))
+	model := newProjectedClosedUIModel(&runtimeControlFakeClient{}, WithUISessionID(detailTestSessionID))
 	model.applyDetailTranscriptLoad(
 		detailTestSessionID, &transcriptpb.PageRequest{}, &transcriptpb.Page{SessionId: detailTestSessionID,
 			Entries: []*transcriptpb.CommittedRow{detailTestAssistantRow("current")}})
@@ -533,7 +544,7 @@ func TestDetailTranscriptLoadIgnoresStaleSessionResponse(t *testing.T) {
 }
 
 func TestDetailTranscriptIgnoresRuntimeCommittedChangesUntilPageIsRequested(t *testing.T) {
-	model := newProjectedStaticUIModel(WithUISessionID(detailTestSessionID))
+	model := newProjectedClosedUIModel(&runtimeControlFakeClient{}, WithUISessionID(detailTestSessionID))
 	model.applyDetailTranscriptLoad(
 		detailTestSessionID, &transcriptpb.PageRequest{}, &transcriptpb.Page{SessionId: detailTestSessionID,
 			Entries: []*transcriptpb.CommittedRow{detailTestAssistantRow("loaded page")}})
@@ -548,7 +559,8 @@ func TestDetailTranscriptIgnoresRuntimeCommittedChangesUntilPageIsRequested(t *t
 func TestDetailEdgeRequestMessageLoadsAdjacentPage(t *testing.T) {
 	sessionViews := &countingSessionViewClient{page: &transcriptpb.Page{SessionId: detailTestSessionID,
 		Entries: []*transcriptpb.CommittedRow{detailTestUserRow("older page")}}}
-	model := newProjectedStaticUIModel(
+	model := newProjectedClosedUIModel(
+		&runtimeControlFakeClient{sessionView: &runtimepb.SessionView{SessionId: detailTestSessionID}},
 		WithUISessionID(detailTestSessionID),
 		WithUIStatusConfig(uiStatusConfig{SessionViews: sessionViews}))
 	model.detailTranscript.replace(&transcriptpb.Page{SessionId: detailTestSessionID,

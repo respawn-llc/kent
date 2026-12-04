@@ -149,9 +149,8 @@ func TestRemoteBackRebindsToParentProjectBeforeRuntimePreparation(t *testing.T) 
 	if err != nil {
 		t.Fatalf("load child main view: %v", err)
 	}
-	childRuntime := newUIRuntimeClientWithReads(child.Meta().SessionID, sourceServer.SessionViewClient())
-	childRuntime.storeMainView(childView.MainView)
-	childModel := newProjectedClosedUIModel(childRuntime, WithUISessionID(child.Meta().SessionID))
+	childModel := newProjectedClosedUIModel(&runtimeControlFakeClient{
+		mainView: &runtimepb.MainView{Status: childView.MainView.Status, Session: childView.MainView.Session}}, WithUISessionID(child.Meta().SessionID))
 	childModel.statusConfig.SessionViews = sourceServer.SessionViewClient()
 	next, lookupCmd := childModel.inputController().handleBackCommand()
 	childModel = next.(*uiModel)
@@ -305,8 +304,10 @@ func runBackParentPrefillScenario(t *testing.T, store *metadata.Store, server ba
 			if err != nil {
 				t.Fatalf("load child main view: %v", err)
 			}
-			childRuntime := newUIRuntimeClientWithReads(child.Meta().SessionID, server.SessionViewClient())
-			childRuntime.storeMainView(childView.MainView)
+			childRuntime := &runtimeControlFakeClient{
+				mainView: &runtimepb.MainView{
+					Status:  childView.MainView.Status,
+					Session: childView.MainView.Session}}
 			childModel := newProjectedClosedUIModel(childRuntime, WithUISessionID(child.Meta().SessionID))
 			childModel.statusConfig.SessionViews = server.SessionViewClient()
 
@@ -405,7 +406,7 @@ func runBackParentPrefillScenario(t *testing.T, store *metadata.Store, server ba
 				t.Fatalf("parent input admissions leaked: %+v", parentModel.injectedQueue)
 			}
 
-			beforeEdit, err := parentRuntimePlan.Wiring.runtimeClient.fetchMainView()
+			beforeEdit, err := parentRuntimePlan.Wiring.runtimeClient.RefreshMainView()
 			if err != nil {
 				t.Fatalf("refresh parent runtime before edit: %v", err)
 			}
@@ -420,7 +421,7 @@ func runBackParentPrefillScenario(t *testing.T, store *metadata.Store, server ba
 			if testMainInput(edited) != wantInput+"x" {
 				t.Fatalf("edited parent input = %q, want %q", testMainInput(edited), wantInput+"x")
 			}
-			afterEdit, err := parentRuntimePlan.Wiring.runtimeClient.fetchMainView()
+			afterEdit, err := parentRuntimePlan.Wiring.runtimeClient.RefreshMainView()
 			if err != nil {
 				t.Fatalf("refresh parent runtime after edit: %v", err)
 			}

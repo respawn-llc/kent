@@ -30,7 +30,7 @@ func (m *uiModel) applyTranscriptHydration(hydration *transcriptpb.Hydration, ad
 
 func (m *uiModel) reconcileTranscriptPrompts(prompts []*transcriptpb.Prompt) tea.Cmd {
 	prepared := prepareTranscriptEvent(transcriptTestMessage(1, &transcriptpb.Hydration{PendingPrompts: prompts}), m.markdownLinks)
-	return m.askController().reconcileSnapshot(prompts, prepared.Previews.questions)
+	return m.reconcilePreparedTranscriptPrompts(prompts, prepared.Previews.questions)
 }
 func testActiveAsk(m *uiModel) *askEvent {
 	if m == nil {

@@ -60,8 +60,11 @@ func (m *uiModel) runtimeMainView() *runtimepb.MainView {
 }
 
 func (m *uiModel) cachedRuntimeMainView() *runtimepb.MainView {
-	if m.hasRuntimeClient() {
-		if cachedView, hasCached := m.sessionRuntime.cachedMainView(); hasCached {
+	client := m.runtimeClient()
+	if cached, ok := client.(interface {
+		CachedMainView() (*runtimepb.MainView, bool)
+	}); ok {
+		if cachedView, hasCached := cached.CachedMainView(); hasCached {
 			return cachedView
 		}
 	}
@@ -96,7 +99,7 @@ func (m *uiModel) statusLinePhase() statusLinePhase {
 	if goalIsActive(m.cachedRuntimeStatus().Goal) {
 		return statusLinePhasePrimary
 	}
-	if m.activity == uiActivityError || (m.turnStatus != nil && m.turnStatus.state == uiTurnError) {
+	if m.activity == uiActivityError {
 		return statusLinePhaseError
 	}
 	return statusLinePhasePrimary
@@ -121,7 +124,7 @@ func (m *uiModel) statusLineLabel() string {
 	if goalIsPresent(m.cachedRuntimeStatus().Goal) {
 		return "goal"
 	}
-	if m.activity == uiActivityError || (m.turnStatus != nil && m.turnStatus.state == uiTurnError) {
+	if m.activity == uiActivityError {
 		return "error"
 	}
 	return ""
@@ -135,16 +138,7 @@ func (m *uiModel) statusLineSpinning() bool {
 		(m.eventDispatcher != nil && m.eventDispatcher.initialHistoryPending) {
 		return true
 	}
-	if m.turnStatus != nil {
-		switch m.turnStatus.state {
-		case uiTurnWorking:
-			return true
-		case uiTurnBlocked:
-			return false
-		}
-	}
-	active := m.runtimeActivityProjection.GetActiveStep()
-	return m.runtimeActivityBusy() && (active == nil || active.OwningAgentTurnStepId == nil)
+	return m.runtimeActivityBusy() && m.activity != uiActivityQuestion
 }
 
 func (m *uiModel) setRuntimeContextUsage(sessionID string, usage *runtimepb.ContextUsage) {

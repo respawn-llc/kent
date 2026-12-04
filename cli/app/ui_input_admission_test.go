@@ -38,7 +38,7 @@ func TestInputShortcutsSelectServerAdmissionIntent(t *testing.T) {
 		} {
 			t.Run(key.name+"/"+string(input.kind), func(t *testing.T) {
 				client := &runtimeControlFakeClient{}
-				model := newProjectedStaticUIModel(withTestSessionServices(client),
+				model := newProjectedTestUIModel(client,
 					WithUIPromptCommandCatalogEntries([]commands.PromptCommandCatalogEntry{{Name: "prompt:check"}}))
 				model.commandRegistry = commands.NewDefaultRegistryWithPromptCatalog(model.promptCatalogEntries)
 				model.setRuntimeActivityBusyForTest(true)
@@ -132,7 +132,7 @@ func TestInputAdmissionsSettleIndependently(t *testing.T) {
 				t.Run(fmt.Sprintf("%s/failure%d/reverse%t", inputs[0], failed, reverse), func(t *testing.T) {
 					disableTransientStatusClearForTest(t)
 					client := &inputAdmissionTestClient{rejections: make(map[runtimeids.QueueItemID]error)}
-					model := newProjectedStaticUIModel(withTestSessionServices(client),
+					model := newProjectedTestUIModel(client,
 						WithUIPromptCommandCatalogEntries([]commands.PromptCommandCatalogEntry{{Name: "prompt:check"}}))
 					model.commandRegistry = commands.NewDefaultRegistryWithPromptCatalog(model.promptCatalogEntries)
 					testSetMainInput(model, inputs[0])
@@ -177,7 +177,7 @@ func TestInputAdmissionSurvivesSameSessionHydration(t *testing.T) {
 		for _, accepted := range []bool{false, true} {
 			t.Run(fmt.Sprintf("hydrated=%t/accepted=%t", previouslyHydrated, accepted), func(t *testing.T) {
 				disableTransientStatusClearForTest(t)
-				model := newProjectedStaticUIModel(WithUISessionID(ongoingTestSessionID().String()))
+				model := newProjectedTestUIModel(&runtimeControlFakeClient{}, WithUISessionID(ongoingTestSessionID().String()))
 				if previouslyHydrated {
 					model.applyTranscriptHydration(ongoingHydrationMessage(1).Event.GetHydration(), runtimeTupleMergeResult{})
 				}
@@ -214,7 +214,7 @@ func TestInputAdmissionSurvivesSameSessionHydration(t *testing.T) {
 
 func TestRejectedChildAdmissionRestoresInvocationWithoutChangingRunningActivity(t *testing.T) {
 	disableTransientStatusClearForTest(t)
-	model := newProjectedStaticUIModel()
+	model := newProjectedTestUIModel(&runtimeControlFakeClient{})
 	model.applyTranscriptHydration(ongoingHydrationMessage(1).Event.GetHydration(), runtimeTupleMergeResult{})
 	model.setRuntimeActivityBusyForTest(true)
 	beforeActivity := model.activity
@@ -243,7 +243,7 @@ func TestRejectedChildAdmissionRestoresInvocationWithoutChangingRunningActivity(
 
 func TestQueueShortcutKeepsCompactionOnDedicatedOperation(t *testing.T) {
 	client := &runtimeControlFakeClient{}
-	model := newProjectedStaticUIModel(withTestSessionServices(client))
+	model := newProjectedTestUIModel(client)
 	model.setRuntimeActivityBusyForTest(true)
 	testSetMainInput(model, "/compact keep details")
 	_, command := model.Update(tea.KeyMsg{Type: tea.KeyTab})

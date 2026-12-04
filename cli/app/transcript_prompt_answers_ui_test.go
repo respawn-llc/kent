@@ -1,9 +1,7 @@
 package app
 
 import (
-	"bytes"
 	"context"
-	"core/cli/tui/ongoing"
 	"core/shared/clientui"
 	"core/shared/protoapi"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
@@ -100,8 +98,7 @@ func TestAskDeadlineKeepsEditedRetryDraftActionableUntilCanonicalResolution(t *t
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	var frame bytes.Buffer
-	model := sizedTestUIModel(newProjectedStaticUIModel(WithUIOngoingSurface(ongoing.NewSurface(&frame))), 120, 24)
+	model := newProjectedStaticUIModel()
 	model.promptAnswers = newTranscriptPromptAnswerer(ctx, control)
 	model.setRuntimeActivityBusyForTest(true)
 	model = updateUIModel(t, model, askEventMsg{event: model.transcriptPromptEvent(
@@ -141,6 +138,9 @@ func TestAskDeadlineKeepsEditedRetryDraftActionableUntilCanonicalResolution(t *t
 	if testActiveAsk(model) == nil {
 		t.Fatal("deadline locally resolved the prompt")
 	}
+	if model.activity != uiActivityQuestion {
+		t.Fatalf("deadline activity = %d, want question", model.activity)
+	}
 	if got := testAskInput(model); got != "original edited" {
 		t.Fatalf("retry draft = %q after deadline, want edited draft preserved", got)
 	}
@@ -153,34 +153,12 @@ func TestAskDeadlineKeepsEditedRetryDraftActionableUntilCanonicalResolution(t *t
 	if secondDelivery == nil {
 		t.Fatal("resubmitting the edited draft did not return a delivery command")
 	}
-	model = updateUIModel(t, model, tea.KeyMsg{Type: tea.KeyEnter})
-	if model.transientStatus == "" || model.transientStatusKind != uiStatusNoticeInfo {
-		t.Fatal("duplicate Enter did not show sending feedback")
-	}
-	sendingNotice := model.transientStatus
-	if !strings.Contains(frame.String(), sendingNotice) {
-		t.Fatal("sending notice did not reach the native frame")
-	}
-	frame.Reset()
 	model = updateUIModel(t, model, secondDelivery())
-	if testPromptAnswerDeliveryActive(model) || testActiveAsk(model) == nil || model.transientStatus != "" {
-		t.Fatal("the reply should end sending feedback without changing the active prompt")
+	if testPromptAnswerDeliveryActive(model) || testActiveAsk(model) != nil {
+		t.Fatal("Skipped delivery did not immediately finish the prompt")
 	}
-	if frame.Len() == 0 || strings.Contains(frame.String(), sendingNotice) {
-		t.Fatal("the matched reply did not repaint the native frame without the sending notice")
-	}
-	if len(control.requests()) != 2 || testAskInput(model) != "original edited" {
-		t.Fatal("Skipped retried automatically or changed the draft")
-	}
-	next, thirdDelivery := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	model = next.(*uiModel)
-	if thirdDelivery == nil {
-		t.Fatal("Skipped did not allow another explicit submission")
-	}
-	model = updateUIModel(t, model, thirdDelivery())
-	model = updateUIModel(t, model, askEventMsg{event: askEvent{resolvedToolCallID: runtimeids.ToolCallID(testActiveAsk(model).toolCallID())}})
-	if model.inputMode() != uiInputModeMain {
-		t.Fatalf("pre-successor input = %q, want main", model.inputMode())
+	if model.activity != uiActivityRunning || model.inputMode() != uiInputModeMain {
+		t.Fatalf("pre-successor completion = activity %d input %q", model.activity, model.inputMode())
 	}
 	successor := testQuestionPrompt("ask-successor", "Next?", "Continue", "Stop")
 	model = updateUIModel(t, model, askEventMsg{event: model.transcriptPromptEvent(successor)})
@@ -189,8 +167,8 @@ func TestAskDeadlineKeepsEditedRetryDraftActionableUntilCanonicalResolution(t *t
 	}
 
 	requests := control.requests()
-	if len(requests) != 3 {
-		t.Fatalf("ask requests = %d, want deadline attempt plus two explicit resubmissions", len(requests))
+	if len(requests) != 2 {
+		t.Fatalf("ask requests = %d, want deadline attempt plus user resubmission", len(requests))
 	}
 	if freeform := requireQuestionAnswerEntry(t, requests[0]).GetQuestionAnswer().Freeform; freeform == nil || *freeform != "original" {
 		t.Fatalf("first immutable request = %+v, want original draft", requests[0])
@@ -241,24 +219,15 @@ func TestAskRepeatedEnterWhileDeliveryActiveDoesNotSubmitAgain(t *testing.T) {
 
 func TestAskCtrlCInterruptsRuntimeWithoutSubmittingPromptCancellation(t *testing.T) {
 	disableTransientStatusClearForTest(t)
-	control := &scriptedAskPromptControl{}
+	control := &scriptedAskPromptControl{results: []error{context.DeadlineExceeded}}
 	runtimeClient := &runtimeControlFakeClient{}
-	model := newProjectedStaticUIModel(withTestSessionServices(runtimeClient))
+	model := newProjectedTestUIModel(runtimeClient)
 	model.promptAnswers = newTranscriptPromptAnswerer(context.Background(), control)
 	model.setKnownSessionTarget(ongoingTestSessionID().String())
 	model.setRuntimeActivityBusyForTest(true)
 	model = updateUIModel(t, model, askEventMsg{event: model.transcriptPromptEvent(
 		testQuestionPrompt("ask-interrupt-order", "Proceed?", "Yes", "No"),
 	)})
-	model = updateUIModel(t, model, tea.KeyMsg{Type: tea.KeyDown})
-	next, reply := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	model = runPromptDeliveryCommand(t, next.(*uiModel), reply)
-	next, duplicate := model.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	model = next.(*uiModel)
-	_ = collectCmdMessages(t, duplicate)
-	if testActiveAsk(model) == nil || len(control.requests()) != 1 {
-		t.Fatal("accepted answer should keep the Question visible without submitting it twice")
-	}
 
 	next, interruptCommand := model.askController().handleKey(tea.KeyMsg{Type: tea.KeyCtrlC})
 	model = next.(*uiModel)
@@ -269,8 +238,8 @@ func TestAskCtrlCInterruptsRuntimeWithoutSubmittingPromptCancellation(t *testing
 	if runtimeClient.interruptCalls != 1 {
 		t.Fatalf("runtime interrupt calls = %d, want one", runtimeClient.interruptCalls)
 	}
-	if requests := control.requests(); len(requests) != 1 || requests[0].Entries[0].GetQuestionAnswer() == nil {
-		t.Fatalf("Ctrl+C submitted an unexpected prompt request: %+v", requests)
+	if requests := control.requests(); len(requests) != 0 {
+		t.Fatalf("prompt cancellation requests = %d, want none", len(requests))
 	}
 }
 
@@ -286,7 +255,7 @@ func TestAskDeliveryRejectionKeepsQuestionActivity(t *testing.T) {
 	for _, message := range collectCmdMessages(t, command) {
 		model = updateUIModel(t, model, message)
 	}
-	if testActiveAsk(model) == nil || testPromptAnswerDeliveryActive(model) {
+	if model.activity != uiActivityQuestion || testActiveAsk(model) == nil || testPromptAnswerDeliveryActive(model) {
 		t.Fatalf(
 			"setup failure state = activity %d prompt %v delivery %t, want actionable question",
 			model.activity,
@@ -331,7 +300,7 @@ func TestAskUnavailableDeliveryKeepsPromptGroupAndDraft(t *testing.T) {
 			if model.ask.current != current || len(model.ask.queue) != 1 || testAskInput(model) != "retry draft" || model.surface() != surface {
 				t.Fatal("unavailable delivery advanced the prompt group or discarded the draft/surface")
 			}
-			if model.inputMode() != uiInputModeAsk || testPromptAnswerDeliveryActive(model) {
+			if model.activity != uiActivityQuestion || model.inputMode() != uiInputModeAsk || testPromptAnswerDeliveryActive(model) {
 				t.Fatal("unavailable delivery did not leave the active prompt actionable")
 			}
 			if model.transientStatusKind != uiStatusNoticeError || model.transientStatus == "" {
@@ -349,7 +318,7 @@ func TestAskInvalidIdentityKeepsPromptPending(t *testing.T) {
 	model = updateUIModel(t, model, askEventMsg{event: model.transcriptPromptEvent(prompt)})
 	model = updateUIModel(t, model, tea.KeyMsg{Type: tea.KeyDown})
 	model = updateUIModel(t, model, tea.KeyMsg{Type: tea.KeyEnter})
-	if testActiveAsk(model) == nil || model.inputMode() != uiInputModeAsk {
+	if testActiveAsk(model) == nil || model.inputMode() != uiInputModeAsk || model.activity != uiActivityQuestion {
 		t.Fatal("invalid identity dismissed the prompt")
 	}
 	if model.transientStatusKind != uiStatusNoticeError || model.transientStatus == "" || len(control.batchRequests) != 0 {
@@ -592,7 +561,6 @@ func TestApprovalCommentaryRetriesAreDeliberateAndKeepToolCallIdentity(t *testin
 				}
 			}
 
-			model = applyDeliveredPromptResolution(t, model, "stable-tool-call")
 			requests := control.requests()
 			if len(requests) != len(wantCommentary) || testActiveAsk(model) != nil {
 				t.Fatalf("requests = %d active=%t, want three completed deliberate submissions", len(requests), testActiveAsk(model) != nil)

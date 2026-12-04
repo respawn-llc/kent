@@ -23,11 +23,20 @@ func TestRuntimeClientMainViewDoesNotRefreshCachedSnapshotBehindUIBack(t *testin
 	reads := &countingSessionViewClient{view: &runtimepb.MainView{Session: &runtimepb.SessionView{SessionId: detailTestSessionID}, Status: &runtimepb.Status{}}}
 	runtimeClient := newTestSessionRuntimeClient(reads)
 	runtimeClient.storeMainView(&runtimepb.MainView{Session: &runtimepb.SessionView{SessionId: detailTestSessionID}, Status: &runtimepb.Status{}})
+	notified := make(chan error, 1)
+	runtimeClient.SetConnectionStateObserver(func(err error) {
+		notified <- err
+	})
 
 	_ = runtimeClient.MainView()
 
 	if got := reads.count.Load(); got != 0 {
 		t.Fatalf("main view read count = %d, want 0", got)
+	}
+	select {
+	case err := <-notified:
+		t.Fatalf("did not expect synchronous main-view refresh notification, got %v", err)
+	default:
 	}
 }
 
@@ -269,7 +278,7 @@ func assertRuntimeClientGoalCached(t *testing.T, runtimeClient *sessionRuntimeCl
 	if !proto.Equal(got, want) {
 		t.Fatalf("goal = %+v, want %+v", got, want)
 	}
-	view, ok := runtimeClient.cachedMainView()
+	view, ok := runtimeClient.CachedMainView()
 	if !ok {
 		t.Fatal("expected cached main view")
 	}
@@ -278,7 +287,8 @@ func assertRuntimeClientGoalCached(t *testing.T, runtimeClient *sessionRuntimeCl
 	}
 }
 
-func TestRuntimeClientMainViewReadDoesNotCommitOrRetry(t *testing.T) {
+func TestRuntimeClientMainViewRefreshDoesNotActivateUnavailableRuntime(t *testing.T) {
+	controls := &reconnectRetryRuntimeControlClient{}
 	authoritativeView := &runtimepb.MainView{
 		Session: &runtimepb.SessionView{SessionId: detailTestSessionID, SessionName: proto.String("restored")},
 		Status:  &runtimepb.Status{ThinkingLevel: "high"},
@@ -288,20 +298,20 @@ func TestRuntimeClientMainViewReadDoesNotCommitOrRetry(t *testing.T) {
 		responses: []*sessionpb.MainViewSuccess{{}, {MainView: authoritativeView}},
 	}
 	runtimeClient := newTestSessionRuntimeClient(reads)
-	if _, err := runtimeClient.fetchMainView(); !errors.Is(err, serverapi.ErrRuntimeUnavailable) {
-		t.Fatalf("Main View read error = %v, want unavailable", err)
+	if _, err := runtimeClient.RefreshMainView(); !errors.Is(err, serverapi.ErrRuntimeUnavailable) {
+		t.Fatalf("RefreshMainView error = %v, want unavailable", err)
 	}
 	if reads.count != 1 {
 		t.Fatalf("main-view read count = %d, want one read without replay", reads.count)
 	}
-	view, err := runtimeClient.fetchMainView()
+	view, err := runtimeClient.RefreshMainView()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if view.Session.GetSessionName() != "restored" || view.Status.ThinkingLevel != "high" {
 		t.Fatalf("main view = %+v, want %+v", view, authoritativeView)
 	}
-	if _, cached := runtimeClient.cachedMainView(); cached {
-		t.Fatal("uncommitted Main View read changed the cache")
+	if entries := controls.appendedLocalEntries(); len(entries) != 0 {
+		t.Fatalf("did not expect visible recovery warning during main-view refresh, got %+v", entries)
 	}
 }

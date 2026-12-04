@@ -99,38 +99,40 @@ func waitForTestCondition(t *testing.T, timeout time.Duration, label string, con
 	testsetup.RequireUntil(t, time.Now().Add(timeout), 10*time.Millisecond, condition, "timed out waiting for %s", label)
 }
 
-func newProjectedTestUIModel(runtimeClient *sessionRuntimeClient, opts ...UIOption) *uiModel {
-	options := append([]UIOption{withTestSessionServices(&runtimeControlFakeClient{})}, opts...)
-	model := NewProjectedUIModel(runtimeClient, options...).(*uiModel)
+func newProjectedTestUIModel(runtimeClient clientui.RuntimeClient, opts ...UIOption) *uiModel {
+	model := NewProjectedUIModel(runtimeClient, opts...).(*uiModel)
+	services := &runtimeControlFakeClient{}
+	model.chatMutations = services
+	model.sessionControls = services
+	model.sessionLiveControls = services
+	model.pendingWorkClient = services
+	model.chatSettings = services
 	if runtimeClient != nil && model.presentationTarget == nil {
-		model.setKnownSessionTarget(runtimeClient.sessionID)
+		model.setKnownSessionTarget(detailTestSessionID)
+	}
+	if service, ok := runtimeClient.(apicontract.ChatMutationService); ok {
+		model.chatMutations = service
+	}
+	if service, ok := runtimeClient.(apicontract.RuntimeControlService); ok {
+		model.sessionControls = service
+	}
+	if service, ok := runtimeClient.(apicontract.RuntimeLiveControlService); ok {
+		model.sessionLiveControls = service
+	}
+	if service, ok := runtimeClient.(apicontract.RuntimePendingWorkService); ok {
+		model.pendingWorkClient = service
+	}
+	if service, ok := runtimeClient.(apicontract.ChatSettingsService); ok {
+		model.chatSettings = service
 	}
 	return model
 }
 
-type testSessionServices interface {
-	apicontract.ChatMutationService
-	apicontract.RuntimeControlService
-	apicontract.RuntimeLiveControlService
-	apicontract.RuntimePendingWorkService
-	apicontract.ChatSettingsService
-}
-
-func withTestSessionServices(services testSessionServices) UIOption {
-	return func(model *uiModel) {
-		model.chatMutations = services
-		model.sessionControls = services
-		model.sessionLiveControls = services
-		model.pendingWorkClient = services
-		model.chatSettings = services
-	}
-}
-
-func newProjectedClosedUIModel(runtimeClient *sessionRuntimeClient, opts ...UIOption) *uiModel {
+func newProjectedClosedUIModel(runtimeClient clientui.RuntimeClient, opts ...UIOption) *uiModel {
 	return newProjectedTestUIModel(runtimeClient, opts...)
 }
 
-func newSizedProjectedClosedUIModel(runtimeClient *sessionRuntimeClient, width, height int, opts ...UIOption) *uiModel {
+func newSizedProjectedClosedUIModel(runtimeClient clientui.RuntimeClient, width, height int, opts ...UIOption) *uiModel {
 	return sizedTestUIModel(newProjectedClosedUIModel(runtimeClient, opts...), width, height)
 }
 
@@ -214,17 +216,9 @@ func submitAskPromptKey(t *testing.T, model *uiModel, control *recordingPromptCo
 	t.Helper()
 	next, command := model.Update(key)
 	updated := runPromptDeliveryCommand(t, next.(*uiModel), command)
-	request := requirePromptAnswerBatchRequest(t, control)
-	return applyDeliveredPromptResolution(t, updated, request.Entries[0].ToolCallId), request
+	return updated, requirePromptAnswerBatchRequest(t, control)
 }
 
-func applyDeliveredPromptResolution(t *testing.T, model *uiModel, toolCallID string) *uiModel {
-	t.Helper()
-	if active := testActiveAsk(model); active == nil || active.toolCallID() != toolCallID || testPromptAnswerDeliveryActive(model) {
-		t.Fatal("delivery acknowledgement must end feedback without advancing the prompt")
-	}
-	return updateUIModel(t, model, askEventMsg{event: askEvent{resolvedToolCallID: runtimeids.ToolCallID(toolCallID)}})
-}
 func requirePromptAnswerBatchRequest(t *testing.T, control *recordingPromptControl) *promptpb.AnswerBatchRequest {
 	t.Helper()
 	select {
@@ -253,7 +247,7 @@ func requireApprovalAnswerEntry(t *testing.T, request *promptpb.AnswerBatchReque
 }
 
 type projectedAuthorityRuntime struct {
-	client    *sessionRuntimeClient
+	client    clientui.RuntimeClient
 	reads     *sessionview.Service
 	sessionID string
 }
@@ -336,7 +330,7 @@ func newProjectedAuthorityRuntime(
 		}
 	})
 	reads := sessionview.NewService(persistence, activity, nil, nil)
-	runtimeClient := newUIRuntimeClientWithReads(sessionID.String(), reads)
+	runtimeClient := newUIRuntimeClientWithReads(sessionID.String(), reads).(*sessionRuntimeClient)
 	snapshot, err := activity.RuntimeReadModelFeedSnapshot(context.Background(), sessionID.String())
 	if err != nil {
 		t.Fatalf("projected runtime snapshot: %v", err)
@@ -364,11 +358,7 @@ func newProjectedAuthorityRuntime(
 }
 
 func newTestSessionRuntimeClient(reads apicontract.SessionViewService) *sessionRuntimeClient {
-	return newUIRuntimeClientWithReads(detailTestSessionID, reads)
-}
-
-func (c *sessionRuntimeClient) storeMainView(view *runtimepb.MainView) *runtimepb.MainView {
-	return c.mergeMainViewCandidate(view, runtimeTupleIngressAuthoritativeSnapshot).view
+	return newUIRuntimeClientWithReads(detailTestSessionID, reads).(*sessionRuntimeClient)
 }
 
 func testQuestionPrompt(id, question string, suggestions ...string) *transcriptpb.Prompt {

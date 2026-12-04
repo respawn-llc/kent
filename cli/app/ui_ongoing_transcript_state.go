@@ -32,11 +32,10 @@ func (m *uiModel) applyPreparedTranscriptState(
 	}
 	switch message.Event.Payload.(type) {
 	case *transcriptpb.Event_Hydration:
-		admittedDormant := m.dormantTurnBaseline == admittedDormantTurnBaseline
-		m.dormantTurnBaseline = noDormantTurnBaseline
+		m.pendingDormantBaseline = false
 		hydration := message.Event.GetHydration()
 		cmd := m.applyPreparedTranscriptHydration(hydration, admission, event.Previews.questions)
-		m.applyTurnActivity(admission.view.GetActivity(), true, !admittedDormant)
+		m.applyTurnActivity(admission.view.GetActivity(), true, true)
 		return cmd
 	case *transcriptpb.Event_ThinkingStatusUpdate:
 		m.applyTranscriptThinkingStatusUpdate(message.Event.GetThinkingStatusUpdate())
@@ -146,7 +145,7 @@ func (m *uiModel) applyPreparedTranscriptHydration(
 		m.applyTranscriptStepState(hydration.ActiveStep)
 	}
 
-	cmds = append(cmds, m.askController().reconcileSnapshot(hydration.PendingPrompts, previews))
+	cmds = append(cmds, m.reconcilePreparedTranscriptPrompts(hydration.PendingPrompts, previews))
 	cmds = append(cmds, m.missingPromptRehydrationCmd(hydration.SessionIdentity.SessionId))
 	currentSessionID := strings.TrimSpace(m.currentRuntimeSessionID())
 	preserved := m.processList.entries[:0]
@@ -304,10 +303,10 @@ func (m *uiModel) applyTranscriptSessionIdentity(identity *transcriptpb.SessionI
 }
 
 func (m *uiModel) resetSessionTranscriptPresentation() tea.Cmd {
-	m.ongoingRehydration.replacement = nil
-	m.dormantTurnBaseline = noDormantTurnBaseline
+	m.pendingDormantBaseline = false
 	m.turnStatus = nil
-	promptCmd := m.askController().reconcileSnapshot(nil, nil)
+	m.askController().cancelActiveDelivery()
+	promptCmd := m.reconcilePreparedTranscriptPrompts(nil, nil)
 	rollbackCmd := m.discardRollbackStateForSessionReplacement()
 	cancelCmd := m.cancelPendingDetailTranscriptRequest()
 	m.detailTranscript.reset()
@@ -397,6 +396,37 @@ func (m *uiModel) transcriptPromptEvent(prompt *transcriptpb.Prompt) askEvent {
 	return askEvent{
 		prompt: cloneTranscriptPromptForAsk(prompt),
 	}
+}
+
+func (m *uiModel) reconcilePreparedTranscriptPrompts(prompts []*transcriptpb.Prompt, previews map[string]string) tea.Cmd {
+	cmds := make([]tea.Cmd, 0, len(prompts)+1)
+	present := make(map[string]struct{}, len(prompts))
+	for _, prompt := range prompts {
+		present[transcriptPromptToolCallID(prompt)] = struct{}{}
+	}
+	var stale []string
+	if m.ask.hasCurrent() {
+		id := m.ask.current.toolCallID()
+		if _, exists := present[id]; !exists {
+			stale = append(stale, id)
+		}
+	}
+	for _, queued := range m.ask.queue {
+		id := queued.toolCallID()
+		if _, exists := present[id]; !exists {
+			stale = append(stale, id)
+		}
+	}
+	for _, id := range stale {
+		cmds = append(cmds, m.askController().resolvePrompt(id))
+	}
+	for _, prompt := range prompts {
+		event := m.transcriptPromptEvent(prompt)
+		event.origin = promptDeliveryHydration
+		event.statusPreview = previews[event.toolCallID()]
+		cmds = append(cmds, m.askController().acceptEvent(event))
+	}
+	return batchCmds(cmds...)
 }
 
 func (m *uiModel) applyTranscriptOperationalDiagnostic(diagnostic *transcriptpb.OperationalDiagnostic) tea.Cmd {

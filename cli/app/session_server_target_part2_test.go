@@ -42,7 +42,7 @@ func TestTUIOpeningDormantSessionReadsHistoryWithoutActivatingRuntime(t *testing
 	if history.Kind != ongoingTranscriptEventHistory || history.Err != nil || history.Page == nil || history.Page.SessionId != id.String() {
 		t.Fatalf("dormant history = %+v", history)
 	}
-	view, err := reopened.Wiring.runtimeClient.fetchMainView()
+	view, err := reopened.Wiring.runtimeClient.RefreshMainView()
 	if err != nil {
 		t.Fatal(err)
 	}

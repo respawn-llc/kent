@@ -50,6 +50,7 @@ func (m *uiModel) applyNewSessionActionDone(msg newSessionActionDoneMsg) tea.Cmd
 		m.sessionObservationErr = nil
 		m.resetPendingWorkRefreshScope(m.presentationTarget.(uiKnownSessionTarget).id)
 		m.reconcileMissingPromptRecoveryScope()
+		m.engine = nil
 		m.runtimeActivityProjection = nil
 		m.runtimeLifecycle.Run = clientui.IdleRunLifecycle()
 		m.sessionExecutionTarget = nil
@@ -66,8 +67,6 @@ func (m *uiModel) applyNewSessionActionDone(msg newSessionActionDoneMsg) tea.Cmd
 }
 
 func (m *uiModel) stopSessionObservation() {
-	m.sessionRuntime = nil
-	m.runtimeConnectionEvents = nil
 	if m.stopAttention != nil {
 		m.stopAttention()
 		m.stopAttention = nil
@@ -109,7 +108,7 @@ func (m *uiModel) observeAdoptedSessionCmd() tea.Cmd {
 }
 
 func (m *uiModel) sessionObservationLoading() bool {
-	return m.cancelObservation != nil && m.sessionRuntime == nil
+	return m.cancelObservation != nil && m.engine == nil
 }
 
 func (m *uiModel) applySessionObservationLoaded(msg sessionObservationLoadedMsg) tea.Cmd {
@@ -141,7 +140,8 @@ func (m *uiModel) installSessionObservation(wiring *runtimeWiring, plan sessionL
 			m.focusCurrentAgent()
 		}
 	}
-	m.sessionRuntime = wiring.runtimeClient
+	m.engine = wiring.runtimeClient
+	m.bindRuntimeConnectionObserver()
 	m.eventDispatcher = wiring.eventDispatcher
 	if m.observationScope != nil {
 		m.eventDispatcher.observationDone = m.observationScope.Done()
@@ -153,8 +153,7 @@ func (m *uiModel) installSessionObservation(wiring *runtimeWiring, plan sessionL
 	}
 	m.requestOngoingOpen = wiring.requestTranscriptOpen
 	m.turnQueueHook = wiring.turnQueueHook
-	events := make(chan runtimeConnectionStateChangedMsg, 1)
-	m.runtimeConnectionEvents = events
+	events := m.runtimeConnectionEvents
 	m.promptAnswers = wiring.promptAnswers.withConnectionOutcomeSink(func(err error) {
 		enqueueRuntimeConnectionStateChange(events, err)
 	})
@@ -168,7 +167,7 @@ func (m *uiModel) installSessionObservation(wiring *runtimeWiring, plan sessionL
 	}
 	m.terminalFocus = wiring.terminalFocus
 	m.statusConfig = plan.StatusConfig
-	client := m.sessionRuntime
+	client := wiring.runtimeClient.(*sessionRuntimeClient)
 	m.ongoingTranscript = newOngoingTranscriptController(m.ongoingSurface, m.ongoingFrameInput, client.admitTranscriptMessageState, m.applyPreparedTranscriptState)
 	// The replacement controller starts owned. Sync it to the current terminal
 	// before the transcript wait starts, or a fast history page is painted at

@@ -14,17 +14,21 @@ func (m *uiModel) handleFatalUIError(operatorMessage string, err error) tea.Cmd 
 	if m != nil && m.debugMode {
 		panic(err)
 	}
-	if m == nil || m.fatalExitMessage != nil {
-		return tea.Quit
+	return m.exitWithUIError(operatorMessage)
+}
+
+func (m *uiModel) exitWithUIError(operatorMessage string) tea.Cmd {
+	if m != nil {
+		if m.programStatus != nil {
+			m.setTurnStatus(uiTurnPresentation{
+				state: uiTurnError, message: textutil.OptionalExactString(
+					terminalNotificationSingleLine(boundProgramStatusMessage(operatorMessage))),
+			}, true)
+		}
+		m.exitAction = UIActionExit
+		m.forcedLocalExit = true
+		m.transientStatus = operatorMessage
+		m.transientStatusKind = uiStatusNoticeError
 	}
-	m.exitAction = UIActionExit
-	m.forcedLocalExit = true
-	if m.programStatus != nil {
-		m.setTurnStatus(uiTurnPresentation{
-			state:   uiTurnError,
-			message: textutil.OptionalExactString(terminalNotificationSingleLine(boundProgramStatusMessage(operatorMessage))),
-		}, true)
-	}
-	m.fatalExitMessage = &operatorMessage
 	return tea.Quit
 }

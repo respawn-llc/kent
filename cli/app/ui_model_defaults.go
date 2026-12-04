@@ -9,10 +9,11 @@ import (
 	"core/cli/tui"
 	tuiinput "core/cli/tui/input"
 	"core/cli/tui/transcriptrender"
+	"core/shared/clientui"
 	"core/shared/theme"
 )
 
-func newUIModelDefaults(runtimeClient *sessionRuntimeClient) *uiModel {
+func newUIModelDefaults(runtimeClient clientui.RuntimeClient) *uiModel {
 	return &uiModel{
 		eventDispatcher:                 newUIEventDispatcher(nil),
 		uiRuntimeFeatureState:           newUIRuntimeFeatureState(runtimeClient),
@@ -25,10 +26,10 @@ func newUIModelDefaults(runtimeClient *sessionRuntimeClient) *uiModel {
 	}
 }
 
-func newUIRuntimeFeatureState(runtimeClient *sessionRuntimeClient) uiRuntimeFeatureState {
+func newUIRuntimeFeatureState(runtimeClient clientui.RuntimeClient) uiRuntimeFeatureState {
 	return uiRuntimeFeatureState{
-		sessionRuntime: runtimeClient,
-		view:           tui.NewModel(),
+		engine: runtimeClient,
+		view:   tui.NewModel(),
 	}
 }
 

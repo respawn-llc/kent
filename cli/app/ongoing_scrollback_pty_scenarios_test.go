@@ -4,7 +4,6 @@ import (
 	"context"
 	"core/cli/tui/transcriptrender"
 	"core/internal/testharness/pty"
-	checkpoint "core/internal/testharness/pty/analyzer"
 	"core/internal/testharness/pty/appfixture"
 	"core/internal/testharness/pty/programstatus"
 	"core/internal/testharness/testsetup"
@@ -112,7 +111,6 @@ func TestOngoingNativeScrollbackPTYScenarios(t *testing.T) {
 		},
 		{
 			name: "live_ask_question_call_input_preview",
-			env:  []string{ptyHoldPromptResolutionEnv + "=1"},
 			script: map[string]any{
 				"prompt": "ask a question",
 				"steps": []map[string]any{
@@ -144,7 +142,6 @@ func TestOngoingNativeScrollbackPTYScenarios(t *testing.T) {
 					Bytes:     []byte("\x1b[B\r"),
 				}},
 			}},
-			phaseInputs:         []pty.PhaseInputEvent{{Phase: checkpoint.KindPromptAnswerAccepted, Bytes: []byte("\r")}},
 			expectedAppends:     []string{"? PTY_LIVE_QUESTION", "❮ question lifecycle complete"},
 			forbiddenAnyAppends: []string{"? tool call"},
 			completionDrain:     &modelMismatchCompletionDrain,
@@ -308,11 +305,10 @@ func TestProgramStatusApprovalInDetailPTY(t *testing.T) {
 				{"expected_tool_results": []map[string]any{{"CallID": toolID, "Name": "patch"}}, "final": "applied"},
 			},
 		},
-		[]string{ptyHoldPromptResolutionEnv + "=1", ptyApprovalInDetailEnv + "=1"},
+		[]string{ptyApprovalInDetailEnv + "=1"},
 		ptyFixtureInputPlan{phaseInputs: []pty.PhaseInputEvent{
 			{Phase: pty.PhaseToolStarted, Bytes: []byte(detailFrameShiftTab)},
 			{Phase: pty.PhasePromptReady, Bytes: []byte(detailFrameTab)},
-			{Phase: checkpoint.KindPromptAnswerAccepted, Bytes: []byte("\r")},
 		}, frameSequences: []pty.FrameInputSequence{{
 			Phase: pty.PhasePromptReady,
 			Inputs: []pty.FrameInput{{

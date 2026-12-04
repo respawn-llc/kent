@@ -8,6 +8,7 @@ import (
 	"context"
 	"core/cli/app/internal/status"
 	"core/shared/apicontract"
+	"core/shared/clientui"
 	chatpb "core/shared/protoapi/gen/kent/api/chat"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/runtimeids"
@@ -24,7 +25,7 @@ func (strictBlockingProbeMsg) probeUIModel(m *uiModel) {
 }
 
 func TestTUIStrictIOPanicsInsideUpdate(t *testing.T) {
-	m := newProjectedStaticUIModel()
+	m := newStrictUIModel(nil)
 
 	defer func() {
 		if recover() == nil {
@@ -54,7 +55,7 @@ func (*countingProcessClient) InlineOutput(context.Context, string, int) (string
 
 func TestTUIStrictIOViewDoesNotFetchProcessesForStatusOrOverlay(t *testing.T) {
 	processes := &countingProcessClient{}
-	m := newProjectedStaticUIModel(WithUIProcessClient(processes))
+	m := newStrictUIModel(nil, WithUIProcessClient(processes))
 	m.terminalGeometry = terminalGeometryKnown(100, 14)
 	m.openProcessList()
 	m.activeSurface = uiSurfaceProcessList
@@ -67,9 +68,14 @@ func TestTUIStrictIOViewDoesNotFetchProcessesForStatusOrOverlay(t *testing.T) {
 }
 
 type strictRuntimeClient struct {
+	clientui.RuntimeClient
 	apicontract.ChatMutationService
 
 	submitCalls int
+}
+
+func (*strictRuntimeClient) MainView() *runtimepb.MainView {
+	return &runtimepb.MainView{}
 }
 
 func (c *strictRuntimeClient) Steer(_ context.Context, request *chatpb.SteerRequest) (*chatpb.InputMutationSuccess, error) {
@@ -83,8 +89,7 @@ func (c *strictRuntimeClient) Steer(_ context.Context, request *chatpb.SteerRequ
 
 func TestTUIStrictIOBusyEnterQueuesInjectedInputAsCommand(t *testing.T) {
 	client := &strictRuntimeClient{}
-	m := newProjectedStaticUIModel()
-	m.chatMutations = client
+	m := newStrictUIModel(client)
 	m.startupCmds = nil
 	setStrictTestRuntimeBusy(t, m)
 	m.mainEditor.Replace("queued steering")
@@ -138,7 +143,7 @@ func TestTUIStrictIOStatusOpenDefersCollectorBaseToCommand(t *testing.T) {
 	repository := status.NewMemoryRepository()
 	request := populateStatusRequestCacheKeys(uiStatusRequest{WorkspaceRoot: t.TempDir(), CurrentTime: time.Now()})
 	repository.StoreGit(request.CacheKeys.Git, uiStatusGitStageResult{Git: uiStatusGitInfo{Visible: true, Branch: "cached"}}, time.Now())
-	m := newProjectedStaticUIModel(
+	m := newStrictUIModel(nil,
 		WithUIStatusCollector(collector),
 		WithUIStatusRepository(repository),
 		WithUIStatusConfig(uiStatusConfig{WorkspaceRoot: request.WorkspaceRoot}),
@@ -170,7 +175,7 @@ func (c *strictWorktreeClient) EnterWorktree(_ context.Context, request *worktre
 
 func TestTUIStrictIOWorktreeSwitchRunsAsCommand(t *testing.T) {
 	client := &strictWorktreeClient{}
-	m := newProjectedStaticUIModel(WithUIWorktreeClient(client), WithUISessionID(detailTestSessionID))
+	m := newStrictUIModel(nil, WithUIWorktreeClient(client), WithUISessionID(detailTestSessionID))
 
 	_, cmd := m.inputController().handleWorktreeCommand("switch feature")
 	if cmd == nil {
@@ -183,6 +188,10 @@ func TestTUIStrictIOWorktreeSwitchRunsAsCommand(t *testing.T) {
 	if client.enterCalls != 1 {
 		t.Fatalf("expected worktree enter after command, enter=%d", client.enterCalls)
 	}
+}
+
+func newStrictUIModel(client clientui.RuntimeClient, options ...UIOption) *uiModel {
+	return newProjectedTestUIModel(client, options...)
 }
 
 func setStrictTestRuntimeBusy(t *testing.T, m *uiModel) {

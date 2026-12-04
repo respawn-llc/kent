@@ -12,20 +12,12 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-func (m *uiModel) readReplacementDormancy(replacement *ongoingReplacementObservation) tea.Cmd {
-	client, scope := m.sessionRuntime, m.observationScope
-	if client == nil {
-		return nil
-	}
-	dispatchVersion := client.activityVersion()
-	return func() tea.Msg {
-		view, err := client.fetchMainView()
-		return runtimeDormancyReadMsg{scope: scope, replacement: replacement, dispatchVersion: dispatchVersion, view: view, err: err}
-	}
+type runtimeMainViewCandidateClient interface {
+	fetchMainView() (*runtimepb.MainView, error)
 }
 
 func (m *uiModel) startRuntimeMainViewRefresh() tea.Cmd {
-	if m == nil || m.sessionRuntime == nil {
+	if m == nil || !m.hasRuntimeClient() {
 		return nil
 	}
 	if m.runtimeMainViewBusy {
@@ -34,22 +26,28 @@ func (m *uiModel) startRuntimeMainViewRefresh() tea.Cmd {
 	}
 	m.runtimeMainViewToken++
 	token := m.runtimeMainViewToken
-	scope, replacement := m.observationScope, m.ongoingRehydration.replacement
-	client := m.sessionRuntime
+	client := m.runtimeClient()
 	m.runtimeMainViewBusy = true
 	return func() tea.Msg {
-		view, err := client.fetchMainView()
+		var (
+			view *runtimepb.MainView
+			err  error
+		)
+		if candidateClient, ok := client.(runtimeMainViewCandidateClient); ok {
+			view, err = candidateClient.fetchMainView()
+		} else {
+			view, err = client.RefreshMainView()
+		}
 		return runtimeMainViewRefreshedMsg{
-			token: token, scope: scope, replacement: replacement, view: view, err: err,
+			token: token,
+			view:  view,
+			err:   err,
 		}
 	}
 }
 
 func (m *uiModel) drainPendingRuntimeMainViewRefresh() tea.Cmd {
-	if m == nil || m.runtimeMainViewBusy {
-		return nil
-	}
-	if !m.runtimeMainViewPendingSet {
+	if m == nil || !m.runtimeMainViewPendingSet || m.runtimeMainViewBusy {
 		return nil
 	}
 	m.runtimeMainViewPendingSet = false
@@ -57,73 +55,40 @@ func (m *uiModel) drainPendingRuntimeMainViewRefresh() tea.Cmd {
 }
 
 func (m *uiModel) handleRuntimeMainViewRefreshed(msg runtimeMainViewRefreshedMsg) tea.Cmd {
-	if m == nil || m.sessionRuntime == nil || msg.token != m.runtimeMainViewToken || !m.isCurrentObservation(msg.scope) {
+	if m == nil || msg.token != m.runtimeMainViewToken {
 		return nil
 	}
 	m.runtimeMainViewBusy = false
-	m.observeRuntimeRequestResult(msg.err)
 	if msg.err != nil {
-		if runtimeattach.IsRuntimeConnectionError(msg.err) ||
-			(runtimeattach.IsRuntimeTimeoutError(msg.err) && m.runtimeDisconnectStatusVisible()) {
+		m.observeRuntimeRequestResult(msg.err)
+		if m.runtimeDisconnectStatusVisible() &&
+			(runtimeattach.IsRuntimeConnectionError(msg.err) || runtimeattach.IsRuntimeTimeoutError(msg.err)) {
 			return tea.Tick(transcriptSubscriptionRetryDelay, func(time.Time) tea.Msg {
-				return runtimeMainViewRetryMsg{token: msg.token, scope: msg.scope}
+				return runtimeMainViewRetryMsg{token: msg.token}
 			})
 		}
-		return tea.Batch(m.drainPendingRuntimeMainViewRefresh(), m.runtimeMainViewErrorNotice(msg.err))
+		return tea.Batch(
+			m.drainPendingRuntimeMainViewRefresh(),
+			m.sendTransientStatusWithNoticeID(
+				"Runtime state refresh failed: "+runtimeattach.FormatSubmissionError(msg.err),
+				uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, "",
+			),
+		)
 	}
-	if msg.view.GetSession().GetSessionId() != m.currentRuntimeSessionID() {
-		return m.drainPendingRuntimeMainViewRefresh()
+	m.observeRuntimeRequestResult(nil)
+	canonical := msg.view
+	if client, ok := m.runtimeClient().(*sessionRuntimeClient); ok {
+		canonical = client.mergeMainViewCandidate(
+			msg.view,
+			runtimeTupleIngressAuthoritativeSnapshot,
+		).view
 	}
-	canonical := m.sessionRuntime.mergeMainViewCandidate(msg.view, runtimeTupleIngressAuthoritativeSnapshot).view
 	applyCmd := m.applyRuntimeMainViewState(canonical)
-	if runtimeTupleMatchesView(runtimeTupleFromMainView(msg.view), canonical) &&
-		canonical.GetSession().GetSessionId() == m.currentRuntimeSessionID() {
-		if !m.isDormantSessionView(canonical) && m.dormantTurnBaseline == initialDormantTurnBaseline {
-			m.dormantTurnBaseline = noDormantTurnBaseline
-		} else if m.isDormantSessionView(canonical) {
-			if m.ongoingRehydration.replacement != nil {
-				m.offerDormantBaseline(msg.replacement, canonical.Version)
-			} else if msg.replacement == nil && m.turnStatus == nil {
-				m.dormantTurnBaseline = initialDormantTurnBaseline
-			}
-		}
-	}
+	m.pendingDormantBaseline = canonical.GetSession().GetSessionId() == m.currentRuntimeSessionID() &&
+		canonical.GetActivity().GetState() == runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE &&
+		runtimeTupleMatchesView(runtimeTupleFromMainView(msg.view), canonical) &&
+		(m.turnStatus == nil || (m.turnStatus.state != uiTurnIdle && m.ongoingTranscript != nil && !m.ongoingTranscript.hydrated))
 	return sequenceCmds(applyCmd, m.applyRuntimeSessionMetadata(canonical.Session), m.drainPendingRuntimeMainViewRefresh())
-}
-
-func (m *uiModel) runtimeMainViewErrorNotice(err error) tea.Cmd {
-	return m.sendTransientStatusWithNoticeID(
-		"Runtime state refresh failed: "+runtimeattach.FormatSubmissionError(err),
-		uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, "",
-	)
-}
-
-func (m *uiModel) isDormantSessionView(view *runtimepb.MainView) bool {
-	id := view.GetSession().GetSessionId()
-	return id != "" && id == m.currentRuntimeSessionID() &&
-		view.GetActivity().GetState() == runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE
-}
-
-func (m *uiModel) handleReplacementDormancy(msg runtimeDormancyReadMsg) tea.Cmd {
-	if m.sessionRuntime == nil || !m.isCurrentObservation(msg.scope) {
-		return nil
-	}
-	m.observeRuntimeRequestResult(msg.err)
-	if msg.err != nil {
-		if runtimeattach.IsRuntimeConnectionError(msg.err) {
-			return nil
-		}
-		return m.runtimeMainViewErrorNotice(msg.err)
-	}
-	if msg.replacement != m.ongoingRehydration.replacement || !m.isDormantSessionView(msg.view) {
-		return nil
-	}
-	canonical := m.sessionRuntime.admitDormantActivity(runtimeTupleFromMainView(msg.view), msg.dispatchVersion)
-	if canonical == nil {
-		return nil
-	}
-	m.offerDormantBaseline(msg.replacement, canonical.Version)
-	return m.applyTranscriptRuntimeReadModelUpdate(runtimeTupleMergeResult{view: canonical, project: true})
 }
 
 func (m *uiModel) applyRuntimeSessionMetadata(session *runtimepb.SessionView) tea.Cmd {

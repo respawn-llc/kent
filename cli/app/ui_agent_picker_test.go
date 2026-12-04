@@ -331,7 +331,7 @@ func agentPickerSessionModel() (*uiModel, *agentPickerSettingsClient) {
 	settings.CachingLocked = true
 	settings.AgentChoices = []*settingspb.AgentChoice{{Role: "default"}, {Role: "fast"}}
 	client := &agentPickerSettingsClient{settings: settings}
-	model := newProjectedStaticUIModel(withTestSessionServices(client))
+	model := newProjectedTestUIModel(client)
 	model.setKnownSessionTarget(detailTestSessionID)
 	model.chatSettings = client
 	model.applyChatSettingsProjection(settings)

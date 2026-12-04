@@ -2,31 +2,27 @@ package app
 
 import (
 	"core/shared/clientui"
-	"core/shared/protoapi"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/textutil"
 	"google.golang.org/protobuf/proto"
 )
 
-func (c *sessionRuntimeClient) admitDormantActivity(
+func (c *sessionRuntimeClient) mergeRuntimeTuple(
 	candidate runtimeTupleCandidate,
-	dispatchVersion *runtimepb.ReadModelVersion,
-) *runtimepb.MainView {
+	ingress runtimeTupleIngress,
+) runtimeTupleMergeResult {
+	if c == nil {
+		return runtimeTupleMergeResult{}
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !protoapi.ReadModelVersionsEqual(dispatchVersion, c.mainView.Version) {
-		return nil
-	}
-	decision := decideRuntimeTuple(c.mainView.Version, candidate.Version, runtimeTupleIngressAuthoritativeSnapshot)
+	decision := decideRuntimeTuple(c.mainView.Version, candidate.Version, ingress)
 	if decision == runtimeTupleApply {
 		applyRuntimeTuple(c.mainView, candidate)
 		c.hasMainView = true
 	}
-	if !runtimeTupleMatchesView(candidate, c.mainView) {
-		return nil
-	}
-	return proto.CloneOf(c.mainView)
+	return runtimeTupleMergeResult{decision: decision, view: proto.CloneOf(c.mainView), project: decision == runtimeTupleApply}
 }
 
 func (c *sessionRuntimeClient) admitTranscriptMessageState(message *transcriptpb.Message) (runtimeTupleMergeResult, error) {
@@ -42,8 +38,7 @@ func (c *sessionRuntimeClient) admitTranscriptMessageState(message *transcriptpb
 		hydration := message.Event.GetHydration()
 		candidate := runtimeTupleFromReadModelUpdate(hydration.RuntimeReadModelUpdate)
 		decision := decideRuntimeTuple(c.mainView.Version, candidate.Version, runtimeTupleIngressHydration)
-		if decision == runtimeTupleIgnore && protoapi.ReadModelVersionsEqual(candidate.Version, c.mainView.Version) &&
-			!runtimeActivitiesEqual(candidate.Activity, c.mainView.Activity) {
+		if decision == runtimeTupleIgnore && !runtimeTupleMatchesView(candidate, c.mainView) {
 			return runtimeTupleMergeResult{}, hydrationRuntimeTupleError(c.mainView, candidate)
 		}
 		if decision == runtimeTupleApply {
@@ -59,11 +54,7 @@ func (c *sessionRuntimeClient) admitTranscriptMessageState(message *transcriptpb
 			applyRuntimeTuple(c.mainView, candidate)
 			c.hasMainView = true
 		}
-		result = runtimeTupleMergeResult{
-			decision: decision,
-			view:     proto.CloneOf(c.mainView),
-			project:  decision == runtimeTupleApply || (decision == runtimeTupleIgnore && runtimeTupleMatchesView(candidate, c.mainView)),
-		}
+		result = runtimeTupleMergeResult{decision: decision, view: proto.CloneOf(c.mainView), project: decision == runtimeTupleApply}
 	default:
 		applyTranscriptMetadataToMainView(c.mainView, message)
 		c.hasMainView = true

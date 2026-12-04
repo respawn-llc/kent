@@ -22,7 +22,7 @@ func TestGoalShowAppliesSameSessionCompletionsInArrivalOrder(t *testing.T) {
 	} {
 		t.Run(outcome.name, func(t *testing.T) {
 			client := &runtimeControlFakeClient{}
-			m := newProjectedStaticUIModel(withTestSessionServices(client))
+			m := newProjectedClosedUIModel(client)
 			m.setKnownSessionTarget(detailTestSessionID)
 			m.openGoalOverlay(nil, nil)
 			m.goal.goal = goalCoreFromRuntimeGoal(runtimeControlTestGoal("initial", runtimepb.GoalStatus_RUNTIME_GOAL_STATUS_ACTIVE))
@@ -61,7 +61,7 @@ func TestGoalShowDoesNotSupersedeMutationPreflight(t *testing.T) {
 			client := &runtimeControlFakeClient{
 				goal: runtimeControlTestGoal("current", runtimepb.GoalStatus_RUNTIME_GOAL_STATUS_ACTIVE),
 			}
-			m := newProjectedStaticUIModel(withTestSessionServices(client))
+			m := newProjectedClosedUIModel(client)
 			m.setKnownSessionTarget(detailTestSessionID)
 			m.openGoalOverlay(nil, nil)
 			check := m.goalRuntimeCommand(operation, "replacement")
@@ -85,7 +85,7 @@ func TestGoalShowIgnoresCompletionsOutsideItsDestination(t *testing.T) {
 				client := &runtimeControlFakeClient{
 					goal: runtimeControlTestGoal("old", runtimepb.GoalStatus_RUNTIME_GOAL_STATUS_ACTIVE),
 				}
-				m := newProjectedStaticUIModel(withTestSessionServices(client))
+				m := newProjectedClosedUIModel(client)
 				m.setKnownSessionTarget(detailTestSessionID)
 				m.openGoalOverlay(nil, nil)
 				show := m.goalRuntimeCommand(goalRuntimeShow, "")
@@ -130,7 +130,7 @@ func TestGoalShowStartedBeforeMutationPreflightRespectsConfirmation(t *testing.T
 					client := &runtimeControlFakeClient{
 						goal: runtimeControlTestGoal("earlier", runtimepb.GoalStatus_RUNTIME_GOAL_STATUS_ACTIVE),
 					}
-					m := newProjectedStaticUIModel(withTestSessionServices(client))
+					m := newProjectedClosedUIModel(client)
 					m.setKnownSessionTarget(detailTestSessionID)
 					m.openGoalOverlay(nil, nil)
 					if failure {
@@ -175,7 +175,7 @@ func TestGoalShowCanCompleteAfterSameSessionOverlayReopens(t *testing.T) {
 	client := &runtimeControlFakeClient{
 		goal: runtimeControlTestGoal("current", runtimepb.GoalStatus_RUNTIME_GOAL_STATUS_ACTIVE),
 	}
-	m := newProjectedStaticUIModel(withTestSessionServices(client))
+	m := newProjectedClosedUIModel(client)
 	m.setKnownSessionTarget(detailTestSessionID)
 	m.openGoalOverlay(nil, nil)
 	first := m.goalRuntimeCommand(goalRuntimeShow, "")
@@ -189,7 +189,7 @@ func TestGoalShowCanCompleteAfterSameSessionOverlayReopens(t *testing.T) {
 }
 
 func TestGoalShowWithoutSessionDoesNotChangeOverlayOrConnection(t *testing.T) {
-	m := newProjectedStaticUIModel()
+	m := newProjectedClosedUIModel(&runtimeControlFakeClient{})
 	m.presentationTarget = &uiNewSessionTarget{creation: &chatpb.NewChatTarget{}}
 	m.openGoalOverlay(nil, nil)
 	m.goal.error = "existing error"
@@ -209,7 +209,7 @@ func TestGoalMutationPreflightRejectsSupersededReads(t *testing.T) {
 				client := &runtimeControlFakeClient{
 					goal: runtimeControlTestGoal("current", runtimepb.GoalStatus_RUNTIME_GOAL_STATUS_ACTIVE),
 				}
-				m := newProjectedStaticUIModel(withTestSessionServices(client))
+				m := newProjectedClosedUIModel(client)
 				m.setKnownSessionTarget(detailTestSessionID)
 				m.openGoalOverlay(nil, nil)
 				if supersededBy == "coalesced_mutation" {

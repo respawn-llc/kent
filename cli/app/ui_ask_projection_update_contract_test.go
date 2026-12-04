@@ -319,7 +319,7 @@ func TestAskProjectionUpdateFailureExitsInReleaseAndPanicsInDebug(t *testing.T) 
 		model, quit := updateQuestionProjection(model, result)
 		if len(result.stack) == 0 || quit == nil || !model.forcedLocalExit ||
 			model.ask.current == nil || model.ask.activeProjection != nil ||
-			model.fatalExitMessage == nil ||
+			model.transientStatus == "" || model.transientStatusKind != uiStatusNoticeError ||
 			len(logger.lines) != 1 || ringer.total() != 0 {
 			t.Fatal("release projection failure lost prompt, exit, or diagnostic state")
 		}

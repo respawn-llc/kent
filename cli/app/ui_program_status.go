@@ -128,58 +128,26 @@ func (e *programStatusEmitter) write(report uiTurnPresentation, force bool) erro
 	return nil
 }
 
-type dormantTurnBaseline uint8
-
-const (
-	noDormantTurnBaseline dormantTurnBaseline = iota
-	initialDormantTurnBaseline
-	replacementDormantTurnBaseline
-	admittedDormantTurnBaseline
-)
-
-func (m *uiModel) reconcileTurnBaseline() tea.Cmd {
+func (m *uiModel) reconcileTurnBaseline() {
 	if m.exitAction != UIActionNone {
-		return nil
+		return
 	}
-	switch m.dormantTurnBaseline {
-	case replacementDormantTurnBaseline:
-		if !m.turnBaselineSurfaceReady() {
-			return nil
-		}
-		if !m.currentDormantReplacement() {
-			m.dormantTurnBaseline = noDormantTurnBaseline
-			return nil
-		}
-		m.dormantTurnBaseline = admittedDormantTurnBaseline
-		m.finishOngoingRehydration()
-		cmd := m.askController().reconcileSnapshot(nil, nil)
+	if m.pendingDormantBaseline && m.turnBaselineSurfaceReady() {
+		m.pendingDormantBaseline = false
 		m.setTurnStatus(uiTurnPresentation{state: uiTurnIdle}, true)
-		return m.batchWithNativeOngoingRepaint(cmd)
-	case initialDormantTurnBaseline:
-		if m.turnBaselineSurfaceReady() {
-			m.dormantTurnBaseline = noDormantTurnBaseline
-			m.setTurnStatus(uiTurnPresentation{state: uiTurnIdle}, true)
-		}
-	case admittedDormantTurnBaseline:
-	default:
-		if m.turnStatus == nil && m.newSessionConnectionReady() && m.nativeOngoingSurfaceActive() && m.inputMode() == uiInputModeMain {
-			m.setTurnStatus(uiTurnPresentation{state: uiTurnIdle}, false)
-		}
+	} else if m.turnStatus == nil && m.newSessionConnectionReady() && m.nativeOngoingSurfaceActive() && m.inputMode() == uiInputModeMain {
+		m.setTurnStatus(uiTurnPresentation{state: uiTurnIdle}, false)
 	}
-	return nil
 }
 
-func (m *uiModel) programStatusGeometryReady() bool {
-	destination := terminalDestinationForSurface(m.surface())
-	if destination == terminalDestinationOngoing {
-		return desiredOngoingOwnership(m.terminalGeometry, destination)
-	}
-	return m.terminalGeometry.canRenderOwnedFrame()
+func (m *uiModel) ongoingTranscriptBelowMinimum() bool {
+	return m.surface() == uiSurfaceOngoingTranscript && m.terminalGeometry.IsKnown() &&
+		!desiredOngoingOwnership(m.terminalGeometry, terminalDestinationOngoing)
 }
 
 func (m *uiModel) turnBaselineSurfaceReady() bool {
-	return (m.surface() == uiSurfaceOngoingTranscript || m.surface() == uiSurfaceTranscriptDetail) &&
-		m.programStatusGeometryReady()
+	return m.nativeOngoingSurfaceActive() ||
+		(m.surface() == uiSurfaceTranscriptDetail && m.terminalGeometry.canRenderOwnedFrame())
 }
 
 func (m *uiModel) setTurnStatus(report uiTurnPresentation, semantic bool) {
@@ -192,15 +160,15 @@ func (m *uiModel) setTurnStatus(report uiTurnPresentation, semantic bool) {
 
 func (m *uiModel) flushProgramStatus() tea.Cmd {
 	e := m.programStatus
-	if e == nil || (m.fatalExitMessage == nil && !m.programStatusGeometryReady()) {
+	fatal := m.forcedLocalExit && m.transientStatusKind == uiStatusNoticeError
+	if e == nil || (!fatal && m.ongoingTranscriptBelowMinimum()) {
 		return nil
 	}
 	if err := e.flush(m.turnStatus); err != nil {
 		m.programStatus = nil
 		err = fmt.Errorf("program status output failed: %w", err)
 		m.logf("app.fatal program_status_error=%q", err)
-		if m.fatalExitMessage != nil {
-			m.fatalExitWriteError = err
+		if fatal {
 			return tea.Quit
 		}
 		return m.handleFatalUIError(err.Error(), err)

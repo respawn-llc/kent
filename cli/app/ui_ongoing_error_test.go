@@ -19,7 +19,8 @@ func TestProtocolMismatchAfterRestartKeepsTUIOpen(t *testing.T) {
 	for _, debug := range []bool{false, true} {
 		t.Run(fmt.Sprintf("debug=%t", debug), func(t *testing.T) {
 			controller := newNoopOngoingTranscriptController(&ongoingSurfaceSpy{}, ongoingTestFrameProvider)
-			m := newProjectedStaticUIModel(withUIOngoingTranscriptController(controller), WithUIDebug(debug))
+			m := newProjectedTestUIModel(&runtimeControlFakeClient{},
+				withUIOngoingTranscriptController(controller), WithUIDebug(debug))
 			mismatch := &client.ProtocolVersionMismatchError{}
 			err := fmt.Errorf("handshake: %w", mismatch)
 			m.setRuntimeDisconnected(true)
@@ -88,7 +89,9 @@ func TestOngoingTranscriptNonTransportOpenFailureExitsTUI(t *testing.T) {
 
 func TestOngoingTranscriptTransportOpenFailureKeepsTUIAndShowsDisconnect(t *testing.T) {
 	controller := newNoopOngoingTranscriptController(&ongoingSurfaceSpy{}, ongoingTestFrameProvider)
-	m := newProjectedStaticUIModel(withUIOngoingTranscriptController(controller))
+	m := newProjectedTestUIModel(
+		&runtimeControlFakeClient{},
+		withUIOngoingTranscriptController(controller))
 	err := &net.OpError{Err: errors.New("connection refused")}
 
 	cmd := m.handleOngoingTranscriptEvent(ongoingTranscriptEvent{Kind: ongoingTranscriptEventFailure, Err: err})
@@ -113,9 +116,7 @@ func TestOngoingTranscriptTransportOpenFailureKeepsTUIAndShowsDisconnect(t *test
 
 func TestDormantTranscriptReconnectReadsMainViewWithoutHydration(t *testing.T) {
 	controller := newNoopOngoingTranscriptController(&ongoingSurfaceSpy{}, ongoingTestFrameProvider)
-	m := newProjectedTestUIModel(newTestSessionRuntimeClient(&countingSessionViewClient{
-		view: runtimeTupleTestView(1, runtimeTupleTestIdleActivity()),
-	}), withUIOngoingTranscriptController(controller))
+	m := newProjectedTestUIModel(&runtimeControlFakeClient{}, withUIOngoingTranscriptController(controller))
 	connectionErr := errors.Join(serverapi.ErrStreamFailed, io.EOF)
 	cmd := m.handleOngoingTranscriptEvent(ongoingTranscriptEvent{Kind: ongoingTranscriptEventFailure, Err: connectionErr})
 	if !m.runtimeMainViewBusy || cmd == nil {
@@ -139,7 +140,9 @@ func TestDormantTranscriptReconnectReadsMainViewWithoutHydration(t *testing.T) {
 
 func TestRecoveredTranscriptHydrationClearsDisconnectStatusLine(t *testing.T) {
 	surface := &ongoingSurfaceSpy{}
-	m := newProjectedStaticUIModel(WithUIOngoingSurface(ongoing.NewSurface(nil)))
+	m := newProjectedTestUIModel(
+		&runtimeControlFakeClient{},
+		WithUIOngoingSurface(ongoing.NewSurface(nil)))
 	m.ongoingTranscript = newNoopOngoingTranscriptController(surface, m.ongoingFrameInput)
 	m.terminalGeometry = terminalGeometryKnown(80, 24)
 	m.setRuntimeDisconnected(true)
@@ -151,10 +154,10 @@ func TestRecoveredTranscriptHydrationClearsDisconnectStatusLine(t *testing.T) {
 	if m.runtimeDisconnectStatusVisible() {
 		t.Fatal("successful transcript hydration did not clear the disconnect state")
 	}
-	if len(surface.calls) == 0 || surface.calls[len(surface.calls)-1].name != "render" {
-		t.Fatalf("recovery did not repaint: %v", surface.callKinds())
+	if got, want := surface.callKinds(), []string{"apply", "render"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("recovery surface calls = %v, want %v", got, want)
 	}
-	for _, section := range surface.calls[len(surface.calls)-1].frame.Sections {
+	for _, section := range surface.calls[1].frame.Sections {
 		for _, line := range section.Lines {
 			if strings.Contains(line, runtimeDisconnectedStatusMessage) {
 				t.Fatalf("recovery repaint retained disconnect status: %q", line)
@@ -165,7 +168,9 @@ func TestRecoveredTranscriptHydrationClearsDisconnectStatusLine(t *testing.T) {
 
 func TestRejectedPostReconnectTranscriptMessageRetainsDisconnectStatus(t *testing.T) {
 	controller := newNoopOngoingTranscriptController(&ongoingSurfaceSpy{}, ongoingTestFrameProvider)
-	m := newProjectedStaticUIModel(withUIOngoingTranscriptController(controller))
+	m := newProjectedTestUIModel(
+		&runtimeControlFakeClient{},
+		withUIOngoingTranscriptController(controller))
 	m.setRuntimeDisconnected(true)
 
 	_ = m.handleOngoingTranscriptEvent(ongoingTranscriptEvent{

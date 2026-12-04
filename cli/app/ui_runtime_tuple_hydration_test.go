@@ -14,11 +14,10 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/runtimeinput"
 
-	tea "github.com/charmbracelet/bubbletea"
 	"google.golang.org/protobuf/proto"
 )
 
-func TestEqualVersionConflictingHydrationFailsBeforeAnySideEffect(t *testing.T) {
+func TestStaleContentCompleteHydrationFailsBeforeAnySideEffect(t *testing.T) {
 	runtimeClient := newTestSessionRuntimeClient(&countingSessionViewClient{})
 	current := runtimeTupleTestView(11, runtimeTupleTestIdleActivity())
 	current.Status.ThinkingLevel = "current"
@@ -46,7 +45,7 @@ func TestEqualVersionConflictingHydrationFailsBeforeAnySideEffect(t *testing.T) 
 	beforeAsk := m.ask
 	beforePendingWorkRefresh := m.pendingWorkRefresh
 
-	hydration := runtimeTupleTestRichHydration(11)
+	hydration := runtimeTupleTestRichHydration(10)
 	_, cmd, err := controller.Accept(hydration)
 	assertRuntimeTupleHydrationError(t, err)
 	if cmd != nil {
@@ -71,7 +70,7 @@ func TestEqualVersionConflictingHydrationFailsBeforeAnySideEffect(t *testing.T) 
 	}
 }
 
-func TestConflictingHydrationDeveloperErrorPanicsInEveryModeBeforeSideEffects(t *testing.T) {
+func TestStaleHydrationDeveloperErrorPanicsInEveryModeBeforeSideEffects(t *testing.T) {
 	for _, debugMode := range []bool{false, true} {
 		t.Run(map[bool]string{false: "release", true: "debug"}[debugMode], func(t *testing.T) {
 			runtimeClient := newTestSessionRuntimeClient(&countingSessionViewClient{})
@@ -86,7 +85,7 @@ func TestConflictingHydrationDeveloperErrorPanicsInEveryModeBeforeSideEffects(t 
 				m.applyPreparedTranscriptState,
 			)
 			beforeView := runtimeClient.MainView()
-			hydration := runtimeTupleTestRichHydration(11)
+			hydration := runtimeTupleTestRichHydration(10)
 
 			recovered := capturePanic(func() {
 				_ = m.handleOngoingTranscriptEvent(ongoingTranscriptEvent{
@@ -170,88 +169,13 @@ func TestNonStaleContentCompleteHydrationAppliesWholeEvent(t *testing.T) {
 	}
 }
 
-func TestOlderHydrationAdmitsRowsAndPromptsWithoutRollingBackControls(t *testing.T) {
-	client := newTestSessionRuntimeClient(&countingSessionViewClient{})
-	current := runtimeTupleTestView(11, runtimeTupleTestIdleActivity())
-	client.storeMainView(current)
-	m := newProjectedTestUIModel(client)
-	surface := &ongoingSurfaceSpy{}
-	controller := newOngoingTranscriptController(surface, m.ongoingFrameInput, client.admitTranscriptMessageState, m.applyPreparedTranscriptState)
-	hydration := runtimeTupleTestRichHydration(10)
-	payload := hydration.Event.GetHydration()
-	prompt := payload.PendingPrompts[0]
-	payload.PendingPrompts = nil
-	if _, _, err := controller.Accept(hydration); err != nil {
-		t.Fatalf("accept older hydration: %v", err)
-	}
-	assertRuntimeTupleView(t, client.MainView(), current)
-	if m.runtimeActivityBusy() || m.runtimeActivityBlocksInput() {
-		t.Fatal("older hydration rolled back the controls to running")
-	}
-	if m.turnStatus.state != uiTurnIdle || m.statusLineSpinning() {
-		t.Fatal("stale running Activity changed the idle Turn presentation")
-	}
-	events := surface.appliedEvents()
-	if len(events) != 1 || !proto.Equal(events[0].GetHydration().TailSegment, hydration.Event.GetHydration().TailSegment) {
-		t.Fatalf("surface did not receive the ordered hydration rows: %v", events)
-	}
-	if _, _, err := controller.Accept(transcriptTestMessage(2, prompt)); err != nil {
-		t.Fatal(err)
-	}
-	if !m.ask.hasCurrent() || m.turnStatus.state != uiTurnBlocked {
-		t.Fatal("older activity prevented ordered prompt presentation")
-	}
-	step := payload.ActiveStep
-	if _, _, err := controller.Accept(transcriptTestMessage(3, programStatusFinishState(step.StepId, step.ActiveKind, transcriptpb.RunStatus_RUN_STATUS_COMPLETED))); err != nil {
-		t.Fatal(err)
-	}
-	if m.turnStatus.state != uiTurnDone {
-		t.Fatal("eligible finish did not replace the stale hydration baseline")
-	}
-}
-
-func TestReplacementHydrationWinsOverLateDormantRead(t *testing.T) {
-	client := newTestSessionRuntimeClient(&countingSessionViewClient{})
-	client.storeMainView(runtimeTupleTestView(9, runtimeTupleTestIdleActivity()))
-	m := newProjectedTestUIModel(client)
-	m.ongoingTranscript = newOngoingTranscriptController(&ongoingSurfaceSpy{}, m.ongoingFrameInput, client.admitTranscriptMessageState, m.applyPreparedTranscriptState)
-	update := func(event ongoingTranscriptEvent) tea.Cmd {
-		_, cmd := m.Update(event)
-		return cmd
-	}
-	update(ongoingTranscriptEvent{Kind: ongoingTranscriptEventMessage, Message: runtimeTupleTestHydration(9, runtimeTupleTestIdleActivity())})
-	reason := ongoing.RehydrateReasonResize
-	cmd := update(ongoingTranscriptEvent{Kind: ongoingTranscriptEventCutover, Reason: &reason})
-	replies := collectCmdMessages(t, cmd)
-	var reply *runtimeDormancyReadMsg
-	for _, msg := range replies {
-		if refreshed, ok := msg.(runtimeDormancyReadMsg); ok {
-			reply = &refreshed
-		}
-	}
-	if reply == nil {
-		t.Fatal("cutover did not start its Main View read")
-	}
-	active := runtimeTupleTestRunningActivity()
-	update(ongoingTranscriptEvent{Kind: ongoingTranscriptEventMessage, Message: runtimeTupleTestHydration(10, active)})
-	dormant := runtimeTupleTestIdleActivity()
-	dormant.State = runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE
-	dormant.QueueAccepting = false
-	reply.view, reply.err = runtimeTupleTestView(11, dormant), nil
-	m.Update(*reply)
-	assertRuntimeTupleView(t, client.MainView(), runtimeTupleTestView(10, active))
-	if !m.statusLineSpinning() || !m.runtimeActivityBusy() || m.turnStatus.state != uiTurnWorking {
-		t.Fatal("obsolete dormant reply replaced working hydration")
-	}
-}
-
 func TestHydrationReplacesStaleBackgroundProcessEntries(t *testing.T) {
 	runtimeClient := newTestSessionRuntimeClient(&countingSessionViewClient{})
 	current := runtimeTupleTestView(10, runtimeTupleTestRunningActivity())
 	runtimeClient.storeMainView(current)
 	m := newProjectedTestUIModel(runtimeClient)
 	m.processList.entries = []*processpb.BackgroundProcess{
-		{Id: "completed-while-disconnected", OwnerSessionId: m.currentRuntimeSessionID(), Running: true, Backgrounded: true},
+		{Id: "completed-while-disconnected", OwnerSessionId: ongoingTestSessionID().String(), Running: true, Backgrounded: true},
 		{Id: "other-session", OwnerSessionId: "other-session", Running: true, Backgrounded: true},
 	}
 	m.ongoingTranscript = newOngoingTranscriptController(
@@ -393,11 +317,13 @@ func TestRejectedDuplicateHydrationDoesNotStartUnaryRefresh(t *testing.T) {
 
 func TestHydrationAdmissionSerializesUnaryAndStopRefreshUntilWholeEventCompletes(t *testing.T) {
 	v12 := runtimeTupleTestView(12, runtimeTupleTestIdleActivity())
+	v12.Session.SessionId = ongoingTestSessionID().String()
 	v12.Status.ThinkingLevel = "captured unary"
 	reads := &countingSessionViewClient{view: v12}
 	controls := &reconnectRetryRuntimeControlClient{stopStatus: runtimepb.LiveStopStatus_RUNTIME_LIVE_STOP_STATUS_STOPPED}
 	runtimeClient := newTestSessionRuntimeClient(reads)
 	v10 := runtimeTupleTestView(10, runtimeTupleTestIdleActivity())
+	v10.Session.SessionId = ongoingTestSessionID().String()
 	runtimeClient.storeMainView(v10)
 	m := newProjectedTestUIModel(runtimeClient)
 	m.sessionLiveControls = controls

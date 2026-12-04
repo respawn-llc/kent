@@ -14,7 +14,7 @@ import (
 )
 
 func TestTranscriptIdentityDoesNotRetargetForAnEqualWorkspaceID(t *testing.T) {
-	model := newProjectedStaticUIModel(WithUISessionID(detailTestSessionID))
+	model := newProjectedClosedUIModel(&runtimeControlFakeClient{}, WithUISessionID(detailTestSessionID))
 	firstID, secondID := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 	model.sessionExecutionTarget = &worktreepb.SessionExecutionTarget{
 		WorkspaceId: &firstID, WorkspaceRoot: "/workspace", EffectiveWorkdir: "/workspace",
@@ -33,7 +33,9 @@ func TestTranscriptIdentityDoesNotRetargetForAnEqualWorkspaceID(t *testing.T) {
 
 func TestDetailTranscriptRequestIsSingleFlight(t *testing.T) {
 	sessionViews := newControlledTranscriptPageClient()
-	model := newProjectedStaticUIModel(WithUISessionID(detailTestSessionID),
+	model := newProjectedClosedUIModel(
+		&runtimeControlFakeClient{},
+		WithUISessionID(detailTestSessionID),
 		WithUIStatusConfig(uiStatusConfig{SessionViews: sessionViews}),
 	)
 	model.detailTranscript.replace(&transcriptpb.Page{SessionId: detailTestSessionID,
@@ -408,7 +410,9 @@ func applyDetailTestSessionReplacement(t *testing.T, model *uiModel, rawSessionI
 }
 
 func newDetailTranscriptRequestTestModel(sessionViews *controlledTranscriptPageClient) *uiModel {
-	model := newProjectedStaticUIModel(WithUISessionID(detailTestSessionID),
+	model := newProjectedClosedUIModel(
+		&runtimeControlFakeClient{},
+		WithUISessionID(detailTestSessionID),
 		WithUIStatusConfig(uiStatusConfig{SessionViews: sessionViews}),
 	)
 	model.detailTranscript.replace(&transcriptpb.Page{SessionId: detailTestSessionID,

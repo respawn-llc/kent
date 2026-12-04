@@ -304,7 +304,7 @@ func newPTYCheckpointOngoingModel(t *testing.T, writer *analyzer.Writer) *uiMode
 	surface := ongoing.NewSurface(writer)
 	model := sizedTestUIModel(newProjectedStaticUIModel(
 		WithUIOngoingSurface(surface)), 40, 10)
-	runtimeClient := newUIRuntimeClientWithReads(ongoingTestSessionID().String(), &countingSessionViewClient{})
+	runtimeClient := newUIRuntimeClientWithReads(ongoingTestSessionID().String(), &countingSessionViewClient{}).(*sessionRuntimeClient)
 	model.ongoingTranscript = newOngoingTranscriptController(
 		surface,
 		model.ongoingFrameInput,
@@ -356,7 +356,9 @@ func ptyCheckpointAssistantStreamID() *string {
 
 func newPendingPTYDetailCheckpointModel(t *testing.T) (*uiModel, *uiPendingDetailTranscriptRequest) {
 	t.Helper()
-	model := newProjectedStaticUIModel(WithUISessionID(detailTestSessionID))
+	model := newProjectedClosedUIModel(
+		&runtimeControlFakeClient{},
+		WithUISessionID(detailTestSessionID))
 	model.view = mustUpdateTUIModel(t, model.view, tea.KeyMsg{Type: tea.KeyShiftTab})
 	model.activeSurface = uiSurfaceTranscriptDetail
 	_, cancel := context.WithCancel(context.Background())

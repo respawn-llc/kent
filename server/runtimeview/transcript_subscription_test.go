@@ -3,7 +3,7 @@ package runtimeview
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -30,6 +30,7 @@ import (
 
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 func TestTranscriptFinishProjectsNamedDispatchMissingCredentials(t *testing.T) {
@@ -41,15 +42,17 @@ func TestTranscriptFinishProjectsNamedDispatchMissingCredentials(t *testing.T) {
 			Lifecycle:  runtime.RunLifecycle{Phase: runtime.RunLifecycleFinished},
 			ActiveKind: runtime.ActiveKindUserTurn,
 			Status:     runtime.RunStatusFailed,
-			Failure:    &llmerrors.AuthError{ConnectionID: &connection, Err: auth.ErrAuthNotConfigured},
+			Failure:    &llmerrors.AuthError{ConnectionID: &connection, Err: fmt.Errorf("private dispatch detail: %w", auth.ErrAuthNotConfigured)},
 		},
 	}
 	events, err := TranscriptMessagesFromRuntimeEventChecked(event, nil)
 	if err != nil || len(events) != 1 {
 		t.Fatalf("finish projection = %v, %v", events, err)
 	}
-	detail := events[0].GetStepState().GetFailure().GetProviderFailure()
-	if detail.GetReason() != transcriptpb.StepProviderFailure_REASON_AUTHENTICATION || detail.GetConnectionId() != string(connection) {
+	want := &transcriptpb.StepFailure{Reason: &transcriptpb.StepFailure_SignIn{
+		SignIn: &transcriptpb.StepSignIn{ConnectionId: proto.String(string(connection))},
+	}}
+	if !proto.Equal(events[0].GetStepState().GetFailure(), want) {
 		t.Fatalf("named dispatch auth failure = %v", events[0].GetStepState().GetFailure())
 	}
 	event.RunState.Failure = &llmerrors.AuthError{Err: auth.ErrAuthNotConfigured}
@@ -57,22 +60,24 @@ func TestTranscriptFinishProjectsNamedDispatchMissingCredentials(t *testing.T) {
 	if err != nil || len(events) != 1 {
 		t.Fatalf("unnamed finish projection = %v, %v", events, err)
 	}
-	if events[0].GetStepState().GetFailure().GetAuthenticationRequired() == nil {
+	if events[0].GetStepState().GetFailure().GetSignIn() == nil {
 		t.Fatalf("unnamed dispatch auth failure = %v", events[0].GetStepState().GetFailure())
 	}
 	event.RunState.Failure = auth.ErrAuthNotConfigured
 	events, err = TranscriptMessagesFromRuntimeEventChecked(event, nil)
-	if err != nil || len(events) != 1 || events[0].GetStepState().GetFailure().GetAuthenticationRequired() == nil {
+	if err != nil || len(events) != 1 || events[0].GetStepState().GetFailure().GetSignIn() == nil {
 		t.Fatalf("bare missing credentials = %v, %v", events, err)
 	}
-	event.RunState.Failure = &llmerrors.AuthError{Err: errors.New("dispatch authentication refused")}
+	event.RunState.Failure = &llmerrors.ProviderAPIError{
+		Code: llmerrors.UnifiedErrorCodeProtocolVersion, Message: "private provider payload",
+	}
 	events, err = TranscriptMessagesFromRuntimeEventChecked(event, nil)
 	if err != nil || len(events) != 1 {
-		t.Fatalf("unnamed dispatch projection = %v, %v", events, err)
+		t.Fatalf("provider version finish = %v, %v", events, err)
 	}
-	detail = events[0].GetStepState().GetFailure().GetProviderFailure()
-	if detail.GetReason() != transcriptpb.StepProviderFailure_REASON_AUTHENTICATION || detail.ConnectionId != nil {
-		t.Fatalf("unnamed dispatch auth failure = %v", detail)
+	want = &transcriptpb.StepFailure{Reason: &transcriptpb.StepFailure_UpdateKent{UpdateKent: &emptypb.Empty{}}}
+	if !proto.Equal(events[0].GetStepState().GetFailure(), want) {
+		t.Fatalf("provider version finish exported more than update guidance: %v", events[0])
 	}
 	for _, causes := range [][]error{nil, {&llmerrors.ProviderAPIError{Code: llmerrors.UnifiedErrorCodeAuthentication}}} {
 		event.RunState.Failure = &llmerrors.ConnectionsUnavailableError{

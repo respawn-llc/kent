@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -32,7 +31,6 @@ import (
 )
 
 const programStatusFeedPTYEnv = "KENT_TEST_PTY_PROGRAM_STATUS_FEED"
-const programStatusFatalCaptureEnv = "KENT_TEST_PTY_PROGRAM_STATUS_FATAL_CAPTURE"
 
 func TestProgramStatusAdmittedTurnFinishesPTY(t *testing.T) {
 	reports := runProgramStatusFeedPTY(t, "finishes").Reports
@@ -44,7 +42,7 @@ func TestProgramStatusAdmittedTurnFinishesPTY(t *testing.T) {
 		{State: "error", App: "kent", Message: proto.String(llmerrors.NamedConnectionLoginAction(config.ConnectionID(programStatusFixtureConnection)))},
 		{State: "error", App: "kent", Message: proto.String(llmerrors.ProviderVersionRecoveryAction)},
 		{State: "error", App: "kent", Message: proto.String(llmerrors.ConnectionsUnavailableRecoveryAction)},
-		{State: "error", App: "kent"},
+		{State: "error", App: "kent", Message: proto.String(llmerrors.ProviderSelectionRecoveryAction)},
 		{State: "idle", App: "kent"},
 		{State: "working", App: "kent"},
 		{State: "idle", App: "kent"},
@@ -72,12 +70,6 @@ func TestProgramStatusAdmittedTurnFinishesPTY(t *testing.T) {
 		!strings.Contains(strings.Join(transcriptrender.PlainLines(notice.Lines), " "), *aggregate) {
 		t.Fatal("the transcript notice and Program Status did not offer the same connection recovery action")
 	}
-	selection := reports[6].Message
-	if selection == nil || !strings.HasPrefix(*selection, llmerrors.ProviderSelectionRecoveryAction) ||
-		!strings.Contains(*selection, "**𐍈**") || strings.Contains(*selection, "model tail") {
-		t.Fatalf("report lost leading provider selection guidance: %+v", reports[6])
-	}
-	reports[6].Message = nil
 	large := reports[len(reports)-2].Message
 	if large == nil || !strings.HasPrefix(*large, "Completed 𐍈") {
 		t.Fatalf("bounded final preview: %v", large)
@@ -101,6 +93,27 @@ func TestProgramStatusFatalExitPTY(t *testing.T) {
 	}
 }
 
+func TestProgramStatusFinishesInBlankDetailPTY(t *testing.T) {
+	decoded := runProgramStatusFeedPTY(t, "detail-finishes")
+	var finishes []string
+	for _, report := range decoded.Reports {
+		if report.State == "done" || report.State == "error" {
+			finishes = append(finishes, report.State)
+		}
+	}
+	if !slices.Equal(finishes, []string{"done", "error"}) {
+		t.Fatalf("blank Detail finish reports = %v", finishes)
+	}
+}
+
+func TestProgramStatusDormantSessionBaselinePTY(t *testing.T) {
+	decoded := runProgramStatusFeedPTY(t, "dormant")
+	want := []programstatus.Report{{State: "idle", App: "kent"}}
+	if !slices.EqualFunc(decoded.Reports, want, programstatus.Report.Equal) {
+		t.Fatalf("opening dormant Session = %+v, want one idle baseline", decoded.Reports)
+	}
+}
+
 func TestProgramStatusUndersizeKeepsAttentionAndOrderedFinishesPTY(t *testing.T) {
 	decoded := runProgramStatusFeedPTY(t, "held-repaint")
 	var finishes []programstatus.Report
@@ -120,11 +133,9 @@ func TestProgramStatusReplacementBaselineAndResizePTY(t *testing.T) {
 		wantIdle bool
 	}{
 		{scenario: "fallback-resize", wantIdle: true},
-		{scenario: "resize-refresh-before-hydration"},
 		{scenario: "repaint"},
 		{scenario: "active-repaint"},
 		{scenario: "active-replacement"},
-		{scenario: "dormant-replacement"},
 	} {
 		t.Run(test.scenario, func(t *testing.T) {
 			decoded := runProgramStatusFeedPTY(t, test.scenario)
@@ -138,8 +149,6 @@ func TestProgramStatusReplacementBaselineAndResizePTY(t *testing.T) {
 				reports = reports[1:]
 			}
 			switch test.scenario {
-			case "resize-refresh-before-hydration":
-				want = append(want[:1], want[2:]...)
 			case "active-repaint":
 				if len(decoded.Redraws) == 0 {
 					t.Fatal("active repaint did not emit a semantic prompt marker")
@@ -155,11 +164,6 @@ func TestProgramStatusReplacementBaselineAndResizePTY(t *testing.T) {
 				want = append(want[:1], want[2:]...)
 			case "active-replacement":
 				want[1], want[2] = want[2], want[1]
-			case "dormant-replacement":
-				if len(reports) != 3 || reports[0].State != "blocked" || reports[1].State != "idle" || reports[2].State != "idle" {
-					t.Fatalf("dormant replacement reports = %+v, want blocked followed by two idle baselines", reports)
-				}
-				return
 			}
 			if test.wantIdle {
 				want = append(want, programstatus.Report{State: "idle", App: "kent"})
@@ -184,10 +188,11 @@ func runProgramStatusFeedPTY(t *testing.T, scenario string) programstatus.Decode
 	defer cancel()
 	envVars := append(os.Environ(), env, programStatusFeedPTYEnv+"="+scenario, "TMUX=", "KITTY_WINDOW_ID=", "TERM_PROGRAM=")
 	size := pty.MustDimensions(24, 80)
-	diagnosticPath := filepath.Join(root, "fatal-output")
 	if scenario == "fatal" {
-		envVars = append(envVars, programStatusFatalCaptureEnv+"="+diagnosticPath)
 		size = pty.MustDimensions(3, 80)
+	}
+	if scenario == "detail-finishes" {
+		size = pty.MustDimensions(9, 80)
 	}
 	if scenario == "repaint" || scenario == "active-repaint" || scenario == "held-repaint" {
 		envVars = append(envVars, "TERM_PROGRAM=ghostty")
@@ -286,37 +291,9 @@ exited:
 			}
 		}
 	}
-	if scenario == "fatal" {
-		diagnostic, err := os.ReadFile(diagnosticPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := "ongoing transcript failed: open transcript subscription: " + programStatusFatalDiagnostic + "\n"
-		if string(diagnostic) != want {
-			t.Fatalf("exit writer did not print the complete fatal diagnostic: got %d bytes, want %d", len(diagnostic), len(want))
-		}
-		analysis, err := checkpoint.Analyze(capture)
-		if err != nil {
-			t.Fatal(err)
-		}
-		boundary := slices.IndexFunc(analysis.PhaseEvents, func(event checkpoint.PhaseEvent) bool {
-			return event.Phase == checkpoint.KindScenarioComplete
-		})
-		if boundary < 0 {
-			t.Fatal("exit reporter checkpoint was not captured")
-		}
-		decode.Feed(capture.Raw[:analysis.PhaseEvents[boundary].ByteRange.Start])
-		if len(decode.Reports) != 1 || decode.Reports[0].State != "error" {
-			t.Fatal("fatal report was not the sole report before the exit diagnostic at unusable size")
-		}
-		decode = programstatus.Decoder{}
-	}
 	decode.Feed(capture.Raw)
 	if decode.Err != nil {
 		t.Fatal(decode.Err)
-	}
-	if scenario == "resize-refresh-before-hydration" && !bytes.Contains(capture.Raw, []byte(resizeReplacementUserText)) {
-		t.Fatal("replacement hydration row did not reach terminal scrollback")
 	}
 	return decode
 }
@@ -338,16 +315,15 @@ func programStatusFixtureHydration(view *runtimepb.MainView) *transcriptpb.Messa
 }
 
 type programStatusFeedPTY struct {
-	events                    []ongoingTranscriptEvent
-	started                   bool
-	resizeScenario            bool
-	resizeRequested           bool
-	resizeBaseline            *transcriptpb.Message
-	resizeReopen              chan ongoing.RehydrateReason
-	dormantView               *runtimepb.MainView
-	dormantReads              int
-	releaseResizeAfterRefresh bool
-	heldRepaint               *programStatusHeldRepaint
+	events          []ongoingTranscriptEvent
+	started         bool
+	resizeScenario  bool
+	resizeRequested bool
+	resizeBaseline  *transcriptpb.Message
+	resizeReopen    chan ongoing.RehydrateReason
+	heldRepaint     *programStatusHeldRepaint
+	blankDetail     bool
+	dormant         bool
 }
 
 type programStatusHeldRepaint struct {
@@ -367,17 +343,33 @@ func (n programStatusCheckpointNotifier) Notify(string) {
 	}
 }
 
-const resizeReplacementUserText = "replacement hydration user row"
-
 var programStatusFatalDiagnostic = "**𐍈 failed**\ninput " + strings.Repeat("𐍈 diagnostic\n", 220) + "diagnostic tail"
 
 func configureProgramStatusFeedPTY(ctx context.Context, wiring *runtimeWiring, scenario string) (*programStatusFeedPTY, error) {
-	view, err := wiring.runtimeClient.fetchMainView()
+	view, err := wiring.runtimeClient.RefreshMainView()
 	if err != nil {
 		return nil, err
 	}
 	feed := &programStatusFeedPTY{resizeReopen: make(chan ongoing.RehydrateReason, 1)}
 	switch scenario {
+	case "dormant":
+		if view.GetActivity().GetState() != runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE {
+			return nil, fmt.Errorf("expected dormant Session, got %v", view.GetActivity())
+		}
+		feed.dormant = true
+	case "detail-finishes":
+		feed.blankDetail = true
+		hydration := programStatusFixtureHydration(view)
+		hydration.Event.GetHydration().RuntimeReadModelUpdate.Version.Sequence++
+		kind := runtimepb.ActivityActiveKind_RUNTIME_ACTIVITY_ACTIVE_KIND_USER_TURN
+		done := programStatusFinishState(uuid.NewString(), kind, transcriptpb.RunStatus_RUN_STATUS_COMPLETED)
+		failed := programStatusFinishState(uuid.NewString(), kind, transcriptpb.RunStatus_RUN_STATUS_FAILED)
+		failed.FinishDetail = &transcriptpb.StepState_Failure{Failure: &transcriptpb.StepFailure{}}
+		feed.events = []ongoingTranscriptEvent{
+			programStatusTranscriptEvent(hydration),
+			programStatusTranscriptEvent(transcriptTestMessage(2, done)),
+			programStatusTranscriptEvent(transcriptTestMessage(3, failed)),
+		}
 	case "held-repaint":
 		reconnect, _ := programStatusReconnectFeed(view)
 		hydration := reconnect[0]
@@ -391,9 +383,7 @@ func configureProgramStatusFeedPTY(ctx context.Context, wiring *runtimeWiring, s
 		} {
 			finish := programStatusFinishState(uuid.NewString(), step.ActiveKind, status)
 			if status == transcriptpb.RunStatus_RUN_STATUS_FAILED {
-				finish.FinishDetail = &transcriptpb.StepState_Failure{Failure: &transcriptpb.StepFailure{
-					Reason: &transcriptpb.StepFailure_InternalFailure{InternalFailure: &emptypb.Empty{}},
-				}}
+				finish.FinishDetail = &transcriptpb.StepState_Failure{Failure: &transcriptpb.StepFailure{}}
 			}
 			held.finishes = append(held.finishes, programStatusTranscriptEvent(transcriptTestMessage(uint64(i+2), finish)))
 		}
@@ -408,28 +398,9 @@ func configureProgramStatusFeedPTY(ctx context.Context, wiring *runtimeWiring, s
 		feed.events = []ongoingTranscriptEvent{{
 			Kind: ongoingTranscriptEventFailure, Err: errors.New(programStatusFatalDiagnostic),
 		}}
-	case "fallback-resize", "resize-refresh-before-hydration", "repaint", "active-repaint", "active-replacement", "dormant-replacement":
+	case "fallback-resize", "repaint", "active-repaint", "active-replacement":
 		feed.resizeScenario = true
 		feed.events, feed.resizeBaseline = programStatusReconnectFeed(view)
-		if scenario == "resize-refresh-before-hydration" {
-			feed.releaseResizeAfterRefresh = true
-			running := feed.events[0].Message
-			hydration := running.Event.GetHydration()
-			stepID := hydration.RuntimeReadModelUpdate.Activity.ActiveStep.StepId
-			hydration.TailSegment.Entries = []*transcriptpb.CommittedRow{{
-				Locator:    &transcriptpb.CommittedRowLocator{EventSequence: 2, RowOrdinal: 1},
-				Visibility: transcriptpb.EntryVisibility_ENTRY_VISIBILITY_ONGOING,
-				Integrity:  transcriptpb.RowIntegrity_ROW_INTEGRITY_VALID,
-				Row:        &transcriptpb.CommittedRow_User{User: &transcriptpb.UserRow{Text: resizeReplacementUserText, StepId: &stepID}},
-			}}
-			feed.dormantView = proto.CloneOf(view)
-			feed.dormantView.Version = proto.CloneOf(feed.resizeBaseline.Event.GetHydration().RuntimeReadModelUpdate.Version)
-			feed.dormantView.Activity = proto.CloneOf(feed.resizeBaseline.Event.GetHydration().RuntimeReadModelUpdate.Activity)
-			feed.resizeBaseline = running
-			initial := programStatusFixtureHydration(view)
-			initial.Event.GetHydration().RuntimeReadModelUpdate.Activity = proto.CloneOf(view.Activity)
-			feed.events = []ongoingTranscriptEvent{programStatusTranscriptEvent(initial)}
-		}
 		if scenario == "repaint" {
 			feed.resizeBaseline = nil
 		}
@@ -443,18 +414,6 @@ func configureProgramStatusFeedPTY(ctx context.Context, wiring *runtimeWiring, s
 			feed.events = []ongoingTranscriptEvent{events[0], events[4]}
 			feed.events[1].Message.Sequence = 2
 			feed.events = append(feed.events, events[1:4]...)
-		}
-		if scenario == "dormant-replacement" {
-			feed.resizeScenario = false
-			hydration := feed.events[0].Message.Event.GetHydration()
-			hydration.RuntimeReadModelUpdate.Activity.State = runtimepb.ActivityState_RUNTIME_ACTIVITY_AWAITING_PROMPT
-			prompt := testQuestionPrompt(uuid.NewString(), "Still waiting?")
-			prompt.GetQuestion().SessionId = view.Session.SessionId
-			prompt.GetQuestion().StepId = hydration.RuntimeReadModelUpdate.Activity.ActiveStep.StepId
-			hydration.PendingPrompts = []*transcriptpb.Prompt{prompt}
-			feed.events = feed.events[:3]
-			feed.dormantView = proto.CloneOf(view)
-			feed.dormantView.Version.Sequence = hydration.RuntimeReadModelUpdate.Version.Sequence + 1
 		}
 	default:
 		return nil, fmt.Errorf("unknown Program Status PTY scenario %q", scenario)
@@ -506,26 +465,20 @@ func programStatusTurnFinishFeed(view *runtimepb.MainView) []ongoingTranscriptEv
 	runtimeFailure := func(kind runtimepb.ActivityActiveKind, disposition *transcriptpb.StepFailure_Disposition) *transcriptpb.StepState {
 		state := programStatusFinishState(uuid.NewString(), kind, transcriptpb.RunStatus_RUN_STATUS_FAILED)
 		state.FinishDetail = &transcriptpb.StepState_Failure{Failure: &transcriptpb.StepFailure{
-			Reason:      &transcriptpb.StepFailure_InternalFailure{InternalFailure: &emptypb.Empty{}},
 			Disposition: disposition,
 		}}
 		return state
 	}
 	authFailure := runtimeFailure(turn, nil)
-	authFailure.GetFailure().Reason = &transcriptpb.StepFailure_ProviderFailure{ProviderFailure: &transcriptpb.StepProviderFailure{
-		Reason:       transcriptpb.StepProviderFailure_REASON_AUTHENTICATION,
+	authFailure.GetFailure().Reason = &transcriptpb.StepFailure_SignIn{SignIn: &transcriptpb.StepSignIn{
 		ConnectionId: proto.String(programStatusFixtureConnection),
 	}}
 	versionFailure := runtimeFailure(turn, nil)
-	versionFailure.GetFailure().Reason = &transcriptpb.StepFailure_ProviderFailure{ProviderFailure: &transcriptpb.StepProviderFailure{
-		Reason: transcriptpb.StepProviderFailure_REASON_PROTOCOL_VERSION,
-	}}
+	versionFailure.GetFailure().Reason = &transcriptpb.StepFailure_UpdateKent{UpdateKent: &emptypb.Empty{}}
 	aggregateFailure := runtimeFailure(turn, nil)
 	aggregateFailure.GetFailure().Reason = &transcriptpb.StepFailure_ConnectionsUnavailable{ConnectionsUnavailable: &emptypb.Empty{}}
 	selectionFailure := runtimeFailure(turn, nil)
-	selectionFailure.GetFailure().Reason = &transcriptpb.StepFailure_ProviderSelection{ProviderSelection: &transcriptpb.StepProviderSelectionFailure{
-		Model: proto.String("**𐍈**\x1b" + strings.Repeat("𐍈model\n", 1200) + "model tail"),
-	}}
+	selectionFailure.GetFailure().Reason = &transcriptpb.StepFailure_ProviderSelection{ProviderSelection: &emptypb.Empty{}}
 	version := proto.CloneOf(view.Version)
 	version.Sequence++
 	hydrate := programStatusFixtureHydration(view)
@@ -597,6 +550,15 @@ func (f *programStatusFeedPTY) after(msg tea.Msg, terminal *checkpoint.Writer, m
 		return nil
 	}
 	app := model.(*uiModel)
+	if f.dormant {
+		switch msg.(type) {
+		case runtimeMainViewRefreshedMsg, tea.WindowSizeMsg:
+			if app.turnStatus != nil && app.turnStatus.state == uiTurnIdle {
+				return tea.Quit
+			}
+		}
+		return nil
+	}
 	if held := f.heldRepaint; held != nil {
 		switch value := msg.(type) {
 		case tea.WindowSizeMsg:
@@ -627,6 +589,7 @@ func (f *programStatusFeedPTY) after(msg tea.Msg, terminal *checkpoint.Writer, m
 		}
 		return nil
 	}
+	var surfaceCmd tea.Cmd
 	switch value := msg.(type) {
 	case tea.WindowSizeMsg:
 		if f.resizeRequested && f.resizeBaseline == nil && value.Width == 93 {
@@ -637,50 +600,25 @@ func (f *programStatusFeedPTY) after(msg tea.Msg, terminal *checkpoint.Writer, m
 			return nil
 		}
 		f.started = true
+		if f.blankDetail {
+			surfaceCmd = app.activateSurface(uiSurfaceTranscriptDetail)
+		}
 	case uiDispatchedEventMsg:
 		if value.event.Kind == "" {
 			return nil
 		}
-		if f.releaseResizeAfterRefresh && value.event.Kind == ongoingTranscriptEventCutover {
-			return nil
+		if f.blankDetail && (app.surface() != uiSurfaceTranscriptDetail || app.View() != "") {
+			panic("undersized Detail did not keep its frame blank")
 		}
-	case runtimeDormancyReadMsg:
-		if f.dormantView == nil || value.view != f.dormantView {
-			return nil
-		}
-		if f.releaseResizeAfterRefresh {
-			step := f.resizeBaseline.Event.GetHydration().RuntimeReadModelUpdate.Activity.ActiveStep
-			f.events = []ongoingTranscriptEvent{
-				programStatusTranscriptEvent(f.resizeBaseline),
-				programStatusTranscriptEvent(transcriptTestMessage(2, programStatusFinishState(step.StepId, step.ActiveKind, transcriptpb.RunStatus_RUN_STATUS_COMPLETED))),
-				programStatusTranscriptEvent(transcriptTestMessage(3, &runtimepb.ReadModelUpdate{
-					Version: f.dormantView.Version, Activity: f.dormantView.Activity,
-				})),
-			}
-			f.dormantView = nil
-			break
-		}
-		if app.ask.hasCurrent() || app.inputMode() != uiInputModeMain {
-			panic("dormant observation retained the detached Question")
-		}
-		f.dormantReads++
-		if f.dormantReads == 1 {
-			reason := ongoing.RehydrateReasonSequenceGap
-			return func() tea.Msg {
-				return uiDispatchedEventMsg{source: app.eventDispatcher, event: ongoingTranscriptEvent{Kind: ongoingTranscriptEventCutover, Reason: &reason}}
-			}
-		}
-		hydration := programStatusFixtureHydration(f.dormantView)
-		hydration.Event.GetHydration().RuntimeReadModelUpdate.Activity = proto.CloneOf(f.dormantView.Activity)
-		f.events = []ongoingTranscriptEvent{programStatusTranscriptEvent(hydration)}
+
 	default:
 		return nil
 	}
 	if len(f.events) == 0 {
-		if app.exitAction != UIActionNone {
-			return nil
+		if f.blankDetail {
+			return tea.Quit
 		}
-		if !f.releaseResizeAfterRefresh && f.dormantView != nil && f.dormantReads < 2 {
+		if app.exitAction != UIActionNone {
 			return nil
 		}
 		if f.resizeScenario && !f.resizeRequested {
@@ -691,9 +629,7 @@ func (f *programStatusFeedPTY) after(msg tea.Msg, terminal *checkpoint.Writer, m
 			if f.resizeBaseline == nil {
 				return nil
 			}
-			if !f.releaseResizeAfterRefresh {
-				f.events = []ongoingTranscriptEvent{programStatusTranscriptEvent(f.resizeBaseline)}
-			}
+			f.events = []ongoingTranscriptEvent{programStatusTranscriptEvent(f.resizeBaseline)}
 			return func() tea.Msg {
 				reason := <-f.resizeReopen
 				return uiDispatchedEventMsg{source: app.eventDispatcher, event: ongoingTranscriptEvent{
@@ -706,7 +642,7 @@ func (f *programStatusFeedPTY) after(msg tea.Msg, terminal *checkpoint.Writer, m
 	}
 	event := f.events[0]
 	f.events = f.events[1:]
-	return func() tea.Msg { return uiDispatchedEventMsg{source: app.eventDispatcher, event: event} }
+	return sequenceCmds(surfaceCmd, func() tea.Msg { return uiDispatchedEventMsg{source: app.eventDispatcher, event: event} })
 }
 
 func (*programStatusFeedPTY) readyToQuit(terminal *checkpoint.Writer) {

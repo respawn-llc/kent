@@ -574,6 +574,7 @@ func TestRollbackCtrlCClosesPickerBeforeGlobalAction(t *testing.T) {
 			model = openRollbackPicker(t, model)
 			if tc.busy {
 				model.setRuntimeActivityBusyForTest(true)
+				model.activity = uiActivityRunning
 			}
 
 			next, cmd := model.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
@@ -783,7 +784,7 @@ func detailTestRollbackUserRow(text, rollbackTargetID string) *transcriptpb.Comm
 func newRollbackTestModel(page *transcriptpb.Page) (*uiModel, *countingSessionViewClient) {
 	sessionViews := &countingSessionViewClient{page: page}
 	model := newSizedProjectedClosedUIModel(
-		nil,
+		&runtimeControlFakeClient{},
 		100,
 		20,
 		WithUISessionID(detailTestSessionID),

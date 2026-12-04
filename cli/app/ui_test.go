@@ -195,7 +195,7 @@ func TestAskQuestionTabFreeformFlow(t *testing.T) {
 		t.Fatalf("freeform submission without selection invented an option: %+v", request)
 	}
 	if testActiveAsk(updated) != nil {
-		t.Fatal("ordered resolution did not remove the Question")
+		t.Fatal("successful batch did not immediately remove the ask")
 	}
 }
 
@@ -265,7 +265,7 @@ func TestAskQuestionDownSelectsFirstOption(t *testing.T) {
 		t.Fatalf("Down answer = %+v, want first option", entry.GetQuestionAnswer())
 	}
 	if testActiveAsk(updated) != nil {
-		t.Fatal("ordered resolution did not remove the Question")
+		t.Fatal("successful batch did not immediately remove the ask")
 	}
 }
 
@@ -294,7 +294,7 @@ func TestAskQuestionUpSelectsLastVisibleOption(t *testing.T) {
 		t.Fatalf("Up answer = %+v, want second option", entry.GetQuestionAnswer())
 	}
 	if testActiveAsk(updated) != nil {
-		t.Fatal("ordered resolution did not remove the Question")
+		t.Fatal("successful batch did not immediately remove the ask")
 	}
 }
 
@@ -346,7 +346,7 @@ func TestQueuedAskQuestionStartsUnselectedWhenPromoted(t *testing.T) {
 		t.Fatalf("selected option = %+v, want %d", entry.GetQuestionAnswer().SelectedOptionNumber, recommended)
 	}
 	if testActiveAsk(updated) != nil {
-		t.Fatal("ordered resolution did not remove the Question")
+		t.Fatal("successful batch did not immediately remove the ask")
 	}
 }
 
@@ -398,7 +398,7 @@ func TestAskQuestionPickerSubmitPreservesPendingFreeformDraft(t *testing.T) {
 		t.Fatalf("expected pending freeform draft submitted with picker answer, got %+v", request)
 	}
 	if testActiveAsk(updated) != nil {
-		t.Fatal("ordered resolution did not remove the Question")
+		t.Fatal("successful batch did not immediately remove the ask")
 	}
 }
 
@@ -446,7 +446,7 @@ func TestAskQuestionTabRoundTripRestoresPendingFreeformDraftAndCursor(t *testing
 		t.Fatalf("expected restored draft to remain editable, got %+v", request)
 	}
 	if testActiveAsk(updated) != nil {
-		t.Fatal("ordered resolution did not remove the Question")
+		t.Fatal("successful batch did not immediately remove the ask")
 	}
 }
 
@@ -537,7 +537,7 @@ func TestAskQuestionFreeformSelectionSubmitsFreeformOnly(t *testing.T) {
 		t.Fatalf("unexpected freeform selection response: %+v", request)
 	}
 	if testActiveAsk(updated) != nil {
-		t.Fatal("ordered resolution did not remove the Question")
+		t.Fatal("successful batch did not immediately remove the ask")
 	}
 }
 
@@ -572,7 +572,7 @@ func TestAskFreeformUsesMainEditingStack(t *testing.T) {
 		t.Fatalf("unexpected inline edit result: %+v", entry.GetQuestionAnswer())
 	}
 	if testActiveAsk(updated) != nil {
-		t.Fatal("ordered resolution did not remove the Question")
+		t.Fatal("successful batch did not immediately remove the ask")
 	}
 }
 
@@ -664,9 +664,8 @@ func TestApprovalAskUsesSingleDenyOptionAndTabCommentary(t *testing.T) {
 	if len(updated.injectedQueue) != 0 {
 		t.Fatalf("deny commentary created a duplicate queued user message: %+v", updated.injectedQueue)
 	}
-	updated = applyDeliveredPromptResolution(t, updated, entry.ToolCallId)
 	if testActiveAsk(updated) != nil {
-		t.Fatal("ordered resolution did not remove the Approval")
+		t.Fatal("successful batch did not immediately remove the Approval")
 	}
 }
 
@@ -872,7 +871,7 @@ func TestApprovalAskSelectionConfirmsWithDraftedCommentary(t *testing.T) {
 				t.Fatalf("Approval answer did not include the selected decision and commentary: %+v", entry.GetApprovalAnswer())
 			}
 			if testActiveAsk(updated) != nil {
-				t.Fatal("ordered resolution did not remove the Approval")
+				t.Fatal("successful batch did not immediately remove the Approval")
 			}
 		})
 	}
@@ -897,7 +896,7 @@ func TestApprovalAskUpSelectsLastDecision(t *testing.T) {
 		t.Fatalf("Up selected Approval decision %v, want Deny", entry.GetApprovalAnswer().Decision)
 	}
 	if testActiveAsk(updated) != nil {
-		t.Fatal("ordered resolution did not remove the Approval")
+		t.Fatal("successful batch did not immediately remove the Approval")
 	}
 }
 

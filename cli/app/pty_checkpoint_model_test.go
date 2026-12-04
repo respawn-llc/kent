@@ -18,82 +18,11 @@ type ptyCheckpointModel struct {
 	output                   *checkpoint.Writer
 	scenario                 *ptyCheckpointScenarioState
 	detailPageAppliedPending bool
-	promptOrder              *ptyPromptOrderProbe
+	pendingDetailApproval    *uiDispatchedEventMsg
 	programStatusFeed        *programStatusFeedPTY
 }
 
-const ptyHoldPromptResolutionEnv = "KENT_TEST_PTY_HOLD_PROMPT_RESOLUTION"
 const ptyApprovalInDetailEnv = "KENT_TEST_PTY_APPROVAL_IN_DETAIL"
-
-type ptyPromptOrderProbe struct {
-	resolution            *uiDispatchedEventMsg
-	replied               map[string]bool
-	approvalForDetail     *uiDispatchedEventMsg
-	requireDetailApproval bool
-	awaitingDuplicate     *string
-}
-
-func (p *ptyPromptOrderProbe) hold(msg tea.Msg, model tea.Model) bool {
-	dispatched, ok := msg.(uiDispatchedEventMsg)
-	if !ok || p == nil {
-		return false
-	}
-	prompt := dispatched.event.Message.GetEvent().GetPrompt()
-	if p.requireDetailApproval && prompt.GetStatus() == transcriptpb.PromptStatus_PROMPT_STATUS_PENDING &&
-		prompt.GetApproval() != nil && model.(*uiModel).view.Mode() != tui.ModeDetail {
-		p.approvalForDetail = &dispatched
-		return true
-	}
-	if prompt.GetStatus() != transcriptpb.PromptStatus_PROMPT_STATUS_RESOLVED {
-		return false
-	}
-	id := transcriptPromptToolCallID(prompt)
-	if p.replied[id] {
-		delete(p.replied, id)
-		return false
-	}
-	p.resolution = &dispatched
-	return true
-}
-
-func (p *ptyPromptOrderProbe) after(msg tea.Msg, model tea.Model, output *checkpoint.Writer) tea.Cmd {
-	if p == nil {
-		return nil
-	}
-	app := model.(*uiModel)
-	if key, ok := msg.(tea.KeyMsg); ok && key.Type == tea.KeyEnter && p.awaitingDuplicate != nil {
-		id := *p.awaitingDuplicate
-		p.awaitingDuplicate = nil
-		if !app.askReadyForInteraction() || app.ask.current.toolCallID() != id || app.ask.activeDelivery != nil {
-			panic("second Enter changed the prompt or started another delivery before ordered resolution")
-		}
-		p.replied[id] = true
-		if p.resolution != nil {
-			event := *p.resolution
-			p.resolution = nil
-			return func() tea.Msg { return event }
-		}
-		return nil
-	}
-	if p.approvalForDetail != nil && app.view.Mode() == tui.ModeDetail {
-		event := *p.approvalForDetail
-		p.approvalForDetail = nil
-		return func() tea.Msg { return event }
-	}
-	reply, ok := msg.(promptAnswerDeliveryResultMsg)
-	if !ok || reply.err != nil {
-		return nil
-	}
-	id := string(reply.key.toolCallID)
-	if !app.askReadyForInteraction() || app.ask.current.toolCallID() != id || app.inputMode() != uiInputModeAsk {
-		panic("the answer reply changed the visible prompt before the ordered resolution")
-	}
-	p.awaitingDuplicate = &id
-	if err := output.Emit(checkpoint.KindPromptAnswerAccepted, nil); err != nil {
-		panic(err)
-	}
-	return nil
-}
 
 type ptyCheckpointScenarioState struct {
 	mu                           sync.Mutex
@@ -218,14 +147,7 @@ func newPTYCheckpointModel(
 	if scenario == nil {
 		panic("create PTY checkpoint model with nil scenario state")
 	}
-	model := &ptyCheckpointModel{inner: inner, output: output, scenario: scenario}
-	if os.Getenv(ptyHoldPromptResolutionEnv) == "1" {
-		model.promptOrder = &ptyPromptOrderProbe{
-			replied:               make(map[string]bool),
-			requireDetailApproval: os.Getenv(ptyApprovalInDetailEnv) == "1",
-		}
-	}
-	return model
+	return &ptyCheckpointModel{inner: inner, output: output, scenario: scenario}
 }
 
 func (model *ptyCheckpointModel) Init() tea.Cmd {
@@ -238,17 +160,13 @@ func (model *ptyCheckpointModel) Init() tea.Cmd {
 type ptyScenarioCompletedMsg struct{}
 
 func (model *ptyCheckpointModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if feed := model.programStatusFeed; feed != nil && feed.dormantView != nil {
-		if refreshed, ok := msg.(runtimeDormancyReadMsg); ok {
-			app := model.inner.(*uiModel)
-			if refreshed.replacement == app.ongoingRehydration.replacement {
-				refreshed.view = feed.dormantView
-				msg = refreshed
-			}
+	if dispatched, ok := msg.(uiDispatchedEventMsg); ok && os.Getenv(ptyApprovalInDetailEnv) == "1" {
+		prompt := dispatched.event.Message.GetEvent().GetPrompt()
+		if prompt.GetStatus() == transcriptpb.PromptStatus_PROMPT_STATUS_PENDING && prompt.GetApproval() != nil &&
+			model.inner.(*uiModel).view.Mode() != tui.ModeDetail {
+			model.pendingDetailApproval = &dispatched
+			return model, nil
 		}
-	}
-	if model.promptOrder.hold(msg, model.inner) {
-		return model, nil
 	}
 	promptReadyBefore := ptyCheckpointPromptReady(model.inner)
 	initialDetailLoad := initialDetailLoadCandidate(model.inner, msg)
@@ -301,7 +219,12 @@ func (model *ptyCheckpointModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			panic(fmt.Sprintf("emit PTY input-applied checkpoint: message_type=%T error=%v", msg, err))
 		}
 	}
-	return model, tea.Batch(cmd, model.promptOrder.after(msg, next, model.output), model.programStatusFeed.after(msg, model.output, next))
+	if model.pendingDetailApproval != nil && next.(*uiModel).view.Mode() == tui.ModeDetail {
+		event := *model.pendingDetailApproval
+		model.pendingDetailApproval = nil
+		cmd = tea.Batch(cmd, func() tea.Msg { return event })
+	}
+	return model, tea.Batch(cmd, model.programStatusFeed.after(msg, model.output, next))
 }
 
 func ptyCheckpointPromptReady(model tea.Model) bool {

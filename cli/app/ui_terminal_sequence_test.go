@@ -113,37 +113,14 @@ func TestProgramStatusWriteFailureUsesFatalTerminalErrorPolicy(t *testing.T) {
 			model.programStatus = &programStatusEmitter{output: newUITerminalOutput(writer)}
 			model.setTurnStatus(uiTurnPresentation{state: uiTurnIdle}, false)
 			_, cmd := finalizeUIUpdate(model, nil)
-			if cmd == nil || !model.Transition().Exit || model.fatalExitMessage == nil ||
-				model.transientStatus != "" || writer.writes != 1 {
+			if cmd == nil || !model.Transition().Exit || !model.forcedLocalExit ||
+				model.transientStatusKind != uiStatusNoticeError || writer.writes != 1 {
 				t.Fatalf("terminal write: exit=%t writes=%d status notice=%q", model.Transition().Exit, writer.writes, model.transientStatus)
 			}
 			if _, quit := cmd().(tea.QuitMsg); !quit {
 				t.Fatal("terminal write failure did not request immediate quit")
 			}
 		})
-	}
-}
-
-func TestFatalProgramStatusWriteFailurePrintsBothDiagnosticsAfterExit(t *testing.T) {
-	model := sizedTestUIModel(newProjectedStaticUIModel(), 80, 3)
-	writer := &shortProgramStatusWriter{err: io.ErrClosedPipe}
-	model.programStatus = &programStatusEmitter{output: newUITerminalOutput(writer)}
-	primary := programStatusFatalDiagnostic
-	model.handleFatalUIError(primary, errors.New(primary))
-	_, cmd := finalizeUIUpdate(model, nil)
-	if cmd == nil || writer.writes != 1 || !model.Transition().Exit {
-		t.Fatalf("failed terminal output did not exit after one write: writes=%d", writer.writes)
-	}
-	if _, quit := cmd().(tea.QuitMsg); !quit {
-		t.Fatal("failed terminal output did not immediately quit")
-	}
-	var exit bytes.Buffer
-	if err := writeFatalUIExitStatus(&exit, model); err != nil {
-		t.Fatal(err)
-	}
-	gotPrimary, gotWriteError, ok := strings.Cut(exit.String(), "diagnostic tail\n")
-	if !ok || gotPrimary+"diagnostic tail" != primary || !strings.Contains(gotWriteError, io.ErrClosedPipe.Error()) {
-		t.Fatal("exit reporter did not write both diagnostics in full")
 	}
 }
 

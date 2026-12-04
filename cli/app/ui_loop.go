@@ -101,7 +101,7 @@ func runUIProgram(composition *uiProgramComposition, initialModel tea.Model) (te
 		}
 		return nil, runErr
 	}
-	if err := writeFatalUIExitStatus(composition.output, finalModel); err != nil {
+	if err := writeForcedLocalExitStatus(composition.output, finalModel); err != nil {
 		if composition.logger != nil {
 			composition.logger.Logf("app.exit fatal_status_error=%q", err.Error())
 		}
@@ -298,24 +298,20 @@ func composeUIProgram(request uiLoopRequest, output io.Writer) (*uiProgramCompos
 	}, nil
 }
 
-func writeFatalUIExitStatus(output io.Writer, finalModel tea.Model) error {
+func writeForcedLocalExitStatus(output io.Writer, finalModel tea.Model) error {
 	if output == nil {
 		return nil
 	}
 	model, ok := finalModel.(*uiModel)
-	if !ok || model == nil || model.fatalExitMessage == nil {
+	if !ok || model == nil || !model.forcedLocalExit {
 		return nil
 	}
-	message := strings.TrimSpace(*model.fatalExitMessage)
-	if message != "" {
-		if _, err := fmt.Fprintln(output, message); err != nil {
-			return fmt.Errorf("write fatal UI status after terminal restoration: %w", err)
-		}
+	message := strings.TrimSpace(model.transientStatus)
+	if message == "" {
+		return nil
 	}
-	if model.fatalExitWriteError != nil {
-		if _, err := fmt.Fprintln(output, model.fatalExitWriteError); err != nil {
-			return fmt.Errorf("write fatal UI output error after terminal restoration: %w", err)
-		}
+	if _, err := fmt.Fprintln(output, message); err != nil {
+		return fmt.Errorf("write fatal UI status after terminal restoration: %w", err)
 	}
 	return nil
 }

@@ -120,7 +120,7 @@ func newAnimationTranscriptModel(t *testing.T) *uiModel {
 	m.ongoingTranscript = newOngoingTranscriptController(
 		surface,
 		m.ongoingFrameInput,
-		runtimeClient.admitTranscriptMessageState,
+		runtimeClient.(*sessionRuntimeClient).admitTranscriptMessageState,
 		m.applyPreparedTranscriptState,
 	)
 	next, _ := m.Update(ongoingTranscriptEvent{

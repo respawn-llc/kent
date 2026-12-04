@@ -63,7 +63,7 @@ func (m *uiModel) armTranscriptDispatch() tea.Cmd {
 		return nil
 	}
 	if d.heldTranscript != nil {
-		if !m.programStatusGeometryReady() {
+		if m.ongoingTranscriptBelowMinimum() {
 			return nil
 		}
 		event := *d.heldTranscript
@@ -171,7 +171,7 @@ func (m *uiModel) reduceDispatchedEvent(message tea.Msg) uiFeatureUpdateResult {
 		m.eventDispatcher.transcriptEvents = nil
 	}
 	m.eventDispatcher.transcriptOutstanding = false
-	if dispatched.event.Kind == ongoingTranscriptEventMessage && !m.programStatusGeometryReady() {
+	if dispatched.event.Kind == ongoingTranscriptEventMessage && m.ongoingTranscriptBelowMinimum() {
 		m.eventDispatcher.heldTranscript = &dispatched.event
 		return handledUIFeatureUpdate(m, nil)
 	}

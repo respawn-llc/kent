@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"core/cli/tui"
+	"core/shared/clientui"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -15,7 +16,7 @@ type uiLogger interface {
 	Logf(format string, args ...any)
 }
 
-func NewProjectedUIModel(runtimeClient *sessionRuntimeClient, opts ...UIOption) tea.Model {
+func NewProjectedUIModel(runtimeClient clientui.RuntimeClient, opts ...UIOption) tea.Model {
 	m := newUIModelDefaults(runtimeClient)
 	for _, opt := range opts {
 		opt(m)
@@ -25,6 +26,9 @@ func NewProjectedUIModel(runtimeClient *sessionRuntimeClient, opts ...UIOption) 
 		m.pathReferenceEvents = m.pathReferenceSearch.Events()
 	}
 	m.refreshAutocompleteFromInput()
+	if m.observationScope == nil {
+		m.bindRuntimeConnectionObserver()
+	}
 	if m.pathReferenceSearch != nil && strings.TrimSpace(m.statusConfig.WorkspaceRoot) != "" {
 		m.startupCmds = append(m.startupCmds, func() tea.Msg {
 			m.pathReferenceSearch.StartPrewarm(strings.TrimSpace(m.statusConfig.WorkspaceRoot))
@@ -135,12 +139,9 @@ func finalizeUIUpdate(model *uiModel, cmd tea.Cmd) (tea.Model, tea.Cmd) {
 	if draftCmd != nil {
 		cmd = tea.Batch(cmd, draftCmd, model.renderNativeOngoingSurface())
 	}
-	cmd = tea.Batch(cmd, model.reconcileTurnBaseline())
+	model.reconcileTurnBaseline()
 	if fatal := model.flushProgramStatus(); fatal != nil {
 		return model, fatal
-	}
-	if model.fatalExitMessage != nil {
-		return model, tea.Quit
 	}
 	cmd = tea.Batch(cmd, model.armTranscriptDispatch())
 	if cmd == nil {

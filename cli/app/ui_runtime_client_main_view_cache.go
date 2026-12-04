@@ -6,12 +6,6 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func (c *sessionRuntimeClient) activityVersion() *runtimepb.ReadModelVersion {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return proto.CloneOf(c.mainView.Version)
-}
-
 func (c *sessionRuntimeClient) cachedMainView() (*runtimepb.MainView, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -20,6 +14,17 @@ func (c *sessionRuntimeClient) cachedMainView() (*runtimepb.MainView, bool) {
 		return view, false
 	}
 	return view, true
+}
+
+func (c *sessionRuntimeClient) CachedMainView() (*runtimepb.MainView, bool) {
+	if c == nil {
+		return &runtimepb.MainView{}, false
+	}
+	return c.cachedMainView()
+}
+
+func (c *sessionRuntimeClient) storeMainView(view *runtimepb.MainView) *runtimepb.MainView {
+	return c.mergeMainViewCandidate(view, runtimeTupleIngressAuthoritativeSnapshot).view
 }
 
 func (c *sessionRuntimeClient) mergeMainViewCandidate(
@@ -37,4 +42,11 @@ func (c *sessionRuntimeClient) mergeMainViewCandidate(
 	}
 	c.hasMainView = true
 	return runtimeTupleMergeResult{decision: decision, view: proto.Clone(c.mainView).(*runtimepb.MainView), project: decision == runtimeTupleApply}
+}
+
+func (c *sessionRuntimeClient) patchMainView(apply func(view *runtimepb.MainView)) {
+	c.mu.Lock()
+	apply(c.mainView)
+	c.hasMainView = true
+	c.mu.Unlock()
 }

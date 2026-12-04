@@ -7,7 +7,6 @@ import (
 	tuiinput "core/cli/tui/input"
 	"core/shared/clientui"
 	"core/shared/protoapi"
-	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/runtimeids"
 	"core/shared/textutil"
@@ -54,7 +53,6 @@ const (
 )
 
 const askFreeformSelectionOptionText = "Freeform answer"
-const askAnswerSendingNoticeID = "prompt-answer-sending"
 
 func (c uiAskController) acceptEvent(evt askEvent) tea.Cmd {
 	m := c.model
@@ -69,16 +67,11 @@ func (c uiAskController) acceptEvent(evt askEvent) tea.Cmd {
 	}
 	if !m.ask.hasCurrent() {
 		c.setActiveAsk(evt)
+		m.activity = uiActivityQuestion
 		if m.inputMode() == uiInputModeMain && (m.view.Mode() == "" || m.view.Mode() == tui.ModeOngoing) {
 			m.setInputMode(uiInputModeAsk)
 		}
 		return m.scheduleCurrentQuestionProjection()
-	}
-	for i, queued := range m.ask.queue {
-		if queued.toolCallID() == incomingToolCallID {
-			m.ask.queue[i] = evt
-			return nil
-		}
 	}
 	m.ask.queue = append(m.ask.queue, evt)
 	return nil
@@ -86,6 +79,7 @@ func (c uiAskController) acceptEvent(evt askEvent) tea.Cmd {
 
 func (c uiAskController) resolvePrompt(toolCallID string) tea.Cmd {
 	m := c.model
+	ownsInput := m.surface() == uiSurfaceOngoingTranscript || m.surface() == uiSurfaceAsk
 	targetID := strings.TrimSpace(toolCallID)
 	filteredQueue := m.ask.queue[:0]
 	for _, queued := range m.ask.queue {
@@ -98,51 +92,16 @@ func (c uiAskController) resolvePrompt(toolCallID string) tea.Cmd {
 	if !m.ask.hasCurrent() || strings.TrimSpace(transcriptPromptToolCallID(m.ask.current.prompt)) != targetID {
 		return nil
 	}
-	return c.advancePromptHead()
-}
-
-func (c uiAskController) reconcileSnapshot(prompts []*transcriptpb.Prompt, previews map[string]string) tea.Cmd {
-	m := c.model
-	m.ask.queue = nil
-	if len(prompts) == 0 && !m.ask.hasCurrent() {
-		return nil
-	}
-	eventAt := func(prompt *transcriptpb.Prompt) askEvent {
-		event := m.transcriptPromptEvent(prompt)
-		event.statusPreview = previews[event.toolCallID()]
-		event.origin = promptDeliveryHydration
-		return event
-	}
-	if len(prompts) == 0 {
-		return c.advancePromptHead()
-	}
-	head := eventAt(prompts[0])
-	replaceHead := m.ask.hasCurrent() && head.toolCallID() != m.ask.current.toolCallID()
-	if replaceHead {
-		m.ask.queue = append(m.ask.queue, head)
-	}
-	for _, prompt := range prompts[1:] {
-		m.ask.queue = append(m.ask.queue, eventAt(prompt))
-	}
-	if replaceHead {
-		return c.advancePromptHead()
-	}
-	return c.acceptEvent(head)
-}
-
-func (c uiAskController) advancePromptHead() tea.Cmd {
-	m := c.model
-	ownsInput := m.surface() == uiSurfaceOngoingTranscript || m.surface() == uiSurfaceAsk
-	deliveryCmd := c.cancelActiveDelivery()
-	m.ask.answerAccepted = false
+	c.cancelActiveDelivery()
 	if len(m.ask.queue) > 0 {
 		next := m.ask.queue[0]
 		m.ask.queue = m.ask.queue[1:]
 		c.setActiveAsk(next)
+		m.activity = uiActivityQuestion
 		if ownsInput {
 			m.restorePrimaryInputMode()
 		}
-		return batchCmds(deliveryCmd, m.scheduleCurrentQuestionProjection())
+		return m.scheduleCurrentQuestionProjection()
 	}
 	m.ask.current = nil
 	m.ask.currentToken = nextNonZeroToken(m.ask.currentToken)
@@ -157,10 +116,17 @@ func (c uiAskController) advancePromptHead() tea.Cmd {
 	if ownsInput {
 		m.restorePrimaryInputMode()
 	}
-	if m.surface() == uiSurfaceAsk {
-		return batchCmds(deliveryCmd, m.activateSurface(uiSurfaceOngoingTranscript))
+	if m.activity == uiActivityQuestion {
+		if m.isBusy() {
+			m.activity = uiActivityRunning
+		} else {
+			m.activity = uiActivityIdle
+		}
 	}
-	return deliveryCmd
+	if m.surface() == uiSurfaceAsk {
+		return m.activateSurface(uiSurfaceOngoingTranscript)
+	}
+	return nil
 }
 
 func (c uiAskController) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -195,8 +161,14 @@ func (c uiAskController) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case tea.KeyCtrlC:
 		return c.handleCtrlC()
 	case tea.KeyEsc:
-		deliveryCmd := c.cancelActiveDelivery()
-		return m, batchCmds(deliveryCmd, c.answer(clientui.PromptAnswer{}, errors.New("question canceled")))
+		c.cancelActiveDelivery()
+		_, hasNext, answerCmd := c.answer(clientui.PromptAnswer{}, errors.New("question canceled"))
+		if hasNext {
+			m.activity = uiActivityQuestion
+		} else {
+			m.activity = uiActivityIdle
+		}
+		return m, answerCmd
 	case tea.KeyTab:
 		if presentation := m.ask.dedicated; presentation != nil && !m.askHasAnswerFocus() {
 			if transcriptPromptIsApproval(req) {
@@ -256,10 +228,7 @@ func (c uiAskController) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.ask.activeDelivery != nil {
-			return m, m.sendTransientStatusWithNoticeID("Answer is already sending", uiStatusNoticeInfo, transientStatusDuration, uiStatusNoticeReplace, askAnswerSendingNoticeID)
-		}
-		if m.ask.answerAccepted {
-			return m, nil
+			return m, m.sendTransientStatusWithNoticeID("Answer is already sending", uiStatusNoticeInfo, transientStatusDuration, uiStatusNoticeReplace, "")
 		}
 		if !m.ask.freeform && askOptionCount(req) > 0 && m.ask.selectedOption == nil {
 			return m, nil
@@ -287,10 +256,22 @@ func (c uiAskController) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 						return m, nil
 					}
 					resp = approvalPromptAnswer(*decision, commentary)
-					return m, c.answer(resp, nil)
+					_, hasNext, answerCmd := c.answer(resp, nil)
+					if hasNext {
+						m.activity = uiActivityQuestion
+					} else {
+						m.activity = uiActivityRunning
+					}
+					return m, answerCmd
 				}
 			}
-			return m, c.answer(resp, nil)
+			_, hasNext, answerCmd := c.answer(resp, nil)
+			if hasNext {
+				m.activity = uiActivityQuestion
+			} else {
+				m.activity = uiActivityRunning
+			}
+			return m, answerCmd
 		}
 		optionCount := askOptionCount(req)
 		if optionCount == 0 {
@@ -305,7 +286,13 @@ func (c uiAskController) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.ask.freeform = true
 				return m, nil
 			}
-			return m, c.answer(clientui.PromptAnswer{FreeformAnswer: commentary}, nil)
+			_, hasNext, answerCmd := c.answer(clientui.PromptAnswer{FreeformAnswer: commentary}, nil)
+			if hasNext {
+				m.activity = uiActivityQuestion
+			} else {
+				m.activity = uiActivityRunning
+			}
+			return m, answerCmd
 		}
 		resp := clientui.PromptAnswer{}
 		if decision, ok := selectedApprovalDecision(req, m.ask.selectedOption); ok {
@@ -322,7 +309,13 @@ func (c uiAskController) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		} else {
 			return m, nil
 		}
-		return m, c.answer(resp, nil)
+		_, hasNext, answerCmd := c.answer(resp, nil)
+		if hasNext {
+			m.activity = uiActivityQuestion
+		} else {
+			m.activity = uiActivityRunning
+		}
+		return m, answerCmd
 	case tea.KeyUp:
 		if m.ask.freeform {
 			m.moveAskCursorVertical(-1)
@@ -381,10 +374,10 @@ func (c uiAskController) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (c uiAskController) handleCtrlC() (tea.Model, tea.Cmd) {
 	m := c.model
-	deliveryCmd := c.cancelActiveDelivery()
+	c.cancelActiveDelivery()
 	_, runtimeCtrlCCmd := m.inputController().handleRuntimeCtrlC(nil)
 	m.activity = uiActivityInterrupted
-	return m, batchCmds(deliveryCmd, runtimeCtrlCCmd, m.interruptedStatusNoticeCmd())
+	return m, tea.Batch(runtimeCtrlCCmd, m.interruptedStatusNoticeCmd())
 }
 
 func (c uiAskController) selectAdjacentOption(direction int) {
@@ -478,15 +471,15 @@ func (c uiAskController) renderPriorityPromptLines() []askPromptLine {
 	return lines
 }
 
-func (c uiAskController) answer(resp clientui.PromptAnswer, err error) tea.Cmd {
+func (c uiAskController) answer(resp clientui.PromptAnswer, err error) (bool, bool, tea.Cmd) {
 	m := c.model
 	if !m.ask.hasCurrent() {
-		return nil
+		return false, false, nil
 	}
 	currentToolCallID := strings.TrimSpace(transcriptPromptToolCallID(m.ask.current.prompt))
 	answerToolCallID := strings.TrimSpace(string(resp.ToolCallID))
 	if answerToolCallID != "" && answerToolCallID != currentToolCallID {
-		return nil
+		return false, false, nil
 	}
 	if answerToolCallID == "" {
 		resp.ToolCallID = runtimeids.ToolCallID(currentToolCallID)
@@ -495,15 +488,15 @@ func (c uiAskController) answer(resp clientui.PromptAnswer, err error) tea.Cmd {
 	}
 	active, cmd, deliveryErr := m.promptAnswers.delivery(m.ask.current.prompt, resp, err)
 	if deliveryErr != nil {
-		return m.sendTransientStatusWithNoticeID(deliveryErr.Error(), uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, "")
+		return true, true, m.sendTransientStatusWithNoticeID(deliveryErr.Error(), uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, "")
 	}
 	m.ask.activeDelivery = active
-	return cmd
+	return true, false, cmd
 }
 
 func (c uiAskController) setActiveAsk(evt askEvent) {
 	m := c.model
-	m.ask.answerAccepted = false
+	c.cancelActiveDelivery()
 	current := evt
 	m.ask.currentToken = nextNonZeroToken(m.ask.currentToken)
 	m.ask.current = &current
@@ -531,17 +524,12 @@ func (c uiAskController) commentaryDecision() *clientui.ApprovalDecision {
 	return nil
 }
 
-func (c uiAskController) cancelActiveDelivery() tea.Cmd {
-	m := c.model
-	if m == nil || m.ask.activeDelivery == nil {
-		return nil
+func (c uiAskController) cancelActiveDelivery() {
+	if c.model == nil || c.model.ask.activeDelivery == nil {
+		return
 	}
-	m.ask.activeDelivery.cancelPending()
-	m.ask.activeDelivery = nil
-	if m.transientStatusNoticeID == askAnswerSendingNoticeID {
-		return m.advanceTransientStatusQueue()
-	}
-	return nil
+	c.model.ask.activeDelivery.cancelPending()
+	c.model.ask.activeDelivery = nil
 }
 
 func (c uiAskController) applyDeliveryResult(result promptAnswerDeliveryResultMsg) tea.Cmd {
@@ -549,14 +537,17 @@ func (c uiAskController) applyDeliveryResult(result promptAnswerDeliveryResultMs
 	if m == nil || !m.ask.activeDelivery.matches(result.key, result.generation) {
 		return nil
 	}
-	deliveryCmd := c.cancelActiveDelivery()
 	if result.err == nil {
-		m.ask.answerAccepted = result.outcome != nil && *result.outcome == promptpb.AnswerBatchOutcome_ANSWER_BATCH_OUTCOME_RESOLVED
-	} else if !errors.Is(result.err, context.Canceled) && !runtimeattach.IsRuntimeConnectionError(result.err) {
-		deliveryCmd = batchCmds(deliveryCmd, m.sendTransientStatusWithNoticeID(result.err.Error(), uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, ""))
+		cmd := c.resolvePrompt(string(result.key.toolCallID))
+		m.refreshTurnPrompt()
+		return cmd
 	}
-	m.layout().syncViewport()
-	return m.batchWithNativeOngoingRepaint(deliveryCmd)
+	c.cancelActiveDelivery()
+	m.activity = uiActivityQuestion
+	if errors.Is(result.err, context.Canceled) || runtimeattach.IsRuntimeConnectionError(result.err) {
+		return nil
+	}
+	return m.sendTransientStatusWithNoticeID(result.err.Error(), uiStatusNoticeError, transientStatusDuration, uiStatusNoticeReplace, "")
 }
 
 func askVisibleOptions(req *transcriptpb.Prompt) []string {

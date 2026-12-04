@@ -144,7 +144,7 @@ func (c *worktreeCommandTestClient) consumeReconnectFailure(kind string) bool {
 
 func newWorktreeTestRuntimeClient(sessionID string) *sessionRuntimeClient {
 	reads := &countingSessionViewClient{view: &runtimepb.MainView{Session: &runtimepb.SessionView{SessionId: sessionID}}}
-	return newUIRuntimeClientWithReads(sessionID, reads)
+	return newUIRuntimeClientWithReads(sessionID, reads).(*sessionRuntimeClient)
 }
 
 func newWorktreeTestModel(t *testing.T, client *worktreeCommandTestClient, opts ...UIOption) *uiModel {
@@ -157,8 +157,8 @@ func newWorktreeTestModel(t *testing.T, client *worktreeCommandTestClient, opts 
 	allOpts = append(allOpts, opts...)
 	model := newProjectedTestUIModel(newWorktreeTestRuntimeClient(detailTestSessionID), allOpts...)
 	model.workspaceContext = uiWorkspaceContext{projectID: "project-1", workspaceID: "workspace-1", root: "/repo"}
-	if model.sessionName != nil {
-		model.sessionRuntime.storeMainView(&runtimepb.MainView{Session: &runtimepb.SessionView{SessionId: model.currentRuntimeSessionID(), SessionName: model.sessionName}})
+	if runtimeClient, ok := model.runtimeClient().(*sessionRuntimeClient); ok && model.sessionName != nil {
+		runtimeClient.storeMainView(&runtimepb.MainView{Session: &runtimepb.SessionView{SessionId: model.currentRuntimeSessionID(), SessionName: model.sessionName}})
 	}
 	return model
 }

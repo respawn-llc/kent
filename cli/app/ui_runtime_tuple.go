@@ -96,7 +96,7 @@ type hydrationRuntimeTupleConflictError struct {
 }
 
 func (e hydrationRuntimeTupleConflictError) Error() string {
-	return "conflicting transcript hydration runtime tuple"
+	return "stale or conflicting transcript hydration runtime tuple"
 }
 
 func (e hydrationRuntimeTupleConflictError) facts() map[string]any {

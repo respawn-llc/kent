@@ -17,7 +17,7 @@ func TestAcknowledgedInterruptIgnoresLateCompletion(t *testing.T) {
 	for _, stopErr := range []error{nil, errors.New("late stop failure")} {
 		t.Run(fmt.Sprintf("error=%v", stopErr), func(t *testing.T) {
 			client := &runtimeControlFakeClient{interruptErr: stopErr}
-			model := newProjectedStaticUIModel(withTestSessionServices(client))
+			model := newProjectedClosedUIModel(client)
 			model.setRuntimeActivityBusyForTest(true)
 			_, stop := model.inputController().handleRuntimeCtrlC(nil)
 			done := stop().(runtimeControlDoneMsg)
@@ -37,15 +37,13 @@ func TestAcknowledgedInterruptIgnoresLateCompletion(t *testing.T) {
 }
 
 func TestInterruptCompletionsCannotAffectReplacementAttempt(t *testing.T) {
-	disableTransientStatusClearForTest(t)
 	for _, replacement := range []string{"successor-step", "same-step-after-human-input"} {
 		for _, order := range []string{"old-first", "new-first"} {
 			for _, oldFails := range []bool{false, true} {
 				for _, newFails := range []bool{false, true} {
 					t.Run(fmt.Sprintf("%s/%s/old-error=%t/new-error=%t", replacement, order, oldFails, newFails), func(t *testing.T) {
 						client := &runtimeControlFakeClient{}
-						reads := &countingSessionViewClient{view: runtimeTupleTestView(1, runtimeTupleTestIdleActivity())}
-						model := newProjectedTestUIModel(newTestSessionRuntimeClient(reads), withTestSessionServices(client))
+						model := newProjectedClosedUIModel(client)
 						model.setRuntimeActivityBusyForTest(true)
 						if oldFails {
 							client.interruptErr = errors.New("old stop failure")
@@ -89,11 +87,7 @@ func TestInterruptCompletionsCannotAffectReplacementAttempt(t *testing.T) {
 						if order == "old-first" {
 							ignoreOld()
 						}
-						cmd := model.applyRuntimeControlDone(newDone)
-						if !newFails {
-							_ = collectCmdMessages(t, cmd)
-						}
-						if !newFails && reads.mainViewCount.Load() != 1 {
+						if cmd := model.applyRuntimeControlDone(newDone); cmd == nil {
 							t.Fatal("current Interrupt completion did not refresh authoritative activity")
 						}
 						if model.hasPendingInterrupt() == newFails {
@@ -116,7 +110,7 @@ func TestInterruptOwnerFollowsSessionAdoption(t *testing.T) {
 			if fails {
 				client.interruptErr = errors.New("departed session stop failure")
 			}
-			model := newProjectedStaticUIModel(withTestSessionServices(client))
+			model := newProjectedClosedUIModel(client)
 			model.setRuntimeActivityBusyForTest(true)
 			originalSession := model.currentRuntimeSessionID()
 			_, first := model.inputController().handleRuntimeCtrlC(nil)
@@ -243,7 +237,7 @@ func TestAcceptedStopRefreshesAuthoritativeActivity(t *testing.T) {
 
 func TestRuntimeCtrlCInterruptsRestartedAgentLoopInsteadOfQuitting(t *testing.T) {
 	client := &runtimeControlFakeClient{}
-	model := newProjectedStaticUIModel(withTestSessionServices(client))
+	model := newProjectedClosedUIModel(client)
 	model.setRuntimeActivityBusyForTest(true)
 
 	_, firstInterrupt := model.inputController().handleRuntimeCtrlC(nil)
@@ -281,7 +275,7 @@ func TestRuntimeCtrlCInterruptsRestartedAgentLoopInsteadOfQuitting(t *testing.T)
 
 func TestRuntimeCtrlCExitsWhenInterruptIsPendingForCurrentRun(t *testing.T) {
 	client := &runtimeControlFakeClient{}
-	model := newProjectedStaticUIModel(withTestSessionServices(client))
+	model := newProjectedClosedUIModel(client)
 	model.setRuntimeActivityBusyForTest(true)
 
 	_, firstInterrupt := model.inputController().handleRuntimeCtrlC(nil)
@@ -314,7 +308,7 @@ func TestRuntimeCtrlCUsesServerRunningLifecycleWithoutActiveKindPolicy(t *testin
 	for _, kind := range []runtimepb.ActivityActiveKind{runtimepb.ActivityActiveKind_RUNTIME_ACTIVITY_ACTIVE_KIND_USER_TURN, runtimepb.ActivityActiveKind_RUNTIME_ACTIVITY_ACTIVE_KIND_WORKFLOW_TURN, runtimepb.ActivityActiveKind_RUNTIME_ACTIVITY_ACTIVE_KIND_GOAL_LOOP, runtimepb.ActivityActiveKind_RUNTIME_ACTIVITY_ACTIVE_KIND_COMPACTION} {
 		t.Run(string(kind), func(t *testing.T) {
 			client := &runtimeControlFakeClient{}
-			model := newProjectedStaticUIModel(withTestSessionServices(client))
+			model := newProjectedClosedUIModel(client)
 			if err := model.applyRuntimeActivityProjection(&runtimepb.Activity{
 				State:    runtimepb.ActivityState_RUNTIME_ACTIVITY_RUNNING,
 				Reviewer: runtimepb.ReviewerActivity_REVIEWER_ACTIVITY_INACTIVE,
@@ -342,7 +336,7 @@ func TestRuntimeCtrlCUsesServerRunningLifecycleWithoutActiveKindPolicy(t *testin
 func TestRuntimeCtrlCExitsWheneverServerRuntimeIsNotRunning(t *testing.T) {
 	for _, state := range []runtimepb.ActivityState{runtimepb.ActivityState_RUNTIME_ACTIVITY_REGISTERED_IDLE, runtimepb.ActivityState_RUNTIME_ACTIVITY_STARTING, runtimepb.ActivityState_RUNTIME_ACTIVITY_DRAINING, runtimepb.ActivityState_RUNTIME_ACTIVITY_CLOSING} {
 		t.Run(string(state), func(t *testing.T) {
-			model := newProjectedStaticUIModel()
+			model := newProjectedClosedUIModel(&runtimeControlFakeClient{})
 			if err := model.applyRuntimeActivityProjection(&runtimepb.Activity{
 				State:    state,
 				Reviewer: runtimepb.ReviewerActivity_REVIEWER_ACTIVITY_INACTIVE}); err != nil {
@@ -363,7 +357,7 @@ func TestRuntimeCtrlCExitsWheneverServerRuntimeIsNotRunning(t *testing.T) {
 
 func TestRuntimeCtrlCInterruptsAwaitingQuestionInsteadOfQuitting(t *testing.T) {
 	client := &runtimeControlFakeClient{}
-	model := newProjectedStaticUIModel(withTestSessionServices(client))
+	model := newProjectedClosedUIModel(client)
 	stepID, err := runtimeids.ParseStepID("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
 	if err != nil {
 		t.Fatalf("parse Step id: %v", err)
@@ -389,7 +383,7 @@ func TestRuntimeCtrlCInterruptsAwaitingQuestionInsteadOfQuitting(t *testing.T) {
 
 func TestRuntimeCtrlCInterruptsPendingQuestionWithoutObservedStep(t *testing.T) {
 	client := &runtimeControlFakeClient{}
-	model := newProjectedStaticUIModel(withTestSessionServices(client))
+	model := newProjectedClosedUIModel(client)
 	model, _ = updateQuestionProjection(model, askEventMsg{event: testQuestionAskEvent("ask-1", "Question?")})
 	if model.currentStepID != "" || !model.ask.hasCurrent() {
 		t.Fatal("expected a pending Question without an observed active Step")
@@ -414,7 +408,7 @@ func TestRuntimeCtrlCInterruptsPendingQuestionWithoutObservedStep(t *testing.T) 
 }
 
 func TestRuntimeCtrlCExitsWhenNoAgentLoopIsRunning(t *testing.T) {
-	model := newProjectedStaticUIModel()
+	model := newProjectedClosedUIModel(&runtimeControlFakeClient{})
 
 	_, command := model.inputController().handleRuntimeCtrlC(nil)
 	messages := collectCmdMessages(t, command)

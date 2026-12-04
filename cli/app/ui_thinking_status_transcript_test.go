@@ -24,7 +24,7 @@ func TestThinkingStatusUpdatesStayOutOfTranscriptAndKeepDetailTraceRenderable(t 
 	model.ongoingTranscript = newOngoingTranscriptController(
 		surface,
 		model.ongoingFrameInput,
-		runtimeClient.admitTranscriptMessageState,
+		runtimeClient.(*sessionRuntimeClient).admitTranscriptMessageState,
 		model.applyPreparedTranscriptState,
 	)
 
