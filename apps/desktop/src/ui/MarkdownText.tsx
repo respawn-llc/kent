@@ -93,6 +93,8 @@ const chatMarkdownRemarkPlugins = [
   ...markdownRemarkPlugins,
   captureRawSessionLinkDestinations,
 ] satisfies NonNullable<ComponentProps<typeof Streamdown>["remarkPlugins"]>;
+const streamingRemarkPlugins = [...markdownRemarkPlugins, markdownStreamingFence];
+const chatStreamingRemarkPlugins = [...chatMarkdownRemarkPlugins, markdownStreamingFence];
 const outputRemarkPlugins = [...markdownRemarkPlugins, markdownLocalFilesRemark];
 const outputRehypePlugins = [...markdownRehypePlugins, markdownLocalFilesRehype];
 const chatOutputRemarkPlugins = [...chatMarkdownRemarkPlugins, markdownLocalFilesRemark];
@@ -110,7 +112,11 @@ type MarkdownPluginSet = Readonly<{
   remarkRehypeOptions?: NonNullable<ComponentProps<typeof Streamdown>["remarkRehypeOptions"]>;
 }>;
 
-function markdownPluginSet(localFiles: boolean, sessionLinks: boolean): MarkdownPluginSet {
+function markdownPluginSet(
+  localFiles: boolean,
+  sessionLinks: boolean,
+  streaming: boolean,
+): MarkdownPluginSet {
   if (sessionLinks && localFiles) {
     return {
       remark: chatOutputRemarkPlugins,
@@ -120,7 +126,7 @@ function markdownPluginSet(localFiles: boolean, sessionLinks: boolean): Markdown
   }
   if (sessionLinks) {
     return {
-      remark: chatMarkdownRemarkPlugins,
+      remark: streaming ? chatStreamingRemarkPlugins : chatMarkdownRemarkPlugins,
       rehype: markdownSessionLinkRehypePlugins,
       remarkRehypeOptions: markdownSessionLinkRemarkRehypeOptions,
     };
@@ -128,7 +134,10 @@ function markdownPluginSet(localFiles: boolean, sessionLinks: boolean): Markdown
   if (localFiles) {
     return { remark: outputRemarkPlugins, rehype: outputRehypePlugins };
   }
-  return { remark: markdownRemarkPlugins, rehype: markdownRehypePlugins };
+  return {
+    remark: streaming ? streamingRemarkPlugins : markdownRemarkPlugins,
+    rehype: markdownRehypePlugins,
+  };
 }
 
 function markdownSanitize(options: SanitizeOptions) {
@@ -331,8 +340,7 @@ function MarkdownCore({
     () => ({ disabled, onChange, taskListItemToggleLabel, value, sourceOffset: undefined }),
     [disabled, onChange, taskListItemToggleLabel, value],
   );
-  const plugins = markdownPluginSet(localFiles !== undefined, onSessionLink !== undefined);
-  const remarkPlugins = animated ? [...plugins.remark, markdownStreamingFence] : plugins.remark;
+  const plugins = markdownPluginSet(localFiles !== undefined, onSessionLink !== undefined, animated);
   return (
     <MarkdownSessionLinkActionContext.Provider value={onSessionLink}>
       <MarkdownTaskListItemContext.Provider value={interaction}>
@@ -346,7 +354,7 @@ function MarkdownCore({
             linkSafety={linkSafety}
             mode={animated ? "streaming" : "static"}
             plugins={markdownPlugins}
-            remarkPlugins={remarkPlugins}
+            remarkPlugins={plugins.remark}
             rehypePlugins={plugins.rehype}
             urlTransform={markdownUrlTransform}
             {...(plugins.remarkRehypeOptions === undefined
