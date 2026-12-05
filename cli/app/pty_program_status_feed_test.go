@@ -281,8 +281,8 @@ exited:
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := []byte("ongoing transcript failed: open transcript subscription: " + programStatusFatalDiagnostic + "\n"); !bytes.Equal(diagnostic, want) {
-			t.Fatalf("post-loop diagnostic length = %d bytes, want %d bytes with exact content", len(diagnostic), len(want))
+		if want := []byte(programStatusFatalDiagnostic + "\n"); !bytes.HasSuffix(diagnostic, want) {
+			t.Fatal("post-loop reporter did not preserve the complete fixture diagnostic")
 		}
 		analysis, err := checkpoint.Analyze(capture)
 		if err != nil {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"core/cli/tui/ongoing"
 	"core/shared/client"
+	chatpb "core/shared/protoapi/gen/kent/api/chat"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/serverapi"
@@ -117,6 +118,37 @@ func TestOngoingTranscriptTransportOpenFailureKeepsTUIAndShowsDisconnect(t *test
 }
 
 func TestDormantTranscriptReconnectReadsMainViewWithoutHydration(t *testing.T) {
+	t.Run("adopt Session after worktree setup error", func(t *testing.T) {
+		m := sizedTestUIModel(newProjectedStaticUIModel(WithUIOngoingSurface(ongoing.NewSurface(nil))), 80, 24)
+		m.presentationTarget = &uiNewSessionTarget{creation: &chatpb.NewChatTarget{}, settingsLoad: uiNewSettingsReady{}}
+		var output bytes.Buffer
+		m.programStatus = &programStatusEmitter{output: newUITerminalOutput(&output)}
+		_, _ = finalizeUIUpdate(m, nil)
+		const idle = "\x1b]7501;state=idle:app=kent\x1b\\"
+		if output.String() != idle {
+			t.Fatalf("ready New Chat report = %q", output.String())
+		}
+
+		m.pendingNewChatActions = 1
+		sessionID := ongoingTestSessionID().String()
+		_, _ = m.Update(worktreeCreateDoneMsg{
+			createdSession: true,
+			session:        &chatpb.ExistingSessionTarget{SessionId: sessionID},
+			err:            errors.New("fixture setup failure"),
+		})
+		dormant := runtimeTupleTestView(10, &runtimepb.Activity{State: runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE})
+		dormant.Session.SessionId = sessionID
+		reply := runtimeMainViewRefreshedMsg{token: m.runtimeMainViewToken, view: dormant}
+		_, _ = m.Update(reply)
+		if output.String() != idle+idle {
+			t.Fatalf("new Session did not report its own idle baseline: %q", output.String())
+		}
+		_, _ = m.Update(reply)
+		if output.String() != idle+idle {
+			t.Fatalf("repeated read emitted a duplicate baseline: %q", output.String())
+		}
+	})
+
 	controller := newNoopOngoingTranscriptController(&ongoingSurfaceSpy{}, ongoingTestFrameProvider)
 	m := newProjectedTestUIModel(&runtimeControlFakeClient{}, withUIOngoingTranscriptController(controller))
 	connectionErr := errors.Join(serverapi.ErrStreamFailed, io.EOF)
