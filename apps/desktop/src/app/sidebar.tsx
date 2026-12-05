@@ -18,7 +18,6 @@ import {
   type CSSProperties,
   type KeyboardEvent,
   type PointerEvent,
-  type RefObject,
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
@@ -26,6 +25,7 @@ import { useTranslation } from "react-i18next";
 import type { NativeHistoryGestureProgress } from "@app/native-bridge";
 import { cx, IconTooltipButton, useHistoryGestureSidebarRef, useReducedMotion } from "@/ui";
 import { SidebarHeaderActionProvider, SidebarHeaderActionSlot } from "@/app-facade";
+import { useSidebarDismissalGesture as useSidebarDismissalDelivery } from "./HistoryGestureHost";
 import { SidebarDestinationView } from "./sidebarDestinations";
 import { SidebarHeaderOffsetContext } from "@/app-facade";
 import { sidebarTitle } from "@/app-facade";
@@ -47,13 +47,23 @@ import {
   type SidebarResizeBounds,
 } from "@/app-facade";
 
-export function SidebarHost({
-  gesture = null,
-  onGestureHandled,
-}: Readonly<{
-  gesture?: NativeHistoryGestureProgress | null;
-  onGestureHandled?: () => void;
-}> = {}) {
+export function SidebarHost() {
+  const currentPage = useSidebarCurrentPage();
+  const { activeDestination } = useSidebarShell();
+  if (activeDestination === null) {
+    return null;
+  }
+  const PageBoundary = requireCurrentPage(currentPage).Boundary;
+  return (
+    <SidebarHeaderActionProvider>
+      <PageBoundary>
+        <SidebarPresentation />
+      </PageBoundary>
+    </SidebarHeaderActionProvider>
+  );
+}
+
+function SidebarPresentation() {
   const { t } = useTranslation();
   const currentPage = useSidebarCurrentPage();
   const {
@@ -68,16 +78,18 @@ export function SidebarHost({
     sidebarWidthPx,
     transitionDirection,
   } = useSidebarShell();
-  const sizePreference = useMemo(() => sidebarSizePreference(activeDestination), [activeDestination]);
+  const destination = requireActiveDestination(activeDestination);
+  const openPage = requireCurrentPage(currentPage);
+  const sizePreference = useMemo(() => sidebarSizePreference(destination), [destination]);
   const titleId = useId();
   const sidebarRef = useRef<HTMLElement | null>(null);
-  const gestureSidebarRef = useHistoryGestureSidebarRef<HTMLElement>(closeAvailable, sidebarRef);
-  const { sidebarOffset, gestureClosing } = useSidebarDismissalGesture({
+  const gestureSidebarRef = useHistoryGestureSidebarRef<HTMLElement>(
+    closeAvailable && phase === "open",
+    sidebarRef,
+  );
+  const { sidebarOffset, gestureClosing, handleGesture } = useSidebarDismissalMotion({
     close,
     closeAvailable,
-    element: sidebarRef,
-    gesture,
-    onGestureHandled,
     phase,
     width: sidebarWidthPx,
   });
@@ -85,7 +97,7 @@ export function SidebarHost({
   const [headerOffsetPx, setHeaderOffsetPx] = useState(0);
   const resizeDragRef = useRef<SidebarResizeDrag | null>(null);
   const [resizing, setResizing] = useState(false);
-  const mode = activeDestination?.mode ?? "shift";
+  const mode = destination.mode ?? "shift";
   const [resizeBounds, setResizeBounds] = useState(() =>
     sidebarResizeBoundsForShellWidth(fallbackSidebarShellWidth(), sizePreference),
   );
@@ -223,12 +235,9 @@ export function SidebarHost({
     return () => {
       observer?.disconnect();
     };
-  }, [activeDestination]);
+  }, [destination]);
 
   useEffect(() => {
-    if (activeDestination === null) {
-      return;
-    }
     const clampToCurrentBounds = () => {
       const nextBounds = sidebarResizeBounds(sidebarRef.current, mode, sizePreference);
       if (nextBounds.maxWidthPx < sidebarDismissThresholdPx) {
@@ -252,98 +261,88 @@ export function SidebarHost({
       resizeObserver?.disconnect();
       window.removeEventListener("resize", clampToCurrentBounds);
     };
-  }, [activeDestination, close, mode, resize, sidebarWidthPx, sizePreference]);
+  }, [close, mode, resize, sidebarWidthPx, sizePreference]);
 
-  if (activeDestination === null) {
-    return null;
-  }
-  const openPage = requireCurrentPage(currentPage);
-
-  const title = sidebarTitle(activeDestination, t);
-  const PageBoundary = openPage.Boundary;
+  const title = sidebarTitle(destination, t);
 
   return (
-    <SidebarHeaderActionProvider>
-      <SidebarFrame mode={mode} phase={phase} resizing={resizing} style={sidebarStyle}>
-        <motion.aside
-          aria-labelledby={titleId}
-          className={sidebarPanelClassName(mode, phase, gestureClosing.current)}
-          data-testid="app-sidebar-host"
-          data-mode={mode}
-          data-state={phase}
-          ref={gestureSidebarRef}
-          role="complementary"
-          style={{ x: sidebarOffset }}
-        >
-          <div
-            aria-label={t("app.resizeSidebar")}
-            aria-orientation="vertical"
-            aria-valuemax={resizeBounds.maxWidthPx}
-            aria-valuemin={resizeBounds.minWidthPx}
-            aria-valuenow={sidebarWidthPx}
-            className={cx(
-              "absolute top-0 bottom-0 left-0 z-20 w-3 cursor-ew-resize touch-none",
-              "after:absolute after:top-[var(--space-4)] after:bottom-[var(--space-4)] after:left-1/2 after:w-px after:-translate-x-1/2 after:rounded-full after:bg-transparent after:transition-colors",
-              "hover:after:bg-[var(--color-primary)] focus-visible:outline-none focus-visible:after:bg-[var(--color-primary)]",
-              resizing && "after:bg-[var(--color-primary)]",
-            )}
-            data-testid="app-sidebar-resize-handle"
-            onKeyDown={resizeWithKeyboard}
-            onPointerCancel={stopResize}
-            onPointerDown={startResize}
-            onPointerMove={resizeFromPointer}
-            onPointerUp={stopResize}
-            role="separator"
-            tabIndex={0}
-          />
-          {/* The title column is content-sized so a long node/edge id ellipsizes inside the flexible
+    <SidebarFrame mode={mode} phase={phase} resizing={resizing} style={sidebarStyle}>
+      {phase === "open" ? (
+        <SidebarDismissalGestureObserver onGesture={handleGesture} presentation={openPage.Boundary} />
+      ) : null}
+      <motion.aside
+        aria-labelledby={titleId}
+        className={sidebarPanelClassName(mode, phase, gestureClosing)}
+        data-testid="app-sidebar-host"
+        data-mode={mode}
+        data-state={phase}
+        ref={gestureSidebarRef}
+        role="complementary"
+        style={{ x: phase === "closing" && !gestureClosing ? 0 : sidebarOffset }}
+      >
+        <div
+          aria-label={t("app.resizeSidebar")}
+          aria-orientation="vertical"
+          aria-valuemax={resizeBounds.maxWidthPx}
+          aria-valuemin={resizeBounds.minWidthPx}
+          aria-valuenow={sidebarWidthPx}
+          className={cx(
+            "absolute top-0 bottom-0 left-0 z-20 w-3 cursor-ew-resize touch-none",
+            "after:absolute after:top-[var(--space-4)] after:bottom-[var(--space-4)] after:left-1/2 after:w-px after:-translate-x-1/2 after:rounded-full after:bg-transparent after:transition-colors",
+            "hover:after:bg-[var(--color-primary)] focus-visible:outline-none focus-visible:after:bg-[var(--color-primary)]",
+            resizing && "after:bg-[var(--color-primary)]",
+          )}
+          data-testid="app-sidebar-resize-handle"
+          onKeyDown={resizeWithKeyboard}
+          onPointerCancel={stopResize}
+          onPointerDown={startResize}
+          onPointerMove={resizeFromPointer}
+          onPointerUp={stopResize}
+          role="separator"
+          tabIndex={0}
+        />
+        {/* The title column is content-sized so a long node/edge id ellipsizes inside the flexible
             action track instead of forcing the title to truncate. The action track is floored at
             min-content (the fixed-size buttons), so a pathologically long title truncates the title
             rather than pushing the inbox/pop-out/delete controls off the header. */}
-          <header
-            className="absolute top-0 right-0 left-0 z-10 grid grid-cols-[auto_minmax(0,auto)_minmax(min-content,1fr)] items-center gap-[var(--space-3)] border-b border-[var(--color-outline)] bg-[var(--color-island-0)] px-[var(--space-4)] py-[var(--space-3)] [backdrop-filter:blur(8px)]"
-            ref={headerRef}
-          >
-            <div
-              className="flex items-center gap-[var(--space-2)]"
-              data-testid="app-sidebar-leading-controls"
-            >
-              <IconTooltipButton disabled={!closeAvailable} label={t("app.close")} onClick={close}>
-                <X aria-hidden="true" size={18} strokeWidth={1.5} />
+        <header
+          className="absolute top-0 right-0 left-0 z-10 grid grid-cols-[auto_minmax(0,auto)_minmax(min-content,1fr)] items-center gap-[var(--space-3)] border-b border-[var(--color-outline)] bg-[var(--color-island-0)] px-[var(--space-4)] py-[var(--space-3)] [backdrop-filter:blur(8px)]"
+          ref={headerRef}
+        >
+          <div className="flex items-center gap-[var(--space-2)]" data-testid="app-sidebar-leading-controls">
+            <IconTooltipButton disabled={!closeAvailable} label={t("app.close")} onClick={close}>
+              <X aria-hidden="true" size={18} strokeWidth={1.5} />
+            </IconTooltipButton>
+            {canGoBack ? (
+              <IconTooltipButton disabled={!backAvailable} label={t("app.back")} onClick={back}>
+                <ArrowLeft aria-hidden="true" size={18} strokeWidth={1.5} />
               </IconTooltipButton>
-              {canGoBack ? (
-                <IconTooltipButton disabled={!backAvailable} label={t("app.back")} onClick={back}>
-                  <ArrowLeft aria-hidden="true" size={18} strokeWidth={1.5} />
-                </IconTooltipButton>
-              ) : null}
-            </div>
-            <h2 className="m-0 min-w-0 truncate text-[1.05rem] font-bold" id={titleId}>
-              {title}
-            </h2>
-            <div className="flex min-w-0 items-center justify-end gap-[var(--space-2)] justify-self-end">
-              <SidebarHeaderActionSlot />
-            </div>
-          </header>
-          <div className={sidebarContentClassName(activeDestination.kind)}>
-            <PageBoundary>
-              <div
-                className="app-sidebar-page h-full"
-                data-direction={transitionDirection ?? undefined}
-                data-testid="app-sidebar-page"
-              >
-                <SidebarHeaderOffsetContext.Provider value={headerOffsetPx}>
-                  <SidebarDestinationView
-                    destination={activeDestination}
-                    navigator={openPage.navigator}
-                    retainedState={openPage.retainedState}
-                  />
-                </SidebarHeaderOffsetContext.Provider>
-              </div>
-            </PageBoundary>
+            ) : null}
           </div>
-        </motion.aside>
-      </SidebarFrame>
-    </SidebarHeaderActionProvider>
+          <h2 className="m-0 min-w-0 truncate text-[1.05rem] font-bold" id={titleId}>
+            {title}
+          </h2>
+          <div className="flex min-w-0 items-center justify-end gap-[var(--space-2)] justify-self-end">
+            <SidebarHeaderActionSlot />
+          </div>
+        </header>
+        <div className={sidebarContentClassName(destination.kind)}>
+          <div
+            className="app-sidebar-page h-full"
+            data-direction={transitionDirection ?? undefined}
+            data-testid="app-sidebar-page"
+          >
+            <SidebarHeaderOffsetContext.Provider value={headerOffsetPx}>
+              <SidebarDestinationView
+                destination={destination}
+                navigator={openPage.navigator}
+                retainedState={openPage.retainedState}
+              />
+            </SidebarHeaderOffsetContext.Provider>
+          </div>
+        </div>
+      </motion.aside>
+    </SidebarFrame>
   );
 }
 
@@ -374,87 +373,116 @@ function SidebarFrame({
   );
 }
 
-function useSidebarDismissalGesture({
+function useSidebarDismissalMotion({
   close,
   closeAvailable,
-  element,
-  gesture,
-  onGestureHandled,
   phase,
   width,
 }: Readonly<{
   close(): SidebarNavigationOutcome;
   closeAvailable: boolean;
-  element: RefObject<HTMLElement | null>;
-  gesture: NativeHistoryGestureProgress | null;
-  onGestureHandled?: (() => void) | undefined;
   phase: SidebarPhase;
   width: number;
 }>): Readonly<{
   sidebarOffset: MotionValue<number>;
-  gestureClosing: RefObject<boolean>;
+  gestureClosing: boolean;
+  handleGesture(gesture: NativeHistoryGestureProgress): void;
 }> {
   const reducedMotion = useReducedMotion();
   const sidebarOffset = useMotionValue(0);
   const gestureAnimation = useRef<AnimationPlaybackControls | null>(null);
-  const gestureClosing = useRef(false);
-
-  useLayoutEffect(() => {
-    if (gesture?.intent.kind !== "sidebarDismissal") {
-      return;
-    }
-    gestureAnimation.current?.stop();
-    gestureAnimation.current = null;
-    if (gesture.phase === "tracking") {
-      gestureClosing.current = false;
-      element.current?.classList.remove("app-sidebar-panel-gesture-closing");
-      sidebarOffset.set(gesture.progress * width);
-      return;
-    }
-    if (gesture.phase === "cancelled" || !closeAvailable) {
+  const [gestureClosing, setGestureClosing] = useState(false);
+  const handleGesture = useCallback(
+    (gesture: NativeHistoryGestureProgress) => {
+      if (gesture.intent.kind !== "sidebarDismissal") {
+        return;
+      }
+      const previousAnimation = gestureAnimation.current;
+      gestureAnimation.current = null;
+      previousAnimation?.stop();
+      if (gesture.phase === "tracking") {
+        sidebarOffset.set(gesture.progress * width);
+        return;
+      }
+      if (gesture.phase === "cancelled" || !closeAvailable) {
+        settleSidebarDismissal({
+          offset: sidebarOffset,
+          target: 0,
+          reducedMotion,
+          animationRef: gestureAnimation,
+        });
+        return;
+      }
       settleSidebarDismissal({
         offset: sidebarOffset,
-        target: 0,
+        target: width,
         reducedMotion,
         animationRef: gestureAnimation,
         onSettled: () => {
-          gestureClosing.current = false;
-          element.current?.classList.remove("app-sidebar-panel-gesture-closing");
-          onGestureHandled?.();
+          setGestureClosing(true);
+          close();
         },
       });
+    },
+    [close, closeAvailable, reducedMotion, sidebarOffset, width],
+  );
+
+  useLayoutEffect(() => {
+    if (phase !== "closing" || gestureClosing) {
       return;
     }
-    settleSidebarDismissal({
-      offset: sidebarOffset,
-      target: width,
-      reducedMotion,
-      animationRef: gestureAnimation,
-      onSettled: () => {
-        gestureClosing.current = true;
-        element.current?.classList.add("app-sidebar-panel-gesture-closing");
-        close();
-        onGestureHandled?.();
-      },
-    });
-  }, [close, closeAvailable, element, gesture, onGestureHandled, reducedMotion, sidebarOffset, width]);
+    const animation = gestureAnimation.current;
+    gestureAnimation.current = null;
+    animation?.stop();
+  }, [gestureClosing, phase]);
 
   useEffect(
     () => () => {
-      gestureAnimation.current?.stop();
+      const animation = gestureAnimation.current;
+      gestureAnimation.current = null;
+      animation?.stop();
     },
     [],
   );
 
-  useEffect(() => {
-    if (phase === "closing" && !gestureClosing.current) {
-      gestureAnimation.current?.stop();
-      gestureAnimation.current = null;
-      sidebarOffset.set(0);
-    }
-  }, [phase, sidebarOffset]);
+  return { sidebarOffset, gestureClosing, handleGesture };
+}
 
-  return { sidebarOffset, gestureClosing };
+function SidebarDismissalGestureObserver({
+  onGesture,
+  presentation,
+}: Readonly<{
+  onGesture(gesture: NativeHistoryGestureProgress): void;
+  presentation: ReturnType<typeof requireCurrentPage>["Boundary"];
+}>) {
+  const { event, bind, consume, unbind } = useSidebarDismissalDelivery(presentation);
+  const handledTerminal = useRef<NativeHistoryGestureProgress | null>(null);
+  const isBound = useRef(false);
+
+  useLayoutEffect(() => {
+    if (!isBound.current || event?.intent.kind !== "sidebarDismissal") {
+      return;
+    }
+    if (event.phase !== "tracking") {
+      if (handledTerminal.current === event) {
+        return;
+      }
+      handledTerminal.current = event;
+      consume();
+    }
+    onGesture(event);
+  }, [consume, event, onGesture]);
+
+  useLayoutEffect(() => {
+    bind();
+    isBound.current = true;
+    return () => {
+      isBound.current = false;
+      unbind();
+    };
+  }, [bind, unbind]);
+
+  return null;
 }
 
 function settleSidebarDismissal(
@@ -463,12 +491,12 @@ function settleSidebarDismissal(
     target: number;
     reducedMotion: boolean | null;
     animationRef: { current: AnimationPlaybackControls | null };
-    onSettled: () => void;
+    onSettled?: (() => void) | undefined;
   }>,
 ): void {
   if (options.reducedMotion) {
     options.offset.set(options.target);
-    options.onSettled();
+    options.onSettled?.();
     return;
   }
   const animation = animate(options.offset, options.target, { type: "spring" });
@@ -478,7 +506,7 @@ function settleSidebarDismissal(
       return;
     }
     options.animationRef.current = null;
-    options.onSettled();
+    options.onSettled?.();
   });
 }
 
@@ -514,6 +542,13 @@ function requireCurrentPage(page: ReturnType<typeof useSidebarCurrentPage>) {
     throw new Error("An open sidebar requires a current page.");
   }
   return page;
+}
+
+function requireActiveDestination(destination: SidebarDestination | null): SidebarDestination {
+  if (destination === null) {
+    throw new Error("A sidebar presentation requires an active destination.");
+  }
+  return destination;
 }
 
 type SidebarStyle = CSSProperties &

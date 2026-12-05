@@ -5,7 +5,6 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
-  useState,
   type MouseEvent,
   type ReactNode,
   type RefObject,
@@ -30,7 +29,6 @@ import {
   useHistoryGestureSidebar,
   useOverlayHistoryPresentations,
 } from "@/ui";
-import type { NativeHistoryGestureProgress } from "@app/native-bridge";
 import { useAppServices } from "@/app-facade";
 import { useCurrentWindowChromeAction } from "@/app-facade";
 import { HistoryGestureHost } from "./HistoryGestureHost";
@@ -68,13 +66,6 @@ function AppChromeContent({
   const overlayPresentationsRef = useRef(overlayPresentations);
   const surfaceBounds = useHistoryGestureSurfaceBounds();
   const registeredSidebar = useHistoryGestureSidebar();
-  const [sidebarGesture, setSidebarGesture] = useState<NativeHistoryGestureProgress | null>(null);
-  const clearSidebarGesture = useCallback(() => {
-    setSidebarGesture(null);
-  }, []);
-  const onSidebarGesture = useCallback((event: NativeHistoryGestureProgress) => {
-    setSidebarGesture(event);
-  }, []);
   const blockHistoryForOverlay = useCallback<BlockerFn>(({ action, currentLocation, nextLocation }) => {
     if (action === "PUSH" || action === "REPLACE") {
       return false;
@@ -123,68 +114,69 @@ function AppChromeContent({
     [blockHistoryForOverlay, router.history],
   );
   return (
-    <WindowChromeFrame
-      floatingControls={<AppChromeFloatingUpdateChip state={update} visible={macOS} />}
-      controls={
-        <>
-          <AppChromeGlobalSearch macOS={macOS} position="leading" />
-          {stack.hasHistory && !macOS ? (
-            <HistoryButtons
-              backLabel={t("app.back")}
-              forwardLabel={t("app.forward")}
-              navigation={navigation}
-              placement="before-home"
-              stack={stack}
-            />
-          ) : null}
-          {!macOS ? <AppUpdateChip state={update} /> : null}
-          <Link
-            aria-label={t("app.home")}
-            className="grid h-6 w-6 place-items-center rounded-full border border-transparent text-[var(--color-on-island)]"
-            onClick={(event) => {
-              if (isPlainPrimaryClick(event)) {
-                event.preventDefault();
-                void navigation.openHome();
-              }
-            }}
-            search={{}}
-            to="/"
-          >
-            <Home aria-hidden="true" size={16} strokeWidth={1.125} />
-          </Link>
-          {stack.hasHistory && macOS ? (
-            <HistoryButtons
-              backLabel={t("app.back")}
-              forwardLabel={t("app.forward")}
-              navigation={navigation}
-              placement="after-home"
-              stack={stack}
-            />
-          ) : null}
-          <AppChromeGlobalSearch macOS={macOS} position="trailing" />
-          {action}
-          <AppSubscriptionUsage />
-        </>
-      }
-    >
-      <HistoryGestureHost onSidebarGesture={onSidebarGesture} policy={historyGesturePolicy} />
-      <TaskSearchHost />
-      <MainNewSessionShortcuts />
-      {nativeBridge.app.isMainWindow() ? (
-        <>
-          <MainWindowNavigation />
-          <AttentionController />
-        </>
-      ) : null}
-      <div
-        className="min-h-0 min-w-0 flex-1 overflow-visible"
-        data-testid="app-main-content"
-        ref={mainPaneRef}
+    <HistoryGestureHost policy={historyGesturePolicy}>
+      <WindowChromeFrame
+        floatingControls={<AppChromeFloatingUpdateChip state={update} visible={macOS} />}
+        controls={
+          <>
+            <AppChromeGlobalSearch macOS={macOS} position="leading" />
+            {stack.hasHistory && !macOS ? (
+              <HistoryButtons
+                backLabel={t("app.back")}
+                forwardLabel={t("app.forward")}
+                navigation={navigation}
+                placement="before-home"
+                stack={stack}
+              />
+            ) : null}
+            {!macOS ? <AppUpdateChip state={update} /> : null}
+            <Link
+              aria-label={t("app.home")}
+              className="grid h-6 w-6 place-items-center rounded-full border border-transparent text-[var(--color-on-island)]"
+              onClick={(event) => {
+                if (isPlainPrimaryClick(event)) {
+                  event.preventDefault();
+                  void navigation.openHome();
+                }
+              }}
+              search={{}}
+              to="/"
+            >
+              <Home aria-hidden="true" size={16} strokeWidth={1.125} />
+            </Link>
+            {stack.hasHistory && macOS ? (
+              <HistoryButtons
+                backLabel={t("app.back")}
+                forwardLabel={t("app.forward")}
+                navigation={navigation}
+                placement="after-home"
+                stack={stack}
+              />
+            ) : null}
+            <AppChromeGlobalSearch macOS={macOS} position="trailing" />
+            {action}
+            <AppSubscriptionUsage />
+          </>
+        }
       >
-        {children}
-      </div>
-      <SidebarHost gesture={sidebarGesture} onGestureHandled={clearSidebarGesture} />
-    </WindowChromeFrame>
+        <TaskSearchHost />
+        <MainNewSessionShortcuts />
+        {nativeBridge.app.isMainWindow() ? (
+          <>
+            <MainWindowNavigation />
+            <AttentionController />
+          </>
+        ) : null}
+        <div
+          className="min-h-0 min-w-0 flex-1 overflow-visible"
+          data-testid="app-main-content"
+          ref={mainPaneRef}
+        >
+          {children}
+        </div>
+        <SidebarHost />
+      </WindowChromeFrame>
+    </HistoryGestureHost>
   );
 }
 
