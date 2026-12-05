@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "bun:test";
 import userEvent from "@testing-library/user-event";
 import { Streamdown } from "streamdown";
 
-import { StaticMarkdown } from "./MarkdownText";
+import { StaticMarkdown, StreamingMarkdown } from "./MarkdownText";
 import { MarkdownLinkProvider } from "./markdownLinks";
 import type { MarkdownLocalFiles } from "./markdownLocalFiles";
 
@@ -156,10 +156,10 @@ describe("Chat Session-link destinations", () => {
         <StaticMarkdown onSessionLink={onSessionLink} value={`[link](${destination})`} />
       </MarkdownLinkProvider>,
     );
-    const anchor = screen.getByText("link", { selector: "a" });
+    const action = screen.getByRole("button", { name: "link" });
 
-    expect(anchor).not.toHaveAttribute("href");
-    await user.click(anchor);
+    expect(action).not.toHaveAttribute("href");
+    await user.click(action);
 
     expect(onSessionLink).toHaveBeenCalledWith(expected);
   });
@@ -172,12 +172,73 @@ describe("Chat Session-link destinations", () => {
         <StaticMarkdown onSessionLink={onSessionLink} value={`[link][session]\n\n[session]: ${canonical}`} />
       </MarkdownLinkProvider>,
     );
-    const anchor = screen.getByText("link", { selector: "a" });
+    const action = screen.getByRole("button", { name: "link" });
 
-    expect(anchor).not.toHaveAttribute("href");
-    await user.click(anchor);
+    expect(action).not.toHaveAttribute("href");
+    await user.click(action);
 
     expect(onSessionLink).toHaveBeenCalledWith({ kind: "url", source: "raw", value: canonical });
+  });
+
+  it("opens a live reference after its later definition arrives", async () => {
+    const onSessionLink = vi.fn();
+    const user = userEvent.setup({ delay: null });
+    const beforeDefinition =
+      "[link][session]\n\nFirst intervening paragraph.\n\nSecond intervening paragraph.";
+    const view = render(
+      <MarkdownLinkProvider openExternal={vi.fn()}>
+        <StreamingMarkdown onSessionLink={onSessionLink} value={beforeDefinition} />
+      </MarkdownLinkProvider>,
+    );
+
+    view.rerender(
+      <MarkdownLinkProvider openExternal={vi.fn()}>
+        <StreamingMarkdown
+          onSessionLink={onSessionLink}
+          value={`${beforeDefinition}\n\n[session]: ${canonical}`}
+        />
+      </MarkdownLinkProvider>,
+    );
+    const action = await screen.findByRole("button");
+
+    expect(action).not.toHaveAttribute("href");
+    await user.click(action);
+
+    expect(onSessionLink).toHaveBeenCalledWith({ kind: "url", source: "raw", value: canonical });
+  });
+
+  it("preserves a leading space in an angle-delimited Session candidate", async () => {
+    const destination = ` kent://session/${sessionID}`;
+    const onSessionLink = vi.fn();
+    const user = userEvent.setup({ delay: null });
+    render(
+      <MarkdownLinkProvider openExternal={vi.fn()}>
+        <StaticMarkdown onSessionLink={onSessionLink} value={`[link](<${destination}>)`} />
+      </MarkdownLinkProvider>,
+    );
+    const action = screen.getByRole("button", { name: "link" });
+
+    expect(action).not.toHaveAttribute("href");
+    await user.click(action);
+
+    expect(onSessionLink).toHaveBeenCalledWith({ kind: "url", source: "raw", value: destination });
+  });
+
+  it("preserves a backslash in a Session candidate path", async () => {
+    const destination = `${canonical}\\suffix`;
+    const onSessionLink = vi.fn();
+    const user = userEvent.setup({ delay: null });
+    render(
+      <MarkdownLinkProvider openExternal={vi.fn()}>
+        <StaticMarkdown onSessionLink={onSessionLink} value={`[link](${destination})`} />
+      </MarkdownLinkProvider>,
+    );
+    const action = screen.getByRole("button", { name: "link" });
+
+    expect(action).not.toHaveAttribute("href");
+    await user.click(action);
+
+    expect(onSessionLink).toHaveBeenCalledWith({ kind: "url", source: "raw", value: destination });
   });
 
   it("preserves an entity-decoded malformed reference destination", async () => {
@@ -192,10 +253,10 @@ describe("Chat Session-link destinations", () => {
         />
       </MarkdownLinkProvider>,
     );
-    const anchor = screen.getByText("link", { selector: "a" });
+    const action = screen.getByRole("button", { name: "link" });
 
-    expect(anchor).not.toHaveAttribute("href");
-    await user.click(anchor);
+    expect(action).not.toHaveAttribute("href");
+    await user.click(action);
 
     expect(onSessionLink).toHaveBeenCalledWith({ kind: "url", source: "raw", value: destination });
   });
@@ -208,10 +269,10 @@ describe("Chat Session-link destinations", () => {
         <StaticMarkdown onSessionLink={onSessionLink} value={`<${canonical}>`} />
       </MarkdownLinkProvider>,
     );
-    const anchor = screen.getByText(canonical, { selector: "a" });
+    const action = screen.getByRole("button");
 
-    expect(anchor).not.toHaveAttribute("href");
-    await user.click(anchor);
+    expect(action).not.toHaveAttribute("href");
+    await user.click(action);
 
     expect(onSessionLink).toHaveBeenCalledWith({ kind: "url", source: "raw", value: canonical });
   });

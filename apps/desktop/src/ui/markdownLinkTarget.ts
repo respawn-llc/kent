@@ -9,10 +9,13 @@ export function markdownLinkTarget(
   value: string | undefined,
   allowRelative = false,
 ): MarkdownLinkTarget | undefined {
+  if (value === undefined) return undefined;
+  if (hasSessionLinkScheme(value.trimStart())) return { kind: "session", url: value };
+  if (hasFileScheme(value)) return localFileTarget(value, allowRelative);
+
   const external = safeExternalUrl(value);
   if (external !== undefined) return { kind: "external", url: external };
-  if (value === undefined || value.startsWith("//") || invalidPathCharacters(value)) return undefined;
-  if (hasSessionLinkScheme(value)) return { kind: "session", url: value };
+  if (value.startsWith("//") || invalidPathCharacters(value)) return undefined;
 
   return localFileTarget(value, allowRelative);
 }
@@ -27,7 +30,10 @@ function localFileTarget(value: string, allowRelative: boolean): MarkdownLinkTar
     if (!absolutePath && !value.slice(url.protocol.length).startsWith("//")) {
       return undefined;
     }
-    return absoluteFileTarget(value, absolutePath);
+    const path = localFilePath(url);
+    return path === undefined
+      ? undefined
+      : { kind: "file", path, ...(absolutePath ? {} : { fileUrl: url.href }) };
   } catch {
     return undefined;
   }
@@ -44,13 +50,9 @@ function localPathTarget(value: string): MarkdownLinkTarget | undefined {
     : undefined;
 }
 
-function absoluteFileTarget(value: string, absolutePath: boolean): MarkdownLinkTarget | undefined {
-  const url = absolutePath ? new URL(value, "file:///") : new URL(value);
-  if (!absolutePath && !value.slice(url.protocol.length).startsWith("//")) return undefined;
-  const path = localFilePath(url);
-  return path === undefined
-    ? undefined
-    : { kind: "file", path, ...(absolutePath ? {} : { fileUrl: url.href }) };
+function hasFileScheme(value: string): boolean {
+  const colonOffset = value.indexOf(":");
+  return colonOffset >= 0 && value.slice(0, colonOffset).toLowerCase() === "file";
 }
 
 function hasSessionLinkScheme(value: string): boolean {

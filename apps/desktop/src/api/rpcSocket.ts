@@ -343,13 +343,16 @@ export async function requestSessionAttachment(
   target: SessionAttachmentTarget,
   options: SocketRequestOptions,
 ): Promise<SessionAttachmentAttempt> {
-  const preparedTarget = prepareSessionAttachmentTarget(target);
+  const sessionID = target.sessionID.trim();
+  if (sessionID.length === 0) {
+    throw new TransportError("Session attachment requires a Session ID.");
+  }
   const method = ConnectionService.method.attachSession;
   const result = await sendSocketDescriptorRequest(
     socket,
     method,
     create(method.input, {
-      sessionId: { value: { case: "sessionId", value: preparedTarget.sessionID } },
+      sessionId: { value: { case: "sessionId", value: sessionID } },
     }),
     options,
   );
@@ -367,7 +370,7 @@ export async function requestSessionAttachment(
         throw new TransportError("Session attachment returned an unexpected attachment arm.");
       }
       const attachment = result.outcome.value.attachment.value;
-      if (attachment.sessionId !== preparedTarget.sessionID) {
+      if (attachment.sessionId !== sessionID) {
         throw new TransportError("Session attachment does not match its requested Session.");
       }
       return {
@@ -381,14 +384,6 @@ export async function requestSessionAttachment(
       };
     }
   }
-}
-
-function prepareSessionAttachmentTarget(target: SessionAttachmentTarget): SessionAttachmentTarget {
-  const sessionID = target.sessionID.trim();
-  if (sessionID.length === 0) {
-    throw new TransportError("Session attachment requires a Session ID.");
-  }
-  return { sessionID };
 }
 
 export function requireSessionAttachment(attempt: SessionAttachmentAttempt): SessionAttachment {

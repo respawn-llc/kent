@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 
 import { errorMessage } from "@/api";
 import type { SessionLinkSubmission } from "@/ui/markdown";
@@ -28,12 +29,7 @@ export function useSessionLinkAction(): SessionLinkAction {
         return;
       }
       if (submission.kind === "malformed") {
-        status.push({
-          id: `session-link-invalid-${crypto.randomUUID()}`,
-          tone: "danger",
-          title: t("states.error"),
-          body: t("app.sessionLink.invalid"),
-        });
+        showInvalidSessionLink(status, t);
         return;
       }
       try {
@@ -53,4 +49,13 @@ export function useSessionLinkAction(): SessionLinkAction {
     },
     [action, nativeBridge.window, status, t],
   );
+}
+
+export function showInvalidSessionLink(status: ReturnType<typeof useStatusController>, t: TFunction): void {
+  status.push({
+    id: `session-link-invalid-${crypto.randomUUID()}`,
+    tone: "danger",
+    title: t("states.error"),
+    body: t("app.sessionLink.invalid"),
+  });
 }

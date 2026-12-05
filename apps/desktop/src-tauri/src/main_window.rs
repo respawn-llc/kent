@@ -209,7 +209,6 @@ pub fn activate_from_os(app: &tauri::AppHandle, url: Option<String>) -> Result<(
             source: SessionLinkSource::Os,
         })
     });
-    #[cfg(target_os = "macos")]
     if app.try_state::<crate::settings::DesktopLaunch>().is_none() {
         let Some(Request::Navigation(destination)) = request else {
             return Ok(());

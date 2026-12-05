@@ -85,8 +85,7 @@ const markdownRehypePlugins = [
   [markdownSanitize, ...streamdownSanitizeParameters],
 ] satisfies NonNullable<ComponentProps<typeof Streamdown>["rehypePlugins"]>;
 const markdownSessionLinkRehypePlugins = [
-  streamdownRaw,
-  [markdownSanitize, ...streamdownSanitizeParameters],
+  ...markdownRehypePlugins,
   bindSessionLinkProvenance,
 ] satisfies NonNullable<ComponentProps<typeof Streamdown>["rehypePlugins"]>;
 const chatMarkdownRemarkPlugins = [
@@ -100,43 +99,28 @@ const outputRehypePlugins = [...markdownRehypePlugins, markdownLocalFilesRehype]
 const chatOutputRemarkPlugins = [...chatMarkdownRemarkPlugins, markdownLocalFilesRemark];
 const chatOutputRehypePlugins = [...markdownSessionLinkRehypePlugins, markdownLocalFilesRehype];
 const markdownSessionLinkRemarkRehypeOptions = {
-  handlers: {
-    linkReference: captureSessionLinkReference,
-  },
+  handlers: { linkReference: captureSessionLinkReference },
 } satisfies NonNullable<ComponentProps<typeof Streamdown>["remarkRehypeOptions"]>;
 const stockLinkReferenceHandler = defaultHandlers.linkReference;
 
-type MarkdownPluginSet = Readonly<{
-  remark: NonNullable<ComponentProps<typeof Streamdown>["remarkPlugins"]>;
-  rehype: NonNullable<ComponentProps<typeof Streamdown>["rehypePlugins"]>;
-  remarkRehypeOptions?: NonNullable<ComponentProps<typeof Streamdown>["remarkRehypeOptions"]>;
-}>;
-
-function markdownPluginSet(
-  localFiles: boolean,
-  sessionLinks: boolean,
-  streaming: boolean,
-): MarkdownPluginSet {
-  if (sessionLinks && localFiles) {
-    return {
-      remark: chatOutputRemarkPlugins,
-      rehype: chatOutputRehypePlugins,
-      remarkRehypeOptions: markdownSessionLinkRemarkRehypeOptions,
-    };
-  }
-  if (sessionLinks) {
-    return {
-      remark: streaming ? chatStreamingRemarkPlugins : chatMarkdownRemarkPlugins,
-      rehype: markdownSessionLinkRehypePlugins,
-      remarkRehypeOptions: markdownSessionLinkRemarkRehypeOptions,
-    };
-  }
+function markdownPluginSet(localFiles: boolean, sessionLinks: boolean, streaming: boolean) {
+  const base = sessionLinks
+    ? {
+        remark: chatMarkdownRemarkPlugins,
+        rehype: markdownSessionLinkRehypePlugins,
+        remarkRehypeOptions: markdownSessionLinkRemarkRehypeOptions,
+      }
+    : { remark: markdownRemarkPlugins, rehype: markdownRehypePlugins };
   if (localFiles) {
-    return { remark: outputRemarkPlugins, rehype: outputRehypePlugins };
+    return {
+      ...base,
+      remark: sessionLinks ? chatOutputRemarkPlugins : outputRemarkPlugins,
+      rehype: sessionLinks ? chatOutputRehypePlugins : outputRehypePlugins,
+    };
   }
   return {
-    remark: streaming ? streamingRemarkPlugins : markdownRemarkPlugins,
-    rehype: markdownRehypePlugins,
+    ...base,
+    remark: streaming ? (sessionLinks ? chatStreamingRemarkPlugins : streamingRemarkPlugins) : base.remark,
   };
 }
 
@@ -159,16 +143,10 @@ type MarkdownCompileContext = ThisParameterType<FromMarkdownTokenHandler>;
 type MarkdownRoot =
   typeof remarkParse extends Plugin<Parameters<typeof remarkParse>, string, infer Root> ? Root : never;
 type HtmlRoot = Parameters<ReturnType<typeof rehypeSanitize>>[0];
-
 interface MarkdownTreeNode {
   type: string;
   children?: readonly MarkdownTreeNode[] | undefined;
-  identifier?: string | undefined;
-  position?:
-    | Readonly<{
-        start: Readonly<{ offset?: number | undefined }>;
-      }>
-    | undefined;
+  position?: { start?: { offset?: number | undefined } | undefined } | undefined;
   url?: string | undefined;
 }
 
@@ -181,12 +159,15 @@ const sessionLinkStatesByDocument = new WeakMap<object, MarkdownSessionLinkState
 const sessionLinkDestinationsByNode = new WeakMap<object, string>();
 
 const rawDestinationExtension: FromMarkdownExtension = {
-  enter: {
-    resourceDestinationString: captureRawDestination,
-    definitionDestinationString: captureRawDestination,
-    autolinkProtocol: captureRawAutolink,
+  exit: {
+    resourceDestinationRaw: captureRawDestination,
+    resourceDestinationLiteral: captureLiteralDestination,
+    definitionDestinationRaw: captureRawDestination,
+    definitionDestinationLiteral: captureLiteralDestination,
+    autolinkMarker: captureAutolinkMarker,
   },
 };
+const autolinkStarts = new WeakMap<object, MarkdownToken>();
 
 function captureRawSessionLinkDestinations(this: Processor): (tree: MarkdownRoot, file: object) => void {
   const extensions = this.data("fromMarkdownExtensions") ?? [];
@@ -194,7 +175,7 @@ function captureRawSessionLinkDestinations(this: Processor): (tree: MarkdownRoot
   return (tree: MarkdownRoot, file: object) => {
     const state: MarkdownSessionLinkState = { destinationsByPosition: new Map() };
     visitMarkdownTree(tree, (node) => {
-      const sourceOffset = node.position?.start.offset;
+      const sourceOffset = node.position?.start?.offset;
       if (node.type !== "link" || sourceOffset === undefined) return;
       const rawDestination = rawDestinationByNode.get(node);
       if (rawDestination !== undefined && isSessionLinkCandidate(rawDestination, node.url)) {
@@ -205,25 +186,31 @@ function captureRawSessionLinkDestinations(this: Processor): (tree: MarkdownRoot
   };
 }
 
-function rememberRawDestination(this: MarkdownCompileContext, token: MarkdownToken): void {
+function rememberRawDestination(this: MarkdownCompileContext, value: string): void {
   const node = this.stack.at(-1);
   if (node !== undefined && (node.type === "link" || node.type === "definition")) {
-    rawDestinationByNode.set(node, this.sliceSerialize(token));
+    rawDestinationByNode.set(node, value);
   }
 }
 
 function captureRawDestination(this: MarkdownCompileContext, token: MarkdownToken): void {
-  rememberRawDestination.call(this, token);
-  this.buffer();
+  rememberRawDestination.call(this, this.sliceSerialize(token));
 }
 
-function captureRawAutolink(this: MarkdownCompileContext, token: MarkdownToken): void {
-  rememberRawDestination.call(this, token);
-  // Entry handlers are keyed by token type, so preserve their stock behavior here;
-  // the paired exit handlers still perform their ordinary decoded URL assignment.
-  const dataHandler = this.config.enter.data;
-  if (dataHandler === undefined) throw new Error("Markdown parser has no stock data-entry handler.");
-  dataHandler.call(this, token);
+function captureLiteralDestination(this: MarkdownCompileContext, token: MarkdownToken): void {
+  const destination = this.sliceSerialize(token);
+  rememberRawDestination.call(this, destination.slice(1, -1));
+}
+
+function captureAutolinkMarker(this: MarkdownCompileContext, token: MarkdownToken): void {
+  const start = autolinkStarts.get(this.data);
+  if (start === undefined) {
+    autolinkStarts.set(this.data, token);
+    return;
+  }
+  autolinkStarts.delete(this.data);
+  const destination = this.sliceSerialize({ start: start.start, end: token.end });
+  rememberRawDestination.call(this, destination.slice(1, -1));
 }
 
 function captureSessionLinkReference(...args: Parameters<typeof stockLinkReferenceHandler>) {
@@ -239,9 +226,8 @@ function captureSessionLinkReference(...args: Parameters<typeof stockLinkReferen
     sourceOffset !== undefined &&
     rawDestination !== undefined &&
     isSessionLinkCandidate(rawDestination, definition?.url)
-  ) {
+  )
     sessionLinkState.destinationsByPosition.set(sourceOffset, rawDestination);
-  }
   return result;
 }
 
@@ -268,10 +254,7 @@ function visitMarkdownTree(root: MarkdownTreeNode, visit: (node: MarkdownTreeNod
 }
 
 function isSessionLinkCandidate(rawDestination: string | undefined, parsedDestination?: string): boolean {
-  return (
-    (rawDestination !== undefined && markdownLinkTarget(rawDestination)?.kind === "session") ||
-    (parsedDestination !== undefined && markdownLinkTarget(parsedDestination)?.kind === "session")
-  );
+  return [rawDestination, parsedDestination].some((value) => markdownLinkTarget(value)?.kind === "session");
 }
 
 const markdownAnimation = {
@@ -399,10 +382,11 @@ type MarkdownAnchorTarget =
 
 function markdownTargetHasAction(
   target: MarkdownAnchorTarget,
+  submission: SessionLinkSubmission | undefined,
   onSessionLink: StaticMarkdownProps["onSessionLink"],
   actions: MarkdownLinkActions,
 ): boolean {
-  if (target.kind === "session") return onSessionLink !== undefined;
+  if (target.kind === "session") return submission !== undefined && onSessionLink !== undefined;
   return target.kind !== "file" || actions.openFile !== undefined;
 }
 
@@ -418,14 +402,26 @@ function MarkdownExternalLink({ children, href, className, title, node }: Compon
     submission === undefined ? markdownLinkTarget(href) : { kind: "session" };
   if (target === undefined) return <span>{children}</span>;
   if (actions === null) throw new Error("MarkdownLinkProvider is required for links.");
-  if (!markdownTargetHasAction(target, onSessionLink, actions)) return <span>{children}</span>;
-  const url = target.kind === "external" ? target.url : target.kind === "file" ? href : undefined;
+  if (!markdownTargetHasAction(target, submission, onSessionLink, actions)) return <span>{children}</span>;
+  if (target.kind === "session") {
+    if (submission === undefined) return <span>{children}</span>;
+    return (
+      <button
+        className={className === undefined ? "markdown-session-link" : `${className} markdown-session-link`}
+        type="button"
+        title={title}
+        onClick={() => onSessionLink?.(submission)}
+      >
+        {children}
+      </button>
+    );
+  }
+  const url = target.kind === "external" ? target.url : href;
   const openLink = (event: MouseEvent<HTMLAnchorElement>) => {
     if (event.button > 1) return;
     event.preventDefault();
     if (target.kind === "external") actions.openExternal(target.url);
-    else if (target.kind === "file") actions.openFile?.(target.path);
-    else if (submission !== undefined) onSessionLink?.(submission);
+    else actions.openFile?.(target.path);
   };
   return (
     <a
@@ -433,7 +429,7 @@ function MarkdownExternalLink({ children, href, className, title, node }: Compon
       href={url}
       title={title}
       rel="noopener noreferrer"
-      {...(target.kind === "session" ? {} : { target: "_blank" })}
+      target="_blank"
       onClick={openLink}
       onAuxClick={openLink}
     >
