@@ -19,6 +19,7 @@ import {
 import { cn } from "./classes";
 import { FloatingTreeScope } from "./FloatingTreeScope";
 import { motionDurationFromCSSVar } from "./motion";
+import { useMenuHistoryPresentation } from "./OverlayHistory";
 import { PopoverBody, popoverLayoutClassName } from "./popoverPresentation";
 import { radixIslandSurfaceContentClassName } from "./radix/radix-island-surface";
 
@@ -83,6 +84,7 @@ function HoverPopoverNode({
   const { isMounted } = useTransitionStatus(context, {
     duration: motionDurationFromCSSVar("--motion-fast", 140),
   });
+  useMenuHistoryPresentation(isMounted);
   const setReference = useCallback(
     (element: HTMLButtonElement | null) => {
       refs.setReference(element);

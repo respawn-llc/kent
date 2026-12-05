@@ -143,6 +143,13 @@
   --space-5: 24px;
   --space-6: 32px;
   --space-7: 48px;
+  --history-gesture-island-size-start: var(--space-5);
+  --history-gesture-island-size-end: var(--space-7);
+  --history-gesture-icon-size-start: var(--space-4);
+  --history-gesture-icon-size-end: var(--space-5);
+  --history-gesture-opacity-start: 0.2;
+  --history-gesture-opacity-end: 1;
+  --history-gesture-blur: var(--space-5);
   --chat-content-max-width: 960px;
   --chat-message-min-width: 160px;
   --button-primary-min-width: calc(var(--space-7) + var(--space-5));
@@ -658,6 +665,10 @@
   animation: sidebar-slide-out var(--motion-fast) both;
 }
 
+.app-sidebar-panel-gesture-closing {
+  animation: none;
+}
+
 .app-sidebar-page {
   will-change: opacity, transform;
 }
@@ -697,7 +708,7 @@
 }
 
 .project-task-list-scroll {
-  overscroll-behavior: contain;
+  overscroll-behavior-y: contain;
   scroll-behavior: auto;
   -webkit-mask-image: linear-gradient(
     to bottom,

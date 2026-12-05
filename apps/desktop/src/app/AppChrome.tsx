@@ -1,6 +1,14 @@
-import { Link } from "@tanstack/react-router";
+import { Link, useRouter, type BlockerFn } from "@tanstack/react-router";
 import { ChevronLeft, ChevronRight, Home } from "lucide-react";
-import { useRef, type MouseEvent, type ReactNode, type RefObject } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  type MouseEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { useTranslation } from "react-i18next";
 
 import { TaskSearchGlobalTrigger, TaskSearchHost, TaskSearchProvider } from "@/features/board";
@@ -14,8 +22,16 @@ import { SessionChatCatalogReturnProvider, useAppNavigation, useNavigationStackS
 import { SidebarHost } from "./sidebar";
 import { SidebarProvider } from "./sidebarProvider";
 import { sidebarDestinationPolicy } from "./sidebarDestinationPolicy";
+import {
+  HistoryGestureSurfaceProvider,
+  OverlayHistoryProvider,
+  useHistoryGestureSurfaceBounds,
+  useHistoryGestureSidebar,
+  useOverlayHistoryPresentations,
+} from "@/ui";
 import { useAppServices } from "@/app-facade";
 import { useCurrentWindowChromeAction } from "@/app-facade";
+import { HistoryGestureHost } from "./HistoryGestureHost";
 import { MainNewSessionShortcuts } from "./MainNewSessionShortcuts";
 
 export type AppChromeProps = Readonly<{
@@ -25,13 +41,17 @@ export type AppChromeProps = Readonly<{
 export function AppChrome({ children }: AppChromeProps) {
   const mainPaneRef = useRef<HTMLDivElement>(null);
   return (
-    <TaskSearchProvider>
-      <SidebarProvider policy={sidebarDestinationPolicy} mainPaneRef={mainPaneRef}>
-        <SessionChatCatalogReturnProvider>
-          <AppChromeContent mainPaneRef={mainPaneRef}>{children}</AppChromeContent>
-        </SessionChatCatalogReturnProvider>
-      </SidebarProvider>
-    </TaskSearchProvider>
+    <OverlayHistoryProvider>
+      <HistoryGestureSurfaceProvider>
+        <TaskSearchProvider>
+          <SidebarProvider policy={sidebarDestinationPolicy} mainPaneRef={mainPaneRef}>
+            <SessionChatCatalogReturnProvider>
+              <AppChromeContent mainPaneRef={mainPaneRef}>{children}</AppChromeContent>
+            </SessionChatCatalogReturnProvider>
+          </SidebarProvider>
+        </TaskSearchProvider>
+      </HistoryGestureSurfaceProvider>
+    </OverlayHistoryProvider>
   );
 }
 
@@ -41,73 +61,122 @@ function AppChromeContent({
 }: AppChromeProps & { mainPaneRef: RefObject<HTMLDivElement | null> }) {
   const { t } = useTranslation();
   const { nativeBridge, logger } = useAppServices();
+  const router = useRouter();
+  const overlayPresentations = useOverlayHistoryPresentations();
+  const overlayPresentationsRef = useRef(overlayPresentations);
+  const surfaceBounds = useHistoryGestureSurfaceBounds();
+  const registeredSidebar = useHistoryGestureSidebar();
+  const blockHistoryForOverlay = useCallback<BlockerFn>(({ action, currentLocation, nextLocation }) => {
+    if (action === "PUSH" || action === "REPLACE") {
+      return false;
+    }
+
+    const direction =
+      action === "BACK"
+        ? "back"
+        : action === "FORWARD"
+          ? "forward"
+          : nextLocation.state.__TSR_index < currentLocation.state.__TSR_index
+            ? "back"
+            : nextLocation.state.__TSR_index > currentLocation.state.__TSR_index
+              ? "forward"
+              : null;
+    if (direction === null) {
+      return false;
+    }
+
+    return overlayPresentationsRef.current.length > 0;
+  }, []);
   const navigation = useAppNavigation();
   const stack = useNavigationStackState();
+  const historyGesturePolicy = useMemo(
+    () => ({
+      overlayPresented: overlayPresentations.length > 0,
+      canGoBack: stack.canGoBack,
+      canGoForward: stack.canGoForward,
+      protectedSurfaces: surfaceBounds,
+      sidebar: registeredSidebar,
+    }),
+    [overlayPresentations.length, registeredSidebar, stack.canGoBack, stack.canGoForward, surfaceBounds],
+  );
   const macOS = nativeBridge.capabilities.platform === "macos";
   const action = useCurrentWindowChromeAction();
   const update = useDesktopUpdate(nativeBridge, logger);
+  useLayoutEffect(() => {
+    overlayPresentationsRef.current = overlayPresentations;
+  }, [overlayPresentations]);
+  useLayoutEffect(
+    () =>
+      router.history.block({
+        blockerFn: blockHistoryForOverlay,
+        enableBeforeUnload: false,
+      }),
+    [blockHistoryForOverlay, router.history],
+  );
   return (
-    <WindowChromeFrame
-      floatingControls={<AppChromeFloatingUpdateChip state={update} visible={macOS} />}
-      controls={
-        <>
-          <AppChromeGlobalSearch macOS={macOS} position="leading" />
-          {stack.hasHistory && !macOS ? (
-            <HistoryButtons
-              backLabel={t("app.back")}
-              forwardLabel={t("app.forward")}
-              navigation={navigation}
-              placement="before-home"
-              stack={stack}
-            />
-          ) : null}
-          {!macOS ? <AppUpdateChip state={update} /> : null}
-          <Link
-            aria-label={t("app.home")}
-            className="grid h-6 w-6 place-items-center rounded-full border border-transparent text-[var(--color-on-island)]"
-            onClick={(event) => {
-              if (isPlainPrimaryClick(event)) {
-                event.preventDefault();
-                void navigation.openHome();
-              }
-            }}
-            search={{}}
-            to="/"
-          >
-            <Home aria-hidden="true" size={16} strokeWidth={1.125} />
-          </Link>
-          {stack.hasHistory && macOS ? (
-            <HistoryButtons
-              backLabel={t("app.back")}
-              forwardLabel={t("app.forward")}
-              navigation={navigation}
-              placement="after-home"
-              stack={stack}
-            />
-          ) : null}
-          <AppChromeGlobalSearch macOS={macOS} position="trailing" />
-          {action}
-          <AppSubscriptionUsage />
-        </>
-      }
-    >
-      <TaskSearchHost />
-      <MainNewSessionShortcuts />
-      {nativeBridge.app.isMainWindow() ? (
-        <>
-          <MainWindowNavigation />
-          <AttentionController />
-        </>
-      ) : null}
-      <div
-        className="min-h-0 min-w-0 flex-1 overflow-visible"
-        data-testid="app-main-content"
-        ref={mainPaneRef}
+    <HistoryGestureHost policy={historyGesturePolicy}>
+      <WindowChromeFrame
+        floatingControls={<AppChromeFloatingUpdateChip state={update} visible={macOS} />}
+        controls={
+          <>
+            <AppChromeGlobalSearch macOS={macOS} position="leading" />
+            {stack.hasHistory && !macOS ? (
+              <HistoryButtons
+                backLabel={t("app.back")}
+                forwardLabel={t("app.forward")}
+                navigation={navigation}
+                placement="before-home"
+                stack={stack}
+              />
+            ) : null}
+            {!macOS ? <AppUpdateChip state={update} /> : null}
+            <Link
+              aria-label={t("app.home")}
+              className="grid h-6 w-6 place-items-center rounded-full border border-transparent text-[var(--color-on-island)]"
+              onClick={(event) => {
+                if (isPlainPrimaryClick(event)) {
+                  event.preventDefault();
+                  void navigation.openHome();
+                }
+              }}
+              search={{}}
+              to="/"
+            >
+              <Home aria-hidden="true" size={16} strokeWidth={1.125} />
+            </Link>
+            {stack.hasHistory && macOS ? (
+              <HistoryButtons
+                backLabel={t("app.back")}
+                forwardLabel={t("app.forward")}
+                navigation={navigation}
+                placement="after-home"
+                stack={stack}
+              />
+            ) : null}
+            <AppChromeGlobalSearch macOS={macOS} position="trailing" />
+            {action}
+            <AppSubscriptionUsage />
+          </>
+        }
       >
-        {children}
-      </div>
-      <SidebarHost />
-    </WindowChromeFrame>
+        <TaskSearchHost />
+        <MainNewSessionShortcuts />
+        {nativeBridge.app.isMainWindow() ? (
+          <>
+            <MainWindowNavigation />
+            <AttentionController />
+          </>
+        ) : null}
+        <div
+          className="min-h-0 min-w-0 flex-1 overflow-visible"
+          data-testid="app-main-content"
+          ref={mainPaneRef}
+        >
+          {children}
+        </div>
+        <SidebarHost />
+      </WindowChromeFrame>
+    </HistoryGestureHost>
   );
 }
 
