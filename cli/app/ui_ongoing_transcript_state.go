@@ -307,6 +307,7 @@ func (m *uiModel) applyTranscriptSessionIdentity(identity *transcriptpb.SessionI
 }
 
 func (m *uiModel) resetSessionTranscriptPresentation() tea.Cmd {
+	m.ongoingRehydration.reopen = nil
 	m.programStatus.resetObservation()
 	m.turnStatus = nil
 	m.askController().cancelActiveDelivery()

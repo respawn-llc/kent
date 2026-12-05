@@ -6,6 +6,7 @@ import runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
 
 	"core/cli/app/commands"
@@ -206,7 +207,7 @@ type uiTranscriptFeatureState struct {
 	runtimeConnection       clientui.RuntimeConnectionLifecycle
 	pendingWorkRefresh      pendingWorkRefreshOwner
 	runtimeMainViewToken    uint64
-	runtimeMainViewBusy     bool
+	runtimeMainViewInFlight *atomic.Pointer[error]
 	runtimeMainViewPending  *runtimeMainViewRequest
 	detailTranscript        uiDetailTranscriptWindow
 	pendingDetailTranscript *uiPendingDetailTranscriptRequest

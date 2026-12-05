@@ -29,7 +29,7 @@ func TestAcknowledgedInterruptIgnoresLateCompletion(t *testing.T) {
 			if cmd := model.applyRuntimeControlDone(done); cmd != nil {
 				t.Fatal("acknowledged Interrupt's late completion produced UI effects")
 			}
-			if model.runtimeMainViewBusy {
+			if model.runtimeMainViewInFlight != nil {
 				t.Fatal("acknowledged Interrupt's late completion refreshed Runtime state")
 			}
 		})
@@ -76,11 +76,11 @@ func TestInterruptCompletionsCannotAffectReplacementAttempt(t *testing.T) {
 						}
 						ignoreOld := func() {
 							t.Helper()
-							pending, refreshBusy := model.hasPendingInterrupt(), model.runtimeMainViewBusy
+							pending, refreshBusy := model.hasPendingInterrupt(), model.runtimeMainViewInFlight != nil
 							if cmd := model.applyRuntimeControlDone(oldDone); cmd != nil {
 								t.Fatal("replaced Interrupt completion produced UI effects")
 							}
-							if model.hasPendingInterrupt() != pending || model.runtimeMainViewBusy != refreshBusy {
+							if model.hasPendingInterrupt() != pending || (model.runtimeMainViewInFlight != nil) != refreshBusy {
 								t.Fatal("replaced Interrupt completion changed pending state or refreshed")
 							}
 						}
@@ -125,7 +125,7 @@ func TestInterruptOwnerFollowsSessionAdoption(t *testing.T) {
 			if model.hasPendingInterrupt() {
 				t.Fatal("adopting another Session retained the departed Interrupt")
 			}
-			if cmd := model.applyRuntimeControlDone(done); cmd != nil || model.runtimeMainViewBusy {
+			if cmd := model.applyRuntimeControlDone(done); cmd != nil || model.runtimeMainViewInFlight != nil {
 				t.Fatal("departed Session's completion produced UI effects or refreshed")
 			}
 			_ = model.applyRuntimeSessionMetadata(&runtimepb.SessionView{SessionId: originalSession})
@@ -173,7 +173,7 @@ func TestAcceptedStopReadFailureRemainsVisibleWithoutReplayingStop(t *testing.T)
 			if !model.runtimeActivityBusy() || !model.hasPendingInterrupt() {
 				t.Fatal("failed read fabricated an idle projection")
 			}
-			if reads.count != 1 || model.runtimeMainViewBusy || model.runtimeMainViewPending != nil {
+			if reads.count != 1 || model.runtimeMainViewInFlight != nil || model.runtimeMainViewPending != nil {
 				t.Fatal("failed read scheduled automatic recovery")
 			}
 			_, exit := model.inputController().handleRuntimeCtrlC(nil)

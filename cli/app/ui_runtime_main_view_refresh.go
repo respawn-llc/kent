@@ -4,6 +4,7 @@ import runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 
 import (
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"core/cli/app/internal/runtimeattach"
@@ -13,27 +14,22 @@ import (
 )
 
 type runtimeMainViewCandidateClient interface {
-	fetchMainView() (*runtimepb.MainView, error)
-}
-
-type runtimeMainViewRecovery struct {
-	transcript *ongoingTranscriptController
+	fetchMainView(func(error)) (*runtimepb.MainView, error)
 }
 
 type runtimeMainViewRequest struct {
-	recovery *runtimeMainViewRecovery
+	recovery *ongoingReopenPhase
 }
 
 func (m *uiModel) startReopenMainViewRefresh() tea.Cmd {
-	recovery := &runtimeMainViewRecovery{transcript: m.ongoingTranscript}
-	m.ongoingRehydration.recovery = recovery
-	return m.requestRuntimeMainView(runtimeMainViewRequest{recovery: recovery})
+	if reopen := m.ongoingRehydration.reopen; reopen != nil {
+		return m.requestRuntimeMainView(runtimeMainViewRequest{recovery: reopen})
+	}
+	return nil
 }
 
 func (m *uiModel) acceptsRuntimeMainView(request runtimeMainViewRequest) bool {
-	recovery := request.recovery
-	return recovery == nil || (!m.ongoingRehydration.closed && recovery == m.ongoingRehydration.recovery &&
-		recovery.transcript == m.ongoingTranscript && !recovery.transcript.hydrated)
+	return request.recovery == nil || request.recovery == m.ongoingRehydration.reopen
 }
 
 func (m *uiModel) startRuntimeMainViewRefresh() tea.Cmd {
@@ -44,7 +40,7 @@ func (m *uiModel) requestRuntimeMainView(request runtimeMainViewRequest) tea.Cmd
 	if m == nil || !m.hasRuntimeClient() || !m.acceptsRuntimeMainView(request) {
 		return nil
 	}
-	if m.runtimeMainViewBusy {
+	if m.runtimeMainViewInFlight != nil {
 		if pending := m.runtimeMainViewPending; pending == nil || pending.recovery != nil {
 			m.runtimeMainViewPending = &request
 		}
@@ -53,16 +49,25 @@ func (m *uiModel) requestRuntimeMainView(request runtimeMainViewRequest) tea.Cmd
 	m.runtimeMainViewToken++
 	token := m.runtimeMainViewToken
 	client := m.runtimeClient()
-	m.runtimeMainViewBusy = true
+	flight := new(atomic.Pointer[error])
+	m.runtimeMainViewInFlight = flight
+	var observe func(error)
+	if request.recovery != nil {
+		// Connection observations can supersede this result before the reducer receives it.
+		observe = func(err error) { flight.Store(new(err)) }
+	}
 	return func() tea.Msg {
 		var (
 			view *runtimepb.MainView
 			err  error
 		)
 		if candidateClient, ok := client.(runtimeMainViewCandidateClient); ok {
-			view, err = candidateClient.fetchMainView()
+			view, err = candidateClient.fetchMainView(observe)
 		} else {
 			view, err = client.RefreshMainView()
+			if observe != nil {
+				observe(err)
+			}
 		}
 		return runtimeMainViewRefreshedMsg{
 			token:   token,
@@ -74,7 +79,7 @@ func (m *uiModel) requestRuntimeMainView(request runtimeMainViewRequest) tea.Cmd
 }
 
 func (m *uiModel) drainPendingRuntimeMainViewRefresh() tea.Cmd {
-	if m == nil || m.runtimeMainViewPending == nil || m.runtimeMainViewBusy {
+	if m == nil || m.runtimeMainViewPending == nil || m.runtimeMainViewInFlight != nil {
 		return nil
 	}
 	request := *m.runtimeMainViewPending
@@ -86,12 +91,22 @@ func (m *uiModel) handleRuntimeMainViewRefreshed(msg runtimeMainViewRefreshedMsg
 	if m == nil || msg.token != m.runtimeMainViewToken {
 		return nil
 	}
-	m.runtimeMainViewBusy = false
+	flight := m.runtimeMainViewInFlight
+	m.runtimeMainViewInFlight = nil
+	if msg.request.recovery == nil {
+		m.observeRuntimeRequestResult(msg.err)
+	} else if flight != nil {
+		if outcome := flight.Swap(nil); outcome != nil {
+			m.observeRuntimeRequestResult(*outcome)
+		}
+	}
 	if !m.acceptsRuntimeMainView(msg.request) {
 		return m.drainPendingRuntimeMainViewRefresh()
 	}
 	if msg.err != nil {
-		m.observeRuntimeRequestResult(msg.err)
+		if msg.request.recovery != nil && m.runtimeMainViewPending != nil && m.runtimeMainViewPending.recovery == nil {
+			return m.drainPendingRuntimeMainViewRefresh()
+		}
 		if m.runtimeDisconnectStatusVisible() &&
 			(runtimeattach.IsRuntimeConnectionError(msg.err) || runtimeattach.IsRuntimeTimeoutError(msg.err)) {
 			return tea.Tick(transcriptSubscriptionRetryDelay, func(time.Time) tea.Msg {
@@ -106,7 +121,6 @@ func (m *uiModel) handleRuntimeMainViewRefreshed(msg runtimeMainViewRefreshedMsg
 			),
 		)
 	}
-	m.observeRuntimeRequestResult(nil)
 	admission := runtimeTupleMergeResult{decision: runtimeTupleApply, view: msg.view}
 	if client, ok := m.runtimeClient().(*sessionRuntimeClient); ok {
 		admission = client.mergeMainViewCandidate(

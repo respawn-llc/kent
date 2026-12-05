@@ -74,9 +74,10 @@ func (m *uiModel) handleOngoingTranscriptEvent(event ongoingTranscriptEvent) tea
 				},
 			))
 		}
-		if m.ongoingRehydration.reopen != nil {
-			*m.ongoingRehydration.reopen = ongoingReopenHydrating
+		if m.ongoingRehydration.reopen == nil {
+			m.ongoingRehydration.reopen = new(ongoingReopenHydrating)
 		}
+		*m.ongoingRehydration.reopen = ongoingReopenHydrating
 		result, err = m.ongoingTranscript.AcceptCutover(*event.Reason)
 		if err == nil && *event.Reason == ongoing.RehydrateReasonResize && m.programStatus != nil {
 			if event.Loss == nil {
@@ -99,7 +100,6 @@ func (m *uiModel) handleOngoingTranscriptEvent(event ongoingTranscriptEvent) tea
 		}
 		acceptedHydration := m.ongoingTranscript.acceptedHydration(event.Message)
 		if acceptedHydration {
-			m.ongoingRehydration.recovery = nil
 			m.observeRuntimeRequestResult(nil)
 			m.finishOngoingRehydration()
 		}
@@ -111,9 +111,14 @@ func (m *uiModel) handleOngoingTranscriptEvent(event ongoingTranscriptEvent) tea
 		return tea.Batch(stateCmd, m.handleOngoingResult(result), m.reconcileSpinnerTicking(true), connectionStatusCmd)
 	case ongoingTranscriptEventLoss:
 		m.programStatus.resetObservation()
-		m.ongoingRehydration.reopen = nil
-		m.ongoingRehydration.recovery = nil
 		result = m.ongoingTranscript.HandleSubscriptionLoss()
+		entry := m.ongoingRehydration.reopen
+		if entry == nil || *entry == ongoingReopenHydrating {
+			entry = new(ongoingReopenRequested)
+		}
+		m.ongoingRehydration.reopen = nil
+		m.openOngoingRehydration(result.Reason, entry)
+		result = ongoing.Result{}
 		if runtimeattach.IsRuntimeConnectionError(event.Err) {
 			m.observeRuntimeRequestResult(event.Err)
 			recovery = m.startReopenMainViewRefresh()

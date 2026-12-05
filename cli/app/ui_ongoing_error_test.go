@@ -6,6 +6,7 @@ import (
 	"core/shared/client"
 	chatpb "core/shared/protoapi/gen/kent/api/chat"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
+	sessionpb "core/shared/protoapi/gen/kent/api/session"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/serverapi"
 	"errors"
@@ -118,6 +119,86 @@ func TestOngoingTranscriptTransportOpenFailureKeepsTUIAndShowsDisconnect(t *test
 }
 
 func TestDormantTranscriptReconnectReadsMainViewWithoutHydration(t *testing.T) {
+	for _, tc := range []struct {
+		name                             string
+		gap, hydrate, eof, queued, later bool
+		disconnected                     bool
+	}{
+		{name: "hydration supersedes failure", hydrate: true},
+		{name: "gap preserves connection failure", gap: true, disconnected: true},
+		{name: "replacement hydration supersedes failure", gap: true, hydrate: true},
+		{name: "loss supersedes success", eof: true, disconnected: true},
+		{name: "failure observed after hydration", hydrate: true, later: true, disconnected: true},
+		{name: "ordinary refresh drains after failure", queued: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			running := runtimeTupleTestRunningActivity()
+			running.ActiveStep.OwningAgentTurnStepId = &running.ActiveStep.StepId
+			live := runtimeTupleTestView(11, running)
+			reads := &flakySessionViewClient{responses: []*sessionpb.MainViewSuccess{{MainView: live}}, errs: []error{io.EOF}}
+			if tc.eof {
+				reads.errs = nil
+			}
+			client := newTestSessionRuntimeClient(reads)
+			initial := runtimeTupleTestView(9, runtimeTupleTestIdleActivity())
+			client.storeMainView(initial)
+			m := sizedTestUIModel(newProjectedTestUIModel(client, WithUIOngoingSurface(ongoing.NewSurface(nil))), 80, 24)
+			m.ongoingTranscript = newOngoingTranscriptController(&ongoingSurfaceSpy{}, m.ongoingFrameInput,
+				client.admitTranscriptMessageState, m.applyPreparedTranscriptState)
+			var output bytes.Buffer
+			m.programStatus = &programStatusEmitter{output: newUITerminalOutput(&output)}
+			reason := ongoing.RehydrateReasonResize
+			refresh := m.handleOngoingTranscriptEvent(ongoingTranscriptEvent{Kind: ongoingTranscriptEventCutover, Reason: &reason})
+			hydrate := func() {
+				message := runtimeTupleTestHydration(11, running)
+				message.Event.GetHydration().SessionIdentity.SessionId = detailTestSessionID
+				m.Update(programStatusTranscriptEvent(message))
+			}
+			if tc.later {
+				hydrate()
+			}
+			reply := refresh().(runtimeMainViewRefreshedMsg)
+			if tc.gap {
+				m.Update(ongoingTranscriptEvent{Kind: ongoingTranscriptEventLoss, Err: serverapi.ErrStreamGap})
+			}
+			if tc.eof {
+				m.Update(ongoingTranscriptEvent{Kind: ongoingTranscriptEventLoss, Err: io.EOF})
+			}
+			if tc.hydrate && !tc.later {
+				hydrate()
+			}
+			if tc.queued {
+				m.startRuntimeMainViewRefresh()
+			}
+			next := m.handleRuntimeMainViewRefreshed(reply)
+			if tc.queued {
+				hydrate()
+				results := collectCmdMessages(t, next)
+				if len(results) != 1 {
+					t.Fatalf("ordinary refresh results = %v", results)
+				}
+				result, ok := results[0].(runtimeMainViewRefreshedMsg)
+				if !ok {
+					t.Fatalf("ordinary refresh produced %T", results[0])
+				}
+				m.Update(result)
+			} else if !tc.eof && next != nil {
+				t.Fatal("expired recovery launched another command")
+			}
+			want, count := "", 1
+			if tc.hydrate || tc.queued {
+				want = "\x1b]7501;state=working:app=kent\x1b\\"
+				assertRuntimeTupleView(t, client.MainView(), live)
+			}
+			if tc.queued {
+				count++
+			}
+			if m.runtimeDisconnectStatusVisible() != tc.disconnected || output.String() != want || reads.count != count {
+				t.Fatalf("disconnect=%t, OSC=%q, reads=%d", m.runtimeDisconnectStatusVisible(), output.String(), reads.count)
+			}
+		})
+	}
+
 	for _, deferred := range []bool{false, true} {
 		t.Run(map[bool]string{false: "late recovery after running hydration", true: "queued recovery after running hydration"}[deferred], func(t *testing.T) {
 			dormant := runtimeTupleTestView(1, &runtimepb.Activity{State: runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE})
@@ -313,7 +394,7 @@ func TestDormantTranscriptReconnectReadsMainViewWithoutHydration(t *testing.T) {
 	m := newProjectedTestUIModel(&runtimeControlFakeClient{}, withUIOngoingTranscriptController(controller))
 	connectionErr := errors.Join(serverapi.ErrStreamFailed, io.EOF)
 	cmd := m.handleOngoingTranscriptEvent(ongoingTranscriptEvent{Kind: ongoingTranscriptEventFailure, Err: connectionErr})
-	if !m.runtimeMainViewBusy || cmd == nil {
+	if m.runtimeMainViewInFlight == nil || cmd == nil {
 		t.Fatal("transport recovery must read Session state while transcript hydration waits")
 	}
 	token := m.runtimeMainViewToken
@@ -322,7 +403,7 @@ func TestDormantTranscriptReconnectReadsMainViewWithoutHydration(t *testing.T) {
 		t.Fatal("failed reconnect read did not schedule another read")
 	}
 	m.reduceRuntimeMessage(retry())
-	if !m.runtimeMainViewBusy {
+	if m.runtimeMainViewInFlight == nil {
 		t.Fatal("retry did not start a read")
 	}
 	view := m.runtimeClient().MainView()
