@@ -347,7 +347,7 @@ func TestGenerateWithRetryDoesNotRetryContextOverflow(t *testing.T) {
 	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Model: "gpt-6-sol"})
 	req := llm.Request{ToolChoiceMode: llm.ToolChoiceModeAutomatic, Model: "gpt-6-sol", Items: llm.ItemsFromMessages([]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("hello")}}), ReasoningEffort: "high"}
 
-	_, err := eng.generateWithRetryMode(context.Background(), "step-context-overflow", newObservedModelClient(client), llm.RetryModeOrdinary, req, llm.StreamCallbacks{}, nil)
+	_, err := eng.generateWithRetryClient(context.Background(), "step-context-overflow", newObservedModelClient(client), req, llm.StreamCallbacks{}, nil)
 	if err == nil {
 		t.Fatal("expected context overflow error")
 	}

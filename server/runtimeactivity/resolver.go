@@ -17,7 +17,6 @@ type RegistrySnapshot struct {
 type ActiveStepSnapshot struct {
 	StepID     string
 	ActiveKind runtimepb.ActivityActiveKind
-	Reason     *runtimepb.ActiveStepReason
 }
 
 type ResolverSnapshot struct {
@@ -55,7 +54,6 @@ func resolveRuntimeFeedActivity(snapshot ResolverSnapshot) (*runtimepb.Activity,
 		activity.ActiveStep = &runtimepb.ActiveStep{
 			StepId:     stepID.String(),
 			ActiveKind: snapshot.Active.ActiveKind,
-			Reason:     snapshot.Active.Reason,
 		}
 		activity.QueueAccepting = snapshot.Registry.QueueAccepting
 	} else if snapshot.LiveRunActive {

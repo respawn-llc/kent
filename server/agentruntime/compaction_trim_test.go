@@ -134,10 +134,10 @@ func TestRemoteCompactionCollapsesToolPayloadAfterOverflowAndPersistsCacheWarnin
 	}
 	cacheStepID := runtimeTestStepID("seed-cache")
 	if err := runTestActiveStep(eng, cacheStepID, func() error {
-		_, err := eng.generateWithRetryMode(context.Background(), cacheStepID, newObservedModelClient(&fakeClient{responses: []llm.Response{{
+		_, err := eng.generateWithRetryClient(context.Background(), cacheStepID, newObservedModelClient(&fakeClient{responses: []llm.Response{{
 			Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("seeded")},
 			Usage:     llm.Usage{CachedInputTokens: textutil.Value(512)},
-		}}}), llm.RetryModeOrdinary, seedRequest, llm.StreamCallbacks{}, nil)
+		}}}), seedRequest, llm.StreamCallbacks{}, nil)
 		return err
 	}); err != nil {
 		t.Fatalf("seed cache lineage: %v", err)

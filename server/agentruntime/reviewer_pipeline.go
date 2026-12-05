@@ -133,9 +133,8 @@ func (r *defaultReviewerPipeline) runPrepared(ctx context.Context, prepared prep
 			ctx,
 			attempt.client,
 			attempt.request,
-			llm.RetryModeOrdinary,
+			modelRequestRetriesAllowed,
 			llm.StreamCallbacks{},
-			nil,
 			nil,
 			nil,
 		)

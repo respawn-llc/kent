@@ -37,14 +37,3 @@ func (e *Engine) publishProviderTurnStateDiagnostics(
 		published[category] = struct{}{}
 	}
 }
-
-func (e *Engine) publishProviderOverloadPolling(stepID string, active bool) {
-	if err := e.steer(stepID, steerProviderOverloadPollingIntent(active)); err != nil {
-		slog.Error(
-			"publish provider overload polling activity",
-			"step_id", stepID,
-			"active", active,
-			"error", err,
-		)
-	}
-}

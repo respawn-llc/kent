@@ -35,13 +35,7 @@ export function TranscriptThinkingStatus({
           />
           <AnimatedText
             className="line-clamp-2 min-w-0 [overflow-wrap:anywhere]"
-            text={
-              presentation.reason === "provider_overload_polling"
-                ? t("chatTranscript.provider-overload")
-                : presentation.kind === "text"
-                  ? presentation.text
-                  : t(`chatTranscript.${presentation.kind}`)
-            }
+            text={presentation.kind === "text" ? presentation.text : t(`chatTranscript.${presentation.kind}`)}
           />
         </motion.div>
       )}

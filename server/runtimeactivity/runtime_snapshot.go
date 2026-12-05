@@ -14,7 +14,6 @@ func ActiveStepFromRuntimeSnapshot(snapshot *runtime.RunSnapshot) *ActiveStepSna
 	return &ActiveStepSnapshot{
 		StepID:     snapshot.StepID,
 		ActiveKind: MustClientActiveKindFromRuntime(snapshot.ActiveKind),
-		Reason:     MustClientActiveStepReason(snapshot.ProviderOverloadReason),
 	}
 }
 
@@ -61,17 +60,4 @@ func MustClientActiveKindFromRuntime(kind runtime.ActiveKind) runtimepb.Activity
 		panic(err)
 	}
 	return mapped
-}
-
-func MustClientActiveStepReason(reason *runtime.ActiveStepReason) *runtimepb.ActiveStepReason {
-	if reason == nil {
-		return nil
-	}
-	switch *reason {
-	case runtime.ActiveStepReasonModelProviderOverloadPolling:
-		mapped := runtimepb.ActiveStepReason_RUNTIME_ACTIVE_STEP_REASON_MODEL_PROVIDER_OVERLOAD_POLLING
-		return &mapped
-	default:
-		panic(fmt.Sprintf("unmapped runtime active step reason %d", *reason))
-	}
 }

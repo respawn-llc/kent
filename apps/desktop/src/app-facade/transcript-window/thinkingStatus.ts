@@ -16,19 +16,16 @@ function mainStatus(
   step: NonNullable<RuntimeActivity["ActiveStep"]>,
   latest: Hydration["ActiveThinkingStatus"],
 ): ThinkingStatusPresentation {
-  const presentation: ThinkingStatusPresentation = (() => {
-    switch (step.ActiveKind) {
-      case "user_turn":
-      case "workflow_turn":
-      case "goal_loop":
-        return latest?.StepID === step.StepID ? { kind: "text", text: latest.Text } : { kind: "working" };
-      case "compaction":
-        return { kind: "compacting" };
-      case "user_shell":
-      case "background":
-      case "runtime_maintenance":
-        return { kind: "running" };
-    }
-  })();
-  return step.Reason === undefined ? presentation : { ...presentation, reason: step.Reason };
+  switch (step.ActiveKind) {
+    case "user_turn":
+    case "workflow_turn":
+    case "goal_loop":
+      return latest?.StepID === step.StepID ? { kind: "text", text: latest.Text } : { kind: "working" };
+    case "compaction":
+      return { kind: "compacting" };
+    case "user_shell":
+    case "background":
+    case "runtime_maintenance":
+      return { kind: "running" };
+  }
 }

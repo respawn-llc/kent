@@ -172,23 +172,15 @@ func (e *Engine) ActiveStepSnapshot() *RunSnapshot {
 	if snapshot == nil {
 		return nil
 	}
-	projected := snapshot
 	stepID, activeKind, active := e.compactionRuntimeState().ActiveKindSnapshot()
-	if active {
-		compaction := *projected
-		compaction.StepID = stepID
-		compaction.ActiveKind = activeKind
-		compaction.GoalLoop = false
-		projected = &compaction
+	if !active {
+		return snapshot
 	}
-	if pollingStep, present := e.compactionRuntimeState().ProviderOverloadPollingStep(); present &&
-		pollingStep.String() == projected.StepID {
-		withReason := *projected
-		reason := ActiveStepReasonModelProviderOverloadPolling
-		withReason.ProviderOverloadReason = &reason
-		projected = &withReason
-	}
-	return projected
+	projected := *snapshot
+	projected.StepID = stepID
+	projected.ActiveKind = activeKind
+	projected.GoalLoop = false
+	return &projected
 }
 
 var ErrActiveStepInactive = errors.New("originating model step is no longer active")

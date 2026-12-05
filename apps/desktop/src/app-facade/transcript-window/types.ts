@@ -73,12 +73,9 @@ export type TranscriptWindowSnapshot = Readonly<{
   newer: TranscriptBoundary;
   opening: Readonly<{ kind: "loading" | "ready" | "disposed" }> | Readonly<{ kind: "error"; error: Error }>;
 }>;
-type ActiveStepReason = NonNullable<NonNullable<RuntimeActivity["ActiveStep"]>["Reason"]>;
-export type ThinkingStatusPresentation = (
+export type ThinkingStatusPresentation =
   | Readonly<{ kind: "working" | "compacting" | "running" | "reviewing" }>
-  | Readonly<{ kind: "text"; text: string }>
-) &
-  Readonly<{ reason?: ActiveStepReason }>;
+  | Readonly<{ kind: "text"; text: string }>;
 export type TranscriptWindowEffect =
   | Readonly<{ kind: "hydration-replaced" }>
   | Readonly<{ kind: "compaction-appended" }>

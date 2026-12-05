@@ -22,7 +22,6 @@ export function chatRuntimeActivity(input: ChatActivityFacts): ChatRuntimeActivi
         : {
             stepID: input.ActiveStep.StepID,
             activeKind: input.ActiveStep.ActiveKind,
-            ...(input.ActiveStep.Reason === undefined ? {} : { reason: input.ActiveStep.Reason }),
           },
     reviewer: input.Reviewer,
     queueAccepting: input.QueueAccepting,

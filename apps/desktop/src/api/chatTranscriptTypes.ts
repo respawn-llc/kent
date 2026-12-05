@@ -28,11 +28,10 @@ export type ChatActiveKind =
   | "user_shell"
   | "background"
   | "runtime_maintenance";
-export type ChatActiveStepReason = "provider_overload_polling";
 export type ChatActivityFacts = Readonly<{
   State:
     "unavailable" | "registered_idle" | "starting" | "running" | "awaiting_prompt" | "draining" | "closing";
-  ActiveStep: Readonly<{ StepID: string; ActiveKind: ChatActiveKind; Reason?: ChatActiveStepReason }> | null;
+  ActiveStep: Readonly<{ StepID: string; ActiveKind: ChatActiveKind }> | null;
   Reviewer: "inactive" | "invoking" | "addressing_feedback";
   QueueAccepting: boolean;
   DiagnosticRecovery: boolean;

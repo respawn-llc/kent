@@ -113,8 +113,8 @@ func TestModelActivityIncludesSilentResponsesAndExcludesFailures(t *testing.T) {
 			stepID := runtimeTestStepID(test.name)
 			restore := setTestActiveStep(engine, stepID)
 			defer restore()
-			_, err := engine.generateWithRetryMode(t.Context(), stepID, engine.connectionSnapshot().client,
-				llm.RetryModeSingleAttempt, llm.Request{Model: "gpt-6-sol"}, llm.StreamCallbacks{}, nil)
+			_, err := engine.generateWithRetryPolicy(t.Context(), stepID, engine.connectionSnapshot().client,
+				llm.Request{Model: "gpt-6-sol"}, modelRequestSingleAttempt, llm.StreamCallbacks{}, nil)
 			if (err != nil) != (test.err != nil) {
 				t.Fatalf("generation error = %v", err)
 			}
