@@ -37,6 +37,13 @@ For build and module decisions, see [Mobile architecture](../mobile-architecture
 - When a vertical hinge separates the two panes, the app must place one pane on each side.
 - When the layout narrows to one pane with a secondary destination open, the app must show that destination full screen. Back must close it and reveal the destination that was on the primary pane.
 
+## Appearance settings
+
+- Appearance must offer System, Light, and Dark. Clock format must offer System, 12-hour, and 24-hour. Both preferences must default to System and follow device changes until the user selects an override.
+- Kent must use its brand colors by default. On platforms that supply device colors, Appearance must offer an opt-in switch for them.
+- Changes must apply across open destinations without a restart and survive an app restart. The mobile UI must use English.
+- Both platforms must use Material 3 Expressive styling and motion. Headings above H3 must use Montserrat Alternates. H3, subheadings, body text, and overlines must use Nunito. Code must use Monaspace Neon.
+
 ## Inbox
 
 - Inbox must list Task-scoped attention. Selecting an item must open Task Detail to view the Task, answer a Question, or respond to an Approval.
