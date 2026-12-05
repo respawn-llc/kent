@@ -2,6 +2,7 @@ package llm
 
 import (
 	"encoding/json"
+	"net/http"
 	"strings"
 
 	"core/shared/config"
@@ -10,67 +11,62 @@ import (
 
 func newGrokErrorReducer(providerID string) ProviderErrorReducer {
 	return responsesErrorReducer{
-		providerID: providerID, decode: decodeGrokErrorPayload,
-		classify: func(status *int, code, typ string) UnifiedErrorCode {
-			category := classifyGrokError(status, code, typ)
-			if category == UnifiedErrorCodeUnknown && status != nil && *status == 402 {
+		providerID:     providerID,
+		adaptPayload:   adaptGrokErrorPayload,
+		honorRetryVeto: providerID == string(config.ConnectionGrokCLIProxy),
+		classify: func(evidence ProviderErrorEvidence) UnifiedErrorCode {
+			category := classifyGrokError(evidence.StatusCode, responsesErrorCodeText(evidence.Code), evidence.ProviderType)
+			if category != UnifiedErrorCodeUnknown {
+				return category
+			}
+			if evidence.StatusCode != nil && *evidence.StatusCode == http.StatusPaymentRequired {
 				if providerID == string(config.ConnectionGrokCLIProxy) {
 					return UnifiedErrorCodeUsageExhausted
 				}
 				return llmerrors.UnifiedErrorCodeEntitlement
 			}
-			return category
+			if evidence.Source == ProviderErrorSourceHTTPResponse {
+				if evidence.StatusCode != nil && *evidence.StatusCode == grokOverloadedStatus {
+					return UnifiedErrorCodeProviderOverload
+				}
+				return UnifiedErrorCodeUnknown
+			}
+			if evidence.Source != ProviderErrorSourceStreamEvent || providerID != string(config.ConnectionGrokCLIProxy) {
+				return UnifiedErrorCodeUnknown
+			}
+			if isGrokCLIProxyOverloadEvidence(evidence) {
+				return UnifiedErrorCodeProviderOverload
+			}
+			return UnifiedErrorCodeUnknown
 		},
 	}
 }
 
-func decodeGrokErrorPayload(data []byte) (responsesErrorPayload, bool) {
-	if payload, ok := decodeResponsesErrorPayload(data); ok {
-		return grokWKEPayload(payload), true
-	}
-	var envelope struct {
-		Type     string          `json:"type"`
-		Code     json.RawMessage `json:"code"`
-		Message  string          `json:"message"`
-		Error    json.RawMessage `json:"error"`
-		Response json.RawMessage `json:"response"`
-	}
-	if err := json.Unmarshal(data, &envelope); err != nil {
-		return responsesErrorPayload{}, false
-	}
-	if len(envelope.Response) != 0 {
-		return decodeGrokErrorPayload(envelope.Response)
-	}
-	var code string
-	if len(envelope.Code) != 0 {
-		var numeric json.Number
-		if err := json.Unmarshal(envelope.Code, &numeric); err != nil {
-			if err := json.Unmarshal(envelope.Code, &code); err != nil {
-				return responsesErrorPayload{}, false
-			}
-		}
-	}
-	if len(envelope.Error) != 0 {
-		if payload, ok := decodeGrokErrorPayload(envelope.Error); ok {
-			return payload, true
-		}
-		var message string
-		if err := json.Unmarshal(envelope.Error, &message); err == nil {
-			return grokWKEPayload(responsesErrorPayload{Type: envelope.Type, Code: code, Message: message}), true
-		}
-	}
-	if code != "" || envelope.Message != "" {
-		return grokWKEPayload(responsesErrorPayload{Type: envelope.Type, Code: code, Message: envelope.Message}), true
-	}
-	return responsesErrorPayload{}, false
+const grokOverloadedStatus = 529
+
+func isGrokPollableOverloadType(providerType string) bool {
+	return providerType == "overloaded_error" || providerType == "service_unavailable_error"
 }
 
-func grokWKEPayload(payload responsesErrorPayload) responsesErrorPayload {
-	var numeric json.Number
-	if json.Unmarshal([]byte(payload.Code), &numeric) == nil {
-		payload.Code = ""
+func isGrokCLIProxyOverloadEvidence(evidence ProviderErrorEvidence) bool {
+	if evidence.EnvelopeOrigin == ProviderErrorEnvelopeOriginError {
+		return isGrokPollableOverloadType(evidence.ProviderType)
 	}
-	if payload.Code != "" {
+	return evidence.EnvelopeOrigin == ProviderErrorEnvelopeOriginFlatError &&
+		responsesErrorCodeIsString(evidence.Code) &&
+		isGrokPollableOverloadType(evidence.Code.Text)
+}
+
+func adaptGrokErrorPayload(payload responsesErrorPayload) responsesErrorPayload {
+	if payload.Origin == ProviderErrorEnvelopeOriginTopLevel && payload.flatError != nil {
+		payload.Message = *payload.flatError
+		payload.Origin = ProviderErrorEnvelopeOriginFlatError
+	}
+	if grokCodeIsNumeric(payload.Code) {
+		payload.Code = nil
+	}
+	if payload.Code != nil &&
+		!(payload.Code.Kind == ProviderErrorCodeKindString && strings.TrimSpace(payload.Code.Text) == "") {
 		return payload
 	}
 	_, rest, present := strings.Cut(payload.Message, "[WKE=")
@@ -79,9 +75,31 @@ func grokWKEPayload(payload responsesErrorPayload) responsesErrorPayload {
 	}
 	tag, _, closed := strings.Cut(rest, "]")
 	if closed && tag == "personal-team-blocked:spending-limit" {
-		payload.Code = tag
+		payload.Code = &ProviderErrorCode{Kind: ProviderErrorCodeKindString, Text: tag}
 	}
 	return payload
+}
+
+func grokCodeIsNumeric(code *ProviderErrorCode) bool {
+	if code == nil {
+		return false
+	}
+	if code.Kind == ProviderErrorCodeKindNumber {
+		return true
+	}
+	if code.Kind != ProviderErrorCodeKindString {
+		return false
+	}
+	trimmed := strings.TrimSpace(code.Text)
+	return isJSONNumberText(trimmed)
+}
+
+func isJSONNumberText(value string) bool {
+	value = strings.TrimSpace(value)
+	if value == "" || value[0] != '-' && (value[0] < '0' || value[0] > '9') {
+		return false
+	}
+	return json.Valid([]byte(value))
 }
 
 func classifyGrokError(status *int, code, providerType string) UnifiedErrorCode {

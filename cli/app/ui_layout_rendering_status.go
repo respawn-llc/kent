@@ -7,6 +7,7 @@ import (
 
 	"core/cli/tui"
 	"core/server/llm"
+	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	"core/shared/textutil"
 	sharedtheme "core/shared/theme"
 
@@ -270,6 +271,11 @@ func (l uiViewLayout) renderStatusNotice(available int) string {
 func (l uiViewLayout) renderReasoningStatus(available int) string {
 	if available <= 0 {
 		return ""
+	}
+	if l.model.runtimeActivityProjection.GetActiveStep().GetReason() ==
+		runtimepb.ActiveStepReason_RUNTIME_ACTIVE_STEP_REASON_MODEL_PROVIDER_OVERLOAD_POLLING {
+		text := truncateQueuedMessageLine("Provider overloaded; retrying", available)
+		return statusNoticeStyle(l.model.theme, uiStatusNoticeInfo).Render(text)
 	}
 	if text := strings.TrimSpace(l.model.reasoningStatusHeader); text != "" {
 		text = truncateQueuedMessageLine(text, available)

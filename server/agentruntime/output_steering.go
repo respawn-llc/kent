@@ -50,6 +50,7 @@ type steeringItem struct {
 	missingToolOutputRepair     *steeringMissingToolOutputRepair
 	modelInput                  *steeringPreparedModelInput
 	compactionActivity          *steeringCompactionActivity
+	providerOverloadPolling     *steeringProviderOverloadPolling
 	agentActivity               *time.Time
 	event                       *Event
 	connectionReplacement       *config.ConnectionReplacement
@@ -213,6 +214,10 @@ type steeringCompactionActivity struct {
 	mode       string
 	count      int
 	activeKind ActiveKind
+}
+
+type steeringProviderOverloadPolling struct {
+	active bool
 }
 
 type steeringMessageEventPolicy uint8
@@ -380,6 +385,15 @@ func steerCompactionActivityIntent(
 			mode:       strings.TrimSpace(mode),
 			count:      count,
 			activeKind: activeKind,
+		}}},
+	}
+}
+
+func steerProviderOverloadPollingIntent(active bool) steeringIntent {
+	return steeringIntent{
+		priority: steeringPriorityRuntimeEvent,
+		items: []steeringItem{{providerOverloadPolling: &steeringProviderOverloadPolling{
+			active: active,
 		}}},
 	}
 }
@@ -770,6 +784,17 @@ func (e *Engine) applySteeringItem(provenance steeringProvenance, item steeringI
 			e.compactionRuntimeState().SetActive(stepID, activity.mode, activity.count, activity.activeKind)
 		} else {
 			e.compactionRuntimeState().ClearActive(stepID)
+		}
+		return e.emitRaw(Event{Kind: EventRuntimeActivityChanged})
+	}
+	if item.providerOverloadPolling != nil {
+		if provenance.exactStep == nil {
+			return errors.New("provider overload polling requires exact Step provenance")
+		}
+		if item.providerOverloadPolling.active {
+			e.compactionRuntimeState().SetProviderOverloadPolling(*provenance.exactStep)
+		} else {
+			e.compactionRuntimeState().ClearProviderOverloadPolling(*provenance.exactStep)
 		}
 		return e.emitRaw(Event{Kind: EventRuntimeActivityChanged})
 	}

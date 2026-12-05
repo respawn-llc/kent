@@ -283,6 +283,7 @@ func (s *defaultStepExecutor) runStepLoopWithOptions(ctx context.Context, stepID
 		candidate, err := e.generateWithMissingToolOutputRepair(
 			ctx,
 			stepID,
+			llm.RetryModeOverloadPolling,
 			func() (llm.Request, error) {
 				request, err := s.buildActiveTurnRequestAtBoundary(ctx, stepID, options, &mismatchWarningCommitted)
 				if err == nil {

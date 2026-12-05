@@ -510,7 +510,8 @@ func TestResponsesSocketErrorsRetainProviderFactsWithoutHandshakeStatus(t *testi
 		{name: "rate limit", event: `{"type":"error","status":429,"error":{"code":"rate_limit_exceeded","type":"rate_limit","message":"retry later"}}`, code: UnifiedErrorCodeUnknown, status: textutil.Value(429), providerCode: "rate_limit_exceeded"},
 		{name: "quota", event: `{"type":"error","error":{"code":"insufficient_quota","type":"allowance","message":"unavailable"}}`, code: UnifiedErrorCodeUsageExhausted, providerCode: "insufficient_quota", nonRetriable: true},
 		{name: "failed", event: `{"type":"response.failed","response":{"id":"failed","error":{"code":"server_is_overloaded","message":"busy"}}}`, code: UnifiedErrorCodeProviderOverload, providerCode: "server_is_overloaded"},
-		{name: "incomplete", event: `{"type":"response.incomplete","response":{"id":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}`, code: UnifiedErrorCodeUnknown, providerCode: "max_output_tokens", nonRetriable: true},
+		{name: "incomplete output limit", event: `{"type":"response.incomplete","response":{"id":"incomplete","error":null,"incomplete_details":{"reason":"max_output_tokens"}}}`, code: UnifiedErrorCodeUnknown, providerCode: "max_output_tokens", nonRetriable: true},
+		{name: "incomplete message limit", event: `{"type":"response.incomplete","response":{"id":"incomplete","error":null,"incomplete_details":{"reason":"max_messages"}}}`, code: UnifiedErrorCodeUnknown, providerCode: "max_messages"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -573,6 +574,54 @@ func TestResponsesOpeningRetainsRejectedUpgradeFacts(t *testing.T) {
 		*failure.StatusCode != http.StatusTooManyRequests || failure.ProviderRequestID == nil ||
 		*failure.ProviderRequestID != "rejected-request" || failure.ProviderCode != "insufficient_quota" {
 		t.Fatalf("rejected upgrade lost provider facts: %v", err)
+	}
+}
+
+func TestResponsesOpeningRetainsOverloadRetryAfter(t *testing.T) {
+	start := time.Now()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "120")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, `{"error":{"code":"server_is_overloaded","message":"capacity unavailable"}}`)
+	}))
+	defer server.Close()
+
+	transport := newCanonicalOAuthTestTransport(t, server)
+	_, err := transport.Generate(t.Context(), testCodexResponsesRequest(newTestCodexDispatch(t)), StreamCallbacks{})
+	var providerErr *ProviderAPIError
+	if !errors.As(err, &providerErr) {
+		t.Fatalf("error = %v, want ProviderAPIError", err)
+	}
+	minimum := start.Add(2 * time.Minute)
+	if providerErr.Code != UnifiedErrorCodeProviderOverload ||
+		providerErr.RetryNotBefore == nil ||
+		providerErr.RetryNotBefore.Before(minimum) ||
+		providerErr.RetryNotBefore.After(minimum.Add(time.Second)) {
+		t.Fatalf("provider error = %+v, want overload retry-not-before near %s", providerErr, minimum)
+	}
+}
+
+func TestCodexWebsocketErrorWithoutTypeRetainsRetryAfter(t *testing.T) {
+	start := time.Now()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serveResponsesTestWebsocket(t, w, r, func(json.RawMessage) []string {
+			return []string{`{"error":{"code":"server_is_overloaded","headers":{"Retry-After":"120"},"message":"capacity unavailable"}}`}
+		})
+	}))
+	defer server.Close()
+
+	transport := newCanonicalOAuthTestTransport(t, server)
+	_, err := transport.Generate(t.Context(), testCodexResponsesRequest(newTestCodexDispatch(t)), StreamCallbacks{})
+	var providerErr *ProviderAPIError
+	if !errors.As(err, &providerErr) ||
+		providerErr.Code != UnifiedErrorCodeProviderOverload ||
+		providerErr.RetryNotBefore == nil {
+		t.Fatalf("provider error = %+v, want overload with retry-not-before", providerErr)
+	}
+	minimum := start.Add(120 * time.Second)
+	if providerErr.RetryNotBefore.Before(minimum) ||
+		providerErr.RetryNotBefore.After(minimum.Add(time.Second)) {
+		t.Fatalf("retry-not-before = %s, want at least %s", providerErr.RetryNotBefore, minimum)
 	}
 }
 

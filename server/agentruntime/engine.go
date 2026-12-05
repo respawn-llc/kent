@@ -1113,17 +1113,17 @@ func (e *Engine) ensureLocked() (session.LockedContract, error) {
 // each iteration so the retry observes the appended synthetic outputs. When the
 // 400 is unrelated to missing outputs (nothing to repair), the original error is
 // returned unchanged.
-func (e *Engine) generateWithMissingToolOutputRepair(ctx context.Context, stepID string, rebuild func() (llm.Request, error), callbacks llm.StreamCallbacks, onAttemptReset func()) (successfulRequestCandidate, error) {
+func (e *Engine) generateWithMissingToolOutputRepair(ctx context.Context, stepID string, retryMode llm.RetryMode, rebuild func() (llm.Request, error), callbacks llm.StreamCallbacks, onAttemptReset func()) (successfulRequestCandidate, error) {
 	return withConnectionFallback(ctx,
 		func(ctx context.Context, selection ConnectionSelectionRequest) (*connectionBundle, error) {
 			return e.selectConnection(ctx, stepID, selection)
 		},
 		func(connection *connectionBundle) (successfulRequestCandidate, error) {
-			return e.generateRepairAttempt(ctx, stepID, connection, rebuild, callbacks, onAttemptReset)
+			return e.generateRepairAttempt(ctx, stepID, connection, retryMode, rebuild, callbacks, onAttemptReset)
 		})
 }
 
-func (e *Engine) generateRepairAttempt(ctx context.Context, stepID string, connection *connectionBundle, rebuild func() (llm.Request, error), callbacks llm.StreamCallbacks, onAttemptReset func()) (successfulRequestCandidate, error) {
+func (e *Engine) generateRepairAttempt(ctx context.Context, stepID string, connection *connectionBundle, retryMode llm.RetryMode, rebuild func() (llm.Request, error), callbacks llm.StreamCallbacks, onAttemptReset func()) (successfulRequestCandidate, error) {
 	for {
 		req, err := rebuild()
 		if err != nil {
@@ -1159,7 +1159,7 @@ func (e *Engine) generateRepairAttempt(ctx context.Context, stepID string, conne
 				callbacks.OnOutputItem(item)
 			}
 		}
-		candidate, err := e.generateWithRetryClient(ctx, stepID, connection.client, req, wrapped, onAttemptReset)
+		candidate, err := e.generateWithRetryMode(ctx, stepID, connection.client, retryMode, req, wrapped, onAttemptReset)
 		if err == nil {
 			return candidate, nil
 		}
@@ -1182,11 +1182,7 @@ func (e *Engine) generateRepairAttempt(ctx context.Context, stepID string, conne
 	}
 }
 
-func (e *Engine) generateWithRetryClient(ctx context.Context, stepID string, client *observedModelClient, req llm.Request, callbacks llm.StreamCallbacks, onAttemptReset func()) (successfulRequestCandidate, error) {
-	return e.generateWithRetryPolicy(ctx, stepID, client, req, modelRequestRetriesAllowed, callbacks, onAttemptReset)
-}
-
-func (e *Engine) generateWithRetryPolicy(ctx context.Context, stepID string, client *observedModelClient, req llm.Request, retryPolicy modelRequestRetryPolicy, callbacks llm.StreamCallbacks, onAttemptReset func()) (successfulRequestCandidate, error) {
+func (e *Engine) generateWithRetryMode(ctx context.Context, stepID string, client *observedModelClient, retryMode llm.RetryMode, req llm.Request, callbacks llm.StreamCallbacks, onAttemptReset func()) (successfulRequestCandidate, error) {
 	estimator := e.connectionSnapshot().estimator
 	observed, err := e.prepareCacheObservedRequest(
 		ctx,
@@ -1199,24 +1195,43 @@ func (e *Engine) generateWithRetryPolicy(ctx context.Context, stepID string, cli
 	if err != nil {
 		return successfulRequestCandidate{}, err
 	}
-	resp, err := e.generateObservedWithRetry(ctx, stepID, client, observed, retryPolicy, callbacks, onAttemptReset)
+	resp, err := e.generateObservedWithRetry(
+		ctx,
+		stepID,
+		client,
+		observed,
+		retryMode,
+		callbacks,
+		onAttemptReset,
+	)
 	if err != nil {
 		return successfulRequestCandidate{}, err
 	}
 	return newSuccessfulRequestCandidate(estimator, observed.request, resp), nil
 }
 
-func (e *Engine) generateObservedWithRetry(ctx context.Context, stepID string, client *observedModelClient, observed cacheObservedRequest, retryPolicy modelRequestRetryPolicy, callbacks llm.StreamCallbacks, onAttemptReset func()) (llm.Response, error) {
+func (e *Engine) generateObservedWithRetry(
+	ctx context.Context,
+	stepID string,
+	client *observedModelClient,
+	observed cacheObservedRequest,
+	retryMode llm.RetryMode,
+	callbacks llm.StreamCallbacks,
+	onAttemptReset func(),
+) (llm.Response, error) {
 	publishedProviderDiagnostics := make(map[llm.CodexTurnStateDiagnosticCategory]struct{}, 2)
 	response, err := generateWithRetryClient(
 		ctx,
 		client,
 		observed,
-		retryPolicy,
+		retryMode,
 		callbacks,
 		onAttemptReset,
 		func() {
 			e.publishProviderTurnStateDiagnostics(stepID, observed.request.CodexDispatch, publishedProviderDiagnostics)
+		},
+		func(active bool) {
+			e.publishProviderOverloadPolling(stepID, active)
 		},
 	)
 	if err == nil && ctx.Err() == nil {
@@ -1229,20 +1244,20 @@ func generateWithRetryClient(
 	ctx context.Context,
 	client *observedModelClient,
 	observed cacheObservedRequest,
-	retryPolicy modelRequestRetryPolicy,
+	retryMode llm.RetryMode,
 	callbacks llm.StreamCallbacks,
 	onAttemptReset func(),
 	onAttemptFinished func(),
+	onOverloadPolling func(bool),
 ) (llm.Response, error) {
 	return llm.GenerateWithRetry(ctx,
 		func(ctx context.Context, callbacks llm.StreamCallbacks, finished func()) (llm.Response, error) {
 			return client.generateObserved(ctx, observed, callbacks, finished)
 		},
 		llm.GenerationRetryOptions{
-			Schedule: llm.GenerationRetrySchedule{
-				Failures: retryPolicy.delays(generateRetryDelays), StreamStalls: retryPolicy.delays(idleStallRetryDelays),
-			},
-			SingleAttempt: retryPolicy == modelRequestSingleAttempt,
+			Mode:              retryMode,
+			Schedule:          llm.GenerationRetrySchedule{Failures: generateRetryDelays, StreamStalls: idleStallRetryDelays},
+			OnOverloadPolling: onOverloadPolling,
 			NonRetryable: func(err error) bool {
 				var observationErr *cacheObservationDispatchError
 				return errors.As(err, &observationErr)

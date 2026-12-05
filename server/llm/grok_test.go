@@ -89,6 +89,37 @@ func TestGrokFailedStreamRetainsEmittedTraceAndTypedFailure(t *testing.T) {
 	}
 }
 
+func TestGrokCLIProxyClassifiesFlatOverloadThroughSSE(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "event: error\ndata: {\"code\":\"overloaded_error\",\"error\":\"Service overloaded\"}\n\n")
+	}))
+	defer server.Close()
+	selected, err := ResolveConnectionVariant(config.ProviderConnection{Protocol: config.ConnectionGrokCLIProxy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider, err := NewProviderClient(ProviderClientOptions{
+		Registration: selected, Auth: oauthStaticAuth{},
+		HTTPClient: newRewritingHTTPClient(t, server), ContextWindowTokens: 256_000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = provider.Generate(t.Context(), Request{
+		Model: "grok-4.7", SessionID: textutil.Value("fixture"),
+		ToolChoiceMode: ToolChoiceModeAutomatic, ReasoningEffort: "high",
+	}, StreamCallbacks{})
+	var providerErr *ProviderAPIError
+	if !errors.As(err, &providerErr) || providerErr.Code != UnifiedErrorCodeProviderOverload {
+		t.Fatalf("stream error = %+v, want documented flat proxy overload", err)
+	}
+	if providerErr.ProviderCode != "overloaded_error" || providerErr.ProviderType != "" {
+		t.Fatalf("stream error = %+v, want the flat code without a synthesized type", providerErr)
+	}
+}
+
 func TestGrokToolContinuationKeepsOpaqueItemsAndReasoning(t *testing.T) {
 	const trace = "**provider heading**\n\n  exact provider trace \r\n"
 	encodedTrace, _ := json.Marshal(trace)

@@ -162,5 +162,8 @@ func (s *Service) generate(ctx, lifetimeContext context.Context, target llm.Nano
 			response, err := client.Generate(ctx, request, callbacks)
 			finished()
 			return response, err
-		}, llm.GenerationRetryOptions{Schedule: llm.DefaultGenerationRetrySchedule()})
+		}, llm.GenerationRetryOptions{
+			Mode:     llm.RetryModeOrdinary,
+			Schedule: llm.DefaultGenerationRetrySchedule(),
+		})
 }

@@ -72,6 +72,11 @@ enum ActivityActiveKind {
   RUNTIME_ACTIVITY_ACTIVE_KIND_RUNTIME_MAINTENANCE = 8;
 }
 
+enum ActiveStepReason {
+  RUNTIME_ACTIVE_STEP_REASON_UNSPECIFIED = 0;
+  RUNTIME_ACTIVE_STEP_REASON_MODEL_PROVIDER_OVERLOAD_POLLING = 1;
+}
+
 enum ReviewerActivity {
   REVIEWER_ACTIVITY_UNSPECIFIED = 0;
   REVIEWER_ACTIVITY_INACTIVE = 1;
@@ -104,6 +109,10 @@ message ActiveStep {
     (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
   ];
   ActivityActiveKind active_kind = 3 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  optional ActiveStepReason reason = 4 [(buf.validate.field).enum = {
     defined_only: true
     not_in: [0]
   }];

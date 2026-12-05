@@ -9,7 +9,6 @@ import (
 	"core/server/llm"
 	"core/server/tools"
 	"core/shared/modelcontract"
-	"core/shared/rpcwire"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 	"core/shared/transcriptmodel"
@@ -22,8 +21,8 @@ var (
 	errLocalCompactionToolCallEmptyID = errors.New("local compaction summary attempted tool call with empty id")
 )
 
-func (e *Engine) compactRemote(ctx context.Context, stepID string, input []llm.ResponseItem, instructions string, dispatchFactory dispatchRequestFactory, retryPolicy modelRequestRetryPolicy) (compactionResult, []llm.ResponseItem, error) {
-	resp, sentInput, repairStats, err := e.compactWithContextRepairRetry(ctx, stepID, input, instructions, dispatchFactory, retryPolicy)
+func (e *Engine) compactRemote(ctx context.Context, stepID string, input []llm.ResponseItem, instructions string, dispatchFactory dispatchRequestFactory, retryMode llm.RetryMode) (compactionResult, []llm.ResponseItem, error) {
+	resp, sentInput, repairStats, err := e.compactWithContextRepairRetry(ctx, stepID, input, instructions, dispatchFactory, retryMode)
 	if err != nil {
 		return compactionResult{overflowRepair: repairStats}, sentInput, err
 	}
@@ -51,7 +50,7 @@ func (e *Engine) compactWithContextRepairRetry(
 	input []llm.ResponseItem,
 	instructions string,
 	dispatchFactory dispatchRequestFactory,
-	retryPolicy modelRequestRetryPolicy,
+	retryMode llm.RetryMode,
 ) (llm.CompactionResponse, []llm.ResponseItem, compactionOverflowRepairStats, error) {
 	currentInput := llm.CloneResponseItems(input)
 	repairStats := compactionOverflowRepairStats{}
@@ -73,7 +72,7 @@ func (e *Engine) compactWithContextRepairRetry(
 				if err != nil {
 					return llm.CompactionResponse{}, err
 				}
-				return e.compactWithRetry(ctx, stepID, connection.client, req, retryPolicy)
+				return e.compactWithRetry(ctx, stepID, connection.client, req, retryMode)
 			})
 	}
 
@@ -131,7 +130,7 @@ func (e *Engine) compactWithContextRepairRetry(
 	return llm.CompactionResponse{}, nil, repairStats, errors.New("compaction context repair retry exhausted")
 }
 
-func (e *Engine) compactWithRetry(ctx context.Context, stepID string, client *observedModelClient, request llm.CompactionRequest, retryPolicy modelRequestRetryPolicy) (llm.CompactionResponse, error) {
+func (e *Engine) compactWithRetry(ctx context.Context, stepID string, client *observedModelClient, request llm.CompactionRequest, retryMode llm.RetryMode) (llm.CompactionResponse, error) {
 	observed, err := e.prepareCacheObservedRequest(
 		ctx,
 		stepID,
@@ -144,41 +143,29 @@ func (e *Engine) compactWithRetry(ctx context.Context, stepID string, client *ob
 		return llm.CompactionResponse{}, err
 	}
 
-	delays := retryPolicy.delays(compactionRetryDelays)
-	var lastErr error
 	publishedProviderDiagnostics := make(map[llm.CodexTurnStateDiagnosticCategory]struct{}, 2)
-	for i := 0; i <= len(delays); i++ {
-		resp, err := client.compactObserved(ctx, observed, func() {
-			e.publishProviderTurnStateDiagnostics(stepID, observed.request.CodexDispatch, publishedProviderDiagnostics)
-		})
-		if err != nil && ctx.Err() != nil {
-			return llm.CompactionResponse{}, ctx.Err()
-		}
-		if err == nil {
-			if ctx.Err() == nil {
-				e.recordAgentActivity(stepID, e.transcriptRuntimeState().now())
-			}
-			return resp, nil
-		}
-		var observationErr *cacheObservationDispatchError
-		if errors.As(err, &observationErr) {
-			return llm.CompactionResponse{}, err
-		}
-		if llm.IsNonRetriableModelError(err) || llm.IsContextLengthOverflowError(err) {
-			return llm.CompactionResponse{}, err
-		}
-		lastErr = err
-		if i == len(delays) {
-			if retryPolicy == modelRequestSingleAttempt {
-				return llm.CompactionResponse{}, err
-			}
-			break
-		}
-		if err := rpcwire.WaitForRetry(ctx, delays[i]); err != nil {
-			return llm.CompactionResponse{}, err
-		}
+	resp, err := llm.CompactWithRetry(ctx,
+		func(ctx context.Context) (llm.CompactionResponse, error) {
+			return client.compactObserved(ctx, observed, func() {
+				e.publishProviderTurnStateDiagnostics(stepID, observed.request.CodexDispatch, publishedProviderDiagnostics)
+			})
+		},
+		llm.CompactionRetryOptions{
+			Mode:          retryMode,
+			FailureDelays: compactionRetryDelays,
+			NonRetryable: func(err error) bool {
+				var observationErr *cacheObservationDispatchError
+				return errors.As(err, &observationErr)
+			},
+			OnOverloadPolling: func(active bool) {
+				e.publishProviderOverloadPolling(stepID, active)
+			},
+		},
+	)
+	if err == nil && ctx.Err() == nil {
+		e.recordAgentActivity(stepID, e.transcriptRuntimeState().now())
 	}
-	return llm.CompactionResponse{}, fmt.Errorf("compaction request failed after retries: %w", lastErr)
+	return resp, err
 }
 
 func (e *Engine) compactionRequest(ctx context.Context, input []llm.ResponseItem, instructions string) (llm.CompactionRequest, error) {
@@ -235,14 +222,14 @@ func (e *Engine) compactionRequestFromItems(ctx context.Context, items []llm.Res
 	return req, nil
 }
 
-func (e *Engine) compactLocal(ctx context.Context, stepID string, input []llm.ResponseItem, instructions string, dispatchFactory dispatchRequestFactory, retryPolicy modelRequestRetryPolicy) (compactionResult, error) {
+func (e *Engine) compactLocal(ctx context.Context, stepID string, input []llm.ResponseItem, instructions string, dispatchFactory dispatchRequestFactory, retryMode llm.RetryMode) (compactionResult, error) {
 	summary, repairStats, toolCallRejectionCount, err := e.localCompactionSummaryWithRepair(
 		ctx,
 		stepID,
 		input,
 		instructions,
 		dispatchFactory,
-		retryPolicy,
+		retryMode,
 	)
 	if err != nil {
 		return compactionResult{localToolCallRejectionCount: toolCallRejectionCount}, err
@@ -269,11 +256,11 @@ func (e *Engine) localCompactionSummary(ctx context.Context, input []llm.Respons
 	if err != nil {
 		return "", err
 	}
-	summary, _, _, err := e.localCompactionSummaryWithRepair(ctx, run.StepID, input, instructions, factory, modelRequestRetriesAllowed)
+	summary, _, _, err := e.localCompactionSummaryWithRepair(ctx, run.StepID, input, instructions, factory, llm.RetryModeOrdinary)
 	return summary, err
 }
 
-func (e *Engine) localCompactionSummaryWithRepair(ctx context.Context, stepID string, input []llm.ResponseItem, instructions string, dispatchFactory dispatchRequestFactory, retryPolicy modelRequestRetryPolicy) (string, compactionOverflowRepairStats, int, error) {
+func (e *Engine) localCompactionSummaryWithRepair(ctx context.Context, stepID string, input []llm.ResponseItem, instructions string, dispatchFactory dispatchRequestFactory, retryMode llm.RetryMode) (string, compactionOverflowRepairStats, int, error) {
 	window := llm.CloneResponseItems(input)
 	repairStats := compactionOverflowRepairStats{}
 	toolCallRejectionCount := 0
@@ -283,7 +270,7 @@ func (e *Engine) localCompactionSummaryWithRepair(ctx context.Context, stepID st
 	// window. After a collapse, output items are preserved, so a missing-output
 	// 400 is an invariant violation and panics; other 400s fall through.
 	summarize := func(w []llm.ResponseItem, canRepair bool) (string, []llm.ResponseItem, int, error) {
-		summary, rejectedToolCalls, err := e.localCompactionSummaryFromWindow(ctx, stepID, w, instructions, dispatchFactory, retryPolicy)
+		summary, rejectedToolCalls, err := e.localCompactionSummaryFromWindow(ctx, stepID, w, instructions, dispatchFactory, retryMode)
 		if !isMissingToolOutputProviderError(err, w) {
 			return summary, w, rejectedToolCalls, err
 		}
@@ -301,7 +288,7 @@ func (e *Engine) localCompactionSummaryWithRepair(ctx context.Context, stepID st
 			return summary, w, rejectedToolCalls, err
 		}
 		repairedWindow := e.transcriptRuntimeState().SnapshotItems()
-		repairedSummary, repairedRejectedToolCalls, repairedErr := e.localCompactionSummaryFromWindow(ctx, stepID, repairedWindow, instructions, dispatchFactory, retryPolicy)
+		repairedSummary, repairedRejectedToolCalls, repairedErr := e.localCompactionSummaryFromWindow(ctx, stepID, repairedWindow, instructions, dispatchFactory, retryMode)
 		return repairedSummary, repairedWindow, rejectedToolCalls + repairedRejectedToolCalls, repairedErr
 	}
 
@@ -329,7 +316,7 @@ func (e *Engine) localCompactionSummaryWithRepair(ctx context.Context, stepID st
 	return "", repairStats, toolCallRejectionCount, errors.New("local compaction context repair retry exhausted")
 }
 
-func (e *Engine) localCompactionSummaryFromWindow(ctx context.Context, stepID string, window []llm.ResponseItem, instructions string, dispatchFactory dispatchRequestFactory, retryPolicy modelRequestRetryPolicy) (string, int, error) {
+func (e *Engine) localCompactionSummaryFromWindow(ctx context.Context, stepID string, window []llm.ResponseItem, instructions string, dispatchFactory dispatchRequestFactory, retryMode llm.RetryMode) (string, int, error) {
 	items := compactionConversationWithPromptItems(window, instructions)
 	toolCallRejectionCount := 0
 	for attempt := 0; ; attempt++ {
@@ -351,7 +338,15 @@ func (e *Engine) localCompactionSummaryFromWindow(ctx context.Context, stepID st
 				if err != nil {
 					return llm.Response{}, err
 				}
-				return e.generateObservedWithRetry(ctx, stepID, connection.client, observed, retryPolicy, llm.StreamCallbacks{}, nil)
+				return e.generateObservedWithRetry(
+					ctx,
+					stepID,
+					connection.client,
+					observed,
+					retryMode,
+					llm.StreamCallbacks{},
+					nil,
+				)
 			})
 		if err != nil {
 			return "", toolCallRejectionCount, err

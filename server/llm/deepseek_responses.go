@@ -53,12 +53,20 @@ func (deepseekResponsesPolicy) configurePayload(_ responsesRequestPayloadBuilder
 
 func newDeepSeekErrorReducer(providerID string) ProviderErrorReducer {
 	return responsesErrorReducer{
-		providerID: providerID, decode: decodeResponsesErrorPayload,
-		classify: func(status *int, code, _ string) UnifiedErrorCode {
-			if status != nil && *status == http.StatusPaymentRequired {
+		providerID: providerID,
+		classify: func(evidence ProviderErrorEvidence) UnifiedErrorCode {
+			if evidence.StatusCode != nil && *evidence.StatusCode == http.StatusPaymentRequired {
 				return UnifiedErrorCodeUsageExhausted
 			}
-			return classifyResponsesErrorCode(status, code)
+			category := classifyResponsesErrorCode(evidence.StatusCode, responsesErrorCodeText(evidence.Code))
+			if category != UnifiedErrorCodeUnknown {
+				return category
+			}
+			if evidence.Source == ProviderErrorSourceHTTPResponse &&
+				evidence.StatusCode != nil && *evidence.StatusCode == http.StatusServiceUnavailable {
+				return UnifiedErrorCodeProviderOverload
+			}
+			return UnifiedErrorCodeUnknown
 		},
 	}
 }
