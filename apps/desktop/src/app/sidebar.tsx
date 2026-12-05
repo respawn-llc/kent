@@ -390,16 +390,16 @@ function useSidebarDismissalMotion({
 }> {
   const reducedMotion = useReducedMotion();
   const sidebarOffset = useMotionValue(0);
-  const gestureAnimation = useRef<AnimationPlaybackControls | null>(null);
+  const pendingSettle = useRef<PendingSidebarSettle | null>(null);
   const [gestureClosing, setGestureClosing] = useState(false);
   const handleGesture = useCallback(
     (gesture: NativeHistoryGestureProgress) => {
       if (gesture.intent.kind !== "sidebarDismissal") {
         return;
       }
-      const previousAnimation = gestureAnimation.current;
-      gestureAnimation.current = null;
-      previousAnimation?.stop();
+      const previousSettle = pendingSettle.current;
+      pendingSettle.current = null;
+      previousSettle?.animation.stop();
       if (gesture.phase === "tracking") {
         sidebarOffset.set(gesture.progress * width);
         return;
@@ -409,7 +409,7 @@ function useSidebarDismissalMotion({
           offset: sidebarOffset,
           target: 0,
           reducedMotion,
-          animationRef: gestureAnimation,
+          pendingSettle,
         });
         return;
       }
@@ -417,7 +417,7 @@ function useSidebarDismissalMotion({
         offset: sidebarOffset,
         target: width,
         reducedMotion,
-        animationRef: gestureAnimation,
+        pendingSettle,
         onSettled: () => {
           setGestureClosing(true);
           close();
@@ -428,19 +428,33 @@ function useSidebarDismissalMotion({
   );
 
   useLayoutEffect(() => {
+    if (!reducedMotion) {
+      return;
+    }
+    const settle = pendingSettle.current;
+    if (settle === null) {
+      return;
+    }
+    pendingSettle.current = null;
+    settle.animation.stop();
+    sidebarOffset.set(settle.target);
+    settle.onSettled?.();
+  }, [reducedMotion, sidebarOffset]);
+
+  useLayoutEffect(() => {
     if (phase !== "closing" || gestureClosing) {
       return;
     }
-    const animation = gestureAnimation.current;
-    gestureAnimation.current = null;
-    animation?.stop();
+    const settle = pendingSettle.current;
+    pendingSettle.current = null;
+    settle?.animation.stop();
   }, [gestureClosing, phase]);
 
   useEffect(
     () => () => {
-      const animation = gestureAnimation.current;
-      gestureAnimation.current = null;
-      animation?.stop();
+      const settle = pendingSettle.current;
+      pendingSettle.current = null;
+      settle?.animation.stop();
     },
     [],
   );
@@ -485,12 +499,18 @@ function SidebarDismissalGestureObserver({
   return null;
 }
 
+type PendingSidebarSettle = Readonly<{
+  animation: AnimationPlaybackControls;
+  target: number;
+  onSettled: (() => void) | undefined;
+}>;
+
 function settleSidebarDismissal(
   options: Readonly<{
     offset: MotionValue<number>;
     target: number;
     reducedMotion: boolean | null;
-    animationRef: { current: AnimationPlaybackControls | null };
+    pendingSettle: { current: PendingSidebarSettle | null };
     onSettled?: (() => void) | undefined;
   }>,
 ): void {
@@ -500,13 +520,18 @@ function settleSidebarDismissal(
     return;
   }
   const animation = animate(options.offset, options.target, { type: "spring" });
-  options.animationRef.current = animation;
+  const settle: PendingSidebarSettle = {
+    animation,
+    target: options.target,
+    onSettled: options.onSettled,
+  };
+  options.pendingSettle.current = settle;
   void animation.then(() => {
-    if (options.animationRef.current !== animation) {
+    if (options.pendingSettle.current !== settle) {
       return;
     }
-    options.animationRef.current = null;
-    options.onSettled?.();
+    options.pendingSettle.current = null;
+    settle.onSettled?.();
   });
 }
 

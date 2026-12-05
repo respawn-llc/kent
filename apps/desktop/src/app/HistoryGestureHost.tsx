@@ -301,42 +301,79 @@ function routeSidebarTracking(transition: SidebarDismissalTransition): void {
   if (owner === null) {
     return;
   }
-  const ownsPresentation = owner.kind === "active" && owner.presentation === currentPresentation;
-  const closeAvailable = policy.sidebar?.closeAvailable === true;
-  if (ownsPresentation && closeAvailable) {
-    if (policy.overlayPresented) {
-      get.set(atoms.delivery, {
-        presentation: owner.presentation,
-        event: cancelSidebarGesture(event),
-      });
-      get.set(atoms.owner, { kind: "discarding", presentation: owner.presentation });
-    } else {
-      get.set(atoms.delivery, { presentation: owner.presentation, event });
-      get.set(atoms.owner, owner);
-    }
+  if (owner.kind === "discarding") {
     return;
   }
-  clearSidebarDismissalDelivery(get, atoms, owner.presentation);
+  const ownsPresentation = owner.presentation === currentPresentation;
+  const closeAvailable = policy.sidebar?.closeAvailable === true;
+  if (ownsPresentation && closeAvailable && !policy.overlayPresented) {
+    get.set(atoms.delivery, { presentation: owner.presentation, event });
+    get.set(atoms.owner, owner);
+    return;
+  }
+  const previousDelivery = get.once(atoms.delivery);
+  if (shouldCancelSidebarTracking(ownsPresentation, policy, previousDelivery, owner.presentation)) {
+    get.set(atoms.delivery, {
+      presentation: owner.presentation,
+      event: cancelSidebarGesture(event),
+    });
+  } else {
+    clearSidebarDismissalDelivery(get, atoms, owner.presentation);
+  }
   get.set(atoms.owner, { kind: "discarding", presentation: owner.presentation });
 }
 
 function routeSidebarTerminal(transition: SidebarDismissalTransition): void {
   const { atoms, currentPresentation, event, get, owner, policy } = transition;
   get.set(atoms.owner, null);
-  if (
-    owner?.kind !== "active" ||
-    owner.presentation !== currentPresentation ||
-    policy.sidebar?.closeAvailable !== true
-  ) {
-    if (owner !== null) {
-      clearSidebarDismissalDelivery(get, atoms, owner.presentation);
-    }
+  if (owner === null) {
+    return;
+  }
+  if (owner.kind === "discarding") {
+    preserveOrClearSidebarCancellation(get, atoms, currentPresentation, owner.presentation);
+    return;
+  }
+  if (owner.presentation !== currentPresentation) {
+    clearSidebarDismissalDelivery(get, atoms, owner.presentation);
     return;
   }
   get.set(atoms.delivery, {
     presentation: owner.presentation,
-    event: policy.overlayPresented ? cancelSidebarGesture(event) : event,
+    event:
+      policy.overlayPresented || policy.sidebar?.closeAvailable !== true
+        ? cancelSidebarGesture(event)
+        : event,
   });
+}
+
+function shouldCancelSidebarTracking(
+  ownsPresentation: boolean,
+  policy: NativeHistoryGesturePolicy,
+  previousDelivery: SidebarDismissalDelivery | null,
+  presentation: SidebarPresentationBoundary,
+): boolean {
+  return (
+    ownsPresentation &&
+    (policy.overlayPresented ||
+      (previousDelivery?.presentation === presentation && previousDelivery.event.phase === "tracking"))
+  );
+}
+
+function preserveOrClearSidebarCancellation(
+  get: Atom.AtomContext,
+  atoms: SidebarGestureAtoms,
+  currentPresentation: SidebarPresentationBoundary | null,
+  presentation: SidebarPresentationBoundary,
+): void {
+  const delivery = get.once(atoms.delivery);
+  if (
+    presentation === currentPresentation &&
+    delivery?.presentation === presentation &&
+    delivery.event.phase === "cancelled"
+  ) {
+    return;
+  }
+  clearSidebarDismissalDelivery(get, atoms, presentation);
 }
 
 function clearSidebarDismissalDelivery(
@@ -367,7 +404,7 @@ export function useSidebarDismissalGesture(presentation: SidebarPresentationBoun
     context?.unbind(presentation);
   }, [context, presentation]);
   return {
-    event: delivery?.event ?? null,
+    event: delivery?.presentation === presentation ? delivery.event : null,
     bind,
     consume,
     unbind,
