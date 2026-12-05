@@ -1,5 +1,4 @@
 import { safeExternalUrl } from "./externalLinks";
-import { parse as parseUri } from "uri-js";
 
 export type MarkdownLinkTarget =
   | Readonly<{ kind: "external"; url: string }>
@@ -55,11 +54,10 @@ function absoluteFileTarget(value: string, absolutePath: boolean): MarkdownLinkT
 }
 
 function hasSessionLinkScheme(value: string): boolean {
-  try {
-    return parseUri(value).scheme?.toLowerCase() === "kent";
-  } catch {
-    return false;
-  }
+  // URL rejects malformed authorities before exposing their protocol, but Kent
+  // candidates still need to reach the strict canonical validator.
+  const colonOffset = value.indexOf(":");
+  return colonOffset >= 0 && value.slice(0, colonOffset).toLowerCase() === "kent";
 }
 
 function localFilePath(url: URL): string | undefined {

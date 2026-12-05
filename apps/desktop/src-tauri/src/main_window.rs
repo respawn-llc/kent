@@ -209,7 +209,54 @@ pub fn activate_from_os(app: &tauri::AppHandle, url: Option<String>) -> Result<(
             source: SessionLinkSource::Os,
         })
     });
-    open(app, request)
+    #[cfg(target_os = "macos")]
+    if app.try_state::<crate::settings::DesktopLaunch>().is_none() {
+        let Some(Request::Navigation(destination)) = request else {
+            return Ok(());
+        };
+        let state = app.state::<State>();
+        return state
+            .delivery
+            .lock()
+            .map_err(|error| error.to_string())?
+            .navigation
+            .send(app, NAVIGATION, destination);
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = open(&app, request) {
+            eprintln!("Open main window from OS activation failed: {error}");
+        }
+    });
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub fn session_link_argument(arguments: impl IntoIterator<Item = String>) -> Option<String> {
+    arguments
+        .into_iter()
+        .filter(|argument| {
+            argument
+                .split_once(':')
+                .map(|(scheme, _)| scheme.eq_ignore_ascii_case("kent"))
+                .unwrap_or(false)
+        })
+        .last()
+}
+
+#[cfg(target_os = "macos")]
+pub fn open_mac_session_link(app: &tauri::AppHandle, urls: Vec<tauri::Url>) {
+    let Some(url) = urls
+        .into_iter()
+        .filter(|url| url.scheme() == "kent")
+        .map(|url| url.to_string())
+        .last()
+    else {
+        return;
+    };
+    if let Err(error) = activate_from_os(app, Some(url)) {
+        eprintln!("Open Session link from macOS failed: {error}");
+    }
 }
 
 enum Request {

@@ -2,10 +2,9 @@ import { createContext, useContext, useMemo, type ComponentProps, type MouseEven
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import rehypeSanitize, { type Options as SanitizeOptions } from "rehype-sanitize";
-import type { CompileContext, Extension, Handle } from "mdast-util-from-markdown";
-import type { fromMarkdown } from "mdast-util-from-markdown";
-import type { Processor } from "unified";
-import { z } from "zod";
+import { defaultHandlers } from "remark-rehype";
+import type { Data as UnifiedData, Plugin, Processor } from "unified";
+import type remarkParse from "remark-parse";
 import {
   Streamdown,
   defaultRehypePlugins,
@@ -66,11 +65,6 @@ type MarkdownTaskListItemContextValue = Readonly<{
 const MarkdownTaskListItemContext = createContext<MarkdownTaskListItemContextValue | null>(null);
 const LocalFilesContext = createContext<MarkdownLocalFiles | null>(null);
 const MarkdownSessionLinkActionContext = createContext<StaticMarkdownProps["onSessionLink"]>(undefined);
-declare module "unified" {
-  interface Data {
-    fromMarkdownExtensions?: (Extension | Extension[])[] | undefined;
-  }
-}
 
 const languageHints = syntaxHighlightingLanguageHints();
 const linkSafety = { enabled: false };
@@ -90,30 +84,46 @@ const markdownRehypePlugins = [
   streamdownRaw,
   [markdownSanitize, ...streamdownSanitizeParameters],
 ] satisfies NonNullable<ComponentProps<typeof Streamdown>["rehypePlugins"]>;
+const markdownSessionLinkRehypePlugins = [
+  streamdownRaw,
+  [markdownSanitize, ...streamdownSanitizeParameters],
+  bindSessionLinkProvenance,
+] satisfies NonNullable<ComponentProps<typeof Streamdown>["rehypePlugins"]>;
 const chatMarkdownRemarkPlugins = [
   ...markdownRemarkPlugins,
   captureRawSessionLinkDestinations,
 ] satisfies NonNullable<ComponentProps<typeof Streamdown>["remarkPlugins"]>;
-const chatMarkdownRehypePlugins = [
-  streamdownRaw,
-  [markdownChatSanitize, ...streamdownSanitizeParameters],
-] satisfies NonNullable<ComponentProps<typeof Streamdown>["rehypePlugins"]>;
 const outputRemarkPlugins = [...markdownRemarkPlugins, markdownLocalFilesRemark];
 const outputRehypePlugins = [...markdownRehypePlugins, markdownLocalFilesRehype];
 const chatOutputRemarkPlugins = [...chatMarkdownRemarkPlugins, markdownLocalFilesRemark];
-const chatOutputRehypePlugins = [...chatMarkdownRehypePlugins, markdownLocalFilesRehype];
+const chatOutputRehypePlugins = [...markdownSessionLinkRehypePlugins, markdownLocalFilesRehype];
+const markdownSessionLinkRemarkRehypeOptions = {
+  handlers: {
+    linkReference: captureSessionLinkReference,
+  },
+} satisfies NonNullable<ComponentProps<typeof Streamdown>["remarkRehypeOptions"]>;
+const stockLinkReferenceHandler = defaultHandlers.linkReference;
 
 type MarkdownPluginSet = Readonly<{
   remark: NonNullable<ComponentProps<typeof Streamdown>["remarkPlugins"]>;
   rehype: NonNullable<ComponentProps<typeof Streamdown>["rehypePlugins"]>;
+  remarkRehypeOptions?: NonNullable<ComponentProps<typeof Streamdown>["remarkRehypeOptions"]>;
 }>;
 
 function markdownPluginSet(localFiles: boolean, sessionLinks: boolean): MarkdownPluginSet {
   if (sessionLinks && localFiles) {
-    return { remark: chatOutputRemarkPlugins, rehype: chatOutputRehypePlugins };
+    return {
+      remark: chatOutputRemarkPlugins,
+      rehype: chatOutputRehypePlugins,
+      remarkRehypeOptions: markdownSessionLinkRemarkRehypeOptions,
+    };
   }
   if (sessionLinks) {
-    return { remark: chatMarkdownRemarkPlugins, rehype: chatMarkdownRehypePlugins };
+    return {
+      remark: chatMarkdownRemarkPlugins,
+      rehype: markdownSessionLinkRehypePlugins,
+      remarkRehypeOptions: markdownSessionLinkRemarkRehypeOptions,
+    };
   }
   if (localFiles) {
     return { remark: outputRemarkPlugins, rehype: outputRehypePlugins };
@@ -131,94 +141,116 @@ function markdownSanitize(options: SanitizeOptions) {
   });
 }
 
-function markdownChatSanitize(options: SanitizeOptions) {
-  return rehypeSanitize({
-    ...options,
-    protocols: {
-      ...options.protocols,
-      href: [...(options.protocols?.href ?? []), "file"],
-    },
-    attributes: {
-      ...options.attributes,
-      a: [...(options.attributes?.a ?? []), "dataKentDestination", "dataKentCandidate"],
-    },
-  });
-}
+type FromMarkdownExtensionEntry = NonNullable<UnifiedData["fromMarkdownExtensions"]>[number];
+type FromMarkdownExtensionItem<Value> = Value extends readonly (infer Extension)[] ? Extension : Value;
+type FromMarkdownExtension = FromMarkdownExtensionItem<FromMarkdownExtensionEntry>;
+type FromMarkdownTokenHandler = NonNullable<FromMarkdownExtension["enter"]>[string];
+type MarkdownToken = Parameters<FromMarkdownTokenHandler>[0];
+type MarkdownCompileContext = ThisParameterType<FromMarkdownTokenHandler>;
+type MarkdownRoot =
+  typeof remarkParse extends Plugin<Parameters<typeof remarkParse>, string, infer Root> ? Root : never;
+type HtmlRoot = Parameters<ReturnType<typeof rehypeSanitize>>[0];
 
-type RawDestinationToken = Parameters<Handle>[0];
-type MarkdownRoot = ReturnType<typeof fromMarkdown>;
 interface MarkdownTreeNode {
   type: string;
   children?: readonly MarkdownTreeNode[] | undefined;
-  data?: Readonly<{ hProperties?: Readonly<Record<string, unknown>> | undefined }> | undefined;
   identifier?: string | undefined;
+  position?:
+    | Readonly<{
+        start: Readonly<{ offset?: number | undefined }>;
+      }>
+    | undefined;
   url?: string | undefined;
 }
 
-const rawDestinationExtension: Extension = {
-  exit: {
+interface MarkdownSessionLinkState {
+  destinationsByPosition: Map<number, string>;
+}
+
+const rawDestinationByNode = new WeakMap<object, string>();
+const sessionLinkStatesByDocument = new WeakMap<object, MarkdownSessionLinkState>();
+const sessionLinkDestinationsByNode = new WeakMap<object, string>();
+
+const rawDestinationExtension: FromMarkdownExtension = {
+  enter: {
     resourceDestinationString: captureRawDestination,
     definitionDestinationString: captureRawDestination,
+    autolinkProtocol: captureRawAutolink,
   },
 };
 
-function captureRawSessionLinkDestinations(this: Processor) {
+function captureRawSessionLinkDestinations(this: Processor): (tree: MarkdownRoot, file: object) => void {
   const extensions = this.data("fromMarkdownExtensions") ?? [];
   this.data("fromMarkdownExtensions", [...extensions, rawDestinationExtension]);
-  return (tree: MarkdownRoot) => {
-    annotateSessionLinkDestinations(tree);
+  return (tree: MarkdownRoot, file: object) => {
+    const state: MarkdownSessionLinkState = { destinationsByPosition: new Map() };
+    visitMarkdownTree(tree, (node) => {
+      const sourceOffset = node.position?.start.offset;
+      if (node.type !== "link" || sourceOffset === undefined) return;
+      const rawDestination = rawDestinationByNode.get(node);
+      if (rawDestination !== undefined && isSessionLinkCandidate(rawDestination, node.url)) {
+        state.destinationsByPosition.set(sourceOffset, rawDestination);
+      }
+    });
+    sessionLinkStatesByDocument.set(file, state);
   };
 }
 
-function captureRawDestination(this: CompileContext, token: RawDestinationToken): void {
-  const rawDestination = this.sliceSerialize(token);
-  const decodedDestination = this.resume();
+function rememberRawDestination(this: MarkdownCompileContext, token: MarkdownToken): void {
   const node = this.stack.at(-1);
-  if (node === undefined || (node.type !== "link" && node.type !== "definition")) {
-    throw new Error("Markdown destination token has no owning node.");
-  }
-  node.url = decodedDestination;
-  if (isSessionLinkCandidate(rawDestination, decodedDestination)) {
-    node.data = {
-      ...node.data,
-      hProperties: {
-        ...node.data?.hProperties,
-        dataKentDestination: rawDestination,
-      },
-    };
+  if (node !== undefined && (node.type === "link" || node.type === "definition")) {
+    rawDestinationByNode.set(node, this.sliceSerialize(token));
   }
 }
 
-function annotateSessionLinkDestinations(root: MarkdownTreeNode): void {
-  const definitions = new Map<string, string>();
-  visitMarkdownTree(root, (node) => {
-    if (node.type !== "definition" || node.identifier === undefined) return;
-    const rawDestination = sessionLinkDestination(node);
-    if (rawDestination !== undefined && !definitions.has(node.identifier)) {
-      definitions.set(node.identifier, rawDestination);
-    }
-  });
-  visitMarkdownTree(root, (node) => {
-    if (node.type === "link") {
-      const rawDestination = sessionLinkDestination(node);
-      if (rawDestination !== undefined && isSessionLinkCandidate(rawDestination, node.url)) {
-        addSessionLinkDestination(node, rawDestination);
-      } else if (rawDestination === undefined && isSessionLinkCandidate(undefined, node.url)) {
-        addMalformedSessionLinkCandidate(node);
+function captureRawDestination(this: MarkdownCompileContext, token: MarkdownToken): void {
+  rememberRawDestination.call(this, token);
+  this.buffer();
+}
+
+function captureRawAutolink(this: MarkdownCompileContext, token: MarkdownToken): void {
+  rememberRawDestination.call(this, token);
+  // Entry handlers are keyed by token type, so preserve their stock behavior here;
+  // the paired exit handlers still perform their ordinary decoded URL assignment.
+  const dataHandler = this.config.enter.data;
+  if (dataHandler === undefined) throw new Error("Markdown parser has no stock data-entry handler.");
+  dataHandler.call(this, token);
+}
+
+function captureSessionLinkReference(...args: Parameters<typeof stockLinkReferenceHandler>) {
+  const [state, node] = args;
+  const definition = state.definitionById.get(node.identifier.toUpperCase());
+  const result = stockLinkReferenceHandler(state, node);
+  const rawDestination = definition === undefined ? undefined : rawDestinationByNode.get(definition);
+  const sourceOffset = node.position?.start.offset;
+  const file = state.options.file;
+  const sessionLinkState = file == null ? undefined : sessionLinkStatesByDocument.get(file);
+  if (
+    sessionLinkState !== undefined &&
+    sourceOffset !== undefined &&
+    rawDestination !== undefined &&
+    isSessionLinkCandidate(rawDestination, definition?.url)
+  ) {
+    sessionLinkState.destinationsByPosition.set(sourceOffset, rawDestination);
+  }
+  return result;
+}
+
+function bindSessionLinkProvenance() {
+  return (root: HtmlRoot, file: object) => {
+    const state = sessionLinkStatesByDocument.get(file);
+    if (state === undefined) return;
+    const destinationsByPosition = state.destinationsByPosition;
+    function bind(node: HtmlRoot | HtmlRoot["children"][number]): void {
+      if (node.type === "element" && node.tagName === "a") {
+        const sourceOffset = node.position?.start.offset;
+        const destination = sourceOffset === undefined ? undefined : destinationsByPosition.get(sourceOffset);
+        if (destination !== undefined) sessionLinkDestinationsByNode.set(node, destination);
       }
-      return;
+      if ("children" in node) for (const child of node.children) bind(child);
     }
-    if (node.type !== "linkReference" || node.identifier === undefined) return;
-    const rawDestination = definitions.get(node.identifier);
-    if (rawDestination !== undefined && isSessionLinkCandidate(rawDestination)) {
-      addSessionLinkDestination(node, rawDestination);
-    }
-  });
-}
-
-function sessionLinkDestination(node: MarkdownTreeNode): string | undefined {
-  const destination = z.string().safeParse(node.data?.hProperties?.dataKentDestination);
-  return destination.success ? destination.data : undefined;
+    bind(root);
+  };
 }
 
 function visitMarkdownTree(root: MarkdownTreeNode, visit: (node: MarkdownTreeNode) => void): void {
@@ -231,26 +263,6 @@ function isSessionLinkCandidate(rawDestination: string | undefined, parsedDestin
     (rawDestination !== undefined && markdownLinkTarget(rawDestination)?.kind === "session") ||
     (parsedDestination !== undefined && markdownLinkTarget(parsedDestination)?.kind === "session")
   );
-}
-
-function addSessionLinkDestination(node: MarkdownTreeNode, rawDestination: string): void {
-  node.data = {
-    ...node.data,
-    hProperties: {
-      ...node.data?.hProperties,
-      dataKentDestination: rawDestination,
-    },
-  };
-}
-
-function addMalformedSessionLinkCandidate(node: MarkdownTreeNode): void {
-  node.data = {
-    ...node.data,
-    hProperties: {
-      ...node.data?.hProperties,
-      dataKentCandidate: "malformed",
-    },
-  };
 }
 
 const markdownAnimation = {
@@ -337,6 +349,9 @@ function MarkdownCore({
             remarkPlugins={remarkPlugins}
             rehypePlugins={plugins.rehype}
             urlTransform={markdownUrlTransform}
+            {...(plugins.remarkRehypeOptions === undefined
+              ? {}
+              : { remarkRehypeOptions: plugins.remarkRehypeOptions })}
             {...(onChange === undefined && localFiles === undefined
               ? {}
               : { parseMarkdownIntoBlocksFn: singleMarkdownBlock })}
@@ -364,16 +379,11 @@ const markdownUrlTransform: NonNullable<ComponentProps<typeof Streamdown>["urlTr
 
 function sessionLinkSubmission(
   node: ExtraProps["node"],
-  href: string | undefined,
   enabled: boolean,
 ): SessionLinkSubmission | undefined {
-  const destination = z.string().safeParse(node?.properties.dataKentDestination);
-  if (destination.success) {
-    return { kind: "url", source: "raw", value: destination.data };
-  }
-  if (node?.properties.dataKentCandidate === "malformed") return { kind: "malformed" };
-  if (enabled && markdownLinkTarget(href)?.kind === "session") return { kind: "malformed" };
-  return undefined;
+  if (!enabled || node === undefined) return undefined;
+  const destination = sessionLinkDestinationsByNode.get(node);
+  return destination === undefined ? undefined : { kind: "url", source: "raw", value: destination };
 }
 
 type MarkdownAnchorTarget =
@@ -395,7 +405,7 @@ function MarkdownExternalLink({ children, href, className, title, node }: Compon
   const destination = markdownLocalFileForNode(node);
   if (destination !== undefined && local !== null)
     return <>{local.render(destination.target, children, destination.source)}</>;
-  const submission = sessionLinkSubmission(node, href, onSessionLink !== undefined);
+  const submission = sessionLinkSubmission(node, onSessionLink !== undefined);
   const target: MarkdownAnchorTarget | undefined =
     submission === undefined ? markdownLinkTarget(href) : { kind: "session" };
   if (target === undefined) return <span>{children}</span>;

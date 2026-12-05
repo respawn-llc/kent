@@ -125,14 +125,10 @@ class RpcWebSocketTransport implements RpcTransport {
     request: MessageShape<Method["input"]>,
     options?: RpcDedicatedCallOptions,
   ): Promise<MessageValidType<Method["output"]>> {
-    return this.#withDedicatedSessionSocket(
-      target,
-      options,
-      async (socket, requestOptions, attempt) => {
-        requireSessionAttachment(attempt);
-        return sendSocketDescriptorRequest(socket, method, request, requestOptions);
-      },
-    );
+    return this.#withDedicatedSessionSocket(target, options, async (socket, requestOptions, attempt) => {
+      requireSessionAttachment(attempt);
+      return sendSocketDescriptorRequest(socket, method, request, requestOptions);
+    });
   }
 
   async attachSession(target: SessionAttachmentTarget): Promise<SessionAttachmentResult> {
@@ -141,7 +137,8 @@ class RpcWebSocketTransport implements RpcTransport {
         return { kind: "attached", attachment: attempt.attachment };
       }
       if (
-        classifyResultFailure(ConnectionService.method.attachSession.output, attempt.failure).kind === "generic"
+        classifyResultFailure(ConnectionService.method.attachSession.output, attempt.failure).kind ===
+        "generic"
       ) {
         throw attempt.error;
       }

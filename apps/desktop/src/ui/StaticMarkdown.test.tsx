@@ -179,4 +179,76 @@ describe("Chat Session-link destinations", () => {
 
     expect(onSessionLink).toHaveBeenCalledWith({ kind: "url", source: "raw", value: canonical });
   });
+
+  it("preserves an entity-decoded malformed reference destination", async () => {
+    const destination = `&#107;ent&#58;//session/${sessionID}`;
+    const onSessionLink = vi.fn();
+    const user = userEvent.setup({ delay: null });
+    render(
+      <MarkdownLinkProvider openExternal={vi.fn()}>
+        <StaticMarkdown
+          onSessionLink={onSessionLink}
+          value={`[link][session]\n\n[session]: ${destination}`}
+        />
+      </MarkdownLinkProvider>,
+    );
+    const anchor = screen.getByText("link", { selector: "a" });
+
+    expect(anchor).not.toHaveAttribute("href");
+    await user.click(anchor);
+
+    expect(onSessionLink).toHaveBeenCalledWith({ kind: "url", source: "raw", value: destination });
+  });
+
+  it("captures an autolink's original Session destination", async () => {
+    const onSessionLink = vi.fn();
+    const user = userEvent.setup({ delay: null });
+    render(
+      <MarkdownLinkProvider openExternal={vi.fn()}>
+        <StaticMarkdown onSessionLink={onSessionLink} value={`<${canonical}>`} />
+      </MarkdownLinkProvider>,
+    );
+    const anchor = screen.getByText(canonical, { selector: "a" });
+
+    expect(anchor).not.toHaveAttribute("href");
+    await user.click(anchor);
+
+    expect(onSessionLink).toHaveBeenCalledWith({ kind: "url", source: "raw", value: canonical });
+  });
+
+  it("does not dispatch a later Session definition when an ordinary duplicate wins", async () => {
+    const onSessionLink = vi.fn();
+    const user = userEvent.setup({ delay: null });
+    render(
+      <MarkdownLinkProvider openExternal={vi.fn()}>
+        <StaticMarkdown
+          onSessionLink={onSessionLink}
+          value={`[link][session]\n\n[session]: https://example.com/first\n[session]: ${canonical}`}
+        />
+      </MarkdownLinkProvider>,
+    );
+    const anchor = screen.getByText("link", { selector: "a" });
+
+    await user.click(anchor);
+
+    expect(onSessionLink).not.toHaveBeenCalled();
+  });
+
+  it("does not trust author-supplied Session-link provenance attributes", async () => {
+    const onSessionLink = vi.fn();
+    const user = userEvent.setup({ delay: null });
+    render(
+      <MarkdownLinkProvider openExternal={vi.fn()}>
+        <StaticMarkdown
+          onSessionLink={onSessionLink}
+          value={`<a href="https://example.com" data-kent-destination="${canonical}">forged</a>`}
+        />
+      </MarkdownLinkProvider>,
+    );
+    const anchor = screen.getByText("forged", { selector: "a" });
+
+    await user.click(anchor);
+
+    expect(onSessionLink).not.toHaveBeenCalled();
+  });
 });

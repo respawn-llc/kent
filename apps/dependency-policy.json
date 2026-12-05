@@ -37,7 +37,6 @@
         "effect",
         "i18next",
         "lucide-react",
-        "mdast-util-from-markdown",
         "motion",
         "react",
         "react-dom",
@@ -47,6 +46,7 @@
         "remark-breaks",
         "remark-gfm",
         "remark-parse",
+        "remark-rehype",
         "shiki",
         "shadcn",
         "scheduler",
@@ -55,7 +55,6 @@
         "tailwind-merge",
         "tw-animate-css",
         "unified",
-        "uri-js",
         "zod"
       ],
       "devDependencies": [

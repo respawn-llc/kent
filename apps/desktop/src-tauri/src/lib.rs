@@ -651,7 +651,7 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-        let url = session_link_argument(args.into_iter().skip(1));
+        let url = main_window::session_link_argument(args.into_iter().skip(1));
         if let Err(error) = main_window::activate_from_os(app, url) {
             eprintln!("Open main window from second launch failed: {error}");
         }
@@ -690,7 +690,7 @@ pub fn run() {
             app.manage(launch);
             main_window::create(app.handle()).map_err(std::io::Error::other)?;
             #[cfg(any(target_os = "linux", target_os = "windows"))]
-            if let Some(url) = session_link_argument(std::env::args().skip(1)) {
+            if let Some(url) = main_window::session_link_argument(std::env::args().skip(1)) {
                 main_window::activate_from_os(app.handle(), Some(url))
                     .map_err(std::io::Error::other)?;
             }
@@ -741,7 +741,7 @@ pub fn run() {
         .run(|app, event| {
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Opened { urls } = &event {
-                open_mac_session_link(app, urls.clone());
+                main_window::open_mac_session_link(app, urls.clone());
             }
             #[cfg(target_os = "macos")]
             if matches!(event, tauri::RunEvent::Reopen { .. }) {
@@ -754,34 +754,6 @@ pub fn run() {
             }
             let _ = (app, event);
         });
-}
-
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-fn session_link_argument(arguments: impl IntoIterator<Item = String>) -> Option<String> {
-    arguments
-        .into_iter()
-        .filter(|argument| {
-            argument
-                .split_once(':')
-                .map(|(scheme, _)| scheme.eq_ignore_ascii_case("kent"))
-                .unwrap_or(false)
-        })
-        .last()
-}
-
-#[cfg(target_os = "macos")]
-fn open_mac_session_link(app: &tauri::AppHandle, urls: Vec<tauri::Url>) {
-    let Some(url) = urls
-        .into_iter()
-        .filter(|url| url.scheme() == "kent")
-        .map(|url| url.to_string())
-        .last()
-    else {
-        return;
-    };
-    if let Err(error) = main_window::activate_from_os(app, Some(url)) {
-        eprintln!("Open Session link from macOS failed: {error}");
-    }
 }
 
 // clean_path performs the lexical normalization Go's filepath.Clean applies:

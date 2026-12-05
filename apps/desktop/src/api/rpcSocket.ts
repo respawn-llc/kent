@@ -464,9 +464,7 @@ async function sendSocketFrame<Result>(
 }
 
 function requireDescriptorSuccess(
-  method:
-    | typeof ConnectionService.method.handshake
-    | typeof ConnectionService.method.attachProject,
+  method: typeof ConnectionService.method.handshake | typeof ConnectionService.method.attachProject,
   result:
     | MessageShape<typeof ConnectionService.method.handshake.output>
     | MessageShape<typeof ConnectionService.method.attachProject.output>,

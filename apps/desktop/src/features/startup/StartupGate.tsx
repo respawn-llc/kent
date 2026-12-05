@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { useEffect } from "react";
+import { useAtomValue } from "@effect/atom-react";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 
@@ -14,10 +15,11 @@ export type StartupGateProps = Readonly<{
 }>;
 
 export function StartupGate({ children, startup }: StartupGateProps): ReactNode {
+  const state = useAtomValue(startup.state);
   const location = useLocation();
   const navigate = useNavigate();
   const { t } = useTranslation();
-  const startupTitleKey = startup.kind === "error" ? startup.titleKey : "";
+  const startupTitleKey = state.kind === "error" ? state.titleKey : "";
 
   useEffect(() => {
     if (startupTitleKey !== "startup.updateTitle") {
@@ -30,25 +32,25 @@ export function StartupGate({ children, startup }: StartupGateProps): ReactNode 
   }, [location.pathname, navigate, startupTitleKey]);
 
   let content: ReactNode;
-  if (startup.kind === "loading") {
+  if (state.kind === "loading") {
     content = <LoadingState chromePadding reveal={false} />;
-  } else if (startup.kind === "server-missing") {
+  } else if (state.kind === "server-missing") {
     content = (
       <StartupConnection>
-        <ServerSetupGuide detail={startup.detail} onCheckAgain={startup.retry} />
+        <ServerSetupGuide detail={state.detail} onCheckAgain={startup.retry} />
       </StartupConnection>
     );
-  } else if (startup.kind === "error") {
+  } else if (state.kind === "error") {
     content = (
       <StartupConnection>
         <ErrorState
-          body={startup.body}
-          details={startup.details}
+          body={state.body}
+          details={state.details}
           chromePadding
           onRetry={startup.retry}
           reveal={false}
           retryLabel={t("app.retry")}
-          title={t(startup.titleKey)}
+          title={t(state.titleKey)}
         />
       </StartupConnection>
     );

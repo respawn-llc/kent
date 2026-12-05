@@ -1,12 +1,7 @@
-import { operationName } from "@app/server-api-contract";
-import { ChatService } from "@app/server-api-contract/gen/kent/api/chat/chat_pb";
-import { GoalService, TurnService } from "@app/server-api-contract/gen/kent/api/runtime/runtime_pb";
-import { SessionLifecycleService } from "@app/server-api-contract/gen/kent/api/session_launch/session_lifecycle_pb";
-import { SessionLaunchService } from "@app/server-api-contract/gen/kent/api/session_launch/session_launch_pb";
-import { TaskLifecycleService } from "@app/server-api-contract/gen/kent/api/workflow_task/lifecycle_pb";
 import { createMemoryHistory, Outlet, RouterProvider } from "@tanstack/react-router";
 import { afterEach, expect, it, mock, vi } from "bun:test";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import * as Atom from "effect/reactivity/Atom";
 import * as Stream from "effect/Stream";
 
 import {
@@ -22,6 +17,8 @@ import { StatusContext } from "@/app-facade";
 import type { StartupViewModel } from "@/features/startup";
 import { sessionSettingsRead } from "@/test-support/chat-destination";
 import {
+  sessionLinkRpcOperationNames,
+  sessionLinkWorkStartingOperationNames,
   subagentSessionReadFixture,
   sessionSettingsSubscriptionRoute,
   worktreeBrowserFixtureRoute,
@@ -87,22 +84,8 @@ it("opens a dormant Subagent Session in another Project from Chat Markdown using
   expect(router.state.location.pathname).toBe(`/projects/linked-project/sessions/${sessionID}`);
   expect(resolveSessionLink).toHaveBeenCalledWith(sessionID);
   expect(attachment).not.toHaveBeenCalled();
-  const rpcOperations = [
-    ...services.transport.descriptorCalls.map(({ descriptor }) => operationName(descriptor)),
-    ...services.transport.attachedProjectDescriptorCalls.map(({ descriptor }) => operationName(descriptor)),
-    ...services.transport.attachedSessionCalls.map(({ method }) => method),
-    ...services.transport.descriptorSubscriptionStarts.map(({ descriptor }) => operationName(descriptor)),
-  ];
-  const workStartingOperations = [
-    ChatService.method.steer,
-    ChatService.method.queue,
-    TurnService.method.submitUserTurn,
-    SessionLaunchService.method.plan,
-    GoalService.method.resume,
-    TaskLifecycleService.method.start,
-    TaskLifecycleService.method.resume,
-    SessionLifecycleService.method.promote,
-  ].map(operationName);
+  const rpcOperations = sessionLinkRpcOperationNames(services.transport);
+  const workStartingOperations = sessionLinkWorkStartingOperationNames();
   expect(rpcOperations.filter((operation) => workStartingOperations.includes(operation))).toEqual([]);
 });
 
@@ -185,14 +168,16 @@ function TestProjectDestination({ markdown }: Readonly<{ markdown: string }>) {
 
 function readyStartup(services: Pick<AppServices, "protocolVersion">): StartupViewModel {
   return {
-    kind: "ready",
-    readiness: {
-      globalConfigPath: null,
-      ready: true,
-      protocolVersion: services.protocolVersion,
-      subagentRoles: [],
-      causes: [],
-    },
-    initialAttempt: Promise.resolve({ kind: "ready" }),
+    state: Atom.make(() => ({
+      kind: "ready" as const,
+      readiness: {
+        globalConfigPath: null,
+        ready: true,
+        protocolVersion: services.protocolVersion,
+        subagentRoles: [],
+        causes: [],
+      },
+    })),
+    retry: vi.fn(),
   };
 }
