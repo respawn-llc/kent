@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"math"
@@ -65,8 +66,11 @@ func openAINumericRetryDelay(value string, unit time.Duration) (time.Duration, b
 
 func parseRetryAfter(value string) *time.Time {
 	value = strings.TrimSpace(value)
-	if isASCIIDigitSequence(value) {
+	if value != "" && strings.Trim(value, "0123456789") == "" {
 		seconds, err := strconv.ParseUint(value, 10, 64)
+		if err != nil && !errors.Is(err, strconv.ErrRange) {
+			return nil
+		}
 		delay := maximumRetryDelay
 		if err == nil && seconds <= uint64(maximumRetryDelay/time.Second) {
 			delay = time.Duration(seconds) * time.Second
@@ -79,18 +83,6 @@ func parseRetryAfter(value string) *time.Time {
 		return nil
 	}
 	return &notBefore
-}
-
-func isASCIIDigitSequence(value string) bool {
-	if value == "" {
-		return false
-	}
-	for index := range len(value) {
-		if value[index] < '0' || value[index] > '9' {
-			return false
-		}
-	}
-	return true
 }
 
 func laterRetryNotBefore(first, second *time.Time) *time.Time {
@@ -116,25 +108,18 @@ func latestRetryNotBefore(values ...*time.Time) *time.Time {
 	return latest
 }
 
-func retryNotBeforeFromEventHeaders(rawHeaders json.RawMessage) *time.Time {
-	var headers map[string]json.RawMessage
-	if err := json.Unmarshal(rawHeaders, &headers); err != nil {
+func retryNotBeforeFromJSONHeader(raw json.RawMessage) *time.Time {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
 		return nil
 	}
-	var notBefore *time.Time
-	for name, rawValue := range headers {
-		if !strings.EqualFold(name, "Retry-After") {
-			continue
-		}
-		var value string
-		if err := json.Unmarshal(rawValue, &value); err != nil {
-			var number json.Number
-			if err := json.Unmarshal(rawValue, &number); err != nil {
-				continue
-			}
-			value = number.String()
-		}
-		notBefore = laterRetryNotBefore(notBefore, parseRetryAfter(value))
+	var value string
+	if json.Unmarshal(raw, &value) == nil {
+		return parseRetryAfter(value)
 	}
-	return notBefore
+	var number json.Number
+	if json.Unmarshal(raw, &number) != nil {
+		return nil
+	}
+	return parseRetryAfter(number.String())
 }

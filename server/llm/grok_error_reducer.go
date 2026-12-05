@@ -91,15 +91,11 @@ func grokCodeIsNumeric(code *ProviderErrorCode) bool {
 		return false
 	}
 	trimmed := strings.TrimSpace(code.Text)
-	return isJSONNumberText(trimmed)
-}
-
-func isJSONNumberText(value string) bool {
-	value = strings.TrimSpace(value)
-	if value == "" || value[0] != '-' && (value[0] < '0' || value[0] > '9') {
+	var number json.Number
+	if err := json.Unmarshal([]byte(trimmed), &number); err != nil {
 		return false
 	}
-	return json.Valid([]byte(value))
+	return number.String() != ""
 }
 
 func classifyGrokError(status *int, code, providerType string) UnifiedErrorCode {

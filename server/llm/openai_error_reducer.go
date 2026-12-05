@@ -367,18 +367,36 @@ type responsesErrorPayload struct {
 	flatError      *string
 }
 
+type responsesErrorEnvelope struct {
+	Type     string          `json:"type"`
+	Code     json.RawMessage `json:"code"`
+	Param    string          `json:"param"`
+	Message  string          `json:"message"`
+	Error    json.RawMessage `json:"error"`
+	Response json.RawMessage `json:"response"`
+}
+
+type responsesErrorObject struct {
+	Type    string          `json:"type"`
+	Code    json.RawMessage `json:"code"`
+	Param   string          `json:"param"`
+	Message string          `json:"message"`
+}
+
+type responsesErrorIncompleteDetails struct {
+	Reason string `json:"reason"`
+}
+
+type responsesErrorResponse struct {
+	IncompleteDetails responsesErrorIncompleteDetails `json:"incomplete_details"`
+	Error             json.RawMessage                 `json:"error"`
+}
+
 func decodeResponsesErrorPayload(data []byte) (responsesErrorPayload, bool) {
-	if len(bytes.TrimSpace(data)) == 0 || !json.Valid(data) {
+	if len(bytes.TrimSpace(data)) == 0 {
 		return responsesErrorPayload{}, false
 	}
-	var envelope struct {
-		Type     string          `json:"type"`
-		Code     json.RawMessage `json:"code"`
-		Param    string          `json:"param"`
-		Message  string          `json:"message"`
-		Error    json.RawMessage `json:"error"`
-		Response json.RawMessage `json:"response"`
-	}
+	var envelope responsesErrorEnvelope
 	if err := json.Unmarshal(data, &envelope); err != nil {
 		return responsesErrorPayload{}, false
 	}
@@ -397,12 +415,7 @@ func decodeResponsesErrorPayload(data []byte) (responsesErrorPayload, bool) {
 		nested.ErrorFieldKind = payload.ErrorFieldKind
 		payload = nested
 	}
-	var response struct {
-		IncompleteDetails struct {
-			Reason string `json:"reason"`
-		} `json:"incomplete_details"`
-		Error json.RawMessage `json:"error"`
-	}
+	var response responsesErrorResponse
 	if len(envelope.Response) != 0 {
 		_ = json.Unmarshal(envelope.Response, &response)
 	}
@@ -441,12 +454,7 @@ func decodeResponsesErrorObject(raw json.RawMessage, origin ProviderErrorEnvelop
 	if len(bytes.TrimSpace(raw)) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		return responsesErrorPayload{}, false
 	}
-	var object struct {
-		Type    string          `json:"type"`
-		Code    json.RawMessage `json:"code"`
-		Param   string          `json:"param"`
-		Message string          `json:"message"`
-	}
+	var object responsesErrorObject
 	if err := json.Unmarshal(raw, &object); err != nil {
 		return responsesErrorPayload{}, false
 	}
@@ -462,23 +470,23 @@ func decodeResponsesErrorObject(raw json.RawMessage, origin ProviderErrorEnvelop
 }
 
 func decodeResponsesErrorCode(raw json.RawMessage) *ProviderErrorCode {
-	raw = bytes.TrimSpace(raw)
-	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+	if len(bytes.TrimSpace(raw)) == 0 {
 		return nil
 	}
-	if raw[0] == '"' {
-		var code string
-		if json.Unmarshal(raw, &code) != nil {
-			return nil
-		}
-		code = strings.TrimSpace(code)
-		return &ProviderErrorCode{Kind: ProviderErrorCodeKindString, Text: code}
-	}
-	var number json.Number
-	if json.Unmarshal(raw, &number) != nil {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var value any
+	if decoder.Decode(&value) != nil {
 		return nil
 	}
-	return &ProviderErrorCode{Kind: ProviderErrorCodeKindNumber, Text: number.String()}
+	switch code := value.(type) {
+	case string:
+		return &ProviderErrorCode{Kind: ProviderErrorCodeKindString, Text: strings.TrimSpace(code)}
+	case json.Number:
+		return &ProviderErrorCode{Kind: ProviderErrorCodeKindNumber, Text: code.String()}
+	default:
+		return nil
+	}
 }
 
 func responsesErrorCodeFromString(value string) *ProviderErrorCode {
@@ -490,16 +498,19 @@ func responsesErrorCodeFromString(value string) *ProviderErrorCode {
 }
 
 func responsesErrorField(raw json.RawMessage) ProviderErrorFieldKind {
-	raw = bytes.TrimSpace(raw)
-	if len(raw) == 0 {
+	if len(bytes.TrimSpace(raw)) == 0 {
 		return ProviderErrorFieldKindMissing
 	}
-	switch raw[0] {
-	case 'n':
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return ProviderErrorFieldKindMalformed
+	}
+	switch value.(type) {
+	case nil:
 		return ProviderErrorFieldKindNull
-	case '{':
+	case map[string]any:
 		return ProviderErrorFieldKindObject
-	case '"':
+	case string:
 		return ProviderErrorFieldKindString
 	default:
 		return ProviderErrorFieldKindMalformed
