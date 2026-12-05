@@ -1167,10 +1167,8 @@ func TestExclusiveStepLifecycleDefersSecondBoundaryReservationToOuterStep(t *tes
 	}
 	select {
 	case <-secondStarted:
-	case err := <-secondDone:
-		t.Fatalf("second boundary reservation failed before starting: %v", err)
 	case <-time.After(runtimeTestSynchronizationTimeout):
-		t.Fatal("second boundary reservation did not return to the outer Step")
+		t.Fatal("second boundary reservation did not start at the outer boundary")
 	}
 	if err := <-secondDone; err != nil {
 		t.Fatalf("second boundary reservation: %v", err)
