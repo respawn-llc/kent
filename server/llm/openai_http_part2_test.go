@@ -845,7 +845,6 @@ func TestOAuthCompactRequestPreservesProviderHTTPErrorDiagnostics(t *testing.T) 
 }
 
 func TestOAuthCompactRequestPreservesOverloadRetryAfter(t *testing.T) {
-	start := time.Now()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Retry-After", "120")
@@ -854,19 +853,19 @@ func TestOAuthCompactRequestPreservesOverloadRetryAfter(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
+	requestStarted := time.Now()
 	_, err := newCanonicalOAuthTestTransport(t, server).Compact(context.Background(), testOAuthCompactionRequest(t, "gpt-5.6-sol"))
+	requestCompleted := time.Now()
 	var providerErr *ProviderAPIError
 	if !errors.As(err, &providerErr) {
 		t.Fatalf("error = %v, want ProviderAPIError", err)
 	}
-	minimum := start.Add(2 * time.Minute)
 	if providerErr.Code != UnifiedErrorCodeProviderOverload ||
 		!HasHTTPStatus(providerErr, http.StatusServiceUnavailable) ||
-		providerErr.RetryNotBefore == nil ||
-		providerErr.RetryNotBefore.Before(minimum) ||
-		providerErr.RetryNotBefore.After(minimum.Add(time.Second)) {
-		t.Fatalf("provider error = %+v, want overload and retry-not-before near %s", providerErr, minimum)
+		providerErr.RetryNotBefore == nil {
+		t.Fatalf("provider error = %+v, want overload and retry-not-before", providerErr)
 	}
+	assertRetryNotBeforeWithinRequestWindow(t, providerErr.RetryNotBefore, requestStarted, requestCompleted, 2*time.Minute)
 }
 
 func TestOAuthCompactRequestUsesValidatedCodexEventKindForRetryAfter(t *testing.T) {
@@ -887,28 +886,28 @@ func TestOAuthCompactRequestUsesValidatedCodexEventKindForRetryAfter(t *testing.
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			start := time.Now()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "text/event-stream")
 				_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", test.label, test.payload)
 			}))
 			t.Cleanup(server.Close)
 
+			requestStarted := time.Now()
 			_, err := newCanonicalOAuthTestTransport(t, server).Compact(
 				context.Background(),
 				testOAuthCompactionRequest(t, "gpt-5.6-sol"),
 			)
+			requestCompleted := time.Now()
 			var providerErr *ProviderAPIError
 			var streamErr *ssestream.StreamError
 			if !errors.As(err, &providerErr) ||
 				!errors.As(err, &streamErr) ||
 				providerErr.Code != UnifiedErrorCodeProviderOverload ||
 				!HasHTTPStatus(err, http.StatusOK) ||
-				providerErr.RetryNotBefore == nil ||
-				providerErr.RetryNotBefore.Before(start.Add(120*time.Second)) ||
-				providerErr.RetryNotBefore.After(start.Add(121*time.Second)) {
+				providerErr.RetryNotBefore == nil {
 				t.Fatalf("provider error = %#v, want overload with a 120-second minimum", providerErr)
 			}
+			assertRetryNotBeforeWithinRequestWindow(t, providerErr.RetryNotBefore, requestStarted, requestCompleted, 120*time.Second)
 		})
 	}
 }

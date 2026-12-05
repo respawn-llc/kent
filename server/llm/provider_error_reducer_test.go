@@ -6,12 +6,31 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"core/shared/config"
 
 	"github.com/openai/openai-go/v3/packages/ssestream"
 )
+
+func assertRetryNotBeforeWithinRequestWindow(
+	t *testing.T,
+	retryNotBefore *time.Time,
+	requestStarted time.Time,
+	requestCompleted time.Time,
+	expectedWait time.Duration,
+) {
+	t.Helper()
+	if retryNotBefore == nil {
+		t.Fatal("retry-not-before is absent")
+	}
+	earliest := requestStarted.Add(expectedWait)
+	latest := requestCompleted.Add(expectedWait)
+	if retryNotBefore.Before(earliest) || retryNotBefore.After(latest) {
+		t.Fatalf("retry-not-before = %s, want within %s to %s", retryNotBefore, earliest, latest)
+	}
+}
 
 func TestDeepSeekHTTP503IsPollableOverload(t *testing.T) {
 	err := newResponsesRequestErrorMapper(string(config.ConnectionDeepSeekAPIKey)).Map(
@@ -311,67 +330,68 @@ func TestGrokCLIProxyNormalizesExplicitRetryVetoOnConfirmedHTTPOverload(t *testi
 }
 
 func TestOpenAIOverloadPreservesRetryAfterMilliseconds(t *testing.T) {
-	start := time.Now()
-	response := &http.Response{
-		StatusCode: http.StatusServiceUnavailable,
-		Header:     http.Header{"Retry-After-Ms": []string{"120000"}},
-		Body:       io.NopCloser(strings.NewReader(`{"error":{"code":"server_is_overloaded","message":"capacity unavailable"}}`)),
-	}
-	err := newResponsesRequestErrorMapper("openai").Map(nil, response, "OpenAI request failed")
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		response := &http.Response{
+			StatusCode: http.StatusServiceUnavailable,
+			Header:     http.Header{"Retry-After-Ms": []string{"120000"}},
+			Body:       io.NopCloser(strings.NewReader(`{"error":{"code":"server_is_overloaded","message":"capacity unavailable"}}`)),
+		}
+		err := newResponsesRequestErrorMapper("openai").Map(nil, response, "OpenAI request failed")
 
-	var providerErr *ProviderAPIError
-	if !errors.As(err, &providerErr) {
-		t.Fatalf("error = %T, want ProviderAPIError", err)
-	}
-	if providerErr.Code != UnifiedErrorCodeProviderOverload || providerErr.RetryNotBefore == nil {
-		t.Fatalf("provider error = %+v, want overload with retry-not-before", providerErr)
-	}
-	minimum := start.Add(2 * time.Minute)
-	if providerErr.RetryNotBefore.Before(minimum) || providerErr.RetryNotBefore.After(minimum.Add(time.Second)) {
-		t.Fatalf("retry-not-before = %s, want about %s", providerErr.RetryNotBefore, minimum)
-	}
+		var providerErr *ProviderAPIError
+		if !errors.As(err, &providerErr) {
+			t.Fatalf("error = %T, want ProviderAPIError", err)
+		}
+		if providerErr.Code != UnifiedErrorCodeProviderOverload || providerErr.RetryNotBefore == nil {
+			t.Fatalf("provider error = %+v, want overload with retry-not-before", providerErr)
+		}
+		if got := providerErr.RetryNotBefore.Sub(start); got != 2*time.Minute {
+			t.Fatalf("retry-not-before delay = %s, want 2m", got)
+		}
+	})
 }
 
 func TestOpenAIOverloadPreservesFractionalRetryAfterMilliseconds(t *testing.T) {
-	start := time.Now()
-	response := &http.Response{
-		StatusCode: http.StatusServiceUnavailable,
-		Header:     http.Header{"Retry-After-Ms": []string{"120000.5"}},
-		Body:       io.NopCloser(strings.NewReader(`{"error":{"code":"server_is_overloaded","message":"capacity unavailable"}}`)),
-	}
-	err := newResponsesRequestErrorMapper("openai").Map(nil, response, "OpenAI request failed")
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		response := &http.Response{
+			StatusCode: http.StatusServiceUnavailable,
+			Header:     http.Header{"Retry-After-Ms": []string{"120000.5"}},
+			Body:       io.NopCloser(strings.NewReader(`{"error":{"code":"server_is_overloaded","message":"capacity unavailable"}}`)),
+		}
+		err := newResponsesRequestErrorMapper("openai").Map(nil, response, "OpenAI request failed")
 
-	var providerErr *ProviderAPIError
-	if !errors.As(err, &providerErr) {
-		t.Fatalf("error = %T, want ProviderAPIError", err)
-	}
-	wantWait := 120*time.Second + 500*time.Microsecond
-	if providerErr.RetryNotBefore == nil ||
-		providerErr.RetryNotBefore.Before(start.Add(wantWait)) ||
-		providerErr.RetryNotBefore.After(start.Add(wantWait+time.Millisecond)) {
-		t.Fatalf("retry-not-before = %v, want about %s after start", providerErr.RetryNotBefore, wantWait)
-	}
+		var providerErr *ProviderAPIError
+		if !errors.As(err, &providerErr) {
+			t.Fatalf("error = %T, want ProviderAPIError", err)
+		}
+		wantWait := 120*time.Second + 500*time.Microsecond
+		if providerErr.RetryNotBefore == nil || providerErr.RetryNotBefore.Sub(start) != wantWait {
+			t.Fatalf("retry-not-before = %v, want %s after start", providerErr.RetryNotBefore, wantWait)
+		}
+	})
 }
 
 func TestOpenAIOverloadPreservesFractionalRetryAfterSeconds(t *testing.T) {
-	start := time.Now()
-	response := &http.Response{
-		StatusCode: http.StatusServiceUnavailable,
-		Header:     http.Header{"Retry-After": []string{"120.5"}},
-		Body:       io.NopCloser(strings.NewReader(`{"error":{"code":"server_is_overloaded","message":"capacity unavailable"}}`)),
-	}
-	err := newResponsesRequestErrorMapper("openai").Map(nil, response, "OpenAI request failed")
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		response := &http.Response{
+			StatusCode: http.StatusServiceUnavailable,
+			Header:     http.Header{"Retry-After": []string{"120.5"}},
+			Body:       io.NopCloser(strings.NewReader(`{"error":{"code":"server_is_overloaded","message":"capacity unavailable"}}`)),
+		}
+		err := newResponsesRequestErrorMapper("openai").Map(nil, response, "OpenAI request failed")
 
-	var providerErr *ProviderAPIError
-	if !errors.As(err, &providerErr) {
-		t.Fatalf("error = %T, want ProviderAPIError", err)
-	}
-	wantWait := 120*time.Second + 500*time.Millisecond
-	if providerErr.RetryNotBefore == nil ||
-		providerErr.RetryNotBefore.Before(start.Add(wantWait)) ||
-		providerErr.RetryNotBefore.After(start.Add(wantWait+time.Millisecond)) {
-		t.Fatalf("retry-not-before = %v, want about %s after start", providerErr.RetryNotBefore, wantWait)
-	}
+		var providerErr *ProviderAPIError
+		if !errors.As(err, &providerErr) {
+			t.Fatalf("error = %T, want ProviderAPIError", err)
+		}
+		wantWait := 120*time.Second + 500*time.Millisecond
+		if providerErr.RetryNotBefore == nil || providerErr.RetryNotBefore.Sub(start) != wantWait {
+			t.Fatalf("retry-not-before = %v, want %s after start", providerErr.RetryNotBefore, wantWait)
+		}
+	})
 }
 
 func TestHTTPRetryAdviceUsesValidatedProviderMinimum(t *testing.T) {
@@ -398,7 +418,6 @@ func TestHTTPRetryAdviceUsesValidatedProviderMinimum(t *testing.T) {
 			name:       "HTTP date",
 			providerID: "openai",
 			statusCode: http.StatusServiceUnavailable,
-			headers:    http.Header{"Retry-After": []string{time.Now().Add(3 * time.Minute).UTC().Truncate(time.Second).Format(http.TimeFormat)}},
 			body:       `{"error":{"code":"server_is_overloaded","message":"capacity unavailable"}}`,
 			wantCode:   UnifiedErrorCodeProviderOverload,
 			wantDate:   true,
@@ -499,90 +518,96 @@ func TestHTTPRetryAdviceUsesValidatedProviderMinimum(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			start := time.Now()
-			err := newResponsesRequestErrorMapper(test.providerID).Map(
-				nil,
-				&http.Response{
-					StatusCode: test.statusCode,
-					Header:     test.headers,
-					Body:       io.NopCloser(strings.NewReader(test.body)),
-				},
-				"provider request failed",
-			)
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				headers := test.headers
+				if test.wantDate {
+					headers = http.Header{
+						"Retry-After": []string{time.Now().Add(3 * time.Minute).UTC().Truncate(time.Second).Format(http.TimeFormat)},
+					}
+				}
+				err := newResponsesRequestErrorMapper(test.providerID).Map(
+					nil,
+					&http.Response{
+						StatusCode: test.statusCode,
+						Header:     headers,
+						Body:       io.NopCloser(strings.NewReader(test.body)),
+					},
+					"provider request failed",
+				)
 
-			var providerErr *ProviderAPIError
-			if !errors.As(err, &providerErr) {
-				t.Fatalf("error = %T, want ProviderAPIError", err)
-			}
-			if providerErr.Code != test.wantCode {
-				t.Fatalf("provider error code = %q, want %q", providerErr.Code, test.wantCode)
-			}
-			switch {
-			case test.wantWait > 0:
-				minimum := start.Add(test.wantWait)
-				if providerErr.RetryNotBefore == nil ||
-					providerErr.RetryNotBefore.Before(minimum) ||
-					providerErr.RetryNotBefore.After(minimum.Add(time.Second)) {
-					t.Fatalf("retry-not-before = %v, want about %s", providerErr.RetryNotBefore, minimum)
+				var providerErr *ProviderAPIError
+				if !errors.As(err, &providerErr) {
+					t.Fatalf("error = %T, want ProviderAPIError", err)
 				}
-			case test.wantDate:
-				want, err := http.ParseTime(test.headers.Get("Retry-After"))
-				if err != nil {
-					t.Fatalf("parse fixture date: %v", err)
+				if providerErr.Code != test.wantCode {
+					t.Fatalf("provider error code = %q, want %q", providerErr.Code, test.wantCode)
 				}
-				if providerErr.RetryNotBefore == nil || !providerErr.RetryNotBefore.Equal(want) {
-					t.Fatalf("retry-not-before = %v, want %s", providerErr.RetryNotBefore, want)
+				switch {
+				case test.wantWait > 0:
+					if providerErr.RetryNotBefore == nil || providerErr.RetryNotBefore.Sub(start) != test.wantWait {
+						t.Fatalf("retry-not-before = %v, want %s after start", providerErr.RetryNotBefore, test.wantWait)
+					}
+				case test.wantDate:
+					want, err := http.ParseTime(headers.Get("Retry-After"))
+					if err != nil {
+						t.Fatalf("parse fixture date: %v", err)
+					}
+					if providerErr.RetryNotBefore == nil || !providerErr.RetryNotBefore.Equal(want) {
+						t.Fatalf("retry-not-before = %v, want %s", providerErr.RetryNotBefore, want)
+					}
+				case providerErr.RetryNotBefore != nil:
+					t.Fatalf("retry-not-before = %s, want absent", providerErr.RetryNotBefore)
 				}
-			case providerErr.RetryNotBefore != nil:
-				t.Fatalf("retry-not-before = %s, want absent", providerErr.RetryNotBefore)
-			}
+			})
 		})
 	}
 }
 
 func TestChatGPTErrorEventPreservesRetryAfterHeader(t *testing.T) {
-	start := time.Now()
-	reducer, err := providerErrorReducerForID("chatgpt-codex")
-	if err != nil {
-		t.Fatalf("get provider error reducer: %v", err)
-	}
-	providerErr, ok := reducer.Reduce(
-		&ssestream.StreamError{Event: ssestream.Event{Type: "error", Data: []byte(`{"type":"error","error":{"code":"server_is_overloaded","headers":{"Retry-After":"120"},"message":"capacity unavailable"}}`)}},
-		nil,
-	)
-	if !ok {
-		t.Fatal("expected stream event to map to provider error")
-	}
-	if providerErr.Code != UnifiedErrorCodeProviderOverload || providerErr.RetryNotBefore == nil {
-		t.Fatalf("provider error = %+v, want overload with retry-not-before", providerErr)
-	}
-	minimum := start.Add(2 * time.Minute)
-	if providerErr.RetryNotBefore.Before(minimum) || providerErr.RetryNotBefore.After(minimum.Add(time.Second)) {
-		t.Fatalf("retry-not-before = %s, want about %s", providerErr.RetryNotBefore, minimum)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		reducer, err := providerErrorReducerForID("chatgpt-codex")
+		if err != nil {
+			t.Fatalf("get provider error reducer: %v", err)
+		}
+		providerErr, ok := reducer.Reduce(
+			&ssestream.StreamError{Event: ssestream.Event{Type: "error", Data: []byte(`{"type":"error","error":{"code":"server_is_overloaded","headers":{"Retry-After":"120"},"message":"capacity unavailable"}}`)}},
+			nil,
+		)
+		if !ok {
+			t.Fatal("expected stream event to map to provider error")
+		}
+		if providerErr.Code != UnifiedErrorCodeProviderOverload || providerErr.RetryNotBefore == nil {
+			t.Fatalf("provider error = %+v, want overload with retry-not-before", providerErr)
+		}
+		if got := providerErr.RetryNotBefore.Sub(start); got != 2*time.Minute {
+			t.Fatalf("retry-not-before delay = %s, want 2m", got)
+		}
+	})
 }
 
 func TestChatGPTErrorEventUsesPayloadKindWhenTransportKindIsAbsent(t *testing.T) {
-	start := time.Now()
-	reducer, err := providerErrorReducerForID("chatgpt-codex")
-	if err != nil {
-		t.Fatalf("get provider error reducer: %v", err)
-	}
-	providerErr, ok := reducer.Reduce(
-		&ssestream.StreamError{Event: ssestream.Event{Data: []byte(`{"type":"error","headers":{"Retry-After":"120"},"error":{"code":"server_is_overloaded","message":"capacity unavailable"}}`)}},
-		nil,
-	)
-	if !ok {
-		t.Fatal("expected stream event to map to provider error")
-	}
-	if providerErr.Code != UnifiedErrorCodeProviderOverload || providerErr.RetryNotBefore == nil {
-		t.Fatalf("provider error = %+v, want overload with retry-not-before", providerErr)
-	}
-	minimum := start.Add(120 * time.Second)
-	if providerErr.RetryNotBefore.Before(minimum) ||
-		providerErr.RetryNotBefore.After(minimum.Add(time.Second)) {
-		t.Fatalf("retry-not-before = %s, want at least %s", providerErr.RetryNotBefore, minimum)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		reducer, err := providerErrorReducerForID("chatgpt-codex")
+		if err != nil {
+			t.Fatalf("get provider error reducer: %v", err)
+		}
+		providerErr, ok := reducer.Reduce(
+			&ssestream.StreamError{Event: ssestream.Event{Data: []byte(`{"type":"error","headers":{"Retry-After":"120"},"error":{"code":"server_is_overloaded","message":"capacity unavailable"}}`)}},
+			nil,
+		)
+		if !ok {
+			t.Fatal("expected stream event to map to provider error")
+		}
+		if providerErr.Code != UnifiedErrorCodeProviderOverload || providerErr.RetryNotBefore == nil {
+			t.Fatalf("provider error = %+v, want overload with retry-not-before", providerErr)
+		}
+		if got := providerErr.RetryNotBefore.Sub(start); got != 120*time.Second {
+			t.Fatalf("retry-not-before delay = %s, want 2m", got)
+		}
+	})
 }
 
 func TestChatGPTErrorEventsReadDocumentedRetryAfterLocations(t *testing.T) {
@@ -622,25 +647,26 @@ func TestChatGPTErrorEventsReadDocumentedRetryAfterLocations(t *testing.T) {
 }
 
 func TestChatGPTErrorEventAcceptsNumericRetryAfter(t *testing.T) {
-	start := time.Now()
-	reducer, err := providerErrorReducerForID("chatgpt-codex")
-	if err != nil {
-		t.Fatalf("get provider error reducer: %v", err)
-	}
-	providerErr, ok := reducer.Reduce(
-		&ssestream.StreamError{Event: ssestream.Event{Type: "error", Data: []byte(`{"type":"error","headers":{"Retry-After":120},"error":{"code":"server_is_overloaded","message":"capacity unavailable"}}`)}},
-		nil,
-	)
-	if !ok {
-		t.Fatal("expected stream event to map to provider error")
-	}
-	wantWait := 120 * time.Second
-	if providerErr.Code != UnifiedErrorCodeProviderOverload ||
-		providerErr.RetryNotBefore == nil ||
-		providerErr.RetryNotBefore.Before(start.Add(wantWait)) ||
-		providerErr.RetryNotBefore.After(start.Add(wantWait+time.Second)) {
-		t.Fatalf("provider error = %+v, want overload with numeric 120-second minimum", providerErr)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		reducer, err := providerErrorReducerForID("chatgpt-codex")
+		if err != nil {
+			t.Fatalf("get provider error reducer: %v", err)
+		}
+		providerErr, ok := reducer.Reduce(
+			&ssestream.StreamError{Event: ssestream.Event{Type: "error", Data: []byte(`{"type":"error","headers":{"Retry-After":120},"error":{"code":"server_is_overloaded","message":"capacity unavailable"}}`)}},
+			nil,
+		)
+		if !ok {
+			t.Fatal("expected stream event to map to provider error")
+		}
+		wantWait := 120 * time.Second
+		if providerErr.Code != UnifiedErrorCodeProviderOverload ||
+			providerErr.RetryNotBefore == nil ||
+			providerErr.RetryNotBefore.Sub(start) != wantWait {
+			t.Fatalf("provider error = %+v, want overload with numeric 120-second minimum", providerErr)
+		}
+	})
 }
 
 func TestChatGPTErrorEventDoesNotAcceptFractionalRetryAfter(t *testing.T) {
@@ -707,25 +733,26 @@ func TestOverloadUsesLaterHTTPOrEventRetryAfter(t *testing.T) {
 		{name: "event minimum is later", httpWait: "120", eventWait: "240", wantWait: 240 * time.Second},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			start := time.Now()
-			reducer, err := providerErrorReducerForID("chatgpt-codex")
-			if err != nil {
-				t.Fatalf("get provider error reducer: %v", err)
-			}
-			providerErr, ok := reducer.Reduce(
-				&ssestream.StreamError{Event: ssestream.Event{Type: "error", Data: []byte(`{"type":"error","headers":{"Retry-After":"` + test.eventWait + `"},"error":{"code":"server_is_overloaded","message":"capacity unavailable"}}`)}},
-				&http.Response{StatusCode: http.StatusOK, Header: http.Header{"Retry-After": []string{test.httpWait}}},
-			)
-			if !ok {
-				t.Fatal("expected stream event to map to provider error")
-			}
-			if providerErr.RetryNotBefore == nil {
-				t.Fatalf("provider error = %+v, want retry-not-before", providerErr)
-			}
-			minimum := start.Add(test.wantWait)
-			if providerErr.RetryNotBefore.Before(minimum) || providerErr.RetryNotBefore.After(minimum.Add(time.Second)) {
-				t.Fatalf("retry-not-before = %s, want about %s", providerErr.RetryNotBefore, minimum)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				reducer, err := providerErrorReducerForID("chatgpt-codex")
+				if err != nil {
+					t.Fatalf("get provider error reducer: %v", err)
+				}
+				providerErr, ok := reducer.Reduce(
+					&ssestream.StreamError{Event: ssestream.Event{Type: "error", Data: []byte(`{"type":"error","headers":{"Retry-After":"` + test.eventWait + `"},"error":{"code":"server_is_overloaded","message":"capacity unavailable"}}`)}},
+					&http.Response{StatusCode: http.StatusOK, Header: http.Header{"Retry-After": []string{test.httpWait}}},
+				)
+				if !ok {
+					t.Fatal("expected stream event to map to provider error")
+				}
+				if providerErr.RetryNotBefore == nil {
+					t.Fatalf("provider error = %+v, want retry-not-before", providerErr)
+				}
+				if got := providerErr.RetryNotBefore.Sub(start); got != test.wantWait {
+					t.Fatalf("retry-not-before delay = %s, want %s", got, test.wantWait)
+				}
+			})
 		})
 	}
 }

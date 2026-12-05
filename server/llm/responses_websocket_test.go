@@ -578,7 +578,6 @@ func TestResponsesOpeningRetainsRejectedUpgradeFacts(t *testing.T) {
 }
 
 func TestResponsesOpeningRetainsOverloadRetryAfter(t *testing.T) {
-	start := time.Now()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Retry-After", "120")
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -587,22 +586,21 @@ func TestResponsesOpeningRetainsOverloadRetryAfter(t *testing.T) {
 	defer server.Close()
 
 	transport := newCanonicalOAuthTestTransport(t, server)
+	requestStarted := time.Now()
 	_, err := transport.Generate(t.Context(), testCodexResponsesRequest(newTestCodexDispatch(t)), StreamCallbacks{})
+	requestCompleted := time.Now()
 	var providerErr *ProviderAPIError
 	if !errors.As(err, &providerErr) {
 		t.Fatalf("error = %v, want ProviderAPIError", err)
 	}
-	minimum := start.Add(2 * time.Minute)
 	if providerErr.Code != UnifiedErrorCodeProviderOverload ||
-		providerErr.RetryNotBefore == nil ||
-		providerErr.RetryNotBefore.Before(minimum) ||
-		providerErr.RetryNotBefore.After(minimum.Add(time.Second)) {
-		t.Fatalf("provider error = %+v, want overload retry-not-before near %s", providerErr, minimum)
+		providerErr.RetryNotBefore == nil {
+		t.Fatalf("provider error = %+v, want overload retry-not-before", providerErr)
 	}
+	assertRetryNotBeforeWithinRequestWindow(t, providerErr.RetryNotBefore, requestStarted, requestCompleted, 2*time.Minute)
 }
 
 func TestCodexWebsocketErrorWithoutTypeRetainsRetryAfter(t *testing.T) {
-	start := time.Now()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		serveResponsesTestWebsocket(t, w, r, func(json.RawMessage) []string {
 			return []string{`{"error":{"code":"server_is_overloaded","headers":{"Retry-After":"120"},"message":"capacity unavailable"}}`}
@@ -611,18 +609,16 @@ func TestCodexWebsocketErrorWithoutTypeRetainsRetryAfter(t *testing.T) {
 	defer server.Close()
 
 	transport := newCanonicalOAuthTestTransport(t, server)
+	requestStarted := time.Now()
 	_, err := transport.Generate(t.Context(), testCodexResponsesRequest(newTestCodexDispatch(t)), StreamCallbacks{})
+	requestCompleted := time.Now()
 	var providerErr *ProviderAPIError
 	if !errors.As(err, &providerErr) ||
 		providerErr.Code != UnifiedErrorCodeProviderOverload ||
 		providerErr.RetryNotBefore == nil {
 		t.Fatalf("provider error = %+v, want overload with retry-not-before", providerErr)
 	}
-	minimum := start.Add(120 * time.Second)
-	if providerErr.RetryNotBefore.Before(minimum) ||
-		providerErr.RetryNotBefore.After(minimum.Add(time.Second)) {
-		t.Fatalf("retry-not-before = %s, want at least %s", providerErr.RetryNotBefore, minimum)
-	}
+	assertRetryNotBeforeWithinRequestWindow(t, providerErr.RetryNotBefore, requestStarted, requestCompleted, 120*time.Second)
 }
 
 func TestResponsesOpeningRejectsChangedOriginBeforeSendingCredentials(t *testing.T) {

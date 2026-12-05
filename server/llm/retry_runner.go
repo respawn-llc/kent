@@ -127,16 +127,17 @@ func runWithRetry[T any](ctx context.Context, operation retryOperation[T], optio
 				deadline := failureAt.Add(providerOverloadRetryWindow)
 				overloadDeadline = &deadline
 			}
-			nextAttempt := failureAt.Add(overloadDelay)
-			if overloadErr.RetryNotBefore != nil && overloadErr.RetryNotBefore.After(nextAttempt) {
-				nextAttempt = *overloadErr.RetryNotBefore
+			retryDelay := overloadDelay
+			if overloadErr.RetryNotBefore != nil {
+				providerDelay := time.Until(*overloadErr.RetryNotBefore)
+				retryDelay = max(retryDelay, providerDelay)
 			}
-			if !nextAttempt.Before(*overloadDeadline) {
+			if retryDelay >= time.Until(*overloadDeadline) {
 				setPolling(false)
 				return empty, operation.wrapExhausted(attempt.err)
 			}
 			setPolling(true)
-			if err := rpcwire.WaitForRetry(ctx, time.Until(nextAttempt)); err != nil {
+			if err := rpcwire.WaitForRetry(ctx, retryDelay); err != nil {
 				return empty, err
 			}
 			if ctx.Err() != nil {
