@@ -55,7 +55,7 @@ gen:
     @bash scripts/quiet-on-success.sh just _lint-protobuf _generate
     @bash scripts/quiet-on-success.sh just _gen-metadata
 
-# Run active tests, or select server, desktop, integration, docs, tui, or explicit frozen rust.
+# Run active tests, or select server, desktop, integration, docs, mobile, tui, or explicit frozen rust.
 test *args:
     @bash scripts/quiet-on-success.sh --success pass bash scripts/test.sh "$@"
 
@@ -78,7 +78,7 @@ _area-command *args:
     mode=""
     for argument in "$@"; do
         case "$argument" in
-        default|server|desktop|tui|rust|docs)
+        default|server|desktop|mobile|tui|rust|docs)
             [ "$target_selected" -eq 0 ] || { echo "Select one target" >&2; exit 2; }
             target="$argument"
             target_selected=1

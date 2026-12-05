@@ -3,6 +3,18 @@
 - The Android app must support Android 10 (API level 29) and later.
 - The iOS app must support iOS 26.0 and later.
 
+## Launcher
+
+- The Android and iOS apps must display the Kent icon in the platform launcher.
+- On launch, the Android app must show the Kent icon on the system splash screen.
+- The iOS app must hide the status bar during the system launch screen without applying that setting after launch.
+
+## Android release signing
+
+- If locating the keystore or reading its credential settings fails with an error other than absence, the Android release build must fail with a diagnostic.
+- If the keystore or any required credential setting is absent and discovering the signing inputs reports no error other than absence, the Android release build must produce an unsigned artifact without validating the keystore or credentials.
+- If the keystore and all required credential settings are present, the Android release build must sign automatically. If signing fails because an input is invalid or inaccessible, the build must report a diagnostic and must not produce an unsigned substitute.
+
 ## Connection
 
 For build and module decisions, see [Mobile architecture](../mobile-architecture.md).
