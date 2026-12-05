@@ -220,9 +220,10 @@ func TestGenerationOverloadPollingHonorsNumericCodexEventWait(t *testing.T) {
 
 func TestGenerationOverloadPollingEndsWithoutAttemptForExcessiveRetryAfter(t *testing.T) {
 	for _, test := range []struct {
-		name       string
-		providerID string
-		headers    http.Header
+		name                 string
+		providerID           string
+		headers              http.Header
+		httpDateBeyondCutoff bool
 	}{
 		{name: "excessive seconds", providerID: "openai", headers: http.Header{"Retry-After": []string{"1e100"}}},
 		{name: "positive parse overflow", providerID: "openai", headers: http.Header{"Retry-After": []string{"1e400"}}},
@@ -239,12 +240,25 @@ func TestGenerationOverloadPollingEndsWithoutAttemptForExcessiveRetryAfter(t *te
 			providerID: "openai-compatible",
 			headers:    http.Header{"Retry-After": []string{"9999999999"}},
 		},
+		{
+			name:                 "HTTP date exceeds polling window",
+			providerID:           "openai",
+			httpDateBeyondCutoff: true,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
+				headers := test.headers
+				if test.httpDateBeyondCutoff {
+					headers = http.Header{
+						"Retry-After": []string{
+							time.Now().Add(providerOverloadRetryWindow + 2*time.Second).UTC().Format(http.TimeFormat),
+						},
+					}
+				}
 				response := &http.Response{
 					StatusCode: http.StatusServiceUnavailable,
-					Header:     test.headers,
+					Header:     headers,
 					Body:       io.NopCloser(strings.NewReader(`{"error":{"code":"server_is_overloaded","message":"capacity unavailable"}}`)),
 				}
 				mappedErr := newResponsesRequestErrorMapper(test.providerID).Map(nil, response, "OpenAI request failed")
