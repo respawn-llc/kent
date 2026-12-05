@@ -55,7 +55,7 @@ androidComponents.onVariants(androidComponents.selector().withBuildType("release
 }
 
 dependencies {
-    implementation(project(":shared"))
+    implementation(projects.shared)
     implementation(libs.activity.compose)
     implementation(libs.splashscreen)
 }
