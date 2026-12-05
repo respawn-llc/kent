@@ -307,10 +307,7 @@ func (m *uiModel) applyTranscriptSessionIdentity(identity *transcriptpb.SessionI
 }
 
 func (m *uiModel) resetSessionTranscriptPresentation() tea.Cmd {
-	if e := m.programStatus; e != nil {
-		e.pending = programStatusNotDue
-		e.last = nil
-	}
+	m.programStatus.resetObservation()
 	m.turnStatus = nil
 	m.askController().cancelActiveDelivery()
 	promptCmd := m.reconcilePreparedTranscriptPrompts(nil, nil)

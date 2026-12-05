@@ -69,6 +69,13 @@ type programStatusEmitter struct {
 	redrawn bool
 }
 
+func (e *programStatusEmitter) resetObservation() {
+	if e != nil {
+		e.pending = programStatusNotDue
+		e.last = nil
+	}
+}
+
 func (e *programStatusEmitter) semanticPromptRedrawn() {
 	e.redrawn = true
 }

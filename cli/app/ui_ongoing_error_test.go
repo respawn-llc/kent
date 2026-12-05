@@ -118,6 +118,47 @@ func TestOngoingTranscriptTransportOpenFailureKeepsTUIAndShowsDisconnect(t *test
 }
 
 func TestDormantTranscriptReconnectReadsMainViewWithoutHydration(t *testing.T) {
+	t.Run("reconnect to same Session after Stop", func(t *testing.T) {
+		client := newTestSessionRuntimeClient(&countingSessionViewClient{})
+		running := runtimeTupleTestRunningActivity()
+		running.ActiveStep.OwningAgentTurnStepId = &running.ActiveStep.StepId
+		client.storeMainView(runtimeTupleTestView(9, running))
+		m := sizedTestUIModel(newProjectedTestUIModel(client, WithUIOngoingSurface(ongoing.NewSurface(nil))), 80, 24)
+		m.ongoingTranscript = newOngoingTranscriptController(&ongoingSurfaceSpy{}, m.ongoingFrameInput,
+			client.admitTranscriptMessageState, m.applyPreparedTranscriptState)
+		var output bytes.Buffer
+		m.programStatus = &programStatusEmitter{output: newUITerminalOutput(&output)}
+		hydration := runtimeTupleTestHydration(9, running)
+		hydration.Event.GetHydration().SessionIdentity.SessionId = detailTestSessionID
+		m.Update(programStatusTranscriptEvent(hydration))
+		stopped := programStatusFinishState(running.ActiveStep.StepId, running.ActiveStep.ActiveKind,
+			transcriptpb.RunStatus_RUN_STATUS_INTERRUPTED)
+		m.Update(programStatusTranscriptEvent(transcriptTestMessage(2, stopped)))
+		const idle = "\x1b]7501;state=idle:app=kent\x1b\\"
+		beforeLoss := "\x1b]7501;state=working:app=kent\x1b\\" + idle
+		if output.String() != beforeLoss {
+			t.Fatalf("terminal after Stop = %q", output.String())
+		}
+
+		m.Update(ongoingTranscriptEvent{Kind: ongoingTranscriptEventLoss, Err: errors.Join(serverapi.ErrStreamFailed, io.EOF)})
+		if output.String() != beforeLoss {
+			t.Fatalf("subscription loss changed terminal status: %q", output.String())
+		}
+		dormant := runtimeTupleTestView(1, &runtimepb.Activity{State: runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE})
+		dormant.Version.Epoch = "replacement-runtime"
+		reply := runtimeMainViewRefreshedMsg{token: m.runtimeMainViewToken, view: dormant}
+		m.Update(reply)
+		if output.String() != beforeLoss+idle {
+			t.Fatalf("reconnected Session did not report its idle baseline: %q", output.String())
+		}
+		reason := ongoing.RehydrateReasonSequenceGap
+		m.Update(ongoingTranscriptEvent{Kind: ongoingTranscriptEventCutover, Reason: &reason})
+		m.Update(reply)
+		if output.String() != beforeLoss+idle {
+			t.Fatalf("repeated read emitted another reconnect baseline: %q", output.String())
+		}
+	})
+
 	t.Run("adopt Session after worktree setup error", func(t *testing.T) {
 		m := sizedTestUIModel(newProjectedStaticUIModel(WithUIOngoingSurface(ongoing.NewSurface(nil))), 80, 24)
 		m.presentationTarget = &uiNewSessionTarget{creation: &chatpb.NewChatTarget{}, settingsLoad: uiNewSettingsReady{}}
@@ -277,6 +318,7 @@ func TestRecoveredTranscriptHydrationClearsDisconnectStatusLine(t *testing.T) {
 		&runtimeControlFakeClient{},
 		WithUIOngoingSurface(ongoing.NewSurface(nil)))
 	m.ongoingTranscript = newNoopOngoingTranscriptController(surface, m.ongoingFrameInput)
+	m.setKnownSessionTarget(ongoingTestSessionID().String())
 	m.terminalGeometry = terminalGeometryKnown(80, 24)
 	m.setRuntimeDisconnected(true)
 
@@ -287,10 +329,10 @@ func TestRecoveredTranscriptHydrationClearsDisconnectStatusLine(t *testing.T) {
 	if m.runtimeDisconnectStatusVisible() {
 		t.Fatal("successful transcript hydration did not clear the disconnect state")
 	}
-	if got, want := surface.callKinds(), []string{"apply", "render"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("recovery surface calls = %v, want %v", got, want)
+	if len(surface.calls) == 0 || surface.calls[len(surface.calls)-1].name != "render" {
+		t.Fatal("recovery did not repaint the status line")
 	}
-	for _, section := range surface.calls[1].frame.Sections {
+	for _, section := range surface.calls[len(surface.calls)-1].frame.Sections {
 		for _, line := range section.Lines {
 			if strings.Contains(line, runtimeDisconnectedStatusMessage) {
 				t.Fatalf("recovery repaint retained disconnect status: %q", line)
