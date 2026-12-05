@@ -42,7 +42,7 @@ For build and module decisions, see [Mobile architecture](../mobile-architecture
 - Appearance must offer System, Light, and Dark. Clock format must offer System, 12-hour, and 24-hour. Both preferences must default to System and follow device changes until the user selects an override.
 - Kent must use its brand colors by default. On platforms that supply device colors, Appearance must offer an opt-in switch for them.
 - Changes must apply across open destinations without a restart and survive an app restart. The mobile UI must use English.
-- Both platforms must use Material 3 Expressive styling and motion. Headings above H3 must use Montserrat Alternates. H3, subheadings, body text, and overlines must use Nunito. Code must use Monaspace Neon.
+- Both platforms must use Material 3 Expressive styling and motion. H1 and H2 must use Montserrat Alternates. Headings from H3 down, subheadings, body text, and overlines must use Nunito. Code and other monospace text must use Monaspace Neon.
 
 ## Inbox
 
