@@ -688,7 +688,7 @@ pub fn run() {
             let launch = settings::DesktopLaunch::from_settings(&loaded);
             app.manage(owner);
             app.manage(launch);
-            main_window::create(app.handle()).map_err(std::io::Error::other)?;
+            main_window::open_initial(app.handle()).map_err(std::io::Error::other)?;
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             if let Some(url) = main_window::session_link_argument(std::env::args().skip(1)) {
                 main_window::activate_from_os(app.handle(), Some(url))

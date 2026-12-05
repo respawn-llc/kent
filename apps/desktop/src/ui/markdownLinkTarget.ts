@@ -10,8 +10,9 @@ export function markdownLinkTarget(
   allowRelative = false,
 ): MarkdownLinkTarget | undefined {
   if (value === undefined) return undefined;
-  if (hasSessionLinkScheme(value.trimStart())) return { kind: "session", url: value };
-  if (hasFileScheme(value)) return localFileTarget(value, allowRelative);
+  if (hasScheme(value.trimStart(), "kent")) return { kind: "session", url: value };
+  if (hasScheme(value, "file"))
+    return invalidPathCharacters(value) ? undefined : localFileTarget(value, allowRelative);
 
   const external = safeExternalUrl(value);
   if (external !== undefined) return { kind: "external", url: external };
@@ -50,16 +51,9 @@ function localPathTarget(value: string): MarkdownLinkTarget | undefined {
     : undefined;
 }
 
-function hasFileScheme(value: string): boolean {
+function hasScheme(value: string, expected: string): boolean {
   const colonOffset = value.indexOf(":");
-  return colonOffset >= 0 && value.slice(0, colonOffset).toLowerCase() === "file";
-}
-
-function hasSessionLinkScheme(value: string): boolean {
-  // URL rejects malformed authorities before exposing their protocol, but Kent
-  // candidates still need to reach the strict canonical validator.
-  const colonOffset = value.indexOf(":");
-  return colonOffset >= 0 && value.slice(0, colonOffset).toLowerCase() === "kent";
+  return colonOffset >= 0 && value.slice(0, colonOffset).toLowerCase() === expected;
 }
 
 function localFilePath(url: URL): string | undefined {

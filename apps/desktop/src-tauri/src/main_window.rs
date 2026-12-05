@@ -202,6 +202,10 @@ pub async fn open_main_window(
     open(&app, destination.map(Request::Navigation))
 }
 
+pub fn open_initial(app: &tauri::AppHandle) -> Result<(), String> {
+    open(app, None)
+}
+
 pub fn activate_from_os(app: &tauri::AppHandle, url: Option<String>) -> Result<(), String> {
     let request = url.map(|url| {
         Request::Navigation(Destination::SessionLink {

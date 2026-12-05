@@ -29,7 +29,7 @@ export function useSessionLinkAction(): SessionLinkAction {
         return;
       }
       if (submission.kind === "malformed") {
-        showInvalidSessionLink(status, t);
+        showNavigationError(status, t, t("app.sessionLink.invalid"));
         return;
       }
       try {
@@ -39,23 +39,22 @@ export function useSessionLinkAction(): SessionLinkAction {
           source: "chat",
         });
       } catch (error) {
-        status.push({
-          id: `main-window-navigation-error-${crypto.randomUUID()}`,
-          tone: "danger",
-          title: t("states.error"),
-          body: errorMessage(error),
-        });
+        showNavigationError(status, t, errorMessage(error));
       }
     },
     [action, nativeBridge.window, status, t],
   );
 }
 
-export function showInvalidSessionLink(status: ReturnType<typeof useStatusController>, t: TFunction): void {
+export function showNavigationError(
+  status: ReturnType<typeof useStatusController>,
+  t: TFunction,
+  body: string,
+) {
   status.push({
-    id: `session-link-invalid-${crypto.randomUUID()}`,
+    id: `main-window-navigation-error-${crypto.randomUUID()}`,
     tone: "danger",
     title: t("states.error"),
-    body: t("app.sessionLink.invalid"),
+    body,
   });
 }

@@ -73,6 +73,7 @@ describe("Markdown link targets", () => {
     "file:///Users/nek/%FF.ts",
     "file:///Users/nek/%00.ts",
     "file:///Users/nek/%5C.ts",
+    "file:///tmp/example\\report.txt",
     "/%2Fexample.com/file.ts",
     "/Users/nek/\nfile.ts",
     "/Users/nek/\\file.ts",
