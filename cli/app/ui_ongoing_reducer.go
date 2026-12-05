@@ -78,6 +78,10 @@ func (m *uiModel) handleOngoingTranscriptEvent(event ongoingTranscriptEvent) tea
 			*m.ongoingRehydration.reopen = ongoingReopenHydrating
 		}
 		result, err = m.ongoingTranscript.AcceptCutover(*event.Reason)
+		if err == nil && *event.Reason == ongoing.RehydrateReasonResize && m.programStatus != nil {
+			m.programStatus.resetObservation()
+			recovery = m.startRuntimeMainViewRefresh()
+		}
 	case ongoingTranscriptEventMessage:
 		wasRuntimeDisconnected := m.runtimeDisconnectStatusVisible()
 		var stateCmd tea.Cmd

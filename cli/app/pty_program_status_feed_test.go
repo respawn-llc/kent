@@ -109,10 +109,14 @@ func TestProgramStatusFinishesInBlankDetailPTY(t *testing.T) {
 }
 
 func TestProgramStatusDormantSessionBaselinePTY(t *testing.T) {
-	decoded := runProgramStatusFeedPTY(t, "dormant")
-	want := []programstatus.Report{{State: "idle", App: "kent"}}
-	if !slices.EqualFunc(decoded.Reports, want, programstatus.Report.Equal) {
-		t.Fatalf("opening dormant Session = %+v, want one idle baseline", decoded.Reports)
+	for _, scenario := range []string{"dormant", "dormant-detail"} {
+		t.Run(scenario, func(t *testing.T) {
+			decoded := runProgramStatusFeedPTY(t, scenario)
+			want := []programstatus.Report{{State: "idle", App: "kent"}}
+			if !slices.EqualFunc(decoded.Reports, want, programstatus.Report.Equal) {
+				t.Fatalf("opening dormant Session = %+v, want one idle baseline", decoded.Reports)
+			}
+		})
 	}
 }
 
@@ -195,7 +199,7 @@ func runProgramStatusFeedPTY(t *testing.T, scenario string) programstatus.Decode
 		size = pty.MustDimensions(3, 80)
 		envVars = append(envVars, programStatusFatalDiagnosticPathEnv+"="+diagnosticPath)
 	}
-	if scenario == "detail-finishes" {
+	if scenario == "detail-finishes" || scenario == "dormant-detail" {
 		size = pty.MustDimensions(9, 80)
 	}
 	if scenario == "repaint" || scenario == "active-repaint" || scenario == "held-repaint" {
@@ -381,11 +385,12 @@ func configureProgramStatusFeedPTY(ctx context.Context, wiring *runtimeWiring, s
 	}
 	feed := &programStatusFeedPTY{resizeReopen: make(chan ongoing.RehydrateReason, 1)}
 	switch scenario {
-	case "dormant":
+	case "dormant", "dormant-detail":
 		if view.GetActivity().GetState() != runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE {
 			return nil, fmt.Errorf("expected dormant Session, got %v", view.GetActivity())
 		}
 		feed.dormant = true
+		feed.blankDetail = scenario == "dormant-detail"
 	case "detail-finishes":
 		feed.blankDetail = true
 		hydration := programStatusFixtureHydration(view)
@@ -582,7 +587,11 @@ func (f *programStatusFeedPTY) after(msg tea.Msg, terminal *checkpoint.Writer, m
 	if f.dormant {
 		switch msg.(type) {
 		case runtimeMainViewRefreshedMsg, tea.WindowSizeMsg:
-			if app.turnStatus != nil && app.turnStatus.state == uiTurnIdle {
+			if f.blankDetail && app.terminalGeometry.IsKnown() &&
+				(app.surface() != uiSurfaceTranscriptDetail || app.View() != "") {
+				panic("undersized Detail did not keep its frame blank")
+			}
+			if app.terminalGeometry.IsKnown() && app.turnStatus != nil && app.turnStatus.state == uiTurnIdle {
 				return tea.Quit
 			}
 		}

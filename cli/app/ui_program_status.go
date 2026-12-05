@@ -159,8 +159,7 @@ func (m *uiModel) ongoingTranscriptBelowMinimum() bool {
 }
 
 func (m *uiModel) turnBaselineSurfaceReady() bool {
-	return m.nativeOngoingSurfaceActive() ||
-		(m.surface() == uiSurfaceTranscriptDetail && m.terminalGeometry.canRenderOwnedFrame())
+	return m.nativeOngoingSurfaceActive() || m.surface() == uiSurfaceTranscriptDetail
 }
 
 func (m *uiModel) setTurnStatus(report uiTurnPresentation, delivery programStatusDelivery) {

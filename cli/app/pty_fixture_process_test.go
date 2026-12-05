@@ -120,6 +120,10 @@ func runPTYFixtureProcess(t *testing.T, ctx context.Context, processConfig appfi
 	}
 	wrapped := newPTYCheckpointModel(composition.model, terminal.writer, scenarioState)
 	wrapped.programStatusFeed = statusFeed
+	if statusFeed != nil && statusFeed.dormant && statusFeed.blankDetail {
+		composition.model.startupCmds = append(composition.model.startupCmds,
+			composition.model.activateSurface(uiSurfaceTranscriptDetail))
+	}
 	finalModel, err := runUIProgram(composition, wrapped)
 	if err != nil {
 		return err
