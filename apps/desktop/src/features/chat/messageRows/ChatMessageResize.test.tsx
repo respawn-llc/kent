@@ -95,6 +95,39 @@ it("animates streaming growth in both dimensions without replacing rendered char
   }
 });
 
+it("keeps the live bubble at its largest measured height when Markdown reflows", async () => {
+  const geometry = installAnimatedHeightGeometry(160);
+  const services = createTestServices([]);
+  const content = (text: string) => (
+    <TestAppProviders services={services}>
+      <ChatAssistantMessage item={liveAssistant(text)} />
+    </TestAppProviders>
+  );
+  const view = render(content("Name | Value"));
+  try {
+    const bubble = screen.getByText(() => true, { selector: "section" });
+    await flushAnimationFrames();
+    view.rerender(content("Name | Value\n--- | ---"));
+    act(() => {
+      geometry.resize(80);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 330));
+    });
+    expect(bubble.offsetHeight).toBe(160);
+    view.rerender(content("Name | Value\n--- | ---\nA | B"));
+    act(() => {
+      geometry.resize(200);
+    });
+    await waitFor(() => {
+      expect(bubble.offsetHeight).toBe(200);
+    });
+  } finally {
+    view.unmount();
+    geometry.restore();
+  }
+});
+
 it("interrupts streaming height motion for Chat reflow and animates subsequent content growth", async () => {
   const geometry = installAnimatedHeightGeometry(80);
   const view = render(
@@ -173,7 +206,7 @@ it("applies bubble height changes immediately when reduced motion is requested",
       geometry.resize(80);
     });
     await flushAnimationFrames();
-    expect(bubble.getBoundingClientRect().height).toBe(80);
+    expect(bubble.getBoundingClientRect().height).toBe(160);
   } finally {
     view.unmount();
     geometry.restore();

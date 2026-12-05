@@ -20,6 +20,7 @@ import { useHistoryGestureSurfaceRef } from "./HistoryGestureSurfaces";
 import { syntaxHighlightingLanguageHints } from "./syntaxHighlighting";
 import { SyntaxHighlightedCode } from "./SyntaxHighlightedCode";
 import { projectMarkdownText } from "./taskBodyMarkdownText";
+import { markdownStreamingFence } from "./markdownStreamingFence";
 import { MarkdownLinkContext } from "./MarkdownLinkContext";
 import {
   markdownLocalFilesRemark,
@@ -74,6 +75,7 @@ const markdownRehypePlugins = [
   [markdownFileSanitize, ...streamdownSanitizeParameters],
 ] satisfies NonNullable<ComponentProps<typeof Streamdown>["rehypePlugins"]>;
 const outputRemarkPlugins = [...markdownRemarkPlugins, markdownLocalFilesRemark];
+const streamingRemarkPlugins = [...markdownRemarkPlugins, markdownStreamingFence];
 const outputRehypePlugins = [...markdownRehypePlugins, markdownLocalFilesRehype];
 
 function markdownFileSanitize(options: SanitizeOptions) {
@@ -160,7 +162,13 @@ function MarkdownCore({
           linkSafety={linkSafety}
           mode={animated ? "streaming" : "static"}
           plugins={markdownPlugins}
-          remarkPlugins={localFiles === undefined ? markdownRemarkPlugins : outputRemarkPlugins}
+          remarkPlugins={
+            animated
+              ? streamingRemarkPlugins
+              : localFiles === undefined
+                ? markdownRemarkPlugins
+                : outputRemarkPlugins
+          }
           rehypePlugins={localFiles === undefined ? markdownRehypePlugins : outputRehypePlugins}
           urlTransform={markdownUrlTransform}
           {...(onChange === undefined && localFiles === undefined

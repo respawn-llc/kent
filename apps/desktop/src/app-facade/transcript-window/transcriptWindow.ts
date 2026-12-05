@@ -1,6 +1,6 @@
 import { ContractError } from "@/api";
 
-import { mergeRows, rowBatch, shareSegment, validateAdjacent, validateTail } from "./segments";
+import { compareRows, mergeRows, rowBatch, shareSegment, validateAdjacent, validateTail } from "./segments";
 import type { TranscriptProvisionalItem } from "./renderSlots";
 import { committedCorrelation, hydratedLive, present, reduceLive } from "./live";
 import { thinkingStatus } from "./thinkingStatus";
@@ -28,8 +28,11 @@ import type {
   TranscriptWindowSnapshot,
 } from "./types";
 
+const residentPageLimit = 3;
 type State = Readonly<{
   segments: ResidentSegments;
+  trimEdge: TranscriptDirection;
+  viewport: Extract<TranscriptWindowInput, { kind: "history-viewport" }> | null;
   pool: readonly CommittedRow[];
   checkpoint: number | null;
   activity: RuntimeActivity | null;
@@ -108,10 +111,12 @@ function install(
     {
       ...state,
       segments,
+      viewport: operation === "replace" ? null : state.viewport,
       lifecycle,
       pending: null,
       snapshot: {
         ...state.snapshot,
+        canTrimHistory: segments.length >= residentPageLimit,
         older: boundary("older", segments[0]?.olderCursor ?? null),
         newer: boundary("newer", segments.at(-1)?.newerCursor ?? null),
         opening: { kind: "ready" },
@@ -124,6 +129,8 @@ function install(
 function emptyState(opening: "loading" | "disposed"): State {
   return {
     segments: [],
+    trimEdge: "older",
+    viewport: null,
     pool: [],
     checkpoint: null,
     activity: null,
@@ -132,6 +139,7 @@ function emptyState(opening: "loading" | "disposed"): State {
     provisional: [],
     pending: null,
     snapshot: {
+      canTrimHistory: false,
       showsLive: false,
       thinkingStatus: null,
       items: [],
@@ -141,6 +149,59 @@ function emptyState(opening: "loading" | "disposed"): State {
       opening: { kind: opening },
     },
   };
+}
+
+function outsideViewport(
+  candidate: Segment | undefined,
+  edge: TranscriptDirection,
+  viewport: State["viewport"],
+): boolean {
+  const boundary = candidate?.entries.at(edge === "older" ? -1 : 0);
+  if (boundary === undefined) return true;
+  if (viewport === null) return false;
+  return (
+    viewport.rows.length > 0 &&
+    viewport.rows.every((row) =>
+      edge === "older" ? compareRows(row, boundary) > 0 : compareRows(row, boundary) < 0,
+    )
+  );
+}
+
+function trimOutsideViewport(
+  segments: ResidentSegments,
+  edge: TranscriptDirection,
+  viewport: State["viewport"],
+): ResidentSegments {
+  let count = 0;
+  while (
+    segments.length - count >= residentPageLimit &&
+    outsideViewport(segments.at(edge === "older" ? count : -1 - count), edge, viewport)
+  )
+    count++;
+  if (count === 0) return segments;
+  return edge === "older" ? segments.slice(count) : segments.slice(0, -count);
+}
+
+function extendHistory(segments: ResidentSegments, page: Segment, older: boolean): ResidentSegments {
+  const edge = segments.at(older ? 0 : -1);
+  // A page without visible rows can advance the boundary without taking up a viewport slot.
+  if (
+    segments.length >= residentPageLimit &&
+    edge !== undefined &&
+    page.entries.every((row) => row.Visibility === "hidden")
+  ) {
+    return older
+      ? [{ ...edge, olderCursor: page.olderCursor, hasMoreAbove: page.hasMoreAbove }, ...segments.slice(1)]
+      : [
+          ...segments.slice(0, -1),
+          { ...edge, newerCursor: page.newerCursor, hasMoreBelow: page.hasMoreBelow },
+        ];
+  }
+  return older ? [page, ...segments] : [...segments, page];
+}
+
+function withCompactionTrim(state: State, pages: ResidentSegments | null, tail: Segment): State {
+  return pages?.at(-1) === tail ? { ...state, trimEdge: "older" } : state;
 }
 
 /** One mounted host owns this controller and executes its effects; no transport work happens here. */
@@ -164,7 +225,7 @@ export class TranscriptWindow {
         return { kind: "disposed", effects: [] };
       }
       if ("hydration" in input) {
-        return this.hydrate(input.hydration, input.kind === "reattachment-hydration");
+        return this.hydrate(input.hydration, input.kind);
       }
       return this.reduce(input);
     } catch (error) {
@@ -176,6 +237,10 @@ export class TranscriptWindow {
   private reduce(
     input: Exclude<TranscriptWindowInput, { kind: "dispose" } | { hydration: Hydration }>,
   ): TranscriptWindowResult {
+    if (input.kind === "tail-following") {
+      this.followingTail = input.following;
+      return { kind: "obsolete", effects: [] };
+    }
     if (input.kind === "observation-loss") return this.discardProvisional();
     if (input.kind === "opening-retry") return this.retryOpening();
     if ("permit" in input) return this.opening(input);
@@ -213,6 +278,7 @@ export class TranscriptWindow {
       | { kind: "page-failure" | "page-success" }
       | { kind: "runtime-activity" }
       | { kind: "compaction-status" }
+      | { kind: "history-viewport" }
     >,
   ): TranscriptWindowResult {
     switch (input.kind) {
@@ -229,6 +295,8 @@ export class TranscriptWindow {
         return this.activity(input.activity);
       case "compaction-status":
         return this.compaction(input.status);
+      case "history-viewport":
+        return this.trimHistory(input);
     }
   }
 
@@ -291,15 +359,51 @@ export class TranscriptWindow {
       return { kind: "accepted", effects: [] };
     }
     validateAdjacent(input.page, input.request);
-    const segments = this.state.segments;
+    const { segments, viewport } = this.state;
+    if (segments.length === 0) throw new ContractError("Transcript edge request has no resident neighbor.");
+    const older = input.request.direction === "older";
+    const trimEdge = older ? "newer" : "older";
+    const retained = trimOutsideViewport(segments, trimEdge, viewport);
+    if (retained.length >= residentPageLimit && viewport?.edges[input.request.direction] !== true) {
+      this.state = {
+        ...this.state,
+        pending: null,
+        snapshot: {
+          ...this.snapshot,
+          [input.request.direction]: { kind: "idle", cursor: input.request.cursor },
+        },
+      };
+      return { kind: "accepted", effects: [] };
+    }
     const page = shareSegment(input.page, segments, this.state.pool);
-    const neighbor = input.request.direction === "older" ? segments[0] : segments.at(-1);
-    if (neighbor === undefined) throw new ContractError("Transcript edge request has no resident neighbor.");
+    this.state = install(
+      { ...this.state, trimEdge },
+      {
+        segments: extendHistory(retained, page, older),
+        operation: "insert",
+        admitted: input.page.entries,
+        stagingPresentation: input.page.hasMoreBelow ? "preserve-live" : "page-only",
+      },
+    );
+    return { kind: "accepted", effects: [] };
+  }
+
+  private trimHistory(viewport: NonNullable<State["viewport"]>): TranscriptWindowResult {
+    const { segments, trimEdge, pending } = this.state;
+    if (segments.length < residentPageLimit) return { kind: "obsolete", effects: [] };
+    this.state = { ...this.state, viewport };
+    if (pending !== null || viewport.rows.length === 0) return { kind: "obsolete", effects: [] };
+    const trimmed = trimOutsideViewport(segments, trimEdge, viewport);
+    const retained =
+      trimmed.length > residentPageLimit
+        ? trimOutsideViewport(trimmed, trimEdge === "older" ? "newer" : "older", viewport)
+        : trimmed;
+    if (retained === segments) return { kind: "obsolete", effects: [] };
     this.state = install(this.state, {
-      segments: input.request.direction === "older" ? [page, neighbor] : [neighbor, page],
+      segments: retained,
       operation: "insert",
-      admitted: input.page.entries,
-      stagingPresentation: input.page.hasMoreBelow ? "preserve-live" : "page-only",
+      admitted: [],
+      stagingPresentation: "preserve-live",
     });
     return { kind: "accepted", effects: [] };
   }
@@ -342,7 +446,12 @@ export class TranscriptWindow {
     return { kind: "accepted", effects: [{ kind: "page-request", request }] };
   }
 
-  private hydrate(hydration: Hydration, reattachment: boolean): TranscriptWindowResult {
+  private followingTail = false;
+
+  private hydrate(
+    hydration: Hydration,
+    kind: "initial-hydration" | "scratch-hydration" | "reattachment-hydration",
+  ): TranscriptWindowResult {
     const segment: Segment = {
       entries: hydration.TailSegment.Entries,
       olderCursor: hydration.TailSegment.OlderCursor,
@@ -352,6 +461,7 @@ export class TranscriptWindow {
     };
     validateTail(segment);
     const checkpoint = hydration.SessionStatus.CompactionCount;
+    const reattachment = kind === "reattachment-hydration";
     if (reattachment && this.state.checkpoint !== null && checkpoint < this.state.checkpoint) {
       throw new ContractError("Reattachment completed compaction count regressed.");
     }
@@ -372,24 +482,43 @@ export class TranscriptWindow {
       return { kind: "accepted", effects: [] };
     }
     const shared = shareSegment(segment, this.state.segments, this.state.pool);
-    this.state = install(
-      {
-        ...this.state,
-        pool: [],
-        checkpoint,
-        lifecycle,
-        provisional,
-        activity: hydration.RuntimeReadModelUpdate.Activity,
-        latestStatus: hydration.ActiveThinkingStatus,
-      },
-      {
-        segments: [shared],
-        operation: "replace",
-        admitted: segment.entries,
-        stagingPresentation: "preserve-live",
-      },
-    );
-    return { kind: "accepted", effects: [{ kind: "hydration-replaced" }] };
+    const next = {
+      ...this.state,
+      pool: [],
+      checkpoint,
+      lifecycle,
+      provisional,
+      activity: hydration.RuntimeReadModelUpdate.Activity,
+      latestStatus: hydration.ActiveThinkingStatus,
+    };
+    const appended =
+      kind === "scratch-hydration" && checkpoint === this.state.checkpoint
+        ? this.afterCompaction(shared)
+        : null;
+    this.state = install(withCompactionTrim(next, appended, shared), {
+      segments: appended ?? [shared],
+      operation: appended === null ? "replace" : "insert",
+      admitted: segment.entries,
+      stagingPresentation: "preserve-live",
+    });
+    return {
+      kind: "accepted",
+      effects: [{ kind: appended === null ? "hydration-replaced" : "compaction-appended" }],
+    };
+  }
+
+  private afterCompaction(compacted: Segment): ResidentSegments | null {
+    const segments = this.state.segments;
+    const tail = segments.at(-1);
+    const cursor = compacted.olderCursor;
+    if (tail === undefined || cursor === null) return null;
+    if (tail.hasMoreBelow) return segments;
+    if (tail.olderCursor === cursor) return [...segments.slice(0, -1), compacted];
+    const previous = { ...tail, newerCursor: cursor, hasMoreBelow: true };
+    const history = [...segments.slice(0, -1), previous];
+    return history.length >= residentPageLimit && !this.followingTail
+      ? history
+      : [...trimOutsideViewport(history, "older", this.state.viewport), compacted];
   }
 
   private activity(activity: RuntimeActivity): TranscriptWindowResult {
@@ -441,8 +570,18 @@ export class TranscriptWindow {
     const liveWasVisible = showsLive(this.state);
     let snapshot = this.snapshot;
     if (pending !== null) snapshot = { ...snapshot, [pending.request.direction]: pending.previous };
+    const resident = this.state.segments;
+    const tail = resident.at(-1);
+    const settledTail =
+      tail === undefined ||
+      tail.hasMoreBelow ||
+      this.state.lifecycle?.kind !== "stage" ||
+      this.state.lifecycle.presentation !== "continuous-live"
+        ? null
+        : { ...tail, entries: mergeRows(tail.entries, this.state.pool) };
     const completed = {
       ...this.state,
+      segments: settledTail === null ? resident : [...resident.slice(0, -1), settledTail],
       checkpoint,
       lifecycle: null,
       pool: [],

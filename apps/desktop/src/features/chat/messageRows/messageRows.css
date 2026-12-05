@@ -11,6 +11,8 @@
 }
 
 .chat-message-assistant {
+  --assistant-outline-width: 1px;
+  container-type: inline-size;
   padding-right: calc(var(--chat-content-max-width) * 0.1);
 }
 
@@ -18,6 +20,19 @@
   width: fit-content;
   min-width: min(100%, var(--chat-message-min-width));
   max-width: 100%;
+}
+
+.chat-message-assistant .chat-message-content {
+  --assistant-outline: calc(2 * var(--assistant-outline-width));
+  --assistant-available: calc(100cqw - var(--assistant-outline));
+  width: max-content;
+  min-width: min(var(--assistant-available), calc(var(--chat-message-min-width) - var(--assistant-outline)));
+  max-width: var(--assistant-available);
+}
+
+/* Fixed-layout tables use the available width rather than an intrinsic track. */
+.chat-message-assistant .chat-message-content:has(.markdown-text table) {
+  width: var(--assistant-available);
 }
 
 .chat-message-content {
@@ -50,7 +65,63 @@
 }
 
 .chat-message-assistant .chat-message-island {
+  border-inline-width: var(--assistant-outline-width);
   border-bottom-left-radius: var(--space-1);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .chat-message-assistant .chat-message-width[data-entering] {
+    --assistant-arrival-duration: 480ms;
+    transform-origin: bottom left;
+    animation: assistant-bubble-arrival var(--assistant-arrival-duration) both;
+  }
+
+  .chat-message-assistant .chat-message-width[data-entering] .chat-message-content {
+    animation: assistant-content-arrival var(--assistant-arrival-duration) ease-out both;
+  }
+}
+
+@keyframes assistant-bubble-arrival {
+  0% {
+    opacity: 0;
+    transform: scale(0.08);
+    animation-timing-function: cubic-bezier(0.15, 0.65, 0.25, 1);
+  }
+  24% {
+    opacity: 1;
+    transform: scale(0.77);
+    animation-timing-function: ease-out;
+  }
+  66% {
+    opacity: 1;
+    transform: scale(1.022);
+    animation-timing-function: ease-in-out;
+  }
+  87% {
+    opacity: 1;
+    transform: scale(0.996);
+    animation-timing-function: ease-out;
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes assistant-content-arrival {
+  0%,
+  22% {
+    opacity: 0;
+    filter: blur(var(--space-1));
+  }
+  58% {
+    opacity: 0.92;
+    filter: blur(1px);
+  }
+  100% {
+    opacity: 1;
+    filter: blur(0px);
+  }
 }
 
 .chat-message-footer {
