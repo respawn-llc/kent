@@ -20,10 +20,11 @@ const (
 )
 
 type ongoingRehydrationState struct {
-	token   uint64
-	pending *ongoingPendingResize
-	reopen  *ongoingReopenPhase
-	closed  bool
+	token    uint64
+	pending  *ongoingPendingResize
+	reopen   *ongoingReopenPhase
+	recovery *runtimeMainViewRecovery
+	closed   bool
 }
 
 func (s ongoingRehydrationState) resizeDue() bool {

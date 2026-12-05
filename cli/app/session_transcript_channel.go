@@ -34,6 +34,7 @@ type ongoingTranscriptEvent struct {
 	Page     *transcriptpb.Page
 	Err      error
 	Reason   *ongoing.RehydrateReason
+	Loss     error
 }
 
 type ongoingTranscriptEventStream struct {
@@ -105,7 +106,7 @@ func startSessionTranscriptEvents(
 				return
 			}
 			connectionFailureReported = false
-			reopen, stop, _ := pumpSessionTranscriptSubscription(pollCtx, sub, out, requests, links, observers...)
+			reopen, stop, loss := pumpSessionTranscriptSubscription(pollCtx, sub, out, requests, links, observers...)
 			if stop {
 				return
 			}
@@ -115,7 +116,7 @@ func startSessionTranscriptEvents(
 			select {
 			case <-pollCtx.Done():
 				return
-			case out <- ongoingTranscriptEvent{Kind: ongoingTranscriptEventCutover, Reason: reopen}:
+			case out <- ongoingTranscriptEvent{Kind: ongoingTranscriptEventCutover, Reason: reopen, Loss: loss}:
 			}
 		}
 	}()

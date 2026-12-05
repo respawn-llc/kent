@@ -79,8 +79,12 @@ func (m *uiModel) handleOngoingTranscriptEvent(event ongoingTranscriptEvent) tea
 		}
 		result, err = m.ongoingTranscript.AcceptCutover(*event.Reason)
 		if err == nil && *event.Reason == ongoing.RehydrateReasonResize && m.programStatus != nil {
-			m.programStatus.resetObservation()
-			recovery = m.startRuntimeMainViewRefresh()
+			if event.Loss == nil {
+				m.programStatus.resetObservation()
+			}
+			if !runtimeattach.IsRuntimeConnectionError(event.Loss) {
+				recovery = m.startReopenMainViewRefresh()
+			}
 		}
 	case ongoingTranscriptEventMessage:
 		wasRuntimeDisconnected := m.runtimeDisconnectStatusVisible()
@@ -95,6 +99,7 @@ func (m *uiModel) handleOngoingTranscriptEvent(event ongoingTranscriptEvent) tea
 		}
 		acceptedHydration := m.ongoingTranscript.acceptedHydration(event.Message)
 		if acceptedHydration {
+			m.ongoingRehydration.recovery = nil
 			m.observeRuntimeRequestResult(nil)
 			m.finishOngoingRehydration()
 		}
@@ -107,11 +112,12 @@ func (m *uiModel) handleOngoingTranscriptEvent(event ongoingTranscriptEvent) tea
 	case ongoingTranscriptEventLoss:
 		m.programStatus.resetObservation()
 		m.ongoingRehydration.reopen = nil
+		m.ongoingRehydration.recovery = nil
+		result = m.ongoingTranscript.HandleSubscriptionLoss()
 		if runtimeattach.IsRuntimeConnectionError(event.Err) {
 			m.observeRuntimeRequestResult(event.Err)
-			recovery = m.startRuntimeMainViewRefresh()
+			recovery = m.startReopenMainViewRefresh()
 		}
-		result = m.ongoingTranscript.HandleSubscriptionLoss()
 	case ongoingTranscriptEventFailure:
 		if runtimeattach.IsRuntimeProtocolMismatch(event.Err) || !runtimeattach.IsRuntimeConnectionError(event.Err) {
 			m.closeOngoingRehydration()

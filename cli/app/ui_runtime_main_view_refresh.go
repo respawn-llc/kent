@@ -16,12 +16,38 @@ type runtimeMainViewCandidateClient interface {
 	fetchMainView() (*runtimepb.MainView, error)
 }
 
+type runtimeMainViewRecovery struct {
+	transcript *ongoingTranscriptController
+}
+
+type runtimeMainViewRequest struct {
+	recovery *runtimeMainViewRecovery
+}
+
+func (m *uiModel) startReopenMainViewRefresh() tea.Cmd {
+	recovery := &runtimeMainViewRecovery{transcript: m.ongoingTranscript}
+	m.ongoingRehydration.recovery = recovery
+	return m.requestRuntimeMainView(runtimeMainViewRequest{recovery: recovery})
+}
+
+func (m *uiModel) acceptsRuntimeMainView(request runtimeMainViewRequest) bool {
+	recovery := request.recovery
+	return recovery == nil || (!m.ongoingRehydration.closed && recovery == m.ongoingRehydration.recovery &&
+		recovery.transcript == m.ongoingTranscript && !recovery.transcript.hydrated)
+}
+
 func (m *uiModel) startRuntimeMainViewRefresh() tea.Cmd {
-	if m == nil || !m.hasRuntimeClient() {
+	return m.requestRuntimeMainView(runtimeMainViewRequest{})
+}
+
+func (m *uiModel) requestRuntimeMainView(request runtimeMainViewRequest) tea.Cmd {
+	if m == nil || !m.hasRuntimeClient() || !m.acceptsRuntimeMainView(request) {
 		return nil
 	}
 	if m.runtimeMainViewBusy {
-		m.runtimeMainViewPendingSet = true
+		if pending := m.runtimeMainViewPending; pending == nil || pending.recovery != nil {
+			m.runtimeMainViewPending = &request
+		}
 		return nil
 	}
 	m.runtimeMainViewToken++
@@ -39,19 +65,21 @@ func (m *uiModel) startRuntimeMainViewRefresh() tea.Cmd {
 			view, err = client.RefreshMainView()
 		}
 		return runtimeMainViewRefreshedMsg{
-			token: token,
-			view:  view,
-			err:   err,
+			token:   token,
+			request: request,
+			view:    view,
+			err:     err,
 		}
 	}
 }
 
 func (m *uiModel) drainPendingRuntimeMainViewRefresh() tea.Cmd {
-	if m == nil || !m.runtimeMainViewPendingSet || m.runtimeMainViewBusy {
+	if m == nil || m.runtimeMainViewPending == nil || m.runtimeMainViewBusy {
 		return nil
 	}
-	m.runtimeMainViewPendingSet = false
-	return m.startRuntimeMainViewRefresh()
+	request := *m.runtimeMainViewPending
+	m.runtimeMainViewPending = nil
+	return m.requestRuntimeMainView(request)
 }
 
 func (m *uiModel) handleRuntimeMainViewRefreshed(msg runtimeMainViewRefreshedMsg) tea.Cmd {
@@ -59,12 +87,15 @@ func (m *uiModel) handleRuntimeMainViewRefreshed(msg runtimeMainViewRefreshedMsg
 		return nil
 	}
 	m.runtimeMainViewBusy = false
+	if !m.acceptsRuntimeMainView(msg.request) {
+		return m.drainPendingRuntimeMainViewRefresh()
+	}
 	if msg.err != nil {
 		m.observeRuntimeRequestResult(msg.err)
 		if m.runtimeDisconnectStatusVisible() &&
 			(runtimeattach.IsRuntimeConnectionError(msg.err) || runtimeattach.IsRuntimeTimeoutError(msg.err)) {
 			return tea.Tick(transcriptSubscriptionRetryDelay, func(time.Time) tea.Msg {
-				return runtimeMainViewRetryMsg{token: msg.token}
+				return runtimeMainViewRetryMsg{token: msg.token, request: msg.request}
 			})
 		}
 		return tea.Batch(

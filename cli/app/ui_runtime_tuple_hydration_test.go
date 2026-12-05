@@ -267,11 +267,11 @@ func TestAcceptedHydrationDoesNotAdvanceCacheWithUnaryRead(t *testing.T) {
 	if got := reads.mainViewCount.Load(); got != 0 {
 		t.Fatalf("main-view reads after accepted hydration = %d, want 0", got)
 	}
-	if m.runtimeMainViewBusy || m.runtimeMainViewPendingSet {
+	if m.runtimeMainViewBusy || m.runtimeMainViewPending != nil {
 		t.Fatalf(
 			"accepted hydration scheduled unary refresh: busy=%t pending=%t",
 			m.runtimeMainViewBusy,
-			m.runtimeMainViewPendingSet,
+			m.runtimeMainViewPending != nil,
 		)
 	}
 	assertRuntimeTupleView(t, runtimeClient.MainView(), runtimeTupleTestView(
@@ -309,11 +309,11 @@ func TestRejectedDuplicateHydrationDoesNotStartUnaryRefresh(t *testing.T) {
 	if got := reads.mainViewCount.Load(); got != 0 {
 		t.Fatalf("rejected duplicate hydration main-view reads = %d, want 0", got)
 	}
-	if m.runtimeMainViewBusy || m.runtimeMainViewPendingSet {
+	if m.runtimeMainViewBusy || m.runtimeMainViewPending != nil {
 		t.Fatalf(
 			"rejected duplicate hydration scheduled refresh: busy=%t pending=%t",
 			m.runtimeMainViewBusy,
-			m.runtimeMainViewPendingSet,
+			m.runtimeMainViewPending != nil,
 		)
 	}
 }

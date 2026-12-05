@@ -173,7 +173,7 @@ func TestAcceptedStopReadFailureRemainsVisibleWithoutReplayingStop(t *testing.T)
 			if !model.runtimeActivityBusy() || !model.hasPendingInterrupt() {
 				t.Fatal("failed read fabricated an idle projection")
 			}
-			if reads.count != 1 || model.runtimeMainViewBusy || model.runtimeMainViewPendingSet {
+			if reads.count != 1 || model.runtimeMainViewBusy || model.runtimeMainViewPending != nil {
 				t.Fatal("failed read scheduled automatic recovery")
 			}
 			_, exit := model.inputController().handleRuntimeCtrlC(nil)

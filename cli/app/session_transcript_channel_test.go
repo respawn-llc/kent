@@ -96,7 +96,8 @@ func TestStartSessionTranscriptEventsWaitsForExplicitRehydrationAfterLoss(t *tes
 	}
 
 	stream.RequestRehydration(ongoing.RehydrateReasonSequenceGap)
-	if cutover := nextTranscriptEvent(t, stream.Events); cutover.Kind != ongoingTranscriptEventCutover {
+	if cutover := nextTranscriptEvent(t, stream.Events); cutover.Kind != ongoingTranscriptEventCutover ||
+		cutover.Reason == nil || *cutover.Reason != ongoing.RehydrateReasonSequenceGap || !errors.Is(cutover.Loss, serverapi.ErrStreamGap) {
 		t.Fatalf("expected recovery cutover, got %+v", cutover)
 	}
 	second := nextTranscriptEvent(t, stream.Events)

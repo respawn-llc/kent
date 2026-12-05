@@ -118,41 +118,124 @@ func TestOngoingTranscriptTransportOpenFailureKeepsTUIAndShowsDisconnect(t *test
 }
 
 func TestDormantTranscriptReconnectReadsMainViewWithoutHydration(t *testing.T) {
-	t.Run("resize reopens feed into a dormant Session", func(t *testing.T) {
-		dormant := runtimeTupleTestView(1, &runtimepb.Activity{State: runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE})
-		dormant.Version.Epoch = "replacement-runtime"
-		reads := &countingSessionViewClient{view: dormant}
-		client := newTestSessionRuntimeClient(reads)
-		initial := runtimeTupleTestView(9, runtimeTupleTestIdleActivity())
-		client.storeMainView(initial)
-		m := sizedTestUIModel(newProjectedTestUIModel(client, WithUIOngoingSurface(ongoing.NewSurface(nil))), 80, 24)
-		m.ongoingTranscript = newOngoingTranscriptController(&ongoingSurfaceSpy{}, m.ongoingFrameInput,
-			client.admitTranscriptMessageState, m.applyPreparedTranscriptState)
-		var output bytes.Buffer
-		m.programStatus = &programStatusEmitter{output: newUITerminalOutput(&output)}
-		hydration := runtimeTupleTestHydration(9, initial.Activity)
-		hydration.Event.GetHydration().SessionIdentity.SessionId = detailTestSessionID
-		m.Update(programStatusTranscriptEvent(hydration))
-		done := programStatusFinishState(ongoingTestStepID().String(), runtimepb.ActivityActiveKind_RUNTIME_ACTIVITY_ACTIVE_KIND_USER_TURN,
-			transcriptpb.RunStatus_RUN_STATUS_COMPLETED)
-		m.Update(programStatusTranscriptEvent(transcriptTestMessage(2, done)))
-		beforeCutover := output.String()
-
-		reason := ongoing.RehydrateReasonResize
-		_, refresh := m.Update(ongoingTranscriptEvent{Kind: ongoingTranscriptEventCutover, Reason: &reason})
-		if output.String() != beforeCutover {
-			t.Fatalf("cutover changed Program Status before the Session refresh: %q", output.String())
-		}
-		for _, msg := range collectCmdMessages(t, refresh) {
-			if result, ok := msg.(runtimeMainViewRefreshedMsg); ok {
-				m.Update(result)
+	for _, deferred := range []bool{false, true} {
+		t.Run(map[bool]string{false: "late recovery after running hydration", true: "queued recovery after running hydration"}[deferred], func(t *testing.T) {
+			dormant := runtimeTupleTestView(1, &runtimepb.Activity{State: runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE})
+			dormant.Version.Epoch = "persisted-runtime"
+			running := runtimeTupleTestRunningActivity()
+			running.ActiveStep.OwningAgentTurnStepId = &running.ActiveStep.StepId
+			live := runtimeTupleTestView(11, running)
+			reads := &countingSessionViewClient{view: dormant}
+			client := newTestSessionRuntimeClient(reads)
+			client.storeMainView(runtimeTupleTestView(9, runtimeTupleTestIdleActivity()))
+			m := sizedTestUIModel(newProjectedTestUIModel(client, WithUIOngoingSurface(ongoing.NewSurface(nil))), 80, 24)
+			m.ongoingTranscript = newOngoingTranscriptController(&ongoingSurfaceSpy{}, m.ongoingFrameInput,
+				client.admitTranscriptMessageState, m.applyPreparedTranscriptState)
+			control := &runtimeControlFakeClient{}
+			m.sessionLiveControls = control
+			var output bytes.Buffer
+			m.programStatus = &programStatusEmitter{output: newUITerminalOutput(&output)}
+			var reply tea.Msg
+			if deferred {
+				reads.view = live
+				reply = m.startRuntimeMainViewRefresh()()
 			}
-		}
-		const idle = "\x1b]7501;state=idle:app=kent\x1b\\"
-		if got := output.String(); got != beforeCutover+idle || reads.mainViewCount.Load() != 1 {
-			t.Fatalf("resize recovery used %d reads and wrote %q", reads.mainViewCount.Load(), got)
-		}
-	})
+			reason := ongoing.RehydrateReasonResize
+			_, refresh := m.Update(ongoingTranscriptEvent{Kind: ongoingTranscriptEventCutover, Reason: &reason})
+			if !deferred {
+				for _, msg := range collectCmdMessages(t, refresh) {
+					if result, ok := msg.(runtimeMainViewRefreshedMsg); ok {
+						reply = result
+					}
+				}
+			}
+			if reply == nil {
+				t.Fatal("missing Session read")
+			}
+			hydration := runtimeTupleTestHydration(11, running)
+			hydration.Event.GetHydration().SessionIdentity.SessionId = detailTestSessionID
+			m.Update(programStatusTranscriptEvent(hydration))
+			_, next := m.Update(reply)
+			_ = collectCmdMessages(t, next)
+			if output.String() != "\x1b]7501;state=working:app=kent\x1b\\" || reads.mainViewCount.Load() != 1 {
+				t.Fatalf("hydrated Turn wrote %q with %d Session reads", output.String(), reads.mainViewCount.Load())
+			}
+			assertRuntimeTupleView(t, client.MainView(), live)
+			_, interrupt := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+			_ = collectCmdMessages(t, interrupt)
+			if m.Transition().Exit || control.interruptCalls != 1 || m.pendingInterrupt == nil ||
+				m.pendingInterrupt.stepID == nil || m.pendingInterrupt.stepID.String() != running.ActiveStep.StepId {
+				t.Fatal("Ctrl+C did not interrupt the hydrated Step")
+			}
+		})
+	}
+
+	for _, scenario := range []struct {
+		name       string
+		loss       error
+		earlyReply bool
+	}{
+		{name: "resize only"},
+		{name: "connection loss reply before resize", loss: errors.Join(serverapi.ErrStreamFailed, io.EOF), earlyReply: true},
+		{name: "connection loss reply after resize", loss: errors.Join(serverapi.ErrStreamFailed, io.EOF)},
+		{name: "stream gap before resize", loss: serverapi.ErrStreamGap},
+		{name: "stream unavailable before resize", loss: serverapi.ErrStreamUnavailable},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			dormant := runtimeTupleTestView(1, &runtimepb.Activity{State: runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE})
+			dormant.Version.Epoch = "replacement-runtime"
+			reads := &countingSessionViewClient{view: dormant}
+			client := newTestSessionRuntimeClient(reads)
+			initial := runtimeTupleTestView(9, runtimeTupleTestIdleActivity())
+			client.storeMainView(initial)
+			m := sizedTestUIModel(newProjectedTestUIModel(client, WithUIOngoingSurface(ongoing.NewSurface(nil))), 80, 24)
+			m.ongoingTranscript = newOngoingTranscriptController(&ongoingSurfaceSpy{}, m.ongoingFrameInput,
+				client.admitTranscriptMessageState, m.applyPreparedTranscriptState)
+			var output bytes.Buffer
+			m.programStatus = &programStatusEmitter{output: newUITerminalOutput(&output)}
+			hydration := runtimeTupleTestHydration(9, initial.Activity)
+			hydration.Event.GetHydration().SessionIdentity.SessionId = detailTestSessionID
+			m.Update(programStatusTranscriptEvent(hydration))
+			done := programStatusFinishState(ongoingTestStepID().String(), runtimepb.ActivityActiveKind_RUNTIME_ACTIVITY_ACTIVE_KIND_USER_TURN,
+				transcriptpb.RunStatus_RUN_STATUS_COMPLETED)
+			m.Update(programStatusTranscriptEvent(transcriptTestMessage(2, done)))
+			beforeLoss := output.String()
+			var lossRefresh tea.Cmd
+			deliver := func(cmd tea.Cmd) {
+				for _, msg := range collectCmdMessages(t, cmd) {
+					if result, ok := msg.(runtimeMainViewRefreshedMsg); ok {
+						_, next := m.Update(result)
+						if next != nil {
+							for _, followup := range collectCmdMessages(t, next) {
+								if _, ok := followup.(runtimeMainViewRefreshedMsg); ok {
+									t.Fatal("cutover queued another Session refresh")
+								}
+							}
+						}
+					}
+				}
+			}
+			if scenario.loss != nil {
+				_, lossRefresh = m.Update(ongoingTranscriptEvent{Kind: ongoingTranscriptEventLoss, Err: scenario.loss})
+			}
+			if scenario.earlyReply {
+				deliver(lossRefresh)
+				lossRefresh = nil
+			}
+			beforeCutover := output.String()
+			reason := ongoing.RehydrateReasonResize
+			_, refresh := m.Update(ongoingTranscriptEvent{Kind: ongoingTranscriptEventCutover, Reason: &reason, Loss: scenario.loss})
+			if output.String() != beforeCutover {
+				t.Fatalf("cutover changed Program Status before the Session refresh: %q", output.String())
+			}
+			deliver(lossRefresh)
+			deliver(refresh)
+			const idle = "\x1b]7501;state=idle:app=kent\x1b\\"
+			if got := output.String(); got != beforeLoss+idle || reads.mainViewCount.Load() != 1 {
+				t.Fatalf("resize recovery used %d reads and wrote %q", reads.mainViewCount.Load(), got)
+			}
+		})
+	}
 
 	t.Run("reconnect to same Session after Stop", func(t *testing.T) {
 		client := newTestSessionRuntimeClient(&countingSessionViewClient{})
