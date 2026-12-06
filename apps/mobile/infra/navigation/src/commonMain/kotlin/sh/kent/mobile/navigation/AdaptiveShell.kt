@@ -1,7 +1,6 @@
 package sh.kent.mobile.navigation
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -19,13 +18,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.arkivanov.decompose.extensions.compose.subscribeAsState
@@ -102,34 +98,22 @@ fun <R : Any, T : Any> AdaptiveShell(
         val (space, hinge) = layout
         SideEffect { navigator.present(layout.wide) }
         val panes = remember(first, second, layout.wide, navigator) { navigator.presentation(layout.wide) }
-        val both = panes.side != null
         val railRight = hinge != null || facts.foldable
-        val relocating = second != null && !both
-        Frame(layout.rail, railRight, navigation, regionPadding(space).presentationMotion(relocating, facts.reducedMotion)) {
+        Frame(layout.rail, railRight, navigation, regionPadding(space)) {
             Column(Modifier.weight(1f).fillMaxHeight()) {
                 if (panes.mainBack) back(navigator::goBack)
-                key(both) { Pane(panes.main, facts.reducedMotion, content) }
+                Pane(panes.main, facts.reducedMotion) { entry ->
+                    if (entry !== panes.side) content(entry)
+                }
             }
-            key(relocating) {
-                SidePane(panes.side, layout, facts.reducedMotion) { child ->
+            SidePane(panes.side, layout, facts.reducedMotion) { child ->
+                if (child !== panes.main) {
                     back(navigator::goBack)
                     content(child)
                 }
             }
         }
     }
-}
-
-@Composable
-private fun Modifier.presentationMotion(fullScreenDetail: Boolean, reducedMotion: Boolean): Modifier {
-    if (reducedMotion) return this
-    val alpha = remember { Animatable(1f) }
-    val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
-    LaunchedEffect(fullScreenDetail) {
-        alpha.snapTo(0f)
-        alpha.animateTo(1f, effects)
-    }
-    return graphicsLayer { this.alpha = alpha.value }
 }
 
 @Composable
