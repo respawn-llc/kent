@@ -220,7 +220,7 @@
 - Desktop must resolve the Session on the connected Kent server using the usual access checks. Opening a Session link must only navigate to the existing Session. It must not start or resume a run.
 - Desktop must open the linked Chat in the main window and request focus. If the main window is closed, Desktop must open it. Separate Chat windows must stay unchanged.
 - If the link is malformed, Desktop must show an error toast. If the connected server cannot find the Session or allow access to it, Desktop must show the same `Session not found or unavailable` toast for either case. Both failures must keep the current or normal startup page.
-- Operational Session-link lookup failures before Chat opens must keep the current page and show a plain-language diagnostic toast that explains Kent could not verify the Session link. The application log must retain the technical error details. The toast must have no Retry action. Activating the same link again makes a fresh attempt. Chat-loading failures use the existing error and Retry behavior. If the initial connection fails when the link launches Desktop, Retry must open Desktop normally without reopening the link.
+- Operational Session-link lookup failures before Chat opens must keep the current page and show a plain-language diagnostic toast that explains Kent could not verify the Session link. The toast must have no Retry action. Activating the same link again makes a fresh attempt. Chat-loading failures use the existing error and Retry behavior. If the initial connection fails when the link launches Desktop, Retry must open Desktop normally without reopening the link.
 
 ## Chat presentation
 
