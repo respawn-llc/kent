@@ -11,6 +11,8 @@ use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
 
 mod clipboard;
+#[cfg(target_os = "macos")]
+mod dock_badge;
 mod main_window;
 mod native_glass;
 mod settings;
@@ -89,13 +91,6 @@ fn resolve_native_context(
 #[tauri::command]
 fn resolve_native_platform() -> String {
     platform().to_string()
-}
-
-#[cfg(target_os = "macos")]
-#[tauri::command]
-fn apply_dock_badge(source_address: String, task_count: u32) -> Result<(), String> {
-    let _ = (source_address, task_count);
-    Err("Dock badge not implemented".to_string())
 }
 
 #[tauri::command]
@@ -667,6 +662,10 @@ pub fn run() {
                 if window.label() == "main" {
                     window.state::<main_window::State>().closed();
                 }
+                #[cfg(target_os = "macos")]
+                if window.label() != dock_badge::OBSERVER_LABEL {
+                    dock_badge::close_if_no_user_window(window.app_handle());
+                }
             }
         })
         .on_page_load(|webview, payload| {
@@ -681,6 +680,10 @@ pub fn run() {
             let launch = settings::DesktopLaunch::from_settings(&loaded);
             app.manage(owner);
             app.manage(launch);
+            #[cfg(target_os = "macos")]
+            if let Err(error) = dock_badge::create(app.handle()) {
+                eprintln!("Create Dock badge observer failed: {error}");
+            }
             main_window::create(app.handle()).map_err(std::io::Error::other)?;
             Ok(())
         })
@@ -709,7 +712,7 @@ pub fn run() {
             resolve_native_context,
             resolve_native_platform,
             #[cfg(target_os = "macos")]
-            apply_dock_badge,
+            dock_badge::apply_dock_badge,
             self_update_supported,
             select_directory,
             select_file,
