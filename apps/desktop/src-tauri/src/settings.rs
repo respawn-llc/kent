@@ -141,7 +141,15 @@ impl SettingsOwner {
         let address = ServerAddress::parse(address).map_err(SettingsError::Address)?;
         let settings = self.change(app, SettingsChange::ServerAddress(address.clone()))?;
         if matches!(mode, ConnectionMode::MainStartup) {
-            *launch.active_address.lock().expect("address lock poisoned") = Some(address);
+            let mut active = launch.active_address.lock().expect("address lock poisoned");
+            #[cfg(target_os = "macos")]
+            let changed = active.as_ref() != Some(&address);
+            *active = Some(address);
+            #[cfg(target_os = "macos")]
+            if changed {
+                // Serialize clearing with the address-guarded Dock write.
+                crate::dock_badge::clear(app);
+            }
         }
         Ok(settings)
     }
