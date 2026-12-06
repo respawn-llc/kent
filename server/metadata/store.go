@@ -318,7 +318,7 @@ func (s *Store) OpenRecordSnapshot(location session.RecordLocation) (session.Rec
 }
 
 func (s *Store) EnsureWorkspaceBinding(ctx context.Context, workspaceRoot string) (Binding, error) {
-	resolution, err := s.resolveWorkspaceBindingPath(ctx, workspaceRoot, workspacePathSelection{})
+	resolution, err := s.resolveWorkspaceBindingPath(ctx, workspaceRoot, unscopedWorkspacePath(workspaceOnly))
 	if err != nil {
 		return Binding{}, err
 	}
@@ -329,7 +329,7 @@ func (s *Store) EnsureWorkspaceBinding(ctx context.Context, workspaceRoot string
 }
 
 func (s *Store) ResolveWorkspacePath(ctx context.Context, workspaceRoot string) (string, *Binding, error) {
-	resolution, err := s.resolveWorkspaceBindingPath(ctx, workspaceRoot, workspacePathSelection{includeWorktree: true})
+	resolution, err := s.resolveWorkspaceBindingPath(ctx, workspaceRoot, unscopedWorkspacePath(workspaceOrWorktree))
 	if err != nil {
 		return "", nil, err
 	}
@@ -397,7 +397,7 @@ func (s *Store) ResolveProjectWorkspaceSelector(ctx context.Context, projectID s
 		}
 		return binding, nil
 	}
-	resolution, err := s.resolveWorkspaceBindingPath(ctx, *selector.WorkspaceRootValue(), workspacePathSelection{projectID: &trimmedProjectID})
+	resolution, err := s.resolveWorkspaceBindingPath(ctx, *selector.WorkspaceRootValue(), scopedWorkspacePath{projectID: trimmedProjectID, mode: projectWorkspaceOnly})
 	if err != nil {
 		return Binding{}, err
 	}
@@ -545,13 +545,9 @@ func (s *Store) GetWorktreeRecordByID(ctx context.Context, worktreeID string) (W
 	return worktreeRecordFromParts(row.ID, row.WorkspaceID, row.CanonicalRootPath, row.Managed != 0, row.CreatedBranch != 0, row.OriginSessionID, row.GitMetadataJson, row.CreationBaseCommitOid, row.CreatedAtUnixMs, row.UpdatedAtUnixMs), nil
 }
 
-func (s *Store) GetWorktreeRecordByCanonicalRoot(ctx context.Context, worktreeRoot string) (WorktreeRecord, error) {
+func (s *Store) GetWorktreeRecordByCanonicalRoot(ctx context.Context, canonicalRoot string) (WorktreeRecord, error) {
 	if s == nil || s.queries == nil {
 		return WorktreeRecord{}, errors.New("metadata store is required")
-	}
-	canonicalRoot, err := config.CanonicalWorkspaceRoot(worktreeRoot)
-	if err != nil {
-		return WorktreeRecord{}, err
 	}
 	row, err := s.queries.GetWorktreeByCanonicalRoot(ctx, canonicalRoot)
 	if err != nil {
