@@ -46,9 +46,10 @@ export function showNavigationError(
   status: ReturnType<typeof useStatusController>,
   t: TFunction,
   body: string,
+  id = `main-window-navigation-error-${crypto.randomUUID()}`,
 ) {
   status.push({
-    id: `main-window-navigation-error-${crypto.randomUUID()}`,
+    id,
     tone: "danger",
     title: t("states.error"),
     body,

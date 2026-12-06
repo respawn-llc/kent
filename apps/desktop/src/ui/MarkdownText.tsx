@@ -95,14 +95,29 @@ const streamingRemarkPlugins = [...markdownRemarkPlugins, markdownStreamingFence
 const chatStreamingRemarkPlugins = [...chatMarkdownRemarkPlugins, markdownStreamingFence];
 const outputRemarkPlugins = [...markdownRemarkPlugins, markdownLocalFilesRemark];
 const outputRehypePlugins = [...markdownRehypePlugins, markdownLocalFilesRehype];
-const chatOutputRemarkPlugins = [...chatMarkdownRemarkPlugins, markdownLocalFilesRemark];
-const chatOutputRehypePlugins = [...markdownSessionLinkRehypePlugins, markdownLocalFilesRehype];
 const markdownSessionLinkRemarkRehypeOptions = {
   handlers: { linkReference: captureSessionLinkReference },
 } satisfies NonNullable<ComponentProps<typeof Streamdown>["remarkRehypeOptions"]>;
 const stockLinkReferenceHandler = defaultHandlers.linkReference;
 
-function markdownPluginSet(localFiles: boolean, sessionLinks: boolean, streaming: boolean) {
+type MarkdownPluginSet = Readonly<{
+  remark: NonNullable<ComponentProps<typeof Streamdown>["remarkPlugins"]>;
+  rehype: NonNullable<ComponentProps<typeof Streamdown>["rehypePlugins"]>;
+  remarkRehypeOptions?: NonNullable<ComponentProps<typeof Streamdown>["remarkRehypeOptions"]>;
+}>;
+
+function markdownPluginSet(
+  localFiles: boolean,
+  sessionLinks: boolean,
+  streaming: boolean,
+): MarkdownPluginSet {
+  if (localFiles) {
+    return {
+      remark: outputRemarkPlugins,
+      rehype: outputRehypePlugins,
+    };
+  }
+
   const base = sessionLinks
     ? {
         remark: chatMarkdownRemarkPlugins,
@@ -110,13 +125,6 @@ function markdownPluginSet(localFiles: boolean, sessionLinks: boolean, streaming
         remarkRehypeOptions: markdownSessionLinkRemarkRehypeOptions,
       }
     : { remark: markdownRemarkPlugins, rehype: markdownRehypePlugins };
-  if (localFiles) {
-    return {
-      ...base,
-      remark: sessionLinks ? chatOutputRemarkPlugins : outputRemarkPlugins,
-      rehype: sessionLinks ? chatOutputRehypePlugins : outputRehypePlugins,
-    };
-  }
   return {
     ...base,
     remark: streaming ? (sessionLinks ? chatStreamingRemarkPlugins : streamingRemarkPlugins) : base.remark,

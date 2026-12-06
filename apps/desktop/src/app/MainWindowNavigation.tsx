@@ -34,7 +34,7 @@ export function MainWindowNavigation({
   const status = useStatusController();
   const { t } = useTranslation();
   const reportFailure = useStableCallback((error: unknown) => {
-    showNavigationError(status, t, errorMessage(error));
+    showNavigationError(status, t, errorMessage(error), "main-window-navigation-error");
   });
   const openSessionChat = useStableCallback(navigation.openSessionChat);
   const sessionLinkAction = useMemo(
@@ -69,22 +69,13 @@ export function MainWindowNavigation({
           }).pipe(
             Effect.catch((error) =>
               Effect.sync(() => {
-                reportFailure(error);
+                showNavigationError(status, t, errorMessage(error));
               }),
             ),
           ),
         { concurrent: true },
       ),
-    [
-      api,
-      logger,
-      nativeBridge.capabilities.platform,
-      openSessionChat,
-      reportFailure,
-      startup.state,
-      status,
-      t,
-    ],
+    [api, logger, nativeBridge.capabilities.platform, openSessionChat, startup.state, status, t],
   );
   const setSessionLinkAction = useAtomSet(sessionLinkAction, { mode: "value" });
   const submitSessionLink = useStableCallback(async (submission: SessionLinkSubmission) => {
