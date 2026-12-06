@@ -12,12 +12,38 @@ import (
 	"testing"
 	"time"
 
+	"core/shared/clientui"
 	"core/shared/config"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
 	"core/shared/serverapi"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
+
+func TestAttachUnavailableProjectDiagnosticUsesKey(t *testing.T) {
+	f := newWorktreeCommandFixture(t)
+	ctx := t.Context()
+	_, remote, err := openBindingCommandRemote(ctx, f.a.CanonicalRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = remote.Close() })
+	for _, availability := range []clientui.ProjectAvailability{
+		clientui.ProjectAvailabilityMissing,
+		clientui.ProjectAvailabilityInaccessible,
+	} {
+		t.Run(string(availability), func(t *testing.T) {
+			cause := serverapi.ProjectUnavailableError{
+				ProjectID: f.a.ProjectID, RootPath: f.a.CanonicalRoot, Availability: availability,
+			}
+			message := formatAttachWorkspaceCommandError(ctx, remote, cause)
+			fields := strings.Fields(message)
+			if !slices.Contains(fields, `"`+f.a.ProjectKey+`"`) || slices.Contains(fields, `"`+f.a.ProjectID+`"`) {
+				t.Fatalf("attach diagnostic = %q, want Project key %q without UUID", message, f.a.ProjectKey)
+			}
+		})
+	}
+}
 
 func TestBindingCommandRemoteIgnoresOperationalConfigWithoutClientSetup(t *testing.T) {
 	fixture := newWorktreeCommandFixture(t)

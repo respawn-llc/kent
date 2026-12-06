@@ -156,9 +156,16 @@ func attachSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	if len(remaining) == 1 {
 		targetPath = remaining[0]
 	}
-	binding, err := attachWorkspace(context.Background(), *projectRef, targetPath)
+	ctx := context.Background()
+	cfg, remote, err := openBindingCommandRemote(ctx, ".")
 	if err != nil {
-		fmt.Fprintln(stderr, formatAttachWorkspaceCommandError(targetPath, *projectRef, err))
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	defer func() { _ = remote.Close() }()
+	binding, err := attachWorkspace(ctx, cfg, remote, *projectRef, targetPath)
+	if err != nil {
+		fmt.Fprintln(stderr, formatAttachWorkspaceCommandError(ctx, remote, err))
 		return 1
 	}
 	return writeProjectIdentity(stdout, stderr, projectIdentityOutput{ID: binding.ProjectId, Key: binding.ProjectKey}, *jsonOut)
@@ -256,12 +263,7 @@ func projectForPath(ctx context.Context, path string, projectRef *string) (proje
 	return projectIdentityOutput{ID: binding.ProjectID, Key: binding.ProjectKey}, nil
 }
 
-func attachWorkspace(ctx context.Context, explicitProject string, targetPath string) (*projectpb.ProjectMutationBinding, error) {
-	sourceCfg, remote, err := openBindingCommandRemote(ctx, ".")
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = remote.Close() }()
+func attachWorkspace(ctx context.Context, sourceCfg config.Connection, remote apicontract.ProjectViewService, explicitProject string, targetPath string) (*projectpb.ProjectMutationBinding, error) {
 	projectID := strings.TrimSpace(explicitProject)
 	if projectID == "" {
 		sourceBinding, err := resolveWorkspaceBinding(ctx, remote, sourceCfg.WorkspaceRoot)
@@ -273,10 +275,11 @@ func attachWorkspace(ctx context.Context, explicitProject string, targetPath str
 		}
 		projectID = strings.TrimSpace(sourceBinding.ProjectID)
 	} else {
-		projectID, err = resolveProjectID(ctx, remote, projectID)
+		resolved, err := resolveProjectID(ctx, remote, projectID)
 		if err != nil {
 			return nil, err
 		}
+		projectID = resolved
 	}
 	normalizedTargetPath, err := normalizeBindingCommandPath(targetPath)
 	if err != nil {
