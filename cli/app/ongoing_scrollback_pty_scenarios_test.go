@@ -5,6 +5,9 @@ import (
 	"core/cli/tui/transcriptrender"
 	"core/internal/testharness/pty"
 	"core/internal/testharness/pty/appfixture"
+	"core/internal/testharness/pty/programstatus"
+	"core/internal/testharness/testsetup"
+	"core/server/tools"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/theme"
 	"core/shared/toolspec"
@@ -13,6 +16,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -61,6 +65,7 @@ func TestOngoingNativeScrollbackPTYScenarios(t *testing.T) {
 		allowsFullScreen          bool
 		completionInFrameSequence bool
 		completionDrain           *time.Duration
+		programStatus             []programstatus.Report
 	}{
 		{
 			name: "provider_model_mismatch_hidden_from_normal_ongoing",
@@ -140,6 +145,11 @@ func TestOngoingNativeScrollbackPTYScenarios(t *testing.T) {
 			expectedAppends:     []string{"? PTY_LIVE_QUESTION", "❮ question lifecycle complete"},
 			forbiddenAnyAppends: []string{"? tool call"},
 			completionDrain:     &modelMismatchCompletionDrain,
+			programStatus: []programstatus.Report{
+				{State: "working", App: "kent"},
+				{State: "blocked", App: "kent", Kind: "question", Message: proto.String("PTY_LIVE_QUESTION")},
+				{State: "working", App: "kent"},
+			},
 		},
 		{
 			name: "live_background_shell_completion_style",
@@ -195,6 +205,16 @@ func TestOngoingNativeScrollbackPTYScenarios(t *testing.T) {
 				tc.resizes,
 				tc.completionDrain,
 			)
+			if tc.programStatus != nil {
+				var decode programstatus.Decoder
+				decode.Feed(capture.Raw)
+				turnReports := slices.DeleteFunc(decode.Reports, func(report programstatus.Report) bool {
+					return report.State != "blocked" && report.State != "working"
+				})
+				if decode.Err != nil || !slices.EqualFunc(turnReports, tc.programStatus, programstatus.Report.Equal) {
+					t.Fatalf("turn reports = %+v, want %+v (decode error: %v)", turnReports, tc.programStatus, decode.Err)
+				}
+			}
 			if len(capture.Resizes) != len(tc.resizes)+len(tc.frameResizes) {
 				t.Fatalf(
 					"capture resize count = %d, want scheduled=%d frame-gated=%d",
@@ -268,6 +288,52 @@ func TestOngoingNativeScrollbackPTYScenarios(t *testing.T) {
 	}
 }
 
+func TestProgramStatusApprovalInDetailPTY(t *testing.T) {
+	root := testsetup.NonTemporaryDirectory(t, "kent-pty-approval-", tools.IsPathInTemporaryDir)
+	target := filepath.Join(root, "approval.txt")
+	toolID := "38322ae6-ac71-4994-8921-9b2bc0086532"
+	ctx, cancel := context.WithTimeout(t.Context(), ptyFixtureTestTimeout)
+	defer cancel()
+	capture, _ := runPTYFixtureScenarioWithInputPlan(t, ctx, ptyFixtureExecutable(t), "approve patch in detail",
+		map[string]any{
+			"prompt": "approve patch in detail",
+			"steps": []map[string]any{
+				{"tool_calls": []map[string]any{{
+					"id": toolID, "name": "patch",
+					"input": map[string]any{"patch": "*** Begin Patch\n*** Add File: " + target + "\n+approved\n*** End Patch"},
+				}}},
+				{"expected_tool_results": []map[string]any{{"CallID": toolID, "Name": "patch"}}, "final": "applied"},
+			},
+		},
+		[]string{ptyApprovalInDetailEnv + "=1"},
+		ptyFixtureInputPlan{phaseInputs: []pty.PhaseInputEvent{
+			{Phase: pty.PhaseToolStarted, Bytes: []byte(detailFrameShiftTab)},
+			{Phase: pty.PhasePromptReady, Bytes: []byte(detailFrameTab)},
+		}, frameSequences: []pty.FrameInputSequence{{
+			Phase: pty.PhasePromptReady,
+			Inputs: []pty.FrameInput{{
+				Readiness: pty.ReadinessNormalBufferRestored,
+				Bytes:     []byte("\x1b[B\r"),
+			}},
+		}}}, nil, nil)
+	var decode programstatus.Decoder
+	decode.Feed(capture.Raw)
+	want := []programstatus.Report{
+		{State: "working", App: "kent"},
+		{State: "blocked", App: "kent", Kind: "permission", Message: proto.String(approvalWaitPreview)},
+		{State: "working", App: "kent"},
+	}
+	got := slices.DeleteFunc(decode.Reports, func(report programstatus.Report) bool {
+		return report.State != "working" && report.State != "blocked"
+	})
+	if decode.Err != nil || !slices.EqualFunc(got, want, programstatus.Report.Equal) {
+		t.Fatalf("turn reports = %+v, want %+v (decode error: %v)", got, want, decode.Err)
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Fatalf("approval did not let the patch run: %v", err)
+	}
+}
+
 func toolSeed(name string, callID string, input map[string]any, condensed string, custom bool) map[string]any {
 	rawInput, err := json.Marshal(input)
 	if err != nil {
@@ -305,11 +371,7 @@ func runPTYFixtureScenarioWithInputPlan(t *testing.T, ctx context.Context, bin s
 	}
 	root := t.TempDir()
 	scriptPath := filepath.Join(root, "script.json")
-	data, err := json.Marshal(script)
-	if err != nil {
-		t.Fatalf("marshal script: %v", err)
-	}
-	if err := os.WriteFile(scriptPath, data, 0o644); err != nil {
+	if err := writePTYFixtureScript(scriptPath, script); err != nil {
 		t.Fatalf("write script: %v", err)
 	}
 	observationsPath := filepath.Join(root, "observations.json")
@@ -353,6 +415,14 @@ func runPTYFixtureScenarioWithInputPlan(t *testing.T, ctx context.Context, bin s
 		t.Fatalf("run fixture: %v raw=%q", err, string(capture.Raw))
 	}
 	return capture, observationsPath
+}
+
+func writePTYFixtureScript(path string, script map[string]any) error {
+	data, err := json.Marshal(script)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o644)
 }
 
 func assertScenarioDetailWarningRows(t *testing.T, capture pty.Capture, expected int) {

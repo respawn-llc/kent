@@ -3,13 +3,17 @@
 package pty_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,10 +21,13 @@ import (
 	"core/internal/testharness/pty/analyzer"
 	"core/internal/testharness/pty/blackbox"
 	"core/internal/testharness/pty/driver"
+	"core/internal/testharness/pty/programstatus"
 	"core/shared/client"
 	"core/shared/protoapi"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
+	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	sessionlaunchpb "core/shared/protoapi/gen/kent/api/session_launch"
+	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	"core/shared/serverapi"
 
 	"github.com/google/uuid"
@@ -31,7 +38,240 @@ const (
 	smokeCleanupWait = 5 * time.Second
 )
 
+func TestProductionKentBinaryPTYNewChatProgramStatus(t *testing.T) {
+	binary, err := filepath.Abs("../../../.generated/test-binaries/kent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := uuid.NewString()
+	failureProbe, stopProbe := uuid.NewString(), uuid.NewString()
+	output := "<!--" + strings.Repeat("hidden", 1200) + "-->\n\nFirst answer\n\n" + strings.Repeat("𐍈", 130)
+	release := make(chan struct{})
+	failed := make(chan struct{})
+	badRequest := http.StatusBadRequest
+	environment := newMemorySmokeEnvironment(t, []blackbox.RequiredOperation{{
+		ID: uuid.New(), Route: blackbox.RouteResponses, Probe: &probe,
+		Outcome: blackbox.OutcomeStream, Output: &output, SessionCacheKey: true,
+		ResponsePhase: blackbox.NewResponsePhase(blackbox.ResponsePhaseFinal), Release: release,
+	}, {
+		ID: uuid.New(), Route: blackbox.RouteResponses, Probe: &failureProbe,
+		Outcome: blackbox.OutcomeProviderFailure, FailureHTTPStatus: &badRequest, Release: failed,
+	}, {
+		ID: uuid.New(), Route: blackbox.RouteResponses, Probe: &stopProbe, Outcome: blackbox.OutcomeHoldSSE,
+	}})
+	var session *driver.Session
+	t.Cleanup(func() { cleanupPTYSmoke(t, session, environment) })
+	if err := environment.WaitReady(); err != nil {
+		t.Fatal(err)
+	}
+	if err := environment.BindProject(); err != nil {
+		t.Fatal(err)
+	}
+	clientEnvironment, err := environment.ClientEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	openTerminal := func(size pty.Dimensions, args ...string) *driver.Session {
+		t.Helper()
+		session, err := driver.StartSession(driver.SessionSpec{
+			Path: binary, Args: append([]string{"--force-interactive", "--persistence-root", environment.Root}, args...),
+			Dir: environment.Workspace, Env: append(clientEnvironment, "TERM_PROGRAM=ghostty"), Dimensions: size,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return session
+	}
+	session = openTerminal(pty.MustDimensions(3, 120))
+	decoder := programstatus.Decoder{Distinct: true}
+	smallCtx, stopSmall := context.WithTimeout(t.Context(), smokeEventWait)
+	defer stopSmall()
+smallFrame:
+	for {
+		select {
+		case event, ok := <-session.Events():
+			if !ok || event.Err != nil {
+				t.Fatalf("undersized terminal exited: %+v", event)
+			}
+			decoder.Feed(event.TerminalBytes)
+			if decoder.Err != nil || len(decoder.Reports) != 0 {
+				t.Fatalf("undersized terminal reported status: %+v, %v", decoder.Reports, decoder.Err)
+			}
+			if event.Analysis != nil {
+				for _, change := range event.Analysis.PrivateModeChanges {
+					// The Session TUI, unlike the startup picker, enables focus reporting.
+					if change.Mode == 1004 && change.Enabled {
+						break smallFrame
+					}
+				}
+			}
+		case <-smallCtx.Done():
+			t.Fatal("undersized terminal did not enter the Session TUI")
+		}
+	}
+	size := pty.MustDimensions(40, 120)
+	if err := session.Enqueue(driver.SessionCommand{ID: uuid.New(), Kind: driver.SessionCommandResize, Dimensions: &size}); err != nil {
+		t.Fatal(err)
+	}
+	waitProgramStatusReports(t, session, environment, &decoder, 1)
+	if want := (programstatus.Report{State: "idle", App: "kent"}); len(decoder.Reports) != 1 || decoder.Reports[0] != want {
+		t.Fatalf("initial reports = %+v, want one %+v", decoder.Reports, want)
+	}
+	if decoder.ReportRedrawCounts[0] == 0 {
+		t.Fatalf("first idle did not follow its semantic prompt marker: %+v", decoder.Redraws)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), smokeEventWait)
+	defer cancel()
+	rpcURL := "ws://" + net.JoinHostPort(environment.Host, strconv.Itoa(environment.Port)) + "/rpc"
+	remote, err := client.DialRemoteURL(ctx, rpcURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = remote.Close() }()
+	binding, err := remote.PlanWorkspaceBinding(ctx, &projectpb.PlanWorkspaceBindingRequest{
+		Path: environment.Workspace, Mode: projectpb.WorkspaceBindingPlanMode_WORKSPACE_BINDING_PLAN_MODE_INTERACTIVE,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pageRequest := &projectpb.SessionPageRequest{
+		ProjectId: binding.Binding.ProjectId, Category: projectpb.SessionCategory_SESSION_CATEGORY_MAIN,
+	}
+	page, err := remote.ListSessionPage(ctx, pageRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Sessions) != 0 {
+		t.Fatalf("ready New Chat created %d Sessions without input", len(page.Sessions))
+	}
+	submit := func(text string) {
+		t.Helper()
+		if err := session.Enqueue(driver.SessionCommand{
+			ID: uuid.New(), Kind: driver.SessionCommandWrite, Bytes: []byte(text + "\r"),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	submit(probe)
+	waitProgramStatusReports(t, session, environment, &decoder, 2)
+	if want := (programstatus.Report{State: "working", App: "kent"}); len(decoder.Reports) != 2 || decoder.Reports[1] != want {
+		t.Fatalf("reports while first turn is held = %+v, want idle then %+v", decoder.Reports, want)
+	}
+	page, err = remote.ListSessionPage(ctx, pageRequest)
+	if err != nil || len(page.GetSessions()) != 1 {
+		t.Fatalf("live turn did not belong to one created Session: %v %v", page, err)
+	}
+	close(release)
+	waitProgramStatusReports(t, session, environment, &decoder, 3)
+	if len(decoder.Reports) != 3 || decoder.Reports[2].State != "done" || decoder.Reports[2].App != "kent" ||
+		decoder.Reports[2].Kind != "" || decoder.Reports[2].Message == nil ||
+		!strings.HasPrefix(*decoder.Reports[2].Message, "First answer ") ||
+		!strings.ContainsRune(*decoder.Reports[2].Message, '𐍈') {
+		t.Fatalf("live completion reports = %+v", decoder.Reports)
+	}
+	submit(failureProbe)
+	waitProgramStatusReports(t, session, environment, &decoder, 4)
+	close(failed)
+	waitProgramStatusReports(t, session, environment, &decoder, 5)
+	if decoder.Reports[3].State != "working" || decoder.Reports[4] != (programstatus.Report{State: "error", App: "kent"}) {
+		t.Fatalf("provider failure reports = %+v", decoder.Reports)
+	}
+	submit(stopProbe)
+	waitProgramStatusReports(t, session, environment, &decoder, 6)
+	if decoder.Reports[5] != (programstatus.Report{State: "working", App: "kent"}) {
+		t.Fatalf("new turn did not replace failed result: %+v", decoder.Reports)
+	}
+	scoped, err := client.DialRemoteURLForProjectWorkspace(ctx, rpcURL, binding.Binding.ProjectId, environment.Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = scoped.Close() }()
+	if err := waitForHeldModelRequest(ctx, environment); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.ForceKill(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-session.Done():
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	session = openTerminal(size, "--session", page.Sessions[0].SessionId)
+	decoder = programstatus.Decoder{Distinct: true}
+	waitProgramStatusReports(t, session, environment, &decoder, 1)
+	if decoder.Reports[0] != (programstatus.Report{State: "working", App: "kent"}) {
+		t.Fatalf("reopening the active Session reported %+v", decoder.Reports)
+	}
+	stopped, err := scoped.LiveStop(ctx, &runtimepb.LiveStopRequest{
+		SessionId: &sharedpb.SessionSelector{Value: &sharedpb.SessionSelector_SessionId{SessionId: page.Sessions[0].SessionId}},
+	})
+	if err != nil || stopped.GetStatus() != runtimepb.LiveStopStatus_RUNTIME_LIVE_STOP_STATUS_STOPPED {
+		t.Fatalf("stop active turn: %v, %v", stopped, err)
+	}
+	waitProgramStatusReports(t, session, environment, &decoder, 2)
+	if decoder.Reports[1] != (programstatus.Report{State: "idle", App: "kent"}) {
+		t.Fatalf("ordinary stop reports = %+v", decoder.Reports)
+	}
+	if err := session.Enqueue(driver.SessionCommand{ID: uuid.New(), Kind: driver.SessionCommandWrite, Bytes: []byte("/exit\r")}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-session.Done():
+		capture, err := session.Capture()
+		if err != nil || capture.ProcessExit == nil || capture.ProcessExit.Code != 0 {
+			t.Fatalf("reopened Session did not quit normally: %+v, %v", capture.ProcessExit, err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}
+
+func waitForHeldModelRequest(ctx context.Context, environment *memorySmokeEnvironment) error {
+	for {
+		snapshot := environment.Stub.Snapshot()
+		if snapshot.Failure != nil {
+			return snapshot.Failure
+		}
+		if snapshot.RequiredIndex == snapshot.RequiredTotal && snapshot.ActiveRequests > 0 {
+			return nil
+		}
+		select {
+		case <-environment.Stub.Events():
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+func waitProgramStatusReports(t *testing.T, session *driver.Session, environment *memorySmokeEnvironment, decoder *programstatus.Decoder, count int) {
+	t.Helper()
+	deadline := time.NewTimer(smokeEventWait)
+	defer deadline.Stop()
+	for len(decoder.Reports) < count {
+		select {
+		case event, ok := <-session.Events():
+			if !ok || event.Err != nil || event.ProcessExit != nil {
+				t.Fatalf("PTY ended before reporting status: %+v; %s", event, smokeDiagnostics(session, environment))
+			}
+			decoder.Feed(event.TerminalBytes)
+			if decoder.Err != nil {
+				t.Fatal(decoder.Err)
+			}
+		case <-deadline.C:
+			t.Fatalf("wanted %d Program Status reports; got %+v; %s", count, decoder.Reports, smokeDiagnostics(session, environment))
+		}
+	}
+}
 func TestProductionKentBinaryPTYSmoke(t *testing.T) {
+	runProductionSessionSmoke(t, false)
+}
+
+func TestProductionKentBinaryPTYProgramStatusOutputGating(t *testing.T) {
+	runProductionSessionSmoke(t, true)
+}
+
+func runProductionSessionSmoke(t *testing.T, checkOutputGating bool) {
+	t.Helper()
 	binary, err := filepath.Abs("../../../.generated/test-binaries/kent")
 	if err != nil {
 		t.Fatalf("locate worktree Kent binary: %v", err)
@@ -64,18 +304,37 @@ func TestProductionKentBinaryPTYSmoke(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build isolated client environment: %v; %s", err, smokeDiagnostics(session, environment))
 	}
-	session, err = driver.StartSession(driver.SessionSpec{
+	spec := driver.SessionSpec{
 		Path:       binary,
 		Args:       []string{"--force-interactive", "--persistence-root", environment.Root, "--session", sessionID},
 		Dir:        environment.Workspace,
 		Env:        clientEnvironment,
 		Dimensions: pty.MustDimensions(40, 120),
-	})
+	}
+	redirected := filepath.Join(t.TempDir(), "redirected-stdout")
+	if checkOutputGating {
+		// The executable sees a pipe on stdout; tee independently captures its
+		// output and forwards a copy to the PTY readiness observer.
+		spec.Args = append([]string{"-c", `output=$1; shift; exec "$@" > >(tee "$output")`, "kent-redirect", redirected, binary}, spec.Args...)
+		spec.Path = "/bin/bash"
+	}
+	session, err = driver.StartSession(spec)
 	if err != nil {
 		t.Fatalf("start production Kent PTY: %v; %s", err, smokeDiagnostics(session, environment))
 	}
 
-	processExit, err := runModelBoundarySmoke(session, environment, probe)
+	ready := promptReady
+	if checkOutputGating {
+		ready = func(analysis analyzer.Analysis) bool {
+			for _, change := range analysis.PrivateModeChanges {
+				if change.Enabled && change.Mode == 1004 {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	processExit, err := runModelBoundarySmoke(session, environment, probe, ready)
 	if err != nil {
 		t.Fatalf("run typed model-boundary smoke: %v; %s", err, smokeDiagnostics(session, environment))
 	}
@@ -103,6 +362,47 @@ func TestProductionKentBinaryPTYSmoke(t *testing.T) {
 	}
 	if err := environment.Stub.Verify(); err != nil {
 		t.Fatalf("verify model-boundary operation after client exit: %v; %s", err, smokeDiagnostics(session, environment))
+	}
+	if checkOutputGating {
+		stdout, err := os.ReadFile(redirected)
+		if err != nil || len(stdout) == 0 || bytes.Contains(stdout, []byte("\x1b]7501;")) {
+			t.Fatalf("unexpected redirected stdout (%d bytes): %v", len(stdout), err)
+		}
+		assertTerminalSessionJSON(t, binary, environment, clientEnvironment, sessionID)
+	}
+}
+
+func assertTerminalSessionJSON(t *testing.T, binary string, environment *memorySmokeEnvironment, env []string, id string) {
+	t.Helper()
+	session, err := driver.StartSession(driver.SessionSpec{
+		// Disable the terminal color probe, not the PTY.
+		Path: binary, Dir: environment.Workspace, Env: append(env, "CI=1"), Dimensions: pty.MustDimensions(40, 120),
+		Args: []string{"questions", "list", "--session", id, "--json"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cleanupPTYSmoke(t, session, nil) })
+	ctx, cancel := context.WithTimeout(t.Context(), smokeEventWait)
+	defer cancel()
+	for {
+		select {
+		case event, ok := <-session.Events():
+			if !ok {
+				goto exited
+			}
+			if event.Err != nil {
+				t.Fatal(event.Err)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+exited:
+	capture, err := session.Capture()
+	if err != nil || capture.ProcessExit == nil || capture.ProcessExit.Code != 0 ||
+		bytes.Contains(capture.Raw, []byte("\x1b]7501;")) || !json.Valid(capture.Raw) {
+		t.Fatalf("terminal JSON output: %q, exit=%+v, err=%v", capture.Raw, capture.ProcessExit, err)
 	}
 }
 
@@ -182,6 +482,7 @@ func runModelBoundarySmoke(
 	session *driver.Session,
 	environment *memorySmokeEnvironment,
 	probe string,
+	ready func(analyzer.Analysis) bool,
 ) (*analyzer.ProcessExit, error) {
 	submitID := uuid.New()
 	terminateID := uuid.New()
@@ -221,7 +522,7 @@ func runModelBoundarySmoke(
 			}
 			switch stage {
 			case smokeAwaitingPrompt:
-				if event.Analysis != nil && promptReady(*event.Analysis) {
+				if event.Analysis != nil && ready(*event.Analysis) {
 					if err := session.Enqueue(driver.SessionCommand{
 						ID: submitID, Kind: driver.SessionCommandWrite, Bytes: []byte(probe + "\r"),
 					}); err != nil {
@@ -282,7 +583,7 @@ func cleanupPTYSmoke(t *testing.T, session *driver.Session, environment *memoryS
 			t.Errorf("client process exit could not be confirmed: %v", captureErr)
 		}
 	}
-	if environment.Server != nil {
+	if environment != nil && environment.Server != nil {
 		select {
 		case <-environment.Server.Done():
 		default:
@@ -294,7 +595,7 @@ func cleanupPTYSmoke(t *testing.T, session *driver.Session, environment *memoryS
 			}
 		}
 	}
-	if environment.Stub != nil {
+	if environment != nil && environment.Stub != nil {
 		if err := environment.Stub.Stop(); err != nil {
 			t.Errorf("stop Responses stub: %v", err)
 		}

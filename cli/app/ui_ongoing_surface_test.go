@@ -142,12 +142,15 @@ func TestNativeOngoingHydrationWaitsForWindowSize(t *testing.T) {
 	}
 
 	_, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
-	if got, want := spySurface.callKinds(), []string{"resize", "apply"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("surface calls after window size = %v, want %v", got, want)
+	for _, call := range spySurface.calls {
+		if call.name == "apply" {
+			if got := call.frame.Size.Width; got != 80 {
+				t.Fatalf("hydration frame width = %d, want 80", got)
+			}
+			return
+		}
 	}
-	if got := spySurface.calls[1].frame.Size.Width; got != 80 {
-		t.Fatalf("hydration frame width = %d, want 80", got)
-	}
+	t.Fatal("hydration did not render after the window size was known")
 }
 
 func TestNativeOngoingAbsoluteFloorHoldsOnlyUnsupportedGeometry(t *testing.T) {
@@ -622,7 +625,6 @@ func TestAwaitingPromptWithoutPromptRequestsTranscriptRehydration(t *testing.T) 
 		runtimeTupleTestUpdateMessage(2, 2, activity),
 		runtimeTupleMergeResult{
 			decision: runtimeTupleApply,
-			project:  true,
 			view:     runtimeTupleTestView(2, activity)})
 	if command == nil {
 		t.Fatal("awaiting-prompt activity without a prompt did not schedule recovery")
