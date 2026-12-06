@@ -23,7 +23,9 @@ it("copies without native requests when native file opening is unavailable", asy
   };
   const path = "/tmp/a%20#?.txt";
   const { result } = renderHook(() => useTranslation(), {
-    wrapper: ({ children }: { children: ReactNode }) => <TestAppProviders services={services}>{children}</TestAppProviders>,
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <TestAppProviders services={services}>{children}</TestAppProviders>
+    ),
   });
   render(<Toaster />);
   await openOutputFile(path, { exactPath: path }, native, result.current.t);
