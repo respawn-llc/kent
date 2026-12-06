@@ -6,6 +6,7 @@ import type { StreamService } from "@app/server-api-contract/gen/kent/api/transc
 import type { TaskLifecycleService } from "@app/server-api-contract/gen/kent/api/workflow_task/lifecycle_pb";
 import type { ProjectSubscriptionService } from "@app/server-api-contract/gen/kent/api/workflow_definition/workflow_definition_pb";
 import type { TaskReadService } from "@app/server-api-contract/gen/kent/api/workflow_task/read_pb";
+import type { AttentionReadService } from "@app/server-api-contract/gen/kent/api/workflow_task/attention_pb";
 import { z } from "zod";
 
 export function binaryAck<
@@ -17,7 +18,8 @@ export function binaryAck<
     | typeof StreamService.method.subscribe
     | typeof TaskLifecycleService.method.delete
     | typeof ProjectSubscriptionService.method.subscribe
-    | typeof TaskReadService.method.search,
+    | typeof TaskReadService.method.search
+    | typeof AttentionReadService.method.countTasks,
 >(
   socket: Readonly<{
     sent: readonly (string | Uint8Array)[];

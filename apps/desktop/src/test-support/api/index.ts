@@ -53,6 +53,15 @@ export { StreamFailureCode } from "@app/server-api-contract/gen/kent/api/shared/
 export { partialWorktreeDeletionError } from "./worktreeErrorFixtures";
 export { processObservationFixture, processObservationFixtureRoute } from "./processFixtures";
 export { binaryAck } from "./rpcFrames";
+export {
+  handshakeResult,
+  installRpcPeer,
+  MockWebSocket,
+  sockets,
+  waitForSent,
+  replyAttentionCount,
+  failAttentionCount,
+} from "./rpcPeer";
 
 export async function unexpectedProjectOverflow(): Promise<never> {
   throw new Error("Unexpected Project event overflow in API fixture.");

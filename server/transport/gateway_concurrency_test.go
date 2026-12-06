@@ -146,6 +146,31 @@ func gatewayWorkflowStore(t *testing.T, appCore *servercore.Core) *workflowstore
 	return store
 }
 
+func gatewayTaskExecutionCandidate(t *testing.T, store *workflowstore.Store, taskID workflow.TaskID) *workflowstore.ExecutionTargetCandidate {
+	t.Helper()
+	target, err := store.GetTaskExecutionTargetContext(t.Context(), taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &workflowstore.ExecutionTargetCandidate{
+		Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
+		Root:     workflowstore.ExecutionRoot{SourceWorkspaceID: target.SourceWorkspaceID, SourceWorkspaceRoot: target.SourceWorkspaceRoot},
+	}
+}
+
+func startGatewayTaskCurrentNode(t *testing.T, store *workflowstore.Store, metadataStore *metadata.Store, taskID workflow.TaskID, candidate *workflowstore.ExecutionTargetCandidate) workflow.CurrentNodeReference {
+	t.Helper()
+	plan, err := store.PlanTaskStart(t.Context(), taskID, candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, err := store.CommitTaskStart(t.Context(), plan, workflowfixture.PrepareCurrentNodeSessions(t, t.Context(), metadataStore, plan.StartContexts()))
+	if err != nil || len(started.Mutation.Created) != 1 {
+		t.Fatalf("seed Current Node = %+v, %v", started, err)
+	}
+	return started.Mutation.Created[0].Reference
+}
+
 func installCurrentNodeInterruptionFailure(t *testing.T, deps *servercore.Core) {
 	t.Helper()
 	if _, err := deps.MetadataStore().DB().ExecContext(context.Background(), `
@@ -403,27 +428,12 @@ func TestGatewayExplicitAdmissionInterruptionPersistenceFailureRemainsNonFatal(t
 			runner := gatewayFailingRunner{
 				cause: operationFailure, t: t, metadata: appCore.MetadataStore(), starts: &starts,
 			}
-			target, err := workflowStore.GetTaskExecutionTargetContext(context.Background(), taskID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			candidate := &workflowstore.ExecutionTargetCandidate{
-				Snapshot: workflowstore.ExecutionTargetSnapshot{Mode: workflow.ExecutionTargetModeNone, Provenance: workflowstore.ExecutionTargetProvenanceResolved},
-				Root:     workflowstore.ExecutionRoot{SourceWorkspaceID: target.SourceWorkspaceID, SourceWorkspaceRoot: target.SourceWorkspaceRoot},
-			}
+			candidate := gatewayTaskExecutionCandidate(t, workflowStore, taskID)
 			if test.resume {
-				ctx := context.Background()
-				plan, err := workflowStore.PlanTaskStart(ctx, taskID, candidate)
-				if err != nil {
-					t.Fatal(err)
-				}
-				started, err := workflowStore.CommitTaskStart(ctx, plan, workflowfixture.PrepareCurrentNodeSessions(t, ctx, appCore.MetadataStore(), plan.StartContexts()))
-				if err != nil {
-					t.Fatalf("StartTask: %v", err)
-				}
+				started := startGatewayTaskCurrentNode(t, workflowStore, appCore.MetadataStore(), taskID, candidate)
 				if err := workflowStore.InterruptCurrentNode(
 					context.Background(),
-					started.Mutation.Created[0].Reference,
+					started,
 					workflow.CurrentNodeInterruptionReasonUserInterrupt,
 					workflow.NewCurrentNodeInterruptionDetail(
 						string(workflow.CurrentNodeInterruptionReasonUserInterrupt),

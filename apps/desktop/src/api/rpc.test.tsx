@@ -36,7 +36,6 @@ import {
   ServerNotReadyReason,
   ServerService,
 } from "@app/server-api-contract/gen/kent/api/server/server_pb";
-import { z } from "zod";
 import { createChatApi } from "./chat";
 import type { ChatTranscriptCompletion } from "./chatTypes";
 import { ContractError, TransportError } from "./errors";
@@ -47,86 +46,98 @@ import { TaskReadService, SearchMode } from "@app/server-api-contract/gen/kent/a
 import { TaskLifecycleService } from "@app/server-api-contract/gen/kent/api/workflow_task/lifecycle_pb";
 import { WorktreeError } from "./clientWorktree";
 import { ApiClient } from "./client";
-import { binaryAck, unexpectedProjectOverflow } from "@/test-support/api";
 import { searchTasks } from "./clientTaskSearch";
 import { deferred } from "@/test-support/chat-runtime";
-
-class MockWebSocket extends EventTarget {
-  static readonly CONNECTING = 0;
-  static readonly OPEN = 1;
-  static readonly CLOSING = 2;
-  static readonly CLOSED = 3;
-
-  readonly sent: (string | Uint8Array)[] = [];
-  binaryType: BinaryType = "blob";
-  readyState = MockWebSocket.CONNECTING;
-
-  constructor(readonly url: string) {
-    super();
-    sockets.push(this);
-  }
-
-  send(data: string | ArrayBufferLike | Blob | ArrayBufferView): void {
-    const text = z.string().safeParse(data);
-    if (text.success) {
-      this.sent.push(text.data);
-    } else if (ArrayBuffer.isView(data)) {
-      this.sent.push(new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice());
-    } else if (data instanceof ArrayBuffer) {
-      this.sent.push(new Uint8Array(data).slice());
-    } else {
-      throw new Error("Mock WebSocket does not support Blob sends.");
-    }
-    this.dispatchEvent(new Event("sent"));
-  }
-
-  close(): void {
-    this.readyState = MockWebSocket.CLOSED;
-    this.dispatchEvent(new Event("close"));
-  }
-
-  open(): void {
-    this.readyState = MockWebSocket.OPEN;
-    this.dispatchEvent(new Event("open"));
-  }
-
-  async setup(): Promise<void> {
-    this.open();
-    await waitForSent(this, 1);
-    ack(this, 0);
-    await waitForSent(this, 2);
-  }
-
-  receive(data: string | ArrayBuffer): void {
-    this.dispatchEvent(new MessageEvent("message", { data }));
-  }
-}
-
-const sockets: MockWebSocket[] = [];
+import {
+  MockWebSocket,
+  sockets,
+  installRpcPeer,
+  handshakeResult,
+  waitForSent,
+  binaryAck,
+  unexpectedProjectOverflow,
+} from "@/test-support/api";
+import { AttentionReadService } from "@app/server-api-contract/gen/kent/api/workflow_task/attention_pb";
+import { countAttentionTasks } from "./clientAttention";
 const reportInvalidResponse = vi.fn();
 
 function createRpcTransport(endpoint: string, expectedRootId?: string) {
   return createTransport(endpoint, reportInvalidResponse, expectedRootId);
 }
-const originalWebSocketDescriptor = Object.getOwnPropertyDescriptor(globalThis, "WebSocket");
+let restorePeer: () => void;
 
 describe("RpcWebSocketTransport", () => {
   beforeEach(() => {
-    sockets.length = 0;
     reportInvalidResponse.mockClear();
-    Object.defineProperty(globalThis, "WebSocket", {
-      configurable: true,
-      value: MockWebSocket,
-      writable: true,
-    });
+    restorePeer = installRpcPeer();
   });
 
   afterEach(() => {
     vi.useRealTimers();
-    if (originalWebSocketDescriptor) {
-      Object.defineProperty(globalThis, "WebSocket", originalWebSocketDescriptor);
-    } else {
-      Reflect.deleteProperty(globalThis, "WebSocket");
+    restorePeer();
+  });
+
+  it.each(["opening", "handshake"] as const)("retires a transport owner during %s", async (phase) => {
+    const owner = new AbortController();
+    const transport = createTransport(
+      "ws://127.0.0.1:53082/rpc",
+      reportInvalidResponse,
+      undefined,
+      owner.signal,
+    );
+    const failure = countAttentionTasks(transport).catch((cause: unknown) => cause);
+    const socket = sockets[0] ?? failTest("socket missing");
+    try {
+      if (phase === "handshake") {
+        socket.open();
+        await waitForSent(socket, 1);
+      }
+      owner.abort();
+      await flushPromises();
+      expect(socket.readyState).toBe(MockWebSocket.CLOSED);
+      expect(await failure).toBeInstanceOf(Error);
+      const retry = countAttentionTasks(transport).catch((cause: unknown) => cause);
+      expect(sockets).toHaveLength(1);
+      expect(await retry).toBeInstanceOf(Error);
+    } finally {
+      socket.close();
+      await failure;
+    }
+  });
+
+  it("closes only the retired owner's established connection and rejects its pending count", async () => {
+    const owner = new AbortController();
+    const endpoint = "ws://127.0.0.1:53082/rpc";
+    const transport = createTransport(endpoint, reportInvalidResponse, undefined, owner.signal);
+    const pending = countAttentionTasks(transport).catch((cause: unknown) => cause);
+    const retired = sockets[0] ?? failTest("retired owner socket missing");
+    const other = createRpcTransport(endpoint);
+    const otherCall = callReadiness(other);
+    const surviving = sockets[1] ?? failTest("other socket missing");
+    try {
+      await retired.setup();
+      expect(descriptorOperation(retired, 1)).toBe(operationName(AttentionReadService.method.countTasks));
+      await surviving.setup();
+      owner.abort();
+      await flushPromises();
+      expect(retired.readyState).toBe(MockWebSocket.CLOSED);
+      expect(await pending).toBeInstanceOf(Error);
+      expect(surviving.readyState).toBe(MockWebSocket.OPEN);
+      ack(surviving, 1);
+      expect(await otherCall).toMatchObject({ outcome: { case: "success" } });
+      const retry = countAttentionTasks(transport).catch((cause: unknown) => cause);
+      expect(sockets).toHaveLength(2);
+      expect(await retry).toBeInstanceOf(Error);
+      const next = callReadiness(other);
+      await waitForSent(surviving, 3);
+      ack(surviving, 2);
+      expect(await next).toMatchObject({ outcome: { case: "success" } });
+    } finally {
+      retired.close();
+      if (surviving.sent.length >= 2) ack(surviving, 1);
+      await otherCall;
+      surviving.close();
+      await pending;
     }
   });
 
@@ -1123,22 +1134,6 @@ function ackHandshakeRoot(socket: MockWebSocket, sentIndex: number, rootId: stri
   });
 }
 
-function handshakeResult(persistenceRootId?: string) {
-  return create(HandshakeResultSchema, {
-    outcome: {
-      case: "success",
-      value: {
-        identity: {
-          protocolVersion: "126",
-          serverId: "server-1",
-          pid: 1,
-          ...(persistenceRootId === undefined ? {} : { persistenceRootId }),
-        },
-      },
-    },
-  });
-}
-
 function descriptorCall(
   socket: MockWebSocket,
   sentIndex: number,
@@ -1176,19 +1171,6 @@ function malformedBinaryAck(socket: MockWebSocket, sentIndex: number): void {
 async function flushPromises(): Promise<void> {
   await Promise.resolve();
   await Promise.resolve();
-}
-
-async function waitForSent(socket: MockWebSocket, count: number): Promise<void> {
-  if (socket.sent.length >= count) return;
-  await new Promise<void>((resolve) => {
-    const sent = () => {
-      if (socket.sent.length < count) return;
-      socket.removeEventListener("sent", sent);
-      resolve();
-    };
-    socket.addEventListener("sent", sent);
-    sent();
-  });
 }
 
 function failTest(message: string): never {
