@@ -2,6 +2,7 @@ package taskimport
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -80,13 +81,20 @@ func resolveDestination(ctx context.Context, store *metadata.Store, request *tas
 	}
 	if request.Project != nil {
 		value := strings.TrimSpace(*request.Project)
-		switch protoapi.ClassifyProjectSelector(value, func() bool {
+		pathExists := func() bool {
 			_, err := os.Stat(filepath.Join(request.Cwd, value))
 			return err == nil
-		}) {
-		case protoapi.ProjectSelectorKey:
-			return store.ResolveProjectKey(ctx, value)
-		case protoapi.ProjectSelectorPath:
+		}
+		kind := protoapi.ClassifyProjectSelector(value, pathExists)
+		if kind == protoapi.ProjectSelectorKey {
+			id, err := store.ResolveProjectKey(ctx, value)
+			var missing serverapi.ProjectKeyNotFoundError
+			if !errors.As(err, &missing) || !pathExists() {
+				return id, err
+			}
+			kind = protoapi.ProjectSelectorPath
+		}
+		if kind == protoapi.ProjectSelectorPath {
 			if !filepath.IsAbs(value) {
 				value = filepath.Join(request.Cwd, value)
 			}

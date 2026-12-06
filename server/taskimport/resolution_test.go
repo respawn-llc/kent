@@ -27,6 +27,9 @@ func TestDestinationFromNestedWorkspaceAndExplicitProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	keyCollision := filepath.Join(child, binding.ProjectKey)
+	if err := os.Mkdir(keyCollision, 0700); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := store.CreateProjectForWorkspaceWithKey(t.Context(), keyCollision, "Other", "OTHER"); err != nil {
 		t.Fatal(err)
 	}
@@ -60,6 +63,26 @@ func TestImportReportsMissingProjectKey(t *testing.T) {
 		failure.Detail.GetCode() != taskimportpb.FailureCode_FAILURE_CODE_UNAVAILABLE ||
 		failure.Detail.GetProjectKeyNotFound().GetProjectKey() != missingKey {
 		t.Fatalf("missing Project key %q returned %v", missingKey, err)
+	}
+}
+
+func TestDestinationUsesBareUppercaseWorkspacePathWhenProjectKeyIsAbsent(t *testing.T) {
+	store := testsetup.OpenStore(t, t.TempDir())
+	cwd := t.TempDir()
+	const name = "CHECKOUT"
+	root := filepath.Join(cwd, name)
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	binding, err := store.CreateProjectForWorkspaceWithKey(t.Context(), root, "Import", "IMP")
+	if err != nil {
+		t.Fatal(err)
+	}
+	destination, err := resolveDestination(t.Context(), store, &taskimportpb.Request{
+		Cwd: cwd, Project: proto.String(name),
+	})
+	if err != nil || destination != binding.ProjectID {
+		t.Fatalf("bare Workspace path resolved to %q with error %v, want %q", destination, err, binding.ProjectID)
 	}
 }
 
