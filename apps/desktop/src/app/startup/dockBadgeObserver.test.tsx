@@ -282,7 +282,15 @@ describe("macOS Dock badge startup observer", () => {
   });
 
   it.each(["browser", "linux", "windows"] as const)("does not poll in %s", async (platform) => {
-    const bridge = platform === "browser" ? createBrowserNativeBridge() : createTauriNativeBridge(platform);
+    const native = platform === "browser" ? createBrowserNativeBridge() : createTauriNativeBridge(platform);
+    // A working context makes an unintended poll observable even when the
+    // Tauri host is unavailable in the test process.
+    const resolveContext = vi.fn(async (): Promise<NativeContext> => ({
+      serverEndpoint: serverA,
+      platform,
+      homePath: "/tmp",
+    }));
+    const bridge = { ...native, app: { ...native.app, resolveContext } };
     const os = Object.getOwnPropertyDescriptor(navigator, "userAgent");
     Object.defineProperty(navigator, "userAgent", {
       configurable: true,
@@ -291,8 +299,14 @@ describe("macOS Dock badge startup observer", () => {
     try {
       expect(bridge.app.applyDockBadge).toBeNull();
       dispose = startDockBadgeObserver(bridge);
-      await advance(15_000);
+      await settle();
+      expect(resolveContext).not.toHaveBeenCalled();
       expect(sockets).toHaveLength(0);
+      for (let tick = 0; tick < 3; tick++) {
+        await advance(5_000);
+        expect(resolveContext).not.toHaveBeenCalled();
+        expect(sockets).toHaveLength(0);
+      }
     } finally {
       if (os === undefined) Reflect.deleteProperty(navigator, "userAgent");
       else Object.defineProperty(navigator, "userAgent", os);
