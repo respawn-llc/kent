@@ -53,6 +53,11 @@ pub fn close_if_no_user_window<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+// This command and `connect_desktop_server` are synchronous, so both execute
+// on the Tauri IPC thread. On macOS that is the main thread, where
+// `set_badge_count` applies immediately; keeping them synchronous preserves
+// the shared guard order as the actual Dock write order. Do not make either
+// asynchronous without moving both writes into one main-thread context.
 #[tauri::command]
 pub fn apply_dock_badge(
     window: WebviewWindow,
