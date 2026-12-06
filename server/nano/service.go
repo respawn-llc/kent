@@ -24,8 +24,8 @@ type BusyError struct{}
 
 func (*BusyError) Error() string { return "nano waiting capacity exhausted" }
 
-type PrepareRequest func(llm.NanoTarget) (llm.Request, error)
-type Invocation func(context.Context, config.Settings, PrepareRequest) (llm.Response, error)
+type PrepareRequest = llm.NanoPrepareRequest
+type Invocation = llm.NanoInvocation
 
 type Service struct {
 	permits     *semaphore.Weighted

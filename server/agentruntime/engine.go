@@ -71,6 +71,7 @@ func normalizeCacheWarningMode(mode config.CacheWarningMode) (config.CacheWarnin
 }
 
 type Config struct {
+	Decision                        *CompactionDecision
 	InitialConnection               *PreparedConnection
 	ConnectionID                    *config.ConnectionID
 	ResolveConnection               ConnectionResolver

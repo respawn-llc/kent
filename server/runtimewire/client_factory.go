@@ -38,6 +38,13 @@ type RuntimeClientRequest struct {
 
 type ConnectionUsageRecorder func(context.Context, config.ConnectionID, string, llm.Usage)
 
+func (record ConnectionUsageRecorder) bind(ctx context.Context, id config.ConnectionID) llm.UsageObserver {
+	if record == nil {
+		return nil
+	}
+	return func(_ context.Context, model string, usage llm.Usage) { go record(ctx, id, model, usage) }
+}
+
 type RuntimeClientFactory interface {
 	NewRuntimeClient(context.Context, RuntimeClientRequest) (llm.Client, error)
 }
@@ -54,11 +61,7 @@ func NewRuntimeClient(ctx context.Context, factory RuntimeClientFactory, request
 	request.EnabledTools = append([]toolspec.ID(nil), request.EnabledTools...)
 	request.Sources = maps.Clone(request.Sources)
 	if record := request.RecordUsage; record != nil {
-		connectionID := request.Connection.ID
-		request.UsageObserver = func(_ context.Context, model string, usage llm.Usage) {
-			// Bookkeeping belongs to the client's server-owned scope, not a model turn.
-			go record(ctx, connectionID, model, usage)
-		}
+		request.UsageObserver = record.bind(ctx, request.Connection.ID)
 	}
 	if factory != nil {
 		client, err := factory.NewRuntimeClient(ctx, request)

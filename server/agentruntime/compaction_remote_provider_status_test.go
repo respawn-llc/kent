@@ -375,7 +375,7 @@ func testGrokCompactionCacheDispatch(t *testing.T, protocol config.ConnectionPro
 	for _, event := range window.Records {
 		if record, ok := mustSessionEventPayload(event).(session.CacheRequestObservationRecord); ok {
 			found = true
-			if record.TerminalHash != expected.terminalHash || record.CacheKey != wire.CacheKey || record.ChunkCount != expected.chunkCount {
+			if record.TerminalHash != expected.terminalHash || record.CacheKey == nil || *record.CacheKey != wire.CacheKey || record.ChunkCount != expected.chunkCount {
 				t.Fatalf("cache observation differs from dispatch: %+v", record)
 			}
 		}
@@ -656,7 +656,7 @@ func TestRemoteCompactionOrdinaryProviderFailuresDoNotFallbackToLocal(t *testing
 			client.compactionErr = test.err
 			stepID := runtimeTestStepID("ordinary-provider-failure-" + test.name)
 			err := runTestActiveStep(engine, stepID, func() error {
-				_, _, compactErr := engine.compactNow(test.ctx(), stepID, compactionModeManual, compactionInstructionsInput{}, true)
+				_, _, compactErr := engine.compactNow(test.ctx(), stepID, compactionModeManual, compactionInstructionsInput{})
 				return compactErr
 			})
 			if err == nil {
@@ -698,7 +698,7 @@ func TestMalformedRemoteCompactionPanicsInDebugBeforeLocalFallback(t *testing.T)
 
 	stepID := runtimeTestStepID("debug-malformed-checkpoint")
 	_ = runTestActiveStep(engine, stepID, func() error {
-		_, _, compactErr := engine.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, true)
+		_, _, compactErr := engine.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{})
 		return compactErr
 	})
 }
@@ -771,7 +771,7 @@ func TestMalformedRemoteCompactionJoinsLocalFailureAndKeepsOneDiagnostic(t *test
 
 	stepID := runtimeTestStepID("compact")
 	err := runTestActiveStep(engine, stepID, func() error {
-		_, _, compactErr := engine.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, false)
+		_, _, compactErr := engine.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{})
 		return compactErr
 	})
 	var checkpointErr *llm.CompactionCheckpointContractError

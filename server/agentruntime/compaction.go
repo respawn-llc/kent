@@ -28,11 +28,9 @@ const (
 	compactionModeManual                 compactionMode = "manual"
 	compactionModeWorkflowPostCompletion compactionMode = "workflow_post_completion"
 
-	compactionSoonReminderPercent          = 85
-	compactionPreservedUserMessageMaxChars = 4_000
+	compactionSoonReminderPercent = 85
 
 	additionalCompactionInstructionsHeader                 = "# Additional user instructions or commentary for this task:"
-	compactionPreservedUserMessageHeader                   = "# Last user message before handoff (work may have been done after it was sent):"
 	workflowPostCompletionCompactionAdditionalInstructions = "The current Workflow assignment is complete. Summarize the completed assignment and its durable handoff as completed work. Do not describe the assignment as ongoing, and do not add a current-assignment reminder."
 	handoffDisabledByUserMessage                           = "User disabled the handoff manually for now. They do not want you to hand off at this time, so please keep working or retry this tool later."
 	handoffTooEarlyMessage                                 = "It's too early to handoff right now. Don't worry, you still have plenty of time and memory to finish your work, so continue the current task for now. Only retry trigger_handoff after an explicit developer message says handoff is enabled."
@@ -211,7 +209,6 @@ func (c *defaultContextCompactor) scheduleManualCompaction(
 				compactionModeManual,
 
 				instructions,
-				true,
 				reservation,
 				onActive,
 				nil,
@@ -258,7 +255,6 @@ func (c *defaultContextCompactor) CompactContextForWorkflowPostCompletion(ctx co
 		compactionModeWorkflowPostCompletion,
 
 		compactionInstructionsInput{},
-		false,
 		nil,
 		nil,
 		nil,
@@ -275,7 +271,7 @@ func (c *defaultContextCompactor) compactManualContext(ctx context.Context, inst
 		return session.CommitReceipt{}, err
 	}
 	defer c.steps.ReleaseReservation(reservation)
-	return c.compactContext(ctx, ActiveKindCompaction, compactionModeManual, instructions, true, reservation, onActive, accept, requireEligibility)
+	return c.compactContext(ctx, ActiveKindCompaction, compactionModeManual, instructions, reservation, onActive, accept, requireEligibility)
 }
 
 func isAgentStepKind(kind ActiveKind) bool {
@@ -316,7 +312,6 @@ func (c *defaultContextCompactor) compactContext(
 	mode compactionMode,
 
 	instructions compactionInstructionsInput,
-	includePreservedUserMessage bool,
 	reservation *exclusiveStepReservation,
 	onActive func(),
 	accept CommandAcceptance,
@@ -351,7 +346,7 @@ func (c *defaultContextCompactor) compactContext(
 			}
 			return err
 		}
-		_, compactReceipt, err := e.compactNowWithAcceptance(stepCtx, stepID, activeKind, mode, instructions, includePreservedUserMessage, accept, modelRequestRetriesAllowed)
+		_, compactReceipt, err := e.compactNowWithAcceptance(stepCtx, stepID, activeKind, mode, instructions, accept, modelRequestRetriesAllowed)
 		receipt = compactReceipt
 		if err == nil || receipt.Committed {
 			e.handoffRuntimeState().ClearRequest()
@@ -435,7 +430,6 @@ func (e *Engine) maybeReserveEagerCompaction(activeKind ActiveKind, resultKind L
 
 				compactionModeAuto,
 				compactionInstructionsInput{},
-				false,
 				nil,
 				modelRequestSingleAttempt,
 			)
@@ -477,7 +471,7 @@ func (c *defaultContextCompactor) AutoCompactIfNeeded(ctx context.Context, stepI
 	if mode == compactionModeAuto && !e.shouldAutoCompactWithContext(ctx, projected...) {
 		return nil
 	}
-	_, receipt, err := e.compactNow(ctx, stepID, mode, compactionInstructionsInput{}, false)
+	_, receipt, err := e.compactNowWithAcceptance(ctx, stepID, ActiveKindCompaction, mode, compactionInstructionsInput{}, nil, modelRequestRetriesAllowed, projected...)
 	if err == nil || receipt.Committed {
 		e.handoffRuntimeState().ClearRequest()
 	}
@@ -538,8 +532,8 @@ func (e *Engine) currentTokenUsage() int {
 	return e.estimatedCurrentTokenUsage()
 }
 
-func (e *Engine) compactNow(ctx context.Context, stepID string, mode compactionMode, instructionsInput compactionInstructionsInput, includePreservedUserMessage bool) (compactionResult, session.CommitReceipt, error) {
-	return e.compactNowWithAcceptance(ctx, stepID, ActiveKindCompaction, mode, instructionsInput, includePreservedUserMessage, nil, modelRequestRetriesAllowed)
+func (e *Engine) compactNow(ctx context.Context, stepID string, mode compactionMode, instructionsInput compactionInstructionsInput) (compactionResult, session.CommitReceipt, error) {
+	return e.compactNowWithAcceptance(ctx, stepID, ActiveKindCompaction, mode, instructionsInput, nil, modelRequestRetriesAllowed)
 }
 
 func (e *Engine) compactNowWithAcceptance(
@@ -549,9 +543,9 @@ func (e *Engine) compactNowWithAcceptance(
 
 	mode compactionMode,
 	instructionsInput compactionInstructionsInput,
-	includePreservedUserMessage bool,
 	accept CommandAcceptance,
 	retryPolicy modelRequestRetryPolicy,
+	preview ...llm.ResponseItem,
 ) (compactionResult, session.CommitReceipt, error) {
 	if _, pending := e.generationContextSnapshot().(pendingGenerationContext); pending {
 		return compactionResult{}, session.CommitReceipt{}, nil
@@ -599,7 +593,7 @@ func (e *Engine) compactNowWithAcceptance(
 		}
 	}
 	instructions := compactionInstructionsForMode(mode, instructionsInput)
-	preservedUserMessageText := lastVisibleUserMessageSinceLatestCompaction(input)
+	candidates := e.compactionCandidates(input, replacementEnd)
 	var result compactionResult
 	enginePlan := planner.enginePlan(planningSnapshot)
 	var requestKind *llm.CodexRequestKind
@@ -693,16 +687,38 @@ func (e *Engine) compactNowWithAcceptance(
 			output.continuingCurrentNode = &node
 		}
 	}
-	if preservedUserMessageText != nil {
-		if preservedMessage, ok := compactionPreservedUserMessage(*preservedUserMessageText); ok {
-			output.preservedUserMessage = &preservedMessage
+	output.selectedMessages, err = e.selectInstructions(ctx, stepID, candidates)
+	if err != nil {
+		if ctx.Err() != nil {
+			return compactionResult{}, session.CommitReceipt{}, ctx.Err()
 		}
+		e.decisionWarning(stepID, "Compaction could not select user instructions; carrying forward the previous selection.")
+		output.selectedMessages = e.transcriptRuntimeState().chatProjection().selectedCompactionMessages()
+		slog.WarnContext(ctx, "compaction Decision selection failed", "cause_type", fmt.Sprintf("%T", err))
 	}
 	if mode == compactionModeHandoff {
 		if req := e.handoffRuntimeState().RequestSnapshot(); req != nil {
 			if futureMessage, ok := handoffFutureAgentMessage(req.futureAgentMessage); ok {
 				output.futureAgentMessage = &futureMessage
 			}
+		}
+	}
+	if len(output.selectedMessages) > 0 {
+		request, err := e.buildContextFreeRequestWithoutPromptRefresh(ctx, true)
+		if err == nil {
+			meta, _ := splitMetaContextItems(input)
+			collector := newMetaContextCollector(nil)
+			collector.addMessages(meta)
+			request.Items = append(llm.ItemsFromMessages(collector.result().Projection().Messages()), preview...)
+			err = output.fitSelectedMessages(e.connectionSnapshot().estimator, request, planner.contextWindowTokens(planningSnapshot)-planner.reservedOutputTokens(planningSnapshot))
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				return compactionResult{}, session.CommitReceipt{}, ctx.Err()
+			}
+			output.selectedMessages = nil
+			e.decisionWarning(stepID, "Compaction could not estimate space for the selected user instructions.")
+			slog.WarnContext(ctx, "estimate compaction Decision carryover", "error", err)
 		}
 	}
 	var replacementReceipt session.CommitReceipt
@@ -768,32 +784,23 @@ func (e *Engine) emitLocalCompactionToolCallFeedback(stepID string, count int) e
 	return err
 }
 
-func lastVisibleUserMessageSinceLatestCompaction(items []llm.ResponseItem) *string {
-	start := 0
-	for i := len(items) - 1; i >= 0; i-- {
-		if !isCompactionBoundaryItem(items[i]) {
-			continue
-		}
-		start = i + 1
-		break
+func (e *Engine) compactionCandidates(items []llm.ResponseItem, replacementEnd *int) []string {
+	if e.cfg.Decision == nil {
+		return nil
 	}
-	for i := len(items) - 1; i >= start; i-- {
-		item := items[i]
-		if item.Type != llm.ResponseItemTypeMessage ||
-			item.Role == nil ||
-			*item.Role != llm.RoleUser {
-			continue
-		}
-		if item.MessageType != nil {
-			continue
-		}
-		content, present := textutil.OptionalTrimmed(item.Content)
-		if !present {
-			continue
-		}
-		return textutil.Value(content)
+	var candidates []string
+	if chat := e.transcriptRuntimeState().chatProjection(); chat != nil {
+		candidates = append(candidates, chat.selectedCompactionMessages()...)
 	}
-	return nil
+	if replacementEnd != nil {
+		items = items[*replacementEnd:]
+	}
+	for _, item := range items {
+		if item.Type == llm.ResponseItemTypeMessage && item.Role != nil && *item.Role == llm.RoleUser && item.MessageType == nil && item.Content != nil && strings.TrimSpace(*item.Content) != "" {
+			candidates = append(candidates, *item.Content)
+		}
+	}
+	return candidates
 }
 
 func (e *Engine) handoffRuntimeState() *handoffRuntimeState {
@@ -814,7 +821,7 @@ func (e *Engine) applyPendingHandoffIfNeeded(ctx context.Context, stepID string)
 	if err != nil {
 		return false, err
 	}
-	if _, receipt, err := e.compactNow(ctx, stepID, compactionModeHandoff, instructions, false); err != nil {
+	if _, receipt, err := e.compactNow(ctx, stepID, compactionModeHandoff, instructions); err != nil {
 		if receipt.Committed {
 			e.handoffRuntimeState().ClearRequest()
 		}

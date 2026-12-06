@@ -330,6 +330,10 @@ The primary long-running TUI transcript mode. Ongoing Mode writes committed hist
 
 The TUI mode for inspecting a bounded transcript page with selection, expansion, and line scrolling. The page changes when Detail Mode opens, when the selected Session changes, or when the user loads an adjacent page. Live events do not change the open page.
 
+### Decision Model
+
+A model that evaluates named questions against shared input and returns typed answers. See [Decision Models](decision-models.md).
+
 ### User message carried across compaction
 
 A user message carried across a compaction boundary in the model working set. Kent projects each such message into the transcript in provider order with detail-only visibility.

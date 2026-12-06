@@ -476,8 +476,8 @@ func TestSessionLocalAndCacheRecordAdaptersRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("adapt provider response without cache facts: %v", err)
 	}
-	if restored := persistedCacheResponseObservedFromSessionRecord(noCacheRecord); restored.CachedInputTokens != nil {
-		t.Fatalf("cached-token fact escaped cache-facts gate: %#v", restored)
+	if restored := persistedCacheResponseObservedFromSessionRecord(noCacheRecord); restored.CachedInputTokens == nil || *restored.CachedInputTokens != 0 {
+		t.Fatalf("provider-reported zero cache reuse lost on unkeyed response: %#v", restored)
 	}
 	negativeCachedInputTokens := -1
 	invalidResponse := response

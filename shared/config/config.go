@@ -181,6 +181,7 @@ func (p SkillPolicy) Equivalent(other SkillPolicy) bool {
 
 type Settings struct {
 	Nano                             *NanoSettings
+	Decision                         DecisionSettings
 	NanoConcurrency                  int
 	Connection                       *ConnectionSelection
 	Connections                      map[ConnectionID]ProviderConnection

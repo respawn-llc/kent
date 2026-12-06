@@ -22,7 +22,7 @@ func restoredProducingStepEvidence(records []session.EventRecord, sessionID stri
 			return nil, err
 		}
 		observation, ok := payload.(session.CacheResponseObservationRecord)
-		if !ok || record.StepID() == nil || observation.SessionID == nil || *observation.SessionID != sessionID || observation.Purpose == nil {
+		if !ok || observation.ConnectionID != nil || record.StepID() == nil || observation.SessionID == nil || *observation.SessionID != sessionID || observation.Purpose == nil {
 			continue
 		}
 		if *observation.Purpose != modelcontract.ProviderOperationPurposeGeneration && *observation.Purpose != modelcontract.ProviderOperationPurposeCompaction {

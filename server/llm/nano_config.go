@@ -1,11 +1,16 @@
 package llm
 
 import (
+	"context"
 	"fmt"
 
 	"core/shared/config"
 	"core/shared/textutil"
 )
+
+type NanoPrepareRequest func(NanoTarget) (Request, error)
+type NanoInvocation func(context.Context, config.Settings, NanoPrepareRequest) (Response, error)
+type NanoAdmission func() (NanoInvocation, error)
 
 type NanoTarget struct {
 	Settings             config.Settings

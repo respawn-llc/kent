@@ -13,6 +13,7 @@ import (
 	"core/shared/toolspec"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -57,7 +58,7 @@ func TestForkedSessionAfterTriggerHandoffDoesNotRequeuePendingHandoff(t *testing
 	}
 }
 
-func TestManualCompactionPreservesLastVisibleUserMessage(t *testing.T) {
+func TestManualCompactionPreservesSelectedUserMessage(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 
@@ -76,7 +77,7 @@ func TestManualCompactionPreservesLastVisibleUserMessage(t *testing.T) {
 		},
 	}
 
-	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Model: "gpt-6-sol"})
+	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Model: "gpt-6-sol", Decision: testCompactionDecision()})
 	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeCompactionSummary), Content: textutil.Value("older summary")}})); err != nil {
 		t.Fatalf("append compaction summary: %v", err)
 	}
@@ -86,6 +87,10 @@ func TestManualCompactionPreservesLastVisibleUserMessage(t *testing.T) {
 
 	completeManualEligibilityAgentStep(t, eng)
 	scheduleManualCompactionAndWait(t, eng)
+	pending := eng.generationContextSnapshot().(pendingGenerationContext)
+	if len(pending.replacement.Output.selectedMessages) != 1 || pending.replacement.Output.selectedMessages[0] != "please keep tests green" {
+		t.Fatal("expected original selected user message in saved output")
+	}
 	buildActiveTurnRequestForTest(t, eng, nil, true)
 
 	messages := eng.transcriptRuntimeState().SnapshotMessages()
@@ -121,6 +126,10 @@ func TestManualCompactionPreservesLastVisibleUserMessage(t *testing.T) {
 	}
 }
 
+func testCompactionDecision() *CompactionDecision {
+	return &CompactionDecision{Target: llm.DecisionTarget{Limits: llm.DecisionLimits{ModelWindow: 32000}, Threshold: 0.65}}
+}
+
 func TestManualLocalCompactionRebuildsCanonicalContextOrder(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
@@ -145,7 +154,7 @@ func TestManualLocalCompactionRebuildsCanonicalContextOrder(t *testing.T) {
 		Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("condensed summary")},
 		Usage:     llm.Usage{InputTokens: textutil.Value(1000), OutputTokens: textutil.Value(100), WindowTokens: 200000, ContextUsage: &llm.ContextUsage{Tokens: 1000, MeasurementPoint: llm.ContextMeasurementInput}},
 	}}}
-	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Model: "gpt-6-sol", CompactionMode: "local", GlobalConfigDir: globalDir})
+	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Decision: testCompactionDecision(), Model: "gpt-6-sol", CompactionMode: "local", GlobalConfigDir: globalDir})
 	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("please keep tests green")}})); err != nil {
 		t.Fatalf("append user message: %v", err)
 	}
@@ -185,7 +194,7 @@ func TestHandoffCompactionPlacesAtomicHeadlessContextBeforeFutureMessage(t *test
 		Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("condensed summary")},
 		Usage:     llm.Usage{InputTokens: textutil.Value(1000), OutputTokens: textutil.Value(100), WindowTokens: 200000, ContextUsage: &llm.ContextUsage{Tokens: 1000, MeasurementPoint: llm.ContextMeasurementInput}},
 	}}}
-	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Model: "gpt-6-sol", CompactionMode: "local", HeadlessMode: true})
+	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Decision: testCompactionDecision(), Model: "gpt-6-sol", CompactionMode: "local", HeadlessMode: true})
 	if _, err := eng.SetGoal(t.Context(), "survive handoff compaction", session.GoalActorUser); err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
@@ -271,7 +280,7 @@ func TestManualLocalCompactionOmitsCarryoverWithoutNewUserMessageSincePreviousCo
 	}
 }
 
-func TestReopenedManualCompactionKeepsCarryoverAsSingleDetailTranscriptEntry(t *testing.T) {
+func TestReopenedManualCompactionKeepsOrderedSelectedMessages(t *testing.T) {
 	t.Parallel()
 	store := mustCreateFileTestSession(t)
 
@@ -282,11 +291,12 @@ func TestReopenedManualCompactionKeepsCarryoverAsSingleDetailTranscriptEntry(t *
 		}},
 	}
 
-	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Model: "gpt-6-sol", CompactionMode: "local"})
+	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Decision: testCompactionDecision(), Model: "gpt-6-sol", CompactionMode: "local"})
 	if _, err := eng.SetGoal(t.Context(), "survive process reopen", session.GoalActorUser); err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("please keep tests green")}})); err != nil {
+	want := []string{"please keep tests green", "also keep fixtures small"}
+	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: &want[0]}, {Role: llm.RoleUser, Content: &want[1]}})); err != nil {
 		t.Fatalf("append user message: %v", err)
 	}
 	scheduleManualCompactionAndWait(t, eng)
@@ -295,7 +305,16 @@ func TestReopenedManualCompactionKeepsCarryoverAsSingleDetailTranscriptEntry(t *
 	if err != nil {
 		t.Fatalf("reopen store: %v", err)
 	}
-	restored := mustNewExecTestEngine(t, reopenedStore, &fakeClient{}, Config{CompactionMode: "local"})
+	restored := mustNewExecTestEngine(t, reopenedStore, &fakeClient{}, Config{Decision: testCompactionDecision(), CompactionMode: "local"})
+	var details []string
+	for _, fact := range TranscriptCommittedRowFactsFromSnapshot(mustEngineNewestSegmentPage(t, restored).Snapshot) {
+		if fact.Notice != nil && fact.Notice.MessageType == llm.MessageTypeCompactionPreservedUserMessage {
+			details = append(details, fact.Notice.DiagnosticDetail)
+		}
+	}
+	if !slices.Equal(details, want) {
+		t.Fatalf("reopened details=%q, want %q", details, want)
+	}
 	buildActiveTurnRequestForTest(t, restored, nil, true)
 
 	messages := restored.transcriptRuntimeState().SnapshotMessages()
@@ -305,7 +324,7 @@ func TestReopenedManualCompactionKeepsCarryoverAsSingleDetailTranscriptEntry(t *
 			continue
 		}
 		carryoverMessages++
-		if !strings.Contains(messageContent(message), "please keep tests green") {
+		if messageContent(message) != messageContent(selectedUserReminder(want)) {
 			t.Fatalf("expected reopened model carryover to preserve last user text, got %q", messageContent(message))
 		}
 	}

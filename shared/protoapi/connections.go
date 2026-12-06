@@ -36,6 +36,11 @@ var connectionProtocolValues = map[authpb.ConnectionProtocol]config.ConnectionPr
 	authpb.ConnectionProtocol_CONNECTION_PROTOCOL_GROK_OAUTH_API:   config.ConnectionGrokOAuthAPI,
 	authpb.ConnectionProtocol_CONNECTION_PROTOCOL_GROK_API_KEY:     config.ConnectionGrokAPIKey,
 	authpb.ConnectionProtocol_CONNECTION_PROTOCOL_DEEPSEEK_API_KEY: config.ConnectionDeepSeekAPIKey,
+	authpb.ConnectionProtocol_CONNECTION_PROTOCOL_SYSTEM_ONE:       config.ConnectionSystemOne,
+}
+
+func SupportsGeneration(definition *authpb.ConnectionDefinition) bool {
+	return connectionProtocolValues[definition.GetProtocol()].SupportsGeneration()
 }
 
 func ConnectionToProto(id config.ConnectionID, definition config.ProviderConnection) *authpb.ConnectionDefinition {

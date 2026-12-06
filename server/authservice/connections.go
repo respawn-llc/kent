@@ -50,7 +50,10 @@ func (r *ConnectionResolver) resolveTarget(raw *string) (ResolvedConnection, con
 		return ResolvedConnection{}, config.Settings{}, err
 	}
 	if raw != nil {
-		app.Settings.Connection = config.SingleConnection(config.ConnectionID(*raw))
+		id := config.ConnectionID(*raw)
+		app.Settings.Connection = config.SingleConnection(id)
+		definition, err := app.Settings.ConnectionDefinition(id)
+		return ResolvedConnection{ID: id, Definition: definition, Auth: connectionAuth{owner: r, id: id}}, app.Settings, err
 	}
 	connection, err := r.Resolve(app.Settings)
 	return connection, app.Settings, err
@@ -114,6 +117,9 @@ func (a connectionAuth) ResolveDispatchAuth(ctx context.Context) (*llm.DispatchA
 	if !present {
 		return nil, &llm.AuthError{ConnectionID: &a.id, Err: fmt.Errorf("provider connection %q is no longer defined", a.id)}
 	}
+	if !definition.Protocol.SupportsGeneration() {
+		return nil, &llm.AuthError{ConnectionID: &a.id, Err: &config.ConnectionReferenceError{Connection: &a.id}}
+	}
 	return a.owner.ResolveDefinitionAuth(ctx, a.id, definition)
 }
 
@@ -129,7 +135,7 @@ func (r *ConnectionResolver) ResolveDefinitionAuth(ctx context.Context, id confi
 		return nil, err
 	}
 	switch definition.Protocol {
-	case config.ConnectionResponses, config.ConnectionGrokAPIKey, config.ConnectionDeepSeekAPIKey:
+	case config.ConnectionSystemOne, config.ConnectionResponses, config.ConnectionGrokAPIKey, config.ConnectionDeepSeekAPIKey:
 		if definition.EnvironmentVariable == nil {
 			return nil, nil
 		}

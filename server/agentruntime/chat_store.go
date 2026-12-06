@@ -131,7 +131,8 @@ type assistantStreamingAppend struct {
 }
 
 type compactionCheckpoint struct {
-	Items []llm.ResponseItem
+	Items            []llm.ResponseItem
+	selectedMessages []string
 }
 
 func (s *chatStore) idleResumeEvidence() (hasConversation, unansweredReminder bool) {
@@ -238,12 +239,21 @@ func (s *chatStore) beginGeneration(_ *string, committedEntryStart int, entries 
 	s.installWorkingSetLocked(nil, &committedEntryStart, entries)
 }
 
-func (s *chatStore) prepareGeneration(items []llm.ResponseItem, entries []ChatEntry) {
+func (s *chatStore) prepareGeneration(items []llm.ResponseItem, entries []ChatEntry, selectedMessages []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.compact = &compactionCheckpoint{Items: llm.CloneResponseItems(llm.PrepareResponsesInputItems(items))}
+	s.compact = &compactionCheckpoint{Items: llm.CloneResponseItems(llm.PrepareResponsesInputItems(items)), selectedMessages: selectedMessages}
 	s.transcriptEntryCount += len(entries)
 	s.providerTokenEstimateDirty = true
+}
+
+func (s *chatStore) selectedCompactionMessages() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.compact == nil {
+		return nil
+	}
+	return s.compact.selectedMessages
 }
 
 func (s *chatStore) installWorkingSetLocked(checkpoint *compactionCheckpoint, committedEntryStart *int, projectedEntries []ChatEntry) {

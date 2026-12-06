@@ -39,7 +39,7 @@ func testProviderCompactionFailurePreservesThinkingBaseline(t *testing.T) {
 	}
 	stepID := runtimeTestStepID("failed-thinking-compaction")
 	err := runTestActiveStep(engine, stepID, func() error {
-		_, _, err := engine.compactNow(t.Context(), stepID, compactionModeManual, compactionInstructionsInput{}, true)
+		_, _, err := engine.compactNow(t.Context(), stepID, compactionModeManual, compactionInstructionsInput{})
 		return err
 	})
 	if !errors.Is(err, providerErr) {

@@ -616,10 +616,7 @@ func TestHistoryReplacementPublishesCompactionPreservedUserMessageBeforeLocalEnt
 	restoreStep := setTestActiveStep(eng, compactionStepID)
 	defer restoreStep()
 
-	carryover, ok := compactionPreservedUserMessage("keep the active requirement")
-	if !ok {
-		t.Fatal("expected non-empty compaction-preserved user message")
-	}
+	carryover := selectedUserReminder([]string{"keep the active requirement"})
 	receipt, err := replaceTestPreparedHistory(eng, compactionStepID, "local", compactionModeManual, preparedCompactionHistory{items: llm.ItemsFromMessages([]llm.Message{
 		{Role: llm.RoleUser, MessageType: textutil.Value(llm.MessageTypeCompactionSummary), Content: textutil.Value("summary")},
 		carryover,

@@ -328,8 +328,8 @@ func decodeLegacyCacheRequestV0(payload json.RawMessage) (CacheRequestObservatio
 	normalizeLegacyCacheFacts(&legacy.DigestVersion, &legacy.Scope)
 	return CacheRequestObservationRecord{
 		DigestVersion: legacy.DigestVersion,
-		CacheKey:      legacy.CacheKey,
-		Scope:         legacy.Scope,
+		CacheKey:      &legacy.CacheKey,
+		Scope:         &legacy.Scope,
 		ChunkCount:    legacy.ChunkCount,
 		TerminalHash:  legacy.TerminalHash,
 	}, nil

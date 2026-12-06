@@ -2,6 +2,7 @@ package sessionruntime
 
 import (
 	"context"
+	"core/server/llm"
 	"errors"
 	"fmt"
 	"sort"
@@ -28,6 +29,7 @@ var ErrExecutionNoLongerLive = errors.New("exact execution scope is no longer li
 var ErrAgentRuntimePlanRequired = errors.New("agent runtime plan is required")
 
 type AuthorityOptions struct {
+	AdmitNano                     llm.NanoAdmission
 	SubmitSessionNaming           func(runtimeids.SessionID, string, runtime.SessionNamingInput)
 	RecordUsage                   runtimewire.ConnectionUsageRecorder
 	ConnectionRotation            *launch.ConnectionRotation

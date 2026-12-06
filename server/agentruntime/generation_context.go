@@ -40,6 +40,7 @@ func (e *Engine) setGenerationContext(generation generationContext) {
 }
 
 type compactionOutput struct {
+	selectedMessages      []string
 	summary               []llm.ResponseItem
 	continuingCurrentNode *workflow.CurrentNodeReference
 	preservedUserMessage  *llm.Message
@@ -61,6 +62,9 @@ func (e *Engine) estimatedProviderHistoryTokens() int {
 
 func (output compactionOutput) continuationMessages() []llm.Message {
 	var messages []llm.Message
+	if len(output.selectedMessages) > 0 {
+		messages = append(messages, selectedUserReminder(output.selectedMessages))
+	}
 	for _, message := range []*llm.Message{output.preservedUserMessage, output.futureAgentMessage} {
 		if message != nil {
 			messages = append(messages, *message)
@@ -230,13 +234,13 @@ func (e *Engine) installGenerationContext(record session.EventRecord, context se
 	items = append(items, output.summary...)
 	items = append(items, llm.ItemsFromMessages(after)...)
 	items = append(items, llm.ItemsFromMessages(output.continuationMessages())...)
-	e.transcriptRuntimeState().chatProjection().prepareGeneration(items, entries)
+	e.transcriptRuntimeState().chatProjection().prepareGeneration(items, entries, output.selectedMessages)
 	e.setGenerationContext(preparedGenerationContext{})
 	return entries, nil
 }
 
 func compactionOutputFromRecord(record session.CompactedOutput) (compactionOutput, error) {
-	output := compactionOutput{}
+	output := compactionOutput{selectedMessages: record.SelectedMessages}
 	if record.ContinuingCurrentNode != nil {
 		reference, err := record.ContinuingCurrentNode.Reference()
 		if err != nil {
@@ -269,7 +273,7 @@ func compactionOutputFromRecord(record session.CompactedOutput) (compactionOutpu
 }
 
 func compactedOutputRecord(output compactionOutput) (session.CompactedOutput, error) {
-	record := session.CompactedOutput{}
+	record := session.CompactedOutput{SelectedMessages: output.selectedMessages}
 	if node := output.continuingCurrentNode; node != nil {
 		record.ContinuingCurrentNode = &session.CompactionCurrentNode{TaskID: node.TaskID, NodeID: node.NodeID}
 		if branch, present := node.TransitionBranchKey(); present {
@@ -282,13 +286,6 @@ func compactedOutputRecord(output compactionOutput) (session.CompactedOutput, er
 			return session.CompactedOutput{}, err
 		}
 		record.Summary = append(record.Summary, stored)
-	}
-	if output.preservedUserMessage != nil {
-		stored, err := sessionMessageRecordFromLLM(*output.preservedUserMessage)
-		if err != nil {
-			return session.CompactedOutput{}, err
-		}
-		record.PreservedUserMessage = &stored
 	}
 	if output.futureAgentMessage != nil {
 		stored, err := sessionMessageRecordFromLLM(*output.futureAgentMessage)

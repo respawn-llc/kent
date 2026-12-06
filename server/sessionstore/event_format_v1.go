@@ -238,7 +238,10 @@ func newEventRecord(
 		}
 		payload = ConfigurationUpdateRecord{Item: normalized}
 	case CacheRequestObservationRecord:
-		typed.CacheKey = strings.TrimSpace(typed.CacheKey)
+		if typed.CacheKey != nil {
+			key := strings.TrimSpace(*typed.CacheKey)
+			typed.CacheKey = &key
+		}
 		typed.TerminalHash = strings.TrimSpace(typed.TerminalHash)
 		if typed.MetadataHash != nil {
 			metadataHash := *typed.MetadataHash
@@ -426,12 +429,15 @@ const (
 )
 
 type CacheRequestObservationRecord struct {
-	DigestVersion int        `json:"digest_version"`
-	CacheKey      string     `json:"cache_key"`
-	Scope         CacheScope `json:"scope"`
-	ChunkCount    int        `json:"chunk_count"`
-	TerminalHash  string     `json:"terminal_hash"`
-	MetadataHash  *string    `json:"metadata_hash,omitempty"`
+	DigestVersion int                                     `json:"digest_version"`
+	CacheKey      *string                                 `json:"cache_key,omitempty"`
+	Scope         *CacheScope                             `json:"scope,omitempty"`
+	OperationID   *string                                 `json:"operation_id,omitempty"`
+	ConnectionID  *config.ConnectionID                    `json:"connection_id,omitempty"`
+	Purpose       *modelcontract.ProviderOperationPurpose `json:"purpose,omitempty"`
+	ChunkCount    int                                     `json:"chunk_count"`
+	TerminalHash  string                                  `json:"terminal_hash"`
+	MetadataHash  *string                                 `json:"metadata_hash,omitempty"`
 }
 
 type CacheMetadataObservation struct {
@@ -455,6 +461,7 @@ func (r CacheMetadataObservation) validate() error {
 }
 
 type CacheResponseObservationRecord struct {
+	ConnectionID      *config.ConnectionID                    `json:"connection_id,omitempty"`
 	DigestVersion     *int                                    `json:"digest_version,omitempty"`
 	CacheKey          *string                                 `json:"cache_key,omitempty"`
 	Scope             *CacheScope                             `json:"scope,omitempty"`
@@ -537,8 +544,8 @@ func (r CacheResponseObservationRecord) validate() error {
 		if r.ProviderUsage == nil {
 			return errors.New("provider response observation requires provider usage")
 		}
-		if r.CachedInputTokens != nil {
-			return errors.New("cached input tokens require cache response facts")
+		if r.CachedInputTokens != nil && *r.CachedInputTokens < 0 {
+			return errors.New("cached input tokens must be nonnegative")
 		}
 		return nil
 	}
@@ -547,8 +554,8 @@ func (r CacheResponseObservationRecord) validate() error {
 	}
 	request := CacheRequestObservationRecord{
 		DigestVersion: *r.DigestVersion,
-		CacheKey:      *r.CacheKey,
-		Scope:         *r.Scope,
+		CacheKey:      r.CacheKey,
+		Scope:         r.Scope,
 		ChunkCount:    *r.ChunkCount,
 		TerminalHash:  *r.TerminalHash,
 		MetadataHash:  r.MetadataHash,
@@ -570,11 +577,23 @@ func (r CacheRequestObservationRecord) validate() error {
 	if r.DigestVersion != CacheDigestV1 {
 		return fmt.Errorf("unsupported cache digest version %d", r.DigestVersion)
 	}
-	if strings.TrimSpace(r.CacheKey) == "" {
-		return fmt.Errorf("cache key is required")
-	}
-	if err := validateCacheScope(r.Scope); err != nil {
-		return err
+	if r.OperationID != nil {
+		if _, err := runtimeids.ParseCanonicalUUIDv4(*r.OperationID, "provider operation ID"); err != nil {
+			return err
+		}
+		if r.Purpose == nil || *r.Purpose != modelcontract.ProviderOperationPurposeCompaction || r.ConnectionID == nil || r.CacheKey != nil || r.Scope != nil {
+			return errors.New("invalid Decision dispatch identity")
+		}
+		if _, err := config.ParseConnectionID(string(*r.ConnectionID)); err != nil {
+			return err
+		}
+	} else {
+		if r.CacheKey == nil || strings.TrimSpace(*r.CacheKey) == "" || r.Scope == nil || r.ConnectionID != nil || r.Purpose != nil {
+			return errors.New("cache request requires key and scope")
+		}
+		if err := validateCacheScope(*r.Scope); err != nil {
+			return err
+		}
 	}
 	if r.ChunkCount <= 0 {
 		return fmt.Errorf("chunk count must be positive: %d", r.ChunkCount)

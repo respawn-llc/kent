@@ -66,7 +66,7 @@ func testCompactionOutputReopen(t *testing.T, fullBundle bool) {
 		}
 		assertCompactionCheckpointUnchanged(t, items, checkpoint)
 	}
-	engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{
+	engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{Decision: testCompactionDecision(),
 		Model:           "gpt-6-sol",
 		GlobalConfigDir: globalConfigDir,
 	})
@@ -111,7 +111,7 @@ func testCompactionOutputReopen(t *testing.T, fullBundle bool) {
 		ProviderEvidence: modelcontract.ProviderUsageEvidence{ProviderID: textutil.Value("openai")},
 		OutputItems:      llm.CloneResponseItems(bundle),
 	}}}
-	reopened := mustNewTestEngine(t, reopenedStore, reopenedClient, newTestToolRegistry(t), Config{
+	reopened := mustNewTestEngine(t, reopenedStore, reopenedClient, newTestToolRegistry(t), Config{Decision: testCompactionDecision(),
 		Model:           "gpt-6-sol",
 		GlobalConfigDir: globalConfigDir,
 	})

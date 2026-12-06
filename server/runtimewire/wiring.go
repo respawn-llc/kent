@@ -39,6 +39,7 @@ func (w *RuntimeWiring) Close() error {
 }
 
 type RuntimeWiringOptions struct {
+	AdmitNano                           llm.NanoAdmission
 	ConnectionScope                     config.ConnectionScope
 	ConnectionRotation                  *launch.ConnectionRotation
 	SubmitSessionNaming                 func(runtime.SessionNamingInput)
@@ -236,7 +237,32 @@ func NewRuntimeWiringWithBackground(
 			namingConfig.ResumeTask = textutil.Value(meta.FirstPromptPreview)
 		}
 	}
+	decisionTarget, err := llm.ResolveDecisionTarget(config.App{Settings: active, Source: config.SourceReport{Sources: opts.Sources}})
+	if err != nil {
+		return nil, err
+	}
+	var decision *runtime.CompactionDecision
+	if decisionTarget != nil {
+		usageObserver := opts.RecordUsage.bind(factoryContext, decisionTarget.ID)
+		decision = &runtime.CompactionDecision{Target: *decisionTarget, Request: func(ctx context.Context, batch llm.DecisionBatch, dispatch func([]byte) error) (llm.DecisionResult, error) {
+			auth, err := resolver.ResolveDefinitionAuth(ctx, decisionTarget.ID, decisionTarget.Definition)
+			if err != nil {
+				return llm.DecisionResult{}, err
+			}
+			return llm.RequestDecision(ctx, decisionTarget.Definition, decisionTarget.Model, auth, batch, dispatch, usageObserver)
+		}}
+		if decisionTarget.NanoFallback && active.Nano != nil && opts.AdmitNano != nil {
+			decision.Nano = func(ctx context.Context, prepare llm.NanoPrepareRequest) (llm.Response, error) {
+				invoke, err := opts.AdmitNano()
+				if err != nil {
+					return llm.Response{}, err
+				}
+				return invoke(ctx, active, prepare)
+			}
+		}
+	}
 	eng, err = runtime.New(store, eventLog, preparedConnection.Client, toolRegistry, runtime.Config{
+		Decision:                        decision,
 		InitialConnection:               preparedConnection,
 		ResolveConnection:               connectionMaterializer(store, active, opts, newClient),
 		SessionNaming:                   namingConfig,

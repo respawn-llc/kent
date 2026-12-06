@@ -447,8 +447,8 @@ func sessionCacheRequestRecordFromRuntime(
 ) (session.CacheRequestObservationRecord, error) {
 	record := session.CacheRequestObservationRecord{
 		DigestVersion: observation.DigestVersion,
-		CacheKey:      observation.CacheKey,
-		Scope:         session.CacheScope(observation.Scope),
+		CacheKey:      textutil.Value(observation.CacheKey),
+		Scope:         textutil.Value(session.CacheScope(observation.Scope)),
 		ChunkCount:    observation.ChunkCount,
 		TerminalHash:  observation.TerminalHash,
 		MetadataHash:  textutil.Pointer(observation.MetadataHash),
@@ -476,8 +476,8 @@ func sessionCacheResponseRecordFromRuntime(
 		record.ChunkCount = &chunkCount
 		record.TerminalHash = &terminalHash
 		record.MetadataHash = textutil.Pointer(observation.MetadataHash)
-		record.CachedInputTokens = textutil.Pointer(observation.CachedInputTokens)
 	}
+	record.CachedInputTokens = textutil.Pointer(observation.CachedInputTokens)
 	record.OperationID = textutil.Pointer(observation.OperationID)
 	record.SessionID = textutil.Pointer(observation.SessionID)
 	record.Purpose = textutil.Pointer(observation.Purpose)
@@ -514,8 +514,8 @@ func persistedCacheRequestObservedFromSessionRecord(
 ) persistedCacheRequestObserved {
 	return persistedCacheRequestObserved{
 		DigestVersion: record.DigestVersion,
-		CacheKey:      record.CacheKey,
-		Scope:         transcript.CacheWarningScope(record.Scope),
+		CacheKey:      *record.CacheKey,
+		Scope:         transcript.CacheWarningScope(*record.Scope),
 		ChunkCount:    record.ChunkCount,
 		TerminalHash:  record.TerminalHash,
 		MetadataHash:  textutil.Pointer(record.MetadataHash),

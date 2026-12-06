@@ -183,9 +183,8 @@ func compactNowInActiveTestRun(
 			ctx,
 			stepID,
 			mode,
-			instructions,
-			false,
-		)
+			instructions)
+
 		return compactErr
 	})
 	return result, receipt, err
