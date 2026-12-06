@@ -33,7 +33,15 @@ func formatProjectLookupCommandError(path string, err error) error {
 	return fmt.Errorf("%w: %s is not attached to a project", errWorkspaceNotRegistered, formatBindingCommandWorkspaceLabel(path))
 }
 
-func formatAttachWorkspaceCommandError(ctx context.Context, remote apicontract.ProjectViewService, err error) string {
+type attachProjectUnavailableError struct {
+	message string
+	cause   error
+}
+
+func (e attachProjectUnavailableError) Error() string { return e.message }
+func (e attachProjectUnavailableError) Unwrap() error { return e.cause }
+
+func formatAttachWorkspaceCommandError(ctx context.Context, remote apicontract.ProjectViewService, err error) error {
 	if unavailable, ok := serverapi.AsProjectUnavailable(err); ok {
 		project := "Project"
 		key, keyErr := loadProjectKey(ctx, remote, unavailable.ProjectID)
@@ -42,16 +50,18 @@ func formatAttachWorkspaceCommandError(ctx context.Context, remote apicontract.P
 		} else {
 			project = fmt.Sprintf("Project %q", key)
 		}
+		var message string
 		switch unavailable.Availability {
 		case clientui.ProjectAvailabilityMissing:
-			return fmt.Sprintf("%s root %q is missing. Rebind affected sessions from their new workspace roots.", project, unavailable.RootPath)
+			message = fmt.Sprintf("%s root %q is missing. Rebind affected sessions from their new workspace roots.", project, unavailable.RootPath)
 		case clientui.ProjectAvailabilityInaccessible:
-			return fmt.Sprintf("%s root %q is inaccessible. Restore access or rebind affected sessions from another workspace root.", project, unavailable.RootPath)
+			message = fmt.Sprintf("%s root %q is inaccessible. Restore access or rebind affected sessions from another workspace root.", project, unavailable.RootPath)
 		default:
-			return fmt.Sprintf("%s root %q is unavailable.", project, unavailable.RootPath)
+			message = fmt.Sprintf("%s root %q is unavailable.", project, unavailable.RootPath)
 		}
+		return attachProjectUnavailableError{message: message, cause: err}
 	}
-	return err.Error()
+	return err
 }
 
 func formatSessionRetargetCommandError(ctx context.Context, remote apicontract.ProjectViewService, err error) error {

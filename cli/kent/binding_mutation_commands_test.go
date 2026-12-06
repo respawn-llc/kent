@@ -36,10 +36,15 @@ func TestAttachUnavailableProjectDiagnosticUsesKey(t *testing.T) {
 			cause := serverapi.ProjectUnavailableError{
 				ProjectID: f.a.ProjectID, RootPath: f.a.CanonicalRoot, Availability: availability,
 			}
-			message := formatAttachWorkspaceCommandError(ctx, remote, cause)
+			presented := formatAttachWorkspaceCommandError(ctx, remote, cause)
+			message := presented.Error()
 			fields := strings.Fields(message)
 			if !slices.Contains(fields, `"`+f.a.ProjectKey+`"`) || slices.Contains(fields, `"`+f.a.ProjectID+`"`) {
 				t.Fatalf("attach diagnostic = %q, want Project key %q without UUID", message, f.a.ProjectKey)
+			}
+			var original serverapi.ProjectUnavailableError
+			if !errors.Is(presented, serverapi.ErrProjectUnavailable) || !errors.As(presented, &original) || original != cause {
+				t.Fatalf("attach diagnostic did not preserve the original cause: %v", presented)
 			}
 		})
 	}
