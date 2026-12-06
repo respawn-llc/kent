@@ -140,14 +140,16 @@ function ApprovalOutputValues({
             <div className="flex min-w-0 items-center gap-[var(--space-2)]">
               <strong className="[overflow-wrap:anywhere]">{name}</strong>
               <TaskDetailCopyableValue
-                className="shrink-0"
+                className="ml-auto shrink-0"
                 clipboardValue={value}
                 kind={{ kind: "transition_output", outputName: name }}
               >
                 <Copy size={14} />
               </TaskDetailCopyableValue>
             </div>
-            <WorkflowParameterOutput value={value} />
+            <div className="min-w-0 text-[var(--color-muted)]">
+              <WorkflowParameterOutput value={value} />
+            </div>
           </div>
           {index < entries.length - 1 ? (
             <div className="px-[var(--space-2)]">
