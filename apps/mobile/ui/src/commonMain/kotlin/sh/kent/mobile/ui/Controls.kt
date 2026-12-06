@@ -1,0 +1,57 @@
+package sh.kent.mobile.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.unit.dp
+
+@Composable
+fun KentField(label: String, value: String, enabled: Boolean, error: String?, change: (String) -> Unit) {
+    OutlinedTextField(
+        value = value, onValueChange = change, enabled = enabled, singleLine = true,
+        label = { Text(label) }, isError = error != null, shape = RoundedCornerShape(12.dp),
+        supportingText = error?.let { { Text(it) } }, modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+@Composable
+fun KentButton(label: String, loading: Boolean, onClick: () -> Unit) {
+    Button(onClick = onClick, enabled = !loading, shape = RoundedCornerShape(12.dp)) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(label, modifier = Modifier.alpha(if (loading) 0f else 1f))
+            if (loading) CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+        }
+    }
+}
+
+@Composable
+fun KentTextButton(label: String, onClick: () -> Unit) {
+    TextButton(onClick = onClick, shape = RoundedCornerShape(50)) { Text(label) }
+}
+
+@Composable
+fun DestinationProgress() {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+}
+
+@Composable
+fun DestinationError(retry: () -> Unit) {
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text("Settings couldn’t be loaded", style = MaterialTheme.typography.titleLarge)
+        KentTextButton("Retry", retry)
+    }
+}
