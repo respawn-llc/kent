@@ -3,10 +3,40 @@ package metadata
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"core/shared/serverapi"
 )
+
+func TestScopedWorkspacePathRetainsMissingWorkspaceOwnershipThroughAlias(t *testing.T) {
+	store, _, source := newMetadataTestStore(t)
+	other, err := store.RegisterWorkspaceBinding(t.Context(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	realParent := t.TempDir()
+	root := filepath.Join(realParent, "workspace")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	binding, err := store.AttachWorkspaceToProject(t.Context(), source.ProjectID, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(root); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(realParent, alias); err != nil {
+		t.Fatal(err)
+	}
+	result, err := store.ResolveProjectWorkspacePath(t.Context(), other.ProjectID, filepath.Join(alias, "workspace"))
+	if err != nil || result.Kind != ProjectWorkspacePathOtherProject || result.CanonicalRoot != binding.CanonicalRoot {
+		t.Fatalf("scoped missing Workspace = %+v, error = %v", result, err)
+	}
+}
 
 func TestListProjectWorkspaceCatalogPageOrderingAndFormerLimit(t *testing.T) {
 	store, _, source := newMetadataTestStore(t)

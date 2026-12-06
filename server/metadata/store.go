@@ -405,15 +405,9 @@ func (s *Store) lookupWorkspaceBindingRowByID(ctx context.Context, workspaceID s
 }
 
 func (s *Store) ResolveProjectWorkspaceSelector(ctx context.Context, projectID string, selector serverapi.ProjectWorkspaceSelector) (Binding, error) {
-	if s == nil || s.queries == nil {
-		return Binding{}, errors.New("metadata store is required")
-	}
 	trimmedProjectID := strings.TrimSpace(projectID)
-	if _, err := s.queries.GetProjectDisplayName(ctx, trimmedProjectID); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return Binding{}, fmt.Errorf("%w: %q", serverapi.ErrProjectNotFound, trimmedProjectID)
-		}
-		return Binding{}, fmt.Errorf("check project: %w", err)
+	if err := s.requireProject(ctx, trimmedProjectID); err != nil {
+		return Binding{}, err
 	}
 	if workspaceID := selector.WorkspaceIDValue(); workspaceID != nil {
 		binding, err := s.LookupWorkspaceBindingByID(ctx, *workspaceID)
@@ -425,11 +419,27 @@ func (s *Store) ResolveProjectWorkspaceSelector(ctx context.Context, projectID s
 		}
 		return binding, nil
 	}
-	workspaceRootValue := selector.WorkspaceRootValue()
-	workspaceRoot := *workspaceRootValue
+	_, binding, err := s.resolveProjectWorkspaceRoot(ctx, trimmedProjectID, *selector.WorkspaceRootValue())
+	return binding, err
+}
+
+func (s *Store) requireProject(ctx context.Context, projectID string) error {
+	if s == nil || s.queries == nil {
+		return errors.New("metadata store is required")
+	}
+	if _, err := s.queries.GetProjectDisplayName(ctx, projectID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: %q", serverapi.ErrProjectNotFound, projectID)
+		}
+		return fmt.Errorf("check project: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) resolveProjectWorkspaceRoot(ctx context.Context, projectID, workspaceRoot string) (string, Binding, error) {
 	absoluteRoot, absErr := filepath.Abs(filepath.Clean(workspaceRoot))
 	lookupByRoot := func(root string) (Binding, error) {
-		binding, err := s.lookupProjectWorkspaceBinding(ctx, trimmedProjectID, root)
+		binding, err := s.lookupProjectWorkspaceBinding(ctx, projectID, root)
 		if errors.Is(err, sql.ErrNoRows) {
 			return Binding{}, fmt.Errorf("%w: %q", serverapi.ErrWorkspaceNotRegistered, workspaceRoot)
 		}
@@ -444,45 +454,45 @@ func (s *Store) ResolveProjectWorkspaceSelector(ctx context.Context, projectID s
 	canonicalRoot, canonicalErr := canonicalFilesystemPath(workspaceRoot)
 	if canonicalErr != nil {
 		if absErr != nil {
-			return Binding{}, serverapi.WorkspacePathIdentityError{WorkspaceRoot: workspaceRoot, Cause: absErr}
+			return "", Binding{}, serverapi.WorkspacePathIdentityError{WorkspaceRoot: workspaceRoot, Cause: absErr}
 		}
 		_, statErr := os.Stat(absoluteRoot)
 		if errors.Is(statErr, os.ErrNotExist) {
 			info, lstatErr := os.Lstat(absoluteRoot)
 			if lstatErr == nil && info.Mode()&os.ModeSymlink != 0 {
-				return Binding{}, serverapi.WorkspacePathIdentityError{WorkspaceRoot: workspaceRoot, Cause: canonicalErr}
+				return "", Binding{}, serverapi.WorkspacePathIdentityError{WorkspaceRoot: workspaceRoot, Cause: canonicalErr}
 			}
 			if lstatErr != nil && !errors.Is(lstatErr, os.ErrNotExist) {
-				return Binding{}, serverapi.WorkspacePathIdentityError{WorkspaceRoot: workspaceRoot, Cause: lstatErr}
+				return "", Binding{}, serverapi.WorkspacePathIdentityError{WorkspaceRoot: workspaceRoot, Cause: lstatErr}
 			}
 		} else if statErr == nil {
-			return Binding{}, serverapi.WorkspacePathIdentityError{WorkspaceRoot: workspaceRoot, Cause: canonicalErr}
+			return "", Binding{}, serverapi.WorkspacePathIdentityError{WorkspaceRoot: workspaceRoot, Cause: canonicalErr}
 		}
 		if binding, err := lookupByRoot(filepath.Clean(absoluteRoot)); err == nil {
-			return binding, nil
+			return binding.CanonicalRoot, binding, nil
 		} else if !errors.Is(err, serverapi.ErrWorkspaceNotRegistered) {
-			return Binding{}, err
+			return "", Binding{}, err
 		}
-		return Binding{}, serverapi.WorkspacePathIdentityError{WorkspaceRoot: workspaceRoot, Cause: canonicalErr}
+		return "", Binding{}, serverapi.WorkspacePathIdentityError{WorkspaceRoot: workspaceRoot, Cause: canonicalErr}
 	}
 	binding, err := lookupByRoot(canonicalRoot)
 	if err == nil {
-		return binding, nil
+		return canonicalRoot, binding, nil
 	}
 	if !errors.Is(err, serverapi.ErrWorkspaceNotRegistered) {
-		return Binding{}, err
+		return "", Binding{}, err
 	}
 	// Bindings persisted with a lexical missing-path identity remain
 	// detachable, but only consider that fallback when the selected path is
 	// actually absent so a replaced symlink cannot revive a stale binding.
 	if _, statErr := os.Stat(absoluteRoot); errors.Is(statErr, os.ErrNotExist) {
 		if binding, lexicalErr := lookupByRoot(filepath.Clean(absoluteRoot)); lexicalErr == nil {
-			return binding, nil
+			return binding.CanonicalRoot, binding, nil
 		} else if !errors.Is(lexicalErr, serverapi.ErrWorkspaceNotRegistered) {
-			return Binding{}, lexicalErr
+			return "", Binding{}, lexicalErr
 		}
 	}
-	return Binding{}, err
+	return canonicalRoot, Binding{}, err
 }
 
 func (s *Store) GetWorkspaceByID(ctx context.Context, workspaceID string) (sqlitegen.Workspace, error) {

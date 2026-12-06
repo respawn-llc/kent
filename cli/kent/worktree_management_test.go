@@ -825,6 +825,20 @@ func TestWorktreeEnterSelectsProjectForSharedWorkspace(t *testing.T) {
 				if _, err := store.AttachWorkspaceToProject(t.Context(), f.a.ProjectID, worktree.Git.CanonicalRoot); err != nil {
 					t.Fatal(err)
 				}
+			} else {
+				third, err := store.RegisterWorkspaceBinding(t.Context(), t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, projectID := range []string{other.ProjectID, third.ProjectID} {
+					if _, err := store.AttachWorkspaceToProject(t.Context(), projectID, worktree.Git.CanonicalRoot); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if code := worktreeSubcommand([]string{"enter", "--session", f.sessionID, worktree.Git.CanonicalRoot}, &out, &stderr); code != 1 {
+					t.Fatalf("ambiguous enter exited %d: stdout=%s stderr=%s", code, &out, &stderr)
+				}
+				args = []string{"--project", want.ProjectID}
 			}
 			out.Reset()
 			stderr.Reset()

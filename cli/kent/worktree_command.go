@@ -371,11 +371,12 @@ func resolveWorktreeTransitionWorkspace(ctx context.Context, remote *client.Remo
 			return nil, err
 		}
 	}
-	workspace, err := lookupCLIProjectWorkspacePath(ctx, remote, projectID, path)
+	resolved, err := lookupCLIProjectWorkspacePath(ctx, remote, projectID, path)
 	if err != nil {
 		return nil, err
 	}
-	if workspace != nil {
+	workspace := resolved.GetBinding()
+	if workspace != nil && (projectRef != nil || resolved.CanonicalRoot == workspace.CanonicalRoot) {
 		return &worktreepb.TransitionWorkspace{WorkspaceId: workspace.WorkspaceId, WorkspaceRoot: workspace.CanonicalRoot}, nil
 	}
 	if projectRef != nil {
@@ -384,6 +385,9 @@ func resolveWorktreeTransitionWorkspace(ctx context.Context, remote *client.Remo
 	binding, err := resolveWorkspaceBinding(ctx, remote, path)
 	if err != nil {
 		return nil, presentWorkspaceAmbiguity(ctx, remote, err, rerunWithProject)
+	}
+	if workspace != nil {
+		return &worktreepb.TransitionWorkspace{WorkspaceId: workspace.WorkspaceId, WorkspaceRoot: workspace.CanonicalRoot}, nil
 	}
 	return &worktreepb.TransitionWorkspace{
 		WorkspaceId:   strings.TrimSpace(binding.WorkspaceID),

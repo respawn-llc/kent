@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"core/shared/config"
 	"core/shared/serverapi"
 )
 
@@ -39,11 +38,10 @@ func (s *Store) ResolveProjectWorkspacePath(
 	workspaceRoot string,
 ) (ProjectWorkspacePathResolution, error) {
 	projectID = strings.TrimSpace(projectID)
-	binding, err := s.ResolveProjectWorkspaceSelector(
-		ctx,
-		projectID,
-		serverapi.NewProjectWorkspaceSelectorForRoot(workspaceRoot),
-	)
+	if err := s.requireProject(ctx, projectID); err != nil {
+		return ProjectWorkspacePathResolution{}, err
+	}
+	canonicalRoot, binding, err := s.resolveProjectWorkspaceRoot(ctx, projectID, workspaceRoot)
 	if err == nil {
 		return ProjectWorkspacePathResolution{
 			Kind:          ProjectWorkspacePathWorkspace,
@@ -55,10 +53,6 @@ func (s *Store) ResolveProjectWorkspacePath(
 		return ProjectWorkspacePathResolution{}, err
 	}
 
-	canonicalRoot, err := config.CanonicalWorkspaceRoot(workspaceRoot)
-	if err != nil {
-		return ProjectWorkspacePathResolution{}, err
-	}
 	resolution, err := s.resolveWorktreeRoot(ctx, canonicalRoot)
 	if err != nil {
 		return ProjectWorkspacePathResolution{}, err
@@ -105,12 +99,12 @@ func (s *Store) GetProjectWorkspaceCatalogRow(
 	projectID string,
 	selector serverapi.ProjectWorkspaceSelector,
 ) (ProjectWorkspaceCatalogRow, error) {
-	project, err := s.GetProjectEditMetadata(ctx, projectID)
-	if err != nil {
+	projectID = strings.TrimSpace(projectID)
+	if err := s.requireProject(ctx, projectID); err != nil {
 		return ProjectWorkspaceCatalogRow{}, err
 	}
 	if root := selector.WorkspaceRootValue(); root != nil {
-		row, err := lookupProjectWorkspaceBindingRow(ctx, s.queries, project.ProjectID, filepath.Clean(*root))
+		row, err := lookupProjectWorkspaceBindingRow(ctx, s.queries, projectID, filepath.Clean(*root))
 		if errors.Is(err, sql.ErrNoRows) {
 			return ProjectWorkspaceCatalogRow{}, serverapi.ErrWorkspaceNotRegistered
 		}
@@ -123,7 +117,7 @@ func (s *Store) GetProjectWorkspaceCatalogRow(
 	if err != nil {
 		return ProjectWorkspaceCatalogRow{}, err
 	}
-	if row.ProjectID != project.ProjectID {
+	if row.ProjectID != projectID {
 		return ProjectWorkspaceCatalogRow{}, serverapi.ErrWorkspaceNotRegistered
 	}
 	return s.projectWorkspaceCatalogRow(ctx, row.ProjectID, row.WorkspaceID, row.WorkspaceRoot)
