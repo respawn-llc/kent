@@ -1,6 +1,9 @@
 package sh.kent.mobile.navigation
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Transition
+import androidx.compose.animation.core.createChildTransition
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -22,6 +25,9 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.arkivanov.decompose.extensions.compose.subscribeAsState
@@ -96,28 +102,43 @@ fun <R : Any, T : Any> AdaptiveShell(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val layout = facts.layout(maxWidth.value, maxHeight.value)
         val (space, hinge) = layout
-        SideEffect { navigator.present(layout.wide) }
         val panes = remember(first, second, layout.wide, navigator) { navigator.presentation(layout.wide) }
+        val transition = if (facts.reducedMotion) null else updateTransition(panes)
+        val blocked = transition != null && (transition.currentState != transition.targetState || transition.isRunning)
+        val focus = LocalFocusManager.current
+        SideEffect {
+            navigator.present(layout.wide, blocked)
+            if (blocked) focus.clearFocus(force = true)
+        }
         val railRight = hinge != null || facts.foldable
-        Frame(layout.rail, railRight, navigation, regionPadding(space)) {
+        Frame(layout.rail, railRight, navigation, regionPadding(space).onPreviewKeyEvent { blocked }) {
             Column(Modifier.weight(1f).fillMaxHeight()) {
                 if (panes.mainBack) back(navigator::goBack)
-                Pane(panes.main, facts.reducedMotion) { entry ->
+                Pane(panes.main, transition?.createChildTransition { it.main }) { entry ->
                     if (entry !== panes.side) content(entry)
                 }
             }
-            SidePane(panes.side, layout, facts.reducedMotion) { child ->
+            SidePane(panes.side, layout, transition?.createChildTransition { it.side }) { child ->
                 if (child !== panes.main) {
                     back(navigator::goBack)
                     content(child)
                 }
             }
         }
+        if (blocked) {
+            Box(
+                Modifier.matchParentSize().pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) awaitPointerEvent().changes.forEach { it.consume() }
+                    }
+                },
+            )
+        }
     }
 }
 
 @Composable
-private fun <T : Any> SidePane(entry: T?, layout: Layout, reducedMotion: Boolean, content: @Composable (T) -> Unit) {
+private fun <T : Any> SidePane(entry: T?, layout: Layout, transition: Transition<T?>?, content: @Composable (T) -> Unit) {
     val body: @Composable (T?) -> Unit = { child ->
         if (child != null) {
             Row {
@@ -127,11 +148,10 @@ private fun <T : Any> SidePane(entry: T?, layout: Layout, reducedMotion: Boolean
         }
     }
     val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
-    if (reducedMotion) {
+    if (transition == null) {
         body(entry)
     } else {
-        AnimatedContent(
-            entry,
+        transition.AnimatedContent(
             transitionSpec = {
                 val fade = fadeIn(effects) togetherWith fadeOut(effects)
                 if (layout.hinge != null) fade.using(null) else fade
@@ -159,7 +179,7 @@ private fun Frame(
 }
 
 @Composable
-private fun <T : Any> Pane(entry: T, reducedMotion: Boolean, content: @Composable (T) -> Unit) {
+private fun <T : Any> Pane(entry: T, transition: Transition<T>?, content: @Composable (T) -> Unit) {
     val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
-    if (reducedMotion) content(entry) else AnimatedContent(entry, transitionSpec = { fadeIn(effects) togetherWith fadeOut(effects) }) { content(it) }
+    if (transition == null) content(entry) else transition.AnimatedContent(transitionSpec = { fadeIn(effects) togetherWith fadeOut(effects) }) { content(it) }
 }
