@@ -296,9 +296,10 @@ export function createTauriNativeBridge(platform: NativePlatform = "unknown"): N
     updates: createTauriUpdates(async () => invoke<boolean>("self_update_supported")),
     settings: createTauriSettings(),
     app: {
-      applyDockBadge: platform === "macos"
-        ? (sourceAddress, taskCount) => invoke<void>("apply_dock_badge", { sourceAddress, taskCount })
-        : null,
+      applyDockBadge:
+        platform === "macos"
+          ? (sourceAddress, taskCount) => invoke<void>("apply_dock_badge", { sourceAddress, taskCount })
+          : null,
       isMainWindow: () => getCurrentWindow().label === "main",
       reloadHome: () => {
         window.location.assign("/");
