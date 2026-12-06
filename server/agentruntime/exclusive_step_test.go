@@ -427,7 +427,7 @@ func TestExclusiveStepLifecycleEagerCompactionDoesNotReserveAfterTerminalCleanup
 
 func TestExclusiveStepLifecycleFailedEagerCompactionDoesNotRetry(t *testing.T) {
 	t.Parallel()
-	compactionErr := &llm.ProviderAPIError{ProviderID: "openai", StatusCode: textutil.Value(503), Code: llm.UnifiedErrorCodeUnknown}
+	compactionErr := &llm.ProviderAPIError{ProviderID: "openai", StatusCode: textutil.Value(503), Code: llm.UnifiedErrorCodeProviderOverload}
 	client := &fakeCompactionClient{compactionErrors: []error{compactionErr}}
 	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{
 		Model:                 "gpt-6-sol",
@@ -1167,10 +1167,8 @@ func TestExclusiveStepLifecycleDefersSecondBoundaryReservationToOuterStep(t *tes
 	}
 	select {
 	case <-secondStarted:
-	case err := <-secondDone:
-		t.Fatalf("second boundary reservation failed before starting: %v", err)
 	case <-time.After(runtimeTestSynchronizationTimeout):
-		t.Fatal("second boundary reservation did not return to the outer Step")
+		t.Fatal("second boundary reservation did not start at the outer boundary")
 	}
 	if err := <-secondDone; err != nil {
 		t.Fatalf("second boundary reservation: %v", err)

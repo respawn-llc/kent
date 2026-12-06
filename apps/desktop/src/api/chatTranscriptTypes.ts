@@ -115,6 +115,7 @@ export type ChatNotice = Readonly<{
     | "reasoning_omission"
     | "connection_fallback"
     | "connections_unavailable"
+    | "provider_overload"
     | "thinking_update";
   Severity: "info" | "warning" | "error";
   MessageType?: string | null;

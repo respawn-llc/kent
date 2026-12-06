@@ -372,6 +372,22 @@ describe("bounded transcript window", () => {
     expect(sequences(window)).toEqual([20, 30]);
   });
 
+  it("clears a failed Jump handoff after rejecting a malformed newest page", () => {
+    const window = new TranscriptWindow();
+    open(window, page([row(30)], 300));
+    const permit = Symbol("jump to latest");
+    window.dispatch({ kind: "jump-to-latest-start", permit });
+    const duplicate = row(50);
+    const result = window.dispatch({
+      kind: "jump-to-latest-success",
+      permit,
+      page: page([duplicate, duplicate], 500),
+    });
+    expect(result.kind).toBe("contract-failure");
+    expect(sequences(window)).toEqual([30]);
+    expect(window.dispatch({ kind: "jump-to-latest-failure", permit }).kind).toBe("obsolete");
+  });
+
   it("replaces the window, clears exact failures, and obsoletes both outcomes of prior edge work", () => {
     for (const outcome of ["success", "failure"] as const) {
       const window = new TranscriptWindow();

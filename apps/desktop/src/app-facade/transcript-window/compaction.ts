@@ -1,7 +1,7 @@
 import { ContractError } from "@/api";
 import { isCompactionKind } from "../chatCompaction";
 
-import type { CommittedRow, CompactionStatus, Hydration, RuntimeActivity } from "./types";
+import type { CompactionStatus, Hydration, RuntimeActivity } from "./types";
 
 type ActiveStep = NonNullable<RuntimeActivity["ActiveStep"]>;
 type CompactionFacts = Pick<CompactionStatus, "StepID" | "Count" | "Mode">;
@@ -13,7 +13,6 @@ type CompactionAttempt = Readonly<{
 type Stage = Readonly<{
   kind: "stage";
   attempt: CompactionAttempt;
-  rows: readonly CommittedRow[];
   presentation: "continuous-live" | "page-only";
 }>;
 export type CompactionLifecycle =
@@ -86,7 +85,6 @@ export function beginStage(checkpoint: number | null, step: ActiveStep): Stage {
   return {
     kind: "stage",
     attempt: { checkpoint, step, facts: null },
-    rows: [],
     presentation: "continuous-live",
   };
 }

@@ -262,6 +262,21 @@ func steerLocalEntryIntent(entry storedLocalEntry) steeringIntent {
 	}
 }
 
+func (e *Engine) persistProviderOverloadNotice(stepID string) error {
+	receipt, err := e.steerWithCommitReceipt(stepID, steerLocalEntryIntent(storedLocalEntry{
+		Visibility:       transcript.EntryVisibilityOngoing,
+		Role:             string(transcript.EntryRoleSystem),
+		ProviderOverload: &transcript.ProviderOverloadNotice{},
+	}))
+	if err != nil {
+		return fmt.Errorf("persist provider overload notice: %w", err)
+	}
+	if !receipt.Committed {
+		return errors.New("provider overload notice persistence returned without a durable commit")
+	}
+	return nil
+}
+
 func steerReasoningLocalEntryIntent(entry storedLocalEntry, identity TranscriptReasoningTraceIdentity) steeringIntent {
 	copyEntry := entry
 	return steeringIntent{

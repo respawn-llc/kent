@@ -6,7 +6,7 @@ import {
   type TranscriptProvisionalItem,
   type TranscriptRenderItem,
 } from "./renderSlots";
-import { mergeRows, residentRows } from "./segments";
+import { residentRows } from "./segments";
 import type { CommittedRow, Hydration, ResidentSegments, TranscriptLiveFact } from "./types";
 
 type Reasoning = Hydration["ActiveReasoningTraces"][number];
@@ -149,19 +149,17 @@ function orderProviderItems(
 export function present(
   {
     segments,
-    pool,
     provisional,
-    showLive,
+    showLiveActivity,
   }: Readonly<{
     segments: ResidentSegments;
-    pool: readonly CommittedRow[];
     provisional: readonly TranscriptProvisionalItem[];
-    showLive: boolean;
+    showLiveActivity: boolean;
   }>,
   previous: readonly TranscriptRenderItem[],
   admitted: readonly CommittedRow[] = [],
 ): Readonly<{ items: readonly TranscriptRenderItem[]; provisional: readonly TranscriptProvisionalItem[] }> {
-  const rows = showLive ? mergeRows(residentRows(segments), pool) : residentRows(segments);
+  const rows = residentRows(segments);
   const priorKeys = new Map(
     previous.flatMap((item) => ("row" in item ? [[locatorKey(item.row), item.key]] : [])),
   );
@@ -169,7 +167,7 @@ export function present(
   const promotions = new Map<string, string>();
   const committedCorrelations = new Set<string>();
   const represented = new Set<string>();
-  for (const row of [...rows, ...pool, ...admitted]) {
+  for (const row of [...rows, ...admitted]) {
     const key = committedCorrelation(row);
     if (key === null) continue;
     represented.add(key);
@@ -189,7 +187,7 @@ export function present(
       ),
     )
     .filter((item) => item.row.Visibility !== "hidden");
-  if (showLive) items.push(...remaining.filter((item) => !represented.has(item.key)));
+  if (showLiveActivity) items.push(...remaining.filter((item) => !represented.has(item.key)));
   if (new Set(items.map((item) => item.key)).size !== items.length) {
     throw new ContractError("Transcript rows compete for one live presentation identity.");
   }

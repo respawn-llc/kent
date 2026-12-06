@@ -16,6 +16,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	openai "github.com/openai/openai-go/v3"
 
@@ -323,6 +325,76 @@ func TestMapResponsesRequestError_UsesOpenAISDKContractError(t *testing.T) {
 	if providerErr.ProviderID != "openai" || providerErr.ProviderCode != "context_length_exceeded" {
 		t.Fatalf("unexpected provider error mapping: %+v", providerErr)
 	}
+}
+
+func TestMapResponsesRequestErrorUsesResponseAttachedToSDKError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const body = `{"error":{"type":"service_unavailable_error","code":"server_is_overloaded","message":"capacity unavailable"}}`
+		start := time.Now()
+		response := &http.Response{
+			StatusCode: http.StatusServiceUnavailable,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}
+		response.Header.Set("Retry-After", "120")
+		response.Header.Set("x-request-id", "attached-request")
+		response.Header.Set("x-openai-authorization-error", "attached-auth-diagnostic")
+		sdkErr := &openai.Error{StatusCode: http.StatusBadRequest}
+		if err := json.Unmarshal([]byte(`{"type":"service_unavailable_error","code":"server_is_overloaded","message":"capacity unavailable"}`), sdkErr); err != nil {
+			t.Fatal(err)
+		}
+		sdkErr.StatusCode = http.StatusBadRequest
+		sdkErr.Response = response
+
+		err := newResponsesRequestErrorMapper("openai").Map(sdkErr, nil, "openai request failed")
+
+		var providerErr *ProviderAPIError
+		var mappedSDKErr *openai.Error
+		if !errors.As(err, &providerErr) || !errors.As(err, &mappedSDKErr) || mappedSDKErr != sdkErr {
+			t.Fatalf("error = %T %v, want provider error wrapping SDK error", err, err)
+		}
+		if providerErr.Code != UnifiedErrorCodeProviderOverload ||
+			!HasHTTPStatus(err, http.StatusServiceUnavailable) ||
+			providerErr.Raw != body ||
+			providerErr.ProviderRequestID == nil || *providerErr.ProviderRequestID != "attached-request" ||
+			providerErr.AuthorizationDiagnostic == nil || *providerErr.AuthorizationDiagnostic != "attached-auth-diagnostic" ||
+			providerErr.RetryNotBefore == nil ||
+			providerErr.RetryNotBefore.Sub(start) != 120*time.Second {
+			t.Fatalf("provider error = %#v, want attached response envelope and metadata", providerErr)
+		}
+	})
+}
+
+func TestGenerateSelectsFullSDKHTTPRejectionBeforeReducing(t *testing.T) {
+	const body = `{"error":{"type":"service_unavailable_error","code":"server_is_overloaded","message":"capacity unavailable"}}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Retry-After", "120")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(server.Close)
+	transport := newOpenAIStreamTestTransportForServer(t, server)
+
+	requestStarted := time.Now()
+	_, err := transport.Generate(context.Background(), ResponsesRequest{
+		SessionID: textutil.Value("sdk-rejection"), ToolChoiceMode: ToolChoiceModeAutomatic,
+		Model: "gpt-6-sol", ReasoningEffort: "high",
+	}, StreamCallbacks{})
+	requestCompleted := time.Now()
+
+	var providerErr *ProviderAPIError
+	var sdkErr *openai.Error
+	if !errors.As(err, &providerErr) || !errors.As(err, &sdkErr) {
+		t.Fatalf("error = %T %v, want provider error wrapping the SDK error", err, err)
+	}
+	if providerErr.Code != UnifiedErrorCodeProviderOverload ||
+		!HasHTTPStatus(err, http.StatusServiceUnavailable) ||
+		providerErr.Raw != body ||
+		providerErr.RetryNotBefore == nil {
+		t.Fatalf("provider error = %+v, want overload from full response envelope, status, and Retry-After", providerErr)
+	}
+	assertRetryNotBeforeWithinRequestWindow(t, providerErr.RetryNotBefore, requestStarted, requestCompleted, 120*time.Second)
 }
 
 func TestMapOpenAIStreamErrorPayload_UsesSharedStructuredDecoder(t *testing.T) {

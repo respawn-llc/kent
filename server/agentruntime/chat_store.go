@@ -48,6 +48,7 @@ type ChatEntry struct {
 	ToolOutputRepair       *transcript.ToolOutputRepairNotice
 	ProviderModelMismatch  *transcript.ProviderModelMismatchNotice
 	ReasoningOmission      *transcript.ReasoningOmissionNotice
+	ProviderOverload       *transcript.ProviderOverloadNotice
 	ConnectionFallback     *config.ConnectionReplacement
 	ConnectionsUnavailable *transcript.ConnectionsUnavailableNotice
 	ThinkingEffort         *string

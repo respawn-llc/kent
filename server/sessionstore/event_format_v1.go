@@ -394,6 +394,7 @@ type LocalEntryRecord struct {
 	ToolOutputRepair       *transcript.ToolOutputRepairNotice       `json:"tool_output_repair,omitempty"`
 	ProviderModelMismatch  *transcript.ProviderModelMismatchNotice  `json:"provider_model_mismatch,omitempty"`
 	ReasoningOmission      *transcript.ReasoningOmissionNotice      `json:"reasoning_omission,omitempty"`
+	ProviderOverload       *transcript.ProviderOverloadNotice       `json:"provider_overload,omitempty"`
 	ConnectionFallback     *config.ConnectionReplacement            `json:"connection_fallback,omitempty"`
 	ConnectionsUnavailable *transcript.ConnectionsUnavailableNotice `json:"connections_unavailable,omitempty"`
 }
@@ -622,8 +623,16 @@ func (r LocalEntryRecord) validate() error {
 	if strings.TrimSpace(r.Role) == "" {
 		return fmt.Errorf("role is required")
 	}
-	if r.Text == nil && r.ToolOutputRepair == nil && r.ProviderModelMismatch == nil && r.ReasoningOmission == nil && r.ConnectionFallback == nil && r.ConnectionsUnavailable == nil {
+	if r.Text == nil && r.ToolOutputRepair == nil && r.ProviderModelMismatch == nil && r.ReasoningOmission == nil &&
+		r.ProviderOverload == nil && r.ConnectionFallback == nil && r.ConnectionsUnavailable == nil {
 		return fmt.Errorf("text or typed notice facts are required")
+	}
+	if r.ProviderOverload != nil {
+		if r.Role != string(transcript.EntryRoleSystem) || r.Text != nil ||
+			r.ToolOutputRepair != nil || r.ProviderModelMismatch != nil || r.ReasoningOmission != nil ||
+			r.ConnectionFallback != nil || r.ConnectionsUnavailable != nil {
+			return fmt.Errorf("provider overload notice cannot carry other local entry facts")
+		}
 	}
 	if r.Text != nil && strings.TrimSpace(*r.Text) == "" {
 		return fmt.Errorf("text must be non-empty when present")

@@ -40,6 +40,11 @@ type TranscriptPageApi = Pick<ChatApi, "getTranscriptPage">;
 type PageRequest =
   | Readonly<{ kind: "opening"; permit: symbol }>
   | (Extract<TranscriptWindowResult, { kind: "accepted" }>["effects"][number] & { kind: "page-request" });
+type JumpRequest = Readonly<{
+  permit: symbol;
+  onReady(): void;
+  onError(error: Error): void;
+}>;
 
 function isLiveFact(event: ChatTranscriptMessage): event is ChatTranscriptMessage & TranscriptLiveFact {
   return (
@@ -77,7 +82,7 @@ export function createChatTranscriptModel(
   const window = Atom.make(() => new TranscriptWindow());
   const presentation = Atom.make<ChatTranscriptPresentationUpdate>({ kind: "membership" });
   const snapshot = Atom.make((get) => get(window).snapshot);
-  const jumpRequest = Atom.make<Readonly<{ onReady(): void; onError(error: Error): void }> | null>(null);
+  const jumpRequest = Atom.make<JumpRequest | null>(null);
   const jumpPending = Atom.make((get) => get(jumpRequest) !== null);
 
   const readPage = (input: ChatTranscriptPageInput) =>
@@ -143,23 +148,29 @@ export function createChatTranscriptModel(
       transcript.dispatch({ kind: "dispose" });
     });
     const ended = () => transcript.snapshot.opening.kind === "disposed";
-    const jump = Effect.fnUntraced(function* (input: NonNullable<Atom.Type<typeof jumpRequest>>) {
+    const jump = Effect.fnUntraced(function* (input: Omit<JumpRequest, "permit">) {
       if (ended() || get.once(jumpPending)) return;
       if (transcript.snapshot.newer.cursor === null) {
         input.onReady();
         return;
       }
-      const request = { ...input };
+      const request = { ...input, permit: Symbol("jump to latest") };
       get.set(jumpRequest, request);
+      yield* apply({ kind: "jump-to-latest-start", permit: request.permit });
       const response = yield* readPage({ kind: "newest" }).pipe(Effect.result);
       if (ended() || get.once(jumpRequest) !== request) return;
       get.set(jumpRequest, null);
       if (response._tag === "Failure") {
+        yield* apply({ kind: "jump-to-latest-failure", permit: request.permit });
         if (response.failure.error instanceof ContractError) return yield* Effect.fail(response.failure);
         input.onError(response.failure.error);
         return;
       }
-      yield* apply({ kind: "replace-window", page: response.success });
+      yield* apply({
+        kind: "jump-to-latest-success",
+        permit: request.permit,
+        page: response.success,
+      });
       input.onReady();
     });
     return { transcript, apply, jump };
@@ -204,7 +215,7 @@ export function createChatTranscriptModel(
         .pipe(Effect.catch((error) => handleFailure(get, error))),
     { concurrent: true },
   );
-  const jump = Atom.fn<NonNullable<Atom.Type<typeof jumpRequest>>>()(
+  const jump = Atom.fn<Omit<JumpRequest, "permit">>()(
     (input, get) =>
       get(scope)
         .jump(input)

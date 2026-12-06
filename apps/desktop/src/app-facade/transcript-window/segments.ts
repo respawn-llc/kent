@@ -75,14 +75,14 @@ function shareRow(source: CommittedRow, incoming: CommittedRow): CommittedRow {
   throw error;
 }
 
-/** Recurrent rows reference the resident source payload, including rows about to be evicted. */
+/** Recurrent rows reference their resident or pre-opening source payload. */
 export function shareSegment(
   segment: Segment,
   resident: ResidentSegments,
-  pool: readonly CommittedRow[] = [],
+  openingRows: readonly CommittedRow[] = [],
 ): Segment {
   const sources = new Map(
-    mergeRows(residentRows(resident), pool).map((row) => [locatorKey(row), row] as const),
+    mergeRows(residentRows(resident), openingRows).map((row) => [locatorKey(row), row] as const),
   );
   const entries = segment.entries.map((row) => {
     const source = sources.get(locatorKey(row));

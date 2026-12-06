@@ -13,6 +13,12 @@ import {
   activityContinues,
   type CompactionLifecycle,
 } from "./compaction";
+import {
+  defersRowsForLiveRead,
+  isOpeningInput,
+  retainLiveReadAfterInstall,
+  type PendingRead,
+} from "./transcriptWindowReads";
 import type {
   Segment,
   CommittedRow,
@@ -33,21 +39,25 @@ type State = Readonly<{
   segments: ResidentSegments;
   trimEdge: TranscriptDirection;
   viewport: Extract<TranscriptWindowInput, { kind: "history-viewport" }> | null;
-  pool: readonly CommittedRow[];
+  // Rows received before the first page or during one read that returns to the live end.
+  deferredRows: readonly CommittedRow[];
   checkpoint: number | null;
   activity: RuntimeActivity | null;
   latestStatus: Hydration["ActiveThinkingStatus"];
   lifecycle: CompactionLifecycle;
   provisional: readonly TranscriptProvisionalItem[];
-  pending: Readonly<{ request: TranscriptPageRequest; previous: TranscriptBoundary }> | null;
+  pending: PendingRead | null;
   snapshot: TranscriptWindowSnapshot;
 }>;
 
-function showsLive(state: State): boolean {
+function showsLiveRows(state: State): boolean {
   const tail = state.segments.at(-1);
+  return tail !== undefined && !tail.hasMoreBelow;
+}
+
+function showsLiveActivity(state: State): boolean {
   return (
-    tail !== undefined &&
-    !tail.hasMoreBelow &&
+    showsLiveRows(state) &&
     (state.lifecycle?.kind !== "stage" || state.lifecycle.presentation === "continuous-live")
   );
 }
@@ -58,17 +68,25 @@ function project(state: State, admitted: readonly CommittedRow[] = []): State {
     state.activity?.ActiveStep?.StepID !== state.latestStatus?.StepID
       ? null
       : state.latestStatus;
-  const presentation = present({ ...state, showLive: showsLive(state) }, state.snapshot.items, admitted);
+  const presentation = present(
+    {
+      segments: state.segments,
+      provisional: state.provisional,
+      showLiveActivity: showsLiveActivity(state),
+    },
+    state.snapshot.items,
+    admitted,
+  );
   return {
     ...state,
     latestStatus,
     provisional: presentation.provisional,
     snapshot: {
       ...state.snapshot,
-      showsLive: showsLive(state),
+      showsLive: showsLiveActivity(state),
       items: presentation.items,
       activeAssistants: presentation.provisional.filter((item) => item.kind === "assistant"),
-      thinkingStatus: showsLive(state) ? thinkingStatus(state.activity, latestStatus) : null,
+      thinkingStatus: showsLiveActivity(state) ? thinkingStatus(state.activity, latestStatus) : null,
     },
   };
 }
@@ -77,14 +95,23 @@ function admitRows(state: State, rows: readonly CommittedRow[]): State {
   const batch = rowBatch(rows);
   validateTail(batch);
   rows.forEach(committedCorrelation);
-  const lifecycle = state.lifecycle;
-  if (lifecycle?.kind === "stage") {
-    const shared = shareSegment(batch, [], lifecycle.rows);
-    return { ...state, lifecycle: { ...lifecycle, rows: mergeRows(lifecycle.rows, shared.entries) } };
+  if (state.segments.length === 0) {
+    const shared = shareSegment(batch, state.segments, state.deferredRows);
+    return project({ ...state, deferredRows: mergeRows(state.deferredRows, shared.entries) }, rows);
   }
-  const shared = shareSegment(batch, state.segments, state.pool);
-  const pool = mergeRows(state.pool, shared.entries);
-  return project({ ...state, pool }, rows);
+  const shared = shareSegment(batch, state.segments);
+  const tail = state.segments.at(-1);
+  if (tail === undefined) return project(state, rows);
+  if (tail.hasMoreBelow) {
+    if (!defersRowsForLiveRead(state.pending)) return project(state, rows);
+    const deferredRows = mergeRows(state.deferredRows, shared.entries);
+    return project({ ...state, deferredRows }, rows);
+  }
+  const segments = [
+    ...state.segments.slice(0, -1),
+    { ...tail, entries: mergeRows(tail.entries, shared.entries) },
+  ];
+  return project({ ...state, segments }, rows);
 }
 
 function install(
@@ -93,14 +120,15 @@ function install(
     segments: ResidentSegments;
     operation: "replace" | "insert";
     admitted: readonly CommittedRow[];
-    stagingPresentation: "preserve-live" | "page-only";
+    activityPresentation: "preserve-live" | "page-only";
   }>,
 ): State {
-  const { segments, operation, admitted, stagingPresentation } = installation;
+  const { segments, operation, admitted, activityPresentation } = installation;
   const lifecycle =
-    stagingPresentation === "page-only" && state.lifecycle?.kind === "stage"
+    activityPresentation === "page-only" && state.lifecycle?.kind === "stage"
       ? { ...state.lifecycle, presentation: "page-only" as const }
       : state.lifecycle;
+  const liveRead = retainLiveReadAfterInstall(state.pending, operation, segments);
   function boundary(direction: TranscriptDirection, cursor: number | null): TranscriptBoundary {
     const previous = state.snapshot[direction];
     return operation === "insert" && previous.kind === "error" && previous.cursor === cursor
@@ -111,9 +139,10 @@ function install(
     {
       ...state,
       segments,
+      deferredRows: liveRead === null ? [] : state.deferredRows,
       viewport: operation === "replace" ? null : state.viewport,
       lifecycle,
-      pending: null,
+      pending: liveRead,
       snapshot: {
         ...state.snapshot,
         canTrimHistory: segments.length >= residentPageLimit,
@@ -131,7 +160,7 @@ function emptyState(opening: "loading" | "disposed"): State {
     segments: [],
     trimEdge: "older",
     viewport: null,
-    pool: [],
+    deferredRows: [],
     checkpoint: null,
     activity: null,
     latestStatus: null,
@@ -243,7 +272,7 @@ export class TranscriptWindow {
     }
     if (input.kind === "observation-loss") return this.discardProvisional();
     if (input.kind === "opening-retry") return this.retryOpening();
-    if ("permit" in input) return this.opening(input);
+    if (isOpeningInput(input)) return this.opening(input);
     if (input.kind === "committed-row") {
       this.state = admitRows(this.state, [input.row]);
       return { kind: "accepted", effects: [] };
@@ -273,6 +302,7 @@ export class TranscriptWindow {
     input: Extract<
       TranscriptWindowInput,
       | { kind: "replace-window" }
+      | { kind: "jump-to-latest-start" | "jump-to-latest-success" | "jump-to-latest-failure" }
       | { kind: "edge-visit" }
       | { kind: "retry" }
       | { kind: "page-failure" | "page-success" }
@@ -284,6 +314,12 @@ export class TranscriptWindow {
     switch (input.kind) {
       case "replace-window":
         return this.replace(input.page);
+      case "jump-to-latest-start":
+        return this.beginJumpToLatest(input.permit);
+      case "jump-to-latest-success":
+        return this.completeJumpToLatest(input);
+      case "jump-to-latest-failure":
+        return this.failJumpToLatest(input.permit);
       case "edge-visit":
         return this.visit(input);
       case "retry":
@@ -309,6 +345,7 @@ export class TranscriptWindow {
     if (input.kind === "opening-success") return this.replace(input.page);
     this.state = {
       ...this.state,
+      deferredRows: [],
       snapshot: { ...this.snapshot, opening: { kind: "error", error: input.error } },
     };
     return { kind: "accepted", effects: [{ kind: "opening-failed", error: input.error }] };
@@ -329,12 +366,55 @@ export class TranscriptWindow {
 
   private replace(segment: Segment): TranscriptWindowResult {
     validateTail(segment);
+    const shared = shareSegment(segment, this.state.segments, this.state.deferredRows);
+    const tail = { ...shared, entries: mergeRows(shared.entries, this.state.deferredRows) };
+    validateTail(tail);
     this.state = install(this.state, {
-      segments: [shareSegment(segment, this.state.segments, this.state.pool)],
+      segments: [tail],
       operation: "replace",
       admitted: segment.entries,
-      stagingPresentation: "page-only",
+      activityPresentation: "page-only",
     });
+    return { kind: "accepted", effects: [] };
+  }
+
+  private beginJumpToLatest(permit: symbol): TranscriptWindowResult {
+    if (this.state.pending?.kind === "jump-to-latest") return { kind: "obsolete", effects: [] };
+    let snapshot = this.snapshot;
+    if (this.state.pending?.kind === "page") {
+      snapshot = {
+        ...snapshot,
+        [this.state.pending.request.direction]: this.state.pending.previous,
+      };
+    }
+    this.state = {
+      ...this.state,
+      pending: { kind: "jump-to-latest", permit },
+      snapshot,
+    };
+    return { kind: "accepted", effects: [] };
+  }
+
+  private completeJumpToLatest(
+    input: Extract<TranscriptWindowInput, { kind: "jump-to-latest-success" }>,
+  ): TranscriptWindowResult {
+    if (this.state.pending?.kind !== "jump-to-latest" || this.state.pending.permit !== input.permit) {
+      return { kind: "obsolete", effects: [] };
+    }
+    try {
+      return this.replace(input.page);
+    } catch (error) {
+      if (!(error instanceof ContractError)) throw error;
+      this.state = { ...this.state, pending: null, deferredRows: [] };
+      throw error;
+    }
+  }
+
+  private failJumpToLatest(permit: symbol): TranscriptWindowResult {
+    if (this.state.pending?.kind !== "jump-to-latest" || this.state.pending.permit !== permit) {
+      return { kind: "obsolete", effects: [] };
+    }
+    this.state = { ...this.state, pending: null, deferredRows: [] };
     return { kind: "accepted", effects: [] };
   }
 
@@ -351,6 +431,7 @@ export class TranscriptWindow {
       this.state = {
         ...this.state,
         pending: null,
+        deferredRows: [],
         snapshot: {
           ...this.snapshot,
           [input.request.direction]: { kind: "error", cursor: input.request.cursor, error: input.error },
@@ -368,6 +449,7 @@ export class TranscriptWindow {
       this.state = {
         ...this.state,
         pending: null,
+        deferredRows: [],
         snapshot: {
           ...this.snapshot,
           [input.request.direction]: { kind: "idle", cursor: input.request.cursor },
@@ -375,14 +457,18 @@ export class TranscriptWindow {
       };
       return { kind: "accepted", effects: [] };
     }
-    const page = shareSegment(input.page, segments, this.state.pool);
+    const page = shareSegment(input.page, segments);
+    const entries =
+      input.request.direction === "newer" && !input.page.hasMoreBelow
+        ? mergeRows(page.entries, this.state.deferredRows)
+        : page.entries;
     this.state = install(
       { ...this.state, trimEdge },
       {
-        segments: extendHistory(retained, page, older),
+        segments: extendHistory(retained, { ...page, entries }, older),
         operation: "insert",
         admitted: input.page.entries,
-        stagingPresentation: input.page.hasMoreBelow ? "preserve-live" : "page-only",
+        activityPresentation: input.page.hasMoreBelow ? "preserve-live" : "page-only",
       },
     );
     return { kind: "accepted", effects: [] };
@@ -403,7 +489,7 @@ export class TranscriptWindow {
       segments: retained,
       operation: "insert",
       admitted: [],
-      stagingPresentation: "preserve-live",
+      activityPresentation: "preserve-live",
     });
     return { kind: "accepted", effects: [] };
   }
@@ -415,9 +501,11 @@ export class TranscriptWindow {
   }
 
   private currentRequest(request: TranscriptPageRequest): boolean {
-    const pending = this.state.pending?.request;
-    if (pending?.admission !== request.admission) return false;
-    if (pending.direction !== request.direction || pending.cursor !== request.cursor) {
+    const pending = this.state.pending;
+    if (pending?.kind !== "page") return false;
+    const page = pending.request;
+    if (page.admission !== request.admission) return false;
+    if (page.direction !== request.direction || page.cursor !== request.cursor) {
       throw new ContractError("Transcript page outcome must match the admitted direction and cursor.");
     }
     return true;
@@ -440,7 +528,7 @@ export class TranscriptWindow {
     const request = { admission: Symbol("transcript edge"), direction, cursor };
     this.state = {
       ...this.state,
-      pending: { request, previous: this.snapshot[direction] },
+      pending: { kind: "page", request, previous: this.snapshot[direction] },
       snapshot: { ...this.snapshot, [direction]: { kind: "loading", cursor } },
     };
     return { kind: "accepted", effects: [{ kind: "page-request", request }] };
@@ -481,30 +569,42 @@ export class TranscriptWindow {
       this.state = project({ ...state, lifecycle });
       return { kind: "accepted", effects: [] };
     }
-    const shared = shareSegment(segment, this.state.segments, this.state.pool);
+    const sharedSegment = shareSegment(segment, this.state.segments, this.state.deferredRows);
+    const shared = {
+      ...sharedSegment,
+      entries: mergeRows(sharedSegment.entries, this.state.deferredRows),
+    };
+    const compactionHydration = this.compactionHydration(kind, checkpoint, shared);
     const next = {
       ...this.state,
-      pool: [],
       checkpoint,
       lifecycle,
       provisional,
       activity: hydration.RuntimeReadModelUpdate.Activity,
       latestStatus: hydration.ActiveThinkingStatus,
     };
-    const appended =
-      kind === "scratch-hydration" && checkpoint === this.state.checkpoint
-        ? this.afterCompaction(shared)
-        : null;
+    const { appended } = compactionHydration;
     this.state = install(withCompactionTrim(next, appended, shared), {
       segments: appended ?? [shared],
       operation: appended === null ? "replace" : "insert",
       admitted: segment.entries,
-      stagingPresentation: "preserve-live",
+      activityPresentation: "preserve-live",
     });
     return {
       kind: "accepted",
       effects: [{ kind: appended === null ? "hydration-replaced" : "compaction-appended" }],
     };
+  }
+
+  private compactionHydration(
+    kind: "initial-hydration" | "scratch-hydration" | "reattachment-hydration",
+    checkpoint: number,
+    compacted: Segment,
+  ): Readonly<{ appended: ResidentSegments | null }> {
+    if (kind !== "scratch-hydration" || checkpoint !== this.state.checkpoint) {
+      return { appended: null };
+    }
+    return { appended: this.afterCompaction(compacted) };
   }
 
   private afterCompaction(compacted: Segment): ResidentSegments | null {
@@ -513,8 +613,14 @@ export class TranscriptWindow {
     const cursor = compacted.olderCursor;
     if (tail === undefined || cursor === null) return null;
     if (tail.hasMoreBelow) return segments;
-    if (tail.olderCursor === cursor) return [...segments.slice(0, -1), compacted];
-    const previous = { ...tail, newerCursor: cursor, hasMoreBelow: true };
+    const settledTail = tail;
+    if (tail.olderCursor === cursor) {
+      return [
+        ...segments.slice(0, -1),
+        { ...compacted, entries: mergeRows(settledTail.entries, compacted.entries) },
+      ];
+    }
+    const previous = { ...settledTail, newerCursor: cursor, hasMoreBelow: true };
     const history = [...segments.slice(0, -1), previous];
     return history.length >= residentPageLimit && !this.followingTail
       ? history
@@ -529,12 +635,7 @@ export class TranscriptWindow {
       return { kind: "accepted", effects: [] };
     }
     const lifecycle = step === null ? null : beginStage(this.state.checkpoint, step);
-    if (previous?.kind === "stage") {
-      const state = admitRows({ ...this.state, lifecycle: null }, previous.rows);
-      this.state = project({ ...state, activity, lifecycle });
-    } else {
-      this.state = project({ ...this.state, activity, lifecycle });
-    }
+    this.state = project({ ...this.state, activity, lifecycle });
     return { kind: "accepted", effects: [] };
   }
 
@@ -567,29 +668,20 @@ export class TranscriptWindow {
 
   private completeCompaction(checkpoint: number): TranscriptWindowResult {
     const pending = this.state.pending;
-    const liveWasVisible = showsLive(this.state);
     let snapshot = this.snapshot;
-    if (pending !== null) snapshot = { ...snapshot, [pending.request.direction]: pending.previous };
-    const resident = this.state.segments;
-    const tail = resident.at(-1);
-    const settledTail =
-      tail === undefined ||
-      tail.hasMoreBelow ||
-      this.state.lifecycle?.kind !== "stage" ||
-      this.state.lifecycle.presentation !== "continuous-live"
-        ? null
-        : { ...tail, entries: mergeRows(tail.entries, this.state.pool) };
-    const completed = {
+    if (pending?.kind === "page") {
+      snapshot = { ...snapshot, [pending.request.direction]: pending.previous };
+    }
+    const liveRead = pending?.kind === "jump-to-latest" ? pending : null;
+    this.state = project({
       ...this.state,
-      segments: settledTail === null ? resident : [...resident.slice(0, -1), settledTail],
       checkpoint,
       lifecycle: null,
-      pool: [],
       provisional: [],
-      pending: null,
+      deferredRows: liveRead === null ? [] : this.state.deferredRows,
+      pending: liveRead,
       snapshot: { ...snapshot, activeAssistants: [] },
-    };
-    this.state = liveWasVisible ? project(completed) : completed;
+    });
     return { kind: "accepted", effects: [{ kind: "scratch-rehydration" }] };
   }
 }
