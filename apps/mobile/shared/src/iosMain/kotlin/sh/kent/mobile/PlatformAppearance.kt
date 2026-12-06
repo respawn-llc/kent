@@ -3,10 +3,10 @@ package sh.kent.mobile
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.staticCompositionLocalOf
 import platform.Foundation.NSCurrentLocaleDidChangeNotification
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSOperationQueue
-import androidx.compose.runtime.staticCompositionLocalOf
 
 internal val LocalSystem24Hour = staticCompositionLocalOf<() -> Boolean> { error("Missing system clock") }
 

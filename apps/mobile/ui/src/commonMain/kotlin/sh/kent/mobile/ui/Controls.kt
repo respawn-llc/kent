@@ -44,11 +44,14 @@ fun KentButton(label: String, loading: Boolean, onClick: () -> Unit) {
 @Composable
 fun KentSelector(label: String, selected: Boolean, enabled: Boolean = true, select: () -> Unit) {
     FilterChip(
-        selected, select, { Text(label) }, enabled = enabled,
+        selected,
+        select,
+        { Text(label) },
+        enabled = enabled,
         colors = FilterChipDefaults.filterChipColors(
             selectedContainerColor = MaterialTheme.colorScheme.primary,
             selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-        )
+        ),
     )
 }
 

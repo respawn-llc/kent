@@ -4,19 +4,19 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
-import sh.kent.mobile.App
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.MotionDurationScale
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
 import com.arkivanov.decompose.defaultComponentContext
+import sh.kent.mobile.App
 import sh.kent.mobile.navigation.ShellRegion
 import sh.kent.mobile.navigation.WindowFacts
 
@@ -42,11 +42,19 @@ class MainActivity : ComponentActivity() {
                 val division = feature?.bounds?.let {
                     ShellRegion(it.left.toDp().value, it.top.toDp().value, it.right.toDp().value, it.bottom.toDp().value)
                 }
-                App(graph, root, WindowFacts(
-                    insets.getLeft(this, direction).toDp().value, insets.getTop(this).toDp().value,
-                    insets.getRight(this, direction).toDp().value, insets.getBottom(this).toDp().value,
-                    division, reducedMotion = scale?.scaleFactor == 0f,
-                ), probe)
+                App(
+                    graph,
+                    root,
+                    WindowFacts(
+                        left = insets.getLeft(this, direction).toDp().value,
+                        top = insets.getTop(this).toDp().value,
+                        right = insets.getRight(this, direction).toDp().value,
+                        bottom = insets.getBottom(this).toDp().value,
+                        division = division,
+                        reducedMotion = scale?.scaleFactor == 0f,
+                    ),
+                    probe,
+                )
             }
         }
     }

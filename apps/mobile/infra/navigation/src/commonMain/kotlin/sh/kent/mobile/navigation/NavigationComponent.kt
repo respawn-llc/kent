@@ -14,11 +14,9 @@ import pro.respawn.flowmvi.compose.dsl.ProvideSubscriberLifecycle
 import pro.respawn.flowmvi.essenty.lifecycle.asSubscriberLifecycle
 
 class NavigationComponent(context: ComponentContext) : ComponentContext by context {
-    fun <T> container(factory: (CoroutineScope) -> T): T =
-        instanceKeeper.getOrCreate(key = Entry::class) { Entry(factory) }.container
+    fun <T> container(factory: (CoroutineScope) -> T): T = instanceKeeper.getOrCreate(key = Entry::class) { Entry(factory) }.container
 
-    fun <T, A> container(factory: (CoroutineScope, A) -> T, arguments: A): T =
-        container { scope -> factory(scope, arguments) }
+    fun <T, A> container(factory: (CoroutineScope, A) -> T, arguments: A): T = container { scope -> factory(scope, arguments) }
 
     private class Entry<T>(create: (CoroutineScope) -> T) : InstanceKeeper.Instance {
         private val scope = MainScope()

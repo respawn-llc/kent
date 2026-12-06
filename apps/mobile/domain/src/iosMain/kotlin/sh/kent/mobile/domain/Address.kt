@@ -4,11 +4,11 @@ import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
+import platform.darwin.inet_pton
 import platform.posix.AF_INET
 import platform.posix.AF_INET6
 import platform.posix.in6_addr
 import platform.posix.in_addr
-import platform.darwin.inet_pton
 
 @OptIn(ExperimentalForeignApi::class)
 internal actual fun isNumericAddress(host: String): Boolean = memScoped {

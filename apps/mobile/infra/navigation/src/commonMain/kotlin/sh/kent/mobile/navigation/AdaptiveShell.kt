@@ -3,6 +3,7 @@ package sh.kent.mobile.navigation
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.BoxWithConstraintsScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,6 +31,42 @@ data class WindowFacts(
     val reducedMotion: Boolean = false,
 )
 
+private const val RailBreakpoint = 600
+private const val PaneBreakpoint = 840
+private const val MinFoldPane = 280
+private val RailWidth = 80.dp
+
+private fun ShellRegion.intersects(other: ShellRegion) = left < other.right && right > other.left && top < other.bottom && bottom > other.top
+
+private fun ShellRegion.clear(obstruction: ShellRegion): ShellRegion {
+    if (!intersects(obstruction)) return this
+    return listOf(
+        copy(left = obstruction.right),
+        copy(right = obstruction.left),
+        copy(top = obstruction.bottom),
+        copy(bottom = obstruction.top),
+    ).maxBy { (it.right - it.left).coerceAtLeast(0f) * (it.bottom - it.top).coerceAtLeast(0f) }
+}
+
+private data class Layout(val space: ShellRegion, val hinge: ShellRegion?) {
+    val rail = hinge != null || space.right - space.left >= RailBreakpoint
+    val wide = hinge?.let { minOf(it.left - space.left, space.right - it.right - RailWidth.value) >= MinFoldPane }
+        ?: (space.right - space.left >= PaneBreakpoint)
+}
+
+private fun WindowFacts.layout(width: Float, height: Float): Layout {
+    val space = occlusions.fold(ShellRegion(left, top, width - right, height - bottom), ShellRegion::clear)
+    return Layout(space, division?.takeIf { space.intersects(it) && it.left > space.left && it.right < space.right })
+}
+
+@Composable
+private fun BoxWithConstraintsScope.regionPadding(space: ShellRegion) = Modifier.fillMaxSize().padding(
+    start = space.left.dp,
+    top = space.top.dp,
+    end = maxWidth - space.right.dp,
+    bottom = maxHeight - space.bottom.dp,
+)
+
 @Composable
 fun <R : Any, T : Any> AdaptiveShell(
     navigator: AdaptiveNavigator<R, T>,
@@ -39,41 +76,29 @@ fun <R : Any, T : Any> AdaptiveShell(
 ) {
     val first by navigator.primary.children.subscribeAsState()
     val slot by navigator.secondary.subscribeAsState()
-    val second = slot.child?.instance?.children?.subscribeAsState()?.value
+    val secondary = slot.child?.instance
+    val second = secondary?.children?.subscribeAsState()?.value
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val bottomEdge = maxHeight.value - facts.bottom
-        val rightEdge = maxWidth.value - facts.right
-        // The top system area can extend into otherwise usable space on foldables.
-        val active = facts.occlusions.filter { it.left < rightEdge && it.right > facts.left && it.top < bottomEdge && it.bottom > facts.top }
-        val topInset = maxOf(facts.top, active.maxOfOrNull { it.bottom } ?: facts.top)
-        val usable = rightEdge - facts.left
-        val hinge = facts.division?.takeIf { it.left > facts.left && it.right < rightEdge && it.bottom > topInset && it.top < bottomEdge }
-        val rail = hinge != null || usable >= 600
-        val railWidth = if (rail) 80.dp else 0.dp
-        val twoPanes = hinge?.let { minOf(it.left - facts.left, rightEdge - it.right - railWidth.value) >= 280 } ?: (usable >= 840)
-        SideEffect { navigator.present(twoPanes) }
-        val both = twoPanes && second != null && navigator.eligible(second.active.configuration)
-        Column(Modifier.fillMaxSize().padding(start = facts.left.dp, top = topInset.dp, end = facts.right.dp, bottom = facts.bottom.dp)) {
+        val layout = facts.layout(maxWidth.value, maxHeight.value)
+        val (space, hinge) = layout
+        SideEffect { navigator.present(layout.wide) }
+        val detail = second?.active
+        val both = layout.wide && detail != null && navigator.eligible(detail.configuration)
+        val main = if (both) first.active.instance else detail?.instance ?: first.active.instance
+        Column(regionPadding(space)) {
             Row(Modifier.weight(1f).fillMaxWidth()) {
-                if (rail && hinge == null) Box(Modifier.width(railWidth)) { navigation(true) }
-                if (hinge != null) {
-                    Box(Modifier.width((hinge.left - facts.left).dp).fillMaxHeight()) {
-                        val page = if (second != null && !both) second.active.instance else first.active.instance
-                        Pane(page, facts.reducedMotion, content)
-                    }
-                    Spacer(Modifier.width((hinge.right - hinge.left).dp))
+                if (layout.rail && hinge == null) Box(Modifier.width(RailWidth)) { navigation(true) }
+                val width = hinge?.let { Modifier.width((it.left - space.left).dp) } ?: Modifier.weight(1f)
+                Box(width.fillMaxHeight()) { Pane(main, facts.reducedMotion, content) }
+                if (hinge != null) Spacer(Modifier.width((hinge.right - hinge.left).dp))
+                if (hinge != null || both) {
                     Box(Modifier.weight(1f).fillMaxHeight()) {
-                        if (both && second != null) Pane(second.active.instance, facts.reducedMotion, content)
+                        detail?.takeIf { both }?.let { Pane(it.instance, facts.reducedMotion, content) }
                     }
-                    Box(Modifier.width(railWidth)) { navigation(true) }
-                } else {
-                    Box(Modifier.weight(1f).fillMaxHeight()) {
-                        Pane(if (both) first.active.instance else second?.active?.instance ?: first.active.instance, facts.reducedMotion, content)
-                    }
-                    if (both && second != null) Box(Modifier.weight(1f).fillMaxHeight()) { Pane(second.active.instance, facts.reducedMotion, content) }
                 }
+                if (hinge != null) Box(Modifier.width(RailWidth)) { navigation(true) }
             }
-            if (!rail) navigation(false)
+            if (!layout.rail) navigation(false)
         }
     }
 }

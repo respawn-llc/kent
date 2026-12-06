@@ -10,11 +10,7 @@ enum class Brightness { System, Light, Dark }
 enum class ClockFormat { System, Hours12, Hours24 }
 
 @Serializable
-data class Appearance(
-    val brightness: Brightness = Brightness.System,
-    val clock: ClockFormat = ClockFormat.System,
-    val deviceColors: Boolean = false,
-)
+data class Appearance(val brightness: Brightness = Brightness.System, val clock: ClockFormat = ClockFormat.System, val deviceColors: Boolean = false)
 
 interface AppearanceRepository {
     val appearance: Flow<Appearance>

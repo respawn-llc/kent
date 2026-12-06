@@ -12,12 +12,7 @@ import com.arkivanov.decompose.router.stack.pushNew
 import com.arkivanov.essenty.backhandler.BackCallback
 import kotlinx.serialization.KSerializer
 
-class PaneStack<R : Any, T : Any>(
-    context: ComponentContext,
-    initial: R,
-    serializer: KSerializer<R>,
-    factory: (R, ComponentContext) -> T,
-) {
+class PaneStack<R : Any, T : Any>(context: ComponentContext, initial: R, serializer: KSerializer<R>, factory: (R, ComponentContext) -> T) {
     val navigation = StackNavigation<R>()
     val children = context.childStack(navigation, serializer, initial, childFactory = factory)
 }
