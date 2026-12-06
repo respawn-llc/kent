@@ -36,6 +36,29 @@ export const questionAttention = create(taskAttention.AttentionItemSchema, {
   },
 });
 
+export function taskApprovalPage(output: Readonly<{ name: string; value: string }>) {
+  return create(taskAttention.TaskAttentionListSuccessSchema, {
+    items: [
+      {
+        ...attentionBase,
+        id: "attention-approval",
+        detail: {
+          case: "approval",
+          value: {
+            approvalId: "approval-1",
+            approvalSnapshot: {
+              sourceNodeDisplayName: "Review",
+              targets: [{ displayName: "Merge" }],
+              choiceAvailability: taskAttention.ApprovalChoiceAvailability.AVAILABLE,
+              outputValues: [output],
+            },
+          },
+        },
+      },
+    ],
+  });
+}
+
 export function taskQuestionPage(prompts: readonly (readonly [string, number])[]) {
   return create(taskAttention.TaskAttentionListSuccessSchema, {
     items: prompts.map(([askID, optionCount]) =>
