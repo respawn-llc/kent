@@ -184,7 +184,7 @@ async function lookupSessionLink(input: SessionLinkLookupInput): Promise<void> {
     await logger.append("warn", "Session link lookup failed.", {
       error: errorMessage(error),
     });
-    showNavigationError(status, t, errorMessage(error));
+    showNavigationError(status, t, t("app.sessionLink.openFailed"));
   } finally {
     dismissStatusToast(loadingID);
   }
