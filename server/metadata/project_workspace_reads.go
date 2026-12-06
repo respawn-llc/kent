@@ -76,23 +76,15 @@ func (s *Store) resolveProjectWorkspacePath(
 	}
 	foreign := resolution.Kind == ProjectWorkspacePathWorktree
 	if preferProject || !foreign {
-		for _, root := range identities {
-			rows, err := s.queries.ListWorkspaceBindingsByCanonicalRoot(ctx, root)
-			if err != nil {
-				return ProjectWorkspacePathResolution{}, err
-			}
-			if len(rows) == 0 {
-				continue
-			}
-			if preferProject {
-				binding, err := bindingFromCanonicalRootRows(root, rows)
-				if err != nil {
-					return ProjectWorkspacePathResolution{}, err
-				}
-				return attachedWorkspacePath(binding), nil
-			}
+		binding, err := lookupWorkspaceBindingForIdentities(ctx, s.queries, identities)
+		_, ambiguous := serverapi.AsWorkspaceBindingAmbiguous(err)
+		switch {
+		case err == nil && preferProject:
+			return attachedWorkspacePath(binding), nil
+		case err == nil || (ambiguous && !preferProject):
 			foreign = true
-			break
+		case !errors.Is(err, sql.ErrNoRows):
+			return ProjectWorkspacePathResolution{}, err
 		}
 	}
 	if !preferProject && foreign {

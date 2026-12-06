@@ -48,12 +48,20 @@ func TestScopedWorkspacePathRetainsMissingWorkspaceOwnershipThroughAlias(t *test
 	if err != nil || preferred.Kind != ProjectWorkspacePathWorkspace || preferred.Binding.WorkspaceID != binding.WorkspaceID {
 		t.Fatalf("preferred missing Workspace = %+v, error = %v", preferred, err)
 	}
+	canonical, unscoped, err := store.ResolveWorkspacePath(t.Context(), aliasedRoot)
+	if err != nil || unscoped == nil || unscoped.WorkspaceID != binding.WorkspaceID || canonical != binding.CanonicalRoot {
+		t.Fatalf("unscoped missing Workspace = %+v at %q, error = %v", unscoped, canonical, err)
+	}
 	if _, err := store.AttachWorkspaceToProject(t.Context(), third.ProjectID, binding.CanonicalRoot); err != nil {
 		t.Fatal(err)
 	}
 	_, err = store.ResolveWorkspacePathPreferringProject(t.Context(), other.ProjectID, aliasedRoot)
 	if ambiguous, ok := serverapi.AsWorkspaceBindingAmbiguous(err); !ok || len(ambiguous.ProjectIDs) != 2 {
 		t.Fatalf("preferred lookup with two canonical attachments = %v", err)
+	}
+	_, _, err = store.ResolveWorkspacePath(t.Context(), aliasedRoot)
+	if ambiguous, ok := serverapi.AsWorkspaceBindingAmbiguous(err); !ok || len(ambiguous.ProjectIDs) != 2 {
+		t.Fatalf("unscoped lookup with two canonical attachments = %v", err)
 	}
 	missingAlias := filepath.Join(alias, "attached-while-missing")
 	if _, err := store.AttachWorkspaceToProject(t.Context(), source.ProjectID, missingAlias); err != nil {

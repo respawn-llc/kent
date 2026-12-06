@@ -343,16 +343,16 @@ func (s *Store) resolveWorkspacePath(ctx context.Context, workspaceRoot string) 
 	if s == nil || s.queries == nil {
 		return ProjectWorkspacePathResolution{}, errors.New("metadata store is required")
 	}
-	canonicalRoot, err := config.CanonicalWorkspaceRoot(workspaceRoot)
+	identities, err := workspacePathIdentities(workspaceRoot)
 	if err != nil {
 		return ProjectWorkspacePathResolution{}, err
 	}
-	binding, err := s.lookupWorkspaceBinding(ctx, canonicalRoot)
+	binding, err := lookupWorkspaceBindingForIdentities(ctx, s.queries, identities)
 	if err == nil {
 		return attachedWorkspacePath(binding), nil
 	}
 	if errors.Is(err, sql.ErrNoRows) {
-		return s.resolveWorktreeRoot(ctx, canonicalRoot)
+		return s.resolveWorktreeRoot(ctx, identities[0])
 	}
 	return ProjectWorkspacePathResolution{}, err
 }
@@ -449,7 +449,7 @@ func (s *Store) resolveProjectWorkspaceRoot(ctx context.Context, projectID, work
 	// Resolve the nearest existing ancestor before appending missing path
 	// components so a removed workspace remains addressable through the
 	// symlinked path it was attached from.
-	canonicalRoot, canonicalErr := canonicalFilesystemPath(workspaceRoot)
+	identities, canonicalErr := workspacePathIdentities(workspaceRoot)
 	if canonicalErr != nil {
 		if absErr != nil {
 			return nil, Binding{}, serverapi.WorkspacePathIdentityError{WorkspaceRoot: workspaceRoot, Cause: absErr}
@@ -473,26 +473,37 @@ func (s *Store) resolveProjectWorkspaceRoot(ctx context.Context, projectID, work
 		}
 		return nil, Binding{}, serverapi.WorkspacePathIdentityError{WorkspaceRoot: workspaceRoot, Cause: canonicalErr}
 	}
-	binding, err := lookupByRoot(canonicalRoot)
-	if err == nil {
-		return nil, binding, nil
+	for _, root := range identities {
+		binding, err := lookupByRoot(root)
+		if err == nil {
+			return nil, binding, nil
+		}
+		if !errors.Is(err, serverapi.ErrWorkspaceNotRegistered) {
+			return nil, Binding{}, err
+		}
 	}
-	if !errors.Is(err, serverapi.ErrWorkspaceNotRegistered) {
-		return nil, Binding{}, err
+	return identities, Binding{}, fmt.Errorf("%w: %q", serverapi.ErrWorkspaceNotRegistered, workspaceRoot)
+}
+
+func workspacePathIdentities(workspaceRoot string) ([]string, error) {
+	absoluteRoot, err := filepath.Abs(filepath.Clean(workspaceRoot))
+	if err != nil {
+		return nil, err
+	}
+	canonicalRoot, err := canonicalFilesystemPath(absoluteRoot)
+	if err != nil {
+		return nil, err
 	}
 	// Bindings persisted with a lexical missing-path identity remain
 	// detachable, but only consider that fallback when the selected path is
 	// actually absent so a replaced symlink cannot revive a stale binding.
 	identities := []string{canonicalRoot}
-	if _, statErr := os.Stat(absoluteRoot); errors.Is(statErr, os.ErrNotExist) && absoluteRoot != canonicalRoot {
-		if binding, lexicalErr := lookupByRoot(absoluteRoot); lexicalErr == nil {
-			return nil, binding, nil
-		} else if !errors.Is(lexicalErr, serverapi.ErrWorkspaceNotRegistered) {
-			return nil, Binding{}, lexicalErr
+	if absoluteRoot != canonicalRoot {
+		if _, statErr := os.Stat(absoluteRoot); errors.Is(statErr, os.ErrNotExist) {
+			identities = append(identities, absoluteRoot)
 		}
-		identities = append(identities, absoluteRoot)
 	}
-	return identities, Binding{}, err
+	return identities, nil
 }
 
 func (s *Store) GetWorkspaceByID(ctx context.Context, workspaceID string) (sqlitegen.Workspace, error) {
@@ -832,11 +843,20 @@ func lookupWorkspaceBindingWithQueries(ctx context.Context, q *sqlitegen.Queries
 	if err != nil {
 		return Binding{}, err
 	}
-	rows, err := q.ListWorkspaceBindingsByCanonicalRoot(ctx, canonicalRoot)
-	if err != nil {
-		return Binding{}, err
+	return lookupWorkspaceBindingForIdentities(ctx, q, []string{canonicalRoot})
+}
+
+func lookupWorkspaceBindingForIdentities(ctx context.Context, q *sqlitegen.Queries, identities []string) (Binding, error) {
+	for _, root := range identities {
+		rows, err := q.ListWorkspaceBindingsByCanonicalRoot(ctx, root)
+		if err != nil {
+			return Binding{}, err
+		}
+		if len(rows) > 0 {
+			return bindingFromCanonicalRootRows(root, rows)
+		}
 	}
-	return bindingFromCanonicalRootRows(canonicalRoot, rows)
+	return Binding{}, sql.ErrNoRows
 }
 
 func bindingFromCanonicalRootRows(canonicalRoot string, rows []sqlitegen.ListWorkspaceBindingsByCanonicalRootRow) (Binding, error) {

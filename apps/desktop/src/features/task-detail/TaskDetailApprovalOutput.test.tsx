@@ -1,6 +1,7 @@
 import { expect, it, vi } from "bun:test";
-import { screen, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { Toaster } from "sonner";
 
 import { appI18n } from "@/i18n";
 import { createBrowserNativeBridge } from "@/test-support/native-bridge";
@@ -21,6 +22,7 @@ it("copies the selected Parameter's original value including Markdown syntax and
       clipboard: { ...bridge.clipboard, writeText: copy },
     },
   });
+  render(<Toaster />);
   try {
     const approval = await screen.findByLabelText(appI18n.t("task.approval"));
     const button = within(approval).getByRole("button", { name: appI18n.t("task.copyOutputValue") });
@@ -28,6 +30,8 @@ it("copies the selected Parameter's original value including Markdown syntax and
     await waitFor(() => {
       expect(copy).toHaveBeenCalledWith(value);
     });
+    expect(appI18n.exists("app.copied")).toBe(true);
+    expect(await screen.findByText(appI18n.t("app.copied"))).toBeInTheDocument();
   } finally {
     surface.unmountTaskDetail();
   }

@@ -1,14 +1,13 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { expect, it, vi } from "bun:test";
 import { Toaster } from "sonner";
 import { createInstance } from "i18next";
 
-import { englishResources } from "@/i18n/en";
 import { createTestServices } from "@/test-support/app-services";
 import { openOutputFile } from "./outputFileActions";
 
 const translations = createInstance();
-await translations.init({ lng: "en", resources: { en: englishResources } });
+await translations.init({ lng: "en", resources: {} });
 
 it("copies without native requests when native file opening is unavailable", async () => {
   const services = createTestServices([]);
@@ -21,12 +20,9 @@ it("copies without native requests when native file opening is unavailable", asy
     files: { ...services.nativeBridge.files, openDefault: open },
   };
   const path = "/tmp/a%20#?.txt";
-  render(<Toaster />);
   await openOutputFile(path, { exactPath: path }, native, translations.t);
   expect(open).not.toHaveBeenCalled();
   expect(write).toHaveBeenCalledWith(path);
-  expect(translations.exists("app.copied")).toBe(true);
-  expect(await screen.findByText(translations.t("app.copied"))).toBeInTheDocument();
 });
 
 it("keeps an attempted open failure visible after a successful path copy", async () => {
@@ -80,8 +76,6 @@ it("reports both diagnostics when opening and copying fail", async () => {
   };
   render(<Toaster />);
   await openOutputFile("/tmp/file.txt", { exactPath: "/tmp/file.txt" }, native, translations.t);
-  await waitFor(() => {
-    expect(screen.getByText(openFailure.message)).toBeInTheDocument();
-    expect(screen.getByText(copyFailure.message)).toBeInTheDocument();
-  });
+  expect(await screen.findByText(openFailure.message)).toBeInTheDocument();
+  expect(await screen.findByText(copyFailure.message)).toBeInTheDocument();
 });
