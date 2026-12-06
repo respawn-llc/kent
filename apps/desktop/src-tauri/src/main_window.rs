@@ -38,18 +38,12 @@ pub struct State {
 
 impl State {
     pub fn with_initial_session_link(url: Option<String>) -> Self {
-        let navigation = Delivery {
-            ready: false,
-            pending: url.map(|url| Destination::SessionLink {
-                url,
-                source: SessionLinkSource::Os,
-            }),
-        };
+        let mut delivery = MainWindow::default();
+        if let Some(url) = url {
+            delivery.navigation.pending = Some(os_session_link_destination(url));
+        }
         Self {
-            delivery: Mutex::new(MainWindow {
-                navigation,
-                ..MainWindow::default()
-            }),
+            delivery: Mutex::new(delivery),
             ..Self::default()
         }
     }
@@ -224,12 +218,7 @@ pub fn open_initial(app: &tauri::AppHandle) -> Result<(), String> {
 }
 
 pub fn activate_from_os(app: &tauri::AppHandle, url: Option<String>) -> Result<(), String> {
-    let request = url.map(|url| {
-        Request::Navigation(Destination::SessionLink {
-            url,
-            source: SessionLinkSource::Os,
-        })
-    });
+    let request = url.map(|url| Request::Navigation(os_session_link_destination(url)));
     let state = app.state::<State>();
     // A forwarded opener must not block initial UI-thread window creation.
     if state.initial_startup() && app.get_webview_window("main").is_none() {
@@ -283,6 +272,13 @@ pub fn open_mac_session_link(app: &tauri::AppHandle, urls: Vec<tauri::Url>) {
 enum Request {
     Navigation(Destination),
     Notification(AttentionNotificationActivation),
+}
+
+fn os_session_link_destination(url: String) -> Destination {
+    Destination::SessionLink {
+        url,
+        source: SessionLinkSource::Os,
+    }
 }
 
 fn open(app: &tauri::AppHandle, request: Option<Request>) -> Result<(), String> {
