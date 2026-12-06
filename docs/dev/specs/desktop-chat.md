@@ -184,6 +184,7 @@
 - Transcript history uses server-authoritative infinite scroll. The desktop never loads or holds the complete transcript.
 - While an assistant response is streaming, scrolling away and back must not recreate its rendered bubble. Returning to the response must not restart animations for already received text or shrink and regrow the bubble solely because it returned into view. After the response commits, ordinary transcript virtualization applies.
 - During streaming at a fixed Chat width, the assistant bubble must animate width and height growth as needed to fit the message. Bubble growth and text rendering must not restart one another's animations. Reduced motion must apply growth immediately.
+- On arrival, the assistant bubble surface must expand from its bottom-left corner with a slight bounce. Text must keep its layout and size while fading from blurred to sharp, remain clipped to the expanding bubble, and continue its normal streaming character motion. Reduced motion must show the surface and text immediately.
 - Bounded transcript pages, hydration, and live committed delivery carry the same committed time from its Session event on eligible user and assistant message rows. They do not derive, look up, sort by, or reconcile through time.
 - A Session event without committed time must be readable. Kent must not synthesize its missing time.
 - Every eligible message event written by Kent includes committed time. Kent must not change earlier events. Committed time is optional in persisted and wire contracts.

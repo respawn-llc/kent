@@ -7,7 +7,7 @@ import {
 } from "motion/react";
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { TranscriptRenderItem } from "@/app-facade";
-import { AnimatedSize, Island, useReducedMotion } from "@/ui";
+import { AnimatedSize, islandSurfaceClassName, useReducedMotion } from "@/ui";
 import { StaticMarkdown, StreamingMarkdown } from "@/ui/markdown";
 
 import { MessageFooter } from "./MessageFooter";
@@ -38,14 +38,15 @@ export function ChatAssistantMessage({
       data-next={neighbors?.next}
     >
       <motion.div
-        className="chat-message-width"
+        className="chat-message-width chat-assistant-bubble app-region-no-drag"
         style={{ width: reducedMotion ? undefined : width }}
         data-entering={entering || undefined}
         onAnimationEnd={(event) => {
           if (event.target === event.currentTarget) setEntering(false);
         }}
       >
-        <Island className="chat-message-island" level={1} radius="l" unpadded>
+        <div className={`chat-message-island ${islandSurfaceClassName(1)}`} aria-hidden="true" />
+        <section className="chat-assistant-foreground">
           <AnimatedSize className="justify-start" growthOnly={item.state === "live"} reflowRef={row}>
             <div className="chat-message-content" ref={content}>
               {item.state === "live" ? (
@@ -58,7 +59,7 @@ export function ChatAssistantMessage({
               )}
             </div>
           </AnimatedSize>
-        </Island>
+        </section>
       </motion.div>
     </div>
   );

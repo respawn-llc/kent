@@ -65,46 +65,79 @@
 }
 
 .chat-message-assistant .chat-message-island {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: var(--radius-l);
   border-inline-width: var(--assistant-outline-width);
   border-bottom-left-radius: var(--space-1);
 }
 
+.chat-assistant-bubble {
+  position: relative;
+}
+
+.chat-assistant-foreground {
+  position: relative;
+  padding: 1px var(--assistant-outline-width);
+}
+
+@property --assistant-arrival-scale {
+  syntax: "<number>";
+  initial-value: 1;
+  inherits: true;
+}
+
+@property --assistant-arrival-opacity {
+  syntax: "<number>";
+  initial-value: 1;
+  inherits: true;
+}
+
 @media (prefers-reduced-motion: no-preference) {
-  .chat-message-assistant .chat-message-width[data-entering] {
+  .chat-assistant-bubble[data-entering] {
     --assistant-arrival-duration: 480ms;
-    transform-origin: bottom left;
     animation: assistant-bubble-arrival var(--assistant-arrival-duration) both;
   }
 
-  .chat-message-assistant .chat-message-width[data-entering] .chat-message-content {
+  .chat-assistant-bubble[data-entering] .chat-message-island {
+    transform-origin: bottom left;
+    transform: scale(var(--assistant-arrival-scale));
+    opacity: var(--assistant-arrival-opacity);
+  }
+
+  .chat-assistant-bubble[data-entering] .chat-assistant-foreground {
+    /* Clip the full-size text to the same bottom-left expansion as the surface. */
+    --assistant-uncovered: calc((1 - var(--assistant-arrival-scale)) * 100%);
+    clip-path: inset(var(--assistant-uncovered) var(--assistant-uncovered) 0 0);
+  }
+
+  .chat-assistant-bubble[data-entering] .chat-message-content {
     animation: assistant-content-arrival var(--assistant-arrival-duration) ease-out both;
   }
 }
 
 @keyframes assistant-bubble-arrival {
   0% {
-    opacity: 0;
-    transform: scale(0.08);
+    --assistant-arrival-opacity: 0;
+    --assistant-arrival-scale: 0.08;
     animation-timing-function: cubic-bezier(0.15, 0.65, 0.25, 1);
   }
   24% {
-    opacity: 1;
-    transform: scale(0.77);
+    --assistant-arrival-opacity: 1;
+    --assistant-arrival-scale: 0.77;
     animation-timing-function: ease-out;
   }
   66% {
-    opacity: 1;
-    transform: scale(1.022);
+    --assistant-arrival-scale: 1.022;
     animation-timing-function: ease-in-out;
   }
   87% {
-    opacity: 1;
-    transform: scale(0.996);
+    --assistant-arrival-scale: 0.996;
     animation-timing-function: ease-out;
   }
   100% {
-    opacity: 1;
-    transform: scale(1);
+    --assistant-arrival-scale: 1;
   }
 }
 
