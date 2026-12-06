@@ -8,6 +8,6 @@ kotlin {
         implementation(libs.inputforms)
         api(libs.coroutines)
         api(libs.apiresult)
-        implementation(libs.serialization.json)
+        api(libs.serialization.json)
     }
 }

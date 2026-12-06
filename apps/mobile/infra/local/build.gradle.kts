@@ -8,4 +8,8 @@ kotlin {
         api(libs.datastore.okio)
         implementation(libs.serialization.json)
     }
+    sourceSets.androidMain.dependencies {
+        implementation(libs.datastore.tink)
+        implementation(libs.tink)
+    }
 }
