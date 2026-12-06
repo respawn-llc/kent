@@ -356,37 +356,31 @@ func (s *Store) resolveWorkspacePath(ctx context.Context, workspaceRoot string) 
 		}, nil
 	}
 	if errors.Is(err, sql.ErrNoRows) {
-		// Managed task worktrees are tracked as worktrees rather than standalone
-		// workspace bindings, but project-scoped commands run from the worktree
-		// root still need to resolve to the owning project.
-		worktree, worktreeErr := s.GetWorktreeRecordByCanonicalRoot(ctx, canonicalRoot)
-		if worktreeErr == nil {
-			binding, bindingErr := s.LookupWorkspaceBindingByID(ctx, worktree.WorkspaceID)
-			if bindingErr != nil {
-				return ProjectWorkspacePathResolution{}, bindingErr
-			}
-			return ProjectWorkspacePathResolution{
-				Kind:          ProjectWorkspacePathWorktree,
-				CanonicalRoot: canonicalRoot,
-				Binding:       binding,
-			}, nil
-		}
-		if !errors.Is(worktreeErr, sql.ErrNoRows) {
-			return ProjectWorkspacePathResolution{}, worktreeErr
-		}
-		return ProjectWorkspacePathResolution{
-			Kind:          ProjectWorkspacePathUnregistered,
-			CanonicalRoot: canonicalRoot,
-		}, nil
+		return s.resolveWorktreeRoot(ctx, canonicalRoot)
 	}
 	return ProjectWorkspacePathResolution{}, err
+}
+
+func (s *Store) resolveWorktreeRoot(ctx context.Context, canonicalRoot string) (ProjectWorkspacePathResolution, error) {
+	worktree, err := s.GetWorktreeRecordByCanonicalRoot(ctx, canonicalRoot)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ProjectWorkspacePathResolution{Kind: ProjectWorkspacePathUnregistered, CanonicalRoot: canonicalRoot}, nil
+	}
+	if err != nil {
+		return ProjectWorkspacePathResolution{}, err
+	}
+	binding, err := s.LookupWorkspaceBindingByID(ctx, worktree.WorkspaceID)
+	if err != nil {
+		return ProjectWorkspacePathResolution{}, fmt.Errorf("resolve Worktree owner: %w", err)
+	}
+	return ProjectWorkspacePathResolution{Kind: ProjectWorkspacePathWorktree, CanonicalRoot: canonicalRoot, Binding: binding}, nil
 }
 
 func (s *Store) LookupWorkspaceBindingByID(ctx context.Context, workspaceID string) (Binding, error) {
 	if s == nil || s.queries == nil {
 		return Binding{}, errors.New("metadata store is required")
 	}
-	row, err := s.queries.GetWorkspaceBindingByID(ctx, strings.TrimSpace(workspaceID))
+	row, err := s.lookupWorkspaceBindingRowByID(ctx, workspaceID)
 	if err == nil {
 		return bindingFromWorkspaceFields(
 			row.ProjectID,
@@ -396,10 +390,18 @@ func (s *Store) LookupWorkspaceBindingByID(ctx context.Context, workspaceID stri
 			row.WorkspaceRoot,
 		), nil
 	}
+	return Binding{}, err
+}
+
+func (s *Store) lookupWorkspaceBindingRowByID(ctx context.Context, workspaceID string) (sqlitegen.GetWorkspaceBindingByIDRow, error) {
+	row, err := s.queries.GetWorkspaceBindingByID(ctx, strings.TrimSpace(workspaceID))
 	if errors.Is(err, sql.ErrNoRows) {
-		return Binding{}, serverapi.ErrWorkspaceNotRegistered
+		return row, serverapi.ErrWorkspaceNotRegistered
 	}
-	return Binding{}, fmt.Errorf("lookup workspace binding by id: %w", err)
+	if err != nil {
+		return row, fmt.Errorf("lookup workspace binding by id: %w", err)
+	}
+	return row, nil
 }
 
 func (s *Store) ResolveProjectWorkspaceSelector(ctx context.Context, projectID string, selector serverapi.ProjectWorkspaceSelector) (Binding, error) {
@@ -427,7 +429,14 @@ func (s *Store) ResolveProjectWorkspaceSelector(ctx context.Context, projectID s
 	workspaceRoot := *workspaceRootValue
 	absoluteRoot, absErr := filepath.Abs(filepath.Clean(workspaceRoot))
 	lookupByRoot := func(root string) (Binding, error) {
-		return s.lookupProjectWorkspaceBindingByRoot(ctx, trimmedProjectID, root)
+		binding, err := s.lookupProjectWorkspaceBinding(ctx, trimmedProjectID, root)
+		if errors.Is(err, sql.ErrNoRows) {
+			return Binding{}, fmt.Errorf("%w: %q", serverapi.ErrWorkspaceNotRegistered, workspaceRoot)
+		}
+		if err != nil {
+			return Binding{}, fmt.Errorf("lookup workspace binding by path: %w", err)
+		}
+		return binding, nil
 	}
 	// Resolve the nearest existing ancestor before appending missing path
 	// components so a removed workspace remains addressable through the
@@ -474,30 +483,6 @@ func (s *Store) ResolveProjectWorkspaceSelector(ctx context.Context, projectID s
 		}
 	}
 	return Binding{}, err
-}
-
-func (s *Store) lookupProjectWorkspaceBindingByRoot(ctx context.Context, projectID, root string) (Binding, error) {
-	row, err := s.queries.GetWorkspaceBindingByProjectAndCanonicalRoot(ctx, sqlitegen.GetWorkspaceBindingByProjectAndCanonicalRootParams{
-		ProjectID:         projectID,
-		CanonicalRootPath: root,
-	})
-	if errors.Is(err, sql.ErrNoRows) {
-		return Binding{}, fmt.Errorf("%w: %q", serverapi.ErrWorkspaceNotRegistered, root)
-	}
-	if err != nil {
-		return Binding{}, fmt.Errorf("lookup workspace binding by path: %w", err)
-	}
-	return bindingFromProjectCanonicalRootRow(row), nil
-}
-
-func bindingFromProjectCanonicalRootRow(row sqlitegen.GetWorkspaceBindingByProjectAndCanonicalRootRow) Binding {
-	return bindingFromWorkspaceFields(
-		row.ProjectID,
-		row.ProjectKey,
-		row.ProjectDisplayName,
-		row.WorkspaceID,
-		row.WorkspaceRoot,
-	)
 }
 
 func (s *Store) GetWorkspaceByID(ctx context.Context, workspaceID string) (sqlitegen.Workspace, error) {

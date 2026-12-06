@@ -65,7 +65,7 @@ func (c *Remote) ResolveProjectPath(ctx context.Context, request *projectpb.Reso
 			case "workspace_binding_ambiguous":
 				return protoapi.WorkspaceBindingAmbiguousFromProto(failure.GetWorkspaceBindingAmbiguous())
 			default:
-				return generatedOperationFailure(failure.Code)
+				return projectNotFoundGeneratedError(failure.Code, failure.GetProjectNotFound())
 			}
 		})
 }

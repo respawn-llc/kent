@@ -63,11 +63,11 @@ func binaryProjectResolveIDPrefixFailure(request *projectpb.ResolveIDPrefixReque
 	}
 }
 
-func binaryProjectResolvePathFailure(_ *projectpb.ResolvePathRequest, err error) proto.Message {
+func binaryProjectResolvePathFailure(request *projectpb.ResolvePathRequest, err error) proto.Message {
 	if ambiguous, ok := serverapi.AsWorkspaceBindingAmbiguous(err); ok {
 		return protoapi.WorkspaceBindingAmbiguousToProto(ambiguous)
 	}
-	return binaryInternalFailure(err)
+	return projectRequestNotFoundFailure(request, err)
 }
 
 type projectIDRequest interface {

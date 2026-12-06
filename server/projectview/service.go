@@ -171,7 +171,7 @@ func (s *Service) resolveProjectPathBinding(ctx context.Context, req *projectpb.
 		return s.metadata.ResolveWorkspacePath(ctx, req.Path)
 	}
 	resolution, err := s.metadata.ResolveProjectWorkspacePath(ctx, *req.ProjectId, req.Path)
-	if _, ambiguous := serverapi.AsWorkspaceBindingAmbiguous(err); ambiguous || errors.Is(err, serverapi.ErrWorkspaceNotRegistered) {
+	if resolution.CanonicalRoot != "" && errors.Is(err, serverapi.ErrWorkspaceNotRegistered) {
 		return resolution.CanonicalRoot, nil, nil
 	}
 	if err != nil {

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"core/shared/config"
 	"core/shared/serverapi"
 )
 
@@ -53,25 +54,27 @@ func (s *Store) ResolveProjectWorkspacePath(
 		return ProjectWorkspacePathResolution{}, err
 	}
 
-	resolution, err := s.resolveWorkspacePath(ctx, workspaceRoot)
+	canonicalRoot, err := config.CanonicalWorkspaceRoot(workspaceRoot)
 	if err != nil {
-		if ambiguous, ok := serverapi.AsWorkspaceBindingAmbiguous(err); ok {
-			return ProjectWorkspacePathResolution{CanonicalRoot: ambiguous.CanonicalRoot}, err
-		}
 		return ProjectWorkspacePathResolution{}, err
 	}
-	if resolution.Kind == ProjectWorkspacePathUnregistered {
+	resolution, err := s.resolveWorktreeRoot(ctx, canonicalRoot)
+	if err != nil {
+		return ProjectWorkspacePathResolution{}, err
+	}
+	if resolution.Kind == ProjectWorkspacePathWorktree && resolution.Binding.ProjectID == projectID {
 		return resolution, nil
 	}
-	if strings.TrimSpace(resolution.Binding.ProjectID) != projectID {
-		return ProjectWorkspacePathResolution{CanonicalRoot: resolution.CanonicalRoot}, fmt.Errorf(
-			"%w: workspace %q is not bound to project %q",
-			serverapi.ErrWorkspaceNotRegistered,
-			resolution.Binding.CanonicalRoot,
-			projectID,
-		)
+	if resolution.Kind == ProjectWorkspacePathUnregistered {
+		bindings, err := s.queries.ListWorkspaceBindingsByCanonicalRoot(ctx, canonicalRoot)
+		if err != nil {
+			return ProjectWorkspacePathResolution{}, err
+		}
+		if len(bindings) == 0 {
+			return resolution, nil
+		}
 	}
-	return resolution, nil
+	return ProjectWorkspacePathResolution{CanonicalRoot: canonicalRoot}, fmt.Errorf("%w: path %q is not bound to project %q", serverapi.ErrWorkspaceNotRegistered, canonicalRoot, projectID)
 }
 
 func (s *Store) GetProjectEditMetadata(
@@ -101,32 +104,39 @@ func (s *Store) GetProjectWorkspaceCatalogRow(
 	projectID string,
 	selector serverapi.ProjectWorkspaceSelector,
 ) (ProjectWorkspaceCatalogRow, error) {
-	var binding Binding
-	var err error
-	if root := selector.WorkspaceRootValue(); root != nil {
-		project, projectErr := s.GetProjectEditMetadata(ctx, projectID)
-		if projectErr != nil {
-			return ProjectWorkspaceCatalogRow{}, projectErr
-		}
-		binding, err = s.lookupProjectWorkspaceBindingByRoot(ctx, project.ProjectID, filepath.Clean(*root))
-	} else {
-		binding, err = s.ResolveProjectWorkspaceSelector(ctx, projectID, selector)
-	}
+	project, err := s.GetProjectEditMetadata(ctx, projectID)
 	if err != nil {
 		return ProjectWorkspaceCatalogRow{}, err
 	}
-	return s.projectWorkspaceCatalogRow(ctx, binding)
+	if root := selector.WorkspaceRootValue(); root != nil {
+		row, err := lookupProjectWorkspaceBindingRow(ctx, s.queries, project.ProjectID, filepath.Clean(*root))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ProjectWorkspaceCatalogRow{}, serverapi.ErrWorkspaceNotRegistered
+		}
+		if err != nil {
+			return ProjectWorkspaceCatalogRow{}, err
+		}
+		return s.projectWorkspaceCatalogRow(ctx, row.ProjectID, row.WorkspaceID, row.WorkspaceRoot)
+	}
+	row, err := s.lookupWorkspaceBindingRowByID(ctx, *selector.WorkspaceIDValue())
+	if err != nil {
+		return ProjectWorkspaceCatalogRow{}, err
+	}
+	if row.ProjectID != project.ProjectID {
+		return ProjectWorkspaceCatalogRow{}, serverapi.ErrWorkspaceNotRegistered
+	}
+	return s.projectWorkspaceCatalogRow(ctx, row.ProjectID, row.WorkspaceID, row.WorkspaceRoot)
 }
 
-func (s *Store) projectWorkspaceCatalogRow(ctx context.Context, binding Binding) (ProjectWorkspaceCatalogRow, error) {
-	defaultWorkspaceID, err := s.queries.GetProjectPrimaryWorkspaceID(ctx, binding.ProjectID)
+func (s *Store) projectWorkspaceCatalogRow(ctx context.Context, projectID, workspaceID, root string) (ProjectWorkspaceCatalogRow, error) {
+	defaultWorkspaceID, err := s.queries.GetProjectPrimaryWorkspaceID(ctx, projectID)
 	if err != nil {
 		return ProjectWorkspaceCatalogRow{}, fmt.Errorf("get Project default Workspace: %w", err)
 	}
 	return ProjectWorkspaceCatalogRow{
-		WorkspaceID:   binding.WorkspaceID,
-		DisplayName:   displayNameForPath(binding.CanonicalRoot),
-		CanonicalRoot: binding.CanonicalRoot,
-		IsDefault:     binding.WorkspaceID == defaultWorkspaceID,
+		WorkspaceID:   workspaceID,
+		DisplayName:   displayNameForPath(root),
+		CanonicalRoot: root,
+		IsDefault:     workspaceID == defaultWorkspaceID,
 	}, nil
 }

@@ -13,6 +13,7 @@ import (
 	"core/shared/protoapi"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
+	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/sessionenv"
 
@@ -77,12 +78,19 @@ func projectDeleteSubcommand(args []string, stdout io.Writer, stderr io.Writer) 
 		return 2
 	}
 
-	requestedID := &selector
-	if protoapi.IsShortProjectID(selector) {
-		requestedID = nil
+	var requestedID *string
+	if !protoapi.IsShortProjectID(selector) {
+		if _, err := runtimeids.ParseCanonicalUUIDv4(selector, "Project ID"); err != nil {
+			return writeProjectDeleteOutcome(stdout, stderr, projectDeleteFailure(nil, "request_failed",
+				fmt.Errorf("Could not resolve Project %q. Use a Project ID or prefix from `kent project list`.", selector)), *jsonOut)
+		}
+		requestedID = &selector
 	}
 	_, remote, err := openBindingCommandRemote(context.Background(), ".")
 	if err != nil {
+		if requestedID == nil {
+			err = fmt.Errorf("Could not resolve Project %q: %w", selector, err)
+		}
 		return writeProjectDeleteOutcome(stdout, stderr, projectDeleteFailure(requestedID, "request_failed", err), *jsonOut)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), workflowCommandTimeout)
@@ -94,7 +102,7 @@ func projectDeleteSubcommand(args []string, stdout io.Writer, stderr io.Writer) 
 	}
 	outcome := projectDeleteOutcome{}
 	if err != nil {
-		outcome = projectDeleteFailure(requestedID, projectDeleteErrorCode(err), err)
+		outcome = projectDeleteFailure(nil, projectDeleteErrorCode(err), fmt.Errorf("Could not resolve Project %q: %w", selector, err))
 	} else {
 		outcome = runProjectDeleteUseCase(ctx, remote, resolved, *confirm, agent)
 	}

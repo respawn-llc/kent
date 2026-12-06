@@ -539,6 +539,12 @@ message ResolvePathError {
         error_code: "server_not_ready"
       }
     ];
+    ProjectNotFoundDetails project_not_found = 5 [
+      (kent.api.shared.kent_result_field) = {
+        role: RESULT_FIELD_ROLE_ERROR_DETAIL
+        error_code: "project_not_found"
+      }
+    ];
   }
 }
 

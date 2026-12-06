@@ -484,12 +484,14 @@ func TestProjectDeleteOpenerFailureUsesOperationalJSONEnvelope(t *testing.T) {
 	t.Setenv(config.PersistenceRootEnvName, persistenceRoot)
 	t.Chdir(workspaceRoot)
 
+	fullID := runtimeids.NewSessionID().String()
 	for _, test := range []struct {
 		selector string
 		id       string
 	}{
-		{selector: "project-123", id: `"project-123"`},
+		{selector: fullID, id: `"` + fullID + `"`},
 		{selector: "abcdef12", id: "null"},
+		{selector: "project-123", id: "null"},
 	} {
 		var stdout bytes.Buffer
 		var stderr bytes.Buffer
@@ -501,6 +503,7 @@ func TestProjectDeleteOpenerFailureUsesOperationalJSONEnvelope(t *testing.T) {
 			Error  struct {
 				Code      string          `json:"code"`
 				ProjectID json.RawMessage `json:"project_id"`
+				Message   string          `json:"message"`
 			} `json:"error"`
 		}
 		if err := json.Unmarshal(stdout.Bytes(), &envelope); err != nil {
@@ -508,6 +511,12 @@ func TestProjectDeleteOpenerFailureUsesOperationalJSONEnvelope(t *testing.T) {
 		}
 		if envelope.Status != "error" || envelope.Error.Code != "request_failed" || string(envelope.Error.ProjectID) != test.id {
 			t.Fatalf("project delete %q returned %s", test.selector, &stdout)
+		}
+		stdout.Reset()
+		stderr.Reset()
+		if exitCode := projectDeleteSubcommand([]string{test.selector}, &stdout, &stderr); exitCode != 1 ||
+			stdout.Len() != 0 || envelope.Error.Message == "" || stderr.String() != envelope.Error.Message+"\n" {
+			t.Fatalf("project delete %q plain output: exit=%d stdout=%q stderr=%q JSON message=%q", test.selector, exitCode, &stdout, &stderr, envelope.Error.Message)
 		}
 	}
 }

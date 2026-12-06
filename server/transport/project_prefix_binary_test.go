@@ -5,6 +5,8 @@ import (
 
 	"core/shared/protoapi"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
+
+	"github.com/google/uuid"
 )
 
 func TestProjectPrefixBinaryDistinguishesInvalidMissingAndResolved(t *testing.T) {
@@ -48,5 +50,21 @@ func TestProjectPrefixBinaryDistinguishesInvalidMissingAndResolved(t *testing.T)
 	}
 	if err := protoapi.Validate(&projectpb.ResolveIDPrefixSuccess{ProjectId: projectID[:8]}); err == nil {
 		t.Fatal("generated success contract accepted an unresolved prefix")
+	}
+}
+
+func TestScopedProjectPathReportsMissingProject(t *testing.T) {
+	app, server := newGatewayTestServer(t)
+	t.Cleanup(func() { _ = app.Close() })
+	t.Cleanup(server.Close)
+	conn := dialGateway(t, server)
+	t.Cleanup(func() { _ = conn.Close() })
+	handshakeGateway(t, conn)
+	method := projectpb.File_kent_api_project_project_proto.Services().ByName("ProjectCatalogService").Methods().ByName("ResolvePath")
+	missingID := uuid.NewString()
+	var result projectpb.ResolvePathResult
+	callGatewayDescriptor(t, conn, "missing-scoped-project", method, &projectpb.ResolvePathRequest{Path: t.TempDir(), ProjectId: &missingID}, &result)
+	if got := result.GetError().GetProjectNotFound().GetProjectId(); got != missingID {
+		t.Fatalf("missing Project %q returned %v", missingID, &result)
 	}
 }

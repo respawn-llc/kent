@@ -48,7 +48,7 @@
 - `--json` emits exactly one JSON object on stdout for every operational outcome after valid argument parsing.
 - Successful JSON uses `status: "ok"` and includes the canonical Project ID as `result.project_id`.
 - Failed JSON uses `status: "error"` and includes an `error` object with `code` and `message`.
-- Every failed JSON result after valid argument parsing includes the canonical requested Project ID as `error.project_id`.
+- Every failed JSON result after valid argument parsing includes `error.project_id` with the canonical requested Project ID when known and `null` otherwise.
 - A blocked JSON result includes every server blocker in server order at `error.blockers`.
 - Each JSON blocker uses the server's `code`, derives `message` from the typed blocker facts, and includes `count` only when the count is positive.
 - Non-blocked JSON errors omit `blockers`.

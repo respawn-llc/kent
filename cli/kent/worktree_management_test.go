@@ -821,6 +821,11 @@ func TestWorktreeEnterSelectsProjectForSharedWorkspace(t *testing.T) {
 				t.Fatal(err)
 			}
 			worktree := created.Worktree.Topology.Registered
+			if explicit {
+				if _, err := store.AttachWorkspaceToProject(t.Context(), f.a.ProjectID, worktree.Git.CanonicalRoot); err != nil {
+					t.Fatal(err)
+				}
+			}
 			out.Reset()
 			stderr.Reset()
 			enter := append([]string{"enter", "--session", f.sessionID, "--json"}, args...)
