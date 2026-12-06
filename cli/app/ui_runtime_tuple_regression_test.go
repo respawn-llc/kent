@@ -163,9 +163,7 @@ func TestOrderedActivityStartsTurnPresentationInEitherArrivalOrder(t *testing.T)
 			view := runtimeTupleTestView(10, running)
 			unary := func() {
 				m.applyRuntimeMainViewState(client.storeMainView(view))
-				if cmd := m.flushProgramStatus(); cmd != nil {
-					t.Fatal("failed to flush status after Main View")
-				}
+				m.flushProgramStatus()
 			}
 			if unaryFirst {
 				unary()
@@ -176,9 +174,10 @@ func TestOrderedActivityStartsTurnPresentationInEitherArrivalOrder(t *testing.T)
 			if _, _, err := controller.Accept(runtimeTupleTestUpdateMessage(2, 10, running)); err != nil {
 				t.Fatal(err)
 			}
-			if !m.statusLineSpinning() || m.flushProgramStatus() != nil {
+			if !m.statusLineSpinning() {
 				t.Fatal("ordered Activity did not start the Turn presentation")
 			}
+			m.flushProgramStatus()
 			if !unaryFirst {
 				unary()
 			}

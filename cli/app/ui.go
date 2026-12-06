@@ -140,9 +140,7 @@ func finalizeUIUpdate(model *uiModel, cmd tea.Cmd) (tea.Model, tea.Cmd) {
 		cmd = tea.Batch(cmd, draftCmd, model.renderNativeOngoingSurface())
 	}
 	model.reconcileTurnBaseline()
-	if fatal := model.flushProgramStatus(); fatal != nil {
-		return model, fatal
-	}
+	model.flushProgramStatus()
 	cmd = tea.Batch(cmd, model.armTranscriptDispatch())
 	if cmd == nil {
 		return model, progressCmd

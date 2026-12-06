@@ -55,6 +55,7 @@
 - Kent must report `working` during an active Agent Turn. While the Session needs an answer to a Question or a decision on an Approval, Kent must report `blocked` with reason `question` or `permission`, respectively.
 - When an Agent Turn succeeds, Kent must report `done`. A subsequent Agent Turn started by the Supervisor must follow the same rules as any other Agent Turn.
 - When the TUI receives an abnormal Agent Turn or Session outcome, Kent must report `error`. When a fatal error closes the TUI through its fatal-error exit path, Kent must report `error` if terminal output is available. Recoverable errors that do not stop the turn must not be reported as `error`.
+- Kent must log a failed Program Status write and attempt the next eligible report, including a later fatal report. An ordinary Program Status write failure must leave the Session TUI open without showing a status-line notice.
 - Server shutdown may close the Session subscription before the TUI receives a final outcome. Subscription closure alone must not produce an `error` report.
 - When a user interrupts or stops active work, Kent must report `idle`.
 - While the TUI stays attached to a Session, Kent must leave `done` and `error` in place until new work starts. An ordinary quit must not clear either result. The terminal decides when to stop showing the result.

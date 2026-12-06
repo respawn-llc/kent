@@ -453,7 +453,7 @@ func TestDormantTranscriptReconnectReadsMainViewWithoutHydration(t *testing.T) {
 			}
 			setTestUITerminalSize(m, 80, 24)
 			m.reconcileTurnBaseline()
-			_ = m.flushProgramStatus()
+			m.flushProgramStatus()
 			if output.String() != "\x1b]7501;state=idle:app=kent\x1b\\" {
 				t.Fatalf("dormant report after enlargement = %q", output.String())
 			}
@@ -473,7 +473,7 @@ func TestDormantTranscriptReconnectReadsMainViewWithoutHydration(t *testing.T) {
 			m.programStatus = &programStatusEmitter{output: newUITerminalOutput(&output)}
 			_ = m.askController().acceptEvent(m.transcriptPromptEvent(testQuestionPrompt("old", "Old question?", "Yes")))
 			m.refreshTurnPrompt()
-			_ = m.flushProgramStatus()
+			m.flushProgramStatus()
 			blocked := output.String()
 			if blocked != "\x1b]7501;state=blocked:app=kent:kind=question\x1b\\" {
 				t.Fatalf("initial report = %q", blocked)

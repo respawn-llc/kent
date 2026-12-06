@@ -9,8 +9,6 @@ import (
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/textutil"
-
-	tea "github.com/charmbracelet/bubbletea"
 )
 
 type uiTurnPhase uint8
@@ -169,21 +167,16 @@ func (m *uiModel) setTurnStatus(report uiTurnPresentation, delivery programStatu
 	}
 }
 
-func (m *uiModel) flushProgramStatus() tea.Cmd {
+func (m *uiModel) flushProgramStatus() {
 	e := m.programStatus
 	if e == nil || (e.pending != programStatusFatal && (m.ongoingTranscriptBelowMinimum() ||
 		(e.pending == programStatusDormant && (!m.turnBaselineSurfaceReady() || m.eventDispatcher.hasHeldHydration())))) {
-		return nil
+		return
 	}
-	fatal := e.pending == programStatusFatal
 	if err := e.flush(m.turnStatus); err != nil {
-		m.programStatus = nil
+		e.last = nil
 		m.logf("app.program_status_error error=%q", err)
-		if fatal {
-			return tea.Quit
-		}
 	}
-	return nil
 }
 
 func (m *uiModel) applyTurnActivity(activity *runtimepb.Activity, baseline, semantic bool) {
