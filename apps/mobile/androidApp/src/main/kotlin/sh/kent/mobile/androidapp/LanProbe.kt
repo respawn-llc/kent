@@ -77,7 +77,7 @@ internal class LanProbe(
                     IpPrefix(InetAddresses.parseNumericAddress("100.64.0.0"), CarrierPrefixLength).contains(address)
                 is Inet6Address -> !address.isLoopbackAddress && (
                     IpPrefix(InetAddresses.parseNumericAddress("fc00::"), UniqueLocalPrefixLength).contains(address) ||
-                        routes.any { route -> !route.isDefaultRoute && route.matches(address) }
+                        routes.any { route -> !route.hasGateway() && !route.isDefaultRoute && route.matches(address) }
                     )
                 else -> false
             }

@@ -1,7 +1,6 @@
 package sh.kent.mobile.navigation
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -22,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -69,13 +69,9 @@ private fun WindowFacts.layout(width: Float, height: Float): Layout {
 }
 
 @Composable
-private fun Layout.secondaryWidth(both: Boolean, reducedMotion: Boolean): Dp {
-    val target = when {
-        !both -> 0.dp
-        hinge != null -> (space.right - hinge.right).dp - RailWidth
-        else -> ((space.right - space.left).dp - RailWidth) / 2
-    }
-    return if (reducedMotion || hinge != null) target else animateDpAsState(target, MaterialTheme.motionScheme.defaultSpatialSpec()).value
+private fun Layout.secondaryWidth(): Dp = when {
+    hinge != null -> (space.right - hinge.right).dp - RailWidth
+    else -> ((space.right - space.left).dp - RailWidth) / 2
 }
 
 @Composable
@@ -102,26 +98,46 @@ fun <R : Any, T : Any> AdaptiveShell(
         val layout = facts.layout(maxWidth.value, maxHeight.value)
         val (space, hinge) = layout
         SideEffect { navigator.present(layout.wide) }
-        val detail = second?.active
-        val both = navigator.showsTwoPanes(layout.wide, detail?.configuration)
-        val main = if (both) first.active.instance else detail?.instance ?: first.active.instance
+        val panes = remember(first, second, layout.wide, navigator) { navigator.presentation(layout.wide) }
+        val both = panes.side != null
         val railRight = hinge != null || facts.foldable
-        val width = layout.secondaryWidth(both, facts.reducedMotion)
         Frame(layout.rail, railRight, navigation, regionPadding(space)) {
             Column(Modifier.weight(1f).fillMaxHeight()) {
-                if (!both && (detail != null || first.backStack.isNotEmpty())) back(navigator::goBack)
-                key(both) { Pane(main, facts.reducedMotion, content) }
+                if (panes.mainBack) back(navigator::goBack)
+                key(both) { Pane(panes.main, facts.reducedMotion, content) }
             }
-            if (hinge != null && both) Spacer(Modifier.width((hinge.right - hinge.left).dp))
-            if (width > 0.dp) {
-                Column(Modifier.width(width).fillMaxHeight()) {
-                    if (both && detail != null) {
-                        back(navigator::goBack)
-                        Pane(detail.instance, facts.reducedMotion, content)
-                    }
+            // When an entry moves to the main pane, dispose its outgoing side composition immediately.
+            key(layout.wide, second != null && !both) {
+                SidePane(panes.side, layout, facts.reducedMotion) { child ->
+                    back(navigator::goBack)
+                    content(child)
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun <T : Any> SidePane(entry: T?, layout: Layout, reducedMotion: Boolean, content: @Composable (T) -> Unit) {
+    val body: @Composable (T?) -> Unit = { child ->
+        if (child != null) {
+            Row {
+                layout.hinge?.let { Spacer(Modifier.width((it.right - it.left).dp)) }
+                Column(Modifier.width(layout.secondaryWidth()).fillMaxHeight()) { content(child) }
+            }
+        }
+    }
+    val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+    if (reducedMotion) {
+        body(entry)
+    } else {
+        AnimatedContent(
+            entry,
+            transitionSpec = {
+                val fade = fadeIn(effects) togetherWith fadeOut(effects)
+                if (layout.hinge != null) fade.using(null) else fade
+            },
+        ) { body(it) }
     }
 }
 

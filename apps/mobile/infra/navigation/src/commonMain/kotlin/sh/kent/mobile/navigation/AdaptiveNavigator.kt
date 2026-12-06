@@ -8,7 +8,7 @@ import com.arkivanov.decompose.router.slot.dismiss
 import com.arkivanov.decompose.router.stack.StackNavigation
 import com.arkivanov.decompose.router.stack.childStack
 import com.arkivanov.decompose.router.stack.pop
-import com.arkivanov.decompose.router.stack.pushNew
+import com.arkivanov.decompose.router.stack.pushToFront
 import com.arkivanov.essenty.backhandler.BackCallback
 import kotlinx.serialization.KSerializer
 
@@ -19,7 +19,7 @@ class PaneStack<R : Any, T : Any>(context: ComponentContext, initial: R, seriali
 
 class AdaptiveNavigator<R : Any, T : Any>(
     context: ComponentContext,
-    initial: R,
+    private val initial: R,
     serializer: KSerializer<R>,
     private val eligible: (R) -> Boolean,
     factory: (R, ComponentContext) -> T,
@@ -39,14 +39,24 @@ class AdaptiveNavigator<R : Any, T : Any>(
         back.isEnabled = secondary.value.child != null || primary.children.value.backStack.isNotEmpty()
     }
 
-    fun showsTwoPanes(twoPanesFit: Boolean, secondaryRoute: R?): Boolean = twoPanesFit && secondaryRoute != null && eligible(secondaryRoute)
+    internal fun presentation(twoPanesFit: Boolean): PanePresentation<T> {
+        val first = primary.children.value
+        val active = secondary.value.child?.instance
+        val detail = active?.children?.value?.active
+        val split = detail != null && twoPanesFit && primaryPermitsPane() && eligible(detail.configuration)
+        return PanePresentation(
+            main = if (split) first.active.instance else detail?.instance ?: first.active.instance,
+            side = detail?.instance?.takeIf { split },
+            mainBack = !split && (detail != null || first.backStack.isNotEmpty()),
+        )
+    }
 
     fun open(route: R) {
         val active = secondary.value.child?.instance
         when {
-            active != null -> active.navigation.pushNew(route)
-            wide && eligible(route) -> slot.activate(route)
-            else -> primary.navigation.pushNew(route)
+            active != null -> active.navigation.pushToFront(route)
+            wide && eligible(route) && primaryPermitsPane() -> slot.activate(route)
+            else -> primary.navigation.pushToFront(route)
         }
         present(wide)
     }
@@ -55,9 +65,16 @@ class AdaptiveNavigator<R : Any, T : Any>(
         val active = secondary.value.child?.instance
         when {
             active == null -> primary.navigation.pop()
-            active.children.value.backStack.isNotEmpty() && (wide || !eligible(active.children.value.active.configuration)) -> active.navigation.pop()
+            wide && active.children.value.backStack.isNotEmpty() -> active.navigation.pop()
             else -> slot.dismiss()
         }
         present(wide)
     }
+
+    private fun primaryPermitsPane(): Boolean {
+        val route = primary.children.value.active.configuration
+        return route == initial || eligible(route)
+    }
 }
+
+internal data class PanePresentation<T : Any>(val main: T, val side: T?, val mainBack: Boolean)

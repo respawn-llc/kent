@@ -31,4 +31,8 @@ class EndpointTest :
                 Endpoint.parse(host, "443", TransportSecurity.Encrypted) shouldBe null
             }
         }
+
+        test("bracketed IPv6 has the same host as a bare IPv6 literal") {
+            requireNotNull(Endpoint.parse("[::1]", "443", TransportSecurity.Encrypted)).host shouldBe "::1"
+        }
     })

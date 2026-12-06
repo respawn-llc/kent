@@ -10,14 +10,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import kotlinx.coroutines.flow.catch
-import sh.kent.mobile.domain.Appearance
 import sh.kent.mobile.domain.Brightness
 import sh.kent.mobile.domain.ClockFormat
 import sh.kent.mobile.navigation.AdaptiveShell
@@ -28,18 +23,12 @@ import sh.kent.mobile.ui.AppearanceProjection
 import sh.kent.mobile.ui.KentTextButton
 import sh.kent.mobile.ui.KentTheme
 import sh.kent.mobile.ui.LocalAppearance
-import sh.kent.mobile.ui.PreferenceRead
-
-private data class AppearanceSnapshot(val read: PreferenceRead, val effective: Appearance)
 
 @Composable
 fun App(graph: AppGraph, navigation: AppNavigation, facts: WindowFacts) {
     val navigator = navigation.navigator
-    var attempt by remember(graph) { mutableIntStateOf(0) }
-    val snapshot by produceState(AppearanceSnapshot(PreferenceRead.Loading, Appearance()), graph, attempt) {
-        value = value.copy(read = PreferenceRead.Loading)
-        graph.preferences.appearance.catch { value = value.copy(read = PreferenceRead.Failed(it) { attempt++ }) }
-            .collect { value = AppearanceSnapshot(PreferenceRead.Loaded(it), it) }
+    val snapshot by produceState(AppearanceSnapshot(), navigation) {
+        with(navigation.appearance) { subscribe { states.collect { value = it } }.join() }
     }
     val appearance = snapshot.effective
     val dark = when (appearance.brightness) {

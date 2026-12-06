@@ -42,7 +42,17 @@ import javax.crypto.KeyGenerator
 actual fun privateStores(directory: String): PrivateStores = AndroidStores(directory)
 
 private class AndroidStores(private val directory: String, private val io: CoroutineDispatcher = Dispatchers.IO) : PrivateStores {
-    override fun <T : Any> open(item: PrivateItem<T>): PrivateStore<T> = object : PrivateStore<T> {
+    private data class Binding<T : Any>(val item: PrivateItem<T>, val store: PrivateStore<T>)
+    private val bindings = mutableMapOf<String, Binding<*>>()
+
+    override fun <T : Any> open(item: PrivateItem<T>): PrivateStore<T> = synchronized(bindings) {
+        val binding = bindings.getOrPut(item.name) { Binding(item, create(item)) }
+        require(binding.item.serializer === item.serializer) { "Conflicting codec for private item ${item.name}" }
+        // The identical invariant KSerializer<T> witnesses the type of this binding.
+        binding.store as PrivateStore<T>
+    }
+
+    private fun <T : Any> create(item: PrivateItem<T>): PrivateStore<T> = object : PrivateStore<T> {
         private val data by lazy { privateData(File(directory), "kent-private-${item.name}", item.serializer) }
         override suspend fun read(): T? = withContext(io) {
             data.data.first()
