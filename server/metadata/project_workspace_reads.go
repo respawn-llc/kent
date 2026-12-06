@@ -58,46 +58,61 @@ func (s *Store) resolveProjectWorkspacePath(
 	if err := s.requireProject(ctx, projectID); err != nil {
 		return ProjectWorkspacePathResolution{}, err
 	}
+	return s.resolveWorkspaceBindingPath(ctx, workspaceRoot, workspacePathSelection{
+		projectID: &projectID, includeWorktree: true, preferProject: preferProject,
+	})
+}
+
+type workspacePathSelection struct {
+	projectID       *string
+	includeWorktree bool
+	preferProject   bool
+}
+
+func (s *Store) resolveWorkspaceBindingPath(ctx context.Context, workspaceRoot string, selection workspacePathSelection) (ProjectWorkspacePathResolution, error) {
+	if s == nil || s.queries == nil {
+		return ProjectWorkspacePathResolution{}, errors.New("metadata store is required")
+	}
 	identities, identityErr := workspacePathIdentities(workspaceRoot)
-	binding, err := s.lookupProjectWorkspaceForIdentities(ctx, projectID, identities)
-	if err == nil {
-		return attachedWorkspacePath(binding), nil
-	}
-	if !errors.Is(err, serverapi.ErrWorkspaceNotRegistered) {
-		return ProjectWorkspacePathResolution{}, err
-	}
 	if len(identities) == 0 {
 		return ProjectWorkspacePathResolution{}, identityErr
 	}
-
-	canonicalRoot := identities[0]
-	resolution := ProjectWorkspacePathResolution{Kind: ProjectWorkspacePathUnregistered, CanonicalRoot: canonicalRoot}
-	if identityErr == nil {
-		resolution, err = s.resolveWorktreeRoot(ctx, canonicalRoot)
-		if err != nil {
+	if selection.projectID != nil {
+		binding, err := s.lookupProjectWorkspaceForIdentities(ctx, *selection.projectID, identities)
+		if err == nil {
+			return attachedWorkspacePath(binding), nil
+		}
+		if !errors.Is(err, serverapi.ErrWorkspaceNotRegistered) {
 			return ProjectWorkspacePathResolution{}, err
 		}
 	}
-	if !preferProject && resolution.Kind == ProjectWorkspacePathWorktree && resolution.Binding.ProjectID == projectID {
-		return resolution, nil
-	}
-	foreign := resolution.Kind == ProjectWorkspacePathWorktree
-	if preferProject || !foreign {
+	resolution := ProjectWorkspacePathResolution{Kind: ProjectWorkspacePathUnregistered, CanonicalRoot: identities[0]}
+	strict := selection.projectID != nil && !selection.preferProject
+	if !strict || selection.includeWorktree {
 		binding, err := lookupWorkspaceBindingForIdentities(ctx, s.queries, identities)
 		_, ambiguous := serverapi.AsWorkspaceBindingAmbiguous(err)
 		switch {
-		case err == nil && preferProject:
+		case err == nil && !strict:
 			return attachedWorkspacePath(binding), nil
-		case err == nil || (ambiguous && !preferProject):
-			foreign = true
+		case err == nil || (ambiguous && strict):
+			resolution.Kind = ProjectWorkspacePathOtherProject
 		case !errors.Is(err, sql.ErrNoRows):
 			return ProjectWorkspacePathResolution{}, err
 		}
 	}
-	if !preferProject && foreign {
-		return ProjectWorkspacePathResolution{Kind: ProjectWorkspacePathOtherProject, CanonicalRoot: canonicalRoot}, nil
+	if selection.includeWorktree && identityErr == nil {
+		worktree, err := s.resolveWorktreeRoot(ctx, resolution.CanonicalRoot)
+		if err != nil {
+			return ProjectWorkspacePathResolution{}, err
+		}
+		if worktree.Kind == ProjectWorkspacePathWorktree {
+			if !strict || worktree.Binding.ProjectID == *selection.projectID {
+				return worktree, nil
+			}
+			resolution.Kind = ProjectWorkspacePathOtherProject
+		}
 	}
-	if identityErr != nil {
+	if resolution.Kind == ProjectWorkspacePathUnregistered && identityErr != nil {
 		return ProjectWorkspacePathResolution{}, identityErr
 	}
 	return resolution, nil

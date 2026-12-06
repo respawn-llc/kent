@@ -318,18 +318,18 @@ func (s *Store) OpenRecordSnapshot(location session.RecordLocation) (session.Rec
 }
 
 func (s *Store) EnsureWorkspaceBinding(ctx context.Context, workspaceRoot string) (Binding, error) {
-	binding, err := s.lookupWorkspaceBinding(ctx, workspaceRoot)
-	if err == nil {
-		return binding, nil
+	resolution, err := s.resolveWorkspaceBindingPath(ctx, workspaceRoot, workspacePathSelection{})
+	if err != nil {
+		return Binding{}, err
 	}
-	if errors.Is(err, sql.ErrNoRows) {
+	if resolution.Kind == ProjectWorkspacePathUnregistered {
 		return Binding{}, serverapi.ErrWorkspaceNotRegistered
 	}
-	return Binding{}, err
+	return resolution.Binding, nil
 }
 
 func (s *Store) ResolveWorkspacePath(ctx context.Context, workspaceRoot string) (string, *Binding, error) {
-	resolution, err := s.resolveWorkspacePath(ctx, workspaceRoot)
+	resolution, err := s.resolveWorkspaceBindingPath(ctx, workspaceRoot, workspacePathSelection{includeWorktree: true})
 	if err != nil {
 		return "", nil, err
 	}
@@ -337,24 +337,6 @@ func (s *Store) ResolveWorkspacePath(ctx context.Context, workspaceRoot string) 
 		return resolution.CanonicalRoot, nil, nil
 	}
 	return resolution.CanonicalRoot, &resolution.Binding, nil
-}
-
-func (s *Store) resolveWorkspacePath(ctx context.Context, workspaceRoot string) (ProjectWorkspacePathResolution, error) {
-	if s == nil || s.queries == nil {
-		return ProjectWorkspacePathResolution{}, errors.New("metadata store is required")
-	}
-	identities, identityErr := workspacePathIdentities(workspaceRoot)
-	binding, err := lookupWorkspaceBindingForIdentities(ctx, s.queries, identities)
-	if err == nil {
-		return attachedWorkspacePath(binding), nil
-	}
-	if errors.Is(err, sql.ErrNoRows) {
-		if identityErr != nil {
-			return ProjectWorkspacePathResolution{}, identityErr
-		}
-		return s.resolveWorktreeRoot(ctx, identities[0])
-	}
-	return ProjectWorkspacePathResolution{}, err
 }
 
 func (s *Store) resolveWorktreeRoot(ctx context.Context, canonicalRoot string) (ProjectWorkspacePathResolution, error) {
@@ -415,12 +397,14 @@ func (s *Store) ResolveProjectWorkspaceSelector(ctx context.Context, projectID s
 		}
 		return binding, nil
 	}
-	identities, identityErr := workspacePathIdentities(*selector.WorkspaceRootValue())
-	binding, err := s.lookupProjectWorkspaceForIdentities(ctx, trimmedProjectID, identities)
-	if identityErr != nil && errors.Is(err, serverapi.ErrWorkspaceNotRegistered) {
-		return Binding{}, identityErr
+	resolution, err := s.resolveWorkspaceBindingPath(ctx, *selector.WorkspaceRootValue(), workspacePathSelection{projectID: &trimmedProjectID})
+	if err != nil {
+		return Binding{}, err
 	}
-	return binding, err
+	if resolution.Kind == ProjectWorkspacePathUnregistered {
+		return Binding{}, serverapi.ErrWorkspaceNotRegistered
+	}
+	return resolution.Binding, nil
 }
 
 func (s *Store) requireProject(ctx context.Context, projectID string) error {
@@ -820,12 +804,12 @@ func (s *Store) lookupWorkspaceBinding(ctx context.Context, workspaceRoot string
 }
 
 func lookupWorkspaceBindingWithQueries(ctx context.Context, q *sqlitegen.Queries, workspaceRoot string) (Binding, error) {
-	identities, identityErr := workspacePathIdentities(workspaceRoot)
-	binding, err := lookupWorkspaceBindingForIdentities(ctx, q, identities)
-	if identityErr != nil && errors.Is(err, sql.ErrNoRows) {
-		return Binding{}, identityErr
+	// Registration and persistence use the same root identity as the stored row.
+	canonicalRoot, err := config.CanonicalWorkspaceRoot(workspaceRoot)
+	if err != nil {
+		return Binding{}, err
 	}
-	return binding, err
+	return lookupWorkspaceBindingForIdentities(ctx, q, []string{canonicalRoot})
 }
 
 func lookupWorkspaceBindingForIdentities(ctx context.Context, q *sqlitegen.Queries, identities []string) (Binding, error) {
