@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -70,6 +72,52 @@ func TestTaskShowFromWorkspaceSharedByProjects(t *testing.T) {
 	stderr.Reset()
 	if code := projectSubcommand([]string{t.TempDir(), "--project", shortID}, &out, &stderr); code != 1 || out.Len() != 0 {
 		t.Fatalf("project with unattached path exited %d: output %q, diagnostics %s", code, &out, &stderr)
+	}
+}
+
+func TestTaskShowFullIDUsesImplicitProjectForNotice(t *testing.T) {
+	f := newWorktreeCommandFixture(t)
+	ctx := t.Context()
+	workflow, err := f.core.WorkflowClient().CreateAndLinkWorkflowToProject(ctx, &workflowpb.CreateAndLinkProjectRequest{
+		ProjectId: f.other.ProjectID, Name: "Review", DefaultPolicy: workflowpb.ProjectLinkDefaultMode_WORKFLOW_PROJECT_LINK_DEFAULT_MODE_ALWAYS.Enum(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := f.core.WorkflowClient().CreateWorkflowTask(ctx, &taskpb.CreateRequest{
+		ProjectId: f.other.ProjectID, WorkflowId: &workflow.Workflow.Id, Title: "Review",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name       string
+		root       string
+		wantNotice bool
+	}{
+		{name: "different Project", root: f.a.CanonicalRoot, wantNotice: true},
+		{name: "same Project", root: f.b.CanonicalRoot},
+		{name: "unregistered Workspace", root: t.TempDir()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(tc.root)
+			var out, stderr bytes.Buffer
+			if code := taskShowSubcommand([]string{created.Task.Id, "--json"}, &out, &stderr); code != 0 {
+				t.Fatalf("task show exited %d: %s", code, &stderr)
+			}
+			var detail taskShowOutput
+			if err := json.Unmarshal(out.Bytes(), &detail); err != nil || detail.Summary.ID != created.Task.Id {
+				t.Fatalf("task show returned %s (%v)", &out, err)
+			}
+			if tc.wantNotice {
+				if !slices.Contains(strings.Fields(stderr.String()), f.other.ProjectKey) {
+					t.Fatalf("task show notice did not name Project %q: %s", f.other.ProjectKey, &stderr)
+				}
+			} else if stderr.Len() != 0 {
+				t.Fatalf("unexpected task show notice: %s", &stderr)
+			}
+		})
 	}
 }
 

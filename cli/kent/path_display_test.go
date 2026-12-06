@@ -29,8 +29,32 @@ func TestProjectListPathDisplay(t *testing.T) {
 	if _, err := uuid.Parse(id); err != nil {
 		t.Fatalf("new Project ID %q is not a UUID: %v", id, err)
 	}
-	if !strings.Contains(out.String(), id[:8]) || !strings.Contains(out.String(), "./") {
-		t.Fatalf("project list omitted the readable project identifier or path: %s", &out)
+	prefixLen := 8
+	for id[:prefixLen] == fixture.other.ProjectID[:prefixLen] {
+		prefixLen++
+	}
+	wantPaths := map[string]string{
+		id[:prefixLen]:                      "./",
+		fixture.other.ProjectID[:prefixLen]: "~/" + filepath.Base(fixture.b.CanonicalRoot),
+	}
+	for _, row := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		label, path, ok := strings.Cut(row, "):")
+		open := strings.LastIndexByte(label, '(')
+		if !ok || open < 0 {
+			t.Fatalf("could not read Project selector and path from row %q", row)
+		}
+		selector := strings.TrimSpace(label[open+1:])
+		wantPath, ok := wantPaths[selector]
+		if !ok {
+			t.Fatalf("unexpected Project selector %q in row %q", selector, row)
+		}
+		if path = strings.TrimSpace(path); path != wantPath {
+			t.Fatalf("Project %q path = %q, want %q", selector, path, wantPath)
+		}
+		delete(wantPaths, selector)
+	}
+	if len(wantPaths) != 0 {
+		t.Fatalf("Project list omitted selectors and paths %v", wantPaths)
 	}
 	out.Reset()
 	if code := projectListSubcommand([]string{"--json"}, &out, &stderr); code != 0 {

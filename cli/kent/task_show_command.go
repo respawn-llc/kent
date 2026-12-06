@@ -135,10 +135,6 @@ func getWorkflowTaskForShow(
 	if err != nil {
 		return nil, nil, err
 	}
-	if selector.kind == workflowTaskSelectorTaskID && !explicitProject {
-		detail, err := getWorkflowTaskByID(ctx, workflows, selector.value)
-		return nil, detail, err
-	}
 	var requestedProjectID *string
 	if resolved, err := resolveProjectRef(ctx, cfg, projects, projectRef); err == nil {
 		requestedProjectID = &resolved

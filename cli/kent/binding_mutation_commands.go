@@ -68,9 +68,9 @@ func projectDefaultSubcommand(args []string, stdout io.Writer, stderr io.Writer)
 	if !ok {
 		return exitCode
 	}
-	return runBindingMutationCommand(arguments, stdout, stderr, func(ctx context.Context, remote *client.Remote, selector serverapi.ProjectWorkspaceSelector) (bindingMutationResult, error) {
+	return runBindingMutationCommand(arguments, stdout, stderr, func(ctx context.Context, remote *client.Remote, projectID string, selector serverapi.ProjectWorkspaceSelector) (bindingMutationResult, error) {
 		response, err := remote.SetDefaultWorkspace(ctx, &projectpb.SetDefaultWorkspaceRequest{
-			ProjectId: arguments.ProjectID,
+			ProjectId: projectID,
 			Workspace: projectWorkspaceSelectorToGenerated(selector),
 		})
 		if err != nil {
@@ -85,9 +85,9 @@ func detachSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	if !ok {
 		return exitCode
 	}
-	return runBindingMutationCommand(arguments, stdout, stderr, func(ctx context.Context, remote *client.Remote, selector serverapi.ProjectWorkspaceSelector) (bindingMutationResult, error) {
+	return runBindingMutationCommand(arguments, stdout, stderr, func(ctx context.Context, remote *client.Remote, projectID string, selector serverapi.ProjectWorkspaceSelector) (bindingMutationResult, error) {
 		response, err := remote.UnlinkWorkspaceFromProject(ctx, &projectpb.UnlinkWorkspaceRequest{
-			ProjectId: arguments.ProjectID,
+			ProjectId: projectID,
 			Workspace: projectWorkspaceSelectorToGenerated(selector),
 		})
 		if err != nil {
@@ -111,32 +111,31 @@ func runBindingMutationCommand(
 	arguments bindingMutationArguments,
 	stdout io.Writer,
 	stderr io.Writer,
-	mutate func(context.Context, *client.Remote, serverapi.ProjectWorkspaceSelector) (bindingMutationResult, error),
+	mutate func(context.Context, *client.Remote, string, serverapi.ProjectWorkspaceSelector) (bindingMutationResult, error),
 	defaultMutation bool,
 ) int {
 	cfg, remote, err := openBindingCommandRemote(context.Background(), ".")
 	if err != nil {
 		return writeBindingMutationFailure(stdout, stderr, arguments.JSON, err, arguments.ProjectID, defaultMutation)
 	}
-	resolved, err := resolveProjectID(context.Background(), remote, arguments.ProjectID)
+	projectID, err := resolveProjectID(context.Background(), remote, arguments.ProjectID)
 	if err != nil {
 		return writeBindingMutationFailure(stdout, stderr, arguments.JSON, closeCommandRemote(remote, "binding mutation", err), arguments.ProjectID, defaultMutation)
 	}
-	arguments.ProjectID = resolved
 	selector, err := bindingMutationSelector(cfg, arguments)
 	if err != nil {
-		return writeBindingMutationFailure(stdout, stderr, arguments.JSON, closeCommandRemote(remote, "binding mutation", err), arguments.ProjectID, defaultMutation)
+		return writeBindingMutationFailure(stdout, stderr, arguments.JSON, closeCommandRemote(remote, "binding mutation", err), projectID, defaultMutation)
 	}
 	rpcCtx, cancel := context.WithTimeout(context.Background(), bindingCommandRPCTimeout)
 	defer cancel()
-	result, mutationErr := mutate(rpcCtx, remote, selector)
+	result, mutationErr := mutate(rpcCtx, remote, projectID, selector)
 	if mutationErr != nil {
 		return writeBindingMutationFailure(
 			stdout,
 			stderr,
 			arguments.JSON,
 			closeCommandRemote(remote, "binding mutation", mutationErr),
-			arguments.ProjectID,
+			projectID,
 			defaultMutation,
 		)
 	}
@@ -147,7 +146,7 @@ func runBindingMutationCommand(
 		_, _ = fmt.Fprintf(stderr, "%v\n", cleanupErr)
 	}
 	if err := result.validate(); err != nil {
-		return writeBindingMutationFailure(stdout, stderr, arguments.JSON, err, arguments.ProjectID, defaultMutation)
+		return writeBindingMutationFailure(stdout, stderr, arguments.JSON, err, projectID, defaultMutation)
 	}
 	if arguments.JSON {
 		return writeBindingMutationEnvelope(stdout, stderr, bindingMutationEnvelope{

@@ -123,6 +123,34 @@ func TestBindingMutationArgumentsAndSelector(t *testing.T) {
 	}
 }
 
+func TestBindingMutationsAcceptProjectPrefix(t *testing.T) {
+	t.Run("detach", func(t *testing.T) {
+		f := newWorktreeCommandFixture(t)
+		var out, stderr bytes.Buffer
+		args := []string{"--project", f.other.ProjectID[:8], "--workspace", f.other.WorkspaceID}
+		if code := detachSubcommand(args, &out, &stderr); code != 0 || out.String() != f.other.WorkspaceID+"\n" {
+			t.Fatalf("detach exited %d: stdout=%q stderr=%s", code, &out, &stderr)
+		}
+	})
+	t.Run("project default", func(t *testing.T) {
+		f := newWorktreeCommandFixture(t)
+		var out, stderr bytes.Buffer
+		args := []string{"--project", f.other.ProjectID[:8], "--workspace", f.other.WorkspaceID, "--json"}
+		if code := projectDefaultSubcommand(args, &out, &stderr); code != 0 {
+			t.Fatalf("project default exited %d: stdout=%s stderr=%s", code, &out, &stderr)
+		}
+		var result bindingMutationEnvelope
+		if err := json.Unmarshal(out.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.Result == nil ||
+			result.Result.Project.GetProjectId() != f.other.ProjectID ||
+			result.Result.Project.GetPrimaryWorkspace().GetWorkspaceId() != f.other.WorkspaceID {
+			t.Fatalf("project default did not select the requested Workspace: %s", &out)
+		}
+	})
+}
+
 func TestBindingMutationResultValidation(t *testing.T) {
 	projectID, workspaceID := "project-1", "workspace-1"
 	project := validBindingMutationProject()
