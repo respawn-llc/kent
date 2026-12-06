@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"core/cli/tui/ongoing"
+	"core/cli/tui/transcriptrender"
 	"core/shared/client"
 	chatpb "core/shared/protoapi/gen/kent/api/chat"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
@@ -255,10 +256,12 @@ func TestDormantTranscriptReconnectReadsMainViewWithoutHydration(t *testing.T) {
 		name       string
 		loss       error
 		earlyReply bool
+		issued     bool
 	}{
 		{name: "resize only"},
 		{name: "connection loss reply before resize", loss: errors.Join(serverapi.ErrStreamFailed, io.EOF), earlyReply: true},
 		{name: "connection loss reply after resize", loss: errors.Join(serverapi.ErrStreamFailed, io.EOF)},
+		{name: "pump consumed original resize before UI handled loss", loss: io.EOF, issued: true},
 		{name: "stream gap before resize", loss: serverapi.ErrStreamGap},
 		{name: "stream unavailable before resize", loss: serverapi.ErrStreamUnavailable},
 	} {
@@ -296,7 +299,25 @@ func TestDormantTranscriptReconnectReadsMainViewWithoutHydration(t *testing.T) {
 					}
 				}
 			}
-			if scenario.loss != nil {
+			reason := ongoing.RehydrateReasonResize
+			cutover := ongoingTranscriptEvent{Kind: ongoingTranscriptEventCutover, Reason: &reason, Loss: scenario.loss}
+			if scenario.issued {
+				events := make(chan ongoingTranscriptEvent, 1)
+				requests := make(chan ongoing.RehydrateReason, 1)
+				m.requestOngoingOpen = func(request ongoing.RehydrateReason) { requests <- request }
+				go func() {
+					reopen, _, loss := pumpSessionTranscriptSubscription(t.Context(),
+						&scriptedTranscriptSubscription{err: scenario.loss}, events, requests, transcriptrender.MarkdownLinkLabelOnly)
+					events <- ongoingTranscriptEvent{Kind: ongoingTranscriptEventCutover, Reason: reopen, Loss: loss}
+				}()
+				loss := nextTranscriptEvent(t, events)
+				m.admitOngoingRehydration(reason)
+				cutover = nextTranscriptEvent(t, events)
+				_, lossRefresh = m.Update(loss)
+				if len(requests) != 0 {
+					t.Fatal("loss sent a second reopen request after the pump consumed the resize")
+				}
+			} else if scenario.loss != nil {
 				_, lossRefresh = m.Update(ongoingTranscriptEvent{Kind: ongoingTranscriptEventLoss, Err: scenario.loss})
 			}
 			if scenario.earlyReply {
@@ -304,8 +325,7 @@ func TestDormantTranscriptReconnectReadsMainViewWithoutHydration(t *testing.T) {
 				lossRefresh = nil
 			}
 			beforeCutover := output.String()
-			reason := ongoing.RehydrateReasonResize
-			_, refresh := m.Update(ongoingTranscriptEvent{Kind: ongoingTranscriptEventCutover, Reason: &reason, Loss: scenario.loss})
+			_, refresh := m.Update(cutover)
 			if output.String() != beforeCutover {
 				t.Fatalf("cutover changed Program Status before the Session refresh: %q", output.String())
 			}

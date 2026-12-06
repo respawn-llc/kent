@@ -23,14 +23,11 @@ func (m *uiModel) reduceRuntimeMessage(msg tea.Msg) uiFeatureUpdateResult {
 		m.layout().syncViewport()
 		return handledUIFeatureUpdate(m, m.batchWithNativeOngoingRepaint(cmd))
 	case runtimeMainViewRetryMsg:
-		if msg.token != m.runtimeMainViewToken {
+		if msg.token != m.runtimeMainViewToken || !m.runtimeDisconnectStatusVisible() {
 			return handledUIFeatureUpdate(m, nil)
 		}
 		if cmd := m.drainPendingRuntimeMainViewRefresh(); cmd != nil {
 			return handledUIFeatureUpdate(m, cmd)
-		}
-		if !m.runtimeDisconnectStatusVisible() {
-			return handledUIFeatureUpdate(m, nil)
 		}
 		return handledUIFeatureUpdate(m, m.requestRuntimeMainView(msg.request))
 	case detailTranscriptLoadMsg:

@@ -112,12 +112,7 @@ func (m *uiModel) handleOngoingTranscriptEvent(event ongoingTranscriptEvent) tea
 	case ongoingTranscriptEventLoss:
 		m.programStatus.resetObservation()
 		result = m.ongoingTranscript.HandleSubscriptionLoss()
-		entry := m.ongoingRehydration.reopen
-		if entry == nil || *entry == ongoingReopenHydrating {
-			entry = new(ongoingReopenRequested)
-		}
-		m.ongoingRehydration.reopen = nil
-		m.openOngoingRehydration(result.Reason, entry)
+		m.recoverOngoingRehydration(result.Reason)
 		result = ongoing.Result{}
 		if runtimeattach.IsRuntimeConnectionError(event.Err) {
 			m.observeRuntimeRequestResult(event.Err)
