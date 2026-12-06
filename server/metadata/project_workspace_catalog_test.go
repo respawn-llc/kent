@@ -36,6 +36,14 @@ func TestScopedWorkspacePathRetainsMissingWorkspaceOwnershipThroughAlias(t *test
 	if err != nil || result.Kind != ProjectWorkspacePathOtherProject || result.CanonicalRoot != binding.CanonicalRoot {
 		t.Fatalf("scoped missing Workspace = %+v, error = %v", result, err)
 	}
+	missingAlias := filepath.Join(alias, "attached-while-missing")
+	if _, err := store.AttachWorkspaceToProject(t.Context(), source.ProjectID, missingAlias); err != nil {
+		t.Fatal(err)
+	}
+	result, err = store.ResolveProjectWorkspacePath(t.Context(), other.ProjectID, missingAlias)
+	if err != nil || result.Kind != ProjectWorkspacePathOtherProject {
+		t.Fatalf("scoped Workspace attached while missing = %+v, error = %v", result, err)
+	}
 }
 
 func TestListProjectWorkspaceCatalogPageOrderingAndFormerLimit(t *testing.T) {

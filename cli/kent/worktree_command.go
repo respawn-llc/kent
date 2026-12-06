@@ -364,34 +364,32 @@ func resolveWorktreeTransitionWorkspace(ctx context.Context, remote *client.Remo
 	if !ok {
 		return nil, errors.New("session workspace binding is unavailable")
 	}
-	projectID := sessionBinding.ProjectID
+	request := &projectpb.ResolvePathRequest{
+		Path: path, ProjectSelection: &projectpb.ResolvePathRequest_PreferredProjectId{PreferredProjectId: sessionBinding.ProjectID},
+	}
 	if projectRef != nil {
-		projectID, err = resolveProjectID(ctx, remote, *projectRef)
+		projectID, err := resolveProjectID(ctx, remote, *projectRef)
 		if err != nil {
 			return nil, err
 		}
+		request.ProjectSelection = &projectpb.ResolvePathRequest_ProjectId{ProjectId: projectID}
 	}
-	resolved, err := lookupCLIProjectWorkspacePath(ctx, remote, projectID, path)
-	if err != nil {
-		return nil, err
-	}
-	workspace := resolved.GetBinding()
-	if workspace != nil && (projectRef != nil || resolved.CanonicalRoot == workspace.CanonicalRoot) {
-		return &worktreepb.TransitionWorkspace{WorkspaceId: workspace.WorkspaceId, WorkspaceRoot: workspace.CanonicalRoot}, nil
-	}
-	if projectRef != nil {
-		return nil, fmt.Errorf("workspace path %q is not attached to project %s", path, projectID)
-	}
-	binding, err := resolveWorkspaceBinding(ctx, remote, path)
+	rpcCtx, cancel := context.WithTimeout(ctx, bindingCommandRPCTimeout)
+	defer cancel()
+	resolved, err := remote.ResolveProjectPath(rpcCtx, request)
 	if err != nil {
 		return nil, presentWorkspaceAmbiguity(ctx, remote, err, rerunWithProject)
 	}
-	if workspace != nil {
-		return &worktreepb.TransitionWorkspace{WorkspaceId: workspace.WorkspaceId, WorkspaceRoot: workspace.CanonicalRoot}, nil
+	workspace := resolved.GetBinding()
+	if workspace == nil {
+		if projectRef != nil {
+			return nil, fmt.Errorf("workspace path %q is not attached to project %s", path, request.GetProjectId())
+		}
+		return nil, errWorkspaceNotRegistered
 	}
 	return &worktreepb.TransitionWorkspace{
-		WorkspaceId:   strings.TrimSpace(binding.WorkspaceID),
-		WorkspaceRoot: strings.TrimSpace(binding.CanonicalRoot),
+		WorkspaceId:   workspace.WorkspaceId,
+		WorkspaceRoot: workspace.CanonicalRoot,
 	}, nil
 }
 

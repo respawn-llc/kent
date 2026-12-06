@@ -41,7 +41,7 @@ func (s *Store) ResolveProjectWorkspacePath(
 	if err := s.requireProject(ctx, projectID); err != nil {
 		return ProjectWorkspacePathResolution{}, err
 	}
-	canonicalRoot, binding, err := s.resolveProjectWorkspaceRoot(ctx, projectID, workspaceRoot)
+	identities, binding, err := s.resolveProjectWorkspaceRoot(ctx, projectID, workspaceRoot)
 	if err == nil {
 		return ProjectWorkspacePathResolution{
 			Kind:          ProjectWorkspacePathWorkspace,
@@ -53,6 +53,7 @@ func (s *Store) ResolveProjectWorkspacePath(
 		return ProjectWorkspacePathResolution{}, err
 	}
 
+	canonicalRoot := identities[0]
 	resolution, err := s.resolveWorktreeRoot(ctx, canonicalRoot)
 	if err != nil {
 		return ProjectWorkspacePathResolution{}, err
@@ -61,13 +62,16 @@ func (s *Store) ResolveProjectWorkspacePath(
 		return resolution, nil
 	}
 	if resolution.Kind == ProjectWorkspacePathUnregistered {
-		bindings, err := s.queries.ListWorkspaceBindingsByCanonicalRoot(ctx, canonicalRoot)
-		if err != nil {
-			return ProjectWorkspacePathResolution{}, err
+		for _, root := range identities {
+			bindings, err := s.queries.ListWorkspaceBindingsByCanonicalRoot(ctx, root)
+			if err != nil {
+				return ProjectWorkspacePathResolution{}, err
+			}
+			if len(bindings) > 0 {
+				return ProjectWorkspacePathResolution{Kind: ProjectWorkspacePathOtherProject, CanonicalRoot: canonicalRoot}, nil
+			}
 		}
-		if len(bindings) == 0 {
-			return resolution, nil
-		}
+		return resolution, nil
 	}
 	return ProjectWorkspacePathResolution{Kind: ProjectWorkspacePathOtherProject, CanonicalRoot: canonicalRoot}, nil
 }

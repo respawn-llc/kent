@@ -500,10 +500,16 @@ message ResolveIDPrefixResult {
 
 message ResolvePathRequest {
   string path = 1 [(buf.validate.field).string.min_len = 1];
-  optional string project_id = 2 [
-    (buf.validate.field).string.uuid = true,
-    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
-  ];
+  oneof project_selection {
+    string project_id = 2 [
+      (buf.validate.field).string.uuid = true,
+      (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+    ];
+    string preferred_project_id = 3 [
+      (buf.validate.field).string.uuid = true,
+      (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+    ];
+  }
 }
 
 message ResolvePathSuccess {

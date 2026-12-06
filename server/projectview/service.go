@@ -167,12 +167,20 @@ func (s *Service) ResolveProjectPath(ctx context.Context, req *projectpb.Resolve
 }
 
 func (s *Service) resolveProjectPathBinding(ctx context.Context, req *projectpb.ResolvePathRequest) (string, *metadata.Binding, error) {
-	if req.ProjectId == nil {
+	projectID := req.GetProjectId()
+	preferred, preferProject := req.ProjectSelection.(*projectpb.ResolvePathRequest_PreferredProjectId)
+	if req.ProjectSelection == nil {
 		return s.metadata.ResolveWorkspacePath(ctx, req.Path)
 	}
-	resolution, err := s.metadata.ResolveProjectWorkspacePath(ctx, *req.ProjectId, req.Path)
+	if preferProject {
+		projectID = preferred.PreferredProjectId
+	}
+	resolution, err := s.metadata.ResolveProjectWorkspacePath(ctx, projectID, req.Path)
 	if err != nil {
 		return "", nil, err
+	}
+	if preferProject && resolution.Kind != metadata.ProjectWorkspacePathWorkspace {
+		return s.metadata.ResolveWorkspacePath(ctx, req.Path)
 	}
 	switch resolution.Kind {
 	case metadata.ProjectWorkspacePathUnregistered, metadata.ProjectWorkspacePathOtherProject:

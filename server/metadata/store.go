@@ -436,7 +436,9 @@ func (s *Store) requireProject(ctx context.Context, projectID string) error {
 	return nil
 }
 
-func (s *Store) resolveProjectWorkspaceRoot(ctx context.Context, projectID, workspaceRoot string) (string, Binding, error) {
+// On a lookup miss, identities contains the canonical root followed by any
+// alternate identity eligible for a missing path.
+func (s *Store) resolveProjectWorkspaceRoot(ctx context.Context, projectID, workspaceRoot string) ([]string, Binding, error) {
 	absoluteRoot, absErr := filepath.Abs(filepath.Clean(workspaceRoot))
 	lookupByRoot := func(root string) (Binding, error) {
 		binding, err := s.lookupProjectWorkspaceBinding(ctx, projectID, root)
@@ -454,45 +456,47 @@ func (s *Store) resolveProjectWorkspaceRoot(ctx context.Context, projectID, work
 	canonicalRoot, canonicalErr := canonicalFilesystemPath(workspaceRoot)
 	if canonicalErr != nil {
 		if absErr != nil {
-			return "", Binding{}, serverapi.WorkspacePathIdentityError{WorkspaceRoot: workspaceRoot, Cause: absErr}
+			return nil, Binding{}, serverapi.WorkspacePathIdentityError{WorkspaceRoot: workspaceRoot, Cause: absErr}
 		}
 		_, statErr := os.Stat(absoluteRoot)
 		if errors.Is(statErr, os.ErrNotExist) {
 			info, lstatErr := os.Lstat(absoluteRoot)
 			if lstatErr == nil && info.Mode()&os.ModeSymlink != 0 {
-				return "", Binding{}, serverapi.WorkspacePathIdentityError{WorkspaceRoot: workspaceRoot, Cause: canonicalErr}
+				return nil, Binding{}, serverapi.WorkspacePathIdentityError{WorkspaceRoot: workspaceRoot, Cause: canonicalErr}
 			}
 			if lstatErr != nil && !errors.Is(lstatErr, os.ErrNotExist) {
-				return "", Binding{}, serverapi.WorkspacePathIdentityError{WorkspaceRoot: workspaceRoot, Cause: lstatErr}
+				return nil, Binding{}, serverapi.WorkspacePathIdentityError{WorkspaceRoot: workspaceRoot, Cause: lstatErr}
 			}
 		} else if statErr == nil {
-			return "", Binding{}, serverapi.WorkspacePathIdentityError{WorkspaceRoot: workspaceRoot, Cause: canonicalErr}
+			return nil, Binding{}, serverapi.WorkspacePathIdentityError{WorkspaceRoot: workspaceRoot, Cause: canonicalErr}
 		}
 		if binding, err := lookupByRoot(filepath.Clean(absoluteRoot)); err == nil {
-			return binding.CanonicalRoot, binding, nil
+			return nil, binding, nil
 		} else if !errors.Is(err, serverapi.ErrWorkspaceNotRegistered) {
-			return "", Binding{}, err
+			return nil, Binding{}, err
 		}
-		return "", Binding{}, serverapi.WorkspacePathIdentityError{WorkspaceRoot: workspaceRoot, Cause: canonicalErr}
+		return nil, Binding{}, serverapi.WorkspacePathIdentityError{WorkspaceRoot: workspaceRoot, Cause: canonicalErr}
 	}
 	binding, err := lookupByRoot(canonicalRoot)
 	if err == nil {
-		return canonicalRoot, binding, nil
+		return nil, binding, nil
 	}
 	if !errors.Is(err, serverapi.ErrWorkspaceNotRegistered) {
-		return "", Binding{}, err
+		return nil, Binding{}, err
 	}
 	// Bindings persisted with a lexical missing-path identity remain
 	// detachable, but only consider that fallback when the selected path is
 	// actually absent so a replaced symlink cannot revive a stale binding.
-	if _, statErr := os.Stat(absoluteRoot); errors.Is(statErr, os.ErrNotExist) {
-		if binding, lexicalErr := lookupByRoot(filepath.Clean(absoluteRoot)); lexicalErr == nil {
-			return binding.CanonicalRoot, binding, nil
+	identities := []string{canonicalRoot}
+	if _, statErr := os.Stat(absoluteRoot); errors.Is(statErr, os.ErrNotExist) && absoluteRoot != canonicalRoot {
+		if binding, lexicalErr := lookupByRoot(absoluteRoot); lexicalErr == nil {
+			return nil, binding, nil
 		} else if !errors.Is(lexicalErr, serverapi.ErrWorkspaceNotRegistered) {
-			return "", Binding{}, lexicalErr
+			return nil, Binding{}, lexicalErr
 		}
+		identities = append(identities, absoluteRoot)
 	}
-	return canonicalRoot, Binding{}, err
+	return identities, Binding{}, err
 }
 
 func (s *Store) GetWorkspaceByID(ctx context.Context, workspaceID string) (sqlitegen.Workspace, error) {

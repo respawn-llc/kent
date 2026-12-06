@@ -882,6 +882,23 @@ func TestMetadataServiceResolveProjectPathMapsRegisteredWorktreeRootToProject(t 
 	if err != nil || exact.Result != projectpb.ProjectWorkspaceGetResult_PROJECT_WORKSPACE_GET_RESULT_NOT_ATTACHED || exact.Workspace != nil {
 		t.Fatalf("exact lookup of unrecorded Workspace alias = %+v, error = %v", exact, err)
 	}
+	other, err := store.RegisterWorkspaceBinding(t.Context(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	attached, err := store.AttachWorkspaceToProject(t.Context(), other.ProjectID, worktreeRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, err = svc.ResolveProjectPath(t.Context(), &projectpb.ResolvePathRequest{
+		Path: worktreeRoot,
+		ProjectSelection: &projectpb.ResolvePathRequest_PreferredProjectId{
+			PreferredProjectId: binding.ProjectID,
+		},
+	})
+	if err != nil || resolved.GetBinding().GetWorkspaceId() != attached.WorkspaceID {
+		t.Fatalf("preferred lookup with a unique attached Workspace = %+v, error = %v", resolved, err)
+	}
 }
 
 func TestMetadataServicePlansInteractiveLocalUnboundWorkspace(t *testing.T) {

@@ -1503,11 +1503,10 @@ func resolveWorkflowSourceWorkspaceID(ctx context.Context, cfg config.Connection
 		if err != nil {
 			return "", err
 		}
-		resolved, err := lookupCLIProjectWorkspacePath(ctx, remote, projectID, abs)
+		workspace, err := lookupCLIProjectWorkspacePath(ctx, remote, projectID, abs)
 		if err != nil {
 			return "", err
 		}
-		workspace := resolved.GetBinding()
 		if workspace == nil {
 			return "", fmt.Errorf("workspace %q is not attached to the task's project; use `kent project workspaces --project %s` to see attached workspaces", abs, projectID)
 		}

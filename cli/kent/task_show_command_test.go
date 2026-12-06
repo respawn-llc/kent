@@ -66,6 +66,11 @@ func TestTaskShowFromWorkspaceSharedByProjects(t *testing.T) {
 	if code := projectSubcommand([]string{f.a.CanonicalRoot, "--project", shortID}, &out, &stderr); code != 0 || out.String() != f.a.ProjectID+"\n" {
 		t.Fatalf("project --project %s exited %d: output %q, diagnostics %s", shortID, code, &out, &stderr)
 	}
+	out.Reset()
+	stderr.Reset()
+	if code := projectSubcommand([]string{t.TempDir(), "--project", shortID}, &out, &stderr); code != 1 || out.Len() != 0 {
+		t.Fatalf("project with unattached path exited %d: output %q, diagnostics %s", code, &out, &stderr)
+	}
 }
 
 func TestTaskImportReportsProjectChoicesForSharedWorkspace(t *testing.T) {

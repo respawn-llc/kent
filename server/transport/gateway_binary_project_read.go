@@ -67,6 +67,9 @@ func binaryProjectResolvePathFailure(request *projectpb.ResolvePathRequest, err 
 	if ambiguous, ok := serverapi.AsWorkspaceBindingAmbiguous(err); ok {
 		return protoapi.WorkspaceBindingAmbiguousToProto(ambiguous)
 	}
+	if preferred, ok := request.ProjectSelection.(*projectpb.ResolvePathRequest_PreferredProjectId); ok {
+		return projectNotFoundFailure(preferred.PreferredProjectId, err)
+	}
 	return projectRequestNotFoundFailure(request, err)
 }
 

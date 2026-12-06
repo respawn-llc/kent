@@ -63,7 +63,9 @@ func TestScopedProjectPathReportsMissingProject(t *testing.T) {
 	method := projectpb.File_kent_api_project_project_proto.Services().ByName("ProjectCatalogService").Methods().ByName("ResolvePath")
 	missingID := uuid.NewString()
 	var result projectpb.ResolvePathResult
-	callGatewayDescriptor(t, conn, "missing-scoped-project", method, &projectpb.ResolvePathRequest{Path: t.TempDir(), ProjectId: &missingID}, &result)
+	callGatewayDescriptor(t, conn, "missing-scoped-project", method, &projectpb.ResolvePathRequest{
+		Path: t.TempDir(), ProjectSelection: &projectpb.ResolvePathRequest_ProjectId{ProjectId: missingID},
+	}, &result)
 	if got := result.GetError().GetProjectNotFound().GetProjectId(); got != missingID {
 		t.Fatalf("missing Project %q returned %v", missingID, &result)
 	}
