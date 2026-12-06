@@ -2,7 +2,6 @@ package taskimport
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -50,15 +49,29 @@ func resolveRepository(ctx context.Context, store *metadata.Store, git *worktree
 	return parseRepository(candidates[0].Owner + "/" + candidates[0].Name)
 }
 
-func bindingAtAncestor(ctx context.Context, store *metadata.Store, path string) (*metadata.Binding, error) {
+func projectAtWorkspacePath(ctx context.Context, store *metadata.Store, path string) (*string, error) {
+	_, binding, err := store.ResolveWorkspacePath(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	if binding == nil {
+		return nil, nil
+	}
+	return &binding.ProjectID, nil
+}
+
+func projectAtAncestor(ctx context.Context, store *metadata.Store, path string) (string, error) {
 	for {
-		_, binding, err := store.ResolveWorkspacePath(ctx, path)
-		if err != nil || binding != nil {
-			return binding, err
+		id, err := projectAtWorkspacePath(ctx, store, path)
+		if err != nil {
+			return "", err
+		}
+		if id != nil {
+			return *id, nil
 		}
 		parent := filepath.Dir(path)
 		if parent == path {
-			return nil, serverapi.ErrWorkspaceNotRegistered
+			return "", serverapi.ErrWorkspaceNotRegistered
 		}
 		path = parent
 	}
@@ -81,37 +94,26 @@ func resolveDestination(ctx context.Context, store *metadata.Store, request *tas
 	}
 	if request.Project != nil {
 		value := strings.TrimSpace(*request.Project)
-		pathExists := func() bool {
-			_, err := os.Stat(filepath.Join(request.Cwd, value))
-			return err == nil
+		path := value
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(request.Cwd, path)
 		}
-		kind := protoapi.ClassifyProjectSelector(value, pathExists)
-		if kind == protoapi.ProjectSelectorKey {
-			id, err := store.ResolveProjectKey(ctx, value)
-			var missing serverapi.ProjectKeyNotFoundError
-			if !errors.As(err, &missing) || !pathExists() {
-				return id, err
-			}
-			kind = protoapi.ProjectSelectorPath
-		}
-		if kind == protoapi.ProjectSelectorPath {
-			if !filepath.IsAbs(value) {
-				value = filepath.Join(request.Cwd, value)
-			}
-			binding, err := bindingAtAncestor(ctx, store, filepath.Clean(value))
-			if err != nil {
-				return "", err
-			}
-			return binding.ProjectID, nil
-		}
-		project, err := store.GetProjectHomeSummary(ctx, value)
-		return project.ProjectID, err
+		path = filepath.Clean(path)
+		return protoapi.ResolveProjectSelector(value,
+			func() bool {
+				_, err := os.Stat(path)
+				return err == nil
+			},
+			func() (string, error) {
+				project, err := store.GetProjectHomeSummary(ctx, value)
+				return project.ProjectID, err
+			},
+			func() (string, error) { return store.ResolveProjectKey(ctx, value) },
+			func() (string, error) { return projectAtAncestor(ctx, store, path) },
+			func() (*string, error) { return projectAtWorkspacePath(ctx, store, path) },
+		)
 	}
-	binding, err := bindingAtAncestor(ctx, store, request.Cwd)
-	if err != nil {
-		return "", err
-	}
-	return binding.ProjectID, nil
+	return projectAtAncestor(ctx, store, request.Cwd)
 }
 
 func resolveSourceWorkspace(ctx context.Context, store *metadata.Store, request *taskimportpb.Request, projectID string) (*string, error) {

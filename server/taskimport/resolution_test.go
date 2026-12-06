@@ -86,6 +86,58 @@ func TestDestinationUsesBareUppercaseWorkspacePathWhenProjectKeyIsAbsent(t *test
 	}
 }
 
+func TestMissingProjectKeyDoesNotSelectAnAncestorOfABarePath(t *testing.T) {
+	store := testsetup.OpenStore(t, t.TempDir())
+	cwd := t.TempDir()
+	const name = "CHECKOUT"
+	binding, err := store.CreateProjectForWorkspaceWithKey(t.Context(), cwd, "Import", "IMP")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(cwd, name), 0700); err != nil {
+		t.Fatal(err)
+	}
+	request := &taskimportpb.Request{Cwd: cwd, Project: proto.String(name)}
+	_, err = resolveDestination(t.Context(), store, request)
+	var missing serverapi.ProjectKeyNotFoundError
+	if !errors.As(err, &missing) || missing.ProjectKey != name {
+		t.Fatalf("bare selector returned %v, want missing Project key %q", err, name)
+	}
+
+	request.Project = proto.String("." + string(filepath.Separator) + name)
+	destination, err := resolveDestination(t.Context(), store, request)
+	if err != nil || destination != binding.ProjectID {
+		t.Fatalf("explicit Workspace path resolved to %q with error %v, want %q", destination, err, binding.ProjectID)
+	}
+}
+
+func TestMissingProjectKeyReportsAmbiguousExactWorkspace(t *testing.T) {
+	store := testsetup.OpenStore(t, t.TempDir())
+	cwd := t.TempDir()
+	const name = "SHARED"
+	root := filepath.Join(cwd, name)
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CreateProjectForWorkspaceWithKey(t.Context(), root, "One", "ONE"); err != nil {
+		t.Fatal(err)
+	}
+	second, err := store.CreateProjectForWorkspaceWithKey(t.Context(), t.TempDir(), "Two", "TWO")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AttachWorkspaceToProject(t.Context(), second.ProjectID, root); err != nil {
+		t.Fatal(err)
+	}
+	_, err = resolveDestination(t.Context(), store, &taskimportpb.Request{
+		Cwd: cwd, Project: proto.String(name),
+	})
+	var ambiguous serverapi.WorkspaceBindingAmbiguousError
+	if !errors.As(err, &ambiguous) || len(ambiguous.ProjectIDs) != 2 {
+		t.Fatalf("shared Workspace returned %v, want two candidate Projects", err)
+	}
+}
+
 func TestRepositorySelection(t *testing.T) {
 	store := testsetup.OpenStore(t, t.TempDir())
 	main := t.TempDir()
