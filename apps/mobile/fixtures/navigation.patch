@@ -7,12 +7,12 @@ diff --git a/apps/mobile/shared/src/commonMain/kotlin/sh/kent/mobile/Destination
 -    Kent(false), Settings(true);
 +    Kent(false), Settings(true), SettingsB(true), Full(false);
  
-     fun create(context: ComponentContext, graph: AppGraph): DestinationChild {
+     fun create(context: ComponentContext, graph: AppGraph, probe: ConnectionProbe): DestinationChild {
          val entry = NavigationComponent(context)
 @@ -17,3 +17,3 @@
              Kent -> DestinationChild.Kent(entry)
--            Settings -> DestinationChild.Settings(entry, entry.container(graph.settings::create))
-+            Settings, SettingsB, Full -> DestinationChild.Settings(entry, entry.container(graph.settings::create))
+-            Settings -> DestinationChild.Settings(entry, entry.container(graph.settings::create, probe))
++            Settings, SettingsB, Full -> DestinationChild.Settings(entry, entry.container(graph.settings::create, probe))
          }
 diff --git a/apps/mobile/shared/src/commonMain/kotlin/sh/kent/mobile/App.kt b/apps/mobile/shared/src/commonMain/kotlin/sh/kent/mobile/App.kt
 --- a/apps/mobile/shared/src/commonMain/kotlin/sh/kent/mobile/App.kt

@@ -4,16 +4,17 @@ import com.arkivanov.decompose.ComponentContext
 import kotlinx.serialization.Serializable
 import sh.kent.mobile.navigation.NavigationComponent
 import sh.kent.mobile.settings.SettingsContainer
+import sh.kent.mobile.domain.ConnectionProbe
 
 @Serializable
 internal enum class Destination(val paneEligible: Boolean) {
     Kent(false), Settings(true);
 
-    fun create(context: ComponentContext, graph: AppGraph): DestinationChild {
+    fun create(context: ComponentContext, graph: AppGraph, probe: ConnectionProbe): DestinationChild {
         val entry = NavigationComponent(context)
         return when (this) {
             Kent -> DestinationChild.Kent(entry)
-            Settings -> DestinationChild.Settings(entry, entry.container(graph.settings::create))
+            Settings -> DestinationChild.Settings(entry, entry.container(graph.settings::create, probe))
         }
     }
 }
