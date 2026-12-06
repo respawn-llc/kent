@@ -25,12 +25,19 @@ export type Segment = Pick<
 >;
 export type ResidentSegments = readonly Segment[];
 export type TranscriptDirection = "older" | "newer";
-/** Reducer-owned edge admission, independent of the physical request and resident membership. */
-export type TranscriptPageRequest = Readonly<{
-  admission: symbol;
-  direction: TranscriptDirection;
-  cursor: number;
-}>;
+/** Reducer-owned bounded read admission, independent of physical request and resident membership. */
+export type TranscriptPageRequest =
+  | Readonly<{ admission: symbol; kind: "edge"; direction: TranscriptDirection; cursor: number }>
+  | Readonly<{ admission: symbol; kind: "latest" }>;
+export type EdgePageRequest = Extract<TranscriptPageRequest, { kind: "edge" }>;
+export type LatestPageRequest = Extract<TranscriptPageRequest, { kind: "latest" }>;
+export type TranscriptPageOutcome =
+  | Readonly<{
+      kind: "page-success";
+      request: TranscriptPageRequest;
+      page: ChatTranscriptPage;
+    }>
+  | Readonly<{ kind: "page-failure"; request: TranscriptPageRequest; error: Error }>;
 export type TranscriptWindowInput =
   | Readonly<{ kind: "committed-row"; row: CommittedRow }>
   | Readonly<{ kind: "live-fact"; fact: TranscriptLiveFact }>
@@ -51,13 +58,8 @@ export type TranscriptWindowInput =
   // Direction is the latest deliberate travel direction. Only a new deliberate edge visit emits this
   // input, never layout or a settled request. Visits during a pending read are consumed, not queued.
   | Readonly<{ kind: "edge-visit"; direction: TranscriptDirection; older: boolean; newer: boolean }>
-  | Readonly<{ kind: "page-success"; request: TranscriptPageRequest; page: ChatTranscriptPage }>
-  | Readonly<{ kind: "page-failure"; request: TranscriptPageRequest; error: Error }>
-  | Readonly<{ kind: "jump-to-latest-start"; permit: symbol }>
-  | Readonly<{ kind: "jump-to-latest-success"; permit: symbol; page: ChatTranscriptPage }>
-  | Readonly<{ kind: "jump-to-latest-failure"; permit: symbol }>
-  // The external request owner has already admitted this bounded tail.
-  | Readonly<{ kind: "replace-window"; page: ChatTranscriptPage }>
+  | TranscriptPageOutcome
+  | Readonly<{ kind: "jump-to-latest-start" }>
   | Readonly<{ kind: "observation-loss" }>
   | Readonly<{ kind: "opening-retry" }>
   | Readonly<{ kind: "retry"; direction: TranscriptDirection }>
@@ -70,6 +72,7 @@ export type TranscriptWindowSnapshot = Readonly<{
   canTrimHistory?: boolean;
   showsLive: boolean;
   thinkingStatus: ThinkingStatusPresentation | null;
+  jumpPending: boolean;
   items: readonly TranscriptRenderItem[];
   activeAssistants: readonly Extract<TranscriptProvisionalItem, { kind: "assistant" }>[];
   older: TranscriptBoundary;
@@ -84,6 +87,8 @@ export type TranscriptWindowEffect =
   | Readonly<{ kind: "compaction-appended" }>
   | Readonly<{ kind: "scratch-rehydration" }>
   | Readonly<{ kind: "page-request"; request: TranscriptPageRequest }>
+  | Readonly<{ kind: "jump-settled"; outcome: "ready" }>
+  | Readonly<{ kind: "jump-settled"; outcome: "failed"; error: Error }>
   | Readonly<{ kind: "opening-page-request"; permit: symbol }>
   | Readonly<{ kind: "opening-failed"; error: Error }>;
 export type TranscriptWindowResult =

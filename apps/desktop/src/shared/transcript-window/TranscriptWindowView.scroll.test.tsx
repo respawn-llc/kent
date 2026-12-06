@@ -706,7 +706,21 @@ it("retains the live renderer across historical page eviction without showing it
     });
     renderSnapshot();
     expect(bubble).toHaveTextContent("Live response!");
-    window.dispatch({ kind: "replace-window", page: page([row(399)], 300) });
+    window.dispatch({
+      kind: "initial-hydration",
+      hydration: {
+        ...hydration([row(399)]),
+        ActiveAssistants: [
+          {
+            StepID: "step",
+            StreamID: "stream",
+            Phase: "commentary",
+            Text: "Live response!",
+            SourceState: "streaming",
+          },
+        ],
+      },
+    });
     renderSnapshot();
     expect(screen.getByTestId("live-response")).toBe(bubble);
     expect(bubble).toBeVisible();

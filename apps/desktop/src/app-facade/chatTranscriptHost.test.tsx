@@ -210,6 +210,43 @@ it("does not wait for an adjacent read and ignores that read after Jump replaces
   view.owner.dispose();
 });
 
+it("keeps an admitted history page when it settles before a failed Jump", async () => {
+  const view = await history();
+  const adjacent = deferred<ChatTranscriptPage>();
+  const latest = deferred<ChatTranscriptPage>();
+  view.fixture.getTranscriptPage.mockReturnValueOnce(adjacent.promise).mockReturnValueOnce(latest.promise);
+  const onReady = vi.fn();
+  const onError = vi.fn();
+
+  view.owner.transcript.dispatch({ kind: "edge-visit", direction: "older", older: true, newer: false });
+  view.owner.transcript.jump({ onReady, onError });
+  expect(view.owner.snapshot.jumpPending).toBe(true);
+
+  await act(async () => {
+    adjacent.resolve(page([row(5)], null, 100));
+  });
+  await waitFor(() => {
+    expect(
+      view.owner.snapshot.transcript.items.flatMap((item) =>
+        "row" in item ? [item.row.Locator.event_sequence] : [],
+      ),
+    ).toEqual([5, 10, 20]);
+  });
+
+  await act(async () => {
+    latest.reject(new Error("Latest page unavailable"));
+  });
+  expect(view.owner.snapshot.jumpPending).toBe(false);
+  expect(onReady).not.toHaveBeenCalled();
+  expect(onError).toHaveBeenCalledTimes(1);
+  expect(
+    view.owner.snapshot.transcript.items.flatMap((item) =>
+      "row" in item ? [item.row.Locator.event_sequence] : [],
+    ),
+  ).toEqual([5, 10, 20]);
+  view.owner.dispose();
+});
+
 it("ends local Jump feedback on departure", async () => {
   const view = await history();
   view.jump();

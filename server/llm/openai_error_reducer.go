@@ -563,7 +563,7 @@ func decodeResponsesErrorCode(raw json.RawMessage) *ProviderErrorCode {
 	}
 	switch code := value.(type) {
 	case string:
-		return &ProviderErrorCode{Kind: ProviderErrorCodeKindString, Text: strings.TrimSpace(code)}
+		return responsesErrorCodeFromString(code)
 	case json.Number:
 		return &ProviderErrorCode{Kind: ProviderErrorCodeKindNumber, Text: code.String()}
 	default:

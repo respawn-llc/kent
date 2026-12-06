@@ -487,7 +487,8 @@ describe("TranscriptWindowView", () => {
       older: true,
       newer: false,
     }).effects[0];
-    if (request?.kind !== "page-request") throw new Error("Expected older page request.");
+    if (request?.kind !== "page-request" || request.request.kind !== "edge")
+      throw new Error("Expected older page request.");
     const onInput = vi.fn();
     const boundaryErrorMessage = vi.fn(() => "Localized history failure");
 

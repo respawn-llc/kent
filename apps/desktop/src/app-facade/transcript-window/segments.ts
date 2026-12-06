@@ -2,7 +2,7 @@ import { ContractError } from "@/api";
 import { replaceEqualDeep } from "@tanstack/react-query";
 
 import { committedItem, locatorKey } from "./renderSlots";
-import type { CommittedRow, ResidentSegments, Segment, TranscriptPageRequest } from "./types";
+import type { CommittedRow, EdgePageRequest, ResidentSegments, Segment } from "./types";
 
 export function compareRows(left: CommittedRow, right: CommittedRow): number {
   return (
@@ -29,7 +29,7 @@ export function validateTail(segment: Segment): void {
   }
 }
 
-export function validateAdjacent(segment: Segment, request: TranscriptPageRequest): void {
+export function validateAdjacent(segment: Segment, request: EdgePageRequest): void {
   validateSegment(segment);
   const adjacent =
     request.direction === "older"
@@ -118,6 +118,16 @@ export function mergeRows(
     if (order >= 0) rightIndex++;
   }
   return rows;
+}
+
+/** A live row preceding the page's oldest locator belongs to an earlier page boundary. */
+export function rowsWithinLatestPage(
+  segment: Segment,
+  rows: readonly CommittedRow[],
+): readonly CommittedRow[] {
+  const first = segment.entries[0];
+  if (first === undefined) return [];
+  return rows.filter((row) => compareRows(row, first) >= 0);
 }
 
 export function rowBatch(entries: readonly CommittedRow[]): Segment {

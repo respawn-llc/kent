@@ -295,38 +295,46 @@ func TestOpenAIOverloadRequiresTheDocumentedStructuredCode(t *testing.T) {
 }
 
 func TestEmptyNestedResponsesErrorsPreserveTopLevelDiagnostics(t *testing.T) {
-	t.Run("HTTP overload", func(t *testing.T) {
-		err := newResponsesRequestErrorMapper("openai").Map(
-			nil,
-			&http.Response{
-				StatusCode: http.StatusServiceUnavailable,
-				Body: io.NopCloser(strings.NewReader(
-					`{"error":{"code":"server_is_overloaded","message":"busy"},"response":{"error":{}}}`,
-				)),
-			},
-			"OpenAI request failed",
-		)
-		var providerErr *ProviderAPIError
-		if !errors.As(err, &providerErr) || providerErr.Code != UnifiedErrorCodeProviderOverload {
-			t.Fatalf("provider error = %v, want confirmed overload preserved", err)
-		}
-	})
+	for _, nested := range []struct {
+		name  string
+		value string
+	}{
+		{name: "empty object", value: `{}`},
+		{name: "blank code", value: `{"code":" "}`},
+	} {
+		t.Run("HTTP overload/"+nested.name, func(t *testing.T) {
+			err := newResponsesRequestErrorMapper("openai").Map(
+				nil,
+				&http.Response{
+					StatusCode: http.StatusServiceUnavailable,
+					Body: io.NopCloser(strings.NewReader(
+						`{"error":{"code":"server_is_overloaded","message":"busy"},"response":{"error":` + nested.value + `}}`,
+					)),
+				},
+				"OpenAI request failed",
+			)
+			var providerErr *ProviderAPIError
+			if !errors.As(err, &providerErr) || providerErr.Code != UnifiedErrorCodeProviderOverload {
+				t.Fatalf("provider error = %v, want confirmed overload preserved", err)
+			}
+		})
 
-	t.Run("Codex quota", func(t *testing.T) {
-		reducer, err := providerErrorReducerForID("chatgpt-codex")
-		if err != nil {
-			t.Fatalf("get provider error reducer: %v", err)
-		}
-		providerErr, ok := reducer.Reduce(
-			&ssestream.StreamError{Event: ssestream.Event{Type: "error", Data: []byte(
-				`{"type":"error","code":"insufficient_quota","message":"quota exhausted","error":{}}`,
-			)}},
-			nil,
-		)
-		if !ok || providerErr.Code != UnifiedErrorCodeUsageExhausted {
-			t.Fatalf("provider error = %+v, want confirmed quota preserved", providerErr)
-		}
-	})
+		t.Run("Codex quota/"+nested.name, func(t *testing.T) {
+			reducer, err := providerErrorReducerForID("chatgpt-codex")
+			if err != nil {
+				t.Fatalf("get provider error reducer: %v", err)
+			}
+			providerErr, ok := reducer.Reduce(
+				&ssestream.StreamError{Event: ssestream.Event{Type: "error", Data: []byte(
+					`{"type":"error","code":"insufficient_quota","message":"quota exhausted","error":` + nested.value + `}`,
+				)}},
+				nil,
+			)
+			if !ok || providerErr.Code != UnifiedErrorCodeUsageExhausted {
+				t.Fatalf("provider error = %+v, want confirmed quota preserved", providerErr)
+			}
+		})
+	}
 }
 
 func TestGrokCLIProxyNormalizesExplicitRetryVetoOnConfirmedHTTPOverload(t *testing.T) {

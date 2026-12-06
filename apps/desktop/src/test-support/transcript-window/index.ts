@@ -36,9 +36,13 @@ export function page(
   };
 }
 
-export function visit(window: TranscriptWindow, direction: "older" | "newer"): TranscriptPageRequest {
+export function visit(
+  window: TranscriptWindow,
+  direction: "older" | "newer",
+): Extract<TranscriptPageRequest, { kind: "edge" }> {
   const effect = window.dispatch({ kind: "edge-visit", direction, older: true, newer: true }).effects[0];
-  if (effect?.kind !== "page-request") throw new Error("Expected a page request.");
+  if (effect?.kind !== "page-request" || effect.request.kind !== "edge")
+    throw new Error("Expected an edge page request.");
   return effect.request;
 }
 

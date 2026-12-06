@@ -373,18 +373,64 @@ describe("transcript live membership and compaction", () => {
       rows: [row(10), row(20)],
     });
     expect(window.snapshot.showsLive).toBe(false);
-    const permit = Symbol("jump to latest");
-    window.dispatch({ kind: "jump-to-latest-start", permit });
+    const start = window.dispatch({ kind: "jump-to-latest-start" });
+    const request = start.effects[0];
+    if (request?.kind !== "page-request" || request.request.kind !== "latest")
+      throw new Error("Expected latest-page request.");
     window.dispatch({ kind: "committed-row", row: row(50) });
     expect(sequences(window)).toEqual([10, 20]);
 
     window.dispatch({
-      kind: "jump-to-latest-success",
-      permit,
+      kind: "page-success",
+      request: request.request,
       page: page([row(40)], 400),
     });
 
     expect(sequences(window)).toEqual([40, 50]);
+  });
+
+  it("keeps pre-compaction live rows outside the newest page after its boundary advances", () => {
+    const window = new TranscriptWindow();
+    window.dispatch({ kind: "initial-hydration", hydration: hydration([row(30)]) });
+    window.dispatch({
+      kind: "page-success",
+      request: visit(window, "older"),
+      page: page([row(20)], 200, 300),
+    });
+    window.dispatch({
+      kind: "page-success",
+      request: visit(window, "older"),
+      page: page([row(10)], 100, 200),
+    });
+    window.dispatch({
+      kind: "history-viewport",
+      edges: { older: false, newer: false },
+      rows: [row(10), row(20)],
+    });
+    const start = window.dispatch({ kind: "jump-to-latest-start" });
+    const request = start.effects[0];
+    if (request?.kind !== "page-request" || request.request.kind !== "latest")
+      throw new Error("Expected latest-page request.");
+
+    const notice = {
+      ...row(50),
+      Kind: "notice",
+      User: null,
+      Notice: { Reason: "provider_overload", Severity: "info" },
+    } as const;
+    window.dispatch({ kind: "runtime-activity", activity: compacting });
+    window.dispatch({ kind: "compaction-status", status: started });
+    window.dispatch({ kind: "committed-row", row: notice });
+    window.dispatch({ kind: "compaction-status", status: completed });
+    window.dispatch({ kind: "scratch-hydration", hydration: hydration([row(60)], 1) });
+
+    window.dispatch({
+      kind: "page-success",
+      request: request.request,
+      page: page([row(60)], 600),
+    });
+
+    expect(sequences(window)).toEqual([60]);
   });
 
   it("shows committed rows at the live end during compaction without replay after exit", () => {
@@ -443,7 +489,7 @@ describe("transcript live membership and compaction", () => {
     });
   });
 
-  it("keeps live activity hidden from page-only views while showing committed rows", () => {
+  it("keeps live activity hidden after Jump to latest while showing committed rows", () => {
     const window = new TranscriptWindow();
     const initial = hydration([row(30)], 0, compacting, activeCompaction);
     window.dispatch({
@@ -463,7 +509,30 @@ describe("transcript live membership and compaction", () => {
     });
     expect(window.snapshot.showsLive).toBe(true);
 
-    window.dispatch({ kind: "replace-window", page: page([row(40)], null) });
+    window.dispatch({
+      kind: "page-success",
+      request: visit(window, "older"),
+      page: page([row(20)], 200, 300),
+    });
+    window.dispatch({
+      kind: "page-success",
+      request: visit(window, "older"),
+      page: page([row(10)], 100, 200),
+    });
+    window.dispatch({
+      kind: "history-viewport",
+      edges: { older: false, newer: false },
+      rows: [row(10), row(20)],
+    });
+    const start = window.dispatch({ kind: "jump-to-latest-start" });
+    const request = start.effects[0];
+    if (request?.kind !== "page-request" || request.request.kind !== "latest")
+      throw new Error("Expected latest-page request.");
+    window.dispatch({
+      kind: "page-success",
+      request: request.request,
+      page: page([row(40)], 400),
+    });
 
     expect(window.snapshot.showsLive).toBe(false);
     expect(window.snapshot.thinkingStatus).toBeNull();
@@ -559,7 +628,7 @@ describe("transcript live membership and compaction", () => {
     const error = new Error("Read failed");
     window.dispatch({ kind: "page-failure", request: failed, error });
     const retry = window.dispatch({ kind: "retry", direction: "older" }).effects[0];
-    if (retry?.kind !== "page-request") throw new Error("Expected Retry.");
+    if (retry?.kind !== "page-request" || retry.request.kind !== "edge") throw new Error("Expected Retry.");
     window.dispatch({ kind: "runtime-activity", activity: compacting });
     window.dispatch({ kind: "compaction-status", status: started });
     window.dispatch({ kind: "committed-row", row: row(50) });

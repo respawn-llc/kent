@@ -12,6 +12,7 @@ import { ContractError } from "@/api";
 import { ChatTranscriptFailure } from "./chatTranscriptFailure";
 import {
   TranscriptWindow,
+  type TranscriptPageRequest,
   type TranscriptWindowInput,
   type TranscriptWindowResult,
   type TranscriptLiveFact,
@@ -39,9 +40,8 @@ function transcriptPresentationKind(
 type TranscriptPageApi = Pick<ChatApi, "getTranscriptPage">;
 type PageRequest =
   | Readonly<{ kind: "opening"; permit: symbol }>
-  | (Extract<TranscriptWindowResult, { kind: "accepted" }>["effects"][number] & { kind: "page-request" });
-type JumpRequest = Readonly<{
-  permit: symbol;
+  | Readonly<{ kind: "page-request"; request: TranscriptPageRequest }>;
+type JumpCallbacks = Readonly<{
   onReady(): void;
   onError(error: Error): void;
 }>;
@@ -82,8 +82,8 @@ export function createChatTranscriptModel(
   const window = Atom.make(() => new TranscriptWindow());
   const presentation = Atom.make<ChatTranscriptPresentationUpdate>({ kind: "membership" });
   const snapshot = Atom.make((get) => get(window).snapshot);
-  const jumpRequest = Atom.make<JumpRequest | null>(null);
-  const jumpPending = Atom.make((get) => get(jumpRequest) !== null);
+  const jumpCallbacks = Atom.make<JumpCallbacks | null>(null);
+  const jumpPending = Atom.make((get) => get(snapshot).jumpPending);
 
   const readPage = (input: ChatTranscriptPageInput) =>
     Effect.tryPromise({
@@ -94,25 +94,19 @@ export function createChatTranscriptModel(
   type Apply = (
     input: TranscriptWindowInput,
     presentationKind?: ChatTranscriptPresentationUpdate["kind"],
-    admitted?: () => void,
-  ) => Effect.Effect<void, ChatTranscriptFailure>;
+    admitted?: (result: TranscriptWindowResult) => void,
+  ) => Effect.Effect<TranscriptWindowResult, ChatTranscriptFailure>;
 
   const scope = Atom.make((get) => {
     const transcript = get(window);
-    get.mount(jumpRequest);
+    get.mount(jumpCallbacks);
     get.mount(presentation);
     get.mount(snapshot);
-    const finishJump = () => {
-      const pending = get.once(jumpRequest);
-      get.set(jumpRequest, null);
-      pending?.onReady();
-    };
     const publishEffects = (effects: TranscriptWindowResult["effects"]) => {
       for (const effect of effects) {
         switch (effect.kind) {
           case "hydration-replaced":
           case "compaction-appended":
-            if (transcript.snapshot.newer.cursor === null) finishJump();
             break;
           case "opening-failed":
             onOpeningFailure(effect.error);
@@ -123,6 +117,13 @@ export function createChatTranscriptModel(
           case "page-request":
             get.set(requestPage, effect);
             break;
+          case "jump-settled": {
+            const callbacks = get.once(jumpCallbacks);
+            get.set(jumpCallbacks, null);
+            if (effect.outcome === "ready") callbacks?.onReady();
+            else callbacks?.onError(effect.error);
+            break;
+          }
           case "scratch-rehydration":
             get.set(rehydrate, undefined);
             break;
@@ -137,41 +138,32 @@ export function createChatTranscriptModel(
         input.kind === "tail-following" ||
         (input.kind === "history-viewport" && result.kind === "obsolete")
       )
-        return;
+        return result;
       if (result.kind === "accepted")
         get.set(presentation, { kind: transcriptPresentationKind(result.effects, presentationKind) });
       get.refresh(snapshot);
-      admitted?.();
+      admitted?.(result);
       publishEffects(result.effects);
+      return result;
     });
     get.addFinalizer(() => {
+      get.set(jumpCallbacks, null);
       transcript.dispatch({ kind: "dispose" });
     });
     const ended = () => transcript.snapshot.opening.kind === "disposed";
-    const jump = Effect.fnUntraced(function* (input: Omit<JumpRequest, "permit">) {
+    const jump = Effect.fnUntraced(function* (input: JumpCallbacks) {
       if (ended() || get.once(jumpPending)) return;
-      if (transcript.snapshot.newer.cursor === null) {
-        input.onReady();
-        return;
-      }
-      const request = { ...input, permit: Symbol("jump to latest") };
-      get.set(jumpRequest, request);
-      yield* apply({ kind: "jump-to-latest-start", permit: request.permit });
-      const response = yield* readPage({ kind: "newest" }).pipe(Effect.result);
-      if (ended() || get.once(jumpRequest) !== request) return;
-      get.set(jumpRequest, null);
-      if (response._tag === "Failure") {
-        yield* apply({ kind: "jump-to-latest-failure", permit: request.permit });
-        if (response.failure.error instanceof ContractError) return yield* Effect.fail(response.failure);
-        input.onError(response.failure.error);
-        return;
-      }
-      yield* apply({
-        kind: "jump-to-latest-success",
-        permit: request.permit,
-        page: response.success,
+      yield* apply({ kind: "jump-to-latest-start" }, "membership", (result) => {
+        if (
+          result.kind === "accepted" &&
+          result.effects.some(
+            (effect) =>
+              effect.kind === "jump-settled" ||
+              (effect.kind === "page-request" && effect.request.kind === "latest"),
+          )
+        )
+          get.set(jumpCallbacks, input);
       });
-      input.onReady();
     });
     return { transcript, apply, jump };
   });
@@ -190,7 +182,9 @@ export function createChatTranscriptModel(
         const { apply } = get(scope);
         const opening = request.kind === "opening";
         const response = yield* readPage(
-          opening ? { kind: "newest" } : { kind: request.request.direction, cursor: request.request.cursor },
+          opening || request.request.kind === "latest"
+            ? { kind: "newest" }
+            : { kind: request.request.direction, cursor: request.request.cursor },
         ).pipe(Effect.result);
         if (response._tag === "Success") {
           yield* apply(
@@ -199,11 +193,18 @@ export function createChatTranscriptModel(
               : { kind: "page-success", request: request.request, page: response.success },
           );
         } else {
+          if (
+            !opening &&
+            request.request.kind === "latest" &&
+            response.failure.error instanceof ContractError
+          )
+            get.set(jumpCallbacks, null);
           yield* apply(
             opening
               ? { kind: "opening-failure", permit: request.permit, error: response.failure.error }
               : { kind: "page-failure", request: request.request, error: response.failure.error },
           );
+          if (response.failure.error instanceof ContractError) return yield* Effect.fail(response.failure);
         }
       }).pipe(Effect.catch((error) => handleFailure(get, error))),
     { concurrent: true },
@@ -215,7 +216,7 @@ export function createChatTranscriptModel(
         .pipe(Effect.catch((error) => handleFailure(get, error))),
     { concurrent: true },
   );
-  const jump = Atom.fn<Omit<JumpRequest, "permit">>()(
+  const jump = Atom.fn<JumpCallbacks>()(
     (input, get) =>
       get(scope)
         .jump(input)
