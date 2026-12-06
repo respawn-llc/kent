@@ -32,10 +32,27 @@ type ProjectWorkspacePathResolution struct {
 	Binding       Binding
 }
 
+func attachedWorkspacePath(binding Binding) ProjectWorkspacePathResolution {
+	return ProjectWorkspacePathResolution{Kind: ProjectWorkspacePathWorkspace, CanonicalRoot: binding.CanonicalRoot, Binding: binding}
+}
+
 func (s *Store) ResolveProjectWorkspacePath(
 	ctx context.Context,
 	projectID string,
 	workspaceRoot string,
+) (ProjectWorkspacePathResolution, error) {
+	return s.resolveProjectWorkspacePath(ctx, projectID, workspaceRoot, false)
+}
+
+func (s *Store) ResolveWorkspacePathPreferringProject(ctx context.Context, projectID, workspaceRoot string) (ProjectWorkspacePathResolution, error) {
+	return s.resolveProjectWorkspacePath(ctx, projectID, workspaceRoot, true)
+}
+
+func (s *Store) resolveProjectWorkspacePath(
+	ctx context.Context,
+	projectID string,
+	workspaceRoot string,
+	preferProject bool,
 ) (ProjectWorkspacePathResolution, error) {
 	projectID = strings.TrimSpace(projectID)
 	if err := s.requireProject(ctx, projectID); err != nil {
@@ -43,11 +60,7 @@ func (s *Store) ResolveProjectWorkspacePath(
 	}
 	identities, binding, err := s.resolveProjectWorkspaceRoot(ctx, projectID, workspaceRoot)
 	if err == nil {
-		return ProjectWorkspacePathResolution{
-			Kind:          ProjectWorkspacePathWorkspace,
-			CanonicalRoot: binding.CanonicalRoot,
-			Binding:       binding,
-		}, nil
+		return attachedWorkspacePath(binding), nil
 	}
 	if !errors.Is(err, serverapi.ErrWorkspaceNotRegistered) {
 		return ProjectWorkspacePathResolution{}, err
@@ -58,22 +71,34 @@ func (s *Store) ResolveProjectWorkspacePath(
 	if err != nil {
 		return ProjectWorkspacePathResolution{}, err
 	}
-	if resolution.Kind == ProjectWorkspacePathWorktree && resolution.Binding.ProjectID == projectID {
+	if !preferProject && resolution.Kind == ProjectWorkspacePathWorktree && resolution.Binding.ProjectID == projectID {
 		return resolution, nil
 	}
-	if resolution.Kind == ProjectWorkspacePathUnregistered {
+	foreign := resolution.Kind == ProjectWorkspacePathWorktree
+	if preferProject || !foreign {
 		for _, root := range identities {
-			bindings, err := s.queries.ListWorkspaceBindingsByCanonicalRoot(ctx, root)
+			rows, err := s.queries.ListWorkspaceBindingsByCanonicalRoot(ctx, root)
 			if err != nil {
 				return ProjectWorkspacePathResolution{}, err
 			}
-			if len(bindings) > 0 {
-				return ProjectWorkspacePathResolution{Kind: ProjectWorkspacePathOtherProject, CanonicalRoot: canonicalRoot}, nil
+			if len(rows) == 0 {
+				continue
 			}
+			if preferProject {
+				binding, err := bindingFromCanonicalRootRows(root, rows)
+				if err != nil {
+					return ProjectWorkspacePathResolution{}, err
+				}
+				return attachedWorkspacePath(binding), nil
+			}
+			foreign = true
+			break
 		}
-		return resolution, nil
 	}
-	return ProjectWorkspacePathResolution{Kind: ProjectWorkspacePathOtherProject, CanonicalRoot: canonicalRoot}, nil
+	if !preferProject && foreign {
+		return ProjectWorkspacePathResolution{Kind: ProjectWorkspacePathOtherProject, CanonicalRoot: canonicalRoot}, nil
+	}
+	return resolution, nil
 }
 
 func (s *Store) GetProjectEditMetadata(

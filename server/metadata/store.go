@@ -349,11 +349,7 @@ func (s *Store) resolveWorkspacePath(ctx context.Context, workspaceRoot string) 
 	}
 	binding, err := s.lookupWorkspaceBinding(ctx, canonicalRoot)
 	if err == nil {
-		return ProjectWorkspacePathResolution{
-			Kind:          ProjectWorkspacePathWorkspace,
-			CanonicalRoot: canonicalRoot,
-			Binding:       binding,
-		}, nil
+		return attachedWorkspacePath(binding), nil
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return s.resolveWorktreeRoot(ctx, canonicalRoot)

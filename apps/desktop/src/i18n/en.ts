@@ -121,7 +121,6 @@ export const englishResources = {
       reviewing: "Reviewing…",
       thoughtDuration: "Thought for {{seconds}} seconds",
       copy: "Copy",
-      copied: "Copied",
       copyFailed: "Could not copy transcript content.",
       answeredByAgent: "Answered by agent",
       copyAnswererSessionID: "Copy answering agent Session ID",
