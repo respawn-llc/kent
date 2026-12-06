@@ -1682,25 +1682,6 @@ func normalizeProjectKey(raw string) string {
 	return strings.ToUpper(strings.TrimSpace(raw))
 }
 
-func isValidProjectKey(key string) bool {
-	if len(key) < 2 || len(key) > 8 {
-		return false
-	}
-	for i, r := range key {
-		if i == 0 {
-			if r < 'A' || r > 'Z' {
-				return false
-			}
-			continue
-		}
-		if (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
-			continue
-		}
-		return false
-	}
-	return true
-}
-
 func suggestProjectKey(displayName string, projectID string, used map[string]bool) string {
 	base := projectKeyBase(displayName)
 	if len(base) < 2 {
@@ -1712,7 +1693,7 @@ func suggestProjectKey(displayName string, projectID string, used map[string]boo
 	if len(base) > 3 {
 		base = base[:3]
 	}
-	if isValidProjectKey(base) && !used[base] {
+	if protoapi.IsProjectKey(base) && !used[base] {
 		return base
 	}
 	for suffix := 2; ; suffix++ {
@@ -1726,7 +1707,7 @@ func suggestProjectKey(displayName string, projectID string, used map[string]boo
 			prefix = "P"
 		}
 		candidate := prefix + suffixText
-		if isValidProjectKey(candidate) && !used[candidate] {
+		if protoapi.IsProjectKey(candidate) && !used[candidate] {
 			return candidate
 		}
 	}
@@ -1883,6 +1864,7 @@ func (s *Store) ListProjects(ctx context.Context) ([]clientui.ProjectSummary, er
 	for _, row := range rows {
 		out = append(out, clientui.ProjectSummary{
 			ProjectID:   row.ID,
+			ProjectKey:  row.ProjectKey,
 			DisplayName: row.DisplayName,
 			RootPath:    row.RootPath,
 			UpdatedAt:   timeFromStoredTimestamp(row.LatestActivityUnixMs),

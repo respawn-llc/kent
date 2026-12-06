@@ -23,11 +23,11 @@ func registerProjectReadGatewayBinaryBindings(bindings map[string]gatewayBinaryB
 		registerProjectViewUnary(bindings, service, "ListHome",
 			func() *projectpb.ProjectHomeListRequest { return &projectpb.ProjectHomeListRequest{} },
 			apicontract.ProjectViewService.ListProjectHome, internalProjectFailure[*projectpb.ProjectHomeListRequest]),
-		registerProjectViewUnary(bindings, service, "ResolveIDPrefix",
-			func() *projectpb.ResolveIDPrefixRequest { return &projectpb.ResolveIDPrefixRequest{} },
-			apicontract.ProjectViewService.ResolveProjectIDPrefix, binaryProjectResolveIDPrefixFailure,
-			func(_ *projectpb.ResolveIDPrefixRequest, _ error) proto.Message {
-				return &projectpb.InvalidProjectIDPrefixDetails{}
+		registerProjectViewUnary(bindings, service, "ResolveKey",
+			func() *projectpb.ResolveKeyRequest { return &projectpb.ResolveKeyRequest{} },
+			apicontract.ProjectViewService.ResolveProjectKey, binaryProjectResolveKeyFailure,
+			func(_ *projectpb.ResolveKeyRequest, _ error) proto.Message {
+				return &projectpb.InvalidProjectKeyDetails{}
 			}),
 		registerProjectViewUnary(bindings, service, "ResolvePath",
 			func() *projectpb.ResolvePathRequest { return &projectpb.ResolvePathRequest{} },
@@ -51,16 +51,12 @@ func internalProjectFailure[Request proto.Message](_ Request, err error) proto.M
 	return binaryInternalFailure(err)
 }
 
-func binaryProjectResolveIDPrefixFailure(request *projectpb.ResolveIDPrefixRequest, err error) proto.Message {
-	var ambiguous serverapi.ProjectIDPrefixAmbiguousError
-	switch {
-	case errors.As(err, &ambiguous):
-		return &projectpb.ProjectIDPrefixAmbiguousDetails{Prefix: ambiguous.Prefix}
-	case errors.Is(err, serverapi.ErrProjectNotFound):
-		return &projectpb.ProjectIDPrefixNotFoundDetails{Prefix: request.GetPrefix()}
-	default:
-		return binaryInternalFailure(err)
+func binaryProjectResolveKeyFailure(_ *projectpb.ResolveKeyRequest, err error) proto.Message {
+	var missing serverapi.ProjectKeyNotFoundError
+	if errors.As(err, &missing) {
+		return &projectpb.ProjectKeyNotFoundDetails{ProjectKey: missing.ProjectKey}
 	}
+	return binaryInternalFailure(err)
 }
 
 func binaryProjectResolvePathFailure(request *projectpb.ResolvePathRequest, err error) proto.Message {

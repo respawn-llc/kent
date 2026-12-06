@@ -84,8 +84,8 @@ func resolveDestination(ctx context.Context, store *metadata.Store, request *tas
 			_, err := os.Stat(filepath.Join(request.Cwd, value))
 			return err == nil
 		}) {
-		case protoapi.ProjectSelectorPrefix:
-			return store.ResolveProjectIDPrefix(ctx, value)
+		case protoapi.ProjectSelectorKey:
+			return store.ResolveProjectKey(ctx, value)
 		case protoapi.ProjectSelectorPath:
 			if !filepath.IsAbs(value) {
 				value = filepath.Join(request.Cwd, value)

@@ -1681,37 +1681,6 @@ func (q *Queries) FindContainingProjectWorkspace(ctx context.Context, arg FindCo
 	return i, err
 }
 
-const findProjectIDsByPrefix = `-- name: FindProjectIDsByPrefix :many
-SELECT id
-FROM projects
-WHERE id GLOB ?1
-LIMIT 2
-`
-
-func (q *Queries) FindProjectIDsByPrefix(ctx context.Context, prefixPattern string) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, findProjectIDsByPrefix, prefixPattern)
-	err = recordQueryError(ctx, err, findProjectIDsByPrefix, 1)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var id string
-		if err := recordQueryError(ctx, rows.Scan(&id), findProjectIDsByPrefix, 1); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := recordQueryError(ctx, rows.Close(), findProjectIDsByPrefix, 1); err != nil {
-		return nil, err
-	}
-	if err := recordQueryError(ctx, rows.Err(), findProjectIDsByPrefix, 1); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const findTaskByProjectSourceURL = `-- name: FindTaskByProjectSourceURL :one
 SELECT id, short_id, project_id
 FROM task_records
@@ -1935,6 +1904,21 @@ func (q *Queries) GetProjectEditMetadata(ctx context.Context, projectID string) 
 	err := recordQueryError(ctx, row.Scan(&i.ID, &i.DisplayName, &i.ProjectKey), getProjectEditMetadata, 1)
 
 	return i, err
+}
+
+const getProjectIDByKey = `-- name: GetProjectIDByKey :one
+SELECT id
+FROM projects
+WHERE project_key = ?1
+  AND project_key != ''
+`
+
+func (q *Queries) GetProjectIDByKey(ctx context.Context, projectKey string) (string, error) {
+	row := q.db.QueryRowContext(ctx, getProjectIDByKey, projectKey)
+	var id string
+	err := recordQueryError(ctx, row.Scan(&id), getProjectIDByKey, 1)
+
+	return id, err
 }
 
 const getProjectKeyState = `-- name: GetProjectKeyState :one
@@ -5242,18 +5226,20 @@ func (q *Queries) ListProjectWorkspaceCatalogPage(ctx context.Context, arg ListP
 const listProjects = `-- name: ListProjects :many
 SELECT
     p.id,
+    p.project_key,
     p.display_name,
     COALESCE(w.canonical_root_path, '') AS root_path,
     COALESCE(MAX(s.updated_at_unix_ms), p.updated_at_unix_ms) AS latest_activity_unix_ms
 FROM projects p
 LEFT JOIN workspaces w ON w.id = p.primary_workspace_id AND w.project_id = p.id
 LEFT JOIN sessions s ON s.project_id = p.id AND s.launch_visible <> 0
-GROUP BY p.id, p.display_name, w.canonical_root_path, p.updated_at_unix_ms
+GROUP BY p.id, p.project_key, p.display_name, w.canonical_root_path, p.updated_at_unix_ms
 ORDER BY latest_activity_unix_ms DESC
 `
 
 type ListProjectsRow struct {
 	ID                   string
+	ProjectKey           string
 	DisplayName          string
 	RootPath             string
 	LatestActivityUnixMs int64
@@ -5271,6 +5257,7 @@ func (q *Queries) ListProjects(ctx context.Context) ([]ListProjectsRow, error) {
 		var i ListProjectsRow
 		if err := recordQueryError(ctx, rows.Scan(
 			&i.ID,
+			&i.ProjectKey,
 			&i.DisplayName,
 			&i.RootPath,
 			&i.LatestActivityUnixMs,

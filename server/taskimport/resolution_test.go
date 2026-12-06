@@ -26,10 +26,16 @@ func TestDestinationFromNestedWorkspaceAndExplicitProject(t *testing.T) {
 	if err := os.Mkdir(child, 0700); err != nil {
 		t.Fatal(err)
 	}
+	keyCollision := filepath.Join(child, binding.ProjectKey)
+	if _, err := store.CreateProjectForWorkspaceWithKey(t.Context(), keyCollision, "Other", "OTHER"); err != nil {
+		t.Fatal(err)
+	}
 	for _, request := range []*taskimportpb.Request{
 		{Cwd: child},
 		{Cwd: t.TempDir(), Project: proto.String(binding.ProjectID)},
 		{Cwd: t.TempDir(), Project: proto.String(root)},
+		{Cwd: child, Project: proto.String(binding.ProjectKey)},
+		{Cwd: root, Project: proto.String("nested")},
 	} {
 		destination, err := resolveDestination(t.Context(), store, request)
 		if err != nil {
@@ -38,6 +44,22 @@ func TestDestinationFromNestedWorkspaceAndExplicitProject(t *testing.T) {
 		if destination != binding.ProjectID {
 			t.Fatalf("got %q, want %q", destination, binding.ProjectID)
 		}
+	}
+}
+
+func TestImportReportsMissingProjectKey(t *testing.T) {
+	store := testsetup.OpenStore(t, t.TempDir())
+	service := New(store, nil, nil, nil, nil)
+	const missingKey = "ABSENT"
+	_, err := service.ImportTasks(t.Context(), &taskimportpb.Request{
+		Cwd: t.TempDir(), Project: proto.String(missingKey),
+	}, nil)
+	var failure *serverapi.TaskImportError
+	if !errors.As(err, &failure) ||
+		failure.Detail.GetPhase() != taskimportpb.FailurePhase_FAILURE_PHASE_RESOLUTION ||
+		failure.Detail.GetCode() != taskimportpb.FailureCode_FAILURE_CODE_UNAVAILABLE ||
+		failure.Detail.GetProjectKeyNotFound().GetProjectKey() != missingKey {
+		t.Fatalf("missing Project key %q returned %v", missingKey, err)
 	}
 }
 

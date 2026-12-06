@@ -18,6 +18,7 @@ import (
 func projectSummaryToGenerated(summary clientui.ProjectSummary) *projectpb.ProjectSummary {
 	return &projectpb.ProjectSummary{
 		ProjectId:   summary.ProjectID,
+		ProjectKey:  summary.ProjectKey,
 		DisplayName: summary.DisplayName,
 		RootPath:    summary.RootPath,
 		UpdatedAt:   timestamppb.New(summary.UpdatedAt),

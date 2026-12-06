@@ -133,15 +133,15 @@ func (s *Service) ListProjectHome(ctx context.Context, req *projectpb.ProjectHom
 	return success, nil
 }
 
-func (s *Service) ResolveProjectIDPrefix(ctx context.Context, req *projectpb.ResolveIDPrefixRequest) (*projectpb.ResolveIDPrefixSuccess, error) {
+func (s *Service) ResolveProjectKey(ctx context.Context, req *projectpb.ResolveKeyRequest) (*projectpb.ResolveKeySuccess, error) {
 	if s == nil {
 		return nil, errors.New("project service is required")
 	}
-	id, err := s.metadata.ResolveProjectIDPrefix(ctx, req.GetPrefix())
+	id, err := s.metadata.ResolveProjectKey(ctx, req.GetProjectKey())
 	if err != nil {
 		return nil, err
 	}
-	return &projectpb.ResolveIDPrefixSuccess{ProjectId: id}, nil
+	return &projectpb.ResolveKeySuccess{ProjectId: id}, nil
 }
 
 func (s *Service) ResolveProjectPath(ctx context.Context, req *projectpb.ResolvePathRequest) (*projectpb.ResolvePathSuccess, error) {

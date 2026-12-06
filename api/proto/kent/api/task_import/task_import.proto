@@ -96,16 +96,16 @@ message Failure {
   optional int32 http_status = 4 [(buf.validate.field).int32 = {gte: 100 lte: 599}];
   kent.api.workflow_task.CreateSelectionDetails workflow_selection = 5;
   kent.api.project.WorkspaceBindingAmbiguousDetails workspace_binding_ambiguous = 6;
-  kent.api.project.ProjectIDPrefixAmbiguousDetails project_id_prefix_ambiguous = 7;
+  kent.api.project.ProjectKeyNotFoundDetails project_key_not_found = 7;
   option (buf.validate.message).cel = {
     id: "kent.task_import.workflow_selection_detail"
     message: "workflow-selection failures require their typed selection detail"
     expression: "(this.code == 8) == has(this.workflow_selection)"
   };
   option (buf.validate.message).cel = {
-    id: "kent.task_import.project_id_prefix_ambiguity"
-    message: "project ID prefix ambiguity is an ambiguous resolution failure"
-    expression: "!has(this.project_id_prefix_ambiguous) || (this.code == 2 && this.phase == 1 && !has(this.workspace_binding_ambiguous))"
+    id: "kent.task_import.project_key_not_found"
+    message: "a missing Project key is an unavailable resolution failure"
+    expression: "!has(this.project_key_not_found) || (this.code == 3 && this.phase == 1 && !has(this.workspace_binding_ambiguous))"
   };
 }
 

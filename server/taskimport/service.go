@@ -60,12 +60,12 @@ func failureDetail(err error, phase taskimportpb.FailurePhase) *taskimportpb.Fai
 			WorkspaceBindingAmbiguous: protoapi.WorkspaceBindingAmbiguousToProto(ambiguous),
 		}
 	}
-	var ambiguousPrefix serverapi.ProjectIDPrefixAmbiguousError
-	if errors.As(err, &ambiguousPrefix) {
+	var missingKey serverapi.ProjectKeyNotFoundError
+	if errors.As(err, &missingKey) {
 		return &taskimportpb.Failure{
-			Phase: phase, Code: taskimportpb.FailureCode_FAILURE_CODE_AMBIGUOUS,
-			Diagnostic:               err.Error(),
-			ProjectIdPrefixAmbiguous: &projectpb.ProjectIDPrefixAmbiguousDetails{Prefix: ambiguousPrefix.Prefix},
+			Phase: phase, Code: taskimportpb.FailureCode_FAILURE_CODE_UNAVAILABLE,
+			Diagnostic:         err.Error(),
+			ProjectKeyNotFound: &projectpb.ProjectKeyNotFoundDetails{ProjectKey: missingKey.ProjectKey},
 		}
 	}
 	if errors.Is(err, serverapi.ErrProjectNotFound) || errors.Is(err, serverapi.ErrWorkspaceNotRegistered) {

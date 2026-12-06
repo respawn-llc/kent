@@ -9,27 +9,28 @@ import (
 	"github.com/google/uuid"
 )
 
-func IsShortProjectID(selector string) bool {
-	return Validate(&projectpb.ResolveIDPrefixRequest{Prefix: selector}) == nil
+func IsProjectKey(selector string) bool {
+	return Validate(&projectpb.ResolveKeyRequest{ProjectKey: selector}) == nil
 }
 
 type ProjectSelectorKind uint8
 
 const (
 	ProjectSelectorID ProjectSelectorKind = iota
-	ProjectSelectorPrefix
+	ProjectSelectorKey
 	ProjectSelectorPath
 )
 
-// ClassifyProjectSelector gives Project ID syntax precedence over a matching filename.
+// ClassifyProjectSelector gives Project identity syntax precedence over a bare path.
 func ClassifyProjectSelector(selector string, exists func() bool) ProjectSelectorKind {
-	if _, err := uuid.Parse(selector); err == nil {
+	if id, err := uuid.Parse(selector); err == nil && id.String() == selector {
 		return ProjectSelectorID
 	}
-	if IsShortProjectID(selector) {
-		return ProjectSelectorPrefix
+	if IsProjectKey(selector) {
+		return ProjectSelectorKey
 	}
-	if selector == "." || selector == ".." || strings.ContainsRune(selector, os.PathSeparator) || exists() {
+	if selector == "." || selector == ".." || strings.ContainsRune(selector, '/') ||
+		strings.ContainsRune(selector, os.PathSeparator) || exists() {
 		return ProjectSelectorPath
 	}
 	return ProjectSelectorID

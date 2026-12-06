@@ -37,23 +37,20 @@ func (c *Remote) ListProjectHome(ctx context.Context, request *projectpb.Project
 		})
 }
 
-func (c *Remote) ResolveProjectIDPrefix(ctx context.Context, request *projectpb.ResolveIDPrefixRequest) (*projectpb.ResolveIDPrefixSuccess, error) {
-	return callGeneratedBinary(c, ctx, projectCatalogMethod("ResolveIDPrefix"), request,
-		&projectpb.ResolveIDPrefixResult{},
-		func(failure *projectpb.ResolveIDPrefixError) error {
-			if failure.GetInvalidProjectIdPrefix() != nil {
-				return serverapi.ErrInvalidProjectIDPrefix
+func (c *Remote) ResolveProjectKey(ctx context.Context, request *projectpb.ResolveKeyRequest) (*projectpb.ResolveKeySuccess, error) {
+	return callGeneratedBinary(c, ctx, projectCatalogMethod("ResolveKey"), request,
+		&projectpb.ResolveKeyResult{},
+		func(failure *projectpb.ResolveKeyError) error {
+			if failure.GetInvalidProjectKey() != nil {
+				return serverapi.ErrInvalidProjectKey
 			}
-			if ambiguous := failure.GetProjectIdPrefixAmbiguous(); ambiguous != nil {
-				return serverapi.ProjectIDPrefixAmbiguousError{Prefix: ambiguous.Prefix}
-			}
-			if missing := failure.GetProjectIdPrefixNotFound(); missing != nil {
-				return fmt.Errorf("%w: %q", serverapi.ErrProjectNotFound, missing.Prefix)
+			if missing := failure.GetProjectKeyNotFound(); missing != nil {
+				return serverapi.ProjectKeyNotFoundError{ProjectKey: missing.ProjectKey}
 			}
 			return generatedOperationFailure(failure.Code)
 		},
 		func(err error) error {
-			return errors.Join(serverapi.ErrInvalidProjectIDPrefix, err)
+			return errors.Join(serverapi.ErrInvalidProjectKey, err)
 		})
 }
 
