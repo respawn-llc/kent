@@ -600,7 +600,7 @@ func (e *Engine) generationMetaContextProjection(ctx context.Context, trigger wo
 	opts.IncludeHeadless = e.cfg.HeadlessMode
 	opts.WorktreePromptKind = prompts.WorktreePromptPostCompaction
 	opts.WorktreeReminder = session.CloneWorktreeReminderState(meta.WorktreeReminder)
-	switchMessages, err := e.worktreeSwitchMessages()
+	switchMessages, err := e.worktreeSwitchMessages(opts.WorktreeReminder)
 	if err != nil {
 		return metaContextProjection{}, err
 	}
