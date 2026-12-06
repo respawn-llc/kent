@@ -11,6 +11,8 @@ kotlin {
     }
 
     sourceSets.commonMain.dependencies {
+        api(projects.domain)
+        implementation(projects.data.settings)
         api(libs.compose.runtime)
         implementation(libs.compose.foundation)
         implementation(libs.compose.material3)

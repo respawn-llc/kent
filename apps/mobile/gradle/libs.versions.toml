@@ -4,6 +4,9 @@ agp = "9.5.3"
 apiresult = "2.2.1"
 catalog-updater = "1.1.2"
 compose = "1.13.0"
+coroutines = "1.11.0"
+datastore = "1.3.0"
+serialization = "1.13.0"
 decompose = "3.6.2"
 detekt = "2.0.0-alpha.6"
 detekt-compose = "2.2.0"
@@ -22,6 +25,9 @@ sqldelight = "2.4.1"
 wire = "7.2.2"
 
 [libraries]
+coroutines = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
+datastore-okio = { module = "androidx.datastore:datastore-core-okio", version.ref = "datastore" }
+serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serialization" }
 activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity" }
 android-gradle-plugin = { module = "com.android.tools.build:gradle", version.ref = "agp" }
 apiresult = { module = "pro.respawn.apiresult:core", version.ref = "apiresult" }
@@ -50,6 +56,7 @@ sqldelight-native = { module = "app.cash.sqldelight:native-driver", version.ref 
 wire-runtime = { module = "com.squareup.wire:wire-runtime", version.ref = "wire" }
 
 [plugins]
+serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
 android-application = { id = "com.android.application", version.ref = "agp" }
 android-kmp-library = { id = "com.android.kotlin.multiplatform.library", version.ref = "agp" }
 compose = { id = "org.jetbrains.compose", version.ref = "compose" }

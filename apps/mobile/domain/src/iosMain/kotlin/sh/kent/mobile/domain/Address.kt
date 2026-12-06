@@ -8,7 +8,7 @@ import platform.posix.AF_INET
 import platform.posix.AF_INET6
 import platform.posix.in6_addr
 import platform.posix.in_addr
-import platform.posix.inet_pton
+import platform.darwin.inet_pton
 
 @OptIn(ExperimentalForeignApi::class)
 internal actual fun isNumericAddress(host: String): Boolean = memScoped {
