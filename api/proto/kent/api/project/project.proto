@@ -434,15 +434,19 @@ message ProjectHomeListResult {
 }
 
 message ResolveIDPrefixRequest {
-  string prefix = 1;
+  string prefix = 1 [(buf.validate.field).string.(kent.api.shared.project_id_prefix) = true];
 }
 
 message ResolveIDPrefixSuccess {
-  string project_id = 1 [(buf.validate.field).string.min_len = 1];
+  string project_id = 1 [(buf.validate.field).string.uuid = true, (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true];
 }
 
 message ProjectIDPrefixAmbiguousDetails {
-  string prefix = 1 [(buf.validate.field).string.min_len = 1];
+  string prefix = 1 [(buf.validate.field).string.(kent.api.shared.project_id_prefix) = true];
+}
+
+message ProjectIDPrefixNotFoundDetails {
+  string prefix = 1 [(buf.validate.field).string.(kent.api.shared.project_id_prefix) = true];
 }
 
 message InvalidProjectIDPrefixDetails {}
@@ -453,7 +457,7 @@ message ResolveIDPrefixError {
     (kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR_CODE
   ];
   oneof detail {
-    ProjectNotFoundDetails project_not_found = 2 [
+    ProjectIDPrefixNotFoundDetails project_id_prefix_not_found = 2 [
       (kent.api.shared.kent_result_field) = {
         role: RESULT_FIELD_ROLE_ERROR_DETAIL
         error_code: "project_not_found"

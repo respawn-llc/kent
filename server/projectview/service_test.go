@@ -864,6 +864,13 @@ func TestMetadataServiceResolveProjectPathMapsRegisteredWorktreeRootToProject(t 
 	if resolved.Binding == nil || resolved.Binding.ProjectId != binding.ProjectID || resolved.Binding.WorkspaceId != binding.WorkspaceID {
 		t.Fatalf("resolved binding = %+v, want owning project/workspace %+v", resolved.Binding, binding)
 	}
+	exact, err := svc.GetProjectWorkspace(t.Context(), &projectpb.GetProjectWorkspaceRequest{
+		ProjectId: binding.ProjectID,
+		Selector:  &projectpb.GetProjectWorkspaceRequest_WorkspacePath{WorkspacePath: worktreeRoot},
+	})
+	if err != nil || exact.Result != projectpb.ProjectWorkspaceGetResult_PROJECT_WORKSPACE_GET_RESULT_NOT_ATTACHED || exact.Workspace != nil {
+		t.Fatalf("exact lookup of Worktree = %+v, error = %v", exact, err)
+	}
 }
 
 func TestMetadataServicePlansInteractiveLocalUnboundWorkspace(t *testing.T) {

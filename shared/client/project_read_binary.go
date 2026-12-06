@@ -45,9 +45,15 @@ func (c *Remote) ResolveProjectIDPrefix(ctx context.Context, request *projectpb.
 				return serverapi.ErrInvalidProjectIDPrefix
 			}
 			if ambiguous := failure.GetProjectIdPrefixAmbiguous(); ambiguous != nil {
-				return fmt.Errorf("%w: %q", serverapi.ErrProjectIDPrefixAmbiguous, ambiguous.Prefix)
+				return serverapi.ProjectIDPrefixAmbiguousError{Prefix: ambiguous.Prefix}
 			}
-			return projectNotFoundGeneratedError(failure.Code, failure.GetProjectNotFound())
+			if missing := failure.GetProjectIdPrefixNotFound(); missing != nil {
+				return fmt.Errorf("%w: %q", serverapi.ErrProjectNotFound, missing.Prefix)
+			}
+			return generatedOperationFailure(failure.Code)
+		},
+		func(err error) error {
+			return errors.Join(serverapi.ErrInvalidProjectIDPrefix, err)
 		})
 }
 

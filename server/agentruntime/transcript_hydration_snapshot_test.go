@@ -12,10 +12,11 @@ import (
 
 func TestTranscriptHydrationUpdatesPendingWebSearchTarget(t *testing.T) {
 	for _, tc := range []struct {
-		name, action, target string
+		name, initialAction, action, target string
 	}{
-		{"search", `{"type":"search","query":"kent session transcripts"}`, "kent session transcripts"},
-		{"open page", `{"type":"open_page","url":"https://example.com/docs"}`, "https://example.com/docs"},
+		{"search", `null`, `{"type":"search","query":"kent session transcripts"}`, "kent session transcripts"},
+		{"open page", `null`, `{"type":"open_page","url":"https://example.com/docs"}`, "https://example.com/docs"},
+		{"find in page", `{"type":"find_in_page","pattern":"install"}`, `{"type":"find_in_page","pattern":"install","url":"https://example.com/docs"}`, "https://example.com/docs"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			engine := newTranscriptHydrationSnapshotTestEngine(t, &fakeClient{})
@@ -29,7 +30,7 @@ func TestTranscriptHydrationUpdatesPendingWebSearchTarget(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			publish(`{"type":"web_search_call","id":"ws_target","status":"in_progress"}`)
+			publish(`{"type":"web_search_call","id":"ws_target","status":"in_progress","action":` + tc.initialAction + `}`)
 			starts := hydrationSnapshot(t, engine).InFlightTools
 			if len(starts) != 1 || starts[0].Presentation == nil || starts[0].Presentation.Command != "" {
 				t.Fatalf("search without a target = %+v", starts)

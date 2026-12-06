@@ -4,12 +4,12 @@ import (
 	"context"
 	"fmt"
 
-	"core/shared/runtimeids"
+	"core/shared/protoapi"
 	"core/shared/serverapi"
 )
 
 func (s *Store) ResolveProjectIDPrefix(ctx context.Context, prefix string) (string, error) {
-	if !runtimeids.IsShortProjectID(prefix) {
+	if !protoapi.IsShortProjectID(prefix) {
 		return "", serverapi.ErrInvalidProjectIDPrefix
 	}
 	matches, err := s.queries.FindProjectIDsByPrefix(ctx, prefix+"*")
@@ -22,6 +22,6 @@ func (s *Store) ResolveProjectIDPrefix(ctx context.Context, prefix string) (stri
 	case 1:
 		return matches[0], nil
 	default:
-		return "", fmt.Errorf("%w: %q", serverapi.ErrProjectIDPrefixAmbiguous, prefix)
+		return "", serverapi.ProjectIDPrefixAmbiguousError{Prefix: prefix}
 	}
 }

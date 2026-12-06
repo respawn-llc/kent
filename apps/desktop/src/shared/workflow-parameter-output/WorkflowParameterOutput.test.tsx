@@ -92,6 +92,9 @@ it("opens a whole external URL", async () => {
 
 it.each([
   { value: "/tmp/My artifact%20#?.png", target: { exactPath: "/tmp/My artifact%20#?.png" } },
+  { value: "/tmp/My artifact.c++", target: { exactPath: "/tmp/My artifact.c++" } },
+  { value: "/tmp/My artifact.結果", target: { exactPath: "/tmp/My artifact.結果" } },
+  { value: "/tmp/My artifact.png ", target: { exactPath: "/tmp/My artifact.png " } },
   { value: "~/My artifact.png", target: { exactPath: "~/My artifact.png" } },
   { value: "C:\\work\\artifact.png", target: { exactPath: "C:\\work\\artifact.png" } },
   { value: "file:///C:/work/a%2520%23%3F.png", target: { fileUrl: "file:///C:/work/a%2520%23%3F.png" } },

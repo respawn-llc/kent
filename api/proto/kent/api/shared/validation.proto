@@ -61,4 +61,13 @@ extend buf.validate.StringRules {
     message: "must not have surrounding whitespace"
     expression: "!rule || this == this.trim()"
   }];
+  optional bool project_id_prefix = 50009 [(buf.validate.predefined).cel = {
+    id: "kent.shared.project_id_prefix"
+    message: "must contain 8 to 35 lowercase hexadecimal characters or hyphens"
+    expression:
+      "!rule || (size(this) >= 8 && size(this) <= 35 && "
+      "this.split('').all(character, "
+      "(character >= '0' && character <= '9') || "
+      "(character >= 'a' && character <= 'f') || character == '-'))"
+  }];
 }

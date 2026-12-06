@@ -2,7 +2,6 @@ package taskimport
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,8 +9,8 @@ import (
 
 	"core/server/metadata"
 	worktree "core/server/worktreeservice"
+	"core/shared/protoapi"
 	taskimportpb "core/shared/protoapi/gen/kent/api/task_import"
-	"core/shared/runtimeids"
 	"core/shared/serverapi"
 )
 
@@ -80,9 +79,15 @@ func resolveDestination(ctx context.Context, store *metadata.Store, request *tas
 		return "", invalidReference("import cwd must be absolute")
 	}
 	if request.Project != nil {
-		value, isPath := selectorPath(request.Cwd, *request.Project)
-		if isPath {
-			binding, err := bindingAtAncestor(ctx, store, value)
+		value := strings.TrimSpace(*request.Project)
+		if protoapi.IsProjectPathSelector(value, func() bool {
+			_, err := os.Stat(filepath.Join(request.Cwd, value))
+			return err == nil
+		}) {
+			if !filepath.IsAbs(value) {
+				value = filepath.Join(request.Cwd, value)
+			}
+			binding, err := bindingAtAncestor(ctx, store, filepath.Clean(value))
 			if err != nil {
 				return "", err
 			}
@@ -98,19 +103,11 @@ func resolveDestination(ctx context.Context, store *metadata.Store, request *tas
 }
 
 func resolveImportProjectID(ctx context.Context, store *metadata.Store, selector string) (string, error) {
-	selector = strings.TrimSpace(selector)
-	if !runtimeids.IsShortProjectID(selector) {
+	if !protoapi.IsShortProjectID(selector) {
 		project, err := store.GetProjectHomeSummary(ctx, selector)
 		return project.ProjectID, err
 	}
-	projectID, err := store.ResolveProjectIDPrefix(ctx, selector)
-	if errors.Is(err, serverapi.ErrProjectIDPrefixAmbiguous) {
-		return "", &serverapi.TaskImportError{Detail: &taskimportpb.Failure{
-			Code: taskimportpb.FailureCode_FAILURE_CODE_AMBIGUOUS, Phase: taskimportpb.FailurePhase_FAILURE_PHASE_RESOLUTION,
-			Diagnostic: fmt.Sprintf("project ID %q matches multiple projects; specify a longer project ID", selector),
-		}}
-	}
-	return projectID, err
+	return store.ResolveProjectIDPrefix(ctx, selector)
 }
 
 func resolveSourceWorkspace(ctx context.Context, store *metadata.Store, request *taskimportpb.Request, projectID string) (*string, error) {

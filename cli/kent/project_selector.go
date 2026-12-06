@@ -9,6 +9,7 @@ import (
 
 	"core/shared/apicontract"
 	"core/shared/clientui"
+	"core/shared/protoapi"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
@@ -16,19 +17,23 @@ import (
 
 func resolveProjectID(ctx context.Context, remote apicontract.ProjectViewService, selector string) (string, error) {
 	selector = strings.TrimSpace(selector)
-	if !runtimeids.IsShortProjectID(selector) {
+	if !protoapi.IsShortProjectID(selector) {
 		return selector, nil
 	}
 	rpcCtx, cancel := context.WithTimeout(ctx, bindingCommandRPCTimeout)
 	defer cancel()
 	response, err := remote.ResolveProjectIDPrefix(rpcCtx, &projectpb.ResolveIDPrefixRequest{Prefix: selector})
 	if errors.Is(err, serverapi.ErrProjectIDPrefixAmbiguous) {
-		return "", fmt.Errorf("project ID %q matches multiple projects; use a longer ID from `kent project list --json`", selector)
+		return "", presentProjectIDPrefixAmbiguity(selector)
 	}
 	if err != nil {
 		return "", err
 	}
 	return response.ProjectId, nil
+}
+
+func presentProjectIDPrefixAmbiguity(prefix string) error {
+	return fmt.Errorf("project ID %q matches multiple projects; use a longer ID from `kent project list --json`", prefix)
 }
 
 func projectListID(id string, projects []clientui.ProjectSummary) string {

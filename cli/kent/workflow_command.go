@@ -1464,8 +1464,7 @@ func resolveProjectRef(ctx context.Context, cfg config.Connection, remote apicon
 	if trimmed == "" {
 		return "", errors.New("project is required")
 	}
-	_, uuidErr := uuid.Parse(trimmed)
-	if uuidErr != nil && !runtimeids.IsShortProjectID(trimmed) && (trimmed == "." || strings.Contains(trimmed, string(os.PathSeparator)) || pathExists(trimmed)) {
+	if protoapi.IsProjectPathSelector(trimmed, func() bool { return pathExists(trimmed) }) {
 		path := trimmed
 		if trimmed == "." {
 			path = cfg.WorkspaceRoot

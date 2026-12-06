@@ -118,11 +118,18 @@ func taskImportSubcommand(args []string, stdout, stderr io.Writer) int {
 		request.Credentials = candidates
 		result, err := remote.ImportTasks(ctx, request, output)
 		var rejected *serverapi.TaskImportError
-		if errors.As(err, &rejected) && rejected.Detail.WorkspaceBindingAmbiguous != nil {
-			detail := proto.CloneOf(rejected.Detail)
-			ambiguous := protoapi.WorkspaceBindingAmbiguousFromProto(detail.WorkspaceBindingAmbiguous)
-			detail.Diagnostic = presentWorkspaceAmbiguity(ctx, remote, ambiguous, rerunWithProject).Error()
-			err = &serverapi.TaskImportError{Detail: detail}
+		if errors.As(err, &rejected) {
+			switch {
+			case rejected.Detail.ProjectIdPrefixAmbiguous != nil:
+				detail := proto.CloneOf(rejected.Detail)
+				detail.Diagnostic = presentProjectIDPrefixAmbiguity(detail.ProjectIdPrefixAmbiguous.Prefix).Error()
+				err = &serverapi.TaskImportError{Detail: detail}
+			case rejected.Detail.WorkspaceBindingAmbiguous != nil:
+				detail := proto.CloneOf(rejected.Detail)
+				ambiguous := protoapi.WorkspaceBindingAmbiguousFromProto(detail.WorkspaceBindingAmbiguous)
+				detail.Diagnostic = presentWorkspaceAmbiguity(ctx, remote, ambiguous, rerunWithProject).Error()
+				err = &serverapi.TaskImportError{Detail: detail}
+			}
 		}
 		return output.finish(result, err)
 	})

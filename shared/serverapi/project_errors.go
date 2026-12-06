@@ -19,6 +19,18 @@ var ErrProjectKeyConflict = errors.New("project key is already in use")
 var ErrWorkspaceAlreadyBound = errors.New("workspace is already bound")
 var ErrWorkspacePathMissing = errors.New("workspace path does not exist")
 
+type ProjectIDPrefixAmbiguousError struct {
+	Prefix string
+}
+
+func (e ProjectIDPrefixAmbiguousError) Error() string {
+	return fmt.Sprintf("%s: %q", ErrProjectIDPrefixAmbiguous, e.Prefix)
+}
+
+func (e ProjectIDPrefixAmbiguousError) Unwrap() error {
+	return ErrProjectIDPrefixAmbiguous
+}
+
 type ProjectKeyConflictError struct {
 	ProjectKey string
 }

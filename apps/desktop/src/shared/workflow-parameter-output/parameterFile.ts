@@ -2,7 +2,7 @@ import { markdownLinkTarget } from "@/ui/markdown";
 import type { OutputFileOpenTarget } from "./outputFileActions";
 
 export function parameterFile(value: string): OutputFileOpenTarget | undefined {
-  if (value.trim() !== value || Array.from(value).some(isControl)) return undefined;
+  if (Array.from(value).some(isControl)) return undefined;
 
   if (value.slice(0, 7).toLowerCase() === "file://") return parameterFileUrl(value);
 
@@ -35,12 +35,8 @@ function validFilename(parts: string[]): boolean {
   const name = parts.at(-1) ?? "";
   const dot = name.lastIndexOf(".");
   if (dot <= 0 || dot === name.length - 1) return false;
-  for (const character of name.slice(dot + 1).toLowerCase()) {
-    if (!(character >= "a" && character <= "z") && !(character >= "0" && character <= "9")) return false;
-  }
-  // Skip implausible names before asking the OS to inspect them.
-  const encoder = new TextEncoder();
-  return parts.every((part) => encoder.encode(part).length <= 255);
+  const extension = name.slice(dot + 1).trimEnd();
+  return extension.length > 0 && Array.from(extension).every((character) => character.trim() !== "");
 }
 
 function isControl(character: string): boolean {

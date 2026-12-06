@@ -653,14 +653,8 @@ func (s *Service) GetProjectWorkspace(ctx context.Context, req *projectpb.GetPro
 	if s == nil {
 		return nil, errors.New("project service is required")
 	}
-	var workspace metadata.ProjectWorkspaceCatalogRow
-	var err error
-	if path, selected := req.Selector.(*projectpb.GetProjectWorkspaceRequest_WorkspacePath); selected {
-		workspace, err = s.metadata.GetProjectWorkspacePathCatalogRow(ctx, req.ProjectId, path.WorkspacePath)
-	} else {
-		selector := projectWorkspaceGetSelectorFromGenerated(req)
-		workspace, err = s.metadata.GetProjectWorkspaceCatalogRow(ctx, req.ProjectId, selector)
-	}
+	selector := projectWorkspaceGetSelectorFromGenerated(req)
+	workspace, err := s.metadata.GetProjectWorkspaceCatalogRow(ctx, req.ProjectId, selector)
 	if errors.Is(err, serverapi.ErrWorkspaceNotRegistered) {
 		return &projectpb.GetProjectWorkspaceSuccess{
 			ProjectId: req.ProjectId,

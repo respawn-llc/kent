@@ -17,7 +17,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
-func TestProjectSelectorsSharePrefixResolutionAndImportPrefersPaths(t *testing.T) {
+func TestProjectSelectorsPreferIDsAndAcceptExplicitWorkspacePaths(t *testing.T) {
 	f := newWorktreeCommandFixture(t)
 	store := f.core.MetadataStore()
 	ctx := t.Context()
@@ -89,6 +89,7 @@ func TestProjectSelectorsSharePrefixResolutionAndImportPrefersPaths(t *testing.T
 	}
 	if failure := run(prefix); failure.Code != taskimportpb.FailureCode_FAILURE_CODE_AMBIGUOUS ||
 		failure.Phase != taskimportpb.FailurePhase_FAILURE_PHASE_RESOLUTION ||
+		failure.GetProjectIdPrefixAmbiguous().GetPrefix() != prefix ||
 		failure.WorkspaceBindingAmbiguous != nil {
 		t.Fatalf("prefix collision returned %v", failure)
 	}
@@ -97,7 +98,7 @@ func TestProjectSelectorsSharePrefixResolutionAndImportPrefersPaths(t *testing.T
 			t.Fatalf("selector %q failed before repository validation: %v", selector, failure)
 		}
 	}
-	for _, selector := range []string{prefix, f.a.ProjectID} {
+	for _, selector := range []string{prefix, f.a.ProjectID[:12], f.a.ProjectID} {
 		root := filepath.Join(f.a.CanonicalRoot, selector)
 		if err := os.Mkdir(root, 0o700); err != nil {
 			t.Fatal(err)
@@ -107,9 +108,17 @@ func TestProjectSelectorsSharePrefixResolutionAndImportPrefersPaths(t *testing.T
 				t.Fatal(err)
 			}
 		}
-		if failure := run(selector); failure.Code != taskimportpb.FailureCode_FAILURE_CODE_AMBIGUOUS ||
+		if failure := run("." + string(filepath.Separator) + selector); failure.Code != taskimportpb.FailureCode_FAILURE_CODE_AMBIGUOUS ||
 			failure.GetWorkspaceBindingAmbiguous().GetCanonicalRoot() != root {
-			t.Fatalf("relative project path %q returned %v", selector, failure)
+			t.Fatalf("explicit relative project path %q returned %v", selector, failure)
+		}
+		want := taskimportpb.FailureCode_FAILURE_CODE_INVALID_INPUT
+		if selector == prefix {
+			want = taskimportpb.FailureCode_FAILURE_CODE_AMBIGUOUS
+		}
+		if failure := run(selector); failure.Code != want || failure.WorkspaceBindingAmbiguous != nil ||
+			(selector == prefix && failure.GetProjectIdPrefixAmbiguous().GetPrefix() != prefix) {
+			t.Fatalf("project ID selector %q returned %v, want %v", selector, failure, want)
 		}
 	}
 }

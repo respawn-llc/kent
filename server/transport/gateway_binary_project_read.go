@@ -25,7 +25,10 @@ func registerProjectReadGatewayBinaryBindings(bindings map[string]gatewayBinaryB
 			apicontract.ProjectViewService.ListProjectHome, internalProjectFailure[*projectpb.ProjectHomeListRequest]),
 		registerProjectViewUnary(bindings, service, "ResolveIDPrefix",
 			func() *projectpb.ResolveIDPrefixRequest { return &projectpb.ResolveIDPrefixRequest{} },
-			apicontract.ProjectViewService.ResolveProjectIDPrefix, binaryProjectResolveIDPrefixFailure),
+			apicontract.ProjectViewService.ResolveProjectIDPrefix, binaryProjectResolveIDPrefixFailure,
+			func(_ *projectpb.ResolveIDPrefixRequest, _ error) proto.Message {
+				return &projectpb.InvalidProjectIDPrefixDetails{}
+			}),
 		registerProjectViewUnary(bindings, service, "ResolvePath",
 			func() *projectpb.ResolvePathRequest { return &projectpb.ResolvePathRequest{} },
 			apicontract.ProjectViewService.ResolveProjectPath, binaryProjectResolvePathFailure),
@@ -49,13 +52,16 @@ func internalProjectFailure[Request proto.Message](_ Request, err error) proto.M
 }
 
 func binaryProjectResolveIDPrefixFailure(request *projectpb.ResolveIDPrefixRequest, err error) proto.Message {
+	var ambiguous serverapi.ProjectIDPrefixAmbiguousError
 	switch {
 	case errors.Is(err, serverapi.ErrInvalidProjectIDPrefix):
 		return &projectpb.InvalidProjectIDPrefixDetails{}
-	case errors.Is(err, serverapi.ErrProjectIDPrefixAmbiguous):
-		return &projectpb.ProjectIDPrefixAmbiguousDetails{Prefix: request.Prefix}
+	case errors.As(err, &ambiguous):
+		return &projectpb.ProjectIDPrefixAmbiguousDetails{Prefix: ambiguous.Prefix}
+	case errors.Is(err, serverapi.ErrProjectNotFound):
+		return &projectpb.ProjectIDPrefixNotFoundDetails{Prefix: request.GetPrefix()}
 	default:
-		return projectNotFoundFailure(request.Prefix, err)
+		return binaryInternalFailure(err)
 	}
 }
 
@@ -85,6 +91,7 @@ func registerProjectViewUnary[
 	newRequest func() Request,
 	invoke func(apicontract.ProjectViewService, context.Context, Request) (Success, error),
 	failureDetail func(Request, error) proto.Message,
+	validationFailure ...func(Request, error) proto.Message,
 ) error {
 	return registerGatewayBinaryUnary(
 		bindings,
@@ -104,6 +111,7 @@ func registerProjectViewUnary[
 		func(_ *Gateway, _ *connectionState, request Request, err error) proto.Message {
 			return failureDetail(request, err)
 		},
+		validationFailure...,
 	)
 }
 

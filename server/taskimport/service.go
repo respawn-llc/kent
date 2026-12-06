@@ -14,6 +14,7 @@ import (
 	"core/shared/apicontract"
 	"core/shared/labelcontract"
 	"core/shared/protoapi"
+	projectpb "core/shared/protoapi/gen/kent/api/project"
 	taskimportpb "core/shared/protoapi/gen/kent/api/task_import"
 	workflowpb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
@@ -57,6 +58,14 @@ func failureDetail(err error, phase taskimportpb.FailurePhase) *taskimportpb.Fai
 			Phase: phase, Code: taskimportpb.FailureCode_FAILURE_CODE_AMBIGUOUS,
 			Diagnostic:                serverapi.ErrWorkspaceBindingAmbiguous.Error(),
 			WorkspaceBindingAmbiguous: protoapi.WorkspaceBindingAmbiguousToProto(ambiguous),
+		}
+	}
+	var ambiguousPrefix serverapi.ProjectIDPrefixAmbiguousError
+	if errors.As(err, &ambiguousPrefix) {
+		return &taskimportpb.Failure{
+			Phase: phase, Code: taskimportpb.FailureCode_FAILURE_CODE_AMBIGUOUS,
+			Diagnostic:               err.Error(),
+			ProjectIdPrefixAmbiguous: &projectpb.ProjectIDPrefixAmbiguousDetails{Prefix: ambiguousPrefix.Prefix},
 		}
 	}
 	if errors.Is(err, serverapi.ErrProjectNotFound) || errors.Is(err, serverapi.ErrWorkspaceNotRegistered) {
