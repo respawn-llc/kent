@@ -5,6 +5,16 @@ on:
     paths: &mobile_paths
       - 'VERSION'
       - 'apps/mobile/**'
+      - 'api/proto/**'
+      - 'buf.yaml'
+      - 'buf.lock'
+      - 'buf.gen.go.yaml'
+      - 'shared/protoapi/**'
+      - 'shared/protocol/**'
+      - 'go.mod'
+      - 'go.sum'
+      - 'tools.mod'
+      - 'tools.sum'
       - 'apps/assets/apple/Kent.icon/**'
       - '.github/workflows/mobile.yml'
       - 'justfile'
@@ -50,6 +60,10 @@ jobs:
           java-version: ${{ steps.mobile-jvm.outputs.version }}
 
       - uses: extractions/setup-just@v3
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
 
       - name: Check Android
         if: github.event_name == 'pull_request'

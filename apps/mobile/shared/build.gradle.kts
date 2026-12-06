@@ -18,6 +18,7 @@ kotlin {
         api(projects.feature.settings)
         api(projects.infra.navigation)
         implementation(projects.ui)
+        implementation(projects.infra.network)
         implementation(projects.data.settings)
         api(libs.compose.runtime)
         implementation(libs.compose.foundation)
