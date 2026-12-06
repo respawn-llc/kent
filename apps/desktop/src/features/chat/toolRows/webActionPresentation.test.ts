@@ -61,6 +61,7 @@ function fixture(
     openedWebPage: vi.fn((url: string) => url),
     foundInWebPage: vi.fn((url: string, pattern: string) => JSON.stringify({ url, pattern })),
     webActivity: "web",
+    searchingWeb: "pending-web-activity",
     viewedImage: (path: string) => path,
     formatPath: (path: string) => path,
   };
@@ -117,6 +118,25 @@ it("does not claim a query while a native web action is still unknown", () => {
     },
     strings,
   );
-  expect(result.compact).toBe(strings.webActivity);
+  expect(result.compact).toBe(strings.searchingWeb);
   expect(strings.searchedWeb).not.toHaveBeenCalled();
+});
+
+it("shows the supplied target while a web action runs", () => {
+  const { strings, meta } = fixture({ kind: "search", queries: [] });
+  const target = "https://example.com/reference";
+  const result = webPresentation(
+    {
+      kind: "call",
+      activity: "active",
+      tool: {
+        StepID: "step",
+        ToolCallID: "web-activity",
+        ToolName: "web_search",
+        Presentation: { ...meta, Command: target },
+      },
+    },
+    strings,
+  );
+  expect(result.compact).toBe(target);
 });

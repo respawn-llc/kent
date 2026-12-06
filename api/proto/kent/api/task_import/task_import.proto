@@ -5,6 +5,7 @@ package kent.api.task_import;
 import "buf/validate/validate.proto";
 import "google/protobuf/empty.proto";
 import "kent/api/auth/auth.proto";
+import "kent/api/project/project.proto";
 import "kent/api/server/server.proto";
 import "kent/api/shared/foundation.proto";
 import "kent/api/shared/validation.proto";
@@ -94,10 +95,17 @@ message Failure {
   string diagnostic = 3 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
   optional int32 http_status = 4 [(buf.validate.field).int32 = {gte: 100 lte: 599}];
   kent.api.workflow_task.CreateSelectionDetails workflow_selection = 5;
+  kent.api.project.WorkspaceBindingAmbiguousDetails workspace_binding_ambiguous = 6;
+  kent.api.project.ProjectKeyNotFoundDetails project_key_not_found = 7;
   option (buf.validate.message).cel = {
     id: "kent.task_import.workflow_selection_detail"
     message: "workflow-selection failures require their typed selection detail"
     expression: "(this.code == 8) == has(this.workflow_selection)"
+  };
+  option (buf.validate.message).cel = {
+    id: "kent.task_import.project_key_not_found"
+    message: "a missing Project key is an unavailable resolution failure"
+    expression: "!has(this.project_key_not_found) || (this.code == 3 && this.phase == 1 && !has(this.workspace_binding_ambiguous))"
   };
 }
 

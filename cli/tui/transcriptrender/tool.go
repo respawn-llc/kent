@@ -129,7 +129,7 @@ func pendingToolLines(tool *transcriptpb.ToolStart, width int, syntax *syntaxPro
 		meta.SymbolText = symbol
 	}
 	role := toolRole(meta)
-	text := compactToolText(meta, tool.ToolName)
+	text := pendingToolText(meta, tool.ToolName)
 	inlineMeta := ""
 	if meta.IsShell {
 		if continuation, ok := shellCommandContinuationMetadata(meta.Command); ok {
@@ -300,6 +300,13 @@ func compactToolText(meta toolMeta, fallback string) string {
 		return text
 	}
 	return transcript.CompactToolCallText(&meta.ToolCallMeta, fallback)
+}
+
+func pendingToolText(meta toolMeta, fallback string) string {
+	if meta.Presentation == transcript.ToolPresentationWebSearch {
+		return firstNonEmpty(meta.Command, meta.CompactText, pendingWebSearchLabel)
+	}
+	return compactToolText(meta, fallback)
 }
 
 func detailedToolText(meta toolMeta, fallback string) string {

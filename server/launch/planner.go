@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -53,6 +52,7 @@ type Planner struct {
 	Rotation             *ConnectionRotation
 	Config               config.App
 	ContainerDir         string
+	ProjectScope         *string
 	StoreOptions         []session.StoreOption
 	ReloadConfig         func() (config.App, error)
 	PersistedSessions    session.PersistedSessionResolver
@@ -109,16 +109,17 @@ func ApplyContextPolicy(plan SessionPlan, capabilities llm.ProviderCapabilities)
 	return plan
 }
 
-func sessionPlanWithMeta(plan SessionPlan, meta session.Meta, containerDir string) SessionPlan {
-	sessionID, err := runtimeids.ParseSessionID(meta.SessionID)
-	if err != nil {
-		panic(fmt.Sprintf("session plan snapshot has invalid session id %q: %v", meta.SessionID, err))
+func sessionPlanWithMeta(plan SessionPlan, meta session.Meta) SessionPlan {
+	if plan.Descriptor == (session.SessionDescriptor{}) {
+		sessionID, err := runtimeids.ParseSessionID(meta.SessionID)
+		if err != nil {
+			panic(fmt.Sprintf("session plan snapshot has invalid session id %q: %v", meta.SessionID, err))
+		}
+		plan.Descriptor, err = session.NewOpenSessionDescriptor(sessionID)
+		if err != nil {
+			panic(err)
+		}
 	}
-	descriptor, err := session.NewScopedOpenSessionDescriptor(sessionID, containerDir)
-	if err != nil {
-		panic(fmt.Sprintf("session plan snapshot cannot scope session %q to %q: %v", meta.SessionID, containerDir, err))
-	}
-	plan.Descriptor = descriptor
 	plan.ManagedWorktreeRoots = append([]string(nil), plan.ManagedWorktreeRoots...)
 	plan.FirstPromptPreview = meta.FirstPromptPreview
 	plan.WorktreeReminder = meta.WorktreeReminder
@@ -290,7 +291,7 @@ func ResolvePromptFacingSnapshotPlan(app config.App, store *session.Store, skipC
 			return SessionPlan{}, backfillErr
 		}
 	}
-	return sessionPlanWithMeta(plan, store.Meta(), filepath.Dir(store.Dir())), nil
+	return sessionPlanWithMeta(plan, store.Meta()), nil
 }
 
 func resolvePromptFacingSnapshotPlan(app config.App, store *session.Store, skipContinuationAgentRoleValidation bool) (SessionPlan, error) {
@@ -329,7 +330,7 @@ func resolvePromptFacingSnapshotPlan(app config.App, store *session.Store, skipC
 		BaseSource:                          baseSource,
 		QuestionsEnabled:                    chatSettings.Questions,
 		AutoCompactionEnabled:               chatSettings.AutoCompaction,
-	}, meta, filepath.Dir(store.Dir())), nil
+	}, meta), nil
 }
 
 func (p Planner) PlanSession(ctx context.Context, req SessionRequest) (SessionPlan, error) {
@@ -345,22 +346,45 @@ func (p Planner) PlanSession(ctx context.Context, req SessionRequest) (SessionPl
 	}
 	if req.Intent.Kind() == serverapi.SessionLaunchIntentOpenExisting {
 		sessionID, _ := req.Intent.SessionID()
-		record, err := session.ResolveScopedPersistedSessionRecord(
-			ctx,
-			p.PersistedSessions,
-			p.ContainerDir,
-			sessionID.String(),
-		)
+		record, err := p.ResolveExistingSession(ctx, sessionID)
 		if err != nil {
 			return SessionPlan{}, err
 		}
-		return p.planSession(ctx, req, *record.Meta, nil)
+		return p.planSessionAtDirectory(ctx, req, *record.Meta, nil, record.SessionDir)
 	}
 	store, err := p.openStore(ctx, req)
 	if err != nil {
 		return SessionPlan{}, err
 	}
 	return p.planSessionWithStore(ctx, req, store)
+}
+
+func (p Planner) ResolveExistingSession(ctx context.Context, sessionID runtimeids.SessionID) (session.PersistedSessionRecord, error) {
+	record, err := session.ResolvePersistedSessionRecord(ctx, p.PersistedSessions, sessionID.String())
+	if err != nil {
+		return session.PersistedSessionRecord{}, err
+	}
+	if err := p.ValidateSessionProject(ctx, sessionID); err != nil {
+		return session.PersistedSessionRecord{}, err
+	}
+	return record, nil
+}
+
+func (p Planner) ValidateSessionProject(ctx context.Context, sessionID runtimeids.SessionID) error {
+	if p.ProjectScope == nil {
+		return nil
+	}
+	if p.SessionProjects == nil {
+		return errors.New("Session Project resolver is required")
+	}
+	projectID, err := p.SessionProjects.ResolveSessionProjectID(ctx, sessionID.String())
+	if err != nil {
+		return err
+	}
+	if projectID != *p.ProjectScope {
+		return fmt.Errorf("%w: %q", session.ErrSessionNotFound, sessionID)
+	}
+	return nil
 }
 
 // PlanNewSessionWithPreparedOverrides creates and plans a new Session, then
@@ -399,18 +423,30 @@ func (p Planner) planSessionWithStore(ctx context.Context, req SessionRequest, s
 	if store == nil {
 		return SessionPlan{}, errors.New("session store is required")
 	}
-	return p.planSession(ctx, req, store.Meta(), store)
+	return p.planSessionAtDirectory(ctx, req, store.Meta(), store, store.Dir())
 }
 
-func (p Planner) PlanPersistedSessionWithPreparedOverrides(ctx context.Context, req SessionRequest, meta session.Meta, overrides serverapi.RunPromptOverrides, prepared PreparedRunPromptOverrides, options RunPromptOverrideOptions) (SessionPlan, []string, error) {
+func (p Planner) planSessionAtDirectory(ctx context.Context, req SessionRequest, meta session.Meta, store *session.Store, sessionDir string) (SessionPlan, error) {
+	id, err := runtimeids.ParseSessionID(meta.SessionID)
+	if err != nil {
+		return SessionPlan{}, err
+	}
+	descriptor, err := session.NewScopedOpenSessionDescriptor(id, sessionDir)
+	if err != nil {
+		return SessionPlan{}, err
+	}
+	return p.planSessionWithExecutionContext(ctx, req, meta, store, nil, descriptor)
+}
+
+func (p Planner) PlanPersistedSessionWithPreparedOverrides(ctx context.Context, req SessionRequest, record session.PersistedSessionRecord, overrides serverapi.RunPromptOverrides, prepared PreparedRunPromptOverrides, options RunPromptOverrideOptions) (SessionPlan, []string, error) {
 	if err := validateInitialChatSessionRequest(req); err != nil {
 		return SessionPlan{}, nil, err
 	}
-	plan, err := p.planSession(ctx, req, meta, nil)
+	plan, err := p.planSessionAtDirectory(ctx, req, *record.Meta, nil, record.SessionDir)
 	if err != nil {
 		return SessionPlan{}, nil, err
 	}
-	return p.applyPreparedRunPromptOverrides(plan, meta, nil, overrides, prepared, options)
+	return p.applyPreparedRunPromptOverrides(plan, *record.Meta, nil, overrides, prepared, options)
 }
 
 func validateInitialChatSessionRequest(req SessionRequest) error {
@@ -434,11 +470,7 @@ func ValidateInitialChatCreationTarget(mode Mode, intent serverapi.SessionLaunch
 	return nil
 }
 
-func (p Planner) planSession(ctx context.Context, req SessionRequest, meta session.Meta, store *session.Store) (SessionPlan, error) {
-	return p.planSessionWithExecutionContext(ctx, req, meta, store, nil)
-}
-
-func (p Planner) planSessionWithExecutionContext(ctx context.Context, req SessionRequest, meta session.Meta, store *session.Store, preparedContext *PreparedExecutionContext) (SessionPlan, error) {
+func (p Planner) planSessionWithExecutionContext(ctx context.Context, req SessionRequest, meta session.Meta, store *session.Store, preparedContext *PreparedExecutionContext, descriptor session.SessionDescriptor) (SessionPlan, error) {
 	explicitTools := config.ExplicitToolSelection(p.Config.Settings, p.Config.Source.Sources)
 	var selectionErr error
 	p.Config, selectionErr = ApplyRetainedToolSelection(p.Config, meta)
@@ -549,6 +581,7 @@ func (p Planner) planSessionWithExecutionContext(ctx context.Context, req Sessio
 	}
 	return sessionPlanWithMeta(SessionPlan{
 		ConnectionScope:                     scope,
+		Descriptor:                          descriptor,
 		ActiveSettings:                      active,
 		BaseSettings:                        baseActive,
 		EnabledTools:                        enabledTools,
@@ -565,7 +598,7 @@ func (p Planner) planSessionWithExecutionContext(ctx context.Context, req Sessio
 		BaseSource:                          baseSource,
 		QuestionsEnabled:                    chatSettings.Questions,
 		AutoCompactionEnabled:               chatSettings.AutoCompaction,
-	}, meta, p.ContainerDir), nil
+	}, meta), nil
 }
 
 func (p Planner) resolvePlannedExecutionTarget(ctx context.Context, sessionID string) (*worktreepb.SessionExecutionTarget, error) {
@@ -1094,7 +1127,7 @@ func (p Planner) applyPreparedRunPromptOverridesWithBudgetApplier(plan SessionPl
 		return SessionPlan{}, nil, retainedErr
 	}
 	if !overrides.HasAny() && !prepared.AgentRole.Present && prepared.BaseTarget == nil {
-		return sessionPlanWithMeta(plan, meta, p.ContainerDir), nil, nil
+		return sessionPlanWithMeta(plan, meta), nil, nil
 	}
 	var warnings []string
 	next := plan
@@ -1137,7 +1170,7 @@ func (p Planner) applyPreparedRunPromptOverridesWithBudgetApplier(plan SessionPl
 		if !plan.ModelContractLocked {
 			next.ConfiguredModelName = next.ActiveSettings.Model
 		}
-		return sessionPlanWithMeta(next, meta, p.ContainerDir), warnings, nil
+		return sessionPlanWithMeta(next, meta), warnings, nil
 	}
 	var requestedContinuationRole *string
 	if roleOverride.Present && !roleOverride.Default {
@@ -1167,7 +1200,7 @@ func (p Planner) applyPreparedRunPromptOverridesWithBudgetApplier(plan SessionPl
 					return SessionPlan{}, nil, err
 				}
 			}
-			return sessionPlanWithMeta(next, meta, p.ContainerDir), warnings, nil
+			return sessionPlanWithMeta(next, meta), warnings, nil
 		}
 	}
 	if roleOverride.Role != "" {
@@ -1189,7 +1222,7 @@ func (p Planner) applyPreparedRunPromptOverridesWithBudgetApplier(plan SessionPl
 				return SessionPlan{}, nil, err
 			}
 		}
-		return sessionPlanWithMeta(next, meta, p.ContainerDir), warnings, nil
+		return sessionPlanWithMeta(next, meta), warnings, nil
 	}
 	if !overrides.HasConfigOverrides() {
 		if shouldPersistContinuation {
@@ -1197,7 +1230,7 @@ func (p Planner) applyPreparedRunPromptOverridesWithBudgetApplier(plan SessionPl
 				return SessionPlan{}, nil, err
 			}
 		}
-		return sessionPlanWithMeta(next, meta, p.ContainerDir), warnings, nil
+		return sessionPlanWithMeta(next, meta), warnings, nil
 	}
 	loaded := prepared.OverrideConfig
 	locked := meta.Locked
@@ -1228,7 +1261,7 @@ func (p Planner) applyPreparedRunPromptOverridesWithBudgetApplier(plan SessionPl
 			return SessionPlan{}, nil, err
 		}
 	}
-	return sessionPlanWithMeta(next, meta, p.ContainerDir), warnings, nil
+	return sessionPlanWithMeta(next, meta), warnings, nil
 }
 
 func runPromptLoadOptions(overrides serverapi.RunPromptOverrides) config.LoadOptions {

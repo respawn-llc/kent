@@ -3,7 +3,6 @@ package launch
 import (
 	"core/internal/testharness/testsetup"
 	"errors"
-	"path/filepath"
 	"testing"
 
 	"core/server/sessionstore"
@@ -116,7 +115,7 @@ func TestApplyRunPromptOverridesSubagentExplicitEditToolWins(t *testing.T) {
 		ActiveSettings: settings,
 		EnabledTools:   []toolspec.ID{toolspec.ToolPatch},
 		Source:         app.Source,
-	}, store, filepath.Dir(store.Dir()))
+	}, store)
 
 	updated, _, err := ApplyRunPromptOverrides(plan, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr("worker")})
 	if err != nil {
@@ -154,7 +153,7 @@ func TestApplyRunPromptOverridesSubagentToolSourceSurvivesModelOverride(t *testi
 		EnabledTools:   []toolspec.ID{toolspec.ToolPatch},
 		WorkspaceRoot:  t.TempDir(),
 		Source:         app.Source,
-	}, store, filepath.Dir(store.Dir()))
+	}, store)
 
 	updated, _, err := ApplyRunPromptOverrides(plan, serverapi.RunPromptOverrides{AgentRole: launchTestStringPtr("worker"), Model: "gpt-6-sol"})
 	if err != nil {

@@ -995,10 +995,6 @@ func (e *Engine) modelRequests() *modelRequestRuntimeState {
 }
 
 func (e *Engine) emitRaw(evt Event) error {
-	if evt.Kind == EventToolCallStarted && e.liveRun != nil {
-		stepID, _ := textutil.OptionalExact(evt.StepID)
-		e.liveRun.recordToolStart(stepID)
-	}
 	revision, err := e.TranscriptRevision()
 	if err != nil {
 		return err

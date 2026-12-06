@@ -8,10 +8,9 @@ import { useTranslation } from "react-i18next";
 
 import { errorMessage } from "@/api";
 import { useAppServices, type AppServices } from "@/app-facade";
-import { Spinner, showStatusToast } from "@/ui";
-import { StaticMarkdown, type MarkdownLocalFiles } from "@/ui/markdown";
-import { openOutputFile, type OutputFileOpenTarget } from "./outputFileActions";
-import type { WorkflowOutputRoot } from "./outputRoot";
+import { Spinner, safeExternalUrl, showStatusToast, useDelayedAppearance } from "@/ui";
+import { MarkdownExternalLink, StaticMarkdown } from "@/ui/markdown";
+import { openOutputFile } from "./outputFileActions";
 
 type OutputFile = Awaited<ReturnType<AppServices["nativeBridge"]["files"]["loadOutputFile"]>>;
 
@@ -22,108 +21,105 @@ class OutputFileFailure extends Error {
   }
 }
 
-export function WorkflowParameterOutput({
-  value,
-  root,
-}: Readonly<{ value: string; root: WorkflowOutputRoot }>) {
-  const localFiles = useMemo(
-    () =>
-      ({
-        render: (target, fallback, source) => (
-          <OutputLocalFile
-            key={JSON.stringify([target.path, root])}
-            path={target.path}
-            fileUrl={target.fileUrl}
-            root={root}
-            literal={source === "literal"}
-          >
-            {fallback}
-          </OutputLocalFile>
-        ),
-      }) satisfies MarkdownLocalFiles,
-    [root],
+export function WorkflowParameterOutput({ value }: Readonly<{ value: string }>) {
+  const { nativeBridge } = useAppServices();
+  if (value.startsWith("./"))
+    return <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{value}</span>;
+  const url = wholeExternalUrl(value);
+  if (url !== undefined)
+    return (
+      <MarkdownExternalLink href={url} className="break-all underline">
+        {value}
+      </MarkdownExternalLink>
+    );
+  const markdown = <StaticMarkdown value={value} />;
+  return nativeBridge.capabilities.files.stat ? (
+    <VisibleOutputFile key={value} path={value}>
+      {markdown}
+    </VisibleOutputFile>
+  ) : (
+    markdown
   );
-  return <StaticMarkdown key={value} value={value} localFiles={localFiles} />;
+}
+
+function wholeExternalUrl(value: string): string | undefined {
+  if (Array.from(value).some((character) => character.trim() === "" || "<>\\".includes(character))) {
+    return undefined;
+  }
+  const url = safeExternalUrl(value);
+  if (url === undefined) return undefined;
+  const { protocol, pathname } = new URL(url);
+  return (protocol === "mailto:" ? pathname.length > 0 : value.slice(protocol.length).startsWith("//"))
+    ? url
+    : undefined;
 }
 
 type LocalFileProps = Readonly<{
   children: ReactNode;
-  literal: boolean;
   path: string;
-  fileUrl?: string | undefined;
-  root: WorkflowOutputRoot;
 }>;
 
-function OutputLocalFile(props: LocalFileProps) {
-  const { nativeBridge } = useAppServices();
-  if (!nativeBridge.capabilities.files.stat) {
-    return <>{props.literal ? props.children : <OutputFileAction path={props.path} target={undefined} />}</>;
-  }
-  return <VisibleOutputFile {...props} />;
-}
-
 function VisibleOutputFile(props: LocalFileProps) {
-  const ref = useRef<HTMLSpanElement>(null);
-  const visible = useInView(ref);
+  const ref = useRef<HTMLDivElement>(null);
+  const visible = useInView(ref, { once: true });
   return (
-    <span ref={ref} className="inline-grid min-w-0 max-w-full">
+    <div ref={ref} className="grid min-w-0 max-w-full">
       {visible ? <LoadedOutputFile {...props} /> : props.children}
-    </span>
+    </div>
   );
 }
 
-function LoadedOutputFile({ children, literal, path, fileUrl, root }: LocalFileProps) {
+function LoadedOutputFile({ children, path }: LocalFileProps) {
   const { nativeBridge } = useAppServices();
   const { t } = useTranslation();
-  const file = useMemo(
-    () =>
-      Atom.make(
-        Effect.acquireRelease(
-          Effect.tryPromise({
-            try: async () =>
-              nativeBridge.files.loadOutputFile(
-                fileUrl !== undefined
-                  ? { fileUrl }
-                  : root.kind === "unavailable"
-                    ? { exactPath: path }
-                    : { exactPath: path, basePath: root.path },
-              ),
-            catch: (cause) => new OutputFileFailure(cause),
+  const file = useMemo(() => {
+    function reportPreviewFailure(diagnostic: string) {
+      showStatusToast({
+        id: "workflow-output-file-load-failed",
+        title: t("app.filePreviewFailed"),
+        body: diagnostic,
+        tone: "danger",
+      });
+    }
+    return Atom.make(
+      Effect.acquireRelease(
+        Effect.tryPromise({
+          try: async () => nativeBridge.files.loadOutputFile(path),
+          catch: (cause) => new OutputFileFailure(cause),
+        }),
+        (result) =>
+          Effect.sync(() => {
+            if (result.kind === "image") result.release();
           }),
-          (result) =>
-            Effect.sync(() => {
-              if (result.kind === "image") result.release();
-            }),
-        ).pipe(
-          Effect.catch((cause) =>
-            Effect.sync(() => {
-              showStatusToast({
-                id: "workflow-output-file-load-failed",
-                title: t("app.filePreviewFailed"),
-                body: errorMessage(cause),
-                tone: "danger",
-              });
-              return { kind: "failed" } as const;
-            }),
-          ),
+      ).pipe(
+        Effect.tap((result) =>
+          Effect.sync(() => {
+            if (result.kind === "preview_failed") reportPreviewFailure(result.diagnostic);
+          }),
+        ),
+        Effect.catch((cause) =>
+          Effect.sync(() => {
+            reportPreviewFailure(errorMessage(cause));
+            return { kind: "unavailable" } as const;
+          }),
         ),
       ),
-    [nativeBridge, path, fileUrl, root, t],
-  );
-  const state = useAtomValue(file);
-  if (!AsyncResult.isSuccess(state))
-    return (
-      <span>
-        {children} <Spinner size="sm" />
-      </span>
     );
+  }, [nativeBridge, path, t]);
+  const state = useAtomValue(file);
+  const showSpinner = useDelayedAppearance(250);
+  if (!AsyncResult.isSuccess(state)) {
+    if (!showSpinner) return <>{children}</>;
+    return (
+      <div>
+        {children} <Spinner size="sm" />
+      </div>
+    );
+  }
   const result = state.value;
-  if (result.kind === "missing") return <>{children}</>;
-  if (result.kind === "unavailable")
-    return <>{literal ? children : <OutputFileAction path={path} target={undefined} />}</>;
-  if (result.kind === "failed") return <OutputFileAction path={path} target={undefined} />;
+  if (result.kind === "missing" || result.kind === "unavailable") return <>{children}</>;
   if (result.kind === "image") return <OutputImage file={result} path={path} />;
-  return <OutputFileAction path={path} target={result.target} />;
+  return <OutputFileAction path={path} />;
 }
 
 function OutputImage({
@@ -131,7 +127,7 @@ function OutputImage({
   path,
 }: Readonly<{ file: Extract<OutputFile, { kind: "image" }>; path: string }>) {
   const [decoder, setDecoder] = useState<"loading" | "loaded" | "failed">("loading");
-  if (decoder === "failed") return <OutputFileAction path={path} target={file.target} />;
+  if (decoder === "failed") return <OutputFileAction path={path} />;
   return (
     <span className="inline-grid min-w-0 max-w-full gap-[var(--space-1)]">
       {decoder === "loading" ? <Spinner size="sm" /> : null}
@@ -146,20 +142,17 @@ function OutputImage({
           setDecoder("failed");
         }}
       />
-      <OutputFileAction path={path} target={file.target} />
+      <OutputFileAction path={path} />
     </span>
   );
 }
 
-function OutputFileAction({
-  path,
-  target,
-}: Readonly<{ path: string; target: OutputFileOpenTarget | undefined }>) {
+function OutputFileAction({ path }: Readonly<{ path: string }>) {
   const { nativeBridge } = useAppServices();
   const { t } = useTranslation();
   const action = useMemo(
-    () => Atom.fn(() => Effect.promise(async () => openOutputFile(path, target, nativeBridge, t))),
-    [path, target, nativeBridge, t],
+    () => Atom.fn(() => Effect.promise(async () => openOutputFile(path, nativeBridge, t))),
+    [path, nativeBridge, t],
   );
   const open = useAtomSet(action);
   const state = useAtomValue(action);

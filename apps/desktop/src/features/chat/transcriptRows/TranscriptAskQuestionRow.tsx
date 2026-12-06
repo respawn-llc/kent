@@ -59,7 +59,7 @@ export function TranscriptAskQuestionRow({ row }: Readonly<{ row: ChatTranscript
       <TranscriptCopyAction
         value={copyText}
         copyLabel={t("chatTranscript.copy")}
-        copiedLabel={t("chatTranscript.copied")}
+        copiedLabel={t("app.copied")}
         failureLabel={t("chatTranscript.copyFailed")}
       />
     </div>
