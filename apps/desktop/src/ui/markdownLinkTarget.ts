@@ -3,34 +3,17 @@ import { safeExternalUrl } from "./externalLinks";
 export type MarkdownLinkTarget =
   Readonly<{ kind: "external"; url: string }> | Readonly<{ kind: "file"; path: string; fileUrl?: string }>;
 
-export function markdownLinkTarget(
-  value: string | undefined,
-  allowRelative = false,
-): MarkdownLinkTarget | undefined {
+export function markdownLinkTarget(value: string | undefined): MarkdownLinkTarget | undefined {
   const external = safeExternalUrl(value);
   if (external !== undefined) return { kind: "external", url: external };
   if (value === undefined || value.startsWith("//") || invalidPathCharacters(value)) return undefined;
 
   try {
     const absolutePath = value.startsWith("/");
-    if (allowRelative && !URL.canParse(value) && value !== "") {
-      return localPathTarget(value);
-    }
     return absoluteFileTarget(value, absolutePath);
   } catch {
     return undefined;
   }
-}
-
-function localPathTarget(value: string): MarkdownLinkTarget | undefined {
-  const uri = new URL(value, "file:///");
-  const path = decodeURIComponent(value);
-  return uri.search === "" &&
-    uri.hash === "" &&
-    !(value.startsWith("/") && path.startsWith("//")) &&
-    !invalidPathCharacters(path)
-    ? { kind: "file", path }
-    : undefined;
 }
 
 function absoluteFileTarget(value: string, absolutePath: boolean): MarkdownLinkTarget | undefined {

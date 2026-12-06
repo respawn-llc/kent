@@ -608,6 +608,7 @@ export const englishResources = {
       outputValues: "Output values",
       copyOutputValue: "Copy {{name}}",
       outputValueCopied: "Copied {{name}} to clipboard",
+      outputContentCopied: "Copied content",
       outputValueCopyFailed: "Could not copy {{name}}",
       targetUnavailable: "Target unavailable",
       targetNodes: "Target nodes",

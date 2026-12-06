@@ -9,7 +9,7 @@ import { openOutputFile } from "./outputFileActions";
 const translations = createInstance();
 await translations.init({ lng: "en", resources: {} });
 
-it("copies without native requests when native access or the managed execution root is unavailable", async () => {
+it("copies without native requests when native file opening is unavailable", async () => {
   const services = createTestServices([]);
   const open = vi.fn(async () => undefined);
   const write = vi.fn(async () => undefined);
@@ -19,9 +19,10 @@ it("copies without native requests when native access or the managed execution r
     clipboard: { ...services.nativeBridge.clipboard, writeText: write },
     files: { ...services.nativeBridge.files, openDefault: open },
   };
-  await openOutputFile("../a%20#?.txt", undefined, native, translations.t);
+  const path = "/tmp/a%20#?.txt";
+  await openOutputFile(path, { exactPath: path }, native, translations.t);
   expect(open).not.toHaveBeenCalled();
-  expect(write).toHaveBeenCalledWith("../a%20#?.txt");
+  expect(write).toHaveBeenCalledWith(path);
 });
 
 it("keeps an attempted open failure visible after a successful path copy", async () => {
@@ -44,7 +45,7 @@ it("keeps an attempted open failure visible after a successful path copy", async
     },
   };
   render(<Toaster />);
-  await openOutputFile("/tmp/file.txt", { path: "/tmp/file.txt" }, native, translations.t);
+  await openOutputFile("/tmp/file.txt", { exactPath: "/tmp/file.txt" }, native, translations.t);
   expect(write).toHaveBeenCalledWith("/tmp/file.txt");
   expect(await screen.findByText(failure.message)).toBeInTheDocument();
 });
@@ -74,7 +75,7 @@ it("reports both diagnostics when opening and copying fail", async () => {
     },
   };
   render(<Toaster />);
-  await openOutputFile("/tmp/file.txt", { path: "/tmp/file.txt" }, native, translations.t);
+  await openOutputFile("/tmp/file.txt", { exactPath: "/tmp/file.txt" }, native, translations.t);
   await waitFor(() => {
     expect(screen.getByText(openFailure.message)).toBeInTheDocument();
     expect(screen.getByText(copyFailure.message)).toBeInTheDocument();

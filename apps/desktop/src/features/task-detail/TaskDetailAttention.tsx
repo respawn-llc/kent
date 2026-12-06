@@ -10,7 +10,7 @@ import { TaskResumeButton } from "./TaskResumeButton";
 import { TaskDetailCopyableValue } from "./TaskDetailCopyableValue";
 import { taskDetailIslandRadius } from "./taskDetailIslandStyles";
 import type { TaskDetailLifecycle } from "./TaskDetailLifecycleActions";
-import { WorkflowParameterOutput, type WorkflowOutputRoot } from "@/shared/workflow-parameter-output";
+import { WorkflowParameterOutput } from "@/shared/workflow-parameter-output";
 import { Copy } from "lucide-react";
 
 export { QuestionBox } from "./TaskDetailQuestionForm";
@@ -18,11 +18,9 @@ export { QuestionBox } from "./TaskDetailQuestionForm";
 export function ApprovalBox({
   attention,
   mutations,
-  outputRoot,
 }: Readonly<{
   attention: ApprovalAttentionItem;
   mutations: TaskDetailLifecycle;
-  outputRoot: WorkflowOutputRoot;
 }>) {
   const { t } = useTranslation();
   const snapshot = attention.approvalSnapshot;
@@ -64,7 +62,7 @@ export function ApprovalBox({
           {snapshot.commentary.length > 0 ? (
             <p className="m-0 whitespace-pre-wrap text-sm text-[var(--color-muted)]">{snapshot.commentary}</p>
           ) : null}
-          <ApprovalOutputValues outputValues={snapshot.outputValues} root={outputRoot} />
+          <ApprovalOutputValues outputValues={snapshot.outputValues} />
           {snapshot.choiceAvailability === "unavailable" ? (
             <p className="m-0 text-sm text-[var(--color-warning)]">{t("task.approvalChoiceUnavailable")}</p>
           ) : null}
@@ -128,8 +126,7 @@ export function InterruptedCurrentNodeBox({
 
 function ApprovalOutputValues({
   outputValues,
-  root,
-}: Readonly<{ outputValues: Readonly<Record<string, string>>; root: WorkflowOutputRoot }>) {
+}: Readonly<{ outputValues: Readonly<Record<string, string>> }>) {
   const { t } = useTranslation();
   const entries = Object.entries(outputValues);
   if (entries.length === 0) {
@@ -139,16 +136,18 @@ function ApprovalOutputValues({
     <div className="grid gap-[var(--space-2)]">
       {entries.map(([name, value], index) => (
         <div className="grid gap-[var(--space-2)]" key={name}>
-          <div className="grid gap-[var(--space-1)]">
-            <strong className="text-sm">{name}</strong>
-            <WorkflowParameterOutput value={value} root={root} />
-            <TaskDetailCopyableValue
-              className="justify-self-start"
-              clipboardValue={value}
-              kind={{ kind: "transition_output", outputName: name }}
-            >
-              <Copy size={14} />
-            </TaskDetailCopyableValue>
+          <div className="grid min-w-0 gap-[var(--space-1)] text-sm">
+            <div className="flex min-w-0 items-center gap-[var(--space-2)]">
+              <strong className="[overflow-wrap:anywhere]">{name}</strong>
+              <TaskDetailCopyableValue
+                className="shrink-0"
+                clipboardValue={value}
+                kind={{ kind: "transition_output", outputName: name }}
+              >
+                <Copy size={14} />
+              </TaskDetailCopyableValue>
+            </div>
+            <WorkflowParameterOutput value={value} />
           </div>
           {index < entries.length - 1 ? (
             <div className="px-[var(--space-2)]">

@@ -25,6 +25,7 @@ export function TaskDetailCopyableValue({
     <CopyableValue
       accessibleLabel={localize(policy.copyLabel, t)}
       clipboardValue={clipboardValue}
+      tooltip={kind.kind === "transition_output" ? t("task.outputContentCopied") : undefined}
       copySucceeded={{ id: policy.success.id, title: localize(policy.success, t) }}
       copyFailed={{ id: policy.failure.id, title: localize(policy.failure, t) }}
       {...(className === undefined ? {} : { className })}
