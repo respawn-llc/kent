@@ -97,7 +97,7 @@ export const englishResources = {
       sessionLink: {
         invalid: "This Session link is malformed.",
         opening: "Opening Session…",
-        openFailed: "Could not open this Session. Try activating the link again.",
+        openFailed: "Could not verify this Session link with the server. Try activating it again.",
         unavailable: "Session not found or unavailable",
       },
       collapse: "Collapse",
