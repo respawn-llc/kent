@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { useAtomSet, useAtomSuspense } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -36,83 +36,59 @@ export function MainWindowNavigation({
   const navigation = useAppNavigation();
   const status = useStatusController();
   const { t } = useTranslation();
-  const retrySessionLinkRef = useRef<((sessionID: string) => void) | null>(null);
   const reportFailure = useStableCallback((error: unknown) => {
     showNavigationError(status, t, errorMessage(error));
   });
-  const reportLookupFailure = useStableCallback(
-    (failure: Extract<SessionLinkLookupResult, { kind: "failed" }>, sessionID: string) => {
-      const retrySessionLink = retrySessionLinkRef.current;
-      if (retrySessionLink === null) {
-        throw new Error("Session link Retry was invoked before the main window action was mounted.");
-      }
-      showNavigationError(status, t, errorMessage(failure.error), {
-        id: failure.attemptID,
-        actionLabel: t("app.retry"),
-        onAction: () => {
-          status.dismiss(failure.attemptID);
-          retrySessionLink(sessionID);
-        },
-      });
-    },
-  );
   const openSessionChat = useStableCallback(navigation.openSessionChat);
-  const sessionLinkAction = useMemo(
-    () =>
-      Atom.fn<SessionLinkActionRequest>()(
-        (request, get) =>
-          Effect.gen(function* () {
-            const startupState = yield* AtomRegistry.toStream(get.registry, startup.state).pipe(
-              Stream.filter((state) => state.kind !== "loading"),
-              Stream.runHead,
-              Effect.map(Option.getOrThrowWith(() => new Error("Startup state observation ended early."))),
-            );
-            if (startupState.kind !== "ready") return;
+  const sessionLinkAction = useMemo(() => {
+    const action = Atom.fn<SessionLinkActionRequest>()(
+      (request, get) => {
+        const registry = get.registry;
+        return Effect.gen(function* () {
+          const startupState = yield* AtomRegistry.toStream(registry, startup.state).pipe(
+            Stream.filter((state) => state.kind !== "loading"),
+            Stream.runHead,
+            Effect.map(Option.getOrThrowWith(() => new Error("Startup state observation ended early."))),
+          );
+          if (startupState.kind !== "ready") return;
 
-            const sessionID = sessionIDForRequest(request, nativeBridge.capabilities.platform, status, t);
-            if (sessionID === undefined) return;
-            const result = yield* Effect.tryPromise(async () =>
-              lookupSessionLink({
-                api,
-                logger,
-                openSessionChat,
-                sessionID,
-                status,
-                t,
-              }),
-            );
-            if (result.kind !== "failed") return;
-            reportLookupFailure(result, sessionID);
-          }).pipe(
-            Effect.catch((error) =>
-              Effect.sync(() => {
-                reportFailure(error);
-              }),
-            ),
+          const sessionID = sessionIDForRequest(request, nativeBridge.capabilities.platform, status, t);
+          if (sessionID === undefined) return;
+          yield* Effect.tryPromise(async () =>
+            lookupSessionLink({
+              api,
+              logger,
+              openSessionChat,
+              retry: (retrySessionID) => {
+                registry.set(action, { kind: "retry", sessionID: retrySessionID });
+              },
+              sessionID,
+              status,
+              t,
+            }),
+          );
+        }).pipe(
+          Effect.catch((error) =>
+            Effect.sync(() => {
+              reportFailure(error);
+            }),
           ),
-        { concurrent: true },
-      ),
-    [
-      api,
-      logger,
-      nativeBridge.capabilities.platform,
-      openSessionChat,
-      reportFailure,
-      startup.state,
-      status,
-      t,
-    ],
-  );
+        );
+      },
+      { concurrent: true },
+    );
+    return action;
+  }, [
+    api,
+    logger,
+    nativeBridge.capabilities.platform,
+    openSessionChat,
+    reportFailure,
+    startup.state,
+    status,
+    t,
+  ]);
   const setSessionLinkAction = useAtomSet(sessionLinkAction, { mode: "value" });
-  const retrySessionLink = useStableCallback((sessionID: string) => {
-    setSessionLinkAction({ kind: "retry", sessionID });
-  });
-  useLayoutEffect(() => {
-    retrySessionLinkRef.current = retrySessionLink;
-    return () => {
-      retrySessionLinkRef.current = null;
-    };
-  }, [retrySessionLink]);
   const submitSessionLink = useStableCallback(async (submission: SessionLinkSubmission) => {
     setSessionLinkAction({ kind: "submission", submission });
   });
@@ -140,7 +116,7 @@ export function MainWindowNavigation({
         Effect.tryPromise(async () => handle(destination)).pipe(
           Effect.catch((error) =>
             Effect.sync(() => {
-              reportFailure({ kind: "action", error: error.cause });
+              reportFailure(error.cause);
             }),
           ),
           Effect.as(null),
@@ -148,8 +124,9 @@ export function MainWindowNavigation({
       { concurrent: true, initialValue: null },
     );
     const requests = Atom.make(
-      (get) =>
-        nativeBridge.window
+      (get) => {
+        get.mount(action);
+        return nativeBridge.window
           .mainNavigationRequests(async () => logger.reportObservationOverflow("main-navigation"))
           .pipe(
             Stream.runForEach((destination) =>
@@ -159,11 +136,12 @@ export function MainWindowNavigation({
             ),
             Effect.catch((error) =>
               Effect.sync(() => {
-                reportFailure({ kind: "action", error });
+                reportFailure(error);
               }),
             ),
             Effect.as(null),
-          ),
+          );
+      },
       { initialValue: null },
     );
     return { action, requests };
@@ -194,18 +172,14 @@ type SessionLinkLookupInput = Readonly<{
   api: Pick<AppServices["api"], "resolveSessionLink">;
   logger: AppServices["logger"];
   openSessionChat: AppNavigation["openSessionChat"];
+  retry(sessionID: string): void;
   sessionID: string;
   status: StatusController;
   t: TFunction;
 }>;
 
-type SessionLinkLookupResult =
-  | Readonly<{ kind: "opened" }>
-  | Readonly<{ kind: "unavailable" }>
-  | Readonly<{ kind: "failed"; attemptID: string; error: unknown }>;
-
-async function lookupSessionLink(input: SessionLinkLookupInput): Promise<SessionLinkLookupResult> {
-  const { api, logger, openSessionChat, sessionID, status, t } = input;
+async function lookupSessionLink(input: SessionLinkLookupInput): Promise<void> {
+  const { api, logger, openSessionChat, retry, sessionID, status, t } = input;
   const attemptID = `session-link-${crypto.randomUUID()}`;
   const loadingID = `${attemptID}-loading`;
   showStatusLoadingToast(loadingID);
@@ -217,18 +191,25 @@ async function lookupSessionLink(input: SessionLinkLookupInput): Promise<Session
         tone: "danger",
         title: t("app.sessionLink.unavailable"),
       });
-      return { kind: "unavailable" };
+      return;
     }
     await openSessionChat({
       projectID: resolution.projectID,
       sessionID: resolution.sessionID,
     });
-    return { kind: "opened" };
+    return;
   } catch (error) {
     await logger.append("warn", "Session link lookup failed.", {
       error: errorMessage(error),
     });
-    return { kind: "failed", attemptID, error };
+    showNavigationError(status, t, errorMessage(error), {
+      id: attemptID,
+      actionLabel: t("app.retry"),
+      onAction: () => {
+        status.dismiss(attemptID);
+        retry(sessionID);
+      },
+    });
   } finally {
     dismissStatusToast(loadingID);
   }

@@ -37,6 +37,23 @@ pub struct State {
 }
 
 impl State {
+    pub fn with_initial_session_link(url: Option<String>) -> Self {
+        let navigation = Delivery {
+            ready: false,
+            pending: url.map(|url| Destination::SessionLink {
+                url,
+                source: SessionLinkSource::Os,
+            }),
+        };
+        Self {
+            delivery: Mutex::new(MainWindow {
+                navigation,
+                ..MainWindow::default()
+            }),
+            ..Self::default()
+        }
+    }
+
     pub fn closed(&self) {
         self.finish_startup();
         *self.delivery.lock().expect("Main window state poisoned") = MainWindow::default();
