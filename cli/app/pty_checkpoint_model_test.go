@@ -160,6 +160,15 @@ func (model *ptyCheckpointModel) Init() tea.Cmd {
 type ptyScenarioCompletedMsg struct{}
 
 func (model *ptyCheckpointModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if feed := model.programStatusFeed; feed != nil && feed.heldRepaint != nil {
+		held := feed.heldRepaint
+		if size, ok := msg.(tea.WindowSizeMsg); ok && held.window != nil && size.Width == 93 && size.Height == 28 {
+			if err := model.output.Emit(checkpoint.KindWindowEnd, held.window); err != nil {
+				panic(err)
+			}
+			held.window = nil
+		}
+	}
 	if dispatched, ok := msg.(uiDispatchedEventMsg); ok && os.Getenv(ptyApprovalInDetailEnv) == "1" {
 		prompt := dispatched.event.Message.GetEvent().GetPrompt()
 		if prompt.GetStatus() == transcriptpb.PromptStatus_PROMPT_STATUS_PENDING && prompt.GetApproval() != nil &&

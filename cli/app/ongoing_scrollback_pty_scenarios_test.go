@@ -206,7 +206,7 @@ func TestOngoingNativeScrollbackPTYScenarios(t *testing.T) {
 				tc.completionDrain,
 			)
 			if tc.programStatus != nil {
-				var decode programstatus.Decoder
+				decode := programstatus.Decoder{Distinct: true}
 				decode.Feed(capture.Raw)
 				turnReports := slices.DeleteFunc(decode.Reports, func(report programstatus.Report) bool {
 					return report.State != "blocked" && report.State != "working"
@@ -316,7 +316,7 @@ func TestProgramStatusApprovalInDetailPTY(t *testing.T) {
 				Bytes:     []byte("\x1b[B\r"),
 			}},
 		}}}, nil, nil)
-	var decode programstatus.Decoder
+	decode := programstatus.Decoder{Distinct: true}
 	decode.Feed(capture.Raw)
 	want := []programstatus.Report{
 		{State: "working", App: "kent"},

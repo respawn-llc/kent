@@ -110,8 +110,27 @@ smallFrame:
 		}
 	}
 	size := pty.MustDimensions(40, 120)
-	if err := session.Enqueue(driver.SessionCommand{ID: uuid.New(), Kind: driver.SessionCommandResize, Dimensions: &size}); err != nil {
+	resizeID := uuid.New()
+	if err := session.Enqueue(driver.SessionCommand{ID: resizeID, Kind: driver.SessionCommandResize, Dimensions: &size}); err != nil {
 		t.Fatal(err)
+	}
+resizing:
+	for {
+		select {
+		case event, ok := <-session.Events():
+			if !ok || event.Err != nil {
+				t.Fatalf("enlarging terminal: %+v", event)
+			}
+			decoder.Feed(event.TerminalBytes)
+			if decoder.Err != nil || len(decoder.Reports) != 0 {
+				t.Fatalf("terminal reported status before enlargement: %+v, %v", decoder.Reports, decoder.Err)
+			}
+			if event.Kind == driver.SessionEventCommandCompleted && event.CommandID == resizeID {
+				break resizing
+			}
+		case <-smallCtx.Done():
+			t.Fatal("terminal resize did not complete")
+		}
 	}
 	waitProgramStatusReports(t, session, environment, &decoder, 1)
 	if want := (programstatus.Report{State: "idle", App: "kent"}); len(decoder.Reports) != 1 || decoder.Reports[0] != want {
@@ -313,9 +332,8 @@ func runProductionSessionSmoke(t *testing.T, checkOutputGating bool) {
 	}
 	redirected := filepath.Join(t.TempDir(), "redirected-stdout")
 	if checkOutputGating {
-		// The executable sees a pipe on stdout; tee independently captures its
-		// output and forwards a copy to the PTY readiness observer.
-		spec.Args = append([]string{"-c", `output=$1; shift; exec "$@" > >(tee "$output")`, "kent-redirect", redirected, binary}, spec.Args...)
+		// Kent writes the capture directly. Tail relays it to the PTY readiness observer.
+		spec.Args = append([]string{"-c", `output=$1; shift; : > "$output"; tail -n +1 -f "$output" & exec "$@" >> "$output"`, "kent-redirect", redirected, binary}, spec.Args...)
 		spec.Path = "/bin/bash"
 	}
 	session, err = driver.StartSession(spec)
@@ -399,6 +417,11 @@ func assertTerminalSessionJSON(t *testing.T, binary string, environment *memoryS
 		}
 	}
 exited:
+	select {
+	case <-session.Done():
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
 	capture, err := session.Capture()
 	if err != nil || capture.ProcessExit == nil || capture.ProcessExit.Code != 0 ||
 		bytes.Contains(capture.Raw, []byte("\x1b]7501;")) || !json.Valid(capture.Raw) {

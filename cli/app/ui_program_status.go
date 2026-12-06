@@ -161,6 +161,9 @@ func (m *uiModel) turnBaselineSurfaceReady() bool {
 }
 
 func (m *uiModel) setTurnStatus(report uiTurnPresentation, delivery programStatusDelivery) {
+	if m.exitAction != UIActionNone && delivery != programStatusFatal {
+		return
+	}
 	m.turnStatus = &report
 	if e := m.programStatus; e != nil {
 		e.pending = delivery
@@ -169,7 +172,7 @@ func (m *uiModel) setTurnStatus(report uiTurnPresentation, delivery programStatu
 
 func (m *uiModel) flushProgramStatus() {
 	e := m.programStatus
-	if e == nil || (e.pending != programStatusFatal && (m.ongoingTranscriptBelowMinimum() ||
+	if e == nil || (e.pending != programStatusFatal && (m.exitAction != UIActionNone || m.ongoingTranscriptBelowMinimum() ||
 		(e.pending == programStatusDormant && (!m.turnBaselineSurfaceReady() || m.eventDispatcher.hasHeldHydration())))) {
 		return
 	}

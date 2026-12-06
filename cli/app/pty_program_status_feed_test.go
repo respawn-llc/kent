@@ -58,7 +58,7 @@ func TestProgramStatusAdmittedTurnFinishesPTY(t *testing.T) {
 		{State: "done", App: "kent"},
 		{State: "idle", App: "kent"},
 	}
-	if start < 0 || len(reports[start:]) != len(want) {
+	if start <= 0 || len(reports[start:]) != len(want) {
 		t.Fatalf("reports = %+v, want initial idle followed by %+v", reports, want)
 	}
 	reports = reports[start:]
@@ -165,14 +165,6 @@ func TestProgramStatusReplacementBaselineAndResizePTY(t *testing.T) {
 			}
 			switch test.scenario {
 			case "active-repaint":
-				if len(decoded.Redraws) == 0 {
-					t.Fatal("active repaint did not emit a semantic prompt marker")
-				}
-				marker := decoded.Redraws[len(decoded.Redraws)-1]
-				if marker == len(decoded.Reports) || decoded.Reports[marker].State != "working" ||
-					decoded.ReportRedrawCounts[marker] != len(decoded.Redraws) {
-					t.Fatalf("active repaint did not restore working after its marker: %+v", decoded)
-				}
 				return
 			case "repaint":
 				reports = slices.CompactFunc(reports, programstatus.Report.Equal)
@@ -330,14 +322,43 @@ exited:
 		shrink := slices.IndexFunc(analysis.PhaseEvents, func(event checkpoint.PhaseEvent) bool {
 			return event.Phase == checkpoint.KindWindowStart
 		})
-		if shrink < 0 || notification <= shrink {
-			t.Fatal("no unfocused notification was requested at the small size")
+		enlarge := slices.IndexFunc(analysis.PhaseEvents, func(event checkpoint.PhaseEvent) bool {
+			return event.Phase == checkpoint.KindWindowEnd
+		})
+		if shrink < 0 || notification <= shrink || enlarge <= notification {
+			t.Fatal("expected shrink, an unfocused notification, then enlargement")
 		}
 		var small programstatus.Decoder
-		small.Feed(capture.Raw[analysis.PhaseEvents[shrink].ByteRange.End:analysis.PhaseEvents[notification].ByteRange.Start])
+		small.Feed(capture.Raw[analysis.PhaseEvents[shrink].ByteRange.End:analysis.PhaseEvents[enlarge].ByteRange.Start])
 		if small.Err != nil || len(small.Reports) != 0 {
-			t.Fatalf("terminal reported status before the notification and enlargement: %+v", small)
+			t.Fatalf("terminal reported status before enlargement: %+v", small)
 		}
+	}
+	if scenario == "active-repaint" {
+		analysis, err := checkpoint.Analyze(capture)
+		if err != nil {
+			t.Fatal(err)
+		}
+		start, end := int64(0), int64(0)
+		for _, event := range analysis.PhaseEvents {
+			switch event.Phase {
+			case checkpoint.KindScenarioComplete:
+				start = event.ByteRange.End
+			case checkpoint.KindReadyForQuit:
+				end = event.ByteRange.Start
+			}
+		}
+		if start == 0 || end <= start {
+			t.Fatal("expected a repaint before quit")
+		}
+		var repaint programstatus.Decoder
+		repaint.Feed(capture.Raw[start:end])
+		for i, report := range repaint.Reports {
+			if report.State == "working" && repaint.ReportRedrawCounts[i] > 0 && repaint.Err == nil {
+				return repaint
+			}
+		}
+		t.Fatalf("active repaint did not restore working after its marker: %+v", repaint)
 	}
 	decode.Feed(capture.Raw)
 	if decode.Err != nil {
@@ -381,6 +402,7 @@ type programStatusHeldRepaint struct {
 	hydration     ongoingTranscriptEvent
 	finishes      []ongoingTranscriptEvent
 	attentionSent bool
+	window        *checkpoint.WindowID
 }
 
 type programStatusCheckpointNotifier struct{ terminal *checkpoint.Writer }
@@ -634,6 +656,7 @@ func (f *programStatusFeedPTY) after(msg tea.Msg, terminal *checkpoint.Writer, m
 				if err := terminal.Emit(checkpoint.KindWindowStart, &window); err != nil {
 					panic(err)
 				}
+				held.window = &window
 				for _, finish := range held.finishes {
 					held.feed <- finish
 				}

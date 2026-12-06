@@ -179,8 +179,8 @@ func TestDormantTranscriptReconnectReadsMainViewWithoutHydration(t *testing.T) {
 					t.Fatalf("ordinary refresh results = %v", results)
 				}
 				result, ok := results[0].(runtimeMainViewRefreshedMsg)
-				if !ok {
-					t.Fatalf("ordinary refresh produced %T", results[0])
+				if !ok || result.request.recovery != nil {
+					t.Fatalf("expected an ordinary refresh result, got %+v", results[0])
 				}
 				m.Update(result)
 			} else if !tc.eof && next != nil {
@@ -339,7 +339,10 @@ func TestDormantTranscriptReconnectReadsMainViewWithoutHydration(t *testing.T) {
 	}
 
 	t.Run("reconnect to same Session after Stop", func(t *testing.T) {
-		client := newTestSessionRuntimeClient(&countingSessionViewClient{})
+		dormant := runtimeTupleTestView(1, &runtimepb.Activity{State: runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE})
+		dormant.Version.Epoch = "replacement-runtime"
+		reads := &countingSessionViewClient{view: dormant}
+		client := newTestSessionRuntimeClient(reads)
 		running := runtimeTupleTestRunningActivity()
 		running.ActiveStep.OwningAgentTurnStepId = &running.ActiveStep.StepId
 		client.storeMainView(runtimeTupleTestView(9, running))
@@ -360,13 +363,18 @@ func TestDormantTranscriptReconnectReadsMainViewWithoutHydration(t *testing.T) {
 			t.Fatalf("terminal after Stop = %q", output.String())
 		}
 
-		m.Update(ongoingTranscriptEvent{Kind: ongoingTranscriptEventLoss, Err: errors.Join(serverapi.ErrStreamFailed, io.EOF)})
+		_, loss := m.Update(ongoingTranscriptEvent{Kind: ongoingTranscriptEventLoss, Err: errors.Join(serverapi.ErrStreamFailed, io.EOF)})
 		if output.String() != beforeLoss {
 			t.Fatalf("subscription loss changed terminal status: %q", output.String())
 		}
-		dormant := runtimeTupleTestView(1, &runtimepb.Activity{State: runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE})
-		dormant.Version.Epoch = "replacement-runtime"
-		reply := runtimeMainViewRefreshedMsg{token: m.runtimeMainViewToken, view: dormant}
+		results := collectCmdMessages(t, loss)
+		if len(results) != 1 || reads.mainViewCount.Load() != 1 {
+			t.Fatalf("loss produced %d results from %d reads", len(results), reads.mainViewCount.Load())
+		}
+		reply, ok := results[0].(runtimeMainViewRefreshedMsg)
+		if !ok || reply.request.recovery == nil {
+			t.Fatalf("expected a recovery result, got %+v", results[0])
+		}
 		m.Update(reply)
 		if output.String() != beforeLoss+idle {
 			t.Fatalf("reconnected Session did not report its idle baseline: %q", output.String())
