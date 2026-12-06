@@ -11,6 +11,7 @@ import sh.kent.mobile.domain.ConnectionProbe
 import sh.kent.mobile.network.KentClient
 import sh.kent.mobile.domain.PrivateStores
 import sh.kent.mobile.local.privateStores
+import sh.kent.mobile.database.DatabaseDrivers
 
 @DependencyGraph
 interface AppGraph {
@@ -18,6 +19,7 @@ interface AppGraph {
     val settings: SettingsContainer.Factory
     val client: ConnectionProbe
     val privateData: PrivateStores
+    val databases: DatabaseDrivers
     val debug: Boolean
 
     @DependencyGraph.Factory
@@ -27,10 +29,11 @@ interface AppGraph {
             @Provides configuration: StoreConfiguration,
             @Provides client: ConnectionProbe,
             @Provides privateData: PrivateStores,
+            @Provides databases: DatabaseDrivers,
             @Provides debug: Boolean,
         ): AppGraph
     }
 }
 
-fun createAppGraph(directory: String, debug: Boolean): AppGraph =
-    createGraphFactory<AppGraph.Factory>().create(StoredAppearance(directory), StoreConfiguration(debug), KentClient(debug), privateStores(directory), debug)
+internal fun appGraph(directory: String, debug: Boolean, drivers: DatabaseDrivers): AppGraph =
+    createGraphFactory<AppGraph.Factory>().create(StoredAppearance(directory), StoreConfiguration(debug), KentClient(debug), privateStores(directory), drivers, debug)

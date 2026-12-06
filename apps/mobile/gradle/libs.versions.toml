@@ -60,6 +60,7 @@ ktor-client-websockets = { module = "io.ktor:ktor-client-websockets", version.re
 splashscreen = { module = "androidx.core:core-splashscreen", version.ref = "splashscreen" }
 sqldelight-android = { module = "app.cash.sqldelight:android-driver", version.ref = "sqldelight" }
 sqldelight-native = { module = "app.cash.sqldelight:native-driver", version.ref = "sqldelight" }
+sqldelight-runtime = { module = "app.cash.sqldelight:runtime", version.ref = "sqldelight" }
 wire-runtime = { module = "com.squareup.wire:wire-runtime", version.ref = "wire" }
 
 [plugins]
