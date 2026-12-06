@@ -15,6 +15,7 @@ import sh.kent.mobile.settings.data.StoredAppearance
 
 @DependencyGraph
 interface AppGraph {
+    val configuration: StoreConfiguration
     val preferences: AppearanceRepository
     val settings: SettingsContainer.Factory
     val client: ConnectionProbe

@@ -5,6 +5,7 @@ import dev.zacsweers.metro.AssistedFactory
 import dev.zacsweers.metro.AssistedInject
 import kotlinx.coroutines.CoroutineScope
 import pro.respawn.apiresult.ApiResult
+import pro.respawn.apiresult.flatMap
 import pro.respawn.flowmvi.api.Container
 import pro.respawn.flowmvi.api.MVIIntent
 import pro.respawn.flowmvi.api.MVIState
@@ -94,7 +95,7 @@ class SettingsContainer(
                         copy(button = if (admitted == null) TestButton.Invalid else TestButton.Running)
                     }
                     admitted?.let {
-                        val result = probe.test(it)
+                        val result = ApiResult { probe.test(it) }.flatMap { outcome -> outcome }
                         val finished = TestButton.Finished(result)
                         updateState {
                             when (this) {

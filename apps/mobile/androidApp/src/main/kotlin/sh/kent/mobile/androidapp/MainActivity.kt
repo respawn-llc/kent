@@ -71,7 +71,7 @@ class MainActivity : ComponentActivity() {
                         bottom = insets.getBottom(this).toDp().value,
                         division = division,
                         foldable = layout?.displayFeatures?.any { it is FoldingFeature } == true,
-                        reducedMotion = scale?.scaleFactor == 0f,
+                        reducedMotion = powerSaving() || scale?.scaleFactor == 0f,
                     ),
                 )
             }
