@@ -53,9 +53,10 @@ class AdaptiveNavigator<R : Any, T : Any>(
 
     fun open(route: R) {
         val active = secondary.value.child?.instance
+        val visible = presentation(wide)
+        if (primary.children.value.active.configuration == route && visible.main === primary.children.value.active.instance) return
         when {
             active != null -> active.navigation.pushToFront(route)
-            primary.children.value.active.configuration == route -> return
             wide && eligible(route) && primaryPermitsPane() -> slot.activate(route)
             else -> primary.navigation.pushToFront(route)
         }
