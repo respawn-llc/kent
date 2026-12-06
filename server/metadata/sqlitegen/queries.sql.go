@@ -1681,6 +1681,37 @@ func (q *Queries) FindContainingProjectWorkspace(ctx context.Context, arg FindCo
 	return i, err
 }
 
+const findProjectIDsByPrefix = `-- name: FindProjectIDsByPrefix :many
+SELECT id
+FROM projects
+WHERE id GLOB ?1
+LIMIT 2
+`
+
+func (q *Queries) FindProjectIDsByPrefix(ctx context.Context, prefixPattern string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, findProjectIDsByPrefix, prefixPattern)
+	err = recordQueryError(ctx, err, findProjectIDsByPrefix, 1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := recordQueryError(ctx, rows.Scan(&id), findProjectIDsByPrefix, 1); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := recordQueryError(ctx, rows.Close(), findProjectIDsByPrefix, 1); err != nil {
+		return nil, err
+	}
+	if err := recordQueryError(ctx, rows.Err(), findProjectIDsByPrefix, 1); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const findTaskByProjectSourceURL = `-- name: FindTaskByProjectSourceURL :one
 SELECT id, short_id, project_id
 FROM task_records
@@ -4862,6 +4893,42 @@ func (q *Queries) ListProjectLabelsByIDs(ctx context.Context, labelIds []string)
 		return nil, err
 	}
 	if err := recordQueryError(ctx, rows.Err(), query, 1); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProjectSessionArtifacts = `-- name: ListProjectSessionArtifacts :many
+SELECT id, artifact_relpath
+FROM sessions
+WHERE project_id = ?1
+ORDER BY rowid ASC
+`
+
+type ListProjectSessionArtifactsRow struct {
+	ID              string
+	ArtifactRelpath string
+}
+
+func (q *Queries) ListProjectSessionArtifacts(ctx context.Context, projectID string) ([]ListProjectSessionArtifactsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listProjectSessionArtifacts, projectID)
+	err = recordQueryError(ctx, err, listProjectSessionArtifacts, 1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProjectSessionArtifactsRow
+	for rows.Next() {
+		var i ListProjectSessionArtifactsRow
+		if err := recordQueryError(ctx, rows.Scan(&i.ID, &i.ArtifactRelpath), listProjectSessionArtifacts, 1); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := recordQueryError(ctx, rows.Close(), listProjectSessionArtifacts, 1); err != nil {
+		return nil, err
+	}
+	if err := recordQueryError(ctx, rows.Err(), listProjectSessionArtifacts, 1); err != nil {
 		return nil, err
 	}
 	return items, nil

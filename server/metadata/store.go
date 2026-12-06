@@ -736,11 +736,38 @@ func updateSessionExecutionTarget(ctx context.Context, q *sqlitegen.Queries, upd
 
 type WorkspaceUnlinkRuntimeBlocker func(ctx context.Context, sessionIDs []string) ([]serverapi.ProjectWorkspaceUnlinkBlocker, func(), error)
 
+type ProjectSessionArtifact struct {
+	SessionID  string
+	SessionDir string
+}
+
 func (s *Store) ListProjectSessionIDs(ctx context.Context, projectID string) ([]string, error) {
 	if s == nil || s.queries == nil {
 		return nil, errors.New("metadata store is required")
 	}
 	return s.queries.ListProjectSessionIDs(ctx, strings.TrimSpace(projectID))
+}
+
+func (s *Store) ListProjectSessionArtifacts(ctx context.Context, projectID string) ([]ProjectSessionArtifact, error) {
+	if s == nil || s.queries == nil {
+		return nil, errors.New("metadata store is required")
+	}
+	rows, err := s.queries.ListProjectSessionArtifacts(ctx, strings.TrimSpace(projectID))
+	if err != nil {
+		return nil, err
+	}
+	artifacts := make([]ProjectSessionArtifact, 0, len(rows))
+	for _, row := range rows {
+		sessionDir, err := sessionArtifactPathWithinRoot(s.persistenceRoot, row.ArtifactRelpath)
+		if err != nil {
+			return nil, err
+		}
+		artifacts = append(artifacts, ProjectSessionArtifact{
+			SessionID:  row.ID,
+			SessionDir: sessionDir,
+		})
+	}
+	return artifacts, nil
 }
 
 func (s *Store) FilterProjectSessionIDs(ctx context.Context, projectID string, sessionIDs []string) ([]string, error) {
@@ -838,7 +865,7 @@ func (s *Store) CreateProjectForWorkspaceWithKey(ctx context.Context, workspaceR
 		return Binding{}, err
 	}
 	now := time.Now().UTC()
-	projectID := "project-" + uuid.NewString()
+	projectID := uuid.NewString()
 	workspaceID := "workspace-" + uuid.NewString()
 	workspaceName := filepath.Base(canonicalRoot)
 	return s.insertWorkspaceBinding(ctx, canonicalRoot, trimmedProjectName, strings.TrimSpace(projectKey), workspaceName, projectID, workspaceID, now, true)
@@ -1398,7 +1425,7 @@ func (s *Store) registerWorkspaceBindingConverged(ctx context.Context, canonical
 	}
 
 	now := time.Now().UTC()
-	projectID := "project-" + uuid.NewString()
+	projectID := uuid.NewString()
 	workspaceID := "workspace-" + uuid.NewString()
 	displayName := filepath.Base(canonicalRoot)
 	if err := q.UpsertProject(ctx, sqlitegen.UpsertProjectParams{

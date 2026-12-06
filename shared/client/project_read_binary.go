@@ -37,6 +37,20 @@ func (c *Remote) ListProjectHome(ctx context.Context, request *projectpb.Project
 		})
 }
 
+func (c *Remote) ResolveProjectIDPrefix(ctx context.Context, request *projectpb.ResolveIDPrefixRequest) (*projectpb.ResolveIDPrefixSuccess, error) {
+	return callGeneratedBinary(c, ctx, projectCatalogMethod("ResolveIDPrefix"), request,
+		&projectpb.ResolveIDPrefixResult{},
+		func(failure *projectpb.ResolveIDPrefixError) error {
+			if failure.GetInvalidProjectIdPrefix() != nil {
+				return serverapi.ErrInvalidProjectIDPrefix
+			}
+			if ambiguous := failure.GetProjectIdPrefixAmbiguous(); ambiguous != nil {
+				return fmt.Errorf("%w: %q", serverapi.ErrProjectIDPrefixAmbiguous, ambiguous.Prefix)
+			}
+			return projectNotFoundGeneratedError(failure.Code, failure.GetProjectNotFound())
+		})
+}
+
 func (c *Remote) ResolveProjectPath(ctx context.Context, request *projectpb.ResolvePathRequest) (*projectpb.ResolvePathSuccess, error) {
 	return callGeneratedBinary(c, ctx, projectCatalogMethod("ResolvePath"), request,
 		&projectpb.ResolvePathResult{},

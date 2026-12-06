@@ -61,7 +61,8 @@ func (s *Store) ResolveProjectWorkspacePath(
 	}
 	if strings.TrimSpace(resolution.Binding.ProjectID) != projectID {
 		return ProjectWorkspacePathResolution{}, fmt.Errorf(
-			"workspace %q is not bound to project %q",
+			"%w: workspace %q is not bound to project %q",
+			serverapi.ErrWorkspaceNotRegistered,
 			resolution.Binding.CanonicalRoot,
 			projectID,
 		)
@@ -100,6 +101,25 @@ func (s *Store) GetProjectWorkspaceCatalogRow(
 	if err != nil {
 		return ProjectWorkspaceCatalogRow{}, err
 	}
+	return s.projectWorkspaceCatalogRow(ctx, binding)
+}
+
+func (s *Store) GetProjectWorkspacePathCatalogRow(ctx context.Context, projectID, path string) (ProjectWorkspaceCatalogRow, error) {
+	resolution, err := s.ResolveProjectWorkspacePath(ctx, projectID, path)
+	if _, ambiguous := serverapi.AsWorkspaceBindingAmbiguous(err); ambiguous {
+		// The scoped lookup already ruled out an attachment to this Project.
+		return ProjectWorkspaceCatalogRow{}, serverapi.ErrWorkspaceNotRegistered
+	}
+	if err != nil {
+		return ProjectWorkspaceCatalogRow{}, err
+	}
+	if resolution.Kind == ProjectWorkspacePathUnregistered {
+		return ProjectWorkspaceCatalogRow{}, serverapi.ErrWorkspaceNotRegistered
+	}
+	return s.projectWorkspaceCatalogRow(ctx, resolution.Binding)
+}
+
+func (s *Store) projectWorkspaceCatalogRow(ctx context.Context, binding Binding) (ProjectWorkspaceCatalogRow, error) {
 	defaultWorkspaceID, err := s.queries.GetProjectPrimaryWorkspaceID(ctx, binding.ProjectID)
 	if err != nil {
 		return ProjectWorkspaceCatalogRow{}, fmt.Errorf("get Project default Workspace: %w", err)

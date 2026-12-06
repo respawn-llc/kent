@@ -48,6 +48,9 @@ func (c *testProjectViewClient) ListProjects(context.Context, *emptypb.Empty) (*
 func (c *testProjectViewClient) ListProjectHome(context.Context, *projectpb.ProjectHomeListRequest) (*projectpb.ProjectHomeListSuccess, error) {
 	return &projectpb.ProjectHomeListSuccess{}, nil
 }
+func (c *testProjectViewClient) ResolveProjectIDPrefix(context.Context, *projectpb.ResolveIDPrefixRequest) (*projectpb.ResolveIDPrefixSuccess, error) {
+	return nil, errors.New("unexpected Project ID prefix lookup")
+}
 func (c *testProjectViewClient) ResolveProjectPath(context.Context, *projectpb.ResolvePathRequest) (*projectpb.ResolvePathSuccess, error) {
 	return &projectpb.ResolvePathSuccess{}, nil
 }

@@ -2,13 +2,16 @@ package taskimport
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"core/server/metadata"
 	worktree "core/server/worktreeservice"
 	taskimportpb "core/shared/protoapi/gen/kent/api/task_import"
+	"core/shared/runtimeids"
 	"core/shared/serverapi"
 )
 
@@ -78,21 +81,36 @@ func resolveDestination(ctx context.Context, store *metadata.Store, request *tas
 	}
 	if request.Project != nil {
 		value, isPath := selectorPath(request.Cwd, *request.Project)
-		if !isPath {
-			project, err := store.GetProjectHomeSummary(ctx, value)
-			return project.ProjectID, err
+		if isPath {
+			binding, err := bindingAtAncestor(ctx, store, value)
+			if err != nil {
+				return "", err
+			}
+			return binding.ProjectID, nil
 		}
-		binding, err := bindingAtAncestor(ctx, store, value)
-		if err != nil {
-			return "", err
-		}
-		return binding.ProjectID, nil
+		return resolveImportProjectID(ctx, store, value)
 	}
 	binding, err := bindingAtAncestor(ctx, store, request.Cwd)
 	if err != nil {
 		return "", err
 	}
 	return binding.ProjectID, nil
+}
+
+func resolveImportProjectID(ctx context.Context, store *metadata.Store, selector string) (string, error) {
+	selector = strings.TrimSpace(selector)
+	if !runtimeids.IsShortProjectID(selector) {
+		project, err := store.GetProjectHomeSummary(ctx, selector)
+		return project.ProjectID, err
+	}
+	projectID, err := store.ResolveProjectIDPrefix(ctx, selector)
+	if errors.Is(err, serverapi.ErrProjectIDPrefixAmbiguous) {
+		return "", &serverapi.TaskImportError{Detail: &taskimportpb.Failure{
+			Code: taskimportpb.FailureCode_FAILURE_CODE_AMBIGUOUS, Phase: taskimportpb.FailurePhase_FAILURE_PHASE_RESOLUTION,
+			Diagnostic: fmt.Sprintf("project ID %q matches multiple projects; specify a longer project ID", selector),
+		}}
+	}
+	return projectID, err
 }
 
 func resolveSourceWorkspace(ctx context.Context, store *metadata.Store, request *taskimportpb.Request, projectID string) (*string, error) {

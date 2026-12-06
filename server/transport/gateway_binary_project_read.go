@@ -23,6 +23,9 @@ func registerProjectReadGatewayBinaryBindings(bindings map[string]gatewayBinaryB
 		registerProjectViewUnary(bindings, service, "ListHome",
 			func() *projectpb.ProjectHomeListRequest { return &projectpb.ProjectHomeListRequest{} },
 			apicontract.ProjectViewService.ListProjectHome, internalProjectFailure[*projectpb.ProjectHomeListRequest]),
+		registerProjectViewUnary(bindings, service, "ResolveIDPrefix",
+			func() *projectpb.ResolveIDPrefixRequest { return &projectpb.ResolveIDPrefixRequest{} },
+			apicontract.ProjectViewService.ResolveProjectIDPrefix, binaryProjectResolveIDPrefixFailure),
 		registerProjectViewUnary(bindings, service, "ResolvePath",
 			func() *projectpb.ResolvePathRequest { return &projectpb.ResolvePathRequest{} },
 			apicontract.ProjectViewService.ResolveProjectPath, binaryProjectResolvePathFailure),
@@ -43,6 +46,17 @@ func registerProjectReadGatewayBinaryBindings(bindings map[string]gatewayBinaryB
 
 func internalProjectFailure[Request proto.Message](_ Request, err error) proto.Message {
 	return binaryInternalFailure(err)
+}
+
+func binaryProjectResolveIDPrefixFailure(request *projectpb.ResolveIDPrefixRequest, err error) proto.Message {
+	switch {
+	case errors.Is(err, serverapi.ErrInvalidProjectIDPrefix):
+		return &projectpb.InvalidProjectIDPrefixDetails{}
+	case errors.Is(err, serverapi.ErrProjectIDPrefixAmbiguous):
+		return &projectpb.ProjectIDPrefixAmbiguousDetails{Prefix: request.Prefix}
+	default:
+		return projectNotFoundFailure(request.Prefix, err)
+	}
 }
 
 func binaryProjectResolvePathFailure(_ *projectpb.ResolvePathRequest, err error) proto.Message {

@@ -84,7 +84,7 @@ func taskCommentAddSubcommand(args []string, stdout io.Writer, stderr io.Writer)
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "comment_id\t%s\ntask_id\t%s\n", resp.Comment.Id, taskID)
+		fmt.Fprintf(stdout, "Created comment %s\n", resp.Comment.Id)
 		return 0
 	})
 }
@@ -211,7 +211,7 @@ func taskCommentReplaceSubcommand(args []string, stdout io.Writer, stderr io.Wri
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "replaced_comment_id\t%s\n", positionals[0])
+		fmt.Fprintln(stdout, "done")
 		return 0
 	})
 }
@@ -237,7 +237,7 @@ func taskCommentDeleteSubcommand(args []string, stdout io.Writer, stderr io.Writ
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "deleted_comment_id\t%s\n", positionals[0])
+		fmt.Fprintln(stdout, "done")
 		return 0
 	})
 }

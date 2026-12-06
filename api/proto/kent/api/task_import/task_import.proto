@@ -5,6 +5,7 @@ package kent.api.task_import;
 import "buf/validate/validate.proto";
 import "google/protobuf/empty.proto";
 import "kent/api/auth/auth.proto";
+import "kent/api/project/project.proto";
 import "kent/api/server/server.proto";
 import "kent/api/shared/foundation.proto";
 import "kent/api/shared/validation.proto";
@@ -94,6 +95,7 @@ message Failure {
   string diagnostic = 3 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
   optional int32 http_status = 4 [(buf.validate.field).int32 = {gte: 100 lte: 599}];
   kent.api.workflow_task.CreateSelectionDetails workflow_selection = 5;
+  kent.api.project.WorkspaceBindingAmbiguousDetails workspace_binding_ambiguous = 6;
   option (buf.validate.message).cel = {
     id: "kent.task_import.workflow_selection_detail"
     message: "workflow-selection failures require their typed selection detail"

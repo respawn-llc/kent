@@ -546,6 +546,7 @@ func TestWorktreeCommandCreateEnterHint(t *testing.T) {
 			if !agent {
 				enter = append(enter, "--session", selector)
 			}
+			enter = append(enter, "--project", f.b.ProjectID[:8])
 			canonical, err := config.CanonicalWorkspaceRoot(root)
 			if err != nil {
 				t.Fatal(err)
@@ -792,6 +793,49 @@ func TestWorktreeDeleteExpiredTimeoutPreservesWorktree(t *testing.T) {
 	}
 	if _, err := os.Stat(facts.Git.CanonicalRoot); err != nil {
 		t.Fatalf("expired deletion changed worktree: %v", err)
+	}
+}
+
+func TestWorktreeEnterSelectsProjectForSharedWorkspace(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		t.Run(fmt.Sprint(explicit), func(t *testing.T) {
+			f := newWorktreeCommandFixture(t)
+			store := f.core.MetadataStore()
+			other, err := store.AttachWorkspaceToProject(t.Context(), f.other.ProjectID, f.a.CanonicalRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := f.a
+			var args []string
+			if explicit {
+				want = other
+				args = []string{"--project", other.ProjectID[:8]}
+			}
+			var out, stderr bytes.Buffer
+			create := []string{"create", "--project", want.ProjectID, "--workspace", want.WorkspaceID, "--json", "enter-target"}
+			if code := worktreeSubcommand(create, &out, &stderr); code != 0 {
+				t.Fatalf("create exited %d: %s", code, &stderr)
+			}
+			var created worktreeCreateJSONOutput
+			if err := json.Unmarshal(out.Bytes(), &created); err != nil {
+				t.Fatal(err)
+			}
+			worktree := created.Worktree.Topology.Registered
+			out.Reset()
+			stderr.Reset()
+			enter := append([]string{"enter", "--session", f.sessionID, "--json"}, args...)
+			enter = append(enter, "enter-target")
+			if code := worktreeSubcommand(enter, &out, &stderr); code != 0 {
+				t.Fatalf("enter exited %d: %s", code, &stderr)
+			}
+			testsetup.RequireUntil(t, time.Now().Add(5*time.Second), 10*time.Millisecond, func() bool {
+				target, err := store.ResolveSessionExecutionTarget(t.Context(), f.sessionID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return target.GetWorkspaceId() == want.WorkspaceID && target.GetWorktree().GetId() == worktree.Kent.WorktreeID
+			}, "Session did not enter Worktree %s in Workspace %s", worktree.Kent.WorktreeID, want.WorkspaceID)
+		})
 	}
 }
 

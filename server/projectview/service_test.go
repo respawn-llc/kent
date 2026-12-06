@@ -58,35 +58,97 @@ func TestServiceUpdateProjectPersistsMetadataForSubsequentReads(t *testing.T) {
 }
 
 func TestServiceDeletesProjectMetadataAndSessionArtifacts(t *testing.T) {
+	for _, layout := range []struct {
+		name       string
+		pathPrefix string
+	}{
+		{name: "current"},
+		{name: "migrated", pathPrefix: "project-"},
+	} {
+		t.Run(layout.name, func(t *testing.T) {
+			store, cfg, binding := openProjectViewMetadataFixture(t, t.TempDir(), testsetup.OpenStore)
+			sessionDir := filepath.Join(cfg.PersistenceRoot, "projects", layout.pathPrefix+binding.ProjectID, "sessions")
+			created, err := session.Create(sessionDir, filepath.Base(sessionDir), cfg.WorkspaceRoot, sessioncontract.SessionCategoryMain, store.AuthoritativeSessionStoreOptions()...)
+			if err != nil {
+				t.Fatalf("create session: %v", err)
+			}
+			if err := created.SetName(new("delete-me")); err != nil {
+				t.Fatalf("persist session: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(created.Dir(), "events.jsonl"), []byte("{}\n"), 0o644); err != nil {
+				t.Fatalf("write session event: %v", err)
+			}
+			svc := newProjectViewMetadataService(t, store)
+
+			deleted, err := svc.DeleteProject(context.Background(), &projectpb.DeleteProjectRequest{ProjectId: binding.ProjectID})
+			if err != nil {
+				t.Fatalf("DeleteProject: %v", err)
+			}
+			if !deleted.Deleted || len(deleted.Blockers) != 0 {
+				t.Fatalf("delete response = %+v, want deleted", deleted)
+			}
+			if _, err := os.Stat(created.Dir()); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("session dir stat = %v, want not exists", err)
+			}
+			if _, err := svc.GetProjectEdit(context.Background(), &projectpb.ProjectEditGetRequest{ProjectId: binding.ProjectID}); err == nil {
+				t.Fatal("expected deleted project lookup to fail")
+			}
+			if _, err := os.Stat(binding.CanonicalRoot); err != nil {
+				t.Fatalf("workspace root should remain: %v", err)
+			}
+		})
+	}
+}
+
+func TestServiceDeletesProjectWithoutDecodingSessionMetadata(t *testing.T) {
 	store, cfg, binding := openProjectViewMetadataFixture(t, t.TempDir(), testsetup.OpenStore)
-	sessionDir := filepath.Join(filepath.Join(cfg.PersistenceRoot, "projects"), binding.ProjectID, "sessions")
+	sessionDir := filepath.Join(cfg.PersistenceRoot, "projects", "project-"+binding.ProjectID, "sessions")
 	created, err := session.Create(sessionDir, filepath.Base(sessionDir), cfg.WorkspaceRoot, sessioncontract.SessionCategoryMain, store.AuthoritativeSessionStoreOptions()...)
 	if err != nil {
 		t.Fatalf("create session: %v", err)
 	}
-	if err := created.SetName(new("delete-me")); err != nil {
-		t.Fatalf("persist session: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(created.Dir(), "events.jsonl"), []byte("{}\n"), 0o644); err != nil {
-		t.Fatalf("write session event: %v", err)
+	if _, err := store.DB().ExecContext(t.Context(),
+		"UPDATE sessions SET continuation_json = ? WHERE id = ?",
+		`{"agent_role":""}`,
+		created.Meta().SessionID,
+	); err != nil {
+		t.Fatalf("persist malformed continuation metadata: %v", err)
 	}
 	svc := newProjectViewMetadataService(t, store)
 
-	deleted, err := svc.DeleteProject(context.Background(), &projectpb.DeleteProjectRequest{ProjectId: binding.ProjectID})
+	deleted, err := svc.DeleteProject(t.Context(), &projectpb.DeleteProjectRequest{ProjectId: binding.ProjectID})
 	if err != nil {
 		t.Fatalf("DeleteProject: %v", err)
 	}
-	if !deleted.Deleted || len(deleted.Blockers) != 0 {
+	if !deleted.Deleted {
 		t.Fatalf("delete response = %+v, want deleted", deleted)
 	}
 	if _, err := os.Stat(created.Dir()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("session dir stat = %v, want not exists", err)
 	}
-	if _, err := svc.GetProjectEdit(context.Background(), &projectpb.ProjectEditGetRequest{ProjectId: binding.ProjectID}); err == nil {
-		t.Fatal("expected deleted project lookup to fail")
+}
+
+func TestServiceDeleteProjectRejectsEscapingSessionArtifactPath(t *testing.T) {
+	store, cfg, binding := openProjectViewMetadataFixture(t, t.TempDir(), testsetup.OpenStore)
+	sessionDir := filepath.Join(cfg.PersistenceRoot, "projects", binding.ProjectID, "sessions")
+	created, err := session.Create(sessionDir, filepath.Base(sessionDir), cfg.WorkspaceRoot, sessioncontract.SessionCategoryMain, store.AuthoritativeSessionStoreOptions()...)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
 	}
-	if _, err := os.Stat(binding.CanonicalRoot); err != nil {
-		t.Fatalf("workspace root should remain: %v", err)
+	if _, err := store.DB().ExecContext(t.Context(),
+		"UPDATE sessions SET artifact_relpath = ? WHERE id = ?",
+		filepath.ToSlash(filepath.Join("..", "outside", created.Meta().SessionID)),
+		created.Meta().SessionID,
+	); err != nil {
+		t.Fatalf("persist escaping artifact path: %v", err)
+	}
+	svc := newProjectViewMetadataService(t, store)
+
+	if _, err := svc.DeleteProject(t.Context(), &projectpb.DeleteProjectRequest{ProjectId: binding.ProjectID}); !errors.Is(err, metadata.ErrPathEscapesPersistenceRoot) {
+		t.Fatalf("DeleteProject error = %v, want persistence-root path rejection", err)
+	}
+	if _, err := svc.GetProjectEdit(t.Context(), &projectpb.ProjectEditGetRequest{ProjectId: binding.ProjectID}); err != nil {
+		t.Fatalf("project metadata after rejected delete: %v", err)
 	}
 }
 

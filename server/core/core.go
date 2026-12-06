@@ -299,6 +299,7 @@ func (s *Core) newSessionLaunchService(projectCtx projectContext) *sessionlaunch
 		Rotation:          s.connectionRotation,
 		Config:            projectCtx.config,
 		ContainerDir:      projectCtx.projectSession,
+		ProjectScope:      &projectCtx.projectID,
 		StoreOptions:      s.safeBundles().Persistence.metadataStore.ProjectSessionStoreOptions(projectCtx.projectID),
 		PersistedSessions: s.safeBundles().Persistence.metadataStore,
 		CallerSessions:    s.safeBundles().Persistence.metadataStore,

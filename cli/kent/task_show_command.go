@@ -2,16 +2,18 @@ package main
 
 import (
 	"context"
-	"core/shared/apicontract"
-	"core/shared/client"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
 	"time"
 
+	"core/shared/apicontract"
+	"core/shared/client"
 	"core/shared/config"
 	"core/shared/protoapi"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
+	"core/shared/serverapi"
 )
 
 type taskShowOutput struct {
@@ -55,7 +57,7 @@ func taskShowSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 		return 2
 	}
 	return runWorkflowCommandSession(stderr, func(cfg config.Connection, remote *client.Remote) int {
-		requestedProjectID, task, err := getWorkflowTaskForShow(context.Background(), cfg, remote, remote, *projectRef, positionals[0])
+		requestedProjectID, task, err := getWorkflowTaskForShow(context.Background(), cfg, remote, remote, *projectRef, flagExplicit(fs, "project"), positionals[0])
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
@@ -126,17 +128,22 @@ func getWorkflowTaskForShow(
 	projects apicontract.ProjectViewService,
 	workflows apicontract.WorkflowService,
 	projectRef string,
+	explicitProject bool,
 	ref string,
 ) (*string, *taskpb.TaskDetail, error) {
 	selector, err := classifyWorkflowTaskSelector(ref)
 	if err != nil {
 		return nil, nil, err
 	}
+	if selector.kind == workflowTaskSelectorTaskID && !explicitProject {
+		detail, err := getWorkflowTaskByID(ctx, workflows, selector.value)
+		return nil, detail, err
+	}
 	var requestedProjectID *string
-	if resolved, err := resolveWorkflowProjectID(ctx, cfg, projects, projectRef); err == nil {
+	if resolved, err := resolveProjectRef(ctx, cfg, projects, projectRef); err == nil {
 		requestedProjectID = &resolved
-	} else if selector.kind != workflowTaskSelectorTaskID {
-		return nil, nil, err
+	} else if explicitProject || (!errors.Is(err, serverapi.ErrWorkspaceBindingAmbiguous) && !errors.Is(err, errWorkspaceNotRegistered)) {
+		return nil, nil, presentWorkspaceAmbiguity(ctx, projects, err, rerunWithProject)
 	}
 	if selector.kind == workflowTaskSelectorTaskID {
 		detail, err := getWorkflowTaskByID(ctx, workflows, selector.value)

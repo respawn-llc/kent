@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"core/cli/internal/pathdisplay"
-	"core/shared/apicontract"
 	"core/shared/client"
 	"core/shared/config"
 	"core/shared/protoapi"
@@ -69,7 +68,7 @@ func worktreeStatusSubcommand(args []string, stdout io.Writer, stderr io.Writer)
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
-	return withWorktreeCommandRemote(stderr, sessionID, func(remote apicontract.WorktreeService) int {
+	return withWorktreeCommandRemote(stderr, sessionID, func(remote *client.Remote) int {
 		ctx, cancel := context.WithTimeout(context.Background(), worktreeCommandTimeout)
 		defer cancel()
 		status, err := remote.GetWorktreeStatus(ctx, &worktreepb.StatusRequest{SessionId: protoapi.SessionSelectorToProto(sessionID)})
@@ -113,7 +112,7 @@ func worktreeListSubcommand(args []string, stdout io.Writer, stderr io.Writer) i
 		return 2
 	}
 	if sessionID != nil && selection.project == nil && selection.workspace == nil {
-		return withWorktreeCommandRemote(stderr, sessionID, func(remote apicontract.WorktreeService) int {
+		return withWorktreeCommandRemote(stderr, sessionID, func(remote *client.Remote) int {
 			ctx, cancel := context.WithTimeout(context.Background(), worktreeCommandTimeout)
 			defer cancel()
 			response, err := remote.ListWorktrees(ctx, &worktreepb.ListRequest{SessionId: protoapi.SessionSelectorToProto(sessionID)})
@@ -125,7 +124,10 @@ func worktreeListSubcommand(args []string, stdout io.Writer, stderr io.Writer) i
 				output, err := worktreeListJSON(response)
 				return writeWorktreeJSON(stdout, stderr, output, err)
 			}
-			writeWorktreeList(stdout, response.Worktrees, true)
+			if err := writeWorktreeList(stdout, response.Worktrees, true); err != nil {
+				fmt.Fprintln(stderr, err)
+				return 1
+			}
 			return 0
 		})
 	}
@@ -149,31 +151,42 @@ func worktreeListSubcommand(args []string, stdout io.Writer, stderr io.Writer) i
 		output, err := worktreeWorkspaceListJSON(response)
 		return writeWorktreeJSON(stdout, stderr, output, err)
 	}
-	writeWorktreeList(stdout, response.Worktrees, false)
+	if err := writeWorktreeList(stdout, response.Worktrees, false); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
 	return 0
 }
 
-func writeWorktreeList(stdout io.Writer, worktrees []*worktreepb.ListEntry, showCurrent bool) {
+func writeWorktreeList(stdout io.Writer, worktrees []*worktreepb.ListEntry, showCurrent bool) error {
 	for _, entry := range worktrees {
-		variant, err := worktreeTopologyVariantJSON(entry.GetTopology())
-		if err != nil {
-			fmt.Fprintln(stdout, err)
-			continue
-		}
 		selector := entry.GetProjection().GetSelector()
 		if filepath.IsAbs(selector) {
 			selector = pathdisplay.Compact(selector, nil)
 		}
-		if !showCurrent {
-			fmt.Fprintf(stdout, "%s\t%s\n", selector, variant)
-			continue
+		marker := ""
+		if showCurrent {
+			marker = "  "
+			if entry.GetProjection().GetIsCurrent() {
+				marker = "* "
+			}
 		}
-		current := " "
-		if entry.GetProjection().GetIsCurrent() {
-			current = "*"
+		switch entry.GetTopology().GetTopology().(type) {
+		case *worktreepb.TopologyEntry_MainWorkspace:
+			selector += " (main workspace)"
+		case *worktreepb.TopologyEntry_Registered:
+		case *worktreepb.TopologyEntry_External:
+			selector += " (external)"
+		case *worktreepb.TopologyEntry_Missing:
+			selector += " (missing)"
+		default:
+			return errors.New("worktree topology is missing")
 		}
-		fmt.Fprintf(stdout, "%s %s\t%s\n", current, selector, variant)
+		if _, err := fmt.Fprintln(stdout, marker+selector); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 func worktreeCreateSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
@@ -272,6 +285,16 @@ func worktreeCreateSubcommand(args []string, stdout io.Writer, stderr io.Writer)
 		identity := protoapi.SessionIdentityFromProto(response.Session.SessionId, response.Session.ShortId)
 		enter = append(enter, "--session", identity.String())
 	}
+	if selection.project != nil {
+		projectID := binding.ProjectID
+		projects, err := loadProjectList(context.Background(), remote)
+		if err != nil {
+			fmt.Fprintf(stderr, "Could not load short Project IDs: %v\n", err)
+		} else {
+			projectID = projectListID(projectID, projects)
+		}
+		enter = append(enter, "--project", projectID)
+	}
 	enter = append(enter, registered.GetGit().GetCanonicalRoot())
 	fmt.Fprintf(stdout, "Enter with: %s\n", commandString(enter))
 	return 0
@@ -280,6 +303,7 @@ func worktreeCreateSubcommand(args []string, stdout io.Writer, stderr io.Writer)
 func worktreeEnterSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	fs := newCommandFlagSet(config.Command+" worktree enter", stderr, worktreeEnterUsage)
 	sessionFlag := fs.String("session", "", "session to retarget; required outside Kent shell commands")
+	projectFlag := fs.String("project", "", "Project ID for the destination workspace")
 	jsonOut := fs.Bool("json", false, "write the scheduled acknowledgement as JSON")
 	if ok, exitCode := parseCommandFlags(fs, args); !ok {
 		return exitCode
@@ -294,10 +318,13 @@ func worktreeEnterSubcommand(args []string, stdout io.Writer, stderr io.Writer) 
 		return 2
 	}
 	selector := strings.TrimSpace(fs.Args()[0])
-	targetWorkspace, err := resolveWorktreeTransitionWorkspace(context.Background(), selector)
-	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 1
+	var projectRef *string
+	if flagExplicit(fs, "project") {
+		if strings.TrimSpace(*projectFlag) == "" {
+			fmt.Fprintln(stderr, "project id must not be blank")
+			return 2
+		}
+		projectRef = projectFlag
 	}
 	origin := sessionRetargetRuntimeOrigin()
 	var transitionOrigin *worktreepb.TransitionRuntimeStepOrigin
@@ -308,7 +335,11 @@ func worktreeEnterSubcommand(args []string, stdout io.Writer, stderr io.Writer) 
 		}
 	}
 	operationID := worktreecontract.NewOperationID()
-	return runScheduledWorktreeCommand(stdout, stderr, sessionID, *jsonOut, "enter", func(ctx context.Context, remote apicontract.WorktreeService) (*worktreepb.ScheduledAcknowledgement, error) {
+	return runScheduledWorktreeCommand(stdout, stderr, sessionID, *jsonOut, "enter", func(ctx context.Context, remote *client.Remote) (*worktreepb.ScheduledAcknowledgement, error) {
+		targetWorkspace, err := resolveWorktreeTransitionWorkspace(ctx, remote, selector, projectRef)
+		if err != nil {
+			return nil, err
+		}
 		return remote.EnterWorktree(ctx, &worktreepb.EnterRequest{
 			OperationId:     operationID.String(),
 			SessionId:       protoapi.SessionSelectorToProto(sessionID),
@@ -319,19 +350,40 @@ func worktreeEnterSubcommand(args []string, stdout io.Writer, stderr io.Writer) 
 	})
 }
 
-func resolveWorktreeTransitionWorkspace(ctx context.Context, selector string) (*worktreepb.TransitionWorkspace, error) {
+func resolveWorktreeTransitionWorkspace(ctx context.Context, remote *client.Remote, selector string, projectRef *string) (*worktreepb.TransitionWorkspace, error) {
 	configRoot, err := nearestCommandConfigRoot()
 	if err != nil {
 		return nil, err
 	}
-	cfg, remote, err := openBindingCommandRemote(ctx, configRoot)
+	cfg, err := loadCommandConnection(configRoot)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = remote.Close() }()
-	binding, err := resolveWorkspaceBinding(ctx, remote, worktreeTransitionResolutionPath(selector, cfg.WorkspaceRoot))
+	path := worktreeTransitionResolutionPath(selector, cfg.WorkspaceRoot)
+	sessionBinding, ok := remote.ProjectBinding()
+	if !ok {
+		return nil, errors.New("session workspace binding is unavailable")
+	}
+	projectID := sessionBinding.ProjectID
+	if projectRef != nil {
+		projectID, err = resolveProjectID(ctx, remote, *projectRef)
+		if err != nil {
+			return nil, err
+		}
+	}
+	workspace, err := lookupCLIProjectWorkspacePath(ctx, remote, projectID, path)
 	if err != nil {
 		return nil, err
+	}
+	if workspace != nil {
+		return &worktreepb.TransitionWorkspace{WorkspaceId: workspace.WorkspaceId, WorkspaceRoot: workspace.RootPath}, nil
+	}
+	if projectRef != nil {
+		return nil, fmt.Errorf("workspace path %q is not attached to project %s", path, projectID)
+	}
+	binding, err := resolveWorkspaceBinding(ctx, remote, path)
+	if err != nil {
+		return nil, presentWorkspaceAmbiguity(ctx, remote, err, rerunWithProject)
 	}
 	return &worktreepb.TransitionWorkspace{
 		WorkspaceId:   strings.TrimSpace(binding.WorkspaceID),
@@ -368,7 +420,7 @@ func worktreeLeaveSubcommand(args []string, stdout io.Writer, stderr io.Writer) 
 		return 2
 	}
 	operationID := worktreecontract.NewOperationID()
-	return runScheduledWorktreeCommand(stdout, stderr, sessionID, *jsonOut, "leave", func(ctx context.Context, remote apicontract.WorktreeService) (*worktreepb.ScheduledAcknowledgement, error) {
+	return runScheduledWorktreeCommand(stdout, stderr, sessionID, *jsonOut, "leave", func(ctx context.Context, remote *client.Remote) (*worktreepb.ScheduledAcknowledgement, error) {
 		return remote.LeaveWorktree(ctx, &worktreepb.LeaveRequest{
 			OperationId: operationID.String(),
 			SessionId:   protoapi.SessionSelectorToProto(sessionID),
@@ -510,14 +562,14 @@ func runScheduledWorktreeCommand(
 	sessionID runtimeids.SessionSelector,
 	jsonOut bool,
 	action string,
-	call func(context.Context, apicontract.WorktreeService) (*worktreepb.ScheduledAcknowledgement, error),
+	call func(context.Context, *client.Remote) (*worktreepb.ScheduledAcknowledgement, error),
 ) int {
-	return withWorktreeCommandRemote(stderr, sessionID, func(remote apicontract.WorktreeService) int {
+	return withWorktreeCommandRemote(stderr, sessionID, func(remote *client.Remote) int {
 		ctx, cancel := context.WithTimeout(context.Background(), worktreeCommandTimeout)
 		defer cancel()
 		ack, err := call(ctx, remote)
 		if err != nil {
-			fmt.Fprintln(stderr, formatSessionRetargetCommandError(err))
+			fmt.Fprintln(stderr, formatSessionRetargetCommandError(context.Background(), remote, err))
 			return 1
 		}
 		if jsonOut {
@@ -553,7 +605,7 @@ func worktreeStatusProblemKindJSON(kind worktreepb.StatusProblemKind) string {
 	}[kind]
 }
 
-func withWorktreeCommandRemote(stderr io.Writer, sessionID runtimeids.SessionSelector, fn func(apicontract.WorktreeService) int) int {
+func withWorktreeCommandRemote(stderr io.Writer, sessionID runtimeids.SessionSelector, fn func(*client.Remote) int) int {
 	remote, err := openWorktreeCommandRemote(context.Background(), sessionID)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
@@ -648,7 +700,10 @@ func openWorktreeManagementRemote(ctx context.Context, selection worktreeSelecti
 	defer func() { _ = discoveryRemote.Close() }()
 	var binding serverapi.ProjectBinding
 	if selection.project != nil {
-		binding.ProjectID = *selection.project
+		binding.ProjectID, err = resolveProjectID(ctx, discoveryRemote, *selection.project)
+		if err != nil {
+			return nil, serverapi.ProjectBinding{}, err
+		}
 		if selection.workspace == nil {
 			rpcCtx, cancel := context.WithTimeout(ctx, worktreeCommandTimeout)
 			defer cancel()
@@ -677,7 +732,7 @@ func openWorktreeManagementRemote(ctx context.Context, selection worktreeSelecti
 	} else {
 		binding, err = resolveWorkspaceBinding(ctx, discoveryRemote, cfg.WorkspaceRoot)
 		if err != nil {
-			return nil, serverapi.ProjectBinding{}, err
+			return nil, serverapi.ProjectBinding{}, presentWorkspaceAmbiguity(ctx, discoveryRemote, err, rerunWithProject)
 		}
 	}
 	if selection.workspace != nil {

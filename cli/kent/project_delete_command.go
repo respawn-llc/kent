@@ -85,7 +85,13 @@ func projectDeleteSubcommand(args []string, stdout io.Writer, stderr io.Writer) 
 	ctx, cancel := context.WithTimeout(context.Background(), workflowCommandTimeout)
 	defer cancel()
 	_, agent := sessionenv.LookupSessionID(os.LookupEnv)
-	outcome := runProjectDeleteUseCase(ctx, remote, projectID, *confirm, agent)
+	resolved, err := resolveProjectID(ctx, remote, projectID)
+	outcome := projectDeleteOutcome{}
+	if err != nil {
+		outcome = projectDeleteFailure(projectID, projectDeleteErrorCode(err), err)
+	} else {
+		outcome = runProjectDeleteUseCase(ctx, remote, resolved, *confirm, agent)
+	}
 	exitCode = writeProjectDeleteOutcome(stdout, stderr, outcome, *jsonOut)
 	if closeErr := closeCommandRemote(remote, "project deletion", nil); closeErr != nil {
 		fmt.Fprintln(stderr, closeErr)

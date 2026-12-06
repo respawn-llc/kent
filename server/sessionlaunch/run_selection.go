@@ -35,6 +35,9 @@ func (s *Service) SaveRunSelection(ctx context.Context, req PlanRequest) (PlanRe
 
 	var selection runSelection
 	result, err := s.applyChatSettings(ctx, sessionID, operation, func(ctx context.Context, store *session.Store) (PreparedChatSettingsOperationInput, PreparedChatSettingsOperationResult, error) {
+		if err := s.planner.ValidateSessionProject(ctx, sessionID); err != nil {
+			return PreparedChatSettingsOperationInput{}, PreparedChatSettingsOperationResult{}, err
+		}
 		var err error
 		selection, err = s.prepareRunSelection(ctx, store, req, operation)
 		return selection.input, selection.result, err
