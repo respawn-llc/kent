@@ -19,6 +19,7 @@ kotlin {
         api(projects.infra.navigation)
         implementation(projects.ui)
         implementation(projects.infra.network)
+        implementation(projects.infra.local)
         implementation(projects.data.settings)
         api(libs.compose.runtime)
         implementation(libs.compose.foundation)
