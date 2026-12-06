@@ -848,6 +848,7 @@ type storedLocalEntry struct {
 	ToolOutputRepair       *transcript.ToolOutputRepairNotice       `json:"tool_output_repair,omitempty"`
 	ProviderModelMismatch  *transcript.ProviderModelMismatchNotice  `json:"provider_model_mismatch,omitempty"`
 	ReasoningOmission      *transcript.ReasoningOmissionNotice      `json:"reasoning_omission,omitempty"`
+	ProviderOverload       *transcript.ProviderOverloadNotice       `json:"provider_overload,omitempty"`
 	ConnectionFallback     *config.ConnectionReplacement            `json:"connection_fallback,omitempty"`
 	ConnectionsUnavailable *transcript.ConnectionsUnavailableNotice `json:"connections_unavailable,omitempty"`
 	// AfterToolCallID keeps atomically persisted operator feedback visually

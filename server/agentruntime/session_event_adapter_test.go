@@ -406,6 +406,22 @@ func TestSessionLocalAndCacheRecordAdaptersRoundTrip(t *testing.T) {
 	if !reflect.DeepEqual(restoredLocal, localEntry) {
 		t.Fatalf("restored local entry = %#v, want %#v", restoredLocal, localEntry)
 	}
+	overloadNotice := storedLocalEntry{
+		Visibility:       transcript.EntryVisibilityOngoing,
+		Role:             string(transcript.EntryRoleSystem),
+		ProviderOverload: &transcript.ProviderOverloadNotice{},
+	}
+	overloadRecord, err := sessionLocalEntryRecordFromRuntime(overloadNotice)
+	if err != nil {
+		t.Fatalf("adapt provider overload notice: %v", err)
+	}
+	restoredOverloadNotice, err := storedLocalEntryFromSessionRecord(overloadRecord)
+	if err != nil {
+		t.Fatalf("restore provider overload notice: %v", err)
+	}
+	if !reflect.DeepEqual(restoredOverloadNotice, overloadNotice) {
+		t.Fatalf("restored provider overload notice = %#v, want %#v", restoredOverloadNotice, overloadNotice)
+	}
 	if _, err := sessionLocalEntryRecordFromRuntime(storedLocalEntry{
 		Visibility: transcript.EntryVisibility("unsupported"),
 		Role:       "warning",

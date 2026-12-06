@@ -354,8 +354,17 @@ func normalizeStoredLocalEntry(entry storedLocalEntry) (storedLocalEntry, error)
 	if entry.Role == "" {
 		return storedLocalEntry{}, errors.New("role is required")
 	}
-	if entry.Text == "" && entry.ToolOutputRepair == nil && entry.ProviderModelMismatch == nil && entry.ReasoningOmission == nil && entry.ConnectionFallback == nil && entry.ConnectionsUnavailable == nil {
+	if entry.Text == "" && entry.ToolOutputRepair == nil && entry.ProviderModelMismatch == nil && entry.ReasoningOmission == nil &&
+		entry.ProviderOverload == nil && entry.ConnectionFallback == nil && entry.ConnectionsUnavailable == nil {
 		return storedLocalEntry{}, errors.New("text or typed notice facts are required")
+	}
+	if entry.ProviderOverload != nil &&
+		(entry.Text != "" || entry.ToolOutputRepair != nil || entry.ProviderModelMismatch != nil ||
+			entry.ReasoningOmission != nil || entry.ConnectionFallback != nil || entry.ConnectionsUnavailable != nil) {
+		return storedLocalEntry{}, errors.New("provider overload notice cannot carry other local entry facts")
+	}
+	if entry.ProviderOverload != nil && entry.Role != string(transcript.EntryRoleSystem) {
+		return storedLocalEntry{}, errors.New("provider overload notice requires the system role")
 	}
 	if entry.ToolOutputRepair != nil && !entry.ToolOutputRepair.Valid() {
 		return storedLocalEntry{}, errors.New("tool-output repair facts are invalid")
@@ -392,6 +401,7 @@ func localEntryChatEntry(entry storedLocalEntry) *ChatEntry {
 		ToolOutputRepair:       textutil.Pointer(entry.ToolOutputRepair),
 		ProviderModelMismatch:  textutil.Pointer(entry.ProviderModelMismatch),
 		ReasoningOmission:      textutil.Pointer(entry.ReasoningOmission),
+		ProviderOverload:       textutil.Pointer(entry.ProviderOverload),
 		ConnectionFallback:     textutil.Pointer(entry.ConnectionFallback),
 		ConnectionsUnavailable: textutil.Pointer(entry.ConnectionsUnavailable),
 	}

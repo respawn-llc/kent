@@ -353,7 +353,7 @@ describe("transcript live membership and compaction", () => {
     expect(overlap && "row" in overlap && overlap.row).toBe(live);
   });
 
-  it("isolates staged rows until activity exits, then releases them through ordinary membership", () => {
+  it("shows committed rows at the live end during compaction without replay after exit", () => {
     const window = new TranscriptWindow();
     const initial = hydration([row(30)], 0, compacting, activeCompaction);
     window.dispatch({
@@ -390,13 +390,18 @@ describe("transcript live membership and compaction", () => {
       Assistant: { StepID: "step", StreamID: "stream", Phase: "commentary", Text: "Committed response" },
     } as const;
     expect(window.dispatch({ kind: "committed-row", row: committed }).kind).toBe("accepted");
-    expect(sequences(window)).toEqual([30]);
-    expect(window.snapshot.items.at(-1)).toMatchObject({ kind: "assistant", state: "live" });
+    expect(sequences(window)).toEqual([30, 40]);
+    expect(window.snapshot.items.at(-1)).toMatchObject({
+      kind: "assistant",
+      state: "committed",
+      value: committed.Assistant,
+    });
     window.dispatch({ kind: "compaction-status", status: { ...started, State: "failed" } });
-    expect(sequences(window)).toEqual([30]);
+    expect(sequences(window)).toEqual([30, 40]);
     const released = window.dispatch({ kind: "runtime-activity", activity: idle });
     expect(released).toEqual({ kind: "accepted", effects: [] });
     expect(sequences(window)).toEqual([30, 40]);
+    expect(sequences(window).filter((sequence) => sequence === 40)).toHaveLength(1);
     expect(window.snapshot.items.at(-1)).toMatchObject({
       kind: "assistant",
       state: "committed",
@@ -412,12 +417,12 @@ describe("transcript live membership and compaction", () => {
     window.dispatch({ kind: "runtime-activity", activity: compacting });
     expect(window.dispatch({ kind: "compaction-status", status: started }).kind).toBe("accepted");
     window.dispatch({ kind: "committed-row", row: row(50) });
-    expect(sequences(window)).toEqual([30, 40]);
+    expect(sequences(window)).toEqual([30, 40, 50]);
 
     expect(window.dispatch({ kind: "compaction-status", status: completed }).effects).toEqual([
       { kind: "scratch-rehydration" },
     ]);
-    expect(sequences(window)).toEqual([30, 40]);
+    expect(sequences(window)).toEqual([30, 40, 50]);
     const before = window.snapshot.items.map((item) => item.key);
     window.dispatch({
       kind: "scratch-hydration",
@@ -427,7 +432,7 @@ describe("transcript live membership and compaction", () => {
       },
     });
     expect(sequences(window)).toEqual([30, 40, 50]);
-    expect(window.snapshot.items.slice(0, 2).map((item) => item.key)).toEqual(before);
+    expect(window.snapshot.items.map((item) => item.key)).toEqual(before);
     expect(window.snapshot.newer.cursor).toBeNull();
   });
 
@@ -503,16 +508,16 @@ describe("transcript live membership and compaction", () => {
     expect(window.dispatch({ kind: "page-failure", request: retry.request, error }).kind).toBe("obsolete");
     window.dispatch({ kind: "runtime-activity", activity: idle });
     window.dispatch({ kind: "page-success", request: visit(window, "newer"), page: page([row(60)], 300) });
-    expect(sequences(window)).toEqual([10, 20, 60]);
+    expect(sequences(window)).toEqual([10, 20, 40, 50, 60]);
     expect(
       window
         .dispatch({ kind: "scratch-hydration", hydration: hydration([row(60)], 1) })
         .effects.filter((effect) => effect.kind === "scratch-rehydration"),
     ).toEqual([]);
-    expect(sequences(window)).toEqual([10, 20, 60]);
+    expect(sequences(window)).toEqual([10, 20, 40, 50, 60]);
   });
 
-  it("settles a global-tail page during staging with unchanged page edges through success until hydration", () => {
+  it("settles a global-tail page during compaction with unchanged page edges through success until hydration", () => {
     const window = new TranscriptWindow();
     window.dispatch({ kind: "initial-hydration", hydration: hydration([row(30)]) });
     window.dispatch({ kind: "committed-row", row: row(40) });
@@ -540,7 +545,7 @@ describe("transcript live membership and compaction", () => {
       page: page([row(60)], 300),
     });
     expect(result).toEqual({ kind: "accepted", effects: [] });
-    expect(sequences(window)).toEqual([10, 20, 60]);
+    expect(sequences(window)).toEqual([10, 20, 40, 50, 60]);
     const settled = window.snapshot;
     expect(
       window.dispatch({
@@ -560,7 +565,7 @@ describe("transcript live membership and compaction", () => {
       },
     });
     // The local completion is already reflected: equal-count reattachment reconciles, not replaces.
-    expect(sequences(window)).toEqual([10, 20, 60, 70]);
+    expect(sequences(window)).toEqual([10, 20, 40, 50, 60, 70]);
     expect(window.snapshot.older).toEqual(settled.older);
     expect(window.snapshot.newer).toEqual(settled.newer);
     window.dispatch({

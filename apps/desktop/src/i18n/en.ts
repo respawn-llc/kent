@@ -157,6 +157,7 @@ export const englishResources = {
           "Configured connections are unavailable. Retry after cooldown or update the configured connections.",
         connectionAvailableAfter: "{{id}}: available after {{time}}",
         connectionAlreadyAttempted: "{{id}}: already attempted",
+        providerOverload: "The provider is temporarily overloaded. Retrying automatically.",
         reasoningOmission:
           "Conversation was switched to another provider/model - reasoning was lost, degrading output quality",
         worktreeEnter: "Switched worktree to {{name}}{{cwd}}",

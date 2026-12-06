@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"core/server/llm"
@@ -87,6 +88,38 @@ func TestReviewerSuggestions_ReusesStableMetaForPromptCachePrefix(t *testing.T) 
 	if warnings := persistedCacheWarnings(t, store); len(warnings) != 0 {
 		t.Fatalf("expected stable reviewer prompt cache lineage, got warnings %+v", warnings)
 	}
+}
+
+func TestReviewerUsesOrdinaryRetryForProviderOverload(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := mustCreateFileTestSession(t)
+		engineClient := &fakeClient{caps: llm.ProviderCapabilities{ProviderID: "openai-compatible", SupportsResponsesAPI: true}}
+		reviewerClient := &timedOverloadRecoveryClient{
+			startedAt:        time.Now(),
+			overloadFailures: 1,
+			responseContent:  `{"suggestions":[]}`,
+		}
+		engine := mustNewTestEngine(t, store, engineClient, tools.NewRegistry(), Config{
+			Model: "gpt-6-sol",
+			Reviewer: ReviewerConfig{
+				Model:  "gpt-6-sol",
+				Client: reviewerClient,
+			},
+		})
+
+		if _, err := runReviewerSuggestionsTestActiveStep(context.Background(), engine, "review", reviewerClient); err != nil {
+			t.Fatalf("Reviewer suggestions: %v", err)
+		}
+		want := []time.Duration{0, time.Second}
+		if len(reviewerClient.requests) != len(want) {
+			t.Fatalf("Reviewer request offsets = %v, want %v", reviewerClient.requests, want)
+		}
+		for index := range want {
+			if reviewerClient.requests[index] != want[index] {
+				t.Fatalf("Reviewer request offsets = %v, want %v", reviewerClient.requests, want)
+			}
+		}
+	})
 }
 
 func TestBuildReviewerRequestUsesReviewerModelCapabilities(t *testing.T) {

@@ -1,0 +1,113 @@
+package runtime
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"core/server/llm"
+	"core/shared/textutil"
+)
+
+type timedCompactionRetryClient struct {
+	fakeCompactionClient
+	startedAt          time.Time
+	generationRequests []time.Duration
+	generationInputs   []llm.Request
+	compactionRequests []time.Duration
+	compactionInputs   []llm.CompactionRequest
+}
+
+func (c *timedCompactionRetryClient) Generate(_ context.Context, request llm.Request, _ llm.StreamCallbacks) (llm.Response, error) {
+	c.generationRequests = append(c.generationRequests, time.Since(c.startedAt))
+	c.generationInputs = append(c.generationInputs, request)
+	if len(c.generationRequests) == 1 {
+		return llm.Response{}, &llm.ProviderAPIError{Code: llm.UnifiedErrorCodeProviderOverload}
+	}
+	return llm.Response{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("summary")}}, nil
+}
+
+func (c *timedCompactionRetryClient) Compact(_ context.Context, request llm.CompactionRequest) (llm.CompactionResponse, error) {
+	c.compactionRequests = append(c.compactionRequests, time.Since(c.startedAt))
+	c.compactionInputs = append(c.compactionInputs, request)
+	if len(c.compactionRequests) == 1 {
+		return llm.CompactionResponse{}, &llm.ProviderAPIError{Code: llm.UnifiedErrorCodeProviderOverload}
+	}
+	return llm.CompactionResponse{}, nil
+}
+
+func TestCompactionRetryPollingSelection(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		local      bool
+		retry      modelRequestRetryPolicy
+		wantCalls  int
+		wantOffset time.Duration
+	}{
+		{name: "regular native", retry: modelRequestRetriesAllowed, wantCalls: 2, wantOffset: 20 * time.Second},
+		{name: "regular local", local: true, retry: modelRequestRetriesAllowed, wantCalls: 2, wantOffset: 20 * time.Second},
+		{name: "speculative native", retry: modelRequestSingleAttempt, wantCalls: 1},
+		{name: "speculative local", local: true, retry: modelRequestSingleAttempt, wantCalls: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				stepID := runtimeTestStepID("compaction-retry")
+				client := &timedCompactionRetryClient{startedAt: time.Now()}
+				engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
+				input := llm.ItemsFromMessages([]llm.Message{{Role: llm.RoleAssistant, Content: textutil.Value("history")}})
+
+				err := runTestActiveStep(engine, stepID, func() error {
+					if test.local {
+						factory, err := engine.localCompactionDispatchRequestFactory(stepID)
+						if err != nil {
+							return err
+						}
+						_, _, _, err = engine.localCompactionSummaryWithRepair(
+							context.Background(),
+							stepID,
+							input,
+							"summarize",
+							factory,
+							test.retry,
+						)
+						return err
+					}
+					request, err := engine.compactionRequest(context.Background(), input, "summarize")
+					if err != nil {
+						return err
+					}
+					_, err = engine.compactWithRetry(context.Background(), stepID, newObservedModelClient(client), request, test.retry)
+					return err
+				})
+
+				requests := client.compactionRequests
+				if test.local {
+					requests = client.generationRequests
+				}
+				if len(requests) != test.wantCalls {
+					t.Fatalf("provider request offsets=%v error=%v, want %d requests", requests, err, test.wantCalls)
+				}
+				if test.wantCalls == 2 {
+					if err != nil || requests[1] != test.wantOffset {
+						t.Fatalf("provider request offsets=%v error=%v, want recovery at %s", requests, err, test.wantOffset)
+					}
+					inputs := client.compactionInputs
+					if test.local {
+						inputs = client.generationInputs
+					}
+					if !reflect.DeepEqual(inputs[0], inputs[1]) {
+						t.Fatal("compaction poll changed the prepared request")
+					}
+				} else {
+					var providerErr *llm.ProviderAPIError
+					if !errors.As(err, &providerErr) || providerErr.Code != llm.UnifiedErrorCodeProviderOverload || time.Since(client.startedAt) != 0 {
+						t.Fatalf("provider request offsets=%v elapsed=%s error=%v, want immediate single-attempt overload", requests, time.Since(client.startedAt), err)
+					}
+				}
+			})
+		})
+	}
+}

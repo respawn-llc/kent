@@ -48,6 +48,23 @@ func TestGenerationRetryBudgets(t *testing.T) {
 	}
 }
 
+func TestGenerationRetryKeepsOverloadOnOrdinaryScheduleWithoutPollingOptIn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		attempts := 0
+		_, err := GenerateWithRetry(t.Context(), func(context.Context, StreamCallbacks, func()) (Response, error) {
+			attempts++
+			if attempts == 1 {
+				return Response{}, &ProviderAPIError{Code: UnifiedErrorCodeProviderOverload}
+			}
+			return Response{}, nil
+		}, GenerationRetryOptions{Schedule: GenerationRetrySchedule{Failures: []time.Duration{time.Second}}})
+		if err != nil || attempts != 2 || time.Since(start) != time.Second {
+			t.Fatalf("attempts=%d elapsed=%s err=%v, want ordinary one-second retry", attempts, time.Since(start), err)
+		}
+	})
+}
+
 func TestGenerationMessageLimitRetryCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())

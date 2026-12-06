@@ -151,17 +151,19 @@ export function present(
     segments,
     pool,
     provisional,
-    showLive,
+    showLiveRows,
+    showLiveActivity,
   }: Readonly<{
     segments: ResidentSegments;
     pool: readonly CommittedRow[];
     provisional: readonly TranscriptProvisionalItem[];
-    showLive: boolean;
+    showLiveRows: boolean;
+    showLiveActivity: boolean;
   }>,
   previous: readonly TranscriptRenderItem[],
   admitted: readonly CommittedRow[] = [],
 ): Readonly<{ items: readonly TranscriptRenderItem[]; provisional: readonly TranscriptProvisionalItem[] }> {
-  const rows = showLive ? mergeRows(residentRows(segments), pool) : residentRows(segments);
+  const rows = showLiveRows ? mergeRows(residentRows(segments), pool) : residentRows(segments);
   const priorKeys = new Map(
     previous.flatMap((item) => ("row" in item ? [[locatorKey(item.row), item.key]] : [])),
   );
@@ -189,7 +191,7 @@ export function present(
       ),
     )
     .filter((item) => item.row.Visibility !== "hidden");
-  if (showLive) items.push(...remaining.filter((item) => !represented.has(item.key)));
+  if (showLiveActivity) items.push(...remaining.filter((item) => !represented.has(item.key)));
   if (new Set(items.map((item) => item.key)).size !== items.length) {
     throw new ContractError("Transcript rows compete for one live presentation identity.");
   }

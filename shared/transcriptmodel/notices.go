@@ -18,6 +18,7 @@ const (
 	NoticeReasonReasoningOmission      = "reasoning_omission"
 	NoticeReasonConnectionFallback     = "connection_fallback"
 	NoticeReasonConnectionsUnavailable = "connections_unavailable"
+	NoticeReasonProviderOverload       = "provider_overload"
 
 	NoticeSeverityInfo    = "info"
 	NoticeSeverityWarning = "warning"
@@ -25,6 +26,8 @@ const (
 )
 
 type ToolOutputRepairKind string
+
+type ProviderOverloadNotice struct{}
 
 const (
 	ToolOutputRepairFreshResource         ToolOutputRepairKind = "fresh_resource"

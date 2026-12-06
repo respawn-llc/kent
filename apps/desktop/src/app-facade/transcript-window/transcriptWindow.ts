@@ -43,11 +43,14 @@ type State = Readonly<{
   snapshot: TranscriptWindowSnapshot;
 }>;
 
-function showsLive(state: State): boolean {
+function showsLiveRows(state: State): boolean {
   const tail = state.segments.at(-1);
+  return tail !== undefined && !tail.hasMoreBelow;
+}
+
+function showsLiveActivity(state: State): boolean {
   return (
-    tail !== undefined &&
-    !tail.hasMoreBelow &&
+    showsLiveRows(state) &&
     (state.lifecycle?.kind !== "stage" || state.lifecycle.presentation === "continuous-live")
   );
 }
@@ -58,17 +61,27 @@ function project(state: State, admitted: readonly CommittedRow[] = []): State {
     state.activity?.ActiveStep?.StepID !== state.latestStatus?.StepID
       ? null
       : state.latestStatus;
-  const presentation = present({ ...state, showLive: showsLive(state) }, state.snapshot.items, admitted);
+  const presentation = present(
+    {
+      segments: state.segments,
+      pool: state.pool,
+      provisional: state.provisional,
+      showLiveRows: showsLiveRows(state),
+      showLiveActivity: showsLiveActivity(state),
+    },
+    state.snapshot.items,
+    admitted,
+  );
   return {
     ...state,
     latestStatus,
     provisional: presentation.provisional,
     snapshot: {
       ...state.snapshot,
-      showsLive: showsLive(state),
+      showsLive: showsLiveRows(state),
       items: presentation.items,
       activeAssistants: presentation.provisional.filter((item) => item.kind === "assistant"),
-      thinkingStatus: showsLive(state) ? thinkingStatus(state.activity, latestStatus) : null,
+      thinkingStatus: showsLiveActivity(state) ? thinkingStatus(state.activity, latestStatus) : null,
     },
   };
 }
@@ -77,11 +90,6 @@ function admitRows(state: State, rows: readonly CommittedRow[]): State {
   const batch = rowBatch(rows);
   validateTail(batch);
   rows.forEach(committedCorrelation);
-  const lifecycle = state.lifecycle;
-  if (lifecycle?.kind === "stage") {
-    const shared = shareSegment(batch, [], lifecycle.rows);
-    return { ...state, lifecycle: { ...lifecycle, rows: mergeRows(lifecycle.rows, shared.entries) } };
-  }
   const shared = shareSegment(batch, state.segments, state.pool);
   const pool = mergeRows(state.pool, shared.entries);
   return project({ ...state, pool }, rows);
@@ -93,12 +101,12 @@ function install(
     segments: ResidentSegments;
     operation: "replace" | "insert";
     admitted: readonly CommittedRow[];
-    stagingPresentation: "preserve-live" | "page-only";
+    activityPresentation: "preserve-live" | "page-only";
   }>,
 ): State {
-  const { segments, operation, admitted, stagingPresentation } = installation;
+  const { segments, operation, admitted, activityPresentation } = installation;
   const lifecycle =
-    stagingPresentation === "page-only" && state.lifecycle?.kind === "stage"
+    activityPresentation === "page-only" && state.lifecycle?.kind === "stage"
       ? { ...state.lifecycle, presentation: "page-only" as const }
       : state.lifecycle;
   function boundary(direction: TranscriptDirection, cursor: number | null): TranscriptBoundary {
@@ -333,7 +341,7 @@ export class TranscriptWindow {
       segments: [shareSegment(segment, this.state.segments, this.state.pool)],
       operation: "replace",
       admitted: segment.entries,
-      stagingPresentation: "page-only",
+      activityPresentation: "page-only",
     });
     return { kind: "accepted", effects: [] };
   }
@@ -382,7 +390,7 @@ export class TranscriptWindow {
         segments: extendHistory(retained, page, older),
         operation: "insert",
         admitted: input.page.entries,
-        stagingPresentation: input.page.hasMoreBelow ? "preserve-live" : "page-only",
+        activityPresentation: input.page.hasMoreBelow ? "preserve-live" : "page-only",
       },
     );
     return { kind: "accepted", effects: [] };
@@ -403,7 +411,7 @@ export class TranscriptWindow {
       segments: retained,
       operation: "insert",
       admitted: [],
-      stagingPresentation: "preserve-live",
+      activityPresentation: "preserve-live",
     });
     return { kind: "accepted", effects: [] };
   }
@@ -482,28 +490,41 @@ export class TranscriptWindow {
       return { kind: "accepted", effects: [] };
     }
     const shared = shareSegment(segment, this.state.segments, this.state.pool);
+    const compactionHydration = this.compactionHydration(kind, checkpoint, shared);
     const next = {
       ...this.state,
-      pool: [],
+      pool: compactionHydration.pool,
       checkpoint,
       lifecycle,
       provisional,
       activity: hydration.RuntimeReadModelUpdate.Activity,
       latestStatus: hydration.ActiveThinkingStatus,
     };
-    const appended =
-      kind === "scratch-hydration" && checkpoint === this.state.checkpoint
-        ? this.afterCompaction(shared)
-        : null;
+    const { appended } = compactionHydration;
     this.state = install(withCompactionTrim(next, appended, shared), {
       segments: appended ?? [shared],
       operation: appended === null ? "replace" : "insert",
       admitted: segment.entries,
-      stagingPresentation: "preserve-live",
+      activityPresentation: "preserve-live",
     });
     return {
       kind: "accepted",
       effects: [{ kind: appended === null ? "hydration-replaced" : "compaction-appended" }],
+    };
+  }
+
+  private compactionHydration(
+    kind: "initial-hydration" | "scratch-hydration" | "reattachment-hydration",
+    checkpoint: number,
+    compacted: Segment,
+  ): Readonly<{ appended: ResidentSegments | null; pool: readonly CommittedRow[] }> {
+    if (kind !== "scratch-hydration" || checkpoint !== this.state.checkpoint) {
+      return { appended: null, pool: [] };
+    }
+    const appended = this.afterCompaction(compacted);
+    return {
+      appended,
+      pool: appended === null || appended === this.state.segments ? this.state.pool : [],
     };
   }
 
@@ -513,8 +534,14 @@ export class TranscriptWindow {
     const cursor = compacted.olderCursor;
     if (tail === undefined || cursor === null) return null;
     if (tail.hasMoreBelow) return segments;
-    if (tail.olderCursor === cursor) return [...segments.slice(0, -1), compacted];
-    const previous = { ...tail, newerCursor: cursor, hasMoreBelow: true };
+    const settledTail = { ...tail, entries: mergeRows(tail.entries, this.state.pool) };
+    if (tail.olderCursor === cursor) {
+      return [
+        ...segments.slice(0, -1),
+        { ...compacted, entries: mergeRows(settledTail.entries, compacted.entries) },
+      ];
+    }
+    const previous = { ...settledTail, newerCursor: cursor, hasMoreBelow: true };
     const history = [...segments.slice(0, -1), previous];
     return history.length >= residentPageLimit && !this.followingTail
       ? history
@@ -529,12 +556,7 @@ export class TranscriptWindow {
       return { kind: "accepted", effects: [] };
     }
     const lifecycle = step === null ? null : beginStage(this.state.checkpoint, step);
-    if (previous?.kind === "stage") {
-      const state = admitRows({ ...this.state, lifecycle: null }, previous.rows);
-      this.state = project({ ...state, activity, lifecycle });
-    } else {
-      this.state = project({ ...this.state, activity, lifecycle });
-    }
+    this.state = project({ ...this.state, activity, lifecycle });
     return { kind: "accepted", effects: [] };
   }
 
@@ -567,29 +589,16 @@ export class TranscriptWindow {
 
   private completeCompaction(checkpoint: number): TranscriptWindowResult {
     const pending = this.state.pending;
-    const liveWasVisible = showsLive(this.state);
     let snapshot = this.snapshot;
     if (pending !== null) snapshot = { ...snapshot, [pending.request.direction]: pending.previous };
-    const resident = this.state.segments;
-    const tail = resident.at(-1);
-    const settledTail =
-      tail === undefined ||
-      tail.hasMoreBelow ||
-      this.state.lifecycle?.kind !== "stage" ||
-      this.state.lifecycle.presentation !== "continuous-live"
-        ? null
-        : { ...tail, entries: mergeRows(tail.entries, this.state.pool) };
-    const completed = {
+    this.state = project({
       ...this.state,
-      segments: settledTail === null ? resident : [...resident.slice(0, -1), settledTail],
       checkpoint,
       lifecycle: null,
-      pool: [],
       provisional: [],
       pending: null,
       snapshot: { ...snapshot, activeAssistants: [] },
-    };
-    this.state = liveWasVisible ? project(completed) : completed;
+    });
     return { kind: "accepted", effects: [{ kind: "scratch-rehydration" }] };
   }
 }
