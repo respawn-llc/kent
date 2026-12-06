@@ -210,7 +210,7 @@ func TestStartupResumeKeepsInitialEndpointAndUsesServerSessionWorkspace(t *testi
 		}
 		_, _, err := startRunPromptClient(t.Context(), missing)
 		if !errors.Is(err, sessioncontract.ErrSessionNotFound) ||
-			errors.Is(err, startupconfig.ErrWorkspaceContextSessionMissing) != inherited {
+			errors.Is(err, startupconfig.ErrWorkspaceContextSessionUnavailable) != inherited {
 			t.Fatalf("missing Session guidance (inherited=%t): %v", inherited, err)
 		}
 	}
@@ -220,7 +220,7 @@ func TestStartupResumeKeepsInitialEndpointAndUsesServerSessionWorkspace(t *testi
 	t.Setenv("KENT_SERVER_HOST", cfg.Settings.ServerHost)
 	t.Setenv("KENT_SERVER_PORT", fmt.Sprint(cfg.Settings.ServerPort))
 	_, err = RunPrompt(t.Context(), missingCaller, "must not dispatch", 0, nil)
-	if !errors.Is(err, startupconfig.ErrWorkspaceContextSessionMissing) {
+	if !errors.Is(err, startupconfig.ErrWorkspaceContextSessionUnavailable) {
 		t.Fatalf("missing caller with explicit workspace lost guidance: %v", err)
 	}
 }

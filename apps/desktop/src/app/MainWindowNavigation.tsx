@@ -42,13 +42,6 @@ export function MainWindowNavigation({
       Atom.fn<SessionLinkSubmission>()(
         (submission, get) =>
           Effect.gen(function* () {
-            const startupState = yield* AtomRegistry.toStream(get.registry, startup.state).pipe(
-              Stream.filter((state) => state.kind !== "loading"),
-              Stream.runHead,
-              Effect.map(Option.getOrThrowWith(() => new Error("Startup state observation ended early."))),
-            );
-            if (startupState.kind !== "ready") return;
-
             const sessionID = sessionIDForSubmission(
               submission,
               nativeBridge.capabilities.platform,
@@ -56,6 +49,14 @@ export function MainWindowNavigation({
               t,
             );
             if (sessionID === undefined) return;
+
+            const startupState = yield* AtomRegistry.toStream(get.registry, startup.state).pipe(
+              Stream.filter((state) => state.kind !== "loading"),
+              Stream.runHead,
+              Effect.map(Option.getOrThrowWith(() => new Error("Startup state observation ended early."))),
+            );
+            if (startupState.kind !== "ready") return;
+
             yield* Effect.tryPromise(async () =>
               lookupSessionLink({
                 api,

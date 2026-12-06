@@ -14,7 +14,7 @@ export const chatSettingsEnglish = {
   toParentChat: "To parent chat",
   copied: "Copied to clipboard",
   copySessionLink: "Copy session link",
-  copyFailed: "Could not copy Session ID",
+  copyFailed: "Could not copy Session link",
   errors: {
     sessionNotFound: "This Session no longer exists.",
     workspaceNotRegistered: "This workspace is no longer registered.",

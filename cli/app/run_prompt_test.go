@@ -308,7 +308,7 @@ func TestRunPromptRejectsStaleWorkspaceContextSession(t *testing.T) {
 				!errors.As(err, &missing) || missing.SessionID == nil || *missing.SessionID != missingID {
 				t.Fatalf("error = %v, want typed missing session %s", err, missingID)
 			}
-			if errors.Is(err, startupconfig.ErrWorkspaceContextSessionMissing) != tc.inherited {
+			if errors.Is(err, startupconfig.ErrWorkspaceContextSessionUnavailable) != tc.inherited {
 				t.Fatalf("incorrect inherited context classification: %v", err)
 			}
 			var denied *serverapi.SubagentLaunchDeniedError

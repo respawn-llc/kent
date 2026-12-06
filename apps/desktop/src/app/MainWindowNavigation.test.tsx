@@ -35,6 +35,7 @@ const sessionID = "123e4567-e89b-42d3-a456-426614174000";
 const sidebarRoots = createTestSidebarController();
 const sidebarShell = createTestSidebarShell();
 let currentMarkdown = "";
+let currentStartup: StartupViewModel | undefined;
 
 const actualRouteComponents = await import("./routeComponents");
 await mock.module("./routeComponents", () => ({
@@ -46,7 +47,7 @@ await mock.module("./routeComponents", () => ({
         <SidebarShellContext.Provider value={sidebarShell}>
           <SessionChatCatalogReturnProvider>
             <ChatPromptPresenceProvider>
-              <MainWindowNavigation startup={readyStartup(services)}>
+              <MainWindowNavigation startup={currentStartup ?? readyStartup(services)}>
                 <Outlet />
               </MainWindowNavigation>
             </ChatPromptPresenceProvider>
@@ -60,6 +61,7 @@ await mock.module("./routeComponents", () => ({
 const { createAppRouter } = await import("./routes");
 
 afterEach(() => {
+  currentStartup = undefined;
   vi.restoreAllMocks();
 });
 
@@ -110,6 +112,34 @@ it.each([
   expect(attachment).not.toHaveBeenCalled();
 });
 
+it("reports malformed Session links while startup is unavailable", async () => {
+  const services = createTestServices([]);
+  const resolveSessionLink = vi.spyOn(services.api, "resolveSessionLink");
+  const startup: StartupViewModel = {
+    state: Atom.make(() => ({
+      kind: "error" as const,
+      titleKey: "startup.errorTitle",
+      body: "Startup failed.",
+      details: null,
+    })),
+    retry: vi.fn(),
+  };
+  const { notices, router } = await renderLinkedProject(
+    services,
+    `[Open linked Session](kent://session:bad/${sessionID})`,
+    startup,
+  );
+
+  fireEvent.click(screen.getByText("Open linked Session"));
+
+  await waitFor(() => {
+    expect(notices).toHaveLength(1);
+  });
+  expect(notices[0]?.tone).toBe("danger");
+  expect(router.state.location.pathname).toBe("/projects/project-a");
+  expect(resolveSessionLink).not.toHaveBeenCalled();
+});
+
 function chatReadRoutes(mainViewRoute: ReturnType<typeof subagentSessionReadFixture>["route"]) {
   return [
     worktreeBrowserFixtureRoute(),
@@ -132,6 +162,7 @@ function configureChat(services: ReturnType<typeof createTestServices>): void {
 async function renderLinkedProject(
   services: ReturnType<typeof createTestServices>,
   markdown: string,
+  startup?: StartupViewModel,
 ): Promise<Readonly<{ notices: StatusNotice[]; router: ReturnType<typeof createAppRouter> }>> {
   const notices: StatusNotice[] = [];
   const status = {
@@ -141,6 +172,7 @@ async function renderLinkedProject(
     dismiss: vi.fn(),
   };
   currentMarkdown = markdown;
+  currentStartup = startup;
   const router = createAppRouter();
   router.update({
     history: createMemoryHistory({ initialEntries: ["/projects/project-a"] }),
