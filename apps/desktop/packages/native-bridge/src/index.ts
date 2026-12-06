@@ -297,7 +297,9 @@ export function createTauriNativeBridge(platform: NativePlatform = "unknown"): N
     app: {
       applyDockBadge:
         platform === "macos"
-          ? (sourceAddress, taskCount) => invoke<void>("apply_dock_badge", { sourceAddress, taskCount })
+          ? async (sourceAddress, taskCount) => {
+              await invoke("apply_dock_badge", { sourceAddress, taskCount });
+            }
           : null,
       isMainWindow: () => getCurrentWindow().label === "main",
       reloadHome: () => {
