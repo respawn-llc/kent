@@ -1,11 +1,29 @@
 package sh.kent.mobile
 
-import androidx.compose.ui.window.ComposeUIViewController
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.window.ComposeUIViewController
+import com.arkivanov.decompose.DefaultComponentContext
+import com.arkivanov.essenty.lifecycle.LifecycleRegistry
+import com.arkivanov.essenty.lifecycle.destroy
+import com.arkivanov.essenty.lifecycle.resume
+import com.arkivanov.essenty.lifecycle.stop
 import platform.UIKit.UIViewController
+import sh.kent.mobile.navigation.WindowFacts
 
-fun AppViewController(graph: AppGraph, system24Hour: () -> Boolean): UIViewController {
-    return ComposeUIViewController {
-        CompositionLocalProvider(LocalSystem24Hour provides system24Hour) { App(graph) }
+class AppWindow(graph: AppGraph, system24Hour: () -> Boolean) {
+    private val lifecycle = LifecycleRegistry()
+    private val context = DefaultComponentContext(lifecycle)
+    var facts by mutableStateOf(WindowFacts())
+    val controller: UIViewController = ComposeUIViewController {
+        CompositionLocalProvider(LocalSystem24Hour provides system24Hour) {
+            App(graph, context, facts)
+        }
     }
+
+    fun activate() = lifecycle.resume()
+    fun deactivate() = lifecycle.stop()
+    fun close() = lifecycle.destroy()
 }
