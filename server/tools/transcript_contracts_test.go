@@ -9,6 +9,15 @@ import (
 	"core/shared/transcriptmodel"
 )
 
+func TestMalformedWebSearchDisplaysInput(t *testing.T) {
+	raw := json.RawMessage(`{"query":42}`)
+	definition := DefinitionsFor([]toolspec.ID{toolspec.ToolWebSearch})[0]
+	meta := definition.BuildToolCallMeta(ToolCallContext{}, raw)
+	if meta.Command == "" {
+		t.Fatal("malformed web search lost its input")
+	}
+}
+
 func TestHostedWebActivityWithoutActionDoesNotInventQuery(t *testing.T) {
 	raw := json.RawMessage(`{"type":"web_search_call","id":"ws_pending","status":"in_progress"}`)
 	executions := HostedExecutionsFromOutputs(

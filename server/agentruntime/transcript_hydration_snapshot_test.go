@@ -22,6 +22,8 @@ func TestTranscriptHydrationUpdatesPendingWebSearchTarget(t *testing.T) {
 			engine := newTranscriptHydrationSnapshotTestEngine(t, &fakeClient{})
 			stepID := runtimeTestStepID("web-search-target")
 			defer setTestActiveStep(engine, stepID)()
+			run := &RunSnapshot{StepID: stepID, Status: RunStatusRunning, ActiveKind: ActiveKindUserTurn}
+			engine.liveRun.beginStep(run)
 			publish := func(raw string) {
 				t.Helper()
 				if err := engine.steerProviderOutputItem(stepID, llm.ResponseItem{
@@ -40,6 +42,10 @@ func TestTranscriptHydrationUpdatesPendingWebSearchTarget(t *testing.T) {
 			if len(updated) != 1 || updated[0].ToolCallID != starts[0].ToolCallID ||
 				updated[0].Presentation == nil || updated[0].Presentation.Command != tc.target {
 				t.Fatalf("search with target %q = %+v", tc.target, updated)
+			}
+			_, result := engine.liveRun.finishStepDeferred(run, RunStatusCompleted, nil, false)
+			if result == nil || result.WorkPerformed {
+				t.Fatalf("one search with a target update yielded %+v", result)
 			}
 		})
 	}
