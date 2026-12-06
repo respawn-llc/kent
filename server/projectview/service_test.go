@@ -892,6 +892,15 @@ func TestMetadataServiceResolveProjectPathMapsRegisteredWorktreeRootToProject(t 
 	}
 	resolved, err = svc.ResolveProjectPath(t.Context(), &projectpb.ResolvePathRequest{
 		Path: worktreeRoot,
+		ProjectSelection: &projectpb.ResolvePathRequest_ProjectId{
+			ProjectId: binding.ProjectID,
+		},
+	})
+	if err != nil || resolved.GetBinding().GetWorkspaceId() != binding.WorkspaceID {
+		t.Fatalf("exact path lookup of an owned Worktree = %+v, error = %v", resolved, err)
+	}
+	resolved, err = svc.ResolveProjectPath(t.Context(), &projectpb.ResolvePathRequest{
+		Path: worktreeRoot,
 		ProjectSelection: &projectpb.ResolvePathRequest_PreferredProjectId{
 			PreferredProjectId: binding.ProjectID,
 		},
