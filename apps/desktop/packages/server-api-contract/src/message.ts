@@ -11,10 +11,7 @@ import { file_kent_api_prompt_command_validation } from "./gen/kent/api/prompt_c
 import { file_kent_api_shared_validation } from "./gen/kent/api/shared/validation_pb.js";
 
 const validator = createValidator({
-  registry: createRegistry(
-    file_kent_api_prompt_command_validation,
-    file_kent_api_shared_validation,
-  ),
+  registry: createRegistry(file_kent_api_prompt_command_validation, file_kent_api_shared_validation),
 });
 
 export function decode<Descriptor extends DescMessage>(
