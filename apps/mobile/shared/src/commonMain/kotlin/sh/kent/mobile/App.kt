@@ -9,11 +9,40 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.flow.catch
+import sh.kent.mobile.domain.Appearance
+import sh.kent.mobile.domain.Brightness
+import sh.kent.mobile.domain.ClockFormat
 
 @Composable
 fun App(graph: AppGraph) {
-    CompositionLocalProvider(LocalAppGraph provides graph) {
-        MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
+    var attempt by remember(graph) { mutableIntStateOf(0) }
+    val snapshot by produceState(AppearanceSnapshot(PreferenceRead.Loading, Appearance()), graph, attempt) {
+        value = value.copy(read = PreferenceRead.Loading)
+        graph.preferences.appearance.catch { value = value.copy(read = PreferenceRead.Failed(it) { attempt++ }) }
+            .collect { value = AppearanceSnapshot(PreferenceRead.Loaded(it), it) }
+    }
+    val appearance = snapshot.effective
+    val dark = when (appearance.brightness) {
+        Brightness.System -> isSystemInDarkTheme()
+        Brightness.Light -> false
+        Brightness.Dark -> true
+    }
+    val platform = platformAppearance(dark)
+    val use24Hour = when (appearance.clock) {
+        ClockFormat.System -> platform.use24Hour
+        ClockFormat.Hours12 -> false
+        ClockFormat.Hours24 -> true
+    }
+    val projection = AppearanceProjection(snapshot.read, dark, use24Hour, platform.deviceColors != null)
+    CompositionLocalProvider(LocalAppearance provides projection) {
+        val scheme = platform.deviceColors?.takeIf { appearance.deviceColors } ?: if (dark) darkColorScheme() else lightColorScheme()
+        MaterialTheme(colorScheme = scheme) {
             Surface(modifier = Modifier.fillMaxSize()) {}
         }
     }

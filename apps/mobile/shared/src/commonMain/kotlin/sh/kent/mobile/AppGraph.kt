@@ -1,12 +1,20 @@
 package sh.kent.mobile
 
-import androidx.compose.runtime.staticCompositionLocalOf
 import dev.zacsweers.metro.DependencyGraph
-import dev.zacsweers.metro.createGraph
+import dev.zacsweers.metro.Provides
+import dev.zacsweers.metro.createGraphFactory
+import sh.kent.mobile.domain.AppearanceRepository
+import sh.kent.mobile.settings.data.StoredAppearance
 
 @DependencyGraph
-interface AppGraph
+interface AppGraph {
+    val preferences: AppearanceRepository
 
-internal val LocalAppGraph = staticCompositionLocalOf<AppGraph> { error("App graph was not provided") }
+    @DependencyGraph.Factory
+    fun interface Factory {
+        fun create(@Provides preferences: AppearanceRepository): AppGraph
+    }
+}
 
-fun createAppGraph(): AppGraph = createGraph<AppGraph>()
+fun createAppGraph(directory: String): AppGraph =
+    createGraphFactory<AppGraph.Factory>().create(StoredAppearance(directory))
