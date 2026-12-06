@@ -10,6 +10,7 @@ plugins {
     alias(libs.plugins.android.kmp.library) apply false
     alias(libs.plugins.kotlin.multiplatform) apply false
     alias(libs.plugins.compose.compiler) apply false
+    alias(libs.plugins.compose) apply false
     alias(libs.plugins.detekt) apply false
     alias(libs.plugins.version.catalog.update)
 }
@@ -64,6 +65,14 @@ val compilationAnalyses = provider {
         }
         tasks.map { "${module.path}:$it" }
     }
+}
+
+tasks.register("lintKmp") {
+    dependsOn(
+        provider {
+            subprojects.filter { it.pluginManager.hasPlugin("com.android.kotlin.multiplatform.library") }.map { "${it.path}:lint" }
+        },
+    )
 }
 
 val sourceOnlyInputs = provider {
