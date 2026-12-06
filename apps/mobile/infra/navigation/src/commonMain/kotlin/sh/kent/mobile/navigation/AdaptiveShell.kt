@@ -24,8 +24,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.Dp
@@ -111,7 +113,7 @@ fun <R : Any, T : Any> AdaptiveShell(
             if (blocked) focus.clearFocus(force = true)
         }
         val railRight = hinge != null || facts.foldable
-        Frame(layout.rail, railRight, navigation, regionPadding(space).onPreviewKeyEvent { blocked }) {
+        Frame(layout.rail, railRight, navigation, regionPadding(space).navigationInput(blocked)) {
             Column(Modifier.weight(1f).fillMaxHeight()) {
                 if (panes.mainBack) back(navigator::goBack)
                 Pane(panes.main, transition?.createChildTransition { it.main }) { entry ->
@@ -125,14 +127,18 @@ fun <R : Any, T : Any> AdaptiveShell(
                 }
             }
         }
-        if (blocked) {
-            Box(
-                Modifier.matchParentSize().pointerInput(Unit) {
-                    awaitPointerEventScope {
-                        while (true) awaitPointerEvent().changes.forEach { it.consume() }
-                    }
-                },
-            )
+    }
+}
+
+@Composable
+private fun Modifier.navigationInput(blocked: Boolean): Modifier {
+    val blockPointers by rememberUpdatedState(blocked)
+    return onPreviewKeyEvent { blocked }.pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (blockPointers) event.changes.forEach { it.consume() }
+            }
         }
     }
 }
