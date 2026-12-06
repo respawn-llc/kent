@@ -80,6 +80,7 @@ export const englishResources = {
       popOut: "Open in new window",
       popOutError: "Could not open the pop-out window",
       shiftClickToOpenInNewWindow: "{{action}} · Shift-click to open in new window",
+      copied: "Copied",
       fileOpenFailed: "Could not open the file",
       filePathCopyFailed: "Could not copy the file path",
       filePreviewFailed: "Could not preview the file",
