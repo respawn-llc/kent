@@ -25,9 +25,6 @@ import type { NativeMainNavigation } from "@app/native-bridge";
 import type { StartupViewModel } from "@/features/startup";
 import type { TFunction } from "i18next";
 
-type SessionLinkActionRequest =
-  | Readonly<{ kind: "submission"; submission: SessionLinkSubmission }>
-  | Readonly<{ kind: "retry"; sessionID: string }>;
 export function MainWindowNavigation({
   children,
   startup,
@@ -40,57 +37,58 @@ export function MainWindowNavigation({
     showNavigationError(status, t, errorMessage(error));
   });
   const openSessionChat = useStableCallback(navigation.openSessionChat);
-  const sessionLinkAction = useMemo(() => {
-    const action = Atom.fn<SessionLinkActionRequest>()(
-      (request, get) => {
-        const registry = get.registry;
-        return Effect.gen(function* () {
-          const startupState = yield* AtomRegistry.toStream(registry, startup.state).pipe(
-            Stream.filter((state) => state.kind !== "loading"),
-            Stream.runHead,
-            Effect.map(Option.getOrThrowWith(() => new Error("Startup state observation ended early."))),
-          );
-          if (startupState.kind !== "ready") return;
+  const sessionLinkAction = useMemo(
+    () =>
+      Atom.fn<SessionLinkSubmission>()(
+        (submission, get) =>
+          Effect.gen(function* () {
+            const startupState = yield* AtomRegistry.toStream(get.registry, startup.state).pipe(
+              Stream.filter((state) => state.kind !== "loading"),
+              Stream.runHead,
+              Effect.map(Option.getOrThrowWith(() => new Error("Startup state observation ended early."))),
+            );
+            if (startupState.kind !== "ready") return;
 
-          const sessionID = sessionIDForRequest(request, nativeBridge.capabilities.platform, status, t);
-          if (sessionID === undefined) return;
-          yield* Effect.tryPromise(async () =>
-            lookupSessionLink({
-              api,
-              logger,
-              openSessionChat,
-              retry: (retrySessionID) => {
-                registry.set(action, { kind: "retry", sessionID: retrySessionID });
-              },
-              sessionID,
+            const sessionID = sessionIDForSubmission(
+              submission,
+              nativeBridge.capabilities.platform,
               status,
               t,
-            }),
-          );
-        }).pipe(
-          Effect.catch((error) =>
-            Effect.sync(() => {
-              reportFailure(error);
-            }),
+            );
+            if (sessionID === undefined) return;
+            yield* Effect.tryPromise(async () =>
+              lookupSessionLink({
+                api,
+                logger,
+                openSessionChat,
+                sessionID,
+                status,
+                t,
+              }),
+            );
+          }).pipe(
+            Effect.catch((error) =>
+              Effect.sync(() => {
+                reportFailure(error);
+              }),
+            ),
           ),
-        );
-      },
-      { concurrent: true },
-    );
-    return action;
-  }, [
-    api,
-    logger,
-    nativeBridge.capabilities.platform,
-    openSessionChat,
-    reportFailure,
-    startup.state,
-    status,
-    t,
-  ]);
+        { concurrent: true },
+      ),
+    [
+      api,
+      logger,
+      nativeBridge.capabilities.platform,
+      openSessionChat,
+      reportFailure,
+      startup.state,
+      status,
+      t,
+    ],
+  );
   const setSessionLinkAction = useAtomSet(sessionLinkAction, { mode: "value" });
   const submitSessionLink = useStableCallback(async (submission: SessionLinkSubmission) => {
-    setSessionLinkAction({ kind: "submission", submission });
+    setSessionLinkAction(submission);
   });
   const handle = useStableCallback(async (destination: NativeMainNavigation) => {
     if (destination.kind === "sessionLink") {
@@ -150,18 +148,17 @@ export function MainWindowNavigation({
   return <SessionLinkActionProvider action={submitSessionLink}>{children}</SessionLinkActionProvider>;
 }
 
-function sessionIDForRequest(
-  request: SessionLinkActionRequest,
+function sessionIDForSubmission(
+  submission: SessionLinkSubmission,
   platform: AppServices["nativeBridge"]["capabilities"]["platform"],
   status: StatusController,
   t: TFunction,
 ): string | undefined {
-  if (request.kind === "retry") return request.sessionID;
   const parsed =
-    request.submission.kind === "url"
+    submission.kind === "url"
       ? parseSessionLink(
-          request.submission.value,
-          request.submission.source === "os" && platform === "macos" ? "normalized_os" : "raw",
+          submission.value,
+          submission.source === "os" && platform === "macos" ? "normalized_os" : "raw",
         )
       : undefined;
   if (parsed?.kind === "valid") return parsed.sessionID;
@@ -172,14 +169,13 @@ type SessionLinkLookupInput = Readonly<{
   api: Pick<AppServices["api"], "resolveSessionLink">;
   logger: AppServices["logger"];
   openSessionChat: AppNavigation["openSessionChat"];
-  retry(sessionID: string): void;
   sessionID: string;
   status: StatusController;
   t: TFunction;
 }>;
 
 async function lookupSessionLink(input: SessionLinkLookupInput): Promise<void> {
-  const { api, logger, openSessionChat, retry, sessionID, status, t } = input;
+  const { api, logger, openSessionChat, sessionID, status, t } = input;
   const attemptID = `session-link-${crypto.randomUUID()}`;
   const loadingID = `${attemptID}-loading`;
   showStatusLoadingToast(loadingID);
@@ -197,19 +193,11 @@ async function lookupSessionLink(input: SessionLinkLookupInput): Promise<void> {
       projectID: resolution.projectID,
       sessionID: resolution.sessionID,
     });
-    return;
   } catch (error) {
     await logger.append("warn", "Session link lookup failed.", {
       error: errorMessage(error),
     });
-    showNavigationError(status, t, errorMessage(error), {
-      id: attemptID,
-      actionLabel: t("app.retry"),
-      onAction: () => {
-        status.dismiss(attemptID);
-        retry(sessionID);
-      },
-    });
+    showNavigationError(status, t, errorMessage(error));
   } finally {
     dismissStatusToast(loadingID);
   }
