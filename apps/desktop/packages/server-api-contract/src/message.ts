@@ -7,27 +7,13 @@ import {
   type MessageValidType,
 } from "@bufbuild/protobuf";
 import { createValidator } from "@bufbuild/protovalidate";
-import { canonical_name } from "./gen/kent/api/prompt_command/validation_pb.js";
-import {
-  canonical_uuid_v4,
-  connection_id,
-  nonblank,
-  pending_work_argument,
-  pending_work_nonblank,
-  trimmed,
-  workflow_key,
-} from "./gen/kent/api/shared/validation_pb.js";
+import { file_kent_api_prompt_command_validation } from "./gen/kent/api/prompt_command/validation_pb.js";
+import { file_kent_api_shared_validation } from "./gen/kent/api/shared/validation_pb.js";
 
 const validator = createValidator({
   registry: createRegistry(
-    canonical_name,
-    canonical_uuid_v4,
-    connection_id,
-    nonblank,
-    pending_work_argument,
-    pending_work_nonblank,
-    trimmed,
-    workflow_key,
+    file_kent_api_prompt_command_validation,
+    file_kent_api_shared_validation,
   ),
 });
 
