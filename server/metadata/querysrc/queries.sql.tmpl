@@ -2550,6 +2550,20 @@ FROM (
 )
 ORDER BY sequence ASC;
 
+{{/*
+Shared durable attention candidates for the paged List and the Count aggregate.
+Each end tag stays on its final source line so the paged query renders unchanged.
+*/}}
+{{define "attentionApprovalCandidateSource"}}
+    FROM task_pending_approvals approval
+    JOIN task_records task ON task.id = approval.source_task_id{{end}}
+
+{{define "attentionInterruptedCandidateSource"}}
+    FROM task_current_nodes current_node
+    JOIN task_records task ON task.id = current_node.task_id
+    WHERE current_node.scheduling_state = 'interrupted'
+      AND current_node.interruption_reason NOT IN ('user_interrupt', 'workflow_runtime_canceled'){{end}}
+
 -- name: ListWorkflowDurableAttentionCandidates :many
 WITH durable_attention (
     kind,
@@ -2582,8 +2596,7 @@ WITH durable_attention (
         CAST(NULL AS TEXT) AS interruption_reason,
         CAST(NULL AS TEXT) AS interruption_detail_json,
         approval.created_at_unix_ms AS occurred_at_unix_ms
-    FROM task_pending_approvals approval
-    JOIN task_records task ON task.id = approval.source_task_id
+{{- template "attentionApprovalCandidateSource" .}}
     WHERE (
         sqlc.narg(selected_task_id) IS NULL
         OR task.id = sqlc.narg(selected_task_id)
@@ -2618,10 +2631,7 @@ WITH durable_attention (
         CAST(current_node.interruption_reason AS TEXT) AS interruption_reason,
         CAST(current_node.interruption_detail_json AS TEXT) AS interruption_detail_json,
         current_node.interrupted_at_unix_ms AS occurred_at_unix_ms
-    FROM task_current_nodes current_node
-    JOIN task_records task ON task.id = current_node.task_id
-    WHERE current_node.scheduling_state = 'interrupted'
-      AND current_node.interruption_reason NOT IN ('user_interrupt', 'workflow_runtime_canceled')
+{{- template "attentionInterruptedCandidateSource" .}}
       AND (
           sqlc.narg(selected_task_id) IS NULL
           OR task.id = sqlc.narg(selected_task_id)
@@ -2667,6 +2677,23 @@ LIMIT CASE
     WHEN sqlc.arg(page_limit) = 0 THEN -1
     ELSE sqlc.arg(page_limit)
 END;
+
+-- name: CountWorkflowAttentionTasks :one
+SELECT COUNT(*) AS task_count
+FROM (
+    SELECT task.id AS task_id
+{{- template "attentionApprovalCandidateSource" .}}
+
+    UNION
+
+    SELECT task.id AS task_id
+{{- template "attentionInterruptedCandidateSource" .}}
+
+    UNION
+
+    SELECT CAST(value AS TEXT) AS task_id
+    FROM json_each(CAST(sqlc.arg(live_task_ids_json) AS TEXT))
+);
 
 -- name: ListWorkflowTaskActivityRows :many
 SELECT
