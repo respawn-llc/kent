@@ -1,3 +1,4 @@
+diff --git a/apps/mobile/shared/src/commonMain/kotlin/sh/kent/mobile/App.kt b/apps/mobile/shared/src/commonMain/kotlin/sh/kent/mobile/App.kt
 --- a/apps/mobile/shared/src/commonMain/kotlin/sh/kent/mobile/App.kt
 +++ b/apps/mobile/shared/src/commonMain/kotlin/sh/kent/mobile/App.kt
 @@ -49,6 +49,8 @@
@@ -9,6 +10,7 @@
                      }
                      if (rail) NavigationRail { controls() } else NavigationBar { controls() }
                  }, back = { KentTextButton("Back", it) }) { child ->
+diff --git a/apps/mobile/shared/src/commonMain/kotlin/sh/kent/mobile/AppGraph.kt b/apps/mobile/shared/src/commonMain/kotlin/sh/kent/mobile/AppGraph.kt
 --- a/apps/mobile/shared/src/commonMain/kotlin/sh/kent/mobile/AppGraph.kt
 +++ b/apps/mobile/shared/src/commonMain/kotlin/sh/kent/mobile/AppGraph.kt
 @@ -14,7 +14,7 @@
@@ -20,6 +22,7 @@
      val configuration: StoreConfiguration
      val preferences: AppearanceRepository
      val settings: SettingsContainer.Factory
+diff --git a/apps/mobile/shared/src/commonMain/kotlin/sh/kent/mobile/Destination.kt b/apps/mobile/shared/src/commonMain/kotlin/sh/kent/mobile/Destination.kt
 --- a/apps/mobile/shared/src/commonMain/kotlin/sh/kent/mobile/Destination.kt
 +++ b/apps/mobile/shared/src/commonMain/kotlin/sh/kent/mobile/Destination.kt
 @@ -7,22 +7,47 @@
