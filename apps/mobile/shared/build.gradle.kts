@@ -1,6 +1,7 @@
 plugins {
     id("mobile.compose")
     alias(libs.plugins.metro)
+    alias(libs.plugins.serialization)
 }
 
 kotlin {
@@ -12,6 +13,9 @@ kotlin {
 
     sourceSets.commonMain.dependencies {
         api(projects.domain)
+        implementation(libs.serialization.json)
+        api(projects.feature.settings)
+        implementation(projects.infra.navigation)
         implementation(projects.data.settings)
         api(libs.compose.runtime)
         implementation(libs.compose.foundation)

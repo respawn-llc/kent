@@ -42,6 +42,9 @@ firebase-bom = { module = "com.google.firebase:firebase-bom", version.ref = "fir
 firebase-crashlytics = { module = "com.google.firebase:firebase-crashlytics" }
 firebase-messaging = { module = "com.google.firebase:firebase-messaging" }
 flowmvi = { module = "pro.respawn.flowmvi:core", version.ref = "flowmvi" }
+flow-savedstate = { module = "pro.respawn.flowmvi:savedstate", version.ref = "flowmvi" }
+flow-debugger = { module = "pro.respawn.flowmvi:debugger-plugin", version.ref = "flowmvi" }
+flow-essenty = { module = "pro.respawn.flowmvi:essenty-compose", version.ref = "flowmvi" }
 inputforms = { module = "pro.respawn.kmmutils:inputforms", version.ref = "kmputils" }
 junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher", version.ref = "junit-platform" }
 kotest-runner = { module = "io.kotest:kotest-runner-junit5", version.ref = "kotest" }
