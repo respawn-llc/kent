@@ -54,12 +54,24 @@ func (l *transcriptLiveToolLedger) RecordStart(start TranscriptLiveToolStart) (b
 	if l.nodes == nil {
 		l.nodes = make(map[runtimeids.ToolCallID]*list.Element)
 	}
-	if _, ok := l.inFlight[normalized.ToolCallID]; ok {
-		return false, nil
+	if previous, ok := l.inFlight[normalized.ToolCallID]; ok {
+		if !webSearchTargetChanged(previous, normalized) {
+			return false, nil
+		}
+		l.inFlight[normalized.ToolCallID] = normalized
+		return true, nil
 	}
 	l.inFlight[normalized.ToolCallID] = normalized
 	l.nodes[normalized.ToolCallID] = l.order.PushBack(normalized.ToolCallID)
 	return true, nil
+}
+
+func webSearchTargetChanged(previous, next TranscriptLiveToolStart) bool {
+	// Providers can supply the target after announcing the call.
+	return previous.StepID == next.StepID &&
+		previous.Presentation != nil && previous.Presentation.Presentation == transcript.ToolPresentationWebSearch &&
+		next.Presentation != nil && next.Presentation.Presentation == transcript.ToolPresentationWebSearch &&
+		next.Presentation.Command != "" && previous.Presentation.Command != next.Presentation.Command
 }
 
 func (l *transcriptLiveToolLedger) Complete(callID runtimeids.ToolCallID) {

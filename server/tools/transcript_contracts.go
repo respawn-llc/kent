@@ -131,18 +131,11 @@ func askQuestionToolCallMeta(toolID toolspec.ID) func(ToolCallContext, json.RawM
 }
 
 func webSearchToolCallMeta(toolID toolspec.ID) func(ToolCallContext, json.RawMessage) transcript.ToolCallMeta {
-	return func(ctx ToolCallContext, raw json.RawMessage) transcript.ToolCallMeta {
-		in, err := ParseWebSearchInput(raw)
-		if err != nil {
-			return defaultToolCallMeta(toolID)(ctx, raw)
-		}
-		query := strings.TrimSpace(in.Query)
-		if query == "" {
-			return defaultToolCallMeta(toolID)(ctx, raw)
-		}
+	return func(_ ToolCallContext, raw json.RawMessage) transcript.ToolCallMeta {
+		in, _ := ParseWebSearchInput(raw)
 		return transcript.ToolCallMeta{
 			ToolName: string(toolID),
-			Command:  query,
+			Command:  strings.TrimSpace(in.Query),
 		}
 	}
 }

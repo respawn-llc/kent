@@ -11,6 +11,31 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+func TestPendingWebSearchUsesActivityOrSuppliedTarget(t *testing.T) {
+	for _, tc := range []struct {
+		target *string
+		want   string
+	}{
+		{want: pendingWebSearchLabel},
+		{target: proto.String("https://example.com/reference"), want: "https://example.com/reference"},
+	} {
+		line := RenderPendingTool(&transcriptpb.ToolStart{
+			ToolName: string(toolspec.ToolWebSearch),
+			Presentation: &transcriptpb.ToolPresentation{
+				Presentation: transcriptpb.ToolPresentationKind_TOOL_PRESENTATION_KIND_WEB_SEARCH,
+				Command:      tc.target,
+			},
+		}, 100, "dark", "")
+		var text strings.Builder
+		for _, span := range line.Spans {
+			text.WriteString(span.Text)
+		}
+		if got := strings.TrimSpace(text.String()); got != tc.want {
+			t.Fatalf("pending activity: got %q, want %q", got, tc.want)
+		}
+	}
+}
+
 func TestWebSearchDisplayUsesSuppliedFamily(t *testing.T) {
 	for _, test := range []struct {
 		name   string

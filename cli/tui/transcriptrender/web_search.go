@@ -8,6 +8,7 @@ import (
 )
 
 const webSearchImageLabel = "image"
+const pendingWebSearchLabel = "Searching the web"
 
 func webActionDisplayText(detail *transcriptpb.WebSearchDetail) string {
 	switch action := detail.Action.(type) {
