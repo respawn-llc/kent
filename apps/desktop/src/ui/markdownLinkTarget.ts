@@ -1,7 +1,7 @@
 import { safeExternalUrl } from "./externalLinks";
 
-export type MarkdownLinkTarget =
-  Readonly<{ kind: "external"; url: string }> | Readonly<{ kind: "file"; path: string; fileUrl?: string }>;
+export type MarkdownFileLinkTarget = Readonly<{ kind: "file"; path: string; fileUrl?: string }>;
+export type MarkdownLinkTarget = Readonly<{ kind: "external"; url: string }> | MarkdownFileLinkTarget;
 
 export function markdownLinkTarget(value: string | undefined): MarkdownLinkTarget | undefined {
   const external = safeExternalUrl(value);

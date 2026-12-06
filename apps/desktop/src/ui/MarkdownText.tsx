@@ -173,7 +173,7 @@ export function MarkdownExternalLink({ children, href, className, title }: Compo
     if (event.button > 1) return;
     event.preventDefault();
     if (target.kind === "external") actions.openExternal(target.url);
-    else actions.openFile?.(target.path);
+    else actions.openFile?.(target);
   };
   return (
     <a

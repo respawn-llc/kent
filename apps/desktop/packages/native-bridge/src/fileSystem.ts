@@ -21,20 +21,21 @@ export type NativeFileTarget = Readonly<{
   basePath?: string | undefined;
 }>;
 
-export type NativeOutputFileTarget = Readonly<{ exactPath: string }> | Readonly<{ fileUrl: string }>;
+type NativeOutputFileTarget = Readonly<{ parameterValue: string }> | Readonly<{ fileUrl: string }>;
+
+type NativeOutputFileOutcome =
+  | Readonly<{ kind: "unavailable" | "missing" | "file" | "preview_ineligible" }>
+  | Readonly<{ kind: "preview_failed"; diagnostic: string }>;
 
 export type NativeOutputFile =
-  | Readonly<{ kind: "unavailable" }>
-  | Readonly<{ kind: "missing" }>
-  | Readonly<{ kind: "file" | "preview_ineligible"; target: NativeOutputFileTarget }>
-  | Readonly<{ kind: "image"; target: NativeOutputFileTarget; url: string; release(): void }>;
+  NativeOutputFileOutcome | Readonly<{ kind: "image"; url: string; release(): void }>;
 
 export type NativeDirectoryBridge = Readonly<{
   selectDirectory(options: NativeDirectoryPickerOptions): Promise<NativeDirectorySelection>;
 }>;
 
 export type NativeFileBridge = Readonly<{
-  loadOutputFile(target: NativeOutputFileTarget): Promise<NativeOutputFile>;
+  loadOutputFile(value: string): Promise<NativeOutputFile>;
   selectFile(options: NativeFilePickerOptions): Promise<NativeFileSelection>;
   fileAvailable(target: NativeFileTarget): Promise<boolean>;
   openFile(target: NativeFileTarget): Promise<void>;
@@ -80,23 +81,21 @@ export function createTauriDirectoryBridge(): NativeDirectoryBridge {
 
 export function createTauriFileBridge(): NativeFileBridge {
   return {
-    async loadOutputFile(target) {
-      const result = await invoke<
-        Readonly<{ kind: "unavailable" | "missing" | "file" | "preview_ineligible" }> | ArrayBuffer
-      >("load_output_file", { target });
-      if (!(result instanceof ArrayBuffer)) {
-        if (result.kind === "file" || result.kind === "preview_ineligible") return { ...result, target };
-        return { kind: result.kind };
+    async loadOutputFile(value) {
+      const result = await invoke<NativeOutputFileOutcome | ArrayBuffer>("load_output_file", { value });
+      if (!(result instanceof ArrayBuffer)) return result;
+      try {
+        const url = URL.createObjectURL(new Blob([result]));
+        return {
+          kind: "image",
+          url,
+          release: () => {
+            URL.revokeObjectURL(url);
+          },
+        };
+      } catch (cause) {
+        return { kind: "preview_failed", diagnostic: String(cause) };
       }
-      const url = URL.createObjectURL(new Blob([result]));
-      return {
-        kind: "image",
-        target,
-        url,
-        release: () => {
-          URL.revokeObjectURL(url);
-        },
-      };
     },
     async selectFile(options: NativeFilePickerOptions): Promise<NativeFileSelection> {
       const path = await invoke<string | null>("select_file", { title: options.title });

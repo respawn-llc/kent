@@ -28,7 +28,7 @@ it("copies without native requests when native file opening is unavailable", asy
     ),
   });
   render(<Toaster />);
-  await openOutputFile(path, { exactPath: path }, native, result.current.t);
+  await openOutputFile(path, native, result.current.t);
   expect(open).not.toHaveBeenCalled();
   expect(write).toHaveBeenCalledWith(path);
   expect(result.current.i18n.exists("app.copied")).toBe(true);
@@ -55,7 +55,7 @@ it("keeps an attempted open failure visible after a successful path copy", async
     },
   };
   render(<Toaster />);
-  await openOutputFile("/tmp/file.txt", { exactPath: "/tmp/file.txt" }, native, translations.t);
+  await openOutputFile("/tmp/file.txt", native, translations.t);
   expect(write).toHaveBeenCalledWith("/tmp/file.txt");
   expect(await screen.findByText(failure.message)).toBeInTheDocument();
 });
@@ -85,7 +85,7 @@ it("reports both diagnostics when opening and copying fail", async () => {
     },
   };
   render(<Toaster />);
-  await openOutputFile("/tmp/file.txt", { exactPath: "/tmp/file.txt" }, native, translations.t);
+  await openOutputFile("/tmp/file.txt", native, translations.t);
   expect(await screen.findByText(openFailure.message)).toBeInTheDocument();
   expect(await screen.findByText(copyFailure.message)).toBeInTheDocument();
 });
