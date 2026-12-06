@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -52,7 +53,31 @@ func NewAttention(metadataStore *metadata.Store, definitions *DefinitionProjecti
 }
 
 func (a *Attention) CountTasks(ctx context.Context) (*taskpb.AttentionCountTasksSuccess, error) {
-	return nil, errors.New("attention task count not implemented")
+	if a == nil {
+		return nil, errors.New("attention read model is required")
+	}
+	liveTaskIDs := map[workflow.TaskID]struct{}{}
+	if err := a.visitLiveQuestionMatches(ctx, nil, nil, func(match liveQuestionMatch) {
+		liveTaskIDs[workflow.TaskID(match.task.ID)] = struct{}{}
+	}); err != nil {
+		return nil, err
+	}
+	taskIDs := make([]workflow.TaskID, 0, len(liveTaskIDs))
+	for taskID := range liveTaskIDs {
+		taskIDs = append(taskIDs, taskID)
+	}
+	encoded, err := encodeTaskIDs(taskIDs)
+	if err != nil {
+		return nil, err
+	}
+	count, err := a.queries.CountWorkflowAttentionTasks(ctx, encoded.json)
+	if err != nil {
+		return nil, err
+	}
+	if count < 0 || count > math.MaxInt32 {
+		return nil, fmt.Errorf("attention task count %d is outside int32 range", count)
+	}
+	return &taskpb.AttentionCountTasksSuccess{TaskCount: int32(count)}, nil
 }
 
 func (a *Attention) List(ctx context.Context, req *taskpb.AttentionListRequest) (*taskpb.AttentionListSuccess, error) {
@@ -320,7 +345,19 @@ func currentNodeReferenceFromAttentionCandidate(row sqlitegen.ListWorkflowDurabl
 	return reference, nil
 }
 
-func (a *Attention) liveQuestionCandidates(ctx context.Context, taskFilter *string, selectedTask *sqlitegen.TaskRecord) ([]attentionCandidate, error) {
+type liveQuestionMatch struct {
+	task      sqlitegen.TaskRecord
+	execution sessionruntime.TaskExecution
+	prompt    PendingPromptSnapshot
+	question  pendingQuestion
+}
+
+func (a *Attention) visitLiveQuestionMatches(
+	ctx context.Context,
+	taskFilter *string,
+	selectedTask *sqlitegen.TaskRecord,
+	visit func(liveQuestionMatch),
+) error {
 	var snapshots map[workflow.TaskID]sessionruntime.TaskExecutionSnapshot
 	var err error
 	if selectedTask == nil {
@@ -331,9 +368,8 @@ func (a *Attention) liveQuestionCandidates(ctx context.Context, taskFilter *stri
 		)
 	}
 	if err != nil {
-		return nil, err
+		return err
 	}
-	out := []attentionCandidate{}
 	for taskID, snapshot := range snapshots {
 		if taskFilter != nil && string(taskID) != *taskFilter {
 			continue
@@ -345,23 +381,23 @@ func (a *Attention) liveQuestionCandidates(ctx context.Context, taskFilter *stri
 				continue
 			}
 			if execution.Agent == nil {
-				return nil, fmt.Errorf("task %q has a question on a non-agent execution", taskID)
+				return fmt.Errorf("task %q has a question on a non-agent execution", taskID)
 			}
 			if task == nil {
 				record, err := a.queries.GetTask(ctx, string(taskID))
 				if err != nil {
-					return nil, err
+					return err
 				}
 				task = &record
 			}
 			prompts, err := a.prompts.ListPendingPrompts(execution.Agent.SessionID.String())
 			if err != nil {
-				return nil, err
+				return err
 			}
 			promptsByID := make(map[clientui.ToolCallID]PendingPromptSnapshot, len(prompts))
 			for _, prompt := range prompts {
 				if _, duplicate := promptsByID[prompt.ToolCallID]; duplicate {
-					return nil, fmt.Errorf("task %q session %q has duplicate pending prompt %q", taskID, execution.Agent.SessionID, prompt.ToolCallID)
+					return fmt.Errorf("task %q session %q has duplicate pending prompt %q", taskID, execution.Agent.SessionID, prompt.ToolCallID)
 				}
 				promptsByID[prompt.ToolCallID] = prompt
 			}
@@ -376,31 +412,43 @@ func (a *Attention) liveQuestionCandidates(ctx context.Context, taskFilter *stri
 				}
 				question, present, err := pendingQuestionFromPrompt(prompt)
 				if err != nil {
-					return nil, err
+					return err
 				}
 				if !present {
 					continue
 				}
 				if prompt.Approval != (promptReference.Kind == sessionruntime.PendingPromptKindSessionApproval) {
-					return nil, fmt.Errorf("task %q session %q prompt for tool call %q changed prompt kind", taskID, execution.Agent.SessionID, promptReference.ToolCallID)
+					return fmt.Errorf("task %q session %q prompt for tool call %q changed prompt kind", taskID, execution.Agent.SessionID, promptReference.ToolCallID)
 				}
-				occurredAt := prompt.CreatedAt.UnixMilli()
-				currentNode := workflowCurrentNodeReference(execution.Ref.CurrentNode)
-				out = append(out, attentionCandidate{item: &taskpb.AttentionItem{
-					Id:          liveQuestionAttentionID(execution.Agent.SessionID, prompt.StepID, prompt.ToolCallID),
-					Kind:        taskpb.AttentionItemKind_ATTENTION_ITEM_KIND_QUESTION,
-					ProjectId:   task.ProjectID,
-					WorkflowId:  task.WorkflowID.String(),
-					TaskId:      task.ID,
-					TaskShortId: task.ShortID,
-					TaskTitle:   task.Title,
-					Detail: &taskpb.AttentionItem_Question{Question: &taskpb.QuestionAttention{
-						Message: textutil.OptionalExactString(question.message), CurrentNode: currentNode, Question: question.prompt,
-					}},
-					OccurredAt: timestamppb.New(time.UnixMilli(occurredAt)),
-				}})
+				visit(liveQuestionMatch{
+					task: *task, execution: execution, prompt: prompt, question: question,
+				})
 			}
 		}
+	}
+	return nil
+}
+
+func (a *Attention) liveQuestionCandidates(ctx context.Context, taskFilter *string, selectedTask *sqlitegen.TaskRecord) ([]attentionCandidate, error) {
+	out := []attentionCandidate{}
+	if err := a.visitLiveQuestionMatches(ctx, taskFilter, selectedTask, func(match liveQuestionMatch) {
+		occurredAt := match.prompt.CreatedAt.UnixMilli()
+		currentNode := workflowCurrentNodeReference(match.execution.Ref.CurrentNode)
+		out = append(out, attentionCandidate{item: &taskpb.AttentionItem{
+			Id:          liveQuestionAttentionID(match.execution.Agent.SessionID, match.prompt.StepID, match.prompt.ToolCallID),
+			Kind:        taskpb.AttentionItemKind_ATTENTION_ITEM_KIND_QUESTION,
+			ProjectId:   match.task.ProjectID,
+			WorkflowId:  match.task.WorkflowID.String(),
+			TaskId:      match.task.ID,
+			TaskShortId: match.task.ShortID,
+			TaskTitle:   match.task.Title,
+			Detail: &taskpb.AttentionItem_Question{Question: &taskpb.QuestionAttention{
+				Message: textutil.OptionalExactString(match.question.message), CurrentNode: currentNode, Question: match.question.prompt,
+			}},
+			OccurredAt: timestamppb.New(time.UnixMilli(occurredAt)),
+		}})
+	}); err != nil {
+		return nil, err
 	}
 	if err := a.attachLiveQuestionSessionNames(ctx, out); err != nil {
 		return nil, err
