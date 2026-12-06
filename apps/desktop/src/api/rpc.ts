@@ -53,6 +53,7 @@ export function createRpcTransport(
   endpoint: string,
   reportInvalidResponse: (error: unknown) => void,
   expectedRootId = "",
+  _ownerLifetime?: AbortSignal,
 ): RpcTransport {
   return new RpcWebSocketTransport(endpoint, reportInvalidResponse, expectedRootId);
 }
