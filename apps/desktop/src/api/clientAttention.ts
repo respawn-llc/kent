@@ -41,10 +41,7 @@ export async function listAttention(
 
 export async function countAttentionTasks(transport: RpcTransport): Promise<number> {
   const method = AttentionReadService.method.countTasks;
-  const response = requireUnarySuccess(
-    method,
-    await transport.callDescriptor(method, create(method.input)),
-  );
+  const response = requireUnarySuccess(method, await transport.callDescriptor(method, create(method.input)));
   return response.taskCount;
 }
 
