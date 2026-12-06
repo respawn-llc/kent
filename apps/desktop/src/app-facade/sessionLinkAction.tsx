@@ -50,11 +50,13 @@ export function showNavigationError(
   status: ReturnType<typeof useStatusController>,
   t: TFunction,
   body: string,
+  retry?: Readonly<{ id: string; actionLabel: string; onAction: () => void }>,
 ) {
   status.push({
-    id: `main-window-navigation-error-${crypto.randomUUID()}`,
+    id: retry?.id ?? `main-window-navigation-error-${crypto.randomUUID()}`,
     tone: "danger",
     title: t("states.error"),
     body,
+    ...(retry === undefined ? {} : { actionLabel: retry.actionLabel, onAction: retry.onAction }),
   });
 }

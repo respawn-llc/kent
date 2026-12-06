@@ -213,11 +213,12 @@ pub fn activate_from_os(app: &tauri::AppHandle, url: Option<String>) -> Result<(
             source: SessionLinkSource::Os,
         })
     });
-    if app.try_state::<crate::settings::DesktopLaunch>().is_none() {
+    let state = app.state::<State>();
+    // A forwarded opener must not block initial UI-thread window creation.
+    if state.initial_startup() && app.get_webview_window("main").is_none() {
         let Some(Request::Navigation(destination)) = request else {
             return Ok(());
         };
-        let state = app.state::<State>();
         return state
             .delivery
             .lock()

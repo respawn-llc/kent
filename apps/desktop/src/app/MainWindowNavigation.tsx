@@ -1,7 +1,9 @@
-import { useMemo, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { useAtomSet, useAtomSuspense } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import { useTranslation } from "react-i18next";
 
@@ -20,14 +22,12 @@ import {
 import { dismissStatusToast, showStatusLoadingToast, useStableCallback } from "@/ui";
 import type { SessionLinkSubmission } from "@/ui/markdown";
 import type { NativeMainNavigation } from "@app/native-bridge";
-import type { StartupState, StartupViewModel } from "@/features/startup";
+import type { StartupViewModel } from "@/features/startup";
 import type { TFunction } from "i18next";
 
-type SessionLinkActionRequest = Readonly<{ retry: (sessionID: string) => void }> &
-  (
-    | Readonly<{ kind: "submission"; submission: SessionLinkSubmission }>
-    | Readonly<{ kind: "retry"; sessionID: string }>
-  );
+type SessionLinkActionRequest =
+  | Readonly<{ kind: "submission"; submission: SessionLinkSubmission }>
+  | Readonly<{ kind: "retry"; sessionID: string }>;
 export function MainWindowNavigation({
   children,
   startup,
@@ -36,24 +36,44 @@ export function MainWindowNavigation({
   const navigation = useAppNavigation();
   const status = useStatusController();
   const { t } = useTranslation();
+  const retrySessionLinkRef = useRef<((sessionID: string) => void) | null>(null);
   const reportFailure = useStableCallback((error: unknown) => {
     showNavigationError(status, t, errorMessage(error));
   });
+  const reportLookupFailure = useStableCallback(
+    (failure: Extract<SessionLinkLookupResult, { kind: "failed" }>, sessionID: string) => {
+      const retrySessionLink = retrySessionLinkRef.current;
+      if (retrySessionLink === null) {
+        throw new Error("Session link Retry was invoked before the main window action was mounted.");
+      }
+      showNavigationError(status, t, errorMessage(failure.error), {
+        id: failure.attemptID,
+        actionLabel: t("app.retry"),
+        onAction: () => {
+          status.dismiss(failure.attemptID);
+          retrySessionLink(sessionID);
+        },
+      });
+    },
+  );
   const openSessionChat = useStableCallback(navigation.openSessionChat);
   const sessionLinkAction = useMemo(
     () =>
       Atom.fn<SessionLinkActionRequest>()(
         (request, get) =>
           Effect.gen(function* () {
-            const startupState = yield* awaitStartupTerminal(get.registry, startup.state);
+            const startupState = yield* AtomRegistry.toStream(get.registry, startup.state).pipe(
+              Stream.filter((state) => state.kind !== "loading"),
+              Stream.runHead,
+              Effect.map(Option.getOrThrowWith(() => new Error("Startup state observation ended early."))),
+            );
             if (startupState.kind !== "ready") return;
 
             const sessionID = sessionIDForRequest(request, nativeBridge.capabilities.platform, status, t);
             if (sessionID === undefined) return;
-            yield* Effect.tryPromise(async () =>
+            const result = yield* Effect.tryPromise(async () =>
               lookupSessionLink({
                 api,
-                retry: request.retry,
                 logger,
                 openSessionChat,
                 sessionID,
@@ -61,6 +81,8 @@ export function MainWindowNavigation({
                 t,
               }),
             );
+            if (result.kind !== "failed") return;
+            reportLookupFailure(result, sessionID);
           }).pipe(
             Effect.catch((error) =>
               Effect.sync(() => {
@@ -82,9 +104,17 @@ export function MainWindowNavigation({
     ],
   );
   const setSessionLinkAction = useAtomSet(sessionLinkAction, { mode: "value" });
-  const retrySessionLink = createSessionLinkRetry(setSessionLinkAction);
+  const retrySessionLink = useStableCallback((sessionID: string) => {
+    setSessionLinkAction({ kind: "retry", sessionID });
+  });
+  useLayoutEffect(() => {
+    retrySessionLinkRef.current = retrySessionLink;
+    return () => {
+      retrySessionLinkRef.current = null;
+    };
+  }, [retrySessionLink]);
   const submitSessionLink = useStableCallback(async (submission: SessionLinkSubmission) => {
-    setSessionLinkAction({ kind: "submission", submission, retry: retrySessionLink });
+    setSessionLinkAction({ kind: "submission", submission });
   });
   const handle = useStableCallback(async (destination: NativeMainNavigation) => {
     if (destination.kind === "sessionLink") {
@@ -110,7 +140,7 @@ export function MainWindowNavigation({
         Effect.tryPromise(async () => handle(destination)).pipe(
           Effect.catch((error) =>
             Effect.sync(() => {
-              reportFailure(error.cause);
+              reportFailure({ kind: "action", error: error.cause });
             }),
           ),
           Effect.as(null),
@@ -129,7 +159,7 @@ export function MainWindowNavigation({
             ),
             Effect.catch((error) =>
               Effect.sync(() => {
-                reportFailure(error);
+                reportFailure({ kind: "action", error });
               }),
             ),
             Effect.as(null),
@@ -140,27 +170,6 @@ export function MainWindowNavigation({
   }, [nativeBridge.window, logger, handle, reportFailure]);
   useAtomSuspense(model.requests);
   return <SessionLinkActionProvider action={submitSessionLink}>{children}</SessionLinkActionProvider>;
-}
-
-function awaitStartupTerminal(
-  registry: Atom.FnContext["registry"],
-  startupState: StartupViewModel["state"],
-): Effect.Effect<StartupState> {
-  const current = registry.get(startupState);
-  if (current.kind !== "loading") return Effect.succeed(current);
-  return Effect.callback((resume) => {
-    const unsubscribe = registry.subscribe(startupState, (state) => {
-      if (state.kind === "loading") return;
-      resume(Effect.succeed(state));
-    });
-    return Effect.sync(unsubscribe);
-  });
-}
-
-function createSessionLinkRetry(setAction: (request: SessionLinkActionRequest) => void) {
-  return function retry(sessionID: string) {
-    setAction({ kind: "retry", sessionID, retry });
-  };
 }
 
 function sessionIDForRequest(
@@ -185,14 +194,18 @@ type SessionLinkLookupInput = Readonly<{
   api: Pick<AppServices["api"], "resolveSessionLink">;
   logger: AppServices["logger"];
   openSessionChat: AppNavigation["openSessionChat"];
-  retry: (sessionID: string) => void;
   sessionID: string;
   status: StatusController;
   t: TFunction;
 }>;
 
-async function lookupSessionLink(input: SessionLinkLookupInput): Promise<void> {
-  const { api, logger, openSessionChat, retry, sessionID, status, t } = input;
+type SessionLinkLookupResult =
+  | Readonly<{ kind: "opened" }>
+  | Readonly<{ kind: "unavailable" }>
+  | Readonly<{ kind: "failed"; attemptID: string; error: unknown }>;
+
+async function lookupSessionLink(input: SessionLinkLookupInput): Promise<SessionLinkLookupResult> {
+  const { api, logger, openSessionChat, sessionID, status, t } = input;
   const attemptID = `session-link-${crypto.randomUUID()}`;
   const loadingID = `${attemptID}-loading`;
   showStatusLoadingToast(loadingID);
@@ -204,27 +217,18 @@ async function lookupSessionLink(input: SessionLinkLookupInput): Promise<void> {
         tone: "danger",
         title: t("app.sessionLink.unavailable"),
       });
-      return;
+      return { kind: "unavailable" };
     }
     await openSessionChat({
       projectID: resolution.projectID,
       sessionID: resolution.sessionID,
     });
+    return { kind: "opened" };
   } catch (error) {
     await logger.append("warn", "Session link lookup failed.", {
       error: errorMessage(error),
     });
-    status.push({
-      id: attemptID,
-      tone: "danger",
-      title: t("states.error"),
-      body: errorMessage(error),
-      actionLabel: t("app.retry"),
-      onAction: () => {
-        status.dismiss(attemptID);
-        retry(sessionID);
-      },
-    });
+    return { kind: "failed", attemptID, error };
   } finally {
     dismissStatusToast(loadingID);
   }
