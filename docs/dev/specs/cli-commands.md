@@ -13,16 +13,16 @@
 
 ### Project selection
 
-- Project IDs must be bare UUIDs. CLI Project selectors must also accept unique prefixes of at least eight characters. An ambiguous prefix must require a longer ID.
-- `kent project list` must show each Project's name, shortest usable ID of at least eight characters, and primary Workspace path in a readable list. `--json` must return a list with full Project IDs, names, and canonical paths.
-- When a command needs one Project and its Workspace is attached to multiple Projects, the error must name the candidate Projects, show their usable IDs, and explain how to select one in that command.
-- `kent project --project <id> [path]` must select the attachment to that Project.
+- Every CLI Project selector accepts a Project Key or a canonical Project UUID. Project Keys are the preferred identifiers in CLI output, help, examples, and instructions for agents. JSON output uses canonical UUIDs for Project ID fields.
+- `kent project list` must show each Project's name, Project Key, and primary Workspace path in a readable list. `--json` must return a list with full Project IDs, names, and canonical paths.
+- When a command needs one Project and its Workspace is attached to multiple Projects, the error must name the candidate Projects, show their Project Keys, and explain how to select one in that command.
+- `kent project [path]` prints the selected Project Key. `kent project --project <project> [path]` must select the attachment to that Project.
 - `kent task show` must accept a full Task ID or a globally unique Task Short ID when the current Workspace does not identify a single Project. An explicit `--project` must be resolved before using it to look up a Task Short ID.
 
 ### Project Workspaces
 
 - `kent project workspaces` must list one bounded page of the selected Project's attached Workspaces in the catalog order defined in [Projects And Workspaces](project-workspaces.md#api).
-- Explicit `--project` must accept a canonical Project ID or an attached Workspace path. It must override the issuing agent Session's Project. Without explicit `--project`, the command must derive its Project from the issuing agent Session. Without either, it must require `--project` rather than infer a Project from the current directory.
+- Explicit `--project` must accept a Project Key, a canonical Project ID, or an attached Workspace path. It must override the issuing agent Session's Project. Without explicit `--project`, the command must derive its Project from the issuing agent Session. Without either, it must require `--project` rather than infer a Project from the current directory.
 - Invalid explicit Project or Session selection must fail without selecting a different Project. Project or catalog read failures must fail visibly with a nonzero exit status.
 - `--offset` must default to zero. `--limit` must default to 20 and accept at most 100 rows. The command must validate pagination and provide standard next-offset guidance when another page exists.
 - Plain output must show a bullet list of paths without Workspace names, default markers, or blank-line separators. An empty page must show no Workspace bullets.
@@ -32,15 +32,15 @@
 
 ### Project deletion
 
-- `kent project delete <project-id>` selects a Project by its canonical ID or unique ID prefix.
+- `kent project delete <project>` selects a Project by its Project Key or canonical ID.
 - Project deletion never deletes or moves workspace files.
 - The server owns Project deletion and its blockers. The CLI never deletes Project data or workspace files directly.
 - Project deletion is non-interactive and requires `--confirm` before requesting deletion.
 - Before confirmation, the CLI checks whether the Project contains any Task whose state is not terminal, including a Backlog Task.
-- If unfinished work exists in a Kent agent shell, the command is human-only and reports exactly `Project deletion is human-only because project <project-id> contains unfinished work.`
+- If unfinished work exists in a Kent agent shell, the command is human-only and reports exactly `Project deletion is human-only because project <project-key> contains unfinished work.`
 - Task state may change before deletion is processed. The server's deletion blockers are authoritative.
-- If confirmation is absent after the conditional human-only check permits the caller, the command makes no deletion request and reports exactly `Project deletion was not confirmed. Rerun with --confirm to delete project <project-id>.`
-- Successful plain output is exactly `Deleted project <project-id>. Workspace files were not deleted.`
+- If confirmation is absent after the conditional human-only check permits the caller, the command makes no deletion request and reports exactly `Project deletion was not confirmed. Rerun with --confirm to delete project <project-key>.`
+- Successful plain output is exactly `Deleted project <project-key>. Workspace files were not deleted.`
 - Blocked plain output reports every blocker in server order with its code, client-derived message, and positive count when present. The CLI adds no blocker guidance.
 - A successful deletion exits with status 0.
 - Missing confirmation, conditional human-only denial, blocked deletion, Project lookup failure, and other operational failures exit with status 1.
