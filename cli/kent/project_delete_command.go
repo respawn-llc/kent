@@ -102,7 +102,11 @@ func projectDeleteSubcommand(args []string, stdout io.Writer, stderr io.Writer) 
 	}
 	outcome := projectDeleteOutcome{}
 	if err != nil {
-		outcome = projectDeleteFailure(nil, projectDeleteErrorCode(err), fmt.Errorf("Could not resolve Project %q: %w", selector, err))
+		diagnostic := fmt.Errorf("Could not resolve Project %q: %w", selector, err)
+		if errors.Is(err, serverapi.ErrProjectNotFound) {
+			diagnostic = fmt.Errorf("Project ID prefix %q did not match a Project. Run `kent project list` to find its ID", selector)
+		}
+		outcome = projectDeleteFailure(nil, projectDeleteErrorCode(err), diagnostic)
 	} else {
 		outcome = runProjectDeleteUseCase(ctx, remote, resolved, *confirm, agent)
 	}

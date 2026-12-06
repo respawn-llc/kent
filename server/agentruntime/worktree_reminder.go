@@ -40,10 +40,10 @@ func (e *Engine) materializePendingWorktreeReminder(stepID string) error {
 	if state == nil {
 		return nil
 	}
+	activeItems := e.transcriptRuntimeState().SnapshotItems()
 	if state.Mode == session.WorktreeReminderModeExit {
 		// A new generation in the main workspace has no worktree context to exit.
-		items := e.transcriptRuntimeState().SnapshotItems()
-		if _, ok := latestActiveMetaContextForSlot(items, metaContextKindWorktree); !ok {
+		if _, ok := latestActiveMetaContextForSlot(activeItems, metaContextKindWorktree); !ok {
 			return nil
 		}
 	}
@@ -51,7 +51,8 @@ func (e *Engine) materializePendingWorktreeReminder(stepID string) error {
 	if err != nil {
 		return err
 	}
-	return e.steerMetaContextIfChanged(stepID, messages)
+	_, err = e.steerNewMetaContext(stepID, messages, activeItems)
+	return err
 }
 
 func (e *Engine) worktreeSwitchMessages(state *session.WorktreeReminderState) ([]llm.Message, error) {

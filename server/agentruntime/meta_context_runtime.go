@@ -143,7 +143,10 @@ func (e *Engine) steerMetaContextIfChangedWithReceipt(stepID string, messages []
 	if len(messages) == 0 {
 		return session.CommitReceipt{}, nil
 	}
-	activeItems := e.transcriptRuntimeState().SnapshotItems()
+	return e.steerNewMetaContext(stepID, messages, e.transcriptRuntimeState().SnapshotItems())
+}
+
+func (e *Engine) steerNewMetaContext(stepID string, messages []llm.Message, activeItems []llm.ResponseItem) (session.CommitReceipt, error) {
 	pending := make([]llm.Message, 0, len(messages))
 	for _, message := range messages {
 		if latestActiveMetaContextMatches(activeItems, message) {

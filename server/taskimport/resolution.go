@@ -116,11 +116,15 @@ func resolveSourceWorkspace(ctx context.Context, store *metadata.Store, request 
 		if err != nil {
 			return nil, err
 		}
-		if resolution.Kind == metadata.ProjectWorkspacePathUnregistered {
+		switch resolution.Kind {
+		case metadata.ProjectWorkspacePathUnregistered, metadata.ProjectWorkspacePathOtherProject:
 			return nil, serverapi.ErrWorkspaceNotRegistered
+		case metadata.ProjectWorkspacePathWorkspace, metadata.ProjectWorkspacePathWorktree:
+			id := resolution.Binding.WorkspaceID
+			return &id, nil
+		default:
+			return nil, fmt.Errorf("invalid Project Workspace path resolution kind %d", resolution.Kind)
 		}
-		id := resolution.Binding.WorkspaceID
-		return &id, nil
 	}
 	binding, err := store.ResolveProjectWorkspaceSelector(ctx, projectID, selector)
 	if err != nil {

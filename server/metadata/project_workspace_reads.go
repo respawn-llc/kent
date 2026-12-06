@@ -24,6 +24,7 @@ const (
 	ProjectWorkspacePathUnregistered ProjectWorkspacePathKind = iota + 1
 	ProjectWorkspacePathWorkspace
 	ProjectWorkspacePathWorktree
+	ProjectWorkspacePathOtherProject
 )
 
 type ProjectWorkspacePathResolution struct {
@@ -74,7 +75,7 @@ func (s *Store) ResolveProjectWorkspacePath(
 			return resolution, nil
 		}
 	}
-	return ProjectWorkspacePathResolution{CanonicalRoot: canonicalRoot}, fmt.Errorf("%w: path %q is not bound to project %q", serverapi.ErrWorkspaceNotRegistered, canonicalRoot, projectID)
+	return ProjectWorkspacePathResolution{Kind: ProjectWorkspacePathOtherProject, CanonicalRoot: canonicalRoot}, nil
 }
 
 func (s *Store) GetProjectEditMetadata(

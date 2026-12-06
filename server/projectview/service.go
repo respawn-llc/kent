@@ -171,16 +171,17 @@ func (s *Service) resolveProjectPathBinding(ctx context.Context, req *projectpb.
 		return s.metadata.ResolveWorkspacePath(ctx, req.Path)
 	}
 	resolution, err := s.metadata.ResolveProjectWorkspacePath(ctx, *req.ProjectId, req.Path)
-	if resolution.CanonicalRoot != "" && errors.Is(err, serverapi.ErrWorkspaceNotRegistered) {
-		return resolution.CanonicalRoot, nil, nil
-	}
 	if err != nil {
 		return "", nil, err
 	}
-	if resolution.Kind == metadata.ProjectWorkspacePathUnregistered {
+	switch resolution.Kind {
+	case metadata.ProjectWorkspacePathUnregistered, metadata.ProjectWorkspacePathOtherProject:
 		return resolution.CanonicalRoot, nil, nil
+	case metadata.ProjectWorkspacePathWorkspace, metadata.ProjectWorkspacePathWorktree:
+		return resolution.CanonicalRoot, &resolution.Binding, nil
+	default:
+		return "", nil, fmt.Errorf("invalid Project Workspace path resolution kind %d", resolution.Kind)
 	}
-	return resolution.CanonicalRoot, &resolution.Binding, nil
 }
 
 func (s *Service) PlanWorkspaceBinding(ctx context.Context, req *projectpb.PlanWorkspaceBindingRequest) (*projectpb.PlanWorkspaceBindingSuccess, error) {
