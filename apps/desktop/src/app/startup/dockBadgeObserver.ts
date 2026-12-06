@@ -19,16 +19,7 @@ export function startDockBadgeObserver(nativeBridge: NativeBridge): () => void {
   let nextCheck = 0;
   let latestContext: number | null = null;
 
-  async function check(): Promise<void> {
-    const sequence = ++nextCheck;
-    let endpoint: string;
-    try {
-      endpoint = (await nativeBridge.app.resolveContext()).serverEndpoint;
-    } catch {
-      return;
-    }
-    if (disposed || (latestContext !== null && sequence < latestContext)) return;
-    latestContext = sequence;
+  function selectBinding(endpoint: string): Binding {
     if (binding?.endpoint !== endpoint) {
       binding?.lifetime.abort();
       const lifetime = new AbortController();
@@ -46,7 +37,20 @@ export function startDockBadgeObserver(nativeBridge: NativeBridge): () => void {
         latestSuccess: null,
       };
     }
-    const selected = binding;
+    return binding;
+  }
+
+  async function check(): Promise<void> {
+    const sequence = ++nextCheck;
+    let endpoint: string;
+    try {
+      endpoint = (await nativeBridge.app.resolveContext()).serverEndpoint;
+    } catch {
+      return;
+    }
+    if (disposed || (latestContext !== null && sequence < latestContext)) return;
+    latestContext = sequence;
+    const selected = selectBinding(endpoint);
     let count: number;
     try {
       count = await countAttentionTasks(selected.transport);
