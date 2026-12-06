@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -21,15 +20,17 @@ import pro.respawn.flowmvi.compose.dsl.subscribe
 import sh.kent.mobile.domain.Appearance
 import sh.kent.mobile.domain.Brightness
 import sh.kent.mobile.domain.ClockFormat
-import sh.kent.mobile.ui.DestinationError
-import sh.kent.mobile.ui.DestinationProgress
-import sh.kent.mobile.ui.LocalAppearance
-import sh.kent.mobile.ui.PreferenceRead
-import sh.kent.mobile.ui.KentButton
-import sh.kent.mobile.ui.KentField
 import sh.kent.mobile.domain.Endpoint
 import sh.kent.mobile.domain.ProbeFailure
 import sh.kent.mobile.domain.TransportSecurity
+import sh.kent.mobile.ui.DestinationError
+import sh.kent.mobile.ui.DestinationProgress
+import sh.kent.mobile.ui.KentButton
+import sh.kent.mobile.ui.KentField
+import sh.kent.mobile.ui.KentSelector
+import sh.kent.mobile.ui.LocalAppearance
+import sh.kent.mobile.ui.PreferenceRead
+import sh.kent.mobile.ui.SectionHeading
 
 @Composable
 fun SettingsScreen(container: SettingsContainer, debug: Boolean) {
@@ -37,11 +38,13 @@ fun SettingsScreen(container: SettingsContainer, debug: Boolean) {
     val projection = LocalAppearance.current
     val read = projection.read
     LaunchedEffect(container, read) {
-        container.store.intent(when (read) {
-            PreferenceRead.Loading -> SettingsIntent.Reading
-            is PreferenceRead.Loaded -> SettingsIntent.Loaded
-            is PreferenceRead.Failed -> SettingsIntent.Failed(read.cause)
-        })
+        container.store.intent(
+            when (read) {
+                PreferenceRead.Loading -> SettingsIntent.Reading
+                is PreferenceRead.Loaded -> SettingsIntent.Loaded
+                is PreferenceRead.Failed -> SettingsIntent.Failed(read.cause)
+            },
+        )
     }
     when {
         state is SettingsState.Error || read is PreferenceRead.Failed -> DestinationError {
@@ -53,7 +56,7 @@ fun SettingsScreen(container: SettingsContainer, debug: Boolean) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text("Settings", style = MaterialTheme.typography.displayLarge)
-            Text("Appearance", style = MaterialTheme.typography.displayMedium)
+            SectionHeading("Appearance")
             AppearanceControls(read.appearance, projection.supportsDeviceColors, container)
             (state as? SettingsState.Content)?.let { ServerControls(it, debug, container) }
         }
@@ -64,7 +67,7 @@ fun SettingsScreen(container: SettingsContainer, debug: Boolean) {
 private fun ServerControls(state: SettingsState.Content, debug: Boolean, container: SettingsContainer) {
     val enabled = state.button != TestButton.Running
     val invalid = state.button == TestButton.Invalid
-    Text("Server", style = MaterialTheme.typography.displayMedium)
+    SectionHeading("Server")
     KentField("Host or IP address", state.host, enabled, if (invalid && !Endpoint.acceptsHost(state.host)) "Enter a host or IP address" else null) {
         container.store.intent(SettingsIntent.Host(it))
     }
@@ -74,7 +77,7 @@ private fun ServerControls(state: SettingsState.Content, debug: Boolean, contain
     if (debug) {
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             TransportSecurity.entries.forEach { mode ->
-                FilterChip(state.security == mode, { container.store.intent(SettingsIntent.Security(mode)) }, { Text(mode.name) }, enabled = enabled)
+                KentSelector(mode.name, state.security == mode, enabled) { container.store.intent(SettingsIntent.Security(mode)) }
             }
         }
     }
@@ -84,10 +87,10 @@ private fun ServerControls(state: SettingsState.Content, debug: Boolean, contain
         val feedback = when (failure) {
             null -> "Compatible server · ${requireNotNull(identity).version}"
             is ProbeFailure.VersionMismatch -> "Server requires protocol ${failure.required}"
-            ProbeFailure.LocalAccessDenied -> "Local network access was denied"
+            is ProbeFailure.LocalAccessDenied -> "Local network access was denied"
             is ProbeFailure.InvalidResponse -> "Invalid handshake response"
             is ProbeFailure.Server -> "Server returned ${failure.code}"
-            ProbeFailure.EncryptionRequired -> "Encryption is required"
+            is ProbeFailure.EncryptionRequired -> "Encryption is required"
             else -> "Couldn’t reach this server"
         }
         Text(feedback)
@@ -99,7 +102,7 @@ private fun AppearanceControls(appearance: Appearance, supportsColors: Boolean, 
     Text("Theme", style = MaterialTheme.typography.titleMedium)
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Brightness.entries.forEach {
-            FilterChip(appearance.brightness == it, { container.store.intent(SettingsIntent.Theme(it)) }, { Text(it.name) })
+            KentSelector(it.name, appearance.brightness == it) { container.store.intent(SettingsIntent.Theme(it)) }
         }
     }
     Text("Clock format", style = MaterialTheme.typography.titleMedium)
@@ -110,7 +113,7 @@ private fun AppearanceControls(appearance: Appearance, supportsColors: Boolean, 
                 ClockFormat.Hours12 -> "12-hour"
                 ClockFormat.Hours24 -> "24-hour"
             }
-            FilterChip(appearance.clock == it, { container.store.intent(SettingsIntent.Clock(it)) }, { Text(label) })
+            KentSelector(label, appearance.clock == it) { container.store.intent(SettingsIntent.Clock(it)) }
         }
     }
     if (supportsColors) {
