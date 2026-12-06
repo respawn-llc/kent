@@ -5,41 +5,43 @@ import {
   useMotionValue,
   type AnimationPlaybackControls,
 } from "motion/react";
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { memo, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { TranscriptRenderItem } from "@/app-facade";
 import { AnimatedSize, islandSurfaceClassName, useReducedMotion } from "@/ui";
 import { StaticMarkdown, StreamingMarkdown } from "@/ui/markdown";
 
 import { MessageFooter } from "./MessageFooter";
-import type { MessageNeighbors } from "./messageNeighbors";
 import "./messageRows.css";
 
-export function ChatAssistantMessage({
+export const ChatAssistantMessage = memo(function ChatAssistantMessage({
   item,
-  neighbors,
+  previous,
+  next,
   enter = false,
 }: Readonly<{
   item: Extract<TranscriptRenderItem, { kind: "assistant" }>;
-  neighbors?: MessageNeighbors | undefined;
+  previous?: boolean | undefined;
+  next?: boolean | undefined;
   enter?: boolean;
 }>) {
   const row = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const reducedMotion = useReducedMotion();
   const [entering, setEntering] = useState(enter && !reducedMotion);
-  const contentWidth = useAssistantWidth(row, content, item.state === "live", reducedMotion);
+  const animateWidth = item.state === "live" && !reducedMotion;
+  const contentWidth = useAssistantWidth(row, content, animateWidth);
   const width = useMotionTemplate`calc(${contentWidth}px + 2 * var(--assistant-outline-width))`;
   if (entering && reducedMotion) setEntering(false);
   return (
     <div
       ref={row}
       className="chat-message-row chat-message-assistant"
-      data-previous={neighbors?.previous}
-      data-next={neighbors?.next}
+      data-previous={previous}
+      data-next={next}
     >
       <motion.div
         className="chat-message-width chat-assistant-bubble app-region-no-drag"
-        style={{ width: reducedMotion ? undefined : width }}
+        style={{ width: animateWidth ? width : undefined }}
         data-entering={entering || undefined}
         onAnimationEnd={(event) => {
           if (event.target === event.currentTarget) setEntering(false);
@@ -63,19 +65,18 @@ export function ChatAssistantMessage({
       </motion.div>
     </div>
   );
-}
+});
 
 function useAssistantWidth(
   row: RefObject<HTMLDivElement | null>,
   content: RefObject<HTMLDivElement | null>,
-  live: boolean,
-  reducedMotion: boolean,
+  enabled: boolean,
 ) {
   const width = useMotionValue(0);
   useLayoutEffect(() => {
     const available = row.current;
     const intrinsic = content.current;
-    if (reducedMotion || available === null || intrinsic === null) return;
+    if (!enabled || available === null || intrinsic === null) return;
     // Measure the unclipped text layout without the entrance transform.
     let target = intrinsic.offsetWidth;
     let availableWidth = available.offsetWidth;
@@ -85,12 +86,12 @@ function useAssistantWidth(
       const measured = intrinsic.offsetWidth;
       const nextAvailable = available.offsetWidth;
       const reflow = nextAvailable !== availableWidth;
-      const next = live && !reflow ? Math.max(target, measured) : measured;
+      const next = reflow ? measured : Math.max(target, measured);
       availableWidth = nextAvailable;
       if (next === target) return;
       target = next;
       animation?.stop();
-      if (reflow || !live) width.set(next);
+      if (reflow) width.set(next);
       else animation = animate(width, next, { duration: 0.18, ease: "easeOut" });
     });
     observer.observe(intrinsic);
@@ -99,6 +100,6 @@ function useAssistantWidth(
       observer.disconnect();
       animation?.stop();
     };
-  }, [content, live, reducedMotion, row, width]);
+  }, [content, enabled, row, width]);
   return width;
 }
