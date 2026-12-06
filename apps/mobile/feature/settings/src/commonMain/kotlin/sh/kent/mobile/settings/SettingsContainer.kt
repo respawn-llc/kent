@@ -28,20 +28,17 @@ sealed interface TestButton {
 }
 
 sealed interface SettingsState : MVIState {
-    data object Loading : SettingsState
     data class Content(
         val host: String = "",
         val port: String = "",
         val security: TransportSecurity = TransportSecurity.Encrypted,
         val button: TestButton = TestButton.Idle,
     ) : SettingsState
-    data class Error(val cause: Throwable) : SettingsState
+    data class Error(val form: Content, val cause: Throwable) : SettingsState
 }
 
 sealed interface SettingsIntent : MVIIntent {
-    data object Loaded : SettingsIntent
-    data object Reading : SettingsIntent
-    data class Failed(val cause: Throwable) : SettingsIntent
+    data object Retry : SettingsIntent
     data class Theme(val value: Brightness) : SettingsIntent
     data class Clock(val value: ClockFormat) : SettingsIntent
     data class DeviceColors(val enabled: Boolean) : SettingsIntent
@@ -64,17 +61,20 @@ class SettingsContainer(
         fun create(scope: CoroutineScope, probe: ConnectionProbe): SettingsContainer
     }
 
-    override val store = store<SettingsState, SettingsIntent, Nothing>(SettingsState.Loading, scope) {
+    override val store = store<SettingsState, SettingsIntent, Nothing>(SettingsState.Content(), scope) {
         with(configuration) { invoke("Settings", diagnosticsSafe = false) }
         recover {
-            updateState { SettingsState.Error(it) }
+            updateState {
+                when (this) {
+                    is SettingsState.Content -> SettingsState.Error(this, it)
+                    is SettingsState.Error -> copy(cause = it)
+                }
+            }
             null
         }
         reduce { intent ->
             when (intent) {
-                SettingsIntent.Loaded -> updateState { this as? SettingsState.Content ?: SettingsState.Content() }
-                SettingsIntent.Reading -> updateState { SettingsState.Loading }
-                is SettingsIntent.Failed -> throw intent.cause
+                SettingsIntent.Retry -> updateState { if (this is SettingsState.Error) form else this }
                 is SettingsIntent.Theme -> preferences.update { it.copy(brightness = intent.value) }
                 is SettingsIntent.Clock -> preferences.update { it.copy(clock = intent.value) }
                 is SettingsIntent.DeviceColors -> preferences.update { it.copy(deviceColors = intent.enabled) }
@@ -95,7 +95,13 @@ class SettingsContainer(
                     }
                     admitted?.let {
                         val result = probe.test(it)
-                        updateState { if (this is SettingsState.Content) copy(button = TestButton.Finished(result)) else this }
+                        val finished = TestButton.Finished(result)
+                        updateState {
+                            when (this) {
+                                is SettingsState.Content -> copy(button = finished)
+                                is SettingsState.Error -> copy(form = form.copy(button = finished))
+                            }
+                        }
                     }
                 }
             }

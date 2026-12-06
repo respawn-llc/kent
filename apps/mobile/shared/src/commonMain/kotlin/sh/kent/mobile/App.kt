@@ -2,7 +2,6 @@ package sh.kent.mobile
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationRail
@@ -17,13 +16,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import com.arkivanov.decompose.ComponentContext
 import kotlinx.coroutines.flow.catch
 import sh.kent.mobile.domain.Appearance
 import sh.kent.mobile.domain.Brightness
 import sh.kent.mobile.domain.ClockFormat
-import sh.kent.mobile.domain.ConnectionProbe
-import sh.kent.mobile.navigation.AdaptiveNavigator
 import sh.kent.mobile.navigation.AdaptiveShell
 import sh.kent.mobile.navigation.Content
 import sh.kent.mobile.navigation.WindowFacts
@@ -37,12 +33,8 @@ import sh.kent.mobile.ui.PreferenceRead
 private data class AppearanceSnapshot(val read: PreferenceRead, val effective: Appearance)
 
 @Composable
-fun App(graph: AppGraph, context: ComponentContext, facts: WindowFacts, probe: ConnectionProbe = graph.client) {
-    val navigator = remember(context) {
-        AdaptiveNavigator(context, Destination.Kent, Destination.serializer(), Destination::paneEligible) { route, child ->
-            route.create(child, graph, probe)
-        }
-    }
+fun App(graph: AppGraph, navigation: AppNavigation, facts: WindowFacts) {
+    val navigator = navigation.navigator
     var attempt by remember(graph) { mutableIntStateOf(0) }
     val snapshot by produceState(AppearanceSnapshot(PreferenceRead.Loading, Appearance()), graph, attempt) {
         value = value.copy(read = PreferenceRead.Loading)
@@ -70,14 +62,11 @@ fun App(graph: AppGraph, context: ComponentContext, facts: WindowFacts, probe: C
                         KentTextButton("Settings") { navigator.open(Destination.Settings) }
                     }
                     if (rail) NavigationRail { controls() } else NavigationBar { controls() }
-                }) { child ->
+                }, back = { KentTextButton("Back", it) }) { child ->
                     child.entry.Content {
                         when (child) {
                             is DestinationChild.Kent -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Kent") }
-                            is DestinationChild.Settings -> Column {
-                                KentTextButton("Back", navigator::goBack)
-                                SettingsScreen(child.container, graph.debug)
-                            }
+                            is DestinationChild.Settings -> SettingsScreen(child.container, graph.debug)
                         }
                     }
                 }

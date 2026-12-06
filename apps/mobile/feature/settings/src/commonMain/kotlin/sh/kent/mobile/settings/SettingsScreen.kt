@@ -11,7 +11,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,20 +36,11 @@ fun SettingsScreen(container: SettingsContainer, debug: Boolean) {
     val state by container.store.subscribe()
     val projection = LocalAppearance.current
     val read = projection.read
-    LaunchedEffect(container, read) {
-        container.store.intent(
-            when (read) {
-                PreferenceRead.Loading -> SettingsIntent.Reading
-                is PreferenceRead.Loaded -> SettingsIntent.Loaded
-                is PreferenceRead.Failed -> SettingsIntent.Failed(read.cause)
-            },
-        )
-    }
     when {
-        state is SettingsState.Error || read is PreferenceRead.Failed -> DestinationError {
-            if (read is PreferenceRead.Failed) read.retry() else container.store.intent(SettingsIntent.Loaded)
+        state is SettingsState.Error || read is PreferenceRead.Failed -> DestinationError("Settings couldn’t be loaded") {
+            if (read is PreferenceRead.Failed) read.retry() else container.store.intent(SettingsIntent.Retry)
         }
-        state is SettingsState.Loading || read !is PreferenceRead.Loaded -> DestinationProgress()
+        read !is PreferenceRead.Loaded -> DestinationProgress()
         else -> Column(
             modifier = Modifier.verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -89,7 +79,7 @@ private fun ServerControls(state: SettingsState.Content, debug: Boolean, contain
             is ProbeFailure.VersionMismatch -> "Server requires protocol ${failure.required}"
             is ProbeFailure.LocalAccessDenied -> "Local network access was denied"
             is ProbeFailure.InvalidResponse -> "Invalid handshake response"
-            is ProbeFailure.Server -> "Server returned ${failure.code}"
+            is ProbeFailure.Server -> "The server rejected the connection"
             is ProbeFailure.EncryptionRequired -> "Encryption is required"
             else -> "Couldn’t reach this server"
         }

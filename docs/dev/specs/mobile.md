@@ -22,6 +22,7 @@ For build and module decisions, see [Mobile architecture](../mobile-architecture
 - The mobile app must connect to one already configured and operational Kent server.
 - Users must be able to enter the server address manually and change it in Settings.
 - If the server is unreachable or its protocol version differs from the app's, the connection screen must explain the failure, let the user edit the address, and offer Retry.
+- Connection recovery may retry opening the socket. Once connected, each Test must send the handshake once. The app must not automatically replay non-idempotent operations.
 - After the first successful connection, the app must open Inbox.
 - Changing the configured server must restart the mobile app against the new address.
 - Users must provide network reachability and protection for their connection.
@@ -36,6 +37,7 @@ For build and module decisions, see [Mobile architecture](../mobile-architecture
 - When space permits two panes, users must be able to open eligible pages in the secondary pane. The secondary pane must have its own navigation stack. Full-screen-only pages must open full screen.
 - When users open Settings from the app root, Settings must open beside the root if both panes fit and full screen otherwise.
 - When a vertical hinge separates the two panes, the app must place one pane on each side.
+- A full-screen destination must use the whole content area with its ordinary layout across the crease.
 - When the layout narrows to one pane with a secondary destination open, the app must show that destination full screen. Back must close it and reveal the destination that was on the primary pane.
 - A foldable layout with a navigation rail must place it on the right. The app must keep content and controls clear of system-reserved areas in both layouts.
 - Each destination must show a loading or error state when work affects the entire destination. A pending action that affects only its own control must show progress in that control without replacing the destination.

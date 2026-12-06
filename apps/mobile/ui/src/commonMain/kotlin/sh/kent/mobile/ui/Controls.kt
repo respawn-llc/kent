@@ -71,9 +71,9 @@ fun DestinationProgress() {
 }
 
 @Composable
-fun DestinationError(retry: () -> Unit) {
+fun DestinationError(message: String, retry: () -> Unit) {
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text("Settings couldn’t be loaded", style = MaterialTheme.typography.titleLarge)
+        Text(message, style = MaterialTheme.typography.titleLarge)
         KentTextButton("Retry", retry)
     }
 }

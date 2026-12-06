@@ -33,7 +33,7 @@ class KentClient(private val debug: Boolean) : ConnectionProbe {
             client.webSocket(request = {
                 url {
                     protocol = if (endpoint.security == TransportSecurity.Encrypted) URLProtocol.WSS else URLProtocol.WS
-                    host = endpoint.host
+                    host = if (':' in endpoint.host) "[${endpoint.host}]" else endpoint.host
                     port = endpoint.port
                     encodedPath = HandshakeOperation.path
                 }
@@ -58,20 +58,16 @@ suspend fun handshake(session: WebSocketSession): ApiResult<PeerIdentity> {
         val error = reply.error
         if (error == null) {
             val identity = requireNotNull(reply.success?.identity)
-            require(identity.protocol_version == HandshakeOperation.version && identity.server_id.isNotBlank() && identity.pid > 0)
+            require(identity.protocol_version == HandshakeOperation.version)
             ApiResult.Success(PeerIdentity(identity.server_id, identity.protocol_version))
         } else {
-            require(error.code.isNotBlank())
+            require(error.code.isNotEmpty() && HandshakeOperation.hasDeclaredDetail(error))
             when (error.code) {
                 HandshakeOperation.protocol_version_mismatch -> {
                     val version = requireNotNull(error.protocol_version_mismatch).required_protocol_version
-                    require(version.isNotBlank())
                     ApiResult.Error(ProbeFailure.VersionMismatch(version))
                 }
-                else -> {
-                    if (error.code == HandshakeOperation.internal_failure) requireNotNull(error.internal_failure)
-                    ApiResult.Error(ProbeFailure.Server(error.code, payload.toByteArray()))
-                }
+                else -> ApiResult.Error(ProbeFailure.Server(error.code, payload.toByteArray()))
             }
         }
     }.mapError { ProbeFailure.InvalidResponse(it) }.flatMap { it }

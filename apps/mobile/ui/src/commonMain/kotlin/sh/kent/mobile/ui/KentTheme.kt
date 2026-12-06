@@ -29,7 +29,7 @@ fun KentTheme(dark: Boolean, deviceColors: ColorScheme?, content: @Composable ()
         displaySmall = base.displaySmall.copy(fontFamily = text),
         headlineLarge = base.headlineLarge.copy(fontFamily = text),
         headlineMedium = base.headlineMedium.copy(fontFamily = text),
-        headlineSmall = base.headlineSmall.copy(fontFamily = text),
+        headlineSmall = base.headlineSmall.copy(fontFamily = heading),
         titleLarge = base.titleLarge.copy(fontFamily = text),
         titleMedium = base.titleMedium.copy(fontFamily = text),
         titleSmall = base.titleSmall.copy(fontFamily = text),

@@ -21,7 +21,7 @@ class AdaptiveNavigator<R : Any, T : Any>(
     context: ComponentContext,
     initial: R,
     serializer: KSerializer<R>,
-    val eligible: (R) -> Boolean,
+    private val eligible: (R) -> Boolean,
     factory: (R, ComponentContext) -> T,
 ) {
     val primary = PaneStack(context, initial, serializer, factory)
@@ -39,6 +39,8 @@ class AdaptiveNavigator<R : Any, T : Any>(
         back.isEnabled = secondary.value.child != null || primary.children.value.backStack.isNotEmpty()
     }
 
+    fun showsTwoPanes(twoPanesFit: Boolean, secondaryRoute: R?): Boolean = twoPanesFit && secondaryRoute != null && eligible(secondaryRoute)
+
     fun open(route: R) {
         val active = secondary.value.child?.instance
         when {
@@ -53,7 +55,7 @@ class AdaptiveNavigator<R : Any, T : Any>(
         val active = secondary.value.child?.instance
         when {
             active == null -> primary.navigation.pop()
-            wide && active.children.value.backStack.isNotEmpty() -> active.navigation.pop()
+            active.children.value.backStack.isNotEmpty() && (wide || !eligible(active.children.value.active.configuration)) -> active.navigation.pop()
             else -> slot.dismiss()
         }
         present(wide)

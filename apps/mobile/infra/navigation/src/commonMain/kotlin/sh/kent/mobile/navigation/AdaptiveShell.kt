@@ -1,21 +1,29 @@
 package sh.kent.mobile.navigation
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.BoxWithConstraintsScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.arkivanov.decompose.extensions.compose.subscribeAsState
 
@@ -27,6 +35,7 @@ data class WindowFacts(
     val right: Float = 0f,
     val bottom: Float = 0f,
     val division: ShellRegion? = null,
+    val foldable: Boolean = false,
     val occlusions: List<ShellRegion> = emptyList(),
     val reducedMotion: Boolean = false,
 )
@@ -60,6 +69,16 @@ private fun WindowFacts.layout(width: Float, height: Float): Layout {
 }
 
 @Composable
+private fun Layout.secondaryWidth(both: Boolean, reducedMotion: Boolean): Dp {
+    val target = when {
+        !both -> 0.dp
+        hinge != null -> (space.right - hinge.right).dp - RailWidth
+        else -> ((space.right - space.left).dp - RailWidth) / 2
+    }
+    return if (reducedMotion || hinge != null) target else animateDpAsState(target, MaterialTheme.motionScheme.defaultSpatialSpec()).value
+}
+
+@Composable
 private fun BoxWithConstraintsScope.regionPadding(space: ShellRegion) = Modifier.fillMaxSize().padding(
     start = space.left.dp,
     top = space.top.dp,
@@ -72,6 +91,7 @@ fun <R : Any, T : Any> AdaptiveShell(
     navigator: AdaptiveNavigator<R, T>,
     facts: WindowFacts,
     navigation: @Composable (rail: Boolean) -> Unit,
+    back: @Composable (() -> Unit) -> Unit,
     content: @Composable (T) -> Unit,
 ) {
     val first by navigator.primary.children.subscribeAsState()
@@ -83,27 +103,48 @@ fun <R : Any, T : Any> AdaptiveShell(
         val (space, hinge) = layout
         SideEffect { navigator.present(layout.wide) }
         val detail = second?.active
-        val both = layout.wide && detail != null && navigator.eligible(detail.configuration)
+        val both = navigator.showsTwoPanes(layout.wide, detail?.configuration)
         val main = if (both) first.active.instance else detail?.instance ?: first.active.instance
-        Column(regionPadding(space)) {
-            Row(Modifier.weight(1f).fillMaxWidth()) {
-                if (layout.rail && hinge == null) Box(Modifier.width(RailWidth)) { navigation(true) }
-                val width = hinge?.let { Modifier.width((it.left - space.left).dp) } ?: Modifier.weight(1f)
-                Box(width.fillMaxHeight()) { Pane(main, facts.reducedMotion, content) }
-                if (hinge != null) Spacer(Modifier.width((hinge.right - hinge.left).dp))
-                if (hinge != null || both) {
-                    Box(Modifier.weight(1f).fillMaxHeight()) {
-                        detail?.takeIf { both }?.let { Pane(it.instance, facts.reducedMotion, content) }
+        val railRight = hinge != null || facts.foldable
+        val width = layout.secondaryWidth(both, facts.reducedMotion)
+        Frame(layout.rail, railRight, navigation, regionPadding(space)) {
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+                if (!both && (detail != null || first.backStack.isNotEmpty())) back(navigator::goBack)
+                key(both) { Pane(main, facts.reducedMotion, content) }
+            }
+            if (hinge != null && both) Spacer(Modifier.width((hinge.right - hinge.left).dp))
+            if (width > 0.dp) {
+                Column(Modifier.width(width).fillMaxHeight()) {
+                    if (both && detail != null) {
+                        back(navigator::goBack)
+                        Pane(detail.instance, facts.reducedMotion, content)
                     }
                 }
-                if (hinge != null) Box(Modifier.width(RailWidth)) { navigation(true) }
             }
-            if (!layout.rail) navigation(false)
         }
     }
 }
 
 @Composable
+private fun Frame(
+    rail: Boolean,
+    railRight: Boolean,
+    navigation: @Composable (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    panes: @Composable RowScope.() -> Unit,
+) {
+    Column(modifier) {
+        Row(Modifier.weight(1f).fillMaxWidth()) {
+            if (rail && !railRight) Box(Modifier.width(RailWidth)) { navigation(true) }
+            panes()
+            if (rail && railRight) Box(Modifier.width(RailWidth)) { navigation(true) }
+        }
+        if (!rail) navigation(false)
+    }
+}
+
+@Composable
 private fun <T : Any> Pane(entry: T, reducedMotion: Boolean, content: @Composable (T) -> Unit) {
-    if (reducedMotion) content(entry) else AnimatedContent(entry) { content(it) }
+    val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+    if (reducedMotion) content(entry) else AnimatedContent(entry, transitionSpec = { fadeIn(effects) togetherWith fadeOut(effects) }) { content(it) }
 }

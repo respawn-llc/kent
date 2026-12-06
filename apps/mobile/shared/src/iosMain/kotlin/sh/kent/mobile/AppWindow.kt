@@ -15,11 +15,11 @@ import sh.kent.mobile.navigation.WindowFacts
 
 class AppWindow(graph: AppGraph, system24Hour: () -> Boolean) {
     private val lifecycle = LifecycleRegistry()
-    private val context = DefaultComponentContext(lifecycle)
+    private val navigation = AppNavigation(DefaultComponentContext(lifecycle), graph)
     var facts by mutableStateOf(WindowFacts())
     val controller: UIViewController = ComposeUIViewController {
         CompositionLocalProvider(LocalSystem24Hour provides system24Hour) {
-            App(graph, context, facts)
+            App(graph, navigation, facts)
         }
     }
 
