@@ -5,13 +5,14 @@ import (
 	"core/shared/config"
 	"core/shared/llmerrors"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
+	"core/shared/textutil"
 )
 
 const runtimeAbortPreview = "Session Runtime stopped: a result could not be recorded or applied."
 
-func stepFailurePreview(failure *transcriptpb.StepFailure) string {
+func stepFailurePreview(failure *transcriptpb.StepFailure) *string {
 	if failure.GetDisposition() == transcriptpb.StepFailure_DISPOSITION_RUNTIME_ABORTED {
-		return runtimeAbortPreview
+		return textutil.Value(runtimeAbortPreview)
 	}
 	var message string
 	switch reason := failure.GetReason().(type) {
@@ -29,9 +30,8 @@ func stepFailurePreview(failure *transcriptpb.StepFailure) string {
 		message = llmerrors.ProviderSelectionRecoveryAction
 	case *transcriptpb.StepFailure_UpdateKent:
 		message = llmerrors.ProviderVersionRecoveryAction
+	default:
+		return nil
 	}
-	if message == "" {
-		return ""
-	}
-	return boundProgramStatusMessage(terminalNotificationSingleLine(message))
+	return textutil.Value(boundProgramStatusMessage(terminalNotificationSingleLine(message)))
 }
