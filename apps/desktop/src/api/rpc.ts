@@ -90,7 +90,7 @@ class RpcWebSocketTransport implements RpcTransport {
         if (options?.signal !== undefined) {
           throw new TransportError("AbortSignal requires a dedicated operation descriptor.");
         }
-        const socket = await this.#open();
+        const socket = await this.#open(options?.controlOpening);
         return this.#sendDescriptor(socket, method, request, options);
       }
       case "dedicated":
@@ -198,7 +198,7 @@ class RpcWebSocketTransport implements RpcTransport {
     };
   }
 
-  async #open(): Promise<WebSocket> {
+  async #open(controlOpening: RpcCallOptions["controlOpening"]): Promise<WebSocket> {
     if (this.#ownerLifetime?.aborted === true) {
       throw new TransportError("Control connection owner was disposed.");
     }
@@ -206,6 +206,9 @@ class RpcWebSocketTransport implements RpcTransport {
       return this.#socket;
     }
     if (this.#opening !== null) {
+      if (controlOpening === "rejectConcurrent") {
+        throw new TransportError("Control connection is still opening.");
+      }
       return this.#opening;
     }
     this.#opening = this.#connectControl();

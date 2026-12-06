@@ -41,7 +41,11 @@ export async function listAttention(
 
 export async function countAttentionTasks(transport: RpcTransport): Promise<number> {
   const method = AttentionReadService.method.countTasks;
-  const response = requireUnarySuccess(method, await transport.callDescriptor(method, create(method.input)));
+  // Scheduled reads must not accumulate behind one handshake and dispatch in a burst.
+  const response = requireUnarySuccess(
+    method,
+    await transport.callDescriptor(method, create(method.input), { controlOpening: "rejectConcurrent" }),
+  );
   return response.taskCount;
 }
 
