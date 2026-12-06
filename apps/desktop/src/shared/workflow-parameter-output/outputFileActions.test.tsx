@@ -1,9 +1,11 @@
-import { render, screen } from "@testing-library/react";
+import { render, renderHook, screen } from "@testing-library/react";
 import { expect, it, vi } from "bun:test";
 import { Toaster } from "sonner";
 import { createInstance } from "i18next";
+import { useTranslation } from "react-i18next";
+import type { ReactNode } from "react";
 
-import { createTestServices } from "@/test-support/app-services";
+import { createTestServices, TestAppProviders } from "@/test-support/app-services";
 import { openOutputFile } from "./outputFileActions";
 
 const translations = createInstance();
@@ -20,9 +22,15 @@ it("copies without native requests when native file opening is unavailable", asy
     files: { ...services.nativeBridge.files, openDefault: open },
   };
   const path = "/tmp/a%20#?.txt";
-  await openOutputFile(path, { exactPath: path }, native, translations.t);
+  const { result } = renderHook(() => useTranslation(), {
+    wrapper: ({ children }: { children: ReactNode }) => <TestAppProviders services={services}>{children}</TestAppProviders>,
+  });
+  render(<Toaster />);
+  await openOutputFile(path, { exactPath: path }, native, result.current.t);
   expect(open).not.toHaveBeenCalled();
   expect(write).toHaveBeenCalledWith(path);
+  expect(result.current.i18n.exists("app.copied")).toBe(true);
+  expect(await screen.findByText(result.current.t("app.copied"))).toBeInTheDocument();
 });
 
 it("keeps an attempted open failure visible after a successful path copy", async () => {

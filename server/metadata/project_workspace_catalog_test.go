@@ -52,6 +52,10 @@ func TestScopedWorkspacePathRetainsMissingWorkspaceOwnershipThroughAlias(t *test
 	if err != nil || unscoped == nil || unscoped.WorkspaceID != binding.WorkspaceID || canonical != binding.CanonicalRoot {
 		t.Fatalf("unscoped missing Workspace = %+v at %q, error = %v", unscoped, canonical, err)
 	}
+	startup, err := store.EnsureWorkspaceBinding(t.Context(), aliasedRoot)
+	if err != nil || startup.WorkspaceID != binding.WorkspaceID {
+		t.Fatalf("startup missing Workspace = %+v, error = %v", startup, err)
+	}
 	if _, err := store.AttachWorkspaceToProject(t.Context(), third.ProjectID, binding.CanonicalRoot); err != nil {
 		t.Fatal(err)
 	}
@@ -70,6 +74,34 @@ func TestScopedWorkspacePathRetainsMissingWorkspaceOwnershipThroughAlias(t *test
 	result, err = store.ResolveProjectWorkspacePath(t.Context(), other.ProjectID, missingAlias)
 	if err != nil || result.Kind != ProjectWorkspacePathOtherProject {
 		t.Fatalf("scoped Workspace attached while missing = %+v, error = %v", result, err)
+	}
+	if err := os.Remove(alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(t.TempDir(), "missing-parent"), alias); err != nil {
+		t.Fatal(err)
+	}
+	for _, resolve := range []func() (string, error){
+		func() (string, error) {
+			_, found, err := store.ResolveWorkspacePath(t.Context(), aliasedRoot)
+			if found == nil {
+				return "", err
+			}
+			return found.ProjectID, err
+		},
+		func() (string, error) {
+			found, err := store.ResolveWorkspacePathPreferringProject(t.Context(), other.ProjectID, aliasedRoot)
+			return found.Binding.ProjectID, err
+		},
+		func() (string, error) {
+			found, err := store.ResolveProjectWorkspacePath(t.Context(), third.ProjectID, aliasedRoot)
+			return found.Binding.ProjectID, err
+		},
+	} {
+		projectID, err := resolve()
+		if err != nil || projectID != third.ProjectID {
+			t.Fatalf("stored Workspace under dangling parent = %q, error = %v", projectID, err)
+		}
 	}
 }
 
