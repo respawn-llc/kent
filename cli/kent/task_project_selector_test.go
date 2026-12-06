@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"core/server/metadata"
@@ -113,6 +115,63 @@ func TestProjectDeleteResolvesKeyAndUUIDAndRejectsPartialUUID(t *testing.T) {
 			tc.id != nil && *failure.ProjectID != *tc.id {
 			t.Fatalf("project delete %q returned %s", tc.selector, &out)
 		}
+	}
+}
+
+func TestProjectDeleteConfirmationNamesKeyInline(t *testing.T) {
+	f := newWorktreeCommandFixture(t)
+	for _, selector := range []string{f.a.ProjectKey, f.a.ProjectID} {
+		var out, stderr bytes.Buffer
+		if code := projectDeleteSubcommand([]string{selector}, &out, &stderr); code != 1 || out.Len() != 0 {
+			t.Fatalf("project delete %q exited %d: stdout=%q stderr=%s", selector, code, &out, &stderr)
+		}
+		fields := strings.Fields(stderr.String())
+		if len(fields) == 0 || fields[len(fields)-1] != f.a.ProjectKey+"." || slices.Contains(fields, f.a.ProjectID+".") {
+			t.Fatalf("confirmation for %q did not name Project key inline: %s", selector, &stderr)
+		}
+	}
+}
+
+func TestProjectWorkspacesPrefersMatchingKeyAndAcceptsBareUppercasePath(t *testing.T) {
+	f := newWorktreeCommandFixture(t)
+	const unmatched = "ALT"
+	for _, name := range []string{f.a.ProjectKey, unmatched} {
+		root := filepath.Join(f.a.CanonicalRoot, name)
+		if err := os.Mkdir(root, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.core.MetadataStore().AttachWorkspaceToProject(t.Context(), f.other.ProjectID, root); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ selector, projectID string }{
+		{f.a.ProjectKey, f.a.ProjectID},
+		{unmatched, f.other.ProjectID},
+	} {
+		t.Run(tc.selector, func(t *testing.T) {
+			var out, stderr bytes.Buffer
+			if code := projectWorkspacesSubcommand([]string{"--project", tc.selector, "--json"}, &out, &stderr); code != 0 {
+				t.Fatalf("project workspaces exited %d: %s", code, &stderr)
+			}
+			var result struct {
+				ProjectID string `json:"project_id"`
+			}
+			if err := json.Unmarshal(out.Bytes(), &result); err != nil || result.ProjectID != tc.projectID {
+				t.Fatalf("wrong Project for %q: %s (%v)", tc.selector, &out, err)
+			}
+		})
+	}
+}
+
+func TestTaskImportMissingProjectKeySuggestsProjectList(t *testing.T) {
+	_ = newWorktreeCommandFixture(t)
+	t.Setenv("GH_TOKEN", "unused-before-project-resolution")
+	var out, stderr bytes.Buffer
+	if code := taskImportSubcommand([]string{"https://github.com/example/repo/issues/1", "--project", "UNKNOWN"}, &out, &stderr); code != 1 {
+		t.Fatalf("task import exited %d: %s %s", code, &out, &stderr)
+	}
+	if !slices.Contains(strings.Split(stderr.String(), "`"), "kent project list") {
+		t.Fatalf("missing Project key diagnostic omitted Project list: %s", &stderr)
 	}
 }
 

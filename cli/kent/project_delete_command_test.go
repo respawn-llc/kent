@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"core/shared/client"
@@ -49,7 +50,7 @@ func TestProjectDeleteWithoutConfirmPreflightsAndReturnsJSONError(t *testing.T) 
 		},
 	}
 
-	outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, false, false)
+	outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, "APP", false, false)
 
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
@@ -94,7 +95,7 @@ func TestProjectDeleteOutcomeRejectsAmbiguousSuccessState(t *testing.T) {
 	tests := []projectDeleteOutcome{
 		{},
 		{
-			Result: &projectDeleteResult{ProjectID: "project-123"},
+			Result: &projectDeleteResult{ProjectID: "project-123", key: "APP"},
 			Error:  &projectDeleteError{Code: "request_failed", Message: "failed", ProjectID: proto.String("project-123")},
 		},
 	}
@@ -113,7 +114,7 @@ func TestProjectDeleteOutcomeRejectsAmbiguousSuccessState(t *testing.T) {
 }
 
 func TestProjectDeleteAgentWithBacklogIsDeniedBeforeConfirmation(t *testing.T) {
-	const projectID = "project-123"
+	const projectID, projectKey = "project-123", "APP"
 	remote := &projectDeleteTestOperations{
 		listResponse: projectDeleteTaskListResponse(projectID, &taskpb.TaskStatus{
 			Kind:        taskpb.TaskStatusKind_TASK_STATUS_KIND_BACKLOG,
@@ -121,9 +122,12 @@ func TestProjectDeleteAgentWithBacklogIsDeniedBeforeConfirmation(t *testing.T) {
 		}),
 	}
 
-	outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, false, true)
+	outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, projectKey, false, true)
 
 	assertProjectDeleteFailure(t, outcome, "human_only_unfinished_work", projectID)
+	if !slices.Contains(strings.Fields(outcome.Error.Message), projectKey) {
+		t.Fatalf("denial did not name the Project key inline: %q", outcome.Error.Message)
+	}
 	if len(remote.deleteRequests) != 0 {
 		t.Fatalf("delete requests = %d, want 0", len(remote.deleteRequests))
 	}
@@ -139,7 +143,7 @@ func TestProjectDeleteHumanWithBacklogContinuesToConfirmation(t *testing.T) {
 		}),
 	}
 
-	outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, false, false)
+	outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, "APP", false, false)
 
 	assertProjectDeleteFailure(t, outcome, "confirmation_required", projectID)
 	if len(remote.deleteRequests) != 0 {
@@ -153,7 +157,7 @@ func TestProjectDeleteAgentWithoutUnfinishedWorkContinuesToConfirmation(t *testi
 		listResponse: projectDeleteTaskListResponse(projectID),
 	}
 
-	outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, false, true)
+	outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, "APP", false, true)
 
 	assertProjectDeleteFailure(t, outcome, "confirmation_required", projectID)
 }
@@ -168,7 +172,7 @@ func TestProjectDeleteTreatsCorrectlyScopedNoLinkedWorkflowsAsEmpty(t *testing.T
 		}},
 	}
 
-	outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, false, true)
+	outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, "APP", false, true)
 
 	assertProjectDeleteFailure(t, outcome, "confirmation_required", projectID)
 }
@@ -219,7 +223,7 @@ func TestProjectDeleteRejectsInvalidPreflightScopesAndStatuses(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			remote := &projectDeleteTestOperations{listResponse: test.response, listErr: test.err}
-			outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, true, false)
+			outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, "APP", true, false)
 			assertProjectDeleteFailure(t, outcome, "request_failed", projectID)
 			if len(remote.deleteRequests) != 0 {
 				t.Fatalf("delete requests = %d, want 0", len(remote.deleteRequests))
@@ -238,7 +242,7 @@ func TestProjectDeleteConfirmedSuccessCallsDeleteOnceAndProjectsJSON(t *testing.
 		},
 	}
 
-	outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, true, false)
+	outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, "APP", true, false)
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	if exitCode := writeProjectDeleteOutcome(&stdout, &stderr, outcome, true); exitCode != 0 {
@@ -277,7 +281,7 @@ func TestProjectDeleteProjectsServerBlockersInOrderWithTypedCounts(t *testing.T)
 		},
 	}
 
-	outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, true, false)
+	outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, "APP", true, false)
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	if exitCode := writeProjectDeleteOutcome(&stdout, &stderr, outcome, true); exitCode != 1 {
@@ -311,7 +315,7 @@ func TestProjectDeleteProjectsServerBlockersInOrderWithTypedCounts(t *testing.T)
 }
 
 func TestProjectDeletePlainOutputUsesExpectedStreams(t *testing.T) {
-	const projectID = "project-123"
+	const projectID, projectKey = "project-123", "APP"
 	success := runProjectDeleteUseCase(
 		context.Background(),
 		&projectDeleteTestOperations{
@@ -319,6 +323,7 @@ func TestProjectDeletePlainOutputUsesExpectedStreams(t *testing.T) {
 			deleteResponse: &projectpb.DeleteProjectSuccess{ProjectId: projectID, Deleted: true},
 		},
 		projectID,
+		projectKey,
 		true,
 		false,
 	)
@@ -327,7 +332,7 @@ func TestProjectDeletePlainOutputUsesExpectedStreams(t *testing.T) {
 	if exitCode := writeProjectDeleteOutcome(&successStdout, &successStderr, success, false); exitCode != 0 {
 		t.Fatalf("success exit code = %d; stderr=%q", exitCode, successStderr.String())
 	}
-	if successStdout.Len() == 0 || successStderr.Len() != 0 {
+	if !slices.Contains(strings.Fields(successStdout.String()), projectKey+".") || successStderr.Len() != 0 {
 		t.Fatalf("success streams = stdout %q stderr %q", successStdout.String(), successStderr.String())
 	}
 
@@ -341,6 +346,7 @@ func TestProjectDeletePlainOutputUsesExpectedStreams(t *testing.T) {
 			},
 		},
 		projectID,
+		"APP",
 		true,
 		false,
 	)
@@ -356,7 +362,7 @@ func TestProjectDeletePlainOutputUsesExpectedStreams(t *testing.T) {
 
 func TestProjectDeletePlainOutputFailureReturnsNonZero(t *testing.T) {
 	outcome := projectDeleteOutcome{
-		Result: &projectDeleteResult{ProjectID: "project-123"},
+		Result: &projectDeleteResult{ProjectID: "project-123", key: "APP"},
 	}
 	var stderr bytes.Buffer
 	if exitCode := writeProjectDeleteOutcome(failingCLIWriter{}, &stderr, outcome, false); exitCode != 1 {
@@ -398,7 +404,7 @@ func TestProjectDeleteMapsNotFoundAndDeleteFailures(t *testing.T) {
 				listResponse: projectDeleteTaskListResponse(projectID),
 				deleteErr:    test.err,
 			}
-			outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, true, false)
+			outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, "APP", true, false)
 			assertProjectDeleteFailure(t, outcome, test.code, projectID)
 			if len(remote.listRequests) != 1 || len(remote.deleteRequests) != 1 {
 				t.Fatalf("requests = list %d, delete %d; want one each", len(remote.listRequests), len(remote.deleteRequests))
@@ -413,7 +419,7 @@ func TestProjectDeleteMapsPreflightNotFound(t *testing.T) {
 		listErr: serverapi.ErrProjectNotFound,
 	}
 
-	outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, true, false)
+	outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, "APP", true, false)
 
 	assertProjectDeleteFailure(t, outcome, "project_not_found", projectID)
 	if len(remote.deleteRequests) != 0 {
@@ -450,7 +456,7 @@ func TestProjectDeleteRejectsMalformedDeleteResponses(t *testing.T) {
 				listResponse:   projectDeleteTaskListResponse(projectID),
 				deleteResponse: test.response,
 			}
-			outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, true, false)
+			outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, "APP", true, false)
 			assertProjectDeleteFailure(t, outcome, "request_failed", projectID)
 			var stdout bytes.Buffer
 			var stderr bytes.Buffer

@@ -40,11 +40,11 @@ type projectDeleteBlocker struct {
 type projectDeleteOutcome struct {
 	Result *projectDeleteResult
 	Error  *projectDeleteError
-	Key    *string
 }
 
 type projectDeleteResult struct {
 	ProjectID string `json:"project_id"`
+	key       string
 }
 
 type projectDeleteJSONError struct {
@@ -98,16 +98,13 @@ func projectDeleteSubcommand(args []string, stdout io.Writer, stderr io.Writer) 
 		outcome = projectDeleteFailure(nil, projectDeleteErrorCode(err), err)
 	} else {
 		key := selector
-		if requestedID != nil && !*jsonOut {
+		if requestedID != nil {
 			key, err = loadProjectKey(ctx, remote, resolved)
 		}
 		if err != nil {
 			outcome = projectDeleteFailure(&resolved, projectDeleteErrorCode(err), err)
 		} else {
-			outcome = runProjectDeleteUseCase(ctx, remote, resolved, *confirm, agent)
-			if !*jsonOut {
-				outcome.Key = &key
-			}
+			outcome = runProjectDeleteUseCase(ctx, remote, resolved, key, *confirm, agent)
 		}
 	}
 	exitCode = writeProjectDeleteOutcome(stdout, stderr, outcome, *jsonOut)
@@ -121,6 +118,7 @@ func runProjectDeleteUseCase(
 	ctx context.Context,
 	operations projectDeleteOperations,
 	projectID string,
+	projectKey string,
 	confirmed bool,
 	agent bool,
 ) projectDeleteOutcome {
@@ -131,14 +129,14 @@ func runProjectDeleteUseCase(
 		return projectDeleteFailure(
 			&projectID,
 			"human_only_unfinished_work",
-			errors.New("Project deletion is human-only because the Project contains unfinished work."),
+			fmt.Errorf("Project deletion is human-only because project %s contains unfinished work.", projectKey),
 		)
 	}
 	if !confirmed {
 		return projectDeleteFailure(
 			&projectID,
 			"confirmation_required",
-			errors.New("Project deletion was not confirmed. Rerun with --confirm to delete the Project."),
+			fmt.Errorf("Project deletion was not confirmed. Rerun with --confirm to delete project %s.", projectKey),
 		)
 	}
 	response, err := operations.DeleteProject(ctx, &projectpb.DeleteProjectRequest{ProjectId: projectID})
@@ -149,7 +147,7 @@ func runProjectDeleteUseCase(
 		return projectDeleteFailure(&projectID, "request_failed", errors.New("project deletion returned a mismatched project identity"))
 	}
 	if response.Deleted {
-		return projectDeleteOutcome{Result: &projectDeleteResult{ProjectID: projectID}}
+		return projectDeleteOutcome{Result: &projectDeleteResult{ProjectID: projectID, key: projectKey}}
 	}
 	blockers, err := projectDeleteBlockersForCLI(response.Blockers)
 	if err != nil {
@@ -289,11 +287,7 @@ func writeProjectDeleteOutcome(stdout io.Writer, stderr io.Writer, outcome proje
 			count := projectDeleteBlockerCount(blocker.Count)
 			writeWorkflowBlockerLine(stderr, blocker.Code, blocker.Message, count)
 		}
-		if outcome.Key != nil {
-			fmt.Fprintf(stderr, "%s: %s\n", *outcome.Key, outcome.Error.Message)
-		} else {
-			fmt.Fprintln(stderr, outcome.Error.Message)
-		}
+		fmt.Fprintln(stderr, outcome.Error.Message)
 		return 1
 	}
 	if jsonOut {
@@ -307,11 +301,7 @@ func writeProjectDeleteOutcome(stdout io.Writer, stderr io.Writer, outcome proje
 		}
 		return writeCommandJSON(stdout, stderr, envelope)
 	}
-	project := "Project"
-	if outcome.Key != nil {
-		project = "Project " + *outcome.Key
-	}
-	if _, err := fmt.Fprintf(stdout, "Deleted %s. Workspace files were not deleted.\n", project); err != nil {
+	if _, err := fmt.Fprintf(stdout, "Deleted project %s. Workspace files were not deleted.\n", outcome.Result.key); err != nil {
 		if _, stderrErr := fmt.Fprintf(stderr, "write project deletion result: %v\n", err); stderrErr != nil {
 			return 1
 		}

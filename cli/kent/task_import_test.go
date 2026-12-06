@@ -10,6 +10,8 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -80,6 +82,42 @@ func TestImportWorkflowSelectionRecovery(t *testing.T) {
 		} else if !commands[taskWorkflowRecoveryCommandListProjectWorkflows] {
 			t.Fatalf("%+v", recovery)
 		}
+	}
+}
+
+func TestImportUsesOneProjectKeyLookupForPlainRecovery(t *testing.T) {
+	const projectID, projectKey = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "APP"
+	var stdout, stderr bytes.Buffer
+	lookups := 0
+	output := importOutput{
+		stdout: &stdout, stderr: &stderr, request: &taskimportpb.Request{},
+		projectKey: func(id string) string {
+			lookups++
+			if id != projectID {
+				t.Fatalf("lookup Project ID = %q, want %q", id, projectID)
+			}
+			return projectKey
+		},
+	}
+	for _, source := range []string{"https://github.com/owner/repo/issues/1", "https://github.com/owner/repo/issues/2"} {
+		stderr.Reset()
+		output.PublishTaskImportProgress(&taskimportpb.ProgressEvent{Payload: &taskimportpb.ProgressEvent_Item{Item: &taskimportpb.Item{
+			Reference: &taskimportpb.Reference{Value: &taskimportpb.Reference_IssueUrl{IssueUrl: source}},
+			SourceUrl: &source,
+			Outcome: &taskimportpb.Item_Failed{Failed: &taskimportpb.Failure{
+				Code: taskimportpb.FailureCode_FAILURE_CODE_WORKFLOW_SELECTION, Phase: taskimportpb.FailurePhase_FAILURE_PHASE_CREATION,
+				WorkflowSelection: &taskpb.CreateSelectionDetails{
+					ProjectId: projectID, Reason: taskpb.CreateSelectionReason_CREATE_SELECTION_REASON_NO_LINKED_WORKFLOWS,
+				},
+			}},
+		}}})
+		fields := strings.Fields(stderr.String())
+		if !slices.Contains(fields, projectKey) || !slices.Contains(fields, source) {
+			t.Fatalf("recovery for %q did not include the Project key and source: %s", source, &stderr)
+		}
+	}
+	if lookups != 1 {
+		t.Fatalf("Project key lookups = %d, want 1", lookups)
 	}
 }
 

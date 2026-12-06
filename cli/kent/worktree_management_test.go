@@ -538,7 +538,11 @@ func TestWorktreeCommandCreateEnterHint(t *testing.T) {
 			}
 			var out, stderr bytes.Buffer
 			root := filepath.Join(f.core.Config().Settings.Worktrees.BaseDir, fmt.Sprintf("worktree %d with ' quotes", index))
-			args := []string{"create", "--project", f.b.ProjectID, "--session", f.sessionID, fmt.Sprintf("hint-%d", index), root}
+			project := f.b.ProjectID
+			if index == 1 {
+				project = f.b.ProjectKey
+			}
+			args := []string{"create", "--project", project, "--session", f.sessionID, fmt.Sprintf("hint-%d", index), root}
 			if code := worktreeSubcommand(args, &out, &stderr); code != 0 {
 				t.Fatalf("create exit %d: %s", code, &stderr)
 			}

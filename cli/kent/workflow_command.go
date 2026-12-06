@@ -1467,23 +1467,27 @@ func resolveProjectRef(ctx context.Context, cfg config.Connection, remote apicon
 	if trimmed == "" {
 		return "", errors.New("project is required")
 	}
-	switch protoapi.ClassifyProjectSelector(trimmed, func() bool { return pathExists(trimmed) }) {
-	case protoapi.ProjectSelectorPath:
-		path := trimmed
-		if trimmed == "." {
-			path = cfg.WorkspaceRoot
+	kind := protoapi.ClassifyProjectSelector(trimmed, func() bool { return pathExists(trimmed) })
+	if kind != protoapi.ProjectSelectorPath {
+		id, err := resolveProjectID(ctx, remote, trimmed)
+		var missingKey serverapi.ProjectKeyNotFoundError
+		if kind != protoapi.ProjectSelectorKey || !errors.As(err, &missingKey) || !pathExists(trimmed) {
+			return id, err
 		}
-		abs, err := normalizeBindingCommandPath(path)
-		if err != nil {
-			return "", err
-		}
-		binding, err := resolveWorkspaceBinding(ctx, remote, abs)
-		if err != nil {
-			return "", err
-		}
-		return binding.ProjectID, nil
 	}
-	return resolveProjectID(ctx, remote, trimmed)
+	path := trimmed
+	if trimmed == "." {
+		path = cfg.WorkspaceRoot
+	}
+	abs, err := normalizeBindingCommandPath(path)
+	if err != nil {
+		return "", err
+	}
+	binding, err := resolveWorkspaceBinding(ctx, remote, abs)
+	if err != nil {
+		return "", err
+	}
+	return binding.ProjectID, nil
 }
 
 // resolveWorkflowSourceWorkspaceID resolves a --source-workspace reference to a

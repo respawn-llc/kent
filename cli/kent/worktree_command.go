@@ -228,8 +228,20 @@ func worktreeCreateSubcommand(args []string, stdout io.Writer, stderr io.Writer)
 	}
 	defer func() { _ = remote.Close() }()
 	var sessionContext *sharedpb.SessionSelector
+	var enterProjectKey *string
 	if sessionID != nil {
 		sessionContext = protoapi.SessionSelectorToProto(sessionID)
+		if selection.project != nil && !*jsonOut {
+			key := *selection.project
+			if !protoapi.IsProjectKey(key) {
+				key, err = loadProjectKey(context.Background(), remote, binding.ProjectID)
+				if err != nil {
+					fmt.Fprintf(stderr, "Could not load the Project key for the worktree entry command: %v\n", err)
+					return 1
+				}
+			}
+			enterProjectKey = &key
+		}
 	}
 	scope := worktreecontract.WorkspaceManagementScope(binding.ProjectID, binding.WorkspaceID, sessionContext)
 	target := strings.TrimSpace(positionals[0])
@@ -285,13 +297,8 @@ func worktreeCreateSubcommand(args []string, stdout io.Writer, stderr io.Writer)
 		identity := protoapi.SessionIdentityFromProto(response.Session.SessionId, response.Session.ShortId)
 		enter = append(enter, "--session", identity.String())
 	}
-	if selection.project != nil {
-		projectKey, err := loadProjectKey(context.Background(), remote, binding.ProjectID)
-		if err != nil {
-			fmt.Fprintf(stderr, "Could not load the Project key for the worktree entry command: %v\n", err)
-			return 0
-		}
-		enter = append(enter, "--project", projectKey)
+	if enterProjectKey != nil {
+		enter = append(enter, "--project", *enterProjectKey)
 	}
 	enter = append(enter, registered.GetGit().GetCanonicalRoot())
 	fmt.Fprintf(stdout, "Enter with: %s\n", commandString(enter))
