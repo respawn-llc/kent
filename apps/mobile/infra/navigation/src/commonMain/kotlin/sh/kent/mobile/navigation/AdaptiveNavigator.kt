@@ -29,14 +29,16 @@ class AdaptiveNavigator<R : Any, T : Any>(
     val secondary = context.childSlot(slot, serializer, childFactory = { route, child -> PaneStack(child, route, serializer, factory) })
     private val back = BackCallback(isEnabled = false) { goBack() }
     private var wide = false
+    private var inputBlocked = false
 
     init {
         context.backHandler.register(back)
     }
 
-    fun present(twoPanesFit: Boolean) {
+    fun present(twoPanesFit: Boolean, animating: Boolean = inputBlocked) {
         wide = twoPanesFit
-        back.isEnabled = secondary.value.child != null || primary.children.value.backStack.isNotEmpty()
+        inputBlocked = animating
+        back.isEnabled = animating || secondary.value.child != null || primary.children.value.backStack.isNotEmpty()
     }
 
     internal fun presentation(twoPanesFit: Boolean): PanePresentation<T> {
@@ -52,6 +54,7 @@ class AdaptiveNavigator<R : Any, T : Any>(
     }
 
     fun open(route: R) {
+        if (inputBlocked) return
         val active = secondary.value.child?.instance
         val visible = presentation(wide)
         if (primary.children.value.active.configuration == route && visible.main === primary.children.value.active.instance) return
@@ -64,6 +67,7 @@ class AdaptiveNavigator<R : Any, T : Any>(
     }
 
     fun goBack() {
+        if (inputBlocked) return
         val active = secondary.value.child?.instance
         when {
             active == null -> primary.navigation.pop()

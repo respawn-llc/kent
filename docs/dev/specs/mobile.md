@@ -37,6 +37,7 @@ For build and module decisions, see [Mobile architecture](../mobile-architecture
 - When space permits two panes, users must be able to open eligible pages in the secondary pane. The secondary pane must have its own navigation stack. Full-screen-only pages must open full screen.
 - When users open Settings from the app root, Settings must open beside the root if both panes fit and full screen otherwise.
 - When a vertical hinge separates the two panes, the app must place one pane on each side.
+- The mobile window must ignore input during navigation and pane-resize animations.
 - A full-screen destination must use the whole content area with its ordinary layout across the crease.
 - When the layout narrows to one pane with a secondary destination open, the app must show that destination full screen. Back must close it and reveal the destination that was on the primary pane.
 - A foldable layout with a navigation rail must place it on the right. The app must keep content and controls clear of system-reserved areas in both layouts.
