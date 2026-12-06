@@ -88,22 +88,15 @@
   inherits: true;
 }
 
-@property --assistant-arrival-opacity {
-  syntax: "<number>";
-  initial-value: 1;
-  inherits: true;
-}
-
 @media (prefers-reduced-motion: no-preference) {
   .chat-assistant-bubble[data-entering] {
-    --assistant-arrival-duration: 480ms;
+    --assistant-arrival-duration: 580ms;
     animation: assistant-bubble-arrival var(--assistant-arrival-duration) both;
   }
 
   .chat-assistant-bubble[data-entering] .chat-message-island {
     transform-origin: bottom left;
     transform: scale(var(--assistant-arrival-scale));
-    opacity: var(--assistant-arrival-opacity);
   }
 
   .chat-assistant-bubble[data-entering] .chat-assistant-foreground {
@@ -119,20 +112,18 @@
 
 @keyframes assistant-bubble-arrival {
   0% {
-    --assistant-arrival-opacity: 0;
-    --assistant-arrival-scale: 0.08;
-    animation-timing-function: cubic-bezier(0.15, 0.65, 0.25, 1);
+    --assistant-arrival-scale: 0.02;
+    animation-timing-function: cubic-bezier(0.34, 0, 0.65, 0.55);
   }
-  24% {
-    --assistant-arrival-opacity: 1;
-    --assistant-arrival-scale: 0.77;
-    animation-timing-function: ease-out;
+  32% {
+    --assistant-arrival-scale: 0.36;
+    animation-timing-function: cubic-bezier(0.33, 0.45, 0.59, 1);
   }
-  66% {
+  74% {
     --assistant-arrival-scale: 1.022;
     animation-timing-function: ease-in-out;
   }
-  87% {
+  91% {
     --assistant-arrival-scale: 0.996;
     animation-timing-function: ease-out;
   }
