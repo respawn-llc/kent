@@ -18,6 +18,17 @@ import kotlinx.coroutines.flow.catch
 import sh.kent.mobile.domain.Appearance
 import sh.kent.mobile.domain.Brightness
 import sh.kent.mobile.domain.ClockFormat
+import androidx.compose.material3.ColorScheme
+import sh.kent.mobile.ui.AppearanceProjection
+import sh.kent.mobile.ui.LocalAppearance
+import sh.kent.mobile.ui.PreferenceRead
+import sh.kent.mobile.ui.KentTheme
+
+private data class AppearanceSnapshot(val read: PreferenceRead, val effective: Appearance)
+internal data class PlatformAppearance(val use24Hour: Boolean, val deviceColors: ColorScheme?)
+
+@Composable
+internal expect fun platformAppearance(dark: Boolean): PlatformAppearance
 
 @Composable
 fun App(graph: AppGraph) {
@@ -41,8 +52,7 @@ fun App(graph: AppGraph) {
     }
     val projection = AppearanceProjection(snapshot.read, dark, use24Hour, platform.deviceColors != null)
     CompositionLocalProvider(LocalAppearance provides projection) {
-        val scheme = platform.deviceColors?.takeIf { appearance.deviceColors } ?: if (dark) darkColorScheme() else lightColorScheme()
-        MaterialTheme(colorScheme = scheme) {
+        KentTheme(dark, platform.deviceColors?.takeIf { appearance.deviceColors }) {
             Surface(modifier = Modifier.fillMaxSize()) {}
         }
     }

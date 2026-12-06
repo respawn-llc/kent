@@ -16,6 +16,7 @@ kotlin {
         implementation(libs.serialization.json)
         api(projects.feature.settings)
         implementation(projects.infra.navigation)
+        implementation(projects.ui)
         implementation(projects.data.settings)
         api(libs.compose.runtime)
         implementation(libs.compose.foundation)
