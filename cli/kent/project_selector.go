@@ -20,6 +20,10 @@ func resolveProjectID(ctx context.Context, remote apicontract.ProjectViewService
 	if !protoapi.IsShortProjectID(selector) {
 		return selector, nil
 	}
+	return resolveProjectIDPrefix(ctx, remote, selector)
+}
+
+func resolveProjectIDPrefix(ctx context.Context, remote apicontract.ProjectViewService, selector string) (string, error) {
 	rpcCtx, cancel := context.WithTimeout(ctx, bindingCommandRPCTimeout)
 	defer cancel()
 	response, err := remote.ResolveProjectIDPrefix(rpcCtx, &projectpb.ResolveIDPrefixRequest{Prefix: selector})

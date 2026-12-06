@@ -7,15 +7,12 @@ import (
 	projectpb "core/shared/protoapi/gen/kent/api/project"
 )
 
-func lookupCLIProjectWorkspacePath(ctx context.Context, remote apicontract.ProjectViewService, projectID, absPath string) (*projectpb.ProjectWorkspaceCatalogSummary, error) {
+func lookupCLIProjectWorkspacePath(ctx context.Context, remote apicontract.ProjectViewService, projectID, absPath string) (*projectpb.ProjectBinding, error) {
 	ctx, cancel := context.WithTimeout(ctx, workflowCommandTimeout)
 	defer cancel()
-	resp, err := remote.GetProjectWorkspace(ctx, &projectpb.GetProjectWorkspaceRequest{
-		ProjectId: projectID,
-		Selector:  &projectpb.GetProjectWorkspaceRequest_WorkspacePath{WorkspacePath: absPath},
-	})
+	resp, err := remote.ResolveProjectPath(ctx, &projectpb.ResolvePathRequest{ProjectId: &projectID, Path: absPath})
 	if err != nil {
 		return nil, err
 	}
-	return resp.GetWorkspace(), nil
+	return resp.GetBinding(), nil
 }

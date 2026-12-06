@@ -866,10 +866,21 @@ func TestMetadataServiceResolveProjectPathMapsRegisteredWorktreeRootToProject(t 
 	}
 	exact, err := svc.GetProjectWorkspace(t.Context(), &projectpb.GetProjectWorkspaceRequest{
 		ProjectId: binding.ProjectID,
-		Selector:  &projectpb.GetProjectWorkspaceRequest_WorkspacePath{WorkspacePath: worktreeRoot},
+		Selector:  &projectpb.GetProjectWorkspaceRequest_WorkspaceRoot{WorkspaceRoot: canonicalWorktreeRoot},
 	})
 	if err != nil || exact.Result != projectpb.ProjectWorkspaceGetResult_PROJECT_WORKSPACE_GET_RESULT_NOT_ATTACHED || exact.Workspace != nil {
 		t.Fatalf("exact lookup of Worktree = %+v, error = %v", exact, err)
+	}
+	alias := filepath.Join(t.TempDir(), "workspace-alias")
+	if err := os.Symlink(binding.CanonicalRoot, alias); err != nil {
+		t.Fatal(err)
+	}
+	exact, err = svc.GetProjectWorkspace(t.Context(), &projectpb.GetProjectWorkspaceRequest{
+		ProjectId: binding.ProjectID,
+		Selector:  &projectpb.GetProjectWorkspaceRequest_WorkspaceRoot{WorkspaceRoot: alias},
+	})
+	if err != nil || exact.Result != projectpb.ProjectWorkspaceGetResult_PROJECT_WORKSPACE_GET_RESULT_NOT_ATTACHED || exact.Workspace != nil {
+		t.Fatalf("exact lookup of unrecorded Workspace alias = %+v, error = %v", exact, err)
 	}
 }
 

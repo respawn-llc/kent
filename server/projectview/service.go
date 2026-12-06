@@ -148,7 +148,7 @@ func (s *Service) ResolveProjectPath(ctx context.Context, req *projectpb.Resolve
 	if s == nil {
 		return nil, errors.New("project service is required")
 	}
-	canonicalRoot, binding, err := s.metadata.ResolveWorkspacePath(ctx, req.Path)
+	canonicalRoot, binding, err := s.resolveProjectPathBinding(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -164,6 +164,23 @@ func (s *Service) ResolveProjectPath(ctx context.Context, req *projectpb.Resolve
 		}
 	}
 	return resp, nil
+}
+
+func (s *Service) resolveProjectPathBinding(ctx context.Context, req *projectpb.ResolvePathRequest) (string, *metadata.Binding, error) {
+	if req.ProjectId == nil {
+		return s.metadata.ResolveWorkspacePath(ctx, req.Path)
+	}
+	resolution, err := s.metadata.ResolveProjectWorkspacePath(ctx, *req.ProjectId, req.Path)
+	if _, ambiguous := serverapi.AsWorkspaceBindingAmbiguous(err); ambiguous || errors.Is(err, serverapi.ErrWorkspaceNotRegistered) {
+		return resolution.CanonicalRoot, nil, nil
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	if resolution.Kind == metadata.ProjectWorkspacePathUnregistered {
+		return resolution.CanonicalRoot, nil, nil
+	}
+	return resolution.CanonicalRoot, &resolution.Binding, nil
 }
 
 func (s *Service) PlanWorkspaceBinding(ctx context.Context, req *projectpb.PlanWorkspaceBindingRequest) (*projectpb.PlanWorkspaceBindingSuccess, error) {

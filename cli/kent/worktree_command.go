@@ -376,7 +376,7 @@ func resolveWorktreeTransitionWorkspace(ctx context.Context, remote *client.Remo
 		return nil, err
 	}
 	if workspace != nil {
-		return &worktreepb.TransitionWorkspace{WorkspaceId: workspace.WorkspaceId, WorkspaceRoot: workspace.RootPath}, nil
+		return &worktreepb.TransitionWorkspace{WorkspaceId: workspace.WorkspaceId, WorkspaceRoot: workspace.CanonicalRoot}, nil
 	}
 	if projectRef != nil {
 		return nil, fmt.Errorf("workspace path %q is not attached to project %s", path, projectID)

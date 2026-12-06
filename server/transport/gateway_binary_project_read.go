@@ -54,8 +54,6 @@ func internalProjectFailure[Request proto.Message](_ Request, err error) proto.M
 func binaryProjectResolveIDPrefixFailure(request *projectpb.ResolveIDPrefixRequest, err error) proto.Message {
 	var ambiguous serverapi.ProjectIDPrefixAmbiguousError
 	switch {
-	case errors.Is(err, serverapi.ErrInvalidProjectIDPrefix):
-		return &projectpb.InvalidProjectIDPrefixDetails{}
 	case errors.As(err, &ambiguous):
 		return &projectpb.ProjectIDPrefixAmbiguousDetails{Prefix: ambiguous.Prefix}
 	case errors.Is(err, serverapi.ErrProjectNotFound):

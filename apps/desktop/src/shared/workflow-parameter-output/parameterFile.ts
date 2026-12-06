@@ -35,8 +35,7 @@ function validFilename(parts: string[]): boolean {
   const name = parts.at(-1) ?? "";
   const dot = name.lastIndexOf(".");
   if (dot <= 0 || dot === name.length - 1) return false;
-  const extension = name.slice(dot + 1).trimEnd();
-  return extension.length > 0 && Array.from(extension).every((character) => character.trim() !== "");
+  return name.slice(dot + 1).trim().length > 0;
 }
 
 function isControl(character: string): boolean {

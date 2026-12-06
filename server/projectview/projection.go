@@ -119,9 +119,6 @@ func projectWorkspaceGetSelectorFromGenerated(request *projectpb.GetProjectWorks
 	if value, selected := request.Selector.(*projectpb.GetProjectWorkspaceRequest_WorkspaceId); selected {
 		return serverapi.NewProjectWorkspaceSelectorForID(value.WorkspaceId)
 	}
-	if value, selected := request.Selector.(*projectpb.GetProjectWorkspaceRequest_WorkspacePath); selected {
-		return serverapi.NewProjectWorkspaceSelectorForRoot(value.WorkspacePath)
-	}
 	return serverapi.NewProjectWorkspaceSelectorForRoot(request.Selector.(*projectpb.GetProjectWorkspaceRequest_WorkspaceRoot).WorkspaceRoot)
 }
 

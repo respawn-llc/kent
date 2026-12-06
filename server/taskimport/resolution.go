@@ -80,10 +80,13 @@ func resolveDestination(ctx context.Context, store *metadata.Store, request *tas
 	}
 	if request.Project != nil {
 		value := strings.TrimSpace(*request.Project)
-		if protoapi.IsProjectPathSelector(value, func() bool {
+		switch protoapi.ClassifyProjectSelector(value, func() bool {
 			_, err := os.Stat(filepath.Join(request.Cwd, value))
 			return err == nil
 		}) {
+		case protoapi.ProjectSelectorPrefix:
+			return store.ResolveProjectIDPrefix(ctx, value)
+		case protoapi.ProjectSelectorPath:
 			if !filepath.IsAbs(value) {
 				value = filepath.Join(request.Cwd, value)
 			}
@@ -93,21 +96,14 @@ func resolveDestination(ctx context.Context, store *metadata.Store, request *tas
 			}
 			return binding.ProjectID, nil
 		}
-		return resolveImportProjectID(ctx, store, value)
+		project, err := store.GetProjectHomeSummary(ctx, value)
+		return project.ProjectID, err
 	}
 	binding, err := bindingAtAncestor(ctx, store, request.Cwd)
 	if err != nil {
 		return "", err
 	}
 	return binding.ProjectID, nil
-}
-
-func resolveImportProjectID(ctx context.Context, store *metadata.Store, selector string) (string, error) {
-	if !protoapi.IsShortProjectID(selector) {
-		project, err := store.GetProjectHomeSummary(ctx, selector)
-		return project.ProjectID, err
-	}
-	return store.ResolveProjectIDPrefix(ctx, selector)
 }
 
 func resolveSourceWorkspace(ctx context.Context, store *metadata.Store, request *taskimportpb.Request, projectID string) (*string, error) {

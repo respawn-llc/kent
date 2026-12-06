@@ -4,14 +4,11 @@ import (
 	"context"
 	"fmt"
 
-	"core/shared/protoapi"
 	"core/shared/serverapi"
 )
 
+// ResolveProjectIDPrefix queries a prefix validated by the caller.
 func (s *Store) ResolveProjectIDPrefix(ctx context.Context, prefix string) (string, error) {
-	if !protoapi.IsShortProjectID(prefix) {
-		return "", serverapi.ErrInvalidProjectIDPrefix
-	}
 	matches, err := s.queries.FindProjectIDsByPrefix(ctx, prefix+"*")
 	if err != nil {
 		return "", err

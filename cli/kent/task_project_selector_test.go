@@ -68,6 +68,33 @@ func TestProjectSelectorsPreferIDsAndAcceptExplicitWorkspacePaths(t *testing.T) 
 	if _, err := resolveProjectID(ctx, remote, missing); !errors.Is(err, serverapi.ErrProjectNotFound) {
 		t.Fatalf("missing prefix returned %v, want typed Project not found", err)
 	}
+	for _, test := range []struct {
+		selector string
+		code     string
+		id       string
+	}{
+		{selector: prefix, code: "request_failed", id: "null"},
+		{selector: missing, code: "project_not_found", id: "null"},
+		{selector: f.a.ProjectID[:12], code: "confirmation_required", id: `"` + f.a.ProjectID + `"`},
+	} {
+		var out, stderr bytes.Buffer
+		if code := projectDeleteSubcommand([]string{test.selector, "--json"}, &out, &stderr); code != 1 {
+			t.Fatalf("project delete %q exited %d: %s %s", test.selector, code, &out, &stderr)
+		}
+		var envelope struct {
+			Status string `json:"status"`
+			Error  struct {
+				Code      string          `json:"code"`
+				ProjectID json.RawMessage `json:"project_id"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &envelope); err != nil {
+			t.Fatal(err)
+		}
+		if envelope.Status != "error" || envelope.Error.Code != test.code || string(envelope.Error.ProjectID) != test.id {
+			t.Fatalf("project delete %q returned %s", test.selector, &out)
+		}
+	}
 	t.Setenv("GH_TOKEN", "unused-before-project-resolution")
 	run := func(selector string) *taskimportpb.Failure {
 		t.Helper()

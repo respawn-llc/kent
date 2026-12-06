@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"core/shared/serverapi"
@@ -54,13 +55,16 @@ func (s *Store) ResolveProjectWorkspacePath(
 
 	resolution, err := s.resolveWorkspacePath(ctx, workspaceRoot)
 	if err != nil {
+		if ambiguous, ok := serverapi.AsWorkspaceBindingAmbiguous(err); ok {
+			return ProjectWorkspacePathResolution{CanonicalRoot: ambiguous.CanonicalRoot}, err
+		}
 		return ProjectWorkspacePathResolution{}, err
 	}
 	if resolution.Kind == ProjectWorkspacePathUnregistered {
 		return resolution, nil
 	}
 	if strings.TrimSpace(resolution.Binding.ProjectID) != projectID {
-		return ProjectWorkspacePathResolution{}, fmt.Errorf(
+		return ProjectWorkspacePathResolution{CanonicalRoot: resolution.CanonicalRoot}, fmt.Errorf(
 			"%w: workspace %q is not bound to project %q",
 			serverapi.ErrWorkspaceNotRegistered,
 			resolution.Binding.CanonicalRoot,
@@ -97,7 +101,17 @@ func (s *Store) GetProjectWorkspaceCatalogRow(
 	projectID string,
 	selector serverapi.ProjectWorkspaceSelector,
 ) (ProjectWorkspaceCatalogRow, error) {
-	binding, err := s.ResolveProjectWorkspaceSelector(ctx, projectID, selector)
+	var binding Binding
+	var err error
+	if root := selector.WorkspaceRootValue(); root != nil {
+		project, projectErr := s.GetProjectEditMetadata(ctx, projectID)
+		if projectErr != nil {
+			return ProjectWorkspaceCatalogRow{}, projectErr
+		}
+		binding, err = s.lookupProjectWorkspaceBindingByRoot(ctx, project.ProjectID, filepath.Clean(*root))
+	} else {
+		binding, err = s.ResolveProjectWorkspaceSelector(ctx, projectID, selector)
+	}
 	if err != nil {
 		return ProjectWorkspaceCatalogRow{}, err
 	}

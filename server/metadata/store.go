@@ -427,17 +427,7 @@ func (s *Store) ResolveProjectWorkspaceSelector(ctx context.Context, projectID s
 	workspaceRoot := *workspaceRootValue
 	absoluteRoot, absErr := filepath.Abs(filepath.Clean(workspaceRoot))
 	lookupByRoot := func(root string) (Binding, error) {
-		row, err := s.queries.GetWorkspaceBindingByProjectAndCanonicalRoot(ctx, sqlitegen.GetWorkspaceBindingByProjectAndCanonicalRootParams{
-			ProjectID:         trimmedProjectID,
-			CanonicalRootPath: root,
-		})
-		if errors.Is(err, sql.ErrNoRows) {
-			return Binding{}, fmt.Errorf("%w: %q", serverapi.ErrWorkspaceNotRegistered, workspaceRoot)
-		}
-		if err != nil {
-			return Binding{}, fmt.Errorf("lookup workspace binding by path: %w", err)
-		}
-		return bindingFromProjectCanonicalRootRow(row), nil
+		return s.lookupProjectWorkspaceBindingByRoot(ctx, trimmedProjectID, root)
 	}
 	// Resolve the nearest existing ancestor before appending missing path
 	// components so a removed workspace remains addressable through the
@@ -484,6 +474,20 @@ func (s *Store) ResolveProjectWorkspaceSelector(ctx context.Context, projectID s
 		}
 	}
 	return Binding{}, err
+}
+
+func (s *Store) lookupProjectWorkspaceBindingByRoot(ctx context.Context, projectID, root string) (Binding, error) {
+	row, err := s.queries.GetWorkspaceBindingByProjectAndCanonicalRoot(ctx, sqlitegen.GetWorkspaceBindingByProjectAndCanonicalRootParams{
+		ProjectID:         projectID,
+		CanonicalRootPath: root,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return Binding{}, fmt.Errorf("%w: %q", serverapi.ErrWorkspaceNotRegistered, root)
+	}
+	if err != nil {
+		return Binding{}, fmt.Errorf("lookup workspace binding by path: %w", err)
+	}
+	return bindingFromProjectCanonicalRootRow(row), nil
 }
 
 func bindingFromProjectCanonicalRootRow(row sqlitegen.GetWorkspaceBindingByProjectAndCanonicalRootRow) Binding {

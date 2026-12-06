@@ -824,7 +824,7 @@ func TestWorktreeEnterSelectsProjectForSharedWorkspace(t *testing.T) {
 			out.Reset()
 			stderr.Reset()
 			enter := append([]string{"enter", "--session", f.sessionID, "--json"}, args...)
-			enter = append(enter, "enter-target")
+			enter = append(enter, worktree.Git.CanonicalRoot)
 			if code := worktreeSubcommand(enter, &out, &stderr); code != 0 {
 				t.Fatalf("enter exited %d: %s", code, &stderr)
 			}

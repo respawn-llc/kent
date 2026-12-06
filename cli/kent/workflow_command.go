@@ -1464,7 +1464,10 @@ func resolveProjectRef(ctx context.Context, cfg config.Connection, remote apicon
 	if trimmed == "" {
 		return "", errors.New("project is required")
 	}
-	if protoapi.IsProjectPathSelector(trimmed, func() bool { return pathExists(trimmed) }) {
+	switch protoapi.ClassifyProjectSelector(trimmed, func() bool { return pathExists(trimmed) }) {
+	case protoapi.ProjectSelectorPrefix:
+		return resolveProjectIDPrefix(ctx, remote, trimmed)
+	case protoapi.ProjectSelectorPath:
 		path := trimmed
 		if trimmed == "." {
 			path = cfg.WorkspaceRoot
@@ -1479,7 +1482,7 @@ func resolveProjectRef(ctx context.Context, cfg config.Connection, remote apicon
 		}
 		return binding.ProjectID, nil
 	}
-	return resolveProjectID(ctx, remote, trimmed)
+	return trimmed, nil
 }
 
 // resolveWorkflowSourceWorkspaceID resolves a --source-workspace reference to a
