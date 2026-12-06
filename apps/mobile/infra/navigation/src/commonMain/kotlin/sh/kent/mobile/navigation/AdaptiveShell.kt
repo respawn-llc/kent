@@ -1,6 +1,7 @@
 package sh.kent.mobile.navigation
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -18,11 +19,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.arkivanov.decompose.extensions.compose.subscribeAsState
@@ -101,13 +104,13 @@ fun <R : Any, T : Any> AdaptiveShell(
         val panes = remember(first, second, layout.wide, navigator) { navigator.presentation(layout.wide) }
         val both = panes.side != null
         val railRight = hinge != null || facts.foldable
-        Frame(layout.rail, railRight, navigation, regionPadding(space)) {
+        val relocating = second != null && !both
+        Frame(layout.rail, railRight, navigation, regionPadding(space).presentationMotion(relocating, facts.reducedMotion)) {
             Column(Modifier.weight(1f).fillMaxHeight()) {
                 if (panes.mainBack) back(navigator::goBack)
                 key(both) { Pane(panes.main, facts.reducedMotion, content) }
             }
-            // When an entry moves to the main pane, dispose its outgoing side composition immediately.
-            key(layout.wide, second != null && !both) {
+            key(relocating) {
                 SidePane(panes.side, layout, facts.reducedMotion) { child ->
                     back(navigator::goBack)
                     content(child)
@@ -115,6 +118,18 @@ fun <R : Any, T : Any> AdaptiveShell(
             }
         }
     }
+}
+
+@Composable
+private fun Modifier.presentationMotion(fullScreenDetail: Boolean, reducedMotion: Boolean): Modifier {
+    if (reducedMotion) return this
+    val alpha = remember { Animatable(1f) }
+    val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+    LaunchedEffect(fullScreenDetail) {
+        alpha.snapTo(0f)
+        alpha.animateTo(1f, effects)
+    }
+    return graphicsLayer { this.alpha = alpha.value }
 }
 
 @Composable

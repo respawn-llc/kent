@@ -44,8 +44,8 @@ import sh.kent.mobile.domain.PrivateItem
 import sh.kent.mobile.domain.PrivateStore
 import sh.kent.mobile.domain.PrivateStores
 
-actual fun privateStores(directory: String): PrivateStores = object : PrivateStores {
-    override fun <T : Any> open(item: PrivateItem<T>): PrivateStore<T> = KeychainStore(item)
+actual fun privateStores(directory: String): PrivateStores = object : ItemBindings() {
+    override fun <T : Any> create(item: PrivateItem<T>): PrivateStore<T> = KeychainStore(item)
 }
 
 private class KeychainStore<T : Any>(private val item: PrivateItem<T>) : PrivateStore<T> {
