@@ -3,13 +3,12 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 
 	"core/shared/protoapi"
-	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	"core/shared/protocol"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 func main() {
@@ -38,20 +37,22 @@ internal object HandshakeOperation {
 			if err != nil {
 				return err
 			}
-			details := op.Descriptor.Output().Fields().ByName("error").Message().Fields()
-			for i := 0; i < details.Len(); i++ {
-				field := details.Get(i)
-				opt, ok := proto.GetExtension(field.Options(), sharedpb.E_KentResultField).(*sharedpb.KentResultFieldOptions)
-				if !ok || opt.GetRole() != sharedpb.ResultFieldRole_RESULT_FIELD_ROLE_ERROR_DETAIL {
-					continue
-				}
-				if !protoreflect.Name(field.Name()).IsValid() {
-					return fmt.Errorf("invalid error detail name: %s", field.Name())
-				}
-				if _, err := fmt.Printf("    const val %s = %q\n", field.Name(), opt.GetErrorCode()); err != nil {
+			failure, code, details, err := protoapi.ResultFailureFields(op.Descriptor.Output())
+			if err != nil {
+				return err
+			}
+			codes := slices.Sorted(maps.Keys(details))
+			for _, value := range codes {
+				if _, err := fmt.Printf("    const val %s = %q\n", details[value].Name(), value); err != nil {
 					return err
 				}
 			}
+			fmt.Printf("    fun hasDeclaredDetail(failure: %s): Boolean = when (failure.%s) {\n", failure.Message().FullName(), code.Name())
+			for _, value := range codes {
+				field := details[value].Name()
+				fmt.Printf("        %s -> failure.%s != null\n", field, field)
+			}
+			fmt.Println("        else -> true\n    }")
 			_, err = fmt.Println("}")
 			return err
 		}

@@ -9,5 +9,11 @@ interface PrivateStore<T : Any> {
 }
 
 interface PrivateStores {
-    fun <T : Any> open(serializer: KSerializer<T>): PrivateStore<T>
+    fun <T : Any> open(item: PrivateItem<T>): PrivateStore<T>
+}
+
+data class PrivateItem<T : Any>(val name: String, val serializer: KSerializer<T>) {
+    init {
+        require(name.isNotBlank() && name.all { it.isLetterOrDigit() || it == '.' || it == '_' || it == '-' })
+    }
 }

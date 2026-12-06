@@ -36,7 +36,7 @@ val generateBinding = tasks.register<Exec>("generateHandshakeOperation") {
 }
 
 wire {
-    sourcePath { srcDir(exported) }
+    sourcePath { srcDir(exportSchema) }
     root("kent.api.shared.Envelope")
     root("kent.api.connection.HandshakeRequest")
     root("kent.api.connection.HandshakeResult")
@@ -45,8 +45,6 @@ wire {
         emitDeclaredOptions = false
     }
 }
-
-tasks.matching { it.name.startsWith("generate") && it.name.endsWith("Protos") }.configureEach { dependsOn(exportSchema) }
 
 kotlin {
     sourceSets.commonMain {

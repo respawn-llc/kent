@@ -15,7 +15,6 @@ import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.Json
 import platform.CoreFoundation.CFDataCreate
 import platform.CoreFoundation.CFDataGetBytePtr
@@ -41,20 +40,21 @@ import platform.Security.kSecClass
 import platform.Security.kSecClassGenericPassword
 import platform.Security.kSecReturnData
 import platform.Security.kSecValueData
+import sh.kent.mobile.domain.PrivateItem
 import sh.kent.mobile.domain.PrivateStore
 import sh.kent.mobile.domain.PrivateStores
 
 actual fun privateStores(directory: String): PrivateStores = object : PrivateStores {
-    override fun <T : Any> open(serializer: KSerializer<T>): PrivateStore<T> = KeychainStore(serializer)
+    override fun <T : Any> open(item: PrivateItem<T>): PrivateStore<T> = KeychainStore(item)
 }
 
-private class KeychainStore<T : Any>(private val serializer: KSerializer<T>) : PrivateStore<T> {
+private class KeychainStore<T : Any>(private val item: PrivateItem<T>) : PrivateStore<T> {
     private suspend fun <R> query(block: MemScope.(CFMutableDictionaryRef) -> R): R = withContext(Dispatchers.Default) {
         memScoped {
             val query = dictionary()
             CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword)
             CFDictionarySetValue(query, kSecAttrService, text("sh.kent.mobile.private"))
-            CFDictionarySetValue(query, kSecAttrAccount, text(serializer.storeName()))
+            CFDictionarySetValue(query, kSecAttrAccount, text(item.name))
             block(query)
         }
     }
@@ -70,11 +70,11 @@ private class KeychainStore<T : Any>(private val serializer: KSerializer<T>) : P
         val size = CFDataGetLength(data.reinterpret()).toInt()
         check(size > 0) { "Empty private Keychain item" }
         val bytes = checkNotNull(CFDataGetBytePtr(data.reinterpret())).readBytes(size)
-        Json.decodeFromString(serializer, bytes.decodeToString(throwOnInvalidSequence = true))
+        Json.decodeFromString(item.serializer, bytes.decodeToString(throwOnInvalidSequence = true))
     }
 
     override suspend fun replace(value: T) = query { query ->
-        val bytes = Json.encodeToString(serializer, value).encodeToByteArray()
+        val bytes = Json.encodeToString(item.serializer, value).encodeToByteArray()
         val data = bytes.usePinned { checkNotNull(CFDataCreate(null, it.addressOf(0).reinterpret(), bytes.size.toLong())) }
         defer { CFRelease(data) }
         val changes = dictionary()

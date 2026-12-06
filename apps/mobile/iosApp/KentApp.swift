@@ -25,6 +25,14 @@ private struct AppRootView: UIViewControllerRepresentable {
     }
 }
 
+private final class WindowView: UIView {
+    var updateRegions: (() -> Void)?
+    override func updateConstraints() {
+        updateRegions?()
+        super.updateConstraints()
+    }
+}
+
 private final class WindowController: UIViewController {
     let window: AppWindow
     init(window: AppWindow) {
@@ -32,6 +40,12 @@ private final class WindowController: UIViewController {
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    override func loadView() {
+        let root = WindowView()
+        root.updateRegions = { [weak self] in self?.refresh() }
+        view = root
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -52,16 +66,19 @@ private final class WindowController: UIViewController {
     @objc private func refresh() {
         let insets = view.safeAreaInsets
         var division: ShellRegion?
+        var foldable = false
         var occlusions: [ShellRegion] = []
         if #available(iOS 27.1, *) {
             func rect(_ frame: CGRect) -> ShellRegion {
                 ShellRegion(left: Float(frame.minX), top: Float(frame.minY), right: Float(frame.maxX), bottom: Float(frame.maxY))
             }
-            division = view.reservedRegions(kind: .division).first { $0.frame.height > $0.frame.width }.map { rect($0.frame) }
+            let divisions = view.reservedRegions(kind: .division, options: .includeInactive)
+            foldable = !divisions.isEmpty
+            division = divisions.first { $0.isActive && $0.frame.height > $0.frame.width }.map { rect($0.frame) }
             occlusions = view.reservedRegions(kind: .occlusion).map { rect($0.frame) }
         }
         window.facts = WindowFacts(left: Float(insets.left), top: Float(insets.top), right: Float(insets.right),
-                                   bottom: Float(insets.bottom), division: division, occlusions: occlusions,
+                                   bottom: Float(insets.bottom), division: division, foldable: foldable, occlusions: occlusions,
                                    reducedMotion: UIAccessibility.isReduceMotionEnabled || ProcessInfo.processInfo.isLowPowerModeEnabled)
     }
 }

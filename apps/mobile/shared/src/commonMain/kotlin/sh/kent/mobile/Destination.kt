@@ -7,16 +7,18 @@ import sh.kent.mobile.navigation.NavigationComponent
 import sh.kent.mobile.settings.SettingsContainer
 
 @Serializable
-internal enum class Destination(val paneEligible: Boolean) {
-    Kent(false),
-    Settings(true),
-    ;
+internal sealed class Destination(val paneEligible: Boolean) {
+    @Serializable
+    data object Kent : Destination(false)
+
+    @Serializable
+    data object Settings : Destination(true)
 
     fun create(context: ComponentContext, graph: AppGraph, probe: ConnectionProbe): DestinationChild {
         val entry = NavigationComponent(context)
         return when (this) {
             Kent -> DestinationChild.Kent(entry)
-            Settings -> DestinationChild.Settings(entry, entry.container(graph.settings::create, probe))
+            Settings -> DestinationChild.Settings(entry, entry.container { scope -> graph.settings.create(scope, probe) })
         }
     }
 }

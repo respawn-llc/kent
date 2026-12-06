@@ -57,6 +57,12 @@ type errorConvention struct {
 	detailByCode map[string]protoreflect.FieldDescriptor
 }
 
+// ResultFailureFields resolves an operation's declared failure fields for client generation.
+func ResultFailureFields(result protoreflect.MessageDescriptor) (protoreflect.FieldDescriptor, protoreflect.FieldDescriptor, map[string]protoreflect.FieldDescriptor, error) {
+	c, err := inspectResult(result)
+	return c.failure, c.error.code, c.error.detailByCode, err
+}
+
 func inspectResult(descriptor protoreflect.MessageDescriptor) (resultConvention, error) {
 	if descriptor == nil {
 		return resultConvention{}, fmt.Errorf("operation result descriptor is required")
