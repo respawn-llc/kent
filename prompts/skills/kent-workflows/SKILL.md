@@ -72,7 +72,7 @@ To understand what `--agent` roles are available (the reminder in your memory mi
 Important CLI behavior:
 - Workflow commands support `--json` for scripting, but JSON is **very verbose**, so avoid defaulting to it.
 - `workflow create` auto-creates the initial backlog/start and done/terminal shape; inspect it after creation to avoid adding duplicate start or terminal nodes.
-- `workflow list --project <path-or-id>` discovers linked workflows for a project.
+- Use `kent workflow list --project KENT` to discover linked workflows by Project Key. The same `--project <project>` option also accepts a full Project ID (UUID) or Workspace path.
 - Agent-targeting edges require `--prompt <text>`. Omit `--prompt` for edges targeting `start`, `join`, or `terminal` nodes, as there's nobody to prompt.
 - Script nodes use `--kind script --script-path <path>` and can appear anywhere an agent node can appear. Absolute paths resolve on the Kent server; relative paths resolve against the task managed worktree when the script runs.
 - Link, unlink, and set project defaults with `kent workflow link`, `kent workflow unlink`, and `kent workflow default`. This sets up bindings between a project (repo, workspace) and a workflow, and enables reuse of workflows.
