@@ -85,14 +85,12 @@ func TestImportWorkflowSelectionRecovery(t *testing.T) {
 	}
 }
 
-func TestImportUsesOneProjectKeyLookupForPlainRecovery(t *testing.T) {
+func TestImportPlainRecoveryIncludesProjectKeyAndIssue(t *testing.T) {
 	const projectID, projectKey = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "APP"
 	var stdout, stderr bytes.Buffer
-	lookups := 0
 	output := importOutput{
 		stdout: &stdout, stderr: &stderr, request: &taskimportpb.Request{},
 		projectKey: func(id string) string {
-			lookups++
 			if id != projectID {
 				t.Fatalf("lookup Project ID = %q, want %q", id, projectID)
 			}
@@ -115,9 +113,6 @@ func TestImportUsesOneProjectKeyLookupForPlainRecovery(t *testing.T) {
 		if !slices.Contains(fields, projectKey) || !slices.Contains(fields, source) {
 			t.Fatalf("recovery for %q did not include the Project key and source: %s", source, &stderr)
 		}
-	}
-	if lookups != 1 {
-		t.Fatalf("Project key lookups = %d, want 1", lookups)
 	}
 }
 

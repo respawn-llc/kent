@@ -156,16 +156,9 @@ func attachSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	if len(remaining) == 1 {
 		targetPath = remaining[0]
 	}
-	ctx := context.Background()
-	cfg, remote, err := openBindingCommandRemote(ctx, ".")
+	binding, err := attachWorkspace(context.Background(), *projectRef, targetPath)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
-		return 1
-	}
-	defer func() { _ = remote.Close() }()
-	binding, err := attachWorkspace(ctx, cfg, remote, *projectRef, targetPath)
-	if err != nil {
-		fmt.Fprintln(stderr, formatAttachWorkspaceCommandError(ctx, remote, err))
 		return 1
 	}
 	return writeProjectIdentity(stdout, stderr, projectIdentityOutput{ID: binding.ProjectId, Key: binding.ProjectKey}, *jsonOut)
@@ -263,7 +256,12 @@ func projectForPath(ctx context.Context, path string, projectRef *string) (proje
 	return projectIdentityOutput{ID: binding.ProjectID, Key: binding.ProjectKey}, nil
 }
 
-func attachWorkspace(ctx context.Context, sourceCfg config.Connection, remote apicontract.ProjectViewService, explicitProject string, targetPath string) (*projectpb.ProjectMutationBinding, error) {
+func attachWorkspace(ctx context.Context, explicitProject string, targetPath string) (*projectpb.ProjectMutationBinding, error) {
+	sourceCfg, remote, err := openBindingCommandRemote(ctx, ".")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = remote.Close() }()
 	projectID := strings.TrimSpace(explicitProject)
 	if projectID == "" {
 		sourceBinding, err := resolveWorkspaceBinding(ctx, remote, sourceCfg.WorkspaceRoot)

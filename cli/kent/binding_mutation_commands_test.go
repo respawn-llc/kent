@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"core/shared/clientui"
 	"core/shared/config"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
 	"core/shared/serverapi"
@@ -20,33 +19,17 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-func TestAttachUnavailableProjectDiagnosticUsesKey(t *testing.T) {
-	f := newWorktreeCommandFixture(t)
-	ctx := t.Context()
-	_, remote, err := openBindingCommandRemote(ctx, f.a.CanonicalRoot)
-	if err != nil {
-		t.Fatal(err)
+func TestAttachUnknownProjectKeySuggestsProjectList(t *testing.T) {
+	newWorktreeCommandFixture(t)
+	const key = "UNKNOWN"
+	var stdout, stderr bytes.Buffer
+	if code := attachSubcommand([]string{"--project", key, t.TempDir()}, &stdout, &stderr); code != 1 || stdout.Len() != 0 {
+		t.Fatalf("attach exited %d: stdout=%q stderr=%q", code, &stdout, &stderr)
 	}
-	t.Cleanup(func() { _ = remote.Close() })
-	for _, availability := range []clientui.ProjectAvailability{
-		clientui.ProjectAvailabilityMissing,
-		clientui.ProjectAvailabilityInaccessible,
-	} {
-		t.Run(string(availability), func(t *testing.T) {
-			cause := serverapi.ProjectUnavailableError{
-				ProjectID: f.a.ProjectID, RootPath: f.a.CanonicalRoot, Availability: availability,
-			}
-			presented := formatAttachWorkspaceCommandError(ctx, remote, cause)
-			message := presented.Error()
-			fields := strings.Fields(message)
-			if !slices.Contains(fields, `"`+f.a.ProjectKey+`"`) || slices.Contains(fields, `"`+f.a.ProjectID+`"`) {
-				t.Fatalf("attach diagnostic = %q, want Project key %q without UUID", message, f.a.ProjectKey)
-			}
-			var original serverapi.ProjectUnavailableError
-			if !errors.Is(presented, serverapi.ErrProjectUnavailable) || !errors.As(presented, &original) || original != cause {
-				t.Fatalf("attach diagnostic did not preserve the original cause: %v", presented)
-			}
-		})
+	message := stderr.String()
+	if !slices.Contains(strings.Fields(message), `"`+key+`"`) ||
+		!slices.Contains(strings.Split(message, "`"), "kent project list") {
+		t.Fatalf("attach diagnostic lacks the rejected key or next action: %s", message)
 	}
 }
 
