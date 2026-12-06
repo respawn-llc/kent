@@ -6,9 +6,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -39,8 +42,24 @@ fun KentButton(label: String, loading: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
+fun KentSelector(label: String, selected: Boolean, enabled: Boolean = true, select: () -> Unit) {
+    FilterChip(
+        selected, select, { Text(label) }, enabled = enabled,
+        colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = MaterialTheme.colorScheme.primary,
+            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+        )
+    )
+}
+
+@Composable
+fun SectionHeading(label: String) {
+    Text(label, style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.secondary)
+}
+
+@Composable
 fun KentTextButton(label: String, onClick: () -> Unit) {
-    TextButton(onClick = onClick, shape = RoundedCornerShape(50)) { Text(label) }
+    TextButton(onClick = onClick, shape = CircleShape) { Text(label) }
 }
 
 @Composable
