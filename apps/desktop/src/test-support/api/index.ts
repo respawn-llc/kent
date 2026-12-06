@@ -61,6 +61,7 @@ export {
 export { processObservationFixture, processObservationFixtureRoute } from "./processFixtures";
 export { createRpcTransport } from "@/api/composition";
 export { binaryAck, binaryAckUnvalidated } from "./rpcFrames";
+export { handshakeResult, setupMockSocket, replyAttentionCount, failAttentionCount } from "./rpcPeer";
 export { respondToWorkspaceUnlink } from "./projectWorkspaceUnlink";
 
 export function branchCleanupOutcomeFixture(
