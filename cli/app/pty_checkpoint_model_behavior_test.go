@@ -356,9 +356,9 @@ func ptyCheckpointAssistantStreamID() *string {
 
 func newPendingPTYDetailCheckpointModel(t *testing.T) (*uiModel, *uiPendingDetailTranscriptRequest) {
 	t.Helper()
-	model := newProjectedClosedUIModel(
+	model := sizedTestUIModel(newProjectedClosedUIModel(
 		&runtimeControlFakeClient{},
-		WithUISessionID(detailTestSessionID))
+		WithUISessionID(detailTestSessionID)), 80, 24)
 	model.view = mustUpdateTUIModel(t, model.view, tea.KeyMsg{Type: tea.KeyShiftTab})
 	model.activeSurface = uiSurfaceTranscriptDetail
 	_, cancel := context.WithCancel(context.Background())

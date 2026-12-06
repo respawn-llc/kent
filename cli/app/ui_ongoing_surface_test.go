@@ -491,7 +491,7 @@ func TestNativeOngoingRepaintKeepsControllerLiveFrameSections(t *testing.T) {
 	spySurface := &ongoingSurfaceSpy{}
 	m := sizedTestUIModel(newProjectedStaticUIModel(
 		WithUIOngoingSurface(nativeSurface)), 40, 10)
-	m.ongoingTranscript = newNoopOngoingTranscriptController(spySurface, m.ongoingFrameInput)
+	m.ongoingTranscript = newOngoingTranscriptController(spySurface, m.ongoingFrameInput, noopOngoingTranscriptRuntimeAdmission, m.applyPreparedTranscriptState)
 	if _, _, err := m.ongoingTranscript.Accept(ongoingHydrationMessage(1)); err != nil {
 		t.Fatalf("accept hydration: %v", err)
 	}

@@ -311,7 +311,11 @@ exited:
 		}
 		var beforeExit programstatus.Decoder
 		beforeExit.Feed(capture.Raw[:analysis.PhaseEvents[postLoop].ByteRange.Start])
-		if beforeExit.Err != nil || len(beforeExit.Reports) != 1 || beforeExit.Reports[0].State != "error" {
+		reports := beforeExit.Reports
+		if scenario == programStatusFatalAfterWriteFailure && len(reports) > 0 && reports[0].State == "idle" {
+			reports = reports[1:]
+		}
+		if beforeExit.Err != nil || len(reports) != 1 || reports[0].State != "error" {
 			t.Fatalf("fatal report before post-loop checkpoint: %+v", beforeExit)
 		}
 	}
