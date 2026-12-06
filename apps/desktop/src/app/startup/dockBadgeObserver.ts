@@ -40,7 +40,7 @@ export function startDockBadgeObserver(nativeBridge: NativeBridge): () => void {
     return binding;
   }
 
-  async function check(): Promise<void> {
+  const check = async (): Promise<void> => {
     const sequence = ++nextCheck;
     let endpoint: string;
     try {
@@ -69,7 +69,7 @@ export function startDockBadgeObserver(nativeBridge: NativeBridge): () => void {
     } catch (error) {
       await logger.append("error", "Dock badge write failed.", { error: String(error) });
     }
-  }
+  };
 
   void check();
   const timer = setInterval(() => {
