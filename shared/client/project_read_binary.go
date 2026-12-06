@@ -37,6 +37,26 @@ func (c *Remote) ListProjectHome(ctx context.Context, request *projectpb.Project
 		})
 }
 
+func (c *Remote) ResolveProjectIDPrefix(ctx context.Context, request *projectpb.ResolveIDPrefixRequest) (*projectpb.ResolveIDPrefixSuccess, error) {
+	return callGeneratedBinary(c, ctx, projectCatalogMethod("ResolveIDPrefix"), request,
+		&projectpb.ResolveIDPrefixResult{},
+		func(failure *projectpb.ResolveIDPrefixError) error {
+			if failure.GetInvalidProjectIdPrefix() != nil {
+				return serverapi.ErrInvalidProjectIDPrefix
+			}
+			if ambiguous := failure.GetProjectIdPrefixAmbiguous(); ambiguous != nil {
+				return serverapi.ProjectIDPrefixAmbiguousError{Prefix: ambiguous.Prefix}
+			}
+			if missing := failure.GetProjectIdPrefixNotFound(); missing != nil {
+				return fmt.Errorf("%w: %q", serverapi.ErrProjectNotFound, missing.Prefix)
+			}
+			return generatedOperationFailure(failure.Code)
+		},
+		func(err error) error {
+			return errors.Join(serverapi.ErrInvalidProjectIDPrefix, err)
+		})
+}
+
 func (c *Remote) ResolveProjectPath(ctx context.Context, request *projectpb.ResolvePathRequest) (*projectpb.ResolvePathSuccess, error) {
 	return callGeneratedBinary(c, ctx, projectCatalogMethod("ResolvePath"), request,
 		&projectpb.ResolvePathResult{},
@@ -45,7 +65,7 @@ func (c *Remote) ResolveProjectPath(ctx context.Context, request *projectpb.Reso
 			case "workspace_binding_ambiguous":
 				return protoapi.WorkspaceBindingAmbiguousFromProto(failure.GetWorkspaceBindingAmbiguous())
 			default:
-				return generatedOperationFailure(failure.Code)
+				return projectNotFoundGeneratedError(failure.Code, failure.GetProjectNotFound())
 			}
 		})
 }

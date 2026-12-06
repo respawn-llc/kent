@@ -90,7 +90,7 @@ func taskCreateSubcommand(args []string, stdout io.Writer, stderr io.Writer) int
 		}
 		var sourceWorkspaceID *string
 		if strings.TrimSpace(*sourceWorkspace) != "" {
-			value, err := resolveWorkflowSourceWorkspaceID(context.Background(), cfg, remote, *sourceWorkspace)
+			value, err := resolveWorkflowSourceWorkspaceID(context.Background(), cfg, remote, projectID, *sourceWorkspace)
 			if err != nil {
 				fmt.Fprintln(stderr, err)
 				return 1
@@ -227,13 +227,13 @@ func taskEditSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 		return 2
 	}
 	return runWorkflowCommandSession(stderr, func(cfg config.Connection, remote *client.Remote) int {
-		taskID, err := resolveWorkflowTaskID(context.Background(), cfg, remote, remote, *projectRef, positionals[0])
+		task, err := resolveWorkflowTask(context.Background(), cfg, remote, remote, *projectRef, positionals[0])
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
 		// Send title only when provided; omitting it leaves the persisted title unchanged.
-		req := &taskpb.UpdateRequest{TaskId: taskID}
+		req := &taskpb.UpdateRequest{TaskId: task.Summary.Id}
 		if prURLProvided {
 			if *prURL == "" {
 				req.PrUrlChange = &taskpb.UpdateRequest_ClearPrUrl{ClearPrUrl: &emptypb.Empty{}}
@@ -253,7 +253,7 @@ func taskEditSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 			req.Body = &newBody
 		}
 		if workspaceProvided {
-			workspaceID, err := resolveWorkflowSourceWorkspaceID(context.Background(), cfg, remote, *sourceWorkspace)
+			workspaceID, err := resolveWorkflowSourceWorkspaceID(context.Background(), cfg, remote, task.Summary.ProjectId, *sourceWorkspace)
 			if err != nil {
 				fmt.Fprintln(stderr, err)
 				return 1

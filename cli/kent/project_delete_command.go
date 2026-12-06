@@ -10,8 +10,10 @@ import (
 
 	"core/shared/client"
 	"core/shared/config"
+	"core/shared/protoapi"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
+	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/sessionenv"
 
@@ -26,7 +28,7 @@ type projectDeleteOperations interface {
 type projectDeleteError struct {
 	Code      string
 	Message   string
-	ProjectID string
+	ProjectID *string
 	Blockers  []projectDeleteBlocker
 }
 
@@ -48,7 +50,7 @@ type projectDeleteResult struct {
 type projectDeleteJSONError struct {
 	Code      string                 `json:"code"`
 	Message   string                 `json:"message"`
-	ProjectID string                 `json:"project_id"`
+	ProjectID *string                `json:"project_id"`
 	Blockers  []projectDeleteBlocker `json:"blockers,omitempty"`
 }
 
@@ -70,22 +72,44 @@ func projectDeleteSubcommand(args []string, stdout io.Writer, stderr io.Writer) 
 		fmt.Fprintln(stderr, "project delete requires <project-id>")
 		return 2
 	}
-	projectID := strings.TrimSpace(positionals[0])
-	if projectID == "" {
+	selector := strings.TrimSpace(positionals[0])
+	if selector == "" {
 		fmt.Fprintln(stderr, "project id must not be blank")
 		return 2
 	}
 
+	var requestedID *string
+	if !protoapi.IsShortProjectID(selector) {
+		if _, err := runtimeids.ParseCanonicalUUIDv4(selector, "Project ID"); err != nil {
+			return writeProjectDeleteOutcome(stdout, stderr, projectDeleteFailure(nil, "request_failed",
+				fmt.Errorf("Could not resolve Project %q. Use a Project ID or prefix from `kent project list`.", selector)), *jsonOut)
+		}
+		requestedID = &selector
+	}
 	_, remote, err := openBindingCommandRemote(context.Background(), ".")
 	if err != nil {
-		return writeProjectDeleteOutcome(stdout, stderr, projectDeleteOutcome{
-			Error: &projectDeleteError{Code: "request_failed", Message: err.Error(), ProjectID: projectID},
-		}, *jsonOut)
+		if requestedID == nil {
+			err = fmt.Errorf("Could not resolve Project %q: %w", selector, err)
+		}
+		return writeProjectDeleteOutcome(stdout, stderr, projectDeleteFailure(requestedID, "request_failed", err), *jsonOut)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), workflowCommandTimeout)
 	defer cancel()
 	_, agent := sessionenv.LookupSessionID(os.LookupEnv)
-	outcome := runProjectDeleteUseCase(ctx, remote, projectID, *confirm, agent)
+	resolved := selector
+	if requestedID == nil {
+		resolved, err = resolveProjectIDPrefix(ctx, remote, selector)
+	}
+	outcome := projectDeleteOutcome{}
+	if err != nil {
+		diagnostic := fmt.Errorf("Could not resolve Project %q: %w", selector, err)
+		if errors.Is(err, serverapi.ErrProjectNotFound) {
+			diagnostic = fmt.Errorf("Project ID prefix %q did not match a Project. Run `kent project list` to find its ID", selector)
+		}
+		outcome = projectDeleteFailure(nil, projectDeleteErrorCode(err), diagnostic)
+	} else {
+		outcome = runProjectDeleteUseCase(ctx, remote, resolved, *confirm, agent)
+	}
 	exitCode = writeProjectDeleteOutcome(stdout, stderr, outcome, *jsonOut)
 	if closeErr := closeCommandRemote(remote, "project deletion", nil); closeErr != nil {
 		fmt.Fprintln(stderr, closeErr)
@@ -102,40 +126,40 @@ func runProjectDeleteUseCase(
 ) projectDeleteOutcome {
 	projectID = strings.TrimSpace(projectID)
 	if unfinished, err := projectDeleteHasUnfinishedWork(ctx, operations, projectID); err != nil {
-		return projectDeleteFailure(projectID, projectDeleteErrorCode(err), err)
+		return projectDeleteFailure(&projectID, projectDeleteErrorCode(err), err)
 	} else if agent && unfinished {
 		return projectDeleteFailure(
-			projectID,
+			&projectID,
 			"human_only_unfinished_work",
 			fmt.Errorf("Project deletion is human-only because project %s contains unfinished work.", projectID),
 		)
 	}
 	if !confirmed {
 		return projectDeleteFailure(
-			projectID,
+			&projectID,
 			"confirmation_required",
 			fmt.Errorf("Project deletion was not confirmed. Rerun with --confirm to delete project %s.", projectID),
 		)
 	}
 	response, err := operations.DeleteProject(ctx, &projectpb.DeleteProjectRequest{ProjectId: projectID})
 	if err != nil {
-		return projectDeleteFailure(projectID, projectDeleteErrorCode(err), err)
+		return projectDeleteFailure(&projectID, projectDeleteErrorCode(err), err)
 	}
 	if response.ProjectId != projectID {
-		return projectDeleteFailure(projectID, "request_failed", errors.New("project deletion returned a mismatched project identity"))
+		return projectDeleteFailure(&projectID, "request_failed", errors.New("project deletion returned a mismatched project identity"))
 	}
 	if response.Deleted {
 		return projectDeleteOutcome{Result: &projectDeleteResult{ProjectID: projectID}}
 	}
 	blockers, err := projectDeleteBlockersForCLI(response.Blockers)
 	if err != nil {
-		return projectDeleteFailure(projectID, "request_failed", err)
+		return projectDeleteFailure(&projectID, "request_failed", err)
 	}
 	return projectDeleteOutcome{
 		Error: &projectDeleteError{
 			Code:      "project_delete_blocked",
 			Message:   "project deletion was blocked",
-			ProjectID: projectID,
+			ProjectID: &projectID,
 			Blockers:  blockers,
 		},
 	}
@@ -191,7 +215,7 @@ func projectDeleteUnfinishedTaskStatuses() []taskpb.TaskStatusKind {
 	}
 }
 
-func projectDeleteFailure(projectID string, code string, err error) projectDeleteOutcome {
+func projectDeleteFailure(projectID *string, code string, err error) projectDeleteOutcome {
 	return projectDeleteOutcome{
 		Error: &projectDeleteError{
 			Code:      code,
@@ -303,10 +327,10 @@ func (outcome projectDeleteOutcome) validate() error {
 	if outcome.Result != nil && strings.TrimSpace(outcome.Result.ProjectID) == "" {
 		return errors.New("project deletion result requires a project id")
 	}
-	if outcome.Error != nil && strings.TrimSpace(outcome.Error.ProjectID) == "" {
-		return errors.New("project deletion error requires a project id")
-	}
 	if outcome.Error != nil {
+		if outcome.Error.ProjectID != nil && strings.TrimSpace(*outcome.Error.ProjectID) == "" {
+			return errors.New("project deletion error project id must not be blank")
+		}
 		if strings.TrimSpace(outcome.Error.Code) == "" || strings.TrimSpace(outcome.Error.Message) == "" {
 			return errors.New("project deletion error requires code and message")
 		}

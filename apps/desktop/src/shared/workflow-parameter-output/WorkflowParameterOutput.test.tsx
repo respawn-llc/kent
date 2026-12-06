@@ -5,91 +5,100 @@ import { expect, it, vi } from "bun:test";
 import { createTestServices, TestAppProviders } from "@/test-support/app-services";
 import { WorkflowParameterOutput } from "./WorkflowParameterOutput";
 
-it("retains Markdown interaction and path copying without native inspection in a browser", async () => {
+it.each([
+  "No migrations or contract changes.",
+  "/tmp/report.",
+  " ./report.txt",
+  "/tmp/report.txt\nFollow-up",
+  "![report](/tmp/report.png)",
+])("does not inspect Markdown or an incomplete filename: %s", (value) => {
   const base = createTestServices([]);
   const load = vi.fn(base.nativeBridge.files.loadOutputFile);
-  const write = vi.fn(async () => undefined);
+  render(
+    <TestAppProviders
+      services={{
+        ...base,
+        nativeBridge: {
+          ...base.nativeBridge,
+          capabilities: {
+            ...base.nativeBridge.capabilities,
+            files: { ...base.nativeBridge.capabilities.files, stat: true },
+          },
+          files: { ...base.nativeBridge.files, loadOutputFile: load },
+        },
+      }}
+    >
+      <WorkflowParameterOutput value={value} />
+    </TestAppProviders>,
+  );
+  expect(load).not.toHaveBeenCalled();
+  expect(screen.queryByRole("button")).toBeNull();
+});
+
+it("renders a dot-relative value literally", () => {
+  render(
+    <TestAppProviders services={createTestServices([])}>
+      <WorkflowParameterOutput value="./**report**.txt" />
+    </TestAppProviders>,
+  );
+  expect(screen.getByText("./**report**.txt")).toBeInTheDocument();
+});
+
+it("retains ordinary Markdown and shows an absolute path as text in a browser", () => {
+  const base = createTestServices([]);
+  const load = vi.fn(base.nativeBridge.files.loadOutputFile);
   const services = {
     ...base,
     nativeBridge: {
       ...base.nativeBridge,
-      capabilities: { ...base.nativeBridge.capabilities, clipboard: { writeText: true, readText: false } },
       files: { ...base.nativeBridge.files, loadOutputFile: load },
-      clipboard: { ...base.nativeBridge.clipboard, writeText: write },
     },
   };
   render(
     <TestAppProviders services={services}>
-      <WorkflowParameterOutput
-        root={{ kind: "unavailable" }}
-        value={"**Result** [web](https://example.com) ![photo](./a%2520%23%3F.png)"}
-      />
+      <WorkflowParameterOutput value={"**Result** [web](https://example.com)"} />
+      <WorkflowParameterOutput value="/tmp/a%20#?.png" />
     </TestAppProviders>,
   );
   expect(screen.getByRole("link").getAttribute("href")).toBe("https://example.com/");
-  await userEvent.click(screen.getByRole("button"));
-  await waitFor(() => {
-    expect(write).toHaveBeenCalledWith("./a%20#?.png");
-  });
+  expect(screen.getByText("Result")).toBeInTheDocument();
+  expect(screen.getByText("/tmp/a%20#?.png")).toBeInTheDocument();
   expect(load).not.toHaveBeenCalled();
 });
 
-it("isolates a linked local image action from its surrounding Markdown link", async () => {
+it("opens a whole external URL", async () => {
   const base = createTestServices([]);
   const external = vi.fn(async () => undefined);
-  const write = vi.fn(async () => undefined);
   const services = {
     ...base,
     nativeBridge: {
       ...base.nativeBridge,
-      capabilities: {
-        ...base.nativeBridge.capabilities,
-        clipboard: { writeText: true, readText: false },
-      },
       links: { ...base.nativeBridge.links, openExternal: external },
-      clipboard: { ...base.nativeBridge.clipboard, writeText: write },
     },
   };
   render(
     <TestAppProviders services={services}>
-      <WorkflowParameterOutput
-        root={{ kind: "unavailable" }}
-        value="[![artifact](./artifact.png)](https://example.com/review)"
-      />
+      <WorkflowParameterOutput value="https://example.com/review?text=a%20b" />
     </TestAppProviders>,
   );
   const navigation = vi.spyOn(window, "open").mockReturnValue(null);
   try {
-    expect(fireEvent.click(screen.getByRole("button"))).toBe(false);
-    await waitFor(() => {
-      expect(write).toHaveBeenCalledWith("./artifact.png");
-    });
-    expect(external).not.toHaveBeenCalled();
-    await waitFor(() => expect(screen.getByRole("button")).not.toBeDisabled());
-    expect(
-      fireEvent(
-        screen.getByRole("button"),
-        new MouseEvent("auxclick", { button: 1, bubbles: true, cancelable: true }),
-      ),
-    ).toBe(false);
-    await waitFor(() => {
-      expect(write).toHaveBeenCalledTimes(2);
-    });
-    expect(external).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("link"));
-    expect(external).toHaveBeenCalledWith("https://example.com/review");
+    expect(external).toHaveBeenCalledWith("https://example.com/review?text=a%20b");
   } finally {
     navigation.mockRestore();
   }
 });
 
 it.each([
-  { value: "/tmp/artifact.png", target: { exactPath: "/tmp/artifact.png" } },
+  { value: "/tmp/My artifact%20#?.png", target: { exactPath: "/tmp/My artifact%20#?.png" } },
+  { value: "/tmp/My artifact.c++", target: { exactPath: "/tmp/My artifact.c++" } },
+  { value: "/tmp/My artifact.結果", target: { exactPath: "/tmp/My artifact.結果" } },
+  { value: "/tmp/My artifact.png ", target: { exactPath: "/tmp/My artifact.png " } },
+  { value: "/tmp/My artifact.png backup", target: { exactPath: "/tmp/My artifact.png backup" } },
+  { value: "~/My artifact.png", target: { exactPath: "~/My artifact.png" } },
+  { value: "C:\\work\\artifact.png", target: { exactPath: "C:\\work\\artifact.png" } },
   { value: "file:///C:/work/a%2520%23%3F.png", target: { fileUrl: "file:///C:/work/a%2520%23%3F.png" } },
-  {
-    value: "![artifact](file:///C:/work/a%2520%23%3F.png)",
-    target: { fileUrl: "file:///C:/work/a%2520%23%3F.png" },
-  },
 ])(
   "loads a visible absolute file without a Task root and keeps its open target after decoder failure: $value",
   async ({ value, target }) => {
@@ -101,7 +110,7 @@ it.each([
     const domEventTarget: unknown = Object.getOwnPropertyDescriptor(nodeParent, "constructor")?.value;
     if (domEventTarget === undefined) throw new Error("DOM EventTarget constructor is unavailable");
     Object.defineProperty(globalThis, "EventTarget", { configurable: true, value: domEventTarget });
-    const observations = new Map<Element, () => void>();
+    const observations = new Map<Element, (visible: boolean) => void>();
     Object.defineProperty(globalThis, "IntersectionObserver", {
       configurable: true,
       value: class {
@@ -109,8 +118,8 @@ it.each([
           private readonly notify: (entries: { target: Element; isIntersecting: boolean }[]) => void,
         ) {}
         observe(target: Element) {
-          observations.set(target, () => {
-            this.notify([{ target, isIntersecting: true }]);
+          observations.set(target, (isIntersecting) => {
+            this.notify([{ target, isIntersecting }]);
           });
         }
         unobserve(target: Element) {
@@ -142,7 +151,7 @@ it.each([
     };
     const view = render(
       <TestAppProviders services={services}>
-        <WorkflowParameterOutput root={{ kind: "unavailable" }} value={value} />
+        <WorkflowParameterOutput value={value} />
       </TestAppProviders>,
     );
     try {
@@ -150,9 +159,14 @@ it.each([
         expect(observations.size).toBeGreaterThan(0);
       });
       act(() => {
-        for (const show of observations.values()) show();
+        for (const show of observations.values()) show(true);
       });
-      fireEvent.error(await screen.findByRole("img"));
+      const image = await screen.findByRole("img");
+      act(() => {
+        for (const show of observations.values()) show(false);
+      });
+      expect(screen.getByRole("img")).toBe(image);
+      fireEvent.error(image);
       expect(screen.queryByRole("img")).not.toBeInTheDocument();
       await userEvent.click(screen.getByRole("button"));
       await waitFor(() => {

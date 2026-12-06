@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"encoding/json"
 	"testing"
 
 	"core/server/llm"
@@ -8,6 +9,41 @@ import (
 	"core/server/tools"
 	"core/shared/textutil"
 )
+
+func TestTranscriptHydrationUpdatesPendingWebSearchTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name, initialAction, action, target string
+	}{
+		{"search", `null`, `{"type":"search","query":"kent session transcripts"}`, "kent session transcripts"},
+		{"open page", `null`, `{"type":"open_page","url":"https://example.com/docs"}`, "https://example.com/docs"},
+		{"find in page", `{"type":"find_in_page","pattern":"install"}`, `{"type":"find_in_page","pattern":"install","url":"https://example.com/docs"}`, "https://example.com/docs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := newTranscriptHydrationSnapshotTestEngine(t, &fakeClient{})
+			stepID := runtimeTestStepID("web-search-target")
+			defer setTestActiveStep(engine, stepID)()
+			publish := func(raw string) {
+				t.Helper()
+				if err := engine.steerProviderOutputItem(stepID, llm.ResponseItem{
+					Type: llm.ResponseItemTypeOther, Raw: json.RawMessage(raw),
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			publish(`{"type":"web_search_call","id":"ws_target","status":"in_progress","action":` + tc.initialAction + `}`)
+			starts := hydrationSnapshot(t, engine).InFlightTools
+			if len(starts) != 1 || starts[0].Presentation == nil || starts[0].Presentation.Command != "" {
+				t.Fatalf("search without a target = %+v", starts)
+			}
+			publish(`{"type":"web_search_call","id":"ws_target","status":"completed","action":` + tc.action + `}`)
+			updated := hydrationSnapshot(t, engine).InFlightTools
+			if len(updated) != 1 || updated[0].ToolCallID != starts[0].ToolCallID ||
+				updated[0].Presentation == nil || updated[0].Presentation.Command != tc.target {
+				t.Fatalf("search with target %q = %+v", tc.target, updated)
+			}
+		})
+	}
+}
 
 func newTranscriptHydrationSnapshotTestEngine(t *testing.T, client llm.Client) *Engine {
 	t.Helper()

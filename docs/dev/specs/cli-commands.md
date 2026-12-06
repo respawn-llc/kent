@@ -11,6 +11,14 @@
 
 ## Project And Workspace Commands
 
+### Project selection
+
+- Project IDs must be bare UUIDs. CLI Project selectors must also accept unique prefixes of at least eight characters. An ambiguous prefix must require a longer ID.
+- `kent project list` must show each Project's name, shortest usable ID of at least eight characters, and primary Workspace path in a readable list. `--json` must return a list with full Project IDs, names, and canonical paths.
+- When a command needs one Project and its Workspace is attached to multiple Projects, the error must name the candidate Projects, show their usable IDs, and explain how to select one in that command.
+- `kent project --project <id> [path]` must select the attachment to that Project.
+- `kent task show` must accept a full Task ID or a globally unique Task Short ID when the current Workspace does not identify a single Project. An explicit `--project` must be resolved before using it to look up a Task Short ID.
+
 ### Project Workspaces
 
 - `kent project workspaces` must list one bounded page of the selected Project's attached Workspaces in the catalog order defined in [Projects And Workspaces](project-workspaces.md#api).
@@ -24,7 +32,7 @@
 
 ### Project deletion
 
-- `kent project delete <project-id>` selects a Project only by its canonical Project ID.
+- `kent project delete <project-id>` selects a Project by its canonical ID or unique ID prefix.
 - Project deletion never deletes or moves workspace files.
 - The server owns Project deletion and its blockers. The CLI never deletes Project data or workspace files directly.
 - Project deletion is non-interactive and requires `--confirm` before requesting deletion.
@@ -40,7 +48,7 @@
 - `--json` emits exactly one JSON object on stdout for every operational outcome after valid argument parsing.
 - Successful JSON uses `status: "ok"` and includes the canonical Project ID as `result.project_id`.
 - Failed JSON uses `status: "error"` and includes an `error` object with `code` and `message`.
-- Every failed JSON result after valid argument parsing includes the canonical requested Project ID as `error.project_id`.
+- Every failed JSON result after valid argument parsing includes `error.project_id` with the canonical requested Project ID when known and `null` otherwise.
 - A blocked JSON result includes every server blocker in server order at `error.blockers`.
 - Each JSON blocker uses the server's `code`, derives `message` from the typed blocker facts, and includes `count` only when the count is positive.
 - Non-blocked JSON errors omit `blockers`.
@@ -381,7 +389,10 @@
 - With `--project` or `--workspace`, Worktree lists must be markerless.
 - Without explicit Project or Workspace selection, current Session context or `--session` must add that Session's current-Worktree view.
 - Without Session context, Worktree lists must be markerless.
+- Human-readable Worktree lists must show one selector per line and label the main Workspace, external Worktrees, and missing Worktrees. Regular managed Worktrees must have no type label.
+- When showing a Session's current Worktree, the list must mark it with `*`. The command help must explain the marker.
 - Worktree management must never infer a Session from Workspace history.
+- `kent worktree enter --project <id>` must resolve the destination path within the selected Project. Without `--project`, it must prefer the selected Session's Project when the destination path is attached to it. When the path is attached to multiple other Projects, the command must ask for an explicit `--project`.
 - CLI Worktree deletion must leave branches undeleted by default for both humans and agents. `--delete-branch` must attempt safe branch deletion without confirmation. `--delete-branch --force-delete-branch` must authorize deletion even when the branch is unmerged. A failed branch deletion must report the undeleted branch and its diagnostic.
 - When active Sessions block Worktree deletion, CLI must tell the caller to ask those Sessions to leave the Worktree or finish their work, then retry. CLI must present the bounded Session details defined in [Worktree Management](tui-transcript.md#worktree-management) as `<name> (<id>)`, using “Sessions” rather than “runs”.
 - When live background shells block `kent worktree delete`, the CLI must show each blocking shell's ID and command and tell the caller to wait for the shells to finish or stop them before retrying.
@@ -392,6 +403,7 @@
 - For an unknown option or a missing option value, CLI Worktree creation must exit with code 2 before contacting the server and identify the invalid option or missing value on stderr with usage guidance.
 - When Session context exists, successful CLI Worktree creation must print a separate enter action.
 - For cross-Workspace creation, the enter action must use the created Worktree's absolute path.
+- If Worktree creation specifies a Project, the enter action must select that Project.
 - Outside agent shells, the enter action must include `--session`.
 - Without Session context, successful human-readable CLI Worktree creation must print the created root without an enter action.
 - With Session context, `worktree create --json` must include the Session-location and created-Worktree fields, including during cross-Project creation.
@@ -587,6 +599,7 @@
 - A path is resolved through its Project binding.
 - An omitted source workspace leaves it unchanged on edit.
 - Task comment management accepts both `kent task comment ...` and `kent task comments ...`.
+- Successful `kent task comment add` must print `Created comment <comment-id>`. Successful `kent task comment replace` and `kent task comment delete` must print `done`.
 
 ### Task completion
 

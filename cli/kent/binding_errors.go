@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
 
+	"core/shared/apicontract"
 	"core/shared/clientui"
 	brand "core/shared/config"
 	"core/shared/serverapi"
@@ -56,6 +58,17 @@ func formatAttachWorkspaceCommandError(targetPath string, explicitProjectID stri
 	return err
 }
 
-func formatSessionRetargetCommandError(err error) error {
-	return serverapi.PresentSessionRetargetFailure(brand.Command, err)
+func formatSessionRetargetCommandError(ctx context.Context, remote apicontract.ProjectViewService, err error) error {
+	var retargetErr *serverapi.SessionRetargetError
+	if !errors.As(err, &retargetErr) {
+		return err
+	}
+	projects, lookupErr := loadProjectList(ctx, remote)
+	presented := serverapi.PresentSessionRetargetFailure(brand.Command, err, func(id string) string {
+		return projectListID(id, projects)
+	})
+	if lookupErr != nil {
+		return errors.Join(presented, fmt.Errorf("load short project IDs: %w", lookupErr))
+	}
+	return presented
 }

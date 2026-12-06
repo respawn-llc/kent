@@ -2004,6 +2004,12 @@ FROM projects
 WHERE id = sqlc.arg(project_id)
 LIMIT 1;
 
+-- name: FindProjectIDsByPrefix :many
+SELECT id
+FROM projects
+WHERE id GLOB sqlc.arg(prefix_pattern)
+LIMIT 2;
+
 -- name: SetProjectDisplayName :execrows
 UPDATE projects
 SET
@@ -2127,6 +2133,12 @@ WHERE project_id = sqlc.arg(project_id)
 ORDER BY updated_at_unix_ms DESC, id DESC
 LIMIT sqlc.arg(page_limit)
 OFFSET sqlc.arg(page_offset);
+
+-- name: ListProjectSessionArtifacts :many
+SELECT id, artifact_relpath
+FROM sessions
+WHERE project_id = sqlc.arg(project_id)
+ORDER BY rowid ASC;
 
 -- name: ListProjectSessionIDs :many
 SELECT id

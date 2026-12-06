@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"core/shared/serverapi"
@@ -22,6 +23,7 @@ const (
 	ProjectWorkspacePathUnregistered ProjectWorkspacePathKind = iota + 1
 	ProjectWorkspacePathWorkspace
 	ProjectWorkspacePathWorktree
+	ProjectWorkspacePathOtherProject
 )
 
 type ProjectWorkspacePathResolution struct {
@@ -30,41 +32,110 @@ type ProjectWorkspacePathResolution struct {
 	Binding       Binding
 }
 
+func attachedWorkspacePath(binding Binding) ProjectWorkspacePathResolution {
+	return ProjectWorkspacePathResolution{Kind: ProjectWorkspacePathWorkspace, CanonicalRoot: binding.CanonicalRoot, Binding: binding}
+}
+
 func (s *Store) ResolveProjectWorkspacePath(
 	ctx context.Context,
 	projectID string,
 	workspaceRoot string,
 ) (ProjectWorkspacePathResolution, error) {
-	projectID = strings.TrimSpace(projectID)
-	binding, err := s.ResolveProjectWorkspaceSelector(
-		ctx,
-		projectID,
-		serverapi.NewProjectWorkspaceSelectorForRoot(workspaceRoot),
-	)
-	if err == nil {
-		return ProjectWorkspacePathResolution{
-			Kind:          ProjectWorkspacePathWorkspace,
-			CanonicalRoot: binding.CanonicalRoot,
-			Binding:       binding,
-		}, nil
-	}
-	if !errors.Is(err, serverapi.ErrWorkspaceNotRegistered) {
-		return ProjectWorkspacePathResolution{}, err
-	}
+	return s.resolveProjectWorkspacePath(ctx, projectID, workspaceRoot, projectWorkspaceOrWorktree)
+}
 
-	resolution, err := s.resolveWorkspacePath(ctx, workspaceRoot)
-	if err != nil {
+func (s *Store) ResolveWorkspacePathPreferringProject(ctx context.Context, projectID, workspaceRoot string) (ProjectWorkspacePathResolution, error) {
+	return s.resolveProjectWorkspacePath(ctx, projectID, workspaceRoot, preferProjectWorkspace)
+}
+
+func (s *Store) resolveProjectWorkspacePath(
+	ctx context.Context,
+	projectID string,
+	workspaceRoot string,
+	mode scopedWorkspacePathMode,
+) (ProjectWorkspacePathResolution, error) {
+	projectID = strings.TrimSpace(projectID)
+	if err := s.requireProject(ctx, projectID); err != nil {
 		return ProjectWorkspacePathResolution{}, err
 	}
-	if resolution.Kind == ProjectWorkspacePathUnregistered {
-		return resolution, nil
+	return s.resolveWorkspaceBindingPath(ctx, workspaceRoot, scopedWorkspacePath{projectID: projectID, mode: mode})
+}
+
+type workspacePathSelection interface{ workspacePathSelection() }
+
+type unscopedWorkspacePath uint8
+
+const (
+	workspaceOnly unscopedWorkspacePath = iota
+	workspaceOrWorktree
+)
+
+func (unscopedWorkspacePath) workspacePathSelection() {}
+
+type scopedWorkspacePathMode uint8
+
+const (
+	projectWorkspaceOnly scopedWorkspacePathMode = iota
+	projectWorkspaceOrWorktree
+	preferProjectWorkspace
+)
+
+type scopedWorkspacePath struct {
+	projectID string
+	mode      scopedWorkspacePathMode
+}
+
+func (scopedWorkspacePath) workspacePathSelection() {}
+
+func (s *Store) resolveWorkspaceBindingPath(ctx context.Context, workspaceRoot string, selection workspacePathSelection) (ProjectWorkspacePathResolution, error) {
+	if s == nil || s.queries == nil {
+		return ProjectWorkspacePathResolution{}, errors.New("metadata store is required")
 	}
-	if strings.TrimSpace(resolution.Binding.ProjectID) != projectID {
-		return ProjectWorkspacePathResolution{}, fmt.Errorf(
-			"workspace %q is not bound to project %q",
-			resolution.Binding.CanonicalRoot,
-			projectID,
-		)
+	identities, identityErr := workspacePathIdentities(workspaceRoot)
+	if len(identities) == 0 {
+		return ProjectWorkspacePathResolution{}, identityErr
+	}
+	scoped, hasProject := selection.(scopedWorkspacePath)
+	if hasProject {
+		binding, err := s.lookupProjectWorkspaceForIdentities(ctx, scoped.projectID, identities)
+		if err == nil {
+			return attachedWorkspacePath(binding), nil
+		}
+		if !errors.Is(err, serverapi.ErrWorkspaceNotRegistered) {
+			return ProjectWorkspacePathResolution{}, err
+		}
+	}
+	resolution := ProjectWorkspacePathResolution{Kind: ProjectWorkspacePathUnregistered, CanonicalRoot: identities[0]}
+	if hasProject && scoped.mode == projectWorkspaceOrWorktree && identityErr == nil {
+		worktree, err := s.resolveWorktreeRoot(ctx, resolution.CanonicalRoot)
+		if err != nil {
+			return ProjectWorkspacePathResolution{}, err
+		}
+		if worktree.Kind == ProjectWorkspacePathWorktree {
+			if worktree.Binding.ProjectID == scoped.projectID {
+				return worktree, nil
+			}
+			resolution.Kind = ProjectWorkspacePathOtherProject
+		}
+	}
+	if !hasProject || (scoped.mode != projectWorkspaceOnly && resolution.Kind == ProjectWorkspacePathUnregistered) {
+		binding, err := lookupWorkspaceBindingForIdentities(ctx, s.queries, identities)
+		_, ambiguous := serverapi.AsWorkspaceBindingAmbiguous(err)
+		strict := hasProject && scoped.mode == projectWorkspaceOrWorktree
+		switch {
+		case err == nil && !strict:
+			return attachedWorkspacePath(binding), nil
+		case err == nil || (ambiguous && strict):
+			resolution.Kind = ProjectWorkspacePathOtherProject
+		case !errors.Is(err, sql.ErrNoRows):
+			return ProjectWorkspacePathResolution{}, err
+		}
+	}
+	if identityErr == nil && (selection == workspaceOrWorktree || (hasProject && scoped.mode == preferProjectWorkspace)) {
+		return s.resolveWorktreeRoot(ctx, resolution.CanonicalRoot)
+	}
+	if resolution.Kind == ProjectWorkspacePathUnregistered && identityErr != nil {
+		return ProjectWorkspacePathResolution{}, identityErr
 	}
 	return resolution, nil
 }
@@ -96,18 +167,39 @@ func (s *Store) GetProjectWorkspaceCatalogRow(
 	projectID string,
 	selector serverapi.ProjectWorkspaceSelector,
 ) (ProjectWorkspaceCatalogRow, error) {
-	binding, err := s.ResolveProjectWorkspaceSelector(ctx, projectID, selector)
+	projectID = strings.TrimSpace(projectID)
+	if err := s.requireProject(ctx, projectID); err != nil {
+		return ProjectWorkspaceCatalogRow{}, err
+	}
+	if root := selector.WorkspaceRootValue(); root != nil {
+		row, err := lookupProjectWorkspaceBindingRow(ctx, s.queries, projectID, filepath.Clean(*root))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ProjectWorkspaceCatalogRow{}, serverapi.ErrWorkspaceNotRegistered
+		}
+		if err != nil {
+			return ProjectWorkspaceCatalogRow{}, err
+		}
+		return s.projectWorkspaceCatalogRow(ctx, row.ProjectID, row.WorkspaceID, row.WorkspaceRoot)
+	}
+	row, err := s.lookupWorkspaceBindingRowByID(ctx, *selector.WorkspaceIDValue())
 	if err != nil {
 		return ProjectWorkspaceCatalogRow{}, err
 	}
-	defaultWorkspaceID, err := s.queries.GetProjectPrimaryWorkspaceID(ctx, binding.ProjectID)
+	if row.ProjectID != projectID {
+		return ProjectWorkspaceCatalogRow{}, serverapi.ErrWorkspaceNotRegistered
+	}
+	return s.projectWorkspaceCatalogRow(ctx, row.ProjectID, row.WorkspaceID, row.WorkspaceRoot)
+}
+
+func (s *Store) projectWorkspaceCatalogRow(ctx context.Context, projectID, workspaceID, root string) (ProjectWorkspaceCatalogRow, error) {
+	defaultWorkspaceID, err := s.queries.GetProjectPrimaryWorkspaceID(ctx, projectID)
 	if err != nil {
 		return ProjectWorkspaceCatalogRow{}, fmt.Errorf("get Project default Workspace: %w", err)
 	}
 	return ProjectWorkspaceCatalogRow{
-		WorkspaceID:   binding.WorkspaceID,
-		DisplayName:   displayNameForPath(binding.CanonicalRoot),
-		CanonicalRoot: binding.CanonicalRoot,
-		IsDefault:     binding.WorkspaceID == defaultWorkspaceID,
+		WorkspaceID:   workspaceID,
+		DisplayName:   displayNameForPath(root),
+		CanonicalRoot: root,
+		IsDefault:     workspaceID == defaultWorkspaceID,
 	}, nil
 }

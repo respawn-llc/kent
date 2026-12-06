@@ -1,6 +1,6 @@
 Usage of kent project:
-  kent project [path]
-  kent project list
+  kent project [--project <id>] [path]
+  kent project list [--json]
   kent project create --path <server-path> --name <project-name>
   kent project delete <project-id> [--confirm] [--json]
   kent project workspaces [--project <id-or-workspace-path>] [--offset <n>] [--limit <n>] [--json]
@@ -8,11 +8,12 @@ Usage of kent project:
 Find or create projects and their workspace attachments.
 
 Commands:
-  kent project [path]
+  kent project [--project <id>] [path]
     Print the project ID attached to `path`. Defaults to the current directory.
+    Use --project to select one Project when the path is shared.
 
-  kent project list
-    List projects available from the current server.
+  kent project list [--json]
+    List projects with short IDs. Use --json for full IDs and canonical workspace paths.
 
   kent project create
     Create a project and attach its first server-visible workspace.

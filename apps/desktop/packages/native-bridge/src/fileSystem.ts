@@ -21,8 +21,7 @@ export type NativeFileTarget = Readonly<{
   basePath?: string | undefined;
 }>;
 
-export type NativeOutputFileTarget =
-  Readonly<{ exactPath: string; basePath?: string | undefined }> | Readonly<{ fileUrl: string }>;
+export type NativeOutputFileTarget = Readonly<{ exactPath: string }> | Readonly<{ fileUrl: string }>;
 
 export type NativeOutputFile =
   | Readonly<{ kind: "unavailable" }>

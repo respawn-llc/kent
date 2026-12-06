@@ -133,11 +133,22 @@ func (s *Service) ListProjectHome(ctx context.Context, req *projectpb.ProjectHom
 	return success, nil
 }
 
+func (s *Service) ResolveProjectIDPrefix(ctx context.Context, req *projectpb.ResolveIDPrefixRequest) (*projectpb.ResolveIDPrefixSuccess, error) {
+	if s == nil {
+		return nil, errors.New("project service is required")
+	}
+	id, err := s.metadata.ResolveProjectIDPrefix(ctx, req.GetPrefix())
+	if err != nil {
+		return nil, err
+	}
+	return &projectpb.ResolveIDPrefixSuccess{ProjectId: id}, nil
+}
+
 func (s *Service) ResolveProjectPath(ctx context.Context, req *projectpb.ResolvePathRequest) (*projectpb.ResolvePathSuccess, error) {
 	if s == nil {
 		return nil, errors.New("project service is required")
 	}
-	canonicalRoot, binding, err := s.metadata.ResolveWorkspacePath(ctx, req.Path)
+	canonicalRoot, binding, err := s.resolveProjectPathBinding(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -153,6 +164,32 @@ func (s *Service) ResolveProjectPath(ctx context.Context, req *projectpb.Resolve
 		}
 	}
 	return resp, nil
+}
+
+func (s *Service) resolveProjectPathBinding(ctx context.Context, req *projectpb.ResolvePathRequest) (string, *metadata.Binding, error) {
+	var resolution metadata.ProjectWorkspacePathResolution
+	var err error
+	switch selection := req.ProjectSelection.(type) {
+	case *projectpb.ResolvePathRequest_ProjectId:
+		resolution, err = s.metadata.ResolveProjectWorkspacePath(ctx, selection.ProjectId, req.Path)
+	case *projectpb.ResolvePathRequest_PreferredProjectId:
+		resolution, err = s.metadata.ResolveWorkspacePathPreferringProject(ctx, selection.PreferredProjectId, req.Path)
+	case nil:
+		return s.metadata.ResolveWorkspacePath(ctx, req.Path)
+	default:
+		return "", nil, errors.New("invalid Project path selection")
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	switch resolution.Kind {
+	case metadata.ProjectWorkspacePathUnregistered, metadata.ProjectWorkspacePathOtherProject:
+		return resolution.CanonicalRoot, nil, nil
+	case metadata.ProjectWorkspacePathWorkspace, metadata.ProjectWorkspacePathWorktree:
+		return resolution.CanonicalRoot, &resolution.Binding, nil
+	default:
+		return "", nil, fmt.Errorf("invalid Project Workspace path resolution kind %d", resolution.Kind)
+	}
 }
 
 func (s *Service) PlanWorkspaceBinding(ctx context.Context, req *projectpb.PlanWorkspaceBindingRequest) (*projectpb.PlanWorkspaceBindingSuccess, error) {
@@ -347,9 +384,13 @@ func (s *Service) deleteProject(ctx context.Context, req *projectpb.DeleteProjec
 		if s.workflowStore == nil {
 			return nil, errors.New("workflow store is required for project deletion")
 		}
-		sessionIDs, err := s.metadata.ListProjectSessionIDs(ctx, projectID)
+		sessionArtifacts, err := s.metadata.ListProjectSessionArtifacts(ctx, projectID)
 		if err != nil {
 			return nil, err
+		}
+		sessionIDs := make([]string, 0, len(sessionArtifacts))
+		for _, artifact := range sessionArtifacts {
+			sessionIDs = append(sessionIDs, artifact.SessionID)
 		}
 		runtimeBlockers, release, err := withRuntimeBlockers(
 			ctx,
@@ -370,6 +411,17 @@ func (s *Service) deleteProject(ctx context.Context, req *projectpb.DeleteProjec
 		if !metadata.StringSetsEqual(taskIDs, currentTaskIDs) {
 			return nil, workflowstore.ErrProjectDeletePreparationInvalidated
 		}
+		persistenceRoot := s.metadata.PersistenceRoot()
+		projectSessionsRoot := filepath.Join(persistenceRoot, "projects", projectID, "sessions")
+		var otherSessionDirs []string
+		for _, artifact := range sessionArtifacts {
+			if filepath.Base(artifact.SessionDir) != artifact.SessionID {
+				return nil, fmt.Errorf("invalid artifact directory for session %q", artifact.SessionID)
+			}
+			if filepath.Dir(artifact.SessionDir) != projectSessionsRoot {
+				otherSessionDirs = append(otherSessionDirs, artifact.SessionDir)
+			}
+		}
 		blockers, err := s.workflowStore.DeleteProject(ctx, workflowstore.ProjectDeleteRequest{
 			ProjectID:          projectID,
 			ExpectedSessionIDs: sessionIDs,
@@ -377,7 +429,7 @@ func (s *Service) deleteProject(ctx context.Context, req *projectpb.DeleteProjec
 		if err != nil || len(blockers) > 0 {
 			return blockers, err
 		}
-		if err := deleteProjectSessionArtifacts(s.metadata.PersistenceRoot(), projectID); err != nil {
+		if err := deleteProjectSessionArtifacts(persistenceRoot, projectID, otherSessionDirs...); err != nil {
 			return nil, fmt.Errorf("project %q was deleted, but session artifact cleanup failed: %w", projectID, err)
 		}
 		return nil, nil
@@ -496,7 +548,7 @@ func (s *Service) countBlockingRuntimeActivity(ctx context.Context, sessionIDs [
 	return count, nil
 }
 
-func deleteProjectSessionArtifacts(persistenceRoot string, projectID string) error {
+func deleteProjectSessionArtifacts(persistenceRoot string, projectID string, otherSessionDirs ...string) error {
 	root, err := persistenceRootPath(persistenceRoot)
 	if err != nil {
 		return err
@@ -505,12 +557,19 @@ func deleteProjectSessionArtifacts(persistenceRoot string, projectID string) err
 	if projectID == "" || projectID == "." || projectID == ".." || filepath.Base(projectID) != projectID {
 		return fmt.Errorf("invalid project id %q", projectID)
 	}
-	sessionsRoot := filepath.Join(root, "projects", projectID, "sessions")
-	if err := rejectSymlinkComponents(root, sessionsRoot); err != nil {
-		return fmt.Errorf("validate project sessions root: %w", err)
-	}
-	if err := os.RemoveAll(sessionsRoot); err != nil {
-		return fmt.Errorf("remove project sessions root: %w", err)
+	dirs := append(otherSessionDirs, filepath.Join(persistenceRoot, "projects", projectID, "sessions"))
+	for _, dir := range dirs {
+		rel, err := filepath.Rel(persistenceRoot, dir)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(root, rel)
+		if err := rejectSymlinkComponents(root, target); err != nil {
+			return fmt.Errorf("validate project session artifacts: %w", err)
+		}
+		if err := os.RemoveAll(target); err != nil {
+			return fmt.Errorf("remove project session artifacts: %w", err)
+		}
 	}
 	return nil
 }

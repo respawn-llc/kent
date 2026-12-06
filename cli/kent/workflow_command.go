@@ -15,7 +15,6 @@ import (
 	"core/shared/client"
 	"core/shared/config"
 	protoapi "core/shared/protoapi"
-	projectpb "core/shared/protoapi/gen/kent/api/project"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
@@ -846,7 +845,7 @@ func workflowLinkSubcommand(args []string, stdout io.Writer, stderr io.Writer) i
 		return 2
 	}
 	return runWorkflowCommandSession(stderr, func(cfg config.Connection, remote *client.Remote) int {
-		projectID, err := resolveWorkflowProjectID(context.Background(), cfg, remote, positionals[0])
+		projectID, err := resolveWorkflowLinkProjectID(context.Background(), cfg, remote, positionals[0])
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
@@ -939,7 +938,7 @@ func workflowDefaultSubcommand(args []string, stdout io.Writer, stderr io.Writer
 		return 2
 	}
 	return runWorkflowCommandSession(stderr, func(cfg config.Connection, remote *client.Remote) int {
-		projectID, err := resolveWorkflowProjectID(context.Background(), cfg, remote, positionals[0])
+		projectID, err := resolveWorkflowLinkProjectID(context.Background(), cfg, remote, positionals[0])
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
@@ -1451,11 +1450,24 @@ func listWorkflowPage(ctx context.Context, remote apicontract.WorkflowService, r
 }
 
 func resolveWorkflowProjectID(ctx context.Context, cfg config.Connection, remote apicontract.ProjectViewService, ref string) (string, error) {
+	id, err := resolveProjectRef(ctx, cfg, remote, ref)
+	return id, presentWorkspaceAmbiguity(ctx, remote, err, rerunWithProject)
+}
+
+func resolveWorkflowLinkProjectID(ctx context.Context, cfg config.Connection, remote apicontract.ProjectViewService, ref string) (string, error) {
+	id, err := resolveProjectRef(ctx, cfg, remote, ref)
+	return id, presentWorkspaceAmbiguity(ctx, remote, err, "Rerun this command with the desired project ID as its first argument")
+}
+
+func resolveProjectRef(ctx context.Context, cfg config.Connection, remote apicontract.ProjectViewService, ref string) (string, error) {
 	trimmed := strings.TrimSpace(ref)
 	if trimmed == "" {
 		return "", errors.New("project is required")
 	}
-	if trimmed == "." || strings.Contains(trimmed, string(os.PathSeparator)) || pathExists(trimmed) {
+	switch protoapi.ClassifyProjectSelector(trimmed, func() bool { return pathExists(trimmed) }) {
+	case protoapi.ProjectSelectorPrefix:
+		return resolveProjectIDPrefix(ctx, remote, trimmed)
+	case protoapi.ProjectSelectorPath:
 		path := trimmed
 		if trimmed == "." {
 			path = cfg.WorkspaceRoot
@@ -1464,16 +1476,11 @@ func resolveWorkflowProjectID(ctx context.Context, cfg config.Connection, remote
 		if err != nil {
 			return "", err
 		}
-		rpcCtx, cancel := context.WithTimeout(ctx, workflowCommandTimeout)
-		defer cancel()
-		resp, err := remote.ResolveProjectPath(rpcCtx, &projectpb.ResolvePathRequest{Path: abs})
+		binding, err := resolveWorkspaceBinding(ctx, remote, abs)
 		if err != nil {
 			return "", err
 		}
-		if resp.Binding == nil {
-			return "", errWorkspaceNotRegistered
-		}
-		return strings.TrimSpace(resp.Binding.ProjectId), nil
+		return binding.ProjectID, nil
 	}
 	return trimmed, nil
 }
@@ -1482,7 +1489,7 @@ func resolveWorkflowProjectID(ctx context.Context, cfg config.Connection, remote
 // workspace id. A path-like reference (".", a path separator, or an existing
 // path) is resolved through its project binding; any other value is treated as
 // an explicit workspace id.
-func resolveWorkflowSourceWorkspaceID(ctx context.Context, cfg config.Connection, remote apicontract.ProjectViewService, ref string) (string, error) {
+func resolveWorkflowSourceWorkspaceID(ctx context.Context, cfg config.Connection, remote apicontract.ProjectViewService, projectID, ref string) (string, error) {
 	trimmed := strings.TrimSpace(ref)
 	if trimmed == "" {
 		return "", errors.New("source workspace is required")
@@ -1496,16 +1503,14 @@ func resolveWorkflowSourceWorkspaceID(ctx context.Context, cfg config.Connection
 		if err != nil {
 			return "", err
 		}
-		rpcCtx, cancel := context.WithTimeout(ctx, workflowCommandTimeout)
-		defer cancel()
-		resp, err := remote.ResolveProjectPath(rpcCtx, &projectpb.ResolvePathRequest{Path: abs})
+		workspace, err := lookupCLIProjectWorkspacePath(ctx, remote, projectID, abs)
 		if err != nil {
 			return "", err
 		}
-		if resp.Binding == nil || strings.TrimSpace(resp.Binding.WorkspaceId) == "" {
-			return "", errWorkspaceNotRegistered
+		if workspace == nil {
+			return "", fmt.Errorf("workspace %q is not attached to the task's project; use `kent project workspaces --project %s` to see attached workspaces", abs, projectID)
 		}
-		return strings.TrimSpace(resp.Binding.WorkspaceId), nil
+		return workspace.WorkspaceId, nil
 	}
 	return trimmed, nil
 }
@@ -1518,7 +1523,7 @@ func resolveWorkflowProjectLink(
 	projectRef string,
 	selector runtimeids.WorkflowID,
 ) (*pb.ProjectWorkflowLink, error) {
-	projectID, err := resolveWorkflowProjectID(ctx, cfg, projects, projectRef)
+	projectID, err := resolveWorkflowLinkProjectID(ctx, cfg, projects, projectRef)
 	if err != nil {
 		return &pb.ProjectWorkflowLink{}, err
 	}

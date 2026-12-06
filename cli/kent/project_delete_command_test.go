@@ -17,6 +17,8 @@ import (
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
+
+	"google.golang.org/protobuf/proto"
 )
 
 type projectDeleteTestOperations struct {
@@ -93,7 +95,7 @@ func TestProjectDeleteOutcomeRejectsAmbiguousSuccessState(t *testing.T) {
 		{},
 		{
 			Result: &projectDeleteResult{ProjectID: "project-123"},
-			Error:  &projectDeleteError{Code: "request_failed", Message: "failed", ProjectID: "project-123"},
+			Error:  &projectDeleteError{Code: "request_failed", Message: "failed", ProjectID: proto.String("project-123")},
 		},
 	}
 	for index, outcome := range tests {
@@ -482,23 +484,40 @@ func TestProjectDeleteOpenerFailureUsesOperationalJSONEnvelope(t *testing.T) {
 	t.Setenv(config.PersistenceRootEnvName, persistenceRoot)
 	t.Chdir(workspaceRoot)
 
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	if exitCode := projectDeleteSubcommand([]string{"project-123", "--json"}, &stdout, &stderr); exitCode != 1 {
-		t.Fatalf("exit code = %d, want 1; stdout=%q stderr=%q", exitCode, stdout.String(), stderr.String())
-	}
-	var envelope struct {
-		Status string `json:"status"`
-		Error  struct {
-			Code      string `json:"code"`
-			ProjectID string `json:"project_id"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal(stdout.Bytes(), &envelope); err != nil {
-		t.Fatalf("decode output: %v; output=%q stderr=%q", err, stdout.String(), stderr.String())
-	}
-	if envelope.Status != "error" || envelope.Error.Code != "request_failed" || envelope.Error.ProjectID != "project-123" {
-		t.Fatalf("envelope = %+v, want request_failed for requested project", envelope)
+	fullID := runtimeids.NewSessionID().String()
+	for _, test := range []struct {
+		selector string
+		id       string
+	}{
+		{selector: fullID, id: `"` + fullID + `"`},
+		{selector: "abcdef12", id: "null"},
+		{selector: "project-123", id: "null"},
+	} {
+		var stdout bytes.Buffer
+		var stderr bytes.Buffer
+		if exitCode := projectDeleteSubcommand([]string{test.selector, "--json"}, &stdout, &stderr); exitCode != 1 {
+			t.Fatalf("exit code = %d, want 1; stdout=%q stderr=%q", exitCode, stdout.String(), stderr.String())
+		}
+		var envelope struct {
+			Status string `json:"status"`
+			Error  struct {
+				Code      string          `json:"code"`
+				ProjectID json.RawMessage `json:"project_id"`
+				Message   string          `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(stdout.Bytes(), &envelope); err != nil {
+			t.Fatalf("decode output: %v; output=%q stderr=%q", err, stdout.String(), stderr.String())
+		}
+		if envelope.Status != "error" || envelope.Error.Code != "request_failed" || string(envelope.Error.ProjectID) != test.id {
+			t.Fatalf("project delete %q returned %s", test.selector, &stdout)
+		}
+		stdout.Reset()
+		stderr.Reset()
+		if exitCode := projectDeleteSubcommand([]string{test.selector}, &stdout, &stderr); exitCode != 1 ||
+			stdout.Len() != 0 || envelope.Error.Message == "" || stderr.String() != envelope.Error.Message+"\n" {
+			t.Fatalf("project delete %q plain output: exit=%d stdout=%q stderr=%q JSON message=%q", test.selector, exitCode, &stdout, &stderr, envelope.Error.Message)
+		}
 	}
 }
 
@@ -517,7 +536,7 @@ func assertProjectDeleteFailure(t *testing.T, outcome projectDeleteOutcome, code
 	if outcome.Result != nil || outcome.Error == nil {
 		t.Fatalf("outcome = %+v, want failure", outcome)
 	}
-	if outcome.Error.Code != code || outcome.Error.ProjectID != projectID {
+	if outcome.Error.Code != code || outcome.Error.ProjectID == nil || *outcome.Error.ProjectID != projectID {
 		t.Fatalf("error = %+v, want code %q and project %q", outcome.Error, code, projectID)
 	}
 }

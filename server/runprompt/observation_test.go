@@ -3,7 +3,6 @@ package runprompt
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -100,7 +99,7 @@ func TestRunPromptTimerStopsPostFinalQueuedExecution(t *testing.T) {
 		case err := <-done:
 			t.Fatalf("RunPrompt completed before first request: %v", err)
 		}
-		descriptor, err := session.NewScopedOpenSessionDescriptor(id, filepath.Dir(fixture.store.Dir()))
+		descriptor, err := session.NewScopedOpenSessionDescriptor(id, fixture.store.Dir())
 		if err != nil {
 			t.Fatal(err)
 		}

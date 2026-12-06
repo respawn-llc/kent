@@ -11,6 +11,13 @@ import (
 )
 
 func TestRebindGuidanceUsesProjectedSessionSelectors(t *testing.T) {
+	f := newWorktreeCommandFixture(t)
+	ctx := t.Context()
+	_, remote, err := openBindingCommandRemote(ctx, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = remote.Close() }()
 	id := runtimeids.NewSessionID()
 	number, err := runtimeids.NewSessionShortID(73)
 	if err != nil {
@@ -21,10 +28,10 @@ func TestRebindGuidanceUsesProjectedSessionSelectors(t *testing.T) {
 		for _, reason := range []serverapi.SessionRetargetErrorReason{serverapi.SessionRetargetTargetProjectRequired, serverapi.SessionRetargetTargetProjectConflict} {
 			failure := &serverapi.SessionRetargetError{
 				Reason: reason, SessionID: id.String(), ShortID: shortID,
-				SourceProject: serverapi.ProjectReference{ID: "source", Name: "Source"},
-				TargetRoot:    "/workspace", CandidateProjects: []serverapi.ProjectReference{{ID: "target", Name: "Target"}},
+				SourceProject: serverapi.ProjectReference{ID: f.a.ProjectID, Name: f.a.ProjectName},
+				TargetRoot:    "/workspace", CandidateProjects: []serverapi.ProjectReference{{ID: f.other.ProjectID, Name: f.other.ProjectName}},
 			}
-			output := formatSessionRetargetCommandError(failure).Error()
+			output := formatSessionRetargetCommandError(ctx, remote, failure).Error()
 			commands := 0
 			for _, line := range strings.Split(output, "\n") {
 				words := strings.Fields(line)
@@ -37,6 +44,9 @@ func TestRebindGuidanceUsesProjectedSessionSelectors(t *testing.T) {
 						t.Fatal(err)
 					}
 					if len(args) >= 2 && args[0] == "--project" {
+						if args[1] != f.other.ProjectID[:8] {
+							t.Fatalf("rebind command uses Project selector %q, want short ID", args[1])
+						}
 						args = args[2:]
 					}
 					if len(args) != 2 || args[0] != expected || args[1] != failure.TargetRoot {

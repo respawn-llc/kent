@@ -5,15 +5,15 @@ import type { AppServices } from "@/app-facade";
 import { writeClipboardText } from "@/shared/native-clipboard";
 import { showStatusToast } from "@/ui";
 
-export type OutputFileOpenTarget = Parameters<AppServices["nativeBridge"]["files"]["openDefault"]>[0];
+export type OutputFileOpenTarget = Parameters<AppServices["nativeBridge"]["files"]["loadOutputFile"]>[0];
 
 export async function openOutputFile(
   path: string,
-  target: OutputFileOpenTarget | undefined,
+  target: OutputFileOpenTarget,
   nativeBridge: AppServices["nativeBridge"],
   t: TFunction,
 ): Promise<void> {
-  if (nativeBridge.capabilities.files.open && target !== undefined) {
+  if (nativeBridge.capabilities.files.open) {
     try {
       await nativeBridge.files.openDefault(target);
       return;

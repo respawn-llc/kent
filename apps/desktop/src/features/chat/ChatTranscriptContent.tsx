@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import type { ChatSessionTarget } from "@/api";
 import { useOptionalChatRuntimeSnapshot, type TranscriptRenderItem } from "@/app-facade";
+import { useStableCallback } from "@/ui";
 import { useComposerSurface } from "./ChatComposerSurface";
 import { ChatTranscriptTail } from "./ChatTailSurface";
 import { ChatUserMessage, type ChatMessageEditControl } from "./messageRows/ChatUserMessage";
@@ -32,6 +33,8 @@ export function ChatTranscriptContent({
 }>) {
   const snapshot = useOptionalChatRuntimeSnapshot();
   const { composer } = useComposerSurface();
+  const onEdit = useStableCallback(edit.onEdit);
+  const editControl = useMemo(() => ({ onEdit }), [onEdit]);
   const items = snapshot?.transcript.items;
   const neighbors = useMemo(() => messageNeighbors(items ?? []), [items]);
   const localMessages = useMemo(
@@ -51,9 +54,9 @@ export function ChatTranscriptContent({
       estimateSize={estimateSize}
       localMessages={localMessages}
       slots={{
-        user: (item) => <ChatUserMessage item={item} neighbors={neighbors.get(item.key)} edit={edit} />,
+        user: (item) => <ChatUserMessage item={item} {...neighbors.get(item.key)} edit={editControl} />,
         assistant: (item, enter) => (
-          <ChatAssistantMessage item={item} enter={enter} neighbors={neighbors.get(item.key)} />
+          <ChatAssistantMessage item={item} enter={enter} {...neighbors.get(item.key)} />
         ),
         tool: (item) => {
           if (target === null) throw new Error("Transcript tool requires a Session.");

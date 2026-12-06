@@ -4,11 +4,10 @@ import { safeExternalUrl } from "./externalLinks";
 import { markdownLinkTarget } from "./markdownLinkTarget";
 
 describe("Markdown link targets", () => {
-  it("preserves absolute destination components only for opt-in local output", () => {
+  it("normalizes Markdown link destinations", () => {
     const value = "/work/link/../report.txt";
-    expect(markdownLinkTarget(value, true)).toEqual({ kind: "file", path: value });
     expect(markdownLinkTarget(value)).toEqual({ kind: "file", path: "/work/report.txt" });
-    expect(markdownLinkTarget("/%2Fexample.com/file.ts", true)).toBeUndefined();
+    expect(markdownLinkTarget("/%2Fexample.com/file.ts")).toBeUndefined();
   });
   it("retains a Windows file URI for platform-native conversion", () => {
     expect(markdownLinkTarget("file:///C:/work/a%2520%23%3F.png")).toEqual({
@@ -22,10 +21,6 @@ describe("Markdown link targets", () => {
       kind: "file",
       path: "/tmp/a%20#?.png",
       fileUrl: "file:///tmp/a%2520%23%3F.png",
-    });
-    expect(markdownLinkTarget("../images/a%20b.png", true)).toEqual({
-      kind: "file",
-      path: "../images/a b.png",
     });
   });
   it.each([

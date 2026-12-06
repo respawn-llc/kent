@@ -118,6 +118,11 @@ func runBindingMutationCommand(
 	if err != nil {
 		return writeBindingMutationFailure(stdout, stderr, arguments.JSON, err, arguments.ProjectID, defaultMutation)
 	}
+	resolved, err := resolveProjectID(context.Background(), remote, arguments.ProjectID)
+	if err != nil {
+		return writeBindingMutationFailure(stdout, stderr, arguments.JSON, closeCommandRemote(remote, "binding mutation", err), arguments.ProjectID, defaultMutation)
+	}
+	arguments.ProjectID = resolved
 	selector, err := bindingMutationSelector(cfg, arguments)
 	if err != nil {
 		return writeBindingMutationFailure(stdout, stderr, arguments.JSON, closeCommandRemote(remote, "binding mutation", err), arguments.ProjectID, defaultMutation)

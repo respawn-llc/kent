@@ -13,7 +13,9 @@ import (
 
 	"core/server/authmanager"
 	serverbootstrap "core/server/bootstrap"
+	"core/server/launch"
 	"core/server/metadata"
+	"core/server/sessionlaunch"
 	"core/server/sessionstore"
 	"core/shared/clientui"
 	brand "core/shared/config"
@@ -491,6 +493,86 @@ func TestSessionLaunchClientForProjectWorkspaceSelectsSharedWorkspaceByProject(t
 	}
 	if plan.Plan.ActiveSettings.Model != "shared-workspace-model" {
 		t.Fatalf("active model = %q, want settings from Workspace %s", plan.Plan.ActiveSettings.Model, sharedA.CanonicalRoot)
+	}
+}
+
+func TestScopedSessionLaunchOpensPersistedArtifactsAfterProjectIDMigration(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	workspace := t.TempDir()
+	cfg, err := serverbootstrap.ResolveConfig(serverbootstrap.Request{WorkspaceRoot: workspace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadataStore := testsetup.OpenStore(t, cfg.Config.PersistenceRoot)
+	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := metadataStore.RegisterWorkspaceBinding(t.Context(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	currentContainer := filepath.Join(cfg.Config.PersistenceRoot, "projects", binding.ProjectID, "sessions")
+	oldContainer := filepath.Join(cfg.Config.PersistenceRoot, "projects", "project-"+binding.ProjectID, "sessions")
+	retained, err := session.Create(oldContainer, "sessions", workspace, sessioncontract.SessionCategoryMain,
+		metadataStore.ProjectSessionStoreOptions(binding.ProjectID)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := runtimeids.ParseSessionID(retained.Meta().SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appCore := newCoreTestAppWithOptions(t, cfg.Config, auth.EmptyState(), Options{MetadataStore: metadataStore})
+	projectCtx, err := appCore.resolveProjectContext(t.Context(), binding.ProjectID, binding.WorkspaceID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := appCore.sessionLaunchServiceForProjectContext(projectCtx)
+	req := sessionlaunch.PlanRequest{Mode: launch.ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(id)}
+	planned, err := service.PlanLaunchSession(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, err := service.PrepareActiveRun(t.Context(), id, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority := appCore.safeBundles().Runtime.runtimeAuthority
+	for _, descriptor := range []session.SessionDescriptor{planned.Plan.Descriptor, active.Descriptor} {
+		err := authority.WithSessionStore(t.Context(), descriptor, func(_ context.Context, opened *session.Store) error {
+			if opened.Dir() != retained.Dir() {
+				t.Errorf("opened Session directory = %q, want %q", opened.Dir(), retained.Dir())
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	otherCtx, err := appCore.resolveProjectContext(t.Context(), other.ProjectID, other.WorkspaceID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherService := appCore.sessionLaunchServiceForProjectContext(otherCtx)
+	if _, err := otherService.PlanLaunchSession(t.Context(), req); !errors.Is(err, session.ErrSessionNotFound) {
+		t.Fatalf("launch from another Project: %v, want ErrSessionNotFound", err)
+	}
+	if _, err := otherService.PrepareActiveRun(t.Context(), id, nil, ""); !errors.Is(err, session.ErrSessionNotFound) {
+		t.Fatalf("prepare active run from another Project: %v, want ErrSessionNotFound", err)
+	}
+	created, err := service.PlanLaunchSession(t.Context(), sessionlaunch.PlanRequest{
+		Mode: launch.ModeInteractive, Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	createdRecord, err := metadataStore.ResolvePersistedSession(t.Context(), created.Identity.ID.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Dir(createdRecord.SessionDir) != currentContainer {
+		t.Fatalf("new Session directory = %q, want a child of %q", createdRecord.SessionDir, currentContainer)
 	}
 }
 

@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"core/server/metadata"
 	worktree "core/server/worktreeservice"
+	"core/shared/protoapi"
 	taskimportpb "core/shared/protoapi/gen/kent/api/task_import"
 	"core/shared/serverapi"
 )
@@ -77,16 +79,25 @@ func resolveDestination(ctx context.Context, store *metadata.Store, request *tas
 		return "", invalidReference("import cwd must be absolute")
 	}
 	if request.Project != nil {
-		value, isPath := selectorPath(request.Cwd, *request.Project)
-		if !isPath {
-			project, err := store.GetProjectHomeSummary(ctx, value)
-			return project.ProjectID, err
+		value := strings.TrimSpace(*request.Project)
+		switch protoapi.ClassifyProjectSelector(value, func() bool {
+			_, err := os.Stat(filepath.Join(request.Cwd, value))
+			return err == nil
+		}) {
+		case protoapi.ProjectSelectorPrefix:
+			return store.ResolveProjectIDPrefix(ctx, value)
+		case protoapi.ProjectSelectorPath:
+			if !filepath.IsAbs(value) {
+				value = filepath.Join(request.Cwd, value)
+			}
+			binding, err := bindingAtAncestor(ctx, store, filepath.Clean(value))
+			if err != nil {
+				return "", err
+			}
+			return binding.ProjectID, nil
 		}
-		binding, err := bindingAtAncestor(ctx, store, value)
-		if err != nil {
-			return "", err
-		}
-		return binding.ProjectID, nil
+		project, err := store.GetProjectHomeSummary(ctx, value)
+		return project.ProjectID, err
 	}
 	binding, err := bindingAtAncestor(ctx, store, request.Cwd)
 	if err != nil {
@@ -105,11 +116,15 @@ func resolveSourceWorkspace(ctx context.Context, store *metadata.Store, request 
 		if err != nil {
 			return nil, err
 		}
-		if resolution.Kind == metadata.ProjectWorkspacePathUnregistered {
+		switch resolution.Kind {
+		case metadata.ProjectWorkspacePathUnregistered, metadata.ProjectWorkspacePathOtherProject:
 			return nil, serverapi.ErrWorkspaceNotRegistered
+		case metadata.ProjectWorkspacePathWorkspace, metadata.ProjectWorkspacePathWorktree:
+			id := resolution.Binding.WorkspaceID
+			return &id, nil
+		default:
+			return nil, fmt.Errorf("invalid Project Workspace path resolution kind %d", resolution.Kind)
 		}
-		id := resolution.Binding.WorkspaceID
-		return &id, nil
 	}
 	binding, err := store.ResolveProjectWorkspaceSelector(ctx, projectID, selector)
 	if err != nil {

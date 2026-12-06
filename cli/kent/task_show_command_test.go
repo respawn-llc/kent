@@ -8,10 +8,87 @@ import (
 
 	"core/internal/testharness/testsetup"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
+	workflowpb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
+
+func TestTaskShowFromWorkspaceSharedByProjects(t *testing.T) {
+	f := newWorktreeCommandFixture(t)
+	ctx := t.Context()
+	store := f.core.MetadataStore()
+	if _, err := store.AttachWorkspaceToProject(ctx, f.other.ProjectID, f.a.CanonicalRoot); err != nil {
+		t.Fatal(err)
+	}
+	workflow, err := f.core.WorkflowClient().CreateAndLinkWorkflowToProject(ctx, &workflowpb.CreateAndLinkProjectRequest{
+		ProjectId: f.a.ProjectID, Name: "Review", DefaultPolicy: workflowpb.ProjectLinkDefaultMode_WORKFLOW_PROJECT_LINK_DEFAULT_MODE_ALWAYS.Enum(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := f.core.WorkflowClient().CreateWorkflowTask(ctx, &taskpb.CreateRequest{
+		ProjectId: f.a.ProjectID, WorkflowId: &workflow.Workflow.Id, Title: "Review",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var edited, editErr bytes.Buffer
+	if code := taskEditSubcommand([]string{created.Task.Id, "--source-workspace", f.a.CanonicalRoot}, &edited, &editErr); code != 0 {
+		t.Fatalf("task edit with shared source workspace exited %d: %s", code, &editErr)
+	}
+	for _, ref := range []string{created.Task.Id, created.Task.ShortId} {
+		var out, stderr bytes.Buffer
+		if code := taskShowSubcommand([]string{ref, "--json"}, &out, &stderr); code != 0 {
+			t.Fatalf("task show %s exited %d: %s", ref, code, &stderr)
+		}
+		var detail taskShowOutput
+		if err := json.Unmarshal(out.Bytes(), &detail); err != nil || detail.Summary.ID != created.Task.Id {
+			t.Fatalf("task show %s returned %s (%v)", ref, &out, err)
+		}
+	}
+	var out, stderr bytes.Buffer
+	if code := taskListSubcommand(nil, &out, &stderr); code != 1 {
+		t.Fatalf("task list exited %d: %s", code, &stderr)
+	}
+	shortID := f.a.ProjectID[:8]
+	for _, want := range []string{f.a.ProjectName, f.other.ProjectName, shortID, f.other.ProjectID[:8], "--project"} {
+		if !bytes.Contains(stderr.Bytes(), []byte(want)) {
+			t.Fatalf("task list error omitted %q: %s", want, &stderr)
+		}
+	}
+	stderr.Reset()
+	if code := taskListSubcommand([]string{"--project", shortID}, &out, &stderr); code != 0 {
+		t.Fatalf("task list --project %s exited %d: %s", shortID, code, &stderr)
+	}
+	out.Reset()
+	stderr.Reset()
+	if code := projectSubcommand([]string{f.a.CanonicalRoot, "--project", shortID}, &out, &stderr); code != 0 || out.String() != f.a.ProjectID+"\n" {
+		t.Fatalf("project --project %s exited %d: output %q, diagnostics %s", shortID, code, &out, &stderr)
+	}
+	out.Reset()
+	stderr.Reset()
+	if code := projectSubcommand([]string{t.TempDir(), "--project", shortID}, &out, &stderr); code != 1 || out.Len() != 0 {
+		t.Fatalf("project with unattached path exited %d: output %q, diagnostics %s", code, &out, &stderr)
+	}
+}
+
+func TestTaskImportReportsProjectChoicesForSharedWorkspace(t *testing.T) {
+	f := newWorktreeCommandFixture(t)
+	if _, err := f.core.MetadataStore().AttachWorkspaceToProject(t.Context(), f.other.ProjectID, f.a.CanonicalRoot); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GH_TOKEN", "unused-before-project-resolution")
+	var out, stderr bytes.Buffer
+	if code := taskImportSubcommand([]string{"https://github.com/example/repo/issues/1"}, &out, &stderr); code != 1 {
+		t.Fatalf("task import exited %d: %s", code, &stderr)
+	}
+	for _, want := range []string{f.a.ProjectName, f.other.ProjectName, f.a.ProjectID[:8], f.other.ProjectID[:8], "--project"} {
+		if !bytes.Contains(stderr.Bytes(), []byte(want)) {
+			t.Fatalf("task import error omitted %q: %s", want, &stderr)
+		}
+	}
+}
 
 func taskShowFixture(t *testing.T) *taskpb.TaskDetail {
 	t.Helper()

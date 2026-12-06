@@ -21,10 +21,12 @@ export function TaskDetailCopyableValue({
 }>) {
   const { t } = useTranslation();
   const policy = taskDetailCopyValueNoticePolicy(kind);
+  const copyLabel = localize(policy.copyLabel, t);
   return (
     <CopyableValue
-      accessibleLabel={localize(policy.copyLabel, t)}
+      accessibleLabel={copyLabel}
       clipboardValue={clipboardValue}
+      tooltip={kind.kind === "transition_output" ? copyLabel : undefined}
       copySucceeded={{ id: policy.success.id, title: localize(policy.success, t) }}
       copyFailed={{ id: policy.failure.id, title: localize(policy.failure, t) }}
       {...(className === undefined ? {} : { className })}
