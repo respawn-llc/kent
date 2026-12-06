@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.MotionDurationScale
@@ -28,6 +27,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val graph = (application as KentApplication).graph
         val root = defaultComponentContext()
+        val probe = LanProbe(this, graph.client)
         val layouts = WindowInfoTracker.getOrCreate(this).windowLayoutInfo(this)
         setContent {
             val layout by layouts.collectAsState(null)
@@ -46,7 +46,7 @@ class MainActivity : ComponentActivity() {
                     insets.getLeft(this, direction).toDp().value, insets.getTop(this).toDp().value,
                     insets.getRight(this, direction).toDp().value, insets.getBottom(this).toDp().value,
                     division, reducedMotion = scale?.scaleFactor == 0f,
-                ))
+                ), probe)
             }
         }
     }

@@ -32,6 +32,7 @@ import sh.kent.mobile.navigation.Content
 import sh.kent.mobile.navigation.WindowFacts
 import sh.kent.mobile.settings.SettingsScreen
 import sh.kent.mobile.ui.KentTextButton
+import sh.kent.mobile.domain.ConnectionProbe
 
 private data class AppearanceSnapshot(val read: PreferenceRead, val effective: Appearance)
 internal data class PlatformAppearance(val use24Hour: Boolean, val deviceColors: ColorScheme?)
@@ -40,10 +41,10 @@ internal data class PlatformAppearance(val use24Hour: Boolean, val deviceColors:
 internal expect fun platformAppearance(dark: Boolean): PlatformAppearance
 
 @Composable
-fun App(graph: AppGraph, context: ComponentContext, facts: WindowFacts) {
+fun App(graph: AppGraph, context: ComponentContext, facts: WindowFacts, probe: ConnectionProbe = graph.client) {
     val navigator = remember(context) {
         AdaptiveNavigator(context, Destination.Kent, Destination.serializer(), Destination::paneEligible) { route, child ->
-            route.create(child, graph)
+            route.create(child, graph, probe)
         }
     }
     var attempt by remember(graph) { mutableIntStateOf(0) }
@@ -79,7 +80,7 @@ fun App(graph: AppGraph, context: ComponentContext, facts: WindowFacts) {
                             is DestinationChild.Kent -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Kent") }
                             is DestinationChild.Settings -> androidx.compose.foundation.layout.Column {
                                 KentTextButton("Back", navigator::goBack)
-                                SettingsScreen(child.container)
+                                SettingsScreen(child.container, graph.debug)
                             }
                         }
                     }

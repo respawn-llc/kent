@@ -25,9 +25,14 @@ import sh.kent.mobile.ui.DestinationError
 import sh.kent.mobile.ui.DestinationProgress
 import sh.kent.mobile.ui.LocalAppearance
 import sh.kent.mobile.ui.PreferenceRead
+import sh.kent.mobile.ui.KentButton
+import sh.kent.mobile.ui.KentField
+import sh.kent.mobile.domain.Endpoint
+import sh.kent.mobile.domain.ProbeFailure
+import sh.kent.mobile.domain.TransportSecurity
 
 @Composable
-fun SettingsScreen(container: SettingsContainer) {
+fun SettingsScreen(container: SettingsContainer, debug: Boolean) {
     val state by container.store.subscribe()
     val projection = LocalAppearance.current
     val read = projection.read
@@ -50,7 +55,42 @@ fun SettingsScreen(container: SettingsContainer) {
             Text("Settings", style = MaterialTheme.typography.displayLarge)
             Text("Appearance", style = MaterialTheme.typography.displayMedium)
             AppearanceControls(read.appearance, projection.supportsDeviceColors, container)
+            (state as? SettingsState.Content)?.let { ServerControls(it, debug, container) }
         }
+    }
+}
+
+@Composable
+private fun ServerControls(state: SettingsState.Content, debug: Boolean, container: SettingsContainer) {
+    val enabled = state.button != TestButton.Running
+    val invalid = state.button == TestButton.Invalid
+    Text("Server", style = MaterialTheme.typography.displayMedium)
+    KentField("Host or IP address", state.host, enabled, if (invalid && !Endpoint.acceptsHost(state.host)) "Enter a host or IP address" else null) {
+        container.store.intent(SettingsIntent.Host(it))
+    }
+    KentField("Port", state.port, enabled, if (invalid && Endpoint.portNumber(state.port) == null) "Enter a port from 1 to 65535" else null) {
+        container.store.intent(SettingsIntent.Port(it))
+    }
+    if (debug) {
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            TransportSecurity.entries.forEach { mode ->
+                FilterChip(state.security == mode, { container.store.intent(SettingsIntent.Security(mode)) }, { Text(mode.name) }, enabled = enabled)
+            }
+        }
+    }
+    KentButton("Test connection", loading = !enabled) { container.store.intent(SettingsIntent.Test) }
+    (state.button as? TestButton.Finished)?.let {
+        val (identity, failure) = it.outcome
+        val feedback = when (failure) {
+            null -> "Compatible server · ${requireNotNull(identity).version}"
+            is ProbeFailure.VersionMismatch -> "Server requires protocol ${failure.required}"
+            ProbeFailure.LocalAccessDenied -> "Local network access was denied"
+            is ProbeFailure.InvalidResponse -> "Invalid handshake response"
+            is ProbeFailure.Server -> "Server returned ${failure.code}"
+            ProbeFailure.EncryptionRequired -> "Encryption is required"
+            else -> "Couldn’t reach this server"
+        }
+        Text(feedback)
     }
 }
 
