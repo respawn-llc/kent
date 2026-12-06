@@ -12,8 +12,9 @@ import io.ktor.websocket.readBytes
 import kent.api.connection.HandshakeRequest
 import kent.api.shared.Call
 import kent.api.shared.Envelope
-import kotlinx.coroutines.CancellationException
 import pro.respawn.apiresult.ApiResult
+import pro.respawn.apiresult.flatMap
+import pro.respawn.apiresult.mapError
 import sh.kent.mobile.domain.ConnectionProbe
 import sh.kent.mobile.domain.Endpoint
 import sh.kent.mobile.domain.PeerIdentity
@@ -26,8 +27,8 @@ class KentClient(private val debug: Boolean) : ConnectionProbe {
     private val client = HttpClient { install(WebSockets) }
 
     override suspend fun test(endpoint: Endpoint): ApiResult<PeerIdentity> {
-        if (!debug && endpoint.security == TransportSecurity.Unencrypted) return ApiResult.Error(ProbeFailure.EncryptionRequired)
-        return try {
+        if (!debug && endpoint.security == TransportSecurity.Unencrypted) return ApiResult.Error(ProbeFailure.EncryptionRequired())
+        return ApiResult {
             var outcome: ApiResult<PeerIdentity>? = null
             client.webSocket(request = {
                 url {
@@ -38,11 +39,7 @@ class KentClient(private val debug: Boolean) : ConnectionProbe {
                 }
             }) { outcome = handshake(this) }
             checkNotNull(outcome)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            ApiResult.Error(ProbeFailure.Unreachable(e))
-        }
+        }.mapError { ProbeFailure.Unreachable(it) }.flatMap { it }
     }
 }
 
@@ -53,7 +50,7 @@ suspend fun handshake(session: WebSocketSession): ApiResult<PeerIdentity> {
     session.send(Frame.Binary(true, Envelope.ADAPTER.encode(Envelope(call = call))))
     val frame = session.incoming.receive()
     if (frame !is Frame.Binary) return ApiResult.Error(ProbeFailure.InvalidResponse())
-    return try {
+    return ApiResult {
         val result = requireNotNull(Envelope.ADAPTER.decode(frame.readBytes()).result)
         require(result.correlation == correlation && result.operation == HandshakeOperation.name)
         val payload = requireNotNull(result.payload)
@@ -77,9 +74,5 @@ suspend fun handshake(session: WebSocketSession): ApiResult<PeerIdentity> {
                 }
             }
         }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        ApiResult.Error(ProbeFailure.InvalidResponse(e))
-    }
+    }.mapError { ProbeFailure.InvalidResponse(it) }.flatMap { it }
 }

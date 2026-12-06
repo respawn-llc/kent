@@ -25,10 +25,10 @@ class Endpoint private constructor(val host: String, val port: Int, val security
     companion object {
         fun acceptsHost(host: String): Boolean = host.isValidHost()
         fun portNumber(port: String): Int? = port.takeIf { text -> text.all { it in '0'..'9' } }
-            ?.toIntOrNull()?.takeIf { it in 1..65_535 }
+            ?.toIntOrNull()
+            ?.takeIf { it in 1..65_535 }
 
-        fun parse(host: String, port: String, security: TransportSecurity): Endpoint? =
-            portNumber(port)?.takeIf { acceptsHost(host) }
-                ?.let { Endpoint(host, it, security) }
+        fun parse(host: String, port: String, security: TransportSecurity): Endpoint? = portNumber(port)?.takeIf { acceptsHost(host) }
+            ?.let { Endpoint(host, it, security) }
     }
 }

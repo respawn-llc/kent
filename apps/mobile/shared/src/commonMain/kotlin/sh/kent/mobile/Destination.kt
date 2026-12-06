@@ -2,13 +2,15 @@ package sh.kent.mobile
 
 import com.arkivanov.decompose.ComponentContext
 import kotlinx.serialization.Serializable
+import sh.kent.mobile.domain.ConnectionProbe
 import sh.kent.mobile.navigation.NavigationComponent
 import sh.kent.mobile.settings.SettingsContainer
-import sh.kent.mobile.domain.ConnectionProbe
 
 @Serializable
 internal enum class Destination(val paneEligible: Boolean) {
-    Kent(false), Settings(true);
+    Kent(false),
+    Settings(true),
+    ;
 
     fun create(context: ComponentContext, graph: AppGraph, probe: ConnectionProbe): DestinationChild {
         val entry = NavigationComponent(context)

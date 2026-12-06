@@ -4,8 +4,11 @@ diff --git a/apps/mobile/shared/src/commonMain/kotlin/sh/kent/mobile/Destination
 @@ -10,7 +10,7 @@
  @Serializable
  internal enum class Destination(val paneEligible: Boolean) {
--    Kent(false), Settings(true);
-+    Kent(false), Settings(true), SettingsB(true), Full(false);
+     Kent(false),
+     Settings(true),
++    SettingsB(true),
++    Full(false),
+     ;
  
      fun create(context: ComponentContext, graph: AppGraph, probe: ConnectionProbe): DestinationChild {
          val entry = NavigationComponent(context)

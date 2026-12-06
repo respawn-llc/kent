@@ -4,6 +4,7 @@ import dev.zacsweers.metro.Assisted
 import dev.zacsweers.metro.AssistedFactory
 import dev.zacsweers.metro.AssistedInject
 import kotlinx.coroutines.CoroutineScope
+import pro.respawn.apiresult.ApiResult
 import pro.respawn.flowmvi.api.Container
 import pro.respawn.flowmvi.api.MVIIntent
 import pro.respawn.flowmvi.api.MVIState
@@ -16,9 +17,8 @@ import sh.kent.mobile.domain.Brightness
 import sh.kent.mobile.domain.ClockFormat
 import sh.kent.mobile.domain.ConnectionProbe
 import sh.kent.mobile.domain.Endpoint
-import sh.kent.mobile.domain.TransportSecurity
 import sh.kent.mobile.domain.PeerIdentity
-import pro.respawn.apiresult.ApiResult
+import sh.kent.mobile.domain.TransportSecurity
 
 sealed interface TestButton {
     data object Idle : TestButton
@@ -45,9 +45,10 @@ sealed interface SettingsIntent : MVIIntent {
     data class Theme(val value: Brightness) : SettingsIntent
     data class Clock(val value: ClockFormat) : SettingsIntent
     data class DeviceColors(val enabled: Boolean) : SettingsIntent
-    data class Host(val text: String) : SettingsIntent
-    data class Port(val text: String) : SettingsIntent
-    data class Security(val value: TransportSecurity) : SettingsIntent
+    sealed interface Edit : SettingsIntent
+    data class Host(val text: String) : Edit
+    data class Port(val text: String) : Edit
+    data class Security(val value: TransportSecurity) : Edit
     data object Test : SettingsIntent
 }
 
@@ -77,13 +78,12 @@ class SettingsContainer(
                 is SettingsIntent.Theme -> preferences.update { it.copy(brightness = intent.value) }
                 is SettingsIntent.Clock -> preferences.update { it.copy(clock = intent.value) }
                 is SettingsIntent.DeviceColors -> preferences.update { it.copy(deviceColors = intent.enabled) }
-                is SettingsIntent.Host, is SettingsIntent.Port, is SettingsIntent.Security -> updateState {
+                is SettingsIntent.Edit -> updateState {
                     if (this !is SettingsState.Content || button == TestButton.Running) return@updateState this
                     when (intent) {
                         is SettingsIntent.Host -> copy(host = intent.text, button = TestButton.Idle)
                         is SettingsIntent.Port -> copy(port = intent.text, button = TestButton.Idle)
                         is SettingsIntent.Security -> copy(security = intent.value, button = TestButton.Idle)
-                        else -> this
                     }
                 }
                 SettingsIntent.Test -> {

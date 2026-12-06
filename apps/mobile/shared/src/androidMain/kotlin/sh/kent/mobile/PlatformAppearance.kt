@@ -30,6 +30,8 @@ internal actual fun platformAppearance(dark: Boolean): PlatformAppearance {
     }
     val colors = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-    } else null
+    } else {
+        null
+    }
     return PlatformAppearance(use24Hour, colors)
 }

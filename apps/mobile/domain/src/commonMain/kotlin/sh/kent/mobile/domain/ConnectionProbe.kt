@@ -9,8 +9,8 @@ sealed class ProbeFailure : Exception() {
     data class Unreachable(override val cause: Exception) : ProbeFailure()
     data class InvalidResponse(override val cause: Exception? = null) : ProbeFailure()
     data class Server(val code: String, val payload: ByteArray) : ProbeFailure()
-    data object LocalAccessDenied : ProbeFailure()
-    data object EncryptionRequired : ProbeFailure()
+    class LocalAccessDenied : ProbeFailure()
+    class EncryptionRequired : ProbeFailure()
 }
 
 fun interface ConnectionProbe {

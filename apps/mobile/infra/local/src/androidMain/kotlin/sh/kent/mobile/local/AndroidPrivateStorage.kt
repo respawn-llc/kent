@@ -17,15 +17,7 @@ import com.google.crypto.tink.TinkProtoKeysetFormat
 import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.aead.PredefinedAeadParameters
 import com.google.crypto.tink.integration.android.AndroidKeystoreKmsClient
-import java.io.File
-import java.io.InputStream
-import java.io.OutputStream
-import java.nio.file.Files
-import java.nio.file.NoSuchFileException
-import java.security.GeneralSecurityException
-import java.security.KeyStore
-import java.security.ProviderException
-import javax.crypto.KeyGenerator
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -35,38 +27,50 @@ import kotlinx.serialization.builtins.nullable
 import kotlinx.serialization.json.Json
 import sh.kent.mobile.domain.PrivateStore
 import sh.kent.mobile.domain.PrivateStores
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.nio.file.Files
+import java.nio.file.NoSuchFileException
+import java.security.GeneralSecurityException
+import java.security.KeyStore
+import java.security.ProviderException
+import javax.crypto.KeyGenerator
 
-actual fun privateStores(directory: String): PrivateStores = object : PrivateStores {
+actual fun privateStores(directory: String): PrivateStores = AndroidStores(directory)
+
+private class AndroidStores(private val directory: String, private val io: CoroutineDispatcher = Dispatchers.IO) : PrivateStores {
     private val stores = mutableMapOf<String, Lazy<DataStore<String?>>>()
 
     override fun <T : Any> open(serializer: KSerializer<T>): PrivateStore<T> = synchronized(stores) {
         val name = "kent-private-${serializer.storeName()}"
         val data = stores.getOrPut(name) { lazy { privateData(File(directory), name, serializer) } }
         object : PrivateStore<T> {
-            override suspend fun read(): T? = withContext(Dispatchers.IO) {
+            override suspend fun read(): T? = withContext(io) {
                 data.value.data.first()?.let { Json.decodeFromString(serializer, it) }
             }
             override suspend fun replace(value: T) {
-                withContext(Dispatchers.IO) { data.value.updateData { Json.encodeToString(serializer, value) } }
+                withContext(io) { data.value.updateData { Json.encodeToString(serializer, value) } }
             }
             override suspend fun remove() {
-                withContext(Dispatchers.IO) { data.value.updateData { null } }
+                withContext(io) { data.value.updateData { null } }
             }
         }
     }
 }
 
 private fun <T : Any> privateData(dir: File, name: String, serializer: KSerializer<T>): DataStore<String?> {
-        val associated = name.encodeToByteArray()
-        val encrypted = AeadSerializer(payloadAead(dir, name, associated), JsonPayload(serializer), associated)
-        return DataStoreFactory.create(
-            serializer = encrypted,
-            corruptionHandler = ReplaceFileCorruptionHandler {
-                Log.w("Kent", "Encrypted payload failed integrity or decoding checks; restoring encrypted defaults")
-                null
-            },
-            produceFile = { File(dir, "$name.bin") },
-        )
+    val associated = name.encodeToByteArray()
+    val encrypted = AeadSerializer(payloadAead(dir, name, associated), JsonPayload(serializer), associated)
+    return DataStoreFactory.create(
+        serializer = encrypted,
+        corruptionHandler = ReplaceFileCorruptionHandler {
+            Log.w("Kent", "Encrypted payload failed integrity or decoding checks; restoring encrypted defaults")
+            null
+        },
+        produceFile = { File(dir, "$name.bin") },
+    )
 }
 
 private class JsonPayload<T : Any>(serializer: KSerializer<T>) : Serializer<String?> {
@@ -113,7 +117,7 @@ private fun payloadAead(dir: File, name: String, aad: ByteArray): Aead {
             try {
                 output.write(bytes)
                 atomic.finishWrite(output)
-            } catch (e: Exception) {
+            } catch (e: IOException) {
                 atomic.failWrite(output)
                 throw e
             }
