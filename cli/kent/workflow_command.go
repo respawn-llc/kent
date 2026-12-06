@@ -1486,16 +1486,6 @@ func resolveProjectRef(ctx context.Context, cfg config.Connection, remote apicon
 	return protoapi.ResolveProjectSelector(trimmed,
 		func() bool { return pathExists(trimmed) },
 		resolveIdentity, resolveIdentity, resolvePath,
-		func() (*string, error) {
-			id, err := resolvePath()
-			if errors.Is(err, serverapi.ErrWorkspaceNotRegistered) {
-				return nil, nil
-			}
-			if err != nil {
-				return nil, err
-			}
-			return &id, nil
-		},
 	)
 }
 

@@ -17,7 +17,6 @@ func TestProjectSelectorReturnsKeyLookupErrorsWithoutSelectingAPath(t *testing.T
 				selectWorkspace,
 				func() (string, error) { return "", lookupErr },
 				selectWorkspace,
-				func() (*string, error) { id := workspaceProject; return &id, nil },
 			)
 			if id != "" || !errors.Is(err, lookupErr) {
 				t.Fatalf("resolved to %q with error %v, want %v", id, err, lookupErr)

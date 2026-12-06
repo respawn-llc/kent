@@ -86,7 +86,7 @@ func TestDestinationUsesBareUppercaseWorkspacePathWhenProjectKeyIsAbsent(t *test
 	}
 }
 
-func TestMissingProjectKeyDoesNotSelectAnAncestorOfABarePath(t *testing.T) {
+func TestMissingProjectKeyUsesTheEnclosingWorkspaceOfAnExistingBarePath(t *testing.T) {
 	store := testsetup.OpenStore(t, t.TempDir())
 	cwd := t.TempDir()
 	const name = "CHECKOUT"
@@ -97,17 +97,13 @@ func TestMissingProjectKeyDoesNotSelectAnAncestorOfABarePath(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(cwd, name), 0700); err != nil {
 		t.Fatal(err)
 	}
-	request := &taskimportpb.Request{Cwd: cwd, Project: proto.String(name)}
-	_, err = resolveDestination(t.Context(), store, request)
-	var missing serverapi.ProjectKeyNotFoundError
-	if !errors.As(err, &missing) || missing.ProjectKey != name {
-		t.Fatalf("bare selector returned %v, want missing Project key %q", err, name)
-	}
-
-	request.Project = proto.String("." + string(filepath.Separator) + name)
-	destination, err := resolveDestination(t.Context(), store, request)
-	if err != nil || destination != binding.ProjectID {
-		t.Fatalf("explicit Workspace path resolved to %q with error %v, want %q", destination, err, binding.ProjectID)
+	for _, selector := range []string{name, "." + string(filepath.Separator) + name} {
+		destination, err := resolveDestination(t.Context(), store, &taskimportpb.Request{
+			Cwd: cwd, Project: proto.String(selector),
+		})
+		if err != nil || destination != binding.ProjectID {
+			t.Fatalf("Workspace path %q resolved to %q with error %v, want %q", selector, destination, err, binding.ProjectID)
+		}
 	}
 }
 

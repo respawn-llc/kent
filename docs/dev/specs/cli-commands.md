@@ -517,6 +517,7 @@
 - Import must accept explicit Project, Workflow, source Workspace, and `--repo owner/repo` selection without hardcoded repository-to-Project mappings.
 - Source repository selection must prefer the supplied issue URL or explicit repository, then the current directory's GitHub remote, then the linked Project's Main Workspace GitHub remote. An explicit URL must identify its own source repository. A conflicting explicit repository must be rejected.
 - Destination Project selection must use explicit `--project` or the current directory's Workspace links. When that Workspace belongs to several Projects, import must require explicit Project selection. Import must not infer another destination Project by searching other Workspaces' Git remotes.
+- `--project <project>` must accept a Project Key, a canonical Project ID, or a Workspace path. A matching Key takes precedence over a bare path with the same name. When no Key matches and the bare path exists, import resolves it through its enclosing Workspace, just as it does for an explicit path such as `./tools`.
 - When several distinct GitHub repositories are possible, import must require `--repo` or an issue URL. Repository and Project inference must be server-owned.
 - Import must use the existing Task creation rules for destination Project and Workflow selection.
 - Import must read GitHub without modifying GitHub issues.

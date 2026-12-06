@@ -49,25 +49,14 @@ func resolveRepository(ctx context.Context, store *metadata.Store, git *worktree
 	return parseRepository(candidates[0].Owner + "/" + candidates[0].Name)
 }
 
-func projectAtWorkspacePath(ctx context.Context, store *metadata.Store, path string) (*string, error) {
-	_, binding, err := store.ResolveWorkspacePath(ctx, path)
-	if err != nil {
-		return nil, err
-	}
-	if binding == nil {
-		return nil, nil
-	}
-	return &binding.ProjectID, nil
-}
-
 func projectAtAncestor(ctx context.Context, store *metadata.Store, path string) (string, error) {
 	for {
-		id, err := projectAtWorkspacePath(ctx, store, path)
+		_, binding, err := store.ResolveWorkspacePath(ctx, path)
 		if err != nil {
 			return "", err
 		}
-		if id != nil {
-			return *id, nil
+		if binding != nil {
+			return binding.ProjectID, nil
 		}
 		parent := filepath.Dir(path)
 		if parent == path {
@@ -110,7 +99,6 @@ func resolveDestination(ctx context.Context, store *metadata.Store, request *tas
 			},
 			func() (string, error) { return store.ResolveProjectKey(ctx, value) },
 			func() (string, error) { return projectAtAncestor(ctx, store, path) },
-			func() (*string, error) { return projectAtWorkspacePath(ctx, store, path) },
 		)
 	}
 	return projectAtAncestor(ctx, store, request.Cwd)

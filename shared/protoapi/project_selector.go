@@ -16,12 +16,11 @@ func IsProjectKey(selector string) bool {
 }
 
 // ResolveProjectSelector gives Project identity precedence over a bare path.
-// An absent key allows an existing path only through an exact Workspace lookup.
+// After a missing key, an existing path uses the command's normal Workspace lookup.
 func ResolveProjectSelector(
 	selector string,
 	pathExists func() bool,
 	resolveID, resolveKey, resolvePath func() (string, error),
-	lookupExactPath func() (*string, error),
 ) (string, error) {
 	if id, err := uuid.Parse(selector); err == nil && id.String() == selector {
 		return resolveID()
@@ -32,14 +31,11 @@ func ResolveProjectSelector(
 		if !errors.As(err, &missingKey) || !pathExists() {
 			return id, err
 		}
-		pathID, pathErr := lookupExactPath()
-		if pathErr != nil {
-			return "", pathErr
-		}
-		if pathID == nil {
+		pathID, pathErr := resolvePath()
+		if errors.Is(pathErr, serverapi.ErrWorkspaceNotRegistered) {
 			return id, err
 		}
-		return *pathID, nil
+		return pathID, pathErr
 	}
 	if selector == "." || selector == ".." || strings.ContainsRune(selector, '/') ||
 		strings.ContainsRune(selector, os.PathSeparator) || pathExists() {
