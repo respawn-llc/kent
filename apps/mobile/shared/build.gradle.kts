@@ -8,6 +8,7 @@ kotlin {
     targets.withType<org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget>().configureEach {
         binaries.framework {
             baseName = "KentShared"
+            export(projects.infra.navigation)
         }
     }
 
@@ -15,7 +16,7 @@ kotlin {
         api(projects.domain)
         implementation(libs.serialization.json)
         api(projects.feature.settings)
-        implementation(projects.infra.navigation)
+        api(projects.infra.navigation)
         implementation(projects.ui)
         implementation(projects.data.settings)
         api(libs.compose.runtime)

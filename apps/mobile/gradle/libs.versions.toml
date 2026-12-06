@@ -36,6 +36,8 @@ compose-material3 = { module = "org.jetbrains.compose.material3:material3", vers
 compose-runtime = { module = "org.jetbrains.compose.runtime:runtime", version.ref = "compose" }
 compose-resources = { module = "org.jetbrains.compose.components:components-resources", version.ref = "compose" }
 decompose = { module = "com.arkivanov.decompose:decompose", version.ref = "decompose" }
+navigation-compose = { module = "com.arkivanov.decompose:extensions-compose", version.ref = "decompose" }
+window = { module = "androidx.window:window", version = "1.5.1" }
 detekt-compose = { module = "ru.kode:detekt-rules-compose-detekt2", version.ref = "detekt-compose" }
 detekt-ktlint = { module = "dev.detekt:detekt-rules-ktlint-wrapper", version.ref = "detekt" }
 firebase-bom = { module = "com.google.firebase:firebase-bom", version.ref = "firebase" }

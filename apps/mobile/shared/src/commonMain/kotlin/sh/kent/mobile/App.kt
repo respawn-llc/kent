@@ -2,10 +2,7 @@ package sh.kent.mobile
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
@@ -23,6 +20,18 @@ import sh.kent.mobile.ui.AppearanceProjection
 import sh.kent.mobile.ui.LocalAppearance
 import sh.kent.mobile.ui.PreferenceRead
 import sh.kent.mobile.ui.KentTheme
+import com.arkivanov.decompose.ComponentContext
+import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.Alignment
+import androidx.compose.material3.Text
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationBar
+import sh.kent.mobile.navigation.AdaptiveNavigator
+import sh.kent.mobile.navigation.AdaptiveShell
+import sh.kent.mobile.navigation.Content
+import sh.kent.mobile.navigation.WindowFacts
+import sh.kent.mobile.settings.SettingsScreen
+import sh.kent.mobile.ui.KentTextButton
 
 private data class AppearanceSnapshot(val read: PreferenceRead, val effective: Appearance)
 internal data class PlatformAppearance(val use24Hour: Boolean, val deviceColors: ColorScheme?)
@@ -31,7 +40,12 @@ internal data class PlatformAppearance(val use24Hour: Boolean, val deviceColors:
 internal expect fun platformAppearance(dark: Boolean): PlatformAppearance
 
 @Composable
-fun App(graph: AppGraph) {
+fun App(graph: AppGraph, context: ComponentContext, facts: WindowFacts) {
+    val navigator = remember(context) {
+        AdaptiveNavigator(context, Destination.Kent, Destination.serializer(), Destination::paneEligible) { route, child ->
+            route.create(child, graph)
+        }
+    }
     var attempt by remember(graph) { mutableIntStateOf(0) }
     val snapshot by produceState(AppearanceSnapshot(PreferenceRead.Loading, Appearance()), graph, attempt) {
         value = value.copy(read = PreferenceRead.Loading)
@@ -53,7 +67,24 @@ fun App(graph: AppGraph) {
     val projection = AppearanceProjection(snapshot.read, dark, use24Hour, platform.deviceColors != null)
     CompositionLocalProvider(LocalAppearance provides projection) {
         KentTheme(dark, platform.deviceColors?.takeIf { appearance.deviceColors }) {
-            Surface(modifier = Modifier.fillMaxSize()) {}
+            Surface(modifier = Modifier.fillMaxSize()) {
+                AdaptiveShell(navigator, facts, navigation = { rail ->
+                    val controls: @Composable () -> Unit = {
+                        KentTextButton("Settings") { navigator.open(Destination.Settings) }
+                    }
+                    if (rail) NavigationRail { controls() } else NavigationBar { controls() }
+                }) { child ->
+                    child.entry.Content {
+                        when (child) {
+                            is DestinationChild.Kent -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Kent") }
+                            is DestinationChild.Settings -> androidx.compose.foundation.layout.Column {
+                                KentTextButton("Back", navigator::goBack)
+                                SettingsScreen(child.container)
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
