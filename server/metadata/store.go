@@ -318,7 +318,7 @@ func (s *Store) OpenRecordSnapshot(location session.RecordLocation) (session.Rec
 }
 
 func (s *Store) EnsureWorkspaceBinding(ctx context.Context, workspaceRoot string) (Binding, error) {
-	resolution, err := s.resolveWorkspaceBindingPath(ctx, workspaceRoot, unscopedWorkspacePath(workspaceOnly))
+	resolution, err := s.resolveWorkspaceBindingPath(ctx, workspaceRoot, s.lookupAnyWorkspace)
 	if err != nil {
 		return Binding{}, err
 	}
@@ -329,7 +329,7 @@ func (s *Store) EnsureWorkspaceBinding(ctx context.Context, workspaceRoot string
 }
 
 func (s *Store) ResolveWorkspacePath(ctx context.Context, workspaceRoot string) (string, *Binding, error) {
-	resolution, err := s.resolveWorkspaceBindingPath(ctx, workspaceRoot, unscopedWorkspacePath(workspaceOrWorktree))
+	resolution, err := s.resolveWorkspaceBindingPath(ctx, workspaceRoot, s.lookupAnyWorkspace, s.worktreePathLookup(nil))
 	if err != nil {
 		return "", nil, err
 	}
@@ -337,21 +337,6 @@ func (s *Store) ResolveWorkspacePath(ctx context.Context, workspaceRoot string) 
 		return resolution.CanonicalRoot, nil, nil
 	}
 	return resolution.CanonicalRoot, &resolution.Binding, nil
-}
-
-func (s *Store) resolveWorktreeRoot(ctx context.Context, canonicalRoot string) (ProjectWorkspacePathResolution, error) {
-	worktree, err := s.GetWorktreeRecordByCanonicalRoot(ctx, canonicalRoot)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ProjectWorkspacePathResolution{Kind: ProjectWorkspacePathUnregistered, CanonicalRoot: canonicalRoot}, nil
-	}
-	if err != nil {
-		return ProjectWorkspacePathResolution{}, err
-	}
-	binding, err := s.LookupWorkspaceBindingByID(ctx, worktree.WorkspaceID)
-	if err != nil {
-		return ProjectWorkspacePathResolution{}, fmt.Errorf("resolve Worktree owner: %w", err)
-	}
-	return ProjectWorkspacePathResolution{Kind: ProjectWorkspacePathWorktree, CanonicalRoot: canonicalRoot, Binding: binding}, nil
 }
 
 func (s *Store) LookupWorkspaceBindingByID(ctx context.Context, workspaceID string) (Binding, error) {
@@ -384,10 +369,10 @@ func (s *Store) lookupWorkspaceBindingRowByID(ctx context.Context, workspaceID s
 
 func (s *Store) ResolveProjectWorkspaceSelector(ctx context.Context, projectID string, selector serverapi.ProjectWorkspaceSelector) (Binding, error) {
 	trimmedProjectID := strings.TrimSpace(projectID)
-	if err := s.requireProject(ctx, trimmedProjectID); err != nil {
-		return Binding{}, err
-	}
 	if workspaceID := selector.WorkspaceIDValue(); workspaceID != nil {
+		if err := s.requireProject(ctx, trimmedProjectID); err != nil {
+			return Binding{}, err
+		}
 		binding, err := s.LookupWorkspaceBindingByID(ctx, *workspaceID)
 		if err != nil {
 			return Binding{}, err
@@ -397,7 +382,7 @@ func (s *Store) ResolveProjectWorkspaceSelector(ctx context.Context, projectID s
 		}
 		return binding, nil
 	}
-	resolution, err := s.resolveWorkspaceBindingPath(ctx, *selector.WorkspaceRootValue(), scopedWorkspacePath{projectID: trimmedProjectID, mode: projectWorkspaceOnly})
+	resolution, err := s.resolveWorkspaceBindingPath(ctx, *selector.WorkspaceRootValue(), s.projectWorkspaceLookup(trimmedProjectID))
 	if err != nil {
 		return Binding{}, err
 	}
@@ -420,8 +405,6 @@ func (s *Store) requireProject(ctx context.Context, projectID string) error {
 	return nil
 }
 
-// On a lookup miss, identities contains the canonical root followed by any
-// alternate identity eligible for a missing path.
 func (s *Store) lookupProjectWorkspaceForIdentities(ctx context.Context, projectID string, identities []string) (Binding, error) {
 	for _, root := range identities {
 		binding, err := s.lookupProjectWorkspaceBinding(ctx, projectID, root)
