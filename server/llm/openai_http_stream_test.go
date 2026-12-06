@@ -1185,13 +1185,17 @@ func TestGenerateMapsTopLevelErrorEventOverloadCode(t *testing.T) {
 	}
 }
 
-func TestGenerateRejectsOverloadCodeOnNonErrorEventWithMalformedErrorField(t *testing.T) {
+func TestGenerateRejectsMalformedResponsesStreamErrorEvidence(t *testing.T) {
 	for _, test := range []struct {
 		name  string
 		event string
 	}{
 		{name: "response.created", event: `{"type":"response.created","error":true,"code":"server_is_overloaded"}`},
 		{name: "error event", event: `{"type":"error","error":true,"code":"server_is_overloaded"}`},
+		{
+			name:  "response failed with malformed incomplete details",
+			event: `{"type":"response.failed","sequence_number":1,"response":{"id":"resp_1","created_at":1,"error":{"code":"server_is_overloaded","message":"capacity unavailable"},"incomplete_details":false}}`,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			transport := newOpenAIStreamTestTransport(t, test.event)

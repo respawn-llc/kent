@@ -6,7 +6,7 @@ import {
   type TranscriptProvisionalItem,
   type TranscriptRenderItem,
 } from "./renderSlots";
-import { mergeRows, residentRows } from "./segments";
+import { residentRows } from "./segments";
 import type { CommittedRow, Hydration, ResidentSegments, TranscriptLiveFact } from "./types";
 
 type Reasoning = Hydration["ActiveReasoningTraces"][number];
@@ -149,21 +149,17 @@ function orderProviderItems(
 export function present(
   {
     segments,
-    pool,
     provisional,
-    showLiveRows,
     showLiveActivity,
   }: Readonly<{
     segments: ResidentSegments;
-    pool: readonly CommittedRow[];
     provisional: readonly TranscriptProvisionalItem[];
-    showLiveRows: boolean;
     showLiveActivity: boolean;
   }>,
   previous: readonly TranscriptRenderItem[],
   admitted: readonly CommittedRow[] = [],
 ): Readonly<{ items: readonly TranscriptRenderItem[]; provisional: readonly TranscriptProvisionalItem[] }> {
-  const rows = showLiveRows ? mergeRows(residentRows(segments), pool) : residentRows(segments);
+  const rows = residentRows(segments);
   const priorKeys = new Map(
     previous.flatMap((item) => ("row" in item ? [[locatorKey(item.row), item.key]] : [])),
   );
@@ -171,7 +167,7 @@ export function present(
   const promotions = new Map<string, string>();
   const committedCorrelations = new Set<string>();
   const represented = new Set<string>();
-  for (const row of [...rows, ...pool, ...admitted]) {
+  for (const row of [...rows, ...admitted]) {
     const key = committedCorrelation(row);
     if (key === null) continue;
     represented.add(key);

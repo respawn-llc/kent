@@ -15,10 +15,10 @@ const maximumRetryDelay = time.Duration(1<<63 - 1)
 
 func retryNotBeforeFromHTTPHeaders(headers http.Header, acceptMilliseconds bool) *time.Time {
 	if acceptMilliseconds {
-		if notBefore := parseRetryAfterMilliseconds(headers.Get("Retry-After-Ms")); notBefore != nil {
-			return notBefore
-		}
-		return parseOpenAIRetryAfter(headers.Get("Retry-After"))
+		return latestRetryNotBefore(
+			parseRetryAfterMilliseconds(headers.Get("Retry-After-Ms")),
+			parseOpenAIRetryAfter(headers.Get("Retry-After")),
+		)
 	}
 	return parseRetryAfter(headers.Get("Retry-After"))
 }

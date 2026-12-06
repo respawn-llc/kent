@@ -457,6 +457,7 @@ Idle-resume reminder behavior is defined in [Idle Resume Reminder](idle-resume-r
 - Kent must wait 20 seconds before the first retry and double the scheduled delay for each subsequent overload up to five minutes. When the provider specifies a longer minimum wait, Kent must honor it without extending the retry window.
 - Kent must not start an overload retry at or after 30 minutes from the first confirmed overload. An in-flight attempt must keep its normal request timeout.
 - When Kent starts waiting to retry an overloaded provider, Terminal and Desktop chat must show one informational transcript notice explaining that the provider is overloaded and Kent is retrying. The notice stays in history. Subsequent retries in the same polling episode must not add notices. The ordinary activity display and Stop behavior must not change.
+- If Kent cannot commit the overload notice, it must surface the persistence error and stop the Step before retrying the provider.
 - Ordinary Stop must interrupt the work as usual, including while it waits for an overload retry. A successful attempt must continue the work without reporting an overload error.
 - If the retry window prevents another attempt and the provider still reports overload, Kent must report the provider error through its ordinary failure presentation. If an attempt fails with a different error, Kent must exit overload polling and apply that error's ordinary handling.
 

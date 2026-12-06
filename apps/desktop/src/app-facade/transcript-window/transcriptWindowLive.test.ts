@@ -338,11 +338,12 @@ describe("transcript live membership and compaction", () => {
         committed_at_unix_ms: null,
       },
     } as const;
+    const newer = visit(window, "newer");
     window.dispatch({ kind: "committed-row", row: promoted });
     expect(window.snapshot.items).toEqual(historical);
     window.dispatch({
       kind: "page-success",
-      request: visit(window, "newer"),
+      request: newer,
       page: page([row(30), row(40)], 300),
     });
     expect(sequences(window)).toEqual([10, 20, 30, 40, 50]);
@@ -350,7 +351,7 @@ describe("transcript live membership and compaction", () => {
     const overlap = window.snapshot.items.find(
       (item) => "row" in item && item.row.Locator.event_sequence === 40,
     );
-    expect(overlap && "row" in overlap && overlap.row).toBe(live);
+    expect(overlap && "row" in overlap && overlap.row).toEqual(live);
   });
 
   it("shows committed rows at the live end during compaction without replay after exit", () => {
@@ -406,6 +407,38 @@ describe("transcript live membership and compaction", () => {
       kind: "assistant",
       state: "committed",
       value: committed.Assistant,
+    });
+  });
+
+  it("keeps live activity hidden from page-only views while showing committed rows", () => {
+    const window = new TranscriptWindow();
+    const initial = hydration([row(30)], 0, compacting, activeCompaction);
+    window.dispatch({
+      kind: "initial-hydration",
+      hydration: {
+        ...initial,
+        ActiveAssistants: [
+          {
+            StepID: "step",
+            StreamID: "stream",
+            Phase: "commentary",
+            Text: "Draft",
+            SourceState: "streaming",
+          },
+        ],
+      },
+    });
+    expect(window.snapshot.showsLive).toBe(true);
+
+    window.dispatch({ kind: "replace-window", page: page([row(40)], null) });
+
+    expect(window.snapshot.showsLive).toBe(false);
+    expect(window.snapshot.thinkingStatus).toBeNull();
+    expect(sequences(window)).toEqual([40]);
+    expect(window.snapshot.activeAssistants).toHaveLength(1);
+    expect(window.snapshot.activeAssistants[0]).toMatchObject({
+      kind: "assistant",
+      value: { Text: "Draft" },
     });
   });
 
@@ -507,7 +540,11 @@ describe("transcript live membership and compaction", () => {
     expect(window.dispatch(complete).effects).toEqual([]);
     expect(window.dispatch({ kind: "page-failure", request: retry.request, error }).kind).toBe("obsolete");
     window.dispatch({ kind: "runtime-activity", activity: idle });
-    window.dispatch({ kind: "page-success", request: visit(window, "newer"), page: page([row(60)], 300) });
+    window.dispatch({
+      kind: "page-success",
+      request: visit(window, "newer"),
+      page: page([row(40), row(50), row(60)], 300),
+    });
     expect(sequences(window)).toEqual([10, 20, 40, 50, 60]);
     expect(
       window
@@ -542,7 +579,7 @@ describe("transcript live membership and compaction", () => {
     const result = window.dispatch({
       kind: "page-success",
       request: visit(window, "newer"),
-      page: page([row(60)], 300),
+      page: page([row(40), row(50), row(60)], 300),
     });
     expect(result).toEqual({ kind: "accepted", effects: [] });
     expect(sequences(window)).toEqual([10, 20, 40, 50, 60]);

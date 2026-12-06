@@ -36,7 +36,7 @@ func (c *timedCompactionRetryClient) Compact(_ context.Context, request llm.Comp
 	if len(c.compactionRequests) == 1 {
 		return llm.CompactionResponse{}, &llm.ProviderAPIError{Code: llm.UnifiedErrorCodeProviderOverload}
 	}
-	return llm.CompactionResponse{}, nil
+	return remoteCompactionReplacement(1_000, 100, 200_000), nil
 }
 
 func TestCompactionRetryPollingSelection(t *testing.T) {
@@ -110,4 +110,103 @@ func TestCompactionRetryPollingSelection(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestRegularCompactionPathsSelectOverloadPolling(t *testing.T) {
+	for _, mode := range []string{"native", "local"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				client := &timedCompactionRetryClient{startedAt: time.Now()}
+				engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{
+					Model: "gpt-6-sol", CompactionMode: mode,
+				})
+				if err := engine.steerRuntime(steerMessagesWithPersistenceIntent(
+					steeringPriorityNormal,
+					steeringMessageEventDefault,
+					true,
+					[]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("history")}},
+				)); err != nil {
+					t.Fatalf("persist compaction input: %v", err)
+				}
+				stepID := runtimeTestStepID("selected-compaction")
+
+				err := runTestActiveStep(engine, stepID, func() error {
+					_, _, err := engine.compactNow(
+						context.Background(),
+						stepID,
+						compactionModeManual,
+						compactionInstructionsInput{},
+						true,
+					)
+					return err
+				})
+				requests := client.compactionRequests
+				inputs := client.compactionInputs
+				if mode == "local" {
+					requests = client.generationRequests
+					inputs = nil
+				}
+				if err != nil || len(requests) != 2 || requests[1] != 20*time.Second {
+					t.Fatalf("compaction request offsets=%v error=%v, want overload retry at 20s", requests, err)
+				}
+				if mode == "native" && !reflect.DeepEqual(inputs[0], inputs[1]) {
+					t.Fatal("native compaction poll changed the prepared request")
+				}
+			})
+		})
+	}
+}
+
+type overloadThenOrdinaryCompactionClient struct {
+	fakeCompactionClient
+	startedAt time.Time
+	requests  []time.Duration
+}
+
+func (c *overloadThenOrdinaryCompactionClient) Compact(_ context.Context, _ llm.CompactionRequest) (llm.CompactionResponse, error) {
+	c.requests = append(c.requests, time.Since(c.startedAt))
+	switch len(c.requests) {
+	case 1:
+		retryNotBefore := time.Now().Add(30*time.Minute - time.Second)
+		return llm.CompactionResponse{}, &llm.ProviderAPIError{
+			Code: llm.UnifiedErrorCodeProviderOverload, RetryNotBefore: &retryNotBefore,
+		}
+	case 2:
+		return llm.CompactionResponse{}, &llm.ProviderAPIError{Code: llm.UnifiedErrorCodeUnknown}
+	default:
+		return llm.CompactionResponse{}, nil
+	}
+}
+
+func TestCompactionOrdinaryRetryDispatchesAfterOverloadWindowExpires(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stepID := runtimeTestStepID("compaction-retry-cutoff")
+		client := &overloadThenOrdinaryCompactionClient{startedAt: time.Now()}
+		engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
+		input := llm.ItemsFromMessages([]llm.Message{{Role: llm.RoleAssistant, Content: textutil.Value("history")}})
+
+		err := runTestActiveStep(engine, stepID, func() error {
+			request, err := engine.compactionRequest(context.Background(), input, "summarize")
+			if err != nil {
+				return err
+			}
+			_, err = engine.compactWithRetry(
+				context.Background(),
+				stepID,
+				newObservedModelClient(client),
+				request,
+				modelRequestRetriesAllowed,
+			)
+			return err
+		})
+		want := []time.Duration{0, 30*time.Minute - time.Second, 30 * time.Minute}
+		if err != nil || len(client.requests) != len(want) {
+			t.Fatalf("compaction requests=%v error=%v, want recovery after ordinary retry", client.requests, err)
+		}
+		for index := range want {
+			if client.requests[index] != want[index] {
+				t.Fatalf("compaction request offsets=%v, want %v", client.requests, want)
+			}
+		}
+	})
 }

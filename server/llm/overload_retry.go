@@ -19,19 +19,29 @@ const (
 	OverloadRetryWait
 )
 
+type OverloadRetrySchedule struct {
+	Delay  time.Duration
+	Notice bool
+}
+
 type OverloadRetryPolicy struct {
 	windowStartedAt time.Time
 	started         bool
 	retries         uint
+	inEpisode       bool
 }
 
-func (p *OverloadRetryPolicy) Next(err error, now time.Time) (time.Duration, OverloadRetryDecision) {
+func (p *OverloadRetryPolicy) Next(err error, now time.Time) (OverloadRetrySchedule, OverloadRetryDecision) {
 	var providerErr *ProviderAPIError
 	if !errors.As(err, &providerErr) || providerErr.Code != UnifiedErrorCodeProviderOverload {
-		return 0, OverloadRetryNotApplicable
+		if p.inEpisode {
+			p.inEpisode = false
+			p.retries = 0
+		}
+		return OverloadRetrySchedule{}, OverloadRetryNotApplicable
 	}
 	if providerErr.RetryVeto {
-		return 0, OverloadRetryStop
+		return OverloadRetrySchedule{}, OverloadRetryStop
 	}
 	if !p.started {
 		p.windowStartedAt = now
@@ -41,7 +51,7 @@ func (p *OverloadRetryPolicy) Next(err error, now time.Time) (time.Duration, Ove
 	cutoff := p.windowStartedAt.Add(overloadRetryWindow)
 	remaining := cutoff.Sub(now)
 	if remaining <= 0 {
-		return 0, OverloadRetryStop
+		return OverloadRetrySchedule{}, OverloadRetryStop
 	}
 
 	delay := overloadRetryInitial
@@ -52,12 +62,14 @@ func (p *OverloadRetryPolicy) Next(err error, now time.Time) (time.Duration, Ove
 		delay = max(delay, providerErr.RetryNotBefore.Sub(now))
 	}
 	if delay <= 0 || delay >= remaining {
-		return 0, OverloadRetryStop
+		return OverloadRetrySchedule{}, OverloadRetryStop
 	}
 	p.retries++
-	return delay, OverloadRetryWait
+	notice := !p.inEpisode
+	p.inEpisode = true
+	return OverloadRetrySchedule{Delay: delay, Notice: notice}, OverloadRetryWait
 }
 
-func (p *OverloadRetryPolicy) CanDispatch(now time.Time) bool {
+func (p *OverloadRetryPolicy) CanDispatchOverloadRetry(now time.Time) bool {
 	return !p.started || now.Before(p.windowStartedAt.Add(overloadRetryWindow))
 }

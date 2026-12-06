@@ -423,13 +423,13 @@ func TestHTTPRetryAdviceUsesValidatedProviderMinimum(t *testing.T) {
 			wantDate:   true,
 		},
 		{
-			name:       "OpenAI milliseconds precede standard header",
+			name:       "OpenAI uses the later valid retry minimum",
 			providerID: "openai",
 			statusCode: http.StatusServiceUnavailable,
 			headers:    http.Header{"Retry-After-Ms": []string{"120000.5"}, "Retry-After": []string{"300.5"}},
 			body:       `{"error":{"code":"server_is_overloaded","message":"capacity unavailable"}}`,
 			wantCode:   UnifiedErrorCodeProviderOverload,
-			wantWait:   120*time.Second + 500*time.Microsecond,
+			wantWait:   300*time.Second + 500*time.Millisecond,
 		},
 		{
 			name:       "invalid milliseconds falls back to standard header",

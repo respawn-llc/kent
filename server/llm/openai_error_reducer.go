@@ -368,12 +368,12 @@ type responsesErrorPayload struct {
 }
 
 type responsesErrorEnvelope struct {
-	Type     string          `json:"type"`
-	Code     json.RawMessage `json:"code"`
-	Param    string          `json:"param"`
-	Message  string          `json:"message"`
-	Error    json.RawMessage `json:"error"`
-	Response json.RawMessage `json:"response"`
+	Type     string              `json:"type"`
+	Code     json.RawMessage     `json:"code"`
+	Param    string              `json:"param"`
+	Message  string              `json:"message"`
+	Error    responsesErrorField `json:"error"`
+	Response json.RawMessage     `json:"response"`
 }
 
 type responsesErrorObject struct {
@@ -383,13 +383,52 @@ type responsesErrorObject struct {
 	Message string          `json:"message"`
 }
 
+type responsesErrorField struct {
+	Kind   ProviderErrorFieldKind
+	Object *responsesErrorObject
+	Text   *string
+}
+
+func (f *responsesErrorField) UnmarshalJSON(data []byte) error {
+	data = bytes.TrimSpace(data)
+	if bytes.Equal(data, []byte("null")) {
+		f.Kind = ProviderErrorFieldKindNull
+		return nil
+	}
+	if len(data) == 0 {
+		f.Kind = ProviderErrorFieldKindMalformed
+		return nil
+	}
+	switch data[0] {
+	case '{':
+		var object responsesErrorObject
+		if err := json.Unmarshal(data, &object); err != nil {
+			f.Kind = ProviderErrorFieldKindMalformed
+			return nil
+		}
+		f.Kind = ProviderErrorFieldKindObject
+		f.Object = &object
+	case '"':
+		var text string
+		if err := json.Unmarshal(data, &text); err != nil {
+			f.Kind = ProviderErrorFieldKindMalformed
+			return nil
+		}
+		f.Kind = ProviderErrorFieldKindString
+		f.Text = &text
+	default:
+		f.Kind = ProviderErrorFieldKindMalformed
+	}
+	return nil
+}
+
 type responsesErrorIncompleteDetails struct {
 	Reason string `json:"reason"`
 }
 
 type responsesErrorResponse struct {
-	IncompleteDetails responsesErrorIncompleteDetails `json:"incomplete_details"`
-	Error             json.RawMessage                 `json:"error"`
+	IncompleteDetails json.RawMessage     `json:"incomplete_details"`
+	Error             responsesErrorField `json:"error"`
 }
 
 func decodeResponsesErrorPayload(data []byte) (responsesErrorPayload, bool) {
@@ -409,61 +448,52 @@ func decodeResponsesErrorPayload(data []byte) (responsesErrorPayload, bool) {
 		Message:   strings.TrimSpace(envelope.Message),
 		Origin:    ProviderErrorEnvelopeOriginTopLevel,
 	}
-	payload.ErrorFieldKind = responsesErrorField(envelope.Error)
-	if nested, ok := decodeResponsesErrorObject(envelope.Error, ProviderErrorEnvelopeOriginError); ok {
-		nested.EventType = eventType
-		nested.ErrorFieldKind = payload.ErrorFieldKind
-		payload = nested
+	payload.ErrorFieldKind = envelope.Error.Kind
+	if nested := envelope.Error.Object; nested != nil {
+		payload.Type = strings.TrimSpace(nested.Type)
+		payload.Code = decodeResponsesErrorCode(nested.Code)
+		payload.Param = strings.TrimSpace(nested.Param)
+		payload.Message = strings.TrimSpace(nested.Message)
+		payload.Origin = ProviderErrorEnvelopeOriginError
 	}
 	var response responsesErrorResponse
 	if len(envelope.Response) != 0 {
-		_ = json.Unmarshal(envelope.Response, &response)
+		if err := json.Unmarshal(envelope.Response, &response); err != nil {
+			payload.ErrorFieldKind = ProviderErrorFieldKindMalformed
+		}
 	}
-	if nested, ok := decodeResponsesErrorObject(response.Error, ProviderErrorEnvelopeOriginResponseError); ok {
-		nested.EventType = eventType
-		nested.ErrorFieldKind = payload.ErrorFieldKind
-		payload = nested
+	var incompleteDetails responsesErrorIncompleteDetails
+	incompleteDetailsData := bytes.TrimSpace(response.IncompleteDetails)
+	if len(incompleteDetailsData) > 0 && !bytes.Equal(incompleteDetailsData, []byte("null")) {
+		if err := json.Unmarshal(incompleteDetailsData, &incompleteDetails); err != nil {
+			payload.ErrorFieldKind = ProviderErrorFieldKindMalformed
+		}
+	}
+	if nested := response.Error.Object; nested != nil {
+		payload.Type = strings.TrimSpace(nested.Type)
+		payload.Code = decodeResponsesErrorCode(nested.Code)
+		payload.Param = strings.TrimSpace(nested.Param)
+		payload.Message = strings.TrimSpace(nested.Message)
+		payload.Origin = ProviderErrorEnvelopeOriginResponseError
 	}
 	if eventType == "response.incomplete" {
-		reason := strings.TrimSpace(response.IncompleteDetails.Reason)
+		reason := strings.TrimSpace(incompleteDetails.Reason)
 		if reason != "" {
 			payload = responsesErrorPayload{
 				EventType: eventType, Type: eventType,
 				Code:  &ProviderErrorCode{Kind: ProviderErrorCodeKindString, Text: reason},
 				Param: "response.incomplete_details.reason", Message: "response incomplete: " + reason,
-				Origin: ProviderErrorEnvelopeOriginIncomplete, ErrorFieldKind: payload.ErrorFieldKind,
+				Origin:         ProviderErrorEnvelopeOriginIncomplete,
+				ErrorFieldKind: payload.ErrorFieldKind,
 			}
 		}
 	}
-	if payload.Origin == ProviderErrorEnvelopeOriginTopLevel &&
-		payload.ErrorFieldKind == ProviderErrorFieldKindString {
-		var flatError string
-		if json.Unmarshal(envelope.Error, &flatError) == nil {
-			flatError = strings.TrimSpace(flatError)
-			payload.flatError = &flatError
-		}
+	if payload.Origin == ProviderErrorEnvelopeOriginTopLevel && envelope.Error.Text != nil {
+		flatError := strings.TrimSpace(*envelope.Error.Text)
+		payload.flatError = &flatError
 	}
 	if payload.Code == nil && payload.Message == "" && payload.Type == "" &&
 		payload.flatError == nil && payload.ErrorFieldKind != ProviderErrorFieldKindMalformed {
-		return responsesErrorPayload{}, false
-	}
-	return payload, true
-}
-
-func decodeResponsesErrorObject(raw json.RawMessage, origin ProviderErrorEnvelopeOrigin) (responsesErrorPayload, bool) {
-	if len(bytes.TrimSpace(raw)) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-		return responsesErrorPayload{}, false
-	}
-	var object responsesErrorObject
-	if err := json.Unmarshal(raw, &object); err != nil {
-		return responsesErrorPayload{}, false
-	}
-	payload := responsesErrorPayload{
-		Type: strings.TrimSpace(object.Type), Code: decodeResponsesErrorCode(object.Code),
-		Param: strings.TrimSpace(object.Param), Message: strings.TrimSpace(object.Message),
-		Origin: origin,
-	}
-	if payload.Code == nil && payload.Message == "" && payload.Type == "" {
 		return responsesErrorPayload{}, false
 	}
 	return payload, true
@@ -495,26 +525,6 @@ func responsesErrorCodeFromString(value string) *ProviderErrorCode {
 		return nil
 	}
 	return &ProviderErrorCode{Kind: ProviderErrorCodeKindString, Text: value}
-}
-
-func responsesErrorField(raw json.RawMessage) ProviderErrorFieldKind {
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return ProviderErrorFieldKindMissing
-	}
-	var value any
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return ProviderErrorFieldKindMalformed
-	}
-	switch value.(type) {
-	case nil:
-		return ProviderErrorFieldKindNull
-	case map[string]any:
-		return ProviderErrorFieldKindObject
-	case string:
-		return ProviderErrorFieldKindString
-	default:
-		return ProviderErrorFieldKindMalformed
-	}
 }
 
 func responsesErrorCodeText(code *ProviderErrorCode) string {

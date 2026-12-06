@@ -152,12 +152,8 @@ func (e *Engine) compactWithRetry(ctx context.Context, stepID string, client *ob
 	if retryPolicy.overloadRetriesAllowed() {
 		overloadPolicy = &llm.OverloadRetryPolicy{}
 	}
-	overloadNoticeEmitted := false
 	publishedProviderDiagnostics := make(map[llm.CodexTurnStateDiagnosticCategory]struct{}, 2)
 	for {
-		if overloadPolicy != nil && !overloadPolicy.CanDispatch(time.Now()) {
-			break
-		}
 		resp, err := client.compactObserved(ctx, observed, func() {
 			e.publishProviderTurnStateDiagnostics(stepID, observed.request.CodexDispatch, publishedProviderDiagnostics)
 		})
@@ -182,18 +178,20 @@ func (e *Engine) compactWithRetry(ctx context.Context, stepID string, client *ob
 			return llm.CompactionResponse{}, err
 		}
 		if overloadPolicy != nil {
-			if delay, decision := overloadPolicy.Next(err, time.Now()); decision != llm.OverloadRetryNotApplicable {
+			if retry, decision := overloadPolicy.Next(err, time.Now()); decision != llm.OverloadRetryNotApplicable {
 				if decision == llm.OverloadRetryStop {
 					break
 				}
-				if !overloadNoticeEmitted {
+				if retry.Notice {
 					if err := e.persistProviderOverloadNotice(stepID); err != nil {
 						return llm.CompactionResponse{}, err
 					}
-					overloadNoticeEmitted = true
 				}
-				if err := rpcwire.WaitForRetry(ctx, delay); err != nil {
+				if err := rpcwire.WaitForRetry(ctx, retry.Delay); err != nil {
 					return llm.CompactionResponse{}, err
+				}
+				if !overloadPolicy.CanDispatchOverloadRetry(time.Now()) {
+					break
 				}
 				continue
 			}

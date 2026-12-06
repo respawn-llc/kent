@@ -41,11 +41,7 @@ type GenerationRetryOptions struct {
 func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options GenerationRetryOptions) (Response, error) {
 	var lastErr error
 	ordinaryRetries := 0
-	overloadNoticeEmitted := false
 	for {
-		if options.OverloadRetryPolicy != nil && !options.OverloadRetryPolicy.CanDispatch(time.Now()) {
-			break
-		}
 		var emitted, reasoningEmitted bool
 		var done atomic.Bool
 		callbacks := options.Callbacks
@@ -123,18 +119,20 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 			return Response{}, err
 		}
 		if options.OverloadRetryPolicy != nil {
-			if delay, decision := options.OverloadRetryPolicy.Next(err, time.Now()); decision != OverloadRetryNotApplicable {
+			if retry, decision := options.OverloadRetryPolicy.Next(err, time.Now()); decision != OverloadRetryNotApplicable {
 				if decision == OverloadRetryStop {
 					break
 				}
-				if !overloadNoticeEmitted && options.OnOverloadRetryWait != nil {
+				if retry.Notice && options.OnOverloadRetryWait != nil {
 					if err := options.OnOverloadRetryWait(); err != nil {
 						return Response{}, err
 					}
-					overloadNoticeEmitted = true
 				}
-				if err := rpcwire.WaitForRetry(ctx, delay); err != nil {
+				if err := rpcwire.WaitForRetry(ctx, retry.Delay); err != nil {
 					return Response{}, err
+				}
+				if !options.OverloadRetryPolicy.CanDispatchOverloadRetry(time.Now()) {
+					break
 				}
 				continue
 			}

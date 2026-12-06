@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"core/server/llm"
+	"core/server/sessionstore"
 	"core/shared/textutil"
 )
 
@@ -124,21 +125,36 @@ func (c *timedOverloadRecoveryClient) Generate(ctx context.Context, request llm.
 func TestGenerateWithRetryPollsOverloadAfterInitialDelay(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := mustCreateFileTestSession(t)
-		client := &timedOverloadRecoveryClient{startedAt: time.Now(), overloadFailures: 1}
+		client := &timedOverloadRecoveryClient{startedAt: time.Now(), overloadFailures: 2}
 		engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
 
 		response, err := engine.SubmitUserMessage(context.Background(), "poll overload")
-		if err != nil {
+		if err != nil || response.Content == nil || *response.Content != "recovered" {
 			t.Fatalf("Agent Step: %v", err)
 		}
-		if len(client.requests) != 2 || client.requests[1] != 20*time.Second {
-			t.Fatalf("provider request offsets = %v, want [0s 20s]", client.requests)
+		want := []time.Duration{0, 20 * time.Second, 60 * time.Second}
+		if len(client.requests) != len(want) {
+			t.Fatalf("provider request offsets = %v, want %v", client.requests, want)
+		}
+		for index := range want {
+			if client.requests[index] != want[index] {
+				t.Fatalf("provider request offsets = %v, want %v", client.requests, want)
+			}
 		}
 		if !reflect.DeepEqual(client.preparedRequests[0], client.preparedRequests[1]) {
 			t.Fatal("overload poll changed the prepared request")
 		}
-		if response.Content == nil || *response.Content != "recovered" {
-			t.Fatalf("assistant response = %+v, want recovered output", response)
+		if !reflect.DeepEqual(client.preparedRequests[0], client.preparedRequests[2]) {
+			t.Fatal("second overload poll changed the prepared request")
+		}
+		notices := 0
+		for _, entry := range engine.ChatSnapshot().Entries {
+			if entry.ProviderOverload != nil {
+				notices++
+			}
+		}
+		if notices != 1 {
+			t.Fatalf("persisted overload notices = %d, want one for the polling episode", notices)
 		}
 	})
 }
@@ -214,6 +230,48 @@ func TestGenerateWithRetryStopsOnProviderRetryVeto(t *testing.T) {
 	})
 }
 
+type overloadThenOrdinarySuccessClient struct {
+	fakeClient
+	startedAt time.Time
+	requests  []time.Duration
+}
+
+func (c *overloadThenOrdinarySuccessClient) Generate(_ context.Context, _ llm.Request, _ llm.StreamCallbacks) (llm.Response, error) {
+	c.requests = append(c.requests, time.Since(c.startedAt))
+	switch len(c.requests) {
+	case 1:
+		retryNotBefore := time.Now().Add(30*time.Minute - time.Second)
+		return llm.Response{}, &llm.ProviderAPIError{
+			Code: llm.UnifiedErrorCodeProviderOverload, RetryNotBefore: &retryNotBefore,
+		}
+	case 2:
+		return llm.Response{}, &llm.ProviderAPIError{Code: llm.UnifiedErrorCodeUnknown}
+	default:
+		return llm.Response{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("recovered")}}, nil
+	}
+}
+
+func TestOrdinaryRetryDispatchesAfterOverloadWindowExpires(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &overloadThenOrdinarySuccessClient{startedAt: time.Now()}
+		engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
+
+		response, err := engine.SubmitUserMessage(context.Background(), "retry ordinary failure")
+		want := []time.Duration{0, 30*time.Minute - time.Second, 30 * time.Minute}
+		if err != nil || response.Content == nil || *response.Content != "recovered" {
+			t.Fatalf("response=%+v error=%v, want success after ordinary retry", response, err)
+		}
+		if len(client.requests) != len(want) {
+			t.Fatalf("provider request offsets=%v, want %v", client.requests, want)
+		}
+		for index := range want {
+			if client.requests[index] != want[index] {
+				t.Fatalf("provider request offsets=%v, want %v", client.requests, want)
+			}
+		}
+	})
+}
+
 type mixedOverloadRetryClient struct {
 	fakeClient
 	startedAt time.Time
@@ -265,6 +323,55 @@ func TestGenerateWithRetryUsesOrdinaryRetryWithoutRenewingOverloadWindow(t *test
 	})
 }
 
+type separatedOverloadEpisodesClient struct {
+	fakeClient
+	requests []time.Duration
+	started  time.Time
+}
+
+func (c *separatedOverloadEpisodesClient) Generate(_ context.Context, _ llm.Request, _ llm.StreamCallbacks) (llm.Response, error) {
+	c.requests = append(c.requests, time.Since(c.started))
+	switch len(c.requests) {
+	case 1, 3:
+		return llm.Response{}, &llm.ProviderAPIError{Code: llm.UnifiedErrorCodeProviderOverload}
+	case 2:
+		return llm.Response{}, &llm.ProviderAPIError{Code: llm.UnifiedErrorCodeUnknown}
+	default:
+		return llm.Response{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("recovered")}}, nil
+	}
+}
+
+func TestNewOverloadEpisodeGetsOneNoticeWithoutRenewingTheWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &separatedOverloadEpisodesClient{started: time.Now()}
+		store := mustCreateFileTestSession(t)
+		engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
+
+		response, err := engine.SubmitUserMessage(context.Background(), "poll separate overload episodes")
+		want := []time.Duration{0, 20 * time.Second, 21 * time.Second, 41 * time.Second}
+		if err != nil || response.Content == nil || *response.Content != "recovered" {
+			t.Fatalf("response=%+v error=%v, want recovery", response, err)
+		}
+		if len(client.requests) != len(want) {
+			t.Fatalf("provider request offsets=%v, want %v", client.requests, want)
+		}
+		for index := range want {
+			if client.requests[index] != want[index] {
+				t.Fatalf("provider request offsets=%v, want %v", client.requests, want)
+			}
+		}
+		notices := 0
+		for _, entry := range engine.ChatSnapshot().Entries {
+			if entry.ProviderOverload != nil {
+				notices++
+			}
+		}
+		if notices != 2 {
+			t.Fatalf("persisted overload notices=%d, want one for each polling episode", notices)
+		}
+	})
+}
+
 type stopDuringOverloadWaitClient struct {
 	fakeClient
 	attempts     atomic.Int32
@@ -282,7 +389,8 @@ func (c *stopDuringOverloadWaitClient) Generate(context.Context, llm.Request, ll
 func TestStopInterruptsAcceptedOverloadRetryWait(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		client := &stopDuringOverloadWaitClient{firstAttempt: make(chan struct{})}
-		engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
+		store := mustCreateFileTestSession(t)
+		engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
 		result := make(chan error, 1)
 		go func() {
 			_, err := engine.SubmitUserMessage(t.Context(), "poll overload")
@@ -290,6 +398,20 @@ func TestStopInterruptsAcceptedOverloadRetryWait(t *testing.T) {
 		}()
 		<-client.firstAttempt
 		synctest.Wait()
+		records, err := collectTestEventRecords(store)
+		if err != nil {
+			t.Fatalf("read committed notice event: %v", err)
+		}
+		notices := 0
+		for _, event := range records {
+			entry, ok := mustSessionEventPayload(event.Record).(session.LocalEntryRecord)
+			if ok && entry.ProviderOverload != nil {
+				notices++
+			}
+		}
+		if notices != 1 {
+			t.Fatalf("committed overload notices before Stop = %d, want one", notices)
+		}
 
 		interrupted, err := engine.TryInterruptActiveRun()
 		if err != nil || !interrupted {
