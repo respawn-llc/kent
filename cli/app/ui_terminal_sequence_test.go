@@ -110,7 +110,7 @@ func TestProgramStatusFlushKeepsMarkerAcrossCompositeFrameWrites(t *testing.T) {
 	}
 }
 
-func TestProgramStatusWriteFailureUsesFatalTerminalErrorPolicy(t *testing.T) {
+func TestProgramStatusWriteFailurePreservesFatalDiagnostic(t *testing.T) {
 	for _, test := range []struct {
 		name string
 		err  error
@@ -119,24 +119,11 @@ func TestProgramStatusWriteFailureUsesFatalTerminalErrorPolicy(t *testing.T) {
 		{name: "short write"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			model := sizedTestUIModel(newProjectedStaticUIModel(), 80, 24)
+			model := sizedTestUIModel(newProjectedStaticUIModel(), 80, 3)
 			writer := &shortProgramStatusWriter{err: test.err}
 			model.programStatus = &programStatusEmitter{output: newUITerminalOutput(writer)}
-			model.setTurnStatus(uiTurnPresentation{state: uiTurnIdle}, programStatusOrdinary)
-			_, cmd := finalizeUIUpdate(model, nil)
-			if cmd == nil || !model.Transition().Exit || !model.forcedLocalExit ||
-				model.transientStatusKind != uiStatusNoticeError || writer.writes != 1 {
-				t.Fatalf("terminal write: exit=%t writes=%d status notice=%q", model.Transition().Exit, writer.writes, model.transientStatus)
-			}
-			if _, quit := cmd().(tea.QuitMsg); !quit {
-				t.Fatal("terminal write failure did not request immediate quit")
-			}
-
-			model = sizedTestUIModel(newProjectedStaticUIModel(), 80, 3)
-			writer.writes = 0
-			model.programStatus = &programStatusEmitter{output: newUITerminalOutput(writer)}
 			const diagnostic = "primary fatal diagnostic"
-			_, cmd = finalizeUIUpdate(model, model.exitWithUIError(diagnostic))
+			_, cmd := finalizeUIUpdate(model, model.exitWithUIError(diagnostic))
 			if cmd == nil || writer.writes != 1 || model.transientStatus != diagnostic {
 				t.Fatalf("fatal status write: writes=%d diagnostic=%q", writer.writes, model.transientStatus)
 			}

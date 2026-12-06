@@ -161,7 +161,7 @@ func (s *defaultExclusiveStepLifecycle) run(ctx context.Context, options exclusi
 		return err
 	}
 	if isAgentStepKind(options.ActiveKind) {
-		if pauseErr := s.engine.pauseRuntimeOperations(stepCtx); pauseErr != nil {
+		if pauseErr := s.engine.pauseRuntimeOperations(ctx); pauseErr != nil {
 			return s.finishStep(stepID, options, pauseErr)
 		}
 	}

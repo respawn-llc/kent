@@ -178,12 +178,10 @@ func (m *uiModel) flushProgramStatus() tea.Cmd {
 	fatal := e.pending == programStatusFatal
 	if err := e.flush(m.turnStatus); err != nil {
 		m.programStatus = nil
-		err = fmt.Errorf("program status output failed: %w", err)
-		m.logf("app.fatal program_status_error=%q", err)
+		m.logf("app.program_status_error error=%q", err)
 		if fatal {
 			return tea.Quit
 		}
-		return m.handleFatalUIError(err.Error(), err)
 	}
 	return nil
 }
