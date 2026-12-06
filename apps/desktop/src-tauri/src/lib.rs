@@ -91,6 +91,13 @@ fn resolve_native_platform() -> String {
     platform().to_string()
 }
 
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn apply_dock_badge(source_address: String, task_count: u32) -> Result<(), String> {
+    let _ = (source_address, task_count);
+    Err("Dock badge not implemented".to_string())
+}
+
 #[tauri::command]
 fn self_update_supported() -> bool {
     self_update_supported_for_platform()
@@ -701,6 +708,8 @@ pub fn run() {
             speech::speech_limit_sound,
             resolve_native_context,
             resolve_native_platform,
+            #[cfg(target_os = "macos")]
+            apply_dock_badge,
             self_update_supported,
             select_directory,
             select_file,

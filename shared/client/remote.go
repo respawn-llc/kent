@@ -533,6 +533,13 @@ func (c *Remote) ListWorkflowAttention(ctx context.Context, req *taskpb.Attentio
 	})
 }
 
+func (c *Remote) CountWorkflowAttentionTasks(ctx context.Context, req *emptypb.Empty) (*taskpb.AttentionCountTasksSuccess, error) {
+	method := taskpb.File_kent_api_workflow_task_attention_proto.Services().ByName("AttentionReadService").Methods().ByName("CountTasks")
+	return callGeneratedBinary(c, ctx, method, req, &taskpb.AttentionCountTasksResult{}, func(failure *taskpb.AttentionListError) error {
+		return generatedOperationFailure(failure.Code)
+	})
+}
+
 func (c *Remote) ListWorkflowTaskAttention(ctx context.Context, req *taskpb.TaskAttentionListRequest) (*taskpb.TaskAttentionListSuccess, error) {
 	method := taskpb.File_kent_api_workflow_task_attention_proto.Services().ByName("AttentionReadService").Methods().ByName("ListTask")
 	return callGeneratedBinary(c, ctx, method, req, &taskpb.TaskAttentionListResult{}, func(failure *taskpb.TaskAttentionListError) error {

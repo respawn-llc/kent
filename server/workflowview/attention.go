@@ -51,6 +51,10 @@ func NewAttention(metadataStore *metadata.Store, definitions *DefinitionProjecti
 	}, nil
 }
 
+func (a *Attention) CountTasks(ctx context.Context) (*taskpb.AttentionCountTasksSuccess, error) {
+	return nil, errors.New("attention task count not implemented")
+}
+
 func (a *Attention) List(ctx context.Context, req *taskpb.AttentionListRequest) (*taskpb.AttentionListSuccess, error) {
 	if a == nil {
 		return nil, errors.New("attention read model is required")
