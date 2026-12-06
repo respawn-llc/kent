@@ -33,6 +33,11 @@ import (
 
 const programStatusFeedPTYEnv = "KENT_TEST_PTY_PROGRAM_STATUS_FEED"
 const programStatusFatalDiagnosticPathEnv = "KENT_TEST_PTY_PROGRAM_STATUS_FATAL_DIAGNOSTIC_PATH"
+const programStatusFatalAfterWriteFailure = "fatal-after-write-failure"
+
+func programStatusFatalScenario(scenario string) bool {
+	return scenario == "fatal" || scenario == programStatusFatalAfterWriteFailure
+}
 
 func TestProgramStatusAdmittedTurnFinishesPTY(t *testing.T) {
 	reports := runProgramStatusFeedPTY(t, "finishes").Reports
@@ -83,15 +88,19 @@ func TestProgramStatusAdmittedTurnFinishesPTY(t *testing.T) {
 }
 
 func TestProgramStatusFatalExitPTY(t *testing.T) {
-	reports := runProgramStatusFeedPTY(t, "fatal").Reports
-	if len(reports) == 0 {
-		t.Fatal("fatal exit emitted no Program Status")
-	}
-	last := reports[len(reports)-1]
-	if last.State != "error" || last.App != "kent" || last.Kind != "" ||
-		last.Message == nil || !strings.Contains(*last.Message, "**𐍈 failed** input") ||
-		strings.Contains(*last.Message, "diagnostic tail") {
-		t.Fatalf("fatal exit report = %+v", last)
+	for _, scenario := range []string{"fatal", programStatusFatalAfterWriteFailure} {
+		t.Run(scenario, func(t *testing.T) {
+			reports := runProgramStatusFeedPTY(t, scenario).Reports
+			if len(reports) == 0 {
+				t.Fatal("fatal exit emitted no Program Status")
+			}
+			last := reports[len(reports)-1]
+			if last.State != "error" || last.App != "kent" || last.Kind != "" ||
+				last.Message == nil || !strings.Contains(*last.Message, "**𐍈 failed** input") ||
+				strings.Contains(*last.Message, "diagnostic tail") {
+				t.Fatalf("fatal exit report = %+v", last)
+			}
+		})
 	}
 }
 
@@ -197,6 +206,8 @@ func runProgramStatusFeedPTY(t *testing.T, scenario string) programstatus.Decode
 	diagnosticPath := filepath.Join(root, "fatal-diagnostic")
 	if scenario == "fatal" {
 		size = pty.MustDimensions(3, 80)
+	}
+	if programStatusFatalScenario(scenario) {
 		envVars = append(envVars, programStatusFatalDiagnosticPathEnv+"="+diagnosticPath)
 	}
 	if scenario == "detail-finishes" || scenario == "dormant-detail" {
@@ -236,7 +247,7 @@ func runProgramStatusFeedPTY(t *testing.T, scenario string) programstatus.Decode
 			for _, phase := range event.Analysis.PhaseEvents {
 				switch phase.Phase {
 				case pty.PhaseScenarioComplete:
-					if scenario == "fatal" {
+					if programStatusFatalScenario(scenario) {
 						continue
 					}
 					if !resizing {
@@ -280,7 +291,7 @@ exited:
 		t.Fatalf("Program Status feed exit = %+v, %v\n%s", capture.ProcessExit, err, capture.Raw)
 	}
 	var decode programstatus.Decoder
-	if scenario == "fatal" {
+	if programStatusFatalScenario(scenario) {
 		diagnostic, err := os.ReadFile(diagnosticPath)
 		if err != nil {
 			t.Fatal(err)
@@ -348,15 +359,16 @@ func programStatusFixtureHydration(view *runtimepb.MainView) *transcriptpb.Messa
 }
 
 type programStatusFeedPTY struct {
-	events          []ongoingTranscriptEvent
-	started         bool
-	resizeScenario  bool
-	resizeRequested bool
-	resizeBaseline  *transcriptpb.Message
-	resizeReopen    chan ongoing.RehydrateReason
-	heldRepaint     *programStatusHeldRepaint
-	blankDetail     bool
-	dormant         bool
+	events            []ongoingTranscriptEvent
+	started           bool
+	resizeScenario    bool
+	resizeRequested   bool
+	resizeBaseline    *transcriptpb.Message
+	resizeReopen      chan ongoing.RehydrateReason
+	heldRepaint       *programStatusHeldRepaint
+	failWorkingReport bool
+	blankDetail       bool
+	dormant           bool
 }
 
 type programStatusHeldRepaint struct {
@@ -428,10 +440,15 @@ func configureProgramStatusFeedPTY(ctx context.Context, wiring *runtimeWiring, s
 		return feed, nil
 	case "finishes":
 		feed.events = programStatusTurnFinishFeed(view)
-	case "fatal":
-		feed.events = []ongoingTranscriptEvent{{
+	case "fatal", programStatusFatalAfterWriteFailure:
+		if scenario == programStatusFatalAfterWriteFailure {
+			feed.failWorkingReport = true
+			events, _ := programStatusReconnectFeed(view)
+			feed.events = events[:1:1]
+		}
+		feed.events = append(feed.events, ongoingTranscriptEvent{
 			Kind: ongoingTranscriptEventFailure, Err: errors.New(programStatusFatalDiagnostic),
-		}}
+		})
 	case "fallback-resize", "repaint", "active-repaint", "active-replacement":
 		feed.resizeScenario = true
 		feed.events, feed.resizeBaseline = programStatusReconnectFeed(view)
@@ -651,6 +668,10 @@ func (f *programStatusFeedPTY) after(msg tea.Msg, terminal *checkpoint.Writer, m
 	case uiDispatchedEventMsg:
 		if value.event.Kind == "" {
 			return nil
+		}
+		if f.failWorkingReport && value.event.Message.GetEvent().GetHydration() != nil &&
+			(app.exitAction != UIActionNone || app.transientStatus != "") {
+			panic("ordinary Program Status write failure exited the chat or displayed a notice")
 		}
 		if f.blankDetail && (app.surface() != uiSurfaceTranscriptDetail || app.View() != "") {
 			panic("undersized Detail did not keep its frame blank")
