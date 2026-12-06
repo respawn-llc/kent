@@ -14,14 +14,15 @@ import (
 )
 
 type importOutput struct {
-	stdout   io.Writer
-	stderr   io.Writer
-	json     bool
-	account  *taskimportpb.Account
-	started  bool
-	hasItem  bool
-	writeErr error
-	request  *taskimportpb.Request
+	stdout     io.Writer
+	stderr     io.Writer
+	json       bool
+	account    *taskimportpb.Account
+	started    bool
+	hasItem    bool
+	writeErr   error
+	request    *taskimportpb.Request
+	projectKey func(string) string
 }
 
 func (o *importOutput) write(value string) {
@@ -87,7 +88,9 @@ func (o *importOutput) PublishTaskImportProgress(event *taskimportpb.ProgressEve
 	case *taskimportpb.Item_Failed:
 		if selection := outcome.Failed.GetWorkflowSelection(); selection != nil {
 			o.write(fmt.Sprintf("Failed%s ← %s [%s]\n", task, source, importPhaseLabel(outcome.Failed.Phase)))
-			recovery, err := taskImportRecoveryForSelectionError(selection, taskImportCommandContext{Request: o.request, SourceURL: item.GetSourceUrl()})
+			recovery, err := taskImportRecoveryForSelectionError(selection, taskImportCommandContext{
+				Request: o.request, SourceURL: item.GetSourceUrl(), ProjectKey: o.projectKey(selection.ProjectId),
+			})
 			if err != nil {
 				fmt.Fprintln(o.stderr, err)
 			} else {

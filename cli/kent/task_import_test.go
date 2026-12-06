@@ -58,7 +58,7 @@ func TestImportWorkflowSelectionRecovery(t *testing.T) {
 		}
 		request := &taskimportpb.Request{Mode: taskimportpb.ImportMode_IMPORT_MODE_FORCE_CREATE, CreateLabels: true, SourceWorkspace: proto.String("workspace")}
 		recovery, err := taskImportRecoveryForSelectionError(details, taskImportCommandContext{
-			Request: request, SourceURL: "https://github.com/owner/repo/issues/1",
+			Request: request, SourceURL: "https://github.com/owner/repo/issues/1", ProjectKey: "PROJ",
 		})
 		if err != nil {
 			t.Fatal(err)

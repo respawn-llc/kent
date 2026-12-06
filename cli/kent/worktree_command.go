@@ -286,14 +286,12 @@ func worktreeCreateSubcommand(args []string, stdout io.Writer, stderr io.Writer)
 		enter = append(enter, "--session", identity.String())
 	}
 	if selection.project != nil {
-		projectID := binding.ProjectID
-		projects, err := loadProjectList(context.Background(), remote)
+		projectKey, err := loadProjectKey(context.Background(), remote, binding.ProjectID)
 		if err != nil {
-			fmt.Fprintf(stderr, "Could not load short Project IDs: %v\n", err)
-		} else {
-			projectID = projectListID(projectID, projects)
+			fmt.Fprintf(stderr, "Could not load the Project key for the worktree entry command: %v\n", err)
+			return 0
 		}
-		enter = append(enter, "--project", projectID)
+		enter = append(enter, "--project", projectKey)
 	}
 	enter = append(enter, registered.GetGit().GetCanonicalRoot())
 	fmt.Fprintf(stdout, "Enter with: %s\n", commandString(enter))
@@ -303,7 +301,7 @@ func worktreeCreateSubcommand(args []string, stdout io.Writer, stderr io.Writer)
 func worktreeEnterSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	fs := newCommandFlagSet(config.Command+" worktree enter", stderr, worktreeEnterUsage)
 	sessionFlag := fs.String("session", "", "session to retarget; required outside Kent shell commands")
-	projectFlag := fs.String("project", "", "Project ID for the destination workspace")
+	projectFlag := fs.String("project", "", "Project key or UUID for the destination workspace")
 	jsonOut := fs.Bool("json", false, "write the scheduled acknowledgement as JSON")
 	if ok, exitCode := parseCommandFlags(fs, args); !ok {
 		return exitCode
@@ -321,7 +319,7 @@ func worktreeEnterSubcommand(args []string, stdout io.Writer, stderr io.Writer) 
 	var projectRef *string
 	if flagExplicit(fs, "project") {
 		if strings.TrimSpace(*projectFlag) == "" {
-			fmt.Fprintln(stderr, "project id must not be blank")
+			fmt.Fprintln(stderr, "--project must not be blank")
 			return 2
 		}
 		projectRef = projectFlag
@@ -383,7 +381,7 @@ func resolveWorktreeTransitionWorkspace(ctx context.Context, remote *client.Remo
 	workspace := resolved.GetBinding()
 	if workspace == nil {
 		if projectRef != nil {
-			return nil, fmt.Errorf("workspace path %q is not attached to project %s", path, request.GetProjectId())
+			return nil, fmt.Errorf("workspace path %q is not attached to the selected Project", path)
 		}
 		return nil, errWorkspaceNotRegistered
 	}
@@ -682,7 +680,7 @@ func worktreeManagementSelection(fs *flag.FlagSet, project, workspace string) (w
 		}
 	})
 	if selection.project != nil && *selection.project == "" {
-		return selection, errors.New("project id must not be blank")
+		return selection, errors.New("--project must not be blank")
 	}
 	if selection.workspace != nil && *selection.workspace == "" {
 		return selection, errors.New("workspace id must not be blank")

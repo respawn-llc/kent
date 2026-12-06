@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"core/shared/apicontract"
@@ -23,7 +24,7 @@ type bindingMutationArguments struct {
 
 func parseBindingMutationArguments(command string, usage commandUsage, args []string, stderr io.Writer) (bindingMutationArguments, bool, int) {
 	fs := newCommandFlagSet(config.Command+" "+command, stderr, usage)
-	projectID := fs.String("project", "", "project ID; required")
+	projectID := fs.String("project", "", "Project key or UUID; required")
 	workspaceID := fs.String("workspace", "", "workspace ID")
 	jsonOut := fs.Bool("json", false, "write a stable JSON envelope")
 	positionals, ok, exitCode := parseInterspersedPositionals(fs, args)
@@ -31,7 +32,7 @@ func parseBindingMutationArguments(command string, usage commandUsage, args []st
 		return bindingMutationArguments{}, false, exitCode
 	}
 	if !flagExplicit(fs, "project") || strings.TrimSpace(*projectID) == "" {
-		fmt.Fprintln(stderr, "--project <project-id> is required")
+		fmt.Fprintln(stderr, "--project <project> is required")
 		return bindingMutationArguments{}, false, 2
 	}
 	if len(positionals) > 1 {
@@ -130,12 +131,16 @@ func runBindingMutationCommand(
 	defer cancel()
 	result, mutationErr := mutate(rpcCtx, remote, projectID, selector)
 	if mutationErr != nil {
+		projectRef := arguments.ProjectID
+		if projectRef == projectID && bindingMutationNeedsProjectKey(mutationErr, defaultMutation) {
+			projectRef = projectKeyForGuidance(context.Background(), remote, projectID, stderr)
+		}
 		return writeBindingMutationFailure(
 			stdout,
 			stderr,
 			arguments.JSON,
 			closeCommandRemote(remote, "binding mutation", mutationErr),
-			projectID,
+			projectRef,
 			defaultMutation,
 		)
 	}
@@ -155,6 +160,16 @@ func runBindingMutationCommand(
 		})
 	}
 	return writeBindingMutationPlainResult(stdout, stderr, result, defaultMutation)
+}
+
+func bindingMutationNeedsProjectKey(err error, defaultMutation bool) bool {
+	if defaultMutation {
+		return errors.Is(err, serverapi.ErrWorkspaceNotRegistered)
+	}
+	var blockedErr *bindingMutationBlockedError
+	return errors.As(err, &blockedErr) && slices.ContainsFunc(blockedErr.Blockers, func(blocker *projectpb.WorkspaceUnlinkBlocker) bool {
+		return blocker.Code == "default_workspace"
+	})
 }
 
 func writeBindingMutationPlainResult(stdout io.Writer, stderr io.Writer, result bindingMutationResult, defaultMutation bool) int {
@@ -314,7 +329,7 @@ func renderBlockerGuidance(guidance blockerGuidance) string {
 	case blockerGuidanceDefaultWorkspace:
 		pathCommand := strings.Join(*guidance.PathCommand, " ")
 		workspaceIDCommand := strings.Join(*guidance.WorkspaceIDCommand, " ")
-		return fmt.Sprintf("Choose another attached workspace with `%s` or `%s`, then retry detach. If it is not attached, run `%s attach --project <project-id> <replacement-path>` first.", pathCommand, workspaceIDCommand, config.Command)
+		return fmt.Sprintf("Choose another attached workspace with `%s` or `%s`, then retry detach. If it is not attached, run `%s attach --project <project> <replacement-path>` first.", pathCommand, workspaceIDCommand, config.Command)
 	case blockerGuidanceActiveSessions:
 		return "Stop active runs using this workspace or rebind those Sessions to another attached workspace, then retry detach."
 	case blockerGuidanceNonTerminalTasks:
@@ -439,7 +454,7 @@ func projectWorkspaceMutationErrorProjection(err error, requestedProjectID strin
 		projection.WorkspaceID = &workspaceID
 		projection.Blockers = make([]bindingMutationBlocker, 0, len(blockedErr.Blockers))
 		for _, blocker := range blockedErr.Blockers {
-			guidanceAction, guidanceErr := blockerGuidanceFor(blocker.Code, projectID)
+			guidanceAction, guidanceErr := blockerGuidanceFor(blocker.Code, requestedProjectID)
 			if guidanceErr != nil {
 				return bindingMutationJSONError{}, guidanceErr
 			}
@@ -484,7 +499,7 @@ func projectWorkspaceMutationErrorProjection(err error, requestedProjectID strin
 func projectWorkspaceMutationErrorMessage(err error, projectID string, defaultMutation bool) (string, error) {
 	var blockedErr *bindingMutationBlockedError
 	if errors.As(err, &blockedErr) && len(blockedErr.Blockers) > 0 {
-		guidanceAction, guidanceErr := blockerGuidanceFor(blockedErr.Blockers[0].Code, blockedErr.ProjectID)
+		guidanceAction, guidanceErr := blockerGuidanceFor(blockedErr.Blockers[0].Code, projectID)
 		if guidanceErr != nil {
 			return "", guidanceErr
 		}

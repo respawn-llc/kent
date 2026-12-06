@@ -53,24 +53,24 @@ func TestTaskShowFromWorkspaceSharedByProjects(t *testing.T) {
 	if code := taskListSubcommand(nil, &out, &stderr); code != 1 {
 		t.Fatalf("task list exited %d: %s", code, &stderr)
 	}
-	shortID := f.a.ProjectID[:8]
-	for _, want := range []string{f.a.ProjectName, f.other.ProjectName, shortID, f.other.ProjectID[:8], "--project"} {
+	projectKey := f.a.ProjectKey
+	for _, want := range []string{f.a.ProjectName, f.other.ProjectName, projectKey, f.other.ProjectKey, "--project"} {
 		if !bytes.Contains(stderr.Bytes(), []byte(want)) {
 			t.Fatalf("task list error omitted %q: %s", want, &stderr)
 		}
 	}
 	stderr.Reset()
-	if code := taskListSubcommand([]string{"--project", shortID}, &out, &stderr); code != 0 {
-		t.Fatalf("task list --project %s exited %d: %s", shortID, code, &stderr)
+	if code := taskListSubcommand([]string{"--project", projectKey}, &out, &stderr); code != 0 {
+		t.Fatalf("task list --project %s exited %d: %s", projectKey, code, &stderr)
 	}
 	out.Reset()
 	stderr.Reset()
-	if code := projectSubcommand([]string{f.a.CanonicalRoot, "--project", shortID}, &out, &stderr); code != 0 || out.String() != f.a.ProjectID+"\n" {
-		t.Fatalf("project --project %s exited %d: output %q, diagnostics %s", shortID, code, &out, &stderr)
+	if code := projectSubcommand([]string{f.a.CanonicalRoot, "--project", projectKey}, &out, &stderr); code != 0 || out.String() != f.a.ProjectKey+"\n" {
+		t.Fatalf("project --project %s exited %d: output %q, diagnostics %s", projectKey, code, &out, &stderr)
 	}
 	out.Reset()
 	stderr.Reset()
-	if code := projectSubcommand([]string{t.TempDir(), "--project", shortID}, &out, &stderr); code != 1 || out.Len() != 0 {
+	if code := projectSubcommand([]string{t.TempDir(), "--project", projectKey}, &out, &stderr); code != 1 || out.Len() != 0 {
 		t.Fatalf("project with unattached path exited %d: output %q, diagnostics %s", code, &out, &stderr)
 	}
 }
@@ -131,7 +131,7 @@ func TestTaskImportReportsProjectChoicesForSharedWorkspace(t *testing.T) {
 	if code := taskImportSubcommand([]string{"https://github.com/example/repo/issues/1"}, &out, &stderr); code != 1 {
 		t.Fatalf("task import exited %d: %s", code, &stderr)
 	}
-	for _, want := range []string{f.a.ProjectName, f.other.ProjectName, f.a.ProjectID[:8], f.other.ProjectID[:8], "--project"} {
+	for _, want := range []string{f.a.ProjectName, f.other.ProjectName, f.a.ProjectKey, f.other.ProjectKey, "--project"} {
 		if !bytes.Contains(stderr.Bytes(), []byte(want)) {
 			t.Fatalf("task import error omitted %q: %s", want, &stderr)
 		}

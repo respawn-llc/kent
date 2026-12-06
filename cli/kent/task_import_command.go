@@ -59,7 +59,7 @@ func taskImportSubcommand(args []string, stdout, stderr io.Writer) int {
 		args = args[1:]
 	}
 	fs := newCommandFlagSet(config.Command+" task import", stderr, taskImportUsage)
-	project := fs.String("project", "", "destination Project ID or attached Workspace path")
+	project := fs.String("project", "", "destination Project key, UUID, or attached Workspace path")
 	workflow := fs.String("workflow", "", "destination Workflow UUID")
 	workspace := fs.String("source-workspace", "", "Task source Workspace ID or path")
 	repo := fs.String("repo", "", "GitHub repository owner/repo")
@@ -102,7 +102,10 @@ func taskImportSubcommand(args []string, stdout, stderr io.Writer) int {
 	}
 	return runWorkflowCommandSession(stderr, func(_ config.Connection, remote *client.Remote) int {
 		ctx := context.Background()
-		output := &importOutput{stdout: stdout, stderr: stderr, json: *jsonOutput, request: request}
+		output := &importOutput{
+			stdout: stdout, stderr: stderr, json: *jsonOutput, request: request,
+			projectKey: func(id string) string { return projectKeyForGuidance(ctx, remote, id, stderr) },
+		}
 		if isTerminalWriter(stderr) {
 			fmt.Fprintln(stderr, "Importing GitHub issues…")
 		}
@@ -118,18 +121,11 @@ func taskImportSubcommand(args []string, stdout, stderr io.Writer) int {
 		request.Credentials = candidates
 		result, err := remote.ImportTasks(ctx, request, output)
 		var rejected *serverapi.TaskImportError
-		if errors.As(err, &rejected) {
-			switch {
-			case rejected.Detail.ProjectIdPrefixAmbiguous != nil:
-				detail := proto.CloneOf(rejected.Detail)
-				detail.Diagnostic = presentProjectIDPrefixAmbiguity(detail.ProjectIdPrefixAmbiguous.Prefix).Error()
-				err = &serverapi.TaskImportError{Detail: detail}
-			case rejected.Detail.WorkspaceBindingAmbiguous != nil:
-				detail := proto.CloneOf(rejected.Detail)
-				ambiguous := protoapi.WorkspaceBindingAmbiguousFromProto(detail.WorkspaceBindingAmbiguous)
-				detail.Diagnostic = presentWorkspaceAmbiguity(ctx, remote, ambiguous, rerunWithProject).Error()
-				err = &serverapi.TaskImportError{Detail: detail}
-			}
+		if errors.As(err, &rejected) && rejected.Detail.WorkspaceBindingAmbiguous != nil {
+			detail := proto.CloneOf(rejected.Detail)
+			ambiguous := protoapi.WorkspaceBindingAmbiguousFromProto(detail.WorkspaceBindingAmbiguous)
+			detail.Diagnostic = presentWorkspaceAmbiguity(ctx, remote, ambiguous, rerunWithProject).Error()
+			err = &serverapi.TaskImportError{Detail: detail}
 		}
 		return output.finish(result, err)
 	})

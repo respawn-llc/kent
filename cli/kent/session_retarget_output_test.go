@@ -44,8 +44,8 @@ func TestRebindGuidanceUsesProjectedSessionSelectors(t *testing.T) {
 						t.Fatal(err)
 					}
 					if len(args) >= 2 && args[0] == "--project" {
-						if args[1] != f.other.ProjectID[:8] {
-							t.Fatalf("rebind command uses Project selector %q, want short ID", args[1])
+						if args[1] != f.other.ProjectKey {
+							t.Fatalf("rebind command uses Project selector %q, want key %q", args[1], f.other.ProjectKey)
 						}
 						args = args[2:]
 					}

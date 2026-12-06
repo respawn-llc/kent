@@ -173,19 +173,19 @@ var (
 	questionListUsage   = leafCommandUsage(config.Command+" questions list [--session <id>] [--max-handoffs <count>] [--json]", "List answered Questions from one Session, newest first.", "", "Tasks can have hundreds of sessions, use `kent task sessions` to find the one you need, then use `--session`.", "JSON Question-history output can be slow.")
 	worktreeUsage       = leafCommandUsage(config.Command+" worktree <status|list|create|enter|leave|delete> ...", "Inspect workspace worktrees and manage a session's execution target.")
 	worktreeStatusUsage = leafCommandUsage(config.Command+" worktree status [--session <id>] [--json]", "Inspect the selected session's recorded worktree target.")
-	worktreeListUsage   = leafCommandUsage(config.Command+" worktree list [--project <id>] [--workspace <id>] [--session <id>] [--json]", "List worktrees. An asterisk (*) marks the current Worktree for the selected Session. Explicit Project or Workspace selection produces a markerless list.")
+	worktreeListUsage   = leafCommandUsage(config.Command+" worktree list [--project <project>] [--workspace <id>] [--session <id>] [--json]", "List worktrees. An asterisk (*) marks the current Worktree for the selected Session. Explicit Project or Workspace selection produces a markerless list.")
 	worktreeCreateUsage = leafCommandUsage(
-		config.Command+" worktree create [--project <id>] [--workspace <id>] [--session <id>] [--base <ref>] [--json] <branch-or-ref> [path]",
+		config.Command+" worktree create [--project <project>] [--workspace <id>] [--session <id>] [--base <ref>] [--json] <branch-or-ref> [path]",
 		"Create and set up a worktree without entering it. No Session is required.",
 		"Place options before <branch-or-ref>. Use ./<name> or an absolute path for a literal destination whose name begins with '-'. This also applies after --.",
 	)
-	worktreeEnterUsage  = leafCommandUsage(config.Command+" worktree enter [--session <id>] [--project <id>] [--json] <selector>", "Schedule the session to enter a worktree. Use --project to select the destination Project for a shared Workspace.")
+	worktreeEnterUsage  = leafCommandUsage(config.Command+" worktree enter [--session <id>] [--project <project>] [--json] <selector>", "Schedule the session to enter a worktree. Use --project to select the destination Project for a shared Workspace.")
 	worktreeLeaveUsage  = leafCommandUsage(config.Command+" worktree leave [--session <id>] [--json]", "Schedule the session to return to the main workspace.")
-	worktreeDeleteUsage = leafCommandUsage(config.Command+" worktree delete [--project <id>] [--workspace <id>] [--session <id>] [--timeout <duration>] [--force] [--delete-branch] [--force-delete-branch] [--json] <selector>", "Delete a worktree; branches are retained unless deletion is explicitly requested.")
+	worktreeDeleteUsage = leafCommandUsage(config.Command+" worktree delete [--project <project>] [--workspace <id>] [--session <id>] [--timeout <duration>] [--force] [--delete-branch] [--force-delete-branch] [--json] <selector>", "Delete a worktree; branches are retained unless deletion is explicitly requested.")
 	workflowUsage       = commandUsage{helpFile: "workflow.txt"}
 	workflowCreateUsage = leafCommandUsage(config.Command+" workflow create [--description <text>] [--json] <name>", "Create a workflow with `backlog` start and `done` terminal nodes.")
 	workflowDeleteUsage = leafCommandUsage(config.Command+" workflow delete <uuid> [--confirm] [--json]", "Preview or permanently delete a workflow.", "", "Without `--confirm`, the command reports the deletion impact and makes no changes.")
-	workflowListUsage   = leafCommandUsage(config.Command+" workflow list [--project <path-or-id>] [--offset <n>] [--limit <n>] [--json]", "List workflow definitions.")
+	workflowListUsage   = leafCommandUsage(config.Command+" workflow list [--project <project>] [--offset <n>] [--limit <n>] [--json]", "List workflow definitions.")
 	workflowGraphUsage  = leafCommandUsage(
 		config.Command+" workflow graph <inspect|apply> ...",
 		"Inspect or apply a complete Workflow graph.",
@@ -244,7 +244,7 @@ var (
 	detachUsage             = commandUsage{helpFile: "detach.txt", includeEmbeddedFlags: true}
 	projectListUsage        = commandUsage{helpFile: "project_list.txt"}
 	projectWorkspacesUsage  = leafCommandUsage(
-		config.Command+" project workspaces [--project <id-or-workspace-path>] [--offset <n>] [--limit <n>] [--json]",
+		config.Command+" project workspaces [--project <project>] [--offset <n>] [--limit <n>] [--json]",
 		"List attached Workspaces in catalog order.",
 		"",
 		"Without --project, use the current Session's Project. Outside a Session, --project is required.",
@@ -253,11 +253,11 @@ var (
 	)
 	projectCreateUsage = commandUsage{helpFile: "project_create.txt", includeEmbeddedFlags: true}
 	projectDeleteUsage = leafCommandUsage(
-		config.Command+" project delete <project-id> [--confirm] [--json]",
+		config.Command+" project delete <project> [--confirm] [--json]",
 		"Delete a Project by ID.",
 		"",
 		"Deletion is non-interactive and requires --confirm.",
-		"Select by full Project ID or a unique ID prefix; --json emits one stable result envelope.",
+		"Select by Project key or full UUID. Use --json for a structured result.",
 		"Agent shells are denied only when the Project contains unfinished work, including Backlog Tasks.",
 		"Task state may change before deletion is processed; server blockers remain authoritative.",
 		"Workspace files are never deleted.",

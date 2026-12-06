@@ -123,11 +123,11 @@ func TestBindingMutationArgumentsAndSelector(t *testing.T) {
 	}
 }
 
-func TestBindingMutationsAcceptProjectPrefix(t *testing.T) {
+func TestBindingMutationsAcceptProjectKey(t *testing.T) {
 	t.Run("detach", func(t *testing.T) {
 		f := newWorktreeCommandFixture(t)
 		var out, stderr bytes.Buffer
-		args := []string{"--project", f.other.ProjectID[:8], "--workspace", f.other.WorkspaceID}
+		args := []string{"--project", f.other.ProjectKey, "--workspace", f.other.WorkspaceID}
 		if code := detachSubcommand(args, &out, &stderr); code != 0 || out.String() != f.other.WorkspaceID+"\n" {
 			t.Fatalf("detach exited %d: stdout=%q stderr=%s", code, &out, &stderr)
 		}
@@ -135,7 +135,7 @@ func TestBindingMutationsAcceptProjectPrefix(t *testing.T) {
 	t.Run("project default", func(t *testing.T) {
 		f := newWorktreeCommandFixture(t)
 		var out, stderr bytes.Buffer
-		args := []string{"--project", f.other.ProjectID[:8], "--workspace", f.other.WorkspaceID, "--json"}
+		args := []string{"--project", f.other.ProjectKey, "--workspace", f.other.WorkspaceID, "--json"}
 		if code := projectDefaultSubcommand(args, &out, &stderr); code != 0 {
 			t.Fatalf("project default exited %d: stdout=%s stderr=%s", code, &out, &stderr)
 		}

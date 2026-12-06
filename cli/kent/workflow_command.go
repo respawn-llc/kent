@@ -276,7 +276,7 @@ func workflowListSubcommand(args []string, stdout io.Writer, stderr io.Writer) i
 	fs := newCommandFlagSet(config.Command+" workflow list", stderr, workflowListUsage)
 	offset := fs.Int("offset", 0, "zero-based workflow offset")
 	limit := fs.Int("limit", workflowCommandWorkflowListLimit, "maximum number of workflows to return")
-	project := fs.String("project", "", "project path or ID to list linked workflows for")
+	project := fs.String("project", "", "Project key, UUID, or path to list linked workflows for")
 	jsonOut := fs.Bool("json", false, "write workflows and the next offset as JSON")
 	if ok, exitCode := parseCommandFlags(fs, args); !ok {
 		return exitCode
@@ -878,7 +878,8 @@ func workflowLinkSubcommand(args []string, stdout io.Writer, stderr io.Writer) i
 		if resp.Link.Default {
 			suffix = " as the default workflow"
 		}
-		fmt.Fprintf(stdout, "Linked workflow %s to project %s%s.\n", positionals[1], positionals[0], suffix)
+		key := projectKeyForGuidance(ctx, remote, projectID, stderr)
+		fmt.Fprintf(stdout, "Linked workflow %s to Project %s%s.\n", positionals[1], key, suffix)
 		return 0
 	})
 }
@@ -920,7 +921,8 @@ func workflowUnlinkSubcommand(args []string, stdout io.Writer, stderr io.Writer)
 		if *jsonOut {
 			return writeCommandJSON(stdout, stderr, projected)
 		}
-		fmt.Fprintf(stdout, "Unlinked workflow %s from project %s.\n", positionals[1], positionals[0])
+		key := projectKeyForGuidance(ctx, remote, link.ProjectId, stderr)
+		fmt.Fprintf(stdout, "Unlinked workflow %s from Project %s.\n", positionals[1], key)
 		return 0
 	})
 }
@@ -959,7 +961,8 @@ func workflowDefaultSubcommand(args []string, stdout io.Writer, stderr io.Writer
 			}
 			return writeCommandJSON(stdout, stderr, projected)
 		}
-		fmt.Fprintf(stdout, "Set workflow %s as the default for project %s.\n", positionals[1], positionals[0])
+		key := projectKeyForGuidance(ctx, remote, projectID, stderr)
+		fmt.Fprintf(stdout, "Set workflow %s as the default for Project %s.\n", positionals[1], key)
 		return 0
 	})
 }
@@ -1456,7 +1459,7 @@ func resolveWorkflowProjectID(ctx context.Context, cfg config.Connection, remote
 
 func resolveWorkflowLinkProjectID(ctx context.Context, cfg config.Connection, remote apicontract.ProjectViewService, ref string) (string, error) {
 	id, err := resolveProjectRef(ctx, cfg, remote, ref)
-	return id, presentWorkspaceAmbiguity(ctx, remote, err, "Rerun this command with the desired project ID as its first argument")
+	return id, presentWorkspaceAmbiguity(ctx, remote, err, "Rerun this command with the desired Project key as its first argument")
 }
 
 func resolveProjectRef(ctx context.Context, cfg config.Connection, remote apicontract.ProjectViewService, ref string) (string, error) {
@@ -1465,8 +1468,6 @@ func resolveProjectRef(ctx context.Context, cfg config.Connection, remote apicon
 		return "", errors.New("project is required")
 	}
 	switch protoapi.ClassifyProjectSelector(trimmed, func() bool { return pathExists(trimmed) }) {
-	case protoapi.ProjectSelectorPrefix:
-		return resolveProjectIDPrefix(ctx, remote, trimmed)
 	case protoapi.ProjectSelectorPath:
 		path := trimmed
 		if trimmed == "." {
@@ -1482,7 +1483,7 @@ func resolveProjectRef(ctx context.Context, cfg config.Connection, remote apicon
 		}
 		return binding.ProjectID, nil
 	}
-	return trimmed, nil
+	return resolveProjectID(ctx, remote, trimmed)
 }
 
 // resolveWorkflowSourceWorkspaceID resolves a --source-workspace reference to a
@@ -1508,7 +1509,11 @@ func resolveWorkflowSourceWorkspaceID(ctx context.Context, cfg config.Connection
 			return "", err
 		}
 		if workspace == nil {
-			return "", fmt.Errorf("workspace %q is not attached to the task's project; use `kent project workspaces --project %s` to see attached workspaces", abs, projectID)
+			key, err := loadProjectKey(ctx, remote, projectID)
+			if err != nil {
+				return "", fmt.Errorf("workspace %q is not attached to the selected Project; could not load its key: %w", abs, err)
+			}
+			return "", fmt.Errorf("workspace %q is not attached to Project %s; use `kent project workspaces --project %s` to see attached workspaces", abs, key, key)
 		}
 		return workspace.WorkspaceId, nil
 	}
@@ -1539,7 +1544,7 @@ func resolveWorkflowProjectLink(
 			return link, nil
 		}
 	}
-	return &pb.ProjectWorkflowLink{}, fmt.Errorf("project %s has no active link to workflow %s", projectID, workflowID)
+	return &pb.ProjectWorkflowLink{}, fmt.Errorf("the selected Project has no active link to workflow %s", workflowID)
 }
 
 func writeWorkflowUnlinkBlockers(stderr io.Writer, blockers []workflowUnlinkBlockerJSON) {

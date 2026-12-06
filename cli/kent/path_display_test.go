@@ -29,13 +29,9 @@ func TestProjectListPathDisplay(t *testing.T) {
 	if _, err := uuid.Parse(id); err != nil {
 		t.Fatalf("new Project ID %q is not a UUID: %v", id, err)
 	}
-	prefixLen := 8
-	for id[:prefixLen] == fixture.other.ProjectID[:prefixLen] {
-		prefixLen++
-	}
 	wantPaths := map[string]string{
-		id[:prefixLen]:                      "./",
-		fixture.other.ProjectID[:prefixLen]: "~/" + filepath.Base(fixture.b.CanonicalRoot),
+		fixture.a.ProjectKey:     "./",
+		fixture.other.ProjectKey: "~/" + filepath.Base(fixture.b.CanonicalRoot),
 	}
 	for _, row := range strings.Split(strings.TrimSpace(out.String()), "\n") {
 		label, path, ok := strings.Cut(row, "):")
@@ -62,17 +58,18 @@ func TestProjectListPathDisplay(t *testing.T) {
 	}
 	var projects []struct {
 		ID   string `json:"project_id"`
+		Key  string `json:"project_key"`
 		Root string `json:"root_path"`
 	}
 	if err := json.Unmarshal(out.Bytes(), &projects); err != nil {
 		t.Fatal(err)
 	}
 	for _, project := range projects {
-		if project.ID == id && project.Root == root {
+		if project.ID == id && project.Key == fixture.a.ProjectKey && project.Root == root {
 			return
 		}
 	}
-	t.Fatalf("project list JSON omitted the canonical ID and path: %s", &out)
+	t.Fatalf("project list JSON omitted the key, UUID, or canonical path: %s", &out)
 }
 
 func TestWorktreeListPathDisplayPreservesNonPathSelectors(t *testing.T) {

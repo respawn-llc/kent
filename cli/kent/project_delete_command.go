@@ -10,7 +10,6 @@ import (
 
 	"core/shared/client"
 	"core/shared/config"
-	"core/shared/protoapi"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
@@ -41,6 +40,7 @@ type projectDeleteBlocker struct {
 type projectDeleteOutcome struct {
 	Result *projectDeleteResult
 	Error  *projectDeleteError
+	Key    *string
 }
 
 type projectDeleteResult struct {
@@ -69,21 +69,17 @@ func projectDeleteSubcommand(args []string, stdout io.Writer, stderr io.Writer) 
 		return exitCode
 	}
 	if len(positionals) != 1 {
-		fmt.Fprintln(stderr, "project delete requires <project-id>")
+		fmt.Fprintln(stderr, "project delete requires <project>")
 		return 2
 	}
 	selector := strings.TrimSpace(positionals[0])
 	if selector == "" {
-		fmt.Fprintln(stderr, "project id must not be blank")
+		fmt.Fprintln(stderr, "Project selector must not be blank")
 		return 2
 	}
 
 	var requestedID *string
-	if !protoapi.IsShortProjectID(selector) {
-		if _, err := runtimeids.ParseCanonicalUUIDv4(selector, "Project ID"); err != nil {
-			return writeProjectDeleteOutcome(stdout, stderr, projectDeleteFailure(nil, "request_failed",
-				fmt.Errorf("Could not resolve Project %q. Use a Project ID or prefix from `kent project list`.", selector)), *jsonOut)
-		}
+	if _, err := runtimeids.ParseCanonicalUUIDv4(selector, "Project ID"); err == nil {
 		requestedID = &selector
 	}
 	_, remote, err := openBindingCommandRemote(context.Background(), ".")
@@ -96,19 +92,23 @@ func projectDeleteSubcommand(args []string, stdout io.Writer, stderr io.Writer) 
 	ctx, cancel := context.WithTimeout(context.Background(), workflowCommandTimeout)
 	defer cancel()
 	_, agent := sessionenv.LookupSessionID(os.LookupEnv)
-	resolved := selector
-	if requestedID == nil {
-		resolved, err = resolveProjectIDPrefix(ctx, remote, selector)
-	}
+	resolved, err := resolveProjectID(ctx, remote, selector)
 	outcome := projectDeleteOutcome{}
 	if err != nil {
-		diagnostic := fmt.Errorf("Could not resolve Project %q: %w", selector, err)
-		if errors.Is(err, serverapi.ErrProjectNotFound) {
-			diagnostic = fmt.Errorf("Project ID prefix %q did not match a Project. Run `kent project list` to find its ID", selector)
-		}
-		outcome = projectDeleteFailure(nil, projectDeleteErrorCode(err), diagnostic)
+		outcome = projectDeleteFailure(nil, projectDeleteErrorCode(err), err)
 	} else {
-		outcome = runProjectDeleteUseCase(ctx, remote, resolved, *confirm, agent)
+		key := selector
+		if requestedID != nil && !*jsonOut {
+			key, err = loadProjectKey(ctx, remote, resolved)
+		}
+		if err != nil {
+			outcome = projectDeleteFailure(&resolved, projectDeleteErrorCode(err), err)
+		} else {
+			outcome = runProjectDeleteUseCase(ctx, remote, resolved, *confirm, agent)
+			if !*jsonOut {
+				outcome.Key = &key
+			}
+		}
 	}
 	exitCode = writeProjectDeleteOutcome(stdout, stderr, outcome, *jsonOut)
 	if closeErr := closeCommandRemote(remote, "project deletion", nil); closeErr != nil {
@@ -131,14 +131,14 @@ func runProjectDeleteUseCase(
 		return projectDeleteFailure(
 			&projectID,
 			"human_only_unfinished_work",
-			fmt.Errorf("Project deletion is human-only because project %s contains unfinished work.", projectID),
+			errors.New("Project deletion is human-only because the Project contains unfinished work."),
 		)
 	}
 	if !confirmed {
 		return projectDeleteFailure(
 			&projectID,
 			"confirmation_required",
-			fmt.Errorf("Project deletion was not confirmed. Rerun with --confirm to delete project %s.", projectID),
+			errors.New("Project deletion was not confirmed. Rerun with --confirm to delete the Project."),
 		)
 	}
 	response, err := operations.DeleteProject(ctx, &projectpb.DeleteProjectRequest{ProjectId: projectID})
@@ -289,7 +289,11 @@ func writeProjectDeleteOutcome(stdout io.Writer, stderr io.Writer, outcome proje
 			count := projectDeleteBlockerCount(blocker.Count)
 			writeWorkflowBlockerLine(stderr, blocker.Code, blocker.Message, count)
 		}
-		fmt.Fprintln(stderr, outcome.Error.Message)
+		if outcome.Key != nil {
+			fmt.Fprintf(stderr, "%s: %s\n", *outcome.Key, outcome.Error.Message)
+		} else {
+			fmt.Fprintln(stderr, outcome.Error.Message)
+		}
 		return 1
 	}
 	if jsonOut {
@@ -303,7 +307,11 @@ func writeProjectDeleteOutcome(stdout io.Writer, stderr io.Writer, outcome proje
 		}
 		return writeCommandJSON(stdout, stderr, envelope)
 	}
-	if _, err := fmt.Fprintf(stdout, "Deleted project %s. Workspace files were not deleted.\n", outcome.Result.ProjectID); err != nil {
+	project := "Project"
+	if outcome.Key != nil {
+		project = "Project " + *outcome.Key
+	}
+	if _, err := fmt.Fprintf(stdout, "Deleted %s. Workspace files were not deleted.\n", project); err != nil {
 		if _, stderrErr := fmt.Fprintf(stderr, "write project deletion result: %v\n", err); stderrErr != nil {
 			return 1
 		}

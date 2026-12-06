@@ -65,10 +65,15 @@ func formatSessionRetargetCommandError(ctx context.Context, remote apicontract.P
 	}
 	projects, lookupErr := loadProjectList(ctx, remote)
 	presented := serverapi.PresentSessionRetargetFailure(brand.Command, err, func(id string) string {
-		return projectListID(id, projects)
+		for _, project := range projects {
+			if project.ProjectID == id {
+				return project.ProjectKey
+			}
+		}
+		return "<project>"
 	})
 	if lookupErr != nil {
-		return errors.Join(presented, fmt.Errorf("load short project IDs: %w", lookupErr))
+		return errors.Join(presented, fmt.Errorf("load Project keys: %w", lookupErr))
 	}
 	return presented
 }

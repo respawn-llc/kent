@@ -546,7 +546,7 @@ func TestWorktreeCommandCreateEnterHint(t *testing.T) {
 			if !agent {
 				enter = append(enter, "--session", selector)
 			}
-			enter = append(enter, "--project", f.b.ProjectID[:8])
+			enter = append(enter, "--project", f.b.ProjectKey)
 			canonical, err := config.CanonicalWorkspaceRoot(root)
 			if err != nil {
 				t.Fatal(err)
@@ -809,7 +809,7 @@ func TestWorktreeEnterSelectsProjectForSharedWorkspace(t *testing.T) {
 			var args []string
 			if explicit {
 				want = other
-				args = []string{"--project", other.ProjectID[:8]}
+				args = []string{"--project", other.ProjectKey}
 			}
 			var out, stderr bytes.Buffer
 			create := []string{"create", "--project", want.ProjectID, "--workspace", want.WorkspaceID, "--json", "enter-target"}

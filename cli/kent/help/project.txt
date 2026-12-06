@@ -1,35 +1,36 @@
 Usage of kent project:
-  kent project [--project <id>] [path]
+  kent project [--project <project>] [--json] [path]
   kent project list [--json]
-  kent project create --path <server-path> --name <project-name>
-  kent project delete <project-id> [--confirm] [--json]
-  kent project workspaces [--project <id-or-workspace-path>] [--offset <n>] [--limit <n>] [--json]
+  kent project create --path <server-path> --name <project-name> [--json]
+  kent project delete <project> [--confirm] [--json]
+  kent project workspaces [--project <project>] [--offset <n>] [--limit <n>] [--json]
 
 Find or create projects and their workspace attachments.
+Project selectors accept a Project key or full UUID.
 
 Commands:
-  kent project [--project <id>] [path]
-    Print the project ID attached to `path`. Defaults to the current directory.
+  kent project [--project <project>] [--json] [path]
+    Print the Project key attached to `path`. Defaults to the current directory.
     Use --project to select one Project when the path is shared.
 
   kent project list [--json]
-    List projects with short IDs. Use --json for full IDs and canonical workspace paths.
+    List Projects by key. Use --json for UUIDs and canonical Workspace paths.
 
   kent project create
     Create a project and attach its first server-visible workspace.
 
-  kent project default --project <project-id> [path]
-  kent project default --project <project-id> --workspace <workspace-id>
+  kent project default --project <project> [path]
+  kent project default --project <project> --workspace <workspace-id>
     Choose the project's default workspace.
 
-  kent project detach --project <project-id> [path]
-  kent project detach --project <project-id> --workspace <workspace-id>
+  kent project detach --project <project> [path]
+  kent project detach --project <project> --workspace <workspace-id>
     Alias for `kent detach`.
 
-  kent project delete <project-id> [--confirm] [--json]
-    Delete a Project by canonical ID. Requires `--confirm`; workspace files are not deleted.
+  kent project delete <project> [--confirm] [--json]
+    Delete a Project. Requires `--confirm`; workspace files are not deleted.
 
-  kent project workspaces [--project <id-or-workspace-path>] [--offset <n>] [--limit <n>] [--json]
+  kent project workspaces [--project <project>] [--offset <n>] [--limit <n>] [--json]
     List one page of attached Workspaces in catalog order. The default limit is
     20 rows. --limit accepts at most 100.
     Without `--project`, uses the current Session's Project. Outside a Session,

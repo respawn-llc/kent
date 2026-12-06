@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 
 	"core/shared/apicontract"
-	"core/shared/clientui"
 	"core/shared/protoapi"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
 	"core/shared/runtimeids"
@@ -17,18 +17,17 @@ import (
 
 func resolveProjectID(ctx context.Context, remote apicontract.ProjectViewService, selector string) (string, error) {
 	selector = strings.TrimSpace(selector)
-	if !protoapi.IsShortProjectID(selector) {
-		return selector, nil
+	if id, err := runtimeids.ParseCanonicalUUIDv4(selector, "Project ID"); err == nil {
+		return id.String(), nil
 	}
-	return resolveProjectIDPrefix(ctx, remote, selector)
-}
-
-func resolveProjectIDPrefix(ctx context.Context, remote apicontract.ProjectViewService, selector string) (string, error) {
+	if !protoapi.IsProjectKey(selector) {
+		return "", fmt.Errorf("invalid Project selector %q; use a Project key from `kent project list` or a full UUID", selector)
+	}
 	rpcCtx, cancel := context.WithTimeout(ctx, bindingCommandRPCTimeout)
 	defer cancel()
-	response, err := remote.ResolveProjectIDPrefix(rpcCtx, &projectpb.ResolveIDPrefixRequest{Prefix: selector})
-	if errors.Is(err, serverapi.ErrProjectIDPrefixAmbiguous) {
-		return "", presentProjectIDPrefixAmbiguity(selector)
+	response, err := remote.ResolveProjectKey(rpcCtx, &projectpb.ResolveKeyRequest{ProjectKey: selector})
+	if errors.Is(err, serverapi.ErrProjectNotFound) {
+		return "", fmt.Errorf("Project key %q was not found; run `kent project list` to see available keys: %w", selector, err)
 	}
 	if err != nil {
 		return "", err
@@ -36,23 +35,23 @@ func resolveProjectIDPrefix(ctx context.Context, remote apicontract.ProjectViewS
 	return response.ProjectId, nil
 }
 
-func presentProjectIDPrefixAmbiguity(prefix string) error {
-	return fmt.Errorf("project ID %q matches multiple projects; use a longer ID from `kent project list --json`", prefix)
+func loadProjectKey(ctx context.Context, remote apicontract.ProjectViewService, id string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, bindingCommandRPCTimeout)
+	defer cancel()
+	project, err := remote.GetProjectEdit(ctx, &projectpb.ProjectEditGetRequest{ProjectId: id})
+	if err != nil {
+		return "", err
+	}
+	return project.ProjectKey, nil
 }
 
-func projectListID(id string, projects []clientui.ProjectSummary) string {
-	if !slices.ContainsFunc(projects, func(project clientui.ProjectSummary) bool { return project.ProjectID == id }) {
-		return id
+func projectKeyForGuidance(ctx context.Context, remote apicontract.ProjectViewService, id string, stderr io.Writer) string {
+	key, err := loadProjectKey(ctx, remote, id)
+	if err != nil {
+		fmt.Fprintf(stderr, "Could not load the Project key: %v\n", err)
+		return "<project>"
 	}
-	for length := runtimeids.MinimumProjectIDPrefixLength; length < len(id); length++ {
-		prefix := id[:length]
-		if !slices.ContainsFunc(projects, func(other clientui.ProjectSummary) bool {
-			return other.ProjectID != id && strings.HasPrefix(other.ProjectID, prefix)
-		}) {
-			return prefix
-		}
-	}
-	return id
+	return key
 }
 
 func presentWorkspaceAmbiguity(ctx context.Context, remote apicontract.ProjectViewService, err error, selectionHint string) error {
@@ -67,7 +66,7 @@ func presentWorkspaceAmbiguity(ctx context.Context, remote apicontract.ProjectVi
 	var names []string
 	for _, project := range projects {
 		if slices.Contains(ambiguous.ProjectIDs, project.ProjectID) {
-			names = append(names, fmt.Sprintf("%q (%s)", project.DisplayName, projectListID(project.ProjectID, projects)))
+			names = append(names, fmt.Sprintf("%q (%s)", project.DisplayName, project.ProjectKey))
 		}
 	}
 	if len(names) == 0 {
@@ -76,4 +75,4 @@ func presentWorkspaceAmbiguity(ctx context.Context, remote apicontract.ProjectVi
 	return fmt.Errorf("multiple projects use %q: %s. %s", ambiguous.CanonicalRoot, strings.Join(names, ", "), selectionHint)
 }
 
-const rerunWithProject = "Rerun this command with --project <id> to select the target project"
+const rerunWithProject = "Rerun this command with --project <project> to select the target Project"
