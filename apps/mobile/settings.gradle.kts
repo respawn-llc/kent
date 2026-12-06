@@ -19,3 +19,4 @@ rootProject.name = "kent-mobile"
 enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
 include(":androidApp", ":shared", ":domain")
 include(":infra:local", ":data:settings")
+include(":arch", ":infra:navigation", ":feature:settings")

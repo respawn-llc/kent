@@ -3,7 +3,7 @@ import SwiftUI
 
 @main
 struct KentApp: App {
-    private let graph = AppGraphKt.createAppGraph(directory: URL.applicationSupportDirectory.path)
+    private let graph = AppGraphKt.createAppGraph(directory: URL.applicationSupportDirectory.path, debug: _isDebugAssertConfiguration())
     var body: some Scene {
         WindowGroup {
             AppRootView(graph: graph).ignoresSafeArea()
