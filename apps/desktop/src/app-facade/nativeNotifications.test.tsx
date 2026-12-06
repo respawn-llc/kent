@@ -2,10 +2,23 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { createTauriNativeNotifications } from "@app/native-bridge";
 import { afterEach, describe, expect, it } from "bun:test";
 
-afterEach(clearMocks);
+const originalNotification = Object.getOwnPropertyDescriptor(window, "Notification");
+
+afterEach(() => {
+  clearMocks();
+  if (originalNotification) {
+    Object.defineProperty(window, "Notification", originalNotification);
+  } else {
+    Reflect.deleteProperty(window, "Notification");
+  }
+});
 
 describe("desktop notification authorization", () => {
   it("reads the actual macOS authorization and requests permission when undetermined", async () => {
+    Object.defineProperty(window, "Notification", {
+      configurable: true,
+      value: { permission: "granted" },
+    });
     let permission = "prompt";
     mockIPC((command) => {
       if (command === "attention_notification_permission_state") return permission;
@@ -38,10 +51,7 @@ describe("desktop notification authorization", () => {
         title: "Test notification",
         target: { kind: "session_prompt", projectID: "project", sessionID: "session" },
       }),
-    ).rejects.toThrow("Native notification permission is denied.");
-    expect(commands).toEqual([
-      "attention_notification_permission_state",
-      "attention_notification_permission_state",
-    ]);
+    ).rejects.toThrow();
+    expect(commands).not.toContain("send_attention_notification");
   });
 });

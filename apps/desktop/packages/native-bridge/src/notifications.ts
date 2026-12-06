@@ -7,7 +7,9 @@ import { nativeObservation, type NativeOverflowReporter } from "./observation";
 import { tauriPlatformSupportsNativeNotifications, type NativePlatform } from "./capabilities";
 import { NativeNotificationIDMapper } from "./notificationIds";
 
-export type NativeNotificationPermission = "denied" | "granted" | "prompt" | "unsupported";
+const nativeNotificationPermissionSchema = z.enum(["denied", "granted", "prompt", "unsupported"]);
+
+export type NativeNotificationPermission = z.infer<typeof nativeNotificationPermissionSchema>;
 
 export type NativeNotificationQuestionFocus = Readonly<{
   kind: "question";
@@ -234,7 +236,9 @@ function createTauriDesktopNativeNotifications(backend: TauriNotificationBackend
 function defaultTauriNotificationBackend(): TauriNotificationBackend {
   return {
     async permissionState(): Promise<NativeNotificationPermission> {
-      return nativeNotificationPermissionSchema.parse(await invoke("attention_notification_permission_state"));
+      return nativeNotificationPermissionSchema.parse(
+        await invoke("attention_notification_permission_state"),
+      );
     },
     async onActivated(handler: (activation: NativeNotificationActivation) => void): Promise<() => void> {
       const unlisten = await listen<unknown>(tauriActivationEvent, (event) => {
@@ -252,15 +256,15 @@ function defaultTauriNotificationBackend(): TauriNotificationBackend {
       await invoke("remove_attention_notification", { backendId: backendID });
     },
     async requestPermission(): Promise<NativeNotificationPermission> {
-      return nativeNotificationPermissionSchema.parse(await invoke("request_attention_notification_permission"));
+      return nativeNotificationPermissionSchema.parse(
+        await invoke("request_attention_notification_permission"),
+      );
     },
     async send(notification: TauriNotificationRequest): Promise<void> {
       await invoke("send_attention_notification", { notification });
     },
   };
 }
-
-const nativeNotificationPermissionSchema = z.enum(["denied", "granted", "prompt", "unsupported"]);
 
 const nonEmptyID = z.string().min(1);
 
