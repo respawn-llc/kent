@@ -64,6 +64,66 @@ it("fulfills a pending Jump from replacement hydration and ignores its delayed n
   view.owner.dispose();
 });
 
+it("keeps live rows committed during Jump to latest when its page read is stale", async () => {
+  const response = deferred<ChatTranscriptPage>();
+  const fixture = runtimeApi({
+    pages: [
+      Promise.resolve(page([row(30)], 300)),
+      Promise.resolve(page([row(20)], 200, 300)),
+      Promise.resolve(page([row(10)], 100, 200)),
+      response.promise,
+    ],
+  });
+  const owner = new RuntimeHarness(fixture.api, target, new QueryClient(), runtimeHost());
+  owner.start();
+  await waitForSnapshot(owner, () => owner.snapshot.transcript.opening.kind === "ready");
+  await act(async () =>
+    fixture.handlers[0]?.onEvent({ sequence: 1, kind: "hydration", payload: hydration([row(30)]) }),
+  );
+  for (const cursor of [200, 100]) {
+    owner.transcript.dispatch({ kind: "edge-visit", direction: "older", older: true, newer: false });
+    await waitForSnapshot(
+      owner,
+      () =>
+        owner.snapshot.transcript.older.kind === "idle" && owner.snapshot.transcript.older.cursor === cursor,
+    );
+  }
+  owner.transcript.dispatch({
+    kind: "history-viewport",
+    edges: { older: false, newer: false },
+    rows: [row(10), row(20)],
+  });
+  await waitForSnapshot(owner, () => owner.snapshot.transcript.newer.cursor === 300);
+  const onReady = vi.fn();
+  const onError = vi.fn();
+  owner.transcript.jump({ onReady, onError });
+  await waitFor(() => {
+    expect(fixture.getTranscriptPage).toHaveBeenCalledTimes(4);
+  });
+  const overloadNotice = {
+    ...row(50),
+    Kind: "notice",
+    User: null,
+    Notice: { Reason: "provider_overload", Severity: "info" },
+  } as const;
+  await act(async () =>
+    fixture.handlers[0]?.onEvent({ sequence: 2, kind: "committed_row", payload: overloadNotice }),
+  );
+  await act(async () => {
+    response.resolve(page([row(40)], 400));
+  });
+  await waitFor(() => {
+    expect(onReady).toHaveBeenCalledTimes(1);
+  });
+  expect(
+    owner.snapshot.transcript.items.flatMap((item) =>
+      "row" in item ? [item.row.Locator.event_sequence] : [],
+    ),
+  ).toEqual([40, 50]);
+  expect(onError).not.toHaveBeenCalled();
+  owner.dispose();
+});
+
 it("prevents same-turn duplicate Jumps and restores loaded history after failure", async () => {
   const view = await history();
   view.jump();

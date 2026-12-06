@@ -65,6 +65,32 @@ func TestGenerationRetryKeepsOverloadOnOrdinaryScheduleWithoutPollingOptIn(t *te
 	})
 }
 
+func TestGenerationRetryDoesNotWaitWhenNoticeCommitConsumesRetryWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		attempts := 0
+		policy := &OverloadRetryPolicy{}
+		_, err := GenerateWithRetry(t.Context(), func(context.Context, StreamCallbacks, func()) (Response, error) {
+			attempts++
+			return Response{}, &ProviderAPIError{Code: UnifiedErrorCodeProviderOverload}
+		}, GenerationRetryOptions{
+			Schedule:            DefaultGenerationRetrySchedule(),
+			OverloadRetryPolicy: policy,
+			OnOverloadRetryWait: func() error {
+				time.Sleep(30*time.Minute - 10*time.Second)
+				return nil
+			},
+		})
+		var providerErr *ProviderAPIError
+		if !errors.As(err, &providerErr) ||
+			providerErr.Code != UnifiedErrorCodeProviderOverload ||
+			attempts != 1 ||
+			time.Since(start) != 30*time.Minute-10*time.Second {
+			t.Fatalf("attempts=%d elapsed=%s err=%v, want no retry wait after notice commit consumes budget", attempts, time.Since(start), err)
+		}
+	})
+}
+
 func TestGenerationMessageLimitRetryCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())

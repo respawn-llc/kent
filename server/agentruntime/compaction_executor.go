@@ -182,15 +182,13 @@ func (e *Engine) compactWithRetry(ctx context.Context, stepID string, client *ob
 				if decision == llm.OverloadRetryStop {
 					break
 				}
-				if retry.Notice {
-					if err := e.persistProviderOverloadNotice(stepID); err != nil {
-						return llm.CompactionResponse{}, err
-					}
-				}
-				if err := rpcwire.WaitForRetry(ctx, retry.Delay); err != nil {
+				retryDispatch, err := overloadPolicy.Wait(ctx, retry, func() error {
+					return e.persistProviderOverloadNotice(stepID)
+				})
+				if err != nil {
 					return llm.CompactionResponse{}, err
 				}
-				if !overloadPolicy.CanDispatchOverloadRetry(time.Now()) {
+				if !retryDispatch {
 					break
 				}
 				continue

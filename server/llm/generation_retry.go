@@ -123,15 +123,11 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 				if decision == OverloadRetryStop {
 					break
 				}
-				if retry.Notice && options.OnOverloadRetryWait != nil {
-					if err := options.OnOverloadRetryWait(); err != nil {
-						return Response{}, err
-					}
-				}
-				if err := rpcwire.WaitForRetry(ctx, retry.Delay); err != nil {
+				retryDispatch, err := options.OverloadRetryPolicy.Wait(ctx, retry, options.OnOverloadRetryWait)
+				if err != nil {
 					return Response{}, err
 				}
-				if !options.OverloadRetryPolicy.CanDispatchOverloadRetry(time.Now()) {
+				if !retryDispatch {
 					break
 				}
 				continue

@@ -21,7 +21,7 @@ type responsesErrorReducer struct {
 	classify                    func(ProviderErrorEvidence) UnifiedErrorCode
 	validateStreamError         func(responsesErrorPayload, string) (ProviderErrorEventKind, error)
 	adaptPayload                func(responsesErrorPayload) responsesErrorPayload
-	eventRetryAfter             func(ProviderErrorEventKind, []byte) *time.Time
+	eventRetryAfter             func(ProviderErrorEventKind, responsesErrorPayload) *time.Time
 	honorRetryVeto              bool
 	honorRetryAfterMilliseconds bool
 }
@@ -232,7 +232,7 @@ func (r responsesErrorReducer) reducePayload(
 	if source == ProviderErrorSourceStreamEvent &&
 		providerErr.Code == UnifiedErrorCodeProviderOverload &&
 		r.eventRetryAfter != nil {
-		providerErr.RetryNotBefore = r.eventRetryAfter(resolvedEventKind, data)
+		providerErr.RetryNotBefore = r.eventRetryAfter(resolvedEventKind, payload)
 	}
 	return providerErr, true
 }
@@ -365,22 +365,47 @@ type responsesErrorPayload struct {
 	Origin         ProviderErrorEnvelopeOrigin
 	ErrorFieldKind ProviderErrorFieldKind
 	flatError      *string
+	RetryAdvice    responsesRetryAdvice
 }
 
 type responsesErrorEnvelope struct {
-	Type     string              `json:"type"`
-	Code     json.RawMessage     `json:"code"`
-	Param    string              `json:"param"`
-	Message  string              `json:"message"`
-	Error    responsesErrorField `json:"error"`
-	Response json.RawMessage     `json:"response"`
+	Type     string                    `json:"type"`
+	Code     json.RawMessage           `json:"code"`
+	Param    string                    `json:"param"`
+	Message  string                    `json:"message"`
+	Headers  responsesRetryAfterAdvice `json:"headers"`
+	Error    responsesErrorField       `json:"error"`
+	Response json.RawMessage           `json:"response"`
 }
 
 type responsesErrorObject struct {
-	Type    string          `json:"type"`
-	Code    json.RawMessage `json:"code"`
-	Param   string          `json:"param"`
-	Message string          `json:"message"`
+	Type    string                    `json:"type"`
+	Code    json.RawMessage           `json:"code"`
+	Param   string                    `json:"param"`
+	Message string                    `json:"message"`
+	Headers responsesRetryAfterAdvice `json:"headers"`
+}
+
+type responsesRetryAfterAdvice struct {
+	RetryAfter json.RawMessage
+}
+
+func (a *responsesRetryAfterAdvice) UnmarshalJSON(data []byte) error {
+	var headers struct {
+		RetryAfter json.RawMessage `json:"Retry-After"`
+	}
+	if err := json.Unmarshal(data, &headers); err != nil {
+		a.RetryAfter = nil
+		return nil
+	}
+	a.RetryAfter = headers.RetryAfter
+	return nil
+}
+
+type responsesRetryAdvice struct {
+	TopLevel      json.RawMessage
+	Error         json.RawMessage
+	ResponseError json.RawMessage
 }
 
 type responsesErrorField struct {
@@ -447,14 +472,20 @@ func decodeResponsesErrorPayload(data []byte) (responsesErrorPayload, bool) {
 		Param:     strings.TrimSpace(envelope.Param),
 		Message:   strings.TrimSpace(envelope.Message),
 		Origin:    ProviderErrorEnvelopeOriginTopLevel,
+		RetryAdvice: responsesRetryAdvice{
+			TopLevel: envelope.Headers.RetryAfter,
+		},
 	}
 	payload.ErrorFieldKind = envelope.Error.Kind
 	if nested := envelope.Error.Object; nested != nil {
-		payload.Type = strings.TrimSpace(nested.Type)
-		payload.Code = decodeResponsesErrorCode(nested.Code)
-		payload.Param = strings.TrimSpace(nested.Param)
-		payload.Message = strings.TrimSpace(nested.Message)
-		payload.Origin = ProviderErrorEnvelopeOriginError
+		payload.RetryAdvice.Error = nested.Headers.RetryAfter
+		if details, ok := decodeResponsesErrorDetails(*nested); ok {
+			payload.Type = details.Type
+			payload.Code = details.Code
+			payload.Param = details.Param
+			payload.Message = details.Message
+			payload.Origin = ProviderErrorEnvelopeOriginError
+		}
 	}
 	var response responsesErrorResponse
 	if len(envelope.Response) != 0 {
@@ -470,11 +501,14 @@ func decodeResponsesErrorPayload(data []byte) (responsesErrorPayload, bool) {
 		}
 	}
 	if nested := response.Error.Object; nested != nil {
-		payload.Type = strings.TrimSpace(nested.Type)
-		payload.Code = decodeResponsesErrorCode(nested.Code)
-		payload.Param = strings.TrimSpace(nested.Param)
-		payload.Message = strings.TrimSpace(nested.Message)
-		payload.Origin = ProviderErrorEnvelopeOriginResponseError
+		payload.RetryAdvice.ResponseError = nested.Headers.RetryAfter
+		if details, ok := decodeResponsesErrorDetails(*nested); ok {
+			payload.Type = details.Type
+			payload.Code = details.Code
+			payload.Param = details.Param
+			payload.Message = details.Message
+			payload.Origin = ProviderErrorEnvelopeOriginResponseError
+		}
 	}
 	if eventType == "response.incomplete" {
 		reason := strings.TrimSpace(incompleteDetails.Reason)
@@ -497,6 +531,24 @@ func decodeResponsesErrorPayload(data []byte) (responsesErrorPayload, bool) {
 		return responsesErrorPayload{}, false
 	}
 	return payload, true
+}
+
+type responsesErrorDetails struct {
+	Type    string
+	Code    *ProviderErrorCode
+	Param   string
+	Message string
+}
+
+func decodeResponsesErrorDetails(object responsesErrorObject) (responsesErrorDetails, bool) {
+	details := responsesErrorDetails{
+		Type: strings.TrimSpace(object.Type), Code: decodeResponsesErrorCode(object.Code),
+		Param: strings.TrimSpace(object.Param), Message: strings.TrimSpace(object.Message),
+	}
+	if details.Code == nil && details.Message == "" && details.Type == "" {
+		return responsesErrorDetails{}, false
+	}
+	return details, true
 }
 
 func decodeResponsesErrorCode(raw json.RawMessage) *ProviderErrorCode {

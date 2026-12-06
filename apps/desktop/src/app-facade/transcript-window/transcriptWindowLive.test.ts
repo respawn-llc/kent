@@ -354,6 +354,39 @@ describe("transcript live membership and compaction", () => {
     expect(overlap && "row" in overlap && overlap.row).toEqual(live);
   });
 
+  it("reconciles committed rows from a stale latest-page read", () => {
+    const window = new TranscriptWindow();
+    window.dispatch({ kind: "opening-success", permit: window.openingPermit, page: page([row(30)], 300) });
+    window.dispatch({
+      kind: "page-success",
+      request: visit(window, "older"),
+      page: page([row(20)], 200, 300),
+    });
+    window.dispatch({
+      kind: "page-success",
+      request: visit(window, "older"),
+      page: page([row(10)], 100, 200),
+    });
+    window.dispatch({
+      kind: "history-viewport",
+      edges: { older: false, newer: false },
+      rows: [row(10), row(20)],
+    });
+    expect(window.snapshot.showsLive).toBe(false);
+    const permit = Symbol("jump to latest");
+    window.dispatch({ kind: "jump-to-latest-start", permit });
+    window.dispatch({ kind: "committed-row", row: row(50) });
+    expect(sequences(window)).toEqual([10, 20]);
+
+    window.dispatch({
+      kind: "jump-to-latest-success",
+      permit,
+      page: page([row(40)], 400),
+    });
+
+    expect(sequences(window)).toEqual([40, 50]);
+  });
+
   it("shows committed rows at the live end during compaction without replay after exit", () => {
     const window = new TranscriptWindow();
     const initial = hydration([row(30)], 0, compacting, activeCompaction);

@@ -53,6 +53,9 @@ export type TranscriptWindowInput =
   | Readonly<{ kind: "edge-visit"; direction: TranscriptDirection; older: boolean; newer: boolean }>
   | Readonly<{ kind: "page-success"; request: TranscriptPageRequest; page: ChatTranscriptPage }>
   | Readonly<{ kind: "page-failure"; request: TranscriptPageRequest; error: Error }>
+  | Readonly<{ kind: "jump-to-latest-start"; permit: symbol }>
+  | Readonly<{ kind: "jump-to-latest-success"; permit: symbol; page: ChatTranscriptPage }>
+  | Readonly<{ kind: "jump-to-latest-failure"; permit: symbol }>
   // The external request owner has already admitted this bounded tail.
   | Readonly<{ kind: "replace-window"; page: ChatTranscriptPage }>
   | Readonly<{ kind: "observation-loss" }>

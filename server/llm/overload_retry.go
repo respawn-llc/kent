@@ -1,8 +1,11 @@
 package llm
 
 import (
+	"context"
 	"errors"
 	"time"
+
+	"core/shared/rpcwire"
 )
 
 const (
@@ -48,12 +51,6 @@ func (p *OverloadRetryPolicy) Next(err error, now time.Time) (OverloadRetrySched
 		p.started = true
 	}
 
-	cutoff := p.windowStartedAt.Add(overloadRetryWindow)
-	remaining := cutoff.Sub(now)
-	if remaining <= 0 {
-		return OverloadRetrySchedule{}, OverloadRetryStop
-	}
-
 	delay := overloadRetryInitial
 	for retry := uint(0); retry < p.retries && delay < overloadRetryMaximum; retry++ {
 		delay = min(delay*2, overloadRetryMaximum)
@@ -61,7 +58,7 @@ func (p *OverloadRetryPolicy) Next(err error, now time.Time) (OverloadRetrySched
 	if providerErr.RetryNotBefore != nil {
 		delay = max(delay, providerErr.RetryNotBefore.Sub(now))
 	}
-	if delay <= 0 || delay >= remaining {
+	if !p.CanWaitOverloadRetry(delay, now) {
 		return OverloadRetrySchedule{}, OverloadRetryStop
 	}
 	p.retries++
@@ -72,4 +69,31 @@ func (p *OverloadRetryPolicy) Next(err error, now time.Time) (OverloadRetrySched
 
 func (p *OverloadRetryPolicy) CanDispatchOverloadRetry(now time.Time) bool {
 	return !p.started || now.Before(p.windowStartedAt.Add(overloadRetryWindow))
+}
+
+func (p *OverloadRetryPolicy) CanWaitOverloadRetry(delay time.Duration, now time.Time) bool {
+	remaining := p.windowStartedAt.Add(overloadRetryWindow).Sub(now)
+	return p.started && delay > 0 && delay < remaining
+}
+
+func (p *OverloadRetryPolicy) Wait(
+	ctx context.Context,
+	schedule OverloadRetrySchedule,
+	commitNotice func() error,
+) (bool, error) {
+	if !p.CanWaitOverloadRetry(schedule.Delay, time.Now()) {
+		return false, nil
+	}
+	if schedule.Notice && commitNotice != nil {
+		if err := commitNotice(); err != nil {
+			return false, err
+		}
+	}
+	if !p.CanWaitOverloadRetry(schedule.Delay, time.Now()) {
+		return false, nil
+	}
+	if err := rpcwire.WaitForRetry(ctx, schedule.Delay); err != nil {
+		return false, err
+	}
+	return p.CanDispatchOverloadRetry(time.Now()), nil
 }
