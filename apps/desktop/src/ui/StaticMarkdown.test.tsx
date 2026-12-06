@@ -135,18 +135,18 @@ describe("Chat Session-link destinations", () => {
   const canonical = `kent://session/${sessionID}`;
 
   it.each([
-    { destination: canonical, expected: { kind: "url", source: "raw", value: canonical } },
+    { destination: canonical, expected: { source: "raw", value: canonical } },
     {
       destination: `KENT://session/${sessionID}`,
-      expected: { kind: "url", source: "raw", value: `KENT://session/${sessionID}` },
+      expected: { source: "raw", value: `KENT://session/${sessionID}` },
     },
     {
       destination: `kent://session:bad/${sessionID}`,
-      expected: { kind: "url", source: "raw", value: `kent://session:bad/${sessionID}` },
+      expected: { source: "raw", value: `kent://session:bad/${sessionID}` },
     },
     {
       destination: `&#107;ent://session/${sessionID}`,
-      expected: { kind: "url", source: "raw", value: `&#107;ent://session/${sessionID}` },
+      expected: { source: "raw", value: `&#107;ent://session/${sessionID}` },
     },
   ])("keeps the original Session-link destination inert in the DOM", async ({ destination, expected }) => {
     const onSessionLink = vi.fn();
@@ -177,7 +177,7 @@ describe("Chat Session-link destinations", () => {
     expect(action).not.toHaveAttribute("href");
     await user.click(action);
 
-    expect(onSessionLink).toHaveBeenCalledWith({ kind: "url", source: "raw", value: canonical });
+    expect(onSessionLink).toHaveBeenCalledWith({ source: "raw", value: canonical });
   });
 
   it("opens a live reference after its later definition arrives", async () => {
@@ -204,7 +204,7 @@ describe("Chat Session-link destinations", () => {
     expect(action).not.toHaveAttribute("href");
     await user.click(action);
 
-    expect(onSessionLink).toHaveBeenCalledWith({ kind: "url", source: "raw", value: canonical });
+    expect(onSessionLink).toHaveBeenCalledWith({ source: "raw", value: canonical });
   });
 
   it("preserves a leading space in an angle-delimited Session candidate", async () => {
@@ -221,7 +221,7 @@ describe("Chat Session-link destinations", () => {
     expect(action).not.toHaveAttribute("href");
     await user.click(action);
 
-    expect(onSessionLink).toHaveBeenCalledWith({ kind: "url", source: "raw", value: destination });
+    expect(onSessionLink).toHaveBeenCalledWith({ source: "raw", value: destination });
   });
 
   it("preserves a backslash in a Session candidate path", async () => {
@@ -238,7 +238,7 @@ describe("Chat Session-link destinations", () => {
     expect(action).not.toHaveAttribute("href");
     await user.click(action);
 
-    expect(onSessionLink).toHaveBeenCalledWith({ kind: "url", source: "raw", value: destination });
+    expect(onSessionLink).toHaveBeenCalledWith({ source: "raw", value: destination });
   });
 
   it("preserves an entity-decoded malformed reference destination", async () => {
@@ -258,7 +258,7 @@ describe("Chat Session-link destinations", () => {
     expect(action).not.toHaveAttribute("href");
     await user.click(action);
 
-    expect(onSessionLink).toHaveBeenCalledWith({ kind: "url", source: "raw", value: destination });
+    expect(onSessionLink).toHaveBeenCalledWith({ source: "raw", value: destination });
   });
 
   it("captures an autolink's original Session destination", async () => {
@@ -274,7 +274,7 @@ describe("Chat Session-link destinations", () => {
     expect(action).not.toHaveAttribute("href");
     await user.click(action);
 
-    expect(onSessionLink).toHaveBeenCalledWith({ kind: "url", source: "raw", value: canonical });
+    expect(onSessionLink).toHaveBeenCalledWith({ source: "raw", value: canonical });
   });
 
   it("does not dispatch a later Session definition when an ordinary duplicate wins", async () => {

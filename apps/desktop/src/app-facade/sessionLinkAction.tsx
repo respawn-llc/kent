@@ -28,10 +28,6 @@ export function useSessionLinkAction(): SessionLinkAction {
         await action(submission);
         return;
       }
-      if (submission.kind === "malformed") {
-        showNavigationError(status, t, t("app.sessionLink.invalid"));
-        return;
-      }
       try {
         await nativeBridge.window.requestMainNavigation({
           kind: "sessionLink",

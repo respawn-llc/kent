@@ -36,8 +36,7 @@ import "./StreamdownMarkdown.css";
 
 // @streamdown/code@1.1.1 has a lossy unbounded token-result cache; Chat can
 // re-evaluate a newer official highlighter when it adopts this seam.
-export type SessionLinkSubmission =
-  Readonly<{ kind: "url"; value: string; source: "raw" | "os" }> | Readonly<{ kind: "malformed" }>;
+export type SessionLinkSubmission = Readonly<{ value: string; source: "raw" | "os" }>;
 
 export type StaticMarkdownProps = Readonly<{
   disabled?: boolean;
@@ -374,7 +373,7 @@ function sessionLinkSubmission(
 ): SessionLinkSubmission | undefined {
   if (!enabled || node === undefined) return undefined;
   const destination = sessionLinkDestinationsByNode.get(node);
-  return destination === undefined ? undefined : { kind: "url", source: "raw", value: destination };
+  return destination === undefined ? undefined : { source: "raw", value: destination };
 }
 
 type MarkdownAnchorTarget =

@@ -93,7 +93,6 @@ export function MainWindowNavigation({
   const handle = useStableCallback(async (destination: NativeMainNavigation) => {
     if (destination.kind === "sessionLink") {
       await submitSessionLink({
-        kind: "url",
         source: destination.source === "os" ? "os" : "raw",
         value: destination.url,
       });
@@ -154,14 +153,11 @@ function sessionIDForSubmission(
   status: StatusController,
   t: TFunction,
 ): string | undefined {
-  const parsed =
-    submission.kind === "url"
-      ? parseSessionLink(
-          submission.value,
-          submission.source === "os" && platform === "macos" ? "normalized_os" : "raw",
-        )
-      : undefined;
-  if (parsed?.kind === "valid") return parsed.sessionID;
+  const parsed = parseSessionLink(
+    submission.value,
+    submission.source === "os" && platform === "macos" ? "normalized_os" : "raw",
+  );
+  if (parsed.kind === "valid") return parsed.sessionID;
   showNavigationError(status, t, t("app.sessionLink.invalid"));
 }
 
