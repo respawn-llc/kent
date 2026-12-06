@@ -50,8 +50,12 @@ export class MockWebSocket extends EventTarget {
   async setup(): Promise<void> {
     this.open();
     await waitForSent(this, 1);
-    binaryAck(this, 0, ConnectionService.method.handshake, { result: handshakeResult() });
+    this.ackHandshake();
     await waitForSent(this, 2);
+  }
+
+  ackHandshake(): void {
+    binaryAck(this, 0, ConnectionService.method.handshake, { result: handshakeResult() });
   }
 
   receive(data: string | ArrayBuffer): void {

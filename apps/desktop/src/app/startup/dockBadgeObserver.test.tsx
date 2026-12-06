@@ -157,6 +157,55 @@ describe("macOS Dock badge startup observer", () => {
     expect(sockets).toHaveLength(1);
   });
 
+  it("does not burst queued counts after a delayed handshake and continues polling while counts are pending", async () => {
+    const { bridge, resolveContext, applyDockBadge } = macBridge();
+    dispose = startDockBadgeObserver(bridge);
+    await settle();
+    const peer = sockets[0];
+    expect(peer?.url).toBe(serverA);
+    if (peer === undefined) throw new Error("Expected count connection");
+    peer.open();
+    await settle();
+    expect(peer.sent).toHaveLength(1);
+    expect(resolveContext).toHaveBeenCalledTimes(1);
+
+    await advance(5_000);
+    expect(resolveContext).toHaveBeenCalledTimes(2);
+    expect(peer.sent).toHaveLength(1);
+    await advance(5_000);
+    expect(resolveContext).toHaveBeenCalledTimes(3);
+    expect(peer.sent).toHaveLength(1);
+    expect(sockets).toHaveLength(1);
+    expect(applyDockBadge).not.toHaveBeenCalled();
+
+    // Release the handshake between scheduled ticks. Only the original
+    // attempt may send a count now, not the two intervening attempts.
+    await advance(1_000);
+    peer.ackHandshake();
+    await settle();
+    expect(peer.sent).toHaveLength(2);
+    await advance(3_999);
+    expect(peer.sent).toHaveLength(2);
+    await advance(1);
+    expect(resolveContext).toHaveBeenCalledTimes(4);
+    expect(peer.sent).toHaveLength(3);
+    await advance(5_000);
+    expect(resolveContext).toHaveBeenCalledTimes(5);
+    expect(peer.sent).toHaveLength(4);
+    expect(sockets).toHaveLength(1);
+    expect(applyDockBadge).not.toHaveBeenCalled();
+
+    // No count has answered yet. The latest response wins even if the
+    // original and intervening requests complete afterward.
+    count(peer, 3, 2);
+    await settle();
+    expect(applyDockBadge.mock.calls).toEqual([[serverA, 2]]);
+    count(peer, 1, 9);
+    count(peer, 2, 1);
+    await settle();
+    expect(applyDockBadge.mock.calls).toEqual([[serverA, 2]]);
+  });
+
   it("does not guess an endpoint after context failure and checks again only on the clock", async () => {
     const { bridge, resolveContext, applyDockBadge, notify } = macBridge();
     resolveContext.mockRejectedValueOnce(new Error("Active endpoint unavailable"));
