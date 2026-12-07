@@ -323,8 +323,17 @@ func readCatalogEvent(ctx context.Context, sub apicontract.WorkflowEventSubscrip
 }
 
 func TestSessionCatalogGroupLifecyclePublishedStartingRunningWaitingAndClosing(t *testing.T) {
+	for _, category := range []projectpb.SessionCategory{catalogMain, catalogSubagent} {
+		t.Run(category.String(), func(t *testing.T) {
+			checkCatalogGroupLifecycle(t, category)
+		})
+	}
+}
+
+func checkCatalogGroupLifecycle(t *testing.T, category projectpb.SessionCategory) {
+	t.Helper()
 	f := newCatalogFixture(t, catalogNoModel(t))
-	id := f.registered(t, catalogMain, time.Now())
+	id := f.registered(t, category, time.Now())
 	sub := f.subscribe(t)
 	for _, tc := range []struct {
 		state runtimepb.ActivityState
@@ -346,14 +355,14 @@ func TestSessionCatalogGroupLifecyclePublishedStartingRunningWaitingAndClosing(t
 				if group == tc.group {
 					ids = []string{id}
 				}
-				assertCatalogPage(t, f.page(t, f.binding.ProjectID, catalogMain, &group, nil, nil), &group, len(ids) > 0, nil, ids...)
+				assertCatalogPage(t, f.page(t, f.binding.ProjectID, category, &group, nil, nil), &group, len(ids) > 0, nil, ids...)
 			}
 		})
 	}
 	for _, group := range []projectpb.SessionGroup{catalogActive, catalogAttention, catalogActive, catalogAttention, catalogActive, catalogInactive} {
 		event := nextCatalogEvent(t, sub, true)
-		if event.GetProjectId() != f.binding.ProjectID || event.SessionGroupEntry.GetCategory() != catalogMain || event.SessionGroupEntry.GetGroup() != group {
-			t.Errorf("catalog transition = %v; want category %v and group %v", event, catalogMain, group)
+		if event.GetProjectId() != f.binding.ProjectID || event.SessionGroupEntry.GetCategory() != category || event.SessionGroupEntry.GetGroup() != group {
+			t.Errorf("catalog transition = %v; want category %v and group %v", event, category, group)
 		}
 	}
 }
@@ -400,10 +409,13 @@ func TestSessionCatalogGroupEntryVersionBeforeSubscription(t *testing.T) {
 			oldWaiting := f.registered(t, catalogMain, base.Add(-2*time.Hour))
 			oldIdle := f.registered(t, catalogMain, base.Add(-time.Hour))
 			f.publish(oldWaiting, catalogWaiting)
+			var waitingByRecency []string
 			for i := range 50 {
 				id := f.registered(t, catalogMain, base.Add(time.Duration(i)*time.Minute))
 				f.publish(id, catalogWaiting)
+				waitingByRecency = append(waitingByRecency, id)
 			}
+			slices.Reverse(waitingByRecency)
 			for i := range 200 {
 				f.seed(t, f.binding, catalogMain, base.Add(time.Duration(i)*time.Minute), true)
 			}
@@ -416,6 +428,7 @@ func TestSessionCatalogGroupEntryVersionBeforeSubscription(t *testing.T) {
 				return windows
 			}
 			before := readWindows()
+			assertCatalogPage(t, before[0], &attention, true, proto.Int32(50), waitingByRecency...)
 			for i, window := range before {
 				wantPresent := groups[i] != catalogActive
 				wantCount := 50
@@ -442,6 +455,7 @@ func TestSessionCatalogGroupEntryVersionBeforeSubscription(t *testing.T) {
 			}
 			sub := f.subscribe(t)
 			after := readWindows()
+			assertCatalogPage(t, after[0], &attention, true, proto.Int32(50), waitingByRecency...)
 			for i, window := range after {
 				expected := proto.Clone(before[i]).(*projectpb.SessionPageSuccess)
 				if i == 0 && expected.GroupInfo != nil {

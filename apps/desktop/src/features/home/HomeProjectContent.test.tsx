@@ -1,4 +1,4 @@
-import { act, fireEvent, render as renderReact, renderHook, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render as renderReact, screen, waitFor } from "@testing-library/react";
 import { useCallback, type ReactElement } from "react";
 import { beforeAll, beforeEach, expect, it, mock, vi } from "bun:test";
 import { createTestServices, TestAppProviders } from "@/test-support/app-services";
@@ -7,71 +7,8 @@ import { deferred } from "@/test-support/chat-runtime";
 
 import { appI18n, initializeI18n } from "@/i18n";
 import { clearLastProjectRoute, type SessionChatTarget } from "@/app-facade";
+import type { SessionCatalogPage } from "@/api";
 import type { ProjectTasksViewMemory } from "./projectTasksViewMemory";
-
-it.each(["main", "subagent"] as const)(
-  "rejects repeated %s paging and retry while retaining a pending page",
-  async (category) => {
-    const services = createTestServices([]);
-    const list = vi.spyOn(services.api, "listSessionPage").mockResolvedValue({
-      projectID: "project-1",
-      category,
-      sessions: [],
-      nextOffset: 50,
-    });
-    const view = renderHook(() => useHomeSessionPages("project-1", category, true), {
-      wrapper: ({ children }: { children: React.ReactNode }) => (
-        <TestAppProviders services={services}>{children}</TestAppProviders>
-      ),
-    });
-    await waitFor(() => {
-      expect(view.result.current.isSuccess).toBe(true);
-    });
-    const response = deferred<Awaited<ReturnType<typeof services.api.listSessionPage>>>();
-    list.mockReturnValue(response.promise);
-    await act(async () => {
-      view.result.current.fetchNextPage();
-      view.result.current.fetchNextPage();
-      view.result.current.refetch();
-    });
-    expect(list).toHaveBeenCalledTimes(2);
-    await act(async () => {
-      response.resolve({ projectID: "project-1", category, sessions: [], nextOffset: null });
-    });
-  },
-);
-
-it.each(["main", "subagent"] as const)(
-  "ignores disabled %s requests and missing continuation edges",
-  async (category) => {
-    const services = createTestServices([]);
-    const list = vi.spyOn(services.api, "listSessionPage").mockResolvedValue({
-      projectID: "project-1",
-      category,
-      sessions: [],
-      nextOffset: null,
-    });
-    const view = renderHook(({ enabled }) => useHomeSessionPages("project-1", category, enabled), {
-      initialProps: { enabled: false },
-      wrapper: ({ children }: { children: React.ReactNode }) => (
-        <TestAppProviders services={services}>{children}</TestAppProviders>
-      ),
-    });
-    await act(async () => {
-      view.result.current.fetchNextPage();
-      view.result.current.refetch();
-    });
-    expect(list).not.toHaveBeenCalled();
-    view.rerender({ enabled: true });
-    await waitFor(() => {
-      expect(view.result.current.isSuccess).toBe(true);
-    });
-    await act(async () => {
-      view.result.current.fetchNextPage();
-    });
-    expect(list).toHaveBeenCalledTimes(1);
-  },
-);
 
 type ProjectQueryFixture = Readonly<{
   data: Readonly<{ displayName: string; projectKey: string }> | undefined;
@@ -121,13 +58,30 @@ function render(content: ReactElement, services = createTestServices([])) {
     if (fixture.projectQuery.error !== null) throw fixture.projectQuery.error;
     return { projectID: "project-1", displayName: "Kent", projectKey: "KNT" };
   });
-  vi.spyOn(services.api, "listSessionPage").mockImplementation(async (_projectID, category, offset) => ({
-    projectID: "project-1",
-    category,
-    offset,
-    nextOffset: null,
-    sessions: fixture.sessions,
-  }));
+  vi.spyOn(services.api, "listSessionPage").mockImplementation(
+    async (projectID, category, offset, group): Promise<SessionCatalogPage> => {
+      const matching = fixture.sessions.filter((session) => session.category === category);
+      const members = group === undefined || group === "inactive" ? matching : [];
+      const page = {
+        projectID,
+        category,
+        nextOffset: null,
+        sessions: members.slice(offset, offset + 50),
+      };
+      if (group === undefined) return page;
+      return {
+        ...page,
+        groupInfo:
+          group === "needs_attention"
+            ? {
+                group,
+                hasSessions: false,
+                entryVersion: { publisherID: "33333333-3333-4333-8333-333333333333", entries: 0n },
+              }
+            : { group, hasSessions: members.length > 0 },
+      };
+    },
+  );
   return renderReact(<TestAppProviders services={services}>{content}</TestAppProviders>);
 }
 
@@ -167,7 +121,6 @@ await mock.module("./ProjectTasksSurface", () => ({
 }));
 
 const { HomeProjectContent } = await import("./HomeProjectContent");
-const { useHomeSessionPages } = await import("./HomeProjectModel");
 
 beforeAll(async () => initializeI18n());
 

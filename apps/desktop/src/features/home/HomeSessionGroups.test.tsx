@@ -158,6 +158,28 @@ it("shows the catalog empty state after all three groups report absence", async 
   await fixture.expectFirstPass();
 });
 
+it.each([main, subagent] as const)(
+  "retains the initialized collapsed Inactive choice when the initially empty category %s gains its first Session",
+  async (category) => {
+    const fixture = catalogFixture();
+    renderCatalog(fixture, category);
+    await fixture.expectFirstPass(0, category);
+    await fixture.open();
+    await fixture.expectFirstPass(3, category);
+    expect(await screen.findByText(appI18n.t("home.prototype.noSessionsTitle"))).toBeVisible();
+    await settled(fixture);
+
+    const first = session("First inactive", 1, category);
+    fixture.setGroup(inactive, [first], "project-1", category);
+    await fixture.emit(first, inactive);
+    await fixture.expectFirstPass(6, category);
+    await expectExpanded(inactive, false);
+    missingRow("First inactive");
+    fireEvent.click(groupHeader(inactive));
+    expect(await screen.findByRole("button", { name: "First inactive" })).toBeVisible();
+  },
+);
+
 it("hides only the empty group when Needs Attention and Active are populated", async () => {
   const fixture = catalogFixture();
   fixture.setGroup(attention, [session("Waiting session", 1)]);

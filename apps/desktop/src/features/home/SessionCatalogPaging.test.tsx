@@ -9,8 +9,10 @@ import {
   attention,
   catalogFixture,
   inactive,
+  main,
   session,
   sessions,
+  subagent,
   type Group,
   createCatalogView,
   emptyTasksSurface,
@@ -28,6 +30,75 @@ type CatalogFixture = ReturnType<typeof catalogFixture>;
 type CatalogWindow = Readonly<{ list: HTMLElement; wireGroup: Group; group: SessionGroup }>;
 
 describe("Session catalog grouped infinite scroll", () => {
+  it.each([main, subagent] as const)(
+    "only retries the requested group once while continuation is pending in category %s",
+    async (category) => {
+      const fixture = catalogFixture();
+      const geometry = installVirtualizedScrollGeometry(600);
+      const running = session("Running", 1, category);
+      const history = sessions("History", 100, 51, category);
+      fixture.setGroup(active, [running], "project-1", category);
+      fixture.setGroup(inactive, history, "project-1", category);
+      const view = renderCatalog(fixture, category);
+      try {
+        await fixture.expectFirstPass(0, category);
+        await fixture.open();
+        await fixture.expectFirstPass(3, category);
+        await settled(fixture);
+        fireEvent.click(await findGroupHeader(inactive));
+        const runningList = await listForRow("Running");
+        const historyList = await listForRow("History 1");
+        const start = fixture.requests.length;
+
+        // The other category is disabled and Active has no continuation.
+        scrollToEdge(runningList, "end");
+        fixture.failNextPage(inactive, 50);
+        scrollToEdge(historyList, "end");
+        const retry = await within(historyList).findByRole("button", { name: appI18n.t("app.retry") });
+        expect(offsets(fixture, "inactive")).toEqual([0]);
+        expect(
+          fixture.requests.slice(start).map(({ request }) => ({
+            category: request.category,
+            group: request.group,
+            offset: request.offset,
+          })),
+        ).toEqual([{ category, group: inactive, offset: 50 }]);
+
+        fixture.holdPages(true);
+        fireEvent.click(retry);
+        fireEvent.click(retry);
+        await fixture.expectCalls(start + 2);
+        const pending = fixture.requests[start + 1];
+        if (pending === undefined) throw new Error("Expected a pending continuation retry.");
+        expect(pending.request).toMatchObject({ category, group: inactive, offset: 50 });
+        await act(async () => {
+          scrollToEdge(historyList, "end");
+          scrollToEdge(historyList, "end");
+          scrollToEdge(runningList, "end");
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+        });
+        expect(fixture.requests).toHaveLength(start + 2);
+        expect(offsets(fixture, "inactive")).toEqual([0]);
+        fixture.holdPages(false);
+        await act(async () => {
+          pending.release();
+        });
+        await settled(fixture);
+        expect(offsets(fixture, "inactive")).toEqual([0, 50]);
+        await act(async () => {
+          scrollToEdge(historyList, "end");
+          scrollToEdge(runningList, "end");
+          await new Promise((resolve) => requestAnimationFrame(resolve));
+        });
+        expect(fixture.requests).toHaveLength(start + 2);
+      } finally {
+        view.unmount();
+        fixture.queryClient.clear();
+        geometry.restore();
+      }
+    },
+  );
+
   it("shows older attention and active Sessions independently of 200 newer inactive Sessions", async () => {
     const fixture = catalogFixture();
     const waiting = session("Waiting for a decision", 1);
