@@ -2175,6 +2175,55 @@ ORDER BY updated_at_unix_ms DESC, id DESC
 LIMIT sqlc.arg(page_limit)
 OFFSET sqlc.arg(page_offset);
 
+-- name: ListSessionGroupPageExcluded :many
+SELECT
+    id,
+    short_id,
+    name,
+    first_prompt_preview,
+    COALESCE(category, 'main') AS category,
+    updated_at_unix_ms
+FROM sessions
+WHERE project_id = sqlc.arg(project_id)
+  AND launch_visible <> 0
+  AND COALESCE(category, 'main') = sqlc.arg(category)
+  AND id NOT IN (
+      SELECT CAST(candidate.value AS TEXT)
+      FROM json_each(CAST(sqlc.arg(session_ids_json) AS TEXT)) candidate
+  )
+ORDER BY updated_at_unix_ms DESC, id DESC
+LIMIT sqlc.arg(page_limit)
+OFFSET sqlc.arg(page_offset);
+
+-- name: ListSessionGroupPageIncluded :many
+SELECT
+    session.id,
+    session.short_id,
+    session.name,
+    session.first_prompt_preview,
+    COALESCE(session.category, 'main') AS category,
+    session.updated_at_unix_ms
+FROM (
+    SELECT DISTINCT CAST(value AS TEXT) AS id
+    FROM json_each(CAST(sqlc.arg(session_ids_json) AS TEXT))
+) candidate
+CROSS JOIN sessions session ON session.id = candidate.id
+WHERE session.project_id = sqlc.arg(project_id)
+  AND session.launch_visible <> 0
+  AND COALESCE(session.category, 'main') = sqlc.arg(category)
+ORDER BY session.updated_at_unix_ms DESC, session.id DESC
+LIMIT sqlc.arg(page_limit)
+OFFSET sqlc.arg(page_offset);
+
+-- name: GetSessionCatalogRouting :one
+SELECT
+    project_id,
+    COALESCE(category, 'main') AS category,
+    launch_visible
+FROM sessions
+WHERE id = sqlc.arg(session_id)
+LIMIT 1;
+
 -- name: ListProjectSessionIDs :many
 SELECT id
 FROM sessions
@@ -2282,7 +2331,8 @@ SELECT
     COALESCE(w.canonical_root_path, json_extract(s.metadata_json, '$.workspace_root'), '') AS workspace_root,
     s.worktree_id,
     wt.canonical_root_path AS worktree_root,
-    s.cwd_relpath
+    s.cwd_relpath,
+    s.launch_visible
 FROM sessions s
 LEFT JOIN workspaces w ON w.id = s.workspace_id
 LEFT JOIN worktrees wt ON wt.id = s.worktree_id

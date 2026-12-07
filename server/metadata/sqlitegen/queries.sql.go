@@ -1996,6 +1996,30 @@ func (q *Queries) GetProjectWorkflowUnlinkState(ctx context.Context, projectID s
 	return i, err
 }
 
+const getSessionCatalogRouting = `-- name: GetSessionCatalogRouting :one
+SELECT
+    project_id,
+    COALESCE(category, 'main') AS category,
+    launch_visible
+FROM sessions
+WHERE id = ?1
+LIMIT 1
+`
+
+type GetSessionCatalogRoutingRow struct {
+	ProjectID     string
+	Category      string
+	LaunchVisible int64
+}
+
+func (q *Queries) GetSessionCatalogRouting(ctx context.Context, sessionID string) (GetSessionCatalogRoutingRow, error) {
+	row := q.db.QueryRowContext(ctx, getSessionCatalogRouting, sessionID)
+	var i GetSessionCatalogRoutingRow
+	err := recordQueryError(ctx, row.Scan(&i.ProjectID, &i.Category, &i.LaunchVisible), getSessionCatalogRouting, 1)
+
+	return i, err
+}
+
 const getSessionChatSettingsTaskIdentity = `-- name: GetSessionChatSettingsTaskIdentity :one
 SELECT
     task.id AS task_id,
@@ -2108,7 +2132,8 @@ SELECT
     COALESCE(w.canonical_root_path, json_extract(s.metadata_json, '$.workspace_root'), '') AS workspace_root,
     s.worktree_id,
     wt.canonical_root_path AS worktree_root,
-    s.cwd_relpath
+    s.cwd_relpath,
+    s.launch_visible
 FROM sessions s
 LEFT JOIN workspaces w ON w.id = s.workspace_id
 LEFT JOIN worktrees wt ON wt.id = s.worktree_id
@@ -2126,6 +2151,7 @@ type GetSessionExecutionTargetByIDRow struct {
 	WorktreeID                      sql.NullString
 	WorktreeRoot                    sql.NullString
 	CwdRelpath                      string
+	LaunchVisible                   int64
 }
 
 func (q *Queries) GetSessionExecutionTargetByID(ctx context.Context, sessionID string) (GetSessionExecutionTargetByIDRow, error) {
@@ -2141,6 +2167,7 @@ func (q *Queries) GetSessionExecutionTargetByID(ctx context.Context, sessionID s
 		&i.WorktreeID,
 		&i.WorktreeRoot,
 		&i.CwdRelpath,
+		&i.LaunchVisible,
 	), getSessionExecutionTargetByID, 1)
 
 	return i, err
@@ -5144,6 +5171,158 @@ func (q *Queries) ListProjects(ctx context.Context) ([]ListProjectsRow, error) {
 		return nil, err
 	}
 	if err := recordQueryError(ctx, rows.Err(), listProjects, 0); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSessionGroupPageExcluded = `-- name: ListSessionGroupPageExcluded :many
+SELECT
+    id,
+    short_id,
+    name,
+    first_prompt_preview,
+    COALESCE(category, 'main') AS category,
+    updated_at_unix_ms
+FROM sessions
+WHERE project_id = ?1
+  AND launch_visible <> 0
+  AND COALESCE(category, 'main') = ?2
+  AND id NOT IN (
+      SELECT CAST(candidate.value AS TEXT)
+      FROM json_each(CAST(?3 AS TEXT)) candidate
+  )
+ORDER BY updated_at_unix_ms DESC, id DESC
+LIMIT ?5
+OFFSET ?4
+`
+
+type ListSessionGroupPageExcludedParams struct {
+	ProjectID      string
+	Category       sql.NullString
+	SessionIdsJson string
+	PageOffset     int64
+	PageLimit      int64
+}
+
+type ListSessionGroupPageExcludedRow struct {
+	ID                 string
+	ShortID            sql.NullInt64
+	Name               sql.NullString
+	FirstPromptPreview string
+	Category           string
+	UpdatedAtUnixMs    int64
+}
+
+func (q *Queries) ListSessionGroupPageExcluded(ctx context.Context, arg ListSessionGroupPageExcludedParams) ([]ListSessionGroupPageExcludedRow, error) {
+	rows, err := q.db.QueryContext(ctx, listSessionGroupPageExcluded,
+		arg.ProjectID,
+		arg.Category,
+		arg.SessionIdsJson,
+		arg.PageOffset,
+		arg.PageLimit,
+	)
+	err = recordQueryError(ctx, err, listSessionGroupPageExcluded, 5)
+
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSessionGroupPageExcludedRow
+	for rows.Next() {
+		var i ListSessionGroupPageExcludedRow
+		if err := recordQueryError(ctx, rows.Scan(
+			&i.ID,
+			&i.ShortID,
+			&i.Name,
+			&i.FirstPromptPreview,
+			&i.Category,
+			&i.UpdatedAtUnixMs,
+		), listSessionGroupPageExcluded, 5); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := recordQueryError(ctx, rows.Close(), listSessionGroupPageExcluded, 5); err != nil {
+		return nil, err
+	}
+	if err := recordQueryError(ctx, rows.Err(), listSessionGroupPageExcluded, 5); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSessionGroupPageIncluded = `-- name: ListSessionGroupPageIncluded :many
+SELECT
+    session.id,
+    session.short_id,
+    session.name,
+    session.first_prompt_preview,
+    COALESCE(session.category, 'main') AS category,
+    session.updated_at_unix_ms
+FROM (
+    SELECT DISTINCT CAST(value AS TEXT) AS id
+    FROM json_each(CAST(?1 AS TEXT))
+) candidate
+CROSS JOIN sessions session ON session.id = candidate.id
+WHERE session.project_id = ?2
+  AND session.launch_visible <> 0
+  AND COALESCE(session.category, 'main') = ?3
+ORDER BY session.updated_at_unix_ms DESC, session.id DESC
+LIMIT ?5
+OFFSET ?4
+`
+
+type ListSessionGroupPageIncludedParams struct {
+	SessionIdsJson string
+	ProjectID      string
+	Category       sql.NullString
+	PageOffset     int64
+	PageLimit      int64
+}
+
+type ListSessionGroupPageIncludedRow struct {
+	ID                 string
+	ShortID            sql.NullInt64
+	Name               sql.NullString
+	FirstPromptPreview string
+	Category           string
+	UpdatedAtUnixMs    int64
+}
+
+func (q *Queries) ListSessionGroupPageIncluded(ctx context.Context, arg ListSessionGroupPageIncludedParams) ([]ListSessionGroupPageIncludedRow, error) {
+	rows, err := q.db.QueryContext(ctx, listSessionGroupPageIncluded,
+		arg.SessionIdsJson,
+		arg.ProjectID,
+		arg.Category,
+		arg.PageOffset,
+		arg.PageLimit,
+	)
+	err = recordQueryError(ctx, err, listSessionGroupPageIncluded, 5)
+
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSessionGroupPageIncludedRow
+	for rows.Next() {
+		var i ListSessionGroupPageIncludedRow
+		if err := recordQueryError(ctx, rows.Scan(
+			&i.ID,
+			&i.ShortID,
+			&i.Name,
+			&i.FirstPromptPreview,
+			&i.Category,
+			&i.UpdatedAtUnixMs,
+		), listSessionGroupPageIncluded, 5); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := recordQueryError(ctx, rows.Close(), listSessionGroupPageIncluded, 5); err != nil {
+		return nil, err
+	}
+	if err := recordQueryError(ctx, rows.Err(), listSessionGroupPageIncluded, 5); err != nil {
 		return nil, err
 	}
 	return items, nil

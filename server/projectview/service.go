@@ -32,7 +32,8 @@ type Service struct {
 	workflowExecution interface {
 		EnsureTaskQuiescent(workflow.TaskID) error
 	}
-	workflowStore *workflowstore.Store
+	workflowStore       *workflowstore.Store
+	sessionGroupCatalog SessionGroupCatalogSource
 }
 
 // ErrSessionArtifactEscapesRoot is returned when a session artifact path
@@ -57,6 +58,14 @@ func (s *Service) WithRuntimeAuthority(authority *sessionruntime.Authority) *Ser
 		return nil
 	}
 	s.runtimeAuthority = authority
+	return s
+}
+
+func (s *Service) WithSessionGroupCatalogSource(source SessionGroupCatalogSource) *Service {
+	if s == nil {
+		return nil
+	}
+	s.sessionGroupCatalog = source
 	return s
 }
 
@@ -398,6 +407,9 @@ func (s *Service) DeleteProject(ctx context.Context, req *projectpb.DeleteProjec
 	if len(blockers) > 0 {
 		return &projectpb.DeleteProjectSuccess{ProjectId: projectID, Blockers: generatedBlockers}, nil
 	}
+	if s.sessionGroupCatalog != nil {
+		s.sessionGroupCatalog.ReleaseSessionGroupEntries(projectID)
+	}
 	return &projectpb.DeleteProjectSuccess{ProjectId: projectID, Deleted: true}, nil
 }
 
@@ -699,6 +711,9 @@ func (s *Service) ListSessionPage(ctx context.Context, req *projectpb.SessionPag
 	limit := metadata.MaxSessionPageSize
 	if req.Limit != nil {
 		limit = int(*req.Limit)
+	}
+	if req.Group != nil {
+		return s.listSessionGroupPage(ctx, req, category, offset, limit)
 	}
 	page, err := s.metadata.ListSessionPage(ctx, req.ProjectId, category, offset, limit)
 	if err != nil {

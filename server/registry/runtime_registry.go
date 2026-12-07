@@ -28,6 +28,7 @@ import (
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
+	"core/shared/sessioncontract"
 	"core/shared/workflowcontract"
 )
 
@@ -45,6 +46,7 @@ type RuntimeRegistry struct {
 	attentionNavigation        func(context.Context, string) (*sessionlaunchpb.SessionNavigationBinding, error)
 	questionBatches            *attentionnotify.QuestionBatchTracker
 	workflowEventPublisher     func(context.Context, workflowcontract.Event) error
+	sessionCatalogEvent        func(context.Context, runtimeids.SessionID, sessioncontract.SessionGroup) (*workflowcontract.Event, error)
 	executionTargetResolver    func(context.Context, string) (*worktreepb.SessionExecutionTarget, error)
 	backgroundProcessSnapshots func() []shelltool.Snapshot
 }
@@ -58,7 +60,7 @@ type authorityRuntimeEntry struct {
 
 	publicationMu sync.Mutex
 	mu            sync.Mutex
-	lifecycle     authorityRuntimeEntryLifecycle
+	lifecycle     runtimeEntryLifecycleState
 	feedReady     bool
 }
 
@@ -69,6 +71,21 @@ const (
 	authorityRuntimeEntryDraining
 	authorityRuntimeEntryRetired
 )
+
+// runtimeEntryLifecycleState keeps the lifecycle as one atomically readable
+// state so catalog reads observe transitions without taking publication locks.
+// Writers keep their existing entry and publication locks.
+type runtimeEntryLifecycleState struct {
+	value atomic.Uint32
+}
+
+func (s *runtimeEntryLifecycleState) load() authorityRuntimeEntryLifecycle {
+	return authorityRuntimeEntryLifecycle(s.value.Load())
+}
+
+func (s *runtimeEntryLifecycleState) store(lifecycle authorityRuntimeEntryLifecycle) {
+	s.value.Store(uint32(lifecycle))
+}
 
 func NewRuntimeRegistry(store *metadata.Store) *RuntimeRegistry {
 	return &RuntimeRegistry{
@@ -118,16 +135,27 @@ func (r *RuntimeRegistry) ResourceReady(
 	r.authorityBySession.Store(sessionID, entry)
 	r.authorityMu.Unlock()
 	if err := r.publishCurrentRuntimeActivity(sessionID); err != nil {
+		entry.publicationMu.Lock()
+		previous := sessionCatalogGroup(entry)
 		r.authorityMu.Lock()
-		if r.authorityEntryBySession(sessionID) == entry {
+		removed := r.authorityEntryBySession(sessionID) == entry
+		if removed {
+			entry.mu.Lock()
+			entry.lifecycle.store(authorityRuntimeEntryRetired)
+			entry.mu.Unlock()
+			entry.mainView.Store(nil)
 			r.authorityBySession.Delete(sessionID)
 			r.signalAuthorityChangeLocked()
 		}
 		r.authorityMu.Unlock()
+		entry.publicationMu.Unlock()
+		if removed {
+			r.publishSessionCatalogChange(entry, previous, sessioncontract.SessionGroupInactive)
+		}
 		return fmt.Errorf("initialize authority runtime feed for session %s: %w", sessionID, err)
 	}
 	entry.mu.Lock()
-	ready := entry.lifecycle == authorityRuntimeEntryReady
+	ready := entry.lifecycle.load() == authorityRuntimeEntryReady
 	if ready {
 		entry.feedReady = true
 	}
@@ -156,15 +184,18 @@ func (r *RuntimeRegistry) ResourceDraining(_ context.Context, resource sessionru
 	}
 	entry.publicationMu.Lock()
 	entry.mu.Lock()
-	if entry.lifecycle != authorityRuntimeEntryReady {
+	if entry.lifecycle.load() != authorityRuntimeEntryReady {
 		entry.mu.Unlock()
 		entry.publicationMu.Unlock()
 		return nil
 	}
-	entry.lifecycle = authorityRuntimeEntryDraining
+	previous := sessionCatalogGroup(entry)
+	entry.lifecycle.store(authorityRuntimeEntryDraining)
 	entry.mu.Unlock()
 	entry.mainView.Store(nil)
+	current := sessionCatalogGroup(entry)
 	entry.publicationMu.Unlock()
+	r.publishSessionCatalogChange(entry, previous, current)
 
 	sessionID := ref.SessionID().String()
 	r.pendingPrompts.CloseSession(sessionID, func(snapshot PendingPromptSnapshot) {
@@ -172,14 +203,20 @@ func (r *RuntimeRegistry) ResourceDraining(_ context.Context, resource sessionru
 	})
 	_ = r.publishCurrentRuntimeActivity(sessionID)
 	update, err := r.unavailableRuntimeReadModelFeedSnapshot(sessionID)
+	entry.publicationMu.Lock()
 	entry.mu.Lock()
-	lifecycle := entry.lifecycle
+	lifecycle := entry.lifecycle.load()
 	if lifecycle != authorityRuntimeEntryDraining {
 		entry.mu.Unlock()
+		entry.publicationMu.Unlock()
 		panic(fmt.Sprintf("authority runtime resource %s generation %d reached terminal feed closure from lifecycle %d", sessionID, ref.Generation(), lifecycle))
 	}
-	entry.lifecycle = authorityRuntimeEntryRetired
+	previous = sessionCatalogGroup(entry)
+	entry.lifecycle.store(authorityRuntimeEntryRetired)
+	current = sessionCatalogGroup(entry)
 	entry.mu.Unlock()
+	entry.publicationMu.Unlock()
+	r.publishSessionCatalogChange(entry, previous, current)
 	if err == nil {
 		entry.sessionFeed.CloseWithRuntimeReadModel(update, io.EOF)
 	} else {
@@ -241,7 +278,7 @@ func (r *RuntimeRegistry) withCurrentAuthorityEntry(ref runtimeids.SessionResour
 	}
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
-	return entry.lifecycle == authorityRuntimeEntryReady && entry.feedReady && mutate(entry)
+	return entry.lifecycle.load() == authorityRuntimeEntryReady && entry.feedReady && mutate(entry)
 }
 
 func (e *authorityRuntimeEntry) transcriptAttachable() bool {
@@ -250,7 +287,7 @@ func (e *authorityRuntimeEntry) transcriptAttachable() bool {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.lifecycle == authorityRuntimeEntryReady && e.feedReady
+	return e.lifecycle.load() == authorityRuntimeEntryReady && e.feedReady
 }
 
 func (r *RuntimeRegistry) WithExecutionTargetResolver(resolver func(context.Context, string) (*worktreepb.SessionExecutionTarget, error)) *RuntimeRegistry {
@@ -278,29 +315,35 @@ func (r *RuntimeRegistry) WithTranscriptContractViolationPanic(enabled bool) *Ru
 }
 
 func (r *RuntimeRegistry) ActiveRuntimeActivitySnapshots(context.Context) ([]runtimeactivity.ActiveSessionSnapshot, error) {
-	if r == nil {
-		return []runtimeactivity.ActiveSessionSnapshot{}, nil
-	}
 	snapshots := make([]runtimeactivity.ActiveSessionSnapshot, 0)
-	r.authorityBySession.Range(func(_, value any) bool {
-		entry, ok := value.(*authorityRuntimeEntry)
-		if !ok {
-			panic("Runtime Main View index contains an invalid entry")
-		}
+	r.forEachAuthorityEntry(func(entry *authorityRuntimeEntry) {
 		view := entry.mainView.Load()
 		if view == nil || !protoapi.RuntimeActivityActiveForControl(view.Activity) {
-			return true
+			return
 		}
 		snapshots = append(snapshots, runtimeactivity.ActiveSessionSnapshot{
 			SessionID: entry.ref.SessionID().String(),
 			Activity:  cloneRuntimeActivity(view.Activity),
 		})
-		return true
 	})
 	sort.Slice(snapshots, func(i, j int) bool {
 		return snapshots[i].SessionID < snapshots[j].SessionID
 	})
 	return snapshots, nil
+}
+
+func (r *RuntimeRegistry) forEachAuthorityEntry(visit func(*authorityRuntimeEntry)) {
+	if r == nil {
+		return
+	}
+	r.authorityBySession.Range(func(_, value any) bool {
+		entry, ok := value.(*authorityRuntimeEntry)
+		if !ok {
+			panic("authority Runtime index contains an invalid entry")
+		}
+		visit(entry)
+		return true
+	})
 }
 
 func (r *RuntimeRegistry) RuntimeReadModelFeedSnapshot(_ context.Context, sessionID string) (*runtimepb.ReadModelUpdate, error) {
@@ -350,9 +393,7 @@ func (r *RuntimeRegistry) RuntimeActivityRegistrySnapshot(sessionID string) runt
 		return runtimeactivity.RegistrySnapshot{}
 	}
 	if authorityEntry := r.authorityEntryBySession(id); authorityEntry != nil {
-		authorityEntry.mu.Lock()
-		lifecycle := authorityEntry.lifecycle
-		authorityEntry.mu.Unlock()
+		lifecycle := authorityEntry.lifecycle.load()
 		switch lifecycle {
 		case authorityRuntimeEntryReady:
 			return runtimeactivity.RegistrySnapshot{
@@ -391,13 +432,8 @@ func (r *RuntimeRegistry) PublishRuntimeEventToAll(evt runtime.Event) error {
 		return nil
 	}
 	authorityEntries := make([]*authorityRuntimeEntry, 0)
-	r.authorityBySession.Range(func(_, value any) bool {
-		entry, ok := value.(*authorityRuntimeEntry)
-		if !ok {
-			panic("authority Runtime index contains an invalid entry")
-		}
+	r.forEachAuthorityEntry(func(entry *authorityRuntimeEntry) {
 		authorityEntries = append(authorityEntries, entry)
-		return true
 	})
 	for _, entry := range authorityEntries {
 		if err := r.publishRuntimeEvent(entry, evt); err != nil {
@@ -610,18 +646,26 @@ func (r *RuntimeRegistry) PublishRuntimeReadModelUpdate(sessionID string, update
 		return
 	}
 	entry.publicationMu.Lock()
-	defer entry.publicationMu.Unlock()
+	if entry.lifecycle.load() == authorityRuntimeEntryRetired {
+		entry.publicationMu.Unlock()
+		return
+	}
 	current := entry.mainView.Load()
 	if current != nil &&
 		(protoapi.ReadModelVersionsEqual(current.Version, update.Version) || protoapi.ReadModelVersionNewerThan(current.Version, update.Version)) {
+		entry.publicationMu.Unlock()
 		return
 	}
+	previous := sessionCatalogGroup(entry)
 	publicationErr := r.publishRuntimeMainViewLocked(entry, update.Version, update.Activity)
 	if publicationErr != nil {
 		log.Printf("publish Runtime Main View for Session %q: %v", strings.TrimSpace(sessionID), publicationErr)
 	}
 	entry.sessionFeed.PublishRuntimeReadModel(update)
 	r.updateAggregateRuntimeActivityForAuthority(sessionID, entry, protoapi.RuntimeActivityActiveForControl(update.Activity))
+	currentGroup := sessionCatalogGroup(entry)
+	entry.publicationMu.Unlock()
+	r.publishSessionCatalogChange(entry, previous, currentGroup)
 }
 
 func (r *RuntimeRegistry) PublishWorktreeTransitionOutcome(sessionID string, outcome clientui.WorktreeTransitionOutcome) {
@@ -880,9 +924,7 @@ func (r *RuntimeRegistry) updateAggregateRuntimeActivityForAuthority(sessionID s
 	if id == "" {
 		return false
 	}
-	entry.mu.Lock()
-	lifecycle := entry.lifecycle
-	entry.mu.Unlock()
+	lifecycle := entry.lifecycle.load()
 	if lifecycle == authorityRuntimeEntryRetired && activeForControl {
 		return false
 	}

@@ -79,6 +79,10 @@ type Store struct {
 	db               *sql.DB
 	queries          *sqlitegen.Queries
 	goalObservations *goalObservationBroker
+
+	// sessionCatalogVisibilityObserver is configured once during composition,
+	// before the store serves writes.
+	sessionCatalogVisibilityObserver SessionCatalogVisibilityObserver
 }
 
 type sessionMetadataDocument struct {
@@ -286,6 +290,17 @@ func (s *Store) Close() error {
 		return nil
 	}
 	return s.db.Close()
+}
+
+// WithSessionCatalogVisibilityObserver registers the owner of ordinary catalog
+// invalidation. It must be configured once during composition, before the
+// store serves Session writes, and applies to every Session commit path.
+func (s *Store) WithSessionCatalogVisibilityObserver(observer SessionCatalogVisibilityObserver) *Store {
+	if s == nil {
+		return nil
+	}
+	s.sessionCatalogVisibilityObserver = observer
+	return s
 }
 
 func (s *Store) AuthoritativeSessionStoreOptions() []session.StoreOption {
@@ -1951,43 +1966,7 @@ func (s *Store) ListSessionPage(
 	if err != nil {
 		return SessionPage{}, fmt.Errorf("list session page: %w", err)
 	}
-	var nextOffset *int
-	if len(rows) > limit {
-		value := offset + limit
-		nextOffset = &value
-		rows = rows[:limit]
-	}
-	out := SessionPage{
-		ProjectID:  trimmedProjectID,
-		Category:   category,
-		Sessions:   make([]clientui.SessionSummary, 0, len(rows)),
-		NextOffset: nextOffset,
-	}
-	for _, row := range rows {
-		sessionID, err := runtimeids.ParseSessionID(row.ID)
-		if err != nil {
-			return SessionPage{}, fmt.Errorf("validate listed session id %q: %w", row.ID, err)
-		}
-		rowCategory, err := sessioncontract.ParseSessionCategory(row.Category)
-		if err != nil {
-			return SessionPage{}, fmt.Errorf("validate listed session category for %q: %w", row.ID, err)
-		}
-		summary := clientui.SessionSummary{
-			SessionID: sessionID,
-			Category:  rowCategory,
-			UpdatedAt: timeFromStoredTimestamp(row.UpdatedAtUnixMs),
-		}
-		summary.ShortID, err = sessionShortID(row.ShortID)
-		if err != nil {
-			return SessionPage{}, err
-		}
-		summary.Name = OptionalString(row.Name)
-		if row.FirstPromptPreview != "" {
-			summary.FirstPromptPreview = textutil.Value(row.FirstPromptPreview)
-		}
-		out.Sessions = append(out.Sessions, summary)
-	}
-	return out, nil
+	return sessionPageFromRows(trimmedProjectID, category, offset, limit, rows)
 }
 
 func (s *Store) ResolveSessionExecutionTarget(ctx context.Context, sessionID string) (*worktreepb.SessionExecutionTarget, error) {
@@ -2278,7 +2257,7 @@ func (s *Store) upsertSessionSnapshot(ctx context.Context, snapshot session.Pers
 		return session.DefinitelyUncommittedMutation(fmt.Errorf("begin session snapshot import tx: %w", err))
 	}
 	defer func() { _ = tx.Rollback() }()
-	expected, err := s.upsertSessionSnapshotWithQueries(
+	expected, visibility, err := s.upsertSessionSnapshotWithQueries(
 		ctx,
 		s.queries.WithTx(tx),
 		snapshot,
@@ -2299,6 +2278,11 @@ func (s *Store) upsertSessionSnapshot(ctx context.Context, snapshot session.Pers
 			return session.DefinitelyUncommittedMutation(err)
 		}
 	}
+	if visibility != nil && s.sessionCatalogVisibilityObserver != nil {
+		if err := s.sessionCatalogVisibilityObserver(ctx, *visibility); err != nil {
+			log.Printf("publish Session catalog visibility for %q: %v", visibility.SessionID, err)
+		}
+	}
 	return nil
 }
 
@@ -2307,30 +2291,32 @@ func (s *Store) upsertSessionSnapshotWithQueries(
 	q *sqlitegen.Queries,
 	snapshot session.PersistedStoreSnapshot,
 	projectID *string,
-) (sqlitegen.UpsertSessionParams, error) {
+) (sqlitegen.UpsertSessionParams, *SessionCatalogVisibility, error) {
 	if _, err := q.AcquireWorkspaceRegistrationLock(ctx); err != nil {
-		return sqlitegen.UpsertSessionParams{}, fmt.Errorf("lock session snapshot import: %w", err)
+		return sqlitegen.UpsertSessionParams{}, nil, fmt.Errorf("lock session snapshot import: %w", err)
 	}
-	existingTarget, targetErr := q.GetSessionExecutionTargetByID(ctx, strings.TrimSpace(snapshot.Meta.SessionID))
+	sessionID := strings.TrimSpace(snapshot.Meta.SessionID)
+	existingTarget, targetErr := q.GetSessionExecutionTargetByID(sqlitegen.WithExpectedNoRows(ctx), sessionID)
 	if targetErr != nil && !errors.Is(targetErr, sql.ErrNoRows) {
-		return sqlitegen.UpsertSessionParams{}, fmt.Errorf("get existing session execution target: %w", targetErr)
+		return sqlitegen.UpsertSessionParams{}, nil, fmt.Errorf("get existing session execution target: %w", targetErr)
 	}
+	wasCatalogVisible := targetErr == nil && existingTarget.LaunchVisible != 0
 	binding := Binding{}
 	worktreeID := sql.NullString{}
 	cwdRelpath := "."
 	if targetErr == nil {
 		if projectID != nil && existingTarget.ProjectID != *projectID {
-			return sqlitegen.UpsertSessionParams{}, fmt.Errorf("Session %q does not belong to Project %q", snapshot.Meta.SessionID, *projectID)
+			return sqlitegen.UpsertSessionParams{}, nil, fmt.Errorf("Session %q does not belong to Project %q", snapshot.Meta.SessionID, *projectID)
 		}
 		binding.ProjectID = existingTarget.ProjectID
 		binding.WorkspaceID = existingTarget.WorkspaceID
 		authoritativeRoot := strings.TrimSpace(existingTarget.WorkspaceRoot)
 		if authoritativeRoot == "" {
-			return sqlitegen.UpsertSessionParams{}, fmt.Errorf("session %q: %w", snapshot.Meta.SessionID, errSessionWorkspaceRootRequired)
+			return sqlitegen.UpsertSessionParams{}, nil, fmt.Errorf("session %q: %w", snapshot.Meta.SessionID, errSessionWorkspaceRootRequired)
 		}
 		sameRoot, err := canonicalWorkspaceRootsEqual(snapshot.Meta.WorkspaceRoot, authoritativeRoot)
 		if err != nil {
-			return sqlitegen.UpsertSessionParams{}, err
+			return sqlitegen.UpsertSessionParams{}, nil, err
 		}
 		if !sameRoot {
 			snapshot.Meta.WorktreeReminder = nil
@@ -2338,7 +2324,7 @@ func (s *Store) upsertSessionSnapshotWithQueries(
 		snapshot.Meta.WorkspaceRoot = authoritativeRoot
 		snapshot.Meta.WorkspaceContainer = strings.TrimSpace(existingTarget.WorkspaceSnapshotName)
 		if snapshot.Meta.WorkspaceContainer == "" {
-			return sqlitegen.UpsertSessionParams{}, fmt.Errorf("session %q: %w", snapshot.Meta.SessionID, errSessionWorkspaceContainerRequired)
+			return sqlitegen.UpsertSessionParams{}, nil, fmt.Errorf("session %q: %w", snapshot.Meta.SessionID, errSessionWorkspaceContainerRequired)
 		}
 		worktreeID = existingTarget.WorktreeID
 		cwdRelpath = normalizeSessionCwdRelpath(existingTarget.CwdRelpath)
@@ -2349,20 +2335,20 @@ func (s *Store) upsertSessionSnapshotWithQueries(
 		} else {
 			canonicalRoot, canonicalErr := config.CanonicalWorkspaceRoot(snapshot.Meta.WorkspaceRoot)
 			if canonicalErr != nil {
-				return sqlitegen.UpsertSessionParams{}, canonicalErr
+				return sqlitegen.UpsertSessionParams{}, nil, canonicalErr
 			}
 			binding, err = lookupProjectWorkspaceBindingWithQueries(ctx, q, *projectID, canonicalRoot)
 		}
 		if errors.Is(err, sql.ErrNoRows) {
-			return sqlitegen.UpsertSessionParams{}, serverapi.ErrWorkspaceNotRegistered
+			return sqlitegen.UpsertSessionParams{}, nil, serverapi.ErrWorkspaceNotRegistered
 		}
 		if err != nil {
-			return sqlitegen.UpsertSessionParams{}, err
+			return sqlitegen.UpsertSessionParams{}, nil, err
 		}
 	}
 	params, err := s.serializeSessionSnapshot(snapshot)
 	if err != nil {
-		return sqlitegen.UpsertSessionParams{}, err
+		return sqlitegen.UpsertSessionParams{}, nil, err
 	}
 	expected := params
 	params.ProjectID = binding.ProjectID
@@ -2370,9 +2356,16 @@ func (s *Store) upsertSessionSnapshotWithQueries(
 	params.WorktreeID = worktreeID
 	params.CwdRelpath = cwdRelpath
 	if err := persistSessionWithShortID(ctx, q, params); err != nil {
-		return sqlitegen.UpsertSessionParams{}, fmt.Errorf("upsert session snapshot: %w", err)
+		return sqlitegen.UpsertSessionParams{}, nil, fmt.Errorf("upsert session snapshot: %w", err)
 	}
-	return expected, nil
+	var visibility *SessionCatalogVisibility
+	if expected.LaunchVisible != 0 && !wasCatalogVisible {
+		visibility = &SessionCatalogVisibility{
+			SessionID: runtimeids.SessionIDFromProto(sessionID),
+			ProjectID: strings.TrimSpace(binding.ProjectID),
+		}
+	}
+	return expected, visibility, nil
 }
 
 func (s *Store) serializeSessionSnapshot(snapshot session.PersistedStoreSnapshot) (sqlitegen.UpsertSessionParams, error) {

@@ -48,10 +48,12 @@ import (
 	"core/shared/clientui"
 	"core/shared/config"
 	attentionpb "core/shared/protoapi/gen/kent/api/attention"
+	projectpb "core/shared/protoapi/gen/kent/api/project"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
+	"core/shared/sessioncontract"
 	"core/shared/textutil"
 	"core/shared/workflowcontract"
 )
@@ -300,6 +302,25 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 		return nil, fmt.Errorf("workflow bundle: task dependencies: %w", err)
 	}
 	runtimeRegistry.WithWorkflowEventPublisher(workflowStore.PublishWorkflowEvent)
+	runtimeRegistry.WithSessionCatalogEventResolver(func(ctx context.Context, id runtimeids.SessionID, group sessioncontract.SessionGroup) (*workflowcontract.Event, error) {
+		routing, err := metadataStore.SessionCatalogRouting(ctx, id)
+		if errors.Is(err, sessioncontract.ErrSessionNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("resolve Session catalog routing: %w", err)
+		}
+		if !routing.LaunchVisible {
+			return nil, nil
+		}
+		return &workflowcontract.Event{
+			ProjectID:         &routing.ProjectID,
+			Resource:          workflowcontract.EventResourceSessionCatalog,
+			Action:            workflowcontract.EventActionUpdated,
+			PrimaryEntityID:   routing.ProjectID,
+			SessionGroupEntry: &workflowcontract.SessionGroupEntry{Category: routing.Category, Group: group},
+		}, nil
+	})
 	workflowTaskMutations := workflowexecution.NewTaskMutationCoordinator()
 	workflowExecutionTargets := taskExecutionTargetInfrastructure{service: worktreeService, git: gitInspector}
 	workflowRuntimeStarter, err = workflowrunner.NewStarter(cfg, metadataStore, workflowStore, authSupport.AuthManager, runtimeRegistry, workflowrunner.StarterOptions{
@@ -387,16 +408,20 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 		cleanupNewFailure()
 		return nil, fmt.Errorf("workflow bundle: service: %w", err)
 	}
+	projectService.WithSessionGroupCatalogSource(sessionGroupCatalogSource{
+		registry: runtimeRegistry,
+		workflow: workflowService,
+	})
+	metadataStore.WithSessionCatalogVisibilityObserver(func(ctx context.Context, visibility metadata.SessionCatalogVisibility) error {
+		return workflowStore.PublishSessionCatalogUpdate(ctx, visibility.ProjectID)
+	})
 	core := &Core{connectionRotation: connectionRotation, bundles: composeBundles(bundleCompositionInput{
 		settingsChanges: sessionlaunch.NewSettingsBroadcaster(func(id runtimeids.SessionID) error {
 			projectID, err := metadataStore.ResolveSessionProjectID(context.Background(), id.String())
 			if err != nil {
 				return err
 			}
-			return workflowStore.PublishWorkflowEvent(context.Background(), workflowcontract.Event{
-				ProjectID: &projectID, Resource: workflowcontract.EventResourceSessionCatalog,
-				Action: workflowcontract.EventActionUpdated, PrimaryEntityID: projectID,
-			})
+			return workflowStore.PublishSessionCatalogUpdate(context.Background(), projectID)
 		}),
 		cfg:                     cfg,
 		workspaceConfigResolver: workspaceConfigResolver,
@@ -523,6 +548,32 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 		}
 	}
 	return core, nil
+}
+
+type sessionGroupCatalogSource struct {
+	registry *registry.RuntimeRegistry
+	workflow *workflowsvc.Service
+}
+
+func (s sessionGroupCatalogSource) SessionGroupMembership() projectview.SessionGroupMembership {
+	var snapshot projectview.SessionGroupMembership
+	for _, entry := range s.registry.SessionCatalogEntries() {
+		switch entry.Group {
+		case sessioncontract.SessionGroupNeedsAttention:
+			snapshot.NeedsAttention = append(snapshot.NeedsAttention, entry.SessionID)
+		case sessioncontract.SessionGroupActive:
+			snapshot.Active = append(snapshot.Active, entry.SessionID)
+		}
+	}
+	return snapshot
+}
+
+func (s sessionGroupCatalogSource) SessionGroupEntryVersion(projectID string, category sessioncontract.SessionCategory) *projectpb.SessionGroupEntryVersion {
+	return s.workflow.SessionGroupEntryVersion(projectID, category)
+}
+
+func (s sessionGroupCatalogSource) ReleaseSessionGroupEntries(projectID string) {
+	s.workflow.ReleaseSessionGroupEntries(projectID)
 }
 
 type taskExecutionTargetInfrastructure struct {

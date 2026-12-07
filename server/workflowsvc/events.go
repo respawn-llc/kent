@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"core/shared/apicontract"
@@ -30,8 +31,9 @@ type sessionGroupEntryKey struct {
 type workflowProjectEventBroker struct {
 	mu                  sync.Mutex
 	nextID              uint64
-	closed              bool
+	closed              atomic.Bool
 	publisherID         string
+	entryMu             sync.RWMutex
 	sessionGroupEntries map[sessionGroupEntryKey]uint64
 	subscribers         map[uint64]*workflowProjectSubscription
 }
@@ -62,7 +64,7 @@ func (b *workflowProjectEventBroker) subscribe(projectID *string, workflowID *ru
 		ch:         make(chan *pb.ProjectEvent, workflowProjectEventBufferSize),
 	}
 	b.mu.Lock()
-	if b.closed {
+	if b.closed.Load() {
 		b.mu.Unlock()
 		sub.closeWithError(io.EOF)
 		return sub, nil
@@ -142,14 +144,14 @@ func (b *workflowProjectEventBroker) projectSessionGroupEntry(event workflowcont
 		return projected, nil
 	}
 	key := sessionGroupEntryKey{projectID: *event.ProjectID, category: entry.Category}
-	b.mu.Lock()
+	b.entryMu.Lock()
 	var entries uint64
-	if !b.closed {
+	if !b.closed.Load() {
 		b.sessionGroupEntries[key]++
 		entries = b.sessionGroupEntries[key]
 	}
 	publisherID := b.publisherID
-	b.mu.Unlock()
+	b.entryMu.Unlock()
 	projected.EntryVersion = &projectpb.SessionGroupEntryVersion{PublisherId: publisherID, Entries: entries}
 	return projected, nil
 }
@@ -168,8 +170,8 @@ func sessionGroupToProto(group sessioncontract.SessionGroup) (projectpb.SessionG
 }
 
 func (b *workflowProjectEventBroker) sessionGroupEntryVersion(projectID string, category sessioncontract.SessionCategory) *projectpb.SessionGroupEntryVersion {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	b.entryMu.RLock()
+	defer b.entryMu.RUnlock()
 	return &projectpb.SessionGroupEntryVersion{
 		PublisherId: b.publisherID,
 		Entries:     b.sessionGroupEntries[sessionGroupEntryKey{projectID: projectID, category: category}],
@@ -177,8 +179,8 @@ func (b *workflowProjectEventBroker) sessionGroupEntryVersion(projectID string, 
 }
 
 func (b *workflowProjectEventBroker) releaseSessionGroupEntries(projectID string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	b.entryMu.Lock()
+	defer b.entryMu.Unlock()
 	for key := range b.sessionGroupEntries {
 		if key.projectID == projectID {
 			delete(b.sessionGroupEntries, key)
@@ -188,7 +190,7 @@ func (b *workflowProjectEventBroker) releaseSessionGroupEntries(projectID string
 
 func (b *workflowProjectEventBroker) publish(event *pb.ProjectEvent) {
 	b.mu.Lock()
-	if b.closed {
+	if b.closed.Load() {
 		b.mu.Unlock()
 		return
 	}
@@ -222,12 +224,14 @@ func (b *workflowProjectEventBroker) Close(err error) {
 		return
 	}
 	b.mu.Lock()
-	if b.closed {
+	if b.closed.Load() {
 		b.mu.Unlock()
 		return
 	}
-	b.closed = true
+	b.closed.Store(true)
+	b.entryMu.Lock()
 	clear(b.sessionGroupEntries)
+	b.entryMu.Unlock()
 	subs := make([]*workflowProjectSubscription, 0, len(b.subscribers))
 	for id, sub := range b.subscribers {
 		subs = append(subs, sub)

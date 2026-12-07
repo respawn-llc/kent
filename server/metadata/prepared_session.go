@@ -47,6 +47,8 @@ type PreparedSessionSnapshot struct {
 
 func (p PreparedSessionSnapshot) SessionID() runtimeids.SessionID { return p.id }
 
+func (p PreparedSessionSnapshot) CatalogVisible() bool { return p.params.LaunchVisible != 0 }
+
 func (p PreparedSessionSnapshot) ExecutionTarget() SessionExecutionTargetUpdate {
 	target := SessionExecutionTargetUpdate{
 		SessionID:  p.id.String(),

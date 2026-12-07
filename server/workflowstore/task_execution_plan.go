@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 
 	"core/server/metadata"
@@ -519,6 +520,14 @@ func (s *Store) commitTaskExecution(
 	}
 	if err := tx.Commit(); err != nil {
 		return empty, attention, err
+	}
+	for _, assignment := range sessions {
+		if assignment.Snapshot != nil && assignment.Snapshot.CatalogVisible() {
+			if err := s.PublishSessionCatalogUpdate(context.WithoutCancel(ctx), task.ProjectID); err != nil {
+				slog.Error("publish Session catalog visibility after task execution commit", "project_id", task.ProjectID, "error", err)
+			}
+			break
+		}
 	}
 	return workflow.CurrentNodeMutationResult{Removed: removed, Created: targets}, attention, nil
 }

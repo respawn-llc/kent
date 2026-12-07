@@ -38,7 +38,7 @@ func (r *RuntimeRegistry) publishRuntimeMainViewLocked(entry *authorityRuntimeEn
 		return err
 	}
 	entry.mu.Lock()
-	ready := entry.lifecycle == authorityRuntimeEntryReady
+	ready := entry.lifecycle.load() == authorityRuntimeEntryReady
 	entry.mu.Unlock()
 	if !ready {
 		return nil
