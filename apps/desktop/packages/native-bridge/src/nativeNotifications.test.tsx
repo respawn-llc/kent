@@ -1,6 +1,6 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { createTauriNativeNotifications } from "@app/native-bridge";
 import { afterEach, describe, expect, it } from "bun:test";
+import { createTauriNativeNotifications } from "./index";
 
 const originalNotification = Object.getOwnPropertyDescriptor(window, "Notification");
 
@@ -45,7 +45,7 @@ describe("desktop notification authorization", () => {
     const notifications = createTauriNativeNotifications({ platform: "macos" });
 
     expect(await notifications.permissionState()).toBe("denied");
-    await expect(
+    expect(
       notifications.notify({
         id: "test-notification",
         title: "Test notification",
