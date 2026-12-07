@@ -124,7 +124,7 @@ func taskImportSubcommand(args []string, stdout, stderr io.Writer) int {
 		if errors.As(err, &rejected) && rejected.Detail.WorkspaceBindingAmbiguous != nil {
 			detail := proto.CloneOf(rejected.Detail)
 			ambiguous := protoapi.WorkspaceBindingAmbiguousFromProto(detail.WorkspaceBindingAmbiguous)
-			detail.Diagnostic = presentWorkspaceAmbiguity(ctx, remote, ambiguous, rerunWithProject).Error()
+			detail.Diagnostic = presentWorkspaceAmbiguity(ambiguous, rerunWithProject).Error()
 			err = &serverapi.TaskImportError{Detail: detail}
 		}
 		return output.finish(result, err)

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -54,11 +55,7 @@ func TestTaskShowFromWorkspaceSharedByProjects(t *testing.T) {
 		t.Fatalf("task list exited %d: %s", code, &stderr)
 	}
 	projectKey := f.a.ProjectKey
-	for _, want := range []string{f.a.ProjectName, f.other.ProjectName, projectKey, f.other.ProjectKey, "--project"} {
-		if !bytes.Contains(stderr.Bytes(), []byte(want)) {
-			t.Fatalf("task list error omitted %q: %s", want, &stderr)
-		}
-	}
+	assertProjectDiscoveryGuidance(t, stderr.String(), f)
 	stderr.Reset()
 	if code := taskListSubcommand([]string{"--project", projectKey}, &out, &stderr); code != 0 {
 		t.Fatalf("task list --project %s exited %d: %s", projectKey, code, &stderr)
@@ -121,7 +118,7 @@ func TestTaskShowFullIDUsesImplicitProjectForNotice(t *testing.T) {
 	}
 }
 
-func TestTaskImportReportsProjectChoicesForSharedWorkspace(t *testing.T) {
+func TestTaskImportDirectsToProjectDiscoveryForSharedWorkspace(t *testing.T) {
 	f := newWorktreeCommandFixture(t)
 	if _, err := f.core.MetadataStore().AttachWorkspaceToProject(t.Context(), f.other.ProjectID, f.a.CanonicalRoot); err != nil {
 		t.Fatal(err)
@@ -131,9 +128,22 @@ func TestTaskImportReportsProjectChoicesForSharedWorkspace(t *testing.T) {
 	if code := taskImportSubcommand([]string{"https://github.com/example/repo/issues/1"}, &out, &stderr); code != 1 {
 		t.Fatalf("task import exited %d: %s", code, &stderr)
 	}
-	for _, want := range []string{f.a.ProjectName, f.other.ProjectName, f.a.ProjectKey, f.other.ProjectKey, "--project"} {
-		if !bytes.Contains(stderr.Bytes(), []byte(want)) {
-			t.Fatalf("task import error omitted %q: %s", want, &stderr)
+	assertProjectDiscoveryGuidance(t, stderr.String(), f)
+}
+
+func assertProjectDiscoveryGuidance(t *testing.T, diagnostic string, f worktreeCommandFixture) {
+	t.Helper()
+	for _, want := range []string{"kent project list", "--project"} {
+		if !strings.Contains(diagnostic, want) {
+			t.Fatalf("diagnostic omitted %q: %s", want, diagnostic)
+		}
+	}
+	for _, candidate := range []string{
+		fmt.Sprintf("%q (%s)", f.a.ProjectName, f.a.ProjectKey),
+		fmt.Sprintf("%q (%s)", f.other.ProjectName, f.other.ProjectKey),
+	} {
+		if strings.Contains(diagnostic, candidate) {
+			t.Fatalf("diagnostic enumerated a candidate: %s", diagnostic)
 		}
 	}
 }

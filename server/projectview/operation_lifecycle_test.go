@@ -10,8 +10,6 @@ import (
 	"core/server/workflowstore"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
 	"core/shared/serverapi"
-
-	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 func TestProjectMutationsRejectAfterServerShutdownButReadsRemainAvailable(t *testing.T) {
@@ -60,7 +58,7 @@ func TestProjectMutationsRejectAfterServerShutdownButReadsRemainAvailable(t *tes
 			}
 		})
 	}
-	projects, err := svc.ListProjects(t.Context(), &emptypb.Empty{})
+	projects, err := svc.ListProjects(t.Context(), &projectpb.ProjectListRequest{Limit: 20})
 	if err != nil || len(projects.GetProjects()) != 1 {
 		t.Fatalf("project read after operation shutdown: result=%v error=%v", projects, err)
 	}
@@ -115,7 +113,7 @@ func TestDeleteProjectCallerCancellationDoesNotAbortAcceptedWork(t *testing.T) {
 	if !execution.called {
 		t.Fatal("delete did not reach execution quiescence")
 	}
-	projects, err := svc.ListProjects(t.Context(), &emptypb.Empty{})
+	projects, err := svc.ListProjects(t.Context(), &projectpb.ProjectListRequest{Limit: 20})
 	if err != nil {
 		t.Fatal(err)
 	}

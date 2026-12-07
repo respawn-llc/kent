@@ -36,17 +36,24 @@ func formatSessionRetargetCommandError(ctx context.Context, remote apicontract.P
 	if !errors.As(err, &retargetErr) {
 		return err
 	}
-	projects, lookupErr := loadProjectList(ctx, remote)
+	ctx, cancel := context.WithTimeout(ctx, bindingCommandRPCTimeout)
+	defer cancel()
+	keys := make(map[string]string)
+	var lookupErrors []error
 	presented := serverapi.PresentSessionRetargetFailure(brand.Command, err, func(id string) string {
-		for _, project := range projects {
-			if project.ProjectID == id {
-				return project.ProjectKey
-			}
+		if key, ok := keys[id]; ok {
+			return key
 		}
-		return "<project>"
+		key, err := loadProjectKey(ctx, remote, id)
+		if err != nil {
+			lookupErrors = append(lookupErrors, fmt.Errorf("load Project key for %s: %w", id, err))
+			key = id
+		}
+		keys[id] = key
+		return key
 	})
-	if lookupErr != nil {
-		return errors.Join(presented, fmt.Errorf("load Project keys: %w", lookupErr))
+	if len(lookupErrors) > 0 {
+		return errors.Join(append([]error{presented}, lookupErrors...)...)
 	}
 	return presented
 }

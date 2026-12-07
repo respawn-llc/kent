@@ -14,8 +14,10 @@
 ### Project selection
 
 - Every CLI Project selector accepts a Project Key or a canonical Project UUID. Project Keys are the preferred identifiers in CLI output, help, examples, and instructions for agents. JSON output uses canonical UUIDs for Project ID fields.
-- `kent project list` must show each Project's name, Project Key, and primary Workspace path in a readable list. `--json` must return a list with full Project IDs, names, and canonical paths.
-- When a command needs one Project and its Workspace is attached to multiple Projects, the error must name the candidate Projects, show their Project Keys, and explain how to select one in that command.
+- `kent project list` must show one server-paginated list of Project names, Project Keys, and primary Workspace paths. Projects are ordered by latest visible Session activity, using Project update time when no visible Session exists, then by ascending Project ID for ties.
+- `--offset` defaults to zero and accepts values through 2,147,483,647. `--limit` defaults to 20 and accepts values from 1 through 100. The command must validate both flags and print standard next-offset guidance to stderr when another page exists.
+- `kent project list --json` must return the page as a JSON array with full Project IDs, Project Keys, names, and canonical paths.
+- When a command needs one Project and its Workspace is attached to multiple Projects, the error must direct the operator to `kent project list` and explain how to select one in that command. It must omit candidate Projects.
 - `kent project [path]` prints the selected Project Key. `kent project --project <project> [path]` must select the attachment to that Project.
 - `kent task show` must accept a full Task ID or a globally unique Task Short ID when the current Workspace does not identify a single Project. An explicit `--project` must be resolved before using it to look up a Task Short ID.
 

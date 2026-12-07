@@ -10,7 +10,6 @@ import (
 	"core/shared/serverapi"
 
 	"google.golang.org/protobuf/reflect/protoreflect"
-	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 func projectCatalogMethod(name string) protoreflect.MethodDescriptor {
@@ -21,7 +20,7 @@ func projectCatalogMethod(name string) protoreflect.MethodDescriptor {
 	)
 }
 
-func (c *Remote) ListProjects(ctx context.Context, request *emptypb.Empty) (*projectpb.ProjectListSuccess, error) {
+func (c *Remote) ListProjects(ctx context.Context, request *projectpb.ProjectListRequest) (*projectpb.ProjectListSuccess, error) {
 	return callGeneratedBinary(c, ctx, projectCatalogMethod("List"), request,
 		&projectpb.ProjectListResult{},
 		func(failure *projectpb.ProjectListError) error {
