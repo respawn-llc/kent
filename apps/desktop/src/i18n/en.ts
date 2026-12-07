@@ -294,6 +294,11 @@ export const englishResources = {
         jumpToBottom: "Jump to bottom",
         noSessionsTitle: "No sessions",
         noSessionsBody: "Persisted chats will appear here.",
+        sessionGroups: {
+          needs_attention: "Needs Attention",
+          active: "Active",
+          inactive: "Inactive",
+        },
         noPromptPreview: "No prompt preview",
       },
     },

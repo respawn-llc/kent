@@ -45,6 +45,11 @@ import {
 } from "./notifications";
 import { createBrowserWindowFocusControls, createTauriWindowFocusControls } from "./windowFocus";
 import { createBrowserUpdates, createTauriUpdates, type NativeUpdateBridge } from "./updates";
+import {
+  createBrowserSessionGroupDisclosure,
+  createTauriSessionGroupDisclosure,
+  type NativeSessionGroupDisclosureBridge,
+} from "./sessionGroupDisclosure";
 export { nativeObservation, type NativeOverflowReporter } from "./observation";
 export type { NativeDialogWindowOptions, NativeDialogOpenResult } from "./dialogs";
 
@@ -98,6 +103,12 @@ export {
   type NativeUpdateBridge,
   type NativeUpdateDownloadProgress,
 } from "./updates";
+export type {
+  NativeSessionCategory,
+  NativeSessionGroupDisclosure,
+  NativeSessionGroupDisclosureBridge,
+  NativeSessionGroupDisclosureKey,
+} from "./sessionGroupDisclosure";
 
 export type NativeBridge = Readonly<{
   speech: NativeSpeechBridge | null;
@@ -118,6 +129,7 @@ export type NativeBridge = Readonly<{
   }>;
   updates: NativeUpdateBridge;
   settings: DesktopSettingsBridge;
+  sessionGroupDisclosure: NativeSessionGroupDisclosureBridge;
   app: Readonly<{
     resolvePlatform(): Promise<NativePlatform>;
     resolveContext(): Promise<NativeContext>;
@@ -213,6 +225,7 @@ export function createBrowserNativeBridge(options: BrowserNativeBridgeOptions = 
     },
     updates: createBrowserUpdates(),
     settings: createBrowserSettings(options.serverEndpoint),
+    sessionGroupDisclosure: createBrowserSessionGroupDisclosure(),
     app: {
       isMainWindow: () => !window.location.pathname.startsWith("/native-dialog/"),
       reloadHome: (address) => {
@@ -292,6 +305,7 @@ export function createTauriNativeBridge(platform: NativePlatform = "unknown"): N
     },
     updates: createTauriUpdates(async () => invoke<boolean>("self_update_supported")),
     settings: createTauriSettings(),
+    sessionGroupDisclosure: createTauriSessionGroupDisclosure(),
     app: {
       isMainWindow: () => getCurrentWindow().label === "main",
       reloadHome: () => {

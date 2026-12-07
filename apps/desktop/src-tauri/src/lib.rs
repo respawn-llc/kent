@@ -62,6 +62,69 @@ struct AttentionNotificationState {
     next_token: AtomicU64,
 }
 
+#[derive(serde::Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+struct SessionGroupDisclosureKey {
+    storage_namespace: String,
+    project_id: String,
+    category: String,
+}
+
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionGroupDisclosure {
+    needs_attention: bool,
+    active: bool,
+    inactive: bool,
+}
+
+#[derive(Default)]
+struct SessionGroupDisclosureState {
+    entries: Mutex<HashMap<SessionGroupDisclosureKey, SessionGroupDisclosure>>,
+}
+
+#[tauri::command]
+fn read_session_group_disclosure(
+    state: tauri::State<'_, SessionGroupDisclosureState>,
+    key: SessionGroupDisclosureKey,
+) -> Result<Option<SessionGroupDisclosure>, String> {
+    validate_session_group_disclosure_key(&key)?;
+    Ok(state
+        .entries
+        .lock()
+        .map_err(|_| "Session group disclosure state poisoned".to_string())?
+        .get(&key)
+        .copied())
+}
+
+#[tauri::command]
+fn write_session_group_disclosure(
+    state: tauri::State<'_, SessionGroupDisclosureState>,
+    key: SessionGroupDisclosureKey,
+    disclosure: SessionGroupDisclosure,
+) -> Result<(), String> {
+    validate_session_group_disclosure_key(&key)?;
+    state
+        .entries
+        .lock()
+        .map_err(|_| "Session group disclosure state poisoned".to_string())?
+        .insert(key, disclosure);
+    Ok(())
+}
+
+fn validate_session_group_disclosure_key(key: &SessionGroupDisclosureKey) -> Result<(), String> {
+    if key.storage_namespace.is_empty() {
+        return Err("Session group disclosure requires a server storage namespace.".into());
+    }
+    if key.project_id.is_empty() {
+        return Err("Session group disclosure requires a Project ID.".into());
+    }
+    if !matches!(key.category.as_str(), "main" | "subagent") {
+        return Err("Session group disclosure category is invalid.".into());
+    }
+    Ok(())
+}
+
 struct AttentionNotificationRecord {
     token: u64,
     closer: Box<dyn AttentionNotificationCloser>,
@@ -652,6 +715,7 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AttentionNotificationState::default())
+        .manage(SessionGroupDisclosureState::default())
         .manage(speech::SpeechState::default())
         .manage(main_window::State::default())
         .on_window_event(|window, event| {
@@ -701,6 +765,8 @@ pub fn run() {
             speech::speech_limit_sound,
             resolve_native_context,
             resolve_native_platform,
+            read_session_group_disclosure,
+            write_session_group_disclosure,
             self_update_supported,
             select_directory,
             select_file,

@@ -5,6 +5,7 @@ import {
   type BoardFilterInput,
   type BoardNodeCardsSort,
   type SessionCategory,
+  type SessionGroup,
   type WorkflowTaskListSort,
 } from "@/api";
 
@@ -61,12 +62,12 @@ export const queryKeys = {
   projectEdit: (projectID: string) => ["project-edit", projectID],
   allProjectCatalogs: ["project-catalog"],
   projectCatalog: (projectID: string) => ["project-catalog", projectID],
-  projectSessionCatalogs: (projectID: string) => ["project-catalog", projectID, "sessions"],
-  projectSessionCatalog: (projectID: string, category: SessionCategory) => [
+  projectSessionGroupCatalog: (projectID: string, category: SessionCategory, group: SessionGroup) => [
     "project-catalog",
     projectID,
     "sessions",
     category,
+    group,
   ],
   projectWorkspaceCatalog: (projectID: string) => ["project-catalog", projectID, "workspaces"],
   projectWorkspace: (projectID: string, workspaceID: string) => [

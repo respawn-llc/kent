@@ -26,9 +26,12 @@ export function resolveLoadMore({
   orientation: "vertical" | "horizontal";
   wasFetchingNextPage: boolean;
 }>): LoadMoreDecision {
-  if (orientation === "horizontal" && !atBottom && lastLoadMoreKey !== null) {
+  if (orientation === "horizontal" && !atBottom) {
     return { shouldLoad: false, lastLoadMoreKey: null };
   }
+  // A completed page changes the window key. Forget the previous request so
+  // revisiting that window after loading in the opposite direction can page again.
+  lastLoadMoreKey = lastLoadMoreKey === loadMoreKey ? lastLoadMoreKey : null;
   if (
     orientation === "vertical" &&
     wasFetchingNextPage &&
