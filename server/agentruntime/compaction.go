@@ -353,6 +353,7 @@ func (c *defaultContextCompactor) compactContext(
 			onActive()
 		}
 		if err := e.ensureMetaContextForCompaction(stepCtx, stepID); err != nil {
+			e.recordCatalogCompactionPreparationFailure(execution)
 			if requireEligibility {
 				return c.reportManualCompactionTechnicalFailure(stepID, err)
 			}

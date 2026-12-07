@@ -58,10 +58,27 @@ const (
 )
 
 // catalogCompactionStep belongs to the exclusive Step executing a qualifying
-// compaction. The compactor marks actual start, and the Step owner publishes
+// compaction. The compactor marks actual execution, and the Step owner publishes
 // the terminal outcome after finalizing the Step.
 type catalogCompactionStep struct {
 	started bool
+}
+
+func (c *liveRunCoordinator) markStandaloneCatalogCompactionLocked(execution *catalogCompactionStep) bool {
+	if execution == nil || c.current != nil {
+		return false
+	}
+	execution.started = true
+	return true
+}
+
+// A preparation failure after selection belongs to the standalone Step's
+// outcome even when the compaction phase itself could not start.
+func (e *Engine) recordCatalogCompactionPreparationFailure(execution *catalogCompactionStep) {
+	c := e.liveRun
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.markStandaloneCatalogCompactionLocked(execution)
 }
 
 // beginCatalogCompaction starts the visible phase only after selection and
@@ -72,8 +89,7 @@ func (e *Engine) beginCatalogCompaction(execution *catalogCompactionStep) func()
 	c := e.liveRun
 	c.mu.Lock()
 	start := SessionCatalogExecutionChange{Compacting: textutil.Value(true)}
-	if execution != nil && c.current == nil {
-		execution.started = true
+	if c.markStandaloneCatalogCompactionLocked(execution) {
 		start.State = textutil.Value(SessionCatalogExecutionWorking)
 	}
 	c.publishCatalogExecutionLocked(start)
