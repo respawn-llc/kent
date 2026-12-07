@@ -1,9 +1,12 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ComponentProps, ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
+import { QueryClient } from "@tanstack/react-query";
 
+import type { ChatTranscriptPage } from "@/api";
 import { TranscriptWindow, type TranscriptCommittedItem, type TranscriptRenderSlots } from "@/app-facade";
-import { hydration, page, row, visit } from "@/test-support/transcript-window";
+import { hydration, pagedTranscriptHistory, row } from "@/test-support/transcript-window";
+import { deferred, runtimeApi, runtimeHost, RuntimeHarness, target } from "@/test-support/chat-runtime";
 import {
   installResizeObserverGeometry,
   installVirtualizedScrollGeometry,
@@ -37,9 +40,6 @@ function presentationOverrides(change: string): Partial<ComponentProps<typeof Tr
     ...(change === "inset" ? { bottomInset: 40 } : {}),
     ...(change === "jump" ? { scrollRequest: Symbol() } : {}),
     ...(change === "update" ? { presentationUpdate: { kind: "replacement" } } : {}),
-    ...(change === "tail-installed"
-      ? { presentationUpdate: { kind: "content", tailInstallation: Symbol("tail installation") } }
-      : {}),
   };
 }
 
@@ -345,11 +345,8 @@ describe("TranscriptWindowView", () => {
     "inset",
     "jump",
     "update",
-    "tail-installed",
   ] as const)("preserves tail request semantics during submitted input %s", (change) => {
     const scrollGeometry = installVirtualizedScrollGeometry(600);
-    const restoreMatchMedia =
-      change === "tail-installed" ? installReducedMotionPreference() : () => undefined;
     const transcript = new TranscriptWindow();
     transcript.dispatch({
       kind: "initial-hydration",
@@ -365,7 +362,6 @@ describe("TranscriptWindowView", () => {
       inset: inputIDs,
       jump: inputIDs,
       update: inputIDs,
-      "tail-installed": inputIDs,
     }[change];
     const content = (
       ids: readonly string[],
@@ -394,7 +390,6 @@ describe("TranscriptWindowView", () => {
       const before = list.scrollTop;
       expect(before).toBeGreaterThan(0);
       expect(before).toBeLessThan(list.scrollHeight - list.clientHeight);
-      list.scrollTop = change === "tail-installed" ? 0 : list.scrollTop;
       fireEvent.scroll(list);
       const scrolling = vi.spyOn(list, "scrollTo");
       view.rerender(content(nextIDs, presentationOverrides(change)));
@@ -405,104 +400,102 @@ describe("TranscriptWindowView", () => {
         }
       } else {
         expect(list.scrollTop).toBe(list.scrollHeight - list.clientHeight);
-        if (change === "tail-installed")
-          expect(scrolling).toHaveBeenCalledWith(expect.objectContaining({ behavior: "auto" }));
       }
     } finally {
       view.unmount();
       scrollGeometry.restore();
-      restoreMatchMedia();
     }
   });
 
-  it("scrolls after hydration and a committed notice settle before the next render", async () => {
+  it("scrolls to the accepted tail after hydration and a committed notice", async () => {
     const scrollGeometry = installVirtualizedScrollGeometry(600);
     const restoreMatchMedia = installReducedMotionPreference();
-    const transcript = new TranscriptWindow();
-    const rows = (start: number, end: number) =>
-      Array.from({ length: end - start + 1 }, (_, index) => row(start + index));
-    const initialTail = rows(61, 80);
-    transcript.dispatch({
-      kind: "initial-hydration",
-      hydration: {
-        ...hydration(initialTail),
-        TailSegment: { Entries: initialTail, OlderCursor: 800, HasMoreAbove: true },
-      },
-    });
-    transcript.dispatch({
-      kind: "page-success",
-      request: visit(transcript, "older"),
-      page: page(rows(41, 60), 600, 800),
-    });
-    transcript.dispatch({
-      kind: "page-success",
-      request: visit(transcript, "older"),
-      page: page(rows(21, 40), 400, 600),
-    });
-    transcript.dispatch({
-      kind: "history-viewport",
-      edges: { older: false, newer: false },
-      rows: [row(45), row(46)],
-    });
-    transcript.dispatch({
-      kind: "page-success",
-      request: visit(transcript, "older"),
-      page: page(rows(1, 20), 200, 400),
-    });
-    transcript.dispatch({
-      kind: "history-viewport",
-      edges: { older: true, newer: true },
-      rows: [row(1), row(45)],
-    });
-    const content = (
-      presentationUpdate: ComponentProps<typeof TranscriptWindowView>["presentationUpdate"],
-    ) => (
+    const history = pagedTranscriptHistory();
+    const newestRead = deferred<ChatTranscriptPage>();
+    const pages = [
+      Promise.resolve(history.initialPage),
+      ...history.steps.flatMap((step) => (step.kind === "page" ? [Promise.resolve(step.page)] : [])),
+      newestRead.promise,
+    ];
+    const fixture = runtimeApi({ pages });
+    const owner = new RuntimeHarness(fixture.api, target, new QueryClient(), runtimeHost());
+    owner.start();
+    let view: ReturnType<typeof render> | undefined;
+    const content = () => (
       <TranscriptWindowView
         boundaryErrorMessage={(error) => error.message}
         estimateSize={() => 60}
         onInput={vi.fn()}
         overlay={(following) => <input type="checkbox" checked={following} readOnly />}
-        presentationUpdate={presentationUpdate}
+        presentationUpdate={owner.snapshot.transcriptPresentationUpdate}
         retryLabel="Retry"
         slots={slots}
-        snapshot={transcript.snapshot}
+        snapshot={owner.snapshot.transcript}
       />
     );
-    const view = render(content({ kind: "membership" }));
     try {
+      await waitFor(() => {
+        expect(owner.snapshot.transcript.opening.kind).toBe("ready");
+      });
+      for (const step of history.steps) {
+        if (step.kind === "viewport") {
+          owner.transcript.dispatch(step.input);
+        } else {
+          owner.transcript.dispatch({
+            kind: "edge-visit",
+            direction: "older",
+            older: true,
+            newer: false,
+          });
+          await waitFor(() => {
+            expect(owner.snapshot.transcript.older).toEqual({
+              kind: "idle",
+              cursor: step.page.olderCursor,
+            });
+          });
+        }
+      }
+      view = render(content());
       const list = screen.getByRole("list");
       list.scrollTop = 0;
       fireEvent.scroll(list);
       expect(screen.getByRole("checkbox")).not.toBeChecked();
 
-      expect(transcript.dispatch({ kind: "latest-reload-start" }).effects).toHaveLength(1);
-      const newestTail = rows(81, 100);
-      const hydrationResult = transcript.dispatch({
-        kind: "initial-hydration",
-        hydration: {
-          ...hydration(newestTail),
-          TailSegment: { Entries: newestTail, OlderCursor: 800, HasMoreAbove: true },
-        },
+      owner.transcript.dispatch({ kind: "latest-reload-start" });
+      await waitFor(() => {
+        expect(fixture.getTranscriptPage).toHaveBeenCalledTimes(pages.length);
       });
-      expect(hydrationResult.effects.some((effect) => effect.kind === "tail-installed")).toBe(true);
-      transcript.dispatch({
-        kind: "committed-row",
-        row: {
-          ...row(101),
-          Kind: "notice",
-          User: null,
-          Notice: { Reason: "provider_overload", Severity: "info" },
-        },
+      const tail = Array.from({ length: 20 }, (_, index) => row(81 + index));
+      await act(async () => {
+        fixture.handlers[0]?.onEvent({
+          sequence: 1,
+          kind: "hydration",
+          payload: {
+            ...hydration(tail),
+            TailSegment: { Entries: tail, OlderCursor: 800, HasMoreAbove: true },
+          },
+        });
+        fixture.handlers[0]?.onEvent({
+          sequence: 2,
+          kind: "committed_row",
+          payload: {
+            ...row(101),
+            Kind: "notice",
+            User: null,
+            Notice: { Reason: "provider_overload", Severity: "info" },
+          },
+        });
       });
 
       const scrolling = vi.spyOn(list, "scrollTo");
-      view.rerender(content({ kind: "content", tailInstallation: Symbol("tail installation") }));
+      view.rerender(content());
       await waitFor(() => {
         expect(list.scrollTop).toBe(list.scrollHeight - list.clientHeight);
       });
       expect(scrolling).toHaveBeenCalledWith(expect.objectContaining({ behavior: "auto" }));
     } finally {
-      view.unmount();
+      view?.unmount();
+      owner.dispose();
       scrollGeometry.restore();
       restoreMatchMedia();
     }

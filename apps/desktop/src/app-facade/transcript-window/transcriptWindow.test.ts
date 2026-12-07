@@ -1,7 +1,14 @@
 import { describe, expect, it } from "bun:test";
 
 import type { ChatTranscriptPage, ChatTranscriptPayloadByKind } from "@/api";
-import { hydration, page, row, sequences, visit } from "@/test-support/transcript-window";
+import {
+  hydration,
+  loadPagedTranscriptHistory,
+  page,
+  row,
+  sequences,
+  visit,
+} from "@/test-support/transcript-window";
 
 import { TranscriptWindow } from "./index";
 
@@ -307,35 +314,10 @@ describe("bounded transcript window", () => {
 
   it("bounds a hidden terminal newer page handoff before folding it into history", () => {
     const window = new TranscriptWindow();
-    const rows = (start: number, end: number) =>
-      Array.from({ length: end - start + 1 }, (_, index) => row(start + index));
-    open(window, page(rows(61, 80), 800));
-    window.dispatch({
-      kind: "page-success",
-      request: visit(window, "older"),
-      page: page(rows(41, 60), 600, 800),
-    });
-    window.dispatch({
-      kind: "page-success",
-      request: visit(window, "older"),
-      page: page(rows(21, 40), 400, 600),
-    });
-    window.dispatch({
-      kind: "history-viewport",
-      edges: { older: false, newer: false },
-      rows: [row(45), row(46)],
+    loadPagedTranscriptHistory(window, (initialPage) => {
+      open(window, initialPage);
     });
     expect(window.snapshot.newer.cursor).toBe(800);
-    window.dispatch({
-      kind: "page-success",
-      request: visit(window, "older"),
-      page: page(rows(1, 20), 200, 400),
-    });
-    window.dispatch({
-      kind: "history-viewport",
-      edges: { older: true, newer: true },
-      rows: [row(1), row(45)],
-    });
     const newer = visit(window, "newer");
 
     const notice = (sequence: number) =>
