@@ -37,7 +37,10 @@ export type SessionGroupSnapshot = QuerySnapshot<
   InfiniteQueryObserverResult<InfiniteData<SessionCatalogPage, number>>
 >;
 type SessionCatalogScope = Readonly<{ projectID: string; category: SessionCategory; enabled: boolean }>;
-type SessionCatalogReadScope = SessionCatalogScope & Readonly<{ onPage: (page: SessionCatalogPage) => void }>;
+type SessionCatalogReadScope = SessionCatalogScope &
+  Readonly<{
+    beginPage: () => (page: SessionCatalogPage) => void;
+  }>;
 type SessionGroupSnapshots = Readonly<Record<SessionGroup, SessionGroupSnapshot>>;
 
 export function createHomeProjectModel(services: AppServices, client: QueryClient, projectID: string) {
@@ -73,13 +76,16 @@ function createHomeSessionCatalogModel(
   api: AppServices["api"],
   client: QueryClient,
   scope: SessionCatalogScope,
-  accountPage: (version: SessionGroupEntryVersion) => void,
+  beginAttentionPage: () => (version: SessionGroupEntryVersion) => void,
 ) {
   const { projectID, category, enabled } = scope;
   const readScope: SessionCatalogReadScope = {
     ...scope,
-    onPage: (page) => {
-      if (page.groupInfo?.group === "needs_attention") accountPage(page.groupInfo.entryVersion);
+    beginPage: () => {
+      const accountPage = beginAttentionPage();
+      return (page) => {
+        if (page.groupInfo?.group === "needs_attention") accountPage(page.groupInfo.entryVersion);
+      };
     },
   };
   const groups = {
@@ -199,10 +205,10 @@ export function useHomeSessionCatalog(projectID: string, category: SessionCatego
   const { api } = useAppServices();
   const client = useQueryClient();
   const disclosure = useSessionGroupDisclosure({ projectID, category, enabled });
-  const { applyPageVersion } = disclosure;
+  const { beginAttentionPage } = disclosure;
   const model = useMemo(
-    () => createHomeSessionCatalogModel(api, client, { projectID, category, enabled }, applyPageVersion),
-    [api, category, client, enabled, projectID, applyPageVersion],
+    () => createHomeSessionCatalogModel(api, client, { projectID, category, enabled }, beginAttentionPage),
+    [api, category, client, enabled, projectID, beginAttentionPage],
   );
   useEffect(
     () => () => {

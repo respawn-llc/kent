@@ -46,7 +46,7 @@ export function useSessionGroupDisclosure({ projectID, category, enabled }: Disc
     ...actions.snapshot(),
     initialize: actions.initialize,
     toggle: actions.toggle,
-    applyPageVersion: actions.applyPageVersion,
+    beginAttentionPage: actions.beginAttentionPage,
     recordEntry: actions.recordEntry,
     retry: actions.retry,
   } as const;
@@ -69,6 +69,8 @@ function createDisclosureVisit(
     disposed: false,
     error: null,
   };
+  let publisherGeneration = 0;
+  const retiredPublishers = new Set<string>();
   const fail = (operation: "read" | "write", cause: unknown) => {
     reportDisclosureFailure(logger, operation, category, cause);
     if (visit.disposed) return;
@@ -119,11 +121,17 @@ function createDisclosureVisit(
   };
   const account = (version: SessionGroupEntryVersion, live: boolean) => {
     if (!enabled || visit.disposed) return;
+    if (retiredPublishers.has(version.publisherID)) return;
     const previous = visit.accountedVersion;
     if (previous === null) {
+      publisherGeneration += 1;
       visit.accountedVersion = version;
       if (live) change("needs_attention", true);
     } else if (previous.publisherID !== version.publisherID || version.entries > previous.entries) {
+      if (previous.publisherID !== version.publisherID) {
+        retiredPublishers.add(previous.publisherID);
+        publisherGeneration += 1;
+      }
       visit.accountedVersion = version;
       if (version.entries > 0n) change("needs_attention", true);
     }
@@ -169,8 +177,16 @@ function createDisclosureVisit(
     },
     snapshot: () => ({ disclosure: visit.confirmed, ready: visit.loaded, error: visit.error }),
     initialize,
-    applyPageVersion: (version: SessionGroupEntryVersion) => {
-      account(version, false);
+    beginAttentionPage: () => {
+      const generation = publisherGeneration;
+      return (version: SessionGroupEntryVersion) => {
+        if (
+          generation === publisherGeneration ||
+          visit.accountedVersion?.publisherID === version.publisherID
+        ) {
+          account(version, false);
+        }
+      };
     },
     recordEntry: (version: SessionGroupEntryVersion) => {
       account(version, true);

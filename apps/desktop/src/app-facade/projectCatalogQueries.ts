@@ -26,7 +26,7 @@ export function sessionGroupCatalogInfiniteQueryOptions(
   scope: Readonly<{
     projectID: string;
     category: SessionCategory;
-    onPage: (page: SessionCatalogPage) => void;
+    beginPage: () => (page: SessionCatalogPage) => void;
   }>,
   group: SessionGroup,
   enabled: boolean,
@@ -41,8 +41,9 @@ export function sessionGroupCatalogInfiniteQueryOptions(
   >({
     queryKey: queryKeys.projectSessionGroupCatalog(projectID, category, group),
     queryFn: async ({ pageParam, signal }) => {
+      const accountPage = scope.beginPage();
       const page = await api.listSessionPage(projectID, category, pageParam, group);
-      if (!signal.aborted) scope.onPage(page);
+      if (!signal.aborted) accountPage(page);
       return page;
     },
     initialPageParam: 0,

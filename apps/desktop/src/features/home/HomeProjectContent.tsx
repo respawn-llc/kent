@@ -23,6 +23,7 @@ import {
 } from "@/app-facade";
 import {
   directionalBoundary,
+  autoLoadAvailable,
   Button,
   cx,
   EmptyState,
@@ -240,7 +241,7 @@ function SessionGroupList({
   const reducedMotion = useReducedMotion();
   const label = t(`home.prototype.sessionGroups.${group}`);
   return (
-    <section className="flex min-h-8 flex-col">
+    <section className={cx("flex min-h-8 flex-col", expanded ? "max-h-max flex-1" : "shrink-0")}>
       <Button
         aria-expanded={expanded}
         className="h-8 shrink-0 justify-start font-semibold"
@@ -300,8 +301,8 @@ function SessionGroupRows({
         }
         estimateSize={() => 96}
         getItemKey={(session) => session.id}
-        hasNextPage={query.hasNextPage}
-        hasPreviousPage={query.hasPreviousPage}
+        hasNextPage={autoLoadAvailable(query.hasNextPage, pagination.nextBoundary)}
+        hasPreviousPage={autoLoadAvailable(query.hasPreviousPage, pagination.previousBoundary)}
         isFetchingNextPage={query.isFetchingNextPage}
         isFetchingPreviousPage={query.isFetchingPreviousPage}
         items={sessions}
