@@ -91,18 +91,18 @@ func (s *Service) Admit() (Invocation, error) {
 				return llm.Response{}, err
 			}
 			if *targetID == id {
-				result, err := s.generate(ctx, lifetimeContext, target, prepare)
-				if llm.IsAuthenticationError(err) {
-					err = &llm.AuthError{ConnectionID: &id, Err: err}
+				request, err := prepare(target)
+				if err != nil {
+					return llm.Response{}, err
 				}
-				return result, err
+				return s.generate(ctx, lifetimeContext, target, request)
 			}
 		}
 		return llm.Response{}, fmt.Errorf("selected nano connection %q is not resolved", id)
 	}, nil
 }
 
-func (s *Service) generate(ctx, lifetimeContext context.Context, target llm.NanoTarget, prepare PrepareRequest) (_ llm.Response, resultErr error) {
+func (s *Service) generate(ctx, lifetimeContext context.Context, target llm.NanoTarget, request llm.Request) (_ llm.Response, resultErr error) {
 	connection, err := s.connections.Resolve(target.Settings)
 	if err != nil {
 		return llm.Response{}, err
@@ -121,10 +121,6 @@ func (s *Service) generate(ctx, lifetimeContext context.Context, target llm.Nano
 			resultErr = errors.Join(resultErr, closer.Close())
 		}
 	}()
-	request, err := prepare(target)
-	if err != nil {
-		return llm.Response{}, err
-	}
 	request.Model = target.Settings.Model
 	request.ReasoningEffort = target.Settings.ThinkingLevel
 	request.SupportsReasoningEffort = target.Settings.ModelCapabilities.SupportsReasoningEffort

@@ -93,14 +93,17 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 
 var ErrProviderObservation = errors.New("provider observation failed")
 
-func RetryDecision(ctx context.Context, delays []time.Duration, attempt func() (DecisionResult, error)) (DecisionResult, error) {
-	return retryProvider(ctx, GenerationRetrySchedule{Failures: delays}, false, func() {}, attempt)
+func RetryDecision(ctx context.Context, schedule GenerationRetrySchedule, attempt func() (DecisionResult, error)) (DecisionResult, error) {
+	return retryProvider(ctx, schedule, false, func() {}, attempt)
 }
 
 func retryProvider[T any](ctx context.Context, schedule GenerationRetrySchedule, single bool, reset func(), attempt func() (T, error)) (T, error) {
 	var zero T
 	var lastErr error
 	for i := 0; ; i++ {
+		if err := ctx.Err(); err != nil {
+			return zero, err
+		}
 		resp, err := attempt()
 		if err != nil && ctx.Err() != nil {
 			return zero, ctx.Err()

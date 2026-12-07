@@ -694,7 +694,6 @@ func (e *Engine) compactNowWithAcceptance(
 		}
 		e.decisionWarning(stepID, transcript.DecisionSelectionFailure, e.cfg.Decision.Target.ID)
 		output.selectedMessages = e.transcriptRuntimeState().chatProjection().selectedCompactionMessages()
-		slog.WarnContext(ctx, "compaction Decision selection failed", "cause_type", fmt.Sprintf("%T", err))
 	}
 	if mode == compactionModeHandoff {
 		if req := e.handoffRuntimeState().RequestSnapshot(); req != nil {

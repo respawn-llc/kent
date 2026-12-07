@@ -6,31 +6,70 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"core/shared/config"
 )
 
-func TestSystemOneResponseReadHonorsDeadline(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		w.(http.Flusher).Flush()
-		<-r.Context().Done()
-	}))
-	defer server.Close()
+func TestSystemOneStallRetriesWithinParentLifetime(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		recover     bool
+		cancel      bool
+		preCanceled bool
+		wantCalls   int32
+		wantErr     error
+	}{
+		{name: "recovers on retry", recover: true, wantCalls: 2},
+		{name: "exhausts stall budget", wantCalls: 2, wantErr: ErrModelStreamStalled},
+		{name: "parent canceled during response", cancel: true, wantCalls: 1, wantErr: context.Canceled},
+		{name: "parent already canceled", preCanceled: true, wantErr: context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				call := calls.Add(1)
+				if tc.recover && call == 2 {
+					_, _ = w.Write([]byte(`{"answers":{"a":{"type":"noul","noul":0.8}}}`))
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+				w.(http.Flusher).Flush()
+				if tc.cancel {
+					cancel()
+				}
+				<-r.Context().Done()
+			}))
+			defer server.Close()
+			if tc.preCanceled {
+				cancel()
+			}
 
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	definition := config.ProviderConnection{Protocol: config.ConnectionSystemOne, Endpoint: &server.URL}
-	_, err := RequestDecision(ctx, definition, "local", nil, 100*time.Millisecond, DecisionBatch{
-		State: []DecisionCandidate{{Name: "a", Text: "example"}}, Questions: map[string]string{"a": "keep?"},
-	}, nil, nil)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("System One error = %v, want deadline exceeded", err)
-	}
-	if err := ctx.Err(); err != nil {
-		t.Fatalf("System One attempt canceled parent context: %v", err)
+			definition := config.ProviderConnection{Protocol: config.ConnectionSystemOne, Endpoint: &server.URL}
+			batch := DecisionBatch{
+				State: []DecisionCandidate{{Name: "a", Text: "example"}}, Questions: map[string]string{"a": "keep?"},
+			}
+			dispatches := 0
+			result, err := RetryDecision(ctx, DefaultGenerationRetrySchedule(), func() (DecisionResult, error) {
+				return RequestDecision(ctx, definition, "local", nil, 100*time.Millisecond, batch, func([]byte) error {
+					dispatches++
+					return nil
+				}, nil)
+			})
+			if !errors.Is(err, tc.wantErr) || calls.Load() != tc.wantCalls || dispatches != int(tc.wantCalls) {
+				t.Fatalf("error = %v, calls = %d, dispatches = %d; want %v and %d attempts", err, calls.Load(), dispatches, tc.wantErr, tc.wantCalls)
+			}
+			if tc.recover && result.Answers["a"] != 0.8 {
+				t.Fatalf("missing retried Decision answer: %+v", result)
+			}
+			if !tc.cancel && !tc.preCanceled && ctx.Err() != nil {
+				t.Fatalf("System One attempt canceled parent context: %v", ctx.Err())
+			}
+		})
 	}
 }
 

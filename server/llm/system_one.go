@@ -14,6 +14,8 @@ import (
 	"core/shared/config"
 )
 
+var ErrDecisionTransport = errors.New("System One transport failed")
+
 type DecisionCandidate struct {
 	Name string `json:"name"`
 	Text string `json:"text"`
@@ -76,14 +78,20 @@ func RequestDecision(ctx context.Context, definition config.ProviderConnection, 
 			return DecisionResult{}, err
 		}
 	}
-	attemptCtx, cancel := context.WithTimeout(ctx, timeout)
+	attemptCtx, cancel := context.WithTimeoutCause(ctx, timeout, ErrModelStreamStalled)
 	defer cancel()
+	attemptContextError := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return context.Cause(attemptCtx)
+	}
 	resp, err := client.Do(req.WithContext(attemptCtx))
 	if err != nil {
-		if ctxErr := attemptCtx.Err(); ctxErr != nil {
+		if ctxErr := attemptContextError(); ctxErr != nil {
 			return DecisionResult{}, ctxErr
 		}
-		return DecisionResult{}, errors.New("System One transport failed")
+		return DecisionResult{}, ErrDecisionTransport
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -101,7 +109,7 @@ func RequestDecision(ctx context.Context, definition config.ProviderConnection, 
 				} `json:"detail"`
 			}
 			if err := json.NewDecoder(resp.Body).Decode(&problem); err != nil {
-				if ctxErr := attemptCtx.Err(); ctxErr != nil {
+				if ctxErr := attemptContextError(); ctxErr != nil {
 					return DecisionResult{}, ctxErr
 				}
 			} else if problem.Detail.Code == "max_tokens_exceeded" {
@@ -116,7 +124,7 @@ func RequestDecision(ctx context.Context, definition config.ProviderConnection, 
 		Answers json.RawMessage `json:"answers"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&wire); err != nil {
-		if ctxErr := attemptCtx.Err(); ctxErr != nil {
+		if ctxErr := attemptContextError(); ctxErr != nil {
 			return DecisionResult{}, ctxErr
 		}
 		return DecisionResult{}, fmt.Errorf("%w: invalid System One response", ErrInvalidRequest)
