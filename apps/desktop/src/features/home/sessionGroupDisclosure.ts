@@ -115,8 +115,7 @@ function createDisclosureVisit(
     if (visit.disposed) return;
     visit.changes[group] = expanded;
     visit.desired = { ...visit.desired, [group]: expanded };
-    if (!visit.loaded) return;
-    visit.initialized = true;
+    if (!visit.initialized) return;
     persist();
   };
   const account = (version: SessionGroupEntryVersion, live: boolean) => {

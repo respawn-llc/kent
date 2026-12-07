@@ -21,6 +21,7 @@ import {
 import { requireUnarySuccess } from "./protobufRpc";
 import type { RpcTransport } from "./transport";
 import { timestampMillis } from "./clientTime";
+import type { SessionGroupMembership } from "./sessionCatalogTypes";
 
 export function requireCatalogProject(method: string, expected: string, actual: string): void {
   if (actual !== expected) throw CatalogContractError.projectMismatch(method, expected, actual);
@@ -87,33 +88,27 @@ export async function listSessionPage(
 }
 
 function sessionGroupInfo(info: GeneratedSessionGroupInfo): SessionGroupInfo {
-  const group = sessionGroupFromGenerated(info.group);
-  const hasSessions = info.hasSessions;
-  if (group === "needs_attention") {
-    if (info.entryVersion === undefined) {
-      throw new ContractError("Needs Attention group metadata omitted its entry version.");
-    }
-    return { group, hasSessions, entryVersion: sessionGroupEntryVersion(info.entryVersion) };
-  }
-  if (info.entryVersion !== undefined) {
-    throw new ContractError("Session group metadata carries an unexpected entry version.");
-  }
-  return { group, hasSessions };
+  return { ...sessionGroupMembership(info), hasSessions: info.hasSessions };
 }
 
 export function sessionGroupEntryFromGenerated(entry: GeneratedSessionGroupEntry): SessionGroupEntry {
-  const category = sessionCategoryFromGenerated(entry.category);
-  const group = sessionGroupFromGenerated(entry.group);
+  return { ...sessionGroupMembership(entry), category: sessionCategoryFromGenerated(entry.category) };
+}
+
+function sessionGroupMembership(
+  membership: Pick<GeneratedSessionGroupInfo, "group" | "entryVersion">,
+): SessionGroupMembership {
+  const group = sessionGroupFromGenerated(membership.group);
   if (group === "needs_attention") {
-    if (entry.entryVersion === undefined) {
-      throw new ContractError("Needs Attention group entry omitted its entry version.");
+    if (membership.entryVersion === undefined) {
+      throw new ContractError("Needs Attention group omitted its entry version.");
     }
-    return { category, group, entryVersion: sessionGroupEntryVersion(entry.entryVersion) };
+    return { group, entryVersion: sessionGroupEntryVersion(membership.entryVersion) };
   }
-  if (entry.entryVersion !== undefined) {
-    throw new ContractError("Session group entry carries an unexpected entry version.");
+  if (membership.entryVersion !== undefined) {
+    throw new ContractError("Session group carries an unexpected entry version.");
   }
-  return { category, group };
+  return { group };
 }
 
 function sessionGroupEntryVersion(version: {

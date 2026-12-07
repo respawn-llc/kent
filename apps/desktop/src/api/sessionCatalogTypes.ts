@@ -5,7 +5,7 @@ export type SessionGroupEntryVersion = Readonly<{
   publisherID: string;
   entries: bigint;
 }>;
-type SessionGroupMembership =
+export type SessionGroupMembership =
   | Readonly<{ group: "needs_attention"; entryVersion: SessionGroupEntryVersion }>
   | Readonly<{ group: Exclude<SessionGroup, "needs_attention">; entryVersion?: never }>;
 export type SessionGroupInfo = SessionGroupMembership & Readonly<{ hasSessions: boolean }>;
