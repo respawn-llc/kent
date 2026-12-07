@@ -478,8 +478,8 @@ func sessionCacheResponseRecordFromRuntime(
 		record.ChunkCount = &chunkCount
 		record.TerminalHash = &terminalHash
 		record.MetadataHash = textutil.Pointer(observation.MetadataHash)
+		record.CachedInputTokens = textutil.Pointer(observation.CachedInputTokens)
 	}
-	record.CachedInputTokens = textutil.Pointer(observation.CachedInputTokens)
 	record.OperationID = textutil.Pointer(observation.OperationID)
 	record.SessionID = textutil.Pointer(observation.SessionID)
 	record.Purpose = textutil.Pointer(observation.Purpose)

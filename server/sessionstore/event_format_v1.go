@@ -554,6 +554,9 @@ func (r CacheResponseObservationRecord) validate() error {
 		if r.ProviderUsage == nil {
 			return errors.New("provider response observation requires provider usage")
 		}
+		if !decision && r.CachedInputTokens != nil {
+			return errors.New("cached input tokens require cache response facts")
+		}
 		if r.CachedInputTokens != nil && *r.CachedInputTokens < 0 {
 			return errors.New("cached input tokens must be nonnegative")
 		}
