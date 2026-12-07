@@ -6,6 +6,7 @@ import { chatGoalEnglish } from "./chatGoalEn";
 import { executionTargetEnglish } from "./executionTargetEn";
 import { speechEnglish } from "./speechEn";
 import { subscriptionUsageEnglish } from "./subscriptionUsageEn";
+import attentionEnglish from "./attentionEn.json";
 
 export const englishResources = {
   translation: {
@@ -96,22 +97,7 @@ export const englishResources = {
       retry: "Try again",
       collapse: "Collapse",
       expand: "Expand",
-      attention: {
-        sessionEnded: "Session ended: {{name}}",
-        sessionNamingFailed: "Session naming failed",
-        sessionNamingFailureHelp: "You can name this session manually. Check the server logs for details.",
-        listenerFailed: "Live attention updates stopped",
-        open: "Open",
-        questionTitle: "Question",
-        approvalTitle: "Action required",
-        interruptedCurrentNodeTitle: "Current Node interrupted",
-        questionFallback: "question from agent",
-        approvalFallback: "action required",
-        interruptedCurrentNodeFallback: "current node interrupted",
-        interruptedCurrentNodeScriptFailed: "The workflow script did not complete successfully.",
-        interruptedCurrentNodeRuntimeFailed: "The workflow execution stopped unexpectedly.",
-        interruptedCurrentNodeProtocolCap: "The workflow execution exceeded its safety limit.",
-      },
+      attention: attentionEnglish,
     },
     chatTranscript: {
       thinking: "Thinking...",
@@ -484,8 +470,7 @@ export const englishResources = {
     },
     task: {
       approvalChoiceUnavailable: "The selected transition is unavailable. Move this Task to continue.",
-      contextSelectionRequired:
-        "Move this Task and choose its context to continue. Move replaces all parallel positions and Join progress; existing conversations and files are preserved.",
+      contextSelectionRequired: attentionEnglish.contextSelectionRequired,
       accessApprovalIntro: "Agent wants to access a batch of files, but {{count}} are outside workspace dir:",
       accessApprovalSingle: "Agent wants to access a file {{path}}.",
       accessApprovalSingleQuestion: "Allow?",

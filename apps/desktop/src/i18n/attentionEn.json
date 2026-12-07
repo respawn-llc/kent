@@ -1,0 +1,18 @@
+{
+  "sessionEnded": "Session ended: {{name}}",
+  "sessionNamingFailed": "Session naming failed",
+  "sessionNamingFailureHelp": "You can name this session manually. Check the server logs for details.",
+  "listenerFailed": "Live attention updates stopped",
+  "open": "Open",
+  "questionTitle": "Question",
+  "questionsTitle": "{{count}} questions",
+  "approvalTitle": "Action required",
+  "interruptedCurrentNodeTitle": "Current Node interrupted",
+  "questionFallback": "question from agent",
+  "approvalFallback": "action required",
+  "interruptedCurrentNodeFallback": "current node interrupted",
+  "interruptedCurrentNodeScriptFailed": "The workflow script did not complete successfully.",
+  "interruptedCurrentNodeRuntimeFailed": "The workflow execution stopped unexpectedly.",
+  "interruptedCurrentNodeProtocolCap": "The workflow execution exceeded its safety limit.",
+  "contextSelectionRequired": "Move this Task and choose its context to continue. Move replaces all parallel positions and Join progress; existing conversations and files are preserved."
+}

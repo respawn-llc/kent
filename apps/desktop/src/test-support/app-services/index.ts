@@ -1,4 +1,9 @@
-import { browserSettingsFixture, createBrowserNativeBridge, type NativePlatform } from "@app/native-bridge";
+import {
+  browserSettingsFixture,
+  createBrowserNativeBridge,
+  type NativeBridge,
+  type NativePlatform,
+} from "@app/native-bridge";
 import { create } from "@app/server-api-contract";
 import { SpeechService } from "@app/server-api-contract/gen/kent/api/speech/speech_pb";
 import {
@@ -120,7 +125,7 @@ export function TestAppProviders({
 
 export function createTestServices(
   routes: readonly FakeRoute[],
-  nativeBridge?: ReturnType<typeof createBrowserNativeBridge>,
+  nativeBridge?: NativeBridge,
   options: CreateTestServicesOptions = {},
 ): TestAppServices {
   const transport = new FakeRpcTransport([speechUnavailableRoute, ...routes]);

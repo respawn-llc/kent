@@ -69,6 +69,7 @@ _go-implementation *args:
 
 [private]
 _desktop-web:
+    just _gen-descriptor
     @bash scripts/quiet-on-success.sh --success done just build _desktop-web-implementation
 
 [private]

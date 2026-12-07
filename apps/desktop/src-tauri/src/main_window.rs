@@ -73,6 +73,9 @@ impl State {
 pub fn complete_main_startup(window: tauri::WebviewWindow, state: tauri::State<'_, State>) {
     if window.label() == "main" {
         state.finish_startup();
+        window
+            .state::<crate::attention::Owner>()
+            .start(window.app_handle());
     }
 }
 

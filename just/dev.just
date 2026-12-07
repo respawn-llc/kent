@@ -21,5 +21,6 @@ docs *args:
 
 [private]
 _desktop-web *args:
+    just _gen-descriptor
     just _gen-typescript
     bun run --bun --cwd apps/desktop vite --config tooling/vite.config.ts --host 127.0.0.1 {{ args }}

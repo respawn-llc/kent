@@ -35,7 +35,7 @@ describe("desktop notification authorization", () => {
     expect(await notifications.permissionState()).toBe("granted");
   });
 
-  it("preserves denial and does not try to send a notification without permission", async () => {
+  it("reports denied authorization from the platform", async () => {
     const commands: string[] = [];
     mockIPC((command) => {
       commands.push(command);
@@ -45,14 +45,6 @@ describe("desktop notification authorization", () => {
     const notifications = createTauriNativeNotifications({ platform: "macos" });
 
     expect(await notifications.permissionState()).toBe("denied");
-    const error = await notifications
-      .notify({
-        id: "test-notification",
-        title: "Test notification",
-        target: { kind: "session_prompt", projectID: "project", sessionID: "session" },
-      })
-      .catch((cause: unknown) => cause);
-    expect(error).toBeInstanceOf(Error);
-    expect(commands).not.toContain("send_attention_notification");
+    expect(commands).toEqual(["attention_notification_permission_state"]);
   });
 });

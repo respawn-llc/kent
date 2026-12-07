@@ -104,9 +104,13 @@ _lint-protobuf:
     GOOS= GOARCH= go tool -modfile=tools.mod buf lint
 
 [private]
-_gen-go:
-    GOOS= GOARCH= go tool -modfile=tools.mod buf generate --template buf.gen.go.yaml
+_gen-descriptor:
+    mkdir -p shared/protoapi/gen
     GOOS= GOARCH= go tool -modfile=tools.mod buf build --as-file-descriptor-set --exclude-source-info --output shared/protoapi/gen/kent_api.binpb
+
+[private]
+_gen-go: _gen-descriptor
+    GOOS= GOARCH= go tool -modfile=tools.mod buf generate --template buf.gen.go.yaml
 
 [private]
 _gen-typescript:

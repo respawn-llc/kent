@@ -4,12 +4,17 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicU32, AtomicU64, Ordering},
     Arc, Mutex,
 };
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
 
+mod attention_contract {
+    include!(concat!(env!("OUT_DIR"), "/attention_contract.rs"));
+}
+mod attention;
+mod attention_stream;
 mod clipboard;
 mod main_window;
 mod native_glass;
@@ -22,6 +27,7 @@ mod speech_linux;
 const GUI_LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
 const GUI_LOG_RETAIN_BYTES: u64 = 5 * 1024 * 1024;
 const GUI_LOG_MAX_ENTRY_BYTES: usize = 64 * 1024;
+static GUI_LOG_WRITES: Mutex<()> = Mutex::new(());
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,24 +37,14 @@ struct NativeContext {
     home_path: String,
 }
 
-#[derive(Clone, serde::Serialize)]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AttentionNotificationActivation {
     id: String,
-    target: serde_json::Value,
+    target: attention::Target,
 }
 
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AttentionNotificationRequest {
-    backend_id: u32,
-    id: String,
-    title: String,
-    body: Option<String>,
-    target: serde_json::Value,
-}
-
-#[derive(serde::Serialize)]
+#[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 enum AttentionNotificationPermission {
     Denied,
@@ -60,10 +56,13 @@ enum AttentionNotificationPermission {
 #[derive(Default)]
 struct AttentionNotificationState {
     active: Arc<Mutex<HashMap<u32, AttentionNotificationRecord>>>,
+    sending: Mutex<()>,
+    next_backend_id: AtomicU32,
     next_token: AtomicU64,
 }
 
 struct AttentionNotificationRecord {
+    id: String,
     token: u64,
     closer: Box<dyn AttentionNotificationCloser>,
 }
@@ -203,6 +202,7 @@ fn open_external_url(url: String) -> Result<(), String> {
 
 #[tauri::command]
 fn append_gui_log(entry: String) -> Result<(), String> {
+    let _write = GUI_LOG_WRITES.lock().expect("GUI log write lock poisoned");
     let entry_bytes = entry.as_bytes();
     if entry_bytes.len() > GUI_LOG_MAX_ENTRY_BYTES {
         return Err("GUI log entry exceeds maximum size.".to_string());
@@ -224,25 +224,53 @@ fn append_gui_log(entry: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn send_attention_notification(
+async fn notify_manual_compaction(
     app: tauri::AppHandle,
-    state: tauri::State<'_, AttentionNotificationState>,
-    notification: AttentionNotificationRequest,
+    chat: attention::Chat,
+    title: String,
+    body: String,
 ) -> Result<(), String> {
-    if notification.id.trim().is_empty() || notification.title.trim().is_empty() {
-        return Err("Attention notification id and title are required.".to_string());
+    if title.trim().is_empty() || body.trim().is_empty() {
+        return Err("Compaction notification title and body are required.".to_string());
+    }
+    let permission = attention_native_notification_permission_state().await?;
+    if !matches!(permission, AttentionNotificationPermission::Granted) {
+        return Err(format!("Native notification permission is {permission:?}"));
     }
     let activation = AttentionNotificationActivation {
-        id: notification.id,
-        target: notification.target,
+        id: format!("compaction:{}", chat.session_id),
+        target: attention::Target::SessionPrompt(chat),
     };
-    let backend_id = notification.backend_id;
+    deliver_attention_notification(app.clone(), &app.state(), activation, &title, Some(&body))
+        .map(|_| ())
+}
+
+fn deliver_attention_notification(
+    app: tauri::AppHandle,
+    state: &AttentionNotificationState,
+    activation: AttentionNotificationActivation,
+    title: &str,
+    body: Option<&str>,
+) -> Result<u32, String> {
+    let _sending = state
+        .sending
+        .lock()
+        .expect("Notification send lock poisoned");
+    let previous = state
+        .active
+        .lock()
+        .expect("Notification state lock poisoned")
+        .iter()
+        .find_map(|(backend, record)| (record.id == activation.id).then_some(*backend));
+    let backend_id = previous.unwrap_or_else(|| {
+        state
+            .next_backend_id
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .expect("Notification backend IDs exhausted")
+            + 1
+    });
     let token = state.next_token.fetch_add(1, Ordering::Relaxed);
-    let native_notification = attention_native_notification(
-        backend_id,
-        &notification.title,
-        notification.body.as_deref(),
-    );
+    let native_notification = attention_native_notification(backend_id, title, body);
     show_attention_notification(
         app,
         state.active.clone(),
@@ -250,18 +278,8 @@ fn send_attention_notification(
         token,
         activation,
         native_notification,
-    )
-}
-
-#[tauri::command]
-fn remove_attention_notification(
-    state: tauri::State<'_, AttentionNotificationState>,
-    backend_id: u32,
-) -> Result<(), String> {
-    if backend_id == 0 {
-        return Err("Attention notification backend id is required.".to_string());
-    }
-    remove_attention_notification_backend(&state, backend_id)
+    )?;
+    Ok(backend_id)
 }
 
 #[tauri::command]
@@ -376,6 +394,7 @@ fn show_attention_notification(
         &active,
         backend_id,
         token,
+        activation.id.clone(),
         Box::new(MacAttentionNotificationCloser {
             notification_id: attention_notification_backend_key(backend_id),
         }),
@@ -411,6 +430,7 @@ fn show_attention_notification(
         &active,
         backend_id,
         token,
+        activation.id.clone(),
         Box::new(UnixAttentionNotificationCloser {
             handle: handle.clone(),
         }),
@@ -453,6 +473,7 @@ fn show_attention_notification(
         &active,
         backend_id,
         token,
+        activation.id.clone(),
         Box::new(WindowsAttentionNotificationCloser {
             app_id: attention_notification_backend_key(backend_id),
         }),
@@ -485,12 +506,16 @@ fn insert_attention_notification_record(
     active: &Arc<Mutex<HashMap<u32, AttentionNotificationRecord>>>,
     backend_id: u32,
     token: u64,
+    id: String,
     closer: Box<dyn AttentionNotificationCloser>,
 ) -> Result<(), String> {
     active
         .lock()
         .map_err(|_| "Attention notification state lock poisoned.".to_string())?
-        .insert(backend_id, AttentionNotificationRecord { token, closer });
+        .insert(
+            backend_id,
+            AttentionNotificationRecord { id, token, closer },
+        );
     Ok(())
 }
 
@@ -659,18 +684,35 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AttentionNotificationState::default())
+        .manage(attention::Owner::default())
         .manage(speech::SpeechState::default())
         .manage(main_window::State::default())
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
+                attention::Owner::window_changed(
+                    window.app_handle().clone(),
+                    window.label().to_owned(),
+                    true,
+                );
                 speech::close_window(window);
                 if window.label() == "main" {
                     window.state::<main_window::State>().closed();
                 }
+            } else if matches!(event, tauri::WindowEvent::Focused(true)) {
+                attention::Owner::window_changed(
+                    window.app_handle().clone(),
+                    window.label().to_owned(),
+                    false,
+                );
             }
         })
         .on_page_load(|webview, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                attention::Owner::window_changed(
+                    webview.app_handle().clone(),
+                    webview.label().to_owned(),
+                    true,
+                );
                 speech::close_window(&webview.window());
             }
         })
@@ -717,8 +759,10 @@ pub fn run() {
             open_file_default,
             open_external_url,
             append_gui_log,
-            send_attention_notification,
-            remove_attention_notification,
+            notify_manual_compaction,
+            attention::attention_window_ready,
+            attention::attention_chat_display,
+            attention::attention_toast_closed,
             attention_notification_permission_state,
             request_attention_notification_permission,
             apply_native_window_glass,
@@ -727,6 +771,9 @@ pub fn run() {
         .build(context)
         .expect("error while building the desktop application")
         .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<attention::Owner>().stop();
+            }
             #[cfg(target_os = "macos")]
             if matches!(event, tauri::RunEvent::Reopen { .. }) {
                 let app = app.clone();
@@ -736,7 +783,6 @@ pub fn run() {
                     }
                 });
             }
-            let _ = (app, event);
         });
 }
 
@@ -880,6 +926,7 @@ mod tests {
             &state.active,
             42,
             1,
+            "test".into(),
             Box::new(RecordingAttentionNotificationCloser {
                 closed: closed.clone(),
             }),
@@ -900,6 +947,7 @@ mod tests {
             &state.active,
             42,
             1,
+            "test".into(),
             Box::new(RecordingAttentionNotificationCloser {
                 closed: closed.clone(),
             }),
@@ -925,6 +973,7 @@ mod tests {
             &state.active,
             42,
             1,
+            "test".into(),
             Box::new(RecordingAttentionNotificationCloser {
                 closed: first_closed.clone(),
             }),
@@ -937,6 +986,7 @@ mod tests {
             &state.active,
             42,
             2,
+            "test".into(),
             Box::new(RecordingAttentionNotificationCloser {
                 closed: second_closed.clone(),
             }),
@@ -958,6 +1008,7 @@ mod tests {
             &state.active,
             42,
             1,
+            "test".into(),
             Box::new(RecordingAttentionNotificationCloser {
                 closed: first_closed.clone(),
             }),
@@ -968,6 +1019,7 @@ mod tests {
             &state.active,
             42,
             2,
+            "test".into(),
             Box::new(RecordingAttentionNotificationCloser {
                 closed: second_closed.clone(),
             }),

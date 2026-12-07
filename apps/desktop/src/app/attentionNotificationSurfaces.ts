@@ -1,6 +1,10 @@
 import * as Effect from "effect/Effect";
 import type * as Atom from "effect/reactivity/Atom";
-import type { NativeNotification, NativeNotificationTarget } from "@app/native-bridge";
+import type {
+  BrowserNotificationBridge,
+  NativeNotification,
+  NativeNotificationTarget,
+} from "@app/native-bridge";
 
 import type {
   AttentionNotification,
@@ -27,7 +31,7 @@ export function advancesAttentionNotificationRevision(
 
 const attentionToastIDPrefix = "attention-";
 
-type NativeNotifications = AppServices["nativeBridge"]["notifications"];
+type NativeNotifications = BrowserNotificationBridge;
 type NativeWindow = AppServices["nativeBridge"]["window"];
 type Logger = AppServices["logger"];
 type Translate = (key: string) => string;
