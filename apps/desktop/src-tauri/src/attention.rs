@@ -2,7 +2,7 @@ use crate::attention_contract::kent::api::workflow_task::{
     self as at, attention_notification_event::Payload, AttentionNotificationEvent,
 };
 use crate::settings::{DesktopLaunch, Notifications, SettingsOwner};
-use crate::{attention_stream, AttentionNotificationActivation, AttentionNotificationState};
+use crate::{attention_stream, os_notifications, AttentionNotificationActivation};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
@@ -15,6 +15,7 @@ use tokio::sync::Mutex;
 const DISPLAY: &str = "app://attention-display";
 const DISMISS: &str = "app://attention-dismiss";
 const INVALIDATE: &str = "app://attention-invalidate";
+const FAILED: &str = "app://attention-failed";
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 
 #[derive(PartialEq, Debug)]
@@ -31,23 +32,19 @@ struct Window {
     picker: Option<Chat>,
 }
 
-fn dispatch(
-    event: AttentionNotificationEvent,
+fn select_surface(
+    alert: &Alert,
     mode: &Notifications,
     windows: &[Window],
     native_capable: bool,
-    deliver: impl FnOnce(Surface, Alert),
-) {
-    let Some(alert) = Alert::from_event(event) else {
-        return;
-    };
+) -> Option<Surface> {
     let focused = windows.iter().find(|window| window.focused);
     if *mode == Notifications::Automatic
         && focused
             .and_then(|window| window.picker.as_ref())
             .is_some_and(|chat| alert.matches_prompt(chat))
     {
-        deliver(Surface::Suppressed, alert);
+        Some(Surface::Suppressed)
     } else if native_capable
         && match mode {
             Notifications::Native => true,
@@ -55,18 +52,25 @@ fn dispatch(
             Notifications::InApp => false,
         }
     {
-        deliver(Surface::Native, alert);
-    } else if let Some(window) = focused
-        .filter(|window| window.ready)
-        .or_else(|| {
-            windows
-                .iter()
-                .find(|window| window.ready && window.label == "main")
-        })
-        .or_else(|| windows.iter().find(|window| window.ready))
-    {
-        deliver(Surface::Toast(window.label.clone()), alert);
+        Some(Surface::Native)
+    } else {
+        toast_window(windows).map(|window| Surface::Toast(window.label.clone()))
     }
+}
+
+fn toast_window(windows: &[Window]) -> Option<&Window> {
+    windows
+        .iter()
+        .filter(|window| window.ready)
+        .min_by_key(|window| {
+            if window.focused {
+                0
+            } else if window.label == "main" {
+                1
+            } else {
+                2
+            }
+        })
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -132,10 +136,8 @@ struct AttentionCopy {
     question_fallback: String,
     approval_fallback: String,
     interrupted_current_node_fallback: String,
-    interrupted_current_node_script_failed: String,
-    interrupted_current_node_runtime_failed: String,
-    interrupted_current_node_protocol_cap: String,
-    context_selection_required: String,
+    interruption_reason_copy: HashMap<String, String>,
+    interruption_copy: HashMap<String, String>,
 }
 
 impl TryFrom<at::AttentionNotificationTarget> for Target {
@@ -271,20 +273,12 @@ impl Alert {
 
 fn id_key(id: &at::AttentionNotificationID) -> Result<String, &'static str> {
     use at::AttentionNotificationKind as Kind;
-    let kind = match id.kind.as_known() {
-        Some(Kind::Question) => "question",
-        Some(Kind::Approval) => "approval",
-        Some(Kind::WorkflowApproval) => "workflow_approval",
-        Some(Kind::InterruptedCurrentNode) => "interrupted_current_node",
-        _ => return Err("Unknown attention ID kind"),
-    };
-    Ok(format!(
-        "k{}_{}u{}_{}",
-        kind.len(),
-        kind,
-        id.uuid.encode_utf16().count(),
-        id.uuid
-    ))
+    let kind = id
+        .kind
+        .as_known()
+        .filter(|kind| *kind != Kind::Unspecified)
+        .ok_or("Unknown attention ID kind")?;
+    Ok(format!("{}:{}", kind as i32, id.uuid))
 }
 
 fn nonempty(value: String) -> Option<String> {
@@ -302,17 +296,10 @@ fn approval_copy(message: Option<String>) -> (String, String) {
 }
 
 fn interruption_copy(reason: Option<&str>) -> &'static String {
-    match reason {
-        Some("context_selection_required") => &COPY.context_selection_required,
-        Some("workflow_protocol_violation_cap") => &COPY.interrupted_current_node_protocol_cap,
-        Some("workflow_runtime_start_failed") => &COPY.interrupted_current_node_runtime_failed,
-        Some(
-            "workflow_script_completion_failed"
-            | "workflow_script_execution_failed"
-            | "workflow_script_failed",
-        ) => &COPY.interrupted_current_node_script_failed,
-        _ => &COPY.interrupted_current_node_fallback,
-    }
+    reason
+        .and_then(|reason| COPY.interruption_reason_copy.get(reason.trim()))
+        .map(|key| &COPY.interruption_copy[key])
+        .unwrap_or(&COPY.interrupted_current_node_fallback)
 }
 
 fn preview(markdown: &str) -> String {
@@ -366,6 +353,7 @@ pub(super) struct Owner {
 struct Delivery {
     pending: HashMap<String, Active>,
     pages: HashMap<String, Page>,
+    next_presentation: u64,
 }
 
 struct Active {
@@ -381,8 +369,8 @@ struct Page {
 }
 
 enum Shown {
-    Toast(String),
-    Native(u32),
+    Toast { label: String, presentation: String },
+    Native,
 }
 
 impl Owner {
@@ -403,9 +391,11 @@ impl Owner {
         self.observation.get_or_init(|| {
             let app = app.clone();
             tauri::async_runtime::spawn(async move {
+                let mut recovering = false;
                 loop {
                     let end = attention_stream::observe(
                         address.as_str(),
+                        || recovering = true,
                         |event| {
                             let app = app.clone();
                             async move { app.state::<Owner>().receive(&app, event).await }
@@ -413,16 +403,34 @@ impl Owner {
                         |reason| log("Rejected attention frame", &reason.to_string()),
                     )
                     .await;
-                    if !end.completed() {
-                        log("Attention observation ended", &end.to_string());
+                    if end.completed() {
+                        break;
                     }
-                    if !end.transient() {
+                    let cause = end.to_string();
+                    log("Attention observation ended", &cause);
+                    if !recovering || !end.transient() {
+                        app.state::<Owner>().report_failure(&app).await;
                         break;
                     }
                     tokio::time::sleep(RECONNECT_DELAY).await;
                 }
             })
         });
+    }
+
+    async fn report_failure(&self, app: &AppHandle) {
+        let delivery = self.delivery.lock().await;
+        let windows = delivery.windows(app);
+        if let Some(window) = toast_window(&windows) {
+            report(
+                "Show attention failure",
+                app.emit_to(
+                    tauri::EventTarget::webview_window(&window.label),
+                    FAILED,
+                    (),
+                ),
+            );
+        }
     }
 
     pub(super) fn stop(&self) {
@@ -438,7 +446,7 @@ impl Owner {
                 report("Invalidate attention", app.emit(INVALIDATE, ()));
                 if let Some(id) = resolved.id.as_option() {
                     match id_key(id) {
-                        Ok(id) => delivery.clear(app, &id),
+                        Ok(id) => delivery.clear(app, &id).await,
                         Err(error) => log("Invalid resolved attention alert", error),
                     }
                 }
@@ -448,33 +456,15 @@ impl Owner {
             _ => {}
         }
         let Some(mode) = mode(app) else { return };
-        let windows = app
-            .webview_windows()
-            .into_iter()
-            .filter_map(|(label, window)| {
-                let page = delivery.pages.get(&label);
-                visible(&window).then(|| Window {
-                    label,
-                    focused: focused(&window),
-                    ready: page.is_some_and(|page| page.ready),
-                    picker: page
-                        .filter(|page| page.ready)
-                        .and_then(|page| page.picker.clone()),
-                })
-            })
-            .collect::<Vec<_>>();
+        let windows = delivery.windows(app);
         let native_capable = cfg!(any(
             target_os = "macos",
             target_os = "linux",
             target_os = "windows"
         ));
-        let mut selected = None;
-        dispatch(event, &mode, &windows, native_capable, |surface, alert| {
-            selected = Some((surface, alert))
-        });
-        if let Some((surface, alert)) = selected {
-            delivery.show(app, surface, alert).await;
-        }
+        delivery
+            .dispatch(app, event, &mode, &windows, native_capable)
+            .await;
     }
 
     pub(super) fn window_changed(app: AppHandle, label: String, closed: bool) {
@@ -484,17 +474,49 @@ impl Owner {
             if closed {
                 delivery.pages.remove(&label);
                 delivery.pending.retain(|_, record|
-                    !matches!(&record.surface, Some(Shown::Toast(owner)) if owner == &label)
+                    !matches!(&record.surface, Some(Shown::Toast { label: owner, .. }) if owner == &label)
                 );
             } else {
-                delivery.retract_focused_prompt(&app, &label);
+                delivery.retract_focused_prompt(&app, &label).await;
             }
         });
     }
 }
 
 impl Delivery {
-    async fn show(&mut self, app: &AppHandle, surface: Surface, alert: Alert) {
+    async fn dispatch(
+        &mut self,
+        host: &impl DeliveryHost,
+        event: AttentionNotificationEvent,
+        mode: &Notifications,
+        windows: &[Window],
+        native_capable: bool,
+    ) {
+        if let Some(alert) = Alert::from_event(event) {
+            if let Some(surface) = select_surface(&alert, mode, windows, native_capable) {
+                self.show(host, surface, alert).await;
+            }
+        }
+    }
+
+    fn windows(&self, app: &AppHandle) -> Vec<Window> {
+        app.webview_windows()
+            .into_iter()
+            .filter_map(|(label, window)| {
+                let page = self.pages.get(&label);
+                visible(&window).then(|| Window {
+                    label,
+                    focused: focused(&window),
+                    ready: page.is_some_and(|page| page.ready),
+                    picker: page
+                        .filter(|page| page.ready)
+                        .and_then(|page| page.picker.clone()),
+                })
+            })
+            .collect()
+    }
+
+    async fn show(&mut self, host: &impl DeliveryHost, surface: Surface, alert: Alert) {
         if let Some(revision) = alert.revision {
             if let Some(current) = self.pending.get_mut(&alert.id) {
                 if revision <= current.revision {
@@ -505,36 +527,37 @@ impl Delivery {
                     return;
                 }
             }
-            self.clear(app, &alert.id);
+            self.clear(host, &alert.id).await;
         }
         let shown = match surface {
-            Surface::Toast(label) => app
-                .emit_to(tauri::EventTarget::webview_window(&label), DISPLAY, &alert)
-                .map(|()| Some(Shown::Toast(label)))
-                .map_err(|error| error.to_string()),
-            Surface::Native => {
-                match crate::attention_native_notification_permission_state().await {
-                    Ok(crate::AttentionNotificationPermission::Granted) => {
-                        let state = app.state::<AttentionNotificationState>();
-                        crate::deliver_attention_notification(
-                            app.clone(),
-                            &state,
-                            alert.activation(),
-                            &alert.title,
-                            alert.body.as_deref(),
-                        )
-                        .map(|id| Some(Shown::Native(id)))
-                    }
-                    Ok(permission) => {
-                        Err(format!("Native notification permission is {permission:?}"))
-                    }
-                    Err(error) => Err(error),
-                }
+            Surface::Toast(label) => {
+                self.next_presentation += 1;
+                let presentation = self.next_presentation.to_string();
+                host.show_toast(
+                    &label,
+                    Toast {
+                        alert: &alert,
+                        presentation: &presentation,
+                    },
+                )
+                .map(|()| {
+                    Some(Shown::Toast {
+                        label,
+                        presentation,
+                    })
+                })
             }
+            Surface::Native => host
+                .show_system(&alert)
+                .await
+                .map(|shown| shown.then_some(Shown::Native)),
             Surface::Suppressed => Ok(None),
         };
         let surface = shown.unwrap_or_else(|error| {
             log("Deliver attention notification", &error);
+            if cfg!(debug_assertions) {
+                panic!("Deliver attention notification: {error}");
+            }
             None
         });
         if let Some(revision) = alert.revision {
@@ -553,29 +576,32 @@ impl Delivery {
         }
     }
 
-    fn clear(&mut self, app: &AppHandle, id: &str) {
+    async fn clear(&mut self, host: &impl DeliveryHost, id: &str) {
         Self::dismiss(
-            app,
+            host,
             id,
             self.pending.remove(id).and_then(|record| record.surface),
-        );
+        )
+        .await;
     }
 
-    fn dismiss(app: &AppHandle, id: &str, surface: Option<Shown>) {
+    async fn dismiss(host: &impl DeliveryHost, id: &str, surface: Option<Shown>) {
         match surface {
-            Some(Shown::Toast(label)) => report(
+            Some(Shown::Toast {
+                label,
+                presentation,
+            }) => report(
                 "Dismiss attention toast",
-                app.emit_to(tauri::EventTarget::webview_window(label), DISMISS, id),
+                host.dismiss_toast(&label, &presentation),
             ),
-            Some(Shown::Native(backend_id)) => report(
-                "Dismiss system attention",
-                crate::remove_attention_notification_backend(&app.state(), backend_id),
-            ),
+            Some(Shown::Native) => {
+                report("Dismiss system attention", host.dismiss_system(id).await)
+            }
             None => {}
         }
     }
 
-    fn retract_focused_prompt(&mut self, app: &AppHandle, label: &str) {
+    async fn retract_focused_prompt(&mut self, app: &AppHandle, label: &str) {
         let Some(chat) = self
             .pages
             .get(label)
@@ -592,9 +618,53 @@ impl Delivery {
         }
         for (id, record) in &mut self.pending {
             if record.prompt.as_ref() == Some(chat) {
-                Self::dismiss(app, id, record.surface.take());
+                Self::dismiss(app, id, record.surface.take()).await;
             }
         }
+    }
+}
+
+#[derive(Clone, Serialize)]
+struct Toast<'a> {
+    #[serde(flatten)]
+    alert: &'a Alert,
+    presentation: &'a str,
+}
+
+trait DeliveryHost {
+    fn show_toast(&self, label: &str, toast: Toast<'_>) -> Result<(), String>;
+    async fn show_system(&self, alert: &Alert) -> Result<bool, String>;
+    fn dismiss_toast(&self, label: &str, presentation: &str) -> Result<(), String>;
+    async fn dismiss_system(&self, id: &str) -> Result<(), String>;
+}
+
+impl DeliveryHost for AppHandle {
+    fn show_toast(&self, label: &str, toast: Toast<'_>) -> Result<(), String> {
+        self.emit_to(tauri::EventTarget::webview_window(label), DISPLAY, toast)
+            .map_err(|err| err.to_string())
+    }
+
+    async fn show_system(&self, alert: &Alert) -> Result<bool, String> {
+        os_notifications::send(
+            self,
+            alert.activation(),
+            &alert.title,
+            alert.body.as_deref(),
+        )
+        .await
+    }
+
+    fn dismiss_toast(&self, label: &str, presentation: &str) -> Result<(), String> {
+        self.emit_to(
+            tauri::EventTarget::webview_window(label),
+            DISMISS,
+            presentation,
+        )
+        .map_err(|err| err.to_string())
+    }
+
+    async fn dismiss_system(&self, id: &str) -> Result<(), String> {
+        os_notifications::dismiss(self, id).await
     }
 }
 
@@ -607,40 +677,41 @@ pub(super) async fn attention_window_ready(window: tauri::WebviewWindow) {
         .entry(window.label().to_owned())
         .or_default()
         .ready = true;
-    delivery.retract_focused_prompt(window.app_handle(), window.label());
+    delivery
+        .retract_focused_prompt(window.app_handle(), window.label())
+        .await;
 }
 
 #[tauri::command]
-pub(super) async fn attention_chat_display(
-    window: tauri::WebviewWindow,
-    chat: Option<Chat>,
-    picker: bool,
-) {
+pub(super) async fn attention_picker_display(window: tauri::WebviewWindow, picker: Option<Chat>) {
     let owner = window.state::<Owner>();
     let mut delivery = owner.delivery.lock().await;
     delivery
         .pages
         .entry(window.label().to_owned())
         .or_default()
-        .picker = chat.filter(|_| picker);
-    delivery.retract_focused_prompt(window.app_handle(), window.label());
+        .picker = picker;
+    delivery
+        .retract_focused_prompt(window.app_handle(), window.label())
+        .await;
 }
 
 #[tauri::command]
 pub(super) async fn attention_toast_closed(
     window: tauri::WebviewWindow,
     activation: AttentionNotificationActivation,
-    revision: Option<u64>,
+    persistent: bool,
+    presentation: String,
     clicked: bool,
 ) {
-    if let Some(revision) = revision {
+    if persistent {
         let owner = window.state::<Owner>();
         let mut delivery = owner.delivery.lock().await;
         let Some(record) = delivery.pending.get_mut(&activation.id) else {
             return;
         };
-        if record.revision != revision
-            || !matches!(&record.surface, Some(Shown::Toast(label)) if label == window.label())
+        if !matches!(&record.surface, Some(Shown::Toast { label, presentation: current })
+            if label == window.label() && current == &presentation)
         {
             return;
         }
@@ -698,7 +769,30 @@ mod tests {
         attention::SessionTurnEnd, workflow_task::attention_notification_event::Payload,
     };
 
-    fn dispatch_turn(mode: Notifications, focused: Option<&str>) -> Vec<Surface> {
+    #[derive(Default)]
+    struct RecordingHost(std::cell::RefCell<Vec<Surface>>);
+
+    impl DeliveryHost for RecordingHost {
+        fn show_toast(&self, label: &str, _: Toast<'_>) -> Result<(), String> {
+            self.0.borrow_mut().push(Surface::Toast(label.into()));
+            Ok(())
+        }
+
+        async fn show_system(&self, _: &Alert) -> Result<bool, String> {
+            self.0.borrow_mut().push(Surface::Native);
+            Ok(true)
+        }
+
+        fn dismiss_toast(&self, _: &str, _: &str) -> Result<(), String> {
+            panic!("Fresh feedback should never dismiss another toast")
+        }
+
+        async fn dismiss_system(&self, _: &str) -> Result<(), String> {
+            panic!("Fresh feedback should never dismiss a system notification")
+        }
+    }
+
+    async fn dispatch_turn(mode: Notifications, focused: Option<&str>) -> Vec<Surface> {
         let event = AttentionNotificationEvent {
             sequence: 1,
             payload: Some(Payload::SessionTurnEnd(Box::new(SessionTurnEnd {
@@ -715,33 +809,33 @@ mod tests {
             ready: true,
             picker: None,
         });
-        let mut outputs = Vec::new();
-        dispatch(event, &mode, &windows, true, |surface, _| {
-            outputs.push(surface)
-        });
-        outputs
+        let host = RecordingHost::default();
+        Delivery::default()
+            .dispatch(&host, event, &mode, &windows, true)
+            .await;
+        host.0.into_inner()
     }
 
-    #[test]
-    fn automatic_delivers_once_to_the_focused_popup_without_main() {
+    #[tokio::test]
+    async fn automatic_delivers_once_to_the_focused_popup_without_main() {
         assert_eq!(
-            dispatch_turn(Notifications::Automatic, Some("chat-b")),
+            dispatch_turn(Notifications::Automatic, Some("chat-b")).await,
             [Surface::Toast("chat-b".into())]
         );
     }
 
-    #[test]
-    fn automatic_delivers_once_to_the_os_with_only_unfocused_popups() {
+    #[tokio::test]
+    async fn automatic_delivers_once_to_the_os_with_only_unfocused_popups() {
         assert_eq!(
-            dispatch_turn(Notifications::Automatic, None),
+            dispatch_turn(Notifications::Automatic, None).await,
             [Surface::Native]
         );
     }
 
-    #[test]
-    fn native_delivers_once_to_the_os_even_with_a_focused_popup() {
+    #[tokio::test]
+    async fn native_delivers_once_to_the_os_even_with_a_focused_popup() {
         assert_eq!(
-            dispatch_turn(Notifications::Native, Some("chat-b")),
+            dispatch_turn(Notifications::Native, Some("chat-b")).await,
             [Surface::Native]
         );
     }

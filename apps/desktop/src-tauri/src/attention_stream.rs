@@ -35,6 +35,10 @@ pub enum End {
 impl End {
     pub fn transient(&self) -> bool {
         match self {
+            Self::Complete(completion) => {
+                completion.code.and_then(|code| code.as_known())
+                    == Some(pb::StreamFailureCode::StreamGap)
+            }
             Self::SetupTimeout
             | Self::Closed(
                 None
@@ -216,6 +220,7 @@ fn method_options(method: &MethodDescriptor) -> pb::KentMethodOptions {
 
 pub async fn observe<HandleEvent: std::future::Future<Output = ()>>(
     endpoint: &str,
+    established: impl FnOnce(),
     mut event: impl FnMut(at::AttentionNotificationEvent) -> HandleEvent,
     mut reject: impl FnMut(Rejection),
 ) -> End {
@@ -224,6 +229,7 @@ pub async fn observe<HandleEvent: std::future::Future<Output = ()>>(
         Ok(Err(error)) => return error,
         Err(_) => return End::SetupTimeout,
     };
+    established();
     loop {
         match receive(&mut socket).await {
             Ok(Ok(envelope)) => match notification(envelope) {

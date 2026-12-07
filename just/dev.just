@@ -20,7 +20,7 @@ docs *args:
     bun run --bun --cwd docs astro dev {{ args }}
 
 [private]
-_desktop-web *args:
+_desktop-native-hook *args:
     just _gen-descriptor
     just _gen-typescript
     bun run --bun --cwd apps/desktop vite --config tooling/vite.config.ts --host 127.0.0.1 {{ args }}

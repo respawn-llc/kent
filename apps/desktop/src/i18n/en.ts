@@ -470,7 +470,7 @@ export const englishResources = {
     },
     task: {
       approvalChoiceUnavailable: "The selected transition is unavailable. Move this Task to continue.",
-      contextSelectionRequired: attentionEnglish.contextSelectionRequired,
+      contextSelectionRequired: attentionEnglish.interruptionCopy.contextSelectionRequired,
       accessApprovalIntro: "Agent wants to access a batch of files, but {{count}} are outside workspace dir:",
       accessApprovalSingle: "Agent wants to access a file {{path}}.",
       accessApprovalSingleQuestion: "Allow?",

@@ -67,10 +67,12 @@ export type BrowserNotificationBridge = NotificationCommands &
 export type AttentionWindowEvent =
   | Readonly<{ kind: "display"; alert: AttentionToast }>
   | Readonly<{ kind: "dismiss"; id: string }>
+  | Readonly<{ kind: "failed" }>
   | Readonly<{ kind: "invalidate" }>;
 
 export type AttentionToast = NativeNotificationActivation &
   Readonly<{
+    presentation: string;
     revision: number | null;
     title: string;
     body: string | null;
@@ -80,7 +82,7 @@ export type AttentionToast = NativeNotificationActivation &
 export type TauriAttentionBridge = NotificationCommands &
   Readonly<{
     observe(reportOverflow: NativeOverflowReporter): Stream.Stream<AttentionWindowEvent, Error>;
-    reportChat(chat: DisplayedChat | null, picker: boolean): Promise<void>;
+    reportPicker(picker: DisplayedChat | null): Promise<void>;
     closeToast(alert: AttentionToast, clicked: boolean): Promise<void>;
   }>;
 
@@ -236,6 +238,11 @@ export function createTauriNativeNotifications({
               emit({ kind: "invalidate" });
             }),
           );
+          cleanup.push(
+            await window.listen("app://attention-failed", () => {
+              emit({ kind: "failed" });
+            }),
+          );
           await invoke("attention_window_ready");
           return unlisten;
         } catch (error) {
@@ -243,11 +250,16 @@ export function createTauriNativeNotifications({
           throw error;
         }
       }, reportOverflow),
-    async reportChat(chat, picker): Promise<void> {
-      await invoke("attention_chat_display", { chat, picker });
+    async reportPicker(picker): Promise<void> {
+      await invoke("attention_picker_display", { picker });
     },
-    async closeToast({ id, target, revision }, clicked): Promise<void> {
-      await invoke("attention_toast_closed", { activation: { id, target }, revision, clicked });
+    async closeToast({ id, target, revision, presentation }, clicked): Promise<void> {
+      await invoke("attention_toast_closed", {
+        activation: { id, target },
+        persistent: revision !== null,
+        presentation,
+        clicked,
+      });
     },
   };
 }
@@ -283,6 +295,7 @@ const nativeNotificationActivationSchema = z.object({
 });
 
 const attentionToastSchema = nativeNotificationActivationSchema.extend({
+  presentation: nonEmptyID,
   revision: z.int().positive().nullable(),
   title: z.string().min(1),
   body: z.string().min(1).nullable(),

@@ -1,6 +1,7 @@
 import { useEffect, useMemo } from "react";
 import { useAtomSuspense } from "@effect/atom-react";
 import { useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import type { DisplayedChat, TauriAttentionBridge } from "@app/native-bridge";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
@@ -8,40 +9,44 @@ import * as Atom from "effect/reactivity/Atom";
 import { errorMessage } from "@/api";
 import { useAppServices, useChatPromptPresence, useSidebarShell, useStatusController } from "@/app-facade";
 import { createAttentionInboxInvalidation } from "./AttentionViewModel";
-import { attentionToastID } from "./attentionNotificationSurfaces";
 
-export function NativeAttentionWindow({ chat }: Readonly<{ chat: DisplayedChat | null }>) {
+export function NativeAttentionWindow() {
   const { notifications } = useAppServices().nativeBridge;
-  return "observe" in notifications ? <NativeAttentionRenderer chat={chat} bridge={notifications} /> : null;
+  return "observe" in notifications ? <NativeAttentionRenderer bridge={notifications} /> : null;
 }
 
-function NativeAttentionRenderer({
+export function NativeAttentionPicker({ chat }: Readonly<{ chat: DisplayedChat | null }>) {
+  const { notifications } = useAppServices().nativeBridge;
+  return "reportPicker" in notifications ? <NativePickerReporter chat={chat} bridge={notifications} /> : null;
+}
+
+function NativePickerReporter({
   chat,
   bridge,
 }: Readonly<{ chat: DisplayedChat | null; bridge: TauriAttentionBridge }>) {
   const { logger } = useAppServices();
-  const client = useQueryClient();
-  const status = useStatusController();
   const { target } = useChatPromptPresence();
   const { activeDestination } = useSidebarShell();
   const projectID = activeDestination === null ? chat?.projectID : undefined;
   const sessionID = activeDestination === null ? chat?.sessionID : undefined;
   const picker = target !== null && target.projectID === projectID && target.sessionID === sessionID;
-  const refresh = useMemo(() => createAttentionInboxInvalidation(client), [client]);
 
   useEffect(() => {
-    void bridge
-      .reportChat(
-        projectID === undefined || sessionID === undefined ? null : { projectID, sessionID },
-        picker,
-      )
-      .catch(async (error: unknown) =>
-        logger.append("warn", "Reporting the displayed Chat for attention failed.", {
-          error: errorMessage(error),
-        }),
-      );
+    void bridge.reportPicker(picker ? { projectID, sessionID } : null).catch(async (error: unknown) =>
+      logger.append("warn", "Reporting the displayed Chat for attention failed.", {
+        error: errorMessage(error),
+      }),
+    );
   }, [bridge, logger, projectID, sessionID, picker]);
+  return null;
+}
 
+function NativeAttentionRenderer({ bridge }: Readonly<{ bridge: TauriAttentionBridge }>) {
+  const { logger } = useAppServices();
+  const client = useQueryClient();
+  const status = useStatusController();
+  const { t } = useTranslation();
+  const refresh = useMemo(() => createAttentionInboxInvalidation(client), [client]);
   const observation = useMemo(
     () =>
       Atom.make(
@@ -56,11 +61,19 @@ function NativeAttentionRenderer({
                     return;
                   }
                   if (event.kind === "dismiss") {
-                    status.dismiss(attentionToastID(event.id));
+                    status.dismiss(`native-attention-${event.id}`);
+                    return;
+                  }
+                  if (event.kind === "failed") {
+                    status.push({
+                      id: "native-attention-failed",
+                      tone: "danger",
+                      title: t("app.attention.listenerFailed"),
+                    });
                     return;
                   }
                   const { alert } = event;
-                  const id = attentionToastID(alert.id);
+                  const id = `native-attention-${alert.presentation}`;
                   const close = (clicked: boolean) => {
                     void bridge.closeToast(alert, clicked).catch(async (error: unknown) =>
                       logger.append("warn", "Closing the attention notification failed.", {
@@ -100,7 +113,7 @@ function NativeAttentionRenderer({
             ),
         { initialValue: null },
       ),
-    [bridge, logger, refresh, status],
+    [bridge, logger, refresh, status, t],
   );
   useAtomSuspense(refresh);
   useAtomSuspense(observation);

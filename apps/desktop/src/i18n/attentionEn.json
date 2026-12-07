@@ -11,8 +11,18 @@
   "questionFallback": "question from agent",
   "approvalFallback": "action required",
   "interruptedCurrentNodeFallback": "current node interrupted",
-  "interruptedCurrentNodeScriptFailed": "The workflow script did not complete successfully.",
-  "interruptedCurrentNodeRuntimeFailed": "The workflow execution stopped unexpectedly.",
-  "interruptedCurrentNodeProtocolCap": "The workflow execution exceeded its safety limit.",
-  "contextSelectionRequired": "Move this Task and choose its context to continue. Move replaces all parallel positions and Join progress; existing conversations and files are preserved."
+  "interruptionCopy": {
+    "scriptFailed": "The workflow script did not complete successfully.",
+    "runtimeFailed": "The workflow execution stopped unexpectedly.",
+    "protocolCap": "The workflow execution exceeded its safety limit.",
+    "contextSelectionRequired": "Move this Task and choose its context to continue. Move replaces all parallel positions and Join progress; existing conversations and files are preserved."
+  },
+  "interruptionReasonCopy": {
+    "context_selection_required": "contextSelectionRequired",
+    "workflow_protocol_violation_cap": "protocolCap",
+    "workflow_runtime_start_failed": "runtimeFailed",
+    "workflow_script_completion_failed": "scriptFailed",
+    "workflow_script_execution_failed": "scriptFailed",
+    "workflow_script_failed": "scriptFailed"
+  }
 }

@@ -69,8 +69,12 @@ _go-implementation *args:
 
 [private]
 _desktop-web:
-    just _gen-descriptor
     @bash scripts/quiet-on-success.sh --success done just build _desktop-web-implementation
+
+[private]
+_desktop-native-hook:
+    just _gen-descriptor
+    just build _desktop-web
 
 [private]
 _desktop-web-implementation:

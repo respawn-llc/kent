@@ -16,6 +16,7 @@ import type { AppServices, DesktopSettings } from "@/app-facade";
 import type { TaskDetailInitialFocus } from "@/app-facade";
 import type { StatusController } from "@/app-facade";
 import { recoverOrThrowDebugFailure } from "@/app-facade";
+import { attentionInterruptionCopyKey } from "@/i18n";
 
 export type SurfaceRecord = Readonly<{
   notification: AttentionNotification;
@@ -340,18 +341,5 @@ function nonEmpty(value: string | undefined): string | undefined {
 }
 
 function interruptedCurrentNodeFallback(notification: AttentionNotification, t: Translate): string {
-  const fallback = t("app.attention.interruptedCurrentNodeFallback");
-  const reason = nonEmpty(notification.interruptedCurrentNode?.reason);
-  if (reason === undefined) {
-    return fallback;
-  }
-  const reasonCopy: Readonly<Record<string, string>> = {
-    context_selection_required: t("task.contextSelectionRequired"),
-    workflow_protocol_violation_cap: t("app.attention.interruptedCurrentNodeProtocolCap"),
-    workflow_runtime_start_failed: t("app.attention.interruptedCurrentNodeRuntimeFailed"),
-    workflow_script_completion_failed: t("app.attention.interruptedCurrentNodeScriptFailed"),
-    workflow_script_execution_failed: t("app.attention.interruptedCurrentNodeScriptFailed"),
-    workflow_script_failed: t("app.attention.interruptedCurrentNodeScriptFailed"),
-  };
-  return reasonCopy[reason] ?? fallback;
+  return t(attentionInterruptionCopyKey(nonEmpty(notification.interruptedCurrentNode?.reason)));
 }

@@ -21,7 +21,7 @@ import {
   createAttentionViewModel,
   createNativeAttentionActivation,
 } from "./AttentionViewModel";
-import { NativeAttentionWindow } from "./NativeAttentionWindow";
+import { NativeAttentionPicker } from "./NativeAttentionWindow";
 
 export function AttentionController() {
   const { notifications } = useAppServices().nativeBridge;
@@ -81,7 +81,10 @@ function MainNativeAttention() {
   useAtomSuspense(activation.activate);
   useAtomSuspense(activation.observation);
   useAtomSuspense(permission);
+  return null;
+}
 
+export function RoutedNativeAttentionPicker() {
   const chatMatch = useMatch({ from: sessionChatRoutePath, shouldThrow: false });
   const newChatMatch = useMatch({ from: newChatRoutePath, shouldThrow: false });
   const historyState = useLocation({ select: (location) => location.state });
@@ -89,7 +92,7 @@ function MainNativeAttention() {
   const routeSessionID = chatMatch?.params.sessionId;
   const sessionID = displayedChatSessionID(historyState, projectID, routeSessionID);
   return (
-    <NativeAttentionWindow
+    <NativeAttentionPicker
       chat={projectID !== undefined && sessionID !== null ? { projectID, sessionID } : null}
     />
   );
