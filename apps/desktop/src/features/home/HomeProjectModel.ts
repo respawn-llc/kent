@@ -163,20 +163,26 @@ function createHomeSessionCatalogModel(
     }
   };
 
-  const dispose = () => {
-    if (disposed) return;
-    disposed = true;
-    for (const group of enabled ? sessionGroups : []) {
-      client.removeQueries({
-        exact: true,
-        queryKey: queryKeys.projectSessionGroupCatalog(projectID, category, group),
+  const mount = () => {
+    disposed = false;
+    return () => {
+      disposed = true;
+      // StrictMode reconnects effects synchronously to the same model.
+      queueMicrotask(() => {
+        if (!disposed) return;
+        for (const group of enabled ? sessionGroups : []) {
+          client.removeQueries({
+            exact: true,
+            queryKey: queryKeys.projectSessionGroupCatalog(projectID, category, group),
+          });
+        }
       });
-    }
+    };
   };
 
   const presence = (group: SessionGroup, snapshot: SessionGroupSnapshot) =>
     snapshot.data?.pages[0]?.groupInfo?.hasSessions ?? (resetGroups.has(group) ? true : undefined);
-  return { groups, refreshAll, read, resetEmptyWindow, dispose, presence } as const;
+  return { groups, refreshAll, read, resetEmptyWindow, mount, presence } as const;
 }
 
 type HomeSessionCatalogModel = ReturnType<typeof createHomeSessionCatalogModel>;
@@ -210,12 +216,7 @@ export function useHomeSessionCatalog(projectID: string, category: SessionCatego
     () => createHomeSessionCatalogModel(api, client, { projectID, category, enabled }, beginAttentionPage),
     [api, category, client, enabled, projectID, beginAttentionPage],
   );
-  useEffect(
-    () => () => {
-      model.dispose();
-    },
-    [model],
-  );
+  useEffect(() => model.mount(), [model]);
 
   const snapshots = {
     needs_attention: useAtomValue(model.groups.needs_attention.request),

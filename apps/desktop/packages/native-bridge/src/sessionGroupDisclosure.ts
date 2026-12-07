@@ -3,9 +3,9 @@ import { invoke } from "@tauri-apps/api/core";
 export type NativeSessionCategory = "main" | "subagent";
 
 export type NativeSessionGroupDisclosure = Readonly<{
-  needsAttention: boolean;
-  active: boolean;
-  inactive: boolean;
+  needsAttention: boolean | null;
+  active: boolean | null;
+  inactive: boolean | null;
 }>;
 
 export type NativeSessionGroupDisclosureKey = Readonly<{

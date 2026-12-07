@@ -5,12 +5,27 @@ import { useAppServices, type AppLogger } from "@/app-facade";
 
 export type SessionGroupDisclosure = Readonly<Record<SessionGroup, boolean>>;
 export type SessionGroupPresence = Readonly<Record<SessionGroup, boolean | undefined>>;
+type DisclosureChoices = Readonly<Record<SessionGroup, boolean | null>>;
 
 const firstVisitDisclosure: SessionGroupDisclosure = {
   needs_attention: true,
   active: true,
   inactive: false,
 };
+
+const unsetChoices: DisclosureChoices = {
+  needs_attention: null,
+  active: null,
+  inactive: null,
+};
+
+function resolveChoices(choices: DisclosureChoices): SessionGroupDisclosure {
+  return {
+    needs_attention: choices.needs_attention ?? firstVisitDisclosure.needs_attention,
+    active: choices.active ?? firstVisitDisclosure.active,
+    inactive: choices.inactive ?? firstVisitDisclosure.inactive,
+  };
+}
 
 type DisclosureScope = Readonly<{ projectID: string; category: SessionCategory; enabled: boolean }>;
 type DisclosureServices = Pick<
@@ -20,10 +35,8 @@ type DisclosureServices = Pick<
 
 interface DisclosureVisit {
   confirmed: SessionGroupDisclosure;
-  desired: SessionGroupDisclosure;
+  desired: DisclosureChoices;
   loaded: boolean;
-  initialized: boolean;
-  changes: Partial<Record<SessionGroup, boolean>>;
   accountedVersion: SessionGroupEntryVersion | null;
   disposed: boolean;
   error: Error | null;
@@ -61,10 +74,8 @@ function createDisclosureVisit(
   const memoryKey = namespace === undefined ? null : { storageNamespace: namespace, projectID, category };
   const visit: DisclosureVisit = {
     confirmed: firstVisitDisclosure,
-    desired: firstVisitDisclosure,
+    desired: unsetChoices,
     loaded: false,
-    initialized: false,
-    changes: {},
     accountedVersion: null,
     disposed: false,
     error: null,
@@ -77,9 +88,9 @@ function createDisclosureVisit(
     visit.error = cause instanceof Error ? cause : new Error(String(cause));
     render();
   };
-  const confirm = (next: SessionGroupDisclosure) => {
+  const confirm = (next: DisclosureChoices) => {
     if (visit.disposed) return;
-    visit.confirmed = next;
+    visit.confirmed = resolveChoices(next);
     visit.error = null;
     render();
   };
@@ -113,10 +124,8 @@ function createDisclosureVisit(
   };
   const change = (group: SessionGroup, expanded: boolean) => {
     if (visit.disposed) return;
-    visit.changes[group] = expanded;
     visit.desired = { ...visit.desired, [group]: expanded };
-    if (!visit.initialized) return;
-    persist();
+    if (visit.loaded) persist();
   };
   const account = (version: SessionGroupEntryVersion, live: boolean) => {
     if (!enabled || visit.disposed) return;
@@ -138,31 +147,39 @@ function createDisclosureVisit(
   const load = async () => {
     try {
       const stored = memoryKey === null ? null : await nativeBridge.sessionGroupDisclosure.read(memoryKey);
-      if (visit.disposed) return;
+      if (visit.disposed || visit.loaded) return;
       visit.loaded = true;
       visit.error = null;
-      if (stored !== null) {
-        visit.initialized = true;
-        visit.confirmed = {
-          needs_attention: stored.needsAttention,
-          active: stored.active,
-          inactive: stored.inactive,
-        };
-        visit.desired = { ...visit.confirmed, ...visit.changes };
-        if (Object.keys(visit.changes).length > 0) persist();
-      }
+      const pending = visit.desired;
+      const choices: DisclosureChoices =
+        stored === null
+          ? unsetChoices
+          : {
+              needs_attention: stored.needsAttention,
+              active: stored.active,
+              inactive: stored.inactive,
+            };
+      visit.confirmed = resolveChoices(choices);
+      visit.desired = {
+        needs_attention: pending.needs_attention ?? choices.needs_attention,
+        active: pending.active ?? choices.active,
+        inactive: pending.inactive ?? choices.inactive,
+      };
+      if (Object.values(pending).some((choice) => choice !== null)) persist();
       render();
     } catch (error) {
       fail("read", error);
     }
   };
   const initialize = (current: SessionGroupPresence) => {
-    if (!visit.loaded || visit.initialized || visit.disposed) return;
-    visit.initialized = true;
+    if (!visit.loaded || visit.disposed || Object.values(visit.desired).every((choice) => choice !== null))
+      return;
     visit.desired = {
-      ...firstVisitDisclosure,
-      inactive: current.needs_attention === false && current.active === false && current.inactive === true,
-      ...visit.changes,
+      needs_attention: visit.desired.needs_attention ?? firstVisitDisclosure.needs_attention,
+      active: visit.desired.active ?? firstVisitDisclosure.active,
+      inactive:
+        visit.desired.inactive ??
+        (current.needs_attention === false && current.active === false && current.inactive === true),
     };
     persist();
   };
@@ -191,7 +208,7 @@ function createDisclosureVisit(
       account(version, true);
     },
     toggle: (group: SessionGroup) => {
-      change(group, !visit.desired[group]);
+      change(group, !(visit.desired[group] ?? firstVisitDisclosure[group]));
     },
     retry: () => {
       if (visit.loaded) persist();

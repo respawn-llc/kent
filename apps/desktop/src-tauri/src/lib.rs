@@ -73,9 +73,9 @@ struct SessionGroupDisclosureKey {
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionGroupDisclosure {
-    needs_attention: bool,
-    active: bool,
-    inactive: bool,
+    needs_attention: Option<bool>,
+    active: Option<bool>,
+    inactive: Option<bool>,
 }
 
 #[derive(Default)]
