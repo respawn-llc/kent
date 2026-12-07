@@ -9,6 +9,7 @@
 - The first mobile beta must include working Task attention pushes.
 - Each GitHub release that includes mobile must provide a signed Android APK. GitHub publication must proceed independently of mobile store review or availability.
 - Android beta testers must install the APK from GitHub Releases. Kent must distribute iOS beta builds through TestFlight.
+- If Kent publishes Android releases through Play App Signing, it must use its own single Android release-signing key for both app signing and uploads.
 - Starting with the first public mobile release, the app must notify users about updates and direct them to their installation channel when a compatible update is available.
 
 ## Metadata Upgrades

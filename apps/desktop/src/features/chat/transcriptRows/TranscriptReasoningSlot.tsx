@@ -33,7 +33,7 @@ export function TranscriptReasoningSlot({ item }: Readonly<{ item: TranscriptRea
       actions={
         !live ? (
           <TranscriptCopyAction
-            copiedLabel={t("chatTranscript.copied")}
+            copiedLabel={t("app.copied")}
             copyLabel={t("chatTranscript.copy")}
             failureLabel={t("chatTranscript.copyFailed")}
             value={text}

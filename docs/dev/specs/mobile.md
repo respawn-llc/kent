@@ -3,6 +3,18 @@
 - The Android app must support Android 10 (API level 29) and later.
 - The iOS app must support iOS 26.0 and later.
 
+## Launcher
+
+- The Android and iOS apps must display the Kent icon in the platform launcher.
+- On launch, the Android app must show the Kent icon on the system splash screen.
+- The iOS app must hide the status bar during the system launch screen without applying that setting after launch.
+
+## Android release signing
+
+- If locating the keystore or reading its credential settings fails with an error other than absence, the Android release build must fail with a diagnostic.
+- If the keystore or any required credential setting is absent and discovering the signing inputs reports no error other than absence, the Android release build must produce an unsigned artifact without validating the keystore or credentials.
+- If the keystore and all required credential settings are present, the Android release build must sign automatically. If signing fails because an input is invalid or inaccessible, the build must report a diagnostic and must not produce an unsigned substitute.
+
 ## Connection
 
 For build and module decisions, see [Mobile architecture](../mobile-architecture.md).
@@ -24,6 +36,13 @@ For build and module decisions, see [Mobile architecture](../mobile-architecture
 - When space permits two panes, users must be able to open any page in the secondary pane with its own navigation stack.
 - When a vertical hinge separates the two panes, the app must place one pane on each side.
 - When the layout narrows to one pane with a secondary destination open, the app must show that destination full screen. Back must close it and reveal the destination that was on the primary pane.
+
+## Appearance settings
+
+- Appearance must offer System, Light, and Dark. Clock format must offer System, 12-hour, and 24-hour. Both preferences must default to System and follow device changes until the user selects an override.
+- Kent must use its brand colors by default. On platforms that supply device colors, Appearance must offer an opt-in switch for them.
+- Changes must apply across open destinations without a restart and survive an app restart. The mobile UI must use English.
+- Both platforms must use Material 3 Expressive styling and motion. H1 and H2 must use Montserrat Alternates. Headings from H3 down, subheadings, body text, and overlines must use Nunito. Code and other monospace text must use Monaspace Neon.
 
 ## Inbox
 

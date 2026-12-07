@@ -112,7 +112,7 @@ func (c questionCommand) showSubcommand(args []string, stdout io.Writer, stderr 
 	registerOptionalStringFlag(fs, "session", "session to inspect", &sessionFlag)
 	var taskFlag *string
 	registerOptionalStringFlag(fs, "task", "workflow task whose pending question to inspect", &taskFlag)
-	projectFlag := fs.String("project", ".", "project ID or attached workspace path used to resolve a task short ID")
+	projectFlag := fs.String("project", ".", "Project key, UUID, or attached workspace path used to resolve a Task Short ID")
 	if ok, exitCode := parseCommandFlags(fs, args); !ok {
 		return exitCode
 	}
@@ -153,7 +153,7 @@ func (c questionCommand) answerSubcommand(args []string, stdout io.Writer, stder
 	registerOptionalStringFlag(fs, "session", "session whose pending question to answer", &sessionFlag)
 	var taskFlag *string
 	registerOptionalStringFlag(fs, "task", "workflow task whose pending question to answer", &taskFlag)
-	projectFlag := fs.String("project", ".", "project ID or attached workspace path used to resolve a task short ID")
+	projectFlag := fs.String("project", ".", "Project key, UUID, or attached workspace path used to resolve a Task Short ID")
 	var option *int
 	registerOptionalPositiveIntFlag(fs, "option", "one-based suggestion number", &option)
 	var commentary *string

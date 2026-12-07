@@ -45,7 +45,7 @@ func TestAgentCommentUsesAuthorSessionAttachmentAcrossProjects(t *testing.T) {
 			if len(comments.Items) != i+1 || comments.Items[0].Author != taskpb.CommentAuthorKind_COMMENT_AUTHOR_KIND_AGENT {
 				t.Fatalf("comment attribution = %+v", comments.Items)
 			}
-			expected := fmt.Sprintf("comment_id\t%s\ntask_id\t%s\n", comments.Items[0].Id, task.Task.Id)
+			expected := fmt.Sprintf("Created comment %s\n", comments.Items[0].Id)
 			if stdout.String() != expected {
 				t.Fatalf("comment add output = %q, want %q", stdout.String(), expected)
 			}

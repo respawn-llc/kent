@@ -887,38 +887,55 @@ func assertWorktreeReminderEntryCount(t *testing.T, snapshot ChatSnapshot, want 
 	}
 }
 
-func TestSubmitUserMessageInjectsPendingWorktreeExitReminder(t *testing.T) {
-	prevPrompt := prompts.WorktreeModeExitPrompt
-	prompts.WorktreeModeExitPrompt = "exit {{branch}} {{cwd}} {{worktree_path}} {{workspace_root}}"
-	defer func() { prompts.WorktreeModeExitPrompt = prevPrompt }()
-
+func TestCompactionInMainWorkspaceDoesNotRepeatWorktreeExit(t *testing.T) {
 	store := mustCreateFileTestSession(t)
-	target := mustSetWorktreeReminderState(t, store, testWorktreeReminderState(
-		session.WorktreeReminderModeExit,
-		"feature/exit",
-		"/tmp/wt-exit",
-		"/tmp/workspace",
-		"/tmp/workspace/pkg",
+	mustSetWorktreeReminderState(t, store, testWorktreeReminderState(
+		session.WorktreeReminderModeEnter, "feature/exit", "/tmp/wt-exit", "/tmp/workspace", "/tmp/wt-exit",
 	))
-
-	client := &fakeClient{responses: []llm.Response{finalOutputItemResponse("ok")}}
-	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{})
-
-	if _, err := eng.SubmitUserMessage(context.Background(), "continue"); err != nil {
-		t.Fatalf("submit: %v", err)
+	client := &fakeCompactionClient{responses: []llm.Response{
+		finalOutputItemResponse("before leaving"),
+		finalOutputItemResponse("back in main"),
+		finalOutputItemResponse("compacted summary"),
+		finalOutputItemResponse("after compaction"),
+		finalOutputItemResponse("another turn in main"),
+	}}
+	eng := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{
+		Model: "gpt-6-sol", CompactionMode: "local",
+	})
+	if _, err := eng.SubmitUserMessage(t.Context(), "start in the worktree"); err != nil {
+		t.Fatal(err)
 	}
-	messages := requestMessages(client.calls[0])
-	found := false
-	for _, msg := range messages {
-		if msg.Role == llm.RoleDeveloper && msg.MessageType != nil && *msg.MessageType == llm.MessageTypeWorktreeModeExit {
-			found = true
-			if msg.WorktreeContext == nil || !session.WorktreeContextEqual(*msg.WorktreeContext, target.WorktreeContext) {
-				t.Fatalf("worktree exit context = %+v, want %+v", msg.WorktreeContext, target)
-			}
+	target := testWorktreeReminderState(
+		session.WorktreeReminderModeExit, "feature/exit", "/tmp/wt-exit", "/tmp/workspace", "/tmp/workspace",
+	)
+	if err := eng.RunExecutionTargetTransition(t.Context(), nil, func() error {
+		return eng.ApplyWorktreeTransitionTerminal(t.Context(), func(context.Context) error {
+			return eng.SetWorktreeReminderState(&target)
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.SubmitUserMessage(t.Context(), "continue in main"); err != nil {
+		t.Fatal(err)
+	}
+	assertLatestWorktreeContext(t, requestMessages(client.calls[1]), *store.Meta().WorktreeReminder)
+	if err := eng.CompactContext(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
+	waitEngineLifecycleTasks(t, eng)
+	if eng.CompactionCount() != 1 {
+		t.Fatal("manual compaction did not complete")
+	}
+	if _, err := eng.SubmitUserMessage(t.Context(), "continue after compaction"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.SubmitUserMessage(t.Context(), "continue in main again"); err != nil {
+		t.Fatal(err)
+	}
+	for i, call := range client.calls[3:] {
+		if got := worktreeReminderMessageCount(requestMessages(call)); got != 0 {
+			t.Fatalf("worktree reminders in main on post-compaction turn %d = %d, want 0", i+1, got)
 		}
-	}
-	if !found {
-		t.Fatalf("expected worktree exit reminder, messages=%+v", messages)
 	}
 }
 

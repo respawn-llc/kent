@@ -129,19 +129,19 @@ func (s *Starter) PrepareCurrentNode(
 			meta = creation.Snapshot().Meta
 		} else if meta.LastSequence == 0 && !meta.ConversationEstablished && meta.ModelRequestCount == 0 {
 			var thinking session.ForkThinking
-			var sourceMeta *session.Meta
+			var sourceRecord *session.PersistedSessionRecord
 			if meta.PreviousSessionID != nil {
 				source, err := session.ResolvePersistedSessionRecord(ctx, s.metadata, meta.PreviousSessionID.String())
 				if err != nil {
 					return workflowexecution.CurrentNodePreparation{}, err
 				}
-				sourceMeta = source.Meta
+				sourceRecord = &source
 				thinking, err = launch.ResolveForkThinking(cfg, *source.Meta, true)
 				if err != nil {
 					return workflowexecution.CurrentNodePreparation{}, err
 				}
 			}
-			creation, err := session.ResumeCreation(record, thinking)
+			creation, err := session.ResumeCreation(record, sourceRecord, thinking)
 			if err != nil {
 				return workflowexecution.CurrentNodePreparation{}, err
 			}
@@ -155,7 +155,9 @@ func (s *Starter) PrepareCurrentNode(
 					return workflowexecution.CurrentNodePreparation{}, err
 				}
 				meta = *record.Meta
-				cloneSourceMeta = sourceMeta
+				if sourceRecord != nil {
+					cloneSourceMeta = sourceRecord.Meta
+				}
 				delivery = workflowruntime.TaskPromptDeliveryAssignment
 			}
 		}

@@ -44,8 +44,9 @@ type taskCreateCommandContext struct {
 }
 
 type taskImportCommandContext struct {
-	Request   *taskimportpb.Request
-	SourceURL string
+	Request    *taskimportpb.Request
+	SourceURL  string
+	ProjectKey string
 }
 
 type taskWorkflowRecoveryKind uint8
@@ -147,7 +148,7 @@ func taskImportRecoveryForSelectionError(selection *taskpb.CreateSelectionDetail
 		return taskWorkflowRecovery{}, err
 	}
 	return taskWorkflowRecoveryForFailure(failure, taskWorkflowRecoveryContext{
-		projectRef: failure.projectID, resolvedProjectID: failure.projectID,
+		projectRef: commandContext.ProjectKey, resolvedProjectID: failure.projectID,
 		selectedWorkflowID: failure.workflowID, importTask: &commandContext,
 	})
 }

@@ -487,20 +487,16 @@ func attachWorkspaceToProjectWithQueries(ctx context.Context, q *sqlitegen.Queri
 }
 
 func lookupProjectWorkspaceBindingWithQueries(ctx context.Context, q *sqlitegen.Queries, projectID string, canonicalRoot string) (Binding, error) {
-	row, err := q.GetWorkspaceBindingByProjectAndCanonicalRoot(ctx, sqlitegen.GetWorkspaceBindingByProjectAndCanonicalRootParams{
-		ProjectID:         strings.TrimSpace(projectID),
-		CanonicalRootPath: strings.TrimSpace(canonicalRoot),
-	})
+	row, err := lookupProjectWorkspaceBindingRow(ctx, q, projectID, canonicalRoot)
 	if err != nil {
 		return Binding{}, err
 	}
-	return Binding{
-		ProjectID:       row.ProjectID,
-		ProjectKey:      row.ProjectKey,
-		ProjectName:     row.ProjectDisplayName,
-		WorkspaceID:     row.WorkspaceID,
-		CanonicalRoot:   row.WorkspaceRoot,
-		WorkspaceName:   filepath.Base(row.WorkspaceRoot),
-		WorkspaceStatus: availabilityForPath(row.WorkspaceRoot),
-	}, nil
+	return bindingFromWorkspaceFields(row.ProjectID, row.ProjectKey, row.ProjectDisplayName, row.WorkspaceID, row.WorkspaceRoot), nil
+}
+
+func lookupProjectWorkspaceBindingRow(ctx context.Context, q *sqlitegen.Queries, projectID, canonicalRoot string) (sqlitegen.GetWorkspaceBindingByProjectAndCanonicalRootRow, error) {
+	return q.GetWorkspaceBindingByProjectAndCanonicalRoot(ctx, sqlitegen.GetWorkspaceBindingByProjectAndCanonicalRootParams{
+		ProjectID:         strings.TrimSpace(projectID),
+		CanonicalRootPath: strings.TrimSpace(canonicalRoot),
+	})
 }

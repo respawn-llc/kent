@@ -59,7 +59,7 @@ tauri_args_select_bundles() {
 compile_app_icon() {
 	[ "$(uname -s)" = "Darwin" ] || return 0
 
-	local icon_dir="apps/desktop/src-tauri/icons/Kent.icon"
+	local icon_dir="apps/assets/apple/Kent.icon"
 	local out_car="apps/desktop/src-tauri/icons/Assets.car"
 	[ -d "$icon_dir" ] || return 0
 

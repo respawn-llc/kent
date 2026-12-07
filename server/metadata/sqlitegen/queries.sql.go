@@ -1906,6 +1906,21 @@ func (q *Queries) GetProjectEditMetadata(ctx context.Context, projectID string) 
 	return i, err
 }
 
+const getProjectIDByKey = `-- name: GetProjectIDByKey :one
+SELECT id
+FROM projects
+WHERE project_key = ?1
+  AND project_key != ''
+`
+
+func (q *Queries) GetProjectIDByKey(ctx context.Context, projectKey string) (string, error) {
+	row := q.db.QueryRowContext(ctx, getProjectIDByKey, projectKey)
+	var id string
+	err := recordQueryError(ctx, row.Scan(&id), getProjectIDByKey, 1)
+
+	return id, err
+}
+
 const getProjectKeyState = `-- name: GetProjectKeyState :one
 SELECT
     p.id,
@@ -4867,6 +4882,42 @@ func (q *Queries) ListProjectLabelsByIDs(ctx context.Context, labelIds []string)
 	return items, nil
 }
 
+const listProjectSessionArtifacts = `-- name: ListProjectSessionArtifacts :many
+SELECT id, artifact_relpath
+FROM sessions
+WHERE project_id = ?1
+ORDER BY rowid ASC
+`
+
+type ListProjectSessionArtifactsRow struct {
+	ID              string
+	ArtifactRelpath string
+}
+
+func (q *Queries) ListProjectSessionArtifacts(ctx context.Context, projectID string) ([]ListProjectSessionArtifactsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listProjectSessionArtifacts, projectID)
+	err = recordQueryError(ctx, err, listProjectSessionArtifacts, 1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProjectSessionArtifactsRow
+	for rows.Next() {
+		var i ListProjectSessionArtifactsRow
+		if err := recordQueryError(ctx, rows.Scan(&i.ID, &i.ArtifactRelpath), listProjectSessionArtifacts, 1); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := recordQueryError(ctx, rows.Close(), listProjectSessionArtifacts, 1); err != nil {
+		return nil, err
+	}
+	if err := recordQueryError(ctx, rows.Err(), listProjectSessionArtifacts, 1); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listProjectSessionIDs = `-- name: ListProjectSessionIDs :many
 SELECT id
 FROM sessions
@@ -5175,18 +5226,20 @@ func (q *Queries) ListProjectWorkspaceCatalogPage(ctx context.Context, arg ListP
 const listProjects = `-- name: ListProjects :many
 SELECT
     p.id,
+    p.project_key,
     p.display_name,
     COALESCE(w.canonical_root_path, '') AS root_path,
     COALESCE(MAX(s.updated_at_unix_ms), p.updated_at_unix_ms) AS latest_activity_unix_ms
 FROM projects p
 LEFT JOIN workspaces w ON w.id = p.primary_workspace_id AND w.project_id = p.id
 LEFT JOIN sessions s ON s.project_id = p.id AND s.launch_visible <> 0
-GROUP BY p.id, p.display_name, w.canonical_root_path, p.updated_at_unix_ms
+GROUP BY p.id, p.project_key, p.display_name, w.canonical_root_path, p.updated_at_unix_ms
 ORDER BY latest_activity_unix_ms DESC
 `
 
 type ListProjectsRow struct {
 	ID                   string
+	ProjectKey           string
 	DisplayName          string
 	RootPath             string
 	LatestActivityUnixMs int64
@@ -5204,6 +5257,7 @@ func (q *Queries) ListProjects(ctx context.Context) ([]ListProjectsRow, error) {
 		var i ListProjectsRow
 		if err := recordQueryError(ctx, rows.Scan(
 			&i.ID,
+			&i.ProjectKey,
 			&i.DisplayName,
 			&i.RootPath,
 			&i.LatestActivityUnixMs,
