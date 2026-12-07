@@ -11,6 +11,7 @@ import (
 
 	"core/internal/testharness/workflowfixture"
 	"core/server/llm"
+	"core/server/operation"
 	"core/server/projectview"
 	"core/server/workflow"
 	"core/server/workflowexecution"
@@ -23,7 +24,9 @@ import (
 
 func requireWorkflowCatalogStatus(t *testing.T, f *currentNodeRunnerFixture, id string, want projectpb.SessionStatus) {
 	t.Helper()
-	catalog, err := projectview.NewMetadataService(f.metadata)
+	owner := operation.NewOperationOwner()
+	t.Cleanup(func() { _ = owner.Close() })
+	catalog, err := projectview.NewMetadataService(f.metadata, owner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +74,7 @@ func TestWorkflowSessionCatalogBranchCloneCompactionFailure(t *testing.T) {
 	release := sync.OnceFunc(func() { close(client.release) })
 	t.Cleanup(release)
 	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNone
-	writeCurrentNodeConfig(t, f.starter.cfg)
+	f.changeConfig(t, f.starter.cfg)
 	workflowID, branches := createCurrentNodeFanoutWorkflow(t, f.store, true, workflow.ContextModeCompactAndContinueSession)
 	// Only one branch needs compaction, so the held provider request is
 	// unambiguously attributable to that branch's Exact Execution Scope.
@@ -96,7 +99,7 @@ func TestWorkflowSessionCatalogBranchCloneCompactionFailure(t *testing.T) {
 		t.Fatal("source was already compacted before branch clone")
 	}
 	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNative
-	writeCurrentNodeConfig(t, f.starter.cfg)
+	f.changeConfig(t, f.starter.cfg)
 
 	applied := make(chan error, 1)
 	go func() {
@@ -110,8 +113,8 @@ func TestWorkflowSessionCatalogBranchCloneCompactionFailure(t *testing.T) {
 	}
 	var targetRef *workflow.CurrentNodeReference
 	for _, branch := range approval.Branches {
-		if branch.Target.CurrentNode.Reference.NodeID == branches["branch_a"] {
-			targetRef = &branch.Target.CurrentNode.Reference
+		if branch.Target != nil && branch.Target.Reference.NodeID == branches["branch_a"] {
+			targetRef = &branch.Target.Reference
 			break
 		}
 	}
@@ -191,7 +194,7 @@ func testWorkflowCatalogCompaction(t *testing.T, mode, outcome string) {
 			t.Fatal(err)
 		}
 		return ScriptedToolBatch("complete source", llm.ToolCall{
-			ID: transition, Name: string(toolspec.ToolCompleteNode), Input: payload,
+			ID: runtimeids.ToolCallID(transition), Name: string(toolspec.ToolCompleteNode), Input: payload,
 		})
 	}
 	steps := []ScriptedRuntimeStep{sourceStep("next"), target}
@@ -217,7 +220,7 @@ func testWorkflowCatalogCompaction(t *testing.T, mode, outcome string) {
 		threshold := 1
 		f.starter.cfg.Settings.Workflow.PreCompactionTokens = &threshold
 	}
-	writeCurrentNodeConfig(t, f.starter.cfg)
+	f.changeConfig(t, f.starter.cfg)
 	first := currentNodeWorkflowStep{kind: workflow.NodeKindAgent, role: "coder", prompt: "First."}
 	second := currentNodeWorkflowStep{kind: workflow.NodeKindAgent, role: "coder", prompt: "Second."}
 	last := currentNodeWorkflowStep{kind: workflow.NodeKindAgent, role: "reviewer", prompt: "Review."}
@@ -250,7 +253,7 @@ func testWorkflowCatalogCompaction(t *testing.T, mode, outcome string) {
 			t.Fatal("source already compacted before lazy preparation")
 		}
 		f.starter.cfg.Settings.CompactionMode = config.CompactionModeNative
-		writeCurrentNodeConfig(t, f.starter.cfg)
+		f.changeConfig(t, f.starter.cfg)
 		applied = make(chan error, 1)
 		go func() {
 			_, err := f.controller.ApplyPendingApproval(t.Context(), approval.ID)
@@ -269,10 +272,10 @@ func testWorkflowCatalogCompaction(t *testing.T, mode, outcome string) {
 	}
 	compactingNode := source
 	if mode == "lazy" {
-		if len(approval.Branches) != 1 {
+		if len(approval.Branches) != 1 || approval.Branches[0].Target == nil {
 			t.Fatal("lazy fixture did not select a single continuation branch")
 		}
-		compactingNode = approval.Branches[0].Target.CurrentNode.Reference
+		compactingNode = approval.Branches[0].Target.Reference
 	}
 	if mode == "post-completion" {
 		// Availability of this persisted Approval proves completion precedes the

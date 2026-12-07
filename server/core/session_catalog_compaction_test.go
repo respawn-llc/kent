@@ -118,6 +118,71 @@ func TestSessionCatalogStandaloneCompactionAndMaintenance(t *testing.T) {
 	}
 }
 
+func TestSessionCatalogStandaloneCompactionPreparationFailure(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	f := newCatalogDeliveryFixture(t, nil)
+	f.status(t, projectpb.SessionStatus_SESSION_STATUS_IDLE)
+	agentsPath := filepath.Join(f.workspace, "AGENTS.md")
+	h := f.startWith(t, ctx, func(ctx context.Context, engine *runtime.Engine) error {
+		// A fresh Runtime has not yet prepared its base meta context.
+		// Introduce a real read failure after opening the Runtime.
+		if err := os.Mkdir(agentsPath, 0o700); err != nil {
+			return err
+		}
+		if !engine.WorkflowContinuationCompactionRequired() {
+			return errors.New("fresh Session does not require continuation compaction")
+		}
+		return engine.CompactContextForWorkflowContinuation(ctx)
+	})
+	err := h.Wait(ctx)
+	var pathErr *os.PathError
+	if !errors.As(err, &pathErr) || pathErr.Path != agentsPath || pathErr.Op != "read" {
+		t.Fatalf("standalone compaction did not fail while reading base context: %v", err)
+	}
+	f.status(t, projectpb.SessionStatus_SESSION_STATUS_ERROR)
+	f.retire(t, ctx)
+	f.status(t, projectpb.SessionStatus_SESSION_STATUS_ERROR)
+}
+
+func TestSessionCatalogRejectedCompactionPreservesOutcome(t *testing.T) {
+	for _, interrupt := range []bool{false, true} {
+		name := "idle"
+		want := projectpb.SessionStatus_SESSION_STATUS_IDLE
+		if interrupt {
+			name = "stopped"
+			want = projectpb.SessionStatus_SESSION_STATUS_STOPPED
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			first, entered, release := catalogDeliveryBarrier(nil)
+			f := newCatalogDeliveryFixture(t, nil, first)
+			defer release()
+			if interrupt {
+				h := f.start(t, ctx)
+				requireCatalogProviderEntry(t, ctx, h, entered)
+				waiter := f.capture(t, ctx)
+				f.interrupt(t, ctx)
+				requireCatalogDeliveryRun(t, waiter, runtime.RunStatusInterrupted)
+				if err := h.Wait(ctx); !errors.Is(err, context.Canceled) {
+					t.Fatalf("initial execution result: %v", err)
+				}
+			}
+			f.status(t, want)
+			h := f.startWith(t, ctx, func(ctx context.Context, engine *runtime.Engine) error {
+				return engine.CompactContext(ctx, "")
+			})
+			if err := h.Wait(ctx); !errors.Is(err, runtime.ErrManualCompactionTooSoon) {
+				t.Fatalf("manual compaction admission: %v; want too-soon rejection", err)
+			}
+			f.status(t, want)
+			f.retire(t, ctx)
+			f.status(t, want)
+		})
+	}
+}
+
 func TestSessionCatalogRetainedGoalBetweenSteps(t *testing.T) {
 	for _, interrupt := range []bool{false, true} {
 		name := "continuation"
@@ -153,9 +218,7 @@ func TestSessionCatalogRetainedGoalBetweenSteps(t *testing.T) {
 				}
 				return engine.WaitForGoalLoop(ctx)
 			})
-			if !catalogDeliveryWait(t, firstStarted, "initial Goal provider entry") {
-				t.FailNow()
-			}
+			requireCatalogProviderEntry(t, ctx, h, firstStarted)
 			original := f.capture(t, ctx)
 			var firstStep runtimeids.StepID
 			if err := f.authority.WithCurrentRuntime(ctx, f.id, func(_ context.Context, engine *runtime.Engine) error {
@@ -213,7 +276,7 @@ func TestSessionCatalogRetainedGoalBetweenSteps(t *testing.T) {
 				t.Fatal(err)
 			}
 			nextRelease()
-			if _, err := h.Wait(ctx); err != nil {
+			if err := h.Wait(ctx); err != nil {
 				t.Fatal(err)
 			}
 			results := make([]runtime.LiveRunResult, 0, 3)
@@ -459,6 +522,16 @@ frequency = "off"
 	// maintenance Step, after compaction and before resource retirement.
 	assertCatalogStatusThroughMaintenance(t, app, binding.ProjectID, rawID, want)
 	assertStatus(want)
+	if manual && outcome == "success" {
+		// The successful compaction is still awaiting its next generation.
+		// A second accepted manual compaction short-circuits at that boundary.
+		accepted, err := app.ChatMutationClient().Compact(ctx, &chatpb.CompactRequest{
+			Target: chatCommandTarget(rawID), Invocation: &chatpb.CompactionInvocation{Token: "/compact"},
+		})
+		if err != nil || accepted.GetAccepted() == nil {
+			t.Fatalf("pending generation compaction no-op not accepted: %v, %v", accepted, err)
+		}
+	}
 	// Retirement is itself guarded by the real owner's outstanding work.
 	testsetup.RequireUntil(t, time.Now().Add(10*time.Second), time.Millisecond, func() bool {
 		retired, err := authority.RetireIdleRuntime(ctx, rawID)

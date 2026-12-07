@@ -16,7 +16,6 @@ import (
 	"core/server/sessionruntime"
 	"core/server/tools"
 	"core/shared/apicontract"
-	"core/shared/clientui"
 	"core/shared/config"
 	"core/shared/protoapi"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
@@ -185,7 +184,7 @@ func exerciseSessionCatalogPromptTransitions(t *testing.T, firstApproval, second
 	createdAt := time.Now().UTC()
 	register := func(toolCallID string, approval bool) <-chan error {
 		t.Helper()
-		request := tools.AskQuestionRequest{StepID: step.String(), ToolCallID: toolCallID, Question: "Continue?"}
+		request := tools.AskQuestionRequest{StepID: step.String(), ToolCallID: runtimeids.ToolCallID(toolCallID), Question: "Continue?"}
 		if approval {
 			request.Approval = true
 			request.ApprovalOptions = []tools.AskQuestionApprovalOption{{Decision: tools.AskQuestionApprovalDecisionDeny}}
@@ -221,7 +220,7 @@ func exerciseSessionCatalogPromptTransitions(t *testing.T, firstApproval, second
 			}
 		}
 		results, err := authority.ResolvePromptBatch(ctx, id, step, []sessionruntime.PromptAnswerCommand{{
-			ToolCallID: clientui.ToolCallID(toolCallID), Payload: payload,
+			ToolCallID: runtimeids.ToolCallID(toolCallID), Payload: payload,
 		}})
 		if err != nil || len(results) != 1 || results[0].Outcome != sessionruntime.PromptAnswerOutcomeResolved {
 			t.Fatalf("resolve %s: results=%+v err=%v", toolCallID, results, err)
@@ -411,7 +410,7 @@ func exerciseSessionCatalogPromptTransitions(t *testing.T, firstApproval, second
 		t.Error("catalog status change leaked to control Project")
 	}
 	release()
-	if _, err := handle.Wait(ctx); err != nil {
+	if err := handle.Wait(ctx); err != nil {
 		t.Fatal(err)
 	}
 }

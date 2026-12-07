@@ -255,7 +255,7 @@ func TestSessionCatalogIdleAgentReplacementRetainsError(t *testing.T) {
 	if runResult.Status != runtime.RunStatusFailed || !errors.Is(runErr, providerErr) {
 		t.Fatalf("terminal live run = %+v, %v; want provider failure", runResult, runErr)
 	}
-	if _, err := handle.Wait(ctx); err != nil {
+	if err := handle.Wait(ctx); err != nil {
 		t.Fatalf("execution did not finish: %v", err)
 	}
 	waitCatalogResidentIdle(t, app, id)

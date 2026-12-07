@@ -2501,10 +2501,10 @@ func testWorkflowPostCompletionCAC(t *testing.T, interrupt bool) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if len(approval.Branches) != 1 {
+		if len(approval.Branches) != 1 || approval.Branches[0].Target == nil {
 			t.Fatal("CAC Approval does not identify a single continuation")
 		}
-		targetRef := approval.Branches[0].Target.CurrentNode.Reference
+		targetRef := approval.Branches[0].Target.Reference
 		input, err := f.store.ResolveCurrentNodeStartContext(t.Context(), targetRef)
 		if err != nil {
 			t.Fatal(err)

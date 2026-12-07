@@ -94,6 +94,7 @@ type catalogDeliveryFixture struct {
 	page      *projectview.Service
 	sink      *catalogDeliverySink
 	project   string
+	workspace string
 	id        runtimeids.SessionID
 	plan      sessionruntime.AgentRuntimePlan
 }
@@ -102,7 +103,7 @@ func newCatalogDeliveryFixture(t *testing.T, onEvent func(runtime.Event), steps 
 	t.Helper()
 	settings := config.DefaultOnboardingSettings()
 	settings.Reviewer.Frequency = "off"
-	cfg := testsetup.ProgrammaticConfig(t, settings)
+	cfg := testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow)
 	m := testsetup.OpenStore(t, cfg.PersistenceRoot)
 	binding, err := m.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
 	if err != nil {
@@ -133,6 +134,7 @@ func newCatalogDeliveryFixture(t *testing.T, onEvent func(runtime.Event), steps 
 		t.Fatal(err)
 	}
 	a := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
+		ConfigLoaders:       testsetup.StaticConfigLoaders(cfg),
 		WorkspaceMembership: m, ProjectWorkspaceContextReader: m,
 		PersistenceRoot: cfg.PersistenceRoot, StoreOptions: options,
 		PromptFeed: r, ResourceLifecycle: r, StepLifecycle: authorityStepLifecycle{registry: r},
@@ -168,7 +170,7 @@ func newCatalogDeliveryFixture(t *testing.T, onEvent func(runtime.Event), steps 
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &catalogDeliveryFixture{authority: a, registry: r, page: p, sink: sink, project: binding.ProjectID, id: id, plan: plan}
+	return &catalogDeliveryFixture{authority: a, registry: r, page: p, sink: sink, project: binding.ProjectID, workspace: cfg.WorkspaceRoot, id: id, plan: plan}
 }
 
 func (f *catalogDeliveryFixture) start(t *testing.T, ctx context.Context) sessionruntime.ExecutionHandle {
@@ -251,6 +253,17 @@ func catalogDeliveryWait(t *testing.T, ch <-chan struct{}, what string) bool {
 	}
 }
 
+func requireCatalogProviderEntry(t *testing.T, ctx context.Context, h sessionruntime.ExecutionHandle, entered <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-entered:
+	case <-h.Done():
+		t.Fatalf("execution finished before provider entry: %v", h.Wait(ctx))
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}
+
 func (f *catalogDeliveryFault) requireHeld(t *testing.T) {
 	t.Helper()
 	select {
@@ -311,9 +324,7 @@ func TestSessionCatalogDeliveryDoesNotOwnExecution(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 		defer cancel()
 		h := f.start(t, ctx)
-		if !catalogDeliveryWait(t, firstStarted, "first provider entry") {
-			t.FailNow()
-		}
+		requireCatalogProviderEntry(t, ctx, h, firstStarted)
 		f.status(t, working)
 		catalogDeliveryWait(t, f.sink.seen, "Working notification")
 		waiter := f.capture(t, ctx)
@@ -321,7 +332,7 @@ func TestSessionCatalogDeliveryDoesNotOwnExecution(t *testing.T) {
 		release := sync.OnceFunc(func() { close(fault.release) })
 		defer release()
 		firstRelease()
-		if _, err := h.Wait(ctx); !errors.Is(err, providerErr) {
+		if err := h.Wait(ctx); !errors.Is(err, providerErr) {
 			t.Fatalf("operation did not return its provider failure: %v", err)
 		}
 		requireCatalogDeliveryRun(t, waiter, runtime.RunStatusFailed)
@@ -333,13 +344,11 @@ func TestSessionCatalogDeliveryDoesNotOwnExecution(t *testing.T) {
 		f.retire(t, ctx)
 		f.status(t, failed)
 		next := f.start(t, ctx)
-		if !catalogDeliveryWait(t, secondStarted, "successor provider entry") {
-			t.FailNow()
-		}
+		requireCatalogProviderEntry(t, ctx, next, secondStarted)
 		f.status(t, working)
 		nextWaiter := f.capture(t, ctx)
 		secondRelease()
-		if _, err := next.Wait(ctx); err != nil {
+		if err := next.Wait(ctx); err != nil {
 			t.Fatal(err)
 		}
 		requireCatalogDeliveryRun(t, nextWaiter, runtime.RunStatusCompleted)
@@ -369,7 +378,7 @@ func TestSessionCatalogDeliveryDoesNotOwnExecution(t *testing.T) {
 		deliveryErr := errors.New("catalog sink rejected delivery")
 		fault := f.sink.arm(t, deliveryErr)
 		f.interrupt(t, ctx)
-		if _, err := h.Wait(ctx); !errors.Is(err, context.Canceled) {
+		if err := h.Wait(ctx); !errors.Is(err, context.Canceled) {
 			t.Fatalf("interrupted operation = %v, want canceled", err)
 		}
 		requireCatalogDeliveryRun(t, waiter, runtime.RunStatusInterrupted)
