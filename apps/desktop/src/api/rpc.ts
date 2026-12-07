@@ -39,6 +39,7 @@ const socketOpenTimeoutMs = 10_000;
 const rpcRequestTimeoutMs = 30_000;
 
 type PendingRequestBase = Readonly<{
+  socket: WebSocket;
   label: string;
   timeout: ReturnType<typeof setTimeout> | null;
   reject(error: Error): void;
@@ -226,8 +227,8 @@ class RpcWebSocketTransport implements RpcTransport {
       signal?.removeEventListener("abort", abort);
       if (this.#socket === socket) {
         this.#socket = null;
-        this.#rejectAll(error);
       }
+      this.#rejectSocketRequests(socket, error);
       if (socket.readyState < WebSocket.CLOSING) socket.close();
     };
     const abort = () => {
@@ -293,6 +294,7 @@ class RpcWebSocketTransport implements RpcTransport {
               reject(new TransportError(`${operation} request timed out.`));
             }, timeoutMs);
       this.#pending.set(id, {
+        socket,
         label: operation,
         timeout,
         complete: (response) => {
@@ -361,14 +363,11 @@ class RpcWebSocketTransport implements RpcTransport {
     return pending;
   }
 
-  #rejectAll(error: Error): void {
-    const pending = [...this.#pending.values()];
-    this.#pending.clear();
-    for (const request of pending) {
-      if (request.timeout !== null) {
-        clearTimeout(request.timeout);
+  #rejectSocketRequests(socket: WebSocket, error: Error): void {
+    for (const [id, request] of this.#pending) {
+      if (request.socket === socket) {
+        this.#takePending(id)?.reject(error);
       }
-      request.reject(error);
     }
   }
 

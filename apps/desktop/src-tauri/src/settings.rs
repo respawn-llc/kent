@@ -139,19 +139,20 @@ impl SettingsOwner {
         mode: ConnectionMode,
     ) -> Result<DesktopSettings, SettingsError> {
         let address = ServerAddress::parse(address).map_err(SettingsError::Address)?;
-        let settings = self.change(app, SettingsChange::ServerAddress(address.clone()))?;
-        if matches!(mode, ConnectionMode::MainStartup) {
-            let mut active = launch.active_address.lock().expect("address lock poisoned");
-            #[cfg(target_os = "macos")]
-            let changed = active.as_ref() != Some(&address);
-            *active = Some(address);
-            #[cfg(target_os = "macos")]
-            if changed {
-                // Serialize clearing with the address-guarded Dock write.
-                crate::dock_badge::clear(app);
+        match mode {
+            ConnectionMode::MainStartup => {
+                let mut active = launch.active_address.lock().expect("address lock poisoned");
+                #[cfg(target_os = "macos")]
+                if active.as_ref() != Some(&address) {
+                    // Clear before saving the new address, while excluding Dock writes.
+                    crate::dock_badge::clear(app).map_err(SettingsError::Storage)?;
+                }
+                let settings = self.change(app, SettingsChange::ServerAddress(address.clone()))?;
+                *active = Some(address);
+                Ok(settings)
             }
+            ConnectionMode::Restart => self.change(app, SettingsChange::ServerAddress(address)),
         }
-        Ok(settings)
     }
 
     pub fn read<R: tauri::Runtime>(

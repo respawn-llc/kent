@@ -25,13 +25,13 @@ pub fn create<R: Runtime>(app: &AppHandle<R>) -> Result<WebviewWindow<R>, String
 /// Clears the badge without showing a literal zero. A missing observer is not
 /// an error: on initial startup there is nothing to clear. Called while the
 /// active-address lock is held by the selection owner.
-pub fn clear<R: Runtime>(app: &AppHandle<R>) {
+pub fn clear<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     let Some(observer) = app.get_webview_window(OBSERVER_LABEL) else {
-        return;
+        return Ok(());
     };
-    if let Err(error) = observer.set_badge_count(None) {
-        eprintln!("Clear Dock badge failed: {error}");
-    }
+    observer
+        .set_badge_count(None)
+        .map_err(|error| format!("Clear Dock badge failed: {error}"))
 }
 
 /// The observer must not keep the process alive once the last user window is

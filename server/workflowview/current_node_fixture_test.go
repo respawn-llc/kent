@@ -496,7 +496,7 @@ func (f currentNodeViewFixture) startCurrentNodePromptUsing(
 				continue
 			}
 			for _, reference := range execution.PendingPrompts {
-				if reference.ToolCallID == clientui.ToolCallID(request.ToolCallID) && reference.Kind == pendingKind {
+				if reference.ToolCallID == runtimeids.ToolCallID(request.ToolCallID) && reference.Kind == pendingKind {
 					return true
 				}
 			}

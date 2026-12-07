@@ -123,8 +123,8 @@ func TestGatewayRemoteAttentionCountIsRootGlobalWithoutProviderCredentials(t *te
 				t.Fatalf("global Inbox page %d = %v, %v", i, inbox, err)
 			}
 			item := inbox.Items[0]
-			if item.Kind != taskpb.AttentionItemKind_ATTENTION_ITEM_KIND_INTERRUPTED_CURRENT_NODE {
-				t.Fatalf("unexpected attention kind: %v", item.Kind)
+			if item.GetInterruptedCurrentNode() == nil {
+				t.Fatalf("unexpected attention detail: %v", item.Detail)
 			}
 			got[item.TaskId] = item.ProjectId
 			token = inbox.NextPageToken

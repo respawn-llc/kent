@@ -13,21 +13,30 @@ import (
 	"core/server/tools"
 	"core/server/workflow"
 	"core/server/workflowstore"
-	"core/shared/clientui"
+	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
 
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/types/known/timestamppb"
+)
+
+type countItemKind int
+
+const (
+	countOrdinary countItemKind = iota + 1
+	countRuntimeApproval
+	countWorkflowApproval
+	countInterruption
 )
 
 type countExpectedItem struct {
-	taskID       workflow.TaskID
-	kind         taskpb.AttentionItemKind
-	questionKind taskpb.AttentionQuestionKind
+	taskID workflow.TaskID
+	kind   countItemKind
 }
 
-func countQuestionItem(taskID workflow.TaskID, kind taskpb.AttentionQuestionKind) countExpectedItem {
-	return countExpectedItem{taskID: taskID, kind: taskpb.AttentionItemKind_ATTENTION_ITEM_KIND_QUESTION, questionKind: kind}
+func countQuestionItem(taskID workflow.TaskID, kind countItemKind) countExpectedItem {
+	return countExpectedItem{taskID: taskID, kind: kind}
 }
 
 // Check the existing paged Inbox against independently assigned Task IDs and
@@ -56,7 +65,25 @@ func checkAttentionCount(t *testing.T, attention *Attention, expected ...countEx
 			}
 			itemIDs[item.Id] = true
 			taskID := workflow.TaskID(item.TaskId)
-			gotItems[countExpectedItem{taskID: taskID, kind: item.Kind, questionKind: item.GetQuestion().GetQuestion().GetKind()}]++
+			var kind countItemKind
+			switch detail := item.Detail.(type) {
+			case *taskpb.AttentionItem_Question:
+				switch detail.Question.GetQuestion().GetQuestion().(type) {
+				case *promptpb.ObservationQuestion_Ask:
+					kind = countOrdinary
+				case *promptpb.ObservationQuestion_Approval:
+					kind = countRuntimeApproval
+				default:
+					t.Fatalf("unexpected prompt detail: %v", detail.Question)
+				}
+			case *taskpb.AttentionItem_Approval:
+				kind = countWorkflowApproval
+			case *taskpb.AttentionItem_InterruptedCurrentNode:
+				kind = countInterruption
+			default:
+				t.Fatalf("unexpected attention detail: %v", item.Detail)
+			}
+			gotItems[countExpectedItem{taskID: taskID, kind: kind}]++
 			gotTasks[taskID] = true
 		}
 		if page.NextPageToken == nil {
@@ -84,7 +111,7 @@ func TestAttentionCountTasksMixedMembership(t *testing.T) {
 	feed := make(countPromptFeed, 8)
 	authority := fixture.newPromptAuthority(t, feed)
 	plan := fixture.newAgentRuntimePlan(t)
-	prompts := currentNodeViewPrompts{bySession: make(map[string][]PendingPromptSnapshot)}
+	prompts := currentNodeViewPrompts{bySession: make(map[string][]*promptpb.ObservationQuestion)}
 	definitions := mustDefinitionProjection(t, fixture.store)
 	attention, err := NewAttention(fixture.metadata, definitions, authority, prompts)
 	if err != nil {
@@ -104,17 +131,17 @@ func TestAttentionCountTasksMixedMembership(t *testing.T) {
 	if len(nodes) != 3 {
 		t.Fatalf("fan-out fixture created %d Current Nodes, want 3", len(nodes))
 	}
-	ordinary := countQuestionItem(branched.ID, taskpb.AttentionQuestionKind_ATTENTION_QUESTION_KIND_ORDINARY)
-	runtimeApproval := countQuestionItem(branched.ID, taskpb.AttentionQuestionKind_ATTENTION_QUESTION_KIND_APPROVAL)
-	interruption := countExpectedItem{taskID: branched.ID, kind: taskpb.AttentionItemKind_ATTENTION_ITEM_KIND_INTERRUPTED_CURRENT_NODE}
+	ordinary := countQuestionItem(branched.ID, countOrdinary)
+	runtimeApproval := countQuestionItem(branched.ID, countRuntimeApproval)
+	interruption := countExpectedItem{taskID: branched.ID, kind: countInterruption}
 
 	questionRequest := countQuestionRequest()
 	question := parallel.startCurrentNodePromptUsing(t, nodes[0], questionRequest, authority, plan)
-	prompts.bySession[question.sessionID.String()] = []PendingPromptSnapshot{feed.await(t, question)}
+	prompts.bySession[question.sessionID.String()] = []*promptpb.ObservationQuestion{feed.await(t, question)}
 	t.Run("question_only", func(t *testing.T) { checkAttentionCount(t, attention, ordinary) })
 
 	approval := parallel.startCurrentNodePromptUsing(t, nodes[1], workflowViewApprovalRequest(), authority, plan)
-	prompts.bySession[approval.sessionID.String()] = []PendingPromptSnapshot{feed.await(t, approval)}
+	prompts.bySession[approval.sessionID.String()] = []*promptpb.ObservationQuestion{feed.await(t, approval)}
 	t.Run("live_overlap", func(t *testing.T) { checkAttentionCount(t, attention, ordinary, runtimeApproval) })
 
 	interruptAttentionNode(t, fixture, nodes[2], workflow.CurrentNodeInterruptionReason("server_restart"))
@@ -144,10 +171,10 @@ func TestAttentionCountTasksMixedMembership(t *testing.T) {
 	if err != nil || completed.PendingApproval == nil {
 		t.Fatalf("complete to pending Workflow Approval: %v, %v", completed.PendingApproval, err)
 	}
-	approvalItem := countExpectedItem{taskID: durableApproval.task.ID, kind: taskpb.AttentionItemKind_ATTENTION_ITEM_KIND_APPROVAL}
+	approvalItem := countExpectedItem{taskID: durableApproval.task.ID, kind: countWorkflowApproval}
 	errorTask := second.startTask(t, "Error interruption")
 	interruptAttentionNode(t, second, errorTask, workflow.CurrentNodeInterruptionReason("server_restart"))
-	errorItem := countExpectedItem{taskID: errorTask.task.ID, kind: taskpb.AttentionItemKind_ATTENTION_ITEM_KIND_INTERRUPTED_CURRENT_NODE}
+	errorItem := countExpectedItem{taskID: errorTask.task.ID, kind: countInterruption}
 	t.Run("two_projects", func(t *testing.T) {
 		checkAttentionCount(t, attention, ordinary, runtimeApproval, interruption, approvalItem, errorItem)
 	})
@@ -158,14 +185,14 @@ func TestAttentionCountTasksMixedMembership(t *testing.T) {
 	retired := fixture.startCurrentNodePromptUsing(t, fixture.startTask(t, "Retired question"), countQuestionRequest(), authority, plan)
 	_ = feed.await(t, retired)
 	standalone := fixture.startPromptExecution(t, fixture.newCurrentNodeViewSession(t), countQuestionRequest(), authority, plan, nil)
-	prompts.bySession[standalone.sessionID.String()] = []PendingPromptSnapshot{feed.await(t, standalone)}
+	prompts.bySession[standalone.sessionID.String()] = []*promptpb.ObservationQuestion{feed.await(t, standalone)}
 	interruptAttentionNode(t, second, second.startTask(t, "User interrupt"), workflow.CurrentNodeInterruptionReasonUserInterrupt)
 	interruptAttentionNode(t, second, second.startTask(t, "Runtime cancellation"), workflow.CurrentNodeInterruptionReasonRuntimeCanceled)
 	fixture.createBacklogTask(t, "No attention")
 	disjoint := fixture.startTask(t, "Question-only Task alongside durable attention")
 	disjointQuestion := fixture.startCurrentNodePromptUsing(t, disjoint, countQuestionRequest(), authority, plan)
-	prompts.bySession[disjointQuestion.sessionID.String()] = []PendingPromptSnapshot{feed.await(t, disjointQuestion)}
-	disjointItem := countQuestionItem(disjoint.task.ID, taskpb.AttentionQuestionKind_ATTENTION_QUESTION_KIND_ORDINARY)
+	prompts.bySession[disjointQuestion.sessionID.String()] = []*promptpb.ObservationQuestion{feed.await(t, disjointQuestion)}
+	disjointItem := countQuestionItem(disjoint.task.ID, countOrdinary)
 	t.Run("mixed_with_exclusions", func(t *testing.T) {
 		checkAttentionCount(t, attention, ordinary, runtimeApproval, interruption, approvalItem, errorItem, disjointItem)
 	})
@@ -224,9 +251,9 @@ func TestAttentionCountTasksMixedMembership(t *testing.T) {
 
 	liveOnly := fixture.startTask(t, "Live-only Task")
 	finalQuestion := fixture.startCurrentNodePromptUsing(t, liveOnly, countQuestionRequest(), authority, plan)
-	prompts.bySession[finalQuestion.sessionID.String()] = []PendingPromptSnapshot{feed.await(t, finalQuestion)}
+	prompts.bySession[finalQuestion.sessionID.String()] = []*promptpb.ObservationQuestion{feed.await(t, finalQuestion)}
 	t.Run("live_only_task", func(t *testing.T) {
-		checkAttentionCount(t, attention, countQuestionItem(liveOnly.task.ID, taskpb.AttentionQuestionKind_ATTENTION_QUESTION_KIND_ORDINARY))
+		checkAttentionCount(t, attention, countQuestionItem(liveOnly.task.ID, countOrdinary))
 	})
 	finalQuestion.resolve(t, fixture.ctx, workflowViewQuestionAnswer("Yes"))
 	// The materialized snapshot outlives its execution here. It must not
@@ -235,9 +262,9 @@ func TestAttentionCountTasksMixedMembership(t *testing.T) {
 
 	approvalOnly := fixture.startTask(t, "Runtime Approval-only Task")
 	finalApproval := fixture.startCurrentNodePromptUsing(t, approvalOnly, workflowViewApprovalRequest(), authority, plan)
-	prompts.bySession[finalApproval.sessionID.String()] = []PendingPromptSnapshot{feed.await(t, finalApproval)}
+	prompts.bySession[finalApproval.sessionID.String()] = []*promptpb.ObservationQuestion{feed.await(t, finalApproval)}
 	t.Run("runtime_approval_only_task", func(t *testing.T) {
-		checkAttentionCount(t, attention, countQuestionItem(approvalOnly.task.ID, taskpb.AttentionQuestionKind_ATTENTION_QUESTION_KIND_APPROVAL))
+		checkAttentionCount(t, attention, countQuestionItem(approvalOnly.task.ID, countRuntimeApproval))
 	})
 	finalApproval.resolve(t, fixture.ctx, tools.AskQuestionApproval{Decision: tools.AskQuestionApprovalDecisionAllowOnce})
 	t.Run("runtime_approval_final_resolution", func(t *testing.T) { checkAttentionCount(t, attention) })
@@ -254,7 +281,7 @@ func TestAttentionCountTasksBeyondFirstPage(t *testing.T) {
 		started := fixture.startTask(t, fmt.Sprintf("Interrupted Task %d", i))
 		interruptAttentionNode(t, fixture, started, workflow.CurrentNodeInterruptionReason("server_restart"))
 		fixture.setCurrentNodeInterruptedAt(t, started.currentNode, int64(1_000+i))
-		expected = append(expected, countExpectedItem{taskID: started.task.ID, kind: taskpb.AttentionItemKind_ATTENTION_ITEM_KIND_INTERRUPTED_CURRENT_NODE})
+		expected = append(expected, countExpectedItem{taskID: started.task.ID, kind: countInterruption})
 		if i == 0 {
 			oldest = &started.currentNode
 		}
@@ -306,53 +333,57 @@ func resumeAttentionNode(t *testing.T, fixture currentNodeViewFixture, reference
 }
 
 func countQuestionRequest() tools.AskQuestionRequest {
-	return tools.AskQuestionRequest{ToolCallID: uuid.NewString(), StepID: uuid.NewString(), Question: "Proceed?"}
+	return tools.AskQuestionRequest{ToolCallID: runtimeids.ToolCallID(uuid.NewString()), StepID: uuid.NewString(), Question: "Proceed?"}
 }
 
 // Observes publication by the real execution authority, including standalone
 // Sessions. The fixture controls the materialized projection separately to
 // exercise the live-reference/materialization intersection.
-type countPromptFeed chan PendingPromptSnapshot
+type countPromptFeed chan *promptpb.ObservationQuestion
 
 func (f countPromptFeed) PromptPendingScope(scope sessionruntime.ExecutionScope, request tools.AskQuestionRequest, createdAt time.Time) error {
 	resource, ok := scope.Resource()
 	if !ok {
 		return errors.New("fixture expected an Agent prompt")
 	}
-	stepID, err := runtimeids.ParseStepID(request.StepID)
-	if err != nil {
-		return err
-	}
-	snapshot := PendingPromptSnapshot{
-		SessionID: resource.SessionID(), StepID: stepID, ToolCallID: clientui.ToolCallID(request.ToolCallID),
-		CreatedAt: createdAt, Question: request.Question, Approval: request.Approval,
-	}
 	if request.Approval {
-		snapshot.ApprovalDecisions = []clientui.ApprovalDecision{clientui.ApprovalDecisionAllowOnce, clientui.ApprovalDecisionDeny}
+		f <- &promptpb.ObservationQuestion{Question: &promptpb.ObservationQuestion_Approval{Approval: &promptpb.Approval{
+			SessionId: resource.SessionID().String(), StepId: request.StepID, ToolCallId: string(request.ToolCallID),
+			CreatedAt: timestamppb.New(createdAt), Question: &request.Question,
+			Options: []*promptpb.ApprovalOption{
+				{Decision: promptpb.ApprovalDecision_APPROVAL_DECISION_ALLOW_ONCE},
+				{Decision: promptpb.ApprovalDecision_APPROVAL_DECISION_DENY},
+			},
+		}}}
+	} else {
+		f <- &promptpb.ObservationQuestion{Question: &promptpb.ObservationQuestion_Ask{Ask: &promptpb.Question{
+			SessionId: resource.SessionID().String(), StepId: request.StepID, ToolCallId: string(request.ToolCallID),
+			CreatedAt: timestamppb.New(createdAt), Question: request.Question,
+		}}}
 	}
-	f <- snapshot
 	return nil
 }
 
 func (countPromptFeed) PromptResolvedScope(sessionruntime.ExecutionScope, string) error { return nil }
 
-func (f countPromptFeed) await(t *testing.T, prompt currentNodeViewPrompt) PendingPromptSnapshot {
+func (f countPromptFeed) await(t *testing.T, prompt currentNodeViewPrompt) *promptpb.ObservationQuestion {
 	t.Helper()
 	select {
 	case snapshot := <-f:
-		if snapshot.SessionID != prompt.sessionID || snapshot.ToolCallID != clientui.ToolCallID(prompt.request.ToolCallID) {
+		details, err := pendingPromptDetails(snapshot)
+		if err != nil || details.GetSessionId() != prompt.sessionID.String() || details.GetToolCallId() != string(prompt.request.ToolCallID) {
 			t.Fatalf("unexpected prompt publication: %+v", snapshot)
 		}
 		return snapshot
 	case <-time.After(3 * time.Second):
 		t.Fatal("fixture prompt was not published")
-		return PendingPromptSnapshot{}
+		return nil
 	}
 }
 
 type failingCountPromptSource struct{ cause error }
 
-func (f failingCountPromptSource) ListPendingPrompts(string) ([]PendingPromptSnapshot, error) {
+func (f failingCountPromptSource) ListPendingPrompts(string) ([]*promptpb.ObservationQuestion, error) {
 	return nil, f.cause
 }
 
