@@ -1,0 +1,31 @@
+.history-gesture-island {
+  width: calc(
+    var(--history-gesture-island-size-start) +
+      (var(--history-gesture-island-size-end) - var(--history-gesture-island-size-start)) *
+      var(--history-gesture-progress)
+  );
+  height: calc(
+    var(--history-gesture-island-size-start) +
+      (var(--history-gesture-island-size-end) - var(--history-gesture-island-size-start)) *
+      var(--history-gesture-progress)
+  );
+  opacity: calc(
+    var(--history-gesture-opacity-start) +
+      (var(--history-gesture-opacity-end) - var(--history-gesture-opacity-start)) *
+      var(--history-gesture-progress)
+  );
+  backdrop-filter: blur(var(--history-gesture-blur));
+}
+
+.history-gesture-icon {
+  width: calc(
+    var(--history-gesture-icon-size-start) +
+      (var(--history-gesture-icon-size-end) - var(--history-gesture-icon-size-start)) *
+      var(--history-gesture-progress)
+  );
+  height: calc(
+    var(--history-gesture-icon-size-start) +
+      (var(--history-gesture-icon-size-end) - var(--history-gesture-icon-size-start)) *
+      var(--history-gesture-progress)
+  );
+}

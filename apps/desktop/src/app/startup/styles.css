@@ -143,6 +143,13 @@
   --space-5: 24px;
   --space-6: 32px;
   --space-7: 48px;
+  --history-gesture-island-size-start: var(--space-5);
+  --history-gesture-island-size-end: var(--space-7);
+  --history-gesture-icon-size-start: var(--space-4);
+  --history-gesture-icon-size-end: var(--space-5);
+  --history-gesture-opacity-start: 0.2;
+  --history-gesture-opacity-end: 1;
+  --history-gesture-blur: var(--space-5);
   --chat-content-max-width: 960px;
   --chat-message-min-width: 160px;
   --button-primary-min-width: calc(var(--space-7) + var(--space-5));
@@ -442,24 +449,24 @@
 @keyframes sidebar-slide-in {
   from {
     opacity: 0;
-    transform: translateX(100%);
+    translate: 100% 0;
   }
 
   to {
     opacity: 1;
-    transform: translateX(0);
+    translate: 0 0;
   }
 }
 
 @keyframes sidebar-slide-out {
   from {
     opacity: 1;
-    transform: translateX(0);
+    translate: 0 0;
   }
 
   to {
     opacity: 0;
-    transform: translateX(100%);
+    translate: 100% 0;
   }
 }
 
@@ -628,7 +635,7 @@
 }
 
 .app-sidebar-panel {
-  will-change: opacity, transform;
+  will-change: opacity, transform, translate;
 }
 
 .app-sidebar-panel-overlay {
@@ -656,6 +663,10 @@
 
 .app-sidebar-panel-closing {
   animation: sidebar-slide-out var(--motion-fast) both;
+}
+
+.app-sidebar-panel-gesture-closing {
+  animation: none;
 }
 
 .app-sidebar-page {
@@ -697,7 +708,7 @@
 }
 
 .project-task-list-scroll {
-  overscroll-behavior: contain;
+  overscroll-behavior-y: contain;
   scroll-behavior: auto;
   -webkit-mask-image: linear-gradient(
     to bottom,
