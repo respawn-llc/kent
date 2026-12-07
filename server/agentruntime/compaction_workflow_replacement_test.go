@@ -32,7 +32,7 @@ func TestWorkflowPostCompletionCompactionDefersGenerationContextUntilNextRequest
 	}
 	engine := mustNewWorkflowTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		client,
 		&workflowruntime.CurrentNodeExecutionConfig{
 			ScopeID:        scopeID,
@@ -141,7 +141,7 @@ func TestWorkflowPostCompletionCompactionDefersGenerationContextUntilNextRequest
 	if err := engine.Close(); err != nil {
 		t.Fatal(err)
 	}
-	target := mustNewTestEngine(t, mustOpenTestSession(t, engine.store.Dir()), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6.1-sol", ThinkingLevel: "medium"})
+	target := mustNewTestEngine(t, mustOpenFileTestSession(t, engine.store.Dir()), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6.1-sol", ThinkingLevel: "medium"})
 	if err := target.ensureMetaContextForRequest(context.Background(), runtimeTestStepID("target")); err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +178,7 @@ func TestWorkflowPostCompletionCompactionDefersGenerationContextUntilNextRequest
 	if err := target.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reopened := mustNewTestEngine(t, mustOpenTestSession(t, target.store.Dir()), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6.1-sol", ThinkingLevel: "medium"})
+	reopened := mustNewTestEngine(t, mustOpenFileTestSession(t, target.store.Dir()), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6.1-sol", ThinkingLevel: "medium"})
 	if err := reopened.ensureMetaContextForRequest(context.Background(), runtimeTestStepID("resume")); err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func TestWorkflowPostCompletionCompactionRestoresBoundaryAndLazyContinuationCons
 	if err := fixture.engine.Close(); err != nil {
 		t.Fatalf("close source engine: %v", err)
 	}
-	reopenedStore := mustOpenTestSession(t, fixture.store.Dir())
+	reopenedStore := mustOpenFileTestSession(t, fixture.store.Dir())
 	reopened := mustNewTestEngine(t, reopenedStore, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	mode, present := reopened.compactionRuntimeState().HistoryReplacementMode()
 	if !present || mode == nil || *mode != session.CompactionModeWorkflowPostCompletion {
@@ -284,7 +284,7 @@ func TestWorkflowPostCompletionCompactionKeepsCommittedReceiptAfterFinalizationD
 	if fixture.store.Meta().Locked != nil {
 		t.Fatal("committed replacement retained the contract after a finalization diagnostic")
 	}
-	if reopened := mustOpenTestSession(t, fixture.store.Dir()); reopened.Meta().OriginalThinkingEffort != nil {
+	if reopened := mustOpenFileTestSession(t, fixture.store.Dir()); reopened.Meta().OriginalThinkingEffort != nil {
 		t.Fatal("reopen restored the old baseline after a committed replacement")
 	}
 	if len(fixture.client.compactionCalls) != 1 {
@@ -322,7 +322,7 @@ func TestWorkflowPostCompletionCompactionPreCommitFailureDoesNotCreateBoundary(t
 
 func TestWorkflowAssignmentApplicationPreservesPostCompletionBoundary(t *testing.T) {
 	t.Parallel()
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	mode := session.CompactionModeWorkflowPostCompletion
 	if err := engine.compactionRuntimeState().SetHistoryReplacementMode(&mode); err != nil {
 		t.Fatalf("set post-completion replacement mode: %v", err)
@@ -362,7 +362,7 @@ func TestWorkflowResumeRestoresAssignmentAfterActualWorkflowCompaction(t *testin
 	config.Instructions.CurrentNode = currentNode
 	engine := mustNewWorkflowTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		client,
 		config,
 		Config{Model: "gpt-6-sol"},
@@ -458,7 +458,7 @@ func TestWorkflowPostCompletionBoundarySurvivesFailedWorkflowRequest(t *testing.
 	requestErr := &llm.ProviderAPIError{Code: llm.UnifiedErrorCodeProviderContract}
 	engine := mustNewWorkflowTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		&fakeClient{errors: []error{requestErr}},
 		&workflowruntime.CurrentNodeExecutionConfig{
 			ScopeID:        runtimeids.NewExecutionScopeID(),
@@ -497,7 +497,7 @@ func TestPendingCompactionRetainsDormantGoalNoticeAcrossPreparation(t *testing.T
 			page = mustEngineSegmentPage(t, engine, page.OlderCursor)
 		}
 	}
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeCompactionClient{compactionResponses: []llm.CompactionResponse{
 		remoteCompactionReplacement(1_000, 100, 200_000),
 	}}
@@ -508,7 +508,7 @@ func TestPendingCompactionRetainsDormantGoalNoticeAcrossPreparation(t *testing.T
 	if err := engine.Close(); err != nil {
 		t.Fatal(err)
 	}
-	dormant := mustOpenTestSession(t, store.Dir())
+	dormant := mustOpenFileTestSession(t, store.Dir())
 	if receipt, err := SteerPersistedGoalNotice(dormant, GoalNoticeClear, nil); err != nil || !receipt.Committed {
 		t.Fatalf("clear dormant Goal: %+v, %v", receipt, err)
 	}
@@ -542,7 +542,7 @@ func TestPendingCompactionRetainsDormantGoalNoticeAcrossPreparation(t *testing.T
 	if err := target.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reopened := mustNewTestEngine(t, mustOpenTestSession(t, store.Dir()), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+	reopened := mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	if !reopened.WorkflowContinuationCompactionRequired() {
 		t.Error("reopening prepared generation resurrected a consumed CAC boundary")
 	}
@@ -597,7 +597,7 @@ func TestWorkflowContinuationPreservesBoundaryAcrossFailedCACAttempt(t *testing.
 	}
 	engine := mustNewWorkflowTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		client,
 		&workflowruntime.CurrentNodeExecutionConfig{
 			ScopeID: runtimeids.NewExecutionScopeID(),
@@ -657,7 +657,7 @@ func TestWorkflowPostCompletionRestoreIgnoresCacheRequestObservation(t *testing.
 
 func TestWorkflowPostCompletionBoundaryPreservesLocalDiagnosticSteering(t *testing.T) {
 	t.Parallel()
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	mode := session.CompactionModeWorkflowPostCompletion
 	if err := engine.compactionRuntimeState().SetHistoryReplacementMode(&mode); err != nil {
 		t.Fatalf("set post-completion replacement mode: %v", err)
@@ -760,7 +760,7 @@ func TestWorkflowPostCompletionCompactionUsesLocalGenerateClient(t *testing.T) {
 	}
 	engine := mustNewTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		client,
 		tools.NewRegistry(),
 		Config{Model: "gpt-6-sol", CompactionMode: "local"},
@@ -814,7 +814,7 @@ func TestWorkflowCompactionContextRetryPreservesSummaryAndTargetContext(t *testi
 	t.Parallel()
 	observerErr := errors.New("target context persistence failed")
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-	store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6.1-sol", ThinkingLevel: "medium"})
 	commitWorkflowPostCompletionTestSummary(t, engine)
 	gate.FailNext(observerErr)
@@ -856,7 +856,7 @@ func TestRemoteCompactionRefreshesWorkflowTaskAwareness(t *testing.T) {
 	}}
 	engine := mustNewWorkflowTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		client,
 		&workflowruntime.CurrentNodeExecutionConfig{
 			ScopeID:             scopeID,
@@ -973,7 +973,7 @@ func TestWorkflowRequestAfterCompactionUsesOneCurrentAssignmentPrompt(t *testing
 			}
 			engine := mustNewWorkflowTestEngine(
 				t,
-				mustCreateTestSession(t),
+				mustCreateFileTestSession(t),
 				client,
 				&workflowruntime.CurrentNodeExecutionConfig{
 					ScopeID: scopeID,
@@ -1088,7 +1088,7 @@ func TestWorkflowResumeDoesNotTreatDormantManualSummaryAsInProgressAssignment(t 
 		prompts.WorkflowTaskInstructionsPrompt, prompts.WorkflowTaskReassignmentPrompt,
 			prompts.WorkflowTaskCompactionReminderPrompt = initial, reassignment, continuing
 	})
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	source := mustNewTestEngine(t, store, &fakeCompactionClient{
 		compactionResponses: []llm.CompactionResponse{remoteCompactionReplacement(1_000, 100, 200_000)},
 	}, tools.NewRegistry(), Config{Model: "gpt-6-sol", CompactionMode: "native"})
@@ -1117,7 +1117,7 @@ func TestWorkflowResumeDoesNotTreatDormantManualSummaryAsInProgressAssignment(t 
 		ID: "complete", Name: string(toolspec.ToolCompleteNode),
 		Input: mustJSON(map[string]any{"transition": "done"}),
 	})}}
-	target := mustNewWorkflowTestEngine(t, mustOpenTestSession(t, store.Dir()), client,
+	target := mustNewWorkflowTestEngine(t, mustOpenFileTestSession(t, store.Dir()), client,
 		&workflowruntime.CurrentNodeExecutionConfig{
 			ScopeID: runtimeids.NewExecutionScopeID(), TaskPromptDelivery: workflowruntime.TaskPromptDeliveryResume,
 			Instructions: instructions, Controller: &fakeWorkflowController{}, CompletionMode: workflowruntime.CompletionModeTool,
@@ -1148,7 +1148,7 @@ func TestWorkflowHandoffRequestDeliversOneAssignmentAndWorktreeContext(t *testin
 		prompts.WorkflowTaskInstructionsPrompt, prompts.WorkflowTaskReassignmentPrompt,
 			prompts.WorkflowTaskCompactionReminderPrompt = initial, reassignment, continuing
 	})
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	target := mustSetWorktreeReminderState(t, store, testWorktreeReminderState(
 		session.WorktreeReminderModeEnter, "feature/workflow-handoff",
 		"/tmp/workflow-handoff", "/tmp/workspace", "/tmp/workflow-handoff",
@@ -1208,7 +1208,7 @@ func TestWorkflowCompactionResetsProtocolViolationBudget(t *testing.T) {
 	}}
 	engine := mustNewWorkflowTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		client,
 		&workflowruntime.CurrentNodeExecutionConfig{
 			ScopeID:                      runtimeids.NewExecutionScopeID(),

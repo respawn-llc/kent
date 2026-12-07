@@ -26,7 +26,7 @@ import (
 func TestFastExecCommandCompletionDoesNotQueueBackgroundNotice(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	store := mustCreateTestSessionAt(t, dir)
+	store := mustCreateFileTestSessionAt(t, dir)
 	manager, err := shelltool.NewManager(t.TempDir(), shelltool.WithMinimumExecToBgTime(250*time.Millisecond))
 	if err != nil {
 		t.Fatalf("new manager: %v", err)
@@ -108,7 +108,7 @@ func TestFastExecCommandCompletionDoesNotQueueBackgroundNotice(t *testing.T) {
 
 func TestBackgroundShellNoticeFlushesOnFirstAvailableSlot(t *testing.T) {
 	dir := t.TempDir()
-	store := mustCreateTestSessionAt(t, dir)
+	store := mustCreateFileTestSessionAt(t, dir)
 
 	client := &fakeClient{responses: []llm.Response{
 		{
@@ -253,7 +253,7 @@ func testSteerAcceptedDuringReviewerAppearsInMainAgentFollowUp(t *testing.T) {
 		Usage:     llm.Usage{WindowTokens: 200000},
 	}
 	reviewerClient, reviewerStarted, releaseReviewer := newGatedHookClient(reviewerResponse, reviewerResponse)
-	eng := mustNewTestEngine(t, mustCreateTestSession(t), mainClient, tools.NewRegistry(), Config{
+	eng := mustNewTestEngine(t, mustCreateFileTestSession(t), mainClient, tools.NewRegistry(), Config{
 		Model: "gpt-6-sol",
 		Reviewer: ReviewerConfig{
 			Frequency:     "all",
@@ -341,7 +341,7 @@ func testSteerAcceptedDuringReviewerAppearsInMainAgentFollowUp(t *testing.T) {
 
 func TestEmitRawClearsCommittedRangeForBackgroundUpdated(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	var events []Event
 	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
 		Model: "gpt-6-sol",
@@ -373,7 +373,7 @@ func TestEmitRawClearsCommittedRangeForBackgroundUpdated(t *testing.T) {
 
 func TestDeferredFinalWithBackgroundNoticeStillRunsReviewerAndEmitsAssistantEvent(t *testing.T) {
 	dir := t.TempDir()
-	store := mustCreateTestSessionAt(t, dir)
+	store := mustCreateFileTestSessionAt(t, dir)
 
 	mainClient := &fakeClient{responses: []llm.Response{
 		{
@@ -480,7 +480,7 @@ func TestDeferredFinalWithBackgroundNoticeStillRunsReviewerAndEmitsAssistantEven
 func TestFinalAssistantBeforeSameTurnBackgroundNoticeKeepsCommittedFrontierContiguous(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	store := mustCreateTestSessionAt(t, dir)
+	store := mustCreateFileTestSessionAt(t, dir)
 
 	var (
 		mu           sync.Mutex
@@ -577,7 +577,7 @@ func TestFinalAssistantBeforeSameTurnBackgroundNoticeKeepsCommittedFrontierConti
 
 func TestBackgroundShellNoticeSameTurnNoopAddsNoAssistantMessage(t *testing.T) {
 	dir := t.TempDir()
-	store := mustCreateTestSessionAt(t, dir)
+	store := mustCreateFileTestSessionAt(t, dir)
 
 	client := &fakeClient{responses: []llm.Response{
 		{

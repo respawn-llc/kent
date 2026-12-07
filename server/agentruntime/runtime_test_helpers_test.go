@@ -226,7 +226,7 @@ func waitEngineLifecycleTasks(t *testing.T, eng *Engine) {
 
 func scheduleSpeculativeCompactionAndWait(t *testing.T, eng *Engine) {
 	t.Helper()
-	window := eng.cfg.ContextWindowTokens
+	window := int(eng.contextPolicy.ContextWindowTokens)
 	eng.setLastUsage(llm.Usage{InputTokens: textutil.Value(window), WindowTokens: window, ContextUsage: &llm.ContextUsage{Tokens: window, MeasurementPoint: llm.ContextMeasurementInput}})
 	eng.maybeReserveEagerCompaction(ActiveKindUserTurn, LiveRunResultAssistantFinalAnswer, llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("final")})
 	waitEngineLifecycleTasks(t, eng)
@@ -276,12 +276,29 @@ func userMessageSeqAt(t *testing.T, store *session.Store, n int) int64 {
 
 func mustCreateTestSession(t *testing.T, workspaceRoot ...string) *session.Store {
 	t.Helper()
-	root := t.TempDir()
-	workspace := root
+	root, workspace := runtimeTestRoots(t, workspaceRoot)
+	return createRuntimeTestSession(t, sessiontest.NewMemoryPersistence(session.EventLogVersionV1), root, "ws", workspace)
+}
+
+func mustCreateNamedTestSession(t *testing.T, name, workspaceRoot string, options ...session.StoreOption) *session.Store {
+	t.Helper()
+	return createRuntimeTestSession(t, sessiontest.NewMemoryPersistence(session.EventLogVersionV1), t.TempDir(), name, workspaceRoot, options...)
+}
+
+func mustCreateFileTestSession(t *testing.T, workspaceRoot ...string) *session.Store {
+	t.Helper()
+	root, workspace := runtimeTestRoots(t, workspaceRoot)
+	return mustCreateNamedFileTestSessionAt(t, root, "ws", workspace)
+}
+
+func runtimeTestRoots(t *testing.T, workspaceRoot []string) (root, workspace string) {
+	t.Helper()
+	root = t.TempDir()
+	workspace = root
 	if len(workspaceRoot) > 0 {
 		workspace = workspaceRoot[0]
 	}
-	return mustCreateNamedTestSessionAt(t, root, "ws", workspace)
+	return root, workspace
 }
 
 var runtimeTestSessionPersistence = sessiontest.NewPersistence()
@@ -393,26 +410,32 @@ func appendRawCurrentEventLine(t *testing.T, store *session.Store, line []byte) 
 	if _, err := runtimeTestSessionPersistence.ObservePersistedStore(t.Context(), session.PersistedStoreSnapshot{SessionDir: store.Dir(), Meta: meta}); err != nil {
 		t.Fatal(err)
 	}
-	return mustOpenTestSession(t, store.Dir())
+	return mustOpenFileTestSession(t, store.Dir())
 }
 
-func mustCreateTestSessionAt(t *testing.T, root string, options ...session.StoreOption) *session.Store {
+func mustCreateFileTestSessionAt(t *testing.T, root string, options ...session.StoreOption) *session.Store {
 	t.Helper()
-	return mustCreateNamedTestSessionAt(t, root, "ws", root, options...)
+	return mustCreateNamedFileTestSessionAt(t, root, "ws", root, options...)
 }
 
-func mustCreateNamedTestSession(t *testing.T, workspaceContainerName string, workspaceRoot string, options ...session.StoreOption) *session.Store {
+func mustCreateNamedFileTestSession(t *testing.T, workspaceContainerName string, workspaceRoot string, options ...session.StoreOption) *session.Store {
 	t.Helper()
-	return mustCreateNamedTestSessionAt(t, t.TempDir(), workspaceContainerName, workspaceRoot, options...)
+	return mustCreateNamedFileTestSessionAt(t, t.TempDir(), workspaceContainerName, workspaceRoot, options...)
 }
 
-func mustCreateNamedTestSessionAt(t *testing.T, root string, workspaceContainerName string, workspaceRoot string, options ...session.StoreOption) *session.Store {
+func mustCreateNamedFileTestSessionAt(t *testing.T, root string, workspaceContainerName string, workspaceRoot string, options ...session.StoreOption) *session.Store {
 	t.Helper()
-	store, err := session.Create(root, workspaceContainerName, workspaceRoot, sessioncontract.SessionCategoryMain, append(runtimeTestSessionPersistence.Options(), options...)...)
+	store := createRuntimeTestSession(t, runtimeTestSessionPersistence, root, workspaceContainerName, workspaceRoot, options...)
+	initializeTestEventLog(t, store)
+	return store
+}
+
+func createRuntimeTestSession(t *testing.T, persistence *sessiontest.Persistence, root, workspaceContainerName, workspaceRoot string, options ...session.StoreOption) *session.Store {
+	t.Helper()
+	store, err := session.Create(root, workspaceContainerName, workspaceRoot, sessioncontract.SessionCategoryMain, append(persistence.Options(), options...)...)
 	if err != nil {
 		t.Fatalf("create store: %v", err)
 	}
-	initializeTestEventLog(t, store)
 	return store
 }
 
@@ -424,7 +447,7 @@ func initializeTestEventLog(t *testing.T, store *session.Store) {
 	})
 }
 
-func mustOpenTestSession(t *testing.T, dir string) *session.Store {
+func mustOpenFileTestSession(t *testing.T, dir string) *session.Store {
 	t.Helper()
 	store, err := runtimeTestSessionPersistence.Open(dir)
 	if err != nil {
@@ -722,7 +745,7 @@ func appendTestEvent(
 		if len(completion.ProviderItems) == 0 {
 			completion.ProviderItems = []llm.ResponseItem{{
 				Type:   llm.ResponseItemTypeFunctionCallOutput,
-				CallID: textutil.Value(completion.CallID),
+				CallID: (*string)(textutil.Value(completion.CallID)),
 				Name:   textutil.Value(completion.Name),
 				Output: completion.Output,
 			}}

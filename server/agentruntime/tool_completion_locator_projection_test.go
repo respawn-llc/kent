@@ -14,7 +14,7 @@ import (
 
 func TestToolCompletionLocatorOwnerSurvivesRoleToolMaterializationAndReopen(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	events := make([]Event, 0, 16)
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
 		Model:   "gpt-6-sol",
@@ -43,7 +43,7 @@ func TestToolCompletionLocatorOwnerSurvivesRoleToolMaterializationAndReopen(t *t
 			facts := TranscriptCommittedRowFactsFromEvent(event)
 			for _, fact := range facts {
 				if fact.Tool != nil && fact.Tool.ToolCallID == result.CallID {
-					liveLocators[result.CallID] = fact.Locator
+					liveLocators[string(result.CallID)] = fact.Locator
 				}
 			}
 		}
@@ -63,12 +63,12 @@ func TestToolCompletionLocatorOwnerSurvivesRoleToolMaterializationAndReopen(t *t
 	for _, event := range events {
 		for _, fact := range TranscriptCommittedRowFactsFromEvent(event) {
 			if fact.Tool != nil {
-				liveToolRows[fact.Tool.ToolCallID]++
+				liveToolRows[string(fact.Tool.ToolCallID)]++
 			}
 		}
 	}
 	for _, result := range results {
-		if got, want := liveToolRows[result.CallID], 1; got != want {
+		if got, want := liveToolRows[string(result.CallID)], 1; got != want {
 			t.Fatalf("live tool row count for %s = %d, want %d", result.CallID, got, want)
 		}
 	}
@@ -92,7 +92,7 @@ func TestToolCompletionLocatorOwnerSurvivesRoleToolMaterializationAndReopen(t *t
 	if err := engine.Close(); err != nil {
 		t.Fatalf("close engine: %v", err)
 	}
-	reopened := mustNewTestEngine(t, mustOpenTestSession(t, store.Dir()), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+	reopened := mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	reopenedFacts := TranscriptCommittedRowFactsFromSnapshot(mustEngineNewestSegmentPage(t, reopened).Snapshot)
 	assertToolFactsFollowLocatorOrder(t, reopenedFacts, "reopened page")
 	assertToolFactsFollowLocatorOrder(t, mustNewestTranscriptFacts(t, reopened), "reopened hydration")
@@ -109,7 +109,7 @@ func TestQuestionAnswererSurvivesV1HydrationAndTranscriptPages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	var events []Event
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
 		Model:   "gpt-6-sol",
@@ -164,7 +164,7 @@ func TestQuestionAnswererSurvivesV1HydrationAndTranscriptPages(t *testing.T) {
 	if err := engine.Close(); err != nil {
 		t.Fatalf("close engine: %v", err)
 	}
-	reopened := mustNewTestEngine(t, mustOpenTestSession(t, store.Dir()), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+	reopened := mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	assertQuestionAnswererToolFact(
 		t,
 		findToolFact(t, TranscriptCommittedRowFactsFromSnapshot(mustEngineNewestSegmentPage(t, reopened).Snapshot), callID),
@@ -208,7 +208,7 @@ func assertToolFactsFollowLocatorOrder(t *testing.T, facts []TranscriptCommitted
 func findToolFact(t *testing.T, facts []TranscriptCommittedRowFact, callID string) TranscriptCommittedRowFact {
 	t.Helper()
 	for _, fact := range facts {
-		if fact.Tool != nil && fact.Tool.ToolCallID == callID {
+		if fact.Tool != nil && fact.Tool.ToolCallID == runtimeids.ToolCallID(callID) {
 			return fact
 		}
 	}

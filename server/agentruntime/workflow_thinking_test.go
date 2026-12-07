@@ -15,7 +15,7 @@ import (
 )
 
 func TestWorkflowAssignmentAppliesThinkingInItsRuntimeFIFOPosition(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewExecTestEngine(t, store, &fakeClient{}, Config{
 		Model:                   "workflow-thinking-model",
 		ThinkingLevel:           "medium",
@@ -64,7 +64,7 @@ func TestWorkflowAssignmentAppliesThinkingInItsRuntimeFIFOPosition(t *testing.T)
 }
 
 func TestWorkflowAssignmentResumeWaitsBehindEarlierRuntimeMutation(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewExecTestEngine(t, store, &fakeClient{}, Config{
 		Model: "workflow-assignment-order-model",
 	})
@@ -112,7 +112,7 @@ func TestWorkflowAssignmentResumeWaitsBehindEarlierRuntimeMutation(t *testing.T)
 }
 
 func TestWorkflowAssignmentClearsThinkingOverride(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewExecTestEngine(t, store, &fakeClient{}, Config{
 		Model: "workflow-thinking-model", ThinkingLevel: "high",
 	})
@@ -144,7 +144,7 @@ func TestDormantWorkflowAssignmentPersistsThinkingMutation(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, mutation := range []workflow.ThinkingMutation{workflow.SetThinking(value), workflow.ClearThinking()} {
-		store := mustCreateTestSession(t)
+		store := mustCreateFileTestSession(t)
 		if err := store.SetThinkingOverride(textutil.Value("low")); err != nil {
 			t.Fatal(err)
 		}
@@ -164,7 +164,7 @@ func TestDormantWorkflowAssignmentPersistsThinkingMutation(t *testing.T) {
 		if _, err := steer.Wait(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		settings := mustOpenTestSession(t, store.Dir()).Meta().ChatSettings
+		settings := mustOpenFileTestSession(t, store.Dir()).Meta().ChatSettings
 		if mutation.Kind() == workflow.ThinkingMutationClear {
 			if settings != nil && settings.Thinking != nil {
 				t.Fatal("dormant assignment did not clear the persisted override")
@@ -187,7 +187,7 @@ func TestDormantWorkflowAssignmentResumeUsesPersistedAssignmentIdentity(t *testi
 		{name: "exact assignment", seedIdentity: textutil.Value("run-current"), wantRecordAdd: 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			if test.seedIdentity != nil {
 				if _, _, err := appendTestEvent(t, store, "seed", llm.Message{
 					Role:        llm.RoleDeveloper,
@@ -265,7 +265,7 @@ func TestWorkflowThinkingSetterAcceptsStandardMaxAndCustomValues(t *testing.T) {
 	t.Parallel()
 	for _, value := range []string{"high", "max", "provider-custom"} {
 		t.Run(value, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			engine := mustNewExecTestEngine(t, store, &fakeClient{}, Config{
 				Model: "workflow-thinking-model",
 			})
@@ -284,7 +284,7 @@ func TestWorkflowThinkingSetterAcceptsStandardMaxAndCustomValues(t *testing.T) {
 }
 
 func TestRestoringWorkflowAssignmentKeepsDesiredThinking(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewExecTestEngine(t, store, &fakeClient{}, Config{ThinkingLevel: "medium"})
 	if err := engine.SetThinkingLevel(t.Context(), "medium"); err != nil {
 		t.Fatal(err)
@@ -310,7 +310,7 @@ func TestRestoringWorkflowAssignmentKeepsDesiredThinking(t *testing.T) {
 
 func TestWorkflowThinkingProviderRejectionPropagates(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &providerContractFailClient{}
 	engine := mustNewExecTestEngine(t, store, client, Config{
 		Model: "workflow-thinking-model",
@@ -329,7 +329,7 @@ func TestWorkflowThinkingProviderRejectionPropagates(t *testing.T) {
 
 func TestWorkflowThinkingSetterPreservesCacheAndContractBoundaries(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSessionAt(t, t.TempDir(), sessiontest.NewPersistence().Options()...)
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), sessiontest.NewPersistence().Options()...)
 	engine := mustNewExecTestEngine(t, store, &fakeClient{
 		responses: []llm.Response{{
 			Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("done")},
@@ -357,7 +357,7 @@ func TestWorkflowThinkingSetterPreservesCacheAndContractBoundaries(t *testing.T)
 
 func TestWorkflowThinkingClearPreservesCacheAndContractBoundaries(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSessionAt(t, t.TempDir(), sessiontest.NewPersistence().Options()...)
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), sessiontest.NewPersistence().Options()...)
 	engine := mustNewExecTestEngine(t, store, &fakeClient{
 		responses: []llm.Response{{
 			Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("done")},

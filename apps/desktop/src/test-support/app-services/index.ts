@@ -22,7 +22,7 @@ import { MotionConfig } from "motion/react";
 import { createElement, useMemo, type ReactNode } from "react";
 import { I18nextProvider } from "react-i18next";
 
-import { ApiClient, protocolVersion } from "@/api/composition";
+import { ApiClient, protocolVersion, type RpcTransport } from "@/api/composition";
 import {
   AppServicesProvider,
   createAppLogger,
@@ -37,7 +37,7 @@ import {
 } from "@/app-facade";
 import { appI18n, initializeI18n } from "@/i18n";
 import { SpeechRecoveryProvider } from "@/shared/speech-input";
-import { FakeRpcTransport, type FakeRoute } from "../api";
+import { FakeRpcTransport, unexpectedProjectOverflow, type FakeRoute } from "../api";
 
 void initializeI18n();
 
@@ -53,6 +53,10 @@ export type TestLogger = AppObservationLogger &
   }>;
 
 export const clientProtocolVersion = protocolVersion;
+
+export function createTestApiClient(transport: RpcTransport) {
+  return new ApiClient(transport, unexpectedProjectOverflow);
+}
 
 export type TestAppServices = Omit<AppServices, "logger"> &
   Readonly<{
@@ -199,10 +203,7 @@ export const startupRoutes: readonly FakeRoute[] = [
         value: {
           readiness: {
             ready: true,
-            serverId: "server-1",
-            serverVersion: "1.3.0",
             protocolVersion,
-            endpoint: "ws://127.0.0.1:53082/rpc",
             subagentRoles: [{ name: "default" }, { name: "fast" }, { name: "coder" }, { name: "reviewer" }],
             causes: [],
           },
@@ -217,7 +218,6 @@ export const startupRoutes: readonly FakeRoute[] = [
         case: "success",
         value: {
           projects: [],
-          generatedAt: { seconds: 1n, nanos: 0 },
         },
       },
     }),
@@ -227,9 +227,7 @@ export const startupRoutes: readonly FakeRoute[] = [
     result: create(AttentionReadService.method.list.output, {
       outcome: {
         case: "success",
-        value: {
-          generatedAt: { seconds: 0n, nanos: 1_000_000 },
-        },
+        value: {},
       },
     }),
   },

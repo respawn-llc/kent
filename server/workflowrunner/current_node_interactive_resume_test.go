@@ -53,7 +53,7 @@ func TestTaskResumeReusesSessionRunningAfterInteractiveSend(t *testing.T) {
 				t.Cleanup(initialResponse.Unblock)
 				t.Cleanup(interactiveResponse.Unblock)
 				f.starter.cfg.Settings.CompactionMode = config.CompactionModeNone
-				writeCurrentNodeConfig(t, f.starter.cfg)
+				f.changeConfig(t, f.starter.cfg)
 				task := f.createTask(t, createCurrentNodeAgentWorkflow(t, f.store))
 				currentNode := f.startTask(t, task)
 				waitForInteractiveResumeResponse(t, initialResponse)
@@ -213,7 +213,7 @@ func testTaskResumeContinuesSiblingAfterSelectedInteractiveSend(t *testing.T, un
 		t.Cleanup(barrier.Unblock)
 	}
 	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNone
-	writeCurrentNodeConfig(t, f.starter.cfg)
+	f.changeConfig(t, f.starter.cfg)
 	workflowID, branchNodes := createCurrentNodeDirectStartFanoutWorkflow(t, f.store)
 	workflowfixture.SaveStoreGraph(t, t.Context(), f.store, workflowID, func(_ workflow.Definition, request *workflowstore.WorkflowGraphSaveRequest) {
 		for i := range request.Nodes {
@@ -283,22 +283,6 @@ func testTaskResumeContinuesSiblingAfterSelectedInteractiveSend(t *testing.T, un
 	}
 	if unavailableRunning {
 		delete(f.roles, "coder")
-	}
-	if unavailableSibling {
-		if _, err := f.controller.ResumeTask(t.Context(), task.ID, nil); err == nil {
-			t.Fatal("Task Resume accepted the unavailable sibling role")
-		}
-		current, active := f.authority.SessionExecution(*selected.SessionID)
-		if !active || current.Scope().ID() != selectedExecution.Scope().ID() {
-			t.Fatal("sibling validation failure replaced the selected execution")
-		}
-		if _, active := f.authority.SessionExecution(*sibling.SessionID); active {
-			t.Fatal("unavailable sibling started")
-		}
-		if err := f.controller.Interrupt(t.Context(), workflowexecution.InterruptSelector{TaskID: task.ID}); err != nil {
-			t.Fatal(err)
-		}
-		return
 	}
 	if _, err := f.controller.ResumeTask(t.Context(), task.ID, nil); err != nil {
 		t.Fatalf("Resume remaining sibling: %v", err)

@@ -10,17 +10,26 @@ import (
 	"testing"
 
 	"core/internal/testharness/testsetup"
+	"core/server/operation"
 	"core/server/workflow"
 	"core/server/workflowstore"
 	"core/server/worktreeservice"
 	"core/shared/serverapi"
 )
 
-func prepareMissingWorktreeCompletion(t *testing.T, f *currentNodeRunnerFixture, task workflowstore.TaskRecord) (workflowstore.ExecutionTargetCandidate, *worktree.Service) {
+func prepareMissingWorktreeCompletion(t *testing.T, f *currentNodeRunnerFixture, task workflowstore.TaskRecord, emulator *testsetup.GitEmulator) (workflowstore.ExecutionTargetCandidate, *worktree.Service) {
 	t.Helper()
-	testsetup.InitializeGitRepository(t, f.workspace)
 	git := worktree.NewGitInspector(nil)
+	if emulator == nil {
+		testsetup.InitializeGitRepository(t, f.workspace)
+	} else {
+		emulator.RegisterRepository(t, f.workspace)
+		git = worktree.NewGitInspector(emulator)
+	}
+	operations := operation.NewOperationOwner()
+	t.Cleanup(func() { _ = operations.Close() })
 	service := worktree.NewService(f.metadata, git, f.authority, f.runtimes, nil, worktree.ServiceOptions{
+		Operations:                    operations,
 		BaseDir:                       f.cfg.Settings.Worktrees.BaseDir,
 		RuntimeActivitySnapshotReader: f.runtimes,
 	})
@@ -82,15 +91,17 @@ func removeCompletionWorktree(ctx context.Context, source, root string) error {
 }
 
 func TestCurrentNodeCompletionToDoneWithMissingWorktree(t *testing.T) {
+	git := testsetup.NewGitEmulator()
 	step := ScriptedFinalAnswer(`{"commentary":"completed source work"}`)
 	var f *currentNodeRunnerFixture
 	var candidate workflowstore.ExecutionTargetCandidate
 	step.BeforeResponse = func(ctx context.Context) error {
-		return removeCompletionWorktree(ctx, f.workspace, candidate.Root.Managed.Root)
+		_, err := git.Output(ctx, f.workspace, "worktree", "remove", "--force", candidate.Root.Managed.Root)
+		return err
 	}
-	f = newCurrentNodeRunnerFixture(t, step)
+	f = newMemoryCurrentNodeRunnerFixture(t, step)
 	task := f.createTask(t, createCurrentNodeAgentWorkflow(t, f.store))
-	candidate, _ = prepareMissingWorktreeCompletion(t, f, task)
+	candidate, _ = prepareMissingWorktreeCompletion(t, f, task, git)
 	startManagedCompletionTask(t, f, task, candidate)
 	f.waitForCurrentNode(t, task.ID, func(nodes []workflow.CurrentNode) bool {
 		if len(nodes) == 1 && nodes[0].Scheduling != nil && nodes[0].Scheduling.State == workflow.CurrentNodeSchedulingInterrupted {
@@ -131,7 +142,7 @@ func TestCurrentNodeCompletionRestoresExecutableSuccessorWorktree(t *testing.T) 
 			id := createCurrentNodeTwoStepWorkflow(t, f.store, "Restored Worktree", workflow.ContextModeNewSession,
 				currentNodeWorkflowStep{kind: workflow.NodeKindAgent, role: "coder", prompt: "Do work."}, successor)
 			task := f.createTask(t, id)
-			candidate, _ = prepareMissingWorktreeCompletion(t, f, task)
+			candidate, _ = prepareMissingWorktreeCompletion(t, f, task, nil)
 			startManagedCompletionTask(t, f, task, candidate)
 			f.waitForCurrentNode(t, task.ID, func(nodes []workflow.CurrentNode) bool {
 				if len(nodes) == 1 && nodes[0].Scheduling != nil && nodes[0].Scheduling.Interruption != nil {
@@ -154,21 +165,19 @@ func TestCurrentNodeCompletionRestoresExecutableSuccessorWorktree(t *testing.T) 
 func TestCurrentNodeCompletionKeepsSourceWhenTargetRootPreparationFails(t *testing.T) {
 	for _, kind := range []workflow.NodeKind{workflow.NodeKindAgent, workflow.NodeKindScript} {
 		t.Run(string(kind), func(t *testing.T) {
+			git := testsetup.NewGitEmulator()
 			step := ScriptedFinalAnswer(`{"commentary":"completed source work"}`)
 			var f *currentNodeRunnerFixture
 			var candidate workflowstore.ExecutionTargetCandidate
 			var branch string
 			step.BeforeResponse = func(ctx context.Context) error {
-				if err := removeCompletionWorktree(ctx, f.workspace, candidate.Root.Managed.Root); err != nil {
+				if _, err := git.Output(ctx, f.workspace, "worktree", "remove", "--force", candidate.Root.Managed.Root); err != nil {
 					return err
 				}
-				output, err := exec.CommandContext(ctx, "git", "-C", f.workspace, "branch", "-D", branch).CombinedOutput()
-				if err != nil {
-					return fmt.Errorf("delete disposable branch: %w: %s", err, output)
-				}
-				return nil
+				_, err := git.Output(ctx, f.workspace, "branch", "-D", branch)
+				return err
 			}
-			f = newCurrentNodeRunnerFixture(t, step)
+			f = newMemoryCurrentNodeRunnerFixture(t, step)
 			successor := currentNodeWorkflowStep{kind: kind}
 			marker := filepath.Join(t.TempDir(), "executed")
 			if kind == workflow.NodeKindAgent {
@@ -184,7 +193,7 @@ func TestCurrentNodeCompletionKeepsSourceWhenTargetRootPreparationFails(t *testi
 				currentNodeWorkflowStep{kind: workflow.NodeKindAgent, role: "coder", prompt: "Do the work."}, successor)
 			task := f.createTask(t, workflowID)
 			branch = task.ShortID
-			candidate, _ = prepareMissingWorktreeCompletion(t, f, task)
+			candidate, _ = prepareMissingWorktreeCompletion(t, f, task, git)
 			source := startManagedCompletionTask(t, f, task, candidate)
 			nodes := f.waitForCurrentNode(t, task.ID, func(nodes []workflow.CurrentNode) bool {
 				return len(nodes) == 1 && nodes[0].Scheduling != nil &&

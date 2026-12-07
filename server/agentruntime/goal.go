@@ -20,6 +20,7 @@ const goalObjectivePreviewMaxRunes = 120
 const goalLoopBusyRetryDelay = 50 * time.Millisecond
 
 var ErrGoalRequiresAskQuestion = errors.New("active goal requires ask_question tool visibility; start with ask_question available or pause/clear the goal")
+var ErrGoalRequiresWorkflowExecution = errors.New("goal cannot start ordinary execution while its workflow activation is retained; resume the workflow task first")
 var errGoalLoopInactive = errors.New("goal loop inactive")
 var ErrAgentGoalStepInactive = errors.New("agent goal command originating step is no longer active")
 
@@ -96,13 +97,6 @@ func (e *Engine) GoalMutationAvailability() *session.GoalAvailability {
 	return e.store.GoalMutationAvailability()
 }
 
-func (e *Engine) GoalLoopSuspended() bool {
-	if e == nil {
-		return false
-	}
-	return e.goalLoopState().Suspended() && e.goalActive()
-}
-
 func (e *Engine) GoalLoopRunning() bool {
 	return e != nil && e.goalLoopState().Running()
 }
@@ -169,17 +163,9 @@ func (e *Engine) setGoalRaw(objective string, actor session.GoalActor, startLoop
 		return result, err
 	}
 	metadataErr := err
-	msg, noticeBuildErr := goalNoticeMessage(GoalNoticeSet, &goal)
-	if noticeBuildErr != nil {
-		if !startLoop {
-			return result, errors.Join(metadataErr, noticeBuildErr)
-		}
-		return result, errors.Join(metadataErr, noticeBuildErr, e.startGoalLoop(false))
-	}
 	noticeAccepted, noticeErr := e.enqueueGoalNotice(
-		msg,
+		GoalNoticeSet,
 		goalStatusUpdateFromState(goal, &availability),
-		&objective,
 	)
 	if !startLoop {
 		return result, errors.Join(metadataErr, noticeErr)
@@ -220,7 +206,7 @@ func (e *Engine) setGoalStatusRaw(status session.GoalStatus, actor session.GoalA
 		return GoalCommandResult{}, err
 	}
 	if current := e.Goal(); current != nil && current.Status == status {
-		if status != session.GoalStatusActive || e.GoalLoopContinuationEnforced() {
+		if status != session.GoalStatusActive || e.GoalLoopContinuationEnforced() || e.CurrentNodeExecutionConfigured() {
 			result := goalCommandResult(GoalCommandNoop, *current, false, session.CommitReceipt{}, session.CommitReceipt{})
 			result.Availability = &availability
 			return result, nil
@@ -241,14 +227,9 @@ func (e *Engine) setGoalStatusRaw(status session.GoalStatus, actor session.GoalA
 	if err != nil || !transitioned || !metadataReceipt.Committed {
 		return result, err
 	}
-	msg, err := goalNoticeMessage(GoalNoticeStatus, &goal)
-	if err != nil {
-		return result, err
-	}
 	noticeAccepted, noticeErr := e.enqueueGoalNotice(
-		msg,
+		GoalNoticeStatus,
 		goalStatusUpdateFromState(goal, &availability),
-		nil,
 	)
 	if !startLoop || status != session.GoalStatusActive {
 		return result, noticeErr
@@ -320,29 +301,45 @@ func (e *Engine) clearGoalRaw(actor session.GoalActor) (GoalCommandResult, error
 	if !metadataReceipt.Committed || err != nil {
 		return result, err
 	}
-	msg, err := goalNoticeMessage(GoalNoticeClear, nil)
-	if err != nil {
-		return result, err
-	}
-	_, noticeErr := e.enqueueGoalNotice(msg, goalStatusClearUpdate(&availability), nil)
+	_, noticeErr := e.enqueueGoalNotice(GoalNoticeClear, goalStatusClearUpdate(&availability))
 	return result, noticeErr
 }
 
 // Goal metadata is committed before admission here. Only model-visible feedback
 // waits for the Engine Intent Queue's next Step Boundary.
 func (e *Engine) enqueueGoalNotice(
-	message llm.Message,
+	kind GoalNoticeKind,
 	update GoalStatusUpdate,
-	namingTask *string,
 ) (bool, error) {
-	_, accepted := trySubmitEngineRuntimeOperation(e, func(context.Context) (struct{}, error) {
-		if namingTask != nil {
+	var goal *session.GoalState
+	if !update.Cleared {
+		goal = &update.State
+	}
+	message, err := goalNoticeMessage(kind, goal)
+	if err != nil {
+		return false, err
+	}
+	_, accepted := trySubmitEngineRuntimeOperation(e, func(ctx context.Context) (struct{}, error) {
+		if kind == GoalNoticeSet {
 			e.outputMutationMu.Lock()
-			e.captureSessionNamingRaw(*namingTask)
+			e.captureSessionNamingRaw(update.State.Objective)
 			e.outputMutationMu.Unlock()
 		}
 		message = normalizeMessageForTranscript(message, e.transcriptWorkingDir())
-		_, err := e.steerGoalNoticeAndStatusRaw(sessionSteeringProvenance(), message, update)
+		var err error
+		if _, fresh := e.generationContextSnapshot().(freshGenerationContext); fresh && kind == GoalNoticeSet && !e.workflowPromptActive() {
+			err = e.initializeFreshMetaContext(ctx, func(result metaContextBuildResult) (session.CommitReceipt, error) {
+				result.ActiveGoalContinuation = []llm.Message{message}
+				result.sessionMode = metaContextSessionModeGoal
+				receipt, contextErr := e.steerSessionMetaContextBuildResult(result)
+				if !receipt.Committed {
+					return receipt, contextErr
+				}
+				return receipt, errors.Join(contextErr, e.steerOrdered(sessionSteeringProvenance(), steerGoalStatusUpdateIntent(update)))
+			})
+		} else {
+			_, err = e.steerGoalNoticeAndStatusRaw(sessionSteeringProvenance(), message, update)
+		}
 		if err != nil {
 			e.surfaceRunErrorRaw(err)
 		}
@@ -387,12 +384,7 @@ func (e *Engine) cascadeCompleteActiveGoalOnWorkflowCompletion(stepID string) {
 	if !transitioned {
 		return
 	}
-	msg, err := goalNoticeMessage(GoalNoticeStatus, &completed)
-	if err != nil {
-		reportErr(err)
-		return
-	}
-	if _, err := e.enqueueGoalNotice(msg, goalStatusUpdateFromState(completed, &availability), nil); err != nil {
+	if _, err := e.enqueueGoalNotice(GoalNoticeStatus, goalStatusUpdateFromState(completed, &availability)); err != nil {
 		reportErr(err)
 	}
 }
@@ -418,41 +410,6 @@ func (e *Engine) steerGoalNoticeAndStatusRaw(
 }
 
 func (e *Engine) StartGoalLoop() error {
-	return e.startGoalLoop(true)
-}
-
-func (e *Engine) deferGoalLoopStart() {
-	if e == nil {
-		return
-	}
-	e.pendingGoalLoopStartMu.Lock()
-	e.pendingGoalLoopStart = true
-	e.pendingGoalLoopStartMu.Unlock()
-}
-
-func (e *Engine) resumeSuspendedGoalAfterSuccessfulUserTurn() {
-	if e == nil || !e.goalActive() {
-		return
-	}
-	state := e.goalLoopState()
-	if !state.Suspended() {
-		return
-	}
-	state.Resume()
-	e.deferGoalLoopStart()
-}
-
-func (e *Engine) startPendingGoalLoop() error {
-	if e == nil {
-		return nil
-	}
-	e.pendingGoalLoopStartMu.Lock()
-	pending := e.pendingGoalLoopStart
-	e.pendingGoalLoopStart = false
-	e.pendingGoalLoopStartMu.Unlock()
-	if !pending {
-		return nil
-	}
 	return e.startGoalLoop(true)
 }
 
@@ -681,14 +638,14 @@ func (e *Engine) shouldContinueGoalLoop(ctx context.Context) bool {
 	if ctx != nil && ctx.Err() != nil {
 		return false
 	}
-	return !e.goalLoopState().Suspended() && e.goalActive()
+	return e.goalLoopState().CanContinue() && e.goalActive()
 }
 
 func (e *Engine) shouldHoldLiveRunForGoalLoopContinuation(snapshot *RunSnapshot, status RunStatus) bool {
-	if e == nil || snapshot == nil || !snapshot.GoalLoop || status != RunStatusCompleted {
+	if e == nil || snapshot == nil || status != RunStatusCompleted {
 		return false
 	}
-	return e.goalLoopState().ContinuationEnforced() && e.shouldContinueGoalLoop(context.Background())
+	return (snapshot.GoalLoop || snapshot.ActiveKind == ActiveKindUserTurn) && e.GoalLoopContinuationEnforced()
 }
 
 func (e *Engine) goalActive() bool {
@@ -709,6 +666,17 @@ func (e *Engine) goalLoopState() *goalLoopState {
 }
 
 func (e *Engine) RequireGoalLoopStartAllowed() error {
+	state := e.currentNodeExecution
+	state.mu.RLock()
+	retained := state.config != nil && state.owner == nil
+	state.mu.RUnlock()
+	if retained {
+		return ErrGoalRequiresWorkflowExecution
+	}
+	return e.requireGoalAskQuestion()
+}
+
+func (e *Engine) requireGoalAskQuestion() error {
 	shape, err := e.lockedRequestShape()
 	if err != nil {
 		return err
@@ -726,7 +694,7 @@ func (e *Engine) requireAskQuestionWhenGoalActive() error {
 	if goal == nil || goal.Status != session.GoalStatusActive {
 		return nil
 	}
-	return e.RequireGoalLoopStartAllowed()
+	return e.requireGoalAskQuestion()
 }
 
 func goalSetCompactText(objective string) string {

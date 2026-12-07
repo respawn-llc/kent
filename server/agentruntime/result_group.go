@@ -1,11 +1,10 @@
 package runtime
 
 import (
+	"core/shared/runtimeids"
 	"errors"
 	"fmt"
-	"strings"
 	"sync/atomic"
-	"time"
 
 	"core/server/llm"
 	"core/server/sessionstore"
@@ -14,44 +13,8 @@ import (
 	"core/shared/toolspec"
 )
 
-type ResultGroupFlushReason uint8
-
-const (
-	ResultGroupFlushStepBoundary ResultGroupFlushReason = iota + 1
-	ResultGroupFlushQuestion
-	ResultGroupFlushApproval
-	ResultGroupFlushCompleteNode
-)
-
-func (r ResultGroupFlushReason) String() string {
-	switch r {
-	case ResultGroupFlushStepBoundary:
-		return "step_boundary"
-	case ResultGroupFlushQuestion:
-		return "question"
-	case ResultGroupFlushApproval:
-		return "approval"
-	case ResultGroupFlushCompleteNode:
-		return "complete_node"
-	default:
-		return fmt.Sprintf("unknown(%d)", r)
-	}
-}
-
-type ResultGroupFlushObservation struct {
-	Reason      ResultGroupFlushReason
-	ResultCount int
-	RecordCount int
-	Latency     time.Duration
-	Succeeded   bool
-}
-
-type ResultGroupDurabilityObserver interface {
-	ObserveResultGroupFlush(ResultGroupFlushObservation)
-}
-
 type resultGroupCallIdentity struct {
-	CallID     string
+	CallID     runtimeids.ToolCallID
 	Name       toolspec.ID
 	OutputKind session.ToolOutputKind
 }
@@ -141,9 +104,8 @@ func newResultGroupCollector(roster []resultGroupCallIdentity) (*resultGroupColl
 		return nil, errors.New("result group roster is required")
 	}
 	slots := make([]resultGroupSlot, len(roster))
-	seen := make(map[string]struct{}, len(roster))
+	seen := make(map[runtimeids.ToolCallID]struct{}, len(roster))
 	for ordinal, call := range roster {
-		call.CallID = strings.TrimSpace(call.CallID)
 		if call.CallID == "" {
 			return nil, fmt.Errorf("result group call %d ID is required", ordinal)
 		}
@@ -172,7 +134,7 @@ func newResultGroupCollector(roster []resultGroupCallIdentity) (*resultGroupColl
 }
 
 func (c *resultGroupCollector) report(
-	callID string,
+	callID runtimeids.ToolCallID,
 	unit resultGroupUnit,
 ) (*resultGroupReportOutcome, error) {
 	if c == nil {
@@ -188,7 +150,6 @@ func (c *resultGroupCollector) report(
 	default:
 		return nil, fmt.Errorf("result group collector has invalid state %d", c.state)
 	}
-	callID = strings.TrimSpace(callID)
 	for index := range c.slots {
 		slot := &c.slots[index]
 		if slot.call.CallID != callID {
@@ -219,11 +180,10 @@ func (c *resultGroupCollector) readyPrefix() []resultGroupUnit {
 	return result
 }
 
-func (c *resultGroupCollector) result(callID string) (tools.Result, bool, error) {
+func (c *resultGroupCollector) result(callID runtimeids.ToolCallID) (tools.Result, bool, error) {
 	if c == nil {
 		return tools.Result{}, false, errors.New("result group collector is required")
 	}
-	callID = strings.TrimSpace(callID)
 	for _, slot := range c.slots {
 		if slot.call.CallID != callID {
 			continue
@@ -428,13 +388,9 @@ func resultGroupIdentityFromToolCall(call llm.ToolCall) resultGroupCallIdentity 
 func (e *Engine) flushResultGroup(
 	stepID string,
 	collector *resultGroupCollector,
-	reason ResultGroupFlushReason,
 ) error {
 	if collector == nil {
 		return errors.New("result group collector is required")
-	}
-	if err := validateResultGroupFlushReason(reason); err != nil {
-		return err
 	}
 	if fatal := collector.fatalSnapshot(); fatal != nil {
 		return fatal
@@ -448,20 +404,10 @@ func (e *Engine) flushResultGroup(
 		collector.abort(resultGroupFatal{Committed: false, Cause: err})
 		return collector.fatalSnapshot()
 	}
-	started := time.Now()
 	records, receipt, appendErr := e.eventLog.AppendRecordsAtomic(
 		textutil.OptionalExactString(stepID),
 		plan.payloads,
 	)
-	if e.cfg.DurabilityObserver != nil {
-		e.cfg.DurabilityObserver.ObserveResultGroupFlush(ResultGroupFlushObservation{
-			Reason:      reason,
-			ResultCount: len(ready),
-			RecordCount: len(plan.payloads),
-			Latency:     time.Since(started),
-			Succeeded:   appendErr == nil,
-		})
-	}
 	if !receipt.Committed {
 		fatal := resultGroupFatal{Committed: false, Cause: appendErr}
 		if fatal.Cause == nil {
@@ -507,28 +453,12 @@ func (e *Engine) closeResultGroup(
 		return err
 	}
 	if len(collector.readyPrefix()) > 0 {
-		if err := e.flushResultGroup(
-			stepID,
-			collector,
-			ResultGroupFlushStepBoundary,
-		); err != nil {
+		if err := e.flushResultGroup(stepID, collector); err != nil {
 			closeErr := collector.close()
 			return errors.Join(err, closeErr)
 		}
 	}
 	return collector.close()
-}
-
-func validateResultGroupFlushReason(reason ResultGroupFlushReason) error {
-	switch reason {
-	case ResultGroupFlushStepBoundary,
-		ResultGroupFlushQuestion,
-		ResultGroupFlushApproval,
-		ResultGroupFlushCompleteNode:
-		return nil
-	default:
-		return fmt.Errorf("unknown result group flush reason %d", reason)
-	}
 }
 
 func (e *Engine) prepareResultGroupProjection(

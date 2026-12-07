@@ -10,67 +10,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
-	"time"
 
 	"core/shared/rollbacktarget"
 )
-
-type recordingDurabilityObserver struct {
-	appends []EventLogAppendObservation
-	syncs   []EventLogSyncObservation
-}
-
-func (o *recordingDurabilityObserver) ObserveEventLogAppend(observation EventLogAppendObservation) {
-	o.appends = append(o.appends, observation)
-}
-
-func (o *recordingDurabilityObserver) ObserveEventLogSync(observation EventLogSyncObservation) {
-	o.syncs = append(o.syncs, observation)
-}
-
-func TestCurrentEventLogObservesAppendAttemptAndPhysicalSync(t *testing.T) {
-	path := filepath.Join(t.TempDir(), eventsFile)
-	log, err := createCurrentEventLog(path)
-	if err != nil {
-		t.Fatalf("create current event log: %v", err)
-	}
-	observer := &recordingDurabilityObserver{}
-	log.durabilityObserver = observer
-	content := "observed"
-	record, err := NewEventRecord(1, nil, MessageRecord{
-		Role:    MessageRoleAssistant,
-		Content: &content,
-	})
-	if err != nil {
-		t.Fatalf("create event record: %v", err)
-	}
-
-	if _, err := log.appendRecords([]EventRecord{record}); err != nil {
-		t.Fatalf("append current record: %v", err)
-	}
-
-	if len(observer.appends) != 1 {
-		t.Fatalf("append observations = %d, want 1", len(observer.appends))
-	}
-	if observer.appends[0].RecordCount != 1 {
-		t.Fatalf("append record count = %d, want 1", observer.appends[0].RecordCount)
-	}
-	if observer.appends[0].Latency < 0 {
-		t.Fatalf("append latency = %s, want non-negative", observer.appends[0].Latency)
-	}
-	if !observer.appends[0].Succeeded {
-		t.Fatal("append observation did not report success")
-	}
-	if len(observer.syncs) != 1 {
-		t.Fatalf("sync observations = %d, want 1", len(observer.syncs))
-	}
-	if observer.syncs[0].Latency < 0*time.Nanosecond {
-		t.Fatalf("sync latency = %s, want non-negative", observer.syncs[0].Latency)
-	}
-	if !observer.syncs[0].Succeeded {
-		t.Fatal("sync observation did not report success")
-	}
-}
 
 func TestCurrentEventLogCreatesHeaderOnlyLog(t *testing.T) {
 	path := filepath.Join(t.TempDir(), eventsFile)
@@ -99,7 +41,7 @@ func TestCurrentEventLogCreatesHeaderOnlyLog(t *testing.T) {
 		t.Fatalf("header-only log contains event bytes: %q", eventBytes)
 	}
 
-	window, err := log.readSegmentForward(0, 32, nil)
+	window, err := log.windows(32).forward(0, nil)
 	if err != nil {
 		t.Fatalf("read header-only log: %v", err)
 	}
@@ -154,7 +96,7 @@ func TestCurrentEventLogAppendAndReopen(t *testing.T) {
 	if reopened.lastSequence != 2 {
 		t.Fatalf("last sequence = %d, want 2", reopened.lastSequence)
 	}
-	window, err := reopened.readSegmentForward(0, 7, nil)
+	window, err := reopened.windows(7).forward(0, nil)
 	if err != nil {
 		t.Fatalf("read reopened current event log: %v", err)
 	}
@@ -247,7 +189,7 @@ func TestCurrentEventLogToolCompletionProviderPathsSurviveReopen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen current event log: %v", err)
 	}
-	window, err := reopened.readRecentRecords(len(inputs), 1024)
+	window, err := reopened.windows(1024).recent(len(inputs))
 	if err != nil {
 		t.Fatalf("read reopened completions: %v", err)
 	}
@@ -299,7 +241,7 @@ func TestCurrentEventLogHistoryReplacementProviderRawSurvivesReopen(t *testing.T
 	if err != nil {
 		t.Fatalf("reopen current event log: %v", err)
 	}
-	window, err := reopened.readRecentRecords(1, 1024)
+	window, err := reopened.windows(1024).recent(1)
 	if err != nil {
 		t.Fatalf("read reopened history replacement: %v", err)
 	}
@@ -509,7 +451,7 @@ func TestCurrentEventLogPreservesValidFinalRecordWithoutNewline(t *testing.T) {
 	if _, err := opened.appendRecords([]EventRecord{next}); err != nil {
 		t.Fatalf("append after valid unterminated record: %v", err)
 	}
-	window, err := opened.readSegmentForward(0, 5, nil)
+	window, err := opened.windows(5).forward(0, nil)
 	if err != nil {
 		t.Fatalf("read records after separator repair: %v", err)
 	}
@@ -540,7 +482,7 @@ func TestCurrentEventLogPaginatesWithPhysicalHeaderInvisibleCursors(t *testing.T
 		return mustEventRecordKind(record) == EventKindHistoryReplace
 	}
 
-	newest, err := log.readNewestSegmentBackward(5, matchReplacement)
+	newest, err := log.windows(5).newest(matchReplacement)
 	if err != nil {
 		t.Fatalf("read newest current segment: %v", err)
 	}
@@ -549,7 +491,7 @@ func TestCurrentEventLogPaginatesWithPhysicalHeaderInvisibleCursors(t *testing.T
 		t.Fatalf("newest current segment boundaries = %#v", newest)
 	}
 
-	older, err := log.readSegmentBackward(newest.StartOffset, 5, matchReplacement)
+	older, err := log.windows(5).backward(newest.StartOffset, matchReplacement)
 	if err != nil {
 		t.Fatalf("read older current segment: %v", err)
 	}
@@ -558,7 +500,7 @@ func TestCurrentEventLogPaginatesWithPhysicalHeaderInvisibleCursors(t *testing.T
 		t.Fatalf("older current segment boundaries = %#v", older)
 	}
 
-	oldest, err := log.readSegmentBackward(older.StartOffset, 5, matchReplacement)
+	oldest, err := log.windows(5).backward(older.StartOffset, matchReplacement)
 	if err != nil {
 		t.Fatalf("read oldest current segment: %v", err)
 	}
@@ -568,7 +510,7 @@ func TestCurrentEventLogPaginatesWithPhysicalHeaderInvisibleCursors(t *testing.T
 		t.Fatalf("oldest current segment boundaries = %#v", oldest)
 	}
 
-	forward, err := log.readSegmentForward(0, 5, matchReplacement)
+	forward, err := log.windows(5).forward(0, matchReplacement)
 	if err != nil {
 		t.Fatalf("read current segment forward from zero: %v", err)
 	}
@@ -593,13 +535,108 @@ func TestCurrentEventLogForwardReadsOnlyOneRecordPastPage(t *testing.T) {
 	}
 	appendCurrentTestLine(t, path, []byte(`{"seq":3,"kind":"unsupported","payload":{}}`))
 
-	window, err := log.readSegmentForward(0, 1<<20, func(record EventRecord) bool {
+	window, err := log.windows(1<<20).forward(0, func(record EventRecord) bool {
 		return mustEventRecordKind(record) == EventKindHistoryReplace
 	})
 	if err != nil {
 		t.Fatalf("read first current page: %v", err)
 	}
 	assertCurrentRecordSequences(t, window.Records, 1)
+}
+
+func TestCurrentEventLogForwardKeepsCompletePrefixAfterShortRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), eventsFile)
+	log, err := createCurrentEventLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	end, err := log.appendRecords([]EventRecord{
+		currentTestMessageRecord(t, 1, "one"),
+		currentTestMessageRecord(t, 2, "two"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := log.appendRecords([]EventRecord{currentTestMessageRecord(t, 3, "six")}); err != nil {
+		t.Fatal(err)
+	}
+	window, err := log.windows(1<<20).forward(0, func(record EventRecord) bool {
+		if record.Seq() == 2 {
+			if err := os.Truncate(path, end); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return false
+	})
+	if err != nil || !window.ReachedEnd {
+		t.Fatalf("read complete prefix: %+v, %v", window, err)
+	}
+	assertCurrentRecordSequences(t, window.Records, 1, 2)
+}
+
+func TestPersistedViewForwardClampsValidCursorWhenFileShrinksBelowHeader(t *testing.T) {
+	for _, size := range []int64{0, 1} {
+		path := filepath.Join(t.TempDir(), eventsFile)
+		log, err := createCurrentEventLog(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		end, err := log.appendRecords([]EventRecord{currentTestMessageRecord(t, 1, "one")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		snapshot, err := FileRecordStorage().OpenSnapshot(RecordLocation{Dir: filepath.Dir(path), Revision: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		view := PersistedSessionView{eventLog: snapshot}
+		if err := os.Truncate(path, size); err != nil {
+			t.Fatal(err)
+		}
+		for _, start := range []int64{0, end} {
+			window, err := view.ReadSegmentForward(start, nil)
+			if err != nil || len(window.Records) != 0 || window.StartOffset != size ||
+				window.EndOffset != size || window.ReachedStart || !window.ReachedEnd {
+				t.Fatalf("size %d, start %d: want empty window at observed end, got %+v, %v", size, start, window, err)
+			}
+		}
+		if _, err := view.ReadSegmentForward(log.firstEventOffset-1, nil); err == nil {
+			t.Fatal("positive before-header cursor must still fail")
+		}
+	}
+}
+
+func TestCurrentEventLogForwardDistinguishesBoundedUnterminatedRecordFromShortRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), eventsFile)
+	log, err := createCurrentEventLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	end, err := log.appendRecords([]EventRecord{
+		currentTestMessageRecord(t, 1, "one"),
+		currentTestMessageRecord(t, 2, "two"),
+		currentTestMessageRecord(t, 3, "six"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	window, err := log.windows(1<<20).forward(0, func(record EventRecord) bool {
+		if record.Seq() == 2 {
+			if err := os.Truncate(path, end-1); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return false
+	})
+	if err != nil || !window.ReachedEnd {
+		t.Fatalf("read before unexpected tail loss: %+v, %v", window, err)
+	}
+	assertCurrentRecordSequences(t, window.Records, 1, 2)
+	window, err = log.windows(1<<20).forward(0, nil)
+	if err != nil || window.EndOffset != end-1 || !window.ReachedEnd {
+		t.Fatalf("read at actual unterminated boundary: %+v, %v", window, err)
+	}
+	assertCurrentRecordSequences(t, window.Records, 1, 2, 3)
 }
 
 func TestCurrentEventLogBackwardValidatesImmediateNewerRecord(t *testing.T) {
@@ -612,7 +649,7 @@ func TestCurrentEventLogBackwardValidatesImmediateNewerRecord(t *testing.T) {
 	appendCurrentTestRecord(t, path, currentTestMessageRecord(t, 3, "three"))
 	newerOffset := appendCurrentTestRecord(t, path, currentTestMessageRecord(t, 2, "two"))
 
-	if _, err := log.readSegmentBackward(newerOffset, 1, func(record EventRecord) bool {
+	if _, err := log.windows(1).backward(newerOffset, func(record EventRecord) bool {
 		return mustEventRecordKind(record) == EventKindHistoryReplace
 	}); err == nil {
 		t.Fatal("expected backward seam sequence validation error")
@@ -630,7 +667,7 @@ func TestCurrentEventLogBackwardReadsOnlyImmediateNewerRecord(t *testing.T) {
 	newerOffset := appendCurrentTestRecord(t, path, currentTestMessageRecord(t, 3, "three"))
 	appendCurrentTestLine(t, path, []byte(`{"seq":4,"kind":"unsupported","payload":{}}`))
 
-	window, err := log.readSegmentBackward(newerOffset, 1<<20, func(record EventRecord) bool {
+	window, err := log.windows(1<<20).backward(newerOffset, func(record EventRecord) bool {
 		return mustEventRecordKind(record) == EventKindHistoryReplace
 	})
 	if err != nil {
@@ -649,10 +686,10 @@ func TestCurrentEventLogRejectsLocalSequenceRegression(t *testing.T) {
 	appendCurrentTestRecord(t, path, currentTestMessageRecord(t, 3, "three"))
 	appendCurrentTestRecord(t, path, currentTestMessageRecord(t, 2, "two"))
 
-	if _, err := log.readSegmentForward(0, 1, nil); err == nil {
+	if _, err := log.windows(1).forward(0, nil); err == nil {
 		t.Fatal("expected forward local sequence regression error")
 	}
-	if _, err := log.readNewestSegmentBackward(1, nil); err == nil {
+	if _, err := log.windows(1).newest(nil); err == nil {
 		t.Fatal("expected backward local sequence regression error")
 	}
 }
@@ -667,7 +704,7 @@ func TestCurrentEventLogForwardValidatesImmediateBoundaryRecord(t *testing.T) {
 	appendCurrentTestRecord(t, path, currentTestMessageRecord(t, 3, "three"))
 	appendCurrentTestRecord(t, path, currentTestHistoryReplacementRecord(t, 2))
 
-	if _, err := log.readSegmentForward(0, 1, func(record EventRecord) bool {
+	if _, err := log.windows(1).forward(0, func(record EventRecord) bool {
 		return mustEventRecordKind(record) == EventKindHistoryReplace
 	}); err == nil {
 		t.Fatal("expected forward seam sequence validation error")
@@ -689,7 +726,7 @@ func TestCurrentEventLogReadsRecentRecordsWithoutExposingHeader(t *testing.T) {
 		t.Fatalf("append current event records: %v", err)
 	}
 
-	window, err := log.readRecentRecords(3, 1)
+	window, err := log.windows(1).recent(3)
 	if err != nil {
 		t.Fatalf("read recent current event records: %v", err)
 	}
@@ -699,7 +736,7 @@ func TestCurrentEventLogReadsRecentRecordsWithoutExposingHeader(t *testing.T) {
 		t.Fatalf("recent current event window = %#v", window)
 	}
 
-	all, err := log.readRecentRecords(10, 1)
+	all, err := log.windows(1).recent(10)
 	if err != nil {
 		t.Fatalf("read all current event records: %v", err)
 	}
@@ -720,7 +757,7 @@ func TestCurrentEventLogRecentReadInspectsOnlyOneOlderRecord(t *testing.T) {
 	appendCurrentTestRecord(t, path, currentTestMessageRecord(t, 3, "three"))
 	appendCurrentTestRecord(t, path, currentTestMessageRecord(t, 4, "four"))
 
-	window, err := log.readRecentRecords(2, 1)
+	window, err := log.windows(1).recent(2)
 	if err != nil {
 		t.Fatalf("read recent records with malformed second older record: %v", err)
 	}

@@ -34,14 +34,14 @@ func TestUnavailableShellToolsReturnPlaintextToTheModel(t *testing.T) {
 				{Assistant: llm.Message{Role: llm.RoleAssistant}, ToolCalls: []llm.ToolCall{call}},
 				finalTextResponse("done"),
 			}}
-			engine := mustNewTestEngine(t, mustCreateTestSession(t), client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+			engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 			if _, err := engine.SubmitUserMessage(t.Context(), t.Name()); err != nil {
 				t.Fatal(err)
 			}
 			found := false
 			for _, request := range client.calls {
 				for _, item := range request.Items {
-					if item.Type != llm.ResponseItemTypeFunctionCallOutput || item.CallID == nil || *item.CallID != call.ID {
+					if item.Type != llm.ResponseItemTypeFunctionCallOutput || item.CallID == nil || *item.CallID != string(call.ID) {
 						continue
 					}
 					found = true
@@ -62,7 +62,7 @@ func TestUserShellAcceptanceOwnsExecutionAcrossCallerCancellation(t *testing.T) 
 	for _, acceptCommand := range []bool{false, true} {
 		t.Run(strconv.FormatBool(acceptCommand), func(t *testing.T) {
 			handler := &heldRuntimeShell{started: make(chan struct{}), release: make(chan struct{})}
-			engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, newTestToolRegistry(t,
+			engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, newTestToolRegistry(t,
 				tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: handler}),
 				Config{Model: "gpt-6-sol"})
 			release := sync.OnceFunc(func() { close(handler.release) })
@@ -136,7 +136,7 @@ func TestUserShellRealProcessLifecycle(t *testing.T) {
 					t.Error(err)
 				}
 			})
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			handler := shelltool.NewExecCommandToolWithPostprocessor(workdir, 16_000, 200_000, manager, store.Meta().SessionID, postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeBuiltin}))
 			engine := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t,
 				tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: handler}), Config{Model: "gpt-6-sol"})
@@ -194,7 +194,7 @@ func TestUserShellRealProcessLifecycle(t *testing.T) {
 }
 
 func TestUserShellCommandIsUserContextInNextModelRequest(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{finalTextResponse("done")}}
 	command := "printf '<fixture>\\n'"
 	output := "<fixture>\n"
@@ -232,7 +232,7 @@ func TestIdleShellAdmissionExecutesWithoutModelTurn(t *testing.T) {
 	for _, lane := range []runtimeinput.PendingWorkLane{runtimeinput.PendingWorkLaneSteer, runtimeinput.PendingWorkLaneQueue} {
 		t.Run(string(lane), func(t *testing.T) {
 			client := &fakeClient{responses: []llm.Response{finalTextResponse("done")}}
-			engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t, tools.HandlerRegistration{
+			engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t, tools.HandlerRegistration{
 				ID:      toolspec.ToolExecCommand,
 				Handler: fakeTool{name: toolspec.ToolExecCommand, out: mustJSON("shell output")},
 			}), Config{Model: "gpt-6-sol"})
@@ -277,7 +277,7 @@ func TestQueueShellPrefixPrecedesNextModelMessage(t *testing.T) {
 		return nil
 	}
 	commands := make(chan string, 4)
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t, tools.HandlerRegistration{
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t, tools.HandlerRegistration{
 		ID: toolspec.ToolExecCommand, Handler: userShellTestTool{commands: commands},
 	}), Config{Model: "gpt-6-sol"})
 	done := make(chan error, 1)
@@ -336,7 +336,7 @@ func TestBusyShellSteerRunsAtBoundaryAndQueueWaitsForTurn(t *testing.T) {
 		return nil
 	}
 	commands := make(chan string, 4)
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t, tools.HandlerRegistration{
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t, tools.HandlerRegistration{
 		ID: toolspec.ToolExecCommand, Handler: userShellTestTool{commands: commands},
 	}), Config{Model: "gpt-6-sol"})
 	done := make(chan error, 1)
@@ -428,7 +428,7 @@ func TestShellAdmittedDuringBoundaryExecutionIsProcessedBeforePreparation(t *tes
 	defer releaseOnce()
 	commands := make(chan string, 4)
 	client := &fakeClient{responses: []llm.Response{finalTextResponse("done")}}
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t, tools.HandlerRegistration{
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t, tools.HandlerRegistration{
 		ID: toolspec.ToolExecCommand,
 		Handler: userShellTestTool{commands: commands, run: func(ctx context.Context, command string) error {
 			if command == "A" {
@@ -469,7 +469,7 @@ func TestShellAdmittedDuringBoundaryExecutionIsProcessedBeforePreparation(t *tes
 
 func shellPreparationTestEngine(t *testing.T, client *fakeClient, preparation *heldPromptPreparation, commands chan string, config Config) *Engine {
 	t.Helper()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	seed := mustNewTestEngine(t, store, &fakeClient{responses: []llm.Response{finalTextResponse("seed")}}, tools.NewRegistry(), Config{})
 	_, err := seed.SubmitUserMessage(t.Context(), "seed")
 	pendingWorkTestNoError(t, err)
@@ -477,7 +477,7 @@ func shellPreparationTestEngine(t *testing.T, client *fakeClient, preparation *h
 	_, err = store.RefreshLockedMainPromptSnapshot(session.LockedMainPromptSnapshot{})
 	pendingWorkTestNoError(t, err)
 	config.PromptFacingSnapshotReloader = preparation
-	return mustNewTestEngine(t, mustOpenTestSession(t, store.Dir()), client, newTestToolRegistry(t, tools.HandlerRegistration{
+	return mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), client, newTestToolRegistry(t, tools.HandlerRegistration{
 		ID: toolspec.ToolExecCommand, Handler: userShellTestTool{commands: commands},
 	}), config)
 }
@@ -595,7 +595,7 @@ func TestStopRestoresUnstartedShell(t *testing.T) {
 	client := newBlockingThenQueuedClient()
 	restored := make(chan InterruptedHumanInput, 4)
 	commands := make(chan string, 4)
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t, tools.HandlerRegistration{
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t, tools.HandlerRegistration{
 		ID: toolspec.ToolExecCommand, Handler: userShellTestTool{commands: commands},
 	}), Config{OnEvent: func(event Event) {
 		if event.HumanInputInterrupted != nil {
@@ -638,7 +638,7 @@ func TestNonzeroShellResultIsRecordedWithoutReplay(t *testing.T) {
 	manager, err := shelltool.NewManager(t.TempDir(), shelltool.WithMinimumExecToBgTime(time.Hour))
 	pendingWorkTestNoError(t, err)
 	t.Cleanup(func() { pendingWorkTestNoError(t, manager.Close()) })
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	handler := shelltool.NewExecCommandToolWithPostprocessor(workdir, 16_000, 200_000, manager, store.Meta().SessionID,
 		postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeBuiltin}))
 	client := &fakeClient{responses: []llm.Response{finalTextResponse("done")}}
@@ -698,7 +698,7 @@ func (h userShellTestTool) Call(ctx context.Context, call tools.Call) (tools.Res
 }
 
 func TestUserShellCommandSurvivesReopenWithoutBecomingARollbackTarget(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewExecTestEngine(t, store, &fakeClient{}, Config{Model: "gpt-6-sol"})
 	command := "echo fixture"
 	if err := executeTestShell(t.Context(), engine, command); err != nil {
@@ -746,7 +746,7 @@ func TestUserShellCommandSurvivesReopenWithoutBecomingARollbackTarget(t *testing
 }
 
 func TestUserShellCommandLiveDeliveryKeepsOutputCollapsed(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	var delivered []TranscriptCommittedRowFact
 	engine := mustNewExecTestEngine(t, store, &fakeClient{}, Config{
 		Model: "gpt-6-sol",
@@ -782,7 +782,7 @@ func TestUserShellCommandLiveDeliveryKeepsOutputCollapsed(t *testing.T) {
 
 func TestSubmitUserShellCommandPersistsErrorWithoutRegisteredHandler(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{}
 	engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
 

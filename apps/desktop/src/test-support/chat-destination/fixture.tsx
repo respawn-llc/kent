@@ -14,7 +14,11 @@ import {
 import type { ChatSettingsRead, InitialChatSettings } from "@/api";
 import { createTestServices, TestAppProviders, type TestAppServices } from "@/test-support/app-services";
 import { deferred, mainViewRead, target as sessionTarget, transcriptPage } from "@/test-support/chat-runtime";
-import { worktreeBrowserFixtureRoute, sessionSettingsSubscriptionRoute } from "@/test-support/api";
+import {
+  worktreeBrowserFixtureRoute,
+  workspaceWorktreeBrowserFixtureRoute,
+  sessionSettingsSubscriptionRoute,
+} from "@/test-support/api";
 import {
   ChatPromptPresenceProvider,
   SidebarRootContext,
@@ -45,18 +49,14 @@ const baseline: InitialChatSettings = {
 };
 const catalog: Extract<ChatSettingsRead, { kind: "new_chat" }> = {
   kind: "new_chat",
-  initialSettings: baseline,
   catalog: {
+    initialAgentRole: baseline.agentRole,
     choices: [
       {
         agent: {
           role: "default",
           model: "local",
           thinking: "none",
-          tools: [],
-          customSystemPrompt: false,
-          customCapabilities: false,
-          agentCallable: true,
         },
         baseline,
         supervisor: { value: "edits", baseline: "edits", editability: { kind: "editable" } },
@@ -144,7 +144,11 @@ function sessionWithPrompts(
   contextualContent?: ReactNode,
   skipAnimations = true,
 ) {
-  const services = createTestServices([worktreeBrowserFixtureRoute(), sessionSettingsSubscriptionRoute()]);
+  const services = createTestServices([
+    worktreeBrowserFixtureRoute(),
+    workspaceWorktreeBrowserFixtureRoute(),
+    sessionSettingsSubscriptionRoute(),
+  ]);
   const settings = vi.spyOn(services.api.chat, "getSettings").mockResolvedValue(sessionSettingsRead());
   vi.spyOn(services.api.chat, "getDraft").mockResolvedValue({ input: "", protectedInput: null });
   vi.spyOn(services.api.chat, "persistDraft").mockResolvedValue();

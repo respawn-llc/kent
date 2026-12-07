@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"core/internal/testharness/requestfixture"
+	"core/internal/testharness/chatfixture"
 	"core/internal/testharness/testsetup"
 	"core/server/authmanager"
 	"core/server/llm"
@@ -17,15 +17,13 @@ import (
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/runtimeids"
 	"core/shared/runtimeinput"
-	"core/shared/serverapi"
-	"core/shared/textutil"
 )
 
 func TestConnectionReplacementIsHydratedAfterCoreActivation(t *testing.T) {
 	settings := config.DefaultOnboardingSettings()
 	settings.Reviewer.Frequency = "off"
-	cfg := testsetup.ProgrammaticConfig(t, settings)
-	metadataStore := testsetup.OpenStore(t, cfg.PersistenceRoot)
+	cfg := testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow)
+	metadataStore := testsetup.OpenMemoryRecordStore(t, cfg.PersistenceRoot)
 	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
 	if err != nil {
 		t.Fatal(err)
@@ -34,6 +32,7 @@ func TestConnectionReplacementIsHydratedAfterCoreActivation(t *testing.T) {
 	t.Cleanup(model.unblock)
 	app := newCoreTestAppWithOptions(t, cfg, auth.EmptyState(), Options{
 		MetadataStore: metadataStore,
+		ConfigLoaders: testsetup.StaticConfigLoaders(cfg),
 		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			return model, nil
 		}),
@@ -42,13 +41,7 @@ func TestConnectionReplacementIsHydratedAfterCoreActivation(t *testing.T) {
 	if err := store.SetConnectionID("removed"); err != nil {
 		t.Fatal(err)
 	}
-	err = app.SessionRuntimeClient().ActivateSessionRuntime(t.Context(), serverapi.SessionRuntimeActivateRequest{
-		SessionID: requestfixture.SessionID(t, store.Meta().SessionID), SessionRuntimePreparationOptions: serverapi.SessionRuntimePreparationOptions{ActiveSettings: cfg.Settings, Source: cfg.Source,
-			QuestionsEnabled: textutil.Value(true), AutoCompactionEnabled: textutil.Value(true)},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	chatfixture.OpenRuntime(t, app.ChatMutationClient(), app.SessionTranscriptClient(), store.Meta().SessionID)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	subscription, err := app.SessionTranscriptClient().SubscribeSessionTranscript(ctx, &transcriptpb.SubscribeRequest{SessionId: &sharedpb.SessionSelector{Value: &sharedpb.SessionSelector_SessionId{SessionId: store.Meta().SessionID}}})

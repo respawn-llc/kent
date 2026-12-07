@@ -2,8 +2,6 @@ package sessionlaunch
 
 import (
 	"context"
-	"core/server/sessionruntime"
-	configurationpb "core/shared/protoapi/gen/kent/api/configuration"
 	"errors"
 	"fmt"
 	"strings"
@@ -372,7 +370,7 @@ func (s *Service) PlanLaunchSession(ctx context.Context, req PlanRequest) (PlanR
 }
 
 func (s *Service) planExistingSession(ctx context.Context, planner launch.Planner, req PlanRequest, sessionID runtimeids.SessionID) (PlanResult, error) {
-	record, err := session.ResolvePersistedSessionRecord(ctx, planner.PersistedSessions, sessionID.String())
+	record, err := planner.ResolveExistingSession(ctx, sessionID)
 	if err != nil {
 		return PlanResult{}, err
 	}
@@ -382,7 +380,7 @@ func (s *Service) planExistingSession(ctx context.Context, planner launch.Planne
 		plan, warnings, err := planner.PlanPersistedSessionWithPreparedOverrides(ctx, launch.SessionRequest{
 			Mode: req.Mode, Intent: req.Intent,
 			PreparedPromptFacingTarget: prepared.PromptFacingTarget(),
-		}, meta, req.Overrides, prepared, launch.RunPromptOverrideOptions{AgentSelectionPersisted: true})
+		}, record, req.Overrides, prepared, launch.RunPromptOverrideOptions{AgentSelectionPersisted: true})
 		return s.finalizeLaunchPlan(ctx, plan, warnings, req.selectionWarnings, err)
 	}
 	req = ignoreLockedRunSelection(req, meta)
@@ -403,13 +401,14 @@ func (s *Service) planExistingSession(ctx context.Context, planner launch.Planne
 	if err != nil {
 		return PlanResult{}, err
 	}
+	record.Meta = &meta
 	preparedPromptFacingTarget := preparedOverrides.PromptFacingTarget()
 	plan, warnings, err := planner.PlanPersistedSessionWithPreparedOverrides(ctx, launch.SessionRequest{
 		Mode:                                req.Mode,
 		Intent:                              req.Intent,
 		SkipContinuationAgentRoleValidation: roleOverride.Default,
 		PreparedPromptFacingTarget:          preparedPromptFacingTarget,
-	}, meta, req.Overrides, preparedOverrides, launch.RunPromptOverrideOptions{
+	}, record, req.Overrides, preparedOverrides, launch.RunPromptOverrideOptions{
 		AgentSelectionPersisted: agentSelectionResolved,
 	})
 	plan.ActivationAgentSelection = activationAgentSelection
@@ -578,38 +577,13 @@ func sessionPlanSuccessFromResult(result PlanResult) (*sessionlaunchpb.SessionPl
 	if err != nil {
 		return nil, err
 	}
-	enabledToolIDs := make([]configurationpb.ToolID, 0, len(result.Plan.EnabledTools))
-	for _, id := range result.Plan.EnabledTools {
-		generated, err := protoapi.SessionToolIDToProto(id)
-		if err != nil {
-			return nil, err
-		}
-		enabledToolIDs = append(enabledToolIDs, generated)
-	}
 	plan := &sessionlaunchpb.SessionPlan{
-		ConnectionScope: &sessionlaunchpb.ConnectionScope{
-			Selection:       protoapi.ConnectionSelectionToProto(result.Plan.ConnectionScope.Selection),
-			UnavailableRole: result.Plan.ConnectionScope.UnavailableRole,
-		},
-		ShortId:                  protoapi.SessionShortIDToProto(result.Identity.ShortID),
-		SessionId:                result.Plan.Descriptor.SessionID().String(),
-		ActiveSettings:           settings,
-		EnabledToolIds:           enabledToolIDs,
-		SessionName:              textutil.Pointer(result.Plan.SessionName),
-		ModelContractLocked:      result.Plan.ModelContractLocked,
-		QuestionsEnabled:         result.Plan.QuestionsEnabled,
-		AutoCompactionEnabled:    result.Plan.AutoCompactionEnabled,
-		ThinkingOverrideExplicit: result.Plan.ThinkingOverrideExplicit,
-		Source:                   source,
-	}
-	selection, err := sessionruntime.AgentSelectionFromState(result.Plan.ActivationAgentSelection)
-	if err != nil {
-		return nil, err
-	}
-	plan.ActivationAgentSelection = protoapi.SessionRuntimeAgentSelectionToProto(selection)
-	plan.ExplicitToolSelection, err = protoapi.ToolSelectionToProto(result.Plan.ExplicitToolSelection)
-	if err != nil {
-		return nil, err
+		ShortId:             protoapi.SessionShortIDToProto(result.Identity.ShortID),
+		SessionId:           result.Plan.Descriptor.SessionID().String(),
+		ActiveSettings:      settings,
+		SessionName:         textutil.Pointer(result.Plan.SessionName),
+		ModelContractLocked: result.Plan.ModelContractLocked,
+		Source:              source,
 	}
 	if result.Plan.ConfiguredModelName != "" {
 		plan.ConfiguredModelName = &result.Plan.ConfiguredModelName

@@ -11,11 +11,11 @@ import (
 
 func TestMetadataMigrationIgnoresObsoleteSessionJournal(t *testing.T) {
 	cfg := loadMetadataTestConfig(t, t.TempDir(), filepath.Join(t.TempDir(), "persistence"))
-	db, err := openDatabaseAtVersionForTest(t, 101)
-	if err != nil {
+	db := openEmptyMetadataTestDatabase(t)
+	if err := runMigrations(db); err != nil {
 		t.Fatal(err)
 	}
-	store, err := NewStore(cfg.PersistenceRoot, db)
+	store, err := NewStore(cfg.PersistenceRoot, db, session.FileRecordStorage())
 	if err != nil {
 		t.Fatal(err)
 	}

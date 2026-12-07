@@ -121,6 +121,8 @@ type authorityRuntimeOptions struct {
 	submitSessionNaming           func(runtimeids.SessionID, string, runtime.SessionNamingInput)
 	recordUsage                   runtimewire.ConnectionUsageRecorder
 	connectionRotation            *launch.ConnectionRotation
+	configLoaders                 config.Loaders
+	openRunLog                    runlog.OpenSink
 	environment                   func(string) (string, bool)
 	workspaceMembership           runtimewire.WorkspaceMembership
 	projectWorkspaceContextReader runtime.ProjectWorkspaceContextReader
@@ -134,16 +136,13 @@ type authorityRuntimeOptions struct {
 	stepLifecycle                 AgentResourceStepLifecycle
 }
 
-type runtimeStoreAdmission struct {
-	store              *session.Store
-	durabilityObserver *runlog.DurabilityObserver
-}
-
 func newAuthorityRuntimeOptions(options AuthorityOptions) authorityRuntimeOptions {
 	return authorityRuntimeOptions{
 		submitSessionNaming:           options.SubmitSessionNaming,
 		recordUsage:                   options.RecordUsage,
 		connectionRotation:            options.ConnectionRotation,
+		configLoaders:                 options.ConfigLoaders,
+		openRunLog:                    options.OpenRunLog,
 		environment:                   options.Environment,
 		workspaceMembership:           options.WorkspaceMembership,
 		projectWorkspaceContextReader: options.ProjectWorkspaceContextReader,
@@ -158,27 +157,18 @@ func newAuthorityRuntimeOptions(options AuthorityOptions) authorityRuntimeOption
 	}
 }
 
-func (a *Authority) materializeRuntimeStore(descriptor session.SessionDescriptor) (*runtimeStoreAdmission, error) {
+func (a *Authority) materializeRuntimeStore(descriptor session.SessionDescriptor) (*session.Store, error) {
 	if a.options.persistenceRoot == "" {
 		return nil, errors.New("authority persistence root is required")
 	}
-	durabilityObserver := runlog.NewDurabilityObserver()
-	storeOptions := append(
-		append([]session.StoreOption(nil), a.options.storeOptions...),
-		session.WithDurabilityObserver(durabilityObserver),
-	)
-	store, err := session.MaterializeSessionDescriptor(a.options.persistenceRoot, descriptor, storeOptions...)
-	if err != nil {
-		return nil, err
-	}
-	return &runtimeStoreAdmission{store: store, durabilityObserver: durabilityObserver}, nil
+	return session.MaterializeSessionDescriptor(a.options.persistenceRoot, descriptor, a.options.storeOptions...)
 }
 
 func (a *Authority) buildAgentResource(
 	ctx context.Context,
 	descriptor session.SessionDescriptor,
 	plan *AgentRuntimePlan,
-	admittedStore *runtimeStoreAdmission,
+	admittedStore *session.Store,
 ) (*agentResource, error) {
 	sessionID := descriptor.SessionID()
 	if admittedStore == nil {
@@ -188,8 +178,7 @@ func (a *Authority) buildAgentResource(
 			return nil, err
 		}
 	}
-	store := admittedStore.store
-	durabilityObserver := admittedStore.durabilityObserver
+	store := admittedStore
 	if err := store.EnsureDurable(); err != nil {
 		return nil, err
 	}
@@ -250,16 +239,15 @@ func (a *Authority) buildAgentResource(
 		if plan.options.OnLoggingFailure != nil {
 			plan.options.OnLoggingFailure(message)
 		}
-	})
+	}, a.options.openRunLog)
 	if err != nil {
 		cancel()
 		return nil, err
 	}
-	durabilityObserver.Attach(logger)
 	for _, line := range plan.options.StartLogLines {
 		logger.Logf("%s", line)
 	}
-	wiring, err := a.newRuntimeWiringFromPlan(ctx, resource, store, logger, durabilityObserver, *plan)
+	wiring, err := a.newRuntimeWiringFromPlan(ctx, resource, store, logger, *plan)
 	if err != nil {
 		cancel()
 		err = errors.Join(err, logger.Close())
@@ -286,13 +274,13 @@ func (a *Authority) buildAgentResource(
 	return resource, nil
 }
 
-func (a *Authority) newRuntimeWiringFromPlan(ctx context.Context, resource *agentResource, store *session.Store, logger *runlog.RunLogger, durabilityObserver *runlog.DurabilityObserver, plan AgentRuntimePlan) (*runtimewire.RuntimeWiring, error) {
+func (a *Authority) newRuntimeWiringFromPlan(ctx context.Context, resource *agentResource, store *session.Store, logger *runlog.RunLogger, plan AgentRuntimePlan) (*runtimewire.RuntimeWiring, error) {
 	eventLog, err := store.MaterializeEventLog()
 	if err != nil {
 		return nil, err
 	}
 	options := plan.options
-	catalog, err := config.LoadGlobal(config.LoadOptions{ConfigRoot: a.options.persistenceRoot})
+	catalog, err := a.options.configLoaders.LoadGlobal(config.LoadOptions{ConfigRoot: a.options.persistenceRoot})
 	if err != nil {
 		return nil, err
 	}
@@ -305,6 +293,7 @@ func (a *Authority) newRuntimeWiringFromPlan(ctx context.Context, resource *agen
 	wiringOptions := runtimewire.RuntimeWiringOptions{
 		ConnectionScope:    options.ConnectionScope,
 		ConnectionRotation: a.options.connectionRotation,
+		ConfigLoaders:      a.options.configLoaders,
 		SubmitSessionNaming: func(input runtime.SessionNamingInput) {
 			resource.mu.Lock()
 			localTools := resource.localTools
@@ -333,7 +322,6 @@ func (a *Authority) newRuntimeWiringFromPlan(ctx context.Context, resource *agen
 		FilesystemContext:                   options.FilesystemContext,
 		StepLifecycle:                       resource,
 		RuntimeWriteAccepted:                resource.acceptRuntimeWrite,
-		DurabilityObserver:                  durabilityObserver,
 		LifecycleTaskFinished: func() {
 			resource.mu.Lock()
 			resource.signalLocked()

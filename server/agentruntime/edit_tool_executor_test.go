@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"encoding/json"
 	"testing"
 
@@ -14,7 +15,7 @@ import (
 
 func TestExecuteToolCallsCanonicalizesEditAliases(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	var events []Event
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolEdit, Handler: &capturingTool{name: toolspec.ToolEdit}}), Config{
 		Model:        "claude",
@@ -74,7 +75,7 @@ func TestExecuteToolCallsCanonicalizesEditAliases(t *testing.T) {
 
 func TestExecuteToolCallsCanonicalizesHiddenToolAndParameterAliases(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	var events []Event
 	handler := &capturingTool{name: toolspec.ToolExecCommand}
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{
@@ -134,7 +135,7 @@ func TestExecuteToolCallsCanonicalizesHiddenToolAndParameterAliases(t *testing.T
 
 func TestExecuteToolCallsRetainsCanonicalInvalidInputAndSkipsHandler(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	handler := &capturingTool{name: toolspec.ToolAskQuestion}
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{
 		ID:      toolspec.ToolAskQuestion,
@@ -173,7 +174,7 @@ func TestExecuteToolCallsRetainsCanonicalInvalidInputAndSkipsHandler(t *testing.
 
 func TestExecuteToolCallsRetainsCanonicalInvalidExecInputAndSkipsHandler(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	handler := &capturingTool{name: toolspec.ToolExecCommand}
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{
 		ID:      toolspec.ToolExecCommand,
@@ -231,13 +232,13 @@ func TestInvalidAliasedCallsPersistCanonicalHistoryAndProviderContext(t *testing
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			handler := &capturingTool{name: test.id}
 			client := &fakeClient{responses: []llm.Response{
 				{
 					Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("working"), Phase: textutil.Value(llm.MessagePhaseCommentary)},
 					ToolCalls: []llm.ToolCall{{
-						ID:    test.callID,
+						ID:    runtimeids.ToolCallID(test.callID),
 						Name:  test.callName,
 						Input: json.RawMessage(test.input),
 					}},
@@ -262,7 +263,7 @@ func TestInvalidAliasedCallsPersistCanonicalHistoryAndProviderContext(t *testing
 			var continued *llm.ToolCall
 			for _, message := range requestMessages(client.calls[1]) {
 				for index := range message.ToolCalls {
-					if message.ToolCalls[index].ID == test.callID {
+					if message.ToolCalls[index].ID == runtimeids.ToolCallID(test.callID) {
 						call := message.ToolCalls[index]
 						continued = &call
 					}
@@ -286,7 +287,7 @@ func TestInvalidAliasedCallsPersistCanonicalHistoryAndProviderContext(t *testing
 					t.Fatalf("restore persisted message: %v", err)
 				}
 				for index := range restored.ToolCalls {
-					if restored.ToolCalls[index].ID == test.callID {
+					if restored.ToolCalls[index].ID == runtimeids.ToolCallID(test.callID) {
 						call := restored.ToolCalls[index]
 						persisted = &call
 					}
@@ -297,7 +298,7 @@ func TestInvalidAliasedCallsPersistCanonicalHistoryAndProviderContext(t *testing
 			}
 			foundSnapshot := false
 			for _, entry := range eng.ChatSnapshot().Entries {
-				if entry.ToolCallID == test.callID && entry.ToolCall != nil {
+				if entry.ToolCallID == runtimeids.ToolCallID(test.callID) && entry.ToolCall != nil {
 					foundSnapshot = true
 					if entry.ToolCall.ToolName != string(test.id) {
 						t.Fatalf("snapshot tool name = %q, want %s", entry.ToolCall.ToolName, test.id)
@@ -313,7 +314,7 @@ func TestInvalidAliasedCallsPersistCanonicalHistoryAndProviderContext(t *testing
 
 func TestExecuteToolCallsAcceptsCustomEditJSONAndRejectsPlainText(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolEdit, Handler: &capturingTool{name: toolspec.ToolEdit}}), Config{Model: "claude", EnabledTools: []toolspec.ID{toolspec.ToolEdit}})
 
 	jsonStepID := runtimeTestStepID("step-json")

@@ -22,6 +22,7 @@ import (
 	"core/shared/config"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
+	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/worktreecontract"
 )
@@ -73,7 +74,11 @@ func taskWorktreeBranch(entry *worktreepb.TopologyEntry) string {
 func createExistingOutsideManagedWorktree(t *testing.T, env *serviceTestEnv, branch string) (string, GitRevision, string) {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), "legacy")
-	runGit(t, env.workspaceRoot, "worktree", "add", "-b", branch, root, "HEAD")
+	if _, err := env.service.git.Add(env.ctx, env.workspaceRoot, root, CreateSpec{
+		CreateBranch: true, BranchName: branch, BaseRef: "HEAD",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	canonicalRoot, err := config.CanonicalWorkspaceRoot(root)
 	if err != nil {
 		t.Fatalf("CanonicalWorkspaceRoot: %v", err)
@@ -1818,6 +1823,68 @@ func TestDeleteWorktreeAllowsTerminalTaskManagedWorktree(t *testing.T) {
 	}
 }
 
+func TestDeleteTaskWorktreeLeavesUnmanagedBranchUntouched(t *testing.T) {
+	env := newServiceTestEnv(t)
+	task, _ := createTaskWorktreeTestTask(t, env)
+	created, err := materializeInitialTaskWorktree(env.ctx, env.service, InitialTaskWorktreeMaterializationRequest{
+		TaskID:         task.ID,
+		ResolvedTarget: resolveTaskWorktreeTestHEAD(t, env, env.workspaceRoot),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := env.store.GetWorktreeRecordByID(env.ctx, taskWorktreeID(created.Worktree))
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Managed = false
+	if err := env.store.UpsertWorktreeRecord(env.ctx, record); err != nil {
+		t.Fatal(err)
+	}
+	result, err := env.service.DeleteTaskWorktree(env.ctx, DeleteTaskWorktreeRequest{TaskID: string(task.ID)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Deleted || result.BranchCleanup.GetKind() != worktreepb.BranchCleanupOutcomeKind_WORKTREE_BRANCH_CLEANUP_OUTCOME_NOT_APPLICABLE {
+		t.Fatalf("cleanup = %+v, want deleted worktree without branch cleanup", result)
+	}
+	runGit(t, env.workspaceRoot, "show-ref", "--verify", "refs/heads/"+task.ShortID)
+}
+
+func TestDeleteTaskWorktreeRetainsUnmergedBranch(t *testing.T) {
+	env := newServiceTestEnv(t)
+	task, _ := createTaskWorktreeTestTask(t, env)
+	created, err := materializeInitialTaskWorktree(env.ctx, env.service, InitialTaskWorktreeMaterializationRequest{
+		TaskID:         task.ID,
+		ResolvedTarget: resolveTaskWorktreeTestHEAD(t, env, env.workspaceRoot),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, taskWorktreeRoot(created.Worktree), "commit", "--allow-empty", "-m", "unmerged task work")
+	result, err := env.service.DeleteTaskWorktree(env.ctx, DeleteTaskWorktreeRequest{TaskID: string(task.ID)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Deleted || result.BranchCleanup.GetKind() != worktreepb.BranchCleanupOutcomeKind_WORKTREE_BRANCH_CLEANUP_OUTCOME_RETAINED {
+		t.Fatalf("cleanup = %+v, want deleted worktree with retained branch", result)
+	}
+	if result.BranchCleanup.GetBranchName() != task.ShortID || result.BranchCleanup.GetDiagnostic() == "" {
+		t.Fatalf("cleanup lacks branch or Git diagnostic: %+v", result.BranchCleanup)
+	}
+	if _, err := os.Stat(taskWorktreeRoot(created.Worktree)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("worktree still exists: %v", err)
+	}
+	runGit(t, env.workspaceRoot, "show-ref", "--verify", "refs/heads/"+task.ShortID)
+	row, err := env.store.Queries().GetTask(env.ctx, string(task.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.ManagedWorktreeID.Valid {
+		t.Fatalf("managed worktree binding remains: %+v", row.ManagedWorktreeID)
+	}
+}
+
 func TestDeleteTaskWorktreeRemovesManagedWorktreeAndBranch(t *testing.T) {
 	env := newServiceTestEnv(t)
 	task, _ := createTaskWorktreeTestTask(t, env)
@@ -1833,7 +1900,7 @@ func TestDeleteTaskWorktreeRemovesManagedWorktreeAndBranch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DeleteTaskWorktree: %v", err)
 	}
-	if !resp.Deleted || resp.WorktreeID != taskWorktreeID(created.Worktree) || !resp.BranchDeleted {
+	if !resp.Deleted || resp.WorktreeID != taskWorktreeID(created.Worktree) || resp.BranchCleanup.GetKind() != worktreepb.BranchCleanupOutcomeKind_WORKTREE_BRANCH_CLEANUP_OUTCOME_DELETED {
 		t.Fatalf("DeleteTaskWorktree response = %+v, want deleted worktree and branch", resp)
 	}
 	if _, err := os.Stat(taskWorktreeRoot(created.Worktree)); !errors.Is(err, os.ErrNotExist) {
@@ -1966,9 +2033,9 @@ func createTaskWorktreeTestTaskWithSource(t *testing.T, env *serviceTestEnv, sou
 	if err != nil {
 		t.Fatalf("CreateWorkflow: %v", err)
 	}
-	agentID := workflow.NodeID("node-agent-" + created.ID.String())
-	startGroupID := workflow.TransitionGroupID("group-start-" + created.ID.String())
-	doneGroupID := workflow.TransitionGroupID("group-done-" + created.ID.String())
+	agentID := workflow.NodeID(runtimeids.NewGraphEntityID())
+	startGroupID := workflow.TransitionGroupID(runtimeids.NewGraphEntityID())
+	doneGroupID := workflow.TransitionGroupID(runtimeids.NewGraphEntityID())
 	workflowfixture.SaveStoreGraph(t, env.ctx, store, created.ID, func(definition workflow.Definition, request *workflowstore.WorkflowGraphSaveRequest) {
 		startID := taskWorktreeNodeIDByKind(t, definition, workflow.NodeKindStart)
 		doneID := taskWorktreeNodeIDByKind(t, definition, workflow.NodeKindTerminal)
@@ -1981,8 +2048,8 @@ func createTaskWorktreeTestTaskWithSource(t *testing.T, env *serviceTestEnv, sou
 			workflowstore.TransitionGroupRecord{ID: doneGroupID, WorkflowID: created.ID, SourceNodeID: agentID, TransitionID: "done", DisplayName: "Done"},
 		)
 		request.Edges = append(request.Edges,
-			workflowstore.EdgeRecord{ID: workflow.EdgeID("edge-start-" + created.ID.String()), WorkflowID: created.ID, TransitionGroupID: startGroupID, Key: "start", TargetNodeID: agentID, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Do work"},
-			workflowstore.EdgeRecord{ID: workflow.EdgeID("edge-done-" + created.ID.String()), WorkflowID: created.ID, TransitionGroupID: doneGroupID, Key: "done", TargetNodeID: doneID, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession},
+			workflowstore.EdgeRecord{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: created.ID, TransitionGroupID: startGroupID, Key: "start", TargetNodeID: agentID, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession, PromptTemplate: "Do work"},
+			workflowstore.EdgeRecord{ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: created.ID, TransitionGroupID: doneGroupID, Key: "done", TargetNodeID: doneID, AssigneeSelection: workflow.AssigneeSelectionConfigured, ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession},
 		)
 	})
 	if _, err := store.LinkWorkflowWithDefaultPolicy(env.ctx, env.binding.ProjectID, created.ID, workflowstore.WorkflowLinkDefaultAlways); err != nil {

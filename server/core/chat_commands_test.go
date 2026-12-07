@@ -40,7 +40,8 @@ func newChatCommandCore(t *testing.T, clientError error) (*Core, config.App, met
 	if err != nil {
 		t.Fatal(err)
 	}
-	metadataStore := testsetup.OpenStore(t, resolved.Config.PersistenceRoot)
+	metadataStore := testsetup.OpenMemoryRecordStore(t, resolved.Config.PersistenceRoot)
+	resolved.Config.Settings = testsetup.ProviderSettings(resolved.Config.Settings)
 	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), resolved.Config.WorkspaceRoot)
 	if err != nil {
 		t.Fatal(err)
@@ -48,6 +49,7 @@ func newChatCommandCore(t *testing.T, clientError error) (*Core, config.App, met
 	models := make(chan chatCommandModel, 8)
 	app := newCoreTestAppWithOptions(t, resolved.Config, auth.EmptyState(), Options{
 		MetadataStore: metadataStore,
+		ConfigLoaders: testsetup.StaticConfigLoaders(resolved.Config),
 		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(_ context.Context, request runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			if clientError != nil {
 				return nil, clientError
@@ -152,10 +154,16 @@ func newChatCommandTarget(t *testing.T, app *Core, projectID, workspaceID string
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &chatpb.ChatTarget{Target: &chatpb.ChatTarget_NewChat{NewChat: &chatpb.NewChatTarget{
-		ProjectId: projectID, WorkspaceId: workspaceID,
-		InitialSettings: settings.GetNewChat().InitialSettings,
-	}}}
+	catalog := settings.GetNewChat()
+	for _, choice := range catalog.Choices {
+		if choice.Agent.Role == catalog.InitialAgentRole {
+			return &chatpb.ChatTarget{Target: &chatpb.ChatTarget_NewChat{NewChat: &chatpb.NewChatTarget{
+				ProjectId: projectID, WorkspaceId: workspaceID, InitialSettings: choice.Baseline,
+			}}}
+		}
+	}
+	t.Fatal("initial Agent is missing from catalog")
+	return nil
 }
 
 func requireChatSessionCount(t *testing.T, app *Core, projectID string, want int) {

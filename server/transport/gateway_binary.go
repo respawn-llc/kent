@@ -135,9 +135,6 @@ func productionGatewayBinaryBindings() (map[string]gatewayBinaryBinding, error) 
 	if err := registerSessionLifecycleGatewayBinaryBindings(bindings); err != nil {
 		return nil, err
 	}
-	if err := registerSessionRuntimeGatewayBinaryBindings(bindings); err != nil {
-		return nil, err
-	}
 	if err := registerSessionViewGatewayBinaryBindings(bindings); err != nil {
 		return nil, err
 	}
@@ -157,6 +154,9 @@ func productionGatewayBinaryBindings() (map[string]gatewayBinaryBinding, error) 
 		return nil, err
 	}
 	if err := registerRunPromptGatewayBinaryBinding(bindings); err != nil {
+		return nil, err
+	}
+	if err := registerTaskImportGatewayBinaryBinding(bindings); err != nil {
 		return nil, err
 	}
 	if err := registerProcessGatewayBinaryBindings(bindings); err != nil {

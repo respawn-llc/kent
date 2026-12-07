@@ -93,7 +93,7 @@ func TestFailedEagerCompactionPersistsOneErrorWithoutFailingSuccessfulTurn(t *te
 }
 
 func TestFailedManualCompactionPublishesStatusWhenErrorPersistenceFails(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &compactionCallbackClient{fakeCompactionClient: &fakeCompactionClient{
 		responses: []llm.Response{{
 			Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("done")},

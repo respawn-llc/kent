@@ -86,8 +86,7 @@ func TestNewChatResolutionCarriesCanonicalInvocationPreparation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !resolved.Created || resolved.Preparation == nil || resolved.Preparation.ActiveSettings.Model != "gpt-5.6-sol" ||
-		resolved.Preparation.ActiveSettings.ThinkingLevel != "ultra" {
+	if !resolved.Created || resolved.Invocation == nil || resolved.Invocation.Model != "gpt-5.6-sol" {
 		t.Fatalf("canonical created target = %+v", resolved)
 	}
 	record, err := store.ResolvePersistedSession(t.Context(), resolved.SessionID.String())
@@ -163,8 +162,7 @@ func TestNewChatResolutionAppliesCapturedWorktreeBeforePreparation(t *testing.T)
 		t.Fatal(err)
 	}
 	if capture.request == nil || capture.request.SessionId.GetSessionId() != resolved.SessionID.String() ||
-		capture.request.Selector != *newChat.WorktreeSelector || capture.request.TargetWorkspace.WorkspaceId != newChat.WorkspaceId ||
-		resolved.Preparation == nil {
+		capture.request.Selector != *newChat.WorktreeSelector || capture.request.TargetWorkspace.WorkspaceId != newChat.WorkspaceId {
 		t.Fatalf("captured Worktree was not applied: request=%+v target=%+v", capture.request, resolved)
 	}
 }
@@ -245,14 +243,11 @@ func TestFreshPlacementCreatesDurablePreviousSessionChild(t *testing.T) {
 
 func newPlacementFixture(t *testing.T) (config.App, *metadata.Store, *session.Store, *sessionlaunch.Service) {
 	t.Helper()
-	t.Setenv(config.PersistenceRootEnvName, t.TempDir())
+	root := t.TempDir()
+	t.Setenv(config.PersistenceRootEnvName, root)
 	workspace := t.TempDir()
-	cfg, err := config.Load(workspace, workspace, config.LoadOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.Settings = testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, cfg.Settings)
-	store := testsetup.OpenStore(t, cfg.PersistenceRoot)
+	cfg := testsetup.ProgrammaticConfigAt(root, workspace, config.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow)
+	store := testsetup.OpenMemoryRecordStore(t, cfg.PersistenceRoot)
 	binding, err := store.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
 	if err != nil {
 		t.Fatal(err)

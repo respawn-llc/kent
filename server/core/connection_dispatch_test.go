@@ -9,16 +9,14 @@ import (
 	"time"
 
 	modelstub "core/internal/testharness/pty/blackbox"
-	"core/internal/testharness/requestfixture"
+
 	"core/internal/testharness/testsetup"
 	"core/server/authmanager"
 	"core/server/sessionstore"
 	"core/shared/config"
-	"core/shared/protoapi"
-	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
+	chatpb "core/shared/protoapi/gen/kent/api/chat"
 	"core/shared/runtimeids"
-	"core/shared/runtimeinput"
-	"core/shared/serverapi"
+
 	"core/shared/textutil"
 )
 
@@ -73,13 +71,16 @@ func TestConnectionDispatchPreservesEstablishedGenerationContract(t *testing.T) 
 			}
 			settings.Model, settings.ModelVerbosity = "operator-alias", config.ModelVerbosityHigh
 			settings.Reviewer.Frequency = "off"
-			cfg := testsetup.ProgrammaticConfig(t, settings)
-			meta := testsetup.OpenStore(t, cfg.PersistenceRoot)
+			cfg := testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow)
+			meta := testsetup.OpenMemoryRecordStore(t, cfg.PersistenceRoot)
 			binding, err := meta.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
 			if err != nil {
 				t.Fatal(err)
 			}
-			app := newCoreTestAppWithOptions(t, cfg, auth.EmptyState(), Options{MetadataStore: meta})
+			app := newCoreTestAppWithOptions(t, cfg, auth.EmptyState(), Options{
+				MetadataStore: meta,
+				ConfigLoaders: testsetup.StaticConfigLoaders(cfg),
+			})
 			store := createCoreSettingsSession(t, app, cfg, binding.ProjectID)
 			if bound {
 				if err := store.SetConnectionID(*selected); err != nil {
@@ -95,21 +96,14 @@ func TestConnectionDispatchPreservesEstablishedGenerationContract(t *testing.T) 
 			}); err != nil {
 				t.Fatal(err)
 			}
-			err = app.SessionRuntimeClient().ActivateSessionRuntime(t.Context(), serverapi.SessionRuntimeActivateRequest{
-				SessionID: requestfixture.SessionID(t, store.Meta().SessionID), SessionRuntimePreparationOptions: serverapi.SessionRuntimePreparationOptions{ActiveSettings: cfg.Settings, Source: cfg.Source,
-					QuestionsEnabled: textutil.Value(true), AutoCompactionEnabled: textutil.Value(false)},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			input, err := protoapi.UserTurnInputToProto(runtimeinput.Text("continue"))
-			if err != nil {
-				t.Fatal(err)
-			}
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			if _, err := app.RuntimeControlClient().SubmitUserTurn(ctx, &runtimepb.SubmitUserTurnRequest{QueueItemId: runtimeids.NewQueueItemID().String(), SessionId: store.Meta().SessionID, Input: input}); err != nil {
-				t.Fatal(err)
+			result, err := app.ChatMutationClient().Steer(ctx, &chatpb.SteerRequest{
+				QueueItemId: runtimeids.NewQueueItemID().String(), Target: chatCommandTarget(store.Meta().SessionID),
+				Activation: &chatpb.Activation{Input: &chatpb.Activation_Text{Text: "continue"}},
+			})
+			if err != nil || result.GetAccepted() == nil {
+				t.Fatalf("Chat action: %v, %v", result, err)
 			}
 			select {
 			case request := <-observed:

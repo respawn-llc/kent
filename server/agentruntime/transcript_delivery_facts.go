@@ -47,25 +47,23 @@ type TranscriptCommittedRowFact struct {
 }
 
 type TranscriptUserRowFact struct {
-	QueueItemIDs      []string
-	Text              string
-	CondensedText     string
-	RollbackTargetID  *string
-	CommittedAtUnixMs *transcript.CommittedAtUnixMs
+	QueueItemIDs     []string
+	Text             string
+	CondensedText    string
+	RollbackTargetID *string
 }
 
 type TranscriptAssistantRowFact struct {
-	SourceState       AssistantSourceState
-	Text              string
-	CondensedText     string
-	Phase             llm.MessagePhase
-	StreamID          *uuid.UUID
-	CommittedAtUnixMs *transcript.CommittedAtUnixMs
+	SourceState   AssistantSourceState
+	Text          string
+	CondensedText string
+	Phase         llm.MessagePhase
+	StreamID      *uuid.UUID
 }
 
 type TranscriptToolRowFact struct {
 	ViewedImageKind     *transcript.ViewedImageKind
-	ToolCallID          string
+	ToolCallID          runtimeids.ToolCallID
 	ToolName            string
 	Text                string
 	IsError             bool
@@ -78,7 +76,7 @@ type TranscriptToolRowFact struct {
 }
 
 type TranscriptToolCallRowFact struct {
-	ToolCallID   string
+	ToolCallID   runtimeids.ToolCallID
 	ToolName     string
 	Presentation *transcript.ToolCallMeta
 }
@@ -204,17 +202,11 @@ func TranscriptCommittedRowFactsFromEvent(evt Event) []TranscriptCommittedRowFac
 		} else if facts[index].Provenance == nil {
 			facts[index].Provenance = cloneTranscriptCommittedRowProvenance(evt.CommittedProvenance)
 		}
-		if facts[index].User != nil && facts[index].Provenance != nil {
-			facts[index].User.CommittedAtUnixMs = textutil.Pointer(facts[index].Provenance.CommittedAtUnixMs)
-		}
 		if facts[index].User != nil &&
 			evt.CommittedProvenance != nil &&
 			evt.CommittedProvenance.EventSequence > 0 {
 			targetID := rollbacktarget.EncodeUserMessageSeq(evt.CommittedProvenance.EventSequence)
 			facts[index].User.RollbackTargetID = &targetID
-		}
-		if facts[index].Assistant != nil && facts[index].Provenance != nil {
-			facts[index].Assistant.CommittedAtUnixMs = textutil.Pointer(facts[index].Provenance.CommittedAtUnixMs)
 		}
 	}
 	facts = transcriptCommittedRowFactsForStep(evt.StepID, facts)
@@ -316,7 +308,7 @@ func TranscriptToolStartFactsFromEventChecked(evt Event) ([]TranscriptLiveToolSt
 		if err != nil {
 			return nil, err
 		}
-		if strings.TrimSpace(start.ToolCallID) == "" {
+		if start.ToolCallID == "" {
 			return nil, nil
 		}
 		return []TranscriptLiveToolStart{start}, nil
@@ -341,12 +333,6 @@ func transcriptCommittedRowFactsFromMessage(
 	}
 	for index := range facts {
 		facts[index].Provenance = cloneTranscriptCommittedRowProvenance(provenance)
-		if facts[index].User != nil && provenance != nil {
-			facts[index].User.CommittedAtUnixMs = textutil.Pointer(provenance.CommittedAtUnixMs)
-		}
-		if facts[index].Assistant != nil && provenance != nil {
-			facts[index].Assistant.CommittedAtUnixMs = textutil.Pointer(provenance.CommittedAtUnixMs)
-		}
 	}
 	return facts
 }
@@ -471,10 +457,6 @@ func transcriptCommittedRowFactFromChatEntry(entry ChatEntry) (TranscriptCommitt
 }
 
 func transcriptCommittedRowFactFromChatEntryUnlocated(entry ChatEntry) (TranscriptCommittedRowFact, bool) {
-	var committedAtUnixMs *transcript.CommittedAtUnixMs
-	if entry.CommittedProvenance != nil {
-		committedAtUnixMs = entry.CommittedProvenance.CommittedAtUnixMs
-	}
 	visibility := normalizeRuntimeEntryVisibility(entry.Visibility)
 	if visibility == transcript.EntryVisibilityHidden {
 		return TranscriptCommittedRowFact{}, false
@@ -514,10 +496,9 @@ func transcriptCommittedRowFactFromChatEntryUnlocated(entry ChatEntry) (Transcri
 			StepID: entry.StepID,
 			Kind:   TranscriptCommittedRowFactUser,
 			User: &TranscriptUserRowFact{
-				Text:              text,
-				CondensedText:     entry.CondensedText,
-				RollbackTargetID:  textutil.Pointer(entry.RollbackTargetID),
-				CommittedAtUnixMs: textutil.Pointer(committedAtUnixMs),
+				Text:             text,
+				CondensedText:    entry.CondensedText,
+				RollbackTargetID: textutil.Pointer(entry.RollbackTargetID),
 			},
 			Visibility: transcriptVisibilityForIntegrity(resolveTranscriptVisibility(visibility, transcript.EntryVisibilityOngoing), integrity),
 			Integrity:  integrity,
@@ -532,10 +513,9 @@ func transcriptCommittedRowFactFromChatEntryUnlocated(entry ChatEntry) (Transcri
 			StepID: entry.StepID,
 			Kind:   TranscriptCommittedRowFactAssistant,
 			Assistant: &TranscriptAssistantRowFact{
-				Text:              text,
-				CondensedText:     entry.CondensedText,
-				Phase:             entry.Phase,
-				CommittedAtUnixMs: textutil.Pointer(committedAtUnixMs),
+				Text:          text,
+				CondensedText: entry.CondensedText,
+				Phase:         entry.Phase,
 			},
 			Visibility: transcriptVisibilityForIntegrity(resolveTranscriptVisibility(visibility, transcript.EntryVisibilityOngoing), integrity),
 			Integrity:  integrity,
@@ -561,7 +541,7 @@ func transcriptCommittedRowFactFromChatEntryUnlocated(entry ChatEntry) (Transcri
 	case "tool_call":
 		return TranscriptCommittedRowFact{}, false
 	case "tool_result_ok", "tool_result_error":
-		if strings.TrimSpace(entry.ToolCallID) == "" {
+		if entry.ToolCallID == "" {
 			return transcriptNoticeRowFactFromChatEntry(entry)
 		}
 		integrity := transcriptToolEntryIntegrity(entry)
@@ -575,7 +555,7 @@ func transcriptCommittedRowFactFromChatEntryUnlocated(entry ChatEntry) (Transcri
 			Visibility: transcriptVisibilityForIntegrity(resolveTranscriptVisibility(visibility, transcript.EntryVisibilityOngoingCollapsed), integrity),
 			Integrity:  integrity,
 			Tool: &TranscriptToolRowFact{
-				ToolCallID:          strings.TrimSpace(entry.ToolCallID),
+				ToolCallID:          entry.ToolCallID,
 				ToolName:            toolName,
 				Text:                entry.Text,
 				IsError:             role == "tool_result_error",
@@ -934,16 +914,25 @@ func transcriptAcceptedToolCallFact(entry ChatEntry) TranscriptCommittedRowFact 
 }
 
 func transcriptToolRowFactFromResult(result tools.Result) TranscriptCommittedRowFact {
-	if strings.TrimSpace(result.CallID) == "" {
+	if result.CallID == "" {
 		entry := toolResultChatEntry(result)
 		fact, _ := transcriptNoticeRowFactFromChatEntry(entry)
 		return fact
 	}
+	return TranscriptCommittedRowFact{
+		Kind: TranscriptCommittedRowFactTool, Visibility: transcript.EntryVisibilityOngoingCollapsed,
+		Tool: projectToolResultRow(result),
+	}
+}
+
+// Both saved-history and live adapters consume the same completed outcome.
+// Provider output items remain separate inputs to the model-history projection.
+func projectToolResultRow(result tools.Result) *TranscriptToolRowFact {
 	resultSummary, _ := textutil.OptionalTrimmed(result.Summary)
 	condensedText, _ := textutil.OptionalTrimmed(result.CondensedText)
 	content := projectToolResultContent(result)
-	return TranscriptCommittedRowFact{Kind: TranscriptCommittedRowFactTool, Visibility: transcript.EntryVisibilityOngoingCollapsed, Tool: &TranscriptToolRowFact{
-		ToolCallID:          strings.TrimSpace(result.CallID),
+	return &TranscriptToolRowFact{
+		ToolCallID:          result.CallID,
 		ToolName:            strings.TrimSpace(string(result.Name)),
 		Text:                content.text,
 		IsError:             content.isError,
@@ -954,7 +943,7 @@ func transcriptToolRowFactFromResult(result tools.Result) TranscriptCommittedRow
 		Presentation:        cloneTranscriptToolCallMeta(result.Presentation),
 		QuestionAnswer:      cloneAskQuestionAnswer(result.QuestionAnswer),
 		AnsweredBySessionID: cloneOptionalRuntimeSessionID(result.AnsweredBySessionID),
-	}}
+	}
 }
 
 func cloneAskQuestionAnswer(answer *tools.AskQuestionAnswer) *tools.AskQuestionAnswer {

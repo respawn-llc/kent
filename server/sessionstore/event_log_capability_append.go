@@ -251,12 +251,13 @@ func (c MaterializedEventLog) appendRecordInputsAtomic(
 	s := c.store
 	s.mutationMu.Lock()
 	defer s.mutationMu.Unlock()
-	lock, lockPath, err := acquireEventLogPersistenceLock(s.sessionDir)
+	location := s.recordLocation()
+	release, err := s.options.records.LockMutation(location)
 	if err != nil {
 		return recordAppendOutcome{}, err
 	}
-	defer joinEventLogPersistenceLockRelease(&resultErr, lock, lockPath)
-	currentMeta, err := resolvePersistedSessionMetaForDir(s.sessionDir, s.options)
+	defer joinRecordMutationRelease(&resultErr, release)
+	currentMeta, err := resolvePersistedSessionMetaForDir(location.Dir, s.options)
 	if err != nil {
 		return recordAppendOutcome{}, err
 	}
@@ -272,20 +273,21 @@ func (c MaterializedEventLog) appendRecordInputsAtomic(
 			"event append requires materialized event-log capability",
 		)
 	}
-	if log.lastSequence != s.meta.LastSequence {
+	snapshot := log.snapshot
+	if snapshot.Revision() != s.meta.LastSequence {
 		s.mu.Unlock()
 		return recordAppendOutcome{}, fmt.Errorf(
 			"materialized event-log revision %d does not match metadata revision %d",
-			log.lastSequence,
+			snapshot.Revision(),
 			s.meta.LastSequence,
 		)
 	}
-	if currentMeta.LastSequence != log.lastSequence {
+	if currentMeta.LastSequence != snapshot.Revision() {
 		s.mu.Unlock()
 		return recordAppendOutcome{}, errors.New("Session transcript advanced through another writer")
 	}
 	appendNow := storeTimestamp(s.options)
-	records, err := buildAppendRecords(inputs, log.version, log.lastSequence, appendNow)
+	records, err := buildAppendRecords(inputs, snapshot.Version(), snapshot.Revision(), appendNow)
 	if err != nil {
 		s.mu.Unlock()
 		return recordAppendOutcome{}, err
@@ -293,10 +295,8 @@ func (c MaterializedEventLog) appendRecordInputsAtomic(
 
 	previousMeta := cloneMeta(s.meta)
 	previousVersion := s.metadataVersion
-	previousFreshness := s.conversationFreshness
 	if err := s.advanceAppendedRecordMetadataLocked(records); err != nil {
 		s.meta = previousMeta
-		s.conversationFreshness = previousFreshness
 		s.mu.Unlock()
 		return recordAppendOutcome{records: records}, err
 	}
@@ -304,13 +304,11 @@ func (c MaterializedEventLog) appendRecordInputsAtomic(
 		applied, err := transition(&s.meta)
 		if err != nil {
 			s.meta = previousMeta
-			s.conversationFreshness = previousFreshness
 			s.mu.Unlock()
 			return recordAppendOutcome{records: records}, err
 		}
 		if !applied {
 			s.meta = previousMeta
-			s.conversationFreshness = previousFreshness
 			s.mu.Unlock()
 			return recordAppendOutcome{}, nil
 		}
@@ -318,25 +316,20 @@ func (c MaterializedEventLog) appendRecordInputsAtomic(
 	postMeta := cloneMeta(s.meta)
 	postMeta.LastSequence = records[len(records)-1].Seq()
 	postMeta.UpdatedAt = appendNow
-	candidate := *log
-	endOffset, err := candidate.appendRecords(records)
+	candidate, err := snapshot.PrepareAppend(records)
 	if err != nil {
 		s.meta = previousMeta
-		s.conversationFreshness = previousFreshness
 		s.mu.Unlock()
 		return recordAppendOutcome{records: records}, err
 	}
-	endByteCursor := &endOffset
 	s.meta = postMeta
 	observation, err := s.preparePersistenceObservationLocked()
 	if err != nil {
 		s.meta = previousMeta
-		s.conversationFreshness = previousFreshness
 		s.mu.Unlock()
 		return recordAppendOutcome{records: records}, err
 	}
 	s.meta = previousMeta
-	s.conversationFreshness = previousFreshness
 	s.mu.Unlock()
 	receipt, persistErr := s.observePersistenceReceipt(observation)
 	if !receipt.Committed {
@@ -346,16 +339,14 @@ func (c MaterializedEventLog) appendRecordInputsAtomic(
 		return recordAppendOutcome{records: records}, persistErr
 	}
 	s.mu.Lock()
-	*log = candidate
+	candidate.publish()
+	log.snapshot = candidate.Snapshot
 	s.meta = postMeta
-	if postMeta.ConversationEstablished {
-		s.conversationFreshness = ConversationFreshnessEstablished
-	}
 	s.mu.Unlock()
 	outcome = recordAppendOutcome{
 		records:       records,
 		committed:     true,
-		endByteCursor: endByteCursor,
+		endByteCursor: &candidate.EndOffset,
 	}
 	return outcome, persistErr
 }
@@ -504,7 +495,7 @@ func (s *Store) captureFirstPromptPreviewFromRecordsLocked(records []EventRecord
 }
 
 func (s *Store) advanceConversationFreshnessFromRecordsLocked(records []EventRecord) error {
-	if s.conversationFreshness == ConversationFreshnessEstablished {
+	if s.meta.ConversationEstablished {
 		return nil
 	}
 	for _, record := range records {
@@ -517,7 +508,6 @@ func (s *Store) advanceConversationFreshnessFromRecordsLocked(records []EventRec
 			return err
 		}
 		if visible || IsContextBoundary(kind) {
-			s.conversationFreshness = ConversationFreshnessEstablished
 			s.meta.ConversationEstablished = true
 			return nil
 		}

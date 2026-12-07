@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"encoding/json"
 	"testing"
 
 	"core/server/llm"
@@ -9,9 +10,50 @@ import (
 	"core/shared/textutil"
 )
 
+func TestTranscriptHydrationUpdatesPendingWebSearchTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name, initialAction, action, target string
+	}{
+		{"search", `null`, `{"type":"search","query":"kent session transcripts"}`, "kent session transcripts"},
+		{"open page", `null`, `{"type":"open_page","url":"https://example.com/docs"}`, "https://example.com/docs"},
+		{"find in page", `{"type":"find_in_page","pattern":"install"}`, `{"type":"find_in_page","pattern":"install","url":"https://example.com/docs"}`, "https://example.com/docs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := newTranscriptHydrationSnapshotTestEngine(t, &fakeClient{})
+			stepID := runtimeTestStepID("web-search-target")
+			defer setTestActiveStep(engine, stepID)()
+			run := &RunSnapshot{StepID: stepID, Status: RunStatusRunning, ActiveKind: ActiveKindUserTurn}
+			engine.liveRun.beginStep(run)
+			publish := func(raw string) {
+				t.Helper()
+				if err := engine.steerProviderOutputItem(stepID, llm.ResponseItem{
+					Type: llm.ResponseItemTypeOther, Raw: json.RawMessage(raw),
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			publish(`{"type":"web_search_call","id":"ws_target","status":"in_progress","action":` + tc.initialAction + `}`)
+			starts := hydrationSnapshot(t, engine).InFlightTools
+			if len(starts) != 1 || starts[0].Presentation == nil || starts[0].Presentation.Command != "" {
+				t.Fatalf("search without a target = %+v", starts)
+			}
+			publish(`{"type":"web_search_call","id":"ws_target","status":"completed","action":` + tc.action + `}`)
+			updated := hydrationSnapshot(t, engine).InFlightTools
+			if len(updated) != 1 || updated[0].ToolCallID != starts[0].ToolCallID ||
+				updated[0].Presentation == nil || updated[0].Presentation.Command != tc.target {
+				t.Fatalf("search with target %q = %+v", tc.target, updated)
+			}
+			_, result := engine.liveRun.finishStepDeferred(run, RunStatusCompleted, nil, false)
+			if result == nil || result.WorkPerformed {
+				t.Fatalf("one search with a target update yielded %+v", result)
+			}
+		})
+	}
+}
+
 func newTranscriptHydrationSnapshotTestEngine(t *testing.T, client llm.Client) *Engine {
 	t.Helper()
-	return mustNewTestEngine(t, mustCreateTestSession(t), client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+	return mustNewTestEngine(t, mustCreateFileTestSession(t), client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 }
 
 func hydrationSnapshot(t *testing.T, engine *Engine) TranscriptHydrationSnapshot {
@@ -106,21 +148,18 @@ func TestTranscriptHydrationSnapshotProjectsAndResetsRuntimeOwners(t *testing.T)
 	if _, err := engine.SetGoal(t.Context(), "ship the owner snapshot", session.GoalActorUser); err != nil {
 		t.Fatalf("set goal: %v", err)
 	}
-	engine.goalLoopState().Start()
-	engine.goalLoopState().Suspend()
-
 	snapshot := hydrationSnapshot(t, engine)
 	if snapshot.ActiveCompaction == nil || snapshot.ActiveCompaction.StepID != stepID ||
 		snapshot.ActiveCompaction.Count != 8 {
 		t.Fatalf("compaction = active %+v", snapshot.ActiveCompaction)
 	}
 	if snapshot.ContextUsage == nil ||
-		snapshot.ContextUsage.WindowTokens != int(engine.LiveChatContextSnapshot().Policy.ContextWindowTokens) ||
+		snapshot.ContextUsage.WindowTokens != engine.ContextUsage().WindowTokens ||
 		snapshot.ContextUsage.UsedTokens <= 0 {
 		t.Fatalf("context usage = %+v", snapshot.ContextUsage)
 	}
-	if snapshot.Goal == nil || !snapshot.GoalSuspended {
-		t.Fatalf("goal = %+v suspended=%t", snapshot.Goal, snapshot.GoalSuspended)
+	if snapshot.Goal == nil || snapshot.Goal.Status != session.GoalStatusActive {
+		t.Fatalf("goal = %+v", snapshot.Goal)
 	}
 
 	if err := engine.steer(stepID,
@@ -137,7 +176,7 @@ func TestTranscriptHydrationSnapshotProjectsAndResetsRuntimeOwners(t *testing.T)
 
 func TestEngineCloseAbortsLiveToolsWithTheirRecordedExactStep(t *testing.T) {
 	var events []Event
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{
 		Model:   "gpt-6-sol",
 		OnEvent: func(event Event) { events = append(events, event) },
 	})

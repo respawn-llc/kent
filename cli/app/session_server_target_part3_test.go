@@ -13,8 +13,8 @@ import (
 	"core/shared/config"
 	processpb "core/shared/protoapi/gen/kent/api/process"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
+	"core/shared/runtimeids"
 	"core/shared/serverapi"
-	"io"
 	"strings"
 	"testing"
 	"time"
@@ -41,7 +41,7 @@ func TestStartSessionServerListsPendingPromptSnapshotOverRemoteReads(t *testing.
 	}, nil)
 
 	server := fixture.attachRemoteSessionServer(t, Options{WorkspaceRoot: workspace, WorkspaceRootExplicit: true}, newHeadlessAuthInteractor())
-	_, runtimePlan := prepareAppRuntimePlan(t, server, sessionLaunchRequest{Mode: launchModeInteractive, Intent: requestfixture.LaunchIntent(t, serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()))}, io.Discard, "test remote prompt snapshot reads")
+	_, runtimePlan := prepareAppRuntimePlan(t, server, sessionLaunchRequest{Mode: launchModeInteractive, Intent: requestfixture.LaunchIntent(t, serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()))})
 	defer closeRuntimeLaunchPlan(t, runtimePlan)
 
 	submissionDone, submissionFailed := startAppTestRuntimeSubmission(t, runtimePlan.Wiring, "start prompt snapshot")
@@ -54,12 +54,12 @@ func TestStartSessionServerListsPendingPromptSnapshotOverRemoteReads(t *testing.
 				t.Fatalf("unexpected question prompt: %+v", prompt)
 			}
 			answerRemoteTranscriptPrompt(t, runtimePlan.Wiring.promptAnswers, prompt, clientui.PromptAnswer{
-				ToolCallID:     clientui.ToolCallID(transcriptPromptToolCallID(prompt)),
+				ToolCallID:     runtimeids.ToolCallID(transcriptPromptToolCallID(prompt)),
 				FreeformAnswer: "done",
 			})
 		case *transcriptpb.Prompt_Approval:
 			answerRemoteTranscriptPrompt(t, runtimePlan.Wiring.promptAnswers, prompt, clientui.PromptAnswer{
-				ToolCallID: clientui.ToolCallID(transcriptPromptToolCallID(prompt)),
+				ToolCallID: runtimeids.ToolCallID(transcriptPromptToolCallID(prompt)),
 				Approval:   &clientui.ApprovalPromptAnswer{Decision: clientui.ApprovalDecisionAllowOnce},
 			})
 		default:

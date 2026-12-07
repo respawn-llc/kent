@@ -1,12 +1,10 @@
 package session
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
-	"sync"
 	"testing"
 
 	"core/shared/rollbacktarget"
@@ -79,71 +77,6 @@ func collectForkRecords(t *testing.T, log MaterializedEventLog) []EventRecord {
 		t.Fatalf("walk typed records: %v", err)
 	}
 	return records
-}
-
-type forkReplayCountingPersistence struct {
-	base         *testSessionMetadata
-	mu           sync.Mutex
-	parentID     string
-	appendCounts []int
-}
-
-func newForkReplayCountingPersistence() *forkReplayCountingPersistence {
-	return &forkReplayCountingPersistence{
-		base: &testSessionMetadata{records: map[string]PersistedSessionRecord{}},
-	}
-}
-
-func (p *forkReplayCountingPersistence) ObservePersistedStore(
-	ctx context.Context,
-	snapshot PersistedStoreSnapshot,
-) (CommitReceipt, error) {
-	return p.base.ObservePersistedStore(ctx, snapshot)
-}
-
-func (p *forkReplayCountingPersistence) ObserveEventLogReconciliation(
-	ctx context.Context,
-	reconciliation PersistedEventLogReconciliation,
-) error {
-	return p.base.ObserveEventLogReconciliation(ctx, reconciliation)
-}
-
-func (p *forkReplayCountingPersistence) ResolvePersistedSession(
-	ctx context.Context,
-	sessionID string,
-) (PersistedSessionRecord, error) {
-	return p.base.ResolvePersistedSession(ctx, sessionID)
-}
-
-func (p *forkReplayCountingPersistence) options() []StoreOption {
-	return []StoreOption{
-		WithPersistenceObserver(p),
-		WithPersistedSessionResolver(p),
-		WithDurabilityObserver(p),
-	}
-}
-
-func (p *forkReplayCountingPersistence) startChildCapture(parentID string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.parentID = parentID
-	p.appendCounts = nil
-}
-
-func (p *forkReplayCountingPersistence) ObserveEventLogAppend(observation EventLogAppendObservation) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.parentID != "" && observation.Succeeded {
-		p.appendCounts = append(p.appendCounts, observation.RecordCount)
-	}
-}
-
-func (p *forkReplayCountingPersistence) ObserveEventLogSync(EventLogSyncObservation) {}
-
-func (p *forkReplayCountingPersistence) childAppendCounts() []int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return append([]int(nil), p.appendCounts...)
 }
 
 func TestCloneSessionStreamsLargeHistoryAcrossChunks(t *testing.T) {
@@ -292,86 +225,6 @@ func TestForkAtUserMessageOutOfRangeCleansUpChild(t *testing.T) {
 	assertOnlyForkParentSessionDir(t, root, parent)
 }
 
-func TestCloneSessionFlushesAtCountAndByteBudgets(t *testing.T) {
-	tests := []struct {
-		name            string
-		payloads        []EventRecordPayload
-		wantChildCounts []int
-	}{
-		{
-			name: "event count",
-			payloads: func() []EventRecordPayload {
-				payloads := make([]EventRecordPayload, forkReplayFlushEventCount+1)
-				for index := range payloads {
-					payloads[index] = LocalEntryRecord{
-						Visibility: EntryVisibilityHidden,
-						Role:       "test",
-						Text:       forkStringPointer("count bounded"),
-					}
-				}
-				return payloads
-			}(),
-			wantChildCounts: []int{
-				forkReplayFlushEventCount,
-				1,
-			},
-		},
-		{
-			name: "encoded bytes",
-			payloads: []EventRecordPayload{
-				largeForkLocalEntry(),
-				largeForkLocalEntry(),
-				largeForkLocalEntry(),
-			},
-			wantChildCounts: []int{1, 1, 1},
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			persistence := newForkReplayCountingPersistence()
-			parent, err := Create(
-				t.TempDir(),
-				"workspace",
-				"/tmp/work",
-				testSessionCategory,
-				persistence.options()...,
-			)
-			if err != nil {
-				t.Fatalf("create parent: %v", err)
-			}
-			if err := parent.EnsureDurable(); err != nil {
-				t.Fatalf("persist parent: %v", err)
-			}
-			parentLog := materializedForkEventLog(t, parent)
-			stepID := "step"
-			if _, receipt, err := parentLog.AppendRecordsAtomic(
-				&stepID,
-				test.payloads,
-			); err != nil || !receipt.Committed {
-				t.Fatalf("append parent fixtures: receipt=%+v err=%v", receipt, err)
-			}
-			persistence.startChildCapture(parent.Meta().SessionID)
-
-			child, err := CloneSession(parentLog, new("clone"), testSessionCategory, ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
-			if err != nil {
-				t.Fatalf("clone session: %v", err)
-			}
-			if got := persistence.childAppendCounts(); !reflect.DeepEqual(
-				got,
-				test.wantChildCounts,
-			) {
-				t.Fatalf(
-					"child replay batch sizes = %v, want %v",
-					got,
-					test.wantChildCounts,
-				)
-			}
-			assertNoForkTemporaryArtifacts(t, parent.Dir())
-			assertNoForkTemporaryArtifacts(t, child.Dir())
-		})
-	}
-}
-
 func TestForkReplayBatchReportsDeterministicRetainedMaxima(t *testing.T) {
 	batch := newForkReplayBatch()
 	first := mustForkRecord(t, 1, largeForkLocalEntry())
@@ -412,6 +265,33 @@ func TestForkReplayBatchReportsDeterministicRetainedMaxima(t *testing.T) {
 	}
 }
 
+func TestForkReplayBatchFlushesAtCountBudget(t *testing.T) {
+	batch := newForkReplayBatch()
+	for index := range forkReplayFlushEventCount + 1 {
+		record := mustForkRecord(t, int64(index+1), LocalEntryRecord{
+			Visibility: EntryVisibilityHidden,
+			Role:       "test",
+			Text:       new("small"),
+		})
+		recordBytes, err := replayRecordByteSize(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if shouldFlush := batch.shouldFlushBefore(recordBytes); shouldFlush != (index == forkReplayFlushEventCount) {
+			t.Fatalf("batch flush before record %d = %t, want count budget %d", index, shouldFlush, forkReplayFlushEventCount)
+		}
+		if index == forkReplayFlushEventCount {
+			batch.reset()
+			if batch.shouldFlushBefore(recordBytes) {
+				t.Fatal("drained batch still requires flush")
+			}
+		}
+		if err := batch.add(record, recordBytes); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func mustForkRecord(
 	t *testing.T,
 	sequence int64,
@@ -430,25 +310,6 @@ func largeForkLocalEntry() LocalEntryRecord {
 		Visibility: EntryVisibilityHidden,
 		Role:       "test",
 		Text:       forkStringPointer(strings.Repeat("x", forkReplayFlushByteBudget*3/5)),
-	}
-}
-
-func assertNoForkTemporaryArtifacts(t *testing.T, sessionDir string) {
-	t.Helper()
-	entries, err := os.ReadDir(sessionDir)
-	if err != nil {
-		t.Fatalf("read fork session directory %q: %v", sessionDir, err)
-	}
-	for _, entry := range entries {
-		switch entry.Name() {
-		case eventsFile, eventLogPersistenceLockFile:
-		default:
-			t.Fatalf(
-				"fork replay left unexpected temporary disk artifact %q in %q",
-				entry.Name(),
-				sessionDir,
-			)
-		}
 	}
 }
 

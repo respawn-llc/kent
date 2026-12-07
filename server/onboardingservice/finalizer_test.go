@@ -36,7 +36,7 @@ func TestFinalizerEqualInteractiveChoicesRenderIdentically(t *testing.T) {
 	nullHome := t.TempDir()
 	defaultRoot := t.TempDir()
 	defaultHome := t.TempDir()
-	defaultModel := onboardingpb.ModelChoice{Kind: onboardingpb.ModelKind_MODEL_KIND_KNOWN, ModelId: ptr("gpt-6.1-sol")}
+	defaultModel := onboardingpb.ModelChoice{Kind: onboardingpb.ModelKind_MODEL_KIND_KNOWN, ModelId: ptr("gpt-6.2-sol")}
 	defaultTheme := onboardingpb.Theme_THEME_AUTO
 	defaultSupervisor := &onboardingpb.SupervisorChoice{Frequency: onboardingpb.SupervisorFrequency_SUPERVISOR_FREQUENCY_EDITS}
 
@@ -68,7 +68,7 @@ func TestFinalizerDefaultsSelectSupervisorModelOnlyForFirstPartyOpenAI(t *testin
 		wantSupervisorModel string
 	}{
 		{name: "first-party OpenAI", endpoint: "https://api.openai.com/v1", wantSupervisorModel: "gpt-6-luna"},
-		{name: "OpenAI-compatible provider", endpoint: "http://localhost:1234/v1", wantSupervisorModel: "gpt-6.1-sol"},
+		{name: "OpenAI-compatible provider", endpoint: "http://localhost:1234/v1", wantSupervisorModel: "gpt-6.2-sol"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -80,8 +80,8 @@ func TestFinalizerDefaultsSelectSupervisorModelOnlyForFirstPartyOpenAI(t *testin
 			}
 
 			settings := loadFinalizedConfig(t, root).Settings
-			if settings.Model != "gpt-6.1-sol" || settings.Reviewer.Frequency == "off" || settings.Reviewer.Model != tc.wantSupervisorModel {
-				t.Fatalf("default settings = model %q, Supervisor %q/%q; want gpt-6.1-sol, enabled/%s",
+			if settings.Model != "gpt-6.2-sol" || settings.Reviewer.Frequency == "off" || settings.Reviewer.Model != tc.wantSupervisorModel {
+				t.Fatalf("default settings = model %q, Supervisor %q/%q; want gpt-6.2-sol, enabled/%s",
 					settings.Model, settings.Reviewer.Frequency, settings.Reviewer.Model, tc.wantSupervisorModel)
 			}
 		})
@@ -196,7 +196,7 @@ func TestFinalizerPersistsContextWindowForPendingConnection(t *testing.T) {
 					}
 					if protocol == authpb.ConnectionProtocol_CONNECTION_PROTOCOL_CHATGPT {
 						manager := auth.NewManager(auth.NewFileStore(config.GlobalAuthConfigPath(config.App{PersistenceRoot: root})), nil)
-						owner = authservice.NewBootstrapService(t.Context(), authservice.NewConnectionResolver(root, manager, nil), auth.OpenAIOAuthOptions{
+						owner = authservice.NewBootstrapService(t.Context(), authservice.NewConnectionResolver(root, manager, nil, config.Loaders{}), auth.OpenAIOAuthOptions{
 							HTTPClient: &http.Client{Transport: httpclient.RoundTripFunc(func(_ *http.Request) (*http.Response, error) {
 								return &http.Response{
 									StatusCode: http.StatusOK,
@@ -492,15 +492,12 @@ func TestFinalizerImportsSkillsAndCommandsBeforeConfigWrite(t *testing.T) {
 	skills := createProviderSkillSource(t, home, ".claude")
 	commands := createProviderCommandSource(t, home, ".claude")
 
-	resp, err := newTestFinalizer(t, root, home).Finalize(context.Background(), &onboardingpb.FinalizeRequest{
+	_, err := newTestFinalizer(t, root, home).Finalize(context.Background(), &onboardingpb.FinalizeRequest{
 		SkillsImport:   skills,
 		CommandsImport: commands,
 	})
 	if err != nil {
 		t.Fatalf("Finalize: %v", err)
-	}
-	if !resp.Completed {
-		t.Fatal("expected finalize completion")
 	}
 	assertSymlink(t, filepath.Join(root, "skills"))
 	assertSymlink(t, filepath.Join(root, "prompts"))
@@ -521,16 +518,13 @@ func assertFinalizesPersonalProviderImports(t *testing.T, homeEntry string) {
 	skills := createProviderSkillSource(t, home, homeEntry)
 	commands := createProviderCommandSource(t, home, homeEntry)
 
-	resp, err := newTestFinalizer(t, root, home).Finalize(context.Background(), &onboardingpb.FinalizeRequest{
+	_, err := newTestFinalizer(t, root, home).Finalize(context.Background(), &onboardingpb.FinalizeRequest{
 		SkillsImport:       skills,
 		CommandsImport:     commands,
 		DisabledSkillNames: []string{"Example"},
 	})
 	if err != nil {
 		t.Fatalf("Finalize: %v", err)
-	}
-	if !resp.Completed {
-		t.Fatal("expected finalize completion")
 	}
 	skillsTarget, err := os.Readlink(filepath.Join(root, "skills"))
 	if err != nil {
@@ -560,7 +554,7 @@ func TestFinalizerImportsSelectedCapabilityFactSkillRoot(t *testing.T) {
 	createSkillDirectory(t, filepath.Join(regularRoot, "regular-example"))
 	providerID := "codex"
 
-	resp, err := newTestFinalizer(t, root, home).Finalize(context.Background(), &onboardingpb.FinalizeRequest{
+	_, err := newTestFinalizer(t, root, home).Finalize(context.Background(), &onboardingpb.FinalizeRequest{
 		SkillsImport: &onboardingpb.ImportSelection{
 			Mode:             onboardingpb.ImportMode_IMPORT_MODE_SYMLINK_SOURCE,
 			ImportProviderId: &providerID,
@@ -569,9 +563,6 @@ func TestFinalizerImportsSelectedCapabilityFactSkillRoot(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("Finalize: %v", err)
-	}
-	if !resp.Completed {
-		t.Fatal("expected finalize completion")
 	}
 	target, err := os.Readlink(filepath.Join(root, "skills"))
 	if err != nil {
@@ -739,12 +730,9 @@ func TestFinalizerSkipsImportDiscoveryWhenNoImportsRequested(t *testing.T) {
 	}
 	finalizer := newTestFinalizer(t, root, home)
 
-	resp, err := finalizer.Finalize(context.Background(), &onboardingpb.FinalizeRequest{})
+	_, err := finalizer.Finalize(context.Background(), &onboardingpb.FinalizeRequest{})
 	if err != nil {
 		t.Fatalf("Finalize: %v", err)
-	}
-	if !resp.Completed {
-		t.Fatal("expected finalize completion")
 	}
 	if _, err := os.Stat(filepath.Join(root, "config.toml")); err != nil {
 		t.Fatalf("expected config file: %v", err)
@@ -1101,7 +1089,7 @@ func newTestFinalizerAtEndpoint(t *testing.T, root string, home string, endpoint
 
 func newPendingConnection(t *testing.T, root string, endpoint string) *authservice.BootstrapService {
 	t.Helper()
-	owner := authservice.NewBootstrapService(t.Context(), authservice.NewConnectionResolver(root, auth.NewManager(auth.NewFileStore(config.GlobalAuthConfigPath(config.App{PersistenceRoot: root})), nil), nil), auth.OpenAIOAuthOptions{})
+	owner := authservice.NewBootstrapService(t.Context(), authservice.NewConnectionResolver(root, auth.NewManager(auth.NewFileStore(config.GlobalAuthConfigPath(config.App{PersistenceRoot: root})), nil), nil, config.Loaders{}), auth.OpenAIOAuthOptions{})
 	if _, err := os.Stat(filepath.Join(root, "config.toml")); err == nil {
 		return owner
 	}

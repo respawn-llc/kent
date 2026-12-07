@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"errors"
 	"os"
 	"path/filepath"
@@ -31,7 +32,7 @@ func TestBuildReviewerTranscriptMessagesSummarizesViewImagePayloads(t *testing.T
 		},
 		{
 			Role:       llm.RoleTool,
-			ToolCallID: textutil.Value("call-view-image-1"),
+			ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call-view-image-1")),
 			Name:       textutil.Value(string(toolspec.ToolViewImage)),
 			Content:    textutil.Value(`[{"type":"input_file","filename":"page.pdf","file_data":"data:application/pdf;base64,JVBERi0xLjQKJUVPRg=="}]`),
 		},
@@ -67,6 +68,9 @@ func TestReviewerSuggestions_ReusesStableMetaForPromptCachePrefix(t *testing.T) 
 
 	if _, err := runReviewerSuggestionsTestActiveStep(context.Background(), eng, "step-1", reviewerClient); err != nil {
 		t.Fatalf("first reviewer suggestions: %v", err)
+	}
+	if store.ContextFacts().LastAgentActivityAt == nil {
+		t.Fatal("successful Session-owned model request has no activity")
 	}
 	if _, err := runReviewerSuggestionsTestActiveStep(context.Background(), eng, "step-2", reviewerClient); err != nil {
 		t.Fatalf("second reviewer suggestions: %v", err)
@@ -202,7 +206,7 @@ func TestReviewerRebuildRetainsGenerationSkillsWithoutMutatingMainTranscript(t *
 
 func TestReviewerSuggestions_ReopenKeepsPromptCachePrefixStable(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engineClient := &fakeClient{caps: llm.ProviderCapabilities{ProviderID: "openai-compatible", SupportsResponsesAPI: true}}
 	reviewerClient := &fakeClient{
 		caps: llm.ProviderCapabilities{ProviderID: "openai-compatible", SupportsResponsesAPI: true, SupportsPromptCacheKey: true},

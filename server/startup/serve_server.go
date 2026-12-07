@@ -37,21 +37,9 @@ import (
 
 type ServeServer struct {
 	*core.Core
-	deps *startupGatewayDependencies
-	cfg  config.App
-}
-
-func (s *ServeServer) Config() config.App {
-	if s == nil {
-		return config.App{}
-	}
-	if s.Core != nil {
-		return s.Core.Config()
-	}
-	if s.deps != nil {
-		return s.deps.snapshotConfig()
-	}
-	return s.cfg
+	deps         *startupGatewayDependencies
+	cfg          config.App
+	cancelSignIn context.CancelFunc
 }
 
 var localSocketListener = listenLocalSocket
@@ -98,7 +86,13 @@ func StartServeServer(ctx context.Context, req Request) (*ServeServer, error) {
 	}
 	cfg := resolved.Config
 	store := auth.NewFileStore(config.GlobalAuthConfigPath(cfg))
-	authSupport, err := serverbootstrap.BuildAuthSupport(ctx, root, store, bootstrapReq.Environment)
+	signInCtx, cancelSignIn := context.WithCancel(ctx)
+	defer func() {
+		if !transferred {
+			cancelSignIn()
+		}
+	}()
+	authSupport, err := serverbootstrap.BuildAuthSupport(signInCtx, root, store, bootstrapReq.Environment)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +102,7 @@ func StartServeServer(ctx context.Context, req Request) (*ServeServer, error) {
 			return nil, err
 		}
 		transferred = true
-		return &ServeServer{Core: appCore, cfg: appCore.Config()}, nil
+		return &ServeServer{Core: appCore, cfg: appCore.Config(), cancelSignIn: cancelSignIn}, nil
 	}
 	finalizer, err := onboarding.NewFinalizer(onboarding.Options{
 		Baseline:        cfg.Settings,
@@ -123,7 +117,7 @@ func StartServeServer(ctx context.Context, req Request) (*ServeServer, error) {
 	}
 	deps := newStartupGatewayDependencies(ctx, cfg, bootstrapReq, authSupport, rootLease, finalizer)
 	transferred = true
-	return &ServeServer{deps: deps, cfg: cfg}, nil
+	return &ServeServer{deps: deps, cfg: cfg, cancelSignIn: cancelSignIn}, nil
 }
 
 func (s *ServeServer) Serve(ctx context.Context) error {
@@ -138,15 +132,18 @@ func (s *ServeServer) Serve(ctx context.Context) error {
 	}
 	rpc, err := s.startRPC()
 	if err != nil {
+		s.stopSignIn()
 		return err
 	}
 	defer s.close()
 	select {
 	case <-ctx.Done():
+		s.stopSignIn()
 		rpc.shutdown()
 		rpc.wait()
 		return ctx.Err()
 	case serveErr := <-rpc.errCh:
+		s.stopSignIn()
 		rpc.shutdown()
 		rpc.waitRemaining()
 		return serveErr
@@ -167,6 +164,7 @@ func (s *ServeServer) Close() error {
 	if s == nil {
 		return nil
 	}
+	s.stopSignIn()
 	if s.Core != nil {
 		return s.Core.Close()
 	}
@@ -174,6 +172,12 @@ func (s *ServeServer) Close() error {
 		return s.deps.Close()
 	}
 	return nil
+}
+
+func (s *ServeServer) stopSignIn() {
+	if s.cancelSignIn != nil {
+		s.cancelSignIn()
+	}
 }
 
 func (s *ServeServer) close() {
@@ -385,20 +389,13 @@ func (d *startupGatewayDependencies) activate(ctx context.Context, resp *onboard
 		panicOnMetadataMigrationFailure(err)
 		return d.activationError(resp, err)
 	}
-	background, err := serverbootstrap.BuildShellManager(refreshed.Config)
-	if err != nil {
-		return d.activationError(resp, err)
-	}
-	appCore, err := core.NewWithContextOptions(
+	appCore, err := startCore(
 		ctx,
 		refreshed.Config,
 		d.authSupport,
-		background,
 		coreOptionsForBootstrap(d.bootstrap, d.rootLease),
 	)
 	if err != nil {
-		_ = background.Close()
-		panicOnMetadataMigrationFailure(err)
 		return d.activationError(resp, err)
 	}
 	d.rootLease = nil
@@ -517,7 +514,7 @@ func (d *startupGatewayDependencies) AuthStatusClient() apicontract.AuthStatusSe
 	if c := d.activeCore(); c != nil {
 		return c.AuthStatusClient()
 	}
-	return authservice.NewStatusService(authservice.NewConnectionResolver(d.snapshotConfig().PersistenceRoot, d.authSupport.AuthManager, d.authSupport.Environment), nil)
+	return authservice.NewStatusService(authservice.NewConnectionResolver(d.snapshotConfig().PersistenceRoot, d.authSupport.AuthManager, d.authSupport.Environment, config.Loaders{}), nil)
 }
 func (d *startupGatewayDependencies) CapabilityFactsClient() apicontract.CapabilityFactsService {
 	snapshot := d.snapshot.Load()
@@ -567,6 +564,12 @@ func (d *startupGatewayDependencies) WorkflowClient() apicontract.WorkflowServic
 	}
 	return nil
 }
+func (d *startupGatewayDependencies) TaskImportClient() apicontract.TaskImportService {
+	if c := d.activeCore(); c != nil {
+		return c.TaskImportClient()
+	}
+	return nil
+}
 func (d *startupGatewayDependencies) SessionBelongsToProject(ctx context.Context, sessionID string, projectID string) error {
 	if c := d.activeCore(); c != nil {
 		return c.SessionBelongsToProject(ctx, sessionID, projectID)
@@ -600,12 +603,6 @@ func (d *startupGatewayDependencies) ChatMutationClient() apicontract.ChatMutati
 func (d *startupGatewayDependencies) SessionLifecycleClient() apicontract.SessionLifecycleService {
 	if c := d.activeCore(); c != nil {
 		return c.SessionLifecycleClient()
-	}
-	return nil
-}
-func (d *startupGatewayDependencies) SessionRuntimeClient() apicontract.SessionRuntimeService {
-	if c := d.activeCore(); c != nil {
-		return c.SessionRuntimeClient()
 	}
 	return nil
 }

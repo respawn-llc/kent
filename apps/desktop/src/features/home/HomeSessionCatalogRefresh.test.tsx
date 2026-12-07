@@ -17,7 +17,6 @@ type CatalogRowStatus = "idle" | "error" | "compacting" | "stopped";
 type CatalogRowFixture = Readonly<{
   id: string;
   shortID: bigint | null;
-  category: SessionCategory;
   name: string | null;
   firstPromptPreview: string | null;
   updatedAt: number;
@@ -42,7 +41,6 @@ function catalogFixture() {
       {
         id: `${category}-${String(offset)}`,
         shortID: null,
-        category,
         name: `${category} at ${String(offset)}`,
         firstPromptPreview: `Preview at ${String(offset)}`,
         updatedAt: offset + 1,

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"core/server/sessionstore"
 	"core/shared/runtimeids"
@@ -71,13 +72,22 @@ func WriteUnsupportedEventLogVersion(
 type Persistence struct {
 	observeMu       sync.Mutex
 	records         *recordstore.Store[session.PersistedSessionRecord]
+	recordStorage   session.RecordStorage
 	contextWriteErr error
 }
 
 var sessionShortIDs atomic.Int64
 
 func NewPersistence() *Persistence {
-	return &Persistence{records: recordstore.New(clonePersistedSessionRecord)}
+	return newPersistence(session.FileRecordStorage())
+}
+
+func NewMemoryPersistence(version int) *Persistence {
+	return newPersistence(NewMemoryRecordStorage(version))
+}
+
+func newPersistence(storage session.RecordStorage) *Persistence {
+	return &Persistence{records: recordstore.New(clonePersistedSessionRecord), recordStorage: storage}
 }
 
 func (p *Persistence) Options() []session.StoreOption {
@@ -85,7 +95,12 @@ func (p *Persistence) Options() []session.StoreOption {
 		session.WithPersistenceObserver(p),
 		session.WithPersistedSessionResolver(p),
 		session.WithSessionContextFactWriter(p),
+		session.WithRecordStorage(p.recordStorage),
 	}
+}
+
+func (p *Persistence) OpenRecordSnapshot(location session.RecordLocation) (session.RecordSnapshot, error) {
+	return p.recordStorage.OpenSnapshot(location)
 }
 
 func (p *Persistence) ObservePersistedStore(_ context.Context, snapshot session.PersistedStoreSnapshot) (session.CommitReceipt, error) {
@@ -124,7 +139,8 @@ func (p *Persistence) WriteSessionContextFacts(
 	if !ok {
 		return session.ErrSessionNotFound
 	}
-	record.ContextFacts = facts.Clone()
+	record.ContextFacts.CompletedCompactionCount = facts.Clone().CompletedCompactionCount
+	record.ContextFacts.ManualCompactEligible = facts.Clone().ManualCompactEligible
 	p.records.Put(sessionID, record)
 	return nil
 }
@@ -144,6 +160,22 @@ func (p *Persistence) WriteManualCompactEligibility(
 	record.ContextFacts.ManualCompactEligible = &eligible
 	p.records.Put(sessionID, record)
 	return nil
+}
+
+func (p *Persistence) WriteAgentActivity(_ context.Context, sessionID string, completedAt time.Time) (time.Time, error) {
+	if p.contextWriteErr != nil {
+		return time.Time{}, p.contextWriteErr
+	}
+	record, ok := p.records.Get(sessionID)
+	if !ok {
+		return time.Time{}, session.ErrSessionNotFound
+	}
+	if previous := record.ContextFacts.LastAgentActivityAt; previous != nil && previous.After(completedAt) {
+		completedAt = *previous
+	}
+	record.ContextFacts.LastAgentActivityAt = &completedAt
+	p.records.Put(sessionID, record)
+	return completedAt, nil
 }
 
 func (p *Persistence) ObserveEventLogReconciliation(_ context.Context, reconciliation session.PersistedEventLogReconciliation) error {

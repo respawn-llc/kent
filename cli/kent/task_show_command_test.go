@@ -3,15 +3,140 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"core/internal/testharness/testsetup"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
+	workflowpb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
+
+func TestTaskShowFromWorkspaceSharedByProjects(t *testing.T) {
+	f := newWorktreeCommandFixture(t)
+	ctx := t.Context()
+	store := f.core.MetadataStore()
+	if _, err := store.AttachWorkspaceToProject(ctx, f.other.ProjectID, f.a.CanonicalRoot); err != nil {
+		t.Fatal(err)
+	}
+	workflow, err := f.core.WorkflowClient().CreateAndLinkWorkflowToProject(ctx, &workflowpb.CreateAndLinkProjectRequest{
+		ProjectId: f.a.ProjectID, Name: "Review", DefaultPolicy: workflowpb.ProjectLinkDefaultMode_WORKFLOW_PROJECT_LINK_DEFAULT_MODE_ALWAYS.Enum(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := f.core.WorkflowClient().CreateWorkflowTask(ctx, &taskpb.CreateRequest{
+		ProjectId: f.a.ProjectID, WorkflowId: &workflow.Workflow.Id, Title: "Review",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var edited, editErr bytes.Buffer
+	if code := taskEditSubcommand([]string{created.Task.Id, "--source-workspace", f.a.CanonicalRoot}, &edited, &editErr); code != 0 {
+		t.Fatalf("task edit with shared source workspace exited %d: %s", code, &editErr)
+	}
+	for _, ref := range []string{created.Task.Id, created.Task.ShortId} {
+		var out, stderr bytes.Buffer
+		if code := taskShowSubcommand([]string{ref, "--json"}, &out, &stderr); code != 0 {
+			t.Fatalf("task show %s exited %d: %s", ref, code, &stderr)
+		}
+		var detail taskShowOutput
+		if err := json.Unmarshal(out.Bytes(), &detail); err != nil || detail.Summary.ID != created.Task.Id {
+			t.Fatalf("task show %s returned %s (%v)", ref, &out, err)
+		}
+	}
+	var out, stderr bytes.Buffer
+	if code := taskListSubcommand(nil, &out, &stderr); code != 1 {
+		t.Fatalf("task list exited %d: %s", code, &stderr)
+	}
+	projectKey := f.a.ProjectKey
+	for _, want := range []string{f.a.ProjectName, f.other.ProjectName, projectKey, f.other.ProjectKey, "--project"} {
+		if !bytes.Contains(stderr.Bytes(), []byte(want)) {
+			t.Fatalf("task list error omitted %q: %s", want, &stderr)
+		}
+	}
+	stderr.Reset()
+	if code := taskListSubcommand([]string{"--project", projectKey}, &out, &stderr); code != 0 {
+		t.Fatalf("task list --project %s exited %d: %s", projectKey, code, &stderr)
+	}
+	out.Reset()
+	stderr.Reset()
+	if code := projectSubcommand([]string{f.a.CanonicalRoot, "--project", projectKey}, &out, &stderr); code != 0 || out.String() != f.a.ProjectKey+"\n" {
+		t.Fatalf("project --project %s exited %d: output %q, diagnostics %s", projectKey, code, &out, &stderr)
+	}
+	out.Reset()
+	stderr.Reset()
+	if code := projectSubcommand([]string{t.TempDir(), "--project", projectKey}, &out, &stderr); code != 1 || out.Len() != 0 {
+		t.Fatalf("project with unattached path exited %d: output %q, diagnostics %s", code, &out, &stderr)
+	}
+}
+
+func TestTaskShowFullIDUsesImplicitProjectForNotice(t *testing.T) {
+	f := newWorktreeCommandFixture(t)
+	ctx := t.Context()
+	workflow, err := f.core.WorkflowClient().CreateAndLinkWorkflowToProject(ctx, &workflowpb.CreateAndLinkProjectRequest{
+		ProjectId: f.other.ProjectID, Name: "Review", DefaultPolicy: workflowpb.ProjectLinkDefaultMode_WORKFLOW_PROJECT_LINK_DEFAULT_MODE_ALWAYS.Enum(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := f.core.WorkflowClient().CreateWorkflowTask(ctx, &taskpb.CreateRequest{
+		ProjectId: f.other.ProjectID, WorkflowId: &workflow.Workflow.Id, Title: "Review",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name       string
+		root       string
+		wantNotice bool
+	}{
+		{name: "different Project", root: f.a.CanonicalRoot, wantNotice: true},
+		{name: "same Project", root: f.b.CanonicalRoot},
+		{name: "unregistered Workspace", root: t.TempDir()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(tc.root)
+			var out, stderr bytes.Buffer
+			if code := taskShowSubcommand([]string{created.Task.Id, "--json"}, &out, &stderr); code != 0 {
+				t.Fatalf("task show exited %d: %s", code, &stderr)
+			}
+			var detail taskShowOutput
+			if err := json.Unmarshal(out.Bytes(), &detail); err != nil || detail.Summary.ID != created.Task.Id {
+				t.Fatalf("task show returned %s (%v)", &out, err)
+			}
+			if tc.wantNotice {
+				if !slices.Contains(strings.Fields(stderr.String()), f.other.ProjectKey) {
+					t.Fatalf("task show notice did not name Project %q: %s", f.other.ProjectKey, &stderr)
+				}
+			} else if stderr.Len() != 0 {
+				t.Fatalf("unexpected task show notice: %s", &stderr)
+			}
+		})
+	}
+}
+
+func TestTaskImportReportsProjectChoicesForSharedWorkspace(t *testing.T) {
+	f := newWorktreeCommandFixture(t)
+	if _, err := f.core.MetadataStore().AttachWorkspaceToProject(t.Context(), f.other.ProjectID, f.a.CanonicalRoot); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GH_TOKEN", "unused-before-project-resolution")
+	var out, stderr bytes.Buffer
+	if code := taskImportSubcommand([]string{"https://github.com/example/repo/issues/1"}, &out, &stderr); code != 1 {
+		t.Fatalf("task import exited %d: %s", code, &stderr)
+	}
+	for _, want := range []string{f.a.ProjectName, f.other.ProjectName, f.a.ProjectKey, f.other.ProjectKey, "--project"} {
+		if !bytes.Contains(stderr.Bytes(), []byte(want)) {
+			t.Fatalf("task import error omitted %q: %s", want, &stderr)
+		}
+	}
+}
 
 func taskShowFixture(t *testing.T) *taskpb.TaskDetail {
 	t.Helper()
@@ -40,6 +165,27 @@ func taskShowJSONForTest(t *testing.T, task *taskpb.TaskDetail) []byte {
 		t.Fatal(err)
 	}
 	return data
+}
+
+func TestTaskShowJSONPRURL(t *testing.T) {
+	for _, value := range []*string{proto.String("https://git.example/pull/1"), nil} {
+		task := taskShowFixture(t)
+		task.PrUrl = value
+		var output map[string]json.RawMessage
+		if err := json.Unmarshal(taskShowJSONForTest(t, task), &output); err != nil {
+			t.Fatal(err)
+		}
+		raw, exists := output["pr_url"]
+		if exists != (value != nil) {
+			t.Fatalf("PR URL presence = %v", exists)
+		}
+		if value != nil {
+			var url string
+			if err := json.Unmarshal(raw, &url); err != nil || url != *value {
+				t.Fatalf("PR URL = %q, %v", url, err)
+			}
+		}
+	}
 }
 
 func TestTaskShowJSONIncludesCurrentNodesAndRetainedSessionCount(t *testing.T) {

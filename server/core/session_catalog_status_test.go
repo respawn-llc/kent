@@ -166,7 +166,7 @@ func TestSessionCatalogStatusesPreserveProjectCategoryWindows(t *testing.T) {
 				var nonIdle []string
 				for i, row := range page.Sessions {
 					wantUpdated := base.Add(time.Duration((count-1-offset-i)/2) * time.Minute)
-					if row.SessionId != window.ids[offset+i] || row.Category != window.category || !row.UpdatedAt.AsTime().Equal(wantUpdated) {
+					if row.SessionId != window.ids[offset+i] || !row.UpdatedAt.AsTime().Equal(wantUpdated) {
 						t.Fatalf("row at %d: wrong identity/category/recency: %v", offset+i, row)
 					}
 					if row.Status != projectpb.SessionStatus_SESSION_STATUS_IDLE {

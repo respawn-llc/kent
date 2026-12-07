@@ -137,37 +137,6 @@ type fakeCompactionClient struct {
 	caps llm.ProviderCapabilities
 }
 
-type contextWindowClient struct {
-	contextWindow int
-
-	resolveCalls int
-}
-
-func (c *contextWindowClient) Generate(_ context.Context, _ llm.Request, _ llm.StreamCallbacks) (llm.Response, error) {
-	return llm.Response{}, nil
-}
-
-func (c *contextWindowClient) ResolveModelContextWindow(_ context.Context, _ string) (int, error) {
-	c.resolveCalls++
-	if c.contextWindow <= 0 {
-		return 0, nil
-	}
-	return c.contextWindow, nil
-}
-
-func (c *contextWindowClient) ProviderCapabilities(context.Context) (llm.ProviderCapabilities, error) {
-	return llm.ProviderCapabilities{
-		ProviderID:                    "openai",
-		SupportsResponsesAPI:          true,
-		SupportsResponsesCompact:      true,
-		SupportsPromptCacheKey:        true,
-		SupportsNativeWebSearch:       true,
-		SupportsReasoningEncrypted:    true,
-		SupportsServerSideContextEdit: true,
-		IsOpenAIFirstParty:            true,
-	}, nil
-}
-
 func (f *fakeCompactionClient) Generate(_ context.Context, req llm.Request, _ llm.StreamCallbacks) (llm.Response, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -275,7 +244,7 @@ type serialPairProbeTool struct {
 }
 
 func (t *serialPairProbeTool) Call(_ context.Context, c tools.Call) (tools.Result, error) {
-	switch c.ID {
+	switch string(c.ID) {
 	case t.firstID:
 		close(t.firstStarted)
 		<-t.releaseFirst
@@ -351,7 +320,7 @@ func (f *fakeStreamClient) Generate(_ context.Context, req llm.Request, callback
 
 func TestLastCommittedAssistantFinalAnswerSkipsTrailingReminderEntries(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Model: "gpt-6-sol"})
 	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleAssistant, Phase: textutil.Value(llm.MessagePhaseFinal), Content: textutil.Value("final handoff")}})); err != nil {
@@ -368,7 +337,7 @@ func TestLastCommittedAssistantFinalAnswerSkipsTrailingReminderEntries(t *testin
 
 func TestLastCommittedAssistantFinalAnswerClearsAtBlankFinal(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	for _, message := range []llm.Message{
@@ -387,7 +356,7 @@ func TestLastCommittedAssistantFinalAnswerClearsAtBlankFinal(t *testing.T) {
 
 func TestLastCommittedAssistantFinalAnswerSkipsTrailingErrorFeedback(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Model: "gpt-6-sol"})
 	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleAssistant, Phase: textutil.Value(llm.MessagePhaseFinal), Content: textutil.Value("final handoff")}})); err != nil {
@@ -404,7 +373,7 @@ func TestLastCommittedAssistantFinalAnswerSkipsTrailingErrorFeedback(t *testing.
 
 func TestLastCommittedAssistantFinalAnswerSkipsTrailingHandoffFutureMessage(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Model: "gpt-6-sol"})
 	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleAssistant, Phase: textutil.Value(llm.MessagePhaseFinal), Content: textutil.Value("final handoff")}})); err != nil {
@@ -421,7 +390,7 @@ func TestLastCommittedAssistantFinalAnswerSkipsTrailingHandoffFutureMessage(t *t
 
 func TestLastCommittedAssistantFinalAnswerSkipsTrailingReviewerFeedback(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Model: "gpt-6-sol"})
 	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleAssistant, Phase: textutil.Value(llm.MessagePhaseFinal), Content: textutil.Value("final handoff")}})); err != nil {
@@ -438,7 +407,7 @@ func TestLastCommittedAssistantFinalAnswerSkipsTrailingReviewerFeedback(t *testi
 
 func TestLastCommittedAssistantFinalAnswerSkipsTrailingGoalFeedback(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Model: "gpt-6-sol"})
 	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleAssistant, Phase: textutil.Value(llm.MessagePhaseFinal), Content: textutil.Value("final handoff")}})); err != nil {
@@ -455,7 +424,7 @@ func TestLastCommittedAssistantFinalAnswerSkipsTrailingGoalFeedback(t *testing.T
 
 func TestLastCommittedAssistantFinalAnswerDoesNotSkipTrailingUntypedDeveloperMessage(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Model: "gpt-6-sol"})
 	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleAssistant, Phase: textutil.Value(llm.MessagePhaseFinal), Content: textutil.Value("final handoff")}})); err != nil {
@@ -597,7 +566,7 @@ func (c *providerContractFailClient) Calls() int {
 
 func TestLocksAtFirstDispatch(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &fakeClient{responses: []llm.Response{{
 		Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("done")},
@@ -644,7 +613,7 @@ func TestLocksAtFirstDispatch(t *testing.T) {
 
 func TestHeadlessSessionLocksToolPreamblesOff(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &fakeClient{responses: []llm.Response{{
 		Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("done")},
@@ -674,7 +643,7 @@ func TestHeadlessSessionLocksToolPreamblesOff(t *testing.T) {
 
 func TestLockedToolPreamblesPersistAcrossResume(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	firstClient := &fakeClient{responses: []llm.Response{{
 		Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("first")},
@@ -711,7 +680,7 @@ func TestLockedToolPreamblesPersistAcrossResume(t *testing.T) {
 
 func TestCurrentContextWindowPreservesSystemPromptAndCacheAcrossResume(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	firstClient := &fakeClient{responses: []llm.Response{{
 		Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("first")},
@@ -725,7 +694,7 @@ func TestCurrentContextWindowPreservesSystemPromptAndCacheAcrossResume(t *testin
 	if _, err := firstEngine.SubmitUserMessage(context.Background(), "first"); err != nil {
 		t.Fatalf("submit first: %v", err)
 	}
-	if got := firstEngine.LiveChatContextSnapshot().Policy.ContextWindowTokens; got != 272_000 {
+	if got := firstEngine.ContextUsage().WindowTokens; got != 272_000 {
 		t.Fatalf("context window = %d, want 272000", got)
 	}
 	firstPrompt := firstClient.calls[0].SystemPrompt
@@ -756,7 +725,7 @@ func TestCurrentContextWindowPreservesSystemPromptAndCacheAcrossResume(t *testin
 	if resumedClient.calls[0].PromptCacheKey != firstPromptCacheKey {
 		t.Fatalf("expected resumed prompt cache key = %q, got %q", firstPromptCacheKey, resumedClient.calls[0].PromptCacheKey)
 	}
-	if got := resumedEngine.LiveChatContextSnapshot().Policy.ContextWindowTokens; got != 400_000 {
+	if got := resumedEngine.ContextUsage().WindowTokens; got != 400_000 {
 		t.Fatalf("resumed context window = %d, want 400000", got)
 	}
 }
@@ -774,7 +743,7 @@ func TestSystemPromptSnapshotUsesLocalFileAndSurvivesMidSessionFileChanges(t *te
 	localPath := filepath.Join(workspace, agentsGlobalDirName, systemPromptFileName)
 	writeTestFile(t, localPath, "local {{.EstimatedToolCallsForContext}} {{.LaunchCommand}} run")
 
-	store := mustCreateNamedTestSession(t, "ws", workspace)
+	store := mustCreateNamedFileTestSession(t, "ws", workspace)
 	client := &fakeClient{responses: []llm.Response{{
 		Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("first")},
 		Usage:     llm.Usage{WindowTokens: 200000},
@@ -841,7 +810,7 @@ func TestSystemPromptSnapshotRefreshesAfterCompaction(t *testing.T) {
 	systemPath := filepath.Join(systemDir, systemPromptFileName)
 	writeTestFile(t, systemPath, "prompt A")
 	autoCompactionEnabled := false
-	store := mustCreateNamedTestSession(t, "ws", workspace)
+	store := mustCreateNamedFileTestSession(t, "ws", workspace)
 	client := &fakeClient{responses: []llm.Response{
 		{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("first")}, Usage: llm.Usage{WindowTokens: 200000}},
 		{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("second")}, Usage: llm.Usage{WindowTokens: 200000}},
@@ -894,7 +863,7 @@ func TestSystemPromptRefreshFailureKeepsContractAbsentAndRetries(t *testing.T) {
 	systemPath := filepath.Join(workspace, "system.md")
 	writeTestFile(t, systemPath, "prompt A")
 	autoCompactionEnabled := false
-	store := mustCreateTestSession(t, workspace)
+	store := mustCreateFileTestSession(t, workspace)
 	client := &fakeClient{responses: []llm.Response{
 		{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("first")}, Usage: llm.Usage{WindowTokens: 200000}},
 		{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("summary")}, Usage: llm.Usage{WindowTokens: 200000}},
@@ -936,7 +905,7 @@ func TestPendingSystemPromptRefreshRunsAfterReopen(t *testing.T) {
 	systemPath := filepath.Join(systemDir, systemPromptFileName)
 	writeTestFile(t, systemPath, "prompt A")
 	autoCompactionEnabled := false
-	store := mustCreateTestSession(t, workspace)
+	store := mustCreateFileTestSession(t, workspace)
 	client := &fakeClient{responses: []llm.Response{
 		{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("first")}, Usage: llm.Usage{WindowTokens: 200000}},
 		{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("summary")}, Usage: llm.Usage{WindowTokens: 200000}},
@@ -980,7 +949,7 @@ func TestPendingSystemPromptRefreshRunsAfterReopen(t *testing.T) {
 
 func TestLegacyNonBooleanSystemPromptSnapshotIsNotRefreshed(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	if err := store.MarkModelDispatchLocked(session.LockedContract{
 		Model:           "gpt-6-sol",
 		SystemPrompt:    "legacy prompt",
@@ -1000,7 +969,7 @@ func TestLegacyNonBooleanSystemPromptSnapshotIsNotRefreshed(t *testing.T) {
 
 func TestLockedRequestShapeSurvivesRuntimeConfigToolAndWebSearchToggles(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{}
 	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t,
 		tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}},

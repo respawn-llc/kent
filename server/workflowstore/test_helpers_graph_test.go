@@ -2,7 +2,6 @@ package workflowstore
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -11,7 +10,6 @@ import (
 
 	"core/internal/testharness/testsetup"
 	"core/server/metadata"
-	"core/server/metadata/sqlitegen"
 	"core/server/sessionstore"
 	"core/server/workflow"
 	"core/shared/config"
@@ -20,6 +18,15 @@ import (
 )
 
 var testGraphEntityIDs sync.Map
+
+func testGraphEntityIDBlob(t *testing.T, id string) []byte {
+	t.Helper()
+	value, err := runtimeids.GraphEntityIDBlob(id)
+	if err != nil {
+		t.Fatalf("encode graph identity: %v", err)
+	}
+	return value
+}
 
 func testGraphEntityID(alias string) string {
 	if _, err := runtimeids.GraphEntityIDBlob(alias); err == nil {
@@ -39,20 +46,6 @@ func testTransitionGroupID(alias string) workflow.TransitionGroupID {
 
 func testEdgeID(alias string) workflow.EdgeID {
 	return workflow.EdgeID(testGraphEntityID(alias))
-}
-
-func removeWorkflowGraphSaveEdgesTouchingNode(def workflow.Definition, edges []EdgeRecord, nodeID workflow.NodeID) []EdgeRecord {
-	sourceByGroup := map[workflow.TransitionGroupID]workflow.NodeID{}
-	for _, group := range def.TransitionGroups {
-		sourceByGroup[group.ID] = group.SourceNodeID
-	}
-	filtered := make([]EdgeRecord, 0, len(edges))
-	for _, edge := range edges {
-		if edge.TargetNodeID != nodeID && sourceByGroup[edge.TransitionGroupID] != nodeID {
-			filtered = append(filtered, edge)
-		}
-	}
-	return filtered
 }
 
 func workflowGraphSaveBlockerCount(blockers []WorkflowGraphSaveBlocker, code string) int64 {
@@ -82,59 +75,6 @@ func nodeByID(t *testing.T, def workflow.Definition, nodeID workflow.NodeID) wor
 	}
 	t.Fatalf("node %q not found in %+v", nodeID, def.Nodes)
 	return nil
-}
-
-func workflowGraphEditPolicyErrorHasBlocker(err error, code string) bool {
-	var policyErr WorkflowGraphEditPolicyError
-	if !errors.As(err, &policyErr) {
-		return false
-	}
-	for _, blocker := range policyErr.Blockers {
-		if blocker.Code == code {
-			return true
-		}
-	}
-	return false
-}
-
-func forceWorkflowGraphRowsForSnapshotTest(t *testing.T, ctx context.Context, store *Store, workflowID runtimeids.WorkflowID, nodes []NodeRecord, groups []TransitionGroupRecord, edges []EdgeRecord) {
-	t.Helper()
-	tx, err := store.db.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatalf("BeginTx force graph rows: %v", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	q := store.queries.WithTx(tx)
-	for i, node := range nodes {
-		if node.WorkflowID.IsZero() {
-			node.WorkflowID = workflowID
-		}
-		if err := upsertWorkflowNode(ctx, q, node, int64(10000+i*100), "force workflow node"); err != nil {
-			t.Fatalf("force workflow node %s: %v", node.ID, err)
-		}
-	}
-	for i, group := range groups {
-		if group.WorkflowID.IsZero() {
-			group.WorkflowID = workflowID
-		}
-		if err := upsertWorkflowTransitionGroup(ctx, q, group, int64(10000+i*100), "force workflow transition group"); err != nil {
-			t.Fatalf("force workflow transition group %s: %v", group.ID, err)
-		}
-	}
-	for i, edge := range edges {
-		if edge.WorkflowID.IsZero() {
-			edge.WorkflowID = workflowID
-		}
-		if err := upsertWorkflowEdge(ctx, q, edge, int64(10000+i*100), "force workflow edge"); err != nil {
-			t.Fatalf("force workflow edge %s: %v", edge.ID, err)
-		}
-	}
-	if _, err := q.IncrementWorkflowVersion(ctx, sqlitegen.IncrementWorkflowVersionParams{ID: workflowID, UpdatedAtUnixMs: store.now().UnixMilli()}); err != nil {
-		t.Fatalf("increment forced workflow version: %v", err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatalf("commit forced graph rows: %v", err)
-	}
 }
 
 func newTestStore(t *testing.T) (*Store, metadata.Binding) {
@@ -174,11 +114,8 @@ func newTestStoreWithConfig(t *testing.T) (*Store, metadata.Binding, config.App)
 	workspaceRoot := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv(config.PersistenceRootEnvName, filepath.Join(home, "kent-root"))
-	cfg, err := config.Load(workspaceRoot, workspaceRoot, config.LoadOptions{})
-	if err != nil {
-		t.Fatalf("config.Load: %v", err)
-	}
-	metadataStore := testsetup.OpenStore(t, cfg.PersistenceRoot)
+	cfg := testsetup.ProgrammaticConfigAt(filepath.Join(home, "kent-root"), workspaceRoot, config.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow)
+	metadataStore := testsetup.OpenMemoryRecordStore(t, cfg.PersistenceRoot)
 	binding, err := metadataStore.RegisterWorkspaceBinding(context.Background(), cfg.WorkspaceRoot)
 	if err != nil {
 		t.Fatalf("RegisterWorkspaceBinding: %v", err)
@@ -615,14 +552,21 @@ func newScriptExecutionFixture(t *testing.T, scriptPath string, contents []byte)
 
 func (f scriptExecutionFixture) requireLiveSummary(t *testing.T) {
 	t.Helper()
-	parameters, err := marshalJSONArray([]workflow.Parameter{{Key: "summary", Description: "Live summary.", Purpose: workflow.ParameterPurposeOrdinary}})
-	if err != nil {
-		t.Fatalf("marshal parameters: %v", err)
-	}
 	// Intentional direct graph mutation: graph-edit policy is owned separately;
 	// these tests isolate the execution contract once the live graph has changed.
-	if _, err := f.store.db.ExecContext(f.ctx, `UPDATE workflow_edges SET parameters_json = ? WHERE id = ?`, parameters, "edge-done-"+f.workflowID.String()); err != nil {
-		t.Fatalf("force live script output contract: %v", err)
+	replaceTestParameters(t, f.store, testGraphEntityID("edge-done-"+f.workflowID.String()), []workflow.Parameter{{Key: "summary", Description: "Live summary.", Purpose: workflow.ParameterPurposeOrdinary}})
+}
+
+func replaceTestParameters(t *testing.T, store *Store, edgeID string, parameters []workflow.Parameter) {
+	t.Helper()
+	id := testGraphEntityIDBlob(t, edgeID)
+	if _, err := store.db.ExecContext(t.Context(), `DELETE FROM workflow_parameters WHERE edge_id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	for index, parameter := range parameters {
+		if _, err := store.db.ExecContext(t.Context(), `INSERT INTO workflow_parameters (edge_id, sort_order, parameter_key, description, purpose) VALUES (?, ?, ?, ?, ?)`, id, index, parameter.Key, parameter.Description, parameter.Purpose); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

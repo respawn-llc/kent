@@ -26,7 +26,6 @@ import (
 	workflowpb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	"core/shared/runtimeids"
 	"core/shared/runtimeinput"
-	"core/shared/serverapi"
 	"core/shared/textutil"
 	"google.golang.org/protobuf/proto"
 )
@@ -132,16 +131,7 @@ func exerciseSessionCatalogPromptTransitions(t *testing.T, firstApproval, second
 	id := store.Identity().ID
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	err = app.SessionRuntimeClient().ActivateSessionRuntime(ctx, serverapi.SessionRuntimeActivateRequest{
-		SessionID: id,
-		SessionRuntimePreparationOptions: serverapi.SessionRuntimePreparationOptions{
-			ActiveSettings: cfg.Settings, Source: cfg.Source,
-			QuestionsEnabled: textutil.Value(true), AutoCompactionEnabled: textutil.Value(false),
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	openCatalogRuntime(t, app, cfg, binding.ProjectID, id, model, nil, true, false)
 	subscribe := func(projectID string) apicontract.WorkflowEventSubscription {
 		t.Helper()
 		sub, err := app.WorkflowClient().SubscribeWorkflowProject(ctx, &workflowpb.ProjectSubscribeRequest{ProjectId: &projectID})

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"core/server/llm"
 	"core/server/sessionstore"
@@ -49,6 +50,7 @@ type steeringItem struct {
 	missingToolOutputRepair     *steeringMissingToolOutputRepair
 	modelInput                  *steeringPreparedModelInput
 	compactionActivity          *steeringCompactionActivity
+	agentActivity               *time.Time
 	event                       *Event
 	connectionReplacement       *config.ConnectionReplacement
 	streaming                   *steeringStreamingOutput
@@ -68,7 +70,7 @@ type steeringMessage struct {
 
 type steeringAssistantCommit struct {
 	message           llm.Message
-	executableCallIDs map[string]struct{}
+	executableCallIDs map[runtimeids.ToolCallID]struct{}
 	result            *steeringAssistantCommitResult
 }
 
@@ -146,7 +148,7 @@ type steeringHistoryReplacement struct {
 
 type steeringResultGroupReport struct {
 	collector          *resultGroupCollector
-	callID             string
+	callID             runtimeids.ToolCallID
 	unit               *resultGroupUnit
 	operationalFailure error
 	outcome            **resultGroupReportOutcome
@@ -154,7 +156,6 @@ type steeringResultGroupReport struct {
 
 type steeringResultGroupFlush struct {
 	collector *resultGroupCollector
-	reason    ResultGroupFlushReason
 	committed bool
 }
 
@@ -236,7 +237,7 @@ func steerMessagesWithPersistenceIntent(priority steeringPriority, eventPolicy s
 
 func steerAssistantCommitIntent(
 	msg llm.Message,
-	executableCallIDs map[string]struct{},
+	executableCallIDs map[runtimeids.ToolCallID]struct{},
 	result *steeringAssistantCommitResult,
 ) steeringIntent {
 	return steeringIntent{
@@ -308,7 +309,7 @@ func steerToolCompletionIntent(result tools.Result) steeringIntent {
 
 func steerResultGroupReportIntent(
 	collector *resultGroupCollector,
-	callID string,
+	callID runtimeids.ToolCallID,
 	unit resultGroupUnit,
 	outcome **resultGroupReportOutcome,
 ) steeringIntent {
@@ -339,13 +340,11 @@ func steerResultGroupOperationalFailureIntent(
 
 func steerResultGroupFlushIntent(
 	collector *resultGroupCollector,
-	reason ResultGroupFlushReason,
 ) steeringIntent {
 	return steeringIntent{
 		priority: steeringPriorityNormal,
 		items: []steeringItem{{resultGroupFlush: &steeringResultGroupFlush{
 			collector: collector,
-			reason:    reason,
 		}}},
 	}
 }
@@ -726,7 +725,7 @@ func workflowPostCompletionActivityForSteeringItem(item steeringItem) workflowPo
 		item.toolCompletion != nil ||
 		(item.resultGroupFlush != nil && item.resultGroupFlush.committed) ||
 		(item.missingToolOutputRepair != nil && item.missingToolOutputRepair.repaired > 0) ||
-		(item.modelInput != nil && len(item.modelInput.prepared.groups) > 0) {
+		(item.modelInput != nil && (len(item.modelInput.prepared.groups) > 0 || len(item.modelInput.prepared.prefix) > 0)) {
 		return workflowPostCompletionDurableActivity
 	}
 	return workflowPostCompletionNoActivity
@@ -744,6 +743,16 @@ func (e *Engine) resolveCompletedResponseStream(stepID string, instruction compl
 }
 
 func (e *Engine) applySteeringItem(provenance steeringProvenance, item steeringItem) error {
+	if item.agentActivity != nil {
+		if err := e.store.RecordAgentActivity(*item.agentActivity); err != nil {
+			return e.emitRaw(Event{
+				Kind:   EventContextFactsPersistFailed,
+				StepID: provenance.stepID(),
+				Error:  fmt.Errorf("persist Session model/tool activity: %w", err).Error(),
+			})
+		}
+		return nil
+	}
 	if item.connectionReplacement != nil {
 		e.transcriptRuntimeState().SetConnectionReplacement(*item.connectionReplacement)
 		return nil
@@ -821,10 +830,10 @@ func (e *Engine) applySteeringItem(provenance steeringProvenance, item steeringI
 		}
 		flush := item.resultGroupFlush
 		if flush.collector == nil {
-			return e.flushResultGroup(stepID, nil, flush.reason)
+			return e.flushResultGroup(stepID, nil)
 		}
 		cursor := flush.collector.cursor
-		err = e.flushResultGroup(stepID, flush.collector, flush.reason)
+		err = e.flushResultGroup(stepID, flush.collector)
 		flush.committed = err == nil && flush.collector.cursor > cursor
 		return err
 	}
@@ -1062,12 +1071,15 @@ func (e *Engine) applySteeringItem(provenance steeringProvenance, item steeringI
 			if err != nil {
 				return err
 			}
-			created, err := e.transcriptRuntimeState().RecordLiveToolStart(eventStepID, *evt.ToolCall)
+			change, err := e.transcriptRuntimeState().RecordLiveToolStart(eventStepID, *evt.ToolCall)
 			if err != nil {
 				return err
 			}
-			if !created {
+			if change == liveToolStartUnchanged {
 				return nil
+			}
+			if change == liveToolStartCreated && e.liveRun != nil {
+				e.liveRun.recordToolStart(eventStepID)
 			}
 		}
 		return e.emitRaw(evt)

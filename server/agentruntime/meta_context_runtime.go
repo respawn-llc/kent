@@ -26,14 +26,9 @@ func (e *Engine) ensureMetaContextForRequest(ctx context.Context, stepID string)
 	case pendingGenerationContext:
 		return nil
 	case freshGenerationContext:
-		pendingRebind := e.store.Meta().RebindReminder != nil
-		if err := e.steerFreshMetaContext(ctx, stepID); err != nil {
-			return err
-		}
-		if pendingRebind {
-			return e.store.SetSessionRebindReminder(nil)
-		}
-		return nil
+		return e.initializeFreshMetaContext(ctx, func(result metaContextBuildResult) (session.CommitReceipt, error) {
+			return e.steerMetaContextBuildResult(stepID, result)
+		})
 	case preparedGenerationContext:
 	default:
 		return errors.New("generation context is uninitialized")
@@ -58,7 +53,16 @@ func (e *Engine) materializePendingExecutionTargetReminders(stepID string) error
 	return e.materializePendingSessionRebindReminder(stepID)
 }
 
-func (e *Engine) steerFreshMetaContext(ctx context.Context, stepID string) error {
+func (e *Engine) initializeFreshMetaContext(
+	ctx context.Context,
+	apply func(metaContextBuildResult) (session.CommitReceipt, error),
+) (resultErr error) {
+	pendingRebind := e.store.Meta().RebindReminder != nil
+	defer func() {
+		if resultErr == nil && pendingRebind {
+			resultErr = e.store.SetSessionRebindReminder(nil)
+		}
+	}()
 	projectWorkspaces, err := loadProjectWorkspacesContext(
 		ctx,
 		e.cfg.ProjectWorkspaceContextReader,
@@ -77,7 +81,7 @@ func (e *Engine) steerFreshMetaContext(ctx context.Context, stepID string) error
 		if err != nil {
 			return session.CommitReceipt{}, err
 		}
-		return e.steerMetaContextBuildResult(stepID, metaResult)
+		return apply(metaResult)
 	}
 	if e.workflowPromptActive() {
 		var committedErr error
@@ -139,7 +143,10 @@ func (e *Engine) steerMetaContextIfChangedWithReceipt(stepID string, messages []
 	if len(messages) == 0 {
 		return session.CommitReceipt{}, nil
 	}
-	activeItems := e.transcriptRuntimeState().SnapshotItems()
+	return e.steerNewMetaContext(stepID, messages, e.transcriptRuntimeState().SnapshotItems())
+}
+
+func (e *Engine) steerNewMetaContext(stepID string, messages []llm.Message, activeItems []llm.ResponseItem) (session.CommitReceipt, error) {
 	pending := make([]llm.Message, 0, len(messages))
 	for _, message := range messages {
 		if latestActiveMetaContextMatches(activeItems, message) {
@@ -437,7 +444,7 @@ func (e *Engine) steerDormantBaseMetaContext(
 	if err != nil {
 		return err
 	}
-	_, err = e.steerDormantMetaContextBuildResult(metaResult)
+	_, err = e.steerSessionMetaContextBuildResult(metaResult)
 	return err
 }
 
@@ -473,7 +480,7 @@ func (e *Engine) steerMetaContextBuildResult(stepID string, metaResult metaConte
 	)
 }
 
-func (e *Engine) steerDormantMetaContextBuildResult(metaResult metaContextBuildResult) (session.CommitReceipt, error) {
+func (e *Engine) steerSessionMetaContextBuildResult(metaResult metaContextBuildResult) (session.CommitReceipt, error) {
 	if e == nil || e.closed.Load() {
 		return session.CommitReceipt{}, ErrEngineClosed
 	}
@@ -596,7 +603,7 @@ func (e *Engine) generationMetaContextProjection(ctx context.Context, trigger wo
 	opts.IncludeHeadless = e.cfg.HeadlessMode
 	opts.WorktreePromptKind = prompts.WorktreePromptPostCompaction
 	opts.WorktreeReminder = session.CloneWorktreeReminderState(meta.WorktreeReminder)
-	switchMessages, err := e.worktreeSwitchMessages()
+	switchMessages, err := e.worktreeSwitchMessages(opts.WorktreeReminder)
 	if err != nil {
 		return metaContextProjection{}, err
 	}

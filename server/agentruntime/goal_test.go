@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -20,6 +22,48 @@ import (
 	"core/shared/toolspec"
 	"core/shared/transcriptmodel"
 )
+
+func TestFirstGoalSetOccupiesStartupGoalSlot(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workspace, "AGENTS.md"), []byte("Follow the project instructions."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := mustCreateNamedTestSession(t, "workspace-goal", workspace)
+	engine := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t), Config{
+		EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
+	})
+	if _, err := engine.SetGoal(t.Context(), "finish the project", session.GoalActorUser); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.drainRuntimeOperations(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	request, err := PrepareInspectionRequest(t.Context(), engine, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goalIndex, agentsIndex, environmentIndex := -1, -1, -1
+	goalCount := 0
+	for index, message := range llm.MessagesFromItems(request.Items) {
+		if message.MessageType == nil {
+			continue
+		}
+		switch *message.MessageType {
+		case llm.MessageTypeGoal:
+			goalCount++
+			goalIndex = index
+		case llm.MessageTypeActiveGoalContinuation:
+			t.Fatal("first Goal set also included a Goal continuation reminder")
+		case llm.MessageTypeAgentsMD:
+			agentsIndex = index
+		case llm.MessageTypeEnvironment:
+			environmentIndex = index
+		}
+	}
+	if goalCount != 1 || agentsIndex < 0 || !(agentsIndex < goalIndex && goalIndex < environmentIndex) {
+		t.Fatalf("startup ordering: agents=%d, goal=%d, environment=%d, Goal notices=%d", agentsIndex, goalIndex, environmentIndex, goalCount)
+	}
+}
 
 func TestGoalSetEmitsCommittedGoalFeedbackEvent(t *testing.T) {
 	store := mustCreateNamedTestSession(t, "workspace-x", "/tmp/workspace-x")
@@ -37,6 +81,7 @@ func TestGoalSetEmitsCommittedGoalFeedbackEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	events = goalFeedbackEvents(events)
 	if len(events) != 2 {
 		t.Fatalf("events len = %d, want 2: %+v", len(events), events)
 	}
@@ -49,11 +94,11 @@ func TestGoalSetEmitsCommittedGoalFeedbackEvent(t *testing.T) {
 		t.Fatalf("event transcript entries len = %d, want 1", len(entries))
 	}
 	entry := entries[0]
-	if entry.Role != string(transcript.EntryRoleGoalFeedback) || entry.CondensedText != `Goal set: "ship goal mode"` {
+	if entry.Role != string(transcript.EntryRoleGoalFeedback) {
 		t.Fatalf("event transcript entry = %+v, want goal feedback", entry)
 	}
-	if !evt.CommittedEntryStartSet || evt.CommittedEntryStart != 0 || evt.CommittedEntryCount != 1 {
-		t.Fatalf("event committed range start=%d set=%t count=%d, want start 0 count 1", evt.CommittedEntryStart, evt.CommittedEntryStartSet, evt.CommittedEntryCount)
+	if !evt.CommittedEntryStartSet || evt.CommittedEntryCount != 1 {
+		t.Fatalf("event committed range start=%d set=%t count=%d, want a committed goal row", evt.CommittedEntryStart, evt.CommittedEntryStartSet, evt.CommittedEntryCount)
 	}
 	statusEvt := events[1]
 	if statusEvt.Kind != EventGoalStatusUpdated || statusEvt.GoalStatus == nil {
@@ -245,7 +290,7 @@ func TestUserGoalPersistsDuringActiveStep(t *testing.T) {
 	}
 }
 
-func TestQueuedActiveGoalResumeRestartsSuspendedGoalLoop(t *testing.T) {
+func TestQueuedActiveGoalResumeKeepsGoalActive(t *testing.T) {
 	store := mustCreateNamedTestSession(t, "workspace-x", "/tmp/workspace-x")
 	engine := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t), Config{
 		EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion},
@@ -255,7 +300,6 @@ func TestQueuedActiveGoalResumeRestartsSuspendedGoalLoop(t *testing.T) {
 	if _, err := engine.SetGoal(context.Background(), "queued resume goal", session.GoalActorUser); err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
-	engine.goalLoopState().Suspend()
 
 	if err := engine.pauseRuntimeOperations(t.Context()); err != nil {
 		t.Fatal(err)
@@ -411,7 +455,7 @@ func TestGoalPersistenceAndReminderAdmissionHaveTheSameOrder(t *testing.T) {
 	}
 
 	eventsMu.Lock()
-	gotEvents := append([]Event(nil), events...)
+	gotEvents := goalFeedbackEvents(events)
 	eventsMu.Unlock()
 	if len(gotEvents) != 4 {
 		t.Fatalf("events len = %d, want 4: %+v", len(gotEvents), gotEvents)
@@ -433,6 +477,7 @@ func assertGoalStatusEventObjective(t *testing.T, events []Event, start int, obj
 
 func assertGoalFeedbackThenStatusEvent(t *testing.T, events []Event, start int, goal session.GoalState, cleared bool) {
 	t.Helper()
+	events = goalFeedbackEvents(events)
 	if len(events) < start+2 {
 		t.Fatalf("events len = %d, want at least %d: %+v", len(events), start+2, events)
 	}
@@ -453,6 +498,23 @@ func assertGoalFeedbackThenStatusEvent(t *testing.T, events []Event, start int, 
 	if status.GoalStatus.State.ID != goal.ID || status.GoalStatus.State.Objective != goal.Objective || status.GoalStatus.State.Status != goal.Status {
 		t.Fatalf("goal status state = %+v, want %+v", status.GoalStatus.State, goal)
 	}
+}
+
+func goalFeedbackEvents(events []Event) []Event {
+	var feedback []Event
+	for _, event := range events {
+		if event.Kind == EventGoalStatusUpdated {
+			feedback = append(feedback, event)
+			continue
+		}
+		for _, entry := range TranscriptEntriesFromEvent(event) {
+			if entry.Role == string(transcript.EntryRoleGoalFeedback) {
+				feedback = append(feedback, event)
+				break
+			}
+		}
+	}
+	return feedback
 }
 
 func TestActiveGoalRequiresAskQuestionToolVisibilityBeforeModelTurn(t *testing.T) {
@@ -587,6 +649,7 @@ func TestGoalTurnAppendsNudgePromptAndRunsModel(t *testing.T) {
 		t.Fatalf("SetGoal: %v", err)
 	}
 
+	engine.goalLoopState().Start()
 	if _, err := engine.runGoalTurn(t.Context(), true); err != nil {
 		t.Fatalf("runGoalTurn: %v", err)
 	}
@@ -618,6 +681,7 @@ func TestGoalBlankFinalUsesRegularContinuationNudge(t *testing.T) {
 		t.Fatalf("SetGoal: %v", err)
 	}
 
+	engine.goalLoopState().Start()
 	msg, err := engine.runGoalTurn(t.Context(), true)
 	if err != nil {
 		t.Fatalf("runGoalTurn: %v", err)
@@ -878,67 +942,56 @@ func TestGoalLoopInterruptSuspendsUntilResumeRestarts(t *testing.T) {
 	}
 }
 
-func TestInterruptIdleActiveGoalDoesNotSuspendGoalLoop(t *testing.T) {
-	store := mustCreateNamedTestSession(t, "workspace-x", "/tmp/workspace-x")
-	engine := mustNewTestEngine(t, store, newScriptedGoalLoopClient(), newTestToolRegistry(t), Config{EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}})
-	if _, err := engine.SetGoal(context.Background(), "ship goal mode", session.GoalActorUser); err != nil {
-		t.Fatalf("SetGoal: %v", err)
-	}
-	if err := engine.Interrupt(); err != nil {
-		t.Fatalf("Interrupt: %v", err)
-	}
-	if engine.GoalLoopSuspended() {
-		t.Fatal("idle active goal must not be suspended by a no-op interrupt")
-	}
-}
-
-func TestSuspendedGoalAutoResumesAfterSuccessfulUserTurnOnly(t *testing.T) {
+func TestStoppedGoalContinuesAfterSuccessfulUserTurn(t *testing.T) {
 	store := mustCreateNamedTestSession(t, "workspace-x", "/tmp/workspace-x")
 	client := newScriptedGoalLoopClient()
 	engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}})
 	client.beforeReturn = func(call int) {
-		if call == 2 {
+		if call == 3 {
 			mustQueueAgentGoalCompletion(engine)
 		}
 	}
 	if _, err := engine.SetGoal(context.Background(), "ship goal mode", session.GoalActorUser); err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
-	engine.goalLoopState().Suspend()
+	if err := engine.StartGoalLoop(); err != nil {
+		t.Fatal(err)
+	}
+	client.waitStarted(t, 1)
+	if err := engine.Interrupt(); err != nil {
+		t.Fatal(err)
+	}
+	waitGoalLoopRunning(t, engine, false)
 
 	done := make(chan error, 1)
 	go func() {
 		_, err := engine.SubmitUserMessage(context.Background(), "continue")
 		done <- err
 	}()
-	client.waitStarted(t, 1)
-	if !engine.GoalLoopSuspended() {
-		t.Fatal("suspended goal resumed before user turn completed")
-	}
-	client.releaseCall(1)
+	client.waitStarted(t, 2)
+	client.releaseCall(2)
 	if err := <-done; err != nil {
 		t.Fatalf("SubmitUserMessage: %v", err)
 	}
-	client.waitStarted(t, 2)
-	client.releaseCall(2)
+	client.waitStarted(t, 3)
+	client.releaseCall(3)
 	waitGoalLoopRunning(t, engine, false)
-	if engine.GoalLoopSuspended() {
-		t.Fatal("suspended goal did not resume after successful user turn")
+	if goal := engine.Goal(); goal == nil || goal.Status != session.GoalStatusComplete {
+		t.Fatalf("Goal did not complete after its continuation: %+v", goal)
 	}
 }
 
-func TestSuspendedGoalStaysSuspendedAfterInterruptedUserTurn(t *testing.T) {
-	synctest.Test(t, testSuspendedGoalStaysSuspendedAfterInterruptedUserTurn)
+func TestInterruptedUserTurnDoesNotStartActiveGoal(t *testing.T) {
+	synctest.Test(t, testInterruptedUserTurnDoesNotStartActiveGoal)
 }
 
-func testSuspendedGoalStaysSuspendedAfterInterruptedUserTurn(t *testing.T) {
+func testInterruptedUserTurnDoesNotStartActiveGoal(t *testing.T) {
 	store := mustCreateNamedTestSession(t, "workspace-x", "/tmp/workspace-x")
 	client := newScriptedGoalLoopClient()
 	engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}})
 	if _, err := engine.SetGoal(context.Background(), "ship goal mode", session.GoalActorUser); err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
-	engine.goalLoopState().Suspend()
 
 	done := make(chan error, 1)
 	go func() {
@@ -951,9 +1004,6 @@ func testSuspendedGoalStaysSuspendedAfterInterruptedUserTurn(t *testing.T) {
 	}
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("SubmitUserMessage err = %v, want context canceled", err)
-	}
-	if !engine.GoalLoopSuspended() {
-		t.Fatal("interrupted user turn must leave goal suspended")
 	}
 	client.assertNotStarted(t, 2)
 }
@@ -1208,11 +1258,11 @@ func testManualCompactionSubmittedDuringGoalTurnRunsBeforeNextGoalTurn(t *testin
 }
 
 func TestNewDoesNotRestartPersistedActiveGoalLoop(t *testing.T) {
-	store := mustCreateNamedTestSession(t, "workspace-x", "/tmp/workspace-x")
+	store := mustCreateNamedFileTestSession(t, "workspace-x", "/tmp/workspace-x")
 	if _, _, err := store.SetGoal("ship goal mode", session.GoalActorUser); err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
-	reopenedStore := mustOpenTestSession(t, store.Dir())
+	reopenedStore := mustOpenFileTestSession(t, store.Dir())
 	client := newScriptedGoalLoopClient()
 	engine := mustNewTestEngine(t, reopenedStore, client, newTestToolRegistry(t), Config{EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}})
 	defer func() { _ = engine.Close() }()
@@ -1230,11 +1280,11 @@ func TestNewDoesNotRestartPersistedActiveGoalLoop(t *testing.T) {
 }
 
 func TestNewOpensPersistedActiveGoalWhenAskQuestionDisabled(t *testing.T) {
-	store := mustCreateNamedTestSession(t, "workspace-x", "/tmp/workspace-x")
+	store := mustCreateNamedFileTestSession(t, "workspace-x", "/tmp/workspace-x")
 	if _, _, err := store.SetGoal("ship goal mode", session.GoalActorUser); err != nil {
 		t.Fatalf("SetGoal: %v", err)
 	}
-	reopenedStore := mustOpenTestSession(t, store.Dir())
+	reopenedStore := mustOpenFileTestSession(t, store.Dir())
 	client := newScriptedGoalLoopClient()
 	engine := mustNewTestEngine(t, reopenedStore, client, newTestToolRegistry(t), Config{EnabledTools: []toolspec.ID{toolspec.ToolExecCommand}})
 	defer func() { _ = engine.Close() }()
@@ -1242,9 +1292,6 @@ func TestNewOpensPersistedActiveGoalWhenAskQuestionDisabled(t *testing.T) {
 	goal := engine.Goal()
 	if goal == nil || goal.Status != session.GoalStatusActive || goal.Objective != "ship goal mode" {
 		t.Fatalf("goal after reopen = %+v", goal)
-	}
-	if engine.GoalLoopSuspended() {
-		t.Fatal("did not expect reopened active goal to be reported suspended before an explicit start attempt")
 	}
 	waitGoalLoopRunning(t, engine, false)
 	if got := client.callCount(); got != 0 {

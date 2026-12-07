@@ -61,6 +61,7 @@ type RuntimeWiringOptions struct {
 	WorkflowPrompt                      *workflowruntime.PromptContract
 	AskQuestionBatchSkipped             func(askquestion.AskQuestionBatchMetadata)
 	PromptFacingSnapshotReloader        runtime.PromptFacingSnapshotReloader
+	ConfigLoaders                       config.Loaders
 	ProviderCapabilitiesOverride        *llm.ProviderCapabilities
 	SkipContinuationAgentRoleValidation bool
 	StepLifecycle                       runtime.StepLifecycleSink
@@ -68,7 +69,6 @@ type RuntimeWiringOptions struct {
 	RuntimeWriteAccepted                func()
 	LifecycleRuntimeAbort               func() error
 	SubmitAgentSteer                    func(context.Context, runtime.AgentSteer) error
-	DurabilityObserver                  runtime.ResultGroupDurabilityObserver
 	// GlobalConfigDir is the absolute persistence root that owns model-visible
 	// global context (AGENTS.md, system prompt, skills). Empty falls back to
 	// ~/.kent inside the runtime resolvers.
@@ -113,7 +113,7 @@ func NewRuntimeWiringWithBackground(
 		factoryContext = context.Background()
 	}
 
-	resolver := authservice.NewConnectionResolver(opts.GlobalConfigDir, mgr, opts.Environment)
+	resolver := authservice.NewConnectionResolver(opts.GlobalConfigDir, mgr, opts.Environment, opts.ConfigLoaders)
 	newClient := func(settings config.Settings, purpose RuntimeClientPurpose, factory RuntimeClientFactory, capabilities llm.ProviderCapabilities) (llm.Client, error) {
 		connection, err := resolver.Resolve(settings)
 		if err != nil {
@@ -219,6 +219,7 @@ func NewRuntimeWiringWithBackground(
 			configRoot:                          opts.GlobalConfigDir,
 			mainWorkspaceRoot:                   opts.MainWorkspaceRoot,
 			skipContinuationAgentRoleValidation: opts.SkipContinuationAgentRoleValidation,
+			loaders:                             opts.ConfigLoaders,
 		}
 	}
 	if len(opts.RequiredTools) != 0 {
@@ -260,6 +261,7 @@ func NewRuntimeWiringWithBackground(
 		EffectiveContextWindowPercent:   95,
 		LocalCompactionCarryoverLimit:   20_000,
 		CompactionMode:                  string(active.CompactionMode),
+		IdleResumeReminderSeconds:       config.ResolveIdleResumeReminderSeconds(active),
 		CacheWarningMode:                active.CacheWarningMode,
 		AutoCompactionEnabled:           textutil.Pointer(opts.AutoCompactionEnabled),
 		QuestionsEnabled:                textutil.Pointer(opts.QuestionsEnabled),
@@ -294,7 +296,6 @@ func NewRuntimeWiringWithBackground(
 		RuntimeWriteAccepted:  opts.RuntimeWriteAccepted,
 		LifecycleRuntimeAbort: opts.LifecycleRuntimeAbort,
 		SubmitAgentSteer:      opts.SubmitAgentSteer,
-		DurabilityObserver:    opts.DurabilityObserver,
 	})
 	if err != nil {
 		return nil, err
@@ -313,6 +314,7 @@ type launchPromptFacingSnapshotReloader struct {
 	configRoot                          string
 	mainWorkspaceRoot                   string
 	skipContinuationAgentRoleValidation bool
+	loaders                             config.Loaders
 }
 
 type requiredToolsSnapshotReloader struct {
@@ -335,7 +337,7 @@ func (r requiredToolsSnapshotReloader) ReloadPromptFacingSnapshotConfig(ctx cont
 
 func (r launchPromptFacingSnapshotReloader) ReloadPromptFacingSnapshotConfig(context.Context, string) (runtime.PromptFacingSnapshotConfig, error) {
 	workingDirectory := r.localTools.FilesystemContext().Access.WorkingDirectory.LexicalPath
-	app, err := config.Load(workingDirectory, r.mainWorkspaceRoot, config.LoadOptions{ConfigRoot: r.configRoot})
+	app, err := r.loaders.LoadWorkspace(workingDirectory, r.mainWorkspaceRoot, config.LoadOptions{ConfigRoot: r.configRoot})
 	if err != nil {
 		return runtime.PromptFacingSnapshotConfig{}, err
 	}

@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -18,7 +19,7 @@ import (
 
 func TestToolCompletionDeletionMismatchPanicsBeforePersistenceInDebug(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
 		Model: "gpt-6-sol",
 		Debug: true,
@@ -61,7 +62,7 @@ func TestToolCompletionDeletionMismatchPanicsBeforePersistenceInDebug(t *testing
 
 func TestToolCompletionDeletionMismatchReleaseFallbackPersistsRecovery(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
 		Model: "gpt-6-sol",
 	})
@@ -75,7 +76,7 @@ func TestToolCompletionDeletionMismatchReleaseFallbackPersistsRecovery(t *testin
 	}
 	assertDeletionMismatchFallback(t, engine, store, result)
 
-	reopened := mustOpenTestSession(t, store.Dir())
+	reopened := mustOpenFileTestSession(t, store.Dir())
 	restored := mustNewTestEngine(t, reopened, &fakeClient{}, tools.NewRegistry(), Config{
 		Model: "gpt-6-sol",
 	})
@@ -84,7 +85,7 @@ func TestToolCompletionDeletionMismatchReleaseFallbackPersistsRecovery(t *testin
 
 func TestToolCompletionDeletionMismatchDoesNotApplyUncommittedFallback(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	var emitted []Event
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
 		Model:   "gpt-6-sol",
@@ -125,7 +126,7 @@ func TestToolCompletionDeletionMismatchAppliesCommittedFallbackAfterObserverErro
 	t.Parallel()
 	observerErr := errors.New("mismatch observer failure")
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-	store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	var emitted []Event
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
 		Model:   "gpt-6-sol",
@@ -155,16 +156,12 @@ func TestToolCompletionDeletionMismatchAppliesCommittedFallbackAfterObserverErro
 type mismatchedDeletionTool struct{}
 
 func (mismatchedDeletionTool) Call(_ context.Context, call tools.Call) (tools.Result, error) {
-	return mismatchedDeletionResult(call.ID), nil
+	return mismatchedDeletionResult(string(call.ID)), nil
 }
 
 func TestExecuteToolCallsCommitsCompletionDiagnosticInResultGroup(t *testing.T) {
-	observer := &toolDurabilityObservationRecorder{}
-	store := mustCreateTestSessionAt(
-		t,
-		t.TempDir(),
-		session.WithDurabilityObserver(observer),
-	)
+	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	engine := mustNewTestEngine(
 		t,
 		store,
@@ -185,6 +182,10 @@ func TestExecuteToolCallsCommitsCompletionDiagnosticInResultGroup(t *testing.T) 
 		CustomInput: textutil.Value("*** Begin Patch\n*** Delete File: target.txt\n*** End Patch\n"),
 	}
 
+	sequenceBefore := store.Meta().LastSequence
+	gate.FailWhen(func(snapshot session.PersistedStoreSnapshot) bool {
+		return snapshot.Meta.LastSequence != sequenceBefore+3
+	}, errors.New("completion and diagnostic must commit all three records together"))
 	results, err := engine.executeToolCalls(t.Context(), stepID, []llm.ToolCall{call})
 	if err != nil {
 		t.Fatalf("execute mismatched deletion tool: %v", err)
@@ -193,15 +194,8 @@ func TestExecuteToolCallsCommitsCompletionDiagnosticInResultGroup(t *testing.T) 
 		t.Fatalf("mismatched deletion results = %+v, want one", results)
 	}
 	assertDeletionMismatchFallback(t, engine, store, results[0])
-	appends, syncs := observer.snapshot()
-	if len(appends) != 1 ||
-		appends[0].RecordCount != 3 ||
-		len(syncs) != 1 {
-		t.Fatalf(
-			"diagnostic group durability = appends:%+v syncs:%+v, want one three-record append and sync",
-			appends,
-			syncs,
-		)
+	if sequence := store.Meta().LastSequence; sequence != sequenceBefore+3 {
+		t.Fatalf("diagnostic group sequence = %d, want %d", sequence, sequenceBefore+3)
 	}
 }
 
@@ -224,14 +218,14 @@ func mismatchedDeletionCompletion(t *testing.T, engine *Engine) tools.Result {
 	if _, err := engine.transcriptRuntimeState().RecordLiveToolStart(runtimeTestStepID("step-delete"), normalized); err != nil {
 		t.Fatalf("record live deletion call: %v", err)
 	}
-	return mismatchedDeletionResult(call.ID)
+	return mismatchedDeletionResult(string(call.ID))
 }
 
 func mismatchedDeletionResult(callID string) tools.Result {
 	received := patchformat.WholeFileDeletionOperationID{HunkOrdinal: 9}
 	group := patchformat.WholeFileDeletionGroupID{FirstOperation: received}
 	return tools.Result{
-		CallID: callID,
+		CallID: runtimeids.ToolCallID(callID),
 		Name:   toolspec.ToolPatch,
 		Output: json.RawMessage(`{"ok":true}`),
 		PresentationDelta: &transcript.ToolResultPresentationDelta{
@@ -292,7 +286,7 @@ func assertDeletionMismatchFallback(t *testing.T, engine *Engine, store *session
 		if item.Role != nil && *item.Role == llm.RoleDeveloper {
 			t.Fatalf("operator feedback leaked into provider items: %+v", item)
 		}
-		if isToolOutputItem(item.Type) && item.CallID != nil && *item.CallID == result.CallID {
+		if isToolOutputItem(item.Type) && item.CallID != nil && *item.CallID == string(result.CallID) {
 			outputCount++
 		}
 	}

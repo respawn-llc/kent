@@ -15,7 +15,7 @@ import (
 func TestCompactionPreparationFailureKeepsModelContract(t *testing.T) {
 	t.Parallel()
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-	store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	client := &fakeCompactionClient{
 		compactionResponses: []llm.CompactionResponse{remoteCompactionReplacement(1_000, 100, 200_000)},
 	}
@@ -46,7 +46,7 @@ func TestCompactionPreparationFailureKeepsModelContract(t *testing.T) {
 	if err := engine.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reopenedStore := mustOpenTestSession(t, store.Dir())
+	reopenedStore := mustOpenFileTestSession(t, store.Dir())
 	locked := reopenedStore.Meta().Locked
 	if locked == nil || locked.Model != "gpt-6-sol" {
 		t.Fatalf("prepared context lost its model contract: %+v", locked)

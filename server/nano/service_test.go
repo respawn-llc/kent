@@ -45,7 +45,7 @@ func nanoTestConfig(t *testing.T, endpoint string) (config.Settings, *authservic
 	if err != nil {
 		t.Fatal(err)
 	}
-	return app.Settings, authservice.NewConnectionResolver(root, nil, nil)
+	return app.Settings, authservice.NewConnectionResolver(root, nil, nil, config.Loaders{})
 }
 
 func TestNanoChatGPTDispatchIdentityAndRetry(t *testing.T) {
@@ -121,7 +121,7 @@ func TestNanoChatGPTDispatchIdentityAndRetry(t *testing.T) {
 	if err := manager.SaveOAuth(t.Context(), "subscription", auth.OAuthMethod{AccessToken: "fixture", AccountID: "fixture-account"}); err != nil {
 		t.Fatal(err)
 	}
-	resolver := authservice.NewConnectionResolver(root, manager, nil)
+	resolver := authservice.NewConnectionResolver(root, manager, nil, config.Loaders{})
 	targetURL, err := url.Parse(server.URL)
 	if err != nil {
 		t.Fatal(err)

@@ -70,7 +70,7 @@ func containsText(texts []string, want string) bool {
 }
 
 func TestEngineTranscriptSegmentPagePaginatesAcrossCompaction(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t), Config{})
 
 	appendSegmentTestMessage(t, store, llm.RoleUser, "u1")
@@ -110,7 +110,7 @@ func TestEngineTranscriptSegmentPagePaginatesAcrossCompaction(t *testing.T) {
 }
 
 func TestEngineTranscriptSegmentPageForwardMatchesBackwardSegments(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t), Config{})
 
 	appendSegmentTestMessage(t, store, llm.RoleUser, "u1")
@@ -150,7 +150,7 @@ func TestEngineTranscriptSegmentPageForwardMatchesBackwardSegments(t *testing.T)
 }
 
 func TestEngineTranscriptSegmentPageSingleSegment(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t), Config{})
 
 	appendSegmentTestMessage(t, store, llm.RoleUser, "only")
@@ -167,7 +167,7 @@ func TestEngineTranscriptSegmentPageSingleSegment(t *testing.T) {
 }
 
 func TestEngineTranscriptNewestSegmentPageIncludesCompleteActiveSegment(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t), Config{})
 
 	appendSegmentTestMessage(t, store, llm.RoleUser, "before compaction")
@@ -209,7 +209,7 @@ func TestEngineTranscriptNewestSegmentPageIncludesCompleteActiveSegment(t *testi
 }
 
 func TestEngineTranscriptNewestSegmentPageProjectsHistoryReplacementRows(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t), Config{})
 
 	appendSegmentTestMessage(t, store, llm.RoleUser, "before compaction")

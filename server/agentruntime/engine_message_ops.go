@@ -221,7 +221,7 @@ func (e *Engine) providerItemsForToolCompletion(r tools.Result) []llm.ResponseIt
 	if r.ProviderItemOnly {
 		return nil
 	}
-	callID := strings.TrimSpace(r.CallID)
+	callID := r.CallID
 	if callID == "" {
 		return nil
 	}
@@ -231,7 +231,7 @@ func (e *Engine) providerItemsForToolCompletion(r tools.Result) []llm.ResponseIt
 			continue
 		}
 		itemCallID, _ := textutil.FirstOptionalTrimmed(item.CallID, item.ID)
-		if itemCallID != callID {
+		if runtimeids.ToolCallID(itemCallID) != callID {
 			continue
 		}
 		copyItem := item
@@ -246,7 +246,7 @@ func (e *Engine) providerItemsForToolCompletion(r tools.Result) []llm.ResponseIt
 	}
 	return llm.PrepareResponsesInputItems([]llm.ResponseItem{{
 		Type:   llm.ToolOutputItemType(custom),
-		CallID: textutil.Value(callID),
+		CallID: (*string)(textutil.Value(callID)),
 		Name:   textutil.OptionalExactString(name),
 		Output: append(json.RawMessage(nil), r.Output...),
 	}})
@@ -347,11 +347,9 @@ func normalizeStoredLocalEntry(entry storedLocalEntry) (storedLocalEntry, error)
 	entry.DiagnosticKey = normalizeOptionalStoredLocalFact(entry.DiagnosticKey)
 	entry.NoticeID = normalizeOptionalStoredLocalFact(entry.NoticeID)
 	if entry.AfterToolCallID != nil {
-		callID := strings.TrimSpace(*entry.AfterToolCallID)
-		if callID == "" {
-			return storedLocalEntry{}, errors.New("after-tool call identity is required when present")
+		if err := entry.AfterToolCallID.Validate(); err != nil {
+			return storedLocalEntry{}, fmt.Errorf("after-tool call identity: %w", err)
 		}
-		entry.AfterToolCallID = &callID
 	}
 	if entry.Role == "" {
 		return storedLocalEntry{}, errors.New("role is required")
@@ -576,7 +574,7 @@ func (e *Engine) shouldEmitCommittedMessageEvent(msg llm.Message) bool {
 	if msg.Role != llm.RoleTool {
 		return true
 	}
-	callID, present := textutil.OptionalTrimmed(msg.ToolCallID)
+	callID, present := textutil.OptionalValue(msg.ToolCallID)
 	if !present {
 		return true
 	}
@@ -629,14 +627,22 @@ func (e *Engine) appendPreparedModelInput(stepID *string, input steeringPrepared
 	if input.prepared.queue.ClaimStopped(input.prepared.claim) {
 		return session.CommitReceipt{}, context.Canceled
 	}
-	projections := make([]preparedMessageProjection, 0, len(input.prepared.groups))
-	payloads := make([]session.EventRecordPayload, 0, len(input.prepared.groups)+1)
+	projections := make([]preparedMessageProjection, 0, len(input.prepared.prefix)+len(input.prepared.groups))
+	payloads := make([]session.EventRecordPayload, 0, len(input.prepared.prefix)+len(input.prepared.groups)+1)
 	if input.thinking.update != nil {
 		item, err := sessionProviderHistoryItemFromLLM(0, *input.thinking.update)
 		if err != nil {
 			return session.CommitReceipt{}, err
 		}
 		payloads = append(payloads, session.ConfigurationUpdateRecord{Item: item})
+	}
+	for _, message := range input.prepared.prefix {
+		prepared, err := e.prepareMessageProjection(stepID, message)
+		if err != nil {
+			return session.CommitReceipt{}, err
+		}
+		projections = append(projections, prepared)
+		payloads = append(payloads, prepared.record)
 	}
 	for _, group := range input.prepared.groups {
 		prepared, err := e.prepareMessageProjection(stepID, group.message)
@@ -689,8 +695,12 @@ func (e *Engine) appendPreparedModelInput(stepID *string, input steeringPrepared
 		if err := e.applyPreparedMessageProjection(stepID, projection); err != nil {
 			return appended.CommitReceipt, errors.Join(appendErr, err)
 		}
-		group := input.prepared.groups[i]
-		e.publishQueuedInput(stepID, projection, group.batch, group.queueItems, provenance)
+		if i < len(input.prepared.prefix) {
+			e.publishQueuedInput(stepID, projection, nil, nil, provenance)
+		} else {
+			group := input.prepared.groups[i-len(input.prepared.prefix)]
+			e.publishQueuedInput(stepID, projection, group.batch, group.queueItems, provenance)
+		}
 	}
 	return appended.CommitReceipt, appendErr
 }
@@ -1040,7 +1050,7 @@ func environmentContextMessage(workspaceRoot string, model string, now time.Time
 	rows = append(rows,
 		fmt.Sprintf("OS: %s", osName),
 		fmt.Sprintf("Current TZ: %s (UTC%s)", tzName, formatUTCOffset(tzOffset)),
-		fmt.Sprintf("Date/time at conversation start: %s", now.Format("2006-01-02T15:04:05")),
+		fmt.Sprintf("Date/time at conversation start: %s", formatEnvironmentTime(now)),
 		fmt.Sprintf("Shell: %s", shell),
 		fmt.Sprintf("CWD: %s", cwd),
 		fmt.Sprintf("CPU arch: %s", cpuArch),

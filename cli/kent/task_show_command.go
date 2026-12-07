@@ -2,22 +2,25 @@ package main
 
 import (
 	"context"
-	"core/shared/apicontract"
-	"core/shared/client"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
 	"time"
 
+	"core/shared/apicontract"
+	"core/shared/client"
 	"core/shared/config"
 	"core/shared/protoapi"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
+	"core/shared/serverapi"
 )
 
 type taskShowOutput struct {
 	Summary              taskSummaryJSON                `json:"summary"`
 	Body                 string                         `json:"body"`
 	SourceURL            *string                        `json:"source_url,omitempty"`
+	PRURL                *string                        `json:"pr_url,omitempty"`
 	Project              *taskpb.BoardProject           `json:"project"`
 	Workflow             taskWorkflowJSON               `json:"workflow"`
 	SourceWorkspace      taskSourceWorkspaceJSON        `json:"source_workspace"`
@@ -42,7 +45,7 @@ type taskShowDependencySummary struct {
 
 func taskShowSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	fs := newCommandFlagSet(config.Command+" task show", stderr, taskShowUsage)
-	projectRef := fs.String("project", ".", "project ID or attached workspace path used to resolve a short ID")
+	projectRef := fs.String("project", ".", "Project key, UUID, or attached workspace path used to resolve a Task Short ID")
 	jsonOut := fs.Bool("json", false, "write the complete task detail as JSON")
 	positionals, flagArgs := takeLeadingPositionals(args, 1)
 	if ok, exitCode := parseCommandFlags(fs, flagArgs); !ok {
@@ -54,7 +57,7 @@ func taskShowSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 		return 2
 	}
 	return runWorkflowCommandSession(stderr, func(cfg config.Connection, remote *client.Remote) int {
-		requestedProjectID, task, err := getWorkflowTaskForShow(context.Background(), cfg, remote, remote, *projectRef, positionals[0])
+		requestedProjectID, task, err := getWorkflowTaskForShow(context.Background(), cfg, remote, remote, *projectRef, flagExplicit(fs, "project"), positionals[0])
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
@@ -87,6 +90,7 @@ func taskShowOutputFromDetail(task *taskpb.TaskDetail) taskShowOutput {
 		Summary:              taskSummaryOutput(task.Summary),
 		Body:                 task.Body,
 		SourceURL:            task.SourceUrl,
+		PRURL:                task.PrUrl,
 		Project:              task.Project,
 		Workflow:             taskWorkflowJSON{WorkflowID: task.Workflow.WorkflowId, DisplayName: task.Workflow.DisplayName, Version: task.Workflow.Version},
 		SourceWorkspace:      source,
@@ -124,6 +128,7 @@ func getWorkflowTaskForShow(
 	projects apicontract.ProjectViewService,
 	workflows apicontract.WorkflowService,
 	projectRef string,
+	explicitProject bool,
 	ref string,
 ) (*string, *taskpb.TaskDetail, error) {
 	selector, err := classifyWorkflowTaskSelector(ref)
@@ -131,10 +136,10 @@ func getWorkflowTaskForShow(
 		return nil, nil, err
 	}
 	var requestedProjectID *string
-	if resolved, err := resolveWorkflowProjectID(ctx, cfg, projects, projectRef); err == nil {
+	if resolved, err := resolveProjectRef(ctx, cfg, projects, projectRef); err == nil {
 		requestedProjectID = &resolved
-	} else if selector.kind != workflowTaskSelectorTaskID {
-		return nil, nil, err
+	} else if explicitProject || (!errors.Is(err, serverapi.ErrWorkspaceBindingAmbiguous) && !errors.Is(err, errWorkspaceNotRegistered)) {
+		return nil, nil, presentWorkspaceAmbiguity(ctx, projects, err, rerunWithProject)
 	}
 	if selector.kind == workflowTaskSelectorTaskID {
 		detail, err := getWorkflowTaskByID(ctx, workflows, selector.value)
@@ -157,7 +162,7 @@ func getWorkflowTaskForShow(
 		return requestedProjectID, nil, err
 	}
 	if requestedProjectID != nil {
-		return requestedProjectID, nil, fmt.Errorf("task %q not found in project %s", selector.value, *requestedProjectID)
+		return requestedProjectID, nil, fmt.Errorf("task %q not found in the selected Project", selector.value)
 	}
 	return requestedProjectID, nil, fmt.Errorf("task %q not found", selector.value)
 }
@@ -173,7 +178,7 @@ func writeTaskDetailWithLabelNames(stdout io.Writer, task *taskpb.TaskDetail, la
 	fmt.Fprintln(stdout, task.Body)
 	fmt.Fprintln(stdout, "```")
 	fmt.Fprintf(stdout, "Status: %s\n", statusText)
-	fmt.Fprintf(stdout, "Project: %q (%s)\n", task.Project.DisplayName, task.Summary.ProjectId)
+	fmt.Fprintf(stdout, "Project: %q (%s)\n", task.Project.DisplayName, task.Project.ProjectKey)
 	fmt.Fprintf(stdout, "Workflow: %q (%s)\n", task.Workflow.DisplayName, task.Workflow.WorkflowId)
 	fmt.Fprintf(stdout, "Created at %s UTC\n", task.Summary.CreatedAt.AsTime().UTC().Format(time.RFC3339))
 	if strings.TrimSpace(task.SourceWorkspace.RootPath) != "" {
@@ -205,6 +210,9 @@ func writeTaskDetailWithLabelNames(stdout io.Writer, task *taskpb.TaskDetail, la
 	}
 	if task.SourceUrl != nil {
 		fmt.Fprintf(stdout, "Imported from: %s\n", *task.SourceUrl)
+	}
+	if task.PrUrl != nil {
+		fmt.Fprintf(stdout, "Pull request: %s\n", *task.PrUrl)
 	}
 	if len(labelNames) > 0 {
 		fmt.Fprintf(stdout, "Labels:")

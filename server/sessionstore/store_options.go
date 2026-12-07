@@ -4,31 +4,15 @@ import (
 	"time"
 )
 
-type EventLogAppendObservation struct {
-	RecordCount int
-	Latency     time.Duration
-	Succeeded   bool
-}
-
-type EventLogSyncObservation struct {
-	Latency   time.Duration
-	Succeeded bool
-}
-
-type DurabilityObserver interface {
-	ObserveEventLogAppend(EventLogAppendObservation)
-	ObserveEventLogSync(EventLogSyncObservation)
-}
-
 type StoreOption func(*storeOptions)
 
 type storeOptions struct {
-	observer           PersistenceObserver
-	reconciler         EventLogReconciliationObserver
-	resolver           PersistedSessionResolver
-	contextFactWriter  SessionContextFactWriter
-	durabilityObserver DurabilityObserver
-	now                func() time.Time
+	observer          PersistenceObserver
+	reconciler        EventLogReconciliationObserver
+	resolver          PersistedSessionResolver
+	contextFactWriter SessionContextFactWriter
+	records           RecordStorage
+	now               func() time.Time
 }
 
 func WithPersistenceObserver(observer PersistenceObserver) StoreOption {
@@ -52,20 +36,20 @@ func WithSessionContextFactWriter(writer SessionContextFactWriter) StoreOption {
 	}
 }
 
-func WithDurabilityObserver(observer DurabilityObserver) StoreOption {
-	return func(options *storeOptions) {
-		options.durabilityObserver = observer
-	}
-}
-
 func WithClock(now func() time.Time) StoreOption {
 	return func(options *storeOptions) {
 		options.now = now
 	}
 }
 
+func WithRecordStorage(records RecordStorage) StoreOption {
+	return func(options *storeOptions) {
+		options.records = records
+	}
+}
+
 func normalizeStoreOptions(options ...StoreOption) storeOptions {
-	result := storeOptions{}
+	result := storeOptions{records: fileRecordStorage{}}
 	for _, option := range options {
 		if option == nil {
 			continue

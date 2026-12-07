@@ -92,6 +92,7 @@ type GatewayProjectDependencies interface {
 	ProjectExists(context.Context, string) error
 	ProjectViewClient() apicontract.ProjectViewService
 	WorkflowClient() apicontract.WorkflowService
+	TaskImportClient() apicontract.TaskImportService
 }
 
 type GatewaySessionDependencies interface {
@@ -99,7 +100,6 @@ type GatewaySessionDependencies interface {
 	ChatSettingsClient() apicontract.ChatSettingsService
 	SessionViewClient() apicontract.SessionViewService
 	SessionLifecycleClient() apicontract.SessionLifecycleService
-	SessionRuntimeClient() apicontract.SessionRuntimeService
 	SessionTranscriptClient() apicontract.SessionTranscriptService
 	GoalObservationClient() apicontract.GoalObservationService
 	SessionLaunchClientForProjectWorkspace(context.Context, string, string) (apicontract.SessionLaunchService, error)

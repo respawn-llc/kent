@@ -34,7 +34,6 @@ import (
 	askquestion "core/server/tools"
 	shelltool "core/server/tools/shell"
 	"core/server/tools/shell/postprocess"
-	"core/shared/clientui"
 	"core/shared/config"
 	"core/shared/imagefileio"
 	"core/shared/jsoncontract"
@@ -73,7 +72,14 @@ func newTestRuntimeWiringWithBackground(t *testing.T, store *session.Store, even
 	if store != nil && options.ProjectWorkspaceContextReader == nil {
 		options.ProjectWorkspaceContextReader = testsetup.OpenSessionProjectWorkspaceContextReader(t, store)
 	}
-	active = testsetup.WriteProviderSettings(t, options.GlobalConfigDir, active)
+	active = testsetup.ProviderSettings(active)
+	if options.Client == nil {
+		testsetup.WriteProviderSettings(t, options.GlobalConfigDir, active)
+	} else {
+		settings := config.DefaultOnboardingSettings()
+		settings.Connection, settings.ConnectionOrder, settings.Connections = active.Connection, active.ConnectionOrder, active.Connections
+		options.ConfigLoaders = testsetup.StaticConfigLoaders(testsetup.ProgrammaticConfigAt(options.GlobalConfigDir, options.MainWorkspaceRoot, settings, testsetup.OmitReviewerContextWindow))
+	}
 	config.InheritReviewerSettings(&active, options.Sources)
 	return NewRuntimeWiringWithBackground(store, eventLog, active, enabled, manager, logger, background, options)
 }
@@ -225,7 +231,7 @@ func TestRuntimeWiringSnapshotsActiveDebugSettingForToolCompletionMismatch(t *te
 	}
 }
 
-var runtimeWireTestSessionPersistence = sessiontest.NewPersistence()
+var runtimeWireFilePersistence = sessiontest.NewPersistence()
 
 func runtimeWireFilesystemContext(t *testing.T, root string) tools.FilesystemContext {
 	t.Helper()
@@ -542,7 +548,7 @@ func TestPromptFacingSnapshotReloaderUsesActiveWorkspaceRoot(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(activeWorkspace, config.ConfigDirName, "config.local.toml"), []byte("invalid = ["), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	store, err := session.Create(t.TempDir(), "ws", originalWorkspace, sessioncontract.SessionCategoryMain, runtimeWireTestSessionPersistence.Options()...)
+	store, err := session.Create(t.TempDir(), "ws", originalWorkspace, sessioncontract.SessionCategoryMain, runtimeWireFilePersistence.Options()...)
 	if err != nil {
 		t.Fatalf("create store: %v", err)
 	}
@@ -669,7 +675,7 @@ func TestOutsideWorkspaceToolsInheritTypedApprovalBarrierFromCallContext(t *test
 			)
 			ctx = tools.WithExecutionIdentity(ctx, tools.ExecutionIdentity{
 				StepID:     "22222222-2222-4222-8222-222222222222",
-				ToolCallID: clientui.ToolCallID(toolCallID),
+				ToolCallID: runtimeids.ToolCallID(toolCallID),
 			})
 			ctx = tools.WithApprovalLifecycle(ctx, tools.NewApprovalLifecycle())
 			handler, ok := registry.Get(test.toolID)
@@ -678,7 +684,7 @@ func TestOutsideWorkspaceToolsInheritTypedApprovalBarrierFromCallContext(t *test
 			}
 
 			result, err := handler.Call(ctx, tools.Call{
-				ID:    toolCallID,
+				ID:    runtimeids.ToolCallID(toolCallID),
 				Name:  test.toolID,
 				Input: test.input,
 			})
@@ -1121,12 +1127,12 @@ func callRuntimeWireTool(t *testing.T, registry *tools.Registry, id toolspec.ID,
 	shortID := testsetup.ShellLogSessionShortID(t)
 	ctx := tools.WithExecutionIdentity(context.Background(), tools.ExecutionIdentity{
 		StepID:         "22222222-2222-4222-8222-222222222222",
-		ToolCallID:     clientui.ToolCallID(toolCallID),
-		SessionShortID: &shortID,
+		ToolCallID:     runtimeids.ToolCallID(toolCallID),
+		SessionShortID: shortID,
 	})
 	ctx = tools.WithApprovalLifecycle(ctx, tools.NewApprovalLifecycle())
 	result, err := handler.Call(ctx, tools.Call{
-		ID:    toolCallID,
+		ID:    runtimeids.ToolCallID(toolCallID),
 		Name:  id,
 		Input: encoded,
 	})
@@ -1190,7 +1196,7 @@ func TestLocalToolRegistryBindingBindsExecutionCorrelationPerSuccessiveScope(t *
 			t.Fatalf("marshal exec_command input: %v", err)
 		}
 		result, err := handler.Call(executionfixture.ExecutionContext(t, context.Background(), callID), tools.Call{
-			ID:    callID,
+			ID:    runtimeids.ToolCallID(callID),
 			Name:  toolspec.ToolExecCommand,
 			Input: input,
 		})
@@ -1488,7 +1494,7 @@ func TestLocalToolRegistryBindingRebindRejectsEmptyWorkspaceRoot(t *testing.T) {
 
 func TestNewRuntimeWiringRejectsEmptyModelAfterBypassingConfigDefaults(t *testing.T) {
 	root := t.TempDir()
-	store, err := session.Create(root, "ws", root, sessioncontract.SessionCategoryMain, runtimeWireTestSessionPersistence.Options()...)
+	store, err := session.Create(root, "ws", root, sessioncontract.SessionCategoryMain, sessiontest.NewMemoryPersistence(session.EventLogVersionV2).Options()...)
 	if err != nil {
 		t.Fatalf("create store: %v", err)
 	}
@@ -1548,7 +1554,7 @@ func TestRuntimeWiringVisionDefaults(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
-			store, err := session.Create(root, "ws", root, sessioncontract.SessionCategoryMain, runtimeWireTestSessionPersistence.Options()...)
+			store, err := session.Create(root, "ws", root, sessioncontract.SessionCategoryMain, sessiontest.NewMemoryPersistence(session.EventLogVersionV2).Options()...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1771,7 +1777,12 @@ func outsideNonTempDir(t *testing.T) string {
 
 func newRuntimeWireSession(t *testing.T, root string, name string) *session.Store {
 	t.Helper()
-	store, err := session.Create(root, name, root, sessioncontract.SessionCategoryMain, runtimeWireTestSessionPersistence.Options()...)
+	return newRuntimeWireSessionWithPersistence(t, root, name, sessiontest.NewMemoryPersistence(session.EventLogVersionV2))
+}
+
+func newRuntimeWireSessionWithPersistence(t *testing.T, root, name string, persistence *sessiontest.Persistence) *session.Store {
+	t.Helper()
+	store, err := session.Create(root, name, root, sessioncontract.SessionCategoryMain, persistence.Options()...)
 	if err != nil {
 		t.Fatalf("create store %s: %v", name, err)
 	}

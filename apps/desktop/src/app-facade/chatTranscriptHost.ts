@@ -21,9 +21,20 @@ export type ChatTranscriptPageInput =
   Readonly<{ kind: "newest" }> | Readonly<{ kind: "older" | "newer"; cursor: number }>;
 export type ChatTranscriptHostInput = Extract<
   TranscriptWindowInput,
-  { kind: "edge-visit" | "opening-retry" | "retry" }
+  { kind: "edge-visit" | "opening-retry" | "retry" | "tail-following" | "history-viewport" }
 >;
-export type ChatTranscriptPresentationUpdate = Readonly<{ kind: "content" | "membership" | "replacement" }>;
+export type ChatTranscriptPresentationUpdate = Readonly<{
+  kind: "content" | "membership" | "replacement" | "append";
+}>;
+
+function transcriptPresentationKind(
+  effects: Extract<TranscriptWindowResult, { kind: "accepted" }>["effects"],
+  kind: ChatTranscriptPresentationUpdate["kind"],
+): ChatTranscriptPresentationUpdate["kind"] {
+  if (effects.some((effect) => effect.kind === "hydration-replaced")) return "replacement";
+  if (effects.some((effect) => effect.kind === "compaction-appended")) return "append";
+  return kind;
+}
 
 type TranscriptPageApi = Pick<ChatApi, "getTranscriptPage">;
 type PageRequest =
@@ -91,18 +102,12 @@ export function createChatTranscriptModel(
       get.set(jumpRequest, null);
       pending?.onReady();
     };
-    const apply: Apply = Effect.fnUntraced(function* (input, presentationKind = "membership", admitted) {
-      const result = transcript.dispatch(input);
-      if (result.kind === "contract-failure")
-        return yield* Effect.fail(new ChatTranscriptFailure(result.error));
-      if (result.kind === "accepted") get.set(presentation, { kind: presentationKind });
-      get.refresh(snapshot);
-      admitted?.();
-      for (const effect of result.effects) {
+    const publishEffects = (effects: TranscriptWindowResult["effects"]) => {
+      for (const effect of effects) {
         switch (effect.kind) {
           case "hydration-replaced":
-            get.set(presentation, { kind: "replacement" });
-            finishJump();
+          case "compaction-appended":
+            if (transcript.snapshot.newer.cursor === null) finishJump();
             break;
           case "opening-failed":
             onOpeningFailure(effect.error);
@@ -118,6 +123,21 @@ export function createChatTranscriptModel(
             break;
         }
       }
+    };
+    const apply: Apply = Effect.fnUntraced(function* (input, presentationKind = "membership", admitted) {
+      const result = transcript.dispatch(input);
+      if (result.kind === "contract-failure")
+        return yield* Effect.fail(new ChatTranscriptFailure(result.error));
+      if (
+        input.kind === "tail-following" ||
+        (input.kind === "history-viewport" && result.kind === "obsolete")
+      )
+        return;
+      if (result.kind === "accepted")
+        get.set(presentation, { kind: transcriptPresentationKind(result.effects, presentationKind) });
+      get.refresh(snapshot);
+      admitted?.();
+      publishEffects(result.effects);
     });
     get.addFinalizer(() => {
       transcript.dispatch({ kind: "dispose" });

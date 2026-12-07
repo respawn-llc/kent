@@ -207,6 +207,7 @@ func (a *responseStreamAccumulator) assistantPresentation(item ResponseItem) (st
 		return text, nil, nil
 	}
 	if !completedAssistantTextReconcilesStream(streamed, text) {
+		a.attempt.assistantTextConflict(item.OutputIndex, streamed, text)
 		return "", nil, fmt.Errorf("completed assistant item %d conflicts with streamed assistant content", item.OutputIndex)
 	}
 	display := reconciledCompletedAssistantText(streamed, text)
@@ -391,6 +392,7 @@ func (a *responseStreamAccumulator) Response() (ResponsesResponse, error) {
 	if evidenceErr != nil {
 		return ResponsesResponse{}, evidenceErr
 	}
+	providerEvidence.ServedModel = textutil.Pointer(a.standardServedModel)
 
 	body := session.NativeResponseBody{Format: session.NativeResponseOpenAI, Items: make([][]byte, len(output))}
 	body.AssistantPresentation = assistantPresentation
@@ -425,7 +427,6 @@ func (a *responseStreamAccumulator) Response() (ResponsesResponse, error) {
 		EndTurn:          endTurn,
 		AssistantText:    finalText,
 		ProviderPhase:    finalProviderPhase,
-		ServedModel:      textutil.Pointer(a.standardServedModel),
 		ToolCalls:        finalCalls,
 		Reasoning:        finalReasoning,
 		ReasoningItems:   finalReasoningItems,

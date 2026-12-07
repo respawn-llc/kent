@@ -32,7 +32,6 @@ type TaskStatusInput struct {
 }
 
 type TaskFactsInput struct {
-	Task              sqlitegen.TaskRecord
 	Status            workflowTaskStatusFact
 	CurrentNodes      []workflow.CurrentNode
 	LiveExecutions    []sessionruntime.TaskExecution
@@ -42,7 +41,6 @@ type TaskFactsInput struct {
 }
 
 type TaskFacts struct {
-	Summary *taskpb.TaskSummary
 	Status  *taskpb.TaskStatus
 	Actions *taskpb.TaskActions
 	Done    bool
@@ -83,9 +81,9 @@ func (*TaskProjector) DecodeStatus(input TaskStatusInput) (workflowTaskStatusFac
 func (*TaskProjector) ProjectTaskFacts(input TaskFactsInput) TaskFacts {
 	done := input.Status.Done || currentNodesContainTerminal(input.CurrentNodes, input.Definition.nodeKinds)
 	return TaskFacts{
-		Summary: taskSummary(input.Task, input.Status.Status, done),
-		Status:  input.Status.Status,
+		Status: input.Status.Status,
 		Actions: taskActions(
+			!input.Definition.executionValidation.HasBlockingErrors(),
 			done,
 			input.Status.Status,
 			input.CurrentNodes,
@@ -107,7 +105,7 @@ func Comment(comment workflowstore.CommentRecord) (*taskpb.Comment, error) {
 		authorID = &comment.AuthorID
 	}
 	return &taskpb.Comment{
-		Id: comment.ID, TaskId: string(comment.TaskID), Body: comment.Body, Author: author, AuthorId: authorID,
+		Id: comment.ID, Body: comment.Body, Author: author, AuthorId: authorID,
 		CreatedAt: timestamppb.New(time.UnixMilli(comment.CreatedAt)),
 		UpdatedAt: timestamppb.New(time.UnixMilli(comment.UpdatedAt)),
 	}, nil
@@ -222,6 +220,7 @@ func currentNodesContainTerminal(nodes []workflow.CurrentNode, nodeKinds map[str
 }
 
 func taskActions(
+	executionReady bool,
 	done bool,
 	status *taskpb.TaskStatus,
 	currentNodes []workflow.CurrentNode,
@@ -242,7 +241,7 @@ func taskActions(
 			})
 	})
 	actions := &taskpb.TaskActions{
-		CanStart:     !done && !hasLiveExecution && status.Kind == taskpb.TaskStatusKind_TASK_STATUS_KIND_BACKLOG,
+		CanStart:     executionReady && !done && !hasLiveExecution && status.Kind == taskpb.TaskStatusKind_TASK_STATUS_KIND_BACKLOG,
 		CanInterrupt: !done && hasInterruptibleExecution,
 		CanResume: !done &&
 			(hasResumableInterruptedNode || len(concurrencyQueued) != 0 ||

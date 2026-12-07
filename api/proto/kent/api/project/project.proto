@@ -45,21 +45,7 @@ message ProjectSummary {
       expression: "this == this.trim()"
     }
   ];
-  string project_key = 2 [
-    (buf.validate.field).string = {
-      min_len: 2
-      max_len: 8
-    },
-    (buf.validate.field).cel = {
-      id: "kent.project.summary.project_key"
-      message: "project_key must start with A-Z and contain only A-Z or 0-9"
-      expression:
-        "this.charAt(0) >= 'A' && this.charAt(0) <= 'Z' && "
-        "[0, 1, 2, 3, 4, 5, 6, 7].all(index, index >= size(this) || "
-        "(this.charAt(index) >= 'A' && this.charAt(index) <= 'Z') || "
-        "(this.charAt(index) >= '0' && this.charAt(index) <= '9'))"
-    }
-  ];
+  string project_key = 2 [(buf.validate.field).string.(kent.api.shared.project_key) = true];
   string display_name = 3 [
     (buf.validate.field).string = {
       min_len: 1
@@ -72,11 +58,6 @@ message ProjectSummary {
     }
   ];
   string root_path = 4 [(buf.validate.field).string.min_len = 1];
-  ProjectAvailability availability = 5 [(buf.validate.field).enum = {
-    defined_only: true
-    not_in: [0]
-  }];
-  int32 session_count = 6 [(buf.validate.field).int32.gte = 0];
   google.protobuf.Timestamp updated_at = 7 [
     (buf.validate.field).required = true,
     (buf.validate.field).timestamp.gt = {seconds: 0}
@@ -85,21 +66,7 @@ message ProjectSummary {
 
 message ProjectBinding {
   string project_id = 1 [(buf.validate.field).string.min_len = 1];
-  string project_key = 2 [
-    (buf.validate.field).string = {
-      min_len: 2
-      max_len: 8
-    },
-    (buf.validate.field).cel = {
-      id: "kent.project.binding.project_key"
-      message: "project_key must start with A-Z and contain only A-Z or 0-9"
-      expression:
-        "this.charAt(0) >= 'A' && this.charAt(0) <= 'Z' && "
-        "[0, 1, 2, 3, 4, 5, 6, 7].all(index, index >= size(this) || "
-        "(this.charAt(index) >= 'A' && this.charAt(index) <= 'Z') || "
-        "(this.charAt(index) >= '0' && this.charAt(index) <= '9'))"
-    }
-  ];
+  string project_key = 2 [(buf.validate.field).string.(kent.api.shared.project_key) = true];
   string project_name = 3 [(buf.validate.field).string.min_len = 1];
   string workspace_id = 4 [(buf.validate.field).string.min_len = 1];
   string canonical_root = 5 [(buf.validate.field).string.min_len = 1];
@@ -112,21 +79,7 @@ message ProjectBinding {
 
 message ProjectMutationBinding {
   string project_id = 1 [(buf.validate.field).string.min_len = 1];
-  string project_key = 2 [
-    (buf.validate.field).string = {
-      min_len: 2
-      max_len: 8
-    },
-    (buf.validate.field).cel = {
-      id: "kent.project.mutation_binding.project_key"
-      message: "project_key must start with A-Z and contain only A-Z or 0-9"
-      expression:
-        "this.charAt(0) >= 'A' && this.charAt(0) <= 'Z' && "
-        "[0, 1, 2, 3, 4, 5, 6, 7].all(index, index >= size(this) || "
-        "(this.charAt(index) >= 'A' && this.charAt(index) <= 'Z') || "
-        "(this.charAt(index) >= '0' && this.charAt(index) <= '9'))"
-    }
-  ];
+  string project_key = 2 [(buf.validate.field).string.(kent.api.shared.project_key) = true];
   string project_name = 3 [(buf.validate.field).string.min_len = 1];
   string workspace_id = 4 [(buf.validate.field).string.min_len = 1];
   string workspace_name = 5;
@@ -165,21 +118,7 @@ message ProjectHomeWorkspaceSummary {
 
 message ProjectHomeSummary {
   string project_id = 1 [(buf.validate.field).string.min_len = 1];
-  string project_key = 2 [
-    (buf.validate.field).string = {
-      min_len: 2
-      max_len: 8
-    },
-    (buf.validate.field).cel = {
-      id: "kent.project.home_summary.project_key"
-      message: "project_key must start with A-Z and contain only A-Z or 0-9"
-      expression:
-        "this.charAt(0) >= 'A' && this.charAt(0) <= 'Z' && "
-        "[0, 1, 2, 3, 4, 5, 6, 7].all(index, index >= size(this) || "
-        "(this.charAt(index) >= 'A' && this.charAt(index) <= 'Z') || "
-        "(this.charAt(index) >= '0' && this.charAt(index) <= '9'))"
-    }
-  ];
+  string project_key = 2 [(buf.validate.field).string.(kent.api.shared.project_key) = true];
   string display_name = 3 [
     (buf.validate.field).string = {
       min_len: 1
@@ -306,21 +245,7 @@ message WorkspacePathIdentityDetails {
 }
 
 message ProjectKeyConflictDetails {
-  string project_key = 1 [
-    (buf.validate.field).string = {
-      min_len: 2
-      max_len: 8
-    },
-    (buf.validate.field).cel = {
-      id: "kent.project.key_conflict.project_key"
-      message: "project_key must start with A-Z and contain only A-Z or 0-9"
-      expression:
-        "this.charAt(0) >= 'A' && this.charAt(0) <= 'Z' && "
-        "[0, 1, 2, 3, 4, 5, 6, 7].all(index, index >= size(this) || "
-        "(this.charAt(index) >= 'A' && this.charAt(index) <= 'Z') || "
-        "(this.charAt(index) >= '0' && this.charAt(index) <= '9'))"
-    }
-  ];
+  string project_key = 1 [(buf.validate.field).string.(kent.api.shared.project_key) = true];
 }
 
 message WorkspaceAlreadyBoundDetails {}
@@ -340,22 +265,18 @@ message WorkspaceDetachConflictDetails {
 
 message WorkspaceUnlinkBlocker {
   string code = 1 [
-    (buf.validate.field).string.min_len = 1,
-    (buf.validate.field).cel = {
-      id: "workspace_unlink_blocker.code"
-      message: "workspace unlink blocker code is invalid"
-      expression:
-        "this in ['default_workspace', 'non_terminal_tasks', "
-        "'executable_current_nodes', 'managed_owned_worktrees', "
-        "'missing_history_snapshot', 'active_sessions']"
-    }
+    (buf.validate.field).string.min_len = 1
   ];
   optional int32 count = 3 [(buf.validate.field).int32.gt = 0];
 
   option (buf.validate.message).cel = {
     id: "workspace_unlink_blocker.count"
-    message: "default_workspace has no count and every counted blocker has a positive count"
-    expression: "this.code == 'default_workspace' ? !has(this.count) : has(this.count)"
+    message: "default_workspace has no count and known counted blockers have positive counts"
+    expression:
+      "this.code == 'default_workspace' ? !has(this.count) : "
+      "this.code in ['non_terminal_tasks', 'executable_current_nodes', "
+      "'managed_owned_worktrees', 'missing_history_snapshot', 'active_sessions'] "
+      "? has(this.count) : true"
   };
 }
 
@@ -426,10 +347,6 @@ message ProjectHomeListRequest {
 message ProjectHomeListSuccess {
   repeated ProjectHomeSummary projects = 1 [(buf.validate.field).repeated.max_items = 100];
   optional string next_page_token = 2 [(buf.validate.field).string.min_len = 1];
-  google.protobuf.Timestamp generated_at = 3 [
-    (buf.validate.field).required = true,
-    (buf.validate.field).timestamp.gt = {seconds: 0}
-  ];
 }
 
 message ProjectHomeListError {
@@ -461,8 +378,73 @@ message ProjectHomeListResult {
   }
 }
 
+message ResolveKeyRequest {
+  string project_key = 1 [(buf.validate.field).string.(kent.api.shared.project_key) = true];
+}
+
+message ResolveKeySuccess {
+  string project_id = 1 [(buf.validate.field).string.uuid = true, (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true];
+}
+
+message ProjectKeyNotFoundDetails {
+  string project_key = 1 [(buf.validate.field).string.(kent.api.shared.project_key) = true];
+}
+
+message InvalidProjectKeyDetails {}
+
+message ResolveKeyError {
+  string code = 1 [
+    (buf.validate.field).string.min_len = 1,
+    (kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR_CODE
+  ];
+  oneof detail {
+    ProjectKeyNotFoundDetails project_key_not_found = 2 [
+      (kent.api.shared.kent_result_field) = {
+        role: RESULT_FIELD_ROLE_ERROR_DETAIL
+        error_code: "project_key_not_found"
+      }
+    ];
+    kent.api.shared.InternalFailureDetails internal_failure = 4 [
+      (kent.api.shared.kent_result_field) = {
+        role: RESULT_FIELD_ROLE_ERROR_DETAIL
+        error_code: "internal_failure"
+      }
+    ];
+    kent.api.server.ServerNotReadyDetails server_not_ready = 5 [
+      (kent.api.shared.kent_result_field) = {
+        role: RESULT_FIELD_ROLE_ERROR_DETAIL
+        error_code: "server_not_ready"
+      }
+    ];
+    InvalidProjectKeyDetails invalid_project_key = 6 [
+      (kent.api.shared.kent_result_field) = {
+        role: RESULT_FIELD_ROLE_ERROR_DETAIL
+        error_code: "invalid_project_key"
+      }
+    ];
+  }
+}
+
+message ResolveKeyResult {
+  oneof outcome {
+    option (buf.validate.oneof).required = true;
+    ResolveKeySuccess success = 1 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_SUCCESS];
+    ResolveKeyError error = 2 [(kent.api.shared.kent_result_field).role = RESULT_FIELD_ROLE_ERROR];
+  }
+}
+
 message ResolvePathRequest {
   string path = 1 [(buf.validate.field).string.min_len = 1];
+  oneof project_selection {
+    string project_id = 2 [
+      (buf.validate.field).string.uuid = true,
+      (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+    ];
+    string preferred_project_id = 3 [
+      (buf.validate.field).string.uuid = true,
+      (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+    ];
+  }
 }
 
 message ResolvePathSuccess {
@@ -496,6 +478,12 @@ message ResolvePathError {
       (kent.api.shared.kent_result_field) = {
         role: RESULT_FIELD_ROLE_ERROR_DETAIL
         error_code: "server_not_ready"
+      }
+    ];
+    ProjectNotFoundDetails project_not_found = 5 [
+      (kent.api.shared.kent_result_field) = {
+        role: RESULT_FIELD_ROLE_ERROR_DETAIL
+        error_code: "project_not_found"
       }
     ];
   }
@@ -583,21 +571,7 @@ message CreateProjectRequest {
       expression: "this == this.trim() && !this.contains('\\r') && !this.contains('\\n')"
     }
   ];
-  optional string project_key = 2 [
-    (buf.validate.field).string = {
-      min_len: 2
-      max_len: 8
-    },
-    (buf.validate.field).cel = {
-      id: "kent.project.create.project_key"
-      message: "project_key must start with A-Z and contain only A-Z or 0-9"
-      expression:
-        "this.charAt(0) >= 'A' && this.charAt(0) <= 'Z' && "
-        "[0, 1, 2, 3, 4, 5, 6, 7].all(index, index >= size(this) || "
-        "(this.charAt(index) >= 'A' && this.charAt(index) <= 'Z') || "
-        "(this.charAt(index) >= '0' && this.charAt(index) <= '9'))"
-    }
-  ];
+  optional string project_key = 2 [(buf.validate.field).string.(kent.api.shared.project_key) = true];
   string workspace_root = 3 [(buf.validate.field).string.min_len = 1];
 }
 
@@ -678,21 +652,7 @@ message ProjectEditGetRequest {
 
 message GetProjectEditSuccess {
   string project_id = 1 [(buf.validate.field).string.min_len = 1];
-  string project_key = 2 [
-    (buf.validate.field).string = {
-      min_len: 2
-      max_len: 8
-    },
-    (buf.validate.field).cel = {
-      id: "kent.project.edit.project_key"
-      message: "project_key must start with A-Z and contain only A-Z or 0-9"
-      expression:
-        "this.charAt(0) >= 'A' && this.charAt(0) <= 'Z' && "
-        "[0, 1, 2, 3, 4, 5, 6, 7].all(index, index >= size(this) || "
-        "(this.charAt(index) >= 'A' && this.charAt(index) <= 'Z') || "
-        "(this.charAt(index) >= '0' && this.charAt(index) <= '9'))"
-    }
-  ];
+  string project_key = 2 [(buf.validate.field).string.(kent.api.shared.project_key) = true];
   string display_name = 3 [(buf.validate.field).string.min_len = 1];
 }
 
@@ -744,26 +704,10 @@ message UpdateProjectRequest {
       expression: "this == this.trim() && !this.contains('\\r') && !this.contains('\\n')"
     }
   ];
-  optional string project_key = 3 [
-    (buf.validate.field).string = {
-      min_len: 2
-      max_len: 8
-    },
-    (buf.validate.field).cel = {
-      id: "kent.project.update.project_key"
-      message: "project_key must start with A-Z and contain only A-Z or 0-9"
-      expression:
-        "this.charAt(0) >= 'A' && this.charAt(0) <= 'Z' && "
-        "[0, 1, 2, 3, 4, 5, 6, 7].all(index, index >= size(this) || "
-        "(this.charAt(index) >= 'A' && this.charAt(index) <= 'Z') || "
-        "(this.charAt(index) >= '0' && this.charAt(index) <= '9'))"
-    }
-  ];
+  optional string project_key = 3 [(buf.validate.field).string.(kent.api.shared.project_key) = true];
 }
 
-message UpdateProjectSuccess {
-  ProjectHomeSummary project = 1 [(buf.validate.field).required = true];
-}
+message UpdateProjectSuccess {}
 
 message UpdateProjectError {
   string code = 1 [
@@ -1038,7 +982,6 @@ message UnlinkWorkspaceSuccess {
   string project_id = 1 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
   string workspace_id = 2 [(buf.validate.field).string.(kent.api.shared.nonblank) = true];
   repeated WorkspaceUnlinkBlocker blockers = 3 [(buf.validate.field).repeated.max_items = 6];
-  optional ProjectHomeSummary project = 4;
 }
 
 message UnlinkWorkspaceError {
@@ -1314,6 +1257,16 @@ service ProjectCatalogService {
   }
 
   rpc ListHome(ProjectHomeListRequest) returns (ProjectHomeListResult) {
+    option (kent.api.shared.kent_method) = {
+      kind: OPERATION_KIND_UNARY
+      authentication_stage: AUTHENTICATION_STAGE_PRE_SERVER
+      scope_policy: SCOPE_POLICY_PROJECT_VIEW
+      direction: DIRECTION_CLIENT_TO_SERVER
+      unary_connection: UNARY_CONNECTION_MULTIPLEXED
+    };
+  }
+
+  rpc ResolveKey(ResolveKeyRequest) returns (ResolveKeyResult) {
     option (kent.api.shared.kent_method) = {
       kind: OPERATION_KIND_UNARY
       authentication_stage: AUTHENTICATION_STAGE_PRE_SERVER

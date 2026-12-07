@@ -3,6 +3,7 @@ package runlog
 import (
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"slices"
@@ -18,120 +19,47 @@ import (
 
 type RunLogger struct {
 	mu                   sync.Mutex
-	fp                   *os.File
+	writer               io.Writer
+	closer               io.Closer
 	onDiagnostic         func(string)
 	reportedWriteFailure bool
 }
 
-type DurabilityObserver struct {
-	mu      sync.Mutex
-	logger  *RunLogger
-	pending []string
-}
+type OpenSink func(sessionDir string) (io.Writer, io.Closer, error)
 
-func NewDurabilityObserver() *DurabilityObserver {
-	return &DurabilityObserver{}
-}
-
-func (o *DurabilityObserver) Attach(logger *RunLogger) {
-	if o == nil {
-		return
-	}
-	o.mu.Lock()
-	o.logger = logger
-	pending := append([]string(nil), o.pending...)
-	o.pending = nil
-	o.mu.Unlock()
-	for _, line := range pending {
-		logger.Logf("%s", line)
-	}
-}
-
-func (o *DurabilityObserver) ObserveEventLogAppend(observation session.EventLogAppendObservation) {
-	if o == nil {
-		return
-	}
-	line := fmt.Sprintf(
-		"durability.event_log.append records=%d latency=%s succeeded=%t",
-		observation.RecordCount,
-		observation.Latency,
-		observation.Succeeded,
-	)
-	o.mu.Lock()
-	logger := o.recordLineLocked(line)
-	o.mu.Unlock()
-	if logger != nil {
-		logger.Logf("%s", line)
-	}
-}
-
-func (o *DurabilityObserver) ObserveEventLogSync(observation session.EventLogSyncObservation) {
-	if o == nil {
-		return
-	}
-	line := fmt.Sprintf(
-		"durability.event_log.sync latency=%s succeeded=%t",
-		observation.Latency,
-		observation.Succeeded,
-	)
-	o.mu.Lock()
-	logger := o.recordLineLocked(line)
-	o.mu.Unlock()
-	if logger != nil {
-		logger.Logf("%s", line)
-	}
-}
-
-func (o *DurabilityObserver) ObserveResultGroupFlush(observation runtime.ResultGroupFlushObservation) {
-	if o == nil {
-		return
-	}
-	line := fmt.Sprintf(
-		"durability.result_group.flush reason=%s results=%d records=%d latency=%s succeeded=%t",
-		observation.Reason,
-		observation.ResultCount,
-		observation.RecordCount,
-		observation.Latency,
-		observation.Succeeded,
-	)
-	o.mu.Lock()
-	logger := o.recordLineLocked(line)
-	o.mu.Unlock()
-	if logger != nil {
-		logger.Logf("%s", line)
-	}
-}
-
-func (o *DurabilityObserver) recordLineLocked(line string) *RunLogger {
-	if o.logger == nil {
-		o.pending = append(o.pending, line)
-		return nil
-	}
-	return o.logger
-}
-
-func NewRunLogger(sessionDir string, onDiagnostic func(string)) (*RunLogger, error) {
+func openFileSink(sessionDir string) (io.Writer, io.Closer, error) {
 	fp, err := os.OpenFile(session.RunLogPath(sessionDir), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return &RunLogger{onDiagnostic: onDiagnostic}, nil
+			return nil, nil, nil
 		}
-		return nil, fmt.Errorf("open run log: %w", err)
+		return nil, nil, fmt.Errorf("open run log: %w", err)
 	}
-	return &RunLogger{fp: fp, onDiagnostic: onDiagnostic}, nil
+	return fp, fp, nil
+}
+
+func NewRunLogger(sessionDir string, onDiagnostic func(string), open OpenSink) (*RunLogger, error) {
+	if open == nil {
+		open = openFileSink
+	}
+	writer, closer, err := open(sessionDir)
+	if err != nil {
+		return nil, err
+	}
+	return &RunLogger{writer: writer, closer: closer, onDiagnostic: onDiagnostic}, nil
 }
 
 func (l *RunLogger) Close() error {
-	if l == nil || l.fp == nil {
+	if l == nil || l.closer == nil {
 		return nil
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.fp.Close()
+	return l.closer.Close()
 }
 
 func (l *RunLogger) Logf(format string, args ...any) {
-	if l == nil || l.fp == nil {
+	if l == nil || l.writer == nil {
 		return
 	}
 	line := fmt.Sprintf(format, args...)
@@ -143,7 +71,7 @@ func (l *RunLogger) Logf(format string, args ...any) {
 	stamp := time.Now().UTC().Format(time.RFC3339Nano)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if _, err := l.fp.WriteString(stamp + " " + line + "\n"); err != nil && !l.reportedWriteFailure {
+	if _, err := io.WriteString(l.writer, stamp+" "+line+"\n"); err != nil && !l.reportedWriteFailure {
 		l.reportedWriteFailure = true
 		if l.onDiagnostic != nil {
 			l.onDiagnostic(fmt.Sprintf("run log write failed; observability degraded: %v", err))

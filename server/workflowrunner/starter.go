@@ -54,12 +54,11 @@ type WorkflowAttentionRegistry interface {
 type Starter struct {
 	recordUsage          runtimewire.ConnectionUsageRecorder
 	connectionRotation   *launch.ConnectionRotation
-	environment          func(string) (string, bool)
+	connections          *authservice.ConnectionResolver
 	cfg                  config.App
 	workspaceConfig      chatcontext.FixedRootWorkspaceResolver
 	metadata             *metadata.Store
 	store                RuntimeStore
-	authManager          *auth.Manager
 	attention            WorkflowAttentionRegistry
 	runtimeAuthority     *sessionruntime.Authority
 	storeOptions         []session.StoreOption
@@ -72,6 +71,7 @@ type StarterOptions struct {
 	RecordUsage                runtimewire.ConnectionUsageRecorder
 	ConnectionRotation         *launch.ConnectionRotation
 	WorkspaceConfigLoadOptions config.LoadOptions
+	ConfigLoaders              config.Loaders
 	Environment                func(string) (string, bool)
 	RuntimeClientFactory       runtimewire.RuntimeClientFactory
 	RuntimeAuthority           *sessionruntime.Authority
@@ -92,12 +92,11 @@ func NewStarter(cfg config.App, metadataStore *metadata.Store, store RuntimeStor
 	return &Starter{
 		recordUsage:          opts.RecordUsage,
 		connectionRotation:   opts.ConnectionRotation,
-		environment:          opts.Environment,
+		connections:          authservice.NewConnectionResolver(cfg.PersistenceRoot, authManager, opts.Environment, opts.ConfigLoaders),
 		cfg:                  cfg,
-		workspaceConfig:      chatcontext.NewFixedRootWorkspaceResolver(metadataStore, cfg.WorkspaceRoot, opts.WorkspaceConfigLoadOptions),
+		workspaceConfig:      chatcontext.NewFixedRootWorkspaceResolver(metadataStore, cfg.WorkspaceRoot, opts.WorkspaceConfigLoadOptions, opts.ConfigLoaders),
 		metadata:             metadataStore,
 		store:                store,
-		authManager:          authManager,
 		attention:            attention,
 		runtimeAuthority:     opts.RuntimeAuthority,
 		storeOptions:         metadataStore.AuthoritativeSessionStoreOptions(),
@@ -129,7 +128,7 @@ func (s *currentNodeAgentAssignmentSteer) Prepare(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	thinkingMutation := workflowThinkingMutationFor(s.input, selection)
+	thinkingMutation := workflowThinkingMutationFor(s.input, selection, s.delivery)
 	s.mu.Lock()
 	if s.started {
 		ready := s.ready
@@ -434,7 +433,7 @@ func (s *Starter) buildCurrentNodeAgentRuntimePlan(
 		ExplicitToolSelection: prepared.plan.ExplicitToolSelection,
 		RequiredTools:         prepared.plan.RequiredTools,
 		Settings:              prepared.plan.ActiveSettings, EnabledTools: workflowRuntimeEnabledTools(prepared.plan.EnabledTools),
-		FilesystemContext: askquestion.FilesystemContext{Access: filesystemContext.Access, ManagedWorktree: pathContext}, Sources: prepared.plan.Source.Sources, Headless: true, Client: prepared.client,
+		FilesystemContext: askquestion.FilesystemContext{Access: filesystemContext.Access, ManagedWorktree: pathContext}, Sources: prepared.plan.Source.Sources, Client: prepared.client,
 		QuestionsEnabled:      textutil.Value(prepared.plan.QuestionsEnabled),
 		AutoCompactionEnabled: textutil.Value(prepared.plan.AutoCompactionEnabled),
 		ReviewerClientFactory: s.runtimeClientFactory,
@@ -626,7 +625,7 @@ func (s *Starter) compactOutgoingCurrentNodeSession(ctx context.Context, input w
 	if err != nil {
 		return err
 	}
-	_, err = handle.Wait(context.WithoutCancel(ctx))
+	err = handle.Wait(context.WithoutCancel(ctx))
 	if err != nil {
 		return workflowexecution.NewTaskStartPreparationError(err, workflow.NewCurrentNodeInterruptionDetail("workflow_compaction_failed", err))
 	}
@@ -782,7 +781,7 @@ func workflowCompletionModeNeedsProviderCapabilities(selection workflowruntime.C
 
 func (s *Starter) newWorkflowProviderClient(ctx context.Context, plan launch.SessionPlan) (llm.Client, error) {
 	active := plan.ActiveSettings
-	connection, err := authservice.NewConnectionResolver(s.cfg.PersistenceRoot, s.authManager, s.environment).Resolve(active)
+	connection, err := s.connections.Resolve(active)
 	if err != nil {
 		return nil, err
 	}
@@ -827,11 +826,11 @@ func currentNodeAgentExecutionSelection(input workflowstore.CurrentNodeStartCont
 	return selection, nil
 }
 
-func workflowThinkingMutationFor(input workflowstore.CurrentNodeStartContext, selection workflow.AgentExecutionSelection) workflow.ThinkingMutation {
+func workflowThinkingMutationFor(input workflowstore.CurrentNodeStartContext, selection workflow.AgentExecutionSelection, delivery workflowruntime.TaskPromptDelivery) workflow.ThinkingMutation {
 	if selection.Thinking != nil {
 		return workflow.SetThinking(*selection.Thinking)
 	}
-	if selection.Origin == workflow.AssigneeOriginRetainedSession &&
+	if delivery != workflowruntime.TaskPromptDeliveryResume && selection.Origin == workflow.AssigneeOriginRetainedSession &&
 		workflow.CanonicalThinkingSelection(input.EnteringEdge.ThinkingSelection) == workflow.ThinkingSelectionPreviousNode {
 		return workflow.ClearThinking()
 	}

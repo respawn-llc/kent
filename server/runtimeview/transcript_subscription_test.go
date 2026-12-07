@@ -3,6 +3,7 @@ package runtimeview
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"testing"
 	"time"
 
@@ -45,6 +46,62 @@ func assertTranscriptRoundTrip(t *testing.T, message *transcriptpb.Message) {
 	}
 	if !proto.Equal(message, decoded) {
 		t.Fatalf("transcript binary round trip differs: got %v want %v", decoded, message)
+	}
+}
+
+func TestSavedWebSearchFamilyProjectionPreservesResultFacts(t *testing.T) {
+	meta := &transcript.ToolCallMeta{
+		ToolName: string(toolspec.ToolWebSearch), Presentation: transcript.ToolPresentationDefault,
+		RenderBehavior: transcript.ToolCallRenderBehaviorDefault, Command: "saved query",
+		CompactText: "saved compact query", OutputTruncated: true,
+	}
+	saved := *meta
+	starts, err := transcriptToolStartsFromRuntime([]runtime.TranscriptLiveToolStart{{
+		StepID: "22222222-2222-4222-8222-222222222222", ToolCallID: "saved-search",
+		ToolName: meta.ToolName, Presentation: meta,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(starts) != 1 || starts[0].Presentation.Presentation != transcriptpb.ToolPresentationKind_TOOL_PRESENTATION_KIND_WEB_SEARCH {
+		t.Fatalf("projected Web Search start = %v", starts)
+	}
+	locator := transcript.CommittedRowLocator{EventSequence: 17, RowOrdinal: 1}
+	detail := &transcript.WebSearchDetail{
+		Action: transcript.WebSearchSearch{Queries: []string{"first query", "second query"}},
+		Results: []transcript.WebSearchResult{{
+			Title: textutil.Value("saved title"), Destination: textutil.Value("https://example.com"),
+		}},
+		Sources: []string{"https://example.com"},
+	}
+	fact := runtime.TranscriptCommittedRowFact{
+		Kind: runtime.TranscriptCommittedRowFactTool, Locator: locator,
+		Visibility: transcript.EntryVisibilityOngoingCollapsed, Integrity: transcript.RowIntegrityValid,
+		Tool: &runtime.TranscriptToolRowFact{
+			ToolCallID: "saved-search", ToolName: meta.ToolName, Presentation: meta,
+			WebSearch: detail, IsError: false,
+		},
+	}
+	row, err := transcriptRowFromFact(fact, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapted := protoapi.ToolPresentationFromProto(meta.ToolName, row.GetTool().Presentation)
+	if adapted.Presentation != transcript.ToolPresentationWebSearch {
+		t.Fatalf("saved search family = %q", adapted.Presentation)
+	}
+	expectedDetail, err := webSearchDetailToProto(detail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !proto.Equal(row.GetTool().WebSearch, expectedDetail) ||
+		row.Locator.EventSequence != locator.EventSequence || int64(row.Locator.RowOrdinal) != locator.RowOrdinal ||
+		row.GetTool().GetToolCallId() != string(fact.Tool.ToolCallID) {
+		t.Fatalf("saved search result facts changed: %v", row)
+	}
+	adapted.Presentation = saved.Presentation
+	if !reflect.DeepEqual(*adapted, saved) || !reflect.DeepEqual(*meta, saved) {
+		t.Fatalf("reprojection changed saved metadata: source=%+v adapted=%+v", meta, adapted)
 	}
 }
 
@@ -359,7 +416,6 @@ func TestTranscriptHydrationProjectsRuntimeOwnedFacts(t *testing.T) {
 		ActiveCompaction: &runtime.TranscriptCompactionState{StepID: transcriptProjectionStepID, Mode: "auto", Count: 3},
 		ContextUsage:     &runtime.ContextUsage{UsedTokens: 123, WindowTokens: 4000, CacheHitPercent: 25, HasCacheHitPercentage: true},
 		Goal:             &session.GoalState{ID: "goal-1", Objective: "ship", Status: session.GoalStatusActive, CreatedAt: goalTime, UpdatedAt: goalTime},
-		GoalSuspended:    true,
 	}, nil)
 
 	if hydration.ActiveThinkingStatus == nil || hydration.ActiveThinkingStatus.Text != "Planning" ||
@@ -374,7 +430,7 @@ func TestTranscriptHydrationProjectsRuntimeOwnedFacts(t *testing.T) {
 	}
 	if hydration.ContextUsage == nil || hydration.ContextUsage.CacheHitPercent == nil ||
 		*hydration.ContextUsage.CacheHitPercent != 25 || hydration.GoalStatus == nil ||
-		hydration.GoalStatus.Goal == nil || !hydration.GoalStatus.Suspended {
+		hydration.GoalStatus.Goal == nil {
 		t.Fatalf("usage/goal = usage %+v goal %+v", hydration.ContextUsage, hydration.GoalStatus)
 	}
 }
@@ -557,9 +613,12 @@ func TestTranscriptCommittedRowsProjectCommitTime(t *testing.T) {
 			Visibility: transcript.EntryVisibilityOngoing,
 			Integrity:  transcript.RowIntegrityValid,
 			Kind:       runtime.TranscriptCommittedRowFactUser,
-			User: &runtime.TranscriptUserRowFact{
-				Text:              "user",
+			Provenance: &runtime.TranscriptCommittedRowProvenance{
+				EventSequence:     1,
 				CommittedAtUnixMs: &committedAt,
+			},
+			User: &runtime.TranscriptUserRowFact{
+				Text: "user",
 			},
 		},
 		{
@@ -567,10 +626,13 @@ func TestTranscriptCommittedRowsProjectCommitTime(t *testing.T) {
 			Visibility: transcript.EntryVisibilityOngoing,
 			Integrity:  transcript.RowIntegrityValid,
 			Kind:       runtime.TranscriptCommittedRowFactAssistant,
-			Assistant: &runtime.TranscriptAssistantRowFact{
-				Text:              "assistant",
-				Phase:             llm.MessagePhaseFinal,
+			Provenance: &runtime.TranscriptCommittedRowProvenance{
+				EventSequence:     1,
 				CommittedAtUnixMs: &committedAt,
+			},
+			Assistant: &runtime.TranscriptAssistantRowFact{
+				Text:  "assistant",
+				Phase: llm.MessagePhaseFinal,
 			},
 		},
 	} {
@@ -586,6 +648,46 @@ func TestTranscriptCommittedRowsProjectCommitTime(t *testing.T) {
 		case row.GetAssistant() != nil:
 			if row.GetAssistant().CommittedAt == nil || row.GetAssistant().CommittedAt.AsTime().UnixMilli() != committedAt.UnixMs() {
 				t.Fatalf("assistant committed time = %v, want %d", row.GetAssistant().CommittedAt, committedAt.UnixMs())
+			}
+		default:
+			t.Fatalf("projected row = %+v, want user or assistant", row)
+		}
+	}
+}
+
+func TestTranscriptCommittedRowsOmitCommitTimeWithoutProvenanceTimestamp(t *testing.T) {
+	stepID := runtimeStepIDPointer(transcriptProjectionStepID)
+	for _, fact := range []runtime.TranscriptCommittedRowFact{
+		{
+			Visibility: transcript.EntryVisibilityOngoing,
+			Integrity:  transcript.RowIntegrityValid,
+			Kind:       runtime.TranscriptCommittedRowFactUser,
+			User:       &runtime.TranscriptUserRowFact{Text: "user"},
+		},
+		{
+			StepID:     stepID,
+			Visibility: transcript.EntryVisibilityOngoing,
+			Integrity:  transcript.RowIntegrityValid,
+			Kind:       runtime.TranscriptCommittedRowFactAssistant,
+			Provenance: &runtime.TranscriptCommittedRowProvenance{EventSequence: 1},
+			Assistant: &runtime.TranscriptAssistantRowFact{
+				Text:  "assistant",
+				Phase: llm.MessagePhaseFinal,
+			},
+		},
+	} {
+		row, err := transcriptRowFromFact(fact, nil)
+		if err != nil {
+			t.Fatalf("project committed row without timestamp: %v", err)
+		}
+		switch {
+		case row.GetUser() != nil:
+			if row.GetUser().CommittedAt != nil {
+				t.Fatalf("user committed time = %v, want omission", row.GetUser().CommittedAt)
+			}
+		case row.GetAssistant() != nil:
+			if row.GetAssistant().CommittedAt != nil {
+				t.Fatalf("assistant committed time = %v, want omission", row.GetAssistant().CommittedAt)
 			}
 		default:
 			t.Fatalf("projected row = %+v, want user or assistant", row)
@@ -679,9 +781,8 @@ func TestRuntimeScopedToolCompletionProjectsLiveAndHydratedWithoutExactStep(t *t
 		t.Fatalf("Runtime hydration rows = %+v, want user and tool", hydration.TailSegment.Entries)
 	}
 	hydration.SessionIdentity = &transcriptpb.SessionIdentity{
-		Category:              projectpb.SessionCategory_SESSION_CATEGORY_MAIN,
-		SessionId:             projectionWorkspaceID,
-		ConversationFreshness: runtimepb.ConversationFreshness_CONVERSATION_FRESHNESS_ESTABLISHED,
+		Category:  projectpb.SessionCategory_SESSION_CATEGORY_MAIN,
+		SessionId: projectionWorkspaceID,
 	}
 	hydration.SessionStatus = &transcriptpb.SessionStatus{
 		ReviewerFrequency: "off",
@@ -759,8 +860,6 @@ func TestQuestionAnswererProjectsAcrossLiveHydrationAndPageRows(t *testing.T) {
 	}}}
 	page, err := TranscriptPageFromSegment(
 		"12345678-1234-4234-8234-123456789012",
-		textutil.Value("session"),
-		runtimepb.ConversationFreshness_CONVERSATION_FRESHNESS_ESTABLISHED,
 		runtime.TranscriptSegmentPage{Snapshot: snapshot},
 		identities,
 	)
@@ -856,8 +955,6 @@ func TestTranscriptReasoningDurationProjectsHydrationAndBoundedPage(t *testing.T
 
 	page, err := TranscriptPageFromSegment(
 		"58e121b5-30f7-4d0f-a1fa-fb3e6695e39c",
-		textutil.Value("name"),
-		runtimepb.ConversationFreshness_CONVERSATION_FRESHNESS_ESTABLISHED,
 		runtime.TranscriptSegmentPage{Snapshot: runtime.ChatSnapshot{Entries: []runtime.ChatEntry{{
 			StepID:     runtimeStepIDPointer(transcriptProjectionStepID),
 			Role:       string(transcript.EntryRoleReasoning),
@@ -890,7 +987,7 @@ func TestUnknownToolExecutionProjectsFinalizedFailedInput(t *testing.T) {
 			scriptedllm.ToolBatch("", call),
 			{
 				ExpectedToolResults: []scriptedllm.ExpectedToolResult{{
-					CallID: call.ID,
+					CallID: string(call.ID),
 					Name:   call.Name,
 				}},
 				Response: scriptedllm.FinalAnswer("done").Response,
@@ -1028,7 +1125,7 @@ func TestWebSearchLiveAndReopenedPage(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			page, err := TranscriptPageFromSegment(projectionWorkspaceID, textutil.Value("search"), runtimepb.ConversationFreshness_CONVERSATION_FRESHNESS_ESTABLISHED, segment, nil)
+			page, err := TranscriptPageFromSegment(projectionWorkspaceID, segment, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1067,8 +1164,6 @@ func TestTranscriptPagePreservesRollbackTargetIdentity(t *testing.T) {
 	}
 	page, err := TranscriptPageFromSegment(
 		"58e121b5-30f7-4d0f-a1fa-fb3e6695e39c",
-		textutil.Value("name"),
-		runtimepb.ConversationFreshness_CONVERSATION_FRESHNESS_ESTABLISHED,
 		runtime.TranscriptSegmentPage{
 			LatestRollbackCandidate: locator,
 			Snapshot: runtime.ChatSnapshot{Entries: []runtime.ChatEntry{{
@@ -1123,7 +1218,7 @@ func TestTranscriptProjectionCanonicalizesBlankPersistedAssistantPhase(t *testin
 func TestTranscriptPageProjectsReviewerAndBackgroundMetadata(t *testing.T) {
 	exitCode := 9
 	activityID := uuid.New()
-	page, err := TranscriptPageFromSegment("58e121b5-30f7-4d0f-a1fa-fb3e6695e39c", textutil.Value("name"), runtimepb.ConversationFreshness_CONVERSATION_FRESHNESS_ESTABLISHED, runtime.TranscriptSegmentPage{
+	page, err := TranscriptPageFromSegment("58e121b5-30f7-4d0f-a1fa-fb3e6695e39c", runtime.TranscriptSegmentPage{
 		Snapshot: runtime.ChatSnapshot{Entries: []runtime.ChatEntry{
 			{Role: "reviewer_status", Text: "review complete", CommittedProvenance: &runtime.TranscriptCommittedRowProvenance{EventSequence: 6}},
 			{

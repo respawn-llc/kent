@@ -70,7 +70,7 @@ func newExpiredConnectionRuntime(t *testing.T, factory RuntimeClientFactory) *ex
 	}
 	t.Cleanup(func() { _ = wiring.Close() })
 	fixture.wiring, fixture.store, fixture.manager = wiring, store, manager
-	fixture.resolver = authservice.NewConnectionResolver(globalDir, manager, nil)
+	fixture.resolver = authservice.NewConnectionResolver(globalDir, manager, nil, config.Loaders{})
 	return fixture
 }
 

@@ -9,7 +9,7 @@ import (
 )
 
 func TestWorktreeStatusAcceptsSessionSelectors(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	identity := env.session.Identity()
 	for _, selector := range []runtimeids.SessionSelector{identity.ID, *identity.ShortID} {
 		status, err := env.service.GetWorktreeStatus(t.Context(), &worktreepb.StatusRequest{

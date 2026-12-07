@@ -18,7 +18,6 @@ import (
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
 	"core/server/tools"
-	"core/shared/clientui"
 	"core/shared/runtimeids"
 	"core/shared/textutil"
 	"core/shared/toolspec"
@@ -73,7 +72,7 @@ func (f *approvalActionFeed) PromptPendingScope(scope ExecutionScope, request to
 		return err
 	}
 	resource, _ := scope.Resource()
-	f.pending <- authorityPromptEvent{resource: resource, scopeID: scope.ID(), stepID: stepID, requestID: request.ToolCallID}
+	f.pending <- authorityPromptEvent{resource: resource, scopeID: scope.ID(), stepID: stepID, requestID: string(request.ToolCallID)}
 	if f.pendingGate != nil {
 		<-f.pendingGate
 	}
@@ -151,6 +150,8 @@ func newApprovalActionHarness(t *testing.T, options approvalActionHarnessOptions
 	}
 	authority := NewAuthority(AuthorityOptions{
 		WorkspaceMembership:           fixture.metadata,
+		ConfigLoaders:                 fixture.loaders,
+		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		PersistenceRoot:               fixture.config.PersistenceRoot,
 		ProjectWorkspaceContextReader: fixture.metadata,
 		StoreOptions:                  storeOptions,
@@ -198,7 +199,7 @@ func newApprovalActionHarness(t *testing.T, options approvalActionHarnessOptions
 	t.Cleanup(func() {
 		h.release()
 		handle.RequestStop()
-		_, _ = handle.Wait(context.Background())
+		_ = handle.Wait(context.Background())
 		requireApproval(t, authority.Close(context.Background()) == nil, "close Approval action authority")
 	})
 	return h
@@ -211,7 +212,7 @@ func approvalPatchResponse(callID string, paths []string) llm.Response {
 	patch += "*** End Patch\n"
 	return llm.Response{
 		Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("working"), Phase: textutil.Value(llm.MessagePhaseCommentary)},
-		ToolCalls: []llm.ToolCall{{ID: callID, Name: string(toolspec.ToolPatch), Custom: true, CustomInput: &patch}},
+		ToolCalls: []llm.ToolCall{{ID: runtimeids.ToolCallID(callID), Name: string(toolspec.ToolPatch), Custom: true, CustomInput: &patch}},
 		Usage:     llm.Usage{WindowTokens: 200000},
 	}
 }
@@ -222,7 +223,7 @@ func (h *approvalActionHarness) release() {
 }
 func (h *approvalActionHarness) resolve(ctx context.Context, payload PromptAnswerPayload) promptBatchCallResult {
 	results, err := h.authority.ResolvePromptBatch(ctx, h.sessionID, h.pending.stepID, []PromptAnswerCommand{{
-		ToolCallID: clientui.ToolCallID(h.pending.requestID), Payload: payload,
+		ToolCallID: runtimeids.ToolCallID(h.pending.requestID), Payload: payload,
 	}})
 	return promptBatchCallResult{results: results, err: err}
 }
@@ -278,7 +279,7 @@ func requireApprovalActionOutcome(t *testing.T, result promptBatchCallResult, wa
 func waitApprovalHandle(t *testing.T, h *approvalActionHarness) error {
 	t.Helper()
 	done := make(chan error, 1)
-	go func() { _, err := h.handle.Wait(context.Background()); done <- err }()
+	go func() { err := h.handle.Wait(context.Background()); done <- err }()
 	select {
 	case err := <-done:
 		return err
@@ -302,7 +303,7 @@ func approvalActionRows(t *testing.T, h *approvalActionHarness, commentary strin
 		if row.User != nil && row.User.Text == commentary {
 			users++
 		}
-		if row.Tool != nil && strings.HasPrefix(row.Tool.ToolCallID, "approval-action") {
+		if row.Tool != nil && strings.HasPrefix(string(row.Tool.ToolCallID), "approval-action") {
 			toolRows = append(toolRows, *row.Tool)
 		}
 	}
@@ -627,7 +628,7 @@ func TestApprovalActionRuntimeInterruptWinnerOrders(t *testing.T) {
 				requireApprovalActionOutcome(t, answer, want)
 				waitCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 				defer cancel()
-				_, err := h.handle.Wait(waitCtx)
+				err := h.handle.Wait(waitCtx)
 				requireApproval(t, !errors.Is(err, context.DeadlineExceeded), "Runtime interrupt did not stop Agent Step")
 				requireApprovalEffects(t, h, commentary, approvalFirst)
 			})

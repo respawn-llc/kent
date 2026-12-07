@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"core/server/chatcontext"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/workflow"
@@ -233,34 +232,6 @@ func (e *Engine) ContextUsage() ContextUsage {
 	}
 }
 
-// LiveChatContextSnapshot returns all runtime-owned Context facts from one
-// cohesive Engine read without configuration or authentication I/O.
-func (e *Engine) LiveChatContextSnapshot() chatcontext.ProjectionInput {
-	if e == nil {
-		return chatcontext.ProjectionInput{}
-	}
-	e.outputMutationMu.Lock()
-	defer e.outputMutationMu.Unlock()
-	e.mu.Lock()
-	policy := e.contextPolicy
-	autoCompactionEnabled := true
-	if e.cfg.AutoCompactionEnabled != nil {
-		autoCompactionEnabled = *e.cfg.AutoCompactionEnabled
-	}
-	e.mu.Unlock()
-
-	usage := e.ContextUsage()
-	compaction := e.compactionRuntimeState().LiveChatContextSnapshot()
-	return chatcontext.ProjectionInput{
-		Policy:                   policy,
-		UsedTokens:               int64(usage.UsedTokens),
-		AutoCompactionEnabled:    autoCompactionEnabled,
-		CompletedCompactionCount: int64(compaction.completedCompactionCount),
-		CompactionRunning:        compaction.compactionRunning,
-		ManualCompactEligible:    compaction.manualCompactEligible,
-	}
-}
-
 func (e *Engine) AppendCommittedEntry(ctx context.Context, role, text string) error {
 	return e.AppendCommittedEntryWithCondensedText(ctx, role, text, "")
 }
@@ -358,6 +329,12 @@ func (e *Engine) SetThinkingLevel(ctx context.Context, level string) error {
 		return errors.New("thinking level is required")
 	}
 	_, err := awaitEngineRuntimeOperation(ctx, e, func(context.Context) (struct{}, error) {
+		e.mu.Lock()
+		model := e.cfg.Model
+		e.mu.Unlock()
+		if err := llm.ValidateModelReasoningEffort(model, normalized); err != nil {
+			return struct{}{}, err
+		}
 		return struct{}{}, e.setThinkingValue(normalized)
 	})
 	return err
@@ -875,7 +852,7 @@ type storedLocalEntry struct {
 	ConnectionsUnavailable *transcript.ConnectionsUnavailableNotice `json:"connections_unavailable,omitempty"`
 	// AfterToolCallID keeps atomically persisted operator feedback visually
 	// attached after the tool result that caused it.
-	AfterToolCallID *string `json:"after_tool_call_id,omitempty"`
+	AfterToolCallID *runtimeids.ToolCallID `json:"after_tool_call_id,omitempty"`
 }
 
 type historyReplacementPayload struct {
@@ -1018,10 +995,6 @@ func (e *Engine) modelRequests() *modelRequestRuntimeState {
 }
 
 func (e *Engine) emitRaw(evt Event) error {
-	if evt.Kind == EventToolCallStarted && e.liveRun != nil {
-		stepID, _ := textutil.OptionalExact(evt.StepID)
-		e.liveRun.recordToolStart(stepID)
-	}
 	revision, err := e.TranscriptRevision()
 	if err != nil {
 		return err
@@ -1109,21 +1082,21 @@ func eventMayInferCommittedEntryStart(kind EventKind) bool {
 	}
 }
 
-func (e *Engine) rememberPendingToolCallStarts(starts map[string]int) {
+func (e *Engine) rememberPendingToolCallStarts(starts map[runtimeids.ToolCallID]int) {
 	if e == nil {
 		return
 	}
 	e.pendingToolCallStartStore().Remember(starts)
 }
 
-func (e *Engine) pendingToolCallStart(callID string) (int, bool) {
+func (e *Engine) pendingToolCallStart(callID runtimeids.ToolCallID) (int, bool) {
 	if e == nil {
 		return 0, false
 	}
 	return e.pendingToolCallStartStore().Lookup(callID)
 }
 
-func (e *Engine) forgetPendingToolCallStart(callID string) {
+func (e *Engine) forgetPendingToolCallStart(callID runtimeids.ToolCallID) {
 	if e == nil {
 		return
 	}

@@ -293,16 +293,27 @@ func newCatalogScriptSession(t *testing.T, cfg config.App, model llm.Client) (*C
 		t.Fatal(err)
 	}
 	id := store.Identity().ID
-	if err := app.SessionRuntimeClient().ActivateSessionRuntime(t.Context(), serverapi.SessionRuntimeActivateRequest{
-		SessionID: id, SessionRuntimePreparationOptions: serverapi.SessionRuntimePreparationOptions{
-			ActiveSettings: cfg.Settings, Source: cfg.Source,
-			EnabledToolIDs:   []string{string(toolspec.ToolExecCommand)},
-			QuestionsEnabled: new(true), AutoCompactionEnabled: new(false),
-		},
-	}); err != nil {
+	openCatalogRuntime(t, app, cfg, binding.ProjectID, id, model, []toolspec.ID{toolspec.ToolExecCommand}, true, false)
+	return app, binding.ProjectID, id
+}
+
+func openCatalogRuntime(t *testing.T, app *Core, cfg config.App, projectID string, id runtimeids.SessionID, model llm.Client, enabledTools []toolspec.ID, questions, autoCompaction bool) {
+	t.Helper()
+	filesystem, err := runtimewire.NewFilesystemContext(cfg.WorkspaceRoot, cfg.WorkspaceRoot, projectID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return app, binding.ProjectID, id
+	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
+		MainWorkspaceRoot: cfg.WorkspaceRoot, Settings: cfg.Settings,
+		FilesystemContext: filesystem, Sources: cfg.Source.Sources, Client: model,
+		EnabledTools: enabledTools, QuestionsEnabled: &questions, AutoCompactionEnabled: &autoCompaction,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.bundles.Runtime.runtimeAuthority.OpenRuntime(t.Context(), sessionruntime.RuntimeOpenRequest{SessionID: id, Runtime: &plan}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func waitCatalogResidentIdle(t *testing.T, app *Core, id runtimeids.SessionID) {

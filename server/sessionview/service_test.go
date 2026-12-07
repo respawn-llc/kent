@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"core/server/llm"
+	"core/server/metadata"
 	"core/server/sessionstore"
 	"core/shared/config"
 	"core/shared/protoapi"
@@ -20,6 +21,7 @@ import (
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
+	"core/shared/sessioncontract"
 	"core/shared/textutil"
 )
 
@@ -73,7 +75,7 @@ func newDormantMainViewTestService(
 		nil,
 		staticExecutionTargetResolver{target: target}, nil,
 	).WithChatContextWorkspaceResolver(&sessionChatContextWorkspaceResolver{
-		app: testsetup.ProgrammaticConfig(t, settings),
+		app: testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow),
 	})
 }
 
@@ -82,6 +84,7 @@ func (r staticExecutionTargetResolver) ResolveSessionExecutionTarget(context.Con
 }
 
 type failingPersistedSessionResolver struct {
+	fileRecordSource
 	err error
 }
 
@@ -131,7 +134,7 @@ func TestServiceGetSessionMainViewReturnsCompletedRuntimeProjectionWhileRunIsBlo
 		t.Fatalf("expected completed Runtime Main View, got %+v", resp.MainView.Activity)
 	}
 	close(release)
-	if _, err := handle.Wait(context.Background()); err != nil {
+	if err := handle.Wait(context.Background()); err != nil {
 		t.Fatalf("submit user message: %v", err)
 	}
 }
@@ -216,7 +219,7 @@ func TestServiceGetSessionMainViewProjectsCompleteDormantStateWithoutGoal(t *tes
 		nil,
 		staticExecutionTargetResolver{target: target}, nil,
 	).WithChatContextWorkspaceResolver(&sessionChatContextWorkspaceResolver{
-		app: testsetup.ProgrammaticConfig(t, settings),
+		app: testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow),
 	})
 
 	response, err := service.GetSessionMainView(t.Context(), &sessionpb.MainViewRequest{
@@ -319,10 +322,32 @@ func TestServiceWithCacheWarningModeChangesSubsequentDormantReads(t *testing.T) 
 }
 
 func TestServiceSessionTranscriptPageObservesRevisionAdvance(t *testing.T) {
+	for _, fixture := range []struct {
+		name string
+		open func(testing.TB, string) *metadata.Store
+	}{
+		{"file", testsetup.OpenStore},
+		{"memory", testsetup.OpenMemoryRecordStore},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			testSessionTranscriptPageObservesRevisionAdvance(t, fixture.open)
+		})
+	}
+}
+
+func testSessionTranscriptPageObservesRevisionAdvance(t *testing.T, open func(testing.TB, string) *metadata.Store) {
+	t.Helper()
 	dir := t.TempDir()
-	store := newSessionViewStore(t, dir, "ws", dir)
+	persistence := open(t, dir)
+	if _, err := persistence.RegisterWorkspaceBinding(t.Context(), dir); err != nil {
+		t.Fatal(err)
+	}
+	store, err := session.Create(dir, "ws", dir, sessioncontract.SessionCategoryMain, persistence.AuthoritativeSessionStoreOptions()...)
+	if err != nil {
+		t.Fatal(err)
+	}
 	appendSessionViewMessage(t, store, "11111111-1111-4111-8111-111111111111", session.MessageRoleAssistant, "line 0", sessionViewMessagePhasePointer(session.MessagePhaseFinal), nil)
-	svc := newDormantMainViewTestService(t, store, availableSessionExecutionTarget(dir))
+	svc := NewService(persistence, nil, staticExecutionTargetResolver{target: availableSessionExecutionTarget(dir)}, persistence)
 
 	firstResponse, err := svc.GetSessionTranscriptPage(context.Background(), &transcriptpb.PageRequest{SessionId: &sharedpb.SessionSelector{Value: &sharedpb.SessionSelector_SessionId{SessionId: store.Meta().SessionID}}})
 	if err != nil {

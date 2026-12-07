@@ -142,6 +142,40 @@ describe("TranscriptWindowView", () => {
     else Object.defineProperty(HTMLElement.prototype, "offsetWidth", originalOffsetWidth);
   });
 
+  it("offers the assistant entrance only for a newly arriving response", () => {
+    const initial = committedPromotions()[0];
+    if (initial?.Assistant == null) throw new Error("Missing assistant fixture");
+    const window = new TranscriptWindow();
+    window.dispatch({ kind: "initial-hydration", hydration: hydration([initial]) });
+    const liveUpdate = { kind: "content" } as const;
+    const assistant = vi.fn(slots.assistant);
+    const content = (update?: ComponentProps<typeof TranscriptWindowView>["presentationUpdate"]) => (
+      <TranscriptWindowView
+        boundaryErrorMessage={(error) => error.message}
+        estimateSize={() => 60}
+        onInput={vi.fn()}
+        retryLabel="Retry"
+        slots={{ ...slots, assistant }}
+        snapshot={window.snapshot}
+        presentationUpdate={update}
+      />
+    );
+    const view = render(content());
+    expect(assistant).toHaveBeenCalledWith(expect.objectContaining({ state: "committed" }), false);
+    assistant.mockClear();
+    window.dispatch({
+      kind: "committed-row",
+      row: {
+        ...initial,
+        Locator: { event_sequence: 2, row_ordinal: 1 },
+        Assistant: { ...initial.Assistant, StreamID: "new-stream" },
+      },
+    });
+    view.rerender(content(liveUpdate));
+    expect(assistant).toHaveBeenCalledWith(expect.objectContaining({ key: "2:1" }), true);
+    expect(assistant).toHaveBeenCalledWith(expect.objectContaining({ key: "1:1" }), false);
+  });
+
   it("groups adjacent reasoning traces with the same Live Execution Step ID", () => {
     const window = new TranscriptWindow();
     window.dispatch({ kind: "initial-hydration", hydration: hydration([]) });

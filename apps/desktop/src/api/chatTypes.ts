@@ -49,7 +49,13 @@ export type InitialChatSettings = Readonly<{
 }>;
 export type ChatMutationTarget =
   | (ChatSessionTarget & Readonly<{ kind: "session" }>)
-  | (ChatProjectTarget & Readonly<{ kind: "new_chat"; initialSettings: InitialChatSettings }>);
+  | (ChatProjectTarget &
+      Readonly<{
+        kind: "new_chat";
+        initialSettings: InitialChatSettings;
+        name: string | null;
+        worktreeSelector: string | null;
+      }>);
 export type ChatActivation =
   | Readonly<{ kind: "text"; text: string }>
   | Readonly<{
@@ -132,7 +138,6 @@ export type ChatRuntimeStatus = Readonly<{
   questionsEnabled: boolean;
   fastModeAvailable: boolean;
   fastModeEnabled: boolean;
-  conversationFreshness: 0 | 1;
   previousSessionID: string | null;
   parentAgentSessionID: string | null;
   navigationTargetSessionID: string | null;
@@ -173,8 +178,6 @@ export type ChatContext = Readonly<{
 }>;
 export type ChatTranscriptPage = Readonly<{
   sessionID: string;
-  sessionName: string | null;
-  conversationFreshness: number;
   olderCursor: number | null;
   hasMoreAbove: boolean;
   newerCursor: number | null;
@@ -207,6 +210,7 @@ export type ChatSettingsSnapshot = Readonly<{
 export type ChatSettingsObservation =
   Readonly<{ kind: "snapshot"; snapshot: ChatSettingsSnapshot }> | Readonly<{ kind: "error"; error: Error }>;
 export type ChatApi = Readonly<{
+  planNewChat(target: Extract<ChatMutationTarget, { kind: "new_chat" }>, draft: string): Promise<string>;
   subscribeSettings(
     target: ChatSessionTarget,
     reportOverflow: () => Promise<void>,
@@ -257,7 +261,6 @@ export type ChatApi = Readonly<{
     target: ChatSessionTarget,
     cursor?: Readonly<{ direction: "older" | "newer"; value: number }>,
   ): Promise<ChatTranscriptPage>;
-  activateRuntime(target: ChatSessionTarget): Promise<void>;
   subscribeTranscript(
     target: ChatSessionTarget,
     reportOverflow: () => Promise<void>,

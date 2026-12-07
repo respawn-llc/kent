@@ -15,7 +15,7 @@ import (
 func TestRemoteCompactionReplacementOwnsExactlyOneTranscriptSummary(t *testing.T) {
 	t.Parallel()
 	const preservedUserMessage = "input"
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	var events []Event
 	client := &fakeCompactionClient{compactionResponses: []llm.CompactionResponse{{
 		OutputItems: []llm.ResponseItem{llm.ResponseItem{
@@ -65,7 +65,7 @@ func TestRemoteCompactionReplacementOwnsExactlyOneTranscriptSummary(t *testing.T
 		t.Fatalf("close live engine: %v", err)
 	}
 
-	reopenedStore := mustOpenTestSession(t, store.Dir())
+	reopenedStore := mustOpenFileTestSession(t, store.Dir())
 	reopened := mustNewTestEngine(
 		t,
 		reopenedStore,
@@ -146,7 +146,7 @@ func assertSingleCompactionSummaryAndPreservedUserFact(
 func TestHistoryReplacementProjectsPreservedUserContextWithoutReplayingUserTurns(t *testing.T) {
 	t.Parallel()
 	var events []Event
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(
 		t,
 		store,
@@ -248,7 +248,7 @@ func TestHistoryReplacementProjectsPreservedUserContextWithoutReplayingUserTurns
 	}}}
 	reopened := mustNewTestEngine(
 		t,
-		mustOpenTestSession(t, store.Dir()),
+		mustOpenFileTestSession(t, store.Dir()),
 		providerClient,
 		tools.NewRegistry(),
 		Config{Model: "gpt-6-sol"},
@@ -277,7 +277,7 @@ func TestHistoryReplacementProjectsPreservedUserContextWithoutReplayingUserTurns
 func TestEligibleHistoryReplacementTimestampParityAcrossPersistedAndLiveProjection(t *testing.T) {
 	t.Parallel()
 	var events []Event
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(
 		t,
 		store,
@@ -345,7 +345,7 @@ func TestEligibleHistoryReplacementTimestampParityAcrossPersistedAndLiveProjecti
 	}
 	reopened := mustNewTestEngine(
 		t,
-		mustOpenTestSession(t, store.Dir()),
+		mustOpenFileTestSession(t, store.Dir()),
 		&fakeClient{},
 		newTestToolRegistry(t),
 		Config{Model: "gpt-6-sol"},
@@ -369,23 +369,23 @@ func assertEligibleReplacementFacts(
 		facts[2].Notice.MessageType != llm.MessageTypeCompactionSummary {
 		t.Fatalf("replacement facts = %+v, want ordered user, assistant, summary rows", facts)
 	}
-	if facts[0].User.CommittedAtUnixMs == nil {
+	if facts[0].Provenance == nil || facts[0].Provenance.CommittedAtUnixMs == nil {
 		t.Fatal("replacement user has no committed time")
 	}
-	if facts[1].Assistant.CommittedAtUnixMs == nil {
+	if facts[1].Provenance == nil || facts[1].Provenance.CommittedAtUnixMs == nil {
 		t.Fatal("replacement assistant has no committed time")
 	}
-	if facts[1].Assistant.CommittedAtUnixMs.UnixMs() != facts[0].User.CommittedAtUnixMs.UnixMs() {
+	if facts[1].Provenance.CommittedAtUnixMs.UnixMs() != facts[0].Provenance.CommittedAtUnixMs.UnixMs() {
 		t.Fatalf(
 			"assistant replacement time = %v, user = %v",
-			facts[1].Assistant.CommittedAtUnixMs,
-			facts[0].User.CommittedAtUnixMs,
+			facts[1].Provenance.CommittedAtUnixMs,
+			facts[0].Provenance.CommittedAtUnixMs,
 		)
 	}
 	if facts[2].Provenance == nil {
 		t.Fatal("replacement notice has no provenance")
 	}
-	return *facts[0].User.CommittedAtUnixMs
+	return *facts[0].Provenance.CommittedAtUnixMs
 }
 
 func assertReplacementFactsMatch(

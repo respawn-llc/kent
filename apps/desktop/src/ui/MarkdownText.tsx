@@ -18,6 +18,7 @@ import { markdownLinkTarget } from "./markdownLinkTarget";
 import { syntaxHighlightingLanguageHints } from "./syntaxHighlighting";
 import { SyntaxHighlightedCode } from "./SyntaxHighlightedCode";
 import { projectMarkdownText } from "./taskBodyMarkdownText";
+import { markdownStreamingFence } from "./markdownStreamingFence";
 import { MarkdownLinkContext } from "./MarkdownLinkContext";
 import "streamdown/styles.css";
 import "./MarkdownText.css";
@@ -63,6 +64,7 @@ const markdownRehypePlugins = [
   streamdownRaw,
   [markdownFileSanitize, ...streamdownSanitizeParameters],
 ] satisfies NonNullable<ComponentProps<typeof Streamdown>["rehypePlugins"]>;
+const streamingRemarkPlugins = [...markdownRemarkPlugins, markdownStreamingFence];
 
 function markdownFileSanitize(options: SanitizeOptions) {
   return rehypeSanitize({
@@ -140,7 +142,7 @@ function MarkdownCore({
         linkSafety={linkSafety}
         mode={animated ? "streaming" : "static"}
         plugins={markdownPlugins}
-        remarkPlugins={markdownRemarkPlugins}
+        remarkPlugins={animated ? streamingRemarkPlugins : markdownRemarkPlugins}
         rehypePlugins={markdownRehypePlugins}
         urlTransform={markdownUrlTransform}
         {...(onChange === undefined ? {} : { parseMarkdownIntoBlocksFn: singleMarkdownBlock })}
@@ -160,7 +162,7 @@ const markdownUrlTransform: NonNullable<ComponentProps<typeof Streamdown>["urlTr
   return defaultUrlTransform(url, key, node);
 };
 
-function MarkdownExternalLink({ children, href, className, title }: ComponentProps<"a">) {
+export function MarkdownExternalLink({ children, href, className, title }: ComponentProps<"a">) {
   const actions = useContext(MarkdownLinkContext);
   const target = markdownLinkTarget(href);
   if (target === undefined) return <span>{children}</span>;
@@ -171,7 +173,7 @@ function MarkdownExternalLink({ children, href, className, title }: ComponentPro
     if (event.button > 1) return;
     event.preventDefault();
     if (target.kind === "external") actions.openExternal(target.url);
-    else actions.openFile?.(target.path);
+    else actions.openFile?.(target);
   };
   return (
     <a

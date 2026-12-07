@@ -29,7 +29,7 @@ type cloneCreation struct {
 // ResumeCreation reconstructs an unstarted Session's creation capability from
 // its committed facts. Missing files alone never authorize recreating history.
 // An existing event log returns no plan and remains owned by ordinary opening.
-func ResumeCreation(record PersistedSessionRecord, thinking ForkThinking) (*CreationPlan, error) {
+func ResumeCreation(record PersistedSessionRecord, source *PersistedSessionRecord, thinking ForkThinking) (*CreationPlan, error) {
 	if record.Meta == nil {
 		return nil, errResolverRecordMissingMetadata
 	}
@@ -63,17 +63,13 @@ func ResumeCreation(record PersistedSessionRecord, thinking ForkThinking) (*Crea
 		},
 	}
 	if meta.PreviousSessionID != nil {
-		if err := ValidateOriginalThinkingEffort(&thinking.Desired); err != nil {
-			return nil, err
+		if source == nil {
+			return nil, errors.New("clone source record is required")
 		}
-		source, err := NewScopedOpenSessionDescriptor(*meta.PreviousSessionID, filepath.Dir(record.SessionDir))
+		plan.clone, err = prepareCloneSource(id, *meta.PreviousSessionID, *source, thinking)
 		if err != nil {
 			return nil, err
 		}
-		if source.SessionID() == id {
-			return nil, errors.New("clone source and child identities must differ")
-		}
-		plan.clone = &cloneCreation{source: source, thinking: thinking}
 	}
 	return &plan, nil
 }
@@ -81,9 +77,6 @@ func ResumeCreation(record PersistedSessionRecord, thinking ForkThinking) (*Crea
 // PrepareClone captures source identity and metadata without opening history.
 // Startup acquires the source Store for the existing bounded replay.
 func PrepareClone(descriptor SessionDescriptor, source PersistedSessionRecord, name *string, thinking ForkThinking, options ...StoreOption) (CreationPlan, error) {
-	if err := ValidateOriginalThinkingEffort(&thinking.Desired); err != nil {
-		return CreationPlan{}, err
-	}
 	if source.Meta == nil {
 		return CreationPlan{}, errResolverRecordMissingMetadata
 	}
@@ -94,14 +87,9 @@ func PrepareClone(descriptor SessionDescriptor, source PersistedSessionRecord, n
 	if err := descriptor.Validate(); err != nil {
 		return CreationPlan{}, err
 	}
-	if descriptor.SessionID() == sourceID {
-		return CreationPlan{}, errors.New("clone source and child identities must differ")
-	}
-	if err := validatePersistedSessionRecord(sourceID.String(), source); err != nil {
+	clone, err := prepareCloneSource(descriptor.SessionID(), sourceID, source, thinking)
+	if err != nil {
 		return CreationPlan{}, err
-	}
-	if filepath.Base(source.SessionDir) != sourceID.String() {
-		return CreationPlan{}, errResolverRecordSessionDirMismatch
 	}
 	plan, err := PrepareCreation(CreationRequest{
 		Descriptor: descriptor, Source: CreationContextSourceFromMeta(*source.Meta),
@@ -120,12 +108,25 @@ func PrepareClone(descriptor SessionDescriptor, source PersistedSessionRecord, n
 	if thinking.PreserveNativeUpdates {
 		plan.snapshot.Meta.OriginalThinkingEffort = textutil.Pointer(source.Meta.OriginalThinkingEffort)
 	}
-	sourceDescriptor, err := NewScopedOpenSessionDescriptor(sourceID, filepath.Dir(source.SessionDir))
-	if err != nil {
-		return CreationPlan{}, err
-	}
-	plan.clone = &cloneCreation{source: sourceDescriptor, thinking: thinking}
+	plan.clone = clone
 	return plan, nil
+}
+
+func prepareCloneSource(childID, sourceID runtimeids.SessionID, source PersistedSessionRecord, thinking ForkThinking) (*cloneCreation, error) {
+	if childID == sourceID {
+		return nil, errors.New("clone source and child identities must differ")
+	}
+	if err := ValidateOriginalThinkingEffort(&thinking.Desired); err != nil {
+		return nil, err
+	}
+	if err := validatePersistedSessionRecord(sourceID.String(), source); err != nil {
+		return nil, err
+	}
+	descriptor, err := NewScopedOpenSessionDescriptor(sourceID, source.SessionDir)
+	if err != nil {
+		return nil, err
+	}
+	return &cloneCreation{source: descriptor, thinking: thinking}, nil
 }
 
 type CreationRequest struct {
@@ -302,8 +303,8 @@ func validateCloneSource(plan CreationPlan, source MaterializedEventLog) error {
 	if parent.Meta().SessionID != plan.clone.source.SessionID().String() {
 		return errors.New("clone source does not match the planned Session")
 	}
-	scoped := plan.clone.source.value.(openSessionDescriptor)
-	return validatePersistedSessionDir(filepath.Join(*scoped.containerDir, scoped.sessionID.String()), parent.Dir())
+	sourceDescriptor := plan.clone.source.value.(openSessionDescriptor)
+	return validatePersistedSessionDir(*sourceDescriptor.expectedDir, parent.Dir())
 }
 
 func materializeCommittedCreation(ctx context.Context, plan CreationPlan, source *MaterializedEventLog, options ...StoreOption) (*Store, error) {
@@ -322,13 +323,14 @@ func materializeCommittedCreation(ctx context.Context, plan CreationPlan, source
 	if record.Meta.CreatedAt.UnixMilli() != plan.snapshot.Meta.CreatedAt.UnixMilli() {
 		return nil, errors.New("committed Session identity does not match creation plan")
 	}
-	if err := materializeCreationArtifacts(ctx, plan, record, source, opts); err != nil {
+	if err := opts.records.InstallCreation(ctx, RecordCreation{plan: plan, record: record, source: source, opts: opts}); err != nil {
 		return nil, err
 	}
 	return Open(record.SessionDir, options...)
 }
 
-func materializeCreationArtifacts(ctx context.Context, plan CreationPlan, record PersistedSessionRecord, source *MaterializedEventLog, opts storeOptions) (resultErr error) {
+func (fileRecordStorage) InstallCreation(ctx context.Context, creation RecordCreation) (resultErr error) {
+	plan, record, source, opts := creation.plan, creation.record, creation.source, creation.opts
 	eventsPath := filepath.Join(record.SessionDir, eventsFile)
 	_, err := os.Lstat(eventsPath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -386,13 +388,12 @@ func materializeCreationArtifacts(ctx context.Context, plan CreationPlan, record
 	stagedPath := filepath.Join(stagingDir, eventsFile)
 	version := EventLogVersionV2
 	if plan.clone != nil {
-		version = source.log.version
+		version = source.version()
 	}
 	log, err := createCurrentEventLogVersion(stagedPath, version)
 	if err != nil {
 		return err
 	}
-	log.durabilityObserver = opts.durabilityObserver
 	var cloneSnapshot *PersistedStoreSnapshot
 	if plan.clone != nil {
 		if opts.observer == nil {

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"time"
 	"unicode"
@@ -246,7 +245,7 @@ func projectBackgroundNoticeOutput(evt Event, maxChars int, mode BackgroundOutpu
 		output.inlinePreview = &backgroundInlinePreview{text: strings.TrimSpace(command)}
 		return output, nil
 	}
-	preview, truncated, _ := truncateWithTemplate(strings.TrimSpace(command), maxChars, backgroundTruncationBannerTemplate)
+	preview, truncated, _ := truncateWithTemplate(strings.TrimSpace(command), maxChars, truncationBannerTemplate)
 	output.inlinePreview = &backgroundInlinePreview{text: preview}
 	output.truncated = output.truncated || truncated
 	if truncated && output.previewRemoved == 0 {
@@ -279,15 +278,19 @@ func InvariantFailureBackgroundNotice(evt Event, cause error) BackgroundNoticeSu
 }
 
 func readBackgroundSummaryFromFile(path string, maxChars int, mode BackgroundOutputMode, sanitize bool) (string, bool, error) {
-	fp, err := os.Open(path)
+	return readCapturedBackgroundSummary(fileOutputReader(path), maxChars, mode, sanitize)
+}
+
+func readCapturedBackgroundSummary(open outputReader, maxChars int, mode BackgroundOutputMode, sanitize bool) (string, bool, error) {
+	reader, err := open()
 	if err != nil {
 		return "", false, err
 	}
-	defer fp.Close()
+	defer reader.Close()
 	builder := newBackgroundPreviewBuilder(maxChars, mode, sanitize)
 	buf := make([]byte, 32*1024)
 	for {
-		n, readErr := fp.Read(buf)
+		n, readErr := reader.Read(buf)
 		if n > 0 {
 			builder.WriteRaw(buf[:n])
 		}
@@ -440,7 +443,7 @@ func (b *backgroundPreviewBuilder) Preview() string {
 	removed := b.totalBytes - headLen - tailLen
 	head := string(b.head[:headLen])
 	tail := string(b.tail[len(b.tail)-tailLen:])
-	return fmt.Sprintf("%s%s%s", head, fmt.Sprintf(backgroundTruncationBannerTemplate, removed), tail)
+	return fmt.Sprintf("%s%s%s", head, fmt.Sprintf(truncationBannerTemplate, removed), tail)
 }
 
 func (b *backgroundPreviewBuilder) Truncated() bool {

@@ -11,7 +11,7 @@ import (
 
 func TestCompletedResponseContextMeasurementAnchorsAcceptedOutput(t *testing.T) {
 	for _, count := range []int{0, 100} {
-		engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, newTestToolRegistry(t), Config{
+		engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, newTestToolRegistry(t), Config{
 			Model: "grok-4.7", ContextWindowTokens: 2_000,
 		})
 		requestItems := llm.ItemsFromMessages([]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("request")}})
@@ -44,7 +44,7 @@ func TestCompletedResponseContextMeasurementAnchorsAcceptedOutput(t *testing.T) 
 		if got := engine.ContextUsage().UsedTokens; got != want {
 			t.Fatalf("grown context = %d, want %d without repeating accepted output", got, want)
 		}
-		reopened := mustNewTestEngine(t, mustOpenTestSession(t, engine.store.Dir()), &fakeClient{}, newTestToolRegistry(t), Config{
+		reopened := mustNewTestEngine(t, mustOpenFileTestSession(t, engine.store.Dir()), &fakeClient{}, newTestToolRegistry(t), Config{
 			Model: "grok-4.7", ContextWindowTokens: 2_000,
 		})
 		if got := reopened.ContextUsage().UsedTokens; got != want {
@@ -182,10 +182,9 @@ func TestWorkflowCompactionUsageUsesSelectedProviderEstimator(t *testing.T) {
 	}
 }
 
-func TestShouldAutoCompactPrefersConfiguredThresholdOverResolvedContextWindow(t *testing.T) {
+func TestShouldAutoCompactUsesConfiguredThreshold(t *testing.T) {
 	t.Parallel()
-	client := &contextWindowClient{contextWindow: 1_000}
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{
+	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, newTestToolRegistry(t), Config{
 		Model:                 "gpt-6-sol",
 		ContextWindowTokens:   400_000,
 		AutoCompactTokenLimit: 360_000,
@@ -201,8 +200,8 @@ func TestShouldAutoCompactPrefersConfiguredThresholdOverResolvedContextWindow(t 
 	if usage := engine.ContextUsage(); usage.WindowTokens != 400_000 {
 		t.Fatalf("configured context window = %d, want 400000", usage.WindowTokens)
 	}
-	if engine.shouldAutoCompactWithContext(context.Background()) || client.resolveCalls != 0 {
-		t.Fatalf("configured threshold unexpectedly resolved model context window: calls=%d", client.resolveCalls)
+	if engine.shouldAutoCompactWithContext(context.Background()) {
+		t.Fatal("configured threshold unexpectedly triggered auto compaction")
 	}
 }
 

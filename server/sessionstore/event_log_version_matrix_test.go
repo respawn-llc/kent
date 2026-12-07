@@ -122,7 +122,7 @@ func TestEventLogVersionMatrixReadOnlyOpenDoesNotMaterializeMissingOrEmptyLogs(t
 			if err != nil {
 				t.Fatalf("open v%d header-only event log read-only: %v", version, err)
 			}
-			window, err := log.readRecentRecords(1, 128)
+			window, err := log.windows(128).recent(1)
 			if err != nil {
 				t.Fatalf("read v%d header-only event log: %v", version, err)
 			}
@@ -212,7 +212,7 @@ func TestEventLogVersionMatrixPreservesQuestionAnswerer(t *testing.T) {
 			if err != nil {
 				t.Fatalf("reopen v%d event log: %v", version, err)
 			}
-			window, err := reopened.readRecentRecords(1, 128)
+			window, err := reopened.windows(128).recent(1)
 			if err != nil || len(window.Records) != 1 {
 				t.Fatalf("read v%d Question completion: records=%d error=%v", version, len(window.Records), err)
 			}
@@ -380,7 +380,7 @@ func TestEventLogV2QuestionCompletionRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open v2 Question completion: %v", err)
 	}
-	window, err := log.readRecentRecords(1, 1024)
+	window, err := log.windows(1024).recent(1)
 	if err != nil {
 		t.Fatalf("read v2 Question completion: %v", err)
 	}
@@ -409,7 +409,7 @@ func TestEventLogV2QuestionCompletionRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen v2 Question completion log: %v", err)
 	}
-	roundTrip, err := reopened.readRecentRecords(1, 1024)
+	roundTrip, err := reopened.windows(1024).recent(1)
 	if err != nil {
 		t.Fatalf("read appended v2 Question completion: %v", err)
 	}

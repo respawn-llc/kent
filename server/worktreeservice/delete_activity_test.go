@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"core/internal/testharness/requestfixture"
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
+	"core/server/launch"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/runtimewire"
@@ -593,13 +593,13 @@ func TestDeleteWorktreeRejectsInFlightStartAndCompletesUnrelatedWorktree(t *test
 	}
 	waitCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if _, err := start.Value.Wait(waitCtx); err != nil {
+	if err := start.Value.Wait(waitCtx); err != nil {
 		t.Fatalf("wait for started execution: %v", err)
 	}
 }
 
 func TestDeleteWorktreeRejectsLiveRunAndCompletesUnrelatedWorktree(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	busy := mustCreateWorktree(t, env, "feature/delete-live-run-busy")
 	unrelated := mustCreateWorktree(t, env, "feature/delete-live-run-unrelated")
 	busySession := createServiceTestSession(t, env.store, env.cfg, env.binding)
@@ -665,13 +665,13 @@ func TestDeleteWorktreeRejectsLiveRunAndCompletesUnrelatedWorktree(t *testing.T)
 	releaseRun()
 	waitCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if _, err := handle.Wait(waitCtx); err != nil {
+	if err := handle.Wait(waitCtx); err != nil {
 		t.Fatalf("wait for live execution: %v", err)
 	}
 }
 
 func TestDeleteWorktreeRejectsRunningReviewer(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	busy := mustCreateWorktree(t, env, "feature/delete-running-reviewer-busy")
 	sessionID := env.session.Meta().SessionID
 	updateServiceTestSessionTarget(t, env, sessionID, env.binding.WorkspaceID, busy.WorktreeID, ".")
@@ -718,7 +718,7 @@ func TestDeleteWorktreeRejectsRunningReviewer(t *testing.T) {
 	}
 	waitCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if _, err := handle.Wait(waitCtx); err != nil {
+	if err := handle.Wait(waitCtx); err != nil {
 		t.Fatalf("wait for originating execution: %v", err)
 	}
 	active, err := env.authority.HasBlockingRuntimeActivity(context.Background(), sessionID)
@@ -749,7 +749,7 @@ func TestDeleteWorktreeRejectsRunningReviewer(t *testing.T) {
 }
 
 func TestDeleteWorktreeRejectsAcceptedPendingTransitionBeforeMovingSessions(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	target := mustCreateWorktree(t, env, "feature/delete-pending-transition")
 	idleSessionID, blockedSessionID, idleState, blockedState := createDeleteTargetSessionPair(t, env, target)
 	_, engine := openDeleteActivityRuntime(t, env, target, blockedSessionID, "delete-pending-transition", deleteActivityTestLLMClient{})
@@ -821,7 +821,7 @@ func TestDeleteWorktreeRejectsAcceptedPendingTransitionBeforeMovingSessions(t *t
 }
 
 func TestDeleteWorktreeRejectsInProgressTransitionBeforeMovingSessions(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	target := mustCreateWorktree(t, env, "feature/delete-in-progress-transition")
 	idleSessionID, blockedSessionID, idleState, blockedState := createDeleteTargetSessionPair(t, env, target)
 	_, engine := openDeleteActivityRuntime(t, env, target, blockedSessionID, "delete-in-progress-transition", deleteActivityTestLLMClient{})
@@ -859,7 +859,7 @@ func TestDeleteWorktreeRejectsInProgressTransitionBeforeMovingSessions(t *testin
 }
 
 func TestDeleteWorktreeRejectsAcceptedQueuedInputBeforeMovingSessions(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	target := mustCreateWorktree(t, env, "feature/delete-queued-input")
 	idleSessionID, blockedSessionID, idleState, blockedState := createDeleteTargetSessionPair(t, env, target)
 	client := deleteActivityObservedLLMClient{requests: make(chan struct{}, 1)}
@@ -959,7 +959,7 @@ func TestDeleteWorktreeRejectsAcceptedQueuedInputBeforeMovingSessions(t *testing
 }
 
 func TestDeleteWorktreeRejectsSelectedWorkflowBeforeProviderWork(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	target := mustCreateWorktree(t, env, "feature/delete-selected-workflow")
 	idleSessionID, blockedSessionID, idleState, blockedState := createDeleteTargetSessionPair(t, env, target)
 	client := deleteActivityObservedLLMClient{requests: make(chan struct{}, 1)}
@@ -1004,7 +1004,7 @@ func TestDeleteWorktreeRejectsSelectedWorkflowBeforeProviderWork(t *testing.T) {
 		unblockWorkflow()
 		waitCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		if _, err := handle.Wait(waitCtx); err != nil {
+		if err := handle.Wait(waitCtx); err != nil {
 			t.Errorf("finish selected Workflow execution: %v", err)
 		}
 	})
@@ -1145,12 +1145,11 @@ func TestDeleteWorktreeRetiresIdleRuntimeAndRetargetsSessionBeforePhysicalRemova
 	settings.Model = "gpt-6-sol"
 	settings.ModelContextWindow = 200000
 	settings.Reviewer.Frequency = "off"
-	err = api.ActivateSessionRuntime(context.Background(), serverapi.SessionRuntimeActivateRequest{
-		SessionID: requestfixture.SessionID(t, otherSession.Meta().SessionID), SessionRuntimePreparationOptions: serverapi.SessionRuntimePreparationOptions{ActiveSettings: settings,
-			EnabledToolIDs:        []string{string(toolspec.ToolEdit), string(toolspec.ToolExecCommand)},
-			QuestionsEnabled:      textutil.Value(true),
-			AutoCompactionEnabled: textutil.Value(true),
-			Source:                config.SourceReport{Sources: map[string]config.Origin{}}},
+	err = api.ActivateSessionRuntime(context.Background(), launch.SessionPlan{
+		Descriptor: descriptor, ActiveSettings: settings,
+		EnabledTools:     []toolspec.ID{toolspec.ToolEdit, toolspec.ToolExecCommand},
+		QuestionsEnabled: true, AutoCompactionEnabled: true,
+		Source: config.SourceReport{Sources: map[string]config.Origin{}},
 	})
 	if err != nil {
 		t.Fatalf("activate retargeted Session Runtime: %v", err)
@@ -1252,7 +1251,7 @@ func TestDeleteTaskWorktreeRejectsInFlightStartUnchanged(t *testing.T) {
 	}
 	waitCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if _, err := start.Value.Wait(waitCtx); err != nil {
+	if err := start.Value.Wait(waitCtx); err != nil {
 		t.Fatalf("wait for started execution: %v", err)
 	}
 }

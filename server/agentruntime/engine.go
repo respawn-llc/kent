@@ -100,6 +100,7 @@ type Config struct {
 	EffectiveContextWindowPercent   int
 	LocalCompactionCarryoverLimit   int
 	CompactionMode                  string
+	IdleResumeReminderSeconds       *int
 	CacheWarningMode                config.CacheWarningMode
 	AutoCompactionEnabled           *bool
 	QuestionsEnabled                *bool
@@ -122,7 +123,6 @@ type Config struct {
 	RuntimeWriteAccepted  func()
 	LifecycleRuntimeAbort func() error
 	SubmitAgentSteer      func(context.Context, AgentSteer) error
-	DurabilityObserver    ResultGroupDurabilityObserver
 }
 
 type ReviewerConfig struct {
@@ -183,11 +183,9 @@ type Engine struct {
 	queuedUserWorkPauseCount int
 	liveRun                  *liveRunCoordinator
 	// Goal commits and notice admission share an order, independently of EIQ execution.
-	goalMutationMu         sync.Mutex
-	pendingGoalLoopStartMu sync.Mutex
-	pendingGoalLoopStart   bool
-	diagnostics            *diagnosticDedupeStore
-	toolCallStarts         *pendingToolCallStartStore
+	goalMutationMu sync.Mutex
+	diagnostics    *diagnosticDedupeStore
+	toolCallStarts *pendingToolCallStartStore
 
 	usageState           *usageTrackingState
 	goalLoop             *goalLoopState
@@ -337,7 +335,6 @@ func New(
 		eng.cfg.SessionNaming = nil
 	}
 	eng.transcriptState.chatProjection().bindTokenEstimator(connection.estimator)
-	eng.compactionRuntimeState().SetContextFacts(store.ContextFacts())
 	providerCapabilities := connection.requestCapabilities
 	if eng.cfg.ModelCapabilities == nil {
 		capabilities := llm.LockedModelCapabilitiesForModel(cfg.Model, providerCapabilities)
@@ -349,9 +346,6 @@ func New(
 		CompactionMode:                   config.CompactionMode(eng.cfg.CompactionMode),
 	}
 	eng.contextPolicy = chatcontext.ResolvePolicy(policySettings, providerCapabilities, store.Meta().Locked)
-	eng.cfg.ContextWindowTokens = int(eng.contextPolicy.ContextWindowTokens)
-	eng.cfg.AutoCompactTokenLimit = int(eng.contextPolicy.AutomaticThresholdTokens)
-	eng.cfg.CompactionMode = eng.compactionPlannerState().mode(eng.contextPolicy)
 	eng.ensureLifecycle()
 	eng.ensureOrchestrationCollaborators()
 
@@ -404,14 +398,14 @@ func New(
 	return eng, nil
 }
 
-func (e *Engine) pendingRecoveryDanglingToolCallIDs() map[string]struct{} {
-	out := map[string]struct{}{}
+func (e *Engine) pendingRecoveryDanglingToolCallIDs() map[runtimeids.ToolCallID]struct{} {
+	out := map[runtimeids.ToolCallID]struct{}{}
 	chat := e.transcriptRuntimeState().chatProjection()
 	if chat == nil {
 		return out
 	}
 	for _, call := range chat.danglingToolCalls() {
-		callID := strings.TrimSpace(call.callID)
+		callID := call.callID
 		if callID != "" {
 			out[callID] = struct{}{}
 		}
@@ -495,38 +489,6 @@ func (e *Engine) closeAdmissionAfterRuntimeAbort() {
 	}
 	e.closed.Store(true)
 	e.runtimeFIFO.beginClose()
-}
-
-func (e *Engine) closeAndRetireAfterRuntimeAbort() {
-	if e == nil {
-		return
-	}
-	retire := e.registerRuntimeAbortRetirement()
-	e.closeAdmissionAfterRuntimeAbort()
-	if retire != nil {
-		go retire()
-	}
-}
-
-func (e *Engine) registerRuntimeAbortRetirement() func() {
-	if e.cfg.LifecycleRuntimeAbort == nil {
-		return nil
-	}
-	e.ensureLifecycle()
-	e.lifecycleMu.Lock()
-	if e.lifecycleClosed {
-		e.lifecycleMu.Unlock()
-		return nil
-	}
-	e.lifecycleWG.Add(1)
-	callback := e.cfg.LifecycleRuntimeAbort
-	e.lifecycleMu.Unlock()
-	return func() {
-		// Resource retirement may close this Engine and wait for lifecycle work.
-		// Leave the wait group before entering the authoritative resource owner.
-		e.lifecycleWG.Done()
-		e.surfaceRunError(callback())
-	}
 }
 
 func (e *Engine) ensureLifecycle() {
@@ -1003,7 +965,7 @@ type userShellOutcome struct {
 // waits on the Runtime FIFO, which is paused at an Agent Step Boundary.
 func (e *Engine) executeUserShell(ctx context.Context, stepID string, command runtimeinput.ShellCommand) (userShellOutcome, error) {
 	call := llm.ToolCall{
-		ID: uuid.NewString(), Name: string(toolspec.ToolExecCommand),
+		ID: runtimeids.ToolCallID(uuid.NewString()), Name: string(toolspec.ToolExecCommand),
 		Input: mustJSON(map[string]string{"cmd": command.Command}),
 	}
 	_, registered := e.registry.Get(toolspec.ToolExecCommand)
@@ -1133,7 +1095,7 @@ func (e *Engine) ensureLocked() (session.LockedContract, error) {
 			return session.LockedContract{}, err
 		}
 	}
-	mainPrompt, err := e.mainPromptSnapshotFromConfig(lock, e.systemPromptWorkspaceRootLocked(), reloaded)
+	mainPrompt, err := e.mainPromptSnapshotFromConfig(e.systemPromptWorkspaceRootLocked(), reloaded)
 	if err != nil {
 		return session.LockedContract{}, err
 	}
@@ -1246,7 +1208,7 @@ func (e *Engine) generateWithRetryPolicy(ctx context.Context, stepID string, cli
 
 func (e *Engine) generateObservedWithRetry(ctx context.Context, stepID string, client *observedModelClient, observed cacheObservedRequest, retryPolicy modelRequestRetryPolicy, callbacks llm.StreamCallbacks, onAttemptReset func()) (llm.Response, error) {
 	publishedProviderDiagnostics := make(map[llm.CodexTurnStateDiagnosticCategory]struct{}, 2)
-	return generateWithRetryClient(
+	response, err := generateWithRetryClient(
 		ctx,
 		client,
 		observed,
@@ -1257,6 +1219,10 @@ func (e *Engine) generateObservedWithRetry(ctx context.Context, stepID string, c
 			e.publishProviderTurnStateDiagnostics(stepID, observed.request.CodexDispatch, publishedProviderDiagnostics)
 		},
 	)
+	if err == nil && ctx.Err() == nil {
+		e.recordAgentActivity(stepID, e.transcriptRuntimeState().now())
+	}
+	return response, err
 }
 
 func generateWithRetryClient(
@@ -1380,6 +1346,7 @@ func (e *Engine) executeAcceptedToolCallsCoordinated(
 			)
 		}
 		var outcome *resultGroupReportOutcome
+		e.recordAgentActivity(stepID, e.transcriptRuntimeState().now())
 		if err := e.steer(stepID, steerResultGroupReportIntent(
 			collector,
 			hosted.Call.ID,

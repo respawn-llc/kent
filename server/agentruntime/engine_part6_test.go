@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"core/shared/runtimeids"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -13,7 +14,7 @@ import (
 )
 
 func TestAppendCommittedEntryEmitsRealtimeLocalEntryEvent(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	var events []Event
 	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
 		Model:   "gpt-6-sol",
@@ -40,7 +41,7 @@ func TestAppendCommittedEntryEmitsRealtimeLocalEntryEvent(t *testing.T) {
 }
 
 func TestRestoreMessagesPreservesStoredLocalEntryNoticeID(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	if _, _, err := appendTestEvent(t, store, "step-1", storedLocalEntry{
 		Role:     "system",
 		Text:     "Mirrored notice",
@@ -61,9 +62,9 @@ func TestAppendPersistedLocalEntryRejectsInvalidRecords(t *testing.T) {
 	tests := []storedLocalEntry{
 		{Text: "feedback"},
 		{Role: "system"},
-		{Role: "system", Text: "feedback", AfterToolCallID: &blankCallID},
+		{Role: "system", Text: "feedback", AfterToolCallID: (*runtimeids.ToolCallID)(&blankCallID)},
 	}
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	for _, entry := range tests {
 		if err := eng.steer(runtimeTestStepID("step-1"), steerLocalEntryIntent(entry)); err == nil {
@@ -83,7 +84,7 @@ func TestAppendPersistedLocalEntryRejectsInvalidRecords(t *testing.T) {
 }
 
 func TestAppendCommittedEntryWithCondensedTextSkipsBlankEntries(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	var events []Event
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t), Config{
 		Model:   "gpt-6-sol",
@@ -97,7 +98,7 @@ func TestAppendCommittedEntryWithCondensedTextSkipsBlankEntries(t *testing.T) {
 }
 
 func TestRestoreMessagesKeepsStoredToolCallPresentationPayload(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	presentation := transcript.EncodeToolCallMeta(transcript.ToolCallMeta{
 		ToolName:       string(toolspec.ToolExecCommand),
 		Presentation:   transcript.ToolPresentationShell,
@@ -180,7 +181,7 @@ func TestBuildReviewerTranscriptMessagesIncludesConversationAndToolCalls(t *test
 			}},
 		},
 		{Role: llm.RoleAssistant, Content: textutil.Value("assistant response"), Phase: textutil.Value(llm.MessagePhaseFinal)},
-		{Role: llm.RoleTool, Name: textutil.Value("exec_command"), ToolCallID: textutil.Value("call-1"), Content: textutil.Value(`{"output":"ok"}`)},
+		{Role: llm.RoleTool, Name: textutil.Value("exec_command"), ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call-1")), Content: textutil.Value(`{"output":"ok"}`)},
 		{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeEnvironment), Content: textutil.Value(environmentInjectedHeader + "\nOS: darwin")},
 	}
 

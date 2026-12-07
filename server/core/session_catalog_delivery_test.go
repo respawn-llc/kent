@@ -11,6 +11,7 @@ import (
 	"core/internal/testharness/scriptedllm"
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
+	"core/server/operation"
 	"core/server/projectview"
 	"core/server/registry"
 	"core/server/runtimewire"
@@ -125,7 +126,9 @@ func newCatalogDeliveryFixture(t *testing.T, onEvent func(runtime.Event), steps 
 		t.Fatal(err)
 	}
 	r := registry.NewRuntimeRegistry(m)
-	p, err := projectview.NewMetadataService(m)
+	owner := operation.NewOperationOwner()
+	t.Cleanup(func() { _ = owner.Close() })
+	p, err := projectview.NewMetadataService(m, owner)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -15,6 +15,7 @@ export const chatToolRowsEnglish = {
   openedWebPage: "Read {{url}}",
   foundInWebPage: 'Searched {{url}} for "{{pattern}}"',
   webActivity: "Web",
+  searchingWeb: "Searching the web",
   image: "image",
   viewedImage: "Viewed image at {{path}}",
   imageReadFailed: "Image loading failed: {{error}}",

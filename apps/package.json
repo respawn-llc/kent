@@ -20,6 +20,7 @@
     "@tanstack/history": "1.162.2"
   },
   "patchedDependencies": {
-    "streamdown@2.7.0": "patches/streamdown@2.7.0.patch"
+    "streamdown@2.8.1": "patches/streamdown@2.8.1.patch",
+    "@tanstack/virtual-core@3.19.0": "patches/@tanstack%2Fvirtual-core@3.19.0.patch"
   }
 }

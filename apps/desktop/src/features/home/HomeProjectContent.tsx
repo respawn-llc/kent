@@ -15,6 +15,7 @@ import {
   projectOpeningTab,
   useDesktopSettings,
   writeLastProjectContentTab,
+  useStatusController,
 } from "@/app-facade";
 import {
   ControlTooltip,
@@ -67,6 +68,7 @@ function ProjectContentTabs({
 }>) {
   const navigation = useAppNavigation();
   const { t } = useTranslation();
+  const { push } = useStatusController();
   const { storageNamespace } = useAppServices();
   const settings = useDesktopSettings();
   const [tab, setTab] = useState<ProjectContentTab>(() => {
@@ -98,7 +100,14 @@ function ProjectContentTabs({
                 ariaLabel: t("chat.newChat"),
                 children: <Plus size={14} />,
                 onClick: () => {
-                  void navigation.openNewChat(projectID);
+                  void navigation.openNewChat(projectID).catch((error: unknown) => {
+                    push({
+                      id: "new-chat-navigation-error",
+                      tone: "danger",
+                      title: t("states.error"),
+                      body: errorMessage(error),
+                    });
+                  });
                 },
               },
             },
@@ -218,7 +227,7 @@ function SessionCatalogRow({
 }>) {
   const { t } = useTranslation();
   const nativeChat = useNativeChatOpening();
-  const title = sessionDisplayTitle(session, (id) => t("home.subagentTitle", { id }));
+  const title = sessionDisplayTitle({ ...session, category }, (id) => t("home.subagentTitle", { id }));
   const pending = nativeChat.pendingSessionID === session.id;
   const target = { projectID, sessionID: session.id };
   const statusDescriptionID = useId();

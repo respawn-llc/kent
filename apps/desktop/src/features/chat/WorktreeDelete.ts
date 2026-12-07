@@ -5,13 +5,12 @@ import * as Atom from "effect/reactivity/Atom";
 import type { TFunction } from "i18next";
 
 import {
-  BranchCleanupOutcomeKind,
   type ApiService,
   type WorktreeDeleteConfirmationChoice,
   type WorktreeDeletePreview,
+  type WorktreeScope,
 } from "@/api";
 import {
-  createWorktreeSelectorRequest,
   disposeWorktreeDeletePreview,
   freshFetchWorktreeDeletePreview,
   worktreeDeletePreviewQueryOptions,
@@ -19,20 +18,21 @@ import {
   mutationPendingAtom,
   type StatusController,
 } from "@/app-facade";
+import { branchCleanupWarnings } from "@/shared/workspaces";
 import { worktreeErrorMessage } from "./worktreeErrorMessage";
 
 export function createWorktreeDelete({
   client,
   api,
-  sessionID,
+  scope,
   refreshOpenWorktreeList,
   push,
   t,
 }: Readonly<{
   client: QueryClient;
   api: ApiService;
-  sessionID: string;
-  refreshOpenWorktreeList(sessionID: string): void | Promise<void>;
+  scope: WorktreeScope;
+  refreshOpenWorktreeList(scope: WorktreeScope): void | Promise<void>;
   push: StatusController["push"];
   t: TFunction;
 }>) {
@@ -40,7 +40,7 @@ export function createWorktreeDelete({
   const selection = Atom.make((get) => {
     const selected = get(selector);
     if (selected === null) return null;
-    const request = createWorktreeSelectorRequest(sessionID, selected);
+    const request = { scope, selector: selected };
     const observer = new QueryObserver(client, {
       ...worktreeDeletePreviewQueryOptions(api, request),
       enabled: false,
@@ -80,7 +80,7 @@ export function createWorktreeDelete({
   const mutation = createWorktreeDeletion({
     client,
     api,
-    sessionID,
+    scope,
     refreshOpenWorktreeList,
     push,
     t,
@@ -111,27 +111,19 @@ type DeleteRequest = Readonly<{ preview: WorktreeDeletePreview; choice: Worktree
 export function createWorktreeDeletion({
   client,
   api,
-  sessionID,
+  scope,
   refreshOpenWorktreeList,
   push,
   t,
 }: Parameters<typeof createWorktreeDelete>[0]) {
-  const mutationKey = ["worktree-delete", sessionID, crypto.randomUUID()];
+  const mutationKey = ["worktree-delete", scope, crypto.randomUUID()];
   const observer = new MutationObserver(client, {
     mutationKey,
-    mutationFn: async ({ preview, choice }: DeleteRequest) => api.deleteWorktree(sessionID, preview, choice),
+    mutationFn: async ({ preview, choice }: DeleteRequest) => api.deleteWorktree(scope, preview, choice),
     retry: false,
     networkMode: "always",
     onSuccess: async (result) => {
-      const warnings: string[] = [];
-      if (result.cleanup?.kind === BranchCleanupOutcomeKind.WORKTREE_BRANCH_CLEANUP_OUTCOME_RETAINED) {
-        warnings.push(
-          t("chat.worktree.branchRetained", {
-            branch: result.cleanup.branchName,
-          }),
-        );
-        if (result.cleanup.diagnostic !== undefined) warnings.push(result.cleanup.diagnostic);
-      }
+      const warnings = branchCleanupWarnings(result.cleanup, t);
       if (result.leftoverRoot !== undefined)
         warnings.push(t("chat.worktree.rootRetained", { root: result.leftoverRoot }));
       if (warnings.length > 0)
@@ -141,7 +133,7 @@ export function createWorktreeDeletion({
           title: t("chat.worktree.delete"),
           body: warnings.join("\n"),
         });
-      await refreshOpenWorktreeList(sessionID);
+      await refreshOpenWorktreeList(scope);
     },
     onError: (error) => {
       push({

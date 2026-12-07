@@ -16,7 +16,7 @@ import (
 func TestPersistedMessageAppliesProjectionByCommitReceipt(t *testing.T) {
 	t.Parallel()
 	t.Run("uncommitted error", func(t *testing.T) {
-		store := mustCreateTestSession(t)
+		store := mustCreateFileTestSession(t)
 		var events []Event
 		eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
 			Model:   "gpt-6-sol",
@@ -36,7 +36,7 @@ func TestPersistedMessageAppliesProjectionByCommitReceipt(t *testing.T) {
 	t.Run("committed observer error", func(t *testing.T) {
 		observerErr := errors.New("message observer failed")
 		gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-		store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+		store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 		var events []Event
 		eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
 			Model:   "gpt-6-sol",
@@ -82,7 +82,7 @@ func TestRuntimeSetterCallerCancellationStopsOnlyWait(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			engine := mustNewExecTestEngine(t, store, &fakeClient{}, Config{
 				Model:                   "gpt-6-sol",
 				ThinkingLevel:           "high",

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"core/internal/testharness/runtimewirefixture"
 	"core/internal/testharness/scriptedllm"
@@ -18,7 +19,6 @@ import (
 	"core/server/tools/shell/postprocess"
 	"core/shared/config"
 	"core/shared/protoapi"
-	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/rollbacktarget"
 	"core/shared/textutil"
@@ -26,6 +26,68 @@ import (
 	"core/shared/transcriptmodel"
 	"google.golang.org/protobuf/proto"
 )
+
+func TestIdleReminderProjectsTypedNoticeBeforeHumanInput(t *testing.T) {
+	store := newRuntimeViewStore(t)
+	log, err := store.MaterializeEventLog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := log.AppendRecord(textutil.Value(projectionStepID), session.MessageRecord{
+		Role: session.MessageRoleAssistant, Content: textutil.Value("prior work"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordAgentActivity(time.Now().Add(-2 * time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	threshold := 3600
+	var events []runtime.Event
+	engine := newRuntimeViewEngine(t, store, scriptedllm.NewClient(scriptedllm.Script{
+		Steps: []scriptedllm.Step{scriptedllm.FinalAnswer("done")},
+	}), runtime.Config{Model: "gpt-6-sol", IdleResumeReminderSeconds: &threshold, OnEvent: func(event runtime.Event) {
+		if event.CommittedTranscriptChanged {
+			events = append(events, event)
+		}
+	}})
+	if _, err := engine.SubmitUserMessage(t.Context(), "resume"); err != nil {
+		t.Fatal(err)
+	}
+	var rows []*transcriptpb.CommittedRow
+	for _, event := range events {
+		messages, err := TranscriptMessagesFromRuntimeEventChecked(event, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, message := range messages {
+			if row := message.GetCommittedRow(); row != nil {
+				if err := protoapi.Validate(row); err != nil {
+					t.Fatal(err)
+				}
+				rows = append(rows, row)
+			}
+		}
+	}
+	found := false
+	for index, row := range rows {
+		if notice := row.GetNotice(); notice != nil && notice.GetMessageType() == transcriptpb.NoticeMessageType_NOTICE_MESSAGE_TYPE_IDLE_RESUME_REMINDER {
+			found = true
+			if row.Visibility != transcriptpb.EntryVisibility_ENTRY_VISIBILITY_DETAIL {
+				t.Fatalf("idle notice visibility = %v, want detail", row.Visibility)
+			}
+			if index+1 >= len(rows) || rows[index+1].GetUser() == nil {
+				t.Fatal("idle notice does not precede human input")
+			}
+		}
+	}
+	if !found {
+		t.Fatal("normal transcript projection has no idle notice")
+	}
+	page, _ := mustProjectNewestPersistedTranscript(t, store, log)
+	if overlap := assertTranscriptRowOverlap(t, page.Entries, rows); overlap != len(rows) {
+		t.Fatalf("persisted/live overlapping rows = %d, want %d", overlap, len(rows))
+	}
+}
 
 func durableParityRow(row *transcriptpb.CommittedRow) *transcriptpb.CommittedRow {
 	// Live correlation IDs reconcile provisional items, not persisted facts.
@@ -338,7 +400,7 @@ func TestPersistedTranscriptParityAtIntermediateToolCommits(t *testing.T) {
 			}
 			events = append(events, event)
 			if result := event.ToolResult; event.Kind == runtime.EventToolCallCompleted && result != nil {
-				isError, exists := expectedOutcomes[result.CallID]
+				isError, exists := expectedOutcomes[string(result.CallID)]
 				if !exists || result.IsError != isError {
 					t.Errorf("tool outcome %q: failed=%t, expected known=%t failed=%t", result.CallID, result.IsError, exists, isError)
 				}
@@ -549,8 +611,6 @@ func mustProjectNewestPersistedTranscript(
 	}
 	page, err := TranscriptPageFromSegment(
 		store.Meta().SessionID,
-		nil,
-		runtimepb.ConversationFreshness_CONVERSATION_FRESHNESS_ESTABLISHED,
 		segment, nil)
 
 	if err != nil {

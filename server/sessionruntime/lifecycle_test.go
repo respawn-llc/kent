@@ -17,8 +17,6 @@ import (
 	"core/server/agentruntime"
 	"core/server/llm"
 	"core/server/sessionstore"
-	projectpb "core/shared/protoapi/gen/kent/api/project"
-	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/textutil"
@@ -94,7 +92,7 @@ func TestAcceptedExecutionGetsFullIdleIntervalAfterCompletion(t *testing.T) {
 		time.Sleep(4 * time.Minute)
 		assertLifecycleRuntimeAvailable(t, fixture.authority, sessionID, true)
 		close(finish)
-		if _, err := handle.Wait(t.Context()); err != nil {
+		if err := handle.Wait(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
@@ -218,6 +216,8 @@ func TestWatchingDefersRetirementUntilLastObserverLeaves(t *testing.T) {
 		sessionID := lifecycleSessionID(t, fixture)
 		lifecycle := &authorityLifecycleProbe{draining: make(chan struct{}, 1)}
 		authority := NewAuthority(AuthorityOptions{
+			ConfigLoaders:     fixture.loaders,
+			OpenRunLog:        testsetup.OpenMemoryRunLog,
 			PersistenceRoot:   fixture.config.PersistenceRoot,
 			StoreOptions:      fixture.metadata.AuthoritativeSessionStoreOptions(),
 			ResourceLifecycle: lifecycle,
@@ -265,33 +265,6 @@ func lifecycleSessionID(t *testing.T, fixture sessionRuntimeFixture) runtimeids.
 	return sessionID
 }
 
-func lifecycleWorktreeTarget(workspaceRoot, worktreeRoot string) *worktreepb.SessionExecutionTarget {
-	return &worktreepb.SessionExecutionTarget{
-		WorkspaceId:           textutil.Value("workspace-1"),
-		WorkspaceRoot:         workspaceRoot,
-		WorkspaceAvailability: projectpb.ProjectAvailability_PROJECT_AVAILABILITY_AVAILABLE,
-		Worktree: &worktreepb.SessionExecutionWorktreeTarget{
-			Id:           "worktree-1",
-			Root:         worktreeRoot,
-			Availability: projectpb.ProjectAvailability_PROJECT_AVAILABILITY_AVAILABLE,
-		},
-		CwdRelpath:       ".",
-		EffectiveWorkdir: worktreeRoot,
-	}
-}
-
-func lifecycleReminder(workspaceRoot, worktreeRoot string) *session.WorktreeReminderState {
-	return &session.WorktreeReminderState{
-		Mode: session.WorktreeReminderModeEnter,
-		WorktreeContext: session.WorktreeContext{
-			Branch:        session.OptionalWorktreeBranch("feature/lifecycle"),
-			WorktreePath:  worktreeRoot,
-			WorkspaceRoot: workspaceRoot,
-			EffectiveCwd:  worktreeRoot,
-		},
-	}
-}
-
 func openLifecycleRuntime(t *testing.T, authority *Authority, sessionID runtimeids.SessionID, plan *AgentRuntimePlan) runtimeids.SessionResourceRef {
 	t.Helper()
 	attachment, err := authority.OpenRuntime(context.Background(), RuntimeOpenRequest{
@@ -303,11 +276,6 @@ func openLifecycleRuntime(t *testing.T, authority *Authority, sessionID runtimei
 		t.Fatalf("open runtime: %v", err)
 	}
 	return attachment
-}
-
-type lifecycleReminderQueueObserver struct {
-	queue func()
-	once  sync.Once
 }
 
 type lifecycleStepProbe struct {
@@ -331,13 +299,6 @@ func (p *lifecycleStepProbe) StepEnded(
 ) error {
 	p.ended <- snapshot
 	return nil
-}
-
-func (o *lifecycleReminderQueueObserver) ObservePersistedStore(_ context.Context, snapshot session.PersistedStoreSnapshot) (session.CommitReceipt, error) {
-	if snapshot.Meta.WorktreeReminder != nil {
-		o.once.Do(o.queue)
-	}
-	return session.CommitReceipt{Committed: true}, nil
 }
 
 type lifecycleRequestCaptureClient chan llm.Request
@@ -406,8 +367,8 @@ func (c *lifecycleQuestionBarrierClient) Generate(
 			},
 			{
 				Type:   llm.ResponseItemTypeFunctionCall,
-				ID:     textutil.Value(question.ID),
-				CallID: textutil.Value(question.ID),
+				ID:     (*string)(textutil.Value(question.ID)),
+				CallID: (*string)(textutil.Value(question.ID)),
 			},
 		},
 		Usage: llm.Usage{WindowTokens: 200000},
@@ -468,6 +429,8 @@ func TestRuntimeAbortRetiresCurrentOpenAndReplaceResourceGenerations(t *testing.
 			sessionID := lifecycleSessionID(t, fixture)
 			lifecycle := &authorityLifecycleProbe{draining: make(chan struct{}, 2)}
 			authority := NewAuthority(AuthorityOptions{
+				ConfigLoaders:     fixture.loaders,
+				OpenRunLog:        testsetup.OpenMemoryRunLog,
 				PersistenceRoot:   fixture.config.PersistenceRoot,
 				StoreOptions:      fixture.metadata.AuthoritativeSessionStoreOptions(),
 				ResourceLifecycle: lifecycle,
@@ -523,7 +486,7 @@ func TestRuntimeAbortRetiresCurrentOpenAndReplaceResourceGenerations(t *testing.
 			execution := handle.(executionHandle).execution
 			failedResource := execution.resource
 			failedRef := failedResource.ref
-			_, waitErr := handle.Wait(context.Background())
+			waitErr := handle.Wait(context.Background())
 			assertRuntimeAbortResourceRetired(
 				t,
 				authority,
@@ -543,10 +506,12 @@ func TestGoalLifecycleDurabilityAbortRetiresCurrentGeneration(t *testing.T) {
 	previousMaxProcs := goruntime.GOMAXPROCS(1)
 	defer goruntime.GOMAXPROCS(previousMaxProcs)
 
-	fixture := newSessionRuntimeFixture(t)
+	fixture := newFileSessionRuntimeFixture(t)
 	sessionID := lifecycleSessionID(t, fixture)
 	lifecycle := &authorityLifecycleProbe{draining: make(chan struct{}, 1)}
 	authority := NewAuthority(AuthorityOptions{
+		ConfigLoaders:                 fixture.loaders,
+		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		PersistenceRoot:               fixture.config.PersistenceRoot,
 		ProjectWorkspaceContextReader: fixture.metadata,
 		StoreOptions:                  fixture.metadata.AuthoritativeSessionStoreOptions(),
@@ -736,6 +701,8 @@ func TestOwnerlessRuntimeStepPublishesResourceLifecycle(t *testing.T) {
 		ended: make(chan runtime.StepLifecycleSnapshot, 1),
 	}
 	authority := NewAuthority(AuthorityOptions{
+		ConfigLoaders:                 fixture.loaders,
+		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		PersistenceRoot:               fixture.config.PersistenceRoot,
 		ProjectWorkspaceContextReader: fixture.metadata,
 		StoreOptions:                  fixture.metadata.AuthoritativeSessionStoreOptions(),
@@ -814,7 +781,7 @@ func (p *startupRepairReadyProbe) ResourceReady(
 	if p.callID != "" {
 		if err := engine.WithTranscriptHydrationSnapshot(func(snapshot runtime.TranscriptHydrationSnapshot) error {
 			for _, live := range snapshot.InFlightTools {
-				if live.ToolCallID == p.callID {
+				if live.ToolCallID == runtimeids.ToolCallID(p.callID) {
 					return errors.New("ResourceReady observed a stale live tool start")
 				}
 			}
@@ -846,6 +813,8 @@ func newLifecycleAuthority(t *testing.T, fixture sessionRuntimeFixture, observer
 	t.Helper()
 	storeOptions := append(fixture.metadata.AuthoritativeSessionStoreOptions(), session.WithPersistenceObserver(observer))
 	authority := NewAuthority(AuthorityOptions{
+		ConfigLoaders:     fixture.loaders,
+		OpenRunLog:        testsetup.OpenMemoryRunLog,
 		PersistenceRoot:   fixture.config.PersistenceRoot,
 		StoreOptions:      storeOptions,
 		ResourceLifecycle: lifecycle,
@@ -879,6 +848,8 @@ func TestFreshResourceRepairFailureDoesNotPublishResourceReady(t *testing.T) {
 
 	ready := &startupRepairReadyProbe{}
 	authority := NewAuthority(AuthorityOptions{
+		ConfigLoaders:     fixture.loaders,
+		OpenRunLog:        testsetup.OpenMemoryRunLog,
 		PersistenceRoot:   fixture.config.PersistenceRoot,
 		StoreOptions:      fixture.metadata.AuthoritativeSessionStoreOptions(),
 		ResourceLifecycle: ready,
@@ -929,6 +900,8 @@ func TestFreshResourceRepairCompletesBeforeResourceReady(t *testing.T) {
 
 	ready := &startupRepairReadyProbe{callID: callID}
 	authority := NewAuthority(AuthorityOptions{
+		ConfigLoaders:     fixture.loaders,
+		OpenRunLog:        testsetup.OpenMemoryRunLog,
 		PersistenceRoot:   fixture.config.PersistenceRoot,
 		StoreOptions:      fixture.metadata.AuthoritativeSessionStoreOptions(),
 		ResourceLifecycle: ready,
@@ -992,7 +965,7 @@ func TestAuthorityTryBlockSessionStartsRejectsInFlightStart(t *testing.T) {
 	}
 	waitCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if _, err := result.Value.Wait(waitCtx); err != nil {
+	if err := result.Value.Wait(waitCtx); err != nil {
 		t.Fatalf("wait for agent execution: %v", err)
 	}
 }
@@ -1050,7 +1023,7 @@ func TestAuthorityTryBlockSessionStartsLeavesUncontendedBatchMemberUnblocked(t *
 	}
 	waitCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if _, err := result.Value.Wait(waitCtx); err != nil {
+	if err := result.Value.Wait(waitCtx); err != nil {
 		t.Fatalf("wait for agent execution: %v", err)
 	}
 }
@@ -1259,6 +1232,8 @@ func TestAuthorityBlockingRuntimeActivityIncludesDrainingResource(t *testing.T) 
 	plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
 	lifecycle := &authorityLifecycleProbe{draining: make(chan struct{}, 1)}
 	authority := NewAuthority(AuthorityOptions{
+		ConfigLoaders:     fixture.loaders,
+		OpenRunLog:        testsetup.OpenMemoryRunLog,
 		PersistenceRoot:   fixture.config.PersistenceRoot,
 		StoreOptions:      fixture.metadata.AuthoritativeSessionStoreOptions(),
 		ResourceLifecycle: lifecycle,

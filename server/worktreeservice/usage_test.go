@@ -27,7 +27,7 @@ import (
 )
 
 func TestListWorktreesMarksNonterminalTaskWorktreeInUse(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	task, _ := createTaskWorktreeTestTask(t, env)
 	materialized, err := materializeInitialTaskWorktree(env.ctx, env.service, InitialTaskWorktreeMaterializationRequest{
 		TaskID:         task.ID,
@@ -73,7 +73,7 @@ func TestListWorktreesMarksNonterminalTaskWorktreeInUse(t *testing.T) {
 }
 
 func TestListWorktreesDoesNotMarkWorktreeWithoutTasksInUse(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	worktree := mustCreateWorktree(t, env, "feature/unused")
 
 	entry := listEntryForWorktreeID(t, mustListWorktrees(t, env).Worktrees, worktree.WorktreeID)
@@ -83,7 +83,7 @@ func TestListWorktreesDoesNotMarkWorktreeWithoutTasksInUse(t *testing.T) {
 }
 
 func TestListWorktreesIgnoresMissingSessionFromStaleRuntimeSnapshot(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	worktree := mustCreateWorktree(t, env, "feature/stale-runtime-session")
 	env.service.runtimeActivitySnapshotReader = fixedRuntimeActivitySnapshotReader{{
 		SessionID: uuid.NewString(),
@@ -97,7 +97,7 @@ func TestListWorktreesIgnoresMissingSessionFromStaleRuntimeSnapshot(t *testing.T
 }
 
 func TestListWorktreesExcludesTerminalTaskFromInUse(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	task, materialized, _ := materializeAndLockTaskWorktree(t, env)
 	completeWorktreeTask(t, env, task)
 
@@ -108,7 +108,7 @@ func TestListWorktreesExcludesTerminalTaskFromInUse(t *testing.T) {
 }
 
 func TestListWorktreesMarksMissingTaskWorktreeInUse(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	task, _ := createTaskWorktreeTestTask(t, env)
 	materialized, err := materializeInitialTaskWorktree(env.ctx, env.service, InitialTaskWorktreeMaterializationRequest{
 		TaskID:         task.ID,
@@ -129,7 +129,7 @@ func TestListWorktreesMarksMissingTaskWorktreeInUse(t *testing.T) {
 }
 
 func TestListWorktreesMarksActiveSessionOnRegisteredExternalWorktreeInUse(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	registeredRoot, _, gitMetadata := createExistingOutsideManagedWorktree(t, env, "feature/registered-external")
 	unregisteredRoot, _, _ := createExistingOutsideManagedWorktree(t, env, "feature/unregistered-external")
 	worktreeID := uuid.NewString()
@@ -195,7 +195,7 @@ func TestListWorktreesMarksActiveSessionOnRegisteredExternalWorktreeInUse(t *tes
 }
 
 func TestListWorktreesDoesNotMarkMainWorkspaceForActiveSession(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	externalRoot, _, _ := createExistingOutsideManagedWorktree(t, env, "feature/main-session-external")
 	sessionID := env.session.Meta().SessionID
 	client := newDeleteActivityGatedLLMClient()
@@ -234,7 +234,7 @@ func TestListWorktreesDoesNotMarkMainWorkspaceForActiveSession(t *testing.T) {
 }
 
 func TestListWorktreesKeepsTaskWorktreeInUseUntilBothSourcesEnd(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	task, materialized, _ := materializeAndLockTaskWorktree(t, env)
 	worktreeID := taskWorktreeID(materialized.Worktree)
 	worktreeRoot := taskWorktreeRoot(materialized.Worktree)
@@ -271,7 +271,7 @@ func TestListWorktreesKeepsTaskWorktreeInUseUntilBothSourcesEnd(t *testing.T) {
 }
 
 func TestListWorktreesMarksSessionInUseWhileAwaitingAnswer(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	worktree := mustCreateWorktree(t, env, "feature/question-in-use")
 	sessionID := env.session.Meta().SessionID
 	updateServiceTestSessionTarget(t, env, sessionID, env.binding.WorkspaceID, worktree.WorktreeID, ".")
@@ -291,7 +291,7 @@ func TestListWorktreesMarksSessionInUseWhileAwaitingAnswer(t *testing.T) {
 			handle.RequestStop()
 			waitCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			if _, err := handle.Wait(waitCtx); err != nil && !errors.Is(err, context.Canceled) {
+			if err := handle.Wait(waitCtx); err != nil && !errors.Is(err, context.Canceled) {
 				t.Errorf("wait for canceled Session execution: %v", err)
 			}
 		}
@@ -317,7 +317,7 @@ func TestListWorktreesMarksSessionInUseWhileAwaitingAnswer(t *testing.T) {
 	handle.RequestStop()
 	waitCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if _, err := handle.Wait(waitCtx); !errors.Is(err, context.Canceled) {
+	if err := handle.Wait(waitCtx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("wait for stopped Session execution = %v, want context canceled", err)
 	}
 	executionStopped = true
@@ -394,7 +394,7 @@ func stopWorktreeUsageSessionExecution(t *testing.T, handle sessionruntime.Execu
 	client.unblock()
 	waitCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if _, err := handle.Wait(waitCtx); err != nil {
+	if err := handle.Wait(waitCtx); err != nil {
 		t.Fatalf("wait for Session execution: %v", err)
 	}
 }
@@ -426,7 +426,7 @@ func waitForWorktreeUsageActivityState(
 			view, available := runtimeRegistry.RuntimeMainViewSnapshot(sessionID)
 			select {
 			case <-handle.Done():
-				_, runErr := handle.Wait(context.Background())
+				runErr := handle.Wait(context.Background())
 				t.Fatalf(
 					"Session %q finished before activity state %s; execution error: %v; main view: %+v (available=%t); pending prompts: %+v",
 					sessionID,

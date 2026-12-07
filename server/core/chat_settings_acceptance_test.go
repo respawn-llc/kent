@@ -2,12 +2,12 @@ package core
 
 import (
 	"context"
-	"core/internal/testharness/requestfixture"
-	"core/internal/testharness/testsetup"
 	"sync"
 	"testing"
 	"time"
 
+	"core/internal/testharness/chatfixture"
+	"core/internal/testharness/testsetup"
 	"core/server/authmanager"
 	serverbootstrap "core/server/bootstrap"
 	"core/server/llm"
@@ -184,15 +184,7 @@ func testChatSettingsRuntimeMutation(t *testing.T, switchAgent bool) {
 	initialQuestions := before.GetSession().Settings.Questions.Enabled
 	requestedQuestions := !initialQuestions
 
-	err = appCore.SessionRuntimeClient().ActivateSessionRuntime(t.Context(), serverapi.SessionRuntimeActivateRequest{
-		SessionID: requestfixture.SessionID(t, sessionID.String()), SessionRuntimePreparationOptions: serverapi.SessionRuntimePreparationOptions{ActiveSettings: resolved.Config.Settings,
-			QuestionsEnabled:      textutil.Value(initialQuestions),
-			AutoCompactionEnabled: textutil.Value(before.GetSession().Settings.AutoCompaction.Effective),
-			Source:                resolved.Config.Source},
-	})
-	if err != nil {
-		t.Fatalf("ActivateSessionRuntime: %v", err)
-	}
+	chatfixture.OpenRuntime(t, appCore.ChatMutationClient(), appCore.SessionTranscriptClient(), sessionID.String())
 	assertStatus(projectpb.SessionStatus_SESSION_STATUS_IDLE)
 
 	t.Cleanup(model.unblock)
@@ -263,16 +255,7 @@ func testChatSettingsRuntimeMutation(t *testing.T, switchAgent bool) {
 		// Reopen the stopped Session's Runtime without starting a turn.
 		// Replacing its Agent while resident and idle must retain Stopped.
 		for _, role := range []string{brand.DefaultSubagentRole, brand.BuiltInSubagentRoleFast} {
-			err = appCore.SessionRuntimeClient().ActivateSessionRuntime(t.Context(), serverapi.SessionRuntimeActivateRequest{
-				SessionID: sessionID, SessionRuntimePreparationOptions: serverapi.SessionRuntimePreparationOptions{
-					ActiveSettings: resolved.Config.Settings, Source: resolved.Config.Source,
-					QuestionsEnabled:      textutil.Value(initialQuestions),
-					AutoCompactionEnabled: textutil.Value(before.GetSession().Settings.AutoCompaction.Effective),
-				},
-			})
-			if err != nil {
-				t.Fatalf("activate idle replacement Runtime: %v", err)
-			}
+			openCatalogRuntime(t, appCore, resolved.Config, binding.ProjectID, sessionID, model, nil, initialQuestions, before.GetSession().Settings.AutoCompaction.Effective)
 			waitCatalogResidentIdle(t, appCore, sessionID)
 			assertStatus(projectpb.SessionStatus_SESSION_STATUS_STOPPED)
 			result, err := chatSettings.MutateChatSettings(t.Context(), &chatsettingspb.MutationRequest{

@@ -195,7 +195,7 @@ func (s *Core) resolveProjectContext(ctx context.Context, projectID string, work
 				projectRoot:    binding.CanonicalRoot,
 				projectSession: filepath.Join(filepath.Join(projectCfg.PersistenceRoot, "projects"), trimmedProjectID, "sessions"),
 			}, nil
-		case metadata.ProjectWorkspacePathWorktree:
+		case metadata.ProjectWorkspacePathWorktree, metadata.ProjectWorkspacePathOtherProject:
 			return projectContext{}, serverapi.ErrWorkspaceNotRegistered
 		case metadata.ProjectWorkspacePathUnregistered:
 			// An entirely unregistered root may use the Project default below.
@@ -299,6 +299,7 @@ func (s *Core) newSessionLaunchService(projectCtx projectContext) *sessionlaunch
 		Rotation:          s.connectionRotation,
 		Config:            projectCtx.config,
 		ContainerDir:      projectCtx.projectSession,
+		ProjectScope:      &projectCtx.projectID,
 		StoreOptions:      s.safeBundles().Persistence.metadataStore.ProjectSessionStoreOptions(projectCtx.projectID),
 		PersistedSessions: s.safeBundles().Persistence.metadataStore,
 		CallerSessions:    s.safeBundles().Persistence.metadataStore,
@@ -608,13 +609,6 @@ func (s *Core) SessionLaunchClient() apicontract.SessionLaunchService {
 		return nil
 	}
 	return s.safeBundles().Sessions.sessionLaunch
-}
-
-func (s *Core) SessionRuntimeClient() apicontract.SessionRuntimeService {
-	if s == nil {
-		return nil
-	}
-	return s.safeBundles().Runtime.sessionRuntime
 }
 
 func (s *Core) SessionLifecycleClient() apicontract.SessionLifecycleService {
