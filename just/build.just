@@ -33,7 +33,7 @@ _mobile variant:
         ios)
             exec xcodebuild -project iosApp/Kent.xcodeproj -scheme Kent -configuration Debug \
                 -destination 'generic/platform=iOS Simulator' -derivedDataPath build/ios \
-                ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build ;;
+                ARCHS=arm64 build ;;
         *) echo "Usage: just build mobile [debug|release|ios]" >&2; exit 2 ;;
     esac
 
