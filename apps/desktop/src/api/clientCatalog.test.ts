@@ -8,6 +8,7 @@ import {
 import {
   SessionCatalogService,
   SessionCategory,
+  SessionGroup,
 } from "@app/server-api-contract/gen/kent/api/project/session_catalog_pb";
 import { FakeRpcTransport } from "@/test-support/api";
 import { ApiClient } from "./client";
@@ -53,6 +54,91 @@ describe("ApiClient catalog boundary", () => {
       expectedProjectID: "project-1",
       actualProjectID: "project-2",
     });
+  });
+
+  it.each([
+    { group: "active" as const, wireGroup: SessionGroup.ACTIVE },
+    { group: "inactive" as const, wireGroup: SessionGroup.INACTIVE },
+  ])(
+    "requests a $group window and preserves presence when the window is empty",
+    async ({ group, wireGroup }) => {
+      const method = SessionCatalogService.method.page;
+      const transport = new FakeRpcTransport([
+        {
+          descriptor: method,
+          result: create(method.output, {
+            outcome: {
+              case: "success",
+              value: {
+                projectId: "project-1",
+                category: SessionCategory.SUBAGENT,
+                sessions: [],
+                groupInfo: { group: wireGroup, hasSessions: true },
+              },
+            },
+          }),
+        },
+      ]);
+      const client = new ApiClient(transport, unexpectedProjectOverflow);
+      const page = await client.listSessionPage("project-1", "subagent", 50, group);
+      expect(transport.descriptorCalls[0]?.request).toMatchObject({
+        projectId: "project-1",
+        category: SessionCategory.SUBAGENT,
+        offset: 50,
+        limit: 50,
+        group: wireGroup,
+      });
+      expect(page).toMatchObject({
+        category: "subagent",
+        sessions: [],
+        nextOffset: null,
+        groupInfo: { group, hasSessions: true },
+      });
+      expect(page.groupInfo).not.toHaveProperty("entryVersion");
+    },
+  );
+
+  it.each([0n, 9007199254740993n])(
+    "preserves the exact published Needs Attention entry version %s even when empty",
+    async (entries) => {
+      const method = SessionCatalogService.method.page;
+      const publisherID = "11111111-1111-4111-8111-111111111111";
+      const client = clientWith(
+        method,
+        create(method.output, {
+          outcome: {
+            case: "success",
+            value: {
+              projectId: "project-1",
+              category: SessionCategory.MAIN,
+              sessions: [],
+              groupInfo: {
+                group: SessionGroup.NEEDS_ATTENTION,
+                hasSessions: false,
+                entryVersion: { publisherId: publisherID, entries },
+              },
+            },
+          },
+        }),
+      );
+
+      const page = await client.listSessionPage("project-1", "main", 0, "needs_attention");
+      expect(page.groupInfo).toEqual({
+        group: "needs_attention",
+        hasSessions: false,
+        entryVersion: { publisherID, entries },
+      });
+    },
+  );
+
+  it("omits the group selector and metadata in a flat page", async () => {
+    const method = SessionCatalogService.method.page;
+    const transport = new FakeRpcTransport([{ descriptor: method, result: sessionResult() }]);
+    const client = new ApiClient(transport, unexpectedProjectOverflow);
+
+    const page = await client.listSessionPage("project-1", "main", 0);
+    expect(transport.descriptorCalls[0]?.request).not.toHaveProperty("group");
+    expect(page).not.toHaveProperty("groupInfo");
   });
 
   it("projects terminal Project Home and full Workspace pages", async () => {

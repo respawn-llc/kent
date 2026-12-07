@@ -1,0 +1,240 @@
+import { beforeAll, describe, expect, it, mock } from "bun:test";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import type { InfiniteData } from "@tanstack/react-query";
+import type { SessionCatalogPage, SessionGroup } from "@/api";
+import { appI18n, initializeI18n } from "@/i18n";
+import { installVirtualizedScrollGeometry } from "@/test-support/resize-observer";
+import {
+  active,
+  attention,
+  catalogFixture,
+  inactive,
+  session,
+  sessions,
+  type Group,
+  createCatalogView,
+  emptyTasksSurface,
+  findGroupHeader,
+  groupHeader,
+  sessionTargets,
+} from "@/test-support/session-catalog";
+
+await mock.module("./ProjectTasksSurface", emptyTasksSurface);
+const { HomeProjectContent } = await import("./HomeProjectContent");
+const renderCatalog = createCatalogView(HomeProjectContent);
+beforeAll(async () => initializeI18n());
+
+type CatalogFixture = ReturnType<typeof catalogFixture>;
+type CatalogWindow = Readonly<{ list: HTMLElement; wireGroup: Group; group: SessionGroup }>;
+
+describe("Session catalog grouped infinite scroll", () => {
+  it("shows older attention and active Sessions independently of 200 newer inactive Sessions", async () => {
+    const fixture = catalogFixture();
+    const waiting = session("Waiting for a decision", 1);
+    const running = session("Running old Session", 2);
+    fixture.setGroup(attention, [waiting]);
+    fixture.setGroup(active, [running]);
+    fixture.setGroup(inactive, sessions("Archived Session", 100, 200));
+    const view = renderCatalog(fixture);
+    try {
+      await fixture.expectFirstPass();
+      await screen.findByRole("button", { name: "Waiting for a decision" });
+      await screen.findByRole("button", { name: "Running old Session" });
+      expect(groupHeader(inactive)).toHaveAttribute("aria-expanded", "false");
+      expect(screen.queryByRole("button", { name: "Archived Session 1" })).toBeNull();
+      await fixture.open();
+      await fixture.expectFirstPass(3);
+      await settled(fixture);
+      expect(fixture.retainedPages()).toBe(3);
+      expect(screen.getByRole("button", { name: "Waiting for a decision" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Running old Session" })).toBeInTheDocument();
+      expect(fixture.requests).toHaveLength(6);
+    } finally {
+      view.unmount();
+      fixture.queryClient.clear();
+    }
+  });
+
+  it.each(["expanded", "collapsed", "reset fails"] as const)(
+    "bounds all three windows, reads in both directions, and restores a shortened inactive group (%s)",
+    async (state) => {
+      const fixture = catalogFixture();
+      const geometry = installVirtualizedScrollGeometry(600);
+      const waiting = sessions("Waiting", 1, 200);
+      const running = sessions("Running", 1000, 200);
+      const history = sessions("History", 2000, 250);
+      fixture.setGroup(attention, waiting);
+      fixture.setGroup(active, running);
+      fixture.setGroup(inactive, history);
+      const view = renderCatalog(fixture);
+      try {
+        await fixture.expectFirstPass();
+        await findGroupHeader(inactive);
+        await fixture.open();
+        await fixture.expectFirstPass(3);
+        await settled(fixture);
+        expect(fixture.retainedPages()).toBe(3);
+
+        // The following header can be reached while the earlier lists are long.
+        fireEvent.click(groupHeader(inactive));
+        const waitingWindow: CatalogWindow = {
+          list: await listForRow("Waiting 1"),
+          wireGroup: attention,
+          group: "needs_attention",
+        };
+        const runningWindow: CatalogWindow = {
+          list: await listForRow("Running 1"),
+          wireGroup: active,
+          group: "active",
+        };
+        const historyWindow: CatalogWindow = {
+          list: await listForRow("History 1"),
+          wireGroup: inactive,
+          group: "inactive",
+        };
+        await pageThrough(fixture, waitingWindow, 150);
+        await pageThrough(fixture, runningWindow, 150);
+        if (state === "reset fails") {
+          fixture.failNextPage(inactive, 50);
+          scrollToEdge(historyWindow.list, "end");
+          const retry = await within(historyWindow.list).findByRole("button", {
+            name: appI18n.t("app.retry"),
+          });
+          expect(offsets(fixture, "inactive")).toEqual([0]);
+          fireEvent.click(retry);
+          await waitFor(() => {
+            expect(offsets(fixture, "inactive")).toContain(50);
+          });
+          await settled(fixture);
+          await pageThrough(fixture, historyWindow, 200, 100);
+        } else {
+          await pageThrough(fixture, historyWindow, 200);
+        }
+        await waitFor(() => {
+          expect(offsets(fixture, "needs_attention")).toEqual([50, 100, 150]);
+          expect(offsets(fixture, "active")).toEqual([50, 100, 150]);
+          expect(offsets(fixture, "inactive")).toEqual([50, 100, 150, 200]);
+        });
+        expect(fixture.retainedPages()).toBe(10);
+
+        // The leading page has been evicted; scrolling back reads offset zero.
+        await scrollToPage(fixture, waitingWindow, 0, "start");
+        await scrollToPage(fixture, runningWindow, 0, "start");
+        await scrollToPage(fixture, historyWindow, 0, "start");
+        await scrollToPage(fixture, historyWindow, 200, "end");
+        await waitFor(() => {
+          expect(offsets(fixture, "inactive")).toEqual([50, 100, 150, 200]);
+        });
+
+        if (state === "collapsed") fireEvent.click(groupHeader(inactive));
+        const changeStart = fixture.requests.length;
+        fixture.setGroup(inactive, history.slice(0, 40));
+        if (state === "reset fails") fixture.failNextPage(inactive, 0);
+        const member = history[0];
+        if (member === undefined) throw new Error("Expected a Session in the shortened history.");
+        await fixture.emit(member);
+
+        await waitFor(() => {
+          const changed = fixture.requests.slice(changeStart);
+          const emptyWindow = changed.find(
+            ({ request }) => request.group === inactive && request.offset === 50,
+          );
+          expect(emptyWindow?.response.outcome).toMatchObject({
+            case: "success",
+            value: { sessions: [], groupInfo: { group: inactive, hasSessions: true } },
+          });
+        });
+        if (state === "collapsed") {
+          await waitFor(() => {
+            expect(offsets(fixture, "inactive")).toEqual([50]);
+          });
+          expect(groupHeader(inactive)).toHaveAttribute("aria-expanded", "false");
+          expect(
+            fixture.requests
+              .slice(changeStart)
+              .some(({ request }) => request.group === inactive && request.offset === 0),
+          ).toBe(false);
+          fireEvent.click(groupHeader(inactive));
+        }
+        if (state === "reset fails") {
+          fireEvent.click(await screen.findByRole("button", { name: appI18n.t("app.retry") }));
+        }
+        await waitFor(() => {
+          expect(offsets(fixture, "inactive")).toEqual([0]);
+          expect(groupHeader(inactive)).toHaveAttribute("aria-expanded", "true");
+        });
+        const recovered = await screen.findByRole("button", { name: "History 1" });
+        fireEvent.click(recovered);
+        expect(sessionTargets).toContainEqual({
+          projectID: "project-1",
+          sessionID: member.sessionId,
+          catalogOrigin: { category: "main" },
+        });
+        expect(fixture.peakPages).toBeLessThanOrEqual(10);
+        expect(fixture.requests.every(({ request }) => request.limit === 50)).toBe(true);
+      } finally {
+        view.unmount();
+        fixture.queryClient.clear();
+        geometry.restore();
+      }
+    },
+    30_000,
+  );
+});
+
+function offsets(fixture: CatalogFixture, group: SessionGroup): readonly number[] {
+  // The cache is observed by public QueryClient API and catalog page data, independent of query key layout.
+  const data = fixture.queryClient
+    .getQueriesData<Partial<InfiniteData<SessionCatalogPage, number>>>({})
+    .map(([, value]) => value)
+    .find((value) => value?.pages?.[0]?.groupInfo?.group === group);
+  return data?.pageParams ?? [];
+}
+
+async function listForRow(name: string): Promise<HTMLElement> {
+  await screen.findByRole("button", { name });
+  const list = screen
+    .getAllByRole("list")
+    .find((element) => within(element).queryByRole("button", { name }) !== null);
+  if (list === undefined) throw new Error("Expected the Session row inside a scrollable list.");
+  return list;
+}
+
+async function pageThrough(fixture: CatalogFixture, window: CatalogWindow, through: number, from = 50) {
+  for (let offset = from; offset <= through; offset += 50) {
+    await scrollToPage(fixture, window, offset, "end");
+  }
+}
+
+async function scrollToPage(
+  fixture: CatalogFixture,
+  window: CatalogWindow,
+  offset: number,
+  edge: "start" | "end",
+) {
+  const start = fixture.requests.length;
+  scrollToEdge(window.list, edge);
+  await waitFor(() => {
+    expect(
+      fixture.requests
+        .slice(start)
+        .some(({ request }) => request.group === window.wireGroup && request.offset === offset),
+    ).toBe(true);
+    expect(offsets(fixture, window.group)).toContain(offset);
+  });
+  await settled(fixture);
+}
+
+function scrollToEdge(list: HTMLElement, edge: "start" | "end") {
+  list.scrollTop = edge === "start" ? 0 : Math.max(0, list.scrollHeight - list.clientHeight);
+  fireEvent.scroll(list);
+}
+
+async function settled(fixture: CatalogFixture) {
+  await waitFor(() => {
+    expect(fixture.queryClient.isFetching()).toBe(0);
+  });
+  await act(async () => {
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+  });
+}
