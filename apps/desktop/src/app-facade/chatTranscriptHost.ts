@@ -195,7 +195,12 @@ export function createChatTranscriptModel(
               error: response.failure.error,
             });
           }
-          if (result.kind === "accepted" && response.failure.error instanceof ContractError)
+          if (
+            result.kind === "accepted" &&
+            request.kind === "page-request" &&
+            request.request.kind === "latest" &&
+            response.failure.error instanceof ContractError
+          )
             return yield* Effect.fail(response.failure);
         }
       }).pipe(Effect.catch((error) => handleFailure(get, error))),

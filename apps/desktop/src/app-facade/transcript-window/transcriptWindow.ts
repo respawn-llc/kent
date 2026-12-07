@@ -440,11 +440,10 @@ export class TranscriptWindow {
   }
 
   private trimHistory(viewport: NonNullable<State["viewport"]>): TranscriptWindowResult {
-    const { segments, trimEdge, pendingPage, pendingLatest } = this.state;
+    const { segments, trimEdge, pendingPage } = this.state;
     if (segments.length < residentPageLimit) return { kind: "obsolete", effects: [] };
     this.state = { ...this.state, viewport };
-    if (pendingPage !== null || pendingLatest !== null || viewport.rows.length === 0)
-      return { kind: "obsolete", effects: [] };
+    if (pendingPage !== null || viewport.rows.length === 0) return { kind: "obsolete", effects: [] };
     const trimmed = trimOutsideViewport(segments, trimEdge, viewport);
     const retained =
       trimmed.length > residentPageLimit
@@ -462,7 +461,7 @@ export class TranscriptWindow {
 
   private retry(direction: TranscriptDirection): TranscriptWindowResult {
     const boundary = this.snapshot[direction];
-    if (this.state.pendingPage !== null || this.state.pendingLatest !== null || boundary.kind !== "error")
+    if (this.state.pendingPage !== null || boundary.kind !== "error")
       return { kind: "accepted", effects: [] };
     return this.begin(direction, boundary.cursor);
   }
@@ -484,8 +483,7 @@ export class TranscriptWindow {
   }
 
   private visit(input: Extract<TranscriptWindowInput, { kind: "edge-visit" }>): TranscriptWindowResult {
-    if (this.state.pendingPage !== null || this.state.pendingLatest !== null)
-      return { kind: "accepted", effects: [] };
+    if (this.state.pendingPage !== null) return { kind: "accepted", effects: [] };
     const preferred = input.direction;
     const directions: readonly TranscriptDirection[] = [preferred, preferred === "older" ? "newer" : "older"];
     for (const direction of directions) {
