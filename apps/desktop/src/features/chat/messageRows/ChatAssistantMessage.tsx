@@ -31,29 +31,36 @@ export const ChatAssistantMessage = memo(function ChatAssistantMessage({
       data-previous={previous}
       data-next={next}
     >
-      <div
-        ref={bubble}
-        className="chat-message-width chat-assistant-bubble app-region-no-drag"
-        data-entering={entering || undefined}
-        onAnimationEnd={(event) => {
-          if (event.target === event.currentTarget) setEntering(false);
-        }}
-      >
-        <div className={`chat-message-island ${islandSurfaceClassName(1)}`} aria-hidden="true" />
-        <section className="chat-assistant-foreground">
-          <AnimatedSize className="justify-start" growthOnly={item.state === "live"} reflowRef={row}>
-            <div className="chat-message-content" ref={content}>
-              {item.state === "live" ? (
-                <StreamingMarkdown value={item.value.Text} />
-              ) : (
-                <StaticMarkdown value={item.value.Text} />
-              )}
-              {item.state === "committed" && (
-                <MessageFooter text={item.value.Text} committedAt={item.value.committed_at_unix_ms} />
-              )}
-            </div>
-          </AnimatedSize>
-        </section>
+      {/* WebKit needs separate elements to run the width and entrance animations together. */}
+      <div ref={bubble} className="chat-message-width">
+        <div
+          className="chat-assistant-bubble app-region-no-drag"
+          data-entering={entering || undefined}
+          onAnimationEnd={(event) => {
+            if (event.target === event.currentTarget) setEntering(false);
+          }}
+        >
+          <div className={`chat-message-island ${islandSurfaceClassName(1)}`} aria-hidden="true" />
+          <section className="chat-assistant-foreground">
+            <AnimatedSize
+              className="justify-start"
+              contentClassName="w-max"
+              growthOnly={item.state === "live"}
+              reflowRef={row}
+            >
+              <div className="chat-message-content" ref={content}>
+                {item.state === "live" ? (
+                  <StreamingMarkdown value={item.value.Text} />
+                ) : (
+                  <StaticMarkdown value={item.value.Text} />
+                )}
+                {item.state === "committed" && (
+                  <MessageFooter text={item.value.Text} committedAt={item.value.committed_at_unix_ms} />
+                )}
+              </div>
+            </AnimatedSize>
+          </section>
+        </div>
       </div>
     </div>
   );
@@ -92,7 +99,7 @@ function useAssistantWidthMotion(
           {
             duration: 180,
             easing: "ease-out",
-            fill: "none",
+            fill: "backwards",
           },
         );
       }
