@@ -36,15 +36,12 @@ describe("desktop notification authorization", () => {
   });
 
   it("reports denied authorization from the platform", async () => {
-    const commands: string[] = [];
     mockIPC((command) => {
-      commands.push(command);
       if (command === "attention_notification_permission_state") return "denied";
       throw new Error(`Unexpected command: ${command}`);
     });
     const notifications = createTauriNativeNotifications({ platform: "macos" });
 
     expect(await notifications.permissionState()).toBe("denied");
-    expect(commands).toEqual(["attention_notification_permission_state"]);
   });
 });

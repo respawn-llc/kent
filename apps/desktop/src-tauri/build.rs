@@ -58,6 +58,7 @@ fn generate_attention_contract() {
         .filter(|name| !name.starts_with("google/protobuf/"))
         .collect();
     let mut config = CodeGenConfig::default();
+    config.generate_json = true;
     config.generate_reflection = true;
     config.generate_reflection_vtable = true;
     config.shared_descriptor_pool = true;

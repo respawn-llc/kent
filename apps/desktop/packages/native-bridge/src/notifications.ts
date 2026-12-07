@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { z } from "zod";
 import type * as Stream from "effect/Stream";
@@ -64,16 +64,12 @@ export type BrowserNotificationBridge = NotificationCommands &
     removeActive(id: string): Promise<void>;
   }>;
 
-export type AttentionWindowEvent =
-  | Readonly<{ kind: "display"; alert: AttentionToast }>
-  | Readonly<{ kind: "dismiss"; id: string }>
-  | Readonly<{ kind: "failed" }>
-  | Readonly<{ kind: "invalidate" }>;
+export type AttentionWindowEvent = z.infer<typeof attentionWindowEventSchema>;
 
 export type AttentionToast = NativeNotificationActivation &
   Readonly<{
     presentation: string;
-    revision: number | null;
+    persistent: boolean;
     title: string;
     body: string | null;
     danger: boolean;
@@ -184,6 +180,8 @@ export function createTauriNativeNotifications({
   platform,
 }: Readonly<{ platform: NativePlatform }>): TauriAttentionBridge {
   const supported = tauriPlatformSupportsNativeNotifications(platform);
+  let picker: DisplayedChat | null = null;
+  let receiver: number | undefined;
   return {
     async permissionState(): Promise<NativeNotificationPermission> {
       if (!supported) return "unsupported";
@@ -215,48 +213,35 @@ export function createTauriNativeNotifications({
       }, reportOverflow),
     observe: (reportOverflow) =>
       nativeObservation<AttentionWindowEvent>(async (emit) => {
-        const cleanup: (() => void)[] = [];
-        const unlisten = () => {
-          cleanup.forEach((remove) => {
-            remove();
-          });
+        const channel = new Channel<unknown>((payload) => {
+          emit(attentionWindowEventSchema.parse(payload));
+        });
+        const key = channel.id;
+        const initialPicker = picker;
+        const unregister = async () => {
+          if (receiver === key) receiver = undefined;
+          await invoke("unregister_attention_receiver", { key });
         };
-        const window = getCurrentWebviewWindow();
+        await invoke("register_attention_receiver", { channel, picker: initialPicker });
+        receiver = key;
         try {
-          cleanup.push(
-            await window.listen<unknown>("app://attention-display", ({ payload }) => {
-              emit({ kind: "display", alert: attentionToastSchema.parse(payload) });
-            }),
-          );
-          cleanup.push(
-            await window.listen<unknown>("app://attention-dismiss", ({ payload }) => {
-              emit({ kind: "dismiss", id: nonEmptyID.parse(payload) });
-            }),
-          );
-          cleanup.push(
-            await window.listen("app://attention-invalidate", () => {
-              emit({ kind: "invalidate" });
-            }),
-          );
-          cleanup.push(
-            await window.listen("app://attention-failed", () => {
-              emit({ kind: "failed" });
-            }),
-          );
-          await invoke("attention_window_ready");
-          return unlisten;
+          if (picker !== initialPicker) await invoke("attention_picker_display", { key, picker });
+          return unregister;
         } catch (error) {
-          unlisten();
+          await unregister();
           throw error;
         }
       }, reportOverflow),
-    async reportPicker(picker): Promise<void> {
-      await invoke("attention_picker_display", { picker });
+    async reportPicker(displayed): Promise<void> {
+      picker = displayed;
+      if (receiver !== undefined) await invoke("attention_picker_display", { key: receiver, picker });
     },
-    async closeToast({ id, target, revision, presentation }, clicked): Promise<void> {
+    async closeToast({ id, target, persistent, presentation }, clicked): Promise<void> {
+      if (receiver === undefined) return;
       await invoke("attention_toast_closed", {
+        key: receiver,
         activation: { id, target },
-        persistent: revision !== null,
+        persistent,
         presentation,
         clicked,
       });
@@ -296,11 +281,41 @@ const nativeNotificationActivationSchema = z.object({
 
 const attentionToastSchema = nativeNotificationActivationSchema.extend({
   presentation: nonEmptyID,
-  revision: z.int().positive().nullable(),
+  persistent: z.boolean(),
   title: z.string().min(1),
   body: z.string().min(1).nullable(),
   danger: z.boolean(),
 });
+
+const codedFailure = z.looseObject({ code: nonEmptyID });
+const attentionFailureSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("completion"),
+    outcome: z.object({
+      code: z.union([nonEmptyID, z.int()]),
+      message: nonEmptyID,
+      transcriptCloseReason: z.union([nonEmptyID, z.int()]).optional(),
+    }),
+  }),
+  z.object({ kind: z.literal("start"), outcome: codedFailure }),
+  z.object({ kind: z.literal("handshake"), outcome: codedFailure }),
+  z.object({
+    kind: z.literal("transport"),
+    outcome: z.object({ code: z.union([nonEmptyID, z.int()]), correlation: nonEmptyID.optional() }),
+  }),
+  z.object({
+    kind: z.literal("closed"),
+    outcome: z.object({ code: z.int(), reason: z.string() }).nullable(),
+  }),
+  z.object({ kind: z.literal(["setup_timeout", "identity_mismatch", "socket", "invalid_frame"]) }),
+]);
+
+const attentionWindowEventSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("display"), alert: attentionToastSchema }),
+  z.object({ kind: z.literal("dismiss"), presentation: nonEmptyID }),
+  z.object({ kind: z.literal("failed"), failure: attentionFailureSchema }),
+  z.object({ kind: z.literal("invalidate") }),
+]);
 
 function readWebPermission(notification: WebNotificationConstructor | null): NativeNotificationPermission {
   if (notification === null) {

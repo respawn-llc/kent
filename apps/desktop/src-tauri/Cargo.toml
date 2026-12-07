@@ -22,10 +22,11 @@ serde_json = "1"
 arboard = { version = "3.6.1", features = ["wayland-data-control"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 futures-util = "0.3"
-buffa = "=0.9.2"
-buffa-types = { version = "=0.9.2", features = ["reflect"] }
+buffa = { version = "=0.9.2", features = ["json"] }
+buffa-types = { version = "=0.9.2", features = ["json", "reflect"] }
 buffa-descriptor = { version = "=0.9.2", features = ["reflect"] }
 heck = "0.5"
+dom_query = "=0.27.0"
 pulldown-cmark = { version = "0.13", default-features = false }
 time = { version = "0.3", features = ["formatting"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
@@ -60,6 +61,9 @@ windows = { version = "0.61.3", features = ["UI_Notifications", "Win32_System_Di
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = { version = "2.0.2", features = ["v2_40"] }
 gtk = "0.18"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+zbus = "5"
 
 [profile.release]
 codegen-units = 1

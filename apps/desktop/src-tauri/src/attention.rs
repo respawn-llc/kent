@@ -6,29 +6,25 @@ use crate::{attention_stream, os_notifications, AttentionNotificationActivation}
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
-    sync::{LazyLock, OnceLock},
+    sync::{LazyLock, Mutex as RegistryLock, OnceLock},
     time::Duration,
 };
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{ipc::Channel, AppHandle, Manager};
 use tokio::sync::Mutex;
 
-const DISPLAY: &str = "app://attention-display";
-const DISMISS: &str = "app://attention-dismiss";
-const INVALIDATE: &str = "app://attention-invalidate";
-const FAILED: &str = "app://attention-failed";
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 
 #[derive(PartialEq, Debug)]
 enum Surface {
     Native,
-    Toast(String),
+    Toast(String, ReceiverKey),
     Suppressed,
 }
 
 struct Window {
     label: String,
     focused: bool,
-    ready: bool,
+    receiver: Option<ReceiverKey>,
     picker: Option<Chat>,
 }
 
@@ -54,14 +50,18 @@ fn select_surface(
     {
         Some(Surface::Native)
     } else {
-        toast_window(windows).map(|window| Surface::Toast(window.label.clone()))
+        toast_window(windows).and_then(|window| {
+            window
+                .receiver
+                .map(|key| Surface::Toast(window.label.clone(), key))
+        })
     }
 }
 
 fn toast_window(windows: &[Window]) -> Option<&Window> {
     windows
         .iter()
-        .filter(|window| window.ready)
+        .filter(|window| window.receiver.is_some())
         .min_by_key(|window| {
             if window.focused {
                 0
@@ -107,8 +107,6 @@ pub(super) enum Focus {
     InterruptedCurrentNode,
 }
 
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 struct Alert {
     id: String,
     revision: Option<u64>,
@@ -311,6 +309,12 @@ fn preview(markdown: &str) -> String {
     ) {
         match event {
             Event::Text(value) | Event::Code(value) => text.push_str(&value),
+            Event::Html(value) => {
+                let html = dom_query::Document::fragment(value.as_ref());
+                html.select("script, style, template").remove();
+                text.push_str(&html.formatted_text());
+                text.push(' ');
+            }
             Event::SoftBreak | Event::HardBreak | Event::Rule => text.push(' '),
             Event::End(
                 TagEnd::Paragraph
@@ -347,12 +351,12 @@ fn truncate(value: String) -> String {
 pub(super) struct Owner {
     observation: OnceLock<tauri::async_runtime::JoinHandle<()>>,
     delivery: Mutex<Delivery>,
+    receivers: Receivers,
 }
 
 #[derive(Default)]
 struct Delivery {
     pending: HashMap<String, Active>,
-    pages: HashMap<String, Page>,
     next_presentation: u64,
 }
 
@@ -362,15 +366,81 @@ struct Active {
     surface: Option<Shown>,
 }
 
-#[derive(Default)]
-struct Page {
-    ready: bool,
+struct Receiver {
+    channel: Channel<WindowEvent>,
     picker: Option<Chat>,
 }
 
+type ReceiverKey = u32;
+
+#[derive(Default)]
+struct Receivers(RegistryLock<HashMap<String, Receiver>>);
+
+impl Receivers {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Receiver>> {
+        self.0.lock().expect("Attention receiver registry")
+    }
+
+    fn send(&self, label: &str, key: ReceiverKey, event: WindowEvent) -> Result<bool, String> {
+        let receivers = self.lock();
+        let Some(receiver) = receivers
+            .get(label)
+            .filter(|receiver| receiver.channel.id() == key)
+        else {
+            return Ok(false);
+        };
+        receiver
+            .channel
+            .send(event)
+            .map_err(|error| error.to_string())?;
+        Ok(true)
+    }
+
+    fn windows(&self, app: &AppHandle) -> Vec<Window> {
+        app.webview_windows()
+            .into_iter()
+            .filter_map(|(label, window)| {
+                visible(&window).then(|| {
+                    let focused = focused(&window);
+                    let receivers = self.lock();
+                    let receiver = receivers.get(&label);
+                    Window {
+                        receiver: receiver.map(|value| value.channel.id()),
+                        picker: receiver.and_then(|value| value.picker.clone()),
+                        label,
+                        focused,
+                    }
+                })
+            })
+            .collect()
+    }
+
+    fn invalidate(&self) {
+        for receiver in self.lock().values() {
+            report(
+                "Invalidate attention",
+                receiver.channel.send(WindowEvent::Invalidate),
+            );
+        }
+    }
+}
+
 enum Shown {
-    Toast { label: String, presentation: String },
+    Toast {
+        label: String,
+        receiver: ReceiverKey,
+        presentation: String,
+    },
     Native,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(super) enum WindowEvent {
+    Display { alert: Toast },
+    Dismiss { presentation: String },
+    Invalidate,
+    Failed { failure: attention_stream::Failure },
 }
 
 impl Owner {
@@ -408,8 +478,10 @@ impl Owner {
                     }
                     let cause = end.to_string();
                     log("Attention observation ended", &cause);
+                    let owner = app.state::<Owner>();
+                    owner.discard_inactive(&app).await;
                     if !recovering || !end.transient() {
-                        app.state::<Owner>().report_failure(&app).await;
+                        owner.report_failure(&app, end.failure());
                         break;
                     }
                     tokio::time::sleep(RECONNECT_DELAY).await;
@@ -418,19 +490,32 @@ impl Owner {
         });
     }
 
-    async fn report_failure(&self, app: &AppHandle) {
-        let delivery = self.delivery.lock().await;
-        let windows = delivery.windows(app);
-        if let Some(window) = toast_window(&windows) {
-            report(
-                "Show attention failure",
-                app.emit_to(
-                    tauri::EventTarget::webview_window(&window.label),
-                    FAILED,
-                    (),
-                ),
-            );
-        }
+    fn report_failure(&self, app: &AppHandle, failure: attention_stream::Failure) {
+        let windows = self.receivers.windows(app);
+        let Some(window) = toast_window(&windows) else {
+            return;
+        };
+        let key = window.receiver.expect("selected an attention receiver");
+        report(
+            "Show attention failure",
+            self.receivers
+                .send(&window.label, key, WindowEvent::Failed { failure })
+                .map(|_| ()),
+        );
+    }
+
+    async fn discard_inactive(&self, app: &AppHandle) {
+        let mut delivery = self.delivery.lock().await;
+        let receivers = self.receivers.lock();
+        delivery.pending.retain(|id, record| match &record.surface {
+            Some(Shown::Toast {
+                label, receiver, ..
+            }) => receivers
+                .get(label)
+                .is_some_and(|current| current.channel.id() == *receiver),
+            Some(Shown::Native) => os_notifications::is_active(app, id),
+            None => false,
+        });
     }
 
     pub(super) fn stop(&self) {
@@ -443,80 +528,72 @@ impl Owner {
         let mut delivery = self.delivery.lock().await;
         match event.payload.as_ref() {
             Some(Payload::Resolved(resolved)) => {
-                report("Invalidate attention", app.emit(INVALIDATE, ()));
+                self.receivers.invalidate();
                 if let Some(id) = resolved.id.as_option() {
                     match id_key(id) {
-                        Ok(id) => delivery.clear(app, &id).await,
+                        Ok(id) => {
+                            if let Err(error) = delivery.clear(app, &self.receivers, &id).await {
+                                delivery_failed("Dismiss resolved attention", &error);
+                            }
+                        }
                         Err(error) => log("Invalid resolved attention alert", error),
                     }
                 }
                 return;
             }
-            Some(Payload::Pending(_)) => report("Invalidate attention", app.emit(INVALIDATE, ())),
+            Some(Payload::Pending(_)) => self.receivers.invalidate(),
             _ => {}
         }
         let Some(mode) = mode(app) else { return };
-        let windows = delivery.windows(app);
+        let windows = self.receivers.windows(app);
         let native_capable = cfg!(any(
             target_os = "macos",
             target_os = "linux",
             target_os = "windows"
         ));
-        delivery
-            .dispatch(app, event, &mode, &windows, native_capable)
-            .await;
+        let Some((alert, surface)) = plan_delivery(event, &mode, &windows, native_capable) else {
+            return;
+        };
+        delivery.show(app, &self.receivers, surface, alert).await;
     }
 
-    pub(super) fn window_changed(app: AppHandle, label: String, closed: bool) {
+    pub(super) fn window_closed(app: &AppHandle, label: &str) {
+        // The lifecycle callback removes the old page's registration synchronously.
+        app.state::<Self>().receivers.lock().remove(label);
+    }
+
+    pub(super) fn window_focused(app: AppHandle, label: String) {
         tauri::async_runtime::spawn(async move {
             let owner = app.state::<Self>();
-            let mut delivery = owner.delivery.lock().await;
-            if closed {
-                delivery.pages.remove(&label);
-                delivery.pending.retain(|_, record|
-                    !matches!(&record.surface, Some(Shown::Toast { label: owner, .. }) if owner == &label)
-                );
-            } else {
-                delivery.retract_focused_prompt(&app, &label).await;
-            }
+            owner
+                .delivery
+                .lock()
+                .await
+                .retract_focused_prompt(&app, &owner.receivers, &label)
+                .await;
         });
     }
 }
 
+fn plan_delivery(
+    event: AttentionNotificationEvent,
+    mode: &Notifications,
+    windows: &[Window],
+    native_capable: bool,
+) -> Option<(Alert, Surface)> {
+    let alert = Alert::from_event(event)?;
+    let surface = select_surface(&alert, mode, windows, native_capable)?;
+    Some((alert, surface))
+}
+
 impl Delivery {
-    async fn dispatch(
+    async fn show(
         &mut self,
-        host: &impl DeliveryHost,
-        event: AttentionNotificationEvent,
-        mode: &Notifications,
-        windows: &[Window],
-        native_capable: bool,
+        app: &AppHandle,
+        receivers: &Receivers,
+        surface: Surface,
+        alert: Alert,
     ) {
-        if let Some(alert) = Alert::from_event(event) {
-            if let Some(surface) = select_surface(&alert, mode, windows, native_capable) {
-                self.show(host, surface, alert).await;
-            }
-        }
-    }
-
-    fn windows(&self, app: &AppHandle) -> Vec<Window> {
-        app.webview_windows()
-            .into_iter()
-            .filter_map(|(label, window)| {
-                let page = self.pages.get(&label);
-                visible(&window).then(|| Window {
-                    label,
-                    focused: focused(&window),
-                    ready: page.is_some_and(|page| page.ready),
-                    picker: page
-                        .filter(|page| page.ready)
-                        .and_then(|page| page.picker.clone()),
-                })
-            })
-            .collect()
-    }
-
-    async fn show(&mut self, host: &impl DeliveryHost, surface: Surface, alert: Alert) {
         if let Some(revision) = alert.revision {
             if let Some(current) = self.pending.get_mut(&alert.id) {
                 if revision <= current.revision {
@@ -527,37 +604,19 @@ impl Delivery {
                     return;
                 }
             }
-            self.clear(host, &alert.id).await;
+            if let Err(error) = self.clear(app, receivers, &alert.id).await {
+                delivery_failed("Replace attention notification", &error);
+                return;
+            }
         }
-        let shown = match surface {
-            Surface::Toast(label) => {
-                self.next_presentation += 1;
-                let presentation = self.next_presentation.to_string();
-                host.show_toast(
-                    &label,
-                    Toast {
-                        alert: &alert,
-                        presentation: &presentation,
-                    },
-                )
-                .map(|()| {
-                    Some(Shown::Toast {
-                        label,
-                        presentation,
-                    })
-                })
-            }
-            Surface::Native => host
-                .show_system(&alert)
-                .await
-                .map(|shown| shown.then_some(Shown::Native)),
-            Surface::Suppressed => Ok(None),
-        };
+        let shown = self
+            .present(receivers, surface, &alert, async |alert| {
+                os_notifications::send(app, alert.activation(), &alert.title, alert.body.as_deref())
+                    .await
+            })
+            .await;
         let surface = shown.unwrap_or_else(|error| {
-            log("Deliver attention notification", &error);
-            if cfg!(debug_assertions) {
-                panic!("Deliver attention notification: {error}");
-            }
+            delivery_failed("Deliver attention notification", &error);
             None
         });
         if let Some(revision) = alert.revision {
@@ -576,40 +635,91 @@ impl Delivery {
         }
     }
 
-    async fn clear(&mut self, host: &impl DeliveryHost, id: &str) {
-        Self::dismiss(
-            host,
-            id,
-            self.pending.remove(id).and_then(|record| record.surface),
-        )
-        .await;
-    }
-
-    async fn dismiss(host: &impl DeliveryHost, id: &str, surface: Option<Shown>) {
+    async fn present(
+        &mut self,
+        receivers: &Receivers,
+        surface: Surface,
+        alert: &Alert,
+        send_system: impl AsyncFnOnce(&Alert) -> Result<bool, String>,
+    ) -> Result<Option<Shown>, String> {
         match surface {
-            Some(Shown::Toast {
-                label,
-                presentation,
-            }) => report(
-                "Dismiss attention toast",
-                host.dismiss_toast(&label, &presentation),
-            ),
-            Some(Shown::Native) => {
-                report("Dismiss system attention", host.dismiss_system(id).await)
+            Surface::Toast(label, receiver) => {
+                self.next_presentation += 1;
+                let presentation = self.next_presentation.to_string();
+                let delivered = receivers.send(
+                    &label,
+                    receiver,
+                    WindowEvent::Display {
+                        alert: Toast {
+                            activation: alert.activation(),
+                            presentation: presentation.clone(),
+                            persistent: alert.revision.is_some(),
+                            title: alert.title.clone(),
+                            body: alert.body.clone(),
+                            danger: alert.danger,
+                        },
+                    },
+                )?;
+                Ok(delivered.then_some(Shown::Toast {
+                    label,
+                    receiver,
+                    presentation,
+                }))
             }
-            None => {}
+            Surface::Native => Ok(send_system(alert).await?.then_some(Shown::Native)),
+            Surface::Suppressed => Ok(None),
         }
     }
 
-    async fn retract_focused_prompt(&mut self, app: &AppHandle, label: &str) {
-        let Some(chat) = self
-            .pages
+    async fn clear(
+        &mut self,
+        app: &AppHandle,
+        receivers: &Receivers,
+        id: &str,
+    ) -> Result<(), String> {
+        if let Some(record) = self.pending.get(id) {
+            Self::dismiss(app, receivers, id, record.surface.as_ref()).await?;
+            self.pending.remove(id);
+        }
+        Ok(())
+    }
+
+    async fn dismiss(
+        app: &AppHandle,
+        receivers: &Receivers,
+        id: &str,
+        surface: Option<&Shown>,
+    ) -> Result<(), String> {
+        match surface {
+            Some(Shown::Toast {
+                label,
+                receiver,
+                presentation,
+            }) => receivers
+                .send(
+                    label,
+                    *receiver,
+                    WindowEvent::Dismiss {
+                        presentation: presentation.clone(),
+                    },
+                )
+                .map(|_| ()),
+            Some(Shown::Native) => os_notifications::dismiss(app, id).await,
+            None => Ok(()),
+        }
+    }
+
+    async fn retract_focused_prompt(
+        &mut self,
+        app: &AppHandle,
+        receivers: &Receivers,
+        label: &str,
+    ) {
+        let picker = receivers
+            .lock()
             .get(label)
-            .filter(|page| page.ready)
-            .and_then(|page| page.picker.as_ref())
-        else {
-            return;
-        };
+            .and_then(|receiver| receiver.picker.clone());
+        let Some(chat) = picker else { return };
         let Some(window) = app.get_webview_window(label) else {
             return;
         };
@@ -617,101 +727,98 @@ impl Delivery {
             return;
         }
         for (id, record) in &mut self.pending {
-            if record.prompt.as_ref() == Some(chat) {
-                Self::dismiss(app, id, record.surface.take()).await;
+            if record.prompt.as_ref() == Some(&chat) {
+                match Self::dismiss(app, receivers, id, record.surface.as_ref()).await {
+                    Ok(()) => record.surface = None,
+                    Err(error) => delivery_failed("Retract attention for focused picker", &error),
+                }
             }
         }
     }
 }
 
-#[derive(Clone, Serialize)]
-struct Toast<'a> {
+#[derive(Serialize)]
+pub(super) struct Toast {
     #[serde(flatten)]
-    alert: &'a Alert,
-    presentation: &'a str,
+    activation: AttentionNotificationActivation,
+    presentation: String,
+    persistent: bool,
+    title: String,
+    body: Option<String>,
+    danger: bool,
 }
 
-trait DeliveryHost {
-    fn show_toast(&self, label: &str, toast: Toast<'_>) -> Result<(), String>;
-    async fn show_system(&self, alert: &Alert) -> Result<bool, String>;
-    fn dismiss_toast(&self, label: &str, presentation: &str) -> Result<(), String>;
-    async fn dismiss_system(&self, id: &str) -> Result<(), String>;
+#[tauri::command]
+pub(super) fn register_attention_receiver(
+    window: tauri::WebviewWindow,
+    channel: Channel<WindowEvent>,
+    picker: Option<Chat>,
+) {
+    let owner = window.state::<Owner>();
+    owner
+        .receivers
+        .lock()
+        .insert(window.label().to_owned(), Receiver { channel, picker });
+    Owner::window_focused(window.app_handle().clone(), window.label().to_owned());
 }
 
-impl DeliveryHost for AppHandle {
-    fn show_toast(&self, label: &str, toast: Toast<'_>) -> Result<(), String> {
-        self.emit_to(tauri::EventTarget::webview_window(label), DISPLAY, toast)
-            .map_err(|err| err.to_string())
-    }
-
-    async fn show_system(&self, alert: &Alert) -> Result<bool, String> {
-        os_notifications::send(
-            self,
-            alert.activation(),
-            &alert.title,
-            alert.body.as_deref(),
-        )
-        .await
-    }
-
-    fn dismiss_toast(&self, label: &str, presentation: &str) -> Result<(), String> {
-        self.emit_to(
-            tauri::EventTarget::webview_window(label),
-            DISMISS,
-            presentation,
-        )
-        .map_err(|err| err.to_string())
-    }
-
-    async fn dismiss_system(&self, id: &str) -> Result<(), String> {
-        os_notifications::dismiss(self, id).await
+#[tauri::command]
+pub(super) fn unregister_attention_receiver(window: tauri::WebviewWindow, key: ReceiverKey) {
+    let owner = window.state::<Owner>();
+    let mut receivers = owner.receivers.lock();
+    if receivers
+        .get(window.label())
+        .is_some_and(|receiver| receiver.channel.id() == key)
+    {
+        receivers.remove(window.label());
     }
 }
 
 #[tauri::command]
-pub(super) async fn attention_window_ready(window: tauri::WebviewWindow) {
+pub(super) fn attention_picker_display(
+    window: tauri::WebviewWindow,
+    key: ReceiverKey,
+    picker: Option<Chat>,
+) {
     let owner = window.state::<Owner>();
-    let mut delivery = owner.delivery.lock().await;
-    delivery
-        .pages
-        .entry(window.label().to_owned())
-        .or_default()
-        .ready = true;
-    delivery
-        .retract_focused_prompt(window.app_handle(), window.label())
-        .await;
-}
-
-#[tauri::command]
-pub(super) async fn attention_picker_display(window: tauri::WebviewWindow, picker: Option<Chat>) {
-    let owner = window.state::<Owner>();
-    let mut delivery = owner.delivery.lock().await;
-    delivery
-        .pages
-        .entry(window.label().to_owned())
-        .or_default()
-        .picker = picker;
-    delivery
-        .retract_focused_prompt(window.app_handle(), window.label())
-        .await;
+    if let Some(receiver) = owner
+        .receivers
+        .lock()
+        .get_mut(window.label())
+        .filter(|receiver| receiver.channel.id() == key)
+    {
+        receiver.picker = picker;
+    } else {
+        return;
+    }
+    Owner::window_focused(window.app_handle().clone(), window.label().to_owned());
 }
 
 #[tauri::command]
 pub(super) async fn attention_toast_closed(
     window: tauri::WebviewWindow,
     activation: AttentionNotificationActivation,
+    key: ReceiverKey,
     persistent: bool,
     presentation: String,
     clicked: bool,
 ) {
+    let owner = window.state::<Owner>();
+    if !owner
+        .receivers
+        .lock()
+        .get(window.label())
+        .is_some_and(|receiver| receiver.channel.id() == key)
+    {
+        return;
+    }
     if persistent {
-        let owner = window.state::<Owner>();
         let mut delivery = owner.delivery.lock().await;
         let Some(record) = delivery.pending.get_mut(&activation.id) else {
             return;
         };
-        if !matches!(&record.surface, Some(Shown::Toast { label, presentation: current })
-            if label == window.label() && current == &presentation)
+        if !matches!(&record.surface, Some(Shown::Toast { receiver, presentation: current, .. })
+            if *receiver == key && current == &presentation)
         {
             return;
         }
@@ -750,6 +857,11 @@ fn report(context: &str, result: Result<(), impl std::fmt::Display>) {
     }
 }
 
+fn delivery_failed(context: &str, error: &str) {
+    log(context, error);
+    debug_assert!(false, "{context}: {error}");
+}
+
 fn log(message: &str, cause: &str) {
     let occurred_at = time::OffsetDateTime::now_utc()
         .format(&time::format_description::well_known::Rfc3339)
@@ -769,58 +881,69 @@ mod tests {
         attention::SessionTurnEnd, workflow_task::attention_notification_event::Payload,
     };
 
-    #[derive(Default)]
-    struct RecordingHost(std::cell::RefCell<Vec<Surface>>);
-
-    impl DeliveryHost for RecordingHost {
-        fn show_toast(&self, label: &str, _: Toast<'_>) -> Result<(), String> {
-            self.0.borrow_mut().push(Surface::Toast(label.into()));
-            Ok(())
-        }
-
-        async fn show_system(&self, _: &Alert) -> Result<bool, String> {
-            self.0.borrow_mut().push(Surface::Native);
-            Ok(true)
-        }
-
-        fn dismiss_toast(&self, _: &str, _: &str) -> Result<(), String> {
-            panic!("Fresh feedback should never dismiss another toast")
-        }
-
-        async fn dismiss_system(&self, _: &str) -> Result<(), String> {
-            panic!("Fresh feedback should never dismiss a system notification")
-        }
+    #[derive(Debug, PartialEq)]
+    enum DeliveryOutput {
+        Native,
+        Toast(&'static str),
     }
 
-    async fn dispatch_turn(mode: Notifications, focused: Option<&str>) -> Vec<Surface> {
+    async fn dispatch_turn(mode: Notifications, focused: Option<&str>) -> Vec<DeliveryOutput> {
         let event = AttentionNotificationEvent {
             sequence: 1,
             payload: Some(Payload::SessionTurnEnd(Box::new(SessionTurnEnd {
                 session_id: "3cfd446e-3747-4073-a06c-17fe9e26f014".into(),
                 project_id: "project".into(),
-                assistant_content: "Finished".into(),
+                assistant_content: "<div>Checks passed.</div>".into(),
                 ..Default::default()
             }))),
             ..Default::default()
         };
-        let windows = ["chat-a", "chat-b"].map(|label| Window {
-            label: label.into(),
-            focused: focused == Some(label),
-            ready: true,
-            picker: None,
+        let output = std::sync::Arc::new(RegistryLock::new(Vec::new()));
+        let receivers = Receivers::default();
+        let windows = ["chat-a", "chat-b"].map(|label| {
+            let events = output.clone();
+            let channel = Channel::new(move |body| {
+                let event: serde_json::Value = body.deserialize().unwrap();
+                assert_eq!(event["alert"]["body"], "Checks passed.");
+                events.lock().unwrap().push(DeliveryOutput::Toast(label));
+                Ok(())
+            });
+            let receiver = Some(channel.id());
+            receivers.lock().insert(
+                label.into(),
+                Receiver {
+                    channel,
+                    picker: None,
+                },
+            );
+            Window {
+                label: label.into(),
+                focused: focused == Some(label),
+                receiver,
+                picker: None,
+            }
         });
-        let host = RecordingHost::default();
+        let (alert, surface) = plan_delivery(event, &mode, &windows, true).unwrap();
         Delivery::default()
-            .dispatch(&host, event, &mode, &windows, true)
-            .await;
-        host.0.into_inner()
+            .present(&receivers, surface, &alert, async |alert| {
+                assert_eq!(alert.body.as_deref(), Some("Checks passed."));
+                output.lock().unwrap().push(DeliveryOutput::Native);
+                Ok(true)
+            })
+            .await
+            .unwrap();
+        drop(receivers);
+        std::sync::Arc::into_inner(output)
+            .unwrap()
+            .into_inner()
+            .unwrap()
     }
 
     #[tokio::test]
     async fn automatic_delivers_once_to_the_focused_popup_without_main() {
         assert_eq!(
             dispatch_turn(Notifications::Automatic, Some("chat-b")).await,
-            [Surface::Toast("chat-b".into())]
+            [DeliveryOutput::Toast("chat-b")]
         );
     }
 
@@ -828,7 +951,7 @@ mod tests {
     async fn automatic_delivers_once_to_the_os_with_only_unfocused_popups() {
         assert_eq!(
             dispatch_turn(Notifications::Automatic, None).await,
-            [Surface::Native]
+            [DeliveryOutput::Native]
         );
     }
 
@@ -836,7 +959,7 @@ mod tests {
     async fn native_delivers_once_to_the_os_even_with_a_focused_popup() {
         assert_eq!(
             dispatch_turn(Notifications::Native, Some("chat-b")).await,
-            [Surface::Native]
+            [DeliveryOutput::Native]
         );
     }
 }

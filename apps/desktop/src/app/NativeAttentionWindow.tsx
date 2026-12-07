@@ -61,10 +61,16 @@ function NativeAttentionRenderer({ bridge }: Readonly<{ bridge: TauriAttentionBr
                     return;
                   }
                   if (event.kind === "dismiss") {
-                    status.dismiss(`native-attention-${event.id}`);
+                    status.dismiss(`native-attention-${event.presentation}`);
                     return;
                   }
                   if (event.kind === "failed") {
+                    void logger.append("warn", "Native attention observation failed.", {
+                      kind: event.failure.kind,
+                      ...("outcome" in event.failure
+                        ? { outcome: JSON.stringify(event.failure.outcome) }
+                        : {}),
+                    });
                     status.push({
                       id: "native-attention-failed",
                       tone: "danger",
@@ -86,13 +92,13 @@ function NativeAttentionRenderer({ bridge }: Readonly<{ bridge: TauriAttentionBr
                     id,
                     title: alert.title,
                     ...(alert.body === null ? {} : { body: alert.body }),
-                    ...(alert.revision === null ? {} : { durationMs: Infinity }),
+                    ...(alert.persistent ? { durationMs: Infinity } : {}),
                     tone: alert.danger ? "danger" : "info",
                     onClick: () => {
                       close(true);
                       status.dismiss(id);
                     },
-                    ...(alert.revision === null
+                    ...(!alert.persistent
                       ? {}
                       : {
                           onDismiss: () => {
@@ -103,11 +109,16 @@ function NativeAttentionRenderer({ bridge }: Readonly<{ bridge: TauriAttentionBr
                 }),
               ),
               Effect.catch((error) =>
-                Effect.promise(async () =>
-                  logger.append("warn", "Listening for attention window events failed.", {
+                Effect.promise(async () => {
+                  status.push({
+                    id: "native-attention-failed",
+                    tone: "danger",
+                    title: t("app.attention.listenerFailed"),
+                  });
+                  await logger.append("warn", "Listening for attention window events failed.", {
                     error: errorMessage(error),
-                  }),
-                ),
+                  });
+                }),
               ),
               Effect.as(null),
             ),

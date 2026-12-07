@@ -24,11 +24,11 @@ type Registry = Arc<Mutex<HashMap<String, AttentionNotificationRecord>>>;
 
 struct AttentionNotificationRecord {
     backend_id: u32,
-    closer: Box<dyn AttentionNotificationCloser>,
+    closer: Arc<dyn AttentionNotificationCloser>,
 }
 
-trait AttentionNotificationCloser: Send {
-    fn close(self: Box<Self>) -> Result<(), String>;
+trait AttentionNotificationCloser: Send + Sync {
+    fn close(&self) -> Result<(), String>;
 }
 
 #[tauri::command]
@@ -96,6 +96,14 @@ pub(super) async fn dismiss(app: &tauri::AppHandle, id: &str) -> Result<(), Stri
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+pub(super) fn is_active(app: &tauri::AppHandle, id: &str) -> bool {
+    app.state::<State>()
+        .active
+        .lock()
+        .expect("Notification registry")
+        .contains_key(id)
 }
 
 #[tauri::command]
@@ -208,7 +216,7 @@ fn show_attention_notification(
         &active,
         activation.id.clone(),
         backend_id,
-        Box::new(MacAttentionNotificationCloser {
+        Arc::new(MacAttentionNotificationCloser {
             notification_id: attention_notification_backend_key(backend_id),
         }),
     )?;
@@ -235,18 +243,14 @@ fn show_attention_notification(
     activation: AttentionNotificationActivation,
     notification: notify_rust::Notification,
 ) -> Result<(), String> {
-    let handle = Arc::new(
-        notification
-            .show()
-            .map_err(|error| format!("Send native attention notification failed: {error}"))?,
-    );
+    let handle = notification
+        .show()
+        .map_err(|error| format!("Send native attention notification failed: {error}"))?;
     insert_attention_notification_record(
         &active,
         activation.id.clone(),
         backend_id,
-        Box::new(UnixAttentionNotificationCloser {
-            handle: handle.clone(),
-        }),
+        Arc::new(UnixAttentionNotificationCloser { id: handle.id() }),
     )?;
     tauri::async_runtime::spawn(async move {
         handle
@@ -286,7 +290,7 @@ fn show_attention_notification(
         &active,
         activation.id.clone(),
         backend_id,
-        Box::new(WindowsAttentionNotificationCloser {
+        Arc::new(WindowsAttentionNotificationCloser {
             app_id: attention_notification_backend_key(backend_id),
         }),
     )?;
@@ -324,7 +328,7 @@ fn insert_attention_notification_record(
     active: &Registry,
     id: String,
     backend_id: u32,
-    closer: Box<dyn AttentionNotificationCloser>,
+    closer: Arc<dyn AttentionNotificationCloser>,
 ) -> Result<(), String> {
     active
         .lock()
@@ -334,8 +338,16 @@ fn insert_attention_notification_record(
 }
 
 fn close_existing_attention_notification_record(active: &Registry, id: &str) -> Result<(), String> {
-    let record = active.lock().map_err(|err| err.to_string())?.remove(id);
-    record.map_or(Ok(()), |record| record.closer.close())
+    let presentation = active
+        .lock()
+        .map_err(|err| err.to_string())?
+        .get(id)
+        .map(|record| (record.backend_id, record.closer.clone()));
+    if let Some((backend_id, closer)) = presentation {
+        closer.close()?;
+        remove_attention_notification_record_without_closing(active, id, backend_id);
+    }
+    Ok(())
 }
 
 fn remove_attention_notification_record_without_closing(
@@ -363,10 +375,11 @@ fn configure_attention_notification_identity(
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn configure_attention_notification_identity(
-    notification: &mut notify_rust::Notification,
-    backend_id: u32,
+    _notification: &mut notify_rust::Notification,
+    _backend_id: u32,
 ) {
-    notification.id(backend_id);
+    // The Linux notification server assigns the ID; a supplied ID replaces
+    // an existing notification in the server's shared namespace.
 }
 
 #[cfg(windows)]
@@ -392,21 +405,38 @@ struct MacAttentionNotificationCloser {
 
 #[cfg(target_os = "macos")]
 impl AttentionNotificationCloser for MacAttentionNotificationCloser {
-    fn close(self: Box<Self>) -> Result<(), String> {
-        mac_usernotifications::blocking::close_delivered(&self.notification_id);
-        Ok(())
+    fn close(&self) -> Result<(), String> {
+        tauri::async_runtime::block_on(async {
+            mac_usernotifications::close_delivered(&self.notification_id).await;
+            let delivered = mac_usernotifications::get_delivered_notification_ids().await;
+            if delivered.contains(&self.notification_id) {
+                return Err("macOS still lists the dismissed attention notification".into());
+            }
+            Ok(())
+        })
     }
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
 struct UnixAttentionNotificationCloser {
-    handle: Arc<notify_rust::NotificationHandle>,
+    id: u32,
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
 impl AttentionNotificationCloser for UnixAttentionNotificationCloser {
-    fn close(self: Box<Self>) -> Result<(), String> {
-        tauri::async_runtime::block_on(self.handle.close_async());
+    fn close(&self) -> Result<(), String> {
+        // notify-rust's close API discards the daemon's error response.
+        let connection =
+            zbus::blocking::Connection::session().map_err(|error| error.to_string())?;
+        connection
+            .call_method(
+                Some("org.freedesktop.Notifications"),
+                "/org/freedesktop/Notifications",
+                Some("org.freedesktop.Notifications"),
+                "CloseNotification",
+                &(self.id,),
+            )
+            .map_err(|error| error.to_string())?;
         Ok(())
     }
 }
@@ -418,12 +448,12 @@ struct WindowsAttentionNotificationCloser {
 
 #[cfg(windows)]
 impl AttentionNotificationCloser for WindowsAttentionNotificationCloser {
-    fn close(self: Box<Self>) -> Result<(), String> {
+    fn close(&self) -> Result<(), String> {
         use windows::core::HSTRING;
         use windows::UI::Notifications::ToastNotificationManager;
 
         ToastNotificationManager::History()
-            .and_then(|history| history.ClearWithId(&HSTRING::from(self.app_id)))
+            .and_then(|history| history.ClearWithId(&HSTRING::from(&self.app_id)))
             .map_err(|error| format!("Remove native attention notification failed: {error}"))
     }
 }
@@ -451,7 +481,7 @@ mod tests {
     }
 
     impl AttentionNotificationCloser for RecordingAttentionNotificationCloser {
-        fn close(self: Box<Self>) -> Result<(), String> {
+        fn close(&self) -> Result<(), String> {
             self.closed.store(true, Ordering::SeqCst);
             Ok(())
         }
@@ -465,7 +495,7 @@ mod tests {
             &state.active,
             "test".into(),
             1,
-            Box::new(RecordingAttentionNotificationCloser {
+            Arc::new(RecordingAttentionNotificationCloser {
                 closed: closed.clone(),
             }),
         )
@@ -486,7 +516,7 @@ mod tests {
             &state.active,
             "test".into(),
             1,
-            Box::new(RecordingAttentionNotificationCloser {
+            Arc::new(RecordingAttentionNotificationCloser {
                 closed: closed.clone(),
             }),
         )
@@ -511,7 +541,7 @@ mod tests {
             &state.active,
             "test".into(),
             1,
-            Box::new(RecordingAttentionNotificationCloser {
+            Arc::new(RecordingAttentionNotificationCloser {
                 closed: first_closed.clone(),
             }),
         )
@@ -524,7 +554,7 @@ mod tests {
             &state.active,
             "test".into(),
             2,
-            Box::new(RecordingAttentionNotificationCloser {
+            Arc::new(RecordingAttentionNotificationCloser {
                 closed: second_closed.clone(),
             }),
         )
@@ -546,7 +576,7 @@ mod tests {
             &state.active,
             "test".into(),
             1,
-            Box::new(RecordingAttentionNotificationCloser {
+            Arc::new(RecordingAttentionNotificationCloser {
                 closed: first_closed.clone(),
             }),
         )
@@ -557,7 +587,7 @@ mod tests {
             &state.active,
             "test".into(),
             2,
-            Box::new(RecordingAttentionNotificationCloser {
+            Arc::new(RecordingAttentionNotificationCloser {
                 closed: second_closed.clone(),
             }),
         )

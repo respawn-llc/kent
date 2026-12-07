@@ -10,7 +10,9 @@ use std::{fmt, io::ErrorKind, sync::LazyLock, time::Duration};
 use tokio::net::TcpStream;
 use tokio_tungstenite::{
     tungstenite::{
-        error::ProtocolError, http::StatusCode, protocol::frame::coding::CloseCode,
+        error::ProtocolError,
+        http::StatusCode,
+        protocol::{frame::coding::CloseCode, CloseFrame},
         Error as SocketError, Message as Frame,
     },
     MaybeTlsStream, WebSocketStream,
@@ -23,7 +25,7 @@ const SETUP_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Debug)]
 pub enum End {
     Socket(SocketError),
-    Closed(Option<CloseCode>),
+    Closed(Option<CloseFrame>),
     SetupTimeout,
     Rejected(Rejection),
     Handshake(Box<cn::HandshakeError>),
@@ -32,7 +34,44 @@ pub enum End {
     Complete(pb::StreamCompletion),
 }
 
+#[derive(serde::Serialize)]
+#[serde(tag = "kind", content = "outcome", rename_all = "snake_case")]
+pub(super) enum Failure {
+    Completion(pb::StreamCompletion),
+    Start(Box<at::AttentionNotificationStartError>),
+    Handshake(Box<cn::HandshakeError>),
+    Transport(pb::TransportFailure),
+    Closed(Option<SocketClose>),
+    SetupTimeout,
+    IdentityMismatch,
+    Socket,
+    InvalidFrame,
+}
+
+#[derive(serde::Serialize)]
+pub(super) struct SocketClose {
+    code: u16,
+    reason: String,
+}
+
 impl End {
+    pub(super) fn failure(self) -> Failure {
+        match self {
+            Self::Complete(completion) => Failure::Completion(completion),
+            Self::Start(error) => Failure::Start(error),
+            Self::Handshake(error) => Failure::Handshake(error),
+            Self::Rejected(Rejection::Failure(error)) => Failure::Transport(error),
+            Self::Closed(frame) => Failure::Closed(frame.map(|frame| SocketClose {
+                code: frame.code.into(),
+                reason: frame.reason.to_string(),
+            })),
+            Self::SetupTimeout => Failure::SetupTimeout,
+            Self::IdentityMismatch => Failure::IdentityMismatch,
+            Self::Socket(_) => Failure::Socket,
+            Self::Rejected(_) => Failure::InvalidFrame,
+        }
+    }
+
     pub fn transient(&self) -> bool {
         match self {
             Self::Complete(completion) => {
@@ -42,7 +81,11 @@ impl End {
             Self::SetupTimeout
             | Self::Closed(
                 None
-                | Some(CloseCode::Normal | CloseCode::Away | CloseCode::Restart | CloseCode::Again),
+                | Some(CloseFrame {
+                    code:
+                        CloseCode::Normal | CloseCode::Away | CloseCode::Restart | CloseCode::Again,
+                    ..
+                }),
             )
             | Self::Socket(
                 SocketError::ConnectionClosed
@@ -80,7 +123,7 @@ impl fmt::Display for End {
         match self {
             Self::Socket(error) => write!(out, "{error}"),
             Self::Closed(None) => out.write_str("Attention socket closed"),
-            Self::Closed(Some(code)) => write!(out, "Attention socket closed: {code}"),
+            Self::Closed(Some(frame)) => write!(out, "Attention socket closed: {frame}"),
             Self::SetupTimeout => out.write_str("Attention subscription setup timed out"),
             Self::Rejected(error) => write!(out, "Attention subscription setup rejected: {error}"),
             Self::Handshake(error) => {
@@ -341,7 +384,7 @@ async fn receive(socket: &mut Socket) -> Result<Result<pb::Envelope, Rejection>,
             }
             Some(Frame::Ping(_)) => socket.flush().await?,
             Some(Frame::Pong(_)) => {}
-            Some(Frame::Close(close)) => return Err(End::Closed(close.map(|frame| frame.code))),
+            Some(Frame::Close(close)) => return Err(End::Closed(close)),
             None => return Err(End::Closed(None)),
             Some(_) => return Ok(Err(Rejection::Invalid("expected binary frame"))),
         }

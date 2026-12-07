@@ -244,30 +244,21 @@ pub fn run() {
         .manage(main_window::State::default())
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
-                attention::Owner::window_changed(
-                    window.app_handle().clone(),
-                    window.label().to_owned(),
-                    true,
-                );
+                attention::Owner::window_closed(window.app_handle(), window.label());
                 speech::close_window(window);
                 if window.label() == "main" {
                     window.state::<main_window::State>().closed();
                 }
             } else if matches!(event, tauri::WindowEvent::Focused(true)) {
-                attention::Owner::window_changed(
+                attention::Owner::window_focused(
                     window.app_handle().clone(),
                     window.label().to_owned(),
-                    false,
                 );
             }
         })
         .on_page_load(|webview, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
-                attention::Owner::window_changed(
-                    webview.app_handle().clone(),
-                    webview.label().to_owned(),
-                    true,
-                );
+                attention::Owner::window_closed(webview.app_handle(), webview.label());
                 speech::close_window(&webview.window());
             }
         })
@@ -315,7 +306,8 @@ pub fn run() {
             open_external_url,
             append_gui_log,
             os_notifications::notify_manual_compaction,
-            attention::attention_window_ready,
+            attention::register_attention_receiver,
+            attention::unregister_attention_receiver,
             attention::attention_picker_display,
             attention::attention_toast_closed,
             os_notifications::attention_notification_permission_state,
