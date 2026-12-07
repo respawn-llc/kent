@@ -45,13 +45,14 @@ describe("desktop notification authorization", () => {
     const notifications = createTauriNativeNotifications({ platform: "macos" });
 
     expect(await notifications.permissionState()).toBe("denied");
-    expect(
-      notifications.notify({
+    const error = await notifications
+      .notify({
         id: "test-notification",
         title: "Test notification",
         target: { kind: "session_prompt", projectID: "project", sessionID: "session" },
-      }),
-    ).rejects.toThrow();
+      })
+      .catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(Error);
     expect(commands).not.toContain("send_attention_notification");
   });
 });
