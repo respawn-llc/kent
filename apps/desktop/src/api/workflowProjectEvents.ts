@@ -14,6 +14,7 @@ import { timestampMillis } from "./clientTime";
 import { required } from "./chatWire";
 import { requireUnarySuccess, streamCompletionFailure } from "./protobufRpc";
 import { workflowEventAction, workflowEventResource } from "./workflowProtoValues";
+import { sessionGroupEntryFromGenerated } from "./clientCatalog";
 import type { RpcTransport, DescriptorSubscriptionHandler } from "./transport";
 import type { SessionGroupEntry } from "./models";
 
@@ -93,6 +94,9 @@ function workflowEventHandler(
         projectID: event.projectId ?? null,
         workflowID: event.workflowId ?? null,
         relatedIDs: event.relatedIds,
+        ...(event.sessionGroupEntry === undefined
+          ? {}
+          : { sessionGroupEntry: sessionGroupEntryFromGenerated(event.sessionGroupEntry) }),
       });
     },
   };

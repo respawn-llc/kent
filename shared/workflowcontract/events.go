@@ -1,6 +1,9 @@
 package workflowcontract
 
-import "core/shared/runtimeids"
+import (
+	"core/shared/runtimeids"
+	"core/shared/sessioncontract"
+)
 
 type EventResource string
 
@@ -39,12 +42,21 @@ const (
 	EventActionDependenciesChanged EventAction = "dependencies_changed"
 )
 
+// SessionGroupEntry is attached to a session catalog event whose Session
+// changed status group. The domain publisher supplies the destination group;
+// the event publisher assigns the publication version.
+type SessionGroupEntry struct {
+	Category sessioncontract.SessionCategory
+	Group    sessioncontract.SessionGroup
+}
+
 type Event struct {
-	ProjectID        *string
-	WorkflowID       *runtimeids.WorkflowID
-	Resource         EventResource
-	Action           EventAction
-	PrimaryEntityID  string
-	RelatedIDs       []string
-	OccurredAtUnixMs int64
+	ProjectID         *string
+	WorkflowID        *runtimeids.WorkflowID
+	Resource          EventResource
+	Action            EventAction
+	PrimaryEntityID   string
+	RelatedIDs        []string
+	OccurredAtUnixMs  int64
+	SessionGroupEntry *SessionGroupEntry
 }

@@ -20,11 +20,13 @@ import (
 	"core/server/workflowview"
 	"core/server/worktreeservice"
 	"core/shared/protoapi"
+	projectpb "core/shared/protoapi/gen/kent/api/project"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
+	"core/shared/sessioncontract"
 	"core/shared/textutil"
 	"core/shared/workflowcontract"
 	"core/shared/worktreecontract"
@@ -229,6 +231,24 @@ func New(store *workflowstore.Store, metadataStore *metadata.Store, readModels R
 		return nil, errors.New("current node workflow execution is required")
 	}
 	return service, nil
+}
+
+// SessionGroupEntryVersion returns the last publication version of Needs
+// Attention entries for one Project and category. The version exists for every
+// pair, including pairs that never observed an entry.
+func (s *Service) SessionGroupEntryVersion(projectID string, category sessioncontract.SessionCategory) *projectpb.SessionGroupEntryVersion {
+	if s == nil || s.events == nil {
+		return nil
+	}
+	return s.events.sessionGroupEntryVersion(projectID, category)
+}
+
+// ReleaseSessionGroupEntries forgets published entries for a deleted Project.
+func (s *Service) ReleaseSessionGroupEntries(projectID string) {
+	if s == nil || s.events == nil {
+		return
+	}
+	s.events.releaseSessionGroupEntries(projectID)
 }
 
 func (s *Service) CreateWorkflow(ctx context.Context, req *pb.CreateRequest) (*pb.CreateSuccess, error) {

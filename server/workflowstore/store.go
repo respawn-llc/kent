@@ -520,18 +520,27 @@ func (s *Store) PublishWorkflowEvent(ctx context.Context, event workflowcontract
 		occurredAt = s.now().UnixMilli()
 	}
 	normalized := workflowcontract.Event{
-		ProjectID:        cloneWorkflowEventID(event.ProjectID),
-		WorkflowID:       cloneWorkflowEventWorkflowID(event.WorkflowID),
-		Resource:         event.Resource,
-		Action:           event.Action,
-		PrimaryEntityID:  event.PrimaryEntityID,
-		RelatedIDs:       append([]string(nil), event.RelatedIDs...),
-		OccurredAtUnixMs: occurredAt,
+		ProjectID:         cloneWorkflowEventID(event.ProjectID),
+		WorkflowID:        cloneWorkflowEventWorkflowID(event.WorkflowID),
+		Resource:          event.Resource,
+		Action:            event.Action,
+		PrimaryEntityID:   event.PrimaryEntityID,
+		RelatedIDs:        append([]string(nil), event.RelatedIDs...),
+		OccurredAtUnixMs:  occurredAt,
+		SessionGroupEntry: cloneSessionGroupEntry(event.SessionGroupEntry),
 	}
 	s.eventMu.RLock()
 	sink := s.eventSink
 	s.eventMu.RUnlock()
 	return sink.PublishWorkflowEvent(ctx, normalized)
+}
+
+func cloneSessionGroupEntry(entry *workflowcontract.SessionGroupEntry) *workflowcontract.SessionGroupEntry {
+	if entry == nil {
+		return nil
+	}
+	value := *entry
+	return &value
 }
 
 func cloneWorkflowEventID(id *string) *string {

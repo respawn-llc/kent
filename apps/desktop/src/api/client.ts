@@ -141,18 +141,18 @@ export class ApiClient implements ApiService {
     return project.listProjectHome(this.#transport, pageToken);
   }
 
-  listSessionPage(
-    projectID: string,
-    category: SessionCategory,
-    offset: number,
-    group?: SessionGroup,
-  ): Promise<SessionCatalogPage>;
   async listSessionPage(
     projectID: string,
     category: SessionCategory,
     offset: number,
+    group?: SessionGroup,
   ): Promise<SessionCatalogPage> {
-    return listSessionCatalogPage(this.#transport, projectID, category, offset);
+    return listSessionCatalogPage(this.#transport, {
+      projectID,
+      category,
+      offset,
+      ...(group === undefined ? {} : { group }),
+    });
   }
 
   listWorkspaces = async (projectID: string, offset: number) =>
