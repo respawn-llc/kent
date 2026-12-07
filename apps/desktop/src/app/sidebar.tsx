@@ -397,9 +397,7 @@ function useSidebarDismissalMotion({
       if (gesture.intent.kind !== "sidebarDismissal") {
         return;
       }
-      const previousSettle = pendingSettle.current;
-      pendingSettle.current = null;
-      previousSettle?.animation.stop();
+      stopPendingSidebarSettle(pendingSettle);
       if (gesture.phase === "tracking") {
         sidebarOffset.set(gesture.progress * width);
         return;
@@ -431,12 +429,10 @@ function useSidebarDismissalMotion({
     if (!reducedMotion) {
       return;
     }
-    const settle = pendingSettle.current;
+    const settle = stopPendingSidebarSettle(pendingSettle);
     if (settle === null) {
       return;
     }
-    pendingSettle.current = null;
-    settle.animation.stop();
     sidebarOffset.set(settle.target);
     settle.onSettled?.();
   }, [reducedMotion, sidebarOffset]);
@@ -445,16 +441,12 @@ function useSidebarDismissalMotion({
     if (phase !== "closing" || gestureClosing) {
       return;
     }
-    const settle = pendingSettle.current;
-    pendingSettle.current = null;
-    settle?.animation.stop();
+    stopPendingSidebarSettle(pendingSettle);
   }, [gestureClosing, phase]);
 
   useEffect(
     () => () => {
-      const settle = pendingSettle.current;
-      pendingSettle.current = null;
-      settle?.animation.stop();
+      stopPendingSidebarSettle(pendingSettle);
     },
     [],
   );
@@ -505,12 +497,23 @@ type PendingSidebarSettle = Readonly<{
   onSettled: (() => void) | undefined;
 }>;
 
+interface PendingSidebarSettleRef {
+  current: PendingSidebarSettle | null;
+}
+
+function stopPendingSidebarSettle(pendingSettle: PendingSidebarSettleRef): PendingSidebarSettle | null {
+  const settle = pendingSettle.current;
+  pendingSettle.current = null;
+  settle?.animation.stop();
+  return settle;
+}
+
 function settleSidebarDismissal(
   options: Readonly<{
     offset: MotionValue<number>;
     target: number;
     reducedMotion: boolean | null;
-    pendingSettle: { current: PendingSidebarSettle | null };
+    pendingSettle: PendingSidebarSettleRef;
     onSettled?: (() => void) | undefined;
   }>,
 ): void {

@@ -449,24 +449,24 @@
 @keyframes sidebar-slide-in {
   from {
     opacity: 0;
-    transform: translateX(100%);
+    translate: 100% 0;
   }
 
   to {
     opacity: 1;
-    transform: translateX(0);
+    translate: 0 0;
   }
 }
 
 @keyframes sidebar-slide-out {
   from {
     opacity: 1;
-    transform: translateX(0);
+    translate: 0 0;
   }
 
   to {
     opacity: 0;
-    transform: translateX(100%);
+    translate: 100% 0;
   }
 }
 
@@ -635,7 +635,7 @@
 }
 
 .app-sidebar-panel {
-  will-change: opacity, transform;
+  will-change: opacity, transform, translate;
 }
 
 .app-sidebar-panel-overlay {
