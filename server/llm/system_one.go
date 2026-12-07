@@ -69,6 +69,7 @@ func RequestDecision(ctx context.Context, definition config.ProviderConnection, 
 		req.Header.Set("Authorization", auth.Header)
 	}
 	client := NewProviderHTTPClient(endpoint, 0)
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	if dispatch != nil {
 		if err := dispatch(body); err != nil {
 			return DecisionResult{}, err
@@ -84,6 +85,9 @@ func RequestDecision(ctx context.Context, definition config.ProviderConnection, 
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		code := UnifiedErrorCodeUnknown
+		if resp.StatusCode >= 300 && resp.StatusCode < 400 || resp.StatusCode == http.StatusUnsupportedMediaType || resp.StatusCode == http.StatusUnprocessableEntity {
+			code = UnifiedErrorCodeProviderContract
+		}
 		switch resp.StatusCode {
 		case http.StatusRequestEntityTooLarge:
 			code = UnifiedErrorCodeContextLengthOverflow
@@ -110,14 +114,14 @@ func RequestDecision(ctx context.Context, definition config.ProviderConnection, 
 	result := DecisionResult{ServedModel: wire.Model}
 	if len(wire.Usage) > 0 {
 		var usage *Usage
-		if err := json.Unmarshal(wire.Usage, &usage); err != nil || usage != nil && (usage.InputTokens == nil || *usage.InputTokens < 0 || usage.OutputTokens == nil || *usage.OutputTokens < 0 || usage.CachedInputTokens != nil && *usage.CachedInputTokens < 0) {
+		if err := json.Unmarshal(wire.Usage, &usage); err != nil || usage != nil && (usage.InputTokens != nil && *usage.InputTokens < 0 || usage.OutputTokens != nil && *usage.OutputTokens < 0 || usage.CachedInputTokens != nil && *usage.CachedInputTokens < 0) {
 			return DecisionResult{}, fmt.Errorf("%w: invalid System One usage", ErrInvalidRequest)
 		}
 		result.Usage = usage
 		if usage != nil {
 			result.RawUsage = &wire.Usage
 		}
-		if usage != nil && usageObserver != nil {
+		if usage != nil && usageObserver != nil && (usage.InputTokens != nil || usage.OutputTokens != nil || usage.CachedInputTokens != nil) {
 			pricedModel := model
 			if result.ServedModel != nil {
 				pricedModel = *result.ServedModel

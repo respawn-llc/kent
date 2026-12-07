@@ -762,6 +762,16 @@ func noticeRoleAndText(row *transcriptpb.NoticeRow, visibility transcriptpb.Entr
 		}
 		return role, reasoningOmissionText
 	}
+	switch row.Reason {
+	case transcriptpb.NoticeReason_NOTICE_REASON_DECISION_AUTHENTICATION:
+		return StyleRoleWarning, fmt.Sprintf("Check the definition and credentials for Decision connection %s. Compaction kept the previous selection.", row.GetDecisionConnectionId())
+	case transcriptpb.NoticeReason_NOTICE_REASON_DECISION_FALLBACK:
+		return StyleRoleWarning, fmt.Sprintf("Decision connection %s failed. Trying Nano.", row.GetDecisionConnectionId())
+	case transcriptpb.NoticeReason_NOTICE_REASON_DECISION_SELECTION_FAILURE:
+		return StyleRoleWarning, "Compaction kept the previous selection after Decision inference failed."
+	case transcriptpb.NoticeReason_NOTICE_REASON_DECISION_FIT_FAILURE:
+		return StyleRoleWarning, "Compaction could not estimate space for selected user messages."
+	}
 	if row.Reason == transcriptpb.NoticeReason_NOTICE_REASON_CONNECTION_FALLBACK {
 		if !isError {
 			role = StyleRoleWarning

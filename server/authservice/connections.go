@@ -67,6 +67,22 @@ func (r *ConnectionResolver) apiKey(id config.ConnectionID, name string) (string
 	return value, nil
 }
 
+func (r *ConnectionResolver) ResolveDecision(ctx context.Context, id config.ConnectionID) (config.ProviderConnection, *llm.DispatchAuth, error) {
+	app, err := r.loadGlobal(config.LoadOptions{ConfigRoot: r.root})
+	if err != nil {
+		return config.ProviderConnection{}, nil, err
+	}
+	def, err := app.Settings.ConnectionDefinition(id)
+	if err != nil {
+		return def, nil, &llm.AuthError{ConnectionID: &id, Err: err}
+	}
+	if def.Protocol != config.ConnectionSystemOne {
+		return def, nil, &llm.AuthError{ConnectionID: &id, Err: &config.ConnectionReferenceError{Connection: &id}}
+	}
+	auth, err := r.ResolveDefinitionAuth(ctx, id, def)
+	return def, auth, err
+}
+
 type connectionSnapshot struct {
 	connection ResolvedConnection
 	settings   config.Settings

@@ -396,6 +396,7 @@ type LocalEntryRecord struct {
 	AfterToolCallID        *string                                  `json:"after_tool_call_id,omitempty"`
 	ToolOutputRepair       *transcript.ToolOutputRepairNotice       `json:"tool_output_repair,omitempty"`
 	ProviderModelMismatch  *transcript.ProviderModelMismatchNotice  `json:"provider_model_mismatch,omitempty"`
+	Decision               *transcript.DecisionNotice               `json:"decision,omitempty"`
 	ReasoningOmission      *transcript.ReasoningOmissionNotice      `json:"reasoning_omission,omitempty"`
 	ConnectionFallback     *config.ConnectionReplacement            `json:"connection_fallback,omitempty"`
 	ConnectionsUnavailable *transcript.ConnectionsUnavailableNotice `json:"connections_unavailable,omitempty"`
@@ -518,6 +519,15 @@ func (CacheResponseObservationRecord) eventKind() EventKind {
 }
 
 func (r CacheResponseObservationRecord) validate() error {
+	decision := r.Purpose != nil && *r.Purpose == modelcontract.ProviderOperationPurposeCompactionDecision
+	if decision != (r.ConnectionID != nil) || decision && r.CacheKey != nil {
+		return errors.New("Decision observation requires an unkeyed serving Connection")
+	}
+	if r.ConnectionID != nil {
+		if _, err := config.ParseConnectionID(string(*r.ConnectionID)); err != nil {
+			return err
+		}
+	}
 	hasProviderIdentity := r.OperationID != nil || r.SessionID != nil || r.Purpose != nil || r.ObservedAt != nil
 	if r.ProviderUsage == nil {
 		if hasProviderIdentity {
@@ -581,7 +591,7 @@ func (r CacheRequestObservationRecord) validate() error {
 		if _, err := runtimeids.ParseCanonicalUUIDv4(*r.OperationID, "provider operation ID"); err != nil {
 			return err
 		}
-		if r.Purpose == nil || *r.Purpose != modelcontract.ProviderOperationPurposeCompaction || r.ConnectionID == nil || r.CacheKey != nil || r.Scope != nil {
+		if r.Purpose == nil || *r.Purpose != modelcontract.ProviderOperationPurposeCompactionDecision || r.ConnectionID == nil || r.CacheKey != nil || r.Scope != nil {
 			return errors.New("invalid Decision dispatch identity")
 		}
 		if _, err := config.ParseConnectionID(string(*r.ConnectionID)); err != nil {
@@ -641,7 +651,7 @@ func (r LocalEntryRecord) validate() error {
 	if strings.TrimSpace(r.Role) == "" {
 		return fmt.Errorf("role is required")
 	}
-	if r.Text == nil && r.ToolOutputRepair == nil && r.ProviderModelMismatch == nil && r.ReasoningOmission == nil && r.ConnectionFallback == nil && r.ConnectionsUnavailable == nil {
+	if r.Text == nil && r.ToolOutputRepair == nil && r.ProviderModelMismatch == nil && r.Decision == nil && r.ReasoningOmission == nil && r.ConnectionFallback == nil && r.ConnectionsUnavailable == nil {
 		return fmt.Errorf("text or typed notice facts are required")
 	}
 	if r.Text != nil && strings.TrimSpace(*r.Text) == "" {
@@ -652,6 +662,9 @@ func (r LocalEntryRecord) validate() error {
 	}
 	if r.ProviderModelMismatch != nil && !r.ProviderModelMismatch.Valid() {
 		return fmt.Errorf("provider-model mismatch facts are invalid")
+	}
+	if r.Decision != nil && !r.Decision.Valid() {
+		return errors.New("invalid compaction Decision notice")
 	}
 	if r.ReasoningOmission != nil && !r.ReasoningOmission.Valid() {
 		return fmt.Errorf("reasoning omission facts are invalid")

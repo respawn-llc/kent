@@ -47,6 +47,7 @@ type ChatEntry struct {
 	CacheWarning           *transcript.CacheWarning
 	ToolOutputRepair       *transcript.ToolOutputRepairNotice
 	ProviderModelMismatch  *transcript.ProviderModelMismatchNotice
+	Decision               *transcript.DecisionNotice
 	ReasoningOmission      *transcript.ReasoningOmissionNotice
 	ConnectionFallback     *config.ConnectionReplacement
 	ConnectionsUnavailable *transcript.ConnectionsUnavailableNotice
@@ -564,7 +565,7 @@ func cloneTranscriptStreamID(streamID *uuid.UUID) *uuid.UUID {
 }
 
 func (s *chatStore) countLocalEntry(entry ChatEntry) {
-	if strings.TrimSpace(entry.Text) == "" && entry.CacheWarning == nil && entry.ToolOutputRepair == nil && entry.ProviderModelMismatch == nil && entry.ReasoningOmission == nil && entry.ConnectionFallback == nil && entry.ConnectionsUnavailable == nil && entry.ReviewerFeedback == nil && entry.ReviewerError == nil {
+	if strings.TrimSpace(entry.Text) == "" && entry.CacheWarning == nil && entry.ToolOutputRepair == nil && entry.ProviderModelMismatch == nil && entry.Decision == nil && entry.ReasoningOmission == nil && entry.ConnectionFallback == nil && entry.ConnectionsUnavailable == nil && entry.ReviewerFeedback == nil && entry.ReviewerError == nil {
 		return
 	}
 	s.mu.Lock()

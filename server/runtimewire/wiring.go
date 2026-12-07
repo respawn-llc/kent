@@ -245,20 +245,14 @@ func NewRuntimeWiringWithBackground(
 	if decisionTarget != nil {
 		usageObserver := opts.RecordUsage.bind(factoryContext, decisionTarget.ID)
 		decision = &runtime.CompactionDecision{Target: *decisionTarget, Request: func(ctx context.Context, batch llm.DecisionBatch, dispatch func([]byte) error) (llm.DecisionResult, error) {
-			auth, err := resolver.ResolveDefinitionAuth(ctx, decisionTarget.ID, decisionTarget.Definition)
+			def, auth, err := resolver.ResolveDecision(ctx, decisionTarget.ID)
 			if err != nil {
 				return llm.DecisionResult{}, err
 			}
-			return llm.RequestDecision(ctx, decisionTarget.Definition, decisionTarget.Model, auth, batch, dispatch, usageObserver)
+			return llm.RequestDecision(ctx, def, decisionTarget.Model, auth, batch, dispatch, usageObserver)
 		}}
 		if decisionTarget.NanoFallback && active.Nano != nil && opts.AdmitNano != nil {
-			decision.Nano = func(ctx context.Context, prepare llm.NanoPrepareRequest) (llm.Response, error) {
-				invoke, err := opts.AdmitNano()
-				if err != nil {
-					return llm.Response{}, err
-				}
-				return invoke(ctx, active, prepare)
-			}
+			decision.Nano = llm.BindNanoDecision(active, opts.AdmitNano)
 		}
 	}
 	eng, err = runtime.New(store, eventLog, preparedConnection.Client, toolRegistry, runtime.Config{

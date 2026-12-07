@@ -15,7 +15,7 @@ func TestSystemOneRejectsIncompleteAnswersAfterRecordingUsage(t *testing.T) {
 		if _, present := r.Header["Authorization"]; present {
 			t.Error("unexpected authorization")
 		}
-		_, _ = w.Write([]byte(`{"usage":{"input_tokens":9,"output_tokens":0},"answers":{"unexpected":{"type":"noul","noul":0.8}}}`))
+		_, _ = w.Write([]byte(`{"usage":{"input_tokens":9},"answers":{"unexpected":{"type":"noul","noul":0.8}}}`))
 	}))
 	defer server.Close()
 	observations := 0

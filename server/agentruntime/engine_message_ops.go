@@ -354,7 +354,7 @@ func normalizeStoredLocalEntry(entry storedLocalEntry) (storedLocalEntry, error)
 	if entry.Role == "" {
 		return storedLocalEntry{}, errors.New("role is required")
 	}
-	if entry.Text == "" && entry.ToolOutputRepair == nil && entry.ProviderModelMismatch == nil && entry.ReasoningOmission == nil && entry.ConnectionFallback == nil && entry.ConnectionsUnavailable == nil {
+	if entry.Text == "" && entry.ToolOutputRepair == nil && entry.ProviderModelMismatch == nil && entry.Decision == nil && entry.ReasoningOmission == nil && entry.ConnectionFallback == nil && entry.ConnectionsUnavailable == nil {
 		return storedLocalEntry{}, errors.New("text or typed notice facts are required")
 	}
 	if entry.ToolOutputRepair != nil && !entry.ToolOutputRepair.Valid() {
@@ -391,6 +391,7 @@ func localEntryChatEntry(entry storedLocalEntry) *ChatEntry {
 		NoticeID:               noticeID,
 		ToolOutputRepair:       textutil.Pointer(entry.ToolOutputRepair),
 		ProviderModelMismatch:  textutil.Pointer(entry.ProviderModelMismatch),
+		Decision:               textutil.Pointer(entry.Decision),
 		ReasoningOmission:      textutil.Pointer(entry.ReasoningOmission),
 		ConnectionFallback:     textutil.Pointer(entry.ConnectionFallback),
 		ConnectionsUnavailable: textutil.Pointer(entry.ConnectionsUnavailable),

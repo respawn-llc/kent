@@ -1,9 +1,11 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
+	"sort"
 	"strconv"
 
 	"core/prompts"
@@ -15,16 +17,37 @@ func (out *compactionOutput) fitSelectedMessages(estimator llm.TokenEstimator, r
 	if err != nil {
 		return err
 	}
-	out.selectedMessages = slices.Clone(out.selectedMessages)
-	for len(out.selectedMessages) > 0 && overhead+out.estimateTokens(estimator) > budget {
-		largest, size := 0, estimator.EstimateText(out.selectedMessages[0])
-		for i, text := range out.selectedMessages[1:] {
-			if tokens := estimator.EstimateText(text); tokens > size {
-				largest, size = i+1, tokens
+	messages := out.selectedMessages
+	out.selectedMessages = nil
+	available := budget - overhead - out.estimateTokens(estimator)
+	fits := func(messages []string) bool {
+		return len(messages) == 0 || llm.EstimateItemsTokens(estimator, llm.ItemsFromMessages([]llm.Message{selectedUserReminder(messages)})) <= available
+	}
+	if fits(messages) {
+		out.selectedMessages = messages
+		return nil
+	}
+	type ranked struct{ index, size int }
+	order := make([]ranked, len(messages))
+	for i, text := range messages {
+		order[i] = ranked{i, estimator.EstimateText(text)}
+	}
+	slices.SortStableFunc(order, func(a, b ranked) int { return cmp.Compare(b.size, a.size) })
+	ranks := make([]int, len(order))
+	for rank, v := range order {
+		ranks[v.index] = rank
+	}
+	survivors := func(drop int) []string {
+		kept := make([]string, 0, len(messages)-drop)
+		for i, text := range messages {
+			if ranks[i] >= drop {
+				kept = append(kept, text)
 			}
 		}
-		out.selectedMessages = slices.Delete(out.selectedMessages, largest, largest+1)
+		return kept
 	}
+	drop := sort.Search(len(messages), func(n int) bool { return fits(survivors(n)) })
+	out.selectedMessages = survivors(drop)
 	return nil
 }
 

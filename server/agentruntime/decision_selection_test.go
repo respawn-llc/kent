@@ -61,14 +61,71 @@ func TestCompactionSelectionUsesInclusiveCutoff(t *testing.T) {
 }
 
 func TestSelectedMessagesFitReplacement(t *testing.T) {
-	est := llm.DefaultTokenEstimator{}
-	out := compactionOutput{summary: llm.ItemsFromMessages([]llm.Message{{Role: llm.RoleDeveloper, Content: textutil.Value("summary")}}), selectedMessages: []string{"first", strings.Repeat("large ", 1000), "third"}}
-	request := llm.Request{SystemPrompt: "instructions", Items: llm.ItemsFromMessages([]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("next input")}})}
-	if err := out.fitSelectedMessages(est, request, 200); err != nil {
+	d := testCompactionDecision()
+	setDecisionTestTarget(d)
+	round := 0
+	var batches [][]string
+	d.Request = func(_ context.Context, b llm.DecisionBatch, _ func([]byte) error) (llm.DecisionResult, error) {
+		round++
+		values := make(map[string]float64, len(b.State))
+		var batch []string
+		for _, q := range b.State {
+			batch = append(batch, q.Text)
+			if round == 1 {
+				values[q.Name] = 1
+			} else {
+				values[q.Name] = 0
+			}
+		}
+		batches = append(batches, batch)
+		return llm.DecisionResult{Answers: values}, nil
+	}
+	engine := mustNewExecTestEngine(t, mustCreateFileTestSession(t), &fakeCompactionClient{compactionResponses: []llm.CompactionResponse{remoteCompactionReplacement(100, 1, 16000), remoteCompactionReplacement(100, 1, 16000)}}, Config{Decision: d, Model: "gpt-6-sol", CompactionMode: "native", ContextWindowTokens: 16000, MaxTokens: 128})
+	large := strings.Repeat("large ", 15000)
+	run := func(messages []string) []string {
+		t.Helper()
+		for _, text := range messages {
+			if err := engine.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value(text)}})); err != nil {
+				t.Fatal(err)
+			}
+		}
+		completeManualEligibilityAgentStep(t, engine)
+		scheduleManualCompactionAndWait(t, engine)
+		return engine.generationContextSnapshot().(pendingGenerationContext).replacement.Output.selectedMessages
+	}
+	input := []string{"first", large, "third"}
+	if got := run(input); !slices.Equal(got, []string{"first", "third"}) {
+		t.Fatalf("saved %d messages; expected only the two fitting instructions", len(got))
+	}
+	buildActiveTurnRequestForTest(t, engine, nil, true)
+	if got := run([]string{"fourth"}); len(got) != 0 {
+		t.Fatalf("empty selection saved %d messages", len(got))
+	}
+	if len(batches) != 2 || !slices.Equal(batches[0], input) || !slices.Equal(batches[1], []string{"first", "third", "fourth"}) {
+		t.Fatal("next compaction did not use only saved survivors and new input")
+	}
+}
+
+func TestDisabledCompactionDecisionSkipsBypass(t *testing.T) {
+	model := "jev-latest"
+	settings := config.Settings{Decision: config.DecisionSettings{Model: &model, Connection: config.SingleConnection("decision"), Enabled: false}}
+	target, err := llm.ResolveDecisionTarget(config.App{Settings: settings})
+	if err != nil || target != nil {
+		t.Fatalf("disabled target = %+v, %v", target, err)
+	}
+	engine := mustNewExecTestEngine(t, mustCreateFileTestSession(t), &fakeCompactionClient{responses: []llm.Response{finalOutputItemResponse("summary")}}, Config{Model: "gpt-6-sol", CompactionMode: "local"})
+	if err := engine.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("first")}, {Role: llm.RoleUser, Content: textutil.Value("second")}})); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(out.selectedMessages, []string{"first", "third"}) {
-		t.Fatalf("survivors=%q", out.selectedMessages)
+	completeManualEligibilityAgentStep(t, engine)
+	scheduleManualCompactionAndWait(t, engine)
+	if len(engine.generationContextSnapshot().(pendingGenerationContext).replacement.Output.selectedMessages) != 0 {
+		t.Fatal("disabled selection carried instructions")
+	}
+	for _, r := range TranscriptCommittedRowFactsFromSnapshot(mustEngineNewestSegmentPage(t, engine).Snapshot) {
+		if r.Notice != nil && r.Notice.Decision != nil {
+			t.Fatal("disabled selection emitted a warning")
+		}
 	}
 }
 
@@ -82,17 +139,19 @@ func TestDecisionRetriesThenUsesConfiguredNano(t *testing.T) {
 		return llm.DecisionResult{}, errors.New("fixture transport")
 	}
 	nano := 0
-	d.Nano = func(_ context.Context, prepare llm.NanoPrepareRequest) (llm.Response, error) {
-		nano++
-		req, err := prepare(llm.NanoTarget{Settings: config.Settings{Model: "local-nano", Connection: config.SingleConnection("nano")}})
-		if err != nil {
-			return llm.Response{}, err
-		}
-		if req.StructuredOutput == nil || req.ObserveAttempt == nil {
-			t.Fatal("expected observed structured fallback")
-		}
-		return llm.Response{Assistant: llm.Message{Content: textutil.Value(`{"m1":0,"m2":1,"m3":0.8}`)}}, nil
-	}
+	d.Nano = llm.BindNanoDecision(config.Settings{}, func() (llm.NanoInvocation, error) {
+		return func(_ context.Context, _ config.Settings, prepare llm.NanoPrepareRequest) (llm.Response, error) {
+			nano++
+			req, err := prepare(llm.NanoTarget{Settings: config.Settings{Model: "local-nano", Connection: config.SingleConnection("nano")}})
+			if err != nil {
+				return llm.Response{}, err
+			}
+			if req.StructuredOutput == nil || req.ObserveAttempt == nil {
+				t.Fatal("expected observed structured fallback")
+			}
+			return llm.Response{Assistant: llm.Message{Content: textutil.Value(`{"m1":0,"m2":1,"m3":0.8}`)}}, nil
+		}, nil
+	})
 	eng := mustNewExecTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, Config{Decision: d})
 	step := runtimeTestStepID("decision")
 	done := setTestActiveStep(eng, step)
@@ -135,5 +194,4 @@ func TestCompactionDecisionSplitsOverflow(t *testing.T) {
 func setDecisionTestTarget(d *CompactionDecision) {
 	d.Target.ID = "decider"
 	d.Target.Model = "local"
-	d.Target.Definition.Protocol = config.ConnectionSystemOne
 }

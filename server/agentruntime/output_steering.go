@@ -184,7 +184,7 @@ type steeringCacheWarning struct {
 
 type steeringProviderObservation struct {
 	records    []session.EventRecordPayload
-	response   persistedCacheResponseObserved
+	response   *persistedCacheResponseObserved
 	warning    transcript.CacheWarning
 	hasWarning bool
 	visibility transcript.EntryVisibility
@@ -534,17 +534,21 @@ func steerProviderObservationIntent(
 	if warning != nil {
 		copyWarning = *warning
 	}
-	return steeringIntent{
-		priority: steeringPriorityRuntimeEvent,
-		items: []steeringItem{{providerObservation: &steeringProviderObservation{
-			records:    copyRecords,
-			response:   response,
-			warning:    copyWarning,
-			hasWarning: warning != nil,
-			visibility: normalizeRuntimeEntryVisibility(visibility),
-			emit:       emit,
-		}}},
+	observation := steeringProviderObservation{
+		records:    copyRecords,
+		warning:    copyWarning,
+		hasWarning: warning != nil,
+		visibility: normalizeRuntimeEntryVisibility(visibility),
+		emit:       emit,
 	}
+	if response.CacheKey != "" {
+		observation.response = &response
+	}
+	return providerObservationIntent(observation)
+}
+
+func providerObservationIntent(observation steeringProviderObservation) steeringIntent {
+	return steeringIntent{priority: steeringPriorityRuntimeEvent, items: []steeringItem{{providerObservation: &observation}}}
 }
 
 type steeringProvenance struct {
@@ -1114,7 +1118,9 @@ func (e *Engine) applySteeringItem(provenance steeringProvenance, item steeringI
 		if !receipt.Committed {
 			return appendErr
 		}
-		e.modelRequests().RequestCache().RecordResponse(observation.response)
+		if observation.response != nil {
+			e.modelRequests().RequestCache().RecordResponse(*observation.response)
+		}
 		if observation.hasWarning {
 			warning := observation.warning
 			visibility := normalizeRuntimeEntryVisibility(observation.visibility)

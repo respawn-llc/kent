@@ -10,12 +10,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"github.com/google/uuid"
 	"time"
 )
 
 type CompactionDecision struct {
-	Nano    func(context.Context, llm.NanoPrepareRequest) (llm.Response, error)
+	Nano    llm.NanoDecision
 	Target  llm.DecisionTarget
 	Request func(context.Context, llm.DecisionBatch, func([]byte) error) (llm.DecisionResult, error)
 }
@@ -45,28 +46,30 @@ func (o decisionObservation) dispatch(body []byte) error {
 		Connection config.ConnectionID
 		Model      string
 		Purpose    modelcontract.ProviderOperationPurpose
-	}{o.connection, o.model, modelcontract.ProviderOperationPurposeCompaction})
+	}{o.connection, o.model, modelcontract.ProviderOperationPurposeCompactionDecision})
 	if err != nil {
 		return err
 	}
 	prefix := extendPromptCacheDigest(make([]byte, sha256.Size), metadata)
-	record := session.CacheRequestObservationRecord{DigestVersion: session.CacheDigestV1, ChunkCount: 2, TerminalHash: hex.EncodeToString(extendPromptCacheDigest(prefix, body)), MetadataHash: textutil.Value(hex.EncodeToString(prefix)), OperationID: &o.operation, ConnectionID: &o.connection, Purpose: textutil.Value(modelcontract.ProviderOperationPurposeCompaction)}
+	record := session.CacheRequestObservationRecord{DigestVersion: session.CacheDigestV1, ChunkCount: 2, TerminalHash: hex.EncodeToString(extendPromptCacheDigest(prefix, body)), MetadataHash: textutil.Value(hex.EncodeToString(prefix)), OperationID: &o.operation, ConnectionID: &o.connection, Purpose: textutil.Value(modelcontract.ProviderOperationPurposeCompactionDecision)}
 	_, _, err = o.engine.eventLog.AppendRecord(&o.step, record)
-	return err
+	return observationFailure(err)
+}
+
+func observationFailure(err error) error {
+	if err == nil {
+		return nil
+	}
+	return errors.Join(llm.ErrProviderObservation, err)
 }
 
 func (o decisionObservation) response(evidence modelcontract.ProviderUsageEvidence, usage *llm.Usage) error {
-	r := persistedCacheResponseObserved{OperationID: &o.operation, SessionID: textutil.Value(o.engine.SessionID()), Purpose: textutil.Value(modelcontract.ProviderOperationPurposeCompaction), ObservedAt: textutil.Value(time.Now().UTC()), ProviderUsage: &evidence}
+	record := session.CacheResponseObservationRecord{ConnectionID: &o.connection, OperationID: &o.operation, SessionID: textutil.Value(o.engine.SessionID()), Purpose: textutil.Value(modelcontract.ProviderOperationPurposeCompactionDecision), ObservedAt: textutil.Value(time.Now().UTC()), ProviderUsage: &evidence}
 	if usage != nil {
-		r.CachedInputTokens = usage.CachedInputTokens
+		record.CachedInputTokens = usage.CachedInputTokens
 	}
-	record, err := sessionCacheResponseRecordFromRuntime(r)
-	if err != nil {
-		return err
-	}
-	record.ConnectionID = &o.connection
-	_, err = o.engine.steerWithCommitReceipt(o.step, steerProviderObservationIntent([]session.EventRecordPayload{record}, r, nil, cacheWarningEntryVisibility(o.engine.cfg.CacheWarningMode), true))
-	return err
+	_, err := o.engine.steerWithCommitReceipt(o.step, providerObservationIntent(steeringProviderObservation{records: []session.EventRecordPayload{record}}))
+	return observationFailure(err)
 }
 
 func (e *Engine) nativeDecision(ctx context.Context, step string, batch llm.DecisionBatch) (llm.DecisionResult, error) {
@@ -76,6 +79,6 @@ func (e *Engine) nativeDecision(ctx context.Context, step string, batch llm.Deci
 	if err != nil {
 		return llm.DecisionResult{}, err
 	}
-	err = observation.response(modelcontract.ProviderUsageEvidence{ProviderID: textutil.Value(string(d.Target.Definition.Protocol)), RequestedModel: d.Target.Model, ServedModel: result.ServedModel, Usage: result.RawUsage}, result.Usage)
+	err = observation.response(modelcontract.ProviderUsageEvidence{ProviderID: textutil.Value(string(config.ConnectionSystemOne)), RequestedModel: d.Target.Model, ServedModel: result.ServedModel, Usage: result.RawUsage}, result.Usage)
 	return result, err
 }

@@ -692,7 +692,11 @@ func (e *Engine) compactNowWithAcceptance(
 		if ctx.Err() != nil {
 			return compactionResult{}, session.CommitReceipt{}, ctx.Err()
 		}
-		e.decisionWarning(stepID, "Compaction could not select user instructions; carrying forward the previous selection.")
+		reason := transcript.DecisionSelectionFailure
+		if llm.IsAuthenticationError(err) {
+			reason = transcript.DecisionAuthentication
+		}
+		e.decisionWarning(stepID, reason)
 		output.selectedMessages = e.transcriptRuntimeState().chatProjection().selectedCompactionMessages()
 		slog.WarnContext(ctx, "compaction Decision selection failed", "cause_type", fmt.Sprintf("%T", err))
 	}
@@ -704,12 +708,18 @@ func (e *Engine) compactNowWithAcceptance(
 		}
 	}
 	if len(output.selectedMessages) > 0 {
-		request, err := e.buildContextFreeRequestWithoutPromptRefresh(ctx, true)
+		locked, err := e.ensureLocked()
+		var request llm.Request
+		if err == nil {
+			request, err = e.generationRequestShape(ctx, locked, true, false)
+		}
 		if err == nil {
 			meta, _ := splitMetaContextItems(input)
 			collector := newMetaContextCollector(nil)
 			collector.addMessages(meta)
-			request.Items = append(llm.ItemsFromMessages(collector.result().Projection().Messages()), preview...)
+			projection := collector.result().Projection()
+			known := append(continuationPrefix(session.CompactionEngine(result.engine), projection), projection.Environment...)
+			request.Items = append(llm.ItemsFromMessages(known), preview...)
 			err = output.fitSelectedMessages(e.connectionSnapshot().estimator, request, planner.contextWindowTokens(planningSnapshot)-planner.reservedOutputTokens(planningSnapshot))
 		}
 		if err != nil {
@@ -717,7 +727,7 @@ func (e *Engine) compactNowWithAcceptance(
 				return compactionResult{}, session.CommitReceipt{}, ctx.Err()
 			}
 			output.selectedMessages = nil
-			e.decisionWarning(stepID, "Compaction could not estimate space for the selected user instructions.")
+			e.decisionWarning(stepID, transcript.DecisionFitFailure)
 			slog.WarnContext(ctx, "estimate compaction Decision carryover", "error", err)
 		}
 	}
@@ -812,7 +822,7 @@ func (e *Engine) handoffRuntimeState() *handoffRuntimeState {
 	return e.handoffState
 }
 
-func (e *Engine) applyPendingHandoffIfNeeded(ctx context.Context, stepID string) (bool, error) {
+func (e *Engine) applyPendingHandoffIfNeeded(ctx context.Context, stepID string, preview ...llm.ResponseItem) (bool, error) {
 	req := e.handoffRuntimeState().RequestSnapshot()
 	if req == nil {
 		return false, nil
@@ -821,7 +831,7 @@ func (e *Engine) applyPendingHandoffIfNeeded(ctx context.Context, stepID string)
 	if err != nil {
 		return false, err
 	}
-	if _, receipt, err := e.compactNow(ctx, stepID, compactionModeHandoff, instructions); err != nil {
+	if _, receipt, err := e.compactNowWithAcceptance(ctx, stepID, ActiveKindCompaction, compactionModeHandoff, instructions, nil, modelRequestRetriesAllowed, preview...); err != nil {
 		if receipt.Committed {
 			e.handoffRuntimeState().ClearRequest()
 		}

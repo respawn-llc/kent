@@ -73,14 +73,18 @@ func (output compactionOutput) continuationMessages() []llm.Message {
 	return messages
 }
 
-func prepareGenerationContext(engine session.CompactionEngine, meta metaContextProjection, runningShells []llm.Message) (session.GenerationContextRecord, error) {
+func continuationPrefix(engine session.CompactionEngine, meta metaContextProjection) []llm.Message {
 	var before []llm.Message
 	if engine == session.CompactionEngineRemote {
 		before = append(before, llm.Message{
 			Role: llm.RoleDeveloper, Content: textutil.Value(prompts.CompactionContinuationReminder),
 		})
 	}
-	before = append(before, meta.StablePrefix...)
+	return append(before, meta.StablePrefix...)
+}
+
+func prepareGenerationContext(engine session.CompactionEngine, meta metaContextProjection, runningShells []llm.Message) (session.GenerationContextRecord, error) {
+	before := continuationPrefix(engine, meta)
 	after := append(runningShells, meta.Environment...)
 	record := session.GenerationContextRecord{}
 	for _, segment := range []struct {

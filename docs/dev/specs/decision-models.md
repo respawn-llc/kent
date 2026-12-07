@@ -6,6 +6,8 @@ Each use of Decision Models must have its own `[decision.features.<feature>]` ta
 
 A workspace may enable a Decision feature for a team. For members who have no Decision Model configured, Kent must load the workspace and treat the feature as disabled.
 
+If the named Decision Connection is missing, chat and Connection management must stay available. When a feature needs inference, Kent must identify the Connection authentication problem and apply the feature’s fallback and failure rules.
+
 The `system_one` Connection type must use the same protocol for local oMLX and compatible hosted endpoints. Kent must support named yes-probability questions through this protocol. The operator must be able to choose an installed native Decision Model on oMLX without a cloud account. Each question must identify its answer within the batch. Kent must reject an incomplete or invalid batch response.
 
 The built-in Decision Model catalog must describe Jev and OpenAI GPT-6 Luna with their respective protocols and context windows. A catalog entry must not enable an unsupported protocol. An explicit context window must override the catalog value. An unknown model must require an explicit window.

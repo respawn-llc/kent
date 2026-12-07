@@ -107,6 +107,7 @@ type TranscriptNoticeRowFact struct {
 	Compaction             *TranscriptCompactionNoticeFact
 	ToolOutputRepair       *transcript.ToolOutputRepairNotice
 	ProviderModelMismatch  *transcript.ProviderModelMismatchNotice
+	Decision               *transcript.DecisionNotice
 	ReasoningOmission      *transcript.ReasoningOmissionNotice
 	ConnectionFallback     *config.ConnectionReplacement
 	ConnectionsUnavailable *transcript.ConnectionsUnavailableNotice
@@ -700,6 +701,12 @@ func transcriptToolEntryHasRecoverableText(entry ChatEntry) bool {
 }
 
 func transcriptNoticeEntryIntegrity(entry ChatEntry) transcript.RowIntegrity {
+	if entry.Decision != nil {
+		if entry.Decision.Valid() {
+			return transcript.RowIntegrityValid
+		}
+		return transcript.RowIntegrityUnrecoverableMalformed
+	}
 	if entry.ConnectionsUnavailable != nil {
 		if entry.ConnectionsUnavailable.Valid() {
 			return transcript.RowIntegrityValid
@@ -837,6 +844,9 @@ func firstNonBlankTranscriptValue(values ...string) string {
 }
 
 func localEntryNoticeFact(entry ChatEntry) TranscriptCommittedRowFact {
+	if d := entry.Decision; d != nil {
+		return TranscriptCommittedRowFact{Kind: TranscriptCommittedRowFactNotice, Visibility: entry.Visibility, Notice: &TranscriptNoticeRowFact{Reason: d.Reason, Severity: transcript.NoticeSeverityWarning, Decision: d}}
+	}
 	if entry.ConnectionsUnavailable != nil {
 		return TranscriptCommittedRowFact{
 			Kind: TranscriptCommittedRowFactNotice, Visibility: entry.Visibility,
@@ -882,6 +892,7 @@ func localEntryNoticeFact(entry ChatEntry) TranscriptCommittedRowFact {
 			Notice: &TranscriptNoticeRowFact{
 				Reason:            transcript.NoticeReasonReasoningOmission,
 				Severity:          transcript.NoticeSeverityWarning,
+				Decision:          textutil.Pointer(entry.Decision),
 				ReasoningOmission: textutil.Pointer(entry.ReasoningOmission),
 			},
 		}

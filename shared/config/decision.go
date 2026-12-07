@@ -61,12 +61,8 @@ func validateDecision(state settingsState, sources map[string]Origin) error {
 	if err != nil {
 		return err
 	}
-	def, err := state.Settings.ConnectionDefinition(*id)
-	if err == nil && def.Protocol != ConnectionSystemOne {
-		err = fmt.Errorf("connection %q does not support Decision requests", *id)
-	}
-	if err != nil {
-		return configurationValidationError(err, sources, "decision.connection")
+	if def, present := state.Settings.Connections[*id]; present && def.Protocol != ConnectionSystemOne {
+		return configurationValidationError(fmt.Errorf("connection %q does not support Decision requests", *id), sources, "decision.connection")
 	}
 	return nil
 }
