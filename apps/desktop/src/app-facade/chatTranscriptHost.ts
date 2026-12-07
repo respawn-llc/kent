@@ -181,27 +181,22 @@ export function createChatTranscriptModel(
             yield* apply({ kind: "page-success", request: request.request, page: response.success });
           }
         } else {
-          let result: TranscriptWindowResult;
           if (request.kind === "opening") {
-            result = yield* apply({
+            yield* apply({
               kind: "opening-failure",
               permit: request.permit,
               error: response.failure.error,
             });
           } else {
-            result = yield* apply({
+            const result = yield* apply({
               kind: "page-failure",
               request: request.request,
               error: response.failure.error,
             });
+            if (request.request.kind === "latest" && response.failure.error instanceof ContractError) {
+              if (result.kind === "accepted") return yield* Effect.fail(response.failure);
+            }
           }
-          if (
-            result.kind === "accepted" &&
-            request.kind === "page-request" &&
-            request.request.kind === "latest" &&
-            response.failure.error instanceof ContractError
-          )
-            return yield* Effect.fail(response.failure);
         }
       }).pipe(Effect.catch((error) => handleFailure(get, error))),
     { concurrent: true },
