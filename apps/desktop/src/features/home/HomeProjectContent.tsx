@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { PictureInPicture, Plus } from "lucide-react";
 
@@ -17,6 +17,7 @@ import {
   writeLastProjectContentTab,
 } from "@/app-facade";
 import {
+  ControlTooltip,
   directionalBoundary,
   EmptyState,
   IconTooltipButton,
@@ -31,6 +32,7 @@ import { OverlappingCrossfade } from "./OverlappingCrossfade";
 import { ProjectTasksSurface } from "./ProjectTasksSurface";
 import { createProjectTasksViewMemory } from "./projectTasksViewMemory";
 import { useHomeProjectModel, useHomeSessionPages } from "./HomeProjectModel";
+import { SessionCatalogStatusIcon } from "./SessionCatalogStatusIcon";
 
 export function HomeProjectContent({
   projectID,
@@ -219,22 +221,31 @@ function SessionCatalogRow({
   const title = sessionDisplayTitle(session, (id) => t("home.subagentTitle", { id }));
   const pending = nativeChat.pendingSessionID === session.id;
   const target = { projectID, sessionID: session.id };
+  const statusDescriptionID = useId();
+  const statusLabel = t(`home.prototype.sessionStatus.${session.status}`);
+  const activate = (shiftKey: boolean) => {
+    if (nativeWindowsAvailable && shiftKey) {
+      if (pending) return;
+      nativeChat.open(target);
+      return;
+    }
+    onOpen({ ...target, catalogOrigin: { category } });
+  };
   return (
     <div className="group/session-catalog relative min-w-0">
-      <Item
-        className="absolute inset-0 h-full group-hover/session-catalog:bg-[var(--color-island-1)]"
-        aria-label={title}
-        onClick={(event) => {
-          if (nativeWindowsAvailable && event.shiftKey) {
-            if (pending) return;
-            nativeChat.open(target);
-            return;
-          }
-          onOpen({ ...target, catalogOrigin: { category } });
-        }}
-      />
+      <ControlTooltip className="absolute inset-0" label={statusLabel}>
+        <Item
+          className="h-full w-full group-hover/session-catalog:bg-[var(--color-island-1)]"
+          aria-describedby={statusDescriptionID}
+          aria-label={title}
+          onClick={(event) => {
+            activate(event.shiftKey);
+          }}
+        />
+      </ControlTooltip>
       <ItemContent className="pointer-events-none relative min-w-0 px-[var(--space-2)] py-[var(--space-3)]">
         <div className="flex min-w-0 items-center gap-[var(--space-2)]">
+          <SessionCatalogStatusIcon status={session.status} />
           <ItemTitle className="min-w-0 flex-1">
             <strong className="min-w-0 flex-1 truncate">{title}</strong>
           </ItemTitle>
@@ -261,6 +272,9 @@ function SessionCatalogRow({
         )}
         <span className="text-xs text-[var(--color-muted)]">{formatRelativeTime(session.updatedAt)}</span>
       </ItemContent>
+      <span className="sr-only" id={statusDescriptionID}>
+        {statusLabel}
+      </span>
     </div>
   );
 }
