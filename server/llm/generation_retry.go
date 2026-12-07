@@ -28,7 +28,6 @@ type GenerationAttempt func(context.Context, StreamCallbacks, func()) (Response,
 type GenerationRetryOptions struct {
 	Schedule          GenerationRetrySchedule
 	SingleAttempt     bool
-	NonRetryable      func(error) bool
 	Callbacks         StreamCallbacks
 	OnAttemptReset    func()
 	OnAttemptFinished func()
@@ -43,7 +42,7 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 			options.OnAttemptReset()
 		}
 	}
-	return retryProvider(ctx, options.Schedule, options.SingleAttempt, options.NonRetryable, reset, func() (Response, error) {
+	return retryProvider(ctx, options.Schedule, options.SingleAttempt, reset, func() (Response, error) {
 		emitted, reasoningEmitted = false, false
 		var done atomic.Bool
 		callbacks := options.Callbacks
@@ -95,10 +94,10 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 var ErrProviderObservation = errors.New("provider observation failed")
 
 func RetryDecision(ctx context.Context, delays []time.Duration, attempt func() (DecisionResult, error)) (DecisionResult, error) {
-	return retryProvider(ctx, GenerationRetrySchedule{Failures: delays}, false, nil, func() {}, attempt)
+	return retryProvider(ctx, GenerationRetrySchedule{Failures: delays}, false, func() {}, attempt)
 }
 
-func retryProvider[T any](ctx context.Context, schedule GenerationRetrySchedule, single bool, terminal func(error) bool, reset func(), attempt func() (T, error)) (T, error) {
+func retryProvider[T any](ctx context.Context, schedule GenerationRetrySchedule, single bool, reset func(), attempt func() (T, error)) (T, error) {
 	var zero T
 	var lastErr error
 	for i := 0; ; i++ {
@@ -109,7 +108,7 @@ func retryProvider[T any](ctx context.Context, schedule GenerationRetrySchedule,
 		if err == nil {
 			return resp, nil
 		}
-		if errors.Is(err, ErrProviderObservation) || terminal != nil && terminal(err) {
+		if errors.Is(err, ErrProviderObservation) {
 			return zero, err
 		}
 		var socketReadTimeout *responsesSocketReadTimeout

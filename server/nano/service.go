@@ -91,7 +91,11 @@ func (s *Service) Admit() (Invocation, error) {
 				return llm.Response{}, err
 			}
 			if *targetID == id {
-				return s.generate(ctx, lifetimeContext, target, prepare)
+				result, err := s.generate(ctx, lifetimeContext, target, prepare)
+				if llm.IsAuthenticationError(err) {
+					err = &llm.AuthError{ConnectionID: &id, Err: err}
+				}
+				return result, err
 			}
 		}
 		return llm.Response{}, fmt.Errorf("selected nano connection %q is not resolved", id)

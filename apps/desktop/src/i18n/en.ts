@@ -159,10 +159,10 @@ export const englishResources = {
         connectionAlreadyAttempted: "{{id}}: already attempted",
         reasoningOmission:
           "Conversation was switched to another provider/model - reasoning was lost, degrading output quality",
-        decision_authentication:
-          "Check the definition and credentials for Decision connection {{connection}}. Compaction kept the previous selection.",
+        decision_authentication: "Check the definition and credentials for connection {{connection}}.",
         decision_fallback: "Decision connection {{connection}} failed. Trying Nano.",
-        decision_selection_failure: "Compaction kept the previous selection after Decision inference failed.",
+        decision_selection_failure:
+          "Decision selection failed. Compaction will try to carry forward any previously selected user messages.",
         decision_fit_failure: "Compaction could not estimate space for selected user messages.",
         worktreeEnter: "Switched worktree to {{name}}{{cwd}}",
         worktreeEnterCwd: "Switched worktree to {{name}}: {{cwd}}",

@@ -692,11 +692,7 @@ func (e *Engine) compactNowWithAcceptance(
 		if ctx.Err() != nil {
 			return compactionResult{}, session.CommitReceipt{}, ctx.Err()
 		}
-		reason := transcript.DecisionSelectionFailure
-		if llm.IsAuthenticationError(err) {
-			reason = transcript.DecisionAuthentication
-		}
-		e.decisionWarning(stepID, reason)
+		e.decisionWarning(stepID, transcript.DecisionSelectionFailure, e.cfg.Decision.Target.ID)
 		output.selectedMessages = e.transcriptRuntimeState().chatProjection().selectedCompactionMessages()
 		slog.WarnContext(ctx, "compaction Decision selection failed", "cause_type", fmt.Sprintf("%T", err))
 	}
@@ -727,7 +723,7 @@ func (e *Engine) compactNowWithAcceptance(
 				return compactionResult{}, session.CommitReceipt{}, ctx.Err()
 			}
 			output.selectedMessages = nil
-			e.decisionWarning(stepID, transcript.DecisionFitFailure)
+			e.decisionWarning(stepID, transcript.DecisionFitFailure, e.cfg.Decision.Target.ID)
 			slog.WarnContext(ctx, "estimate compaction Decision carryover", "error", err)
 		}
 	}

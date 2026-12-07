@@ -355,7 +355,7 @@ func (r cacheObservedRequest) complete(evidence modelcontract.ProviderUsageEvide
 	if r.observeResponse == nil {
 		panic("cache-observed request has no response observer")
 	}
-	return r.observeResponse(evidence, usage)
+	return observationFailure(r.observeResponse(evidence, usage))
 }
 
 func cacheWarningEntryVisibility(mode config.CacheWarningMode) transcript.EntryVisibility {

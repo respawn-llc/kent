@@ -244,12 +244,13 @@ func NewRuntimeWiringWithBackground(
 	var decision *runtime.CompactionDecision
 	if decisionTarget != nil {
 		usageObserver := opts.RecordUsage.bind(factoryContext, decisionTarget.ID)
+		timeout := time.Duration(active.Timeouts.ModelRequestSeconds) * time.Second
 		decision = &runtime.CompactionDecision{Target: *decisionTarget, Request: func(ctx context.Context, batch llm.DecisionBatch, dispatch func([]byte) error) (llm.DecisionResult, error) {
 			def, auth, err := resolver.ResolveDecision(ctx, decisionTarget.ID)
 			if err != nil {
 				return llm.DecisionResult{}, err
 			}
-			return llm.RequestDecision(ctx, def, decisionTarget.Model, auth, batch, dispatch, usageObserver)
+			return llm.RequestDecision(ctx, def, decisionTarget.Model, auth, timeout, batch, dispatch, usageObserver)
 		}}
 		if decisionTarget.NanoFallback && active.Nano != nil && opts.AdmitNano != nil {
 			decision.Nano = llm.BindNanoDecision(active, opts.AdmitNano)

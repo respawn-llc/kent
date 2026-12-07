@@ -3,12 +3,36 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"core/shared/config"
 )
+
+func TestSystemOneResponseReadHonorsDeadline(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	definition := config.ProviderConnection{Protocol: config.ConnectionSystemOne, Endpoint: &server.URL}
+	_, err := RequestDecision(ctx, definition, "local", nil, 100*time.Millisecond, DecisionBatch{
+		State: []DecisionCandidate{{Name: "a", Text: "example"}}, Questions: map[string]string{"a": "keep?"},
+	}, nil, nil)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("System One error = %v, want deadline exceeded", err)
+	}
+	if err := ctx.Err(); err != nil {
+		t.Fatalf("System One attempt canceled parent context: %v", err)
+	}
+}
 
 func TestSystemOneRejectsIncompleteAnswersAfterRecordingUsage(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -19,7 +43,7 @@ func TestSystemOneRejectsIncompleteAnswersAfterRecordingUsage(t *testing.T) {
 	}))
 	defer server.Close()
 	observations := 0
-	_, err := RequestDecision(t.Context(), config.ProviderConnection{Protocol: config.ConnectionSystemOne, Endpoint: &server.URL}, "local", nil, DecisionBatch{
+	_, err := RequestDecision(t.Context(), config.ProviderConnection{Protocol: config.ConnectionSystemOne, Endpoint: &server.URL}, "local", nil, time.Second, DecisionBatch{
 		State: []DecisionCandidate{{Name: "a", Text: "example"}}, Questions: map[string]string{"a": "keep?"},
 	}, nil, func(_ context.Context, model string, usage Usage) {
 		observations++
@@ -51,7 +75,7 @@ func TestSystemOneReturnsNamedZero(t *testing.T) {
 	}))
 	defer server.Close()
 	base := server.URL + "/v1"
-	response, err := RequestDecision(t.Context(), config.ProviderConnection{Protocol: config.ConnectionSystemOne, Endpoint: &base}, "alias", &DispatchAuth{Header: "Bearer fixture"}, DecisionBatch{
+	response, err := RequestDecision(t.Context(), config.ProviderConnection{Protocol: config.ConnectionSystemOne, Endpoint: &base}, "alias", &DispatchAuth{Header: "Bearer fixture"}, time.Second, DecisionBatch{
 		State: []DecisionCandidate{{Name: "a", Text: "example"}}, Questions: map[string]string{"a": "keep?"},
 	}, nil, nil)
 	value, ok := response.Answers["a"]
@@ -66,7 +90,7 @@ func TestSystemOneReportsTypedOverflow(t *testing.T) {
 			w.WriteHeader(status)
 			_, _ = w.Write([]byte(`{"detail":{"code":"max_tokens_exceeded"}}`))
 		}))
-		_, err := RequestDecision(t.Context(), config.ProviderConnection{Protocol: config.ConnectionSystemOne, Endpoint: &server.URL}, "model", nil, DecisionBatch{State: []DecisionCandidate{{"a", "example"}}, Questions: map[string]string{"a": "keep?"}}, nil, nil)
+		_, err := RequestDecision(t.Context(), config.ProviderConnection{Protocol: config.ConnectionSystemOne, Endpoint: &server.URL}, "model", nil, time.Second, DecisionBatch{State: []DecisionCandidate{{"a", "example"}}, Questions: map[string]string{"a": "keep?"}}, nil, nil)
 		server.Close()
 		if !IsContextLengthOverflowError(err) {
 			t.Fatalf("status=%d err=%v", status, err)

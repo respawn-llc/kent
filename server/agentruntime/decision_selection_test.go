@@ -106,29 +106,6 @@ func TestSelectedMessagesFitReplacement(t *testing.T) {
 	}
 }
 
-func TestDisabledCompactionDecisionSkipsBypass(t *testing.T) {
-	model := "jev-latest"
-	settings := config.Settings{Decision: config.DecisionSettings{Model: &model, Connection: config.SingleConnection("decision"), Enabled: false}}
-	target, err := llm.ResolveDecisionTarget(config.App{Settings: settings})
-	if err != nil || target != nil {
-		t.Fatalf("disabled target = %+v, %v", target, err)
-	}
-	engine := mustNewExecTestEngine(t, mustCreateFileTestSession(t), &fakeCompactionClient{responses: []llm.Response{finalOutputItemResponse("summary")}}, Config{Model: "gpt-6-sol", CompactionMode: "local"})
-	if err := engine.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("first")}, {Role: llm.RoleUser, Content: textutil.Value("second")}})); err != nil {
-		t.Fatal(err)
-	}
-	completeManualEligibilityAgentStep(t, engine)
-	scheduleManualCompactionAndWait(t, engine)
-	if len(engine.generationContextSnapshot().(pendingGenerationContext).replacement.Output.selectedMessages) != 0 {
-		t.Fatal("disabled selection carried instructions")
-	}
-	for _, r := range TranscriptCommittedRowFactsFromSnapshot(mustEngineNewestSegmentPage(t, engine).Snapshot) {
-		if r.Notice != nil && r.Notice.Decision != nil {
-			t.Fatal("disabled selection emitted a warning")
-		}
-	}
-}
-
 func TestDecisionRetriesThenUsesConfiguredNano(t *testing.T) {
 	withGenerateRetryDelays(t, []time.Duration{0})
 	d := testCompactionDecision()

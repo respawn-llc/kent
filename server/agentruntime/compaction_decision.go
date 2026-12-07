@@ -10,7 +10,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"github.com/google/uuid"
 	"time"
 )
@@ -54,13 +53,6 @@ func (o decisionObservation) dispatch(body []byte) error {
 	record := session.CacheRequestObservationRecord{DigestVersion: session.CacheDigestV1, ChunkCount: 2, TerminalHash: hex.EncodeToString(extendPromptCacheDigest(prefix, body)), MetadataHash: textutil.Value(hex.EncodeToString(prefix)), OperationID: &o.operation, ConnectionID: &o.connection, Purpose: textutil.Value(modelcontract.ProviderOperationPurposeCompactionDecision)}
 	_, _, err = o.engine.eventLog.AppendRecord(&o.step, record)
 	return observationFailure(err)
-}
-
-func observationFailure(err error) error {
-	if err == nil {
-		return nil
-	}
-	return errors.Join(llm.ErrProviderObservation, err)
 }
 
 func (o decisionObservation) response(evidence modelcontract.ProviderUsageEvidence, usage *llm.Usage) error {

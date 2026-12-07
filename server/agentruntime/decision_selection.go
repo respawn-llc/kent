@@ -105,8 +105,8 @@ func (e *Engine) selectInstructions(ctx context.Context, step string, messages [
 			batch.State = append(batch.State, q.candidate)
 			batch.Questions[q.candidate.Name] = q.instructions
 		}
-		result, err := e.decideBatch(ctx, step, batch)
-		if llm.IsContextLengthOverflowError(err) {
+		result, nativeOverflow, err := e.decideBatch(ctx, step, batch)
+		if nativeOverflow {
 			if len(questions) == 1 {
 				return nil
 			}

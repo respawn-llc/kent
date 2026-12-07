@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"time"
 
 	"core/shared/config"
 )
@@ -36,7 +37,7 @@ type noulQuestion struct {
 }
 
 // RequestDecision dispatches one prepared batch; the consumer owns retries and splitting.
-func RequestDecision(ctx context.Context, definition config.ProviderConnection, model string, auth *DispatchAuth, batch DecisionBatch, dispatch func([]byte) error, usageObserver UsageObserver) (DecisionResult, error) {
+func RequestDecision(ctx context.Context, definition config.ProviderConnection, model string, auth *DispatchAuth, timeout time.Duration, batch DecisionBatch, dispatch func([]byte) error, usageObserver UsageObserver) (DecisionResult, error) {
 	if definition.Protocol != config.ConnectionSystemOne {
 		return DecisionResult{}, fmt.Errorf("connection protocol %s does not support System One", definition.Protocol)
 	}
@@ -75,10 +76,12 @@ func RequestDecision(ctx context.Context, definition config.ProviderConnection, 
 			return DecisionResult{}, err
 		}
 	}
-	resp, err := client.Do(req)
+	attemptCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	resp, err := client.Do(req.WithContext(attemptCtx))
 	if err != nil {
-		if ctx.Err() != nil {
-			return DecisionResult{}, ctx.Err()
+		if ctxErr := attemptCtx.Err(); ctxErr != nil {
+			return DecisionResult{}, ctxErr
 		}
 		return DecisionResult{}, errors.New("System One transport failed")
 	}
@@ -97,7 +100,11 @@ func RequestDecision(ctx context.Context, definition config.ProviderConnection, 
 					Code string `json:"code"`
 				} `json:"detail"`
 			}
-			if json.NewDecoder(resp.Body).Decode(&problem) == nil && problem.Detail.Code == "max_tokens_exceeded" {
+			if err := json.NewDecoder(resp.Body).Decode(&problem); err != nil {
+				if ctxErr := attemptCtx.Err(); ctxErr != nil {
+					return DecisionResult{}, ctxErr
+				}
+			} else if problem.Detail.Code == "max_tokens_exceeded" {
 				code = UnifiedErrorCodeContextLengthOverflow
 			}
 		}
@@ -109,6 +116,9 @@ func RequestDecision(ctx context.Context, definition config.ProviderConnection, 
 		Answers json.RawMessage `json:"answers"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&wire); err != nil {
+		if ctxErr := attemptCtx.Err(); ctxErr != nil {
+			return DecisionResult{}, ctxErr
+		}
 		return DecisionResult{}, fmt.Errorf("%w: invalid System One response", ErrInvalidRequest)
 	}
 	result := DecisionResult{ServedModel: wire.Model}
