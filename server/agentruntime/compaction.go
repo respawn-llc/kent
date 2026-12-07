@@ -352,8 +352,17 @@ func (c *defaultContextCompactor) compactContext(
 		if onActive != nil {
 			onActive()
 		}
+		// Preparing a fresh Session performs real work before the compaction
+		// phase can start. Prepared Sessions still reach the phase's no-op
+		// guards before establishing a new execution.
+		if _, fresh := e.generationContextSnapshot().(freshGenerationContext); fresh {
+			planningSnapshot := e.compactionPlanningSnapshot()
+			if e.compactionPlannerState().mode(planningSnapshot.policy) != "none" {
+				e.startCatalogCompactionExecution(execution)
+			}
+		}
 		if err := e.ensureMetaContextForCompaction(stepCtx, stepID); err != nil {
-			e.recordCatalogCompactionPreparationFailure(execution)
+			e.startCatalogCompactionExecution(execution)
 			if requireEligibility {
 				return c.reportManualCompactionTechnicalFailure(stepID, err)
 			}

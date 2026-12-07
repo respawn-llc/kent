@@ -65,20 +65,24 @@ type catalogCompactionStep struct {
 }
 
 func (c *liveRunCoordinator) markStandaloneCatalogCompactionLocked(execution *catalogCompactionStep) bool {
-	if execution == nil || c.current != nil {
+	if execution == nil || execution.started || c.current != nil {
 		return false
 	}
 	execution.started = true
 	return true
 }
 
-// A preparation failure after selection belongs to the standalone Step's
-// outcome even when the compaction phase itself could not start.
-func (e *Engine) recordCatalogCompactionPreparationFailure(execution *catalogCompactionStep) {
+// Preparation after selection belongs to the standalone Step's execution,
+// including a failure before the compaction phase can start.
+func (e *Engine) startCatalogCompactionExecution(execution *catalogCompactionStep) {
 	c := e.liveRun
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.markStandaloneCatalogCompactionLocked(execution)
+	if c.markStandaloneCatalogCompactionLocked(execution) {
+		c.publishCatalogExecutionLocked(SessionCatalogExecutionChange{
+			State: textutil.Value(SessionCatalogExecutionWorking),
+		})
+	}
 }
 
 // beginCatalogCompaction starts the visible phase only after selection and
