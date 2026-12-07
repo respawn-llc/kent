@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"core/internal/testharness/testsetup"
+	"core/server/agentruntime"
 	"core/server/authmanager"
 	serverbootstrap "core/server/bootstrap"
 	"core/server/llm"
@@ -18,6 +19,7 @@ import (
 	"core/shared/protoapi"
 	chatpb "core/shared/protoapi/gen/kent/api/chat"
 	chatsettingspb "core/shared/protoapi/gen/kent/api/chat_settings"
+	projectpb "core/shared/protoapi/gen/kent/api/project"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	"core/shared/runtimeids"
@@ -197,6 +199,19 @@ func TestNewChatTextInputCreatesOneSessionAndAcceptsAction(t *testing.T) {
 }
 
 func TestNewChatGoalSetCreatesOneSessionAndAcceptsAction(t *testing.T) {
+	for _, stopped := range []bool{false, true} {
+		name := "completed"
+		if stopped {
+			name = "stopped"
+		}
+		t.Run(name, func(t *testing.T) {
+			testNewChatGoalSet(t, stopped)
+		})
+	}
+}
+
+func testNewChatGoalSet(t *testing.T, stopped bool) {
+	t.Helper()
 	app, _, binding, models := newChatCommandCore(t, nil)
 	result, err := app.ChatMutationClient().SetGoal(t.Context(), &runtimepb.GoalSetRequest{
 		Target:    newChatCommandTarget(t, app, binding.ProjectID, binding.WorkspaceID),
@@ -219,6 +234,51 @@ func TestNewChatGoalSetCreatesOneSessionAndAcceptsAction(t *testing.T) {
 	if record.Meta.InputDraft != "unsent text" {
 		t.Fatalf("Goal Set lost unsent draft: %q", record.Meta.InputDraft)
 	}
+
+	id, err := runtimeids.ParseSessionID(result.Session.SessionId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertStatus := func(want projectpb.SessionStatus) {
+		t.Helper()
+		requireCatalogSessionStatus(t, app, binding.ProjectID, id.String(), projectpb.SessionCategory_SESSION_CATEGORY_MAIN, want)
+	}
+	assertStatus(projectpb.SessionStatus_SESSION_STATUS_WORKING)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var handle *runtime.LiveRunWaitHandle
+	authority := app.bundles.Runtime.runtimeAuthority
+	if err := authority.WithCurrentRuntime(ctx, id, func(ctx context.Context, engine *runtime.Engine) error {
+		var captureErr error
+		handle, captureErr = engine.CaptureActiveRunResult(ctx)
+		return captureErr
+	}); err != nil {
+		t.Fatalf("capture started Goal execution result: %v", err)
+	}
+	wantRun, wantCatalog := runtime.RunStatusCompleted, projectpb.SessionStatus_SESSION_STATUS_IDLE
+	if stopped {
+		wantRun, wantCatalog = runtime.RunStatusInterrupted, projectpb.SessionStatus_SESSION_STATUS_STOPPED
+		response, err := app.RuntimeLiveControlClient().LiveStop(ctx, &runtimepb.LiveStopRequest{
+			SessionId: protoapi.SessionSelectorToProto(id),
+		})
+		if err != nil || response.GetStatus() != runtimepb.LiveStopStatus_RUNTIME_LIVE_STOP_STATUS_STOPPED {
+			t.Fatalf("stop running Goal: %v, %v", response, err)
+		}
+	} else {
+		response, err := app.RuntimeControlClient().CompleteGoal(ctx, &runtimepb.GoalMutationRequest{
+			SessionId: protoapi.SessionSelectorToProto(id), Actor: "user",
+		})
+		if err != nil || response.GetGoal() == nil {
+			t.Fatalf("complete active Goal: %v, %v", response, err)
+		}
+		model.client.unblock()
+	}
+	terminal, terminalErr := handle.Wait()
+	if terminal.Status != wantRun || stopped && terminalErr == nil ||
+		!stopped && terminalErr != nil && !errors.Is(terminalErr, runtime.ErrLiveRunNoFinalAnswer) {
+		t.Fatalf("actual Goal Live Execution result = %v, %v; want %v", terminal.Status, terminalErr, wantRun)
+	}
+	assertStatus(wantCatalog)
 }
 
 func TestNewChatCompactionRetainsCreatedSessionOnOrdinaryRejection(t *testing.T) {

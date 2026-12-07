@@ -16,6 +16,7 @@ import (
 	"core/shared/protoapi"
 	chatpb "core/shared/protoapi/gen/kent/api/chat"
 	chatsettingspb "core/shared/protoapi/gen/kent/api/chat_settings"
+	projectpb "core/shared/protoapi/gen/kent/api/project"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	sessionpb "core/shared/protoapi/gen/kent/api/session"
 	sessionlaunchpb "core/shared/protoapi/gen/kent/api/session_launch"
@@ -142,7 +143,38 @@ func testChatSettingsRuntimeMutation(t *testing.T, switchAgent bool) {
 	if err != nil {
 		t.Fatalf("ParseSessionID: %v", err)
 	}
+	assertStatus := func(want projectpb.SessionStatus) {
+		t.Helper()
+		requireCatalogSessionStatus(t, appCore, binding.ProjectID, sessionID.String(), projectpb.SessionCategory_SESSION_CATEGORY_MAIN, want)
+	}
+	if err := appCore.RuntimeControlClient().SetSessionName(t.Context(), &runtimepb.SetSessionNameRequest{
+		SessionId: sessionID.String(),
+		Mutation:  &runtimepb.SessionNameMutation{Action: &runtimepb.SessionNameMutation_Set{Set: "Agent replacement"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertStatus(projectpb.SessionStatus_SESSION_STATUS_IDLE)
 	chatSettings := appCore.ChatSettingsClient()
+	if switchAgent {
+		// A confirmed role change with no running work must not invent a stop.
+		for _, role := range []string{brand.BuiltInSubagentRoleFast, brand.DefaultSubagentRole} {
+			result, err := chatSettings.MutateChatSettings(t.Context(), &chatsettingspb.MutationRequest{
+				Session: &chatsettingspb.SessionTarget{SessionId: protoapi.SessionSelectorToProto(sessionID)},
+				Operation: &chatsettingspb.MutationOperation{
+					Operation: &chatsettingspb.MutationOperation_AgentRole{AgentRole: role},
+				},
+			})
+			if err != nil || result.GetResult().GetApplied() == nil || result.GetSettings().GetSelectedAgent().GetRole() != role {
+				t.Fatalf("idle Agent replacement = %v, %v; want %s", result, err, role)
+			}
+			assertStatus(projectpb.SessionStatus_SESSION_STATUS_IDLE)
+		}
+		select {
+		case <-model.started:
+			t.Fatal("idle Agent replacement started a model request")
+		default:
+		}
+	}
 	before, err := chatSettings.ReadChatSettings(t.Context(), &chatsettingspb.ReadRequest{
 		Target: &chatsettingspb.ReadRequest_Session{Session: &chatsettingspb.SessionTarget{SessionId: &sharedpb.SessionSelector{Value: &sharedpb.SessionSelector_SessionId{SessionId: sessionID.String()}}}},
 	})
@@ -161,6 +193,7 @@ func testChatSettingsRuntimeMutation(t *testing.T, switchAgent bool) {
 	if err != nil {
 		t.Fatalf("ActivateSessionRuntime: %v", err)
 	}
+	assertStatus(projectpb.SessionStatus_SESSION_STATUS_IDLE)
 
 	t.Cleanup(model.unblock)
 
@@ -180,6 +213,7 @@ func testChatSettingsRuntimeMutation(t *testing.T, switchAgent bool) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Agent Step did not reach the model request")
 	}
+	assertStatus(projectpb.SessionStatus_SESSION_STATUS_WORKING)
 	if switchAgent {
 		for _, role := range []string{"unavailable-agent", brand.DefaultSubagentRole} {
 			result, err := chatSettings.MutateChatSettings(t.Context(), &chatsettingspb.MutationRequest{
@@ -201,6 +235,7 @@ func testChatSettingsRuntimeMutation(t *testing.T, switchAgent bool) {
 			if err := context.Cause(model.firstContext); err != nil {
 				t.Fatalf("rejected/no-op selection stopped current run: %v", err)
 			}
+			assertStatus(projectpb.SessionStatus_SESSION_STATUS_WORKING)
 		}
 		switched, err := chatSettings.MutateChatSettings(t.Context(), &chatsettingspb.MutationRequest{
 			Session: &chatsettingspb.SessionTarget{SessionId: &sharedpb.SessionSelector{Value: &sharedpb.SessionSelector_SessionId{SessionId: sessionID.String()}}},
@@ -217,12 +252,39 @@ func testChatSettingsRuntimeMutation(t *testing.T, switchAgent bool) {
 		if context.Cause(model.firstContext) == nil {
 			t.Fatal("old model request was not canceled")
 		}
+		assertStatus(projectpb.SessionStatus_SESSION_STATUS_STOPPED)
 		record, err := appCore.MetadataStore().ResolvePersistedSession(t.Context(), sessionID.String())
 		if err != nil {
 			t.Fatal(err)
 		}
 		if record.Meta.SessionID != sessionID.String() || record.Meta.Continuation == nil || record.Meta.Continuation.AgentRole == nil || *record.Meta.Continuation.AgentRole != brand.BuiltInSubagentRoleFast || record.Meta.Locked != nil {
 			t.Fatalf("persisted Agent replacement: %+v", record.Meta)
+		}
+		// Reopen the stopped Session's Runtime without starting a turn.
+		// Replacing its Agent while resident and idle must retain Stopped.
+		for _, role := range []string{brand.DefaultSubagentRole, brand.BuiltInSubagentRoleFast} {
+			err = appCore.SessionRuntimeClient().ActivateSessionRuntime(t.Context(), serverapi.SessionRuntimeActivateRequest{
+				SessionID: sessionID, SessionRuntimePreparationOptions: serverapi.SessionRuntimePreparationOptions{
+					ActiveSettings: resolved.Config.Settings, Source: resolved.Config.Source,
+					QuestionsEnabled:      textutil.Value(initialQuestions),
+					AutoCompactionEnabled: textutil.Value(before.GetSession().Settings.AutoCompaction.Effective),
+				},
+			})
+			if err != nil {
+				t.Fatalf("activate idle replacement Runtime: %v", err)
+			}
+			waitCatalogResidentIdle(t, appCore, sessionID)
+			assertStatus(projectpb.SessionStatus_SESSION_STATUS_STOPPED)
+			result, err := chatSettings.MutateChatSettings(t.Context(), &chatsettingspb.MutationRequest{
+				Session: &chatsettingspb.SessionTarget{SessionId: protoapi.SessionSelectorToProto(sessionID)},
+				Operation: &chatsettingspb.MutationOperation{
+					Operation: &chatsettingspb.MutationOperation_AgentRole{AgentRole: role},
+				},
+			})
+			if err != nil || result.GetResult().GetApplied() == nil || result.GetSettings().GetSelectedAgent().GetRole() != role {
+				t.Fatalf("replace idle Agent with %s: %v, %v", role, result, err)
+			}
+			assertStatus(projectpb.SessionStatus_SESSION_STATUS_STOPPED)
 		}
 		model.unblock()
 		sent, err := appCore.ChatMutationClient().Steer(t.Context(), &chatpb.SteerRequest{QueueItemId: runtimeids.NewQueueItemID().String(), Target: chatCommandTarget(sessionID.String()),

@@ -34,7 +34,7 @@ type EventAction =
   | "renamed"
   | "graph_saved"
   | "linked";
-type EventResource = "task" | "label" | "workflow" | "workflow_link";
+type EventResource = "task" | "label" | "workflow" | "workflow_link" | "session_catalog";
 
 const actions: Record<EventAction, pb.ProjectEventAction> = {
   updated: pb.ProjectEventAction.WORKFLOW_PROJECT_EVENT_ACTION_UPDATED,
@@ -54,6 +54,7 @@ const resources: Record<EventResource, pb.ProjectEventResource> = {
   label: pb.ProjectEventResource.WORKFLOW_PROJECT_EVENT_RESOURCE_LABEL,
   workflow: pb.ProjectEventResource.WORKFLOW_PROJECT_EVENT_RESOURCE_WORKFLOW,
   workflow_link: pb.ProjectEventResource.WORKFLOW_PROJECT_EVENT_RESOURCE_WORKFLOW_LINK,
+  session_catalog: pb.ProjectEventResource.WORKFLOW_PROJECT_EVENT_RESOURCE_SESSION_CATALOG,
 };
 
 export function projectEventsFixture(transport: FakeRpcTransport) {
@@ -100,7 +101,9 @@ export function projectEventsFixture(transport: FakeRpcTransport) {
           primaryEntityId: input.entityID ?? "task-1",
           projectId: input.projectID ?? "project-1",
           workflowId:
-            resource === "label" ? undefined : (input.workflowID ?? "11111111-1111-4111-8111-111111111111"),
+            resource === "label" || resource === "session_catalog"
+              ? undefined
+              : (input.workflowID ?? "11111111-1111-4111-8111-111111111111"),
           relatedIds: [...(input.relatedIDs ?? [])],
           occurredAt: { seconds: 1n, nanos: 0 },
         }),

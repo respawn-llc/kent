@@ -1,6 +1,7 @@
 import { unexpectedProjectOverflow } from "@/test-support/api";
 import { describe, expect, it } from "bun:test";
-import { create, encode } from "@app/server-api-contract";
+import { create, decode, encode } from "@app/server-api-contract";
+import { toBinary } from "@bufbuild/protobuf";
 import {
   ProjectAvailability,
   ProjectCatalogService,
@@ -8,6 +9,7 @@ import {
 import {
   SessionCatalogService,
   SessionCategory,
+  SessionStatus,
 } from "@app/server-api-contract/gen/kent/api/project/session_catalog_pb";
 import { FakeRpcTransport } from "@/test-support/api";
 import { ApiClient } from "./client";
@@ -53,6 +55,61 @@ describe("ApiClient catalog boundary", () => {
       expectedProjectID: "project-1",
       actualProjectID: "project-2",
     });
+  });
+
+  it.each([
+    { status: SessionStatus.WORKING, expected: "working" },
+    { status: SessionStatus.COMPACTING, expected: "compacting" },
+    { status: SessionStatus.WAITING_FOR_QUESTION, expected: "waiting_for_question" },
+    { status: SessionStatus.WAITING_FOR_APPROVAL, expected: "waiting_for_approval" },
+    { status: SessionStatus.ERROR, expected: "error" },
+    { status: SessionStatus.STOPPED, expected: "stopped" },
+    { status: SessionStatus.IDLE, expected: "idle" },
+  ] as const)("maps Session status $status to $expected", async ({ status, expected }) => {
+    const sessionID = "11111111-1111-4111-8111-111111111111";
+    const client = clientWith(
+      SessionCatalogService.method.page,
+      sessionResult({ sessions: [{ sessionId: sessionID, status }] }),
+    );
+
+    const page = await client.listSessionPage("project-1", "main", 0);
+
+    expect(page.sessions).toHaveLength(1);
+    expect(page.sessions[0]).toMatchObject({ id: sessionID, status: expected });
+  });
+
+  it.each([
+    { label: "missing", status: undefined },
+    { label: "unspecified", status: SessionStatus.UNSPECIFIED },
+    { label: "unknown", status: unknownSessionStatus() },
+  ])("rejects incoming Session status $label at the status field", ({ status }) => {
+    const schema = SessionCatalogService.method.page.output;
+    const result = sessionResult({
+      sessions: [
+        {
+          sessionId: "11111111-1111-4111-8111-111111111111",
+          ...(status === undefined ? {} : { status }),
+        },
+      ],
+    });
+    if (status === SessionStatus.UNSPECIFIED) {
+      // Proto3 omits default enum values. Force tag 7 / varint 0 onto the wire
+      // so this case exercises explicitly encoded zero as well as absence.
+      const row = result.outcome.case === "success" && result.outcome.value.sessions[0];
+      if (!row) throw new Error("missing fixture Session row");
+      row.$unknown = [{ no: 7, wireType: 0, data: new Uint8Array([0]) }];
+    }
+    // Serialize as a remote peer without Kent's outgoing validation, then
+    // exercise the production decoder used for incoming responses.
+    const wire = toBinary(schema, result);
+    let error: unknown;
+    try {
+      decode(schema, wire);
+    } catch (cause) {
+      error = cause;
+    }
+    expect(error).toBeInstanceOf(Error);
+    expect(hasStatusViolation(error)).toBe(true);
   });
 
   it("projects terminal Project Home and full Workspace pages", async () => {
@@ -140,6 +197,33 @@ describe("ApiClient catalog boundary", () => {
   });
 });
 
+function unknownSessionStatus(): SessionStatus {
+  // IDLE is 7; 99 is outside the defined enum without a type assertion.
+  let status = SessionStatus.IDLE;
+  status += 92;
+  return status;
+}
+
+function hasStatusViolation(error: unknown): boolean {
+  if (!(error instanceof Error) || !("violations" in error)) return false;
+  const violations: unknown = error.violations;
+  if (!Array.isArray(violations)) return false;
+  return violations.some((violation: unknown) => {
+    if (violation === null || !(violation instanceof Object) || !("field" in violation)) {
+      return false;
+    }
+    const field: unknown = violation.field;
+    return (
+      Array.isArray(field) &&
+      field.some((element: unknown) => {
+        return (
+          element !== null && element instanceof Object && "name" in element && element.name === "status"
+        );
+      })
+    );
+  });
+}
+
 function clientWith(
   descriptor:
     | typeof SessionCatalogService.method.page
@@ -155,6 +239,7 @@ function sessionResult(
     projectId?: string;
     category?: SessionCategory;
     nextOffset?: number;
+    sessions?: readonly Readonly<{ sessionId: string; status?: SessionStatus }>[];
   }> = {},
 ) {
   return create(SessionCatalogService.method.page.output, {
@@ -163,7 +248,14 @@ function sessionResult(
       value: {
         projectId: response.projectId ?? "project-1",
         category: response.category ?? SessionCategory.MAIN,
-        sessions: [],
+        sessions: (response.sessions ?? []).map((session) => ({
+          sessionId: session.sessionId,
+          category: response.category ?? SessionCategory.MAIN,
+          name: "Review chat",
+          firstPromptPreview: "Review the change",
+          updatedAt: { seconds: 1n, nanos: 0 },
+          ...(session.status === undefined ? {} : { status: session.status }),
+        })),
         ...(response.nextOffset === undefined ? {} : { nextOffset: response.nextOffset }),
       },
     },
