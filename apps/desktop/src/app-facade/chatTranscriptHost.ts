@@ -33,14 +33,14 @@ export type ChatTranscriptHostInput = Extract<
   }
 >;
 export type ChatTranscriptPresentationUpdate = Readonly<{
-  kind: "content" | "membership" | "replacement" | "append" | "tail-installed";
+  kind: "content" | "membership" | "replacement" | "append";
+  tailInstallation?: symbol;
 }>;
 
 function transcriptPresentationKind(
   effects: Extract<TranscriptWindowResult, { kind: "accepted" }>["effects"],
   kind: ChatTranscriptPresentationUpdate["kind"],
 ): ChatTranscriptPresentationUpdate["kind"] {
-  if (effects.some((effect) => effect.kind === "tail-installed")) return "tail-installed";
   if (effects.some((effect) => effect.kind === "hydration-replaced")) return "replacement";
   if (effects.some((effect) => effect.kind === "compaction-appended")) return "append";
   return kind;
@@ -137,8 +137,15 @@ export function createChatTranscriptModel(
         (input.kind === "history-viewport" && result.kind === "obsolete")
       )
         return result;
-      if (result.kind === "accepted")
-        get.set(presentation, { kind: transcriptPresentationKind(result.effects, presentationKind) });
+      if (result.kind === "accepted") {
+        get.set(presentation, {
+          ...get.once(presentation),
+          kind: transcriptPresentationKind(result.effects, presentationKind),
+          ...(result.effects.some((effect) => effect.kind === "tail-installed")
+            ? { tailInstallation: Symbol() }
+            : {}),
+        });
+      }
       get.refresh(snapshot);
       admitted?.(result);
       publishEffects(result.effects);

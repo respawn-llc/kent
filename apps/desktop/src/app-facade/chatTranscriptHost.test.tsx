@@ -68,6 +68,45 @@ it("fulfills a pending Jump from replacement hydration and ignores its delayed n
   view.owner.dispose();
 });
 
+it("retains tail installation when a committed row arrives before the next host render", async () => {
+  const view = await history();
+  view.reloadLatest();
+  const previousTailInstallation = view.owner.snapshot.transcriptPresentationUpdate.tailInstallation;
+  const overloadNotice = {
+    ...row(60),
+    Kind: "notice",
+    User: null,
+    Notice: { Reason: "provider_overload", Severity: "info" },
+  } as const;
+
+  await act(async () => {
+    view.fixture.handlers[0]?.onEvent({
+      sequence: 1,
+      kind: "hydration",
+      payload: hydration([row(50)], 1),
+    });
+    view.fixture.handlers[0]?.onEvent({
+      sequence: 2,
+      kind: "committed_row",
+      payload: overloadNotice,
+    });
+  });
+
+  expect(view.owner.snapshot.transcript.latestReloadPending).toBe(false);
+  expect(view.owner.snapshot.transcript.newer.cursor).toBeNull();
+  expect(view.owner.snapshot.transcriptPresentationUpdate.kind).toBe("content");
+  expect(view.owner.snapshot.transcriptPresentationUpdate.tailInstallation).toBeDefined();
+  expect(view.owner.snapshot.transcriptPresentationUpdate.tailInstallation).not.toBe(
+    previousTailInstallation,
+  );
+  expect(
+    view.owner.snapshot.transcript.items.flatMap((item) =>
+      "row" in item ? [item.row.Locator.event_sequence] : [],
+    ),
+  ).toEqual([50, 60]);
+  view.owner.dispose();
+});
+
 it("keeps live rows committed during Jump to latest when its page read is stale", async () => {
   const response = deferred<ChatTranscriptPage>();
   const fixture = runtimeApi({
@@ -117,7 +156,7 @@ it("keeps live rows committed during Jump to latest when its page read is stale"
   await waitFor(() => {
     expect(owner.snapshot.transcript.latestReloadPending).toBe(false);
   });
-  expect(owner.snapshot.transcriptPresentationUpdate.kind).toBe("tail-installed");
+  expect(owner.snapshot.transcriptPresentationUpdate.tailInstallation).toBeDefined();
   expect(
     owner.snapshot.transcript.items.flatMap((item) =>
       "row" in item ? [item.row.Locator.event_sequence] : [],
@@ -153,7 +192,8 @@ it("keeps a live row after a newer-page read reaches the tail before stale reloa
   await waitFor(() => {
     expect(view.owner.snapshot.transcript.latestReloadPending).toBe(false);
   });
-  const adjacentReadReachedTail = view.owner.snapshot.transcriptPresentationUpdate.kind === "tail-installed";
+  const adjacentReadReachedTail =
+    view.owner.snapshot.transcriptPresentationUpdate.tailInstallation !== undefined;
   const overloadNotice = {
     ...row(50),
     Kind: "notice",

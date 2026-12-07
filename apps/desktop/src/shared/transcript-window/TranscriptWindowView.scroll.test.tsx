@@ -42,7 +42,13 @@ it.each([
         boundaryErrorMessage={(error) => error.message}
         onInput={() => undefined}
         slots={scrollSlots}
-        presentationUpdate={append ? { kind: arrival === "append" ? "append" : "content" } : undefined}
+        presentationUpdate={
+          append
+            ? {
+                kind: arrival === "append" ? "append" : "content",
+              }
+            : undefined
+        }
       />
     );
     const view = render(content());

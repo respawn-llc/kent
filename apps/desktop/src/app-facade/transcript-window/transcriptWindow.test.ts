@@ -305,6 +305,57 @@ describe("bounded transcript window", () => {
     expect(window.snapshot.newer.cursor).toBeNull();
   });
 
+  it("bounds a hidden terminal newer page handoff before folding it into history", () => {
+    const window = new TranscriptWindow();
+    const rows = (start: number, end: number) =>
+      Array.from({ length: end - start + 1 }, (_, index) => row(start + index));
+    open(window, page(rows(61, 80), 800));
+    window.dispatch({
+      kind: "page-success",
+      request: visit(window, "older"),
+      page: page(rows(41, 60), 600, 800),
+    });
+    window.dispatch({
+      kind: "page-success",
+      request: visit(window, "older"),
+      page: page(rows(21, 40), 400, 600),
+    });
+    window.dispatch({
+      kind: "history-viewport",
+      edges: { older: false, newer: false },
+      rows: [row(45), row(46)],
+    });
+    expect(window.snapshot.newer.cursor).toBe(800);
+    window.dispatch({
+      kind: "page-success",
+      request: visit(window, "older"),
+      page: page(rows(1, 20), 200, 400),
+    });
+    window.dispatch({
+      kind: "history-viewport",
+      edges: { older: true, newer: true },
+      rows: [row(1), row(45)],
+    });
+    const newer = visit(window, "newer");
+
+    const notice = (sequence: number) =>
+      ({
+        ...row(sequence),
+        Kind: "notice",
+        User: null,
+        Notice: { Reason: "provider_overload", Severity: "info" },
+      }) as const;
+    window.dispatch({ kind: "committed-row", row: notice(75) });
+    window.dispatch({ kind: "committed-row", row: notice(85) });
+    const hiddenNewest = { ...row(81), Visibility: "hidden" } as const;
+
+    window.dispatch({ kind: "page-success", request: newer, page: page([hiddenNewest], 800) });
+
+    expect(sequences(window)).toContain(85);
+    expect(sequences(window)).not.toContain(75);
+    expect(sequences(window)).not.toContain(81);
+  });
+
   it("uses deliberate direction for competing edges, loads one edge, and retries only the failed cursor", () => {
     const window = new TranscriptWindow();
     open(window, page([row(40)], 400));

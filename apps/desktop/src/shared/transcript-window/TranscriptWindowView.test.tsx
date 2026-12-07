@@ -1,9 +1,9 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ComponentProps, ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 
 import { TranscriptWindow, type TranscriptCommittedItem, type TranscriptRenderSlots } from "@/app-facade";
-import { hydration, row } from "@/test-support/transcript-window";
+import { hydration, page, row, visit } from "@/test-support/transcript-window";
 import {
   installResizeObserverGeometry,
   installVirtualizedScrollGeometry,
@@ -37,7 +37,9 @@ function presentationOverrides(change: string): Partial<ComponentProps<typeof Tr
     ...(change === "inset" ? { bottomInset: 40 } : {}),
     ...(change === "jump" ? { scrollRequest: Symbol() } : {}),
     ...(change === "update" ? { presentationUpdate: { kind: "replacement" } } : {}),
-    ...(change === "tail-installed" ? { presentationUpdate: { kind: "tail-installed" } } : {}),
+    ...(change === "tail-installed"
+      ? { presentationUpdate: { kind: "content", tailInstallation: Symbol("tail installation") } }
+      : {}),
   };
 }
 
@@ -406,6 +408,99 @@ describe("TranscriptWindowView", () => {
         if (change === "tail-installed")
           expect(scrolling).toHaveBeenCalledWith(expect.objectContaining({ behavior: "auto" }));
       }
+    } finally {
+      view.unmount();
+      scrollGeometry.restore();
+      restoreMatchMedia();
+    }
+  });
+
+  it("scrolls after hydration and a committed notice settle before the next render", async () => {
+    const scrollGeometry = installVirtualizedScrollGeometry(600);
+    const restoreMatchMedia = installReducedMotionPreference();
+    const transcript = new TranscriptWindow();
+    const rows = (start: number, end: number) =>
+      Array.from({ length: end - start + 1 }, (_, index) => row(start + index));
+    const initialTail = rows(61, 80);
+    transcript.dispatch({
+      kind: "initial-hydration",
+      hydration: {
+        ...hydration(initialTail),
+        TailSegment: { Entries: initialTail, OlderCursor: 800, HasMoreAbove: true },
+      },
+    });
+    transcript.dispatch({
+      kind: "page-success",
+      request: visit(transcript, "older"),
+      page: page(rows(41, 60), 600, 800),
+    });
+    transcript.dispatch({
+      kind: "page-success",
+      request: visit(transcript, "older"),
+      page: page(rows(21, 40), 400, 600),
+    });
+    transcript.dispatch({
+      kind: "history-viewport",
+      edges: { older: false, newer: false },
+      rows: [row(45), row(46)],
+    });
+    transcript.dispatch({
+      kind: "page-success",
+      request: visit(transcript, "older"),
+      page: page(rows(1, 20), 200, 400),
+    });
+    transcript.dispatch({
+      kind: "history-viewport",
+      edges: { older: true, newer: true },
+      rows: [row(1), row(45)],
+    });
+    const content = (
+      presentationUpdate: ComponentProps<typeof TranscriptWindowView>["presentationUpdate"],
+    ) => (
+      <TranscriptWindowView
+        boundaryErrorMessage={(error) => error.message}
+        estimateSize={() => 60}
+        onInput={vi.fn()}
+        overlay={(following) => <input type="checkbox" checked={following} readOnly />}
+        presentationUpdate={presentationUpdate}
+        retryLabel="Retry"
+        slots={slots}
+        snapshot={transcript.snapshot}
+      />
+    );
+    const view = render(content({ kind: "membership" }));
+    try {
+      const list = screen.getByRole("list");
+      list.scrollTop = 0;
+      fireEvent.scroll(list);
+      expect(screen.getByRole("checkbox")).not.toBeChecked();
+
+      expect(transcript.dispatch({ kind: "latest-reload-start" }).effects).toHaveLength(1);
+      const newestTail = rows(81, 100);
+      const hydrationResult = transcript.dispatch({
+        kind: "initial-hydration",
+        hydration: {
+          ...hydration(newestTail),
+          TailSegment: { Entries: newestTail, OlderCursor: 800, HasMoreAbove: true },
+        },
+      });
+      expect(hydrationResult.effects.some((effect) => effect.kind === "tail-installed")).toBe(true);
+      transcript.dispatch({
+        kind: "committed-row",
+        row: {
+          ...row(101),
+          Kind: "notice",
+          User: null,
+          Notice: { Reason: "provider_overload", Severity: "info" },
+        },
+      });
+
+      const scrolling = vi.spyOn(list, "scrollTo");
+      view.rerender(content({ kind: "content", tailInstallation: Symbol("tail installation") }));
+      await waitFor(() => {
+        expect(list.scrollTop).toBe(list.scrollHeight - list.clientHeight);
+      });
+      expect(scrolling).toHaveBeenCalledWith(expect.objectContaining({ behavior: "auto" }));
     } finally {
       view.unmount();
       scrollGeometry.restore();
