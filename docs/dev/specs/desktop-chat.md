@@ -36,7 +36,15 @@
 ## Sessions
 
 - A Project's session browser has `Sessions` and `Subagents` categories. `Sessions` contains server-visible main Sessions and `Subagents` contains server-visible subagent Sessions. Workflow and headless launch modes do not create additional browser categories. Each category uses server-authoritative Infinite Scroll. Changing category requests that category alone, and Desktop never materializes a complete category.
-- Sessions are recency ordered. Plain full-width list items must show the Session name or, when absent, its Session selector as the title. The server-provided first-prompt preview must appear once beneath the title, capped at two lines, and be omitted when absent. Recency appears beneath it. There is no search or additional status filter.
+- Each category must group Sessions by server-owned RuntimeActivity in this order: `Needs Attention`, `Active`, `Inactive`.
+  - `Needs Attention` contains Sessions awaiting a live Question or Approval.
+  - `Active` contains Sessions that are starting, running, finishing, or closing.
+  - `Inactive` contains idle Sessions and Sessions without an Active Session Runtime.
+- Sessions must be recency ordered within each group. Membership must be determined before pagination so older active Sessions and Sessions awaiting attention are discoverable independently of the inactive history. Each nonempty group must have an independently collapsible heading. Empty groups must be hidden.
+- On the first visit to a Project and category, `Needs Attention` and `Active` must be expanded and `Inactive` must be collapsed. If `Inactive` is the only nonempty group on that visit, it must be expanded.
+- Desktop must remember group expansion separately for each Project and category until Desktop closes, including while a group is empty.
+- While a category is open, changes to Session activity must move the Session to its current group without manual refresh. A Session entering `Needs Attention` must expand that group. Other membership changes must respect the current expansion state.
+- Plain full-width list items must show the Session name or, when absent, its Session selector as the title. The server-provided first-prompt preview must appear once beneath the title, capped at two lines, and be omitted when absent. Recency appears beneath it. There is no search or additional status filter.
 - Displayed and copied Session identifiers must use the assigned Session Short ID or, for an unnumbered Session, its full UUID, following the [CLI Session presentation rules](cli-commands.md#session-selectors-and-presentation).
 - A Session identifier title truncates only when required by the available row width.
 - Session discovery uses zero-based, non-negative offset pagination. An omitted offset starts at zero. An omitted limit defaults to 100, and a supplied limit is between 1 and 100.
