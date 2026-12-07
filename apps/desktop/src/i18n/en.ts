@@ -6,6 +6,7 @@ import { chatGoalEnglish } from "./chatGoalEn";
 import { executionTargetEnglish } from "./executionTargetEn";
 import { speechEnglish } from "./speechEn";
 import { subscriptionUsageEnglish } from "./subscriptionUsageEn";
+import { sessionCatalogStatusEnglish } from "./sessionCatalogStatusEn";
 
 export const englishResources = {
   translation: {
@@ -296,15 +297,7 @@ export const englishResources = {
         noSessionsTitle: "No sessions",
         noSessionsBody: "Persisted chats will appear here.",
         noPromptPreview: "No prompt preview",
-        sessionStatus: {
-          working: "Working",
-          compacting: "Compacting",
-          waiting_for_question: "Waiting for Question",
-          waiting_for_approval: "Waiting for Approval",
-          error: "Error",
-          stopped: "Stopped",
-          idle: "Idle",
-        },
+        sessionStatus: sessionCatalogStatusEnglish,
       },
     },
     chat: { ...chatEnglish, goal: chatGoalEnglish },

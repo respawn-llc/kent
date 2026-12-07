@@ -20,7 +20,7 @@ type catalogExecutionFact struct {
 func (r *RuntimeRegistry) SessionCatalogStatus(id runtimeids.SessionID) projectpb.SessionStatus {
 	var first *PendingPromptSnapshot
 	for _, prompt := range r.pendingPrompts.load(id.String()) {
-		if first == nil || serverapi.PendingPromptPrecedes(prompt.CreatedAt, prompt.Request.ToolCallID, first.CreatedAt, first.Request.ToolCallID) {
+		if first == nil || serverapi.PendingPromptPrecedes(prompt.CreatedAt, string(prompt.Request.ToolCallID), first.CreatedAt, string(first.Request.ToolCallID)) {
 			first = &prompt
 		}
 	}
