@@ -37,6 +37,23 @@ func (c *Remote) ListProjectHome(ctx context.Context, request *projectpb.Project
 		})
 }
 
+func (c *Remote) ResolveProjectKey(ctx context.Context, request *projectpb.ResolveKeyRequest) (*projectpb.ResolveKeySuccess, error) {
+	return callGeneratedBinary(c, ctx, projectCatalogMethod("ResolveKey"), request,
+		&projectpb.ResolveKeyResult{},
+		func(failure *projectpb.ResolveKeyError) error {
+			if failure.GetInvalidProjectKey() != nil {
+				return serverapi.ErrInvalidProjectKey
+			}
+			if missing := failure.GetProjectKeyNotFound(); missing != nil {
+				return serverapi.ProjectKeyNotFoundError{ProjectKey: missing.ProjectKey}
+			}
+			return generatedOperationFailure(failure.Code)
+		},
+		func(err error) error {
+			return errors.Join(serverapi.ErrInvalidProjectKey, err)
+		})
+}
+
 func (c *Remote) ResolveProjectPath(ctx context.Context, request *projectpb.ResolvePathRequest) (*projectpb.ResolvePathSuccess, error) {
 	return callGeneratedBinary(c, ctx, projectCatalogMethod("ResolvePath"), request,
 		&projectpb.ResolvePathResult{},
@@ -45,7 +62,7 @@ func (c *Remote) ResolveProjectPath(ctx context.Context, request *projectpb.Reso
 			case "workspace_binding_ambiguous":
 				return protoapi.WorkspaceBindingAmbiguousFromProto(failure.GetWorkspaceBindingAmbiguous())
 			default:
-				return generatedOperationFailure(failure.Code)
+				return projectNotFoundGeneratedError(failure.Code, failure.GetProjectNotFound())
 			}
 		})
 }

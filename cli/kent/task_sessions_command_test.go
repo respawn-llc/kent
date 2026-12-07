@@ -173,13 +173,14 @@ func TestTaskLifecycleSessionPresentation(t *testing.T) {
 }
 
 func TestRunTaskSessionsResolvesSelectors(t *testing.T) {
+	const projectID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 	for _, test := range []struct {
 		name       string
 		selector   string
 		projectRef string
 		taskID     string
 	}{
-		{name: "short ID", selector: "KENT-1", projectRef: "project-1", taskID: "task-resolved"},
+		{name: "short ID", selector: "KENT-1", projectRef: projectID, taskID: "task-resolved"},
 		{name: "internal ID", selector: "task-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", projectRef: "ignored", taskID: "task-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -197,7 +198,7 @@ func TestRunTaskSessionsResolvesSelectors(t *testing.T) {
 				t.Fatalf("get=%+v list=%+v", stub.getRequests, stub.listRequests)
 			}
 			get := stub.getRequests[0]
-			if test.name == "short ID" && (get.GetProjectId() != "project-1" || get.GetShortId() != "KENT-1") {
+			if test.name == "short ID" && (get.GetProjectId() != projectID || get.GetShortId() != "KENT-1") {
 				t.Fatalf("short-ID request=%+v", get)
 			}
 			if test.name == "internal ID" && get.GetTaskId() != test.taskID {

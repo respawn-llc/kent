@@ -1086,12 +1086,15 @@ func (e *Engine) applySteeringItem(provenance steeringProvenance, item steeringI
 			if err != nil {
 				return err
 			}
-			created, err := e.transcriptRuntimeState().RecordLiveToolStart(eventStepID, *evt.ToolCall)
+			change, err := e.transcriptRuntimeState().RecordLiveToolStart(eventStepID, *evt.ToolCall)
 			if err != nil {
 				return err
 			}
-			if !created {
+			if change == liveToolStartUnchanged {
 				return nil
+			}
+			if change == liveToolStartCreated && e.liveRun != nil {
+				e.liveRun.recordToolStart(eventStepID)
 			}
 		}
 		return e.emitRaw(evt)

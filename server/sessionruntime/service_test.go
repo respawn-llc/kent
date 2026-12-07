@@ -206,7 +206,7 @@ func TestLaunchRetainsFirstExplicitToolListAcrossReopening(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		projected, _, err := planner.PlanPersistedSessionWithPreparedOverrides(t.Context(), request, *record.Meta, override, prepared, launch.RunPromptOverrideOptions{})
+		projected, _, err := planner.PlanPersistedSessionWithPreparedOverrides(t.Context(), request, record, override, prepared, launch.RunPromptOverrideOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}

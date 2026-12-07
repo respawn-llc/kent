@@ -11,11 +11,24 @@ import (
 var ErrWorkspaceNotRegistered = errors.New("workspace is not registered")
 var ErrWorkspaceBindingAmbiguous = errors.New("workspace binding is ambiguous")
 var ErrProjectNotFound = errors.New("project not found")
+var ErrInvalidProjectKey = errors.New("project key must start with A-Z and contain 2 to 8 uppercase letters or digits")
 var ErrProjectUnavailable = errors.New("project is unavailable")
 var ErrWorkspacePathIdentity = errors.New("workspace path identity could not be recovered")
 var ErrProjectKeyConflict = errors.New("project key is already in use")
 var ErrWorkspaceAlreadyBound = errors.New("workspace is already bound")
 var ErrWorkspacePathMissing = errors.New("workspace path does not exist")
+
+type ProjectKeyNotFoundError struct {
+	ProjectKey string
+}
+
+func (e ProjectKeyNotFoundError) Error() string {
+	return fmt.Sprintf("project key %q not found", e.ProjectKey)
+}
+
+func (e ProjectKeyNotFoundError) Unwrap() error {
+	return ErrProjectNotFound
+}
 
 type ProjectKeyConflictError struct {
 	ProjectKey string

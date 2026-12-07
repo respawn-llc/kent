@@ -11,10 +11,18 @@
 
 ## Project And Workspace Commands
 
+### Project selection
+
+- Every CLI Project selector accepts a Project Key or a canonical Project UUID. Project Keys are the preferred identifiers in CLI output, help, examples, and instructions for agents. JSON output uses canonical UUIDs for Project ID fields.
+- `kent project list` must show each Project's name, Project Key, and primary Workspace path in a readable list. `--json` must return a list with full Project IDs, names, and canonical paths.
+- When a command needs one Project and its Workspace is attached to multiple Projects, the error must name the candidate Projects, show their Project Keys, and explain how to select one in that command.
+- `kent project [path]` prints the selected Project Key. `kent project --project <project> [path]` must select the attachment to that Project.
+- `kent task show` must accept a full Task ID or a globally unique Task Short ID when the current Workspace does not identify a single Project. An explicit `--project` must be resolved before using it to look up a Task Short ID.
+
 ### Project Workspaces
 
 - `kent project workspaces` must list one bounded page of the selected Project's attached Workspaces in the catalog order defined in [Projects And Workspaces](project-workspaces.md#api).
-- Explicit `--project` must accept a canonical Project ID or an attached Workspace path. It must override the issuing agent Session's Project. Without explicit `--project`, the command must derive its Project from the issuing agent Session. Without either, it must require `--project` rather than infer a Project from the current directory.
+- Explicit `--project` must accept a Project Key, a canonical Project ID, or an attached Workspace path. It must override the issuing agent Session's Project. Without explicit `--project`, the command must derive its Project from the issuing agent Session. Without either, it must require `--project` rather than infer a Project from the current directory.
 - Invalid explicit Project or Session selection must fail without selecting a different Project. Project or catalog read failures must fail visibly with a nonzero exit status.
 - `--offset` must default to zero. `--limit` must default to 20 and accept at most 100 rows. The command must validate pagination and provide standard next-offset guidance when another page exists.
 - Plain output must show a bullet list of paths without Workspace names, default markers, or blank-line separators. An empty page must show no Workspace bullets.
@@ -24,15 +32,15 @@
 
 ### Project deletion
 
-- `kent project delete <project-id>` selects a Project only by its canonical Project ID.
+- `kent project delete <project>` selects a Project by its Project Key or canonical ID.
 - Project deletion never deletes or moves workspace files.
 - The server owns Project deletion and its blockers. The CLI never deletes Project data or workspace files directly.
 - Project deletion is non-interactive and requires `--confirm` before requesting deletion.
 - Before confirmation, the CLI checks whether the Project contains any Task whose state is not terminal, including a Backlog Task.
-- If unfinished work exists in a Kent agent shell, the command is human-only and reports exactly `Project deletion is human-only because project <project-id> contains unfinished work.`
+- If unfinished work exists in a Kent agent shell, the command is human-only and reports exactly `Project deletion is human-only because project <project-key> contains unfinished work.`
 - Task state may change before deletion is processed. The server's deletion blockers are authoritative.
-- If confirmation is absent after the conditional human-only check permits the caller, the command makes no deletion request and reports exactly `Project deletion was not confirmed. Rerun with --confirm to delete project <project-id>.`
-- Successful plain output is exactly `Deleted project <project-id>. Workspace files were not deleted.`
+- If confirmation is absent after the conditional human-only check permits the caller, the command makes no deletion request and reports exactly `Project deletion was not confirmed. Rerun with --confirm to delete project <project-key>.`
+- Successful plain output is exactly `Deleted project <project-key>. Workspace files were not deleted.`
 - Blocked plain output reports every blocker in server order with its code, client-derived message, and positive count when present. The CLI adds no blocker guidance.
 - A successful deletion exits with status 0.
 - Missing confirmation, conditional human-only denial, blocked deletion, Project lookup failure, and other operational failures exit with status 1.
@@ -40,7 +48,7 @@
 - `--json` emits exactly one JSON object on stdout for every operational outcome after valid argument parsing.
 - Successful JSON uses `status: "ok"` and includes the canonical Project ID as `result.project_id`.
 - Failed JSON uses `status: "error"` and includes an `error` object with `code` and `message`.
-- Every failed JSON result after valid argument parsing includes the canonical requested Project ID as `error.project_id`.
+- Every failed JSON result after valid argument parsing includes `error.project_id` with the canonical requested Project ID when known and `null` otherwise.
 - A blocked JSON result includes every server blocker in server order at `error.blockers`.
 - Each JSON blocker uses the server's `code`, derives `message` from the typed blocker facts, and includes `count` only when the count is positive.
 - Non-blocked JSON errors omit `blockers`.
@@ -50,7 +58,7 @@
 
 - `kent detach` is the canonical detach command.
 - `kent project detach` is an equivalent alias exposed in live help but omitted from public documentation.
-- Both forms require `--project <project-id>`.
+- Both forms require `--project <project>`.
 - Both forms accept either one positional workspace path or `--workspace <workspace-id>`.
 - The selectors are mutually exclusive.
 - The path defaults to the current directory when neither selector is supplied.
@@ -77,7 +85,7 @@
 
 ### Default workspace
 
-- `kent project default` requires `--project <project-id>`.
+- `kent project default` requires `--project <project>`.
 - It accepts either one positional workspace path or `--workspace <workspace-id>`.
 - The selectors are mutually exclusive.
 - The path defaults to the current directory when neither selector is supplied.
@@ -105,13 +113,13 @@
 
 - `kent project [path]` inspects the Project bound to a path.
 - `kent attach [path]` attaches a workspace to the Project bound to the current directory.
-- `kent attach --project <project-id> [path]` selects the Project explicitly.
+- `kent attach --project <project> [path]` selects the Project explicitly.
 - Each omitted path means the current directory.
 - Project, attach, and rebind commands use the configured daemon and never take local ownership of persistence.
 - If the target belongs to exactly one Project, `kent rebind <session-id> <path>` must select that Project, including when it differs from the Session's source Project.
 - If the target belongs to both the source and other Projects, path-only rebind must select the source binding.
 - If the target belongs to several Projects but not the source Project, path-only rebind must fail without mutation, identify the source Session and Project, and give complete commands to attach it to the source Project or select each candidate with `--project`.
-- `kent rebind --project <project-id> <session-id> <path>` must select the explicit Project. It may attach an unbound target path to the explicit Project, but rejects a path already attached only to other Projects.
+- `kent rebind --project <project> <session-id> <path>` must select the explicit Project. It may attach an unbound target path to the explicit Project, but rejects a path already attached only to other Projects.
 - Failed rebinds never change bindings or Session attachment.
 - Immediate rebind errors and deferred failure notifications must explain known failure reasons in plaintext rather than expose internal error codes. They must include useful diagnostic details and provide complete corrective commands for ambiguous or conflicting Project selection.
 - Rebind error codes must be available to machine consumers. Plaintext explanations need not be translatable, and their exact wording is not a fixed contract.
@@ -367,7 +375,7 @@
 - Run control commands accept only `--persistence-root`, plus `--output-mode=json` for wait and watch.
 - Run control commands reject workspace, model, provider, agent, timeout, tools, and progress flags.
 - Headless stdin is not a steering channel.
-- `kent worktree list`, `create`, and `delete` must accept `--project <project-id>` and `--workspace <workspace-id>`.
+- `kent worktree list`, `create`, and `delete` must accept `--project <project>` and `--workspace <workspace-id>`.
 - `kent worktree delete` must accept `--timeout <duration>` with a default of five minutes. The duration must be positive and must bound the command's connection, Workspace resolution, and deletion request.
 - With `--project` and no `--workspace`, Worktree management must use the selected Project's default Workspace independently of the caller's Project and current directory.
 - With `--workspace`, Worktree management must select that Workspace within the selected or inferred Project.
@@ -381,7 +389,10 @@
 - With `--project` or `--workspace`, Worktree lists must be markerless.
 - Without explicit Project or Workspace selection, current Session context or `--session` must add that Session's current-Worktree view.
 - Without Session context, Worktree lists must be markerless.
+- Human-readable Worktree lists must show one selector per line and label the main Workspace, external Worktrees, and missing Worktrees. Regular managed Worktrees must have no type label.
+- When showing a Session's current Worktree, the list must mark it with `*`. The command help must explain the marker.
 - Worktree management must never infer a Session from Workspace history.
+- `kent worktree enter --project <project>` must resolve the destination path within the selected Project. Without `--project`, it must prefer the selected Session's Project when the destination path is attached to it. When the path is attached to multiple other Projects, the command must ask for an explicit `--project`.
 - CLI Worktree deletion must leave branches undeleted by default for both humans and agents. `--delete-branch` must attempt safe branch deletion without confirmation. `--delete-branch --force-delete-branch` must authorize deletion even when the branch is unmerged. A failed branch deletion must report the undeleted branch and its diagnostic.
 - When active Sessions block Worktree deletion, CLI must tell the caller to ask those Sessions to leave the Worktree or finish their work, then retry. CLI must present the bounded Session details defined in [Worktree Management](tui-transcript.md#worktree-management) as `<name> (<id>)`, using “Sessions” rather than “runs”.
 - When live background shells block `kent worktree delete`, the CLI must show each blocking shell's ID and command and tell the caller to wait for the shells to finish or stop them before retrying.
@@ -392,6 +403,7 @@
 - For an unknown option or a missing option value, CLI Worktree creation must exit with code 2 before contacting the server and identify the invalid option or missing value on stderr with usage guidance.
 - When Session context exists, successful CLI Worktree creation must print a separate enter action.
 - For cross-Workspace creation, the enter action must use the created Worktree's absolute path.
+- If Worktree creation specifies a Project, the enter action must select that Project.
 - Outside agent shells, the enter action must include `--session`.
 - Without Session context, successful human-readable CLI Worktree creation must print the created root without an enter action.
 - With Session context, `worktree create --json` must include the Session-location and created-Worktree fields, including during cross-Project creation.
@@ -477,7 +489,7 @@
 - Workflow authoring must allow operators to omit Node Group names. Optional Group names follow [Workflow rules](workflow-orchestration.md).
 - Path-based Workflow commands must use the same path syntax and report their selected file location.
 - `kent workflow list` must list only Workflows linked to the resolved Project, using database metadata and remembered source paths without reading Workflow files or scanning directories.
-- `--project <path-or-id>` must select that Project. Its default must be the current workspace's Project, as for `kent task list`.
+- `--project <project>` must select a Project by Key, canonical UUID, or attached Workspace path. Its default must be the current Workspace's Project, as for `kent task list`.
 - If the current Project cannot be resolved, the command must report the failure and require an explicit `--project`.
 - Workflow list must be paginated. It must not offer a global listing mode.
 - CLI help must explain that Workflow list excludes filesystem files that have not been attached to the Project.
@@ -505,6 +517,7 @@
 - Import must accept explicit Project, Workflow, source Workspace, and `--repo owner/repo` selection without hardcoded repository-to-Project mappings.
 - Source repository selection must prefer the supplied issue URL or explicit repository, then the current directory's GitHub remote, then the linked Project's Main Workspace GitHub remote. An explicit URL must identify its own source repository. A conflicting explicit repository must be rejected.
 - Destination Project selection must use explicit `--project` or the current directory's Workspace links. When that Workspace belongs to several Projects, import must require explicit Project selection. Import must not infer another destination Project by searching other Workspaces' Git remotes.
+- `--project <project>` must accept a Project Key, a canonical Project ID, or a Workspace path. A matching Key takes precedence over a bare path with the same name. When no Key matches and the bare path exists, import resolves it through its enclosing Workspace, just as it does for an explicit path such as `./tools`.
 - When several distinct GitHub repositories are possible, import must require `--repo` or an issue URL. Repository and Project inference must be server-owned.
 - Import must use the existing Task creation rules for destination Project and Workflow selection.
 - Import must read GitHub without modifying GitHub issues.
@@ -587,6 +600,7 @@
 - A path is resolved through its Project binding.
 - An omitted source workspace leaves it unchanged on edit.
 - Task comment management accepts both `kent task comment ...` and `kent task comments ...`.
+- Successful `kent task comment add` must print `Created comment <comment-id>`. Successful `kent task comment replace` and `kent task comment delete` must print `done`.
 
 ### Task completion
 

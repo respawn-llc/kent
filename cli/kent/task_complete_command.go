@@ -498,7 +498,7 @@ func writeTaskCompleteUsage(stderr io.Writer) {
 	fs := newCommandFlagSet(config.Command+" task complete", stderr, taskCompleteUsage)
 	fs.String("session", "", "Session whose idle workflow node should be completed")
 	fs.String("task", "", "Task ID or short ID whose unambiguous idle workflow node should be completed")
-	fs.String("project", ".", "project ID or attached workspace path used to resolve a task short ID")
+	fs.String("project", ".", "Project key, UUID, or attached workspace path used to resolve a Task Short ID")
 	fs.String("transition", "", "selected transition key; required when the node has multiple transitions")
 	fs.String("commentary", "", "note recorded with the transition result")
 	fs.String("param", "", "transition value as name=value; repeatable")

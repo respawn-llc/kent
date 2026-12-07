@@ -12,6 +12,7 @@ import (
 func ProjectSummaryFromProto(project *projectpb.ProjectSummary) clientui.ProjectSummary {
 	return clientui.ProjectSummary{
 		ProjectID:   project.ProjectId,
+		ProjectKey:  project.ProjectKey,
 		DisplayName: project.DisplayName,
 		RootPath:    project.RootPath,
 		UpdatedAt:   project.UpdatedAt.AsTime(),

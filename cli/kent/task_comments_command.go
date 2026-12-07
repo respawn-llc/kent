@@ -39,7 +39,7 @@ func taskCommentAddSubcommand(args []string, stdout io.Writer, stderr io.Writer)
 	bodyFile := fs.String("body-file", "", "read the comment body from this file")
 	author := fs.String("author", "", "author kind; defaults to user or the calling workflow agent")
 	authorID := fs.String("author-id", "", "author name or role shown with the comment")
-	projectRef := fs.String("project", ".", "project ID or attached workspace path used to resolve a short ID")
+	projectRef := fs.String("project", ".", "Project key, UUID, or attached workspace path used to resolve a Task Short ID")
 	positionals, flagArgs := takeLeadingPositionals(args, 1)
 	if ok, exitCode := parseCommandFlags(fs, flagArgs); !ok {
 		return exitCode
@@ -84,7 +84,7 @@ func taskCommentAddSubcommand(args []string, stdout io.Writer, stderr io.Writer)
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "comment_id\t%s\ntask_id\t%s\n", resp.Comment.Id, taskID)
+		fmt.Fprintf(stdout, "Created comment %s\n", resp.Comment.Id)
 		return 0
 	})
 }
@@ -127,7 +127,7 @@ func sessionAgentAuthorID(ctx context.Context, sessionID string) (authorID strin
 
 func taskCommentListSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	fs := newCommandFlagSet(config.Command+" task comment list", stderr, taskCommentListUsage)
-	projectRef := fs.String("project", ".", "project ID or attached workspace path used to resolve a short ID")
+	projectRef := fs.String("project", ".", "Project key, UUID, or attached workspace path used to resolve a Task Short ID")
 	offset := fs.Int("offset", 0, "zero-based comment offset")
 	limit := fs.Int("limit", taskCommentListDefaultLimit, "maximum number of comments to return")
 	positionals, flagArgs := takeLeadingPositionals(args, 1)
@@ -211,7 +211,7 @@ func taskCommentReplaceSubcommand(args []string, stdout io.Writer, stderr io.Wri
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "replaced_comment_id\t%s\n", positionals[0])
+		fmt.Fprintln(stdout, "done")
 		return 0
 	})
 }
@@ -237,7 +237,7 @@ func taskCommentDeleteSubcommand(args []string, stdout io.Writer, stderr io.Writ
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "deleted_comment_id\t%s\n", positionals[0])
+		fmt.Fprintln(stdout, "done")
 		return 0
 	})
 }

@@ -142,7 +142,7 @@ func remoteProjectListResultFrame(projectID string, correlation *string) (rpcwir
 	result := &projectpb.ProjectListResult{
 		Outcome: &projectpb.ProjectListResult_Success{Success: &projectpb.ProjectListSuccess{
 			Projects: []*projectpb.ProjectSummary{{
-				ProjectId: projectID, DisplayName: "Test Project",
+				ProjectId: projectID, ProjectKey: "TEST", DisplayName: "Test Project",
 				RootPath:  "/tmp/project",
 				UpdatedAt: timestamppb.Now(),
 			}},

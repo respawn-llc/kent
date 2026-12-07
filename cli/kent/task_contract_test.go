@@ -262,6 +262,8 @@ func TestTaskListCommandRejectsRemovedFlagsAndPositionalsBeforeRemote(t *testing
 }
 
 func TestTaskSearchExecutionProjectsScopeAndTypedOutcomes(t *testing.T) {
+	const projectA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	const projectB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 	nextOffset := int32(7)
 	request := &taskpb.SearchRequest{
 		Mode:            taskpb.SearchMode_SEARCH_MODE_FTS5,
@@ -284,7 +286,7 @@ func TestTaskSearchExecutionProjectsScopeAndTypedOutcomes(t *testing.T) {
 		config.Connection{},
 		stub,
 		stub,
-		[]string{"project-b", "project-a", "project-b"},
+		[]string{projectB, projectA, projectB},
 		request,
 		true,
 		&stdout,
@@ -292,7 +294,7 @@ func TestTaskSearchExecutionProjectsScopeAndTypedOutcomes(t *testing.T) {
 	); code != 0 || stdout.Len() == 0 || stderr.Len() == 0 {
 		t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
-	if !slices.Equal(stub.request.ProjectIds, []string{"project-a", "project-b"}) ||
+	if !slices.Equal(stub.request.ProjectIds, []string{projectA, projectB}) ||
 		stub.request.Mode != request.Mode ||
 		stub.request.Query != request.Query ||
 		stub.request.Context != request.Context ||

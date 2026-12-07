@@ -47,6 +47,7 @@ export function TranscriptToolSlot({
     openedWebPage: (url) => t("chat.toolRows.openedWebPage", { url }),
     foundInWebPage: (url, pattern) => t("chat.toolRows.foundInWebPage", { url, pattern }),
     webActivity: t("chat.toolRows.webActivity"),
+    searchingWeb: t("chat.toolRows.searchingWeb"),
     viewedImage: (path) => t("chat.toolRows.viewedImage", { path }),
     formatPath,
   });

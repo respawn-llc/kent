@@ -548,7 +548,7 @@ func newLockedRoleOverridePlan(t *testing.T, workspace string, settings config.S
 		Source:              source,
 		BaseSource:          source,
 		ModelContractLocked: true,
-	}, store, filepath.Dir(store.Dir()))
+	}, store)
 }
 
 func TestPlannerNewChildSessionPreservesParentWorktreeContext(t *testing.T) {
