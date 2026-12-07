@@ -9,7 +9,9 @@ import (
 )
 
 type NanoPrepareRequest func(NanoTarget) (Request, error)
-type NanoInvocation func(context.Context, config.Settings, NanoPrepareRequest) (Response, error)
+
+// NanoInvocation returns the Connection selected by rotation, including on subsequent failure.
+type NanoInvocation func(context.Context, config.Settings, NanoPrepareRequest) (Response, *config.ConnectionID, error)
 type NanoAdmission func() (NanoInvocation, error)
 
 type NanoTarget struct {

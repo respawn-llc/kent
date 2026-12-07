@@ -73,6 +73,47 @@ func TestSystemOneStallRetriesWithinParentLifetime(t *testing.T) {
 	}
 }
 
+func TestSystemOneRetriesDroppedBodyAndRejectsCompleteMalformedBody(t *testing.T) {
+	const partial = `{"answers":`
+	for _, tc := range []struct {
+		name      string
+		dropped   bool
+		wantCalls int32
+		wantErr   error
+	}{
+		{name: "dropped body", dropped: true, wantCalls: 2},
+		{name: "complete malformed body", wantCalls: 1, wantErr: ErrInvalidRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if calls.Add(1) > 1 {
+					_, _ = w.Write([]byte(`{"answers":{"a":{"type":"noul","noul":0.8}}}`))
+					return
+				}
+				if tc.dropped {
+					w.Header().Set("Content-Length", "100")
+				}
+				_, _ = w.Write([]byte(partial))
+			}))
+			defer server.Close()
+			definition := config.ProviderConnection{Protocol: config.ConnectionSystemOne, Endpoint: &server.URL}
+			batch := DecisionBatch{
+				State: []DecisionCandidate{{Name: "a", Text: "example"}}, Questions: map[string]string{"a": "keep?"},
+			}
+			result, err := RetryDecision(t.Context(), GenerationRetrySchedule{Failures: []time.Duration{time.Nanosecond}}, func() (DecisionResult, error) {
+				return RequestDecision(t.Context(), definition, "local", nil, time.Second, batch, nil, nil)
+			})
+			if !errors.Is(err, tc.wantErr) || calls.Load() != tc.wantCalls {
+				t.Fatalf("error = %v, calls = %d; want %v and %d calls", err, calls.Load(), tc.wantErr, tc.wantCalls)
+			}
+			if tc.dropped && result.Answers["a"] != 0.8 {
+				t.Fatalf("missing retried Decision answer: %+v", result)
+			}
+		})
+	}
+}
+
 func TestSystemOneRejectsIncompleteAnswersAfterRecordingUsage(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, present := r.Header["Authorization"]; present {

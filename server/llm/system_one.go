@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/url"
@@ -36,6 +37,20 @@ type DecisionResult struct {
 type noulQuestion struct {
 	Type         string `json:"type"`
 	Instructions string `json:"instructions"`
+}
+
+// Keep HTTP read errors distinct from errors produced by the JSON decoder.
+type systemOneResponseReader struct {
+	io.Reader
+	readErr error
+}
+
+func (r *systemOneResponseReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if err != nil && err != io.EOF {
+		r.readErr = err
+	}
+	return n, err
 }
 
 // RequestDecision dispatches one prepared batch; the consumer owns retries and splitting.
@@ -80,20 +95,22 @@ func RequestDecision(ctx context.Context, definition config.ProviderConnection, 
 	}
 	attemptCtx, cancel := context.WithTimeoutCause(ctx, timeout, ErrModelStreamStalled)
 	defer cancel()
-	attemptContextError := func() error {
+	transportError := func() error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		return context.Cause(attemptCtx)
+		if err := context.Cause(attemptCtx); err != nil {
+			return err
+		}
+		return ErrDecisionTransport
 	}
 	resp, err := client.Do(req.WithContext(attemptCtx))
 	if err != nil {
-		if ctxErr := attemptContextError(); ctxErr != nil {
-			return DecisionResult{}, ctxErr
-		}
-		return DecisionResult{}, ErrDecisionTransport
+		return DecisionResult{}, transportError()
 	}
 	defer resp.Body.Close()
+	responseReader := systemOneResponseReader{Reader: resp.Body}
+	decoder := json.NewDecoder(&responseReader)
 	if resp.StatusCode != http.StatusOK {
 		code := UnifiedErrorCodeUnknown
 		if resp.StatusCode >= 300 && resp.StatusCode < 400 || resp.StatusCode == http.StatusUnsupportedMediaType || resp.StatusCode == http.StatusUnprocessableEntity {
@@ -108,11 +125,11 @@ func RequestDecision(ctx context.Context, definition config.ProviderConnection, 
 					Code string `json:"code"`
 				} `json:"detail"`
 			}
-			if err := json.NewDecoder(resp.Body).Decode(&problem); err != nil {
-				if ctxErr := attemptContextError(); ctxErr != nil {
-					return DecisionResult{}, ctxErr
-				}
-			} else if problem.Detail.Code == "max_tokens_exceeded" {
+			decodeErr := decoder.Decode(&problem)
+			if responseReader.readErr != nil {
+				return DecisionResult{}, transportError()
+			}
+			if decodeErr == nil && problem.Detail.Code == "max_tokens_exceeded" {
 				code = UnifiedErrorCodeContextLengthOverflow
 			}
 		}
@@ -123,10 +140,11 @@ func RequestDecision(ctx context.Context, definition config.ProviderConnection, 
 		Usage   json.RawMessage `json:"usage"`
 		Answers json.RawMessage `json:"answers"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&wire); err != nil {
-		if ctxErr := attemptContextError(); ctxErr != nil {
-			return DecisionResult{}, ctxErr
-		}
+	decodeErr := decoder.Decode(&wire)
+	if responseReader.readErr != nil {
+		return DecisionResult{}, transportError()
+	}
+	if decodeErr != nil {
 		return DecisionResult{}, fmt.Errorf("%w: invalid System One response", ErrInvalidRequest)
 	}
 	result := DecisionResult{ServedModel: wire.Model}

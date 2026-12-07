@@ -117,16 +117,17 @@ func TestDecisionRetriesThenUsesConfiguredNano(t *testing.T) {
 	}
 	nano := 0
 	d.Nano = llm.BindNanoDecision(config.Settings{}, func() (llm.NanoInvocation, error) {
-		return func(_ context.Context, _ config.Settings, prepare llm.NanoPrepareRequest) (llm.Response, error) {
+		return func(_ context.Context, _ config.Settings, prepare llm.NanoPrepareRequest) (llm.Response, *config.ConnectionID, error) {
 			nano++
-			req, err := prepare(llm.NanoTarget{Settings: config.Settings{Model: "local-nano", Connection: config.SingleConnection("nano")}})
+			id := config.ConnectionID("nano")
+			req, err := prepare(llm.NanoTarget{Settings: config.Settings{Model: "local-nano", Connection: config.SingleConnection(id)}})
 			if err != nil {
-				return llm.Response{}, err
+				return llm.Response{}, &id, err
 			}
 			if req.StructuredOutput == nil || req.ObserveAttempt == nil {
 				t.Fatal("expected observed structured fallback")
 			}
-			return llm.Response{Assistant: llm.Message{Content: textutil.Value(`{"m1":0,"m2":1,"m3":0.8}`)}}, nil
+			return llm.Response{Assistant: llm.Message{Content: textutil.Value(`{"m1":0,"m2":1,"m3":0.8}`)}}, &id, nil
 		}, nil
 	})
 	eng := mustNewExecTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, Config{Decision: d})

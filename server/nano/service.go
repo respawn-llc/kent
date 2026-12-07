@@ -57,52 +57,49 @@ func (s *Service) Admit() (Invocation, error) {
 			}
 		}
 	}
-	return func(ctx context.Context, settings config.Settings, prepare PrepareRequest) (llm.Response, error) {
+	return func(ctx context.Context, settings config.Settings, prepare PrepareRequest) (llm.Response, *config.ConnectionID, error) {
 		if !held {
 			err := s.permits.Acquire(ctx, 1)
 			s.waiting.Add(-1)
 			if err != nil {
-				return llm.Response{}, err
+				return llm.Response{}, nil, err
 			}
 		}
 		defer s.permits.Release(1)
 		if err := ctx.Err(); err != nil {
-			return llm.Response{}, err
+			return llm.Response{}, nil, err
 		}
 		if settings.Nano == nil {
-			return llm.Response{}, ErrUnavailable
+			return llm.Response{}, nil, ErrUnavailable
 		}
 		lifetimeContext := ctx
 		ctx, cancel := context.WithTimeout(ctx, time.Duration(settings.Nano.TimeoutSeconds)*time.Second)
 		defer cancel()
 		targets, err := llm.ResolveNanoTargets(settings)
 		if err != nil {
-			return llm.Response{}, err
+			return llm.Response{}, nil, err
 		}
 		selected := settings
 		selected.Connection = settings.Nano.Connection
 		id, err := s.rotation.Prepare(ctx, selected, true)
 		if err != nil {
-			return llm.Response{}, err
+			return llm.Response{}, nil, err
 		}
 		for _, target := range targets {
 			targetID, err := target.Settings.Connection.ConcreteID()
 			if err != nil {
-				return llm.Response{}, err
+				return llm.Response{}, &id, err
 			}
 			if *targetID == id {
-				request, err := prepare(target)
-				if err != nil {
-					return llm.Response{}, err
-				}
-				return s.generate(ctx, lifetimeContext, target, request)
+				result, err := s.generate(ctx, lifetimeContext, target, prepare)
+				return result, &id, err
 			}
 		}
-		return llm.Response{}, fmt.Errorf("selected nano connection %q is not resolved", id)
+		return llm.Response{}, &id, fmt.Errorf("selected nano connection %q is not resolved", id)
 	}, nil
 }
 
-func (s *Service) generate(ctx, lifetimeContext context.Context, target llm.NanoTarget, request llm.Request) (_ llm.Response, resultErr error) {
+func (s *Service) generate(ctx, lifetimeContext context.Context, target llm.NanoTarget, prepare PrepareRequest) (_ llm.Response, resultErr error) {
 	connection, err := s.connections.Resolve(target.Settings)
 	if err != nil {
 		return llm.Response{}, err
@@ -121,6 +118,10 @@ func (s *Service) generate(ctx, lifetimeContext context.Context, target llm.Nano
 			resultErr = errors.Join(resultErr, closer.Close())
 		}
 	}()
+	request, err := prepare(target)
+	if err != nil {
+		return llm.Response{}, err
+	}
 	request.Model = target.Settings.Model
 	request.ReasoningEffort = target.Settings.ThinkingLevel
 	request.SupportsReasoningEffort = target.Settings.ModelCapabilities.SupportsReasoningEffort

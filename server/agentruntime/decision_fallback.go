@@ -32,9 +32,7 @@ func (e *Engine) decideBatch(ctx context.Context, step string, b llm.DecisionBat
 		return native, false, nativeErr
 	}
 	e.decisionWarning(step, transcript.DecisionFallback, d.Target.ID)
-	var nanoConnection *config.ConnectionID
-	nano, nanoErr := d.Nano(ctx, b, func(id config.ConnectionID, model string) *llm.ProviderAttemptObservation {
-		nanoConnection = &id
+	nano, nanoConnection, nanoErr := d.Nano(ctx, b, func(id config.ConnectionID, model string) *llm.ProviderAttemptObservation {
 		return e.nanoDecisionObservation(step, id, model)
 	})
 	if nanoErr != nil {

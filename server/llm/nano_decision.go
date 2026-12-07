@@ -13,20 +13,19 @@ import (
 )
 
 type DecisionAttemptObserver func(config.ConnectionID, string) *ProviderAttemptObservation
-type NanoDecision func(context.Context, DecisionBatch, DecisionAttemptObserver) (DecisionResult, error)
+type NanoDecision func(context.Context, DecisionBatch, DecisionAttemptObserver) (DecisionResult, *config.ConnectionID, error)
 
 func BindNanoDecision(settings config.Settings, admit NanoAdmission) NanoDecision {
-	return func(ctx context.Context, b DecisionBatch, observe DecisionAttemptObserver) (DecisionResult, error) {
+	return func(ctx context.Context, b DecisionBatch, observe DecisionAttemptObserver) (DecisionResult, *config.ConnectionID, error) {
 		invoke, err := admit()
 		if err != nil {
-			return DecisionResult{}, err
+			return DecisionResult{}, nil, err
 		}
-		result, err := invoke(ctx, settings, func(target NanoTarget) (Request, error) {
+		result, connection, err := invoke(ctx, settings, func(target NanoTarget) (Request, error) {
 			id, err := target.Settings.Connection.ConcreteID()
 			if err != nil {
 				return Request{}, err
 			}
-			observation := observe(*id, target.Settings.Model)
 			properties := make(map[string]map[string]string, len(b.Questions))
 			for key := range b.Questions {
 				properties[key] = map[string]string{"type": "number"}
@@ -43,22 +42,22 @@ func BindNanoDecision(settings config.Settings, admit NanoAdmission) NanoDecisio
 			if err != nil {
 				return Request{}, err
 			}
-			return Request{Purpose: textutil.Value(modelcontract.ProviderOperationPurposeCompactionDecision), Model: target.Settings.Model, ObserveAttempt: observation, MaxTokens: 32 + len(properties)*20, ToolChoiceMode: ToolChoiceModeAutomatic, SystemPrompt: "Return the yes-probability for each named question about the supplied state.", Items: ItemsFromMessages([]Message{{Role: RoleUser, Content: textutil.Value(string(input))}}), StructuredOutput: &StructuredOutput{Name: "compaction_decision", Schema: schema}}, nil
+			return Request{Purpose: textutil.Value(modelcontract.ProviderOperationPurposeCompactionDecision), Model: target.Settings.Model, ObserveAttempt: observe(*id, target.Settings.Model), MaxTokens: 32 + len(properties)*20, ToolChoiceMode: ToolChoiceModeAutomatic, SystemPrompt: "Return the yes-probability for each named question about the supplied state.", Items: ItemsFromMessages([]Message{{Role: RoleUser, Content: textutil.Value(string(input))}}), StructuredOutput: &StructuredOutput{Name: "compaction_decision", Schema: schema}}, nil
 		})
 		if err != nil {
-			return DecisionResult{}, err
+			return DecisionResult{}, connection, err
 		}
 		var answers map[string]*float64
 		if result.Assistant.Content == nil || json.Unmarshal([]byte(*result.Assistant.Content), &answers) != nil {
-			return DecisionResult{}, fmt.Errorf("%w: invalid Nano decision response", ErrInvalidRequest)
+			return DecisionResult{}, connection, fmt.Errorf("%w: invalid Nano decision response", ErrInvalidRequest)
 		}
 		values := make(map[string]float64, len(answers))
 		for k, v := range answers {
 			if v == nil {
-				return DecisionResult{}, fmt.Errorf("%w: absent Nano probability", ErrInvalidRequest)
+				return DecisionResult{}, connection, fmt.Errorf("%w: absent Nano probability", ErrInvalidRequest)
 			}
 			values[k] = *v
 		}
-		return DecisionResult{Answers: values}, b.ValidateAnswers(values)
+		return DecisionResult{Answers: values}, connection, b.ValidateAnswers(values)
 	}
 }
