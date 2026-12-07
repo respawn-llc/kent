@@ -391,7 +391,7 @@ describe("bounded transcript window", () => {
       edges: { older: false, newer: false },
       rows: [row(10), row(20)],
     });
-    const start = window.dispatch({ kind: "jump-to-latest-start" });
+    const start = window.dispatch({ kind: "latest-reload-start" });
     const requestEffect = start.effects[0];
     if (requestEffect?.kind !== "page-request" || requestEffect.request.kind !== "latest")
       throw new Error("Expected latest-page request.");
@@ -403,7 +403,7 @@ describe("bounded transcript window", () => {
     });
     expect(result.kind).toBe("contract-failure");
     expect(sequences(window)).toEqual([10, 20]);
-    expect(window.snapshot.jumpPending).toBe(false);
+    expect(window.snapshot.latestReloadPending).toBe(false);
     expect(
       window.dispatch({
         kind: "page-failure",
@@ -604,7 +604,7 @@ describe("bounded transcript window", () => {
     expect(mounted.dispatch({ kind: "page-success", request, page: page([row(20)], 123, 987) }).kind).toBe(
       "disposed",
     );
-    expect(mounted.dispatch({ kind: "jump-to-latest-start" }).kind).toBe("disposed");
+    expect(mounted.dispatch({ kind: "latest-reload-start" }).kind).toBe("disposed");
     expect(mounted.dispatch({ kind: "dispose" }).kind).toBe("disposed");
   });
 });

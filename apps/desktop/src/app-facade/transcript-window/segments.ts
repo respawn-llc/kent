@@ -120,13 +120,13 @@ export function mergeRows(
   return rows;
 }
 
-/** A live row preceding the page's oldest locator belongs to an earlier page boundary. */
+/** A populated tail bounds its handoff; an empty tail leaves every live arrival unbounded. */
 export function rowsWithinLatestPage(
   segment: Segment,
   rows: readonly CommittedRow[],
 ): readonly CommittedRow[] {
   const first = segment.entries[0];
-  if (first === undefined) return [];
+  if (first === undefined) return rows;
   return rows.filter((row) => compareRows(row, first) >= 0);
 }
 

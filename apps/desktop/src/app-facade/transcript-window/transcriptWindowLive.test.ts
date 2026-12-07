@@ -373,7 +373,7 @@ describe("transcript live membership and compaction", () => {
       rows: [row(10), row(20)],
     });
     expect(window.snapshot.showsLive).toBe(false);
-    const start = window.dispatch({ kind: "jump-to-latest-start" });
+    const start = window.dispatch({ kind: "latest-reload-start" });
     const request = start.effects[0];
     if (request?.kind !== "page-request" || request.request.kind !== "latest")
       throw new Error("Expected latest-page request.");
@@ -407,7 +407,7 @@ describe("transcript live membership and compaction", () => {
       edges: { older: false, newer: false },
       rows: [row(10), row(20)],
     });
-    const start = window.dispatch({ kind: "jump-to-latest-start" });
+    const start = window.dispatch({ kind: "latest-reload-start" });
     const request = start.effects[0];
     if (request?.kind !== "page-request" || request.request.kind !== "latest")
       throw new Error("Expected latest-page request.");
@@ -524,7 +524,7 @@ describe("transcript live membership and compaction", () => {
       edges: { older: false, newer: false },
       rows: [row(10), row(20)],
     });
-    const start = window.dispatch({ kind: "jump-to-latest-start" });
+    const start = window.dispatch({ kind: "latest-reload-start" });
     const request = start.effects[0];
     if (request?.kind !== "page-request" || request.request.kind !== "latest")
       throw new Error("Expected latest-page request.");

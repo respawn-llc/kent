@@ -31,12 +31,14 @@ export type TranscriptPageRequest =
   | Readonly<{ admission: symbol; kind: "latest" }>;
 export type EdgePageRequest = Extract<TranscriptPageRequest, { kind: "edge" }>;
 export type LatestPageRequest = Extract<TranscriptPageRequest, { kind: "latest" }>;
+export type EdgePageOutcome =
+  | Readonly<{ kind: "page-success"; request: EdgePageRequest; page: ChatTranscriptPage }>
+  | Readonly<{ kind: "page-failure"; request: EdgePageRequest; error: Error }>;
+export type LatestPageOutcome =
+  | Readonly<{ kind: "page-success"; request: LatestPageRequest; page: ChatTranscriptPage }>
+  | Readonly<{ kind: "page-failure"; request: LatestPageRequest; error: Error }>;
 export type TranscriptPageOutcome =
-  | Readonly<{
-      kind: "page-success";
-      request: TranscriptPageRequest;
-      page: ChatTranscriptPage;
-    }>
+  | Readonly<{ kind: "page-success"; request: TranscriptPageRequest; page: ChatTranscriptPage }>
   | Readonly<{ kind: "page-failure"; request: TranscriptPageRequest; error: Error }>;
 export type TranscriptWindowInput =
   | Readonly<{ kind: "committed-row"; row: CommittedRow }>
@@ -59,7 +61,7 @@ export type TranscriptWindowInput =
   // input, never layout or a settled request. Visits during a pending read are consumed, not queued.
   | Readonly<{ kind: "edge-visit"; direction: TranscriptDirection; older: boolean; newer: boolean }>
   | TranscriptPageOutcome
-  | Readonly<{ kind: "jump-to-latest-start" }>
+  | Readonly<{ kind: "latest-reload-start" }>
   | Readonly<{ kind: "observation-loss" }>
   | Readonly<{ kind: "opening-retry" }>
   | Readonly<{ kind: "retry"; direction: TranscriptDirection }>
@@ -72,7 +74,8 @@ export type TranscriptWindowSnapshot = Readonly<{
   canTrimHistory?: boolean;
   showsLive: boolean;
   thinkingStatus: ThinkingStatusPresentation | null;
-  jumpPending: boolean;
+  latestReloadPending: boolean;
+  latestReloadFailure: Error | null;
   items: readonly TranscriptRenderItem[];
   activeAssistants: readonly Extract<TranscriptProvisionalItem, { kind: "assistant" }>[];
   older: TranscriptBoundary;
@@ -85,10 +88,10 @@ export type ThinkingStatusPresentation =
 export type TranscriptWindowEffect =
   | Readonly<{ kind: "hydration-replaced" }>
   | Readonly<{ kind: "compaction-appended" }>
+  | Readonly<{ kind: "tail-installed" }>
   | Readonly<{ kind: "scratch-rehydration" }>
-  | Readonly<{ kind: "page-request"; request: TranscriptPageRequest }>
-  | Readonly<{ kind: "jump-settled"; outcome: "ready" }>
-  | Readonly<{ kind: "jump-settled"; outcome: "failed"; error: Error }>
+  | Readonly<{ kind: "page-request"; request: EdgePageRequest }>
+  | Readonly<{ kind: "page-request"; request: LatestPageRequest }>
   | Readonly<{ kind: "opening-page-request"; permit: symbol }>
   | Readonly<{ kind: "opening-failed"; error: Error }>;
 export type TranscriptWindowResult =

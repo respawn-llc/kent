@@ -41,7 +41,7 @@ export function project(state: State, admitted: readonly CommittedRow[] = []): S
       items: presentation.items,
       activeAssistants: presentation.provisional.filter((item) => item.kind === "assistant"),
       thinkingStatus: live ? thinkingStatus(state.activity, latestStatus) : null,
-      jumpPending: state.pendingLatest !== null,
+      latestReloadPending: state.pendingLatest !== null,
     },
   };
 }

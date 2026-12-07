@@ -11,6 +11,36 @@ import {
 
 import { TranscriptWindowView } from "./index";
 
+function installReducedMotionPreference(): () => void {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "matchMedia");
+  Object.defineProperty(globalThis, "matchMedia", {
+    configurable: true,
+    value: vi.fn((query: string) => ({
+      matches: query === "(prefers-reduced-motion: reduce)",
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  });
+  return () => {
+    if (previous === undefined) Reflect.deleteProperty(globalThis, "matchMedia");
+    else Object.defineProperty(globalThis, "matchMedia", previous);
+  };
+}
+
+function presentationOverrides(change: string): Partial<ComponentProps<typeof TranscriptWindowView>> {
+  return {
+    ...(change === "inset" ? { bottomInset: 40 } : {}),
+    ...(change === "jump" ? { scrollRequest: Symbol() } : {}),
+    ...(change === "update" ? { presentationUpdate: { kind: "replacement" } } : {}),
+    ...(change === "tail-installed" ? { presentationUpdate: { kind: "tail-installed" } } : {}),
+  };
+}
+
 let geometry: ReturnType<typeof installResizeObserverGeometry>;
 const originalOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
 const originalOffsetWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth");
@@ -313,8 +343,11 @@ describe("TranscriptWindowView", () => {
     "inset",
     "jump",
     "update",
+    "tail-installed",
   ] as const)("preserves tail request semantics during submitted input %s", (change) => {
     const scrollGeometry = installVirtualizedScrollGeometry(600);
+    const restoreMatchMedia =
+      change === "tail-installed" ? installReducedMotionPreference() : () => undefined;
     const transcript = new TranscriptWindow();
     transcript.dispatch({
       kind: "initial-hydration",
@@ -330,6 +363,7 @@ describe("TranscriptWindowView", () => {
       inset: inputIDs,
       jump: inputIDs,
       update: inputIDs,
+      "tail-installed": inputIDs,
     }[change];
     const content = (
       ids: readonly string[],
@@ -358,14 +392,10 @@ describe("TranscriptWindowView", () => {
       const before = list.scrollTop;
       expect(before).toBeGreaterThan(0);
       expect(before).toBeLessThan(list.scrollHeight - list.clientHeight);
+      list.scrollTop = change === "tail-installed" ? 0 : list.scrollTop;
+      fireEvent.scroll(list);
       const scrolling = vi.spyOn(list, "scrollTo");
-      view.rerender(
-        content(nextIDs, {
-          ...(change === "inset" ? { bottomInset: 40 } : {}),
-          ...(change === "jump" ? { scrollRequest: Symbol() } : {}),
-          ...(change === "update" ? { presentationUpdate: { kind: "replacement" } } : {}),
-        }),
-      );
+      view.rerender(content(nextIDs, presentationOverrides(change)));
       if (change === "confirmation" || change === "jump") {
         expect(list.scrollTop).toBe(before);
         if (change === "jump") {
@@ -373,10 +403,13 @@ describe("TranscriptWindowView", () => {
         }
       } else {
         expect(list.scrollTop).toBe(list.scrollHeight - list.clientHeight);
+        if (change === "tail-installed")
+          expect(scrolling).toHaveBeenCalledWith(expect.objectContaining({ behavior: "auto" }));
       }
     } finally {
       view.unmount();
       scrollGeometry.restore();
+      restoreMatchMedia();
     }
   });
 

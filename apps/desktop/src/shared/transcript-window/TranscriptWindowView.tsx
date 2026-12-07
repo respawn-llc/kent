@@ -509,9 +509,8 @@ function useTranscriptEndRequest(
     previous.bottomInset === input.bottomInset &&
     previous.newerAvailable === input.newerAvailable &&
     sameLocalMessageMembership(previous.localMessages, input.localMessages)
-  ) {
+  )
     return request;
-  }
   setPrevious(input);
   const kind = transcriptEndRequestKind(
     previous,
@@ -533,6 +532,7 @@ function transcriptEndRequestKind(
   following: Readonly<{ near: boolean; exact: boolean }>,
 ): NonNullable<VirtualizedEndAnchoring["scrollRequest"]>["kind"] | null {
   if (current.explicit != null && previous.explicit !== current.explicit) return "jump";
+  if (update === "tail-installed") return "jump";
   if (previous.opening !== "ready" && current.opening === "ready") return "open";
   // New rows go before Thinking Status, so the virtualizer's last key is stable.
   if (following.exact && insertsTranscriptRows(update, current.transcriptRowArrived)) return "follow";
