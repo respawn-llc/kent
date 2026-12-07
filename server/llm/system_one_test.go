@@ -75,14 +75,20 @@ func TestSystemOneStallRetriesWithinParentLifetime(t *testing.T) {
 
 func TestSystemOneRetriesDroppedBodyAndRejectsCompleteMalformedBody(t *testing.T) {
 	const partial = `{"answers":`
+	const valid = `{"answers":{"a":{"type":"noul","noul":0.8}}}`
 	for _, tc := range []struct {
 		name      string
+		body      string
 		dropped   bool
 		wantCalls int32
 		wantErr   error
 	}{
-		{name: "dropped body", dropped: true, wantCalls: 2},
-		{name: "complete malformed body", wantCalls: 1, wantErr: ErrInvalidRequest},
+		{name: "dropped body", body: partial, dropped: true, wantCalls: 2},
+		{name: "complete malformed body", body: partial, wantCalls: 1, wantErr: ErrInvalidRequest},
+		{name: "drop after answers", body: valid, dropped: true, wantCalls: 2},
+		{name: "garbage after answers", body: valid + "!", wantCalls: 1, wantErr: ErrInvalidRequest},
+		{name: "second value", body: valid + "null", wantCalls: 1, wantErr: ErrInvalidRequest},
+		{name: "trailing whitespace", body: valid + "\t\n ", wantCalls: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
@@ -94,7 +100,7 @@ func TestSystemOneRetriesDroppedBodyAndRejectsCompleteMalformedBody(t *testing.T
 				if tc.dropped {
 					w.Header().Set("Content-Length", "100")
 				}
-				_, _ = w.Write([]byte(partial))
+				_, _ = w.Write([]byte(tc.body))
 			}))
 			defer server.Close()
 			definition := config.ProviderConnection{Protocol: config.ConnectionSystemOne, Endpoint: &server.URL}

@@ -53,6 +53,20 @@ func (r *systemOneResponseReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// Decode one JSON document and finish the HTTP read before classifying its contents.
+func (r *systemOneResponseReader) decode(dst any) bool {
+	decoder := json.NewDecoder(r)
+	if err := decoder.Decode(dst); err == nil {
+		if _, err := decoder.Token(); err == io.EOF {
+			return true
+		}
+	}
+	if r.readErr == nil {
+		_, r.readErr = io.Copy(io.Discard, r.Reader)
+	}
+	return false
+}
+
 // RequestDecision dispatches one prepared batch; the consumer owns retries and splitting.
 func RequestDecision(ctx context.Context, definition config.ProviderConnection, model string, auth *DispatchAuth, timeout time.Duration, batch DecisionBatch, dispatch func([]byte) error, usageObserver UsageObserver) (DecisionResult, error) {
 	if definition.Protocol != config.ConnectionSystemOne {
@@ -110,7 +124,6 @@ func RequestDecision(ctx context.Context, definition config.ProviderConnection, 
 	}
 	defer resp.Body.Close()
 	responseReader := systemOneResponseReader{Reader: resp.Body}
-	decoder := json.NewDecoder(&responseReader)
 	if resp.StatusCode != http.StatusOK {
 		code := UnifiedErrorCodeUnknown
 		if resp.StatusCode >= 300 && resp.StatusCode < 400 || resp.StatusCode == http.StatusUnsupportedMediaType || resp.StatusCode == http.StatusUnprocessableEntity {
@@ -125,11 +138,11 @@ func RequestDecision(ctx context.Context, definition config.ProviderConnection, 
 					Code string `json:"code"`
 				} `json:"detail"`
 			}
-			decodeErr := decoder.Decode(&problem)
+			valid := responseReader.decode(&problem)
 			if responseReader.readErr != nil {
 				return DecisionResult{}, transportError()
 			}
-			if decodeErr == nil && problem.Detail.Code == "max_tokens_exceeded" {
+			if valid && problem.Detail.Code == "max_tokens_exceeded" {
 				code = UnifiedErrorCodeContextLengthOverflow
 			}
 		}
@@ -140,11 +153,11 @@ func RequestDecision(ctx context.Context, definition config.ProviderConnection, 
 		Usage   json.RawMessage `json:"usage"`
 		Answers json.RawMessage `json:"answers"`
 	}
-	decodeErr := decoder.Decode(&wire)
+	valid := responseReader.decode(&wire)
 	if responseReader.readErr != nil {
 		return DecisionResult{}, transportError()
 	}
-	if decodeErr != nil {
+	if !valid {
 		return DecisionResult{}, fmt.Errorf("%w: invalid System One response", ErrInvalidRequest)
 	}
 	result := DecisionResult{ServedModel: wire.Model}
