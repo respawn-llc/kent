@@ -16,6 +16,17 @@ enum SessionCategory {
   SESSION_CATEGORY_SUBAGENT = 2;
 }
 
+enum SessionStatus {
+  SESSION_STATUS_UNSPECIFIED = 0;
+  SESSION_STATUS_WORKING = 1;
+  SESSION_STATUS_COMPACTING = 2;
+  SESSION_STATUS_WAITING_FOR_QUESTION = 3;
+  SESSION_STATUS_WAITING_FOR_APPROVAL = 4;
+  SESSION_STATUS_ERROR = 5;
+  SESSION_STATUS_STOPPED = 6;
+  SESSION_STATUS_IDLE = 7;
+}
+
 message SessionSummary {
   optional int64 short_id = 6 [(buf.validate.field).int64 = {gt: 0 lte: 9007199254740991}];
   string session_id = 1 [
@@ -32,6 +43,10 @@ message SessionSummary {
     (buf.validate.field).required = true,
     (buf.validate.field).timestamp.gt = {seconds: 0}
   ];
+  SessionStatus status = 7 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
 }
 
 message SessionPageRequest {
