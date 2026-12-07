@@ -61,6 +61,7 @@ import type {
   ServerReadiness,
   SessionCatalogPage,
   SessionCategory,
+  SessionGroup,
   TaskAttention,
   TaskComment,
   TaskDetail,
@@ -140,6 +141,12 @@ export class ApiClient implements ApiService {
     return project.listProjectHome(this.#transport, pageToken);
   }
 
+  listSessionPage(
+    projectID: string,
+    category: SessionCategory,
+    offset: number,
+    group?: SessionGroup,
+  ): Promise<SessionCatalogPage>;
   async listSessionPage(
     projectID: string,
     category: SessionCategory,

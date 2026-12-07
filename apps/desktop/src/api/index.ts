@@ -301,7 +301,15 @@ export type {
   PendingPrompt,
   PromptUpdate,
 } from "./promptModels";
-export type { SessionCatalogPage, SessionCatalogSummary, SessionCategory } from "./models";
+export type {
+  SessionCatalogPage,
+  SessionCatalogSummary,
+  SessionCategory,
+  SessionGroup,
+  SessionGroupEntry,
+  SessionGroupEntryVersion,
+  SessionGroupInfo,
+} from "./models";
 export type {
   WorkflowEdgeSelectionMode,
   WorkflowParameterPurpose,

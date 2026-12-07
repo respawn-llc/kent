@@ -6,6 +6,7 @@ import "buf/validate/validate.proto";
 import "google/protobuf/empty.proto";
 import "google/protobuf/timestamp.proto";
 import "kent/api/project/project.proto";
+import "kent/api/project/session_catalog.proto";
 import "kent/api/auth/auth.proto";
 import "kent/api/server/server.proto";
 import "kent/api/shared/foundation.proto";
@@ -2336,6 +2337,13 @@ message ProjectEvent {
     (buf.validate.field).required = true,
     (buf.validate.field).timestamp.gt = {seconds: 0}
   ];
+  kent.api.project.SessionGroupEntry session_group_entry = 8;
+
+  option (buf.validate.message).cel = {
+    id: "kent.workflow_definition.project_event_session_group_entry"
+    message: "session group entry requires a session catalog event"
+    expression: "!has(this.session_group_entry) || this.resource == 5"
+  };
 
   option (buf.validate.message).cel = {
     id: "kent.workflow_definition.project_event_scope"

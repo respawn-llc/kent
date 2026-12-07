@@ -43,6 +43,7 @@ import type {
   ServerReadiness,
   SessionCatalogPage,
   SessionCategory,
+  SessionGroup,
   TaskAttention,
   TaskApproveResponse,
   TaskComment,
@@ -113,7 +114,12 @@ export interface ApiService {
   killProcess(processID: string): Promise<void>;
   getReadiness(): Promise<ServerReadiness>;
   listProjects(pageToken: string | null): Promise<ProjectPage>;
-  listSessionPage(projectID: string, category: SessionCategory, offset: number): Promise<SessionCatalogPage>;
+  listSessionPage(
+    projectID: string,
+    category: SessionCategory,
+    offset: number,
+    group?: SessionGroup,
+  ): Promise<SessionCatalogPage>;
   listWorkspaces(projectID: string, offset: number): Promise<WorkspaceCatalogPage>;
   getProjectWorkspace(
     projectID: string,

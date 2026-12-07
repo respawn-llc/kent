@@ -16,6 +16,54 @@ enum SessionCategory {
   SESSION_CATEGORY_SUBAGENT = 2;
 }
 
+enum SessionGroup {
+  SESSION_GROUP_UNSPECIFIED = 0;
+  SESSION_GROUP_NEEDS_ATTENTION = 1;
+  SESSION_GROUP_ACTIVE = 2;
+  SESSION_GROUP_INACTIVE = 3;
+}
+
+message SessionGroupEntryVersion {
+  string publisher_id = 1 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
+  uint64 entries = 2;
+}
+
+message SessionGroupInfo {
+  SessionGroup group = 1 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  bool has_sessions = 2;
+  SessionGroupEntryVersion entry_version = 3;
+
+  option (buf.validate.message).cel = {
+    id: "session_group_info.entry_version"
+    message: "entry version must be present exactly for Needs Attention"
+    expression: "(this.group == 1) == has(this.entry_version)"
+  };
+}
+
+message SessionGroupEntry {
+  SessionCategory category = 1 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  SessionGroup group = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  SessionGroupEntryVersion entry_version = 3;
+
+  option (buf.validate.message).cel = {
+    id: "session_group_entry.entry_version"
+    message: "entry version must be present exactly for Needs Attention"
+    expression: "(this.group == 1) == has(this.entry_version)"
+  };
+}
+
 message SessionSummary {
   optional int64 short_id = 6 [(buf.validate.field).int64 = {gt: 0 lte: 9007199254740991}];
   string session_id = 1 [
@@ -52,6 +100,10 @@ message SessionPageRequest {
     gte: 1
     lte: 100
   }];
+  optional SessionGroup group = 5 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
 }
 
 message SessionPageSuccess {
@@ -62,6 +114,7 @@ message SessionPageSuccess {
   }];
   repeated SessionSummary sessions = 3 [(buf.validate.field).repeated.max_items = 100];
   optional int32 next_offset = 4 [(buf.validate.field).int32.gt = 0];
+  SessionGroupInfo group_info = 5;
 
   option (buf.validate.message).cel = {
     id: "session_page.categories"

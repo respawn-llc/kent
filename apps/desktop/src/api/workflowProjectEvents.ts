@@ -15,6 +15,7 @@ import { required } from "./chatWire";
 import { requireUnarySuccess, streamCompletionFailure } from "./protobufRpc";
 import { workflowEventAction, workflowEventResource } from "./workflowProtoValues";
 import type { RpcTransport, DescriptorSubscriptionHandler } from "./transport";
+import type { SessionGroupEntry } from "./models";
 
 export type WorkflowProjectEventResource = ReturnType<typeof workflowEventResource.decode>;
 export type WorkflowProjectEventAction = ReturnType<typeof workflowEventAction.decode>;
@@ -27,6 +28,7 @@ export type WorkflowProjectEvent = Readonly<{
   relatedIDs: readonly string[];
   resource: WorkflowProjectEventResource;
   workflowID: string | null;
+  sessionGroupEntry?: SessionGroupEntry;
 }>;
 
 export type WorkflowProjectEventHandler = Readonly<{
