@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"core/server/metadata"
+	"core/server/registry"
 	"core/server/sessionruntime"
 	"core/server/workflow"
 	"core/server/workflowexecution"
@@ -26,10 +27,11 @@ import (
 )
 
 type Service struct {
-	metadata          *metadata.Store
-	runtimeAuthority  *sessionruntime.Authority
-	taskMutations     *workflowexecution.TaskMutationCoordinator
-	workflowExecution interface {
+	metadata              *metadata.Store
+	sessionCatalogRuntime *registry.RuntimeRegistry
+	runtimeAuthority      *sessionruntime.Authority
+	taskMutations         *workflowexecution.TaskMutationCoordinator
+	workflowExecution     interface {
 		EnsureTaskQuiescent(workflow.TaskID) error
 	}
 	workflowStore *workflowstore.Store
@@ -57,6 +59,11 @@ func (s *Service) WithRuntimeAuthority(authority *sessionruntime.Authority) *Ser
 		return nil
 	}
 	s.runtimeAuthority = authority
+	return s
+}
+
+func (s *Service) WithSessionCatalogRuntime(runtime *registry.RuntimeRegistry) *Service {
+	s.sessionCatalogRuntime = runtime
 	return s
 }
 
