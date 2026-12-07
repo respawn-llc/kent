@@ -16,7 +16,10 @@ export type NativeSessionGroupDisclosureKey = Readonly<{
 
 export type NativeSessionGroupDisclosureBridge = Readonly<{
   read(key: NativeSessionGroupDisclosureKey): Promise<NativeSessionGroupDisclosure | null>;
-  write(key: NativeSessionGroupDisclosureKey, disclosure: NativeSessionGroupDisclosure): Promise<void>;
+  write(
+    key: NativeSessionGroupDisclosureKey,
+    disclosure: NativeSessionGroupDisclosure,
+  ): Promise<void> | undefined;
 }>;
 
 export function createBrowserSessionGroupDisclosure(): NativeSessionGroupDisclosureBridge {
@@ -25,8 +28,9 @@ export function createBrowserSessionGroupDisclosure(): NativeSessionGroupDisclos
     async read(key) {
       return entries.get(storageKey(key)) ?? null;
     },
-    async write(key, disclosure) {
+    write(key, disclosure) {
       entries.set(storageKey(key), disclosure);
+      return undefined;
     },
   };
 }
@@ -36,16 +40,22 @@ export function createTauriSessionGroupDisclosure(): NativeSessionGroupDisclosur
   return {
     async read(key) {
       await writes;
-      return invoke<NativeSessionGroupDisclosure | null>("read_session_group_disclosure", { key });
+      return invoke<NativeSessionGroupDisclosure | null>("read_session_group_disclosure", {
+        key: nativeDisclosureKey(key),
+      });
     },
     async write(key, disclosure) {
       const next = writes.then(async () => {
-        await invoke("write_session_group_disclosure", { key, disclosure });
+        await invoke("write_session_group_disclosure", { key: nativeDisclosureKey(key), disclosure });
       });
       writes = next.catch(() => undefined);
       return next;
     },
   };
+}
+
+function nativeDisclosureKey({ projectID, storageNamespace, category }: NativeSessionGroupDisclosureKey) {
+  return { projectId: projectID, storageNamespace, category };
 }
 
 function storageKey(key: NativeSessionGroupDisclosureKey): string {

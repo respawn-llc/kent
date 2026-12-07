@@ -17,6 +17,7 @@ import {
 } from "./InfiniteListBoundary";
 import { resolveVirtualizedInitialScroll } from "./virtualizedInfiniteListInitialScroll";
 import {
+  type LoadMoreAction,
   resolveNextLoadEdge,
   resolvePreviousLoadEdge,
   useVirtualizedLoadMore,
@@ -71,7 +72,7 @@ export type VirtualizedInfiniteListProps<TItem> = Readonly<{
   hasNextPage: boolean;
   isFetchingNextPage: boolean;
   loadMoreKey?: string | undefined;
-  onLoadMore: () => void;
+  onLoadMore: LoadMoreAction;
   estimateSize: () => number;
   id?: string | undefined;
   ariaLabel?: string | undefined;
@@ -92,7 +93,7 @@ export type VirtualizedInfiniteListProps<TItem> = Readonly<{
   isFetchingPreviousPage?: boolean | undefined;
   previousLoadKey?: string | undefined;
   previousLoadItemKey?: string | undefined;
-  onLoadPrevious?: (() => void) | undefined;
+  onLoadPrevious?: LoadMoreAction | undefined;
   previousBoundary?: VirtualizedInfiniteListBoundaryState | undefined;
   nextBoundary?: VirtualizedInfiniteListBoundaryState | undefined;
   onScrollElementChange?: ((element: HTMLDivElement | null) => void) | undefined;

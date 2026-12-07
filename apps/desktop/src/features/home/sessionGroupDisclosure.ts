@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useReducer } from "react";
+import { useEffect, useMemo, useReducer } from "react";
 
 import type { SessionCategory, SessionGroup, SessionGroupEntryVersion } from "@/api";
 import { useAppServices, type AppLogger } from "@/app-facade";
@@ -17,26 +17,19 @@ type DisclosureServices = Pick<
   ReturnType<typeof useAppServices>,
   "logger" | "nativeBridge" | "storageNamespace"
 >;
+
 interface DisclosureVisit {
-  disclosure: SessionGroupDisclosure;
+  confirmed: SessionGroupDisclosure;
+  desired: SessionGroupDisclosure;
   loaded: boolean;
   initialized: boolean;
   changes: Partial<Record<SessionGroup, boolean>>;
   accountedVersion: SessionGroupEntryVersion | null;
   disposed: boolean;
+  error: Error | null;
 }
 
-export function useSessionGroupDisclosure(
-  input: Readonly<{
-    projectID: string;
-    category: SessionCategory;
-    enabled: boolean;
-    presence: SessionGroupPresence;
-    settled: boolean;
-    attentionVersion: SessionGroupEntryVersion | undefined;
-  }>,
-) {
-  const { projectID, category, enabled, presence, settled, attentionVersion } = input;
+export function useSessionGroupDisclosure({ projectID, category, enabled }: DisclosureScope) {
   const { logger, nativeBridge, storageNamespace } = useAppServices();
   const [, render] = useReducer((value: number) => value + 1, 0);
   const actions = useMemo(
@@ -48,22 +41,14 @@ export function useSessionGroupDisclosure(
       ),
     [category, enabled, logger, nativeBridge, projectID, storageNamespace],
   );
-  const snapshot = actions.snapshot();
-
   useEffect(() => (enabled ? actions.mount() : undefined), [actions, enabled]);
-
-  useLayoutEffect(() => {
-    if (enabled && attentionVersion !== undefined) actions.applyPageVersion(attentionVersion);
-  }, [actions, attentionVersion, enabled]);
-
-  useLayoutEffect(() => {
-    if (enabled && settled) actions.initialize(presence);
-  }, [actions, enabled, presence, settled, snapshot.ready]);
-
   return {
-    ...snapshot,
+    ...actions.snapshot(),
+    initialize: actions.initialize,
     toggle: actions.toggle,
+    applyPageVersion: actions.applyPageVersion,
     recordEntry: actions.recordEntry,
+    retry: actions.retry,
   } as const;
 }
 
@@ -73,37 +58,64 @@ function createDisclosureVisit(
   render: () => void,
 ) {
   const namespace = storageNamespace?.identity;
+  const memoryKey = namespace === undefined ? null : { storageNamespace: namespace, projectID, category };
   const visit: DisclosureVisit = {
-    disclosure: firstVisitDisclosure,
+    confirmed: firstVisitDisclosure,
+    desired: firstVisitDisclosure,
     loaded: false,
     initialized: false,
     changes: {},
     accountedVersion: null,
     disposed: false,
+    error: null,
   };
-  const memoryKey = namespace === undefined ? null : { storageNamespace: namespace, projectID, category };
-  const report = (operation: "read" | "write", error: unknown) => {
-    reportDisclosureFailure(logger, operation, category, error);
+  const fail = (operation: "read" | "write", cause: unknown) => {
+    reportDisclosureFailure(logger, operation, category, cause);
+    if (visit.disposed) return;
+    visit.error = cause instanceof Error ? cause : new Error(String(cause));
+    render();
+  };
+  const confirm = (next: SessionGroupDisclosure) => {
+    if (visit.disposed) return;
+    visit.confirmed = next;
+    visit.error = null;
+    render();
   };
   const persist = () => {
-    if (!visit.initialized || memoryKey === null) return;
-    const next = visit.disclosure;
-    void nativeBridge.sessionGroupDisclosure
-      .write(memoryKey, {
+    const next = visit.desired;
+    if (memoryKey === null) {
+      confirm(next);
+      return;
+    }
+    try {
+      const result = nativeBridge.sessionGroupDisclosure.write(memoryKey, {
         needsAttention: next.needs_attention,
         active: next.active,
         inactive: next.inactive,
-      })
-      .catch((error: unknown) => {
-        report("write", error);
       });
+      if (result === undefined) {
+        confirm(next);
+        return;
+      }
+      void result.then(
+        () => {
+          confirm(next);
+        },
+        (cause: unknown) => {
+          fail("write", cause);
+        },
+      );
+    } catch (cause) {
+      fail("write", cause);
+    }
   };
   const change = (group: SessionGroup, expanded: boolean) => {
     if (visit.disposed) return;
     visit.changes[group] = expanded;
-    visit.disclosure = { ...visit.disclosure, [group]: expanded };
+    visit.desired = { ...visit.desired, [group]: expanded };
+    if (!visit.loaded) return;
+    visit.initialized = true;
     persist();
-    render();
   };
   const account = (version: SessionGroupEntryVersion, live: boolean) => {
     if (!enabled || visit.disposed) return;
@@ -120,33 +132,32 @@ function createDisclosureVisit(
     try {
       const stored = memoryKey === null ? null : await nativeBridge.sessionGroupDisclosure.read(memoryKey);
       if (visit.disposed) return;
+      visit.loaded = true;
+      visit.error = null;
       if (stored !== null) {
         visit.initialized = true;
-        visit.disclosure = {
+        visit.confirmed = {
           needs_attention: stored.needsAttention,
           active: stored.active,
           inactive: stored.inactive,
-          ...visit.changes,
         };
+        visit.desired = { ...visit.confirmed, ...visit.changes };
         if (Object.keys(visit.changes).length > 0) persist();
       }
+      render();
     } catch (error) {
-      report("read", error);
+      fail("read", error);
     }
-    if (visit.disposed) return;
-    visit.loaded = true;
-    render();
   };
   const initialize = (current: SessionGroupPresence) => {
     if (!visit.loaded || visit.initialized || visit.disposed) return;
     visit.initialized = true;
-    visit.disclosure = {
+    visit.desired = {
       ...firstVisitDisclosure,
       inactive: current.needs_attention === false && current.active === false && current.inactive === true,
       ...visit.changes,
     };
     persist();
-    render();
   };
   return {
     mount() {
@@ -156,7 +167,7 @@ function createDisclosureVisit(
         visit.disposed = true;
       };
     },
-    snapshot: () => ({ disclosure: visit.disclosure, ready: visit.loaded }),
+    snapshot: () => ({ disclosure: visit.confirmed, ready: visit.loaded, error: visit.error }),
     initialize,
     applyPageVersion: (version: SessionGroupEntryVersion) => {
       account(version, false);
@@ -165,7 +176,11 @@ function createDisclosureVisit(
       account(version, true);
     },
     toggle: (group: SessionGroup) => {
-      change(group, !visit.disclosure[group]);
+      change(group, !visit.desired[group]);
+    },
+    retry: () => {
+      if (visit.loaded) persist();
+      else void load();
     },
   } as const;
 }

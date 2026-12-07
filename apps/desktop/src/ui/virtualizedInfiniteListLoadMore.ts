@@ -4,6 +4,7 @@ export type LoadMoreDecision = Readonly<{
   shouldLoad: boolean;
   lastLoadMoreKey: string | null;
 }>;
+export type LoadMoreAction = (() => boolean) | (() => void);
 
 // resolveLoadMore decides whether to request the next page. loadMoreKey only
 // advances when a fetch succeeds, so a fetch that settles without advancing it
@@ -97,7 +98,7 @@ export function useVirtualizedLoadMore({
   isFetchingNextPage: boolean;
   lastLoadMoreKeyRef: { current: string | null };
   loadMoreKey: string;
-  onLoadMore: (() => void) | undefined;
+  onLoadMore: LoadMoreAction | undefined;
   orientation: "vertical" | "horizontal";
   wasFetchingNextPageRef: { current: boolean };
 }>): void {
@@ -115,10 +116,8 @@ export function useVirtualizedLoadMore({
       wasFetchingNextPage: wasFetchingNextPageRef.current,
     });
     wasFetchingNextPageRef.current = isFetchingNextPage;
-    lastLoadMoreKeyRef.current = decision.lastLoadMoreKey;
-    if (decision.shouldLoad) {
-      onLoadMore();
-    }
+    lastLoadMoreKeyRef.current =
+      decision.shouldLoad && onLoadMore() === false ? null : decision.lastLoadMoreKey;
   }, [
     atEdge,
     hasNextPage,

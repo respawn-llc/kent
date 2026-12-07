@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import {
   InfiniteQueryObserver,
@@ -16,6 +16,7 @@ import {
   type SessionCatalogPage,
   type SessionCategory,
   type SessionGroup,
+  type SessionGroupEntryVersion,
 } from "@/api";
 import {
   clearLastProjectRoute,
@@ -36,6 +37,7 @@ export type SessionGroupSnapshot = QuerySnapshot<
   InfiniteQueryObserverResult<InfiniteData<SessionCatalogPage, number>>
 >;
 type SessionCatalogScope = Readonly<{ projectID: string; category: SessionCategory; enabled: boolean }>;
+type SessionCatalogReadScope = SessionCatalogScope & Readonly<{ onPage: (page: SessionCatalogPage) => void }>;
 type SessionGroupSnapshots = Readonly<Record<SessionGroup, SessionGroupSnapshot>>;
 
 export function createHomeProjectModel(services: AppServices, client: QueryClient, projectID: string) {
@@ -51,7 +53,7 @@ export function createHomeProjectModel(services: AppServices, client: QueryClien
 function createSessionGroupQuery(
   api: AppServices["api"],
   client: QueryClient,
-  scope: SessionCatalogScope,
+  scope: SessionCatalogReadScope,
   group: SessionGroup,
 ) {
   const observer = new InfiniteQueryObserver<
@@ -71,12 +73,19 @@ function createHomeSessionCatalogModel(
   api: AppServices["api"],
   client: QueryClient,
   scope: SessionCatalogScope,
+  accountPage: (version: SessionGroupEntryVersion) => void,
 ) {
   const { projectID, category, enabled } = scope;
+  const readScope: SessionCatalogReadScope = {
+    ...scope,
+    onPage: (page) => {
+      if (page.groupInfo?.group === "needs_attention") accountPage(page.groupInfo.entryVersion);
+    },
+  };
   const groups = {
-    needs_attention: createSessionGroupQuery(api, client, scope, "needs_attention"),
-    active: createSessionGroupQuery(api, client, scope, "active"),
-    inactive: createSessionGroupQuery(api, client, scope, "inactive"),
+    needs_attention: createSessionGroupQuery(api, client, readScope, "needs_attention"),
+    active: createSessionGroupQuery(api, client, readScope, "active"),
+    inactive: createSessionGroupQuery(api, client, readScope, "inactive"),
   } as const;
   const resetGroups = new Set<SessionGroup>();
   let disposed = false;
@@ -111,13 +120,23 @@ function createHomeSessionCatalogModel(
   };
 
   const read = (group: SessionGroup, direction: "next" | "previous" | "retry") => {
-    if (disposed || !enabled || refreshing || pendingRefresh) return;
+    if (disposed || !enabled || pendingRefresh) return false;
     const observer = groups[group].observer;
     const current = observer.getCurrentResult();
-    if (current.isFetching) return;
-    if (direction === "retry") void observer.refetch();
-    if (direction === "next" && current.hasNextPage) void observer.fetchNextPage();
-    if (direction === "previous" && current.hasPreviousPage) void observer.fetchPreviousPage();
+    if (current.isFetching) return false;
+    if (direction === "retry") {
+      void observer.refetch();
+      return true;
+    }
+    if (direction === "next" && current.hasNextPage) {
+      void observer.fetchNextPage();
+      return true;
+    }
+    if (direction === "previous" && current.hasPreviousPage) {
+      void observer.fetchPreviousPage();
+      return true;
+    }
+    return false;
   };
 
   const resetEmptyWindow = (group: SessionGroup) => {
@@ -179,9 +198,11 @@ export function useHomeProjectModel(projectID: string, returnHome: () => Promise
 export function useHomeSessionCatalog(projectID: string, category: SessionCategory, enabled: boolean) {
   const { api } = useAppServices();
   const client = useQueryClient();
+  const disclosure = useSessionGroupDisclosure({ projectID, category, enabled });
+  const { applyPageVersion } = disclosure;
   const model = useMemo(
-    () => createHomeSessionCatalogModel(api, client, { projectID, category, enabled }),
-    [api, category, client, enabled, projectID],
+    () => createHomeSessionCatalogModel(api, client, { projectID, category, enabled }, applyPageVersion),
+    [api, category, client, enabled, projectID, applyPageVersion],
   );
   useEffect(
     () => () => {
@@ -202,15 +223,10 @@ export function useHomeSessionCatalog(projectID: string, category: SessionCatego
     inactive: model.presence("inactive", snapshots.inactive),
   };
   const settled = sessionGroups.every((group) => snapshots[group].data !== undefined);
-  const attentionVersion = snapshots.needs_attention.data?.pages[0]?.groupInfo?.entryVersion;
-  const disclosure = useSessionGroupDisclosure({
-    attentionVersion,
-    category,
-    enabled,
-    presence,
-    projectID,
-    settled,
-  });
+  const { initialize } = disclosure;
+  useLayoutEffect(() => {
+    if (enabled && settled) initialize(presence);
+  }, [enabled, settled, initialize, presence, disclosure.ready]);
 
   const observation = useSessionCatalogObservation(
     { projectID, category, enabled },
@@ -226,6 +242,8 @@ export function useHomeSessionCatalog(projectID: string, category: SessionCatego
   return {
     disclosure: disclosure.disclosure,
     disclosureReady: disclosure.ready,
+    disclosureError: disclosure.error,
+    retryDisclosure: disclosure.retry,
     toggleGroup: disclosure.toggle,
     groups: snapshots,
     read: model.read,

@@ -23,7 +23,11 @@ type WorkspaceCatalogQueryKey = ReturnType<typeof queryKeys.projectWorkspaceCata
 
 export function sessionGroupCatalogInfiniteQueryOptions(
   api: SessionCatalogApi,
-  scope: Readonly<{ projectID: string; category: SessionCategory }>,
+  scope: Readonly<{
+    projectID: string;
+    category: SessionCategory;
+    onPage: (page: SessionCatalogPage) => void;
+  }>,
   group: SessionGroup,
   enabled: boolean,
 ) {
@@ -36,7 +40,11 @@ export function sessionGroupCatalogInfiniteQueryOptions(
     number
   >({
     queryKey: queryKeys.projectSessionGroupCatalog(projectID, category, group),
-    queryFn: async ({ pageParam }) => api.listSessionPage(projectID, category, pageParam, group),
+    queryFn: async ({ pageParam, signal }) => {
+      const page = await api.listSessionPage(projectID, category, pageParam, group);
+      if (!signal.aborted) scope.onPage(page);
+      return page;
+    },
     initialPageParam: 0,
     getNextPageParam: (lastPage: SessionCatalogPage): number | undefined => lastPage.nextOffset ?? undefined,
     getPreviousPageParam: (

@@ -181,6 +181,17 @@ function SessionList({
           }}
         />
       )}
+      {query.disclosureError === null ? null : (
+        <InfiniteListBoundary
+          direction="initial"
+          state={{
+            state: "error",
+            message: errorMessage(query.disclosureError),
+            retryLabel: t("app.retry"),
+            onRetry: query.retryDisclosure,
+          }}
+        />
+      )}
       {query.disclosureReady &&
         visible.map((group) => (
           <SessionGroupList
@@ -225,7 +236,7 @@ function SessionGroupList({
   expanded: boolean;
   onToggle: () => void;
   query: SessionGroupSnapshot;
-  read: (group: SessionGroup, direction: "next" | "previous" | "retry") => void;
+  read: (group: SessionGroup, direction: "next" | "previous" | "retry") => boolean;
 }>) {
   const { t } = useTranslation();
   const reducedMotion = useReducedMotion();
@@ -241,10 +252,10 @@ function SessionGroupList({
     />
   );
   return (
-    <section className="flex min-h-0 flex-col">
+    <section className="flex min-h-8 flex-col">
       <Button
         aria-expanded={expanded}
-        className="shrink-0 justify-start font-semibold"
+        className="h-8 shrink-0 justify-start font-semibold"
         onClick={onToggle}
         variant="ghost"
       >
@@ -279,7 +290,7 @@ function SessionGroupRows({
   label: string;
   projectID: string;
   query: SessionGroupSnapshot;
-  read: (group: SessionGroup, direction: "next" | "previous" | "retry") => void;
+  read: (group: SessionGroup, direction: "next" | "previous" | "retry") => boolean;
 }>) {
   const navigation = useAppNavigation();
   const { nativeBridge } = useAppServices();
@@ -331,7 +342,7 @@ function SessionGroupRows({
 function useSessionGroupPagination(
   group: SessionGroup,
   query: SessionGroupSnapshot,
-  read: (group: SessionGroup, direction: "next" | "previous" | "retry") => void,
+  read: (group: SessionGroup, direction: "next" | "previous" | "retry") => boolean,
 ) {
   const { t } = useTranslation();
   const boundary = (direction: "next" | "previous") =>
@@ -349,12 +360,8 @@ function useSessionGroupPagination(
     previousLoadKey: query.data?.pageParams[0]?.toString(),
     nextBoundary: boundary("next"),
     previousBoundary: boundary("previous"),
-    onLoadMore: () => {
-      read(group, "next");
-    },
-    onLoadPrevious: () => {
-      read(group, "previous");
-    },
+    onLoadMore: () => read(group, "next"),
+    onLoadPrevious: () => read(group, "previous"),
   };
 }
 
