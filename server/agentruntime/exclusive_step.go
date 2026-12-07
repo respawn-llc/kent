@@ -312,6 +312,7 @@ func (s *defaultExclusiveStepLifecycle) publishTerminalStep(
 	if options.EmitRunState {
 		publishLiveRunFinished = s.engine.finishLiveRunStep(snapshot, status, err)
 	}
+	s.engine.finishCatalogCompactionStep(options.CatalogCompaction, err)
 	s.finishTerminalPublication()
 	if options.EmitRunState {
 		// StepEnded precedes live-turn finalization. Publish its completed state

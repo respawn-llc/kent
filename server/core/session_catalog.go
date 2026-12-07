@@ -18,6 +18,9 @@ func bindSessionCatalog(projects *projectview.Service, r *registry.RuntimeRegist
 	}
 	r.WithWorkflowEventPublisher(store.PublishWorkflowEvent)
 	projects.WithSessionCatalogRuntime(r)
+	if _, err := a.AcceptLifecycleTask(r.RunSessionCatalogUpdates); err != nil {
+		return nil, err
+	}
 	return sessionlaunch.NewSettingsBroadcaster(func(id runtimeids.SessionID) error {
 		return r.PublishSessionCatalogUpdated(context.Background(), id)
 	}), nil

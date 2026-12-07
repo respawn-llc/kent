@@ -10,9 +10,10 @@ import (
 )
 
 type exclusiveStepOptions struct {
-	EmitRunState bool
-	ActiveKind   ActiveKind
-	Reservation  *exclusiveStepReservation
+	EmitRunState      bool
+	ActiveKind        ActiveKind
+	Reservation       *exclusiveStepReservation
+	CatalogCompaction *catalogCompactionStep
 }
 
 type exclusiveStepReservationKind uint8
@@ -61,7 +62,7 @@ type backgroundNoticeScheduler interface {
 type contextCompactor interface {
 	CompactContextWithAcceptance(ctx context.Context, args string, onActive func(), accept CommandAcceptance) (session.CommitReceipt, error)
 	CompactContextAdmissionWithAcceptance(ctx context.Context, admission runtimeinput.ManualCompactionAdmission, accept CommandAcceptance) (session.CommitReceipt, error)
-	CompactContextForWorkflowPostCompletion(ctx context.Context) (session.CommitReceipt, error)
+	compactWorkflowContext(ctx context.Context, purpose catalogCompactionPurpose) (session.CommitReceipt, error)
 	TriggerHandoff(ctx context.Context, stepID string, activeCall llm.ToolCall, summarizerPrompt string, futureAgentMessage string) (string, bool, error)
 	AutoCompactIfNeeded(ctx context.Context, stepID string, mode compactionMode, preview ...llm.ResponseItem) error
 }

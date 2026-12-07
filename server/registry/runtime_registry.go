@@ -22,6 +22,7 @@ import (
 	shelltool "core/server/tools/shell"
 	"core/shared/clientui"
 	"core/shared/protoapi"
+	projectpb "core/shared/protoapi/gen/kent/api/project"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	sessionlaunchpb "core/shared/protoapi/gen/kent/api/session_launch"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
@@ -47,6 +48,10 @@ type RuntimeRegistry struct {
 	workflowEventPublisher     func(context.Context, workflowcontract.Event) error
 	executionTargetResolver    func(context.Context, string) (*worktreepb.SessionExecutionTarget, error)
 	backgroundProcessSnapshots func() []shelltool.Snapshot
+	catalogMu                  sync.Mutex
+	catalogExecution           sync.Map
+	catalogChanges             chan runtimeids.SessionID
+	catalogUpdatesClosed       atomic.Bool
 }
 
 type authorityRuntimeEntry struct {
@@ -60,6 +65,8 @@ type authorityRuntimeEntry struct {
 	mu            sync.Mutex
 	lifecycle     authorityRuntimeEntryLifecycle
 	feedReady     bool
+	// Protected by the registry's catalogMu; used only to suppress duplicate invalidations.
+	catalogStatus projectpb.SessionStatus
 }
 
 type authorityRuntimeEntryLifecycle uint8
@@ -76,6 +83,7 @@ func NewRuntimeRegistry(store *metadata.Store) *RuntimeRegistry {
 		authorityChanged:         make(chan struct{}),
 		blockingActivitySessions: make(map[string]bool),
 		pendingPrompts:           &pendingPromptStore{},
+		catalogChanges:           make(chan runtimeids.SessionID, 256),
 	}
 }
 
@@ -100,10 +108,11 @@ func (r *RuntimeRegistry) ResourceReady(
 	}
 	sessionID := ref.SessionID().String()
 	entry := &authorityRuntimeEntry{
-		ref:         ref,
-		engine:      engine,
-		sessionFeed: newSessionFeedSequencer(newTranscriptSubscriptionBroker()),
-		observe:     observe,
+		ref:           ref,
+		engine:        engine,
+		sessionFeed:   newSessionFeedSequencer(newTranscriptSubscriptionBroker()),
+		observe:       observe,
+		catalogStatus: r.SessionCatalogStatus(ref.SessionID()),
 	}
 	r.authorityMu.Lock()
 	if existing := r.authorityEntryBySession(sessionID); existing != nil {
@@ -117,6 +126,9 @@ func (r *RuntimeRegistry) ResourceReady(
 	}
 	r.authorityBySession.Store(sessionID, entry)
 	r.authorityMu.Unlock()
+	engine.SetSessionCatalogExecutionObserver(func(change runtime.SessionCatalogExecutionChange) {
+		r.recordSessionCatalogExecution(ref, change)
+	})
 	if err := r.publishCurrentRuntimeActivity(sessionID); err != nil {
 		r.authorityMu.Lock()
 		if r.authorityEntryBySession(sessionID) == entry {
@@ -170,6 +182,7 @@ func (r *RuntimeRegistry) ResourceDraining(_ context.Context, resource sessionru
 	r.pendingPrompts.CloseSession(sessionID, func(snapshot PendingPromptSnapshot) {
 		r.publishPromptResolution(entry, sessionID, snapshot)
 	})
+	r.sessionCatalogStatusChanged(ref)
 	_ = r.publishCurrentRuntimeActivity(sessionID)
 	update, err := r.unavailableRuntimeReadModelFeedSnapshot(sessionID)
 	entry.mu.Lock()
@@ -783,6 +796,7 @@ func (r *RuntimeRegistry) PromptPendingScope(scope sessionruntime.ExecutionScope
 		return admitted
 	})
 	if projected {
+		r.sessionCatalogStatusChanged(resource)
 		if req.QuestionBatch != nil {
 			r.publishQuestionBatchPending(entry, req.StepID)
 		} else {
@@ -828,6 +842,7 @@ func (r *RuntimeRegistry) PromptResolvedScope(scope sessionruntime.ExecutionScop
 		return ok
 	})
 	if resolved {
+		r.sessionCatalogStatusChanged(resource)
 		if entry != nil {
 			publishPendingPrompt(entry.sessionFeed, id, snapshot, pendingPromptEventResolved)
 		}
