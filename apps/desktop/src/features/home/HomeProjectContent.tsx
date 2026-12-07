@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronRight, PictureInPicture, Plus } from "lucide-react";
-import { AnimatePresence, motion, useIsPresent } from "motion/react";
 
 import {
   sessionDisplayTitle,
@@ -33,7 +32,6 @@ import {
   ItemTitle,
   InfiniteListBoundary,
   IslandTabs,
-  motionDurationFromCSSVar,
   useReducedMotion,
   VirtualizedInfiniteList,
 } from "@/ui";
@@ -241,16 +239,6 @@ function SessionGroupList({
   const { t } = useTranslation();
   const reducedMotion = useReducedMotion();
   const label = t(`home.prototype.sessionGroups.${group}`);
-  const rows = (
-    <SessionGroupRows
-      category={category}
-      group={group}
-      label={label}
-      projectID={projectID}
-      query={query}
-      read={read}
-    />
-  );
   return (
     <section className="flex min-h-8 flex-col">
       <Button
@@ -266,13 +254,16 @@ function SessionGroupList({
         />
         {label}
       </Button>
-      {reducedMotion ? (
-        expanded ? (
-          rows
-        ) : null
-      ) : (
-        <AnimatePresence initial={false}>{expanded ? rows : null}</AnimatePresence>
-      )}
+      {expanded ? (
+        <SessionGroupRows
+          category={category}
+          group={group}
+          label={label}
+          projectID={projectID}
+          query={query}
+          read={read}
+        />
+      ) : null}
     </section>
   );
 }
@@ -294,20 +285,10 @@ function SessionGroupRows({
 }>) {
   const navigation = useAppNavigation();
   const { nativeBridge } = useAppServices();
-  const present = useIsPresent();
-  const reducedMotion = useReducedMotion();
   const pagination = useSessionGroupPagination(group, query, read);
   const sessions = query.data?.pages.flatMap((page) => page.sessions) ?? [];
   return (
-    <motion.div
-      aria-hidden={present ? undefined : true}
-      inert={present ? undefined : true}
-      className="flex min-h-0 flex-col overflow-hidden"
-      initial={reducedMotion ? false : { opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      transition={{ duration: reducedMotion ? 0 : motionDurationFromCSSVar("--motion-fast", 140) / 1000 }}
-    >
+    <div className="flex min-h-0 flex-col overflow-hidden">
       <VirtualizedInfiniteList
         ariaLabel={label}
         className="min-h-0 overflow-auto hide-scrollbar"
@@ -319,8 +300,8 @@ function SessionGroupRows({
         }
         estimateSize={() => 96}
         getItemKey={(session) => session.id}
-        hasNextPage={present && query.hasNextPage}
-        hasPreviousPage={present && query.hasPreviousPage}
+        hasNextPage={query.hasNextPage}
+        hasPreviousPage={query.hasPreviousPage}
         isFetchingNextPage={query.isFetchingNextPage}
         isFetchingPreviousPage={query.isFetchingPreviousPage}
         items={sessions}
@@ -335,7 +316,7 @@ function SessionGroupRows({
           />
         )}
       />
-    </motion.div>
+    </div>
   );
 }
 
