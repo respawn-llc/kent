@@ -31,7 +31,7 @@ func TestStartRunPromptClientUnavailableServerDoesNotValidateCallerLocally(t *te
 		AgentRole:                 sessionLifecycleStringPtr("missing"),
 	})
 	var unavailable *client.ServerUnavailableError
-	if !errors.As(err, &unavailable) || errors.Is(err, startupconfig.ErrWorkspaceContextSessionUnavailable) {
+	if !errors.As(err, &unavailable) || errors.Is(err, startupconfig.ErrWorkspaceContextSessionMissing) {
 		t.Fatalf("error = %v, want unavailable server without local caller validation", err)
 	}
 }

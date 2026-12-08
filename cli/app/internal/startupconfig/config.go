@@ -54,16 +54,16 @@ func ResolveWorkspaceRoot(workspaceRoot string) (string, error) {
 	return filepath.Abs(trimmed)
 }
 
-// ErrWorkspaceContextSessionUnavailable marks the implicit workspace-context
-// lookup that could not find or access the referenced Session in the selected Project.
+// ErrWorkspaceContextSessionMissing marks the implicit workspace-context
+// session lookup that failed because the referenced session no longer exists.
 // It wraps sessioncontract.ErrSessionNotFound so callers and tests can
 // distinguish the workspace-context guidance path from a strict explicit
 // session lookup with errors.Is rather than matching rendered message text.
-var ErrWorkspaceContextSessionUnavailable = errors.New("workspace context session is unavailable")
+var ErrWorkspaceContextSessionMissing = errors.New("workspace context session is missing")
 
 func WorkspaceContextSessionError(sessionID string, err error) error {
 	if errors.Is(err, sessioncontract.ErrSessionNotFound) {
-		return fmt.Errorf("The calling Kent session %s could not be found or is unavailable. Check the selected Project, unset %s, or run from a live Kent shell: %w: %w", strings.TrimSpace(sessionID), sessionenv.SessionIDEnv, ErrWorkspaceContextSessionUnavailable, err)
+		return fmt.Errorf("The calling Kent session %s is no longer present. %s refers to it; unset %s or run from a live Kent shell: %w: %w", strings.TrimSpace(sessionID), sessionenv.SessionIDEnv, sessionenv.SessionIDEnv, ErrWorkspaceContextSessionMissing, err)
 	}
 	return fmt.Errorf("resolve %s workspace context %q: %w", sessionenv.SessionIDEnv, strings.TrimSpace(sessionID), err)
 }

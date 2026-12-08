@@ -82,13 +82,13 @@ func TestInheritedContextGuidanceRequiresStructuredMissingSession(t *testing.T) 
 		&sessioncontract.SessionNotFoundError{SessionID: &sessionID}, diagnostics,
 	))
 	var missing *sessioncontract.SessionNotFoundError
-	if !errors.Is(err, ErrWorkspaceContextSessionUnavailable) || !errors.Is(err, sessioncontract.ErrSessionNotFound) ||
+	if !errors.Is(err, ErrWorkspaceContextSessionMissing) || !errors.Is(err, sessioncontract.ErrSessionNotFound) ||
 		!errors.Is(err, diagnostics) || !errors.As(err, &missing) || missing.SessionID == nil || *missing.SessionID != sessionID {
 		t.Fatalf("missing inherited context: %v", err)
 	}
 	internal := errors.New(sessioncontract.ErrSessionNotFound.Error())
 	err = WorkspaceContextSessionError("caller", internal)
-	if errors.Is(err, ErrWorkspaceContextSessionUnavailable) || !errors.Is(err, internal) {
+	if errors.Is(err, ErrWorkspaceContextSessionMissing) || !errors.Is(err, internal) {
 		t.Fatalf("unrelated failure mislabeled: %v", err)
 	}
 }
