@@ -4,71 +4,53 @@ import io.ktor.client.HttpClient
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.client.plugins.websocket.webSocket
 import io.ktor.client.request.url
-import io.ktor.http.URLProtocol
+import io.ktor.http.Url
 import io.ktor.http.encodedPath
 import io.ktor.websocket.Frame
-import io.ktor.websocket.WebSocketSession
 import io.ktor.websocket.readBytes
-import kent.api.connection.HandshakeRequest
-import kent.api.shared.Call
-import kent.api.shared.Envelope
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.jetbrains.compose.resources.ExperimentalResourceApi
 import pro.respawn.apiresult.ApiResult
 import pro.respawn.apiresult.flatMap
 import pro.respawn.apiresult.mapError
-import sh.kent.mobile.domain.ConnectionProbe
-import sh.kent.mobile.domain.Endpoint
+import sh.kent.mobile.domain.ConnectionFailure
 import sh.kent.mobile.domain.PeerIdentity
-import sh.kent.mobile.domain.ProbeFailure
-import sh.kent.mobile.domain.TransportSecurity
-import sh.kent.mobile.network.generated.HandshakeOperation
+import sh.kent.mobile.network.resources.Res
 import kotlin.uuid.Uuid
 
-class KentClient(private val debug: Boolean) : ConnectionProbe {
-    private val client = HttpClient { install(WebSockets) }
+class KentClient {
+    private val client = HttpClient {
+        followRedirects = false
+        install(WebSockets)
+    }
 
-    override suspend fun test(endpoint: Endpoint): ApiResult<PeerIdentity> {
-        if (!debug && endpoint.security == TransportSecurity.Unencrypted) return ApiResult.Error(ProbeFailure.EncryptionRequired())
+    suspend fun connect(url: Url): ApiResult<PeerIdentity> {
+        val version = protocolVersion()
+        val correlation = Uuid.random().toString()
+        val call = HandshakeBinding.encodeCall(correlation, version)
         return ApiResult {
             var outcome: ApiResult<PeerIdentity>? = null
             client.webSocket(request = {
-                url {
-                    protocol = if (endpoint.security == TransportSecurity.Encrypted) URLProtocol.WSS else URLProtocol.WS
-                    host = if (':' in endpoint.host) "[${endpoint.host}]" else endpoint.host
-                    port = endpoint.port
-                    encodedPath = HandshakeOperation.path
+                url(url)
+                url { encodedPath = HandshakeBinding.Path }
+            }) {
+                send(Frame.Binary(true, call))
+                val frame = incoming.receive()
+                outcome = if (frame is Frame.Binary) {
+                    HandshakeBinding.decodeResult(frame.readBytes(), correlation, version)
+                } else {
+                    ApiResult.Error(ConnectionFailure.InvalidResponse())
                 }
-            }) { outcome = handshake(this) }
+            }
             checkNotNull(outcome)
-        }.mapError { ProbeFailure.Unreachable(it) }.flatMap { it }
+        }.mapError { ConnectionFailure.Unreachable(it) }.flatMap { it }
     }
 }
 
-suspend fun handshake(session: WebSocketSession): ApiResult<PeerIdentity> {
-    val correlation = Uuid.random().toString()
-    val request = HandshakeOperation.request.encodeByteString(HandshakeRequest(HandshakeOperation.version))
-    val call = Call(HandshakeOperation.name, correlation, request)
-    session.send(Frame.Binary(true, Envelope.ADAPTER.encode(Envelope(call = call))))
-    val frame = session.incoming.receive()
-    if (frame !is Frame.Binary) return ApiResult.Error(ProbeFailure.InvalidResponse())
-    return ApiResult {
-        val result = requireNotNull(Envelope.ADAPTER.decode(frame.readBytes()).result)
-        require(result.correlation == correlation && result.operation == HandshakeOperation.name)
-        val payload = requireNotNull(result.payload)
-        val reply = HandshakeOperation.result.decode(payload)
-        val error = reply.error
-        if (error == null) {
-            val identity = requireNotNull(reply.success?.identity)
-            require(identity.protocol_version == HandshakeOperation.version)
-            ApiResult.Success(PeerIdentity(identity.server_id, identity.protocol_version))
-        } else {
-            require(error.code.isNotEmpty() && HandshakeOperation.hasDeclaredDetail(error))
-            when (error.code) {
-                HandshakeOperation.protocol_version_mismatch -> {
-                    val version = requireNotNull(error.protocol_version_mismatch).required_protocol_version
-                    ApiResult.Error(ProbeFailure.VersionMismatch(version))
-                }
-                else -> ApiResult.Error(ProbeFailure.Server(error.code, payload.toByteArray()))
-            }
-        }
-    }.mapError { ProbeFailure.InvalidResponse(it) }.flatMap { it }
+@OptIn(ExperimentalResourceApi::class)
+private suspend fun protocolVersion(): String {
+    val json = Res.readBytes("files/version.json").decodeToString()
+    return Json.parseToJsonElement(json).jsonObject.getValue("version").jsonPrimitive.content
 }

@@ -7,6 +7,7 @@ import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import org.jetbrains.compose.resources.Font
 import sh.kent.mobile.ui.resources.Res
@@ -14,7 +15,11 @@ import sh.kent.mobile.ui.resources.monaspace_neon
 import sh.kent.mobile.ui.resources.montserrat_alternates
 import sh.kent.mobile.ui.resources.nunito
 
+private val successLight = Color(0xFF1B6B39)
+private val successDark = Color(0xFF82D994)
+
 val LocalCodeFont = staticCompositionLocalOf<FontFamily> { FontFamily.Monospace }
+val LocalSuccessColor = staticCompositionLocalOf<Color> { error("Missing Kent success color") }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -40,7 +45,7 @@ fun KentTheme(dark: Boolean, deviceColors: ColorScheme?, content: @Composable ()
         labelMedium = base.labelMedium.copy(fontFamily = text),
         labelSmall = base.labelSmall.copy(fontFamily = text),
     )
-    CompositionLocalProvider(LocalCodeFont provides mono) {
+    CompositionLocalProvider(LocalCodeFont provides mono, LocalSuccessColor provides if (dark) successDark else successLight) {
         MaterialExpressiveTheme(
             colorScheme = deviceColors ?: if (dark) brandDark else brandLight,
             typography = type,

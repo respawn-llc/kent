@@ -1,15 +1,13 @@
 package sh.kent.mobile.navigation
 
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.absolutePadding
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
@@ -33,12 +31,13 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.unit.dp
 import androidx.window.core.layout.WindowSizeClass
 import com.arkivanov.decompose.extensions.compose.stack.Children
 import com.arkivanov.decompose.extensions.compose.stack.animation.fade
@@ -85,27 +84,28 @@ fun <R : Any, T : Any> AdaptiveShell(
     )
     var detailWidth by remember { mutableStateOf<Int?>(null) }
     val density = LocalDensity.current
+    val occlusions = facts.occlusions.map { it.inPixels(density.density) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        ShellFrame(window, navigation, Modifier.fillMaxSize().reserveWindowRegions(facts.occlusions, maxWidth, maxHeight)) {
+        ShellFrame(window, navigation, occlusions) {
             ListDetailPaneScaffold(
                 directive = if (split) window.directive else window.directive.copy(excludedBounds = emptyList()),
                 value = value,
                 modifier = Modifier.weight(1f),
                 listPane = {
                     AnimatedPane {
-                        PageStack(first, if (panes.mainBack && second == null) ({ back(goBack) }) else null, content = content)
+                        AvoidOcclusions(occlusions, Modifier.fillMaxSize()) {
+                            PageStack(first, if (panes.mainBack && second == null) ({ back(goBack) }) else null, content = content)
+                        }
                     }
                 },
                 detailPane = {
                     AnimatedPane {
                         if (second != null) {
                             key(secondary) {
-                                PageStack(
-                                    second,
-                                    back = { back(goBack) },
-                                    modifier = if (split) Modifier.onSizeChanged { detailWidth = it.width } else Modifier,
-                                    content = content,
-                                )
+                                val pane = Modifier.fillMaxSize()
+                                AvoidOcclusions(occlusions, if (split) pane.onSizeChanged { detailWidth = it.width } else pane) {
+                                    PageStack(second, back = { back(goBack) }, content = content)
+                                }
                             }
                         }
                     }
@@ -132,9 +132,7 @@ private data class ShellLayout(val directive: PaneScaffoldDirective, val rail: B
 private fun shellLayout(facts: WindowFacts): ShellLayout {
     val window = currentWindowAdaptiveInfoV2()
     val density = LocalDensity.current
-    val nativeHinge = facts.division?.let {
-        Rect(it.left * density.density, it.top * density.density, it.right * density.density, it.bottom * density.density)
-    }
+    val nativeHinge = facts.division?.inPixels(density.density)
     val standard = calculatePaneScaffoldDirective(window)
     val hinges = nativeHinge?.let(::listOf) ?: standard.excludedBounds
     val directive = if (hinges.isEmpty()) standard else {
@@ -149,16 +147,21 @@ private fun shellLayout(facts: WindowFacts): ShellLayout {
 private fun ShellFrame(
     layout: ShellLayout,
     navigation: @Composable (Boolean, Boolean) -> Unit,
-    modifier: Modifier = Modifier,
+    occlusions: List<Rect>,
     panes: @Composable RowScope.() -> Unit,
 ) {
-    Column(modifier) {
+    val rail: @Composable () -> Unit = {
+        AvoidOcclusions(occlusions, axis = Orientation.Vertical) { navigation(true, layout.wide) }
+    }
+    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         Row(Modifier.weight(1f)) {
-            if (layout.rail && layout.railAtStart) navigation(true, layout.wide)
+            if (layout.rail && layout.railAtStart) rail()
             panes()
-            if (layout.rail && !layout.railAtStart) navigation(true, layout.wide)
+            if (layout.rail && !layout.railAtStart) rail()
         }
-        if (!layout.rail) navigation(false, layout.wide)
+        if (!layout.rail) {
+            AvoidOcclusions(occlusions, axis = Orientation.Horizontal) { navigation(false, layout.wide) }
+        }
     }
 }
 
@@ -177,12 +180,11 @@ private fun ShellBack(handler: BackHandler, enabled: Boolean, onBack: () -> Unit
 private fun <R : Any, T : Any> PageStack(
     stack: ChildStack<R, T>,
     back: (@Composable () -> Unit)?,
-    modifier: Modifier = Modifier,
     content: @Composable (T) -> Unit,
 ) {
     Children(
         stack = stack,
-        modifier = modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize(),
         animation = remember { stackAnimation(fade(), disableInputDuringAnimation = true) },
     ) { child ->
         Column(Modifier.fillMaxSize()) {
@@ -193,34 +195,45 @@ private fun <R : Any, T : Any> PageStack(
 }
 
 @Composable
-private fun Modifier.reserveWindowRegions(occlusions: List<ShellRegion>, width: Dp, height: Dp): Modifier {
-    if (occlusions.isEmpty()) return safeDrawingPadding()
+private fun AvoidOcclusions(
+    occlusions: List<Rect>,
+    modifier: Modifier = Modifier,
+    axis: Orientation? = null,
+    content: @Composable () -> Unit,
+) {
     val density = LocalDensity.current
-    val direction = LocalLayoutDirection.current
-    val safe = WindowInsets.safeDrawing
-    val drawable = with(density) {
-        ShellRegion(
-            left = safe.getLeft(this, direction).toDp().value,
-            top = safe.getTop(this).toDp().value,
-            right = width.value - safe.getRight(this, direction).toDp().value,
-            bottom = height.value - safe.getBottom(this).toDp().value,
-        )
+    var bounds by remember { mutableStateOf<Rect?>(null) }
+    val trackBounds = if (occlusions.isEmpty()) Modifier else Modifier.onGloballyPositioned { coordinates ->
+        val (x, y) = coordinates.positionInWindow()
+        bounds = Rect(x, y, x + coordinates.size.width, y + coordinates.size.height)
     }
-    val space = occlusions.fold(drawable, ShellRegion::clear)
-    return absolutePadding(
-        left = space.left.dp,
-        top = space.top.dp,
-        right = width - space.right.dp,
-        bottom = height - space.bottom.dp,
-    ).consumeWindowInsets(safe)
+    Box(modifier.then(trackBounds)) {
+        val area = bounds
+        val clear = area?.let { occlusions.fold(it) { available, obstruction -> available.avoid(obstruction, axis) } }
+        val padding = if (area == null || clear == null || clear == area) Modifier else with(density) {
+            Modifier.absolutePadding(
+                left = (clear.left - area.left).toDp(),
+                top = (clear.top - area.top).toDp(),
+                right = (area.right - clear.right).toDp(),
+                bottom = (area.bottom - clear.bottom).toDp(),
+            )
+        }
+        Box(padding) { content() }
+    }
 }
 
-private fun ShellRegion.clear(obstruction: ShellRegion): ShellRegion {
-    if (left >= obstruction.right || right <= obstruction.left || top >= obstruction.bottom || bottom <= obstruction.top) return this
-    return listOf(
-        copy(left = obstruction.right),
-        copy(right = obstruction.left),
-        copy(top = obstruction.bottom),
-        copy(bottom = obstruction.top),
-    ).maxBy { (it.right - it.left).coerceAtLeast(0f) * (it.bottom - it.top).coerceAtLeast(0f) }
+private fun ShellRegion.inPixels(density: Float): Rect = Rect(left * density, top * density, right * density, bottom * density)
+
+private fun Rect.avoid(obstruction: Rect, axis: Orientation?): Rect {
+    if (!overlaps(obstruction)) return this
+    return buildList {
+        if (axis != Orientation.Vertical) {
+            add(copy(left = obstruction.right.coerceAtMost(right)))
+            add(copy(right = obstruction.left.coerceAtLeast(left)))
+        }
+        if (axis != Orientation.Horizontal) {
+            add(copy(top = obstruction.bottom.coerceAtMost(bottom)))
+            add(copy(bottom = obstruction.top.coerceAtLeast(top)))
+        }
+    }.maxBy { it.width * it.height }
 }

@@ -1,7 +1,6 @@
 package sh.kent.mobile
 
 import kotlinx.serialization.Serializable
-import sh.kent.mobile.domain.ConnectionProbe
 import sh.kent.mobile.navigation.NavigationComponent
 import sh.kent.mobile.navigation.ModalContent
 import sh.kent.mobile.settings.SettingsContainer
@@ -14,10 +13,10 @@ internal sealed class Destination(val paneEligible: Boolean) {
     @Serializable
     data object Settings : Destination(true)
 
-    fun create(entry: NavigationComponent, graph: AppGraph, probe: ConnectionProbe): DestinationChild {
+    fun create(entry: NavigationComponent, graph: AppGraph): DestinationChild {
         return when (this) {
             Kent -> DestinationChild.Kent(entry)
-            Settings -> DestinationChild.Settings(entry, graph.settings.create(entry.scope, probe))
+            Settings -> DestinationChild.Settings(entry, graph.settings.create(entry.scope))
         }
     }
 }

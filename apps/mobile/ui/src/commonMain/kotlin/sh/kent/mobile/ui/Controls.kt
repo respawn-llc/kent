@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -23,17 +24,24 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.unit.dp
 
 @Composable
-fun KentField(label: String, value: String, enabled: Boolean, error: String?, change: (String) -> Unit) {
+fun KentField(
+    label: String,
+    value: String,
+    enabled: Boolean,
+    error: String?,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    change: (String) -> Unit,
+) {
     OutlinedTextField(
         value = value, onValueChange = change, enabled = enabled, singleLine = true,
         label = { Text(label) }, isError = error != null, shape = RoundedCornerShape(12.dp),
-        supportingText = error?.let { { Text(it) } }, modifier = Modifier.fillMaxWidth(),
+        supportingText = error?.let { { Text(it) } }, modifier = Modifier.fillMaxWidth(), keyboardOptions = keyboardOptions,
     )
 }
 
 @Composable
-fun KentButton(label: String, loading: Boolean, onClick: () -> Unit) {
-    Button(onClick = onClick, enabled = !loading, shape = RoundedCornerShape(12.dp)) {
+fun KentButton(label: String, enabled: Boolean, loading: Boolean, onClick: () -> Unit) {
+    Button(onClick = onClick, enabled = enabled && !loading, shape = RoundedCornerShape(12.dp)) {
         Box(contentAlignment = Alignment.Center) {
             Text(label, modifier = Modifier.alpha(if (loading) 0f else 1f))
             if (loading) CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
@@ -71,9 +79,9 @@ fun DestinationProgress() {
 }
 
 @Composable
-fun DestinationError(message: String, retry: () -> Unit) {
+fun DestinationError(message: String, retry: (() -> Unit)? = null) {
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         Text(message, style = MaterialTheme.typography.titleLarge)
-        KentTextButton("Retry", retry)
+        if (retry != null) KentTextButton("Retry", retry)
     }
 }

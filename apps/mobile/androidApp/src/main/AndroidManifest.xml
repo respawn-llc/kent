@@ -7,7 +7,7 @@
         android:theme="@style/Theme.Kent.Starting">
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenLayout|screenSize|smallestScreenSize"
+            android:configChanges="allKnown"
             android:exported="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>

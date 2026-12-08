@@ -54,7 +54,7 @@ fun App(graph: AppGraph, navigation: AppNavigation, facts: WindowFacts) {
                     child.entry.Content {
                         when (child) {
                             is DestinationChild.Kent -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Kent") }
-                            is DestinationChild.Settings -> SettingsScreen(child.container, graph.debug)
+                            is DestinationChild.Settings -> SettingsScreen(child.container)
                         }
                     }
                 }

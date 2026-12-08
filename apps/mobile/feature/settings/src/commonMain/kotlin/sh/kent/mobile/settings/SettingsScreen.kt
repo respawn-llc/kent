@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
@@ -14,102 +15,151 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import org.jetbrains.compose.resources.stringResource
 import pro.respawn.flowmvi.compose.dsl.subscribe
+import pro.respawn.flowmvi.dsl.send
 import sh.kent.mobile.domain.Appearance
 import sh.kent.mobile.domain.Brightness
 import sh.kent.mobile.domain.ClockFormat
 import sh.kent.mobile.domain.Endpoint
-import sh.kent.mobile.domain.ProbeFailure
-import sh.kent.mobile.domain.TransportSecurity
+import sh.kent.mobile.settings.resources.Res
+import sh.kent.mobile.settings.resources.address_invalid
+import sh.kent.mobile.settings.resources.address_rejected
+import sh.kent.mobile.settings.resources.appearance
+import sh.kent.mobile.settings.resources.clock_format
+import sh.kent.mobile.settings.resources.clock_hours_12
+import sh.kent.mobile.settings.resources.clock_hours_24
+import sh.kent.mobile.settings.resources.connect
+import sh.kent.mobile.settings.resources.connection_encryption_required
+import sh.kent.mobile.settings.resources.connection_invalid_response
+import sh.kent.mobile.settings.resources.connection_rejected
+import sh.kent.mobile.settings.resources.connection_success
+import sh.kent.mobile.settings.resources.connection_unreachable
+import sh.kent.mobile.settings.resources.connection_version_mismatch
+import sh.kent.mobile.settings.resources.device_colors
+import sh.kent.mobile.settings.resources.retry
+import sh.kent.mobile.settings.resources.server
+import sh.kent.mobile.settings.resources.server_address
+import sh.kent.mobile.settings.resources.settings
+import sh.kent.mobile.settings.resources.settings_error
+import sh.kent.mobile.settings.resources.system
+import sh.kent.mobile.settings.resources.theme
+import sh.kent.mobile.settings.resources.theme_dark
+import sh.kent.mobile.settings.resources.theme_light
 import sh.kent.mobile.ui.DestinationError
 import sh.kent.mobile.ui.DestinationProgress
 import sh.kent.mobile.ui.KentButton
 import sh.kent.mobile.ui.KentField
 import sh.kent.mobile.ui.KentSelector
 import sh.kent.mobile.ui.LocalAppearance
+import sh.kent.mobile.ui.LocalSuccessColor
 import sh.kent.mobile.ui.PreferenceRead
 import sh.kent.mobile.ui.SectionHeading
 
 @Composable
-fun SettingsScreen(container: SettingsContainer, debug: Boolean) {
-    val state by container.store.subscribe()
+fun SettingsScreen(container: SettingsContainer) {
+    with(container.store) {
+        val state by subscribe()
+        SettingsContent(state) { it.send() }
+    }
+}
+
+@Composable
+private fun SettingsContent(state: SettingsState, dispatch: (SettingsIntent) -> Unit) {
     val projection = LocalAppearance.current
     val read = projection.read
     when {
-        state is SettingsState.Error || read is PreferenceRead.Failed -> DestinationError("Settings couldn’t be loaded") {
-            if (read is PreferenceRead.Failed) read.retry() else container.store.intent(SettingsIntent.Retry)
-        }
+        read is PreferenceRead.Failed -> DestinationError(stringResource(Res.string.settings_error))
+        state is SettingsState.Error -> DestinationError(stringResource(Res.string.settings_error)) { dispatch(SettingsIntent.Retry) }
         read !is PreferenceRead.Loaded -> DestinationProgress()
-        else -> Column(
+        state is SettingsState.Content -> Column(
             modifier = Modifier.verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Settings", style = MaterialTheme.typography.displayLarge)
-            SectionHeading("Appearance")
-            AppearanceControls(read.appearance, projection.supportsDeviceColors, container)
-            (state as? SettingsState.Content)?.let { ServerControls(it, debug, container) }
+            Text(stringResource(Res.string.settings), style = MaterialTheme.typography.displayLarge)
+            SectionHeading(stringResource(Res.string.appearance))
+            AppearanceControls(read.appearance, projection.supportsDeviceColors, dispatch)
+            ServerControls(state, dispatch)
         }
     }
 }
 
 @Composable
-private fun ServerControls(state: SettingsState.Content, debug: Boolean, container: SettingsContainer) {
-    val enabled = state.button != TestButton.Running
-    val invalid = state.button == TestButton.Invalid
-    SectionHeading("Server")
-    KentField("Host or IP address", state.host, enabled, if (invalid && !Endpoint.acceptsHost(state.host)) "Enter a host or IP address" else null) {
-        container.store.intent(SettingsIntent.Host(it))
-    }
-    KentField("Port", state.port, enabled, if (invalid && Endpoint.portNumber(state.port) == null) "Enter a port from 1 to 65535" else null) {
-        container.store.intent(SettingsIntent.Port(it))
-    }
-    if (debug) {
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            TransportSecurity.entries.forEach { mode ->
-                KentSelector(mode.name, state.security == mode, enabled) { container.store.intent(SettingsIntent.Security(mode)) }
-            }
+private fun ServerControls(state: SettingsState.Content, dispatch: (SettingsIntent) -> Unit) {
+    val connection = state.connection
+    val address = state.address
+    val error = when (address) {
+        is AddressEditor.Rejected -> stringResource(Res.string.address_rejected)
+        is AddressEditor.Accepted -> if (address.text.isNotEmpty() && address.draft?.url == null) {
+            stringResource(Res.string.address_invalid)
+        } else {
+            null
         }
     }
-    KentButton("Test connection", loading = !enabled) { container.store.intent(SettingsIntent.Test) }
-    (state.button as? TestButton.Finished)?.let {
-        val (identity, failure) = it.outcome
-        val feedback = when (failure) {
-            null -> "Compatible server · ${requireNotNull(identity).version}"
-            is ProbeFailure.VersionMismatch -> "Server requires protocol ${failure.required}"
-            is ProbeFailure.LocalAccessDenied -> "Local network access was denied"
-            is ProbeFailure.InvalidResponse -> "Invalid handshake response"
-            is ProbeFailure.Server -> "The server rejected the connection"
-            is ProbeFailure.EncryptionRequired -> "Encryption is required"
-            else -> "Couldn’t reach this server"
-        }
-        Text(feedback)
+    SectionHeading(stringResource(Res.string.server))
+    KentField(
+        label = stringResource(Res.string.server_address),
+        value = address.text,
+        enabled = !state.connecting,
+        error = error,
+        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
+    ) { text ->
+        dispatch(SettingsIntent.Edit(Endpoint.classifyDraft(text)))
+    }
+    KentButton(
+        label = stringResource(if (connection is ConnectionStatus.Failure) Res.string.retry else Res.string.connect),
+        enabled = state.connectUrl != null,
+        loading = state.connecting,
+    ) { dispatch(SettingsIntent.Connect) }
+    when (connection) {
+        ConnectionStatus.Idle, ConnectionStatus.Connecting -> Unit
+        is ConnectionStatus.Connected -> Text(
+            text = stringResource(Res.string.connection_success, connection.version),
+            color = LocalSuccessColor.current,
+        )
+        is ConnectionStatus.Failure -> Text(
+            text = when (connection) {
+                is ConnectionStatus.Failure.VersionMismatch -> stringResource(Res.string.connection_version_mismatch, connection.required)
+                ConnectionStatus.Failure.Unreachable -> stringResource(Res.string.connection_unreachable)
+                ConnectionStatus.Failure.InvalidResponse -> stringResource(Res.string.connection_invalid_response)
+                ConnectionStatus.Failure.ServerRejected -> stringResource(Res.string.connection_rejected)
+                ConnectionStatus.Failure.EncryptionRequired -> stringResource(Res.string.connection_encryption_required)
+            },
+            color = MaterialTheme.colorScheme.error,
+        )
     }
 }
 
 @Composable
-private fun AppearanceControls(appearance: Appearance, supportsColors: Boolean, container: SettingsContainer) {
-    Text("Theme", style = MaterialTheme.typography.titleMedium)
+private fun AppearanceControls(appearance: Appearance, supportsColors: Boolean, dispatch: (SettingsIntent) -> Unit) {
+    Text(stringResource(Res.string.theme), style = MaterialTheme.typography.titleMedium)
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Brightness.entries.forEach {
-            KentSelector(it.name, appearance.brightness == it) { container.store.intent(SettingsIntent.Theme(it)) }
+            val label = when (it) {
+                Brightness.System -> Res.string.system
+                Brightness.Light -> Res.string.theme_light
+                Brightness.Dark -> Res.string.theme_dark
+            }
+            KentSelector(stringResource(label), appearance.brightness == it) { dispatch(SettingsIntent.Theme(it)) }
         }
     }
-    Text("Clock format", style = MaterialTheme.typography.titleMedium)
+    Text(stringResource(Res.string.clock_format), style = MaterialTheme.typography.titleMedium)
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         ClockFormat.entries.forEach {
             val label = when (it) {
-                ClockFormat.System -> "System"
-                ClockFormat.Hours12 -> "12-hour"
-                ClockFormat.Hours24 -> "24-hour"
+                ClockFormat.System -> Res.string.system
+                ClockFormat.Hours12 -> Res.string.clock_hours_12
+                ClockFormat.Hours24 -> Res.string.clock_hours_24
             }
-            KentSelector(label, appearance.clock == it) { container.store.intent(SettingsIntent.Clock(it)) }
+            KentSelector(stringResource(label), appearance.clock == it) { dispatch(SettingsIntent.Clock(it)) }
         }
     }
     if (supportsColors) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("Device colors")
-            Switch(appearance.deviceColors, { container.store.intent(SettingsIntent.DeviceColors(it)) })
+            Text(stringResource(Res.string.device_colors))
+            Switch(appearance.deviceColors, { dispatch(SettingsIntent.DeviceColors(it)) })
         }
     }
 }
