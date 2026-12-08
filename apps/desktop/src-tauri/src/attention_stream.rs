@@ -322,11 +322,10 @@ async fn establish(endpoint: &str) -> Result<Socket, End> {
     .await?;
     match handshake.outcome {
         Some(Handshake::Success(success))
-            if success.identity.as_option().is_some_and(|identity| {
-                identity.protocol_version == PROTOCOL
-                    && !identity.server_id.is_empty()
-                    && identity.pid > 0
-            }) => {}
+            if success
+                .identity
+                .as_option()
+                .is_some_and(|identity| identity.protocol_version == PROTOCOL) => {}
         Some(Handshake::Success(_)) => return Err(End::IdentityMismatch),
         Some(Handshake::Error(failure)) => return Err(End::Handshake(failure)),
         None => return Err(Rejection::Invalid("missing handshake outcome").into()),
@@ -421,11 +420,7 @@ fn notification(envelope: pb::Envelope) -> Result<Notification, Rejection> {
         return Err(Rejection::WrongDirection);
     };
     if frame.operation == OPERATIONS.event {
-        let event: at::AttentionNotificationEvent = decode(frame.payload.as_deref())?;
-        if event.payload.is_none() {
-            return Err(Rejection::Invalid("missing attention event"));
-        }
-        Ok(Notification::Event(event))
+        decode(frame.payload.as_deref()).map(Notification::Event)
     } else if frame.operation == OPERATIONS.complete {
         let complete: pb::StreamCompletion = decode(frame.payload.as_deref())?;
         match (
@@ -434,9 +429,8 @@ fn notification(envelope: pb::Envelope) -> Result<Notification, Rejection> {
             &complete.transcript_close_reason,
         ) {
             (None, None, None) => {}
-            (Some(code), Some(message), _)
-                if code.as_known() != Some(pb::StreamFailureCode::Unspecified)
-                    && !message.trim().is_empty() => {}
+            (Some(code), Some(_), _)
+                if code.as_known() != Some(pb::StreamFailureCode::Unspecified) => {}
             _ => return Err(Rejection::Invalid("invalid attention completion")),
         }
         Ok(Notification::Complete(complete))

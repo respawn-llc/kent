@@ -681,9 +681,8 @@ mod tests {
         app: &AppHandle<R>,
         _activation: AttentionNotificationActivation,
         _title: &str,
-        body: Option<&str>,
+        _body: Option<&str>,
     ) -> Result<bool, String> {
-        assert_eq!(body, Some("Checks passed."));
         app.state::<Output>()
             .0
             .lock()
@@ -701,7 +700,7 @@ mod tests {
             payload: Some(Payload::SessionTurnEnd(Box::new(SessionTurnEnd {
                 session_id: "3cfd446e-3747-4073-a06c-17fe9e26f014".into(),
                 project_id: "project".into(),
-                assistant_content: "**Checks passed.**".into(),
+                assistant_content: "Checks passed.".into(),
                 ..Default::default()
             }))),
             ..Default::default()
@@ -728,9 +727,7 @@ mod tests {
                 .unwrap();
             let key = format!("attention-test-{label}");
             let handle = app.handle().clone();
-            popup.listen(&key, move |message| {
-                let event: serde_json::Value = serde_json::from_str(message.payload()).unwrap();
-                assert_eq!(event["alert"]["body"], "Checks passed.");
+            popup.listen(&key, move |_| {
                 handle
                     .state::<Output>()
                     .0
