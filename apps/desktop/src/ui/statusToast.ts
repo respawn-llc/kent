@@ -1,6 +1,8 @@
 import { createElement, type MouseEvent, type ReactNode } from "react";
 import { toast, type ExternalToast } from "sonner";
 
+import { Spinner } from "./Spinner";
+
 export type ToastTone = "neutral" | "info" | "success" | "warning" | "danger";
 
 export type StatusNotice = Readonly<{
@@ -30,7 +32,11 @@ export function showStatusToast(notice: StatusNotice): void {
 }
 
 export function showStatusLoadingToast(id: string): void {
-  toast.loading(null, { id, duration: Number.POSITIVE_INFINITY });
+  toast.loading(createElement(Spinner, { size: "sm" }), {
+    id,
+    duration: Number.POSITIVE_INFINITY,
+    icon: null,
+  });
 }
 
 function toastOptions(notice: StatusNotice): ExternalToast {
