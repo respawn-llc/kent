@@ -23,12 +23,17 @@ Kent mobile uses one Kotlin Multiplatform build under `apps/mobile`, with shared
 - Data modules implement domain contracts and coordinate data sources.
 - Infrastructure modules own platform APIs, network transport, and storage. The composition root binds implementations to contracts.
 - Feature modules own FlowMVI containers and their Compose Multiplatform screens. Keep shared logic and containers independent of Compose so a future Swift UI can use them. Use Material 3 for the shared UI.
+- Name typed FlowMVI intents for user actions, such as editing an address or tapping Connect. Send them from the subscribed screen scope with `Intent.send()`. Pass immutable values and callbacks to rendering functions.
 
 ## API and storage
 
 Read operation metadata from the generated Protobuf descriptor set. Follow the [server API contract](specs/server-api-contract.md) when decoding responses and events. For fast feedback on user input, use KMP Utils and small Kotlin validators for checks such as UUID or URL syntax.
 
+Do not run Go or Buf from the mobile build. The server API contract defines the temporary Settings Connect exception until KENT-844.
+
 Use ApiResult for structured recoverable errors. Use SQLDelight over SQLite when a feature requires relational storage.
+
+Keep `PrivateSettings` to one small preferences record, separate from regular preferences. Android stores it in one encrypted DataStore file. On iOS, Keychain `SecItem` operations read and write one whole `CFData` value, not a stream. Stream serialization where the storage API permits and avoid extra copies. Settings updates commit a whole value, so do not put lists, maps, or other fields that grow with use in settings models. Put usage history in the database and document this boundary beside each settings model.
 
 ## Contributor tools
 
