@@ -14,7 +14,7 @@ import {
 } from "streamdown";
 
 import { Checkbox } from "./radix/checkbox";
-import { markdownLinkTarget } from "./markdownLinkTarget";
+import { markdownLinkTarget, markdownUrlScheme } from "./markdownLinkTarget";
 import { syntaxHighlightingLanguageHints } from "./syntaxHighlighting";
 import { SyntaxHighlightedCode } from "./SyntaxHighlightedCode";
 import { projectMarkdownText } from "./taskBodyMarkdownText";
@@ -202,9 +202,7 @@ function createMarkdownUrlTransform(
 ): NonNullable<ComponentProps<typeof Streamdown>["urlTransform"]> {
   return (url, key, node) => {
     if (node.tagName === "a" && key === "href") {
-      const target = markdownLinkTarget(url);
-      if (target?.kind === "session") return chatLinks ? url : null;
-      if (target !== undefined) return url;
+      if (markdownUrlScheme(url) === "kent") return chatLinks ? url : null;
     }
     return defaultUrlTransform(url, key, node);
   };

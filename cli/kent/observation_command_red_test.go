@@ -78,6 +78,8 @@ func TestRunCommandsRejectMalformedLinksOnlyInSelectorPositions(t *testing.T) {
 	}{
 		{args: []string{"stop", "kent://session/not-a-uuid"}},
 		{args: []string{"steer", "kent://session/not-a-uuid", "continue"}},
+		{args: []string{"stop", "kent://session:bad/7fd3bc93-f11c-4814-87d0-b60f10e6dd5c"}},
+		{args: []string{"steer", "KENT://session:bad/7fd3bc93-f11c-4814-87d0-b60f10e6dd5c", "continue"}},
 	} {
 		if code := runSubcommand(input.args); code != 2 {
 			t.Fatalf("malformed selector %v exit = %d, want 2", input.args, code)

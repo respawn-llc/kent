@@ -91,7 +91,7 @@ it.each([`kent://session/${sessionID}`, `KENT://session/${sessionID}`, `KeNt://s
   },
 );
 
-it.each([`kent://project/${sessionID}`, "kent://session/not-a-uuid"])(
+it.each([`kent://project/${sessionID}`, "kent://session/not-a-uuid", `kent://session:bad/${sessionID}`])(
   "rejects a malformed Chat Markdown Session destination without attachment: %s",
   async (destination) => {
     const services = createTestServices([]);

@@ -11,11 +11,14 @@ export function safeExternalUrl(value: string | undefined): string | undefined {
   }
 
   try {
-    const parsed = new URL(value);
-    return safeProtocols.has(parsed.protocol) ? parsed.toString() : undefined;
+    return safeExternalUrlFromParsed(new URL(value));
   } catch {
     return undefined;
   }
+}
+
+export function safeExternalUrlFromParsed(url: URL): string | undefined {
+  return safeProtocols.has(url.protocol) ? url.toString() : undefined;
 }
 
 /** Formats recognized issue/page URLs without fetching remote metadata. */

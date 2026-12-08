@@ -79,7 +79,13 @@ func ParseSessionSelector(raw string) (SessionSelector, error) {
 
 func parseSessionLink(raw string) (SessionID, bool, error) {
 	parsed, err := url.Parse(raw)
-	if err != nil || parsed == nil || !strings.EqualFold(parsed.Scheme, "kent") {
+	if err != nil {
+		if hasSessionLinkScheme(raw) {
+			return SessionID{}, true, &InvalidSessionLinkError{Cause: fmt.Errorf("invalid Session link: %w", err)}
+		}
+		return SessionID{}, false, nil
+	}
+	if parsed == nil || !strings.EqualFold(parsed.Scheme, "kent") {
 		return SessionID{}, false, nil
 	}
 	if !strings.EqualFold(parsed.Hostname(), "session") {
@@ -92,6 +98,23 @@ func parseSessionLink(raw string) (SessionID, bool, error) {
 		return SessionID{}, true, &InvalidSessionLinkError{Cause: fmt.Errorf("invalid Session link: %w", err)}
 	}
 	return id, true, nil
+}
+
+func hasSessionLinkScheme(value string) bool {
+	const scheme = "kent"
+	if len(value) <= len(scheme) || value[len(scheme)] != ':' {
+		return false
+	}
+	for index := range scheme {
+		character := value[index]
+		if character >= 'A' && character <= 'Z' {
+			character += 'a' - 'A'
+		}
+		if character != scheme[index] {
+			return false
+		}
+	}
+	return true
 }
 
 // SessionIdentity is a read projection; the optional number is owned by metadata.
