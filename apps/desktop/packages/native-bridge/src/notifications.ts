@@ -78,7 +78,10 @@ export type AttentionToast = NativeNotificationActivation &
 
 export type TauriAttentionBridge = NotificationCommands &
   Readonly<{
-    observe(reportOverflow: NativeOverflowReporter): Stream.Stream<AttentionWindowEvent, Error>;
+    observe(
+      reportOverflow: NativeOverflowReporter,
+      reportCleanupFailure: (cause: unknown) => Promise<void>,
+    ): Stream.Stream<AttentionWindowEvent, Error>;
     reportPicker(picker: DisplayedChat | null): Promise<void>;
     closeToast(alert: AttentionToast, clicked: boolean): Promise<void>;
   }>;
@@ -212,7 +215,7 @@ export function createTauriNativeNotifications({
           throw error;
         }
       }, reportOverflow),
-    observe: (reportOverflow) =>
+    observe: (reportOverflow, reportCleanupFailure) =>
       nativeObservation<unknown>(async (emit) => {
         const key = crypto.randomUUID();
         const unlisten = await getCurrentWebviewWindow().listen<unknown>(key, ({ payload }) => {
@@ -221,10 +224,12 @@ export function createTauriNativeNotifications({
         const initialPicker = picker;
         const unregister = async () => {
           if (receiver === key) receiver = undefined;
-          try {
-            await invoke("unregister_attention_receiver", { key });
-          } finally {
-            unlisten();
+          const results = await Promise.allSettled([
+            invoke("unregister_attention_receiver", { key }),
+            Promise.resolve().then(unlisten),
+          ]);
+          for (const result of results) {
+            if (result.status === "rejected") await reportCleanupFailure(result.reason);
           }
         };
         try {
@@ -299,20 +304,17 @@ const attentionToastSchema = nativeNotificationActivationSchema.extend({
   danger: z.boolean(),
 });
 
-const attentionFailureSchema = z.object({
-  kind: z.enum([
-    "completion",
-    "start",
-    "handshake",
-    "transport",
-    "closed",
-    "setup_timeout",
-    "identity_mismatch",
-    "socket",
-    "invalid_frame",
-  ]),
-  outcome: z.record(z.string(), z.unknown()).nullable().optional(),
-});
+const attentionFailureSchema = z.enum([
+  "completion",
+  "start",
+  "handshake",
+  "transport",
+  "closed",
+  "setup_timeout",
+  "identity_mismatch",
+  "socket",
+  "invalid_frame",
+]);
 
 const attentionWindowEventSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("display"), alert: attentionToastSchema }),

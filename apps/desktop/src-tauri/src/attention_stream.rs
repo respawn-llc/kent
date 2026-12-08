@@ -35,40 +35,31 @@ pub enum End {
 }
 
 #[derive(Clone, serde::Serialize)]
-#[serde(tag = "kind", content = "outcome", rename_all = "snake_case")]
-pub(super) enum Failure {
-    Completion(pb::StreamCompletion),
-    Start(Box<at::AttentionNotificationStartError>),
-    Handshake(Box<cn::HandshakeError>),
-    Transport(pb::TransportFailure),
-    Closed(Option<SocketClose>),
+#[serde(rename_all = "snake_case")]
+pub(super) enum FailureKind {
+    Completion,
+    Start,
+    Handshake,
+    Transport,
+    Closed,
     SetupTimeout,
     IdentityMismatch,
     Socket,
     InvalidFrame,
 }
 
-#[derive(Clone, serde::Serialize)]
-pub(super) struct SocketClose {
-    code: u16,
-    reason: String,
-}
-
 impl End {
-    pub(super) fn failure(self) -> Failure {
+    pub(super) fn failure(&self) -> FailureKind {
         match self {
-            Self::Complete(completion) => Failure::Completion(completion),
-            Self::Start(error) => Failure::Start(error),
-            Self::Handshake(error) => Failure::Handshake(error),
-            Self::Rejected(Rejection::Failure(error)) => Failure::Transport(error),
-            Self::Closed(frame) => Failure::Closed(frame.map(|frame| SocketClose {
-                code: frame.code.into(),
-                reason: frame.reason.to_string(),
-            })),
-            Self::SetupTimeout => Failure::SetupTimeout,
-            Self::IdentityMismatch => Failure::IdentityMismatch,
-            Self::Socket(_) => Failure::Socket,
-            Self::Rejected(_) => Failure::InvalidFrame,
+            Self::Complete(_) => FailureKind::Completion,
+            Self::Start(_) => FailureKind::Start,
+            Self::Handshake(_) => FailureKind::Handshake,
+            Self::Rejected(Rejection::Failure(_)) => FailureKind::Transport,
+            Self::Closed(_) => FailureKind::Closed,
+            Self::SetupTimeout => FailureKind::SetupTimeout,
+            Self::IdentityMismatch => FailureKind::IdentityMismatch,
+            Self::Socket(_) => FailureKind::Socket,
+            Self::Rejected(_) => FailureKind::InvalidFrame,
         }
     }
 
@@ -134,11 +125,28 @@ impl fmt::Display for End {
             }
             Self::SetupTimeout => out.write_str("Attention subscription setup timed out"),
             Self::Rejected(error) => write!(out, "Attention subscription setup rejected: {error}"),
-            Self::Handshake(_) => out.write_str("Attention handshake rejected"),
+            Self::Handshake(error) => {
+                use cn::handshake_error::Detail;
+                let kind = match &error.detail {
+                    Some(Detail::ProtocolVersionMismatch(_)) => "protocol_version_mismatch",
+                    Some(Detail::InternalFailure(_)) => "internal_failure",
+                    None => "unknown",
+                };
+                write!(out, "Attention handshake rejected: {kind}")
+            }
             Self::IdentityMismatch => out.write_str(
                 "Attention handshake reported an invalid server identity or protocol version",
             ),
-            Self::Start(_) => out.write_str("Attention subscription start rejected"),
+            Self::Start(error) => {
+                use at::attention_notification_start_error::Detail;
+                let kind = match &error.detail {
+                    Some(Detail::ServerNotReady(_)) => "server_not_ready",
+                    Some(Detail::AuthRequired(_)) => "auth_required",
+                    Some(Detail::InternalFailure(_)) => "internal_failure",
+                    None => "unknown",
+                };
+                write!(out, "Attention subscription start rejected: {kind}")
+            }
             Self::Complete(completion) => write!(
                 out,
                 "Attention subscription completed: {:?} {:?}",

@@ -52,7 +52,13 @@ function NativeAttentionRenderer({ bridge }: Readonly<{ bridge: TauriAttentionBr
       Atom.make(
         (get) =>
           bridge
-            .observe(async () => logger.reportObservationOverflow("native-attention"))
+            .observe(
+              async () => logger.reportObservationOverflow("native-attention"),
+              async (error) =>
+                logger.append("warn", "Releasing the attention receiver failed.", {
+                  error: errorMessage(error),
+                }),
+            )
             .pipe(
               Stream.runForEach((event) =>
                 Effect.sync(() => {
@@ -66,7 +72,7 @@ function NativeAttentionRenderer({ bridge }: Readonly<{ bridge: TauriAttentionBr
                   }
                   if (event.kind === "failed") {
                     void logger.append("warn", "Native attention observation failed.", {
-                      kind: event.failure.kind,
+                      kind: event.failure,
                     });
                     status.push({
                       id: "native-attention-failed",
