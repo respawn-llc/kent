@@ -50,8 +50,8 @@ pub(super) async fn notify_manual_compaction(
         .map(|_| ())
 }
 
-pub(super) async fn send(
-    app: &tauri::AppHandle,
+pub(super) async fn send<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     activation: AttentionNotificationActivation,
     title: &str,
     body: Option<&str>,
@@ -68,7 +68,11 @@ pub(super) async fn send(
         let active = state.active.clone();
         let app = app.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            close_existing_attention_notification_record(&active, &activation.id)?;
+            if let Err(error) =
+                close_existing_attention_notification_record(&active, &activation.id)
+            {
+                attention::log("Dismiss previous system attention", &error);
+            }
             show_attention_notification(app, active, backend_id, activation, notice)
         })
         .await
@@ -88,7 +92,10 @@ async fn send_if_granted(
     Ok(true)
 }
 
-pub(super) async fn dismiss(app: &tauri::AppHandle, id: &str) -> Result<(), String> {
+pub(super) async fn dismiss<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    id: &str,
+) -> Result<(), String> {
     let active = app.state::<State>().active.clone();
     let id = id.to_owned();
     tauri::async_runtime::spawn_blocking(move || {
@@ -202,8 +209,8 @@ fn configure_attention_notification_sound(notification: &mut notify_rust::Notifi
 fn configure_attention_notification_sound(_notification: &mut notify_rust::Notification) {}
 
 #[cfg(target_os = "macos")]
-fn show_attention_notification(
-    app: tauri::AppHandle,
+fn show_attention_notification<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     active: Registry,
     backend_id: u32,
     activation: AttentionNotificationActivation,
@@ -236,21 +243,25 @@ fn show_attention_notification(
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn show_attention_notification(
-    app: tauri::AppHandle,
+fn show_attention_notification<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     active: Registry,
     backend_id: u32,
     activation: AttentionNotificationActivation,
     notification: notify_rust::Notification,
 ) -> Result<(), String> {
-    let handle = notification
-        .show()
-        .map_err(|error| format!("Send native attention notification failed: {error}"))?;
+    let handle = Arc::new(
+        notification
+            .show()
+            .map_err(|error| format!("Send native attention notification failed: {error}"))?,
+    );
     insert_attention_notification_record(
         &active,
         activation.id.clone(),
         backend_id,
-        Arc::new(UnixAttentionNotificationCloser { id: handle.id() }),
+        Arc::new(UnixAttentionNotificationCloser {
+            handle: handle.clone(),
+        }),
     )?;
     tauri::async_runtime::spawn(async move {
         handle
@@ -276,8 +287,8 @@ fn show_attention_notification(
 }
 
 #[cfg(windows)]
-fn show_attention_notification(
-    app: tauri::AppHandle,
+fn show_attention_notification<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     active: Registry,
     backend_id: u32,
     activation: AttentionNotificationActivation,
@@ -310,8 +321,8 @@ fn show_attention_notification(
 }
 
 #[cfg(not(any(unix, windows)))]
-fn show_attention_notification(
-    _app: tauri::AppHandle,
+fn show_attention_notification<R: tauri::Runtime>(
+    _app: tauri::AppHandle<R>,
     _active: Registry,
     _backend_id: u32,
     _activation: AttentionNotificationActivation,
@@ -338,16 +349,8 @@ fn insert_attention_notification_record(
 }
 
 fn close_existing_attention_notification_record(active: &Registry, id: &str) -> Result<(), String> {
-    let presentation = active
-        .lock()
-        .map_err(|err| err.to_string())?
-        .get(id)
-        .map(|record| (record.backend_id, record.closer.clone()));
-    if let Some((backend_id, closer)) = presentation {
-        closer.close()?;
-        remove_attention_notification_record_without_closing(active, id, backend_id);
-    }
-    Ok(())
+    let record = active.lock().map_err(|err| err.to_string())?.remove(id);
+    record.map_or(Ok(()), |record| record.closer.close())
 }
 
 fn remove_attention_notification_record_without_closing(
@@ -406,37 +409,20 @@ struct MacAttentionNotificationCloser {
 #[cfg(target_os = "macos")]
 impl AttentionNotificationCloser for MacAttentionNotificationCloser {
     fn close(&self) -> Result<(), String> {
-        tauri::async_runtime::block_on(async {
-            mac_usernotifications::close_delivered(&self.notification_id).await;
-            let delivered = mac_usernotifications::get_delivered_notification_ids().await;
-            if delivered.contains(&self.notification_id) {
-                return Err("macOS still lists the dismissed attention notification".into());
-            }
-            Ok(())
-        })
+        mac_usernotifications::blocking::close_delivered(&self.notification_id);
+        Ok(())
     }
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
 struct UnixAttentionNotificationCloser {
-    id: u32,
+    handle: Arc<notify_rust::NotificationHandle>,
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
 impl AttentionNotificationCloser for UnixAttentionNotificationCloser {
     fn close(&self) -> Result<(), String> {
-        // notify-rust's close API discards the daemon's error response.
-        let connection =
-            zbus::blocking::Connection::session().map_err(|error| error.to_string())?;
-        connection
-            .call_method(
-                Some("org.freedesktop.Notifications"),
-                "/org/freedesktop/Notifications",
-                Some("org.freedesktop.Notifications"),
-                "CloseNotification",
-                &(self.id,),
-            )
-            .map_err(|error| error.to_string())?;
+        tauri::async_runtime::block_on(self.handle.close_async());
         Ok(())
     }
 }

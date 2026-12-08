@@ -34,7 +34,7 @@ pub enum End {
     Complete(pb::StreamCompletion),
 }
 
-#[derive(serde::Serialize)]
+#[derive(Clone, serde::Serialize)]
 #[serde(tag = "kind", content = "outcome", rename_all = "snake_case")]
 pub(super) enum Failure {
     Completion(pb::StreamCompletion),
@@ -48,7 +48,7 @@ pub(super) enum Failure {
     InvalidFrame,
 }
 
-#[derive(serde::Serialize)]
+#[derive(Clone, serde::Serialize)]
 pub(super) struct SocketClose {
     code: u16,
     reason: String,
@@ -121,26 +121,28 @@ impl End {
 impl fmt::Display for End {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Socket(error) => write!(out, "{error}"),
+            Self::Socket(SocketError::Io(error)) => {
+                write!(out, "Attention socket I/O: {:?}", error.kind())
+            }
+            Self::Socket(SocketError::Http(response)) => {
+                write!(out, "Attention socket HTTP status: {}", response.status())
+            }
+            Self::Socket(_) => out.write_str("Attention socket failed"),
             Self::Closed(None) => out.write_str("Attention socket closed"),
-            Self::Closed(Some(frame)) => write!(out, "Attention socket closed: {frame}"),
+            Self::Closed(Some(frame)) => {
+                write!(out, "Attention socket closed: {}", u16::from(frame.code))
+            }
             Self::SetupTimeout => out.write_str("Attention subscription setup timed out"),
             Self::Rejected(error) => write!(out, "Attention subscription setup rejected: {error}"),
-            Self::Handshake(error) => {
-                write!(out, "Handshake failed: {} ({:?})", error.code, error.detail)
-            }
+            Self::Handshake(_) => out.write_str("Attention handshake rejected"),
             Self::IdentityMismatch => out.write_str(
                 "Attention handshake reported an invalid server identity or protocol version",
             ),
-            Self::Start(error) => write!(
-                out,
-                "Attention subscription start failed: {} ({:?})",
-                error.code, error.detail
-            ),
+            Self::Start(_) => out.write_str("Attention subscription start rejected"),
             Self::Complete(completion) => write!(
                 out,
                 "Attention subscription completed: {:?} {:?}",
-                completion.code, completion.message
+                completion.code, completion.transcript_close_reason
             ),
         }
     }
@@ -154,9 +156,9 @@ impl From<SocketError> for End {
 
 #[derive(Debug)]
 pub enum Rejection {
-    Malformed(buffa::DecodeError),
+    Malformed,
     Invalid(&'static str),
-    UnexpectedOperation(String),
+    UnexpectedOperation,
     WrongDirection,
     Failure(pb::TransportFailure),
 }
@@ -164,17 +166,11 @@ pub enum Rejection {
 impl fmt::Display for Rejection {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Malformed(error) => write!(out, "Malformed Protobuf: {error}"),
+            Self::Malformed => out.write_str("Malformed attention Protobuf"),
             Self::Invalid(reason) => out.write_str(reason),
-            Self::UnexpectedOperation(operation) => {
-                write!(out, "Unexpected operation: {operation}")
-            }
+            Self::UnexpectedOperation => out.write_str("Unexpected attention operation"),
             Self::WrongDirection => out.write_str("Unexpected envelope direction or correlation"),
-            Self::Failure(failure) => write!(
-                out,
-                "Transport failure {:?}, correlation {:?}",
-                failure.code, failure.correlation
-            ),
+            Self::Failure(failure) => write!(out, "Attention transport failure {:?}", failure.code),
         }
     }
 }
@@ -347,7 +343,7 @@ async fn request<Response: Message + Reflectable>(
     match receive(socket).await??.frame {
         Some(Wire::Result(result)) if result.correlation.as_deref() == Some(correlation) => {
             if result.operation != operation {
-                return Err(Rejection::UnexpectedOperation(result.operation).into());
+                return Err(Rejection::UnexpectedOperation.into());
             }
             Ok(decode(result.payload.as_deref())?)
         }
@@ -373,7 +369,7 @@ async fn receive(socket: &mut Socket) -> Result<Result<pb::Envelope, Rejection>,
         match socket.next().await.transpose()? {
             Some(Frame::Binary(bytes)) => {
                 return Ok(pb::Envelope::decode_from_slice(&bytes)
-                    .map_err(Rejection::Malformed)
+                    .map_err(|_| Rejection::Malformed)
                     .and_then(|value| {
                         value
                             .frame
@@ -421,13 +417,13 @@ fn notification(envelope: pb::Envelope) -> Result<Notification, Rejection> {
         }
         Ok(Notification::Complete(complete))
     } else {
-        Err(Rejection::UnexpectedOperation(frame.operation))
+        Err(Rejection::UnexpectedOperation)
     }
 }
 
 fn decode<M: Message + Reflectable>(payload: Option<&[u8]>) -> Result<M, Rejection> {
     let value = M::decode_from_slice(payload.ok_or(Rejection::Invalid("missing payload"))?)
-        .map_err(Rejection::Malformed)?;
+        .map_err(|_| Rejection::Malformed)?;
     check_message(&*value.reflect())?;
     Ok(value)
 }

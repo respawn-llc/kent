@@ -62,9 +62,6 @@ windows = { version = "0.61.3", features = ["UI_Notifications", "Win32_System_Di
 webkit2gtk = { version = "2.0.2", features = ["v2_40"] }
 gtk = "0.18"
 
-[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-zbus = "5"
-
 [profile.release]
 codegen-units = 1
 lto = true

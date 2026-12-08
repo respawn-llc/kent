@@ -1,7 +1,8 @@
-import { Channel, invoke } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
+import * as Effect from "effect/Effect";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { z } from "zod";
-import type * as Stream from "effect/Stream";
+import * as Stream from "effect/Stream";
 import { nativeObservation, type NativeOverflowReporter } from "./observation";
 
 import { tauriPlatformSupportsNativeNotifications, type NativePlatform } from "./capabilities";
@@ -181,7 +182,7 @@ export function createTauriNativeNotifications({
 }: Readonly<{ platform: NativePlatform }>): TauriAttentionBridge {
   const supported = tauriPlatformSupportsNativeNotifications(platform);
   let picker: DisplayedChat | null = null;
-  let receiver: number | undefined;
+  let receiver: string | undefined;
   return {
     async permissionState(): Promise<NativeNotificationPermission> {
       if (!supported) return "unsupported";
@@ -212,26 +213,37 @@ export function createTauriNativeNotifications({
         }
       }, reportOverflow),
     observe: (reportOverflow) =>
-      nativeObservation<AttentionWindowEvent>(async (emit) => {
-        const channel = new Channel<unknown>((payload) => {
-          emit(attentionWindowEventSchema.parse(payload));
+      nativeObservation<unknown>(async (emit) => {
+        const key = crypto.randomUUID();
+        const unlisten = await getCurrentWebviewWindow().listen<unknown>(key, ({ payload }) => {
+          emit(payload);
         });
-        const key = channel.id;
         const initialPicker = picker;
         const unregister = async () => {
           if (receiver === key) receiver = undefined;
-          await invoke("unregister_attention_receiver", { key });
+          try {
+            await invoke("unregister_attention_receiver", { key });
+          } finally {
+            unlisten();
+          }
         };
-        await invoke("register_attention_receiver", { channel, picker: initialPicker });
-        receiver = key;
         try {
+          await invoke("register_attention_receiver", { key, picker: initialPicker });
+          receiver = key;
           if (picker !== initialPicker) await invoke("attention_picker_display", { key, picker });
           return unregister;
         } catch (error) {
           await unregister();
           throw error;
         }
-      }, reportOverflow),
+      }, reportOverflow).pipe(
+        Stream.mapEffect((payload) =>
+          Effect.try({
+            try: () => attentionWindowEventSchema.parse(payload),
+            catch: () => new Error("Invalid attention window event"),
+          }),
+        ),
+      ),
     async reportPicker(displayed): Promise<void> {
       picker = displayed;
       if (receiver !== undefined) await invoke("attention_picker_display", { key: receiver, picker });
@@ -287,28 +299,20 @@ const attentionToastSchema = nativeNotificationActivationSchema.extend({
   danger: z.boolean(),
 });
 
-const codedFailure = z.looseObject({ code: nonEmptyID });
-const attentionFailureSchema = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.literal("completion"),
-    outcome: z.object({
-      code: z.union([nonEmptyID, z.int()]),
-      message: nonEmptyID,
-      transcriptCloseReason: z.union([nonEmptyID, z.int()]).optional(),
-    }),
-  }),
-  z.object({ kind: z.literal("start"), outcome: codedFailure }),
-  z.object({ kind: z.literal("handshake"), outcome: codedFailure }),
-  z.object({
-    kind: z.literal("transport"),
-    outcome: z.object({ code: z.union([nonEmptyID, z.int()]), correlation: nonEmptyID.optional() }),
-  }),
-  z.object({
-    kind: z.literal("closed"),
-    outcome: z.object({ code: z.int(), reason: z.string() }).nullable(),
-  }),
-  z.object({ kind: z.literal(["setup_timeout", "identity_mismatch", "socket", "invalid_frame"]) }),
-]);
+const attentionFailureSchema = z.object({
+  kind: z.enum([
+    "completion",
+    "start",
+    "handshake",
+    "transport",
+    "closed",
+    "setup_timeout",
+    "identity_mismatch",
+    "socket",
+    "invalid_frame",
+  ]),
+  outcome: z.record(z.string(), z.unknown()).nullable().optional(),
+});
 
 const attentionWindowEventSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("display"), alert: attentionToastSchema }),

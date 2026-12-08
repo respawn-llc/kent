@@ -86,7 +86,6 @@ dependencies = [
  "tokio-util",
  "webkit2gtk",
  "windows",
- "zbus",
 ]
 
 [[package]]

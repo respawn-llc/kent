@@ -100,7 +100,12 @@ impl<T> Default for Delivery<T> {
 }
 
 impl<T: Clone + serde::Serialize> Delivery<T> {
-    fn send(&mut self, app: &tauri::AppHandle, event: &str, value: T) -> Result<(), String> {
+    fn send<R: tauri::Runtime>(
+        &mut self,
+        app: &tauri::AppHandle<R>,
+        event: &str,
+        value: T,
+    ) -> Result<(), String> {
         if self.ready {
             app.emit_to("main", event, value)
                 .map_err(|error| error.to_string())
@@ -146,7 +151,9 @@ pub fn dialog_window_defaults(
     }
 }
 
-pub fn create(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
+pub fn create<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<tauri::WebviewWindow<R>, String> {
     let config = app
         .config()
         .app
@@ -175,7 +182,7 @@ pub fn create(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
     Ok(window)
 }
 
-fn show(app: &tauri::AppHandle) -> Result<(), String> {
+fn show<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<(), String> {
     let window = match app.get_webview_window("main") {
         Some(window) => window,
         None => create(app)?,
@@ -198,7 +205,10 @@ enum Request {
     Notification(AttentionNotificationActivation),
 }
 
-fn open(app: &tauri::AppHandle, request: Option<Request>) -> Result<(), String> {
+fn open<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    request: Option<Request>,
+) -> Result<(), String> {
     let state = app.state::<State>();
     // Window creation dispatches to the UI thread. Its lifecycle callbacks must
     // remain free to reset delivery without waiting for creation to finish.
@@ -240,7 +250,10 @@ pub async fn main_window_ready(
     }
 }
 
-pub fn activate(app: &tauri::AppHandle, activation: AttentionNotificationActivation) {
+pub fn activate<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    activation: AttentionNotificationActivation,
+) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         if let Err(error) = open(&app, Some(Request::Notification(activation))) {
