@@ -4,6 +4,9 @@ agp = "9.5.3"
 apiresult = "2.2.1"
 catalog-updater = "1.1.2"
 compose = "1.13.0"
+coroutines = "1.11.0"
+datastore = "1.3.0"
+serialization = "1.13.0"
 decompose = "3.6.2"
 detekt = "2.0.0-alpha.6"
 detekt-compose = "2.2.0"
@@ -22,6 +25,11 @@ sqldelight = "2.4.1"
 wire = "7.2.2"
 
 [libraries]
+coroutines = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
+datastore-okio = { module = "androidx.datastore:datastore-core-okio", version.ref = "datastore" }
+datastore-tink = { module = "androidx.datastore:datastore-tink", version.ref = "datastore" }
+tink = { module = "com.google.crypto.tink:tink-android", version = "1.20.0" }
+serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serialization" }
 activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity" }
 android-gradle-plugin = { module = "com.android.tools.build:gradle", version.ref = "agp" }
 apiresult = { module = "pro.respawn.apiresult:core", version.ref = "apiresult" }
@@ -30,12 +38,17 @@ compose-material3 = { module = "org.jetbrains.compose.material3:material3", vers
 compose-runtime = { module = "org.jetbrains.compose.runtime:runtime", version.ref = "compose" }
 compose-resources = { module = "org.jetbrains.compose.components:components-resources", version.ref = "compose" }
 decompose = { module = "com.arkivanov.decompose:decompose", version.ref = "decompose" }
+navigation-compose = { module = "com.arkivanov.decompose:extensions-compose", version.ref = "decompose" }
+window = { module = "androidx.window:window", version = "1.5.1" }
 detekt-compose = { module = "ru.kode:detekt-rules-compose-detekt2", version.ref = "detekt-compose" }
 detekt-ktlint = { module = "dev.detekt:detekt-rules-ktlint-wrapper", version.ref = "detekt" }
 firebase-bom = { module = "com.google.firebase:firebase-bom", version.ref = "firebase" }
 firebase-crashlytics = { module = "com.google.firebase:firebase-crashlytics" }
 firebase-messaging = { module = "com.google.firebase:firebase-messaging" }
 flowmvi = { module = "pro.respawn.flowmvi:core", version.ref = "flowmvi" }
+flow-savedstate = { module = "pro.respawn.flowmvi:savedstate", version.ref = "flowmvi" }
+flow-debugger = { module = "pro.respawn.flowmvi:debugger-plugin", version.ref = "flowmvi" }
+flow-essenty = { module = "pro.respawn.flowmvi:essenty-compose", version.ref = "flowmvi" }
 inputforms = { module = "pro.respawn.kmmutils:inputforms", version.ref = "kmputils" }
 junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher", version.ref = "junit-platform" }
 kotest-runner = { module = "io.kotest:kotest-runner-junit5", version.ref = "kotest" }
@@ -47,9 +60,11 @@ ktor-client-websockets = { module = "io.ktor:ktor-client-websockets", version.re
 splashscreen = { module = "androidx.core:core-splashscreen", version.ref = "splashscreen" }
 sqldelight-android = { module = "app.cash.sqldelight:android-driver", version.ref = "sqldelight" }
 sqldelight-native = { module = "app.cash.sqldelight:native-driver", version.ref = "sqldelight" }
+sqldelight-runtime = { module = "app.cash.sqldelight:runtime", version.ref = "sqldelight" }
 wire-runtime = { module = "com.squareup.wire:wire-runtime", version.ref = "wire" }
 
 [plugins]
+serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
 android-application = { id = "com.android.application", version.ref = "agp" }
 android-kmp-library = { id = "com.android.kotlin.multiplatform.library", version.ref = "agp" }
 compose = { id = "org.jetbrains.compose", version.ref = "compose" }

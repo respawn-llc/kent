@@ -17,4 +17,9 @@ dependencyResolutionManagement {
 
 rootProject.name = "kent-mobile"
 enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
-include(":androidApp", ":shared")
+include(":androidApp", ":shared", ":domain")
+include(":infra:local", ":data:settings")
+include(":arch", ":infra:navigation", ":feature:settings")
+include(":ui")
+include(":infra:network")
+include(":infra:database")

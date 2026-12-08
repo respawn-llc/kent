@@ -261,7 +261,7 @@ run_docs() {
 
 run_mobile_tests() (
 	cd apps/mobile
-	exec ./gradlew :shared:testAndroidHostTest "$@"
+	exec ./gradlew testAndroidHostTest "$@"
 )
 
 run_rust() {

@@ -1,0 +1,9 @@
+CREATE TABLE fixture (
+  value TEXT NOT NULL
+);
+
+insertValue:
+INSERT INTO fixture(value) VALUES (?);
+
+valuesInOrder:
+SELECT value FROM fixture ORDER BY rowid;

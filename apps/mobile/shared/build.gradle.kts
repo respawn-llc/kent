@@ -1,44 +1,36 @@
 plugins {
-    alias(libs.plugins.kotlin.multiplatform)
-    alias(libs.plugins.android.kmp.library)
-    id("com.android.lint")
-    alias(libs.plugins.compose)
-    alias(libs.plugins.compose.compiler)
+    id("mobile.compose")
     alias(libs.plugins.metro)
-    id("mobile.android")
+    alias(libs.plugins.serialization)
 }
 
 kotlin {
-    android {
-        withHostTest {}
-    }
-
-    listOf(iosArm64(), iosSimulatorArm64()).forEach { target ->
-        target.binaries.framework {
+    targets.withType<org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget>().configureEach {
+        binaries.framework {
             baseName = "KentShared"
+            export(projects.infra.navigation)
+            linkerOpts("-lsqlite3")
         }
     }
 
     sourceSets.commonMain.dependencies {
+        api(projects.domain)
+        implementation(libs.serialization.json)
+        api(projects.feature.settings)
+        api(projects.infra.navigation)
+        implementation(projects.ui)
+        implementation(projects.infra.network)
+        implementation(projects.infra.local)
+        api(projects.infra.database)
+        implementation(projects.data.settings)
         api(libs.compose.runtime)
         implementation(libs.compose.foundation)
         implementation(libs.compose.material3)
         implementation(libs.compose.resources)
-    }
-
-    sourceSets.named("androidHostTest") {
-        dependencies {
-            implementation(libs.kotest.runner)
-            runtimeOnly(libs.junit.platform.launcher)
-        }
     }
 }
 
 compose.resources {
     packageOfResClass = "sh.kent.mobile.resources"
     generateResClass = always
-}
-
-tasks.withType<Test>().configureEach {
-    useJUnitPlatform()
 }

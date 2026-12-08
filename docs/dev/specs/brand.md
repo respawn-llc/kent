@@ -5,6 +5,7 @@
 
 ## Color palette
 
+- Use the 60–30–10 rule as a guide to the visible area of a screen: roughly 60% neutral backgrounds and surfaces, 30% primary shades, and up to 10% secondary accents. Use bright Kent orange sparingly, especially in dark mode. Choose text colors for contrast against their surfaces.
 - Primary: `#3185fc`
 - Secondary: `#f96824`. Text on Secondary: `#12100e`
 - Warning: `#ffe74c`. Text on Warning: `#12100e`
