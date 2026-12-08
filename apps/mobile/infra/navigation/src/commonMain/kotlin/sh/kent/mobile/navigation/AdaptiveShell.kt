@@ -1,191 +1,226 @@
 package sh.kent.mobile.navigation
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.Transition
-import androidx.compose.animation.core.createChildTransition
-import androidx.compose.animation.core.updateTransition
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.BoxWithConstraintsScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.absolutePadding
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
+import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
+import androidx.compose.material3.adaptive.layout.AnimatedPane
+import androidx.compose.material3.adaptive.layout.ListDetailPaneScaffold
+import androidx.compose.material3.adaptive.layout.ListDetailPaneScaffoldDefaults
+import androidx.compose.material3.adaptive.layout.ListDetailPaneScaffoldRole
+import androidx.compose.material3.adaptive.layout.PaneScaffoldDirective
+import androidx.compose.material3.adaptive.layout.ThreePaneScaffoldDestinationItem
+import androidx.compose.material3.adaptive.layout.calculatePaneScaffoldDirective
+import androidx.compose.material3.adaptive.layout.calculatePaneScaffoldDirectiveWithTwoPanesOnMediumWidth
+import androidx.compose.material3.adaptive.layout.calculateThreePaneScaffoldValue
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.window.core.layout.WindowSizeClass
+import com.arkivanov.decompose.extensions.compose.stack.Children
+import com.arkivanov.decompose.extensions.compose.stack.animation.fade
+import com.arkivanov.decompose.extensions.compose.stack.animation.stackAnimation
 import com.arkivanov.decompose.extensions.compose.subscribeAsState
+import com.arkivanov.decompose.router.stack.ChildStack
+import com.arkivanov.essenty.backhandler.BackCallback
+import com.arkivanov.essenty.backhandler.BackHandler
 
 data class ShellRegion(val left: Float, val top: Float, val right: Float, val bottom: Float)
 
 data class WindowFacts(
-    val left: Float = 0f,
-    val top: Float = 0f,
-    val right: Float = 0f,
-    val bottom: Float = 0f,
     val division: ShellRegion? = null,
     val foldable: Boolean = false,
     val occlusions: List<ShellRegion> = emptyList(),
-    val reducedMotion: Boolean = false,
 )
 
-private const val RailBreakpoint = 600
-private const val PaneBreakpoint = 840
-private const val MinFoldPane = 280
-private val RailWidth = 80.dp
+@OptIn(ExperimentalMaterial3AdaptiveApi::class)
+@Composable
+fun <R : Any, T : Any> AdaptiveShell(
+    navigator: AdaptiveNavigator<R, T>,
+    facts: WindowFacts,
+    navigation: @Composable (rail: Boolean, wide: Boolean) -> Unit,
+    back: @Composable (() -> Unit) -> Unit,
+    modal: @Composable (Dp) -> Unit = {},
+    content: @Composable (T) -> Unit,
+) {
+    val window = shellLayout(facts)
+    val wide = window.wide
+    val first by navigator.primary.children.subscribeAsState()
+    val slot by navigator.secondary.subscribeAsState()
+    val secondary = slot.child?.instance
+    val second = secondary?.children?.subscribeAsState()?.value
+    val panes = remember(navigator, first, slot, second, wide) { navigator.presentation(wide) }
+    val split = panes.side != null
+    val goBack = { navigator.goBack(wide) }
+    ShellBack(navigator.backHandler, navigator.canGoBack, goBack)
 
-private fun ShellRegion.intersects(other: ShellRegion) = left < other.right && right > other.left && top < other.bottom && bottom > other.top
+    val activePane = if (second == null) ListDetailPaneScaffoldRole.List else ListDetailPaneScaffoldRole.Detail
+    val value = calculateThreePaneScaffoldValue(
+        maxHorizontalPartitions = if (split) 2 else 1,
+        adaptStrategies = ListDetailPaneScaffoldDefaults.adaptStrategies(),
+        currentDestination = ThreePaneScaffoldDestinationItem(activePane, Unit),
+    )
+    var detailWidth by remember { mutableStateOf<Int?>(null) }
+    val density = LocalDensity.current
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        ShellFrame(window, navigation, Modifier.fillMaxSize().reserveWindowRegions(facts.occlusions, maxWidth, maxHeight)) {
+            ListDetailPaneScaffold(
+                directive = if (split) window.directive else window.directive.copy(excludedBounds = emptyList()),
+                value = value,
+                modifier = Modifier.weight(1f),
+                listPane = {
+                    AnimatedPane {
+                        PageStack(first, if (panes.mainBack && second == null) ({ back(goBack) }) else null, content = content)
+                    }
+                },
+                detailPane = {
+                    AnimatedPane {
+                        if (second != null) {
+                            key(secondary) {
+                                PageStack(
+                                    second,
+                                    back = { back(goBack) },
+                                    modifier = if (split) Modifier.onSizeChanged { detailWidth = it.width } else Modifier,
+                                    content = content,
+                                )
+                            }
+                        }
+                    }
+                },
+            )
+        }
+        modal(
+            if (wide) {
+                val measured = if (split) detailWidth?.let { with(density) { it.toDp() } } else null
+                minOf(maxWidth, measured ?: window.directive.defaultPanePreferredWidth)
+            } else {
+                maxWidth
+            },
+        )
+    }
+}
+
+private data class ShellLayout(val directive: PaneScaffoldDirective, val rail: Boolean, val railAtStart: Boolean) {
+    val wide get() = directive.maxHorizontalPartitions >= 2
+}
+
+@OptIn(ExperimentalMaterial3AdaptiveApi::class)
+@Composable
+private fun shellLayout(facts: WindowFacts): ShellLayout {
+    val window = currentWindowAdaptiveInfoV2()
+    val density = LocalDensity.current
+    val nativeHinge = facts.division?.let {
+        Rect(it.left * density.density, it.top * density.density, it.right * density.density, it.bottom * density.density)
+    }
+    val standard = calculatePaneScaffoldDirective(window)
+    val hinges = nativeHinge?.let(::listOf) ?: standard.excludedBounds
+    val directive = if (hinges.isEmpty()) standard else {
+        calculatePaneScaffoldDirectiveWithTwoPanesOnMediumWidth(window).copy(excludedBounds = hinges)
+    }
+    val rail = window.windowSizeClass.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND)
+    val railRight = facts.foldable || hinges.isNotEmpty() || window.windowPosture.hingeList.isNotEmpty()
+    return ShellLayout(directive, rail, railAtStart = !railRight || LocalLayoutDirection.current == LayoutDirection.Rtl)
+}
+
+@Composable
+private fun ShellFrame(
+    layout: ShellLayout,
+    navigation: @Composable (Boolean, Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    panes: @Composable RowScope.() -> Unit,
+) {
+    Column(modifier) {
+        Row(Modifier.weight(1f)) {
+            if (layout.rail && layout.railAtStart) navigation(true, layout.wide)
+            panes()
+            if (layout.rail && !layout.railAtStart) navigation(true, layout.wide)
+        }
+        if (!layout.rail) navigation(false, layout.wide)
+    }
+}
+
+@Composable
+private fun ShellBack(handler: BackHandler, enabled: Boolean, onBack: () -> Unit) {
+    val latestBack by rememberUpdatedState(onBack)
+    val callback = remember(handler) { BackCallback(isEnabled = false) { latestBack() } }
+    DisposableEffect(handler, callback) {
+        handler.register(callback)
+        onDispose { handler.unregister(callback) }
+    }
+    SideEffect { callback.isEnabled = enabled }
+}
+
+@Composable
+private fun <R : Any, T : Any> PageStack(
+    stack: ChildStack<R, T>,
+    back: (@Composable () -> Unit)?,
+    modifier: Modifier = Modifier,
+    content: @Composable (T) -> Unit,
+) {
+    Children(
+        stack = stack,
+        modifier = modifier.fillMaxSize(),
+        animation = remember { stackAnimation(fade(), disableInputDuringAnimation = true) },
+    ) { child ->
+        Column(Modifier.fillMaxSize()) {
+            back?.invoke()
+            content(child.instance)
+        }
+    }
+}
+
+@Composable
+private fun Modifier.reserveWindowRegions(occlusions: List<ShellRegion>, width: Dp, height: Dp): Modifier {
+    if (occlusions.isEmpty()) return safeDrawingPadding()
+    val density = LocalDensity.current
+    val direction = LocalLayoutDirection.current
+    val safe = WindowInsets.safeDrawing
+    val drawable = with(density) {
+        ShellRegion(
+            left = safe.getLeft(this, direction).toDp().value,
+            top = safe.getTop(this).toDp().value,
+            right = width.value - safe.getRight(this, direction).toDp().value,
+            bottom = height.value - safe.getBottom(this).toDp().value,
+        )
+    }
+    val space = occlusions.fold(drawable, ShellRegion::clear)
+    return absolutePadding(
+        left = space.left.dp,
+        top = space.top.dp,
+        right = width - space.right.dp,
+        bottom = height - space.bottom.dp,
+    ).consumeWindowInsets(safe)
+}
 
 private fun ShellRegion.clear(obstruction: ShellRegion): ShellRegion {
-    if (!intersects(obstruction)) return this
+    if (left >= obstruction.right || right <= obstruction.left || top >= obstruction.bottom || bottom <= obstruction.top) return this
     return listOf(
         copy(left = obstruction.right),
         copy(right = obstruction.left),
         copy(top = obstruction.bottom),
         copy(bottom = obstruction.top),
     ).maxBy { (it.right - it.left).coerceAtLeast(0f) * (it.bottom - it.top).coerceAtLeast(0f) }
-}
-
-private data class Layout(val space: ShellRegion, val hinge: ShellRegion?) {
-    val rail = hinge != null || space.right - space.left >= RailBreakpoint
-    val wide = hinge?.let { minOf(it.left - space.left, space.right - it.right - RailWidth.value) >= MinFoldPane }
-        ?: (space.right - space.left >= PaneBreakpoint)
-}
-
-private fun WindowFacts.layout(width: Float, height: Float): Layout {
-    val space = occlusions.fold(ShellRegion(left, top, width - right, height - bottom), ShellRegion::clear)
-    return Layout(space, division?.takeIf { space.intersects(it) && it.left > space.left && it.right < space.right })
-}
-
-@Composable
-private fun Layout.secondaryWidth(): Dp = when {
-    hinge != null -> (space.right - hinge.right).dp - RailWidth
-    else -> ((space.right - space.left).dp - RailWidth) / 2
-}
-
-@Composable
-private fun BoxWithConstraintsScope.regionPadding(space: ShellRegion) = Modifier.fillMaxSize().padding(
-    start = space.left.dp,
-    top = space.top.dp,
-    end = maxWidth - space.right.dp,
-    bottom = maxHeight - space.bottom.dp,
-)
-
-@Composable
-fun <R : Any, T : Any> AdaptiveShell(
-    navigator: AdaptiveNavigator<R, T>,
-    facts: WindowFacts,
-    navigation: @Composable (rail: Boolean) -> Unit,
-    back: @Composable (() -> Unit) -> Unit,
-    content: @Composable (T) -> Unit,
-) {
-    val first by navigator.primary.children.subscribeAsState()
-    val slot by navigator.secondary.subscribeAsState()
-    val secondary = slot.child?.instance
-    val second = secondary?.children?.subscribeAsState()?.value
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val layout = facts.layout(maxWidth.value, maxHeight.value)
-        val (space, hinge) = layout
-        val panes = remember(first, second, layout.wide, navigator) { navigator.presentation(layout.wide) }
-        val transition = if (facts.reducedMotion) null else updateTransition(panes)
-        val blocked = transition != null && (transition.currentState != transition.targetState || transition.isRunning)
-        val focus = LocalFocusManager.current
-        SideEffect {
-            navigator.present(layout.wide, blocked)
-            if (blocked) focus.clearFocus(force = true)
-        }
-        val railRight = hinge != null || facts.foldable
-        Frame(layout.rail, railRight, navigation, regionPadding(space).navigationInput(blocked)) {
-            Column(Modifier.weight(1f).fillMaxHeight()) {
-                if (panes.mainBack) back(navigator::goBack)
-                Pane(panes.main, transition?.createChildTransition { it.main }) { entry ->
-                    if (entry !== panes.side) content(entry)
-                }
-            }
-            SidePane(panes.side, layout, transition?.createChildTransition { it.side }) { child ->
-                if (child !== panes.main) {
-                    back(navigator::goBack)
-                    content(child)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun Modifier.navigationInput(blocked: Boolean): Modifier {
-    val blockPointers by rememberUpdatedState(blocked)
-    return onPreviewKeyEvent { blocked }.pointerInput(Unit) {
-        awaitPointerEventScope {
-            while (true) {
-                val event = awaitPointerEvent(PointerEventPass.Initial)
-                if (blockPointers) event.changes.forEach { it.consume() }
-            }
-        }
-    }
-}
-
-@Composable
-private fun <T : Any> SidePane(entry: T?, layout: Layout, transition: Transition<T?>?, content: @Composable (T) -> Unit) {
-    val body: @Composable (T?) -> Unit = { child ->
-        if (child != null) {
-            Row {
-                layout.hinge?.let { Spacer(Modifier.width((it.right - it.left).dp)) }
-                Column(Modifier.width(layout.secondaryWidth()).fillMaxHeight()) { content(child) }
-            }
-        }
-    }
-    val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
-    if (transition == null) {
-        body(entry)
-    } else {
-        transition.AnimatedContent(
-            transitionSpec = {
-                val fade = fadeIn(effects) togetherWith fadeOut(effects)
-                if (layout.hinge != null) fade.using(null) else fade
-            },
-        ) { body(it) }
-    }
-}
-
-@Composable
-private fun Frame(
-    rail: Boolean,
-    railRight: Boolean,
-    navigation: @Composable (Boolean) -> Unit,
-    modifier: Modifier = Modifier,
-    panes: @Composable RowScope.() -> Unit,
-) {
-    Column(modifier) {
-        Row(Modifier.weight(1f).fillMaxWidth()) {
-            if (rail && !railRight) Box(Modifier.width(RailWidth)) { navigation(true) }
-            panes()
-            if (rail && railRight) Box(Modifier.width(RailWidth)) { navigation(true) }
-        }
-        if (!rail) navigation(false)
-    }
-}
-
-@Composable
-private fun <T : Any> Pane(entry: T, transition: Transition<T>?, content: @Composable (T) -> Unit) {
-    val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
-    if (transition == null) content(entry) else transition.AnimatedContent(transitionSpec = { fadeIn(effects) togetherWith fadeOut(effects) }) { content(it) }
 }

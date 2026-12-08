@@ -16,7 +16,6 @@ import androidx.compose.ui.Modifier
 import sh.kent.mobile.domain.Brightness
 import sh.kent.mobile.domain.ClockFormat
 import sh.kent.mobile.navigation.AdaptiveShell
-import sh.kent.mobile.navigation.Content
 import sh.kent.mobile.navigation.WindowFacts
 import sh.kent.mobile.settings.SettingsScreen
 import sh.kent.mobile.ui.AppearanceProjection
@@ -46,12 +45,12 @@ fun App(graph: AppGraph, navigation: AppNavigation, facts: WindowFacts) {
     CompositionLocalProvider(LocalAppearance provides projection) {
         KentTheme(dark, platform.deviceColors?.takeIf { appearance.deviceColors }) {
             Surface(modifier = Modifier.fillMaxSize()) {
-                AdaptiveShell(navigator, facts, navigation = { rail ->
+                AdaptiveShell(navigator, facts, navigation = { rail, wide ->
                     val controls: @Composable () -> Unit = {
-                        KentTextButton("Settings") { navigator.open(Destination.Settings) }
+                        KentTextButton("Settings") { navigator.open(Destination.Settings, wide) }
                     }
                     if (rail) NavigationRail { controls() } else NavigationBar { controls() }
-                }, back = { KentTextButton("Back", it) }) { child ->
+                }, back = { KentTextButton("Back", it) }, modal = { navigation.modal.Host(it) }) { child ->
                     child.entry.Content {
                         when (child) {
                             is DestinationChild.Kent -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Kent") }
