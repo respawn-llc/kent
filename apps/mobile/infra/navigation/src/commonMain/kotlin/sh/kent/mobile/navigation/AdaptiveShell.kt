@@ -23,7 +23,6 @@ import androidx.compose.material3.adaptive.layout.calculatePaneScaffoldDirective
 import androidx.compose.material3.adaptive.layout.calculateThreePaneScaffoldValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -31,7 +30,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInWindow
@@ -40,7 +42,6 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.window.core.layout.WindowSizeClass
-import com.arkivanov.decompose.Child
 import com.arkivanov.decompose.extensions.compose.stack.Children
 import com.arkivanov.decompose.extensions.compose.stack.animation.fade
 import com.arkivanov.decompose.extensions.compose.stack.animation.stackAnimation
@@ -103,12 +104,21 @@ fun <R : Any, T : Any> AdaptiveShell(
                 },
                 detailPane = {
                     AnimatedPane {
-                        DetailPaneContent(secondary, second) { entry, stack ->
-                            val pane = Modifier.fillMaxSize()
-                            AvoidOcclusions(occlusions, if (split) pane.onSizeChanged { detailWidth = it.width } else pane) {
-                                PageStack(stack, back = {
-                                    back { if (navigator.secondary.value.child?.instance === entry.instance) goBack() }
-                                }, content = content)
+                        val frame = rememberGraphicsLayer()
+                        val live = second != null
+                        Box(
+                            Modifier.fillMaxSize().drawWithContent {
+                                if (live) frame.record { this@drawWithContent.drawContent() }
+                                drawLayer(frame)
+                            },
+                        ) {
+                            if (secondary != null && second != null) {
+                                key(secondary.instance) {
+                                    val pane = Modifier.fillMaxSize()
+                                    AvoidOcclusions(occlusions, if (split) pane.onSizeChanged { detailWidth = it.width } else pane) {
+                                        PageStack(second, back = { back(goBack) }, content = content)
+                                    }
+                                }
                             }
                         }
                     }
@@ -178,22 +188,6 @@ private fun ShellBack(handler: BackHandler, enabled: Boolean, onBack: () -> Unit
         val callback = BackCallback { latestBack() }
         handler.register(callback)
         onDispose { handler.unregister(callback) }
-    }
-}
-
-@Composable
-private fun <R : Any, T : Any> DetailPaneContent(
-    entry: Child.Created<R, PaneStack<R, T>>?,
-    stack: ChildStack<R, T>?,
-    content: @Composable (Child.Created<R, PaneStack<R, T>>, ChildStack<R, T>) -> Unit,
-) {
-    // AnimatedPane releases this render data when its exit composition is disposed.
-    var outgoing by remember { mutableStateOf<Pair<Child.Created<R, PaneStack<R, T>>, ChildStack<R, T>>?>(null) }
-    val active = if (entry != null && stack != null) entry to stack else null
-    if (active != null) SideEffect { outgoing = active }
-    val (renderedEntry, renderedStack) = active ?: outgoing ?: return
-    key(renderedEntry.instance) {
-        content(renderedEntry, renderedStack)
     }
 }
 
