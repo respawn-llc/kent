@@ -1,6 +1,7 @@
 import { CircleCheckIcon, InfoIcon, OctagonXIcon, TriangleAlertIcon } from "lucide-react";
 import { Toaster as SonnerToaster } from "sonner";
 
+import { Spinner } from "./Spinner";
 import { readEffectiveTheme } from "./theme";
 
 export function Toaster() {
@@ -16,6 +17,7 @@ export function Toaster() {
         info: <InfoIcon className="size-4 text-[var(--color-primary)]" />,
         warning: <TriangleAlertIcon className="size-4 text-[var(--color-warning)]" />,
         error: <OctagonXIcon className="size-4 text-[var(--color-error)]" />,
+        loading: <Spinner size="sm" />,
       }}
       position="top-right"
       theme={readEffectiveTheme()}
