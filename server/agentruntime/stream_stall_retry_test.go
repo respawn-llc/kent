@@ -420,7 +420,7 @@ func TestStopInterruptsAcceptedOverloadRetryWait(t *testing.T) {
 		if err := <-result; !errors.Is(err, context.Canceled) {
 			t.Fatalf("stopped Step error = %v, want cancellation", err)
 		}
-		synctest.Sleep(20 * time.Second)
+		time.Sleep(20 * time.Second)
 		if attempts := client.attempts.Load(); attempts != 1 {
 			t.Fatalf("provider attempts after Stop = %d, want one", attempts)
 		}
