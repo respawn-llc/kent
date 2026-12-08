@@ -29,6 +29,10 @@ export function showStatusToast(notice: StatusNotice): void {
   toastByTone[notice.tone](toastTitle(notice), toastOptions(notice));
 }
 
+export function showStatusLoadingToast(id: string): void {
+  toast.loading(null, { id, duration: Number.POSITIVE_INFINITY });
+}
+
 function toastOptions(notice: StatusNotice): ExternalToast {
   const action =
     notice.onClick === undefined && notice.actionLabel !== undefined && notice.onAction !== undefined

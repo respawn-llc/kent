@@ -14,7 +14,7 @@ import {
 } from "streamdown";
 
 import { Checkbox } from "./radix/checkbox";
-import { markdownLinkTarget } from "./markdownLinkTarget";
+import { markdownLinkTarget, markdownUrlScheme } from "./markdownLinkTarget";
 import { syntaxHighlightingLanguageHints } from "./syntaxHighlighting";
 import { SyntaxHighlightedCode } from "./SyntaxHighlightedCode";
 import { projectMarkdownText } from "./taskBodyMarkdownText";
@@ -28,11 +28,16 @@ import "./StreamdownMarkdown.css";
 // re-evaluate a newer official highlighter when it adopts this seam.
 export type StaticMarkdownProps = Readonly<{
   disabled?: boolean;
+  onSessionLink?: ((url: string) => void) | undefined;
   onTaskListChange?: (value: string) => void;
   taskListItemToggleLabel?: (checked: boolean) => string;
   value: string;
 }>;
-export type StreamingMarkdownProps = Readonly<{ value: string; streaming?: boolean }>;
+export type StreamingMarkdownProps = Readonly<{
+  onSessionLink?: ((url: string) => void) | undefined;
+  value: string;
+  streaming?: boolean;
+}>;
 export type TaskBodyMarkdownProps = Readonly<{ value: string }>;
 
 type MarkdownTaskListItemContextValue = Readonly<{
@@ -44,6 +49,7 @@ type MarkdownTaskListItemContextValue = Readonly<{
 }>;
 
 const MarkdownTaskListItemContext = createContext<MarkdownTaskListItemContextValue | null>(null);
+const MarkdownSessionLinkActionContext = createContext<StaticMarkdownProps["onSessionLink"]>(undefined);
 const languageHints = syntaxHighlightingLanguageHints();
 const linkSafety = { enabled: false };
 const markdownPlugins = {
@@ -58,23 +64,54 @@ if (streamdownRaw === undefined || !Array.isArray(streamdownSanitize)) {
   throw new Error("Streamdown must supply its raw HTML and sanitizer configuration.");
 }
 const streamdownSanitizeParameters: readonly unknown[] = streamdownSanitize.slice(1);
-// Harden unconditionally blocks file: URLs. Keep the HTML/image sanitizer;
-// MarkdownExternalLink validates every anchor before making it interactive.
+// MarkdownExternalLink validates each anchor before making it interactive.
 const markdownRehypePlugins = [
   streamdownRaw,
   [markdownFileSanitize, ...streamdownSanitizeParameters],
 ] satisfies NonNullable<ComponentProps<typeof Streamdown>["rehypePlugins"]>;
+const chatMarkdownRehypePlugins = [
+  streamdownRaw,
+  [markdownChatSanitize, ...streamdownSanitizeParameters],
+] satisfies NonNullable<ComponentProps<typeof Streamdown>["rehypePlugins"]>;
 const streamingRemarkPlugins = [...markdownRemarkPlugins, markdownStreamingFence];
+const kentSchemeSpellings = Array.from("kent").reduce<string[]>(
+  (spellings, character) =>
+    spellings.flatMap((spelling) => [spelling + character.toLowerCase(), spelling + character.toUpperCase()]),
+  [""],
+);
+const markdownUrlTransform = createMarkdownUrlTransform(false);
+const chatMarkdownUrlTransform = createMarkdownUrlTransform(true);
+
+type MarkdownPluginSet = Readonly<{
+  remark: NonNullable<ComponentProps<typeof Streamdown>["remarkPlugins"]>;
+  rehype: NonNullable<ComponentProps<typeof Streamdown>["rehypePlugins"]>;
+}>;
+
+function markdownPluginSet(chatLinks: boolean, streaming: boolean): MarkdownPluginSet {
+  return {
+    remark: streaming ? streamingRemarkPlugins : markdownRemarkPlugins,
+    rehype: chatLinks ? chatMarkdownRehypePlugins : markdownRehypePlugins,
+  };
+}
 
 function markdownFileSanitize(options: SanitizeOptions) {
+  return markdownSanitize(options, []);
+}
+
+function markdownChatSanitize(options: SanitizeOptions) {
+  return markdownSanitize(options, kentSchemeSpellings);
+}
+
+function markdownSanitize(options: SanitizeOptions, protocols: readonly string[]) {
   return rehypeSanitize({
     ...options,
     protocols: {
       ...options.protocols,
-      href: [...(options.protocols?.href ?? []), "file"],
+      href: [...(options.protocols?.href ?? []), "file", ...protocols],
     },
   });
 }
+
 const markdownAnimation = {
   animation: "blurIn",
   duration: 50,
@@ -91,6 +128,7 @@ const richComponents = {
 
 export function StaticMarkdown({
   disabled = false,
+  onSessionLink,
   onTaskListChange,
   taskListItemToggleLabel,
   value,
@@ -99,6 +137,7 @@ export function StaticMarkdown({
     <MarkdownCore
       animated={false}
       disabled={disabled}
+      onSessionLink={onSessionLink}
       onChange={onTaskListChange}
       taskListItemToggleLabel={taskListItemToggleLabel}
       value={value}
@@ -106,8 +145,8 @@ export function StaticMarkdown({
   );
 }
 
-export function StreamingMarkdown({ value, streaming = true }: StreamingMarkdownProps) {
-  return <MarkdownCore animated={streaming} value={value} />;
+export function StreamingMarkdown({ onSessionLink, value, streaming = true }: StreamingMarkdownProps) {
+  return <MarkdownCore animated={streaming} onSessionLink={onSessionLink} value={value} />;
 }
 
 export function TaskBodyMarkdown({ value }: TaskBodyMarkdownProps) {
@@ -118,11 +157,13 @@ function MarkdownCore({
   animated,
   disabled = false,
   onChange,
+  onSessionLink,
   taskListItemToggleLabel,
   value,
 }: Readonly<{
   animated: boolean;
   disabled?: boolean;
+  onSessionLink?: StaticMarkdownProps["onSessionLink"];
   onChange?: StaticMarkdownProps["onTaskListChange"];
   taskListItemToggleLabel?: StaticMarkdownProps["taskListItemToggleLabel"];
   value: string;
@@ -131,42 +172,63 @@ function MarkdownCore({
     () => ({ disabled, onChange, taskListItemToggleLabel, value, sourceOffset: undefined }),
     [disabled, onChange, taskListItemToggleLabel, value],
   );
+  const plugins = markdownPluginSet(onSessionLink !== undefined, animated);
   return (
-    <MarkdownTaskListItemContext.Provider value={interaction}>
-      <Streamdown
-        animated={animated ? markdownAnimation : false}
-        className={`markdown-text${animated ? " markdown-text-streaming" : ""}`}
-        components={richComponents}
-        controls={false}
-        isAnimating={animated}
-        linkSafety={linkSafety}
-        mode={animated ? "streaming" : "static"}
-        plugins={markdownPlugins}
-        remarkPlugins={animated ? streamingRemarkPlugins : markdownRemarkPlugins}
-        rehypePlugins={markdownRehypePlugins}
-        urlTransform={markdownUrlTransform}
-        {...(onChange === undefined ? {} : { parseMarkdownIntoBlocksFn: singleMarkdownBlock })}
-      >
-        {value}
-      </Streamdown>
-    </MarkdownTaskListItemContext.Provider>
+    <MarkdownSessionLinkActionContext.Provider value={onSessionLink}>
+      <MarkdownTaskListItemContext.Provider value={interaction}>
+        <Streamdown
+          animated={animated ? markdownAnimation : false}
+          className={`markdown-text${animated ? " markdown-text-streaming" : ""}`}
+          components={richComponents}
+          controls={false}
+          isAnimating={animated}
+          linkSafety={linkSafety}
+          mode={animated ? "streaming" : "static"}
+          plugins={markdownPlugins}
+          remarkPlugins={plugins.remark}
+          rehypePlugins={plugins.rehype}
+          urlTransform={onSessionLink === undefined ? markdownUrlTransform : chatMarkdownUrlTransform}
+          {...(onChange === undefined ? {} : { parseMarkdownIntoBlocksFn: singleMarkdownBlock })}
+        >
+          {value}
+        </Streamdown>
+      </MarkdownTaskListItemContext.Provider>
+    </MarkdownSessionLinkActionContext.Provider>
   );
 }
 
-const markdownUrlTransform: NonNullable<ComponentProps<typeof Streamdown>["urlTransform"]> = (
-  url,
-  key,
-  node,
-) => {
-  if (node.tagName === "a" && key === "href" && markdownLinkTarget(url) !== undefined) return url;
-  return defaultUrlTransform(url, key, node);
-};
+function createMarkdownUrlTransform(
+  chatLinks: boolean,
+): NonNullable<ComponentProps<typeof Streamdown>["urlTransform"]> {
+  return (url, key, node) => {
+    if (node.tagName === "a" && key === "href") {
+      if (markdownUrlScheme(url) === "kent") return chatLinks ? url : null;
+    }
+    return defaultUrlTransform(url, key, node);
+  };
+}
 
 export function MarkdownExternalLink({ children, href, className, title }: ComponentProps<"a">) {
   const actions = useContext(MarkdownLinkContext);
+  const onSessionLink = useContext(MarkdownSessionLinkActionContext);
   const target = markdownLinkTarget(href);
   if (target === undefined) return <span>{children}</span>;
   if (actions === null) throw new Error("MarkdownLinkProvider is required for links.");
+  if (target.kind === "session") {
+    if (onSessionLink === undefined) return <span>{children}</span>;
+    return (
+      <button
+        className={className === undefined ? "markdown-session-link" : `${className} markdown-session-link`}
+        type="button"
+        title={title}
+        onClick={() => {
+          onSessionLink(target.url);
+        }}
+      >
+        {children}
+      </button>
+    );
+  }
   if (target.kind === "file" && actions.openFile === undefined) return <span>{children}</span>;
   const url = target.kind === "external" ? target.url : href;
   const openLink = (event: MouseEvent<HTMLAnchorElement>) => {

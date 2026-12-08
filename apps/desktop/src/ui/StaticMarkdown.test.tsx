@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { Streamdown } from "streamdown";
 
 import { StaticMarkdown } from "./MarkdownText";
+import { MarkdownLinkProvider } from "./markdownLinks";
 
 it("parses each static Markdown value once without a hydration reparse", () => {
   const parsed = vi.fn();
@@ -66,4 +67,49 @@ describe("StaticMarkdown task lists", () => {
 
     expect(onChange).toHaveBeenCalledWith("Before\n\n3. [ ] **Keep this formatting**\n\nAfter");
   });
+});
+
+describe("Chat Session-link destinations", () => {
+  const sessionID = "7cb6142f-40ee-4a68-a65c-dc8f0ca1e78f";
+  const canonical = `kent://session/${sessionID}`;
+
+  it.each([
+    { markdown: `[link](${canonical})`, destination: canonical },
+    { markdown: `[link](KENT://session/${sessionID})`, destination: `KENT://session/${sessionID}` },
+    { markdown: `[link](KeNt://session/${sessionID})`, destination: `KeNt://session/${sessionID}` },
+    { markdown: `[link](kent&#58;//session/${sessionID})`, destination: canonical },
+  ])(
+    "submits the rendered Session-link destination without a native href",
+    async ({ markdown, destination }) => {
+      const onSessionLink = vi.fn();
+      const user = userEvent.setup({ delay: null });
+      render(
+        <MarkdownLinkProvider openExternal={vi.fn()}>
+          <StaticMarkdown onSessionLink={onSessionLink} value={markdown} />
+        </MarkdownLinkProvider>,
+      );
+      const action = screen.getByRole("button", { name: "link" });
+
+      expect(action).not.toHaveAttribute("href");
+      await user.click(action);
+
+      expect(onSessionLink).toHaveBeenCalledWith(destination);
+    },
+  );
+});
+
+it("keeps sanitized HTTPS links clickable when URL parsing normalizes path backslashes", async () => {
+  const openExternal = vi.fn();
+  const user = userEvent.setup({ delay: null });
+
+  render(
+    <MarkdownLinkProvider openExternal={openExternal}>
+      <StaticMarkdown value={'<a href="https://example.com/a\\b">ordinary</a>'} />
+    </MarkdownLinkProvider>,
+  );
+
+  const link = screen.getByRole("link", { name: "ordinary" });
+  expect(link).toHaveAttribute("href", "https://example.com/a/b");
+  await user.click(link);
+  expect(openExternal).toHaveBeenCalledWith("https://example.com/a/b");
 });

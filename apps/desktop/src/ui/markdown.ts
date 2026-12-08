@@ -1,5 +1,4 @@
-export { MarkdownExternalLink, StaticMarkdown, StreamingMarkdown, TaskBodyMarkdown } from "./MarkdownText";
-export { markdownLinkTarget } from "./markdownLinkTarget";
+export { StaticMarkdown, StreamingMarkdown, TaskBodyMarkdown } from "./MarkdownText";
 export type { StaticMarkdownProps, StreamingMarkdownProps, TaskBodyMarkdownProps } from "./MarkdownText";
 export { SyntaxHighlightedCode } from "./SyntaxHighlightedCode";
 export type { SyntaxHighlightedCodeProps } from "./SyntaxHighlightedCode";

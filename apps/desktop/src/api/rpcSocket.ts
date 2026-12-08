@@ -10,6 +10,7 @@ import {
   type MessageValidType,
 } from "@app/server-api-contract";
 import { ConnectionService } from "@app/server-api-contract/gen/kent/api/connection/connection_pb";
+import type { AttachSessionError } from "@app/server-api-contract/gen/kent/api/connection/connection_pb";
 import {
   binaryFrameBytes,
   binaryFramePayload,
@@ -268,13 +269,12 @@ export async function setupSocket(
     timeoutMilliseconds: number;
     expectedRootId: string;
     signal?: AbortSignal;
-    sessionID?: string;
     projectSelector?: Readonly<{
       projectID: string;
       workspace: Readonly<{ workspaceID: string } | { workspaceRoot: string }>;
     }>;
   }>,
-): Promise<ProjectAttachment | SessionAttachment | null> {
+): Promise<ProjectAttachment | null> {
   const requestOptions =
     options.signal === undefined
       ? { timeoutMilliseconds: options.timeoutMilliseconds }
@@ -288,7 +288,7 @@ export async function setupSocket(
   requireDescriptorSuccess(ConnectionService.method.handshake, handshake);
   const identity = handshake.outcome.case === "success" ? handshake.outcome.value.identity : undefined;
   assertReportedRoot(identity?.persistenceRootId, options.expectedRootId);
-  let attachment: ProjectAttachment | SessionAttachment | null = null;
+  let attachment: ProjectAttachment | null = null;
   if (options.projectSelector !== undefined) {
     const request = create(ConnectionService.method.attachProject.input, {
       projectId: options.projectSelector.projectID,
@@ -304,22 +304,6 @@ export async function setupSocket(
       requestOptions,
     );
     attachment = requireProjectAttachment(projectAttachmentFromResult(result), options.projectSelector);
-  }
-  if (options.sessionID !== undefined) {
-    const attachment = await sendSocketDescriptorRequest(
-      socket,
-      ConnectionService.method.attachSession,
-      create(ConnectionService.method.attachSession.input, {
-        sessionId: { value: { case: "sessionId", value: options.sessionID } },
-      }),
-      requestOptions,
-    );
-    requireDescriptorSuccess(ConnectionService.method.attachSession, attachment);
-    const attached = attachSessionFromResult(attachment);
-    if (options.sessionID !== attached.sessionID) {
-      throw new TransportError("Session attachment does not match its requested Session.");
-    }
-    return attached;
   }
   return attachment;
 }
@@ -350,32 +334,63 @@ function projectAttachmentFromResult(
   };
 }
 
-function attachSessionFromResult(
-  result: MessageShape<typeof ConnectionService.method.attachSession.output>,
-): SessionAttachment {
-  if (result.outcome.case !== "success" || result.outcome.value.attachment.case !== "session") {
-    throw new TransportError("Session attachment returned an unexpected attachment arm.");
+export type SessionAttachmentAttempt =
+  | Readonly<{ kind: "attached"; attachment: SessionAttachment }>
+  | Readonly<{ kind: "failed"; error: Error; failure: AttachSessionError }>;
+
+export async function requestSessionAttachment(
+  socket: WebSocket,
+  target: SessionAttachmentTarget,
+  options: SocketRequestOptions,
+): Promise<SessionAttachmentAttempt> {
+  const sessionID = target.sessionID.trim();
+  if (sessionID.length === 0) {
+    throw new TransportError("Session attachment requires a Session ID.");
   }
-  const attachment = result.outcome.value.attachment.value;
-  return {
-    projectID: attachment.projectId,
-    workspaceID: attachment.workspaceId,
-    workspaceRoot: attachment.workspaceRoot,
-    sessionID: attachment.sessionId,
-  };
+  const method = ConnectionService.method.attachSession;
+  const result = await sendSocketDescriptorRequest(
+    socket,
+    method,
+    create(method.input, {
+      sessionId: { value: { case: "sessionId", value: sessionID } },
+    }),
+    options,
+  );
+  switch (result.outcome.case) {
+    case "error":
+      return {
+        kind: "failed",
+        error: protobufRpcError(method, result.outcome.value),
+        failure: result.outcome.value,
+      };
+    case undefined:
+      throw new TransportError(`${operationName(method)} returned no outcome.`);
+    case "success": {
+      if (result.outcome.value.attachment.case !== "session") {
+        throw new TransportError("Session attachment returned an unexpected attachment arm.");
+      }
+      const attachment = result.outcome.value.attachment.value;
+      if (attachment.sessionId !== sessionID) {
+        throw new TransportError("Session attachment does not match its requested Session.");
+      }
+      return {
+        kind: "attached",
+        attachment: {
+          projectID: attachment.projectId,
+          workspaceID: attachment.workspaceId,
+          workspaceRoot: attachment.workspaceRoot,
+          sessionID: attachment.sessionId,
+        },
+      };
+    }
+  }
 }
 
-export function requireSessionAttachment(
-  attachment: ProjectAttachment | SessionAttachment | null,
-  target: SessionAttachmentTarget,
-): SessionAttachment {
-  if (attachment === null || !("sessionID" in attachment)) {
-    throw new ContractError("Session attachment was not established.");
+export function requireSessionAttachment(attempt: SessionAttachmentAttempt): SessionAttachment {
+  if (attempt.kind === "failed") {
+    throw attempt.error;
   }
-  if (attachment.sessionID !== target.sessionID) {
-    throw new ContractError("Session attachment does not match the requested Session.");
-  }
-  return attachment;
+  return attempt.attachment;
 }
 
 async function sendSocketFrame<Result>(
@@ -444,14 +459,10 @@ async function sendSocketFrame<Result>(
 }
 
 function requireDescriptorSuccess(
-  method:
-    | typeof ConnectionService.method.handshake
-    | typeof ConnectionService.method.attachProject
-    | typeof ConnectionService.method.attachSession,
+  method: typeof ConnectionService.method.handshake | typeof ConnectionService.method.attachProject,
   result:
     | MessageShape<typeof ConnectionService.method.handshake.output>
-    | MessageShape<typeof ConnectionService.method.attachProject.output>
-    | MessageShape<typeof ConnectionService.method.attachSession.output>,
+    | MessageShape<typeof ConnectionService.method.attachProject.output>,
 ): void {
   switch (result.outcome.case) {
     case "success":

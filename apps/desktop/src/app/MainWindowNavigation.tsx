@@ -1,29 +1,86 @@
-import { useMemo } from "react";
-import { useAtomSuspense } from "@effect/atom-react";
+import { useMemo, type ReactNode } from "react";
+import { useAtomSet, useAtomSuspense } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import { useTranslation } from "react-i18next";
 
 import { errorMessage } from "@/api";
-import { useAppNavigation, useAppServices, useStatusController } from "@/app-facade";
-import { useStableCallback } from "@/ui";
+import {
+  parseSessionLink,
+  SessionLinkActionProvider,
+  showNavigationError,
+  useAppNavigation,
+  useAppServices,
+  useStatusController,
+  type AppNavigation,
+  type AppServices,
+  type StatusController,
+} from "@/app-facade";
+import { dismissStatusToast, showStatusLoadingToast, useStableCallback } from "@/ui";
 import type { NativeMainNavigation } from "@app/native-bridge";
+import type { StartupViewModel } from "@/features/startup";
+import type { TFunction } from "i18next";
 
-export function MainWindowNavigation() {
-  const { nativeBridge, logger } = useAppServices();
+export function MainWindowNavigation({
+  children,
+  startup,
+}: Readonly<{ children: ReactNode; startup: StartupViewModel }>) {
+  const { api, logger, nativeBridge } = useAppServices();
   const navigation = useAppNavigation();
-  const { push } = useStatusController();
+  const status = useStatusController();
   const { t } = useTranslation();
   const reportFailure = useStableCallback((error: unknown) => {
-    push({
-      id: "main-window-navigation-error",
-      tone: "danger",
-      title: t("states.error"),
-      body: errorMessage(error),
-    });
+    showNavigationError(status, t, errorMessage(error), "main-window-navigation-error");
+  });
+  const openSessionChat = useStableCallback(navigation.openSessionChat);
+  const sessionLinkAction = useMemo(
+    () =>
+      Atom.fn<string>()(
+        (url, get) =>
+          Effect.gen(function* () {
+            const sessionID = sessionIDForLink(url, status, t);
+            if (sessionID === undefined) return;
+
+            const startupState = yield* AtomRegistry.toStream(get.registry, startup.state).pipe(
+              Stream.filter((state) => state.kind !== "loading"),
+              Stream.runHead,
+              Effect.map(Option.getOrThrowWith(() => new Error("Startup state observation ended early."))),
+            );
+            if (startupState.kind !== "ready") return;
+
+            yield* Effect.tryPromise(async () =>
+              lookupSessionLink({
+                api,
+                logger,
+                openSessionChat,
+                sessionID,
+                status,
+                t,
+              }),
+            );
+          }).pipe(
+            Effect.catch((error) =>
+              Effect.sync(() => {
+                showNavigationError(status, t, errorMessage(error));
+              }),
+            ),
+          ),
+        { concurrent: true },
+      ),
+    [api, logger, openSessionChat, startup.state, status, t],
+  );
+  const setSessionLinkAction = useAtomSet(sessionLinkAction, { mode: "value" });
+  const submitSessionLink = useStableCallback(async (url: string) => {
+    setSessionLinkAction(url);
   });
   const handle = useStableCallback(async (destination: NativeMainNavigation) => {
+    if (destination.kind === "sessionLink") {
+      await submitSessionLink(destination.url);
+      return;
+    }
     await nativeBridge.window.focusMain();
     if (destination.kind === "home") {
       await navigation.openHome();
@@ -47,8 +104,9 @@ export function MainWindowNavigation() {
       { concurrent: true, initialValue: null },
     );
     const requests = Atom.make(
-      (get) =>
-        nativeBridge.window
+      (get) => {
+        get.mount(action);
+        return nativeBridge.window
           .mainNavigationRequests(async () => logger.reportObservationOverflow("main-navigation"))
           .pipe(
             Stream.runForEach((destination) =>
@@ -62,12 +120,56 @@ export function MainWindowNavigation() {
               }),
             ),
             Effect.as(null),
-          ),
+          );
+      },
       { initialValue: null },
     );
     return { action, requests };
   }, [nativeBridge.window, logger, handle, reportFailure]);
-  useAtomSuspense(model.action);
   useAtomSuspense(model.requests);
-  return null;
+  return <SessionLinkActionProvider action={submitSessionLink}>{children}</SessionLinkActionProvider>;
+}
+
+function sessionIDForLink(url: string, status: StatusController, t: TFunction): string | undefined {
+  const parsed = parseSessionLink(url);
+  if (parsed.kind === "valid") return parsed.sessionID;
+  showNavigationError(status, t, t("app.sessionLink.invalid"));
+}
+
+type SessionLinkLookupInput = Readonly<{
+  api: Pick<AppServices["api"], "resolveSessionLink">;
+  logger: AppServices["logger"];
+  openSessionChat: AppNavigation["openSessionChat"];
+  sessionID: string;
+  status: StatusController;
+  t: TFunction;
+}>;
+
+async function lookupSessionLink(input: SessionLinkLookupInput): Promise<void> {
+  const { api, logger, openSessionChat, sessionID, status, t } = input;
+  const attemptID = `session-link-${crypto.randomUUID()}`;
+  const loadingID = `${attemptID}-loading`;
+  showStatusLoadingToast(loadingID);
+  try {
+    const resolution = await api.resolveSessionLink(sessionID);
+    if (resolution.kind === "unavailable") {
+      status.push({
+        id: attemptID,
+        tone: "danger",
+        title: t("app.sessionLink.unavailable"),
+      });
+      return;
+    }
+    await openSessionChat({
+      projectID: resolution.projectID,
+      sessionID: resolution.sessionID,
+    });
+  } catch (error) {
+    await logger.append("warn", "Session link lookup failed.", {
+      error: errorMessage(error),
+    });
+    showNavigationError(status, t, t("app.sessionLink.openFailed"));
+  } finally {
+    dismissStatusToast(loadingID);
+  }
 }

@@ -8,8 +8,8 @@ import { useTranslation } from "react-i18next";
 
 import { errorMessage } from "@/api";
 import { useAppServices, type AppServices } from "@/app-facade";
-import { Spinner, safeExternalUrl, showStatusToast, useDelayedAppearance } from "@/ui";
-import { MarkdownExternalLink, StaticMarkdown } from "@/ui/markdown";
+import { MarkdownExternalLink, Spinner, safeExternalUrl, showStatusToast, useDelayedAppearance } from "@/ui";
+import { StaticMarkdown } from "@/ui/markdown";
 import { openOutputFile } from "./outputFileActions";
 
 type OutputFile = Awaited<ReturnType<AppServices["nativeBridge"]["files"]["loadOutputFile"]>>;

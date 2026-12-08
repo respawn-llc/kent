@@ -16,7 +16,11 @@ export type ChatUserMessageItem = Extract<TranscriptRenderItem, { kind: "user" }
 export type ChatMessageEditControl = Readonly<{ onEdit(item: ChatUserMessageItem): void }>;
 
 export const ChatUserMessage = memo(function ChatUserMessage(
-  props: Readonly<{ previous?: boolean | undefined; next?: boolean | undefined }> &
+  props: Readonly<{
+    previous?: boolean | undefined;
+    next?: boolean | undefined;
+    onSessionLink?: ((url: string) => void) | undefined;
+  }> &
     (
       | Readonly<{
           item: ChatUserMessageItem;
@@ -61,7 +65,7 @@ export const ChatUserMessage = memo(function ChatUserMessage(
           <AnimatedSize className="justify-start" reflowRef={row}>
             <div className="chat-message-content">
               <div ref={text}>
-                <StaticMarkdown value={value} />
+                <StaticMarkdown onSessionLink={props.onSessionLink} value={value} />
               </div>
               {item === null ? (
                 <footer className="chat-message-footer">

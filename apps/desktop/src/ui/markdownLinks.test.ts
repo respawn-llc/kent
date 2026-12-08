@@ -44,6 +44,20 @@ describe("Markdown link targets", () => {
       expect(markdownLinkTarget(url)).toEqual({ kind: "external", url });
     },
   );
+  it("applies external URL normalization before local-file path restrictions", () => {
+    expect(markdownLinkTarget("https://example.com/a\\b")).toEqual({
+      kind: "external",
+      url: "https://example.com/a/b",
+    });
+  });
+
+  it.each(["kent://session/7cb6142f-40ee-4a68-a65c-dc8f0ca1e78f", "kent://session/not-a-uuid"])(
+    "keeps Session links as in-app candidates: %s",
+    (url) => {
+      expect(markdownLinkTarget(url)).toEqual({ kind: "session", url });
+      expect(safeExternalUrl(url)).toBeUndefined();
+    },
+  );
 
   it.each([
     undefined,
@@ -65,6 +79,7 @@ describe("Markdown link targets", () => {
     "file:///Users/nek/%FF.ts",
     "file:///Users/nek/%00.ts",
     "file:///Users/nek/%5C.ts",
+    "file:///tmp/example\\report.txt",
     "/%2Fexample.com/file.ts",
     "/Users/nek/\nfile.ts",
     "/Users/nek/\\file.ts",

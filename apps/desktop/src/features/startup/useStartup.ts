@@ -5,7 +5,7 @@ import {
   type QueryClient,
   type QueryObserverResult,
 } from "@tanstack/react-query";
-import { useAtomSet, useAtomValue } from "@effect/atom-react";
+import { useAtomSet } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
 import * as Effect from "effect/Effect";
 import type { TFunction } from "i18next";
@@ -23,22 +23,25 @@ import { useAppServices } from "@/app-facade";
 import type { ServerReadiness } from "@/api";
 import { ProtocolMismatchError, TransportError, errorMessage } from "@/api";
 
-type StartupState =
+export type StartupState =
   | Readonly<{ kind: "loading" }>
   | Readonly<{ kind: "ready"; readiness: ServerReadiness }>
   | Readonly<{ kind: "server-missing"; detail: string }>
   | Readonly<{ kind: "error"; titleKey: string; body: string; details: string | null }>;
 
-export type StartupViewModel = ReturnType<typeof useStartup>;
+export type StartupViewModel = Readonly<{
+  retry: () => void;
+  state: Atom.Atom<StartupState>;
+}>;
+export type StartupStatus = StartupState["kind"];
 
 export function useStartup() {
   const services = useAppServices();
   const client = useQueryClient();
   const { t } = useTranslation();
   const [model] = useState(() => createStartupModel(services, client, t));
-  const state = useAtomValue(model.state);
   const retry = useAtomSet(model.retry);
-  return state.kind === "error" || state.kind === "server-missing" ? { ...state, retry } : state;
+  return { retry, state: model.state };
 }
 
 function createStartupModel(services: AppServices, client: QueryClient, t: TFunction) {

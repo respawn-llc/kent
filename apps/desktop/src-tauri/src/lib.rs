@@ -639,6 +639,10 @@ async fn set_native_window_glass_tint(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let context = tauri::generate_context!();
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    let initial_session_link = main_window::session_link_argument(std::env::args().skip(1));
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    let initial_session_link = None;
     // WebView2 native file drops disable HTML board dragging on Windows.
     #[cfg(windows)]
     let context = {
@@ -649,6 +653,13 @@ pub fn run() {
         context
     };
     let builder = tauri::Builder::default();
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+        let url = main_window::session_link_argument(args.into_iter().skip(1));
+        if let Err(error) = main_window::activate_from_os(app, url) {
+            eprintln!("Open main window from second launch failed: {error}");
+        }
+    }));
     #[cfg(target_os = "linux")]
     let builder = builder.plugin(speech_linux::init());
     builder
@@ -660,7 +671,9 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AttentionNotificationState::default())
         .manage(speech::SpeechState::default())
-        .manage(main_window::State::default())
+        .manage(main_window::State::with_initial_session_link(
+            initial_session_link,
+        ))
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 speech::close_window(window);
@@ -681,7 +694,7 @@ pub fn run() {
             let launch = settings::DesktopLaunch::from_settings(&loaded);
             app.manage(owner);
             app.manage(launch);
-            main_window::create(app.handle()).map_err(std::io::Error::other)?;
+            main_window::open_initial(app.handle()).map_err(std::io::Error::other)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -727,6 +740,10 @@ pub fn run() {
         .build(context)
         .expect("error while building the desktop application")
         .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = &event {
+                main_window::open_mac_session_link(app, urls.clone());
+            }
             #[cfg(target_os = "macos")]
             if matches!(event, tauri::RunEvent::Reopen { .. }) {
                 let app = app.clone();

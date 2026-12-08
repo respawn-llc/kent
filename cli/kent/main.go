@@ -493,7 +493,10 @@ func liveControlSubcommand(args []string) string {
 		if errors.As(err, &invalidNumber) {
 			return verb
 		}
-		return ""
+		var invalidLink *runtimeids.InvalidSessionLinkError
+		if !errors.As(err, &invalidLink) {
+			return ""
+		}
 	}
 	switch verb {
 	case "steer":

@@ -13,6 +13,8 @@ pub enum Destination {
         project_id: String,
         session_id: String,
     },
+    #[serde(rename = "sessionLink", rename_all = "camelCase")]
+    SessionLink { url: String },
     #[serde(rename = "taskDetail", rename_all = "camelCase")]
     TaskDetail { task_id: String },
 }
@@ -25,6 +27,17 @@ pub struct State {
 }
 
 impl State {
+    pub fn with_initial_session_link(url: Option<String>) -> Self {
+        let mut delivery = MainWindow::default();
+        if let Some(url) = url {
+            delivery.navigation.pending = Some(os_session_link_destination(url));
+        }
+        Self {
+            delivery: Mutex::new(delivery),
+            ..Self::default()
+        }
+    }
+
     pub fn closed(&self) {
         self.finish_startup();
         *self.delivery.lock().expect("Main window state poisoned") = MainWindow::default();
@@ -190,9 +203,69 @@ pub async fn open_main_window(
     open(&app, destination.map(Request::Navigation))
 }
 
+pub fn open_initial(app: &tauri::AppHandle) -> Result<(), String> {
+    open(app, None)
+}
+
+pub fn activate_from_os(app: &tauri::AppHandle, url: Option<String>) -> Result<(), String> {
+    let request = url.map(|url| Request::Navigation(os_session_link_destination(url)));
+    let state = app.state::<State>();
+    // A forwarded opener must not block initial UI-thread window creation.
+    if state.initial_startup() && app.get_webview_window("main").is_none() {
+        let Some(Request::Navigation(destination)) = request else {
+            return Ok(());
+        };
+        return state
+            .delivery
+            .lock()
+            .map_err(|error| error.to_string())?
+            .navigation
+            .send(app, NAVIGATION, destination);
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = open(&app, request) {
+            eprintln!("Open main window from OS activation failed: {error}");
+        }
+    });
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub fn session_link_argument(arguments: impl IntoIterator<Item = String>) -> Option<String> {
+    arguments
+        .into_iter()
+        .filter(|argument| {
+            argument
+                .split_once(':')
+                .map(|(scheme, _)| scheme.eq_ignore_ascii_case("kent"))
+                .unwrap_or(false)
+        })
+        .last()
+}
+
+#[cfg(target_os = "macos")]
+pub fn open_mac_session_link(app: &tauri::AppHandle, urls: Vec<tauri::Url>) {
+    let Some(url) = urls
+        .into_iter()
+        .filter(|url| url.scheme() == "kent")
+        .map(|url| url.to_string())
+        .last()
+    else {
+        return;
+    };
+    if let Err(error) = activate_from_os(app, Some(url)) {
+        eprintln!("Open Session link from macOS failed: {error}");
+    }
+}
+
 enum Request {
     Navigation(Destination),
     Notification(AttentionNotificationActivation),
+}
+
+fn os_session_link_destination(url: String) -> Destination {
+    Destination::SessionLink { url }
 }
 
 fn open(app: &tauri::AppHandle, request: Option<Request>) -> Result<(), String> {

@@ -177,7 +177,7 @@
 - Kent must assign each new Session a Session Short ID from one increasing sequence across Projects within its persistence root.
 - Assigned Session Short IDs must be unchanged across restarts. Kent must never reassign them after Session deletion.
 - Kent must leave existing Sessions without a Session Short ID unnumbered, including when they are resumed or displayed.
-- Every CLI command that accepts a Session selector must accept its full UUID or assigned Session Short ID.
+- Every CLI command that accepts a Session selector must accept its full UUID, assigned Session Short ID, or [Session link](desktop-chat.md#session-links). A Session link must behave the same as its UUID, including when passed to `kent --session`.
 - Numeric selectors must represent positive decimal numbers. Leading zeros must be accepted and normalized to the unpadded number. Signs, zero, negative numbers, whitespace, and out-of-range values must be rejected.
 - Ordinary CLI output must use the assigned Session Short ID wherever Kent presents a Session selector. For an unnumbered Session, it must use the full UUID. The diagnostic `kent session-id` output must also include the full UUID.
 - Technical JSON output must use full UUID Session identities.
@@ -346,7 +346,7 @@
 - Run stop returns after direct exact-live cancellation. Cancellation closes pending Question and access-request calls through the ordinary interrupted execution outcome. Pending human Steering for the stopped execution is removed when that execution unwinds. The CLI neither waits for that cleanup nor promises restoration.
 - `kent run wait <session-id>` waits for an active Session's final result.
 - `kent run wait …` always selects the Run wait command. A headless prompt beginning with `wait` uses `kent run -- wait …`.
-- Run wait requires a canonical UUIDv4 Session ID or Session Short ID, rejects attempts by a Session to target itself, and fails without final-answer output if no execution is active.
+- Run wait requires a [Session selector](#session-selectors-and-presentation), rejects attempts by a Session to target itself, and fails without final-answer output if no execution is active.
 - Run wait stays blocked while a regular Question or access request is pending.
 - Run wait returns only for a Final answer, no-final result, Execution error, or Interrupted outcome.
 - An explicit stop is an Interrupted outcome.
