@@ -1,11 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import * as Effect from "effect/Effect";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { z } from "zod";
-import type * as Stream from "effect/Stream";
+import * as Stream from "effect/Stream";
 import { nativeObservation, type NativeOverflowReporter } from "./observation";
 
 import { tauriPlatformSupportsNativeNotifications, type NativePlatform } from "./capabilities";
-import { NativeNotificationIDMapper } from "./notificationIds";
 
 const nativeNotificationPermissionSchema = z.enum(["denied", "granted", "prompt", "unsupported"]);
 
@@ -50,13 +50,43 @@ export type NativeNotificationActivation = Readonly<{
   target: NativeNotificationTarget;
 }>;
 
-export type NativeNotificationBridge = Readonly<{
+export type DisplayedChat = Readonly<{ projectID: string; sessionID: string }>;
+
+type NotificationCommands = Readonly<{
   permissionState(): Promise<NativeNotificationPermission>;
   requestPermission(): Promise<NativeNotificationPermission>;
-  notify(message: NativeNotification): Promise<void>;
   activations(reportOverflow: NativeOverflowReporter): Stream.Stream<NativeNotificationActivation, Error>;
-  removeActive(id: string): Promise<void>;
+  notifyManualCompaction(chat: DisplayedChat, copy: Readonly<{ title: string; body: string }>): Promise<void>;
 }>;
+
+export type BrowserNotificationBridge = NotificationCommands &
+  Readonly<{
+    notify(message: NativeNotification): Promise<void>;
+    removeActive(id: string): Promise<void>;
+  }>;
+
+export type AttentionWindowEvent = z.infer<typeof attentionWindowEventSchema>;
+
+export type AttentionToast = NativeNotificationActivation &
+  Readonly<{
+    presentation: string;
+    persistent: boolean;
+    title: string;
+    body: string | null;
+    danger: boolean;
+  }>;
+
+export type TauriAttentionBridge = NotificationCommands &
+  Readonly<{
+    observe(
+      reportOverflow: NativeOverflowReporter,
+      reportCleanupFailure: (cause: unknown) => Promise<void>,
+    ): Stream.Stream<AttentionWindowEvent, Error>;
+    reportPicker(picker: DisplayedChat | null): Promise<void>;
+    closeToast(alert: AttentionToast, clicked: boolean): Promise<void>;
+  }>;
+
+export type NativeNotificationBridge = BrowserNotificationBridge | TauriAttentionBridge;
 
 type WebNotificationInstance = Readonly<{
   close(): void;
@@ -75,120 +105,55 @@ type WebNotificationRuntime = Readonly<{
   focusWindow(): void;
 }>;
 
-type TauriNotificationRequest = Readonly<{
-  backendId: number;
-  id: string;
-  title: string;
-  body?: string;
-  target: NativeNotificationTarget;
-}>;
-
-type TauriNotificationBackend = Readonly<{
-  permissionState(): Promise<NativeNotificationPermission>;
-  requestPermission(): Promise<NativeNotificationPermission>;
-  send(notification: TauriNotificationRequest): Promise<void>;
-  onActivated(handler: (activation: NativeNotificationActivation) => void): Promise<() => void>;
-  removeActive(backendID: number): Promise<void>;
-}>;
-
 const tauriActivationEvent = "app://attention-notification-activated";
-
-export function createUnavailableNativeNotifications(): NativeNotificationBridge {
-  return {
-    async permissionState(): Promise<NativeNotificationPermission> {
-      return "unsupported";
-    },
-    async requestPermission(): Promise<NativeNotificationPermission> {
-      return "unsupported";
-    },
-    async notify(): Promise<void> {
-      throw new Error("Native notifications are unavailable in this shell.");
-    },
-    activations: (reportOverflow) => nativeObservation(async () => () => undefined, reportOverflow),
-    async removeActive(): Promise<void> {
-      return Promise.resolve();
-    },
-  };
-}
-
-export type TauriNativeNotificationOptions = Readonly<{
-  platform: NativePlatform;
-  backend?: TauriNotificationBackend;
-}>;
-
-export function createTauriNativeNotifications(
-  options: TauriNativeNotificationOptions,
-): NativeNotificationBridge {
-  if (!tauriPlatformSupportsNativeNotifications(options.platform)) {
-    return createUnavailableNativeNotifications();
-  }
-  return createTauriDesktopNativeNotifications(options.backend ?? defaultTauriNotificationBackend());
-}
 
 export function createBrowserNativeNotifications(
   runtime: WebNotificationRuntime = globalWebNotificationRuntime(),
-): NativeNotificationBridge {
-  return createWebNativeNotifications(runtime);
-}
-
-export function validateNativeNotification(message: NativeNotification): void {
-  if (message.id.length === 0) {
-    throw new Error("Native notification id must be a non-empty string.");
-  }
-  if (message.title.length === 0) {
-    throw new Error("Native notification title must be a non-empty string.");
-  }
-  if (message.body?.length === 0) {
-    throw new Error("Native notification body must be a non-empty string.");
-  }
-}
-
-function createWebNativeNotifications(runtime: WebNotificationRuntime): NativeNotificationBridge {
+): BrowserNotificationBridge {
   const handlers = new Set<(activation: NativeNotificationActivation) => void>();
   const activeNotifications = new Map<string, WebNotificationInstance>();
-  const mapper = new NativeNotificationIDMapper();
+  async function notify(message: NativeNotification): Promise<void> {
+    validateNativeNotification(message);
+    if (runtime.notification === null) {
+      throw new Error("Native notifications are unavailable in this shell.");
+    }
+    const NotificationConstructor = runtime.notification;
+    const permission = readWebPermission(NotificationConstructor);
+    if (permission !== "granted") {
+      throw new Error(`Native notification permission is ${permission}.`);
+    }
+    const activation: NativeNotificationActivation = {
+      id: message.id,
+      target: message.target,
+    };
+    activeNotifications.get(message.id)?.close();
+    const notification = new NotificationConstructor(message.title, {
+      ...(message.body === undefined ? {} : { body: message.body }),
+      data: activation,
+      requireInteraction: true,
+      tag: message.id,
+    });
+    activeNotifications.set(message.id, notification);
+    notification.onclick = () => {
+      runtime.focusWindow();
+      activeNotifications.get(message.id)?.close();
+      activeNotifications.delete(message.id);
+      handlers.forEach((handler) => {
+        handler(activation);
+      });
+    };
+  }
   return {
     async permissionState(): Promise<NativeNotificationPermission> {
       return readWebPermission(runtime.notification);
     },
     async requestPermission(): Promise<NativeNotificationPermission> {
-      if (runtime.notification === null) {
-        return "unsupported";
-      }
+      if (runtime.notification === null) return "unsupported";
       return webPermission(await runtime.notification.requestPermission());
     },
-    async notify(message: NativeNotification): Promise<void> {
-      validateNativeNotification(message);
-      if (runtime.notification === null) {
-        throw new Error("Native notifications are unavailable in this shell.");
-      }
-      const NotificationConstructor = runtime.notification;
-      const permission = readWebPermission(NotificationConstructor);
-      if (permission !== "granted") {
-        throw new Error(`Native notification permission is ${permission}.`);
-      }
-      const activation: NativeNotificationActivation = {
-        id: message.id,
-        target: message.target,
-      };
-      activeNotifications.get(message.id)?.close();
-      mapper.resolveBackendID(message.id);
-      const notification = new NotificationConstructor(message.title, {
-        ...(message.body === undefined ? {} : { body: message.body }),
-        data: activation,
-        requireInteraction: true,
-        tag: message.id,
-      });
-      activeNotifications.set(message.id, notification);
-      notification.onclick = () => {
-        runtime.focusWindow();
-        activeNotifications.get(message.id)?.close();
-        activeNotifications.delete(message.id);
-        handlers.forEach((handler) => {
-          handler(activation);
-        });
-      };
-    },
+    notify,
+    notifyManualCompaction: async (chat, copy) =>
+      notify({ id: `compaction:${chat.sessionID}`, ...copy, target: { kind: "session_prompt", ...chat } }),
     activations: (reportOverflow) =>
       nativeObservation(async (handler) => {
         handlers.add(handler);
@@ -203,65 +168,100 @@ function createWebNativeNotifications(runtime: WebNotificationRuntime): NativeNo
   };
 }
 
-function createTauriDesktopNativeNotifications(backend: TauriNotificationBackend): NativeNotificationBridge {
-  const mapper = new NativeNotificationIDMapper();
-  return {
-    async permissionState(): Promise<NativeNotificationPermission> {
-      return backend.permissionState();
-    },
-    async requestPermission(): Promise<NativeNotificationPermission> {
-      return backend.requestPermission();
-    },
-    async notify(message: NativeNotification): Promise<void> {
-      validateNativeNotification(message);
-      const permission = await backend.permissionState();
-      if (permission !== "granted") {
-        throw new Error(`Native notification permission is ${permission}.`);
-      }
-      await backend.send({
-        backendId: mapper.resolveBackendID(message.id),
-        ...(message.body === undefined ? {} : { body: message.body }),
-        id: message.id,
-        target: message.target,
-        title: message.title,
-      });
-    },
-    activations: (reportOverflow) => nativeObservation(backend.onActivated, reportOverflow),
-    async removeActive(id: string): Promise<void> {
-      await backend.removeActive(mapper.resolveBackendID(id));
-    },
-  };
+export function validateNativeNotification(message: NativeNotification): void {
+  if (message.id.length === 0) {
+    throw new Error("Native notification id must be a non-empty string.");
+  }
+  if (message.title.length === 0) {
+    throw new Error("Native notification title must be a non-empty string.");
+  }
+  if (message.body?.length === 0) {
+    throw new Error("Native notification body must be a non-empty string.");
+  }
 }
 
-function defaultTauriNotificationBackend(): TauriNotificationBackend {
+export function createTauriNativeNotifications({
+  platform,
+}: Readonly<{ platform: NativePlatform }>): TauriAttentionBridge {
+  const supported = tauriPlatformSupportsNativeNotifications(platform);
+  let picker: DisplayedChat | null = null;
+  let receiver: string | undefined;
   return {
     async permissionState(): Promise<NativeNotificationPermission> {
+      if (!supported) return "unsupported";
       return nativeNotificationPermissionSchema.parse(
         await invoke("attention_notification_permission_state"),
       );
     },
-    async onActivated(handler: (activation: NativeNotificationActivation) => void): Promise<() => void> {
-      const unlisten = await listen<unknown>(tauriActivationEvent, (event) => {
-        handler(nativeNotificationActivation(event.payload));
-      });
-      try {
-        await invoke("main_window_ready", { channel: "notification" });
-        return unlisten;
-      } catch (error) {
-        unlisten();
-        throw error;
-      }
-    },
-    async removeActive(backendID: number): Promise<void> {
-      await invoke("remove_attention_notification", { backendId: backendID });
-    },
     async requestPermission(): Promise<NativeNotificationPermission> {
+      if (!supported) return "unsupported";
       return nativeNotificationPermissionSchema.parse(
         await invoke("request_attention_notification_permission"),
       );
     },
-    async send(notification: TauriNotificationRequest): Promise<void> {
-      await invoke("send_attention_notification", { notification });
+    async notifyManualCompaction(chat, copy): Promise<void> {
+      await invoke("notify_manual_compaction", { chat, ...copy });
+    },
+    activations: (reportOverflow) =>
+      nativeObservation(async (handler) => {
+        const unlisten = await getCurrentWebviewWindow().listen<unknown>(tauriActivationEvent, (event) => {
+          handler(nativeNotificationActivationSchema.parse(event.payload));
+        });
+        try {
+          await invoke("main_window_ready", { channel: "notification" });
+          return unlisten;
+        } catch (error) {
+          unlisten();
+          throw error;
+        }
+      }, reportOverflow),
+    observe: (reportOverflow, reportCleanupFailure) =>
+      nativeObservation<unknown>(async (emit) => {
+        const key = crypto.randomUUID();
+        const unlisten = await getCurrentWebviewWindow().listen<unknown>(key, ({ payload }) => {
+          emit(payload);
+        });
+        const initialPicker = picker;
+        const unregister = async () => {
+          if (receiver === key) receiver = undefined;
+          const results = await Promise.allSettled([
+            invoke("unregister_attention_receiver", { key }),
+            Promise.resolve().then(unlisten),
+          ]);
+          for (const result of results) {
+            if (result.status === "rejected") await reportCleanupFailure(result.reason);
+          }
+        };
+        try {
+          await invoke("register_attention_receiver", { key, picker: initialPicker });
+          receiver = key;
+          if (picker !== initialPicker) await invoke("attention_picker_display", { key, picker });
+          return unregister;
+        } catch (error) {
+          await unregister();
+          throw error;
+        }
+      }, reportOverflow).pipe(
+        Stream.mapEffect((payload) =>
+          Effect.try({
+            try: () => attentionWindowEventSchema.parse(payload),
+            catch: () => new Error("Invalid attention window event"),
+          }),
+        ),
+      ),
+    async reportPicker(displayed): Promise<void> {
+      picker = displayed;
+      if (receiver !== undefined) await invoke("attention_picker_display", { key: receiver, picker });
+    },
+    async closeToast({ id, target, persistent, presentation }, clicked): Promise<void> {
+      if (receiver === undefined) return;
+      await invoke("attention_toast_closed", {
+        key: receiver,
+        activation: { id, target },
+        persistent,
+        presentation,
+        clicked,
+      });
     },
   };
 }
@@ -296,13 +296,41 @@ const nativeNotificationActivationSchema = z.object({
   ]),
 });
 
-function nativeNotificationActivation(value: unknown): NativeNotificationActivation {
-  const parsed = nativeNotificationActivationSchema.safeParse(value);
-  if (!parsed.success) {
-    throw new Error(`Native notification activation payload is invalid: ${parsed.error.message}`);
-  }
-  return parsed.data;
-}
+const attentionToastSchema = nativeNotificationActivationSchema.extend({
+  presentation: nonEmptyID,
+  persistent: z.boolean(),
+  title: z.string().min(1),
+  body: z.string().min(1).nullable(),
+  danger: z.boolean(),
+});
+
+const attentionFailureSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("completion"),
+    code: z.int(),
+    message: nonEmptyID,
+    transcriptCloseReason: z.int().nullable(),
+  }),
+  z.object({
+    kind: z.enum([
+      "start",
+      "handshake",
+      "transport",
+      "closed",
+      "setup_timeout",
+      "identity_mismatch",
+      "socket",
+      "invalid_frame",
+    ]),
+  }),
+]);
+
+const attentionWindowEventSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("display"), alert: attentionToastSchema }),
+  z.object({ kind: z.literal("dismiss"), presentation: nonEmptyID }),
+  z.object({ kind: z.literal("failed"), failure: attentionFailureSchema }),
+  z.object({ kind: z.literal("invalidate") }),
+]);
 
 function readWebPermission(notification: WebNotificationConstructor | null): NativeNotificationPermission {
   if (notification === null) {

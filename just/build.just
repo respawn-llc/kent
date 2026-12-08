@@ -72,6 +72,11 @@ _desktop-web:
     @bash scripts/quiet-on-success.sh --success done just build _desktop-web-implementation
 
 [private]
+_desktop-native-hook:
+    just _gen-descriptor
+    just build _desktop-web
+
+[private]
 _desktop-web-implementation:
     just _gen-typescript
     just build _desktop-compiler

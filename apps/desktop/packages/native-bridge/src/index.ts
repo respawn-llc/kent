@@ -41,6 +41,7 @@ import {
 import {
   createBrowserNativeNotifications,
   createTauriNativeNotifications,
+  type BrowserNotificationBridge,
   type NativeNotificationBridge,
 } from "./notifications";
 import { createBrowserWindowFocusControls, createTauriWindowFocusControls } from "./windowFocus";
@@ -71,9 +72,7 @@ export {
   type NativeCapabilityState,
   type NativePlatform,
 } from "./capabilities";
-export { NativeNotificationIDMapper, type NativeNotificationBackendID } from "./notificationIds";
 export {
-  createUnavailableNativeNotifications,
   createBrowserNativeNotifications,
   createTauriNativeNotifications,
   validateNativeNotification,
@@ -85,7 +84,9 @@ export {
   type NativeNotificationTarget,
   type NativeNotificationTaskDetailTarget,
   type NativeNotificationBridge,
-  type TauriNativeNotificationOptions,
+  type BrowserNotificationBridge,
+  type TauriAttentionBridge,
+  type DisplayedChat,
 } from "./notifications";
 export {
   createBrowserWindowFocusControls,
@@ -184,7 +185,9 @@ export type BrowserNativeBridgeOptions = Readonly<{
   serverEndpoint?: string | undefined;
 }>;
 
-export function createBrowserNativeBridge(options: BrowserNativeBridgeOptions = {}): NativeBridge {
+export function createBrowserNativeBridge(
+  options: BrowserNativeBridgeOptions = {},
+): NativeBridge & Readonly<{ notifications: BrowserNotificationBridge }> {
   const capabilities = createBrowserCapabilities(options.platform ?? "browser");
   const browserWindowFocus = createBrowserWindowFocusControls();
   return {

@@ -34,10 +34,8 @@ async function notifyCompletion(services: AppServices, target: ChatSessionTarget
   const { window, notifications } = services.nativeBridge;
   if (await window.isFocused()) return;
   if ((await notifications.permissionState()) !== "granted") return;
-  await notifications.notify({
-    id: `compaction:${target.sessionID}`,
+  await notifications.notifyManualCompaction(target, {
     title: appI18n.t("chatComposer.context.completedTitle"),
     body: appI18n.t("chatComposer.context.completedBody"),
-    target: { kind: "session_prompt", projectID: target.projectID, sessionID: target.sessionID },
   });
 }
