@@ -177,6 +177,9 @@ func connectionSettingsTable(connection ProviderConnection) map[string]any {
 	if connection.SpeechToTextModel != nil {
 		table["speech_to_text_model"] = *connection.SpeechToTextModel
 	}
+	if connection.OMLXStrictOverflow {
+		table["omlx_strict_overflow"] = true
+	}
 	if connection.Capabilities != (ProviderCapabilitiesOverride{}) {
 		table["provider_capabilities"] = connection.Capabilities
 	}

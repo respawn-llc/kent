@@ -110,6 +110,7 @@ type ProviderConnection struct {
 	Endpoint            *string
 	EnvironmentVariable *string
 	SpeechToTextModel   *string
+	OMLXStrictOverflow  bool
 	Capabilities        ProviderCapabilitiesOverride
 }
 
@@ -163,6 +164,9 @@ func (s Settings) ConnectionDefinition(id ConnectionID) (ProviderConnection, err
 }
 
 func (c ProviderConnection) Validate() error {
+	if c.OMLXStrictOverflow && c.Protocol != ConnectionSystemOne {
+		return fmt.Errorf("omlx_strict_overflow requires the %s protocol", ConnectionSystemOne)
+	}
 	if c.SpeechToTextModel != nil && strings.TrimSpace(*c.SpeechToTextModel) == "" {
 		return fmt.Errorf("speech_to_text_model cannot be blank; omit it for the built-in model")
 	}
@@ -318,7 +322,7 @@ func (connectionsSetting) applyDefault(state *settingsState) {
 
 func (connectionsSetting) registerFileKeys(tree *fileKeyTree) {
 	template := newFileKeyTree()
-	for _, key := range []string{"protocol", "endpoint", "environment_variable", "speech_to_text_model"} {
+	for _, key := range []string{"protocol", "endpoint", "environment_variable", "speech_to_text_model", "omlx_strict_overflow"} {
 		template.allowPath([]string{key})
 	}
 	for _, key := range providerCapabilityKeys {
@@ -346,6 +350,10 @@ func (connectionsSetting) applyFile(raw settingsFile, file SourceFile, state *se
 			return err
 		}
 		connection := ProviderConnection{Protocol: ConnectionProtocol(protocol)}
+		connection.OMLXStrictOverflow, _, err = lookupFileBool(definition, []string{"omlx_strict_overflow"})
+		if err != nil {
+			return fmt.Errorf("connections.%s: %w", name, err)
+		}
 		for _, field := range []struct {
 			key string
 			to  **string

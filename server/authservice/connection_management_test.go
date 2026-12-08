@@ -18,12 +18,61 @@ import (
 	"core/server/authmanager"
 	metadatamigrations "core/server/metadata/migrations"
 	"core/shared/config"
+	"core/shared/protoapi"
 	authpb "core/shared/protoapi/gen/kent/api/auth"
 	"core/shared/serverapi"
 	"core/shared/textutil"
 
 	"google.golang.org/protobuf/types/known/emptypb"
 )
+
+func TestConfigureConnectionOMLXStrictOverflow(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "config.toml"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	service := NewBootstrapService(t.Context(), NewConnectionResolver(root, nil, nil, config.Loaders{}), auth.OpenAIOAuthOptions{})
+	endpoint, environment := "http://localhost:1234/v1", "OLD_KEY"
+	configure := func(id string, protocol authpb.ConnectionProtocol, enabled bool) error {
+		req := &authpb.ConfigureConnectionRequest{Change: &authpb.ConfigureConnectionRequest_Add{Add: &authpb.ConnectionDefinition{
+			Id: id, Protocol: protocol, Endpoint: &endpoint, EnvironmentVariable: &environment, OmlxStrictOverflow: enabled,
+		}}}
+		if err := protoapi.Validate(req); err != nil {
+			return err
+		}
+		_, err := service.ConfigureConnection(t.Context(), req)
+		return err
+	}
+	systemOne := authpb.ConnectionProtocol_CONNECTION_PROTOCOL_SYSTEM_ONE
+	if err := configure("strict", systemOne, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := configure("plain", systemOne, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := configure("invalid", authpb.ConnectionProtocol_CONNECTION_PROTOCOL_RESPONSES, true); err == nil {
+		t.Fatal("Responses Connection accepted strict overflow")
+	}
+	if _, err := service.ConfigureConnection(t.Context(), &authpb.ConfigureConnectionRequest{
+		Change: &authpb.ConfigureConnectionRequest_Reference{Reference: &authpb.ConnectionReferenceEdit{
+			ConnectionId: "strict", EnvironmentVariable: "NEW_KEY",
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := service.GetConnections(t.Context(), &authpb.GetConnectionsRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.Connections) != 2 {
+		t.Fatalf("catalog = %+v", catalog.Connections)
+	}
+	plain, strict := catalog.Connections[0], catalog.Connections[1]
+	if plain.Id != "plain" || plain.OmlxStrictOverflow ||
+		strict.Id != "strict" || !strict.OmlxStrictOverflow || strict.GetEnvironmentVariable() != "NEW_KEY" {
+		t.Fatalf("catalog after reference edit = %+v", catalog.Connections)
+	}
+}
 
 func TestConnectionCatalogPreservesConfiguredSetsAndDefaultEdit(t *testing.T) {
 	root, workspace := t.TempDir(), t.TempDir()

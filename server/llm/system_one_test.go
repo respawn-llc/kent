@@ -154,7 +154,7 @@ func TestSystemOneReturnsNamedZero(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
-		if r.Method != "POST" || r.URL.Path != "/v1/systemone" || r.Header.Get("Authorization") != "Bearer fixture" || body.Truncate == nil || *body.Truncate || body.Model != "alias" || body.Questions["a"].Type != "noul" {
+		if r.Method != "POST" || r.URL.Path != "/v1/systemone" || r.Header.Get("Authorization") != "Bearer fixture" || body.Truncate != nil || body.Model != "alias" || body.Questions["a"].Type != "noul" {
 			t.Error("unexpected System One dispatch")
 		}
 		_, _ = w.Write([]byte(`{"model":"served","usage":{"input_tokens":7,"output_tokens":0},"answers":{"a":{"type":"noul","noul":0}}}`))
@@ -172,11 +172,15 @@ func TestSystemOneReturnsNamedZero(t *testing.T) {
 
 func TestSystemOneReportsTypedOverflow(t *testing.T) {
 	for _, status := range []int{http.StatusBadRequest, http.StatusRequestEntityTooLarge} {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body struct{ Truncate *bool }
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Truncate == nil || *body.Truncate {
+				t.Error("expected explicit strict overflow request")
+			}
 			w.WriteHeader(status)
 			_, _ = w.Write([]byte(`{"detail":{"code":"max_tokens_exceeded"}}`))
 		}))
-		_, err := RequestDecision(t.Context(), config.ProviderConnection{Protocol: config.ConnectionSystemOne, Endpoint: &server.URL}, "model", nil, time.Second, DecisionBatch{State: []DecisionCandidate{{"a", "example"}}, Questions: map[string]string{"a": "keep?"}}, nil, nil)
+		_, err := RequestDecision(t.Context(), config.ProviderConnection{Protocol: config.ConnectionSystemOne, Endpoint: &server.URL, OMLXStrictOverflow: true}, "model", nil, time.Second, DecisionBatch{State: []DecisionCandidate{{"a", "example"}}, Questions: map[string]string{"a": "keep?"}}, nil, nil)
 		server.Close()
 		if !IsContextLengthOverflowError(err) {
 			t.Fatalf("status=%d err=%v", status, err)

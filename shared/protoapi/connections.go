@@ -51,7 +51,11 @@ func ConnectionToProto(id config.ConnectionID, definition config.ProviderConnect
 			break
 		}
 	}
-	result := &authpb.ConnectionDefinition{Id: string(id), Protocol: protocol, Endpoint: definition.Endpoint, EnvironmentVariable: definition.EnvironmentVariable, SpeechToTextModel: definition.SpeechToTextModel}
+	result := &authpb.ConnectionDefinition{
+		Id: string(id), Protocol: protocol, Endpoint: definition.Endpoint,
+		EnvironmentVariable: definition.EnvironmentVariable, SpeechToTextModel: definition.SpeechToTextModel,
+		OmlxStrictOverflow: definition.OMLXStrictOverflow,
+	}
 	if definition.Capabilities != (config.ProviderCapabilitiesOverride{}) {
 		result.Capabilities = providerCapabilitiesToProto(definition.Capabilities)
 	}
@@ -60,8 +64,11 @@ func ConnectionToProto(id config.ConnectionID, definition config.ProviderConnect
 
 func ConnectionFromProto(value *authpb.ConnectionDefinition) (config.ConnectionID, config.ProviderConnection, error) {
 	id := config.ConnectionID(value.Id)
-	definition := config.ProviderConnection{Endpoint: value.Endpoint, EnvironmentVariable: value.EnvironmentVariable, SpeechToTextModel: value.SpeechToTextModel}
-	definition.Protocol = connectionProtocolValues[value.Protocol]
+	definition := config.ProviderConnection{
+		Protocol: connectionProtocolValues[value.Protocol], Endpoint: value.Endpoint,
+		EnvironmentVariable: value.EnvironmentVariable, SpeechToTextModel: value.SpeechToTextModel,
+		OMLXStrictOverflow: value.OmlxStrictOverflow,
+	}
 	if definition.Protocol == config.ConnectionResponses {
 		if err := config.ValidateResponsesEndpoint(*definition.Endpoint); err != nil {
 			return "", config.ProviderConnection{}, err

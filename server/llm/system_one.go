@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"core/shared/config"
+	"core/shared/textutil"
 )
 
 var ErrDecisionTransport = errors.New("System One transport failed")
@@ -83,12 +84,16 @@ func RequestDecision(ctx context.Context, definition config.ProviderConnection, 
 	for name, question := range batch.Questions {
 		questions[name] = noulQuestion{Type: "noul", Instructions: question}
 	}
+	var truncate *bool
+	if definition.OMLXStrictOverflow {
+		truncate = textutil.Value(false)
+	}
 	body, err := json.Marshal(struct {
 		Model     string                  `json:"model"`
 		State     []DecisionCandidate     `json:"state"`
 		Questions map[string]noulQuestion `json:"questions"`
-		Truncate  bool                    `json:"truncate"`
-	}{model, batch.State, questions, false})
+		Truncate  *bool                   `json:"truncate,omitempty"`
+	}{model, batch.State, questions, truncate})
 	if err != nil {
 		return DecisionResult{}, err
 	}
