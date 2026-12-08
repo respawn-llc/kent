@@ -484,7 +484,7 @@ func TestRuntimeInterruptNotAcceptedClearsPendingAttempt(t *testing.T) {
 	if updated.hasPendingInterrupt() {
 		t.Fatal("not-accepted interrupt remained pending")
 	}
-	if !updated.runtimeMainViewBusy {
+	if updated.runtimeMainViewInFlight == nil {
 		t.Fatal("failed interrupt did not request authoritative state")
 	}
 	if len(updated.injectedQueue) != 1 || updated.injectedQueue[0] != pending {
@@ -502,7 +502,7 @@ func TestRuntimeInterruptNotAcceptedClearsPendingAttempt(t *testing.T) {
 			},
 		},
 	})
-	if updated.isBusy() || updated.runtimeMainViewBusy {
+	if updated.isBusy() || updated.runtimeMainViewInFlight != nil {
 		t.Fatal("authoritative idle refresh left the TUI busy")
 	}
 }

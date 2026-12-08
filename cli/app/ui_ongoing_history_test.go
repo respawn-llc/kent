@@ -87,7 +87,7 @@ func TestOngoingOpeningShowsStoredHistoryBeforeTranscriptStreamArrives(t *testin
 	), 80, 24)
 	model.ongoingTranscript = newNoopOngoingTranscriptController(surface, model.ongoingFrameInput)
 
-	events := startSessionTranscriptEvents(t.Context(), detailTestSessionID,
+	events := startTestSessionTranscriptEvents(t.Context(), detailTestSessionID,
 		sessionViews.GetSessionTranscriptPage,
 		func(ctx context.Context, _ *transcriptpb.SubscribeRequest) (serverapi.TranscriptSubscription, error) {
 			<-ctx.Done()
