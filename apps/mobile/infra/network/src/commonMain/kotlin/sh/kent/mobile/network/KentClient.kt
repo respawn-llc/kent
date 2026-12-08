@@ -7,7 +7,6 @@ import io.ktor.client.HttpClient
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.client.plugins.websocket.webSocket
 import io.ktor.client.request.url
-import io.ktor.http.Url
 import io.ktor.http.encodedPath
 import io.ktor.websocket.Frame
 import io.ktor.websocket.readBytes
@@ -19,6 +18,7 @@ import pro.respawn.apiresult.ApiResult
 import pro.respawn.apiresult.flatMap
 import pro.respawn.apiresult.mapError
 import sh.kent.mobile.domain.ConnectionFailure
+import sh.kent.mobile.domain.Endpoint
 import sh.kent.mobile.domain.PeerIdentity
 import sh.kent.mobile.network.resources.Res
 import kotlin.uuid.Uuid
@@ -31,26 +31,27 @@ class KentClient {
         install(WebSockets)
     }
 
-    suspend fun connect(url: Url): ApiResult<PeerIdentity> {
+    suspend fun connect(endpoint: Endpoint): ApiResult<PeerIdentity> {
         val version = protocolVersion()
         val correlation = Uuid.random().toString()
         val call = HandshakeBinding.encodeCall(correlation, version)
         return ApiResult {
-            var outcome: ApiResult<PeerIdentity>? = null
+            var reply: Frame? = null
             client.webSocket(request = {
-                url(url)
+                url(endpoint.url)
                 url { encodedPath = HandshakeBinding.Path }
             }) {
                 send(Frame.Binary(true, call))
-                val frame = incoming.receive()
-                outcome = if (frame is Frame.Binary) {
-                    HandshakeBinding.decodeResult(frame.readBytes(), correlation, version)
-                } else {
-                    ApiResult.Error(ConnectionFailure.InvalidResponse())
-                }
+                reply = incoming.receive()
             }
-            checkNotNull(outcome)
-        }.mapError { ConnectionFailure.Unreachable(it) }.flatMap { it }
+            checkNotNull(reply) { "WebSocket session completed without a handshake frame" }
+        }.mapError { ConnectionFailure.Unreachable(it) }.flatMap { frame ->
+            if (frame is Frame.Binary) {
+                HandshakeBinding.decodeResult(frame.readBytes(), correlation, version)
+            } else {
+                ApiResult.Error(ConnectionFailure.InvalidResponse())
+            }
+        }
     }
 }
 

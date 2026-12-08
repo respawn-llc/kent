@@ -6,7 +6,6 @@ import dev.zacsweers.metro.AssistedFactory
 import dev.zacsweers.metro.AssistedInject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-import pro.respawn.apiresult.ApiResult
 import pro.respawn.apiresult.fold
 import pro.respawn.flowmvi.api.Container
 import pro.respawn.flowmvi.api.MVIIntent
@@ -54,16 +53,18 @@ sealed interface SettingsState : MVIState {
         SettingsState {
         val connecting: Boolean get() = connection == ConnectionStatus.Connecting
     }
-    data class Error(val form: Content, val cause: Throwable) : SettingsState
+    data class Error(val address: AddressEditor) : SettingsState
 }
 
 sealed interface SettingsIntent : MVIIntent {
-    data object Retry : SettingsIntent
-    data class Theme(val value: Brightness) : SettingsIntent
-    data class Clock(val value: ClockFormat) : SettingsIntent
-    data class DeviceColors(val enabled: Boolean) : SettingsIntent
-    data class Edit(val draft: AddressDraft?) : SettingsIntent
-    data object Connect : SettingsIntent
+    data class ThemeSelected(val value: Brightness) : SettingsIntent
+    data class ClockFormatSelected(val value: ClockFormat) : SettingsIntent
+    data class DeviceColorsChanged(val enabled: Boolean) : SettingsIntent
+    sealed interface AddressEdited : SettingsIntent {
+        data class Admitted(val draft: AddressDraft) : AddressEdited
+        data object Rejected : AddressEdited
+    }
+    data object ConnectClicked : SettingsIntent
 }
 
 @AssistedInject
@@ -82,68 +83,43 @@ class SettingsContainer(
     override val store = store<SettingsState, SettingsIntent, Nothing>(SettingsState.Content(), scope) {
         val settingsSaver = MapSaver<SettingsState, SettingsCheckpoint>(
             delegate = saver,
-            from = { checkpoint -> checkpoint.restore().also { saver.save(it.addressEditor.checkpoint()) } },
+            from = SettingsCheckpoint::restore,
             to = { it?.addressEditor?.checkpoint() },
         )
-        with(configuration) { invoke("Settings", saver = settingsSaver) }
-        configure { parallelIntents = false }
+        with(configuration) { invoke(name = "Settings", saver = settingsSaver) }
         recover {
-            if (it is SettingsStorageFailure) Logger.e(it) { "Could not save UI settings" }
-            updateState {
-                when (this) {
-                    is SettingsState.Content -> SettingsState.Error(this, it)
-                    is SettingsState.Error -> copy(cause = it)
-                }
-            }
+            if (it !is SettingsStorageFailure && config.debuggable) return@recover it
+            Logger.e(it) { "Settings action failed" }
+            updateState { SettingsState.Error(addressEditor) }
             null
         }
         reduce { intent ->
             when (intent) {
-                SettingsIntent.Retry -> updateState { if (this is SettingsState.Error) form else this }
-                is SettingsIntent.Theme -> preferences.update { it.copy(brightness = intent.value) }
-                is SettingsIntent.Clock -> preferences.update { it.copy(clock = intent.value) }
-                is SettingsIntent.DeviceColors -> preferences.update { it.copy(deviceColors = intent.enabled) }
-                is SettingsIntent.Edit -> updateState<SettingsState.Content, _> {
+                is SettingsIntent.ThemeSelected -> preferences.update { it.copy(brightness = intent.value) }
+                is SettingsIntent.ClockFormatSelected -> preferences.update { it.copy(clock = intent.value) }
+                is SettingsIntent.DeviceColorsChanged -> preferences.update { it.copy(deviceColors = intent.enabled) }
+                is SettingsIntent.AddressEdited -> updateState<SettingsState.Content, _> {
                     if (connecting) return@updateState this
-                    val edited = intent.draft?.let { AddressEditor.Accepted(it) } ?: AddressEditor.Rejected(address.draft)
-                    saver.save(edited.checkpoint())
+                    val edited = when (intent) {
+                        is SettingsIntent.AddressEdited.Admitted -> AddressEditor.Accepted(intent.draft)
+                        SettingsIntent.AddressEdited.Rejected -> AddressEditor.Rejected(address.draft)
+                    }
                     copy(address = edited, connection = ConnectionStatus.Idle)
                 }
-                SettingsIntent.Connect -> withState<SettingsState.Content, _> {
+                SettingsIntent.ConnectClicked -> withState<SettingsState.Content, _> {
                     if (connecting || address !is AddressEditor.Accepted) return@withState
                     val validated = address.validate()
-                    val url = validated.draft?.url
+                    val endpoint = validated.draft?.endpoint
                     updateState<SettingsState.Content, _> {
-                        saver.save(validated.checkpoint())
-                        copy(address = validated, connection = if (url == null) ConnectionStatus.Idle else ConnectionStatus.Connecting)
+                        copy(address = validated, connection = if (endpoint == null) ConnectionStatus.Idle else ConnectionStatus.Connecting)
                     }
-                    if (url == null) return@withState
+                    if (endpoint == null) return@withState
                     launch {
-                        val finished = ApiResult {
-                            repository.connect(url).fold(
-                                onSuccess = { ConnectionStatus.Connected(it.version) },
-                                onError = { cause ->
-                                    if (cause is ConnectionFailure) cause.status() else throw cause
-                                },
-                            )
-                        }
-                        updateState {
-                            finished.fold(
-                                onSuccess = {
-                                    when (this) {
-                                        is SettingsState.Content -> copy(connection = it)
-                                        is SettingsState.Error -> copy(form = form.copy(connection = it))
-                                    }
-                                },
-                                onError = {
-                                    val form = when (this) {
-                                        is SettingsState.Content -> this
-                                        is SettingsState.Error -> form
-                                    }
-                                    SettingsState.Error(form.copy(connection = ConnectionStatus.Idle), it)
-                                },
-                            )
-                        }
+                        val finished = repository.connect(endpoint).fold(
+                            onSuccess = { ConnectionStatus.Connected(it.version) },
+                            onError = { cause -> if (cause is ConnectionFailure) cause.status() else throw cause },
+                        )
+                        updateState<SettingsState.Content, _> { copy(connection = finished) }
                     }
                 }
             }

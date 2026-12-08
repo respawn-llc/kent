@@ -24,7 +24,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.unit.dp
 
 @Composable
-fun KentField(
+fun FormField(
     label: String,
     value: String,
     enabled: Boolean,

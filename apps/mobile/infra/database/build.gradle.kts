@@ -1,5 +1,6 @@
 plugins {
     id("mobile.sqldelight")
+    alias(libs.plugins.metro)
 }
 
 sqldelight {

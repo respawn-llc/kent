@@ -6,6 +6,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.unit.Dp
 import com.arkivanov.decompose.extensions.compose.subscribeAsState
 import com.arkivanov.decompose.router.slot.SlotNavigation
@@ -22,9 +23,12 @@ sealed interface ModalContent {
 }
 
 class ModalNavigator<R : Any>(parent: NavigationComponent, serializer: KSerializer<R>, create: (R, NavigationComponent) -> ModalContent) {
+    private data class Entry(val component: NavigationComponent, val content: ModalContent)
+
     private val navigation = SlotNavigation<R>()
     private val slot = parent.childSlot(navigation, serializer, key = "modal") { route, child ->
-        create(route, NavigationComponent(child))
+        val component = NavigationComponent(child)
+        Entry(component, create(route, component))
     }
 
     fun show(route: R) = navigation.activate(route)
@@ -34,14 +38,17 @@ class ModalNavigator<R : Any>(parent: NavigationComponent, serializer: KSerializ
     @Composable
     fun Host(paneWidth: Dp) {
         val state by slot.subscribeAsState()
-        when (val child = state.child?.instance) {
-            is ModalContent.Dialog -> BasicAlertDialog(onDismissRequest = ::dismiss) {
-                Surface { child.Content() }
+        val entry = state.child?.instance ?: return
+        key(entry) {
+            val content: @Composable () -> Unit = { entry.component.Content { entry.content.Content() } }
+            when (entry.content) {
+                is ModalContent.Dialog -> BasicAlertDialog(onDismissRequest = ::dismiss) {
+                    Surface { content() }
+                }
+                is ModalContent.Sheet -> ModalBottomSheet(onDismissRequest = ::dismiss, sheetMaxWidth = paneWidth) {
+                    content()
+                }
             }
-            is ModalContent.Sheet -> ModalBottomSheet(onDismissRequest = ::dismiss, sheetMaxWidth = paneWidth) {
-                child.Content()
-            }
-            null -> Unit
         }
     }
 }

@@ -15,8 +15,8 @@ sealed interface AddressEditor {
 
     data class Accepted(override val draft: AddressDraft? = null, override val input: Input = empty(draft?.text)) : AddressEditor {
         internal fun validate(): Accepted {
-            val rules = Rule { value -> if (draft?.url == null) sequenceOf(InvalidServerAddress(value)) else emptySequence() }
-            return copy(input = input.value.validate(rules))
+            val rule = Rule { value -> if (draft?.endpoint == null) sequenceOf(InvalidServerAddress(value)) else emptySequence() }
+            return copy(input = input.value.validate(rule))
         }
     }
 
@@ -59,5 +59,5 @@ internal fun AddressEditor.checkpoint(): SettingsCheckpoint {
 internal val SettingsState.addressEditor: AddressEditor
     get() = when (this) {
         is SettingsState.Content -> address
-        is SettingsState.Error -> form.address
+        is SettingsState.Error -> address
     }

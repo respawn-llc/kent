@@ -19,6 +19,10 @@ fun <T : Any> NavigationComponent.checkpointSaver(
     lifecycle.doOnDestroy { stateKeeper.unregister(key) }
     return Saver(
         save = { latest.value = it },
-        restore = { withContext(dispatcher) { stateKeeper.consume(key, serializer) } },
+        restore = {
+            withContext(dispatcher) {
+                stateKeeper.consume(key, serializer)?.also { latest.value = it }
+            }
+        },
     )
 }

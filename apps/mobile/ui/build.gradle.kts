@@ -10,7 +10,8 @@ kotlin {
     }
     sourceSets.commonMain.dependencies {
         api(libs.compose.material3)
-        implementation(libs.compose.resources)
+        api(libs.compose.resources)
+        api(libs.inputforms)
         api(projects.domain)
     }
 }

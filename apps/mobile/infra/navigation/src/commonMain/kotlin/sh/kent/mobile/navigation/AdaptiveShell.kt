@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
 import androidx.compose.material3.adaptive.layout.AnimatedPane
@@ -22,6 +23,7 @@ import androidx.compose.material3.adaptive.layout.calculatePaneScaffoldDirective
 import androidx.compose.material3.adaptive.layout.calculateThreePaneScaffoldValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -38,6 +40,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.window.core.layout.WindowSizeClass
+import com.arkivanov.decompose.Child
 import com.arkivanov.decompose.extensions.compose.stack.Children
 import com.arkivanov.decompose.extensions.compose.stack.animation.fade
 import com.arkivanov.decompose.extensions.compose.stack.animation.stackAnimation
@@ -64,8 +67,8 @@ fun <R : Any, T : Any> AdaptiveShell(
     val wide = window.wide
     val first by navigator.primary.children.subscribeAsState()
     val slot by navigator.secondary.subscribeAsState()
-    val secondary = slot.child?.instance
-    val second = secondary?.children?.subscribeAsState()?.value
+    val secondary = slot.child
+    val second = secondary?.instance?.children?.subscribeAsState()?.value
     val panes = remember(navigator, first, slot, second, wide) { navigator.presentation(wide) }
     val split = panes.side != null
     val goBack = { navigator.goBack(split) }
@@ -100,12 +103,12 @@ fun <R : Any, T : Any> AdaptiveShell(
                 },
                 detailPane = {
                     AnimatedPane {
-                        if (second != null) {
-                            key(secondary) {
-                                val pane = Modifier.fillMaxSize()
-                                AvoidOcclusions(occlusions, if (split) pane.onSizeChanged { detailWidth = it.width } else pane) {
-                                    PageStack(second, back = { back(goBack) }, content = content)
-                                }
+                        DetailPaneContent(secondary, second) { entry, stack ->
+                            val pane = Modifier.fillMaxSize()
+                            AvoidOcclusions(occlusions, if (split) pane.onSizeChanged { detailWidth = it.width } else pane) {
+                                PageStack(stack, back = {
+                                    back { if (navigator.secondary.value.child?.instance === entry.instance) goBack() }
+                                }, content = content)
                             }
                         }
                     }
@@ -179,14 +182,33 @@ private fun ShellBack(handler: BackHandler, enabled: Boolean, onBack: () -> Unit
 }
 
 @Composable
-private fun <R : Any, T : Any> PageStack(stack: ChildStack<R, T>, back: (@Composable () -> Unit)?, content: @Composable (T) -> Unit) = Children(
-    stack = stack,
-    modifier = Modifier.fillMaxSize(),
-    animation = remember { stackAnimation(fade(), disableInputDuringAnimation = true) },
-) { child ->
-    Column(Modifier.fillMaxSize()) {
-        back?.invoke()
-        content(child.instance)
+private fun <R : Any, T : Any> DetailPaneContent(
+    entry: Child.Created<R, PaneStack<R, T>>?,
+    stack: ChildStack<R, T>?,
+    content: @Composable (Child.Created<R, PaneStack<R, T>>, ChildStack<R, T>) -> Unit,
+) {
+    // AnimatedPane releases this render data when its exit composition is disposed.
+    var outgoing by remember { mutableStateOf<Pair<Child.Created<R, PaneStack<R, T>>, ChildStack<R, T>>?>(null) }
+    val active = if (entry != null && stack != null) entry to stack else null
+    if (active != null) SideEffect { outgoing = active }
+    val (renderedEntry, renderedStack) = active ?: outgoing ?: return
+    key(renderedEntry.instance) {
+        content(renderedEntry, renderedStack)
+    }
+}
+
+@Composable
+private fun <R : Any, T : Any> PageStack(stack: ChildStack<R, T>, back: (@Composable () -> Unit)?, content: @Composable (T) -> Unit) {
+    val motion = MaterialTheme.motionScheme
+    Children(
+        stack = stack,
+        modifier = Modifier.fillMaxSize(),
+        animation = remember(motion) { stackAnimation(fade(motion.defaultEffectsSpec()), disableInputDuringAnimation = true) },
+    ) { child ->
+        Column(Modifier.fillMaxSize()) {
+            back?.invoke()
+            content(child.instance)
+        }
     }
 }
 

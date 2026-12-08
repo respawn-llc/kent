@@ -13,4 +13,6 @@ sealed interface UISettingsRead {
     data class Failed(override val effective: UISettings) : UISettingsRead
 }
 
-val LocalUse24HourClock = compositionLocalOf<Boolean> { error("Missing root clock format") }
+data class EffectiveUISettings(val dark: Boolean, val use24Hour: Boolean, val deviceColors: Boolean)
+
+val LocalUISettings = compositionLocalOf<EffectiveUISettings> { error("Missing root UI settings") }

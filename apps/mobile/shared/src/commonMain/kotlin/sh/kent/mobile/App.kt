@@ -23,9 +23,10 @@ import sh.kent.mobile.resources.back
 import sh.kent.mobile.resources.kent
 import sh.kent.mobile.resources.settings
 import sh.kent.mobile.settings.SettingsScreen
+import sh.kent.mobile.ui.EffectiveUISettings
 import sh.kent.mobile.ui.KentTextButton
 import sh.kent.mobile.ui.KentTheme
-import sh.kent.mobile.ui.LocalUse24HourClock
+import sh.kent.mobile.ui.LocalUISettings
 
 @Composable
 fun App(navigation: AppNavigation, facts: WindowFacts) {
@@ -43,8 +44,9 @@ fun App(navigation: AppNavigation, facts: WindowFacts) {
         ClockFormat.Hours12 -> false
         ClockFormat.Hours24 -> true
     }
-    CompositionLocalProvider(LocalUse24HourClock provides use24Hour) {
-        KentTheme(dark = dark, deviceColors = platform.deviceColors?.takeIf { appearance.deviceColors }) {
+    val effective = EffectiveUISettings(dark = dark, use24Hour = use24Hour, deviceColors = appearance.deviceColors && platform.deviceColors != null)
+    CompositionLocalProvider(LocalUISettings provides effective) {
+        KentTheme(dark = effective.dark, deviceColors = platform.deviceColors?.takeIf { effective.deviceColors }) {
             Surface(modifier = Modifier.fillMaxSize()) {
                 AdaptiveShell(
                     navigator = navigator,

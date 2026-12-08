@@ -1,6 +1,5 @@
 package sh.kent.mobile.domain
 
-import io.ktor.http.Url
 import pro.respawn.apiresult.ApiResult
 
 data class PeerIdentity(val serverId: String, val version: String)
@@ -14,5 +13,5 @@ sealed class ConnectionFailure : Exception() {
 }
 
 fun interface ConnectionRepository {
-    suspend fun connect(url: Url): ApiResult<PeerIdentity>
+    suspend fun connect(endpoint: Endpoint): ApiResult<PeerIdentity>
 }

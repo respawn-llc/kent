@@ -54,6 +54,7 @@ flowmvi = { module = "pro.respawn.flowmvi:core", version.ref = "flowmvi" }
 flow-savedstate = { module = "pro.respawn.flowmvi:savedstate", version.ref = "flowmvi" }
 flow-debugger = { module = "pro.respawn.flowmvi:debugger-plugin", version.ref = "flowmvi" }
 flow-essenty = { module = "pro.respawn.flowmvi:essenty-compose", version.ref = "flowmvi" }
+guava = { module = "com.google.guava:guava", version = "33.8.0-android" }
 inputforms = { module = "pro.respawn.kmmutils:inputforms", version.ref = "kmputils" }
 junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher", version.ref = "junit-platform" }
 kermit = { module = "co.touchlab:kermit", version = "2.2.0" }

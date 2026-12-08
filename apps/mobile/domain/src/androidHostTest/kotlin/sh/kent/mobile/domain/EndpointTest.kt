@@ -12,19 +12,20 @@ class EndpointTest :
             val text = "kent.local:$TestPort"
             val draft = requireNotNull(Endpoint.classifyDraft(text))
             draft.text shouldBe text
-            val url = requireNotNull(draft.url)
+            val endpoint: Endpoint = requireNotNull(draft.endpoint)
+            val url = endpoint.url
             url.host shouldBe "kent.local"
             url.port shouldBe TestPort
             url.protocol shouldBe URLProtocol.WSS
         }
 
         "an explicit WebSocket scheme is preserved" {
-            requireNotNull(Endpoint.classifyDraft("ws://kent.local:8080")?.url).protocol shouldBe URLProtocol.WS
-            requireNotNull(Endpoint.classifyDraft("wss://kent.local:$TestPort")?.url).protocol shouldBe URLProtocol.WSS
+            requireNotNull(Endpoint.classifyDraft("ws://kent.local:8080")?.endpoint).url.protocol shouldBe URLProtocol.WS
+            requireNotNull(Endpoint.classifyDraft("wss://kent.local:$TestPort")?.endpoint).url.protocol shouldBe URLProtocol.WSS
 
             listOf("ws://kent.local:80" to URLProtocol.WS, "wss://kent.local:443" to URLProtocol.WSS)
                 .forEach { (text, protocol) ->
-                    val url = requireNotNull(Endpoint.classifyDraft(text)?.url)
+                    val url = requireNotNull(Endpoint.classifyDraft(text)?.endpoint).url
                     url.protocol shouldBe protocol
                     url.specifiedPort shouldBe protocol.defaultPort
                 }
@@ -40,27 +41,28 @@ class EndpointTest :
             listOf("", "wss:/", "wss://", "kent.local:", "wss://[2001:db8:").forEach { text ->
                 val draft = requireNotNull(Endpoint.classifyDraft(text))
                 draft.text shouldBe text
-                draft.url shouldBe null
+                draft.endpoint shouldBe null
             }
         }
 
         "ordinary invalid host and port drafts remain editable without a connection URL" {
             listOf(
-                "bad name", "-invalid.local", "256.0.0.1", "[::::]",
+                "bad name", "-invalid.local", "256.0.0.1", "127.1", "01.2.3.4", "[::::]", "[192.168.1.4]", "[192.168.1.4::]",
                 "localhost:0", "localhost:-1", "localhost:+80", "localhost:8.0",
                 "localhost:65536", "localhost: 80", "localhost:80 ",
             ).forEach { text ->
                 val draft = requireNotNull(Endpoint.classifyDraft(text))
                 draft.text shouldBe text
-                draft.url shouldBe null
+                draft.endpoint shouldBe null
             }
         }
 
         "IP literals resolve to the intended authority" {
-            requireNotNull(Endpoint.classifyDraft("192.168.1.4")?.url).host shouldBe "192.168.1.4"
-            requireNotNull(Endpoint.classifyDraft("::1")?.url).host shouldBe "[::1]"
-            requireNotNull(Endpoint.classifyDraft("2001:db8::7")?.url).host shouldBe "[2001:db8::7]"
-            val ipv6 = requireNotNull(Endpoint.classifyDraft("wss://[::1]:$TestPort")?.url)
+            requireNotNull(Endpoint.classifyDraft("192.168.1.4")?.endpoint).url.host shouldBe "192.168.1.4"
+            requireNotNull(Endpoint.classifyDraft("::1")?.endpoint).url.host shouldBe "[::1]"
+            requireNotNull(Endpoint.classifyDraft("2001:db8::7")?.endpoint).url.host shouldBe "[2001:db8::7]"
+            requireNotNull(Endpoint.classifyDraft("[::ffff:192.168.1.4]")?.endpoint).url.host shouldBe "[::ffff:192.168.1.4]"
+            val ipv6 = requireNotNull(Endpoint.classifyDraft("wss://[::1]:$TestPort")?.endpoint).url
             ipv6.host shouldBe "[::1]"
             ipv6.port shouldBe TestPort
         }

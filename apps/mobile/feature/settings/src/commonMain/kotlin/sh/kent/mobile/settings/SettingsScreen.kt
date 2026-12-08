@@ -18,9 +18,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import org.jetbrains.compose.resources.stringResource
+import pro.respawn.flowmvi.api.IntentReceiver
 import pro.respawn.flowmvi.compose.dsl.subscribe
 import pro.respawn.flowmvi.dsl.send
-import pro.respawn.kmmutils.inputforms.Input
 import sh.kent.mobile.domain.Brightness
 import sh.kent.mobile.domain.ClockFormat
 import sh.kent.mobile.domain.Endpoint
@@ -51,79 +51,88 @@ import sh.kent.mobile.settings.resources.theme_dark
 import sh.kent.mobile.settings.resources.theme_light
 import sh.kent.mobile.ui.DestinationError
 import sh.kent.mobile.ui.DestinationProgress
+import sh.kent.mobile.ui.FormField
 import sh.kent.mobile.ui.KentButton
-import sh.kent.mobile.ui.KentField
 import sh.kent.mobile.ui.KentSelector
-import sh.kent.mobile.ui.KentTextButton
 import sh.kent.mobile.ui.LocalSuccessColor
 import sh.kent.mobile.ui.SectionHeading
 import sh.kent.mobile.ui.UISettingsRead
+import sh.kent.mobile.ui.validationMessage
 
 @Composable
 fun SettingsScreen(container: SettingsContainer, preferences: UISettingsRead, supportsColors: Boolean): Unit = with(container.store) {
     val state by subscribe()
-    SettingsContent(state = state, preferences = preferences, supportsColors = supportsColors) { it.send() }
+    SettingsContent(state = state, preferences = preferences, supportsColors = supportsColors)
 }
 
 @Composable
-private fun SettingsContent(state: SettingsState, preferences: UISettingsRead, supportsColors: Boolean, dispatch: (SettingsIntent) -> Unit): Unit =
-    when (preferences) {
-        is UISettingsRead.Failed -> DestinationError(message = stringResource(Res.string.settings_error))
-        UISettingsRead.Loading -> DestinationProgress()
-        is UISettingsRead.Loaded -> when (state) {
-            is SettingsState.Error -> DestinationError(message = stringResource(Res.string.settings_error)) {
-                KentTextButton(label = stringResource(Res.string.retry)) { dispatch(SettingsIntent.Retry) }
-            }
-            is SettingsState.Content -> SettingsForm(
-                state = state,
-                appearance = preferences.effective,
-                supportsColors = supportsColors,
-                dispatch = dispatch,
-            )
-        }
+context(_: IntentReceiver<SettingsIntent>)
+private fun SettingsContent(state: SettingsState, preferences: UISettingsRead, supportsColors: Boolean): Unit = when (preferences) {
+    is UISettingsRead.Failed -> DestinationError(message = stringResource(resource = Res.string.settings_error))
+    UISettingsRead.Loading -> DestinationProgress()
+    is UISettingsRead.Loaded -> when (state) {
+        is SettingsState.Error -> DestinationError(message = stringResource(resource = Res.string.settings_error))
+        is SettingsState.Content -> SettingsForm(
+            state = state,
+            appearance = preferences.effective,
+            supportsColors = supportsColors,
+        )
     }
+}
 
 @Composable
-private fun SettingsForm(state: SettingsState.Content, appearance: UISettings, supportsColors: Boolean, dispatch: (SettingsIntent) -> Unit) =
+context(_: IntentReceiver<SettingsIntent>)
+private fun SettingsForm(state: SettingsState.Content, appearance: UISettings, supportsColors: Boolean) =
     Column(modifier = Modifier.verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(text = stringResource(Res.string.settings), style = MaterialTheme.typography.displayLarge)
-        SectionHeading(label = stringResource(Res.string.appearance))
-        AppearanceControls(appearance = appearance, supportsColors = supportsColors, dispatch = dispatch)
-        ServerControls(state = state, dispatch = dispatch)
+        Text(text = stringResource(resource = Res.string.settings), style = MaterialTheme.typography.displayLarge)
+        SectionHeading(label = stringResource(resource = Res.string.appearance))
+        AppearanceControls(appearance = appearance, supportsColors = supportsColors)
+        ServerControls(state = state)
     }
 
 @Composable
-private fun ServerControls(state: SettingsState.Content, dispatch: (SettingsIntent) -> Unit) {
+context(_: IntentReceiver<SettingsIntent>)
+private fun ServerControls(state: SettingsState.Content) {
     val connection = state.connection
     val address = state.address
-    SectionHeading(label = stringResource(Res.string.server))
-    KentField(
-        label = stringResource(Res.string.server_address),
+    SectionHeading(label = stringResource(resource = Res.string.server))
+    FormField(
+        label = stringResource(resource = Res.string.server_address),
         value = address.input.value,
         enabled = !state.connecting,
-        error = address.input.validationMessage(),
+        error = address.input.validationMessage(
+            resourceFor = { error -> if (error is RejectedServerAddress) Res.string.address_rejected else Res.string.address_invalid },
+        ),
         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
-    ) { text ->
-        dispatch(SettingsIntent.Edit(Endpoint.classifyDraft(text)))
-    }
+        change = { text ->
+            when (val draft = Endpoint.classifyDraft(text)) {
+                null -> SettingsIntent.AddressEdited.Rejected.send()
+                else -> SettingsIntent.AddressEdited.Admitted(draft).send()
+            }
+        },
+    )
     KentButton(
-        label = stringResource(if (connection is ConnectionStatus.Failure) Res.string.retry else Res.string.connect),
+        label = stringResource(resource = if (connection is ConnectionStatus.Failure) Res.string.retry else Res.string.connect),
         enabled = address is AddressEditor.Accepted,
         loading = state.connecting,
-    ) { dispatch(SettingsIntent.Connect) }
+        onClick = { SettingsIntent.ConnectClicked.send() },
+    )
     when (connection) {
         ConnectionStatus.Idle, ConnectionStatus.Connecting -> Unit
         is ConnectionStatus.Connected -> Text(
-            text = stringResource(Res.string.connection_success, connection.version),
+            text = stringResource(resource = Res.string.connection_success, formatArgs = arrayOf(connection.version)),
             color = LocalSuccessColor.current,
         )
         is ConnectionStatus.Failure -> Text(
             text = when (connection) {
-                is ConnectionStatus.Failure.VersionMismatch -> stringResource(Res.string.connection_version_mismatch, connection.required)
-                ConnectionStatus.Failure.Unreachable -> stringResource(Res.string.connection_unreachable)
-                ConnectionStatus.Failure.InvalidResponse -> stringResource(Res.string.connection_invalid_response)
-                ConnectionStatus.Failure.ServerRejected -> stringResource(Res.string.connection_rejected)
-                ConnectionStatus.Failure.EncryptionRequired -> stringResource(Res.string.connection_encryption_required)
+                is ConnectionStatus.Failure.VersionMismatch -> stringResource(
+                    resource = Res.string.connection_version_mismatch,
+                    formatArgs = arrayOf(connection.required),
+                )
+                ConnectionStatus.Failure.Unreachable -> stringResource(resource = Res.string.connection_unreachable)
+                ConnectionStatus.Failure.InvalidResponse -> stringResource(resource = Res.string.connection_invalid_response)
+                ConnectionStatus.Failure.ServerRejected -> stringResource(resource = Res.string.connection_rejected)
+                ConnectionStatus.Failure.EncryptionRequired -> stringResource(resource = Res.string.connection_encryption_required)
             },
             color = MaterialTheme.colorScheme.error,
         )
@@ -131,16 +140,9 @@ private fun ServerControls(state: SettingsState.Content, dispatch: (SettingsInte
 }
 
 @Composable
-private fun Input.validationMessage(): String? = when (this) {
-    is Input.Empty, is Input.Valid -> null
-    is Input.Invalid -> stringResource(
-        if (errors.first() is RejectedServerAddress) Res.string.address_rejected else Res.string.address_invalid,
-    )
-}
-
-@Composable
-private fun AppearanceControls(appearance: UISettings, supportsColors: Boolean, dispatch: (SettingsIntent) -> Unit) {
-    Text(text = stringResource(Res.string.theme), style = MaterialTheme.typography.titleMedium)
+context(_: IntentReceiver<SettingsIntent>)
+private fun AppearanceControls(appearance: UISettings, supportsColors: Boolean) {
+    Text(text = stringResource(resource = Res.string.theme), style = MaterialTheme.typography.titleMedium)
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Brightness.entries.forEach {
             val label = when (it) {
@@ -148,10 +150,10 @@ private fun AppearanceControls(appearance: UISettings, supportsColors: Boolean, 
                 Brightness.Light -> Res.string.theme_light
                 Brightness.Dark -> Res.string.theme_dark
             }
-            KentSelector(label = stringResource(label), selected = appearance.brightness == it) { dispatch(SettingsIntent.Theme(it)) }
+            KentSelector(label = stringResource(resource = label), selected = appearance.brightness == it, select = { SettingsIntent.ThemeSelected(it).send() })
         }
     }
-    Text(text = stringResource(Res.string.clock_format), style = MaterialTheme.typography.titleMedium)
+    Text(text = stringResource(resource = Res.string.clock_format), style = MaterialTheme.typography.titleMedium)
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         ClockFormat.entries.forEach {
             val label = when (it) {
@@ -159,13 +161,17 @@ private fun AppearanceControls(appearance: UISettings, supportsColors: Boolean, 
                 ClockFormat.Hours12 -> Res.string.clock_hours_12
                 ClockFormat.Hours24 -> Res.string.clock_hours_24
             }
-            KentSelector(label = stringResource(label), selected = appearance.clock == it) { dispatch(SettingsIntent.Clock(it)) }
+            KentSelector(
+                label = stringResource(resource = label),
+                selected = appearance.clock == it,
+                select = { SettingsIntent.ClockFormatSelected(it).send() },
+            )
         }
     }
     if (supportsColors) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(text = stringResource(Res.string.device_colors))
-            Switch(checked = appearance.deviceColors, onCheckedChange = { dispatch(SettingsIntent.DeviceColors(it)) })
+            Text(text = stringResource(resource = Res.string.device_colors))
+            Switch(checked = appearance.deviceColors, onCheckedChange = { SettingsIntent.DeviceColorsChanged(it).send() })
         }
     }
 }

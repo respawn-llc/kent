@@ -11,4 +11,7 @@ kotlin {
         api(libs.ktor.http)
         api(libs.serialization.json)
     }
+    sourceSets.androidMain.dependencies {
+        implementation(libs.guava)
+    }
 }

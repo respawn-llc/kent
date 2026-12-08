@@ -26,7 +26,14 @@ class StoreConfiguration(private val mode: BuildMode, private val background: Co
         }
         mode.configureDiagnostics(this)
         if (saver != null) {
-            install(saveStatePlugin(saver, background, behaviors = setOf(SaveBehavior.OnUnsubscribe()), resetOnException = false))
+            install(
+                saveStatePlugin(
+                    saver = saver,
+                    context = background,
+                    behaviors = setOf(SaveBehavior.Periodic(), SaveBehavior.OnUnsubscribe()),
+                    resetOnException = false,
+                ),
+            )
         }
     }
 }
