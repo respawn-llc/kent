@@ -1,7 +1,15 @@
 import type { ChatTranscriptPage, ChatTranscriptPayloadByKind } from "@/api";
 export { readWireUser } from "./wireUser";
 
-import type { TranscriptPageRequest, TranscriptWindow } from "@/app-facade";
+import type { TranscriptPageRequest, TranscriptWindow, TranscriptWindowInput } from "@/app-facade";
+
+type PagedTranscriptHistoryStep =
+  | Readonly<{ kind: "page"; page: ChatTranscriptPage }>
+  | Readonly<{ kind: "viewport"; input: Extract<TranscriptWindowInput, { kind: "history-viewport" }> }>;
+
+function rows(start: number, end: number): ChatTranscriptPage["entries"] {
+  return Array.from({ length: end - start + 1 }, (_, index) => row(start + index));
+}
 
 export function row(sequence: number): ChatTranscriptPayloadByKind["committed_row"] {
   return {
@@ -36,9 +44,50 @@ export function page(
   };
 }
 
-export function visit(window: TranscriptWindow, direction: "older" | "newer"): TranscriptPageRequest {
+export function pagedTranscriptHistory(): Readonly<{
+  initialPage: ChatTranscriptPage;
+  steps: readonly PagedTranscriptHistoryStep[];
+}> {
+  return {
+    initialPage: page(rows(61, 80), 800),
+    steps: [
+      { kind: "page", page: page(rows(41, 60), 600, 800) },
+      { kind: "page", page: page(rows(21, 40), 400, 600) },
+      {
+        kind: "viewport",
+        input: { kind: "history-viewport", edges: { older: false, newer: false }, rows: [row(45), row(46)] },
+      },
+      { kind: "page", page: page(rows(1, 20), 200, 400) },
+      {
+        kind: "viewport",
+        input: { kind: "history-viewport", edges: { older: true, newer: true }, rows: [row(1), row(45)] },
+      },
+    ],
+  };
+}
+
+export function loadPagedTranscriptHistory(
+  window: TranscriptWindow,
+  openInitial: (initialPage: ChatTranscriptPage) => void,
+): void {
+  const history = pagedTranscriptHistory();
+  openInitial(history.initialPage);
+  for (const step of history.steps) {
+    if (step.kind === "page") {
+      window.dispatch({ kind: "page-success", request: visit(window, "older"), page: step.page });
+    } else {
+      window.dispatch(step.input);
+    }
+  }
+}
+
+export function visit(
+  window: TranscriptWindow,
+  direction: "older" | "newer",
+): Extract<TranscriptPageRequest, { kind: "edge" }> {
   const effect = window.dispatch({ kind: "edge-visit", direction, older: true, newer: true }).effects[0];
-  if (effect?.kind !== "page-request") throw new Error("Expected a page request.");
+  if (effect?.kind !== "page-request" || effect.request.kind !== "edge")
+    throw new Error("Expected an edge page request.");
   return effect.request;
 }
 

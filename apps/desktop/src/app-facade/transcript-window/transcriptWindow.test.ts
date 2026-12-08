@@ -1,7 +1,14 @@
 import { describe, expect, it } from "bun:test";
 
 import type { ChatTranscriptPage, ChatTranscriptPayloadByKind } from "@/api";
-import { hydration, page, row, sequences, visit } from "@/test-support/transcript-window";
+import {
+  hydration,
+  loadPagedTranscriptHistory,
+  page,
+  row,
+  sequences,
+  visit,
+} from "@/test-support/transcript-window";
 
 import { TranscriptWindow } from "./index";
 
@@ -19,7 +26,7 @@ describe("bounded transcript window", () => {
     if (resident.User === null) throw new Error("Expected user fixture");
     const incoming = { ...resident, User: { ...resident.User, Text: "changed" } };
     const before = window.snapshot;
-    const result = window.dispatch({ kind: "replace-window", page: page([incoming], null) });
+    const result = window.dispatch({ kind: "committed-row", row: incoming });
     expect(result.kind).toBe("contract-failure");
     if (result.kind !== "contract-failure") throw new Error("Expected conflicting payload rejection");
     expect(result.error.cause).toEqual({ locator: incoming.Locator, resident, incoming });
@@ -115,8 +122,8 @@ describe("bounded transcript window", () => {
     expect(window.snapshot.items.filter((item) => item.kind === "assistant")).toHaveLength(1);
     expect(
       window.dispatch({
-        kind: "replace-window",
-        page: page([{ ...persisted, Assistant: { ...persisted.Assistant, Text: "Different content" } }], 200),
+        kind: "committed-row",
+        row: { ...persisted, Assistant: { ...persisted.Assistant, Text: "Different content" } },
       }).kind,
     ).toBe("contract-failure");
   });
@@ -305,6 +312,32 @@ describe("bounded transcript window", () => {
     expect(window.snapshot.newer.cursor).toBeNull();
   });
 
+  it("bounds a hidden terminal newer page handoff before folding it into history", () => {
+    const window = new TranscriptWindow();
+    loadPagedTranscriptHistory(window, (initialPage) => {
+      open(window, initialPage);
+    });
+    expect(window.snapshot.newer.cursor).toBe(800);
+    const newer = visit(window, "newer");
+
+    const notice = (sequence: number) =>
+      ({
+        ...row(sequence),
+        Kind: "notice",
+        User: null,
+        Notice: { Reason: "provider_overload", Severity: "info" },
+      }) as const;
+    window.dispatch({ kind: "committed-row", row: notice(75) });
+    window.dispatch({ kind: "committed-row", row: notice(85) });
+    const hiddenNewest = { ...row(81), Visibility: "hidden" } as const;
+
+    window.dispatch({ kind: "page-success", request: newer, page: page([hiddenNewest], 800) });
+
+    expect(sequences(window)).toContain(85);
+    expect(sequences(window)).not.toContain(75);
+    expect(sequences(window)).not.toContain(81);
+  });
+
   it("uses deliberate direction for competing edges, loads one edge, and retries only the failed cursor", () => {
     const window = new TranscriptWindow();
     open(window, page([row(40)], 400));
@@ -338,8 +371,9 @@ describe("bounded transcript window", () => {
     ).toEqual([]);
 
     const retry = window.dispatch({ kind: "retry", direction: "newer" }).effects[0];
-    if (retry?.kind !== "page-request") throw new Error("Expected exact-cursor Retry.");
-    expect(retry.request).toMatchObject({ direction: "newer", cursor: 400 });
+    if (retry?.kind !== "page-request" || retry.request.kind !== "edge")
+      throw new Error("Expected exact-cursor Retry.");
+    expect(retry.request).toMatchObject({ kind: "edge", direction: "newer", cursor: 400 });
     expect(retry.request.admission).not.toBe(newer.admission);
     expect(window.dispatch({ kind: "retry", direction: "newer" }).effects).toEqual([]);
     expect(
@@ -372,6 +406,46 @@ describe("bounded transcript window", () => {
     expect(sequences(window)).toEqual([20, 30]);
   });
 
+  it("clears a failed Jump handoff after rejecting a malformed newest page", () => {
+    const window = new TranscriptWindow();
+    open(window, page([row(30)], 300));
+    window.dispatch({
+      kind: "page-success",
+      request: visit(window, "older"),
+      page: page([row(20)], 200, 300),
+    });
+    window.dispatch({
+      kind: "page-success",
+      request: visit(window, "older"),
+      page: page([row(10)], 100, 200),
+    });
+    window.dispatch({
+      kind: "history-viewport",
+      edges: { older: false, newer: false },
+      rows: [row(10), row(20)],
+    });
+    const start = window.dispatch({ kind: "latest-reload-start" });
+    const requestEffect = start.effects[0];
+    if (requestEffect?.kind !== "page-request" || requestEffect.request.kind !== "latest")
+      throw new Error("Expected latest-page request.");
+    const duplicate = row(50);
+    const result = window.dispatch({
+      kind: "page-success",
+      request: requestEffect.request,
+      page: page([duplicate, duplicate], 500),
+    });
+    expect(result.kind).toBe("contract-failure");
+    expect(sequences(window)).toEqual([10, 20]);
+    expect(window.snapshot.latestReloadPending).toBe(false);
+    expect(
+      window.dispatch({
+        kind: "page-failure",
+        request: requestEffect.request,
+        error: new Error("Obsolete latest response"),
+      }).kind,
+    ).toBe("obsolete");
+  });
+
   it("replaces the window, clears exact failures, and obsoletes both outcomes of prior edge work", () => {
     for (const outcome of ["success", "failure"] as const) {
       const window = new TranscriptWindow();
@@ -399,10 +473,19 @@ describe("bounded transcript window", () => {
         error: new Error("Other edge failed"),
       });
       const retry = window.dispatch({ kind: "retry", direction: "newer" }).effects[0];
-      if (retry?.kind !== "page-request") throw new Error("Expected exact-cursor Retry.");
+      if (retry?.kind !== "page-request" || retry.request.kind !== "edge")
+        throw new Error("Expected exact-cursor Retry.");
       expect(window.snapshot.older.kind).toBe("error");
       expect(window.snapshot.newer.kind).toBe("loading");
-      expect(window.dispatch({ kind: "replace-window", page: page([row(50)], 200) }).effects).toEqual([]);
+      expect(
+        window.dispatch({
+          kind: "reattachment-hydration",
+          hydration: {
+            ...hydration([row(50)]),
+            TailSegment: { Entries: [row(50)], OlderCursor: 200, HasMoreAbove: true },
+          },
+        }).effects,
+      ).toEqual([{ kind: "hydration-replaced" }]);
       expect(sequences(window)).toEqual([50]);
       expect(window.snapshot.older).toEqual({ kind: "idle", cursor: 200 });
       expect(window.snapshot.newer).toEqual({ kind: "idle", cursor: null });
@@ -421,7 +504,7 @@ describe("bounded transcript window", () => {
       expect(window.snapshot).toBe(replacement);
       expect(window.dispatch({ kind: "retry", direction: "older" }).effects).toEqual([]);
       const current = visit(window, "older");
-      expect(current.cursor).toBe(200);
+      expect(current).toMatchObject({ kind: "edge", cursor: 200 });
       expect(current.admission).not.toBe(retry.request.admission);
     }
   });
@@ -554,7 +637,7 @@ describe("bounded transcript window", () => {
     expect(mounted.dispatch({ kind: "page-success", request, page: page([row(20)], 123, 987) }).kind).toBe(
       "disposed",
     );
-    expect(mounted.dispatch({ kind: "replace-window", page: page([row(40)], 456) }).kind).toBe("disposed");
+    expect(mounted.dispatch({ kind: "latest-reload-start" }).kind).toBe("disposed");
     expect(mounted.dispatch({ kind: "dispose" }).kind).toBe("disposed");
   });
 });

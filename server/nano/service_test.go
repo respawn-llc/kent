@@ -94,7 +94,7 @@ func TestNanoChatGPTDispatchIdentityAndRetry(t *testing.T) {
 				t.Error(err)
 			}
 			endParent()
-			if err := socket.Write(t.Context(), websocket.MessageText, []byte(`{"type":"error","status":503,"error":{"message":"retry","type":"server_error"}}`)); err != nil {
+			if err := socket.Write(t.Context(), websocket.MessageText, []byte(`{"type":"error","status":503,"error":{"code":"server_is_overloaded","message":"retry","type":"server_error"}}`)); err != nil {
 				t.Error(err)
 			}
 			return

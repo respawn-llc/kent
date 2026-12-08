@@ -653,22 +653,12 @@ func testUsageFallbackCompaction(t *testing.T, mode config.CompactionMode) {
 	if err := wiring.Engine.CompactContextForWorkflowContinuation(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.NewTimer(10 * time.Second)
-	defer deadline.Stop()
-	var snapshot blackbox.StubSnapshot
-	for {
-		snapshot = b.Snapshot()
-		if snapshot.Failure != nil {
-			t.Fatalf("compaction request failed: %v", snapshot.Failure)
-		}
-		if snapshot.RequiredConsumed() {
-			break
-		}
-		select {
-		case <-b.Events():
-		case <-deadline.C:
-			t.Fatalf("timed out waiting for compaction request completion: required %d/%d, active %d", snapshot.RequiredIndex, snapshot.RequiredTotal, snapshot.ActiveRequests)
-		}
+	waitCtx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	snapshot, err := b.WaitUntilRequiredConsumed(waitCtx)
+	if err != nil {
+		t.Fatalf("wait for compaction request completion: required %d/%d, active %d: %v",
+			snapshot.RequiredIndex, snapshot.RequiredTotal, snapshot.ActiveRequests, err)
 	}
 	connectionID := store.Meta().ConnectionID
 	if connectionID == nil || *connectionID != "b" || attempts.Load() != 2 || !snapshot.RequiredConsumed() {

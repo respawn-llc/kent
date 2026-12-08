@@ -1206,19 +1206,27 @@ func (e *Engine) generateWithRetryPolicy(ctx context.Context, stepID string, cli
 	return newSuccessfulRequestCandidate(estimator, observed.request, resp), nil
 }
 
-func (e *Engine) generateObservedWithRetry(ctx context.Context, stepID string, client *observedModelClient, observed cacheObservedRequest, retryPolicy modelRequestRetryPolicy, callbacks llm.StreamCallbacks, onAttemptReset func()) (llm.Response, error) {
+func (e *Engine) generateObservedWithRetry(
+	ctx context.Context,
+	stepID string,
+	client *observedModelClient,
+	observed cacheObservedRequest,
+	retryPolicy modelRequestRetryPolicy,
+	callbacks llm.StreamCallbacks,
+	onAttemptReset func(),
+) (llm.Response, error) {
 	publishedProviderDiagnostics := make(map[llm.CodexTurnStateDiagnosticCategory]struct{}, 2)
-	response, err := generateWithRetryClient(
-		ctx,
-		client,
-		observed,
-		retryPolicy,
-		callbacks,
-		onAttemptReset,
+	var onOverloadRetryWait func() error
+	if retryPolicy.overloadRetriesAllowed() {
+		onOverloadRetryWait = func() error {
+			return e.persistProviderOverloadNotice(stepID)
+		}
+	}
+	response, err := generateWithRetryClient(ctx, client, observed, retryPolicy, callbacks, onAttemptReset,
 		func() {
 			e.publishProviderTurnStateDiagnostics(stepID, observed.request.CodexDispatch, publishedProviderDiagnostics)
 		},
-	)
+		onOverloadRetryWait)
 	if err == nil && ctx.Err() == nil {
 		e.recordAgentActivity(stepID, e.transcriptRuntimeState().now())
 	}
@@ -1233,7 +1241,12 @@ func generateWithRetryClient(
 	callbacks llm.StreamCallbacks,
 	onAttemptReset func(),
 	onAttemptFinished func(),
+	onOverloadRetryWait func() error,
 ) (llm.Response, error) {
+	var overloadRetryPolicy *llm.OverloadRetryPolicy
+	if retryPolicy.overloadRetriesAllowed() {
+		overloadRetryPolicy = &llm.OverloadRetryPolicy{}
+	}
 	return llm.GenerateWithRetry(ctx,
 		func(ctx context.Context, callbacks llm.StreamCallbacks, finished func()) (llm.Response, error) {
 			return client.generateObserved(ctx, observed, callbacks, finished)
@@ -1242,7 +1255,9 @@ func generateWithRetryClient(
 			Schedule: llm.GenerationRetrySchedule{
 				Failures: retryPolicy.delays(generateRetryDelays), StreamStalls: retryPolicy.delays(idleStallRetryDelays),
 			},
-			SingleAttempt: retryPolicy == modelRequestSingleAttempt,
+			SingleAttempt:       retryPolicy == modelRequestSingleAttempt,
+			OverloadRetryPolicy: overloadRetryPolicy,
+			OnOverloadRetryWait: onOverloadRetryWait,
 			NonRetryable: func(err error) bool {
 				var observationErr *cacheObservationDispatchError
 				return errors.As(err, &observationErr)

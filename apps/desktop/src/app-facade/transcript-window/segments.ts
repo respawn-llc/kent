@@ -2,7 +2,7 @@ import { ContractError } from "@/api";
 import { replaceEqualDeep } from "@tanstack/react-query";
 
 import { committedItem, locatorKey } from "./renderSlots";
-import type { CommittedRow, ResidentSegments, Segment, TranscriptPageRequest } from "./types";
+import type { CommittedRow, EdgePageRequest, ResidentSegments, Segment } from "./types";
 
 export function compareRows(left: CommittedRow, right: CommittedRow): number {
   return (
@@ -29,7 +29,7 @@ export function validateTail(segment: Segment): void {
   }
 }
 
-export function validateAdjacent(segment: Segment, request: TranscriptPageRequest): void {
+export function validateAdjacent(segment: Segment, request: EdgePageRequest): void {
   validateSegment(segment);
   const adjacent =
     request.direction === "older"
@@ -75,14 +75,14 @@ function shareRow(source: CommittedRow, incoming: CommittedRow): CommittedRow {
   throw error;
 }
 
-/** Recurrent rows reference the resident source payload, including rows about to be evicted. */
+/** Recurrent rows reference their resident or pre-opening source payload. */
 export function shareSegment(
   segment: Segment,
   resident: ResidentSegments,
-  pool: readonly CommittedRow[] = [],
+  openingRows: readonly CommittedRow[] = [],
 ): Segment {
   const sources = new Map(
-    mergeRows(residentRows(resident), pool).map((row) => [locatorKey(row), row] as const),
+    mergeRows(residentRows(resident), openingRows).map((row) => [locatorKey(row), row] as const),
   );
   const entries = segment.entries.map((row) => {
     const source = sources.get(locatorKey(row));
@@ -118,6 +118,16 @@ export function mergeRows(
     if (order >= 0) rightIndex++;
   }
   return rows;
+}
+
+/** A populated tail bounds its handoff; an empty tail leaves every live arrival unbounded. */
+export function rowsWithinLatestPage(
+  segment: Segment,
+  rows: readonly CommittedRow[],
+): readonly CommittedRow[] {
+  const first = segment.entries[0];
+  if (first === undefined) return rows;
+  return rows.filter((row) => compareRows(row, first) >= 0);
 }
 
 export function rowBatch(entries: readonly CommittedRow[]): Segment {

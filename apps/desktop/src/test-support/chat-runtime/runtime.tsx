@@ -14,7 +14,6 @@ function mountRuntime(model: ReturnType<typeof createChatRuntimeModel>) {
         replace: useAtomSet(model.replacePendingPrompts),
         resolve: useAtomSet(model.resolvePendingPrompts),
         dispatch: useAtomSet(model.transcript.dispatch),
-        jump: useAtomSet(model.transcript.jump),
       };
     },
     { wrapper: ({ children }: { children: ReactNode }) => <RegistryProvider>{children}</RegistryProvider> },
@@ -66,11 +65,6 @@ export class RuntimeHarness {
     dispatch: (input: Parameters<ReturnType<typeof mountRuntime>["result"]["current"]["dispatch"]>[0]) => {
       act(() => {
         this.current.dispatch(input);
-      });
-    },
-    jump: (input: Parameters<ReturnType<typeof mountRuntime>["result"]["current"]["jump"]>[0]) => {
-      act(() => {
-        this.current.jump(input);
       });
     },
   };

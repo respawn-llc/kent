@@ -15,15 +15,15 @@ it("accepts independently decoded user provenance when a transcript window reope
   ).toBe("accepted");
   expect(
     window.dispatch({
-      kind: "replace-window",
-      page: page([await readWireUser(inputID)], null),
+      kind: "committed-row",
+      row: await readWireUser(inputID),
     }).kind,
   ).toBe("accepted");
   expect(window.snapshot.items).toHaveLength(1);
   expect(
     window.dispatch({
-      kind: "replace-window",
-      page: page([await readWireUser("323e4567-e89b-42d3-a456-426614174000")], null),
+      kind: "committed-row",
+      row: await readWireUser("323e4567-e89b-42d3-a456-426614174000"),
     }).kind,
   ).toBe("contract-failure");
 });

@@ -94,6 +94,7 @@ function notice(value: T.NoticeRow): ChatNotice {
       [T.NoticeReason.REASONING_OMISSION]: "reasoning_omission",
       [T.NoticeReason.CONNECTION_FALLBACK]: "connection_fallback",
       [T.NoticeReason.CONNECTIONS_UNAVAILABLE]: "connections_unavailable",
+      [T.NoticeReason.PROVIDER_OVERLOAD]: "provider_overload",
     }),
     Severity: enumValue(value.severity, {
       [T.NoticeSeverity.INFO]: "info",

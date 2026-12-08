@@ -509,37 +509,44 @@ function useTranscriptEndRequest(
     previous.bottomInset === input.bottomInset &&
     previous.newerAvailable === input.newerAvailable &&
     sameLocalMessageMembership(previous.localMessages, input.localMessages)
-  ) {
+  )
     return request;
-  }
   setPrevious(input);
-  const kind = transcriptEndRequestKind(
-    previous,
-    input,
-    previous.update === input.update ? undefined : input.update?.kind,
-    {
-      near: following && !previous.newerAvailable,
-      exact: followingTail && !previous.newerAvailable,
-    },
-  );
+  const update = previous.update === input.update ? undefined : input.update;
+  const kind = transcriptEndRequestKind(previous, input, update, {
+    near: following && !previous.newerAvailable,
+    exact: followingTail && !previous.newerAvailable,
+  });
   if (kind !== null) setRequest({ kind });
   return request;
+}
+
+function requiresJump(
+  previous: TranscriptEndInput,
+  current: TranscriptEndInput,
+  update: ChatTranscriptPresentationUpdate | undefined,
+): boolean {
+  const tailInstallation = update?.tailInstallation;
+  return (
+    (current.explicit != null && previous.explicit !== current.explicit) ||
+    (tailInstallation !== undefined && tailInstallation !== previous.update?.tailInstallation)
+  );
 }
 
 function transcriptEndRequestKind(
   previous: TranscriptEndInput,
   current: TranscriptEndInput,
-  update: ChatTranscriptPresentationUpdate["kind"] | undefined,
+  update: ChatTranscriptPresentationUpdate | undefined,
   following: Readonly<{ near: boolean; exact: boolean }>,
 ): NonNullable<VirtualizedEndAnchoring["scrollRequest"]>["kind"] | null {
-  if (current.explicit != null && previous.explicit !== current.explicit) return "jump";
+  if (requiresJump(previous, current, update)) return "jump";
   if (previous.opening !== "ready" && current.opening === "ready") return "open";
   // New rows go before Thinking Status, so the virtualizer's last key is stable.
-  if (following.exact && insertsTranscriptRows(update, current.transcriptRowArrived)) return "follow";
+  if (following.exact && insertsTranscriptRows(update?.kind, current.transcriptRowArrived)) return "follow";
   if (!following.near) return null;
   if (previous.bottomInset !== current.bottomInset) return "follow";
   if (!sameLocalMessageMembership(previous.localMessages, current.localMessages)) return "follow";
-  if (update === "replacement") return "follow";
+  if (update?.kind === "replacement") return "follow";
   return null;
 }
 
