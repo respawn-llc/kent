@@ -15,11 +15,9 @@ internal sealed class Destination(val paneEligible: Boolean) {
     @Serializable
     data object Settings : Destination(true)
 
-    fun create(entry: NavigationComponent, settings: SettingsContainer.Factory): DestinationChild {
-        return when (this) {
-            Kent -> DestinationChild.Kent(entry)
-            Settings -> DestinationChild.Settings(entry, settings.create(entry.scope, entry.checkpointSaver("settings", SettingsCheckpoint.serializer())))
-        }
+    fun create(entry: NavigationComponent, settings: SettingsContainer.Factory): DestinationChild = when (this) {
+        Kent -> DestinationChild.Kent(entry)
+        Settings -> DestinationChild.Settings(entry, settings.create(entry.scope, entry.checkpointSaver("settings", SettingsCheckpoint.serializer())))
     }
 }
 

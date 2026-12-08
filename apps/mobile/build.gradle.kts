@@ -30,10 +30,14 @@ versionCatalogUpdate {
 val detektPolicy = layout.projectDirectory.file("config/detekt.yml")
 val detektAutoCorrect = providers.gradleProperty("kent.detektAutoCorrect").map(String::toBooleanStrict).orElse(false)
 val rules = listOf(libs.detekt.compose, libs.detekt.ktlint)
+val mobileRules = projects.detektRules
 val releaseAnalysis = "detektRelease"
 allprojects {
     pluginManager.apply("dev.detekt")
     rules.forEach { dependencies.add("detektPlugins", it) }
+    if (path != mobileRules.path) {
+        dependencies.add("detektPlugins", mobileRules)
+    }
     extensions.configure<DetektExtension> {
         buildUponDefaultConfig = true
         config.from(detektPolicy)
@@ -41,6 +45,7 @@ allprojects {
     }
     val outputDirectory = layout.buildDirectory
     tasks.withType<Detekt>().configureEach {
+        basePath.set(rootDir.path)
         exclude { it.file.toPath().startsWith(outputDirectory.get().asFile.toPath()) }
     }
     pluginManager.withPlugin("com.android.application") {
@@ -68,15 +73,8 @@ val compilationAnalyses = provider {
     }
 }
 
-tasks.register("lintKmp") {
-    dependsOn(
-        provider {
-            subprojects.filter { it.pluginManager.hasPlugin("com.android.kotlin.multiplatform.library") }.map { "${it.path}:lint" }
-        },
-    )
-}
-
 val sourceOnlyInputs = provider {
+    // Detekt's compilation tasks use JVM type resolution; native-only files run the source rules.
     val kotlinDirectories = subprojects.flatMap { module ->
         val multiplatform = module.extensions.findByType<KotlinMultiplatformExtension>() ?: return@flatMap emptyList()
         val sourcesByPlatform = multiplatform.targets.groupBy { it.platformType }.mapValues { (_, targets) ->

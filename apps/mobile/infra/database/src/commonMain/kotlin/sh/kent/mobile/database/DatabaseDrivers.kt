@@ -4,6 +4,6 @@ import app.cash.sqldelight.db.QueryResult
 import app.cash.sqldelight.db.SqlDriver
 import app.cash.sqldelight.db.SqlSchema
 
-fun interface DatabaseDrivers {
+expect class DatabaseDrivers {
     fun open(schema: SqlSchema<QueryResult.Value<Unit>>, name: String): SqlDriver
 }

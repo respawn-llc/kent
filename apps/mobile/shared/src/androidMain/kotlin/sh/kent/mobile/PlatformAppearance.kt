@@ -31,12 +31,12 @@ private fun Context.clockFormatChanges() = callbackFlow {
 internal actual fun platformAppearance(dark: Boolean): PlatformAppearance {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
-    val use24Hour by produceState(DateFormat.is24HourFormat(context), context, configuration) {
+    val use24Hour by produceState(initialValue = DateFormat.is24HourFormat(context), key1 = context, key2 = configuration) {
         context.clockFormatChanges().collect { value = it }
     }
-    val colors = remember(context, configuration, dark) {
+    val colors = remember(key1 = context, key2 = configuration, key3 = dark) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            if (dark) dynamicDarkColorScheme(context = context) else dynamicLightColorScheme(context = context)
         } else {
             null
         }

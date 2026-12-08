@@ -76,9 +76,10 @@ internal object HandshakeBinding {
     private fun ProtoReader.readOutcome(payload: ByteString, version: String): ApiResult<PeerIdentity> {
         var outcome: Outcome? = null
         forEachTag { tag ->
+            val previous = outcome
             when (tag) {
-                1 -> outcome = Outcome.Success(readIdentity((outcome as? Outcome.Success)?.identity))
-                2 -> outcome = Outcome.Error(readErrorDetails((outcome as? Outcome.Error)?.error))
+                1 -> outcome = Outcome.Success(readIdentity(if (previous is Outcome.Success) previous.identity else null))
+                2 -> outcome = Outcome.Error(readErrorDetails(if (previous is Outcome.Error) previous.error else null))
                 else -> readUnknownField(tag)
             }
         }
@@ -123,14 +124,15 @@ internal object HandshakeBinding {
             when (tag) {
                 1 -> code = ProtoAdapter.STRING.decode(this)
                 2 -> {
-                    var required = (detail as? Detail.VersionMismatch)?.required.orEmpty()
+                    val previousDetail = detail
+                    var required = if (previousDetail is Detail.VersionMismatch) previousDetail.required else null
                     forEachTag { field ->
                         when (field) {
                             1 -> required = ProtoAdapter.STRING.decode(this)
                             else -> readUnknownField(field)
                         }
                     }
-                    detail = Detail.VersionMismatch(required)
+                    detail = Detail.VersionMismatch(required.orEmpty())
                 }
                 InternalFailureTag -> {
                     readInternalFailure()
@@ -175,9 +177,8 @@ internal object HandshakeBinding {
         fun failure(payload: ByteString): ConnectionFailure {
             require(!code.isNullOrEmpty()) { "Handshake error has no code" }
             if (code == "protocol_version_mismatch") {
-                return ConnectionFailure.VersionMismatch(
-                    requireNotNull(detail as? Detail.VersionMismatch) { "Missing protocol-version mismatch detail" }.required,
-                )
+                require(detail is Detail.VersionMismatch) { "Missing protocol-version mismatch detail" }
+                return ConnectionFailure.VersionMismatch(detail.required)
             }
             require(code != "internal_failure" || detail is Detail.InternalFailure) { "Missing internal failure detail" }
             return ConnectionFailure.Server(code, payload.toByteArray())

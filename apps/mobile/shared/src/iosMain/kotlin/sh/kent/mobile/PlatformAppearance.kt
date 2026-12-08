@@ -16,9 +16,11 @@ private fun system24Hour(): Boolean {
     var quoted = false
     for (field in pattern) {
         if (field == '\'') quoted = !quoted
-        if (!quoted) when (field) {
-            'H', 'k' -> return true
-            'h', 'K' -> return false
+        if (!quoted) {
+            when (field) {
+                'H', 'k' -> return true
+                'h', 'K' -> return false
+            }
         }
     }
     error("Missing hour field in the system clock format")
@@ -26,7 +28,7 @@ private fun system24Hour(): Boolean {
 
 @Composable
 internal actual fun platformAppearance(dark: Boolean): PlatformAppearance {
-    val use24Hour by produceState(system24Hour()) {
+    val use24Hour by produceState(initialValue = system24Hour()) {
         val notifications = NSNotificationCenter.defaultCenter
         val observer = notifications.addObserverForName(NSCurrentLocaleDidChangeNotification, null, NSOperationQueue.mainQueue) {
             value = system24Hour()

@@ -46,6 +46,7 @@ navigation-compose = { module = "com.arkivanov.decompose:extensions-compose", ve
 window = { module = "androidx.window:window", version = "1.5.1" }
 detekt-compose = { module = "ru.kode:detekt-rules-compose-detekt2", version.ref = "detekt-compose" }
 detekt-ktlint = { module = "dev.detekt:detekt-rules-ktlint-wrapper", version.ref = "detekt" }
+detekt-api = { module = "dev.detekt:detekt-api", version.ref = "detekt" }
 firebase-bom = { module = "com.google.firebase:firebase-bom", version.ref = "firebase" }
 firebase-crashlytics = { module = "com.google.firebase:firebase-crashlytics" }
 firebase-messaging = { module = "com.google.firebase:firebase-messaging" }
@@ -65,6 +66,7 @@ ktor-client-websockets = { module = "io.ktor:ktor-client-websockets", version.re
 ktor-http = { module = "io.ktor:ktor-http", version.ref = "ktor" }
 splashscreen = { module = "androidx.core:core-splashscreen", version.ref = "splashscreen" }
 sqldelight-android = { module = "app.cash.sqldelight:android-driver", version.ref = "sqldelight" }
+sqldelight-gradle-plugin = { module = "app.cash.sqldelight:gradle-plugin", version.ref = "sqldelight" }
 sqldelight-native = { module = "app.cash.sqldelight:native-driver", version.ref = "sqldelight" }
 sqldelight-runtime = { module = "app.cash.sqldelight:runtime", version.ref = "sqldelight" }
 wire-runtime = { module = "com.squareup.wire:wire-runtime", version.ref = "wire" }
@@ -79,5 +81,4 @@ detekt = { id = "dev.detekt", version.ref = "detekt" }
 firebase-crashlytics = { id = "com.google.firebase.crashlytics", version.ref = "firebase-crashlytics" }
 kotlin-multiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }
 metro = { id = "dev.zacsweers.metro", version.ref = "metro" }
-sqldelight = { id = "app.cash.sqldelight", version.ref = "sqldelight" }
 version-catalog-update = { id = "nl.littlerobots.version-catalog-update", version.ref = "catalog-updater" }

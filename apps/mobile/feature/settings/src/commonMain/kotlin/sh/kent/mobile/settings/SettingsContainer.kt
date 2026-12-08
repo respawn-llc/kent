@@ -122,7 +122,9 @@ class SettingsContainer(
                         val finished = ApiResult {
                             repository.connect(url).fold(
                                 onSuccess = { ConnectionStatus.Connected(it.version) },
-                                onError = { (it as? ConnectionFailure)?.status() ?: throw it },
+                                onError = { cause ->
+                                    if (cause is ConnectionFailure) cause.status() else throw cause
+                                },
                             )
                         }
                         updateState {

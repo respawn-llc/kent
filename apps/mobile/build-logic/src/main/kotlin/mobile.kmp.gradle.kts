@@ -10,7 +10,8 @@ pluginManager.apply("org.jetbrains.kotlin.multiplatform")
 pluginManager.apply("com.android.kotlin.multiplatform.library")
 pluginManager.apply("com.android.lint")
 
-val catalog = extensions.getByType<VersionCatalogsExtension>().named("libs")
+// Gradle generates catalog accessors for project scripts, not for precompiled convention scripts.
+val catalog = versionCatalogs.named("libs")
 extensions.configure<KotlinMultiplatformExtension> {
     targets.withType<KotlinMultiplatformAndroidLibraryTarget>().configureEach {
         withHostTest {}

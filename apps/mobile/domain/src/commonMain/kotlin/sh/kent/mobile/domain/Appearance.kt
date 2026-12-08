@@ -11,11 +11,7 @@ enum class ClockFormat { System, Hours12, Hours24 }
 
 // Settings are written as a whole record. Keep collections and usage history in the database.
 @Serializable
-data class UISettings(
-    val brightness: Brightness = Brightness.System,
-    val clock: ClockFormat = ClockFormat.System,
-    val deviceColors: Boolean = false,
-)
+data class UISettings(val brightness: Brightness = Brightness.System, val clock: ClockFormat = ClockFormat.System, val deviceColors: Boolean = false)
 
 interface SettingsManager<T> {
     val data: Flow<T>

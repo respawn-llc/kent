@@ -16,6 +16,7 @@ import com.google.crypto.tink.TinkProtoKeysetFormat
 import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.aead.PredefinedAeadParameters
 import com.google.crypto.tink.integration.android.AndroidKeystoreKmsClient
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
@@ -42,11 +43,12 @@ import javax.crypto.KeyGenerator
 internal actual fun AppStorage.privateSettings(defaultValue: PrivateSettings): SettingsManager<PrivateSettings> =
     AndroidPrivateSettings(filesDirectory, defaultValue)
 
-private class AndroidPrivateSettings(directory: Path, defaultValue: PrivateSettings) : SettingsManager<PrivateSettings> {
+private class AndroidPrivateSettings(directory: Path, defaultValue: PrivateSettings, private val worker: CoroutineDispatcher = Dispatchers.IO) :
+    SettingsManager<PrivateSettings> {
     private val delegate by lazy { DataStoreSettingsManager(privateData(directory, defaultValue)) }
-    override val data = flow { emitAll(delegate.data) }.flowOn(Dispatchers.IO)
+    override val data = flow { emitAll(delegate.data) }.flowOn(worker)
 
-    override suspend fun update(transform: (PrivateSettings) -> PrivateSettings) = withContext(Dispatchers.IO) {
+    override suspend fun update(transform: (PrivateSettings) -> PrivateSettings) = withContext(worker) {
         delegate.update(transform)
     }
 }
@@ -111,11 +113,13 @@ private fun payloadAead(file: File, ciphertext: File, name: String, aad: ByteArr
     return keys.getPrimitive(RegistryConfiguration.get(), Aead::class.java)
 }
 
+private const val MasterKeySizeBits = 256
+
 private fun createMasterKey(name: String, strongBox: Boolean) {
     val spec = KeyGenParameterSpec.Builder(name, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
         .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
         .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-        .setKeySize(256)
+        .setKeySize(MasterKeySizeBits)
         .setIsStrongBoxBacked(strongBox)
         .build()
     KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply { init(spec) }.generateKey()

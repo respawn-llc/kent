@@ -48,11 +48,7 @@ import com.arkivanov.essenty.backhandler.BackHandler
 
 data class ShellRegion(val left: Float, val top: Float, val right: Float, val bottom: Float)
 
-data class WindowFacts(
-    val division: ShellRegion? = null,
-    val foldable: Boolean = false,
-    val occlusions: List<ShellRegion> = emptyList(),
-)
+data class WindowFacts(val division: ShellRegion? = null, val foldable: Boolean = false, val occlusions: List<ShellRegion> = emptyList())
 
 @OptIn(ExperimentalMaterial3AdaptiveApi::class)
 @Composable
@@ -93,7 +89,12 @@ fun <R : Any, T : Any> AdaptiveShell(
                 listPane = {
                     AnimatedPane {
                         AvoidOcclusions(occlusions, Modifier.fillMaxSize()) {
-                            PageStack(first, if (panes.mainBack && second == null) ({ back(goBack) }) else null, content = content)
+                            val backButton: (@Composable () -> Unit)? = if (panes.mainBack && second == null) {
+                                { back(goBack) }
+                            } else {
+                                null
+                            }
+                            PageStack(first, backButton, content = content)
                         }
                     }
                 },
@@ -134,7 +135,9 @@ private fun shellLayout(facts: WindowFacts): ShellLayout {
     val nativeHinge = facts.division?.inPixels(density.density)
     val standard = calculatePaneScaffoldDirective(window)
     val hinges = nativeHinge?.let(::listOf) ?: standard.excludedBounds
-    val directive = if (hinges.isEmpty()) standard else {
+    val directive = if (hinges.isEmpty()) {
+        standard
+    } else {
         calculatePaneScaffoldDirectiveWithTwoPanesOnMediumWidth(window).copy(excludedBounds = hinges)
     }
     val rail = window.windowSizeClass.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND)
@@ -176,46 +179,43 @@ private fun ShellBack(handler: BackHandler, enabled: Boolean, onBack: () -> Unit
 }
 
 @Composable
-private fun <R : Any, T : Any> PageStack(
-    stack: ChildStack<R, T>,
-    back: (@Composable () -> Unit)?,
-    content: @Composable (T) -> Unit,
-) {
-    Children(
-        stack = stack,
-        modifier = Modifier.fillMaxSize(),
-        animation = remember { stackAnimation(fade(), disableInputDuringAnimation = true) },
-    ) { child ->
-        Column(Modifier.fillMaxSize()) {
-            back?.invoke()
-            content(child.instance)
-        }
+private fun <R : Any, T : Any> PageStack(stack: ChildStack<R, T>, back: (@Composable () -> Unit)?, content: @Composable (T) -> Unit) = Children(
+    stack = stack,
+    modifier = Modifier.fillMaxSize(),
+    animation = remember { stackAnimation(fade(), disableInputDuringAnimation = true) },
+) { child ->
+    Column(Modifier.fillMaxSize()) {
+        back?.invoke()
+        content(child.instance)
     }
 }
 
 @Composable
-private fun AvoidOcclusions(
-    occlusions: List<Rect>,
-    modifier: Modifier = Modifier,
-    axis: Orientation? = null,
-    content: @Composable () -> Unit,
-) {
+private fun AvoidOcclusions(occlusions: List<Rect>, modifier: Modifier = Modifier, axis: Orientation? = null, content: @Composable () -> Unit) {
     val density = LocalDensity.current
     var bounds by remember { mutableStateOf<Rect?>(null) }
-    val trackBounds = if (occlusions.isEmpty()) Modifier else Modifier.onGloballyPositioned { coordinates ->
-        val (x, y) = coordinates.positionInWindow()
-        bounds = Rect(x, y, x + coordinates.size.width, y + coordinates.size.height)
+    val trackBounds = if (occlusions.isEmpty()) {
+        Modifier
+    } else {
+        Modifier.onGloballyPositioned { coordinates ->
+            val (x, y) = coordinates.positionInWindow()
+            bounds = Rect(x, y, x + coordinates.size.width, y + coordinates.size.height)
+        }
     }
     Box(modifier.then(trackBounds)) {
         val area = bounds
         val clear = area?.let { occlusions.fold(it) { available, obstruction -> available.avoid(obstruction, axis) } }
-        val padding = if (area == null || clear == null || clear == area) Modifier else with(density) {
-            Modifier.absolutePadding(
-                left = (clear.left - area.left).toDp(),
-                top = (clear.top - area.top).toDp(),
-                right = (area.right - clear.right).toDp(),
-                bottom = (area.bottom - clear.bottom).toDp(),
-            )
+        val padding = if (area == null || clear == null || clear == area) {
+            Modifier
+        } else {
+            with(density) {
+                Modifier.absolutePadding(
+                    left = (clear.left - area.left).toDp(),
+                    top = (clear.top - area.top).toDp(),
+                    right = (area.right - clear.right).toDp(),
+                    bottom = (area.bottom - clear.bottom).toDp(),
+                )
+            }
         }
         Box(padding) { content() }
     }

@@ -21,11 +21,7 @@ sealed interface ModalContent {
     interface Sheet : ModalContent
 }
 
-class ModalNavigator<R : Any>(
-    parent: NavigationComponent,
-    serializer: KSerializer<R>,
-    create: (R, NavigationComponent) -> ModalContent,
-) {
+class ModalNavigator<R : Any>(parent: NavigationComponent, serializer: KSerializer<R>, create: (R, NavigationComponent) -> ModalContent) {
     private val navigation = SlotNavigation<R>()
     private val slot = parent.childSlot(navigation, serializer, key = "modal") { route, child ->
         create(route, NavigationComponent(child))

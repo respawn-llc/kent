@@ -12,6 +12,7 @@ kotlin {
         api(libs.navigation.compose)
         api(libs.flow.essenty)
         api(libs.flow.savedstate)
+        implementation(libs.coroutines)
         implementation(libs.compose.foundation)
         implementation(libs.compose.material3)
         implementation(libs.compose.material3.adaptive.layout)

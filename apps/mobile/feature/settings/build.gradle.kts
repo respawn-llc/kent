@@ -15,8 +15,9 @@ kotlin {
         implementation(projects.ui)
         implementation(libs.compose.resources)
         implementation(libs.flow.essenty)
-        api(libs.inputforms)
+        implementation(libs.coroutines)
         implementation(libs.kermit)
+        api(libs.inputforms)
     }
 }
 

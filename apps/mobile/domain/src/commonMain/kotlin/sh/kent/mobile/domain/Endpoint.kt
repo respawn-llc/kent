@@ -6,6 +6,8 @@ import io.ktor.http.URLParserException
 import io.ktor.http.URLProtocol
 import io.ktor.http.Url
 import io.ktor.http.takeFrom
+import pro.respawn.apiresult.ApiResult
+import pro.respawn.apiresult.orElse
 import pro.respawn.kmmutils.inputforms.Form
 import pro.respawn.kmmutils.inputforms.Input
 import pro.respawn.kmmutils.inputforms.ValidationStrategy
@@ -28,10 +30,9 @@ object Endpoint {
         if (!authority.isAddressDraft()) return null
         if (authorityForm(authority) !is Input.Valid) return AddressDraft(text, null)
         val absolute = (scheme ?: URLProtocol.WSS).name + SchemeSeparator + authority
-        val builder = try {
-            URLBuilder().takeFrom(absolute)
-        } catch (_: URLParserException) {
-            return AddressDraft(text, null)
+        val builder = ApiResult { URLBuilder().takeFrom(absolute) }.orElse { cause ->
+            if (cause is URLParserException) return AddressDraft(text, null)
+            throw cause
         }
         if (!builder.host.isCompleteHost()) return AddressDraft(text, null)
         if (builder.host != authority &&

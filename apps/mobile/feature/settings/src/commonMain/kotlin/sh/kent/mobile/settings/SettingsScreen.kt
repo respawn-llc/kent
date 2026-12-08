@@ -54,47 +54,43 @@ import sh.kent.mobile.ui.DestinationProgress
 import sh.kent.mobile.ui.KentButton
 import sh.kent.mobile.ui.KentField
 import sh.kent.mobile.ui.KentSelector
+import sh.kent.mobile.ui.KentTextButton
 import sh.kent.mobile.ui.LocalSuccessColor
 import sh.kent.mobile.ui.SectionHeading
 import sh.kent.mobile.ui.UISettingsRead
 
 @Composable
-fun SettingsScreen(container: SettingsContainer, preferences: UISettingsRead, supportsColors: Boolean) {
-    with(container.store) {
-        val state by subscribe()
-        SettingsContent(state = state, preferences = preferences, supportsColors = supportsColors) { it.send() }
-    }
+fun SettingsScreen(container: SettingsContainer, preferences: UISettingsRead, supportsColors: Boolean): Unit = with(container.store) {
+    val state by subscribe()
+    SettingsContent(state = state, preferences = preferences, supportsColors = supportsColors) { it.send() }
 }
 
 @Composable
-private fun SettingsContent(
-    state: SettingsState,
-    preferences: UISettingsRead,
-    supportsColors: Boolean,
-    dispatch: (SettingsIntent) -> Unit,
-) {
+private fun SettingsContent(state: SettingsState, preferences: UISettingsRead, supportsColors: Boolean, dispatch: (SettingsIntent) -> Unit): Unit =
     when (preferences) {
         is UISettingsRead.Failed -> DestinationError(message = stringResource(Res.string.settings_error))
         UISettingsRead.Loading -> DestinationProgress()
         is UISettingsRead.Loaded -> when (state) {
-            is SettingsState.Error -> DestinationError(message = stringResource(Res.string.settings_error)) { dispatch(SettingsIntent.Retry) }
-            is SettingsState.Content -> SettingsForm(state, preferences.effective, supportsColors, dispatch)
+            is SettingsState.Error -> DestinationError(message = stringResource(Res.string.settings_error)) {
+                KentTextButton(label = stringResource(Res.string.retry)) { dispatch(SettingsIntent.Retry) }
+            }
+            is SettingsState.Content -> SettingsForm(
+                state = state,
+                appearance = preferences.effective,
+                supportsColors = supportsColors,
+                dispatch = dispatch,
+            )
         }
     }
-}
 
 @Composable
-private fun SettingsForm(state: SettingsState.Content, appearance: UISettings, supportsColors: Boolean, dispatch: (SettingsIntent) -> Unit) {
-    Column(
-        modifier = Modifier.verticalScroll(rememberScrollState()).padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
+private fun SettingsForm(state: SettingsState.Content, appearance: UISettings, supportsColors: Boolean, dispatch: (SettingsIntent) -> Unit) =
+    Column(modifier = Modifier.verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(text = stringResource(Res.string.settings), style = MaterialTheme.typography.displayLarge)
         SectionHeading(label = stringResource(Res.string.appearance))
         AppearanceControls(appearance = appearance, supportsColors = supportsColors, dispatch = dispatch)
         ServerControls(state = state, dispatch = dispatch)
     }
-}
 
 @Composable
 private fun ServerControls(state: SettingsState.Content, dispatch: (SettingsIntent) -> Unit) {

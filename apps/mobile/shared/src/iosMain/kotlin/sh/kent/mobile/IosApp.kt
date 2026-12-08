@@ -7,6 +7,7 @@ import androidx.compose.ui.window.ComposeUIViewController
 import kotlinx.cinterop.ExperimentalForeignApi
 import platform.UIKit.UIViewController
 import sh.kent.mobile.arch.BuildMode
+import sh.kent.mobile.database.DatabaseDrivers
 import sh.kent.mobile.local.AppStorage
 import sh.kent.mobile.navigation.ShellRegion
 import sh.kent.mobile.navigation.WindowFacts
@@ -19,11 +20,13 @@ class IosApp {
     private val navigation = appNavigationFactory(
         storage = AppStorage(),
         mode = if (Platform.isDebugBinary) BuildMode.Debug else BuildMode.Release,
+        databases = DatabaseDrivers(),
     ).create(applicationNavigationContext())
 
     @OptIn(ExperimentalForeignApi::class)
-    fun viewController(regions: IosWindowRegions): UIViewController =
-        ComposeUIViewController { App(navigation, regions.facts) }
+    fun viewController(regions: IosWindowRegions): UIViewController = ComposeUIViewController {
+        App(navigation = navigation, facts = regions.facts)
+    }
 }
 
 class IosWindowRegions {

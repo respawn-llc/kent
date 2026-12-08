@@ -14,7 +14,9 @@ class MainActivity : ComponentActivity() {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val navigation = retainedNavigation((application as KentApplication).navigation)
-        setContent { App(navigation, WindowFacts()) }
+        val host = application
+        check(host is KentApplication) { "MainActivity requires KentApplication" }
+        val navigation = retainedNavigation(host.navigation)
+        setContent { App(navigation = navigation, facts = WindowFacts()) }
     }
 }

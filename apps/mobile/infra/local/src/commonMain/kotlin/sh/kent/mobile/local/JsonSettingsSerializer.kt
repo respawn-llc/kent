@@ -15,10 +15,7 @@ import pro.respawn.apiresult.ApiResult
 import pro.respawn.apiresult.orElse
 
 @OptIn(ExperimentalSerializationApi::class)
-internal class JsonSettingsSerializer<T>(
-    override val defaultValue: T,
-    private val serializer: KSerializer<T>,
-) : OkioSerializer<T> {
+internal class JsonSettingsSerializer<T>(override val defaultValue: T, private val serializer: KSerializer<T>) : OkioSerializer<T> {
     override suspend fun readFrom(source: BufferedSource): T = ApiResult {
         Json.decodeFromBufferedSource(serializer, source)
     }.orElse { cause ->
@@ -26,7 +23,5 @@ internal class JsonSettingsSerializer<T>(
         throw cause
     }
 
-    override suspend fun writeTo(t: T, sink: BufferedSink) {
-        Json.encodeToBufferedSink(serializer, t, sink)
-    }
+    override suspend fun writeTo(t: T, sink: BufferedSink) = Json.encodeToBufferedSink(serializer, t, sink)
 }

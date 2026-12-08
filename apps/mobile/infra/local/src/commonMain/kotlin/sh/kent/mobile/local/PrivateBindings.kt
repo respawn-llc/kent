@@ -13,8 +13,7 @@ internal const val PrivateSettingsAccount = "settings"
 object PrivateBindings {
     @Provides
     @SingleIn(AppScope::class)
-    fun privateSettings(storage: AppStorage): SettingsManager<PrivateSettings> =
-        storage.privateSettings(defaultValue = PrivateSettings)
+    fun privateSettings(storage: AppStorage): SettingsManager<PrivateSettings> = storage.privateSettings(defaultValue = PrivateSettings)
 }
 
 internal expect fun AppStorage.privateSettings(defaultValue: PrivateSettings): SettingsManager<PrivateSettings>

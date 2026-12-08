@@ -37,25 +37,37 @@ fun App(navigation: AppNavigation, facts: WindowFacts) {
         Brightness.Light -> false
         Brightness.Dark -> true
     }
-    val platform = platformAppearance(dark)
+    val platform = platformAppearance(dark = dark)
     val use24Hour = when (appearance.clock) {
         ClockFormat.System -> platform.use24Hour
         ClockFormat.Hours12 -> false
         ClockFormat.Hours24 -> true
     }
     CompositionLocalProvider(LocalUse24HourClock provides use24Hour) {
-        KentTheme(dark, platform.deviceColors?.takeIf { appearance.deviceColors }) {
+        KentTheme(dark = dark, deviceColors = platform.deviceColors?.takeIf { appearance.deviceColors }) {
             Surface(modifier = Modifier.fillMaxSize()) {
-                AdaptiveShell(navigator, facts, navigation = { rail, wide ->
-                    val controls: @Composable () -> Unit = {
-                        KentTextButton(stringResource(Res.string.settings)) { navigator.open(Destination.Settings, wide) }
-                    }
-                    if (rail) NavigationRail { controls() } else NavigationBar { controls() }
-                }, back = { KentTextButton(stringResource(Res.string.back), it) }, modal = { navigation.modal.Host(it) }) { child ->
+                AdaptiveShell(
+                    navigator = navigator,
+                    facts = facts,
+                    navigation = { rail, wide ->
+                        val controls: @Composable () -> Unit = {
+                            KentTextButton(label = stringResource(Res.string.settings)) { navigator.open(Destination.Settings, wide) }
+                        }
+                        if (rail) NavigationRail { controls() } else NavigationBar { controls() }
+                    },
+                    back = { KentTextButton(label = stringResource(Res.string.back), onClick = it) },
+                    modal = { navigation.modal.Host(paneWidth = it) },
+                ) { child ->
                     child.entry.Content {
                         when (child) {
-                            is DestinationChild.Kent -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(stringResource(Res.string.kent)) }
-                            is DestinationChild.Settings -> SettingsScreen(child.container, preferences, platform.deviceColors != null)
+                            is DestinationChild.Kent -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(text = stringResource(Res.string.kent))
+                            }
+                            is DestinationChild.Settings -> SettingsScreen(
+                                container = child.container,
+                                preferences = preferences,
+                                supportsColors = platform.deviceColors != null,
+                            )
                         }
                     }
                 }

@@ -5,8 +5,7 @@ on:
     paths: &mobile_paths
       - 'VERSION'
       - 'apps/mobile/**'
-      - 'api/proto/**'
-      - 'shared/protocol/**'
+      - 'shared/protocol/version.json'
       - 'apps/assets/apple/Kent.icon/**'
       - '.github/workflows/mobile.yml'
       - 'justfile'

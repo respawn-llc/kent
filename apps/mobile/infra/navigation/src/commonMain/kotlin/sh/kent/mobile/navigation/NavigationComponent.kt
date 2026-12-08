@@ -11,7 +11,5 @@ class NavigationComponent(context: ComponentContext) : ComponentContext by conte
     private val subscriberLifecycle = lifecycle.asSubscriberLifecycle
 
     @Composable
-    fun Content(content: @Composable () -> Unit) {
-        ProvideSubscriberLifecycle(subscriberLifecycle, content)
-    }
+    fun Content(content: @Composable () -> Unit) = ProvideSubscriberLifecycle(subscriberLifecycle, content)
 }

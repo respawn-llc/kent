@@ -14,6 +14,7 @@ import kotlinx.cinterop.ptr
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emitAll
@@ -54,6 +55,8 @@ import platform.Security.kSecClass
 import platform.Security.kSecClassGenericPassword
 import platform.Security.kSecReturnData
 import platform.Security.kSecValueData
+import pro.respawn.apiresult.ApiResult
+import pro.respawn.apiresult.orElse
 import sh.kent.mobile.domain.PrivateSettings
 import sh.kent.mobile.domain.SettingsManager
 import sh.kent.mobile.domain.SettingsStorageFailure
@@ -64,18 +67,19 @@ internal actual fun AppStorage.privateSettings(defaultValue: PrivateSettings): S
 private class KeychainSettings(
     private val service: String,
     private val serializer: JsonSettingsSerializer<PrivateSettings>,
+    private val worker: CoroutineDispatcher = Dispatchers.Default,
 ) : SettingsManager<PrivateSettings> {
     private val mutex = Mutex()
     private val state = MutableStateFlow<PrivateSettings?>(null)
 
     override val data = flow {
-        withContext(Dispatchers.Default) {
+        withContext(worker) {
             mutex.withLock { load() }
         }
         emitAll(state.filterNotNull())
     }
 
-    override suspend fun update(transform: (PrivateSettings) -> PrivateSettings) = withContext(Dispatchers.Default) {
+    override suspend fun update(transform: (PrivateSettings) -> PrivateSettings) = withContext(worker) {
         mutex.withLock {
             val current = load()
             val next = transform(current)
@@ -105,9 +109,8 @@ private class KeychainSettings(
         if (status == errSecItemNotFound) return@query serializer.defaultValue
         checkStatus(status, "read")
         val source = KeychainDataSource(checkNotNull(data).reinterpret()).buffer()
-        try {
-            serializer.readFrom(source)
-        } catch (_: CorruptionException) {
+        ApiResult { serializer.readFrom(source) }.orElse { cause ->
+            if (cause !is CorruptionException) throw cause
             Logger.w { "Private settings Keychain item has invalid data" }
             throw SettingsStorageFailure(CorruptionException("Invalid private settings Keychain data"))
         }

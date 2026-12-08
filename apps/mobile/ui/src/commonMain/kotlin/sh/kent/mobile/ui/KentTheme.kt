@@ -54,7 +54,7 @@ fun KentTheme(dark: Boolean, deviceColors: ColorScheme?, content: @Composable ()
     val scheme = deviceColors ?: if (dark) brandDark else brandLight
     val opacity = remember { Animatable(1f) }
     var previous by remember { mutableStateOf(scheme) }
-    LaunchedEffect(scheme) {
+    LaunchedEffect(key1 = scheme) {
         if (scheme !== previous) {
             previous = scheme
             opacity.snapTo(0f)
@@ -62,7 +62,7 @@ fun KentTheme(dark: Boolean, deviceColors: ColorScheme?, content: @Composable ()
         }
     }
     CompositionLocalProvider(LocalSuccessColor provides if (dark) successDark else successLight) {
-        Box(Modifier.graphicsLayer { alpha = opacity.value }) {
+        Box(modifier = Modifier.graphicsLayer { alpha = opacity.value }) {
             MaterialExpressiveTheme(colorScheme = scheme, typography = type, content = content)
         }
     }

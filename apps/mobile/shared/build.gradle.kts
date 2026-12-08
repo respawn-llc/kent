@@ -22,6 +22,7 @@ kotlin {
         implementation(projects.arch)
         implementation(projects.domain)
         implementation(libs.serialization.json)
+        implementation(libs.coroutines)
         implementation(libs.kermit)
         implementation(projects.feature.settings)
         api(projects.infra.navigation)
