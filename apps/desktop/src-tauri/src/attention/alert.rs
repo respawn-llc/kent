@@ -237,10 +237,9 @@ fn preview(markdown: &str) -> String {
     use pulldown_cmark::{Event, Options, Parser, TagEnd};
     let options =
         Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
-    let clean = strip_non_html5_markup(markdown, options);
     let mut text = String::new();
     let mut has_html = false;
-    for event in Parser::new_ext(clean.as_ref(), options) {
+    for event in Parser::new_ext(markdown, options) {
         match event {
             Event::Text(value) | Event::Code(value) => {
                 for character in value.chars() {
@@ -277,127 +276,6 @@ fn preview(markdown: &str) -> String {
         fragment.text()
     };
     text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn strip_non_html5_markup(
-    markdown: &str,
-    options: pulldown_cmark::Options,
-) -> std::borrow::Cow<'_, str> {
-    use pulldown_cmark::{Event, Parser};
-    use std::borrow::Cow;
-
-    let source = markdown.as_bytes();
-    let mut clean = String::new();
-    let mut cursor = 0;
-    let mut copied = 0;
-    for (event, span) in Parser::new_ext(markdown, options).into_offset_iter() {
-        if !matches!(event, Event::Html(_) | Event::InlineHtml(_)) {
-            continue;
-        }
-        cursor = cursor.max(span.start);
-        while cursor < span.end {
-            if source[cursor] != b'<' {
-                cursor += 1;
-                continue;
-            }
-            let start = cursor;
-            let rest = &source[start..];
-            let declaration = rest
-                .get(..9)
-                .is_some_and(|head| head.eq_ignore_ascii_case(b"<!DOCTYPE"))
-                && rest
-                    .get(9)
-                    .is_some_and(|byte| byte.is_ascii_whitespace() || *byte == b'>');
-            let hidden_end = if rest.starts_with(b"<![CDATA[") {
-                delimited_end(rest, 9, b"]]>")
-            } else if rest.starts_with(b"<?") {
-                quoted_end(rest, 2, b"?>")
-            } else if declaration {
-                quoted_end(rest, 9, b">")
-            } else {
-                cursor = if rest.starts_with(b"<!--") {
-                    delimited_end(rest, 4, b"-->")
-                        .map(|end| start + end)
-                        .unwrap_or(source.len())
-                } else if rest
-                    .get(1)
-                    .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'/')
-                {
-                    quoted_end(rest, 1, b">")
-                        .map(|end| start + raw_text_end(rest, end).unwrap_or(end))
-                        .unwrap_or(span.end)
-                } else {
-                    start + 1
-                };
-                continue;
-            };
-            // CommonMark can split one construct across several HTML and text
-            // events. Use its original source span to consume the entire token.
-            cursor = hidden_end.map(|end| start + end).unwrap_or(source.len());
-            clean.push_str(&markdown[copied..start]);
-            copied = cursor;
-        }
-    }
-    if copied == 0 {
-        Cow::Borrowed(markdown)
-    } else {
-        clean.push_str(&markdown[copied..]);
-        Cow::Owned(clean)
-    }
-}
-
-fn raw_text_end(source: &[u8], content: usize) -> Option<usize> {
-    let name = &source[1..content - 1];
-    let name = name
-        .split(|byte| byte.is_ascii_whitespace() || *byte == b'/')
-        .next()?;
-    if ![b"script".as_slice(), b"style", b"textarea", b"title"]
-        .iter()
-        .any(|tag| name.eq_ignore_ascii_case(tag))
-    {
-        return None;
-    }
-    let closing = source[content..]
-        .windows(2 + name.len())
-        .enumerate()
-        .find(|(offset, prefix)| {
-            prefix.starts_with(b"</")
-                && prefix[2..].eq_ignore_ascii_case(name)
-                && source
-                    .get(content + offset + prefix.len())
-                    .is_some_and(|byte| {
-                        byte.is_ascii_whitespace() || *byte == b'>' || *byte == b'/'
-                    })
-        })
-        .map(|(offset, prefix)| content + offset + prefix.len());
-    Some(
-        closing
-            .and_then(|start| quoted_end(source, start, b">"))
-            .unwrap_or(source.len()),
-    )
-}
-
-fn delimited_end(source: &[u8], start: usize, terminator: &[u8]) -> Option<usize> {
-    source[start..]
-        .windows(terminator.len())
-        .position(|window| window == terminator)
-        .map(|offset| start + offset + terminator.len())
-}
-
-fn quoted_end(source: &[u8], start: usize, terminator: &[u8]) -> Option<usize> {
-    let mut quote = None;
-    for (offset, byte) in source.iter().copied().enumerate().skip(start) {
-        match quote {
-            Some(open) if byte == open => quote = None,
-            Some(_) => {}
-            None if matches!(byte, b'\'' | b'"') => quote = Some(byte),
-            None if source[offset..].starts_with(terminator) => {
-                return Some(offset + terminator.len())
-            }
-            None => {}
-        }
-    }
-    None
 }
 
 fn truncate(value: String) -> String {
