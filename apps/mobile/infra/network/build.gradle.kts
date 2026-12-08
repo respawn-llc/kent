@@ -1,3 +1,5 @@
+import java.io.ByteArrayOutputStream
+
 plugins {
     id("mobile.kmp")
     alias(libs.plugins.wire)
@@ -28,11 +30,12 @@ val generateBinding = tasks.register<Exec>("generateHandshakeOperation") {
     workingDir(repo)
     commandLine("go", "run", "./apps/mobile/infra/network/codegen")
     val target = bindings.get().file("HandshakeOperation.kt").asFile
-    doFirst {
+    val generated = ByteArrayOutputStream()
+    standardOutput = generated
+    doLast {
         target.parentFile.mkdirs()
-        standardOutput = target.outputStream()
+        target.writeBytes(generated.toByteArray())
     }
-    doLast { standardOutput.close() }
 }
 
 wire {

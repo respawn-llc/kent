@@ -19,8 +19,6 @@ private fun String.isValidHost(): Boolean {
     }
 }
 
-internal expect fun isNumericAddress(host: String): Boolean
-
 class Endpoint private constructor(val host: String, val port: Int, val security: TransportSecurity) {
     companion object {
         private fun validatedHost(host: String): String? {
