@@ -80,17 +80,13 @@ func ParseSessionSelector(raw string) (SessionSelector, error) {
 
 func parseSessionLink(raw string) (SessionID, bool, error) {
 	parsed, err := url.Parse(raw)
-	isSessionLink := hasSessionLinkScheme(raw)
 	if err != nil {
-		if isSessionLink {
+		if hasSessionLinkScheme(raw) {
 			return SessionID{}, true, &InvalidSessionLinkError{Cause: fmt.Errorf("invalid Session link: %w", err)}
 		}
 		return SessionID{}, false, nil
 	}
 	if parsed == nil || !strings.EqualFold(parsed.Scheme, "kent") {
-		if isSessionLink {
-			return SessionID{}, true, &InvalidSessionLinkError{Cause: errors.New("invalid Session link URL")}
-		}
 		return SessionID{}, false, nil
 	}
 	if !strings.EqualFold(parsed.Hostname(), "session") {
