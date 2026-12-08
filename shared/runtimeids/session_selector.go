@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 const MaxSessionShortID int64 = 9_007_199_254_740_991
@@ -79,13 +80,17 @@ func ParseSessionSelector(raw string) (SessionSelector, error) {
 
 func parseSessionLink(raw string) (SessionID, bool, error) {
 	parsed, err := url.Parse(raw)
+	isSessionLink := hasSessionLinkScheme(raw)
 	if err != nil {
-		if hasSessionLinkScheme(raw) {
+		if isSessionLink {
 			return SessionID{}, true, &InvalidSessionLinkError{Cause: fmt.Errorf("invalid Session link: %w", err)}
 		}
 		return SessionID{}, false, nil
 	}
 	if parsed == nil || !strings.EqualFold(parsed.Scheme, "kent") {
+		if isSessionLink {
+			return SessionID{}, true, &InvalidSessionLinkError{Cause: errors.New("invalid Session link URL")}
+		}
 		return SessionID{}, false, nil
 	}
 	if !strings.EqualFold(parsed.Hostname(), "session") {
@@ -102,6 +107,7 @@ func parseSessionLink(raw string) (SessionID, bool, error) {
 
 func hasSessionLinkScheme(value string) bool {
 	const scheme = "kent"
+	value = strings.TrimLeftFunc(value, unicode.IsSpace)
 	if len(value) <= len(scheme) || value[len(scheme)] != ':' {
 		return false
 	}

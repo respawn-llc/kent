@@ -9,7 +9,7 @@ export type MarkdownLinkTarget =
 export function markdownLinkTarget(value: string | undefined): MarkdownLinkTarget | undefined {
   if (value === undefined) return undefined;
   if (markdownUrlScheme(value) === "kent") return { kind: "session", url: value };
-  if (value.startsWith("//") || invalidPathCharacters(value)) return undefined;
+  if (value.startsWith("//")) return undefined;
 
   const absolutePath = value.startsWith("/");
   let url: URL;
@@ -22,6 +22,7 @@ export function markdownLinkTarget(value: string | undefined): MarkdownLinkTarge
   const external = safeExternalUrlFromParsed(url);
   if (external !== undefined) return { kind: "external", url: external };
   if (!absolutePath && !value.slice(url.protocol.length).startsWith("//")) return undefined;
+  if (invalidPathCharacters(value)) return undefined;
   const target = localFileTarget(url, absolutePath);
   return target;
 }

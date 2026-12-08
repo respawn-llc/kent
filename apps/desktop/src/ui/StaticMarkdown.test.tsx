@@ -97,3 +97,19 @@ describe("Chat Session-link destinations", () => {
     },
   );
 });
+
+it("keeps sanitized HTTPS links clickable when URL parsing normalizes path backslashes", async () => {
+  const openExternal = vi.fn();
+  const user = userEvent.setup({ delay: null });
+
+  render(
+    <MarkdownLinkProvider openExternal={openExternal}>
+      <StaticMarkdown value={'<a href="https://example.com/a\\b">ordinary</a>'} />
+    </MarkdownLinkProvider>,
+  );
+
+  const link = screen.getByRole("link", { name: "ordinary" });
+  expect(link).toHaveAttribute("href", "https://example.com/a/b");
+  await user.click(link);
+  expect(openExternal).toHaveBeenCalledWith("https://example.com/a/b");
+});
