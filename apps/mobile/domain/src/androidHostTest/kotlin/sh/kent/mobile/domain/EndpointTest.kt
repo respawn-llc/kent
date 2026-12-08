@@ -26,7 +26,7 @@ class EndpointTest :
             }
             listOf(
                 "", "bad name", "https://kent.local", "kent.local/path", "name@kent.local",
-                "localhost:443", "256.0.0.1", "::::", "-invalid.local",
+                "localhost:443", "kent.local:8443", "::1%1", "256.0.0.1", "::::", "-invalid.local",
             ).forEach { host ->
                 Endpoint.parse(host, "443", TransportSecurity.Encrypted) shouldBe null
             }
