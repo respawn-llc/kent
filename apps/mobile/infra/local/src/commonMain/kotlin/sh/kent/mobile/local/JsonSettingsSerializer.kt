@@ -10,16 +10,20 @@ import kotlinx.serialization.json.okio.decodeFromBufferedSource
 import kotlinx.serialization.json.okio.encodeToBufferedSink
 import okio.BufferedSink
 import okio.BufferedSource
+import okio.EOFException
+import pro.respawn.apiresult.ApiResult
+import pro.respawn.apiresult.orElse
 
 @OptIn(ExperimentalSerializationApi::class)
 internal class JsonSettingsSerializer<T>(
     override val defaultValue: T,
     private val serializer: KSerializer<T>,
 ) : OkioSerializer<T> {
-    override suspend fun readFrom(source: BufferedSource): T = try {
+    override suspend fun readFrom(source: BufferedSource): T = ApiResult {
         Json.decodeFromBufferedSource(serializer, source)
-    } catch (cause: SerializationException) {
-        throw CorruptionException("Invalid settings data", cause)
+    }.orElse { cause ->
+        if (cause is SerializationException || cause is EOFException) throw CorruptionException("Invalid settings data", cause)
+        throw cause
     }
 
     override suspend fun writeTo(t: T, sink: BufferedSink) {

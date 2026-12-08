@@ -3,12 +3,12 @@ package sh.kent.mobile.local
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
-import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.DataStoreFactory
 import androidx.datastore.core.Serializer
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.tink.AeadSerializer
+import co.touchlab.kermit.Logger
 import com.google.crypto.tink.Aead
 import com.google.crypto.tink.KeysetHandle
 import com.google.crypto.tink.RegistryConfiguration
@@ -25,14 +25,15 @@ import okio.Path
 import okio.buffer
 import okio.sink
 import okio.source
+import pro.respawn.apiresult.ApiResult
+import pro.respawn.apiresult.orElse
 import sh.kent.mobile.domain.PrivateSettings
 import sh.kent.mobile.domain.SettingsManager
+import sh.kent.mobile.domain.SettingsStorageFailure
 import java.io.File
-import java.io.IOException
+import java.io.FileNotFoundException
 import java.io.InputStream
 import java.io.OutputStream
-import java.nio.file.Files
-import java.nio.file.NoSuchFileException
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.ProviderException
@@ -65,31 +66,29 @@ private fun privateData(dir: Path, defaultValue: PrivateSettings): DataStore<Pri
             sink.emit()
         }
     }
+    val ciphertext = (dir / "$name.bin").toFile()
     return DataStoreFactory.create(
-        serializer = AeadSerializer(payloadAead((dir / "$name.keyset").toFile(), name, associated), payload, associated),
+        serializer = AeadSerializer(payloadAead((dir / "$name.keyset").toFile(), ciphertext, name, associated), payload, associated),
         corruptionHandler = ReplaceFileCorruptionHandler {
-            Log.w("Kent", "Encrypted payload failed integrity or decoding checks; restoring encrypted defaults")
+            Logger.w { "Encrypted payload failed integrity or decoding checks; restoring encrypted defaults" }
             defaultValue
         },
-        produceFile = { (dir / "$name.bin").toFile() },
+        produceFile = { ciphertext },
     )
 }
 
-private fun payloadAead(file: File, name: String, aad: ByteArray): Aead {
+private fun payloadAead(file: File, ciphertext: File, name: String, aad: ByteArray): Aead {
     AeadConfig.register()
-    val existing = try {
-        Files.readAllBytes(file.toPath())
-    } catch (_: NoSuchFileException) {
+    val atomic = AtomicFile(file)
+    val existing = ApiResult { atomic.openRead().use { it.readBytes() } }.orElse { cause ->
+        if (cause !is FileNotFoundException || file.exists() || ciphertext.exists()) throw SettingsStorageFailure(cause)
         null
     }
     val keystore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     if (!keystore.containsAlias(name)) {
-        check(existing == null) { "Keystore key for existing private data is unavailable" }
-        try {
-            createMasterKey(name, true)
-        } catch (_: GeneralSecurityException) {
-            createMasterKey(name, false)
-        } catch (_: ProviderException) {
+        if (existing != null) throw SettingsStorageFailure(GeneralSecurityException("Private storage key unavailable"))
+        ApiResult { createMasterKey(name, true) }.orElse { cause ->
+            if (cause !is GeneralSecurityException && cause !is ProviderException) throw cause
             createMasterKey(name, false)
         }
     }
@@ -99,14 +98,13 @@ private fun payloadAead(file: File, name: String, aad: ByteArray): Aead {
     } else {
         KeysetHandle.generateNew(PredefinedAeadParameters.AES256_GCM).also { handle ->
             val bytes = TinkProtoKeysetFormat.serializeEncryptedKeyset(handle, master, aad)
-            val atomic = AtomicFile(file)
             val output = atomic.startWrite()
-            try {
+            ApiResult {
                 output.write(bytes)
                 atomic.finishWrite(output)
-            } catch (e: IOException) {
+            }.orElse { cause ->
                 atomic.failWrite(output)
-                throw e
+                throw cause
             }
         }
     }
@@ -117,6 +115,7 @@ private fun createMasterKey(name: String, strongBox: Boolean) {
     val spec = KeyGenParameterSpec.Builder(name, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
         .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
         .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+        .setKeySize(256)
         .setIsStrongBoxBacked(strongBox)
         .build()
     KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply { init(spec) }.generateKey()
