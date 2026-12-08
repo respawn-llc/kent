@@ -37,6 +37,12 @@ Keep `PrivateSettings` to one small preferences record, separate from regular pr
 
 ## Contributor tools
 
+### Brand palette source
+
+`BrandColors.kt` uses `material-color-utilities` 0.2.6 (Python), `Variant.EXPRESSIVE`, and contrast level `0.0`. Build light and dark schemes from blue `#3185FC`. Keep its surface and neutral roles, including dark surface `#12131A`. For each secondary, tertiary, and error role, take the corresponding **primary** role from an Expressive scheme generated with the family seed: `#F96824` for secondary and tertiary, `#DC2E3C` for error.
+
+For each accent-family role, including its fixed and “on” roles, set the final color to the sampled role's HCT tone in `TonalPalette(Hct(seed).hue, Hct(seed).chroma)`. Apply this step to `surfaceTint` with the primary seed. Set `primary` and `primaryContainer` to Kent blue, `secondary` and `tertiary` to orange, `error` to the error seed, and `onPrimary`, `onPrimaryContainer`, `onSecondary`, and `onTertiary` to `#12100E` in both schemes. Use `onSurface` for `onBackground`. Export the color roles except `shadow` in Material utility order.
+
 Use KSRC for Kotlin dependency source inspection. Write unit tests with Kotest without mocks.
 
 ## Gradle configuration

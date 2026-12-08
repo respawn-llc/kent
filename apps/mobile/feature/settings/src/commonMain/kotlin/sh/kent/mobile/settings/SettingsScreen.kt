@@ -21,10 +21,10 @@ import org.jetbrains.compose.resources.stringResource
 import pro.respawn.flowmvi.compose.dsl.subscribe
 import pro.respawn.flowmvi.dsl.send
 import pro.respawn.kmmutils.inputforms.Input
-import sh.kent.mobile.domain.Appearance
 import sh.kent.mobile.domain.Brightness
 import sh.kent.mobile.domain.ClockFormat
 import sh.kent.mobile.domain.Endpoint
+import sh.kent.mobile.domain.UISettings
 import sh.kent.mobile.settings.resources.Res
 import sh.kent.mobile.settings.resources.address_invalid
 import sh.kent.mobile.settings.resources.address_rejected
@@ -49,49 +49,42 @@ import sh.kent.mobile.settings.resources.system
 import sh.kent.mobile.settings.resources.theme
 import sh.kent.mobile.settings.resources.theme_dark
 import sh.kent.mobile.settings.resources.theme_light
-import sh.kent.mobile.ui.AppearanceProjection
 import sh.kent.mobile.ui.DestinationError
 import sh.kent.mobile.ui.DestinationProgress
 import sh.kent.mobile.ui.KentButton
 import sh.kent.mobile.ui.KentField
 import sh.kent.mobile.ui.KentSelector
-import sh.kent.mobile.ui.LocalAppearance
 import sh.kent.mobile.ui.LocalSuccessColor
-import sh.kent.mobile.ui.PreferenceRead
 import sh.kent.mobile.ui.SectionHeading
+import sh.kent.mobile.ui.UISettingsRead
 
 @Composable
-fun SettingsScreen(container: SettingsContainer) {
+fun SettingsScreen(container: SettingsContainer, preferences: UISettingsRead, supportsColors: Boolean) {
     with(container.store) {
         val state by subscribe()
-        SettingsContent(state = state, projection = LocalAppearance.current) { it.send() }
+        SettingsContent(state = state, preferences = preferences, supportsColors = supportsColors) { it.send() }
     }
 }
 
 @Composable
-private fun SettingsContent(state: SettingsState, projection: AppearanceProjection, dispatch: (SettingsIntent) -> Unit) {
-    val read = projection.read
-    if (read is PreferenceRead.Failed) {
-        DestinationError(message = stringResource(Res.string.settings_error))
-        return
-    }
-    when (state) {
-        is SettingsState.Error -> DestinationError(message = stringResource(Res.string.settings_error)) { dispatch(SettingsIntent.Retry) }
-        is SettingsState.Content -> if (read is PreferenceRead.Loaded) {
-            SettingsForm(
-                state = state,
-                appearance = read.appearance,
-                supportsColors = projection.supportsDeviceColors,
-                dispatch = dispatch,
-            )
-        } else {
-            DestinationProgress()
+private fun SettingsContent(
+    state: SettingsState,
+    preferences: UISettingsRead,
+    supportsColors: Boolean,
+    dispatch: (SettingsIntent) -> Unit,
+) {
+    when (preferences) {
+        is UISettingsRead.Failed -> DestinationError(message = stringResource(Res.string.settings_error))
+        UISettingsRead.Loading -> DestinationProgress()
+        is UISettingsRead.Loaded -> when (state) {
+            is SettingsState.Error -> DestinationError(message = stringResource(Res.string.settings_error)) { dispatch(SettingsIntent.Retry) }
+            is SettingsState.Content -> SettingsForm(state, preferences.effective, supportsColors, dispatch)
         }
     }
 }
 
 @Composable
-private fun SettingsForm(state: SettingsState.Content, appearance: Appearance, supportsColors: Boolean, dispatch: (SettingsIntent) -> Unit) {
+private fun SettingsForm(state: SettingsState.Content, appearance: UISettings, supportsColors: Boolean, dispatch: (SettingsIntent) -> Unit) {
     Column(
         modifier = Modifier.verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -150,7 +143,7 @@ private fun Input.validationMessage(): String? = when (this) {
 }
 
 @Composable
-private fun AppearanceControls(appearance: Appearance, supportsColors: Boolean, dispatch: (SettingsIntent) -> Unit) {
+private fun AppearanceControls(appearance: UISettings, supportsColors: Boolean, dispatch: (SettingsIntent) -> Unit) {
     Text(text = stringResource(Res.string.theme), style = MaterialTheme.typography.titleMedium)
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Brightness.entries.forEach {

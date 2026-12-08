@@ -1,5 +1,6 @@
 package sh.kent.mobile.settings
 
+import co.touchlab.kermit.Logger
 import dev.zacsweers.metro.Assisted
 import dev.zacsweers.metro.AssistedFactory
 import dev.zacsweers.metro.AssistedInject
@@ -19,11 +20,13 @@ import pro.respawn.flowmvi.savedstate.api.Saver
 import pro.respawn.flowmvi.savedstate.dsl.MapSaver
 import sh.kent.mobile.arch.StoreConfiguration
 import sh.kent.mobile.domain.AddressDraft
-import sh.kent.mobile.domain.AppearanceRepository
 import sh.kent.mobile.domain.Brightness
 import sh.kent.mobile.domain.ClockFormat
 import sh.kent.mobile.domain.ConnectionFailure
 import sh.kent.mobile.domain.ConnectionRepository
+import sh.kent.mobile.domain.SettingsManager
+import sh.kent.mobile.domain.SettingsStorageFailure
+import sh.kent.mobile.domain.UISettings
 
 sealed interface ConnectionStatus {
     data object Idle : ConnectionStatus
@@ -69,7 +72,7 @@ class SettingsContainer(
     @Assisted saver: Saver<SettingsCheckpoint>,
     repository: ConnectionRepository,
     configuration: StoreConfiguration,
-    preferences: AppearanceRepository,
+    preferences: SettingsManager<UISettings>,
 ) : Container<SettingsState, SettingsIntent, Nothing> {
     @AssistedFactory
     fun interface Factory {
@@ -85,6 +88,7 @@ class SettingsContainer(
         with(configuration) { invoke("Settings", saver = settingsSaver) }
         configure { parallelIntents = false }
         recover {
+            if (it is SettingsStorageFailure) Logger.e(it) { "Could not save UI settings" }
             updateState {
                 when (this) {
                     is SettingsState.Content -> SettingsState.Error(this, it)

@@ -1,24 +1,31 @@
 package sh.kent.mobile.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontFamily
 import org.jetbrains.compose.resources.Font
 import sh.kent.mobile.ui.resources.Res
-import sh.kent.mobile.ui.resources.monaspace_neon
 import sh.kent.mobile.ui.resources.montserrat_alternates
 import sh.kent.mobile.ui.resources.nunito
 
 private val successLight = Color(0xFF1B6B39)
 private val successDark = Color(0xFF82D994)
 
-val LocalCodeFont = staticCompositionLocalOf<FontFamily> { FontFamily.Monospace }
 val LocalSuccessColor = staticCompositionLocalOf<Color> { error("Missing Kent success color") }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -26,7 +33,6 @@ val LocalSuccessColor = staticCompositionLocalOf<Color> { error("Missing Kent su
 fun KentTheme(dark: Boolean, deviceColors: ColorScheme?, content: @Composable () -> Unit) {
     val heading = FontFamily(Font(Res.font.montserrat_alternates))
     val text = FontFamily(Font(Res.font.nunito))
-    val mono = FontFamily(Font(Res.font.monaspace_neon))
     val base = Typography()
     val type = Typography(
         displayLarge = base.displayLarge.copy(fontFamily = heading),
@@ -45,11 +51,19 @@ fun KentTheme(dark: Boolean, deviceColors: ColorScheme?, content: @Composable ()
         labelMedium = base.labelMedium.copy(fontFamily = text),
         labelSmall = base.labelSmall.copy(fontFamily = text),
     )
-    CompositionLocalProvider(LocalCodeFont provides mono, LocalSuccessColor provides if (dark) successDark else successLight) {
-        MaterialExpressiveTheme(
-            colorScheme = deviceColors ?: if (dark) brandDark else brandLight,
-            typography = type,
-            content = content,
-        )
+    val scheme = deviceColors ?: if (dark) brandDark else brandLight
+    val opacity = remember { Animatable(1f) }
+    var previous by remember { mutableStateOf(scheme) }
+    LaunchedEffect(scheme) {
+        if (scheme !== previous) {
+            previous = scheme
+            opacity.snapTo(0f)
+            opacity.animateTo(1f)
+        }
+    }
+    CompositionLocalProvider(LocalSuccessColor provides if (dark) successDark else successLight) {
+        Box(Modifier.graphicsLayer { alpha = opacity.value }) {
+            MaterialExpressiveTheme(colorScheme = scheme, typography = type, content = content)
+        }
     }
 }

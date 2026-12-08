@@ -14,8 +14,14 @@ import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
+import okio.Buffer
 import platform.CoreFoundation.CFDataCreate
 import platform.CoreFoundation.CFDataGetBytePtr
 import platform.CoreFoundation.CFDataGetLength
@@ -28,7 +34,6 @@ import platform.CoreFoundation.kCFBooleanTrue
 import platform.CoreFoundation.kCFStringEncodingUTF8
 import platform.Security.SecItemAdd
 import platform.Security.SecItemCopyMatching
-import platform.Security.SecItemDelete
 import platform.Security.SecItemUpdate
 import platform.Security.errSecItemNotFound
 import platform.Security.errSecSuccess
@@ -40,26 +45,55 @@ import platform.Security.kSecClass
 import platform.Security.kSecClassGenericPassword
 import platform.Security.kSecReturnData
 import platform.Security.kSecValueData
-import sh.kent.mobile.domain.PrivateItem
-import sh.kent.mobile.domain.PrivateStore
-import sh.kent.mobile.domain.PrivateStores
+import sh.kent.mobile.domain.PrivateSettings
+import sh.kent.mobile.domain.SettingsManager
 
-actual fun privateStores(directory: String): PrivateStores = object : ItemBindings() {
-    override fun <T : Any> create(item: PrivateItem<T>): PrivateStore<T> = KeychainStore(item)
-}
+internal actual fun AppStorage.privateSettings(defaultValue: PrivateSettings): SettingsManager<PrivateSettings> =
+    KeychainSettings(privateSettingsService, JsonSettingsSerializer(defaultValue, PrivateSettings.serializer()))
 
-private class KeychainStore<T : Any>(private val item: PrivateItem<T>) : PrivateStore<T> {
-    private suspend fun <R> query(block: MemScope.(CFMutableDictionaryRef) -> R): R = withContext(Dispatchers.Default) {
-        memScoped {
-            val query = dictionary()
-            CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword)
-            CFDictionarySetValue(query, kSecAttrService, text("sh.kent.mobile.private"))
-            CFDictionarySetValue(query, kSecAttrAccount, text(item.name))
-            block(query)
+private class KeychainSettings(
+    private val service: String,
+    private val serializer: JsonSettingsSerializer<PrivateSettings>,
+) : SettingsManager<PrivateSettings> {
+    private val mutex = Mutex()
+    private val state = MutableStateFlow<PrivateSettings?>(null)
+
+    override val data = flow {
+        withContext(Dispatchers.Default) {
+            mutex.withLock { load() }
+        }
+        emitAll(state.filterNotNull())
+    }
+
+    override suspend fun update(transform: (PrivateSettings) -> PrivateSettings) = withContext(Dispatchers.Default) {
+        mutex.withLock {
+            val current = load()
+            val next = transform(current)
+            if (next != current) {
+                val buffer = Buffer()
+                serializer.writeTo(next, buffer)
+                write(buffer.readByteArray())
+                state.value = next
+            }
         }
     }
 
-    override suspend fun read(): T? = query { query ->
+    // Called under the same lock that owns updates to the Keychain item.
+    private suspend fun load(): PrivateSettings = state.value ?: run {
+        val bytes = read()
+        val value = if (bytes == null) serializer.defaultValue else serializer.readFrom(Buffer().write(bytes))
+        value.also { state.value = it }
+    }
+
+    private fun <R> query(block: MemScope.(CFMutableDictionaryRef) -> R): R = memScoped {
+        val query = dictionary()
+        CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword)
+        CFDictionarySetValue(query, kSecAttrService, text(service))
+        CFDictionarySetValue(query, kSecAttrAccount, text(PrivateSettingsAccount))
+        block(query)
+    }
+
+    private fun read(): ByteArray? = query { query ->
         CFDictionarySetValue(query, kSecReturnData, kCFBooleanTrue)
         val result = alloc<COpaquePointerVar>()
         val status = SecItemCopyMatching(query, result.ptr)
@@ -69,12 +103,10 @@ private class KeychainStore<T : Any>(private val item: PrivateItem<T>) : Private
         defer { CFRelease(data) }
         val size = CFDataGetLength(data.reinterpret()).toInt()
         check(size > 0) { "Empty private Keychain item" }
-        val bytes = checkNotNull(CFDataGetBytePtr(data.reinterpret())).readBytes(size)
-        Json.decodeFromString(item.serializer, bytes.decodeToString(throwOnInvalidSequence = true))
+        checkNotNull(CFDataGetBytePtr(data.reinterpret())).readBytes(size)
     }
 
-    override suspend fun replace(value: T) = query { query ->
-        val bytes = Json.encodeToString(item.serializer, value).encodeToByteArray()
+    private fun write(bytes: ByteArray) = query { query ->
         val data = bytes.usePinned { checkNotNull(CFDataCreate(null, it.addressOf(0).reinterpret(), bytes.size.toLong())) }
         defer { CFRelease(data) }
         val changes = dictionary()
@@ -87,11 +119,6 @@ private class KeychainStore<T : Any>(private val item: PrivateItem<T>) : Private
         } else {
             checkStatus(status)
         }
-    }
-
-    override suspend fun remove() = query { query ->
-        val status = SecItemDelete(query)
-        if (status != errSecItemNotFound) checkStatus(status)
     }
 }
 

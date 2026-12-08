@@ -4,5 +4,6 @@ import android.app.Application
 import okio.Path.Companion.toOkioPath
 
 actual class AppStorage(private val application: Application) {
-    internal actual val appearanceFile get() = application.filesDir.toOkioPath() / AppearanceFileName
+    internal val filesDirectory get() = application.filesDir.toOkioPath()
+    internal actual val appearanceFile get() = filesDirectory / AppearanceFileName
 }

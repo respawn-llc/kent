@@ -9,10 +9,17 @@ enum class Brightness { System, Light, Dark }
 @Serializable
 enum class ClockFormat { System, Hours12, Hours24 }
 
+// Settings are written as a whole record. Keep collections and usage history in the database.
 @Serializable
-data class Appearance(val brightness: Brightness = Brightness.System, val clock: ClockFormat = ClockFormat.System, val deviceColors: Boolean = false)
+data class UISettings(
+    val brightness: Brightness = Brightness.System,
+    val clock: ClockFormat = ClockFormat.System,
+    val deviceColors: Boolean = false,
+)
 
-interface AppearanceRepository {
-    val appearance: Flow<Appearance>
-    suspend fun update(transform: (Appearance) -> Appearance)
+interface SettingsManager<T> {
+    val data: Flow<T>
+    suspend fun update(transform: (T) -> T)
 }
+
+class SettingsStorageFailure(cause: Throwable) : Exception(cause)

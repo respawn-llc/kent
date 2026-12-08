@@ -31,6 +31,7 @@ datastore-okio = { module = "androidx.datastore:datastore-core-okio", version.re
 datastore-tink = { module = "androidx.datastore:datastore-tink", version.ref = "datastore" }
 tink = { module = "com.google.crypto.tink:tink-android", version = "1.20.0" }
 serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serialization" }
+serialization-okio = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json-okio", version.ref = "serialization" }
 activity-core = { module = "androidx.activity:activity", version.ref = "activity" }
 activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity" }
 android-gradle-plugin = { module = "com.android.tools.build:gradle", version.ref = "agp" }
@@ -54,6 +55,7 @@ flow-debugger = { module = "pro.respawn.flowmvi:debugger-plugin", version.ref = 
 flow-essenty = { module = "pro.respawn.flowmvi:essenty-compose", version.ref = "flowmvi" }
 inputforms = { module = "pro.respawn.kmmutils:inputforms", version.ref = "kmputils" }
 junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher", version.ref = "junit-platform" }
+kermit = { module = "co.touchlab:kermit", version = "2.2.0" }
 kotest-runner = { module = "io.kotest:kotest-runner-junit5", version.ref = "kotest" }
 kotlin-gradle-plugin = { module = "org.jetbrains.kotlin:kotlin-gradle-plugin", version.ref = "kotlin" }
 ktor-client-core = { module = "io.ktor:ktor-client-core", version.ref = "ktor" }

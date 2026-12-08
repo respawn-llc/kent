@@ -8,6 +8,7 @@ import platform.Foundation.NSUserDomainMask
 
 actual class AppStorage {
     internal actual val appearanceFile get() = applicationSupport() / AppearanceFileName
+    internal val privateSettingsService = "sh.kent.mobile.private"
 
     @OptIn(ExperimentalForeignApi::class)
     private fun applicationSupport() = checkNotNull(

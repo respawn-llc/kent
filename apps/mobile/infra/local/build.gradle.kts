@@ -6,8 +6,8 @@ plugins {
 kotlin {
     sourceSets.commonMain.dependencies {
         api(projects.domain)
-        api(libs.datastore.okio)
-        implementation(libs.serialization.json)
+        implementation(libs.datastore.okio)
+        implementation(libs.serialization.okio)
     }
     sourceSets.androidMain.dependencies {
         implementation(libs.datastore.tink)

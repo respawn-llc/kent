@@ -4,7 +4,6 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import android.util.Log
-import androidx.datastore.core.CorruptionException
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.DataStoreFactory
 import androidx.datastore.core.Serializer
@@ -17,17 +16,17 @@ import com.google.crypto.tink.TinkProtoKeysetFormat
 import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.aead.PredefinedAeadParameters
 import com.google.crypto.tink.integration.android.AndroidKeystoreKmsClient
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.SerializationException
-import kotlinx.serialization.builtins.nullable
-import kotlinx.serialization.json.Json
-import sh.kent.mobile.domain.PrivateItem
-import sh.kent.mobile.domain.PrivateStore
-import sh.kent.mobile.domain.PrivateStores
+import okio.Path
+import okio.buffer
+import okio.sink
+import okio.source
+import sh.kent.mobile.domain.PrivateSettings
+import sh.kent.mobile.domain.SettingsManager
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -39,53 +38,45 @@ import java.security.KeyStore
 import java.security.ProviderException
 import javax.crypto.KeyGenerator
 
-actual fun privateStores(directory: String): PrivateStores = AndroidStores(directory)
+internal actual fun AppStorage.privateSettings(defaultValue: PrivateSettings): SettingsManager<PrivateSettings> =
+    AndroidPrivateSettings(filesDirectory, defaultValue)
 
-private class AndroidStores(private val directory: String, private val io: CoroutineDispatcher = Dispatchers.IO) : ItemBindings() {
-    override fun <T : Any> create(item: PrivateItem<T>): PrivateStore<T> = object : PrivateStore<T> {
-        private val data by lazy { privateData(File(directory), "kent-private-${item.name}", item.serializer) }
-        override suspend fun read(): T? = withContext(io) {
-            data.data.first()
-        }
-        override suspend fun replace(value: T) {
-            withContext(io) { data.updateData { value } }
-        }
-        override suspend fun remove() {
-            withContext(io) { data.updateData { null } }
-        }
+private class AndroidPrivateSettings(directory: Path, defaultValue: PrivateSettings) : SettingsManager<PrivateSettings> {
+    private val delegate by lazy { DataStoreSettingsManager(privateData(directory, defaultValue)) }
+    override val data = flow { emitAll(delegate.data) }.flowOn(Dispatchers.IO)
+
+    override suspend fun update(transform: (PrivateSettings) -> PrivateSettings) = withContext(Dispatchers.IO) {
+        delegate.update(transform)
     }
 }
 
-private fun <T : Any> privateData(dir: File, name: String, serializer: KSerializer<T>): DataStore<T?> {
+private fun privateData(dir: Path, defaultValue: PrivateSettings): DataStore<PrivateSettings> {
+    val name = "kent-private-$PrivateSettingsAccount"
     val associated = name.encodeToByteArray()
-    val encrypted = AeadSerializer(payloadAead(dir, name, associated), JsonPayload(serializer), associated)
+    val serializer = JsonSettingsSerializer(defaultValue, PrivateSettings.serializer())
+    val payload = object : Serializer<PrivateSettings> {
+        override val defaultValue = serializer.defaultValue
+
+        override suspend fun readFrom(input: InputStream): PrivateSettings = serializer.readFrom(input.source().buffer())
+
+        override suspend fun writeTo(t: PrivateSettings, output: OutputStream) {
+            val sink = output.sink().buffer()
+            serializer.writeTo(t, sink)
+            sink.emit()
+        }
+    }
     return DataStoreFactory.create(
-        serializer = encrypted,
+        serializer = AeadSerializer(payloadAead((dir / "$name.keyset").toFile(), name, associated), payload, associated),
         corruptionHandler = ReplaceFileCorruptionHandler {
             Log.w("Kent", "Encrypted payload failed integrity or decoding checks; restoring encrypted defaults")
-            null
+            defaultValue
         },
-        produceFile = { File(dir, "$name.bin") },
+        produceFile = { (dir / "$name.bin").toFile() },
     )
 }
 
-private class JsonPayload<T : Any>(serializer: KSerializer<T>) : Serializer<T?> {
-    private val codec = serializer.nullable
-    override val defaultValue: T? = null
-    override suspend fun readFrom(input: InputStream): T? = try {
-        val text = input.readBytes().decodeToString(throwOnInvalidSequence = true)
-        Json.decodeFromString(codec, text)
-    } catch (e: SerializationException) {
-        throw CorruptionException("Invalid private data", e)
-    } catch (e: CharacterCodingException) {
-        throw CorruptionException("Invalid private data encoding", e)
-    }
-    override suspend fun writeTo(t: T?, output: OutputStream) = output.write(Json.encodeToString(codec, t).encodeToByteArray())
-}
-
-private fun payloadAead(dir: File, name: String, aad: ByteArray): Aead {
+private fun payloadAead(file: File, name: String, aad: ByteArray): Aead {
     AeadConfig.register()
-    val file = File(dir, "$name.keyset")
     val existing = try {
         Files.readAllBytes(file.toPath())
     } catch (_: NoSuchFileException) {
