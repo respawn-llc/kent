@@ -38,7 +38,7 @@ func taskCreateSubcommand(args []string, stdout io.Writer, stderr io.Writer) int
 	body := fs.String("body", "", "task body")
 	bodyFile := fs.String("body-file", "", "read the task body from this file")
 	workflowRef := fs.String("workflow", "", "workflow selector `<uuid>`; defaults to the project's default workflow")
-	projectRef := fs.String("project", ".", "project ID or attached workspace path")
+	projectRef := fs.String("project", ".", "Project key, UUID, or attached workspace path")
 	sourceURL := fs.String("source-url", "", "URL of the issue or document that originated the task")
 	sourceWorkspace := fs.String("source-workspace", "", "workspace ID or path used as the task's source checkout")
 	var labelSelectors repeatedStringFlag
@@ -90,7 +90,7 @@ func taskCreateSubcommand(args []string, stdout io.Writer, stderr io.Writer) int
 		}
 		var sourceWorkspaceID *string
 		if strings.TrimSpace(*sourceWorkspace) != "" {
-			value, err := resolveWorkflowSourceWorkspaceID(context.Background(), cfg, remote, *sourceWorkspace)
+			value, err := resolveWorkflowSourceWorkspaceID(context.Background(), cfg, remote, projectID, *sourceWorkspace)
 			if err != nil {
 				fmt.Fprintln(stderr, err)
 				return 1
@@ -117,8 +117,13 @@ func taskCreateSubcommand(args []string, stdout io.Writer, stderr io.Writer) int
 			if selectedWorkflow != nil {
 				selectedWorkflowID = selectedWorkflow
 			}
+			var createErr *client.TaskCreateError
+			projectKey := *projectRef
+			if errors.As(err, &createErr) && (createErr.Failure.GetCreateSelection() != nil || createErr.Failure.GetCreateConflict() != nil) {
+				projectKey = projectKeyForGuidance(context.Background(), remote, projectID, stderr)
+			}
 			writeTaskCreateError(stderr, err, taskCreateCommandContext{
-				ProjectRef:         *projectRef,
+				ProjectRef:         projectKey,
 				ResolvedProjectID:  projectID,
 				SelectedWorkflowID: selectedWorkflowID,
 				Title:              *title,
@@ -132,7 +137,7 @@ func taskCreateSubcommand(args []string, stdout io.Writer, stderr io.Writer) int
 			return 1
 		}
 		if resp.Task.ProjectId != projectID {
-			fmt.Fprintf(stderr, "task create response project %q does not match requested project %q\n", resp.Task.ProjectId, projectID)
+			fmt.Fprintln(stderr, "Task creation returned a Task for a different Project.")
 			return 1
 		}
 		task, err := getWorkflowTaskByID(context.Background(), remote, resp.Task.Id)
@@ -145,7 +150,7 @@ func taskCreateSubcommand(args []string, stdout io.Writer, stderr io.Writer) int
 			return 1
 		}
 		if task.Summary.ProjectId != projectID {
-			fmt.Fprintf(stderr, "created task detail project %q does not match requested project %q\n", task.Summary.ProjectId, projectID)
+			fmt.Fprintf(stderr, "Created Task detail returned Project %q instead of the selected Project.\n", task.Project.GetProjectKey())
 			return 1
 		}
 		if *jsonOut {
@@ -202,7 +207,7 @@ func taskEditSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	bodyFile := fs.String("body-file", "", "replace the task body with this file; an empty file clears it")
 	sourceWorkspace := fs.String("source-workspace", "", "replace the source workspace with this workspace ID or path")
 	prURL := fs.String("pr-url", "", "replace the pull request or merge request URL; pass an empty value to clear")
-	projectRef := fs.String("project", ".", "project ID or attached workspace path used to resolve a short ID")
+	projectRef := fs.String("project", ".", "Project key, UUID, or attached workspace path used to resolve a Task Short ID")
 	jsonOut := fs.Bool("json", false, "write the updated task as JSON")
 	positionals, flagArgs := takeLeadingPositionals(args, 1)
 	if ok, exitCode := parseCommandFlags(fs, flagArgs); !ok {
@@ -227,13 +232,13 @@ func taskEditSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 		return 2
 	}
 	return runWorkflowCommandSession(stderr, func(cfg config.Connection, remote *client.Remote) int {
-		taskID, err := resolveWorkflowTaskID(context.Background(), cfg, remote, remote, *projectRef, positionals[0])
+		task, err := resolveWorkflowTask(context.Background(), cfg, remote, remote, *projectRef, positionals[0])
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
 		// Send title only when provided; omitting it leaves the persisted title unchanged.
-		req := &taskpb.UpdateRequest{TaskId: taskID}
+		req := &taskpb.UpdateRequest{TaskId: task.Summary.Id}
 		if prURLProvided {
 			if *prURL == "" {
 				req.PrUrlChange = &taskpb.UpdateRequest_ClearPrUrl{ClearPrUrl: &emptypb.Empty{}}
@@ -253,7 +258,7 @@ func taskEditSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 			req.Body = &newBody
 		}
 		if workspaceProvided {
-			workspaceID, err := resolveWorkflowSourceWorkspaceID(context.Background(), cfg, remote, *sourceWorkspace)
+			workspaceID, err := resolveWorkflowSourceWorkspaceID(context.Background(), cfg, remote, task.Summary.ProjectId, *sourceWorkspace)
 			if err != nil {
 				fmt.Fprintln(stderr, err)
 				return 1
@@ -318,7 +323,7 @@ func readTaskEditBody(body string, bodyFile string, bodyFileProvided bool) (stri
 
 func taskStartSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	fs := newCommandFlagSet(config.Command+" task start", stderr, taskStartUsage)
-	projectRef := fs.String("project", ".", "project ID or attached workspace path used to resolve a short ID")
+	projectRef := fs.String("project", ".", "Project key, UUID, or attached workspace path used to resolve a Task Short ID")
 	executionTargetRaw, branchNameRaw := addInitialBranchExecutionFlags(fs)
 	ignoreDependencies := fs.Bool("ignore-dependencies", false, "proceed despite current unsatisfied Task Dependencies")
 	jsonOut := fs.Bool("json", false, "write the typed start outcome as JSON")
@@ -340,15 +345,16 @@ func taskStartSubcommand(args []string, stdout io.Writer, stderr io.Writer) int 
 	if !ok {
 		return 2
 	}
-	var recoveryProject *string
-	if flagExplicit(fs, "project") {
-		recoveryProject = projectRef
-	}
 	return runWorkflowCommandSession(stderr, func(cfg config.Connection, remote *client.Remote) int {
-		taskID, err := resolveWorkflowTaskID(context.Background(), cfg, remote, remote, *projectRef, positionals[0])
+		task, err := resolveWorkflowTask(context.Background(), cfg, remote, remote, *projectRef, positionals[0])
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
+		}
+		taskID := task.Summary.Id
+		var recoveryProject *string
+		if flagExplicit(fs, "project") {
+			recoveryProject = &task.Project.ProjectKey
 		}
 		resp, terminal, err := runWorkflowMutationWithSetupProgress(context.Background(), remote, stderr, func(ctx context.Context, setupOperationID worktreecontract.SetupOperationID) (*taskpb.StartSuccess, error) {
 			return remote.StartWorkflowTask(ctx, &taskpb.StartRequest{
@@ -539,7 +545,7 @@ func workflowDefaultBranchResolutionFailureMessage(
 
 func taskDeleteSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	fs := newCommandFlagSet(config.Command+" task delete", stderr, taskDeleteUsage)
-	projectRef := fs.String("project", ".", "project ID or attached workspace path used to resolve a short ID")
+	projectRef := fs.String("project", ".", "Project key, UUID, or attached workspace path used to resolve a Task Short ID")
 	positionals, flagArgs := takeLeadingPositionals(args, 1)
 	if ok, exitCode := parseCommandFlags(fs, flagArgs); !ok {
 		return exitCode
@@ -590,7 +596,7 @@ func writeTaskDeleteSuccess(stdout io.Writer, stderr io.Writer, displayID string
 
 func taskResumeSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	fs := newCommandFlagSet(config.Command+" task resume", stderr, taskResumeUsage)
-	projectRef := fs.String("project", ".", "project ID or attached workspace path used to resolve a short ID")
+	projectRef := fs.String("project", ".", "Project key, UUID, or attached workspace path used to resolve a Task Short ID")
 	executionTargetRaw, branchNameRaw := addInitialBranchExecutionFlags(fs)
 	positionals, flagArgs := takeLeadingPositionals(args, 1)
 	if ok, exitCode := parseCommandFlags(fs, flagArgs); !ok {
@@ -610,15 +616,16 @@ func taskResumeSubcommand(args []string, stdout io.Writer, stderr io.Writer) int
 	if !ok {
 		return 2
 	}
-	var recoveryProject *string
-	if flagExplicit(fs, "project") {
-		recoveryProject = projectRef
-	}
 	return runWorkflowCommandSession(stderr, func(cfg config.Connection, remote *client.Remote) int {
-		taskID, err := resolveWorkflowTaskID(context.Background(), cfg, remote, remote, *projectRef, positionals[0])
+		task, err := resolveWorkflowTask(context.Background(), cfg, remote, remote, *projectRef, positionals[0])
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
+		}
+		taskID := task.Summary.Id
+		var recoveryProject *string
+		if flagExplicit(fs, "project") {
+			recoveryProject = &task.Project.ProjectKey
 		}
 		resp, terminal, err := runWorkflowMutationWithSetupProgress(context.Background(), remote, stderr, func(ctx context.Context, setupOperationID worktreecontract.SetupOperationID) (*taskpb.ResumeSuccess, error) {
 			return remote.ResumeWorkflowTask(ctx, &taskpb.ResumeRequest{
@@ -672,7 +679,7 @@ func taskResumeSubcommand(args []string, stdout io.Writer, stderr io.Writer) int
 
 func taskInterruptSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	fs := newCommandFlagSet(config.Command+" task interrupt", stderr, taskInterruptUsage)
-	projectRef := fs.String("project", ".", "project ID or attached workspace path used to resolve a short ID")
+	projectRef := fs.String("project", ".", "Project key, UUID, or attached workspace path used to resolve a Task Short ID")
 	sessionID := fs.String("session", "", "live Agent session ID to interrupt; otherwise interrupts the whole task")
 	reason := fs.String("reason", "", "operator-visible reason for the interruption")
 	positionals, flagArgs := takeLeadingPositionals(args, 1)
@@ -778,7 +785,7 @@ func taskApproveSubcommand(args []string, stdout io.Writer, stderr io.Writer) in
 
 func taskMoveSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	fs := newCommandFlagSet(config.Command+" task move", stderr, taskMoveUsage)
-	projectRef := fs.String("project", ".", "project ID or attached workspace path used to resolve a short ID")
+	projectRef := fs.String("project", ".", "Project key, UUID, or attached workspace path used to resolve a Task Short ID")
 	commentary := fs.String("commentary", "", "note recorded with the workflow transition")
 	executionTargetRaw, branchNameRaw := addInitialBranchExecutionFlags(fs)
 	ignoreDependencies := fs.Bool("ignore-dependencies", false, "proceed despite current unsatisfied Task Dependencies")
@@ -815,11 +822,12 @@ func taskMoveSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 		return 2
 	}
 	return runWorkflowCommandSession(stderr, func(cfg config.Connection, remote *client.Remote) int {
-		taskID, err := resolveWorkflowTaskID(context.Background(), cfg, remote, remote, *projectRef, positionals[0])
+		task, err := resolveWorkflowTask(context.Background(), cfg, remote, remote, *projectRef, positionals[0])
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
+		taskID := task.Summary.Id
 		preview, err := remote.PreviewWorkflowTaskMove(context.Background(), &taskpb.MovePreviewRequest{
 			TaskId: taskID, TargetNodeId: positionals[1],
 		})
@@ -873,7 +881,7 @@ func taskMoveSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 		}
 		var recoveryProject, recoveryCommentary *string
 		if flagExplicit(fs, "project") {
-			recoveryProject = projectRef
+			recoveryProject = &task.Project.ProjectKey
 		}
 		if flagExplicit(fs, "commentary") {
 			recoveryCommentary = commentary

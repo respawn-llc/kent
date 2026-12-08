@@ -515,7 +515,7 @@ func TestHeadlessRuntimeUsesServerManagedWorktreeNamespace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseSessionID: %v", err)
 	}
-	descriptor, err := session.NewScopedOpenSessionDescriptor(sessionID, containerDir)
+	descriptor, err := session.NewScopedOpenSessionDescriptor(sessionID, store.Dir())
 	if err != nil {
 		t.Fatalf("NewScopedOpenSessionDescriptor: %v", err)
 	}
@@ -1534,7 +1534,7 @@ func TestInProcessRunPromptTimeoutCoversHistoryAndRunCleanup(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatal("first provider request did not start")
 		}
-		descriptor, err := session.NewScopedOpenSessionDescriptor(id, filepath.Dir(fixture.store.Dir()))
+		descriptor, err := session.NewScopedOpenSessionDescriptor(id, fixture.store.Dir())
 		if err != nil {
 			t.Fatal(err)
 		}

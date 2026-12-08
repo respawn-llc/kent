@@ -113,6 +113,7 @@ export type ToolPresentationStrings = Readonly<{
   openedWebPage(url: string): string;
   foundInWebPage(url: string, pattern: string): string;
   webActivity: string;
+  searchingWeb: string;
   viewedImage(path: string): string;
   formatPath(path: string): string;
 }>;
@@ -302,14 +303,15 @@ function resolveWebSearch(
   strings: ToolPresentationStrings,
 ): Extract<ToolPresentation, Readonly<{ kind: "web-search" }>> {
   const detail = context.committed?.WebSearch;
+  const running = toolIsRunning(context.item);
   return {
     kind: "web-search",
-    compact: webActionSummary(detail, strings),
+    compact: running ? (context.input ?? strings.searchingWeb) : webActionSummary(detail, strings),
     detail,
     failure: context.committed?.IsError ? context.output : undefined,
     icon: "globe",
     iconTone: toolIconTone(context.item, context.meta),
-    running: toolIsRunning(context.item),
+    running,
   };
 }
 

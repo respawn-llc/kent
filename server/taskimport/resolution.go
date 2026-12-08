@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"core/server/metadata"
 	worktree "core/server/worktreeservice"
+	"core/shared/protoapi"
 	taskimportpb "core/shared/protoapi/gen/kent/api/task_import"
 	"core/shared/serverapi"
 )
@@ -47,15 +49,18 @@ func resolveRepository(ctx context.Context, store *metadata.Store, git *worktree
 	return parseRepository(candidates[0].Owner + "/" + candidates[0].Name)
 }
 
-func bindingAtAncestor(ctx context.Context, store *metadata.Store, path string) (*metadata.Binding, error) {
+func projectAtAncestor(ctx context.Context, store *metadata.Store, path string) (string, error) {
 	for {
 		_, binding, err := store.ResolveWorkspacePath(ctx, path)
-		if err != nil || binding != nil {
-			return binding, err
+		if err != nil {
+			return "", err
+		}
+		if binding != nil {
+			return binding.ProjectID, nil
 		}
 		parent := filepath.Dir(path)
 		if parent == path {
-			return nil, serverapi.ErrWorkspaceNotRegistered
+			return "", serverapi.ErrWorkspaceNotRegistered
 		}
 		path = parent
 	}
@@ -77,22 +82,26 @@ func resolveDestination(ctx context.Context, store *metadata.Store, request *tas
 		return "", invalidReference("import cwd must be absolute")
 	}
 	if request.Project != nil {
-		value, isPath := selectorPath(request.Cwd, *request.Project)
-		if !isPath {
-			project, err := store.GetProjectHomeSummary(ctx, value)
-			return project.ProjectID, err
+		value := strings.TrimSpace(*request.Project)
+		path := value
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(request.Cwd, path)
 		}
-		binding, err := bindingAtAncestor(ctx, store, value)
-		if err != nil {
-			return "", err
-		}
-		return binding.ProjectID, nil
+		path = filepath.Clean(path)
+		return protoapi.ResolveProjectSelector(value,
+			func() bool {
+				_, err := os.Stat(path)
+				return err == nil
+			},
+			func() (string, error) {
+				project, err := store.GetProjectHomeSummary(ctx, value)
+				return project.ProjectID, err
+			},
+			func() (string, error) { return store.ResolveProjectKey(ctx, value) },
+			func() (string, error) { return projectAtAncestor(ctx, store, path) },
+		)
 	}
-	binding, err := bindingAtAncestor(ctx, store, request.Cwd)
-	if err != nil {
-		return "", err
-	}
-	return binding.ProjectID, nil
+	return projectAtAncestor(ctx, store, request.Cwd)
 }
 
 func resolveSourceWorkspace(ctx context.Context, store *metadata.Store, request *taskimportpb.Request, projectID string) (*string, error) {
@@ -105,11 +114,15 @@ func resolveSourceWorkspace(ctx context.Context, store *metadata.Store, request 
 		if err != nil {
 			return nil, err
 		}
-		if resolution.Kind == metadata.ProjectWorkspacePathUnregistered {
+		switch resolution.Kind {
+		case metadata.ProjectWorkspacePathUnregistered, metadata.ProjectWorkspacePathOtherProject:
 			return nil, serverapi.ErrWorkspaceNotRegistered
+		case metadata.ProjectWorkspacePathWorkspace, metadata.ProjectWorkspacePathWorktree:
+			id := resolution.Binding.WorkspaceID
+			return &id, nil
+		default:
+			return nil, fmt.Errorf("invalid Project Workspace path resolution kind %d", resolution.Kind)
 		}
-		id := resolution.Binding.WorkspaceID
-		return &id, nil
 	}
 	binding, err := store.ResolveProjectWorkspaceSelector(ctx, projectID, selector)
 	if err != nil {

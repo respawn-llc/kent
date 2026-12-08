@@ -36,7 +36,7 @@ type projectWorkspaceOutput struct {
 
 func projectWorkspacesSubcommand(args []string, stdout io.Writer, stderr io.Writer) int {
 	fs := newCommandFlagSet(config.Command+" project workspaces", stderr, projectWorkspacesUsage)
-	projectFlag := fs.String("project", "", "Project ID or attached Workspace path")
+	projectFlag := fs.String("project", "", "Project key, UUID, or attached Workspace path")
 	offsetFlag := fs.Int("offset", 0, "zero-based Workspace offset (default 0)")
 	limitFlag := fs.Int("limit", projectWorkspacesDefaultLimit, "maximum number of Workspaces to return (1-100)")
 	jsonOut := fs.Bool("json", false, "write catalog facts as JSON")

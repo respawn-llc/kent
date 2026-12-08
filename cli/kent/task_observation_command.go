@@ -32,7 +32,7 @@ func taskObservationSubcommand(args []string, stdout io.Writer, stderr io.Writer
 		config.Command+" task "+modeName+" <task>",
 		"Wait for a Workflow Task outcome.",
 	))
-	project := fs.String("project", ".", "project path or ID")
+	project := fs.String("project", ".", "Project key, UUID, or path")
 	jsonOut := fs.Bool("json", false, "write a stable JSON envelope")
 	positionals, ok, code := parseInterspersedPositionals(fs, args)
 	if !ok {

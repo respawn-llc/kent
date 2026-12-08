@@ -1,6 +1,8 @@
 import { useMemo, type ReactNode } from "react";
 import { MarkdownLinkContext, type MarkdownLinkActions } from "./MarkdownLinkContext";
 
+export type { MarkdownFileLinkTarget } from "./markdownLinkTarget";
+
 export function MarkdownLinkProvider({
   children,
   openExternal,

@@ -95,8 +95,8 @@ func newSettingsPlan(t *testing.T, workspace string, settings config.Settings) S
 	return newSettingsPlanWithSource(t, workspace, settings, config.SourceReport{})
 }
 
-func sessionPlanWithSnapshot(plan SessionPlan, store *session.Store, containerDir string) SessionPlan {
-	return sessionPlanWithMeta(plan, store.Meta(), containerDir)
+func sessionPlanWithSnapshot(plan SessionPlan, store *session.Store) SessionPlan {
+	return sessionPlanWithMeta(plan, store.Meta())
 }
 
 func newSettingsPlanWithSource(t *testing.T, workspace string, settings config.Settings, source config.SourceReport) SessionPlan {
@@ -108,7 +108,7 @@ func newSettingsPlanWithSource(t *testing.T, workspace string, settings config.S
 		ConfiguredModelName: settings.Model,
 		WorkspaceRoot:       workspace,
 		Source:              source,
-	}, store, filepath.Dir(store.Dir()))
+	}, store)
 }
 
 func testStoreForPlan(t *testing.T, plan SessionPlan) *session.Store {
@@ -130,12 +130,11 @@ func testStoreForPlannerPlan(t *testing.T, planner Planner, plan SessionPlan) *s
 }
 
 func testPlannerForPlan(plan SessionPlan) (Planner, error) {
-	value, ok := testSessionStores.Load(plan.Descriptor.SessionID().String())
+	_, ok := testSessionStores.Load(plan.Descriptor.SessionID().String())
 	if !ok {
 		return Planner{}, fmt.Errorf("no test store registered for session %q", plan.Descriptor.SessionID())
 	}
-	store := value.(*session.Store)
-	return Planner{ContainerDir: filepath.Dir(store.Dir())}, nil
+	return Planner{}, nil
 }
 
 func ApplyRunPromptOverrides(plan SessionPlan, overrides serverapi.RunPromptOverrides) (SessionPlan, []string, error) {

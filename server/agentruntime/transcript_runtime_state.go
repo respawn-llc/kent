@@ -143,15 +143,15 @@ func (s *transcriptRuntimeState) liveToolLedger() *transcriptLiveToolLedger {
 	return s.liveTools
 }
 
-func (s *transcriptRuntimeState) RecordLiveToolStart(stepID string, call llm.ToolCall) (bool, error) {
+func (s *transcriptRuntimeState) RecordLiveToolStart(stepID string, call llm.ToolCall) (liveToolStartChange, error) {
 	if ledger := s.liveToolLedger(); ledger != nil {
 		start, err := transcriptLiveToolStartFromCallChecked(stepID, call)
 		if err != nil {
-			return false, err
+			return liveToolStartUnchanged, err
 		}
 		return ledger.RecordStart(start)
 	}
-	return false, nil
+	return liveToolStartUnchanged, nil
 }
 
 func (s *transcriptRuntimeState) CompleteLiveTool(callID runtimeids.ToolCallID) {

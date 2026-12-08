@@ -1,9 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import {
-  isPermissionGranted as tauriIsPermissionGranted,
-  requestPermission as tauriRequestPermission,
-} from "@tauri-apps/plugin-notification";
 import { z } from "zod";
 import type * as Stream from "effect/Stream";
 import { nativeObservation, type NativeOverflowReporter } from "./observation";
@@ -11,7 +7,9 @@ import { nativeObservation, type NativeOverflowReporter } from "./observation";
 import { tauriPlatformSupportsNativeNotifications, type NativePlatform } from "./capabilities";
 import { NativeNotificationIDMapper } from "./notificationIds";
 
-export type NativeNotificationPermission = "denied" | "granted" | "prompt" | "unsupported";
+const nativeNotificationPermissionSchema = z.enum(["denied", "granted", "prompt", "unsupported"]);
+
+export type NativeNotificationPermission = z.infer<typeof nativeNotificationPermissionSchema>;
 
 export type NativeNotificationQuestionFocus = Readonly<{
   kind: "question";
@@ -86,8 +84,8 @@ type TauriNotificationRequest = Readonly<{
 }>;
 
 type TauriNotificationBackend = Readonly<{
-  isPermissionGranted(): Promise<boolean>;
-  requestPermission(): Promise<NotificationPermission>;
+  permissionState(): Promise<NativeNotificationPermission>;
+  requestPermission(): Promise<NativeNotificationPermission>;
   send(notification: TauriNotificationRequest): Promise<void>;
   onActivated(handler: (activation: NativeNotificationActivation) => void): Promise<() => void>;
   removeActive(backendID: number): Promise<void>;
@@ -209,15 +207,16 @@ function createTauriDesktopNativeNotifications(backend: TauriNotificationBackend
   const mapper = new NativeNotificationIDMapper();
   return {
     async permissionState(): Promise<NativeNotificationPermission> {
-      return (await backend.isPermissionGranted()) ? "granted" : "prompt";
+      return backend.permissionState();
     },
     async requestPermission(): Promise<NativeNotificationPermission> {
-      return webPermission(await backend.requestPermission());
+      return backend.requestPermission();
     },
     async notify(message: NativeNotification): Promise<void> {
       validateNativeNotification(message);
-      if (!(await backend.isPermissionGranted())) {
-        throw new Error("Native notification permission is not granted.");
+      const permission = await backend.permissionState();
+      if (permission !== "granted") {
+        throw new Error(`Native notification permission is ${permission}.`);
       }
       await backend.send({
         backendId: mapper.resolveBackendID(message.id),
@@ -236,7 +235,11 @@ function createTauriDesktopNativeNotifications(backend: TauriNotificationBackend
 
 function defaultTauriNotificationBackend(): TauriNotificationBackend {
   return {
-    isPermissionGranted: tauriIsPermissionGranted,
+    async permissionState(): Promise<NativeNotificationPermission> {
+      return nativeNotificationPermissionSchema.parse(
+        await invoke("attention_notification_permission_state"),
+      );
+    },
     async onActivated(handler: (activation: NativeNotificationActivation) => void): Promise<() => void> {
       const unlisten = await listen<unknown>(tauriActivationEvent, (event) => {
         handler(nativeNotificationActivation(event.payload));
@@ -252,7 +255,11 @@ function defaultTauriNotificationBackend(): TauriNotificationBackend {
     async removeActive(backendID: number): Promise<void> {
       await invoke("remove_attention_notification", { backendId: backendID });
     },
-    requestPermission: tauriRequestPermission,
+    async requestPermission(): Promise<NativeNotificationPermission> {
+      return nativeNotificationPermissionSchema.parse(
+        await invoke("request_attention_notification_permission"),
+      );
+    },
     async send(notification: TauriNotificationRequest): Promise<void> {
       await invoke("send_attention_notification", { notification });
     },

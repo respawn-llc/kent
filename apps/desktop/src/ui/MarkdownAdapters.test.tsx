@@ -128,13 +128,22 @@ describe("Markdown adapters", () => {
   });
 
   it.each([
-    [StaticMarkdown, "/Users/nek/My Project/源.ts"],
-    [StreamingMarkdown, "/Users/nek/My%20Project/%E6%BA%90.ts"],
-    [StaticMarkdown, "file:///Users/nek/My%20Project/%E6%BA%90.ts"],
-    [StreamingMarkdown, "file:///Users/nek/My%20Project/%E6%BA%90.ts"],
+    [StaticMarkdown, "/Users/nek/My Project/源.ts", { path: "/Users/nek/My Project/源.ts" }],
+    [StreamingMarkdown, "/Users/nek/My%20Project/%E6%BA%90.ts", { path: "/Users/nek/My Project/源.ts" }],
+    [
+      StaticMarkdown,
+      "file:///Users/nek/My%20Project/%E6%BA%90.ts",
+      { fileUrl: "file:///Users/nek/My%20Project/%E6%BA%90.ts" },
+    ],
+    [
+      StreamingMarkdown,
+      "file:///Users/nek/My%20Project/%E6%BA%90.ts",
+      { fileUrl: "file:///Users/nek/My%20Project/%E6%BA%90.ts" },
+    ],
+    [StaticMarkdown, "file:///C:/work/a%2520%23.txt", { fileUrl: "file:///C:/work/a%2520%23.txt" }],
   ] as const)(
     "opens absolute Markdown file links in the OS-default application",
-    async (Markdown, destination) => {
+    async (Markdown, destination, target) => {
       const user = userEvent.setup();
       const services = fileLinkServices();
       const open = vi.spyOn(services.nativeBridge.files, "openDefault").mockResolvedValue();
@@ -147,7 +156,7 @@ describe("Markdown adapters", () => {
 
       await user.click(await screen.findByRole("link"));
 
-      expect(open).toHaveBeenCalledWith({ path: "/Users/nek/My Project/源.ts" });
+      expect(open).toHaveBeenCalledWith(target);
       expect(external).not.toHaveBeenCalled();
     },
   );
@@ -165,7 +174,7 @@ describe("Markdown adapters", () => {
     await user.pointer({ keys: "[MouseMiddle]", target: screen.getByRole("link") });
 
     expect(open).toHaveBeenCalledTimes(1);
-    expect(open).toHaveBeenCalledWith({ path: "/Users/nek/source.ts" });
+    expect(open).toHaveBeenCalledWith({ fileUrl: "file:///Users/nek/source.ts" });
   });
 
   it.each([StaticMarkdown, StreamingMarkdown])(
@@ -225,7 +234,7 @@ describe("Markdown adapters", () => {
     await user.click(await screen.findByRole("link"));
 
     expect(open).toHaveBeenCalledTimes(1);
-    expect(open).toHaveBeenCalledWith({ path: "/Users/nek/source.ts" });
+    expect(open).toHaveBeenCalledWith({ fileUrl: "file:///Users/nek/source.ts" });
   });
 
   it("reports a failed local file opening through a visible notification", async () => {

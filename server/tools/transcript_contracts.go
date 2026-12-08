@@ -131,18 +131,15 @@ func askQuestionToolCallMeta(toolID toolspec.ID) func(ToolCallContext, json.RawM
 }
 
 func webSearchToolCallMeta(toolID toolspec.ID) func(ToolCallContext, json.RawMessage) transcript.ToolCallMeta {
+	fallback := defaultToolCallMeta(toolID)
 	return func(ctx ToolCallContext, raw json.RawMessage) transcript.ToolCallMeta {
 		in, err := ParseWebSearchInput(raw)
 		if err != nil {
-			return defaultToolCallMeta(toolID)(ctx, raw)
-		}
-		query := strings.TrimSpace(in.Query)
-		if query == "" {
-			return defaultToolCallMeta(toolID)(ctx, raw)
+			return fallback(ctx, raw)
 		}
 		return transcript.ToolCallMeta{
 			ToolName: string(toolID),
-			Command:  query,
+			Command:  strings.TrimSpace(in.Query),
 		}
 	}
 }
@@ -687,32 +684,26 @@ func decodeHostedWebSearchOutput(item HostedToolOutput) (HostedExecution, bool) 
 	if actionType != "" {
 		input["action"] = actionType
 	}
-	query := ""
+	searchQuery := ""
 	queries, queriesErr := decodeWebSearchQueries(payload.Action.Queries)
 	if payload.Action.Query != nil {
-		query = strings.TrimSpace(*payload.Action.Query)
+		searchQuery = strings.TrimSpace(*payload.Action.Query)
 	} else if len(queries) > 0 {
-		query = strings.TrimSpace(queries[0])
+		searchQuery = strings.TrimSpace(queries[0])
 	}
-	searchQuery := query
 	if payload.Action.URL != nil {
-		url := strings.TrimSpace(*payload.Action.URL)
-		if query == "" {
-			query = url
-		}
-		input["url"] = url
+		input["url"] = strings.TrimSpace(*payload.Action.URL)
 	}
 	if payload.Action.Pattern != nil {
-		pattern := strings.TrimSpace(*payload.Action.Pattern)
-		if query == "" {
-			query = pattern
-		}
-		input["pattern"] = pattern
+		input["pattern"] = strings.TrimSpace(*payload.Action.Pattern)
 	}
-	if strings.EqualFold(actionType, "search") {
+	switch strings.ToLower(actionType) {
+	case "search":
 		input["query"] = searchQuery
-	} else if query != "" {
-		input["query"] = query
+	case "open_page", "find_in_page":
+		if url := input["url"]; url != "" {
+			input["query"] = url
+		}
 	}
 	inputRaw, err := json.Marshal(input)
 	if err != nil {

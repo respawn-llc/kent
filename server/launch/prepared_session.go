@@ -73,7 +73,7 @@ func (p Planner) PlanPreparedSession(ctx context.Context, request SessionRequest
 	if executionContext.ProjectID == "" {
 		return SessionPlan{}, errors.New("Session Project identity is required")
 	}
-	return p.planSessionWithExecutionContext(ctx, request, meta, nil, &executionContext)
+	return p.planSessionWithExecutionContext(ctx, request, meta, nil, &executionContext, session.SessionDescriptor{})
 }
 
 func (p Planner) ApplyPreparedRunPromptOverridesFromMeta(plan SessionPlan, meta session.Meta, overrides serverapi.RunPromptOverrides, prepared PreparedRunPromptOverrides, options RunPromptOverrideOptions) (SessionPlan, []string, error) {

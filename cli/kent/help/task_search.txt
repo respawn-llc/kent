@@ -14,7 +14,7 @@ points only for title, body, and Comment text.
 `--fts5` treats the query as a raw SQLite FTS5 expression over the public
 `title`, `body`, and `comment` columns. Boolean terms must match within one title, Task body, or Comment body rather than across sources.
 
-With no `--project`, search spans every Project. Repeat `--project` to search a union of Project IDs or registered workspace paths. Repeat `--status` or use
+With no `--project`, search spans every Project. Repeat `--project` to search a union of Projects selected by key, full UUID, or registered Workspace path. Repeat `--status` or use
 comma-separated values to filter by primary Task status. Every Project selector must resolve before search begins; Kent performs no partial scoped search.
 
 `--context` controls the surrounding grapheme clusters for literal matches and

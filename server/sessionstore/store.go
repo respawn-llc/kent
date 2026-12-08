@@ -94,7 +94,7 @@ type sessionDescriptorVariant interface {
 
 type openSessionDescriptor struct {
 	sessionDescriptorData
-	containerDir *string
+	expectedDir *string
 }
 
 func (d openSessionDescriptor) descriptorData() sessionDescriptorData {
@@ -133,17 +133,17 @@ func NewOpenSessionDescriptor(sessionID runtimeids.SessionID) (SessionDescriptor
 	}}, nil
 }
 
-func NewScopedOpenSessionDescriptor(sessionID runtimeids.SessionID, containerDir string) (SessionDescriptor, error) {
+// NewScopedOpenSessionDescriptor pins an open to the Session's persisted path at planning time.
+func NewScopedOpenSessionDescriptor(sessionID runtimeids.SessionID, sessionDir string) (SessionDescriptor, error) {
 	if sessionID.IsZero() {
 		return SessionDescriptor{}, errors.New("session id is required")
 	}
-	if strings.TrimSpace(containerDir) == "" {
-		return SessionDescriptor{}, errors.New("session container directory is required")
+	if !filepath.IsAbs(sessionDir) || filepath.Clean(sessionDir) != sessionDir || filepath.Base(sessionDir) != sessionID.String() {
+		return SessionDescriptor{}, errors.New("expected Session directory must be an absolute clean path for the Session ID")
 	}
-	scopedContainer := filepath.Clean(containerDir)
 	return SessionDescriptor{value: openSessionDescriptor{
 		sessionDescriptorData: sessionDescriptorData{sessionID: sessionID},
-		containerDir:          &scopedContainer,
+		expectedDir:           &sessionDir,
 	}}, nil
 }
 
@@ -183,14 +183,20 @@ func MaterializeSessionDescriptor(persistenceRoot string, descriptor SessionDesc
 	}
 	switch value := descriptor.value.(type) {
 	case openSessionDescriptor:
-		if value.containerDir != nil {
-			sessionDir, err := ResolveScopedSessionDir(*value.containerDir, value.sessionID.String())
-			if err != nil {
-				return nil, err
+		opts := normalizeStoreOptions(options...)
+		return resolveAndOpenPersistedSession(opts, func() (PersistedSessionRecord, error) {
+			record, err := resolvePersistedSessionRecord(persistenceRoot, value.sessionID.String(), opts)
+			if err != nil || value.expectedDir == nil {
+				return record, err
 			}
-			return Open(sessionDir, options...)
-		}
-		return OpenByID(persistenceRoot, value.sessionID.String(), options...)
+			if record.SessionDir != *value.expectedDir {
+				return PersistedSessionRecord{}, fmt.Errorf("%w: Session %q moved after launch planning", ErrSessionNotFound, value.sessionID)
+			}
+			if _, err := ResolveScopedSessionDir(filepath.Dir(record.SessionDir), value.sessionID.String()); err != nil {
+				return PersistedSessionRecord{}, err
+			}
+			return record, nil
+		})
 	case createSessionDescriptor:
 		plan, err := PrepareCreation(CreationRequest{Descriptor: descriptor}, options...)
 		if err != nil {

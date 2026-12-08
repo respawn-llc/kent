@@ -35,13 +35,21 @@ func newTranscriptLiveToolLedger() *transcriptLiveToolLedger {
 	}
 }
 
-func (l *transcriptLiveToolLedger) RecordStart(start TranscriptLiveToolStart) (bool, error) {
+type liveToolStartChange uint8
+
+const (
+	liveToolStartUnchanged liveToolStartChange = iota
+	liveToolStartCreated
+	liveToolStartUpdated
+)
+
+func (l *transcriptLiveToolLedger) RecordStart(start TranscriptLiveToolStart) (liveToolStartChange, error) {
 	if l == nil {
-		return false, nil
+		return liveToolStartUnchanged, nil
 	}
 	normalized, err := normalizeTranscriptLiveToolStart(start)
 	if err != nil {
-		return false, err
+		return liveToolStartUnchanged, err
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -54,12 +62,24 @@ func (l *transcriptLiveToolLedger) RecordStart(start TranscriptLiveToolStart) (b
 	if l.nodes == nil {
 		l.nodes = make(map[runtimeids.ToolCallID]*list.Element)
 	}
-	if _, ok := l.inFlight[normalized.ToolCallID]; ok {
-		return false, nil
+	if previous, ok := l.inFlight[normalized.ToolCallID]; ok {
+		if !webSearchTargetChanged(previous, normalized) {
+			return liveToolStartUnchanged, nil
+		}
+		l.inFlight[normalized.ToolCallID] = normalized
+		return liveToolStartUpdated, nil
 	}
 	l.inFlight[normalized.ToolCallID] = normalized
 	l.nodes[normalized.ToolCallID] = l.order.PushBack(normalized.ToolCallID)
-	return true, nil
+	return liveToolStartCreated, nil
+}
+
+func webSearchTargetChanged(previous, next TranscriptLiveToolStart) bool {
+	// Providers can supply the target after announcing the call.
+	return previous.StepID == next.StepID &&
+		previous.Presentation != nil && previous.Presentation.Presentation == transcript.ToolPresentationWebSearch &&
+		next.Presentation != nil && next.Presentation.Presentation == transcript.ToolPresentationWebSearch &&
+		next.Presentation.Command != "" && previous.Presentation.Command != next.Presentation.Command
 }
 
 func (l *transcriptLiveToolLedger) Complete(callID runtimeids.ToolCallID) {

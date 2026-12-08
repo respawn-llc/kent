@@ -44,7 +44,7 @@ A human-facing, project-scoped task identifier formed from the project key plus 
 
 ### Project Key
 
-A short, human-facing, uppercase project prefix applied to new task short IDs. Unique within a persistence root.
+A human-facing, uppercase Project identifier and the prefix of new Task Short IDs. A Project Key is unique within a persistence root. **Project Short ID** is a synonym for Project Key.
 
 ### Workflow Version
 

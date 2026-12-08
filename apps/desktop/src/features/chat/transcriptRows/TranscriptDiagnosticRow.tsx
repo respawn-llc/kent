@@ -24,7 +24,7 @@ export function TranscriptDiagnosticRow({
       </p>
       <TranscriptCopyAction
         value={text}
-        copiedLabel={t("chatTranscript.copied")}
+        copiedLabel={t("app.copied")}
         copyLabel={t("chatTranscript.copy")}
         failureLabel={t("chatTranscript.copyFailed")}
       />

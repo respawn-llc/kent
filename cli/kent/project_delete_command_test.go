@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"core/shared/client"
@@ -17,6 +18,8 @@ import (
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
+
+	"google.golang.org/protobuf/proto"
 )
 
 type projectDeleteTestOperations struct {
@@ -47,7 +50,7 @@ func TestProjectDeleteWithoutConfirmPreflightsAndReturnsJSONError(t *testing.T) 
 		},
 	}
 
-	outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, false, false)
+	outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, "APP", false, false)
 
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
@@ -92,8 +95,8 @@ func TestProjectDeleteOutcomeRejectsAmbiguousSuccessState(t *testing.T) {
 	tests := []projectDeleteOutcome{
 		{},
 		{
-			Result: &projectDeleteResult{ProjectID: "project-123"},
-			Error:  &projectDeleteError{Code: "request_failed", Message: "failed", ProjectID: "project-123"},
+			Result: &projectDeleteResult{ProjectID: "project-123", key: "APP"},
+			Error:  &projectDeleteError{Code: "request_failed", Message: "failed", ProjectID: proto.String("project-123")},
 		},
 	}
 	for index, outcome := range tests {
@@ -111,7 +114,7 @@ func TestProjectDeleteOutcomeRejectsAmbiguousSuccessState(t *testing.T) {
 }
 
 func TestProjectDeleteAgentWithBacklogIsDeniedBeforeConfirmation(t *testing.T) {
-	const projectID = "project-123"
+	const projectID, projectKey = "project-123", "APP"
 	remote := &projectDeleteTestOperations{
 		listResponse: projectDeleteTaskListResponse(projectID, &taskpb.TaskStatus{
 			Kind:        taskpb.TaskStatusKind_TASK_STATUS_KIND_BACKLOG,
@@ -119,9 +122,12 @@ func TestProjectDeleteAgentWithBacklogIsDeniedBeforeConfirmation(t *testing.T) {
 		}),
 	}
 
-	outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, false, true)
+	outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, projectKey, false, true)
 
 	assertProjectDeleteFailure(t, outcome, "human_only_unfinished_work", projectID)
+	if !slices.Contains(strings.Fields(outcome.Error.Message), projectKey) {
+		t.Fatalf("denial did not name the Project key inline: %q", outcome.Error.Message)
+	}
 	if len(remote.deleteRequests) != 0 {
 		t.Fatalf("delete requests = %d, want 0", len(remote.deleteRequests))
 	}
@@ -137,7 +143,7 @@ func TestProjectDeleteHumanWithBacklogContinuesToConfirmation(t *testing.T) {
 		}),
 	}
 
-	outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, false, false)
+	outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, "APP", false, false)
 
 	assertProjectDeleteFailure(t, outcome, "confirmation_required", projectID)
 	if len(remote.deleteRequests) != 0 {
@@ -151,7 +157,7 @@ func TestProjectDeleteAgentWithoutUnfinishedWorkContinuesToConfirmation(t *testi
 		listResponse: projectDeleteTaskListResponse(projectID),
 	}
 
-	outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, false, true)
+	outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, "APP", false, true)
 
 	assertProjectDeleteFailure(t, outcome, "confirmation_required", projectID)
 }
@@ -166,7 +172,7 @@ func TestProjectDeleteTreatsCorrectlyScopedNoLinkedWorkflowsAsEmpty(t *testing.T
 		}},
 	}
 
-	outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, false, true)
+	outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, "APP", false, true)
 
 	assertProjectDeleteFailure(t, outcome, "confirmation_required", projectID)
 }
@@ -217,7 +223,7 @@ func TestProjectDeleteRejectsInvalidPreflightScopesAndStatuses(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			remote := &projectDeleteTestOperations{listResponse: test.response, listErr: test.err}
-			outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, true, false)
+			outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, "APP", true, false)
 			assertProjectDeleteFailure(t, outcome, "request_failed", projectID)
 			if len(remote.deleteRequests) != 0 {
 				t.Fatalf("delete requests = %d, want 0", len(remote.deleteRequests))
@@ -236,7 +242,7 @@ func TestProjectDeleteConfirmedSuccessCallsDeleteOnceAndProjectsJSON(t *testing.
 		},
 	}
 
-	outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, true, false)
+	outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, "APP", true, false)
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	if exitCode := writeProjectDeleteOutcome(&stdout, &stderr, outcome, true); exitCode != 0 {
@@ -275,7 +281,7 @@ func TestProjectDeleteProjectsServerBlockersInOrderWithTypedCounts(t *testing.T)
 		},
 	}
 
-	outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, true, false)
+	outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, "APP", true, false)
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	if exitCode := writeProjectDeleteOutcome(&stdout, &stderr, outcome, true); exitCode != 1 {
@@ -309,7 +315,7 @@ func TestProjectDeleteProjectsServerBlockersInOrderWithTypedCounts(t *testing.T)
 }
 
 func TestProjectDeletePlainOutputUsesExpectedStreams(t *testing.T) {
-	const projectID = "project-123"
+	const projectID, projectKey = "project-123", "APP"
 	success := runProjectDeleteUseCase(
 		context.Background(),
 		&projectDeleteTestOperations{
@@ -317,6 +323,7 @@ func TestProjectDeletePlainOutputUsesExpectedStreams(t *testing.T) {
 			deleteResponse: &projectpb.DeleteProjectSuccess{ProjectId: projectID, Deleted: true},
 		},
 		projectID,
+		projectKey,
 		true,
 		false,
 	)
@@ -325,7 +332,7 @@ func TestProjectDeletePlainOutputUsesExpectedStreams(t *testing.T) {
 	if exitCode := writeProjectDeleteOutcome(&successStdout, &successStderr, success, false); exitCode != 0 {
 		t.Fatalf("success exit code = %d; stderr=%q", exitCode, successStderr.String())
 	}
-	if successStdout.Len() == 0 || successStderr.Len() != 0 {
+	if !slices.Contains(strings.Fields(successStdout.String()), projectKey+".") || successStderr.Len() != 0 {
 		t.Fatalf("success streams = stdout %q stderr %q", successStdout.String(), successStderr.String())
 	}
 
@@ -339,6 +346,7 @@ func TestProjectDeletePlainOutputUsesExpectedStreams(t *testing.T) {
 			},
 		},
 		projectID,
+		"APP",
 		true,
 		false,
 	)
@@ -354,7 +362,7 @@ func TestProjectDeletePlainOutputUsesExpectedStreams(t *testing.T) {
 
 func TestProjectDeletePlainOutputFailureReturnsNonZero(t *testing.T) {
 	outcome := projectDeleteOutcome{
-		Result: &projectDeleteResult{ProjectID: "project-123"},
+		Result: &projectDeleteResult{ProjectID: "project-123", key: "APP"},
 	}
 	var stderr bytes.Buffer
 	if exitCode := writeProjectDeleteOutcome(failingCLIWriter{}, &stderr, outcome, false); exitCode != 1 {
@@ -396,7 +404,7 @@ func TestProjectDeleteMapsNotFoundAndDeleteFailures(t *testing.T) {
 				listResponse: projectDeleteTaskListResponse(projectID),
 				deleteErr:    test.err,
 			}
-			outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, true, false)
+			outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, "APP", true, false)
 			assertProjectDeleteFailure(t, outcome, test.code, projectID)
 			if len(remote.listRequests) != 1 || len(remote.deleteRequests) != 1 {
 				t.Fatalf("requests = list %d, delete %d; want one each", len(remote.listRequests), len(remote.deleteRequests))
@@ -411,7 +419,7 @@ func TestProjectDeleteMapsPreflightNotFound(t *testing.T) {
 		listErr: serverapi.ErrProjectNotFound,
 	}
 
-	outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, true, false)
+	outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, "APP", true, false)
 
 	assertProjectDeleteFailure(t, outcome, "project_not_found", projectID)
 	if len(remote.deleteRequests) != 0 {
@@ -448,7 +456,7 @@ func TestProjectDeleteRejectsMalformedDeleteResponses(t *testing.T) {
 				listResponse:   projectDeleteTaskListResponse(projectID),
 				deleteResponse: test.response,
 			}
-			outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, true, false)
+			outcome := runProjectDeleteUseCase(context.Background(), remote, projectID, "APP", true, false)
 			assertProjectDeleteFailure(t, outcome, "request_failed", projectID)
 			var stdout bytes.Buffer
 			var stderr bytes.Buffer
@@ -482,23 +490,40 @@ func TestProjectDeleteOpenerFailureUsesOperationalJSONEnvelope(t *testing.T) {
 	t.Setenv(config.PersistenceRootEnvName, persistenceRoot)
 	t.Chdir(workspaceRoot)
 
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	if exitCode := projectDeleteSubcommand([]string{"project-123", "--json"}, &stdout, &stderr); exitCode != 1 {
-		t.Fatalf("exit code = %d, want 1; stdout=%q stderr=%q", exitCode, stdout.String(), stderr.String())
-	}
-	var envelope struct {
-		Status string `json:"status"`
-		Error  struct {
-			Code      string `json:"code"`
-			ProjectID string `json:"project_id"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal(stdout.Bytes(), &envelope); err != nil {
-		t.Fatalf("decode output: %v; output=%q stderr=%q", err, stdout.String(), stderr.String())
-	}
-	if envelope.Status != "error" || envelope.Error.Code != "request_failed" || envelope.Error.ProjectID != "project-123" {
-		t.Fatalf("envelope = %+v, want request_failed for requested project", envelope)
+	fullID := runtimeids.NewSessionID().String()
+	for _, test := range []struct {
+		selector string
+		id       string
+	}{
+		{selector: fullID, id: `"` + fullID + `"`},
+		{selector: "abcdef12", id: "null"},
+		{selector: "project-123", id: "null"},
+	} {
+		var stdout bytes.Buffer
+		var stderr bytes.Buffer
+		if exitCode := projectDeleteSubcommand([]string{test.selector, "--json"}, &stdout, &stderr); exitCode != 1 {
+			t.Fatalf("exit code = %d, want 1; stdout=%q stderr=%q", exitCode, stdout.String(), stderr.String())
+		}
+		var envelope struct {
+			Status string `json:"status"`
+			Error  struct {
+				Code      string          `json:"code"`
+				ProjectID json.RawMessage `json:"project_id"`
+				Message   string          `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(stdout.Bytes(), &envelope); err != nil {
+			t.Fatalf("decode output: %v; output=%q stderr=%q", err, stdout.String(), stderr.String())
+		}
+		if envelope.Status != "error" || envelope.Error.Code != "request_failed" || string(envelope.Error.ProjectID) != test.id {
+			t.Fatalf("project delete %q returned %s", test.selector, &stdout)
+		}
+		stdout.Reset()
+		stderr.Reset()
+		if exitCode := projectDeleteSubcommand([]string{test.selector}, &stdout, &stderr); exitCode != 1 ||
+			stdout.Len() != 0 || envelope.Error.Message == "" || stderr.String() != envelope.Error.Message+"\n" {
+			t.Fatalf("project delete %q plain output: exit=%d stdout=%q stderr=%q JSON message=%q", test.selector, exitCode, &stdout, &stderr, envelope.Error.Message)
+		}
 	}
 }
 
@@ -517,7 +542,7 @@ func assertProjectDeleteFailure(t *testing.T, outcome projectDeleteOutcome, code
 	if outcome.Result != nil || outcome.Error == nil {
 		t.Fatalf("outcome = %+v, want failure", outcome)
 	}
-	if outcome.Error.Code != code || outcome.Error.ProjectID != projectID {
+	if outcome.Error.Code != code || outcome.Error.ProjectID == nil || *outcome.Error.ProjectID != projectID {
 		t.Fatalf("error = %+v, want code %q and project %q", outcome.Error, code, projectID)
 	}
 }
