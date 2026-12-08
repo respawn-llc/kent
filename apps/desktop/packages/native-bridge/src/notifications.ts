@@ -304,16 +304,25 @@ const attentionToastSchema = nativeNotificationActivationSchema.extend({
   danger: z.boolean(),
 });
 
-const attentionFailureSchema = z.enum([
-  "completion",
-  "start",
-  "handshake",
-  "transport",
-  "closed",
-  "setup_timeout",
-  "identity_mismatch",
-  "socket",
-  "invalid_frame",
+const attentionFailureSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("completion"),
+    code: z.int(),
+    message: nonEmptyID,
+    transcriptCloseReason: z.int().nullable(),
+  }),
+  z.object({
+    kind: z.enum([
+      "start",
+      "handshake",
+      "transport",
+      "closed",
+      "setup_timeout",
+      "identity_mismatch",
+      "socket",
+      "invalid_frame",
+    ]),
+  }),
 ]);
 
 const attentionWindowEventSchema = z.discriminatedUnion("kind", [

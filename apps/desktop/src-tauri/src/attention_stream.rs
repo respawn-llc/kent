@@ -35,9 +35,14 @@ pub enum End {
 }
 
 #[derive(Clone, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum FailureKind {
-    Completion,
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(super) enum FailureReport {
+    Completion {
+        code: i32,
+        message: String,
+        #[serde(rename = "transcriptCloseReason")]
+        transcript_close_reason: Option<i32>,
+    },
     Start,
     Handshake,
     Transport,
@@ -49,17 +54,28 @@ pub(super) enum FailureKind {
 }
 
 impl End {
-    pub(super) fn failure(&self) -> FailureKind {
+    pub(super) fn failure(self) -> FailureReport {
         match self {
-            Self::Complete(_) => FailureKind::Completion,
-            Self::Start(_) => FailureKind::Start,
-            Self::Handshake(_) => FailureKind::Handshake,
-            Self::Rejected(Rejection::Failure(_)) => FailureKind::Transport,
-            Self::Closed(_) => FailureKind::Closed,
-            Self::SetupTimeout => FailureKind::SetupTimeout,
-            Self::IdentityMismatch => FailureKind::IdentityMismatch,
-            Self::Socket(_) => FailureKind::Socket,
-            Self::Rejected(_) => FailureKind::InvalidFrame,
+            Self::Complete(completion) => {
+                let (Some(code), Some(message)) = (completion.code, completion.message) else {
+                    unreachable!("Successful completions are handled before failure reporting");
+                };
+                FailureReport::Completion {
+                    code: code.to_i32(),
+                    message,
+                    transcript_close_reason: completion
+                        .transcript_close_reason
+                        .map(|reason| reason.to_i32()),
+                }
+            }
+            Self::Start(_) => FailureReport::Start,
+            Self::Handshake(_) => FailureReport::Handshake,
+            Self::Rejected(Rejection::Failure(_)) => FailureReport::Transport,
+            Self::Closed(_) => FailureReport::Closed,
+            Self::SetupTimeout => FailureReport::SetupTimeout,
+            Self::IdentityMismatch => FailureReport::IdentityMismatch,
+            Self::Socket(_) => FailureReport::Socket,
+            Self::Rejected(_) => FailureReport::InvalidFrame,
         }
     }
 

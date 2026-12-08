@@ -135,7 +135,7 @@ impl Receivers {
         Ok(true)
     }
 
-    fn windows(&self, app: &AppHandle) -> Vec<Window> {
+    fn windows<R: tauri::Runtime>(&self, app: &AppHandle<R>) -> Vec<Window> {
         app.webview_windows()
             .into_iter()
             .filter_map(|(label, window)| {
@@ -190,7 +190,7 @@ pub(super) enum WindowEvent {
     },
     Invalidate,
     Failed {
-        failure: attention_stream::FailureKind,
+        failure: attention_stream::FailureReport,
     },
 }
 
@@ -220,9 +220,7 @@ impl Owner {
                         |event| {
                             let app = app.clone();
                             async move {
-                                let owner = app.state::<Owner>();
-                                let windows = owner.receivers.windows(&app);
-                                owner.receive(&app, event, &windows).await;
+                                app.state::<Owner>().receive(&app, event).await;
                             }
                         },
                         |reason| log("Rejected attention frame", &reason.to_string()),
@@ -245,7 +243,7 @@ impl Owner {
         });
     }
 
-    fn report_failure(&self, app: &AppHandle, failure: attention_stream::FailureKind) {
+    fn report_failure(&self, app: &AppHandle, failure: attention_stream::FailureReport) {
         let windows = self.receivers.windows(app);
         let Some(window) = toast_window(&windows) else {
             return;
@@ -286,7 +284,6 @@ impl Owner {
         &self,
         app: &AppHandle<R>,
         event: AttentionNotificationEvent,
-        windows: &[Window],
     ) {
         let mut delivery = self.delivery.lock().await;
         match event.payload.as_ref() {
@@ -308,13 +305,14 @@ impl Owner {
             _ => {}
         }
         let Some(mode) = mode(app) else { return };
+        let windows = self.receivers.windows(app);
         let native_capable = cfg!(any(
             target_os = "macos",
             target_os = "linux",
             target_os = "windows"
         ));
         delivery
-            .dispatch(app, &self.receivers, event, &mode, windows, native_capable)
+            .dispatch(app, &self.receivers, event, &mode, &windows, native_capable)
             .await;
     }
 
@@ -619,14 +617,18 @@ fn mode<R: tauri::Runtime>(app: &AppHandle<R>) -> Option<Notifications> {
         .ok()
 }
 
-fn visible(window: &tauri::WebviewWindow) -> bool {
+fn visible<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> bool {
     window.is_visible().unwrap_or_else(|error| {
         log("Read attention window visibility", &error.to_string());
         false
     })
 }
 
-fn focused(window: &tauri::WebviewWindow) -> bool {
+fn focused<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> bool {
+    #[cfg(test)]
+    if let Some(input) = window.try_state::<tests::FocusedPopup>() {
+        return input.0 == Some(window.label());
+    }
     window.is_focused().unwrap_or_else(|error| {
         log("Read attention window focus", &error.to_string());
         false
@@ -673,6 +675,8 @@ mod tests {
     #[derive(Default)]
     struct Output(RegistryLock<Vec<DeliveryOutput>>);
 
+    pub(super) struct FocusedPopup(pub(super) Option<&'static str>);
+
     pub(super) async fn send_system<R: tauri::Runtime>(
         app: &AppHandle<R>,
         _activation: AttentionNotificationActivation,
@@ -688,13 +692,22 @@ mod tests {
         Ok(true)
     }
 
-    async fn dispatch_turn(mode: Notifications, focused: Option<&str>) -> Vec<DeliveryOutput> {
+    async fn dispatch_turn(
+        mode: Notifications,
+        focused: Option<&'static str>,
+    ) -> Vec<DeliveryOutput> {
         let event = AttentionNotificationEvent {
             sequence: 1,
             payload: Some(Payload::SessionTurnEnd(Box::new(SessionTurnEnd {
                 session_id: "3cfd446e-3747-4073-a06c-17fe9e26f014".into(),
                 project_id: "project".into(),
-                assistant_content: "before <style>p{display:none}</style> <script>example()</script> <![CDATA[hidden > still hidden]]> <?xml value=\"a > b\"?> after\n\n<div>Checks passed.</div>".into(),
+                assistant_content: concat!(
+                    "before <style>p{display:none}</style> <script>const x = '<![CDATA[';</script> ",
+                    "<!DOCTYPE \"hidden > value\"> <?xml value=\"a > b\"?> after\n\n",
+                    "<![CDATA[\nhidden\n]]>\n\n",
+                    "<div><![CDATA[hidden > still hidden]]>Checks passed.</div>",
+                )
+                .into(),
                 ..Default::default()
             }))),
             ..Default::default()
@@ -705,6 +718,7 @@ mod tests {
             .build(tauri::test::mock_context(tauri::test::noop_assets()))
             .unwrap();
         app.manage(Output::default());
+        app.manage(FocusedPopup(focused));
         let settings = SettingsOwner::new(dir.path().join("settings.json"));
         settings
             .change(
@@ -714,7 +728,7 @@ mod tests {
             .unwrap();
         app.manage(settings);
         let owner = Owner::default();
-        let windows = ["chat-a", "chat-b"].map(|label| {
+        for label in ["chat-a", "chat-b"] {
             let popup = tauri::WebviewWindowBuilder::new(&app, label, tauri::WebviewUrl::default())
                 .build()
                 .unwrap();
@@ -737,14 +751,8 @@ mod tests {
                     picker: None,
                 },
             );
-            Window {
-                label: label.into(),
-                focused: focused == Some(label),
-                receiver: Some(key),
-                picker: None,
-            }
-        });
-        owner.receive(app.handle(), event, &windows).await;
+        }
+        owner.receive(app.handle(), event).await;
         let output = std::mem::take(&mut *app.state::<Output>().0.lock().unwrap());
         output
     }

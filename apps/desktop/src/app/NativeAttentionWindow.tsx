@@ -71,8 +71,17 @@ function NativeAttentionRenderer({ bridge }: Readonly<{ bridge: TauriAttentionBr
                     return;
                   }
                   if (event.kind === "failed") {
+                    const { failure } = event;
                     void logger.append("warn", "Native attention observation failed.", {
-                      kind: event.failure,
+                      kind: failure.kind,
+                      ...(failure.kind === "completion"
+                        ? {
+                            code: String(failure.code),
+                            ...(failure.transcriptCloseReason === null
+                              ? {}
+                              : { transcriptCloseReason: String(failure.transcriptCloseReason) }),
+                          }
+                        : {}),
                     });
                     status.push({
                       id: "native-attention-failed",
