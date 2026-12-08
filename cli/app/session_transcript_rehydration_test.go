@@ -6,6 +6,7 @@ import (
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/runtimeids"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -53,7 +54,7 @@ func TestOngoingTranscriptControllerResizeCutoverPreservesQueuedDelivery(t *test
 	if _, err := controller.SetNormalBufferOwned(true); err != nil {
 		t.Fatal(err)
 	}
-	if got := surface.callKinds(); !reflect.DeepEqual(got, []string{"apply", "reset", "apply"}) {
+	if got := slices.DeleteFunc(surface.callKinds(), func(kind string) bool { return kind == "render" }); !reflect.DeepEqual(got, []string{"apply", "reset", "apply"}) {
 		t.Fatalf("terminal cutover delivery = %v", got)
 	}
 	if surface.calls[0].message != old {

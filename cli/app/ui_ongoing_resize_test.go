@@ -44,14 +44,16 @@ func TestOngoingResizeCoalescesWhileHydrationPending(t *testing.T) {
 		t.Fatalf("concurrent reopen count=%d", len(reasons))
 	}
 	m.handleOngoingTranscriptEvent(ongoingTranscriptEvent{Kind: ongoingTranscriptEventLoss, Err: io.EOF})
+	if len(reasons) != 1 {
+		t.Fatalf("loss resent a resize request already consumed by the pump: %v", reasons)
+	}
+	m.handleOngoingTranscriptEvent(ongoingTranscriptEvent{Kind: ongoingTranscriptEventCutover, Reason: &reasons[0], Loss: io.EOF})
+	m.handleOngoingTranscriptEvent(ongoingTranscriptEvent{Kind: ongoingTranscriptEventMessage, Message: ongoingHydrationMessage(1)})
 	if len(reasons) != 2 {
-		t.Fatalf("pre-hydration loss failed to admit recovery: %v", reasons)
+		t.Fatalf("pending resize did not run after replacement hydration: %v", reasons)
 	}
 	m.handleOngoingTranscriptEvent(ongoingTranscriptEvent{Kind: ongoingTranscriptEventCutover, Reason: &reasons[1]})
 	m.handleOngoingTranscriptEvent(ongoingTranscriptEvent{Kind: ongoingTranscriptEventMessage, Message: ongoingHydrationMessage(1)})
-	if len(reasons) != 2 {
-		t.Fatalf("shared due resize reopened twice: %v", reasons)
-	}
 	resize(14)
 	if len(reasons) != 3 {
 		t.Fatalf("subsequent resize was not admitted: %v", reasons)
@@ -329,7 +331,7 @@ func TestWindowResizeKeepsControllerLiveFrameSections(t *testing.T) {
 	surface := &ongoingSurfaceSpy{}
 	m := sizedTestUIModel(newProjectedStaticUIModel(
 		WithUIOngoingSurface(nativeSurface)), 40, 10)
-	m.ongoingTranscript = newNoopOngoingTranscriptController(surface, m.ongoingFrameInput)
+	m.ongoingTranscript = newOngoingTranscriptController(surface, m.ongoingFrameInput, noopOngoingTranscriptRuntimeAdmission, m.applyPreparedTranscriptState)
 	if _, _, err := m.ongoingTranscript.Accept(ongoingHydrationMessage(1)); err != nil {
 		t.Fatalf("accept hydration: %v", err)
 	}

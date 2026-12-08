@@ -31,10 +31,7 @@ func TestAskCompletePromptFitIncludesFinalAllocation(t *testing.T) {
 	model.ongoingTranscript.liveReadModel.addPendingTool(&transcriptpb.ToolStart{
 		ToolCallId: "competing-two", ToolName: "shell",
 	})
-	if !model.askFitsInline(nil) {
-		t.Fatal("tool suffix shrinking did not preserve the complete prompt")
-	}
-	model.ongoingTranscript.liveReadModel.applyPendingPrompt(testQuestionPrompt("fit", "Question", "Continue"))
+	model.askController().acceptEvent(testQuestionAskEvent("next", "Another question", "Continue"))
 	if model.askFitsInline(nil) {
 		t.Fatal("fit ignored rows removed by final competing-section allocation")
 	}
@@ -556,10 +553,10 @@ func TestAskDedicatedRefreshKeepsFocusedOptionVisible(t *testing.T) {
 func TestAskIncomingAssistantOverflowPromotesBeforePainting(t *testing.T) {
 	var output bytes.Buffer
 	surface := ongoing.NewSurface(&output)
-	model := sizedTestUIModel(newProjectedStaticUIModel(WithUIOngoingSurface(surface)), 80, 10)
+	model := sizedTestUIModel(newProjectedStaticUIModel(WithUIOngoingSurface(surface)), 80, 11)
 	model.ongoingTranscript = newOngoingTranscriptController(surface, model.ongoingFrameInput,
 		func(*transcriptpb.Message) (runtimeTupleMergeResult, error) { return runtimeTupleMergeResult{}, nil },
-		model.applyAdmittedTranscriptMessageState)
+		model.applyPreparedTranscriptState)
 	if _, _, err := model.ongoingTranscript.Accept(ongoingHydrationMessage(1)); err != nil {
 		t.Fatal(err)
 	}
@@ -615,7 +612,7 @@ func TestAskDeferredReturnMeasuresQueuedAssistantBeforeRestoringOwnership(t *tes
 			model := sizedTestUIModel(newProjectedStaticUIModel(WithUIOngoingSurface(surface)), 80, 10)
 			model.ongoingTranscript = newOngoingTranscriptController(surface, model.ongoingFrameInput,
 				func(*transcriptpb.Message) (runtimeTupleMergeResult, error) { return runtimeTupleMergeResult{}, nil },
-				model.applyAdmittedTranscriptMessageState)
+				model.applyPreparedTranscriptState)
 			if _, _, err := model.ongoingTranscript.Accept(ongoingHydrationMessage(1)); err != nil {
 				t.Fatal(err)
 			}

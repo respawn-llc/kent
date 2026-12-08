@@ -116,12 +116,12 @@ func newAnimationTranscriptModel(t *testing.T) *uiModel {
 	t.Helper()
 	surface := &ongoingSurfaceSpy{}
 	m := newProjectedStaticUIModel()
-	runtimeClient := newUIRuntimeClientWithReads(ongoingTestSessionID().String(), &countingSessionViewClient{}).(*sessionRuntimeClient)
+	runtimeClient := newUIRuntimeClientWithReads(ongoingTestSessionID().String(), &countingSessionViewClient{})
 	m.ongoingTranscript = newOngoingTranscriptController(
 		surface,
 		m.ongoingFrameInput,
-		runtimeClient.admitTranscriptMessageState,
-		m.applyAdmittedTranscriptMessageState,
+		runtimeClient.(*sessionRuntimeClient).admitTranscriptMessageState,
+		m.applyPreparedTranscriptState,
 	)
 	next, _ := m.Update(ongoingTranscriptEvent{
 		Kind:    ongoingTranscriptEventMessage,

@@ -67,7 +67,7 @@ func (s *Surface) writeFrameTransaction(frame FrameInput, allocation FrameAlloca
 		nextHeight,
 		immutableRows,
 	)
-	writeRetainedMutableBand(
+	redraw := writeRetainedMutableBand(
 		&transaction,
 		frame.Size.Height,
 		nextHeight,
@@ -77,6 +77,9 @@ func (s *Surface) writeFrameTransaction(frame FrameInput, allocation FrameAlloca
 	writeCursor(&transaction, cursor)
 	if err := s.writeTerminalFrame(transaction.String()); err != nil {
 		return Result{}, err
+	}
+	if redraw && s.semanticPromptRedrawn != nil {
+		s.semanticPromptRedrawn()
 	}
 	s.retainedBandHeight = nextHeight
 	s.viewportInvalid = false
