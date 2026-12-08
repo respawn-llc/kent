@@ -20,7 +20,6 @@ import {
   type StatusController,
 } from "@/app-facade";
 import { dismissStatusToast, showStatusLoadingToast, useStableCallback } from "@/ui";
-import type { SessionLinkSubmission } from "@/ui/markdown";
 import type { NativeMainNavigation } from "@app/native-bridge";
 import type { StartupViewModel } from "@/features/startup";
 import type { TFunction } from "i18next";
@@ -39,15 +38,10 @@ export function MainWindowNavigation({
   const openSessionChat = useStableCallback(navigation.openSessionChat);
   const sessionLinkAction = useMemo(
     () =>
-      Atom.fn<SessionLinkSubmission>()(
-        (submission, get) =>
+      Atom.fn<string>()(
+        (url, get) =>
           Effect.gen(function* () {
-            const sessionID = sessionIDForSubmission(
-              submission,
-              nativeBridge.capabilities.platform,
-              status,
-              t,
-            );
+            const sessionID = sessionIDForLink(url, status, t);
             if (sessionID === undefined) return;
 
             const startupState = yield* AtomRegistry.toStream(get.registry, startup.state).pipe(
@@ -76,18 +70,15 @@ export function MainWindowNavigation({
           ),
         { concurrent: true },
       ),
-    [api, logger, nativeBridge.capabilities.platform, openSessionChat, startup.state, status, t],
+    [api, logger, openSessionChat, startup.state, status, t],
   );
   const setSessionLinkAction = useAtomSet(sessionLinkAction, { mode: "value" });
-  const submitSessionLink = useStableCallback(async (submission: SessionLinkSubmission) => {
-    setSessionLinkAction(submission);
+  const submitSessionLink = useStableCallback(async (url: string) => {
+    setSessionLinkAction(url);
   });
   const handle = useStableCallback(async (destination: NativeMainNavigation) => {
     if (destination.kind === "sessionLink") {
-      await submitSessionLink({
-        source: destination.source === "os" ? "os" : "raw",
-        value: destination.url,
-      });
+      await submitSessionLink(destination.url);
       return;
     }
     await nativeBridge.window.focusMain();
@@ -139,16 +130,8 @@ export function MainWindowNavigation({
   return <SessionLinkActionProvider action={submitSessionLink}>{children}</SessionLinkActionProvider>;
 }
 
-function sessionIDForSubmission(
-  submission: SessionLinkSubmission,
-  platform: AppServices["nativeBridge"]["capabilities"]["platform"],
-  status: StatusController,
-  t: TFunction,
-): string | undefined {
-  const parsed = parseSessionLink(
-    submission.value,
-    submission.source === "os" && platform === "macos" ? "normalized_os" : "raw",
-  );
+function sessionIDForLink(url: string, status: StatusController, t: TFunction): string | undefined {
+  const parsed = parseSessionLink(url);
   if (parsed.kind === "valid") return parsed.sessionID;
   showNavigationError(status, t, t("app.sessionLink.invalid"));
 }

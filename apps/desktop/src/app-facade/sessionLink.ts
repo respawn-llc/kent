@@ -5,21 +5,21 @@ const canonicalSessionIDSchema = z.uuidv4().refine((value) => value === value.to
 export type SessionLinkParseResult =
   Readonly<{ kind: "valid"; sessionID: string }> | Readonly<{ kind: "invalid" }>;
 
-export function parseSessionLink(raw: string, mode: "raw" | "normalized_os" = "raw"): SessionLinkParseResult {
+export function parseSessionLink(raw: string): SessionLinkParseResult {
   let parsed: URL;
+  let sessionID: string;
   try {
     parsed = new URL(raw);
+    sessionID = decodeURIComponent(parsed.pathname.slice(1));
   } catch {
     return { kind: "invalid" };
   }
 
-  const sessionID = parsed.pathname.startsWith("/") ? parsed.pathname.slice(1) : parsed.pathname;
-  const canonicalSessionID = canonicalSessionIDSchema.safeParse(sessionID);
-  if (!canonicalSessionID.success) {
+  if (parsed.protocol !== "kent:" || parsed.hostname.toLowerCase() !== "session") {
     return { kind: "invalid" };
   }
-  const candidate = mode === "normalized_os" ? parsed.toString() : raw;
-  if (candidate !== formatSessionLink(canonicalSessionID.data)) return { kind: "invalid" };
+  const canonicalSessionID = canonicalSessionIDSchema.safeParse(sessionID);
+  if (!canonicalSessionID.success) return { kind: "invalid" };
   return { kind: "valid", sessionID: canonicalSessionID.data };
 }
 

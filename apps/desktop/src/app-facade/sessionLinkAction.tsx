@@ -3,11 +3,10 @@ import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 
 import { errorMessage } from "@/api";
-import type { SessionLinkSubmission } from "@/ui/markdown";
 import { useAppServices } from "./useAppServices";
 import { useStatusController } from "./useStatusController";
 
-type SessionLinkAction = (submission: SessionLinkSubmission) => Promise<void>;
+type SessionLinkAction = (url: string) => Promise<void>;
 const SessionLinkActionContext = createContext<SessionLinkAction | null>(null);
 
 export function SessionLinkActionProvider({
@@ -23,16 +22,15 @@ export function useSessionLinkAction(): SessionLinkAction {
   const status = useStatusController();
   const { t } = useTranslation();
   return useCallback(
-    async (submission) => {
+    async (url) => {
       if (action !== null) {
-        await action(submission);
+        await action(url);
         return;
       }
       try {
         await nativeBridge.window.requestMainNavigation({
           kind: "sessionLink",
-          url: submission.value,
-          source: "chat",
+          url,
         });
       } catch (error) {
         showNavigationError(status, t, errorMessage(error));

@@ -7,7 +7,6 @@ import {
 } from "motion/react";
 import { memo, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { TranscriptRenderItem } from "@/app-facade";
-import type { SessionLinkSubmission } from "@/ui/markdown";
 import { AnimatedSize, islandSurfaceClassName, useReducedMotion } from "@/ui";
 import { StaticMarkdown, StreamingMarkdown } from "@/ui/markdown";
 
@@ -25,7 +24,7 @@ export const ChatAssistantMessage = memo(function ChatAssistantMessage({
   previous?: boolean | undefined;
   next?: boolean | undefined;
   enter?: boolean;
-  onSessionLink?: ((submission: SessionLinkSubmission) => void) | undefined;
+  onSessionLink?: ((url: string) => void) | undefined;
 }>) {
   const row = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);

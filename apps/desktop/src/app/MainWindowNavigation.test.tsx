@@ -65,52 +65,51 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("opens a dormant Subagent Session in another Project from Chat Markdown using ordinary Chat reads", async () => {
-  const linkedSession = subagentSessionReadFixture(sessionID);
-  const services = createTestServices(chatReadRoutes(linkedSession.route));
-  configureChat(services);
-  const resolveSessionLink = vi.spyOn(services.api, "resolveSessionLink").mockResolvedValue({
-    kind: "resolved",
-    projectID: "linked-project",
-    sessionID,
-  });
-  const attachment = vi.spyOn(services.transport, "attachSession");
-  const { router } = await renderLinkedProject(
-    services,
-    `[Open linked Session](kent://session/${sessionID})`,
-  );
+it.each([`kent://session/${sessionID}`, `KENT://session/${sessionID}`, `KeNt://session/${sessionID}`])(
+  "opens a dormant Subagent Session in another Project from Chat Markdown: %s",
+  async (destination) => {
+    const linkedSession = subagentSessionReadFixture(sessionID);
+    const services = createTestServices(chatReadRoutes(linkedSession.route));
+    configureChat(services);
+    const resolveSessionLink = vi.spyOn(services.api, "resolveSessionLink").mockResolvedValue({
+      kind: "resolved",
+      projectID: "linked-project",
+      sessionID,
+    });
+    const attachment = vi.spyOn(services.transport, "attachSession");
+    const { router } = await renderLinkedProject(services, `[Open linked Session](${destination})`);
 
-  fireEvent.click(screen.getByText("Open linked Session"));
-  expect(await screen.findByTestId("chat-shell")).toBeInTheDocument();
-  expect(linkedSession.hasMainViewRead(services.transport.attachedSessionCalls)).toBe(true);
-  expect(router.state.location.pathname).toBe(`/projects/linked-project/sessions/${sessionID}`);
-  expect(resolveSessionLink).toHaveBeenCalledWith(sessionID);
-  expect(attachment).not.toHaveBeenCalled();
-  const rpcOperations = sessionLinkRpcOperationNames(services.transport);
-  const workStartingOperations = sessionLinkWorkStartingOperationNames();
-  expect(rpcOperations.filter((operation) => workStartingOperations.includes(operation))).toEqual([]);
-});
+    fireEvent.click(screen.getByText("Open linked Session"));
+    expect(await screen.findByTestId("chat-shell")).toBeInTheDocument();
+    expect(linkedSession.hasMainViewRead(services.transport.attachedSessionCalls)).toBe(true);
+    expect(router.state.location.pathname).toBe(`/projects/linked-project/sessions/${sessionID}`);
+    expect(resolveSessionLink).toHaveBeenCalledWith(sessionID);
+    expect(attachment).not.toHaveBeenCalled();
+    const rpcOperations = sessionLinkRpcOperationNames(services.transport);
+    const workStartingOperations = sessionLinkWorkStartingOperationNames();
+    expect(rpcOperations.filter((operation) => workStartingOperations.includes(operation))).toEqual([]);
+  },
+);
 
-it.each([
-  `KENT://session/${sessionID}`,
-  `kent://session:bad/${sessionID}`,
-  `&#107;ent://session/${sessionID}`,
-])("rejects a malformed Chat Markdown Session destination without attachment", async (destination) => {
-  const services = createTestServices([]);
-  const resolveSessionLink = vi.spyOn(services.api, "resolveSessionLink");
-  const attachment = vi.spyOn(services.transport, "attachSession");
-  const { notices, router } = await renderLinkedProject(services, `[Open linked Session](${destination})`);
+it.each([`kent://project/${sessionID}`, "kent://session/not-a-uuid"])(
+  "rejects a malformed Chat Markdown Session destination without attachment: %s",
+  async (destination) => {
+    const services = createTestServices([]);
+    const resolveSessionLink = vi.spyOn(services.api, "resolveSessionLink");
+    const attachment = vi.spyOn(services.transport, "attachSession");
+    const { notices, router } = await renderLinkedProject(services, `[Open linked Session](${destination})`);
 
-  fireEvent.click(screen.getByText("Open linked Session"));
+    fireEvent.click(screen.getByText("Open linked Session"));
 
-  await waitFor(() => {
-    expect(notices).toHaveLength(1);
-  });
-  expect(notices[0]?.tone).toBe("danger");
-  expect(router.state.location.pathname).toBe("/projects/project-a");
-  expect(resolveSessionLink).not.toHaveBeenCalled();
-  expect(attachment).not.toHaveBeenCalled();
-});
+    await waitFor(() => {
+      expect(notices).toHaveLength(1);
+    });
+    expect(notices[0]?.tone).toBe("danger");
+    expect(router.state.location.pathname).toBe("/projects/project-a");
+    expect(resolveSessionLink).not.toHaveBeenCalled();
+    expect(attachment).not.toHaveBeenCalled();
+  },
+);
 
 it("reports malformed Session links while startup is unavailable", async () => {
   const services = createTestServices([]);
@@ -126,7 +125,7 @@ it("reports malformed Session links while startup is unavailable", async () => {
   };
   const { notices, router } = await renderLinkedProject(
     services,
-    `[Open linked Session](kent://session:bad/${sessionID})`,
+    "[Open linked Session](kent://session/not-a-uuid)",
     startup,
   );
 

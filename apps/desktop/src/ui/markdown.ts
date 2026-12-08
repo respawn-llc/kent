@@ -1,11 +1,5 @@
 export { StaticMarkdown, StreamingMarkdown, TaskBodyMarkdown } from "./MarkdownText";
-export type {
-  SessionLinkSubmission,
-  StaticMarkdownProps,
-  StreamingMarkdownProps,
-  TaskBodyMarkdownProps,
-} from "./MarkdownText";
-export type { MarkdownLocalFiles, MarkdownLocalFile } from "./markdownLocalFiles";
+export type { StaticMarkdownProps, StreamingMarkdownProps, TaskBodyMarkdownProps } from "./MarkdownText";
 export { SyntaxHighlightedCode } from "./SyntaxHighlightedCode";
 export type { SyntaxHighlightedCodeProps } from "./SyntaxHighlightedCode";
 export { PromptOptionRow } from "./PromptOptionRow";

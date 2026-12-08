@@ -79,23 +79,17 @@ func ParseSessionSelector(raw string) (SessionSelector, error) {
 
 func parseSessionLink(raw string) (SessionID, bool, error) {
 	parsed, err := url.Parse(raw)
-	if err != nil {
-		trimmed := strings.TrimSpace(raw)
-		scheme, _, hasScheme := strings.Cut(trimmed, ":")
-		if hasScheme && strings.EqualFold(scheme, "kent") {
-			return SessionID{}, true, &InvalidSessionLinkError{Cause: fmt.Errorf("invalid Session link: %w", err)}
-		}
+	if err != nil || parsed == nil || !strings.EqualFold(parsed.Scheme, "kent") {
 		return SessionID{}, false, nil
 	}
-	if !strings.EqualFold(parsed.Scheme, "kent") {
-		return SessionID{}, false, nil
+	if !strings.EqualFold(parsed.Hostname(), "session") {
+		return SessionID{}, true, &InvalidSessionLinkError{
+			Cause: fmt.Errorf("invalid Session link host %q", parsed.Hostname()),
+		}
 	}
 	id, err := ParseSessionID(strings.TrimPrefix(parsed.Path, "/"))
 	if err != nil {
 		return SessionID{}, true, &InvalidSessionLinkError{Cause: fmt.Errorf("invalid Session link: %w", err)}
-	}
-	if raw != "kent://session/"+id.String() {
-		return SessionID{}, true, &InvalidSessionLinkError{Cause: fmt.Errorf("Session link must use its canonical URL form")}
 	}
 	return id, true, nil
 }

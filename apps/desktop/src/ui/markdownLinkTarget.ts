@@ -8,8 +8,7 @@ export type MarkdownLinkTarget =
 
 export function markdownLinkTarget(value: string | undefined): MarkdownLinkTarget | undefined {
   if (value === undefined) return undefined;
-  const scheme = parseUriScheme(value);
-  if (scheme?.value === "kent") return { kind: "session", url: value };
+  if (parsedUrl(value)?.protocol === "kent:") return { kind: "session", url: value };
   const external = safeExternalUrl(value);
   if (external !== undefined) return { kind: "external", url: external };
   if (value.startsWith("//") || invalidPathCharacters(value)) return undefined;
@@ -26,30 +25,12 @@ function localFileTarget(value: string): MarkdownLinkTarget | undefined {
   }
 }
 
-type UriScheme = Readonly<{ value: string }>;
-
-// Scheme parsing stays independent of URI authority validation so malformed Kent candidates reach the strict validator.
-function parseUriScheme(value: string): UriScheme | undefined {
-  const destination = value.trimStart();
-  const firstCode = destination.charCodeAt(0);
-  if (!isAsciiLetter(firstCode)) return undefined;
-
-  const characters = [String.fromCharCode(firstCode)];
-  for (let index = 1; index < destination.length; index += 1) {
-    const code = destination.charCodeAt(index);
-    if (code === 58) return { value: characters.join("").toLowerCase() };
-    if (!isUriSchemeCode(code)) return undefined;
-    characters.push(String.fromCharCode(code));
+function parsedUrl(value: string): URL | undefined {
+  try {
+    return new URL(value);
+  } catch {
+    return undefined;
   }
-  return undefined;
-}
-
-function isUriSchemeCode(code: number): boolean {
-  return isAsciiLetter(code) || (code >= 48 && code <= 57) || code === 43 || code === 45 || code === 46;
-}
-
-function isAsciiLetter(code: number): boolean {
-  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
 }
 
 function absoluteFileTarget(value: string, absolutePath: boolean): MarkdownFileLinkTarget | undefined {

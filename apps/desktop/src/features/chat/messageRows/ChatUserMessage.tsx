@@ -3,7 +3,6 @@ import { Pencil } from "lucide-react";
 import { memo, useEffectEvent, useLayoutEffect, useMemo, useRef } from "react";
 
 import type { TranscriptRenderItem } from "@/app-facade";
-import type { SessionLinkSubmission } from "@/ui/markdown";
 import { AnimatedSize, IconTooltipButton, Island, Spinner } from "@/ui";
 import { StaticMarkdown } from "@/ui/markdown";
 import type { OutgoingInput } from "../OutgoingInputPresentation";
@@ -20,7 +19,7 @@ export const ChatUserMessage = memo(function ChatUserMessage(
   props: Readonly<{
     previous?: boolean | undefined;
     next?: boolean | undefined;
-    onSessionLink?: ((submission: SessionLinkSubmission) => void) | undefined;
+    onSessionLink?: ((url: string) => void) | undefined;
   }> &
     (
       | Readonly<{

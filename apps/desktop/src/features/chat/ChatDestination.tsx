@@ -33,7 +33,6 @@ import { ChatProcessesChip } from "./ChatProcessesChip";
 import { chatOperationFailureMessage } from "./chatSettingsPresentation";
 import { useSessionSettingsObservation } from "./useSessionSettingsObservation";
 import { SpeechDestinationProvider } from "@/shared/speech-input";
-import type { SessionLinkSubmission } from "@/ui/markdown";
 
 export function ChatDestination(props: Parameters<typeof ChatDestinationContent>[0]) {
   return (
@@ -97,7 +96,7 @@ function ChatDestinationShell({
   openingVisible: boolean;
   navigation: ChatDestinationNavigation;
   onPopOutCreated: ((projectID: string) => Promise<void>) | undefined;
-  onSessionLink: (submission: SessionLinkSubmission) => Promise<void>;
+  onSessionLink: (url: string) => Promise<void>;
 }>) {
   const { sessionName, goal, mainView, activeProcessCount } = useChatRuntimePresentation();
   const { t } = useTranslation();

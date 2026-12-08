@@ -16,6 +16,8 @@ func TestSessionSelectorsNormalizeWithoutChangingIdentity(t *testing.T) {
 		{"9007199254740991", "9007199254740991"},
 		{"7fd3bc93-f11c-4814-87d0-b60f10e6dd5c", "7fd3bc93-f11c-4814-87d0-b60f10e6dd5c"},
 		{"kent://session/7fd3bc93-f11c-4814-87d0-b60f10e6dd5c", "7fd3bc93-f11c-4814-87d0-b60f10e6dd5c"},
+		{"KeNt://user@SESSION:443/7fd3bc93-f11c-4814-87d0-b60f10e6dd5c?source=dashboard#chat", "7fd3bc93-f11c-4814-87d0-b60f10e6dd5c"},
+		{"kent://session/%37fd3bc93-f11c-4814-87d0-b60f10e6dd5c", "7fd3bc93-f11c-4814-87d0-b60f10e6dd5c"},
 	} {
 		t.Run(tc.input, func(t *testing.T) {
 			selector, err := runtimeids.ParseSessionSelector(tc.input)
@@ -35,16 +37,10 @@ func TestSessionSelectorsRejectInvalidInput(t *testing.T) {
 		"1.0", "1e2", "１２", "1_000", "9007199254740992",
 		"9223372036854775808", "session-1",
 		"7FD3BC93-F11C-4814-87D0-B60F10E6DD5C",
-		"kent://session/7fd3bc93-f11c-4814-87d0-b60f10e6dd5c/",
 		"kent://session/7fd3bc93-f11c-4814-87d0-b60f10e6dd5c/extra",
-		"kent://session/7fd3bc93-f11c-4814-87d0-b60f10e6dd5c?x=1",
-		"kent://session/7fd3bc93-f11c-4814-87d0-b60f10e6dd5c?",
-		"kent://session/7fd3bc93-f11c-4814-87d0-b60f10e6dd5c#section",
-		"kent://session/7fd3bc93-f11c-4814-87d0-b60f10e6dd5c#",
-		"kent://user@session/7fd3bc93-f11c-4814-87d0-b60f10e6dd5c",
-		"kent://session:443/7fd3bc93-f11c-4814-87d0-b60f10e6dd5c",
-		"kent://SESSION/7fd3bc93-f11c-4814-87d0-b60f10e6dd5c",
-		"kent://session/%37fd3bc93-f11c-4814-87d0-b60f10e6dd5c",
+		"kent://project/7fd3bc93-f11c-4814-87d0-b60f10e6dd5c",
+		"https://session/7fd3bc93-f11c-4814-87d0-b60f10e6dd5c",
+		"kent://session/",
 		"kent://session/7fd3bc93-f11c-4814-87d0-b60f10e6dd5c%2Fextra",
 		"kent://session/not-a-uuid",
 	} {

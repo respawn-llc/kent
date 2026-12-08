@@ -154,7 +154,7 @@ export type NativeWindowGlassTint = Readonly<{
 export type NativeMainNavigation =
   | Readonly<{ kind: "home" }>
   | Readonly<{ kind: "sessionChat"; projectID: string; sessionID: string }>
-  | Readonly<{ kind: "sessionLink"; url: string; source: "os" | "chat" }>
+  | Readonly<{ kind: "sessionLink"; url: string }>
   | Readonly<{ kind: "taskDetail"; taskID: string }>;
 
 const mainNavigationEvent = "app://main-navigation";

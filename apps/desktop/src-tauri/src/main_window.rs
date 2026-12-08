@@ -14,19 +14,9 @@ pub enum Destination {
         session_id: String,
     },
     #[serde(rename = "sessionLink", rename_all = "camelCase")]
-    SessionLink {
-        url: String,
-        source: SessionLinkSource,
-    },
+    SessionLink { url: String },
     #[serde(rename = "taskDetail", rename_all = "camelCase")]
     TaskDetail { task_id: String },
-}
-
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum SessionLinkSource {
-    Os,
-    Chat,
 }
 
 #[derive(Default)]
@@ -275,10 +265,7 @@ enum Request {
 }
 
 fn os_session_link_destination(url: String) -> Destination {
-    Destination::SessionLink {
-        url,
-        source: SessionLinkSource::Os,
-    }
+    Destination::SessionLink { url }
 }
 
 fn open(app: &tauri::AppHandle, request: Option<Request>) -> Result<(), String> {

@@ -3,6 +3,7 @@ export { fieldActions } from "./fieldActions";
 export { ControlTooltip } from "./ControlTooltip";
 export { SharedTextMotion } from "./SharedTextMotion";
 export { projectMarkdownText } from "./taskBodyMarkdownText";
+export { MarkdownExternalLink } from "./MarkdownText";
 export { Badge } from "./Badge";
 export { PromptAccessTargets } from "./PromptAccessTargets";
 export { ScrollRegion } from "./ScrollRegion";

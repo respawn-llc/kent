@@ -214,7 +214,7 @@
 
 ## Session links
 
-- A Session link must use exactly `kent://session/<session-uuid>`, with the full canonical Session UUID. It must not include credentials, a port, additional path segments, a query, or a fragment. macOS OS activation accepts the URL after operating-system normalization; CLI, Markdown, and Windows/Linux OS activation require the exact raw spelling.
+- A Session link uses the form `kent://session/<session-uuid>` to address an existing Session. Kent uses normal URL parsing and does not require an exact spelling. Chat Markdown passes the rendered destination unchanged to Session-link resolution.
 - Desktop must open Session links clicked in Kent message Markdown.
 - On macOS, Windows, and Linux `.deb` installations, clicking a Session link in an external browser must open it whether Desktop is already open or closed. This also applies to AppImages registered through desktop integration. Kent must not register AppImages itself.
 - Desktop must resolve the Session on the connected Kent server using the usual access checks. Opening a Session link must only navigate to the existing Session. It must not start or resume a run.

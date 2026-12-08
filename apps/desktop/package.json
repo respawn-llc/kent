@@ -39,7 +39,6 @@
     "remark-breaks": "4.0.0",
     "remark-gfm": "4.0.1",
     "remark-parse": "11.0.0",
-    "remark-rehype": "11.1.2",
     "shadcn": "^4.16.0",
     "shiki": "4.3.1",
     "scheduler": "0.27.0",

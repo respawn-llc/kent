@@ -46,7 +46,6 @@
         "remark-breaks",
         "remark-gfm",
         "remark-parse",
-        "remark-rehype",
         "shiki",
         "shadcn",
         "scheduler",
