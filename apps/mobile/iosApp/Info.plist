@@ -4,7 +4,7 @@
 <dict>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Connect to a Kent server on your local network.</string>
-#if KENT_DEBUG_TRANSPORT
+#ifdef DEBUG
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

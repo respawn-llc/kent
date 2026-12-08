@@ -3,7 +3,6 @@ package sh.kent.mobile.settings
 import dev.zacsweers.metro.Assisted
 import dev.zacsweers.metro.AssistedFactory
 import dev.zacsweers.metro.AssistedInject
-import io.ktor.http.Url
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import pro.respawn.apiresult.ApiResult
@@ -12,8 +11,12 @@ import pro.respawn.flowmvi.api.Container
 import pro.respawn.flowmvi.api.MVIIntent
 import pro.respawn.flowmvi.api.MVIState
 import pro.respawn.flowmvi.dsl.store
+import pro.respawn.flowmvi.dsl.updateState
+import pro.respawn.flowmvi.dsl.withState
 import pro.respawn.flowmvi.plugins.recover
 import pro.respawn.flowmvi.plugins.reduce
+import pro.respawn.flowmvi.savedstate.api.Saver
+import pro.respawn.flowmvi.savedstate.dsl.MapSaver
 import sh.kent.mobile.arch.StoreConfiguration
 import sh.kent.mobile.domain.AddressDraft
 import sh.kent.mobile.domain.AppearanceRepository
@@ -21,16 +24,6 @@ import sh.kent.mobile.domain.Brightness
 import sh.kent.mobile.domain.ClockFormat
 import sh.kent.mobile.domain.ConnectionFailure
 import sh.kent.mobile.domain.ConnectionRepository
-
-sealed interface AddressEditor {
-    val text: String
-
-    data class Accepted(val draft: AddressDraft? = null) : AddressEditor {
-        override val text: String get() = draft?.text.orEmpty()
-    }
-
-    data class Rejected(override val text: String) : AddressEditor
-}
 
 sealed interface ConnectionStatus {
     data object Idle : ConnectionStatus
@@ -57,7 +50,6 @@ sealed interface SettingsState : MVIState {
     data class Content(val address: AddressEditor = AddressEditor.Accepted(), val connection: ConnectionStatus = ConnectionStatus.Idle) :
         SettingsState {
         val connecting: Boolean get() = connection == ConnectionStatus.Connecting
-        val connectUrl: Url? get() = if (connecting) null else (address as? AddressEditor.Accepted)?.draft?.url
     }
     data class Error(val form: Content, val cause: Throwable) : SettingsState
 }
@@ -74,17 +66,23 @@ sealed interface SettingsIntent : MVIIntent {
 @AssistedInject
 class SettingsContainer(
     @Assisted scope: CoroutineScope,
+    @Assisted saver: Saver<SettingsCheckpoint>,
     repository: ConnectionRepository,
     configuration: StoreConfiguration,
     preferences: AppearanceRepository,
 ) : Container<SettingsState, SettingsIntent, Nothing> {
     @AssistedFactory
     fun interface Factory {
-        fun create(scope: CoroutineScope): SettingsContainer
+        fun create(scope: CoroutineScope, saver: Saver<SettingsCheckpoint>): SettingsContainer
     }
 
     override val store = store<SettingsState, SettingsIntent, Nothing>(SettingsState.Content(), scope) {
-        with(configuration) { invoke("Settings", diagnosticsSafe = false) }
+        val settingsSaver = MapSaver<SettingsState, SettingsCheckpoint>(
+            delegate = saver,
+            from = { checkpoint -> checkpoint.restore().also { saver.save(it.addressEditor.checkpoint()) } },
+            to = { it?.addressEditor?.checkpoint() },
+        )
+        with(configuration) { invoke("Settings", saver = settingsSaver) }
         configure { parallelIntents = false }
         recover {
             updateState {
@@ -101,19 +99,21 @@ class SettingsContainer(
                 is SettingsIntent.Theme -> preferences.update { it.copy(brightness = intent.value) }
                 is SettingsIntent.Clock -> preferences.update { it.copy(clock = intent.value) }
                 is SettingsIntent.DeviceColors -> preferences.update { it.copy(deviceColors = intent.enabled) }
-                is SettingsIntent.Edit -> updateState {
-                    if (this !is SettingsState.Content || connecting) return@updateState this
-                    val edited = intent.draft?.let { AddressEditor.Accepted(it) } ?: AddressEditor.Rejected(address.text)
+                is SettingsIntent.Edit -> updateState<SettingsState.Content, _> {
+                    if (connecting) return@updateState this
+                    val edited = intent.draft?.let { AddressEditor.Accepted(it) } ?: AddressEditor.Rejected(address.draft)
+                    saver.save(edited.checkpoint())
                     copy(address = edited, connection = ConnectionStatus.Idle)
                 }
-                SettingsIntent.Connect -> {
-                    var admitted: Url? = null
-                    updateState {
-                        if (this !is SettingsState.Content) return@updateState this
-                        admitted = connectUrl ?: return@updateState this
-                        copy(connection = ConnectionStatus.Connecting)
+                SettingsIntent.Connect -> withState<SettingsState.Content, _> {
+                    if (connecting || address !is AddressEditor.Accepted) return@withState
+                    val validated = address.validate()
+                    val url = validated.draft?.url
+                    updateState<SettingsState.Content, _> {
+                        saver.save(validated.checkpoint())
+                        copy(address = validated, connection = if (url == null) ConnectionStatus.Idle else ConnectionStatus.Connecting)
                     }
-                    val url = admitted ?: return@reduce
+                    if (url == null) return@withState
                     launch {
                         val finished = ApiResult {
                             repository.connect(url).fold(

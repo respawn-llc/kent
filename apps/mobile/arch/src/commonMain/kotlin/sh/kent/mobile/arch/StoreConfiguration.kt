@@ -8,30 +8,25 @@ import pro.respawn.flowmvi.api.ActionShareBehavior
 import pro.respawn.flowmvi.api.MVIAction
 import pro.respawn.flowmvi.api.MVIIntent
 import pro.respawn.flowmvi.api.MVIState
-import pro.respawn.flowmvi.debugger.plugin.enableRemoteDebugging
 import pro.respawn.flowmvi.dsl.StoreBuilder
-import pro.respawn.flowmvi.plugins.enableLogging
 import pro.respawn.flowmvi.savedstate.api.SaveBehavior
 import pro.respawn.flowmvi.savedstate.api.Saver
 import pro.respawn.flowmvi.savedstate.plugins.saveStatePlugin
 
-class StoreConfiguration(private val debug: Boolean, private val background: CoroutineDispatcher = Dispatchers.Default) {
+class StoreConfiguration(private val mode: BuildMode, private val background: CoroutineDispatcher = Dispatchers.Default) {
     @OptIn(ExperimentalFlowMVIAPI::class)
-    operator fun <S : MVIState, I : MVIIntent, A : MVIAction> StoreBuilder<S, I, A>.invoke(name: String, diagnosticsSafe: Boolean, saver: Saver<S>? = null) {
+    operator fun <S : MVIState, I : MVIIntent, A : MVIAction> StoreBuilder<S, I, A>.invoke(name: String, saver: Saver<S>? = null) {
         configure {
             this.name = name
-            debuggable = debug
+            debuggable = mode.debuggable
             actionShareBehavior = ActionShareBehavior.Distribute()
             onOverflow = BufferOverflow.SUSPEND
             parallelIntents = true
             allowIdleSubscriptions = true
         }
-        if (debug && diagnosticsSafe) {
-            enableLogging()
-            enableRemoteDebugging()
-        }
+        mode.configureDiagnostics(this)
         if (saver != null) {
-            install(saveStatePlugin(saver, background, behaviors = setOf(SaveBehavior.Periodic(), SaveBehavior.OnUnsubscribe())))
+            install(saveStatePlugin(saver, background, behaviors = setOf(SaveBehavior.OnUnsubscribe()), resetOnException = false))
         }
     }
 }

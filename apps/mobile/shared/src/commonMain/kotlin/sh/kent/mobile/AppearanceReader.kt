@@ -18,7 +18,7 @@ internal data object ReadAppearance : MVIIntent
 
 internal fun appearanceReader(scope: CoroutineScope, configuration: StoreConfiguration, preferences: AppearanceRepository) =
     store<AppearanceSnapshot, ReadAppearance, Nothing>(AppearanceSnapshot(), scope) {
-        with(configuration) { invoke("Appearance", diagnosticsSafe = false) }
+        with(configuration) { invoke("Appearance") }
         configure { parallelIntents = false }
         init { intent(ReadAppearance) }
         recover { cause ->

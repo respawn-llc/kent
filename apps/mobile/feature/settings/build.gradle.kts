@@ -2,6 +2,7 @@ import com.android.build.api.dsl.KotlinMultiplatformAndroidLibraryTarget
 
 plugins {
     id("mobile.feature")
+    alias(libs.plugins.serialization)
 }
 
 kotlin {
@@ -14,6 +15,7 @@ kotlin {
         implementation(projects.ui)
         implementation(libs.compose.resources)
         implementation(libs.flow.essenty)
+        api(libs.inputforms)
     }
 }
 

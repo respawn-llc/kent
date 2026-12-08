@@ -2,6 +2,7 @@ import com.android.build.api.dsl.KotlinMultiplatformAndroidLibraryTarget
 
 plugins {
     id("mobile.compose")
+    alias(libs.plugins.metro)
 }
 
 val protocolResources = layout.buildDirectory.dir("protocolResources")

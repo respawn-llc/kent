@@ -21,6 +21,13 @@ class EndpointTest :
         "an explicit WebSocket scheme is preserved" {
             requireNotNull(Endpoint.classifyDraft("ws://kent.local:8080")?.url).protocol shouldBe URLProtocol.WS
             requireNotNull(Endpoint.classifyDraft("wss://kent.local:$TestPort")?.url).protocol shouldBe URLProtocol.WSS
+
+            listOf("ws://kent.local:80" to URLProtocol.WS, "wss://kent.local:443" to URLProtocol.WSS)
+                .forEach { (text, protocol) ->
+                    val url = requireNotNull(Endpoint.classifyDraft(text)?.url)
+                    url.protocol shouldBe protocol
+                    url.specifiedPort shouldBe protocol.defaultPort
+                }
         }
 
         "ordinary incomplete addresses remain editable exactly as entered" {

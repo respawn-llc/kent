@@ -22,7 +22,6 @@ import androidx.compose.material3.adaptive.layout.calculatePaneScaffoldDirective
 import androidx.compose.material3.adaptive.layout.calculateThreePaneScaffoldValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -73,7 +72,7 @@ fun <R : Any, T : Any> AdaptiveShell(
     val second = secondary?.children?.subscribeAsState()?.value
     val panes = remember(navigator, first, slot, second, wide) { navigator.presentation(wide) }
     val split = panes.side != null
-    val goBack = { navigator.goBack(wide) }
+    val goBack = { navigator.goBack(split) }
     ShellBack(navigator.backHandler, navigator.canGoBack, goBack)
 
     val activePane = if (second == null) ListDetailPaneScaffoldRole.List else ListDetailPaneScaffoldRole.Detail
@@ -167,13 +166,13 @@ private fun ShellFrame(
 
 @Composable
 private fun ShellBack(handler: BackHandler, enabled: Boolean, onBack: () -> Unit) {
+    if (!enabled) return
     val latestBack by rememberUpdatedState(onBack)
-    val callback = remember(handler) { BackCallback(isEnabled = false) { latestBack() } }
-    DisposableEffect(handler, callback) {
+    DisposableEffect(handler) {
+        val callback = BackCallback { latestBack() }
         handler.register(callback)
         onDispose { handler.unregister(callback) }
     }
-    SideEffect { callback.isEnabled = enabled }
 }
 
 @Composable

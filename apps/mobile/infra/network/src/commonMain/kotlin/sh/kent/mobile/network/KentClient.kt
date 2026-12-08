@@ -1,5 +1,8 @@
 package sh.kent.mobile.network
 
+import dev.zacsweers.metro.AppScope
+import dev.zacsweers.metro.Inject
+import dev.zacsweers.metro.SingleIn
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.client.plugins.websocket.webSocket
@@ -20,6 +23,8 @@ import sh.kent.mobile.domain.PeerIdentity
 import sh.kent.mobile.network.resources.Res
 import kotlin.uuid.Uuid
 
+@Inject
+@SingleIn(AppScope::class)
 class KentClient {
     private val client = HttpClient {
         followRedirects = false

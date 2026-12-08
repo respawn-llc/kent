@@ -6,16 +6,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.window.ComposeUIViewController
 import kotlinx.cinterop.ExperimentalForeignApi
 import platform.UIKit.UIViewController
+import sh.kent.mobile.arch.BuildMode
+import sh.kent.mobile.local.AppStorage
 import sh.kent.mobile.navigation.ShellRegion
 import sh.kent.mobile.navigation.WindowFacts
 import sh.kent.mobile.navigation.applicationNavigationContext
+import kotlin.experimental.ExperimentalNativeApi
+import kotlin.native.Platform
 
-class IosApp(private val graph: AppGraph) {
-    private val navigation = AppNavigation(applicationNavigationContext(), graph)
+class IosApp {
+    @OptIn(ExperimentalNativeApi::class)
+    private val navigation = appNavigationFactory(
+        storage = AppStorage(),
+        mode = if (Platform.isDebugBinary) BuildMode.Debug else BuildMode.Release,
+    ).create(applicationNavigationContext())
 
     @OptIn(ExperimentalForeignApi::class)
     fun viewController(regions: IosWindowRegions): UIViewController =
-        ComposeUIViewController { App(graph, navigation, regions.facts) }
+        ComposeUIViewController { App(navigation, regions.facts) }
 }
 
 class IosWindowRegions {

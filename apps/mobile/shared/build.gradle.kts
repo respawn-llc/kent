@@ -1,3 +1,5 @@
+import com.android.build.api.dsl.KotlinMultiplatformAndroidLibraryTarget
+
 plugins {
     id("mobile.compose")
     alias(libs.plugins.metro)
@@ -5,6 +7,9 @@ plugins {
 }
 
 kotlin {
+    targets.withType<KotlinMultiplatformAndroidLibraryTarget>().configureEach {
+        androidResources.enable = true
+    }
     targets.withType<org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget>().configureEach {
         binaries.framework {
             baseName = "KentShared"
@@ -14,20 +19,22 @@ kotlin {
     }
 
     sourceSets.commonMain.dependencies {
-        api(projects.domain)
+        implementation(projects.arch)
+        implementation(projects.domain)
         implementation(libs.serialization.json)
-        api(projects.feature.settings)
+        implementation(projects.feature.settings)
         api(projects.infra.navigation)
         implementation(projects.ui)
         implementation(projects.infra.network)
         implementation(projects.infra.local)
-        api(projects.infra.database)
+        implementation(projects.infra.database)
         implementation(projects.data.settings)
         api(libs.compose.runtime)
         implementation(libs.compose.foundation)
         implementation(libs.compose.material3)
         implementation(libs.compose.resources)
     }
+    sourceSets.androidMain.dependencies { api(projects.arch) }
 }
 
 compose.resources {

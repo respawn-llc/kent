@@ -3,10 +3,7 @@ import SwiftUI
 
 @main
 struct KentApp: App {
-    private let host = IosApp(graph: IosGraphKt.createAppGraph(
-        directory: URL.applicationSupportDirectory.path,
-        debug: _isDebugAssertConfiguration()
-    ))
+    private let host = IosApp()
 
     var body: some Scene {
         WindowGroup {

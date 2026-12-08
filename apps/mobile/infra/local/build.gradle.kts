@@ -1,5 +1,6 @@
 plugins {
     id("mobile.kmp")
+    alias(libs.plugins.metro)
 }
 
 kotlin {
