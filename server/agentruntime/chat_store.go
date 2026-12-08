@@ -47,6 +47,7 @@ type ChatEntry struct {
 	CacheWarning           *transcript.CacheWarning
 	ToolOutputRepair       *transcript.ToolOutputRepairNotice
 	ProviderModelMismatch  *transcript.ProviderModelMismatchNotice
+	Decision               *transcript.DecisionNotice
 	ReasoningOmission      *transcript.ReasoningOmissionNotice
 	ConnectionFallback     *config.ConnectionReplacement
 	ConnectionsUnavailable *transcript.ConnectionsUnavailableNotice
@@ -131,7 +132,8 @@ type assistantStreamingAppend struct {
 }
 
 type compactionCheckpoint struct {
-	Items []llm.ResponseItem
+	Items            []llm.ResponseItem
+	selectedMessages []string
 }
 
 func (s *chatStore) idleResumeEvidence() (hasConversation, unansweredReminder bool) {
@@ -238,12 +240,21 @@ func (s *chatStore) beginGeneration(_ *string, committedEntryStart int, entries 
 	s.installWorkingSetLocked(nil, &committedEntryStart, entries)
 }
 
-func (s *chatStore) prepareGeneration(items []llm.ResponseItem, entries []ChatEntry) {
+func (s *chatStore) prepareGeneration(items []llm.ResponseItem, entries []ChatEntry, selectedMessages []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.compact = &compactionCheckpoint{Items: llm.CloneResponseItems(llm.PrepareResponsesInputItems(items))}
+	s.compact = &compactionCheckpoint{Items: llm.CloneResponseItems(llm.PrepareResponsesInputItems(items)), selectedMessages: selectedMessages}
 	s.transcriptEntryCount += len(entries)
 	s.providerTokenEstimateDirty = true
+}
+
+func (s *chatStore) selectedCompactionMessages() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.compact == nil {
+		return nil
+	}
+	return s.compact.selectedMessages
 }
 
 func (s *chatStore) installWorkingSetLocked(checkpoint *compactionCheckpoint, committedEntryStart *int, projectedEntries []ChatEntry) {
@@ -554,7 +565,7 @@ func cloneTranscriptStreamID(streamID *uuid.UUID) *uuid.UUID {
 }
 
 func (s *chatStore) countLocalEntry(entry ChatEntry) {
-	if strings.TrimSpace(entry.Text) == "" && entry.CacheWarning == nil && entry.ToolOutputRepair == nil && entry.ProviderModelMismatch == nil && entry.ReasoningOmission == nil && entry.ConnectionFallback == nil && entry.ConnectionsUnavailable == nil && entry.ReviewerFeedback == nil && entry.ReviewerError == nil {
+	if strings.TrimSpace(entry.Text) == "" && entry.CacheWarning == nil && entry.ToolOutputRepair == nil && entry.ProviderModelMismatch == nil && entry.Decision == nil && entry.ReasoningOmission == nil && entry.ConnectionFallback == nil && entry.ConnectionsUnavailable == nil && entry.ReviewerFeedback == nil && entry.ReviewerError == nil {
 		return
 	}
 	s.mu.Lock()

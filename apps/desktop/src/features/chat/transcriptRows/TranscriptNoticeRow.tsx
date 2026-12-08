@@ -6,7 +6,13 @@ import type { ChatTranscriptCommittedRow } from "@/api";
 import { basename, usePathFormatter } from "@/app-facade";
 import { firstPresent } from "@/shared/text";
 
-import { projectNotice, type TranscriptNotice, type TranscriptNoticeProse } from "./transcriptNoticePolicy";
+import {
+  decisionNoticeKeys,
+  decisionNoticeReason,
+  projectNotice,
+  type TranscriptNotice,
+  type TranscriptNoticeProse,
+} from "./transcriptNoticePolicy";
 import { TranscriptFlatRow, type TranscriptFlatRowIconTone } from "./TranscriptFlatRow";
 import { TranscriptDiagnosticRow } from "./TranscriptDiagnosticRow";
 
@@ -163,6 +169,8 @@ function structuredNoticeText(
 }
 
 function reasonNoticeText(notice: TranscriptNotice, t: Translate, expanded: boolean): string | undefined {
+  if (decisionNoticeReason(notice.Reason))
+    return t(decisionNoticeKeys[notice.Reason], { connection: notice.DecisionConnectionId });
   switch (notice.Reason) {
     case "thinking_update":
       return t("chatTranscript.notice.thinkingSet", { effort: notice.ThinkingEffort });
@@ -177,18 +185,22 @@ function reasonNoticeText(notice: TranscriptNotice, t: Translate, expanded: bool
     case "reasoning_omission":
       return t("chatTranscript.notice.reasoningOmission");
     case "connection_fallback":
-      return notice.ConnectionFallback == null
-        ? undefined
-        : t("chatTranscript.notice.connectionFallback", {
-            previous: notice.ConnectionFallback.previous_id,
-            current: notice.ConnectionFallback.current_id,
-          });
+      return connectionFallbackText(notice, t);
     case "connections_unavailable":
       return connectionsUnavailableText(notice, t);
     case "legacy_untyped_notice":
     case "runtime_diagnostic":
       return undefined;
   }
+}
+
+function connectionFallbackText(notice: TranscriptNotice, t: Translate): string | undefined {
+  const fallback = notice.ConnectionFallback;
+  if (fallback == null) return undefined;
+  return t("chatTranscript.notice.connectionFallback", {
+    previous: fallback.previous_id,
+    current: fallback.current_id,
+  });
 }
 
 function connectionsUnavailableText(notice: TranscriptNotice, t: Translate): string | undefined {

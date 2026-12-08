@@ -11,8 +11,9 @@
 - Each connection must have one user-chosen configuration ID. IDs must begin with a lowercase ASCII letter and contain only lowercase ASCII letters, digits, hyphens, and underscores. Kent must reject duplicate IDs.
 - Creation must suggest an editable unused numbered provider-based ID. Connections must not require a separate display name or hidden identity.
 - Top-level `connection` must select the default for new unroled interactive Sessions. Roles must inherit that selection unless overridden. Main Workspace private configuration may assign developer-specific connection IDs to shared roles.
-- When effective `connection` is absent and exactly one Provider Connection is defined, Kent must select that connection without rewriting configuration. With zero or multiple definitions, selection must fail. Explicit selections and saved Session bindings take precedence.
-- When the top-level `connection` selector contains one ID that points to a removed definition and other Provider Connections remain, Kent must select from the remaining definitions for new Sessions and replacement of a deleted saved connection, regardless of whether the selector was written as a scalar or one-element array. This fallback must not rewrite the selector or expand a role-owned selector or a multi-ID array selector.
+- Kent must select Provider Connections only from definitions that support the requested operation. This eligibility rule must not hide definitions from Connection management.
+- When effective `connection` is absent and exactly one Provider Connection supports ordinary generation, Kent must select that connection without rewriting configuration. With zero or multiple eligible connections, selection must fail. Eligible explicit selections and saved Session bindings take precedence.
+- When the top-level `connection` selector contains one ID that points to a removed definition and other generation-capable Provider Connections exist, Kent must select from those eligible definitions for new Sessions and replacement of a deleted saved connection, regardless of whether the selector was written as a scalar or one-element array. This fallback must not rewrite the selector or expand a role-owned selector or a multi-ID array selector.
 - Main agents, child roles, Supervisor, and Workflow must use the same connection-selection rules.
 - Workflow preparation must use completed connection and default edits without requiring a server restart. Saved Session bindings take precedence as defined by Session Binding.
 - The server must own credentials. Requests must use only the selected connection's credentials.
@@ -35,7 +36,7 @@
 ## Connection Sets
 
 - The `connection` setting must accept either one connection ID or an array of connection IDs. The default and role overrides must support both forms with the existing inheritance rules.
-- Array selections must reference the existing global connection definitions. Kent must not require separately named groups or duplicate connection definitions.
+- Array selections must use eligible members from the existing global connection definitions. Kent must not require separately named groups or duplicate connection definitions.
 - Kent must treat array selections as sets. Kent must collapse duplicate IDs, reject empty arrays and invalid IDs, and ignore unknown IDs. A role-owned array or a multi-ID top-level array with no defined members must fail with an actionable error. A one-ID top-level array follows the removed-default rule above.
 - Kent must accept valid member definitions without requiring equal protocols, endpoints, or capabilities. Inclusion in a set must express the user's assertion that its members can serve the configured Agent.
 - Selection must not change the Agent's configured model, prompts, or settings. A fresh Session must use the selected connection's declared provider capabilities for supported request features. Selecting a connection that cannot serve the configured model must be treated as a user configuration error.
@@ -180,13 +181,13 @@
 
 ## Terminal Setup And Login
 
-- When no Provider Connections are defined, headless agent launches must return an actionable setup error.
+- When no generation-capable Provider Connections are defined, headless agent launches must return an actionable setup error.
 - First sign-in must be part of onboarding before provider-dependent choices. Kent must defer saving the connection, credentials, and settings until Finish. Slash commands must be unavailable before onboarding.
 - Explicitly canceling setup or restarting the server before Finish must discard the unsaved sign-in. Finish must write configuration last. A failed configuration write must leave onboarding incomplete and report the failure. Unused saved credentials are acceptable.
 - Kent must own one shared pending first-run connection per server. Opening another TUI must not reset it. Explicit setup changes or discard, Finish, and server restart must control its lifetime. An OAuth result arriving after explicit discard must not persist the discarded sign-in.
-- First-run onboarding must implicitly select the first connection as default without confirmation.
+- First-run onboarding must implicitly select the first generation-capable connection as default without confirmation.
 - After onboarding, `/login` must list Add connection first and existing connections afterward. With zero connections it must enter Add directly. Config-authored connections must appear in the same flow.
-- Add must save the new connection in global configuration. When no connections or global default are configured, Add must select the first added connection as the global default without confirmation. Otherwise, Add must offer an explicit Make default choice. Make default must change only the global default and explain any overriding workspace default. Existing role assignments and Session bindings must stay unchanged.
+- Add must save the new connection in global configuration. When no generation-capable connection or global default is configured, Add must select the first added generation-capable connection as the global default without confirmation. Otherwise, Add must offer an explicit Make default choice for a generation-capable connection. Make default must change only the global default and explain any overriding workspace default. Existing role assignments and Session bindings must stay unchanged.
 - Connection setup must group choices under OpenAI, Grok, DeepSeek, and Generic headers, in that order. Each header must use the existing bold, full-foreground header style. Each section must use the choice order specified under Authentication.
 - Connection setup must combine provider and authentication-method selection in one scrollable list. OpenAI subscription browser and device options must appear in that list without a second method picker. Grok subscription must lead directly to device authorization. Authentication must use the shared onboarding presentation and navigation.
 - Suggested connection IDs must use the selected provider's name and the next available numbered ID. Grok subscription and API-key connections must share the `grok` prefix. DeepSeek API-key connections must use the `deepseek` prefix.

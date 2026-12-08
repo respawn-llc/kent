@@ -226,7 +226,7 @@ func (s *remoteAppServer) Reauthenticate(ctx context.Context) error {
 		return s.remote.GetConnections(ctx, &authpb.GetConnectionsRequest{})
 	})
 	if err == nil {
-		err = s.manageConnections(ctx, catalog)
+		err = s.manageConnections(ctx, catalog, nil)
 	}
 	if errors.Is(err, ErrAuthCanceledByUser) {
 		return nil

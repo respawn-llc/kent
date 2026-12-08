@@ -143,7 +143,7 @@ func TestCompactionDispatchPreparationEmbedsBaseMetaAndPreservedUserMessageAtomi
 	}
 	ownedShell := startShell(store.Meta().SessionID, "owned running shell")
 	foreignShell := startShell("foreign-session", "foreign running shell")
-	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{
+	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Decision: testCompactionDecision(),
 		Model:                  "gpt-6-sol",
 		GlobalConfigDir:        globalConfigDir,
 		BackgroundShellManager: manager,
@@ -168,7 +168,7 @@ func TestCompactionDispatchPreparationEmbedsBaseMetaAndPreservedUserMessageAtomi
 		t.Fatalf("append seed message: %v", err)
 	}
 
-	if _, _, err := eng.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, true); err != nil {
+	if _, _, err := eng.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}); err != nil {
 		t.Fatalf("compactNow: %v", err)
 	}
 	if _, err := eng.buildActiveTurnDispatchRequest(t.Context(), stepID, nil, true); err != nil {
@@ -226,7 +226,7 @@ func TestCompactionDispatchPreparationEmbedsBaseMetaAndPreservedUserMessageAtomi
 	}
 
 	reopenedStore := mustOpenFileTestSession(t, store.Dir())
-	reopened := mustNewTestEngine(t, reopenedStore, &fakeClient{}, tools.NewRegistry(), Config{
+	reopened := mustNewTestEngine(t, reopenedStore, &fakeClient{}, tools.NewRegistry(), Config{Decision: testCompactionDecision(),
 		Model:                  "gpt-6-sol",
 		GlobalConfigDir:        globalConfigDir,
 		BackgroundShellManager: manager,
@@ -321,6 +321,7 @@ func TestCompactionDispatchCapturesShellsStartedAndFinishedDuringIdleInterval(t 
 	}
 	t.Cleanup(releaseCompaction)
 	eng := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{
+		Decision:               testCompactionDecision(),
 		Model:                  "gpt-6-sol",
 		BackgroundShellManager: manager,
 		GlobalConfigDir:        globalConfigDir,
@@ -338,7 +339,7 @@ func TestCompactionDispatchCapturesShellsStartedAndFinishedDuringIdleInterval(t 
 	stepID := runtimeTestStepID("running-shell-compaction")
 	restoreStep := setTestActiveStep(eng, stepID)
 	go func() {
-		_, _, compactErr := eng.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, false)
+		_, _, compactErr := eng.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{})
 		compactionDone <- compactErr
 	}()
 	select {

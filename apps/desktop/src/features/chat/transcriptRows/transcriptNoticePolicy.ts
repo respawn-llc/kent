@@ -22,6 +22,19 @@ import type { TranscriptFlatRowIconTone } from "./TranscriptFlatRow";
 
 export type TranscriptNotice = NonNullable<ChatTranscriptCommittedRow["Notice"]>;
 
+export const decisionNoticeKeys = {
+  decision_authentication: "chatTranscript.notice.decision_authentication",
+  decision_fallback: "chatTranscript.notice.decision_fallback",
+  decision_selection_failure: "chatTranscript.notice.decision_selection_failure",
+  decision_fit_failure: "chatTranscript.notice.decision_fit_failure",
+} as const;
+
+export function decisionNoticeReason(
+  reason: TranscriptNotice["Reason"],
+): reason is keyof typeof decisionNoticeKeys {
+  return Object.hasOwn(decisionNoticeKeys, reason);
+}
+
 export type TranscriptNoticeBody =
   Readonly<{ kind: "markdown"; text: string }> | Readonly<{ kind: "plain_text"; text: string }>;
 
@@ -265,6 +278,7 @@ function noticeMessageTypeIcon(notice: TranscriptNotice): LucideIcon | undefined
 }
 
 function noticeReasonIcon(notice: TranscriptNotice): LucideIcon | undefined {
+  if (decisionNoticeReason(notice.Reason)) return TriangleAlert;
   switch (notice.Reason) {
     case "compaction":
       return BroomSparkles;

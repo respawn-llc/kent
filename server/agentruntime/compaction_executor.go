@@ -160,11 +160,7 @@ func (e *Engine) compactWithRetry(ctx context.Context, stepID string, client *ob
 			}
 			return resp, nil
 		}
-		var observationErr *cacheObservationDispatchError
-		if errors.As(err, &observationErr) {
-			return llm.CompactionResponse{}, err
-		}
-		if llm.IsNonRetriableModelError(err) || llm.IsContextLengthOverflowError(err) {
+		if errors.Is(err, llm.ErrProviderObservation) || llm.IsNonRetriableModelError(err) || llm.IsContextLengthOverflowError(err) {
 			return llm.CompactionResponse{}, err
 		}
 		lastErr = err

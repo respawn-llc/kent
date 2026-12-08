@@ -24,7 +24,7 @@ func AddProviderConnection(path string, id ConnectionID, definition ProviderConn
 		if _, present := existing[id]; present {
 			return &ConnectionAlreadyExistsError{ID: id}
 		}
-		if len(existing) == 0 {
+		if definition.Protocol.SupportsGeneration() && !hasGenerationConnection(existing) {
 			if _, selected := document.get([]string{"connection"}); !selected {
 				if err := document.set([]string{"connection"}, string(id)); err != nil {
 					return err
@@ -33,6 +33,15 @@ func AddProviderConnection(path string, id ConnectionID, definition ProviderConn
 		}
 		return document.set([]string{"connections", string(id)}, connectionSettingsTable(definition))
 	})
+}
+
+func hasGenerationConnection(catalog map[ConnectionID]ProviderConnection) bool {
+	for _, c := range catalog {
+		if c.Protocol.SupportsGeneration() {
+			return true
+		}
+	}
+	return false
 }
 
 func SetProviderConnectionEnvironment(path string, id ConnectionID, name string) error {
@@ -109,7 +118,7 @@ func SetDeepSeekConnectionReference(path string, id ConnectionID, name string, c
 
 func SetDefaultProviderConnection(path string, id ConnectionID) error {
 	return editConnectionDocument(path, id, func(document *settingsDocument, existing map[ConnectionID]ProviderConnection) error {
-		if _, present := existing[id]; !present {
+		if c, present := existing[id]; !present || !c.Protocol.SupportsGeneration() {
 			return &ConnectionReferenceError{Connection: &id}
 		}
 		if value, present := document.get([]string{"connection"}); present {
@@ -167,6 +176,9 @@ func connectionSettingsTable(connection ProviderConnection) map[string]any {
 	}
 	if connection.SpeechToTextModel != nil {
 		table["speech_to_text_model"] = *connection.SpeechToTextModel
+	}
+	if connection.OMLXStrictOverflow {
+		table["omlx_strict_overflow"] = true
 	}
 	if connection.Capabilities != (ProviderCapabilitiesOverride{}) {
 		table["provider_capabilities"] = connection.Capabilities

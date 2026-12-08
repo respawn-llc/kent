@@ -26,6 +26,7 @@ func validateCompactionEngine(engine CompactionEngine) error {
 // CompactedOutput retains the immutable result of compaction until an operation
 // supplies its generation context. It is not yet a prepared provider history.
 type CompactedOutput struct {
+	SelectedMessages      []string               `json:"selected_messages,omitempty"`
 	Summary               []ProviderHistoryItem  `json:"summary"`
 	ContinuingCurrentNode *CompactionCurrentNode `json:"continuing_current_node,omitempty"`
 	PreservedUserMessage  *MessageRecord         `json:"preserved_user_message,omitempty"`

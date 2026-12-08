@@ -476,9 +476,8 @@ func TestCompactNowCompletesCommittedHistoryReplacementObserverFailure(t *testin
 			context.Background(),
 			compactionStepID,
 			compactionModeManual,
-			compactionInstructionsInput{},
-			false,
-		)
+			compactionInstructionsInput{})
+
 		return compactErr
 	})
 	if !receipt.Committed || !errors.Is(err, observerErr) {
@@ -541,9 +540,8 @@ func TestCompactNowReconcilesLiveUsageWhenFinalUsageObserverFails(t *testing.T) 
 			context.Background(),
 			compactionStepID,
 			compactionModeManual,
-			compactionInstructionsInput{},
-			false,
-		)
+			compactionInstructionsInput{})
+
 		return compactErr
 	})
 	if !receipt.Committed || !errors.Is(err, observerErr) {
@@ -619,9 +617,8 @@ func TestCompactNowClearsContractWhenMetadataObserverFails(t *testing.T) {
 			context.Background(),
 			compactionStepID,
 			compactionModeManual,
-			compactionInstructionsInput{},
-			false,
-		)
+			compactionInstructionsInput{})
+
 		return compactErr
 	})
 	if !receipt.Committed || !errors.Is(err, observerErr) {
@@ -835,9 +832,8 @@ func TestCompactionDispatchTaskAwarenessErrorRetainsPendingSummary(t *testing.T)
 			context.Background(),
 			compactionStepID,
 			compactionModeManual,
-			compactionInstructionsInput{},
-			false,
-		)
+			compactionInstructionsInput{})
+
 		return compactErr
 	})
 	if !receipt.Committed || err != nil {

@@ -237,7 +237,10 @@ func (r *ConnectionRotation) ResolveSessionConnection(
 		if _, err := config.ParseConnectionID(string(*saved)); err != nil {
 			return "", nil, err
 		}
-		if _, present := settings.Connections[*saved]; present {
+		if definition, present := settings.Connections[*saved]; present {
+			if !definition.Protocol.SupportsGeneration() {
+				return "", nil, &config.ConnectionReferenceError{Connection: saved}
+			}
 			return *saved, nil, nil
 		}
 	}
@@ -268,7 +271,7 @@ func (r *ConnectionRotation) BindSessionConnection(ctx context.Context, store *s
 	selectedResolved := false
 	if fallback {
 		if planned, err := settings.Connection.ConcreteID(); err == nil {
-			_, plannedDefined := settings.Connections[*planned]
+			plannedDefined := settings.Connections[*planned].Protocol.SupportsGeneration()
 			savedDefined := false
 			if saved != nil {
 				_, savedDefined = settings.Connections[*saved]
@@ -341,7 +344,7 @@ func sessionConnectionCandidates(
 	}
 	members := make(config.ConnectionSelection, 0, len(settings.Connections))
 	for _, id := range settings.ConnectionOrder {
-		if _, present := settings.Connections[id]; present {
+		if settings.Connections[id].Protocol.SupportsGeneration() {
 			members = append(members, id)
 		}
 	}

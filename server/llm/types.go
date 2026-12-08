@@ -539,6 +539,7 @@ func HasEffectiveAdvertisedTools(tools []Tool, enableNativeWebSearch bool) bool 
 }
 
 type Request struct {
+	ObserveAttempt *ProviderAttemptObservation `json:"-"`
 	// Purpose is local dispatch metadata, never part of the provider payload.
 	Purpose                 *modelcontract.ProviderOperationPurpose `json:"-"`
 	Model                   string                                  `json:"model"`
@@ -557,6 +558,22 @@ type Request struct {
 	Tools                   []Tool                                  `json:"tools,omitempty"`
 	ToolChoiceMode          ToolChoiceMode                          `json:"tool_choice_mode"`
 	StructuredOutput        *StructuredOutput                       `json:"structured_output,omitempty"`
+}
+
+type ProviderAttemptObservation struct {
+	Dispatch func([]byte) error
+	Response func(Response) error
+}
+
+func (o *ProviderAttemptObservation) beforeSend(payload any) error {
+	if o == nil {
+		return nil
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	return o.Dispatch(body)
 }
 
 func (r Request) Validate() error {

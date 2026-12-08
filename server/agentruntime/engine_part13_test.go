@@ -137,7 +137,7 @@ func TestTriggerHandoffSchedulesCompactionAndAppendsFutureMessageWithPreservedUs
 	client := &fakeClient{
 		responses: []llm.Response{{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("summary")}}},
 	}
-	eng := mustNewHandoffTestEngine(t, store, client, Config{})
+	eng := mustNewHandoffTestEngine(t, store, client, Config{Decision: testCompactionDecision()})
 	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}})); err != nil {
 		t.Fatalf("append seed message: %v", err)
 	}
@@ -202,7 +202,7 @@ func TestTriggerHandoffWithProviderCompactionCarriesPreservedUserMessageInOrder(
 			Usage: llm.Usage{InputTokens: textutil.Value(1_000), OutputTokens: textutil.Value(100), WindowTokens: 200_000, ContextUsage: &llm.ContextUsage{Tokens: 1_000, MeasurementPoint: llm.ContextMeasurementInput}},
 		}},
 	}
-	eng := mustNewHandoffTestEngine(t, store, client, Config{
+	eng := mustNewHandoffTestEngine(t, store, client, Config{Decision: testCompactionDecision(),
 		Model:          "gpt-6-sol",
 		CompactionMode: "native",
 	})

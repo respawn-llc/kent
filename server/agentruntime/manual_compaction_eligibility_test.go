@@ -158,7 +158,7 @@ func schedulePendingManualCompaction(t *testing.T, engine *Engine) runtimeids.Qu
 	return runtimeids.QueueItemID{}
 }
 
-func TestCompactionCarryoverSelectsNewestOrdinaryUserPrompt(t *testing.T) {
+func TestCompactionCandidatesUseOrdinaryUserPrompts(t *testing.T) {
 	tests := []struct {
 		name  string
 		items []llm.ResponseItem
@@ -190,12 +190,13 @@ func TestCompactionCarryoverSelectsNewestOrdinaryUserPrompt(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got := lastVisibleUserMessageSinceLatestCompaction(test.items)
+			eng := mustNewExecTestEngine(t, mustCreateTestSession(t), &fakeClient{}, Config{Decision: testCompactionDecision()})
+			got := eng.compactionCandidates(test.items, nil)
 			if (got != nil) != (test.want != nil) {
 				t.Fatalf("carryover prompt presence = %t, want %t", got != nil, test.want != nil)
 			}
-			if got != nil && *got != *test.want {
-				t.Fatalf("carryover prompt = %q, want %q", *got, *test.want)
+			if got != nil && (len(got) != 1 || got[0] != *test.want) {
+				t.Fatalf("carryover prompt = %q, want %q", got, *test.want)
 			}
 		})
 	}

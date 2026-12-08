@@ -40,7 +40,7 @@ func TestWorkflowPostCompletionCompactionDefersGenerationContextUntilNextRequest
 			Controller:     &externallyCompletedWorkflowController{},
 			Instructions:   workflowruntime.TaskInstructions{CurrentNode: currentNode},
 		},
-		Config{Model: "gpt-6-sol"},
+		Config{Decision: testCompactionDecision(), Model: "gpt-6-sol"},
 	)
 	workflowIdentity := workflowruntime.CurrentNodePromptIdentity(currentNode)
 	if err := steerTestActiveStep(engine, "assignment", steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{
@@ -68,9 +68,8 @@ func TestWorkflowPostCompletionCompactionDefersGenerationContextUntilNextRequest
 		context.Background(),
 		stepID,
 		compactionModeWorkflowPostCompletion,
-		compactionInstructionsInput{},
-		false,
-	)
+		compactionInstructionsInput{})
+
 	restoreStep()
 	if err != nil || !receipt.Committed {
 		t.Fatalf("workflow post-completion compaction: receipt=%+v error=%v", receipt, err)
@@ -202,9 +201,8 @@ func TestWorkflowPostCompletionCompactionRestoresBoundaryAndLazyContinuationCons
 			context.Background(),
 			stepID,
 			compactionModeWorkflowPostCompletion,
-			compactionInstructionsInput{},
-			false,
-		)
+			compactionInstructionsInput{})
+
 		return compactErr
 	})
 	if err != nil || !receipt.Committed {
@@ -407,9 +405,8 @@ func TestWorkflowResumeRestoresAssignmentAfterActualWorkflowCompaction(t *testin
 		context.Background(),
 		stepID,
 		compactionModeWorkflowPostCompletion,
-		compactionInstructionsInput{},
-		false,
-	)
+		compactionInstructionsInput{})
+
 	restoreStep()
 	if err != nil || !receipt.Committed {
 		t.Fatalf("actual workflow compaction: receipt=%+v error=%v", receipt, err)
@@ -763,7 +760,7 @@ func TestWorkflowPostCompletionCompactionUsesLocalGenerateClient(t *testing.T) {
 		mustCreateFileTestSession(t),
 		client,
 		tools.NewRegistry(),
-		Config{Model: "gpt-6-sol", CompactionMode: "local"},
+		Config{Decision: testCompactionDecision(), Model: "gpt-6-sol", CompactionMode: "local"},
 	)
 	if err := steerTestActiveStep(engine, "user", steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("local workflow carryover")}})); err != nil {
 		t.Fatalf("persist local workflow carryover prompt: %v", err)
@@ -881,7 +878,7 @@ func TestRemoteCompactionRefreshesWorkflowTaskAwareness(t *testing.T) {
 
 	compactionStepID := runtimeTestStepID("compact")
 	restoreStep := setTestActiveStep(engine, compactionStepID)
-	if _, _, err := engine.compactNow(context.Background(), compactionStepID, compactionModeManual, compactionInstructionsInput{}, false); err != nil {
+	if _, _, err := engine.compactNow(context.Background(), compactionStepID, compactionModeManual, compactionInstructionsInput{}); err != nil {
 		t.Fatalf("compact workflow context: %v", err)
 	}
 	restoreStep()
@@ -1238,9 +1235,8 @@ func TestWorkflowCompactionResetsProtocolViolationBudget(t *testing.T) {
 		context.Background(),
 		stepID,
 		compactionModeManual,
-		compactionInstructionsInput{},
-		false,
-	)
+		compactionInstructionsInput{})
+
 	restoreStep()
 	if err != nil || !receipt.Committed {
 		t.Fatalf("compact workflow context: receipt=%+v error=%v", receipt, err)

@@ -17,7 +17,7 @@ Kent must process the following gates in order. It must skip a gate only when it
 2. **First-time setup.** A missing `config.toml` must open setup, including first sign-in, before Session selection.
 3. **Workspace resolution.** Startup begins from the current workspace. An unregistered current directory opens Project binding and is not registered automatically.
 4. **Session selection.** If no Sessions exist, startup opens new-Session setup directly.
-5. **Connection readiness.** Session listing must open authentication or connection setup automatically only when no configured connection is usable. Auth-less connections are usable. A broken default connection must not prevent Session selection or use of another working connection.
+5. **Connection readiness.** Session listing must follow the [Auth gate](#auth-gate). A broken default connection must not prevent Session selection or use of another working connection.
 6. **Workspace-change prompt.** This prompt appears when the selected Session's available workspace root differs from the current root.
 7. **Lazy open and handoff.** Kent presents New Session before creating a Session. A nonblank message, Queue, recognized prompt command, Goal Set, manual compaction, confirmed Worktree creation, or user-shell submission requires ordinary Session creation.
 
@@ -50,7 +50,7 @@ Kent must process the following gates in order. It must skip a gate only when it
 - The picker and credential selection must follow [Provider Connections](provider-connections.md). Onboarding must own first-run sign-in, and slash commands must be unavailable before onboarding completes.
 - Successful auth shows a brief confirmation state on the auth surface before advancing to the next gate.
 - While the authentication surface is open, authentication failures and 401 responses must appear there with retry or method-selection actions. Outside that surface, missing or lost authentication must show a notice directing the user to `/login` without an automatic redirect or silent exit.
-- Automatic authentication must be limited to first-time onboarding and Session listing with no usable configured connections. Usability must come from server readiness without refreshing credentials or contacting providers.
+- Automatic authentication or connection setup must be limited to first-time onboarding and Session listing with no usable configured connection for ordinary generation. A generation-capable auth-less connection is usable. Usability must come from server readiness without refreshing credentials or contacting providers.
 
 ## Session picker
 

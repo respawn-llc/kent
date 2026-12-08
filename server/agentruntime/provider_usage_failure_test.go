@@ -62,8 +62,8 @@ func TestProviderUsagePersistenceFailureDoesNotRetryProviderAndRetainsCommittedF
 		client,
 		providerUsageTestRequest(store.Meta().SessionID, false),
 	)
-	if err == nil || !errors.Is(err, observerErr) {
-		t.Fatalf("usage persistence error = %v, want %v", err, observerErr)
+	if !errors.Is(err, llm.ErrProviderObservation) || !errors.Is(err, observerErr) {
+		t.Fatalf("usage persistence error = %v, want provider observation failure wrapping %v", err, observerErr)
 	}
 	if got := fakeClientCallCount(client); got != 1 {
 		t.Fatalf("provider calls = %d, want one without accounting retry", got)

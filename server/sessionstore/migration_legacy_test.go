@@ -316,7 +316,7 @@ func TestMaterializeEventLogMigratesLegacyNoticeAndCacheRecords(t *testing.T) {
 		t.Fatalf("migrated local entry = %#v", mustEventRecordPayload(window.Records[0]))
 	}
 	request, ok := mustEventRecordPayload(window.Records[1]).(CacheRequestObservationRecord)
-	if !ok || request.DigestVersion != CacheDigestV1 || request.Scope != CacheScopeConversation {
+	if !ok || request.DigestVersion != CacheDigestV1 || request.Scope == nil || *request.Scope != CacheScopeConversation {
 		t.Fatalf("migrated cache request = %#v", mustEventRecordPayload(window.Records[1]))
 	}
 	response, ok := mustEventRecordPayload(window.Records[2]).(CacheResponseObservationRecord)

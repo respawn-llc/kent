@@ -45,7 +45,7 @@ func TestManualRemoteCompactionRebuildsCanonicalPrefixOrder(t *testing.T) {
 		newTestToolRegistry(t, tools.HandlerRegistration{
 			ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand},
 		}),
-		Config{Model: "gpt-6-sol", GlobalConfigDir: globalConfigDir, HeadlessMode: true},
+		Config{Decision: testCompactionDecision(), Model: "gpt-6-sol", GlobalConfigDir: globalConfigDir, HeadlessMode: true},
 	)
 	if err := store.SetHeadlessActive(true); err != nil {
 		t.Fatalf("enable headless context: %v", err)
@@ -60,9 +60,8 @@ func TestManualRemoteCompactionRebuildsCanonicalPrefixOrder(t *testing.T) {
 		context.Background(),
 		stepID,
 		compactionModeManual,
-		compactionInstructionsInput{},
-		false,
-	)
+		compactionInstructionsInput{})
+
 	restoreStep()
 	if err != nil || !receipt.Committed {
 		t.Fatalf("compact remote context: receipt=%+v error=%v", receipt, err)

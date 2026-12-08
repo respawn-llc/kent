@@ -18,6 +18,7 @@ func TestAutoCompactionRecomputesUsageFromReplacementHistory(t *testing.T) {
 		remoteCompactionReplacement(autoCompactLimit, 1_000, 200_000),
 	}}
 	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, tools.NewRegistry(), Config{
+		Decision:              testCompactionDecision(),
 		Model:                 "gpt-6-sol",
 		GlobalConfigDir:       t.TempDir(),
 		ContextWindowTokens:   200_000,
@@ -96,7 +97,7 @@ func TestAutoCompactionLocalCarriesPreservedUserMessageInOrder(t *testing.T) {
 			Usage: llm.Usage{InputTokens: textutil.Value(1_000), OutputTokens: textutil.Value(100), WindowTokens: 200_000, ContextUsage: &llm.ContextUsage{Tokens: 1_000, MeasurementPoint: llm.ContextMeasurementInput}},
 		}},
 	}
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{
+	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{Decision: testCompactionDecision(),
 		Model:                 "gpt-6-sol",
 		GlobalConfigDir:       t.TempDir(),
 		CompactionMode:        "local",

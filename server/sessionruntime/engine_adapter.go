@@ -118,6 +118,7 @@ func cloneStringPointer(value *string) *string {
 }
 
 type authorityRuntimeOptions struct {
+	admitNano                     llm.NanoAdmission
 	submitSessionNaming           func(runtimeids.SessionID, string, runtime.SessionNamingInput)
 	recordUsage                   runtimewire.ConnectionUsageRecorder
 	connectionRotation            *launch.ConnectionRotation
@@ -138,6 +139,7 @@ type authorityRuntimeOptions struct {
 
 func newAuthorityRuntimeOptions(options AuthorityOptions) authorityRuntimeOptions {
 	return authorityRuntimeOptions{
+		admitNano:                     options.AdmitNano,
 		submitSessionNaming:           options.SubmitSessionNaming,
 		recordUsage:                   options.RecordUsage,
 		connectionRotation:            options.ConnectionRotation,
@@ -291,6 +293,7 @@ func (a *Authority) newRuntimeWiringFromPlan(ctx context.Context, resource *agen
 		return nil, err
 	}
 	wiringOptions := runtimewire.RuntimeWiringOptions{
+		AdmitNano:          a.options.admitNano,
 		ConnectionScope:    options.ConnectionScope,
 		ConnectionRotation: a.options.connectionRotation,
 		ConfigLoaders:      a.options.configLoaders,

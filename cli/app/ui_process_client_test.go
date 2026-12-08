@@ -95,11 +95,12 @@ func (fixedUIProcessClient) InlineOutput(context.Context, string, int) (string, 
 }
 
 func TestUIProcessClientProjectsManagerSnapshots(t *testing.T) {
+	logSession := testsetup.ShellLogSessionShortID(t)
 	manager := newFastBackgroundTestManager(t)
 
 	workdir := t.TempDir()
 	res, err := manager.Start(context.Background(), shelltool.ExecRequest{
-		OwnerSessionShortID: testsetup.ShellLogSessionShortID(t),
+		OwnerSessionShortID: logSession,
 		Postprocessor:       postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeBuiltin}),
 		Command:             []string{"sh", "-c", "printf 'done\n'; sleep 0.05; exit 7"},
 		DisplayCommand:      "project-test",
