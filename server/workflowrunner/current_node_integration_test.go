@@ -1653,7 +1653,13 @@ func TestContinueSessionRetainsInitialCompletionModeAcrossNodeOverride(t *testin
 	task := f.createTask(t, workflowID)
 	f.startTask(t, task)
 
-	requests := f.waitForModelRequests(t, 2)
+	interrupted := f.waitForCurrentNode(t, task.ID, func(nodes []workflow.CurrentNode) bool {
+		return len(nodes) == 1 && nodes[0].Scheduling != nil && nodes[0].Scheduling.Interruption != nil
+	})
+	requests := f.client.Requests()
+	if len(requests) != 2 {
+		t.Fatalf("model requests = %d, want 2; interruption = %+v", len(requests), interrupted[0].Scheduling.Interruption)
+	}
 	requireToolCompletionRequests(t, requests)
 	sourceAssignments := workflowAssignments(requests[0])
 	targetAssignments := workflowAssignments(requests[1])
