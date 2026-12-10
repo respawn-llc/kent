@@ -64,6 +64,10 @@ type observationAttentionStub struct {
 	err   error
 }
 
+func (observationAttentionStub) CountTasks(context.Context) (*taskpb.AttentionCountTasksSuccess, error) {
+	return &taskpb.AttentionCountTasksSuccess{}, nil
+}
+
 func (observationAttentionStub) List(context.Context, *taskpb.AttentionListRequest) (*taskpb.AttentionListSuccess, error) {
 	return &taskpb.AttentionListSuccess{}, nil
 }

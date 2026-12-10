@@ -230,6 +230,15 @@ func (f currentNodeViewFixture) startTask(t *testing.T, title string) startedCur
 
 func (f currentNodeViewFixture) startExistingTask(t *testing.T, task workflowstore.TaskRecord) startedCurrentNodeViewTask {
 	t.Helper()
+	nodes := f.startTaskNodes(t, task)
+	if len(nodes) != 1 {
+		t.Fatalf("StartTask created %d Current Nodes, want one", len(nodes))
+	}
+	return nodes[0]
+}
+
+func (f currentNodeViewFixture) startTaskNodes(t *testing.T, task workflowstore.TaskRecord) []startedCurrentNodeViewTask {
+	t.Helper()
 	target, err := f.store.GetTaskExecutionTargetContext(f.ctx, task.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -251,10 +260,11 @@ func (f currentNodeViewFixture) startExistingTask(t *testing.T, task workflowsto
 			t.Fatal(err)
 		}
 	}
-	if len(started.Mutation.Created) != 1 {
-		t.Fatalf("StartTask mutation = %+v, want one Current Node", started.Mutation)
+	nodes := make([]startedCurrentNodeViewTask, 0, len(started.Mutation.Created))
+	for _, node := range started.Mutation.Created {
+		nodes = append(nodes, startedCurrentNodeViewTask{task: task, currentNode: node.Reference})
 	}
-	return startedCurrentNodeViewTask{task: task, currentNode: started.Mutation.Created[0].Reference}
+	return nodes
 }
 
 func (f currentNodeViewFixture) createBacklogTask(t *testing.T, title string) workflowstore.TaskRecord {
@@ -404,19 +414,25 @@ WHERE task_id = ? AND node_id = ? AND transition_branch_key IS NULL`,
 
 func (f currentNodeViewFixture) newAgentAuthority(t *testing.T) (*sessionruntime.Authority, sessionruntime.AgentRuntimePlan) {
 	t.Helper()
+	return f.newPromptAuthority(t, nil), f.newAgentRuntimePlan(t)
+}
+
+func (f currentNodeViewFixture) newPromptAuthority(t *testing.T, feed sessionruntime.ExecutionPromptFeed) *sessionruntime.Authority {
+	t.Helper()
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		PersistenceRoot:               f.cfg.PersistenceRoot,
 		ConfigLoaders:                 testsetup.StaticConfigLoaders(f.cfg),
 		ProjectWorkspaceContextReader: f.metadata,
 		StoreOptions:                  f.metadata.AuthoritativeSessionStoreOptions(),
+		PromptFeed:                    feed,
 	})
 	t.Cleanup(func() {
 		if err := authority.Close(context.Background()); err != nil {
 			t.Errorf("close Agent authority: %v", err)
 		}
 	})
-	return authority, f.newAgentRuntimePlan(t)
+	return authority
 }
 
 func (f currentNodeViewFixture) startCurrentNodeQuestion(t *testing.T, started startedCurrentNodeViewTask) currentNodeViewQuestion {
@@ -438,16 +454,25 @@ func (f currentNodeViewFixture) startCurrentNodePrompt(
 ) currentNodeViewPrompt {
 	t.Helper()
 	authority, plan := f.newAgentAuthority(t)
+	return f.startCurrentNodePromptUsing(t, started, request, authority, plan)
+}
+
+func (f currentNodeViewFixture) startCurrentNodePromptUsing(
+	t *testing.T,
+	started startedCurrentNodeViewTask,
+	request tools.AskQuestionRequest,
+	authority *sessionruntime.Authority,
+	plan sessionruntime.AgentRuntimePlan,
+) currentNodeViewPrompt {
+	t.Helper()
 	sessionID := f.bindCurrentNodeSession(t, started)
 	workflowRef := sessionruntime.WorkflowExecutionRef{
 		ProjectID:   f.binding.ProjectID,
 		WorkflowID:  f.workflowID,
 		CurrentNode: started.currentNode,
 	}
-	handle, err := authority.StartAgentExecution(f.ctx, sessionruntime.AgentExecutionRequest{
-		Descriptor: mustOpenCurrentNodeViewSessionDescriptor(t, sessionID),
-		Runtime:    &plan,
-		Workflow: &sessionruntime.WorkflowAgentExecution{
+	prompt := f.startPromptExecution(t, sessionID, request, authority, plan,
+		&sessionruntime.WorkflowAgentExecution{
 			Reference: workflowRef,
 			Config: &workflowruntime.CurrentNodeExecutionConfig{
 				Instructions: workflowruntime.TaskInstructions{
@@ -456,7 +481,45 @@ func (f currentNodeViewFixture) startCurrentNodePrompt(
 				},
 			},
 		},
-		Resource: sessionruntime.OpenAgentResource{},
+	)
+	pendingKind := sessionruntime.PendingPromptKindQuestion
+	if request.Approval {
+		pendingKind = sessionruntime.PendingPromptKindSessionApproval
+	}
+	testsetup.RequireUntil(t, time.Now().Add(3*time.Second), 10*time.Millisecond, func() bool {
+		snapshots, snapshotErr := authority.CurrentWorkflowTaskExecutionSnapshots()
+		if snapshotErr != nil {
+			return false
+		}
+		for _, execution := range snapshots[started.task.ID].Executions {
+			if execution.Agent == nil || execution.Agent.SessionID != sessionID || !execution.Ref.CurrentNode.Equal(started.currentNode) {
+				continue
+			}
+			for _, reference := range execution.PendingPrompts {
+				if reference.ToolCallID == runtimeids.ToolCallID(request.ToolCallID) && reference.Kind == pendingKind {
+					return true
+				}
+			}
+		}
+		return false
+	}, "timed out waiting for live workflow prompt")
+	return prompt
+}
+
+func (f currentNodeViewFixture) startPromptExecution(
+	t *testing.T,
+	sessionID runtimeids.SessionID,
+	request tools.AskQuestionRequest,
+	authority *sessionruntime.Authority,
+	plan sessionruntime.AgentRuntimePlan,
+	execution *sessionruntime.WorkflowAgentExecution,
+) currentNodeViewPrompt {
+	t.Helper()
+	handle, err := authority.StartAgentExecution(f.ctx, sessionruntime.AgentExecutionRequest{
+		Descriptor: mustOpenCurrentNodeViewSessionDescriptor(t, sessionID),
+		Runtime:    &plan,
+		Workflow:   execution,
+		Resource:   sessionruntime.OpenAgentResource{},
 		Runner: func(ctx context.Context, scope sessionruntime.ExecutionScope, _ sessionruntime.AgentRuntimeBridge) error {
 			_, awaitErr := authority.AwaitPromptResolution(ctx, scope.ID(), request)
 			return awaitErr
@@ -470,18 +533,6 @@ func (f currentNodeViewFixture) startCurrentNodePrompt(
 			t.Errorf("stop live workflow prompt execution: %v", err)
 		}
 	})
-	pendingKind := sessionruntime.PendingPromptKindQuestion
-	if request.Approval {
-		pendingKind = sessionruntime.PendingPromptKindSessionApproval
-	}
-	testsetup.RequireUntil(t, time.Now().Add(3*time.Second), 10*time.Millisecond, func() bool {
-		snapshots, snapshotErr := authority.CurrentWorkflowTaskExecutionSnapshots()
-		if snapshotErr != nil {
-			return false
-		}
-		executions := snapshots[started.task.ID].Executions
-		return len(executions) == 1 && executions[0].HasPendingPromptKind(pendingKind)
-	}, "timed out waiting for live workflow prompt")
 	return currentNodeViewPrompt{
 		authority: authority,
 		sessionID: sessionID,

@@ -50,6 +50,7 @@ type WorkflowTaskSessionReadModel interface {
 
 type WorkflowAttentionReadModel interface {
 	List(context.Context, *taskpb.AttentionListRequest) (*taskpb.AttentionListSuccess, error)
+	CountTasks(context.Context) (*taskpb.AttentionCountTasksSuccess, error)
 	ListTask(context.Context, *taskpb.TaskAttentionListRequest) (*taskpb.TaskAttentionListSuccess, error)
 }
 

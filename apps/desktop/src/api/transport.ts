@@ -33,6 +33,7 @@ export type DescriptorSubscriptionInput<
 
 export type RpcCallOptions = Readonly<{
   timeoutMs?: number | null;
+  controlOpening?: "join" | "rejectConcurrent";
 }>;
 
 export type RpcDedicatedCallOptions = RpcCallOptions &

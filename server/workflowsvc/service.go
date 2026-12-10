@@ -2351,6 +2351,10 @@ func (s *Service) ListWorkflowAttention(ctx context.Context, req *taskpb.Attenti
 	return s.readModels.Attention.List(ctx, req)
 }
 
+func (s *Service) CountWorkflowAttentionTasks(ctx context.Context, _ *emptypb.Empty) (*taskpb.AttentionCountTasksSuccess, error) {
+	return s.readModels.Attention.CountTasks(ctx)
+}
+
 func (s *Service) ListWorkflowTaskAttention(ctx context.Context, req *taskpb.TaskAttentionListRequest) (*taskpb.TaskAttentionListSuccess, error) {
 	return s.readModels.Attention.ListTask(ctx, req)
 }

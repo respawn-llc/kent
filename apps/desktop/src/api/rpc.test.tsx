@@ -52,9 +52,13 @@ import {
   mockRpcWebSockets,
   unexpectedProjectOverflow,
   waitForMockWebSocketSent,
+  handshakeResult,
+  setupMockSocket,
 } from "@/test-support/api";
 import { searchTasks } from "./clientTaskSearch";
 import { deferred } from "@/test-support/chat-runtime";
+import { AttentionReadService } from "@app/server-api-contract/gen/kent/api/workflow_task/attention_pb";
+import { countAttentionTasks } from "./clientAttention";
 
 const sockets = mockRpcWebSockets;
 const reportInvalidResponse = vi.fn();
@@ -66,7 +70,6 @@ let restoreWebSocket: () => void = () => undefined;
 
 describe("RpcWebSocketTransport", () => {
   beforeEach(() => {
-    sockets.length = 0;
     reportInvalidResponse.mockClear();
     restoreWebSocket = installMockWebSocket();
   });
@@ -74,6 +77,70 @@ describe("RpcWebSocketTransport", () => {
   afterEach(() => {
     vi.useRealTimers();
     restoreWebSocket();
+  });
+
+  it.each(["opening", "handshake"] as const)("retires a transport owner during %s", async (phase) => {
+    const owner = new AbortController();
+    const transport = createTransport(
+      "ws://127.0.0.1:53082/rpc",
+      reportInvalidResponse,
+      undefined,
+      owner.signal,
+    );
+    const failure = countAttentionTasks(transport).catch((cause: unknown) => cause);
+    const socket = sockets[0] ?? failTest("socket missing");
+    try {
+      if (phase === "handshake") {
+        socket.open();
+        await waitForMockWebSocketSent(socket, 1);
+      }
+      owner.abort();
+      await flushPromises();
+      expect(socket.readyState).toBe(MockWebSocket.CLOSED);
+      expect(await failure).toBeInstanceOf(Error);
+      const retry = countAttentionTasks(transport).catch((cause: unknown) => cause);
+      expect(sockets).toHaveLength(1);
+      expect(await retry).toBeInstanceOf(Error);
+    } finally {
+      socket.close();
+      await failure;
+    }
+  });
+
+  it("closes only the retired owner's established connection and rejects its pending count", async () => {
+    const owner = new AbortController();
+    const endpoint = "ws://127.0.0.1:53082/rpc";
+    const transport = createTransport(endpoint, reportInvalidResponse, undefined, owner.signal);
+    const pending = countAttentionTasks(transport).catch((cause: unknown) => cause);
+    const retired = sockets[0] ?? failTest("retired owner socket missing");
+    const other = createRpcTransport(endpoint);
+    const otherCall = callReadiness(other);
+    const surviving = sockets[1] ?? failTest("other socket missing");
+    try {
+      await setupMockSocket(retired);
+      expect(descriptorOperation(retired, 1)).toBe(operationName(AttentionReadService.method.countTasks));
+      await setupMockSocket(surviving);
+      owner.abort();
+      await flushPromises();
+      expect(retired.readyState).toBe(MockWebSocket.CLOSED);
+      expect(await pending).toBeInstanceOf(Error);
+      expect(surviving.readyState).toBe(MockWebSocket.OPEN);
+      ack(surviving, 1);
+      expect(await otherCall).toMatchObject({ outcome: { case: "success" } });
+      const retry = countAttentionTasks(transport).catch((cause: unknown) => cause);
+      expect(sockets).toHaveLength(2);
+      expect(await retry).toBeInstanceOf(Error);
+      const next = callReadiness(other);
+      await waitForMockWebSocketSent(surviving, 3);
+      ack(surviving, 2);
+      expect(await next).toMatchObject({ outcome: { case: "success" } });
+    } finally {
+      retired.close();
+      if (surviving.sent.length >= 2) ack(surviving, 1);
+      await otherCall;
+      surviving.close();
+      await pending;
+    }
   });
 
   it("rejects a known error with mismatched detail before returning a decoded result", async () => {
@@ -901,13 +968,6 @@ describe("RpcWebSocketTransport", () => {
   });
 });
 
-async function setupMockSocket(socket: MockWebSocket): Promise<void> {
-  socket.open();
-  await waitForMockWebSocketSent(socket, 1);
-  ack(socket, 0);
-  await waitForMockWebSocketSent(socket, 2);
-}
-
 async function prepareTranscriptSocket(socket: MockWebSocket, sessionID: string, projectID = "project-1") {
   await setupMockSocket(socket);
   binaryAck(socket, 1, ConnectionService.method.attachSession, {
@@ -1067,22 +1127,6 @@ function handshakeProtocolMismatchAck(socket: MockWebSocket, sentIndex: number):
 function ackHandshakeRoot(socket: MockWebSocket, sentIndex: number, rootId: string): void {
   binaryAck(socket, sentIndex, ConnectionService.method.handshake, {
     result: handshakeResult(rootId),
-  });
-}
-
-function handshakeResult(persistenceRootId?: string) {
-  return create(HandshakeResultSchema, {
-    outcome: {
-      case: "success",
-      value: {
-        identity: {
-          protocolVersion: "126",
-          serverId: "server-1",
-          pid: 1,
-          ...(persistenceRootId === undefined ? {} : { persistenceRootId }),
-        },
-      },
-    },
   });
 }
 

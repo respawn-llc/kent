@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"maps"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -11,6 +12,8 @@ import (
 	"core/server/core"
 	"core/server/registry"
 	askquestion "core/server/tools"
+	"core/server/workflow"
+	"core/server/workflowstore"
 	"core/shared/apicontract"
 	remoteclient "core/shared/client"
 	"core/shared/clientui"
@@ -57,6 +60,117 @@ func TestGatewayAttentionReadsAllowMissingProviderCredentials(t *testing.T) {
 	}
 	if response == nil {
 		t.Fatal("List Task attention returned nil response")
+	}
+}
+
+func TestGatewayRemoteAttentionCountIsRootGlobalWithoutProviderCredentials(t *testing.T) {
+	appCore, server, _ := newGatewayTestServerWithAuth(t, false)
+	defer func() { _ = appCore.Close() }()
+	defer server.Close()
+	remote, err := remoteclient.DialRemoteURL(t.Context(), "ws"+server.URL[len("http"):])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = remote.Close() }()
+	t.Run("empty", func(t *testing.T) {
+		inbox, err := remote.ListWorkflowAttention(t.Context(), &taskpb.AttentionListRequest{})
+		if err != nil || inbox == nil || len(inbox.Items) != 0 || inbox.NextPageToken != nil {
+			t.Fatalf("empty global Inbox fixture = %v, %v", inbox, err)
+		}
+		t.Log("global empty Inbox fixture verified")
+		assertRemoteAttentionCount(t, remote, 0)
+	})
+
+	first := createGatewaySearchableTask(t, appCore)
+	store := gatewayWorkflowStore(t, appCore)
+	workflowID, err := runtimeids.ParseWorkflowID(first.WorkflowId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := appCore.MetadataStore().RegisterWorkspaceBinding(t.Context(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if binding.ProjectID == first.ProjectId {
+		t.Fatal("second Project fixture reused first Project")
+	}
+	if err := appCore.MetadataStore().SetProjectKey(t.Context(), binding.ProjectID, "TWO"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.LinkWorkflowWithDefaultPolicy(t.Context(), binding.ProjectID, workflowID, workflowstore.WorkflowLinkDefaultAlways); err != nil {
+		t.Fatal(err)
+	}
+	second, err := store.CreateTask(t.Context(), workflowstore.CreateTaskRequest{
+		ProjectID: binding.ProjectID, SourceWorkspaceID: binding.WorkspaceID, WorkflowID: &workflowID, Title: "Second Project Task",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, taskID := range []workflow.TaskID{workflow.TaskID(first.Id), second.ID} {
+		started := startGatewayTaskCurrentNode(t, store, appCore.MetadataStore(), taskID, gatewayTaskExecutionCandidate(t, store, taskID))
+		if err := store.InterruptCurrentNode(t.Context(), started, workflow.CurrentNodeInterruptionReason("server_restart"), workflow.NewCurrentNodeInterruptionDetail("server_restart", nil)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("two_projects", func(t *testing.T) {
+		want := map[string]string{first.Id: first.ProjectId, string(second.ID): binding.ProjectID}
+		got := make(map[string]string)
+		var token *string
+		for i := 0; i < len(want); i++ {
+			inbox, err := remote.ListWorkflowAttention(t.Context(), &taskpb.AttentionListRequest{PageSize: 1, PageToken: token})
+			if err != nil || inbox == nil || len(inbox.Items) != 1 {
+				t.Fatalf("global Inbox page %d = %v, %v", i, inbox, err)
+			}
+			item := inbox.Items[0]
+			if item.GetInterruptedCurrentNode() == nil {
+				t.Fatalf("unexpected attention detail: %v", item.Detail)
+			}
+			got[item.TaskId] = item.ProjectId
+			token = inbox.NextPageToken
+			if (token != nil) != (i+1 < len(want)) {
+				t.Fatalf("unexpected continuation for page %d", i)
+			}
+		}
+		if !maps.Equal(got, want) {
+			t.Fatalf("global Inbox Tasks = %v, want %v", got, want)
+		}
+		t.Log("global Inbox fixture verified: two Tasks in distinct Projects")
+		assertRemoteAttentionCount(t, remote, 2)
+	})
+}
+
+func assertRemoteAttentionCount(t *testing.T, remote *remoteclient.Remote, want int32) {
+	t.Helper()
+	result, err := remote.CountWorkflowAttentionTasks(t.Context(), &emptypb.Empty{})
+	if err != nil || result == nil || result.TaskCount != want {
+		t.Errorf("remote CountTasks = %v, %v; want %d Tasks", result, err, want)
+	}
+}
+
+func TestGatewayAttentionCountFailedReadReturnsTypedError(t *testing.T) {
+	appCore, server, _ := newGatewayTestServerWithAuth(t, false)
+	defer func() { _ = appCore.Close() }()
+	defer server.Close()
+	conn := dialGateway(t, server)
+	defer func() { _ = conn.Close() }()
+	handshakeGateway(t, conn)
+
+	// Fail the underlying read, with the actual gateway and service still
+	// running. The existing List read establishes the fixture's failure.
+	if err := appCore.MetadataStore().DB().Close(); err != nil {
+		t.Fatal(err)
+	}
+	methods := taskpb.File_kent_api_workflow_task_attention_proto.Services().ByName("AttentionReadService").Methods()
+	var list taskpb.AttentionListResult
+	callGatewayDescriptor(t, conn, "failed-list", methods.ByName("List"), &taskpb.AttentionListRequest{}, &list)
+	if list.GetSuccess() != nil || list.GetError().GetInternalFailure() == nil || list.GetError().Code != "internal_failure" {
+		t.Fatalf("fixture List did not report an internal failure: %v", &list)
+	}
+	var count taskpb.AttentionCountTasksResult
+	callGatewayDescriptor(t, conn, "failed-count", methods.ByName("CountTasks"), &emptypb.Empty{}, &count)
+	if count.GetSuccess() != nil || count.GetError().GetInternalFailure() == nil || count.GetError().Code != "internal_failure" {
+		t.Fatalf("CountTasks did not report a typed internal failure: %v", &count)
 	}
 }
 

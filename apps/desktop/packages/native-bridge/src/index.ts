@@ -122,6 +122,7 @@ export type NativeBridge = Readonly<{
   app: Readonly<{
     resolvePlatform(): Promise<NativePlatform>;
     resolveContext(): Promise<NativeContext>;
+    applyDockBadge: ((sourceAddress: string, taskCount: number) => Promise<void>) | null;
     isMainWindow(): boolean;
     reloadHome(address: string): void;
   }>;
@@ -215,6 +216,7 @@ export function createBrowserNativeBridge(options: BrowserNativeBridgeOptions = 
     updates: createBrowserUpdates(),
     settings: createBrowserSettings(options.serverEndpoint),
     app: {
+      applyDockBadge: null,
       isMainWindow: () => !window.location.pathname.startsWith("/native-dialog/"),
       reloadHome: (address) => {
         const url = new URL("/", window.location.href);
@@ -294,6 +296,12 @@ export function createTauriNativeBridge(platform: NativePlatform = "unknown"): N
     updates: createTauriUpdates(async () => invoke<boolean>("self_update_supported")),
     settings: createTauriSettings(),
     app: {
+      applyDockBadge:
+        platform === "macos"
+          ? async (sourceAddress, taskCount) => {
+              await invoke("apply_dock_badge", { sourceAddress, taskCount });
+            }
+          : null,
       isMainWindow: () => getCurrentWindow().label === "main",
       reloadHome: () => {
         window.location.assign("/");

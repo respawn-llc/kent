@@ -39,6 +39,7 @@ const socketOpenTimeoutMs = 10_000;
 const rpcRequestTimeoutMs = 30_000;
 
 type PendingRequestBase = Readonly<{
+  socket: WebSocket;
   label: string;
   timeout: ReturnType<typeof setTimeout> | null;
   reject(error: Error): void;
@@ -53,8 +54,9 @@ export function createRpcTransport(
   endpoint: string,
   reportInvalidResponse: (error: unknown) => void,
   expectedRootId = "",
+  ownerLifetime?: AbortSignal,
 ): RpcTransport {
-  return new RpcWebSocketTransport(endpoint, reportInvalidResponse, expectedRootId);
+  return new RpcWebSocketTransport(endpoint, reportInvalidResponse, expectedRootId, ownerLifetime);
 }
 
 class RpcWebSocketTransport implements RpcTransport {
@@ -65,11 +67,18 @@ class RpcWebSocketTransport implements RpcTransport {
   #nextID = 1;
   #pending = new Map<string, PendingRequest>();
   #reportInvalidResponse: (error: unknown) => void;
+  #ownerLifetime: AbortSignal | undefined;
 
-  constructor(endpoint: string, reportInvalidResponse: (error: unknown) => void, expectedRootId: string) {
+  constructor(
+    endpoint: string,
+    reportInvalidResponse: (error: unknown) => void,
+    expectedRootId: string,
+    ownerLifetime?: AbortSignal,
+  ) {
     this.#endpoint = endpoint;
     this.#reportInvalidResponse = reportInvalidResponse;
     this.#expectedRootId = expectedRootId;
+    this.#ownerLifetime = ownerLifetime;
   }
 
   async callDescriptor<Method extends DescMethod>(
@@ -82,7 +91,7 @@ class RpcWebSocketTransport implements RpcTransport {
         if (options?.signal !== undefined) {
           throw new TransportError("AbortSignal requires a dedicated operation descriptor.");
         }
-        const socket = await this.#open();
+        const socket = await this.#open(options?.controlOpening);
         return this.#sendDescriptor(socket, method, request, options);
       }
       case "dedicated":
@@ -190,11 +199,17 @@ class RpcWebSocketTransport implements RpcTransport {
     };
   }
 
-  async #open(): Promise<WebSocket> {
+  async #open(controlOpening: RpcCallOptions["controlOpening"]): Promise<WebSocket> {
+    if (this.#ownerLifetime?.aborted === true) {
+      throw new TransportError("Control connection owner was disposed.");
+    }
     if (this.#socket?.readyState === WebSocket.OPEN) {
       return this.#socket;
     }
     if (this.#opening !== null) {
+      if (controlOpening === "rejectConcurrent") {
+        throw new TransportError("Control connection is still opening.");
+      }
       return this.#opening;
     }
     this.#opening = this.#connectControl();
@@ -206,26 +221,52 @@ class RpcWebSocketTransport implements RpcTransport {
   }
 
   async #connectControl(): Promise<WebSocket> {
-    const socket = await openSocket(this.#endpoint, socketOpenTimeoutMs);
-    socket.addEventListener("message", (event) => {
-      this.#handleControlMessage(event);
-    });
-    socket.addEventListener("close", () => {
-      this.#handleControlClose();
-    });
-    socket.addEventListener("error", () => {
-      this.#handleControlError();
-    });
+    const signal = this.#ownerLifetime;
+    const socket = await openSocket(this.#endpoint, socketOpenTimeoutMs, signal);
+    const disconnect = (error: TransportError) => {
+      signal?.removeEventListener("abort", abort);
+      if (this.#socket === socket) {
+        this.#socket = null;
+      }
+      this.#rejectSocketRequests(socket, error);
+      if (socket.readyState < WebSocket.CLOSING) socket.close();
+    };
+    const abort = () => {
+      disconnect(new TransportError("Control connection owner was disposed."));
+    };
+    signal?.addEventListener("abort", abort, { once: true });
     try {
       await setupSocket(socket, {
         timeoutMilliseconds: rpcRequestTimeoutMs,
         expectedRootId: this.#expectedRootId,
+        ...(signal === undefined ? {} : { signal }),
       });
+      if (signal?.aborted === true || socket.readyState !== WebSocket.OPEN) {
+        throw new TransportError("Control connection closed before publication.");
+      }
     } catch (error) {
-      socket.close();
+      signal?.removeEventListener("abort", abort);
+      if (socket.readyState < WebSocket.CLOSING) socket.close();
       throw error;
     }
     this.#socket = socket;
+    socket.addEventListener("message", (event) => {
+      if (this.#socket === socket) this.#handleControlMessage(event);
+    });
+    socket.addEventListener(
+      "close",
+      () => {
+        disconnect(new TransportError("Kent service connection closed."));
+      },
+      { once: true },
+    );
+    socket.addEventListener(
+      "error",
+      () => {
+        disconnect(new TransportError("Kent service connection failed."));
+      },
+      { once: true },
+    );
     return socket;
   }
 
@@ -235,7 +276,7 @@ class RpcWebSocketTransport implements RpcTransport {
     request: MessageShape<Method["input"]>,
     options?: RpcCallOptions,
   ): Promise<MessageValidType<Method["output"]>> {
-    if (socket.readyState !== WebSocket.OPEN) {
+    if (this.#ownerLifetime?.aborted === true || socket.readyState !== WebSocket.OPEN) {
       throw new TransportError("WebSocket is not open.");
     }
     const id = `gui-${this.#nextID.toString()}`;
@@ -253,6 +294,7 @@ class RpcWebSocketTransport implements RpcTransport {
               reject(new TransportError(`${operation} request timed out.`));
             }, timeoutMs);
       this.#pending.set(id, {
+        socket,
         label: operation,
         timeout,
         complete: (response) => {
@@ -321,24 +363,11 @@ class RpcWebSocketTransport implements RpcTransport {
     return pending;
   }
 
-  #handleControlClose(): void {
-    this.#socket = null;
-    this.#rejectAll(new TransportError("Kent service connection closed."));
-  }
-
-  #handleControlError(): void {
-    this.#socket = null;
-    this.#rejectAll(new TransportError("Kent service connection failed."));
-  }
-
-  #rejectAll(error: Error): void {
-    const pending = [...this.#pending.values()];
-    this.#pending.clear();
-    for (const request of pending) {
-      if (request.timeout !== null) {
-        clearTimeout(request.timeout);
+  #rejectSocketRequests(socket: WebSocket, error: Error): void {
+    for (const [id, request] of this.#pending) {
+      if (request.socket === socket) {
+        this.#takePending(id)?.reject(error);
       }
-      request.reject(error);
     }
   }
 
