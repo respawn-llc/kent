@@ -907,11 +907,47 @@ message StepState {
     defined_only: true
     not_in: [0]
   }];
+  oneof finish_detail {
+    string assistant_final = 6;
+    StepFailure failure = 7;
+  }
+  // True only on a finished Step that executed an Agent Turn.
+  bool is_agent_turn_finish = 8;
   option (buf.validate.message).cel = {
     id: "kent.transcript.step_lifecycle_status"
     message: "step lifecycle must match status"
     expression: "(this.lifecycle == 1 && this.status == 1) || (this.lifecycle == 2 && this.status in [2, 3, 4])"
   };
+  option (buf.validate.message).cel = {
+    id: "kent.transcript.step_finish_detail"
+    message: "failed steps require failure details; only completed steps may carry an assistant final"
+    expression: "has(this.failure) == (this.status == 4) && (!has(this.assistant_final) || this.status == 2)"
+  };
+  option (buf.validate.message).cel = {
+    id: "kent.transcript.step_agent_turn_finish"
+    message: "only finished steps may classify an Agent Turn finish"
+    expression: "!this.is_agent_turn_finish || this.lifecycle == 2"
+  };
+}
+
+message StepFailure {
+  oneof reason {
+    google.protobuf.Empty model_stream_stalled = 2;
+    StepSignIn sign_in = 3;
+    google.protobuf.Empty update_kent = 4;
+    google.protobuf.Empty provider_selection = 5;
+    google.protobuf.Empty connections_unavailable = 8;
+  }
+  enum Disposition {
+    DISPOSITION_UNSPECIFIED = 0;
+    DISPOSITION_RUNTIME_ABORTED = 1;
+  }
+  // Present when the failure abnormally ended the Session Runtime.
+  optional Disposition disposition = 7 [(buf.validate.field).enum = {defined_only: true not_in: [0]}];
+}
+
+message StepSignIn {
+  optional string connection_id = 3 [(buf.validate.field).string.min_len = 1];
 }
 
 enum CompactionMode {

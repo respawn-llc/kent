@@ -21,6 +21,8 @@ type RequiredOperation struct {
 	Output                *string
 	ResponsePhase         *ResponsePhase
 	SessionCacheKey       bool
+	Release               <-chan struct{} `json:"-"`
+	FailureHTTPStatus     *int
 }
 
 type ResponsePhase string
@@ -68,6 +70,10 @@ func (operation RequiredOperation) Validate() error {
 	}
 	if operation.DeveloperMessageCount != nil && *operation.DeveloperMessageCount < 0 {
 		return errors.New("developer message count must be nonnegative")
+	}
+	if operation.FailureHTTPStatus != nil &&
+		(operation.Outcome != OutcomeProviderFailure || *operation.FailureHTTPStatus < 400 || *operation.FailureHTTPStatus > 599) {
+		return errors.New("failure HTTP status requires a provider failure and a 4xx or 5xx status")
 	}
 	if operation.Route != RouteResponses && (operation.Output != nil || operation.ResponsePhase != nil) {
 		return errors.New("only responses operations may declare assistant output or response phase")

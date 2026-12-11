@@ -15,32 +15,11 @@ import (
 	"core/internal/testharness/pty/analyzer"
 
 	creackpty "github.com/creack/pty"
-	"github.com/google/uuid"
 	"golang.org/x/sys/unix"
 )
 
 const sessionCommandCapacity = 64
 const sessionWriteStallTimeout = 15 * time.Second
-
-type SessionEventKind int
-
-const (
-	SessionEventTerminalAnalysis SessionEventKind = iota + 1
-	SessionEventProcessExit
-	SessionEventCommandStarted
-	SessionEventCommandCompleted
-	SessionEventCommandFailed
-	SessionEventFailure
-)
-
-// SessionEvent is an immutable observation emitted by one PTY reactor.
-type SessionEvent struct {
-	Kind        SessionEventKind
-	CommandID   uuid.UUID
-	Analysis    *analyzer.Analysis
-	ProcessExit *analyzer.ProcessExit
-	Err         error
-}
 
 // Session starts an arbitrary executable in a PTY. It owns PTY reads, command
 // ordering, and capture assembly but deliberately knows nothing about scenarios
@@ -336,7 +315,7 @@ func (s *Session) drainReadable(buffer []byte, assembler *analyzer.CaptureAssemb
 			if snapshotErr != nil {
 				return snapshotErr
 			}
-			if err := s.emit(SessionEvent{Kind: SessionEventTerminalAnalysis, Analysis: &analysis}); err != nil {
+			if err := s.emit(SessionEvent{Kind: SessionEventTerminalAnalysis, Analysis: &analysis, TerminalBytes: payload}); err != nil {
 				return err
 			}
 		}
