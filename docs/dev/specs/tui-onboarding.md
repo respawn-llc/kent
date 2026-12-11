@@ -42,7 +42,7 @@
 - The defaults path writes the default configuration.
 - Generated configuration model examples must use the configured main model. If that model cannot be determined, the example may use GPT-6 Luna.
 - Generated configuration context-window examples must use the configured main model's context window.
-- For Grok connections, the default model must be Grok 4.7. Other connections must use the [global model default](core-runtime-tools.md#authentication-and-configuration) with a 272,000-token context window.
+- Grok connections must default to Grok 4.7. DeepSeek connections must default to `deepseek-flash`. All other connections must use the [global model default](core-runtime-tools.md#authentication-and-configuration) with a 272,000-token context window.
 - When Supervisor is enabled, the Defaults option uses GPT-6 Luna on first-party OpenAI connections and the primary model on other providers.
 - Custom setup must pre-fill Supervisor with the primary model.
 - Custom setup must use the selected Supervisor model at finalization.
