@@ -427,7 +427,8 @@ func (b metaContextBuilder) subagentsMetaMessage(context config.SubagentInvocati
 	}
 	caller := b.subagentCaller(context)
 	defaultAllowed := subagentpolicy.Authorize(b.subagentConfig.Settings, caller, subagentpolicy.Target{Kind: subagentpolicy.TargetOmittedBase}) == nil
-	if !defaultAllowed && len(roles) == 0 {
+	fastAllowed := subagentpolicy.Authorize(b.subagentConfig.Settings, caller, subagentpolicy.Target{Kind: subagentpolicy.TargetNamed, Selector: config.BuiltInSubagentRoleFast}) == nil
+	if !defaultAllowed && !fastAllowed && len(roles) == 0 {
 		return llm.Message{}, false, nil
 	}
 	lines := make([]string, 0, len(roles)+3)
@@ -438,6 +439,13 @@ func (b metaContextBuilder) subagentsMetaMessage(context config.SubagentInvocati
 			description = "not specifying any role will invoke the default general-purpose agent"
 		}
 		lines = append(lines, "- `default`: "+description)
+	}
+	if fastAllowed {
+		description := strings.TrimSpace(b.subagentConfig.Settings.Subagents[config.BuiltInSubagentRoleFast].Description)
+		if description == "" {
+			description = "built-in fast role for exploration and context gathering"
+		}
+		lines = append(lines, "- `fast`: "+description)
 	}
 	for _, role := range roles {
 		description := role.Description
