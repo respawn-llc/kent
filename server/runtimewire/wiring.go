@@ -138,6 +138,11 @@ func NewRuntimeWiringWithBackground(
 			factory = opts.ReviewerClientFactory
 		}
 		settings := active
+		app, err := opts.ConfigLoaders.LoadGlobal(config.LoadOptions{ConfigRoot: opts.GlobalConfigDir})
+		if err != nil {
+			return nil, err
+		}
+		settings.Connections = app.Settings.Connections
 		settings.Connection = selection
 		settings.Model = active.Reviewer.Model
 		settings.ThinkingLevel = active.Reviewer.ThinkingLevel

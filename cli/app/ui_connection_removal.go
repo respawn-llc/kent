@@ -264,7 +264,7 @@ func (m *uiModel) showConnectionRemovalConfirmation(id config.ConnectionID) {
 		"**Remove connection "+string(id)+"?**",
 		"Remove connection",
 		startupPickerNotice{
-			Text: "Sessions using it will be interrupted on their next request. Reopening a Session can switch to another available connection if its configuration allows.",
+			Text: "Sessions using this connection will switch to another configured connection if one is eligible. Otherwise, their next request will fail.",
 		},
 		[]uiConnectionRemovalPickerOption{
 			{title: "No", choice: uiConnectionRemovalChoice{kind: uiConnectionRemovalCancelConfirmation}},

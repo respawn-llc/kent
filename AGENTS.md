@@ -112,7 +112,7 @@ Just is the sole public developer command interface. Do not add standalone devel
 
 ## Coding Guidelines & Memories
 - Tauri/native APIs must stay behind GUI-side bridge packages. Do not import Tauri APIs directly from feature components.
-- Use browser-client QA as the primary manual GUI QA path. Run `just dev desktop` for interactive QA against an existing Kent server. QAing a native Mac app is tough.
+- Follow the [Desktop platform scope](docs/dev/specs/desktop-gui.md#platform-scope). Never design a feature, choose an architecture, or add production code for browser parity. Use `just dev desktop` in Firefox for shared UI checks. Verify native behavior in the native app.
 - Production API shape is dictated by product/domain seams, runtime contracts, and operator-visible behavior. Do not add or widen production APIs, exported hooks, global overrides, interfaces, or configuration only so tests can fake, mock, or inspect internals.
 - Tests must adapt to product shape. Prefer product-boundary tests, package-local tests, or harness-level verification when a unit test would require fake-only interfaces or test-only production hooks.
 - Tests must not inspect production source files, ASTs, type information, imports, symbol names, call sites, fields, filenames, or package layout to assert that code is present or absent. Enforce repository policy through dedicated linters or compiler boundaries, and test those tools against fixtures rather than scanning production source from a test. Verify product architecture through observable behavior and compiled contracts.

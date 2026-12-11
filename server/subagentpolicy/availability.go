@@ -9,9 +9,6 @@ func available(settings config.Settings, context config.SubagentInvocationContex
 	names := config.AvailableSubagentRoleNames(settings, false)
 	out := make([]string, 0, len(names))
 	for _, name := range names {
-		if name == config.BuiltInSubagentRoleFast {
-			continue
-		}
 		lookup := config.LookupSubagentRole(settings, name)
 		if roleTargetAllowed(settings, context, lookup) {
 			out = append(out, name)

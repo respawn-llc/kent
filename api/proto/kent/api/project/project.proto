@@ -3,7 +3,6 @@ syntax = "proto3";
 package kent.api.project;
 
 import "buf/validate/validate.proto";
-import "google/protobuf/empty.proto";
 import "google/protobuf/timestamp.proto";
 import "kent/api/auth/auth.proto";
 import "kent/api/server/server.proto";
@@ -292,8 +291,14 @@ message ProjectDeleteBlocker {
   int32 count = 3 [(buf.validate.field).int32.gt = 0];
 }
 
+message ProjectListRequest {
+  int32 offset = 1 [(buf.validate.field).int32.gte = 0];
+  int32 limit = 2 [(buf.validate.field).int32 = {gte: 1 lte: 100}];
+}
+
 message ProjectListSuccess {
   repeated ProjectSummary projects = 1;
+  optional int32 next_offset = 2 [(buf.validate.field).int32.gt = 0];
 }
 
 message ProjectListError {
@@ -1246,7 +1251,7 @@ message RebindWorkspaceResult {
 }
 
 service ProjectCatalogService {
-  rpc List(google.protobuf.Empty) returns (ProjectListResult) {
+  rpc List(ProjectListRequest) returns (ProjectListResult) {
     option (kent.api.shared.kent_method) = {
       kind: OPERATION_KIND_UNARY
       authentication_stage: AUTHENTICATION_STAGE_PRE_SERVER

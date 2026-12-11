@@ -139,7 +139,7 @@ func getWorkflowTaskForShow(
 	if resolved, err := resolveProjectRef(ctx, cfg, projects, projectRef); err == nil {
 		requestedProjectID = &resolved
 	} else if explicitProject || (!errors.Is(err, serverapi.ErrWorkspaceBindingAmbiguous) && !errors.Is(err, errWorkspaceNotRegistered)) {
-		return nil, nil, presentWorkspaceAmbiguity(ctx, projects, err, rerunWithProject)
+		return nil, nil, presentWorkspaceAmbiguity(err, rerunWithProject)
 	}
 	if selector.kind == workflowTaskSelectorTaskID {
 		detail, err := getWorkflowTaskByID(ctx, workflows, selector.value)
