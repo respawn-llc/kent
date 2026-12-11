@@ -60,7 +60,10 @@ func (m *uiModel) shouldAnimateSpinner() bool {
 	if m == nil {
 		return false
 	}
-	if m.statusLineSpinning() || m.isBusy() {
+	if m.statusLineSpinning() {
+		return true
+	}
+	if m.nativeOngoingSurfaceActive() && m.ongoingTranscript != nil && len(m.ongoingTranscript.liveReadModel.pendingTools) > 0 {
 		return true
 	}
 	if m.finalAnswerOperation != nil || m.surfaceHasPendingOperation() {

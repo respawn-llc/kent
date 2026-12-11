@@ -74,14 +74,23 @@ func (m *uiModel) handleOngoingTranscriptEvent(event ongoingTranscriptEvent) tea
 				},
 			))
 		}
-		if m.ongoingRehydration.reopen != nil {
-			*m.ongoingRehydration.reopen = ongoingReopenHydrating
+		if m.ongoingRehydration.reopen == nil {
+			m.ongoingRehydration.reopen = new(ongoingReopenHydrating)
 		}
+		*m.ongoingRehydration.reopen = ongoingReopenHydrating
 		result, err = m.ongoingTranscript.AcceptCutover(*event.Reason)
+		if err == nil && *event.Reason == ongoing.RehydrateReasonResize && m.programStatus != nil {
+			if event.Loss == nil {
+				m.programStatus.resetObservation()
+			}
+			if !runtimeattach.IsRuntimeConnectionError(event.Loss) {
+				recovery = m.startReopenMainViewRefresh()
+			}
+		}
 	case ongoingTranscriptEventMessage:
 		wasRuntimeDisconnected := m.runtimeDisconnectStatusVisible()
 		var stateCmd tea.Cmd
-		result, stateCmd, err = m.ongoingTranscript.Accept(event.Message)
+		result, stateCmd, err = m.ongoingTranscript.AcceptEvent(event)
 		if err != nil {
 			var developerErr ongoing.DeveloperError
 			if errors.As(err, &developerErr) {
@@ -101,12 +110,14 @@ func (m *uiModel) handleOngoingTranscriptEvent(event ongoingTranscriptEvent) tea
 		}
 		return tea.Batch(stateCmd, m.handleOngoingResult(result), m.reconcileSpinnerTicking(true), connectionStatusCmd)
 	case ongoingTranscriptEventLoss:
-		m.ongoingRehydration.reopen = nil
+		m.programStatus.resetObservation()
+		result = m.ongoingTranscript.HandleSubscriptionLoss()
+		m.recoverOngoingRehydration(result.Reason)
+		result = ongoing.Result{}
 		if runtimeattach.IsRuntimeConnectionError(event.Err) {
 			m.observeRuntimeRequestResult(event.Err)
-			recovery = m.startRuntimeMainViewRefresh()
+			recovery = m.startReopenMainViewRefresh()
 		}
-		result = m.ongoingTranscript.HandleSubscriptionLoss()
 	case ongoingTranscriptEventFailure:
 		if runtimeattach.IsRuntimeProtocolMismatch(event.Err) || !runtimeattach.IsRuntimeConnectionError(event.Err) {
 			m.closeOngoingRehydration()

@@ -127,7 +127,7 @@ func TestAskProjectionUpdateHydrationReplacementRejectsOldCompletion(t *testing.
 		&ongoingSurfaceSpy{},
 		model.ongoingFrameInput,
 		noopOngoingTranscriptRuntimeAdmission,
-		model.applyAdmittedTranscriptMessageState,
+		model.applyPreparedTranscriptState,
 	)
 	gate := &questionProjectionGate{started: make(chan questionRenderRequest, 4), release: make(chan struct{})}
 	model.questionProjector = gate.project

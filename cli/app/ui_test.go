@@ -194,8 +194,8 @@ func TestAskQuestionTabFreeformFlow(t *testing.T) {
 	if entry.GetQuestionAnswer().SelectedOptionNumber != nil {
 		t.Fatalf("freeform submission without selection invented an option: %+v", request)
 	}
-	if testActiveAsk(updated) != nil {
-		t.Fatal("successful batch did not immediately remove the ask")
+	if testActiveAsk(updated) == nil {
+		t.Fatal("answer response dismissed the prompt ahead of ordered resolution")
 	}
 }
 
@@ -264,8 +264,8 @@ func TestAskQuestionDownSelectsFirstOption(t *testing.T) {
 	if entry.GetQuestionAnswer().SelectedOptionNumber == nil || *entry.GetQuestionAnswer().SelectedOptionNumber != 1 {
 		t.Fatalf("Down answer = %+v, want first option", entry.GetQuestionAnswer())
 	}
-	if testActiveAsk(updated) != nil {
-		t.Fatal("successful batch did not immediately remove the ask")
+	if testActiveAsk(updated) == nil {
+		t.Fatal("answer response dismissed the prompt ahead of ordered resolution")
 	}
 }
 
@@ -293,8 +293,8 @@ func TestAskQuestionUpSelectsLastVisibleOption(t *testing.T) {
 	if entry.GetQuestionAnswer().SelectedOptionNumber == nil || *entry.GetQuestionAnswer().SelectedOptionNumber != 2 {
 		t.Fatalf("Up answer = %+v, want second option", entry.GetQuestionAnswer())
 	}
-	if testActiveAsk(updated) != nil {
-		t.Fatal("successful batch did not immediately remove the ask")
+	if testActiveAsk(updated) == nil {
+		t.Fatal("answer response dismissed the prompt ahead of ordered resolution")
 	}
 }
 
@@ -345,8 +345,8 @@ func TestQueuedAskQuestionStartsUnselectedWhenPromoted(t *testing.T) {
 	if entry.GetQuestionAnswer().SelectedOptionNumber == nil || *entry.GetQuestionAnswer().SelectedOptionNumber != recommended {
 		t.Fatalf("selected option = %+v, want %d", entry.GetQuestionAnswer().SelectedOptionNumber, recommended)
 	}
-	if testActiveAsk(updated) != nil {
-		t.Fatal("successful batch did not immediately remove the ask")
+	if testActiveAsk(updated) == nil {
+		t.Fatal("answer response dismissed the prompt ahead of ordered resolution")
 	}
 }
 
@@ -397,8 +397,8 @@ func TestAskQuestionPickerSubmitPreservesPendingFreeformDraft(t *testing.T) {
 	if entry.GetQuestionAnswer().Freeform == nil || *entry.GetQuestionAnswer().Freeform != "custom" {
 		t.Fatalf("expected pending freeform draft submitted with picker answer, got %+v", request)
 	}
-	if testActiveAsk(updated) != nil {
-		t.Fatal("successful batch did not immediately remove the ask")
+	if testActiveAsk(updated) == nil {
+		t.Fatal("answer response dismissed the prompt ahead of ordered resolution")
 	}
 }
 
@@ -445,8 +445,8 @@ func TestAskQuestionTabRoundTripRestoresPendingFreeformDraftAndCursor(t *testing
 	if entry.GetQuestionAnswer().Freeform == nil || *entry.GetQuestionAnswer().Freeform != "custoXm" {
 		t.Fatalf("expected restored draft to remain editable, got %+v", request)
 	}
-	if testActiveAsk(updated) != nil {
-		t.Fatal("successful batch did not immediately remove the ask")
+	if testActiveAsk(updated) == nil {
+		t.Fatal("answer response dismissed the prompt ahead of ordered resolution")
 	}
 }
 
@@ -536,8 +536,8 @@ func TestAskQuestionFreeformSelectionSubmitsFreeformOnly(t *testing.T) {
 	if entry.GetQuestionAnswer().Freeform == nil || *entry.GetQuestionAnswer().Freeform != "custom" {
 		t.Fatalf("unexpected freeform selection response: %+v", request)
 	}
-	if testActiveAsk(updated) != nil {
-		t.Fatal("successful batch did not immediately remove the ask")
+	if testActiveAsk(updated) == nil {
+		t.Fatal("answer response dismissed the prompt ahead of ordered resolution")
 	}
 }
 
@@ -571,8 +571,8 @@ func TestAskFreeformUsesMainEditingStack(t *testing.T) {
 	if entry.GetQuestionAnswer().Freeform == nil || *entry.GetQuestionAnswer().Freeform != ">hello _worl" {
 		t.Fatalf("unexpected inline edit result: %+v", entry.GetQuestionAnswer())
 	}
-	if testActiveAsk(updated) != nil {
-		t.Fatal("successful batch did not immediately remove the ask")
+	if testActiveAsk(updated) == nil {
+		t.Fatal("answer response dismissed the prompt ahead of ordered resolution")
 	}
 }
 
@@ -664,8 +664,8 @@ func TestApprovalAskUsesSingleDenyOptionAndTabCommentary(t *testing.T) {
 	if len(updated.injectedQueue) != 0 {
 		t.Fatalf("deny commentary created a duplicate queued user message: %+v", updated.injectedQueue)
 	}
-	if testActiveAsk(updated) != nil {
-		t.Fatal("successful batch did not immediately remove the Approval")
+	if testActiveAsk(updated) == nil {
+		t.Fatal("answer response dismissed the prompt ahead of ordered resolution")
 	}
 }
 
@@ -870,8 +870,8 @@ func TestApprovalAskSelectionConfirmsWithDraftedCommentary(t *testing.T) {
 				*entry.GetApprovalAnswer().Commentary != "explain first" {
 				t.Fatalf("Approval answer did not include the selected decision and commentary: %+v", entry.GetApprovalAnswer())
 			}
-			if testActiveAsk(updated) != nil {
-				t.Fatal("successful batch did not immediately remove the Approval")
+			if testActiveAsk(updated) == nil {
+				t.Fatal("answer response dismissed the prompt ahead of ordered resolution")
 			}
 		})
 	}
@@ -895,8 +895,8 @@ func TestApprovalAskUpSelectsLastDecision(t *testing.T) {
 	if entry.GetApprovalAnswer().Decision != promptpb.ApprovalDecision_APPROVAL_DECISION_DENY {
 		t.Fatalf("Up selected Approval decision %v, want Deny", entry.GetApprovalAnswer().Decision)
 	}
-	if testActiveAsk(updated) != nil {
-		t.Fatal("successful batch did not immediately remove the Approval")
+	if testActiveAsk(updated) == nil {
+		t.Fatal("answer response dismissed the prompt ahead of ordered resolution")
 	}
 }
 

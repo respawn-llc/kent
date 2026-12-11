@@ -23,6 +23,28 @@ type SessionSpec struct {
 	Dimensions analyzer.Dimensions
 }
 
+type SessionEventKind int
+
+const (
+	SessionEventTerminalAnalysis SessionEventKind = iota + 1
+	SessionEventProcessExit
+	SessionEventCommandStarted
+	SessionEventCommandCompleted
+	SessionEventCommandFailed
+	SessionEventFailure
+)
+
+// SessionEvent is an immutable observation emitted by one PTY reactor.
+type SessionEvent struct {
+	Kind      SessionEventKind
+	CommandID uuid.UUID
+	Analysis  *analyzer.Analysis
+	// TerminalBytes is the new chunk that produced Analysis, not the full capture.
+	TerminalBytes []byte
+	ProcessExit   *analyzer.ProcessExit
+	Err           error
+}
+
 type SessionCommandKind int
 
 const (
