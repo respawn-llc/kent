@@ -1,3 +1,7 @@
+## Platform scope
+
+The browser is an unsupported developer fixture for checking shared UI when controlling the native app is impractical. Supported platforms take priority. Feature requests and acceptance criteria apply to supported platforms. The fixture may exercise features available through existing shared code. Features requiring native capabilities must be verified on the supported platform. Their absence from the browser fixture requires no fixture changes.
+
 ## Authority, connection, and shared behavior
 
 - Desktop must support window-level New Chat shortcuts: Cmd+N and Cmd+Shift+N on macOS, and Ctrl+N and Ctrl+Shift+N on Linux and Windows. The current sidebar must take Project authority over the page behind it. If the current context does not identify one Project, the shortcuts must do nothing. Shortcut actions must run asynchronously without a loading spinner.
@@ -17,7 +21,7 @@
 
 - On macOS and Linux, dropping local files into a Desktop window must insert their absolute paths as plain text at the focused editable text input's selection. Multiple paths must be separated by spaces. If no editable text input is focused, Desktop must insert into the sole visible editable text input. With no visible editable input or several visible editable inputs and none focused, Desktop must ignore the drop.
 - Dropped URLs must use the same input-target selection as file paths and insert as plain text without navigating away.
-- File drops must never replace the application with the dropped file or create attachments. Windows and browser presentation must ignore file drops and support internal board dragging.
+- File drops must never replace the application with the dropped file or create attachments. Windows must ignore file drops and support internal board dragging.
 
 - Desktop is a thin remote-control client of an already-running Kent server. The server is authoritative for Projects, workspaces, Workflows, Tasks, runtime, Workflow Execution live state, validation, Approvals, Questions, comments, worktrees, and durable state.
 - Desktop must never start or bundle the Kent server or edit server configuration. Desktop must connect using its locally saved WebSocket address, defaulting to `ws://127.0.0.1:53082/rpc`. Address acceptance must match CLI and server WebSocket behavior. Desktop must not read connection or theme preferences from config.toml or environment or import those values into Desktop settings.
@@ -56,7 +60,7 @@
 - When focus is in a Desktop text field outside the Workflow editor, Command+Enter on macOS and Ctrl+Enter on Windows or Linux must invoke that field's configured submit, save, or selection action. The shortcut must follow the same validation, disabled state, and confirmation behavior as that action.
 - The shortcut must do nothing when the focused text field has no submission action.
 - The shortcut must not change the field's ordinary Enter behavior.
-- Desktop uses localized user-facing text, accessible controls, standard compact loading, error, and empty states, and motion that respects reduced-motion preference. On macOS, Linux, and browser presentation, top chrome uses a contrast fade for readability. Windows uses progressive blur without a darkening fade.
+- Desktop uses localized user-facing text, accessible controls, standard compact loading, error, and empty states, and motion that respects reduced-motion preference. On macOS and Linux, top chrome uses a contrast fade for readability. Windows uses progressive blur without a darkening fade.
 - Dialogs, popups, confirmation flows, and dropdowns only collect an operator result, except for read-only subscription-usage inspection. Result-collecting surfaces close before returning that result to their parent destination. The parent destination owns navigation, server requests, pending state, failures, and retries through its action paths.
 - Project creation and Project and Task deletion use in-window dialogs. Confirmation results that are inapplicable do nothing.
 - Cards are reserved for board Task cards. Navigation, browsing, and selection collections use list rows.
@@ -435,9 +439,8 @@
 - Only a whole Parameter value with a filename extension can identify a client-local file. A path may be absolute under the client operating system's path rules, home-relative, or a local `file://` URL. Desktop checks the exact path, including any spaces, once when the value becomes visible. The result stays displayed as the reader scrolls. Markdown destinations use ordinary Markdown rendering.
 - Desktop must check supported network paths in the background using the operating system's existing access. Kent must not request credentials or permissions for this check. Operating system prompts that Kent cannot suppress follow the operating system's behavior.
 - Existing client-local image paths must render inline where possible. Existing other client-local file paths must open in the OS default application when selected. Missing paths must use ordinary rendered content.
-- When local-file access is unavailable in the browser, local paths must be readable and copyable. Markdown and HTTP(S) links must be usable.
 - If an image cannot render, Desktop must show its path. Selecting the path must open it when possible. If opening is unavailable or fails, Desktop must copy the path instead.
-- An attempted native file-open failure must produce an error notification with its diagnostics, including when copying the path succeeds. Copy feedback must not conceal that error. If copying also fails, Desktop must report its diagnostics. Browser capability absence must not produce an attempted-open error.
+- An attempted native file-open failure must produce an error notification with its diagnostics, including when copying the path succeeds. Copy feedback must not conceal that error. If copying also fails, Desktop must report its diagnostics.
 - Local image previews in Transition Parameter output must be limited to files of at most 20 MiB. Larger files must show the clickable path instead. This limit must not restrict opening the original file or remote Markdown images.
 - Core Task Detail, Task attention, Comments, and Activity load independently. Comments and Activity start their first page asynchronously and in parallel without blocking other Task Detail content. Attention loading must not block core detail. Opening from Inbox focuses its requested attention item once available. Live server changes update open Task Detail without replacing unsaved title or body edits or collapsing the surface.
 - Comments and Activity use 50 rows per page, newest first, and hold at most 10 nearby pages per feed.
