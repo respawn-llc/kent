@@ -38,10 +38,10 @@ Some cache-affecting settings like prompts, tools, and model IDs, are **snapshot
 ## Example
 
 ```toml
-model = "gpt-6-astra"
+model = "gpt-6.3-astra"
 connection = "codex-1"
 provider_identifier = "kent"
-thinking_level = "medium" # low, medium, high, xhigh, max, ultra
+thinking_level = "medium" # low, medium, high, xhigh, max
 model_verbosity = "low" # or "medium" / "high"
 max_subagent_depth = 2 # 0 through 30; 0 blocks subagent creation completely
 # system_prompt_file = "SYSTEM.md" # relative to this config.toml directory
@@ -85,9 +85,9 @@ subagents = false # disables all workflow-agent delegation
 
 # Headless default role; new interactive TUI and Desktop Sessions use the top-level settings.
 [subagents.default]
-model = "gpt-6-astra"
+model = "gpt-6.3-astra"
 thinking_level = "low"
-description = "Low-cost role for headless runs."
+description = "Default role for headless runs."
 max_subagent_depth = 1 # allow/deny subagent launches by this role
 agent_callable = false # model agents cannot delegate to this role
 workflow_subagent = false # Workflow agents cannot delegate to this role
@@ -125,7 +125,7 @@ A session's thinking override takes precedence over its agent configuration and 
 
 | Key                                   | Type            | Default       | Env                                        | CLI                                | Description                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | ------------------------------------- | --------------- | ------------- | ------------------------------------------ | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `model`                               | string          | `gpt-6-astra` | `KENT_MODEL`                               | `kent run --model`                 | Model name. If provider inference from the model name is not enough, set `provider_override` too.                                                                                                                                                                                                                                                                                                                                                    |
+| `model`                               | string          | `gpt-6.3-astra` | `KENT_MODEL`                               | `kent run --model`                 | Model name. If provider inference from the model name is not enough, set `provider_override` too.                                                                                                                                                                                                                                                                                                                                                    |
 | `max_subagent_depth`                  | int             | `2`           |                                            |                                    | Max subagent depth, between 0 and 30. Interactive and workflow sessions start at depth 0. `0` disables subagent launches for a role, or by default when set globally. `1` will only allow subagent launches by top-level sessions and Workflow tasks, but not sub-subagents. Higher values allow subagents of subagents, up to and including the selected depth. Set `max_subagent_depth` under `[subagents.<role>]` to override the global default. |
 | `thinking_level`                      | string          | `medium`      | `KENT_THINKING_LEVEL`                      | `kent run --thinking-level`        | Provider-specific reasoning effort string.                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `model_verbosity`                     | string          | `low`         |                                            |                                    | Text verbosity hint for supported models. Allowed: `""`, `low`, `medium`, `high`. Unsupported models ignore it.                                                                                                                                                                                                                                                                                                                                      |
