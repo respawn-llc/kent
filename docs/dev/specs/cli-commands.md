@@ -120,10 +120,10 @@
 - Project, attach, and rebind commands use the configured daemon and never take local ownership of persistence.
 - If the target belongs to exactly one Project, `kent rebind <session-id> <path>` must select that Project, including when it differs from the Session's source Project.
 - If the target belongs to both the source and other Projects, path-only rebind must select the source binding.
-- If the target belongs to several Projects but not the source Project, path-only rebind must fail without mutation, identify the source Session and Project, and give complete commands to attach it to the source Project or select each candidate with `--project`.
+- If the target belongs to several Projects but not the source Project, path-only rebind must fail without mutation, identify the source Session and Project, and give complete commands to attach the target to the source Project and retry.
 - `kent rebind --project <project> <session-id> <path>` must select the explicit Project. It may attach an unbound target path to the explicit Project, but rejects a path already attached only to other Projects.
 - Failed rebinds never change bindings or Session attachment.
-- Immediate rebind errors and deferred failure notifications must explain known failure reasons in plaintext rather than expose internal error codes. They must include useful diagnostic details and provide complete corrective commands for ambiguous or conflicting Project selection.
+- Immediate rebind errors and deferred failure notifications must explain known failure reasons in plaintext. For ambiguous or conflicting Project selection, they must direct the operator to `kent project list` and show how to retry with `--project` and the original Session and path. They must omit candidate Projects.
 - Rebind error codes must be available to machine consumers. Plaintext explanations need not be translatable, and their exact wording is not a fixed contract.
 - Sessions attached to Workflow Nodes cannot move across Projects.
 - For a live Session, `kent rebind` must return a scheduled acknowledgement for every caller. The move must follow the execution-target transition rules in Core Runtime Tools, preserving the running agent and queued input.

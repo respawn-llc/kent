@@ -32,28 +32,17 @@ func formatProjectLookupCommandError(path string, err error) error {
 }
 
 func formatSessionRetargetCommandError(ctx context.Context, remote apicontract.ProjectViewService, err error) error {
-	var retargetErr *serverapi.SessionRetargetError
-	if !errors.As(err, &retargetErr) {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(ctx, bindingCommandRPCTimeout)
-	defer cancel()
-	keys := make(map[string]string)
-	var lookupErrors []error
+	var lookupErr error
 	presented := serverapi.PresentSessionRetargetFailure(brand.Command, err, func(id string) string {
-		if key, ok := keys[id]; ok {
-			return key
-		}
 		key, err := loadProjectKey(ctx, remote, id)
 		if err != nil {
-			lookupErrors = append(lookupErrors, fmt.Errorf("load Project key for %s: %w", id, err))
-			key = id
+			lookupErr = fmt.Errorf("load Project key for %s: %w", id, err)
+			return id
 		}
-		keys[id] = key
 		return key
 	})
-	if len(lookupErrors) > 0 {
-		return errors.Join(append([]error{presented}, lookupErrors...)...)
+	if lookupErr != nil {
+		return errors.Join(presented, lookupErr)
 	}
 	return presented
 }
