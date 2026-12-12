@@ -21,18 +21,13 @@ import (
 
 type remoteConnectionState struct {
 	identity   protocol.ServerIdentity
-	attachment *remoteAttachment
-}
-
-type remoteConnectionExpectation struct {
-	rootID     string
-	attachment *remoteAttachment
+	attachment *connectionpb.AttachmentSuccess
 }
 
 type remoteConnectionSetup struct {
-	attachmentIntent           *remoteAttachmentIntent
-	additionalAttachmentIntent *remoteAttachmentIntent
-	expectation                *remoteConnectionExpectation
+	rootID   *string
+	previous *connectionpb.AttachmentSuccess
+	attach   *remoteAttachmentIntent
 }
 
 func (s remoteConnectionSetup) run(ctx context.Context, conn rpcwire.Conn) (remoteConnectionState, error) {
@@ -40,22 +35,22 @@ func (s remoteConnectionSetup) run(ctx context.Context, conn rpcwire.Conn) (remo
 	if err != nil {
 		return remoteConnectionState{}, err
 	}
-	if s.expectation != nil {
-		if err := validateIdentityRoot(s.expectation.rootID, identity); err != nil {
-			return remoteConnectionState{}, err
-		}
+	if err := validateIdentityRoot(s.rootID, identity); err != nil {
+		return remoteConnectionState{}, err
 	}
-	attachment, err := attachRemoteBinaryRPC(ctx, conn, s.attachmentIntent)
+	attachment, err := attachRemoteBinaryRPC(ctx, conn, reattachmentIntent(s.previous))
 	if err != nil {
 		return remoteConnectionState{}, err
 	}
-	if s.expectation != nil {
-		if err := validateReattachedBinding(s.expectation.attachment, attachment); err != nil {
-			return remoteConnectionState{}, err
+	if s.previous.GetProject() != nil {
+		expected, _ := remoteAttachmentProjectBinding(s.previous)
+		actual, present := remoteAttachmentProjectBinding(attachment)
+		if !present || actual != expected {
+			return remoteConnectionState{}, errors.New("remote reconnect attachment changed")
 		}
 	}
-	if s.additionalAttachmentIntent != nil {
-		attachment, err = attachRemoteBinaryRPC(ctx, conn, s.additionalAttachmentIntent)
+	if s.attach != nil {
+		attachment, err = attachRemoteBinaryRPC(ctx, conn, s.attach)
 		if err != nil {
 			return remoteConnectionState{}, err
 		}
@@ -123,11 +118,11 @@ func attachRemoteBinaryRPC(
 	ctx context.Context,
 	conn rpcwire.Conn,
 	intent *remoteAttachmentIntent,
-) (*remoteAttachment, error) {
+) (*connectionpb.AttachmentSuccess, error) {
 	if intent == nil {
 		return nil, nil
 	}
-	if request, present := intent.sessionRequest(); present {
+	if request := intent.session; request != nil {
 		method, err := connectionMethod("AttachSession")
 		if err != nil {
 			return nil, err
@@ -138,10 +133,7 @@ func attachRemoteBinaryRPC(
 			conn,
 			"attach-session",
 			method,
-			&connectionpb.AttachSessionRequest{
-				SessionId:          protoapi.SessionSelectorToProto(request.sessionID),
-				ReattachCapability: request.reattachCapability,
-			},
+			request,
 			result,
 		); err != nil {
 			return nil, err
@@ -149,46 +141,23 @@ func attachRemoteBinaryRPC(
 		if failure := result.GetError(); failure != nil {
 			return nil, fmt.Errorf("attach session: %w", attachSessionGeneratedError(failure))
 		}
-		response, err := attachmentResponseFromGenerated(result.GetSuccess())
-		if err != nil {
-			return nil, err
-		}
-		if err := intent.validateResponse(response); err != nil {
-			return nil, err
-		}
-		return &response, nil
+		return result.GetSuccess(), intent.validateResponse(result.GetSuccess())
 	}
-	request, present := intent.projectRequest()
-	if !present {
+	if intent.project == nil {
 		return nil, errors.New("remote attachment intent is invalid")
-	}
-	generatedRequest := &connectionpb.AttachProjectRequest{ProjectId: request.projectID}
-	if request.workspace != nil {
-		if request.workspace.workspaceID != nil {
-			generatedRequest.Workspace = &connectionpb.AttachProjectRequest_WorkspaceId{WorkspaceId: *request.workspace.workspaceID}
-		} else {
-			generatedRequest.Workspace = &connectionpb.AttachProjectRequest_WorkspaceRoot{WorkspaceRoot: *request.workspace.workspaceRoot}
-		}
 	}
 	method, err := connectionMethod("AttachProject")
 	if err != nil {
 		return nil, err
 	}
 	result := &connectionpb.AttachProjectResult{}
-	if err := callBinaryRPC(ctx, conn, "attach-project", method, generatedRequest, result); err != nil {
+	if err := callBinaryRPC(ctx, conn, "attach-project", method, intent.project, result); err != nil {
 		return nil, err
 	}
 	if failure := result.GetError(); failure != nil {
 		return nil, fmt.Errorf("attach project: %w", attachProjectGeneratedError(failure))
 	}
-	response, err := attachmentResponseFromGenerated(result.GetSuccess())
-	if err != nil {
-		return nil, err
-	}
-	if err := intent.validateResponse(response); err != nil {
-		return nil, err
-	}
-	return &response, nil
+	return result.GetSuccess(), intent.validateResponse(result.GetSuccess())
 }
 
 func attachProjectGeneratedError(failure *connectionpb.AttachProjectError) error {
@@ -246,45 +215,6 @@ func connectionAttachmentGeneratedError(
 	default:
 		return generatedOperationFailure(code)
 	}
-}
-
-func attachmentResponseFromGenerated(success *connectionpb.AttachmentSuccess) (remoteAttachment, error) {
-	if success == nil {
-		return remoteAttachment{}, fmt.Errorf("attachment success is required")
-	}
-	if project := success.GetProject(); project != nil {
-		attachment := ProjectAttachment{
-			ProjectID:     project.ProjectId,
-			WorkspaceID:   project.WorkspaceId,
-			WorkspaceRoot: project.WorkspaceRoot,
-		}
-		switch selection := project.GetWorkspaceSelection().(type) {
-		case *connectionpb.ProjectAttachment_SelectedById:
-			workspaceID := selection.SelectedById.WorkspaceId
-			attachment.selection = &remoteProjectAttachmentSelection{workspaceID: &workspaceID}
-		case *connectionpb.ProjectAttachment_SelectedByRoot:
-			requestedRoot := selection.SelectedByRoot.RequestedRoot
-			canonicalRoot := selection.SelectedByRoot.CanonicalRoot
-			attachment.selection = &remoteProjectAttachmentSelection{
-				requestedRoot: &requestedRoot,
-				canonicalRoot: &canonicalRoot,
-			}
-		case nil:
-		default:
-			return remoteAttachment{}, fmt.Errorf("attachment has an unknown project workspace selection")
-		}
-		return remoteAttachment{project: &attachment}, nil
-	}
-	if session := success.GetSession(); session != nil {
-		return remoteAttachment{session: &remoteSessionAttachment{
-			projectID:          session.ProjectId,
-			workspaceID:        session.WorkspaceId,
-			workspaceRoot:      session.WorkspaceRoot,
-			sessionID:          session.SessionId,
-			reattachCapability: session.ReattachCapability,
-		}}, nil
-	}
-	return remoteAttachment{}, fmt.Errorf("attachment success has no attachment")
 }
 
 func connectionMethod(name protoreflect.Name) (protoreflect.MethodDescriptor, error) {

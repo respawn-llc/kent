@@ -51,10 +51,9 @@ func (c *Remote) SubscribeWorkflow(ctx context.Context, req *pb.WorkflowSubscrib
 
 func (c *Remote) subscriptionAttachment(selector runtimeids.SessionSelector) *remoteAttachmentIntent {
 	c.mu.Lock()
-	attachmentIntent := c.attachIntent
+	attached := c.attachment.GetSession()
 	c.mu.Unlock()
-	_, attachedToSession := attachmentIntent.sessionID()
-	if attachedToSession {
+	if attached != nil {
 		return nil
 	}
 	return sessionAttachmentIntent(selector)

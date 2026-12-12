@@ -825,7 +825,8 @@ func TestValidateIdentityRoot(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := validateIdentityRoot(tc.expected, tc.identity)
+			remote := &Remote{identity: tc.identity}
+			err := remote.RequireRoot(tc.expected)
 			if tc.wantErr {
 				if !errors.Is(err, ErrServerRootMismatch) {
 					t.Fatalf("validateIdentityRoot = %v, want ErrServerRootMismatch", err)
