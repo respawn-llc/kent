@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"sync"
-	"sync/atomic"
 )
 
 type AgentRuntimeBridge struct {
@@ -66,7 +65,7 @@ func (a *Authority) StartAgentExecution(ctx context.Context, request AgentExecut
 	var handle ExecutionHandle
 	err := a.withActivationAdmission(ctx, sessionID, func() error {
 		var err error
-		handle, err = a.startAgentExecutionUnderAdmission(ctx, request, executionAccepted)
+		handle, err = a.startAgentExecutionUnderAdmission(ctx, request)
 		return err
 	})
 	return handle, err
@@ -75,29 +74,43 @@ func (a *Authority) StartAgentExecution(ctx context.Context, request AgentExecut
 func (a *Authority) startAgentExecutionUnderAdmission(
 	ctx context.Context,
 	request AgentExecutionRequest,
-	admission executionAdmission,
 ) (ExecutionHandle, error) {
-	sessionID := request.Descriptor.SessionID()
 	resource, err := a.selectResource(ctx, request.Descriptor, request.Runtime, request.Resource, nil)
 	if err != nil {
 		return nil, err
 	}
+	execution, err := a.publishAgentExecution(resource, request.Workflow, request.Ask, executionAccepted)
+	if err != nil {
+		return nil, err
+	}
+	go func() {
+		runErr := request.Runner(execution.ctx, execution.scope, AgentRuntimeBridge{
+			authority: a,
+			resource:  resource.ref,
+		})
+		execution.finish(runErr, nil)
+	}()
+	return execution, nil
+}
+
+func (a *Authority) publishAgentExecution(resource *agentResource, workflow *WorkflowAgentExecution, askHandler ExecutionAskHandler, admission executionAdmission) (*execution, error) {
+	sessionID := resource.ref.SessionID()
 	a.mu.Lock()
 	if a.closed {
 		a.mu.Unlock()
 		return nil, ErrAuthorityClosed
 	}
 	var workflowRef *WorkflowExecutionRef
-	if request.Workflow != nil {
-		if err := request.Workflow.Reference.Validate(); err != nil {
+	if workflow != nil {
+		if err := workflow.Reference.Validate(); err != nil {
 			a.mu.Unlock()
 			return nil, err
 		}
-		if err := validateWorkflowAgentExecution(request.Workflow); err != nil {
+		if err := validateWorkflowAgentExecution(workflow); err != nil {
 			a.mu.Unlock()
 			return nil, err
 		}
-		ref := request.Workflow.Reference
+		ref := workflow.Reference
 		workflowRef = &ref
 		if a.workflowExecutionByCurrentNodeLocked(ref) != nil {
 			a.mu.Unlock()
@@ -126,9 +139,10 @@ func (a *Authority) startAgentExecutionUnderAdmission(
 	scopeID := runtimeids.NewExecutionScopeID()
 	scope := newAgentExecutionScope(scopeID, resource.ref, workflowRef)
 	var workflowBinding *runtime.CurrentNodeExecutionBinding
-	if request.Workflow != nil && request.Workflow.Config != nil {
-		config := *request.Workflow.Config
+	if workflow != nil && workflow.Config != nil {
+		config := *workflow.Config
 		config.ScopeID = scopeID
+		var err error
 		workflowBinding, err = resource.engine.BindCurrentNodeExecution(&config)
 		if err != nil {
 			resource.mu.Unlock()
@@ -167,11 +181,10 @@ func (a *Authority) startAgentExecutionUnderAdmission(
 		phase:     executionPhaseRunning,
 		admission: admission,
 	}
-	if request.Workflow != nil {
-		execution.onRetire = request.Workflow.OnRetire
+	if workflow != nil {
+		execution.onRetire = workflow.OnRetire
 	}
 	if resource.askBroker != nil {
-		askHandler := request.Ask
 		if askHandler == nil {
 			askHandler = func(ctx context.Context, scope ExecutionScope, req tools.AskQuestionRequest) (tools.AskQuestionResolution, error) {
 				return a.AwaitPromptResolution(ctx, scope.ID(), req)
@@ -191,13 +204,6 @@ func (a *Authority) startAgentExecutionUnderAdmission(
 	resource.mu.Unlock()
 	a.byScope[scope.ID()] = execution
 	a.mu.Unlock()
-	go func() {
-		runErr := request.Runner(execution.ctx, execution.scope, AgentRuntimeBridge{
-			authority: a,
-			resource:  resource.ref,
-		})
-		execution.finish(runErr, nil)
-	}()
 	return execution, nil
 }
 
@@ -216,21 +222,8 @@ func validateWorkflowAgentExecution(request *WorkflowAgentExecution) error {
 
 type turnAdmission struct {
 	resource *agentResource
+	current  *execution
 	release  func()
-}
-
-func (a *turnAdmission) acceptance(accept runtime.CommandAcceptance, onAccepted func()) runtime.CommandAcceptance {
-	return func(commit func() (bool, error)) (bool, error) {
-		committed, err := accept(commit)
-		if committed {
-			a.resource.acceptRuntimeWrite()
-			a.release()
-			if onAccepted != nil {
-				onAccepted()
-			}
-		}
-		return committed, err
-	}
 }
 
 func (a *Authority) admitSession(ctx context.Context, sessionID runtimeids.SessionID) (func(), error) {
@@ -259,10 +252,14 @@ func (a *Authority) admitCurrentTurn(ctx context.Context, sessionID runtimeids.S
 	a.mu.Lock()
 	resource := a.resources[sessionID]
 	a.mu.Unlock()
+	var current *execution
 	if resource != nil {
 		resource.turnMu.Lock()
+		resource.mu.Lock()
+		current = resource.current
+		resource.mu.Unlock()
 	}
-	return &turnAdmission{resource: resource, release: sync.OnceFunc(func() {
+	return &turnAdmission{resource: resource, current: current, release: sync.OnceFunc(func() {
 		if resource != nil {
 			resource.turnMu.Unlock()
 		}
@@ -270,64 +267,129 @@ func (a *Authority) admitCurrentTurn(ctx context.Context, sessionID runtimeids.S
 	})}, nil
 }
 
-func (a *Authority) admitAgentTurn(ctx context.Context, sessionID runtimeids.SessionID) (*turnAdmission, *execution, error) {
+type prepareExecution func(context.Context, runtimeids.SessionID) (ExecutionHandle, error)
+
+func (a *Authority) admitAgentTurn(ctx context.Context, sessionID runtimeids.SessionID, prepare prepareExecution) (*turnAdmission, error) {
 	for {
+		var expected ExecutionHandle
+		if prepare != nil {
+			var err error
+			expected, err = prepare(ctx, sessionID)
+			if errors.Is(err, ErrExecutionNoLongerLive) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
 		admission, err := a.admitCurrentTurn(ctx, sessionID)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		var current *execution
-		if admission.resource != nil {
-			admission.resource.mu.Lock()
-			current = admission.resource.current
-			admission.resource.mu.Unlock()
+		current := admission.current
+		if current != nil && context.Cause(current.ctx) != nil {
+			admission.release()
+			if err := current.awaitDone(ctx); err != nil {
+				return nil, err
+			}
+			continue
 		}
-		if current == nil || context.Cause(current.ctx) == nil {
-			return admission, current, nil
+		if expected != nil && (current == nil || current.scope.ID() != expected.Scope().ID()) {
+			admission.release()
+			continue
 		}
-		admission.release()
-		if err := current.awaitDone(ctx); err != nil {
-			return nil, nil, err
-		}
+		return admission, nil
 	}
 }
 
 type agentTurnResult struct {
 	accepted bool
 	err      error
-	done     <-chan struct{}
+	owner    *execution
 }
 
-func (r agentTurnResult) unavailable() *runtime.LiveRunAdmissionUnavailable {
-	if r.accepted {
-		return nil
+func (r agentTurnResult) retry(ctx context.Context) (bool, error) {
+	if r.accepted || r.owner == nil {
+		return false, r.err
 	}
 	var unavailable *runtime.LiveRunAdmissionUnavailable
 	if errors.As(r.err, &unavailable) {
-		return unavailable
+		return true, unavailable.Wait(ctx, r.owner.done)
 	}
-	return nil
+	if r.err == context.Canceled && context.Cause(r.owner.ctx) != nil && context.Cause(ctx) == nil {
+		return true, r.owner.awaitDone(ctx)
+	}
+	return false, r.err
 }
+
+type turnOperation func(context.Context, *runtime.Engine, runtime.CommandAcceptance) error
 
 func (a *turnAdmission) submit(
 	ctx context.Context,
-	current *execution,
 	accept runtime.CommandAcceptance,
-	run func(context.Context, *runtime.Engine, runtime.CommandAcceptance) error,
+	run turnOperation,
 ) agentTurnResult {
+	defer a.release()
+	current := a.current
+	if current == nil {
+		var err error
+		current, err = a.resource.authority.publishAgentExecution(a.resource, nil, nil, executionProvisional)
+		if err != nil {
+			return agentTurnResult{err: err}
+		}
+	}
 	a.resource.mu.Lock()
 	notification := a.resource.changed
 	a.resource.mu.Unlock()
-	var accepted atomic.Bool
-	err := a.resource.withEngine(ctx, func(ctx context.Context, engine *runtime.Engine) error {
-		return run(ctx, engine, a.acceptance(accept, func() { accepted.Store(true) }))
-	})
-	a.release()
-	var unavailable *runtime.LiveRunAdmissionUnavailable
-	if errors.Is(err, runtime.ErrNoActiveLiveRun) && !errors.As(err, &unavailable) {
-		err = &runtime.LiveRunAdmissionUnavailable{Ready: notification}
+	result := agentTurnResult{owner: current}
+	admit := func(commit func() (bool, error)) (bool, error) {
+		committed, err := accept(func() (bool, error) {
+			if err := context.Cause(current.ctx); err != nil {
+				return false, err
+			}
+			return commit()
+		})
+		if committed {
+			result.accepted = true
+			a.release()
+		}
+		return committed, err
 	}
-	return agentTurnResult{accepted: accepted.Load(), err: err, done: current.done}
+	runCtx, cancel := context.WithCancel(current.ctx)
+	stop := context.AfterFunc(ctx, func() {
+		cancel()
+		if a.current == nil {
+			a.release()
+		}
+	})
+	result.err = a.resource.withEngine(runCtx, func(ctxRun context.Context, engine *runtime.Engine) error {
+		if err := context.Cause(ctx); err != nil {
+			return err
+		}
+		if err := context.Cause(ctxRun); err != nil {
+			return err
+		}
+		return run(ctxRun, engine, admit)
+	})
+	stop()
+	cancel()
+	a.release()
+	if a.current == nil {
+		// A provisional operation owns the execution until it can hand off
+		// scheduled model work to the Runtime.
+		if result.err == nil && current.hasScheduledModelWork() {
+			go current.finish(nil, nil)
+		} else {
+			current.finish(result.err, nil)
+			result.err = current.runErr
+		}
+		return result
+	}
+	var unavailable *runtime.LiveRunAdmissionUnavailable
+	if errors.Is(result.err, runtime.ErrNoActiveLiveRun) && !errors.As(result.err, &unavailable) {
+		result.err = &runtime.LiveRunAdmissionUnavailable{Ready: notification}
+	}
+	return result
 }
 
 // ContinueAgentExecution chooses active steering or idle launch at the same
@@ -340,7 +402,7 @@ type ContinuationCandidate interface {
 type ActiveContinuation struct {
 	Descriptor session.SessionDescriptor
 	Resource   runtimeids.SessionResourceRef
-	Join       func(context.Context, *runtime.Engine, runtime.CommandAcceptance) (bool, error)
+	Join       func(context.Context, *runtime.Engine, runtime.CommandAcceptance) error
 }
 
 func (ActiveContinuation) continuationCandidate() {}
@@ -355,7 +417,7 @@ func (a *Authority) ContinueAgentExecution(ctx context.Context, candidate Contin
 	}
 	var request AgentExecutionRequest
 	var preparedResource *runtimeids.SessionResourceRef
-	var join func(context.Context, *runtime.Engine, runtime.CommandAcceptance) (bool, error)
+	var join turnOperation
 	switch candidate := candidate.(type) {
 	case ActiveContinuation:
 		request.Descriptor, preparedResource, join = candidate.Descriptor, &candidate.Resource, candidate.Join
@@ -378,28 +440,16 @@ func (a *Authority) ContinueAgentExecution(ctx context.Context, candidate Contin
 		return nil, false, errors.New("idle continuation execution request is required")
 	}
 	for {
-		expected, err := a.prepareSessionExecution(ctx, request.Descriptor.SessionID())
-		if errors.Is(err, ErrExecutionNoLongerLive) {
-			continue
-		}
+		admission, err := a.admitAgentTurn(ctx, request.Descriptor.SessionID(), a.prepareSessionExecution)
 		if err != nil {
 			return nil, false, err
 		}
-		admission, current, err := a.admitAgentTurn(ctx, request.Descriptor.SessionID())
-		if err != nil {
-			return nil, false, err
-		}
-		resource := admission.resource
-		if expected != nil && (current == nil || current.scope.ID() != expected.Scope().ID()) {
-			admission.release()
-			continue
-		}
-		if current == nil {
+		if admission.current == nil {
 			if preparedResource != nil {
 				admission.release()
 				return nil, true, nil
 			}
-			handle, err := a.startAgentExecutionUnderAdmission(ctx, request, executionAccepted)
+			handle, err := a.startAgentExecutionUnderAdmission(ctx, request)
 			admission.release()
 			if wait, busy := err.(*replacementWait); busy {
 				if err := wait.untilChange(ctx); err != nil {
@@ -409,29 +459,20 @@ func (a *Authority) ContinueAgentExecution(ctx context.Context, candidate Contin
 			}
 			return handle, false, err
 		}
-		if preparedResource == nil || *preparedResource != resource.ref {
+		if preparedResource == nil || *preparedResource != admission.resource.ref {
 			admission.release()
 			return nil, true, nil
 		}
-		accepted := false
-		result := admission.submit(ctx, current, func(commit func() (bool, error)) (bool, error) { return commit() }, func(runCtx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) error {
-			var joinErr error
-			accepted, joinErr = join(runCtx, engine, accept)
-			if !accepted && joinErr == nil {
-				return runtime.ErrNoActiveLiveRun
-			}
-			return joinErr
-		})
-		if unavailable := result.unavailable(); unavailable != nil {
-			if err := unavailable.Wait(ctx, result.done); err != nil {
-				return nil, false, err
-			}
-			continue
+		result := admission.submit(ctx, func(commit func() (bool, error)) (bool, error) { return commit() }, join)
+		if result.accepted {
+			return result.owner, false, result.err
 		}
-		if accepted {
-			return current, false, result.err
+		if retry, err := result.retry(ctx); !retry || err != nil {
+			if err == nil {
+				return nil, false, errors.New("continuation returned without accepting input")
+			}
+			return nil, false, err
 		}
-		return nil, false, result.err
 	}
 }
 
@@ -448,8 +489,8 @@ func (a *Authority) runCurrentTurn(
 	ctx context.Context,
 	descriptor session.SessionDescriptor,
 	accept runtime.CommandAcceptance,
-	expected *runtimeids.ExecutionScopeID,
-	run func(context.Context, *runtime.Engine, runtime.CommandAcceptance) error,
+	prepare prepareExecution,
+	run turnOperation,
 ) error {
 	if a == nil {
 		return errors.New("session runtime authority is required")
@@ -467,103 +508,19 @@ func (a *Authority) runCurrentTurn(
 		return errors.New("turn callback is required")
 	}
 	for {
-		admission, current, err := a.admitAgentTurn(ctx, descriptor.SessionID())
+		admission, err := a.admitAgentTurn(ctx, descriptor.SessionID(), prepare)
 		if err != nil {
 			return err
 		}
-		result := a.runAdmittedAgentTurn(ctx, descriptor, admission, current, accept, expected, run)
-		admission.release()
-		if unavailable := result.unavailable(); unavailable != nil {
-			if err := unavailable.Wait(ctx, result.done); err != nil {
-				return err
-			}
-			continue
+		if admission.resource == nil {
+			admission.release()
+			return runtimeUnavailableErr(descriptor.SessionID().String())
 		}
-		if !result.accepted && errors.Is(result.err, context.Canceled) && context.Cause(ctx) == nil {
-			continue
+		result := admission.submit(ctx, accept, run)
+		if retry, err := result.retry(ctx); !retry || err != nil {
+			return err
 		}
-		return result.err
 	}
-}
-
-func (a *Authority) runAdmittedAgentTurn(
-	ctx context.Context,
-	descriptor session.SessionDescriptor,
-	admission *turnAdmission,
-	current *execution,
-	accept runtime.CommandAcceptance,
-	expected *runtimeids.ExecutionScopeID,
-	run func(context.Context, *runtime.Engine, runtime.CommandAcceptance) error,
-) agentTurnResult {
-	defer admission.release()
-	resource := admission.resource
-	if resource == nil {
-		return agentTurnResult{err: runtimeUnavailableErr(descriptor.SessionID().String())}
-	}
-	releaseAdmission := admission.release
-
-	accepted := make(chan struct{})
-	var acceptedOnce sync.Once
-	admit := admission.acceptance(accept, func() {
-		acceptedOnce.Do(func() { close(accepted) })
-	})
-
-	if expected != nil && (current == nil || current.scope.ID() != *expected) {
-		return agentTurnResult{err: ErrExecutionNoLongerLive}
-	}
-	if current != nil {
-		return admission.submit(ctx, current, accept, run)
-	}
-
-	operationContinues := make(chan bool, 1)
-	handle, err := a.startAgentExecutionUnderAdmission(ctx, AgentExecutionRequest{
-		Descriptor: descriptor,
-		Resource:   CurrentAgentResource{},
-		Runner: func(executionCtx context.Context, _ ExecutionScope, bridge AgentRuntimeBridge) error {
-			callbackRan := false
-			runErr := bridge.WithEngine(executionCtx, func(_ context.Context, engine *runtime.Engine) error {
-				callbackRan = true
-				runCtx, stop := MergeContexts(executionCtx, ctx)
-				err := run(runCtx, engine, admit)
-				stop()
-				releaseAdmission()
-				if err != nil {
-					operationContinues <- false
-					return err
-				}
-				queuedWorkScheduled := engine.HasScheduledQueuedUserWork()
-				goalLoopActive := engine.GoalLoopRunning()
-				operationContinues <- queuedWorkScheduled || goalLoopActive
-				return nil
-			})
-			if !callbackRan {
-				releaseAdmission()
-				operationContinues <- false
-			}
-			return runErr
-		},
-	}, executionProvisional)
-	if err != nil {
-		return agentTurnResult{err: err}
-	}
-
-	select {
-	case <-accepted:
-	case <-handle.Done():
-		releaseAdmission()
-	case <-ctx.Done():
-		releaseAdmission()
-	}
-	if !<-operationContinues {
-		err = handle.Wait(context.Background())
-	}
-	acceptedFresh := false
-	select {
-	case <-accepted:
-		acceptedFresh = true
-	default:
-	}
-	return agentTurnResult{accepted: acceptedFresh, err: err, done: handle.Done()}
 }
 
 func (a *Authority) runIdleAgentTurn(
@@ -585,14 +542,13 @@ func (a *Authority) runIdleAgentTurn(
 	if err != nil {
 		return err
 	}
-	defer admission.release()
-	if admission.resource != nil {
-		admission.resource.mu.Lock()
-		active := admission.resource.current != nil
-		admission.resource.mu.Unlock()
-		if active {
-			return ErrSessionRunActive
-		}
+	if admission.current != nil {
+		admission.release()
+		return ErrSessionRunActive
 	}
-	return a.runAdmittedAgentTurn(ctx, descriptor, admission, nil, accept, nil, run).err
+	if admission.resource == nil {
+		admission.release()
+		return runtimeUnavailableErr(descriptor.SessionID().String())
+	}
+	return admission.submit(ctx, accept, run).err
 }

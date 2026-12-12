@@ -135,7 +135,7 @@ func TestPendingWorkCapacityRejectsWithoutMutation(t *testing.T) {
 		t.Fatalf("Pending Work contains %d items, want %d", len(before.Items), runtimeinput.PendingWorkCapacity)
 	}
 
-	_, err := engine.QueueUserInput(context.Background(), plainQueuedUserInput("rejected"))
+	_, err := engine.AdmitUserInput(context.Background(), runtimeinput.PendingWorkLaneQueue, plainQueuedUserInput("rejected"), nil)
 	var typed *serverapi.PendingWorkCapacityError
 	if !errors.Is(err, runtimeinput.ErrPendingWorkCapacity) || !errors.As(err, &typed) {
 		t.Fatalf("capacity error = %T %v", err, err)
@@ -187,7 +187,7 @@ func TestRemovePendingWorkRestoresTypedMessageAndCompactionInput(t *testing.T) {
 	releaseMaintenance := pendingWorkTestHoldMaintenance(t, engine)
 
 	message := pendingWorkTestMust(t, func() (QueuedUserMessage, error) {
-		return engine.SteerInput(context.Background(), QueuedUserInput{ID: runtimeids.NewQueueItemID().String(), ExecutionText: "expanded restore message",
+		return engine.AdmitUserInput(context.Background(), runtimeinput.PendingWorkLaneSteer, QueuedUserInput{ID: runtimeids.NewQueueItemID().String(), ExecutionText: "expanded restore message",
 			CanonicalPresentation: "/review restore message",
 		}, nil)
 	})

@@ -85,7 +85,7 @@ func (a *Authority) WithRetainedWorkflowRuntime(
 	if callback == nil {
 		return errors.New("retained workflow runtime callback is required")
 	}
-	admission, _, err := a.admitAgentTurn(ctx, sessionID)
+	admission, err := a.admitAgentTurn(ctx, sessionID, nil)
 	if err != nil {
 		return err
 	}
