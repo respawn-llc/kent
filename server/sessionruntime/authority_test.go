@@ -2538,15 +2538,11 @@ func TestPromptResponseResolvesCurrentExactExecutionScope(t *testing.T) {
 
 func TestPendingPromptKeepsExactExecutionInterruptibleWithoutActiveRuntimeStep(t *testing.T) {
 	tests := []struct {
-		name      string
-		interrupt func(context.Context, *Authority, runtimeids.SessionID) (bool, error)
+		name     string
+		approval bool
 	}{
-		{
-			name: "runtime interrupt",
-			interrupt: func(ctx context.Context, authority *Authority, sessionID runtimeids.SessionID) (bool, error) {
-				return authority.InterruptSession(ctx, sessionID)
-			},
-		},
+		{name: "runtime interrupt"},
+		{name: "approval", approval: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -2568,6 +2564,7 @@ func TestPendingPromptKeepsExactExecutionInterruptibleWithoutActiveRuntimeStep(t
 			plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
 			request := tools.AskQuestionRequest{
 				ToolCallID: runtimeids.ToolCallID(uuid.NewString()), StepID: uuid.NewString(), Question: "Proceed?",
+				Approval: test.approval,
 			}
 			awaitDone := make(chan error, 1)
 			handle, err := startWorkflowAgentExecutionForTest(t, authority, workflowAgentExecutionRequest{
@@ -2595,7 +2592,7 @@ func TestPendingPromptKeepsExactExecutionInterruptibleWithoutActiveRuntimeStep(t
 				t.Fatalf("capture Runtime before interruption: %v", err)
 			}
 
-			interrupted, err := test.interrupt(context.Background(), authority, sessionID)
+			interrupted, err := authority.InterruptSession(context.Background(), sessionID)
 			if err != nil || !interrupted {
 				t.Fatalf("interrupt pending prompt = (%t, %v), want accepted", interrupted, err)
 			}

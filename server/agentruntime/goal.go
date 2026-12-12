@@ -449,7 +449,7 @@ func (e *Engine) finishGoalLoop() {
 		e.launchGoalLoopTask(true)
 		return
 	}
-	e.finishLiveRunGoalLoop()
+	e.liveRun.finishGoalLoop()
 }
 
 func (e *Engine) runGoalLoop(ctx context.Context, firstTurnAlreadyPrompted bool) *resultGroupFatal {
@@ -645,8 +645,8 @@ func (e *Engine) shouldContinueGoalLoop(ctx context.Context) bool {
 	return e.goalLoopState().CanContinue() && e.goalActive()
 }
 
-func (e *Engine) shouldHoldLiveRunForGoalLoopContinuation(snapshot *RunSnapshot, status RunStatus) bool {
-	if e == nil || snapshot == nil || status != RunStatusCompleted {
+func (e *Engine) shouldHoldLiveRunForGoalLoopContinuation(snapshot *RunSnapshot) bool {
+	if snapshot.Status != RunStatusCompleted {
 		return false
 	}
 	return (snapshot.ActiveKind == ActiveKindGoalLoop || snapshot.ActiveKind == ActiveKindUserTurn) && e.GoalLoopContinuationEnforced()

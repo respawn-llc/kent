@@ -364,16 +364,40 @@ func NewFilesystemContext(workdir string, targetRoot string, projectID string) (
 	}}, nil
 }
 
-func WithExecutionTarget(current tools.FilesystemContext, workdir string, targetRoot string, managed *tools.ManagedWorktreePathContext) (tools.FilesystemContext, error) {
-	working, target, err := validatedFilesystemRoots(workdir, targetRoot)
+type ExecutionRoots struct {
+	Workspace string
+	Worktree  *string
+	Workdir   string
+}
+
+func (r ExecutionRoots) targetRoot() string {
+	if r.Worktree != nil {
+		return *r.Worktree
+	}
+	return r.Workspace
+}
+
+func (r ExecutionRoots) FilesystemContext(projectID, baseDir string, managedRoots []string) (tools.FilesystemContext, error) {
+	filesystem, err := NewFilesystemContext(r.Workdir, r.targetRoot(), projectID)
 	if err != nil {
 		return tools.FilesystemContext{}, err
 	}
-	next := current.Clone()
-	next.Access.WorkingDirectory = working
-	next.Access.ExecutionTargetRoot = target
-	next.ManagedWorktree = managed
-	return next, nil
+	if strings.TrimSpace(baseDir) != "" {
+		filesystem.ManagedWorktree, err = tools.NewManagedWorktreePathContext(baseDir, r.Worktree, managedRoots)
+		if err != nil {
+			return tools.FilesystemContext{}, err
+		}
+	}
+	return filesystem, nil
+}
+
+func (r ExecutionRoots) Rebind(projectID string, managed *tools.ManagedWorktreePathContext) (tools.FilesystemContext, error) {
+	next, err := NewFilesystemContext(r.Workdir, r.targetRoot(), projectID)
+	if err != nil {
+		return tools.FilesystemContext{}, err
+	}
+	next.ManagedWorktree, err = managed.WithCurrentWorktreeRoot(r.Worktree)
+	return next, err
 }
 
 func validatedFilesystemRoots(workdir, targetRoot string) (tools.FilesystemRoot, tools.FilesystemRoot, error) {

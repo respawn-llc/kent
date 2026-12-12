@@ -10,21 +10,16 @@ import (
 	"core/server/agentruntime"
 	"core/server/launch"
 	"core/server/metadata"
-	"core/server/runlog"
 	"core/server/runtimecontrol"
-	"core/server/runtimewire"
 	"core/server/sessionlaunch"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
-	askquestion "core/server/tools"
 	"core/shared/apicontract"
-	"core/shared/clientui"
 	"core/shared/protoapi"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	runpromptpb "core/shared/protoapi/gen/kent/api/run_prompt"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
-	"core/shared/textutil"
 )
 
 type promptHistoryStore interface {
@@ -34,7 +29,6 @@ type promptHistoryStore interface {
 type LiveRunObserver interface {
 	ObserveLiveRun(
 		context.Context,
-		context.CancelFunc,
 		runtimeids.SessionID,
 		*runtime.LiveRunWaitHandle,
 	) (*promptpb.LiveWatchSuccess, error)
@@ -169,8 +163,7 @@ func (l *headlessPromptLauncher) prepareContinuation(ctx context.Context, req se
 }
 
 func (l *headlessPromptLauncher) prepareActiveContinuation(ctx context.Context, descriptor session.SessionDescriptor, resource runtimeids.SessionResourceRef, steer runtimecontrol.PreparedLiveSteer, progress serverapi.RunPromptProgressSink, ignored []runpromptpb.IgnoredRunSetting) (*runObservation, bool, error) {
-	scope := newObservationScope(ctx)
-	prepared := &runObservation{identity: steer.Identity, scope: scope, observer: l.boot.LiveRunObserver, response: runResponse(steer.Identity)}
+	prepared := &runObservation{identity: steer.Identity, ctx: ctx, observer: l.boot.LiveRunObserver, response: runResponse(steer.Identity)}
 	_, changed, err := l.boot.RuntimeAuthority.ContinueAgentExecution(ctx, sessionruntime.ActiveContinuation{
 		Descriptor: descriptor, Resource: resource,
 		Join: func(joinCtx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) (bool, error) {
@@ -178,7 +171,7 @@ func (l *headlessPromptLauncher) prepareActiveContinuation(ctx context.Context, 
 			if err != nil {
 				return false, err
 			}
-			_, observer, accepted, err := l.steering.SubmitLiveSteer(joinCtx, runtimeids.NewQueueItemID().String(), steer, engine, scope.observerCtx, func(commit func() (bool, error)) (bool, error) {
+			_, observer, accepted, err := l.steering.SubmitLiveSteer(joinCtx, runtimeids.NewQueueItemID().String(), steer, engine, func(commit func() (bool, error)) (bool, error) {
 				return accept(func() (bool, error) {
 					accepted, err := commit()
 					if accepted && progress != nil {
@@ -198,7 +191,6 @@ func (l *headlessPromptLauncher) prepareActiveContinuation(ctx context.Context, 
 		},
 	})
 	if err != nil || changed {
-		scope.close()
 		return nil, changed, err
 	}
 	return prepared, false, nil
@@ -236,7 +228,6 @@ type headlessRuntimePlan struct {
 type headlessPromptSubmission struct {
 	prompt string
 	steer  *runtime.AgentSteer
-	scope  *observationScope
 }
 
 type activeRunCapture struct {
@@ -299,63 +290,21 @@ func (l *headlessPromptLauncher) runtimeLaunchRequest(plan launch.SessionPlan, p
 		return nil, errors.New("headless run prompt requires a session runtime authority")
 	}
 	sessionID := plan.Descriptor.SessionID()
-	executionTarget := clientui.NormalizeSessionExecutionTarget(plan.ExecutionTarget)
-	workdir := executionTarget.EffectiveWorkdir
-	if strings.TrimSpace(workdir) == "" {
-		return nil, fmt.Errorf("headless session %q execution target effective workdir is required", sessionID)
-	}
-	if strings.TrimSpace(executionTarget.WorkspaceRoot) == "" {
-		return nil, fmt.Errorf("headless session %q execution target workspace root is required", sessionID)
-	}
-	executionRoot := executionTarget.WorkspaceRoot
-	var currentWorktreeRoot *string
-	if executionTarget.Worktree != nil && strings.TrimSpace(executionTarget.Worktree.Root) != "" {
-		root := executionTarget.Worktree.Root
-		currentWorktreeRoot = &root
-		executionRoot = root
-	}
-	filesystemContext, err := runtimewire.NewFilesystemContext(workdir, executionRoot, plan.ProjectID)
+	options, err := sessionruntime.SessionRuntimeOptions(plan, l.boot.ManagedWorktreeBaseDir, launch.ModeHeadless)
 	if err != nil {
 		return nil, err
 	}
-	var managedWorktreePathContext *askquestion.ManagedWorktreePathContext
-	if strings.TrimSpace(l.boot.ManagedWorktreeBaseDir) != "" {
-		managedWorktreePathContext, err = askquestion.NewManagedWorktreePathContext(l.boot.ManagedWorktreeBaseDir, currentWorktreeRoot, plan.ManagedWorktreeRoots)
-		if err != nil {
-			return nil, err
+	options.OnLoggingFailure = func(message string) {
+		if progress != nil {
+			progress.PublishRunPromptProgress(&runpromptpb.ProgressEvent{
+				Payload: &runpromptpb.ProgressEvent_RunLoggingFailed{RunLoggingFailed: runPromptFailure(message)},
+			})
 		}
 	}
-	startLogLines := []string{
-		fmt.Sprintf("app.run_prompt.start session_id=%s workspace=%s workdir=%s model=%s", sessionID, executionTarget.WorkspaceRoot, workdir, plan.ActiveSettings.Model),
-		fmt.Sprintf("config.settings files=%+v", plan.Source.Files),
+	options.OnEvent = func(evt runtime.Event) {
+		PublishRunPromptProgress(progress, evt)
 	}
-	for _, line := range runlog.FormatConfigSourceLines(plan.Source.Sources) {
-		startLogLines = append(startLogLines, "config.source "+line)
-	}
-	runtimePlan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		ConnectionScope:       plan.ConnectionScope,
-		MainWorkspaceRoot:     executionTarget.WorkspaceRoot,
-		Settings:              plan.ActiveSettings,
-		EnabledTools:          plan.EnabledTools,
-		FilesystemContext:     askquestion.FilesystemContext{Access: filesystemContext.Access, ManagedWorktree: managedWorktreePathContext},
-		Sources:               plan.Source.Sources,
-		Headless:              true,
-		QuestionsEnabled:      textutil.Value(plan.QuestionsEnabled),
-		AutoCompactionEnabled: textutil.Value(plan.AutoCompactionEnabled),
-		AgentSelection:        plan.ActivationAgentSelection,
-		ExplicitToolSelection: plan.ExplicitToolSelection,
-		StartLogLines:         startLogLines,
-		OnLoggingFailure: func(message string) {
-			if progress != nil {
-				progress.PublishRunPromptProgress(&runpromptpb.ProgressEvent{
-					Payload: &runpromptpb.ProgressEvent_RunLoggingFailed{RunLoggingFailed: runPromptFailure(message)},
-				})
-			}
-		},
-		OnEvent: func(evt runtime.Event) {
-			PublishRunPromptProgress(progress, evt)
-		},
-	})
+	runtimePlan, err := sessionruntime.NewAgentRuntimePlan(options)
 	if err != nil {
 		return nil, err
 	}
@@ -381,12 +330,11 @@ func (l *headlessPromptLauncher) runtimeLaunchRequest(plan launch.SessionPlan, p
 				var waitStartErr error
 				submit := func() error {
 					onActive := func() {
-						waitHandle, waitStartErr = engine.CaptureActiveRunResult(engineCtx)
-						observerHandle, observerErr := engine.CaptureActiveRunResult(submission.scope.observerCtx)
+						waitHandle, waitStartErr = engine.CaptureActiveRunResult()
 						prepared.activeRun <- activeRunCapture{
-							observerHandle: observerHandle,
+							observerHandle: waitHandle,
 							sessionName:    engine.SessionName(),
-							err:            errors.Join(waitStartErr, observerErr),
+							err:            waitStartErr,
 						}
 						if waitStartErr == nil && prepared.onActive != nil {
 							prepared.onActive()
@@ -401,7 +349,7 @@ func (l *headlessPromptLauncher) runtimeLaunchRequest(plan launch.SessionPlan, p
 				}
 				submitErr := submit()
 				if waitHandle != nil {
-					_, waitErr := waitHandle.Wait()
+					_, waitErr := waitHandle.Wait(engineCtx)
 					if waitErr != nil && submitErr == nil && !errors.Is(waitErr, runtime.ErrLiveRunNoFinalAnswer) {
 						submitErr = waitErr
 					}
@@ -442,18 +390,15 @@ func (r *headlessPromptRuntime) Complete(timeout time.Duration) (response *runpr
 			return nil, err
 		}
 	}
-	scope := newObservationScope(r.ctx)
-	defer scope.close()
-	scope.armTimeout(timeout)
-	response, err = r.submitUserMessage(scope)
-	return response, err
+	ctx, cancel := observationContext(r.ctx, timeout)
+	defer cancel()
+	return r.submitUserMessage(ctx)
 }
 
-func (r *headlessPromptRuntime) submitUserMessage(scope *observationScope) (*runpromptpb.Success, error) {
+func (r *headlessPromptRuntime) submitUserMessage(ctx context.Context) (*runpromptpb.Success, error) {
 	if r.plan == nil || r.plan.handle == nil {
 		return &runpromptpb.Success{}, errors.Join(serverapi.ErrRuntimeUnavailable, errors.New("headless runtime is unavailable"))
 	}
-	ctx := scope.ctx
 	response := runResponse(r.identity)
 	response.Warnings = append([]string(nil), r.warnings...)
 	response.SelectionWarnings = append([]runpromptpb.RunSelectionWarning(nil), r.selectionWarnings...)
@@ -467,7 +412,6 @@ func (r *headlessPromptRuntime) submitUserMessage(scope *observationScope) (*run
 	case r.plan.submission <- headlessPromptSubmission{
 		prompt: r.prompt,
 		steer:  r.plan.agentSteer,
-		scope:  scope,
 	}:
 	case <-r.plan.handle.Done():
 		active, hasActive, err = r.completedBeforeActivation(ctx)
@@ -492,14 +436,10 @@ func (r *headlessPromptRuntime) submitUserMessage(scope *observationScope) (*run
 	}
 	response.SessionName = active.sessionName
 	if active.err != nil {
-		scope.close()
-		if active.observerHandle != nil {
-			_, _ = active.observerHandle.Wait()
-		}
 		return response, active.err
 	}
-	observation := &runObservation{identity: r.identity, handle: active.observerHandle, scope: scope, observer: r.liveRunObserver, response: response}
-	response, err = observation.observe()
+	observation := &runObservation{identity: r.identity, handle: active.observerHandle, observer: r.liveRunObserver, response: response}
+	response, err = observation.observe(ctx)
 	if err == nil && response.GetQuestion() == nil {
 		err = r.plan.handle.Wait(ctx)
 	}

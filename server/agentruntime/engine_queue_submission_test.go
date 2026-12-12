@@ -297,7 +297,7 @@ func TestPostTurnQueueDoesNotHoldCompletedLiveRun(t *testing.T) {
 			pendingWorkTestWait(t, started, "held provider")
 			waitCtx, cancelWait := context.WithTimeout(t.Context(), runtimeTestSynchronizationTimeout)
 			defer cancelWait()
-			handle, err := engine.CaptureActiveRunResult(waitCtx)
+			handle, err := engine.CaptureActiveRunResult()
 			pendingWorkTestNoError(t, err)
 			var queued QueuedUserMessage
 			if test.autoStart {
@@ -309,7 +309,7 @@ func TestPostTurnQueueDoesNotHoldCompletedLiveRun(t *testing.T) {
 			releaseProvider()
 			pendingWorkTestNoError(t, <-done)
 			waitEngineLifecycleTasks(t, engine)
-			result, err := handle.Wait()
+			result, err := handle.Wait(waitCtx)
 			pendingWorkTestNoError(t, err)
 			if result.Status != RunStatusCompleted || result.ResultKind != LiveRunResultAssistantFinalAnswer ||
 				messageContent(result.AssistantMessage) != "original answer" {

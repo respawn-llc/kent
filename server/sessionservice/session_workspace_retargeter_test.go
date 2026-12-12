@@ -651,6 +651,18 @@ func TestSessionWorkspaceRetargeterSchedulesSelfRebindAtStepBoundary(t *testing.
 	}); err != nil {
 		t.Fatalf("inspect rebound runtime: %v", err)
 	}
+	if err := fixture.authority.RunSessionMaintenance(t.Context(), fixture.childID.String(), func(_ context.Context, _ *session.Store, active *sessionruntime.ActiveRuntimeMaintenance) error {
+		filesystem := active.PreviousFilesystemContext
+		managed := filesystem.ManagedWorktree
+		if filesystem.Access.ProjectID != targetProjectID || managed == nil ||
+			managed.IsForeignManagedWorktreePath(canonicalRetargetTestPath(t, targetWorktreeRoot)) ||
+			!managed.IsForeignManagedWorktreePath(filepath.Join(canonicalRetargetTestPath(t, fixture.managedBase), "sibling", "file.txt")) {
+			t.Errorf("rebound runtime must permit only the selected Worktree under the managed base: %+v", filesystem)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	reopened, err := session.OpenByID(
 		fixture.metadata.PersistenceRoot(),
 		fixture.childID.String(),
@@ -743,7 +755,7 @@ func TestSessionWorkspaceRetargeterPublishesFailureBeforeQueuedModelWorkResumes(
 			case <-time.After(3 * time.Second):
 				t.Fatal("self-rebind was not scheduled")
 			}
-			_, accepted, err := engine.QueueUserMessageForActiveRun(
+			_, _, accepted, err := engine.QueueUserMessageForActiveRun(
 				context.Background(), runtimeids.NewQueueItemID().String(), "continue after the failed move",
 				nil,
 			)
