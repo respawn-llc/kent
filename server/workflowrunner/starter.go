@@ -112,7 +112,8 @@ func (s *Starter) bindAgentStart(
 		if err := planned.materialize(ctx, s, input, &prepared, &assignment); err != nil {
 			return nil, err
 		}
-		if err := s.deliverAssignment(ctx, prepared, assignment, thinking, delivery); err != nil {
+		receipt, err := s.deliverAssignment(ctx, prepared, assignment, thinking, delivery)
+		if !receipt.Committed {
 			return nil, err
 		}
 		return func(ctx context.Context, mode workflowruntime.TaskPromptDelivery, onRetire func(), controller workflowruntime.Controller) (sessionruntime.ExecutionHandle, error) {
@@ -124,7 +125,7 @@ func (s *Starter) bindAgentStart(
 				resource = sessionruntime.ReplaceAgentResource{}
 			}
 			return s.startCurrentNodeAgent(ctx, input, prepared, resource, mode, onRetire, controller)
-		}, nil
+		}, err
 	}
 }
 
@@ -134,7 +135,7 @@ func (s *Starter) deliverAssignment(
 	assignment runtime.WorkflowAssignment,
 	thinkingMutation workflow.ThinkingMutation,
 	delivery workflowruntime.TaskPromptDelivery,
-) error {
+) (session.CommitReceipt, error) {
 	var steer runtime.WorkflowAssignmentSteer
 	admission, err := s.runtimeAuthority.WithDormantSessionStore(ctx, prepared.plan.Descriptor, func(operationCtx context.Context, store *session.Store) error {
 		var steerErr error
@@ -165,10 +166,9 @@ func (s *Starter) deliverAssignment(
 		})
 	}
 	if err != nil {
-		return err
+		return session.CommitReceipt{}, err
 	}
-	_, err = steer.Wait(ctx)
-	return err
+	return steer.Wait(ctx)
 }
 
 func (s *Starter) workflowAssignmentPersistenceContext(

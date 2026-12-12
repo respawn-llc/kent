@@ -360,24 +360,6 @@ func classifyCurrentNodeAdmission(receipt session.CommitReceipt, err error) erro
 	panic(fmt.Sprintf("Current Node admission commit certainty is indeterminate: %v", err))
 }
 
-func (c *CurrentNodeController) steerAndWaitStarts(
-	ctx context.Context,
-	starts []currentNodeQueuedStart,
-) ([]currentNodeQueuedStart, error) {
-	for _, start := range starts {
-		if start.nodeKind == workflow.NodeKindScript {
-			continue
-		}
-		if _, err := start.assignment(ctx); err != nil {
-			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptCleanupTimeout)
-			recoveryErr := c.recoverCurrentNodeStartFailures(cleanupCtx, starts, false, err)
-			cancel()
-			return nil, errors.Join(err, recoveryErr)
-		}
-	}
-	return starts, nil
-}
-
 func (c *CurrentNodeController) enqueueStarts(starts []currentNodeQueuedStart) {
 	if len(starts) == 0 || c == nil {
 		return
@@ -580,14 +562,6 @@ func (c *CurrentNodeController) finishAdmissionWorker(admission *currentNodeAdmi
 }
 
 func (c *CurrentNodeController) handleAdmissionFailure(start currentNodeQueuedStart, admitted bool, cause error) {
-	c.handleCurrentNodeStartFailures([]currentNodeQueuedStart{start}, admitted, cause)
-}
-
-func (c *CurrentNodeController) handleCurrentNodeStartFailures(
-	starts []currentNodeQueuedStart,
-	admitted bool,
-	cause error,
-) {
 	c.mu.Lock()
 	closed := c.closed || c.closing
 	c.mu.Unlock()
@@ -596,7 +570,7 @@ func (c *CurrentNodeController) handleCurrentNodeStartFailures(
 	}
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), interruptCleanupTimeout)
 	defer cancel()
-	err := c.recoverCurrentNodeStartFailures(cleanupCtx, starts, admitted, cause)
+	err := c.recoverCurrentNodeStartFailures(cleanupCtx, []currentNodeQueuedStart{start}, admitted, cause)
 	if err == nil {
 		return
 	}

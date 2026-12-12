@@ -550,19 +550,17 @@ func (c *CurrentNodeController) applyPendingApproval(
 	if err != nil {
 		return applied, err
 	}
-	starts, err = c.steerAndWaitStarts(ctx, starts)
-	if err != nil {
-		return applied, err
-	}
-	err = c.runTaskMutation(ctx, initial.Source.TaskID, func(context.Context) error {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		for _, start := range starts {
-			if err := c.queueExplicitStartLocked(start); err != nil {
-				return err
+	for _, start := range starts {
+		if start.nodeKind == workflow.NodeKindAgent {
+			if _, err := start.assignment(ctx); err != nil {
+				cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptCleanupTimeout)
+				defer cancel()
+				return applied, errors.Join(err, c.recoverCurrentNodeStartFailures(cleanupCtx, starts, false, err))
 			}
 		}
-		return nil
+	}
+	err = c.runTaskMutation(ctx, initial.Source.TaskID, func(context.Context) error {
+		return c.queuePreparedStarts(starts)
 	})
 	return applied, err
 }

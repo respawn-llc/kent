@@ -334,33 +334,34 @@ func (f *controllerQueueFixture) automatic(controller *CurrentNodeController, re
 		if seen[reference.TaskID] {
 			continue
 		}
-		source, err := f.seed(context.Background(), controller, reference.TaskID, false)
-		if err != nil {
+		if err := f.completeAutomatic(controller, reference.TaskID); err != nil {
 			f.t.Fatal(err)
 		}
 		seen[reference.TaskID] = true
-		completed := make(chan error, 1)
-		handle := startLiveTestWorkflowScript(f.t, controller, controller.authority, source, sessionruntime.DetachedScriptExecutionRequest{
-			Command: sessionruntime.ScriptCommand{Path: "/bin/sh", Args: []string{"-c", "true"}},
-			Finalize: func(ctx context.Context, scope sessionruntime.ExecutionScope, _ sessionruntime.ScriptResult, runErr error) error {
-				if runErr == nil {
-					result, err := controller.CompleteScriptCurrentNode(ctx, workflowruntime.ScriptCompletionRequest{ScopeID: scope.ID(), TransitionID: "split"})
-					runErr = err
-					if err == nil {
-						runErr = result.Continuation.Continue(ctx, nil)
-					}
-				}
-				completed <- runErr
-				return runErr
-			},
-		})
-		if err := <-completed; err != nil {
-			f.t.Fatal(err)
-		}
-		if err := handle.Wait(context.Background()); err != nil {
-			f.t.Fatal(err)
-		}
 	}
+}
+
+func (f *controllerQueueFixture) completeAutomatic(controller *CurrentNodeController, taskID workflow.TaskID) error {
+	source, err := f.seed(context.Background(), controller, taskID, false)
+	if err != nil {
+		return err
+	}
+	completed := make(chan error, 1)
+	handle := startLiveTestWorkflowScript(f.t, controller, controller.authority, source, sessionruntime.DetachedScriptExecutionRequest{
+		Command: sessionruntime.ScriptCommand{Path: "/bin/sh", Args: []string{"-c", "true"}},
+		Finalize: func(ctx context.Context, scope sessionruntime.ExecutionScope, _ sessionruntime.ScriptResult, runErr error) error {
+			if runErr == nil {
+				result, err := controller.CompleteScriptCurrentNode(ctx, workflowruntime.ScriptCompletionRequest{ScopeID: scope.ID(), TransitionID: "split"})
+				runErr = err
+				if err == nil {
+					runErr = result.Continuation.Continue(ctx, nil)
+				}
+			}
+			completed <- runErr
+			return runErr
+		},
+	})
+	return errors.Join(<-completed, handle.Wait(context.Background()))
 }
 
 func (f controllerTaskFixture) branchPlan(t *testing.T) workflowstore.ManualMovePlan {

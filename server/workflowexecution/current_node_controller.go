@@ -35,17 +35,18 @@ func (p *CurrentNodePreparation) Assignment(ctx context.Context) (AgentStart, er
 		return nil, errors.New("Agent startup preparation is absent")
 	}
 	launch, err := p.assignment(ctx)
-	if err != nil {
+	if launch == nil {
+		if err == nil {
+			err = errors.New("Agent assignment returned no launch")
+		}
 		return nil, err
 	}
-	if launch == nil {
-		return nil, errors.New("Agent assignment returned no launch")
-	}
 	p.assignment = func(context.Context) (AgentStart, error) { return launch, nil }
-	return launch, nil
+	return launch, err
 }
 
-// CurrentNodeAssignment commits the assignment and binds startup to its Session.
+// A non-nil launch represents a committed assignment, including a commit
+// accompanied by a diagnostic.
 type CurrentNodeAssignment func(context.Context) (AgentStart, error)
 
 // AgentStart runs after durable admission, using the delivery mode at dequeue.
@@ -401,6 +402,7 @@ func (p *currentNodeCompletionContinuation) Continue(
 ) error {
 	c := p.controller
 	starts := p.starts
+	ctx = context.WithoutCancel(ctx)
 	if preparationErr != nil {
 		return errors.Join(preparationErr, c.recoverCurrentNodeStartFailures(ctx, starts, false, preparationErr))
 	}
@@ -408,12 +410,31 @@ func (p *currentNodeCompletionContinuation) Continue(
 		c.wakeAdmissionWorker()
 		return nil
 	}
-	starts, err := c.steerAndWaitStarts(ctx, starts)
-	if err != nil {
-		return err
+	type assignmentFailure struct {
+		start currentNodeQueuedStart
+		cause error
 	}
-	c.enqueueStarts(starts)
-	return nil
+	var diagnostics []error
+	var failed []assignmentFailure
+	ready := make([]currentNodeQueuedStart, 0, len(starts))
+	for _, start := range starts {
+		if start.nodeKind == workflow.NodeKindAgent {
+			launch, err := start.assignment(ctx)
+			if err != nil {
+				diagnostics = append(diagnostics, err)
+			}
+			if launch == nil {
+				failed = append(failed, assignmentFailure{start, err})
+				continue
+			}
+		}
+		ready = append(ready, start)
+	}
+	c.enqueueStarts(ready)
+	for _, failure := range failed {
+		c.handleAdmissionFailure(failure.start, false, failure.cause)
+	}
+	return errors.Join(diagnostics...)
 }
 
 func (c *CurrentNodeController) releaseAgentCapacity(lease *currentNodeAgentCapacityLease) {
