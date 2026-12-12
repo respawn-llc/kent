@@ -555,7 +555,8 @@ func (c *CurrentNodeController) applyPendingApproval(
 			if _, err := start.assignment(ctx); err != nil {
 				cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptCleanupTimeout)
 				defer cancel()
-				return applied, errors.Join(err, c.recoverCurrentNodeStartFailures(cleanupCtx, starts, false, err))
+				diagnostic, recoveryErr := c.recoverCurrentNodeStartFailures(cleanupCtx, starts, false, err)
+				return applied, errors.Join(err, recoveryErr, diagnostic)
 			}
 		}
 	}

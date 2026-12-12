@@ -2,9 +2,9 @@ package workflowexecution
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 
 	"core/server/sessionruntime"
@@ -290,9 +290,7 @@ func (c *CurrentNodeController) admitAgent(
 		return classifyCurrentNodeAdmission(receipt, err)
 	})
 	if err != nil {
-		c.mu.Lock()
-		c.releaseAgentCapacityLocked(start.agentCapacityLease)
-		c.mu.Unlock()
+		c.releaseAgentCapacity(start.agentCapacityLease)
 		return nil, currentNodeAdmissionError{cause: err, admitted: admitted}
 	}
 	handle, err := launch(
@@ -302,15 +300,11 @@ func (c *CurrentNodeController) admitAgent(
 		c,
 	)
 	if err != nil {
-		c.mu.Lock()
-		c.releaseAgentCapacityLocked(start.agentCapacityLease)
-		c.mu.Unlock()
+		c.releaseAgentCapacity(start.agentCapacityLease)
 		return nil, currentNodeAdmissionError{cause: err, admitted: true}
 	}
 	if handle == nil {
-		c.mu.Lock()
-		c.releaseAgentCapacityLocked(start.agentCapacityLease)
-		c.mu.Unlock()
+		c.releaseAgentCapacity(start.agentCapacityLease)
 		return nil, currentNodeAdmissionError{
 			cause:    errors.New("Agent start returned no execution"),
 			admitted: true,
@@ -360,22 +354,15 @@ func classifyCurrentNodeAdmission(receipt session.CommitReceipt, err error) erro
 	panic(fmt.Sprintf("Current Node admission commit certainty is indeterminate: %v", err))
 }
 
-func (c *CurrentNodeController) enqueueStarts(starts []currentNodeQueuedStart) {
-	if len(starts) == 0 || c == nil {
-		return
-	}
+func (c *CurrentNodeController) enqueueAutomaticStart(start currentNodeQueuedStart) {
 	c.mu.Lock()
-	if c.closed {
-		c.mu.Unlock()
+	defer c.mu.Unlock()
+	if c.closed || c.closing {
 		return
 	}
-	for _, start := range starts {
-		if err := c.queueStartLocked(start); err != nil {
-			c.workerErr = errors.Join(c.workerErr, err)
-		}
+	if err := c.queueStartLocked(start); err != nil {
+		c.workerErr = errors.Join(c.workerErr, err)
 	}
-	c.mu.Unlock()
-	c.wakeAdmissionWorker()
 }
 
 func (c *CurrentNodeController) queueExplicitStartLocked(start currentNodeQueuedStart) error {
@@ -457,14 +444,17 @@ func (c *CurrentNodeController) runAdmission(admission *currentNodeAdmission) {
 		if !errors.As(err, &failure) {
 			failure = currentNodeAdmissionError{cause: err}
 		}
-		c.handleAdmissionFailure(start, failure.admitted, failure.cause)
+		if diagnostic := c.handleAdmissionFailure(start, failure.admitted, failure.cause); diagnostic != nil {
+			slog.ErrorContext(c.workerContext, "publish committed Workflow Current Node interruption", "error", diagnostic)
+			err = errors.Join(err, diagnostic)
+		}
 	}
 }
 
 func (c *CurrentNodeController) takeAdmission() *currentNodeAdmission {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed {
+	if c.closed || c.closing {
 		return nil
 	}
 	var admission *currentNodeAdmission
@@ -561,26 +551,27 @@ func (c *CurrentNodeController) finishAdmissionWorker(admission *currentNodeAdmi
 	}
 }
 
-func (c *CurrentNodeController) handleAdmissionFailure(start currentNodeQueuedStart, admitted bool, cause error) {
+func (c *CurrentNodeController) handleAdmissionFailure(start currentNodeQueuedStart, admitted bool, cause error) error {
 	c.mu.Lock()
 	closed := c.closed || c.closing
 	c.mu.Unlock()
 	if closed {
-		return
+		return nil
 	}
 	cleanupCtx, cancel := context.WithTimeout(context.Background(), interruptCleanupTimeout)
 	defer cancel()
-	err := c.recoverCurrentNodeStartFailures(cleanupCtx, []currentNodeQueuedStart{start}, admitted, cause)
+	diagnostic, err := c.recoverCurrentNodeStartFailures(cleanupCtx, []currentNodeQueuedStart{start}, admitted, cause)
 	if err == nil {
-		return
+		return diagnostic
 	}
 	c.mu.Lock()
 	if c.closed || c.closing {
 		c.mu.Unlock()
-		return
+		return diagnostic
 	}
 	c.workerErr = errors.Join(c.workerErr, cause, err)
 	c.mu.Unlock()
+	return diagnostic
 }
 
 func (c *CurrentNodeController) recoverCurrentNodeStartFailures(
@@ -588,14 +579,18 @@ func (c *CurrentNodeController) recoverCurrentNodeStartFailures(
 	starts []currentNodeQueuedStart,
 	admitted bool,
 	cause error,
-) error {
+) (diagnostic error, persistenceErr error) {
 	taskIDs := make([]workflow.TaskID, 0, len(starts))
 	for _, start := range starts {
 		taskIDs = append(taskIDs, start.reference.TaskID)
 	}
-	return c.runTaskMutations(ctx, taskIDs, func(ctx context.Context) error {
-		return c.interruptCurrentNodeStartFailures(ctx, starts, admitted, cause)
+	var interrupted []workflow.CurrentNodeReference
+	persistenceErr = c.runTaskMutations(ctx, taskIDs, func(ctx context.Context) error {
+		var err error
+		interrupted, err = c.interruptCurrentNodeStartFailures(ctx, starts, admitted, cause)
+		return err
 	})
+	return c.publishCurrentNodeInterruptions(ctx, interrupted, reasonCurrentNodeRuntimeStartFailed), persistenceErr
 }
 
 func (c *CurrentNodeController) interruptCurrentNodeStartFailures(
@@ -603,7 +598,7 @@ func (c *CurrentNodeController) interruptCurrentNodeStartFailures(
 	starts []currentNodeQueuedStart,
 	admitted bool,
 	cause error,
-) error {
+) ([]workflow.CurrentNodeReference, error) {
 	interrupt := c.store.InterruptCurrentNode
 	if admitted {
 		interrupt = c.store.InterruptAdmittedCurrentNode
@@ -616,43 +611,24 @@ func (c *CurrentNodeController) interruptCurrentNodeStartFailures(
 	if errors.As(cause, &preparationErr) {
 		detail = preparationErr.InterruptionDetail()
 	}
-	seen := make(map[workflow.CurrentNodeReferenceKey]struct{}, len(starts))
-	var interruptErrs []error
-	for _, start := range starts {
-		key, err := start.reference.Key()
-		if err != nil {
-			return err
-		}
-		if _, duplicate := seen[key]; duplicate {
-			continue
-		}
-		seen[key] = struct{}{}
-		err = interrupt(ctx, start.reference, reasonCurrentNodeRuntimeStartFailed, detail)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
-		if err != nil {
-			if start.policy.isAutomatic() {
-				operation := "ready_start"
-				expectedScheduling := workflow.CurrentNodeSchedulingReady
-				if admitted {
-					operation = "admitted_start"
-					expectedScheduling = workflow.CurrentNodeSchedulingAdmitted
-				}
-				panicCurrentNodeAutomaticInterruptionPersistence(
-					operation,
-					start,
-					expectedScheduling,
-					cause,
-					err,
-				)
+	return interruptCurrentNodes(ctx, starts,
+		func(start currentNodeQueuedStart) workflow.CurrentNodeReference { return start.reference },
+		func(ctx context.Context, reference workflow.CurrentNodeReference) error {
+			return interrupt(ctx, reference, reasonCurrentNodeRuntimeStartFailed, detail)
+		},
+		func(start currentNodeQueuedStart, err error) {
+			if !start.policy.isAutomatic() {
+				return
 			}
-			interruptErrs = append(interruptErrs, err)
-			continue
-		}
-		c.publishPendingInterruptedCurrentNode(ctx, start.reference, reasonCurrentNodeRuntimeStartFailed)
-	}
-	return errors.Join(interruptErrs...)
+			operation := "ready_start"
+			expectedScheduling := workflow.CurrentNodeSchedulingReady
+			if admitted {
+				operation = "admitted_start"
+				expectedScheduling = workflow.CurrentNodeSchedulingAdmitted
+			}
+			panicCurrentNodeAutomaticInterruptionPersistence(operation, start, expectedScheduling, cause, err)
+		},
+	)
 }
 
 func panicCurrentNodeAutomaticInterruptionPersistence(

@@ -49,10 +49,9 @@ type PromptAnswerResult struct {
 }
 
 type preparedPromptAnswer struct {
-	command       PromptAnswerCommand
+	index         int
 	entry         *executionPromptEntry
-	resolution    tools.AskQuestionResolution
-	submitErr     error
+	delivery      executionPromptResult
 	stepID        runtimeids.StepID
 	questionBatch *validatedQuestionBatchDescriptor
 }
@@ -115,28 +114,27 @@ func (s *executionPromptStore) resolvePromptBatch(
 		return nil, err
 	}
 	results := skippedPromptAnswerResults(commands)
-	resultIndexes := make(map[runtimeids.ToolCallID]int, len(results))
-	for index, result := range results {
-		resultIndexes[result.ToolCallID] = index
-	}
-
 	prepared := make([]preparedPromptAnswer, 0, len(commands))
 	s.mu.RLock()
-	for _, command := range commands {
+	for index, command := range commands {
 		entry := s.pending[string(command.ToolCallID)]
 		if entry == nil || entry.snapshot.Request.StepID != stepID.String() {
 			continue
 		}
-		resolution, submitErr, questionBatch, err := promptResolutionForCommand(entry, command)
+		delivery, err := promptResolutionForCommand(entry.snapshot.Request, command)
+		if err != nil {
+			s.mu.RUnlock()
+			return nil, err
+		}
+		questionBatch, err := validateQuestionBatchMetadata(entry.snapshot.Request)
 		if err != nil {
 			s.mu.RUnlock()
 			return nil, err
 		}
 		prepared = append(prepared, preparedPromptAnswer{
-			command:       command,
+			index:         index,
 			entry:         entry,
-			resolution:    resolution,
-			submitErr:     submitErr,
+			delivery:      delivery,
 			stepID:        stepID,
 			questionBatch: questionBatch,
 		})
@@ -160,7 +158,7 @@ func (s *executionPromptStore) resolvePromptBatch(
 			resolved, err = s.resolvePreparedPromptAnswer(ctx, answer)
 		}
 		if resolved {
-			results[resultIndexes[answer.command.ToolCallID]].Outcome = PromptAnswerOutcomeResolved
+			results[answer.index].Outcome = PromptAnswerOutcomeResolved
 		}
 		if err != nil {
 			return nil, err
@@ -176,18 +174,24 @@ func (s *executionPromptStore) resolvePreparedPromptAnswer(ctx context.Context, 
 		}
 		return s.resolveApproval(ctx, answer, nil)
 	}
+	entry := answer.entry
+	id := entry.snapshot.Request.ToolCallID
 	s.mu.Lock()
-	if s.pending[string(answer.command.ToolCallID)] != answer.entry {
-		s.mu.Unlock()
-		return false, nil
+	removed := s.removePromptEntryLocked(string(id), entry)
+	if removed {
+		s.resolvePromptFollowUpLocked(answer.stepID, id, answer.questionBatch)
 	}
-	s.resolvePromptFollowUpLocked(answer.stepID, answer.command.ToolCallID, answer.questionBatch)
-	removed := s.removePromptEntryLocked(string(answer.command.ToolCallID), answer.entry)
 	s.mu.Unlock()
 	if !removed {
 		return false, nil
 	}
-	return true, s.deliverPromptResolution(answer.entry, answer.resolution, answer.submitErr)
+	<-entry.publicationDone
+	if entry.pendingErr != nil {
+		return false, entry.pendingErr
+	}
+	err := s.publishResolved(entry.snapshot)
+	entry.response <- answer.delivery
+	return true, err
 }
 
 func (a *Authority) resolveExactApproval(
@@ -204,13 +208,13 @@ func (a *Authority) resolveExactApproval(
 		return false, nil
 	}
 	return execution.prompts.resolveApproval(ctx, answer, func() error {
-		approval, ok := answer.resolution.(tools.AskQuestionApproval)
+		approval, ok := answer.delivery.resolution.(tools.AskQuestionApproval)
 		if !ok || approval.Decision == tools.AskQuestionApprovalDecisionDeny || approval.Commentary == nil {
 			return nil
 		}
 		identity := tools.ExecutionIdentity{
 			StepID:     answer.entry.snapshot.Request.StepID,
-			ToolCallID: answer.command.ToolCallID,
+			ToolCallID: answer.entry.snapshot.Request.ToolCallID,
 		}
 		return execution.resource.withEngine(
 			context.Background(),
@@ -229,29 +233,10 @@ func (s *executionPromptStore) removePromptEntryLocked(requestID string, expecte
 	return true
 }
 
-func (s *executionPromptStore) deliverPromptResolution(
-	entry *executionPromptEntry,
-	resolution tools.AskQuestionResolution,
-	submitErr error,
-) error {
-	<-entry.publicationDone
-	publicationErr := s.publishResolved(entry.snapshot)
-	result := resolvedExecutionPromptResult(resolution)
-	if submitErr != nil {
-		result = declinedExecutionPromptResult(submitErr)
-	}
-	entry.response <- result
-	return publicationErr
-}
-
 func promptResolutionForCommand(
-	entry *executionPromptEntry,
+	request tools.AskQuestionRequest,
 	command PromptAnswerCommand,
-) (tools.AskQuestionResolution, error, *validatedQuestionBatchDescriptor, error) {
-	if entry == nil {
-		return nil, nil, nil, errors.New("pending prompt entry is required")
-	}
-	var submitErr error
+) (executionPromptResult, error) {
 	var resolution tools.AskQuestionResolution
 	switch answer := command.Payload.(type) {
 	case PromptQuestionAnswerCommand:
@@ -259,35 +244,11 @@ func promptResolutionForCommand(
 	case PromptApprovalAnswerCommand:
 		resolution = answer.Answer
 	case PromptDeclinedCommand:
-		submitErr = context.Canceled
+		return declinedExecutionPromptResult(context.Canceled), nil
 	default:
-		return nil, nil, nil, errors.New("prompt answer command payload is invalid")
+		return executionPromptResult{}, errors.New("prompt answer command payload is invalid")
 	}
-	if err := validatePromptResolution(entry, resolution, submitErr); err != nil {
-		return nil, nil, nil, err
-	}
-	questionBatch, err := validateQuestionBatchMetadata(entry.snapshot.Request)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	if submitErr != nil {
-		return nil, submitErr, questionBatch, nil
-	}
-	return resolution, nil, questionBatch, nil
-}
-
-func validatePromptResolution(
-	entry *executionPromptEntry,
-	resolution tools.AskQuestionResolution,
-	submitErr error,
-) error {
-	if entry == nil {
-		return errors.New("pending prompt entry is required")
-	}
-	if submitErr != nil {
-		return nil
-	}
-	return tools.ValidateAskQuestionResolution(entry.snapshot.Request, resolution)
+	return resolvedExecutionPromptResult(resolution), tools.ValidateAskQuestionResolution(request, resolution)
 }
 
 func skippedPromptAnswerResults(commands []PromptAnswerCommand) []PromptAnswerResult {

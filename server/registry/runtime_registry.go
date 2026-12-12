@@ -739,8 +739,11 @@ func (r *RuntimeRegistry) PromptPendingScope(scope sessionruntime.ExecutionScope
 			serverapi.ErrStreamUnavailable,
 		)
 	}
+	if wakeErr != nil {
+		return errors.Join(wakeErr, r.PromptResolvedScope(scope, string(req.ToolCallID)))
+	}
 	r.publishPromptActivity(entry)
-	return wakeErr
+	return nil
 }
 
 func (r *RuntimeRegistry) PromptResolvedScope(scope sessionruntime.ExecutionScope, requestID string) error {

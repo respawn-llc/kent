@@ -195,7 +195,7 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 	})
 	projectService.WithRuntimeAuthority(runtimeAuthority)
 	promptControlService := promptcontrol.NewPromptControlService(
-		authorityPromptResponder{authority: runtimeAuthority},
+		runtimeAuthority,
 		metadataStore,
 		metadataStore,
 	)
@@ -549,28 +549,6 @@ func (d taskWorktreeDeleter) DeleteTaskWorktree(ctx context.Context, taskID stri
 	}
 	result, err := d.service.DeleteTaskWorktree(ctx, worktree.DeleteTaskWorktreeRequest{TaskID: taskID})
 	return result.BranchCleanup, err
-}
-
-type authorityPromptResponder struct {
-	authority *sessionruntime.Authority
-}
-
-func (r authorityPromptResponder) ResolvePromptBatch(
-	ctx context.Context,
-	sessionID runtimeids.SessionID,
-	stepID runtimeids.StepID,
-	commands []sessionruntime.PromptAnswerCommand,
-) ([]sessionruntime.PromptAnswerResult, error) {
-	return r.authority.ResolvePromptBatch(ctx, sessionID, stepID, commands)
-}
-
-func (r authorityPromptResponder) SubscribePromptFollowUp(
-	ctx context.Context,
-	sessionID runtimeids.SessionID,
-	stepID runtimeids.StepID,
-	toolCallID runtimeids.ToolCallID,
-) (serverapi.PromptFollowUpSubscription, error) {
-	return r.authority.SubscribePromptFollowUp(ctx, sessionID, stepID, toolCallID)
 }
 
 type workflowViewPendingPromptSource struct {

@@ -34,11 +34,18 @@ func (c *CurrentNodeController) cleanupInterrupt(ctx context.Context, state curr
 	for _, handle := range state.stopHandles {
 		handle.RequestStop()
 	}
-	persistenceErr := c.runTaskMutation(cleanupCtx, state.taskID, func(ctx context.Context) error {
-		detail := workflow.NewCurrentNodeInterruptionDetail(string(workflow.CurrentNodeInterruptionReasonUserInterrupt), nil)
-		_, err := interruptCurrentNodeReferences(ctx, c.store.InterruptCurrentNode, state.references, workflow.CurrentNodeInterruptionReasonUserInterrupt, detail)
-		return err
+	reason := workflow.CurrentNodeInterruptionReasonUserInterrupt
+	interrupted, persistenceErr := runCurrentNodeTaskMutation(cleanupCtx, c, state.taskID, func(ctx context.Context) ([]workflow.CurrentNodeReference, error) {
+		detail := workflow.NewCurrentNodeInterruptionDetail(string(reason), nil)
+		return interruptCurrentNodes(ctx, state.references,
+			func(reference workflow.CurrentNodeReference) workflow.CurrentNodeReference { return reference },
+			func(ctx context.Context, reference workflow.CurrentNodeReference) error {
+				return c.store.InterruptCurrentNode(ctx, reference, reason, detail)
+			},
+			nil,
+		)
 	})
+	diagnostic := c.publishCurrentNodeInterruptions(cleanupCtx, interrupted, reason)
 	var waitErrs []error
 	for _, handle := range state.waitHandles {
 		waitErr := handle.Wait(cleanupCtx)
@@ -72,7 +79,7 @@ func (c *CurrentNodeController) cleanupInterrupt(ctx context.Context, state curr
 		}
 		return nil
 	})
-	return errors.Join(persistenceErr, errors.Join(waitErrs...), verifyErr)
+	return errors.Join(persistenceErr, diagnostic, errors.Join(waitErrs...), verifyErr)
 }
 
 // Interrupt stops the exact live workflow scope selected by the caller. A
@@ -295,17 +302,18 @@ func (c *CurrentNodeController) drainQueuedAdmissionsLocked(
 	return drained
 }
 
-func interruptCurrentNodeReferences(
+func interruptCurrentNodes[T any](
 	ctx context.Context,
-	interrupt func(context.Context, workflow.CurrentNodeReference, workflow.CurrentNodeInterruptionReason, workflow.CurrentNodeInterruptionDetail) error,
-	references []workflow.CurrentNodeReference,
-	reason workflow.CurrentNodeInterruptionReason,
-	detail workflow.CurrentNodeInterruptionDetail,
+	targets []T,
+	referenceOf func(T) workflow.CurrentNodeReference,
+	interrupt func(context.Context, workflow.CurrentNodeReference) error,
+	onWriteFailure func(T, error),
 ) ([]workflow.CurrentNodeReference, error) {
-	seen := make(map[workflow.CurrentNodeReferenceKey]struct{}, len(references))
-	interrupted := make([]workflow.CurrentNodeReference, 0, len(references))
+	seen := make(map[workflow.CurrentNodeReferenceKey]struct{}, len(targets))
+	interrupted := make([]workflow.CurrentNodeReference, 0, len(targets))
 	var interruptErrs []error
-	for _, reference := range references {
+	for _, target := range targets {
+		reference := referenceOf(target)
 		key, err := reference.Key()
 		if err != nil {
 			return interrupted, err
@@ -314,11 +322,14 @@ func interruptCurrentNodeReferences(
 			continue
 		}
 		seen[key] = struct{}{}
-		err = interrupt(ctx, reference, reason, detail)
+		err = interrupt(ctx, reference)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
 		if err != nil {
+			if onWriteFailure != nil {
+				onWriteFailure(target, err)
+			}
 			interruptErrs = append(interruptErrs, err)
 			continue
 		}
