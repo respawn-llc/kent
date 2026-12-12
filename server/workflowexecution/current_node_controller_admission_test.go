@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,7 +15,123 @@ import (
 	"core/server/sessionstore"
 	"core/server/workflow"
 	"core/server/workflowruntime"
+	"core/server/workflowstore"
+	"core/shared/runtimeids"
 )
+
+func TestCurrentNodeControllerStartsAutomaticSelfLoopBeforePriorWorkerReturns(t *testing.T) {
+	queue := newControllerQueueFixture(t, 1)
+	task := queue.tasks[0]
+	reference := task.reference(t, 0)
+	ctx := context.Background()
+	definition, record, err := task.store.GetDefinition(ctx, task.task.WorkflowID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := workflowstore.NewWorkflowGraphSaveRequest(definition, record.Version)
+	groupID := workflow.TransitionGroupID(runtimeids.NewGraphEntityID())
+	request.TransitionGroups = append(request.TransitionGroups, workflowstore.TransitionGroupRecord{
+		ID: groupID, WorkflowID: record.ID, SourceNodeID: reference.NodeID, TransitionID: "repeat", DisplayName: "Repeat",
+	})
+	request.Edges = append(request.Edges, workflowstore.EdgeRecord{
+		ID: workflow.EdgeID(runtimeids.NewGraphEntityID()), WorkflowID: record.ID, TransitionGroupID: groupID,
+		Key: "repeat", TargetNodeID: reference.NodeID, AssigneeSelection: workflow.AssigneeSelectionConfigured,
+		ThinkingSelection: workflow.ThinkingSelectionConfigured, ContextMode: workflow.ContextModeNewSession,
+		PromptTemplate: "Repeat the work.",
+	})
+	saved, err := task.store.SaveWorkflowGraph(ctx, request)
+	if err != nil || !saved.Saved {
+		t.Fatalf("save self-loop: %v, %v", saved.ValidationResults[workflow.ValidationContextDraft].Errors, err)
+	}
+	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{})
+	runner := &selfLoopScriptRunner{
+		recordingScriptRunner: recordingScriptRunner{authority: authority},
+		firstCompleted:        make(chan error, 1),
+		secondLaunched:        make(chan struct{}),
+		releaseFirstLaunch:    make(chan struct{}),
+	}
+	controller := newCurrentNodeControllerForTest(t, queue.store(), runner, authority, 1)
+	t.Cleanup(func() {
+		close(runner.releaseFirstLaunch)
+		if err := controller.Close(); err != nil {
+			t.Errorf("close controller: %v", err)
+		}
+		if err := authority.Close(ctx); err != nil {
+			t.Errorf("close authority: %v", err)
+		}
+	})
+
+	queue.automaticIntents(controller, []CurrentNodeAutomaticIntent{{CurrentNode: reference, NodeKind: workflow.NodeKindScript}})
+	select {
+	case err := <-runner.firstCompleted:
+		if err != nil {
+			t.Fatalf("complete self-loop: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("first Script did not complete")
+	}
+	select {
+	case <-runner.secondLaunched:
+	case <-time.After(3 * time.Second):
+		t.Fatal("committed self-loop did not launch a fresh Script")
+	}
+}
+
+type selfLoopScriptRunner struct {
+	recordingScriptRunner
+	starts             atomic.Int32
+	firstCompleted     chan error
+	secondLaunched     chan struct{}
+	releaseFirstLaunch chan struct{}
+}
+
+func (*selfLoopScriptRunner) UsesScriptPublication(workflow.CurrentNodeReference) bool { return true }
+
+func (r *selfLoopScriptRunner) PrepareScriptPublication(
+	ctx context.Context, reference workflow.CurrentNodeReference, controller workflowruntime.Controller,
+) (CurrentNodeScriptPublication, error) {
+	request := sessionruntime.DetachedScriptExecutionRequest{
+		Workflow: sessionruntime.WorkflowExecutionRef{
+			ProjectID: "project-test", WorkflowID: currentNodeControllerTestWorkflowID, CurrentNode: reference,
+		},
+		Command: sessionruntime.ScriptCommand{Path: "/usr/bin/true"},
+	}
+	var afterLaunch func()
+	if r.starts.Add(1) == 1 {
+		afterLaunch = func() { <-r.releaseFirstLaunch }
+		request.Finalize = func(ctx context.Context, scope sessionruntime.ExecutionScope, _ sessionruntime.ScriptResult, err error) error {
+			if err == nil {
+				var result workflowruntime.CompletionResult
+				result, err = controller.CompleteScriptCurrentNode(ctx, workflowruntime.ScriptCompletionRequest{ScopeID: scope.ID(), TransitionID: "repeat"})
+				if err == nil {
+					err = result.Continuation.Continue(ctx, nil)
+				}
+			}
+			r.firstCompleted <- err
+			return err
+		}
+	} else {
+		afterLaunch = func() { close(r.secondLaunched) }
+	}
+	detached, err := r.authority.PrepareDetachedScriptExecution(ctx, request)
+	if err != nil {
+		return nil, err
+	}
+	return selfLoopScriptPublication{DetachedScriptExecution: detached, afterLaunch: afterLaunch}, nil
+}
+
+type selfLoopScriptPublication struct {
+	*sessionruntime.DetachedScriptExecution
+	afterLaunch func()
+}
+
+func (p selfLoopScriptPublication) Publish(ctx context.Context, admit func() error) (sessionruntime.ExecutionHandle, func(), error) {
+	handle, launch, err := p.DetachedScriptExecution.Publish(ctx, admit)
+	if err != nil {
+		return nil, nil, err
+	}
+	return handle, func() { launch(); p.afterLaunch() }, nil
+}
 
 func TestCurrentNodeControllerAdmitsScriptBeforeDetachedPublication(t *testing.T) {
 	shellPath, err := exec.LookPath("sh")
@@ -512,6 +629,14 @@ func TestCurrentNodeControllerReservesAutomaticCapacityBeforeLaunchingAdmission(
 	case <-time.After(3 * time.Second):
 		t.Fatal("first automatic admission did not begin")
 	}
+	for _, reference := range []workflow.CurrentNodeReference{first, second} {
+		if err := controller.EnsureTaskQuiescent(reference.TaskID); !errors.Is(err, ErrTaskExecutionNotQuiescent) {
+			t.Fatalf("Task %s quiescence = %v, want busy during automatic admission", reference.TaskID, err)
+		}
+		if err := controller.Interrupt(context.Background(), InterruptSelector{TaskID: reference.TaskID}); !errors.Is(err, ErrNoInterruptibleExecution) {
+			t.Fatalf("Task %s Interrupt = %v, want no live execution during automatic admission", reference.TaskID, err)
+		}
+	}
 	select {
 	case entered := <-runner.entered:
 		t.Fatalf("automatic admission %v began without available capacity", entered)
@@ -766,81 +891,5 @@ func TestCurrentNodeControllerCloseBroadcastsScriptStopsBeforeJoining(t *testing
 	}
 	if elapsed := time.Since(closeStarted); elapsed >= 2*grace {
 		t.Fatalf("controller Close took %s for %d Script grace windows, want overlapping shutdown", elapsed, scriptCount)
-	}
-}
-
-func TestCurrentNodeControllerReservationBlocksTaskQuiescence(t *testing.T) {
-	reference := currentNodeReferenceForControllerTest(t, "task-reservation-quiescence", "node-agent")
-	store := &currentNodeControllerStore{}
-	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{})
-	controller := newCurrentNodeControllerForTest(t, store, &countingCurrentNodeRunner{}, authority, 1)
-	t.Cleanup(func() {
-		if err := controller.Close(); err != nil {
-			t.Errorf("close controller: %v", err)
-		}
-		if err := authority.Close(context.Background()); err != nil {
-			t.Errorf("close authority: %v", err)
-		}
-	})
-
-	key, err := reference.Key()
-	if err != nil {
-		t.Fatalf("reference key: %v", err)
-	}
-	controller.mu.Lock()
-	controller.automaticReservations[key] = currentNodeQueuedStart{reference: reference, policy: currentNodeAdmissionAutomaticAgent}
-	controller.mu.Unlock()
-
-	if err := controller.EnsureTaskQuiescent(reference.TaskID); !errors.Is(err, ErrTaskExecutionNotQuiescent) {
-		t.Fatalf("EnsureTaskQuiescent error = %v, want %v", err, ErrTaskExecutionNotQuiescent)
-	}
-}
-
-func TestCurrentNodeControllerTaskQuiescenceRejectsEveryControllerOwnedWorkState(t *testing.T) {
-	reference := currentNodeReferenceForControllerTest(t, "task-quiescence-states", "node-agent")
-	tests := []struct {
-		name  string
-		apply func(*CurrentNodeController)
-	}{
-		{
-			name: "automatic queue",
-			apply: func(controller *CurrentNodeController) {
-				controller.automaticQueue.append(currentNodeQueuedStart{
-					reference: reference,
-					policy:    currentNodeAdmissionAutomaticAgent,
-				})
-			},
-		},
-		{
-			name: "automatic reservation",
-			apply: func(controller *CurrentNodeController) {
-				key, err := reference.Key()
-				if err != nil {
-					t.Fatalf("reference key: %v", err)
-				}
-				controller.automaticReservations[key] = currentNodeQueuedStart{reference: reference, policy: currentNodeAdmissionAutomaticAgent}
-			},
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			store := &currentNodeControllerStore{}
-			authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{})
-			controller := newCurrentNodeControllerForTest(t, store, &countingCurrentNodeRunner{}, authority, 1)
-			t.Cleanup(func() {
-				if err := controller.Close(); err != nil {
-					t.Errorf("close controller: %v", err)
-				}
-				if err := authority.Close(context.Background()); err != nil {
-					t.Errorf("close authority: %v", err)
-				}
-			})
-			controller.mu.Lock()
-			test.apply(controller)
-			controller.mu.Unlock()
-			if err := controller.EnsureTaskQuiescent(reference.TaskID); !errors.Is(err, ErrTaskExecutionNotQuiescent) {
-				t.Fatalf("EnsureTaskQuiescent error = %v, want %v", err, ErrTaskExecutionNotQuiescent)
-			}
-		})
 	}
 }

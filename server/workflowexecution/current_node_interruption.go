@@ -15,22 +15,17 @@ import (
 
 const interruptCleanupTimeout = 300 * time.Second
 
-type currentNodeAdmissionWait struct {
-	key  workflow.CurrentNodeReferenceKey
-	done <-chan struct{}
-}
-
 type currentNodeInterruptCleanupState struct {
-	taskID         workflow.TaskID
-	stopHandles    []sessionruntime.ExecutionHandle
-	waitHandles    []sessionruntime.ExecutionHandle
-	references     []workflow.CurrentNodeReference
-	admissionWaits []currentNodeAdmissionWait
-	taskFence      *currentNodeInterruptFence
+	taskID      workflow.TaskID
+	stopHandles []sessionruntime.ExecutionHandle
+	waitHandles []sessionruntime.ExecutionHandle
+	references  []workflow.CurrentNodeReference
+	drained     []workflow.CurrentNodeReferenceKey
+	taskFence   *currentNodeInterruptFence
 }
 
 func (c *CurrentNodeController) cleanupInterrupt(ctx context.Context, state currentNodeInterruptCleanupState) error {
-	if len(state.stopHandles) == 0 && len(state.admissionWaits) == 0 {
+	if len(state.stopHandles) == 0 && len(state.drained) == 0 {
 		return nil
 	}
 	cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), interruptCleanupTimeout)
@@ -59,17 +54,11 @@ func (c *CurrentNodeController) cleanupInterrupt(ctx context.Context, state curr
 			waitErrs = append(waitErrs, waitErr)
 		}
 	}
-	for _, wait := range state.admissionWaits {
-		if wait.done != nil {
-			select {
-			case <-wait.done:
-			case <-cleanupCtx.Done():
-				waitErrs = append(waitErrs, context.Cause(cleanupCtx))
-				continue
-			}
-		}
-		c.finishTaskInterruptAdmissionKey(wait.key)
+	c.mu.Lock()
+	for _, key := range state.drained {
+		c.interrupts.finishCurrentNode(key)
 	}
+	c.mu.Unlock()
 	verifyErr := c.runTaskMutation(cleanupCtx, state.taskID, func(context.Context) error {
 		for _, handle := range state.waitHandles {
 			if _, live := c.authority.ExecutionByScope(handle.Scope().ID()); live {
@@ -94,11 +83,11 @@ func (c *CurrentNodeController) Interrupt(ctx context.Context, selector Interrup
 		return errors.New("current node workflow controller is required")
 	}
 	var (
-		stopHandles    []sessionruntime.ExecutionHandle
-		waitHandles    []sessionruntime.ExecutionHandle
-		references     []workflow.CurrentNodeReference
-		admissionWaits []currentNodeAdmissionWait
-		taskFence      *currentNodeInterruptFence
+		stopHandles []sessionruntime.ExecutionHandle
+		waitHandles []sessionruntime.ExecutionHandle
+		references  []workflow.CurrentNodeReference
+		drained     []workflow.CurrentNodeReferenceKey
+		taskFence   *currentNodeInterruptFence
 	)
 	if err := c.runTaskMutation(ctx, selector.TaskID, func(ctx context.Context) error {
 		err := c.authority.WithWorkflowInterruptSelection(selector.TaskID, selector.SessionID, func(selection sessionruntime.WorkflowInterruptSelection) error {
@@ -124,9 +113,6 @@ func (c *CurrentNodeController) Interrupt(ctx context.Context, selector Interrup
 			}
 
 			if selector.SessionID == nil {
-				if err := validateTaskControllerWorkLocked(c, selector.TaskID); err != nil {
-					return err
-				}
 				var fenceErr error
 				taskFence, fenceErr = c.interrupts.beginTask(selector.TaskID)
 				if fenceErr != nil {
@@ -144,7 +130,8 @@ func (c *CurrentNodeController) Interrupt(ctx context.Context, selector Interrup
 			if taskFence == nil {
 				return nil
 			}
-			return drainTaskControllerWorkLocked(c, selector.TaskID, taskFence, &references, &admissionWaits)
+			drained = c.drainQueuedAdmissionsLocked(selector.TaskID, taskFence, &references)
+			return nil
 		})
 		if errors.Is(err, sessionruntime.ErrExecutionNoLongerLive) {
 			currentNodes, durableErr := c.store.ListCurrentNodes(ctx, selector.TaskID)
@@ -164,12 +151,12 @@ func (c *CurrentNodeController) Interrupt(ctx context.Context, selector Interrup
 		return err
 	}
 	return c.cleanupInterrupt(ctx, currentNodeInterruptCleanupState{
-		taskID:         selector.TaskID,
-		stopHandles:    stopHandles,
-		waitHandles:    waitHandles,
-		references:     references,
-		admissionWaits: admissionWaits,
-		taskFence:      taskFence,
+		taskID:      selector.TaskID,
+		stopHandles: stopHandles,
+		waitHandles: waitHandles,
+		references:  references,
+		drained:     drained,
+		taskFence:   taskFence,
 	})
 }
 
@@ -208,11 +195,11 @@ func (c *CurrentNodeController) InterruptForManualMove(
 		return errors.New("workflow task id is required")
 	}
 	var (
-		stopHandles    []sessionruntime.ExecutionHandle
-		waitHandles    []sessionruntime.ExecutionHandle
-		references     []workflow.CurrentNodeReference
-		admissionWaits []currentNodeAdmissionWait
-		taskFence      *currentNodeInterruptFence
+		stopHandles []sessionruntime.ExecutionHandle
+		waitHandles []sessionruntime.ExecutionHandle
+		references  []workflow.CurrentNodeReference
+		drained     []workflow.CurrentNodeReferenceKey
+		taskFence   *currentNodeInterruptFence
 	)
 	selectionErr := c.runTaskMutation(ctx, taskID, func(ctx context.Context) error {
 		if beforeSelection != nil {
@@ -241,39 +228,7 @@ func (c *CurrentNodeController) InterruptForManualMove(
 					return errors.New("manual move interruption selection is not workflow scoped")
 				}
 			}
-			for entry := c.automaticQueue.first; entry != nil; entry = entry.globalNext {
-				if entry.start.reference.TaskID == taskID {
-					if _, err := entry.start.reference.Key(); err != nil {
-						return err
-					}
-				}
-			}
-			for _, start := range c.explicitQueue {
-				if start.reference.TaskID == taskID {
-					if _, err := start.reference.Key(); err != nil {
-						return err
-					}
-				}
-			}
-			for _, start := range c.explicitReservations {
-				if start.reference.TaskID == taskID {
-					if err := start.reference.Validate(); err != nil {
-						return err
-					}
-				}
-			}
-			for _, start := range c.automaticReservations {
-				if start.reference.TaskID == taskID {
-					if err := start.reference.Validate(); err != nil {
-						return err
-					}
-				}
-			}
-			if len(selection.Interruptible) != 0 ||
-				taskHasControllerQueuedWorkLocked(c, taskID) {
-				if err := validateTaskControllerWorkLocked(c, taskID); err != nil {
-					return err
-				}
+			if len(selection.Interruptible) != 0 || c.taskHasAdmissionsLocked(taskID) {
 				var err error
 				taskFence, err = c.interrupts.beginTask(taskID)
 				if err != nil {
@@ -289,20 +244,18 @@ func (c *CurrentNodeController) InterruptForManualMove(
 				references = append(references, selectedExecution.CurrentNode)
 			}
 			if taskFence != nil {
-				if err := drainTaskControllerWorkLocked(c, taskID, taskFence, &references, &admissionWaits); err != nil {
-					return err
-				}
+				drained = c.drainQueuedAdmissionsLocked(taskID, taskFence, &references)
 			}
 			return nil
 		})
 	})
 	cleanupState := currentNodeInterruptCleanupState{
-		taskID:         taskID,
-		stopHandles:    stopHandles,
-		waitHandles:    waitHandles,
-		references:     references,
-		admissionWaits: admissionWaits,
-		taskFence:      taskFence,
+		taskID:      taskID,
+		stopHandles: stopHandles,
+		waitHandles: waitHandles,
+		references:  references,
+		drained:     drained,
+		taskFence:   taskFence,
 	}
 	if selectionErr != nil {
 		if taskFence == nil {
@@ -313,153 +266,33 @@ func (c *CurrentNodeController) InterruptForManualMove(
 	return c.cleanupInterrupt(ctx, cleanupState)
 }
 
-func appendAdmissionWait(
-	waits []currentNodeAdmissionWait,
-	key workflow.CurrentNodeReferenceKey,
-	wait <-chan struct{},
-) []currentNodeAdmissionWait {
-	return append(waits, currentNodeAdmissionWait{key: key, done: wait})
-}
-
-func taskHasControllerQueuedWorkLocked(c *CurrentNodeController, taskID workflow.TaskID) bool {
-	for entry := c.automaticQueue.first; entry != nil; entry = entry.globalNext {
-		if entry.start.reference.TaskID == taskID {
-			return true
-		}
-	}
-	for _, start := range c.explicitQueue {
-		if start.reference.TaskID == taskID {
-			return true
-		}
-	}
-	for _, start := range c.automaticReservations {
-		if start.reference.TaskID == taskID {
-			return true
-		}
-	}
-	for _, start := range c.explicitReservations {
-		if start.reference.TaskID == taskID {
-			return true
-		}
-	}
-	for _, start := range c.admissionWorkers {
-		if start.reference.TaskID == taskID {
-			return true
-		}
-	}
-	return false
-}
-
-func validateTaskControllerWorkLocked(c *CurrentNodeController, taskID workflow.TaskID) error {
-	for entry := c.automaticQueue.first; entry != nil; entry = entry.globalNext {
-		if entry.start.reference.TaskID == taskID {
-			if _, err := entry.start.reference.Key(); err != nil {
-				return fmt.Errorf("validate automatic queue for task %s: %w", taskID, err)
-			}
-		}
-	}
-	for _, start := range c.explicitQueue {
-		if start.reference.TaskID == taskID {
-			if _, err := start.reference.Key(); err != nil {
-				return fmt.Errorf("validate explicit queue for task %s: %w", taskID, err)
-			}
-		}
-	}
-	for _, start := range c.explicitReservations {
-		if start.reference.TaskID == taskID {
-			if err := start.reference.Validate(); err != nil {
-				return fmt.Errorf("validate explicit reservation for task %s: %w", taskID, err)
-			}
-		}
-	}
-	for _, start := range c.automaticReservations {
-		if start.reference.TaskID == taskID {
-			if err := start.reference.Validate(); err != nil {
-				return fmt.Errorf("validate automatic reservation for task %s: %w", taskID, err)
-			}
-		}
-	}
-	for _, start := range c.admissionWorkers {
-		if start.reference.TaskID == taskID {
-			if err := start.reference.Validate(); err != nil {
-				return fmt.Errorf("validate admission worker for task %s: %w", taskID, err)
-			}
-		}
-	}
-	return nil
-}
-
-func drainTaskControllerWorkLocked(
-	c *CurrentNodeController,
+func (c *CurrentNodeController) drainQueuedAdmissionsLocked(
 	taskID workflow.TaskID,
 	fence *currentNodeInterruptFence,
 	references *[]workflow.CurrentNodeReference,
-	admissionWaits *[]currentNodeAdmissionWait,
-) error {
-	explicitQueue := c.explicitQueue[:0]
-	for _, start := range c.explicitQueue {
-		if start.reference.TaskID != taskID {
-			explicitQueue = append(explicitQueue, start)
-			continue
-		}
-		key, err := start.reference.Key()
-		if err != nil {
-			return fmt.Errorf("drain explicit queue for task %s: %w", taskID, err)
-		}
-		delete(c.explicitQueued, key)
-		c.interrupts.addCurrentNode(fence, key)
-		*references = append(*references, start.reference)
-		start.completion.resolve(nil, ErrTaskExecutionNotQuiescent)
-		*admissionWaits = appendAdmissionWait(*admissionWaits, key, nil)
+) []workflow.CurrentNodeReferenceKey {
+	var drained []workflow.CurrentNodeReferenceKey
+	drain := func(admission *currentNodeAdmission) {
+		delete(c.admissions, admission.key)
+		c.interrupts.addCurrentNode(fence, admission.key)
+		*references = append(*references, admission.start.reference)
+		admission.start.completion.resolve(nil, ErrTaskExecutionNotQuiescent)
+		drained = append(drained, admission.key)
 	}
-	c.explicitQueue = explicitQueue
-
-	for entry := c.automaticQueue.first; entry != nil; {
-		next := entry.globalNext
-		if entry.start.reference.TaskID != taskID {
-			entry = next
-			continue
+	queued := c.explicitQueue[:0]
+	for _, admission := range c.explicitQueue {
+		if admission.start.reference.TaskID == taskID {
+			drain(admission)
+		} else {
+			queued = append(queued, admission)
 		}
-		start := c.automaticQueue.remove(entry)
-		key, err := start.reference.Key()
-		if err != nil {
-			return fmt.Errorf("drain automatic queue for task %s: %w", taskID, err)
-		}
-		delete(c.queued, key)
-		c.interrupts.addCurrentNode(fence, key)
-		*references = append(*references, start.reference)
-		*admissionWaits = appendAdmissionWait(*admissionWaits, key, nil)
-		entry = next
 	}
-
-	for key, start := range c.explicitReservations {
-		if start.reference.TaskID != taskID {
-			continue
-		}
-		if _, preparing := c.admissionWorkers[key]; preparing {
-			continue
-		}
-		delete(c.explicitReservations, key)
-		c.interrupts.addCurrentNode(fence, key)
-		*references = append(*references, start.reference)
-		start.completion.resolve(nil, ErrTaskExecutionNotQuiescent)
-		*admissionWaits = appendAdmissionWait(*admissionWaits, key, start.completion.done)
+	clear(c.explicitQueue[len(queued):])
+	c.explicitQueue = queued
+	for entry := c.automaticQueue.taskHead(taskID); entry != nil; entry = c.automaticQueue.taskHead(taskID) {
+		drain(c.automaticQueue.remove(entry))
 	}
-	for key, start := range c.automaticReservations {
-		if start.reference.TaskID != taskID {
-			continue
-		}
-		if _, preparing := c.admissionWorkers[key]; preparing {
-			continue
-		}
-		delete(c.automaticReservations, key)
-		c.releaseAgentCapacityLocked(start.agentCapacityLease)
-		c.interrupts.addCurrentNode(fence, key)
-		*references = append(*references, start.reference)
-		start.completion.resolve(nil, ErrTaskExecutionNotQuiescent)
-		*admissionWaits = appendAdmissionWait(*admissionWaits, key, start.completion.done)
-	}
-	return nil
+	return drained
 }
 
 func interruptCurrentNodeReferences(
@@ -492,18 +325,4 @@ func interruptCurrentNodeReferences(
 		interrupted = append(interrupted, reference)
 	}
 	return interrupted, errors.Join(interruptErrs...)
-}
-
-func (c *CurrentNodeController) finishTaskInterruptAdmission(reference workflow.CurrentNodeReference) {
-	key, err := reference.Key()
-	if err != nil {
-		panic(fmt.Sprintf("finish task interrupt admission: %v", err))
-	}
-	c.finishTaskInterruptAdmissionKey(key)
-}
-
-func (c *CurrentNodeController) finishTaskInterruptAdmissionKey(key workflow.CurrentNodeReferenceKey) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.interrupts.finishCurrentNode(key)
 }
