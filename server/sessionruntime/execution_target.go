@@ -794,30 +794,21 @@ func rebindResourceContext(resource *agentResource, engine *runtime.Engine, cont
 	return nil
 }
 
+func executionRoots(target *worktreepb.SessionExecutionTarget) runtimewire.ExecutionRoots {
+	roots := runtimewire.ExecutionRoots{Workspace: target.WorkspaceRoot, Workdir: target.EffectiveWorkdir}
+	if target.Worktree != nil {
+		roots.Worktree = &target.Worktree.Root
+	}
+	return roots
+}
+
 func rebindResourceExecutionTarget(resource *agentResource, engine *runtime.Engine, target *worktreepb.SessionExecutionTarget) error {
 	if resource == nil || engine == nil {
 		return errors.New("active runtime resource is required")
 	}
 	if resource.localTools != nil {
-		var currentWorktreeRoot *string
-		if target.Worktree != nil {
-			root := target.Worktree.Root
-			currentWorktreeRoot = &root
-		}
 		current := resource.localTools.FilesystemContext()
-		targetRoot := target.WorkspaceRoot
-		if currentWorktreeRoot != nil {
-			targetRoot = *currentWorktreeRoot
-		}
-		managed := current.ManagedWorktree
-		if managed != nil {
-			var err error
-			managed, err = managed.WithCurrentWorktreeRoot(currentWorktreeRoot)
-			if err != nil {
-				return err
-			}
-		}
-		next, err := runtimewire.WithExecutionTarget(current, target.EffectiveWorkdir, targetRoot, managed)
+		next, err := executionRoots(target).Rebind(current.Access.ProjectID, current.ManagedWorktree)
 		if err != nil {
 			return err
 		}

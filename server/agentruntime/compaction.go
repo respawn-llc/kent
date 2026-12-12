@@ -350,8 +350,8 @@ func (e *Engine) reportManualCompactionTechnicalFailure(
 	return errors.Join(cause, emitErr)
 }
 
-func (e *Engine) maybeReserveEagerCompaction(activeKind ActiveKind, resultKind LiveRunResultKind, assistant llm.Message) {
-	if e == nil || e.isWorkflowAgent() || resultKind != LiveRunResultAssistantFinalAnswer || isBlankFinalAnswer(assistant) {
+func (e *Engine) maybeReserveEagerCompaction(activeKind ActiveKind, assistant llm.Message) {
+	if e == nil || e.isWorkflowAgent() || isBlankFinalAnswer(assistant) {
 		return
 	}
 	switch activeKind {

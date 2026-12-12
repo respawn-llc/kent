@@ -67,7 +67,7 @@ func TestConcurrentLiveSteerPendingOrderMatchesDeliveryAndStop(t *testing.T) {
 			for i := range count {
 				go func() {
 					<-gate
-					_, accepted, err := engine.QueueUserMessageForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), fmt.Sprintf("input-%d", i), nil)
+					_, _, accepted, err := engine.QueueUserMessageForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), fmt.Sprintf("input-%d", i), nil)
 					if err == nil && !accepted {
 						err = errors.New("live steer was not accepted")
 					}
@@ -252,8 +252,8 @@ func TestLiveRunWaitIdleReturnsNoActive(t *testing.T) {
 	store := mustCreateTestSession(t)
 	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 
-	if _, err := eng.WaitForActiveRunResult(context.Background()); !errors.Is(err, ErrNoActiveLiveRun) {
-		t.Fatalf("WaitForActiveRunResult idle error = %v, want ErrNoActiveLiveRun", err)
+	if _, err := eng.CaptureActiveRunResult(); !errors.Is(err, ErrNoActiveLiveRun) {
+		t.Fatalf("capture idle error = %v, want ErrNoActiveLiveRun", err)
 	}
 }
 
@@ -287,10 +287,10 @@ func TestActiveSteeringObservesAcceptingRun(t *testing.T) {
 				source := mustCreateTestSession(t)
 				steer := NewAgentSteer(source.Identity(), "redirect")
 				message = steer.Message()
-				item, handle, accepted, err = engine.QueueAgentSteerForActiveRunWithObservation(t.Context(), queueItemID, steer, t.Context(), nil)
+				item, handle, accepted, err = engine.QueueAgentSteerForActiveRun(t.Context(), queueItemID, steer, nil)
 			} else {
 				message = llm.Message{Role: llm.RoleUser, Content: textutil.Value("redirect")}
-				item, handle, accepted, err = engine.QueueUserMessageForActiveRunWithObservation(t.Context(), queueItemID, "redirect", t.Context(), nil)
+				item, handle, accepted, err = engine.QueueUserMessageForActiveRun(t.Context(), queueItemID, "redirect", nil)
 			}
 			if err != nil || !accepted || handle == nil {
 				t.Fatalf("steer: accepted=%t handle=%v err=%v", accepted, handle, err)
@@ -300,7 +300,7 @@ func TestActiveSteeringObservesAcceptingRun(t *testing.T) {
 			}
 			close(release)
 			pendingWorkTestNoError(t, <-done)
-			result, err := handle.Wait()
+			result, err := handle.Wait(t.Context())
 			pendingWorkTestNoError(t, err)
 			if result.Status != RunStatusCompleted || messageContent(result.AssistantMessage) != "done" {
 				t.Fatalf("outcome = %+v", result)
@@ -335,7 +335,7 @@ func TestCapturedActiveRunResultSurvivesFastCompletion(t *testing.T) {
 	var handle *LiveRunWaitHandle
 	var captureErr error
 	assistant, err := eng.SubmitUserMessageWithHooks(context.Background(), "fast prompt", func() {
-		handle, captureErr = eng.CaptureActiveRunResult(context.Background())
+		handle, captureErr = eng.CaptureActiveRunResult()
 	}, nil)
 	if err != nil {
 		t.Fatalf("SubmitUserMessageWithHooks: %v", err)
@@ -346,7 +346,7 @@ func TestCapturedActiveRunResultSurvivesFastCompletion(t *testing.T) {
 	if captureErr != nil || handle == nil {
 		t.Fatalf("CaptureActiveRunResult handle=%v err=%v, want captured active run", handle, captureErr)
 	}
-	result, err := handle.Wait()
+	result, err := handle.Wait(t.Context())
 	if err != nil {
 		t.Fatalf("captured live wait after fast completion: %v", err)
 	}
@@ -421,10 +421,10 @@ func TestQueueMessageForActiveRunCancellationPreventsAcceptance(t *testing.T) {
 	caller, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	go func() {
-		_, accepted, err := eng.QueueUserMessageForActiveRun(caller, runtimeids.NewQueueItemID().String(), "queued", func() error {
+		_, _, accepted, err := eng.QueueUserMessageForActiveRun(caller, runtimeids.NewQueueItemID().String(), "queued", func(commit func() (bool, error)) (bool, error) {
 			close(entered)
 			<-release
-			return nil
+			return commit()
 		})
 		done <- result{accepted: accepted, err: err}
 	}()
@@ -532,7 +532,7 @@ func TestStopDuringCompactionRestoresRetainedLiveRunContinuation(t *testing.T) {
 		})
 	}()
 	pendingWorkTestWait(t, started, "Agent Step")
-	handle, err := eng.CaptureActiveRunResult(t.Context())
+	handle, err := eng.CaptureActiveRunResult()
 	pendingWorkTestNoError(t, err)
 	eng.compactionRuntimeState().SetManualCompactionEligible(true)
 	pendingWorkTestNoError(t, eng.CompactContext(t.Context(), ""))
@@ -557,7 +557,7 @@ func TestStopDuringCompactionRestoresRetainedLiveRunContinuation(t *testing.T) {
 			t.Fatalf("compaction cancellation could release retained input: %+v", observed.pending.Items)
 		}
 	}
-	if _, err := handle.Wait(); !errors.Is(err, context.Canceled) {
+	if _, err := handle.Wait(t.Context()); !errors.Is(err, context.Canceled) {
 		t.Fatalf("retained Live Run outcome = %v, want cancellation", err)
 	}
 	mu.Lock()
@@ -593,7 +593,7 @@ func TestStopDuringCompactionStopsRetainedGoalLoop(t *testing.T) {
 	pendingWorkTestNoError(t, err)
 	pendingWorkTestNoError(t, eng.StartGoalLoop())
 	client.goal.waitStarted(t, 1)
-	handle, err := eng.CaptureActiveRunResult(t.Context())
+	handle, err := eng.CaptureActiveRunResult()
 	pendingWorkTestNoError(t, err)
 	eng.compactionRuntimeState().SetManualCompactionEligible(true)
 	pendingWorkTestNoError(t, eng.CompactContext(t.Context(), ""))
@@ -609,7 +609,7 @@ func TestStopDuringCompactionStopsRetainedGoalLoop(t *testing.T) {
 	if goal := eng.Goal(); goal == nil || goal.Status != session.GoalStatusActive {
 		t.Fatalf("Stop changed the Active Goal: %+v", goal)
 	}
-	if _, err := handle.Wait(); !errors.Is(err, context.Canceled) {
+	if _, err := handle.Wait(t.Context()); !errors.Is(err, context.Canceled) {
 		t.Fatalf("retained Goal Live Run outcome = %v, want cancellation", err)
 	}
 	if calls := client.goal.callCount(); calls != 1 {
@@ -681,7 +681,7 @@ func TestExclusiveStepEmitRunStateControlsActiveLiveRunGroup(t *testing.T) {
 	}
 }
 
-func TestWaitForActiveRunResultReturnsAssistantFinalAnswer(t *testing.T) {
+func TestCapturedRunWaitsIndependentlyAndRetainsTheFinalAnswer(t *testing.T) {
 	store := mustCreateTestSession(t)
 	modelEntered := make(chan struct{})
 	releaseModel := make(chan struct{})
@@ -705,20 +705,34 @@ func TestWaitForActiveRunResultReturnsAssistantFinalAnswer(t *testing.T) {
 	case <-time.After(runtimeTestSynchronizationTimeout):
 		t.Fatal("timed out waiting for model")
 	}
-	handle, err := eng.CaptureActiveRunResult(context.Background())
+	handle, err := eng.CaptureActiveRunResult()
 	if err != nil {
 		t.Fatalf("CaptureActiveRunResult: %v", err)
+	}
+	observer, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := handle.Wait(observer); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled observation: %v", err)
+	}
+	select {
+	case <-handle.Done():
+		t.Fatal("observer cancellation completed the execution")
+	default:
 	}
 	close(releaseModel)
 	if err := <-submitDone; err != nil {
 		t.Fatalf("SubmitUserMessage: %v", err)
 	}
-	waited, err := handle.Wait()
+	waited, err := handle.Wait(t.Context())
 	if err != nil {
 		t.Fatalf("captured live run result: %v", err)
 	}
 	if waited.ResultKind != LiveRunResultAssistantFinalAnswer || messageContent(waited.AssistantMessage) != "final answer" {
 		t.Fatalf("wait result = %+v", waited)
+	}
+	again, err := handle.Wait(t.Context())
+	if err != nil || again.GroupID != waited.GroupID || again.StepID != waited.StepID || !again.FinishedAt.Equal(waited.FinishedAt) || messageContent(again.AssistantMessage) != "final answer" {
+		t.Fatalf("second observation = %+v, %v", again, err)
 	}
 }
 
@@ -740,13 +754,13 @@ func TestTryInterruptActiveRunCancelsActiveStepAndWaiters(t *testing.T) {
 	case <-time.After(runtimeTestSynchronizationTimeout):
 		t.Fatal("timed out waiting for active step")
 	}
-	handle, err := eng.CaptureActiveRunResult(context.Background())
+	handle, err := eng.CaptureActiveRunResult()
 	if err != nil {
 		t.Fatalf("CaptureActiveRunResult: %v", err)
 	}
 	waitDone := make(chan error, 1)
 	go func() {
-		_, err := handle.Wait()
+		_, err := handle.Wait(t.Context())
 		waitDone <- err
 	}()
 	stopped, err := eng.TryInterruptActiveRun()
@@ -813,10 +827,10 @@ func TestInstantStopBroadcastsRemovedHumanInputInAcceptanceOrder(t *testing.T) {
 	releaseFirstApplication := make(chan struct{})
 	firstDone := make(chan queuedResult, 1)
 	go func() {
-		item, accepted, err := eng.QueueUserMessageForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), "first", func() error {
+		item, _, accepted, err := eng.QueueUserMessageForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), "first", func(commit func() (bool, error)) (bool, error) {
 			close(firstApplying)
 			<-releaseFirstApplication
-			return nil
+			return commit()
 		})
 		firstDone <- queuedResult{item: item, accepted: accepted, err: err}
 	}()
@@ -833,7 +847,7 @@ func TestInstantStopBroadcastsRemovedHumanInputInAcceptanceOrder(t *testing.T) {
 	}
 	secondDone := make(chan queuedResult, 1)
 	go func() {
-		item, accepted, err := eng.QueueUserMessageForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), "second", nil)
+		item, _, accepted, err := eng.QueueUserMessageForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), "second", nil)
 		secondDone <- queuedResult{item: item, accepted: accepted, err: err}
 	}()
 	transitionStarted := make(chan struct{})
@@ -930,12 +944,12 @@ func TestTryInterruptActiveRunPreservesDifferentLiveGroupDuringActiveStep(t *tes
 		ActiveKind: ActiveKindGoalLoop,
 		StartedAt:  time.Now().UTC(),
 	})
-	eng.liveRun.mu.Lock()
-	staleGroup := eng.liveRun.current
-	staleDone := staleGroup.done
-	eng.liveRun.mu.Unlock()
+	stale, err := eng.CaptureActiveRunResult()
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(ctx context.Context, _ string) error {
+	err = withActiveTestRun(t, eng, ActiveKindUserTurn, func(ctx context.Context, _ string) error {
 		stopped, err := eng.TryInterruptActiveRun()
 		if err != nil || !stopped {
 			return fmt.Errorf("TryInterruptActiveRun stopped=%t err=%v, want exact active Step interrupted", stopped, err)
@@ -948,15 +962,8 @@ func TestTryInterruptActiveRunPreservesDifferentLiveGroupDuringActiveStep(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	eng.liveRun.mu.Lock()
-	current := eng.liveRun.current
-	status := staleGroup.status
-	eng.liveRun.mu.Unlock()
-	if current != staleGroup || status != RunStatusRunning {
-		t.Fatalf("stale live-run group changed: current=%p stale=%p status=%s", current, staleGroup, status)
-	}
 	select {
-	case <-staleDone:
+	case <-stale.Done():
 		t.Fatal("stale goal live-run group was completed by a succeeding Agent-Turn interrupt")
 	default:
 	}

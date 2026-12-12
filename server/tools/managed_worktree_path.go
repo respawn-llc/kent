@@ -29,13 +29,6 @@ func NewManagedWorktreePathContext(baseDir string, currentWorktreeRoot *string, 
 		baseRoot:     base,
 		managedRoots: make([]string, 0, len(managedWorktreeRoots)),
 	}
-	if currentWorktreeRoot != nil {
-		current, err := config.ResolveExistingPathRealPath(*currentWorktreeRoot)
-		if err != nil {
-			return nil, fmt.Errorf("resolve current managed worktree root: %w", err)
-		}
-		context.currentRoot = &current
-	}
 	for _, root := range managedWorktreeRoots {
 		trimmedRoot := strings.TrimSpace(root)
 		if trimmedRoot == "" {
@@ -58,12 +51,7 @@ func NewManagedWorktreePathContext(baseDir string, currentWorktreeRoot *string, 
 		}
 	}
 	slices.Sort(context.managedRoots)
-	if context.currentRoot != nil {
-		if err := validateCurrentManagedWorktreeRoot(*context.currentRoot, context.managedRoots); err != nil {
-			return nil, err
-		}
-	}
-	return context, nil
+	return context.WithCurrentWorktreeRoot(currentWorktreeRoot)
 }
 
 func (c ManagedWorktreePathContext) IsForeignManagedWorktreePath(resolvedPath string) bool {
@@ -79,7 +67,7 @@ func (c *ManagedWorktreePathContext) WithCurrentWorktreeRoot(currentWorktreeRoot
 	}
 	next := &ManagedWorktreePathContext{
 		baseRoot:     c.baseRoot,
-		managedRoots: append([]string(nil), c.managedRoots...),
+		managedRoots: c.managedRoots,
 	}
 	if currentWorktreeRoot == nil {
 		return next, nil

@@ -110,19 +110,33 @@ func TestEnginePublishesLiveRunTerminalFactsThroughSubmitSeam(t *testing.T) {
 			done <- err
 		}()
 		client.waitStarted(t, 1)
+		first, err := eng.CaptureActiveRunResult()
+		if err != nil {
+			t.Fatal(err)
+		}
 		client.releaseCall(1)
 		if err := <-done; err != nil {
 			t.Fatal(err)
 		}
 		client.waitStarted(t, 2)
+		duringGoal, err := eng.CaptureActiveRunResult()
+		if err != nil {
+			t.Fatal(err)
+		}
 		if got := events.count(); got != 0 {
 			t.Fatalf("Run finished while Goal work was executing: %d terminal events", got)
 		}
 		client.releaseCall(2)
 		waitEngineLifecycleTasks(t, eng)
 		result := events.single(t)
-		if result.Status != RunStatusCompleted || result.ResultKind != LiveRunResultAssistantFinalAnswer {
+		if result.Status != RunStatusCompleted || result.ResultKind != LiveRunResultAssistantFinalAnswer || messageContent(result.AssistantMessage) != "reply 1" {
 			t.Fatalf("result = %+v", result)
+		}
+		for _, observer := range []*LiveRunWaitHandle{first, duringGoal} {
+			waited, err := observer.Wait(t.Context())
+			if err != nil || waited.GroupID != result.GroupID || waited.StepID != result.StepID || messageContent(waited.AssistantMessage) != "reply 1" {
+				t.Fatalf("Goal continuation observation = %+v, %v", waited, err)
+			}
 		}
 	})
 
@@ -244,13 +258,13 @@ func TestEnginePublishesLiveRunTerminalFactsThroughSubmitSeam(t *testing.T) {
 			firstDone <- err
 		}()
 		<-endedStarted
-		waitHandle, err := eng.CaptureActiveRunResult(context.Background())
+		waitHandle, err := eng.CaptureActiveRunResult()
 		if err != nil {
 			t.Fatalf("capture active live-run waiter: %v", err)
 		}
 		waitDone := make(chan error, 1)
 		go func() {
-			_, err := waitHandle.Wait()
+			_, err := waitHandle.Wait(t.Context())
 			waitDone <- err
 		}()
 		close(releaseEnded)

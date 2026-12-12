@@ -165,7 +165,7 @@ func (s *defaultExclusiveStepLifecycle) run(ctx context.Context, options exclusi
 	}
 	if options.EmitRunState {
 		if snapshot := s.Snapshot(); snapshot != nil {
-			s.engine.beginLiveRunStep(snapshot)
+			s.engine.liveRun.beginStep(snapshot)
 			_ = s.engine.steer(stepID, steerEventIntent(Event{Kind: EventRunStateChanged, StepID: exactStepIDPointer(stepID), RunState: &RunState{
 				ActiveKind: snapshot.ActiveKind,
 				Status:     snapshot.Status,
@@ -259,14 +259,16 @@ func (s *defaultExclusiveStepLifecycle) publishTerminalStep(
 ) (error, error, func()) {
 	publishExternalLifecycle := s.activeOwnsExternalLifecycle()
 	stoppedStandaloneCompaction := s.beginTerminalPublication(stepID)
-	var resultKind LiveRunResultKind
-	var assistant llm.Message
-	var observed bool
+	var assistant *llm.Message
+	var content *string
 	if status == RunStatusCompleted && err == nil && snapshot != nil {
-		resultKind, assistant, observed = s.engine.takeLiveRunStepResult(stepID)
+		assistant = s.engine.liveRun.stepAnswer(stepID)
+		if assistant != nil {
+			content = assistant.Content
+		}
 	}
 	if options.EmitRunState || runtimeAbort != nil || (status == RunStatusInterrupted && stoppedStandaloneCompaction) {
-		s.publishStepFinished(stepID, snapshot, err, assistant.Content, runtimeAbort)
+		s.publishStepFinished(stepID, snapshot, err, content, runtimeAbort)
 	}
 	var publicationErr error
 	if publishExternalLifecycle && snapshot != nil && s.engine.cfg.StepLifecycle != nil {
@@ -277,8 +279,8 @@ func (s *defaultExclusiveStepLifecycle) publishTerminalStep(
 	}
 	var goalErr error
 	if status == RunStatusCompleted && err == nil && snapshot != nil {
-		if observed {
-			s.engine.maybeReserveEagerCompaction(snapshot.ActiveKind, resultKind, assistant)
+		if assistant != nil {
+			s.engine.maybeReserveEagerCompaction(snapshot.ActiveKind, *assistant)
 		}
 		if options.EmitRunState && snapshot.ActiveKind == ActiveKindUserTurn {
 			// Admit Goal work before settling the Live Run that accepted the message.
@@ -288,7 +290,7 @@ func (s *defaultExclusiveStepLifecycle) publishTerminalStep(
 	}
 	var publishLiveRunFinished func()
 	if options.EmitRunState {
-		publishLiveRunFinished = s.engine.finishLiveRunStep(snapshot, status, err)
+		publishLiveRunFinished = s.engine.finishLiveRunStep(snapshot, err)
 	}
 	s.finishTerminalPublication()
 	// Goal admission is separate from the outcome of the completed user turn.

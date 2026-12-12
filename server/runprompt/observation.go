@@ -16,64 +16,39 @@ type runCompletion interface {
 	Complete(time.Duration) (*runpromptpb.Success, error)
 }
 
-type observationScope struct {
-	ctx          context.Context
-	cancel       context.CancelCauseFunc
-	timer        *time.Timer
-	observerCtx  context.Context
-	stopObserver context.CancelFunc
-}
-
-func newObservationScope(ctx context.Context) *observationScope {
-	ctx, cancel := context.WithCancelCause(ctx)
-	// The live observer cancels its waiters on return, but idle Run may still
-	// need this completion deadline while scheduled model work finishes.
-	observerCtx, stopObserver := context.WithCancel(ctx)
-	return &observationScope{ctx: ctx, cancel: cancel, observerCtx: observerCtx, stopObserver: stopObserver}
-}
-
-func (s *observationScope) armTimeout(timeout time.Duration) {
+func observationContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
 	if timeout > 0 {
-		s.timer = time.AfterFunc(timeout, func() { s.cancel(context.DeadlineExceeded) })
+		return context.WithTimeout(ctx, timeout)
 	}
-}
-
-func (s *observationScope) close() {
-	if s.timer != nil {
-		s.timer.Stop()
-	}
-	s.cancel(context.Canceled)
-	s.stopObserver()
+	return context.WithCancel(ctx)
 }
 
 type runObservation struct {
 	identity     runtimeids.SessionIdentity
 	handle       *runtime.LiveRunWaitHandle
-	scope        *observationScope
+	ctx          context.Context
 	stopProgress func()
 	observer     LiveRunObserver
 	response     *runpromptpb.Success
 }
 
 func (o *runObservation) Complete(timeout time.Duration) (*runpromptpb.Success, error) {
-	defer o.scope.close()
-	o.scope.armTimeout(timeout)
-	return o.observe()
+	ctx, cancel := observationContext(o.ctx, timeout)
+	defer cancel()
+	return o.observe(ctx)
 }
 
-func (o *runObservation) observe() (*runpromptpb.Success, error) {
+func (o *runObservation) observe(ctx context.Context) (*runpromptpb.Success, error) {
 	if o.stopProgress != nil {
 		defer o.stopProgress()
 	}
 	if o.observer == nil {
-		o.scope.close()
-		_, _ = o.handle.Wait()
 		return o.response, errors.New("headless live run observer is required")
 	}
-	observed, err := o.observer.ObserveLiveRun(o.scope.observerCtx, o.scope.stopObserver, o.identity.ID, o.handle)
+	observed, err := o.observer.ObserveLiveRun(ctx, o.identity.ID, o.handle)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			if cause := context.Cause(o.scope.ctx); cause != nil {
+			if cause := context.Cause(ctx); cause != nil {
 				err = cause
 			}
 		}

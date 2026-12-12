@@ -28,7 +28,7 @@ func TestTranscriptHydrationUpdatesPendingWebSearchTarget(t *testing.T) {
 				ActiveKind: ActiveKindUserTurn, EmitRunState: true,
 			}, func(_ context.Context, stepID string) error {
 				var err error
-				handle, err = engine.CaptureActiveRunResult(t.Context())
+				handle, err = engine.CaptureActiveRunResult()
 				if err != nil {
 					return err
 				}
@@ -57,7 +57,7 @@ func TestTranscriptHydrationUpdatesPendingWebSearchTarget(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			result, err := handle.Wait()
+			result, err := handle.Wait(t.Context())
 			if !errors.Is(err, ErrLiveRunNoFinalAnswer) || result.Status != RunStatusCompleted || result.WorkPerformed {
 				t.Fatalf("one search with a target update yielded %+v, %v", result, err)
 			}

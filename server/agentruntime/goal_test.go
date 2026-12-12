@@ -861,9 +861,13 @@ func testGoalLoopKeepsLiveRunActiveAcrossAutoContinuingTurns(t *testing.T) {
 		t.Fatal("Goal turn has no active Live Run")
 	}
 
+	handle, err := engine.CaptureActiveRunResult()
+	if err != nil {
+		t.Fatal(err)
+	}
 	waitDone := make(chan error, 1)
 	go func() {
-		_, err := engine.WaitForActiveRunResult(context.Background())
+		_, err := handle.Wait(t.Context())
 		waitDone <- err
 	}()
 
@@ -877,7 +881,7 @@ func testGoalLoopKeepsLiveRunActiveAcrossAutoContinuingTurns(t *testing.T) {
 	client.releaseCall(2)
 	waitGoalLoopRunning(t, engine, false)
 	if err := <-waitDone; !errors.Is(err, ErrLiveRunNoFinalAnswer) {
-		t.Fatalf("WaitForActiveRunResult error = %v, want %v", err, ErrLiveRunNoFinalAnswer)
+		t.Fatalf("Goal wait error = %v, want %v", err, ErrLiveRunNoFinalAnswer)
 	}
 	if engine.HasActiveLiveRunGroup() {
 		t.Fatal("completed Goal loop retained its Live Run")
@@ -1343,7 +1347,7 @@ func (c *scriptedGoalLoopClient) Generate(ctx context.Context, _ llm.Request, _ 
 	if beforeReturn != nil {
 		beforeReturn(call)
 	}
-	return llm.Response{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("done"), Phase: textutil.Value(llm.MessagePhaseFinal)}}, nil
+	return llm.Response{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value(fmt.Sprintf("reply %d", call)), Phase: textutil.Value(llm.MessagePhaseFinal)}}, nil
 }
 
 func (c *scriptedGoalLoopClient) ProviderCapabilities(context.Context) (llm.ProviderCapabilities, error) {

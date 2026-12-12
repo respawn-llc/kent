@@ -31,7 +31,6 @@ import (
 	"core/shared/config"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
-	"core/shared/textutil"
 	"core/shared/toolspec"
 )
 
@@ -416,34 +415,29 @@ func (s *Starter) buildCurrentNodeAgentRuntimePlan(
 	input workflowstore.CurrentNodeStartContext,
 	prepared preparedCurrentNodeAgentSession,
 ) (sessionruntime.AgentRuntimePlan, error) {
-	filesystemContext, err := runtimewire.NewFilesystemContext(prepared.root.EffectiveRoot(), prepared.root.EffectiveRoot(), input.Task.ProjectID)
+	root := prepared.root.EffectiveRoot()
+	roots := runtimewire.ExecutionRoots{Workspace: prepared.plan.ExecutionTarget.WorkspaceRoot, Workdir: root}
+	if prepared.root.Managed != nil {
+		roots.Worktree = &root
+	}
+	options, err := sessionruntime.RuntimeOptionsForRoot(prepared.plan, s.cfg.Settings.Worktrees.BaseDir, roots)
 	if err != nil {
 		return sessionruntime.AgentRuntimePlan{}, err
 	}
-	pathContext, err := s.currentNodeManagedWorktreePathContext(prepared.plan, prepared.root)
-	if err != nil {
-		return sessionruntime.AgentRuntimePlan{}, err
+	options.RequiredTools = prepared.plan.RequiredTools
+	options.EnabledTools = workflowRuntimeEnabledTools(prepared.plan.EnabledTools)
+	options.Client = prepared.client
+	options.ReviewerClientFactory = s.runtimeClientFactory
+	options.StartLogLines = []string{fmt.Sprintf("workflow.runtime.start task_id=%s session_id=%s node_id=%s execution_root=%s model=%s", input.Task.ID, prepared.plan.Descriptor.SessionID(), input.Node.ID, root, prepared.plan.ActiveSettings.Model)}
+	options.AskQuestionBatchSkipped = func(batch askquestion.AskQuestionBatchMetadata) {
+		if s.attention == nil {
+			return
+		}
+		if err := workflowattention.PrepareSkippedTaskQuestionBatch(s.attention, currentNodeQuestionContext(input, prepared.plan.Descriptor.SessionID().String()), batch, time.Now().UTC()); err != nil {
+			slog.Warn("prepare skipped current-node workflow question batch failed", "task_id", input.Task.ID, "node_id", input.Node.ID, "error", err)
+		}
 	}
-	return sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		ConnectionScope:       prepared.plan.ConnectionScope,
-		MainWorkspaceRoot:     prepared.plan.ExecutionTarget.WorkspaceRoot,
-		ExplicitToolSelection: prepared.plan.ExplicitToolSelection,
-		RequiredTools:         prepared.plan.RequiredTools,
-		Settings:              prepared.plan.ActiveSettings, EnabledTools: workflowRuntimeEnabledTools(prepared.plan.EnabledTools),
-		FilesystemContext: askquestion.FilesystemContext{Access: filesystemContext.Access, ManagedWorktree: pathContext}, Sources: prepared.plan.Source.Sources, Client: prepared.client,
-		QuestionsEnabled:      textutil.Value(prepared.plan.QuestionsEnabled),
-		AutoCompactionEnabled: textutil.Value(prepared.plan.AutoCompactionEnabled),
-		ReviewerClientFactory: s.runtimeClientFactory,
-		StartLogLines:         []string{fmt.Sprintf("workflow.runtime.start task_id=%s session_id=%s node_id=%s execution_root=%s model=%s", input.Task.ID, prepared.plan.Descriptor.SessionID(), input.Node.ID, prepared.root.EffectiveRoot(), prepared.plan.ActiveSettings.Model)},
-		AskQuestionBatchSkipped: func(batch askquestion.AskQuestionBatchMetadata) {
-			if s.attention == nil {
-				return
-			}
-			if err := workflowattention.PrepareSkippedTaskQuestionBatch(s.attention, currentNodeQuestionContext(input, prepared.plan.Descriptor.SessionID().String()), batch, time.Now().UTC()); err != nil {
-				slog.Warn("prepare skipped current-node workflow question batch failed", "task_id", input.Task.ID, "node_id", input.Node.ID, "error", err)
-			}
-		},
-	})
+	return sessionruntime.NewAgentRuntimePlan(options)
 }
 
 func (s *Starter) currentNodeAgentRunner(
@@ -702,17 +696,6 @@ func (s *Starter) applyCurrentNodeSessionExecutionTarget(ctx context.Context, in
 		return err
 	}
 	return s.runtimeAuthority.SyncExecutionTarget(ctx, descriptor.SessionID().String(), target, update.WorktreeReminder)
-}
-
-func (s *Starter) currentNodeManagedWorktreePathContext(plan launch.SessionPlan, root workflowstore.ExecutionRoot) (*askquestion.ManagedWorktreePathContext, error) {
-	if strings.TrimSpace(s.cfg.Settings.Worktrees.BaseDir) == "" {
-		return nil, nil
-	}
-	var currentRoot *string
-	if root.Managed != nil {
-		currentRoot = &root.Managed.Root
-	}
-	return askquestion.NewManagedWorktreePathContext(s.cfg.Settings.Worktrees.BaseDir, currentRoot, plan.ManagedWorktreeRoots)
 }
 
 func workflowSessionNameFromCurrentNode(input workflowstore.CurrentNodeStartContext) (string, error) {

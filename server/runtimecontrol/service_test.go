@@ -347,10 +347,12 @@ func waitForRuntimeControlIdle(t *testing.T, engine *runtime.Engine) {
 	if err := engine.WaitForGoalLoop(t.Context()); err != nil {
 		t.Fatalf("wait for Goal loop: %v", err)
 	}
-	if engine.HasActiveLiveRunGroup() {
-		if _, err := engine.WaitForActiveRunResult(t.Context()); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, runtime.ErrNoActiveLiveRun) {
-			t.Fatalf("wait for active run: %v", err)
-		}
+	handle, err := engine.CaptureActiveRunResult()
+	if err == nil {
+		_, err = handle.Wait(t.Context())
+	}
+	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, runtime.ErrNoActiveLiveRun) {
+		t.Fatalf("wait for active run: %v", err)
 	}
 	value, ok := runtimeControlEventSignals.Load(engine)
 	if !ok {
@@ -1224,12 +1226,12 @@ func TestPreparedLiveSteerObservationAndHistory(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, handle, accepted, err := service.SubmitLiveSteer(t.Context(), runtimeids.NewQueueItemID().String(), prepared, engine, t.Context(), nil)
+			_, handle, accepted, err := service.SubmitLiveSteer(t.Context(), runtimeids.NewQueueItemID().String(), prepared, engine, nil)
 			if err != nil || !accepted || handle == nil {
 				t.Fatalf("acceptance = %t, handle=%v, err=%v", accepted, handle, err)
 			}
 			close(client.release)
-			outcome, err := handle.Wait()
+			outcome, err := handle.Wait(t.Context())
 			if err != nil || outcome.Status != runtime.RunStatusCompleted {
 				t.Fatalf("outcome = %+v, err=%v", outcome, err)
 			}
