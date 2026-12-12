@@ -17,31 +17,23 @@ func registerProjectReadGatewayBinaryBindings(bindings map[string]gatewayBinaryB
 	service := projectpb.File_kent_api_project_project_proto.Services().ByName("ProjectCatalogService")
 	return errors.Join(
 		registerProjectViewUnary(bindings, service, "List",
-			func() *projectpb.ProjectListRequest { return &projectpb.ProjectListRequest{} },
 			apicontract.ProjectViewService.ListProjects, internalProjectFailure[*projectpb.ProjectListRequest]),
 		registerProjectViewUnary(bindings, service, "ListHome",
-			func() *projectpb.ProjectHomeListRequest { return &projectpb.ProjectHomeListRequest{} },
 			apicontract.ProjectViewService.ListProjectHome, internalProjectFailure[*projectpb.ProjectHomeListRequest]),
 		registerProjectViewUnary(bindings, service, "ResolveKey",
-			func() *projectpb.ResolveKeyRequest { return &projectpb.ResolveKeyRequest{} },
 			apicontract.ProjectViewService.ResolveProjectKey, binaryProjectResolveKeyFailure,
 			func(_ *projectpb.ResolveKeyRequest, _ error) proto.Message {
 				return &projectpb.InvalidProjectKeyDetails{}
 			}),
 		registerProjectViewUnary(bindings, service, "ResolvePath",
-			func() *projectpb.ResolvePathRequest { return &projectpb.ResolvePathRequest{} },
 			apicontract.ProjectViewService.ResolveProjectPath, binaryProjectResolvePathFailure),
 		registerProjectViewUnary(bindings, service, "PlanWorkspaceBinding",
-			func() *projectpb.PlanWorkspaceBindingRequest { return &projectpb.PlanWorkspaceBindingRequest{} },
 			apicontract.ProjectViewService.PlanWorkspaceBinding, internalProjectFailure[*projectpb.PlanWorkspaceBindingRequest]),
 		registerProjectViewUnary(bindings, service, "GetEdit",
-			func() *projectpb.ProjectEditGetRequest { return &projectpb.ProjectEditGetRequest{} },
 			apicontract.ProjectViewService.GetProjectEdit, projectRequestNotFoundFailure[*projectpb.ProjectEditGetRequest]),
 		registerProjectViewUnary(bindings, service, "ListWorkspaces",
-			func() *projectpb.ProjectWorkspaceListRequest { return &projectpb.ProjectWorkspaceListRequest{} },
 			apicontract.ProjectViewService.ListProjectWorkspaces, projectRequestNotFoundFailure[*projectpb.ProjectWorkspaceListRequest]),
 		registerProjectViewUnary(bindings, service, "GetWorkspace",
-			func() *projectpb.GetProjectWorkspaceRequest { return &projectpb.GetProjectWorkspaceRequest{} },
 			apicontract.ProjectViewService.GetProjectWorkspace, projectRequestNotFoundFailure[*projectpb.GetProjectWorkspaceRequest]),
 	)
 }
@@ -78,13 +70,12 @@ func projectRequestNotFoundFailure[Request projectIDRequest](request Request, er
 }
 
 func registerProjectViewUnary[
-	Request proto.Message,
-	Success proto.Message,
+	Request gatewayRequest[Payload],
+	Success proto.Message, Payload any,
 ](
 	bindings map[string]gatewayBinaryBinding,
 	service protoreflect.ServiceDescriptor,
 	method protoreflect.Name,
-	newRequest func() Request,
 	invoke func(apicontract.ProjectViewService, context.Context, Request) (Success, error),
 	failureDetail func(Request, error) proto.Message,
 	validationFailure ...func(Request, error) proto.Message,
@@ -94,7 +85,6 @@ func registerProjectViewUnary[
 		service,
 		method,
 		gatewayBinaryCoreActiveOrdinary,
-		newRequest,
 		nil,
 		func(g *Gateway, ctx context.Context, _ *connectionState, request Request) (Success, error) {
 			client := g.deps.ProjectViewClient()

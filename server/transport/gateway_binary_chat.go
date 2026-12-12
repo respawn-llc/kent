@@ -18,47 +18,23 @@ import (
 
 func registerChatGatewayBinaryBindings(bindings map[string]gatewayBinaryBinding) error {
 	service := chatpb.File_kent_api_chat_chat_proto.Services().ByName("ChatService")
-	if err := registerChatUnary(
-		bindings,
-		service,
-		"Steer",
-		func() *chatpb.SteerRequest { return &chatpb.SteerRequest{} },
-		func(client apicontract.ChatMutationService, ctx context.Context, request *chatpb.SteerRequest) (*chatpb.InputMutationSuccess, error) {
-			return client.Steer(ctx, request)
-		},
-	); err != nil {
-		return err
-	}
-	if err := registerChatUnary(
-		bindings,
-		service,
-		"Queue",
-		func() *chatpb.QueueRequest { return &chatpb.QueueRequest{} },
-		func(client apicontract.ChatMutationService, ctx context.Context, request *chatpb.QueueRequest) (*chatpb.InputMutationSuccess, error) {
-			return client.Queue(ctx, request)
-		},
-	); err != nil {
-		return err
-	}
-	return registerChatUnary(
-		bindings,
-		service,
-		"Compact",
-		func() *chatpb.CompactRequest { return &chatpb.CompactRequest{} },
-		func(client apicontract.ChatMutationService, ctx context.Context, request *chatpb.CompactRequest) (*chatpb.CompactionMutationSuccess, error) {
-			return client.Compact(ctx, request)
-		},
+	return errors.Join(
+		registerChatUnary(bindings, service, "Steer", apicontract.ChatMutationService.Steer),
+		registerChatUnary(bindings, service, "Queue", apicontract.ChatMutationService.Queue),
+		registerChatUnary(bindings, service, "Compact", apicontract.ChatMutationService.Compact),
 	)
 }
 
 func registerChatUnary[
-	Request protoapi.ChatTargetRequest,
-	Success proto.Message,
+	Request interface {
+		protoapi.ChatTargetRequest
+		*Payload
+	},
+	Success proto.Message, Payload any,
 ](
 	bindings map[string]gatewayBinaryBinding,
 	service protoreflect.ServiceDescriptor,
 	method protoreflect.Name,
-	newRequest func() Request,
 	invoke func(apicontract.ChatMutationService, context.Context, Request) (Success, error),
 ) error {
 	return registerGatewayBinaryUnary(
@@ -66,7 +42,6 @@ func registerChatUnary[
 		service,
 		method,
 		gatewayBinaryCoreActiveOrdinary,
-		newRequest,
 		chatTargetScope[Request],
 		func(g *Gateway, ctx context.Context, _ *connectionState, request Request) (Success, error) {
 			client := g.deps.ChatMutationClient()

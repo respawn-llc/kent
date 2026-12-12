@@ -17,7 +17,6 @@ func registerGoalGatewayBinaryBindings(bindings map[string]gatewayBinaryBinding)
 		service,
 		"Set",
 		gatewayBinaryCoreActiveOrdinary,
-		func() *runtimepb.GoalSetRequest { return &runtimepb.GoalSetRequest{} },
 		goalSetTargetScope,
 		func(g *Gateway, ctx context.Context, _ *connectionState, request *runtimepb.GoalSetRequest) (*runtimepb.GoalSetSuccess, error) {
 			client := g.deps.ChatMutationClient()
