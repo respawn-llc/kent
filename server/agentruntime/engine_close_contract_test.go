@@ -7,6 +7,8 @@ import (
 
 	"core/server/llm"
 	"core/server/tools"
+	"core/shared/clientui"
+	"core/shared/runtimeinput"
 	"core/shared/textutil"
 )
 
@@ -23,6 +25,28 @@ func TestRetirementBeforeSteerAcceptanceRejectsTheMessage(t *testing.T) {
 	}
 	if engine.HasQueuedUserWork() {
 		t.Fatal("retired Runtime accepted a message it cannot deliver")
+	}
+}
+
+func TestRetirementBeforeWorktreeAcceptanceRejectsTheTransition(t *testing.T) {
+	engine := pendingWorkTestEngine(t, Config{Model: "gpt-6-sol"})
+	_, err := engine.ScheduleWorktreeTransitionWithAcceptance(t.Context(), clientui.NewWorktreeTransitionID(),
+		runtimeinput.PendingWorkWorktreeTransition{Transition: runtimeinput.PendingWorkWorktreeTransitionLeave},
+		func(commit func() (bool, error)) (bool, error) {
+			if !engine.BeginRetirement() {
+				t.Fatal("idle Runtime could not begin retirement")
+			}
+			accepted, err := commit()
+			if accepted {
+				t.Error("retired Runtime accepted a Worktree transition")
+			}
+			return accepted, err
+		}, func(context.Context) error {
+			t.Error("retired Runtime executed the transition")
+			return nil
+		})
+	if !errors.Is(err, ErrEngineClosed) {
+		t.Fatalf("schedule after retirement: %v", err)
 	}
 }
 

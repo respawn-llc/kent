@@ -473,24 +473,18 @@ func TestExclusiveStepAuthorityRejectsInterruptedStepBeforeFinalDrain(t *testing
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Model: "gpt-6-sol"})
 	lifecycle := &defaultExclusiveStepLifecycle{engine: eng}
 	eng.stepLifecycle = lifecycle
-	stepCtx, stepID, err := lifecycle.begin(context.Background(), exclusiveStepOptions{ActiveKind: ActiveKindUserTurn})
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	if stepCtx == nil || stepID == "" {
-		t.Fatalf("begin returned ctx=%v stepID=%q, want active step", stepCtx, stepID)
-	}
-	if _, err := lifecycle.InterruptCurrent(nil); err != nil {
-		t.Fatalf("InterruptCurrent: %v", err)
-	}
-	err = eng.ApplyForActiveStep(stepID, func() error {
-		t.Fatal("active-step callback ran after interruption")
-		return nil
+	err := lifecycle.Run(t.Context(), exclusiveStepOptions{ActiveKind: ActiveKindUserTurn}, func(_ context.Context, stepID string) error {
+		if _, err := lifecycle.InterruptCurrent(nil); err != nil {
+			return err
+		}
+		return eng.ApplyForActiveStep(stepID, func() error {
+			t.Fatal("active-step callback ran after interruption")
+			return nil
+		})
 	})
 	if !errors.Is(err, ErrActiveStepInactive) {
 		t.Fatalf("ApplyForActiveStep after interruption error = %v, want ErrActiveStepInactive", err)
 	}
-	lifecycle.end()
 }
 
 func TestExclusiveStepLifecycleSnapshotTracksActiveRun(t *testing.T) {
@@ -671,7 +665,6 @@ func TestExclusiveStepLifecycleInterruptCancelsStoppableWork(t *testing.T) {
 			lifecycle := &defaultExclusiveStepLifecycle{
 				engine: eng,
 				active: &exclusiveRunState{
-					sequence:   1,
 					activeKind: test.kind,
 					cancel:     func() { canceled = true },
 					stepID:     uuid.NewString(),
@@ -703,7 +696,6 @@ func TestExclusiveStepLifecycleInterruptCancelsDespitePersistenceFailure(t *test
 	lifecycle := &defaultExclusiveStepLifecycle{
 		engine: eng,
 		active: &exclusiveRunState{
-			sequence:   1,
 			activeKind: ActiveKindUserTurn,
 			cancel:     func() { canceled = true },
 			stepID:     uuid.NewString(),
@@ -879,13 +871,8 @@ func TestExclusiveStepLifecycleDefersSecondBoundaryReservationToOuterStep(t *tes
 		t.Fatal("timed out waiting for outer Agent Step")
 	}
 
-	firstReservation := &exclusiveStepReservation{
-		Kind:      exclusiveStepReservationWorktreeTransition,
-		queueable: true,
-	}
-	if err := lifecycle.AcquireReservation(firstReservation); err != nil {
-		t.Fatalf("AcquireReservation first: %v", err)
-	}
+	firstReservation, err := lifecycle.reserve(nil)
+	pendingWorkTestNoError(t, err)
 	firstStarted := make(chan struct{})
 	releaseFirstBoundary := make(chan struct{})
 	firstBoundaryReturned := make(chan struct{})
@@ -906,7 +893,7 @@ func TestExclusiveStepLifecycleDefersSecondBoundaryReservationToOuterStep(t *tes
 				return nil
 			},
 		)
-		lifecycle.ReleaseReservation(firstReservation)
+		lifecycle.release(firstReservation)
 		firstDone <- err
 	}()
 	close(releaseOuterBoundary)
@@ -916,14 +903,10 @@ func TestExclusiveStepLifecycleDefersSecondBoundaryReservationToOuterStep(t *tes
 		t.Fatal("timed out waiting for first boundary reservation")
 	}
 
-	secondReservation := &exclusiveStepReservation{
-		Kind:      exclusiveStepReservationWorktreeTransition,
-		queueable: true,
-	}
-	if err := lifecycle.AcquireReservation(secondReservation); err != nil {
-		t.Fatalf("AcquireReservation second: %v", err)
-	}
+	secondReservation, err := lifecycle.reserve(nil)
+	pendingWorkTestNoError(t, err)
 	secondStarted := make(chan struct{})
+	releaseSecond := make(chan struct{})
 	secondDone := make(chan error, 1)
 	go func() {
 		err := lifecycle.RunNext(
@@ -931,10 +914,11 @@ func TestExclusiveStepLifecycleDefersSecondBoundaryReservationToOuterStep(t *tes
 			exclusiveStepOptions{ActiveKind: ActiveKindRuntimeMaintenance, Reservation: secondReservation},
 			func(context.Context, string) error {
 				close(secondStarted)
+				<-releaseSecond
 				return nil
 			},
 		)
-		lifecycle.ReleaseReservation(secondReservation)
+		lifecycle.release(secondReservation)
 		secondDone <- err
 	}()
 
@@ -958,6 +942,7 @@ func TestExclusiveStepLifecycleDefersSecondBoundaryReservationToOuterStep(t *tes
 	}
 	select {
 	case <-secondStarted:
+		close(releaseSecond)
 	case err := <-secondDone:
 		t.Fatalf("second boundary reservation failed before starting: %v", err)
 	case <-time.After(runtimeTestSynchronizationTimeout):
@@ -968,31 +953,6 @@ func TestExclusiveStepLifecycleDefersSecondBoundaryReservationToOuterStep(t *tes
 	}
 	if err := <-outerDone; err != nil {
 		t.Fatalf("outer Agent Step: %v", err)
-	}
-}
-
-func TestExclusiveStepOperationalReservationsReceiveAdmissionOrder(t *testing.T) {
-	engine := &Engine{}
-	lifecycle := &defaultExclusiveStepLifecycle{engine: engine}
-	first := &exclusiveStepReservation{
-		Kind:        exclusiveStepReservationManualCompaction,
-		queueable:   true,
-		pendingWork: &pendingOperationalWork{},
-	}
-	second := &exclusiveStepReservation{
-		Kind:        exclusiveStepReservationWorktreeTransition,
-		queueable:   true,
-		pendingWork: &pendingOperationalWork{},
-	}
-	if err := lifecycle.AcquireReservation(first); err != nil {
-		t.Fatalf("AcquireReservation first: %v", err)
-	}
-	if err := lifecycle.AcquireReservation(second); err != nil {
-		t.Fatalf("AcquireReservation second: %v", err)
-	}
-	pending := lifecycle.pendingOperationalWork()
-	if len(pending) != 2 || pending[0].order == 0 || pending[1].order != pending[0].order+1 {
-		t.Fatalf("operational admission order = %+v, want two consecutive nonzero values", pending)
 	}
 }
 

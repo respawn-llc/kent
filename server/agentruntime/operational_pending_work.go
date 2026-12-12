@@ -13,7 +13,7 @@ import (
 type operationalPendingWorkRequest struct {
 	item   runtimeinput.PendingWorkItem
 	accept CommandAcceptance
-	run    func(context.Context, *exclusiveStepReservation, runtimeinput.PendingWorkItem) error
+	run    func(context.Context, *exclusiveStepWaiter) error
 }
 
 func (e *Engine) scheduleOperationalPendingWork(ctx context.Context, request operationalPendingWorkRequest) error {
@@ -38,23 +38,15 @@ func (e *Engine) scheduleOperationalPendingWork(ctx context.Context, request ope
 			return err
 		}
 	}
-	reservationKind := exclusiveStepReservationWorktreeTransition
-	if request.item.Kind == runtimeinput.PendingWorkItemKindManualCompaction {
-		reservationKind = exclusiveStepReservationManualCompaction
-	}
-
-	reservation := &exclusiveStepReservation{
-		Kind:      reservationKind,
-		queueable: true,
-	}
+	var reservation *exclusiveStepWaiter
 	pendingCtx, cancelPending := context.WithCancelCause(context.Background())
 	committed, acceptErr := runCommandAcceptance(request.accept, func() (bool, error) {
-		reservation.pendingWork = &pendingOperationalWork{
-			item:   request.item,
-			cancel: cancelPending,
-		}
-		if err := e.stepLifecycle.AcquireReservation(reservation); err != nil {
-			reservation.pendingWork = nil
+		var err error
+		reservation, err = e.stepLifecycle.reserve(&pendingOperationalWork{
+			orderedPendingWorkItem: orderedPendingWorkItem{item: request.item},
+			cancel:                 cancelPending,
+		})
+		if err != nil {
 			return false, err
 		}
 		e.publishPendingWorkChanged()
@@ -63,7 +55,7 @@ func (e *Engine) scheduleOperationalPendingWork(ctx context.Context, request ope
 	})
 	if err := commandAcceptanceResult(committed, acceptErr); err != nil {
 		if committed {
-			e.stepLifecycle.ReleaseReservation(reservation)
+			e.stepLifecycle.release(reservation)
 		}
 		cancelPending(err)
 		return err
@@ -75,8 +67,8 @@ func (e *Engine) scheduleOperationalPendingWork(ctx context.Context, request ope
 		})
 		defer stopLifecycleCancellation()
 		defer cancelPending(context.Canceled)
-		defer e.stepLifecycle.ReleaseReservation(reservation)
-		return request.run(pendingCtx, reservation, request.item)
+		defer e.stepLifecycle.release(reservation)
+		return request.run(pendingCtx, reservation)
 	}
 	var launched bool
 	if request.item.Kind == runtimeinput.PendingWorkItemKindWorktreeTransition {
@@ -88,24 +80,23 @@ func (e *Engine) scheduleOperationalPendingWork(ctx context.Context, request ope
 		})
 	}
 	if !launched {
-		e.stepLifecycle.ReleaseReservation(reservation)
+		e.stepLifecycle.release(reservation)
 		cancelPending(ErrEngineClosed)
 		return ErrEngineClosed
 	}
 	return nil
 }
 
-func manualCompactionPendingWorkItem(payload runtimeinput.ManualCompactionAdmission) (runtimeinput.PendingWorkItem, error) {
+func manualCompactionPendingWorkItem(payload runtimeinput.ManualCompactionAdmission) runtimeinput.PendingWorkItem {
 	if payload.Guidance != nil {
 		guidance := *payload.Guidance
 		payload.Guidance = &guidance
 	}
 	canonical := payload.CanonicalInput()
-	item := runtimeinput.PendingWorkItem{
+	return runtimeinput.PendingWorkItem{
 		ID: runtimeids.NewQueueItemID(), Lane: runtimeinput.PendingWorkLaneSteer, Kind: runtimeinput.PendingWorkItemKindManualCompaction,
 		CanonicalInput: canonical, ManualCompaction: &payload,
 	}
-	return item, nil
 }
 
 func worktreePendingWorkItem(id clientui.WorktreeTransitionID, payload runtimeinput.PendingWorkWorktreeTransition) (runtimeinput.PendingWorkItem, error) {

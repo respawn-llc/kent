@@ -168,14 +168,11 @@ func (e *Engine) scheduleManualCompaction(
 	onActive func(),
 	accept CommandAcceptance,
 ) (session.CommitReceipt, error) {
-	item, err := manualCompactionPendingWorkItem(admission)
-	if err != nil {
-		return session.CommitReceipt{}, err
-	}
-	err = e.scheduleOperationalPendingWork(ctx, operationalPendingWorkRequest{
+	item := manualCompactionPendingWorkItem(admission)
+	err := e.scheduleOperationalPendingWork(ctx, operationalPendingWorkRequest{
 		item:   item,
 		accept: accept,
-		run: func(pendingCtx context.Context, reservation *exclusiveStepReservation, pendingItem runtimeinput.PendingWorkItem) error {
+		run: func(pendingCtx context.Context, reservation *exclusiveStepWaiter) error {
 			receipt, runErr := e.compactContext(
 				pendingCtx,
 				ActiveKindCompaction,
@@ -193,7 +190,7 @@ func (e *Engine) scheduleManualCompaction(
 				!receipt.Committed &&
 				!errors.As(runErr, &selectionFailure) &&
 				!errors.Is(runErr, errPendingOperationalWorkRemoved) {
-				runErr = errors.Join(runErr, e.publishPendingWorkTechnicalRestoration(pendingItem))
+				runErr = errors.Join(runErr, e.publishPendingWorkTechnicalRestoration(item))
 			}
 			return runErr
 		},
@@ -275,7 +272,7 @@ func (e *Engine) compactContext(
 
 	instructions compactionInstructionsInput,
 	includePreservedUserMessage bool,
-	reservation *exclusiveStepReservation,
+	reservation *exclusiveStepWaiter,
 	onActive func(),
 	accept CommandAcceptance,
 	requireEligibility bool,
@@ -364,17 +361,14 @@ func (e *Engine) maybeReserveEagerCompaction(activeKind ActiveKind, assistant ll
 	if !planner.autoCompactionAvailable(planningSnapshot) || !planner.eagerCompactionEligible(planningSnapshot) {
 		return
 	}
-	reservation := &exclusiveStepReservation{
-		Kind:      exclusiveStepReservationManualCompaction,
-		queueable: true,
-	}
-	if err := e.stepLifecycle.AcquireReservation(reservation); err != nil {
+	reservation, err := e.stepLifecycle.reserve(nil)
+	if err != nil {
 		e.surfaceRunError(err)
 		return
 	}
 	if !e.launchLifecycleTask(func(ctx context.Context) *resultGroupFatal {
-		defer e.stepLifecycle.ReleaseReservation(reservation)
-		err := runExclusiveStepWhenIdle(ctx, e.stepLifecycle, ActiveKindCompaction, reservation, func(stepCtx context.Context, stepID string) error {
+		defer e.stepLifecycle.release(reservation)
+		err := e.stepLifecycle.RunNext(ctx, exclusiveStepOptions{ActiveKind: ActiveKindCompaction, Reservation: reservation}, func(stepCtx context.Context, stepID string) error {
 			planningSnapshot := e.compactionPlanningSnapshot()
 			planner := e.compactionPlannerState()
 			if !planner.autoCompactionAvailable(planningSnapshot) || !planner.eagerCompactionEligible(planningSnapshot) {
@@ -399,7 +393,7 @@ func (e *Engine) maybeReserveEagerCompaction(activeKind ActiveKind, assistant ll
 		e.surfaceRunError(err)
 		return nil
 	}) {
-		e.stepLifecycle.ReleaseReservation(reservation)
+		e.stepLifecycle.release(reservation)
 	}
 }
 func (e *Engine) autoCompactIfNeeded(ctx context.Context, stepID string, mode compactionMode, preview ...llm.ResponseItem) error {

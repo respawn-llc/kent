@@ -9,20 +9,7 @@ import (
 type exclusiveStepOptions struct {
 	EmitRunState bool
 	ActiveKind   ActiveKind
-	Reservation  *exclusiveStepReservation
-}
-
-type exclusiveStepReservationKind uint8
-
-const (
-	exclusiveStepReservationManualCompaction exclusiveStepReservationKind = iota + 1
-	exclusiveStepReservationWorktreeTransition
-)
-
-type exclusiveStepReservation = struct {
-	Kind        exclusiveStepReservationKind
-	queueable   bool
-	pendingWork *pendingOperationalWork
+	Reservation  *exclusiveStepWaiter
 }
 
 type stepLoopOptions struct {

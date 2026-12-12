@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"core/server/llm"
 	"core/server/tools"
 	"core/shared/clientui"
 	"core/shared/runtimeids"
@@ -64,6 +65,40 @@ func TestPendingWorkProjectsAcceptedMessageAndCompactionOrder(t *testing.T) {
 	}
 
 	releaseMaintenance()
+}
+
+func TestOperationalWorkStartsInAcceptanceOrder(t *testing.T) {
+	for _, compactFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("compactFirst=%t", compactFirst), func(t *testing.T) {
+			engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{
+				responses: []llm.Response{finalTextResponse("summary")},
+			}, tools.NewRegistry(), Config{Model: "gpt-6-sol", CompactionMode: "local"})
+			completeManualEligibilityAgentStep(t, engine)
+			release := pendingWorkTestHoldStep(t, engine, ActiveKindUserTurn)
+			starts := make(chan runtimeinput.PendingWorkItemKind, 2)
+			for _, compact := range []bool{compactFirst, !compactFirst} {
+				if compact {
+					_, err := engine.CompactContextWithActiveHook(t.Context(), "", func() {
+						starts <- runtimeinput.PendingWorkItemKindManualCompaction
+					})
+					pendingWorkTestNoError(t, err)
+				} else {
+					leave := runtimeinput.PendingWorkWorktreeTransition{Transition: runtimeinput.PendingWorkWorktreeTransitionLeave}
+					_, err := engine.ScheduleWorktreeTransition(t.Context(), clientui.NewWorktreeTransitionID(), leave, func(context.Context) error {
+						starts <- runtimeinput.PendingWorkItemKindWorktreeTransition
+						return nil
+					})
+					pendingWorkTestNoError(t, err)
+				}
+			}
+			accepted := pendingWorkTestSnapshot(t, engine).Items
+			release()
+			waitEngineLifecycleTasks(t, engine)
+			if len(accepted) != 2 || len(starts) != 2 || <-starts != accepted[0].Kind || <-starts != accepted[1].Kind {
+				t.Fatalf("start order diverged from accepted operations: %+v", accepted)
+			}
+		})
+	}
 }
 
 func TestPendingWorkProjectsShellAction(t *testing.T) {
