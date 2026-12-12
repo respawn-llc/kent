@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"core/server/llm"
-	"core/server/sessionstore"
 	"core/shared/textutil"
 )
 
@@ -25,30 +24,12 @@ func (w *responseItemMessageWalker) Apply(item llm.ResponseItem) {
 	}
 	switch item.Type {
 	case llm.ResponseItemTypeMessage:
-		role := llm.RoleUser
-		if item.Role != nil {
-			role = *item.Role
-		} else {
-			role = llm.RoleUser
-		}
-		msg := llm.Message{
-			Role:                 role,
-			MessageType:          item.MessageType,
-			SourcePath:           item.SourcePath,
-			WorktreeContext:      session.CloneWorktreeContext(item.WorktreeContext),
-			Phase:                item.Phase,
-			Content:              textutil.Pointer(item.Content),
-			CompactContent:       item.CompactContent,
-			BackgroundActivityID: item.BackgroundActivityID,
-			BackgroundExitCode:   textutil.Pointer(item.BackgroundExitCode),
-			Name:                 item.Name,
-		}
-		if role == llm.RoleAssistant {
-			w.flushAssistant()
+		msg := item.Message()
+		w.flushAssistant()
+		if msg.Role == llm.RoleAssistant {
 			w.currentAssistant = &msg
 			return
 		}
-		w.flushAssistant()
 		w.emit(msg)
 	case llm.ResponseItemTypeFunctionCall, llm.ResponseItemTypeCustomToolCall:
 		assistant := w.ensureAssistant()
@@ -73,21 +54,12 @@ func (w *responseItemMessageWalker) Apply(item llm.ResponseItem) {
 		if !present {
 			return
 		}
-		w.emit(llm.Message{
-			Role:        llm.RoleTool,
-			MessageType: llm.ToolOutputMessageType(item.Type == llm.ResponseItemTypeCustomToolOutput),
-			ToolCallID:  (*runtimeids.ToolCallID)(textutil.Value(callID)),
-			Name:        textutil.Pointer(item.Name),
-			Content:     textutil.Value(stringFromJSONRawRuntime(item.Output)),
-		})
+		w.emit(item.ToolOutputMessage(runtimeids.ToolCallID(callID)))
 	case llm.ResponseItemTypeReasoning:
-		id, hasID := textutil.OptionalTrimmed(item.ID)
-		encrypted, hasEncrypted := textutil.OptionalTrimmed(item.EncryptedContent)
-		if !hasID || !hasEncrypted {
-			return
+		if reasoning, ok := item.EncryptedReasoning(); ok {
+			assistant := w.ensureAssistant()
+			assistant.ReasoningItems = append(assistant.ReasoningItems, reasoning)
 		}
-		assistant := w.ensureAssistant()
-		assistant.ReasoningItems = append(assistant.ReasoningItems, llm.ReasoningItem{ID: id, EncryptedContent: encrypted, Attribution: item.Attribution.Clone()})
 	}
 }
 
@@ -118,18 +90,6 @@ func (w *responseItemMessageWalker) flushAssistant() {
 	w.emit(msg)
 }
 
-func stringFromJSONRawRuntime(raw json.RawMessage) string {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" {
-		return ""
-	}
-	var text string
-	if json.Unmarshal(raw, &text) == nil {
-		return text
-	}
-	return trimmed
-}
-
 func normalizeRuntimeToolInput(arguments string) json.RawMessage {
 	arguments = strings.TrimSpace(arguments)
 	if arguments == "" {
@@ -144,19 +104,13 @@ func normalizeRuntimeToolInput(arguments string) json.RawMessage {
 
 func collectMaterializedToolCalls(items []llm.ResponseItem) map[runtimeids.ToolCallID]struct{} {
 	out := make(map[runtimeids.ToolCallID]struct{})
-	walker := newResponseItemMessageWalker(func(msg llm.Message) {
-		if msg.Role != llm.RoleTool {
-			return
-		}
-		callID, present := textutil.OptionalValue(msg.ToolCallID)
-		if !present {
-			return
-		}
-		out[callID] = struct{}{}
-	})
 	for _, item := range items {
-		walker.Apply(item)
+		if !isToolOutputItem(item.Type) {
+			continue
+		}
+		if id, present := textutil.FirstOptionalTrimmed(item.CallID, item.ID); present {
+			out[runtimeids.ToolCallID(id)] = struct{}{}
+		}
 	}
-	walker.Flush()
 	return out
 }

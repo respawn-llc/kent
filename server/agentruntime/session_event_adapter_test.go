@@ -258,8 +258,7 @@ func TestSessionQuestionCompletionAdapterCarriesTypedAnswer(t *testing.T) {
 				ToolCallID: textutil.Value(result.CallID),
 				Name:       textutil.Value(string(result.Name)),
 			},
-			map[runtimeids.ToolCallID]tools.Result{result.CallID: result},
-			nil,
+			transcriptResults{result.CallID: {result: &result}},
 		)
 		if len(entries) != 1 || entries[0].QuestionAnswer == nil ||
 			!textutil.EqualOptional(entries[0].QuestionAnswer.SelectedOptionNumber, result.QuestionAnswer.SelectedOptionNumber) ||
