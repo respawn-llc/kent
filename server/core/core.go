@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
-	"sync"
 
 	"core/server/chatcontext"
 	"core/server/launch"
@@ -19,30 +18,9 @@ import (
 	"core/shared/config"
 	attentionpb "core/shared/protoapi/gen/kent/api/attention"
 	onboardingpb "core/shared/protoapi/gen/kent/api/onboarding"
-	runpromptpb "core/shared/protoapi/gen/kent/api/run_prompt"
-	sessionlaunchpb "core/shared/protoapi/gen/kent/api/session_launch"
 	"core/shared/serverapi"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
-
-type Core struct {
-	connectionRotation *launch.ConnectionRotation
-	bundles            *Bundles
-	closeOnce          sync.Once
-	closeErr           error
-}
-
-type unregisteredSessionLaunchClient struct{}
-
-func (unregisteredSessionLaunchClient) PlanSession(context.Context, *sessionlaunchpb.SessionPlanRequest) (*sessionlaunchpb.SessionPlanSuccess, error) {
-	return nil, serverapi.ErrWorkspaceNotRegistered
-}
-
-type unregisteredRunPromptClient struct{}
-
-func (unregisteredRunPromptClient) RunPrompt(context.Context, *runpromptpb.Request, serverapi.RunPromptProgressSink) (*runpromptpb.Success, error) {
-	return nil, serverapi.ErrWorkspaceNotRegistered
-}
 
 type unavailableAttentionNotificationClient struct{}
 
@@ -55,18 +33,16 @@ func (unavailableAttentionNotificationClient) SubscribeSessionAttentionNotificat
 }
 
 type projectContext struct {
-	config         config.App
-	projectID      string
-	workspaceID    string
-	projectRoot    string
-	projectSession string
+	config      config.App
+	projectID   string
+	projectRoot string
 }
 
 func (s *Core) ProjectExists(ctx context.Context, projectID string) error {
-	if s == nil || s.safeBundles().Persistence.metadataStore == nil {
+	if s == nil || s.metadataStore == nil {
 		return errors.New("metadata store is required")
 	}
-	_, err := s.safeBundles().Persistence.metadataStore.GetProjectEditMetadata(ctx, strings.TrimSpace(projectID))
+	_, err := s.metadataStore.GetProjectEditMetadata(ctx, strings.TrimSpace(projectID))
 	return err
 }
 
@@ -76,10 +52,10 @@ func (s *Core) SessionBelongsToProject(ctx context.Context, sessionID string, pr
 	if trimmedProjectID == "" {
 		return fmt.Errorf("project id is required")
 	}
-	if s == nil || s.safeBundles().Persistence.metadataStore == nil {
+	if s == nil || s.metadataStore == nil {
 		return errors.New("metadata store is required")
 	}
-	belongs, err := s.safeBundles().Persistence.metadataStore.SessionBelongsToProject(ctx, trimmedSessionID, trimmedProjectID)
+	belongs, err := s.metadataStore.SessionBelongsToProject(ctx, trimmedSessionID, trimmedProjectID)
 	if err != nil {
 		return fmt.Errorf(
 			"resolve project membership for session %q in project %q: %w",
@@ -94,16 +70,12 @@ func (s *Core) SessionBelongsToProject(ctx context.Context, sessionID string, pr
 	return nil
 }
 
-func (s *Core) SessionLaunchClientForProject(ctx context.Context, projectID string) (apicontract.SessionLaunchService, error) {
-	return s.SessionLaunchClientForProjectWorkspace(ctx, projectID, s.safeBundles().Projects.cfg.WorkspaceRoot)
-}
-
 func (s *Core) SessionLaunchClientForProjectWorkspaceID(ctx context.Context, projectID string, workspaceID string) (apicontract.SessionLaunchService, error) {
 	projectCtx, err := s.resolveProjectContext(ctx, projectID, workspaceID, "")
 	if err != nil {
 		return nil, err
 	}
-	return s.sessionLaunchClientForProjectContext(projectCtx), nil
+	return s.newSessionLaunchService(projectCtx), nil
 }
 
 func (s *Core) SessionLaunchClientForProjectWorkspace(ctx context.Context, projectID string, workspaceRoot string) (apicontract.SessionLaunchService, error) {
@@ -111,11 +83,7 @@ func (s *Core) SessionLaunchClientForProjectWorkspace(ctx context.Context, proje
 	if err != nil {
 		return nil, err
 	}
-	return s.sessionLaunchClientForProjectContext(projectCtx), nil
-}
-
-func (s *Core) RunPromptClientForProject(ctx context.Context, projectID string) (apicontract.RunPromptService, error) {
-	return s.RunPromptClientForProjectWorkspace(ctx, projectID, s.safeBundles().Projects.cfg.WorkspaceRoot)
+	return s.newSessionLaunchService(projectCtx), nil
 }
 
 func (s *Core) RunPromptClientForProjectWorkspaceID(ctx context.Context, projectID string, workspaceID string) (apicontract.RunPromptService, error) {
@@ -135,7 +103,7 @@ func (s *Core) RunPromptClientForProjectWorkspace(ctx context.Context, projectID
 }
 
 func (s *Core) resolveProjectContext(ctx context.Context, projectID string, workspaceID string, workspaceRoot string) (projectContext, error) {
-	if s == nil || s.safeBundles().Persistence.metadataStore == nil {
+	if s == nil || s.metadataStore == nil {
 		return projectContext{}, errors.New("metadata store is required")
 	}
 	trimmedProjectID := strings.TrimSpace(projectID)
@@ -144,7 +112,7 @@ func (s *Core) resolveProjectContext(ctx context.Context, projectID string, work
 	}
 	trimmedWorkspaceID := strings.TrimSpace(workspaceID)
 	if trimmedWorkspaceID != "" {
-		binding, err := s.safeBundles().Persistence.metadataStore.LookupWorkspaceBindingByID(ctx, trimmedWorkspaceID)
+		binding, err := s.metadataStore.LookupWorkspaceBindingByID(ctx, trimmedWorkspaceID)
 		if err != nil {
 			return projectContext{}, err
 		}
@@ -160,39 +128,18 @@ func (s *Core) resolveProjectContext(ctx context.Context, projectID string, work
 				Availability: availability,
 			}
 		}
-		projectCfg, err := s.configForWorkspace(binding.CanonicalRoot)
-		if err != nil {
-			return projectContext{}, err
-		}
-		return projectContext{
-			config:         projectCfg,
-			projectID:      trimmedProjectID,
-			workspaceID:    binding.WorkspaceID,
-			projectRoot:    binding.CanonicalRoot,
-			projectSession: filepath.Join(filepath.Join(projectCfg.PersistenceRoot, "projects"), trimmedProjectID, "sessions"),
-		}, nil
+		return s.projectContextAt(trimmedProjectID, binding.CanonicalRoot)
 	}
 	trimmedWorkspaceRoot := strings.TrimSpace(workspaceRoot)
 	if trimmedWorkspaceRoot != "" {
-		store := s.safeBundles().Persistence.metadataStore
+		store := s.metadataStore
 		resolution, err := store.ResolveProjectWorkspacePath(ctx, trimmedProjectID, trimmedWorkspaceRoot)
 		if err != nil {
 			return projectContext{}, err
 		}
 		switch resolution.Kind {
 		case metadata.ProjectWorkspacePathWorkspace:
-			binding := resolution.Binding
-			projectCfg, err := s.configForWorkspace(binding.CanonicalRoot)
-			if err != nil {
-				return projectContext{}, err
-			}
-			return projectContext{
-				config:         projectCfg,
-				projectID:      trimmedProjectID,
-				workspaceID:    binding.WorkspaceID,
-				projectRoot:    binding.CanonicalRoot,
-				projectSession: filepath.Join(filepath.Join(projectCfg.PersistenceRoot, "projects"), trimmedProjectID, "sessions"),
-			}, nil
+			return s.projectContextAt(trimmedProjectID, resolution.Binding.CanonicalRoot)
 		case metadata.ProjectWorkspacePathWorktree, metadata.ProjectWorkspacePathOtherProject:
 			return projectContext{}, serverapi.ErrWorkspaceNotRegistered
 		case metadata.ProjectWorkspacePathUnregistered:
@@ -201,11 +148,11 @@ func (s *Core) resolveProjectContext(ctx context.Context, projectID string, work
 			return projectContext{}, fmt.Errorf("invalid Project Workspace path resolution kind %d", resolution.Kind)
 		}
 	}
-	_, err := s.safeBundles().Persistence.metadataStore.GetProjectEditMetadata(ctx, trimmedProjectID)
+	_, err := s.metadataStore.GetProjectEditMetadata(ctx, trimmedProjectID)
 	if err != nil {
 		return projectContext{}, err
 	}
-	primaryWorkspace, err := s.safeBundles().Persistence.metadataStore.ResolveProjectSourceWorkspace(ctx, trimmedProjectID)
+	primaryWorkspace, err := s.metadataStore.ResolveProjectSourceWorkspace(ctx, trimmedProjectID)
 	if err != nil {
 		return projectContext{}, err
 	}
@@ -221,28 +168,30 @@ func (s *Core) resolveProjectContext(ctx context.Context, projectID string, work
 			Availability: availability,
 		}
 	}
-	projectCfg, err := s.configForWorkspace(primaryWorkspace.CanonicalRootPath)
+	return s.projectContextAt(trimmedProjectID, primaryWorkspace.CanonicalRootPath)
+}
+
+func (s *Core) projectContextAt(projectID, root string) (projectContext, error) {
+	projectCfg, err := s.configForWorkspace(root)
 	if err != nil {
 		return projectContext{}, err
 	}
-	return projectContext{
-		config:         projectCfg,
-		projectID:      trimmedProjectID,
-		workspaceID:    primaryWorkspace.ID,
-		projectRoot:    primaryWorkspace.CanonicalRootPath,
-		projectSession: filepath.Join(filepath.Join(projectCfg.PersistenceRoot, "projects"), trimmedProjectID, "sessions"),
-	}, nil
+	return projectContext{config: projectCfg, projectID: projectID, projectRoot: root}, nil
+}
+
+func (p projectContext) sessionDir() string {
+	return filepath.Join(p.config.PersistenceRoot, "projects", p.projectID, "sessions")
 }
 
 func (s *Core) configForWorkspace(workspaceRoot string) (config.App, error) {
 	if s == nil {
 		return config.App{}, errors.New("core is required")
 	}
-	if strings.TrimSpace(s.safeBundles().Projects.cfg.WorkspaceRoot) != "" {
-		currentRoot, currentErr := config.CanonicalWorkspaceRoot(s.safeBundles().Projects.cfg.WorkspaceRoot)
+	if strings.TrimSpace(s.cfg.WorkspaceRoot) != "" {
+		currentRoot, currentErr := config.CanonicalWorkspaceRoot(s.cfg.WorkspaceRoot)
 		requestedRoot, requestedErr := config.CanonicalWorkspaceRoot(workspaceRoot)
 		if currentErr == nil && requestedErr == nil && currentRoot == requestedRoot {
-			projectCfg := s.safeBundles().Projects.cfg
+			projectCfg := s.cfg
 			projectCfg.WorkspaceRoot = requestedRoot
 			return projectCfg, nil
 		}
@@ -254,122 +203,60 @@ func (s *Core) reloadWorkspaceConfig(workspaceRoot string) (config.App, error) {
 	if s == nil {
 		return config.App{}, errors.New("core is required")
 	}
-	return s.safeBundles().Projects.freshWorkspace.Resolve(workspaceRoot)
-}
-
-func (s *Core) sessionLaunchClientForProjectContext(projectCtx projectContext) apicontract.SessionLaunchService {
-	if s == nil {
-		return nil
-	}
-	scopeKey := projectWorkspaceScopeKey(projectCtx)
-	s.safeBundles().Sessions.mu.Lock()
-	defer s.safeBundles().Sessions.mu.Unlock()
-	if cached := s.safeBundles().Sessions.sessionLaunchMap[scopeKey]; cached != nil {
-		return cached
-	}
-	service := s.sessionLaunchServiceForProjectContextLocked(projectCtx)
-	client := service
-	s.safeBundles().Sessions.sessionLaunchMap[scopeKey] = client
-	return client
-}
-
-func (s *Core) sessionLaunchServiceForProjectContext(projectCtx projectContext) *sessionlaunch.Service {
-	if s == nil {
-		return nil
-	}
-	s.safeBundles().Sessions.mu.Lock()
-	defer s.safeBundles().Sessions.mu.Unlock()
-	return s.sessionLaunchServiceForProjectContextLocked(projectCtx)
-}
-
-func (s *Core) sessionLaunchServiceForProjectContextLocked(projectCtx projectContext) *sessionlaunch.Service {
-	scopeKey := projectWorkspaceScopeKey(projectCtx)
-	if cached := s.safeBundles().Sessions.sessionServices[scopeKey]; cached != nil {
-		return cached
-	}
-	service := s.newSessionLaunchService(projectCtx)
-	s.safeBundles().Sessions.sessionServices[scopeKey] = service
-	return service
+	return s.freshWorkspace.Resolve(workspaceRoot)
 }
 
 func (s *Core) newSessionLaunchService(projectCtx projectContext) *sessionlaunch.Service {
 	return sessionlaunch.NewService(launch.Planner{
 		Rotation:          s.connectionRotation,
 		Config:            projectCtx.config,
-		ContainerDir:      projectCtx.projectSession,
+		ContainerDir:      projectCtx.sessionDir(),
 		ProjectScope:      &projectCtx.projectID,
-		StoreOptions:      s.safeBundles().Persistence.metadataStore.ProjectSessionStoreOptions(projectCtx.projectID),
-		PersistedSessions: s.safeBundles().Persistence.metadataStore,
-		CallerSessions:    s.safeBundles().Persistence.metadataStore,
-		ExecutionTargets:  s.safeBundles().Persistence.metadataStore,
-		SessionProjects:   s.safeBundles().Persistence.metadataStore, ManagedWorktreeRoots: s.safeBundles().Persistence.metadataStore,
+		StoreOptions:      s.metadataStore.ProjectSessionStoreOptions(projectCtx.projectID),
+		PersistedSessions: s.metadataStore,
+		CallerSessions:    s.metadataStore,
+		ExecutionTargets:  s.metadataStore,
+		SessionProjects:   s.metadataStore, ManagedWorktreeRoots: s.metadataStore,
 		ReloadConfig: func() (config.App, error) {
 			return s.reloadWorkspaceConfig(projectCtx.projectRoot)
 		},
 	}, sessionlaunch.ChatSettingsOwner{
-		Authority: s.safeBundles().Runtime.runtimeAuthority,
-		Registry:  s.safeBundles().Runtime.runtimeRegistry,
-		Changes:   s.safeBundles().Sessions.settingsChanges,
-	}, s.safeBundles().Persistence.metadataStore)
+		Authority: s.runtimeAuthority,
+		Registry:  s.runtimeRegistry,
+		Changes:   s.settingsChanges,
+	}, s.metadataStore)
 }
 
 func (s *Core) runPromptClientForProjectContext(projectCtx projectContext) apicontract.RunPromptService {
-	if s == nil {
-		return nil
-	}
-	scopeKey := projectWorkspaceScopeKey(projectCtx)
-	s.safeBundles().Sessions.runPromptMu.Lock()
-	defer s.safeBundles().Sessions.runPromptMu.Unlock()
-	if cached := s.safeBundles().Sessions.runPromptMap[scopeKey]; cached != nil {
-		return cached
-	}
-	client := runprompt.NewInProcessRunPromptClient(runprompt.HeadlessBootstrap{
-		Metadata:               s.safeBundles().Persistence.metadataStore,
-		SessionLaunch:          s.sessionLaunchServiceForProjectContext(projectCtx),
-		PromptHistory:          s.safeBundles().Persistence.metadataStore,
-		RuntimeAuthority:       s.safeBundles().Runtime.runtimeAuthority,
-		LiveRunObserver:        s.safeBundles().Runtime.liveRunObserver,
-		ManagedWorktreeBaseDir: s.safeBundles().Projects.cfg.Settings.Worktrees.BaseDir,
+	return runprompt.NewInProcessRunPromptClient(runprompt.HeadlessBootstrap{
+		Metadata:               s.metadataStore,
+		SessionLaunch:          s.newSessionLaunchService(projectCtx),
+		PromptHistory:          s.metadataStore,
+		RuntimeAuthority:       s.runtimeAuthority,
+		LiveRunObserver:        s.runtimeControls,
+		ManagedWorktreeBaseDir: s.cfg.Settings.Worktrees.BaseDir,
 	})
-	s.safeBundles().Sessions.runPromptMap[scopeKey] = client
-	return client
-}
-
-func projectWorkspaceScopeKey(projectCtx projectContext) string {
-	return strings.TrimSpace(projectCtx.projectID) + "\n" + strings.TrimSpace(projectCtx.config.WorkspaceRoot) + "\n" + strings.TrimSpace(projectCtx.workspaceID)
-}
-
-func (s *Core) Close() error {
-	if s == nil {
-		return nil
-	}
-	s.closeOnce.Do(func() {
-		if s.bundles != nil {
-			s.closeErr = closeLifecycleResources(s.safeBundles().cleanup)
-		}
-	})
-	return s.closeErr
 }
 
 func (s *Core) Config() config.App {
 	if s == nil {
 		return config.App{}
 	}
-	return s.safeBundles().Projects.cfg
+	return s.cfg
 }
 
 func (s *Core) MetadataStore() *metadata.Store {
 	if s == nil {
 		return nil
 	}
-	return s.safeBundles().Persistence.metadataStore
+	return s.metadataStore
 }
 
 func (s *Core) SessionViewClient() apicontract.SessionViewService {
 	if s == nil {
 		return nil
 	}
-	service := s.safeBundles().Sessions.sessionViews
+	service := s.sessionViews
 	if service == nil {
 		return nil
 	}
@@ -380,7 +267,7 @@ func (s *Core) ViewedImageOriginalOpener() sessionview.ViewedImageOriginalOpener
 	if s == nil {
 		return nil
 	}
-	service := s.safeBundles().Sessions.sessionViews
+	service := s.sessionViews
 	if service == nil {
 		return nil
 	}
@@ -388,10 +275,10 @@ func (s *Core) ViewedImageOriginalOpener() sessionview.ViewedImageOriginalOpener
 }
 
 func (s *Core) SessionChatContextOwner() chatcontext.SessionOwner {
-	if s == nil {
+	if s == nil || s.sessionViews == nil {
 		return nil
 	}
-	return s.safeBundles().Sessions.sessionContextOwner
+	return s.sessionViews
 }
 
 func (s *Core) ChatSettingsClient() apicontract.ChatSettingsService {
@@ -402,51 +289,49 @@ func (s *Core) ChatMutationClient() apicontract.ChatMutationService {
 	if s == nil {
 		return nil
 	}
-	return s.safeBundles().Chat.mutations
+	return s.mutations
 }
 
 func (s *Core) ProjectID() string {
 	if s == nil {
 		return ""
 	}
-	return s.safeBundles().Projects.projectID
+	return s.projectID
 }
 
 func (s *Core) ProjectViewClient() apicontract.ProjectViewService {
 	if s == nil {
 		return nil
 	}
-	return s.safeBundles().Projects.projectViews
+	return s.projectViews
 }
 
 func (s *Core) AuthBootstrapClient() apicontract.AuthBootstrapService {
-	service := s.safeBundles().Auth.authBootstrap
-	if service == nil {
+	if s == nil || s.authBootstrap == nil {
 		return nil
 	}
-	return service
+	return s.authBootstrap
 }
 
 func (s *Core) ConnectionManagementClient() apicontract.ConnectionManagementService {
-	service := s.safeBundles().Auth.authBootstrap
-	if service == nil {
+	if s == nil || s.authBootstrap == nil {
 		return nil
 	}
-	return service
+	return s.authBootstrap
 }
 
 func (s *Core) AuthStatusClient() apicontract.AuthStatusService {
 	if s == nil {
 		return nil
 	}
-	return s.safeBundles().Auth.authStatus
+	return s.authStatus
 }
 
 func (s *Core) CapabilityFactsClient() apicontract.CapabilityFactsService {
 	if s == nil {
 		return nil
 	}
-	capability := s.safeBundles().Capability
+	capability := s.capability
 	if capability == nil {
 		return nil
 	}
@@ -457,7 +342,7 @@ func (s *Core) SpeechClient() apicontract.SpeechService {
 	if s == nil {
 		return nil
 	}
-	return s.safeBundles().Speech
+	return s.speech
 }
 
 func (s *Core) OnboardingFinalizeClient() apicontract.OnboardingFinalizeService {
@@ -490,21 +375,21 @@ func (s *Core) AskViewClient() apicontract.AskViewService {
 	if s == nil {
 		return nil
 	}
-	return s.safeBundles().Prompts.views
+	return s.promptViews
 }
 
 func (s *Core) ApprovalViewClient() apicontract.ApprovalViewService {
 	if s == nil {
 		return nil
 	}
-	return s.safeBundles().Prompts.views
+	return s.promptViews
 }
 
 func (s *Core) ProcessViewClient() apicontract.ProcessViewService {
 	if s == nil {
 		return nil
 	}
-	processes := s.safeBundles().Processes
+	processes := s.processes
 	if processes == nil {
 		return nil
 	}
@@ -515,7 +400,7 @@ func (s *Core) ProcessObservationClient() apicontract.ProcessObservationService 
 	if s == nil {
 		return nil
 	}
-	processes := s.safeBundles().Processes
+	processes := s.processes
 	if processes == nil {
 		return nil
 	}
@@ -523,45 +408,45 @@ func (s *Core) ProcessObservationClient() apicontract.ProcessObservationService 
 }
 
 func (s *Core) RuntimeControlClient() apicontract.RuntimeControlService {
-	if s == nil {
+	if s == nil || s.runtimeControls == nil {
 		return nil
 	}
-	return s.safeBundles().Runtime.runtimeControls
+	return s.runtimeControls
 }
 
 func (s *Core) RuntimeLiveControlClient() apicontract.RuntimeLiveControlService {
-	if s == nil {
+	if s == nil || s.runtimeControls == nil {
 		return nil
 	}
-	return s.safeBundles().Runtime.runtimeLiveControls
+	return s.runtimeControls
 }
 
 func (s *Core) ServerStatusClient() apicontract.ServerStatusService {
 	if s == nil {
 		return nil
 	}
-	return s.safeBundles().Auth.serverStatus
+	return s.serverStatus
 }
 
 func (s *Core) PromptControlClient() apicontract.PromptControlService {
 	if s == nil {
 		return nil
 	}
-	return s.safeBundles().Prompts.promptControl
+	return s.promptControl
 }
 
 func (s *Core) AttentionNotificationClient() apicontract.AttentionNotificationService {
-	if s == nil {
+	if s == nil || s.runtimeRegistry == nil {
 		return unavailableAttentionNotificationClient{}
 	}
-	return s.safeBundles().Prompts.attentionNotifications
+	return s.runtimeRegistry
 }
 
 func (s *Core) ProcessControlClient() apicontract.ProcessControlService {
 	if s == nil {
 		return nil
 	}
-	processes := s.safeBundles().Processes
+	processes := s.processes
 	if processes == nil {
 		return nil
 	}
@@ -569,10 +454,10 @@ func (s *Core) ProcessControlClient() apicontract.ProcessControlService {
 }
 
 func (s *Core) SessionTranscriptClient() apicontract.SessionTranscriptService {
-	if s == nil {
+	if s == nil || s.runtimeRegistry == nil {
 		return nil
 	}
-	return s.safeBundles().Runtime.sessionTranscript
+	return s.runtimeRegistry
 }
 
 func (s *Core) GoalObservationClient() apicontract.GoalObservationService {
@@ -582,37 +467,23 @@ func (s *Core) GoalObservationClient() apicontract.GoalObservationService {
 	return s.MetadataStore()
 }
 
-func (s *Core) SessionLaunchClient() apicontract.SessionLaunchService {
-	if s == nil {
-		return nil
-	}
-	return s.safeBundles().Sessions.sessionLaunch
-}
-
 func (s *Core) SessionLifecycleClient() apicontract.SessionLifecycleService {
 	if s == nil {
 		return nil
 	}
-	return s.safeBundles().Sessions.sessionLifecycle
+	return s.sessionLifecycle
 }
 
 func (s *Core) WorktreeClient() apicontract.WorktreeService {
 	if s == nil {
 		return nil
 	}
-	return s.safeBundles().Worktrees.worktrees
+	return s.worktrees
 }
 
 func (s *Core) WorkflowClient() apicontract.WorkflowService {
 	if s == nil {
 		return nil
 	}
-	return s.safeBundles().Workflows.workflows
-}
-
-func (s *Core) RunPromptClient() apicontract.RunPromptService {
-	if s == nil {
-		return nil
-	}
-	return s.safeBundles().Sessions.runPrompt
+	return s.workflows
 }

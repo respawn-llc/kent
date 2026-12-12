@@ -528,7 +528,7 @@ func testRunThinkingContinuationFailure(t *testing.T, overrides serverapi.RunPro
 	if err != nil {
 		t.Fatal(err)
 	}
-	other := createCoreSettingsSession(t, app, app.safeBundles().Projects.cfg, projectID)
+	other := createCoreSettingsSession(t, app, app.cfg, projectID)
 	otherBefore, err := app.MetadataStore().ResolvePersistedSession(t.Context(), other.Meta().SessionID)
 	if err != nil {
 		t.Fatal(err)
@@ -636,7 +636,7 @@ func testRunThinkingRejected(t *testing.T, overrides serverapi.RunPromptOverride
 	if !reflect.DeepEqual(before.Meta, after.Meta) {
 		t.Fatal("rejected Thinking changed the Session")
 	}
-	if app.safeBundles().Runtime.runtimeRegistry.RuntimeActivityRegistrySnapshot(id.String()).Registered {
+	if app.runtimeRegistry.RuntimeActivityRegistrySnapshot(id.String()).Registered {
 		t.Fatal("rejected Thinking created a Runtime")
 	}
 }

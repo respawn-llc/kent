@@ -129,7 +129,7 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut, namingFails bool
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := app.bundles.Runtime.runtimeAuthority.SyncExecutionTarget(t.Context(), id, target, nil); err != nil {
+	if err := app.runtimeAuthority.SyncExecutionTarget(t.Context(), id, target, nil); err != nil {
 		t.Fatal(err)
 	}
 	input, err := protoapi.UserTurnInputToProto(runtimeinput.Text("Fix invoice totals"))

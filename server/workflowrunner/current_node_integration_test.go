@@ -160,14 +160,11 @@ func TestNewStarterRequiresResolverForItsPersistenceRoot(t *testing.T) {
 		{name: "same normalized root", resolverRoot: fixture.cfg.PersistenceRoot + "/.", wantStarter: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			starter, err := NewStarter(fixture.cfg, fixture.metadata, fixture.store,
+			_, err := NewStarter(fixture.cfg, fixture.metadata, fixture.store,
 				authservice.NewConnectionResolver(tc.resolverRoot, nil, nil, fixture.configLoaders), nil, StarterOptions{
 					RuntimeAuthority: fixture.authority,
 					TaskDependencies: dependencies,
 				})
-			if err == nil {
-				t.Cleanup(func() { _ = starter.Close() })
-			}
 			if tc.wantStarter != (err == nil) {
 				t.Fatalf("starter accepted = %t, want %t: %v", err == nil, tc.wantStarter, err)
 			}
@@ -332,11 +329,6 @@ func newCurrentNodeRunnerFixtureForConfig(
 				}
 			} else if err != nil {
 				t.Errorf("close current node controller: %v", err)
-			}
-		}
-		if fixture.starter != nil {
-			if err := fixture.starter.Close(); err != nil {
-				t.Errorf("close workflow starter: %v", err)
 			}
 		}
 		if err := fixture.authority.Close(context.Background()); err != nil {
@@ -569,9 +561,6 @@ func (f *currentNodeRunnerFixture) restartRuntime(t *testing.T) {
 	t.Helper()
 	if err := f.controller.Close(); err != nil {
 		t.Fatalf("close pre-restart Current Node controller: %v", err)
-	}
-	if err := f.starter.Close(); err != nil {
-		t.Fatalf("close pre-restart Workflow starter: %v", err)
 	}
 	if err := f.authority.Close(context.Background()); err != nil {
 		t.Fatalf("close pre-restart runtime authority: %v", err)

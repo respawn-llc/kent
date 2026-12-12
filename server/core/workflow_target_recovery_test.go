@@ -501,7 +501,7 @@ func TestWorkflowMoveFromDoneRetainsFailedCandidateWithoutAdoption(t *testing.T)
 	f.first.Unblock()
 	testsetup.RequireUntil(t, time.Now().Add(10*time.Second), 10*time.Millisecond, func() bool {
 		nodes, err := f.store.ListCurrentNodes(context.Background(), f.task.ID)
-		live, liveErr := f.app.bundles.Runtime.runtimeAuthority.HasLiveWorkflowTaskExecution(f.task.ID)
+		live, liveErr := f.app.runtimeAuthority.HasLiveWorkflowTaskExecution(f.task.ID)
 		return err == nil && liveErr == nil && !live && len(nodes) == 1 && nodes[0].Scheduling == nil
 	}, "source Task did not reach Done")
 	testsetup.RunGit(t, f.binding.CanonicalRoot, "worktree", "remove", "--force", f.original.CanonicalRoot)

@@ -301,7 +301,7 @@ func TestChatReviewQueueCreatesChildAndLeavesParentRunning(t *testing.T) {
 	if record.Meta.PreviousSessionID == nil || *record.Meta.PreviousSessionID != parentID {
 		t.Fatalf("child previous Session = %v", record.Meta.PreviousSessionID)
 	}
-	activity, err := app.bundles.Runtime.runtimeRegistry.RuntimeReadModelFeedSnapshot(t.Context(), id)
+	activity, err := app.runtimeRegistry.RuntimeReadModelFeedSnapshot(t.Context(), id)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"core/internal/testharness/requestfixture"
 	"core/internal/testharness/testsetup"
 	"core/shared/textutil"
 	"errors"
@@ -51,9 +50,6 @@ func TestNewBuildsReusableServerCore(t *testing.T) {
 	}
 	if appCore.ProjectID() == "" {
 		t.Fatal("expected project id")
-	}
-	if appCore.ProjectViewClient() == nil || appCore.ProcessViewClient() == nil || appCore.ProcessControlClient() == nil || appCore.SessionLaunchClient() == nil || appCore.SessionViewClient() == nil || appCore.SessionLifecycleClient() == nil || appCore.SessionTranscriptClient() == nil || appCore.RunPromptClient() == nil {
-		t.Fatal("expected core clients to be wired")
 	}
 	if appCore.CapabilityFactsClient() == nil {
 		t.Fatal("expected capability facts client to be wired")
@@ -255,7 +251,7 @@ func writeCorePromptFixture(t *testing.T, workspace, name, content string) {
 	}
 }
 
-func TestNewProvidesRegistrationSafeClientsForUnregisteredWorkspace(t *testing.T) {
+func TestUnregisteredWorkspaceCanListProjects(t *testing.T) {
 	home := t.TempDir()
 	workspace := t.TempDir()
 	t.Setenv("HOME", home)
@@ -268,26 +264,6 @@ func TestNewProvidesRegistrationSafeClientsForUnregisteredWorkspace(t *testing.T
 
 	if got := appCore.ProjectID(); got != "" {
 		t.Fatalf("project id = %q, want empty for unregistered workspace", got)
-	}
-	if appCore.SessionLaunchClient() == nil {
-		t.Fatal("expected session launch client stub")
-	}
-	if appCore.RunPromptClient() == nil {
-		t.Fatal("expected run prompt client stub")
-	}
-	intent, err := protoapi.SessionLaunchRequestIntentToProto(serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = appCore.SessionLaunchClient().PlanSession(context.Background(), &sessionlaunchpb.SessionPlanRequest{Intent: intent})
-	if !errors.Is(err, serverapi.ErrWorkspaceNotRegistered) {
-		t.Fatalf("PlanSession error = %v, want ErrWorkspaceNotRegistered", err)
-	}
-	_, err = appCore.RunPromptClient().RunPrompt(context.Background(), requestfixture.RunPrompt(t, serverapi.RunPromptRequest{
-		Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()),
-	}), nil)
-	if !errors.Is(err, serverapi.ErrWorkspaceNotRegistered) {
-		t.Fatalf("RunPrompt error = %v, want ErrWorkspaceNotRegistered", err)
 	}
 	if _, err := appCore.ProjectViewClient().ListProjects(context.Background(), &projectpb.ProjectListRequest{Limit: 20}); err != nil {
 		t.Fatalf("ListProjects via core client: %v", err)
@@ -502,7 +478,7 @@ func TestScopedSessionLaunchOpensPersistedArtifactsAfterProjectIDMigration(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := appCore.sessionLaunchServiceForProjectContext(projectCtx)
+	service := appCore.newSessionLaunchService(projectCtx)
 	req := sessionlaunch.PlanRequest{Mode: launch.ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(id)}
 	planned, err := service.PlanLaunchSession(t.Context(), req)
 	if err != nil {
@@ -512,7 +488,7 @@ func TestScopedSessionLaunchOpensPersistedArtifactsAfterProjectIDMigration(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	authority := appCore.safeBundles().Runtime.runtimeAuthority
+	authority := appCore.runtimeAuthority
 	for _, descriptor := range []session.SessionDescriptor{planned.Plan.Descriptor, active.Descriptor} {
 		err := authority.WithSessionStore(t.Context(), descriptor, func(_ context.Context, opened *session.Store) error {
 			if opened.Dir() != retained.Dir() {
@@ -528,7 +504,7 @@ func TestScopedSessionLaunchOpensPersistedArtifactsAfterProjectIDMigration(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	otherService := appCore.sessionLaunchServiceForProjectContext(otherCtx)
+	otherService := appCore.newSessionLaunchService(otherCtx)
 	if _, err := otherService.PlanLaunchSession(t.Context(), req); !errors.Is(err, session.ErrSessionNotFound) {
 		t.Fatalf("launch from another Project: %v, want ErrSessionNotFound", err)
 	}
