@@ -290,18 +290,20 @@ func newProjectedAuthorityRuntime(
 		settings.ModelContextWindow = cfg.ContextWindowTokens
 	}
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		MainWorkspaceRoot:     store.Meta().WorkspaceRoot,
-		Settings:              settings,
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		FilesystemContext: func() tools.FilesystemContext {
-			context, err := runtimewire.NewFilesystemContext(store.Meta().WorkspaceRoot, store.Meta().WorkspaceRoot, "test")
-			if err != nil {
-				t.Fatalf("NewFilesystemContext: %v", err)
-			}
-			return context
-		}(),
-		Client: client,
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			MainWorkspaceRoot:     store.Meta().WorkspaceRoot,
+			Settings:              settings,
+			QuestionsEnabled:      textutil.Value(true),
+			AutoCompactionEnabled: textutil.Value(true),
+			FilesystemContext: func() tools.FilesystemContext {
+				context, err := runtimewire.NewFilesystemContext(store.Meta().WorkspaceRoot, store.Meta().WorkspaceRoot, "test")
+				if err != nil {
+					t.Fatalf("NewFilesystemContext: %v", err)
+				}
+				return context
+			}(),
+			Client: client,
+		},
 	})
 	if err != nil {
 		t.Fatalf("new projected runtime plan: %v", err)

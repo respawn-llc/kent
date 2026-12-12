@@ -68,9 +68,15 @@ func TestChatSettingsRefreshOnlyWhenAppliedToLiveRuntime(t *testing.T) {
 		settings := cfg.Settings
 		settings.Connection = config.SingleConnection("a")
 		plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-			MainWorkspaceRoot: cfg.WorkspaceRoot, Settings: settings, Sources: cfg.Source.Sources,
-			FilesystemContext: filesystem, Client: sessionLaunchRuntimeClient{},
-			QuestionsEnabled: textutil.Value(false), AutoCompactionEnabled: textutil.Value(true),
+			RuntimeInputs: runtimewire.RuntimeInputs{
+				MainWorkspaceRoot:     cfg.WorkspaceRoot,
+				Settings:              settings,
+				Sources:               cfg.Source.Sources,
+				FilesystemContext:     filesystem,
+				Client:                sessionLaunchRuntimeClient{},
+				QuestionsEnabled:      textutil.Value(false),
+				AutoCompactionEnabled: textutil.Value(true),
+			},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -160,9 +166,15 @@ func replaceAgentDuringStop(t *testing.T, cfg config.App, service *Service, id r
 	settings := cfg.Settings
 	settings.Connection = config.SingleConnection("a")
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		MainWorkspaceRoot: cfg.WorkspaceRoot, Settings: settings, Sources: cfg.Source.Sources,
-		FilesystemContext: filesystem, Client: sessionLaunchRuntimeClient{},
-		QuestionsEnabled: textutil.Value(true), AutoCompactionEnabled: textutil.Value(true),
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			MainWorkspaceRoot:     cfg.WorkspaceRoot,
+			Settings:              settings,
+			Sources:               cfg.Source.Sources,
+			FilesystemContext:     filesystem,
+			Client:                sessionLaunchRuntimeClient{},
+			QuestionsEnabled:      textutil.Value(true),
+			AutoCompactionEnabled: textutil.Value(true),
+		},
 	})
 	if err != nil {
 		t.Fatal(err)

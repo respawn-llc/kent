@@ -214,15 +214,17 @@ func RuntimeOptionsForRoot(plan launch.SessionPlan, baseDir string, roots runtim
 		return AgentRuntimePlanOptions{}, err
 	}
 	return AgentRuntimePlanOptions{
-		ConnectionScope:       plan.ConnectionScope,
-		MainWorkspaceRoot:     roots.Workspace,
-		Settings:              plan.ActiveSettings,
-		EnabledTools:          plan.EnabledTools,
-		FilesystemContext:     filesystem,
-		Sources:               plan.Source.Sources,
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			ConnectionScope:       plan.ConnectionScope,
+			MainWorkspaceRoot:     roots.Workspace,
+			Settings:              plan.ActiveSettings,
+			EnabledTools:          plan.EnabledTools,
+			FilesystemContext:     filesystem,
+			Sources:               plan.Source.Sources,
+			QuestionsEnabled:      &plan.QuestionsEnabled,
+			AutoCompactionEnabled: &plan.AutoCompactionEnabled,
+		},
 		ExplicitToolSelection: plan.ExplicitToolSelection,
-		QuestionsEnabled:      &plan.QuestionsEnabled,
-		AutoCompactionEnabled: &plan.AutoCompactionEnabled,
 	}, nil
 }
 

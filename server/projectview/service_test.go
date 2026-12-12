@@ -1195,18 +1195,20 @@ func newProjectViewRuntimeAuthority(
 	settings.ModelContextWindow = 200000
 	settings.Reviewer.Frequency = "off"
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		MainWorkspaceRoot:     sessionStore.Meta().WorkspaceRoot,
-		Settings:              settings,
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		FilesystemContext: func() tools.FilesystemContext {
-			context, contextErr := runtimewire.NewFilesystemContext(sessionStore.Meta().WorkspaceRoot, sessionStore.Meta().WorkspaceRoot, "test")
-			if contextErr != nil {
-				t.Fatalf("NewFilesystemContext: %v", contextErr)
-			}
-			return context
-		}(),
-		Client: projectViewTestLLMClient{},
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			MainWorkspaceRoot:     sessionStore.Meta().WorkspaceRoot,
+			Settings:              settings,
+			QuestionsEnabled:      textutil.Value(true),
+			AutoCompactionEnabled: textutil.Value(true),
+			FilesystemContext: func() tools.FilesystemContext {
+				context, contextErr := runtimewire.NewFilesystemContext(sessionStore.Meta().WorkspaceRoot, sessionStore.Meta().WorkspaceRoot, "test")
+				if contextErr != nil {
+					t.Fatalf("NewFilesystemContext: %v", contextErr)
+				}
+				return context
+			}(),
+			Client: projectViewTestLLMClient{},
+		},
 	})
 	if err != nil {
 		t.Fatalf("new runtime plan: %v", err)

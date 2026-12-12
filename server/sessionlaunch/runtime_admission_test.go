@@ -69,19 +69,21 @@ func TestServiceOpenExistingSessionDoesNotWaitForActiveRuntime(t *testing.T) {
 		t.Fatalf("NewFilesystemContext: %v", err)
 	}
 	runtimePlan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		MainWorkspaceRoot: workspace,
-		Settings: testsetup.WriteProviderSettings(t, root, config.Settings{
-			Model:              "gpt-6-sol",
-			ModelContextWindow: 200_000,
-			Reviewer:           config.ReviewerSettings{Frequency: "off"},
-			Shell: config.ShellSettings{
-				PostprocessingMode: config.ShellPostprocessingModeNone,
-			},
-		}),
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		FilesystemContext:     filesystemContext,
-		Client:                sessionLaunchRuntimeClient{},
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			MainWorkspaceRoot: workspace,
+			Settings: testsetup.WriteProviderSettings(t, root, config.Settings{
+				Model:              "gpt-6-sol",
+				ModelContextWindow: 200_000,
+				Reviewer:           config.ReviewerSettings{Frequency: "off"},
+				Shell: config.ShellSettings{
+					PostprocessingMode: config.ShellPostprocessingModeNone,
+				},
+			}),
+			QuestionsEnabled:      textutil.Value(true),
+			AutoCompactionEnabled: textutil.Value(true),
+			FilesystemContext:     filesystemContext,
+			Client:                sessionLaunchRuntimeClient{},
+		},
 	})
 	if err != nil {
 		t.Fatalf("create runtime plan: %v", err)

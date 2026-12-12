@@ -51,41 +51,46 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-func requiredRuntimeWireTestOptions(options RuntimeWiringOptions) RuntimeWiringOptions {
-	if options.WorkspaceMembership == nil {
-		options.WorkspaceMembership = emptyWorkspaceMembership{}
+func newTestRuntimeWiring(t *testing.T, inputs RuntimeInputs, deps RuntimeDependencies) (*RuntimeWiring, error) {
+	t.Helper()
+	if inputs.QuestionsEnabled == nil {
+		inputs.QuestionsEnabled = textutil.Value(true)
 	}
-	options.QuestionsEnabled = textutil.Value(true)
-	options.AutoCompactionEnabled = textutil.Value(true)
-	options.MainWorkspaceRoot = options.FilesystemContext.Access.ExecutionTargetRoot.LexicalPath
-	if options.GlobalConfigDir == "" {
-		options.GlobalConfigDir = options.MainWorkspaceRoot
+	if inputs.AutoCompactionEnabled == nil {
+		inputs.AutoCompactionEnabled = textutil.Value(true)
 	}
-	return options
+	inputs, deps = prepareRuntimeWiringFixture(t, inputs, deps)
+	return NewRuntimeWiring(inputs, deps)
 }
 
-func newTestRuntimeWiringWithBackground(t *testing.T, store *session.Store, eventLog session.MaterializedEventLog, active config.Settings, enabled []toolspec.ID, resolver *authservice.ConnectionResolver, logger Logger, background *shelltool.Manager, options RuntimeWiringOptions) (*RuntimeWiring, error) {
+func prepareRuntimeWiringFixture(t *testing.T, inputs RuntimeInputs, deps RuntimeDependencies) (RuntimeInputs, RuntimeDependencies) {
 	t.Helper()
-	if options.GlobalConfigDir == "" {
-		options.GlobalConfigDir = t.TempDir()
+	if deps.WorkspaceMembership == nil {
+		deps.WorkspaceMembership = emptyWorkspaceMembership{}
 	}
-	if store != nil && options.ProjectWorkspaceContextReader == nil {
-		options.ProjectWorkspaceContextReader = testsetup.OpenSessionProjectWorkspaceContextReader(t, store)
+	inputs.MainWorkspaceRoot = inputs.FilesystemContext.Access.ExecutionTargetRoot.LexicalPath
+	if deps.GlobalConfigDir == "" {
+		deps.GlobalConfigDir = inputs.MainWorkspaceRoot
 	}
-	active = testsetup.ProviderSettings(active)
+	if deps.ProjectWorkspaceContextReader == nil {
+		deps.ProjectWorkspaceContextReader = testsetup.OpenSessionProjectWorkspaceContextReader(t, deps.Store)
+	}
+	deps.EventLog = materializedRuntimeWireEventLog(t, deps.Store)
+	active := testsetup.ProviderSettings(inputs.Settings)
 	var loaders config.Loaders
-	if options.Client == nil {
-		testsetup.WriteProviderSettings(t, options.GlobalConfigDir, active)
+	if inputs.Client == nil {
+		testsetup.WriteProviderSettings(t, deps.GlobalConfigDir, active)
 	} else {
 		settings := config.DefaultOnboardingSettings()
 		settings.Connection, settings.ConnectionOrder, settings.Connections = active.Connection, active.ConnectionOrder, active.Connections
-		loaders = testsetup.StaticConfigLoaders(testsetup.ProgrammaticConfigAt(options.GlobalConfigDir, options.MainWorkspaceRoot, settings, testsetup.OmitReviewerContextWindow))
+		loaders = testsetup.StaticConfigLoaders(testsetup.ProgrammaticConfigAt(deps.GlobalConfigDir, inputs.MainWorkspaceRoot, settings, testsetup.OmitReviewerContextWindow))
 	}
-	config.InheritReviewerSettings(&active, options.Sources)
-	if resolver == nil {
-		resolver = authservice.NewConnectionResolver(options.GlobalConfigDir, nil, nil, loaders)
+	config.InheritReviewerSettings(&active, inputs.Sources)
+	if deps.ConnectionResolver == nil {
+		deps.ConnectionResolver = authservice.NewConnectionResolver(deps.GlobalConfigDir, nil, nil, loaders)
 	}
-	return NewRuntimeWiringWithBackground(store, eventLog, active, enabled, resolver, logger, background, options)
+	inputs.Settings = active
+	return inputs, deps
 }
 
 type emptyWorkspaceMembership struct{}
@@ -94,14 +99,38 @@ func (emptyWorkspaceMembership) FindContainingProjectWorkspace(context.Context, 
 	return nil, nil
 }
 
-func TestRuntimeWiringRequiresEffectiveSessionSettings(t *testing.T) {
-	for name, options := range map[string]RuntimeWiringOptions{
-		"Questions":       {AutoCompactionEnabled: textutil.Value(true)},
-		"Auto-compaction": {QuestionsEnabled: textutil.Value(true)},
+func TestRuntimeWiringRequiresAndAppliesEffectiveSessionSettings(t *testing.T) {
+	root := t.TempDir()
+	store := newRuntimeWireSession(t, root, "effective-settings")
+	inputs, deps := prepareRuntimeWiringFixture(t, RuntimeInputs{
+		Settings:              runtimeWireShellSettings(config.ShellPostprocessingModeBuiltin, nil),
+		FilesystemContext:     runtimeWireFilesystemContext(t, root),
+		QuestionsEnabled:      textutil.Value(false),
+		AutoCompactionEnabled: textutil.Value(false),
+	}, RuntimeDependencies{Store: store})
+	t.Run("explicitly disabled", func(t *testing.T) {
+		wiring, err := NewRuntimeWiring(inputs, deps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = wiring.Close() })
+		if wiring.Engine.QuestionsEnabled() || wiring.Engine.AutoCompactionEnabled() {
+			t.Fatal("runtime ignored disabled Session Questions or Auto-compaction")
+		}
+	})
+	for _, tc := range []struct {
+		name  string
+		clear func(*RuntimeInputs)
+	}{
+		{"Questions", func(in *RuntimeInputs) { in.QuestionsEnabled = nil }},
+		{"Auto-compaction", func(in *RuntimeInputs) { in.AutoCompactionEnabled = nil }},
 	} {
-		t.Run(name, func(t *testing.T) {
-			if _, err := newTestRuntimeWiringWithBackground(t, nil, session.MaterializedEventLog{}, config.Settings{}, nil, nil, nil, nil, options); err == nil {
-				t.Fatalf("runtime wiring accepted missing effective %s setting", name)
+		t.Run(tc.name, func(t *testing.T) {
+			invalid := inputs
+			tc.clear(&invalid)
+			if wiring, err := NewRuntimeWiring(invalid, deps); err == nil {
+				t.Cleanup(func() { _ = wiring.Close() })
+				t.Fatalf("wiring accepted missing Session %s setting", tc.name)
 			}
 		})
 	}
@@ -120,13 +149,14 @@ func TestRuntimeWiringRequiresResolverForItsPersistenceRoot(t *testing.T) {
 		{name: "same normalized root", resolverRoot: root + "/.", wantWiring: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			wiring, err := newTestRuntimeWiringWithBackground(t, store, materializedRuntimeWireEventLog(t, store),
-				runtimeWireShellSettings(config.ShellPostprocessingModeBuiltin, nil),
-				nil, authservice.NewConnectionResolver(tc.resolverRoot, nil, nil, config.Loaders{}), nil, nil,
-				requiredRuntimeWireTestOptions(RuntimeWiringOptions{
-					FilesystemContext: runtimeWireFilesystemContext(t, workspace),
-					GlobalConfigDir:   root,
-				}))
+			wiring, err := newTestRuntimeWiring(t, RuntimeInputs{
+				Settings:          runtimeWireShellSettings(config.ShellPostprocessingModeBuiltin, nil),
+				FilesystemContext: runtimeWireFilesystemContext(t, workspace),
+			}, RuntimeDependencies{
+				Store:              store,
+				ConnectionResolver: authservice.NewConnectionResolver(tc.resolverRoot, nil, nil, config.Loaders{}),
+				GlobalConfigDir:    root,
+			})
 			if err == nil {
 				t.Cleanup(func() { _ = wiring.Close() })
 			}
@@ -236,18 +266,18 @@ func TestRuntimeWiringSnapshotsActiveDebugSettingForToolCompletionMismatch(t *te
 	})
 	active := runtimeWireShellSettings(config.ShellPostprocessingModeBuiltin, nil)
 	active.Debug = true
-	wiring, err := newTestRuntimeWiringWithBackground(t,
-		store,
-		materializedRuntimeWireEventLog(t, store),
-		active,
-		[]toolspec.ID{toolspec.ToolPatch},
-		nil,
-		nil,
-		nil,
-		requiredRuntimeWireTestOptions(RuntimeWiringOptions{FilesystemContext: runtimeWireFilesystemContext(t, root), Client: client, GlobalConfigDir: t.TempDir()}))
+	wiring, err := newTestRuntimeWiring(t, RuntimeInputs{
+		Settings:          active,
+		EnabledTools:      []toolspec.ID{toolspec.ToolPatch},
+		FilesystemContext: runtimeWireFilesystemContext(t, root),
+		Client:            client,
+	}, RuntimeDependencies{
+		Store:           store,
+		GlobalConfigDir: t.TempDir(),
+	})
 
 	if err != nil {
-		t.Fatalf("NewRuntimeWiringWithBackground: %v", err)
+		t.Fatalf("NewRuntimeWiring: %v", err)
 	}
 	t.Cleanup(func() { _ = wiring.Close() })
 	if _, err := wiring.Engine.SubmitUserMessage(context.Background(), "establish contract"); err != nil {
@@ -1331,18 +1361,18 @@ func TestRuntimeWiringExecCommandUsesEffectiveBuiltinWithSuppliedManager(t *test
 	background := newRuntimeWireShellManager(t)
 	active := runtimeWireShellSettings(config.ShellPostprocessingModeBuiltin, nil)
 
-	wiring, err := newTestRuntimeWiringWithBackground(t,
-		store,
-		materializedRuntimeWireEventLog(t, store),
-		active,
-		[]toolspec.ID{toolspec.ToolExecCommand},
-		nil,
-		nil,
-		background,
-		requiredRuntimeWireTestOptions(RuntimeWiringOptions{FilesystemContext: runtimeWireFilesystemContext(t, root), Client: &runtimewireCaptureClient{}}))
+	wiring, err := newTestRuntimeWiring(t, RuntimeInputs{
+		Settings:          active,
+		EnabledTools:      []toolspec.ID{toolspec.ToolExecCommand},
+		FilesystemContext: runtimeWireFilesystemContext(t, root),
+		Client:            &runtimewireCaptureClient{},
+	}, RuntimeDependencies{
+		Store:      store,
+		Background: background,
+	})
 
 	if err != nil {
-		t.Fatalf("NewRuntimeWiringWithBackground: %v", err)
+		t.Fatalf("NewRuntimeWiring: %v", err)
 	}
 	t.Cleanup(func() { _ = wiring.Close() })
 	if wiring.Background != background {
@@ -1367,18 +1397,18 @@ func TestRuntimeWiringExecCommandUsesEffectiveHookAcrossWorkspaceRebind(t *testi
 	effectiveHookPath := runtimeWireHookScript(t, effectiveHook)
 	active := runtimeWireShellSettings(config.ShellPostprocessingModeUser, &effectiveHookPath)
 
-	wiring, err := newTestRuntimeWiringWithBackground(t,
-		store,
-		materializedRuntimeWireEventLog(t, store),
-		active,
-		[]toolspec.ID{toolspec.ToolExecCommand},
-		nil,
-		nil,
-		background,
-		requiredRuntimeWireTestOptions(RuntimeWiringOptions{FilesystemContext: runtimeWireFilesystemContext(t, rootA), Client: &runtimewireCaptureClient{}}))
+	wiring, err := newTestRuntimeWiring(t, RuntimeInputs{
+		Settings:          active,
+		EnabledTools:      []toolspec.ID{toolspec.ToolExecCommand},
+		FilesystemContext: runtimeWireFilesystemContext(t, rootA),
+		Client:            &runtimewireCaptureClient{},
+	}, RuntimeDependencies{
+		Store:      store,
+		Background: background,
+	})
 
 	if err != nil {
-		t.Fatalf("NewRuntimeWiringWithBackground: %v", err)
+		t.Fatalf("NewRuntimeWiring: %v", err)
 	}
 	t.Cleanup(func() { _ = wiring.Close() })
 	if got := callRuntimeWireExec(t, wiring.LocalTools.registry, "printf original"); got != effectiveHook {
@@ -1533,10 +1563,8 @@ func TestNewRuntimeWiringRejectsEmptyModelAfterBypassingConfigDefaults(t *testin
 		t.Fatalf("create store: %v", err)
 	}
 
-	_, err = newTestRuntimeWiringWithBackground(t,
-		store,
-		materializedRuntimeWireEventLog(t, store),
-		config.Settings{
+	_, err = newTestRuntimeWiring(t, RuntimeInputs{
+		Settings: config.Settings{
 			Model:              "",
 			ModelContextWindow: 272_000,
 			Timeouts: config.Timeouts{
@@ -1544,11 +1572,9 @@ func TestNewRuntimeWiringRejectsEmptyModelAfterBypassingConfigDefaults(t *testin
 			},
 			Shell: config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
 		},
-		[]toolspec.ID{toolspec.ToolExecCommand},
-		nil,
-		nil,
-		nil,
-		requiredRuntimeWireTestOptions(RuntimeWiringOptions{FilesystemContext: runtimeWireFilesystemContext(t, root)}))
+		EnabledTools:      []toolspec.ID{toolspec.ToolExecCommand},
+		FilesystemContext: runtimeWireFilesystemContext(t, root),
+	}, RuntimeDependencies{Store: store})
 
 	if !errors.Is(err, runtime.ErrModelRequired) {
 		t.Fatalf("expected runtime.ErrModelRequired, got %v", err)
@@ -1617,15 +1643,16 @@ func TestRuntimeWiringVisionDefaults(t *testing.T) {
 				sources["model_capabilities.supports_vision_inputs"] = config.Origin{Kind: config.SourceInput, Property: config.PropertyAddress{Key: "model_capabilities.supports_vision_inputs"}}
 
 			}
-			wiring, err := newTestRuntimeWiringWithBackground(t,
-				store, materializedRuntimeWireEventLog(t, store), active,
-				[]toolspec.ID{toolspec.ToolViewImage}, nil, nil, nil,
-				requiredRuntimeWireTestOptions(RuntimeWiringOptions{
-					Client: client, Sources: sources,
-					FilesystemContext: runtimeWireFilesystemContext(t, root),
-					GlobalConfigDir:   t.TempDir(),
-				}),
-			)
+			wiring, err := newTestRuntimeWiring(t, RuntimeInputs{
+				Settings:          active,
+				EnabledTools:      []toolspec.ID{toolspec.ToolViewImage},
+				Client:            client,
+				Sources:           sources,
+				FilesystemContext: runtimeWireFilesystemContext(t, root),
+			}, RuntimeDependencies{
+				Store:           store,
+				GlobalConfigDir: t.TempDir(),
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1711,15 +1738,15 @@ func TestRuntimeWiringRawImageDetailUsesSelectedConnectionVariant(t *testing.T) 
 			active.ConnectionOrder = []config.ConnectionID{id}
 			active.Connections = map[config.ConnectionID]config.ProviderConnection{id: test.connection}
 
-			wiring, err := newTestRuntimeWiringWithBackground(t,
-				store, materializedRuntimeWireEventLog(t, store), active,
-				[]toolspec.ID{toolspec.ToolViewImage}, nil, nil, nil,
-				requiredRuntimeWireTestOptions(RuntimeWiringOptions{
-					Client:            &runtimewireCaptureClient{},
-					FilesystemContext: runtimeWireFilesystemContext(t, root),
-					GlobalConfigDir:   t.TempDir(),
-				}),
-			)
+			wiring, err := newTestRuntimeWiring(t, RuntimeInputs{
+				Settings:          active,
+				EnabledTools:      []toolspec.ID{toolspec.ToolViewImage},
+				Client:            &runtimewireCaptureClient{},
+				FilesystemContext: runtimeWireFilesystemContext(t, root),
+			}, RuntimeDependencies{
+				Store:           store,
+				GlobalConfigDir: t.TempDir(),
+			})
 			if err != nil {
 				t.Fatal(err)
 			}

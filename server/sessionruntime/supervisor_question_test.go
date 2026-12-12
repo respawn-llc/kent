@@ -83,14 +83,18 @@ func TestSupervisorQuestionAfterOriginalExecutionRetires(t *testing.T) {
 	settings.ModelContextWindow = 200000
 	settings.Reviewer.Frequency = "all"
 	plan, err := NewAgentRuntimePlan(AgentRuntimePlanOptions{
-		Settings: settings, Client: mainModel,
-		EnabledTools:      []toolspec.ID{toolspec.ToolAskQuestion},
-		MainWorkspaceRoot: fixture.config.WorkspaceRoot, FilesystemContext: runtimeTestFilesystemContext(t, fixture.config.WorkspaceRoot),
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		ReviewerClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
-			return reviewer, nil
-		}),
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			Settings:              settings,
+			Client:                mainModel,
+			EnabledTools:          []toolspec.ID{toolspec.ToolAskQuestion},
+			MainWorkspaceRoot:     fixture.config.WorkspaceRoot,
+			FilesystemContext:     runtimeTestFilesystemContext(t, fixture.config.WorkspaceRoot),
+			QuestionsEnabled:      textutil.Value(true),
+			AutoCompactionEnabled: textutil.Value(true),
+			ReviewerClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+				return reviewer, nil
+			}),
+		},
 	})
 	if err != nil {
 		t.Fatal(err)

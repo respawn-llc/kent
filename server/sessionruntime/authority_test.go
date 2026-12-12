@@ -1555,12 +1555,15 @@ func TestAgentExecutionBindsAndClearsShellCorrelation(t *testing.T) {
 	settings.ShellOutputMaxChars = 16_000
 	settings.Reviewer.Frequency = "off"
 	plan, err := NewAgentRuntimePlan(AgentRuntimePlanOptions{
-		Settings:          settings,
-		EnabledTools:      []toolspec.ID{toolspec.ToolExecCommand},
-		MainWorkspaceRoot: fixture.config.WorkspaceRoot, FilesystemContext: runtimeTestFilesystemContext(t, fixture.config.WorkspaceRoot),
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		Client:                client,
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			Settings:              settings,
+			EnabledTools:          []toolspec.ID{toolspec.ToolExecCommand},
+			MainWorkspaceRoot:     fixture.config.WorkspaceRoot,
+			FilesystemContext:     runtimeTestFilesystemContext(t, fixture.config.WorkspaceRoot),
+			QuestionsEnabled:      textutil.Value(true),
+			AutoCompactionEnabled: textutil.Value(true),
+			Client:                client,
+		},
 	})
 	if err != nil {
 		t.Fatalf("new runtime plan: %v", err)
@@ -3084,6 +3087,31 @@ func workflowExecutionRefForTestPointer(
 	return &ref
 }
 
+func TestNewAgentRuntimePlanRequiresEffectiveSessionSettings(t *testing.T) {
+	root := t.TempDir()
+	options := AgentRuntimePlanOptions{
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			MainWorkspaceRoot:     root,
+			FilesystemContext:     runtimeTestFilesystemContext(t, root),
+			QuestionsEnabled:      textutil.Value(false),
+			AutoCompactionEnabled: textutil.Value(false),
+		},
+	}
+	if _, err := NewAgentRuntimePlan(options); err != nil {
+		t.Fatalf("explicitly disabled Session Questions and Auto-compaction: %v", err)
+	}
+	noQuestions := options
+	noQuestions.QuestionsEnabled = nil
+	if _, err := NewAgentRuntimePlan(noQuestions); err == nil {
+		t.Fatal("accepted a plan missing effective Session Questions")
+	}
+	noAutoCompaction := options
+	noAutoCompaction.AutoCompactionEnabled = nil
+	if _, err := NewAgentRuntimePlan(noAutoCompaction); err == nil {
+		t.Fatal("accepted a plan missing effective Session Auto-compaction")
+	}
+}
+
 func authorityTestRuntimePlan(t *testing.T, fixture sessionRuntimeFixture, client llm.Client, onEvent ...func(runtime.Event)) AgentRuntimePlan {
 	projectID, err := fixture.metadata.ResolveSessionProjectID(t.Context(), fixture.store.Meta().SessionID)
 	if err != nil {
@@ -3096,11 +3124,14 @@ func authorityTestRuntimePlan(t *testing.T, fixture sessionRuntimeFixture, clien
 	settings.ModelContextWindow = 200000
 	settings.Reviewer.Frequency = "off"
 	options := AgentRuntimePlanOptions{
-		Settings:          settings,
-		MainWorkspaceRoot: fixture.config.WorkspaceRoot, FilesystemContext: filesystem,
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		Client:                client,
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			Settings:              settings,
+			MainWorkspaceRoot:     fixture.config.WorkspaceRoot,
+			FilesystemContext:     filesystem,
+			QuestionsEnabled:      textutil.Value(true),
+			AutoCompactionEnabled: textutil.Value(true),
+			Client:                client,
+		},
 	}
 	if len(onEvent) != 0 {
 		options.OnEvent = onEvent[0]

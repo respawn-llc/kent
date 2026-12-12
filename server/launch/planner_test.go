@@ -46,7 +46,10 @@ func TestSessionConnectionResumeBindingAndReplacement(t *testing.T) {
 	if err != nil || projected != "work" || notice != nil || store.Meta().ConnectionID != nil {
 		t.Fatalf("unbound read projection = %v, %v, %v", projected, notice, err)
 	}
-	if _, err := BindSessionConnection(store, &settings, source.Sources, scope); err != nil {
+	bind := func() (*config.ConnectionReplacement, error) {
+		return (*ConnectionRotation)(nil).BindPreparedSessionConnection(t.Context(), store, &settings, source.Sources, scope)
+	}
+	if _, err := bind(); err != nil {
 		t.Fatal(err)
 	}
 	selected = "local"
@@ -57,7 +60,7 @@ func TestSessionConnectionResumeBindingAndReplacement(t *testing.T) {
 		t.Fatalf("resume followed changed default: %v, %v, %v", id, notice, err)
 	}
 	delete(settings.Connections, "work")
-	notice, err = BindSessionConnection(store, &settings, source.Sources, scope)
+	notice, err = bind()
 	if err != nil || notice == nil || notice.Previous != "work" || notice.Current != "local" || *store.Meta().ConnectionID != "local" {
 		t.Fatalf("replacement = %+v, %v", notice, err)
 	}
@@ -66,7 +69,7 @@ func TestSessionConnectionResumeBindingAndReplacement(t *testing.T) {
 	}
 	settings.Connection = config.SingleConnection("work")
 	scope.Selection = settings.Connection
-	notice, err = BindSessionConnection(store, &settings, source.Sources, scope)
+	notice, err = bind()
 	if err != nil || notice == nil || notice.Previous != "work" || notice.Current != "local" || *store.Meta().ConnectionID != "local" {
 		t.Fatalf("replacement from removed default = %+v, %v", notice, err)
 	}
@@ -74,7 +77,7 @@ func TestSessionConnectionResumeBindingAndReplacement(t *testing.T) {
 		t.Fatalf("removed default selector changed to %v", scope.Selection)
 	}
 	delete(settings.Connections, "local")
-	if _, err := BindSessionConnection(store, &settings, source.Sources, scope); err == nil || *store.Meta().ConnectionID != "local" {
+	if _, err := bind(); err == nil || *store.Meta().ConnectionID != "local" {
 		t.Fatal("missing replacement must fail without changing the binding")
 	}
 }
@@ -292,7 +295,7 @@ func TestResumedSessionUsesActiveProviderIdentifierWithoutPersistingIt(t *testin
 
 func TestResolvePromptFacingSnapshotPlanIncludesEffectiveSessionChatSettings(t *testing.T) {
 	workspace := t.TempDir()
-	loaded := loadLaunchConfig(t, workspace)
+	loaded := loadLaunchConfig(t, workspace, `thinking_level = "medium"`)
 	persistence := sessiontest.NewMemoryPersistence(session.EventLogVersionV2)
 	containerDir := filepath.Join(t.TempDir(), "projects", testProjectID, "sessions")
 	store := createTestSessionInContainer(t, containerDir, testWorkspaceContainer, workspace, persistence.Options()...)
@@ -311,6 +314,13 @@ func TestResolvePromptFacingSnapshotPlanIncludesEffectiveSessionChatSettings(t *
 		!plan.AutoCompactionEnabled {
 		t.Fatalf("snapshot effective Chat settings = %+v questions=%t auto_compaction=%t", plan.ActiveSettings, plan.QuestionsEnabled, plan.AutoCompactionEnabled)
 	}
+	reloaded, err := ResolvePromptFacingSnapshotConfig(loaded, store, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.ConfiguredThinking != "medium" || reloaded.Settings.ThinkingLevel != "high" {
+		t.Fatalf("reload Thinking: configured %q, effective %q", reloaded.ConfiguredThinking, reloaded.Settings.ThinkingLevel)
+	}
 }
 
 func TestPlannerIgnoresMissingPersistedSubagentRoleOnResume(t *testing.T) {
@@ -322,14 +332,12 @@ func TestPlannerIgnoresMissingPersistedSubagentRoleOnResume(t *testing.T) {
 	if err := store.SetContinuationContext(session.ContinuationContext{AgentRole: sessiontest.AgentRole("deleted_role")}); err != nil {
 		t.Fatalf("SetContinuationContext: %v", err)
 	}
-	planner := newPersistenceBackedTestPlanner(config.App{
-		WorkspaceRoot:   workspace,
-		PersistenceRoot: root,
-		Settings: config.Settings{
-			Model:         "gpt-6-sol",
-			ThinkingLevel: "medium",
-		},
-	}, containerDir, persistence)
+	app := loadLaunchConfig(t, workspace, `model = "gpt-6-sol"`, `thinking_level = "medium"`,
+		`connection = ["a", "b"]`, `[connections.a]`, `protocol = "chatgpt-codex"`,
+		`[connections.b]`, `protocol = "chatgpt-codex"`)
+	app.PersistenceRoot = root
+	planner := newPersistenceBackedTestPlanner(app, containerDir, persistence)
+	planner.Rotation = NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), 0)
 
 	plan, err := planner.PlanSession(context.Background(), SessionRequest{Mode: ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(mustTypedIntentSessionID(t, store.Meta().SessionID))})
 	if err != nil {
@@ -340,6 +348,9 @@ func TestPlannerIgnoresMissingPersistedSubagentRoleOnResume(t *testing.T) {
 	}
 	if got := plan.Continuation; got == nil || !textutil.EqualOptional(got.AgentRole, sessiontest.AgentRole("deleted_role")) {
 		t.Fatalf("continuation = %+v, want missing role preserved", got)
+	}
+	if next, err := planner.Rotation.Prepare(t.Context(), app.Settings, true); err != nil || next != "b" {
+		t.Fatalf("next assignment after resume = %q, %v; want b", next, err)
 	}
 }
 
@@ -499,7 +510,7 @@ func TestApplyRunPromptOverridesLockedSessionPreservesSnapshotSources(t *testing
 	loaded := loadLaunchConfig(t, workspace)
 	baseSettings := loaded.Settings
 	baseSettings.Model = "locked-model"
-	workerSettings := cloneSettings(baseSettings)
+	workerSettings := baseSettings.CloneForAgent()
 	workerSettings.Model = "gpt-6-luna"
 	workerSettings.ThinkingLevel = "high"
 	baseSettings.Subagents = map[string]config.SubagentRole{

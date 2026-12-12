@@ -153,10 +153,14 @@ func TestCompleteWorkflowTaskForceDoesNotRecloseTaskInterruptedApproval(t *testi
 	settings.ModelContextWindow = 200_000
 	settings.Reviewer.Frequency = "off"
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		MainWorkspaceRoot: filesystemContext.Access.ExecutionTargetRoot.LexicalPath,
-		Settings:          settings, FilesystemContext: filesystemContext,
-		QuestionsEnabled: textutil.Value(true), AutoCompactionEnabled: textutil.Value(true),
-		Client: scriptedllm.NewClient(scriptedllm.Script{}),
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			MainWorkspaceRoot:     filesystemContext.Access.ExecutionTargetRoot.LexicalPath,
+			Settings:              settings,
+			FilesystemContext:     filesystemContext,
+			QuestionsEnabled:      textutil.Value(true),
+			AutoCompactionEnabled: textutil.Value(true),
+			Client:                scriptedllm.NewClient(scriptedllm.Script{}),
+		},
 	})
 	if err != nil {
 		t.Fatalf("NewAgentRuntimePlan: %v", err)
