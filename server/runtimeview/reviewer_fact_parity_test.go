@@ -32,9 +32,7 @@ func TestReviewerFactsMatchAcrossLiveHydrationAndPageProjection(t *testing.T) {
 	snapshot := runtime.ChatSnapshot{Entries: entries}
 	liveFacts := runtime.TranscriptCommittedRowFactsFromSnapshot(snapshot)
 	hydration := mustTranscriptHydration(t, runtime.TranscriptHydrationSnapshot{}, liveFacts)
-	page, err := TranscriptPageFromSegment(
-		"58e121b5-30f7-4d0f-a1fa-fb3e6695e39c",
-		runtime.TranscriptSegmentPage{Snapshot: snapshot}, nil)
+	page, err := PrepareTranscriptSegment(runtime.TranscriptSegmentPage{Snapshot: snapshot}).Page("58e121b5-30f7-4d0f-a1fa-fb3e6695e39c", nil)
 
 	if err != nil {
 		t.Fatalf("project page: %v", err)
@@ -59,7 +57,7 @@ func TestReviewerFactsMatchAcrossLiveHydrationAndPageProjection(t *testing.T) {
 			LocalEntry: &entries[index], LocalEntryProjected: true,
 			CommittedProvenance: entries[index].CommittedProvenance,
 		}
-		liveMessages, err := TranscriptMessagesFromRuntimeEventChecked(event, nil)
+		liveMessages, err := PrepareTranscriptEvent(event).Messages(nil)
 		if err != nil {
 			t.Fatalf("project live Reviewer event %d: %v", index, err)
 		}
@@ -115,14 +113,12 @@ func TestQuestionAnswerFactsMatchAcrossLiveHydrationAndPageProjection(t *testing
 	snapshot := runtime.ChatSnapshot{Entries: []runtime.ChatEntry{entry}}
 	facts := runtime.TranscriptCommittedRowFactsFromSnapshot(snapshot)
 	hydration := mustTranscriptHydration(t, runtime.TranscriptHydrationSnapshot{}, facts)
-	page, err := TranscriptPageFromSegment(
-		sessionID,
-		runtime.TranscriptSegmentPage{Snapshot: snapshot}, nil)
+	page, err := PrepareTranscriptSegment(runtime.TranscriptSegmentPage{Snapshot: snapshot}).Page(sessionID, nil)
 
 	if err != nil {
 		t.Fatalf("project page: %v", err)
 	}
-	liveMessages, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+	liveMessages, err := PrepareTranscriptEvent(runtime.Event{
 		Kind:   runtime.EventToolCallCompleted,
 		StepID: runtimeStepIDPointer(stepID),
 		ToolResult: &tools.Result{
@@ -133,7 +129,7 @@ func TestQuestionAnswerFactsMatchAcrossLiveHydrationAndPageProjection(t *testing
 			QuestionAnswer: answer,
 		},
 		CommittedProvenance: provenance,
-	}, nil)
+	}).Messages(nil)
 
 	if err != nil {
 		t.Fatalf("project live Question event: %v", err)

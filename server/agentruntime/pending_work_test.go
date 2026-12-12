@@ -251,27 +251,8 @@ func pendingWorkTestHoldMaintenance(t *testing.T, engine *Engine) func() {
 
 func pendingWorkTestHoldStep(t *testing.T, engine *Engine, kind ActiveKind) func() {
 	t.Helper()
-	started := make(chan struct{})
-	release := make(chan struct{})
-	done := make(chan error, 1)
-	go func() {
-		done <- engine.stepLifecycle.Run(
-			context.Background(),
-			exclusiveStepOptions{ActiveKind: kind},
-			func(context.Context, string) error {
-				close(started)
-				<-release
-				return nil
-			},
-		)
-	}()
-	pendingWorkTestWait(t, started, "Runtime maintenance")
-	return func() {
-		close(release)
-		if err := <-done; err != nil {
-			t.Fatal(err)
-		}
-	}
+	_, finish := holdActiveTestRun(t, engine, kind)
+	return finish
 }
 
 func pendingWorkTestSnapshot(t *testing.T, engine *Engine) runtimeinput.PendingWork {

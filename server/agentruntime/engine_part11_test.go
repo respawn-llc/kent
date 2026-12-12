@@ -119,7 +119,6 @@ func TestQueuedUserMessageFlushAfterFinalAssistantWithReasoningPublishesReasonin
 			committedEvents,
 		)
 	}
-	assertRuntimeEventsAdvanceCommittedFrontierContiguously(t, committedEvents)
 }
 
 func committedTranscriptEventsWithEntries(events []Event) []Event {
@@ -128,40 +127,12 @@ func committedTranscriptEventsWithEntries(events []Event) []Event {
 		if !evt.CommittedTranscriptChanged {
 			continue
 		}
-		if len(TranscriptEntriesFromEvent(evt)) == 0 {
+		if len(TranscriptCommittedRowFactsFromEvent(evt)) == 0 {
 			continue
 		}
 		out = append(out, evt)
 	}
 	return out
-}
-
-func assertRuntimeEventsAdvanceCommittedFrontierContiguously(t *testing.T, events []Event) {
-	t.Helper()
-	if len(events) == 0 {
-		t.Fatal("expected committed transcript events")
-	}
-	frontier := -1
-	for _, evt := range events {
-		entries := TranscriptEntriesFromEvent(evt)
-		if len(entries) == 0 {
-			continue
-		}
-		if !evt.CommittedEntryStartSet {
-			t.Fatalf("committed transcript event missing start: %+v", evt)
-		}
-		eventEnd := evt.CommittedEntryStart + len(entries)
-		if frontier >= 0 && eventEnd <= frontier {
-			if evt.Kind == EventToolCallStarted {
-				continue
-			}
-			t.Fatalf("committed transcript event range overlaps previous emitted range: frontier=%d event=%+v entries=%+v all=%+v", frontier, evt, entries, events)
-		}
-		if frontier >= 0 && evt.CommittedEntryStart != frontier {
-			t.Fatalf("committed transcript event range is not contiguous: frontier=%d event=%+v entries=%+v all=%+v", frontier, evt, entries, events)
-		}
-		frontier = eventEnd
-	}
 }
 
 func TestModelResponseEventCarriesContextUsage(t *testing.T) {
@@ -359,11 +330,7 @@ func TestQueuedUserMessageOwnerDiscardRemovesExactEntry(t *testing.T) {
 		t.Fatal("expected duplicate queued item removed")
 	}
 
-	messageFlow := eng.messageFlow.(*defaultMessageLifecycle)
-	var messages []QueuedUserMessage
-	if messageFlow != nil && messageFlow.queue != nil {
-		messages = messageFlow.queue.Snapshot()
-	}
+	messages := eng.messageFlow.PendingUserMessages()
 	if len(messages) != 2 || messages[0].ID != first.ID || mustQueuedUserMessageText(t, messages[0]) != "same" || mustQueuedUserMessageText(t, messages[1]) != "other" {
 		t.Fatalf("unexpected pending queue after discard: %+v", messages)
 	}

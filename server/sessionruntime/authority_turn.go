@@ -178,7 +178,7 @@ func (a *Authority) startAgentExecutionUnderAdmission(
 		ctx:       runCtx,
 		cancel:    cancel,
 		done:      make(chan struct{}),
-		prompts:   newExecutionPromptStore(a, scope, a.promptFeed),
+		prompts:   newExecutionPromptStore(a, scope, a.options.PromptFeed),
 		workflow:  workflowBinding,
 		phase:     executionPhaseRunning,
 		admission: admission,

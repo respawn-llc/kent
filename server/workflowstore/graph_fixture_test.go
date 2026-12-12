@@ -149,7 +149,7 @@ func TestWorkflowGraphSaveFixtureRequestReportsTypedRejectionDetails(t *testing.
 	}
 	if result.Saved ||
 		workflowGraphSaveBlockerCount(result.Blockers, "validation_failed") == 0 ||
-		!hasWorkflowValidationCode(result.ValidationErrors, workflow.CodeDuplicateNodeID) {
+		!hasWorkflowValidationCode(result.ValidationResults[workflow.ValidationContextDraft].Errors, workflow.CodeDuplicateNodeID) {
 		t.Fatalf("rejected fixture = %+v, want validation blocker and duplicate-node detail", result)
 	}
 }
@@ -197,7 +197,7 @@ func TestWorkflowGraphSaveFixtureUsesOneAtomicSaveAndConverterNoop(t *testing.T)
 	if err != nil {
 		t.Fatalf("PreviewWorkflowGraphSave converter noop: %v", err)
 	}
-	if preview.Changed || !preview.CanSave || len(preview.Blockers) != 0 || len(preview.ValidationErrors) != 0 {
+	if preview.Changed || !preview.CanSave || len(preview.Blockers) != 0 || len(preview.ValidationResults[workflow.ValidationContextDraft].Errors) != 0 {
 		t.Fatalf("converter preview = %+v, want equivalent no-op graph", preview)
 	}
 	saved, err := store.SaveWorkflowGraph(ctx, noop)

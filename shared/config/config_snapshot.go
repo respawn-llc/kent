@@ -11,8 +11,10 @@ func NewInputApp(root, workspace string, settings Settings, source SourceReport)
 	return App{AppName: DefaultAppName, PersistenceRoot: root, WorkspaceRoot: workspace, Settings: settings, Source: source}
 }
 
+type WorkspaceLoader func(sharedRoot, mainRoot string, options LoadOptions) (App, error)
+
 type Loaders struct {
-	Workspace func(sharedRoot, mainRoot string, options LoadOptions) (App, error)
+	Workspace WorkspaceLoader
 	Global    func(options LoadOptions) (App, error)
 }
 

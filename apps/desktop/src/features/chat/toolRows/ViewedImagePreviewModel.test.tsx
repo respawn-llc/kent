@@ -3,6 +3,8 @@ import { QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { StrictMode } from "react";
 
+import { ViewedImageKind } from "@/api";
+import { committed } from "@/test-support/transcript-window";
 import { deferred } from "@/test-support/chat-runtime";
 import { createTestServices, TestAppProviders } from "@/test-support/app-services";
 import { ViewedImageRow } from "./ViewedImageRow";
@@ -29,30 +31,14 @@ const imagePresentation: Extract<ToolPresentation, { kind: "view-image" }> = {
   running: false,
 };
 
+const imageRow = committed(1, {
+  case: "tool",
+  value: { viewedImageKind: ViewedImageKind.RASTER, toolCallId: "image", toolName: "view_image" },
+});
 const imageItem: TranscriptToolSlotItem = {
   kind: "committed",
-  row: {
-    Kind: "tool",
-    Visibility: "ongoing",
-    Integrity: 0,
-    Locator: { event_sequence: 1, row_ordinal: 0 },
-    User: null,
-    Assistant: null,
-    ToolCall: null,
-    ReasoningTrace: null,
-    Notice: null,
-    ReviewerFeedback: null,
-    ReviewerError: null,
-    Tool: {
-      ViewedImageKind: "raster",
-      AnsweredBySessionID: null,
-      AnsweredBySessionShortID: null,
-      ToolCallID: "image",
-      ToolName: "view_image",
-      Text: "",
-      IsError: false,
-    },
-  },
+  locator: imageRow.locator,
+  tool: imageRow.row.value,
 };
 
 function renderPreview(context: ReturnType<typeof fixture>, strict = false) {

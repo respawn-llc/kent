@@ -117,13 +117,12 @@ func (b *Broker) PublishPending(scope RoutingScope, notification clientui.Attent
 	return b.publish(scope, event)
 }
 
-func (b *Broker) PublishResolved(scope RoutingScope, id clientui.AttentionNotificationID, kind clientui.AttentionNotificationKind, occurredAt time.Time) error {
+func (b *Broker) PublishResolved(scope RoutingScope, id clientui.AttentionNotificationID, occurredAt time.Time) error {
 	resolvedID := id
 	resolvedAt := occurredAt
 	event := clientui.AttentionNotificationEvent{
 		Type:       clientui.AttentionNotificationEventResolved,
 		ID:         &resolvedID,
-		Kind:       kind,
 		OccurredAt: &resolvedAt,
 	}
 	return b.publish(scope, event)

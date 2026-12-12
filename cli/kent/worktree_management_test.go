@@ -78,7 +78,11 @@ func newWorktreeCommandFixtureWithGit(t *testing.T, git *testsetup.GitEmulator) 
 		cfg.Settings = testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, cfg.Settings)
 	}
 	metadataStore := openStore(t, cfg.PersistenceRoot)
-	authSupport, err := bootstrap.BuildAuthSupport(t.Context(), cfg.PersistenceRoot, auth.NewMemoryStore(auth.EmptyState()), nil)
+	var loaders config.Loaders
+	if git != nil {
+		loaders = testsetup.StaticConfigLoaders(cfg)
+	}
+	authSupport, err := bootstrap.BuildAuthSupport(t.Context(), cfg.PersistenceRoot, auth.NewMemoryStore(auth.EmptyState()), nil, loaders)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,15 +91,10 @@ func newWorktreeCommandFixtureWithGit(t *testing.T, git *testsetup.GitEmulator) 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = background.Close() })
-	var loaders config.Loaders
-	if git != nil {
-		loaders = testsetup.StaticConfigLoaders(cfg)
-	}
 	app, err := core.NewWithContextOptions(t.Context(), cfg, authSupport, background, core.Options{
 		MetadataStore: metadataStore,
 		GitInspector:  inspector,
 		OpenRunLog:    testsetup.OpenMemoryRunLog,
-		ConfigLoaders: loaders,
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -17,7 +17,7 @@ export type ChatTranscriptDelivery =
     }>
   | Readonly<{ kind: "event"; event: Exclude<ChatTranscriptMessage, { kind: "hydration" }> }>;
 
-type CommittedRowLocator = Readonly<{ eventSequence: number; rowOrdinal: number }>;
+type CommittedRowLocator = ChatTranscriptPayloadByKind["committed_row"]["locator"];
 
 export function observeChatTranscript(
   api: Pick<ChatApi, "subscribeTranscript">,
@@ -30,7 +30,7 @@ export function observeChatTranscript(
       return Stream.unwrap(
         Effect.sync(() => {
           let sequence: number | null = null;
-          let hydratedCommittedEventSequence: number | null = null;
+          let hydratedCommittedEventSequence: bigint | null = null;
           let lastLiveCommittedLocator: CommittedRowLocator | null = null;
           let terminalUnavailable = false;
           return api
@@ -66,7 +66,7 @@ export function observeChatTranscript(
                             "Transcript observation must begin with sequence-1 hydration.",
                           );
                         hydratedCommittedEventSequence =
-                          event.payload.TailSegment.Entries.at(-1)?.Locator.event_sequence ?? null;
+                          event.payload.TailSegment.Entries.at(-1)?.locator.eventSequence ?? null;
                         sequence = 1;
                         return { kind: "hydration", hydrationKind, hydration: event.payload };
                       }
@@ -108,12 +108,9 @@ export function observeChatTranscript(
 function advanceCommittedLocator(
   row: ChatTranscriptPayloadByKind["committed_row"],
   previous: CommittedRowLocator | null,
-  hydratedEventSequence: number | null,
+  hydratedEventSequence: bigint | null,
 ): CommittedRowLocator | null {
-  const next = {
-    eventSequence: row.Locator.event_sequence,
-    rowOrdinal: row.Locator.row_ordinal,
-  };
+  const next = row.locator;
   const atOrBeforeFrontier =
     previous === null
       ? hydratedEventSequence !== null && next.eventSequence <= hydratedEventSequence
@@ -121,7 +118,8 @@ function advanceCommittedLocator(
         (next.eventSequence === previous.eventSequence && next.rowOrdinal <= previous.rowOrdinal);
   // Native tool completion replaces its call row; the window validates that
   // replacement without moving this observation's append frontier backwards.
-  if (atOrBeforeFrontier && row.Kind === "tool" && row.Tool?.ToolCallID != null) return previous;
+  if (atOrBeforeFrontier && row.row.case === "tool" && row.row.value.toolCallId !== undefined)
+    return previous;
   validateCommittedLocator(next, previous, hydratedEventSequence);
   return next;
 }
@@ -129,7 +127,7 @@ function advanceCommittedLocator(
 function validateCommittedLocator(
   next: CommittedRowLocator,
   previous: CommittedRowLocator | null,
-  hydratedEventSequence: number | null,
+  hydratedEventSequence: bigint | null,
 ) {
   if (previous === null) {
     if (

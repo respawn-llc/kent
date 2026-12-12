@@ -136,11 +136,11 @@ func TestDelayedTranscriptRuntimeTupleCannotRollBackNewerUnaryState(t *testing.T
 	}
 
 	assertRuntimeTupleView(t, runtimeClient.MainView(), v11)
-	if m.runtimeActivityBusy() || m.runtimeActivityBlocksInput() {
-		t.Fatalf("delayed running state blocked input: projection=%+v lifecycle=%+v", m.runtimeActivityProjection, m.runtimeLifecycle.Run)
+	if m.blocksRuntimeInput() {
+		t.Fatalf("delayed running state blocked input: projection=%+v", m.runtimeActivityProjection)
 	}
-	if m.currentStepID != "" {
-		t.Fatalf("delayed running state restored active Step %q", m.currentStepID)
+	if step := m.runtimeControlStep(); step != nil {
+		t.Fatalf("delayed running state restored active Step %q", step.StepId)
 	}
 }
 

@@ -45,9 +45,8 @@ func newChatCommandCore(t *testing.T, clientError error) (*Core, config.App, met
 		t.Fatal(err)
 	}
 	models := make(chan chatCommandModel, 8)
-	app := newCoreTestAppWithOptions(t, resolved.Config, auth.EmptyState(), Options{
+	app := openCoreTestApp(t, resolved.Config, auth.EmptyState(), Options{
 		MetadataStore: metadataStore,
-		ConfigLoaders: testsetup.StaticConfigLoaders(resolved.Config),
 		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(_ context.Context, request runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			if clientError != nil {
 				return nil, clientError
@@ -60,7 +59,7 @@ func newChatCommandCore(t *testing.T, clientError error) (*Core, config.App, met
 			models <- chatCommandModel{sessionID: request.SessionID, client: model}
 			return model, nil
 		}),
-	})
+	}, testsetup.StaticConfigLoaders(resolved.Config))
 	t.Cleanup(func() {
 		for {
 			select {

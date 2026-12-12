@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,97 +17,24 @@ import (
 	"core/shared/transcriptmodel"
 )
 
-type blockingBackgroundStepLifecycle struct {
-	started chan struct{}
-	stopped chan error
-}
-
-func (s *blockingBackgroundStepLifecycle) Run(ctx context.Context, _ exclusiveStepOptions, _ func(stepCtx context.Context, stepID string) error) error {
-	select {
-	case s.started <- struct{}{}:
-	default:
-	}
-	<-ctx.Done()
-	err := ctx.Err()
-	select {
-	case s.stopped <- err:
-	default:
-	}
-	return err
-}
-
-func (s *blockingBackgroundStepLifecycle) RunNext(ctx context.Context, options exclusiveStepOptions, fn func(stepCtx context.Context, stepID string) error) error {
-	return s.Run(ctx, options, fn)
-}
-
-func (s *blockingBackgroundStepLifecycle) AcquireReservation(*exclusiveStepReservation) error {
-	return nil
-}
-func (s *blockingBackgroundStepLifecycle) ReleaseReservation(*exclusiveStepReservation) {}
-func (s *blockingBackgroundStepLifecycle) Interrupt() error                             { return nil }
-func (s *blockingBackgroundStepLifecycle) InterruptCurrent(func(*RunSnapshot)) (*RunSnapshot, error) {
-	return nil, nil
-}
-func (s *blockingBackgroundStepLifecycle) IsBusy() bool { return false }
-func (s *blockingBackgroundStepLifecycle) Snapshot() *RunSnapshot {
-	return nil
-}
-func (s *blockingBackgroundStepLifecycle) WithActiveStep(func(stepID string) error) (bool, error) {
-	return false, nil
-}
-func (s *blockingBackgroundStepLifecycle) TurnStateLifetimeForStep(string) (*llm.CodexTurnStateLifetime, bool) {
-	return nil, false
-}
-func (s *blockingBackgroundStepLifecycle) ApplyForActiveStep(string, func() error) error {
-	return ErrActiveStepInactive
-}
-func (s *blockingBackgroundStepLifecycle) BeginAgentStepBoundary(context.Context) error {
-	return nil
-}
-func (s *blockingBackgroundStepLifecycle) CompleteAgentStepBoundary(context.Context) error {
-	return nil
-}
-func (s *blockingBackgroundStepLifecycle) DrainAgentStepBoundary(context.Context) error {
-	return nil
-}
-func (s *blockingBackgroundStepLifecycle) EndAgentStepBoundary() {}
-
 func TestBackgroundNoticeSchedulerCancelsQueuedContinuationOnEngineClose(t *testing.T) {
 	t.Parallel()
-	steps := &blockingBackgroundStepLifecycle{
-		started: make(chan struct{}, 1),
-		stopped: make(chan error, 1),
-	}
-	eng := &Engine{}
-	scheduler := &defaultBackgroundNoticeScheduler{engine: eng, steps: steps}
-
-	scheduler.QueueDeveloperNotice(llm.Message{Role: llm.RoleDeveloper, Content: textutil.Value("queued background notice")})
-
+	started := make(chan struct{})
+	eng := mustNewTestEngine(t, mustCreateTestSession(t), cancellationAwareModelClient{started: started}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+	eng.backgroundFlow.QueueDeveloperNotice(llm.Message{Role: llm.RoleDeveloper, Content: textutil.Value("queued background notice")})
+	pendingWorkTestWait(t, started, "background model call")
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- eng.Close() }()
 	select {
-	case <-steps.started:
-	case <-time.After(runtimeTestSynchronizationTimeout):
-		t.Fatal("background continuation did not start")
-	}
-
-	closeDone := make(chan struct{})
-	go func() {
-		_ = eng.Close()
-		close(closeDone)
-	}()
-
-	select {
-	case err := <-steps.stopped:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("step lifecycle stopped with %v, want context canceled", err)
+	case err := <-closeDone:
+		if err != nil {
+			t.Fatal(err)
 		}
 	case <-time.After(runtimeTestSynchronizationTimeout):
-		t.Fatal("background continuation was not canceled on engine close")
+		t.Fatal("engine close did not cancel and join the background continuation")
 	}
-
-	select {
-	case <-closeDone:
-	case <-time.After(runtimeTestSynchronizationTimeout):
-		t.Fatal("engine close did not wait for queued background continuation")
+	if active := eng.ActiveStepSnapshot(); active != nil {
+		t.Fatalf("background continuation remained active after Close: %+v", active)
 	}
 }
 
@@ -135,12 +61,8 @@ func TestSteerBackgroundContinuationFailureUsesDeveloperErrorFeedback(t *testing
 func TestBackgroundNoticeSchedulerSchedulingRaceWithEngineCloseDoesNotPanic(t *testing.T) {
 	t.Parallel()
 	for i := 0; i < 200; i++ {
-		steps := &blockingBackgroundStepLifecycle{
-			started: make(chan struct{}, 1),
-			stopped: make(chan error, 1),
-		}
-		eng := &Engine{}
-		scheduler := &defaultBackgroundNoticeScheduler{engine: eng, steps: steps}
+		eng := mustNewTestEngine(t, mustCreateTestSession(t), cancellationAwareModelClient{started: make(chan struct{})}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+		scheduler := eng.backgroundFlow
 		panicErrs := make(chan error, 4)
 		start := make(chan struct{})
 		var wg sync.WaitGroup
@@ -179,14 +101,6 @@ func TestBackgroundNoticeSchedulerSchedulingRaceWithEngineCloseDoesNotPanic(t *t
 			}
 		}
 
-		select {
-		case err := <-steps.stopped:
-			if !errors.Is(err, context.Canceled) {
-				t.Fatalf("iteration %d: stopped with %v, want context canceled", i, err)
-			}
-		default:
-		}
-
 		closeDone := make(chan struct{})
 		go func() {
 			_ = eng.Close()
@@ -202,18 +116,19 @@ func TestBackgroundNoticeSchedulerSchedulingRaceWithEngineCloseDoesNotPanic(t *t
 
 func TestBackgroundNoticeSchedulerPreservesNoticeWhenMetaContextPreparationFails(t *testing.T) {
 	store := mustCreateFileTestSession(t)
-	engine := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
+	client := &fakeClient{}
+	engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
 	mustBlockTestEventLogAppends(t, store)
-	steps := &stubExclusiveStepLifecycle{busy: true}
-	scheduler := &defaultBackgroundNoticeScheduler{engine: engine, steps: steps}
+	scheduler := engine.backgroundFlow
 
 	scheduler.QueueDeveloperNotice(llm.Message{
 		Role:    llm.RoleDeveloper,
 		Content: textutil.Value("queued background notice"),
 	})
+	waitEngineLifecycleTasks(t, engine)
 
-	if _, err := scheduler.runQueuedNotices(context.Background()); err == nil {
-		t.Fatal("background notice preparation unexpectedly succeeded")
+	if len(client.calls) != 0 || engine.ChatSnapshot().StreamingError == "" {
+		t.Fatal("background notice preparation did not surface its persistence failure before provider dispatch")
 	}
 	if !scheduler.HasPendingNotices() {
 		t.Fatal("background notice was lost after meta-context preparation failed")
@@ -223,30 +138,20 @@ func TestBackgroundNoticeSchedulerPreservesNoticeWhenMetaContextPreparationFails
 func TestTerminalBackgroundUpdateQueuesAcrossClosingOrInterruptedStep(t *testing.T) {
 	for _, test := range []struct {
 		name        string
-		closing     bool
 		interrupted bool
 	}{
-		{name: "closing", closing: true},
+		{name: "closing"},
 		{name: "interrupted", interrupted: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-			lifecycle := &defaultExclusiveStepLifecycle{
-				engine: engine,
-				active: &exclusiveRunState{
-					sequence:    1,
-					activeKind:  ActiveKindUserTurn,
-					cancel:      func() {},
-					stepID:      "22222222-2222-4222-8222-222222222222",
-					startedAt:   time.Now().UTC(),
-					closing:     test.closing,
-					interrupted: test.interrupted,
-				},
-			}
-			engine.stepLifecycle = lifecycle
-			engine.ensureOrchestrationCollaborators()
-			if err := engine.pauseRuntimeOperations(t.Context()); err != nil {
-				t.Fatalf("pause Runtime operations: %v", err)
+			stepID, finish := holdActiveTestRun(t, engine, ActiveKindUserTurn)
+			if test.interrupted {
+				if err := engine.Interrupt(); err != nil {
+					t.Fatalf("interrupt Step: %v", err)
+				}
+			} else {
+				engine.stepLifecycle.closeActiveStepQueue(stepID)
 			}
 
 			done := make(chan struct{})
@@ -269,10 +174,7 @@ func TestTerminalBackgroundUpdateQueuesAcrossClosingOrInterruptedStep(t *testing
 				t.Fatal("terminal background continuation queued before its live update was applied")
 			}
 
-			lifecycle.end()
-			if err := engine.drainRuntimeOperations(t.Context()); err != nil {
-				t.Fatalf("drain Runtime operations: %v", err)
-			}
+			finish()
 			select {
 			case <-done:
 			case <-time.After(runtimeTestSynchronizationTimeout):
@@ -353,7 +255,7 @@ func TestBackgroundFinalAnswerAppliesRuntimeMutationAtStepBoundary(t *testing.T)
 		Model:                   "gpt-6-sol",
 		SupportedThinkingValues: []string{"low", "medium"},
 	})
-	scheduler := engine.backgroundFlow.(*defaultBackgroundNoticeScheduler)
+	scheduler := engine.backgroundFlow
 	scheduler.queueDeveloperNotice(llm.Message{
 		Role:    llm.RoleDeveloper,
 		Content: textutil.Value("background process completed"),
@@ -414,14 +316,9 @@ func TestBackgroundNoticeOwnershipFollowsWriteStdinCompletionCommitReceipt(t *te
 		t.Run(tt.name, func(t *testing.T) {
 			store := mustCreateFileTestSession(t)
 			engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-			steps := &stubExclusiveStepLifecycle{
-				busy:     true,
-				snapshot: &RunSnapshot{StepID: "step"},
-			}
-			scheduler := &defaultBackgroundNoticeScheduler{engine: engine, steps: steps}
-			engine.stepLifecycle = &stubExclusiveStepLifecycle{busy: true}
-			engine.stepLifecycle = steps
-			engine.backgroundFlow = scheduler
+			stepID, finish := holdActiveTestRun(t, engine, ActiveKindUserTurn)
+			defer finish()
+			scheduler := engine.backgroundFlow
 
 			scheduler.QueueDeveloperNotice(llm.Message{
 				Role:    llm.RoleDeveloper,
@@ -429,11 +326,16 @@ func TestBackgroundNoticeOwnershipFollowsWriteStdinCompletionCommitReceipt(t *te
 				Content: textutil.Value("queued background notice"),
 			})
 			if tt.block {
-				mustBlockTestEventLogAppends(t, store)
+				blocker := mustBlockTestEventLogAppends(t, store)
+				defer func() {
+					if err := blocker.Restore(); err != nil {
+						t.Errorf("restore event-log appends: %v", err)
+					}
+				}()
 			}
 
 			presentation := transcript.NormalizeToolCallMeta(transcript.ToolCallMeta{ToolName: string(toolspec.ToolWriteStdin)})
-			receipt, _, err := engine.persistToolCompletionRaw("step", tools.Result{
+			receipt, _, err := engine.persistToolCompletionRaw(stepID, tools.Result{
 				CallID:                       "write-stdin-call",
 				Name:                         toolspec.ToolWriteStdin,
 				Output:                       json.RawMessage(`{"background_session_id":42,"background_running":false,"backgrounded":true}`),
@@ -517,15 +419,9 @@ func TestFlushPendingUserInjectionsRestoresOnlyLaterNoticeAfterCommittedObserver
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
 	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	stepID := runtimeTestStepID("background-notice-observer-failure")
-	steps := &stubExclusiveStepLifecycle{
-		busy:         true,
-		snapshot:     &RunSnapshot{StepID: stepID},
-		activeStepID: stepID,
-	}
-	scheduler := &defaultBackgroundNoticeScheduler{engine: engine, steps: steps}
-	engine.stepLifecycle = steps
-	engine.backgroundFlow = scheduler
+	stepID, finish := holdActiveTestRun(t, engine, ActiveKindUserTurn)
+	defer finish()
+	scheduler := engine.backgroundFlow
 	for _, sessionID := range []string{"first", "second"} {
 		scheduler.QueueDeveloperNotice(llm.Message{
 			Role:    llm.RoleDeveloper,

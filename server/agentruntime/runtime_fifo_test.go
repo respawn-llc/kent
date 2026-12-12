@@ -123,7 +123,7 @@ func TestAgentStepBoundaryDrainsEveryAcceptedSteerBeforeNextRequest(t *testing.T
 		steer := NewAgentSteer(runtimeids.SessionIdentity{ID: runtimeids.NewSessionID()}, text)
 		expectedMessages = append(expectedMessages, messageContent(steer.Message()))
 		go func() {
-			_, accepted, err := engine.QueueAgentSteerForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), steer, nil)
+			_, _, accepted, err := engine.QueueAgentSteerForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), steer, nil)
 			if err == nil && !accepted {
 				err = errors.New("Agent Steer was not accepted")
 			}
@@ -231,7 +231,14 @@ func TestAgentStepBoundaryDrainsSteersAcceptedWhileFollowingRequestIsPreparing(t
 		done := make(chan error, 1)
 		steer := NewAgentSteer(runtimeids.SessionIdentity{ID: runtimeids.NewSessionID()}, text)
 		go func() {
-			_, accepted, queueErr := engine.QueueAgentSteerForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), steer, beforeQueue)
+			_, _, accepted, queueErr := engine.QueueAgentSteerForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), steer, func(commit func() (bool, error)) (bool, error) {
+				if beforeQueue != nil {
+					if err := beforeQueue(); err != nil {
+						return false, err
+					}
+				}
+				return commit()
+			})
 			if queueErr == nil && !accepted {
 				queueErr = errors.New("Agent Steer was not accepted")
 			}
@@ -398,12 +405,12 @@ func TestWorktreeTransitionRunsBeforeQueuedHumanProviderTurn(t *testing.T) {
 	releaseHumanApplication := make(chan struct{})
 	humanDone := make(chan error, 1)
 	go func() {
-		_, accepted, err := engine.QueueUserMessageForActiveRun(
+		_, _, accepted, err := engine.QueueUserMessageForActiveRun(
 			t.Context(), runtimeids.NewQueueItemID().String(), "queued human turn",
-			func() error {
+			func(commit func() (bool, error)) (bool, error) {
 				close(humanApplying)
 				<-releaseHumanApplication
-				return nil
+				return commit()
 			},
 		)
 		if err == nil && !accepted {
@@ -579,29 +586,19 @@ func TestWorktreeTransitionRunsWhileReviewerIsActive(t *testing.T) {
 	}
 }
 
-type nonOverlappingStepLifecycleSink struct {
-	mu     sync.Mutex
-	active bool
-}
-
-func (s *nonOverlappingStepLifecycleSink) StepBegan(context.Context, StepLifecycleSnapshot) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.active {
-		return errors.New("overlapping external Engine Step")
+func nonOverlappingStepLifecycle() StepLifecycle {
+	var mu sync.Mutex
+	var active bool
+	return func(_ string, snapshot RunSnapshot) error {
+		mu.Lock()
+		defer mu.Unlock()
+		running := snapshot.Status == RunStatusRunning
+		if running == active {
+			return errors.New("overlapping or unpaired external Engine Step")
+		}
+		active = running
+		return nil
 	}
-	s.active = true
-	return nil
-}
-
-func (s *nonOverlappingStepLifecycleSink) StepEnded(context.Context, StepLifecycleSnapshot) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.active {
-		return errors.New("external Engine Step ended while idle")
-	}
-	s.active = false
-	return nil
 }
 
 func TestWorktreeTransitionUsesReviewerFollowUpStepAtToolBoundary(t *testing.T) {
@@ -628,7 +625,6 @@ func testWorktreeTransitionUsesReviewerFollowUpStepAtToolBoundary(t *testing.T) 
 	}}}
 	toolStarted := make(chan struct{})
 	releaseTool := make(chan struct{})
-	stepLifecycle := &nonOverlappingStepLifecycleSink{}
 	engine := mustNewTestEngine(
 		t,
 		mustCreateFileTestSession(t),
@@ -643,7 +639,7 @@ func testWorktreeTransitionUsesReviewerFollowUpStepAtToolBoundary(t *testing.T) 
 		}),
 		Config{
 			Model:         "gpt-6-sol",
-			StepLifecycle: stepLifecycle,
+			StepLifecycle: nonOverlappingStepLifecycle(),
 			Reviewer: ReviewerConfig{
 				Frequency:     "all",
 				Model:         "gpt-6-sol",
@@ -1261,8 +1257,9 @@ func (h *heldRuntimeShell) Call(ctx context.Context, call tools.Call) (tools.Res
 
 type heldRuntimeCompactionClient struct {
 	*fakeCompactionClient
-	started chan struct{}
-	release chan struct{}
+	started  chan struct{}
+	release  chan struct{}
+	onCancel func()
 }
 
 func (c *heldRuntimeCompactionClient) Compact(
@@ -1274,6 +1271,9 @@ func (c *heldRuntimeCompactionClient) Compact(
 	case <-c.release:
 		return c.fakeCompactionClient.Compact(ctx, request)
 	case <-ctx.Done():
+		if c.onCancel != nil {
+			c.onCancel()
+		}
 		return llm.CompactionResponse{}, context.Cause(ctx)
 	}
 }

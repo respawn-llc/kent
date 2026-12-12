@@ -37,8 +37,7 @@ func TestDeclinedQuestionProducesErrorToolCompletionWithoutSyntheticUserMessage(
 			},
 		},
 	)
-	stepID := runtimeTestStepID("step-1")
-	restoreStep := setTestActiveStep(engine, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 
 	results, err := engine.executeToolCalls(context.Background(), stepID, []llm.ToolCall{{
@@ -104,8 +103,7 @@ func TestDeclinedQuestionAllowsPreparedSuccessorToMaterialize(t *testing.T) {
 			},
 		},
 	)
-	stepID := runtimeTestStepID("step-1")
-	restoreStep := setTestActiveStep(engine, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 
 	results, err := engine.executeToolCalls(context.Background(), stepID, []llm.ToolCall{

@@ -74,7 +74,6 @@ type Options struct {
 	RuntimeClientFactory       runtimewire.RuntimeClientFactory
 	RootLease                  *RootLockLease
 	WorkspaceConfigLoadOptions config.LoadOptions
-	ConfigLoaders              config.Loaders
 	GitInspector               *worktree.GitInspector
 	OpenRunLog                 runlog.OpenSink
 }
@@ -101,8 +100,7 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 			return nil, fmt.Errorf("persistence bundle: metadata store: %w", err)
 		}
 	}
-	workspaceConfigResolver := chatcontext.NewFixedRootWorkspaceResolver(metadataStore, cfg.WorkspaceRoot, opts.WorkspaceConfigLoadOptions, opts.ConfigLoaders)
-	if err := validateAuthBundleSupport(authSupport); err != nil {
+	if err := validateAuthBundleSupport(authSupport, cfg.PersistenceRoot); err != nil {
 		_ = metadataStore.Close()
 		return nil, err
 	}
@@ -116,7 +114,8 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 	runtimeRegistry.WithTranscriptContractViolationPanic(cfg.Settings.Debug)
 	var workflowController *workflowexecution.CurrentNodeController
 	connectionRotation := launch.NewConnectionRotation(metadataStore, time.Duration(cfg.Settings.ConnectionUsageFallbackSeconds)*time.Second)
-	connections := authservice.NewConnectionResolver(cfg.PersistenceRoot, authSupport.AuthManager, authSupport.Environment, opts.ConfigLoaders)
+	connections := authSupport.ConnectionResolver()
+	workspaceConfigResolver := chatcontext.NewFixedRootWorkspaceResolver(metadataStore, cfg.WorkspaceRoot, opts.WorkspaceConfigLoadOptions, connections.LoadWorkspace)
 	nanoInference, err := nano.NewService(cfg.Settings.NanoConcurrency, connectionRotation, connections, opts.RuntimeClientFactory)
 	if err != nil {
 		_ = metadataStore.Close()
@@ -127,16 +126,13 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 		SubmitSessionNaming: func(id runtimeids.SessionID, root string, input runtime.SessionNamingInput) {
 			namingConsumer.Submit(id, root, input)
 		},
-		RecordUsage:                   connectionRotation.RecordUsage,
 		ConnectionRotation:            connectionRotation,
-		ConfigLoaders:                 opts.ConfigLoaders,
+		ConnectionResolver:            connections,
 		OpenRunLog:                    opts.OpenRunLog,
-		Environment:                   authSupport.Environment,
 		WorkspaceMembership:           metadataStore,
 		ProjectWorkspaceContextReader: metadataStore,
 		Debug:                         cfg.Settings.Debug,
 		PersistenceRoot:               cfg.PersistenceRoot,
-		AuthManager:                   authSupport.AuthManager,
 		Background:                    background,
 		StoreOptions:                  storeOptions,
 		PromptFeed:                    runtimeRegistry,
@@ -149,7 +145,7 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 			}
 		},
 		ResourceLifecycle: runtimeRegistry,
-		StepLifecycle:     authorityStepLifecycle{registry: runtimeRegistry},
+		StepLifecycle:     runtimewire.NewStepLifecycle(runtimeRegistry),
 	})
 	sleepManager, sleepErr := sleepguard.NewManager(cfg.Settings.PreventSleep, func(err error) {
 		if publishErr := runtimeRegistry.PublishRuntimeEventToAll(runtime.Event{
@@ -233,7 +229,7 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 	})
 	projectViews := projectService
 	speechService := speech.NewService(cfg.PersistenceRoot, connectionRotation, connections)
-	authBootstrapService := authSupport.Connections
+	authBootstrapService := authSupport.Connections()
 	authStatusService := authservice.NewStatusService(connections, metadataStore)
 	updateStatusService := serverstatus.NewUpdateStatusService(config.Version, cfg.Settings.Debug)
 	serverStatusService := serverstatus.NewServerStatusService(cfg, updateStatusService)
@@ -297,12 +293,9 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 	runtimeRegistry.WithWorkflowEventPublisher(workflowStore.PublishWorkflowEvent)
 	workflowTaskMutations := workflowexecution.NewTaskMutationCoordinator()
 	workflowExecutionTargets := taskExecutionTargetInfrastructure{service: worktreeService, git: gitInspector}
-	workflowRuntimeStarter, err = workflowrunner.NewStarter(cfg, metadataStore, workflowStore, authSupport.AuthManager, runtimeRegistry, workflowrunner.StarterOptions{
-		RecordUsage:                connectionRotation.RecordUsage,
+	workflowRuntimeStarter, err = workflowrunner.NewStarter(cfg, metadataStore, workflowStore, connections, runtimeRegistry, workflowrunner.StarterOptions{
 		ConnectionRotation:         connectionRotation,
 		WorkspaceConfigLoadOptions: opts.WorkspaceConfigLoadOptions,
-		ConfigLoaders:              opts.ConfigLoaders,
-		Environment:                authSupport.Environment,
 		RuntimeClientFactory:       opts.RuntimeClientFactory,
 		RuntimeAuthority:           runtimeAuthority,
 		TaskDependencies:           workflowTaskDependencyCounter,
@@ -383,7 +376,7 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 		return nil, fmt.Errorf("workflow bundle: service: %w", err)
 	}
 	imports := ownedTaskImport{
-		importer: taskimport.New(metadataStore, workflowService, gitInspector, http.DefaultClient, authSupport.Environment),
+		importer: taskimport.New(metadataStore, workflowService, gitInspector, http.DefaultClient, authSupport.LookupEnv),
 		owner:    workflowController,
 	}
 	core := &Core{connectionRotation: connectionRotation, bundles: composeBundles(bundleCompositionInput{
@@ -399,7 +392,6 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 		}),
 		cfg:                     cfg,
 		workspaceConfigResolver: workspaceConfigResolver,
-		authSupport:             authSupport,
 		capabilityFactsService:  capabilityFactsService,
 		speechService:           speechService,
 		background:              background,
@@ -708,18 +700,6 @@ func (r authorityPromptResponder) SubscribePromptFollowUp(
 	toolCallID runtimeids.ToolCallID,
 ) (serverapi.PromptFollowUpSubscription, error) {
 	return r.authority.SubscribePromptFollowUp(ctx, sessionID, stepID, toolCallID)
-}
-
-type authorityStepLifecycle struct {
-	registry *registry.RuntimeRegistry
-}
-
-func (s authorityStepLifecycle) StepBegan(ctx context.Context, resource sessionruntime.AgentResourceDescriptor, snapshot runtime.StepLifecycleSnapshot) error {
-	return runtimewire.NewStepLifecycleSink(resource.Ref.SessionID().String(), s.registry).StepBegan(ctx, snapshot)
-}
-
-func (s authorityStepLifecycle) StepEnded(ctx context.Context, resource sessionruntime.AgentResourceDescriptor, snapshot runtime.StepLifecycleSnapshot) error {
-	return runtimewire.NewStepLifecycleSink(resource.Ref.SessionID().String(), s.registry).StepEnded(ctx, snapshot)
 }
 
 type workflowViewPendingPromptSource struct {

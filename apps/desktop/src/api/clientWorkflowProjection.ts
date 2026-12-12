@@ -216,14 +216,8 @@ function graphImpact(value: pb.GraphSaveImpact): WorkflowGraphSaveImpact {
     removedNodeCount: Number(value.removedNodeCount),
     removedTransitionGroupCount: Number(value.removedTransitionGroupCount),
     removedEdgeCount: Number(value.removedEdgeCount),
-    removedEntities: value.removedEntities.map(graphEntity),
     nodeTaskReferenceCount: Number(value.nodeTaskReferenceCount),
     edgeTaskReferenceCount: Number(value.edgeTaskReferenceCount),
-    activeCurrentNodeCount: Number(value.activeCurrentNodeCount),
-    pendingApprovalCount: Number(value.pendingApprovalCount),
-    startNodeChangeCount: Number(value.startNodeChangeCount),
-    lastTerminalChangeCount: Number(value.lastTerminalChangeCount),
-    taskReferencedNodeKindChangeCount: Number(value.taskReferencedNodeKindChangeCount),
   };
 }
 
@@ -240,12 +234,8 @@ export function workflowSavePreview(
   value: pb.GraphSavePreviewSuccessValid | pb.GraphSaveSuccessValid,
 ): WorkflowGraphSavePreview {
   return {
-    changed: value.changed,
-    currentVersion: Number(value.currentVersion),
-    validationResults: workflowValidationResults(value.validationResults),
     impact: graphImpact(value.impact),
     blockers: value.blockers.map(graphBlocker),
-    canSave: value.canSave,
     confirmationRequired: value.confirmationRequired,
   };
 }

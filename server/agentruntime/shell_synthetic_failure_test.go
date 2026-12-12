@@ -54,7 +54,7 @@ func TestShellRepairOutputsArePlaintext(t *testing.T) {
 				}
 				engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 				if !fresh {
-					steerDanglingToolCall(t, engine, "step", call)
+					seedDanglingToolCall(t, engine, call)
 				}
 				if _, err := engine.SubmitUserMessage(context.Background(), "continue"); err != nil {
 					t.Fatal(err)
@@ -103,8 +103,7 @@ func TestInterruptedShellOutputsArePlaintext(t *testing.T) {
 			engine := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{
 				ID: tool, Handler: interruptedShellTool{started: started},
 			}), Config{Model: "gpt-6-sol"})
-			stepID := runtimeTestStepID("interrupted-shell")
-			restore := setTestActiveStep(engine, stepID)
+			stepID, restore := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 			defer restore()
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()

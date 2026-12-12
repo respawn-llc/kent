@@ -4,6 +4,7 @@ import (
 	"context"
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
+	"core/server/authservice"
 	"core/server/metadata"
 	"core/server/operation"
 	"core/server/registry"
@@ -226,26 +227,6 @@ func (l serviceTestResourceLifecycle) ResourceDraining(ctx context.Context, reso
 	return l.registry.ResourceDraining(ctx, resource)
 }
 
-type serviceTestStepLifecycle struct {
-	registry *registry.RuntimeRegistry
-}
-
-func (l serviceTestStepLifecycle) StepBegan(
-	ctx context.Context,
-	resource sessionruntime.AgentResourceDescriptor,
-	snapshot runtime.StepLifecycleSnapshot,
-) error {
-	return runtimewire.NewStepLifecycleSink(resource.Ref.SessionID().String(), l.registry).StepBegan(ctx, snapshot)
-}
-
-func (l serviceTestStepLifecycle) StepEnded(
-	ctx context.Context,
-	resource sessionruntime.AgentResourceDescriptor,
-	snapshot runtime.StepLifecycleSnapshot,
-) error {
-	return runtimewire.NewStepLifecycleSink(resource.Ref.SessionID().String(), l.registry).StepEnded(ctx, snapshot)
-}
-
 func newServiceTestEnv(t *testing.T) *serviceTestEnv {
 	return newServiceTestEnvWithResourceLifecycle(t, nil)
 }
@@ -290,9 +271,9 @@ func newServiceTestEnvWithGit(t *testing.T, lifecycle sessionruntime.AgentResour
 	sess := createServiceTestSession(t, store, cfg, binding)
 	runtimeRegistry := registry.NewRuntimeRegistry(store).WithExecutionTargetResolver(store.ResolveOptionalSessionExecutionTarget)
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
+		ConnectionResolver:            authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, testsetup.StaticConfigLoaders(cfg)),
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		PersistenceRoot:               cfg.PersistenceRoot,
-		ConfigLoaders:                 testsetup.StaticConfigLoaders(cfg),
 		ProjectWorkspaceContextReader: store,
 		StoreOptions:                  store.AuthoritativeSessionStoreOptions(),
 		PromptFeed:                    runtimeRegistry,
@@ -302,7 +283,7 @@ func newServiceTestEnvWithGit(t *testing.T, lifecycle sessionruntime.AgentResour
 			}
 		},
 		ResourceLifecycle: serviceTestResourceLifecycle{delegate: lifecycle, registry: runtimeRegistry},
-		StepLifecycle:     serviceTestStepLifecycle{registry: runtimeRegistry},
+		StepLifecycle:     runtimewire.NewStepLifecycle(runtimeRegistry),
 	})
 	t.Cleanup(func() {
 		if err := authority.Close(context.Background()); err != nil {

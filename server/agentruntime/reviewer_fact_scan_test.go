@@ -255,10 +255,10 @@ func TestReviewerFactSteeringCommitFenceMatrix(t *testing.T) {
 			t.Run("uncommitted", func(t *testing.T) {
 				store := mustCreateFileTestSession(t)
 				engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-				restoreStep := setTestActiveStep(engine, "11111111-1111-4111-8111-111111111111")
+				activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 				defer restoreStep()
 				mustBlockTestEventLogAppends(t, store)
-				err := engine.steer(runtimeTestStepID("11111111-1111-4111-8111-111111111111"), testCase.intent())
+				err := engine.steer(activeStepID, testCase.intent())
 				if err == nil {
 					t.Fatal("uncommitted typed Reviewer append succeeded")
 				}
@@ -268,10 +268,10 @@ func TestReviewerFactSteeringCommitFenceMatrix(t *testing.T) {
 				gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
 				store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 				engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-				restoreStep := setTestActiveStep(engine, "22222222-2222-4222-8222-222222222222")
+				activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 				defer restoreStep()
 				gate.FailAfterCommit(observerErr)
-				err := engine.steer(runtimeTestStepID("22222222-2222-4222-8222-222222222222"), testCase.intent())
+				err := engine.steer(activeStepID, testCase.intent())
 				if !errors.Is(err, observerErr) {
 					t.Fatalf("committed typed Reviewer error = %v, want %v", err, observerErr)
 				}

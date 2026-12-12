@@ -26,6 +26,7 @@ import (
 	"core/prompts"
 	agentruntime "core/server/agentruntime"
 	"core/server/attentionnotify"
+	"core/server/authservice"
 	"core/server/launch"
 	"core/server/llm"
 	"core/server/metadata"
@@ -142,30 +143,34 @@ func workflowPostCompletionCompactionResponse(summary string) llm.CompactionResp
 	}
 }
 
-type currentNodeRunnerStepLifecycle struct {
-	runtimes *registry.RuntimeRegistry
-}
-
-func (s currentNodeRunnerStepLifecycle) StepBegan(
-	ctx context.Context,
-	resource sessionruntime.AgentResourceDescriptor,
-	snapshot agentruntime.StepLifecycleSnapshot,
-) error {
-	return runtimewire.NewStepLifecycleSink(
-		resource.Ref.SessionID().String(),
-		s.runtimes,
-	).StepBegan(ctx, snapshot)
-}
-
-func (s currentNodeRunnerStepLifecycle) StepEnded(
-	ctx context.Context,
-	resource sessionruntime.AgentResourceDescriptor,
-	snapshot agentruntime.StepLifecycleSnapshot,
-) error {
-	return runtimewire.NewStepLifecycleSink(
-		resource.Ref.SessionID().String(),
-		s.runtimes,
-	).StepEnded(ctx, snapshot)
+func TestNewStarterRequiresResolverForItsPersistenceRoot(t *testing.T) {
+	fixture := newCurrentNodeRunnerFixture(t)
+	dependencies, err := workflowview.NewTaskDependencyCounter(fixture.metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name         string
+		resolverRoot string
+		wantStarter  bool
+	}{
+		{name: "different root", resolverRoot: t.TempDir()},
+		{name: "same normalized root", resolverRoot: fixture.cfg.PersistenceRoot + "/.", wantStarter: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			starter, err := NewStarter(fixture.cfg, fixture.metadata, fixture.store,
+				authservice.NewConnectionResolver(tc.resolverRoot, nil, nil, fixture.configLoaders), nil, StarterOptions{
+					RuntimeAuthority: fixture.authority,
+					TaskDependencies: dependencies,
+				})
+			if err == nil {
+				t.Cleanup(func() { _ = starter.Close() })
+			}
+			if tc.wantStarter != (err == nil) {
+				t.Fatalf("starter accepted = %t, want %t: %v", err == nil, tc.wantStarter, err)
+			}
+		})
+	}
 }
 
 func newCurrentNodeRunnerFixture(t *testing.T, steps ...ScriptedRuntimeStep) *currentNodeRunnerFixture {
@@ -301,11 +306,12 @@ func newCurrentNodeRunnerFixtureForConfig(
 	}
 	fixture.runtimes = registry.NewRuntimeRegistry(nil)
 	connectionRotation := launch.NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), 0)
+	connectionResolver := authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, fixture.configLoaders)
 	var controller *workflowexecution.CurrentNodeController
 	fixture.authority = sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		ConnectionRotation:            connectionRotation,
-		ConfigLoaders:                 fixture.configLoaders,
+		ConnectionResolver:            connectionResolver,
 		WorkspaceMembership:           fixture.metadata,
 		ProjectWorkspaceContextReader: fixture.metadata,
 		PersistenceRoot:               cfg.PersistenceRoot,
@@ -316,7 +322,7 @@ func newCurrentNodeRunnerFixtureForConfig(
 			fixture.events.publish()
 		},
 		ResourceLifecycle: fixture.runtimes,
-		StepLifecycle:     currentNodeRunnerStepLifecycle{runtimes: fixture.runtimes},
+		StepLifecycle:     runtimewire.NewStepLifecycle(fixture.runtimes),
 	})
 	t.Cleanup(func() {
 		if fixture.controller != nil {
@@ -342,10 +348,9 @@ func newCurrentNodeRunnerFixtureForConfig(
 	if err != nil {
 		t.Fatalf("new Task dependency counter: %v", err)
 	}
-	starter, err := NewStarter(cfg, metadataStore, store, nil, nil, StarterOptions{
+	starter, err := NewStarter(cfg, metadataStore, store, connectionResolver, nil, StarterOptions{
 		ConnectionRotation:         connectionRotation,
 		WorkspaceConfigLoadOptions: loadOptions,
-		ConfigLoaders:              fixture.configLoaders,
 		RuntimeAuthority:           fixture.authority,
 		TaskDependencies:           dependencyCounter,
 		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(_ context.Context, request runtimewire.RuntimeClientRequest) (llm.Client, error) {
@@ -576,9 +581,10 @@ func (f *currentNodeRunnerFixture) restartRuntime(t *testing.T) {
 
 	f.runtimes = registry.NewRuntimeRegistry(nil)
 	storeOptions := f.metadata.AuthoritativeSessionStoreOptions()
+	connectionResolver := authservice.NewConnectionResolver(f.cfg.PersistenceRoot, nil, nil, f.configLoaders)
 	f.authority = sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
+		ConnectionResolver:            connectionResolver,
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
-		ConfigLoaders:                 f.configLoaders,
 		WorkspaceMembership:           f.metadata,
 		ProjectWorkspaceContextReader: f.metadata,
 		PersistenceRoot:               f.cfg.PersistenceRoot,
@@ -589,15 +595,14 @@ func (f *currentNodeRunnerFixture) restartRuntime(t *testing.T) {
 			f.events.publish()
 		},
 		ResourceLifecycle: f.runtimes,
-		StepLifecycle:     currentNodeRunnerStepLifecycle{runtimes: f.runtimes},
+		StepLifecycle:     runtimewire.NewStepLifecycle(f.runtimes),
 	})
 	permit := workflowexecution.NewTaskMutationCoordinator()
 	dependencyCounter, err := workflowview.NewTaskDependencyCounter(f.metadata)
 	if err != nil {
 		t.Fatalf("new restarted Task dependency counter: %v", err)
 	}
-	f.starter, err = NewStarter(f.cfg, f.metadata, f.store, nil, nil, StarterOptions{
-		ConfigLoaders:    f.configLoaders,
+	f.starter, err = NewStarter(f.cfg, f.metadata, f.store, connectionResolver, nil, StarterOptions{
 		RuntimeAuthority: f.authority,
 		TaskDependencies: dependencyCounter,
 		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(_ context.Context, request runtimewire.RuntimeClientRequest) (llm.Client, error) {

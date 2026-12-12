@@ -362,6 +362,10 @@ func (e *execution) cleanup() error {
 	if e.resource == nil {
 		return errors.Join(promptErr, bindingErr)
 	}
+	// Interrupt can wake a Question or Approval waiter before it finishes
+	// canceling the execution. Keep that execution current through the claim.
+	e.exactMu.Lock()
+	defer e.exactMu.Unlock()
 	resource := e.resource
 	pending, pendingErr := resource.engine.PendingWorkSnapshot()
 	resource.mu.Lock()

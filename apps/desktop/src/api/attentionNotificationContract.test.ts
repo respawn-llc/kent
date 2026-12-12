@@ -76,15 +76,12 @@ describe("Attention notification contract", () => {
     }
   });
 
-  it("requires substantive workflow approval and Session prompt Project identities", () => {
+  it("requires substantive Approval focus and Session prompt Project identities", () => {
     expect(() =>
-      validate(T.WorkflowApprovalStateSchema, create(T.WorkflowApprovalStateSchema, { approvalId: " \t " })),
+      validate(T.ApprovalFocusSchema, create(T.ApprovalFocusSchema, { approvalId: " \t " })),
     ).toThrow();
     expect(() =>
-      validate(
-        T.WorkflowApprovalStateSchema,
-        create(T.WorkflowApprovalStateSchema, { approvalId: "approval-key" }),
-      ),
+      validate(T.ApprovalFocusSchema, create(T.ApprovalFocusSchema, { approvalId: "approval-key" })),
     ).not.toThrow();
     const sessionId = "11111111-1111-4111-8111-111111111111";
     expect(() =>
@@ -110,7 +107,7 @@ describe("Attention notification contract", () => {
         id,
         occurredAt,
         revision: 1n,
-        state: { case: "workflowApproval", value: { approvalId: "approval-key" } },
+        state: { case: "workflowApproval", value: {} },
         target: {
           target: {
             case: "workflowTask",

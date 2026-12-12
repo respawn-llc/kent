@@ -357,12 +357,7 @@ function attachSessionFromResult(
     throw new TransportError("Session attachment returned an unexpected attachment arm.");
   }
   const attachment = result.outcome.value.attachment.value;
-  return {
-    projectID: attachment.projectId,
-    workspaceID: attachment.workspaceId,
-    workspaceRoot: attachment.workspaceRoot,
-    sessionID: attachment.sessionId,
-  };
+  return { sessionID: attachment.sessionId };
 }
 
 export function requireSessionAttachment(

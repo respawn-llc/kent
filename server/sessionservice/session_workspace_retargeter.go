@@ -283,9 +283,16 @@ func (s *SessionWorkspaceRetargeter) applyWorkspaceRetarget(
 	if err := validateSessionArtifactSource(currentPlan.SourceSessionDir); err != nil {
 		return metadata.SessionWorkspaceRetargetResult{}, err
 	}
-	targetFilesystemContext, err := s.targetFilesystemContext(ctx, currentPlan, activeRuntime)
-	if err != nil {
-		return metadata.SessionWorkspaceRetargetResult{}, err
+	var targetFilesystemContext tools.FilesystemContext
+	if activeRuntime != nil {
+		roots := runtimewire.ExecutionRoots{Workspace: currentPlan.TargetWorkspaceRoot, Workdir: currentPlan.TargetExecutionRoot}
+		if currentPlan.TargetWorktreeID != nil {
+			roots.Worktree = &currentPlan.TargetExecutionRoot
+		}
+		targetFilesystemContext, err = roots.Rebind(currentPlan.TargetProject.ID, activeRuntime.PreviousFilesystemContext.ManagedWorktree)
+		if err != nil {
+			return metadata.SessionWorkspaceRetargetResult{}, err
+		}
 	}
 	artifactMoves := currentPlan.SourceSessionDir != currentPlan.TargetSessionDir
 	if artifactMoves {
@@ -349,42 +356,6 @@ func (s *SessionWorkspaceRetargeter) applyWorkspaceRetarget(
 		return nil
 	})
 	return result, err
-}
-
-func (s *SessionWorkspaceRetargeter) targetFilesystemContext(
-	ctx context.Context,
-	plan metadata.SessionWorkspaceRetargetPlan,
-	activeRuntime *sessionruntime.ActiveRuntimeMaintenance,
-) (tools.FilesystemContext, error) {
-	if activeRuntime == nil {
-		return tools.FilesystemContext{}, nil
-	}
-	previous := activeRuntime.PreviousFilesystemContext
-	var target tools.FilesystemContext
-	var err error
-	if plan.CrossProject() {
-		target, err = runtimewire.NewFilesystemContext(plan.TargetExecutionRoot, plan.TargetExecutionRoot, plan.TargetProject.ID)
-	} else {
-		managed := previous.ManagedWorktree
-		if managed != nil {
-			var currentRoot *string
-			if plan.TargetWorktreeID != nil {
-				currentRoot = &plan.TargetExecutionRoot
-			}
-			managed, err = managed.WithCurrentWorktreeRoot(currentRoot)
-			if err != nil {
-				return tools.FilesystemContext{}, err
-			}
-		}
-		target, err = runtimewire.WithExecutionTarget(previous, plan.TargetExecutionRoot, plan.TargetExecutionRoot, managed)
-	}
-	if err != nil {
-		return tools.FilesystemContext{}, err
-	}
-	if previous.ManagedWorktree != nil && plan.TargetWorktreeID == nil {
-		target.ManagedWorktree, err = previous.ManagedWorktree.WithCurrentWorktreeRoot(nil)
-	}
-	return target, err
 }
 
 func (s *SessionWorkspaceRetargeter) persistRebindFailure(

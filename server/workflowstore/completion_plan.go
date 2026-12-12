@@ -323,10 +323,5 @@ func (s *Store) CommitPendingApproval(ctx context.Context, prepared PendingAppro
 	for _, detail := range prepared.plan.legacyFallbacks {
 		reportLegacyContinuationSourceAfterCommit(s.invariantPolicy, detail)
 	}
-	for _, target := range mutation.Created {
-		if target.Scheduling != nil {
-			result.AutomaticIntents = append(result.AutomaticIntents, target.Reference)
-		}
-	}
 	return result, nil
 }

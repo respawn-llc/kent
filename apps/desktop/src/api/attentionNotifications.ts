@@ -42,7 +42,6 @@ export type AttentionNotificationApprovalState = Readonly<{
 }>;
 
 export type AttentionNotificationWorkflowApprovalState = Readonly<{
-  approvalID: string;
   message?: string | undefined;
 }>;
 
@@ -54,7 +53,6 @@ export type AttentionNotificationInterruptedCurrentNodeState = Readonly<{
 
 export type AttentionNotification = Readonly<{
   id: AttentionNotificationID;
-  kind: AttentionNotificationKind;
   occurredAt: string;
   revision: number;
   question: AttentionNotificationQuestionState | null;
@@ -89,7 +87,6 @@ export type AttentionNotificationEvent =
       type: "resolved";
       sequence: number;
       id: AttentionNotificationID;
-      kind: AttentionNotificationKind;
       occurredAt: string;
     }>;
 

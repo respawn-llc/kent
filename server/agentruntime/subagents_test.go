@@ -305,8 +305,7 @@ func TestSubagentCatalogUsesSamePolicyOnBaseInjectionAndCompaction(t *testing.T)
 			if tt.workflow {
 				publishTestWorkflowExecution(t, eng, testWorkflowConfig(nil, config.WorkflowCompletionModeTool))
 			}
-			stepID := runtimeTestStepID("base")
-			if err := runTestActiveStep(eng, stepID, func() error {
+			if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
 				return eng.steerBaseMetaContextIfNeeded(stepID)
 			}); err != nil {
 				t.Fatalf("steer base meta context: %v", err)
@@ -360,8 +359,7 @@ func TestSubagentCatalogRemainsVisibleAcrossDepthPreservingSessionPathsAndLimits
 				EnabledTools:    []toolspec.ID{toolspec.ToolExecCommand},
 				SubagentCatalog: testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow),
 			})
-			stepID := runtimeTestStepID("base")
-			if err := runTestActiveStep(eng, stepID, func() error {
+			if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
 				return eng.steerBaseMetaContextIfNeeded(stepID)
 			}); err != nil {
 				t.Fatalf("steer base meta context: %v", err)
@@ -411,8 +409,7 @@ func TestSubagentCatalogIgnoresPersistedCallerTargetPolicyInBaseAndCompaction(t 
 		EnabledTools:    []toolspec.ID{toolspec.ToolExecCommand},
 		SubagentCatalog: testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow),
 	})
-	stepID := runtimeTestStepID("base")
-	if err := runTestActiveStep(eng, stepID, func() error {
+	if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
 		return eng.steerBaseMetaContextIfNeeded(stepID)
 	}); err != nil {
 		t.Fatalf("steer base meta context: %v", err)

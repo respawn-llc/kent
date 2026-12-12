@@ -154,7 +154,7 @@ WHERE session_id = 'session-session-command-cutover'`).Scan(&promptText); err !=
 	if promptText != "preserved prompt" {
 		t.Fatalf("preserved prompt = %q, want %q", promptText, "preserved prompt")
 	}
-	if _, err := store.RecordPromptHistoryEntry(t.Context(), PromptHistoryEntry{
+	if err := store.RecordPromptHistoryEntry(t.Context(), PromptHistoryEntry{
 		SessionID: "session-session-command-cutover",
 		Text:      "new prompt",
 		CreatedAt: time.UnixMilli(now + 1).UTC(),

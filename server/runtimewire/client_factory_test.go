@@ -217,7 +217,7 @@ func TestResumedMainClientPreservesLockedGenerationCapabilities(t *testing.T) {
 		if req.Purpose != RuntimeClientPurposeMain {
 			t.Fatalf("factory purpose = %v, want main", req.Purpose)
 		}
-		client, err := NewRuntimeClient(ctx, nil, req)
+		client, err := NewRuntimeClient(ctx, nil, nil, req)
 		if err != nil {
 			return nil, err
 		}

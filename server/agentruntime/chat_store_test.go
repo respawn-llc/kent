@@ -230,7 +230,7 @@ func TestConflictingAssistantToolCallStepReturnsError(t *testing.T) {
 		store := mustCreateFileTestSession(t)
 		engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 		intent := steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{message})
-		if err := steerTestActiveStep(engine, chatStoreTestStepID, intent); err != nil {
+		if err := steerInActiveTestRun(t, engine, intent); err != nil {
 			t.Fatalf("append initial tool call: %v", err)
 		}
 		before, err := mustMaterializeTestEventLog(t, store).ReadRecentRecords(16)
@@ -238,7 +238,7 @@ func TestConflictingAssistantToolCallStepReturnsError(t *testing.T) {
 			t.Fatalf("read records before conflict: %v", err)
 		}
 
-		if err := steerTestActiveStep(engine, conflictingStepID, intent); err == nil {
+		if err := steerInActiveTestRun(t, engine, intent); err == nil {
 			t.Fatal("conflicting tool-call Step identity was accepted")
 		}
 		after, err := mustMaterializeTestEventLog(t, store).ReadRecentRecords(16)

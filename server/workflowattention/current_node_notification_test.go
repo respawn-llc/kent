@@ -46,10 +46,10 @@ func TestFinalizerPublishesCurrentNodeApprovalNotification(t *testing.T) {
 		t.Fatalf("pending event = %+v, want pending workflow approval", pendingEvent)
 	}
 	got := *pendingEvent.Pending
-	if got.Kind != clientui.AttentionNotificationKindWorkflowApproval || got.WorkflowApproval == nil {
+	if got.ID.Kind != clientui.AttentionNotificationKindWorkflowApproval || got.WorkflowApproval == nil {
 		t.Fatalf("pending notification = %+v, want workflow approval", got)
 	}
-	if got.WorkflowApproval.ApprovalID != approvalID.String() || got.Target.TaskID != string(source.TaskID) {
+	if got.ID.UUID != approvalID.String() || got.Target.TaskID != string(source.TaskID) {
 		t.Fatalf("approval notification = %+v, want current-node task and approval identity", got)
 	}
 	if got.Target.CurrentNodeID == nil ||
@@ -68,8 +68,7 @@ func TestFinalizerPublishesCurrentNodeApprovalNotification(t *testing.T) {
 	}
 	if resolvedEvent.Type != clientui.AttentionNotificationEventResolved ||
 		resolvedEvent.ID == nil ||
-		*resolvedEvent.ID != got.ID ||
-		resolvedEvent.Kind != clientui.AttentionNotificationKindWorkflowApproval {
+		*resolvedEvent.ID != got.ID {
 		t.Fatalf("resolved event = %+v, want resolved workflow approval", resolvedEvent)
 	}
 }
@@ -153,7 +152,6 @@ func TestFinalizerPublishesAndResolvesInterruptedCurrentNode(t *testing.T) {
 		Kind: clientui.AttentionNotificationKindInterruptedCurrentNode,
 		UUID: "task-1:node-1:branch-a",
 	}) ||
-		pending.Kind != clientui.AttentionNotificationKindInterruptedCurrentNode ||
 		pending.InterruptedCurrentNode == nil ||
 		pending.InterruptedCurrentNode.Reason != projection.Reason ||
 		pending.Target.TaskID != string(currentNode.TaskID) ||
@@ -176,7 +174,7 @@ func TestFinalizerPublishesAndResolvesInterruptedCurrentNode(t *testing.T) {
 		t.Fatalf("resolved notifications = %+v, want one", publisher.resolved)
 	}
 	resolved := publisher.resolved[0]
-	if resolved.id != pending.ID || resolved.kind != clientui.AttentionNotificationKindInterruptedCurrentNode || resolved.occurredAt.IsZero() {
+	if resolved.id != pending.ID || resolved.occurredAt.IsZero() {
 		t.Fatalf("resolved notification = %+v, want interrupted Current Node identity", resolved)
 	}
 }
@@ -201,7 +199,6 @@ type notificationPublisher struct {
 
 type resolvedNotification struct {
 	id         clientui.AttentionNotificationID
-	kind       clientui.AttentionNotificationKind
 	occurredAt time.Time
 }
 
@@ -210,8 +207,8 @@ func (p *notificationPublisher) PublishPending(_ attentionnotify.RoutingScope, n
 	return nil
 }
 
-func (p *notificationPublisher) PublishResolved(_ attentionnotify.RoutingScope, id clientui.AttentionNotificationID, kind clientui.AttentionNotificationKind, occurredAt time.Time) error {
-	p.resolved = append(p.resolved, resolvedNotification{id: id, kind: kind, occurredAt: occurredAt})
+func (p *notificationPublisher) PublishResolved(_ attentionnotify.RoutingScope, id clientui.AttentionNotificationID, occurredAt time.Time) error {
+	p.resolved = append(p.resolved, resolvedNotification{id: id, occurredAt: occurredAt})
 	return nil
 }
 
@@ -229,7 +226,7 @@ func (p *blockingPendingPublisher) PublishPending(attentionnotify.RoutingScope, 
 	return nil
 }
 
-func (p *blockingPendingPublisher) PublishResolved(attentionnotify.RoutingScope, clientui.AttentionNotificationID, clientui.AttentionNotificationKind, time.Time) error {
+func (p *blockingPendingPublisher) PublishResolved(attentionnotify.RoutingScope, clientui.AttentionNotificationID, time.Time) error {
 	close(p.resolvedEntered)
 	p.events <- clientui.AttentionNotificationEventResolved
 	return nil

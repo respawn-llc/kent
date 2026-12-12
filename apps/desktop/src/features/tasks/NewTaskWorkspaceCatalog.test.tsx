@@ -580,7 +580,6 @@ describe("New Task Workspace catalog integration", () => {
           shortID: "KENT-42",
           status: {
             kind: "backlog",
-            nativeState: "active",
             nodeIDs: [],
             attentionTypes: [],
           },
@@ -704,7 +703,6 @@ function preparedDependency(direction: TaskDependencyDirection, taskID: string):
     workflowID: "workflow-1",
     status: {
       kind: "backlog",
-      nativeState: "active",
       nodeIDs: [],
       attentionTypes: [],
     },
@@ -716,8 +714,6 @@ function candidate(taskID: string): TaskSearchResult {
   return {
     key: taskID,
     group: {
-      projectID: "project-1",
-      projectKey: "KENT",
       totalHitCount: 1,
       hits: [
         {

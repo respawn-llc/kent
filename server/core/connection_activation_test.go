@@ -30,13 +30,12 @@ func TestConnectionReplacementIsHydratedAfterCoreActivation(t *testing.T) {
 	}
 	model := newChatSettingsBoundaryLLMClient()
 	t.Cleanup(model.unblock)
-	app := newCoreTestAppWithOptions(t, cfg, auth.EmptyState(), Options{
+	app := openCoreTestApp(t, cfg, auth.EmptyState(), Options{
 		MetadataStore: metadataStore,
-		ConfigLoaders: testsetup.StaticConfigLoaders(cfg),
 		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			return model, nil
 		}),
-	})
+	}, testsetup.StaticConfigLoaders(cfg))
 	store := createCoreSettingsSession(t, app, cfg, binding.ProjectID)
 	if err := store.SetConnectionID("removed"); err != nil {
 		t.Fatal(err)

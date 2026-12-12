@@ -232,7 +232,7 @@ describe("KanbanColumn retained replacement boundary", () => {
             outcome: "selection_required",
             selectionRequired: { reason: "policy_requires_selection" },
           });
-        else response.resolve({ outcome: "applied", applied: { currentNodes: [] } });
+        else response.resolve({ outcome: "applied" });
         await response.promise.catch(() => undefined);
       });
       if (outcome === "failure") {

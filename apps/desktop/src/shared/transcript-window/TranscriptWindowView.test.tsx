@@ -1,9 +1,10 @@
+import { AssistantPhase } from "@/api";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import type { ComponentProps, ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 
 import { TranscriptWindow, type TranscriptCommittedItem, type TranscriptRenderSlots } from "@/app-facade";
-import { hydration, row } from "@/test-support/transcript-window";
+import { committed, hydration, providerReasoningIdentity, row } from "@/test-support/transcript-window";
 import {
   installResizeObserverGeometry,
   installVirtualizedScrollGeometry,
@@ -15,107 +16,57 @@ let geometry: ReturnType<typeof installResizeObserverGeometry>;
 const originalOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
 const originalOffsetWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth");
 
-const reasoningIdentity = {
-  Provider: { ItemID: "reasoning-item", SummaryIndex: 0 },
-  Kent: null,
-} as const;
+const reasoningIdentity = providerReasoningIdentity("reasoning-item");
 
 function committedPromotions(): readonly TranscriptCommittedItem["row"][] {
   return [
-    {
-      Kind: "assistant",
-      Locator: { event_sequence: 1, row_ordinal: 1 },
-      Visibility: "ongoing",
-      Integrity: 0,
-      User: null,
-      Assistant: {
-        StepID: "step",
-        StreamID: "assistant-stream",
-        Text: "Committed assistant",
-        CondensedText: "",
-        Phase: "commentary",
-        committed_at_unix_ms: null,
+    committed(1, {
+      case: "assistant",
+      value: {
+        stepId: "step",
+        streamId: "assistant-stream",
+        text: "Committed assistant",
+        phase: AssistantPhase.COMMENTARY,
       },
-      ToolCall: null,
-      Tool: null,
-      ReasoningTrace: null,
-      Notice: null,
-      ReviewerFeedback: null,
-      ReviewerError: null,
-    },
-    {
-      Kind: "tool",
-      Locator: { event_sequence: 2, row_ordinal: 1 },
-      Visibility: "ongoing",
-      Integrity: 0,
-      User: null,
-      Assistant: null,
-      ToolCall: null,
-      Tool: {
-        ViewedImageKind: null,
-        StepID: "step",
-        ToolCallID: "tool-call",
-        ToolName: "shell",
-        Text: "Committed tool",
-        IsError: false,
-        AnsweredBySessionID: null,
-        AnsweredBySessionShortID: null,
-        ResultSummary: "",
-        CondensedText: "",
-        Presentation: null,
+    }),
+    committed(2, {
+      case: "tool",
+      value: {
+        stepId: "step",
+        toolCallId: "tool-call",
+        toolName: "shell",
+        text: "Committed tool",
+        isError: false,
       },
-      ReasoningTrace: null,
-      Notice: null,
-      ReviewerFeedback: null,
-      ReviewerError: null,
-    },
-    {
-      Kind: "reasoning_trace",
-      Locator: { event_sequence: 3, row_ordinal: 1 },
-      Visibility: "ongoing",
-      Integrity: 0,
-      User: null,
-      Assistant: null,
-      ToolCall: null,
-      Tool: null,
-      ReasoningTrace: {
-        StepID: "step",
-        CompactText: "Committed reasoning",
-        Text: "Committed reasoning detail",
-        duration_ms: null,
-        ProvisionalIdentity: reasoningIdentity,
+    }),
+    committed(3, {
+      case: "reasoningTrace",
+      value: {
+        stepId: "step",
+        compactText: "Committed reasoning",
+        text: "Committed reasoning detail",
+        provisionalIdentity: reasoningIdentity,
       },
-      Notice: null,
-      ReviewerFeedback: null,
-      ReviewerError: null,
-    },
+    }),
   ];
 }
 
 function reasoningRow(sequence: number, text: string, stepID = "step"): TranscriptCommittedItem["row"] {
-  return {
-    ...row(sequence),
-    Kind: "reasoning_trace",
-    User: null,
-    ReasoningTrace: {
-      StepID: stepID,
-      CompactText: text,
-      Text: text,
-      duration_ms: null,
-      ProvisionalIdentity: null,
-    },
-  };
+  return committed(sequence, {
+    case: "reasoningTrace",
+    value: { stepId: stepID, compactText: text, text: text },
+  });
 }
 
 const slots: TranscriptRenderSlots<ReactElement | null> = {
-  user: (item) => <div data-testid={`family-${item.kind}`}>{item.value.Text}</div>,
+  user: (item) => <div data-testid={`family-${item.kind}`}>{item.value.text}</div>,
   assistant: (item) => <div data-testid={`family-${item.kind}`}>{item.state}</div>,
   tool: (item) => <div data-testid={`family-${item.kind}`}>{item.state}</div>,
   reasoning: (group) => (
     <div data-key={group.key} data-testid={`family-${group.kind}`}>
       {group.members.map((member) => (
         <span key={member.key}>
-          {member.state}: {member.value.Text}
+          {member.state}: {member.state === "committed" ? member.value.text : member.value.Text}
         </span>
       ))}
     </div>
@@ -144,7 +95,7 @@ describe("TranscriptWindowView", () => {
 
   it("offers the assistant entrance only for a newly arriving response", () => {
     const initial = committedPromotions()[0];
-    if (initial?.Assistant == null) throw new Error("Missing assistant fixture");
+    if (initial?.row.case !== "assistant") throw new Error("Missing assistant fixture");
     const window = new TranscriptWindow();
     window.dispatch({ kind: "initial-hydration", hydration: hydration([initial]) });
     const liveUpdate = { kind: "content" } as const;
@@ -167,8 +118,8 @@ describe("TranscriptWindowView", () => {
       kind: "committed-row",
       row: {
         ...initial,
-        Locator: { event_sequence: 2, row_ordinal: 1 },
-        Assistant: { ...initial.Assistant, StreamID: "new-stream" },
+        locator: { ...initial.locator, eventSequence: 2n },
+        row: { case: "assistant", value: { ...initial.row.value, streamId: "new-stream" } },
       },
     });
     view.rerender(content(liveUpdate));
@@ -283,7 +234,7 @@ describe("TranscriptWindowView", () => {
     window.dispatch({ kind: "initial-hydration", hydration: hydration([]) });
     const inputID = crypto.randomUUID();
     const text = "A submitted message";
-    const committed = { ...row(1), User: { Text: text, QueueItemIDs: [inputID] } };
+    const committed = row(1, { text: text, queueItemIds: [inputID] });
     const content = (local: boolean) => (
       <TranscriptWindowView
         boundaryErrorMessage={(error) => error.message}
@@ -397,12 +348,10 @@ describe("TranscriptWindowView", () => {
           },
         ],
         InFlightTools: [
-          {
-            StepID: "step",
-            ToolCallID: "tool-call",
-            ToolName: "shell",
-            Presentation: null,
-          },
+          committed(2, {
+            case: "toolCall",
+            value: { stepId: "step", toolCallId: "tool-call", toolName: "shell" },
+          }).row.value,
         ],
         ActiveReasoningTraces: [
           {
@@ -433,16 +382,14 @@ describe("TranscriptWindowView", () => {
       ]),
     );
     for (const row of committedPromotions()) {
-      if (row.Tool !== null) {
+      if (row.row.case === "tool") {
         expect(
           window.dispatch({
             kind: "committed-row",
-            row: {
-              ...row,
-              Kind: "tool_call",
-              Tool: null,
-              ToolCall: { StepID: "step", ToolCallID: "tool-call", ToolName: "shell" },
-            },
+            row: committed(2, {
+              case: "toolCall",
+              value: { stepId: "step", toolCallId: "tool-call", toolName: "shell" },
+            }),
           }).kind,
         ).toBe("accepted");
         view.rerender(content());

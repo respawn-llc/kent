@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"core/shared/runtimeids"
+	"core/shared/sessioncontract"
 	"core/shared/textutil"
 )
 
@@ -27,6 +28,17 @@ func (o *blockedCloneClock) now() time.Time {
 	return time.Now().UTC()
 }
 
+func TestCreationRequiresIdentityAndCategory(t *testing.T) {
+	for _, target := range []CreationTarget{
+		{Category: testSessionCategory},
+		{SessionID: runtimeids.NewSessionID(), Category: sessioncontract.SessionCategory("invalid")},
+	} {
+		if _, err := PrepareCreation(CreationRequest{Target: target}); err == nil {
+			t.Fatalf("accepted invalid creation target: %+v", target)
+		}
+	}
+}
+
 func TestCommittedCloneReplaysThroughTheOwningSourceStore(t *testing.T) {
 	parent := newSessionTestStoreAt(t, t.TempDir())
 	parentLog := mustMaterializeSessionTestEventLog(t, parent)
@@ -38,11 +50,11 @@ func TestCommittedCloneReplaysThroughTheOwningSourceStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	parentMeta := parent.Meta()
-	descriptor, err := NewCreateSessionDescriptor(runtimeids.NewSessionID(), filepath.Dir(parent.Dir()), "workspace", parentMeta.WorkspaceRoot, testSessionCategory)
-	if err != nil {
-		t.Fatal(err)
+	target := CreationTarget{
+		SessionID: runtimeids.NewSessionID(), ContainerDir: filepath.Dir(parent.Dir()), ContainerName: "workspace",
+		WorkspaceRoot: parentMeta.WorkspaceRoot, Category: testSessionCategory,
 	}
-	plan, err := PrepareClone(descriptor, PersistedSessionRecord{SessionDir: parent.Dir(), Meta: &parentMeta}, new("child"), ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
+	plan, err := PrepareClone(target, PersistedSessionRecord{SessionDir: parent.Dir(), Meta: &parentMeta}, new("child"), ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +100,7 @@ func TestCommittedCloneReplaysThroughTheOwningSourceStore(t *testing.T) {
 	if err := <-appended; err != nil {
 		t.Fatal(err)
 	}
-	child, err := ResolvePersistedSessionRecord(t.Context(), sessionTestPersistence, descriptor.SessionID().String())
+	child, err := ResolvePersistedSessionRecord(t.Context(), sessionTestPersistence, target.SessionID.String())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,12 +117,12 @@ func TestResumeCreationPreservesCommittedCloneAndSource(t *testing.T) {
 	}
 	parentMeta := parent.Meta()
 	id := runtimeids.NewSessionID()
-	descriptor, err := NewCreateSessionDescriptor(id, filepath.Dir(parent.Dir()), parentMeta.WorkspaceContainer, parentMeta.WorkspaceRoot, testSessionCategory)
-	if err != nil {
-		t.Fatal(err)
+	target := CreationTarget{
+		SessionID: id, ContainerDir: filepath.Dir(parent.Dir()), ContainerName: parentMeta.WorkspaceContainer,
+		WorkspaceRoot: parentMeta.WorkspaceRoot, Category: testSessionCategory,
 	}
 	thinking := ForkThinking{Desired: "medium", PreserveNativeUpdates: true}
-	plan, err := PrepareClone(descriptor, PersistedSessionRecord{SessionDir: parent.Dir(), Meta: &parentMeta}, new("retained clone"), thinking)
+	plan, err := PrepareClone(target, PersistedSessionRecord{SessionDir: parent.Dir(), Meta: &parentMeta}, new("retained clone"), thinking)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,11 +181,11 @@ func TestResumeCreationRejectsEstablishedSession(t *testing.T) {
 
 func TestCommittedCreationPreservesExistingConversation(t *testing.T) {
 	container := t.TempDir()
-	descriptor, err := NewCreateSessionDescriptor(runtimeids.NewSessionID(), container, "workspace", container, testSessionCategory)
-	if err != nil {
-		t.Fatal(err)
+	target := CreationTarget{
+		SessionID: runtimeids.NewSessionID(), ContainerDir: container, ContainerName: "workspace",
+		WorkspaceRoot: container, Category: testSessionCategory,
 	}
-	plan, err := PrepareCreation(CreationRequest{Descriptor: descriptor})
+	plan, err := PrepareCreation(CreationRequest{Target: target})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +239,10 @@ func TestLazyCreationCannotTruncateExistingIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	duplicate, err := NewLazyWithID(id, filepath.Dir(store.Dir()), meta.WorkspaceContainer, meta.WorkspaceRoot, testSessionCategory, WithPersistenceObserver(sessionTestPersistence))
+	duplicate, err := CreationTarget{
+		SessionID: id, ContainerDir: filepath.Dir(store.Dir()), ContainerName: meta.WorkspaceContainer,
+		WorkspaceRoot: meta.WorkspaceRoot, Category: testSessionCategory,
+	}.newStore(WithPersistenceObserver(sessionTestPersistence))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,12 +275,12 @@ func TestCommittedClonePreservesSourceContextAndDoesNotReplayTwice(t *testing.T)
 	if _, _, err := parentLog.AppendRecordBatchAtomic(inputs); err != nil {
 		t.Fatal(err)
 	}
-	descriptor, err := NewCreateSessionDescriptor(runtimeids.NewSessionID(), filepath.Dir(parent.Dir()), "workspace", parent.Meta().WorkspaceRoot, testSessionCategory)
-	if err != nil {
-		t.Fatal(err)
+	target := CreationTarget{
+		SessionID: runtimeids.NewSessionID(), ContainerDir: filepath.Dir(parent.Dir()), ContainerName: "workspace",
+		WorkspaceRoot: parent.Meta().WorkspaceRoot, Category: testSessionCategory,
 	}
 	parentMeta := parent.Meta()
-	plan, err := PrepareClone(descriptor, PersistedSessionRecord{SessionDir: parent.Dir(), Meta: &parentMeta}, new("child"), ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
+	plan, err := PrepareClone(target, PersistedSessionRecord{SessionDir: parent.Dir(), Meta: &parentMeta}, new("child"), ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,11 +309,11 @@ func TestCommittedCreationRejectsDamagedEstablishedArtifacts(t *testing.T) {
 	for _, damage := range []string{"missing", "malformed", "symlink", "incomplete"} {
 		t.Run(damage, func(t *testing.T) {
 			container := t.TempDir()
-			descriptor, err := NewCreateSessionDescriptor(runtimeids.NewSessionID(), container, "workspace", container, testSessionCategory)
-			if err != nil {
-				t.Fatal(err)
+			target := CreationTarget{
+				SessionID: runtimeids.NewSessionID(), ContainerDir: container, ContainerName: "workspace",
+				WorkspaceRoot: container, Category: testSessionCategory,
 			}
-			plan, err := PrepareCreation(CreationRequest{Descriptor: descriptor})
+			plan, err := PrepareCreation(CreationRequest{Target: target})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -366,11 +381,11 @@ func TestCommittedCloneDoesNotHideFailedMetadataPublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	meta := parent.Meta()
-	descriptor, err := NewCreateSessionDescriptor(runtimeids.NewSessionID(), filepath.Dir(parent.Dir()), meta.WorkspaceContainer, meta.WorkspaceRoot, testSessionCategory)
-	if err != nil {
-		t.Fatal(err)
+	target := CreationTarget{
+		SessionID: runtimeids.NewSessionID(), ContainerDir: filepath.Dir(parent.Dir()), ContainerName: meta.WorkspaceContainer,
+		WorkspaceRoot: meta.WorkspaceRoot, Category: testSessionCategory,
 	}
-	plan, err := PrepareClone(descriptor, PersistedSessionRecord{SessionDir: parent.Dir(), Meta: &meta}, new("clone"), ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
+	plan, err := PrepareClone(target, PersistedSessionRecord{SessionDir: parent.Dir(), Meta: &meta}, new("clone"), ForkThinking{Desired: "medium", PreserveNativeUpdates: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -397,19 +412,19 @@ func TestResumeCommittedCloneOpensSourceInItsPersistedContainer(t *testing.T) {
 		t.Fatal(err)
 	}
 	meta := parent.Meta()
-	descriptor, err := NewCreateSessionDescriptor(runtimeids.NewSessionID(), filepath.Join(root, "projects", projectID, "sessions"), meta.WorkspaceContainer, meta.WorkspaceRoot, testSessionCategory)
-	if err != nil {
-		t.Fatal(err)
+	target := CreationTarget{
+		SessionID: runtimeids.NewSessionID(), ContainerDir: filepath.Join(root, "projects", projectID, "sessions"), ContainerName: meta.WorkspaceContainer,
+		WorkspaceRoot: meta.WorkspaceRoot, Category: testSessionCategory,
 	}
 	thinking := ForkThinking{Desired: "medium", PreserveNativeUpdates: true}
-	plan, err := PrepareClone(descriptor, PersistedSessionRecord{SessionDir: parent.Dir(), Meta: &meta}, nil, thinking)
+	plan, err := PrepareClone(target, PersistedSessionRecord{SessionDir: parent.Dir(), Meta: &meta}, nil, thinking)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := sessionTestPersistence.ObservePersistedStore(t.Context(), plan.Snapshot()); err != nil {
 		t.Fatal(err)
 	}
-	record, err := ResolvePersistedSessionRecord(t.Context(), sessionTestPersistence, descriptor.SessionID().String())
+	record, err := ResolvePersistedSessionRecord(t.Context(), sessionTestPersistence, target.SessionID.String())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -439,7 +454,10 @@ func TestCloneRejectsMatchingSessionIDFromAnotherDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	otherPersistence := &testSessionMetadata{records: make(map[string]PersistedSessionRecord)}
-	other, err := NewLazyWithID(parentID, t.TempDir(), meta.WorkspaceContainer, meta.WorkspaceRoot, testSessionCategory, otherPersistence.options()...)
+	other, err := CreationTarget{
+		SessionID: parentID, ContainerDir: t.TempDir(), ContainerName: meta.WorkspaceContainer,
+		WorkspaceRoot: meta.WorkspaceRoot, Category: testSessionCategory,
+	}.newStore(otherPersistence.options()...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -451,12 +469,12 @@ func TestCloneRejectsMatchingSessionIDFromAnotherDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	childID := runtimeids.NewSessionID()
-	descriptor, err := NewCreateSessionDescriptor(childID, t.TempDir(), meta.WorkspaceContainer, meta.WorkspaceRoot, testSessionCategory)
-	if err != nil {
-		t.Fatal(err)
+	target := CreationTarget{
+		SessionID: childID, ContainerDir: t.TempDir(), ContainerName: meta.WorkspaceContainer,
+		WorkspaceRoot: meta.WorkspaceRoot, Category: testSessionCategory,
 	}
 	options := sessionTestPersistence.options()
-	plan, err := PrepareClone(descriptor, PersistedSessionRecord{SessionDir: parent.Dir(), Meta: &meta}, nil, ForkThinking{Desired: "medium"}, options...)
+	plan, err := PrepareClone(target, PersistedSessionRecord{SessionDir: parent.Dir(), Meta: &meta}, nil, ForkThinking{Desired: "medium"}, options...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -470,11 +488,11 @@ func TestCloneRejectsMatchingSessionIDFromAnotherDirectory(t *testing.T) {
 
 func TestConcurrentCommittedCreationUsesOneArtifact(t *testing.T) {
 	container := t.TempDir()
-	descriptor, err := NewCreateSessionDescriptor(runtimeids.NewSessionID(), container, "workspace", container, testSessionCategory)
-	if err != nil {
-		t.Fatal(err)
+	target := CreationTarget{
+		SessionID: runtimeids.NewSessionID(), ContainerDir: container, ContainerName: "workspace",
+		WorkspaceRoot: container, Category: testSessionCategory,
 	}
-	plan, err := PrepareCreation(CreationRequest{Descriptor: descriptor})
+	plan, err := PrepareCreation(CreationRequest{Target: target})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -494,11 +512,11 @@ func TestConcurrentCommittedCreationUsesOneArtifact(t *testing.T) {
 
 func TestCommittedCreationDoesNotAdoptIncompleteEmptyFile(t *testing.T) {
 	container := t.TempDir()
-	descriptor, err := NewCreateSessionDescriptor(runtimeids.NewSessionID(), container, "workspace", container, testSessionCategory)
-	if err != nil {
-		t.Fatal(err)
+	target := CreationTarget{
+		SessionID: runtimeids.NewSessionID(), ContainerDir: container, ContainerName: "workspace",
+		WorkspaceRoot: container, Category: testSessionCategory,
 	}
-	plan, err := PrepareCreation(CreationRequest{Descriptor: descriptor})
+	plan, err := PrepareCreation(CreationRequest{Target: target})
 	if err != nil {
 		t.Fatal(err)
 	}

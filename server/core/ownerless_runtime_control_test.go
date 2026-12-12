@@ -46,8 +46,8 @@ func TestSecondClientLiveControlsActiveRun(t *testing.T) {
 			if err != nil {
 				t.Fatalf("SubmitUserTurn during active run: %v", err)
 			}
-			if queued := response.GetQueued(); queued == nil || !queued.Steered || queued.QueueItemId == "" {
-				t.Fatalf("SubmitUserTurn response = %+v, want steered queue item", response)
+			if queued := response.GetQueued(); queued == nil || queued.QueueItemId == "" {
+				t.Fatalf("SubmitUserTurn response = %+v, want queued item", response)
 			}
 		})
 	})
@@ -106,7 +106,7 @@ func runSecondClientLiveControlsActiveRun(
 	if err != nil {
 		t.Fatalf("RegisterBinding: %v", err)
 	}
-	authSupport, err := serverbootstrap.BuildAuthSupport(t.Context(), resolved.Config.PersistenceRoot, auth.NewMemoryStore(auth.EmptyState()), func(string) (string, bool) { return "", false })
+	authSupport, err := serverbootstrap.BuildAuthSupport(t.Context(), resolved.Config.PersistenceRoot, auth.NewMemoryStore(auth.EmptyState()), func(string) (string, bool) { return "", false }, config.Loaders{})
 	if err != nil {
 		t.Fatalf("BuildAuthSupport: %v", err)
 	}

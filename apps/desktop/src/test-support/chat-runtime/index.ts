@@ -18,7 +18,7 @@ import { transcriptSource, type ChatTranscriptHandler } from "./observation";
 export { transcriptSource, observeTranscript, type ChatTranscriptHandler } from "./observation";
 export { goalSource, observeGoal, type GoalObservationHandler } from "./goalObservation";
 export { RuntimeHarness } from "./runtime";
-export { TranscriptHarness } from "./transcript";
+export { TranscriptHarness, transcriptHydrationPayload } from "./transcript";
 
 export const target: ChatSessionTarget = {
   projectID: "project-1",
@@ -44,16 +44,7 @@ export function mainViewRead(sequence = 1): ChatMainViewRead {
       },
       activity: runtimeActivity("registered_idle"),
       status: {
-        reviewerFrequency: "off",
-        reviewerEnabled: false,
         autoCompactionEnabled: true,
-        questionsEnabled: true,
-        fastModeAvailable: false,
-        fastModeEnabled: false,
-        previousSessionID: null,
-        parentAgentSessionID: null,
-        navigationTargetSessionID: null,
-        thinkingLevel: "medium",
         compactionMode: "local",
         contextUsage: {
           usedTokens: 10,
@@ -62,7 +53,6 @@ export function mainViewRead(sequence = 1): ChatMainViewRead {
           hasCacheHitPercentage: false,
         },
         compactionCount: 0,
-        workflowSession: null,
       },
     },
     goal: { goal: null, availability: "available" },
@@ -80,19 +70,9 @@ export function hydration(): ChatTranscriptPayloadByKind["hydration"] {
       ExecutionTarget: null,
     },
     SessionStatus: {
-      ReviewerFrequency: "edits",
-      ReviewerEnabled: true,
       AutoCompactionEnabled: false,
-      QuestionsEnabled: false,
-      FastModeAvailable: true,
-      FastModeEnabled: true,
-      ThinkingLevel: "high",
       CompactionMode: "native",
       CompactionCount: 2,
-      PreviousSessionID: null,
-      ParentAgentSessionID: null,
-      NavigationTargetSessionID: null,
-      Workflow: null,
     },
     RuntimeReadModelUpdate: {
       Version: { Epoch: "epoch-1", Generation: 1, Sequence: 2 },
@@ -104,14 +84,12 @@ export function hydration(): ChatTranscriptPayloadByKind["hydration"] {
         },
         Reviewer: "inactive",
         QueueAccepting: true,
-        DiagnosticRecovery: false,
       },
     },
     TailSegment: { OlderCursor: null, HasMoreAbove: false, Entries: [] },
     ActiveAssistants: [],
     ActiveThinkingStatus: null,
     ActiveReasoningTraces: [],
-    ActiveStep: null,
     ActiveCompaction: null,
     InFlightTools: [],
     PendingPrompts: [],
@@ -140,7 +118,7 @@ export function incompatibleHydration(
     ...payload,
     SessionIdentity: { ...payload.SessionIdentity, SessionName: sessionName },
     TailSegment: {
-      Entries: [{ ...row(10), User: { Text: text, QueueItemIDs: [] } }],
+      Entries: [row(10, { text: text, queueItemIds: [] })],
       OlderCursor: null,
       HasMoreAbove: false,
     },
@@ -177,7 +155,6 @@ export function runtimeUpdate(
             : null,
         Reviewer: "inactive",
         QueueAccepting: state !== "closing",
-        DiagnosticRecovery: false,
       },
     },
   } as const;
@@ -191,7 +168,6 @@ export function runtimeUnavailablePayload(): ChatTranscriptPayloadByKind["runtim
       ActiveStep: null,
       Reviewer: "inactive",
       QueueAccepting: false,
-      DiagnosticRecovery: false,
     },
   };
 }
@@ -317,6 +293,5 @@ function runtimeActivity(state: "registered_idle") {
     activeStep: null,
     reviewer: "inactive" as const,
     queueAccepting: true,
-    diagnosticRecovery: false,
   };
 }

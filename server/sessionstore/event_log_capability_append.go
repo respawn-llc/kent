@@ -96,13 +96,6 @@ func (c MaterializedEventLog) AppendRecordBatchAtomic(inputs []EventRecordAppend
 	return outcome.records, CommitReceipt{Committed: outcome.committed}, err
 }
 
-func (c MaterializedEventLog) AppendReplayRecords(
-	records []EventRecord,
-) ([]EventRecord, error) {
-	outcome, err := c.appendReplayRecords(records, false)
-	return outcome.records, err
-}
-
 func (c MaterializedEventLog) appendReplayRecordsWithEndByteCursor(
 	records []EventRecord,
 ) (recordAppendOutcome, error) {

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"core/server/agentruntime"
+	"core/server/authservice"
 	"core/server/launch"
 	"core/server/llm"
 	"core/server/runtimewire"
@@ -45,8 +46,9 @@ func TestServiceOpenExistingSessionDoesNotWaitForActiveRuntime(t *testing.T) {
 	}
 	sessionID := mustSessionLaunchIntentID(t, store.Meta().SessionID)
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot: root,
-		StoreOptions:    persistence.Options(),
+		ConnectionResolver: authservice.NewConnectionResolver(root, nil, nil, config.Loaders{}),
+		PersistenceRoot:    root,
+		StoreOptions:       persistence.Options(),
 	})
 	t.Cleanup(func() {
 		if err := authority.Close(context.Background()); err != nil {

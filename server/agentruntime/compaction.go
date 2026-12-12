@@ -78,43 +78,29 @@ func (e *manualCompactionSelectionFailure) Unwrap() error {
 	return e.cause
 }
 
-type defaultContextCompactor struct {
-	engine *Engine
-	steps  exclusiveStepLifecycle
-}
-
 func (e *Engine) CompactContext(ctx context.Context, args string) error {
-	e.ensureOrchestrationCollaborators()
-	_, err := e.compactionFlow.CompactContextWithAcceptance(ctx, args, nil, nil)
+	_, err := e.compactContextWithAcceptance(ctx, args, nil, nil)
 	return err
 }
 
 func (e *Engine) CompactContextWithActiveHook(ctx context.Context, args string, onActive func()) (session.CommitReceipt, error) {
-	e.ensureOrchestrationCollaborators()
-	return e.compactionFlow.CompactContextWithAcceptance(ctx, args, onActive, nil)
+	return e.compactContextWithAcceptance(ctx, args, onActive, nil)
 }
 
 func (e *Engine) CompactContextWithAcceptance(ctx context.Context, args string, accept CommandAcceptance) (session.CommitReceipt, error) {
-	e.ensureOrchestrationCollaborators()
-	return e.compactionFlow.CompactContextWithAcceptance(ctx, args, nil, accept)
+	return e.compactContextWithAcceptance(ctx, args, nil, accept)
 }
 
 func (e *Engine) CompactContextForWorkflowContinuation(ctx context.Context) error {
-	e.ensureOrchestrationCollaborators()
 	if !e.WorkflowContinuationCompactionRequired() {
 		return nil
 	}
-	_, err := e.compactionFlow.CompactContextForWorkflowPostCompletion(ctx)
+	_, err := e.CompactContextForWorkflowPostCompletion(ctx)
 	return err
 }
 
 func (e *Engine) WorkflowContinuationCompactionRequired() bool {
 	return !e.compactionRuntimeState().WorkflowPostCompletionBoundary()
-}
-
-func (e *Engine) CompactContextForWorkflowPostCompletion(ctx context.Context) (session.CommitReceipt, error) {
-	e.ensureOrchestrationCollaborators()
-	return e.compactionFlow.CompactContextForWorkflowPostCompletion(ctx)
 }
 
 // SubmitWorkflowContinuationTurn consumes the prepared compaction boundary
@@ -141,12 +127,7 @@ func (e *Engine) WorkflowPreCompactionTokenLimit() (int, error) {
 	return e.cfg.WorkflowPreCompactionTokenLimit, nil
 }
 
-func (e *Engine) TriggerHandoff(ctx context.Context, stepID string, activeCall llm.ToolCall, summarizerPrompt string, futureAgentMessage string) (string, bool, error) {
-	e.ensureOrchestrationCollaborators()
-	return e.compactionFlow.TriggerHandoff(ctx, stepID, activeCall, summarizerPrompt, futureAgentMessage)
-}
-
-func (c *defaultContextCompactor) CompactContextWithAcceptance(
+func (e *Engine) compactContextWithAcceptance(
 	ctx context.Context,
 	args string,
 	onActive func(),
@@ -161,19 +142,10 @@ func (c *defaultContextCompactor) CompactContextWithAcceptance(
 	if err != nil {
 		return session.CommitReceipt{}, err
 	}
-	return c.scheduleManualCompaction(ctx, instructions, admission, onActive, accept)
+	return e.scheduleManualCompaction(ctx, instructions, admission, onActive, accept)
 }
 
 func (e *Engine) CompactContextAdmissionWithAcceptance(
-	ctx context.Context,
-	admission runtimeinput.ManualCompactionAdmission,
-	accept CommandAcceptance,
-) (session.CommitReceipt, error) {
-	e.ensureOrchestrationCollaborators()
-	return e.compactionFlow.CompactContextAdmissionWithAcceptance(ctx, admission, accept)
-}
-
-func (c *defaultContextCompactor) CompactContextAdmissionWithAcceptance(
 	ctx context.Context,
 	admission runtimeinput.ManualCompactionAdmission,
 	accept CommandAcceptance,
@@ -186,17 +158,16 @@ func (c *defaultContextCompactor) CompactContextAdmissionWithAcceptance(
 	if err != nil {
 		return session.CommitReceipt{}, err
 	}
-	return c.scheduleManualCompaction(ctx, instructions, admission, nil, accept)
+	return e.scheduleManualCompaction(ctx, instructions, admission, nil, accept)
 }
 
-func (c *defaultContextCompactor) scheduleManualCompaction(
+func (e *Engine) scheduleManualCompaction(
 	ctx context.Context,
 	instructions compactionInstructionsInput,
 	admission runtimeinput.ManualCompactionAdmission,
 	onActive func(),
 	accept CommandAcceptance,
 ) (session.CommitReceipt, error) {
-	e := c.engine
 	item, err := manualCompactionPendingWorkItem(admission)
 	if err != nil {
 		return session.CommitReceipt{}, err
@@ -205,7 +176,7 @@ func (c *defaultContextCompactor) scheduleManualCompaction(
 		item:   item,
 		accept: accept,
 		run: func(pendingCtx context.Context, reservation *exclusiveStepReservation, pendingItem runtimeinput.PendingWorkItem) error {
-			receipt, runErr := c.compactContext(
+			receipt, runErr := e.compactContext(
 				pendingCtx,
 				ActiveKindCompaction,
 				compactionModeManual,
@@ -251,8 +222,8 @@ func (e *Engine) manualCompactionAdmissionError() error {
 	return ErrManualCompactionTooSoon
 }
 
-func (c *defaultContextCompactor) CompactContextForWorkflowPostCompletion(ctx context.Context) (session.CommitReceipt, error) {
-	return c.compactContext(
+func (e *Engine) CompactContextForWorkflowPostCompletion(ctx context.Context) (session.CommitReceipt, error) {
+	return e.compactContext(
 		ctx,
 		ActiveKindCompaction,
 		compactionModeWorkflowPostCompletion,
@@ -266,18 +237,6 @@ func (c *defaultContextCompactor) CompactContextForWorkflowPostCompletion(ctx co
 	)
 }
 
-func (c *defaultContextCompactor) compactManualContext(ctx context.Context, instructions compactionInstructionsInput, onActive func(), accept CommandAcceptance, requireEligibility bool) (session.CommitReceipt, error) {
-	reservation := &exclusiveStepReservation{
-		Kind:      exclusiveStepReservationManualCompaction,
-		queueable: true,
-	}
-	if err := c.steps.AcquireReservation(reservation); err != nil {
-		return session.CommitReceipt{}, err
-	}
-	defer c.steps.ReleaseReservation(reservation)
-	return c.compactContext(ctx, ActiveKindCompaction, compactionModeManual, instructions, true, reservation, onActive, accept, requireEligibility)
-}
-
 func isAgentStepKind(kind ActiveKind) bool {
 	switch kind {
 	case ActiveKindUserTurn, ActiveKindWorkflowTurn, ActiveKindGoalLoop, ActiveKindBackground:
@@ -287,8 +246,7 @@ func isAgentStepKind(kind ActiveKind) bool {
 	}
 }
 
-func (c *defaultContextCompactor) TriggerHandoff(ctx context.Context, stepID string, activeCall llm.ToolCall, summarizerPrompt string, futureAgentMessage string) (string, bool, error) {
-	e := c.engine
+func (e *Engine) TriggerHandoff(ctx context.Context, stepID string, activeCall llm.ToolCall, summarizerPrompt string, futureAgentMessage string) (string, bool, error) {
 	_ = activeCall
 	if strings.TrimSpace(stepID) == "" {
 		return "", false, errors.New("trigger_handoff requires an active step")
@@ -310,7 +268,7 @@ func (c *defaultContextCompactor) TriggerHandoff(ctx context.Context, stepID str
 	return summary, appended, nil
 }
 
-func (c *defaultContextCompactor) compactContext(
+func (e *Engine) compactContext(
 	ctx context.Context,
 	activeKind ActiveKind,
 	mode compactionMode,
@@ -322,24 +280,23 @@ func (c *defaultContextCompactor) compactContext(
 	accept CommandAcceptance,
 	requireEligibility bool,
 ) (session.CommitReceipt, error) {
-	e := c.engine
 	e.pauseQueuedUserAutoDrain()
 	defer e.resumeQueuedUserAutoDrain()
 	var receipt session.CommitReceipt
-	err := c.steps.RunNext(ctx, exclusiveStepOptions{ActiveKind: activeKind, Reservation: reservation}, func(stepCtx context.Context, stepID string) error {
+	err := e.stepLifecycle.RunNext(ctx, exclusiveStepOptions{ActiveKind: activeKind, Reservation: reservation}, func(stepCtx context.Context, stepID string) error {
 		if _, pending := e.generationContextSnapshot().(pendingGenerationContext); pending {
 			return nil
 		}
 		if requireEligibility {
 			if e.compactionRuntimeState().ActiveSnapshot() != nil {
-				return c.reportManualCompactionSelectionFailure(stepID, ErrManualCompactionActive)
+				return e.reportManualCompactionSelectionFailure(stepID, ErrManualCompactionActive)
 			}
 			planningSnapshot := e.compactionPlanningSnapshot()
 			if e.compactionPlannerState().mode(planningSnapshot.policy) == "none" {
-				return c.reportManualCompactionSelectionFailure(stepID, errCompactionDisabledModeNone)
+				return e.reportManualCompactionSelectionFailure(stepID, errCompactionDisabledModeNone)
 			}
 			if !e.compactionRuntimeState().ManualCompactionEligible() {
-				return c.reportManualCompactionSelectionFailure(stepID, ErrManualCompactionTooSoon)
+				return e.reportManualCompactionSelectionFailure(stepID, ErrManualCompactionTooSoon)
 			}
 		}
 		if onActive != nil {
@@ -347,7 +304,7 @@ func (c *defaultContextCompactor) compactContext(
 		}
 		if err := e.ensureMetaContextForCompaction(stepCtx, stepID); err != nil {
 			if requireEligibility {
-				return c.reportManualCompactionTechnicalFailure(stepID, err)
+				return e.reportManualCompactionTechnicalFailure(stepID, err)
 			}
 			return err
 		}
@@ -363,25 +320,25 @@ func (c *defaultContextCompactor) compactContext(
 	return receipt, err
 }
 
-func (c *defaultContextCompactor) reportManualCompactionSelectionFailure(
+func (e *Engine) reportManualCompactionSelectionFailure(
 	stepID string,
 	cause error,
 ) error {
-	reported := c.reportManualCompactionTechnicalFailure(stepID, cause)
+	reported := e.reportManualCompactionTechnicalFailure(stepID, cause)
 	if reported == nil {
 		return nil
 	}
 	return &manualCompactionSelectionFailure{cause: reported}
 }
 
-func (c *defaultContextCompactor) reportManualCompactionTechnicalFailure(
+func (e *Engine) reportManualCompactionTechnicalFailure(
 	stepID string,
 	cause error,
 ) error {
 	if cause == nil {
 		return nil
 	}
-	emitErr := newCompactionPersistence(c.engine).emitStatus(
+	emitErr := newCompactionPersistence(e).emitStatus(
 		stepID,
 		EventCompactionFailed,
 		compactionModeManual,
@@ -393,13 +350,8 @@ func (c *defaultContextCompactor) reportManualCompactionTechnicalFailure(
 	return errors.Join(cause, emitErr)
 }
 
-func (e *Engine) autoCompactIfNeeded(ctx context.Context, stepID string, mode compactionMode, preview ...llm.ResponseItem) error {
-	e.ensureOrchestrationCollaborators()
-	return e.compactionFlow.AutoCompactIfNeeded(ctx, stepID, mode, preview...)
-}
-
-func (e *Engine) maybeReserveEagerCompaction(activeKind ActiveKind, resultKind LiveRunResultKind, assistant llm.Message) {
-	if e == nil || e.isWorkflowAgent() || resultKind != LiveRunResultAssistantFinalAnswer || isBlankFinalAnswer(assistant) {
+func (e *Engine) maybeReserveEagerCompaction(activeKind ActiveKind, assistant llm.Message) {
+	if e == nil || e.isWorkflowAgent() || isBlankFinalAnswer(assistant) {
 		return
 	}
 	switch activeKind {
@@ -450,8 +402,7 @@ func (e *Engine) maybeReserveEagerCompaction(activeKind ActiveKind, resultKind L
 		e.stepLifecycle.ReleaseReservation(reservation)
 	}
 }
-func (c *defaultContextCompactor) AutoCompactIfNeeded(ctx context.Context, stepID string, mode compactionMode, preview ...llm.ResponseItem) error {
-	e := c.engine
+func (e *Engine) autoCompactIfNeeded(ctx context.Context, stepID string, mode compactionMode, preview ...llm.ResponseItem) error {
 	// A completed summary is awaiting its first live request, not another
 	// compaction pass over the still-unprepared generation.
 	if _, pending := e.generationContextSnapshot().(pendingGenerationContext); pending {

@@ -479,24 +479,6 @@ func (s *Store) AdmitCurrentNode(ctx context.Context, reference workflow.Current
 	return session.CommitReceipt{Committed: true}, nil
 }
 
-// InterruptedExecutableCurrentNodes returns the exact interrupted nodes a
-// caller may explicitly resume. Pending Approval sources are excluded here
-// and again atomically by CommitTaskResume/AdmitCurrentNode.
-func (s *Store) InterruptedExecutableCurrentNodes(ctx context.Context, taskID workflow.TaskID) ([]workflow.CurrentNode, error) {
-	if strings.TrimSpace(string(taskID)) == "" {
-		return nil, errors.New("task id is required")
-	}
-	task, err := s.queries.GetTask(ctx, string(taskID))
-	if err != nil {
-		return nil, err
-	}
-	definition, _, err := s.GetDefinition(ctx, task.WorkflowID)
-	if err != nil {
-		return nil, err
-	}
-	return s.interruptedExecutableCurrentNodesWithDefinition(ctx, taskID, definition)
-}
-
 // InterruptAdmittedCurrentNode records that a scope preparation or live
 // execution failed after admission. The caller owns exact-scope validation;
 // persistence only accepts the durable admitted marker so a stale predecessor

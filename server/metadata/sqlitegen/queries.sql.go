@@ -3049,7 +3049,7 @@ func (q *Queries) InsertProjectWorkflowLink(ctx context.Context, arg InsertProje
 	return err
 }
 
-const insertSessionPromptHistoryEntry = `-- name: InsertSessionPromptHistoryEntry :one
+const insertSessionPromptHistoryEntry = `-- name: InsertSessionPromptHistoryEntry :exec
 INSERT INTO session_prompt_history_entries (
     session_id,
     text,
@@ -3059,11 +3059,6 @@ INSERT INTO session_prompt_history_entries (
     ?2,
     ?3
 )
-RETURNING
-    sequence,
-    session_id,
-    text,
-    created_at_unix_ms
 `
 
 type InsertSessionPromptHistoryEntryParams struct {
@@ -3072,17 +3067,10 @@ type InsertSessionPromptHistoryEntryParams struct {
 	CreatedAtUnixMs int64
 }
 
-func (q *Queries) InsertSessionPromptHistoryEntry(ctx context.Context, arg InsertSessionPromptHistoryEntryParams) (SessionPromptHistoryEntry, error) {
-	row := q.db.QueryRowContext(ctx, insertSessionPromptHistoryEntry, arg.SessionID, arg.Text, arg.CreatedAtUnixMs)
-	var i SessionPromptHistoryEntry
-	err := recordQueryError(ctx, row.Scan(
-		&i.Sequence,
-		&i.SessionID,
-		&i.Text,
-		&i.CreatedAtUnixMs,
-	), insertSessionPromptHistoryEntry, 3)
-
-	return i, err
+func (q *Queries) InsertSessionPromptHistoryEntry(ctx context.Context, arg InsertSessionPromptHistoryEntryParams) error {
+	_, err := q.db.ExecContext(ctx, insertSessionPromptHistoryEntry, arg.SessionID, arg.Text, arg.CreatedAtUnixMs)
+	err = recordQueryError(ctx, err, insertSessionPromptHistoryEntry, 3)
+	return err
 }
 
 const insertTask = `-- name: InsertTask :exec
@@ -7226,7 +7214,6 @@ SELECT
     'comment' AS kind,
     c.id AS source_id,
     c.updated_at_unix_ms AS occurred_at_unix_ms,
-    c.updated_at_unix_ms AS updated_at_unix_ms,
     CAST(NULL AS TEXT) AS session_name
 FROM task_comments c
 WHERE c.task_id = ?3
@@ -7238,7 +7225,6 @@ SELECT
     'session_started' AS kind,
     s.id AS source_id,
     s.created_at_unix_ms AS occurred_at_unix_ms,
-    s.created_at_unix_ms AS updated_at_unix_ms,
     s.name AS session_name
 FROM sessions s
 WHERE s.task_id = ?3
@@ -7258,7 +7244,6 @@ type ListWorkflowTaskActivityRowsRow struct {
 	Kind             string
 	SourceID         string
 	OccurredAtUnixMs int64
-	UpdatedAtUnixMs  int64
 	SessionName      sql.NullString
 }
 
@@ -7277,7 +7262,6 @@ func (q *Queries) ListWorkflowTaskActivityRows(ctx context.Context, arg ListWork
 			&i.Kind,
 			&i.SourceID,
 			&i.OccurredAtUnixMs,
-			&i.UpdatedAtUnixMs,
 			&i.SessionName,
 		), listWorkflowTaskActivityRows, 3); err != nil {
 			return nil, err

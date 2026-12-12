@@ -14,7 +14,7 @@ import { ContractError } from "./errors";
 import { enumValue, safeNumber } from "./chatWire";
 import { projectAvailability } from "./clientProject";
 
-export function activeKind(value: R.ActivityActiveKind): ChatActiveKind {
+function activeKind(value: R.ActivityActiveKind): ChatActiveKind {
   return enumValue(value, {
     [R.ActivityActiveKind.RUNTIME_ACTIVITY_ACTIVE_KIND_USER_TURN]: "user_turn",
     [R.ActivityActiveKind.RUNTIME_ACTIVITY_ACTIVE_KIND_WORKFLOW_TURN]: "workflow_turn",
@@ -70,7 +70,6 @@ export function activityFacts(value: R.Activity): ChatActivityFacts {
       [R.ReviewerActivity.ADDRESSING_FEEDBACK]: "addressing_feedback",
     }),
     QueueAccepting: value.queueAccepting,
-    DiagnosticRecovery: value.diagnosticRecovery,
   };
 }
 
@@ -99,16 +98,7 @@ export function contextUsage(value: R.ContextUsage): ChatTranscriptPayloadByKind
 function runtimeStatus(value: R.StatusValid): ChatRuntimeStatus {
   const usage = value.contextUsage;
   return {
-    reviewerFrequency: value.reviewerFrequency,
-    reviewerEnabled: value.reviewerEnabled,
     autoCompactionEnabled: value.autoCompactionEnabled,
-    questionsEnabled: value.questionsEnabled,
-    fastModeAvailable: value.fastModeAvailable,
-    fastModeEnabled: value.fastModeEnabled,
-    previousSessionID: value.previousSessionId ?? null,
-    parentAgentSessionID: value.parentAgentSessionId ?? null,
-    navigationTargetSessionID: value.navigationTargetSessionId ?? null,
-    thinkingLevel: value.thinkingLevel,
     compactionMode: value.compactionMode,
     contextUsage: {
       usedTokens: usage.usedTokens,
@@ -117,13 +107,6 @@ function runtimeStatus(value: R.StatusValid): ChatRuntimeStatus {
       hasCacheHitPercentage: usage.cacheHitPercent !== undefined,
     },
     compactionCount: value.compactionCount,
-    workflowSession:
-      value.workflowSession === undefined
-        ? null
-        : {
-            taskID: value.workflowSession.taskId,
-            workflowID: value.workflowSession.workflowId,
-          },
   };
 }
 

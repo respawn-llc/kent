@@ -59,7 +59,7 @@ func TestHydrationWithOlderActivityAdmitsRowsAndPrompts(t *testing.T) {
 		t.Fatal("enlargement did not resume the held hydration")
 	}
 	assertRuntimeTupleView(t, runtimeClient.MainView(), current)
-	if m.runtimeActivityBusy() || m.owningTurnID() != nil {
+	if m.isBusy() || m.owningTurnID() != nil {
 		t.Fatal("older Activity restored a running Turn")
 	}
 	if !m.ask.hasCurrent() || len(m.ongoingTranscript.liveReadModel.sections) == 0 {
@@ -161,8 +161,8 @@ func TestNonStaleContentCompleteHydrationAppliesWholeEvent(t *testing.T) {
 	if m.reasoningStatusHeader != "reasoning" {
 		t.Fatalf("reasoning status = %q, want reasoning", m.reasoningStatusHeader)
 	}
-	if m.currentStepID == "" || !m.runtimeActivityBusy() {
-		t.Fatalf("hydrated running state missing: activity=%+v step=%q", m.runtimeActivityProjection, m.currentStepID)
+	if m.runtimeControlStep() == nil || !m.isBusy() {
+		t.Fatalf("hydrated running state missing: activity=%+v", m.runtimeActivityProjection)
 	}
 	if len(m.injectedQueue) != 0 {
 		t.Fatalf("foreign hydrated queue created local restoration ownership: %+v", m.injectedQueue)
@@ -350,10 +350,10 @@ func TestHydrationAdmissionSerializesUnaryAndStopRefreshUntilWholeEventCompletes
 		hydration.Event.GetHydration().RuntimeReadModelUpdate.Activity,
 	)
 	assertRuntimeTupleView(t, runtimeClient.MainView(), wantV11)
-	if !m.runtimeActivityBusy() || controller.lastSequence != 1 || !controller.hydrated {
+	if !m.isBusy() || controller.lastSequence != 1 || !controller.hydrated {
 		t.Fatalf(
 			"hydration admission was not coherent before terminal completion: busy=%t hydrated=%t sequence=%d",
-			m.runtimeActivityBusy(),
+			m.isBusy(),
 			controller.hydrated,
 			controller.lastSequence,
 		)
@@ -402,7 +402,7 @@ func TestHydrationAdmissionSerializesUnaryAndStopRefreshUntilWholeEventCompletes
 	if refreshAfterStop != nil || m.hasPendingInterrupt() {
 		t.Fatal("late Stop completion refreshed after authoritative idle acknowledged Interrupt")
 	}
-	if m.runtimeActivityBusy() || m.runtimeActivityBlocksInput() {
+	if m.blocksRuntimeInput() {
 		t.Fatalf("reduced monotonic candidates left runtime busy: %+v", m.runtimeActivityProjection)
 	}
 }
@@ -490,12 +490,6 @@ func runtimeTupleTestRichHydration(runtimeSequence uint64) *transcriptpb.Message
 		CompactText: "reasoning body",
 		Text:        "reasoning body",
 	}}
-	hydration.ActiveStep = &transcriptpb.StepState{
-		StepId:     stepID.String(),
-		Lifecycle:  transcriptpb.StepLifecycle_STEP_LIFECYCLE_STARTED,
-		ActiveKind: runtimepb.ActivityActiveKind_RUNTIME_ACTIVITY_ACTIVE_KIND_USER_TURN,
-		Status:     transcriptpb.RunStatus_RUN_STATUS_RUNNING,
-	}
 	hydration.ActiveCompaction = &transcriptpb.CompactionStatus{
 		StepId: stepID.String(),
 		State:  transcriptpb.CompactionState_COMPACTION_STATE_STARTED,

@@ -1,16 +1,24 @@
+import { AssistantPhase } from "@/api";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { expect, it, vi } from "bun:test";
 import { StrictMode, type ReactElement } from "react";
 
 import { TranscriptWindow, type TranscriptRenderSlots } from "@/app-facade";
 import { deferred, TranscriptHarness } from "@/test-support/chat-runtime";
-import { hydration, page, row, visit } from "@/test-support/transcript-window";
+import {
+  committed,
+  hydration,
+  kentReasoningIdentity,
+  page,
+  row,
+  visit,
+} from "@/test-support/transcript-window";
 import { installVirtualizedScrollGeometry } from "@/test-support/resize-observer";
 import { StaticMarkdown, StreamingMarkdown } from "@/ui/markdown";
 import { TranscriptWindowView } from "./TranscriptWindowView";
 
 const scrollSlots: TranscriptRenderSlots<ReactElement | null> = {
-  user: (item) => <div>{item.value.Text}</div>,
+  user: (item) => <div>{item.value.text}</div>,
   assistant: () => null,
   tool: () => null,
   notice: () => null,
@@ -77,7 +85,10 @@ it.each([
           kind: "live-fact",
           fact: {
             kind: "tool_start",
-            payload: { StepID: "step", ToolCallID: "tool", ToolName: "shell", Presentation: null },
+            payload: committed(1, {
+              case: "toolCall",
+              value: { stepId: "step", toolCallId: "tool", toolName: "shell" },
+            }).row.value,
           },
         });
       } else {
@@ -87,7 +98,7 @@ it.each([
             kind: "reasoning_trace_update",
             payload: {
               StepID: "step",
-              Identity: { Kent: "trace" },
+              Identity: kentReasoningIdentity("trace"),
               Text: "reasoning",
               CompactText: "reasoning",
             },
@@ -329,7 +340,7 @@ it("opens and remounts a compacted live transcript at the bottom despite underes
       boundaryErrorMessage={(error) => error.message}
       onInput={vi.fn()}
       slots={{
-        user: (item) => <div>{item.value.Text}</div>,
+        user: (item) => <div>{item.value.text}</div>,
         assistant: () => <div>Live response</div>,
         tool: () => null,
         notice: () => null,
@@ -414,7 +425,7 @@ it.each(["following", "reading", "historical-end"])(
         boundaryErrorMessage={(error) => error.message}
         onInput={vi.fn()}
         slots={{
-          user: (item) => <div>{item.value.Text}</div>,
+          user: (item) => <div>{item.value.text}</div>,
           assistant: () => null,
           tool: () => null,
           notice: () => null,
@@ -506,14 +517,14 @@ function streamingView(history: readonly ReturnType<typeof row>[]) {
       boundaryErrorMessage={(error) => error.message}
       onInput={onInput}
       slots={{
-        user: (item) => <div>{item.value.Text}</div>,
+        user: (item) => <div>{item.value.text}</div>,
         assistant: (item) =>
           item.state === "live" ? (
             <div data-testid="live-response">
               <StreamingMarkdown value={item.value.Text} />
             </div>
           ) : (
-            <StaticMarkdown value={item.value.Text} />
+            <StaticMarkdown value={item.value.text} />
           ),
         tool: () => null,
         notice: () => null,
@@ -635,19 +646,15 @@ it("keeps a streaming response and its measured height intact offscreen until it
     fireEvent.scroll(list);
     window.dispatch({
       kind: "committed-row",
-      row: {
-        ...row(101),
-        Kind: "assistant",
-        User: null,
-        Assistant: {
-          StepID: "step",
-          StreamID: "stream",
-          Phase: "commentary",
-          Text: "Live response!",
-          CondensedText: null,
-          committed_at_unix_ms: null,
+      row: committed(101, {
+        case: "assistant",
+        value: {
+          stepId: "step",
+          streamId: "stream",
+          phase: AssistantPhase.COMMENTARY,
+          text: "Live response!",
         },
-      },
+      }),
     });
     renderSnapshot();
     expect(screen.queryByTestId("live-response")).not.toBeInTheDocument();
@@ -736,7 +743,7 @@ it("keeps viewport compensation and measured content geometry in the same resize
         onInput={vi.fn()}
         overlay={(following) => <output>{following ? "following" : "reading"}</output>}
         slots={{
-          user: (item) => <div>{item.value.Text}</div>,
+          user: (item) => <div>{item.value.text}</div>,
           assistant: () => null,
           tool: () => null,
           notice: () => null,
@@ -849,8 +856,7 @@ it.each([
     const list = screen.getByRole("list");
     list.scrollTop = offset;
     fireEvent.scroll(list);
-    const text = row(51).User?.Text;
-    if (text === undefined) throw new Error("Expected a user message fixture.");
+    const text = row(51).row.value.text;
     const message = screen.getAllByRole("listitem").find((item) => within(item).queryByText(text) !== null);
     if (message === undefined) throw new Error("Expected a visible message row.");
     act(() => {
@@ -881,7 +887,7 @@ it("opens at the bottom and keeps the latest content clear as composer padding g
           boundaryErrorMessage={(error) => error.message}
           onInput={vi.fn()}
           slots={{
-            user: (item) => <div>{item.value.Text}</div>,
+            user: (item) => <div>{item.value.text}</div>,
             assistant: () => null,
             tool: () => null,
             notice: () => null,

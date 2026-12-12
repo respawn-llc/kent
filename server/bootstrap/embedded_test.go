@@ -2,19 +2,31 @@ package bootstrap
 
 import (
 	"context"
-	"core/internal/testharness/testsetup"
 	"errors"
+	"net/url"
 	"testing"
 	"time"
 
+	"core/internal/testharness/testsetup"
 	"core/server/authmanager"
 	shelltool "core/server/tools/shell"
 	"core/server/tools/shell/postprocess"
 	"core/shared/config"
+	"core/shared/protoapi"
+	authpb "core/shared/protoapi/gen/kent/api/auth"
+	"core/shared/textutil"
 )
 
 func TestBuildAuthSupportUsesDefaultIssuerAndEnvClientID(t *testing.T) {
-	support, err := BuildAuthSupport(t.Context(), t.TempDir(), auth.NewMemoryStore(auth.EmptyState()), func(key string) (string, bool) {
+	root := t.TempDir()
+	id := config.ConnectionID("work")
+	testsetup.WriteProviderSettings(t, root, config.Settings{
+		Connection: config.SingleConnection(id),
+		Connections: map[config.ConnectionID]config.ProviderConnection{
+			id: {Protocol: config.ConnectionChatGPT},
+		},
+	})
+	support, err := BuildAuthSupport(t.Context(), root, auth.NewMemoryStore(auth.EmptyState()), func(key string) (string, bool) {
 		switch key {
 		case "KENT_OAUTH_CLIENT_ID":
 			return "client-test", true
@@ -23,17 +35,29 @@ func TestBuildAuthSupportUsesDefaultIssuerAndEnvClientID(t *testing.T) {
 		default:
 			return "", false
 		}
-	})
+	}, config.Loaders{})
 	if err != nil {
 		t.Fatalf("build auth support: %v", err)
 	}
-	if got := support.OAuthOptions.Issuer; got != auth.DefaultOpenAIIssuer {
-		t.Fatalf("oauth issuer = %q, want %q", got, auth.DefaultOpenAIIssuer)
+	start, err := support.Connections().StartBootstrap(t.Context(), &authpb.StartBootstrapRequest{
+		Target:      protoapi.ExistingConnectionTarget(id),
+		Mode:        authpb.BootstrapMode_BOOTSTRAP_MODE_BROWSER_CALLBACK_CODE,
+		RedirectUri: textutil.Value("http://localhost:1455/auth/callback"),
+	})
+	if err != nil {
+		t.Fatalf("start browser sign-in: %v", err)
 	}
-	if got := support.OAuthOptions.ClientID; got != "client-test" {
+	authorizationURL, err := url.Parse(start.GetAuthorizationUrl())
+	if err != nil {
+		t.Fatalf("parse authorization URL: %v", err)
+	}
+	if got := (&url.URL{Scheme: authorizationURL.Scheme, Host: authorizationURL.Host}).String(); got != auth.DefaultOpenAIIssuer {
+		t.Fatalf("oauth authorization origin = %q, want %q", got, auth.DefaultOpenAIIssuer)
+	}
+	if got := authorizationURL.Query().Get("client_id"); got != "client-test" {
 		t.Fatalf("oauth client id = %q", got)
 	}
-	if _, err := support.AuthManager.Load(context.Background()); err != nil {
+	if _, err := support.AuthManager().Load(context.Background()); err != nil {
 		t.Fatalf("load auth manager state: %v", err)
 	}
 }

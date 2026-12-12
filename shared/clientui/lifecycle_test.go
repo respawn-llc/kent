@@ -2,41 +2,6 @@ package clientui
 
 import "testing"
 
-func TestRunLifecycleTransitionTable(t *testing.T) {
-	tests := []struct {
-		name        string
-		lifecycle   RunLifecycle
-		wantRunning bool
-		wantGoal    bool
-	}{
-		{name: "run start", lifecycle: MustRunLifecycle(RunLifecycleRunning, RunModeTurn), wantRunning: true},
-		{name: "goal start", lifecycle: MustRunLifecycle(RunLifecycleRunning, RunModeGoalLoop), wantRunning: true, wantGoal: true},
-		{name: "run finish", lifecycle: MustRunLifecycle(RunLifecycleFinished, RunModeTurn)},
-		{name: "interrupt", lifecycle: MustRunLifecycle(RunLifecycleFinished, RunModeTurn)},
-		{name: "panic failure", lifecycle: MustRunLifecycle(RunLifecycleFinished, RunModeTurn)},
-		{name: "idle hydration", lifecycle: IdleRunLifecycle()},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if err := tt.lifecycle.Validate(); err != nil {
-				t.Fatalf("valid lifecycle rejected: %v", err)
-			}
-			if tt.lifecycle.IsRunning() != tt.wantRunning {
-				t.Fatalf("running = %t, want %t", tt.lifecycle.IsRunning(), tt.wantRunning)
-			}
-			if tt.lifecycle.IsGoalLoopRunning() != tt.wantGoal {
-				t.Fatalf("goal running = %t, want %t", tt.lifecycle.IsGoalLoopRunning(), tt.wantGoal)
-			}
-		})
-	}
-}
-
-func TestLifecycleConstructorsRejectImpossibleCombinations(t *testing.T) {
-	if _, err := NewRunLifecycle(RunLifecycleIdle, RunModeGoalLoop); err == nil {
-		t.Fatal("expected idle goal-loop run lifecycle to be rejected")
-	}
-}
-
 func TestRuntimeSubLifecycleTransitionTables(t *testing.T) {
 	connection := NewRuntimeConnectionLifecycle(true)
 	if !connection.IsDisconnected() {

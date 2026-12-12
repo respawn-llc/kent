@@ -137,7 +137,7 @@ func controllerTaskFixtureInStoreWithGraph(
 	}
 	saved, err := store.SaveWorkflowGraph(ctx, req)
 	if err != nil || !saved.Saved {
-		t.Fatalf("save controller workflow: %v, %v", saved.ValidationErrors, err)
+		t.Fatalf("save controller workflow: %v, %v", saved.ValidationResults[workflow.ValidationContextDraft].Errors, err)
 	}
 	if _, err := store.LinkWorkflowWithDefaultPolicy(ctx, binding.ProjectID, record.ID, workflowstore.WorkflowLinkDefaultAlways); err != nil {
 		t.Fatal(err)
@@ -164,11 +164,11 @@ func (f controllerTaskFixture) prepareSession(ctx context.Context, input workflo
 		planned.SessionID = *input.CurrentNode.SessionID
 	} else {
 		id := runtimeids.NewSessionID()
-		descriptor, err := session.NewCreateSessionDescriptor(id, filepath.Join(f.metadata.PersistenceRoot(), "projects", f.binding.ProjectID, "sessions"), "workspace", f.binding.CanonicalRoot, sessioncontract.SessionCategoryMain)
-		if err != nil {
-			return CurrentNodePreparation{}, err
+		creationTarget := session.CreationTarget{
+			SessionID: id, ContainerDir: filepath.Join(f.metadata.PersistenceRoot(), "projects", f.binding.ProjectID, "sessions"), ContainerName: "workspace",
+			WorkspaceRoot: f.binding.CanonicalRoot, Category: sessioncontract.SessionCategoryMain,
 		}
-		creation, err := session.PrepareCreation(session.CreationRequest{Descriptor: descriptor})
+		creation, err := session.PrepareCreation(session.CreationRequest{Target: creationTarget})
 		if err != nil {
 			return CurrentNodePreparation{}, err
 		}
@@ -274,7 +274,7 @@ func (f *controllerQueueFixture) seed(ctx context.Context, controller *CurrentNo
 		return workflow.CurrentNodeReference{}, err
 	}
 	if !saved.Saved {
-		return workflow.CurrentNodeReference{}, fmt.Errorf("queue graph validation: %+v", saved.ValidationErrors)
+		return workflow.CurrentNodeReference{}, fmt.Errorf("queue graph validation: %+v", saved.ValidationResults[workflow.ValidationContextDraft].Errors)
 	}
 	plan, err := task.store.PlanTaskStart(ctx, task.task.ID, task.candidate)
 	if err != nil {

@@ -50,7 +50,7 @@ func TestSignInSurvivesCanceledObserver(t *testing.T) {
 		Mode:          authpb.BootstrapMode_BOOTSTRAP_MODE_BROWSER_CALLBACK_CODE,
 		CallbackInput: textutil.Value("grant"), Continuation: start.Continuation,
 	})
-	if err != nil || !result.GetAuthReady() {
+	if err != nil || result.GetConnectionId() != "work" {
 		t.Fatalf("sign-in with disconnected observer: %v, %v", result, err)
 	}
 	state, err := manager.Load(t.Context())
@@ -132,7 +132,7 @@ func TestConnectionOAuthSignInReauthenticationAndFailure(t *testing.T) {
 			if err == nil {
 				t.Fatal("rejected OAuth exchange reported success")
 			}
-		} else if err != nil || !result.AuthReady || result.ConnectionId != "work" {
+		} else if err != nil || result.GetConnectionId() != "work" {
 			t.Fatalf("sign-in attempt %d: %+v, %v", attempt, result, err)
 		}
 		state, err := manager.Load(t.Context())

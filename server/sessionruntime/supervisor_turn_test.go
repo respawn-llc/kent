@@ -93,7 +93,7 @@ func newSupervisorTurnHarnessContext(t *testing.T, ctx context.Context, addition
 		t.Fatal(err)
 	}
 	h.authority = NewAuthority(AuthorityOptions{
-		ConfigLoaders:                 fixture.loaders,
+		ConnectionResolver:            fixture.connections,
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		PersistenceRoot:               fixture.config.PersistenceRoot,
 		WorkspaceMembership:           fixture.metadata,
@@ -409,7 +409,7 @@ func TestSupervisorFinalBoundarySteerKeepsQuestionOwned(t *testing.T) {
 	review := h.finishOriginal(t)
 	review.reply <- supervisorFinalResponse(`{"suggestions":["Reconsider the result."]}`)
 	followUp := h.awaitModel(t, h.main)
-	originalRun, err := h.engine.CaptureActiveRunResult(h.ctx)
+	originalRun, err := h.engine.CaptureActiveRunResult()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -418,7 +418,7 @@ func TestSupervisorFinalBoundarySteerKeepsQuestionOwned(t *testing.T) {
 	h.awaitSteer(t, steered)
 	afterSteer := h.awaitModel(t, h.main)
 	requireSupervisorRequestMessage(t, afterSteer.request, llm.MessageTypeAgentSteer)
-	continuedRun, err := h.engine.CaptureActiveRunResult(h.ctx)
+	continuedRun, err := h.engine.CaptureActiveRunResult()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -452,11 +452,11 @@ func TestSupervisorFinalBoundarySteerKeepsQuestionOwned(t *testing.T) {
 	if err := current.Wait(h.ctx); err != nil {
 		t.Fatalf("finish final-boundary continuation: %v", err)
 	}
-	original, err := originalRun.Wait()
+	original, err := originalRun.Wait(h.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	continued, err := continuedRun.Wait()
+	continued, err := continuedRun.Wait(h.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

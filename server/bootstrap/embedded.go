@@ -22,7 +22,6 @@ type Request struct {
 	WorkspaceRootExplicit bool
 	SessionID             string
 	LoadOptions           config.LoadOptions
-	Environment           func(string) (string, bool)
 }
 
 type ConfigPlan struct {
@@ -31,11 +30,18 @@ type ConfigPlan struct {
 }
 
 type AuthSupport struct {
-	OAuthOptions auth.OpenAIOAuthOptions
-	AuthManager  *auth.Manager
-	Environment  func(string) (string, bool)
-	Connections  *authservice.BootstrapService
+	authManager        *auth.Manager
+	connectionResolver *authservice.ConnectionResolver
+	connections        *authservice.BootstrapService
+	lookupEnv          func(string) (string, bool)
 }
+
+func (s AuthSupport) AuthManager() *auth.Manager { return s.authManager }
+func (s AuthSupport) ConnectionResolver() *authservice.ConnectionResolver {
+	return s.connectionResolver
+}
+func (s AuthSupport) Connections() *authservice.BootstrapService { return s.connections }
+func (s AuthSupport) LookupEnv(key string) (string, bool)        { return s.lookupEnv(key) }
 
 func ResolveConfig(req Request) (ConfigPlan, error) {
 	persistenceRoot, err := config.ResolvePersistenceRoot(req.LoadOptions.ConfigRoot)
@@ -53,9 +59,13 @@ func ResolveConfig(req Request) (ConfigPlan, error) {
 	return loadConfig(req.LoadOptions, persistenceRoot, bootstrapPlan)
 }
 
-func BuildAuthSupport(ctx context.Context, root string, store auth.Store, lookupEnv func(string) (string, bool)) (AuthSupport, error) {
+func BuildAuthSupport(ctx context.Context, root string, store auth.Store, lookupEnv func(string) (string, bool), loaders config.Loaders) (AuthSupport, error) {
 	if store == nil {
 		return AuthSupport{}, errors.New("auth store is required")
+	}
+	root, err := config.ResolvePersistenceRoot(root)
+	if err != nil {
+		return AuthSupport{}, err
 	}
 	if lookupEnv == nil {
 		lookupEnv = os.LookupEnv
@@ -73,12 +83,12 @@ func BuildAuthSupport(ctx context.Context, root string, store auth.Store, lookup
 		config.ConnectionGrokCLIProxy: grokRefresher,
 		config.ConnectionGrokOAuthAPI: grokRefresher,
 	})
-	connections := authservice.NewBootstrapService(ctx, authservice.NewConnectionResolver(root, manager, lookupEnv, config.Loaders{}), oauthOpts)
+	resolver := authservice.NewConnectionResolver(root, manager, lookupEnv, loaders)
 	return AuthSupport{
-		OAuthOptions: oauthOpts,
-		Environment:  lookupEnv,
-		AuthManager:  manager,
-		Connections:  connections,
+		authManager:        manager,
+		connectionResolver: resolver,
+		connections:        authservice.NewBootstrapService(ctx, resolver, oauthOpts),
+		lookupEnv:          lookupEnv,
 	}, nil
 }
 

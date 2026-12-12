@@ -70,7 +70,7 @@ func TestRemoteNoAuthUnregisteredWorkspaceBindingCanPrepareRuntime(t *testing.T)
 	cfg.Settings = testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, testsetup.WithResponsesProvider(cfg.Settings, fakeResponses.URL))
 	loadOptions := config.LoadOptions{Model: "gpt-6-sol"}
 	cfg.Settings.Model = loadOptions.Model
-	srv, _ := newMemoryAppTestServer(t, cfg, testsetup.OpenMemoryRecordStore(t, cfg.PersistenceRoot), loadOptions)
+	srv, _, _ := newMemoryAppTestServer(t, cfg, testsetup.OpenMemoryRecordStore(t, cfg.PersistenceRoot), loadOptions)
 	stopServing := serveAppServer(t, srv)
 	defer stopServing()
 	waitForConfiguredRunPromptDaemon(t, workspace)

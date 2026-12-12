@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"testing"
 	"testing/synctest"
@@ -37,8 +38,7 @@ func testProviderCompactionFailurePreservesThinkingBaseline(t *testing.T) {
 	if err := engine.SetThinkingLevel(t.Context(), "high"); err != nil {
 		t.Fatal(err)
 	}
-	stepID := runtimeTestStepID("failed-thinking-compaction")
-	err := runTestActiveStep(engine, stepID, func() error {
+	err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
 		_, _, err := engine.compactNow(t.Context(), stepID, compactionModeManual, compactionInstructionsInput{}, true)
 		return err
 	})

@@ -1,6 +1,7 @@
 import { Brain } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { timestampMillis } from "@/api";
 import type { TranscriptReasoningDisplayGroup } from "@/app-facade";
 import { Shimmer, TranscriptDisclosure } from "@/ui";
 import { StreamingMarkdown } from "@/ui/markdown";
@@ -12,13 +13,13 @@ export function TranscriptReasoningSlot({ item }: Readonly<{ item: TranscriptRea
   const first = item.members[0];
   const live = item.members.some((member) => member.state === "live");
   const duration = item.members.reduce<number | null>((total, member) => {
-    if (member.state !== "committed" || member.value.duration_ms == null) return total;
-    return (total ?? 0) + member.value.duration_ms;
+    if (member.state !== "committed" || member.value.duration === undefined) return total;
+    return (total ?? 0) + timestampMillis(member.value.duration);
   }, null);
-  const compactPreview =
-    item.members.find((member) => member.value.CompactText !== "")?.value.CompactText ??
-    first.value.CompactText;
-  const text = item.members.map((member) => member.value.Text).join("\n\n");
+  const compactPreview = item.members.map(compactText).find((value) => value !== "") ?? compactText(first);
+  const text = item.members
+    .map((member) => (member.state === "committed" ? member.value.text : member.value.Text))
+    .join("\n\n");
   const summary = live ? (
     <Shimmer>{t("chatTranscript.thinking")}</Shimmer>
   ) : duration !== null ? (
@@ -52,4 +53,8 @@ export function TranscriptReasoningSlot({ item }: Readonly<{ item: TranscriptRea
       summary={summary}
     />
   );
+}
+
+function compactText(member: TranscriptReasoningDisplayGroup["members"][number]): string {
+  return member.state === "committed" ? member.value.compactText : member.value.CompactText;
 }

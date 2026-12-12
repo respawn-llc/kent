@@ -32,7 +32,6 @@ import type {
   CommentPage,
   CreatedTaskSummary,
   PendingAsk,
-  ProjectMutationBinding,
   ProjectDeleteResponse,
   ProjectEdit,
   ProjectMutationResponse,
@@ -50,7 +49,6 @@ import type {
   TaskDeleteResponse,
   TaskDependencyDirection,
   TaskDependencyListResponse,
-  TaskDependencyMutationResponse,
   TaskMoveResponse,
   TaskResumeResponse,
   TaskMovePreviewResponse,
@@ -122,7 +120,7 @@ export interface ApiService {
     displayName: string,
     projectKey: string,
     workspaceRoot: string,
-  ): Promise<ProjectMutationBinding>;
+  ): Promise<Readonly<{ projectID: string }>>;
   attachWorkspace(projectID: string, workspaceRoot: string): Promise<ProjectWorkspaceAttachResponse>;
   updateProject(projectID: string, displayName: string, projectKey?: string): Promise<void>;
   setDefaultWorkspace(projectID: string, workspaceID: string): Promise<ProjectMutationResponse>;
@@ -165,8 +163,8 @@ export interface ApiService {
   listAttention(pageToken: string | null): Promise<AttentionPage>;
   listTaskAttention(taskID: string): Promise<TaskAttention>;
   createTask(input: TaskMutationInput): Promise<CreatedTaskSummary>;
-  addTaskDependency(blockerTaskID: string, blockedTaskID: string): Promise<TaskDependencyMutationResponse>;
-  removeTaskDependency(blockerTaskID: string, blockedTaskID: string): Promise<TaskDependencyMutationResponse>;
+  addTaskDependency(blockerTaskID: string, blockedTaskID: string): Promise<void>;
+  removeTaskDependency(blockerTaskID: string, blockedTaskID: string): Promise<void>;
   listTaskDependencies(
     taskID: string,
     direction?: TaskDependencyDirection,
@@ -174,7 +172,7 @@ export interface ApiService {
   listTasks(input: TaskListInput): Promise<TaskListPage>;
   getProjectTaskGroupCounts(input: ProjectTaskGroupCountsInput): Promise<ProjectTaskGroupCounts>;
   searchTasks(input: TaskSearchInput, signal?: AbortSignal): Promise<TaskSearchResponse>;
-  updateTask(input: TaskEditInput): Promise<string>;
+  updateTask(input: TaskEditInput): Promise<void>;
   startTask(input: TaskStartInput): Promise<TaskStartResponse>;
   moveTask(input: TaskMoveInput): Promise<TaskMoveResponse>;
   previewMoveTask(taskID: string, targetNodeID: string): Promise<TaskMovePreviewResponse>;

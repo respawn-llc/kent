@@ -1,28 +1,28 @@
+import {
+  ToolPresentationKind,
+  ToolRenderKind,
+  ToolShellDialect,
+  ViewedImageKind,
+  type PatchFileChangeValid,
+  type ToolPresentationValid,
+} from "@/api";
 import type { TranscriptDisclosureIconTone } from "@/ui";
-import type {
-  TranscriptCommittedToolRow,
-  TranscriptToolCall,
-  TranscriptNonQuestionToolPresentation,
-  TranscriptToolSlotItem,
-} from "./toolSlotTypes";
+import type { TranscriptCommittedTool, TranscriptToolSlotItem } from "./toolSlotTypes";
 
-type ToolMeta = TranscriptNonQuestionToolPresentation;
-type PatchPresentation = NonNullable<ToolMeta["PatchPresentation"]>;
+type ToolMeta = ToolPresentationValid;
 type ChatToolIdentityKind = "edit" | "patch" | "shell-command" | "shell-input" | "view-image";
 type ChatToolIdentity = Readonly<{
   kind: ChatToolIdentityKind;
 }>;
-export type PatchChangesPresentation = Extract<PatchPresentation, Readonly<{ Variant: "changes" }>>;
-export type PatchChangedFile = PatchChangesPresentation["Files"][number];
-type SlotTool = TranscriptToolCall | TranscriptCommittedToolRow["Tool"];
-type CommittedTool = TranscriptCommittedToolRow["Tool"];
+export type PatchChangedFile = Readonly<PatchFileChangeValid>;
+type CommittedTool = TranscriptCommittedTool;
 type ResolutionContext = Readonly<{
   committed: CommittedTool | undefined;
   input: string | undefined;
   item: TranscriptToolSlotItem;
   meta: ToolMeta | null | undefined;
   output: string | undefined;
-  tool: SlotTool;
+  tool: TranscriptToolSlotItem["tool"];
 }>;
 
 export type ToolPresentation =
@@ -74,7 +74,7 @@ export type ToolPresentation =
   | Readonly<{
       kind: "web-search";
       compact: string | null;
-      detail: CommittedTool["WebSearch"];
+      detail: CommittedTool["webSearch"];
       failure: string | undefined;
       icon: "globe";
       iconTone: TranscriptDisclosureIconTone;
@@ -191,8 +191,8 @@ function aliases(
   return names.map((name) => [name, { kind }] as const);
 }
 
-function resolveChatToolIdentity(name: string | null): ChatToolIdentity | undefined {
-  return name === null ? undefined : chatToolIdentities.get(name);
+function resolveChatToolIdentity(name: string | undefined): ChatToolIdentity | undefined {
+  return name === undefined ? undefined : chatToolIdentities.get(name);
 }
 
 export function resolveToolPresentation(
@@ -200,11 +200,11 @@ export function resolveToolPresentation(
   strings: ToolPresentationStrings,
 ): ToolPresentation {
   const context = resolutionContext(item);
-  if (context.meta?.Presentation === "web_search") {
+  if (context.meta?.presentation === ToolPresentationKind.WEB_SEARCH) {
     return resolveWebSearch(context, strings);
   }
-  const identity = resolveChatToolIdentity(context.tool.ToolName);
-  if (context.meta?.PatchPresentation != null) {
+  const identity = resolveChatToolIdentity(context.tool.toolName);
+  if (context.meta?.patchPresentation != null) {
     return resolvePatch(context, strings, identity);
   }
   return resolveToolWithoutPatchPresentation(context, strings, identity);
@@ -248,32 +248,33 @@ function resolvePatch(
   ToolPresentation,
   Readonly<{ kind: "patch-changes" }> | Readonly<{ kind: "patch-invalid-input" }>
 > {
-  const presentation = context.meta?.PatchPresentation;
-  if (presentation === null || presentation === undefined) {
+  const presentation = context.meta?.patchPresentation;
+  if (presentation === undefined) {
     throw new Error("Patch/Edit row requires typed presentation");
   }
-  switch (presentation.Variant) {
+  const branch = presentation.presentation;
+  const diagnostic = context.committed?.isError === true ? context.output : undefined;
+  switch (branch.case) {
     case "changes":
       return {
         kind: "patch-changes",
-        diagnostic: context.committed?.IsError === true ? context.output : undefined,
-        files: presentation.Files,
+        diagnostic,
+        files: branch.value.files,
         icon: "pen-line",
         iconTone: toolIconTone(context.item, context.meta),
         running: toolIsRunning(context.item),
       };
-    case "invalid_input":
+    case "invalidInput":
       return {
         kind: "patch-invalid-input",
         compact: identity?.kind === "edit" ? strings.editFailed : strings.patchFailed,
-        detail: invalidPatchInputDetail(
-          presentation.InvalidInput.InputDetail,
-          context.committed?.IsError === true ? context.output : undefined,
-        ),
+        detail: invalidPatchInputDetail(branch.value.inputDetail, diagnostic),
         icon: "pen-line",
         iconTone: toolIconTone(context.item, context.meta),
         running: toolIsRunning(context.item),
       };
+    case undefined:
+      throw new Error("Patch presentation is missing.");
   }
 }
 
@@ -285,15 +286,15 @@ function invalidPatchInputDetail(input: string, diagnostic: string | undefined):
 }
 
 function resolutionContext(item: TranscriptToolSlotItem): ResolutionContext {
-  const tool = item.kind === "call" ? item.tool : item.row.Tool;
-  const meta = tool.Presentation;
-  const committed = item.kind === "committed" ? item.row.Tool : undefined;
+  const tool = item.tool;
+  const meta = tool.presentation;
+  const committed = item.kind === "committed" ? item.tool : undefined;
   return {
     committed,
-    input: meaningful(meta?.Command) ?? meaningful(meta?.CompactText),
+    input: meaningful(meta?.command) ?? meaningful(meta?.compactText),
     item,
     meta,
-    output: rawSection(committed?.Text),
+    output: rawSection(committed?.text),
     tool,
   };
 }
@@ -302,32 +303,32 @@ function resolveWebSearch(
   context: ResolutionContext,
   strings: ToolPresentationStrings,
 ): Extract<ToolPresentation, Readonly<{ kind: "web-search" }>> {
-  const detail = context.committed?.WebSearch;
+  const detail = context.committed?.webSearch;
   const running = toolIsRunning(context.item);
   return {
     kind: "web-search",
     compact: running ? (context.input ?? strings.searchingWeb) : webActionSummary(detail, strings),
     detail,
-    failure: context.committed?.IsError ? context.output : undefined,
+    failure: context.committed?.isError ? context.output : undefined,
     icon: "globe",
     iconTone: toolIconTone(context.item, context.meta),
     running,
   };
 }
 
-function webActionSummary(detail: CommittedTool["WebSearch"], strings: ToolPresentationStrings): string {
+function webActionSummary(detail: CommittedTool["webSearch"], strings: ToolPresentationStrings): string {
   const action = detail?.action;
-  switch (action?.kind) {
+  switch (action?.case) {
     case "search":
-      return action.queries.length === 0
+      return action.value.queries.length === 0
         ? strings.webActivity
-        : strings.searchedWeb(action.queries.join("; "));
-    case "open-page":
-      return action.url === null ? strings.webActivity : strings.openedWebPage(action.url);
-    case "find-in-page":
-      return action.url === null || action.pattern === null
+        : strings.searchedWeb(action.value.queries.join("; "));
+    case "openPage":
+      return action.value.url === undefined ? strings.webActivity : strings.openedWebPage(action.value.url);
+    case "findInPage":
+      return action.value.url === undefined || action.value.pattern === undefined
         ? strings.webActivity
-        : strings.foundInWebPage(action.url, action.pattern);
+        : strings.foundInWebPage(action.value.url, action.value.pattern);
     case undefined:
       return strings.webActivity;
   }
@@ -337,10 +338,11 @@ function resolveViewImage(
   context: ResolutionContext,
   strings: ToolPresentationStrings,
 ): Extract<ToolPresentation, Readonly<{ kind: "view-image" }>> | undefined {
-  if (context.meta?.RenderHint?.Kind !== "plain") return undefined;
-  const imagePath = meaningful(context.meta.RenderHint.Path);
+  if (context.meta?.renderHint?.kind !== ToolRenderKind.PLAIN) return undefined;
+  const imagePath = meaningful(context.meta.renderHint.path);
   if (imagePath === undefined) return undefined;
-  if (context.committed?.IsError === false && context.committed.ViewedImageKind === null) return undefined;
+  if (context.committed?.isError === false && context.committed.viewedImageKind === undefined)
+    return undefined;
   const outcome = viewImageOutcome(context);
   const displayInput = strings.viewedImage(strings.formatPath(imagePath));
   return {
@@ -359,8 +361,8 @@ function viewImageOutcome(
   context: ResolutionContext,
 ): Extract<ToolPresentation, { kind: "view-image" }>["outcome"] {
   if (context.item.kind === "call") return toolIsRunning(context.item) ? "running" : "pending";
-  if (context.item.row.Tool.IsError) return "failed";
-  return context.item.row.Tool.ViewedImageKind === "pdf" ? "pdf" : "raster";
+  if (context.item.tool.isError) return "failed";
+  return context.item.tool.viewedImageKind === ViewedImageKind.PDF ? "pdf" : "raster";
 }
 
 function resolveShellInput(
@@ -369,12 +371,12 @@ function resolveShellInput(
   return {
     kind: "shell-input",
     body: textSections(context.input, context.output),
-    compact: meaningful(context.meta?.CompactText) ?? context.input ?? context.tool.ToolName,
-    copyPayload: buildToolCopyPayload("output-only", undefined, context.committed?.Text),
+    compact: meaningful(context.meta?.compactText) ?? context.input ?? context.tool.toolName ?? null,
+    copyPayload: buildToolCopyPayload("output-only", undefined, context.committed?.text),
     icon: "terminal",
     iconTone: toolIconTone(context.item, context.meta),
     running: toolIsRunning(context.item),
-    status: meaningful(context.meta?.InlineMeta),
+    status: meaningful(context.meta?.inlineMeta),
   };
 }
 
@@ -382,16 +384,16 @@ function resolveShellCommand(
   context: ResolutionContext,
   strings: ToolPresentationStrings,
 ): Extract<ToolPresentation, Readonly<{ kind: "shell-command" }>> {
-  const shellCommand = meaningful(context.meta?.Command) ?? meaningful(context.meta?.CompactText);
-  const shellExitCode = context.meta?.ShellExitCode ?? undefined;
+  const shellCommand = meaningful(context.meta?.command) ?? meaningful(context.meta?.compactText);
+  const shellExitCode = shellStatusCode(context.meta);
   const shellFailed = shellExitCode !== undefined && shellExitCode !== 0;
-  const command = shellCommand ?? context.tool.ToolName;
+  const command = shellCommand ?? context.tool.toolName ?? null;
   return {
     kind: "shell-command",
     command,
     commandLanguage: shellCommandLanguage(context.meta),
     compact: command === null ? null : firstAuthoredLine(command),
-    copyPayload: buildToolCopyPayload("input-output", shellCommand, context.committed?.Text),
+    copyPayload: buildToolCopyPayload("input-output", shellCommand, context.committed?.text),
     exitCode: shellFailed ? shellExitCode : undefined,
     icon: "terminal",
     iconTone: toolIconTone(context.item, context.meta, shellFailed),
@@ -406,14 +408,14 @@ function resolveGeneric(
   context: ResolutionContext,
 ): Extract<ToolPresentation, Readonly<{ kind: "generic" }>> {
   const compactInput =
-    meaningful(context.meta?.CompactText) ?? context.input ?? meaningful(context.committed?.CondensedText);
-  const compactResult = meaningful(context.committed?.ResultSummary);
+    meaningful(context.meta?.compactText) ?? context.input ?? meaningful(context.committed?.condensedText);
+  const compactResult = meaningful(context.committed?.resultSummary);
   return {
     kind: "generic",
     body: genericTextSections(context.input, context.output, context.meta),
-    compact: compactInput ?? compactResult ?? context.tool.ToolName,
-    copyPayload: buildToolCopyPayload("input-output", context.input, context.committed?.Text),
-    icon: context.tool.ToolName === "trigger_handoff" ? "broom-sparkles" : "wrench",
+    compact: compactInput ?? compactResult ?? context.tool.toolName ?? null,
+    copyPayload: buildToolCopyPayload("input-output", context.input, context.committed?.text),
+    icon: context.tool.toolName === "trigger_handoff" ? "broom-sparkles" : "wrench",
     iconTone: toolIconTone(context.item, context.meta),
     running: toolIsRunning(context.item),
     status: genericStatus(context, compactInput, compactResult),
@@ -425,13 +427,21 @@ function genericStatus(
   compactInput: string | undefined,
   compactResult: string | undefined,
 ): string | undefined {
-  const inlineMeta = meaningful(context.meta?.InlineMeta);
+  const inlineMeta = meaningful(context.meta?.inlineMeta);
   if (context.item.kind === "call" || compactInput === undefined) return inlineMeta;
   return compactResult ?? inlineMeta;
 }
 
 function usesShellPresentation(meta: ToolMeta | null | undefined): boolean {
-  return meta?.Presentation === "shell" || meta?.RenderBehavior === "shell" || meta?.IsShell === true;
+  return (
+    meta?.presentation === ToolPresentationKind.SHELL ||
+    meta?.renderBehavior === ToolPresentationKind.SHELL ||
+    meta?.isShell === true
+  );
+}
+
+function shellStatusCode(meta: ToolMeta | null | undefined): number | undefined {
+  return meta?.shellExitCode === undefined ? undefined : Number(meta.shellExitCode);
 }
 
 function shellStatus(
@@ -442,8 +452,8 @@ function shellStatus(
   const parts: string[] = [];
   const continuationCount = authoredLineBreakCount(command);
   if (continuationCount > 0) parts.push(strings.moreLines(continuationCount));
-  if (meta?.MovedToBackground === true) parts.push(strings.backgrounded);
-  const exitCode = meta?.ShellExitCode ?? undefined;
+  if (meta?.movedToBackground === true) parts.push(strings.backgrounded);
+  const exitCode = shellStatusCode(meta);
   if (exitCode !== undefined && exitCode !== 0) parts.push(strings.exitCode(exitCode));
   return parts.length === 0 ? undefined : parts.join(" · ");
 }
@@ -494,21 +504,22 @@ function rawSection(value: string | null | undefined): string | undefined {
 }
 
 function shellCommandLanguage(meta: ToolMeta | null | undefined): string | undefined {
-  if (meta?.RenderHint?.Kind !== "shell") return undefined;
-  switch (meta.RenderHint.ShellDialect) {
-    case "posix":
+  if (meta?.renderHint?.kind !== ToolRenderKind.SHELL) return undefined;
+  switch (meta.renderHint.shellDialect) {
+    case ToolShellDialect.POSIX:
       return "bash";
-    case "powershell":
+    case ToolShellDialect.POWER_SHELL:
       return "powershell";
-    case "windows_command":
+    case ToolShellDialect.WINDOWS_COMMAND:
       return "batch";
-    default:
+    case ToolShellDialect.UNSPECIFIED:
+    case undefined:
       return undefined;
   }
 }
 
 function sourceResultLanguage(meta: ToolMeta | null | undefined): string | undefined {
-  return meta?.RenderHint?.Kind === "source" ? meta.RenderHint.Path : undefined;
+  return meta?.renderHint?.kind === ToolRenderKind.SOURCE ? meta.renderHint.path : undefined;
 }
 
 function toolIsRunning(item: TranscriptToolSlotItem): boolean {
@@ -521,9 +532,9 @@ function toolIconTone(
   shellFailed = false,
 ): TranscriptDisclosureIconTone {
   if (item.kind === "call") return "neutral";
-  if (item.row.Tool.IsError || shellFailed) return "error";
-  if (meta?.MovedToBackground === true) return "neutral";
-  if (meta?.RawOutputRequested === true) return "warning";
+  if (item.tool.isError || shellFailed) return "error";
+  if (meta?.movedToBackground === true) return "neutral";
+  if (meta?.rawOutputRequested === true) return "warning";
   return "success";
 }
 

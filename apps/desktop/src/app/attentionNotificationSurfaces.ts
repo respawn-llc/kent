@@ -141,7 +141,7 @@ export const deliverPendingSurface = Effect.fn("deliverPendingSurface")(function
       focused: String(focused),
       hasNativeNotifications: String(hasNativeNotifications),
       notificationID: attentionNotificationIDKey(notification.id),
-      notificationKind: notification.kind,
+      notificationKind: notification.id.kind,
       notificationRevision: String(notification.revision),
     }),
   );
@@ -241,24 +241,24 @@ export function notificationTitle(notification: AttentionNotification, t: Transl
   const shortID = notification.target.kind === "workflow_task" ? (notification.target.taskShortID ?? "") : "";
   const questionCount = notification.question?.displayCount ?? 1;
   const suffix =
-    notification.kind === "question"
+    notification.id.kind === "question"
       ? questionCount > 1
         ? `${String(questionCount)} questions`
         : t("app.attention.questionTitle")
-      : notification.kind === "approval" || notification.kind === "workflow_approval"
+      : notification.id.kind === "approval" || notification.id.kind === "workflow_approval"
         ? t("app.attention.approvalTitle")
         : t("app.attention.interruptedCurrentNodeTitle");
   return shortID.length > 0 ? `${shortID}: ${suffix}` : suffix;
 }
 
 export function notificationBody(notification: AttentionNotification, t: Translate): string {
-  if (notification.kind === "question") {
+  if (notification.id.kind === "question") {
     return nonEmpty(notification.question?.preview) ?? t("app.attention.questionFallback");
   }
-  if (notification.kind === "approval") {
+  if (notification.id.kind === "approval") {
     return nonEmpty(notification.approval?.message) ?? t("app.attention.approvalFallback");
   }
-  if (notification.kind === "workflow_approval") {
+  if (notification.id.kind === "workflow_approval") {
     return nonEmpty(notification.workflowApproval?.message) ?? t("app.attention.approvalFallback");
   }
   return (

@@ -228,7 +228,7 @@ func newGatedOnboardingServer(t *testing.T) *gatedOnboardingServer {
 	_, workspace := newUnconfiguredAppWorkspace(t)
 	cfg := loadAppTestConfig(t, workspace, config.LoadOptions{})
 	cfg.Settings = testsetup.ProviderSettings(cfg.Settings)
-	server, authSupport := newMemoryAppTestServer(t, cfg, testsetup.OpenStore(t, cfg.PersistenceRoot), config.LoadOptions{})
+	server, authSupport, _ := newMemoryAppTestServer(t, cfg, testsetup.OpenStore(t, cfg.PersistenceRoot), config.LoadOptions{})
 	finalizer, err := onboarding.NewFinalizer(onboarding.Options{
 		Baseline:        config.DefaultOnboardingSettings(),
 		BaselineSources: cfg.Source.Sources,
@@ -236,7 +236,7 @@ func newGatedOnboardingServer(t *testing.T) *gatedOnboardingServer {
 		WorkspaceRoot:   workspace,
 		HomeDir:         os.Getenv("HOME"),
 		SettingsPath:    cfg.Source.File(config.FileGlobal).Path,
-		Connections:     authSupport.Connections,
+		Connections:     authSupport.Connections(),
 	})
 	if err != nil {
 		t.Fatal(err)

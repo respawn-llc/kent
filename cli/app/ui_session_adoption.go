@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 
-	"core/shared/clientui"
 	"core/shared/runtimeids"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -52,7 +51,6 @@ func (m *uiModel) applyNewSessionActionDone(msg newSessionActionDoneMsg) tea.Cmd
 		m.reconcileMissingPromptRecoveryScope()
 		m.engine = nil
 		m.runtimeActivityProjection = nil
-		m.runtimeLifecycle.Run = clientui.IdleRunLifecycle()
 		m.sessionExecutionTarget = nil
 		m.eventDispatcher = newUIEventDispatcher(nil)
 		m.ongoingTranscript = nil

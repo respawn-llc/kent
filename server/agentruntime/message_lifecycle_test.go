@@ -59,8 +59,7 @@ func TestQueuedInputBatchRemainsCommittedOnObserverFailure(t *testing.T) {
 	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	client := &fakeClient{responses: []llm.Response{finalTextResponse("done")}}
 	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	metaStepID := runtimeTestStepID("queued-steer-meta")
-	restoreStep := setTestActiveStep(engine, metaStepID)
+	metaStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	if err := engine.ensureMetaContextForRequest(t.Context(), metaStepID); err != nil {
 		restoreStep()
 		t.Fatalf("prepare model context: %v", err)

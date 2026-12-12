@@ -9,17 +9,15 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/workflowfixture"
 	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
-	"core/server/sessionstore"
 	"core/server/workflow"
 	"core/server/workflowexecution"
 	"core/server/workflowstore"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
-	"core/shared/runtimeids"
 	"core/shared/serverapi"
-	"core/shared/sessioncontract"
 )
 
 func TestServiceManualMoveNoOpRejectsExplicitBranchWithoutPendingMutation(t *testing.T) {
@@ -298,51 +296,6 @@ func workflowServiceTestManualMoveAssignments(
 		ctx context.Context,
 		inputs []workflowstore.CurrentNodeStartContext,
 	) ([]workflowstore.PlannedCurrentNodeSession, error) {
-		assignments := make([]workflowstore.PlannedCurrentNodeSession, 0, len(inputs))
-		for _, input := range inputs {
-			if input.Node.Kind != workflow.NodeKindAgent {
-				continue
-			}
-			if input.CurrentNode.SessionID != nil {
-				assignments = append(assignments, workflowstore.PlannedCurrentNodeSession{
-					CurrentNode: input.CurrentNode.Reference,
-					SessionID:   *input.CurrentNode.SessionID,
-				})
-				continue
-			}
-			sessionID := runtimeids.NewSessionID()
-			descriptor, err := session.NewCreateSessionDescriptor(
-				sessionID,
-				filepath.Join(metadataStore.PersistenceRoot(), "projects", input.Task.ProjectID, "sessions"),
-				filepath.Base(input.ExecutionRoot.SourceWorkspaceRoot),
-				input.ExecutionRoot.SourceWorkspaceRoot,
-				sessioncontract.SessionCategoryMain,
-			)
-			if err != nil {
-				return nil, err
-			}
-			creation, err := session.PrepareCreation(session.CreationRequest{Descriptor: descriptor})
-			if err != nil {
-				return nil, err
-			}
-			target := metadata.SessionExecutionTargetUpdate{
-				SessionID:  sessionID.String(),
-				Workspace:  &metadata.SessionExecutionTargetUpdateWorkspace{ID: input.ExecutionRoot.SourceWorkspaceID},
-				CwdRelpath: ".",
-			}
-			if input.ExecutionRoot.Managed != nil {
-				target.Worktree = &metadata.SessionExecutionTargetUpdateWorktree{ID: input.ExecutionRoot.Managed.WorktreeID}
-			}
-			snapshot, err := metadataStore.PrepareSessionSnapshot(ctx, creation.Snapshot(), target)
-			if err != nil {
-				return nil, err
-			}
-			assignments = append(assignments, workflowstore.PlannedCurrentNodeSession{
-				CurrentNode: input.CurrentNode.Reference,
-				SessionID:   sessionID,
-				Snapshot:    &snapshot,
-			})
-		}
-		return assignments, nil
+		return workflowfixture.PrepareCurrentNodeSessions(t, ctx, metadataStore, inputs), nil
 	}
 }

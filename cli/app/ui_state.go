@@ -90,7 +90,6 @@ type uiInputFeatureState struct {
 	promptHistorySelection *int
 	promptHistoryDraft     *tuiinput.EditorSnapshot
 	activity               uiActivity
-	runtimeLifecycle       uiRuntimeLifecycle
 	reviewerEnabled        bool
 	reviewerMode           string
 	autoCompactionEnabled  bool
@@ -102,7 +101,6 @@ type uiInputFeatureState struct {
 
 	injectedQueue    []*injectedRuntimeQueueItem
 	pendingInterrupt *uiPendingInterrupt
-	currentStepID    string
 
 	modelName                 string
 	configuredModelName       *string

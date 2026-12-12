@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 
 	"core/server/agentruntime"
-	"core/server/authmanager"
+	"core/server/authservice"
 	"core/server/launch"
 	"core/server/runlog"
 	"core/server/runtimewire"
@@ -18,7 +19,6 @@ import (
 	shelltool "core/server/tools/shell"
 	"core/server/workflow"
 	"core/server/workflowruntime"
-	"core/shared/config"
 	"core/shared/invariant"
 	"core/shared/runtimeids"
 )
@@ -29,21 +29,18 @@ var ErrAgentRuntimePlanRequired = errors.New("agent runtime plan is required")
 
 type AuthorityOptions struct {
 	SubmitSessionNaming           func(runtimeids.SessionID, string, runtime.SessionNamingInput)
-	RecordUsage                   runtimewire.ConnectionUsageRecorder
 	ConnectionRotation            *launch.ConnectionRotation
-	ConfigLoaders                 config.Loaders
+	ConnectionResolver            *authservice.ConnectionResolver
 	OpenRunLog                    runlog.OpenSink
-	Environment                   func(string) (string, bool)
 	WorkspaceMembership           runtimewire.WorkspaceMembership
 	ProjectWorkspaceContextReader runtime.ProjectWorkspaceContextReader
 	Debug                         bool
 	PersistenceRoot               string
-	AuthManager                   *auth.Manager
 	Background                    *shelltool.Manager
 	StoreOptions                  []session.StoreOption
 	EventFeed                     AgentResourceEventFeed
 	ResourceLifecycle             AgentResourceLifecycle
-	StepLifecycle                 AgentResourceStepLifecycle
+	StepLifecycle                 runtime.StepLifecycle
 	PromptFeed                    ExecutionPromptFeed
 }
 
@@ -58,9 +55,8 @@ type Authority struct {
 	workflowExecutions map[string]map[runtimeids.WorkflowID]map[workflow.TaskID]map[workflow.CurrentNodeReferenceKey]*execution
 	resources          map[runtimeids.SessionID]*agentResource
 	gates              map[runtimeids.SessionID]*sessionAdmissionGate
-	promptFeed         ExecutionPromptFeed
 	workflowSessions   WorkflowSessionExecutionOwner
-	options            authorityRuntimeOptions
+	options            AuthorityOptions
 	invariantPolicy    invariant.Policy
 	workflowTaskReads  atomic.Pointer[workflowTaskExecutionReadSnapshot]
 }
@@ -80,6 +76,7 @@ func (a *Authority) SetWorkflowSessionExecutionOwner(owner WorkflowSessionExecut
 
 func NewAuthority(options AuthorityOptions) *Authority {
 	lifecycleCtx, lifecycleCancel := context.WithCancel(context.Background())
+	options.StoreOptions = slices.Clone(options.StoreOptions)
 	authority := &Authority{
 		byScope:            make(map[runtimeids.ExecutionScopeID]*execution),
 		workflowExecutions: make(map[string]map[runtimeids.WorkflowID]map[workflow.TaskID]map[workflow.CurrentNodeReferenceKey]*execution),
@@ -87,12 +84,11 @@ func NewAuthority(options AuthorityOptions) *Authority {
 		gates:              make(map[runtimeids.SessionID]*sessionAdmissionGate),
 		lifecycleCtx:       lifecycleCtx,
 		lifecycleCancel:    lifecycleCancel,
-		promptFeed:         options.PromptFeed,
-		options:            newAuthorityRuntimeOptions(options),
+		options:            options,
 		invariantPolicy:    invariant.OperationalPolicy(options.Debug),
 	}
-	if authority.options.background != nil {
-		authority.options.background.SetEventHandler(authority.routeBackgroundEvent)
+	if authority.options.Background != nil {
+		authority.options.Background.SetEventHandler(authority.routeBackgroundEvent)
 	}
 	authority.workflowTaskReads.Store(&workflowTaskExecutionReadSnapshot{
 		executions: map[workflow.TaskID]TaskExecutionSnapshot{},

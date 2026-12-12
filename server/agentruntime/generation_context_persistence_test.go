@@ -20,7 +20,7 @@ func TestCompactionPreparationPersistsOutputOnlyOnce(t *testing.T) {
 		Model: "gpt-6-sol", CompactionMode: "native",
 		OnEvent: func(event Event) { events = append(events, event) },
 	})
-	if err := steerTestActiveStep(engine, "seed", steerMessagesWithPersistenceIntent(
+	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(
 		steeringPriorityNormal, steeringMessageEventNone, true,
 		[]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}},
 	)); err != nil {
@@ -29,7 +29,7 @@ func TestCompactionPreparationPersistsOutputOnlyOnce(t *testing.T) {
 	if _, receipt, err := compactNowInActiveTestRun(t, engine, compactionModeManual, compactionInstructionsInput{}); err != nil || !receipt.Committed {
 		t.Fatalf("compaction: %+v %v", receipt, err)
 	}
-	if err := steerTestActiveStep(engine, "accepted", steerMessagesWithPersistenceIntent(
+	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(
 		steeringPriorityNormal, steeringMessageEventDefault, true,
 		[]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("accepted after compaction")}},
 	)); err != nil {

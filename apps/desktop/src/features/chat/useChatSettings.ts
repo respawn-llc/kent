@@ -19,7 +19,7 @@ export type ChatSettingsOptions = ChatSettingsNavigation &
   }>;
 export type ReadyChatSettings =
   | (ReadyNewChat & Readonly<{ activate(operation: ChatSettingsMutation): void }>)
-  | (Omit<ReadySession, "lastDelivered"> &
+  | (ReadySession &
       Readonly<{
         agentPending: boolean;
         activate(operation: ChatSettingsMutation): Promise<ChatSettingsMutationResponse>;

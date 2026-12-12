@@ -21,6 +21,10 @@ type ExecuteStub = (
   action: TaskInitiatingAction,
   selection?: WorkflowExecutionTargetSelection,
 ) => Promise<Readonly<{ kind: "start"; response: TaskStartResponse }>>;
+type MoveExecuteStub = (
+  action: TaskInitiatingAction,
+  selection?: WorkflowExecutionTargetSelection,
+) => Promise<TaskInitiatingActionResult>;
 
 const appServices = createTestServices([], undefined, { platform: "macos" });
 
@@ -53,8 +57,8 @@ describe("TaskInitiatingActionDialogs", () => {
       await act(async () => {
         completion.resolve(
           action.kind === "start"
-            ? { kind: "start", action, response: { outcome: "applied", applied: { currentNodes: [] } } }
-            : { kind: "resume", action, response: { outcome: "applied", applied: { currentNodes: [] } } },
+            ? { kind: "start", response: { outcome: "applied" } }
+            : { kind: "resume", response: { outcome: "applied" } },
         );
       });
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -62,9 +66,8 @@ describe("TaskInitiatingActionDialogs", () => {
   );
 
   it("carries a managed replacement branch while preserving the Move input", async () => {
-    const execute = vi.fn(async (action: TaskInitiatingAction): Promise<TaskInitiatingActionResult> => ({
+    const execute = vi.fn<MoveExecuteStub>(async () => ({
       kind: "move",
-      action: requireMove(action),
       response: {
         outcome: "selection_required",
         selectionRequired: { reason: "original_target_unavailable", originalTargetCause: "missing_branch" },
@@ -92,7 +95,7 @@ describe("TaskInitiatingActionDialogs", () => {
 
   it("carries a fresh branch choice when retrying Resume after replacement setup failure", async () => {
     const action = resumeTaskInitiatingAction("task-1");
-    const execute = vi.fn(async (): Promise<TaskInitiatingActionResult> => {
+    const execute = vi.fn<MoveExecuteStub>(async () => {
       throw retainedSetupError("fresh_replacement");
     });
     render(
@@ -117,10 +120,10 @@ describe("TaskInitiatingActionDialogs", () => {
 
   it("requires a fresh branch choice after replacement setup failure", async () => {
     let calls = 0;
-    const execute = vi.fn(async (action: TaskInitiatingAction): Promise<TaskInitiatingActionResult> => {
+    const execute = vi.fn<MoveExecuteStub>(async () => {
       calls += 1;
       if (calls === 1) throw retainedSetupError("fresh_replacement");
-      return appliedMove(action);
+      return appliedMove();
     });
     render(
       <TestAppProviders services={appServices}>
@@ -142,12 +145,11 @@ describe("TaskInitiatingActionDialogs", () => {
 
   it("keeps replacement inputs editable after a typed branch collision", async () => {
     let calls = 0;
-    const execute = vi.fn(async (action: TaskInitiatingAction): Promise<TaskInitiatingActionResult> => {
+    const execute = vi.fn<MoveExecuteStub>(async () => {
       calls += 1;
       if (calls === 1)
         return {
           kind: "move",
-          action: requireMove(action),
           response: {
             outcome: "selection_required",
             selectionRequired: {
@@ -157,7 +159,7 @@ describe("TaskInitiatingActionDialogs", () => {
           },
         };
       if (calls === 2) return taskMoveBranchCollision();
-      return appliedMove(action);
+      return appliedMove();
     });
     render(
       <TestAppProviders services={appServices}>
@@ -182,9 +184,8 @@ describe("TaskInitiatingActionDialogs", () => {
   });
 
   it("omits the branch for no-managed replacement and Cancel sends no Move", async () => {
-    const execute = vi.fn(async (action: TaskInitiatingAction): Promise<TaskInitiatingActionResult> => ({
+    const execute = vi.fn<MoveExecuteStub>(async () => ({
       kind: "move",
-      action: requireMove(action),
       response: {
         outcome: "selection_required",
         selectionRequired: { reason: "original_target_unavailable", originalTargetCause: "conflict" },
@@ -302,10 +303,10 @@ describe("TaskInitiatingActionDialogs", () => {
 
   it("retries a fixed-policy Move without losing its input", async () => {
     let calls = 0;
-    const execute = vi.fn(async (action: TaskInitiatingAction) => {
+    const execute = vi.fn<MoveExecuteStub>(async () => {
       calls += 1;
       if (calls === 1) throw retainedSetupError();
-      return appliedMove(action);
+      return appliedMove();
     });
     render(
       <TestAppProviders services={appServices}>
@@ -330,26 +331,19 @@ describe("TaskInitiatingActionDialogs", () => {
 
   it("replaces a post-selection Move target after actual setup failure", async () => {
     let calls = 0;
-    const execute = vi.fn(
-      async (
-        action: TaskInitiatingAction,
-        _selection?: WorkflowExecutionTargetSelection,
-      ): Promise<TaskInitiatingActionResult> => {
-        void _selection;
-        calls += 1;
-        if (calls === 1)
-          return {
-            kind: "move",
-            action: requireMove(action),
-            response: {
-              outcome: "selection_required",
-              selectionRequired: { reason: "policy_requires_selection" },
-            },
-          };
-        if (calls === 2) throw retainedSetupError();
-        return appliedMove(action);
-      },
-    );
+    const execute = vi.fn<MoveExecuteStub>(async () => {
+      calls += 1;
+      if (calls === 1)
+        return {
+          kind: "move",
+          response: {
+            outcome: "selection_required",
+            selectionRequired: { reason: "policy_requires_selection" },
+          },
+        };
+      if (calls === 2) throw retainedSetupError();
+      return appliedMove();
+    });
     render(
       <TestAppProviders services={appServices}>
         <MoveHarness execute={execute} />
@@ -388,7 +382,7 @@ function Harness({
       if (action.kind !== "start") {
         throw new Error("Dialog test only supports Start actions.");
       }
-      return { kind: result.kind, response: result.response, action };
+      return { kind: result.kind, response: result.response };
     },
     onApplied: vi.fn<(result: TaskInitiatingActionResult) => void>(),
     onAppliedError: vi.fn(),
@@ -419,10 +413,7 @@ function MoveHarness({
   }),
 }: Readonly<{
   action?: TaskInitiatingAction;
-  execute(
-    action: TaskInitiatingAction,
-    selection?: WorkflowExecutionTargetSelection,
-  ): Promise<TaskInitiatingActionResult>;
+  execute: MoveExecuteStub;
 }>) {
   const controller = useTaskInitiatingActionController({
     onError: vi.fn(),
@@ -456,13 +447,11 @@ function requireMove(
   return action;
 }
 
-function appliedMove(action: TaskInitiatingAction | undefined): TaskInitiatingActionResult {
+function appliedMove(): TaskInitiatingActionResult {
   return {
     kind: "move",
-    action: requireMove(action ?? startTaskInitiatingAction("invalid")),
     response: {
       outcome: "applied",
-      applied: { currentNodes: [] },
     },
   };
 }

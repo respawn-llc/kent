@@ -69,8 +69,9 @@ func createSemanticallyInvalidWorkflow(
 			}}
 		}
 	})
-	if !hasWorkflowValidationCode(saved.ValidationErrors, workflow.CodeAssigneeSelectionInapplicable) {
-		t.Fatalf("saved draft diagnostics = %+v, want semantically inapplicable Assignee selector", saved.ValidationErrors)
+	diagnostics := saved.ValidationResults[workflow.ValidationContextDraft].Errors
+	if !hasWorkflowValidationCode(diagnostics, workflow.CodeAssigneeSelectionInapplicable) {
+		t.Fatalf("saved draft diagnostics = %+v, want semantically inapplicable Assignee selector", diagnostics)
 	}
 	return workflowID
 }

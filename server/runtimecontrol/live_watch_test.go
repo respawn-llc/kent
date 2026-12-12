@@ -238,7 +238,6 @@ func TestLiveWatchPromptWakeWinsWhileRunIsBlocked(t *testing.T) {
 		attentionnotify.RoutingScope{Kind: attentionnotify.RoutingSessionPrompt, SessionID: store.Meta().SessionID},
 		clientui.AttentionNotification{
 			ID:         clientui.AttentionNotificationID{Kind: clientui.AttentionNotificationKindQuestion, UUID: "ask-1"},
-			Kind:       clientui.AttentionNotificationKindQuestion,
 			OccurredAt: now,
 			Revision:   1,
 			Target: clientui.AttentionNotificationTarget{

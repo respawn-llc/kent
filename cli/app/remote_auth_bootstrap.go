@@ -51,23 +51,17 @@ func ensureRemoteAuthReady(ctx context.Context, remote onboardingConnectionClien
 }
 
 func (*headlessAuthInteractor) authenticateRemote(ctx context.Context, remote onboardingConnectionClient, settings config.Settings, status *authpb.BootstrapStatus) error {
-	if !status.AuthRequired {
+	if status.Method == authpb.AuthMethod_AUTH_METHOD_NONE {
 		return nil
 	}
 	if status.Method != authpb.AuthMethod_AUTH_METHOD_API_KEY {
 		return fmt.Errorf("connection %s requires sign-in: %w", status.ConnectionId, serverapi.ErrServerAuthRequired)
 	}
-	resp, err := remote.CompleteBootstrap(ctx, &authpb.CompleteBootstrapRequest{
+	_, err := remote.CompleteBootstrap(ctx, &authpb.CompleteBootstrapRequest{
 		Mode:   authpb.BootstrapMode_BOOTSTRAP_MODE_API_KEY,
 		Target: protoapi.ExistingConnectionTarget(config.ConnectionID(status.ConnectionId)),
 	})
-	if err != nil {
-		return err
-	}
-	if !resp.AuthReady {
-		return serverapi.ErrServerAuthRequired
-	}
-	return nil
+	return err
 }
 
 func (i *interactiveAuthInteractor) authenticateRemote(ctx context.Context, remote onboardingConnectionClient, settings config.Settings, status *authpb.BootstrapStatus) error {
@@ -140,10 +134,6 @@ func (i *interactiveAuthInteractor) completeRemoteAuthBootstrap(ctx context.Cont
 		if resp.Method == authpb.AuthMethod_AUTH_METHOD_NONE {
 			i.printAuthSection(req.Theme, "Connection", []string{fmt.Sprintf("%s does not require sign-in.", resp.ConnectionId)})
 			return nil
-		}
-		if !resp.AuthReady {
-			req.FlowErr = serverapi.ErrServerAuthRequired
-			continue
 		}
 		i.printAuthSection(req.Theme, "Connection signed in", []string{lipgloss.NewStyle().Foreground(uiPalette(req.Theme).muted).Faint(true).Render(resp.ConnectionId)})
 		return nil

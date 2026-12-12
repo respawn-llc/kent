@@ -10,8 +10,9 @@ import (
 )
 
 func TestReviewerSkippedWhenNoToolCalls(t *testing.T) {
-	pipeline := defaultReviewerPipeline{}
-	if pipeline.ShouldRunTurn("edits", newObservedModelClient(&fakeClient{}), false) {
+	client := &fakeClient{}
+	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{})
+	if engine.shouldRunReviewerTurn("edits", newObservedModelClient(client), false) {
 		t.Fatal("Reviewer ran for edits frequency without a patch edit")
 	}
 }

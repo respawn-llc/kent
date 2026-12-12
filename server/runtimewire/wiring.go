@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"core/server/agentruntime"
-	"core/server/authmanager"
 	"core/server/authservice"
 	"core/server/launch"
 	"core/server/llm"
@@ -42,8 +41,6 @@ type RuntimeWiringOptions struct {
 	ConnectionScope                     config.ConnectionScope
 	ConnectionRotation                  *launch.ConnectionRotation
 	SubmitSessionNaming                 func(runtime.SessionNamingInput)
-	RecordUsage                         ConnectionUsageRecorder
-	Environment                         func(string) (string, bool)
 	WorkspaceMembership                 WorkspaceMembership
 	ProjectWorkspaceContextReader       runtime.ProjectWorkspaceContextReader
 	MainWorkspaceRoot                   string
@@ -61,22 +58,20 @@ type RuntimeWiringOptions struct {
 	WorkflowPrompt                      *workflowruntime.PromptContract
 	AskQuestionBatchSkipped             func(askquestion.AskQuestionBatchMetadata)
 	PromptFacingSnapshotReloader        runtime.PromptFacingSnapshotReloader
-	ConfigLoaders                       config.Loaders
 	ProviderCapabilitiesOverride        *llm.ProviderCapabilities
 	SkipContinuationAgentRoleValidation bool
-	StepLifecycle                       runtime.StepLifecycleSink
+	StepLifecycle                       runtime.StepLifecycle
 	LifecycleTaskFinished               func()
 	RuntimeWriteAccepted                func()
 	LifecycleRuntimeAbort               func() error
 	SubmitAgentSteer                    func(context.Context, runtime.AgentSteer) error
 	// GlobalConfigDir is the absolute persistence root that owns model-visible
-	// global context (AGENTS.md, system prompt, skills). Empty falls back to
-	// ~/.kent inside the runtime resolvers.
+	// global context (AGENTS.md, system prompt, skills).
 	GlobalConfigDir string
 }
 
-func NewRuntimeWiring(store *session.Store, eventLog session.MaterializedEventLog, active config.Settings, enabledTools []toolspec.ID, mgr *auth.Manager, logger Logger, opts RuntimeWiringOptions) (*RuntimeWiring, error) {
-	return NewRuntimeWiringWithBackground(store, eventLog, active, enabledTools, mgr, logger, nil, opts)
+func NewRuntimeWiring(store *session.Store, eventLog session.MaterializedEventLog, active config.Settings, enabledTools []toolspec.ID, resolver *authservice.ConnectionResolver, logger Logger, opts RuntimeWiringOptions) (*RuntimeWiring, error) {
+	return NewRuntimeWiringWithBackground(store, eventLog, active, enabledTools, resolver, logger, nil, opts)
 }
 
 func NewRuntimeWiringWithBackground(
@@ -84,7 +79,7 @@ func NewRuntimeWiringWithBackground(
 	eventLog session.MaterializedEventLog,
 	active config.Settings,
 	enabledTools []toolspec.ID,
-	mgr *auth.Manager,
+	resolver *authservice.ConnectionResolver,
 	logger Logger,
 	background *shelltool.Manager,
 	opts RuntimeWiringOptions,
@@ -94,6 +89,9 @@ func NewRuntimeWiringWithBackground(
 	}
 	if opts.Client != nil && opts.ClientFactory != nil {
 		return nil, ErrRuntimeClientFactoryConflict
+	}
+	if err := resolver.ValidatePersistenceRoot(opts.GlobalConfigDir); err != nil {
+		return nil, err
 	}
 	shellPostprocessor, err := postprocess.NewRunner(postprocess.Settings{
 		PersistenceRoot: opts.GlobalConfigDir,
@@ -113,18 +111,17 @@ func NewRuntimeWiringWithBackground(
 		factoryContext = context.Background()
 	}
 
-	resolver := authservice.NewConnectionResolver(opts.GlobalConfigDir, mgr, opts.Environment, opts.ConfigLoaders)
 	newClient := func(settings config.Settings, purpose RuntimeClientPurpose, factory RuntimeClientFactory, capabilities llm.ProviderCapabilities) (llm.Client, error) {
 		connection, err := resolver.Resolve(settings)
 		if err != nil {
 			return nil, err
 		}
-		return NewRuntimeClient(factoryContext, factory, RuntimeClientRequest{
+		request := RuntimeClientRequest{
 			Purpose: purpose, SessionID: store.Meta().SessionID, ActiveSettings: settings,
 			EnabledTools: enabledTools, Sources: opts.Sources, Connection: connection,
 			RequestCapabilities: capabilities,
-			RecordUsage:         opts.RecordUsage,
-		})
+		}
+		return NewRuntimeClient(factoryContext, factory, opts.ConnectionRotation, request)
 	}
 	preparedConnection, err := materializeConnection(store, active, opts, newClient)
 	if err != nil {
@@ -138,11 +135,9 @@ func NewRuntimeWiringWithBackground(
 			factory = opts.ReviewerClientFactory
 		}
 		settings := active
-		app, err := opts.ConfigLoaders.LoadGlobal(config.LoadOptions{ConfigRoot: opts.GlobalConfigDir})
-		if err != nil {
+		if err := resolver.RefreshCatalog(&settings); err != nil {
 			return nil, err
 		}
-		settings.Connections = app.Settings.Connections
 		settings.Connection = selection
 		settings.Model = active.Reviewer.Model
 		settings.ThinkingLevel = active.Reviewer.ThinkingLevel
@@ -221,10 +216,9 @@ func NewRuntimeWiringWithBackground(
 		promptReloader = launchPromptFacingSnapshotReloader{
 			store:                               store,
 			localTools:                          localTools,
-			configRoot:                          opts.GlobalConfigDir,
 			mainWorkspaceRoot:                   opts.MainWorkspaceRoot,
+			loadWorkspace:                       resolver.LoadWorkspace,
 			skipContinuationAgentRoleValidation: opts.SkipContinuationAgentRoleValidation,
-			loaders:                             opts.ConfigLoaders,
 		}
 	}
 	if len(opts.RequiredTools) != 0 {
@@ -243,7 +237,7 @@ func NewRuntimeWiringWithBackground(
 	}
 	eng, err = runtime.New(store, eventLog, preparedConnection.Client, toolRegistry, runtime.Config{
 		InitialConnection:               preparedConnection,
-		ResolveConnection:               connectionMaterializer(store, active, opts, newClient),
+		ResolveConnection:               connectionMaterializer(store, active, opts, resolver.LoadWorkspace, newClient),
 		SessionNaming:                   namingConfig,
 		Model:                           active.Model,
 		Debug:                           active.Debug,
@@ -289,7 +283,7 @@ func NewRuntimeWiringWithBackground(
 			Client:             reviewerClient,
 			ClientFactory:      newReviewerClient,
 			ConnectionID:       reviewerConnectionID,
-			ResolveConnection:  connectionMaterializer(store, reviewerSettings, reviewerOptions, newClient),
+			ResolveConnection:  connectionMaterializer(store, reviewerSettings, reviewerOptions, resolver.LoadWorkspace, newClient),
 			InheritsConnection: !opts.Sources["reviewer.connection"].Declares("reviewer.connection"),
 			ConnectionClientFactory: func(id config.ConnectionID) (llm.Client, error) {
 				return newReviewerConnectionClient(config.SingleConnection(id))
@@ -316,10 +310,9 @@ func NewRuntimeWiringWithBackground(
 type launchPromptFacingSnapshotReloader struct {
 	store                               *session.Store
 	localTools                          *LocalToolRegistryBinding
-	configRoot                          string
 	mainWorkspaceRoot                   string
 	skipContinuationAgentRoleValidation bool
-	loaders                             config.Loaders
+	loadWorkspace                       config.WorkspaceLoader
 }
 
 type requiredToolsSnapshotReloader struct {
@@ -342,7 +335,7 @@ func (r requiredToolsSnapshotReloader) ReloadPromptFacingSnapshotConfig(ctx cont
 
 func (r launchPromptFacingSnapshotReloader) ReloadPromptFacingSnapshotConfig(context.Context, string) (runtime.PromptFacingSnapshotConfig, error) {
 	workingDirectory := r.localTools.FilesystemContext().Access.WorkingDirectory.LexicalPath
-	app, err := r.loaders.LoadWorkspace(workingDirectory, r.mainWorkspaceRoot, config.LoadOptions{ConfigRoot: r.configRoot})
+	app, err := r.loadWorkspace(workingDirectory, r.mainWorkspaceRoot, config.LoadOptions{})
 	if err != nil {
 		return runtime.PromptFacingSnapshotConfig{}, err
 	}

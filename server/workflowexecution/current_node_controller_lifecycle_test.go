@@ -267,6 +267,12 @@ func TestEnsureSessionExecutionJoinsConcurrentExplicitAdmission(t *testing.T) {
 	if err != nil || len(nodes) != 1 || nodes[0].SessionID == nil {
 		t.Fatalf("committed target Session: %+v, %v", nodes, err)
 	}
+	if err := controller.EnsureTaskQuiescent(reference.TaskID); !errors.Is(err, ErrTaskExecutionNotQuiescent) {
+		t.Fatalf("Task quiescence before scope publication = %v, want busy", err)
+	}
+	if err := controller.Interrupt(context.Background(), InterruptSelector{TaskID: reference.TaskID}); !errors.Is(err, ErrNoInterruptibleExecution) {
+		t.Fatalf("Task Interrupt before scope publication = %v, want no live execution", err)
+	}
 	finished := make(chan error, 1)
 	go func() {
 		_, err := controller.EnsureSessionExecution(context.Background(), *nodes[0].SessionID)
@@ -430,7 +436,7 @@ func TestCurrentNodeControllerAgentCompletionRequiresMatchingActiveProvenance(t 
 				}
 			}
 			if saved, err := task.store.SaveWorkflowGraph(t.Context(), graph); err != nil || !saved.Saved {
-				t.Fatalf("save completion graph: %+v, %v", saved.ValidationErrors, err)
+				t.Fatalf("save completion graph: %+v, %v", saved.ValidationResults[workflow.ValidationContextDraft].Errors, err)
 			}
 			current := task.moveBranches(t, task.branchPlan(t))[0]
 			source := current.Reference

@@ -30,7 +30,6 @@ func (e *Engine) PendingWorkSnapshot() (runtimeinput.PendingWork, error) {
 	if e == nil {
 		return runtimeinput.PendingWork{}, nil
 	}
-	e.ensureOrchestrationCollaborators()
 	return e.projectPendingWork()
 }
 
@@ -68,13 +67,11 @@ func (e *Engine) projectPendingWork() (runtimeinput.PendingWork, error) {
 			steer = append(steer, orderedPendingWorkItem{order: *message.steerAdmission, item: item})
 		}
 	}
-	if lifecycle, ok := e.stepLifecycle.(*defaultExclusiveStepLifecycle); ok {
-		for _, operational := range lifecycle.pendingOperationalWork() {
-			steer = append(steer, orderedPendingWorkItem{
-				order: operational.order,
-				item:  operational.item,
-			})
-		}
+	for _, operational := range e.stepLifecycle.pendingOperationalWork() {
+		steer = append(steer, orderedPendingWorkItem{
+			order: operational.order,
+			item:  operational.item,
+		})
 	}
 	sort.SliceStable(steer, func(i, j int) bool {
 		return steer[i].order < steer[j].order
@@ -113,15 +110,12 @@ func (e *Engine) RemovePendingWork(ctx context.Context, id runtimeids.QueueItemI
 }
 
 func (e *Engine) removePendingWork(id runtimeids.QueueItemID) (runtimeinput.PendingWorkRestoration, error) {
-	e.ensureOrchestrationCollaborators()
 	var restoration runtimeinput.PendingWorkRestoration
-	if lifecycle, ok := e.stepLifecycle.(*defaultExclusiveStepLifecycle); ok {
-		if operational, removed := lifecycle.removePendingOperationalWork(id); removed {
-			restoration = operational.item.Restoration()
-			e.publishPendingWorkChanged()
-			e.runtimeWriteAccepted()
-			return restoration, nil
-		}
+	if operational, removed := e.stepLifecycle.removePendingOperationalWork(id); removed {
+		restoration = operational.item.Restoration()
+		e.publishPendingWorkChanged()
+		e.runtimeWriteAccepted()
+		return restoration, nil
 	}
 
 	message, removed := e.messageFlow.DiscardQueuedUserMessage(id.String())
