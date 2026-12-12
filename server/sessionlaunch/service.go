@@ -3,7 +3,6 @@ package sessionlaunch
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 
 	"core/server/launch"
@@ -362,7 +361,7 @@ func (s *Service) PlanLaunchSession(ctx context.Context, req PlanRequest) (PlanR
 		Intent:                              req.Intent,
 		SkipContinuationAgentRoleValidation: roleOverride.Default,
 		InitialChat:                         initialChat,
-	}, req.Overrides, preparedOverrides)
+	}, preparedOverrides)
 	return s.finalizeLaunchPlan(ctx, plan, warnings, nil, err)
 }
 
@@ -376,7 +375,7 @@ func (s *Service) planExistingSession(ctx context.Context, planner launch.Planne
 		prepared := *req.preparedSelection
 		plan, warnings, err := planner.PlanPersistedSessionWithPreparedOverrides(ctx, launch.SessionRequest{
 			Mode: req.Mode, Intent: req.Intent,
-		}, record, req.Overrides, prepared, launch.RunPromptOverrideOptions{AgentSelectionPersisted: true})
+		}, record, prepared, launch.RunPromptOverrideOptions{AgentSelectionPersisted: true})
 		return s.finalizeLaunchPlan(ctx, plan, warnings, req.selectionWarnings, err)
 	}
 	req = ignoreLockedRunSelection(req, meta)
@@ -398,7 +397,7 @@ func (s *Service) planExistingSession(ctx context.Context, planner launch.Planne
 		Mode:                                req.Mode,
 		Intent:                              req.Intent,
 		SkipContinuationAgentRoleValidation: roleOverride.Default,
-	}, record, req.Overrides, preparedOverrides, launch.RunPromptOverrideOptions{
+	}, record, preparedOverrides, launch.RunPromptOverrideOptions{
 		AgentSelectionPersisted: agentSelectionResolved,
 	})
 	plan.ActivationAgentSelection = activationAgentSelection
@@ -437,17 +436,7 @@ func applyPreparedAgentChatSettings(
 	}
 	var prepared launch.PreparedChatSettings
 	if roleOverride.Present {
-		target := preparedOverrides.Target
-		if target == nil {
-			return session.Meta{}, false, nil, fmt.Errorf("prepared Chat Agent %q target is required", targetAgent)
-		}
-		if preparedOverrides.ProviderCapabilities == nil {
-			return session.Meta{}, false, nil, fmt.Errorf("prepared Chat Agent %q provider capabilities are required", targetAgent)
-		}
-		prepared, err = launch.PrepareChatSettingsForPreparedTarget(
-			*target,
-			llm.SupportsFastModeProvider(*preparedOverrides.ProviderCapabilities),
-		)
+		prepared, err = preparedOverrides.ChatSettings()
 	} else {
 		prepared, err = launch.PrepareChatSettingsForAgent(app, targetAgent)
 	}

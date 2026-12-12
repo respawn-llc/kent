@@ -44,7 +44,11 @@ func planActivation(ctx context.Context, planner launch.Planner, request launch.
 	if err != nil {
 		return launch.SessionPlan{}, err
 	}
-	plan, _, err := planner.PlanPersistedSessionWithPreparedOverrides(ctx, request, record, serverapi.RunPromptOverrides{}, launch.PreparedRunPromptOverrides{OverrideConfig: planner.Config}, launch.RunPromptOverrideOptions{})
+	prepared, _, err := planner.PrepareExistingSelection(ctx, request.Mode, serverapi.RunPromptOverrides{}, *record.Meta)
+	if err != nil {
+		return launch.SessionPlan{}, err
+	}
+	plan, _, err := planner.PlanPersistedSessionWithPreparedOverrides(ctx, request, record, prepared, launch.RunPromptOverrideOptions{})
 	return plan, err
 }
 
@@ -218,7 +222,7 @@ func TestLaunchRetainsFirstExplicitToolListAcrossReopening(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		projected, _, err := planner.PlanPersistedSessionWithPreparedOverrides(t.Context(), request, record, override, prepared, launch.RunPromptOverrideOptions{})
+		projected, _, err := planner.PlanPersistedSessionWithPreparedOverrides(t.Context(), request, record, prepared, launch.RunPromptOverrideOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}

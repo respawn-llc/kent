@@ -32,28 +32,20 @@ func ResolveNanoTargets(settings config.Settings) ([]NanoTarget, error) {
 	targets := make([]NanoTarget, 0, len(members))
 	for _, id := range members {
 		connection := settings.Connections[id]
-		variant, err := ResolveConnectionVariant(connection)
-		if err != nil {
-			return nil, err
-		}
-		caps, err := ResolveConnectionCapabilities(connection)
-		if err != nil {
-			return nil, err
-		}
-		estimator, err := ResolveConnectionTokenEstimator(connection)
+		provider, err := ResolveProviderConnection(connection)
 		if err != nil {
 			return nil, err
 		}
 		window := n.ModelContextWindow
 		if window == nil {
 			if contract, known := LookupModelCapabilityContract(*n.Model); known {
-				window = textutil.Value(contract.ContextMetadata(variant.Variant.ProviderID).ContextWindowTokens)
+				window = textutil.Value(contract.ContextMetadata(provider.Registration.Variant.ProviderID).ContextWindowTokens)
 			}
 		}
 		if window == nil || *window < 2500 {
 			return nil, fmt.Errorf("nano model %q on connection %q requires a known context window or an override of at least 2500 tokens", *n.Model, id)
 		}
-		modelCaps := LockedModelCapabilitiesForModel(*n.Model, caps)
+		modelCaps := LockedModelCapabilitiesForModel(*n.Model, provider.Capabilities)
 		if n.SupportsReasoningEffort != nil {
 			modelCaps.SupportsReasoningEffort = *n.SupportsReasoningEffort
 		}
@@ -82,7 +74,7 @@ func ResolveNanoTargets(settings config.Settings) ([]NanoTarget, error) {
 		if n.ModelVerbosity != nil {
 			active.ModelVerbosity = *n.ModelVerbosity
 		}
-		targets = append(targets, NanoTarget{Settings: active, Capabilities: caps, Estimator: estimator, SupportsVisionInputs: modelCaps.SupportsVisionInputs})
+		targets = append(targets, NanoTarget{Settings: active, Capabilities: provider.Capabilities, Estimator: provider.TokenEstimator, SupportsVisionInputs: modelCaps.SupportsVisionInputs})
 	}
 	return targets, nil
 }

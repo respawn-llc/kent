@@ -94,7 +94,7 @@ func applyTestRunPromptOverrides(ctx context.Context, plan SessionPlan, store *s
 	if err != nil {
 		return SessionPlan{}, nil, err
 	}
-	return (Planner{}).ApplyPreparedRunPromptOverridesWithStore(plan, store, overrides, prepared, options)
+	return (Planner{}).ApplyPreparedRunPromptOverridesWithStore(plan, store, prepared, options)
 }
 
 func planNewTestSession(ctx context.Context, planner Planner, req SessionRequest) (SessionPlan, error) {
@@ -109,7 +109,7 @@ func planNewTestSessionWithOverrides(ctx context.Context, planner Planner, req S
 	if err != nil {
 		return SessionPlan{}, nil, err
 	}
-	return planner.PlanNewSessionWithPreparedOverrides(ctx, req, overrides, prepared)
+	return planner.PlanNewSessionWithPreparedOverrides(ctx, req, prepared)
 }
 
 func planExistingTestSession(ctx context.Context, planner Planner, req SessionRequest) (SessionPlan, error) {
@@ -126,7 +126,7 @@ func planExistingTestSessionWithOverrides(ctx context.Context, planner Planner, 
 	if err != nil {
 		return SessionPlan{}, err
 	}
-	plan, _, err := planner.PlanPersistedSessionWithPreparedOverrides(ctx, req, record, overrides, prepared, RunPromptOverrideOptions{})
+	plan, _, err := planner.PlanPersistedSessionWithPreparedOverrides(ctx, req, record, prepared, RunPromptOverrideOptions{})
 	return plan, err
 }
 
