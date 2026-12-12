@@ -10,20 +10,15 @@ import (
 
 	"core/server/metadata/sqlitegen"
 	"core/server/workflow"
-	"core/shared/invariant"
-	"core/shared/runtimeids"
 )
 
-func planCurrentNodeJoinArrival(
+func (s *Store) planCurrentNodeJoinArrival(
 	ctx context.Context,
-	q *sqlitegen.Queries,
-	policy invariant.Policy,
 	definition workflow.Definition,
+	joinWiring workflow.DerivedWiring,
 	source workflow.CurrentNode,
 	edge workflow.Edge,
 	outputValues map[string]string,
-	catalog workflow.TargetAgentCatalog,
-	resolveRetainedSessionSelection func(context.Context, runtimeids.SessionID) (*workflow.AgentExecutionSelection, error),
 	arrival *sqlitegen.UpdateTaskActiveFanoutBranchArrivalParams,
 	before []sqlitegen.TaskActiveFanoutBranch,
 ) (CurrentNodeCompletionResult, error) {
@@ -44,13 +39,13 @@ func planCurrentNodeJoinArrival(
 		return CurrentNodeCompletionResult{}, err
 	}
 	contextResolution, err := resolveTransitionContext(
-		ctx, q, definition, edge, source.Reference.TaskID, &source, &branchKey,
+		ctx, s.queries, definition, edge, source.Reference.TaskID, &source, &branchKey,
 		sourceNode, joinNode, false,
 	)
 	if err != nil {
 		return CurrentNodeCompletionResult{}, err
 	}
-	arrivalValues, err := joinArrivalValues(definition, edge, outputValues)
+	arrivalValues, err := joinArrivalValues(joinWiring, edge, outputValues)
 	if err != nil {
 		return CurrentNodeCompletionResult{}, err
 	}
@@ -78,14 +73,15 @@ func planCurrentNodeJoinArrival(
 	if !resolved {
 		return CurrentNodeCompletionResult{}, currentFanoutJoinTopologyError(definition, source.Reference.TaskID)
 	}
-	joinValues, err := aggregateCurrentFanoutJoinValues(definition, resolution, arrivals)
+	joinValues, err := aggregateCurrentFanoutJoinValues(definition, joinWiring, resolution, arrivals)
 	if err != nil {
 		return CurrentNodeCompletionResult{}, err
 	}
-	target, err := currentFanoutJoinOutgoingTarget(definition, resolution.Join)
-	if err != nil {
-		return CurrentNodeCompletionResult{}, err
+	outgoing, successors, err := currentNodeCompletionTransition(definition, resolution.Join, "")
+	if err != nil || len(successors) != 1 {
+		return CurrentNodeCompletionResult{}, currentFanoutJoinTopologyError(definition, source.Reference.TaskID)
 	}
+	target := successors[0]
 	joinContinuationSource := workflow.AbsentMaterializedContinuationSource()
 	contextSource := workflow.CanonicalContextSource(target.Edge.ContextSource)
 	requiresActiveSource := target.Node.Kind() == workflow.NodeKindAgent &&
@@ -108,27 +104,14 @@ func planCurrentNodeJoinArrival(
 		return CurrentNodeCompletionResult{}, err
 	}
 	joinSource.ContinuationSource = joinContinuationSource
-	materializedTarget, err := materializeCompletionTargetCurrentNode(
-		ctx,
-		q,
-		policy,
-		definition,
-		target.Edge,
-		resolution.Join,
-		target.Node,
-		catalog,
-		resolveRetainedSessionSelection,
-		joinSource,
-		joinValues,
-		"",
-		nil,
-	)
+	wiring := workflow.DeriveWiringWithCatalog(definition, s.roleResolver)
+	materializedTarget, err := s.materializeCompletionTargetCurrentNode(ctx, definition, wiring, resolution.Join, outgoing, target, joinSource, joinValues, "", nil)
 	if err != nil {
 		return CurrentNodeCompletionResult{}, err
 	}
 	targetCurrentNode := materializedTarget.CurrentNode
 	if materializedTarget.LegacyFallback != nil {
-		checkLegacyContinuationSourceBeforeMutation(policy, *materializedTarget.LegacyFallback)
+		checkLegacyContinuationSourceBeforeMutation(s.invariantPolicy, *materializedTarget.LegacyFallback)
 	}
 	result := CurrentNodeCompletionResult{
 		Mutation: workflow.CurrentNodeMutationResult{
@@ -138,13 +121,6 @@ func planCurrentNodeJoinArrival(
 	}
 	if materializedTarget.LegacyFallback != nil {
 		result.legacyFallbacks = []legacyContinuationSourceFallbackDetail{*materializedTarget.LegacyFallback}
-	}
-	if executableNodeKind(target.Node.Kind()) {
-		intent, err := newCurrentNodeAutomaticIntent(targetCurrentNode.Reference, target.Node)
-		if err != nil {
-			return CurrentNodeCompletionResult{}, err
-		}
-		result.AutomaticIntents = []CurrentNodeAutomaticIntent{intent}
 	}
 	return result, nil
 }
@@ -220,6 +196,7 @@ func currentFanoutBranchKeys(arrivals []currentFanoutJoinArrival) []workflow.Tra
 
 func aggregateCurrentFanoutJoinValues(
 	definition workflow.Definition,
+	derived workflow.DerivedWiring,
 	resolution workflow.FanoutJoinResolution,
 	arrivals []currentFanoutJoinArrival,
 ) (map[string]string, error) {
@@ -231,7 +208,6 @@ func aggregateCurrentFanoutJoinValues(
 	for branchKey, edge := range resolution.BranchJoinEdges {
 		branchByJoinEdge[edge.ID] = branchKey
 	}
-	derived := workflow.DeriveWiring(definition)
 	// Incoming branch parameter contracts are the provider authority. A second
 	// persisted provider map can drift from the executable Workflow wiring.
 	providerByInput := make(map[string]workflow.EdgeID)
@@ -270,33 +246,6 @@ func aggregateCurrentFanoutJoinValues(
 	return values, nil
 }
 
-func currentFanoutJoinOutgoingTarget(definition workflow.Definition, join workflow.Node) (currentNodeCompletionTarget, error) {
-	groups := []workflow.TransitionGroup{}
-	for _, group := range definition.TransitionGroups {
-		if group.SourceNodeID == workflow.NodeIDOf(join) {
-			groups = append(groups, group)
-		}
-	}
-	if len(groups) != 1 {
-		return currentNodeCompletionTarget{}, currentFanoutJoinTopologyError(definition, "")
-	}
-	targets := []currentNodeCompletionTarget{}
-	for _, edge := range definition.Edges {
-		if edge.TransitionGroupID != groups[0].ID {
-			continue
-		}
-		target, err := currentNodeDefinitionNode(definition, edge.TargetNodeID)
-		if err != nil {
-			return currentNodeCompletionTarget{}, currentFanoutJoinTopologyError(definition, "")
-		}
-		targets = append(targets, currentNodeCompletionTarget{Edge: edge, Node: target})
-	}
-	if len(targets) != 1 {
-		return currentNodeCompletionTarget{}, currentFanoutJoinTopologyError(definition, "")
-	}
-	return targets[0], nil
-}
-
 func currentFanoutJoinTopologyError(definition workflow.Definition, taskID workflow.TaskID) error {
 	diagnostic := workflow.ValidationError{
 		Code:       workflow.CodeInvalidFanoutJoinTopology,
@@ -308,9 +257,9 @@ func currentFanoutJoinTopologyError(definition workflow.Definition, taskID workf
 	return WorkflowValidationError{Diagnostics: []workflow.ValidationError{diagnostic}}
 }
 
-func joinArrivalValues(definition workflow.Definition, edge workflow.Edge, outputValues map[string]string) (map[string]string, error) {
+func joinArrivalValues(wiring workflow.DerivedWiring, edge workflow.Edge, outputValues map[string]string) (map[string]string, error) {
 	values := make(map[string]string)
-	for _, field := range workflow.DeriveWiring(definition).RequiredProviderFieldsForJoinEdge(edge.ID) {
+	for _, field := range wiring.RequiredProviderFieldsForJoinEdge(edge.ID) {
 		value, exists := outputValues[field.Name]
 		if !exists {
 			return nil, fmt.Errorf("join arrival output %q is required", field.Name)
