@@ -2,244 +2,14 @@ package runtime
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/tools"
-	"core/shared/config"
-	"core/shared/modelcontract"
 	"core/shared/textutil"
-	"core/shared/toolspec"
 	"core/shared/transcriptmodel"
 )
-
-func TestAssistantMessageAfterCacheWarningOwnsOnlyAssistantRange(t *testing.T) {
-	t.Parallel()
-	var events []Event
-	engine := mustNewTestEngine(
-		t,
-		mustCreateFileTestSession(t),
-		&fakeClient{},
-		tools.NewRegistry(),
-		Config{
-			Model:            "gpt-6-sol",
-			CacheWarningMode: config.CacheWarningModeVerbose,
-			OnEvent:          func(event Event) { events = append(events, event) },
-		},
-	)
-	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
-	defer restoreStep()
-	if err := engine.observeProviderResponse(stepID, llm.Request{Model: "gpt-6-sol", ReasoningEffort: "high"}, modelcontract.ProviderOperationPurposeGeneration, preparedCacheRequestObservation{
-		request: persistedCacheRequestObserved{
-			DigestVersion: requestCacheDigestVersion,
-			CacheKey:      "cache-key",
-			Scope:         transcript.CacheWarningScopeConversation,
-			ChunkCount:    1,
-			TerminalHash:  "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-		},
-		exactWarning: &transcript.CacheWarning{
-			Scope:  transcript.CacheWarningScopeConversation,
-			Reason: transcript.CacheWarningReasonNonPostfix,
-		},
-		previousCachedInputTokens: 10,
-	}, modelcontract.ProviderUsageEvidence{}, llm.Usage{CachedInputTokens: textutil.Value(0)}); err != nil {
-		t.Fatalf("observe cache warning: %v", err)
-	}
-
-	assistant := llm.Message{
-		Role:    llm.RoleAssistant,
-		Content: textutil.Value("commentary"),
-		Phase:   textutil.Value(llm.MessagePhaseCommentary),
-		ToolCalls: []llm.ToolCall{
-			{ID: "call-1", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{}`)},
-			{ID: "call-2", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{}`)},
-		},
-	}
-	if err := engine.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{assistant})); err != nil {
-		t.Fatalf("persist assistant message: %v", err)
-	}
-	assistantEntries := TranscriptEntriesFromEvent(Event{Kind: EventAssistantMessage, Message: assistant})
-	assistantStart := engine.CommittedTranscriptEntryCount() - len(assistantEntries)
-	if err := engine.steer(stepID, steerCommittedAssistantMessageIntent(assistant, &committedAssistantCoordinate{start: assistantStart})); err != nil {
-		t.Fatalf("publish assistant message: %v", err)
-	}
-
-	committed := make([]Event, 0, 2)
-	for _, event := range events {
-		if event.CommittedTranscriptChanged && len(TranscriptEntriesFromEvent(event)) > 0 {
-			committed = append(committed, event)
-		}
-	}
-	if len(committed) != 2 || committed[0].Kind != EventCacheWarning || committed[1].Kind != EventAssistantMessage {
-		t.Fatalf("committed event sequence = %+v", committed)
-	}
-	cacheWarning, assistantEvent := committed[0], committed[1]
-	cacheEntries := TranscriptEntriesFromEvent(cacheWarning)
-	if !cacheWarning.CommittedEntryStartSet ||
-		len(cacheEntries) != 1 ||
-		assistantEvent.CommittedEntryStart != cacheWarning.CommittedEntryStart+len(cacheEntries) ||
-		assistantEvent.CommittedEntryStart+len(assistantEntries) != assistantEvent.CommittedEntryCount {
-		t.Fatalf(
-			"cache/assistant committed ranges = cache:%+v assistant:%+v",
-			cacheWarning,
-			assistantEvent,
-		)
-	}
-}
-
-func TestFinalAnswerToolMaterializationPublishesToolCallBeforeLocalEntry(t *testing.T) {
-	t.Parallel()
-	var events []Event
-	engine := mustNewTestEngine(
-		t,
-		mustCreateFileTestSession(t),
-		&fakeClient{},
-		newTestToolRegistry(t, tools.HandlerRegistration{
-			ID:      toolspec.ToolExecCommand,
-			Handler: fakeTool{name: toolspec.ToolExecCommand},
-		}),
-		Config{
-			Model:   "gpt-6-sol",
-			OnEvent: func(event Event) { events = append(events, event) },
-		},
-	)
-	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
-	defer restoreStep()
-	executor := defaultStepExecutor{
-		engine: engine,
-	}
-	call := llm.ToolCall{
-		ID:    "call-1",
-		Name:  string(toolspec.ToolExecCommand),
-		Input: json.RawMessage(`{}`),
-	}
-	if _, _, err := executor.materializeFinalAnswerToolCalls(
-		context.Background(),
-		stepID,
-		acceptedResponseCalls{
-			local: []llm.ToolCall{call},
-			order: []acceptedResponseCallRef{{
-				source: acceptedResponseCallLocal,
-				index:  0,
-			}},
-		},
-		stepLoopOptions{},
-	); err != nil {
-		t.Fatalf("materialize final-answer tool call: %v", err)
-	}
-	if err := engine.steer(stepID, steerLocalEntryIntent(storedLocalEntry{
-		Role: string(transcript.EntryRoleReasoning),
-		Text: "reasoning",
-	}),
-	); err != nil {
-		t.Fatalf("append local entry: %v", err)
-	}
-
-	committed := durableTranscriptProjectionEvents(events)
-	if len(committed) < 3 ||
-		committed[0].Kind != EventAssistantMessage ||
-		committed[len(committed)-1].Kind != EventLocalEntryAdded {
-		t.Fatalf("committed materialization sequence = %+v", committed)
-	}
-	toolRows := TranscriptEntriesFromEvent(committed[0])
-	if len(toolRows) != 1 ||
-		toolRows[0].Role != "tool_call" ||
-		toolRows[0].ToolCallID != call.ID {
-		t.Fatalf("materialized tool-call rows = %+v", toolRows)
-	}
-	assertDurableTranscriptProjectionRangesContiguous(t, committed)
-}
-
-func TestStepLoopPublishesCommentaryToolEnvelopeBeforeReasoningAndToolResults(t *testing.T) {
-	t.Parallel()
-	toolCalls := []llm.ToolCall{
-		{ID: "call-1", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{}`)},
-		{ID: "call-2", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{}`)},
-		{ID: "call-3", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{}`)},
-	}
-	client := &fakeClient{responses: []llm.Response{
-		{
-			Assistant: llm.Message{
-				Role:    llm.RoleAssistant,
-				Content: textutil.Value("commentary"),
-				Phase:   textutil.Value(llm.MessagePhaseCommentary),
-			},
-			ToolCalls: toolCalls,
-			Reasoning: []llm.ReasoningEntry{{
-				Role: textutil.Value(string(transcript.EntryRoleReasoning)),
-				Text: "reasoning",
-			}},
-			Usage: llm.Usage{WindowTokens: 200_000},
-		},
-		{
-			Assistant: llm.Message{
-				Role:    llm.RoleAssistant,
-				Content: textutil.Value("final"),
-				Phase:   textutil.Value(llm.MessagePhaseFinal),
-			},
-			Usage: llm.Usage{WindowTokens: 200_000},
-		},
-	}}
-	var events []Event
-	engine := mustNewTestEngine(
-		t,
-		mustCreateFileTestSession(t),
-		client,
-		newTestToolRegistry(t, tools.HandlerRegistration{
-			ID:      toolspec.ToolExecCommand,
-			Handler: fakeTool{name: toolspec.ToolExecCommand},
-		}),
-		Config{
-			Model:   "gpt-6-sol",
-			OnEvent: func(event Event) { events = append(events, event) },
-		},
-	)
-	activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
-	defer restoreStep()
-	if _, err := engine.runStepLoopWithOptions(context.Background(), activeStepID, "off", nil, false); err != nil {
-		t.Fatalf("run step loop: %v", err)
-	}
-
-	committed := durableTranscriptProjectionEvents(events)
-	if len(committed) < len(toolCalls)+3 || committed[0].Kind != EventAssistantMessage {
-		t.Fatalf("committed step-loop events = %+v", committed)
-	}
-	envelope := TranscriptEntriesFromEvent(committed[0])
-	if len(envelope) != len(toolCalls)+1 || envelope[0].Role != "assistant" {
-		t.Fatalf("commentary tool envelope = %+v", envelope)
-	}
-	for index, call := range toolCalls {
-		entry := envelope[index+1]
-		if entry.Role != "tool_call" || entry.ToolCallID != call.ID {
-			t.Fatalf("commentary tool envelope entry[%d] = %+v", index+1, entry)
-		}
-	}
-
-	reasoningIndex, firstToolResultIndex := -1, -1
-	for index, event := range committed {
-		switch event.Kind {
-		case EventLocalEntryAdded:
-			if event.LocalEntry != nil && event.LocalEntry.Role == string(transcript.EntryRoleReasoning) {
-				reasoningIndex = index
-			}
-		case EventToolCallCompleted:
-			if firstToolResultIndex < 0 {
-				firstToolResultIndex = index
-			}
-		}
-	}
-	if reasoningIndex != 1 || firstToolResultIndex <= reasoningIndex {
-		t.Fatalf(
-			"commentary/tool/reasoning ordering = reasoning_index:%d first_tool_result_index:%d events:%+v",
-			reasoningIndex,
-			firstToolResultIndex,
-			committed,
-		)
-	}
-	assertDurableTranscriptProjectionRangesContiguous(t, committed)
-}
 
 func TestStepLoopPersistsReasoningAsDetailLocalEntry(t *testing.T) {
 	t.Parallel()
@@ -286,7 +56,6 @@ func TestStepLoopPersistsReasoningAsDetailLocalEntry(t *testing.T) {
 	}
 	localEvent := localEvents[0]
 	if !localEvent.CommittedTranscriptChanged ||
-		!localEvent.CommittedEntryStartSet ||
 		localEvent.LocalEntry == nil ||
 		localEvent.LocalEntry.Visibility != transcript.EntryVisibilityDetail {
 		t.Fatalf("reasoning local-entry event = %+v", localEvent)
@@ -439,7 +208,7 @@ func TestTranscriptHydrationRetainsAdjacentRowsAroundProviderEmptyAssistant(t *t
 	}
 }
 
-func TestReopenedCompactionPublishesVisibleTranscriptCoordinates(t *testing.T) {
+func TestReopenedCompactionAdvancesTranscriptOnLocalAppend(t *testing.T) {
 	t.Parallel()
 	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
@@ -493,11 +262,9 @@ func TestReopenedCompactionPublishesVisibleTranscriptCoordinates(t *testing.T) {
 		t.Fatalf("post-reopen events = %+v", events)
 	}
 	event := events[0]
-	if event.Kind != EventLocalEntryAdded ||
-		!event.CommittedEntryStartSet ||
-		event.CommittedEntryStart != 3 ||
-		event.CommittedEntryCount != 4 {
-		t.Fatalf("post-reopen committed range = %+v", event)
+	if event.Kind != EventLocalEntryAdded || !event.CommittedTranscriptChanged ||
+		event.CommittedProvenance == nil || reopened.CommittedTranscriptEntryCount() != 4 {
+		t.Fatalf("post-reopen append = %+v", event)
 	}
 }
 
@@ -539,7 +306,7 @@ func TestHistoryReplacementPublishesPreservedUserMessageBeforeFollowingLocalEntr
 		t.Fatalf("append following local entry: %v", err)
 	}
 
-	committed := durableTranscriptProjectionEvents(events)
+	committed := committedTranscriptEventsWithEntries(events)
 	if len(committed) != 3 {
 		t.Fatalf("manual-compaction committed events = %+v", committed)
 	}
@@ -558,40 +325,6 @@ func TestHistoryReplacementPublishesPreservedUserMessageBeforeFollowingLocalEntr
 			facts[0].Notice == nil ||
 			facts[0].Notice.MessageType != wantType {
 			t.Fatalf("manual-compaction projected row[%d] = %+v", index, facts)
-		}
-	}
-	assertDurableTranscriptProjectionRangesContiguous(t, committed)
-}
-
-func durableTranscriptProjectionEvents(events []Event) []Event {
-	committed := make([]Event, 0, len(events))
-	for _, event := range events {
-		switch event.Kind {
-		case EventAssistantMessage, EventToolCallCompleted, EventLocalEntryAdded:
-		default:
-			continue
-		}
-		if event.CommittedTranscriptChanged && len(TranscriptEntriesFromEvent(event)) > 0 {
-			committed = append(committed, event)
-		}
-	}
-	return committed
-}
-
-func assertDurableTranscriptProjectionRangesContiguous(t *testing.T, events []Event) {
-	t.Helper()
-	for index, event := range events {
-		if !event.CommittedEntryStartSet ||
-			event.CommittedEntryCount < event.CommittedEntryStart {
-			t.Fatalf("durable transcript event[%d] has invalid range: %+v", index, event)
-		}
-		if index > 0 && event.CommittedEntryStart != events[index-1].CommittedEntryCount {
-			t.Fatalf(
-				"durable transcript range discontinuity at %d: previous=%+v current=%+v",
-				index,
-				events[index-1],
-				event,
-			)
 		}
 	}
 }

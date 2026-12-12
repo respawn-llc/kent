@@ -174,19 +174,28 @@ func transcriptToolStartsFromRuntime(starts []runtime.TranscriptLiveToolStart) (
 	return out, nil
 }
 
-func TranscriptMessagesFromRuntimeEventChecked(evt runtime.Event, identities map[runtimeids.SessionID]runtimeids.SessionIdentity) ([]*transcriptpb.Event, error) {
-	if evt.Kind == runtime.EventQuestionCandidateFinished {
-		return nil, nil
-	}
-	messages, err := transcriptMessagesFromRuntimeEvent(evt, identities)
+type TranscriptEvent struct {
+	transcriptRows
+	event runtime.Event
+}
+
+func PrepareTranscriptEvent(evt runtime.Event) TranscriptEvent {
+	return TranscriptEvent{runtime.TranscriptCommittedRowFactsFromEvent(evt), evt}
+}
+
+func (e TranscriptEvent) Messages(identities map[runtimeids.SessionID]runtimeids.SessionIdentity) ([]*transcriptpb.Event, error) {
+	messages, err := e.messages(identities)
 	if err != nil {
-		return nil, fmt.Errorf("runtime transcript event %q: %w", evt.Kind, err)
+		return nil, fmt.Errorf("runtime transcript event %q: %w", e.event.Kind, err)
 	}
 	return messages, nil
 }
 
-func transcriptMessagesFromRuntimeEvent(evt runtime.Event, identities map[runtimeids.SessionID]runtimeids.SessionIdentity) ([]*transcriptpb.Event, error) {
+func (e TranscriptEvent) messages(identities map[runtimeids.SessionID]runtimeids.SessionIdentity) ([]*transcriptpb.Event, error) {
+	evt := e.event
 	switch evt.Kind {
+	case runtime.EventQuestionCandidateFinished:
+		return nil, nil
 	case runtime.EventAssistantSourceComplete:
 		if evt.AssistantSource == nil {
 			return nil, fmt.Errorf("assistant source completion omitted source")
@@ -304,25 +313,26 @@ func transcriptMessagesFromRuntimeEvent(evt runtime.Event, identities map[runtim
 		runtime.EventContextFactsPersistFailed,
 		runtime.EventInFlightClearFailed:
 		return transcriptOperationalDiagnosticMessages(evt)
-	case runtime.EventUserMessageFlushed:
-		messages, err := transcriptFeedStateMessages(evt)
-		if err != nil {
-			return nil, err
-		}
+	}
+	messages, err := transcriptFeedStateMessages(evt)
+	if err != nil {
+		return nil, err
+	}
+	if evt.Kind == runtime.EventUserMessageFlushed {
 		flushed, err := transcriptUserMessageFlushedMessages(evt)
 		if err != nil {
 			return nil, err
 		}
-		rows, err := transcriptCommittedRowMessages(evt, identities)
-		return append(append(messages, flushed...), rows...), err
-	default:
-		messages, err := transcriptFeedStateMessages(evt)
-		if err != nil {
-			return nil, err
-		}
-		rows, err := transcriptCommittedRowMessages(evt, identities)
-		return append(messages, rows...), err
+		messages = append(messages, flushed...)
 	}
+	rows, err := e.project(identities)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		messages = append(messages, &transcriptpb.Event{Payload: &transcriptpb.Event_CommittedRow{CommittedRow: row}})
+	}
+	return messages, nil
 }
 
 func transcriptLiveRunFinishedMessages(evt runtime.Event) ([]*transcriptpb.Event, error) {
@@ -553,26 +563,7 @@ func TranscriptSessionIdentityFromRuntime(
 	}, nil
 }
 
-func transcriptCommittedRowMessages(evt runtime.Event, identities map[runtimeids.SessionID]runtimeids.SessionIdentity) ([]*transcriptpb.Event, error) {
-	rowFacts := runtime.TranscriptCommittedRowFactsFromEvent(evt)
-	if len(rowFacts) == 0 {
-		return nil, nil
-	}
-	out := make([]*transcriptpb.Event, 0, len(rowFacts))
-	for _, fact := range rowFacts {
-		row, err := transcriptRowFromFact(fact, identities)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, &transcriptpb.Event{Payload: &transcriptpb.Event_CommittedRow{CommittedRow: row}})
-	}
-	return out, nil
-}
-
-func transcriptRowsFromFactsChecked(facts []runtime.TranscriptCommittedRowFact, identities map[runtimeids.SessionID]runtimeids.SessionIdentity) ([]*transcriptpb.CommittedRow, error) {
-	if len(facts) == 0 {
-		return []*transcriptpb.CommittedRow{}, nil
-	}
+func (facts transcriptRows) project(identities map[runtimeids.SessionID]runtimeids.SessionIdentity) ([]*transcriptpb.CommittedRow, error) {
 	rows := make([]*transcriptpb.CommittedRow, 0, len(facts))
 	for _, fact := range facts {
 		row, err := transcriptRowFromFact(fact, identities)

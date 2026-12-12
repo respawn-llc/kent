@@ -520,10 +520,6 @@ func (e *Engine) applyResultGroupProjection(
 		unit                 resultGroupPreparedUnit
 		completionProvenance TranscriptCommittedRowProvenance
 		feedbackProvenance   *TranscriptCommittedRowProvenance
-		completionStart      int
-		completionCount      int
-		feedbackStart        int
-		feedbackCount        int
 	}
 	projected := make([]projectedResultGroupUnit, 0, len(plan.units))
 	for _, unit := range plan.units {
@@ -534,7 +530,6 @@ func (e *Engine) applyResultGroupProjection(
 		}
 	}
 	for _, unit := range plan.units {
-		unitStart := e.CommittedTranscriptEntryCount()
 		applied, err := e.applyPreparedFinalizedToolCompletion(textutil.OptionalExactString(stepID), unit.completion, records[unit.completionStart:unit.outputRecordIndex])
 		if err != nil {
 			return err
@@ -554,10 +549,6 @@ func (e *Engine) applyResultGroupProjection(
 			unit:                 unit,
 			completionProvenance: applied.completionProvenance,
 			feedbackProvenance:   applied.feedbackProvenance,
-			completionStart:      unitStart,
-			completionCount:      applied.completionCount,
-			feedbackStart:        applied.completionCount,
-			feedbackCount:        applied.feedbackCount,
 		})
 	}
 	for _, projection := range projected {
@@ -567,9 +558,6 @@ func (e *Engine) applyResultGroupProjection(
 			StepID:                     exactStepIDPointer(stepID),
 			ToolResult:                 &result,
 			CommittedTranscriptChanged: true,
-			CommittedEntryStart:        projection.completionStart,
-			CommittedEntryStartSet:     true,
-			CommittedEntryCount:        projection.completionCount,
 			CommittedProvenance:        &projection.completionProvenance,
 		}); err != nil {
 			return err
@@ -581,9 +569,6 @@ func (e *Engine) applyResultGroupProjection(
 				StepID:                     exactStepIDPointer(stepID),
 				LocalEntry:                 entry,
 				CommittedTranscriptChanged: true,
-				CommittedEntryStart:        projection.feedbackStart,
-				CommittedEntryStartSet:     true,
-				CommittedEntryCount:        projection.feedbackCount,
 				CommittedProvenance:        projection.feedbackProvenance,
 			}); err != nil {
 				return err

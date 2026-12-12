@@ -35,8 +35,6 @@ type preparedFinalizedToolCompletion struct {
 type appliedFinalizedToolCompletion struct {
 	completionProvenance TranscriptCommittedRowProvenance
 	feedbackProvenance   *TranscriptCommittedRowProvenance
-	completionCount      int
-	feedbackCount        int
 }
 
 func (e *Engine) prepareFinalizedToolCompletion(
@@ -101,8 +99,6 @@ func (e *Engine) applyPreparedFinalizedToolCompletion(
 	)
 	applied := appliedFinalizedToolCompletion{
 		completionProvenance: completionProvenance,
-		completionCount:      e.CommittedTranscriptEntryCount(),
-		feedbackCount:        e.CommittedTranscriptEntryCount(),
 	}
 	if prepared.feedback == nil {
 		return applied, nil
@@ -115,7 +111,6 @@ func (e *Engine) applyPreparedFinalizedToolCompletion(
 		*localEntryChatEntryForStep(*prepared.feedback, stepID),
 	)
 	applied.feedbackProvenance = &feedbackProvenance
-	applied.feedbackCount = e.CommittedTranscriptEntryCount()
 	return applied, nil
 }
 
@@ -870,10 +865,6 @@ func (e *Engine) emitCommittedAssistantMessageEventRaw(stepID string, committed 
 		AssistantStreamCorrelations: correlations,
 		CommittedTranscriptChanged:  true,
 	}
-	if committed.coordinate != nil {
-		event.CommittedEntryStart = committed.coordinate.start
-		event.CommittedEntryStartSet = true
-	}
 	return e.emitRaw(event)
 }
 
@@ -882,9 +873,6 @@ func (e *Engine) resolveCompletedResponseStreamRaw(stepID string, instruction co
 	case completedResponseResolutionInstructionFinalize:
 		if instruction.committedAssistant == nil {
 			return completedResponseResolutionOutcome{}, errors.New("completed response finalize instruction requires a committed assistant row")
-		}
-		if instruction.committedAssistant.coordinate == nil {
-			return completedResponseResolutionOutcome{}, errors.New("completed response finalize instruction requires committed assistant coordinates")
 		}
 		if instruction.abortReason != nil {
 			return completedResponseResolutionOutcome{}, errors.New("completed response finalize instruction cannot include an abort reason")
@@ -907,11 +895,7 @@ func (e *Engine) resolveCompletedResponseStreamRaw(stepID string, instruction co
 		for _, stream := range cleared {
 			correlations = append(correlations, AssistantStreamCorrelation{OutputIndex: textutil.Pointer(stream.Metadata.OutputIndex), StreamID: stream.StreamID, SourceState: stream.SourceState})
 		}
-		if err := e.emitCommittedAssistantMessageEventRaw(stepID, steeringCommittedAssistantMessage{
-			message:    committed.message,
-			coordinate: cloneCommittedAssistantCoordinate(committed.coordinate),
-			provenance: cloneTranscriptCommittedRowProvenance(committed.provenance),
-		}, correlations); err != nil {
+		if err := e.emitCommittedAssistantMessageEventRaw(stepID, *committed, correlations); err != nil {
 			return completedResponseResolutionOutcome{}, err
 		}
 		if len(cleared) == 0 {

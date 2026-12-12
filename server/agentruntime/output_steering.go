@@ -69,14 +69,12 @@ type steeringMessage struct {
 }
 
 type steeringAssistantCommit struct {
-	message           llm.Message
-	executableCallIDs map[runtimeids.ToolCallID]struct{}
-	result            *steeringAssistantCommitResult
+	message llm.Message
+	result  *steeringAssistantCommitResult
 }
 
 type steeringAssistantCommitResult struct {
 	provenance *TranscriptCommittedRowProvenance
-	coordinate *committedAssistantCoordinate
 	resolution completedResponseResolutionOutcome
 }
 
@@ -101,12 +99,7 @@ type steeringReviewerError struct {
 
 type steeringCommittedAssistantMessage struct {
 	message    llm.Message
-	coordinate *committedAssistantCoordinate
 	provenance *TranscriptCommittedRowProvenance
-}
-
-type committedAssistantCoordinate struct {
-	start int
 }
 
 type completedResponseResolutionInstructionKind uint8
@@ -237,16 +230,14 @@ func steerMessagesWithPersistenceIntent(priority steeringPriority, eventPolicy s
 
 func steerAssistantCommitIntent(
 	msg llm.Message,
-	executableCallIDs map[runtimeids.ToolCallID]struct{},
 	result *steeringAssistantCommitResult,
 ) steeringIntent {
 	return steeringIntent{
 		priority: steeringPriorityNormal,
 		items: []steeringItem{{
 			assistantCommit: &steeringAssistantCommit{
-				message:           msg,
-				executableCallIDs: executableCallIDs,
-				result:            result,
+				message: msg,
+				result:  result,
 			},
 		}},
 	}
@@ -401,41 +392,24 @@ func steerLiveToolAbortIntent(reason string) steeringIntent {
 	}
 }
 
-func steerCommittedAssistantMessageIntent(msg llm.Message, coordinate *committedAssistantCoordinate, provenances ...*TranscriptCommittedRowProvenance) steeringIntent {
+func steerCommittedAssistantMessageIntent(msg llm.Message, provenance *TranscriptCommittedRowProvenance) steeringIntent {
 	return steeringIntent{
 		priority: steeringPriorityRuntimeEvent,
 		items: []steeringItem{{committedAssistant: &steeringCommittedAssistantMessage{
 			message:    msg,
-			coordinate: cloneCommittedAssistantCoordinate(coordinate),
-			provenance: firstTranscriptCommittedRowProvenance(provenances),
+			provenance: cloneTranscriptCommittedRowProvenance(provenance),
 		}}},
 	}
 }
 
-func completedResponseFinalizeInstruction(msg llm.Message, coordinate *committedAssistantCoordinate, provenances ...*TranscriptCommittedRowProvenance) completedResponseResolutionInstruction {
+func completedResponseFinalizeInstruction(msg llm.Message, provenance *TranscriptCommittedRowProvenance) completedResponseResolutionInstruction {
 	return completedResponseResolutionInstruction{
 		kind: completedResponseResolutionInstructionFinalize,
 		committedAssistant: &steeringCommittedAssistantMessage{
 			message:    msg,
-			coordinate: cloneCommittedAssistantCoordinate(coordinate),
-			provenance: firstTranscriptCommittedRowProvenance(provenances),
+			provenance: cloneTranscriptCommittedRowProvenance(provenance),
 		},
 	}
-}
-
-func firstTranscriptCommittedRowProvenance(values []*TranscriptCommittedRowProvenance) *TranscriptCommittedRowProvenance {
-	if len(values) == 0 {
-		return nil
-	}
-	return cloneTranscriptCommittedRowProvenance(values[0])
-}
-
-func cloneCommittedAssistantCoordinate(coordinate *committedAssistantCoordinate) *committedAssistantCoordinate {
-	if coordinate == nil {
-		return nil
-	}
-	copyCoordinate := *coordinate
-	return &copyCoordinate
 }
 
 func completedResponseAbortInstruction() completedResponseResolutionInstruction {
@@ -853,7 +827,9 @@ func (e *Engine) applySteeringItem(provenance steeringProvenance, item steeringI
 		if commit.result == nil {
 			return errors.New("assistant commit steering item requires a result destination")
 		}
-		if committedAssistantMessageFinalizesStreaming(commit.message) {
+		visible := VisibleChatEntriesFromMessage(commit.message)
+		finalizes := committedAssistantMessageFinalizesStreaming(commit.message, visible)
+		if finalizes {
 			streams, _ := e.transcriptRuntimeState().StreamingSnapshot()
 			finalText := ""
 			if commit.message.Content != nil {
@@ -872,19 +848,13 @@ func (e *Engine) applySteeringItem(provenance steeringProvenance, item steeringI
 		if err != nil || !receipt.Committed {
 			return err
 		}
-		if len(VisibleChatEntriesFromMessage(commit.message)) == 0 {
+		if len(visible) == 0 {
 			outcome, resolveErr := e.resolveCompletedResponseStreamRaw(stepID, completedResponseAbortInstruction())
 			commit.result.resolution = outcome
 			return resolveErr
 		}
-		coordinate, toolCallStarts := committedStartsForPersistedAssistantMessage(e, commit.message, commit.executableCallIDs)
-		commit.result.coordinate = coordinate
-		e.rememberPendingToolCallStarts(toolCallStarts)
-		if committedAssistantMessageFinalizesStreaming(commit.message) {
-			if coordinate == nil {
-				return errors.New("persisted assistant text row has no committed transcript coordinate")
-			}
-			instruction := completedResponseFinalizeInstruction(commit.message, coordinate, commit.result.provenance)
+		if finalizes {
+			instruction := completedResponseFinalizeInstruction(commit.message, commit.result.provenance)
 			outcome, resolveErr := e.resolveCompletedResponseStreamRaw(stepID, instruction)
 			commit.result.resolution = outcome
 			return resolveErr
@@ -894,7 +864,6 @@ func (e *Engine) applySteeringItem(provenance steeringProvenance, item steeringI
 		}
 		if err := e.emitCommittedAssistantMessageEventRaw(stepID, steeringCommittedAssistantMessage{
 			message:    commit.message,
-			coordinate: cloneCommittedAssistantCoordinate(coordinate),
 			provenance: cloneTranscriptCommittedRowProvenance(commit.result.provenance),
 		}, nil); err != nil {
 			return err
@@ -1282,7 +1251,6 @@ func (e *Engine) replaceHistoryRaw(stepID string, replacement steeringHistoryRep
 	}
 	emitErr := e.emitProjectedHistoryReplacementEntriesRaw(
 		stepID,
-		projectedStart,
 		entries,
 	)
 	finishErr := e.finishCompactionCommit(stepID)
@@ -1295,7 +1263,6 @@ func (e *Engine) replaceHistoryRaw(stepID string, replacement steeringHistoryRep
 
 func (e *Engine) emitProjectedHistoryReplacementEntriesRaw(
 	stepID string,
-	start int,
 	entries []ChatEntry,
 ) error {
 	if e == nil || len(entries) == 0 {
@@ -1304,9 +1271,6 @@ func (e *Engine) emitProjectedHistoryReplacementEntriesRaw(
 	// Live subscribers must observe the same committed transcript progression that
 	// restart hydration reconstructs from history_replaced. Emit projected
 	// compaction rows before any later local entry.
-	if start < 0 {
-		start = 0
-	}
 	for idx, entry := range entries {
 		copyEntry := clonePersistedChatEntry(entry)
 		provenance := cloneTranscriptCommittedRowProvenance(entry.CommittedProvenance)
@@ -1324,9 +1288,6 @@ func (e *Engine) emitProjectedHistoryReplacementEntriesRaw(
 			LocalEntry:                 &copyEntry,
 			LocalEntryProjected:        true,
 			CommittedTranscriptChanged: true,
-			CommittedEntryStart:        start + idx,
-			CommittedEntryStartSet:     true,
-			CommittedEntryCount:        start + idx + 1,
 			CommittedProvenance:        provenance,
 		}); err != nil {
 			return err

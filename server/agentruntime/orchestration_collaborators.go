@@ -68,11 +68,9 @@ func steerUserInjections(queueItemIDs ...map[string]struct{}) userInjectionSelec
 }
 
 type stepLoopResult struct {
-	FinalAnswer                *llm.Message
-	SilentFinal                bool
-	ExecutedToolCall           bool
-	AssistantCommittedStart    int
-	AssistantCommittedStartSet bool
+	FinalAnswer      *llm.Message
+	SilentFinal      bool
+	ExecutedToolCall bool
 }
 
 type preparedReviewerRequest struct {

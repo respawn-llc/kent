@@ -89,16 +89,8 @@ func TestGoalSetEmitsCommittedGoalFeedbackEvent(t *testing.T) {
 	if evt.Kind != EventConversationUpdated || !evt.CommittedTranscriptChanged {
 		t.Fatalf("event = %+v, want committed conversation update", evt)
 	}
-	entries := TranscriptEntriesFromEvent(evt)
-	if len(entries) != 1 {
-		t.Fatalf("event transcript entries len = %d, want 1", len(entries))
-	}
-	entry := entries[0]
-	if entry.Role != string(transcript.EntryRoleGoalFeedback) {
-		t.Fatalf("event transcript entry = %+v, want goal feedback", entry)
-	}
-	if !evt.CommittedEntryStartSet || evt.CommittedEntryCount != 1 {
-		t.Fatalf("event committed range start=%d set=%t count=%d, want a committed goal row", evt.CommittedEntryStart, evt.CommittedEntryStartSet, evt.CommittedEntryCount)
+	if facts := TranscriptCommittedRowFactsFromEvent(evt); len(facts) != 1 || facts[0].Notice == nil || facts[0].Notice.MessageType != llm.MessageTypeGoal {
+		t.Fatalf("expected one committed goal notice, got %+v", facts)
 	}
 	statusEvt := events[1]
 	if statusEvt.Kind != EventGoalStatusUpdated || statusEvt.GoalStatus == nil {
@@ -496,8 +488,8 @@ func goalFeedbackEvents(events []Event) []Event {
 			feedback = append(feedback, event)
 			continue
 		}
-		for _, entry := range TranscriptEntriesFromEvent(event) {
-			if entry.Role == string(transcript.EntryRoleGoalFeedback) {
+		for _, entry := range TranscriptCommittedRowFactsFromEvent(event) {
+			if entry.Notice != nil && entry.Notice.MessageType == llm.MessageTypeGoal {
 				feedback = append(feedback, event)
 				break
 			}

@@ -45,7 +45,7 @@ func TestTranscriptFinishProjectsNamedDispatchMissingCredentials(t *testing.T) {
 			Failure:    &llmerrors.AuthError{ConnectionID: &connection, Err: fmt.Errorf("private dispatch detail: %w", auth.ErrAuthNotConfigured)},
 		},
 	}
-	events, err := TranscriptMessagesFromRuntimeEventChecked(event, nil)
+	events, err := PrepareTranscriptEvent(event).Messages(nil)
 	if err != nil || len(events) != 1 {
 		t.Fatalf("finish projection = %v, %v", events, err)
 	}
@@ -56,7 +56,7 @@ func TestTranscriptFinishProjectsNamedDispatchMissingCredentials(t *testing.T) {
 		t.Fatalf("named dispatch auth failure = %v", events[0].GetStepState().GetFailure())
 	}
 	event.RunState.Failure = &llmerrors.AuthError{Err: auth.ErrAuthNotConfigured}
-	events, err = TranscriptMessagesFromRuntimeEventChecked(event, nil)
+	events, err = PrepareTranscriptEvent(event).Messages(nil)
 	if err != nil || len(events) != 1 {
 		t.Fatalf("unnamed finish projection = %v, %v", events, err)
 	}
@@ -64,14 +64,14 @@ func TestTranscriptFinishProjectsNamedDispatchMissingCredentials(t *testing.T) {
 		t.Fatalf("unnamed dispatch auth failure = %v", events[0].GetStepState().GetFailure())
 	}
 	event.RunState.Failure = auth.ErrAuthNotConfigured
-	events, err = TranscriptMessagesFromRuntimeEventChecked(event, nil)
+	events, err = PrepareTranscriptEvent(event).Messages(nil)
 	if err != nil || len(events) != 1 || events[0].GetStepState().GetFailure().GetSignIn() == nil {
 		t.Fatalf("bare missing credentials = %v, %v", events, err)
 	}
 	event.RunState.Failure = &llmerrors.ProviderAPIError{
 		Code: llmerrors.UnifiedErrorCodeProtocolVersion, Message: "private provider payload",
 	}
-	events, err = TranscriptMessagesFromRuntimeEventChecked(event, nil)
+	events, err = PrepareTranscriptEvent(event).Messages(nil)
 	if err != nil || len(events) != 1 {
 		t.Fatalf("provider version finish = %v, %v", events, err)
 	}
@@ -84,7 +84,7 @@ func TestTranscriptFinishProjectsNamedDispatchMissingCredentials(t *testing.T) {
 			Members: []llmerrors.UnavailableConnection{{ID: connection}},
 			Causes:  causes,
 		}
-		events, err = TranscriptMessagesFromRuntimeEventChecked(event, nil)
+		events, err = PrepareTranscriptEvent(event).Messages(nil)
 		if err != nil || len(events) != 1 {
 			t.Fatalf("aggregate finish = %v, %v", events, err)
 		}
@@ -104,7 +104,7 @@ func TestTranscriptAgentTurnClassificationIsFinishOnly(t *testing.T) {
 		{runtime.RunLifecycleRunning, runtime.RunStatusRunning, false},
 		{runtime.RunLifecycleFinished, runtime.RunStatusCompleted, true},
 	} {
-		events, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+		events, err := PrepareTranscriptEvent(runtime.Event{
 			Kind:   runtime.EventRunStateChanged,
 			StepID: proto.String(uuid.NewString()),
 			RunState: &runtime.RunState{
@@ -112,7 +112,7 @@ func TestTranscriptAgentTurnClassificationIsFinishOnly(t *testing.T) {
 				ActiveKind: runtime.ActiveKindUserTurn,
 				Status:     tc.status,
 			},
-		}, nil)
+		}).Messages(nil)
 		if err != nil || len(events) != 1 {
 			t.Fatalf("%s projection = %v, %v", tc.phase, events, err)
 		}
@@ -329,10 +329,10 @@ func TestTranscriptPendingWorkTechnicalRestorationProjection(t *testing.T) {
 		Kind:           runtimeinput.PendingWorkItemKindWorktreeTransition,
 		CanonicalInput: "/wt leave",
 	}
-	messages, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+	messages, err := PrepareTranscriptEvent(runtime.Event{
 		Kind:                   runtime.EventPendingWorkRestored,
 		PendingWorkRestoration: &restoration,
-	}, nil)
+	}).Messages(nil)
 
 	if err != nil {
 		t.Fatalf("project pending work restoration: %v", err)
@@ -352,7 +352,7 @@ func TestTranscriptPendingWorkTechnicalRestorationProjection(t *testing.T) {
 }
 
 func TestTranscriptPendingWorkChangedProjectionCarriesNoCollection(t *testing.T) {
-	messages, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{Kind: runtime.EventPendingWorkChanged}, nil)
+	messages, err := PrepareTranscriptEvent(runtime.Event{Kind: runtime.EventPendingWorkChanged}).Messages(nil)
 	if err != nil {
 		t.Fatalf("project pending work change: %v", err)
 	}
@@ -462,13 +462,9 @@ const (
 	transcriptProjectionStepID = "10000000-0000-4000-8000-000000000012"
 )
 
-func mustTranscriptHydration(t *testing.T, snapshot runtime.TranscriptHydrationSnapshot, committedRows []runtime.TranscriptCommittedRowFact, identityMaps ...map[runtimeids.SessionID]runtimeids.SessionIdentity) *transcriptpb.Hydration {
+func mustTranscriptHydration(t *testing.T, snapshot runtime.TranscriptHydrationSnapshot, committedRows []runtime.TranscriptCommittedRowFact) *transcriptpb.Hydration {
 	t.Helper()
-	var identities map[runtimeids.SessionID]runtimeids.SessionIdentity
-	if len(identityMaps) > 0 {
-		identities = identityMaps[0]
-	}
-	tailSegment, err := transcriptTailSegmentFromFactsChecked(committedRows, nil, false, identities)
+	tailSegment, err := TranscriptSegment{transcriptRows: committedRows}.Tail(nil)
 	if err != nil {
 		t.Fatalf("project transcript hydration tail: %v", err)
 	}
@@ -554,19 +550,19 @@ func TestTranscriptReasoningHydrationAndLivePreserveOrderedIdentities(t *testing
 		t.Fatalf("hydrated reasoning order = %+v", hydration.ActiveReasoningTraces)
 	}
 	output := int64(0)
-	firstLive, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+	firstLive, err := PrepareTranscriptEvent(runtime.Event{
 		Kind: runtime.EventReasoningDelta, StepID: runtimeStepIDPointer(transcriptProjectionStepID),
 		ReasoningDelta: &llm.ReasoningSummaryDelta{
 			SourceCoordinate: &llm.ReasoningSourceCoordinate{OutputIndex: &output, PartIndex: &firstIndex},
 			Text:             "first",
 		},
 		ReasoningTraceIdentity: &runtime.TranscriptReasoningTraceIdentity{Kent: &firstID},
-	}, nil)
+	}).Messages(nil)
 
 	if err != nil {
 		t.Fatalf("project first live reasoning event: %v", err)
 	}
-	secondLive, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+	secondLive, err := PrepareTranscriptEvent(runtime.Event{
 		Kind: runtime.EventReasoningDelta, StepID: runtimeStepIDPointer(transcriptProjectionStepID),
 		ReasoningDelta: &llm.ReasoningSummaryDelta{
 			SourceCoordinate: &llm.ReasoningSourceCoordinate{OutputIndex: &output, PartIndex: &secondIndex},
@@ -575,7 +571,7 @@ func TestTranscriptReasoningHydrationAndLivePreserveOrderedIdentities(t *testing
 		ReasoningTraceIdentity: &runtime.TranscriptReasoningTraceIdentity{
 			Provider: &llm.ReasoningItemIdentity{ItemID: "second", PartIndex: &secondIndex},
 		},
-	}, nil)
+	}).Messages(nil)
 
 	if err != nil {
 		t.Fatalf("project second live reasoning event: %v", err)
@@ -596,10 +592,10 @@ func TestTranscriptReasoningHydrationAndLivePreserveOrderedIdentities(t *testing
 
 func TestTranscriptThinkingStatusIsNeverProjectedAsReasoningTrace(t *testing.T) {
 	status := &llm.ReasoningStatus{Text: "checking"}
-	events, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+	events, err := PrepareTranscriptEvent(runtime.Event{
 		Kind: runtime.EventReasoningDelta, StepID: runtimeStepIDPointer(transcriptProjectionStepID),
 		ReasoningDelta: &llm.ReasoningSummaryDelta{CurrentStatus: status},
-	}, nil)
+	}).Messages(nil)
 
 	if err != nil {
 		t.Fatal(err)
@@ -608,11 +604,11 @@ func TestTranscriptThinkingStatusIsNeverProjectedAsReasoningTrace(t *testing.T) 
 		t.Fatalf("status-only update generated transcript content: %+v", events)
 	}
 	identity := runtimeids.NewReasoningTraceID()
-	events, err = TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+	events, err = PrepareTranscriptEvent(runtime.Event{
 		Kind: runtime.EventReasoningDelta, StepID: runtimeStepIDPointer(transcriptProjectionStepID),
 		ReasoningDelta:         &llm.ReasoningSummaryDelta{CurrentStatus: status, Text: "actual reasoning"},
 		ReasoningTraceIdentity: &runtime.TranscriptReasoningTraceIdentity{Kent: &identity},
-	}, nil)
+	}).Messages(nil)
 
 	if err != nil {
 		t.Fatal(err)
@@ -624,7 +620,7 @@ func TestTranscriptThinkingStatusIsNeverProjectedAsReasoningTrace(t *testing.T) 
 }
 
 func TestTranscriptCommittedRowsPreserveRuntimeVisibility(t *testing.T) {
-	messages, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+	messages, err := PrepareTranscriptEvent(runtime.Event{
 		Kind:                runtime.EventLocalEntryAdded,
 		StepID:              runtimeStepIDPointer(transcriptProjectionStepID),
 		LocalEntryProjected: true,
@@ -636,7 +632,7 @@ func TestTranscriptCommittedRowsPreserveRuntimeVisibility(t *testing.T) {
 				EventSequence: 1,
 			},
 		},
-	}, nil)
+	}).Messages(nil)
 
 	if err != nil {
 		t.Fatalf("project runtime visibility row: %v", err)
@@ -677,11 +673,11 @@ func TestDeveloperMessageProjectsAsRegularNotice(t *testing.T) {
 			EventSequence: 1,
 		},
 	}
-	messages, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+	messages, err := PrepareTranscriptEvent(runtime.Event{
 		Kind:                runtime.EventLocalEntryAdded,
 		LocalEntryProjected: true,
 		LocalEntry:          &entry,
-	}, nil)
+	}).Messages(nil)
 
 	if err != nil {
 		t.Fatalf("project developer context row: %v", err)
@@ -800,7 +796,7 @@ func TestTranscriptCommittedRowsOmitCommitTimeWithoutProvenanceTimestamp(t *test
 }
 
 func TestRuntimeScopedUserFlushProjectsWithoutExactStep(t *testing.T) {
-	messages, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+	messages, err := PrepareTranscriptEvent(runtime.Event{
 		Kind:             runtime.EventUserMessageFlushed,
 		UserMessage:      "idle input",
 		UserMessageBatch: []string{"idle input"},
@@ -808,7 +804,7 @@ func TestRuntimeScopedUserFlushProjectsWithoutExactStep(t *testing.T) {
 			QueueItemID: "10000000-0000-4000-8000-000000000020",
 		}},
 		CommittedProvenance: &runtime.TranscriptCommittedRowProvenance{EventSequence: 1, QueueItemIDs: []string{"10000000-0000-4000-8000-000000000020"}},
-	}, nil)
+	}).Messages(nil)
 	if err != nil {
 		t.Fatalf("project Runtime user flush: %v", err)
 	}
@@ -840,11 +836,11 @@ func TestRuntimeScopedToolCompletionProjectsLiveAndHydratedWithoutExactStep(t *t
 		Name:   toolspec.ToolExecCommand,
 		Output: json.RawMessage(`{"output":"done"}`),
 	}
-	messages, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+	messages, err := PrepareTranscriptEvent(runtime.Event{
 		Kind:                runtime.EventToolCallCompleted,
 		ToolResult:          &result,
 		CommittedProvenance: &runtime.TranscriptCommittedRowProvenance{EventSequence: 2},
-	}, nil)
+	}).Messages(nil)
 
 	if err != nil {
 		t.Fatalf("project Runtime tool completion: %v", err)
@@ -879,7 +875,7 @@ func TestRuntimeScopedToolCompletionProjectsLiveAndHydratedWithoutExactStep(t *t
 				Text:       "done",
 			},
 		},
-	}, nil)
+	})
 
 	if len(hydration.TailSegment.Entries) != 2 {
 		t.Fatalf("Runtime hydration rows = %+v, want user and tool", hydration.TailSegment.Entries)
@@ -925,7 +921,12 @@ func TestQuestionAnswererProjectsAcrossLiveHydrationAndPageRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	identities := map[runtimeids.SessionID]runtimeids.SessionIdentity{answerer: {ID: answerer, ShortID: &shortID}}
+	identities := func(ids []runtimeids.SessionID) map[runtimeids.SessionID]runtimeids.SessionIdentity {
+		if len(ids) != 1 || ids[0] != answerer {
+			t.Fatalf("Question answerer references = %v, want %v", ids, answerer)
+		}
+		return map[runtimeids.SessionID]runtimeids.SessionIdentity{answerer: {ID: answerer, ShortID: &shortID}}
+	}
 	presentation := transcript.NormalizeToolCallMeta(transcript.ToolCallMeta{
 		ToolName:     string(toolspec.ToolAskQuestion),
 		Presentation: transcript.ToolPresentationAskQuestion,
@@ -939,11 +940,12 @@ func TestQuestionAnswererProjectsAcrossLiveHydrationAndPageRows(t *testing.T) {
 		Presentation:        &presentation,
 		AnsweredBySessionID: &answerer,
 	}
-	live, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+	event := PrepareTranscriptEvent(runtime.Event{
 		Kind:                runtime.EventToolCallCompleted,
 		ToolResult:          &result,
 		CommittedProvenance: &runtime.TranscriptCommittedRowProvenance{EventSequence: 1},
-	}, identities)
+	})
+	live, err := event.Messages(identities(event.ReferencedSessions()))
 	if err != nil {
 		t.Fatalf("project live Question completion: %v", err)
 	}
@@ -962,11 +964,9 @@ func TestQuestionAnswererProjectsAcrossLiveHydrationAndPageRows(t *testing.T) {
 		AnsweredBySessionID: &answerer,
 		CommittedProvenance: provenance,
 	}}}
-	page, err := TranscriptPageFromSegment(
-		"12345678-1234-4234-8234-123456789012",
-		runtime.TranscriptSegmentPage{Snapshot: snapshot},
-		identities,
-	)
+	segment := PrepareTranscriptSegment(runtime.TranscriptSegmentPage{Snapshot: snapshot})
+	resolved := identities(segment.ReferencedSessions())
+	page, err := segment.Page("12345678-1234-4234-8234-123456789012", resolved)
 	if err != nil {
 		t.Fatalf("project Question page: %v", err)
 	}
@@ -975,8 +975,14 @@ func TestQuestionAnswererProjectsAcrossLiveHydrationAndPageRows(t *testing.T) {
 	}
 	assertQuestionAnswererToolRow(t, page.Entries[0].GetTool(), answerer)
 
-	hydration := mustTranscriptHydration(t, runtime.TranscriptHydrationSnapshot{},
-		runtime.TranscriptCommittedRowFactsFromSnapshot(snapshot), identities)
+	tail, err := segment.Tail(resolved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hydration, err := TranscriptHydrationFromSnapshotChecked(runtime.TranscriptHydrationSnapshot{}, tail)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(hydration.TailSegment.Entries) != 1 || hydration.TailSegment.Entries[0].GetTool() == nil {
 		t.Fatalf("Question hydration rows = %+v, want one ToolRow", hydration.TailSegment.Entries)
 	}
@@ -1001,7 +1007,7 @@ func assertQuestionAnswererToolRow(
 func TestTranscriptCommittedReasoningEventCarriesDedicatedPayload(t *testing.T) {
 	part := int64(0)
 	durationMs := int64(321)
-	messages, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+	messages, err := PrepareTranscriptEvent(runtime.Event{
 		Kind:   runtime.EventLocalEntryAdded,
 		StepID: runtimeStepIDPointer(transcriptProjectionStepID),
 		LocalEntry: &runtime.ChatEntry{
@@ -1014,7 +1020,7 @@ func TestTranscriptCommittedReasoningEventCarriesDedicatedPayload(t *testing.T) 
 			Provider: &llm.ReasoningItemIdentity{ItemID: "reason_1", PartIndex: &part},
 		},
 		CommittedProvenance: &runtime.TranscriptCommittedRowProvenance{EventSequence: 1},
-	}, nil)
+	}).Messages(nil)
 
 	if err != nil {
 		t.Fatalf("project reasoning row: %v", err)
@@ -1057,17 +1063,15 @@ func TestTranscriptReasoningDurationProjectsHydrationAndBoundedPage(t *testing.T
 		t.Fatalf("hydrated reasoning duration = %+v", hydration.TailSegment.Entries)
 	}
 
-	page, err := TranscriptPageFromSegment(
-		"58e121b5-30f7-4d0f-a1fa-fb3e6695e39c",
-		runtime.TranscriptSegmentPage{Snapshot: runtime.ChatSnapshot{Entries: []runtime.ChatEntry{{
-			StepID:     runtimeStepIDPointer(transcriptProjectionStepID),
-			Role:       string(transcript.EntryRoleReasoning),
-			Text:       "Planning\nDetails",
-			DurationMs: &durationMs,
-			CommittedProvenance: &runtime.TranscriptCommittedRowProvenance{
-				EventSequence: 1,
-			},
-		}}}}, nil)
+	page, err := PrepareTranscriptSegment(runtime.TranscriptSegmentPage{Snapshot: runtime.ChatSnapshot{Entries: []runtime.ChatEntry{{
+		StepID:     runtimeStepIDPointer(transcriptProjectionStepID),
+		Role:       string(transcript.EntryRoleReasoning),
+		Text:       "Planning\nDetails",
+		DurationMs: &durationMs,
+		CommittedProvenance: &runtime.TranscriptCommittedRowProvenance{
+			EventSequence: 1,
+		},
+	}}}}).Page("58e121b5-30f7-4d0f-a1fa-fb3e6695e39c", nil)
 
 	if err != nil {
 		t.Fatalf("project bounded transcript page: %v", err)
@@ -1122,7 +1126,7 @@ func TestUnknownToolExecutionProjectsFinalizedFailedInput(t *testing.T) {
 		t.Fatalf("emitted presentation = %+v, want original input preserved", completion.ToolResult.Presentation)
 	}
 
-	messages, err := TranscriptMessagesFromRuntimeEventChecked(completion, nil)
+	messages, err := PrepareTranscriptEvent(completion).Messages(nil)
 	if err != nil {
 		t.Fatalf("project failed tool completion: %v", err)
 	}
@@ -1190,7 +1194,7 @@ func TestWebSearchLiveAndReopenedPage(t *testing.T) {
 			if _, err := engine.SubmitUserMessage(context.Background(), "search example"); err != nil {
 				t.Fatal(err)
 			}
-			events, err := TranscriptMessagesFromRuntimeEventChecked(completion, nil)
+			events, err := PrepareTranscriptEvent(completion).Messages(nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1229,7 +1233,7 @@ func TestWebSearchLiveAndReopenedPage(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			page, err := TranscriptPageFromSegment(projectionWorkspaceID, segment, nil)
+			page, err := PrepareTranscriptSegment(segment).Page(projectionWorkspaceID, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1266,20 +1270,18 @@ func TestTranscriptPagePreservesRollbackTargetIdentity(t *testing.T) {
 		UserMessageSeq:       91,
 		CandidatePageEndByte: 2048,
 	}
-	page, err := TranscriptPageFromSegment(
-		"58e121b5-30f7-4d0f-a1fa-fb3e6695e39c",
-		runtime.TranscriptSegmentPage{
-			LatestRollbackCandidate: locator,
-			Snapshot: runtime.ChatSnapshot{Entries: []runtime.ChatEntry{{
-				Role:             "user",
-				StepID:           runtimeStepIDPointer(transcriptProjectionStepID),
-				Text:             "persisted user prompt",
-				RollbackTargetID: &targetID,
-				CommittedProvenance: &runtime.TranscriptCommittedRowProvenance{
-					EventSequence: 5,
-				},
-			}}},
-		}, nil)
+	page, err := PrepareTranscriptSegment(runtime.TranscriptSegmentPage{
+		LatestRollbackCandidate: locator,
+		Snapshot: runtime.ChatSnapshot{Entries: []runtime.ChatEntry{{
+			Role:             "user",
+			StepID:           runtimeStepIDPointer(transcriptProjectionStepID),
+			Text:             "persisted user prompt",
+			RollbackTargetID: &targetID,
+			CommittedProvenance: &runtime.TranscriptCommittedRowProvenance{
+				EventSequence: 5,
+			},
+		}}},
+	}).Page("58e121b5-30f7-4d0f-a1fa-fb3e6695e39c", nil)
 
 	if err != nil {
 		t.Fatalf("project page: %v", err)
@@ -1322,7 +1324,7 @@ func TestTranscriptProjectionCanonicalizesBlankPersistedAssistantPhase(t *testin
 func TestTranscriptPageProjectsReviewerAndBackgroundMetadata(t *testing.T) {
 	exitCode := 9
 	activityID := uuid.New()
-	page, err := TranscriptPageFromSegment("58e121b5-30f7-4d0f-a1fa-fb3e6695e39c", runtime.TranscriptSegmentPage{
+	page, err := PrepareTranscriptSegment(runtime.TranscriptSegmentPage{
 		Snapshot: runtime.ChatSnapshot{Entries: []runtime.ChatEntry{
 			{Role: "reviewer_status", Text: "review complete", CommittedProvenance: &runtime.TranscriptCommittedRowProvenance{EventSequence: 6}},
 			{
@@ -1335,7 +1337,7 @@ func TestTranscriptPageProjectsReviewerAndBackgroundMetadata(t *testing.T) {
 				CommittedProvenance:  &runtime.TranscriptCommittedRowProvenance{EventSequence: 7},
 			},
 		}},
-	}, nil)
+	}).Page("58e121b5-30f7-4d0f-a1fa-fb3e6695e39c", nil)
 
 	if err != nil {
 		t.Fatalf("project page: %v", err)
@@ -1373,11 +1375,11 @@ func TestTranscriptHydrationRejectsAssistantStreamWithoutRuntimeIdentity(t *test
 
 func TestTranscriptMessagesIgnoreEmptyAssistantDelta(t *testing.T) {
 	streamID := uuid.New()
-	messages, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+	messages, err := PrepareTranscriptEvent(runtime.Event{
 		Kind:                        runtime.EventAssistantDelta,
 		AssistantDelta:              "",
 		AssistantTranscriptStreamID: &streamID,
-	}, nil)
+	}).Messages(nil)
 
 	if err != nil {
 		t.Fatalf("project empty assistant delta: %v", err)
@@ -1388,10 +1390,10 @@ func TestTranscriptMessagesIgnoreEmptyAssistantDelta(t *testing.T) {
 }
 
 func TestTranscriptMessagesIgnoreNoopAssistantResetWithoutStream(t *testing.T) {
-	messages, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+	messages, err := PrepareTranscriptEvent(runtime.Event{
 		Kind:                       runtime.EventAssistantDeltaReset,
 		AssistantStreamAbortReason: string(runtime.AssistantStreamAbortSuperseded),
-	}, nil)
+	}).Messages(nil)
 
 	if err != nil {
 		t.Fatalf("project noop assistant reset: %v", err)
@@ -1403,11 +1405,11 @@ func TestTranscriptMessagesIgnoreNoopAssistantResetWithoutStream(t *testing.T) {
 
 func TestTranscriptMessagesIgnoreFinalizedAssistantReset(t *testing.T) {
 	streamID := uuid.New()
-	messages, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+	messages, err := PrepareTranscriptEvent(runtime.Event{
 		Kind:                        runtime.EventAssistantDeltaReset,
 		StepID:                      runtimeStepIDPointer(transcriptProjectionStepID),
 		AssistantTranscriptStreamID: &streamID,
-	}, nil)
+	}).Messages(nil)
 
 	if err != nil {
 		t.Fatalf("project finalized assistant reset: %v", err)
@@ -1419,7 +1421,7 @@ func TestTranscriptMessagesIgnoreFinalizedAssistantReset(t *testing.T) {
 
 func TestTranscriptBackgroundActivityUsesRuntimeActivityID(t *testing.T) {
 	activityID := uuid.New()
-	messages, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+	messages, err := PrepareTranscriptEvent(runtime.Event{
 		Kind:   runtime.EventBackgroundUpdated,
 		StepID: runtimeStepIDPointer(transcriptProjectionStepID),
 		Background: &runtime.BackgroundShellEvent{
@@ -1432,7 +1434,7 @@ func TestTranscriptBackgroundActivityUsesRuntimeActivityID(t *testing.T) {
 			Workdir:     "/tmp/workspace",
 			Preview:     "tests",
 		},
-	}, nil)
+	}).Messages(nil)
 
 	if err != nil {
 		t.Fatalf("project background activity: %v", err)
@@ -1463,7 +1465,7 @@ func TestTranscriptBackgroundActivityLifecycleIgnoresPreviewTruncation(t *testin
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			messages, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+			messages, err := PrepareTranscriptEvent(runtime.Event{
 				Kind:   runtime.EventBackgroundUpdated,
 				StepID: runtimeStepIDPointer(transcriptProjectionStepID),
 				Background: &runtime.BackgroundShellEvent{
@@ -1477,7 +1479,7 @@ func TestTranscriptBackgroundActivityLifecycleIgnoresPreviewTruncation(t *testin
 					PreviewRemoved:    tt.previewRemoved,
 					UserRequestedKill: tt.userRequestedKill,
 				},
-			}, nil)
+			}).Messages(nil)
 
 			if err != nil {
 				t.Fatalf("project background activity: %v", err)
@@ -1496,7 +1498,7 @@ func TestTranscriptBackgroundActivityLifecycleIgnoresPreviewTruncation(t *testin
 func TestTranscriptBackgroundNoticeCarriesTypedExitCode(t *testing.T) {
 	exitCode := 3
 	activityID := uuid.New()
-	messages, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+	messages, err := PrepareTranscriptEvent(runtime.Event{
 		Kind:   runtime.EventConversationUpdated,
 		StepID: runtimeStepIDPointer(transcriptProjectionStepID),
 		CommittedProvenance: &runtime.TranscriptCommittedRowProvenance{
@@ -1511,7 +1513,7 @@ func TestTranscriptBackgroundNoticeCarriesTypedExitCode(t *testing.T) {
 			BackgroundActivityID: textutil.Value(activityID.String()),
 			BackgroundExitCode:   &exitCode,
 		},
-	}, nil)
+	}).Messages(nil)
 
 	if err != nil {
 		t.Fatalf("project background notice: %v", err)
@@ -1540,7 +1542,7 @@ func TestTranscriptWorktreeNoticeCarriesTypedContextWithoutServerPresentation(t 
 			EffectiveCwd:  "/tmp/worktree/pkg",
 		},
 	}
-	messages, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+	messages, err := PrepareTranscriptEvent(runtime.Event{
 		Kind: runtime.EventConversationUpdated,
 		CommittedProvenance: &runtime.TranscriptCommittedRowProvenance{
 			EventSequence: 2,
@@ -1552,7 +1554,7 @@ func TestTranscriptWorktreeNoticeCarriesTypedContextWithoutServerPresentation(t 
 			WorktreeContext: &target.WorktreeContext,
 			Content:         textutil.Value("model-visible worktree context"),
 		},
-	}, nil)
+	}).Messages(nil)
 
 	if err != nil {
 		t.Fatalf("project worktree notice: %v", err)
@@ -1589,7 +1591,7 @@ func TestTranscriptWorktreeNoticeKeepsMissingBranchNullable(t *testing.T) {
 		WorkspaceRoot: "/tmp/workspace",
 		EffectiveCwd:  "/tmp/detached-worktree",
 	}
-	messages, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+	messages, err := PrepareTranscriptEvent(runtime.Event{
 		Kind: runtime.EventConversationUpdated,
 		CommittedProvenance: &runtime.TranscriptCommittedRowProvenance{
 			EventSequence: 3,
@@ -1600,7 +1602,7 @@ func TestTranscriptWorktreeNoticeKeepsMissingBranchNullable(t *testing.T) {
 			WorktreeContext: &context,
 			Content:         textutil.Value("model-visible detached worktree context"),
 		},
-	}, nil)
+	}).Messages(nil)
 
 	if err != nil {
 		t.Fatalf("project detached worktree notice: %v", err)
@@ -1618,7 +1620,7 @@ func TestTranscriptWorktreeNoticeKeepsMissingBranchNullable(t *testing.T) {
 }
 
 func TestTranscriptWorkspacesNoticePreservesTypedMessageAndVisibility(t *testing.T) {
-	messages, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+	messages, err := PrepareTranscriptEvent(runtime.Event{
 		Kind: runtime.EventConversationUpdated,
 		CommittedProvenance: &runtime.TranscriptCommittedRowProvenance{
 			EventSequence: 3,
@@ -1628,7 +1630,7 @@ func TestTranscriptWorkspacesNoticePreservesTypedMessageAndVisibility(t *testing
 			MessageType: textutil.Value(llm.MessageTypeWorkspaces),
 			Content:     textutil.Value("project workspace context"),
 		},
-	}, nil)
+	}).Messages(nil)
 	if err != nil {
 		t.Fatalf("project Workspaces notice: %v", err)
 	}
@@ -1646,7 +1648,7 @@ func TestTranscriptWorkspacesNoticePreservesTypedMessageAndVisibility(t *testing
 func TestAssistantTranscriptMessagesDoNotReemitLiveToolStarts(t *testing.T) {
 	for _, kind := range []runtime.EventKind{runtime.EventAssistantMessage, runtime.EventConversationUpdated} {
 		t.Run(string(kind), func(t *testing.T) {
-			messages, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+			messages, err := PrepareTranscriptEvent(runtime.Event{
 				Kind:   kind,
 				StepID: runtimeStepIDPointer(transcriptProjectionStepID),
 				CommittedProvenance: &runtime.TranscriptCommittedRowProvenance{
@@ -1661,7 +1663,7 @@ func TestAssistantTranscriptMessagesDoNotReemitLiveToolStarts(t *testing.T) {
 						Name: "shell",
 					}},
 				},
-			}, nil)
+			}).Messages(nil)
 
 			if err != nil {
 				t.Fatalf("project assistant transcript event: %v", err)
@@ -1689,7 +1691,7 @@ func TestInFlightClearFailureIsOperationalDiagnosticOnly(t *testing.T) {
 	if facts := runtime.TranscriptCommittedRowFactsFromEvent(event); len(facts) != 0 {
 		t.Fatalf("in-flight clear failure committed facts = %+v, want none", facts)
 	}
-	messages, err := TranscriptMessagesFromRuntimeEventChecked(event, nil)
+	messages, err := PrepareTranscriptEvent(event).Messages(nil)
 	if err != nil {
 		t.Fatalf("project in-flight clear failure: %v", err)
 	}
@@ -1711,7 +1713,7 @@ func TestContextFactPersistenceFailureIsOperationalDiagnosticOnly(t *testing.T) 
 	if facts := runtime.TranscriptCommittedRowFactsFromEvent(event); len(facts) != 0 {
 		t.Fatalf("Context-fact persistence failure committed facts = %+v, want none", facts)
 	}
-	messages, err := TranscriptMessagesFromRuntimeEventChecked(event, nil)
+	messages, err := PrepareTranscriptEvent(event).Messages(nil)
 	if err != nil {
 		t.Fatalf("project context-fact persistence failure: %v", err)
 	}

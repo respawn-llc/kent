@@ -157,15 +157,7 @@ func (e *Engine) startReviewerActivityRaw(stepID string) (bool, error) {
 	if !e.reviewerRuntimeState().Start(stepID) {
 		return false, nil
 	}
-	revision, err := e.TranscriptRevision()
-	if err != nil {
-		e.reviewerRuntimeState().Clear(stepID)
-		return false, err
-	}
-	err = e.emitRawAtRevision(Event{
-		Kind: EventRuntimeActivityChanged,
-	}, revision)
-	if err != nil {
+	if err := e.emitRaw(Event{Kind: EventRuntimeActivityChanged}); err != nil {
 		e.reviewerRuntimeState().Clear(stepID)
 		return false, err
 	}
@@ -203,13 +195,7 @@ func (e *Engine) completeReviewerActivityRaw(stepID string) error {
 	if !e.reviewerRuntimeState().Clear(stepID) {
 		return nil
 	}
-	revision, err := e.TranscriptRevision()
-	if err != nil {
-		return err
-	}
-	return e.emitRawAtRevision(Event{
-		Kind: EventRuntimeActivityChanged,
-	}, revision)
+	return e.emitRaw(Event{Kind: EventRuntimeActivityChanged})
 }
 
 func (s *reviewerRuntimeState) Client() *observedModelClient {

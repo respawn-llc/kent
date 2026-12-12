@@ -17,11 +17,12 @@ func (r *RuntimeRegistry) composeTranscriptHydration(
 	snapshot runtime.TranscriptHydrationSnapshot,
 	tailPage runtime.TranscriptSegmentPage,
 ) (*transcriptpb.Hydration, error) {
-	identities, err := r.metadata.SessionIdentities(ctx, runtimeview.TranscriptReferencedSessions(runtime.TranscriptCommittedRowFactsFromSnapshot(tailPage.Snapshot)))
+	projection := runtimeview.PrepareTranscriptSegment(tailPage)
+	identities, err := r.metadata.SessionIdentities(ctx, projection.ReferencedSessions())
 	if err != nil {
 		return nil, err
 	}
-	tailSegment, err := runtimeview.TranscriptTailSegmentFromSegment(tailPage, identities)
+	tailSegment, err := projection.Tail(identities)
 	if err != nil {
 		return nil, transcriptHydrationProjectionError{
 			cause: fmt.Errorf("project transcript hydration tail segment: %w", err),

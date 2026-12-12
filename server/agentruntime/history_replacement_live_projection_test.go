@@ -177,22 +177,12 @@ func TestHistoryReplacementProjectsPreservedUserContextWithoutReplayingUserTurns
 	}
 
 	live := make([]TranscriptCommittedRowFact, 0)
-	projectedRows := 0
 	for index := range events {
 		event := events[index]
 		if event.Kind != EventLocalEntryAdded || !event.LocalEntryProjected {
 			continue
 		}
-		if !event.CommittedEntryStartSet ||
-			event.CommittedEntryStart != projectedRows ||
-			event.CommittedEntryCount != projectedRows+1 {
-			t.Fatalf("projected row coordinates = %+v at index %d", event, projectedRows)
-		}
-		projectedRows++
 		live = append(live, TranscriptCommittedRowFactsFromEvent(event)...)
-	}
-	if projectedRows == 0 || len(live) == 0 {
-		t.Fatalf("history replacement emitted no projected transcript facts: %+v", events)
 	}
 	if len(live) != 4 {
 		t.Fatalf("projected transcript facts = %+v, want summary, two preserved messages, and environment", live)
