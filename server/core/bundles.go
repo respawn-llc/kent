@@ -69,9 +69,13 @@ type ProjectBundle struct {
 	projectViews   apicontract.ProjectViewService
 }
 
+type promptViews interface {
+	apicontract.AskViewService
+	apicontract.ApprovalViewService
+}
+
 type PromptBundle struct {
-	askViews               apicontract.AskViewService
-	approvalViews          apicontract.ApprovalViewService
+	views                  promptViews
 	promptControl          apicontract.PromptControlService
 	attentionNotifications apicontract.AttentionNotificationService
 }
@@ -174,8 +178,7 @@ type bundleCompositionInput struct {
 	projectViews            apicontract.ProjectViewService
 	authBootstrapService    *authservice.BootstrapService
 	authStatusService       *authservice.StatusService
-	askService              *promptcontrol.AskViewService
-	approvalService         *promptcontrol.ApprovalViewService
+	promptViews             promptViews
 	processService          *processview.ProcessViewService
 	promptControlService    *promptcontrol.PromptControlService
 	attentionService        apicontract.AttentionNotificationService
@@ -246,7 +249,7 @@ func composeBundles(in bundleCompositionInput) *Bundles {
 		Persistence: newPersistenceBundle(in.metadataStore),
 		Processes:   in.processService,
 		Projects:    newProjectBundle(in.cfg, in.workspaceConfigResolver, in.projectViews),
-		Prompts:     newPromptBundle(in.askService, in.approvalService, in.promptControlService, in.attentionService),
+		Prompts:     newPromptBundle(in.promptViews, in.promptControlService, in.attentionService),
 		Runtime:     newRuntimeBundle(in.runtimeRegistry, in.runtimeAuthority, in.runtimeControlService),
 		Sessions:    newSessionBundle(in.sessionViewService, in.sessionLifecycleService, in.settingsChanges),
 		Workflows:   &WorkflowBundle{workflows: in.workflowService, imports: in.taskImports},
@@ -274,13 +277,12 @@ func newProjectBundle(cfg config.App, workspaceConfigResolver chatcontext.FixedR
 	}
 }
 
-func newPromptBundle(askService *promptcontrol.AskViewService, approvalService *promptcontrol.ApprovalViewService, promptControlService *promptcontrol.PromptControlService, attentionService apicontract.AttentionNotificationService) *PromptBundle {
+func newPromptBundle(views promptViews, promptControlService *promptcontrol.PromptControlService, attentionService apicontract.AttentionNotificationService) *PromptBundle {
 	if attentionService == nil {
 		attentionService = unavailableAttentionNotificationClient{}
 	}
 	return &PromptBundle{
-		askViews:               askService,
-		approvalViews:          approvalService,
+		views:                  views,
 		promptControl:          promptControlService,
 		attentionNotifications: attentionService,
 	}

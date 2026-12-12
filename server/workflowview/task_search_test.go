@@ -450,10 +450,9 @@ func TestTaskSearchProjectsLiveSessionApprovalStatus(t *testing.T) {
 					task.ID: {
 						Executions: []sessionruntime.TaskExecution{{
 							Agent: &sessionruntime.TaskAgentExecutionTarget{SessionID: sessionID},
-							PendingPrompts: []sessionruntime.PendingPromptReference{{
-								ToolCallID: "approval",
-								Kind:       sessionruntime.PendingPromptKindSessionApproval,
-							}},
+							PendingPrompts: sessionruntime.PendingPromptReferences{
+								"approval": {Kind: sessionruntime.PendingPromptKindSessionApproval},
+							},
 						}},
 					},
 				},

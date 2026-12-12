@@ -3,6 +3,7 @@ package workflowsvc
 import (
 	"context"
 	"core/internal/testharness/workflowfixture"
+	"core/server/runtimeview"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -33,7 +34,6 @@ import (
 	"core/shared/config"
 	"core/shared/labelcontract"
 	"core/shared/protoapi"
-	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
@@ -3426,7 +3426,7 @@ func newWorkflowServiceReadModels(
 	metadataStore *metadata.Store,
 	store *workflowstore.Store,
 	resolver workflow.RoleResolver,
-	prompts workflowview.PendingPromptSource,
+	prompts runtimeview.PendingPromptSource,
 ) ReadModels {
 	t.Helper()
 	if prompts == nil {
@@ -3525,8 +3525,8 @@ func (s workflowViewStatusObservationSource) ObserveWorkflowTaskExecutions(taskI
 
 type emptyWorkflowPendingPromptSource struct{}
 
-func (emptyWorkflowPendingPromptSource) ListPendingPrompts(string) ([]*promptpb.ObservationQuestion, error) {
-	return nil, nil
+func (emptyWorkflowPendingPromptSource) ListPendingPrompts(string) []runtimeview.PendingPromptSnapshot {
+	return nil
 }
 
 func stringPtr(value string) *string {

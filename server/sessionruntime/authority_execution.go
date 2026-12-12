@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -520,44 +519,25 @@ func (s *executionPromptStore) hasPendingID(requestID string) bool {
 	return exists
 }
 
-func (s *executionPromptStore) pendingReferences() ([]PendingPromptReference, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.pendingReferencesLocked()
-}
-
-func (s *executionPromptStore) tryPendingReferences() ([]PendingPromptReference, bool, error) {
+func (s *executionPromptStore) tryPendingReferences() (PendingPromptReferences, bool, error) {
 	if !s.mu.TryRLock() {
 		return nil, false, nil
 	}
 	defer s.mu.RUnlock()
-	references, err := s.pendingReferencesLocked()
-	return references, true, err
-}
-
-func (s *executionPromptStore) pendingReferencesLocked() ([]PendingPromptReference, error) {
-	references := make([]PendingPromptReference, 0, len(s.pending))
+	references := make(PendingPromptReferences, len(s.pending))
 	for requestID, entry := range s.pending {
 		if entry == nil {
-			return nil, errors.New("pending prompt store contains a nil entry")
+			return nil, true, errors.New("pending prompt store contains a nil entry")
 		}
-		reference := PendingPromptReference{
-			ToolCallID: runtimeids.ToolCallID(requestID),
-		}
+		reference := PendingPromptReference{StepID: entry.snapshot.Request.StepID}
 		if entry.snapshot.Request.Approval {
 			reference.Kind = PendingPromptKindSessionApproval
 		} else {
 			reference.Kind = PendingPromptKindQuestion
 		}
-		references = append(references, reference)
+		references[runtimeids.ToolCallID(requestID)] = reference
 	}
-	sort.Slice(references, func(i, j int) bool {
-		if references[i].ToolCallID != references[j].ToolCallID {
-			return references[i].ToolCallID < references[j].ToolCallID
-		}
-		return references[i].Kind < references[j].Kind
-	})
-	return references, nil
+	return references, true, nil
 }
 
 func (s *executionPromptStore) publishPending(snapshot ExecutionPromptSnapshot) error {

@@ -9,7 +9,7 @@ import (
 	"core/server/agentruntime"
 	"core/server/metadata"
 	"core/server/promptcommands"
-	"core/server/promptcontrol"
+	"core/server/runtimeview"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
 	servicecontract "core/shared/apicontract"
@@ -48,7 +48,7 @@ type Service struct {
 	promptStore    PromptHistoryStore
 	promptCommands PromptCommandResolver
 	persisted      session.PersistedSessionResolver
-	pendingPrompts promptcontrol.PendingPromptSource
+	pendingPrompts runtimeview.PendingPromptSource
 	attention      servicecontract.AttentionNotificationService
 	settings       SessionSettingsPublisher
 }
@@ -102,7 +102,7 @@ func (s *Service) WithPersistedSessionResolver(resolver session.PersistedSession
 	return s
 }
 
-func (s *Service) WithLiveWatchPromptSources(prompts promptcontrol.PendingPromptSource, attention servicecontract.AttentionNotificationService) *Service {
+func (s *Service) WithLiveWatchPromptSources(prompts runtimeview.PendingPromptSource, attention servicecontract.AttentionNotificationService) *Service {
 	if s != nil {
 		s.pendingPrompts, s.attention = prompts, attention
 	}

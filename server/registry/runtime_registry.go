@@ -57,7 +57,7 @@ type authorityRuntimeEntry struct {
 	// readers can observe the current phase during a slow publication.
 	publicationMu sync.Mutex
 	phase         atomic.Uint32
-	pending       atomic.Pointer[map[string]PendingPromptSnapshot]
+	pending       atomic.Pointer[map[string]runtimeview.PendingPromptSnapshot]
 	batch         *pendingQuestionBatch
 }
 
@@ -713,7 +713,7 @@ func (r *RuntimeRegistry) PromptPendingScope(scope sessionruntime.ExecutionScope
 			serverapi.ErrStreamUnavailable,
 		)
 	}
-	var snapshot PendingPromptSnapshot
+	var snapshot runtimeview.PendingPromptSnapshot
 	var wakeErr error
 	entry.publicationMu.Lock()
 	projected := false
@@ -755,7 +755,7 @@ func (r *RuntimeRegistry) PromptResolvedScope(scope sessionruntime.ExecutionScop
 		panic(fmt.Sprintf("workflow prompt scope %s has no session resource", scope.ID()))
 	}
 	id := resource.SessionID().String()
-	var snapshot PendingPromptSnapshot
+	var snapshot runtimeview.PendingPromptSnapshot
 	entry := r.authorityEntryByRef(resource)
 	if entry == nil {
 		return nil
@@ -783,7 +783,7 @@ func (r *RuntimeRegistry) publishPromptActivity(entry *authorityRuntimeEntry) {
 	}
 }
 
-func (r *RuntimeRegistry) publishPromptResolution(entry *authorityRuntimeEntry, sessionID string, snapshot PendingPromptSnapshot) {
+func (r *RuntimeRegistry) publishPromptResolution(entry *authorityRuntimeEntry, sessionID string, snapshot runtimeview.PendingPromptSnapshot) {
 	if r == nil || entry == nil {
 		return
 	}
@@ -799,7 +799,7 @@ func (r *RuntimeRegistry) publishPromptResolution(entry *authorityRuntimeEntry, 
 	}
 }
 
-func (r *RuntimeRegistry) ListPendingPrompts(sessionID string) []PendingPromptSnapshot {
+func (r *RuntimeRegistry) ListPendingPrompts(sessionID string) []runtimeview.PendingPromptSnapshot {
 	return listPendingPrompts(r.authorityEntryBySession(sessionID).prompts())
 }
 

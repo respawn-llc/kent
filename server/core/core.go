@@ -490,14 +490,14 @@ func (s *Core) AskViewClient() apicontract.AskViewService {
 	if s == nil {
 		return nil
 	}
-	return s.safeBundles().Prompts.askViews
+	return s.safeBundles().Prompts.views
 }
 
 func (s *Core) ApprovalViewClient() apicontract.ApprovalViewService {
 	if s == nil {
 		return nil
 	}
-	return s.safeBundles().Prompts.approvalViews
+	return s.safeBundles().Prompts.views
 }
 
 func (s *Core) ProcessViewClient() apicontract.ProcessViewService {

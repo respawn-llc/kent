@@ -9,6 +9,7 @@ import (
 
 	"core/server/agentruntime"
 	"core/server/attentionnotify"
+	"core/server/runtimeview"
 	askquestion "core/server/tools"
 	"core/shared/apicontract"
 	"core/shared/clientui"
@@ -85,7 +86,7 @@ func (r *RuntimeRegistry) attentionSessionShortID(ctx context.Context, raw strin
 	return protoapi.SessionShortIDToProto(identity.ShortID), nil
 }
 
-func (r *RuntimeRegistry) publishAttentionPending(sessionID string, snapshot PendingPromptSnapshot) {
+func (r *RuntimeRegistry) publishAttentionPending(sessionID string, snapshot runtimeview.PendingPromptSnapshot) {
 	if r == nil || r.attentionBroker == nil {
 		return
 	}
@@ -111,7 +112,7 @@ func (r *RuntimeRegistry) publishAttentionPending(sessionID string, snapshot Pen
 	}
 }
 
-func (r *RuntimeRegistry) publishAttentionResolved(sessionID string, snapshot PendingPromptSnapshot) {
+func (r *RuntimeRegistry) publishAttentionResolved(sessionID string, snapshot runtimeview.PendingPromptSnapshot) {
 	if r == nil || r.attentionBroker == nil {
 		return
 	}
@@ -188,7 +189,7 @@ func logAttentionNotificationOperationFailure(operation string, sessionID string
 	slog.Warn("attention notification operation failed", "operation", operation, "session_id", sessionID, "ask_id", askID, "error", err)
 }
 
-func (r *RuntimeRegistry) attentionNotificationFromPrompt(sessionID string, snapshot PendingPromptSnapshot) (clientui.AttentionNotification, error) {
+func (r *RuntimeRegistry) attentionNotificationFromPrompt(sessionID string, snapshot runtimeview.PendingPromptSnapshot) (clientui.AttentionNotification, error) {
 	target := clientui.AttentionNotificationTarget{
 		Kind:      clientui.AttentionNotificationTargetSessionPrompt,
 		SessionID: sessionID,

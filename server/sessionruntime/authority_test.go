@@ -2781,13 +2781,13 @@ func TestCurrentTaskExecutionSnapshotExposesPendingPromptKinds(t *testing.T) {
 	if len(prompts) != 2 {
 		t.Fatalf("pending prompts = %+v, want two prompts", prompts)
 	}
-	want := []PendingPromptReference{
-		{ToolCallID: "approval-a", Kind: PendingPromptKindSessionApproval},
-		{ToolCallID: "question-z", Kind: PendingPromptKindQuestion},
+	want := PendingPromptReferences{
+		"approval-a": {StepID: requests[1].StepID, Kind: PendingPromptKindSessionApproval},
+		"question-z": {StepID: requests[0].StepID, Kind: PendingPromptKindQuestion},
 	}
 	for index, expected := range want {
 		if prompts[index] != expected {
-			t.Fatalf("pending prompt %d = %+v, want %+v", index, prompts[index], expected)
+			t.Fatalf("pending prompt %q = %+v, want %+v", index, prompts[index], expected)
 		}
 	}
 	if err := handle.Stop(context.Background()); err != nil {
@@ -2853,7 +2853,7 @@ func TestCurrentTaskExecutionSnapshotRejectsDuplicatePendingToolCallIDs(t *testi
 
 func TestTaskExecutionRejectsPendingPromptsForQueuedAndScript(t *testing.T) {
 	ref := workflowExecutionRefForTest(t, "task-invalid-prompt-state", "node-invalid-prompt-state", nil)
-	pending := []PendingPromptReference{{ToolCallID: "question", Kind: PendingPromptKindQuestion}}
+	pending := PendingPromptReferences{"question": {Kind: PendingPromptKindQuestion}}
 	for name, execution := range map[string]TaskExecution{
 		"queued": {
 			Ref:            ref,
