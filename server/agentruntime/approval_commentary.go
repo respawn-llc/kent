@@ -23,12 +23,7 @@ func (e *Engine) SubmitExactApprovalCommentary(identity tools.ExecutionIdentity,
 		if err := e.validateExactApprovalCommentary(identity); err != nil {
 			return struct{}{}, err
 		}
-		err := e.steer(identity.StepID, steerMessagesWithPersistenceIntent(
-			steeringPriorityUser,
-			steeringMessageEventDefault,
-			true,
-			[]llm.Message{{Role: llm.RoleUser, Content: textutil.Value(commentary)}},
-		))
+		err := e.steer(identity.StepID, steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value(commentary)}))
 		return struct{}{}, err
 	})
 	if !accepted {

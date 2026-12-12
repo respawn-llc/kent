@@ -449,11 +449,6 @@ func (e *Engine) observeProviderResponseWithProvenance(
 				warning.LostInputTokens = textutil.Value(lostInputTokens)
 			}
 		}
-		record, recordErr := sessionCacheWarningRecordFromRuntime(*warning)
-		if recordErr != nil {
-			return fmt.Errorf("adapt cache warning record: %w", recordErr)
-		}
-		records = append(records, record)
 	} else if hasCacheFacts && shouldWarnOnCacheReuseDrop(e.cfg.CacheWarningMode, prepared, usage) {
 		lostInputTokens := lostCachedInputTokens(prepared, usage)
 		if lostInputTokens > 0 {
@@ -462,22 +457,49 @@ func (e *Engine) observeProviderResponseWithProvenance(
 				CacheKey:        textutil.Value(prepared.request.CacheKey),
 				LostInputTokens: textutil.Value(lostInputTokens),
 			}
-			record, recordErr := sessionCacheWarningRecordFromRuntime(*warning)
-			if recordErr != nil {
-				return fmt.Errorf("adapt cache warning record: %w", recordErr)
-			}
-			records = append(records, record)
 		}
+	}
+	if warning != nil {
+		record, recordErr := sessionCacheWarningRecordFromRuntime(*warning)
+		if recordErr != nil {
+			return fmt.Errorf("adapt cache warning record: %w", recordErr)
+		}
+		records = append(records, record)
 	}
 	responseRecord, responseErr := sessionCacheResponseRecordFromRuntime(response)
 	if responseErr != nil {
 		return fmt.Errorf("adapt cache response record: %w", responseErr)
 	}
 	records = append(records, responseRecord)
-	_, err := e.steerWithCommitReceiptRaw(
-		provenance,
-		steerProviderObservationIntent(records, response, warning, cacheWarningEntryVisibility(e.cfg.CacheWarningMode), true),
-	)
+	visibility := cacheWarningEntryVisibility(e.cfg.CacheWarningMode)
+	_, err := e.steerWithCommitReceiptRaw(provenance, func(out *steeringOutput) error {
+		stepID := out.stepID()
+		appended, receipt, appendErr := out.eventLog.AppendRecordsAtomic(stepID, records)
+		out.receipt = receipt
+		if !receipt.Committed {
+			return appendErr
+		}
+		out.modelRequests().RequestCache().RecordResponse(response)
+		if warning == nil {
+			return appendErr
+		}
+		if len(appended) != len(records) {
+			return errors.Join(appendErr, fmt.Errorf("provider observation appended %d records, want %d", len(appended), len(records)))
+		}
+		warningProvenance, provenanceErr := transcriptProvenanceFromRecord(appended[0])
+		if provenanceErr != nil {
+			return errors.Join(appendErr, provenanceErr)
+		}
+		out.transcriptRuntimeState().CountCacheWarning(*warning)
+		return errors.Join(appendErr, out.emitRaw(Event{
+			Kind:                       EventCacheWarning,
+			StepID:                     stepID,
+			CacheWarning:               copyCacheWarning(warning),
+			CacheWarningVisibility:     visibility,
+			CommittedTranscriptChanged: true,
+			CommittedProvenance:        &warningProvenance,
+		}))
+	})
 	return err
 }
 

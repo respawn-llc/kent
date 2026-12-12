@@ -359,7 +359,7 @@ func seedDanglingToolCall(t *testing.T, engine *Engine, call llm.ToolCall) strin
 	var originalStepID string
 	if err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
 		originalStepID = stepID
-		return engine.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}}}))
+		return engine.steer(stepID, steerMessageIntent(llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}}))
 	}); err != nil {
 		t.Fatalf("append dangling tool call: %v", err)
 	}
@@ -595,26 +595,26 @@ func TestCompactionMissingOutputAfterCollapsePanics(t *testing.T) {
 		},
 	}
 	eng := mustNewExecTestEngine(t, store, client, Config{Model: "gpt-6-sol"})
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{
+	if err := eng.steerRuntime(steerMessageIntent(llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{
 		ID:    "call-shell",
 		Name:  "exec_command",
 		Input: json.RawMessage(`{}`),
-	}}}})); err != nil {
+	}}})); err != nil {
 		t.Fatalf("append shell tool call: %v", err)
 	}
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{
+	if err := eng.steerRuntime(steerMessageIntent(llm.Message{
 		Role:       llm.RoleTool,
 		ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call-shell")),
 		Name:       textutil.Value("exec_command"),
 		Content:    textutil.Value(`{"output":"` + strings.Repeat("x", 120_000) + `"}`),
-	}})); err != nil {
+	})); err != nil {
 		t.Fatalf("append shell tool output: %v", err)
 	}
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{
+	if err := eng.steerRuntime(steerMessageIntent(llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{
 		ID:    "call-missing",
 		Name:  "exec_command",
 		Input: json.RawMessage(`{}`),
-	}}}})); err != nil {
+	}}})); err != nil {
 		t.Fatalf("append dangling tool call: %v", err)
 	}
 	request := llm.CompactionRequest{

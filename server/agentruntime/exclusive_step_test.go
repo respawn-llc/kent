@@ -81,7 +81,7 @@ func TestExclusiveStepLifecycleEagerCompactsAfterSuccessfulFinalAtConsumedThresh
 		context.Background(),
 		exclusiveStepOptions{EmitRunState: true, ActiveKind: ActiveKindUserTurn},
 		func(_ context.Context, stepID string) error {
-			if err := engine.steer(runtimeTestStepID(stepID), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
+			if err := engine.steer(runtimeTestStepID(stepID), steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")})); err != nil {
 				return err
 			}
 			engine.setLastUsage(llm.Usage{InputTokens: textutil.Value(1_650), WindowTokens: 2_000, ContextUsage: &llm.ContextUsage{Tokens: 1_650, MeasurementPoint: llm.ContextMeasurementInput}})
@@ -120,7 +120,7 @@ func TestExclusiveStepLifecycleEagerCompactsEligibleAgentKinds(t *testing.T) {
 				context.Background(),
 				exclusiveStepOptions{EmitRunState: true, ActiveKind: kind},
 				func(_ context.Context, stepID string) error {
-					if err := engine.steer(runtimeTestStepID(stepID), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleDeveloper, Content: textutil.Value("input")}})); err != nil {
+					if err := engine.steer(runtimeTestStepID(stepID), steerSilentMessageIntent(llm.Message{Role: llm.RoleDeveloper, Content: textutil.Value("input")})); err != nil {
 						return err
 					}
 					engine.setLastUsage(llm.Usage{InputTokens: textutil.Value(1_760), WindowTokens: 2_000, ContextUsage: &llm.ContextUsage{Tokens: 1_760, MeasurementPoint: llm.ContextMeasurementInput}})
@@ -388,7 +388,7 @@ func TestExclusiveStepLifecycleFailedEagerCompactionDoesNotRetry(t *testing.T) {
 		context.Background(),
 		exclusiveStepOptions{EmitRunState: true, ActiveKind: ActiveKindUserTurn},
 		func(_ context.Context, stepID string) error {
-			if err := engine.steer(runtimeTestStepID(stepID), steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
+			if err := engine.steer(runtimeTestStepID(stepID), steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")})); err != nil {
 				return err
 			}
 			engine.setLastUsage(llm.Usage{InputTokens: textutil.Value(1_760), WindowTokens: 2_000, ContextUsage: &llm.ContextUsage{Tokens: 1_760, MeasurementPoint: llm.ContextMeasurementInput}})
@@ -1107,7 +1107,7 @@ func TestManualCompactionReleasesActiveStep(t *testing.T) {
 		Usage:     llm.Usage{WindowTokens: 200000},
 	}}}
 	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Model: "gpt-6-sol", CompactionMode: "local"})
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}})); err != nil {
+	if err := eng.steerRuntime(steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")})); err != nil {
 		t.Fatalf("append seed message: %v", err)
 	}
 

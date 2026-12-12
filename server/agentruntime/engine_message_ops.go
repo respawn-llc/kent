@@ -130,36 +130,6 @@ func (e *Engine) publishCommittedFinalizedToolCompletion(
 	return errors.Join(err, e.emitRaw(Event{Kind: EventLocalEntryAdded, LocalEntry: entry, CommittedTranscriptChanged: true, CommittedProvenance: cloneTranscriptCommittedRowProvenance(feedbackProvenance)}.withStepID(feedbackStepID)))
 }
 
-func (e *Engine) persistToolCompletionRaw(stepID string, result tools.Result) (session.CommitReceipt, *TranscriptCommittedRowProvenance, error) {
-	receipt, provenance, _, err := e.persistFinalizedToolCompletionRaw(
-		textutil.OptionalExactString(stepID),
-		finalizedToolCompletion{Result: result},
-	)
-	return receipt, provenance, err
-}
-
-func (e *Engine) persistFinalizedToolCompletionRaw(
-	stepID *string,
-	completion finalizedToolCompletion,
-) (session.CommitReceipt, *TranscriptCommittedRowProvenance, *TranscriptCommittedRowProvenance, error) {
-	prepared, err := e.prepareFinalizedToolCompletion(completion)
-	if err != nil {
-		return session.CommitReceipt{}, nil, nil, err
-	}
-	records, receipt, err := e.eventLog.AppendRecordsAtomic(
-		stepID,
-		prepared.records,
-	)
-	if !receipt.Committed {
-		return receipt, nil, nil, err
-	}
-	applied, applyErr := e.applyPreparedFinalizedToolCompletion(stepID, prepared, records)
-	if applyErr != nil {
-		return receipt, nil, nil, errors.Join(err, applyErr)
-	}
-	return receipt, &applied.completionProvenance, applied.feedbackProvenance, err
-}
-
 func (e *Engine) prepareStoredToolCompletion(
 	r tools.Result,
 ) (storedToolCompletion, string, bool, error) {
@@ -456,7 +426,6 @@ func (e *Engine) appendMessageRaw(
 	stepID *string,
 	msg llm.Message,
 	eventPolicy steeringMessageEventPolicy,
-	persist bool,
 	provenanceDestination **TranscriptCommittedRowProvenance,
 	queueItemID *runtimeids.QueueItemID,
 ) (session.CommitReceipt, error) {
@@ -468,37 +437,30 @@ func (e *Engine) appendMessageRaw(
 		prepared.record.QueueItemIDs = []string{queueItemID.String()}
 	}
 	previousCommittedCount := e.CommittedTranscriptEntryCount()
-	receipt := session.CommitReceipt{}
-	var appendErr error
-	var provenance *TranscriptCommittedRowProvenance
-	if persist {
-		appended, err := e.appendPreparedMessageEvent(stepID, prepared)
-		receipt = appended.CommitReceipt
-		appendErr = err
-		if !receipt.Committed {
-			return receipt, appendErr
-		}
-		value, provenanceErr := transcriptProvenanceFromRecord(appended.Record)
-		if provenanceErr != nil {
-			return receipt, errors.Join(appendErr, provenanceErr)
-		}
-		provenance = &value
+	appended, appendErr := e.appendPreparedMessageEvent(stepID, prepared)
+	receipt := appended.CommitReceipt
+	if !receipt.Committed {
+		return receipt, appendErr
+	}
+	provenance, provenanceErr := transcriptProvenanceFromRecord(appended.Record)
+	if provenanceErr != nil {
+		return receipt, errors.Join(appendErr, provenanceErr)
 	}
 	if projectionErr := e.applyPreparedMessageProjection(stepID, prepared); projectionErr != nil {
 		return receipt, errors.Join(appendErr, fmt.Errorf("append message projection: %w", projectionErr))
 	}
 	if provenanceDestination != nil {
-		*provenanceDestination = cloneTranscriptCommittedRowProvenance(provenance)
+		*provenanceDestination = cloneTranscriptCommittedRowProvenance(&provenance)
 	}
 	currentCommittedCount := e.CommittedTranscriptEntryCount()
 	if eventPolicy != steeringMessageEventNone &&
 		currentCommittedCount > previousCommittedCount &&
-		e.shouldEmitCommittedMessageEvent(prepared.message) {
+		shouldEmitCommittedMessageEvent(prepared.message) {
 		e.emitRaw(Event{
 			Kind:                       EventConversationUpdated,
 			CommittedTranscriptChanged: true,
 			Message:                    prepared.message,
-			CommittedProvenance:        cloneTranscriptCommittedRowProvenance(provenance),
+			CommittedProvenance:        cloneTranscriptCommittedRowProvenance(&provenance),
 		}.withStepID(stepID))
 	}
 	return receipt, appendErr
@@ -561,21 +523,6 @@ func shouldEmitCommittedMessageEvent(msg llm.Message) bool {
 	return len(VisibleChatEntriesFromMessage(msg)) > 0
 }
 
-func (e *Engine) shouldEmitCommittedMessageEvent(msg llm.Message) bool {
-	if !shouldEmitCommittedMessageEvent(msg) {
-		return false
-	}
-	if msg.Role != llm.RoleTool {
-		return true
-	}
-	callID, present := textutil.OptionalValue(msg.ToolCallID)
-	if !present {
-		return true
-	}
-	_, completed := e.transcriptRuntimeState().ToolCompletionSnapshot(callID)
-	return !completed
-}
-
 func (e *Engine) publishQueuedInput(stepID *string, prepared preparedMessageProjection, batch []string, queueItems []QueuedUserMessage, provenance TranscriptCommittedRowProvenance) {
 	message := prepared.message
 	normalizedItems := normalizedQueuedUserMessageStatusItems(queueItems)
@@ -599,7 +546,7 @@ func (e *Engine) publishQueuedInput(stepID *string, prepared preparedMessageProj
 			CommittedProvenance:          &provenance,
 		}.withStepID(stepID)
 	}
-	if prepared.message.Role == llm.RoleUser || e.shouldEmitCommittedMessageEvent(prepared.message) {
+	if prepared.message.Role == llm.RoleUser || shouldEmitCommittedMessageEvent(prepared.message) {
 		e.emitRaw(event)
 	}
 	for _, item := range normalizedItems {

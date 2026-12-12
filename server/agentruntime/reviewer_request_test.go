@@ -151,7 +151,7 @@ func TestBuildReviewerRequestPreservesTranscriptBytes(t *testing.T) {
 		Model:    "gpt-6-sol",
 		Reviewer: ReviewerConfig{Model: "gpt-6-sol"},
 	})
-	if err := steerInActiveTestRun(t, eng, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value(seedContent)}})); err != nil {
+	if err := steerInActiveTestRun(t, eng, steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value(seedContent)})); err != nil {
 		t.Fatalf("append seed message: %v", err)
 	}
 
@@ -217,7 +217,7 @@ func TestReviewerSuggestions_ReopenKeepsPromptCachePrefixStable(t *testing.T) {
 	}
 	eng := mustNewTestEngine(t, store, engineClient, tools.NewRegistry(), Config{Model: "gpt-6-sol", Reviewer: ReviewerConfig{Model: "gpt-6-sol"}})
 	t.Cleanup(func() { _ = eng.Close() })
-	if err := steerInActiveTestRun(t, eng, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("first request")}})); err != nil {
+	if err := steerInActiveTestRun(t, eng, steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("first request")})); err != nil {
 		t.Fatalf("append first message: %v", err)
 	}
 	if _, err := runReviewerSuggestionsInActiveTestRun(t, context.Background(), eng, reviewerClient); err != nil {
@@ -233,7 +233,7 @@ func TestReviewerSuggestions_ReopenKeepsPromptCachePrefixStable(t *testing.T) {
 	}
 	reopenedEng := mustNewTestEngine(t, reopened, engineClient, tools.NewRegistry(), Config{Model: "gpt-6-sol", Reviewer: ReviewerConfig{Model: "gpt-6-sol"}})
 	t.Cleanup(func() { _ = reopenedEng.Close() })
-	if err := steerInActiveTestRun(t, reopenedEng, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("second request")}})); err != nil {
+	if err := steerInActiveTestRun(t, reopenedEng, steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("second request")})); err != nil {
 		t.Fatalf("append second message: %v", err)
 	}
 	if _, err := runReviewerSuggestionsInActiveTestRun(t, context.Background(), reopenedEng, reviewerClient); err != nil {

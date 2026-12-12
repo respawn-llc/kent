@@ -66,10 +66,7 @@ func TestProviderUsageRecordsLocalCompaction(t *testing.T) {
 	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{providerUsageTestResponse(13)}}
 	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol", CompactionMode: "local"})
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(
-		steeringPriorityNormal, steeringMessageEventNone, true,
-		[]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("compact locally")}},
-	)); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("compact locally")})); err != nil {
 		t.Fatalf("persist local compaction input: %v", err)
 	}
 	if _, receipt, err := compactNowInActiveTestRun(t, engine, compactionModeManual, compactionInstructionsInput{}); err != nil || !receipt.Committed {
@@ -97,12 +94,7 @@ func TestProviderUsageHistorySurvivesCompactionAndReopen(t *testing.T) {
 	if len(beforeCompactionRecords) != 2 {
 		t.Fatalf("provider usage records before compaction = %d, want 2", len(beforeCompactionRecords))
 	}
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(
-		steeringPriorityNormal,
-		steeringMessageEventNone,
-		true,
-		[]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("compact retained usage")}},
-	)); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("compact retained usage")})); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 	if _, receipt, err := compactNowInActiveTestRun(t, engine, compactionModeManual, compactionInstructionsInput{}); err != nil || !receipt.Committed {

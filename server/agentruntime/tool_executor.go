@@ -126,12 +126,13 @@ func (t *defaultToolExecutor) ExecuteToolCalls(
 				resultGroupUnit{result: res},
 				&outcome,
 			)
+			var commands []steeringIntent
 			if askBatch != nil {
 				id := tc.ID
 				event := Event{Kind: EventQuestionCandidateFinished, StepID: exactStepIDPointer(stepID), FinishedQuestionCandidate: &id}
-				report.items = append([]steeringItem{{event: &event}}, report.items...)
+				commands = append(commands, steerEventIntent(event))
 			}
-			if err := e.steer(stepID, report); err != nil {
+			if err := e.steer(stepID, append(commands, report)...); err != nil {
 				if fatal := collector.fatalSnapshot(); fatal != nil {
 					cancelExecution()
 					callErrs[idx] = fatal

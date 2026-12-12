@@ -15,11 +15,11 @@ import (
 func TestForkedSessionPreservesHandoffHistoryWithoutResumingIt(t *testing.T) {
 	store := mustCreateFileTestSession(t)
 	engine := mustNewHandoffTestEngine(t, store, &fakeClient{}, Config{})
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("first")}})); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("first")})); err != nil {
 		t.Fatalf("persist first user message: %v", err)
 	}
 	handoffCall := persistSuccessfulTriggerHandoff(t, engine, "fork-handoff")
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("fork anchor")}})); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("fork anchor")})); err != nil {
 		t.Fatalf("persist fork anchor: %v", err)
 	}
 

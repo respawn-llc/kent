@@ -23,7 +23,7 @@ func (e *Engine) SteerWorktreeTransitionFailure(outcome clientui.WorktreeTransit
 	if selector := outcome.Failure.SelectorError; selector != nil {
 		diagnostic = fmt.Sprintf("selector %q did not resolve to one available Worktree; choose an exact Worktree ID or path", selector.Input)
 	}
-	return e.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{
+	return e.steerRuntime(steerMessageIntent(llm.Message{
 		Role:        llm.RoleDeveloper,
 		MessageType: textutil.Value(llm.MessageTypeErrorFeedback),
 		Content: textutil.Value(fmt.Sprintf(
@@ -32,7 +32,7 @@ func (e *Engine) SteerWorktreeTransitionFailure(outcome clientui.WorktreeTransit
 			outcome.OperationID.String(),
 			diagnostic,
 		)),
-	}}))
+	}))
 }
 
 func (e *Engine) materializePendingWorktreeReminder(stepID string) error {
@@ -83,9 +83,7 @@ func (e *Engine) steerWorktreeTransitionRaw(previous *session.WorktreeReminderSt
 	}
 	messages, err := e.worktreeSwitchMessages(current)
 	if err == nil {
-		err = e.steerOrdered(sessionSteeringProvenance(), steerMessagesWithPersistenceIntent(
-			steeringPriorityRuntimeContext, steeringMessageEventDefault, true, messages,
-		))
+		err = e.steerOrdered(sessionSteeringProvenance(), steerMessagesIntent(messages)...)
 	}
 	if err != nil {
 		return &worktreeTransitionDeliveryError{err}

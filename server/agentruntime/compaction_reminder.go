@@ -50,11 +50,11 @@ func (c compactionReminderCoordinator) maybeAppend(ctx context.Context, stepID s
 	if content == "" {
 		return nil
 	}
-	if err := e.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{
+	if err := e.steer(stepID, steerMessageIntent(llm.Message{
 		Role:        llm.RoleDeveloper,
 		MessageType: textutil.Value(llm.MessageTypeCompactionSoonReminder),
 		Content:     textutil.Value(content),
-	}})); err != nil {
+	})); err != nil {
 		return err
 	}
 	return e.persistCompactionSoonReminderIssued(true)

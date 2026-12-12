@@ -583,12 +583,7 @@ func TestLocalCompactionKeepsRoutingStateSeparateFromMainTurn(t *testing.T) {
 		Config{Model: "gpt-6-sol", CompactionMode: "local"},
 	)
 	err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(ctx context.Context, stepID string) error {
-		if err := engine.steer(stepID, steerMessagesWithPersistenceIntent(
-			steeringPriorityNormal,
-			steeringMessageEventNone,
-			true,
-			[]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("compact this turn")}},
-		)); err != nil {
+		if err := engine.steer(stepID, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("compact this turn")})); err != nil {
 			return err
 		}
 		mainRequest, err := engine.buildActiveTurnDispatchRequest(ctx, stepID, nil, true)
@@ -677,12 +672,7 @@ func TestRemoteCompactionRetryAndLocalFallbackKeepTurnStateScopes(t *testing.T) 
 		Config{Model: "gpt-6-sol", CompactionMode: "native"},
 	)
 	err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(ctx context.Context, stepID string) error {
-		if err := engine.steer(stepID, steerMessagesWithPersistenceIntent(
-			steeringPriorityNormal,
-			steeringMessageEventNone,
-			true,
-			[]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("compact within this turn")}},
-		)); err != nil {
+		if err := engine.steer(stepID, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("compact within this turn")})); err != nil {
 			return err
 		}
 		request, err := engine.buildActiveTurnDispatchRequest(ctx, stepID, nil, true)

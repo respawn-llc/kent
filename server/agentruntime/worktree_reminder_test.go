@@ -117,13 +117,13 @@ func TestPersistedWorktreeContextRejectsDuplicateSourcePath(t *testing.T) {
 		"/tmp/worktree",
 	))
 	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{})
-	err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{
+	err := eng.steerRuntime(steerMessageIntent(llm.Message{
 		Role:            llm.RoleDeveloper,
 		MessageType:     textutil.Value(llm.MessageTypeWorktreeMode),
 		SourcePath:      textutil.Value(target.EffectiveCwd),
 		WorktreeContext: &target.WorktreeContext,
 		Content:         textutil.Value("typed worktree context"),
-	}}))
+	}))
 	if err == nil {
 		t.Fatal("expected duplicate worktree source path to be rejected")
 	}
@@ -329,7 +329,7 @@ func TestRunStepLoopCountsPendingWorktreeReminderBeforeAutoCompaction(t *testing
 		AutoCompactTokenLimit: 10_000,
 		CompactionMode:        "native",
 	})
-	if err := steerInActiveTestRun(t, eng, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}})); err != nil {
+	if err := steerInActiveTestRun(t, eng, steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")})); err != nil {
 		t.Fatalf("append seed: %v", err)
 	}
 	eng.setLastUsage(llm.Usage{InputTokens: textutil.Value(9_999), WindowTokens: 20_000, ContextUsage: &llm.ContextUsage{Tokens: 9_999, MeasurementPoint: llm.ContextMeasurementInput}})
@@ -522,10 +522,7 @@ func TestResumePreparesCompactedWorktreeContextOnce(t *testing.T) {
 			engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{
 				Model: "gpt-6-sol", CompactionMode: mode,
 			})
-			if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(
-				steeringPriorityNormal, steeringMessageEventNone, true,
-				[]llm.Message{{Role: llm.RoleUser, Content: new("seed")}},
-			)); err != nil {
+			if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: new("seed")})); err != nil {
 				t.Fatal(err)
 			}
 			if err := engine.CompactContext(t.Context(), ""); err != nil {
