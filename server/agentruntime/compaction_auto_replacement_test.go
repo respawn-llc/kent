@@ -30,7 +30,7 @@ func TestAutoCompactionRecomputesUsageFromReplacementHistory(t *testing.T) {
 	if err := engine.drainRuntimeOperations(t.Context()); err != nil {
 		t.Fatalf("drain goal setup: %v", err)
 	}
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")})); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 	engine.setLastUsage(llm.Usage{InputTokens: textutil.Value(autoCompactLimit), WindowTokens: 200_000, ContextUsage: &llm.ContextUsage{Tokens: autoCompactLimit, MeasurementPoint: llm.ContextMeasurementInput}})
@@ -105,12 +105,7 @@ func TestAutoCompactionLocalCarriesPreservedUserMessageInOrder(t *testing.T) {
 		ContextWindowTokens:   200_000,
 		AutoCompactTokenLimit: 190_000,
 	})
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(
-		steeringPriorityNormal,
-		steeringMessageEventNone,
-		true,
-		[]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("local automatic carryover")}},
-	)); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("local automatic carryover")})); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 	engine.setLastUsage(llm.Usage{InputTokens: textutil.Value(190_000), WindowTokens: 200_000, ContextUsage: &llm.ContextUsage{Tokens: 190_000, MeasurementPoint: llm.ContextMeasurementInput}})

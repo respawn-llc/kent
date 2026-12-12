@@ -70,12 +70,6 @@ type danglingToolCall struct {
 	stepID *string
 }
 
-type steeringMissingToolOutputRepair struct {
-	repairStepID *string
-	disposition  missingToolOutputRepairDisposition
-	repaired     int
-}
-
 func (e *Engine) repairMissingToolOutputsByAppending(
 	repairStepID *string,
 	disposition missingToolOutputRepairDisposition,
@@ -83,10 +77,14 @@ func (e *Engine) repairMissingToolOutputsByAppending(
 	if e == nil || e.store == nil {
 		return 0, nil
 	}
-	repair := &steeringMissingToolOutputRepair{repairStepID: textutil.Pointer(repairStepID), disposition: disposition}
-	intent := steeringIntent{
-		priority: steeringPriorityNormal,
-		items:    []steeringItem{{missingToolOutputRepair: repair}},
+	var repaired int
+	intent := func(out *steeringOutput) error {
+		count, err := out.repairMissingToolOutputsByAppendingRaw(repairStepID, disposition)
+		repaired = count
+		if count > 0 {
+			out.activity = workflowPostCompletionDurableActivity
+		}
+		return err
 	}
 	var err error
 	if stepID, present := textutil.OptionalExact(repairStepID); present {
@@ -94,7 +92,7 @@ func (e *Engine) repairMissingToolOutputsByAppending(
 	} else {
 		err = e.steerOrdered(sessionSteeringProvenance(), intent)
 	}
-	return repair.repaired, err
+	return repaired, err
 }
 
 func (e *Engine) repairMissingToolOutputsByAppendingRaw(

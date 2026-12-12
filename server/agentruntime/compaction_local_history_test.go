@@ -31,10 +31,10 @@ func TestManualCompactionLocalUsesHistorySinceLastCompactionCheckpoint(t *testin
 		Model:          "gpt-6-sol",
 		CompactionMode: "local",
 	})
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleAssistant, ReasoningItems: []llm.ReasoningItem{{
+	if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{Role: llm.RoleAssistant, ReasoningItems: []llm.ReasoningItem{{
 		ID:               preBoundaryID,
 		EncryptedContent: "before",
-	}}}})); err != nil {
+	}}})); err != nil {
 		t.Fatalf("persist pre-boundary reasoning: %v", err)
 	}
 	checkpointStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
@@ -55,10 +55,10 @@ func TestManualCompactionLocalUsesHistorySinceLastCompactionCheckpoint(t *testin
 	if err != nil || !receipt.Committed {
 		t.Fatalf("persist compaction checkpoint: receipt=%+v error=%v", receipt, err)
 	}
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleAssistant, ReasoningItems: []llm.ReasoningItem{{
+	if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{Role: llm.RoleAssistant, ReasoningItems: []llm.ReasoningItem{{
 		ID:               postBoundaryID,
 		EncryptedContent: "after",
-	}}}})); err != nil {
+	}}})); err != nil {
 		t.Fatalf("persist post-boundary reasoning: %v", err)
 	}
 
@@ -144,7 +144,7 @@ func TestSpeculativeCompactionLocalRetriesWhenModelAttemptsToolCalls(t *testing.
 		),
 		Config{Model: "gpt-6-sol", CompactionMode: "local"},
 	)
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")})); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 
@@ -207,7 +207,7 @@ func TestManualCompactionDisabledWhenModeNone(t *testing.T) {
 		Model:          "gpt-6-sol",
 		CompactionMode: "none",
 	})
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")})); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 

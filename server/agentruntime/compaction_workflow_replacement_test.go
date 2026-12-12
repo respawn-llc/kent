@@ -43,22 +43,22 @@ func TestWorkflowPostCompletionCompactionDefersGenerationContextUntilNextRequest
 		Config{Model: "gpt-6-sol"},
 	)
 	workflowIdentity := workflowruntime.CurrentNodePromptIdentity(currentNode)
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{
+	if err := steerInActiveTestRun(t, engine, steerMessageIntent(llm.Message{
 		Role:        llm.RoleDeveloper,
 		MessageType: textutil.Value(llm.MessageTypeWorkflowMode),
 		SourcePath:  textutil.Value(workflowIdentity),
 		Content:     textutil.Value("previous assignment"),
-	}})); err != nil {
+	})); err != nil {
 		t.Fatalf("persist previous workflow assignment: %v", err)
 	}
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("workflow carryover")}})); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("workflow carryover")})); err != nil {
 		t.Fatalf("persist workflow carryover prompt: %v", err)
 	}
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{
+	if err := steerInActiveTestRun(t, engine, steerMessageIntent(llm.Message{
 		Role:    llm.RoleAssistant,
 		Phase:   textutil.Value(llm.MessagePhaseFinal),
 		Content: textutil.Value("completed terminal output"),
-	}})); err != nil {
+	})); err != nil {
 		t.Fatalf("persist terminal output: %v", err)
 	}
 
@@ -332,7 +332,7 @@ func TestWorkflowAssignmentApplicationPreservesPostCompletionBoundary(t *testing
 	if err != nil {
 		t.Fatalf("build workflow assignment: %v", err)
 	}
-	receipt, err := engine.steerRuntimeWithCommitReceipt(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{message}))
+	receipt, err := engine.steerRuntimeWithCommitReceipt(steerMessageIntent(message))
 	if err != nil || !receipt.Committed {
 		t.Fatalf("workflow assignment application: %+v error=%v", receipt, err)
 	}
@@ -368,37 +368,22 @@ func TestWorkflowResumeRestoresAssignmentAfterActualWorkflowCompaction(t *testin
 		config,
 		Config{Model: "gpt-6-sol"},
 	)
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(
-		steeringPriorityNormal,
-		steeringMessageEventDefault,
-		true,
-		[]llm.Message{{
-			Role:        llm.RoleDeveloper,
-			MessageType: textutil.Value(llm.MessageTypeWorkflowMode),
-			SourcePath:  textutil.Value(workflowIdentity),
-			Content:     textutil.Value("assignment"),
-		}},
-	)); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerMessageIntent(llm.Message{
+		Role:        llm.RoleDeveloper,
+		MessageType: textutil.Value(llm.MessageTypeWorkflowMode),
+		SourcePath:  textutil.Value(workflowIdentity),
+		Content:     textutil.Value("assignment"),
+	})); err != nil {
 		t.Fatalf("persist assignment: %v", err)
 	}
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(
-		steeringPriorityNormal,
-		steeringMessageEventNone,
-		true,
-		[]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("carryover")}},
-	)); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("carryover")})); err != nil {
 		t.Fatalf("persist carryover: %v", err)
 	}
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(
-		steeringPriorityNormal,
-		steeringMessageEventDefault,
-		true,
-		[]llm.Message{{
-			Role:    llm.RoleAssistant,
-			Phase:   textutil.Value(llm.MessagePhaseFinal),
-			Content: textutil.Value("interrupted"),
-		}},
-	)); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerMessageIntent(llm.Message{
+		Role:    llm.RoleAssistant,
+		Phase:   textutil.Value(llm.MessagePhaseFinal),
+		Content: textutil.Value("interrupted"),
+	})); err != nil {
 		t.Fatalf("persist terminal output: %v", err)
 	}
 
@@ -614,7 +599,7 @@ func TestWorkflowContinuationPreservesBoundaryAcrossFailedCACAttempt(t *testing.
 	)
 	commitWorkflowPostCompletionTestSummary(t, engine)
 	headlessType := llm.MessageTypeHeadlessMode
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleDeveloper, MessageType: &headlessType}})); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerMessageIntent(llm.Message{Role: llm.RoleDeveloper, MessageType: &headlessType})); err != nil {
 		t.Fatalf("steer canonical meta context: %v", err)
 	}
 
@@ -655,7 +640,7 @@ func TestWorkflowPostCompletionRestoreIgnoresCacheRequestObservation(t *testing.
 	}
 }
 
-func TestWorkflowPostCompletionBoundaryPreservesLocalDiagnosticSteering(t *testing.T) {
+func TestWorkflowPostCompletionBoundarySurvivesLocalDiagnosticUntilGoalNotice(t *testing.T) {
 	t.Parallel()
 	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	mode := session.CompactionModeWorkflowPostCompletion
@@ -671,6 +656,14 @@ func TestWorkflowPostCompletionBoundaryPreservesLocalDiagnosticSteering(t *testi
 	}
 	if !engine.compactionRuntimeState().WorkflowPostCompletionBoundary() {
 		t.Fatal("local diagnostic steering consumed the post-completion boundary")
+	}
+	message, err := goalNoticeMessage(GoalNoticeClear, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := engine.steerRuntimeWithCommitReceipt(steerGoalNoticeAndStatusIntent(message, GoalStatusUpdate{Cleared: true}))
+	if err != nil || !receipt.Committed || engine.compactionRuntimeState().WorkflowPostCompletionBoundary() {
+		t.Fatalf("goal notice should consume the boundary: receipt=%+v err=%v", receipt, err)
 	}
 }
 
@@ -736,11 +729,6 @@ func TestWorkflowPostCompletionActivityPolicyPreservesMetaAndConsumesActivity(t 
 		state.WorkflowPostCompletionBoundary() {
 		t.Fatal("ordinary activity did not consume the boundary exactly once")
 	}
-	if activity := workflowPostCompletionActivityForSteeringItem(steeringItem{
-		goalNoticeAndStatus: &steeringGoalNoticeAndStatus{},
-	}); activity != workflowPostCompletionDurableActivity {
-		t.Fatalf("goal notice activity = %d, want durable activity", activity)
-	}
 }
 
 func TestWorkflowPostCompletionCompactionUsesLocalGenerateClient(t *testing.T) {
@@ -765,14 +753,14 @@ func TestWorkflowPostCompletionCompactionUsesLocalGenerateClient(t *testing.T) {
 		tools.NewRegistry(),
 		Config{Model: "gpt-6-sol", CompactionMode: "local"},
 	)
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("local workflow carryover")}})); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("local workflow carryover")})); err != nil {
 		t.Fatalf("persist local workflow carryover prompt: %v", err)
 	}
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{
+	if err := steerInActiveTestRun(t, engine, steerMessageIntent(llm.Message{
 		Role:    llm.RoleAssistant,
 		Phase:   textutil.Value(llm.MessagePhaseFinal),
 		Content: textutil.Value("completed terminal output"),
-	}})); err != nil {
+	})); err != nil {
 		t.Fatalf("persist terminal output: %v", err)
 	}
 
@@ -867,15 +855,15 @@ func TestRemoteCompactionRefreshesWorkflowTaskAwareness(t *testing.T) {
 		},
 		Config{Model: "gpt-6-sol"},
 	)
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{
+	if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{
 		Role:        llm.RoleDeveloper,
 		MessageType: textutil.Value(llm.MessageTypeWorkflowMode),
 		SourcePath:  textutil.Value("stale-workflow"),
 		Content:     textutil.Value("stale"),
-	}})); err != nil {
+	})); err != nil {
 		t.Fatalf("persist stale workflow context: %v", err)
 	}
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")})); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 
@@ -1012,7 +1000,7 @@ func TestWorkflowRequestAfterCompactionUsesOneCurrentAssignmentPrompt(t *testing
 					mustTestCurrentNodeReference(t, "task", "node", test.existingBranchKey),
 				)
 			}
-			if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{
+			if err := steerInActiveTestRun(t, engine, steerSilentMessagesIntent([]llm.Message{
 				{
 					Role:        llm.RoleDeveloper,
 					MessageType: textutil.Value(llm.MessageTypeWorkflowMode),
@@ -1020,7 +1008,7 @@ func TestWorkflowRequestAfterCompactionUsesOneCurrentAssignmentPrompt(t *testing
 					Content:     textutil.Value("existing workflow instructions"),
 				},
 				{Role: llm.RoleUser, Content: textutil.Value("input")},
-			})); err != nil {
+			})...); err != nil {
 				t.Fatalf("persist compaction input: %v", err)
 			}
 
@@ -1091,14 +1079,13 @@ func TestWorkflowResumeDoesNotTreatDormantManualSummaryAsInProgressAssignment(t 
 	source := mustNewTestEngine(t, store, &fakeCompactionClient{
 		compactionResponses: []llm.CompactionResponse{remoteCompactionReplacement(1_000, 100, 200_000)},
 	}, tools.NewRegistry(), Config{Model: "gpt-6-sol", CompactionMode: "native"})
-	if err := steerInActiveTestRun(t, source, steerMessagesWithPersistenceIntent(
-		steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{
-			{Role: llm.RoleDeveloper, MessageType: new(llm.MessageTypeWorkflowMode),
-				SourcePath: new("completed-source-assignment"), Content: new("completed source")},
-			{Role: llm.RoleUser, Content: new("source input")},
-			{Role: llm.RoleAssistant, Phase: new(llm.MessagePhaseFinal), Content: new("source completed")},
-		},
-	)); err != nil {
+	if err := steerInActiveTestRun(t, source, steerMessagesIntent([]llm.Message{
+		{Role: llm.RoleDeveloper, MessageType: new(llm.MessageTypeWorkflowMode),
+			SourcePath: new("completed-source-assignment"), Content: new("completed source")},
+		{Role: llm.RoleUser, Content: new("source input")},
+		{Role: llm.RoleAssistant, Phase: new(llm.MessagePhaseFinal), Content: new("source completed")},
+	},
+	)...); err != nil {
 		t.Fatal(err)
 	}
 	if err := source.CompactContext(t.Context(), ""); err != nil {
@@ -1171,10 +1158,7 @@ func TestWorkflowHandoffRequestDeliversOneAssignmentAndWorktreeContext(t *testin
 			CurrentNode: reference, TaskShortID: "KENT-42", TransitionPrompt: "Continue the active assignment.",
 		},
 	}, Config{Model: "gpt-6-sol", CompactionMode: "local"})
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(
-		steeringPriorityNormal, steeringMessageEventNone, true,
-		[]llm.Message{{Role: llm.RoleUser, Content: new("seed")}},
-	)); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: new("seed")})); err != nil {
 		t.Fatal(err)
 	}
 	engine.handoffRuntimeState().QueueRequest("preserve the active workflow", "continue")
@@ -1217,7 +1201,7 @@ func TestWorkflowCompactionResetsProtocolViolationBudget(t *testing.T) {
 		},
 		Config{Model: "gpt-6-sol"},
 	)
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")})); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 	for want := int64(1); want <= 2; want++ {

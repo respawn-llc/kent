@@ -828,16 +828,11 @@ func (e *Engine) Interrupt() error {
 }
 
 func (e *Engine) PersistInterruption() error {
-	return e.steerInterruption(steerMessagesWithPersistenceIntent(
-		steeringPriorityNormal,
-		steeringMessageEventDefault,
-		true,
-		[]llm.Message{{
-			Role:        llm.RoleDeveloper,
-			MessageType: textutil.Value(llm.MessageTypeInterruption),
-			Content:     textutil.Value(interruptMessage),
-		}},
-	))
+	return e.steerInterruption(steerMessageIntent(llm.Message{
+		Role:        llm.RoleDeveloper,
+		MessageType: textutil.Value(llm.MessageTypeInterruption),
+		Content:     textutil.Value(interruptMessage),
+	}))
 }
 
 func (e *Engine) SubmitUserMessage(ctx context.Context, text string) (assistant llm.Message, err error) {
@@ -985,12 +980,7 @@ func (e *Engine) executeUserShell(ctx context.Context, stepID string, command ru
 }
 
 func (e *Engine) publishUserShellResult(stepID string, message llm.Message, source *runtimeids.QueueItemID) (session.CommitReceipt, error) {
-	return e.steerWithCommitReceipt(stepID, steeringIntent{
-		priority: steeringPriorityUser,
-		items: []steeringItem{{message: &steeringMessage{
-			message: message, eventPolicy: steeringMessageEventDefault, persist: true, queueItemID: source,
-		}}},
-	})
+	return e.steerWithCommitReceipt(stepID, messageCommand(message, steeringMessageEventDefault, source))
 }
 
 func (e *Engine) runStepLoop(ctx context.Context, stepID string) (llm.Message, error) {

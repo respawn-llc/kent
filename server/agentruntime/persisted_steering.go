@@ -19,12 +19,7 @@ func SteerPersistedMessage(
 		return session.CommitReceipt{}, err
 	}
 	return engine.steerDormantWithCommitReceipt(
-		steerMessagesWithPersistenceIntent(
-			steeringPriorityRuntimeContext,
-			steeringMessageEventDefault,
-			true,
-			[]llm.Message{message},
-		),
+		steerMessageIntent(message),
 	)
 }
 

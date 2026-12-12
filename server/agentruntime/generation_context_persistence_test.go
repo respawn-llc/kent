@@ -20,19 +20,13 @@ func TestCompactionPreparationPersistsOutputOnlyOnce(t *testing.T) {
 		Model: "gpt-6-sol", CompactionMode: "native",
 		OnEvent: func(event Event) { events = append(events, event) },
 	})
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(
-		steeringPriorityNormal, steeringMessageEventNone, true,
-		[]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}},
-	)); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")})); err != nil {
 		t.Fatal(err)
 	}
 	if _, receipt, err := compactNowInActiveTestRun(t, engine, compactionModeManual, compactionInstructionsInput{}); err != nil || !receipt.Committed {
 		t.Fatalf("compaction: %+v %v", receipt, err)
 	}
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(
-		steeringPriorityNormal, steeringMessageEventDefault, true,
-		[]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("accepted after compaction")}},
-	)); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("accepted after compaction")})); err != nil {
 		t.Fatal(err)
 	}
 	userFact := func(engine *Engine) TranscriptCommittedRowFact {

@@ -79,22 +79,22 @@ func (b *defaultBackgroundNoticeScheduler) HandleBackgroundShellUpdate(evt Backg
 }
 
 func (b *defaultBackgroundNoticeScheduler) RecordBackgroundShellUpdate(evt BackgroundShellEvent) error {
-	return b.engine.steerRuntime(backgroundShellUpdateIntent(evt))
+	return b.engine.steerRuntime(backgroundShellUpdateIntents(evt)...)
 }
 
 func (b *defaultBackgroundNoticeScheduler) recordBackgroundShellUpdateRaw(evt BackgroundShellEvent) error {
 	return b.engine.steerOrderedRaw(
 		sessionSteeringProvenance(),
-		backgroundShellUpdateIntent(evt),
+		backgroundShellUpdateIntents(evt)...,
 	)
 }
 
-func backgroundShellUpdateIntent(evt BackgroundShellEvent) steeringIntent {
+func backgroundShellUpdateIntents(evt BackgroundShellEvent) []steeringIntent {
 	intent := steerEventIntent(Event{Kind: EventBackgroundUpdated, Background: &evt})
 	if evt.Type.IsTerminal() && evt.FinishedAt != nil {
-		intent.items = append([]steeringItem{{agentActivity: evt.FinishedAt}}, intent.items...)
+		return []steeringIntent{steerAgentActivityIntent(*evt.FinishedAt), intent}
 	}
-	return intent
+	return []steeringIntent{intent}
 }
 
 func (b *defaultBackgroundNoticeScheduler) QueueBackgroundShellContinuation(evt BackgroundShellEvent) {
@@ -177,7 +177,7 @@ func (b *defaultBackgroundNoticeScheduler) appendDeveloperNotice(msg llm.Message
 	sessionID, _ := textutil.OptionalTrimmed(msg.Name)
 	notice := &queuedBackgroundNotice{
 		sessionID: sessionID,
-		intent:    steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{msg}),
+		intent:    steerMessageIntent(msg),
 		ready:     ready,
 	}
 	b.mu.Lock()

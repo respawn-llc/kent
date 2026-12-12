@@ -121,7 +121,21 @@ func TestPromptCacheLineageExcludesToolChoiceMode(t *testing.T) {
 	}
 }
 
-func TestCacheWarningSteeringUsesCacheWarningModeVisibility(t *testing.T) {
+func prepareCacheReuseDropResponse(ctx context.Context, eng *Engine, stepID string) (cacheObservedRequest, error) {
+	client := newObservedModelClient(&fakeClient{})
+	baseline, err := eng.prepareCacheObservedRequest(ctx, stepID, client, testPromptCacheRequest("cache-key", "alpha"),
+		modelcontract.ProviderOperationPurposeGeneration, cacheResponseObservationExactStep)
+	if err != nil {
+		return cacheObservedRequest{}, err
+	}
+	if err := baseline.complete(modelcontract.ProviderUsageEvidence{}, llm.Usage{CachedInputTokens: textutil.Value(4)}); err != nil {
+		return cacheObservedRequest{}, err
+	}
+	return eng.prepareCacheObservedRequest(ctx, stepID, client, testPromptCacheRequest("cache-key", "alpha", "omega"),
+		modelcontract.ProviderOperationPurposeGeneration, cacheResponseObservationExactStep)
+}
+
+func TestCacheWarningObservationUsesCacheWarningModeVisibility(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name string
@@ -141,15 +155,14 @@ func TestCacheWarningSteeringUsesCacheWarningModeVisibility(t *testing.T) {
 					events = append(events, evt)
 				},
 			})
-			if err := steerInActiveTestRun(t, eng, steerCacheWarningIntent(
-				transcript.CacheWarning{
-					Scope:  transcript.CacheWarningScopeConversation,
-					Reason: transcript.CacheWarningReasonReuseDropped,
-				},
-				cacheWarningEntryVisibility(tt.mode),
-				true,
-			)); err != nil {
-				t.Fatalf("steer cache warning: %v", err)
+			if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(ctx context.Context, stepID string) error {
+				observed, err := prepareCacheReuseDropResponse(ctx, eng, stepID)
+				if err != nil {
+					return err
+				}
+				return observed.complete(modelcontract.ProviderUsageEvidence{}, llm.Usage{CachedInputTokens: textutil.Value(0)})
+			}); err != nil {
+				t.Fatalf("observe cache reuse drop: %v", err)
 			}
 			snapshot := eng.ChatSnapshot()
 			if len(snapshot.Entries) != 1 {

@@ -229,7 +229,7 @@ func TestConflictingAssistantToolCallStepReturnsError(t *testing.T) {
 	t.Run("before persistence", func(t *testing.T) {
 		store := mustCreateFileTestSession(t)
 		engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-		intent := steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{message})
+		intent := steerMessageIntent(message)
 		if err := steerInActiveTestRun(t, engine, intent); err != nil {
 			t.Fatalf("append initial tool call: %v", err)
 		}

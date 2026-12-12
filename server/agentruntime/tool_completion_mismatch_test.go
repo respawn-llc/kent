@@ -26,7 +26,7 @@ func TestToolCompletionDeletionMismatchPanicsBeforePersistenceInDebug(t *testing
 	})
 	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
-	result := mismatchedDeletionCompletion(t, engine, stepID)
+	call, result := prepareMismatchedDeletionCompletion(t, engine, stepID)
 
 	defer func() {
 		recovered := recover()
@@ -56,7 +56,7 @@ func TestToolCompletionDeletionMismatchPanicsBeforePersistenceInDebug(t *testing
 		}
 	}()
 
-	_, _ = engine.steerWithCommitReceipt(stepID, steerToolCompletionIntent(result))
+	_ = reportAndFlushSingleResult(t, engine, stepID, call, result)
 }
 
 func TestToolCompletionDeletionMismatchReleaseFallbackPersistsRecovery(t *testing.T) {
@@ -67,9 +67,9 @@ func TestToolCompletionDeletionMismatchReleaseFallbackPersistsRecovery(t *testin
 	})
 	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
-	result := mismatchedDeletionCompletion(t, engine, stepID)
+	call, result := prepareMismatchedDeletionCompletion(t, engine, stepID)
 
-	if err := engine.steer(stepID, steerToolCompletionIntent(result)); err != nil {
+	if err := reportAndFlushSingleResult(t, engine, stepID, call, result); err != nil {
 		t.Fatalf("persist release fallback: %v", err)
 	}
 	assertDeletionMismatchFallback(t, engine, store, result)
@@ -83,7 +83,8 @@ func TestToolCompletionDeletionMismatchReleaseFallbackPersistsRecovery(t *testin
 
 func TestToolCompletionDeletionMismatchDoesNotApplyUncommittedFallback(t *testing.T) {
 	t.Parallel()
-	store := mustCreateFileTestSession(t)
+	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	var emitted []Event
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
 		Model:   "gpt-6-sol",
@@ -91,23 +92,30 @@ func TestToolCompletionDeletionMismatchDoesNotApplyUncommittedFallback(t *testin
 	})
 	activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
-	result := mismatchedDeletionCompletion(t, engine, activeStepID)
+	call, result := prepareMismatchedDeletionCompletion(t, engine, activeStepID)
 	emitted = nil
-	blocker := mustBlockTestEventLogAppends(t, store)
+	appendErr := errors.New("reject mismatch recovery")
+	gate.FailNext(appendErr)
 
-	receipt, err := engine.steerWithCommitReceipt(activeStepID, steerToolCompletionIntent(result))
-	if err == nil || receipt.Committed {
-		t.Fatalf("uncommitted fallback outcome: receipt=%+v err=%v", receipt, err)
+	err := reportAndFlushSingleResult(t, engine, activeStepID, call, result)
+	if fatal, ok := resultGroupFatalFromError(err); !ok || fatal.Committed || !errors.Is(err, appendErr) {
+		t.Fatalf("uncommitted fallback error = %v, want uncommitted result group failure", err)
 	}
-	if restoreErr := blocker.Restore(); restoreErr != nil {
-		t.Fatalf("restore event-log blocker: %v", restoreErr)
+	for _, message := range engine.transcriptRuntimeState().SnapshotMessages() {
+		if message.Role == llm.RoleTool {
+			t.Fatalf("uncommitted tool output reached provider history: %+v", message)
+		}
 	}
 	window, readErr := mustMaterializeTestEventLog(t, store).ReadRecentRecords(16)
 	if readErr != nil {
 		t.Fatalf("read bounded mismatch records: %v", readErr)
 	}
 	for _, record := range window.Records {
-		switch mustSessionEventPayload(record).(type) {
+		switch payload := mustSessionEventPayload(record).(type) {
+		case session.MessageRecord:
+			if payload.Role == session.MessageRoleTool {
+				t.Fatalf("uncommitted tool output persisted: %+v", record)
+			}
 		case session.ToolCompletionRecord, session.LocalEntryRecord:
 			t.Fatalf("uncommitted fallback persisted recovery data: %+v", record)
 		}
@@ -132,13 +140,13 @@ func TestToolCompletionDeletionMismatchAppliesCommittedFallbackAfterObserverErro
 	})
 	activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
-	result := mismatchedDeletionCompletion(t, engine, activeStepID)
+	call, result := prepareMismatchedDeletionCompletion(t, engine, activeStepID)
 	emitted = nil
 	gate.FailAfterCommit(observerErr)
 
-	receipt, err := engine.steerWithCommitReceipt(activeStepID, steerToolCompletionIntent(result))
-	if !receipt.Committed || !errors.Is(err, observerErr) {
-		t.Fatalf("committed fallback outcome: receipt=%+v err=%v", receipt, err)
+	err := reportAndFlushSingleResult(t, engine, activeStepID, call, result)
+	if fatal, ok := resultGroupFatalFromError(err); !ok || !fatal.Committed || !errors.Is(err, observerErr) {
+		t.Fatalf("committed fallback error = %v, want committed result group observer failure", err)
 	}
 	assertDeletionMismatchFallback(t, engine, store, result)
 	if _, ok := engine.transcriptRuntimeState().liveToolLedger().Lookup(result.CallID); ok {
@@ -196,7 +204,7 @@ func TestExecuteToolCallsCommitsCompletionDiagnosticInResultGroup(t *testing.T) 
 	}
 }
 
-func mismatchedDeletionCompletion(t *testing.T, engine *Engine, stepID string) tools.Result {
+func prepareMismatchedDeletionCompletion(t *testing.T, engine *Engine, stepID string) (llm.ToolCall, tools.Result) {
 	t.Helper()
 	call := llm.ToolCall{
 		ID:          "deletion-call",
@@ -205,17 +213,15 @@ func mismatchedDeletionCompletion(t *testing.T, engine *Engine, stepID string) t
 		CustomInput: textutil.Value("*** Begin Patch\n*** Delete File: target.txt\n*** End Patch\n"),
 	}
 	normalized := normalizeToolCallForTranscript(call, engine.transcriptWorkingDir())
-	if err := engine.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{
+	if err := engine.steer(stepID, steerSilentMessageIntent(llm.Message{
 		Role:      llm.RoleAssistant,
 		ToolCalls: []llm.ToolCall{normalized},
-	}}),
+	}),
 	); err != nil {
 		t.Fatalf("persist deletion call: %v", err)
 	}
-	if _, err := engine.transcriptRuntimeState().RecordLiveToolStart(stepID, normalized); err != nil {
-		t.Fatalf("record live deletion call: %v", err)
-	}
-	return mismatchedDeletionResult(string(call.ID))
+	recordResultGroupTestCallStart(t, engine, stepID, normalized)
+	return normalized, mismatchedDeletionResult(string(call.ID))
 }
 
 func mismatchedDeletionResult(callID string) tools.Result {
