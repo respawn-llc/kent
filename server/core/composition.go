@@ -54,7 +54,6 @@ import (
 	attentionpb "core/shared/protoapi/gen/kent/api/attention"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
-	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/textutil"
@@ -368,7 +367,7 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 		TaskSessions:     workflowTaskSessions,
 		Activity:         workflowActivity,
 		Attention:        workflowAttention,
-	}, workflowRoleResolver, workflowTaskMutations, workflowsvc.WithExecutionTargetInfrastructure(worktreeService), workflowsvc.WithTaskWorktreeDeleter(taskWorktreeDeleter{service: worktreeService}), workflowsvc.WithCurrentNodeExecution(workflowController), workflowsvc.WithWorkflowAttentionFinalizer(workflowAttentionFinalizer), workflowsvc.WithWorkflowTaskSetupEventPublisher(worktreeService))
+	}, workflowRoleResolver, workflowTaskMutations, workflowsvc.WithExecutionTargetInfrastructure(worktreeService), workflowsvc.WithTaskWorktreeDeleter(worktreeService), workflowsvc.WithCurrentNodeExecution(workflowController), workflowsvc.WithWorkflowAttentionFinalizer(workflowAttentionFinalizer), workflowsvc.WithWorkflowTaskSetupEventPublisher(worktreeService))
 	if err != nil {
 		cleanupNewFailure()
 		return nil, fmt.Errorf("workflow bundle: service: %w", err)
@@ -530,25 +529,6 @@ func (p workflowApprovalProjection) PendingInterruptedCurrentNodeProjection(ctx 
 		return workflowattention.InterruptedCurrentNodeProjection{}, false, nil
 	}
 	return workflowattention.InterruptedCurrentNodeProjectionFromStore(projection), true, nil
-}
-
-type taskWorktreeDeleter struct {
-	service *worktree.Service
-}
-
-func (d taskWorktreeDeleter) EnsureTaskWorktreeDeletable(ctx context.Context, taskID string) error {
-	if d.service == nil {
-		return nil
-	}
-	return d.service.EnsureTaskWorktreeDeletable(ctx, taskID)
-}
-
-func (d taskWorktreeDeleter) DeleteTaskWorktree(ctx context.Context, taskID string) (*worktreepb.BranchCleanupOutcome, error) {
-	if d.service == nil {
-		return nil, nil
-	}
-	result, err := d.service.DeleteTaskWorktree(ctx, worktree.DeleteTaskWorktreeRequest{TaskID: taskID})
-	return result.BranchCleanup, err
 }
 
 type workflowViewPendingPromptSource struct {
