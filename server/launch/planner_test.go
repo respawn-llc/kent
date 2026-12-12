@@ -191,7 +191,11 @@ func TestPlannerInteractiveRequiresExplicitOpenOrCreateIntent(t *testing.T) {
 		Settings:        config.Settings{},
 	}, containerDir)
 
-	_, _, err := planner.PlanNewSessionWithPreparedOverrides(t.Context(), SessionRequest{Mode: ModeInteractive}, serverapi.RunPromptOverrides{}, PreparedRunPromptOverrides{})
+	prepared, err := PrepareRunPromptOverridesWithContext(t.Context(), loadLaunchConfig(t, t.TempDir()), serverapi.RunPromptOverrides{}, RunPromptPreparationContext{Mode: ModeInteractive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = planner.PlanNewSessionWithPreparedOverrides(t.Context(), SessionRequest{Mode: ModeInteractive}, prepared)
 	if err == nil {
 		t.Fatal("missing launch intent was accepted")
 	}
@@ -1192,7 +1196,6 @@ func TestApplyPreparedRunPromptOverridesRejectsPersistedFastUnsupportedByActiveP
 	_, _, err = (Planner{ContainerDir: filepath.Dir(store.Dir())}).ApplyPreparedRunPromptOverridesWithStore(
 		plan,
 		store,
-		serverapi.RunPromptOverrides{},
 		prepared,
 		RunPromptOverrideOptions{},
 	)
@@ -1220,7 +1223,6 @@ func TestApplyPreparedRunPromptOverridesRejectsPersistedThinkingUnsupportedAfter
 	_, _, err = (Planner{ContainerDir: filepath.Dir(store.Dir())}).ApplyPreparedRunPromptOverridesWithStore(
 		plan,
 		store,
-		serverapi.RunPromptOverrides{},
 		prepared,
 		RunPromptOverrideOptions{},
 	)
@@ -1237,12 +1239,7 @@ func TestApplyPreparedRunPromptOverridesWithoutRolePreservesConfiguredModelAndCo
 		Model: "gpt-6-luna",
 	}
 
-	prepared, err := PrepareRunPromptOverridesWithContext(t.Context(), loaded, overrides, RunPromptPreparationContext{Mode: ModeInteractive})
-	if err != nil {
-		t.Fatalf("prepare run prompt overrides: %v", err)
-	}
-	prepared.Target = nil
-	updated, _, err := (Planner{ContainerDir: filepath.Dir(store.Dir())}).ApplyPreparedRunPromptOverridesWithStore(plan, store, overrides, prepared, RunPromptOverrideOptions{})
+	updated, _, err := applyTestRunPromptOverrides(t.Context(), plan, store, overrides, RunPromptOverrideOptions{})
 	if err != nil {
 		t.Fatalf("ApplyPreparedRunPromptOverrides: %v", err)
 	}
@@ -1271,16 +1268,13 @@ func TestApplyRunPromptOverridesRejectsInvalidAgentRole(t *testing.T) {
 	}
 }
 
-func TestApplyPreparedRunPromptOverridesDefaultWithoutBaseTargetReturnsError(t *testing.T) {
+func TestUnpreparedAgentCannotChangeContinuation(t *testing.T) {
 	workspace := t.TempDir()
-	loaded := loadLaunchConfig(t, workspace)
-	plan, store := newLoadedConfigPlan(t, workspace, loaded)
-	role := config.DefaultSubagentRole
-	_, _, err := (Planner{ContainerDir: filepath.Dir(store.Dir())}).ApplyPreparedRunPromptOverridesWithStore(plan, store, serverapi.RunPromptOverrides{AgentRole: &role}, PreparedRunPromptOverrides{
-		AgentRole: serverapi.RunPromptAgentRoleOverride{Present: true, Default: true},
-	}, RunPromptOverrideOptions{})
-	if err == nil {
-		t.Fatal("ApplyPreparedRunPromptOverrides succeeded without a prepared base target")
+	plan, store := newLoadedConfigPlan(t, workspace, loadLaunchConfig(t, workspace))
+	invalid := PreparedRunPromptOverrides{agentRole: serverapi.RunPromptAgentRoleOverride{Present: true, Role: "worker"}}
+	_, _, err := (Planner{}).ApplyPreparedRunPromptOverridesWithStore(plan, store, invalid, RunPromptOverrideOptions{})
+	if err == nil || session.ContinuationAgentRole(store.Meta()) != nil {
+		t.Fatalf("unprepared Agent changed continuation or succeeded: %+v, %v", store.Meta().Continuation, err)
 	}
 }
 
@@ -1471,17 +1465,14 @@ func TestPrepareRunPromptOverridesLockedSessionFastRoleUsesLockedModelForProvide
 	if err != nil {
 		t.Fatalf("prepare locked Session run prompt overrides: %v", err)
 	}
-	if prepared.Target == nil {
-		t.Fatal("expected named fast target")
+	if prepared.target.Settings.Model != locked.Model {
+		t.Fatalf("model = %q, want locked model %q", prepared.target.Settings.Model, locked.Model)
 	}
-	if prepared.Target.Settings.Model != locked.Model {
-		t.Fatalf("model = %q, want locked model %q", prepared.Target.Settings.Model, locked.Model)
-	}
-	if !prepared.Target.Settings.PriorityRequestMode {
+	if !prepared.target.Settings.PriorityRequestMode {
 		t.Fatal("expected fast heuristic priority mode")
 	}
-	if len(prepared.Target.EnabledTools) != 0 {
-		t.Fatalf("enabled tools = %v, want explicitly locked empty toolset", prepared.Target.EnabledTools)
+	if len(prepared.target.EnabledTools) != 0 {
+		t.Fatalf("enabled tools = %v, want explicitly locked empty toolset", prepared.target.EnabledTools)
 	}
 }
 

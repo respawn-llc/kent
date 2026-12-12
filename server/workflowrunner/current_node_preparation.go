@@ -111,7 +111,7 @@ func (s *Starter) PrepareCurrentNode(
 	}
 	if fresh && input.CurrentNode.SessionID == nil {
 		prepared, err := planner.PrepareSession(ctx, launch.SessionPreparationRequest{
-			Request:   launch.SessionRequest{Mode: launch.ModeHeadless, Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()), PreparedPromptFacingTarget: freshOverrides.Target},
+			Request:   launch.SessionRequest{Mode: launch.ModeHeadless, Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()), PreparedOverrides: freshOverrides},
 			SessionID: *id, ExecutionTarget: target, ProjectID: input.Task.ProjectID, ManagedWorktreeRoots: roots,
 		})
 		if err != nil {
@@ -133,7 +133,7 @@ func (s *Starter) PrepareCurrentNode(
 			}
 			preparation.creation = &creation
 			meta = creation.Snapshot().Meta
-			meta.ConnectionID, err = freshOverrides.Target.Settings.Connection.ConcreteID()
+			meta.ConnectionID, err = freshOverrides.ConnectionID()
 			if err != nil {
 				return workflowexecution.CurrentNodePreparation{}, err
 			}
@@ -232,7 +232,7 @@ func (s *Starter) PrepareCurrentNode(
 			}
 			prepared = &resolved
 		}
-		target, _, err := planner.ApplyPreparedRunPromptOverridesFromMeta(plan, meta, overrides, *prepared, launch.RunPromptOverrideOptions{
+		target, _, err := planner.ApplyPreparedRunPromptOverridesFromMeta(plan, meta, *prepared, launch.RunPromptOverrideOptions{
 			RequiredTools: required, WorkflowThinking: thinking,
 		})
 		return target, err

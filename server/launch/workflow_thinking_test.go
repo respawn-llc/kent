@@ -73,7 +73,7 @@ func TestPreparedOverridesApplyWorkflowThinkingWithoutWritingRetainedSession(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	updated, _, err := planner.ApplyPreparedRunPromptOverridesFromMeta(plan, before, serverapi.RunPromptOverrides{}, prepared, RunPromptOverrideOptions{
+	updated, _, err := planner.ApplyPreparedRunPromptOverridesFromMeta(plan, before, prepared, RunPromptOverrideOptions{
 		WorkflowThinking: workflow.SetThinking(thinking),
 	})
 	if err != nil {

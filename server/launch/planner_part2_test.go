@@ -51,8 +51,8 @@ func TestPrepareRunPromptOverridesRejectsModelOverrideThatInvalidatesCompactionL
 	if err != nil {
 		t.Fatalf("prepare role without model override: %v", err)
 	}
-	if prepared.Target == nil || prepared.Target.Settings.ModelContextWindow != 372_000 {
-		t.Fatalf("expected worker target with a 372000-token context window, got %+v", prepared.Target)
+	if prepared.target.Settings.ModelContextWindow != 372_000 {
+		t.Fatalf("expected worker target with a 372000-token context window, got %+v", prepared.target)
 	}
 
 	overrides.Model = "gpt-6-luna"

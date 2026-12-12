@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"core/server/launch"
-	"core/server/llm"
 	"core/server/sessionstore"
 	chatsettingspb "core/shared/protoapi/gen/kent/api/chat_settings"
 	runpromptpb "core/shared/protoapi/gen/kent/api/run_prompt"
@@ -51,7 +50,6 @@ func (s *Service) SaveRunSelection(ctx context.Context, req PlanRequest) (PlanRe
 
 	req = selection.request
 	req.preparedSelection = &selection.prepared
-	req.Overrides.AgentRole = nil
 	return req, nil
 }
 
@@ -79,14 +77,7 @@ func (s *Service) prepareRunSelection(
 	if err != nil {
 		return runSelection{}, err
 	}
-	target := prepared.Target
-	if target == nil || prepared.ProviderCapabilities == nil {
-		return runSelection{}, errors.New("prepared Run selection is required")
-	}
-	settings, err := launch.PrepareChatSettingsForPreparedTarget(
-		*target,
-		llm.SupportsFastModeProvider(*prepared.ProviderCapabilities),
-	)
+	settings, err := prepared.ChatSettings()
 	if err != nil {
 		return runSelection{}, err
 	}

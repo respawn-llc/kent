@@ -76,8 +76,8 @@ func (p Planner) PlanPreparedSession(ctx context.Context, request SessionRequest
 	return p.planSessionWithExecutionContext(ctx, request, meta, nil, &executionContext, session.SessionDescriptor{})
 }
 
-func (p Planner) ApplyPreparedRunPromptOverridesFromMeta(plan SessionPlan, meta session.Meta, overrides serverapi.RunPromptOverrides, prepared PreparedRunPromptOverrides, options RunPromptOverrideOptions) (SessionPlan, []string, error) {
-	return p.applyPreparedRunPromptOverrides(plan, meta, nil, overrides, prepared, options)
+func (p Planner) ApplyPreparedRunPromptOverridesFromMeta(plan SessionPlan, meta session.Meta, prepared PreparedRunPromptOverrides, options RunPromptOverrideOptions) (SessionPlan, []string, error) {
+	return p.applyPreparedRunPromptOverrides(plan, meta, nil, prepared, options)
 }
 
 func (p Planner) resolveSessionPlanExecutionContext(ctx context.Context, sessionID string, prepared *PreparedExecutionContext) (PreparedExecutionContext, error) {

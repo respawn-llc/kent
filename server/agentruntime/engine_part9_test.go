@@ -132,12 +132,12 @@ func TestGrokPatchRequestUsesFunctionToolWithLockedOpenAIContract(t *testing.T) 
 			if protocol == config.ConnectionGrokAPIKey {
 				connection.EnvironmentVariable = textutil.Value("GROK_KEY")
 			}
-			caps, err := llm.ResolveConnectionCapabilities(connection)
+			resolved, err := llm.ResolveProviderConnection(connection)
 			if err != nil {
 				t.Fatalf("resolve Grok capabilities: %v", err)
 			}
 			client := &fakeClient{
-				caps: caps,
+				caps: resolved.Capabilities,
 				responses: []llm.Response{{
 					Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("done"), Phase: textutil.Value(llm.MessagePhaseFinal)},
 					Usage:     llm.Usage{WindowTokens: 200000},
