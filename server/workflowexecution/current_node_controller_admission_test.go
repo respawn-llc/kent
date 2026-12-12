@@ -292,10 +292,10 @@ func TestAutomaticCurrentNodeStartFailureIsProcessFatalWhenInterruptionCannotPer
 		processFatal.ProcessFatalPanic()
 	}()
 
-	controller.handleCurrentNodeStartFailures([]currentNodeQueuedStart{{
+	controller.handleAdmissionFailure(currentNodeQueuedStart{
 		reference: reference,
 		policy:    currentNodeAdmissionAutomaticAgent,
-	}}, false, startFailure)
+	}, false, startFailure)
 }
 
 func TestCurrentNodeControllerRunnerFailuresInterruptAdmittedCurrentNode(t *testing.T) {
@@ -341,6 +341,42 @@ func TestCurrentNodeControllerRunnerFailuresInterruptAdmittedCurrentNode(t *test
 	}
 }
 
+func TestAutomaticSuccessorsStartAccordingToTheirOwnAssignment(t *testing.T) {
+	queue := newControllerQueueFixture(t, 3)
+	task := queue.tasks[0]
+	failed, diagnosed := task.reference(t, 0), task.reference(t, 1)
+	lost := errors.New("assignment lost")
+	warning := errors.New("assignment committed with diagnostic")
+	store := queue.store()
+	store.assignment = &currentNodeAssignmentRecorder{outcome: func(ref workflow.CurrentNodeReference) (bool, error) {
+		switch {
+		case ref.Equal(failed):
+			return false, lost
+		case ref.Equal(diagnosed):
+			return true, warning
+		default:
+			return true, nil
+		}
+	}}
+	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{})
+	runner := &countingCurrentNodeRunner{}
+	controller := newCurrentNodeControllerForTest(t, store, runner, authority, 3)
+	t.Cleanup(func() { _ = controller.Close(); _ = authority.Close(context.Background()) })
+	err := queue.completeAutomatic(controller, failed.TaskID)
+	if !errors.Is(err, lost) || !errors.Is(err, warning) {
+		t.Fatalf("assignment diagnostics: %v", err)
+	}
+	testsetup.RequireUntil(t, time.Now().Add(3*time.Second), 10*time.Millisecond, func() bool {
+		return runner.starts() == 2
+	}, "both committed successors should launch")
+	for i := range task.branches {
+		ref := task.reference(t, i)
+		if _, interrupted := store.interruption(ref); interrupted != ref.Equal(failed) {
+			t.Fatalf("branch %v interrupted=%v", ref, interrupted)
+		}
+	}
+}
+
 func TestCurrentNodeControllerExecutionLossAfterCommittedAssignmentInterruptsReadyCurrentNode(t *testing.T) {
 	queue := newControllerQueueFixture(t, 1)
 	reference := queue.tasks[0].reference(t, 0)
@@ -349,7 +385,9 @@ func TestCurrentNodeControllerExecutionLossAfterCommittedAssignmentInterruptsRea
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{})
 	runner := &countingCurrentNodeRunner{}
 	store.assignment = &currentNodeAssignmentRecorder{
-		deliverErr: sessionruntime.ErrExecutionNoLongerLive,
+		outcome: func(workflow.CurrentNodeReference) (bool, error) {
+			return false, sessionruntime.ErrExecutionNoLongerLive
+		},
 	}
 	controller := newCurrentNodeControllerWithConfigForTest(t, store, runner, authority, NewTaskMutationCoordinator(), CurrentNodeControllerConfig{
 		AgentConcurrency: 1,

@@ -147,9 +147,11 @@ func (r currentNodeTestPublicationRunner) PrepareCurrentNode(ctx context.Context
 	}
 	return NewAgentPreparation(planned, func(context.Context) (AgentStart, error) {
 		if assignment != nil {
-			if err := assignment.deliver(reference); err != nil {
+			committed, err := assignment.deliver(reference)
+			if !committed {
 				return nil, err
 			}
+			return start, err
 		}
 		return start, nil
 	}), nil
@@ -316,14 +318,17 @@ type currentNodeAssignmentRecorder struct {
 	mu         sync.Mutex
 	delivered  []workflow.CurrentNodeReference
 	prepareErr error
-	deliverErr error
+	outcome    func(workflow.CurrentNodeReference) (bool, error)
 }
 
-func (s *currentNodeAssignmentRecorder) deliver(reference workflow.CurrentNodeReference) error {
+func (s *currentNodeAssignmentRecorder) deliver(reference workflow.CurrentNodeReference) (bool, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.delivered = append(s.delivered, reference)
-	return s.deliverErr
+	s.mu.Unlock()
+	if s.outcome != nil {
+		return s.outcome(reference)
+	}
+	return true, nil
 }
 
 func (s *currentNodeAssignmentRecorder) references() []workflow.CurrentNodeReference {
