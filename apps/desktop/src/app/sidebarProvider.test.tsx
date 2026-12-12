@@ -139,7 +139,7 @@ const childResult = {
   task: {
     id: "task-child",
     shortID: "KENT-2",
-    status: { kind: "backlog", nativeState: "active", nodeIDs: [], attentionTypes: [] },
+    status: { kind: "backlog", nodeIDs: [], attentionTypes: [] },
     title: "Child",
     workflowID: "workflow-1",
   },

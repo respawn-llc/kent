@@ -76,7 +76,6 @@ describe("toKanbanCardVM", () => {
       status: {
         attentionTypes: [],
         kind: "backlog",
-        nativeState: "active",
         nodeIDs: [],
       },
       title: "Task",

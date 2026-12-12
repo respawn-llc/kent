@@ -20,7 +20,7 @@ func TestTaskSearchPlainProjectionPreservesHitKindsAndRemainingCount(t *testing.
 			ShortId:       "KNT-1",
 			WorkflowId:    "11111111-1111-4111-8111-111111111111",
 			Title:         "Task",
-			Status:        &taskpb.TaskStatus{Kind: taskpb.TaskStatusKind_TASK_STATUS_KIND_BACKLOG, NativeState: taskpb.TaskNativeState_TASK_NATIVE_STATE_ACTIVE},
+			Status:        &taskpb.TaskStatus{Kind: taskpb.TaskStatusKind_TASK_STATUS_KIND_BACKLOG},
 			TotalHitCount: 4,
 			Hits: []*taskpb.SearchHit{
 				{
@@ -74,7 +74,7 @@ func TestTaskSearchPlainProjectionUsesHeaderForShortIDHit(t *testing.T) {
 			ShortId:       "KNT-345",
 			WorkflowId:    "11111111-1111-4111-8111-111111111111",
 			Title:         "Task",
-			Status:        &taskpb.TaskStatus{Kind: taskpb.TaskStatusKind_TASK_STATUS_KIND_BACKLOG, NativeState: taskpb.TaskNativeState_TASK_NATIVE_STATE_ACTIVE},
+			Status:        &taskpb.TaskStatus{Kind: taskpb.TaskStatusKind_TASK_STATUS_KIND_BACKLOG},
 			TotalHitCount: 4,
 			Hits: []*taskpb.SearchHit{{
 				Ordinal: 1,
@@ -155,7 +155,7 @@ func TestTaskSearchPlainProjectionOmitsConditionalCommentAndRemainingLines(t *te
 			ShortId:       "KNT-1",
 			WorkflowId:    "11111111-1111-4111-8111-111111111111",
 			Title:         "Task",
-			Status:        &taskpb.TaskStatus{Kind: taskpb.TaskStatusKind_TASK_STATUS_KIND_BACKLOG, NativeState: taskpb.TaskNativeState_TASK_NATIVE_STATE_ACTIVE},
+			Status:        &taskpb.TaskStatus{Kind: taskpb.TaskStatusKind_TASK_STATUS_KIND_BACKLOG},
 			TotalHitCount: 2,
 			Hits: []*taskpb.SearchHit{
 				{Ordinal: 1, Source: &taskpb.SearchSource{Kind: taskpb.SearchSourceKind_SEARCH_SOURCE_KIND_TITLE}, Match: &taskpb.SearchHit_Fts5{Fts5: &taskpb.SearchFts5Hit{Snippet: "one"}}},

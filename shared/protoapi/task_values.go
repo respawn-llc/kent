@@ -1,10 +1,6 @@
 package protoapi
 
-import (
-	"fmt"
-
-	pb "core/shared/protoapi/gen/kent/api/workflow_task"
-)
+import pb "core/shared/protoapi/gen/kent/api/workflow_task"
 
 var TaskObservationMode = workflowValueNames(map[pb.ObservationMode]string{
 	pb.ObservationMode_OBSERVATION_MODE_WAIT:  "wait",
@@ -58,16 +54,6 @@ var TaskCardinality = workflowValueNames(map[pb.MatchingWorkflowCardinality]stri
 	pb.MatchingWorkflowCardinality_MATCHING_WORKFLOW_CARDINALITY_NONE:     "none",
 	pb.MatchingWorkflowCardinality_MATCHING_WORKFLOW_CARDINALITY_ONE:      "one",
 	pb.MatchingWorkflowCardinality_MATCHING_WORKFLOW_CARDINALITY_MULTIPLE: "multiple",
-})
-
-var TaskNativeStateName = workflowValueNames(map[pb.TaskNativeState]string{
-	pb.TaskNativeState_TASK_NATIVE_STATE_TERMINAL:         "terminal",
-	pb.TaskNativeState_TASK_NATIVE_STATE_WAITING_ASK:      "waiting_ask",
-	pb.TaskNativeState_TASK_NATIVE_STATE_WAITING_APPROVAL: "waiting_approval",
-	pb.TaskNativeState_TASK_NATIVE_STATE_INTERRUPTED:      "interrupted",
-	pb.TaskNativeState_TASK_NATIVE_STATE_RUNNING:          "running",
-	pb.TaskNativeState_TASK_NATIVE_STATE_QUEUED:           "queued",
-	pb.TaskNativeState_TASK_NATIVE_STATE_ACTIVE:           "active",
 })
 
 var TaskExecutionTargetProvenance = workflowValueNames(map[pb.ExecutionTargetProvenance]string{
@@ -140,27 +126,6 @@ var TaskInitialBranchReason = workflowValueNames(map[pb.InitialBranchErrorReason
 	pb.InitialBranchErrorReason_INITIAL_BRANCH_ERROR_REASON_OPERATION_CANNOT_CREATE_WORKTREE: "operation_cannot_create_worktree",
 	pb.InitialBranchErrorReason_INITIAL_BRANCH_ERROR_REASON_POST_CREATION_MISMATCH:           "post_creation_mismatch",
 })
-
-func TaskNativeState(kind pb.TaskStatusKind) (pb.TaskNativeState, error) {
-	switch kind {
-	case pb.TaskStatusKind_TASK_STATUS_KIND_DONE:
-		return pb.TaskNativeState_TASK_NATIVE_STATE_TERMINAL, nil
-	case pb.TaskStatusKind_TASK_STATUS_KIND_WAITING_QUESTION:
-		return pb.TaskNativeState_TASK_NATIVE_STATE_WAITING_ASK, nil
-	case pb.TaskStatusKind_TASK_STATUS_KIND_WAITING_APPROVAL:
-		return pb.TaskNativeState_TASK_NATIVE_STATE_WAITING_APPROVAL, nil
-	case pb.TaskStatusKind_TASK_STATUS_KIND_INTERRUPTED:
-		return pb.TaskNativeState_TASK_NATIVE_STATE_INTERRUPTED, nil
-	case pb.TaskStatusKind_TASK_STATUS_KIND_RUNNING:
-		return pb.TaskNativeState_TASK_NATIVE_STATE_RUNNING, nil
-	case pb.TaskStatusKind_TASK_STATUS_KIND_QUEUED:
-		return pb.TaskNativeState_TASK_NATIVE_STATE_QUEUED, nil
-	case pb.TaskStatusKind_TASK_STATUS_KIND_BACKLOG, pb.TaskStatusKind_TASK_STATUS_KIND_ACTIVE:
-		return pb.TaskNativeState_TASK_NATIVE_STATE_ACTIVE, nil
-	default:
-		return pb.TaskNativeState_TASK_NATIVE_STATE_UNSPECIFIED, fmt.Errorf("invalid Task status %v", kind)
-	}
-}
 
 func TaskGroupDefinitions() []*pb.ProjectTaskGroupDefinition {
 	return []*pb.ProjectTaskGroupDefinition{

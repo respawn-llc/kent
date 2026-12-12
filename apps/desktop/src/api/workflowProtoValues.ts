@@ -27,7 +27,6 @@ import {
 } from "@app/server-api-contract/gen/kent/api/workflow_task/attention_pb";
 import {
   TaskStatusKind,
-  TaskNativeState,
   TaskAttentionKind,
   ListSortField,
   ListSortDirection,
@@ -99,16 +98,6 @@ export const workflowEventAction = workflowEnum([
   [ProjectEventAction.WORKFLOW_PROJECT_EVENT_ACTION_QUESTION_CLEARED, "question_cleared"],
   [ProjectEventAction.WORKFLOW_PROJECT_EVENT_ACTION_LABELS_CHANGED, "labels_changed"],
   [ProjectEventAction.WORKFLOW_PROJECT_EVENT_ACTION_DEPENDENCIES_CHANGED, "dependencies_changed"],
-]);
-
-export const taskNativeState = workflowEnum([
-  [TaskNativeState.TERMINAL, "terminal"],
-  [TaskNativeState.WAITING_ASK, "waiting_ask"],
-  [TaskNativeState.WAITING_APPROVAL, "waiting_approval"],
-  [TaskNativeState.INTERRUPTED, "interrupted"],
-  [TaskNativeState.RUNNING, "running"],
-  [TaskNativeState.QUEUED, "queued"],
-  [TaskNativeState.ACTIVE, "active"],
 ]);
 
 export const taskAttentionKind = workflowEnum([

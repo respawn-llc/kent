@@ -716,11 +716,7 @@ func equalTaskDependencyDirections(
 }
 
 func taskContractStatus(kind taskpb.TaskStatusKind) *taskpb.TaskStatus {
-	native, err := protoapi.TaskNativeState(kind)
-	if err != nil {
-		panic("invalid task status")
-	}
-	return &taskpb.TaskStatus{Kind: kind, NativeState: native}
+	return &taskpb.TaskStatus{Kind: kind}
 }
 
 func taskContractSetupWorktree(root string) *worktreepb.TopologyEntry {

@@ -472,7 +472,6 @@ export type TaskStatusKind =
 
 export type TaskStatus = Readonly<{
   kind: TaskStatusKind;
-  nativeState: string;
   nodeIDs: readonly string[];
   attentionTypes: readonly string[];
 }>;

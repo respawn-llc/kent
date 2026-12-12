@@ -99,7 +99,7 @@ func TestObserveWorkflowTaskWaitReturnsCurrentWorkFailuresWhenAttentionUnavailab
 		TaskDetail: observationTaskDetailStub{
 			detail: &taskpb.TaskDetail{Summary: &taskpb.TaskSummary{
 				Id: taskID, ProjectId: projectID, WorkflowId: workflowID.String(), ShortId: "T-1",
-			}, Status: &taskpb.TaskStatus{Kind: taskpb.TaskStatusKind_TASK_STATUS_KIND_INTERRUPTED, NativeState: taskpb.TaskNativeState_TASK_NATIVE_STATE_INTERRUPTED}},
+			}, Status: &taskpb.TaskStatus{Kind: taskpb.TaskStatusKind_TASK_STATUS_KIND_INTERRUPTED}},
 			nodes: []workflow.CurrentNode{
 				{
 					Reference: currentNode,

@@ -117,7 +117,6 @@ function boardCard(id: string): BoardCard {
     },
     status: {
       kind: "backlog",
-      nativeState: "backlog",
       nodeIDs: [],
       attentionTypes: [],
     },

@@ -987,7 +987,6 @@ const emptyTaskDetail = create(taskRead.TaskDetailSchema, {
   },
   status: {
     kind: taskRead.TaskStatusKind.BACKLOG,
-    nativeState: taskRead.TaskNativeState.ACTIVE,
   },
   actions: {
     canStart: true,

@@ -37,7 +37,7 @@ const group = create(pb.SearchGroupSchema, {
   shortId: "KNT-1",
   workflowId: workflowID,
   title: "Search tasks",
-  status: { kind: pb.TaskStatusKind.ACTIVE, nativeState: pb.TaskNativeState.ACTIVE, nodeIds: ["node-1"] },
+  status: { kind: pb.TaskStatusKind.ACTIVE, nodeIds: ["node-1"] },
   totalHitCount: 2,
   hits: [firstHit, secondHit],
 });
@@ -79,7 +79,7 @@ describe("ApiClient task search", () => {
           shortID: "KNT-1",
           workflowID,
           title: "Search tasks",
-          status: { kind: "active", nativeState: "active", nodeIDs: ["node-1"], attentionTypes: [] },
+          status: { kind: "active", nodeIDs: ["node-1"], attentionTypes: [] },
           totalHitCount: 2,
           hits: [
             {
@@ -184,12 +184,11 @@ describe("ApiClient task search", () => {
       }),
     },
     {
-      name: "a non-canonical task status",
+      name: "an unspecified task status kind",
       group: create(pb.SearchGroupSchema, {
         ...group,
         status: create(pb.TaskStatusSchema, {
-          kind: pb.TaskStatusKind.ACTIVE,
-          nativeState: pb.TaskNativeState.RUNNING,
+          kind: pb.TaskStatusKind.UNSPECIFIED,
         }),
       }),
     },
@@ -197,20 +196,21 @@ describe("ApiClient task search", () => {
       name: "unordered hit ordinals",
       group: create(pb.SearchGroupSchema, { ...group, hits: [secondHit, firstHit] }),
     },
-  ])("rejects $name", async ({ group }) => {
-    const { client } = searchClient(
-      success(create(pb.SearchSuccessSchema, { ...response, groups: [group] })),
-    );
-    expect(client.searchTasks(input)).rejects.toThrow();
-  });
-
-  it("rejects a Comment hit without identity at the generated response boundary", () => {
-    const incompleteHit = create(pb.SearchHitSchema, {
-      ...secondHit,
-      source: create(pb.SearchSourceSchema, { kind: pb.SearchSourceKind.COMMENT }),
-    });
-    const invalidGroup = create(pb.SearchGroupSchema, { ...group, hits: [firstHit, incompleteHit] });
-    const result = success(create(pb.SearchSuccessSchema, { ...response, groups: [invalidGroup] }));
+    {
+      name: "a Comment hit without identity",
+      group: create(pb.SearchGroupSchema, {
+        ...group,
+        hits: [
+          firstHit,
+          create(pb.SearchHitSchema, {
+            ...secondHit,
+            source: create(pb.SearchSourceSchema, { kind: pb.SearchSourceKind.COMMENT }),
+          }),
+        ],
+      }),
+    },
+  ])("rejects $name at the generated response boundary", ({ group }) => {
+    const result = success(create(pb.SearchSuccessSchema, { ...response, groups: [group] }));
     const payload = toBinary(method.output, result);
 
     expect(() =>

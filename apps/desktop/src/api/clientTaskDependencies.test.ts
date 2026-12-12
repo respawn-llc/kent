@@ -11,7 +11,7 @@ const item = create(read.DependencyItemSchema, {
   shortId: "KENT-2",
   title: "Prepare release",
   workflowId: "11111111-1111-4111-8111-111111111111",
-  status: { kind: read.TaskStatusKind.BACKLOG, nativeState: read.TaskNativeState.ACTIVE },
+  status: { kind: read.TaskStatusKind.BACKLOG },
   satisfaction: read.DependencySatisfaction.UNSATISFIED,
 });
 

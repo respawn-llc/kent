@@ -59,7 +59,7 @@ const cards: readonly BoardCard[] = ["task-a", "task-b"].map((id) => ({
     isPrimary: true,
     updatedAt: 1,
   },
-  status: { kind: "interrupted", nativeState: "interrupted", nodeIDs: ["node-1"], attentionTypes: [] },
+  status: { kind: "interrupted", nodeIDs: ["node-1"], attentionTypes: [] },
   actions: { canResume: true, canStart: false, canInterrupt: false, canDelete: true },
   labelIDs: [],
   dependencyProgress: null,

@@ -69,7 +69,6 @@ const retainedStatusSchema = z.object({
     "backlog",
     "active",
   ]),
-  nativeState: z.string(),
   nodeIDs: z.array(z.string()),
   attentionTypes: z.array(z.string()),
 });
@@ -279,7 +278,6 @@ function NewTaskFormContent({
                   ...createdTask,
                   status: {
                     kind: "backlog",
-                    nativeState: "active",
                     nodeIDs: [],
                     attentionTypes: [],
                   },

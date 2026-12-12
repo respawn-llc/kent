@@ -75,7 +75,6 @@ const dependencies: TaskDependencies = {
           satisfaction: "unsatisfied",
           status: {
             kind: "backlog",
-            nativeState: "active",
             nodeIDs: [],
             attentionTypes: [],
           },
@@ -96,7 +95,6 @@ const dependencies: TaskDependencies = {
           satisfaction: null,
           status: {
             kind: "running",
-            nativeState: "running",
             nodeIDs: ["node-1"],
             attentionTypes: [],
           },
@@ -260,7 +258,6 @@ describe("TaskDependenciesArea", () => {
           title: "Existing candidate",
           status: {
             kind: "backlog",
-            nativeState: "active",
             nodeIDs: [],
             attentionTypes: [],
           },

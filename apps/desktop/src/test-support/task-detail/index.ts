@@ -129,7 +129,6 @@ export const taskDetailResponse = {
     retainedSessionCount: 1,
     status: {
       kind: taskRead.TaskStatusKind.RUNNING,
-      nativeState: taskRead.TaskNativeState.RUNNING,
       nodeIds: ["node-1"],
       attentionTypes: [taskRead.TaskAttentionKind.QUESTION, taskRead.TaskAttentionKind.APPROVAL],
     },

@@ -29,7 +29,6 @@ import { workflowValidationError } from "./clientWorkflowProjection";
 import type { TaskListPage, ProjectTaskGroupCounts } from "./workflowLabels";
 import {
   taskStatusKind,
-  taskNativeState,
   taskAttentionKind,
   taskCardinality,
   projectTaskGroup,
@@ -50,7 +49,6 @@ import type {
 export function taskStatus(value: pb.TaskStatus): TaskStatus {
   return {
     kind: taskStatusKind.decode(value.kind),
-    nativeState: taskNativeState.decode(value.nativeState),
     nodeIDs: value.nodeIds,
     attentionTypes: value.attentionTypes.map(taskAttentionKind.decode),
   };
