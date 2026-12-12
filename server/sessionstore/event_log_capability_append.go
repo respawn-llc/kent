@@ -286,56 +286,36 @@ func (c MaterializedEventLog) appendRecordInputsAtomic(
 		return recordAppendOutcome{}, err
 	}
 
-	previousMeta := cloneMeta(s.meta)
-	previousVersion := s.metadataVersion
-	if err := s.advanceAppendedRecordMetadataLocked(records); err != nil {
-		s.meta = previousMeta
+	next := cloneMeta(s.meta)
+	if err := advanceAppendedRecordMetadata(&next, records); err != nil {
 		s.mu.Unlock()
 		return recordAppendOutcome{records: records}, err
 	}
 	if transition != nil {
-		applied, err := transition(&s.meta)
+		applied, err := transition(&next)
 		if err != nil {
-			s.meta = previousMeta
 			s.mu.Unlock()
 			return recordAppendOutcome{records: records}, err
 		}
 		if !applied {
-			s.meta = previousMeta
 			s.mu.Unlock()
 			return recordAppendOutcome{}, nil
 		}
 	}
-	postMeta := cloneMeta(s.meta)
-	postMeta.LastSequence = records[len(records)-1].Seq()
-	postMeta.UpdatedAt = appendNow
+	next.LastSequence = records[len(records)-1].Seq()
+	next.UpdatedAt = appendNow
 	candidate, err := snapshot.PrepareAppend(records)
 	if err != nil {
-		s.meta = previousMeta
 		s.mu.Unlock()
 		return recordAppendOutcome{records: records}, err
 	}
-	s.meta = postMeta
-	observation, err := s.preparePersistenceObservationLocked()
-	if err != nil {
-		s.meta = previousMeta
-		s.mu.Unlock()
-		return recordAppendOutcome{records: records}, err
-	}
-	s.meta = previousMeta
-	s.mu.Unlock()
-	receipt, persistErr := s.observePersistenceReceipt(observation)
+	receipt, persistErr := s.commitMetadataLocked(next, func() {
+		candidate.publish()
+		log.snapshot = candidate.Snapshot
+	})
 	if !receipt.Committed {
-		s.mu.Lock()
-		s.metadataVersion = previousVersion
-		s.mu.Unlock()
 		return recordAppendOutcome{records: records}, persistErr
 	}
-	s.mu.Lock()
-	candidate.publish()
-	log.snapshot = candidate.Snapshot
-	s.meta = postMeta
-	s.mu.Unlock()
 	outcome = recordAppendOutcome{
 		records:       records,
 		committed:     true,
@@ -373,14 +353,14 @@ func buildAppendRecords(inputs []EventRecordAppendInput, version int, previousSe
 	return records, nil
 }
 
-func (s *Store) advanceAppendedRecordMetadataLocked(records []EventRecord) error {
-	if err := s.captureFirstPromptPreviewFromRecordsLocked(records); err != nil {
+func advanceAppendedRecordMetadata(meta *Meta, records []EventRecord) error {
+	if err := captureFirstPromptPreviewFromRecords(meta, records); err != nil {
 		return err
 	}
-	if err := s.advanceConversationFreshnessFromRecordsLocked(records); err != nil {
+	if err := advanceConversationFreshnessFromRecords(meta, records); err != nil {
 		return err
 	}
-	return advanceActiveWorkflowAssignmentFromRecords(&s.meta, records)
+	return advanceActiveWorkflowAssignmentFromRecords(meta, records)
 }
 
 func projectEventPayloadForVersion(version int, payload EventRecordPayload) (EventRecordPayload, error) {
@@ -462,8 +442,8 @@ func advanceActiveWorkflowAssignmentFromRecords(meta *Meta, records []EventRecor
 	return nil
 }
 
-func (s *Store) captureFirstPromptPreviewFromRecordsLocked(records []EventRecord) error {
-	if s.meta.FirstPromptPreview != "" {
+func captureFirstPromptPreviewFromRecords(meta *Meta, records []EventRecord) error {
+	if meta.FirstPromptPreview != "" {
 		return nil
 	}
 	for _, record := range records {
@@ -479,16 +459,15 @@ func (s *Store) captureFirstPromptPreviewFromRecordsLocked(records []EventRecord
 		) {
 			continue
 		}
-		s.captureFirstPromptPreviewLocked(*message.Content)
-		if s.meta.FirstPromptPreview != "" {
+		if meta.captureFirstPromptPreview(*message.Content) {
 			return nil
 		}
 	}
 	return nil
 }
 
-func (s *Store) advanceConversationFreshnessFromRecordsLocked(records []EventRecord) error {
-	if s.meta.ConversationEstablished {
+func advanceConversationFreshnessFromRecords(meta *Meta, records []EventRecord) error {
+	if meta.ConversationEstablished {
 		return nil
 	}
 	for _, record := range records {
@@ -501,7 +480,7 @@ func (s *Store) advanceConversationFreshnessFromRecordsLocked(records []EventRec
 			return err
 		}
 		if visible || IsContextBoundary(kind) {
-			s.meta.ConversationEstablished = true
+			meta.ConversationEstablished = true
 			return nil
 		}
 	}

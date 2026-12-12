@@ -400,8 +400,7 @@ func (fileRecordStorage) InstallCreation(ctx context.Context, creation RecordCre
 		if opts.observer == nil {
 			return errPersistenceObserverRequired
 		}
-		// The staging Store is private metadata accumulation, not durable state.
-		staged := &Store{meta: cloneMeta(*record.Meta)}
+		staged := cloneMeta(*record.Meta)
 		derived, _, err := streamReplay(*source, version, func(records []EventRecord) (recordAppendOutcome, error) {
 			inputs, err := replayRecordInputs(records)
 			if err != nil {
@@ -411,7 +410,7 @@ func (fileRecordStorage) InstallCreation(ctx context.Context, creation RecordCre
 			if err != nil {
 				return recordAppendOutcome{}, err
 			}
-			if err := staged.advanceAppendedRecordMetadataLocked(projected); err != nil {
+			if err := advanceAppendedRecordMetadata(&staged, projected); err != nil {
 				return recordAppendOutcome{}, err
 			}
 			end, err := log.appendRecords(projected)
@@ -420,10 +419,10 @@ func (fileRecordStorage) InstallCreation(ctx context.Context, creation RecordCre
 		if err != nil {
 			return err
 		}
-		staged.meta.LastSequence = log.lastSequence
-		staged.meta.HeadlessActive = derived.headlessActive
-		staged.meta.CompactionSoonReminderIssued = derived.reminderIssued
-		cloneSnapshot = &PersistedStoreSnapshot{SessionDir: record.SessionDir, Meta: staged.meta, ContextFacts: record.ContextFacts}
+		staged.LastSequence = log.lastSequence
+		staged.HeadlessActive = derived.headlessActive
+		staged.CompactionSoonReminderIssued = derived.reminderIssued
+		cloneSnapshot = &PersistedStoreSnapshot{SessionDir: record.SessionDir, Meta: staged, ContextFacts: record.ContextFacts}
 	}
 	// Link installs the completed file atomically without replacing anything
 	// another writer may have created. The staging link is then disposable.

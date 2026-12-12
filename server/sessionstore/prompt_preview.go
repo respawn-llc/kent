@@ -7,26 +7,23 @@ const firstPromptPreviewMaxChars = 120
 // Typed initial assignments are developer messages, so their original task
 // must be supplied separately from the model-visible agent-steer envelope.
 func (s *Store) CaptureInitialPromptPreview(content string) error {
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
-	s.mu.Lock()
-	if err := s.requireMetadataPersistenceLocked(); err != nil {
-		s.mu.Unlock()
-		return err
-	}
-	checkpoint := s.metadataMutationCheckpointLocked()
-	if !s.captureFirstPromptPreviewLocked(content) {
-		s.mu.Unlock()
-		return nil
-	}
-	return s.unlockAndObservePersistence(checkpoint)
+	_, err := s.updateMetadata(func(next *Meta) (metadataEdit, error) {
+		if err := s.requireMetadataPersistenceLocked(); err != nil {
+			return metadataUnchanged, err
+		}
+		if next.captureFirstPromptPreview(content) {
+			return persistMetadata, nil
+		}
+		return metadataUnchanged, nil
+	})
+	return err
 }
 
-func (s *Store) captureFirstPromptPreviewLocked(content string) bool {
-	if s.meta.FirstPromptPreview == "" && s.meta.ModelRequestCount == 0 {
+func (m *Meta) captureFirstPromptPreview(content string) bool {
+	if m.FirstPromptPreview == "" && m.ModelRequestCount == 0 {
 		preview := normalizeFirstPromptPreview(content)
 		if preview != "" {
-			s.meta.FirstPromptPreview = preview
+			m.FirstPromptPreview = preview
 			return true
 		}
 	}
