@@ -8,6 +8,6 @@ import (
 	"core/shared/config"
 )
 
-func listenLocalSocket(config.App) (net.Listener, func(), bool, error) {
-	return nil, nil, false, nil
+func listenLocalSocket(config.App) (net.Listener, bool, error) {
+	return nil, false, nil
 }

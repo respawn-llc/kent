@@ -38,11 +38,12 @@ func (g *Gateway) SpeechHandler() http.Handler {
 			writeSpeechFailure(w, http.StatusMethodNotAllowed, errors.New("speech upload requires POST"))
 			return
 		}
-		if err := g.requireCoreActive(); err != nil {
+		active, err := g.activeGateway()
+		if err != nil {
 			writeSpeechFailure(w, http.StatusServiceUnavailable, err)
 			return
 		}
-		authority, err := g.sessionReattachAuthority()
+		authority, err := active.sessionReattachAuthority()
 		if err != nil {
 			writeSpeechFailure(w, http.StatusInternalServerError, err)
 			return
@@ -55,7 +56,7 @@ func (g *Gateway) SpeechHandler() http.Handler {
 			writeSpeechFailure(w, http.StatusForbidden, errors.New("invalid speech upload authorization or protocol version"))
 			return
 		}
-		client := g.deps.SpeechClient()
+		client := active.deps.SpeechClient()
 		if client == nil {
 			writeSpeechFailure(w, http.StatusServiceUnavailable, errors.New("speech service is unavailable"))
 			return
