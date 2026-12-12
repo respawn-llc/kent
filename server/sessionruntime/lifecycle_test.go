@@ -462,7 +462,7 @@ func TestRuntimeAbortRetiresCurrentOpenAndReplaceResourceGenerations(t *testing.
 			if err != nil {
 				t.Fatalf("start aborting execution: %v", err)
 			}
-			execution := handle.(executionHandle).execution
+			execution := handle.(*execution)
 			failedResource := execution.resource
 			failedRef := failedResource.ref
 			waitErr := handle.Wait(context.Background())

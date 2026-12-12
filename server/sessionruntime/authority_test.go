@@ -242,7 +242,7 @@ func TestDestructiveSessionAdmissionHasOneAtomicWinner(t *testing.T) {
 	}
 }
 
-func TestWithExactExecutionsDoesNotBlockTaskExecutionObservation(t *testing.T) {
+func TestWithExactExecutionDoesNotBlockTaskExecutionObservation(t *testing.T) {
 	sleepPath, err := exec.LookPath("sleep")
 	if err != nil {
 		t.Skipf("sleep executable unavailable: %v", err)
@@ -268,7 +268,7 @@ func TestWithExactExecutionsDoesNotBlockTaskExecutionObservation(t *testing.T) {
 	release := make(chan struct{})
 	operationDone := make(chan error, 1)
 	go func() {
-		operationDone <- authority.WithExactExecutions([]ExecutionHandle{handle}, func() error {
+		operationDone <- authority.WithExactExecution(handle, func() error {
 			close(entered)
 			<-release
 			return nil
@@ -878,7 +878,7 @@ func TestDetachedScriptAdmissionRunsAfterValidationAndBeforePublication(t *testi
 	}
 	admitted := false
 	handle, launch, err := detached.Publish(context.Background(), func() error {
-		if authority.workflowExecutionByCurrentNodeLocked(ref, detached.workflowKey) != nil {
+		if authority.workflowExecutionByCurrentNodeLocked(ref) != nil {
 			return errors.New("Script became live before durable admission")
 		}
 		admitted = true
@@ -1153,10 +1153,11 @@ func TestTerminalScriptIsNotRunningWhileCleanupCompletes(t *testing.T) {
 		}
 	})
 	taskID := workflow.TaskID("task-terminal-script")
+	ref := workflowExecutionRefForTest(t, taskID, "node-terminal-script", nil)
 	finalizeStarted := make(chan struct{})
 	releaseFinalize := make(chan struct{})
 	handle, err := startDetachedScriptExecutionForTest(t, authority, DetachedScriptExecutionRequest{
-		Workflow: workflowExecutionRefForTest(t, taskID, "node-terminal-script", nil),
+		Workflow: ref,
 		Command:  ScriptCommand{Path: truePath},
 		Finalize: func(context.Context, ExecutionScope, ScriptResult, error) error {
 			close(finalizeStarted)
@@ -1195,10 +1196,31 @@ func TestTerminalScriptIsNotRunningWhileCleanupCompletes(t *testing.T) {
 	if selectionCalled {
 		t.Fatal("terminal Script cleanup authorized Task Interrupt")
 	}
+	if _, live := authority.ExecutionByScope(handle.Scope().ID()); !live {
+		t.Fatal("terminal Script lost its completion scope")
+	}
+	if _, live := authority.ExecutionByCurrentNode(ref.ProjectID, ref.WorkflowID, ref.CurrentNode); live {
+		t.Fatal("finalizing Script still occupies its Current Node")
+	}
+	next, err := authority.PrepareDetachedScriptExecution(t.Context(), DetachedScriptExecutionRequest{
+		Workflow: ref, Command: ScriptCommand{Path: truePath},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Cancel()
+	successor, launch, err := next.Publish(t.Context(), func() error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer launch()
 
 	close(releaseFinalize)
 	if err := handle.Wait(context.Background()); err != nil {
 		t.Fatalf("Wait: %v", err)
+	}
+	if live, ok := authority.ExecutionByCurrentNode(ref.ProjectID, ref.WorkflowID, ref.CurrentNode); !ok || live.Scope().ID() != successor.Scope().ID() {
+		t.Fatal("retiring Script displaced its successor")
 	}
 }
 

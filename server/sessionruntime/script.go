@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"core/server/workflow"
 	"core/shared/boundedio"
 	"core/shared/runtimeids"
 )
@@ -37,13 +36,12 @@ type DetachedScriptExecutionRequest struct {
 }
 
 type DetachedScriptExecution struct {
-	authority   *Authority
-	execution   *execution
-	process     *scriptProcess
-	workflowKey workflow.CurrentNodeReferenceKey
-	finalize    func(context.Context, ExecutionScope, ScriptResult, error) error
-	mu          sync.Mutex
-	settled     bool
+	authority *Authority
+	execution *execution
+	process   *scriptProcess
+	finalize  func(context.Context, ExecutionScope, ScriptResult, error) error
+	mu        sync.Mutex
+	settled   bool
 }
 
 func (a *Authority) PrepareDetachedScriptExecution(
@@ -68,11 +66,7 @@ func (a *Authority) PrepareDetachedScriptExecution(
 	if a.closed {
 		return nil, ErrAuthorityClosed
 	}
-	workflowKey, err := workflowExecutionKeyFor(req.Workflow)
-	if err != nil {
-		return nil, err
-	}
-	if a.workflowExecutionByCurrentNodeLocked(req.Workflow, workflowKey) != nil {
+	if a.workflowExecutionByCurrentNodeLocked(req.Workflow) != nil {
 		return nil, fmt.Errorf("workflow current node %v is already live", req.Workflow.CurrentNode)
 	}
 	scopeID := runtimeids.NewExecutionScopeID()
@@ -85,7 +79,7 @@ func (a *Authority) PrepareDetachedScriptExecution(
 	}
 	return &DetachedScriptExecution{
 		authority: a, execution: execution, process: process,
-		workflowKey: workflowKey, finalize: req.Finalize,
+		finalize: req.Finalize,
 	}, nil
 }
 
@@ -123,7 +117,7 @@ func (d *DetachedScriptExecution) Publish(
 	d.authority.mu.Lock()
 	d.execution.exactMu.Lock()
 	workflowRef, _ := d.execution.scope.Workflow()
-	if d.authority.closed || d.authority.workflowExecutionByCurrentNodeLocked(workflowRef, d.workflowKey) != nil {
+	if d.authority.closed || d.authority.workflowExecutionByCurrentNodeLocked(workflowRef) != nil {
 		d.execution.exactMu.Unlock()
 		d.authority.mu.Unlock()
 		d.execution.cancel()
@@ -136,12 +130,10 @@ func (d *DetachedScriptExecution) Publish(
 		return nil, nil, err
 	}
 	d.authority.byScope[d.execution.scope.ID()] = d.execution
-	d.authority.addWorkflowExecutionLocked(workflowRef, d.workflowKey, d.execution)
 	d.execution.phase = executionPhaseRunning
 	d.execution.exactMu.Unlock()
 	d.authority.mu.Unlock()
-	handle := executionHandle{execution: d.execution}
-	return handle, func() { go d.run() }, nil
+	return d.execution, func() { go d.run() }, nil
 }
 
 func (d *DetachedScriptExecution) Cancel() {
@@ -159,25 +151,15 @@ func (d *DetachedScriptExecution) Cancel() {
 }
 
 func (d *DetachedScriptExecution) run() {
-	if err := context.Cause(d.execution.ctx); err != nil {
-		invariantErr := d.execution.beginWorkflowFinalization()
-		var finalizeErr error
-		if d.finalize != nil {
-			finalizeErr = d.finalize(context.WithoutCancel(d.execution.ctx), d.execution.scope, ScriptResult{}, err)
-		}
-		d.execution.finish(errors.Join(err, invariantErr, finalizeErr), nil)
-		return
+	var result ScriptResult
+	var stopErr error
+	runErr := context.Cause(d.execution.ctx)
+	if runErr == nil {
+		runErr = d.process.cmd.Start()
 	}
-	if startErr := d.process.cmd.Start(); startErr != nil {
-		invariantErr := d.execution.beginWorkflowFinalization()
-		var finalizeErr error
-		if d.finalize != nil {
-			finalizeErr = d.finalize(context.WithoutCancel(d.execution.ctx), d.execution.scope, ScriptResult{}, startErr)
-		}
-		d.execution.finish(errors.Join(startErr, invariantErr, finalizeErr), nil)
-		return
+	if runErr == nil {
+		result, runErr, stopErr = d.process.wait(d.execution.ctx)
 	}
-	result, runErr, stopErr := d.process.wait(d.execution.ctx)
 	invariantErr := d.execution.beginWorkflowFinalization()
 	var finalizeErr error
 	if d.finalize != nil {

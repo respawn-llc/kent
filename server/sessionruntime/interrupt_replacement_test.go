@@ -50,7 +50,7 @@ func TestInterruptSessionDoesNotCancelSuccessorStep(t *testing.T) {
 
 	// Pause the existing cancellation boundary so A can finish while Stop
 	// still has its captured execution and has not yet interrupted the engine.
-	execution := original.(executionHandle).execution
+	execution := original.(*execution)
 	cancel := execution.cancel
 	canceled := make(chan struct{})
 	release := make(chan struct{})
