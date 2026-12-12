@@ -286,15 +286,7 @@ SET
     updated_at_unix_ms = sqlc.arg(updated_at_unix_ms)
 WHERE id = sqlc.arg(id);
 
--- name: UpdateWorkflowInfoWithoutVersion :execrows
-UPDATE workflows
-SET
-    name = sqlc.arg(name),
-    description = sqlc.arg(description),
-    updated_at_unix_ms = sqlc.arg(updated_at_unix_ms)
-WHERE id = sqlc.arg(id);
-
--- name: UpdateWorkflowMetadata :execrows
+-- name: UpdateWorkflowMetadata :one
 UPDATE workflows
 SET
     name = sqlc.arg(name),
@@ -303,17 +295,8 @@ SET
     execution_target_custom_ref = sqlc.narg(execution_target_custom_ref),
     version = version + 1,
     updated_at_unix_ms = sqlc.arg(updated_at_unix_ms)
-WHERE id = sqlc.arg(id);
-
--- name: UpdateWorkflowMetadataWithoutVersion :execrows
-UPDATE workflows
-SET
-    name = sqlc.arg(name),
-    description = sqlc.arg(description),
-    execution_target_policy = sqlc.arg(execution_target_policy),
-    execution_target_custom_ref = sqlc.narg(execution_target_custom_ref),
-    updated_at_unix_ms = sqlc.arg(updated_at_unix_ms)
-WHERE id = sqlc.arg(id);
+WHERE id = sqlc.arg(id)
+RETURNING version;
 
 -- name: IncrementWorkflowVersion :one
 UPDATE workflows
