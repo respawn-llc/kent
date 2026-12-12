@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"core/server/metadata"
-	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 )
 
 func TestGitMetadataRoundTripPreservesBranchIdentity(t *testing.T) {
@@ -70,28 +69,5 @@ func TestGitMetadataDecodesLegacySingleBranchField(t *testing.T) {
 				t.Fatalf("decoded legacy metadata = %+v", decoded)
 			}
 		})
-	}
-}
-
-func TestWorktreeReminderTransitionRejectsPresentPreviousTargetWithEmptyWorktreeID(t *testing.T) {
-	previous := &syncedWorktree{
-		record: metadata.WorktreeRecord{CanonicalRoot: "/repo/worktree"},
-		git:    GitWorktree{IsMainWorktree: false},
-	}
-	next := syncedWorktree{
-		record: metadata.WorktreeRecord{CanonicalRoot: "/repo"},
-		git:    GitWorktree{IsMainWorktree: true},
-	}
-	previousTarget := &worktreepb.SessionExecutionTarget{
-		WorkspaceRoot: "/repo",
-		Worktree:      &worktreepb.SessionExecutionWorktreeTarget{},
-	}
-	nextTarget := &worktreepb.SessionExecutionTarget{
-		WorkspaceRoot:    "/repo",
-		EffectiveWorkdir: "/repo",
-	}
-
-	if _, _, err := worktreeReminderStateForTransition(previous, previousTarget, next, nextTarget); err == nil {
-		t.Fatal("expected transition reminder to reject present previous worktree target without id")
 	}
 }

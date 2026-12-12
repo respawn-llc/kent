@@ -25,5 +25,8 @@ func (s ownedTaskImport) ImportTasks(ctx context.Context, request *taskimportpb.
 }
 
 func (s *Core) TaskImportClient() apicontract.TaskImportService {
-	return s.safeBundles().Workflows.imports
+	if s == nil {
+		return nil
+	}
+	return s.imports
 }

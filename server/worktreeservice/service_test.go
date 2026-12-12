@@ -797,42 +797,18 @@ func TestSwitchWorktreeClampsCwdAndRecordsPendingReminder(t *testing.T) {
 		t.Fatalf("MkdirAll pkg: %v", err)
 	}
 	updateServiceTestSessionTarget(t, env, env.session.Meta().SessionID, env.binding.WorkspaceID, created.WorktreeID, "pkg")
-	mainGit, found, err := env.service.git.FindCreatedWorktree(env.ctx, env.workspaceRoot, env.workspaceRoot)
-	if err != nil || !found {
-		t.Fatalf("find main worktree: found=%v err=%v", found, err)
-	}
-	previousRecord, err := env.store.GetWorktreeRecordByID(env.ctx, created.WorktreeID)
-	if err != nil {
-		t.Fatalf("GetWorktreeRecordByID: %v", err)
-	}
-	previous := syncedWorktree{record: previousRecord, git: GitWorktree{Root: created.CanonicalRoot, Branch: mustLocalBranch(t, created.BranchName)}}
-	respTarget, err := env.service.switchSessionTarget(env.ctx, sessionWorkspaceContext{
-		target:        mustResolveServiceTestTarget(t, env),
-		projectID:     env.binding.ProjectID,
-		workspaceID:   env.binding.WorkspaceID,
-		workspaceRoot: env.workspaceRoot,
-		sessionID:     env.session.Meta().SessionID,
-	}, &previous, syncedWorktree{
-		record: metadata.WorktreeRecord{WorkspaceID: env.binding.WorkspaceID, CanonicalRoot: env.workspaceRoot},
-		git:    mainGit,
+	_, err := env.service.LeaveWorktree(env.ctx, &worktreepb.LeaveRequest{
+		OperationId: clientui.NewWorktreeTransitionID().String(),
+		SessionId:   &sharedpb.SessionSelector{Value: &sharedpb.SessionSelector_SessionId{SessionId: env.session.Meta().SessionID}},
 	})
 	if err != nil {
-		t.Fatalf("switchSessionTarget: %v", err)
-	}
-	if sessionTargetWorktreeID(respTarget) != "" {
-		t.Fatalf("target worktree id = %q, want main workspace", sessionTargetWorktreeID(respTarget))
-	}
-	if respTarget.CwdRelpath != "." {
-		t.Fatalf("target cwd_relpath = %q, want .", respTarget.CwdRelpath)
-	}
-	if respTarget.EffectiveWorkdir != env.workspaceRoot {
-		t.Fatalf("effective workdir = %q, want %q", respTarget.EffectiveWorkdir, env.workspaceRoot)
+		t.Fatalf("LeaveWorktree: %v", err)
 	}
 	finalTarget, err := env.store.ResolveSessionExecutionTarget(env.ctx, env.session.Meta().SessionID)
 	if err != nil {
 		t.Fatalf("ResolveSessionExecutionTarget: %v", err)
 	}
-	if sessionTargetWorktreeID(finalTarget) != "" || finalTarget.CwdRelpath != "." {
+	if finalTarget.Worktree != nil || finalTarget.CwdRelpath != "." || finalTarget.EffectiveWorkdir != env.workspaceRoot {
 		t.Fatalf("unexpected final target after switch: %+v", finalTarget)
 	}
 	reopened, err := session.OpenByID(env.cfg.PersistenceRoot, env.session.Meta().SessionID, env.store.AuthoritativeSessionStoreOptions()...)
@@ -909,7 +885,10 @@ func TestSwitchSessionTargetRejectsInvalidPreviousTargetBeforeMetadataMutation(t
 		git: GitWorktree{},
 	}
 
-	if _, err := env.service.switchSessionTarget(env.ctx, workspaceCtx, nil, next); err == nil {
+	if err := env.service.switchSessionTarget(env.ctx, workspaceCtx, nil, &next, nil, func(context.Context, *worktreepb.SessionExecutionTarget, *session.WorktreeReminderState) error {
+		t.Fatal("invalid target reached runtime synchronization")
+		return nil
+	}); err == nil {
 		t.Fatal("expected switchSessionTarget to reject previous target with present empty worktree id")
 	}
 	target, err := env.store.ResolveSessionExecutionTarget(env.ctx, env.session.Meta().SessionID)

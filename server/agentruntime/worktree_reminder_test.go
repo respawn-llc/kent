@@ -476,7 +476,7 @@ func TestWorktreeSwitchAfterManualCompactionUsesSwitchTemplate(t *testing.T) {
 		"/tmp/worktree-after-compaction", "/tmp/workspace", "/tmp/worktree-after-compaction",
 	)
 	if err := engine.RunExecutionTargetTransition(t.Context(), nil, func() error {
-		return engine.ApplyWorktreeTransitionTerminal(t.Context(), func(context.Context) error {
+		return engine.ApplyWorktreeTransitionTerminal(t.Context(), func(context.Context, *session.WorktreeReminderState) error {
 			return engine.SetWorktreeReminderState(&target)
 		})
 	}); err != nil {
@@ -906,7 +906,7 @@ func TestCompactionInMainWorkspaceDoesNotRepeatWorktreeExit(t *testing.T) {
 		session.WorktreeReminderModeExit, "feature/exit", "/tmp/wt-exit", "/tmp/workspace", "/tmp/workspace",
 	)
 	if err := eng.RunExecutionTargetTransition(t.Context(), nil, func() error {
-		return eng.ApplyWorktreeTransitionTerminal(t.Context(), func(context.Context) error {
+		return eng.ApplyWorktreeTransitionTerminal(t.Context(), func(context.Context, *session.WorktreeReminderState) error {
 			return eng.SetWorktreeReminderState(&target)
 		})
 	}); err != nil {

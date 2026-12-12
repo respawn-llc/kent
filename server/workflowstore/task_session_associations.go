@@ -517,7 +517,7 @@ func (s *Store) currentNodeTransitionParameters(
 				source,
 				target,
 				&currentSource,
-				transitionBranchKeyForCurrentNode(currentSource.Reference),
+				currentNodeReferenceBranchKey(currentSource.Reference),
 				false,
 				true,
 				transitionContractContextResolutionDeferred,

@@ -70,14 +70,64 @@ func createTestSessionInContainer(t *testing.T, containerDir, workspaceContainer
 
 func applyRunPromptOverridesNoWarnings(t *testing.T, plan SessionPlan, store *session.Store, overrides serverapi.RunPromptOverrides) SessionPlan {
 	t.Helper()
-	updated, warnings, err := (Planner{ContainerDir: filepath.Dir(store.Dir())}).ApplyRunPromptOverridesWithStore(plan, store, overrides, RunPromptOverrideOptions{})
+	updated, warnings, err := applyTestRunPromptOverrides(t.Context(), plan, store, overrides, RunPromptOverrideOptions{})
 	if err != nil {
-		t.Fatalf("ApplyRunPromptOverridesWithStore: %v", err)
+		t.Fatal(err)
 	}
 	if len(warnings) != 0 {
 		t.Fatalf("unexpected warnings: %+v", warnings)
 	}
 	return updated
+}
+
+func applyTestRunPromptOverrides(ctx context.Context, plan SessionPlan, store *session.Store, overrides serverapi.RunPromptOverrides, options RunPromptOverrideOptions) (SessionPlan, []string, error) {
+	prepared, err := PrepareRunPromptOverridesWithContext(ctx, baseConfigForPlan(plan), overrides, RunPromptPreparationContext{
+		Mode:           ModeInteractive,
+		LockedContract: store.Meta().Locked,
+		OmittedTarget: &PreparedBaseTarget{
+			ConnectionScope: plan.ConnectionScope,
+			Settings:        plan.ActiveSettings,
+			Source:          plan.Source,
+			EnabledTools:    plan.EnabledTools,
+		},
+	})
+	if err != nil {
+		return SessionPlan{}, nil, err
+	}
+	return (Planner{}).ApplyPreparedRunPromptOverridesWithStore(plan, store, prepared, options)
+}
+
+func planNewTestSession(ctx context.Context, planner Planner, req SessionRequest) (SessionPlan, error) {
+	plan, _, err := planNewTestSessionWithOverrides(ctx, planner, req, serverapi.RunPromptOverrides{})
+	return plan, err
+}
+
+func planNewTestSessionWithOverrides(ctx context.Context, planner Planner, req SessionRequest, overrides serverapi.RunPromptOverrides) (SessionPlan, []string, error) {
+	prepared, err := PrepareRunPromptOverridesWithContext(ctx, planner.Config, overrides, RunPromptPreparationContext{
+		Mode: req.Mode, Rotation: planner.Rotation, AllocateConnection: true,
+	})
+	if err != nil {
+		return SessionPlan{}, nil, err
+	}
+	return planner.PlanNewSessionWithPreparedOverrides(ctx, req, prepared)
+}
+
+func planExistingTestSession(ctx context.Context, planner Planner, req SessionRequest) (SessionPlan, error) {
+	return planExistingTestSessionWithOverrides(ctx, planner, req, serverapi.RunPromptOverrides{})
+}
+
+func planExistingTestSessionWithOverrides(ctx context.Context, planner Planner, req SessionRequest, overrides serverapi.RunPromptOverrides) (SessionPlan, error) {
+	id, _ := req.Intent.SessionID()
+	record, err := planner.ResolveExistingSession(ctx, id)
+	if err != nil {
+		return SessionPlan{}, err
+	}
+	prepared, _, err := planner.PrepareExistingSelection(ctx, req.Mode, overrides, *record.Meta)
+	if err != nil {
+		return SessionPlan{}, err
+	}
+	plan, _, err := planner.PlanPersistedSessionWithPreparedOverrides(ctx, req, record, prepared, RunPromptOverrideOptions{})
+	return plan, err
 }
 
 func newLoadedConfigPlan(t *testing.T, workspace string, loaded config.App) (SessionPlan, *session.Store) {
@@ -170,10 +220,8 @@ func createMetadataBackedSession(
 	continuation session.ContinuationContext,
 ) *session.Store {
 	t.Helper()
-	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), workspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, workspaceRoot)
+
 	containerDir := filepath.Join(filepath.Join(config.App{PersistenceRoot: persistenceRoot}.PersistenceRoot, "projects"), binding.ProjectID, "sessions")
 	store := createTestSessionInContainer(
 		t,

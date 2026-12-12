@@ -19,22 +19,6 @@ import (
 	"github.com/google/uuid"
 )
 
-func applyWorktreeTargetMutation[T any](write func() error, finish func() (T, error), rollback func() error) (T, error) {
-	var zero T
-	if err := write(); err != nil {
-		return zero, worktreeUnappliedTechnical(err)
-	}
-	value, err := finish()
-	if err == nil {
-		return value, nil
-	}
-	failure := worktreeUnappliedTechnicalUnlessClassified(err)
-	if isWorktreeApplied(failure) {
-		return value, failure
-	}
-	return value, classifyWorktreeRollback(failure, rollback())
-}
-
 func classifyWorktreeRollback(failure, rollback error) error {
 	if isWorktreeUnapplied(failure) && (rollback == nil || isWorktreeApplied(rollback)) {
 		return worktreeUnappliedAfterRollback(failure, rollback)
@@ -119,44 +103,22 @@ func (s *Service) retargetDeleteSessionPage(ctx context.Context, workspace metad
 	return retargeted, nil
 }
 
-func (s *Service) switchSessionTarget(ctx context.Context, workspaceCtx sessionWorkspaceContext, previous *syncedWorktree, next syncedWorktree) (*worktreepb.SessionExecutionTarget, error) {
-	target, err := s.switchSessionTargetWithSync(ctx, workspaceCtx, previous, next, nil, func(syncCtx context.Context, target *worktreepb.SessionExecutionTarget, reminder *session.WorktreeReminderState) error {
-		return s.syncExecutionTarget(syncCtx, workspaceCtx.sessionID, target, reminder)
-	})
-	return target, err
-}
-
-func (s *Service) switchSessionTargetWithSync(
+func (s *Service) switchSessionTarget(
 	ctx context.Context,
 	workspaceCtx sessionWorkspaceContext,
-	previous *syncedWorktree,
-	next syncedWorktree,
-	stepAuthority transitionAuthority,
+	previous, next *syncedWorktree,
+	previousReminder *session.WorktreeReminderState,
 	sync transitionTargetSync,
-) (*worktreepb.SessionExecutionTarget, error) {
-	if sync == nil {
-		return &worktreepb.SessionExecutionTarget{}, worktreeUnappliedTechnical(errors.New("execution target synchronizer is required"))
-	}
-	if stepAuthority == nil {
-		sessionIDs := []runtimeids.SessionID{runtimeids.SessionIDFromProto(workspaceCtx.sessionID)}
-		release, err := s.authority.BlockSessionStarts(ctx, sessionIDs)
-		if err != nil {
-			return &worktreepb.SessionExecutionTarget{}, worktreeUnappliedTechnical(err)
-		}
-		defer release.Release()
-		ctx = release.AuthorizeMaintenance(ctx)
-	}
-	nextWorktreeID := strings.TrimSpace(next.record.ID)
-	nextBaseRoot := strings.TrimSpace(next.record.CanonicalRoot)
+) error {
+	nextBaseRoot := workspaceCtx.workspaceRoot
 	var nextWorktree *metadata.SessionExecutionTargetUpdateWorktree
-	if strings.TrimSpace(next.record.ID) == "" {
-		nextBaseRoot = workspaceCtx.workspaceRoot
-	} else {
-		nextWorktree = &metadata.SessionExecutionTargetUpdateWorktree{ID: nextWorktreeID}
+	if next != nil {
+		nextBaseRoot = next.record.CanonicalRoot
+		nextWorktree = &metadata.SessionExecutionTargetUpdateWorktree{ID: next.record.ID}
 	}
 	previousTarget := workspaceCtx.target
 	if err := validatePresentExecutionTargetWorktreeID(previousTarget); err != nil {
-		return &worktreepb.SessionExecutionTarget{}, worktreeUnappliedTechnical(err)
+		return worktreeUnappliedTechnical(err)
 	}
 	cwdRelpath := clampCwdRelpath(previousTarget.CwdRelpath, nextBaseRoot)
 	if err := s.metadata.UpdateSessionExecutionTarget(ctx, metadata.SessionExecutionTargetUpdate{
@@ -165,39 +127,36 @@ func (s *Service) switchSessionTargetWithSync(
 		Worktree:   nextWorktree,
 		CwdRelpath: cwdRelpath,
 	}); err != nil {
-		return &worktreepb.SessionExecutionTarget{}, worktreeUnappliedTechnical(err)
+		return worktreeUnappliedTechnical(err)
 	}
 	rollback := func(err error) error {
 		failure := worktreeUnappliedTechnicalUnlessClassified(err)
 		if isWorktreeApplied(failure) {
 			return failure
 		}
-		return classifyWorktreeRollback(failure, s.rollbackSessionTargetWithSync(ctx, workspaceCtx, previousTarget, sync))
+		return classifyWorktreeRollback(failure, s.rollbackSessionTargetWithSync(ctx, workspaceCtx, previousTarget, previousReminder, sync))
 	}
 	nextTarget, err := s.metadata.ResolveSessionExecutionTarget(ctx, workspaceCtx.sessionID)
 	if err != nil {
-		return &worktreepb.SessionExecutionTarget{}, rollback(err)
+		return rollback(err)
 	}
-	reminder, ok, err := worktreeReminderStateForTransition(previous, previousTarget, next, nextTarget)
-	if err != nil {
-		return &worktreepb.SessionExecutionTarget{}, rollback(err)
+	var pending *session.WorktreeReminderState
+	if next != nil {
+		pending = next.reminder(session.WorktreeReminderModeEnter, nextTarget.WorkspaceRoot, nextTarget.EffectiveWorkdir)
+	} else if previous != nil {
+		pending = previous.reminder(session.WorktreeReminderModeExit, nextTarget.WorkspaceRoot, nextTarget.EffectiveWorkdir)
 	}
-	if ok {
-		if err := sync(ctx, nextTarget, &reminder); err != nil {
-			return &worktreepb.SessionExecutionTarget{}, rollback(err)
-		}
-		return nextTarget, nil
+	if err := sync(ctx, nextTarget, pending); err != nil {
+		return rollback(err)
 	}
-	if err := sync(ctx, nextTarget, nil); err != nil {
-		return &worktreepb.SessionExecutionTarget{}, rollback(err)
-	}
-	return nextTarget, nil
+	return nil
 }
 
 func (s *Service) rollbackSessionTargetWithSync(
 	ctx context.Context,
 	workspaceCtx sessionWorkspaceContext,
 	previousTarget *worktreepb.SessionExecutionTarget,
+	previousReminder *session.WorktreeReminderState,
 	sync transitionTargetSync,
 ) error {
 	rollbackCtx, cancel := liveRollbackContext(ctx)
@@ -208,12 +167,8 @@ func (s *Service) rollbackSessionTargetWithSync(
 		collected = append(collected, fmt.Errorf("rollback execution target: %w", err))
 		indeterminate = true
 	}
-	if err := s.authority.ClearWorktreeReminder(rollbackCtx, workspaceCtx.sessionID); err != nil {
-		collected = append(collected, fmt.Errorf("rollback worktree reminder: %w", err))
-		indeterminate = true
-	}
 	if strings.TrimSpace(previousTarget.EffectiveWorkdir) != "" {
-		if err := sync(rollbackCtx, previousTarget, nil); err != nil {
+		if err := sync(rollbackCtx, previousTarget, previousReminder); err != nil {
 			collected = append(collected, fmt.Errorf("rollback runtime target: %w", err))
 			if !isWorktreeApplied(err) {
 				indeterminate = true
@@ -227,16 +182,6 @@ func (s *Service) rollbackSessionTargetWithSync(
 	return worktreeApplied(err)
 }
 
-func (s *Service) syncExecutionTarget(ctx context.Context, sessionID string, target *worktreepb.SessionExecutionTarget, reminder *session.WorktreeReminderState) error {
-	if err := s.authority.SyncExecutionTarget(ctx, sessionID, target, reminder); err != nil {
-		return err
-	}
-	if err := s.publisher.PublishSessionIdentity(sessionID); err != nil {
-		return fmt.Errorf("publish session identity: %w", err)
-	}
-	return nil
-}
-
 func liveRollbackContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	if ctx == nil {
 		return context.WithTimeout(context.Background(), rollbackSessionTargetTimeout)
@@ -244,33 +189,11 @@ func liveRollbackContext(ctx context.Context) (context.Context, context.CancelFu
 	return context.WithTimeout(context.WithoutCancel(ctx), rollbackSessionTargetTimeout)
 }
 
-func worktreeReminderStateForTransition(previous *syncedWorktree, previousTarget *worktreepb.SessionExecutionTarget, next syncedWorktree, nextTarget *worktreepb.SessionExecutionTarget) (session.WorktreeReminderState, bool, error) {
-	if err := validatePresentExecutionTargetWorktreeID(previousTarget); err != nil {
-		return session.WorktreeReminderState{}, false, err
+func (w syncedWorktree) reminder(mode session.WorktreeReminderMode, workspaceRoot, effectiveCwd string) *session.WorktreeReminderState {
+	return &session.WorktreeReminderState{
+		Mode:            mode,
+		WorktreeContext: w.sessionContext(workspaceRoot, effectiveCwd),
 	}
-	if strings.TrimSpace(next.record.ID) == "" {
-		if previous == nil || previousTarget.Worktree == nil || strings.TrimSpace(previous.record.ID) == "" {
-			return session.WorktreeReminderState{}, false, nil
-		}
-		return session.WorktreeReminderState{
-			Mode: session.WorktreeReminderModeExit,
-			WorktreeContext: session.WorktreeContext{
-				Branch:        optionalWorktreeBranchName(previous.git.Branch),
-				WorktreePath:  strings.TrimSpace(previous.record.CanonicalRoot),
-				WorkspaceRoot: strings.TrimSpace(nextTarget.WorkspaceRoot),
-				EffectiveCwd:  strings.TrimSpace(nextTarget.EffectiveWorkdir),
-			},
-		}, true, nil
-	}
-	return session.WorktreeReminderState{
-		Mode: session.WorktreeReminderModeEnter,
-		WorktreeContext: session.WorktreeContext{
-			Branch:        optionalWorktreeBranchName(next.git.Branch),
-			WorktreePath:  strings.TrimSpace(next.record.CanonicalRoot),
-			WorkspaceRoot: strings.TrimSpace(nextTarget.WorkspaceRoot),
-			EffectiveCwd:  strings.TrimSpace(nextTarget.EffectiveWorkdir),
-		},
-	}, true, nil
 }
 
 func worktreeReminderStateForExitedWorktree(worktree metadata.WorktreeRecord, workspaceRoot, effectiveCwd string) (session.WorktreeReminderState, error) {
@@ -293,12 +216,16 @@ func ContextFromRecord(worktree metadata.WorktreeRecord, workspaceRoot, effectiv
 	if err != nil {
 		return session.WorktreeContext{}, err
 	}
+	return syncedWorktree{record: worktree, git: gitMetadata}.sessionContext(workspaceRoot, effectiveCwd), nil
+}
+
+func (w syncedWorktree) sessionContext(workspaceRoot, effectiveCwd string) session.WorktreeContext {
 	return session.WorktreeContext{
-		Branch:        optionalWorktreeBranchName(gitMetadata.Branch),
-		WorktreePath:  strings.TrimSpace(worktree.CanonicalRoot),
+		Branch:        optionalWorktreeBranchName(w.git.Branch),
+		WorktreePath:  strings.TrimSpace(w.record.CanonicalRoot),
 		WorkspaceRoot: workspaceRoot,
 		EffectiveCwd:  effectiveCwd,
-	}, nil
+	}
 }
 
 func optionalWorktreeBranchName(branch *localBranch) *string {

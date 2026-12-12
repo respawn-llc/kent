@@ -21,27 +21,36 @@ const (
 
 type CurrentNodePreparation struct {
 	Session    *workflowstore.PlannedCurrentNodeSession
-	Assignment CurrentNodeAssignmentSteer
+	assignment CurrentNodeAssignment
 }
 
-type CurrentNodeAssignmentSteer interface {
-	Wait(context.Context) (session.CommitReceipt, error)
+func NewAgentPreparation(binding *workflowstore.PlannedCurrentNodeSession, deliver CurrentNodeAssignment) CurrentNodePreparation {
+	return CurrentNodePreparation{Session: binding, assignment: deliver}
 }
 
-type CurrentNodeAssignmentPreparation interface {
-	Prepare(context.Context) error
+// Ownership transfers from the preparing operation to a single admission
+// worker at enqueue. Completion and approval can deliver before that transfer.
+func (p *CurrentNodePreparation) Assignment(ctx context.Context) (AgentStart, error) {
+	if p.assignment == nil {
+		return nil, errors.New("Agent startup preparation is absent")
+	}
+	launch, err := p.assignment(ctx)
+	if launch == nil {
+		if err == nil {
+			err = errors.New("Agent assignment returned no launch")
+		}
+		return nil, err
+	}
+	p.assignment = func(context.Context) (AgentStart, error) { return launch, nil }
+	return launch, err
 }
 
-type CurrentNodeAgentRunner interface {
-	StartAgentCurrentNode(
-		context.Context,
-		workflow.CurrentNodeReference,
-		workflowruntime.TaskPromptDelivery,
-		CurrentNodeAssignmentSteer,
-		func(),
-		workflowruntime.Controller,
-	) (sessionruntime.ExecutionHandle, error)
-}
+// A non-nil launch represents a committed assignment, including a commit
+// accompanied by a diagnostic.
+type CurrentNodeAssignment func(context.Context) (AgentStart, error)
+
+// AgentStart runs after durable admission, using the delivery mode at dequeue.
+type AgentStart func(context.Context, workflowruntime.TaskPromptDelivery, func(), workflowruntime.Controller) (sessionruntime.ExecutionHandle, error)
 
 type CurrentNodeScriptPublicationPreparation interface {
 	PrepareScriptPublication(
@@ -52,7 +61,6 @@ type CurrentNodeScriptPublicationPreparation interface {
 }
 
 type CurrentNodePublicationRunner interface {
-	CurrentNodeAgentRunner
 	CurrentNodeScriptPublicationPreparation
 	PrepareCurrentNode(context.Context, workflowstore.CurrentNodeStartContext, workflowruntime.TaskPromptDelivery) (CurrentNodePreparation, error)
 }
@@ -96,6 +104,7 @@ type currentNodeStore interface {
 	CommitPendingApproval(context.Context, workflowstore.PendingApprovalPlan, []workflowstore.PlannedCurrentNodeSession) (workflowstore.PendingApprovalApplyResult, error)
 	InterruptAdmittedCurrentNode(context.Context, workflow.CurrentNodeReference, workflow.CurrentNodeInterruptionReason, workflow.CurrentNodeInterruptionDetail) error
 	InterruptCurrentNode(context.Context, workflow.CurrentNodeReference, workflow.CurrentNodeInterruptionReason, workflow.CurrentNodeInterruptionDetail) error
+	PublishCurrentNodeInterruption(context.Context, workflow.CurrentNodeReference) error
 	ReconcileTaskResume(context.Context, workflow.TaskID) error
 	PlanCurrentNodeCompletion(context.Context, workflowstore.CurrentNodeCompletionRequest) (workflowstore.CurrentNodeCompletionPlan, error)
 	CommitCurrentNodeCompletion(context.Context, workflowstore.CurrentNodeCompletionPlan, []workflowstore.PlannedCurrentNodeSession) (workflowstore.CurrentNodeCompletionOutcome, error)
@@ -394,19 +403,34 @@ func (p *currentNodeCompletionContinuation) Continue(
 ) error {
 	c := p.controller
 	starts := p.starts
+	ctx = context.WithoutCancel(ctx)
 	if preparationErr != nil {
-		return errors.Join(preparationErr, c.recoverCurrentNodeStartFailures(ctx, starts, false, preparationErr))
+		diagnostic, recoveryErr := c.recoverCurrentNodeStartFailures(ctx, starts, false, preparationErr)
+		return errors.Join(preparationErr, recoveryErr, diagnostic)
 	}
 	if len(starts) == 0 {
 		c.wakeAdmissionWorker()
 		return nil
 	}
-	starts, err := c.steerAndWaitStarts(ctx, starts)
-	if err != nil {
-		return err
+	diagnostics := make([]error, len(starts))
+	var branches sync.WaitGroup
+	branches.Add(len(starts))
+	for i, start := range starts {
+		go func() {
+			defer branches.Done()
+			if start.nodeKind == workflow.NodeKindAgent {
+				launch, err := start.assignment(ctx)
+				diagnostics[i] = err
+				if launch == nil {
+					diagnostics[i] = errors.Join(err, c.handleAdmissionFailure(start, false, err))
+					return
+				}
+			}
+			c.enqueueAutomaticStart(start)
+		}()
 	}
-	c.enqueueStarts(starts)
-	return nil
+	branches.Wait()
+	return errors.Join(diagnostics...)
 }
 
 func (c *CurrentNodeController) releaseAgentCapacity(lease *currentNodeAgentCapacityLease) {
@@ -480,9 +504,8 @@ func (c *CurrentNodeController) FailCurrentNodeScope(
 	}); err != nil {
 		return err
 	}
-	c.publishPendingInterruptedCurrentNode(ctx, reference, reason)
 	handle.RequestStop()
-	return nil
+	return c.publishCurrentNodeInterruptions(context.WithoutCancel(ctx), []workflow.CurrentNodeReference{reference}, reason)
 }
 
 func (c *CurrentNodeController) Close() error {

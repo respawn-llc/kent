@@ -13,9 +13,9 @@ func (s *Store) AdoptToolSelection(selection *config.ToolSelection) error {
 	if err := ValidateRetainedToolSelection(selection); err != nil {
 		return err
 	}
-	return s.mutateAndPersist(func() error {
-		if s.meta.RetainedToolSelection == nil {
-			s.meta.RetainedToolSelection = config.CloneToolSelection(selection)
+	return s.mutateAndPersist(func(meta *Meta) error {
+		if meta.RetainedToolSelection == nil {
+			meta.RetainedToolSelection = config.CloneToolSelection(selection)
 		}
 		return nil
 	})

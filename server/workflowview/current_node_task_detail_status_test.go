@@ -272,15 +272,10 @@ func TestTaskDetailProjectsLiveAgentStates(t *testing.T) {
 				Queued: test.queued,
 			}
 			if test.approval {
-				execution.PendingPrompts = []sessionruntime.PendingPromptReference{{
-					ToolCallID: "approval",
-					Kind:       sessionruntime.PendingPromptKindSessionApproval,
-				}}
+				execution.PendingPrompts = sessionruntime.PendingPromptReferences{"approval": {Kind: sessionruntime.PendingPromptKindSessionApproval}}
 			}
 			if test.question {
-				execution.PendingPrompts = []sessionruntime.PendingPromptReference{{
-					ToolCallID: "question", Kind: sessionruntime.PendingPromptKindQuestion,
-				}}
+				execution.PendingPrompts = sessionruntime.PendingPromptReferences{"question": {Kind: sessionruntime.PendingPromptKindQuestion}}
 			}
 			detail := taskDetailWithObservation(t, fixture, workflowexecution.WorkflowTaskExecutionObservation{
 				Executions: map[workflow.TaskID]sessionruntime.TaskExecutionSnapshot{
@@ -650,9 +645,9 @@ func TestTaskListPreservesAllLiveAttentionThroughCanonicalStatus(t *testing.T) {
 								CurrentNode: started.currentNode,
 							},
 							Agent: &sessionruntime.TaskAgentExecutionTarget{SessionID: sessionID},
-							PendingPrompts: []sessionruntime.PendingPromptReference{
-								{ToolCallID: "question", Kind: sessionruntime.PendingPromptKindQuestion},
-								{ToolCallID: "approval", Kind: sessionruntime.PendingPromptKindSessionApproval},
+							PendingPrompts: sessionruntime.PendingPromptReferences{
+								"question": {Kind: sessionruntime.PendingPromptKindQuestion},
+								"approval": {Kind: sessionruntime.PendingPromptKindSessionApproval},
 							},
 						}},
 					},

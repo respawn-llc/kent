@@ -59,9 +59,7 @@ type Store struct {
 	shortID                  *runtimeids.SessionShortID
 	contextFacts             SessionContextFacts
 	initialContextFacts      SessionContextFacts
-	persisted                bool
-	metadataVersion          uint64
-	persistedMetaVersion     uint64
+	persistence              storePersistence
 	terminalPersistenceError *IndeterminatePersistenceError
 	options                  storeOptions
 	materializedEventLog     *materializedRecordLog
@@ -73,16 +71,13 @@ func eventLogVersionPointer(version int) *int {
 	return &version
 }
 
-type persistenceObservation struct {
-	snapshot *PersistedStoreSnapshot
-	version  uint64
-}
+type storePersistence uint8
 
-type metadataMutationCheckpoint struct {
-	meta                 Meta
-	metadataVersion      uint64
-	persistedMetaVersion uint64
-}
+const (
+	storeLazy        storePersistence = iota
+	storeInitialized                  // The record store exists; its first metadata write can still be retried.
+	storeCommitted
+)
 
 // SessionDescriptor identifies an existing Session, optionally pinned to its
 // location at launch planning time.
@@ -148,14 +143,9 @@ func Create(workspaceContainerDir, workspaceContainerName, workspaceRoot string,
 	if err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
-	observation, err := s.preparePersistenceObservationLocked()
-	s.mu.Unlock()
+	receipt, err := s.updateMetadata(func(*Meta) (metadataEdit, error) { return persistMetadata, nil })
 	if err != nil {
-		return nil, err
-	}
-	if receipt, err := s.observePersistenceReceipt(observation); err != nil {
-		if !receipt.Committed && errors.Is(err, ErrMutationDefinitelyUncommitted) {
+		if s.persistence == storeInitialized && !receipt.Committed && errors.Is(err, ErrMutationDefinitelyUncommitted) {
 			return nil, errors.Join(err, s.RemoveDurable())
 		}
 		return nil, err
@@ -202,7 +192,7 @@ func (target CreationTarget) newStore(options ...StoreOption) (*Store, error) {
 		},
 		contextFacts:            independentSessionContextFacts(),
 		initialContextFacts:     independentSessionContextFacts(),
-		persisted:               false,
+		persistence:             storeLazy,
 		eventLogCreationVersion: eventLogVersionPointer(EventLogVersionV2),
 	}, nil
 }
@@ -248,7 +238,7 @@ func openPersistedSession(
 	s := &Store{
 		sessionDir:              record.SessionDir,
 		eventsFP:                filepath.Join(record.SessionDir, eventsFile),
-		persisted:               true,
+		persistence:             storeCommitted,
 		options:                 storeOpts,
 		eventLogCreationVersion: eventLogVersionPointer(EventLogVersionV2),
 	}
@@ -286,8 +276,7 @@ func openPersistedSession(
 		return nil, err
 	}
 	defer joinRecordMutationRelease(&resultErr, release)
-	s.metadataVersion = 1
-	s.persistedMetaVersion = 1
+
 	return s, nil
 }
 
@@ -455,8 +444,7 @@ func (s *Store) RemoveDurable() error {
 	if err := os.RemoveAll(s.sessionDir); err != nil {
 		return fmt.Errorf("remove session dir: %w", err)
 	}
-	s.persisted = false
-	s.persistedMetaVersion = 0
+	s.persistence = storeLazy
 	s.materializedEventLog = nil
 	s.eventLogMaterialization = nil
 	return nil
@@ -497,124 +485,134 @@ func (s *Store) PromptFacingMetadataSnapshot() PromptFacingMetadataSnapshot {
 }
 
 func (s *Store) RestorePromptFacingMetadata(snapshot PromptFacingMetadataSnapshot) error {
-	return s.mutateAndPersist(func() error {
-		s.meta.Name = textutil.Pointer(snapshot.Name)
-		s.meta.ConnectionID = textutil.Pointer(snapshot.ConnectionID)
-		s.meta.FirstPromptPreview = snapshot.FirstPromptPreview
-		s.meta.Continuation = cloneContinuationContext(snapshot.Continuation)
+	return s.mutateAndPersist(func(meta *Meta) error {
+		meta.Name = textutil.Pointer(snapshot.Name)
+		meta.ConnectionID = textutil.Pointer(snapshot.ConnectionID)
+		meta.FirstPromptPreview = snapshot.FirstPromptPreview
+		meta.Continuation = cloneContinuationContext(snapshot.Continuation)
 		settings := cloneChatSettingsOverrides(snapshot.ChatSettings)
-		if s.meta.ChatSettings != nil && s.meta.ChatSettings.Thinking != nil {
+		if meta.ChatSettings != nil && meta.ChatSettings.Thinking != nil {
 			if settings == nil {
 				settings = &ChatSettingsOverrides{}
 			}
-			settings.Thinking = s.meta.ChatSettings.Thinking
+			settings.Thinking = meta.ChatSettings.Thinking
 		}
-		s.meta.ChatSettings = settings
-		s.meta.Locked = cloneLockedContract(snapshot.Locked)
-		s.meta.WorkflowSnapshot = cloneWorkflowSnapshot(snapshot.WorkflowSnapshot)
-		s.meta.ActiveWorkflowAssignment = cloneMessageRecord(snapshot.ActiveWorkflowAssignment)
-		s.meta.ActiveWorkflowAssignmentState = cloneActiveWorkflowAssignmentState(snapshot.ActiveWorkflowAssignmentState)
-		s.meta.UpdatedAt = time.Now().UTC()
+		meta.ChatSettings = settings
+		meta.Locked = cloneLockedContract(snapshot.Locked)
+		meta.WorkflowSnapshot = cloneWorkflowSnapshot(snapshot.WorkflowSnapshot)
+		meta.ActiveWorkflowAssignment = cloneMessageRecord(snapshot.ActiveWorkflowAssignment)
+		meta.ActiveWorkflowAssignmentState = cloneActiveWorkflowAssignmentState(snapshot.ActiveWorkflowAssignmentState)
+		meta.UpdatedAt = time.Now().UTC()
 		return nil
 	})
 }
 
-func (s *Store) mutateAndPersist(mutator func() error) error {
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
-	s.mu.Lock()
-	if err := s.requireMetadataPersistenceLocked(); err != nil {
-		s.mu.Unlock()
-		return err
-	}
-	checkpoint := s.metadataMutationCheckpointLocked()
-	if err := mutator(); err != nil {
-		s.restoreMetadataMutationLocked(checkpoint)
-		s.mu.Unlock()
-		return err
-	}
-	return s.unlockAndObservePersistence(checkpoint)
-}
-
-func (s *Store) unlockAndObservePersistence(checkpoint metadataMutationCheckpoint) error {
-	_, err := s.persistMetadataMutationWithCommitReceiptLocked(checkpoint)
+func (s *Store) mutateAndPersist(mutator func(*Meta) error) error {
+	_, err := s.updateMetadata(func(next *Meta) (metadataEdit, error) {
+		if err := s.requireMetadataPersistenceLocked(); err != nil {
+			return metadataUnchanged, err
+		}
+		return persistMetadata, mutator(next)
+	})
 	return err
 }
 
-func (s *Store) metadataMutationCheckpointLocked() metadataMutationCheckpoint {
-	return metadataMutationCheckpoint{
-		meta:                 cloneMeta(s.meta),
-		metadataVersion:      s.metadataVersion,
-		persistedMetaVersion: s.persistedMetaVersion,
+type metadataEdit uint8
+
+const (
+	metadataUnchanged metadataEdit = iota
+	publishLazyMetadata
+	persistMetadata
+)
+
+func (s *Store) updateMetadata(edit func(*Meta) (metadataEdit, error)) (CommitReceipt, error) {
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+	s.mu.Lock()
+	next := cloneMeta(s.meta)
+	action, err := edit(&next)
+	if err != nil || action == metadataUnchanged {
+		s.mu.Unlock()
+		return CommitReceipt{}, err
 	}
+	if action == publishLazyMetadata && s.persistence == storeLazy {
+		s.meta = next
+		s.mu.Unlock()
+		return CommitReceipt{}, nil
+	}
+	if err := s.requireMetadataPersistenceLocked(); err != nil {
+		s.mu.Unlock()
+		return CommitReceipt{}, err
+	}
+	return s.commitMetadataLocked(next, nil)
 }
 
-func (s *Store) restoreMetadataMutationLocked(checkpoint metadataMutationCheckpoint) {
-	s.meta = checkpoint.meta
-	s.metadataVersion = checkpoint.metadataVersion
-	s.persistedMetaVersion = checkpoint.persistedMetaVersion
-}
-
-func (s *Store) persistMetadataMutationWithCommitReceiptLocked(checkpoint metadataMutationCheckpoint) (CommitReceipt, error) {
-	observation, err := s.preparePersistenceObservationLocked()
-	if err != nil {
-		s.restoreMetadataMutationLocked(checkpoint)
+// The writer owns mutationMu through publication. Release mu during persistence
+// so readers can still use the last committed metadata and log snapshot.
+func (s *Store) commitMetadataLocked(next Meta, publishLog func()) (CommitReceipt, error) {
+	if err := s.ensurePersistedLocked(); err != nil {
 		s.mu.Unlock()
 		return CommitReceipt{}, DefinitelyUncommittedMutation(err)
 	}
-	postMeta := cloneMeta(s.meta)
-	s.restoreMetadataMutationLocked(checkpoint)
+	// Inputs to an edit and the observer can both retain nested pointers.
+	next = cloneMeta(next)
+	snapshot := PersistedStoreSnapshot{SessionDir: s.sessionDir, Meta: cloneMeta(next), ContextFacts: s.initialContextFacts.Clone()}
 	s.mu.Unlock()
-	receipt, persistErr := s.observePersistenceReceipt(observation)
+	receipt, err := s.options.observer.ObservePersistedStore(context.Background(), snapshot)
 	if !receipt.Committed {
-		return receipt, persistErr
+		if err == nil {
+			err = errors.New("metadata persistence returned without committing")
+		}
+		if !errors.Is(err, ErrMutationDefinitelyUncommitted) {
+			s.mu.Lock()
+			if s.terminalPersistenceError == nil {
+				s.terminalPersistenceError = &IndeterminatePersistenceError{Cause: err}
+			}
+			err = s.terminalPersistenceError
+			s.mu.Unlock()
+			invariant.NewPolicy().Check(false, invariant.FailureDiagnostic(invariant.ScopeSessionPersistence, "commit_metadata_snapshot", err))
+		}
+		return receipt, err
 	}
 	s.mu.Lock()
-	s.meta = postMeta
-	s.metadataVersion = observation.version
-	s.persistedMetaVersion = observation.version
+	if publishLog != nil {
+		publishLog()
+	}
+	s.meta = next
+	s.persistence = storeCommitted
 	s.mu.Unlock()
-	return receipt, persistErr
+	return receipt, err
 }
 
 func (s *Store) mutateLockedContractWithCommitStatus(mutator func(*LockedContract)) (LockedContractMutationResult, error) {
 	if mutator == nil {
 		return LockedContractMutationResult{}, nil
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
-	s.mu.Lock()
-	if s.meta.Locked == nil {
-		s.mu.Unlock()
-		return LockedContractMutationResult{}, nil
+	var previous, updated *LockedContract
+	receipt, err := s.updateMetadata(func(next *Meta) (metadataEdit, error) {
+		if next.Locked == nil {
+			return metadataUnchanged, nil
+		}
+		if err := s.requireMetadataPersistenceLocked(); err != nil {
+			return metadataUnchanged, err
+		}
+		previous = cloneLockedContract(next.Locked)
+		mutator(next.Locked)
+		next.UpdatedAt = time.Now().UTC()
+		updated = cloneLockedContract(next.Locked)
+		return persistMetadata, nil
+	})
+	if receipt.Committed {
+		previous = updated
 	}
-	if err := s.requireMetadataPersistenceLocked(); err != nil {
-		s.mu.Unlock()
-		return LockedContractMutationResult{}, err
-	}
-	checkpoint := s.metadataMutationCheckpointLocked()
-	s.meta.Locked = cloneLockedContract(s.meta.Locked)
-	mutator(s.meta.Locked)
-	s.meta.UpdatedAt = time.Now().UTC()
-	committed := cloneLockedContract(s.meta.Locked)
-	receipt, err := s.persistMetadataMutationWithCommitReceiptLocked(checkpoint)
-	if !receipt.Committed {
-		return LockedContractMutationResult{
-			CommitReceipt: receipt,
-			Locked:        cloneLockedContract(checkpoint.meta.Locked),
-		}, err
-	}
-	return LockedContractMutationResult{
-		CommitReceipt: receipt,
-		Locked:        committed,
-	}, err
+	return LockedContractMutationResult{CommitReceipt: receipt, Locked: previous}, err
 }
 
 func (s *Store) EnsureDurable() error {
 	if s == nil {
 		return errors.New("session store is required")
 	}
-	return s.mutateAndPersist(func() error { return nil })
+	return s.mutateAndPersist(func(*Meta) error { return nil })
 }
 
 type NameMutationResult struct {
@@ -640,25 +638,15 @@ func (s *Store) mutateName(name *string, onlyUnnamed bool) (NameMutationResult, 
 	if err != nil {
 		return NameMutationResult{}, err
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
-	s.mu.Lock()
-	if onlyUnnamed && s.meta.Name != nil || textutil.EqualOptional(s.meta.Name, normalized) {
-		s.mu.Unlock()
-		return NameMutationResult{}, nil
-	}
-	if err := s.requireMetadataPersistenceLocked(); err != nil {
-		s.mu.Unlock()
-		return NameMutationResult{}, err
-	}
-	checkpoint := s.metadataMutationCheckpointLocked()
-	s.meta.Name = normalized
-	s.meta.UpdatedAt = time.Now().UTC()
-	receipt, err := s.persistMetadataMutationWithCommitReceiptLocked(checkpoint)
-	return NameMutationResult{
-		CommitReceipt: receipt,
-		Changed:       receipt.Committed,
-	}, err
+	receipt, err := s.updateMetadata(func(next *Meta) (metadataEdit, error) {
+		if onlyUnnamed && next.Name != nil || textutil.EqualOptional(next.Name, normalized) {
+			return metadataUnchanged, nil
+		}
+		next.Name = normalized
+		next.UpdatedAt = time.Now().UTC()
+		return persistMetadata, nil
+	})
+	return NameMutationResult{CommitReceipt: receipt, Changed: receipt.Committed}, err
 }
 
 func (s *Store) SetListingMetadata(name *string, firstPromptPreview string) error {
@@ -666,10 +654,10 @@ func (s *Store) SetListingMetadata(name *string, firstPromptPreview string) erro
 	if err != nil {
 		return err
 	}
-	return s.mutateAndPersist(func() error {
-		s.meta.Name = normalized
-		s.meta.FirstPromptPreview = normalizeFirstPromptPreview(firstPromptPreview)
-		s.meta.UpdatedAt = time.Now().UTC()
+	return s.mutateAndPersist(func(meta *Meta) error {
+		meta.Name = normalized
+		meta.FirstPromptPreview = normalizeFirstPromptPreview(firstPromptPreview)
+		meta.UpdatedAt = time.Now().UTC()
 		return nil
 	})
 }
@@ -679,9 +667,9 @@ func (s *Store) SetWorkspaceRoot(workspaceRoot string) error {
 	if trimmedWorkspaceRoot == "" {
 		return errors.New("workspace root is required")
 	}
-	return s.mutateAndPersist(func() error {
-		s.meta.WorkspaceRoot = trimmedWorkspaceRoot
-		s.meta.UpdatedAt = time.Now().UTC()
+	return s.mutateAndPersist(func(meta *Meta) error {
+		meta.WorkspaceRoot = trimmedWorkspaceRoot
+		meta.UpdatedAt = time.Now().UTC()
 		return nil
 	})
 }
@@ -691,84 +679,58 @@ type ProtectedInputDraftUpdate struct {
 }
 
 func (s *Store) SetInputDraft(inputDraft string, protectedUpdate *ProtectedInputDraftUpdate) error {
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
-	s.mu.Lock()
-
-	protected := s.meta.ProtectedInputDraft
-	if protectedUpdate != nil {
-		protected = protectedUpdate.Text
-	}
-	protectedUnchanged := protected == nil && s.meta.ProtectedInputDraft == nil ||
-		protected != nil && s.meta.ProtectedInputDraft != nil && *protected == *s.meta.ProtectedInputDraft
-	if s.meta.InputDraft == inputDraft && protectedUnchanged && (!s.persisted || s.hasDurableMetadataLocked()) {
-		s.mu.Unlock()
-		return nil
-	}
-	if err := s.requireMetadataPersistenceLocked(); err != nil {
-		s.mu.Unlock()
-		return err
-	}
-	checkpoint := s.metadataMutationCheckpointLocked()
-	s.meta.InputDraft = inputDraft
-	s.meta.ProtectedInputDraft = nil
-	if protected != nil {
-		text := *protected
-		s.meta.ProtectedInputDraft = &text
-	}
-	s.meta.UpdatedAt = time.Now().UTC()
-	if !s.persisted && inputDraft == "" && protected == nil {
-		s.mu.Unlock()
-		return nil
-	}
-	return s.unlockAndObservePersistence(checkpoint)
+	_, err := s.updateMetadata(func(next *Meta) (metadataEdit, error) {
+		protected := next.ProtectedInputDraft
+		if protectedUpdate != nil {
+			protected = protectedUpdate.Text
+		}
+		if next.InputDraft == inputDraft && textutil.EqualOptional(protected, next.ProtectedInputDraft) && s.persistence != storeInitialized {
+			return metadataUnchanged, nil
+		}
+		if err := s.requireMetadataPersistenceLocked(); err != nil {
+			return metadataUnchanged, err
+		}
+		next.InputDraft = inputDraft
+		next.ProtectedInputDraft = textutil.Pointer(protected)
+		next.UpdatedAt = time.Now().UTC()
+		if inputDraft == "" && protected == nil {
+			return publishLazyMetadata, nil
+		}
+		return persistMetadata, nil
+	})
+	return err
 }
 
 func (s *Store) SetHeadlessActive(active bool) error {
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
-	s.mu.Lock()
-	if s.meta.HeadlessActive == active && (!s.persisted || s.hasDurableMetadataLocked()) {
-		s.mu.Unlock()
-		return nil
-	}
-	if err := s.requireMetadataPersistenceLocked(); err != nil {
-		s.mu.Unlock()
-		return err
-	}
-	checkpoint := s.metadataMutationCheckpointLocked()
-	s.meta.HeadlessActive = active
-	s.meta.UpdatedAt = time.Now().UTC()
-	return s.unlockAndObservePersistence(checkpoint)
+	_, err := s.updateMetadata(func(meta *Meta) (metadataEdit, error) {
+		if meta.HeadlessActive == active && s.persistence != storeInitialized {
+			return metadataUnchanged, nil
+		}
+
+		meta.HeadlessActive = active
+		meta.UpdatedAt = time.Now().UTC()
+		return persistMetadata, nil
+	})
+	return err
 }
 
 func (s *Store) PromoteSubagentToMain() (bool, error) {
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
-	s.mu.Lock()
-	if s.meta.Category == nil || *s.meta.Category == sessioncontract.SessionCategoryMain {
-		s.mu.Unlock()
-		return false, nil
-	}
-	if *s.meta.Category != sessioncontract.SessionCategorySubagent {
-		category := *s.meta.Category
-		sessionID := s.meta.SessionID
-		s.mu.Unlock()
-		_, err := sessioncontract.ParseSessionCategory(string(category))
-		if err == nil {
-			panic(fmt.Sprintf("unsupported session category %q passed category validation", category))
+	receipt, err := s.updateMetadata(func(next *Meta) (metadataEdit, error) {
+		if next.Category == nil || *next.Category == sessioncontract.SessionCategoryMain {
+			return metadataUnchanged, nil
 		}
-		return false, InvalidSessionCategoryError{SessionID: sessionID, Category: category, Err: err}
-	}
-	if err := s.requireMetadataPersistenceLocked(); err != nil {
-		s.mu.Unlock()
-		return false, err
-	}
-	checkpoint := s.metadataMutationCheckpointLocked()
-	mainCategory := sessioncontract.SessionCategoryMain
-	s.meta.Category = &mainCategory
-	s.meta.UpdatedAt = storeTimestamp(s.options)
-	receipt, err := s.persistMetadataMutationWithCommitReceiptLocked(checkpoint)
+		if *next.Category != sessioncontract.SessionCategorySubagent {
+			category := *next.Category
+			_, err := sessioncontract.ParseSessionCategory(string(category))
+			if err == nil {
+				panic(fmt.Sprintf("unsupported session category %q passed category validation", category))
+			}
+			return metadataUnchanged, InvalidSessionCategoryError{SessionID: next.SessionID, Category: category, Err: err}
+		}
+		next.Category = textutil.Value(sessioncontract.SessionCategoryMain)
+		next.UpdatedAt = storeTimestamp(s.options)
+		return persistMetadata, nil
+	})
 	return receipt.Committed, err
 }
 
@@ -790,21 +752,16 @@ func validateMetaCategory(meta *Meta) error {
 }
 
 func (s *Store) SetCompactionSoonReminderIssued(issued bool) error {
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
-	s.mu.Lock()
-	if s.meta.CompactionSoonReminderIssued == issued && (!s.persisted || s.hasDurableMetadataLocked()) {
-		s.mu.Unlock()
-		return nil
-	}
-	if err := s.requireMetadataPersistenceLocked(); err != nil {
-		s.mu.Unlock()
-		return err
-	}
-	checkpoint := s.metadataMutationCheckpointLocked()
-	s.meta.CompactionSoonReminderIssued = issued
-	s.meta.UpdatedAt = time.Now().UTC()
-	return s.unlockAndObservePersistence(checkpoint)
+	_, err := s.updateMetadata(func(meta *Meta) (metadataEdit, error) {
+		if meta.CompactionSoonReminderIssued == issued && s.persistence != storeInitialized {
+			return metadataUnchanged, nil
+		}
+
+		meta.CompactionSoonReminderIssued = issued
+		meta.UpdatedAt = time.Now().UTC()
+		return persistMetadata, nil
+	})
+	return err
 }
 
 func (s *Store) SetWorktreeReminderState(state *WorktreeReminderState) error {
@@ -816,31 +773,26 @@ func (s *Store) SetWorktreeReminderState(state *WorktreeReminderState) error {
 		}
 		nextState = &normalized
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
-	s.mu.Lock()
-	if s.meta.WorktreeReminder != nil && nextState != nil && WorktreeReminderTargetEqual(*s.meta.WorktreeReminder, *nextState) {
-		nextState.ContextID = cloneUUID(s.meta.WorktreeReminder.ContextID)
-	} else if nextState != nil && nextState.ContextID == nil {
-		contextID := uuid.New()
-		nextState.ContextID = &contextID
-	}
-	statesEqual := s.meta.WorktreeReminder == nil && nextState == nil
-	if s.meta.WorktreeReminder != nil && nextState != nil {
-		statesEqual = WorktreeReminderStateEqual(*s.meta.WorktreeReminder, *nextState)
-	}
-	if statesEqual && (!s.persisted || s.hasDurableMetadataLocked()) {
-		s.mu.Unlock()
-		return nil
-	}
-	if err := s.requireMetadataPersistenceLocked(); err != nil {
-		s.mu.Unlock()
-		return err
-	}
-	checkpoint := s.metadataMutationCheckpointLocked()
-	s.meta.WorktreeReminder = CloneWorktreeReminderState(nextState)
-	s.meta.UpdatedAt = time.Now().UTC()
-	return s.unlockAndObservePersistence(checkpoint)
+	_, err := s.updateMetadata(func(meta *Meta) (metadataEdit, error) {
+		if meta.WorktreeReminder != nil && nextState != nil && WorktreeReminderTargetEqual(*meta.WorktreeReminder, *nextState) {
+			nextState.ContextID = cloneUUID(meta.WorktreeReminder.ContextID)
+		} else if nextState != nil && nextState.ContextID == nil {
+			contextID := uuid.New()
+			nextState.ContextID = &contextID
+		}
+		statesEqual := meta.WorktreeReminder == nil && nextState == nil
+		if meta.WorktreeReminder != nil && nextState != nil {
+			statesEqual = WorktreeReminderStateEqual(*meta.WorktreeReminder, *nextState)
+		}
+		if statesEqual && s.persistence != storeInitialized {
+			return metadataUnchanged, nil
+		}
+
+		meta.WorktreeReminder = CloneWorktreeReminderState(nextState)
+		meta.UpdatedAt = time.Now().UTC()
+		return persistMetadata, nil
+	})
+	return err
 }
 
 func normalizeMetaWorktreeReminder(meta *Meta) error {
@@ -864,25 +816,20 @@ func (s *Store) SetSessionRebindReminder(reminder *SessionRebindReminder) error 
 		}
 		next = &normalized
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
-	s.mu.Lock()
-	statesEqual := s.meta.RebindReminder == nil && next == nil
-	if s.meta.RebindReminder != nil && next != nil {
-		statesEqual = SessionRebindReminderEqual(*s.meta.RebindReminder, *next)
-	}
-	if statesEqual && (!s.persisted || s.hasDurableMetadataLocked()) {
-		s.mu.Unlock()
-		return nil
-	}
-	if err := s.requireMetadataPersistenceLocked(); err != nil {
-		s.mu.Unlock()
-		return err
-	}
-	checkpoint := s.metadataMutationCheckpointLocked()
-	s.meta.RebindReminder = CloneSessionRebindReminder(next)
-	s.meta.UpdatedAt = time.Now().UTC()
-	return s.unlockAndObservePersistence(checkpoint)
+	_, err := s.updateMetadata(func(meta *Meta) (metadataEdit, error) {
+		statesEqual := meta.RebindReminder == nil && next == nil
+		if meta.RebindReminder != nil && next != nil {
+			statesEqual = SessionRebindReminderEqual(*meta.RebindReminder, *next)
+		}
+		if statesEqual && s.persistence != storeInitialized {
+			return metadataUnchanged, nil
+		}
+
+		meta.RebindReminder = CloneSessionRebindReminder(next)
+		meta.UpdatedAt = time.Now().UTC()
+		return persistMetadata, nil
+	})
+	return err
 }
 
 func normalizeMetaSessionRebindReminder(meta *Meta) error {
@@ -898,26 +845,11 @@ func normalizeMetaSessionRebindReminder(meta *Meta) error {
 }
 
 func (s *Store) SetGoal(objective string, actor GoalActor) (GoalState, CommitReceipt, error) {
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
-	s.mu.Lock()
-	goal, err := prepareActiveGoalState(
-		GoalState{Objective: objective},
-		actor,
-		s.meta.Goal,
-		storeTimestamp(s.options),
-	)
-	if err != nil {
-		s.mu.Unlock()
-		return GoalState{}, CommitReceipt{}, err
-	}
-	checkpoint := s.metadataMutationCheckpointLocked()
-	s.meta.Goal = cloneGoalState(&goal)
-	receipt, err := s.persistGoalMetadataLocked(checkpoint)
-	if !receipt.Committed {
-		return GoalState{}, receipt, err
-	}
-	return goal, receipt, err
+	return s.changeGoal(func(next *Meta) (GoalState, bool, error) {
+		goal, err := prepareActiveGoalState(GoalState{Objective: objective}, actor, next.Goal, storeTimestamp(s.options))
+		next.Goal = cloneGoalState(&goal)
+		return goal, true, err
+	})
 }
 
 func (s *Store) ValidateGoalSet(objective string, actor GoalActor) error {
@@ -949,54 +881,44 @@ func (s *Store) transitionGoalStatus(
 	actor GoalActor,
 	allow func(GoalState) bool,
 ) (GoalState, bool, CommitReceipt, error) {
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
-	s.mu.Lock()
-	goal, transitioned, err := prepareGoalStatusState(
-		s.meta.Goal,
-		status,
-		actor,
-		allow,
-		storeTimestamp(s.options),
-	)
-	if err != nil {
-		s.mu.Unlock()
-		return GoalState{}, false, CommitReceipt{}, err
-	}
-	if !transitioned {
-		s.mu.Unlock()
-		return goal, false, CommitReceipt{}, nil
-	}
-	checkpoint := s.metadataMutationCheckpointLocked()
-	s.meta.Goal = cloneGoalState(&goal)
-	receipt, err := s.persistGoalMetadataLocked(checkpoint)
-	if !receipt.Committed {
-		return GoalState{}, false, receipt, err
-	}
-	return goal, true, receipt, err
+	goal, receipt, err := s.changeGoal(func(next *Meta) (GoalState, bool, error) {
+		goal, transitioned, err := prepareGoalStatusState(next.Goal, status, actor, allow, storeTimestamp(s.options))
+		if transitioned {
+			next.Goal = cloneGoalState(&goal)
+		}
+		return goal, transitioned, err
+	})
+	return goal, receipt.Committed, receipt, err
 }
 
 func (s *Store) ClearGoal(actor GoalActor) (GoalState, CommitReceipt, error) {
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
-	s.mu.Lock()
-	goal, err := prepareGoalClearState(s.meta.Goal, actor)
-	if err != nil {
-		s.mu.Unlock()
-		return GoalState{}, CommitReceipt{}, err
-	}
-	checkpoint := s.metadataMutationCheckpointLocked()
-	s.meta.Goal = nil
-	receipt, err := s.persistGoalMetadataLocked(checkpoint)
-	if !receipt.Committed {
+	return s.changeGoal(func(next *Meta) (GoalState, bool, error) {
+		goal, err := prepareGoalClearState(next.Goal, actor)
+		next.Goal = nil
+		return goal, true, err
+	})
+}
+
+func (s *Store) changeGoal(change func(*Meta) (GoalState, bool, error)) (GoalState, CommitReceipt, error) {
+	var goal GoalState
+	receipt, err := s.updateMetadata(func(next *Meta) (metadataEdit, error) {
+		result, changed, err := change(next)
+		goal = result
+		if changed && err == nil {
+			if err := s.requireMetadataPersistenceLocked(); err != nil {
+				return metadataUnchanged, DefinitelyUncommittedMutation(err)
+			}
+			next.UpdatedAt = storeTimestamp(s.options)
+		}
+		if !changed {
+			return metadataUnchanged, err
+		}
+		return persistMetadata, err
+	})
+	if err != nil && !receipt.Committed {
 		return GoalState{}, receipt, err
 	}
 	return goal, receipt, err
-}
-
-func (s *Store) persistGoalMetadataLocked(checkpoint metadataMutationCheckpoint) (CommitReceipt, error) {
-	s.meta.UpdatedAt = storeTimestamp(s.options)
-	return s.persistMetadataMutationWithCommitReceiptLocked(checkpoint)
 }
 
 func prepareActiveGoalState(
@@ -1070,31 +992,28 @@ func storeTimestamp(options storeOptions) time.Time {
 }
 
 func (s *Store) SetUsageState(state *UsageState) (CommitReceipt, error) {
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
-	s.mu.Lock()
-
 	normalized := normalizeUsageState(state)
-	if usageStatesEqual(s.meta.UsageState, normalized) && (!s.persisted || s.hasDurableMetadataLocked()) {
-		s.mu.Unlock()
-		return CommitReceipt{Committed: true}, nil
+	receipt, err := s.updateMetadata(func(meta *Meta) (metadataEdit, error) {
+		if usageStatesEqual(meta.UsageState, normalized) && s.persistence != storeInitialized {
+			return metadataUnchanged, nil
+		}
+
+		meta.UsageState = normalized
+		meta.UpdatedAt = time.Now().UTC()
+		return persistMetadata, nil
+	})
+	if err == nil {
+		receipt.Committed = true
 	}
-	if err := s.requireMetadataPersistenceLocked(); err != nil {
-		s.mu.Unlock()
-		return CommitReceipt{}, err
-	}
-	checkpoint := s.metadataMutationCheckpointLocked()
-	s.meta.UsageState = normalized
-	s.meta.UpdatedAt = time.Now().UTC()
-	return s.persistMetadataMutationWithCommitReceiptLocked(checkpoint)
+	return receipt, err
 }
 
 func (s *Store) SetConnectionID(id config.ConnectionID) error {
 	if _, err := config.ParseConnectionID(string(id)); err != nil {
 		return err
 	}
-	return s.mutateAndPersist(func() error {
-		s.meta.ConnectionID = &id
+	return s.mutateAndPersist(func(meta *Meta) error {
+		meta.ConnectionID = &id
 		return nil
 	})
 }
@@ -1104,43 +1023,32 @@ func (s *Store) SetContinuationContext(ctx ContinuationContext) error {
 	if err != nil {
 		return err
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
-	s.mu.Lock()
-	if s.persisted {
-		if err := s.requireMetadataPersistenceLocked(); err != nil {
-			s.mu.Unlock()
-			return err
-		}
-	}
-	checkpoint := s.metadataMutationCheckpointLocked()
-	s.meta.Continuation = normalized
-	s.meta.UpdatedAt = time.Now().UTC()
-	if !s.persisted {
-		s.mu.Unlock()
-		return nil
-	}
-	return s.unlockAndObservePersistence(checkpoint)
+	_, err = s.updateMetadata(func(next *Meta) (metadataEdit, error) {
+		next.Continuation = normalized
+		next.UpdatedAt = time.Now().UTC()
+		return publishLazyMetadata, nil
+	})
+	return err
 }
 
 func (s *Store) MarkGeneratedRecoveredWarningIssued() error {
-	return s.mutateAndPersist(func() error {
-		s.meta.GeneratedRecoveredWarningIssued = true
-		s.meta.UpdatedAt = time.Now().UTC()
+	return s.mutateAndPersist(func(meta *Meta) error {
+		meta.GeneratedRecoveredWarningIssued = true
+		meta.UpdatedAt = time.Now().UTC()
 		return nil
 	})
 }
 
 func (s *Store) MarkModelDispatchLocked(contract LockedContract) error {
-	return s.mutateAndPersist(func() error {
-		s.meta.ModelRequestCount++
-		if s.meta.Locked == nil {
+	return s.mutateAndPersist(func(meta *Meta) error {
+		meta.ModelRequestCount++
+		if meta.Locked == nil {
 			contract.EnabledTools = append([]string(nil), contract.EnabledTools...)
 			contract.HasEnabledTools = true
 			contract.LockedAt = time.Now().UTC()
-			s.meta.Locked = &contract
+			meta.Locked = &contract
 		}
-		s.meta.UpdatedAt = time.Now().UTC()
+		meta.UpdatedAt = time.Now().UTC()
 		return nil
 	})
 }
@@ -1149,61 +1057,46 @@ func (s *Store) BackfillLockedProviderContract(contract LockedProviderCapabiliti
 	if strings.TrimSpace(contract.ProviderID) == "" {
 		return nil
 	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
-	s.mu.Lock()
-	if s.meta.Locked == nil || strings.TrimSpace(s.meta.Locked.ProviderContract.ProviderID) != "" {
-		s.mu.Unlock()
-		return nil
-	}
-	if err := s.requireMetadataPersistenceLocked(); err != nil {
-		s.mu.Unlock()
-		return err
-	}
-	checkpoint := s.metadataMutationCheckpointLocked()
-	s.meta.Locked.ProviderContract = contract
-	s.meta.UpdatedAt = time.Now().UTC()
-	return s.unlockAndObservePersistence(checkpoint)
+	_, err := s.updateMetadata(func(meta *Meta) (metadataEdit, error) {
+		if meta.Locked == nil || strings.TrimSpace(meta.Locked.ProviderContract.ProviderID) != "" {
+			return metadataUnchanged, nil
+		}
+
+		meta.Locked.ProviderContract = contract
+		meta.UpdatedAt = time.Now().UTC()
+		return persistMetadata, nil
+	})
+	return err
 }
 
 func (s *Store) BackfillLockedSystemPrompt(systemPrompt string) error {
 	trimmed := strings.TrimSpace(systemPrompt)
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
-	s.mu.Lock()
-	if s.meta.Locked == nil || s.meta.Locked.HasSystemPrompt {
-		s.mu.Unlock()
-		return nil
-	}
-	if err := s.requireMetadataPersistenceLocked(); err != nil {
-		s.mu.Unlock()
-		return err
-	}
-	checkpoint := s.metadataMutationCheckpointLocked()
-	s.meta.Locked.SystemPrompt = trimmed
-	s.meta.Locked.HasSystemPrompt = true
-	s.meta.UpdatedAt = time.Now().UTC()
-	return s.unlockAndObservePersistence(checkpoint)
+	_, err := s.updateMetadata(func(meta *Meta) (metadataEdit, error) {
+		if meta.Locked == nil || meta.Locked.HasSystemPrompt {
+			return metadataUnchanged, nil
+		}
+
+		meta.Locked.SystemPrompt = trimmed
+		meta.Locked.HasSystemPrompt = true
+		meta.UpdatedAt = time.Now().UTC()
+		return persistMetadata, nil
+	})
+	return err
 }
 
 func (s *Store) BackfillLockedReviewerPrompt(reviewerPrompt string) error {
 	trimmed := strings.TrimSpace(reviewerPrompt)
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
-	s.mu.Lock()
-	if s.meta.Locked == nil || s.meta.Locked.HasReviewerPrompt {
-		s.mu.Unlock()
-		return nil
-	}
-	if err := s.requireMetadataPersistenceLocked(); err != nil {
-		s.mu.Unlock()
-		return err
-	}
-	checkpoint := s.metadataMutationCheckpointLocked()
-	s.meta.Locked.ReviewerPrompt = trimmed
-	s.meta.Locked.HasReviewerPrompt = true
-	s.meta.UpdatedAt = time.Now().UTC()
-	return s.unlockAndObservePersistence(checkpoint)
+	_, err := s.updateMetadata(func(meta *Meta) (metadataEdit, error) {
+		if meta.Locked == nil || meta.Locked.HasReviewerPrompt {
+			return metadataUnchanged, nil
+		}
+
+		meta.Locked.ReviewerPrompt = trimmed
+		meta.Locked.HasReviewerPrompt = true
+		meta.UpdatedAt = time.Now().UTC()
+		return persistMetadata, nil
+	})
+	return err
 }
 
 func (s *Store) RefreshLockedMainPromptSnapshot(snapshot LockedMainPromptSnapshot) (LockedContractMutationResult, error) {
@@ -1228,27 +1121,8 @@ func (s *Store) BackfillLockedRequestShape(fields LockedRequestShapeBackfill) (L
 	})
 }
 
-func (s *Store) preparePersistenceObservationLocked() (*persistenceObservation, error) {
-	if err := s.requireMetadataPersistenceLocked(); err != nil {
-		return nil, err
-	}
-	if err := s.ensurePersistedLocked(); err != nil {
-		return nil, err
-	}
-	s.metadataVersion++
-	observation := &persistenceObservation{snapshot: s.persistenceSnapshotLocked(), version: s.metadataVersion}
-	return observation, nil
-}
-
-func (s *Store) hasDurableMetadataLocked() bool {
-	if s == nil || !s.persisted {
-		return false
-	}
-	return s.metadataVersion != 0 && s.persistedMetaVersion == s.metadataVersion
-}
-
 func (s *Store) ensurePersistedLocked() error {
-	if s.persisted {
+	if s.persistence != storeLazy {
 		return nil
 	}
 	if err := os.MkdirAll(s.sessionDir, 0o755); err != nil {
@@ -1257,20 +1131,8 @@ func (s *Store) ensurePersistedLocked() error {
 	if err := s.options.records.Initialize(s.recordLocationLocked()); err != nil {
 		return err
 	}
-	s.persisted = true
+	s.persistence = storeInitialized
 	return nil
-}
-
-func (s *Store) persistenceSnapshotLocked() *PersistedStoreSnapshot {
-	if s == nil || !s.persisted || s.options.observer == nil {
-		return nil
-	}
-	snapshot := PersistedStoreSnapshot{
-		SessionDir:   s.sessionDir,
-		Meta:         cloneMeta(s.meta),
-		ContextFacts: s.initialContextFacts.Clone(),
-	}
-	return &snapshot
 }
 
 func (s *Store) requireMetadataPersistenceLocked() error {
@@ -1280,55 +1142,6 @@ func (s *Store) requireMetadataPersistenceLocked() error {
 	if s.options.observer == nil {
 		return errPersistenceObserverRequired
 	}
-	return nil
-}
-
-func (s *Store) observePersistenceReceipt(observation *persistenceObservation) (CommitReceipt, error) {
-	if observation == nil {
-		return CommitReceipt{}, DefinitelyUncommittedMutation(errors.New("persistence observation is required"))
-	}
-	if s == nil || observation.snapshot == nil || s.options.observer == nil {
-		return CommitReceipt{}, DefinitelyUncommittedMutation(errPersistenceObserverRequired)
-	}
-	receipt, err := s.options.observer.ObservePersistedStore(context.Background(), *observation.snapshot)
-	if !receipt.Committed {
-		if err == nil {
-			err = errors.New("metadata persistence returned without committing")
-		}
-		if !errors.Is(err, ErrMutationDefinitelyUncommitted) {
-			s.mu.Lock()
-			if s.terminalPersistenceError == nil {
-				s.terminalPersistenceError = &IndeterminatePersistenceError{Cause: err}
-			}
-			err = s.terminalPersistenceError
-			s.mu.Unlock()
-			invariant.NewPolicy().Check(false, invariant.FailureDiagnostic(invariant.ScopeSessionPersistence, "commit_metadata_snapshot", err))
-		}
-		return receipt, err
-	}
-	s.mu.Lock()
-	if observation.version > s.persistedMetaVersion {
-		s.persistedMetaVersion = observation.version
-	}
-	s.mu.Unlock()
-	return receipt, err
-}
-
-func (s *Store) observeEventLogReconciliation(observation *eventLogReconciliationObservation) error {
-	if observation == nil {
-		return nil
-	}
-	if s == nil || s.options.reconciler == nil {
-		return errEventLogReconcilerRequired
-	}
-	if err := s.options.reconciler.ObserveEventLogReconciliation(context.Background(), observation.reconciliation); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	if observation.version > s.persistedMetaVersion {
-		s.persistedMetaVersion = observation.version
-	}
-	s.mu.Unlock()
 	return nil
 }
 

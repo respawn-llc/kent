@@ -25,16 +25,13 @@ func retainedPreparedToolTargets(prepared PreparedRunPromptOverrides, meta sessi
 		return prepared, nil
 	}
 	var err error
-	prepared.OverrideConfig, err = ApplyRetainedToolSelection(prepared.OverrideConfig, meta)
+	prepared.overrideConfig, err = ApplyRetainedToolSelection(prepared.overrideConfig, meta)
 	if err != nil {
 		return PreparedRunPromptOverrides{}, err
 	}
-	if prepared.Target != nil {
-		target, err := retainedToolTarget(*prepared.Target, meta)
-		if err != nil {
-			return PreparedRunPromptOverrides{}, err
-		}
-		prepared.Target = &target
+	prepared.target, err = retainedToolTarget(prepared.target, meta)
+	if err != nil {
+		return PreparedRunPromptOverrides{}, err
 	}
 	return prepared, nil
 }

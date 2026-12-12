@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"path/filepath"
 	"strings"
 
 	"core/server/sessionlaunch"
@@ -60,7 +59,7 @@ func (s chatSettingsService) ReadChatSettings(
 				return nil, err
 			}
 		}
-		return s.core.sessionLaunchServiceForProjectContext(projectCtx).NewChatSettings(ctx, invocation)
+		return s.core.newSessionLaunchService(projectCtx).NewChatSettings(ctx, invocation)
 	case *chatsettingspb.ReadRequest_Session:
 		identity, resolveErr := s.sessionSettingsTarget(ctx, target.Session.SessionId)
 		if resolveErr != nil {
@@ -118,7 +117,7 @@ func (s chatSettingsService) mutateSessionChatSettings(
 	if err != nil {
 		return nil, err
 	}
-	contextFacts, err := s.core.safeBundles().Sessions.sessionContextOwner.ReadSessionChatContext(responseCtx, sessionID)
+	contextFacts, err := s.core.sessionViews.ReadSessionChatContext(responseCtx, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +128,7 @@ func (s chatSettingsService) sessionSettingsService(
 	ctx context.Context,
 	sessionID string,
 ) (*sessionlaunch.Service, error) {
-	store := s.core.safeBundles().Persistence.metadataStore
+	store := s.core.metadataStore
 	record, err := store.ResolvePersistedSession(ctx, sessionID)
 	if err != nil {
 		return nil, err
@@ -142,14 +141,9 @@ func (s chatSettingsService) sessionSettingsService(
 	if effectiveRoot == "" {
 		return nil, errors.New("session effective workspace root is required")
 	}
-	projectCfg, err := s.core.configForWorkspace(effectiveRoot)
+	project, err := s.core.projectContextAt(projectID, effectiveRoot)
 	if err != nil {
 		return nil, err
 	}
-	return s.core.newSessionLaunchService(projectContext{
-		config:         projectCfg,
-		projectID:      projectID,
-		projectRoot:    effectiveRoot,
-		projectSession: filepath.Join(projectCfg.PersistenceRoot, "projects", projectID, "sessions"),
-	}), nil
+	return s.core.newSessionLaunchService(project), nil
 }

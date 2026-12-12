@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"core/server/registry"
+	"core/server/runtimeview"
 	"core/server/tools"
 	"core/shared/protoapi"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
@@ -16,7 +16,7 @@ import (
 func TestPendingQuestionProjectsAssignedSessionNumber(t *testing.T) {
 	store, target, _ := promptControlAgentSessions(t)
 	identity := target.Identity()
-	view := NewAskViewService(&stubAskPendingPromptSource{items: []registry.PendingPromptSnapshot{{
+	view := NewViewService(&stubPendingPromptSource{items: []runtimeview.PendingPromptSnapshot{{
 		Request:   tools.AskQuestionRequest{ToolCallID: "ask", StepID: promptViewStepID, Question: "continue?"},
 		CreatedAt: time.Now(),
 	}}}, store)
@@ -44,7 +44,7 @@ func TestQuestionSelectorRejectsCanonicalSelf(t *testing.T) {
 		if !errors.As(err, &self) || self.SessionID != identity.ID {
 			t.Fatalf("self-target %s: %v", selector, err)
 		}
-		view := NewAskViewService(&stubAskPendingPromptSource{}, store)
+		view := NewViewService(&stubPendingPromptSource{}, store)
 		_, err = view.ListPendingAsksBySession(t.Context(), &promptpb.ListPendingRequest{
 			SessionId: request.SessionId, CallerSessionId: &caller,
 		})

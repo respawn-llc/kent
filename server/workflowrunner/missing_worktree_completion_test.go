@@ -33,7 +33,6 @@ func prepareMissingWorktreeCompletion(t *testing.T, f *currentNodeRunnerFixture,
 		RuntimeActivitySnapshotReader: f.runtimes,
 	})
 	f.executionTargets = service
-	t.Cleanup(func() { _ = service.Close() })
 	snapshot, err := service.ResolveExecutionTarget(context.Background(), f.workspace, workflow.ExecutionTargetSelection{Mode: workflow.ExecutionTargetModeHead})
 	if err != nil {
 		t.Fatal(err)

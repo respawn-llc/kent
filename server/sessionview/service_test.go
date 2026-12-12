@@ -339,9 +339,8 @@ func testSessionTranscriptPageObservesRevisionAdvance(t *testing.T, open func(te
 	t.Helper()
 	dir := t.TempDir()
 	persistence := open(t, dir)
-	if _, err := persistence.RegisterWorkspaceBinding(t.Context(), dir); err != nil {
-		t.Fatal(err)
-	}
+	testsetup.ProjectForWorkspace(t, persistence, dir)
+
 	store, err := session.Create(dir, "ws", dir, sessioncontract.SessionCategoryMain, persistence.AuthoritativeSessionStoreOptions()...)
 	if err != nil {
 		t.Fatal(err)

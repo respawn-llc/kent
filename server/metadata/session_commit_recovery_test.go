@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"core/internal/testharness/databaseseed"
+	"core/internal/testharness/testsetup"
 	"core/server/metadata"
 	"core/server/sessionstore"
 	"core/shared/sessioncontract"
@@ -94,9 +95,8 @@ func TestSessionCommitFailureRecoversFromDatabaseOutcome(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = store.Close() })
-			if _, err := store.RegisterWorkspaceBinding(t.Context(), workspace); err != nil {
-				t.Fatal(err)
-			}
+			testsetup.ProjectForWorkspace(t, store, workspace)
+
 			chat, err := session.Create(filepath.Join(root, "sessions"), "sessions", workspace,
 				sessioncontract.SessionCategoryMain, store.AuthoritativeSessionStoreOptions()...)
 			if err != nil {

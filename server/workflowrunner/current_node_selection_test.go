@@ -15,7 +15,6 @@ import (
 	"core/server/sessionstore"
 	"core/server/tools"
 	"core/server/workflow"
-	"core/server/workflowexecution"
 	"core/server/workflowruntime"
 	"core/server/workflowstore"
 	"core/shared/config"
@@ -48,11 +47,11 @@ func TestTransitionSelectedQuestionsSurviveRetainedToolsAndCompaction(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	steer := prepared.Assignment
-	if err := steer.(workflowexecution.CurrentNodeAssignmentPreparation).Prepare(t.Context()); err != nil {
+	start, err := prepared.Assignment(t.Context())
+	if err != nil {
 		t.Fatal(err)
 	}
-	handle, err := f.starter.StartAgentCurrentNode(t.Context(), input.CurrentNode.Reference, workflowruntime.TaskPromptDeliveryAssignment, steer, nil, f.controller)
+	handle, err := start(t.Context(), workflowruntime.TaskPromptDeliveryAssignment, nil, f.controller)
 	if err != nil {
 		t.Fatal(err)
 	}

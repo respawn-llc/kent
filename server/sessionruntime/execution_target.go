@@ -65,7 +65,7 @@ func (a *Authority) SyncExecutionTarget(ctx context.Context, sessionID string, t
 		}
 		retire := false
 		err := engine.RunWhenIdleBeforeQueuedUserWork(runCtx, runtime.ActiveKindRuntimeMaintenance, func() error {
-			return engine.ApplyWorktreeTransitionTerminal(runCtx, func(context.Context) error {
+			return engine.ApplyWorktreeTransitionTerminal(runCtx, func(context.Context, *session.WorktreeReminderState) error {
 				var syncErr error
 				retire, syncErr = syncResourceExecutionTarget(resource, engine, normalizedTarget, normalizedReminder)
 				return syncErr
@@ -75,7 +75,7 @@ func (a *Authority) SyncExecutionTarget(ctx context.Context, sessionID string, t
 	})
 }
 
-type WorktreeTransitionAuthority func(func(context.Context) error) error
+type WorktreeTransitionAuthority func(func(context.Context, *session.WorktreeReminderState) error) error
 
 type WorktreeTransitionTargetSync func(context.Context, *worktreepb.SessionExecutionTarget, *session.WorktreeReminderState) error
 
@@ -98,9 +98,9 @@ func (a *Authority) RunWorktreeTransition(
 			runErr := fn(
 				runCtx,
 				// Dormant maintenance already holds Session admission for this callback.
-				func(apply func(context.Context) error) error {
+				func(apply func(context.Context, *session.WorktreeReminderState) error) error {
 					previous := store.Meta().WorktreeReminder
-					err := apply(runCtx)
+					err := apply(runCtx, previous)
 					if worktreeTransitionIsIndeterminate(err) {
 						return err
 					}
@@ -135,7 +135,7 @@ func (a *Authority) RunWorktreeTransition(
 			func(executionCtx context.Context) error {
 				return fn(
 					executionCtx,
-					func(apply func(context.Context) error) error {
+					func(apply func(context.Context, *session.WorktreeReminderState) error) error {
 						return engine.ApplyWorktreeTransitionTerminal(executionCtx, apply)
 					},
 					func(syncCtx context.Context, target *worktreepb.SessionExecutionTarget, reminder *session.WorktreeReminderState) error {
@@ -286,13 +286,6 @@ func runActiveRuntimeMaintenance(
 		rollbackErr = fmt.Errorf("rollback runtime filesystem context: %w", rollbackErr)
 	}
 	return retire, errors.Join(callbackErr, rollbackErr)
-}
-
-func (a *Authority) ClearWorktreeReminder(ctx context.Context, sessionID string) error {
-	id := runtimeids.SessionIDFromProto(strings.TrimSpace(sessionID))
-	return a.withMaintenanceResource(ctx, id, func(_ context.Context, store *session.Store, _ *agentResource, _ *runtime.Engine) (bool, error) {
-		return false, store.SetWorktreeReminderState(nil)
-	})
 }
 
 func (a *Authority) HasBlockingRuntimeActivity(ctx context.Context, sessionID string) (bool, error) {

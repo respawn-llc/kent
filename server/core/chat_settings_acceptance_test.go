@@ -92,10 +92,8 @@ func testChatSettingsRuntimeMutation(t *testing.T, switchAgent bool) {
 		t.Fatalf("ResolveConfig: %v", err)
 	}
 	metadataStore := testsetup.OpenStore(t, resolved.Config.PersistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), workspace)
-	if err != nil {
-		t.Fatalf("RegisterBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, workspace)
+
 	authSupport, err := serverbootstrap.BuildAuthSupport(t.Context(), resolved.Config.PersistenceRoot, auth.NewMemoryStore(auth.EmptyState()), func(string) (string, bool) { return "", false }, brand.Loaders{})
 	if err != nil {
 		t.Fatalf("BuildAuthSupport: %v", err)

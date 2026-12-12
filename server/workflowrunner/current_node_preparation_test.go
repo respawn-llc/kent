@@ -15,7 +15,6 @@ import (
 	"core/server/runtimewire"
 	"core/server/sessionstore"
 	"core/server/workflow"
-	"core/server/workflowexecution"
 	"core/server/workflowruntime"
 	"core/server/workflowstore"
 	"core/shared/config"
@@ -403,9 +402,8 @@ func TestPreparationDoesNotPublishSessionBeforeCutover(t *testing.T) {
 	if len(started.Mutation.Created) != 1 || started.Mutation.Created[0].SessionID == nil || *started.Mutation.Created[0].SessionID != id {
 		t.Fatalf("committed binding = %+v; want %s", started.Mutation.Created, id)
 	}
-	assignment := prepared.Assignment.(workflowexecution.CurrentNodeAssignmentPreparation)
 	for range 2 {
-		if err := assignment.Prepare(ctx); err != nil {
+		if _, err := prepared.Assignment(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -19,10 +19,8 @@ func TestCompactedOutputSurvivesReopenAndClone(t *testing.T) {
 		t.Run(string(engine), func(t *testing.T) {
 			root, workspace := t.TempDir(), t.TempDir()
 			persistence := testsetup.OpenStore(t, root)
-			binding, err := persistence.RegisterWorkspaceBinding(t.Context(), workspace)
-			if err != nil {
-				t.Fatal(err)
-			}
+			binding := testsetup.ProjectForWorkspace(t, persistence, workspace)
+
 			options := persistence.AuthoritativeSessionStoreOptions()
 			store, err := session.Create(filepath.Join(root, "projects", binding.ProjectID, "sessions"),
 				"sessions", workspace, sessioncontract.SessionCategoryMain, options...)

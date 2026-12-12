@@ -104,52 +104,6 @@ func (e invalidEventLogMigrationWorkspaceError) Error() string {
 	return fmt.Sprintf("invalid event-log migration workspace: %s", e.Reason)
 }
 
-// prepareEventLogMaterialization establishes the durable source state needed
-// by the authoritative legacy transformer. It deliberately does not transform
-// a nonempty legacy source or reconcile metadata; those operations belong to
-// later ordered slices.
-func (s *Store) prepareEventLogMaterialization() (eventLogPreparationResult, error) {
-	if s == nil {
-		return eventLogPreparationResult{}, errors.New("session store is required")
-	}
-	s.mutationMu.Lock()
-	defer s.mutationMu.Unlock()
-	return s.prepareEventLogMaterializationWithMutationHeld()
-}
-
-func (s *Store) prepareEventLogMaterializationWithMutationHeld() (
-	result eventLogPreparationResult,
-	resultErr error,
-) {
-	s.mu.Lock()
-	if !s.persisted {
-		s.mu.Unlock()
-		return eventLogPreparationResult{}, errors.New(
-			"event-log materialization preparation requires durable session metadata",
-		)
-	}
-	sessionDir := s.sessionDir
-	s.mu.Unlock()
-
-	lock, lockPath, err := acquireEventLogPersistenceLock(sessionDir)
-	if err != nil {
-		return eventLogPreparationResult{}, wrapEventLogPreparationError(false, err)
-	}
-	committed := false
-	defer func() {
-		if closeErr := releaseEventLogPersistenceLock(lock, lockPath); closeErr != nil {
-			resultErr = errors.Join(
-				resultErr,
-				closeErr,
-			)
-		}
-		resultErr = wrapEventLogPreparationError(committed, resultErr)
-	}()
-
-	result, committed, resultErr = s.prepareEventLogMaterializationWithStableLockHeld()
-	return result, resultErr
-}
-
 func (s *Store) prepareEventLogMaterializationWithStableLockHeld() (
 	result eventLogPreparationResult,
 	committed bool,

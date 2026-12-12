@@ -37,11 +37,7 @@ type SessionReuseAnalysisInput struct {
 // only Context Source forms that consult retained provenance.
 func SessionReuseAssociationReferences(input SessionReuseAnalysisInput) []CurrentNodeReference {
 	taskID := input.CompletedCurrentNode.Reference.TaskID
-	topology := newFanoutTopology(input.Workflow)
-	nodeIDsByKey := make(map[ModelKey]NodeID, len(input.Workflow.Nodes))
-	for _, node := range input.Workflow.Nodes {
-		nodeIDsByKey[NodeKey(node)] = NodeIDOf(node)
-	}
+	topology := newDefinitionTopology(input.Workflow)
 
 	references := make([]CurrentNodeReference, 0, len(input.Workflow.Edges)+1)
 	seen := make(map[CurrentNodeReferenceKey]struct{}, cap(references))
@@ -100,7 +96,7 @@ func SessionReuseAssociationReferences(input SessionReuseAnalysisInput) []Curren
 		}
 		switch source.Kind {
 		case ContextSourceSelectedNode:
-			if nodeID, ok := nodeIDsByKey[source.NodeKey]; ok {
+			if nodeID, ok := topology.nodeIDsByKey[source.NodeKey]; ok {
 				appendReference(nodeID, branch)
 			}
 		case ContextSourcePreviousTarget, ContextSourcePreviousTargetOrNew:
@@ -154,25 +150,8 @@ func ClassifyWorkflowSessionReuse(input SessionReuseAnalysisInput) SessionReuseC
 		return SessionReuseNone
 	}
 
-	analyzer := sessionReuseAnalyzer{
-		input:              input,
-		completedSessionID: completedSessionID,
-		nodesByID:          make(map[NodeID]Node, len(input.Workflow.Nodes)),
-		groupsBySource:     make(map[NodeID][]TransitionGroup, len(input.Workflow.TransitionGroups)),
-		edgesByGroup:       make(map[TransitionGroupID][]Edge, len(input.Workflow.Edges)),
-		nodeIDsByKey:       make(map[ModelKey]NodeID, len(input.Workflow.Nodes)),
-	}
-	for _, node := range input.Workflow.Nodes {
-		analyzer.nodesByID[NodeIDOf(node)] = node
-		analyzer.nodeIDsByKey[NodeKey(node)] = NodeIDOf(node)
-	}
-	for _, group := range input.Workflow.TransitionGroups {
-		analyzer.groupsBySource[group.SourceNodeID] = append(analyzer.groupsBySource[group.SourceNodeID], group)
-	}
-	for _, edge := range input.Workflow.Edges {
-		analyzer.edgesByGroup[edge.TransitionGroupID] = append(analyzer.edgesByGroup[edge.TransitionGroupID], edge)
-	}
-	analyzer.staticFanouts = sessionReuseFanouts(input.Workflow)
+	analyzer := newSessionReuseAnalyzer(input)
+	analyzer.completedSessionID = completedSessionID
 
 	initial := reusePathState{
 		nodeID:           input.CompletedCurrentNode.Reference.NodeID,
@@ -276,10 +255,7 @@ type reuseGroup struct {
 type sessionReuseAnalyzer struct {
 	input              SessionReuseAnalysisInput
 	completedSessionID runtimeids.SessionID
-	nodesByID          map[NodeID]Node
-	nodeIDsByKey       map[ModelKey]NodeID
-	groupsBySource     map[NodeID][]TransitionGroup
-	edgesByGroup       map[TransitionGroupID][]Edge
+	definitionTopology
 	staticValidation   bool
 	staticInvalidEdges map[EdgeID]struct{}
 	staticFanouts      map[TransitionGroupID]staticFanout
@@ -933,7 +909,9 @@ func (i staticFanoutInvocation) aggregationKey() staticFanoutInvocationKey {
 }
 
 func validateStaticContinuationSources(def Definition, start NodeID) []EdgeID {
-	analyzer := newStaticSessionReuseAnalyzer(def)
+	analyzer := newSessionReuseAnalyzer(SessionReuseAnalysisInput{Workflow: def})
+	analyzer.staticValidation = true
+	analyzer.staticInvalidEdges = make(map[EdgeID]struct{})
 	initial := reusePathState{
 		nodeID:       start,
 		staticSource: staticContinuationSource{kind: staticContinuationSourceAbsent},
@@ -959,57 +937,24 @@ func RequiresExactActiveContinuationSource(def Definition, start NodeID) bool {
 	return len(validateStaticContinuationSources(def, start)) > 0
 }
 
-func newStaticSessionReuseAnalyzer(def Definition) sessionReuseAnalyzer {
-	analyzer := sessionReuseAnalyzer{
-		input:              SessionReuseAnalysisInput{Workflow: def},
-		nodesByID:          make(map[NodeID]Node, len(def.Nodes)),
-		nodeIDsByKey:       make(map[ModelKey]NodeID, len(def.Nodes)),
-		groupsBySource:     make(map[NodeID][]TransitionGroup, len(def.TransitionGroups)),
-		edgesByGroup:       make(map[TransitionGroupID][]Edge, len(def.Edges)),
-		staticValidation:   true,
-		staticInvalidEdges: make(map[EdgeID]struct{}),
-		staticFanouts:      make(map[TransitionGroupID]staticFanout),
-	}
-	topology := newFanoutTopology(def)
-	for _, node := range def.Nodes {
-		analyzer.nodesByID[NodeIDOf(node)] = node
-		analyzer.nodeIDsByKey[NodeKey(node)] = NodeIDOf(node)
-	}
-	for _, group := range def.TransitionGroups {
-		analyzer.groupsBySource[group.SourceNodeID] = append(analyzer.groupsBySource[group.SourceNodeID], group)
-		analyzer.edgesByGroup[group.ID] = append(analyzer.edgesByGroup[group.ID], topology.edgesByGroup[group.ID]...)
-	}
-	analyzer.staticFanouts = sessionReuseFanouts(def)
-	return analyzer
-}
-
-func sessionReuseFanouts(def Definition) map[TransitionGroupID]staticFanout {
-	topology := newFanoutTopology(def)
+func newSessionReuseAnalyzer(input SessionReuseAnalysisInput) sessionReuseAnalyzer {
+	def := input.Workflow
+	topology := newDefinitionTopology(def)
 	fanouts := make(map[TransitionGroupID]staticFanout)
 	for _, group := range def.TransitionGroups {
 		edges := topology.edgesByGroup[group.ID]
 		if len(edges) < 2 {
 			continue
 		}
-		distances := make([]map[NodeID]int, 0, len(edges))
 		siblings := make([]TransitionBranchKey, 0, len(edges))
 		for _, edge := range edges {
-			branchDistances, ok := fanoutBranchJoinDistances(
-				topology.nodesByID, topology.groupsBySource, topology.edgesByGroup,
-				topology.outgoingByNode, edge.TargetNodeID,
-			)
-			if !ok {
-				distances = nil
-				break
-			}
-			distances = append(distances, branchDistances)
 			siblings = append(siblings, TransitionBranchKey(edge.Key))
 		}
-		if joinID, ok := fanoutNearestCommonJoin(distances); ok {
+		if joinID, ok := topology.nearestJoin(edges); ok {
 			fanouts[group.ID] = staticFanout{joinID: joinID, siblings: siblings}
 		}
 	}
-	return fanouts
+	return sessionReuseAnalyzer{input: input, definitionTopology: topology, staticFanouts: fanouts}
 }
 
 func (a sessionReuseAnalyzer) transferStaticContinuationSource(

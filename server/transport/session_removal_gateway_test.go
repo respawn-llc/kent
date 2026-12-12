@@ -178,10 +178,8 @@ func newSessionRemovalGatewayFixture(t *testing.T) sessionRemovalGatewayFixture 
 	persistenceRoot := t.TempDir()
 	workspaceRoot := t.TempDir()
 	metadataStore := testsetup.OpenStore(t, persistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), workspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, workspaceRoot)
+
 	persisted, err := session.Create(
 		filepath.Join(persistenceRoot, "projects", binding.ProjectID, "sessions"),
 		binding.WorkspaceName,

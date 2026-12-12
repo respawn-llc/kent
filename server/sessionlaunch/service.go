@@ -3,7 +3,6 @@ package sessionlaunch
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 
 	"core/server/launch"
@@ -60,6 +59,18 @@ func NewService(planner launch.Planner, settingsOwner ChatSettingsOwner, metadat
 	return &Service{planner: planner, settingsOwner: settingsOwner, metadataStore: metadataStore}
 }
 
+func (s *Service) currentPlanner() (launch.Planner, error) {
+	planner := s.planner
+	if planner.ReloadConfig != nil {
+		snapshot, err := planner.ReloadConfig()
+		if err != nil {
+			return launch.Planner{}, err
+		}
+		planner.Config = snapshot
+	}
+	return planner, nil
+}
+
 func (s *Service) ResolveRunPromptRequest(ctx context.Context, request *runpromptpb.Request) (serverapi.RunPromptRequest, error) {
 	intent, err := s.metadataStore.ResolveSessionLaunchIntent(ctx, request.Intent)
 	if err != nil {
@@ -80,13 +91,9 @@ func (s *Service) prepareSessionChatSettings(
 	ctx context.Context,
 	meta session.Meta,
 ) (PreparedChatSettingsOperationInput, *serverapi.ChatSettingsTaskIdentity, error) {
-	planner := s.planner
-	if planner.ReloadConfig != nil {
-		var err error
-		planner.Config, err = planner.ReloadConfig()
-		if err != nil {
-			return PreparedChatSettingsOperationInput{}, nil, err
-		}
+	planner, err := s.currentPlanner()
+	if err != nil {
+		return PreparedChatSettingsOperationInput{}, nil, err
 	}
 	catalog, err := launch.PrepareSessionChatAgentCatalog(ctx, planner.Config, meta, planner.Rotation)
 	if err != nil {
@@ -154,13 +161,9 @@ func (s *Service) prepareSessionChatSettings(
 }
 
 func (s *Service) NewChatSettings(ctx context.Context, invocation serverapi.RunPromptOverrides) (*chatsettingspb.ReadSuccess, error) {
-	planner := s.planner
-	if planner.ReloadConfig != nil {
-		snapshot, err := planner.ReloadConfig()
-		if err != nil {
-			return nil, err
-		}
-		planner.Config = snapshot
+	planner, err := s.currentPlanner()
+	if err != nil {
+		return nil, err
 	}
 	catalog, err := launch.PrepareChatAgentCatalog(planner.Config, true, invocation)
 	if err != nil {
@@ -262,14 +265,7 @@ func (s *Service) chatSettingsTaskIdentity(
 	if !ok {
 		return nil, errors.New("Chat Settings Task identity reader is required")
 	}
-	identity, err := reader.ChatSettingsTaskIdentityForSession(ctx, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	if identity == nil {
-		return nil, nil
-	}
-	return identity, nil
+	return reader.ChatSettingsTaskIdentityForSession(ctx, sessionID)
 }
 
 func (s *Service) PlanSession(
@@ -304,14 +300,9 @@ func (s *Service) PlanLaunchSession(ctx context.Context, req PlanRequest) (PlanR
 			parentAgentSessionID = &sourceID
 		}
 	}
-	planner := s.planner
-	if planner.ReloadConfig != nil {
-		snapshot, snapshotErr := planner.ReloadConfig()
-		if snapshotErr != nil {
-			return PlanResult{}, snapshotErr
-		}
-		planner.Config = snapshot
-		planner.ReloadConfig = nil
+	planner, err := s.currentPlanner()
+	if err != nil {
+		return PlanResult{}, err
 	}
 	var caller *subagentpolicy.Caller
 	if req.Mode == launch.ModeHeadless {
@@ -370,7 +361,7 @@ func (s *Service) PlanLaunchSession(ctx context.Context, req PlanRequest) (PlanR
 		Intent:                              req.Intent,
 		SkipContinuationAgentRoleValidation: roleOverride.Default,
 		InitialChat:                         initialChat,
-	}, req.Overrides, preparedOverrides)
+	}, preparedOverrides)
 	return s.finalizeLaunchPlan(ctx, plan, warnings, nil, err)
 }
 
@@ -384,15 +375,11 @@ func (s *Service) planExistingSession(ctx context.Context, planner launch.Planne
 		prepared := *req.preparedSelection
 		plan, warnings, err := planner.PlanPersistedSessionWithPreparedOverrides(ctx, launch.SessionRequest{
 			Mode: req.Mode, Intent: req.Intent,
-		}, record, req.Overrides, prepared, launch.RunPromptOverrideOptions{AgentSelectionPersisted: true})
+		}, record, prepared, launch.RunPromptOverrideOptions{AgentSelectionPersisted: true})
 		return s.finalizeLaunchPlan(ctx, plan, warnings, req.selectionWarnings, err)
 	}
 	req = ignoreLockedRunSelection(req, meta)
-	roleOverride, err := req.Overrides.AgentRoleOverride()
-	if err != nil {
-		return PlanResult{}, err
-	}
-	preparedOverrides, roleOverride, err := prepareExistingSelection(ctx, planner, req, meta, roleOverride)
+	preparedOverrides, roleOverride, err := planner.PrepareExistingSelection(ctx, req.Mode, req.Overrides, meta)
 	if err != nil {
 		return PlanResult{}, err
 	}
@@ -410,29 +397,11 @@ func (s *Service) planExistingSession(ctx context.Context, planner launch.Planne
 		Mode:                                req.Mode,
 		Intent:                              req.Intent,
 		SkipContinuationAgentRoleValidation: roleOverride.Default,
-	}, record, req.Overrides, preparedOverrides, launch.RunPromptOverrideOptions{
+	}, record, preparedOverrides, launch.RunPromptOverrideOptions{
 		AgentSelectionPersisted: agentSelectionResolved,
 	})
 	plan.ActivationAgentSelection = activationAgentSelection
 	return s.finalizeLaunchPlan(ctx, plan, warnings, req.selectionWarnings, err)
-}
-
-func prepareExistingSelection(ctx context.Context, planner launch.Planner, req PlanRequest, meta session.Meta, roleOverride serverapi.RunPromptAgentRoleOverride) (launch.PreparedRunPromptOverrides, serverapi.RunPromptAgentRoleOverride, error) {
-	if req.Mode != launch.ModeHeadless && meta.Locked != nil && roleOverride.Present {
-		req.Overrides.AgentRole = nil
-		roleOverride = serverapi.RunPromptAgentRoleOverride{}
-	}
-	preparation := launch.RunPromptPreparationContext{Mode: req.Mode, LockedContract: meta.Locked,
-		Rotation: planner.Rotation, ConnectionID: meta.ConnectionID, AllocateConnection: true}
-	if !roleOverride.Present {
-		target, err := planner.SelectedSessionPromptFacingTargetFromMeta(ctx, meta, true)
-		if err != nil {
-			return launch.PreparedRunPromptOverrides{}, roleOverride, err
-		}
-		preparation.OmittedTarget = &target
-	}
-	preparedOverrides, err := launch.PrepareRunPromptOverridesWithContext(ctx, planner.Config, req.Overrides, preparation)
-	return preparedOverrides, roleOverride, err
 }
 
 func applyPreparedAgentChatSettings(
@@ -467,17 +436,7 @@ func applyPreparedAgentChatSettings(
 	}
 	var prepared launch.PreparedChatSettings
 	if roleOverride.Present {
-		target := preparedOverrides.Target
-		if target == nil {
-			return session.Meta{}, false, nil, fmt.Errorf("prepared Chat Agent %q target is required", targetAgent)
-		}
-		if preparedOverrides.ProviderCapabilities == nil {
-			return session.Meta{}, false, nil, fmt.Errorf("prepared Chat Agent %q provider capabilities are required", targetAgent)
-		}
-		prepared, err = launch.PrepareChatSettingsForPreparedTarget(
-			*target,
-			llm.SupportsFastModeProvider(*preparedOverrides.ProviderCapabilities),
-		)
+		prepared, err = preparedOverrides.ChatSettings()
 	} else {
 		prepared, err = launch.PrepareChatSettingsForAgent(app, targetAgent)
 	}

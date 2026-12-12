@@ -6,211 +6,128 @@ import (
 	"sync"
 
 	"core/server/tools"
-	"core/shared/runtimeids"
 )
 
-type approvalPromptState uint8
-
-const (
-	approvalPromptWaiting approvalPromptState = iota + 1
-	approvalPromptClaimed
-	approvalPromptDelivered
-	approvalPromptConsumerAccepted
-	approvalPromptClosed
-)
-
+// The claim transfers the action to the execution. The first terminal result
+// wins under mu, then finalized publishes it together with any feed error.
 type approvalPromptLifecycle struct {
 	mu             sync.Mutex
-	state          approvalPromptState
+	claim          *preparedPromptAnswer
 	result         *executionPromptResult
-	stepID         runtimeids.StepID
-	questionBatch  *validatedQuestionBatchDescriptor
-	terminalDone   chan struct{}
 	finalized      chan struct{}
 	publicationErr error
 }
 
 func newApprovalPromptLifecycle() *approvalPromptLifecycle {
-	return &approvalPromptLifecycle{
-		state:        approvalPromptWaiting,
-		terminalDone: make(chan struct{}),
-		finalized:    make(chan struct{}),
-	}
+	return &approvalPromptLifecycle{finalized: make(chan struct{})}
 }
 
-func (s *executionPromptStore) resolveApproval(
-	ctx context.Context,
-	answer preparedPromptAnswer,
-	afterClaim func() error,
-) (bool, error) {
-	lifecycle := answer.entry.approval
-	lifecycle.mu.Lock()
-	if lifecycle.state != approvalPromptWaiting {
-		finalized := lifecycle.finalized
-		lifecycle.mu.Unlock()
-		<-finalized
+func (s *executionPromptStore) resolveApproval(ctx context.Context, answer preparedPromptAnswer, afterClaim func() error) (bool, error) {
+	entry := answer.entry
+	a := entry.approval
+	a.mu.Lock()
+	if a.claim != nil || a.result != nil {
+		a.mu.Unlock()
+		<-a.finalized
 		return false, nil
 	}
 	if err := context.Cause(ctx); err != nil {
-		lifecycle.mu.Unlock()
+		a.mu.Unlock()
 		return false, err
 	}
-	lifecycle.state = approvalPromptClaimed
-	lifecycle.stepID = answer.stepID
-	lifecycle.questionBatch = answer.questionBatch
-	lifecycle.mu.Unlock()
+	a.claim = &answer
+	a.mu.Unlock()
 
-	<-answer.entry.publicationDone
-	lifecycle.mu.Lock()
-	if lifecycle.state == approvalPromptClosed {
-		result := lifecycle.result
-		lifecycle.mu.Unlock()
-		<-lifecycle.finalized
-		return false, errors.Join(result.err, lifecycle.publicationErr)
+	<-entry.publicationDone
+	a.mu.Lock()
+	if a.result != nil {
+		a.mu.Unlock()
+	} else if entry.pendingErr != nil {
+		s.finishApprovalLocked(entry, failedExecutionPromptResult(entry.pendingErr))
+	} else {
+		var err error
+		if afterClaim != nil {
+			err = afterClaim()
+		}
+		if err != nil {
+			s.finishApprovalLocked(entry, failedExecutionPromptResult(err))
+		} else {
+			a.mu.Unlock()
+			select {
+			case entry.response <- answer.delivery:
+			case <-a.finalized:
+			}
+		}
 	}
-	var operationErr error
-	if afterClaim != nil {
-		operationErr = afterClaim()
+	<-a.finalized
+	if a.result.kind == executionPromptFailed {
+		return false, errors.Join(a.result.err, a.publicationErr)
 	}
-	if operationErr != nil {
-		result := failedExecutionPromptResult(operationErr)
-		lifecycle.state = approvalPromptClosed
-		lifecycle.result = &result
-		close(lifecycle.terminalDone)
-		lifecycle.mu.Unlock()
-		s.finalizeApproval(answer.entry)
-		<-lifecycle.finalized
-		return false, errors.Join(operationErr, lifecycle.publicationErr)
-	}
-	lifecycle.state = approvalPromptDelivered
-	delivery := resolvedExecutionPromptResult(answer.resolution)
-	if answer.submitErr != nil {
-		delivery = declinedExecutionPromptResult(answer.submitErr)
-	}
-	lifecycle.mu.Unlock()
-	select {
-	case answer.entry.response <- delivery:
-	case <-lifecycle.terminalDone:
-	}
-	<-lifecycle.finalized
-	lifecycle.mu.Lock()
-	state, result, publicationErr := lifecycle.state, lifecycle.result, lifecycle.publicationErr
-	lifecycle.mu.Unlock()
-	if state != approvalPromptConsumerAccepted {
-		return false, errors.Join(result.err, publicationErr)
-	}
-	return true, publicationErr
+	return true, a.publicationErr
 }
 
-func (s *executionPromptStore) acceptApproval(
-	entry *executionPromptEntry,
-	delivery executionPromptResult,
-) executionPromptResult {
-	lifecycle := entry.approval
-	lifecycle.mu.Lock()
-	if lifecycle.state == approvalPromptDelivered {
-		result := delivery
-		switch delivery.kind {
-		case executionPromptResolved:
-			if err := entry.snapshot.Request.AcceptApproval(delivery.resolution); err != nil {
-				result = failedExecutionPromptResult(err)
-				lifecycle.state = approvalPromptClosed
-			} else {
-				lifecycle.state = approvalPromptConsumerAccepted
-			}
-		case executionPromptDeclined:
-			lifecycle.state = approvalPromptConsumerAccepted
-		case executionPromptFailed:
-			lifecycle.state = approvalPromptClosed
-		default:
-			result = failedExecutionPromptResult(errors.New("Approval delivery kind is invalid"))
-			lifecycle.state = approvalPromptClosed
-		}
-		lifecycle.result = &result
-		close(lifecycle.terminalDone)
-		lifecycle.mu.Unlock()
-		s.finalizeApproval(entry)
+func (s *executionPromptStore) acceptApproval(entry *executionPromptEntry, delivery executionPromptResult) executionPromptResult {
+	a := entry.approval
+	a.mu.Lock()
+	if a.result != nil {
+		a.mu.Unlock()
 	} else {
-		lifecycle.mu.Unlock()
+		if delivery.kind == executionPromptResolved {
+			if err := entry.snapshot.Request.AcceptApproval(delivery.resolution); err != nil {
+				delivery = failedExecutionPromptResult(err)
+			}
+		}
+		s.finishApprovalLocked(entry, delivery)
 	}
-	<-lifecycle.finalized
-	lifecycle.mu.Lock()
-	result := *lifecycle.result
-	if result.err == nil && lifecycle.publicationErr != nil {
-		result.err = lifecycle.publicationErr
+	<-a.finalized
+	result := *a.result
+	if result.err == nil {
+		result.err = a.publicationErr
 	}
-	lifecycle.mu.Unlock()
 	return result
 }
 
-func (s *executionPromptStore) closeApproval(
-	entry *executionPromptEntry,
-	err error,
-	waitForClaim bool,
-) error {
-	lifecycle := entry.approval
-	lifecycle.mu.Lock()
-	if lifecycle.state == approvalPromptWaiting ||
-		(!waitForClaim && (lifecycle.state == approvalPromptClaimed || lifecycle.state == approvalPromptDelivered)) {
-		result := failedExecutionPromptResult(err)
-		lifecycle.state = approvalPromptClosed
-		lifecycle.result = &result
-		close(lifecycle.terminalDone)
-		lifecycle.mu.Unlock()
-		s.finalizeApproval(entry)
+func (s *executionPromptStore) closeApproval(entry *executionPromptEntry, err error, waitForClaim bool) error {
+	a := entry.approval
+	a.mu.Lock()
+	if a.result == nil && (!waitForClaim || a.claim == nil) {
+		s.finishApprovalLocked(entry, failedExecutionPromptResult(err))
 	} else {
-		lifecycle.mu.Unlock()
+		a.mu.Unlock()
 	}
-	<-lifecycle.finalized
-	lifecycle.mu.Lock()
-	publicationErr := lifecycle.publicationErr
-	lifecycle.mu.Unlock()
-	return publicationErr
+	<-a.finalized
+	return a.publicationErr
 }
 
-func (s *executionPromptStore) finalizeApproval(entry *executionPromptEntry) {
-	lifecycle := entry.approval
+func (s *executionPromptStore) finishApprovalLocked(entry *executionPromptEntry, result executionPromptResult) {
+	a := entry.approval
+	a.result = &result
+	a.mu.Unlock()
 	<-entry.publicationDone
-	s.mu.Lock()
-	var publicationErr error
-	if s.removePromptEntryLocked(string(entry.snapshot.Request.ToolCallID), entry) {
-		s.resolvePromptFollowUpLocked(
-			lifecycle.stepID,
-			entry.snapshot.Request.ToolCallID,
-			lifecycle.questionBatch,
-		)
-		publicationErr = s.publishResolved(entry.snapshot)
-	} else {
-		publicationErr = errors.New("Approval terminal finalizer lost its pending prompt")
+	if entry.pendingErr == nil {
+		s.mu.Lock()
+		if s.removePromptEntryLocked(string(entry.snapshot.Request.ToolCallID), entry) {
+			if a.claim != nil {
+				s.resolvePromptFollowUpLocked(a.claim.stepID, entry.snapshot.Request.ToolCallID, a.claim.questionBatch)
+			}
+			a.publicationErr = s.publishResolved(entry.snapshot)
+		} else {
+			a.publicationErr = errors.New("Approval terminal finalizer lost its pending prompt")
+		}
+		s.mu.Unlock()
 	}
-	s.mu.Unlock()
-	lifecycle.mu.Lock()
-	lifecycle.publicationErr = publicationErr
-	close(lifecycle.finalized)
-	lifecycle.mu.Unlock()
+	close(a.finalized)
 }
 
-func (s *executionPromptStore) awaitApproval(
-	ctx context.Context,
-	entry *executionPromptEntry,
-) (tools.AskQuestionResolution, error) {
-	ctxDone := ctx.Done()
-	for {
-		select {
-		case delivery := <-entry.response:
-			result := s.acceptApproval(entry, delivery)
-			return result.resolution, result.err
-		case <-ctxDone:
-			_ = s.closeApproval(entry, context.Cause(ctx), false)
-			goto finalized
-		case <-entry.approval.terminalDone:
-			goto finalized
-		}
+func (s *executionPromptStore) awaitApproval(ctx context.Context, entry *executionPromptEntry) (tools.AskQuestionResolution, error) {
+	select {
+	case delivery := <-entry.response:
+		result := s.acceptApproval(entry, delivery)
+		return result.resolution, result.err
+	case <-ctx.Done():
+		_ = s.closeApproval(entry, context.Cause(ctx), false)
+	case <-entry.approval.finalized:
 	}
-finalized:
-	<-entry.approval.finalized
-	entry.approval.mu.Lock()
-	result := *entry.approval.result
-	entry.approval.mu.Unlock()
+	result := entry.approval.result
 	return result.resolution, result.err
 }

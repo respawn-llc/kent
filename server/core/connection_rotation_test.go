@@ -6,6 +6,7 @@ import (
 	"sync"
 	"testing"
 
+	"core/internal/testharness/testsetup"
 	"core/server/authmanager"
 	"core/shared/apicontract"
 	"core/shared/config"
@@ -40,10 +41,8 @@ model = "operator-model"
 	app := newCoreTestApp(t, cfg, auth.EmptyState())
 	clients := make([]apicontract.SessionLaunchService, 0, 2)
 	for _, workspace := range []string{workspaceA, workspaceB} {
-		binding, err := app.MetadataStore().RegisterWorkspaceBinding(t.Context(), workspace)
-		if err != nil {
-			t.Fatal(err)
-		}
+		binding := testsetup.ProjectForWorkspace(t, app.MetadataStore(), workspace)
+
 		client, err := app.SessionLaunchClientForProjectWorkspace(t.Context(), binding.ProjectID, workspace)
 		if err != nil {
 			t.Fatal(err)

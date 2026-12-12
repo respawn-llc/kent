@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"core/internal/testharness/databaseseed"
+	"core/internal/testharness/testsetup"
 	"core/server/metadata"
 	"core/server/sessionstore"
 	"core/shared/sessioncontract"
@@ -49,9 +50,8 @@ func TestUnknownCommitStopsFurtherSessionMutations(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	if _, err := db.RegisterWorkspaceBinding(t.Context(), workspace); err != nil {
-		t.Fatal(err)
-	}
+	testsetup.ProjectForWorkspace(t, db, workspace)
+
 	observer := &failingSessionCommitObserver{store: db}
 	options := append(db.AuthoritativeSessionStoreOptions(), session.WithPersistenceObserver(observer))
 	store, err := session.Create(filepath.Join(root, "sessions"), "sessions", workspace, sessioncontract.SessionCategoryMain, options...)
@@ -111,9 +111,8 @@ func TestReopenDoesNotCommitFailedResultGroup(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	if _, err := metadataStore.RegisterWorkspaceBinding(t.Context(), workspace); err != nil {
-		t.Fatal(err)
-	}
+	testsetup.ProjectForWorkspace(t, metadataStore, workspace)
+
 	observer := &failingSessionCommitObserver{store: metadataStore}
 	options := append(metadataStore.AuthoritativeSessionStoreOptions(), session.WithPersistenceObserver(observer))
 	store, err := session.Create(filepath.Join(root, "sessions"), "sessions", workspace, sessioncontract.SessionCategoryMain, options...)

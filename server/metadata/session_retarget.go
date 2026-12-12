@@ -14,8 +14,6 @@ import (
 	"core/server/sessionstore"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
-
-	"github.com/google/uuid"
 )
 
 type SessionWorkspaceRetargetRequest struct {
@@ -464,9 +462,9 @@ func attachWorkspaceToProjectWithQueries(ctx context.Context, q *sqlitegen.Queri
 	if err != nil {
 		return Binding{}, false, fmt.Errorf("count project workspaces: %w", err)
 	}
-	workspaceID := "workspace-" + uuid.NewString()
-	inserted, err := insertWorkspaceBindingWithQueries(ctx, q, workspaceBindingInsert{
-		ID:            workspaceID,
+	binding, err = insertWorkspaceBinding(ctx, q, workspaceBindingInsert{
+		ProjectName:   project.DisplayName,
+		ProjectKey:    project.ProjectKey,
 		ProjectID:     projectID,
 		CanonicalRoot: canonicalRoot,
 		UpdatedAt:     now,
@@ -475,14 +473,6 @@ func attachWorkspaceToProjectWithQueries(ctx context.Context, q *sqlitegen.Queri
 	if err != nil {
 		return Binding{}, false, err
 	}
-	if !inserted {
-		return Binding{}, false, fmt.Errorf("workspace %q could not be attached to project %q", canonicalRoot, projectID)
-	}
-	binding, err = lookupProjectWorkspaceBindingWithQueries(ctx, q, projectID, canonicalRoot)
-	if err != nil {
-		return Binding{}, false, fmt.Errorf("lookup attached workspace binding: %w", err)
-	}
-	binding.ProjectKey = project.ProjectKey
 	return binding, true, nil
 }
 
@@ -497,6 +487,6 @@ func lookupProjectWorkspaceBindingWithQueries(ctx context.Context, q *sqlitegen.
 func lookupProjectWorkspaceBindingRow(ctx context.Context, q *sqlitegen.Queries, projectID, canonicalRoot string) (sqlitegen.GetWorkspaceBindingByProjectAndCanonicalRootRow, error) {
 	return q.GetWorkspaceBindingByProjectAndCanonicalRoot(ctx, sqlitegen.GetWorkspaceBindingByProjectAndCanonicalRootParams{
 		ProjectID:         strings.TrimSpace(projectID),
-		CanonicalRootPath: strings.TrimSpace(canonicalRoot),
+		CanonicalRootPath: canonicalRoot,
 	})
 }

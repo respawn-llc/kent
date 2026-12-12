@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"core/server/launch"
-	"core/server/llm"
 	"core/server/sessionstore"
 	chatsettingspb "core/shared/protoapi/gen/kent/api/chat_settings"
 	runpromptpb "core/shared/protoapi/gen/kent/api/run_prompt"
@@ -51,7 +50,6 @@ func (s *Service) SaveRunSelection(ctx context.Context, req PlanRequest) (PlanRe
 
 	req = selection.request
 	req.preparedSelection = &selection.prepared
-	req.Overrides.AgentRole = nil
 	return req, nil
 }
 
@@ -61,43 +59,25 @@ func (s *Service) prepareRunSelection(
 	req PlanRequest,
 	operation *chatsettingspb.MutationOperation,
 ) (runSelection, error) {
-	planner := s.planner
-	if planner.ReloadConfig != nil {
-		snapshot, err := planner.ReloadConfig()
-		if err != nil {
-			return runSelection{}, err
-		}
-		planner.Config, planner.ReloadConfig = snapshot, nil
-	}
-
 	meta := store.Meta()
-	input, _, err := (&Service{planner: planner}).prepareSessionChatSettings(ctx, meta)
+	input, _, err := s.prepareSessionChatSettings(ctx, meta)
 	if err != nil {
 		return runSelection{}, err
 	}
+	planner := s.planner
+	planner.Config = input.Configuration
 
 	req = ignoreLockedRunSelection(req, meta)
-	role, err := req.Overrides.AgentRoleOverride()
-	if err != nil {
-		return runSelection{}, err
-	}
 	if _, err := s.resolveRunCaller(ctx, req.CallerSessionID); err != nil {
 		return runSelection{}, err
 	}
 	baselineMeta := meta
 	baselineMeta.ChatSettings = nil
-	prepared, role, err := prepareExistingSelection(ctx, planner, req, baselineMeta, role)
+	prepared, role, err := planner.PrepareExistingSelection(ctx, req.Mode, req.Overrides, baselineMeta)
 	if err != nil {
 		return runSelection{}, err
 	}
-	target := prepared.Target
-	if target == nil || prepared.ProviderCapabilities == nil {
-		return runSelection{}, errors.New("prepared Run selection is required")
-	}
-	settings, err := launch.PrepareChatSettingsForPreparedTarget(
-		*target,
-		llm.SupportsFastModeProvider(*prepared.ProviderCapabilities),
-	)
+	settings, err := prepared.ChatSettings()
 	if err != nil {
 		return runSelection{}, err
 	}

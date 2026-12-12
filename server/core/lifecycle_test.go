@@ -3,7 +3,8 @@ package core
 import (
 	"context"
 	"errors"
-	"reflect"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"core/internal/testharness/testsetup"
@@ -12,6 +13,54 @@ import (
 	"core/server/operation"
 	"core/shared/config"
 )
+
+func TestFailedCoreActivationKeepsSuppliedRootLease(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	resolved, err := serverbootstrap.ResolveConfig(serverbootstrap.Request{WorkspaceRoot: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := resolved.Config
+	cfg.Settings = testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, cfg.Settings)
+	store := testsetup.OpenStore(t, cfg.PersistenceRoot)
+	binding := testsetup.ProjectForWorkspace(t, store, cfg.WorkspaceRoot)
+	project := filepath.Join(cfg.PersistenceRoot, "projects", binding.ProjectID)
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, "sessions"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	support, err := serverbootstrap.BuildAuthSupport(t.Context(), cfg.PersistenceRoot, auth.NewMemoryStore(auth.EmptyState()), nil, config.Loaders{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	background, err := serverbootstrap.BuildShellManager(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = background.Close() })
+	lease, err := AcquireRootLock(cfg.PersistenceRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lease.Close() })
+	app, err := NewWithContextOptions(t.Context(), cfg, support, background, Options{
+		RootLease: lease, MetadataStore: store, OpenRunLog: testsetup.OpenMemoryRunLog,
+	})
+	if err == nil {
+		_ = app.Close()
+		t.Fatal("activated Core with a file blocking the Session directory")
+	}
+	var blocked *os.PathError
+	if !errors.As(err, &blocked) || blocked.Path != filepath.Join(project, "sessions") {
+		t.Fatalf("expected activation to fail creating the Session directory: %v", err)
+	}
+	if other, err := AcquireRootLock(cfg.PersistenceRoot); !errors.Is(err, ErrPersistenceRootBusy) {
+		_ = other.Close()
+		t.Fatalf("second server acquired the caller's root during failed activation: %v", err)
+	}
+}
 
 func TestCoreShutdownJoinsServerOperationsBeforeClosingPersistence(t *testing.T) {
 	cfg := config.App{
@@ -27,9 +76,7 @@ func TestCoreShutdownJoinsServerOperationsBeforeClosingPersistence(t *testing.T)
 	}
 	t.Cleanup(func() { _ = background.Close() })
 	owner := operation.NewOperationOwner()
-	appCore := &Core{bundles: composeBundles(bundleCompositionInput{
-		cfg: cfg, metadataStore: store, background: background, operationOwner: owner,
-	})}
+	appCore := &Core{cfg: cfg, metadataStore: store, background: background, operations: owner}
 	started := make(chan struct{})
 	canceled := make(chan struct{})
 	release := make(chan struct{})
@@ -71,84 +118,8 @@ func TestCoreShutdownJoinsServerOperationsBeforeClosingPersistence(t *testing.T)
 	if _, err := store.ListProjects(context.Background()); err == nil {
 		t.Fatal("Core did not close persistence after joining work")
 	}
-}
-
-func TestCoreCloseClosesResourcesOnceInReverseRegistrationOrder(t *testing.T) {
-	var calls []string
-	appCore := &Core{
-		bundles: &Bundles{
-			cleanup: []lifecycleResource{
-				{name: "root lock", close: func() error {
-					calls = append(calls, "root lock")
-					return nil
-				}},
-				{name: "metadata store", close: func() error {
-					calls = append(calls, "metadata store")
-					return nil
-				}},
-				{name: "background manager", close: func() error {
-					calls = append(calls, "background manager")
-					return nil
-				}},
-			},
-		},
-	}
-
 	if err := appCore.Close(); err != nil {
-		t.Fatalf("Close first: %v", err)
-	}
-	if err := appCore.Close(); err != nil {
-		t.Fatalf("Close second: %v", err)
-	}
-	want := []string{"background manager", "metadata store", "root lock"}
-	if !reflect.DeepEqual(calls, want) {
-		t.Fatalf("close calls = %v, want %v", calls, want)
-	}
-}
-
-func TestComposeBundlesClosesWorkflowExecutionBeforeAuthorityAndPersistence(t *testing.T) {
-	bundles := composeBundles(bundleCompositionInput{})
-	registrationIndex := make(map[string]int, len(bundles.cleanup))
-	for index, resource := range bundles.cleanup {
-		registrationIndex[resource.name] = index
-	}
-
-	metadataIndex, hasMetadata := registrationIndex["metadata store"]
-	authorityIndex, hasAuthority := registrationIndex["session runtime authority"]
-	starterIndex, hasStarter := registrationIndex["workflow runtime starter"]
-	controllerIndex, hasController := registrationIndex["workflow execution controller"]
-	if !hasMetadata || !hasAuthority || !hasStarter || !hasController {
-		t.Fatalf("cleanup resources = %+v, want metadata, authority, starter, and controller", registrationIndex)
-	}
-	if !(metadataIndex < authorityIndex && authorityIndex < starterIndex && starterIndex < controllerIndex) {
-		t.Fatalf(
-			"cleanup registration = %+v, want reverse close order controller, starter, authority, metadata",
-			registrationIndex,
-		)
-	}
-}
-
-func TestCoreCloseNamesFailedResources(t *testing.T) {
-	wantErr := errors.New("boom")
-	appCore := &Core{
-		bundles: &Bundles{
-			cleanup: []lifecycleResource{
-				{name: "metadata store", close: func() error {
-					return wantErr
-				}},
-			},
-		},
-	}
-
-	err := appCore.Close()
-	if err == nil {
-		t.Fatal("expected close error")
-	}
-	if !errors.Is(err, wantErr) {
-		t.Fatalf("Close error = %v, want wrapped %v", err, wantErr)
-	}
-	if got := err.Error(); got != "metadata store: boom" {
-		t.Fatalf("Close error text = %q, want resource name", got)
+		t.Fatal(err)
 	}
 }
 
