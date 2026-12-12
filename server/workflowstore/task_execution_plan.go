@@ -131,7 +131,7 @@ func (s *Store) PlanTaskResume(ctx context.Context, taskID workflow.TaskID, refe
 	if validation.HasBlockingErrors() {
 		return TaskResumePlan{}, WorkflowValidationError{Diagnostics: validation.BlockingErrors()}
 	}
-	plan, err := s.planTaskExecution(ctx, task, record.Version, selected, selected, candidate)
+	plan, err := s.planTaskExecution(ctx, task, record.Version, definition, selected, selected, candidate)
 	return TaskResumePlan{plan: plan}, err
 }
 
@@ -202,7 +202,7 @@ func (s *Store) PlanManualMove(ctx context.Context, prepared ManualMovePreparati
 	if err := validateManualMoveValues(*current.choice, current.request.Values, environment); err != nil {
 		return ManualMovePlan{}, err
 	}
-	targets, fallbacks, err := s.materializeManualMoveTargets(ctx, s.queries, definition, *current.choice, current.currentNodes, environment, current.request.Values)
+	targets, fallbacks, err := s.materializeManualMoveTargets(ctx, definition, *current.choice, current.currentNodes, environment, current.request.Values)
 	if err != nil {
 		return ManualMovePlan{}, err
 	}
@@ -210,7 +210,7 @@ func (s *Store) PlanManualMove(ctx context.Context, prepared ManualMovePreparati
 		checkLegacyContinuationSourceBeforeMutation(s.invariantPolicy, detail)
 	}
 	applyManualMoveCommentary(targets, current.request.Commentary)
-	plan, err = s.planTaskExecution(ctx, task, record.Version, current.currentNodes, targets, candidate)
+	plan, err = s.planTaskExecution(ctx, task, record.Version, definition, current.currentNodes, targets, candidate)
 	plan.legacyFallbacks = fallbacks
 	return ManualMovePlan{plan: plan}, err
 }
@@ -250,7 +250,7 @@ func (s *Store) PlanTaskStart(ctx context.Context, taskID workflow.TaskID, candi
 	if err != nil {
 		return TaskStartPlan{}, err
 	}
-	plan, err := s.planTaskExecution(ctx, prepared.task, prepared.workflowVersion, []workflow.CurrentNode{prepared.startCurrentNode}, targets, candidate)
+	plan, err := s.planTaskExecution(ctx, prepared.task, prepared.workflowVersion, prepared.definition, []workflow.CurrentNode{prepared.startCurrentNode}, targets, candidate)
 	return TaskStartPlan{plan: plan}, err
 }
 
@@ -258,17 +258,18 @@ func (s *Store) planTaskExecution(
 	ctx context.Context,
 	task sqlitegen.TaskRecord,
 	workflowVersion int64,
+	definition workflow.Definition,
 	sources, targets []workflow.CurrentNode,
 	candidate *ExecutionTargetCandidate,
 ) (taskExecutionPlan, error) {
-	definition, record, err := workflowDefinitionFromQueries(ctx, s.queries, task.WorkflowID)
+	row, err := s.queries.GetWorkflow(ctx, task.WorkflowID)
 	if err != nil {
 		return taskExecutionPlan{}, err
 	}
-	if record.Version != workflowVersion {
+	if row.Version != workflowVersion {
 		return taskExecutionPlan{}, errors.New("workflow changed during execution preparation")
 	}
-	return s.materializeTaskExecutionPlan(ctx, task, record, definition, sources, targets, candidate)
+	return s.materializeTaskExecutionPlan(ctx, task, workflowRecordFromGetWorkflow(row), definition, sources, targets, candidate)
 }
 
 func (s *Store) materializeTaskExecutionPlan(

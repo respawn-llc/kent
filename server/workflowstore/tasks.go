@@ -404,6 +404,7 @@ func (s *Store) DeleteTask(ctx context.Context, taskID workflow.TaskID) (DeleteT
 
 func (s *Store) materializeTaskStart(ctx context.Context, prepared preparedTaskStart) ([]workflow.CurrentNode, error) {
 	targets := make([]workflow.CurrentNode, 0, len(prepared.targets))
+	wiring := workflow.DeriveWiringWithCatalog(prepared.definition, s.roleResolver)
 	noStartValues := func(workflow.ModelKey, workflow.ModelKey, string) (string, bool) {
 		return "", false
 	}
@@ -413,12 +414,13 @@ func (s *Store) materializeTaskStart(ctx context.Context, prepared preparedTaskS
 			value := workflow.TransitionBranchKey(strings.TrimSpace(string(target.Edge.Key)))
 			branchKey = &value
 		}
-		materialized, err := materializeTransitionTargetCurrentNode(ctx, s.queries, transitionTargetMaterializationRequest{
+		materialized, err := s.materializeTransitionTargetCurrentNode(ctx, transitionTargetMaterializationRequest{
 			Definition:          prepared.definition,
+			Wiring:              wiring,
+			TransitionKey:       workflow.ModelKey(prepared.transition.TransitionID),
 			Edge:                target.Edge,
 			Source:              prepared.start,
 			Target:              target.Node,
-			Catalog:             s.roleResolver,
 			ContextTaskID:       workflow.TaskID(prepared.task.ID),
 			PriorValues:         workflow.MaterializedPriorValues{},
 			Value:               noStartValues,
