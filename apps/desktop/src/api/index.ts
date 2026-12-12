@@ -40,6 +40,26 @@ export type {
 } from "./chatSettingsTypes";
 export { chatExecutionTarget, chatRuntimeActivity } from "./chatProjection";
 export { goalFactFromTranscript } from "./chatGoal";
+export {
+  AssistantPhase,
+  EntryVisibility,
+  NoticeMessageType,
+  NoticeReason,
+  NoticeSeverity,
+  ViewedImageKind,
+  WebSearchResultKind,
+} from "@app/server-api-contract/gen/kent/api/transcript/transcript_pb";
+export {
+  PatchChangedLineKind,
+  ToolPresentationKind,
+  ToolRenderKind,
+  ToolShellDialect,
+  type PatchFileChangeValid,
+  type ToolPresentationValid,
+} from "@app/server-api-contract/gen/kent/api/transcript/tool_presentation_pb";
+export { committedTranscriptConflict, sameCommittedTranscriptRow } from "./chatTranscriptRows";
+export { timestampMillis } from "./clientTime";
+export type { ChatCommittedValue } from "./chatTranscriptTypes";
 export { orderPendingPrompts } from "./promptPresentation";
 export { promptAnswerEntry } from "./promptAnswerEntry";
 export type {

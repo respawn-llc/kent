@@ -12,13 +12,12 @@ import { enumValue, safeNumber } from "./chatWire";
 import { activeKind, contextUsage, executionFacts, readModelUpdate } from "./chatReadModel";
 import { goalFacts } from "./chatGoal";
 import {
-  committedRow,
+  committedTranscriptRow,
+  transcriptToolStart,
   assistantPhase,
   assistantSourceState,
   diagnostic,
-  reasoningIdentity,
 } from "./chatTranscriptRows";
-import { toolPresentation } from "./chatToolPresentation";
 import { pendingWorkKind } from "./chatMutations";
 import { timestampMillis } from "./clientTime";
 import { ContractError } from "./errors";
@@ -49,7 +48,7 @@ function reasoning(value: T.ReasoningTraceUpdateValid): Payloads["reasoning_trac
   return {
     ...(value.outputIndex === undefined ? {} : { OutputIndex: safeNumber(value.outputIndex) }),
     StepID: value.stepId,
-    Identity: reasoningIdentity(value.identity),
+    Identity: value.identity,
     CompactText: value.compactText,
     Text: value.text,
   };
@@ -88,16 +87,6 @@ function compaction(value: T.CompactionStatus): Payloads["compaction_status"] {
     }),
     Count: value.count,
     Diagnostic: diagnostic(value.diagnostic),
-  };
-}
-
-function tool(value: T.ToolStartValid): Payloads["tool_start"] {
-  return {
-    ...(value.outputIndex === undefined ? {} : { OutputIndex: safeNumber(value.outputIndex) }),
-    StepID: value.stepId,
-    ToolCallID: value.toolCallId,
-    ToolName: value.toolName,
-    Presentation: toolPresentation(value.presentation),
   };
 }
 
@@ -160,7 +149,7 @@ function hydration(value: T.HydrationValid): Payloads["hydration"] {
     TailSegment: {
       OlderCursor: tail.olderCursor === undefined ? null : safeNumber(tail.olderCursor),
       HasMoreAbove: tail.hasMoreAbove,
-      Entries: tail.entries.map(committedRow),
+      Entries: tail.entries.map(committedTranscriptRow),
     },
     ActiveAssistants: value.activeAssistants.map(assistantSource),
     ActiveThinkingStatus:
@@ -168,7 +157,7 @@ function hydration(value: T.HydrationValid): Payloads["hydration"] {
     ActiveReasoningTraces: value.activeReasoningTraces.map(reasoning),
     ActiveStep: value.activeStep === undefined ? null : step(value.activeStep),
     ActiveCompaction: value.activeCompaction === undefined ? null : compaction(value.activeCompaction),
-    InFlightTools: value.inFlightTools.map(tool),
+    InFlightTools: value.inFlightTools.map(transcriptToolStart),
     PendingPrompts: value.pendingPrompts.map(prompt),
     BackgroundActivities: value.backgroundActivities.map(background),
     ContextUsage: value.contextUsage === undefined ? null : contextUsage(value.contextUsage),
@@ -260,7 +249,9 @@ const eventProjections: {
       throw new ContractError("Transcript hydration does not match the requested Session.");
     return { sequence, kind: "hydration", payload: hydration(value) };
   },
-  committedRow: (value, sequence) => ({ sequence, kind: "committed_row", payload: committedRow(value) }),
+  committedRow: (value, sequence) => {
+    return { sequence, kind: "committed_row", payload: committedTranscriptRow(value) };
+  },
   assistantSourceComplete: (value, sequence) => ({
     sequence,
     kind: "assistant_source_complete",
@@ -306,7 +297,7 @@ const eventProjections: {
     kind: "reasoning_trace_reset",
     payload: { StepID: value.stepId },
   }),
-  toolStart: (value, sequence) => ({ sequence, kind: "tool_start", payload: tool(value) }),
+  toolStart: (value, sequence) => ({ sequence, kind: "tool_start", payload: transcriptToolStart(value) }),
   toolAbort: (value, sequence) => ({
     sequence,
     kind: "tool_abort",
@@ -468,6 +459,6 @@ export function transcriptPage(value: T.PageValid, sessionID: string): ChatTrans
             user_message_seq: safeNumber(value.latestRollbackCandidate.userMessageSeq),
             candidate_page_end_byte: safeNumber(value.latestRollbackCandidate.candidatePageEndByte),
           },
-    entries: value.entries.map(committedRow),
+    entries: value.entries.map(committedTranscriptRow),
   };
 }

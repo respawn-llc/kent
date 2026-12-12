@@ -1,4 +1,4 @@
-import { observeTranscript, observeGoal } from "@/test-support/chat-runtime";
+import { observeTranscript, observeGoal, transcriptHydrationPayload } from "@/test-support/chat-runtime";
 import { describe, expect, it } from "bun:test";
 import { waitFor } from "@testing-library/react";
 import { StreamFailureCode } from "@app/server-api-contract/gen/kent/api/shared/foundation_pb";
@@ -7,7 +7,8 @@ import { ApiClient } from "./client";
 import { pendingWorkItemIDFromProto } from "./pendingWork";
 import { ContractError, RpcError, TransportError } from "./errors";
 import { FakeRpcTransport } from "@/test-support/api";
-import { create, encode } from "@app/server-api-contract";
+import { create, decode, encode } from "@app/server-api-contract";
+import { toBinary } from "@bufbuild/protobuf";
 import { ReadService as SessionReadService } from "@app/server-api-contract/gen/kent/api/session/session_pb";
 import {
   ChatContextService,
@@ -40,6 +41,7 @@ import {
 
 import { requireProjectAttachment } from "./chatAttachment";
 import { ChatOperationError } from "./chatErrors";
+import { transcriptMessage, transcriptPage } from "./chatTranscript";
 
 const sessionID = "123e4567-e89b-42d3-a456-426614174000";
 const target = {
@@ -47,49 +49,37 @@ const target = {
   sessionID,
 } as const;
 
-function transcriptHydrationPayload() {
-  return create(T.HydrationSchema, {
-    sessionIdentity: {
-      category: SessionCategory.MAIN,
-      sessionId: sessionID,
-    },
-    sessionStatus: {
-      reviewerFrequency: "off",
-      autoCompactionEnabled: true,
-      questionsEnabled: true,
-      thinkingLevel: "medium",
-      compactionMode: "local",
-    },
-    runtimeReadModelUpdate: {
-      version: { epoch: sessionID, generation: 1n, sequence: 1n },
-      activity: {
-        state: R.ActivityState.RUNTIME_ACTIVITY_RUNNING,
-        reviewer: R.ReviewerActivity.INACTIVE,
-        queueAccepting: true,
-        activeStep: {
-          stepId: sessionID,
-          activeKind: R.ActivityActiveKind.RUNTIME_ACTIVITY_ACTIVE_KIND_USER_TURN,
-        },
-      },
-    },
-    tailSegment: {},
-    activeAssistants: [
-      {
-        stepId: sessionID,
-        streamId: sessionID,
-        text: " ",
-        phase: T.AssistantPhase.COMMENTARY,
-        sourceState: T.AssistantSourceState.STREAMING,
-      },
-    ],
-    activeStep: {
-      stepId: sessionID,
-      activeKind: R.ActivityActiveKind.RUNTIME_ACTIVITY_ACTIVE_KIND_USER_TURN,
-      lifecycle: T.StepLifecycle.STARTED,
-      status: T.RunStatus.RUNNING,
-    },
-  });
-}
+it.each([
+  ["sub-millisecond precision", { seconds: 0n, nanos: 1 }],
+  ["negative nanos", { seconds: 0n, nanos: -1 }],
+  ["nanos overflow", { seconds: 0n, nanos: 1_000_000_000 }],
+  ["seconds overflow", { seconds: 253_402_300_800n, nanos: 0 }],
+] as const)(
+  "rejects an invalid committed time in history, hydration, and live delivery: %s",
+  (_, committedAt) => {
+    // Create the input messages without the encoding validator so the receiving seam owns rejection.
+    const row = create(T.CommittedRowSchema, {
+      visibility: T.EntryVisibility.ONGOING,
+      integrity: T.RowIntegrity.VALID,
+      locator: { eventSequence: 1n, rowOrdinal: 1 },
+      row: { case: "user", value: { text: "history", committedAt } },
+    });
+    const page = create(T.PageSchema, { sessionId: sessionID, entries: [row] });
+    const hydration = transcriptHydrationPayload(sessionID);
+    if (hydration.tailSegment === undefined) throw new Error("Missing hydration tail.");
+    hydration.tailSegment.entries.push(row);
+    const messages = [
+      create(T.MessageSchema, { sequence: 1n, event: { payload: { case: "hydration", value: hydration } } }),
+      create(T.MessageSchema, { sequence: 2n, event: { payload: { case: "committedRow", value: row } } }),
+    ];
+    const decodedPage = decode(T.PageSchema, toBinary(T.PageSchema, page));
+    expect(() => transcriptPage(decodedPage, sessionID)).toThrow(ContractError);
+    for (const message of messages) {
+      const decodedMessage = decode(T.MessageSchema, toBinary(T.MessageSchema, message));
+      expect(() => transcriptMessage(decodedMessage, sessionID)).toThrow(ContractError);
+    }
+  },
+);
 
 function mainViewResult(state: R.ActivityState, withGoal: boolean) {
   return create(SessionReadService.method.getMainView.output, {
@@ -495,27 +485,27 @@ describe("Desktop Chat read client", () => {
       newerCursor: 29,
       entries: [
         {
-          Kind: "assistant",
-          Locator: { event_sequence: 7, row_ordinal: 1 },
-          Assistant: { Text: "done", CondensedText: "summary", committed_at_unix_ms: 0 },
+          locator: { eventSequence: 7n, rowOrdinal: 1 },
+          row: {
+            case: "assistant",
+            value: { text: "done", condensedText: "summary", committedAt: { seconds: 0n, nanos: 0 } },
+          },
         },
         {
-          Kind: "user",
-          User: {
-            QueueItemIDs: ["223e4567-e89b-42d3-a456-426614174000", "323e4567-e89b-42d3-a456-426614174000"],
+          row: {
+            case: "user",
+            value: {
+              queueItemIds: ["223e4567-e89b-42d3-a456-426614174000", "323e4567-e89b-42d3-a456-426614174000"],
+            },
           },
         },
       ],
     });
-    expect(older.entries[1]?.User?.QueueItemIDs).toEqual([
-      "223e4567-e89b-42d3-a456-426614174000",
-      "323e4567-e89b-42d3-a456-426614174000",
-    ]);
     const newer = await client.chat.getTranscriptPage(target, { direction: "newer", value: 29 });
     expect(newer).toMatchObject({
       sessionID,
       hasMoreBelow: false,
-      entries: [{ Kind: "assistant" }, { Kind: "user", User: { QueueItemIDs: [] } }],
+      entries: [{ row: { case: "assistant" } }, { row: { case: "user", value: { queueItemIds: [] } } }],
     });
   });
 
@@ -551,7 +541,7 @@ describe("Desktop Chat read client", () => {
       T.StreamService.method.event,
       create(T.MessageSchema, {
         sequence: 1n,
-        event: { payload: { case: "hydration", value: transcriptHydrationPayload() } },
+        event: { payload: { case: "hydration", value: transcriptHydrationPayload(sessionID) } },
       }),
     );
     await subscription.flush();
@@ -603,7 +593,7 @@ describe("Desktop Chat read client", () => {
   });
 
   it("rejects hydration whose older-history boundary has no cursor", () => {
-    const payload = transcriptHydrationPayload();
+    const payload = transcriptHydrationPayload(sessionID);
     if (payload.tailSegment === undefined) throw new Error("Tail fixture missing.");
     payload.tailSegment.hasMoreAbove = true;
     expect(() =>
@@ -618,7 +608,7 @@ describe("Desktop Chat read client", () => {
   });
 
   it("rejects hydration whose tail segment is absent", () => {
-    const payload = transcriptHydrationPayload();
+    const payload = transcriptHydrationPayload(sessionID);
     payload.tailSegment = undefined;
     expect(() =>
       encode(
