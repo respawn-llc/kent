@@ -148,7 +148,7 @@ func (p Planner) prepareCreation(ctx context.Context, origin serverapi.SessionCr
 				}
 				maxDepth = effective.MaxSubagentDepth
 			}
-			if err := (parentAgentDepthPolicy{sessions: p.PersistedSessions}).enforce(ctx, *record.Meta, maxDepth, p.Config.Settings.Debug); err != nil {
+			if err := session.CheckChildDepth(ctx, p.PersistedSessions, *record.Meta, maxDepth, p.Config.Settings.Debug); err != nil {
 				return session.CreationPlan{}, err
 			}
 			request.SourceKind = session.SessionCreationSourceParentAgent

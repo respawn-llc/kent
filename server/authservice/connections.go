@@ -11,6 +11,7 @@ import (
 	"core/server/authmanager"
 	"core/server/llm"
 	"core/shared/config"
+	"core/shared/llmerrors"
 )
 
 type ConnectionResolver struct {
@@ -132,7 +133,7 @@ func (a connectionAuth) ResolveDispatchAuth(ctx context.Context) (*llm.DispatchA
 	}
 	definition, present := app.Settings.Connections[a.id]
 	if !present {
-		return nil, &llm.AuthError{ConnectionID: &a.id, Err: fmt.Errorf("provider connection %q is no longer defined", a.id)}
+		return nil, &llm.AuthError{ConnectionID: &a.id, Err: &llmerrors.ConnectionRemovedError{ID: a.id}}
 	}
 	return a.owner.ResolveDefinitionAuth(ctx, a.id, definition)
 }

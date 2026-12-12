@@ -36,7 +36,8 @@ func TestRuntimeRoleProjectionUsesEnvironmentModelAboveDeclaration(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(roles) != 1 || roles[0].Settings.Model != "environment-model" || roles[0].Settings.ThinkingLevel != "high" {
+	worker := renderedRole(roles, "worker")
+	if worker == nil || worker.Settings.Model != "environment-model" || worker.Settings.ThinkingLevel != "high" {
 		t.Fatalf("runtime effective role projection = %+v", roles)
 	}
 	app.Source = config.SourceReport{}
@@ -89,17 +90,16 @@ func TestSubagentCatalogPreservesEquivalentCallableRoles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(roles) != 2 || roles[0].Name != "placebo" || roles[1].Name != "research" {
-		t.Fatalf("callable roles = %+v, want placebo and research", roles)
-	}
-	if roles[0].Settings.Model != settings.Model || roles[0].Settings.ThinkingLevel != settings.ThinkingLevel {
-		t.Fatalf("equivalent role lost inherited settings: %+v", roles[0])
+	placebo := renderedRole(roles, "placebo")
+	if renderedRole(roles, "research") == nil || placebo == nil || placebo.Settings.Model != settings.Model || placebo.Settings.ThinkingLevel != settings.ThinkingLevel {
+		t.Fatalf("equivalent role lost inherited settings: %+v", placebo)
 	}
 }
 
 func TestSubagentsMetaMessageUsesFallbackAndRequiresCallerShell(t *testing.T) {
 	t.Parallel()
 	settings := config.Settings{
+		MaxSubagentDepth:    2,
 		Model:               "gpt-6-sol",
 		ThinkingLevel:       "medium",
 		PriorityRequestMode: true,
@@ -152,8 +152,9 @@ func TestSubagentsMetaMessageUsesFallbackAndRequiresCallerShell(t *testing.T) {
 func TestSubagentsMetaMessageCurrentNonCallableRoleDoesNotDisableOtherRoles(t *testing.T) {
 	t.Parallel()
 	settings := config.Settings{
-		Model:         "gpt-6-sol",
-		ThinkingLevel: "medium",
+		MaxSubagentDepth: 2,
+		Model:            "gpt-6-sol",
+		ThinkingLevel:    "medium",
 		EnabledTools: map[toolspec.ID]bool{
 			toolspec.ToolExecCommand: true,
 		},
@@ -186,11 +187,8 @@ func TestSubagentsMetaMessageCurrentNonCallableRoleDoesNotDisableOtherRoles(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !renderableSubagentRolesContain(roles, "worker") {
-		t.Fatalf("renderable roles = %+v, want worker", roles)
-	}
-	if renderableSubagentRolesContain(roles, "current") {
-		t.Fatalf("renderable roles = %+v, want current omitted", roles)
+	if renderedRole(roles, "worker") == nil || renderedRole(roles, "current") != nil {
+		t.Fatalf("renderable roles = %+v, want worker visible and current hidden", roles)
 	}
 }
 
@@ -247,14 +245,14 @@ func TestSubagentCatalogAppliesInvocationContextPolicy(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := renderableSubagentRolesContain(roles, "worker"); got != tt.workerVisible {
+			if got := renderedRole(roles, "worker") != nil; got != tt.workerVisible {
 				t.Fatalf("worker visibility = %t, want %t; messages=%+v", got, tt.workerVisible, result.Subagents)
 			}
-			if renderableSubagentRolesContain(roles, "blocked") {
+			if renderedRole(roles, "blocked") != nil {
 				t.Fatalf("agent_callable=false role was rendered")
 			}
-			if renderableSubagentRolesContain(roles, config.BuiltInSubagentRoleFast) {
-				t.Fatalf("fast should remain absent from the custom role catalog")
+			if got := renderedRole(roles, config.BuiltInSubagentRoleFast) != nil; got != (tt.context == config.SubagentInvocationContextOrdinary || tt.settings.Workflow.Subagents) {
+				t.Fatalf("unexpected fast role visibility: %+v", roles)
 			}
 		})
 	}
@@ -268,9 +266,10 @@ func TestSubagentCatalogUsesSamePolicyOnBaseInjectionAndCompaction(t *testing.T)
 			sources["workflow_subagent"] = config.Origin{Kind: config.SourceInput, Property: config.PropertyAddress{Key: "workflow_subagent"}}
 		}
 		return config.Settings{
-			Model:         "gpt-6-astra",
-			ThinkingLevel: "medium",
-			Workflow:      config.WorkflowSettings{Subagents: globalEnabled},
+			MaxSubagentDepth: 2,
+			Model:            "gpt-6-astra",
+			ThinkingLevel:    "medium",
+			Workflow:         config.WorkflowSettings{Subagents: globalEnabled},
 			Subagents: map[string]config.SubagentRole{
 				"worker": {
 					Settings:         config.Settings{ThinkingLevel: "high"},
@@ -281,6 +280,10 @@ func TestSubagentCatalogUsesSamePolicyOnBaseInjectionAndCompaction(t *testing.T)
 			},
 		}
 	}
+	fastOnly := settings(true, true)
+	fastOnly.Subagents[config.DefaultSubagentRole] = config.SubagentRole{
+		Sources: map[string]config.Origin{"agent_callable": {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "agent_callable"}}},
+	}
 	tests := []struct {
 		name          string
 		workflow      bool
@@ -288,6 +291,7 @@ func TestSubagentCatalogUsesSamePolicyOnBaseInjectionAndCompaction(t *testing.T)
 		workerVisible bool
 	}{
 		{name: "ordinary", settings: settings(false, false), workerVisible: true},
+		{name: "only fast callable", workflow: true, settings: fastOnly, workerVisible: false},
 		{name: "workflow delegation disabled", workflow: true, settings: settings(false, false), workerVisible: false},
 		{name: "workflow globally enabled", workflow: true, settings: settings(true, false), workerVisible: true},
 		{name: "workflow default-only catalog with role disabled", workflow: true, settings: settings(true, true), workerVisible: true},
@@ -325,7 +329,7 @@ func TestSubagentCatalogUsesSamePolicyOnBaseInjectionAndCompaction(t *testing.T)
 	}
 }
 
-func TestSubagentCatalogRemainsVisibleAcrossDepthPreservingSessionPathsAndLimits(t *testing.T) {
+func TestSubagentCatalogEnforcesCallerDepth(t *testing.T) {
 	t.Parallel()
 	settings := config.Settings{
 		Model:            "gpt-6-astra",
@@ -342,17 +346,25 @@ func TestSubagentCatalogRemainsVisibleAcrossDepthPreservingSessionPathsAndLimits
 			},
 		},
 	}
-	for _, path := range []string{
-		"independent",
-		"parent-agent",
-		"new",
-		"rollback-fork",
-		"workflow-fan-out-clone",
-		"resumed",
+	for _, tc := range []struct {
+		path    string
+		limit   int
+		visible bool
+	}{
+		{"independent", 0, false},
+		{"independent", 1, true},
+		{"parent-agent", 2, false},
+		{"parent-agent", 3, true},
+		{"new", 1, true},
+		{"rollback-fork", 1, true},
+		{"workflow-fan-out-clone", 1, false},
+		{"resumed", 1, false},
 	} {
-		t.Run(path, func(t *testing.T) {
+		t.Run(tc.path, func(t *testing.T) {
 			t.Parallel()
-			store := runtimeCatalogStoreForPath(t, path)
+			settings := settings
+			settings.MaxSubagentDepth = tc.limit
+			store := runtimeCatalogStoreForPath(t, tc.path)
 			eng := mustNewExecTestEngine(t, store, &fakeClient{}, Config{
 				Model:           "gpt-6-astra",
 				ThinkingLevel:   "medium",
@@ -364,16 +376,16 @@ func TestSubagentCatalogRemainsVisibleAcrossDepthPreservingSessionPathsAndLimits
 			}); err != nil {
 				t.Fatalf("steer base meta context: %v", err)
 			}
-			if !hasSubagentMetaMessage(eng.transcriptRuntimeState().SnapshotMessages()) {
-				t.Fatal("base context hid the subagent catalog")
+			if hasSubagentMetaMessage(eng.transcriptRuntimeState().SnapshotMessages()) != tc.visible {
+				t.Fatalf("base catalog visibility: want %t at limit %d", tc.visible, tc.limit)
 			}
 			projection, err := eng.generationMetaContextProjection(context.Background(), workflowTaskPromptTriggerCompaction)
 			if err != nil {
 				t.Fatalf("compaction reinjection: %v", err)
 			}
 			compacted := projection.Messages()
-			if !hasSubagentMetaMessage(compacted) {
-				t.Fatal("compaction reconstruction hid the subagent catalog")
+			if hasSubagentMetaMessage(compacted) != tc.visible {
+				t.Fatalf("compaction catalog visibility: want %t at limit %d", tc.visible, tc.limit)
 			}
 		})
 	}
@@ -387,7 +399,8 @@ func TestSubagentCatalogIgnoresPersistedCallerTargetPolicyInBaseAndCompaction(t 
 		t.Fatalf("SetContinuationContext: %v", err)
 	}
 	settings := config.Settings{
-		Model: "gpt-6-astra",
+		MaxSubagentDepth: 2,
+		Model:            "gpt-6-astra",
 		EnabledTools: map[toolspec.ID]bool{
 			toolspec.ToolExecCommand: true,
 		},
@@ -492,8 +505,9 @@ func TestCompactionReinjectsSubagentsMetaContext(t *testing.T) {
 	workspace := t.TempDir()
 	store := mustCreateNamedFileTestSession(t, "ws", workspace)
 	settings := config.Settings{
-		Model:         "gpt-6-sol",
-		ThinkingLevel: "medium",
+		MaxSubagentDepth: 2,
+		Model:            "gpt-6-sol",
+		ThinkingLevel:    "medium",
 		EnabledTools: map[toolspec.ID]bool{
 			toolspec.ToolExecCommand: true,
 		},
@@ -583,8 +597,9 @@ func TestManualCompactionPersistsSubagentCatalogInCanonicalTranscript(t *testing
 	workspace := t.TempDir()
 	store := mustCreateNamedFileTestSession(t, "ws", workspace)
 	settings := config.Settings{
-		Model:         "gpt-6-sol",
-		ThinkingLevel: "medium",
+		MaxSubagentDepth: 2,
+		Model:            "gpt-6-sol",
+		ThinkingLevel:    "medium",
 		EnabledTools: map[toolspec.ID]bool{
 			toolspec.ToolExecCommand: true,
 		},
@@ -663,13 +678,13 @@ func skillInspectionMatches(inspections []skillcatalog.Inspection, name string, 
 	return false
 }
 
-func renderableSubagentRolesContain(roles []renderedSubagentRole, name string) bool {
-	for _, role := range roles {
-		if role.Name == name {
-			return true
+func renderedRole(roles []renderedSubagentRole, name string) *renderedSubagentRole {
+	for i := range roles {
+		if roles[i].Name == name {
+			return &roles[i]
 		}
 	}
-	return false
+	return nil
 }
 
 func TestReviewerPromptIncludesSubagentsMetaContext(t *testing.T) {

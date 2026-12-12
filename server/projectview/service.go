@@ -20,8 +20,6 @@ import (
 	"core/shared/protoapi"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
 	"core/shared/serverapi"
-
-	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 type Service struct {
@@ -75,19 +73,37 @@ func (s *Service) WithWorkflowExecution(taskMutations *workflowexecution.TaskMut
 	return s
 }
 
-func (s *Service) ListProjects(ctx context.Context, req *emptypb.Empty) (*projectpb.ProjectListSuccess, error) {
+func (s *Service) ListProjects(ctx context.Context, req *projectpb.ProjectListRequest) (*projectpb.ProjectListSuccess, error) {
 	if s == nil {
 		return nil, errors.New("project service is required")
 	}
-	projects, err := s.metadata.ListProjects(ctx)
+	if err := protoapi.Validate(req); err != nil {
+		return nil, err
+	}
+	offset, limit := int(req.Offset), int(req.Limit)
+	projects, err := s.metadata.ListProjectPage(ctx, offset, limit+1)
 	if err != nil {
 		return nil, err
 	}
-	success := &projectpb.ProjectListSuccess{Projects: make([]*projectpb.ProjectSummary, 0, len(projects))}
-	for _, project := range projects {
-		success.Projects = append(success.Projects, projectSummaryToGenerated(project))
+	success := &projectpb.ProjectListSuccess{}
+	if len(projects) > limit {
+		projects = projects[:limit]
+		next, err := nonNegativeInt32(offset+limit, "project next offset")
+		if err != nil {
+			return nil, err
+		}
+		success.NextOffset = &next
 	}
+	success.Projects = projectSummariesToGenerated(projects)
 	return success, nil
+}
+
+func projectSummariesToGenerated(projects []clientui.ProjectSummary) []*projectpb.ProjectSummary {
+	result := make([]*projectpb.ProjectSummary, 0, len(projects))
+	for _, project := range projects {
+		result = append(result, projectSummaryToGenerated(project))
+	}
+	return result
 }
 
 func (s *Service) ListProjectHome(ctx context.Context, req *projectpb.ProjectHomeListRequest) (*projectpb.ProjectHomeListSuccess, error) {
@@ -232,7 +248,7 @@ func (s *Service) PlanWorkspaceBinding(ctx context.Context, req *projectpb.PlanW
 					resp.Binding = generated
 					return resp, nil
 				}
-				projects, err := s.ListProjects(ctx, &emptypb.Empty{})
+				projects, err := s.metadata.ListProjects(ctx)
 				if err != nil {
 					return nil, err
 				}
@@ -241,9 +257,9 @@ func (s *Service) PlanWorkspaceBinding(ctx context.Context, req *projectpb.PlanW
 					matchingProjectIDs[projectID] = struct{}{}
 				}
 				resp.Projects = make([]*projectpb.ProjectSummary, 0, len(matchingProjectIDs))
-				for _, project := range projects.Projects {
-					if _, matches := matchingProjectIDs[project.ProjectId]; matches {
-						resp.Projects = append(resp.Projects, project)
+				for _, project := range projects {
+					if _, matches := matchingProjectIDs[project.ProjectID]; matches {
+						resp.Projects = append(resp.Projects, projectSummaryToGenerated(project))
 					}
 				}
 				if len(resp.Projects) == 0 {
@@ -271,11 +287,11 @@ func (s *Service) PlanWorkspaceBinding(ctx context.Context, req *projectpb.PlanW
 	}
 	switch req.Mode {
 	case projectpb.WorkspaceBindingPlanMode_WORKSPACE_BINDING_PLAN_MODE_INTERACTIVE:
-		projects, err := s.ListProjects(ctx, &emptypb.Empty{})
+		projects, err := s.metadata.ListProjects(ctx)
 		if err != nil {
 			return nil, err
 		}
-		resp.Projects = projects.Projects
+		resp.Projects = projectSummariesToGenerated(projects)
 		if resolved.PathAvailability == projectpb.ProjectAvailability_PROJECT_AVAILABILITY_MISSING ||
 			resolved.PathAvailability == projectpb.ProjectAvailability_PROJECT_AVAILABILITY_INACCESSIBLE {
 			resp.Kind = projectpb.WorkspaceBindingPlanKind_WORKSPACE_BINDING_PLAN_KIND_SERVER_WORKSPACE_SELECTION

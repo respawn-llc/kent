@@ -17,6 +17,7 @@ type ConnectionSelectionReason uint8
 const (
 	ConnectionBeforeDispatch ConnectionSelectionReason = iota + 1
 	ConnectionUsageExhausted
+	ConnectionRemoved
 )
 
 type ConnectionSelectionRequest struct {
@@ -147,12 +148,16 @@ func withConnectionFallback[T any](
 			visited[*current.id] = struct{}{}
 		}
 		result, err := operation(current)
-		if err == nil || !llm.IsUsageExhaustionError(err) {
+		reason := ConnectionUsageExhausted
+		var removed *llmerrors.ConnectionRemovedError
+		if errors.As(err, &removed) && current.id != nil && removed.ID == *current.id {
+			reason = ConnectionRemoved
+		} else if !llm.IsUsageExhaustionError(err) {
 			return result, err
 		}
 		causes = append(causes, err)
 		next, selectionErr := selectConnection(ctx, ConnectionSelectionRequest{
-			Reason: ConnectionUsageExhausted, Failed: textutil.Pointer(current.id), Visited: maps.Clone(visited),
+			Reason: reason, Failed: textutil.Pointer(current.id), Visited: maps.Clone(visited),
 		})
 		if selectionErr != nil {
 			var unavailable *llmerrors.ConnectionsUnavailableError

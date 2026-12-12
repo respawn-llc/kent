@@ -173,6 +173,50 @@ it("interrupts streaming height motion for Chat reflow and animates subsequent c
   }
 });
 
+it("lets live width growth settle and releases an in-flight width on Chat reflow", async () => {
+  const geometry = installAnimatedHeightGeometry(80);
+  const services = createTestServices([]);
+  const content = (text: string) => (
+    <TestAppProviders services={services}>
+      <ChatAssistantMessage item={liveAssistant(text)} />
+    </TestAppProviders>
+  );
+  const view = render(content("First line"));
+  const message = screen.getByText(() => true, { selector: ".chat-message-row" });
+  const surface = screen.getByText(() => true, { selector: ".chat-message-width" });
+  const available = installElementOffsetWidth(message, 320);
+  const inFlight = () => surface.getAnimations().find((animation) => animation.playState === "running");
+  try {
+    await flushAnimationFrames();
+    view.rerender(content("First line continues with more text"));
+    act(() => {
+      geometry.resize(80, 480);
+    });
+    const firstGrowth = inFlight();
+    expect(firstGrowth).toBeDefined();
+    await firstGrowth?.finished;
+    expect(firstGrowth?.effect?.getComputedTiming().progress).toBeNull();
+
+    view.rerender(content("First line continues with more text as the response streams"));
+    act(() => {
+      geometry.resize(80, 560);
+    });
+    const secondGrowth = inFlight();
+    expect(secondGrowth).toBeDefined();
+    act(() => {
+      available.set(240);
+      geometry.resize(160, 240);
+    });
+    expect(secondGrowth?.playState).toBe("finished");
+    expect(secondGrowth?.effect?.getComputedTiming().progress).toBeNull();
+    expect(inFlight()).toBeUndefined();
+  } finally {
+    view.unmount();
+    available.restore();
+    geometry.restore();
+  }
+});
+
 it("applies bubble height changes immediately when reduced motion is requested", async () => {
   const matchMedia = Object.getOwnPropertyDescriptor(globalThis, "matchMedia");
   Object.defineProperty(globalThis, "matchMedia", {

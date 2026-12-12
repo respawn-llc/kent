@@ -5222,8 +5222,15 @@ FROM projects p
 LEFT JOIN workspaces w ON w.id = p.primary_workspace_id AND w.project_id = p.id
 LEFT JOIN sessions s ON s.project_id = p.id AND s.launch_visible <> 0
 GROUP BY p.id, p.project_key, p.display_name, w.canonical_root_path, p.updated_at_unix_ms
-ORDER BY latest_activity_unix_ms DESC
+ORDER BY latest_activity_unix_ms DESC, p.id ASC
+LIMIT CAST(COALESCE(?2, (SELECT COUNT(*) FROM projects)) AS INTEGER)
+OFFSET ?1
 `
+
+type ListProjectsParams struct {
+	OffsetRows int64
+	LimitRows  sql.NullInt64
+}
 
 type ListProjectsRow struct {
 	ID                   string
@@ -5233,9 +5240,9 @@ type ListProjectsRow struct {
 	LatestActivityUnixMs int64
 }
 
-func (q *Queries) ListProjects(ctx context.Context) ([]ListProjectsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listProjects)
-	err = recordQueryError(ctx, err, listProjects, 0)
+func (q *Queries) ListProjects(ctx context.Context, arg ListProjectsParams) ([]ListProjectsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listProjects, arg.OffsetRows, arg.LimitRows)
+	err = recordQueryError(ctx, err, listProjects, 2)
 	if err != nil {
 		return nil, err
 	}
@@ -5249,15 +5256,15 @@ func (q *Queries) ListProjects(ctx context.Context) ([]ListProjectsRow, error) {
 			&i.DisplayName,
 			&i.RootPath,
 			&i.LatestActivityUnixMs,
-		), listProjects, 0); err != nil {
+		), listProjects, 2); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
 	}
-	if err := recordQueryError(ctx, rows.Close(), listProjects, 0); err != nil {
+	if err := recordQueryError(ctx, rows.Close(), listProjects, 2); err != nil {
 		return nil, err
 	}
-	if err := recordQueryError(ctx, rows.Err(), listProjects, 0); err != nil {
+	if err := recordQueryError(ctx, rows.Err(), listProjects, 2); err != nil {
 		return nil, err
 	}
 	return items, nil

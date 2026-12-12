@@ -19,6 +19,7 @@ import (
 	"core/shared/clientui"
 	"core/shared/config"
 	"core/shared/pathutil"
+	"core/shared/protocol"
 	"core/shared/runtimeids"
 	"core/shared/textutil"
 	"core/shared/toolspec"
@@ -152,6 +153,7 @@ type metaContextBuilder struct {
 	thinkingLevel   string
 	skillPolicy     config.SkillPolicy
 	subagentConfig  config.App
+	callerStore     *session.Store
 	enabledTools    []toolspec.ID
 	now             time.Time
 }
@@ -418,31 +420,39 @@ func (b metaContextBuilder) discoverAgents(home string, permissive bool) ([]llm.
 }
 
 func (b metaContextBuilder) subagentsMetaMessage(context config.SubagentInvocationContext) (llm.Message, bool, error) {
-	if !toolEnabled(b.enabledTools, toolspec.ToolExecCommand) {
+	settings := b.subagentConfig.Settings
+	if !toolEnabled(b.enabledTools, toolspec.ToolExecCommand) || settings.MaxSubagentDepth == 0 {
 		return llm.Message{}, false, nil
+	}
+	if b.callerStore != nil {
+		if err := b.callerStore.CheckChildDepth(settings.MaxSubagentDepth, settings.Debug); err != nil {
+			var denial *protocol.SubagentLaunchPolicyError
+			if errors.As(err, &denial) {
+				return llm.Message{}, false, nil
+			}
+			return llm.Message{}, false, err
+		}
 	}
 	roles, err := b.renderableSubagentRoles(context)
 	if err != nil {
 		return llm.Message{}, false, err
 	}
-	caller := b.subagentCaller(context)
-	defaultAllowed := subagentpolicy.Authorize(b.subagentConfig.Settings, caller, subagentpolicy.Target{Kind: subagentpolicy.TargetOmittedBase}) == nil
-	if !defaultAllowed && len(roles) == 0 {
+	if len(roles) == 0 {
 		return llm.Message{}, false, nil
 	}
 	lines := make([]string, 0, len(roles)+3)
 	lines = append(lines, "Available subagent roles:")
-	if defaultAllowed {
-		description := strings.TrimSpace(b.subagentConfig.Settings.Subagents[config.DefaultSubagentRole].Description)
-		if description == "" {
-			description = "not specifying any role will invoke the default general-purpose agent"
-		}
-		lines = append(lines, "- `default`: "+description)
-	}
 	for _, role := range roles {
 		description := role.Description
 		if description == "" {
-			description = fallbackSubagentDescription(role.Settings)
+			switch role.Name {
+			case config.DefaultSubagentRole:
+				description = "not specifying any role will invoke the default general-purpose agent"
+			case config.BuiltInSubagentRoleFast:
+				description = "built-in fast role for exploration and context gathering"
+			default:
+				description = fallbackSubagentDescription(role.Settings)
+			}
 		}
 		lines = append(lines, "- `"+role.Name+"`: "+description)
 	}
@@ -459,23 +469,12 @@ type renderedSubagentRole struct {
 
 func (b metaContextBuilder) renderableSubagentRoles(context config.SubagentInvocationContext) ([]renderedSubagentRole, error) {
 	settings := b.subagentConfig.Settings
-	if len(settings.Subagents) == 0 {
-		return nil, nil
-	}
-	names := make([]string, 0, len(settings.Subagents))
-	for name := range settings.Subagents {
-		normalized := config.NormalizeSubagentRole(name)
-		if normalized == "" || normalized == config.BuiltInSubagentRoleFast || normalized == config.DefaultSubagentRole {
-			continue
-		}
-		names = append(names, normalized)
-	}
-	sort.Strings(names)
+	names := subagentpolicy.Available(settings, context)
 	out := make([]renderedSubagentRole, 0, len(names))
 	for _, name := range names {
 		role := settings.Subagents[name]
-		caller := b.subagentCaller(context)
-		if subagentpolicy.Authorize(settings, caller, subagentpolicy.Target{Kind: subagentpolicy.TargetNamed, Selector: name}) != nil {
+		if name == config.DefaultSubagentRole || name == config.BuiltInSubagentRoleFast {
+			out = append(out, renderedSubagentRole{Name: name, Description: strings.TrimSpace(role.Description)})
 			continue
 		}
 		effective, _, err := config.OverlaySubagentRoleSettings(b.subagentConfig, role, true)
@@ -485,10 +484,6 @@ func (b metaContextBuilder) renderableSubagentRoles(context config.SubagentInvoc
 		out = append(out, renderedSubagentRole{Name: name, Description: strings.TrimSpace(role.Description), Settings: effective})
 	}
 	return out, nil
-}
-
-func (b metaContextBuilder) subagentCaller(context config.SubagentInvocationContext) *subagentpolicy.Caller {
-	return &subagentpolicy.Caller{Workflow: context == config.SubagentInvocationContextWorkflow}
 }
 
 func fallbackSubagentDescription(effective config.Settings) string {
