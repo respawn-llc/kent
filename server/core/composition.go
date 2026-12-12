@@ -41,7 +41,6 @@ import (
 	"core/server/sleepguard"
 	"core/server/speechservice"
 	shelltool "core/server/tools/shell"
-	"core/server/workflow"
 	"core/server/workflowattention"
 	"core/server/workflowconfig"
 	"core/server/workflowexecution"
@@ -282,7 +281,7 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 		cleanupNewFailure()
 		return nil, fmt.Errorf("workflow bundle: attention: %w", err)
 	}
-	workflowAttentionFinalizer := workflowattention.NewFinalizer(workflowApprovalProjection{store: workflowStore}, attentionBroker)
+	workflowAttentionFinalizer := workflowattention.NewFinalizer(workflowStore, attentionBroker)
 	workflowTaskDependencyCounter, err := workflowview.NewTaskDependencyCounter(metadataStore)
 	if err != nil {
 		cleanupNewFailure()
@@ -497,38 +496,6 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 		}
 	}
 	return core, nil
-}
-
-type workflowApprovalProjection struct {
-	store *workflowstore.Store
-}
-
-func (p workflowApprovalProjection) PendingApprovalProjection(ctx context.Context, approvalID workflow.ApprovalID) (workflowattention.ApprovalProjection, bool, error) {
-	if p.store == nil {
-		return workflowattention.ApprovalProjection{}, false, nil
-	}
-	projection, ok, err := p.store.PendingApprovalAttentionProjection(ctx, approvalID)
-	if err != nil {
-		return workflowattention.ApprovalProjection{}, false, err
-	}
-	if !ok {
-		return workflowattention.ApprovalProjection{}, false, nil
-	}
-	return workflowattention.ApprovalProjectionFromStore(projection), true, nil
-}
-
-func (p workflowApprovalProjection) PendingInterruptedCurrentNodeProjection(ctx context.Context, currentNode workflow.CurrentNodeReference) (workflowattention.InterruptedCurrentNodeProjection, bool, error) {
-	if p.store == nil {
-		return workflowattention.InterruptedCurrentNodeProjection{}, false, nil
-	}
-	projection, ok, err := p.store.PendingInterruptedCurrentNodeAttentionProjection(ctx, currentNode)
-	if err != nil {
-		return workflowattention.InterruptedCurrentNodeProjection{}, false, err
-	}
-	if !ok {
-		return workflowattention.InterruptedCurrentNodeProjection{}, false, nil
-	}
-	return workflowattention.InterruptedCurrentNodeProjectionFromStore(projection), true, nil
 }
 
 type workflowViewPendingPromptSource struct {
