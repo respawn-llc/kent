@@ -53,7 +53,6 @@ import (
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
-	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 type gatewayChatLifecycleDependencies struct {
@@ -601,7 +600,7 @@ func TestGatewayHandshakeAndProjectList(t *testing.T) {
 		t.Fatal("Project List descriptor is required")
 	}
 	result := &projectpb.ProjectListResult{}
-	callGatewayDescriptor(t, conn, "2", projectList, &emptypb.Empty{}, result)
+	callGatewayDescriptor(t, conn, "2", projectList, &projectpb.ProjectListRequest{Limit: 20}, result)
 	if result.GetError() != nil {
 		t.Fatalf("Project List error: %+v", result.GetError())
 	}
@@ -1270,7 +1269,7 @@ func TestGatewayComposerDraftRoundTripKeepsServerAvailable(t *testing.T) {
 	if initialInput.Input != "visible draft" {
 		t.Fatalf("initial input = %+v, want visible draft", initialInput)
 	}
-	projects, err := remote.ListProjects(context.Background(), &emptypb.Empty{})
+	projects, err := remote.ListProjects(context.Background(), &projectpb.ProjectListRequest{Limit: 20})
 	if err != nil {
 		t.Fatalf("follow-up ListProjects: %v", err)
 	}

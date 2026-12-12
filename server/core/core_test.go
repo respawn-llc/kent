@@ -22,6 +22,7 @@ import (
 	"core/shared/protoapi"
 	capabilitypb "core/shared/protoapi/gen/kent/api/capability"
 	chatsettingspb "core/shared/protoapi/gen/kent/api/chat_settings"
+	projectpb "core/shared/protoapi/gen/kent/api/project"
 	promptcommandpb "core/shared/protoapi/gen/kent/api/prompt_command"
 	sessionlaunchpb "core/shared/protoapi/gen/kent/api/session_launch"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
@@ -29,8 +30,6 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/sessioncontract"
-
-	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 func TestNewBuildsReusableServerCore(t *testing.T) {
@@ -60,7 +59,7 @@ func TestNewBuildsReusableServerCore(t *testing.T) {
 	if appCore.CapabilityFactsClient() == nil {
 		t.Fatal("expected capability facts client to be wired")
 	}
-	if _, err := appCore.ProjectViewClient().ListProjects(context.Background(), &emptypb.Empty{}); err != nil {
+	if _, err := appCore.ProjectViewClient().ListProjects(context.Background(), &projectpb.ProjectListRequest{Limit: 20}); err != nil {
 		t.Fatalf("ListProjects via core client: %v", err)
 	}
 	facts, err := appCore.CapabilityFactsClient().GetFacts(context.Background(), &capabilitypb.GetFactsRequest{})
@@ -299,7 +298,7 @@ func TestNewProvidesRegistrationSafeClientsForUnregisteredWorkspace(t *testing.T
 	if !errors.Is(err, serverapi.ErrWorkspaceNotRegistered) {
 		t.Fatalf("RunPrompt error = %v, want ErrWorkspaceNotRegistered", err)
 	}
-	if _, err := appCore.ProjectViewClient().ListProjects(context.Background(), &emptypb.Empty{}); err != nil {
+	if _, err := appCore.ProjectViewClient().ListProjects(context.Background(), &projectpb.ProjectListRequest{Limit: 20}); err != nil {
 		t.Fatalf("ListProjects via core client: %v", err)
 	}
 }

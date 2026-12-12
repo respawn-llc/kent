@@ -56,11 +56,12 @@ func sessionRetargetFailureText(commandName string, cause error, projectID func(
 	}
 	id := runtimeids.SessionIDFromProto(retargetErr.SessionID)
 	selector := (runtimeids.SessionIdentity{ID: id, ShortID: retargetErr.ShortID}).String()
+	sourceProject := projectID(retargetErr.SourceProject.ID)
 	details := fmt.Sprintf(
 		"Session %s in source Project %q (%s); target path %q.",
 		selector,
 		retargetErr.SourceProject.Name,
-		projectID(retargetErr.SourceProject.ID),
+		sourceProject,
 		retargetErr.TargetRoot,
 	)
 	if retargetErr.Reason == SessionRetargetWorkflowOwned && len(retargetErr.WorkflowTaskIDs) > 0 {
@@ -72,63 +73,24 @@ func sessionRetargetFailureText(commandName string, cause error, projectID func(
 	switch retargetErr.Reason {
 	case SessionRetargetWorkflowOwned:
 		guidance = "Moving across projects during workflow makes no sense: the task would stay stuck in the old project"
-	case SessionRetargetTargetProjectRequired:
-		guidance = sessionRetargetTargetProjectRequiredGuidance(commandName, selector, retargetErr, projectID)
-	case SessionRetargetTargetProjectConflict:
-		guidance = sessionRetargetTargetProjectConflictGuidance(commandName, selector, retargetErr, projectID)
+	case SessionRetargetTargetProjectRequired, SessionRetargetTargetProjectConflict:
+		guidance = fmt.Sprintf(
+			"Run `%s` to see Project keys. Choose a Project attached to the target path and substitute its key in: %s",
+			ShellCommand(commandName, "project", "list"),
+			ShellCommand(commandName, "rebind", "--project", "<project>", selector, retargetErr.TargetRoot),
+		)
+		if retargetErr.Reason == SessionRetargetTargetProjectRequired {
+			guidance += fmt.Sprintf(
+				"\nTo keep the source Project, attach the path first: %s\nThen rebind: %s",
+				ShellCommand(commandName, "attach", "--project", sourceProject, retargetErr.TargetRoot),
+				ShellCommand(commandName, "rebind", selector, retargetErr.TargetRoot),
+			)
+		}
 	}
 	if guidance == "" {
 		return cause.Error() + "\n" + details
 	}
 	return cause.Error() + "\n" + details + "\n" + guidance
-}
-
-func sessionRetargetTargetProjectRequiredGuidance(
-	commandName string,
-	selector string,
-	retargetErr *SessionRetargetError,
-	projectID func(string) string,
-) string {
-	var guidance strings.Builder
-	guidance.WriteString("Choose an attached Project for the target path because it is not attached to the source Project:\n")
-	for _, candidate := range retargetErr.SortedCandidateProjects() {
-		id := projectID(candidate.ID)
-		_, _ = fmt.Fprintf(
-			&guidance,
-			"Select Project %q (%s): %s\n",
-			candidate.Name,
-			id,
-			ShellCommand(commandName, "rebind", "--project", id, selector, retargetErr.TargetRoot),
-		)
-	}
-	_, _ = fmt.Fprintf(
-		&guidance,
-		"To keep the source Project, attach the path first: %s\nThen rebind: %s",
-		ShellCommand(commandName, "attach", "--project", projectID(retargetErr.SourceProject.ID), retargetErr.TargetRoot),
-		ShellCommand(commandName, "rebind", selector, retargetErr.TargetRoot),
-	)
-	return guidance.String()
-}
-
-func sessionRetargetTargetProjectConflictGuidance(
-	commandName string,
-	selector string,
-	retargetErr *SessionRetargetError,
-	projectID func(string) string,
-) string {
-	var guidance strings.Builder
-	guidance.WriteString("Use one of the Projects already attached to the target path:\n")
-	for _, candidate := range retargetErr.SortedCandidateProjects() {
-		id := projectID(candidate.ID)
-		_, _ = fmt.Fprintf(
-			&guidance,
-			"Use existing Project %q (%s): %s\n",
-			candidate.Name,
-			id,
-			ShellCommand(commandName, "rebind", "--project", id, selector, retargetErr.TargetRoot),
-		)
-	}
-	return strings.TrimSuffix(guidance.String(), "\n")
 }
 
 func ShellCommand(args ...string) string {

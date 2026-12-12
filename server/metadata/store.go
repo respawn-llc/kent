@@ -1849,10 +1849,21 @@ func (s *Store) recoverWorkspaceBindingAfterCanonicalRootConflict(ctx context.Co
 }
 
 func (s *Store) ListProjects(ctx context.Context) ([]clientui.ProjectSummary, error) {
+	return s.listProjects(ctx, sqlitegen.ListProjectsParams{})
+}
+
+func (s *Store) ListProjectPage(ctx context.Context, offset int, limit int) ([]clientui.ProjectSummary, error) {
+	return s.listProjects(ctx, sqlitegen.ListProjectsParams{
+		OffsetRows: int64(offset),
+		LimitRows:  sql.NullInt64{Int64: int64(limit), Valid: true},
+	})
+}
+
+func (s *Store) listProjects(ctx context.Context, page sqlitegen.ListProjectsParams) ([]clientui.ProjectSummary, error) {
 	if s == nil || s.queries == nil {
 		return nil, errors.New("metadata store is required")
 	}
-	rows, err := s.queries.ListProjects(ctx)
+	rows, err := s.queries.ListProjects(ctx, page)
 	if err != nil {
 		return nil, fmt.Errorf("list projects: %w", err)
 	}

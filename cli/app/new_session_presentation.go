@@ -40,8 +40,9 @@ func prepareNewSessionUIRun(ctx context.Context, server interactiveSessionServer
 			}
 			return &chatpb.ExistingSessionTarget{SessionId: response.Plan.SessionId}, nil
 		},
-		newChatLogin:     server.Reauthenticate,
-		sessionLifecycle: server.SessionLifecycleClient(),
+		newChatLogin:         server.Reauthenticate,
+		sessionLifecycle:     server.SessionLifecycleClient(),
+		connectionManagement: server.ConnectionManagementClient(),
 		observeSession: func(ctx context.Context, id runtimeids.SessionID) (sessionLaunchPlan, *runtimeLaunchPlan, error) {
 			planner := newSessionLaunchPlanner(server)
 			intent, err := protoapi.SessionLaunchRequestIntentToProto(serverapi.OpenExistingSessionLaunchIntent(id))

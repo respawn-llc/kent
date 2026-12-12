@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"core/server/agentruntime"
+	"core/server/launch"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/shared/config"
@@ -64,8 +65,36 @@ func connectionMaterializer(
 	opts RuntimeWiringOptions,
 	newClient func(config.Settings, RuntimeClientPurpose, RuntimeClientFactory, llm.ProviderCapabilities) (llm.Client, error),
 ) runtime.ConnectionResolver {
+	replacementOptions := opts
+	replacementOptions.Client = nil
+	prepare := func(selection *config.ConnectionSelection, definitions map[config.ConnectionID]config.ProviderConnection) (*runtime.PreparedConnection, error) {
+		settings := active
+		settings.Connection, settings.Connections = selection, definitions
+		return materializeConnection(store, settings, replacementOptions, newClient)
+	}
 	return func(ctx context.Context, request runtime.ConnectionSelectionRequest) (*runtime.PreparedConnection, error) {
 		rotation := opts.ConnectionRotation
+		if request.Reason == runtime.ConnectionRemoved {
+			if request.Failed == nil || *request.Failed != request.Current {
+				return nil, nil
+			}
+			app, err := opts.ConfigLoaders.LoadWorkspace(opts.FilesystemContext.Access.WorkingDirectory.LexicalPath, opts.MainWorkspaceRoot, config.LoadOptions{ConfigRoot: opts.GlobalConfigDir})
+			if err != nil {
+				return nil, err
+			}
+			target, err := (launch.Planner{Config: app, Rotation: rotation}).SelectedSessionPromptFacingTargetFromMeta(ctx, store.Meta(), true)
+			if err != nil {
+				return nil, err
+			}
+			id, err := target.Settings.Connection.ConcreteID()
+			if err != nil {
+				return nil, err
+			}
+			if _, attempted := request.Visited[*id]; attempted {
+				return nil, fmt.Errorf("replacement connection %q was already attempted", *id)
+			}
+			return prepare(target.Settings.Connection, target.Settings.Connections)
+		}
 		if !rotation.FallbackEnabled() {
 			return nil, nil
 		}
@@ -93,10 +122,6 @@ func connectionMaterializer(
 		if id == request.Current {
 			return nil, nil
 		}
-		settings := active
-		settings.Connection = config.SingleConnection(id)
-		replacementOptions := opts
-		replacementOptions.Client = nil
-		return materializeConnection(store, settings, replacementOptions, newClient)
+		return prepare(config.SingleConnection(id), active.Connections)
 	}
 }

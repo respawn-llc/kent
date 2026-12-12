@@ -1,0 +1,13 @@
+## Configuration and invocation
+
+The optional `[decision]` configuration section must select a model and a [Provider Connection](provider-connections.md) through the normal configuration layers. The Connection must own the decision protocol, endpoint and credential source. Connection selection must consider only Connections that support the requested operation, including when choosing a sole default for ordinary generation.
+
+Each use of Decision Models must have its own `[decision.features.<feature>]` table for its `enabled` switch and feature-specific options. Each feature must define its own default. Disabling one feature must leave the shared model configuration and other features unchanged.
+
+The `system_one` Connection type must use the same protocol for local oMLX and compatible hosted endpoints. Kent must support named yes-probability questions through this protocol. The operator must be able to choose an installed native Decision Model on oMLX without a cloud account. Each question must identify its answer within the batch. Kent must reject an incomplete or invalid batch response.
+
+The built-in Decision Model catalog must describe Jev and OpenAI GPT-6 Luna with their respective protocols and context windows. A catalog entry must not enable an unsupported protocol. An explicit context window must override the catalog value. An unknown model must require an explicit window.
+
+Kent must support direct OpenAI Decisions and Perplexity Decisions Connections and OpenRouter decision routing. Each must accept the same named yes-probability questions.
+
+Kent must apply the regular request retry policy to retryable Decision failures. After a terminal failure or exhausted retries, Kent may request equivalent structured output from Nano only when `[decision]` explicitly enables fallback and Nano is configured and available. Kent must never substitute the main model. A compaction that invokes Nano fallback must issue a transcript warning.
