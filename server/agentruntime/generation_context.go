@@ -169,12 +169,11 @@ func (e *Engine) commitGenerationContextRaw(stepID string, record session.Genera
 	if !receipt.Committed {
 		return receipt, err
 	}
-	start := e.CommittedTranscriptEntryCount()
 	entries, installErr := e.installGenerationContext(appended, record)
 	if installErr != nil {
 		return receipt, errors.Join(err, installErr)
 	}
-	return receipt, errors.Join(err, e.emitProjectedHistoryReplacementEntriesRaw(stepID, start, entries))
+	return receipt, errors.Join(err, e.emitProjectedHistoryReplacementEntriesRaw(stepID, entries))
 }
 
 func generationContextMessages(record session.GenerationContextRecord) (before, after []llm.Message, err error) {

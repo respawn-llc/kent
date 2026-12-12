@@ -90,10 +90,6 @@ func (t *defaultToolExecutor) ExecuteToolCalls(
 		if i == 0 {
 			started.PreparedQuestionBatch = questionBatch
 		}
-		if start, ok := e.pendingToolCallStart(call.ID); ok {
-			started.CommittedEntryStart = start
-			started.CommittedEntryStartSet = true
-		}
 		if err := e.steer(stepID, steerEventIntent(started)); err != nil {
 			failure := fmt.Errorf(
 				"persist tool started (call_id=%s tool=%s): %w",
@@ -114,7 +110,6 @@ func (t *defaultToolExecutor) ExecuteToolCalls(
 		wg.Add(1)
 		go func(tc llm.ToolCall, toolID toolspec.ID, knownTool bool, inputErr error, askBatch *tools.AskQuestionBatchMetadata) {
 			defer wg.Done()
-			defer e.forgetPendingToolCallStart(tc.ID)
 
 			res, completed, callErr := e.executePreparedToolCall(executionCtx, stepID, tc, toolID, knownTool, inputErr, askBatch)
 			if fatal := collector.fatalSnapshot(); fatal != nil {

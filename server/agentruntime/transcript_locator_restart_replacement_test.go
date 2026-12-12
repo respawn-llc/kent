@@ -172,7 +172,6 @@ func TestHistoryReplacementEmissionReturnsMissingOrdinalError(t *testing.T) {
 	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	err := engine.emitProjectedHistoryReplacementEntriesRaw(
 		runtimeTestStepID("step-1"),
-		0,
 		[]ChatEntry{{
 			StepID:     exactStepIDPointer(runtimeTestStepID("step-1")),
 			Role:       "user",

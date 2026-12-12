@@ -77,9 +77,6 @@ func TestCommittedLocalEntrySteeringSerializesPersistProjectEmitOrder(t *testing
 	if events[0].LocalEntry == nil || events[0].LocalEntry.Text != "first" || events[1].LocalEntry == nil || events[1].LocalEntry.Text != "second" {
 		t.Fatalf("event order = %+v, want first then second", events)
 	}
-	if events[0].CommittedEntryStart > events[1].CommittedEntryStart {
-		t.Fatalf("event committed ranges out of order: first=%d second=%d", events[0].CommittedEntryStart, events[1].CommittedEntryStart)
-	}
 }
 
 func TestCacheWarningObservationSerializesPersistProjectEmitOrder(t *testing.T) {
@@ -176,7 +173,7 @@ func TestCacheWarningObservationSerializesPersistProjectEmitOrder(t *testing.T) 
 	}
 }
 
-func TestAssistantMessageAfterCacheWarningDoesNotOwnCacheWarningRange(t *testing.T) {
+func TestCacheWarningPublishesBeforeCommittedAssistant(t *testing.T) {
 	t.Parallel()
 	store := mustCreateFileTestSession(t)
 	events := make([]Event, 0, 4)
@@ -213,21 +210,10 @@ func TestAssistantMessageAfterCacheWarningDoesNotOwnCacheWarningRange(t *testing
 			{ID: "call-2", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"command":"ps"}`)},
 		},
 	}
-	if err := eng.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{assistant})); err != nil {
-		t.Fatalf("persist assistant message: %v", err)
+	if err := eng.steer(stepID, steerAssistantCommitIntent(assistant, &steeringAssistantCommitResult{})); err != nil {
+		t.Fatalf("commit assistant: %v", err)
 	}
-	assistantEntries := VisibleChatEntriesFromMessage(assistant)
-	assistantStart := eng.CommittedTranscriptEntryCount() - len(assistantEntries)
-	if err := eng.steer(stepID, steerCommittedAssistantMessageIntent(assistant, &committedAssistantCoordinate{start: assistantStart})); err != nil {
-		t.Fatalf("publish assistant message: %v", err)
-	}
-
-	committed := make([]Event, 0, 2)
-	for _, evt := range events {
-		if evt.CommittedTranscriptChanged && len(TranscriptEntriesFromEvent(evt)) > 0 {
-			committed = append(committed, evt)
-		}
-	}
+	committed := committedTranscriptEventsWithEntries(events)
 	if len(committed) != 2 {
 		t.Fatalf("events = %+v, want cache warning then assistant message committed events", events)
 	}
@@ -235,23 +221,13 @@ func TestAssistantMessageAfterCacheWarningDoesNotOwnCacheWarningRange(t *testing
 	if cacheWarning.Kind != EventCacheWarning {
 		t.Fatalf("first event = %+v, want cache warning", cacheWarning)
 	}
-	cacheEntries := TranscriptEntriesFromEvent(cacheWarning)
+	cacheEntries := TranscriptCommittedRowFactsFromEvent(cacheWarning)
 	if len(cacheEntries) != 1 {
 		t.Fatalf("cache warning entries = %+v, want one row", cacheEntries)
 	}
 	assistantEvent := committed[1]
 	if assistantEvent.Kind != EventAssistantMessage {
 		t.Fatalf("second event = %+v, want assistant message", assistantEvent)
-	}
-	if got := len(TranscriptEntriesFromEvent(assistantEvent)); got != len(assistantEntries) {
-		t.Fatalf("assistant event entries = %d, want %d", got, len(assistantEntries))
-	}
-	wantAssistantStart := cacheWarning.CommittedEntryStart + len(cacheEntries)
-	if assistantEvent.CommittedEntryStart != wantAssistantStart {
-		t.Fatalf("assistant start = %d, want %d after cache warning; events=%+v", assistantEvent.CommittedEntryStart, wantAssistantStart, events)
-	}
-	if assistantEvent.CommittedEntryStart+len(assistantEntries) != assistantEvent.CommittedEntryCount {
-		t.Fatalf("assistant event range owns rows outside its payload: event=%+v entries=%+v", assistantEvent, assistantEntries)
 	}
 }
 
@@ -372,19 +348,12 @@ func TestVisibleToolMessageMutationPublishesCommittedEventBeforeLocalEntry(t *te
 	if events[0].Kind != EventConversationUpdated {
 		t.Fatalf("first event kind = %s, want %s; events=%+v", events[0].Kind, EventConversationUpdated, events)
 	}
-	if entries := TranscriptEntriesFromEvent(events[0]); len(entries) != 1 || entries[0].Role != "tool_result_ok" {
+	if entries := TranscriptCommittedRowFactsFromEvent(events[0]); len(entries) != 1 || entries[0].Tool == nil || entries[0].Tool.IsError {
 		t.Fatalf("first event entries = %+v, want one tool result", entries)
-	}
-	if !events[0].CommittedEntryStartSet || events[0].CommittedEntryStart != 0 || events[0].CommittedEntryCount != 1 {
-		t.Fatalf("first event range = start_set:%t start:%d count:%d, want start 0 count 1", events[0].CommittedEntryStartSet, events[0].CommittedEntryStart, events[0].CommittedEntryCount)
 	}
 	if events[1].Kind != EventLocalEntryAdded {
 		t.Fatalf("second event kind = %s, want %s; events=%+v", events[1].Kind, EventLocalEntryAdded, events)
 	}
-	if !events[1].CommittedEntryStartSet || events[1].CommittedEntryStart != 1 || events[1].CommittedEntryCount != 2 {
-		t.Fatalf("second event range = start_set:%t start:%d count:%d, want start 1 count 2", events[1].CommittedEntryStartSet, events[1].CommittedEntryStart, events[1].CommittedEntryCount)
-	}
-	assertRuntimeEventsAdvanceCommittedFrontierContiguously(t, events)
 }
 
 func TestFinalAnswerToolCallMaterializationPublishesToolCallRowsBeforeLocalEntry(t *testing.T) {
@@ -423,18 +392,18 @@ func TestFinalAnswerToolCallMaterializationPublishesToolCallRowsBeforeLocalEntry
 	if err := eng.steer(stepID, steerLocalEntryIntent(storedLocalEntry{Role: "reasoning", Text: "local note"})); err != nil {
 		t.Fatalf("append local entry: %v", err)
 	}
-
-	committed := committedTranscriptEventsWithEntries(events)
-	if len(committed) < 3 {
-		t.Fatalf("committed events = %+v, want assistant tool-call row, tool result, and local entry", committed)
+	var published []Event
+	for _, event := range events {
+		if event.CommittedTranscriptChanged && event.Kind != EventToolCallStarted {
+			published = append(published, event)
+		}
 	}
-	if committed[0].Kind != EventAssistantMessage {
-		t.Fatalf("first committed event kind = %s, want %s; events=%+v", committed[0].Kind, EventAssistantMessage, committed)
+	if len(published) != 3 || published[0].Kind != EventAssistantMessage ||
+		len(published[0].Message.ToolCalls) != 1 || published[0].Message.ToolCalls[0].ID != "call-1" ||
+		published[1].Kind != EventToolCallCompleted || published[1].ToolResult == nil ||
+		published[1].ToolResult.CallID != "call-1" || published[2].Kind != EventLocalEntryAdded {
+		t.Fatalf("expected tool call, completion, then local entry: %+v", published)
 	}
-	if entries := TranscriptEntriesFromEvent(committed[0]); len(entries) != 1 || entries[0].Role != "tool_call" || entries[0].ToolCallID != "call-1" {
-		t.Fatalf("first committed entries = %+v, want materialized tool-call row", entries)
-	}
-	assertRuntimeEventsAdvanceCommittedFrontierContiguously(t, committed)
 }
 
 func TestStepLoopPublishesCommentaryAssistantWithToolCallsBeforeReasoningAndToolResults(t *testing.T) {
@@ -478,27 +447,18 @@ func TestStepLoopPublishesCommentaryAssistantWithToolCallsBeforeReasoningAndTool
 	if assistant.Kind != EventAssistantMessage {
 		t.Fatalf("first committed event kind = %s, want %s; events=%+v", assistant.Kind, EventAssistantMessage, committed)
 	}
-	assistantEntries := TranscriptEntriesFromEvent(assistant)
-	if len(assistantEntries) != 4 {
-		t.Fatalf("first committed entries = %+v, want assistant text plus three tool-call rows", assistantEntries)
+	reasoning := committed[1]
+	if len(assistant.Message.ToolCalls) != len(toolCalls) {
+		t.Fatalf("assistant tool calls = %+v", assistant.Message.ToolCalls)
 	}
-	if assistantEntries[0].Role != "assistant" {
-		t.Fatalf("first committed entry role = %q, want assistant; entries=%+v", assistantEntries[0].Role, assistantEntries)
-	}
-	for idx, call := range toolCalls {
-		entry := assistantEntries[idx+1]
-		if entry.Role != "tool_call" || entry.ToolCallID != call.ID {
-			t.Fatalf("assistant entry[%d] = %+v, want tool_call %s; entries=%+v", idx+1, entry, call.ID, assistantEntries)
+	for index, call := range toolCalls {
+		if assistant.Message.ToolCalls[index].ID != call.ID || committed[index+2].Kind != EventToolCallCompleted {
+			t.Fatalf("expected ordered calls and completions after reasoning: %+v", committed)
 		}
 	}
-	reasoning := committed[1]
 	if reasoning.Kind != EventLocalEntryAdded || reasoning.LocalEntry == nil || reasoning.LocalEntry.Role != "reasoning" {
 		t.Fatalf("second committed event = %+v, want reasoning local entry after assistant/tool-call rows; events=%+v", reasoning, committed)
 	}
-	if reasoning.CommittedEntryStart != assistant.CommittedEntryStart+len(assistantEntries) {
-		t.Fatalf("reasoning start = %d, want %d after assistant/tool-call rows; assistant=%+v reasoning=%+v", reasoning.CommittedEntryStart, assistant.CommittedEntryStart+len(assistantEntries), assistant, reasoning)
-	}
-	assertRuntimeEventsAdvanceCommittedFrontierContiguously(t, committed)
 }
 
 func TestStepLoopPersistsReasoningProgressAsDetailOnly(t *testing.T) {
@@ -630,17 +590,9 @@ func TestHistoryReplacementPublishesCompactionPreservedUserMessageBeforeLocalEnt
 	if len(events) != 4 {
 		t.Fatalf("event count = %d, want 4 events=%+v", len(events), events)
 	}
-	if entries := TranscriptEntriesFromEvent(events[0]); events[0].Kind != EventLocalEntryAdded || len(entries) != 1 || entries[0].Role != string(transcript.EntryRoleCompactionSummary) {
-		t.Fatalf("first replacement event = %+v, want compaction summary", events[0])
-	}
-	if !events[0].CommittedEntryStartSet || events[0].CommittedEntryStart != 0 || events[0].CommittedEntryCount != 1 {
-		t.Fatalf("first event range = start_set:%t start:%d count:%d, want start 0 count 1", events[0].CommittedEntryStartSet, events[0].CommittedEntryStart, events[0].CommittedEntryCount)
-	}
-	if entries := TranscriptEntriesFromEvent(events[1]); events[1].Kind != EventLocalEntryAdded || len(entries) != 1 || entries[0].Role != string(transcript.EntryRoleCompactionPreservedUserMessage) {
-		t.Fatalf("second replacement event = %+v, want compaction-preserved user message", events[1])
-	}
-	if !events[1].CommittedEntryStartSet || events[1].CommittedEntryStart != 1 || events[1].CommittedEntryCount != 2 {
-		t.Fatalf("second event range = start_set:%t start:%d count:%d, want start 1 count 2", events[1].CommittedEntryStartSet, events[1].CommittedEntryStart, events[1].CommittedEntryCount)
+	if events[0].LocalEntry == nil || events[0].LocalEntry.Role != string(transcript.EntryRoleCompactionSummary) ||
+		events[1].LocalEntry == nil || events[1].LocalEntry.Role != string(transcript.EntryRoleCompactionPreservedUserMessage) {
+		t.Fatalf("expected summary then preserved user message: %+v", events)
 	}
 	if events[2].Kind != EventConversationUpdated || events[2].CommittedTranscriptChanged {
 		t.Fatalf("third event = %+v, want replacement conversation update", events[2])
@@ -648,8 +600,4 @@ func TestHistoryReplacementPublishesCompactionPreservedUserMessageBeforeLocalEnt
 	if events[3].Kind != EventLocalEntryAdded {
 		t.Fatalf("fourth event kind = %s, want %s; events=%+v", events[3].Kind, EventLocalEntryAdded, events)
 	}
-	if !events[3].CommittedEntryStartSet || events[3].CommittedEntryStart != 2 || events[3].CommittedEntryCount != 3 {
-		t.Fatalf("fourth event range = start_set:%t start:%d count:%d, want start 2 count 3", events[3].CommittedEntryStartSet, events[3].CommittedEntryStart, events[3].CommittedEntryCount)
-	}
-	assertRuntimeEventsAdvanceCommittedFrontierContiguously(t, events)
 }

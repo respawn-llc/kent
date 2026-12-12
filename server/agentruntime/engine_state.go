@@ -995,38 +995,13 @@ func (e *Engine) modelRequests() *modelRequestRuntimeState {
 }
 
 func (e *Engine) emitRaw(evt Event) error {
-	revision, err := e.TranscriptRevision()
-	if err != nil {
+	// Fail publication when the materialized log is unavailable or inconsistent.
+	if _, err := e.TranscriptRevision(); err != nil {
 		return err
-	}
-	return e.emitRawAtRevision(evt, revision)
-}
-
-func (e *Engine) emitRawAtRevision(evt Event, revision int64) error {
-	evt.TranscriptRevision = revision
-	carriesCommittedRange := eventShouldCarryCommittedEntryCount(evt)
-	if !carriesCommittedRange {
-		evt.CommittedEntryCount = 0
-		evt.CommittedEntryStart = 0
-		evt.CommittedEntryStartSet = false
-	}
-	if evt.CommittedEntryCount == 0 && carriesCommittedRange {
-		evt.CommittedEntryCount = e.CommittedTranscriptEntryCount()
 	}
 	if evt.ContextUsage == nil && eventShouldCarryContextUsage(evt) {
 		usage := e.ContextUsage()
 		evt.ContextUsage = &usage
-	}
-	if !evt.CommittedEntryStartSet && eventMayInferCommittedEntryStart(evt.Kind) {
-		entries := TranscriptEntriesFromEvent(evt)
-		if len(entries) > 0 {
-			start := evt.CommittedEntryCount - len(entries)
-			if start < 0 {
-				start = 0
-			}
-			evt.CommittedEntryStart = start
-			evt.CommittedEntryStartSet = true
-		}
 	}
 	e.transcriptRuntimeState().correlateNativeToolEvent(&evt)
 	if e.cfg.OnEvent != nil {
@@ -1062,54 +1037,6 @@ func eventShouldCarryContextUsage(evt Event) bool {
 	default:
 		return false
 	}
-}
-
-func eventShouldCarryCommittedEntryCount(evt Event) bool {
-	switch evt.Kind {
-	case EventBackgroundUpdated, EventQuestionCandidateFinished:
-		return false
-	default:
-		return true
-	}
-}
-
-func eventMayInferCommittedEntryStart(kind EventKind) bool {
-	switch kind {
-	case EventCompactionCompleted, EventCompactionFailed, EventBackgroundUpdated:
-		return false
-	default:
-		return true
-	}
-}
-
-func (e *Engine) rememberPendingToolCallStarts(starts map[runtimeids.ToolCallID]int) {
-	if e == nil {
-		return
-	}
-	e.pendingToolCallStartStore().Remember(starts)
-}
-
-func (e *Engine) pendingToolCallStart(callID runtimeids.ToolCallID) (int, bool) {
-	if e == nil {
-		return 0, false
-	}
-	return e.pendingToolCallStartStore().Lookup(callID)
-}
-
-func (e *Engine) forgetPendingToolCallStart(callID runtimeids.ToolCallID) {
-	if e == nil {
-		return
-	}
-	e.pendingToolCallStartStore().Forget(callID)
-}
-
-func (e *Engine) pendingToolCallStartStore() *pendingToolCallStartStore {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.toolCallStarts == nil {
-		e.toolCallStarts = newPendingToolCallStartStore()
-	}
-	return e.toolCallStarts
 }
 
 func (e *Engine) compactionRuntimeState() *compactionRuntimeState {

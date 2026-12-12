@@ -109,7 +109,7 @@ func TestUsageFallbackContinuesAndSavesReplacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runtimeview.TranscriptTailSegmentFromSegment(page, nil); err != nil {
+	if _, err := runtimeview.PrepareTranscriptSegment(page).Tail(nil); err != nil {
 		t.Fatalf("project reopened fallback through generated validation: %v", err)
 	}
 	var notices []config.ConnectionReplacement
@@ -421,7 +421,7 @@ func TestUsageFallbackUnavailableIsBoundedAfterCooldownExpires(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runtimeview.TranscriptTailSegmentFromSegment(page, nil); err != nil {
+	if _, err := runtimeview.PrepareTranscriptSegment(page).Tail(nil); err != nil {
 		t.Fatalf("project reopened unavailable through generated validation: %v", err)
 	}
 }

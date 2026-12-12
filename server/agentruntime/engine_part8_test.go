@@ -226,8 +226,8 @@ func TestMultipleBackgroundShellNoticesFlushTogetherOnFirstAvailableSlot(t *test
 		if _, ok := immediateUpdates[evt.Background.ID]; !ok {
 			continue
 		}
-		if evt.CommittedEntryCount != 0 || evt.CommittedEntryStartSet {
-			t.Fatalf("background update should not claim committed transcript range, got %+v", evt)
+		if evt.CommittedTranscriptChanged || len(TranscriptCommittedRowFactsFromEvent(evt)) != 0 {
+			t.Fatalf("background update should be transient, got %+v", evt)
 		}
 		immediateUpdates[evt.Background.ID] = true
 	}

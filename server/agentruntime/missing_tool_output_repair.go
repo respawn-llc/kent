@@ -42,9 +42,8 @@ const (
 )
 
 type missingToolOutputRepairPolicy struct {
-	message                  string
-	repairKind               transcript.ToolOutputRepairKind
-	deferToPendingToolStarts bool
+	message    string
+	repairKind transcript.ToolOutputRepairKind
 }
 
 func missingToolOutputPolicy(disposition missingToolOutputRepairDisposition) (missingToolOutputRepairPolicy, error) {
@@ -56,9 +55,8 @@ func missingToolOutputPolicy(disposition missingToolOutputRepairDisposition) (mi
 		}, nil
 	case missingToolOutputRepairLiveProvider400:
 		return missingToolOutputRepairPolicy{
-			message:                  missingToolOutputInterruptedMessage,
-			repairKind:               transcript.ToolOutputRepairLiveProviderRejection,
-			deferToPendingToolStarts: true,
+			message:    missingToolOutputInterruptedMessage,
+			repairKind: transcript.ToolOutputRepairLiveProviderRejection,
 		}, nil
 	default:
 		return missingToolOutputRepairPolicy{}, fmt.Errorf("unsupported missing tool output repair disposition %d", disposition)
@@ -118,21 +116,12 @@ func (e *Engine) repairMissingToolOutputsByAppendingRaw(
 	if chat == nil {
 		return 0, nil
 	}
+	// Live repair runs only on a generation or compaction request. The Agent
+	// Step joins all tool workers before either request can start, so a call
+	// left without output here can no longer produce one.
 	dangling := chat.danglingToolCalls()
 	if len(dangling) == 0 {
 		return 0, nil
-	}
-	if policy.deferToPendingToolStarts {
-		repairable := dangling[:0]
-		for _, call := range dangling {
-			if _, pending := e.pendingToolCallStart(call.callID); !pending {
-				repairable = append(repairable, call)
-			}
-		}
-		dangling = repairable
-		if len(dangling) == 0 {
-			return 0, nil
-		}
 	}
 	for index := range dangling {
 		if dangling[index].stepID == nil {

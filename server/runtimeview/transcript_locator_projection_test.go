@@ -24,20 +24,18 @@ func TestCommittedRowLocatorIsStableAcrossPageHydrationAndLiveProjection(t *test
 		CommittedProvenance: provenance,
 	}}}
 
-	page, err := TranscriptPageFromSegment(
-		sessionID,
-		runtime.TranscriptSegmentPage{Snapshot: snapshot}, nil)
+	page, err := PrepareTranscriptSegment(runtime.TranscriptSegmentPage{Snapshot: snapshot}).Page(sessionID, nil)
 
 	if err != nil {
 		t.Fatalf("project page: %v", err)
 	}
 	hydration := mustTranscriptHydration(t, runtime.TranscriptHydrationSnapshot{}, runtime.TranscriptCommittedRowFactsFromSnapshot(snapshot))
-	live, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+	live, err := PrepareTranscriptEvent(runtime.Event{
 		Kind:                runtime.EventUserMessageFlushed,
 		StepID:              runtimeStepIDPointer(stepID),
 		UserMessage:         "hello",
 		CommittedProvenance: provenance,
-	}, nil)
+	}).Messages(nil)
 
 	if err != nil {
 		t.Fatalf("project live user message: %v", err)
@@ -64,7 +62,7 @@ func TestCommittedRowLocatorIsStableAcrossPageHydrationAndLiveProjection(t *test
 func TestTranscriptTailSegmentProjectsRowsAndClosedOlderBoundary(t *testing.T) {
 	const stepID = "22222222-2222-4222-8222-222222222222"
 	olderCursor := int64(41)
-	tail, err := TranscriptTailSegmentFromSegment(runtime.TranscriptSegmentPage{
+	tail, err := PrepareTranscriptSegment(runtime.TranscriptSegmentPage{
 		Snapshot: runtime.ChatSnapshot{Entries: []runtime.ChatEntry{{
 			StepID:              runtimeStepIDPointer(stepID),
 			Visibility:          transcript.EntryVisibilityOngoing,
@@ -74,7 +72,7 @@ func TestTranscriptTailSegmentProjectsRowsAndClosedOlderBoundary(t *testing.T) {
 		}}},
 		OlderCursor:  olderCursor,
 		HasMoreAbove: true,
-	}, nil)
+	}).Tail(nil)
 
 	if err != nil {
 		t.Fatalf("project nonempty tail: %v", err)
@@ -83,7 +81,7 @@ func TestTranscriptTailSegmentProjectsRowsAndClosedOlderBoundary(t *testing.T) {
 		t.Fatalf("nonempty tail = %+v", tail)
 	}
 
-	empty, err := TranscriptTailSegmentFromSegment(runtime.TranscriptSegmentPage{}, nil)
+	empty, err := PrepareTranscriptSegment(runtime.TranscriptSegmentPage{}).Tail(nil)
 	if err != nil {
 		t.Fatalf("project empty tail: %v", err)
 	}
@@ -149,7 +147,7 @@ func TestGeneratedTranscriptValidationRejectsMalformedProjectedLocators(t *testi
 		Provenance: malformed,
 		User:       &runtime.TranscriptUserRowFact{Text: "malformed"},
 	}}
-	tail, err := transcriptTailSegmentFromFactsChecked(facts, nil, false, nil)
+	tail, err := TranscriptSegment{transcriptRows: facts}.Tail(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,15 +155,13 @@ func TestGeneratedTranscriptValidationRejectsMalformedProjectedLocators(t *testi
 		t.Fatal("generated hydration validation accepted malformed locator")
 	}
 
-	page, err := TranscriptPageFromSegment(
-		sessionID,
-		runtime.TranscriptSegmentPage{Snapshot: runtime.ChatSnapshot{Entries: []runtime.ChatEntry{{
-			StepID:              runtimeStepIDPointer(stepID),
-			Visibility:          transcript.EntryVisibilityOngoing,
-			Role:                "user",
-			Text:                "malformed",
-			CommittedProvenance: malformed,
-		}}}}, nil)
+	page, err := PrepareTranscriptSegment(runtime.TranscriptSegmentPage{Snapshot: runtime.ChatSnapshot{Entries: []runtime.ChatEntry{{
+		StepID:              runtimeStepIDPointer(stepID),
+		Visibility:          transcript.EntryVisibilityOngoing,
+		Role:                "user",
+		Text:                "malformed",
+		CommittedProvenance: malformed,
+	}}}}).Page(sessionID, nil)
 
 	if err != nil {
 		t.Fatal(err)
@@ -174,12 +170,12 @@ func TestGeneratedTranscriptValidationRejectsMalformedProjectedLocators(t *testi
 		t.Fatal("generated page validation accepted malformed locator")
 	}
 
-	events, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+	events, err := PrepareTranscriptEvent(runtime.Event{
 		Kind:                runtime.EventUserMessageFlushed,
 		StepID:              runtimeStepIDPointer(stepID),
 		UserMessage:         "malformed",
 		CommittedProvenance: malformed,
-	}, nil)
+	}).Messages(nil)
 
 	if err != nil {
 		t.Fatal(err)

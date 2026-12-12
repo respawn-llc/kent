@@ -74,10 +74,10 @@ func TestTranscriptProjectsLiveRunResultWithoutRuntimeIDs(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			messages, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+			messages, err := PrepareTranscriptEvent(runtime.Event{
 				Kind:          runtime.EventLiveRunFinished,
 				LiveRunResult: &test.result,
-			}, nil)
+			}).Messages(nil)
 
 			if err != nil {
 				t.Fatalf("project live run result: %v", err)
@@ -98,7 +98,7 @@ func TestTranscriptProjectsMissingAssistantFinalTextAsNoFinalResult(t *testing.T
 	startedAt := time.Date(2026, time.July, 22, 21, 25, 14, 0, time.UTC)
 	finishedAt := startedAt.Add(time.Second)
 
-	messages, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+	messages, err := PrepareTranscriptEvent(runtime.Event{
 		Kind: runtime.EventLiveRunFinished,
 		LiveRunResult: &runtime.LiveRunResult{
 			Status:     runtime.RunStatusCompleted,
@@ -106,7 +106,7 @@ func TestTranscriptProjectsMissingAssistantFinalTextAsNoFinalResult(t *testing.T
 			StartedAt:  startedAt,
 			FinishedAt: finishedAt,
 		},
-	}, nil)
+	}).Messages(nil)
 
 	if err != nil {
 		t.Fatalf("project missing assistant final text: %v", err)

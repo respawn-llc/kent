@@ -33,7 +33,7 @@ func TestReplaceHistoryPublishesProjectedTranscriptEntriesBeforeCompactionStatus
 	for index, event := range events {
 		switch event.Kind {
 		case EventLocalEntryAdded:
-			if !event.LocalEntryProjected || !event.CommittedEntryStartSet {
+			if !event.LocalEntryProjected || event.CommittedProvenance == nil {
 				t.Fatalf("projected replacement event = %+v", event)
 			}
 			localIndexes = append(localIndexes, index)
@@ -50,7 +50,7 @@ func TestReplaceHistoryPublishesProjectedTranscriptEntriesBeforeCompactionStatus
 	}
 }
 
-func TestAutoCompactionStatusEventDoesNotPublishCommittedEntryStart(t *testing.T) {
+func TestAutoCompactionStatusIsTransient(t *testing.T) {
 	t.Parallel()
 	var events []Event
 	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{
@@ -62,7 +62,7 @@ func TestAutoCompactionStatusEventDoesNotPublishCommittedEntryStart(t *testing.T
 	if err := newCompactionPersistence(engine).emitStatus(stepID, EventCompactionCompleted, compactionModeAuto, "local", "openai", 1, ""); err != nil {
 		t.Fatalf("emit auto completion status: %v", err)
 	}
-	if len(events) != 1 || events[0].Kind != EventCompactionCompleted || events[0].CommittedEntryStartSet {
+	if len(events) != 1 || events[0].Kind != EventCompactionCompleted || events[0].CommittedTranscriptChanged {
 		t.Fatalf("auto compaction status facts = %+v", events)
 	}
 }

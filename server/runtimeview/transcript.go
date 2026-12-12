@@ -6,8 +6,20 @@ import (
 	"core/shared/runtimeids"
 )
 
-func TranscriptPageFromSegment(sessionID string, page runtime.TranscriptSegmentPage, identities map[runtimeids.SessionID]runtimeids.SessionIdentity) (*transcriptpb.Page, error) {
-	segment, err := TranscriptTailSegmentFromSegment(page, identities)
+type transcriptRows []runtime.TranscriptCommittedRowFact
+
+type TranscriptSegment struct {
+	transcriptRows
+	page runtime.TranscriptSegmentPage
+}
+
+func PrepareTranscriptSegment(page runtime.TranscriptSegmentPage) TranscriptSegment {
+	return TranscriptSegment{runtime.TranscriptCommittedRowFactsFromSnapshot(page.Snapshot), page}
+}
+
+func (s TranscriptSegment) Page(sessionID string, identities map[runtimeids.SessionID]runtimeids.SessionIdentity) (*transcriptpb.Page, error) {
+	page := s.page
+	segment, err := s.Tail(identities)
 	if err != nil {
 		return nil, err
 	}
@@ -29,34 +41,19 @@ func TranscriptPageFromSegment(sessionID string, page runtime.TranscriptSegmentP
 	}, nil
 }
 
-func TranscriptTailSegmentFromSegment(page runtime.TranscriptSegmentPage, identities map[runtimeids.SessionID]runtimeids.SessionIdentity) (*transcriptpb.TailSegment, error) {
-	return transcriptTailSegmentFromFactsChecked(
-		runtime.TranscriptCommittedRowFactsFromSnapshot(page.Snapshot),
-		transcriptCursor(page.HasMoreAbove, page.OlderCursor),
-		page.HasMoreAbove,
-		identities,
-	)
-}
-
-func transcriptTailSegmentFromFactsChecked(
-	facts []runtime.TranscriptCommittedRowFact,
-	olderCursor *int64,
-	hasMoreAbove bool,
-	identities map[runtimeids.SessionID]runtimeids.SessionIdentity,
-) (*transcriptpb.TailSegment, error) {
-	entries, err := transcriptRowsFromFactsChecked(facts, identities)
+func (s TranscriptSegment) Tail(identities map[runtimeids.SessionID]runtimeids.SessionIdentity) (*transcriptpb.TailSegment, error) {
+	entries, err := s.project(identities)
 	if err != nil {
 		return nil, err
 	}
-	segment := &transcriptpb.TailSegment{
-		OlderCursor:  olderCursor,
-		HasMoreAbove: hasMoreAbove,
+	return &transcriptpb.TailSegment{
+		OlderCursor:  transcriptCursor(s.page.HasMoreAbove, s.page.OlderCursor),
+		HasMoreAbove: s.page.HasMoreAbove,
 		Entries:      entries,
-	}
-	return segment, nil
+	}, nil
 }
 
-func TranscriptReferencedSessions(facts []runtime.TranscriptCommittedRowFact) []runtimeids.SessionID {
+func (facts transcriptRows) ReferencedSessions() []runtimeids.SessionID {
 	var ids []runtimeids.SessionID
 	for _, fact := range facts {
 		if fact.Tool != nil && fact.Tool.AnsweredBySessionID != nil {

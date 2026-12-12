@@ -52,9 +52,6 @@ func assertAgentSteerConversationEvent(t *testing.T, events []Event) {
 			event.Message.Content == nil {
 			continue
 		}
-		if entries := TranscriptEntriesFromEvent(event); len(entries) != 1 {
-			t.Fatalf("agent steer event entries = %+v, want one row", entries)
-		}
 		if facts := TranscriptCommittedRowFactsFromEvent(event); len(facts) != 1 ||
 			facts[0].Notice == nil ||
 			facts[0].Notice.MessageType != llm.MessageTypeAgentSteer {

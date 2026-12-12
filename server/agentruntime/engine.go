@@ -185,7 +185,6 @@ type Engine struct {
 	// Goal commits and notice admission share an order, independently of EIQ execution.
 	goalMutationMu sync.Mutex
 	diagnostics    *diagnosticDedupeStore
-	toolCallStarts *pendingToolCallStartStore
 
 	usageState           *usageTrackingState
 	goalLoop             *goalLoopState
@@ -310,7 +309,6 @@ func New(
 		reviewerSuggestionsContract: reviewerSuggestionsContract,
 		workflowPromptContract:      workflowPromptContract,
 		diagnostics:                 newDiagnosticDedupeStore(),
-		toolCallStarts:              newPendingToolCallStartStore(),
 		usageState:                  newUsageTrackingState(),
 		goalLoop:                    newGoalLoopState(),
 		compactionState:             newCompactionRuntimeState(),

@@ -215,14 +215,10 @@ func (s dormantSessionSnapshot) cacheWarningModeOrDefault() config.CacheWarningM
 }
 
 func (s dormantSessionSnapshot) transcriptPage(ctx context.Context, segment runtime.TranscriptSegmentPage) (*transcriptpb.Page, error) {
-	meta := s.view.Meta()
-	identities, err := s.metadata.SessionIdentities(ctx, runtimeview.TranscriptReferencedSessions(runtime.TranscriptCommittedRowFactsFromSnapshot(segment.Snapshot)))
+	projection := runtimeview.PrepareTranscriptSegment(segment)
+	identities, err := s.metadata.SessionIdentities(ctx, projection.ReferencedSessions())
 	if err != nil {
 		return nil, err
 	}
-	return runtimeview.TranscriptPageFromSegment(
-		meta.SessionID,
-		segment,
-		identities,
-	)
+	return projection.Page(s.view.Meta().SessionID, identities)
 }

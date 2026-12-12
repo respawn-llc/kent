@@ -12,31 +12,19 @@ import (
 	"testing"
 )
 
-func TestTranscriptEntriesFromEventBuildsToolCallFallbackWithoutPresentation(t *testing.T) {
+func TestToolStartProjectsShellCommandWithoutPresentation(t *testing.T) {
 	t.Parallel()
-	entries := TranscriptEntriesFromEvent(Event{
-		Kind: EventToolCallStarted,
+	starts := TranscriptToolStartFactsFromEvent(Event{
+		Kind:   EventToolCallStarted,
+		StepID: exactStepIDPointer(runtimeTestStepID("shell")),
 		ToolCall: &llm.ToolCall{
 			ID:    "call-1",
 			Name:  string(toolspec.ToolExecCommand),
 			Input: json.RawMessage(`{"command":"pwd"}`),
 		},
 	})
-	if len(entries) != 1 {
-		t.Fatalf("expected one transcript entry, got %+v", entries)
-	}
-	entry := entries[0]
-	if entry.Role != "tool_call" {
-		t.Fatalf("entry role = %q, want tool_call", entry.Role)
-	}
-	if entry.Text != "pwd" {
-		t.Fatalf("entry text = %q, want pwd", entry.Text)
-	}
-	if entry.ToolCall == nil || !entry.ToolCall.IsShell {
-		t.Fatalf("expected rebuilt shell tool metadata, got %+v", entry.ToolCall)
-	}
-	if entry.ToolCall.Command != "pwd" {
-		t.Fatalf("tool metadata command = %q, want pwd", entry.ToolCall.Command)
+	if len(starts) != 1 || starts[0].Presentation == nil || !starts[0].Presentation.IsShell || starts[0].Presentation.Command != "pwd" {
+		t.Fatalf("expected one live shell command, got %+v", starts)
 	}
 }
 
@@ -60,7 +48,7 @@ func TestNormalizeToolCallForTranscriptRepairsMalformedPresentation(t *testing.T
 	}
 }
 
-func TestTranscriptEntriesFromEventEmitsVisibleToolCompletionEntriesForOrdinaryAndTriggerHandoffTools(t *testing.T) {
+func TestToolCompletionFactsForOrdinaryAndTriggerHandoffTools(t *testing.T) {
 	t.Parallel()
 	testCases := []struct {
 		name   string
@@ -87,16 +75,16 @@ func TestTranscriptEntriesFromEventEmitsVisibleToolCompletionEntriesForOrdinaryA
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			entries := TranscriptEntriesFromEvent(Event{
+			entries := TranscriptCommittedRowFactsFromEvent(Event{
 				Kind:       EventToolCallCompleted,
 				ToolResult: &tc.result,
 			})
 			if len(entries) != 1 {
 				t.Fatalf("expected one visible transcript entry, got %+v", entries)
 			}
-			entry := entries[0]
-			if entry.Role != "tool_result_ok" {
-				t.Fatalf("entry role = %q, want tool_result_ok", entry.Role)
+			entry := entries[0].Tool
+			if entry == nil || entry.IsError {
+				t.Fatalf("expected successful tool completion, got %+v", entry)
 			}
 			if entry.ToolCallID != tc.result.CallID {
 				t.Fatalf("entry tool call id = %q, want %q", entry.ToolCallID, tc.result.CallID)
@@ -173,12 +161,12 @@ func TestWebSearchCompletionContent(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result := tools.Result{CallID: "search-1", Name: toolspec.ToolWebSearch, Output: json.RawMessage(tc.output), IsError: tc.failed}
-			entries := TranscriptEntriesFromEvent(Event{Kind: EventToolCallCompleted, ToolResult: &result})
+			entries := TranscriptCommittedRowFactsFromEvent(Event{Kind: EventToolCallCompleted, ToolResult: &result})
 			if len(entries) != 1 {
 				t.Fatalf("lost completion: %+v", entries)
 			}
-			entry := entries[0]
-			if (entry.Role == "tool_result_error") != tc.wantFailure || (entry.WebSearch != nil) != tc.wantDetail {
+			entry := entries[0].Tool
+			if entry == nil || entry.IsError != tc.wantFailure || (entry.WebSearch != nil) != tc.wantDetail {
 				t.Fatalf("incorrect projection: %+v", entry)
 			}
 			if tc.wantFailure && entry.Text == "" {
@@ -206,12 +194,12 @@ func TestWebSearchCompletionContent(t *testing.T) {
 func TestFailedWebSearchCompletionExposesOnlyDiagnostic(t *testing.T) {
 	raw := json.RawMessage(`{"type":"web_search_call","id":"search-1","status":"failed","action":{"type":"search","query":"example"},"results":[{"type":"text_result","title":"Example","url":"https://example.com","snippet":"excluded content"}],"error":"search timed out"}`)
 	result := tools.Result{CallID: "search-1", Name: toolspec.ToolWebSearch, Output: raw, IsError: true}
-	entries := TranscriptEntriesFromEvent(Event{Kind: EventToolCallCompleted, ToolResult: &result})
+	entries := TranscriptCommittedRowFactsFromEvent(Event{Kind: EventToolCallCompleted, ToolResult: &result})
 	if len(entries) != 1 {
 		t.Fatalf("lost failed completion: %+v", entries)
 	}
-	entry := entries[0]
-	if entry.Role != "tool_result_error" || entry.WebSearch != nil || entry.Text != "search timed out" {
+	entry := entries[0].Tool
+	if entry == nil || !entry.IsError || entry.WebSearch != nil || entry.Text != "search timed out" {
 		t.Fatalf("failure projection exposed non-diagnostic provider fields: %+v", entry)
 	}
 	if string(result.Output) != string(raw) {
@@ -222,13 +210,13 @@ func TestFailedWebSearchCompletionExposesOnlyDiagnostic(t *testing.T) {
 func TestFailedWebSearchCompletionPreservesStructuredDiagnosticMessage(t *testing.T) {
 	raw := json.RawMessage(`{"type":"web_search_call","status":"failed","action":{"type":"search"},"results":[{"type":"text_result","snippet":"excluded content"}],"error":{"message":"search timed out","type":"provider_error"}}`)
 	result := tools.Result{CallID: "search-1", Name: toolspec.ToolWebSearch, Output: raw, IsError: true}
-	entries := TranscriptEntriesFromEvent(Event{Kind: EventToolCallCompleted, ToolResult: &result})
-	if len(entries) != 1 || entries[0].Text != "search timed out" || entries[0].Role != "tool_result_error" {
+	entries := TranscriptCommittedRowFactsFromEvent(Event{Kind: EventToolCallCompleted, ToolResult: &result})
+	if len(entries) != 1 || entries[0].Tool == nil || entries[0].Tool.Text != "search timed out" || !entries[0].Tool.IsError {
 		t.Fatalf("supplied diagnostic was lost or excluded fields exposed: %+v", entries)
 	}
 }
 
-func TestTranscriptEntriesFromEventOmitsPrePersistCompactionStatusRows(t *testing.T) {
+func TestCommittedRowFactsOmitPrePersistCompactionStatusRows(t *testing.T) {
 	t.Parallel()
 	testCases := []struct {
 		name string
@@ -258,7 +246,7 @@ func TestTranscriptEntriesFromEventOmitsPrePersistCompactionStatusRows(t *testin
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			if entries := TranscriptEntriesFromEvent(tc.evt); len(entries) != 0 {
+			if entries := TranscriptCommittedRowFactsFromEvent(tc.evt); len(entries) != 0 {
 				t.Fatalf("expected no transcript entries for pre-persist compaction status, got %+v", entries)
 			}
 		})
