@@ -529,7 +529,7 @@ func TestWorkflowBinaryRejectsWrongEncodingAndMalformedPayloadWithoutClosingConn
 	}
 }
 
-func (gate *workflowCoreGate) RequireCoreActive() error { return gate.failure }
+func (gate *workflowCoreGate) ActiveCore() (GatewayDependencies, error) { return nil, gate.failure }
 
 func TestWorkflowBinaryAuthenticationAndReadiness(t *testing.T) {
 	for _, test := range []struct {
@@ -543,7 +543,7 @@ func TestWorkflowBinaryAuthenticationAndReadiness(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			app, _ := newGatewayTestCore(t, true, false)
 			defer func() { _ = app.Close() }()
-			gateway, err := NewGateway(&workflowCoreGate{Core: app, failure: test.readiness}, gatewayTestIdentity())
+			gateway, err := NewStartupGateway(&workflowCoreGate{Core: app, failure: test.readiness}, gatewayTestIdentity())
 			if err != nil {
 				t.Fatal(err)
 			}

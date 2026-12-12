@@ -74,29 +74,19 @@ type Options struct {
 	OpenRunLog                 runlog.OpenSink
 }
 
-func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serverbootstrap.AuthSupport, background *shelltool.Manager, opts Options) (*Core, error) {
-	return WithActivationRootLease(cfg.PersistenceRoot, opts.RootLease, func(lease *RootLockLease) (*Core, error) {
-		opts.RootLease = lease
-		return newCore(ctx, cfg, authSupport, background, opts)
-	})
-}
-
-func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.AuthSupport, background *shelltool.Manager, opts Options) (result *Core, err error) {
+func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serverbootstrap.AuthSupport, background *shelltool.Manager, opts Options) (result *Core, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	metadataStore := opts.MetadataStore
-	if metadataStore != nil && metadataStore.PersistenceRoot() != cfg.PersistenceRoot {
-		return nil, errors.New("supplied metadata store belongs to a different persistence root")
-	}
-	if metadataStore == nil {
-		var err error
-		metadataStore, err = metadata.Open(cfg.PersistenceRoot)
+	core := &Core{cfg: cfg}
+	// Core owns a lock it acquires immediately. A caller's lease transfers
+	// only after successful activation.
+	if opts.RootLease == nil {
+		core.rootLease, err = AcquireRootLock(cfg.PersistenceRoot)
 		if err != nil {
-			return nil, fmt.Errorf("persistence bundle: metadata store: %w", err)
+			return nil, fmt.Errorf("persistence bundle: root lock: %w", err)
 		}
 	}
-	core := &Core{cfg: cfg, metadataStore: metadataStore}
 	defer func() {
 		if result == nil {
 			if closeErr := core.Close(); closeErr != nil {
@@ -104,6 +94,17 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 			}
 		}
 	}()
+	metadataStore := opts.MetadataStore
+	if metadataStore != nil && metadataStore.PersistenceRoot() != cfg.PersistenceRoot {
+		return nil, errors.New("supplied metadata store belongs to a different persistence root")
+	}
+	if metadataStore == nil {
+		metadataStore, err = metadata.Open(cfg.PersistenceRoot)
+		if err != nil {
+			return nil, fmt.Errorf("persistence bundle: metadata store: %w", err)
+		}
+	}
+	core.metadataStore = metadataStore
 	if err := validateAuthBundleSupport(authSupport, cfg.PersistenceRoot); err != nil {
 		return nil, err
 	}
@@ -449,6 +450,8 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 			}
 		}
 	}
-	core.rootLease = opts.RootLease
+	if opts.RootLease != nil {
+		core.rootLease = opts.RootLease
+	}
 	return core, nil
 }
