@@ -303,7 +303,7 @@ func TestRuntimeRegistrySkippedFirstTaskQuestionPreparesBatchBeforeMaterializati
 		t.Fatalf("SubscribeAttentionNotifications: %v", err)
 	}
 	first := taskBatchAskRequest(engine.SessionID(), "ask-1")
-	if err := registry.PrepareTaskQuestionBatch(*first.QuestionBatch, engine.SessionID(), first.AttentionTarget, first.Question, time.Now().UTC()); err != nil {
+	if err := registry.PrepareTaskQuestionBatch(*first.QuestionBatch, first.AttentionTarget, first.Question, time.Now().UTC()); err != nil {
 		t.Fatalf("PrepareTaskQuestionBatch: %v", err)
 	}
 	registry.MarkTaskQuestionSkipped(*first.QuestionBatch)

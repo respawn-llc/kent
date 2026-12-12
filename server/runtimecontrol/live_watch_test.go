@@ -235,7 +235,6 @@ func TestLiveWatchPromptWakeWinsWhileRunIsBlocked(t *testing.T) {
 		CreatedAt: now,
 	})
 	if err := broker.PublishPending(
-		attentionnotify.RoutingScope{Kind: attentionnotify.RoutingSessionPrompt, SessionID: store.Meta().SessionID},
 		clientui.AttentionNotification{
 			ID:         clientui.AttentionNotificationID{Kind: clientui.AttentionNotificationKindQuestion, UUID: "ask-1"},
 			OccurredAt: now,
