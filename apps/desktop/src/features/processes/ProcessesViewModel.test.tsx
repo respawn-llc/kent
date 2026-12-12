@@ -58,11 +58,15 @@ it("replaces all content in server order, including removal of previous rows", a
   await act(async () => {
     view.observation.publish("a", "b");
   });
-  expect(view.result.current.state).toMatchObject({ kind: "ready", processes: [{ id: "a" }, { id: "b" }] });
+  await waitFor(() => {
+    expect(view.result.current.state).toMatchObject({ kind: "ready", processes: [{ id: "a" }, { id: "b" }] });
+  });
   await act(async () => {
     view.observation.publish("c", "a");
   });
-  expect(view.result.current.state).toMatchObject({ kind: "ready", processes: [{ id: "c" }, { id: "a" }] });
+  await waitFor(() => {
+    expect(view.result.current.state).toMatchObject({ kind: "ready", processes: [{ id: "c" }, { id: "a" }] });
+  });
   expect(view.client.getQueryData<readonly DesktopProcess[]>(queryKeys.processes(target))).toEqual(
     view.result.current.state.kind === "ready" ? view.result.current.state.processes : undefined,
   );
