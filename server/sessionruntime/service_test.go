@@ -328,7 +328,7 @@ func TestLaunchRetainsFirstExplicitToolListAcrossReopening(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if forkPlan.ModelContractLocked {
+		if forkPlan.Locked != nil {
 			t.Fatal("interactive fork started with its source's generation snapshot")
 		}
 		if err := fixture.api.ActivateSessionRuntime(t.Context(), forkPlan); err != nil {

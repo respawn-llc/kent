@@ -202,7 +202,7 @@ func prepareChatAgentEntry(ctx context.Context, app config.App, selector string,
 		failed, classified := fail(classifyChatAgentPreparationError(err))
 		return failed, fmt.Errorf("%w: %w", classified, err)
 	}
-	target := prepared.PromptFacingTarget()
+	target := prepared.Target
 	if target == nil {
 		return fail(serverapi.ChatSettingsAgentInternalPreparation)
 	}
@@ -305,7 +305,7 @@ func prepareChatSettingsTargetForAgent(ctx context.Context,
 	if err != nil {
 		return PreparedBaseTarget{}, PreparedRunPromptOverrides{}, err
 	}
-	target := prepared.PromptFacingTarget()
+	target := prepared.Target
 	if target == nil {
 		return PreparedBaseTarget{}, PreparedRunPromptOverrides{}, fmt.Errorf("prepare Chat Agent %q returned no target", agent)
 	}

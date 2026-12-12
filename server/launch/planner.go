@@ -83,7 +83,6 @@ type SessionPlan struct {
 	Continuation                        *session.ContinuationContext
 	Locked                              *session.LockedContract
 	WorkflowSnapshot                    *session.WorkflowSnapshot
-	ModelContractLocked                 bool
 	SkipContinuationAgentRoleValidation bool
 	WorkspaceRoot                       string
 	ExecutionTarget                     *worktreepb.SessionExecutionTarget
@@ -126,7 +125,6 @@ func sessionPlanWithMeta(plan SessionPlan, meta session.Meta) SessionPlan {
 	plan.Continuation = meta.Continuation
 	plan.Locked = meta.Locked
 	plan.WorkflowSnapshot = meta.WorkflowSnapshot
-	plan.ModelContractLocked = meta.Locked != nil
 	return plan
 }
 
@@ -142,21 +140,16 @@ type RunPromptOverrideOptions struct {
 type PreparedRunPromptOverrides struct {
 	OverrideConfig       config.App
 	AgentRole            serverapi.RunPromptAgentRoleOverride
-	BaseTarget           *PreparedBaseTarget
-	NamedTarget          *PreparedSubagentTarget
+	Target               *PreparedBaseTarget
+	Warning              *string
 	ProviderCapabilities *llm.ProviderCapabilities
 }
 
-func (p PreparedRunPromptOverrides) PromptFacingTarget() *PreparedBaseTarget {
-	if p.NamedTarget != nil {
-		return &PreparedBaseTarget{
-			ConnectionScope: p.NamedTarget.ConnectionScope,
-			Settings:        p.NamedTarget.Settings,
-			Source:          p.NamedTarget.Source,
-			EnabledTools:    p.NamedTarget.EnabledTools,
-		}
+func (p PreparedRunPromptOverrides) NamedRole() *string {
+	if !p.AgentRole.Present || p.AgentRole.Default {
+		return nil
 	}
-	return p.BaseTarget
+	return textutil.Value(p.AgentRole.Role)
 }
 
 type PreparedBaseTarget struct {
@@ -179,15 +172,6 @@ type RunPromptPreparationContext struct {
 	LockedContract                  *session.LockedContract
 	OmittedTarget                   *PreparedBaseTarget
 	SkipProviderReadinessValidation bool
-}
-
-type PreparedSubagentTarget struct {
-	ConnectionScope config.ConnectionScope
-	Selector        string
-	Settings        config.Settings
-	Source          config.SourceReport
-	EnabledTools    []toolspec.ID
-	Warning         *string
 }
 
 type PromptFacingSnapshotResolution struct {
@@ -322,7 +306,6 @@ func resolvePromptFacingSnapshotPlan(app config.App, store *session.Store, skipC
 		EnabledTools:                        enabledTools,
 		ConfiguredModelName:                 configuredModelName,
 		SessionName:                         textutil.Pointer(meta.Name),
-		ModelContractLocked:                 meta.Locked != nil,
 		SkipContinuationAgentRoleValidation: skipContinuationAgentRoleValidation,
 		WorkspaceRoot:                       app.WorkspaceRoot,
 		Source:                              source,
@@ -394,6 +377,7 @@ func (p Planner) PlanNewSessionWithPreparedOverrides(
 	overrides serverapi.RunPromptOverrides,
 	prepared PreparedRunPromptOverrides,
 ) (SessionPlan, []string, error) {
+	req.PreparedPromptFacingTarget = prepared.Target
 	if err := validateInitialChatSessionRequest(req); err != nil {
 		return SessionPlan{}, nil, err
 	}
@@ -438,6 +422,7 @@ func (p Planner) planSessionAtDirectory(ctx context.Context, req SessionRequest,
 }
 
 func (p Planner) PlanPersistedSessionWithPreparedOverrides(ctx context.Context, req SessionRequest, record session.PersistedSessionRecord, overrides serverapi.RunPromptOverrides, prepared PreparedRunPromptOverrides, options RunPromptOverrideOptions) (SessionPlan, []string, error) {
+	req.PreparedPromptFacingTarget = prepared.Target
 	if err := validateInitialChatSessionRequest(req); err != nil {
 		return SessionPlan{}, nil, err
 	}
@@ -586,7 +571,6 @@ func (p Planner) planSessionWithExecutionContext(ctx context.Context, req Sessio
 		EnabledTools:                        enabledTools,
 		ConfiguredModelName:                 configuredModelName,
 		SessionName:                         textutil.Pointer(meta.Name),
-		ModelContractLocked:                 meta.Locked != nil,
 		SkipContinuationAgentRoleValidation: req.SkipContinuationAgentRoleValidation,
 		WorkspaceRoot:                       p.Config.WorkspaceRoot,
 		ExplicitToolSelection:               explicitTools,
@@ -839,11 +823,11 @@ func prepareAgent(ctx context.Context, app config.App, overrides serverapi.RunPr
 	}}
 	if !roleOverride.Present || roleOverride.Default {
 		if !roleOverride.Present && preparation.OmittedTarget != nil {
-			target, targetErr := preparePreparedBaseTarget(*preparation.OmittedTarget, overrideConfig, overrides, preparation.LockedContract)
+			target, targetErr := prepareTarget(*preparation.OmittedTarget, overrideConfig, overrides, preparation.LockedContract, overrides.HasConfigOverrides())
 			if targetErr != nil {
 				return agentPreparation{}, targetErr
 			}
-			prepared.BaseTarget = &target
+			prepared.Target = &target
 			if !preparation.SkipProviderReadinessValidation {
 				capabilities, err := llm.ResolveRuntimeProviderCapabilities(target.Settings)
 				if err != nil {
@@ -880,14 +864,14 @@ func prepareAgent(ctx context.Context, app config.App, overrides serverapi.RunPr
 				return agentPreparation{}, err
 			}
 			target := PreparedBaseTarget{ConnectionScope: scope, Settings: resolved, Source: source, EnabledTools: tools}
-			target, err = preparePreparedBaseTarget(target, overrideConfig, overrides, preparation.LockedContract)
+			target, err = prepareTarget(target, overrideConfig, overrides, preparation.LockedContract, overrides.HasConfigOverrides())
 			if err != nil {
 				return agentPreparation{}, err
 			}
 			if !preparation.SkipProviderReadinessValidation {
 				prepared.ProviderCapabilities = &capabilities
 			}
-			prepared.BaseTarget = &target
+			prepared.Target = &target
 		}
 		return prepared, nil
 	}
@@ -937,19 +921,18 @@ func prepareAgent(ctx context.Context, app config.App, overrides serverapi.RunPr
 		prepared.Unavailable = &unavailableAgent{Role: roleSettings, Cause: reference}
 		return prepared, nil
 	}
-	target, err := prepareNamedTarget(
-		roleSettings,
-		overrideConfig,
-		overrides,
-		*lookup.NormalizedSelector,
-		preparation.LockedContract,
-		!preparation.SkipProviderReadinessValidation,
-	)
+	tools, err := ActiveToolIDsForPlan(roleSettings.Settings, roleSettings.Source, preparation.LockedContract)
 	if err != nil {
 		return agentPreparation{}, err
 	}
-	target.ConnectionScope = scope
-	prepared.NamedTarget = &target
+	target, err := prepareTarget(PreparedBaseTarget{
+		ConnectionScope: scope, Settings: roleSettings.Settings, Source: roleSettings.Source, EnabledTools: tools,
+	}, overrideConfig, overrides, preparation.LockedContract, !preparation.SkipProviderReadinessValidation)
+	if err != nil {
+		return agentPreparation{}, err
+	}
+	prepared.Target = &target
+	prepared.Warning = roleSettings.Warning
 	if !preparation.SkipProviderReadinessValidation {
 		capabilities, err := llm.ResolveRuntimeProviderCapabilities(providerSettings)
 		if err != nil {
@@ -960,7 +943,7 @@ func prepareAgent(ctx context.Context, app config.App, overrides serverapi.RunPr
 	return prepared, nil
 }
 
-func preparePreparedBaseTarget(target PreparedBaseTarget, overrideConfig config.App, overrides serverapi.RunPromptOverrides, locked *session.LockedContract) (PreparedBaseTarget, error) {
+func prepareTarget(target PreparedBaseTarget, overrideConfig config.App, overrides serverapi.RunPromptOverrides, locked *session.LockedContract, validate bool) (PreparedBaseTarget, error) {
 	resolved := cloneSettings(target.Settings)
 	source := cloneSourceReport(target.Source)
 	enabledTools := append([]toolspec.ID(nil), target.EnabledTools...)
@@ -969,7 +952,7 @@ func preparePreparedBaseTarget(target PreparedBaseTarget, overrideConfig config.
 	if err != nil {
 		return PreparedBaseTarget{}, err
 	}
-	if overrides.HasConfigOverrides() {
+	if validate {
 		resolved, err = validateRunPromptOverrideSettings(resolved, source)
 		if err != nil {
 			return PreparedBaseTarget{}, err
@@ -977,38 +960,6 @@ func preparePreparedBaseTarget(target PreparedBaseTarget, overrideConfig config.
 	}
 	target.Settings, target.Source, target.EnabledTools = resolved, source, append([]toolspec.ID(nil), enabledTools...)
 	return target, nil
-}
-
-func prepareNamedTarget(
-	roleSettings preparedRoleSettings,
-	overrideConfig config.App,
-	overrides serverapi.RunPromptOverrides,
-	selector string,
-	locked *session.LockedContract,
-	validate bool,
-) (PreparedSubagentTarget, error) {
-	resolved, source, warning := roleSettings.Settings, roleSettings.Source, roleSettings.Warning
-	enabledTools, err := ActiveToolIDsForPlan(resolved, source, locked)
-	if err != nil {
-		return PreparedSubagentTarget{}, err
-	}
-	resolved, source, enabledTools, err = applyPreparedConfigOverrides(resolved, source, enabledTools, overrideConfig, overrides, locked)
-	if err != nil {
-		return PreparedSubagentTarget{}, err
-	}
-	if validate {
-		resolved, err = validateRunPromptOverrideSettings(resolved, source)
-		if err != nil {
-			return PreparedSubagentTarget{}, err
-		}
-	}
-	return PreparedSubagentTarget{
-		Selector:     selector,
-		Settings:     resolved,
-		Source:       source,
-		EnabledTools: append([]toolspec.ID(nil), enabledTools...),
-		Warning:      warning,
-	}, nil
 }
 
 func applyPreparedConfigOverrides(settings config.Settings, source config.SourceReport, enabledTools []toolspec.ID, overrideConfig config.App, overrides serverapi.RunPromptOverrides, locked *session.LockedContract) (config.Settings, config.SourceReport, []toolspec.ID, error) {
@@ -1102,139 +1053,57 @@ func (p Planner) applyPreparedRunPromptTarget(plan SessionPlan, meta session.Met
 	if retainedErr != nil {
 		return SessionPlan{}, nil, retainedErr
 	}
-	if !overrides.HasAny() && !prepared.AgentRole.Present && prepared.BaseTarget == nil {
+	role := prepared.NamedRole()
+	target := prepared.Target
+	if plan.Locked != nil && role != nil {
+		// A locked generation keeps its Agent and accepts invocation settings.
+		target = nil
+	}
+	if target == nil {
+		if plan.Locked == nil && prepared.AgentRole.Present {
+			return SessionPlan{}, nil, errors.New("selected Agent requires a prepared target")
+		}
+		if !overrides.HasConfigOverrides() {
+			return sessionPlanWithMeta(plan, meta), nil, nil
+		}
+		updated, err := prepareTarget(PreparedBaseTarget{
+			ConnectionScope: plan.ConnectionScope, Settings: plan.ActiveSettings,
+			Source: plan.Source, EnabledTools: plan.EnabledTools,
+		}, prepared.OverrideConfig, overrides, meta.Locked, true)
+		if err != nil {
+			return SessionPlan{}, nil, err
+		}
+		plan.ActiveSettings, plan.Source, plan.EnabledTools = updated.Settings, updated.Source, updated.EnabledTools
+		if plan.Locked == nil && strings.TrimSpace(overrides.Model) != "" {
+			plan.ConfiguredModelName = prepared.OverrideConfig.Settings.Model
+		}
 		return sessionPlanWithMeta(plan, meta), nil, nil
 	}
-	var warnings []string
-	next := plan
-	baseSettings := plan.BaseSettings
-	if strings.TrimSpace(baseSettings.Model) == "" {
-		baseSettings = plan.ActiveSettings
-	}
-	baseSource := plan.BaseSource
-	if baseSource.Sources == nil {
-		baseSource = plan.Source
-	}
-	shouldPersistContinuation := false
-	var continuationAgentRole *string
-	if meta.Continuation != nil {
-		continuationAgentRole = cloneContinuationRole(meta.Continuation.AgentRole)
-	}
-	applyContinuation := func() error {
-		continuation := session.ContinuationContext{
-			AgentRole: continuationAgentRole,
-		}
-		normalized, err := session.NormalizeContinuationContext(continuation)
-		if err != nil {
-			return err
-		}
-		meta.Continuation = normalized
-		if persistContinuation != nil {
-			err = persistContinuation(continuation)
-		}
-		return err
-	}
-	roleOverride := prepared.AgentRole
-	if plan.ModelContractLocked {
-		roleOverride = serverapi.RunPromptAgentRoleOverride{}
-	}
-	if !roleOverride.Present && prepared.BaseTarget != nil {
-		next.ConnectionScope = prepared.BaseTarget.ConnectionScope
-		next.ActiveSettings = cloneSettings(prepared.BaseTarget.Settings)
-		next.Source = cloneSourceReport(prepared.BaseTarget.Source)
-		next.EnabledTools = append([]toolspec.ID(nil), prepared.BaseTarget.EnabledTools...)
-		if !plan.ModelContractLocked {
-			next.ConfiguredModelName = next.ActiveSettings.Model
-		}
-		return sessionPlanWithMeta(next, meta), warnings, nil
-	}
-	var requestedContinuationRole *string
-	if roleOverride.Present && !roleOverride.Default {
-		requestedContinuationRole = cloneContinuationRole(&roleOverride.Role)
-	}
-	if roleOverride.Present {
-		shouldPersistContinuation = shouldPersistContinuation || !options.AgentSelectionPersisted
-		continuationAgentRole = requestedContinuationRole
-		next.ActiveSettings = cloneSettings(baseSettings)
-		next.Source = baseSource
-		if !plan.ModelContractLocked {
-			next.ConfiguredModelName = next.ActiveSettings.Model
-		}
-		if roleOverride.Default {
-			if prepared.BaseTarget == nil {
-				return SessionPlan{}, nil, errors.New("prepared base target is required for explicit default selector")
+	plan.ConnectionScope = target.ConnectionScope
+	plan.ActiveSettings = cloneSettings(target.Settings)
+	plan.Source = cloneSourceReport(target.Source)
+	plan.EnabledTools = append([]toolspec.ID(nil), target.EnabledTools...)
+	if plan.Locked == nil {
+		plan.ConfiguredModelName = plan.ActiveSettings.Model
+		if prepared.AgentRole.Present && !options.AgentSelectionPersisted {
+			continuation := session.ContinuationContext{AgentRole: role}
+			normalized, err := session.NormalizeContinuationContext(continuation)
+			if err != nil {
+				return SessionPlan{}, nil, err
 			}
-			next.ActiveSettings = cloneSettings(prepared.BaseTarget.Settings)
-			next.ConnectionScope = prepared.BaseTarget.ConnectionScope
-			next.Source = prepared.BaseTarget.Source
-			next.EnabledTools = append([]toolspec.ID(nil), prepared.BaseTarget.EnabledTools...)
-			if !plan.ModelContractLocked {
-				next.ConfiguredModelName = next.ActiveSettings.Model
-			}
-			if shouldPersistContinuation {
-				if err := applyContinuation(); err != nil {
+			meta.Continuation = normalized
+			if persistContinuation != nil {
+				if err := persistContinuation(continuation); err != nil {
 					return SessionPlan{}, nil, err
 				}
 			}
-			return sessionPlanWithMeta(next, meta), warnings, nil
 		}
 	}
-	if roleOverride.Role != "" {
-		if prepared.NamedTarget == nil || prepared.NamedTarget.Selector != roleOverride.Role {
-			return SessionPlan{}, nil, errors.New("prepared named subagent target is required")
-		}
-		next.ActiveSettings = cloneSettings(prepared.NamedTarget.Settings)
-		next.ConnectionScope = prepared.NamedTarget.ConnectionScope
-		if !plan.ModelContractLocked {
-			next.ConfiguredModelName = next.ActiveSettings.Model
-		}
-		next.EnabledTools = append([]toolspec.ID(nil), prepared.NamedTarget.EnabledTools...)
-		next.Source = prepared.NamedTarget.Source
-		if prepared.NamedTarget.Warning != nil {
-			warnings = append(warnings, *prepared.NamedTarget.Warning)
-		}
-		if shouldPersistContinuation {
-			if err := applyContinuation(); err != nil {
-				return SessionPlan{}, nil, err
-			}
-		}
-		return sessionPlanWithMeta(next, meta), warnings, nil
+	var warnings []string
+	if prepared.Warning != nil {
+		warnings = append(warnings, *prepared.Warning)
 	}
-	if !overrides.HasConfigOverrides() {
-		if shouldPersistContinuation {
-			if err := applyContinuation(); err != nil {
-				return SessionPlan{}, nil, err
-			}
-		}
-		return sessionPlanWithMeta(next, meta), warnings, nil
-	}
-	loaded := prepared.OverrideConfig
-	var err error
-	next.ActiveSettings, next.Source, next.EnabledTools, err = applyPreparedConfigOverrides(
-		cloneSettings(next.ActiveSettings),
-		cloneSourceReport(next.Source),
-		append([]toolspec.ID(nil), next.EnabledTools...),
-		loaded,
-		overrides,
-		meta.Locked,
-	)
-	if err != nil {
-		return SessionPlan{}, nil, err
-	}
-	if strings.TrimSpace(overrides.Model) != "" && !next.ModelContractLocked {
-		next.ConfiguredModelName = loaded.Settings.Model
-	}
-	validated, err := validateRunPromptOverrideSettings(next.ActiveSettings, next.Source)
-	if err != nil {
-		return SessionPlan{}, nil, err
-	}
-	next.ActiveSettings = validated
-	if shouldPersistContinuation {
-		if err := applyContinuation(); err != nil {
-			return SessionPlan{}, nil, err
-		}
-	}
-	return sessionPlanWithMeta(next, meta), warnings, nil
+	return sessionPlanWithMeta(plan, meta), warnings, nil
 }
 
 func runPromptLoadOptions(overrides serverapi.RunPromptOverrides) config.LoadOptions {

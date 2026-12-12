@@ -90,7 +90,7 @@ func (s *Service) prepareRunSelection(
 	if err != nil {
 		return runSelection{}, err
 	}
-	target := prepared.PromptFacingTarget()
+	target := prepared.Target
 	if target == nil || prepared.ProviderCapabilities == nil {
 		return runSelection{}, errors.New("prepared Run selection is required")
 	}

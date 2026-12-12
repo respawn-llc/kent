@@ -44,7 +44,7 @@ func prepareInitialChatCreation(
 	creation InitialChatCreation,
 	prepared launch.PreparedRunPromptOverrides,
 ) (*session.ChatDraftState, error) {
-	target := prepared.PromptFacingTarget()
+	target := prepared.Target
 	if target == nil || prepared.ProviderCapabilities == nil {
 		return nil, errors.New("prepared initial Chat target and capabilities are required")
 	}
@@ -54,8 +54,8 @@ func prepareInitialChatCreation(
 	}
 	settings := capabilities.Baseline
 	agent := config.DefaultSubagentRole
-	if prepared.NamedTarget != nil {
-		agent = prepared.NamedTarget.Selector
+	if role := prepared.NamedRole(); role != nil {
+		agent = *role
 	}
 	if creation.Settings.AgentRole == agent {
 		settings.Supervisor = creation.Settings.Supervisor
