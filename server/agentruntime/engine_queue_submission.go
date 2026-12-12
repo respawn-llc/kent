@@ -284,11 +284,7 @@ func (e *Engine) waitQueuedUserAutoDrainAllowed(ctx context.Context) error {
 }
 
 func (e *Engine) Steer(ctx context.Context, text string, accept CommandAcceptance) (QueuedUserMessage, error) {
-	return e.SteerInput(ctx, plainQueuedUserInput(text), accept)
-}
-
-func (e *Engine) SteerInput(ctx context.Context, input QueuedUserInput, accept CommandAcceptance) (QueuedUserMessage, error) {
-	return e.queueUserInput(ctx, input, true, true, accept)
+	return e.AdmitUserInput(ctx, runtimeinput.PendingWorkLaneSteer, plainQueuedUserInput(text), accept)
 }
 
 func (e *Engine) HasQueuedUserWork() bool {

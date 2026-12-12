@@ -20,6 +20,7 @@ import (
 	"core/shared/worktreecontract"
 
 	"core/shared/runtimeids"
+	"core/shared/runtimeinput"
 	"github.com/google/uuid"
 )
 
@@ -130,7 +131,7 @@ func TestCrossProjectSelfRebindContinuesWithoutAnotherUserMessage(t *testing.T) 
 				t.Fatal(err)
 			}
 			_, err = fixture.authority.SubmitAgentInput(ctx, descriptor,
-				runtime.QueuedUserInput{ID: runtimeids.NewQueueItemID().String(), ExecutionText: "move and keep working", CanonicalPresentation: "move and keep working"},
+				runtimeinput.PendingWorkLaneSteer, runtime.QueuedUserInput{ID: runtimeids.NewQueueItemID().String(), ExecutionText: "move and keep working", CanonicalPresentation: "move and keep working"},
 				func(commit func() (bool, error)) (bool, error) { return commit() })
 			if err != nil {
 				t.Fatalf("rebind interrupted the originating execution: %v", err)
@@ -196,7 +197,7 @@ func TestHumanRebindPreservesExecutionAndQueuedInputAfterCallerDisconnects(t *te
 	done := make(chan error, 1)
 	go func() {
 		_, err := fixture.authority.SubmitAgentInput(ctx, descriptor,
-			runtime.QueuedUserInput{ID: runtimeids.NewQueueItemID().String(), ExecutionText: "keep working", CanonicalPresentation: "keep working"},
+			runtimeinput.PendingWorkLaneSteer, runtime.QueuedUserInput{ID: runtimeids.NewQueueItemID().String(), ExecutionText: "keep working", CanonicalPresentation: "keep working"},
 			func(commit func() (bool, error)) (bool, error) { return commit() })
 		done <- err
 	}()
@@ -303,7 +304,7 @@ func TestSelfRebindRejectsAStaleOriginWithoutInterruptingExecution(t *testing.T)
 		t.Fatal(err)
 	}
 	if _, err := fixture.authority.SubmitAgentInput(ctx, descriptor,
-		runtime.QueuedUserInput{ID: runtimeids.NewQueueItemID().String(), ExecutionText: "keep working", CanonicalPresentation: "keep working"},
+		runtimeinput.PendingWorkLaneSteer, runtime.QueuedUserInput{ID: runtimeids.NewQueueItemID().String(), ExecutionText: "keep working", CanonicalPresentation: "keep working"},
 		func(commit func() (bool, error)) (bool, error) { return commit() }); err != nil {
 		t.Fatal(err)
 	}

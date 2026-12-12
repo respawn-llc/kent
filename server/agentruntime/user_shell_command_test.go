@@ -290,7 +290,7 @@ func TestQueueShellPrefixPrecedesNextModelMessage(t *testing.T) {
 		_, err := engine.QueueShellInput(t.Context(), runtimeids.NewQueueItemID(), runtimeinput.ShellCommand{Command: command}, runtimeinput.PendingWorkLaneQueue, nil)
 		pendingWorkTestNoError(t, err)
 	}
-	_, err := engine.QueueUserInput(t.Context(), plainQueuedUserInput("message C"))
+	_, err := engine.AdmitUserInput(t.Context(), runtimeinput.PendingWorkLaneQueue, plainQueuedUserInput("message C"), nil)
 	pendingWorkTestNoError(t, err)
 	if len(commands) != 0 || len(pendingWorkTestSnapshot(t, engine).Items) != 3 {
 		t.Fatal("Queue Shell executed before the Agent Turn ended")

@@ -3,16 +3,12 @@ package runtimecontrol
 import (
 	"context"
 	"errors"
-	"strings"
 
 	"core/server/agentruntime"
 	"core/server/promptcommands"
-	"core/server/sessionstore"
 	"core/shared/protoapi"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
-	"core/shared/runtimeids"
 	"core/shared/runtimeinput"
-	"core/shared/serverapi"
 )
 
 type PreparedUserTurn struct {
@@ -61,64 +57,12 @@ func (s *Service) SubmitUserTurn(ctx context.Context, req *runtimepb.SubmitUserT
 			return nil, false, err
 		}
 		prepared.QueueItemID = req.QueueItemId
-		response, admission, err := s.admitUserTurn(ctx, req.SessionId, prepared)
-		return response, admission.Accepted, err
-	})
-}
-
-func (s *Service) AdmitChatUserTurn(
-	ctx context.Context,
-	sessionID string,
-	prepared PreparedUserTurn,
-) (serverapi.ChatInputAdmissionResult, error) {
-	_, admission, err := s.admitUserTurn(ctx, sessionID, prepared)
-	return admission, err
-}
-
-func (s *Service) admitUserTurn(
-	ctx context.Context,
-	sessionID string,
-	projection PreparedUserTurn,
-) (*runtimepb.SubmitUserTurnSuccess, serverapi.ChatInputAdmissionResult, error) {
-	sessionID = strings.TrimSpace(sessionID)
-	attempt := newRuntimeCommandAttempt(ctx)
-	defer attempt.Finish()
-	response, queued, commandErr := s.submitUserTurn(attempt, sessionID, projection)
-	accepted := attempt.Accepted()
-	var admission serverapi.ChatInputAdmissionResult
-	if accepted {
-		queueItemID, parseErr := runtimeids.ParseQueueItemID(queued.ID)
-		admission = serverapi.ChatInputAdmissionResult{
-			QueueItemID:          queueItemID,
-			Disposition:          queued.Disposition,
-			Accepted:             true,
-			PromptHistoryFailure: s.recordAcceptedUserTurnHistory(sessionID, projection),
+		admission, err := s.AdmitChatUserTurn(ctx, req.SessionId, runtimeinput.PendingWorkLaneSteer, prepared)
+		if err != nil || !admission.Accepted {
+			return nil, admission.Accepted, err
 		}
-		commandErr = errors.Join(commandErr, parseErr)
-	}
-	return response, admission, commandErr
-}
-
-func (s *Service) submitUserTurn(
-	attempt *runtimeCommandAttempt,
-	sessionIDText string,
-	projection PreparedUserTurn,
-) (*runtimepb.SubmitUserTurnSuccess, runtime.QueuedUserMessage, error) {
-	var response *runtimepb.SubmitUserTurnSuccess
-	var admitted runtime.QueuedUserMessage
-	sessionID := runtimeids.SessionIDFromProto(sessionIDText)
-	if s == nil || s.authority == nil {
-		return nil, admitted, errors.New("session runtime authority is required")
-	}
-	descriptor, err := session.NewOpenSessionDescriptor(sessionID)
-	if err != nil {
-		return nil, admitted, err
-	}
-	admitted, err = s.authority.SubmitAgentInput(attempt.Context(), descriptor, projection.queuedInput(), attempt.Accept)
-	if err == nil {
-		response = queuedUserTurnResponse(admitted.ID)
-	}
-	return response, admitted, err
+		return queuedUserTurnResponse(admission.QueueItemID.String()), true, nil
+	})
 }
 
 func (s *Service) recordAcceptedUserTurnHistory(

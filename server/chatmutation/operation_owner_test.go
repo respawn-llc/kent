@@ -135,18 +135,11 @@ func (lifecycleAdmission) PrepareUserTurn(ctx context.Context, sessionID string,
 func (a lifecycleAdmission) AdmitChatUserTurn(
 	ctx context.Context,
 	_ string,
+	_ runtimeinput.PendingWorkLane,
 	_ runtimecontrol.PreparedUserTurn,
 ) (serverapi.ChatInputAdmissionResult, error) {
 	a.recorder.operationStage("admission", ctx)
 	return a.result, a.err
-}
-
-func (lifecycleAdmission) AdmitChatQueuedUserInput(
-	context.Context,
-	string,
-	runtimecontrol.PreparedUserTurn,
-) (serverapi.ChatInputAdmissionResult, error) {
-	panic("unexpected Queue admission")
 }
 
 func (lifecycleAdmission) AdmitManualCompaction(

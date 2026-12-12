@@ -907,9 +907,9 @@ func TestDeleteWorktreeRejectsAcceptedQueuedInputBeforeMovingSessions(t *testing
 		}
 	})
 
-	queued, err := engine.QueueUserInput(context.Background(), runtime.QueuedUserInput{ID: runtimeids.NewQueueItemID().String(), ExecutionText: "accepted before Worktree deletion",
+	queued, err := engine.AdmitUserInput(context.Background(), runtimeinput.PendingWorkLaneQueue, runtime.QueuedUserInput{ID: runtimeids.NewQueueItemID().String(), ExecutionText: "accepted before Worktree deletion",
 		CanonicalPresentation: "accepted before Worktree deletion",
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("QueueUserInput: %v", err)
 	}

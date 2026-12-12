@@ -10,7 +10,6 @@ import (
 	"core/server/sessionstore"
 	"core/shared/runtimeids"
 	"core/shared/runtimeinput"
-	"core/shared/serverapi"
 )
 
 func TestChatInputAdmissionDoesNotEnterRetiringAgent(t *testing.T) {
@@ -44,16 +43,10 @@ func TestChatInputAdmissionDoesNotEnterRetiringAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	prepared.QueueItemID = runtimeids.NewQueueItemID().String()
-	for _, admission := range []struct {
-		name string
-		run  func(*Service, context.Context, string, PreparedUserTurn) (serverapi.ChatInputAdmissionResult, error)
-	}{
-		{"Queue", (*Service).AdmitChatQueuedUserInput},
-		{"Steer", (*Service).AdmitChatUserTurn},
-	} {
-		result, err := admission.run(service, t.Context(), id.String(), prepared)
+	for _, lane := range []runtimeinput.PendingWorkLane{runtimeinput.PendingWorkLaneQueue, runtimeinput.PendingWorkLaneSteer} {
+		result, err := service.AdmitChatUserTurn(t.Context(), id.String(), lane, prepared)
 		if !errors.Is(err, sessionruntime.ErrSessionStartsBlocked) || result.Accepted {
-			t.Errorf("%s entered the retiring Agent: result=%+v error=%v", admission.name, result, err)
+			t.Errorf("%s entered the retiring Agent: result=%+v error=%v", lane, result, err)
 		}
 	}
 }

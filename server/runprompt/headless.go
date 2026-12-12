@@ -166,10 +166,10 @@ func (l *headlessPromptLauncher) prepareActiveContinuation(ctx context.Context, 
 	prepared := &runObservation{identity: steer.Identity, ctx: ctx, observer: l.boot.LiveRunObserver, response: runResponse(steer.Identity)}
 	_, changed, err := l.boot.RuntimeAuthority.ContinueAgentExecution(ctx, sessionruntime.ActiveContinuation{
 		Descriptor: descriptor, Resource: resource,
-		Join: func(joinCtx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) (bool, error) {
+		Join: func(joinCtx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) error {
 			stopProgress, err := l.boot.RuntimeAuthority.ObserveRuntimeEvents(resource, func(event runtime.Event) { PublishRunPromptProgress(progress, event) })
 			if err != nil {
-				return false, err
+				return err
 			}
 			_, observer, accepted, err := l.steering.SubmitLiveSteer(joinCtx, runtimeids.NewQueueItemID().String(), steer, engine, func(commit func() (bool, error)) (bool, error) {
 				return accept(func() (bool, error) {
@@ -187,7 +187,7 @@ func (l *headlessPromptLauncher) prepareActiveContinuation(ctx context.Context, 
 			} else {
 				stopProgress()
 			}
-			return accepted, err
+			return err
 		},
 	})
 	if err != nil || changed {

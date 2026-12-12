@@ -106,7 +106,7 @@ func TestTaskResumeReusesSessionRunningAfterInteractiveSend(t *testing.T) {
 					t.Fatal(err)
 				}
 				prepared.QueueItemID = runtimeids.NewQueueItemID().String()
-				queued, queueErr := service.AdmitChatQueuedUserInput(t.Context(), sessionID.String(), prepared)
+				queued, queueErr := service.AdmitChatUserTurn(t.Context(), sessionID.String(), runtimeinput.PendingWorkLaneQueue, prepared)
 				if queueErr == nil || queued.Accepted {
 					t.Fatalf("queue on interrupted Session: accepted=%t, error=%v; want rejection", queued.Accepted, queueErr)
 				}

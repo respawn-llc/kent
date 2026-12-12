@@ -62,7 +62,7 @@ func (s *Service) SetResolvedGoal(
 	}
 	result, operationErr := s.mutateGoal(ctx, sessionID, req.GetStepId(), mutation)
 	if operationErr != nil &&
-		(!goalResultAccepted(result) || errors.Is(operationErr, serverapi.ErrRuntimeUnavailable)) {
+		(!result.Accepted() || errors.Is(operationErr, serverapi.ErrRuntimeUnavailable)) {
 		return serverapi.ResolvedGoalSetCommit{}, goalMutationError(operationErr)
 	}
 	response, err := goalResponseFromRuntimeResult(result, mutation)
@@ -166,7 +166,7 @@ func (s *Service) mutateGoal(
 	var dormantErr error
 	admission, err := s.authority.WithDormantSessionStore(ctx, descriptor, func(_ context.Context, store *session.Store) error {
 		dormant, dormantErr = applyDormantGoalMutation(store, mutation)
-		if goalResultAccepted(dormant) {
+		if dormant.Accepted() {
 			return nil
 		}
 		return dormantErr
@@ -201,7 +201,7 @@ func (s *Service) applyLiveGoalMutation(
 	}, func(ctx context.Context, engine *runtime.Engine, accept runtime.CommandAcceptance) error {
 		_, err := accept(func() (bool, error) {
 			err := apply(ctx, engine)
-			return goalResultAccepted(result), err
+			return result.Accepted(), err
 		})
 		return err
 	})
@@ -210,7 +210,7 @@ func (s *Service) applyLiveGoalMutation(
 		// may update it, but must not launch an ordinary Goal execution.
 		err = s.authority.WithRetainedWorkflowRuntime(ctx, sessionID, apply)
 	}
-	if goalResultAccepted(result) {
+	if result.Accepted() {
 		return result, err
 	}
 	return runtime.GoalCommandResult{}, err
@@ -336,12 +336,6 @@ func runtimeGoalResult(
 		MetadataReceipt: metadataReceipt,
 		NoticeReceipt:   noticeReceipt,
 	}
-}
-
-func goalResultAccepted(result runtime.GoalCommandResult) bool {
-	return result.Disposition == runtime.GoalCommandNoop ||
-		result.MetadataReceipt.Committed ||
-		result.NoticeReceipt.Committed
 }
 
 func goalResponseFromRuntimeResult(
