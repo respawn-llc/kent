@@ -155,9 +155,9 @@ func controllerTaskFixtureInStoreWithGraph(
 	}
 }
 
-func (f controllerTaskFixture) prepareSession(ctx context.Context, input workflowstore.CurrentNodeStartContext) (CurrentNodePreparation, error) {
+func (f controllerTaskFixture) prepareSession(ctx context.Context, input workflowstore.CurrentNodeStartContext) (*workflowstore.PlannedCurrentNodeSession, error) {
 	if input.Node.Kind == workflow.NodeKindScript {
-		return CurrentNodePreparation{}, nil
+		return nil, nil
 	}
 	planned := &workflowstore.PlannedCurrentNodeSession{CurrentNode: input.CurrentNode.Reference}
 	if input.CurrentNode.SessionID != nil {
@@ -170,18 +170,18 @@ func (f controllerTaskFixture) prepareSession(ctx context.Context, input workflo
 		}
 		creation, err := session.PrepareCreation(session.CreationRequest{Target: creationTarget})
 		if err != nil {
-			return CurrentNodePreparation{}, err
+			return nil, err
 		}
 		snapshot, err := f.metadata.PrepareSessionSnapshot(ctx, creation.Snapshot(), metadata.SessionExecutionTargetUpdate{
 			SessionID: id.String(), Workspace: &metadata.SessionExecutionTargetUpdateWorkspace{ID: f.binding.WorkspaceID}, CwdRelpath: ".",
 		})
 		if err != nil {
-			return CurrentNodePreparation{}, err
+			return nil, err
 		}
 		planned.SessionID, planned.Snapshot = id, &snapshot
 		f.creations[id] = creation
 	}
-	return CurrentNodePreparation{Session: planned, Assignment: completedCurrentNodeAssignmentSteer{receipt: session.CommitReceipt{Committed: true}}}, nil
+	return planned, nil
 }
 
 func (f controllerTaskFixture) reference(t *testing.T, index int) workflow.CurrentNodeReference {
@@ -222,13 +222,13 @@ func (f *controllerQueueFixture) store() *currentNodeControllerStore {
 	return &currentNodeControllerStore{Store: f.tasks[0].store, queueFixture: f}
 }
 
-func (f *controllerQueueFixture) prepare(ctx context.Context, input workflowstore.CurrentNodeStartContext) (CurrentNodePreparation, error) {
+func (f *controllerQueueFixture) prepareSession(ctx context.Context, input workflowstore.CurrentNodeStartContext) (*workflowstore.PlannedCurrentNodeSession, error) {
 	for _, task := range f.tasks {
 		if task.task.ID == input.Task.ID {
 			return task.prepareSession(ctx, input)
 		}
 	}
-	return CurrentNodePreparation{}, errors.New("queue fixture has no matching Task")
+	return nil, errors.New("queue fixture has no matching Task")
 }
 
 func (f *controllerQueueFixture) seed(ctx context.Context, controller *CurrentNodeController, taskID workflow.TaskID, approval bool) (workflow.CurrentNodeReference, error) {
@@ -282,12 +282,12 @@ func (f *controllerQueueFixture) seed(ctx context.Context, controller *CurrentNo
 	}
 	var sessions []workflowstore.PlannedCurrentNodeSession
 	for _, input := range plan.StartContexts() {
-		prepared, err := task.prepareSession(ctx, input)
+		planned, err := task.prepareSession(ctx, input)
 		if err != nil {
 			return workflow.CurrentNodeReference{}, err
 		}
-		if prepared.Session != nil {
-			sessions = append(sessions, *prepared.Session)
+		if planned != nil {
+			sessions = append(sessions, *planned)
 		}
 	}
 	started, err := task.store.CommitTaskStart(ctx, plan, sessions)
@@ -396,11 +396,11 @@ func (f controllerTaskFixture) moveBranches(t *testing.T, plan workflowstore.Man
 	ctx := context.Background()
 	var sessions []workflowstore.PlannedCurrentNodeSession
 	for _, input := range plan.StartContexts() {
-		prepared, err := f.prepareSession(ctx, input)
+		planned, err := f.prepareSession(ctx, input)
 		if err != nil {
 			t.Fatal(err)
 		}
-		sessions = append(sessions, *prepared.Session)
+		sessions = append(sessions, *planned)
 	}
 	moved, err := f.store.CommitManualMove(ctx, plan, sessions)
 	if err != nil {
@@ -421,17 +421,25 @@ func (r controllerTaskRunner) PrepareCurrentNode(ctx context.Context, input work
 			return CurrentNodePreparation{}, err
 		}
 	}
-	return r.fixture.prepareSession(ctx, input)
+	if input.Node.Kind == workflow.NodeKindScript {
+		return CurrentNodePreparation{}, nil
+	}
+	planned, err := r.fixture.prepareSession(ctx, input)
+	if err != nil {
+		return CurrentNodePreparation{}, err
+	}
+	reference := input.CurrentNode.Reference
+	start := func(ctx context.Context, delivery workflowruntime.TaskPromptDelivery, _ func(), _ workflowruntime.Controller) (sessionruntime.ExecutionHandle, error) {
+		if r.start != nil {
+			return r.start(ctx, reference, delivery)
+		}
+		<-ctx.Done()
+		return nil, errors.New("controller test startup stopped")
+	}
+	return NewAgentPreparation(planned, func(context.Context) (AgentStart, error) { return start, nil }), nil
 }
 func (r controllerTaskRunner) PrepareScriptPublication(context.Context, workflow.CurrentNodeReference, workflowruntime.Controller) (CurrentNodeScriptPublication, error) {
 	return nil, nil
-}
-func (r controllerTaskRunner) StartAgentCurrentNode(ctx context.Context, reference workflow.CurrentNodeReference, delivery workflowruntime.TaskPromptDelivery, _ CurrentNodeAssignmentSteer, _ func(), _ workflowruntime.Controller) (sessionruntime.ExecutionHandle, error) {
-	if r.start != nil {
-		return r.start(ctx, reference, delivery)
-	}
-	<-ctx.Done()
-	return nil, errors.New("controller test startup stopped")
 }
 
 func (f controllerTaskFixture) controller(t *testing.T, runner CurrentNodePublicationRunner) *CurrentNodeController {

@@ -348,9 +348,8 @@ func TestCurrentNodeControllerExecutionLossAfterCommittedAssignmentInterruptsRea
 	attention := &currentNodeAttentionRecorder{}
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{})
 	runner := &countingCurrentNodeRunner{}
-	store.assignment = &recordingCurrentNodeAssignmentSteerer{
-		waitReceipt: session.CommitReceipt{Committed: true},
-		waitErr:     sessionruntime.ErrExecutionNoLongerLive,
+	store.assignment = &currentNodeAssignmentRecorder{
+		deliverErr: sessionruntime.ErrExecutionNoLongerLive,
 	}
 	controller := newCurrentNodeControllerWithConfigForTest(t, store, runner, authority, NewTaskMutationCoordinator(), CurrentNodeControllerConfig{
 		AgentConcurrency: 1,
@@ -466,8 +465,8 @@ func TestCurrentNodeControllerSteersUnclassifiedAutomaticAgentBeforeStartingIt(t
 		command:   sessionruntime.ScriptCommand{Path: shellPath, Args: []string{"-c", "exit 0"}},
 		completed: make(chan admissionCompletion, 1),
 	}
-	steerer := &recordingCurrentNodeAssignmentSteerer{}
-	store.assignment = steerer
+	assignments := &currentNodeAssignmentRecorder{}
+	store.assignment = assignments
 	controller, err := NewCurrentNodeController(
 		store,
 		currentNodeTestPublicationRunner{runner: runner, authority: authority, store: store},
@@ -506,7 +505,7 @@ func TestCurrentNodeControllerSteersUnclassifiedAutomaticAgentBeforeStartingIt(t
 	if starts := runner.starts(); starts != 1 {
 		t.Fatalf("automatic Agent starts = %d, want 1", starts)
 	}
-	if got := steerer.references(); len(got) != 1 || !got[0].Equal(reference) {
+	if got := assignments.references(); len(got) != 1 || !got[0].Equal(reference) {
 		t.Fatalf("steered assignments = %+v, want %v", got, reference)
 	}
 	if deliveries := runner.promptDeliveries(); len(deliveries) != 1 ||
@@ -531,7 +530,6 @@ func (r *admissionCompletionRunner) PublishCurrentNode(
 	_ context.Context,
 	_ workflow.CurrentNodeReference,
 	_ workflowruntime.TaskPromptDelivery,
-	_ CurrentNodeAssignmentSteer,
 	start workflowExecutionStart,
 	_ workflowruntime.Controller,
 ) error {

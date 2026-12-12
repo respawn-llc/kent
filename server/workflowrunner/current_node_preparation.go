@@ -327,14 +327,7 @@ func (s *Starter) PrepareCurrentNode(
 		}
 		binding.Snapshot = &snapshot
 	}
-	return workflowexecution.CurrentNodePreparation{
-		Session: binding,
-		Assignment: &currentNodeAgentAssignmentSteer{
-			reference: input.CurrentNode.Reference, input: input, prepared: prepared,
-			starter: s, assignment: assignment, ready: make(chan struct{}),
-			planned: preparation, delivery: delivery,
-		},
-	}, nil
+	return workflowexecution.NewAgentPreparation(binding, s.bindAgentStart(input, preparation, prepared, assignment, thinking, delivery)), nil
 }
 
 func (s *Starter) finalizeCurrentNodeAgent(ctx context.Context, input workflowstore.CurrentNodeStartContext, prepared preparedCurrentNodeAgentSession) (preparedCurrentNodeAgentSession, runtime.WorkflowAssignment, error) {
