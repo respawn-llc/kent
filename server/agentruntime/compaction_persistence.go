@@ -7,40 +7,18 @@ import (
 	"core/shared/textutil"
 )
 
-type compactionPersistence struct {
-	engine *Engine
+func (e *Engine) replaceCompactedHistory(stepID, engine string, mode compactionMode, history compactionOutput) (session.CommitReceipt, error) {
+	return e.steerWithCommitReceipt(stepID, steerHistoryReplacementIntent(engine, mode, e.compaction.Count()+1, e.LastCommittedAssistantFinalAnswer(), history))
 }
 
-func newCompactionPersistence(engine *Engine) compactionPersistence {
-	return compactionPersistence{engine: engine}
-}
-
-func (p compactionPersistence) replaceHistory(stepID, engine string, mode compactionMode, history compactionOutput) (session.CommitReceipt, error) {
-	e := p.engine
-	return e.steerWithCommitReceipt(stepID, steerHistoryReplacementIntent(engine, mode, e.compactionRuntimeState().Count()+1, e.LastCommittedAssistantFinalAnswer(), history))
-}
-
-func (p compactionPersistence) setActivity(
+func (e *Engine) emitCompactionStatus(
 	stepID string,
-
-	mode compactionMode,
-	count int,
-	activeKind ActiveKind,
-	active bool,
-) error {
-	return p.engine.steer(stepID, steerCompactionActivityIntent(active, string(mode), count, activeKind))
-}
-
-func (p compactionPersistence) emitStatus(
-	stepID string,
-
 	kind EventKind,
 	mode compactionMode,
 	engine, provider string,
 	count int,
 	errText string,
 ) error {
-	e := p.engine
 	status := &CompactionStatus{
 		Mode:     string(mode),
 		Engine:   strings.TrimSpace(engine),

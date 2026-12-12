@@ -167,7 +167,7 @@ func TestCompactionDispatchPreparationEmbedsBaseMetaAndPreservedUserMessageAtomi
 		t.Fatalf("append seed message: %v", err)
 	}
 
-	if _, _, err := eng.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, true); err != nil {
+	if _, _, err := eng.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, modelRequestRetriesAllowed); err != nil {
 		t.Fatalf("compactNow: %v", err)
 	}
 	if _, err := eng.buildActiveTurnDispatchRequest(t.Context(), stepID, nil, true); err != nil {
@@ -331,7 +331,7 @@ func TestCompactionDispatchCapturesShellsStartedAndFinishedDuringIdleInterval(t 
 	compactionDone := make(chan error, 1)
 	stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	go func() {
-		_, _, compactErr := eng.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, false)
+		_, _, compactErr := eng.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, modelRequestRetriesAllowed)
 		compactionDone <- compactErr
 	}()
 	select {
@@ -693,7 +693,7 @@ func newCommittedCompactionFixture(t *testing.T, observer session.PersistenceObs
 	if err := fixture.engine.steer(runtimeTestStepID("step-1"), steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")})); err != nil {
 		t.Fatalf("append seed message: %v", err)
 	}
-	fixture.engine.compactionRuntimeState().SetSoonReminderIssued(true)
+	fixture.engine.compaction.SetSoonReminderIssued(true)
 	if err := store.SetCompactionSoonReminderIssued(true); err != nil {
 		t.Fatalf("persist compaction reminder: %v", err)
 	}

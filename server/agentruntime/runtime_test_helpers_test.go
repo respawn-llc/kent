@@ -24,6 +24,7 @@ import (
 	"core/shared/config"
 	"core/shared/jsoncontract"
 	"core/shared/runtimeids"
+	"core/shared/runtimeinput"
 	"core/shared/sessioncontract"
 	"core/shared/textutil"
 	"core/shared/toolspec"
@@ -183,7 +184,7 @@ func compactNowInActiveTestRun(
 			stepID,
 			mode,
 			instructions,
-			false,
+			modelRequestRetriesAllowed,
 		)
 		return compactErr
 	})
@@ -209,9 +210,14 @@ func scheduleSpeculativeCompactionAndWait(t *testing.T, eng *Engine) {
 	waitEngineLifecycleTasks(t, eng)
 }
 
+func requestManualCompaction(e *Engine, ctx context.Context, args string) error {
+	guidance := runtimeinput.NormalizePendingWorkArgument(args)
+	return e.CompactContextAdmissionWithAcceptance(ctx, runtimeinput.ManualCompactionAdmission{Guidance: textutil.OptionalExactString(guidance)}, nil)
+}
+
 func scheduleManualCompactionAndWait(t *testing.T, eng *Engine) {
 	t.Helper()
-	if err := eng.CompactContext(context.Background(), ""); err != nil {
+	if err := requestManualCompaction(eng, context.Background(), ""); err != nil {
 		t.Fatalf("schedule manual compaction: %v", err)
 	}
 	waitEngineLifecycleTasks(t, eng)
@@ -471,7 +477,7 @@ func mustNewTestEngine(t *testing.T, store *session.Store, client llm.Client, re
 	if err != nil {
 		t.Fatalf("new engine: %v", err)
 	}
-	engine.compactionRuntimeState().SetManualCompactionEligible(true)
+	engine.compaction.SetManualCompactionEligible(true)
 	t.Cleanup(func() {
 		if closeErr := engine.Close(); closeErr != nil && !errors.Is(closeErr, ErrEngineClosed) {
 			t.Errorf("close engine: %v", closeErr)

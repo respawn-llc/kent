@@ -407,7 +407,7 @@ func TestCompactionRequestedDuringToolExecutionSeesCompletedOutput(t *testing.T)
 		t.Fatalf("turn ended before tool execution: %v", err)
 	case <-tool.started:
 	}
-	err := engine.CompactContext(t.Context(), "")
+	err := requestManualCompaction(engine, t.Context(), "")
 	close(tool.release)
 	if turnErr := <-done; turnErr != nil || err != nil {
 		t.Fatalf("turn: %v, compaction: %v", turnErr, err)
@@ -434,7 +434,7 @@ func TestCompactionMissingToolOutputRepairAppendsAndRetries(t *testing.T) {
 		if factoryErr != nil {
 			return factoryErr
 		}
-		_, _, _, compactErr := eng.compactWithContextRepairRetry(ctx, stepID, eng.transcriptRuntimeState().SnapshotItems(), "", dispatchFactory, modelRequestSingleAttempt)
+		_, _, compactErr := eng.compactRemote(ctx, stepID, eng.transcriptRuntimeState().SnapshotItems(), "", dispatchFactory, modelRequestSingleAttempt)
 		return compactErr
 	})
 	if err != nil {
@@ -485,7 +485,7 @@ func TestCompactionCheckpointContractErrorReturnsExactRepairedInput(t *testing.T
 			return factoryErr
 		}
 		var compactErr error
-		_, sentInput, _, compactErr = eng.compactWithContextRepairRetry(ctx, stepID, request.Items, "", dispatchFactory, modelRequestRetriesAllowed)
+		_, sentInput, compactErr = eng.compactRemote(ctx, stepID, request.Items, "", dispatchFactory, modelRequestRetriesAllowed)
 		return compactErr
 	})
 	if !errors.Is(err, checkpointErr) {
@@ -522,7 +522,7 @@ func TestMalformedRemoteCompactionFallbackUsesMissingToolRepairedInput(t *testin
 		ID: "missing", Name: "exec_command", Input: json.RawMessage(`{}`),
 	})
 
-	if err := eng.CompactContext(context.Background(), ""); err != nil {
+	if err := requestManualCompaction(eng, context.Background(), ""); err != nil {
 		t.Fatalf("compact context: %v", err)
 	}
 	waitEngineLifecycleTasks(t, eng)
@@ -634,7 +634,7 @@ func TestCompactionMissingOutputAfterCollapsePanics(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, _, _, compactErr := eng.compactWithContextRepairRetry(ctx, stepID, request.Items, "", dispatchFactory, modelRequestRetriesAllowed)
+		_, _, compactErr := eng.compactRemote(ctx, stepID, request.Items, "", dispatchFactory, modelRequestRetriesAllowed)
 		return compactErr
 	})
 }

@@ -384,7 +384,7 @@ func TestManualCompactionReinjectsWorktreeReminderExactlyOnce(t *testing.T) {
 	if _, err := eng.SubmitUserMessage(context.Background(), "start"); err != nil {
 		t.Fatalf("submit before compaction: %v", err)
 	}
-	if err := eng.CompactContext(context.Background(), ""); err != nil {
+	if err := requestManualCompaction(eng, context.Background(), ""); err != nil {
 		t.Fatalf("compact: %v", err)
 	}
 	select {
@@ -464,7 +464,7 @@ func TestWorktreeSwitchAfterManualCompactionUsesSwitchTemplate(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertLatestWorktreeContext(t, requestMessages(client.calls[0]), initial)
-	if err := engine.CompactContext(t.Context(), ""); err != nil {
+	if err := requestManualCompaction(engine, t.Context(), ""); err != nil {
 		t.Fatal(err)
 	}
 	waitEngineLifecycleTasks(t, engine)
@@ -525,7 +525,7 @@ func TestResumePreparesCompactedWorktreeContextOnce(t *testing.T) {
 			if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: new("seed")})); err != nil {
 				t.Fatal(err)
 			}
-			if err := engine.CompactContext(t.Context(), ""); err != nil {
+			if err := requestManualCompaction(engine, t.Context(), ""); err != nil {
 				t.Fatal(err)
 			}
 			waitEngineLifecycleTasks(t, engine)
@@ -916,7 +916,7 @@ func TestCompactionInMainWorkspaceDoesNotRepeatWorktreeExit(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertLatestWorktreeContext(t, requestMessages(client.calls[1]), *store.Meta().WorktreeReminder)
-	if err := eng.CompactContext(t.Context(), ""); err != nil {
+	if err := requestManualCompaction(eng, t.Context(), ""); err != nil {
 		t.Fatal(err)
 	}
 	waitEngineLifecycleTasks(t, eng)

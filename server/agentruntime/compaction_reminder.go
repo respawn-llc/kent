@@ -1,51 +1,20 @@
 package runtime
 
 import (
-	"context"
-
 	"core/prompts"
 	"core/server/llm"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 )
 
-type compactionReminderCoordinator struct {
-	engine *Engine
-}
-
-func newCompactionReminderCoordinator(engine *Engine) compactionReminderCoordinator {
-	return compactionReminderCoordinator{engine: engine}
-}
-
-func (c compactionReminderCoordinator) maybeAppend(ctx context.Context, stepID string) error {
-	e := c.engine
-	planningSnapshot := e.compactionPlanningSnapshot()
-	planner := e.compactionPlannerState()
-	if !planner.autoCompactionAvailable(planningSnapshot) {
+func (e *Engine) maybeAppendCompactionReminder(stepID string) error {
+	if e.compaction.SoonReminderIssued() {
 		return nil
 	}
-	limit := planner.soonReminderLimit(planningSnapshot)
-	if limit <= 0 {
+	estimatedToolCalls, eligible := e.compactionBudget().reminderRunway()
+	if !eligible {
 		return nil
 	}
-	if !e.usageAtOrAboveLimit(ctx, limit) {
-		return nil
-	}
-	// Gate on forced compaction before estimating runway. Usage at or above the forced limit is
-	// handled by compaction, not a reminder, and estimatedToolCallsUntilForcedHandoff treats that
-	// state as an unreachable-invariant panic, so it must only be reached once usage is confirmed
-	// to sit in the soon-reminder band (below the forced limit).
-	if e.shouldAutoCompactWithContext(ctx) {
-		return nil
-	}
-	if e.compactionRuntimeState().SoonReminderIssued() {
-		return nil
-	}
-	// Re-snapshot after the forced-compaction gate so the estimate reads the
-	// current usage the gate just resolved. The entry snapshot may be stale after
-	// runtime mutations, so using it here could trip the unreachable-state panic
-	// spuriously.
-	estimatedToolCalls := planner.estimatedToolCallsUntilForcedHandoff(e.compactionPlanningSnapshot())
 	content := prompts.RenderCompactionSoonReminderPrompt(e.triggerHandoffConfigured(), estimatedToolCalls)
 	if content == "" {
 		return nil
@@ -60,12 +29,8 @@ func (c compactionReminderCoordinator) maybeAppend(ctx context.Context, stepID s
 	return e.persistCompactionSoonReminderIssued(true)
 }
 
-func (e *Engine) estimatedToolCallsUntilForcedHandoff() int {
-	return e.compactionPlannerState().estimatedToolCallsUntilForcedHandoff(e.compactionPlanningSnapshot())
-}
-
 func (e *Engine) persistCompactionSoonReminderIssued(issued bool) error {
-	e.compactionRuntimeState().SetSoonReminderIssued(issued)
+	e.compaction.SetSoonReminderIssued(issued)
 	return e.store.SetCompactionSoonReminderIssued(issued)
 }
 

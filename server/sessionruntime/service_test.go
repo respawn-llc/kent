@@ -31,6 +31,7 @@ import (
 	"core/shared/config"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/runtimeids"
+	"core/shared/runtimeinput"
 	"core/shared/serverapi"
 	"core/shared/sessioncontract"
 	"core/shared/textutil"
@@ -94,7 +95,7 @@ func TestSyncExecutionTargetAfterCompactionDeliversSwitch(t *testing.T) {
 					if _, err := engine.SubmitUserMessage(ctx, "start"); err != nil {
 						return err
 					}
-					if err := engine.CompactContext(ctx, ""); err != nil {
+					if err := engine.CompactContextAdmissionWithAcceptance(ctx, runtimeinput.ManualCompactionAdmission{}, nil); err != nil {
 						return err
 					}
 					deadline := time.Now().Add(5 * time.Second)
@@ -219,7 +220,7 @@ func TestLaunchRetainsFirstExplicitToolListAcrossReopening(t *testing.T) {
 			if _, err := engine.SubmitUserMessage(ctx, "first"); err != nil {
 				return err
 			}
-			if err := engine.CompactContext(ctx, ""); err != nil {
+			if err := engine.CompactContextAdmissionWithAcceptance(ctx, runtimeinput.ManualCompactionAdmission{}, nil); err != nil {
 				return err
 			}
 			deadline := time.Now().Add(5 * time.Second)
@@ -430,7 +431,7 @@ func TestOlderSessionAdoptsToolListAtCompactionBoundary(t *testing.T) {
 		t.Fatal("an adopted list must not change requests before compaction")
 	}
 	if err := fixture.authority.WithCurrentRuntime(t.Context(), id, func(ctx context.Context, engine *runtimepkg.Engine) error {
-		if err := engine.CompactContext(ctx, ""); err != nil {
+		if err := engine.CompactContextAdmissionWithAcceptance(ctx, runtimeinput.ManualCompactionAdmission{}, nil); err != nil {
 			return err
 		}
 		deadline := time.Now().Add(5 * time.Second)

@@ -560,7 +560,7 @@ func (s *defaultStepExecutor) prepareActiveTurnRequest(ctx context.Context, step
 	defer e.messageFlow.ReleasePendingInputClaim(claim)
 	prepared := e.messageFlow.PreparePendingUserInjections(claim)
 	hasConversation, unansweredReminder := e.transcriptRuntimeState().idleResumeEvidence()
-	compactionCount := e.compactionRuntimeState().Count()
+	compactionCount := e.compaction.Count()
 	lastActivity := e.store.ContextFacts().LastAgentActivityAt
 	if err := s.prepareModelTurn(ctx, stepID, prepared.items...); err != nil {
 		return llm.Request{}, false, err
@@ -569,7 +569,7 @@ func (s *defaultStepExecutor) prepareActiveTurnRequest(ctx context.Context, step
 		return llm.Request{}, false, err
 	}
 	now := e.transcriptRuntimeState().now()
-	if hasConversation && !unansweredReminder && e.compactionRuntimeState().Count() == compactionCount &&
+	if hasConversation && !unansweredReminder && e.compaction.Count() == compactionCount &&
 		idleResumeEligible(e.cfg.IdleResumeReminderSeconds, lastActivity, now) {
 		prepared.prependRuntimeMessages([]llm.Message{{
 			Role:        llm.RoleDeveloper,
@@ -764,7 +764,7 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 		}
 	}
 	if !acceptedCalls.hasCalls() {
-		e.compactionRuntimeState().SetManualCompactionEligible(true)
+		e.compaction.SetManualCompactionEligible(true)
 		e.persistManualCompactEligibilityBestEffort(stepID, true)
 	}
 	return preparedCompletedResponse{
@@ -976,7 +976,7 @@ func (e *Engine) currentWorkflowCompletionInstructions(ctx context.Context) (str
 
 func (s *defaultStepExecutor) prepareModelTurn(ctx context.Context, stepID string, preview ...llm.ResponseItem) error {
 	e := s.engine
-	handoffRequestPending := e.handoffRuntimeState().RequestSnapshot() != nil
+	handoffRequestPending := e.compaction.RequestSnapshot() != nil
 	if !handoffRequestPending {
 		if err := e.materializePendingExecutionTargetReminders(stepID); err != nil {
 			return err
@@ -993,20 +993,20 @@ func (s *defaultStepExecutor) prepareModelTurn(ctx context.Context, stepID strin
 		if err := e.materializePendingExecutionTargetReminders(stepID); err != nil {
 			return err
 		}
-		return newCompactionReminderCoordinator(e).maybeAppend(ctx, stepID)
+		return e.maybeAppendCompactionReminder(stepID)
 	}
 	if handoffRequestPending {
 		if err := e.materializePendingExecutionTargetReminders(stepID); err != nil {
 			return err
 		}
 	}
-	if err := e.autoCompactIfNeeded(ctx, stepID, compactionModeAuto, preview...); err != nil {
+	if err := e.autoCompactIfNeeded(ctx, stepID, preview...); err != nil {
 		return err
 	}
 	if err := e.materializePendingExecutionTargetReminders(stepID); err != nil {
 		return err
 	}
-	return newCompactionReminderCoordinator(e).maybeAppend(ctx, stepID)
+	return e.maybeAppendCompactionReminder(stepID)
 }
 
 func committedAssistantMessageFinalizesStreaming(msg llm.Message, visible []ChatEntry) bool {

@@ -33,14 +33,14 @@ func TestReopenedSessionDoesNotResumeUnfinishedHandoff(t *testing.T) {
 		},
 	}}
 	restored := mustNewHandoffTestEngine(t, mustOpenFileTestSession(t, store.Dir()), resumedClient, Config{})
-	if pending := restored.handoffRuntimeState().RequestSnapshot(); pending != nil {
+	if pending := restored.compaction.RequestSnapshot(); pending != nil {
 		t.Fatal("reopened session restored unfinished handoff")
 	}
 
 	if _, err := restored.SubmitUserMessage(context.Background(), "continue"); err != nil {
 		t.Fatalf("submit after restored handoff: %v", err)
 	}
-	if generation := restored.compactionRuntimeState().Count(); generation != 0 {
+	if generation := restored.compaction.Count(); generation != 0 {
 		t.Fatalf("reopened handoff compaction generation = %d, want 0", generation)
 	}
 	if len(resumedClient.calls) != 1 {
@@ -63,7 +63,7 @@ func TestHandoffReplacementStoresFutureMessageAtomically(t *testing.T) {
 		Usage:     llm.Usage{InputTokens: textutil.Value(200), WindowTokens: 2_000, ContextUsage: &llm.ContextUsage{Tokens: 200, MeasurementPoint: llm.ContextMeasurementInput}},
 	}}}
 	restored := mustNewHandoffTestEngine(t, mustOpenFileTestSession(t, store.Dir()), summaryClient, Config{})
-	restored.handoffRuntimeState().QueueRequest("summarize", "continue")
+	restored.compaction.QueueRequest("summarize", "continue")
 	var applied bool
 	err := withActiveTestRun(t, restored, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
 		var applyErr error
@@ -111,7 +111,7 @@ func TestHandoffReplacementStoresFutureMessageAtomically(t *testing.T) {
 		t.Fatalf("close restored handoff engine: %v", err)
 	}
 	reopened := mustNewHandoffTestEngine(t, mustOpenFileTestSession(t, store.Dir()), &fakeClient{}, Config{})
-	if pending := reopened.handoffRuntimeState().RequestSnapshot(); pending != nil {
+	if pending := reopened.compaction.RequestSnapshot(); pending != nil {
 		t.Fatalf("reopened atomic handoff queued a duplicate request: %+v", pending)
 	}
 	if got := countHandoffFutureMessages(buildActiveTurnRequestForTest(t, reopened, nil, true).Items); got != 1 {
@@ -211,10 +211,10 @@ func TestReopenedSessionAfterTriggerHandoffDoesNotRequeueWhenAnyCompactionAlread
 	}
 
 	restored := mustNewHandoffTestEngine(t, mustOpenFileTestSession(t, store.Dir()), &fakeClient{}, Config{})
-	if pending := restored.handoffRuntimeState().RequestSnapshot(); pending != nil {
+	if pending := restored.compaction.RequestSnapshot(); pending != nil {
 		t.Fatalf("reopened session requeued satisfied handoff: %+v", pending)
 	}
-	if generation := restored.compactionRuntimeState().Count(); generation != 1 {
+	if generation := restored.compaction.Count(); generation != 1 {
 		t.Fatalf("reopened compaction generation = %d, want 1", generation)
 	}
 	assertNoTriggerHandoffProtocolItems(
@@ -260,7 +260,7 @@ func TestReopenedSessionAfterFailedTriggerHandoffDoesNotRequeuePendingHandoff(t 
 	}
 
 	restored := mustNewHandoffTestEngine(t, mustOpenFileTestSession(t, store.Dir()), &fakeClient{}, Config{})
-	if pending := restored.handoffRuntimeState().RequestSnapshot(); pending != nil {
+	if pending := restored.compaction.RequestSnapshot(); pending != nil {
 		t.Fatalf("reopened session requeued failed handoff: %+v", pending)
 	}
 	window, readErr := mustMaterializeTestEventLog(t, store).ReadRecentRecords(16)
@@ -297,7 +297,7 @@ func TestManualCompactionClearsQueuedTriggerHandoff(t *testing.T) {
 	if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")})); err != nil {
 		t.Fatalf("persist seed message: %v", err)
 	}
-	engine.compactionRuntimeState().SetSoonReminderIssued(true)
+	engine.compaction.SetSoonReminderIssued(true)
 
 	handoffCall := llm.ToolCall{
 		ID:   "manual-compaction-handoff-call",
@@ -312,7 +312,7 @@ func TestManualCompactionClearsQueuedTriggerHandoff(t *testing.T) {
 	); err != nil {
 		t.Fatalf("queue trigger-handoff: %v", err)
 	}
-	if pending := engine.handoffRuntimeState().RequestSnapshot(); pending == nil {
+	if pending := engine.compaction.RequestSnapshot(); pending == nil {
 		t.Fatal("queued trigger-handoff request is absent before manual compaction")
 	}
 
@@ -321,7 +321,7 @@ func TestManualCompactionClearsQueuedTriggerHandoff(t *testing.T) {
 	if generation := engine.CompactionCount(); generation != 1 {
 		t.Fatalf("manual compaction generation = %d, want 1", generation)
 	}
-	if pending := engine.handoffRuntimeState().RequestSnapshot(); pending != nil {
+	if pending := engine.compaction.RequestSnapshot(); pending != nil {
 		t.Fatalf("manual compaction retained queued trigger-handoff request: %+v", pending)
 	}
 
@@ -351,7 +351,7 @@ func TestReopenedSessionAfterTriggerHandoffUsesAtomicFutureMessageReplacement(t 
 	}}}
 	engine := mustNewHandoffTestEngine(t, store, client, Config{})
 	persistSuccessfulTriggerHandoff(t, engine, "future-message-atomic-handoff-call")
-	engine.handoffRuntimeState().QueueRequest("summarize", "continue")
+	engine.compaction.QueueRequest("summarize", "continue")
 
 	var applied bool
 	err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
@@ -362,7 +362,7 @@ func TestReopenedSessionAfterTriggerHandoffUsesAtomicFutureMessageReplacement(t 
 	if err != nil || !applied {
 		t.Fatalf("atomic handoff outcome = applied:%v error:%v", applied, err)
 	}
-	if pending := engine.handoffRuntimeState().RequestSnapshot(); pending != nil {
+	if pending := engine.compaction.RequestSnapshot(); pending != nil {
 		t.Fatalf("atomic handoff retained pending request: %+v", pending)
 	}
 	if err := engine.Close(); err != nil {
@@ -397,7 +397,7 @@ func TestReopenedSessionAfterTriggerHandoffUsesStableRequestSessionAndOmitsLinge
 		t.Fatalf("persist seed message: %v", err)
 	}
 	persistSuccessfulTriggerHandoff(t, engine, "reopened-handoff-call")
-	engine.handoffRuntimeState().QueueRequest("summarize", "continue")
+	engine.compaction.QueueRequest("summarize", "continue")
 
 	var compacted bool
 	err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
@@ -424,7 +424,7 @@ func TestReopenedSessionAfterTriggerHandoffUsesStableRequestSessionAndOmitsLinge
 	if restored.SessionID() != sessionID {
 		t.Fatalf("reopened handoff session identity = %q, want %q", restored.SessionID(), sessionID)
 	}
-	if pending := restored.handoffRuntimeState().RequestSnapshot(); pending != nil {
+	if pending := restored.compaction.RequestSnapshot(); pending != nil {
 		t.Fatalf("reopened session requeued completed handoff: %+v", pending)
 	}
 	if _, err := restored.SubmitUserMessage(context.Background(), "continue"); err != nil {

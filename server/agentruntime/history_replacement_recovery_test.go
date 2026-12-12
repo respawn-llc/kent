@@ -32,7 +32,7 @@ func TestReplaceHistoryDoesNotMutateRuntimeStateWhenEventAppendFails(t *testing.
 	if _, err := store.SetUsageState(usage); err != nil {
 		t.Fatalf("persist seed usage: %v", err)
 	}
-	engine.compactionRuntimeState().SetSoonReminderIssued(true)
+	engine.compaction.SetSoonReminderIssued(true)
 	blocker := mustBlockTestEventLogAppends(t, store)
 	t.Cleanup(func() {
 		if err := blocker.Restore(); err != nil {
@@ -61,7 +61,7 @@ func TestReplaceHistoryDoesNotMutateRuntimeStateWhenEventAppendFails(t *testing.
 		*items[0].Role != llm.RoleUser {
 		t.Fatalf("uncommitted replacement changed active items: %+v", items)
 	}
-	if !engine.compactionRuntimeState().SoonReminderIssued() {
+	if !engine.compaction.SoonReminderIssued() {
 		t.Fatal("uncommitted replacement cleared compaction reminder")
 	}
 	storedUsage := store.Meta().UsageState
@@ -467,7 +467,7 @@ func TestCompactNowCompletesCommittedHistoryReplacementObserverFailure(t *testin
 			compactionStepID,
 			compactionModeManual,
 			compactionInstructionsInput{},
-			false,
+			modelRequestRetriesAllowed,
 		)
 		return compactErr
 	})
@@ -488,7 +488,7 @@ func TestCompactNowCompletesCommittedHistoryReplacementObserverFailure(t *testin
 	if completed != 1 || failed != 0 {
 		t.Fatalf("compaction terminal events: completed=%d failed=%d events=%+v", completed, failed, fixture.events)
 	}
-	if generation := fixture.engine.compactionRuntimeState().Count(); generation != 1 {
+	if generation := fixture.engine.compaction.Count(); generation != 1 {
 		t.Fatalf("committed compaction generation = %d, want 1", generation)
 	}
 
@@ -531,7 +531,7 @@ func TestCompactNowReconcilesLiveUsageWhenFinalUsageObserverFails(t *testing.T) 
 			compactionStepID,
 			compactionModeManual,
 			compactionInstructionsInput{},
-			false,
+			modelRequestRetriesAllowed,
 		)
 		return compactErr
 	})
@@ -608,7 +608,7 @@ func TestCompactNowClearsContractWhenMetadataObserverFails(t *testing.T) {
 			compactionStepID,
 			compactionModeManual,
 			compactionInstructionsInput{},
-			false,
+			modelRequestRetriesAllowed,
 		)
 		return compactErr
 	})
@@ -632,7 +632,7 @@ func TestCompactNowClearsContractWhenMetadataObserverFails(t *testing.T) {
 	if requestErr != nil {
 		t.Fatalf("inspect request after dispatch preparation: %v", requestErr)
 	}
-	if generation := fixture.engine.compactionRuntimeState().Count(); generation != 1 {
+	if generation := fixture.engine.compaction.Count(); generation != 1 {
 		t.Fatalf("cache-key compaction generation = %d, want 1", generation)
 	}
 	expectedCacheKey := conversationPromptCacheKey(fixture.store.Meta().SessionID)
@@ -669,7 +669,7 @@ func TestRealCompactionClearsPersistedCompactionSoonReminderStateAcrossReopenAnd
 	}
 	engine.setLastUsage(llm.Usage{InputTokens: textutil.Value(890), WindowTokens: 2_000, ContextUsage: &llm.ContextUsage{Tokens: 890, MeasurementPoint: llm.ContextMeasurementInput}})
 	if err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, reminderStepID string) error {
-		return newCompactionReminderCoordinator(engine).maybeAppend(context.Background(), reminderStepID)
+		return engine.maybeAppendCompactionReminder(reminderStepID)
 	}); err != nil {
 		t.Fatalf("append compaction reminder: %v", err)
 	}
@@ -697,10 +697,10 @@ func TestRealCompactionClearsPersistedCompactionSoonReminderStateAcrossReopenAnd
 	}
 
 	scheduleManualCompactionAndWait(t, engine)
-	if engine.compactionRuntimeState().SoonReminderIssued() || store.Meta().CompactionSoonReminderIssued {
+	if engine.compaction.SoonReminderIssued() || store.Meta().CompactionSoonReminderIssued {
 		t.Fatalf(
 			"committed compaction reminder state runtime=%v persisted=%v, want both false",
-			engine.compactionRuntimeState().SoonReminderIssued(),
+			engine.compaction.SoonReminderIssued(),
 			store.Meta().CompactionSoonReminderIssued,
 		)
 	}
@@ -715,10 +715,10 @@ func TestRealCompactionClearsPersistedCompactionSoonReminderStateAcrossReopenAnd
 		AutoCompactTokenLimit: 1_000,
 		CompactionMode:        "local",
 	})
-	if reopened.compactionRuntimeState().SoonReminderIssued() || reopenedStore.Meta().CompactionSoonReminderIssued {
+	if reopened.compaction.SoonReminderIssued() || reopenedStore.Meta().CompactionSoonReminderIssued {
 		t.Fatalf(
 			"reopened compaction reminder state runtime=%v persisted=%v, want both false",
-			reopened.compactionRuntimeState().SoonReminderIssued(),
+			reopened.compaction.SoonReminderIssued(),
 			reopenedStore.Meta().CompactionSoonReminderIssued,
 		)
 	}
@@ -782,7 +782,7 @@ func TestRealCompactionClearsPersistedCompactionSoonReminderStateAcrossReopenAnd
 		AutoCompactTokenLimit: 1_000,
 		CompactionMode:        "local",
 	})
-	if forked.compactionRuntimeState().SoonReminderIssued() {
+	if forked.compaction.SoonReminderIssued() {
 		t.Fatal("forked compacted session restored reminder-issued state")
 	}
 }
@@ -822,7 +822,7 @@ func TestCompactionDispatchTaskAwarenessErrorRetainsPendingSummary(t *testing.T)
 			compactionStepID,
 			compactionModeManual,
 			compactionInstructionsInput{},
-			false,
+			modelRequestRetriesAllowed,
 		)
 		return compactErr
 	})
@@ -956,8 +956,8 @@ func TestWorkflowBudgetResetFailureKeepsCommittedReplacementLive(t *testing.T) {
 	if !receipt.Committed || !errors.Is(err, resetErr) {
 		t.Fatalf("committed replacement reset-failure outcome: receipt=%+v error=%v", receipt, err)
 	}
-	if engine.compactionRuntimeState().Count() != 1 {
-		t.Fatalf("committed replacement generation = %d, want 1", engine.compactionRuntimeState().Count())
+	if engine.compaction.Count() != 1 {
+		t.Fatalf("committed replacement generation = %d, want 1", engine.compaction.Count())
 	}
 
 	items := engine.transcriptRuntimeState().SnapshotItems()

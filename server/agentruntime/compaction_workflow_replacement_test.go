@@ -68,7 +68,7 @@ func TestWorkflowPostCompletionCompactionDefersGenerationContextUntilNextRequest
 		stepID,
 		compactionModeWorkflowPostCompletion,
 		compactionInstructionsInput{},
-		false,
+		modelRequestRetriesAllowed,
 	)
 	restoreStep()
 	if err != nil || !receipt.Committed {
@@ -204,14 +204,14 @@ func TestWorkflowPostCompletionCompactionRestoresBoundaryAndLazyContinuationCons
 			stepID,
 			compactionModeWorkflowPostCompletion,
 			compactionInstructionsInput{},
-			false,
+			modelRequestRetriesAllowed,
 		)
 		return compactErr
 	})
 	if err != nil || !receipt.Committed {
 		t.Fatalf("workflow post-completion compaction: receipt=%+v error=%v", receipt, err)
 	}
-	if !fixture.engine.compactionRuntimeState().WorkflowPostCompletionBoundary() {
+	if !fixture.engine.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatal("committed post-completion replacement did not expose a boundary")
 	}
 
@@ -220,19 +220,11 @@ func TestWorkflowPostCompletionCompactionRestoresBoundaryAndLazyContinuationCons
 	}
 	reopenedStore := mustOpenFileTestSession(t, fixture.store.Dir())
 	reopened := mustNewTestEngine(t, reopenedStore, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	mode, present := reopened.compactionRuntimeState().HistoryReplacementMode()
-	if !present || mode == nil || *mode != session.CompactionModeWorkflowPostCompletion {
-		t.Fatalf(
-			"restored history replacement mode = %v, want %q",
-			mode,
-			compactionModeWorkflowPostCompletion,
-		)
-	}
-	if !reopened.compactionRuntimeState().WorkflowPostCompletionBoundary() {
+	if !reopened.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatal("unconsumed post-completion boundary was not restored from active segment")
 	}
-	if !reopened.compactionRuntimeState().ApplyWorkflowPostCompletionActivity(workflowPostCompletionDurableActivity) ||
-		reopened.compactionRuntimeState().WorkflowPostCompletionBoundary() {
+	if !reopened.compaction.ApplyWorkflowPostCompletionActivity(workflowPostCompletionDurableActivity) ||
+		reopened.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatal("restored boundary did not have one successful consumption")
 	}
 
@@ -247,13 +239,10 @@ func TestWorkflowPostCompletionCompactionRestoresBoundaryAndLazyContinuationCons
 	if err != nil || !receipt.Committed {
 		t.Fatalf("ordinary replacement after restored boundary: receipt=%+v error=%v", receipt, err)
 	}
-	if reopened.compactionRuntimeState().WorkflowPostCompletionBoundary() {
+	if reopened.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatal("ordinary replacement restored a stale post-completion boundary")
 	}
-	mode, present = reopened.compactionRuntimeState().HistoryReplacementMode()
-	if !present || mode == nil || *mode != session.CompactionModeManual {
-		t.Fatalf("latest replacement mode = %v, want %q", mode, compactionModeManual)
-	}
+
 }
 
 func TestWorkflowPostCompletionCompactionKeepsCommittedReceiptAfterFinalizationDiagnostic(t *testing.T) {
@@ -276,7 +265,7 @@ func TestWorkflowPostCompletionCompactionKeepsCommittedReceiptAfterFinalizationD
 			compactErr,
 		)
 	}
-	if !fixture.engine.compactionRuntimeState().WorkflowPostCompletionBoundary() {
+	if !fixture.engine.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatal("committed replacement lost its post-completion boundary after diagnostic")
 	}
 	if fixture.store.Meta().OriginalThinkingEffort != nil {
@@ -310,7 +299,7 @@ func TestWorkflowPostCompletionCompactionPreCommitFailureDoesNotCreateBoundary(t
 	if receipt.Committed || compactErr == nil {
 		t.Fatalf("pre-commit workflow post-completion result = receipt:%+v diagnostic:%v", receipt, compactErr)
 	}
-	if fixture.engine.compactionRuntimeState().WorkflowPostCompletionBoundary() {
+	if fixture.engine.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatal("failed workflow replacement created a post-completion boundary")
 	}
 	if effort := fixture.store.Meta().OriginalThinkingEffort; effort == nil || *effort != "medium" {
@@ -325,7 +314,7 @@ func TestWorkflowAssignmentApplicationPreservesPostCompletionBoundary(t *testing
 	t.Parallel()
 	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	mode := session.CompactionModeWorkflowPostCompletion
-	if err := engine.compactionRuntimeState().SetHistoryReplacementMode(&mode); err != nil {
+	if err := engine.compaction.SetHistoryReplacementMode(mode); err != nil {
 		t.Fatalf("set post-completion replacement mode: %v", err)
 	}
 	message, err := buildWorkflowAssignmentMessage(workflowAssignmentForCompactionTest())
@@ -336,7 +325,7 @@ func TestWorkflowAssignmentApplicationPreservesPostCompletionBoundary(t *testing
 	if err != nil || !receipt.Committed {
 		t.Fatalf("workflow assignment application: %+v error=%v", receipt, err)
 	}
-	if !engine.compactionRuntimeState().WorkflowPostCompletionBoundary() {
+	if !engine.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatal("workflow assignment steering consumed the post-completion boundary")
 	}
 }
@@ -393,7 +382,7 @@ func TestWorkflowResumeRestoresAssignmentAfterActualWorkflowCompaction(t *testin
 		stepID,
 		compactionModeWorkflowPostCompletion,
 		compactionInstructionsInput{},
-		false,
+		modelRequestRetriesAllowed,
 	)
 	restoreStep()
 	if err != nil || !receipt.Committed {
@@ -460,7 +449,7 @@ func TestWorkflowPostCompletionBoundarySurvivesFailedWorkflowRequest(t *testing.
 	if _, err := engine.SubmitWorkflowTurn(context.Background()); !errors.Is(err, requestErr) {
 		t.Fatalf("failed workflow request error = %v, want %v", err, requestErr)
 	}
-	if !engine.compactionRuntimeState().WorkflowPostCompletionBoundary() {
+	if !engine.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatal("failed workflow request consumed the post-completion boundary")
 	}
 }
@@ -606,13 +595,13 @@ func TestWorkflowContinuationPreservesBoundaryAcrossFailedCACAttempt(t *testing.
 	if _, err := engine.SubmitWorkflowContinuationTurn(context.Background()); !errors.Is(err, requestErr) {
 		t.Fatalf("first CAC attempt error = %v, want %v", err, requestErr)
 	}
-	if !engine.compactionRuntimeState().WorkflowPostCompletionBoundary() {
+	if !engine.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatal("failed CAC attempt consumed the committed boundary")
 	}
 	if _, err := engine.SubmitWorkflowContinuationTurn(context.Background()); err != nil {
 		t.Fatalf("retry CAC attempt: %v", err)
 	}
-	if engine.compactionRuntimeState().WorkflowPostCompletionBoundary() {
+	if engine.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatal("successful CAC retry did not consume the committed boundary")
 	}
 	if len(client.calls) != 2 {
@@ -622,9 +611,9 @@ func TestWorkflowContinuationPreservesBoundaryAcrossFailedCACAttempt(t *testing.
 
 func TestWorkflowPostCompletionRestoreIgnoresCacheRequestObservation(t *testing.T) {
 	t.Parallel()
-	state := newCompactionRuntimeState()
+	state := &compactionRuntimeState{}
 	mode := session.CompactionModeWorkflowPostCompletion
-	if err := state.SetHistoryReplacementMode(&mode); err != nil {
+	if err := state.SetHistoryReplacementMode(mode); err != nil {
 		t.Fatalf("set post-completion replacement mode: %v", err)
 	}
 
@@ -644,7 +633,7 @@ func TestWorkflowPostCompletionBoundarySurvivesLocalDiagnosticUntilGoalNotice(t 
 	t.Parallel()
 	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	mode := session.CompactionModeWorkflowPostCompletion
-	if err := engine.compactionRuntimeState().SetHistoryReplacementMode(&mode); err != nil {
+	if err := engine.compaction.SetHistoryReplacementMode(mode); err != nil {
 		t.Fatalf("set post-completion replacement mode: %v", err)
 	}
 
@@ -654,7 +643,7 @@ func TestWorkflowPostCompletionBoundarySurvivesLocalDiagnosticUntilGoalNotice(t 
 	})); err != nil {
 		t.Fatalf("persist local diagnostic: %v", err)
 	}
-	if !engine.compactionRuntimeState().WorkflowPostCompletionBoundary() {
+	if !engine.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatal("local diagnostic steering consumed the post-completion boundary")
 	}
 	message, err := goalNoticeMessage(GoalNoticeClear, nil)
@@ -662,21 +651,19 @@ func TestWorkflowPostCompletionBoundarySurvivesLocalDiagnosticUntilGoalNotice(t 
 		t.Fatal(err)
 	}
 	receipt, err := engine.steerRuntimeWithCommitReceipt(steerGoalNoticeAndStatusIntent(message, GoalStatusUpdate{Cleared: true}))
-	if err != nil || !receipt.Committed || engine.compactionRuntimeState().WorkflowPostCompletionBoundary() {
+	if err != nil || !receipt.Committed || engine.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatalf("goal notice should consume the boundary: receipt=%+v err=%v", receipt, err)
 	}
 }
 
 func TestHistoryReplacementModeRejectsEmptyPresentValue(t *testing.T) {
 	t.Parallel()
-	state := newCompactionRuntimeState()
+	state := &compactionRuntimeState{}
 	empty := session.CompactionMode("")
-	if err := state.SetHistoryReplacementMode(&empty); err == nil {
+	if err := state.SetHistoryReplacementMode(empty); err == nil {
 		t.Fatal("empty present history replacement mode was accepted")
 	}
-	if err := state.SetHistoryReplacementMode(nil); err != nil {
-		t.Fatalf("clear absent history replacement mode: %v", err)
-	}
+
 }
 
 func TestWorkflowPostCompletionActivityPolicyPreservesMetaAndConsumesActivity(t *testing.T) {
@@ -697,9 +684,9 @@ func TestWorkflowPostCompletionActivityPolicyPreservesMetaAndConsumesActivity(t 
 	}
 	for _, messageType := range preservedMessageTypes {
 		t.Run(string(messageType), func(t *testing.T) {
-			state := newCompactionRuntimeState()
+			state := &compactionRuntimeState{}
 			mode := session.CompactionModeWorkflowPostCompletion
-			if err := state.SetHistoryReplacementMode(&mode); err != nil {
+			if err := state.SetHistoryReplacementMode(mode); err != nil {
 				t.Fatalf("set replacement mode: %v", err)
 			}
 			message := llm.Message{
@@ -717,9 +704,9 @@ func TestWorkflowPostCompletionActivityPolicyPreservesMetaAndConsumesActivity(t 
 		})
 	}
 
-	state := newCompactionRuntimeState()
+	state := &compactionRuntimeState{}
 	mode := session.CompactionModeWorkflowPostCompletion
-	if err := state.SetHistoryReplacementMode(&mode); err != nil {
+	if err := state.SetHistoryReplacementMode(mode); err != nil {
 		t.Fatalf("set replacement mode: %v", err)
 	}
 	if activity := workflowPostCompletionMessageActivity(llm.Message{Role: llm.RoleUser}); activity != workflowPostCompletionDurableActivity {
@@ -771,7 +758,7 @@ func TestWorkflowPostCompletionCompactionUsesLocalGenerateClient(t *testing.T) {
 	if len(client.calls) != 1 {
 		t.Fatalf("local Generate calls = %d, want one", len(client.calls))
 	}
-	if !engine.compactionRuntimeState().WorkflowPostCompletionBoundary() {
+	if !engine.compaction.WorkflowPostCompletionBoundary() {
 		t.Fatal("local workflow compaction did not commit its post-completion boundary")
 	}
 	if err := engine.ensureMetaContextForRequest(context.Background(), runtimeTestStepID("target")); err != nil {
@@ -790,7 +777,7 @@ func commitWorkflowPostCompletionTestSummary(t *testing.T, engine *Engine) {
 				Content: textutil.Value("completed assignment"),
 			}}),
 		}
-		_, err := newCompactionPersistence(engine).replaceHistory(runtimeTestStepID("post-completion"), string(session.CompactionEngineLocal), compactionModeWorkflowPostCompletion, output)
+		_, err := engine.replaceCompactedHistory(runtimeTestStepID("post-completion"), string(session.CompactionEngineLocal), compactionModeWorkflowPostCompletion, output)
 		return err
 	})
 	if err != nil {
@@ -868,7 +855,7 @@ func TestRemoteCompactionRefreshesWorkflowTaskAwareness(t *testing.T) {
 	}
 
 	compactionStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
-	if _, _, err := engine.compactNow(context.Background(), compactionStepID, compactionModeManual, compactionInstructionsInput{}, false); err != nil {
+	if _, _, err := engine.compactNow(context.Background(), compactionStepID, compactionModeManual, compactionInstructionsInput{}, modelRequestRetriesAllowed); err != nil {
 		t.Fatalf("compact workflow context: %v", err)
 	}
 	restoreStep()
@@ -917,7 +904,7 @@ func TestWorkflowRequestAfterCompactionUsesOneCurrentAssignmentPrompt(t *testing
 			name:                "same assignment reminder",
 			existingCurrentNode: true,
 			compact: func(ctx context.Context, engine *Engine) error {
-				return engine.CompactContext(ctx, "")
+				return requestManualCompaction(engine, ctx, "")
 			},
 		},
 		{
@@ -1088,7 +1075,7 @@ func TestWorkflowResumeDoesNotTreatDormantManualSummaryAsInProgressAssignment(t 
 	)...); err != nil {
 		t.Fatal(err)
 	}
-	if err := source.CompactContext(t.Context(), ""); err != nil {
+	if err := requestManualCompaction(source, t.Context(), ""); err != nil {
 		t.Fatal(err)
 	}
 	waitEngineLifecycleTasks(t, source)
@@ -1161,7 +1148,7 @@ func TestWorkflowHandoffRequestDeliversOneAssignmentAndWorktreeContext(t *testin
 	if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: new("seed")})); err != nil {
 		t.Fatal(err)
 	}
-	engine.handoffRuntimeState().QueueRequest("preserve the active workflow", "continue")
+	engine.compaction.QueueRequest("preserve the active workflow", "continue")
 	if _, err := engine.SubmitWorkflowTurn(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -1221,7 +1208,7 @@ func TestWorkflowCompactionResetsProtocolViolationBudget(t *testing.T) {
 		stepID,
 		compactionModeManual,
 		compactionInstructionsInput{},
-		false,
+		modelRequestRetriesAllowed,
 	)
 	restoreStep()
 	if err != nil || !receipt.Committed {

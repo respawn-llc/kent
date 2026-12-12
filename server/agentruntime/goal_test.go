@@ -1184,8 +1184,8 @@ func testManualCompactionSubmittedDuringGoalTurnRunsBeforeNextGoalTurn(t *testin
 	client.waitStarted(t, 1)
 
 	compactDone := make(chan error, 2)
-	go func() { compactDone <- engine.CompactContext(context.Background(), "preserve active goal") }()
-	go func() { compactDone <- engine.CompactContext(context.Background(), "duplicate request") }()
+	go func() { compactDone <- requestManualCompaction(engine, context.Background(), "preserve active goal") }()
+	go func() { compactDone <- requestManualCompaction(engine, context.Background(), "duplicate request") }()
 	synctest.Wait()
 	client.releaseCall(1)
 

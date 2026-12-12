@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"context"
 	"strings"
 	"testing"
 
@@ -67,6 +66,27 @@ func TestMissingContextMeasurementUsesEstimateInsteadOfBilling(t *testing.T) {
 	}
 }
 
+func TestEagerCompactionUsesOnlyConsumedContext(t *testing.T) {
+	for _, test := range []struct {
+		lead    *int
+		trigger int
+	}{
+		{nil, 239_360},
+		{textutil.Value(35_000), 237_000},
+	} {
+		engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, newTestToolRegistry(t), Config{
+			Model: "gpt-6-sol", ContextWindowTokens: 272_000, AutoCompactTokenLimit: 250_000,
+			MaxTokens: 8_000, PreSubmitCompactionLeadTokens: test.lead, CompactionMode: "local",
+		})
+		for _, used := range []int{test.trigger - 1, test.trigger} {
+			engine.setLastUsage(llm.Usage{ContextUsage: &llm.ContextUsage{Tokens: used, MeasurementPoint: llm.ContextMeasurementCompletedResponse}})
+			if got := engine.eagerCompactionEligible(); got != (used >= test.trigger) {
+				t.Fatalf("consumed=%d trigger=%d: eligible=%t", used, test.trigger, got)
+			}
+		}
+	}
+}
+
 func TestShouldAutoCompactAccountsForMessagesAppendedAfterLastUsage(t *testing.T) {
 	t.Parallel()
 	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, newTestToolRegistry(t), Config{
@@ -81,7 +101,7 @@ func TestShouldAutoCompactAccountsForMessagesAppendedAfterLastUsage(t *testing.T
 	if usage := engine.ContextUsage(); usage.UsedTokens < 300 {
 		t.Fatalf("active-tail usage = %+v, want at least compaction threshold", usage)
 	}
-	if !engine.shouldAutoCompactWithContext(context.Background()) {
+	if !engine.compactionBudget().forced() {
 		t.Fatal("active-tail growth after the usage checkpoint did not trigger auto compaction")
 	}
 }
@@ -130,7 +150,7 @@ func TestShouldAutoCompactUsesModelVisibleEncryptedReasoningEstimate(t *testing.
 			if usage := engine.ContextUsage(); usage.UsedTokens != test.tokens {
 				t.Fatalf("context usage = %+v, want %d", usage, test.tokens)
 			}
-			if engine.shouldAutoCompactWithContext(context.Background()) != test.compact {
+			if engine.compactionBudget().forced() != test.compact {
 				t.Fatalf("compaction eligibility did not use selected provider estimate")
 			}
 		})
@@ -178,7 +198,7 @@ func TestShouldAutoCompactUsesConfiguredThreshold(t *testing.T) {
 	if usage := engine.ContextUsage(); usage.WindowTokens != 400_000 {
 		t.Fatalf("configured context window = %d, want 400000", usage.WindowTokens)
 	}
-	if engine.shouldAutoCompactWithContext(context.Background()) {
+	if engine.compactionBudget().forced() {
 		t.Fatal("configured threshold unexpectedly triggered auto compaction")
 	}
 }
@@ -192,7 +212,7 @@ func TestShouldAutoCompactAccountsForReservedOutputBudget(t *testing.T) {
 		MaxTokens:             100,
 	})
 	engine.setLastUsage(llm.Usage{InputTokens: textutil.Value(850), WindowTokens: 2_000, ContextUsage: &llm.ContextUsage{Tokens: 850, MeasurementPoint: llm.ContextMeasurementInput}})
-	if !engine.shouldAutoCompactWithContext(context.Background()) {
+	if !engine.compactionBudget().forced() {
 		t.Fatal("reserved output budget did not trigger auto compaction")
 	}
 }
@@ -207,7 +227,7 @@ func TestShouldAutoCompactStaysFalseFarBelowThreshold(t *testing.T) {
 	if err := engine.steer(runtimeTestStepID("input"), steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")})); err != nil {
 		t.Fatalf("persist input: %v", err)
 	}
-	if engine.shouldAutoCompactWithContext(context.Background()) {
+	if engine.compactionBudget().forced() {
 		t.Fatal("small estimated context unexpectedly triggered auto compaction")
 	}
 }

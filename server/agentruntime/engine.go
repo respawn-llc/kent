@@ -186,15 +186,13 @@ type Engine struct {
 
 	usageState           *usageTrackingState
 	goalLoop             *goalLoopState
-	compactionState      *compactionRuntimeState
-	handoffState         *handoffRuntimeState
+	compaction           compactionRuntimeState
 	phaseState           *phaseProtocolState
 	reviewerState        *reviewerRuntimeState
 	transcriptState      *transcriptRuntimeState
 	lockedState          *lockedContractState
 	modelRequestsState   *modelRequestRuntimeState
 	currentNodeExecution *currentNodeExecutionState
-	compactionPlanner    *compactionPlanner
 	contextPolicy        chatcontext.Policy
 
 	stepLifecycle  *defaultExclusiveStepLifecycle
@@ -309,15 +307,12 @@ func New(
 		diagnostics:                 newDiagnosticDedupeStore(),
 		usageState:                  newUsageTrackingState(),
 		goalLoop:                    newGoalLoopState(),
-		compactionState:             newCompactionRuntimeState(),
-		handoffState:                newHandoffRuntimeState(),
 		phaseState:                  newPhaseProtocolState(),
 		reviewerState:               reviewerState,
 		transcriptState:             newTranscriptRuntimeState(transcriptWorkingDir(cfg.TranscriptWorkingDir, store.Meta().WorkspaceRoot)),
 		lockedState:                 newLockedContractState(),
 		modelRequestsState:          newModelRequestRuntimeState(),
 		currentNodeExecution:        newCurrentNodeExecutionState(),
-		compactionPlanner:           newCompactionPlanner(),
 	}
 	if cfg.SessionNaming != nil {
 		if cfg.SessionNaming.MaxInputRunes < 3 || cfg.SessionNaming.Submit == nil {
