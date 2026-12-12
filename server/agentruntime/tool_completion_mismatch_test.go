@@ -51,7 +51,7 @@ func TestToolCompletionDeletionMismatchPanicsBeforePersistenceInDebug(t *testing
 				t.Fatalf("debug mismatch persisted a completion or fallback entry: %+v", record)
 			}
 		}
-		if _, ok := engine.transcriptRuntimeState().liveToolLedger().Lookup(result.CallID); !ok {
+		if _, ok := engine.transcriptRuntimeState().liveTools.Lookup(result.CallID); !ok {
 			t.Fatal("debug mismatch removed the live tool before persistence")
 		}
 	}()
@@ -120,7 +120,7 @@ func TestToolCompletionDeletionMismatchDoesNotApplyUncommittedFallback(t *testin
 			t.Fatalf("uncommitted fallback persisted recovery data: %+v", record)
 		}
 	}
-	if _, ok := engine.transcriptRuntimeState().liveToolLedger().Lookup(result.CallID); !ok {
+	if _, ok := engine.transcriptRuntimeState().liveTools.Lookup(result.CallID); !ok {
 		t.Fatal("uncommitted fallback removed the live tool")
 	}
 	if len(emitted) != 0 {
@@ -149,7 +149,7 @@ func TestToolCompletionDeletionMismatchAppliesCommittedFallbackAfterObserverErro
 		t.Fatalf("committed fallback error = %v, want committed result group observer failure", err)
 	}
 	assertDeletionMismatchFallback(t, engine, store, result)
-	if _, ok := engine.transcriptRuntimeState().liveToolLedger().Lookup(result.CallID); ok {
+	if _, ok := engine.transcriptRuntimeState().liveTools.Lookup(result.CallID); ok {
 		t.Fatal("committed fallback retained the live tool")
 	}
 	if len(emitted) != 2 ||

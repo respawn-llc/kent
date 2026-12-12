@@ -567,7 +567,7 @@ func (s *defaultStepExecutor) prepareActiveTurnRequest(ctx context.Context, step
 	if err != nil {
 		return llm.Request{}, false, err
 	}
-	hasConversation, unansweredReminder := e.transcriptRuntimeState().chat.idleResumeEvidence()
+	hasConversation, unansweredReminder := e.transcriptRuntimeState().idleResumeEvidence()
 	compactionCount := e.compactionRuntimeState().Count()
 	lastActivity := e.store.ContextFacts().LastAgentActivityAt
 	if err := s.prepareModelTurn(ctx, stepID, prepared.items...); err != nil {

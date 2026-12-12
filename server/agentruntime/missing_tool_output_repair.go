@@ -110,14 +110,10 @@ func (e *Engine) repairMissingToolOutputsByAppendingRaw(
 		}
 		repairStepID = textutil.Value(normalized)
 	}
-	chat := e.transcriptRuntimeState().chatProjection()
-	if chat == nil {
-		return 0, nil
-	}
 	// Live repair runs only on a generation or compaction request. The Agent
 	// Step joins all tool workers before either request can start, so a call
 	// left without output here can no longer produce one.
-	dangling := chat.danglingToolCalls()
+	dangling := e.transcriptRuntimeState().danglingToolCalls()
 	if len(dangling) == 0 {
 		return 0, nil
 	}
@@ -194,7 +190,7 @@ func (e *Engine) repairMissingToolOutputsByAppendingRaw(
 			e.publishCommittedFinalizedToolCompletion(
 				dangling[index].stepID,
 				feedbackStepID,
-				completion.completion,
+				completion,
 				&applied.completionProvenance,
 				applied.feedbackProvenance,
 			),

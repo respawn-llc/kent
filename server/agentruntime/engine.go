@@ -328,7 +328,7 @@ func New(
 		eng.sessionNaming = &pendingSessionNaming{config: *cfg.SessionNaming}
 		eng.cfg.SessionNaming = nil
 	}
-	eng.transcriptState.chatProjection().bindTokenEstimator(connection.estimator)
+	eng.transcriptState.bindTokenEstimator(connection.estimator)
 	providerCapabilities := connection.requestCapabilities
 	if eng.cfg.ModelCapabilities == nil {
 		capabilities := llm.LockedModelCapabilitiesForModel(cfg.Model, providerCapabilities)
@@ -399,11 +399,7 @@ func New(
 
 func (e *Engine) pendingRecoveryDanglingToolCallIDs() map[runtimeids.ToolCallID]struct{} {
 	out := map[runtimeids.ToolCallID]struct{}{}
-	chat := e.transcriptRuntimeState().chatProjection()
-	if chat == nil {
-		return out
-	}
-	for _, call := range chat.danglingToolCalls() {
+	for _, call := range e.transcriptRuntimeState().danglingToolCalls() {
 		callID := call.callID
 		if callID != "" {
 			out[callID] = struct{}{}

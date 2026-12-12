@@ -8,6 +8,7 @@ import (
 
 	"core/server/llm"
 	"core/server/sessionstore"
+	"core/server/tools"
 	"core/shared/config"
 	"core/shared/textutil"
 	"core/shared/toolspec"
@@ -34,13 +35,13 @@ func streamScanTestEventAtSequence(t *testing.T, sequence int64, kind string, pa
 		}
 		record = adapted
 	case "tool_completed":
-		completion, ok := payload.(storedToolCompletion)
+		completion, ok := payload.(tools.Result)
 		if !ok {
 			t.Fatalf("tool completion payload has type %T", payload)
 		}
 		record = session.ToolCompletionRecord{
 			CallID:        string(completion.CallID),
-			Name:          completion.Name,
+			Name:          string(completion.Name),
 			OutputKind:    session.ToolOutputKindFunction,
 			IsError:       completion.IsError,
 			Output:        completion.Output,
@@ -118,7 +119,7 @@ func streamScanRepresentativeEvents(t *testing.T) []session.EventRecord {
 				{ID: "call-1", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"command":"ls"}`)},
 			},
 		}),
-		streamScanTestEvent(t, "tool_completed", storedToolCompletion{CallID: "call-1", Name: string(toolspec.ToolExecCommand), Output: json.RawMessage(`{"output":"files"}`)}),
+		streamScanTestEvent(t, "tool_completed", tools.Result{CallID: "call-1", Name: toolspec.ToolExecCommand, Output: json.RawMessage(`{"output":"files"}`)}),
 		streamScanTestEvent(t, "message", llm.Message{Role: llm.RoleTool, ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call-1")), Name: textutil.Value(string(toolspec.ToolExecCommand)), Content: textutil.Value(`{"output":"files"}`)}),
 		streamScanTestEvent(t, "message", llm.Message{Role: llm.RoleAssistant, Phase: textutil.Value(llm.MessagePhaseFinal), Content: textutil.Value("done two")}),
 		streamScanTestEvent(t, "local_entry", storedLocalEntry{Visibility: transcript.EntryVisibilityAuto, Role: "system", Text: "a local note"}),
@@ -139,8 +140,8 @@ func streamScanRepresentativeEvents(t *testing.T) []session.EventRecord {
 				{ID: "call-3", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"command":"b"}`)},
 			},
 		}),
-		streamScanTestEvent(t, "tool_completed", storedToolCompletion{CallID: "call-2", Name: string(toolspec.ToolExecCommand), Output: json.RawMessage(`{"output":"a-out"}`)}),
-		streamScanTestEvent(t, "tool_completed", storedToolCompletion{CallID: "call-3", Name: string(toolspec.ToolExecCommand), Output: json.RawMessage(`{"output":"b-out"}`)}),
+		streamScanTestEvent(t, "tool_completed", tools.Result{CallID: "call-2", Name: toolspec.ToolExecCommand, Output: json.RawMessage(`{"output":"a-out"}`)}),
+		streamScanTestEvent(t, "tool_completed", tools.Result{CallID: "call-3", Name: toolspec.ToolExecCommand, Output: json.RawMessage(`{"output":"b-out"}`)}),
 		streamScanTestEvent(t, "message", llm.Message{Role: llm.RoleTool, ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call-2")), Name: textutil.Value(string(toolspec.ToolExecCommand)), Content: textutil.Value(`{"output":"a-out"}`)}),
 		streamScanTestEvent(t, "message", llm.Message{Role: llm.RoleTool, ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call-3")), Name: textutil.Value(string(toolspec.ToolExecCommand)), Content: textutil.Value(`{"output":"b-out"}`)}),
 		streamScanTestEvent(t, "message", llm.Message{Role: llm.RoleAssistant, Phase: textutil.Value(llm.MessagePhaseFinal), Content: textutil.Value("final answer")}),
@@ -262,9 +263,9 @@ func TestStreamingTranscriptScanKeepsToolAttachedLocalEntryAfterMaterializedOutp
 				},
 			},
 		}),
-		streamScanTestEvent(t, "tool_completed", storedToolCompletion{
+		streamScanTestEvent(t, "tool_completed", tools.Result{
 			CallID:       runtimeids.ToolCallID(fallbackCallID),
-			Name:         string(toolspec.ToolPatch),
+			Name:         toolspec.ToolPatch,
 			Output:       json.RawMessage(`{"ok":true}`),
 			Presentation: &fallbackPresentation,
 		}),
@@ -273,9 +274,9 @@ func TestStreamingTranscriptScanKeepsToolAttachedLocalEntryAfterMaterializedOutp
 			Text:            "presentation fallback",
 			AfterToolCallID: (*runtimeids.ToolCallID)(&fallbackCallID),
 		}),
-		streamScanTestEvent(t, "tool_completed", storedToolCompletion{
+		streamScanTestEvent(t, "tool_completed", tools.Result{
 			CallID:       runtimeids.ToolCallID(ordinaryCallID),
-			Name:         string(toolspec.ToolExecCommand),
+			Name:         toolspec.ToolExecCommand,
 			Output:       json.RawMessage(`{"output":"done"}`),
 			Presentation: &ordinaryPresentation,
 		}),
@@ -350,8 +351,8 @@ func TestStreamingTranscriptScanIsolatesInputAndSnapshots(t *testing.T) {
 				{ID: "call-1", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"cmd":"pwd"}`)},
 			},
 		}),
-		streamScanTestEventAtSequence(t, 3, "tool_completed", storedToolCompletion{
-			CallID: "call-1", Name: string(toolspec.ToolExecCommand),
+		streamScanTestEventAtSequence(t, 3, "tool_completed", tools.Result{
+			CallID: "call-1", Name: toolspec.ToolExecCommand,
 			Output: json.RawMessage(`{"output":"workspace"}`),
 			Presentation: &transcript.ToolCallMeta{
 				ToolName:    string(toolspec.ToolExecCommand),
@@ -406,14 +407,14 @@ func TestStreamingTranscriptScanOrdersMaterializedToolsByCompletionProvenance(t 
 				{ID: "call-b", Name: string(toolspec.ToolExecCommand)},
 			},
 		}),
-		streamScanTestEventAtSequence(t, 2, "tool_completed", storedToolCompletion{
+		streamScanTestEventAtSequence(t, 2, "tool_completed", tools.Result{
 			CallID: "call-b",
-			Name:   string(toolspec.ToolExecCommand),
+			Name:   toolspec.ToolExecCommand,
 			Output: json.RawMessage(`{"output":"b"}`),
 		}),
-		streamScanTestEventAtSequence(t, 3, "tool_completed", storedToolCompletion{
+		streamScanTestEventAtSequence(t, 3, "tool_completed", tools.Result{
 			CallID: "call-a",
-			Name:   string(toolspec.ToolExecCommand),
+			Name:   toolspec.ToolExecCommand,
 			Output: json.RawMessage(`{"output":"a"}`),
 		}),
 		streamScanTestEventAtSequence(t, 4, "message", llm.Message{

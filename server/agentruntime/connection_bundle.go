@@ -109,7 +109,7 @@ func (e *Engine) selectConnectionWithPreparation(ctx context.Context, stepID str
 	}
 	e.mu.Lock()
 	e.connection = next
-	e.transcriptState.chatProjection().bindTokenEstimator(next.estimator)
+	e.transcriptState.bindTokenEstimator(next.estimator)
 	e.mu.Unlock()
 	release = current.client
 	notice := config.ConnectionReplacement{Previous: *current.id, Current: *replacement.ID}

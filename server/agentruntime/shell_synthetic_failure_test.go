@@ -131,7 +131,7 @@ func TestInterruptedShellOutputsArePlaintext(t *testing.T) {
 			if !completion.IsError {
 				t.Fatal("interruption is not an error")
 			}
-			assertSyntheticFailureOutput(t, completion.Output, completion.Name, missingToolOutputInterruptedMessage)
+			assertSyntheticFailureOutput(t, completion.Output, string(completion.Name), missingToolOutputInterruptedMessage)
 		})
 	}
 }

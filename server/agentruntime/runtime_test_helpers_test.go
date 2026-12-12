@@ -717,16 +717,7 @@ func appendTestEvent(
 		}
 		record = adapted
 	case storedToolCompletion:
-		result := tools.Result{
-			CallID:        value.CallID,
-			Name:          toolspec.ID(value.Name),
-			Output:        value.Output,
-			IsError:       value.IsError,
-			Summary:       textutil.Pointer(value.Summary),
-			CondensedText: textutil.Pointer(value.CondensedText),
-			Presentation:  value.Presentation,
-		}
-		adapted, err := sessionToolCompletionRecordFromRuntime(result, value.ProviderItems)
+		adapted, err := sessionToolCompletionRecordFromRuntime(value.Result, value.ProviderItems)
 		if err != nil {
 			return session.EventRecord{}, session.CommitReceipt{}, err
 		}
@@ -735,24 +726,6 @@ func appendTestEvent(
 		record = value
 	case session.ReviewerErrorRecord:
 		record = value
-	case map[string]any:
-		body, err := json.Marshal(value)
-		if err != nil {
-			return session.EventRecord{}, session.CommitReceipt{}, err
-		}
-		var completion storedToolCompletion
-		if err := json.Unmarshal(body, &completion); err != nil {
-			return session.EventRecord{}, session.CommitReceipt{}, err
-		}
-		if len(completion.ProviderItems) == 0 {
-			completion.ProviderItems = []llm.ResponseItem{{
-				Type:   llm.ResponseItemTypeFunctionCallOutput,
-				CallID: (*string)(textutil.Value(completion.CallID)),
-				Name:   textutil.Value(completion.Name),
-				Output: completion.Output,
-			}}
-		}
-		return appendTestEvent(t, store, stepID, completion)
 	default:
 		return session.EventRecord{}, session.CommitReceipt{},
 			fmt.Errorf("unsupported typed test event payload %T", payload)

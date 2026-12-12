@@ -970,7 +970,7 @@ func (e *Engine) transcriptRuntimeState() *transcriptRuntimeState {
 	defer e.mu.Unlock()
 	if e.transcriptState == nil {
 		e.transcriptState = newTranscriptRuntimeState(transcriptWorkingDir(e.cfg.TranscriptWorkingDir, e.store.Meta().WorkspaceRoot))
-		e.transcriptState.chatProjection().bindTokenEstimator(e.connection.estimator)
+		e.transcriptState.bindTokenEstimator(e.connection.estimator)
 	}
 	return e.transcriptState
 }
