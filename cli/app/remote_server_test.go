@@ -43,9 +43,8 @@ func startRemoteAuthTestFixtureInWorkspace(t *testing.T, workspace string) remot
 	cfg.Settings.Connections[*id] = definition
 	cfg.Settings = testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, cfg.Settings)
 	store := testsetup.OpenStore(t, cfg.PersistenceRoot)
-	if _, err := store.RegisterWorkspaceBinding(t.Context(), workspace); err != nil {
-		t.Fatal(err)
-	}
+	testsetup.ProjectForWorkspace(t, store, workspace)
+
 	daemon, authSupport, _ := newMemoryAppTestServer(t, cfg, store, config.LoadOptions{})
 	t.Cleanup(serveAppServer(t, daemon))
 	waitForConfiguredRemoteIdentity(t, workspace)

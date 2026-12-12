@@ -14,6 +14,7 @@ import (
 	"core/shared/serverapi"
 	"core/shared/sessioncontract"
 	"core/shared/toolspec"
+
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -21,9 +22,9 @@ func TestGoalObservationHydratesDormantSessionAndPublishesLaterPersistence(t *te
 	root := t.TempDir()
 	workspace := t.TempDir()
 	metadataStore := openInMemoryMetadataTestStore(t, root)
-	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), workspace)
+	binding, err := metadataStore.CreateProjectForWorkspaceWithKey(t.Context(), workspace, "Project", "")
 	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
+		t.Fatalf("CreateProjectForWorkspaceWithKey: %v", err)
 	}
 	sessionStore, err := session.Create(
 		filepath.Join(root, "projects", binding.ProjectID, "sessions"),
@@ -89,9 +90,9 @@ func TestGoalObservationPublishesAvailabilityOnlyContractChanges(t *testing.T) {
 	root := t.TempDir()
 	workspace := t.TempDir()
 	metadataStore := openInMemoryMetadataTestStore(t, root)
-	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), workspace)
+	binding, err := metadataStore.CreateProjectForWorkspaceWithKey(t.Context(), workspace, "Project", "")
 	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
+		t.Fatalf("CreateProjectForWorkspaceWithKey: %v", err)
 	}
 	sessionStore, err := session.Create(
 		filepath.Join(root, "projects", binding.ProjectID, "sessions"),

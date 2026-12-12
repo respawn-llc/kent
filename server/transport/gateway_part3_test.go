@@ -42,13 +42,10 @@ import (
 
 func TestGatewaySessionAttachEstablishesProjectForUnboundServer(t *testing.T) {
 	appCore, server := newUnboundGatewayTestServer(t)
-	binding, err := appCore.MetadataStore().RegisterWorkspaceBinding(
-		context.Background(),
-		appCore.Config().WorkspaceRoot,
-	)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, appCore.MetadataStore(),
+
+		appCore.Config().WorkspaceRoot)
+
 	store, err := session.Create(
 		filepath.Join(appCore.Config().PersistenceRoot, "projects", binding.ProjectID, "sessions"),
 		filepath.Base(appCore.Config().WorkspaceRoot),
@@ -145,9 +142,8 @@ func newGatewayTestCoreWithStore(t *testing.T, bindWorkspace bool, ready bool, o
 		gitInspector = worktree.NewGitInspector(git)
 	}
 	if bindWorkspace {
-		if _, err := metadataStore.RegisterWorkspaceBinding(t.Context(), workspace); err != nil {
-			t.Fatalf("RegisterWorkspaceBinding: %v", err)
-		}
+		testsetup.ProjectForWorkspace(t, metadataStore, workspace)
+
 	}
 	resolved.Config.Settings = testsetup.ProviderSettings(resolved.Config.Settings)
 	if !ready {

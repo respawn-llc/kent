@@ -201,10 +201,8 @@ func TestPlanPreparedRetainedSessionLeavesMetadataUnchanged(t *testing.T) {
 func TestSubagentCreationLeavesNameAbsentAndAllowsAuthoredName(t *testing.T) {
 	root, workspace := t.TempDir(), t.TempDir()
 	persistence := testsetup.OpenStore(t, root)
-	binding, err := persistence.RegisterWorkspaceBinding(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, persistence, workspace)
+
 	store, err := session.Create(
 		filepath.Join(root, "projects", binding.ProjectID, "sessions"), binding.WorkspaceName,
 		workspace, sessioncontract.SessionCategorySubagent, persistence.AuthoritativeSessionStoreOptions()...,

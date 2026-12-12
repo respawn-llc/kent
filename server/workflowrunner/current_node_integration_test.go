@@ -57,6 +57,7 @@ import (
 	"core/shared/toolspec"
 	"core/shared/workflowcontract"
 	"core/shared/worktreecontract"
+
 	"github.com/BurntSushi/toml"
 
 	"google.golang.org/protobuf/proto"
@@ -266,10 +267,8 @@ func newCurrentNodeRunnerFixtureForConfig(
 		t.Fatal(err)
 	}
 	metadataStore := openStore(t, cfg.PersistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(context.Background(), workspace)
-	if err != nil {
-		t.Fatalf("register workspace: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, workspace)
+
 	if err := metadataStore.SetProjectKey(context.Background(), binding.ProjectID, "RUN"); err != nil {
 		t.Fatalf("set project key: %v", err)
 	}

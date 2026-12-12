@@ -102,10 +102,8 @@ func runSecondClientLiveControlsActiveRun(
 	resolved.Config.Settings.Model = "gpt-6-sol"
 	resolved.Config.Settings = testsetup.WriteProviderSettings(t, resolved.Config.PersistenceRoot, testsetup.WithResponsesProvider(resolved.Config.Settings, server.URL))
 	metadataStore := testsetup.OpenStore(t, resolved.Config.PersistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), resolved.Config.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, resolved.Config.WorkspaceRoot)
+
 	authSupport, err := serverbootstrap.BuildAuthSupport(t.Context(), resolved.Config.PersistenceRoot, auth.NewMemoryStore(auth.EmptyState()), func(string) (string, bool) { return "", false }, config.Loaders{})
 	if err != nil {
 		t.Fatalf("BuildAuthSupport: %v", err)

@@ -24,7 +24,7 @@ func TestSessionCreationRequiresProjectWhenWorkspaceIsShared(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			store, cfg, binding := newMetadataTestStore(t)
-			other, err := store.RegisterWorkspaceBinding(t.Context(), t.TempDir())
+			other, err := store.CreateProjectForWorkspaceWithKey(t.Context(), t.TempDir(), "Project", "")
 			if err != nil {
 				t.Fatal(err)
 			}

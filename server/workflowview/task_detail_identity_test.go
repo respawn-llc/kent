@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"core/internal/testharness/testsetup"
 	"core/server/workflow"
 	"core/server/workflowexecution"
 	"core/server/workflowstore"
@@ -45,10 +46,8 @@ func TestTaskDetailShortIDLookupsPreserveProjectAndCardinality(t *testing.T) {
 		t.Fatalf("GetTaskByProjectShortID missing Task error = %v, want sql.ErrNoRows", err)
 	}
 
-	otherBinding, err := fixture.metadata.RegisterWorkspaceBinding(fixture.ctx, t.TempDir())
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	otherBinding := testsetup.ProjectForWorkspace(t, fixture.metadata, t.TempDir())
+
 	if _, err := fixture.store.LinkWorkflowWithDefaultPolicy(
 		fixture.ctx,
 		otherBinding.ProjectID,

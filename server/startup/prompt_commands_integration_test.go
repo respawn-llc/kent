@@ -27,6 +27,7 @@ import (
 	"core/shared/serverapi"
 
 	"core/shared/runtimeids"
+
 	"github.com/google/uuid"
 )
 
@@ -37,10 +38,8 @@ func TestRemotePromptCommandStartupCatalogAndInvocationUseImportedServerContent(
 	workspaceB := t.TempDir()
 	cfg := loadServeTestConfig(t, Request{WorkspaceRoot: workspaceA})
 	store := testsetup.OpenStore(t, cfg.PersistenceRoot)
-	binding, err := store.RegisterWorkspaceBinding(t.Context(), workspaceA)
-	if err != nil {
-		t.Fatalf("RegisterBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, store, workspaceA)
+
 	if _, err := store.AttachWorkspaceToProject(context.Background(), binding.ProjectID, workspaceB); err != nil {
 		t.Fatalf("AttachWorkspaceToProject: %v", err)
 	}

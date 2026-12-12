@@ -97,14 +97,10 @@ func TestScopedLaunchRequiresReplanningAfterCrossProjectRebind(t *testing.T) {
 	ctx := t.Context()
 	root := t.TempDir()
 	db := testsetup.OpenStore(t, root)
-	source, err := db.RegisterWorkspaceBinding(ctx, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	target, err := db.RegisterWorkspaceBinding(ctx, t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	source := testsetup.ProjectForWorkspace(t, db, t.TempDir())
+
+	target := testsetup.ProjectForWorkspace(t, db, t.TempDir())
+
 	container := filepath.Join(root, "projects", source.ProjectID, "sessions")
 	oldContainer := filepath.Join(root, "projects", "project-"+source.ProjectID, "sessions")
 	store := createTestSessionInContainer(t, oldContainer, "sessions", source.CanonicalRoot, db.ProjectSessionStoreOptions(source.ProjectID)...)

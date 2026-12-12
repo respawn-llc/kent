@@ -154,10 +154,8 @@ func newStructuredTaskDeletionEnv(t *testing.T) *serviceTestEnv {
 		t.Fatalf("config.Load: %v", err)
 	}
 	store := testsetup.OpenStore(t, cfg.PersistenceRoot)
-	binding, err := store.RegisterWorkspaceBinding(ctx, cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, store, cfg.WorkspaceRoot)
+
 	workspaceRoot, err := config.CanonicalWorkspaceRoot(cfg.WorkspaceRoot)
 	if err != nil {
 		t.Fatalf("CanonicalWorkspaceRoot: %v", err)

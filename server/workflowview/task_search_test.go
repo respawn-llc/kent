@@ -36,10 +36,8 @@ func TestTaskSearchFindsAndFiltersCanonicalTaskSources(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddComment: %v", err)
 	}
-	otherBinding, err := fixture.metadata.RegisterWorkspaceBinding(fixture.ctx, t.TempDir())
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	otherBinding := testsetup.ProjectForWorkspace(t, fixture.metadata, t.TempDir())
+
 	if _, err := fixture.store.LinkWorkflowWithDefaultPolicy(fixture.ctx, otherBinding.ProjectID, fixture.workflowID, workflowstore.WorkflowLinkDefaultAlways); err != nil {
 		t.Fatalf("LinkWorkflow second project: %v", err)
 	}
@@ -105,10 +103,8 @@ func TestTaskSearchProjectScopedNumericShortIDRanksExactTaskFirst(t *testing.T) 
 	exact := createTaskSearchTask(t, fixture, "Exact identifier", "ordinary body")
 	text := createTaskSearchTask(t, fixture, "345 title match", "ordinary body")
 
-	otherBinding, err := fixture.metadata.RegisterWorkspaceBinding(fixture.ctx, t.TempDir())
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	otherBinding := testsetup.ProjectForWorkspace(t, fixture.metadata, t.TempDir())
+
 	if _, err := fixture.store.LinkWorkflowWithDefaultPolicy(fixture.ctx, otherBinding.ProjectID, fixture.workflowID, workflowstore.WorkflowLinkDefaultAlways); err != nil {
 		t.Fatalf("LinkWorkflow second Project: %v", err)
 	}
@@ -175,10 +171,8 @@ func TestTaskSearchFullShortIDIgnoresTextCaseSensitivity(t *testing.T) {
 func TestTaskSearchGlobalNumericShortIDReturnsEveryProjectWithDeterministicTies(t *testing.T) {
 	fixture, search := newTaskSearchFixture(t, false)
 	first := createTaskSearchTaskAtSequence(t, fixture, 345, "First exact identifier", "ordinary body")
-	otherBinding, err := fixture.metadata.RegisterWorkspaceBinding(fixture.ctx, t.TempDir())
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	otherBinding := testsetup.ProjectForWorkspace(t, fixture.metadata, t.TempDir())
+
 	if _, err := fixture.store.LinkWorkflowWithDefaultPolicy(fixture.ctx, otherBinding.ProjectID, fixture.workflowID, workflowstore.WorkflowLinkDefaultAlways); err != nil {
 		t.Fatalf("LinkWorkflow second Project: %v", err)
 	}

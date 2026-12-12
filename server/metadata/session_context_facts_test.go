@@ -20,9 +20,9 @@ func TestSessionContextFactsPersistIndependentlyFromFullSnapshots(t *testing.T) 
 	if err := os.MkdirAll(workspaceRoot, 0o755); err != nil {
 		t.Fatalf("MkdirAll workspace: %v", err)
 	}
-	workspace, err := store.RegisterWorkspaceBinding(ctx, workspaceRoot)
+	workspace, err := store.CreateProjectForWorkspaceWithKey(ctx, workspaceRoot, "Project", "")
 	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
+		t.Fatalf("CreateProjectForWorkspaceWithKey: %v", err)
 	}
 	options := store.AuthoritativeSessionStoreOptions()
 	sessionStore, err := session.Create(
@@ -91,9 +91,9 @@ func TestOlderSessionContextFactsRemainAbsent(t *testing.T) {
 	if err := os.MkdirAll(workspaceRoot, 0o755); err != nil {
 		t.Fatalf("MkdirAll workspace: %v", err)
 	}
-	workspace, err := store.RegisterWorkspaceBinding(context.Background(), workspaceRoot)
+	workspace, err := store.CreateProjectForWorkspaceWithKey(context.Background(), workspaceRoot, "Project", "")
 	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
+		t.Fatalf("CreateProjectForWorkspaceWithKey: %v", err)
 	}
 	options := store.AuthoritativeSessionStoreOptions()
 	sessionStore, err := session.Create(
@@ -147,7 +147,7 @@ func TestFailedActivityWriteIsNotPublishedByLaterSnapshot(t *testing.T) {
 	if err := os.MkdirAll(workspaceRoot, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	workspace, err := store.RegisterWorkspaceBinding(t.Context(), workspaceRoot)
+	workspace, err := store.CreateProjectForWorkspaceWithKey(t.Context(), workspaceRoot, "Project", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,9 +210,9 @@ func TestFailedContextWriteIsNotPublishedByLaterFullSnapshot(t *testing.T) {
 	if err := os.MkdirAll(workspaceRoot, 0o755); err != nil {
 		t.Fatalf("MkdirAll workspace: %v", err)
 	}
-	workspace, err := store.RegisterWorkspaceBinding(ctx, workspaceRoot)
+	workspace, err := store.CreateProjectForWorkspaceWithKey(ctx, workspaceRoot, "Project", "")
 	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
+		t.Fatalf("CreateProjectForWorkspaceWithKey: %v", err)
 	}
 	options := store.AuthoritativeSessionStoreOptions()
 	sessionStore, err := session.Create(

@@ -8,12 +8,14 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/testsetup"
 	"core/server/sessionruntime"
 	"core/shared/protoapi"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/runtimeids"
 	"core/shared/worktreecontract"
+
 	"google.golang.org/protobuf/proto"
 )
 
@@ -44,10 +46,8 @@ func TestCreateWorktreeReturnsSelectedSessionIdentity(t *testing.T) {
 func assertForeignManagementDeleteBlocked(t *testing.T, env *serviceTestEnv, worktreeID string) {
 	t.Helper()
 	root := t.TempDir()
-	binding, err := env.store.RegisterWorkspaceBinding(env.ctx, root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, env.store, root)
+
 	cfg := env.cfg
 	cfg.WorkspaceRoot = root
 	caller := createServiceTestSession(t, env.store, cfg, binding)
@@ -75,10 +75,8 @@ func TestWorkspaceManagementKeepsForeignCallerExecutionRunning(t *testing.T) {
 	env := newServiceTestEnv(t)
 	root := t.TempDir()
 	initGitRepo(t, root)
-	binding, err := env.store.RegisterWorkspaceBinding(env.ctx, root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, env.store, root)
+
 	id := env.session.Meta().SessionID
 	before, err := env.store.ResolveSessionExecutionTarget(env.ctx, id)
 	if err != nil {

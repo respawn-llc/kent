@@ -52,9 +52,8 @@ func TestFixedRootWorkspaceResolverLoadsWorkspaceAttachedToSeveralProjects(t *te
 func TestWorkspaceNanoUnknownContextRejectedBeforeUse(t *testing.T) {
 	root, workspace := t.TempDir(), t.TempDir()
 	store := testsetup.OpenStore(t, root)
-	if _, err := store.RegisterWorkspaceBinding(t.Context(), workspace); err != nil {
-		t.Fatal(err)
-	}
+	testsetup.ProjectForWorkspace(t, store, workspace)
+
 	global := "[connections.local]\nprotocol = \"responses\"\nendpoint = \"http://localhost:1234/v1\"\n"
 	if err := os.WriteFile(filepath.Join(root, "config.toml"), []byte(global), 0o600); err != nil {
 		t.Fatal(err)
@@ -83,10 +82,8 @@ func TestWorkspaceNanoUnknownContextRejectedBeforeUse(t *testing.T) {
 func TestFixedRootWorkspaceResolverUsesMainWorkspacePrivateConfigForManagedWorktree(t *testing.T) {
 	root, main, worktree := t.TempDir(), t.TempDir(), t.TempDir()
 	store := testsetup.OpenStore(t, root)
-	binding, err := store.RegisterWorkspaceBinding(context.Background(), main)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, store, main)
+
 	if err := store.UpsertWorktreeRecord(context.Background(), metadata.WorktreeRecord{
 		ID: uuid.NewString(), WorkspaceID: binding.WorkspaceID, CanonicalRoot: worktree, Managed: true, GitMetadataJSON: "{}",
 	}); err != nil {

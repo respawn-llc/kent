@@ -883,10 +883,8 @@ func TestMetadataServiceResolveProjectPathMapsRegisteredWorktreeRootToProject(t 
 	if err != nil || exact.Result != projectpb.ProjectWorkspaceGetResult_PROJECT_WORKSPACE_GET_RESULT_NOT_ATTACHED || exact.Workspace != nil {
 		t.Fatalf("exact lookup of unrecorded Workspace alias = %+v, error = %v", exact, err)
 	}
-	other, err := store.RegisterWorkspaceBinding(t.Context(), t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	other := testsetup.ProjectForWorkspace(t, store, t.TempDir())
+
 	attached, err := store.AttachWorkspaceToProject(t.Context(), other.ProjectID, worktreeRoot)
 	if err != nil {
 		t.Fatal(err)
@@ -1239,10 +1237,8 @@ func openProjectViewMetadataFixture(t testing.TB, workspace string, openStore fu
 	t.Helper()
 	cfg := testsetup.ProgrammaticConfigAt(t.TempDir(), workspace, config.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow)
 	store := openStore(t, cfg.PersistenceRoot)
-	binding, err := store.RegisterWorkspaceBinding(context.Background(), cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, store, cfg.WorkspaceRoot)
+
 	return store, cfg, binding
 }
 

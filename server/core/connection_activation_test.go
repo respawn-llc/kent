@@ -24,10 +24,8 @@ func TestConnectionReplacementIsHydratedAfterCoreActivation(t *testing.T) {
 	settings.Reviewer.Frequency = "off"
 	cfg := testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow)
 	metadataStore := testsetup.OpenMemoryRecordStore(t, cfg.PersistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, cfg.WorkspaceRoot)
+
 	model := newChatSettingsBoundaryLLMClient()
 	t.Cleanup(model.unblock)
 	app := openCoreTestApp(t, cfg, auth.EmptyState(), Options{
