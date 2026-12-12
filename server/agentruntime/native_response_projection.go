@@ -4,25 +4,16 @@ import (
 	"core/server/llm"
 	"core/server/tools"
 	"core/shared/runtimeids"
-	"core/shared/textutil"
 	"core/shared/toolspec"
 	"core/shared/transcriptmodel"
 )
 
 // Local call presentation may be normalized, but it must not change the
 // provider's stored items or positions.
-type nativeResponseMessage struct {
+type nativeResponseEntry struct {
 	OutputIndex       int64
-	Message           llm.Message
-	Reasoning         *ChatEntry
+	Entry             ChatEntry
 	ReasoningIdentity *TranscriptReasoningTraceIdentity
-}
-
-func (p nativeResponseMessage) entryCount() int {
-	if p.Reasoning != nil {
-		return 1
-	}
-	return len(VisibleChatEntriesFromMessage(p.Message))
 }
 
 func (e *Engine) steerProviderOutputItem(stepID string, item llm.ResponseItem) error {
@@ -40,12 +31,12 @@ func (e *Engine) steerProviderOutputItem(stepID string, item llm.ResponseItem) e
 	return nil
 }
 
-func nativeResponseMessages(message llm.Message) []nativeResponseMessage {
+func nativeResponseEntries(message llm.Message, results transcriptResults) []nativeResponseEntry {
 	calls := make(map[runtimeids.ToolCallID]llm.ToolCall, len(message.ToolCalls))
 	for _, call := range message.ToolCalls {
 		calls[call.ID] = call
 	}
-	var projected []nativeResponseMessage
+	var projected []nativeResponseEntry
 	presentation := message.NativeResponse.ReasoningPresentation()
 	for _, item := range message.NativeResponse.PresentationItems() {
 		if item.Type == llm.ResponseItemTypeReasoning {
@@ -53,7 +44,7 @@ func nativeResponseMessages(message llm.Message) []nativeResponseMessage {
 				if summary.Text == "" {
 					continue
 				}
-				entry := &ChatEntry{Role: string(transcript.EntryRoleReasoning), Visibility: transcript.EntryVisibilityDetail, Text: summary.Text}
+				entry := ChatEntry{Role: string(transcript.EntryRoleReasoning), Visibility: transcript.EntryVisibilityDetail, Text: summary.Text}
 				var identity *TranscriptReasoningTraceIdentity
 				for _, fact := range presentation {
 					if fact.OutputIndex != item.OutputIndex || summary.SourceCoordinate == nil || summary.SourceCoordinate.PartIndex == nil || fact.PartIndex != *summary.SourceCoordinate.PartIndex {
@@ -68,7 +59,7 @@ func nativeResponseMessages(message llm.Message) []nativeResponseMessage {
 				if identity == nil && summary.ItemIdentity != nil {
 					identity = &TranscriptReasoningTraceIdentity{Provider: summary.ItemIdentity}
 				}
-				projected = append(projected, nativeResponseMessage{OutputIndex: item.OutputIndex, Reasoning: entry, ReasoningIdentity: identity})
+				projected = append(projected, nativeResponseEntry{OutputIndex: item.OutputIndex, Entry: entry, ReasoningIdentity: identity})
 			}
 			continue
 		}
@@ -77,7 +68,9 @@ func nativeResponseMessages(message llm.Message) []nativeResponseMessage {
 			if phase == nil {
 				phase = message.Phase
 			}
-			projected = append(projected, nativeResponseMessage{OutputIndex: item.OutputIndex, Message: llm.Message{Role: llm.RoleAssistant, Content: item.Content, Phase: phase}})
+			if entry, visible := visibleAssistantEntry(llm.Message{Role: llm.RoleAssistant, Content: item.Content, Phase: phase}); visible {
+				projected = append(projected, nativeResponseEntry{OutputIndex: item.OutputIndex, Entry: entry})
+			}
 			continue
 		}
 		id := item.CallID
@@ -86,7 +79,14 @@ func nativeResponseMessages(message llm.Message) []nativeResponseMessage {
 		}
 		if id != nil {
 			if call, exists := calls[runtimeids.ToolCallID(*id)]; exists {
-				projected = append(projected, nativeResponseMessage{OutputIndex: item.OutputIndex, Message: llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}, Phase: textutil.Pointer(message.Phase)}})
+				if result := results[call.ID].result; result != nil {
+					projected = append(projected,
+						nativeResponseEntry{OutputIndex: item.OutputIndex, Entry: formatPersistedToolCall(call)},
+						nativeResponseEntry{OutputIndex: item.OutputIndex, Entry: toolResultChatEntry(*result)},
+					)
+				} else {
+					projected = append(projected, nativeResponseEntry{OutputIndex: item.OutputIndex, Entry: acceptedNativeToolCallEntry(call)})
+				}
 			}
 		}
 	}

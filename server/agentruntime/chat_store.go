@@ -309,7 +309,13 @@ func (s *chatStore) toolCallSnapshot(callID runtimeids.ToolCallID) (llm.ToolCall
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return toolCallSnapshotFromItems(s.providerItemsSourceLocked(), callID)
+	if call, ok := toolCallSnapshotFromItems(s.providerItems, callID); ok {
+		return call, true
+	}
+	if s.compact != nil {
+		return toolCallSnapshotFromItems(s.compact.Items, callID)
+	}
+	return llm.ToolCall{}, false
 }
 
 func toolCallSnapshotFromItems(items []llm.ResponseItem, callID runtimeids.ToolCallID) (llm.ToolCall, bool) {

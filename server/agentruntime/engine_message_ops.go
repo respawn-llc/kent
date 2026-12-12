@@ -166,27 +166,10 @@ func (e *Engine) providerItemsForToolCompletion(r tools.Result) []llm.ResponseIt
 	if callID == "" {
 		return nil
 	}
-	var callItem *llm.ResponseItem
-	for _, item := range e.transcriptRuntimeState().SnapshotItems() {
-		if !isToolCallItem(item.Type) {
-			continue
-		}
-		itemCallID, _ := textutil.FirstOptionalTrimmed(item.CallID, item.ID)
-		if runtimeids.ToolCallID(itemCallID) != callID {
-			continue
-		}
-		copyItem := item
-		callItem = &copyItem
-	}
-	custom := false
-	name := strings.TrimSpace(string(r.Name))
-	if callItem != nil {
-		custom = callItem.Type == llm.ResponseItemTypeCustomToolCall
-		itemName, _ := textutil.OptionalTrimmed(callItem.Name)
-		name = firstNonEmpty(name, itemName)
-	}
+	call, _ := e.transcriptRuntimeState().toolCallSnapshot(callID)
+	name := firstNonEmpty(strings.TrimSpace(string(r.Name)), call.Name)
 	return llm.PrepareResponsesInputItems([]llm.ResponseItem{{
-		Type:   llm.ToolOutputItemType(custom),
+		Type:   llm.ToolOutputItemType(call.Custom),
 		CallID: (*string)(textutil.Value(callID)),
 		Name:   textutil.OptionalExactString(name),
 		Output: append(json.RawMessage(nil), r.Output...),
