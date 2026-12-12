@@ -9175,38 +9175,7 @@ func (q *Queries) UpdateWorkflowInfo(ctx context.Context, arg UpdateWorkflowInfo
 	return result.RowsAffected()
 }
 
-const updateWorkflowInfoWithoutVersion = `-- name: UpdateWorkflowInfoWithoutVersion :execrows
-UPDATE workflows
-SET
-    name = ?1,
-    description = ?2,
-    updated_at_unix_ms = ?3
-WHERE id = ?4
-`
-
-type UpdateWorkflowInfoWithoutVersionParams struct {
-	Name            string
-	Description     string
-	UpdatedAtUnixMs int64
-	ID              runtimeids.WorkflowID
-}
-
-func (q *Queries) UpdateWorkflowInfoWithoutVersion(ctx context.Context, arg UpdateWorkflowInfoWithoutVersionParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, updateWorkflowInfoWithoutVersion,
-		arg.Name,
-		arg.Description,
-		arg.UpdatedAtUnixMs,
-		arg.ID,
-	)
-	err = recordQueryError(ctx, err, updateWorkflowInfoWithoutVersion, 4)
-
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const updateWorkflowMetadata = `-- name: UpdateWorkflowMetadata :execrows
+const updateWorkflowMetadata = `-- name: UpdateWorkflowMetadata :one
 UPDATE workflows
 SET
     name = ?1,
@@ -9216,6 +9185,7 @@ SET
     version = version + 1,
     updated_at_unix_ms = ?5
 WHERE id = ?6
+RETURNING version
 `
 
 type UpdateWorkflowMetadataParams struct {
@@ -9228,7 +9198,7 @@ type UpdateWorkflowMetadataParams struct {
 }
 
 func (q *Queries) UpdateWorkflowMetadata(ctx context.Context, arg UpdateWorkflowMetadataParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, updateWorkflowMetadata,
+	row := q.db.QueryRowContext(ctx, updateWorkflowMetadata,
 		arg.Name,
 		arg.Description,
 		arg.ExecutionTargetPolicy,
@@ -9236,49 +9206,10 @@ func (q *Queries) UpdateWorkflowMetadata(ctx context.Context, arg UpdateWorkflow
 		arg.UpdatedAtUnixMs,
 		arg.ID,
 	)
-	err = recordQueryError(ctx, err, updateWorkflowMetadata, 6)
+	var version int64
+	err := recordQueryError(ctx, row.Scan(&version), updateWorkflowMetadata, 6)
 
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const updateWorkflowMetadataWithoutVersion = `-- name: UpdateWorkflowMetadataWithoutVersion :execrows
-UPDATE workflows
-SET
-    name = ?1,
-    description = ?2,
-    execution_target_policy = ?3,
-    execution_target_custom_ref = ?4,
-    updated_at_unix_ms = ?5
-WHERE id = ?6
-`
-
-type UpdateWorkflowMetadataWithoutVersionParams struct {
-	Name                     string
-	Description              string
-	ExecutionTargetPolicy    string
-	ExecutionTargetCustomRef sql.NullString
-	UpdatedAtUnixMs          int64
-	ID                       runtimeids.WorkflowID
-}
-
-func (q *Queries) UpdateWorkflowMetadataWithoutVersion(ctx context.Context, arg UpdateWorkflowMetadataWithoutVersionParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, updateWorkflowMetadataWithoutVersion,
-		arg.Name,
-		arg.Description,
-		arg.ExecutionTargetPolicy,
-		arg.ExecutionTargetCustomRef,
-		arg.UpdatedAtUnixMs,
-		arg.ID,
-	)
-	err = recordQueryError(ctx, err, updateWorkflowMetadataWithoutVersion, 6)
-
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
+	return version, err
 }
 
 const updateWorkflowNodeGroupKey = `-- name: UpdateWorkflowNodeGroupKey :execrows
