@@ -1,3 +1,7 @@
+import { create } from "@app/server-api-contract";
+import * as T from "@app/server-api-contract/gen/kent/api/transcript/transcript_pb";
+import * as R from "@app/server-api-contract/gen/kent/api/runtime/runtime_pb";
+import { SessionCategory } from "@app/server-api-contract/gen/kent/api/project/session_catalog_pb";
 import * as Atom from "effect/reactivity/Atom";
 import * as Effect from "effect/Effect";
 import { RegistryProvider, useAtomMount, useAtomSet, useAtomValue } from "@effect/atom-react";
@@ -93,4 +97,48 @@ export class TranscriptHarness {
   dispose() {
     this.view.unmount();
   }
+}
+
+export function transcriptHydrationPayload(sessionID: string) {
+  return create(T.HydrationSchema, {
+    sessionIdentity: {
+      category: SessionCategory.MAIN,
+      sessionId: sessionID,
+    },
+    sessionStatus: {
+      reviewerFrequency: "off",
+      autoCompactionEnabled: true,
+      questionsEnabled: true,
+      thinkingLevel: "medium",
+      compactionMode: "local",
+    },
+    runtimeReadModelUpdate: {
+      version: { epoch: sessionID, generation: 1n, sequence: 1n },
+      activity: {
+        state: R.ActivityState.RUNTIME_ACTIVITY_RUNNING,
+        reviewer: R.ReviewerActivity.INACTIVE,
+        queueAccepting: true,
+        activeStep: {
+          stepId: sessionID,
+          activeKind: R.ActivityActiveKind.RUNTIME_ACTIVITY_ACTIVE_KIND_USER_TURN,
+        },
+      },
+    },
+    tailSegment: {},
+    activeAssistants: [
+      {
+        stepId: sessionID,
+        streamId: sessionID,
+        text: " ",
+        phase: T.AssistantPhase.COMMENTARY,
+        sourceState: T.AssistantSourceState.STREAMING,
+      },
+    ],
+    activeStep: {
+      stepId: sessionID,
+      activeKind: R.ActivityActiveKind.RUNTIME_ACTIVITY_ACTIVE_KIND_USER_TURN,
+      lifecycle: T.StepLifecycle.STARTED,
+      status: T.RunStatus.RUNNING,
+    },
+  });
 }

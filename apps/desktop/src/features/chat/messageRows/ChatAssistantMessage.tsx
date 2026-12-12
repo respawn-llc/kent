@@ -1,4 +1,5 @@
 import { memo, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { timestampMillis } from "@/api";
 import type { TranscriptRenderItem } from "@/app-facade";
 import { AnimatedSize, islandSurfaceClassName, useReducedMotion } from "@/ui";
 import { StaticMarkdown, StreamingMarkdown } from "@/ui/markdown";
@@ -52,10 +53,15 @@ export const ChatAssistantMessage = memo(function ChatAssistantMessage({
                 {item.state === "live" ? (
                   <StreamingMarkdown value={item.value.Text} />
                 ) : (
-                  <StaticMarkdown value={item.value.Text} />
+                  <StaticMarkdown value={item.value.text} />
                 )}
                 {item.state === "committed" && (
-                  <MessageFooter text={item.value.Text} committedAt={item.value.committed_at_unix_ms} />
+                  <MessageFooter
+                    text={item.value.text}
+                    committedAt={
+                      item.value.committedAt === undefined ? null : timestampMillis(item.value.committedAt)
+                    }
+                  />
                 )}
               </div>
             </AnimatedSize>

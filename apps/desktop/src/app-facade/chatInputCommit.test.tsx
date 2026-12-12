@@ -8,7 +8,7 @@ import { RuntimeHarness } from "@/test-support/chat-runtime";
 it("reports input commitment from hydration and live events without depending on row visibility", async () => {
   const fixture = runtimeApi();
   const inputID = "223e4567-e89b-42d3-a456-426614174000";
-  const committed = { ...row(1), User: { Text: "sent", QueueItemIDs: [inputID] } };
+  const committed = row(1, { text: "sent", queueItemIds: [inputID] });
   const committedInputs = vi.fn();
   const owner = new RuntimeHarness(fixture.api, target, new QueryClient(), {
     ...runtimeHost(),
@@ -31,7 +31,7 @@ it("reports input commitment from hydration and live events without depending on
     fixture.handlers[0]?.onEvent({
       sequence: 2,
       kind: "committed_row",
-      payload: { ...committed, Locator: { event_sequence: 2, row_ordinal: 1 } },
+      payload: { ...committed, locator: { ...committed.locator, eventSequence: 2n } },
     });
   });
   expect(committedInputs).toHaveBeenCalledWith([inputID]);

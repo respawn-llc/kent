@@ -1,4 +1,4 @@
-import { ContractError } from "@/api";
+import { ContractError, EntryVisibility } from "@/api";
 
 import { compareRows, mergeRows, rowBatch, shareSegment, validateAdjacent, validateTail } from "./segments";
 import type { TranscriptProvisionalItem } from "./renderSlots";
@@ -188,7 +188,7 @@ function extendHistory(segments: ResidentSegments, page: Segment, older: boolean
   if (
     segments.length >= residentPageLimit &&
     edge !== undefined &&
-    page.entries.every((row) => row.Visibility === "hidden")
+    page.entries.every((row) => row.visibility === EntryVisibility.HIDDEN)
   ) {
     return older
       ? [{ ...edge, olderCursor: page.olderCursor, hasMoreAbove: page.hasMoreAbove }, ...segments.slice(1)]

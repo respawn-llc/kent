@@ -3,7 +3,6 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, expect, it } from "bun:test";
 import type { ReactElement } from "react";
 
-import type { ChatTranscriptCommittedRow } from "@/api";
 import {
   TranscriptWindow,
   type TranscriptReasoningDisplayGroup,
@@ -11,7 +10,7 @@ import {
 } from "@/app-facade";
 import { appI18n, initializeI18n } from "@/i18n";
 import { createTestServices, TestAppProviders } from "@/test-support/app-services";
-import { hydration } from "@/test-support/transcript-window";
+import { committed, hydration, providerReasoningIdentity } from "@/test-support/transcript-window";
 import { installResizeObserverGeometry } from "@/test-support/resize-observer";
 import { TranscriptWindowView } from "@/shared/transcript-window";
 
@@ -37,10 +36,7 @@ afterEach(() => {
   else Object.defineProperty(HTMLElement.prototype, "offsetWidth", originalOffsetWidth);
 });
 
-const reasoningIdentity = {
-  Provider: { ItemID: "provider-reasoning", SummaryIndex: 0 },
-  Kent: null,
-} as const;
+const reasoningIdentity = providerReasoningIdentity("provider-reasoning");
 
 const transcriptSlots: TranscriptRenderSlots<ReactElement | null> = {
   user: () => null,
@@ -58,12 +54,11 @@ function committedMember(
   compactText = text,
 ): TranscriptReasoningDisplayGroup["members"][0] {
   const row = reasoningRow(sequence, text, durationMs, { compactText });
-  const value = row.ReasoningTrace;
-  if (value === null) throw new Error("Reasoning row fixture is missing its payload.");
+  const value = row.row.value;
   return {
     kind: "reasoning_trace",
     state: "committed",
-    key: `${String(row.Locator.event_sequence)}:${String(row.Locator.row_ordinal)}`,
+    key: `${String(row.locator.eventSequence)}:${String(row.locator.rowOrdinal)}`,
     row,
     value,
   };
@@ -74,31 +69,27 @@ function reasoningRow(
   text: string,
   durationMs: number | null,
   options: Readonly<{
-    provisionalIdentity?: NonNullable<ChatTranscriptCommittedRow["ReasoningTrace"]>["ProvisionalIdentity"];
+    provisionalIdentity?: Extract<
+      Parameters<typeof committed>[1],
+      { case: "reasoningTrace" }
+    >["value"]["provisionalIdentity"];
     compactText?: string;
   }> = {},
-): ChatTranscriptCommittedRow {
-  const { provisionalIdentity = null, compactText = text } = options;
-  return {
-    Visibility: "ongoing",
-    Integrity: 0,
-    Kind: "reasoning_trace",
-    Locator: { event_sequence: sequence, row_ordinal: 1 },
-    User: null,
-    Assistant: null,
-    ToolCall: null,
-    Tool: null,
-    ReasoningTrace: {
-      StepID: "step",
-      CompactText: compactText,
-      Text: text,
-      duration_ms: durationMs,
-      ProvisionalIdentity: provisionalIdentity,
+) {
+  const { provisionalIdentity, compactText = text } = options;
+  return committed(sequence, {
+    case: "reasoningTrace",
+    value: {
+      stepId: "step",
+      compactText,
+      text,
+      provisionalIdentity,
+      duration:
+        durationMs === null
+          ? undefined
+          : { seconds: BigInt(Math.floor(durationMs / 1000)), nanos: (durationMs % 1000) * 1_000_000 },
     },
-    Notice: null,
-    ReviewerFeedback: null,
-    ReviewerError: null,
-  };
+  });
 }
 
 it("shows grouped reasoning in order and copies its combined plain text once committed", async () => {

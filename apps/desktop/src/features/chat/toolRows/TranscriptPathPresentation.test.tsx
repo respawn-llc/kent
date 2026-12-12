@@ -3,6 +3,8 @@ import { MotionConfig } from "motion/react";
 import userEvent from "@testing-library/user-event";
 import { beforeAll, expect, it } from "bun:test";
 
+import { ToolPresentationKind, ToolRenderKind } from "@/api";
+import { committed } from "@/test-support/transcript-window";
 import { appI18n, initializeI18n } from "@/i18n";
 import { createTestServices, TestAppProviders } from "@/test-support/app-services";
 import { TranscriptToolSlot } from "./TranscriptToolSlot";
@@ -16,30 +18,19 @@ it("formats the image label without changing its source or offering Copy", async
   const item = {
     kind: "call",
     activity: "active",
-    tool: {
-      StepID: "step",
-      ToolCallID: "image-call",
-      ToolName: "view_image",
-      Presentation: {
-        Presentation: "default",
-        RenderBehavior: "default",
-        IsShell: false,
-        UserInitiated: false,
-        Command: "",
-        CompactText: "",
-        InlineMeta: "",
-        TimeoutLabel: "",
-        PatchPresentation: null,
-        RenderHint: { Kind: "plain", Path: path, ResultOnly: false, ShellDialect: "" },
-        Question: "",
-        Suggestions: [],
-        RecommendedOptionIndex: 0,
-        OmitSuccessfulResult: false,
-        RawOutputRequested: false,
-        OutputTruncated: false,
-        MovedToBackground: false,
+    tool: committed(1, {
+      case: "toolCall",
+      value: {
+        stepId: "step",
+        toolCallId: "image-call",
+        toolName: "view_image",
+        presentation: {
+          presentation: ToolPresentationKind.DEFAULT,
+          renderBehavior: ToolPresentationKind.DEFAULT,
+          renderHint: { kind: ToolRenderKind.PLAIN, path },
+        },
       },
-    },
+    }).row.value,
   } satisfies TranscriptToolSlotItem;
   const view = render(
     <MotionConfig skipAnimations>
@@ -59,6 +50,6 @@ it("formats the image label without changing its source or offering Copy", async
   ).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: appI18n.t("chat.toolRows.expand") }));
   expect(screen.queryByRole("button", { name: appI18n.t("chat.toolRows.copy") })).not.toBeInTheDocument();
-  expect(item.tool.Presentation.RenderHint.Path).toBe(path);
+  expect(item.tool.presentation?.renderHint?.path).toBe(path);
   view.unmount();
 });

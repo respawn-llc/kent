@@ -2,7 +2,7 @@ import { BroomSparkles, Copy, Globe, PenLine, Terminal, Wrench } from "lucide-re
 import { AnimatePresence } from "motion/react";
 import { useTranslation } from "react-i18next";
 
-import { errorMessage, type ChatSessionTarget } from "@/api";
+import { errorMessage, PatchChangedLineKind, WebSearchResultKind, type ChatSessionTarget } from "@/api";
 import { useAppServices, useOpenExternalLink, usePathFormatter } from "@/app-facade";
 import { writeClipboardText } from "@/shared/native-clipboard";
 import {
@@ -112,18 +112,22 @@ function WebSearchDetails({
   const action = detail.action;
   return (
     <ul className="m-0 list-disc space-y-1 pl-4 select-text text-sm break-words">
-      {action.kind === "search" && action.queries.map((query, index) => <li key={index}>{query}</li>)}
-      {action.kind !== "search" && action.url !== null && (
+      {action.case === "search" && action.value.queries.map((query, index) => <li key={index}>{query}</li>)}
+      {(action.case === "openPage" || action.case === "findInPage") && action.value.url !== undefined && (
         <li>
-          <WebSearchLink label={action.url} destination={action.url} />
+          <WebSearchLink label={action.value.url} destination={action.value.url} />
         </li>
       )}
-      {action.kind === "find-in-page" && action.pattern !== null && <li>{action.pattern}</li>}
+      {action.case === "findInPage" && action.value.pattern !== undefined && <li>{action.value.pattern}</li>}
       {detail.results.map((result, index) => (
         <li key={index}>
           <WebSearchLink
-            label={result.kind === "image" ? t("chat.toolRows.image") : (result.title ?? result.destination)}
-            destination={result.destination}
+            label={
+              result.kind === WebSearchResultKind.IMAGE
+                ? t("chat.toolRows.image")
+                : (result.title ?? result.destination ?? null)
+            }
+            destination={result.destination ?? null}
           />
         </li>
       ))}
@@ -240,8 +244,8 @@ function PatchChangesSummary({
         {!expanded && (
           <AnimatedReveal key="paths">
             {files.map((file) => (
-              <span className="transcript-patch-summary-file" key={file.Path.Absolute}>
-                <span className="transcript-patch-path">{file.Path.Relative}</span>
+              <span className="transcript-patch-summary-file" key={file.path.absolute}>
+                <span className="transcript-patch-path">{file.path.relative}</span>
                 <PatchCounts file={file} />
               </span>
             ))}
@@ -256,11 +260,11 @@ function PatchCounts({ file }: Readonly<{ file: PatchChangedFile }>) {
   const wholeFileDeletion = hasOnlyWholeFileDeletion(file);
   return (
     <span className="transcript-patch-counts">
-      {file.Removed !== null && (file.Removed > 0 || wholeFileDeletion) ? (
-        <span className="transcript-patch-count transcript-patch-count--removed">-{file.Removed}</span>
+      {file.removed !== undefined && (file.removed > 0 || wholeFileDeletion) ? (
+        <span className="transcript-patch-count transcript-patch-count--removed">-{file.removed}</span>
       ) : null}
-      {file.Added > 0 ? (
-        <span className="transcript-patch-count transcript-patch-count--added">+{file.Added}</span>
+      {file.added > 0 ? (
+        <span className="transcript-patch-count transcript-patch-count--added">+{file.added}</span>
       ) : null}
     </span>
   );
@@ -274,26 +278,32 @@ function PatchChangesDetails({
     <div className="transcript-patch-details">
       <div className="transcript-patch-files">
         {files.map((file) => (
-          <section className="transcript-patch-file" key={file.Path.Absolute}>
+          <section className="transcript-patch-file" key={file.path.absolute}>
             <div className="transcript-patch-detail-path">
-              <span className="transcript-patch-path">{file.Path.Relative}</span>
+              <span className="transcript-patch-path">{file.path.relative}</span>
               <PatchCounts file={file} />
             </div>
-            {file.Operations.flatMap((operation) => operation.Groups).map((group, groupIndex) => (
-              <SyntaxHighlightedCode
-                code={group.Lines.map((line) => line.Content).join("\n")}
-                key={groupIndex}
-                languageHint={file.Path.Relative}
-                lineClassName={(lineIndex) =>
-                  cx(
-                    "transcript-patch-source-line",
-                    group.Lines[lineIndex]?.Kind === "added"
-                      ? "transcript-patch-source-line--added"
-                      : "transcript-patch-source-line--removed",
-                  )
-                }
-              />
-            ))}
+            {file.operations
+              .flatMap(({ operation }) =>
+                operation.case === "add" || operation.case === "update" || operation.case === "move"
+                  ? operation.value.groups
+                  : [],
+              )
+              .map((group, groupIndex) => (
+                <SyntaxHighlightedCode
+                  code={group.lines.map((line) => line.content).join("\n")}
+                  key={groupIndex}
+                  languageHint={file.path.relative}
+                  lineClassName={(lineIndex) =>
+                    cx(
+                      "transcript-patch-source-line",
+                      group.lines[lineIndex]?.kind === PatchChangedLineKind.ADDED
+                        ? "transcript-patch-source-line--added"
+                        : "transcript-patch-source-line--removed",
+                    )
+                  }
+                />
+              ))}
           </section>
         ))}
       </div>
@@ -305,7 +315,7 @@ function PatchChangesDetails({
 }
 
 function hasOnlyWholeFileDeletion(file: PatchChangedFile): boolean {
-  return file.Operations.every((operation) => operation.Kind === "delete");
+  return file.operations.every(({ operation }) => operation.case === "delete");
 }
 
 function ExpandableToolRow({ presentation }: Readonly<{ presentation: ExpandableToolPresentation }>) {

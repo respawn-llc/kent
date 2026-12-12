@@ -2,7 +2,8 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeAll, expect, it } from "bun:test";
 
-import type { ChatTranscriptCommittedRow } from "@/api";
+import { EntryVisibility, NoticeMessageType, NoticeReason, NoticeSeverity } from "@/api";
+import { committed } from "@/test-support/transcript-window";
 import { appI18n, initializeI18n } from "@/i18n";
 import { createTestServices, TestAppProviders } from "@/test-support/app-services";
 
@@ -13,24 +14,18 @@ beforeAll(initializeI18n);
 it("keeps the complete connection-switch warning visible without disclosure", async () => {
   const previous = "previous-connection-".repeat(50);
   const current = "replacement-connection-".repeat(50);
-  const row = {
-    Visibility: "ongoing",
-    Integrity: 0,
-    Kind: "notice",
-    Locator: { event_sequence: 1, row_ordinal: 1 },
-    User: null,
-    Assistant: null,
-    ToolCall: null,
-    Tool: null,
-    ReasoningTrace: null,
-    Notice: {
-      Reason: "connection_fallback",
-      Severity: "warning",
-      ConnectionFallback: { previous_id: previous, current_id: current },
+  const row = committed(
+    1,
+    {
+      case: "notice",
+      value: {
+        reason: NoticeReason.CONNECTION_FALLBACK,
+        severity: NoticeSeverity.WARNING,
+        connectionFallback: { previousId: previous, currentId: current },
+      },
     },
-    ReviewerFeedback: null,
-    ReviewerError: null,
-  } satisfies ChatTranscriptCommittedRow;
+    { visibility: EntryVisibility.ONGOING },
+  );
   const view = render(
     <TestAppProviders skipAnimations services={createTestServices([])}>
       <TranscriptNoticeRow row={row} />
@@ -48,31 +43,25 @@ it("collapses structured worktree summaries without touching model-visible detai
   const user = userEvent.setup();
   const cwd = "/Users/engineer/.kent/worktrees/project/803";
   const detail = `Model-visible context: ${cwd}`;
-  const row = {
-    Visibility: "ongoing_collapsed",
-    Integrity: 0,
-    Kind: "notice",
-    Locator: { event_sequence: 1, row_ordinal: 1 },
-    User: null,
-    Assistant: null,
-    ToolCall: null,
-    Tool: null,
-    ReasoningTrace: null,
-    ReviewerFeedback: null,
-    ReviewerError: null,
-    Notice: {
-      Reason: "runtime_diagnostic",
-      Severity: "info",
-      MessageType: "worktree_mode",
-      Diagnostic: { Code: "context", Detail: detail },
-      Worktree: {
-        Branch: "feature",
-        EffectiveCwd: cwd,
-        WorktreePath: cwd,
-        WorkspaceRoot: "/Users/engineer/project",
+  const row = committed(
+    1,
+    {
+      case: "notice",
+      value: {
+        reason: NoticeReason.RUNTIME_DIAGNOSTIC,
+        severity: NoticeSeverity.INFO,
+        messageType: NoticeMessageType.WORKTREE_MODE,
+        diagnostic: { code: "context", detail: detail },
+        worktree: {
+          branch: "feature",
+          effectiveCwd: cwd,
+          worktreePath: cwd,
+          workspaceRoot: "/Users/engineer/project",
+        },
       },
     },
-  } satisfies ChatTranscriptCommittedRow;
+    { visibility: EntryVisibility.ONGOING_COLLAPSED },
+  );
   render(
     <TestAppProviders
       skipAnimations
@@ -97,7 +86,7 @@ it("collapses structured worktree summaries without touching model-visible detai
   await waitFor(async () => {
     expect(await navigator.clipboard.readText()).toBe(detail);
   });
-  expect(row.Notice.Worktree.EffectiveCwd).toBe(cwd);
+  expect(row.row.value.worktree?.effectiveCwd).toBe(cwd);
 });
 
 it.each(["runtime_diagnostic", "cache_warning"] as const)(
@@ -105,24 +94,18 @@ it.each(["runtime_diagnostic", "cache_warning"] as const)(
   async (reason) => {
     const user = userEvent.setup();
     const detail = "x".repeat(650);
-    const row = {
-      Visibility: "ongoing_collapsed",
-      Integrity: 0,
-      Kind: "notice",
-      Locator: { event_sequence: 1, row_ordinal: 1 },
-      User: null,
-      Assistant: null,
-      ToolCall: null,
-      Tool: null,
-      ReasoningTrace: null,
-      ReviewerFeedback: null,
-      ReviewerError: null,
-      Notice: {
-        Reason: reason,
-        Severity: reason === "cache_warning" ? "warning" : "error",
-        Diagnostic: { Code: "failure", Detail: detail },
+    const row = committed(
+      1,
+      {
+        case: "notice",
+        value: {
+          reason: reason === "cache_warning" ? NoticeReason.CACHE_WARNING : NoticeReason.RUNTIME_DIAGNOSTIC,
+          severity: reason === "cache_warning" ? NoticeSeverity.WARNING : NoticeSeverity.ERROR,
+          diagnostic: { code: "failure", detail: detail },
+        },
       },
-    } satisfies ChatTranscriptCommittedRow;
+      { visibility: EntryVisibility.ONGOING_COLLAPSED },
+    );
     render(
       <TestAppProviders skipAnimations services={createTestServices([])}>
         <TranscriptNoticeRow row={row} />
@@ -143,27 +126,21 @@ it("keeps user shell output hidden until expanded and displays it as unparsed te
   const services = createTestServices([]);
   const command = "echo '**literal**'";
   const fullText = `${command}\n**literal**\n<result>raw output</result>`;
-  const row = {
-    Visibility: "ongoing_collapsed",
-    Integrity: 0,
-    Kind: "notice",
-    Locator: { event_sequence: 1, row_ordinal: 1 },
-    User: null,
-    Assistant: null,
-    ToolCall: null,
-    Tool: null,
-    ReasoningTrace: null,
-    Notice: {
-      Reason: "runtime_diagnostic",
-      Severity: "info",
-      MessageType: "user_shell_command",
-      CompactLabel: command,
-      CondensedText: command,
-      Diagnostic: { Code: "user_shell_command", Detail: fullText },
+  const row = committed(
+    1,
+    {
+      case: "notice",
+      value: {
+        reason: NoticeReason.RUNTIME_DIAGNOSTIC,
+        severity: NoticeSeverity.INFO,
+        messageType: NoticeMessageType.USER_SHELL_COMMAND,
+        compactLabel: command,
+        condensedText: command,
+        diagnostic: { code: "user_shell_command", detail: fullText },
+      },
     },
-    ReviewerFeedback: null,
-    ReviewerError: null,
-  } satisfies ChatTranscriptCommittedRow;
+    { visibility: EntryVisibility.ONGOING_COLLAPSED },
+  );
   render(
     <TestAppProviders skipAnimations services={services}>
       <TranscriptNoticeRow row={row} />
@@ -184,20 +161,14 @@ it("keeps user shell output hidden until expanded and displays it as unparsed te
 it("shows a detail-visible Thinking update once without disclosure or actions", async () => {
   const services = createTestServices([]);
   const effort = "high";
-  const row = {
-    Visibility: "detail",
-    Integrity: 0,
-    Kind: "notice",
-    Locator: { event_sequence: 1, row_ordinal: 1 },
-    User: null,
-    Assistant: null,
-    ToolCall: null,
-    Tool: null,
-    ReasoningTrace: null,
-    Notice: { Reason: "thinking_update", Severity: "info", ThinkingEffort: effort },
-    ReviewerFeedback: null,
-    ReviewerError: null,
-  } satisfies ChatTranscriptCommittedRow;
+  const row = committed(
+    1,
+    {
+      case: "notice",
+      value: { reason: NoticeReason.THINKING_UPDATE, severity: NoticeSeverity.INFO, thinkingEffort: effort },
+    },
+    { visibility: EntryVisibility.DETAIL },
+  );
   const view = render(
     <TestAppProviders skipAnimations services={services}>
       <TranscriptNoticeRow row={row} />
@@ -210,7 +181,7 @@ it("shows a detail-visible Thinking update once without disclosure or actions", 
 
   view.rerender(
     <TestAppProviders skipAnimations services={services}>
-      <TranscriptNoticeRow row={{ ...row, Visibility: "hidden" }} />
+      <TranscriptNoticeRow row={{ ...row, visibility: EntryVisibility.HIDDEN }} />
     </TestAppProviders>,
   );
   expect(view.container).toBeEmptyDOMElement();

@@ -18,7 +18,7 @@ import { transcriptSource, type ChatTranscriptHandler } from "./observation";
 export { transcriptSource, observeTranscript, type ChatTranscriptHandler } from "./observation";
 export { goalSource, observeGoal, type GoalObservationHandler } from "./goalObservation";
 export { RuntimeHarness } from "./runtime";
-export { TranscriptHarness } from "./transcript";
+export { TranscriptHarness, transcriptHydrationPayload } from "./transcript";
 
 export const target: ChatSessionTarget = {
   projectID: "project-1",
@@ -119,7 +119,7 @@ export function incompatibleHydration(
     ...payload,
     SessionIdentity: { ...payload.SessionIdentity, SessionName: sessionName },
     TailSegment: {
-      Entries: [{ ...row(10), User: { Text: text, QueueItemIDs: [] } }],
+      Entries: [row(10, { text: text, queueItemIds: [] })],
       OlderCursor: null,
       HasMoreAbove: false,
     },

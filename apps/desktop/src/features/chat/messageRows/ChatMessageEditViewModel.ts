@@ -59,12 +59,12 @@ export function createChatMessageEditViewModel({
   const activate = Atom.fn<ChatMessageEditActivation>()(
     (input) =>
       Effect.gen(function* () {
-        const rollbackTargetID = input.item.value.RollbackTargetID;
+        const rollbackTargetID = input.item.value.rollbackTargetId;
         if (target === null || rollbackTargetID == null || observer.getCurrentResult().isPending) return;
         yield* Effect.tryPromise(async () =>
           observer.mutate({
             target,
-            fork: { rollbackTargetID, initialInput: combineDraft(input.item.value.Text, input.draft) },
+            fork: { rollbackTargetID, initialInput: combineDraft(input.item.value.text, input.draft) },
             onSuccess: input.onSuccess,
           }),
         ).pipe(Effect.ignore);
