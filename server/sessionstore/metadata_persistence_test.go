@@ -485,6 +485,26 @@ func TestPersistedSessionDirectoryContainsOnlyStableArtifacts(t *testing.T) {
 	}
 }
 
+func TestEventLogRequiresCommittedMetadataAfterFirstWriteFailure(t *testing.T) {
+	observer := &flakyPersistenceObserver{failuresRemaining: 1}
+	store, err := NewLazy(t.TempDir(), "workspace-x", "/tmp/work", testSessionCategory, WithPersistenceObserver(observer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnsureDurable(); !errors.Is(err, ErrMutationDefinitelyUncommitted) {
+		t.Fatalf("first metadata write: %v", err)
+	}
+	if _, err := store.MaterializeEventLog(); err == nil {
+		t.Fatal("materialized a transcript without a committed Session")
+	}
+	if err := store.SetInputDraft("", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.MaterializeEventLog(); err != nil {
+		t.Fatalf("materialize after retry: %v", err)
+	}
+}
+
 func TestMetadataPersistenceRetriesSameValueUntilObserverSucceeds(t *testing.T) {
 	observer := &flakyPersistenceObserver{failuresRemaining: 1}
 	store, err := NewLazy(t.TempDir(), "workspace-x", "/tmp/work", testSessionCategory, WithPersistenceObserver(observer))
