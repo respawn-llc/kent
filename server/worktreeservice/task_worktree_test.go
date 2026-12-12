@@ -1835,12 +1835,15 @@ func TestDeleteTaskWorktreeLeavesUnmanagedBranchUntouched(t *testing.T) {
 	if err := env.store.UpsertWorktreeRecord(env.ctx, record); err != nil {
 		t.Fatal(err)
 	}
-	result, err := env.service.DeleteTaskWorktree(env.ctx, DeleteTaskWorktreeRequest{TaskID: string(task.ID)})
+	result, err := env.service.DeleteTaskWorktree(env.ctx, string(task.ID))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !result.Deleted || result.BranchCleanup.GetKind() != worktreepb.BranchCleanupOutcomeKind_WORKTREE_BRANCH_CLEANUP_OUTCOME_NOT_APPLICABLE {
+	if result.GetKind() != worktreepb.BranchCleanupOutcomeKind_WORKTREE_BRANCH_CLEANUP_OUTCOME_NOT_APPLICABLE {
 		t.Fatalf("cleanup = %+v, want deleted worktree without branch cleanup", result)
+	}
+	if _, err := env.store.GetWorktreeRecordByID(env.ctx, record.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("lookup after deletion: %v", err)
 	}
 	runGit(t, env.workspaceRoot, "show-ref", "--verify", "refs/heads/"+task.ShortID)
 }
@@ -1856,15 +1859,15 @@ func TestDeleteTaskWorktreeRetainsUnmergedBranch(t *testing.T) {
 		t.Fatal(err)
 	}
 	runGit(t, taskWorktreeRoot(created.Worktree), "commit", "--allow-empty", "-m", "unmerged task work")
-	result, err := env.service.DeleteTaskWorktree(env.ctx, DeleteTaskWorktreeRequest{TaskID: string(task.ID)})
+	result, err := env.service.DeleteTaskWorktree(env.ctx, string(task.ID))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !result.Deleted || result.BranchCleanup.GetKind() != worktreepb.BranchCleanupOutcomeKind_WORKTREE_BRANCH_CLEANUP_OUTCOME_RETAINED {
+	if result.GetKind() != worktreepb.BranchCleanupOutcomeKind_WORKTREE_BRANCH_CLEANUP_OUTCOME_RETAINED {
 		t.Fatalf("cleanup = %+v, want deleted worktree with retained branch", result)
 	}
-	if result.BranchCleanup.GetBranchName() != task.ShortID || result.BranchCleanup.GetDiagnostic() == "" {
-		t.Fatalf("cleanup lacks branch or Git diagnostic: %+v", result.BranchCleanup)
+	if result.GetBranchName() != task.ShortID || result.GetDiagnostic() == "" {
+		t.Fatalf("cleanup lacks branch or Git diagnostic: %+v", result)
 	}
 	if _, err := os.Stat(taskWorktreeRoot(created.Worktree)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("worktree still exists: %v", err)
@@ -1890,11 +1893,11 @@ func TestDeleteTaskWorktreeRemovesManagedWorktreeAndBranch(t *testing.T) {
 		t.Fatalf("MaterializeInitialTaskWorktree: %v", err)
 	}
 
-	resp, err := env.service.DeleteTaskWorktree(env.ctx, DeleteTaskWorktreeRequest{TaskID: string(task.ID)})
+	resp, err := env.service.DeleteTaskWorktree(env.ctx, string(task.ID))
 	if err != nil {
 		t.Fatalf("DeleteTaskWorktree: %v", err)
 	}
-	if !resp.Deleted || resp.WorktreeID != taskWorktreeID(created.Worktree) || resp.BranchCleanup.GetKind() != worktreepb.BranchCleanupOutcomeKind_WORKTREE_BRANCH_CLEANUP_OUTCOME_DELETED {
+	if resp.GetKind() != worktreepb.BranchCleanupOutcomeKind_WORKTREE_BRANCH_CLEANUP_OUTCOME_DELETED {
 		t.Fatalf("DeleteTaskWorktree response = %+v, want deleted worktree and branch", resp)
 	}
 	if _, err := os.Stat(taskWorktreeRoot(created.Worktree)); !errors.Is(err, os.ErrNotExist) {

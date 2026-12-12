@@ -320,16 +320,6 @@ func (e *TaskWorktreeBaseCommitMismatchError) Error() string {
 	return fmt.Sprintf("task worktree %q was created from %q, not requested commit %q", e.WorktreeID, *e.CreationBaseCommitOID, e.RequestedCommitOID)
 }
 
-type DeleteTaskWorktreeRequest struct {
-	TaskID string
-}
-
-type DeleteTaskWorktreeResponse struct {
-	Deleted       bool
-	WorktreeID    string
-	BranchCleanup *worktreepb.BranchCleanupOutcome
-}
-
 func NewService(metadataStore *metadata.Store, gitInspector *GitInspector, authority *sessionruntime.Authority, publisher runtimePublisher, processes processSource, opts ServiceOptions) *Service {
 	if gitInspector == nil {
 		gitInspector = NewGitInspector(nil)
@@ -1408,115 +1398,100 @@ func sameCreationBaseCommit(creationBaseCommitOID *string, requestedCommitOID st
 	return creationBaseCommitOID != nil && strings.TrimSpace(*creationBaseCommitOID) == strings.TrimSpace(requestedCommitOID)
 }
 
-func (s *Service) DeleteTaskWorktree(ctx context.Context, req DeleteTaskWorktreeRequest) (result DeleteTaskWorktreeResponse, resultErr error) {
-	var retargeted uint64
-	defer func() { resultErr = deletionProgressError(retargeted, resultErr) }()
+func (s *Service) DeleteTaskWorktree(ctx context.Context, taskID string) (*worktreepb.BranchCleanupOutcome, error) {
 	if s == nil || s.metadata == nil || s.git == nil {
-		return DeleteTaskWorktreeResponse{}, errors.New("worktree service dependencies are required")
+		return nil, errors.New("worktree service dependencies are required")
 	}
-	taskID := strings.TrimSpace(req.TaskID)
+	taskID = strings.TrimSpace(taskID)
 	task, err := s.metadata.Queries().GetTask(ctx, taskID)
 	if err != nil {
-		return DeleteTaskWorktreeResponse{}, err
+		return nil, err
 	}
 	worktreeID := strings.TrimSpace(task.ManagedWorktreeID.String)
 	if !task.ManagedWorktreeID.Valid || worktreeID == "" {
-		return DeleteTaskWorktreeResponse{}, nil
+		return nil, nil
 	}
 	record, err := s.metadata.GetWorktreeRecordByID(ctx, worktreeID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return DeleteTaskWorktreeResponse{}, nil
+			return nil, nil
 		}
-		return DeleteTaskWorktreeResponse{}, err
+		return nil, err
 	}
 	workspace, err := s.metadata.GetWorkspaceByID(ctx, record.WorkspaceID)
 	if err != nil {
-		return DeleteTaskWorktreeResponse{}, err
+		return nil, err
 	}
 	workspaceRoot := strings.TrimSpace(workspace.CanonicalRootPath)
 	if workspaceRoot == "" {
-		return DeleteTaskWorktreeResponse{}, fmt.Errorf("workspace %q has no root path", strings.TrimSpace(record.WorkspaceID))
+		return nil, fmt.Errorf("workspace %q has no root path", strings.TrimSpace(record.WorkspaceID))
 	}
 	lease, err := s.acquireWorkspaceMutationLease(ctx, record.WorkspaceID)
 	if err != nil {
-		return DeleteTaskWorktreeResponse{}, err
+		return nil, err
 	}
 	defer lease.Release()
 	task, err = s.metadata.Queries().GetTask(ctx, taskID)
 	if err != nil {
-		return DeleteTaskWorktreeResponse{}, err
+		return nil, err
 	}
 	if !task.ManagedWorktreeID.Valid || strings.TrimSpace(task.ManagedWorktreeID.String) != worktreeID {
-		return DeleteTaskWorktreeResponse{}, nil
+		return nil, nil
 	}
 	record, err = s.metadata.GetWorktreeRecordByID(ctx, worktreeID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return DeleteTaskWorktreeResponse{}, nil
+			return nil, nil
 		}
-		return DeleteTaskWorktreeResponse{}, err
+		return nil, err
 	}
 	if err := s.ensureNoOtherNonTerminalTasksManageWorktree(ctx, taskID, record); err != nil {
-		return DeleteTaskWorktreeResponse{}, err
+		return nil, err
 	}
 	topology, err := s.projectTopology(ctx, record.WorkspaceID, workspaceRoot)
 	if err != nil {
-		return DeleteTaskWorktreeResponse{}, err
+		return nil, err
 	}
 	entry, found := topologyEntryByWorktreeID(topology, worktreeID)
 	if !found {
-		return DeleteTaskWorktreeResponse{}, fmt.Errorf("managed worktree %q is absent from projected topology: %w", worktreeID, worktreecontract.ErrWorktreeNotFound)
+		return nil, fmt.Errorf("managed worktree %q is absent from projected topology: %w", worktreeID, worktreecontract.ErrWorktreeNotFound)
 	}
 	if _, err := deletionSelector(entry); err != nil {
-		return DeleteTaskWorktreeResponse{}, err
+		return nil, err
 	}
-	if err := s.checkDeleteTargetActivity(ctx, &record, &record.CanonicalRoot, s.authority.HasBlockingRuntimeActivity); err != nil {
-		return DeleteTaskWorktreeResponse{}, err
+	if err := s.checkDeleteTargetActivity(ctx, &record, record.CanonicalRoot, s.authority.HasBlockingRuntimeActivity); err != nil {
+		return nil, err
 	}
-	var target syncedWorktree
-	targetFound := entry.GetRegistered() != nil
-	if targetFound {
-		gitEntry, err := gitWorktreeFromFacts(entry.GetRegistered().GetGit())
-		if err != nil {
-			return DeleteTaskWorktreeResponse{}, err
-		}
-		target = syncedWorktree{record: record, git: gitEntry}
+	target, err := deletionTarget(entry, &record)
+	if err != nil {
+		return nil, err
 	}
 	forceRemoval := false
-	if targetFound {
-		dirtyState, err := s.git.ProbeDirtyState(ctx, target.record.CanonicalRoot)
+	if target.live != nil {
+		dirtyState, err := s.git.ProbeDirtyState(ctx, record.CanonicalRoot)
 		if err != nil {
-			return DeleteTaskWorktreeResponse{}, err
+			return nil, err
 		}
 		forceRemoval = dirtyState.Kind != worktreepb.DirtyStateKind_DIRTY_STATE_CLEAN
 	}
-	retargeted, err = s.retargetDeleteSessions(ctx, metadata.Binding{
+	retargeted, err := s.removeWorktree(ctx, metadata.Binding{
 		WorkspaceID:   record.WorkspaceID,
 		CanonicalRoot: workspaceRoot,
-	}, record)
+	}, target, forceRemoval)
 	if err != nil {
-		return DeleteTaskWorktreeResponse{}, err
-	}
-	if err := s.checkDeleteBackgroundProcesses(&record.CanonicalRoot); err != nil {
-		return DeleteTaskWorktreeResponse{}, err
-	}
-	if targetFound {
-		if err := s.git.Remove(ctx, workspaceRoot, target.record.CanonicalRoot, forceRemoval); err != nil {
-			return DeleteTaskWorktreeResponse{}, err
-		}
+		return nil, err
 	}
 	cleanup := &worktreepb.BranchCleanupOutcome{Kind: worktreepb.BranchCleanupOutcomeKind_WORKTREE_BRANCH_CLEANUP_OUTCOME_NOT_APPLICABLE}
 	if record.Managed {
-		cleanup = s.cleanupDeletedBranch(ctx, workspaceRoot, entry, &record, worktreepb.BranchCleanupMode_WORKTREE_BRANCH_CLEANUP_MODE_AUTO_IF_KENT_CREATED)
+		cleanup = s.cleanupDeletedBranch(ctx, workspaceRoot, target, worktreepb.BranchCleanupMode_WORKTREE_BRANCH_CLEANUP_MODE_AUTO_IF_KENT_CREATED)
 	}
 	if cleanup.GetKind() == worktreepb.BranchCleanupOutcomeKind_WORKTREE_BRANCH_CLEANUP_OUTCOME_RETAINED {
-		slog.WarnContext(ctx, "task worktree branch retained", "task_id", req.TaskID, "worktree_id", worktreeID, "branch", cleanup.GetBranchName(), "diagnostic", cleanup.GetDiagnostic())
+		slog.WarnContext(ctx, "task worktree branch retained", "task_id", taskID, "worktree_id", worktreeID, "branch", cleanup.GetBranchName(), "diagnostic", cleanup.GetDiagnostic())
 	}
 	if err := s.metadata.DeleteWorktreeRecordByID(ctx, worktreeID); err != nil {
-		return DeleteTaskWorktreeResponse{}, err
+		return nil, deletionProgressError(retargeted, err)
 	}
-	return DeleteTaskWorktreeResponse{Deleted: true, WorktreeID: worktreeID, BranchCleanup: cleanup}, nil
+	return cleanup, nil
 }
 
 // EnsureTaskWorktreeDeletable preflights the blockers that canceling a task's own

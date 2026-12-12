@@ -105,7 +105,7 @@ func TestDeleteTaskWorktreeBlocksGitMainBeforeCleanupSideEffects(t *testing.T) {
 		t.Fatalf("GetWorktreeRecordByID before delete: %v", err)
 	}
 
-	_, err = env.service.DeleteTaskWorktree(env.ctx, DeleteTaskWorktreeRequest{TaskID: string(task.ID)})
+	_, err = env.service.DeleteTaskWorktree(env.ctx, string(task.ID))
 	if !errors.Is(err, worktreecontract.ErrWorktreeBlocked) {
 		t.Fatalf("DeleteTaskWorktree error = %v, want ErrWorktreeBlocked", err)
 	}
