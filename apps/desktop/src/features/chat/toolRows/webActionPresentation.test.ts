@@ -13,7 +13,6 @@ function fixture(
   family: "web_search" | "default" = "web_search",
 ) {
   const meta: TranscriptNonQuestionToolPresentation = {
-    ToolName: toolName,
     Presentation: family,
     RenderBehavior: "default",
     IsShell: false,

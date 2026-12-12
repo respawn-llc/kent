@@ -79,7 +79,7 @@ func TestApproveTransitionExpandedToFanout(t *testing.T) {
 				return
 			}
 			if err != nil || len(applied.Mutation.Removed) != 1 || !applied.Mutation.Removed[0].Equal(source.Reference) ||
-				len(applied.AutomaticIntents) != 2 {
+				len(applied.Mutation.Created) != 2 {
 				t.Fatalf("approve did not replace the source and start both branches: %+v, %v", applied, err)
 			}
 			pending, err := store.ListPendingApprovals(ctx, task.ID)
