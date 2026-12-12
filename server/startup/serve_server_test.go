@@ -827,7 +827,7 @@ func TestMissingConfigServeStartsBootstrapSurfaceBeforeAuthReady(t *testing.T) {
 		t.Fatalf("readiness = %+v, want not ready with onboarding cause", readiness)
 	}
 	cause := readiness.Causes[0]
-	if cause.Code != string(serverapi.ServerNotReadyOnboardingRequired) ||
+	if cause.Code != serverapi.ErrServerNotReadyOnboardingRequired.Code() ||
 		cause.Severity != serverpb.ReadinessSeverity_READINESS_SEVERITY_ERROR ||
 		cause.Summary != nil ||
 		cause.NextAction != nil {
@@ -987,16 +987,16 @@ func TestMissingConfigFinalizeActivationFailureIsTypedAndRetryConflicts(t *testi
 	if !errors.As(err, &pathErr) || pathErr.Path != layout.RecoveryRoot {
 		t.Fatalf("activation cause = %v, want generated recovery path error at %s", readyErr.Unwrap(), layout.RecoveryRoot)
 	}
-	details := readyErr.Details.(serverapi.ServerNotReadyDetails)
+	details := readyErr.Details
 	if !details.OnboardingCompleted || details.SettingsPath == nil || *details.SettingsPath == "" || details.Diagnostic == nil || *details.Diagnostic == "" {
 		t.Fatalf("activation details = %+v", details)
 	}
 	_, gated := server.deps.ActiveCore()
 	var later *serverapi.ServerNotReadyError
-	if !errors.As(gated, &later) || later.Reason != readyErr.Reason {
+	if !errors.As(gated, &later) || later.Details.Reason != readyErr.Details.Reason {
 		t.Fatalf("request after activation failure: %v", gated)
 	}
-	saved := later.Details.(serverapi.ServerNotReadyDetails)
+	saved := later.Details
 	if !saved.OnboardingCompleted || saved.SettingsPath == nil || *saved.SettingsPath != *details.SettingsPath {
 		t.Fatalf("activation lost saved settings: %+v", saved)
 	}

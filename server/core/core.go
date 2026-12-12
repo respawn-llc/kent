@@ -357,7 +357,7 @@ type configuredCoreOnboardingFinalizeService struct {
 }
 
 func (s configuredCoreOnboardingFinalizeService) Finalize(context.Context, *onboardingpb.FinalizeRequest) (*onboardingpb.FinalizeSuccess, error) {
-	return nil, serverapi.NewOnboardingFinalizeError(serverapi.OnboardingFinalizeConfigAlreadyExists, serverapi.OnboardingConfigAlreadyExistsDetails{SettingsPath: s.settingsPath}, nil)
+	return nil, serverapi.OnboardingConfigAlreadyExists(s.settingsPath)
 }
 
 func configuredCoreSettingsPath(cfg config.App) string {

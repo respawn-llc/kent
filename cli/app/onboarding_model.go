@@ -338,8 +338,7 @@ func onboardingCommittedActivationFailed(err error) bool {
 	if !errors.As(err, &readinessErr) {
 		return false
 	}
-	details, ok := readinessErr.Details.(serverapi.ServerNotReadyDetails)
-	return ok && details.OnboardingCompleted
+	return readinessErr.Details.GetOnboardingCompleted()
 }
 
 func (m *onboardingModel) currentStep() *onboardingStepDefinition {

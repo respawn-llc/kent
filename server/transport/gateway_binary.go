@@ -473,8 +473,7 @@ func binaryServerNotReadyDetails(err error) (*serverpb.ServerNotReadyDetails, bo
 	if !errors.As(err, &notReady) {
 		return nil, false
 	}
-	details, conversionErr := protoapi.ServerNotReadyToProto(notReady)
-	return details, conversionErr == nil
+	return notReady.Details, true
 }
 
 func connectionSessionAttachmentTargetDetails(

@@ -402,11 +402,12 @@ func (d *startupGatewayDependencies) activationError(resp *onboardingpb.Finalize
 	snapshot := d.snapshot.Load()
 	settingsPath := resp.GetSettingsPath()
 	diagnostic := err.Error()
-	failure := serverapi.NewServerNotReadyError(serverapi.ServerNotReadyActivationFailed, serverapi.ServerNotReadyDetails{
+	failure := &serverapi.ServerNotReadyError{Details: &serverpb.ServerNotReadyDetails{
+		Reason:              serverpb.ServerNotReadyReason_SERVER_NOT_READY_REASON_ACTIVATION_FAILED,
 		OnboardingCompleted: true,
 		SettingsPath:        &settingsPath,
 		Diagnostic:          &diagnostic,
-	}, err)
+	}, Cause: err}
 	d.snapshot.Store(&startupDependencySnapshot{cfg: snapshot.cfg, activation: failure})
 	return failure
 }
@@ -415,7 +416,7 @@ func (snapshot *startupDependencySnapshot) unavailable() *serverapi.ServerNotRea
 	if snapshot.activation != nil {
 		return snapshot.activation
 	}
-	return serverapi.NewServerNotReadyError(serverapi.ServerNotReadyOnboardingRequired, nil, nil)
+	return serverapi.OnboardingRequired()
 }
 
 func (d *startupGatewayDependencies) ActiveCore() (transport.GatewayDependencies, error) {
@@ -435,7 +436,7 @@ func (d *startupGatewayDependencies) GetReadiness(ctx context.Context, req *empt
 	if err != nil {
 		return nil, err
 	}
-	reason := string(snapshot.unavailable().Reason)
+	reason := snapshot.unavailable().Code()
 	diagnosticID := reason
 	if snapshot.activation != nil {
 		diagnosticID += ":" + snapshot.activation.Unwrap().Error()
