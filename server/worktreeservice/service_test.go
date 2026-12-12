@@ -885,7 +885,7 @@ func TestSwitchSessionTargetRejectsInvalidPreviousTargetBeforeMetadataMutation(t
 		git: GitWorktree{},
 	}
 
-	if err := env.service.switchSessionTarget(env.ctx, workspaceCtx, nil, &next, func(context.Context, *worktreepb.SessionExecutionTarget, *session.WorktreeReminderState) error {
+	if err := env.service.switchSessionTarget(env.ctx, workspaceCtx, nil, &next, nil, func(context.Context, *worktreepb.SessionExecutionTarget, *session.WorktreeReminderState) error {
 		t.Fatal("invalid target reached runtime synchronization")
 		return nil
 	}); err == nil {

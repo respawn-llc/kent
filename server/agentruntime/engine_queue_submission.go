@@ -139,7 +139,7 @@ func (e *Engine) RunExecutionTargetTransition(ctx context.Context, onScheduled f
 
 func (e *Engine) ApplyWorktreeTransitionTerminal(
 	ctx context.Context,
-	apply func(context.Context) error,
+	apply func(context.Context, *session.WorktreeReminderState) error,
 ) error {
 	if apply == nil {
 		return errors.New("worktree transition terminal mutation is required")
@@ -152,7 +152,7 @@ func (e *Engine) ApplyWorktreeTransitionTerminal(
 	}
 	deferred := submitEngineRuntimeOperation(e, func(operationCtx context.Context) (struct{}, error) {
 		previous := e.WorktreeReminderState()
-		err := apply(operationCtx)
+		err := apply(operationCtx, previous)
 		if classifyWorktreeSchedulingError(err).indeterminate != nil {
 			// Close the FIFO before its worker can pick up another mutation.
 			e.closeAdmissionAfterRuntimeAbort()

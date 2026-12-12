@@ -315,7 +315,7 @@ func (s *Service) executeEnterWorktree(ctx context.Context, sessionID string, se
 	if err != nil {
 		return worktreeTransitionFailure(err)
 	}
-	apply := func(applyCtx context.Context) error {
+	apply := func(applyCtx context.Context, previousReminder *session.WorktreeReminderState) error {
 		if topologyIsCurrent(entry, workspaceCtx.target) {
 			return nil
 		}
@@ -327,7 +327,7 @@ func (s *Service) executeEnterWorktree(ctx context.Context, sessionID string, se
 		if err != nil {
 			return worktreeTransitionFailure(err)
 		}
-		return s.switchSessionTarget(applyCtx, workspaceCtx, previous, next, sync)
+		return s.switchSessionTarget(applyCtx, workspaceCtx, previous, next, previousReminder, sync)
 	}
 	return worktreeUnappliedTechnicalUnlessClassified(authority(apply))
 }
@@ -361,8 +361,8 @@ func (s *Service) executeLeaveWorktree(ctx context.Context, sessionID string, au
 	if _, err := gitWorktreeFromFacts(main.Git); err != nil {
 		return worktreeTransitionFailure(err)
 	}
-	apply := func(applyCtx context.Context) error {
-		return s.switchSessionTarget(applyCtx, workspaceCtx, previous, nil, sync)
+	apply := func(applyCtx context.Context, previousReminder *session.WorktreeReminderState) error {
+		return s.switchSessionTarget(applyCtx, workspaceCtx, previous, nil, previousReminder, sync)
 	}
 	return worktreeUnappliedTechnicalUnlessClassified(authority(apply))
 }
