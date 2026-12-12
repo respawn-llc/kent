@@ -73,28 +73,21 @@ func (e *Engine) ActiveWorkflowAssignmentIdentity(ctx context.Context) (*string,
 	)
 }
 
-func newWorkflowAssignmentSteer() WorkflowAssignmentSteer {
-	return WorkflowAssignmentSteer{deferred: newRuntimeDeferred[session.CommitReceipt]()}
-}
-
-func CompletedWorkflowAssignmentSteer(receipt session.CommitReceipt, err error) WorkflowAssignmentSteer {
-	steer := newWorkflowAssignmentSteer()
-	steer.complete(receipt, err)
-	return steer
+func completedWorkflowAssignmentSteer(receipt session.CommitReceipt, err error) WorkflowAssignmentSteer {
+	deferred := newRuntimeDeferred[session.CommitReceipt]()
+	deferred.complete(receipt, err)
+	return WorkflowAssignmentSteer{deferred: deferred}
 }
 
 func (s WorkflowAssignmentSteer) Wait(ctx context.Context) (session.CommitReceipt, error) {
 	if s.deferred.state == nil {
 		return session.CommitReceipt{}, errors.New("workflow assignment steer is uninitialized")
 	}
-	return s.deferred.Await(ctx)
-}
-
-func (s WorkflowAssignmentSteer) complete(receipt session.CommitReceipt, err error) {
+	receipt, err := s.deferred.Await(ctx)
 	if err == nil && !receipt.Committed {
 		err = errors.New("workflow assignment message was not committed")
 	}
-	s.deferred.complete(receipt, err)
+	return receipt, err
 }
 
 func (e *Engine) SteerWorkflowAssignment(assignment WorkflowAssignment) (WorkflowAssignmentSteer, error) {
@@ -375,7 +368,7 @@ func steerPersistedWorkflowAssignment(
 		}
 	}
 	if !inject {
-		return CompletedWorkflowAssignmentSteer(session.CommitReceipt{Committed: true}, nil), nil
+		return completedWorkflowAssignmentSteer(session.CommitReceipt{Committed: true}, nil), nil
 	}
 	message, err := buildWorkflowAssignmentMessageForKind(assignment, kind)
 	if err != nil {
@@ -389,5 +382,5 @@ func completePersistedWorkflowAssignment(
 	message llm.Message,
 ) WorkflowAssignmentSteer {
 	receipt, err := engine.steerDormantWithCommitReceipt(steerMessageIntent(message))
-	return CompletedWorkflowAssignmentSteer(receipt, err)
+	return completedWorkflowAssignmentSteer(receipt, err)
 }

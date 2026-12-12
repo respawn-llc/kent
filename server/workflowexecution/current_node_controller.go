@@ -21,27 +21,35 @@ const (
 
 type CurrentNodePreparation struct {
 	Session    *workflowstore.PlannedCurrentNodeSession
-	Assignment CurrentNodeAssignmentSteer
+	assignment CurrentNodeAssignment
 }
 
-type CurrentNodeAssignmentSteer interface {
-	Wait(context.Context) (session.CommitReceipt, error)
+func NewAgentPreparation(binding *workflowstore.PlannedCurrentNodeSession, deliver CurrentNodeAssignment) CurrentNodePreparation {
+	return CurrentNodePreparation{Session: binding, assignment: deliver}
 }
 
-type CurrentNodeAssignmentPreparation interface {
-	Prepare(context.Context) error
+// Ownership transfers from the preparing operation to a single admission
+// worker at enqueue. Completion and approval can deliver before that transfer.
+func (p *CurrentNodePreparation) Assignment(ctx context.Context) (AgentStart, error) {
+	if p.assignment == nil {
+		return nil, errors.New("Agent startup preparation is absent")
+	}
+	launch, err := p.assignment(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if launch == nil {
+		return nil, errors.New("Agent assignment returned no launch")
+	}
+	p.assignment = func(context.Context) (AgentStart, error) { return launch, nil }
+	return launch, nil
 }
 
-type CurrentNodeAgentRunner interface {
-	StartAgentCurrentNode(
-		context.Context,
-		workflow.CurrentNodeReference,
-		workflowruntime.TaskPromptDelivery,
-		CurrentNodeAssignmentSteer,
-		func(),
-		workflowruntime.Controller,
-	) (sessionruntime.ExecutionHandle, error)
-}
+// CurrentNodeAssignment commits the assignment and binds startup to its Session.
+type CurrentNodeAssignment func(context.Context) (AgentStart, error)
+
+// AgentStart runs after durable admission, using the delivery mode at dequeue.
+type AgentStart func(context.Context, workflowruntime.TaskPromptDelivery, func(), workflowruntime.Controller) (sessionruntime.ExecutionHandle, error)
 
 type CurrentNodeScriptPublicationPreparation interface {
 	PrepareScriptPublication(
@@ -52,7 +60,6 @@ type CurrentNodeScriptPublicationPreparation interface {
 }
 
 type CurrentNodePublicationRunner interface {
-	CurrentNodeAgentRunner
 	CurrentNodeScriptPublicationPreparation
 	PrepareCurrentNode(context.Context, workflowstore.CurrentNodeStartContext, workflowruntime.TaskPromptDelivery) (CurrentNodePreparation, error)
 }

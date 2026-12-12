@@ -86,7 +86,7 @@ type currentNodeQueuedStart struct {
 	reference          workflow.CurrentNodeReference
 	nodeKind           workflow.NodeKind
 	taskPromptDelivery workflowruntime.TaskPromptDelivery
-	assignmentSteer    CurrentNodeAssignmentSteer
+	assignment         CurrentNodeAssignment
 	policy             currentNodeAdmissionPolicy
 	completion         *currentNodeAdmissionCompletion
 	agentCapacityLease *currentNodeAgentCapacityLease
@@ -187,37 +187,6 @@ func (e *TaskStartPreparationError) InterruptionDetail() workflow.CurrentNodeInt
 	return e.detail
 }
 
-func resolvedCurrentNodeAssignmentSteer(ctx context.Context, steer CurrentNodeAssignmentSteer) (CurrentNodeAssignmentSteer, error) {
-	if steer == nil {
-		return nil, nil
-	}
-	receipt, err := steer.Wait(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if !receipt.Committed {
-		return nil, errors.New("current node assignment was not committed")
-	}
-	return steer, nil
-}
-
-func prepareCurrentNodeAssignmentSteer(
-	ctx context.Context,
-	steer CurrentNodeAssignmentSteer,
-) (CurrentNodeAssignmentSteer, error) {
-	if steer == nil {
-		return nil, nil
-	}
-	preparation, ok := steer.(CurrentNodeAssignmentPreparation)
-	if !ok {
-		return steer, nil
-	}
-	if err := preparation.Prepare(ctx); err != nil {
-		return nil, err
-	}
-	return steer, nil
-}
-
 func (e currentNodeAdmissionError) Error() string {
 	return e.cause.Error()
 }
@@ -243,20 +212,11 @@ func (c *CurrentNodeController) admit(
 	if start.nodeKind == workflow.NodeKindScript {
 		return nil, errors.New("Script publication preparation returned no publication")
 	}
-	if start.assignmentSteer == nil &&
-		(start.taskPromptDelivery == workflowruntime.TaskPromptDeliveryAssignment ||
-			start.policy.isAutomatic()) {
-		return nil, errors.New("Agent admission requires its committed startup preparation")
-	}
-	start.assignmentSteer, err = prepareCurrentNodeAssignmentSteer(ctx, start.assignmentSteer)
+	launch, err := start.assignment(ctx)
 	if err != nil {
 		return nil, err
 	}
-	assignmentSteer, err := resolvedCurrentNodeAssignmentSteer(ctx, start.assignmentSteer)
-	if err != nil {
-		return nil, err
-	}
-	return c.admitAgent(ctx, admission, assignmentSteer)
+	return c.admitAgent(ctx, admission, launch)
 }
 
 func (c *CurrentNodeController) admitPreparedScript(
@@ -313,7 +273,7 @@ func (c *CurrentNodeController) admitPreparedScript(
 func (c *CurrentNodeController) admitAgent(
 	ctx context.Context,
 	admission *currentNodeAdmission,
-	assignmentSteer CurrentNodeAssignmentSteer,
+	launch AgentStart,
 ) (sessionruntime.ExecutionHandle, error) {
 	start := admission.start
 	admitted := false
@@ -335,11 +295,9 @@ func (c *CurrentNodeController) admitAgent(
 		c.mu.Unlock()
 		return nil, currentNodeAdmissionError{cause: err, admitted: admitted}
 	}
-	handle, err := c.runner.StartAgentCurrentNode(
+	handle, err := launch(
 		ctx,
-		start.reference,
 		start.taskPromptDelivery,
-		assignmentSteer,
 		func() { c.releaseAgentCapacity(start.agentCapacityLease) },
 		c,
 	)
@@ -410,16 +368,7 @@ func (c *CurrentNodeController) steerAndWaitStarts(
 		if start.nodeKind == workflow.NodeKindScript {
 			continue
 		}
-		var err error
-		if start.assignmentSteer == nil {
-			err = errors.New("Agent startup preparation is absent")
-		} else {
-			_, err = prepareCurrentNodeAssignmentSteer(ctx, start.assignmentSteer)
-			if err == nil {
-				_, err = resolvedCurrentNodeAssignmentSteer(ctx, start.assignmentSteer)
-			}
-		}
-		if err != nil {
+		if _, err := start.assignment(ctx); err != nil {
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptCleanupTimeout)
 			recoveryErr := c.recoverCurrentNodeStartFailures(cleanupCtx, starts, false, err)
 			cancel()

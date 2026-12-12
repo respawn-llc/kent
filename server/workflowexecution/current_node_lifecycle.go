@@ -66,7 +66,7 @@ func (c *CurrentNodeController) prepareStarts(
 			reference:          input.CurrentNode.Reference,
 			nodeKind:           input.Node.Kind,
 			taskPromptDelivery: nodeDelivery,
-			assignmentSteer:    prepared.Assignment,
+			assignment:         prepared.Assignment,
 			scheduling:         workflow.CurrentNodeSchedulingAdmitted,
 			completion:         newCurrentNodeAdmissionCompletion(),
 		})
