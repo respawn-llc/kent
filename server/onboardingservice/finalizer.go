@@ -14,6 +14,7 @@ import (
 	"core/server/llm"
 	"core/server/onboardingimports"
 	"core/shared/config"
+	"core/shared/protoapi"
 	onboardingpb "core/shared/protoapi/gen/kent/api/onboarding"
 	"core/shared/serverapi"
 	"core/shared/theme"
@@ -76,7 +77,7 @@ func (f *Finalizer) Finalize(_ context.Context, req *onboardingpb.FinalizeReques
 	if exists, err := pathExists(settingsPath); err != nil {
 		return nil, configWriteFailed(settingsPath, "validate", err)
 	} else if exists {
-		return nil, configAlreadyExists(settingsPath)
+		return nil, serverapi.OnboardingConfigAlreadyExists(settingsPath)
 	}
 	ledger := &mutationLedger{}
 	path, err := f.connections.FinishSetup(settingsPath, f.baseline, func(ctx context.Context, initial config.Settings) (config.Settings, config.OnboardingWriteOptions, error) {
@@ -116,10 +117,10 @@ func (f *Finalizer) Finalize(_ context.Context, req *onboardingpb.FinalizeReques
 			return nil, rollbackFailed(configWriteFailed(settingsPath, "write", err), rollbackErr)
 		}
 		if config.IsSettingsFileAlreadyExists(err) {
-			return nil, configAlreadyExists(settingsPath)
+			return nil, serverapi.OnboardingConfigAlreadyExists(settingsPath)
 		}
 		if exists, statErr := pathExists(settingsPath); statErr == nil && exists {
-			return nil, configAlreadyExists(settingsPath)
+			return nil, serverapi.OnboardingConfigAlreadyExists(settingsPath)
 		}
 		return nil, configWriteFailed(settingsPath, "write", err)
 	}
@@ -360,23 +361,18 @@ func (f *Finalizer) executeImports(ctx context.Context, req *onboardingpb.Finali
 		return nil
 	}
 	if err := ctx.Err(); err != nil {
-		return serverapi.NewOnboardingCanceledError(serverapi.OnboardingCancelDiscoveringImports)
+		return canceled(onboardingpb.CancelPhase_CANCEL_PHASE_DISCOVERING_IMPORTS)
 	}
+	skills := filepath.Join(f.persistenceRoot, "skills")
+	prompts := filepath.Join(f.persistenceRoot, "prompts")
 	if skillsRequested {
-		target := filepath.Join(f.persistenceRoot, "skills")
-		if blocked, err := targetUnavailableForImport(target); err != nil {
-			return serverapi.NewOnboardingFinalizeError(serverapi.OnboardingFinalizeImportFailed, serverapi.OnboardingImportFailedDetails{ImportKind: serverapi.OnboardingImportKindSkills, Operation: serverapi.OnboardingImportOperationPrepareTarget, Cause: err.Error()}, err)
-		} else if blocked {
-			return importUnavailable(req.SkillsImport, serverapi.OnboardingImportKindSkills, serverapi.OnboardingImportReasonTargetExists)
+		if err := checkImportTargets(req.SkillsImport, onboardingpb.ImportKind_IMPORT_KIND_SKILLS, skills); err != nil {
+			return err
 		}
 	}
 	if commandsRequested {
-		for _, target := range []string{filepath.Join(f.persistenceRoot, "prompts"), filepath.Join(f.persistenceRoot, "commands")} {
-			if blocked, err := targetUnavailableForImport(target); err != nil {
-				return serverapi.NewOnboardingFinalizeError(serverapi.OnboardingFinalizeImportFailed, serverapi.OnboardingImportFailedDetails{ImportKind: serverapi.OnboardingImportKindCommands, Operation: serverapi.OnboardingImportOperationPrepareTarget, Cause: err.Error()}, err)
-			} else if blocked {
-				return importUnavailable(req.CommandsImport, serverapi.OnboardingImportKindCommands, serverapi.OnboardingImportReasonTargetExists)
-			}
+		if err := checkImportTargets(req.CommandsImport, onboardingpb.ImportKind_IMPORT_KIND_COMMANDS, prompts, filepath.Join(f.persistenceRoot, "commands")); err != nil {
+			return err
 		}
 	}
 	workspaceRoot := strings.TrimSpace(f.workspaceRoot)
@@ -386,13 +382,28 @@ func (f *Finalizer) executeImports(ctx context.Context, req *onboardingpb.Finali
 	}
 	discovery, err := onboardingimports.Discover(onboardingimports.Options{ConfigRoot: f.persistenceRoot, WorkspaceRoot: workspaceRootPtr, HomeDir: f.homeDir})
 	if err != nil {
-		return serverapi.NewOnboardingFinalizeError(serverapi.OnboardingFinalizeImportFailed, serverapi.OnboardingImportFailedDetails{Operation: serverapi.OnboardingImportOperationDiscover, Cause: err.Error()}, err)
+		return importFailed(&onboardingpb.ImportFailedDetails{Operation: onboardingpb.ImportOperation_IMPORT_OPERATION_DISCOVER}, err)
 	}
-	if err := executeSelection(ctx, ledger, discovery.Skills.Choices, discovery.Errors, req.SkillsImport, filepath.Join(f.persistenceRoot, "skills"), serverapi.OnboardingImportKindSkills); err != nil {
+	if err := executeSelection(ctx, ledger, discovery.Skills.Choices, discovery.Errors, req.SkillsImport, skills, onboardingpb.ImportKind_IMPORT_KIND_SKILLS); err != nil {
 		return rollbackAfterImportError(err, ledger)
 	}
-	if err := executeSelection(ctx, ledger, discovery.Commands.Choices, discovery.Errors, req.CommandsImport, filepath.Join(f.persistenceRoot, "prompts"), serverapi.OnboardingImportKindCommands); err != nil {
+	if err := executeSelection(ctx, ledger, discovery.Commands.Choices, discovery.Errors, req.CommandsImport, prompts, onboardingpb.ImportKind_IMPORT_KIND_COMMANDS); err != nil {
 		return rollbackAfterImportError(err, ledger)
+	}
+	return nil
+}
+
+func checkImportTargets(selection *onboardingpb.ImportSelection, kind onboardingpb.ImportKind, targets ...string) error {
+	for _, target := range targets {
+		blocked, err := targetUnavailableForImport(target)
+		if err != nil {
+			return importFailed(&onboardingpb.ImportFailedDetails{
+				ImportKind: &kind, Operation: onboardingpb.ImportOperation_IMPORT_OPERATION_PREPARE_TARGET,
+			}, err)
+		}
+		if blocked {
+			return importUnavailable(selection, kind, onboardingpb.ImportUnavailableReason_IMPORT_UNAVAILABLE_REASON_TARGET_EXISTS)
+		}
 	}
 	return nil
 }
@@ -411,7 +422,7 @@ func importRequested(selection *onboardingpb.ImportSelection) bool {
 	return selection != nil && selection.Mode == onboardingpb.ImportMode_IMPORT_MODE_SYMLINK_SOURCE
 }
 
-func executeSelection(ctx context.Context, ledger *mutationLedger, choices []onboardingimports.Choice, discoveryErrors []onboardingimports.Error, selection *onboardingpb.ImportSelection, target string, kind serverapi.OnboardingImportKind) error {
+func executeSelection(ctx context.Context, ledger *mutationLedger, choices []onboardingimports.Choice, discoveryErrors []onboardingimports.Error, selection *onboardingpb.ImportSelection, target string, kind onboardingpb.ImportKind) error {
 	if selection == nil || selection.Mode == onboardingpb.ImportMode_IMPORT_MODE_NONE {
 		return nil
 	}
@@ -421,20 +432,20 @@ func executeSelection(ctx context.Context, ledger *mutationLedger, choices []onb
 	}
 	sourceRoot := strings.TrimSpace(derefString(choice.Ref.SourceRoot))
 	if sourceRoot == "" {
-		return importUnavailable(selection, kind, serverapi.OnboardingImportReasonNotDiscovered)
+		return importUnavailable(selection, kind, onboardingpb.ImportUnavailableReason_IMPORT_UNAVAILABLE_REASON_NOT_DISCOVERED)
 	}
 	if err := ctx.Err(); err != nil {
-		return serverapi.NewOnboardingCanceledError(serverapi.OnboardingCancelImporting)
+		return canceled(onboardingpb.CancelPhase_CANCEL_PHASE_IMPORTING)
 	}
 	if err := executeSymlink(ledger, target, sourceRoot); err != nil {
-		return serverapi.NewOnboardingFinalizeError(serverapi.OnboardingFinalizeImportFailed, serverapi.OnboardingImportFailedDetails{
-			ImportKind: kind, ImportProviderID: selection.ImportProviderId, SourceRootPath: selection.SourceRootPath, Operation: serverapi.OnboardingImportOperationCreateSymlink, Cause: err.Error(),
+		return importFailed(&onboardingpb.ImportFailedDetails{
+			ImportKind: &kind, ImportProviderId: selection.ImportProviderId, SourceRootPath: selection.SourceRootPath, Operation: onboardingpb.ImportOperation_IMPORT_OPERATION_CREATE_SYMLINK,
 		}, err)
 	}
 	return nil
 }
 
-func selectedImportChoice(choices []onboardingimports.Choice, discoveryErrors []onboardingimports.Error, selection *onboardingpb.ImportSelection, kind serverapi.OnboardingImportKind) (onboardingimports.Choice, error) {
+func selectedImportChoice(choices []onboardingimports.Choice, discoveryErrors []onboardingimports.Error, selection *onboardingpb.ImportSelection, kind onboardingpb.ImportKind) (onboardingimports.Choice, error) {
 	providerID := onboardingimports.ProviderID(strings.TrimSpace(*selection.ImportProviderId))
 	root := filepath.Clean(strings.TrimSpace(*selection.SourceRootPath))
 	for _, choice := range choices {
@@ -445,7 +456,7 @@ func selectedImportChoice(choices []onboardingimports.Choice, discoveryErrors []
 	if err := rootDiscoveryError(discoveryErrors, providerID, root, kind); err != nil {
 		return onboardingimports.Choice{}, importDiscoveryFailed(selection, kind, err)
 	}
-	return onboardingimports.Choice{}, importUnavailable(selection, kind, serverapi.OnboardingImportReasonNotDiscovered)
+	return onboardingimports.Choice{}, importUnavailable(selection, kind, onboardingpb.ImportUnavailableReason_IMPORT_UNAVAILABLE_REASON_NOT_DISCOVERED)
 }
 
 func derefString(value *string) string {
@@ -463,7 +474,7 @@ func choiceMatchesRef(choice onboardingimports.Choice, providerID onboardingimpo
 		filepath.Clean(*choice.Ref.SourceRoot) == root
 }
 
-func rootDiscoveryError(discoveryErrors []onboardingimports.Error, providerID onboardingimports.ProviderID, root string, kind serverapi.OnboardingImportKind) error {
+func rootDiscoveryError(discoveryErrors []onboardingimports.Error, providerID onboardingimports.ProviderID, root string, kind onboardingpb.ImportKind) error {
 	for _, discoveryErr := range sortedDiscoveryErrors(discoveryErrors) {
 		if discoveryErr.ProviderID == nil || *discoveryErr.ProviderID != providerID || discoveryErr.Path == nil || filepath.Clean(*discoveryErr.Path) != root || !discoveryErrorMatchesKind(discoveryErr, kind) {
 			continue
@@ -485,11 +496,11 @@ func sortedDiscoveryErrors(discoveryErrors []onboardingimports.Error) []onboardi
 	return out
 }
 
-func discoveryErrorMatchesKind(discoveryErr onboardingimports.Error, kind serverapi.OnboardingImportKind) bool {
+func discoveryErrorMatchesKind(discoveryErr onboardingimports.Error, kind onboardingpb.ImportKind) bool {
 	switch kind {
-	case serverapi.OnboardingImportKindSkills:
+	case onboardingpb.ImportKind_IMPORT_KIND_SKILLS:
 		return discoveryErr.Operation == "inspect_skill_root" || discoveryErr.Operation == "discover_skills"
-	case serverapi.OnboardingImportKindCommands:
+	case onboardingpb.ImportKind_IMPORT_KIND_COMMANDS:
 		return discoveryErr.Operation == "inspect_command_root" || discoveryErr.Operation == "discover_commands"
 	default:
 		return false
@@ -503,72 +514,89 @@ func discoveryError(discoveryErr onboardingimports.Error) error {
 	return fmt.Errorf("%s: %s", discoveryErr.Operation, discoveryErr.Message)
 }
 
-func importDiscoveryFailed(selection *onboardingpb.ImportSelection, kind serverapi.OnboardingImportKind, err error) error {
-	return serverapi.NewOnboardingFinalizeError(serverapi.OnboardingFinalizeImportFailed, serverapi.OnboardingImportFailedDetails{
-		ImportKind: kind, ImportProviderID: selection.ImportProviderId, SourceRootPath: selection.SourceRootPath, Operation: serverapi.OnboardingImportOperationDiscover, Cause: err.Error(),
+func importDiscoveryFailed(selection *onboardingpb.ImportSelection, kind onboardingpb.ImportKind, err error) error {
+	return importFailed(&onboardingpb.ImportFailedDetails{
+		ImportKind: &kind, ImportProviderId: selection.ImportProviderId, SourceRootPath: selection.SourceRootPath, Operation: onboardingpb.ImportOperation_IMPORT_OPERATION_DISCOVER,
 	}, err)
 }
 
-func importUnavailable(selection *onboardingpb.ImportSelection, kind serverapi.OnboardingImportKind, reason serverapi.OnboardingImportUnavailableReason) error {
-	details := serverapi.OnboardingImportUnavailableDetails{ImportKind: kind, Mode: serverapi.OnboardingImportModeSymlinkSource, ReasonCode: reason}
-	if selection != nil {
-		if selection.Mode == onboardingpb.ImportMode_IMPORT_MODE_NONE {
-			details.Mode = serverapi.OnboardingImportModeNone
-		}
-		details.ImportProviderID = selection.ImportProviderId
-		details.SourceRootPath = selection.SourceRootPath
-	}
-	return serverapi.NewOnboardingFinalizeError(serverapi.OnboardingFinalizeImportUnavailable, details, nil)
+func importFailed(details *onboardingpb.ImportFailedDetails, cause error) error {
+	details.Cause = cause.Error()
+	return &serverapi.OnboardingFinalizeError{Failure: &onboardingpb.FinalizeError{
+		Code:   string(serverapi.ErrOnboardingFinalizeImportFailed),
+		Detail: &onboardingpb.FinalizeError_ImportFailed{ImportFailed: details},
+	}, Cause: cause}
+}
+
+func canceled(phase onboardingpb.CancelPhase) error {
+	return &serverapi.OnboardingFinalizeError{Failure: &onboardingpb.FinalizeError{
+		Code:   string(serverapi.ErrOnboardingFinalizeCanceled),
+		Detail: &onboardingpb.FinalizeError_Canceled{Canceled: &onboardingpb.CanceledDetails{Phase: phase}},
+	}}
+}
+
+func importUnavailable(selection *onboardingpb.ImportSelection, kind onboardingpb.ImportKind, reason onboardingpb.ImportUnavailableReason) error {
+	return &serverapi.OnboardingFinalizeError{Failure: &onboardingpb.FinalizeError{
+		Code: string(serverapi.ErrOnboardingFinalizeImportUnavailable),
+		Detail: &onboardingpb.FinalizeError_ImportUnavailable{ImportUnavailable: &onboardingpb.ImportUnavailableDetails{
+			ImportKind: kind, Mode: selection.Mode, Reason: reason,
+			ImportProviderId: selection.ImportProviderId, SourceRootPath: selection.SourceRootPath,
+		}},
+	}}
 }
 
 func invalidRequest(field, code string) error {
-	return serverapi.NewOnboardingFinalizeError(serverapi.OnboardingFinalizeInvalidRequest, serverapi.OnboardingInvalidRequestDetails{FieldErrors: []serverapi.OnboardingFinalizeFieldError{{Field: field, Code: code}}}, nil)
-}
-
-func configAlreadyExists(path string) error {
-	return serverapi.NewOnboardingFinalizeError(serverapi.OnboardingFinalizeConfigAlreadyExists, serverapi.OnboardingConfigAlreadyExistsDetails{SettingsPath: path}, nil)
+	return &serverapi.OnboardingFinalizeError{Failure: &onboardingpb.FinalizeError{
+		Code: string(serverapi.ErrOnboardingFinalizeInvalidRequest),
+		Detail: &onboardingpb.FinalizeError_InvalidRequest{InvalidRequest: &onboardingpb.InvalidRequestDetails{
+			FieldErrors: []*onboardingpb.FieldError{{Field: field, Code: code}},
+		}},
+	}}
 }
 
 func configWriteFailed(path, op string, cause error) error {
-	return serverapi.NewOnboardingFinalizeError(serverapi.OnboardingFinalizeConfigWriteFailed, serverapi.OnboardingConfigWriteFailedDetails{SettingsPath: path, Operation: op, Cause: cause.Error()}, cause)
+	return &serverapi.OnboardingFinalizeError{Failure: &onboardingpb.FinalizeError{
+		Code: string(serverapi.ErrOnboardingFinalizeConfigWriteFailed),
+		Detail: &onboardingpb.FinalizeError_ConfigWriteFailed{ConfigWriteFailed: &onboardingpb.ConfigWriteFailedDetails{
+			SettingsPath: path, Operation: op, Cause: cause.Error(),
+		}},
+	}, Cause: cause}
+}
+
+func rollbackPrimary(primary error) *onboardingpb.RollbackPrimaryFailure {
+	var finalizeErr *serverapi.OnboardingFinalizeError
+	if errors.As(primary, &finalizeErr) {
+		switch d := finalizeErr.Failure.Detail.(type) {
+		case *onboardingpb.FinalizeError_InvalidRequest:
+			return &onboardingpb.RollbackPrimaryFailure{Failure: &onboardingpb.RollbackPrimaryFailure_InvalidRequest{InvalidRequest: d.InvalidRequest}}
+		case *onboardingpb.FinalizeError_ConfigAlreadyExists:
+			return &onboardingpb.RollbackPrimaryFailure{Failure: &onboardingpb.RollbackPrimaryFailure_ConfigAlreadyExists{ConfigAlreadyExists: d.ConfigAlreadyExists}}
+		case *onboardingpb.FinalizeError_ImportUnavailable:
+			return &onboardingpb.RollbackPrimaryFailure{Failure: &onboardingpb.RollbackPrimaryFailure_ImportUnavailable{ImportUnavailable: d.ImportUnavailable}}
+		case *onboardingpb.FinalizeError_ImportFailed:
+			return &onboardingpb.RollbackPrimaryFailure{Failure: &onboardingpb.RollbackPrimaryFailure_ImportFailed{ImportFailed: d.ImportFailed}}
+		case *onboardingpb.FinalizeError_ConfigWriteFailed:
+			return &onboardingpb.RollbackPrimaryFailure{Failure: &onboardingpb.RollbackPrimaryFailure_ConfigWriteFailed{ConfigWriteFailed: d.ConfigWriteFailed}}
+		case *onboardingpb.FinalizeError_Canceled:
+			return &onboardingpb.RollbackPrimaryFailure{Failure: &onboardingpb.RollbackPrimaryFailure_Canceled{Canceled: d.Canceled}}
+		}
+	}
+	return &onboardingpb.RollbackPrimaryFailure{Failure: &onboardingpb.RollbackPrimaryFailure_InternalFailure{InternalFailure: protoapi.InternalFailureToProto(primary)}}
 }
 
 func rollbackFailed(primary error, rollback error) error {
-	primaryDetail := serverapi.OnboardingRollbackPrimaryFailure{
-		InternalFailure: &serverapi.OnboardingInternalFailureDetails{},
-	}
-	var finalizeErr *serverapi.OnboardingFinalizeError
-	if errors.As(primary, &finalizeErr) {
-		switch details := finalizeErr.Details.(type) {
-		case serverapi.OnboardingInvalidRequestDetails:
-			primaryDetail = serverapi.OnboardingRollbackPrimaryFailure{InvalidRequest: &details}
-		case serverapi.OnboardingConfigAlreadyExistsDetails:
-			primaryDetail = serverapi.OnboardingRollbackPrimaryFailure{ConfigAlreadyExists: &details}
-		case serverapi.OnboardingImportUnavailableDetails:
-			primaryDetail = serverapi.OnboardingRollbackPrimaryFailure{ImportUnavailable: &details}
-		case serverapi.OnboardingImportFailedDetails:
-			primaryDetail = serverapi.OnboardingRollbackPrimaryFailure{ImportFailed: &details}
-		case serverapi.OnboardingConfigWriteFailedDetails:
-			primaryDetail = serverapi.OnboardingRollbackPrimaryFailure{ConfigWriteFailed: &details}
-		case serverapi.OnboardingCanceledDetails:
-			primaryDetail = serverapi.OnboardingRollbackPrimaryFailure{Canceled: &details}
-		default:
-			cause := primary.Error()
-			primaryDetail = serverapi.OnboardingRollbackPrimaryFailure{
-				InternalFailure: &serverapi.OnboardingInternalFailureDetails{Cause: &cause},
-			}
-		}
-	} else {
-		cause := primary.Error()
-		primaryDetail.InternalFailure.Cause = &cause
-	}
-	rollbackDetail := serverapi.OnboardingRollbackFailureFact{Operation: "rollback", Cause: rollback.Error()}
+	rollbackDetail := &onboardingpb.RollbackFailureFact{Operation: "rollback", Cause: rollback.Error()}
 	var rollbackErr rollbackFailure
 	if errors.As(rollback, &rollbackErr) {
 		rollbackDetail.Operation = rollbackErr.operation
 		rollbackDetail.Cause = rollbackErr.cause.Error()
 	}
-	return serverapi.NewOnboardingFinalizeError(serverapi.OnboardingFinalizeRollbackFailed, serverapi.OnboardingRollbackFailedDetails{Primary: primaryDetail, Rollback: rollbackDetail}, errors.Join(primary, rollback))
+	return &serverapi.OnboardingFinalizeError{Failure: &onboardingpb.FinalizeError{
+		Code: string(serverapi.ErrOnboardingFinalizeRollbackFailed),
+		Detail: &onboardingpb.FinalizeError_RollbackFailed{RollbackFailed: &onboardingpb.RollbackFailedDetails{
+			Primary: rollbackPrimary(primary), Rollback: rollbackDetail,
+		}},
+	}, Cause: errors.Join(primary, rollback)}
 }
 
 func contains(values []string, value string) bool {

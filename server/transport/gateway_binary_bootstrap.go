@@ -26,7 +26,7 @@ func registerBootstrapGatewayBinaryBindings(bindings map[string]gatewayBinaryBin
 		registerBootstrapUnary(bindings, serverService, "GetReadiness", gatewayBinaryPreCoreOrdinary,
 			invokeBinaryServerReadiness, binaryServerReadinessFailure),
 		registerBootstrapUnary(bindings, serverService, "GetUpdateStatus", gatewayBinaryPreCoreOrdinary,
-			invokeBinaryUpdateStatus, binaryUpdateStatusFailure),
+			invokeBinaryUpdateStatus, binaryAuthReadinessFailure),
 		registerBootstrapUnary(bindings, authService, "GetConnections", gatewayBinaryPreCoreOrdinary,
 			invokeBinaryGetConnections, binaryAuthFailure),
 		registerBootstrapUnary(bindings, authService, "ConfigureConnection", gatewayBinaryPreCoreOrdinary,
@@ -174,7 +174,7 @@ func invokeBinaryOnboardingFinalize(
 ) (*onboardingpb.FinalizeSuccess, error) {
 	client := g.bootstrap.OnboardingFinalizeClient()
 	if client == nil {
-		return nil, serverapi.NewServerNotReadyError(serverapi.ServerNotReadyOnboardingRequired, nil, nil)
+		return nil, serverapi.OnboardingRequired()
 	}
 	success, err := client.Finalize(ctx, message)
 	if err != nil {
@@ -204,20 +204,6 @@ func binaryServerReadinessFailure(err error) proto.Message {
 	return binaryInternalFailure(err)
 }
 
-func binaryUpdateStatusFailure(err error) proto.Message {
-	if errors.Is(err, serverapi.ErrServerAuthRequired) || errors.Is(err, auth.ErrAuthNotConfigured) {
-		return &authpb.AuthRequiredDetails{}
-	}
-	var notReady *serverapi.ServerNotReadyError
-	if errors.As(err, &notReady) {
-		details, conversionErr := protoapi.ServerNotReadyToProto(notReady)
-		if conversionErr == nil {
-			return details
-		}
-	}
-	return binaryInternalFailure(err)
-}
-
 func binaryAuthFailure(err error) proto.Message {
 	if failure := protoapi.ConnectionFailureToProto(err); failure != nil {
 		return failure
@@ -235,17 +221,7 @@ func binaryAuthReadinessFailure(err error) proto.Message {
 func binaryOnboardingFinalizeFailure(err error) proto.Message {
 	var finalizeErr *serverapi.OnboardingFinalizeError
 	if errors.As(err, &finalizeErr) {
-		converted, conversionErr := protoapi.OnboardingFinalizeErrorToProto(finalizeErr)
-		if conversionErr == nil {
-			return converted
-		}
-	}
-	var notReady *serverapi.ServerNotReadyError
-	if errors.As(err, &notReady) {
-		details, conversionErr := protoapi.ServerNotReadyToProto(notReady)
-		if conversionErr == nil {
-			return details
-		}
+		return finalizeErr.Failure
 	}
 	return binaryInternalFailure(err)
 }

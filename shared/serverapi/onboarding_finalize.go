@@ -2,209 +2,89 @@ package serverapi
 
 import (
 	"context"
-	"strings"
+
+	onboardingpb "core/shared/protoapi/gen/kent/api/onboarding"
+	serverpb "core/shared/protoapi/gen/kent/api/server"
 )
 
-type OnboardingImportMode string
-type OnboardingImportKind string
-type OnboardingFinalizeErrorCode string
-type OnboardingCancelPhase string
-type OnboardingImportUnavailableReason string
-type OnboardingImportOperation string
-type ServerNotReadyReason string
+type finalizeCode string
 
 const (
-	OnboardingImportModeNone          OnboardingImportMode = "none"
-	OnboardingImportModeSymlinkSource OnboardingImportMode = "symlink_source"
-
-	OnboardingImportKindSkills   OnboardingImportKind = "skills"
-	OnboardingImportKindCommands OnboardingImportKind = "commands"
-
-	OnboardingFinalizeInvalidRequest          OnboardingFinalizeErrorCode       = "invalid_request"
-	OnboardingFinalizeConfigAlreadyExists     OnboardingFinalizeErrorCode       = "config_already_exists"
-	OnboardingFinalizeImportUnavailable       OnboardingFinalizeErrorCode       = "import_unavailable"
-	OnboardingFinalizeImportFailed            OnboardingFinalizeErrorCode       = "import_failed"
-	OnboardingFinalizeConfigWriteFailed       OnboardingFinalizeErrorCode       = "config_write_failed"
-	OnboardingFinalizeRollbackFailed          OnboardingFinalizeErrorCode       = "rollback_failed"
-	OnboardingFinalizeCanceled                OnboardingFinalizeErrorCode       = "canceled"
-	OnboardingCancelWaitingForLock            OnboardingCancelPhase             = "waiting_for_lock"
-	OnboardingCancelValidating                OnboardingCancelPhase             = "validating"
-	OnboardingCancelDiscoveringImports        OnboardingCancelPhase             = "discovering_imports"
-	OnboardingCancelImporting                 OnboardingCancelPhase             = "importing"
-	OnboardingImportReasonNotDiscovered       OnboardingImportUnavailableReason = "not_discovered"
-	OnboardingImportReasonTargetExists        OnboardingImportUnavailableReason = "target_exists"
-	OnboardingImportReasonUnsupportedProvider OnboardingImportUnavailableReason = "unsupported_provider"
-	OnboardingImportOperationDiscover         OnboardingImportOperation         = "discover"
-	OnboardingImportOperationPrepareTarget    OnboardingImportOperation         = "prepare_target"
-	OnboardingImportOperationCreateSymlink    OnboardingImportOperation         = "create_symlink"
-
-	ServerNotReadyOnboardingRequired ServerNotReadyReason = "onboarding_required"
-	ServerNotReadyActivationFailed   ServerNotReadyReason = "activation_failed"
+	ErrOnboardingFinalizeInvalidRequest      finalizeCode = "invalid_request"
+	ErrOnboardingFinalizeConfigAlreadyExists finalizeCode = "config_already_exists"
+	ErrOnboardingFinalizeImportUnavailable   finalizeCode = "import_unavailable"
+	ErrOnboardingFinalizeImportFailed        finalizeCode = "import_failed"
+	ErrOnboardingFinalizeConfigWriteFailed   finalizeCode = "config_write_failed"
+	ErrOnboardingFinalizeRollbackFailed      finalizeCode = "rollback_failed"
+	ErrOnboardingFinalizeCanceled            finalizeCode = "canceled"
 )
 
-type OnboardingFinalizeFieldError struct {
-	Field string `json:"field"`
-	Code  string `json:"code"`
-}
-
-type OnboardingInvalidRequestDetails struct {
-	FieldErrors []OnboardingFinalizeFieldError `json:"field_errors"`
-}
-
-type OnboardingConfigAlreadyExistsDetails struct {
-	SettingsPath string `json:"settings_path"`
-}
-
-type OnboardingImportUnavailableDetails struct {
-	ImportKind       OnboardingImportKind              `json:"import_kind"`
-	Mode             OnboardingImportMode              `json:"mode"`
-	ImportProviderID *string                           `json:"import_provider_id,omitempty"`
-	SourceRootPath   *string                           `json:"source_root_path,omitempty"`
-	ReasonCode       OnboardingImportUnavailableReason `json:"reason_code"`
-}
-
-type OnboardingImportFailedDetails struct {
-	ImportKind       OnboardingImportKind      `json:"import_kind"`
-	ImportProviderID *string                   `json:"import_provider_id,omitempty"`
-	SourceRootPath   *string                   `json:"source_root_path,omitempty"`
-	Operation        OnboardingImportOperation `json:"operation"`
-	Cause            string                    `json:"cause"`
-}
-
-type OnboardingConfigWriteFailedDetails struct {
-	SettingsPath string `json:"settings_path"`
-	Operation    string `json:"operation"`
-	Cause        string `json:"cause"`
-}
-
-type OnboardingInternalFailureDetails struct {
-	Cause *string
-}
-
-type OnboardingRollbackPrimaryFailure struct {
-	InvalidRequest      *OnboardingInvalidRequestDetails
-	ConfigAlreadyExists *OnboardingConfigAlreadyExistsDetails
-	ImportUnavailable   *OnboardingImportUnavailableDetails
-	ImportFailed        *OnboardingImportFailedDetails
-	ConfigWriteFailed   *OnboardingConfigWriteFailedDetails
-	Canceled            *OnboardingCanceledDetails
-	InternalFailure     *OnboardingInternalFailureDetails
-}
-
-type OnboardingRollbackFailureFact struct {
-	Operation string
-	Cause     string
-}
-
-type OnboardingRollbackFailedDetails struct {
-	Primary  OnboardingRollbackPrimaryFailure
-	Rollback OnboardingRollbackFailureFact
-}
-
-type OnboardingCanceledDetails struct {
-	Phase OnboardingCancelPhase `json:"phase"`
-}
-
-type ServerNotReadyDetails struct {
-	OnboardingCompleted bool    `json:"onboarding_completed,omitempty"`
-	SettingsPath        *string `json:"settings_path,omitempty"`
-	Diagnostic          *string `json:"diagnostic,omitempty"`
-}
+func (code finalizeCode) Error() string { return "onboarding finalize failed: " + string(code) }
 
 type OnboardingFinalizeError struct {
-	Code    OnboardingFinalizeErrorCode
-	Details any
-	cause   error
+	Failure *onboardingpb.FinalizeError
+	Cause   error
 }
 
-var (
-	ErrOnboardingFinalizeInvalidRequest      = &onboardingFinalizeCodeError{code: OnboardingFinalizeInvalidRequest}
-	ErrOnboardingFinalizeConfigAlreadyExists = &onboardingFinalizeCodeError{code: OnboardingFinalizeConfigAlreadyExists}
-	ErrOnboardingFinalizeImportUnavailable   = &onboardingFinalizeCodeError{code: OnboardingFinalizeImportUnavailable}
-	ErrOnboardingFinalizeImportFailed        = &onboardingFinalizeCodeError{code: OnboardingFinalizeImportFailed}
-	ErrOnboardingFinalizeConfigWriteFailed   = &onboardingFinalizeCodeError{code: OnboardingFinalizeConfigWriteFailed}
-	ErrOnboardingFinalizeRollbackFailed      = &onboardingFinalizeCodeError{code: OnboardingFinalizeRollbackFailed}
-	ErrOnboardingFinalizeCanceled            = &onboardingFinalizeCodeError{code: OnboardingFinalizeCanceled}
-	ErrServerNotReadyOnboardingRequired      = &serverNotReadyReasonError{reason: ServerNotReadyOnboardingRequired}
-	ErrServerNotReadyActivationFailed        = &serverNotReadyReasonError{reason: ServerNotReadyActivationFailed}
-)
-
-type onboardingFinalizeCodeError struct {
-	code OnboardingFinalizeErrorCode
-}
-
-func (e *onboardingFinalizeCodeError) Error() string {
-	return "onboarding finalize failed: " + string(e.code)
-}
-
-type serverNotReadyReasonError struct {
-	reason ServerNotReadyReason
-}
-
-func (e *serverNotReadyReasonError) Error() string {
-	return "server not ready: " + string(e.reason)
-}
-
-func (e *OnboardingFinalizeError) Error() string {
-	if e == nil {
-		return "onboarding finalize failed"
-	}
-	code := strings.TrimSpace(string(e.Code))
-	if code == "" {
-		code = "unknown"
-	}
-	return "onboarding finalize failed: " + code
-}
+func (e *OnboardingFinalizeError) Error() string { return finalizeCode(e.Failure.GetCode()).Error() }
 
 func (e *OnboardingFinalizeError) Unwrap() error {
-	if e == nil {
-		return nil
+	if e.Cause == nil && e.Failure.GetCanceled() != nil {
+		return context.Canceled
 	}
-	return e.cause
+	return e.Cause
 }
 
 func (e *OnboardingFinalizeError) Is(target error) bool {
-	codeTarget, ok := target.(*onboardingFinalizeCodeError)
-	return ok && e != nil && e.Code == codeTarget.code
+	code, ok := target.(finalizeCode)
+	return ok && e.Failure.GetCode() == string(code)
 }
+
+func OnboardingConfigAlreadyExists(path string) error {
+	return &OnboardingFinalizeError{Failure: &onboardingpb.FinalizeError{
+		Code: string(ErrOnboardingFinalizeConfigAlreadyExists),
+		Detail: &onboardingpb.FinalizeError_ConfigAlreadyExists{
+			ConfigAlreadyExists: &onboardingpb.ConfigAlreadyExistsDetails{SettingsPath: path},
+		},
+	}}
+}
+
+type readinessReason serverpb.ServerNotReadyReason
+
+const (
+	ErrServerNotReadyOnboardingRequired = readinessReason(serverpb.ServerNotReadyReason_SERVER_NOT_READY_REASON_ONBOARDING_REQUIRED)
+	ErrServerNotReadyActivationFailed   = readinessReason(serverpb.ServerNotReadyReason_SERVER_NOT_READY_REASON_ACTIVATION_FAILED)
+)
+
+func (reason readinessReason) Code() string {
+	switch reason {
+	case ErrServerNotReadyOnboardingRequired:
+		return "onboarding_required"
+	case ErrServerNotReadyActivationFailed:
+		return "activation_failed"
+	default:
+		return "unknown"
+	}
+}
+
+func (reason readinessReason) Error() string { return "server not ready: " + reason.Code() }
 
 type ServerNotReadyError struct {
-	Reason  ServerNotReadyReason
-	Details any
-	cause   error
+	Details *serverpb.ServerNotReadyDetails
+	Cause   error
 }
 
-func (e *ServerNotReadyError) Error() string {
-	if e == nil {
-		return "server not ready"
-	}
-	reason := strings.TrimSpace(string(e.Reason))
-	if reason == "" {
-		reason = "unknown"
-	}
-	return "server not ready: " + reason
-}
-
-func (e *ServerNotReadyError) Unwrap() error {
-	if e == nil {
-		return nil
-	}
-	return e.cause
-}
+func (e *ServerNotReadyError) Error() string { return readinessReason(e.Details.GetReason()).Error() }
+func (e *ServerNotReadyError) Code() string  { return readinessReason(e.Details.GetReason()).Code() }
+func (e *ServerNotReadyError) Unwrap() error { return e.Cause }
 
 func (e *ServerNotReadyError) Is(target error) bool {
-	reasonTarget, ok := target.(*serverNotReadyReasonError)
-	return ok && e != nil && e.Reason == reasonTarget.reason
+	reason, ok := target.(readinessReason)
+	return ok && readinessReason(e.Details.GetReason()) == reason
 }
 
-func NewOnboardingFinalizeError(code OnboardingFinalizeErrorCode, details any, cause error) *OnboardingFinalizeError {
-	return &OnboardingFinalizeError{Code: code, Details: details, cause: cause}
-}
-
-func NewOnboardingCanceledError(phase OnboardingCancelPhase) *OnboardingFinalizeError {
-	return &OnboardingFinalizeError{Code: OnboardingFinalizeCanceled, Details: OnboardingCanceledDetails{Phase: phase}, cause: context.Canceled}
-}
-
-func NewServerNotReadyError(reason ServerNotReadyReason, details any, cause error) *ServerNotReadyError {
-	return &ServerNotReadyError{Reason: reason, Details: details, cause: cause}
+func OnboardingRequired() *ServerNotReadyError {
+	return &ServerNotReadyError{Details: &serverpb.ServerNotReadyDetails{
+		Reason: serverpb.ServerNotReadyReason_SERVER_NOT_READY_REASON_ONBOARDING_REQUIRED,
+	}}
 }
