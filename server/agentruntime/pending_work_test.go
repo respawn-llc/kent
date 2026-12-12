@@ -127,11 +127,14 @@ func TestPendingWorkCapacityRejectsWithoutMutation(t *testing.T) {
 	engine := pendingWorkTestEngine(t, Config{Model: "gpt-6-sol"})
 	releaseMaintenance := pendingWorkTestHoldMaintenance(t, engine)
 	for index := range runtimeinput.PendingWorkCapacity {
-		if _, err := engine.messageFlow.QueueUserMessage(plainQueuedUserInput(fmt.Sprintf("pending %d", index))); err != nil {
+		if _, err := engine.QueueUserMessage(t.Context(), fmt.Sprintf("pending %d", index)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	before := pendingWorkTestSnapshot(t, engine)
+	if len(before.Items) != runtimeinput.PendingWorkCapacity {
+		t.Fatalf("Pending Work contains %d items, want %d", len(before.Items), runtimeinput.PendingWorkCapacity)
+	}
 
 	_, err := engine.QueueUserInput(context.Background(), plainQueuedUserInput("rejected"))
 	var typed *serverapi.PendingWorkCapacityError
@@ -236,12 +239,17 @@ func TestStoppedHumanInputPublishesPendingWorkChangedWithoutBlockingList(t *test
 	changed, unblock, delivered := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	engine := pendingWorkTestEngine(t, Config{Model: "gpt-6-sol"})
 	releaseMaintenance := pendingWorkTestHoldMaintenance(t, engine)
-	first := pendingWorkTestMust(t, func() (QueuedUserMessage, error) {
-		return engine.Steer(context.Background(), "stopped", nil)
-	})
-	second := pendingWorkTestMust(t, func() (QueuedUserMessage, error) {
-		return engine.Steer(context.Background(), "retained", nil)
-	})
+	stoppedRun, otherRun := &liveRunGroup{}, &liveRunGroup{}
+	queue := func(text string, run *liveRunGroup) QueuedUserMessage {
+		return pendingWorkTestMust(t, func() (QueuedUserMessage, error) {
+			return engine.messageFlow.queue.QueueItem(QueuedUserMessage{
+				ID:                    runtimeids.NewQueueItemID().String(),
+				Message:               &llm.Message{Role: llm.RoleUser, Content: &text},
+				CanonicalPresentation: text,
+			}, queuedUserMessageAssociation{run: run, steerAdmission: engine.nextPendingWorkSteerAdmission()})
+		})
+	}
+	first, second := queue("stopped", stoppedRun), queue("retained", otherRun)
 	engine.cfg.OnEvent = func(event Event) {
 		switch event.Kind {
 		case EventHumanInputInterrupted:
@@ -255,11 +263,7 @@ func TestStoppedHumanInputPublishesPendingWorkChangedWithoutBlockingList(t *test
 		}
 	}
 
-	go engine.failStoppedLiveRunQueueItems(map[runtimeids.QueueItemID]struct{}{
-		pendingWorkTestMust(t, func() (runtimeids.QueueItemID, error) {
-			return runtimeids.ParseQueueItemID(first.ID)
-		}): {},
-	})
+	go engine.failStoppedLiveRunQueueItems(stoppedRun)
 	pendingWorkTestWait(t, changed, "Pending Work Changed")
 
 	if interruption == nil || len(interruption.Items) != 1 || interruption.Items[0].QueueItemID != first.ID {

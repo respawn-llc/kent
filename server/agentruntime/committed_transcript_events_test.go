@@ -443,7 +443,7 @@ func TestStepLoopPublishesCommentaryAssistantWithToolCallsBeforeReasoningAndTool
 	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
 
-	if _, err := eng.runStepLoopWithOptions(context.Background(), activeStepID, "off", nil, false); err != nil {
+	if _, err := eng.runStepLoop(context.Background(), activeStepID); err != nil {
 		t.Fatalf("run step loop: %v", err)
 	}
 
@@ -494,7 +494,7 @@ func TestStepLoopPersistsReasoningProgressAsDetailOnly(t *testing.T) {
 	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
 
-	if _, err := eng.runStepLoopWithOptions(context.Background(), activeStepID, "off", nil, false); err != nil {
+	if _, err := eng.runStepLoop(context.Background(), activeStepID); err != nil {
 		t.Fatalf("run step loop: %v", err)
 	}
 

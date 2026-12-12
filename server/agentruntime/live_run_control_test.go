@@ -403,6 +403,27 @@ func TestTryInterruptActiveRunPanicsForOrphanedRunningGroupInDebug(t *testing.T)
 	_, _ = eng.TryInterruptActiveRun()
 }
 
+func TestStoppedRunRejectsJoinBeforeFirstPromptPreview(t *testing.T) {
+	store := mustCreateTestSession(t)
+	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+	err := engine.stepLifecycle.Run(t.Context(), exclusiveStepOptions{ActiveKind: ActiveKindUserShell, EmitRunState: true}, func(ctx context.Context, _ string) error {
+		_, _, accepted, err := engine.QueueUserMessageForActiveRun(t.Context(), runtimeids.NewQueueItemID().String(), "late input", func(commit func() (bool, error)) (bool, error) {
+			stopped, err := engine.TryInterruptActiveRun()
+			if !stopped || err != nil {
+				t.Fatalf("Stop: %t, %v", stopped, err)
+			}
+			return commit()
+		})
+		if accepted || !errors.Is(err, context.Canceled) {
+			t.Fatalf("join after Stop: %t, %v", accepted, err)
+		}
+		return ctx.Err()
+	})
+	if !errors.Is(err, context.Canceled) || store.Meta().FirstPromptPreview != "" {
+		t.Fatalf("interrupted Shell: %v, preview = %q", err, store.Meta().FirstPromptPreview)
+	}
+}
+
 func TestQueueMessageForActiveRunCancellationPreventsAcceptance(t *testing.T) {
 	eng := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	eng.liveRun.beginStep(&RunSnapshot{

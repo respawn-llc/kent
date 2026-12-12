@@ -97,11 +97,11 @@ type LiveRunWaitHandle struct {
 }
 
 type liveRunCoordinator struct {
-	mu                          sync.Mutex
-	current                     *liveRunGroup
-	stoppedPublishingQueueItems map[runtimeids.QueueItemID]struct{}
-	onCompleted                 func(LiveRunResult)
-	readinessChanged            chan struct{}
+	queue            *queuedUserMessageStore
+	mu               sync.Mutex
+	current          *liveRunGroup
+	onCompleted      func(LiveRunResult)
+	readinessChanged chan struct{}
 }
 
 type liveRunGroup struct {
@@ -116,13 +116,11 @@ type liveRunGroup struct {
 	startedAt           time.Time
 	outcome             *LiveRunWaitHandle
 	reservations        int
-	taggedQueueItems    map[runtimeids.QueueItemID]runtimeinput.PendingWorkLane
-	publishingItems     map[runtimeids.QueueItemID]struct{}
 	goalLoopHolding     bool
 }
 
-func newLiveRunCoordinator(onCompleted func(LiveRunResult)) *liveRunCoordinator {
-	return &liveRunCoordinator{readinessChanged: make(chan struct{}), onCompleted: onCompleted}
+func newLiveRunCoordinator(queue *queuedUserMessageStore, onCompleted func(LiveRunResult)) *liveRunCoordinator {
+	return &liveRunCoordinator{queue: queue, readinessChanged: make(chan struct{}), onCompleted: onCompleted}
 }
 
 func (c *liveRunCoordinator) signalReadinessChangedLocked() {
@@ -178,21 +176,21 @@ func (e *Engine) TryInterruptActiveRun() (bool, error) {
 	)
 	tracker := goalLoopInterruptTracker{engine: e}
 	interruptedSnapshot, err := e.stepLifecycle.InterruptCurrent(func(snapshot *RunSnapshot) {
-		var taggedQueueItems map[runtimeids.QueueItemID]struct{}
+		var stoppedRun *liveRunGroup
 		if snapshot == nil {
-			liveRunInterrupted, taggedQueueItems, goalLoop = e.liveRun.interruptWhere(func(group *liveRunGroup) bool {
-				orphaned = group.step.Status == RunStatusRunning && !group.hasPendingContinuation()
+			liveRunInterrupted, stoppedRun, goalLoop = e.liveRun.interruptWhere(func(group *liveRunGroup) bool {
+				orphaned = group.step.Status == RunStatusRunning && !e.liveRun.hasPendingContinuationLocked(group)
 				return true
 			})
 		} else if !activeKindUsesLiveRun(snapshot.ActiveKind) {
 			// These Steps do not replace the retained Agent Step's Live Run.
-			liveRunInterrupted, taggedQueueItems, goalLoop = e.liveRun.interrupt()
+			liveRunInterrupted, stoppedRun, goalLoop = e.liveRun.interrupt()
 		} else {
-			liveRunInterrupted, taggedQueueItems, goalLoop = e.liveRun.interruptMatchingStep(snapshot)
+			liveRunInterrupted, stoppedRun, goalLoop = e.liveRun.interruptMatchingStep(snapshot)
 		}
 		// Cancellation can finish compaction and make queued work eligible.
 		// Remove this run's inputs before that boundary can be released.
-		stoppedMessages = e.messageFlow.DrainPendingUserInjectionsByID(stringQueueItemIDSet(taggedQueueItems))
+		stoppedMessages = e.messageFlow.DrainStoppedInputs(stoppedRun)
 		tracker.match = !liveRunInterrupted || goalLoop
 		tracker.onSnapshot(snapshot)
 		if goalLoop && !tracker.pending {
@@ -274,12 +272,7 @@ func (e *Engine) queueMessageForActiveRun(ctx context.Context, id string, messag
 	if err != nil {
 		return QueuedUserMessage{}, nil, false, err
 	}
-	committed := false
-	defer func() {
-		if !committed {
-			e.liveRun.rollbackAdmission(group)
-		}
-	}()
+	defer e.liveRun.endAdmission(group)
 	if err := context.Cause(ctx); err != nil {
 		return QueuedUserMessage{}, nil, false, err
 	}
@@ -292,30 +285,12 @@ func (e *Engine) queueMessageForActiveRun(ctx context.Context, id string, messag
 		if err := context.Cause(ctx); err != nil {
 			return false, err
 		}
-		finalized, admissionErr := e.liveRun.finishAdmission(group, mustQueueItemID(item.ID))
-		if admissionErr != nil {
-			return false, admissionErr
-		}
-		if !finalized {
-			return false, context.Canceled
-		}
-		committed = true
-		queuedItem, queueErr := e.acceptPendingMessage(item, runtimeinput.PendingWorkLaneSteer, namingTask, true)
-		if queueErr == nil {
-			item = queuedItem
-		}
+		queuedItem, queueErr := e.acceptPendingMessage(item, runtimeinput.PendingWorkLaneSteer, namingTask, true, group)
 		if queueErr != nil {
-			queueItemID := mustQueueItemID(item.ID)
-			e.liveRun.finishQueueItemPublication(queueItemID)
-			e.completeQueuedUserMessages(map[string]struct{}{item.ID: {}})
 			return false, queueErr
 		}
-		queueItemID := mustQueueItemID(item.ID)
-		if e.liveRun.finishQueueItemPublication(queueItemID) {
-			e.failStoppedLiveRunQueueItems(map[runtimeids.QueueItemID]struct{}{queueItemID: {}})
-		} else {
-			e.scheduleQueuedUserInjections()
-		}
+		item = queuedItem
+		e.scheduleQueuedUserInjections()
 		return true, nil
 	})
 	if err := commandAcceptanceResult(accepted, err); err != nil {
@@ -359,20 +334,12 @@ func (c *liveRunCoordinator) stepAnswer(stepID string) *llm.Message {
 	return c.current.reply
 }
 
-func (e *Engine) completeQueuedUserMessages(ids map[string]struct{}) {
-	if e == nil || len(ids) == 0 {
+func (e *Engine) failStoppedLiveRunQueueItems(run *liveRunGroup) {
+	if run == nil {
 		return
 	}
-	e.liveRun.completeQueueItems(typedQueueItemIDSet(ids))
-}
-
-func (e *Engine) failStoppedLiveRunQueueItems(ids map[runtimeids.QueueItemID]struct{}) {
-	if e == nil || len(ids) == 0 {
-		return
-	}
-	stringIDs := stringQueueItemIDSet(ids)
 	e.removeStoppedLiveRunQueueItems(func() []QueuedUserMessage {
-		return e.messageFlow.DrainPendingUserInjectionsByID(stringIDs)
+		return e.messageFlow.DrainStoppedInputs(run)
 	})
 }
 
@@ -387,7 +354,7 @@ func (e *Engine) removeStoppedLiveRunQueueItems(remove func() []QueuedUserMessag
 	if len(removed) == 0 {
 		return
 	}
-	e.completeQueuedUserMessages(queuedUserMessageIDSet(removed))
+	e.liveRun.inputsChanged()
 	e.publishPendingWorkChanged()
 }
 
@@ -422,7 +389,7 @@ func (c *liveRunCoordinator) beginStep(snapshot *RunSnapshot) {
 	c.signalReadinessChangedLocked()
 }
 
-func (c *liveRunCoordinator) finishStep(snapshot *RunSnapshot, err error, holdGoalLoop bool) (map[runtimeids.QueueItemID]struct{}, func()) {
+func (c *liveRunCoordinator) finishStep(snapshot *RunSnapshot, err error, holdGoalLoop bool) (*liveRunGroup, func()) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	group := c.current
@@ -434,9 +401,9 @@ func (c *liveRunCoordinator) finishStep(snapshot *RunSnapshot, err error, holdGo
 	group.err = err
 	group.goalLoopHolding = holdGoalLoop
 	group.workPerformed = group.workPerformed || group.stepToolStarts == liveStepToolStartsMultiple
-	var stopped map[runtimeids.QueueItemID]struct{}
+	var stopped *liveRunGroup
 	if snapshot.Status == RunStatusFailed || snapshot.Status == RunStatusInterrupted {
-		stopped = c.stopQueueItemsLocked(group)
+		stopped = group
 	}
 	return stopped, c.sealLocked()
 }
@@ -446,7 +413,7 @@ func (c *liveRunCoordinator) finishStep(snapshot *RunSnapshot, err error, holdGo
 func (c *liveRunCoordinator) sealLocked() func() {
 	group := c.current
 	if group == nil || group.step.Status == RunStatusRunning ||
-		(group.step.Status == RunStatusCompleted && group.hasPendingContinuation()) {
+		(group.step.Status == RunStatusCompleted && c.hasPendingContinuationLocked(group)) {
 		return nil
 	}
 	result := LiveRunResult{
@@ -509,86 +476,46 @@ func (c *liveRunCoordinator) beginAdmission() (*liveRunGroup, error) {
 	return c.current, nil
 }
 
-func (c *liveRunCoordinator) finishAdmission(group *liveRunGroup, queueItemID runtimeids.QueueItemID) (bool, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.current != group {
-		return false, nil
-	}
-	if _, exists := c.current.taggedQueueItems[queueItemID]; exists {
-		return false, errDuplicateQueuedUserMessageID
-	}
-	if c.current.reservations > 0 {
-		c.current.reservations--
-	}
-	c.current.trackQueuedItemForLiveRun(queueItemID, runtimeinput.PendingWorkLaneSteer)
-	return true, nil
-}
-
-func (c *liveRunCoordinator) beginQueueItemPublication(
-	queueItemID runtimeids.QueueItemID,
-	lane runtimeinput.PendingWorkLane,
-	claim *queuedUserMessageClaim,
-) (bool, <-chan struct{}, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.current == nil {
-		return false, c.readinessChanged, nil
-	}
-	if _, exists := c.current.taggedQueueItems[queueItemID]; exists {
-		if claim != nil {
-			return false, c.readinessChanged, nil
+func (e *Engine) enqueueForCurrentRun(item QueuedUserMessage, association queuedUserMessageAssociation) (QueuedUserMessage, error) {
+	c := e.liveRun
+	if item.Message != nil && item.Message.Role == llm.RoleUser && item.Message.Content != nil {
+		// Reject a stopped join before preparing its preview. Persistence can
+		// block, so Stop and activity reads must be free to proceed during it.
+		if association.run != nil {
+			c.mu.Lock()
+			current := c.current
+			c.mu.Unlock()
+			if association.run != current {
+				return QueuedUserMessage{}, context.Canceled
+			}
 		}
-		return false, nil, errDuplicateQueuedUserMessageID
+		if err := e.store.CaptureInitialPromptPreview(*item.Message.Content); err != nil {
+			return QueuedUserMessage{}, err
+		}
 	}
-	c.current.trackQueuedItemForLiveRun(queueItemID, lane)
-	return true, nil, nil
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if association.run != nil && association.run != c.current {
+		return QueuedUserMessage{}, context.Canceled
+	}
+	association.run = c.current
+	return c.queue.QueueItem(item, association)
 }
 
-func (c *liveRunCoordinator) finishQueueItemPublication(queueItemID runtimeids.QueueItemID) bool {
+func (c *liveRunCoordinator) bindClaim(claim *queuedUserMessageClaim) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.current != nil {
-		delete(c.current.publishingItems, queueItemID)
-		if len(c.current.publishingItems) == 0 {
-			c.current.publishingItems = nil
-		}
+		c.queue.bindClaim(claim, c.current)
 	}
-	if _, stopped := c.stoppedPublishingQueueItems[queueItemID]; stopped {
-		delete(c.stoppedPublishingQueueItems, queueItemID)
-		if len(c.stoppedPublishingQueueItems) == 0 {
-			c.stoppedPublishingQueueItems = nil
-		}
-		return true
-	}
-	return false
 }
 
-func (g *liveRunGroup) trackQueuedItemForLiveRun(queueItemID runtimeids.QueueItemID, lane runtimeinput.PendingWorkLane) {
-	if g.taggedQueueItems == nil {
-		g.taggedQueueItems = make(map[runtimeids.QueueItemID]runtimeinput.PendingWorkLane)
-	}
-	g.taggedQueueItems[queueItemID] = lane
-	if g.publishingItems == nil {
-		g.publishingItems = make(map[runtimeids.QueueItemID]struct{})
-	}
-	g.publishingItems[queueItemID] = struct{}{}
-}
-
-func (g *liveRunGroup) hasPendingContinuation() bool {
-	if g.reservations > 0 || g.goalLoopHolding {
-		return true
-	}
+func (c *liveRunCoordinator) hasPendingContinuationLocked(g *liveRunGroup) bool {
 	// Queue participates in Stop, but only Steer extends a completed run.
-	for _, lane := range g.taggedQueueItems {
-		if lane == runtimeinput.PendingWorkLaneSteer {
-			return true
-		}
-	}
-	return false
+	return g.reservations > 0 || g.goalLoopHolding || c.queue.hasSteerFor(g)
 }
 
-func (c *liveRunCoordinator) rollbackAdmission(group *liveRunGroup) {
+func (c *liveRunCoordinator) endAdmission(group *liveRunGroup) {
 	c.mu.Lock()
 	defer c.settleAndUnlock()
 	if c.current == group {
@@ -596,24 +523,18 @@ func (c *liveRunCoordinator) rollbackAdmission(group *liveRunGroup) {
 	}
 }
 
-func (c *liveRunCoordinator) completeQueueItems(ids map[runtimeids.QueueItemID]struct{}) {
+func (c *liveRunCoordinator) inputsChanged() {
 	c.mu.Lock()
-	defer c.settleAndUnlock()
-	if c.current != nil {
-		for id := range ids {
-			delete(c.current.taggedQueueItems, id)
-			delete(c.current.publishingItems, id)
-		}
-	}
+	c.settleAndUnlock()
 }
 
-func (c *liveRunCoordinator) interrupt() (bool, map[runtimeids.QueueItemID]struct{}, bool) {
+func (c *liveRunCoordinator) interrupt() (bool, *liveRunGroup, bool) {
 	return c.interruptWhere(func(*liveRunGroup) bool {
 		return true
 	})
 }
 
-func (c *liveRunCoordinator) interruptMatchingStep(snapshot *RunSnapshot) (bool, map[runtimeids.QueueItemID]struct{}, bool) {
+func (c *liveRunCoordinator) interruptMatchingStep(snapshot *RunSnapshot) (bool, *liveRunGroup, bool) {
 	if snapshot == nil {
 		return false, nil, false
 	}
@@ -622,7 +543,7 @@ func (c *liveRunCoordinator) interruptMatchingStep(snapshot *RunSnapshot) (bool,
 	})
 }
 
-func (c *liveRunCoordinator) interruptWhere(matches func(*liveRunGroup) bool) (bool, map[runtimeids.QueueItemID]struct{}, bool) {
+func (c *liveRunCoordinator) interruptWhere(matches func(*liveRunGroup) bool) (bool, *liveRunGroup, bool) {
 	c.mu.Lock()
 	group := c.current
 	if group == nil || !matches(group) {
@@ -635,25 +556,7 @@ func (c *liveRunCoordinator) interruptWhere(matches func(*liveRunGroup) bool) (b
 	group.step.FinishedAt = time.Now().UTC()
 	group.err = context.Canceled
 	group.reply = nil
-	return true, c.stopQueueItemsLocked(group), goalLoop
-}
-
-func (c *liveRunCoordinator) stopQueueItemsLocked(group *liveRunGroup) map[runtimeids.QueueItemID]struct{} {
-	if len(group.taggedQueueItems) == 0 {
-		return nil
-	}
-	ids := make(map[runtimeids.QueueItemID]struct{}, len(group.taggedQueueItems))
-	for id := range group.taggedQueueItems {
-		if _, publishing := group.publishingItems[id]; publishing {
-			if c.stoppedPublishingQueueItems == nil {
-				c.stoppedPublishingQueueItems = make(map[runtimeids.QueueItemID]struct{})
-			}
-			c.stoppedPublishingQueueItems[id] = struct{}{}
-		} else {
-			ids[id] = struct{}{}
-		}
-	}
-	return ids
+	return true, group, goalLoop
 }
 
 func (h *LiveRunWaitHandle) Done() <-chan struct{} { return h.done }
@@ -702,26 +605,4 @@ func mustQueueItemID(raw string) runtimeids.QueueItemID {
 		panic(fmt.Sprintf("runtime generated invalid queue item id %q: %v", raw, err))
 	}
 	return id
-}
-
-func typedQueueItemIDSet(ids map[string]struct{}) map[runtimeids.QueueItemID]struct{} {
-	if len(ids) == 0 {
-		return nil
-	}
-	typed := make(map[runtimeids.QueueItemID]struct{}, len(ids))
-	for raw := range ids {
-		typed[mustQueueItemID(raw)] = struct{}{}
-	}
-	return typed
-}
-
-func stringQueueItemIDSet(ids map[runtimeids.QueueItemID]struct{}) map[string]struct{} {
-	if len(ids) == 0 {
-		return nil
-	}
-	out := make(map[string]struct{}, len(ids))
-	for id := range ids {
-		out[id.String()] = struct{}{}
-	}
-	return out
 }

@@ -105,13 +105,14 @@ func queueMessageLifecycleTestSteers(t *testing.T, engine *Engine, texts ...stri
 	queued := make([]QueuedUserMessage, 0, len(texts))
 	for _, text := range texts {
 		steer := NewAgentSteer(runtimeids.SessionIdentity{ID: runtimeids.NewSessionID()}, text)
-		item, err := engine.messageFlow.QueueUserMessageWithID(
+		admission := engine.nextPendingWorkSteerAdmission()
+		item, err := engine.messageFlow.queue.QueueItem(
 			QueuedUserMessage{
 				ID:                    runtimeids.NewQueueItemID().String(),
 				Message:               textutil.Value(steer.Message()),
 				CanonicalPresentation: text,
 			},
-			queuedUserMessageAssociation{steerAdmission: engine.nextPendingWorkSteerAdmission()},
+			queuedUserMessageAssociation{steerAdmission: admission},
 		)
 		if err != nil {
 			t.Fatalf("queue Agent Steer %q: %v", text, err)
