@@ -322,7 +322,7 @@ func newCurrentNodeRunnerFixtureForConfig(
 			fixture.events.publish()
 		},
 		ResourceLifecycle: fixture.runtimes,
-		StepLifecycle:     runtimewire.NewStepLifecycleSink(fixture.runtimes),
+		StepLifecycle:     runtimewire.NewStepLifecycle(fixture.runtimes),
 	})
 	t.Cleanup(func() {
 		if fixture.controller != nil {
@@ -595,7 +595,7 @@ func (f *currentNodeRunnerFixture) restartRuntime(t *testing.T) {
 			f.events.publish()
 		},
 		ResourceLifecycle: f.runtimes,
-		StepLifecycle:     runtimewire.NewStepLifecycleSink(f.runtimes),
+		StepLifecycle:     runtimewire.NewStepLifecycle(f.runtimes),
 	})
 	permit := workflowexecution.NewTaskMutationCoordinator()
 	dependencyCounter, err := workflowview.NewTaskDependencyCounter(f.metadata)

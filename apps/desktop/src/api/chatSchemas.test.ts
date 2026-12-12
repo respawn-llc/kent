@@ -1,15 +1,40 @@
 import { describe, expect, it } from "bun:test";
 import { create, decode, encode } from "@app/server-api-contract";
+import { toBinary } from "@bufbuild/protobuf";
 import * as T from "@app/server-api-contract/gen/kent/api/transcript/transcript_pb";
 import {
   PatchChangedLineKind,
   PatchFileChangeSchema,
   ToolPresentationKind,
+  ToolRenderKind,
+  ToolShellDialect,
 } from "@app/server-api-contract/gen/kent/api/transcript/tool_presentation_pb";
 import { committedTranscriptRow } from "./chatTranscriptRows";
 import { timestampMillis } from "./clientTime";
 
 const stepId = "123e4567-e89b-42d3-a456-426614174000";
+
+it("accepts absent shell dialect and rejects an explicitly unspecified dialect when receiving a tool start", () => {
+  const schema = T.ToolStartSchema;
+  const tool = (shellDialect?: ToolShellDialect) =>
+    create(schema, {
+      stepId,
+      toolCallId: "shell-call",
+      toolName: "exec_command",
+      presentation: {
+        presentation: ToolPresentationKind.SHELL,
+        renderBehavior: ToolPresentationKind.SHELL,
+        isShell: true,
+        renderHint: { kind: ToolRenderKind.SHELL, shellDialect },
+      },
+    });
+  const absent = decode(schema, toBinary(schema, tool()));
+  expect(absent.presentation?.renderHint?.shellDialect).toBeUndefined();
+  const present = decode(schema, toBinary(schema, tool(ToolShellDialect.POSIX)));
+  expect(present.presentation?.renderHint?.shellDialect).toBe(ToolShellDialect.POSIX);
+  const invalid = toBinary(schema, tool(ToolShellDialect.UNSPECIFIED));
+  expect(() => decode(schema, invalid)).toThrow();
+});
 
 it("preserves server removed-count presence independently of pending deletion", () => {
   for (const pending of [false, true]) {

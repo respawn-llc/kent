@@ -163,7 +163,7 @@ func exerciseQuestionResolution(t *testing.T, answer, delayedSupervisor bool) {
 		StoreOptions:                  persistence.AuthoritativeSessionStoreOptions(),
 		ProjectWorkspaceContextReader: persistence,
 		ResourceLifecycle:             registry, PromptFeed: registry,
-		StepLifecycle: runtimewire.NewStepLifecycleSink(registry),
+		StepLifecycle: runtimewire.NewStepLifecycle(registry),
 		EventFeed: func(ref runtimeids.SessionResourceRef, event runtime.Event) {
 			if event.LocalEntry != nil && event.LocalEntry.ReviewerError != nil {
 				t.Logf("Supervisor error: %+v", event.LocalEntry.ReviewerError)

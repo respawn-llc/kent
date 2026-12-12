@@ -1,6 +1,7 @@
 import type {
   CommittedRowValid,
   ReasoningTraceIdentityValid,
+  StepState,
   ToolStartValid,
 } from "@app/server-api-contract/gen/kent/api/transcript/transcript_pb";
 
@@ -69,7 +70,6 @@ export interface ChatTranscriptPayloadByKind {
       Readonly<{ Text: string; SourceState: "streaming" | "complete" }>)[];
     ActiveThinkingStatus: ChatTranscriptPayloadByKind["thinking_status_update"] | null;
     ActiveReasoningTraces: readonly ChatTranscriptPayloadByKind["reasoning_trace_update"][];
-    ActiveStep: ChatTranscriptPayloadByKind["step_state"] | null;
     ActiveCompaction: ChatTranscriptPayloadByKind["compaction_status"] | null;
     InFlightTools: readonly ChatTranscriptPayloadByKind["tool_start"][];
     PendingPrompts: readonly ChatTranscriptPayloadByKind["prompt"][];
@@ -119,12 +119,7 @@ export interface ChatTranscriptPayloadByKind {
     Value: Exclude<SessionSettingFeedback["value"], { case: undefined }>;
   }>;
   human_input_interrupted: Readonly<{ Items: readonly Readonly<{ QueueItemID: string; Text: string }>[] }>;
-  step_state: Readonly<{
-    StepID: string;
-    Lifecycle: "started" | "finished";
-    ActiveKind: ChatActiveKind;
-    Status: "running" | "completed" | "interrupted" | "failed";
-  }>;
+  step_state: Readonly<Pick<StepState, "stepId" | "status">>;
   runtime_read_model_update: Readonly<{
     Version: Readonly<{ Epoch: string; Generation: number; Sequence: number }>;
     Activity: ChatActivityFacts;

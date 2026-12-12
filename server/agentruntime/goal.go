@@ -649,7 +649,7 @@ func (e *Engine) shouldHoldLiveRunForGoalLoopContinuation(snapshot *RunSnapshot,
 	if e == nil || snapshot == nil || status != RunStatusCompleted {
 		return false
 	}
-	return (snapshot.GoalLoop || snapshot.ActiveKind == ActiveKindUserTurn) && e.GoalLoopContinuationEnforced()
+	return (snapshot.ActiveKind == ActiveKindGoalLoop || snapshot.ActiveKind == ActiveKindUserTurn) && e.GoalLoopContinuationEnforced()
 }
 
 func (e *Engine) goalActive() bool {

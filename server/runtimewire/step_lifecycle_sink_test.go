@@ -41,7 +41,7 @@ func lifecycleFeedSnapshot(t *testing.T, resolver runtimeactivity.ResolverSnapsh
 	return update
 }
 
-func TestStepLifecycleSinkPublishesAuthoritativeFeed(t *testing.T) {
+func TestStepLifecyclePublishesAuthoritativeFeed(t *testing.T) {
 	for name, resolver := range map[string]runtimeactivity.ResolverSnapshot{
 		"running": {
 			Registry: runtimeactivity.RegistrySnapshot{Registered: true, QueueAccepting: true},
@@ -55,40 +55,40 @@ func TestStepLifecycleSinkPublishesAuthoritativeFeed(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			update := lifecycleFeedSnapshot(t, resolver)
-			lifecycle := runtime.StepLifecycleSnapshot{SessionID: "session-feed"}
+			const id = "session-feed"
 			publisher := &recordingRuntimeReadModelPublisher{
 				feed: func(sessionID string) (*runtimepb.ReadModelUpdate, error) {
-					if sessionID != lifecycle.SessionID {
-						t.Fatalf("feed read for %q, want %q", sessionID, lifecycle.SessionID)
+					if sessionID != id {
+						t.Fatalf("feed read for %q, want %q", sessionID, id)
 					}
 					return update, nil
 				},
 			}
-			sink := NewStepLifecycleSink(publisher)
-			if err := sink.StepBegan(t.Context(), lifecycle); err != nil {
+			publish := NewStepLifecycle(publisher)
+			if err := publish(id, runtime.RunSnapshot{Status: runtime.RunStatusRunning}); err != nil {
 				t.Fatal(err)
 			}
-			if err := sink.StepEnded(t.Context(), lifecycle); err != nil {
+			if err := publish(id, runtime.RunSnapshot{Status: runtime.RunStatusCompleted}); err != nil {
 				t.Fatal(err)
 			}
 			if len(publisher.snapshots) != 2 || publisher.snapshots[0] != update || publisher.snapshots[1] != update {
 				t.Fatalf("published snapshots = %+v, want authoritative feed for both transitions", publisher.snapshots)
 			}
 			for _, sessionID := range publisher.sessionIDs {
-				if sessionID != lifecycle.SessionID {
-					t.Fatalf("feed published for %q, want %q", sessionID, lifecycle.SessionID)
+				if sessionID != id {
+					t.Fatalf("feed published for %q, want %q", sessionID, id)
 				}
 			}
 		})
 	}
 }
 
-func TestStepLifecycleSinkNormalizesUnavailableFeed(t *testing.T) {
+func TestStepLifecycleNormalizesUnavailableFeed(t *testing.T) {
 	update := lifecycleFeedSnapshot(t, runtimeactivity.ResolverSnapshot{})
 	publisher := &recordingRuntimeReadModelPublisher{
 		feed: func(string) (*runtimepb.ReadModelUpdate, error) { return update, nil },
 	}
-	if err := NewStepLifecycleSink(publisher).StepEnded(t.Context(), runtime.StepLifecycleSnapshot{SessionID: "session-unavailable"}); err != nil {
+	if err := NewStepLifecycle(publisher)("session-unavailable", runtime.RunSnapshot{Status: runtime.RunStatusCompleted}); err != nil {
 		t.Fatal(err)
 	}
 	if len(publisher.snapshots) != 1 || publisher.snapshots[0].Activity.State != runtimepb.ActivityState_RUNTIME_ACTIVITY_REGISTERED_IDLE ||
@@ -97,20 +97,22 @@ func TestStepLifecycleSinkNormalizesUnavailableFeed(t *testing.T) {
 	}
 }
 
-func TestStepLifecycleSinkFeedFailureDiagnosticsAndTerminalRecovery(t *testing.T) {
+func TestStepLifecycleFeedFailureDiagnosticsAndTerminalRecovery(t *testing.T) {
 	failure := errors.New("feed unavailable")
 	recoveryFailure := errors.New("recovery unavailable")
-	lifecycle := runtime.StepLifecycleSnapshot{SessionID: "session-failure", StepID: "22222222-2222-4222-8222-222222222222", ActiveKind: runtime.ActiveKindGoalLoop}
-	for _, terminal := range []bool{false, true} {
+	const id = "session-failure"
+	for _, status := range []runtime.RunStatus{runtime.RunStatusRunning, runtime.RunStatusCompleted, runtime.RunStatusFailed, runtime.RunStatusInterrupted} {
+		run := runtime.RunSnapshot{StepID: "22222222-2222-4222-8222-222222222222", ActiveKind: runtime.ActiveKindGoalLoop, Status: status}
+		terminal := status != runtime.RunStatusRunning
 		for _, recoveryFails := range []bool{false, true} {
-			t.Run(fmt.Sprintf("terminal=%t/recoveryFails=%t", terminal, recoveryFails), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s/recoveryFails=%t", status, recoveryFails), func(t *testing.T) {
 				recovery := lifecycleFeedSnapshot(t, runtimeactivity.ResolverSnapshot{Registry: runtimeactivity.RegistrySnapshot{Registered: true, Draining: true}})
 				calls := 0
 				publisher := &recordingRuntimeReadModelPublisher{
 					registry: runtimeactivity.RegistrySnapshot{Registered: true, Draining: true},
 					feed: func(sessionID string) (*runtimepb.ReadModelUpdate, error) {
-						if sessionID != lifecycle.SessionID {
-							t.Fatalf("feed read for %q, want %q", sessionID, lifecycle.SessionID)
+						if sessionID != id {
+							t.Fatalf("feed read for %q, want %q", sessionID, id)
 						}
 						calls++
 						if calls == 1 {
@@ -123,17 +125,14 @@ func TestStepLifecycleSinkFeedFailureDiagnosticsAndTerminalRecovery(t *testing.T
 					},
 				}
 				var diagnostics []invariant.Diagnostic
-				sink := stepLifecycleSink{publisher: publisher, policy: invariant.NewPolicy(
+				policy := invariant.NewPolicy(
 					invariant.WithMode(invariant.ModeDiagnostic),
 					invariant.WithSink(invariant.SinkFunc(func(d invariant.Diagnostic) { diagnostics = append(diagnostics, d) })),
-				)}
-				var err error
+				)
+				err := publishStepLifecycle(publisher, policy, id, run)
 				wantCause := "step_began"
 				if terminal {
 					wantCause = "step_ended"
-					err = sink.StepEnded(t.Context(), lifecycle)
-				} else {
-					err = sink.StepBegan(t.Context(), lifecycle)
 				}
 				if terminal && recoveryFails {
 					if !errors.Is(err, recoveryFailure) {
@@ -146,9 +145,9 @@ func TestStepLifecycleSinkFeedFailureDiagnosticsAndTerminalRecovery(t *testing.T
 					t.Fatalf("diagnostics = %+v, want one publication failure", diagnostics)
 				}
 				d := diagnostics[0]
-				if d.Scope != invariant.ScopeReadModelPublication || d.Fields[invariant.FieldSessionID] != lifecycle.SessionID ||
+				if d.Scope != invariant.ScopeReadModelPublication || d.Fields[invariant.FieldSessionID] != id ||
 					d.Fields[invariant.FieldPublicationCause] != wantCause ||
-					d.Fields[invariant.FieldResolverInputs] != fmt.Sprintf("%+v", lifecycle) ||
+					d.Fields[invariant.FieldResolverInputs] != fmt.Sprintf("%+v", run) ||
 					d.Fields[invariant.FieldOwnerSnapshots] != fmt.Sprintf("%+v", publisher.registry) ||
 					d.Fields[invariant.FieldProviderError] != failure.Error() {
 					t.Fatalf("publication diagnostic lost failure context: %+v", d)
@@ -163,20 +162,20 @@ func TestStepLifecycleSinkFeedFailureDiagnosticsAndTerminalRecovery(t *testing.T
 				if calls != wantCalls || len(publisher.snapshots) != wantPublished {
 					t.Fatalf("feed reads = %d, publications = %d; want %d, %d", calls, len(publisher.snapshots), wantCalls, wantPublished)
 				}
-				if wantPublished == 1 && (publisher.snapshots[0] != recovery || publisher.sessionIDs[0] != lifecycle.SessionID) {
+				if wantPublished == 1 && (publisher.snapshots[0] != recovery || publisher.sessionIDs[0] != id) {
 					t.Fatalf("published snapshot for %q = %+v, want authoritative recovery for %q",
-						publisher.sessionIDs[0], publisher.snapshots[0], lifecycle.SessionID)
+						publisher.sessionIDs[0], publisher.snapshots[0], id)
 				}
 			})
 		}
 	}
 }
 
-func TestStepLifecycleSinkPanicsOnPublicationInvariantFailureInPanicMode(t *testing.T) {
+func TestStepLifecyclePanicsOnPublicationInvariantFailureInPanicMode(t *testing.T) {
 	publisher := &recordingRuntimeReadModelPublisher{
 		feed: func(string) (*runtimepb.ReadModelUpdate, error) { return nil, errors.New("broken feed") },
 	}
-	sink := stepLifecycleSink{publisher: publisher, policy: invariant.NewPolicy(invariant.WithMode(invariant.ModePanic))}
+	policy := invariant.NewPolicy(invariant.WithMode(invariant.ModePanic))
 	defer func() {
 		diagnostic, ok := recover().(invariant.Diagnostic)
 		if !ok || diagnostic.Scope != invariant.ScopeReadModelPublication {
@@ -186,5 +185,5 @@ func TestStepLifecycleSinkPanicsOnPublicationInvariantFailureInPanicMode(t *test
 			t.Fatalf("published snapshots after panic = %+v, want none", publisher.snapshots)
 		}
 	}()
-	_ = sink.StepEnded(t.Context(), runtime.StepLifecycleSnapshot{SessionID: "session-panic"})
+	_ = publishStepLifecycle(publisher, policy, "session-panic", runtime.RunSnapshot{Status: runtime.RunStatusFailed})
 }

@@ -84,12 +84,6 @@ enum QueuedMessageFailureReason {
   QUEUED_MESSAGE_FAILURE_REASON_STOPPED = 4;
 }
 
-enum StepLifecycle {
-  STEP_LIFECYCLE_UNSPECIFIED = 0;
-  STEP_LIFECYCLE_STARTED = 1;
-  STEP_LIFECYCLE_FINISHED = 2;
-}
-
 enum RunStatus {
   RUN_STATUS_UNSPECIFIED = 0;
   RUN_STATUS_RUNNING = 1;
@@ -895,14 +889,6 @@ message StepState {
     (buf.validate.field).string.uuid = true,
     (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
   ];
-  StepLifecycle lifecycle = 3 [(buf.validate.field).enum = {
-    defined_only: true
-    not_in: [0]
-  }];
-  kent.api.runtime.ActivityActiveKind active_kind = 4 [(buf.validate.field).enum = {
-    defined_only: true
-    not_in: [0]
-  }];
   RunStatus status = 5 [(buf.validate.field).enum = {
     defined_only: true
     not_in: [0]
@@ -914,11 +900,6 @@ message StepState {
   // True only on a finished Step that executed an Agent Turn.
   bool is_agent_turn_finish = 8;
   option (buf.validate.message).cel = {
-    id: "kent.transcript.step_lifecycle_status"
-    message: "step lifecycle must match status"
-    expression: "(this.lifecycle == 1 && this.status == 1) || (this.lifecycle == 2 && this.status in [2, 3, 4])"
-  };
-  option (buf.validate.message).cel = {
     id: "kent.transcript.step_finish_detail"
     message: "failed steps require failure details; only completed steps may carry an assistant final"
     expression: "has(this.failure) == (this.status == 4) && (!has(this.assistant_final) || this.status == 2)"
@@ -926,7 +907,7 @@ message StepState {
   option (buf.validate.message).cel = {
     id: "kent.transcript.step_agent_turn_finish"
     message: "only finished steps may classify an Agent Turn finish"
-    expression: "!this.is_agent_turn_finish || this.lifecycle == 2"
+    expression: "!this.is_agent_turn_finish || this.status in [2, 3, 4]"
   };
 }
 
@@ -1210,7 +1191,6 @@ message Hydration {
   repeated AssistantStream active_assistants = 5 [(buf.validate.field).repeated.items.required = true];
   optional ThinkingStatusUpdate active_thinking_status = 6;
   repeated ReasoningTraceUpdate active_reasoning_traces = 7 [(buf.validate.field).repeated.items.required = true];
-  optional StepState active_step = 8;
   optional CompactionStatus active_compaction = 10;
   repeated ToolStart in_flight_tools = 11 [(buf.validate.field).repeated.items.required = true];
   repeated Prompt pending_prompts = 13 [(buf.validate.field).repeated.items.required = true];
@@ -1221,9 +1201,7 @@ message Hydration {
   option (buf.validate.message).cel = {
     id: "kent.transcript.hydration_active_state"
     message: "hydrated active facts must be active"
-    expression:
-      "(!has(this.active_step) || this.active_step.lifecycle == 1) && "
-      "(!has(this.active_compaction) || this.active_compaction.state == 1)"
+    expression: "!has(this.active_compaction) || this.active_compaction.state == 1"
   };
   option (buf.validate.message).cel = {
     id: "kent.transcript.hydration_pending_prompts"
@@ -1248,7 +1226,6 @@ message Hydration {
     id: "kent.transcript.hydration_active_ownership"
     message: "step-scoped hydrated facts must match the canonical runtime active step"
     expression:
-      "(!has(this.active_step) || (has(this.runtime_read_model_update.activity.active_step) && this.active_step.step_id == this.runtime_read_model_update.activity.active_step.step_id && this.active_step.active_kind == this.runtime_read_model_update.activity.active_step.active_kind)) && "
       "this.active_assistants.all(assistant, has(this.runtime_read_model_update.activity.active_step) && assistant.step_id == this.runtime_read_model_update.activity.active_step.step_id) && "
       "(!has(this.active_thinking_status) || (has(this.runtime_read_model_update.activity.active_step) && this.active_thinking_status.step_id == this.runtime_read_model_update.activity.active_step.step_id)) && "
       "this.active_reasoning_traces.all(trace, has(this.runtime_read_model_update.activity.active_step) && trace.step_id == this.runtime_read_model_update.activity.active_step.step_id) && "

@@ -7,7 +7,6 @@ import (
 	"core/server/agentruntime"
 	"core/server/goalview"
 	"core/server/llm"
-	"core/server/runtimeactivity"
 	"core/server/sessionstore"
 	"core/server/tools"
 	shelltool "core/server/tools/shell"
@@ -699,21 +698,17 @@ func transcriptUserMessageFlushedMessages(evt runtime.Event) ([]*transcriptpb.Ev
 }
 
 func transcriptStepStateMessages(evt runtime.Event) ([]*transcriptpb.Event, error) {
-	if evt.RunState == nil || evt.RunState.Lifecycle.Phase == runtime.RunLifecycleIdle {
+	if evt.RunState == nil {
 		return nil, nil
 	}
 	stepID, err := transcriptRequiredStepID(evt.StepID)
 	if err != nil {
 		return nil, err
 	}
-	activeKind, err := runtimeactivity.ClientActiveKindFromRuntime(evt.RunState.ActiveKind)
-	if err != nil {
-		return nil, err
+	if !evt.RunState.ActiveKind.Valid() {
+		return nil, fmt.Errorf("unsupported Step kind %q", evt.RunState.ActiveKind)
 	}
-	state := &transcriptpb.StepState{
-		StepId:     stepID,
-		ActiveKind: activeKind,
-	}
+	state := &transcriptpb.StepState{StepId: stepID}
 	switch evt.RunState.Status {
 	case runtime.RunStatusRunning:
 		state.Status = transcriptpb.RunStatus_RUN_STATUS_RUNNING
@@ -728,13 +723,7 @@ func transcriptStepStateMessages(evt runtime.Event) ([]*transcriptpb.Event, erro
 		state.Status = transcriptpb.RunStatus_RUN_STATUS_FAILED
 		state.FinishDetail = &transcriptpb.StepState_Failure{Failure: transcriptStepFailure(evt.RunState)}
 	}
-	switch evt.RunState.Lifecycle.Phase {
-	case runtime.RunLifecycleRunning:
-		state.Lifecycle = transcriptpb.StepLifecycle_STEP_LIFECYCLE_STARTED
-	case runtime.RunLifecycleFinished:
-		state.Lifecycle = transcriptpb.StepLifecycle_STEP_LIFECYCLE_FINISHED
-		state.IsAgentTurnFinish = evt.RunState.ActiveKind.IsAgentTurn()
-	}
+	state.IsAgentTurnFinish = evt.RunState.Status != runtime.RunStatusRunning && evt.RunState.ActiveKind.IsAgentTurn()
 	return []*transcriptpb.Event{{Payload: &transcriptpb.Event_StepState{StepState: state}}}, nil
 }
 

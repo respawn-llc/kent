@@ -39,7 +39,6 @@ func TestTranscriptFinishProjectsNamedDispatchMissingCredentials(t *testing.T) {
 		Kind:   runtime.EventRunStateChanged,
 		StepID: proto.String(uuid.NewString()),
 		RunState: &runtime.RunState{
-			Lifecycle:  runtime.RunLifecycle{Phase: runtime.RunLifecycleFinished},
 			ActiveKind: runtime.ActiveKindUserTurn,
 			Status:     runtime.RunStatusFailed,
 			Failure:    &llmerrors.AuthError{ConnectionID: &connection, Err: fmt.Errorf("private dispatch detail: %w", auth.ErrAuthNotConfigured)},
@@ -97,28 +96,26 @@ func TestTranscriptFinishProjectsNamedDispatchMissingCredentials(t *testing.T) {
 
 func TestTranscriptAgentTurnClassificationIsFinishOnly(t *testing.T) {
 	for _, tc := range []struct {
-		phase  runtime.RunLifecyclePhase
 		status runtime.RunStatus
 		finish bool
 	}{
-		{runtime.RunLifecycleRunning, runtime.RunStatusRunning, false},
-		{runtime.RunLifecycleFinished, runtime.RunStatusCompleted, true},
+		{runtime.RunStatusRunning, false},
+		{runtime.RunStatusCompleted, true},
 	} {
 		events, err := PrepareTranscriptEvent(runtime.Event{
 			Kind:   runtime.EventRunStateChanged,
 			StepID: proto.String(uuid.NewString()),
 			RunState: &runtime.RunState{
-				Lifecycle:  runtime.RunLifecycle{Phase: tc.phase},
 				ActiveKind: runtime.ActiveKindUserTurn,
 				Status:     tc.status,
 			},
 		}).Messages(nil)
 		if err != nil || len(events) != 1 {
-			t.Fatalf("%s projection = %v, %v", tc.phase, events, err)
+			t.Fatalf("%s projection = %v, %v", tc.status, events, err)
 		}
 		state := events[0].GetStepState()
 		if state.GetIsAgentTurnFinish() != tc.finish {
-			t.Fatalf("%s projected Turn finish = %t, want %t", tc.phase, state.GetIsAgentTurnFinish(), tc.finish)
+			t.Fatalf("%s projected Turn finish = %t, want %t", tc.status, state.GetIsAgentTurnFinish(), tc.finish)
 		}
 		if err := protoapi.Validate(state); err != nil {
 			t.Fatal(err)

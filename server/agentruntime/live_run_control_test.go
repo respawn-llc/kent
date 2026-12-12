@@ -22,35 +22,6 @@ import (
 	"github.com/google/uuid"
 )
 
-type gatedStepStartSink struct {
-	started     chan struct{}
-	release     chan struct{}
-	startOnce   sync.Once
-	releaseOnce sync.Once
-}
-
-func newGatedStepStartSink() *gatedStepStartSink {
-	return &gatedStepStartSink{started: make(chan struct{}), release: make(chan struct{})}
-}
-
-func (s *gatedStepStartSink) StepBegan(context.Context, StepLifecycleSnapshot) error {
-	s.startOnce.Do(func() {
-		close(s.started)
-		<-s.release
-	})
-	return nil
-}
-
-func (*gatedStepStartSink) StepEnded(context.Context, StepLifecycleSnapshot) error {
-	return nil
-}
-
-func (s *gatedStepStartSink) unblock() {
-	s.releaseOnce.Do(func() {
-		close(s.release)
-	})
-}
-
 func TestConcurrentLiveSteerPendingOrderMatchesDeliveryAndStop(t *testing.T) {
 	for _, stop := range []bool{false, true} {
 		t.Run(fmt.Sprintf("stop=%t", stop), func(t *testing.T) {
@@ -175,7 +146,9 @@ func TestLiveRunAdmissionUnavailableWaitRequiresAReadinessOrCompletionSignal(t *
 }
 
 func TestSteerInputRetriesAfterLiveRunStepBecomesReady(t *testing.T) {
-	stepStart := newGatedStepStartSink()
+	started, release := make(chan struct{}), make(chan struct{})
+	waitAtStart := sync.OnceFunc(func() { close(started); <-release })
+	unblock := sync.OnceFunc(func() { close(release) })
 	providerStarted := make(chan struct{})
 	releaseProvider := make(chan struct{})
 	var providerOnce sync.Once
@@ -191,10 +164,15 @@ func TestSteerInputRetriesAfterLiveRunStepBecomesReady(t *testing.T) {
 		},
 	}
 	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, tools.NewRegistry(), Config{
-		Model: "gpt-6-sol", StepLifecycle: stepStart,
+		Model: "gpt-6-sol", StepLifecycle: func(_ string, snapshot RunSnapshot) error {
+			if snapshot.Status == RunStatusRunning {
+				waitAtStart()
+			}
+			return nil
+		},
 	})
 	t.Cleanup(func() {
-		stepStart.unblock()
+		unblock()
 		providerReleaseOnce.Do(func() {
 			close(releaseProvider)
 		})
@@ -206,7 +184,7 @@ func TestSteerInputRetriesAfterLiveRunStepBecomesReady(t *testing.T) {
 		initialDone <- err
 	}()
 	select {
-	case <-stepStart.started:
+	case <-started:
 	case <-time.After(runtimeTestSynchronizationTimeout):
 		t.Fatal("initial turn did not reach Step startup")
 	}
@@ -231,7 +209,7 @@ func TestSteerInputRetriesAfterLiveRunStepBecomesReady(t *testing.T) {
 	go func() {
 		waitDone <- unavailable.Wait(t.Context(), nil)
 	}()
-	stepStart.unblock()
+	unblock()
 	select {
 	case err := <-waitDone:
 		if err != nil {
@@ -499,7 +477,7 @@ func TestTryInterruptActiveRunCancelsCompactionStep(t *testing.T) {
 	}
 	select {
 	case finish := <-finishes:
-		if finish.RunState.Lifecycle.Phase != RunLifecycleFinished || finish.RunState.Status != RunStatusInterrupted ||
+		if finish.RunState.Status != RunStatusInterrupted ||
 			finish.RunState.ActiveKind != ActiveKindCompaction || finish.StepID == nil || *finish.StepID != active.StepID {
 			t.Fatalf("unexpected compaction settlement: %+v", finish.RunState)
 		}
@@ -950,7 +928,6 @@ func TestTryInterruptActiveRunPreservesDifferentLiveGroupDuringActiveStep(t *tes
 		StepID:     uuid.NewString(),
 		Status:     RunStatusRunning,
 		ActiveKind: ActiveKindGoalLoop,
-		GoalLoop:   true,
 		StartedAt:  time.Now().UTC(),
 	})
 	eng.liveRun.mu.Lock()

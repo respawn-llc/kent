@@ -145,7 +145,7 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 			}
 		},
 		ResourceLifecycle: runtimeRegistry,
-		StepLifecycle:     runtimewire.NewStepLifecycleSink(runtimeRegistry),
+		StepLifecycle:     runtimewire.NewStepLifecycle(runtimeRegistry),
 	})
 	sleepManager, sleepErr := sleepguard.NewManager(cfg.Settings.PreventSleep, func(err error) {
 		if publishErr := runtimeRegistry.PublishRuntimeEventToAll(runtime.Event{

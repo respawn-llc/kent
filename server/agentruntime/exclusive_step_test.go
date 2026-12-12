@@ -19,41 +19,6 @@ import (
 	"github.com/google/uuid"
 )
 
-type callbackStepLifecycleSink struct {
-	onTransition func(StepLifecycleTransition) error
-	mu           sync.Mutex
-	transitions  []StepLifecycleTransition
-}
-
-func (s *callbackStepLifecycleSink) StepBegan(context.Context, StepLifecycleSnapshot) error {
-	return s.record(StepLifecycleTransitionBegan)
-}
-
-func (s *callbackStepLifecycleSink) StepEnded(context.Context, StepLifecycleSnapshot) error {
-	return s.record(StepLifecycleTransitionEnded)
-}
-
-func (s *callbackStepLifecycleSink) record(transition StepLifecycleTransition) error {
-	s.mu.Lock()
-	s.transitions = append(s.transitions, transition)
-	s.mu.Unlock()
-	if s.onTransition != nil {
-		return s.onTransition(transition)
-	}
-	return nil
-}
-
-func (s *callbackStepLifecycleSink) seen(transition StepLifecycleTransition) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, item := range s.transitions {
-		if item == transition {
-			return true
-		}
-	}
-	return false
-}
-
 func TestBackgroundStepBoundaryDrainsAgentFIFOAndCompletesCompactionBookkeeping(t *testing.T) {
 	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
 	lifecycle := &defaultExclusiveStepLifecycle{engine: engine}
@@ -605,14 +570,8 @@ func TestExclusiveStepLifecycleEmitsCompletedRunStatePayloads(t *testing.T) {
 	}
 	started := runEvents[0]
 	finished := runEvents[1]
-	if !started.Lifecycle.IsRunning() {
-		t.Fatalf("expected busy start event, got %+v", started)
-	}
 	if started.Status != RunStatusRunning || started.StartedAt.IsZero() || !started.FinishedAt.IsZero() {
 		t.Fatalf("unexpected start event payload: %+v", started)
-	}
-	if finished.Lifecycle.IsRunning() {
-		t.Fatalf("expected final run-state event to clear busy, got %+v", finished)
 	}
 	if stepIDs := collectRunStateStepIDs(events); len(stepIDs) != 2 || stepIDs[0] == "" || stepIDs[0] != stepIDs[1] {
 		t.Fatalf("run-state event Step IDs = %v, want one stable execution identity", stepIDs)
@@ -681,7 +640,7 @@ func TestExclusiveStepLifecycleEmitsInterruptedRunStatePayloads(t *testing.T) {
 	if stepIDs := collectRunStateStepIDs(events); len(stepIDs) != 2 || stepIDs[0] == "" || stepIDs[0] != stepIDs[1] {
 		t.Fatalf("interrupted run-state event Step IDs = %v, want one stable execution identity", stepIDs)
 	}
-	if finished.Lifecycle.IsRunning() || finished.Status != RunStatusInterrupted {
+	if finished.Status != RunStatusInterrupted {
 		t.Fatalf("expected interrupted final state, got %+v", finished)
 	}
 	if finished.FinishedAt.IsZero() || finished.StartedAt.IsZero() {
@@ -890,13 +849,12 @@ func TestExclusiveStepLifecycleCanEmitRunStateWithoutPersistingDurableRun(t *tes
 }
 
 func TestExclusiveStepLifecycleDefersSecondBoundaryReservationToOuterStep(t *testing.T) {
-	stepLifecycle := &nonOverlappingStepLifecycleSink{}
 	engine := mustNewTestEngine(
 		t,
 		mustCreateFileTestSession(t),
 		&fakeClient{},
 		tools.NewRegistry(),
-		Config{Model: "gpt-6-sol", StepLifecycle: stepLifecycle},
+		Config{Model: "gpt-6-sol", StepLifecycle: nonOverlappingStepLifecycle()},
 	)
 	lifecycle := &defaultExclusiveStepLifecycle{engine: engine}
 	engine.stepLifecycle = lifecycle
@@ -1038,16 +996,43 @@ func TestExclusiveStepOperationalReservationsReceiveAdmissionOrder(t *testing.T)
 	}
 }
 
+func TestFailedStepAdmissionPublishesFailureAndReleasesOwnership(t *testing.T) {
+	t.Parallel()
+	admissionErr := errors.New("admission rejected")
+	publicationErr := errors.New("terminal publication failed")
+	eng := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{
+		Model: "gpt-6-sol",
+		StepLifecycle: func(_ string, snapshot RunSnapshot) error {
+			switch snapshot.Status {
+			case RunStatusRunning:
+				return admissionErr
+			case RunStatusFailed:
+				return publicationErr
+			default:
+				t.Fatalf("unexpected step status: %s", snapshot.Status)
+				return nil
+			}
+		},
+	})
+	err := eng.RunWhenIdle(t.Context(), ActiveKindRuntimeMaintenance, func() error {
+		t.Fatal("rejected step ran")
+		return nil
+	})
+	if !errors.Is(err, admissionErr) || !errors.Is(err, publicationErr) || eng.ActiveRun() != nil {
+		t.Fatalf("admission failure = %v, active step = %+v", err, eng.ActiveRun())
+	}
+}
+
 func TestExclusiveStepRuntimeAbortClosesAdmission(t *testing.T) {
 	t.Parallel()
 	store := mustCreateFileTestSession(t)
 	lifecycleErr := errors.New("step-ended publication failed")
-	stepLifecycle := &callbackStepLifecycleSink{onTransition: func(transition StepLifecycleTransition) error {
-		if transition == StepLifecycleTransitionEnded {
+	stepLifecycle := func(_ string, snapshot RunSnapshot) error {
+		if snapshot.Status != RunStatusRunning {
 			return lifecycleErr
 		}
 		return nil
-	}}
+	}
 	eng := mustNewTestEngine(
 		t,
 		store,

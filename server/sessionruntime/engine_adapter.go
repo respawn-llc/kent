@@ -276,7 +276,7 @@ func (a *Authority) newRuntimeWiringFromPlan(ctx context.Context, resource *agen
 		SkipContinuationAgentRoleValidation: options.SkipContinuationAgentRoleValidation,
 		GlobalConfigDir:                     a.options.PersistenceRoot,
 		FilesystemContext:                   options.FilesystemContext,
-		StepLifecycle:                       resource,
+		StepLifecycle:                       resource.onStepLifecycle,
 		RuntimeWriteAccepted:                resource.acceptRuntimeWrite,
 		LifecycleTaskFinished: func() {
 			resource.mu.Lock()

@@ -1,4 +1,4 @@
-import { AssistantPhase } from "@/api";
+import { AssistantPhase, RunStatus } from "@/api";
 import { describe, expect, it } from "bun:test";
 
 import type { ChatTranscriptPayloadByKind } from "@/api";
@@ -173,10 +173,8 @@ describe("transcript live membership and compaction", () => {
       fact: {
         kind: "step_state",
         payload: {
-          StepID: "step",
-          Lifecycle: "finished",
-          ActiveKind: "user_turn",
-          Status: "completed",
+          stepId: "step",
+          status: RunStatus.COMPLETED,
         },
       },
     });

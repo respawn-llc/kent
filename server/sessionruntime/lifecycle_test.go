@@ -278,27 +278,6 @@ func openLifecycleRuntime(t *testing.T, authority *Authority, sessionID runtimei
 	return attachment
 }
 
-type lifecycleStepProbe struct {
-	began chan runtime.StepLifecycleSnapshot
-	ended chan runtime.StepLifecycleSnapshot
-}
-
-func (p *lifecycleStepProbe) StepBegan(
-	_ context.Context,
-	snapshot runtime.StepLifecycleSnapshot,
-) error {
-	p.began <- snapshot
-	return nil
-}
-
-func (p *lifecycleStepProbe) StepEnded(
-	_ context.Context,
-	snapshot runtime.StepLifecycleSnapshot,
-) error {
-	p.ended <- snapshot
-	return nil
-}
-
 type lifecycleRequestCaptureClient chan llm.Request
 
 type lifecycleRuntimeAbort struct {
@@ -694,17 +673,20 @@ func TestOwnerlessRuntimeStepPublishesResourceLifecycle(t *testing.T) {
 		firstStarted: make(chan struct{}),
 		releaseFirst: make(chan struct{}),
 	}
-	probe := &lifecycleStepProbe{
-		began: make(chan runtime.StepLifecycleSnapshot, 1),
-		ended: make(chan runtime.StepLifecycleSnapshot, 1),
-	}
+	steps := make(chan runtime.RunSnapshot, 2)
 	authority := NewAuthority(AuthorityOptions{
 		ConnectionResolver:            fixture.connections,
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		PersistenceRoot:               fixture.config.PersistenceRoot,
 		ProjectWorkspaceContextReader: fixture.metadata,
 		StoreOptions:                  fixture.metadata.AuthoritativeSessionStoreOptions(),
-		StepLifecycle:                 probe,
+		StepLifecycle: func(id string, snapshot runtime.RunSnapshot) error {
+			if id != sessionID.String() {
+				t.Errorf("lifecycle Session = %q, want %q", id, sessionID)
+			}
+			steps <- snapshot
+			return nil
+		},
 	})
 	t.Cleanup(func() {
 		if err := authority.Close(context.Background()); err != nil {
@@ -726,10 +708,11 @@ func TestOwnerlessRuntimeStepPublishesResourceLifecycle(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for ownerless runtime step")
 	}
+	var started runtime.RunSnapshot
 	select {
-	case snapshot := <-probe.began:
-		if snapshot.Transition != runtime.StepLifecycleTransitionBegan {
-			t.Fatalf("began snapshot transition = %q", snapshot.Transition)
+	case started = <-steps:
+		if started.Status != runtime.RunStatusRunning {
+			t.Fatalf("began snapshot = %+v", started)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("ownerless runtime step did not publish began lifecycle")
@@ -740,9 +723,9 @@ func TestOwnerlessRuntimeStepPublishesResourceLifecycle(t *testing.T) {
 		t.Fatalf("ownerless runtime step: %v", err)
 	}
 	select {
-	case snapshot := <-probe.ended:
-		if snapshot.Transition != runtime.StepLifecycleTransitionEnded {
-			t.Fatalf("ended snapshot transition = %q", snapshot.Transition)
+	case snapshot := <-steps:
+		if snapshot.Status != runtime.RunStatusCompleted || snapshot.StepID != started.StepID {
+			t.Fatalf("ended snapshot = %+v, started = %+v", snapshot, started)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("ownerless runtime step did not publish ended lifecycle")

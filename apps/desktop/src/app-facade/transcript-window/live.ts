@@ -109,9 +109,7 @@ export function reduceLive(
         (item) => item.kind !== "reasoning_trace" || item.value.StepID !== fact.payload.StepID,
       );
     case "step_state":
-      return fact.payload.Lifecycle === "finished"
-        ? items.filter((item) => liveStep(item) !== fact.payload.StepID)
-        : items;
+      return items.filter((item) => liveStep(item) !== fact.payload.stepId);
   }
   return updateLiveItem(items, next);
 }

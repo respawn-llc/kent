@@ -134,11 +134,5 @@ export function transcriptHydrationPayload(sessionID: string) {
         sourceState: T.AssistantSourceState.STREAMING,
       },
     ],
-    activeStep: {
-      stepId: sessionID,
-      activeKind: R.ActivityActiveKind.RUNTIME_ACTIVITY_ACTIVE_KIND_USER_TURN,
-      lifecycle: T.StepLifecycle.STARTED,
-      status: T.RunStatus.RUNNING,
-    },
   });
 }

@@ -16,60 +16,48 @@ type RuntimeReadModelPublisher interface {
 	RuntimeReadModelFeedSnapshot(ctx context.Context, sessionID string) (*runtimepb.ReadModelUpdate, error)
 }
 
-func NewStepLifecycleSink(publisher RuntimeReadModelPublisher) runtime.StepLifecycleSink {
+func NewStepLifecycle(publisher RuntimeReadModelPublisher) runtime.StepLifecycle {
 	if publisher == nil {
 		return nil
 	}
-	return stepLifecycleSink{publisher: publisher, policy: invariant.NewPolicy()}
-}
-
-type stepLifecycleSink struct {
-	publisher RuntimeReadModelPublisher
-	policy    invariant.Policy
-}
-
-func (s stepLifecycleSink) StepBegan(_ context.Context, snapshot runtime.StepLifecycleSnapshot) error {
-	return s.publish("step_began", false, snapshot)
-}
-
-func (s stepLifecycleSink) StepEnded(_ context.Context, snapshot runtime.StepLifecycleSnapshot) error {
-	return s.publish("step_ended", true, snapshot)
-}
-
-func (s stepLifecycleSink) publish(cause string, terminal bool, lifecycle runtime.StepLifecycleSnapshot) error {
-	sessionID := lifecycle.SessionID
-	snapshot, err := s.publisher.RuntimeReadModelFeedSnapshot(context.Background(), sessionID)
-	if err != nil {
-		return s.handlePublicationFailure(cause, terminal, lifecycle, err)
+	policy := invariant.NewPolicy()
+	return func(sessionID string, run runtime.RunSnapshot) error {
+		return publishStepLifecycle(publisher, policy, sessionID, run)
 	}
-	if snapshot.Activity.State == runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE {
-		snapshot.Activity = &runtimepb.Activity{
-			State:          runtimepb.ActivityState_RUNTIME_ACTIVITY_REGISTERED_IDLE,
-			Reviewer:       runtimepb.ReviewerActivity_REVIEWER_ACTIVITY_INACTIVE,
-			QueueAccepting: true,
+}
+
+func publishStepLifecycle(publisher RuntimeReadModelPublisher, policy invariant.Policy, sessionID string, run runtime.RunSnapshot) error {
+	snapshot, err := publisher.RuntimeReadModelFeedSnapshot(context.Background(), sessionID)
+	if err == nil {
+		if snapshot.Activity.State == runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE {
+			snapshot.Activity = &runtimepb.Activity{
+				State:          runtimepb.ActivityState_RUNTIME_ACTIVITY_REGISTERED_IDLE,
+				Reviewer:       runtimepb.ReviewerActivity_REVIEWER_ACTIVITY_INACTIVE,
+				QueueAccepting: true,
+			}
 		}
+		publisher.PublishRuntimeReadModelUpdate(sessionID, snapshot)
+		return nil
 	}
-	s.publisher.PublishRuntimeReadModelUpdate(sessionID, snapshot)
-	return nil
-}
-
-func (s stepLifecycleSink) handlePublicationFailure(cause string, terminal bool, lifecycle runtime.StepLifecycleSnapshot, failure error) error {
-	sessionID := lifecycle.SessionID
-	s.policy.Check(false, invariant.ReadModelPublicationDiagnostic(invariant.ReadModelPublicationDiagnosticInput{
+	cause := "step_ended"
+	if run.Status == runtime.RunStatusRunning {
+		cause = "step_began"
+	}
+	policy.Check(false, invariant.ReadModelPublicationDiagnostic(invariant.ReadModelPublicationDiagnosticInput{
 		Operation:        "runtime_step_lifecycle",
 		SessionID:        sessionID,
 		PublicationCause: cause,
-		ResolverInputs:   fmt.Sprintf("%+v", lifecycle),
-		OwnerSnapshots:   fmt.Sprintf("%+v", s.publisher.RuntimeActivityRegistrySnapshot(sessionID)),
-		ProviderError:    failure.Error(),
+		ResolverInputs:   fmt.Sprintf("%+v", run),
+		OwnerSnapshots:   fmt.Sprintf("%+v", publisher.RuntimeActivityRegistrySnapshot(sessionID)),
+		ProviderError:    err.Error(),
 	}))
-	if !terminal {
+	if run.Status == runtime.RunStatusRunning {
 		return nil
 	}
-	recovery, err := s.publisher.RuntimeReadModelFeedSnapshot(context.Background(), sessionID)
+	recovery, err := publisher.RuntimeReadModelFeedSnapshot(context.Background(), sessionID)
 	if err != nil {
 		return err
 	}
-	s.publisher.PublishRuntimeReadModelUpdate(sessionID, recovery)
+	publisher.PublishRuntimeReadModelUpdate(sessionID, recovery)
 	return nil
 }

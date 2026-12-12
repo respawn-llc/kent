@@ -326,36 +326,29 @@ func (r *agentResource) closeResource(ctx context.Context) error {
 	return errors.Join(lifecycleErr, interruptErr, closeEngine())
 }
 
-func (r *agentResource) StepBegan(ctx context.Context, snapshot runtime.StepLifecycleSnapshot) error {
+func (r *agentResource) onStepLifecycle(sessionID string, snapshot runtime.RunSnapshot) error {
+	running := snapshot.Status == runtime.RunStatusRunning
 	r.mu.Lock()
-	if r.rejectsNewStepLocked() {
-		r.mu.Unlock()
-		return errors.Join(
-			runtime.ErrEngineClosed,
-			serverapi.ErrRuntimeUnavailable,
-			fmt.Errorf("agent resource %s generation %d is retiring", r.ref.SessionID(), r.ref.Generation()),
-		)
-	}
-	if r.steps != 0 {
-		r.mu.Unlock()
-		panic(fmt.Sprintf("agent resource %s generation %d admitted overlapping engine steps", r.ref.SessionID(), r.ref.Generation()))
-	}
-	r.steps++
-	r.idleDeadline = nil
-	if r.current != nil {
-		r.current.admission = executionAccepted
-	}
-	r.signalLocked()
-	r.mu.Unlock()
-	if r.authority.options.StepLifecycle == nil {
-		return nil
-	}
-	return r.authority.options.StepLifecycle.StepBegan(ctx, snapshot)
-}
-
-func (r *agentResource) StepEnded(ctx context.Context, snapshot runtime.StepLifecycleSnapshot) error {
-	r.mu.Lock()
-	if r.steps == 0 {
+	if running {
+		if r.rejectsNewStepLocked() {
+			r.mu.Unlock()
+			return errors.Join(
+				runtime.ErrEngineClosed,
+				serverapi.ErrRuntimeUnavailable,
+				fmt.Errorf("agent resource %s generation %d is retiring", r.ref.SessionID(), r.ref.Generation()),
+			)
+		}
+		if r.steps != 0 {
+			r.mu.Unlock()
+			panic(fmt.Sprintf("agent resource %s generation %d admitted overlapping engine steps", r.ref.SessionID(), r.ref.Generation()))
+		}
+		r.steps++
+		r.idleDeadline = nil
+		if r.current != nil {
+			r.current.admission = executionAccepted
+		}
+		r.signalLocked()
+	} else if r.steps == 0 {
 		rejected := r.rejectsNewStepLocked()
 		r.mu.Unlock()
 		if rejected {
@@ -365,8 +358,11 @@ func (r *agentResource) StepEnded(ctx context.Context, snapshot runtime.StepLife
 	}
 	r.mu.Unlock()
 	var publishErr error
-	if r.authority.options.StepLifecycle != nil {
-		publishErr = r.authority.options.StepLifecycle.StepEnded(ctx, snapshot)
+	if publish := r.authority.options.StepLifecycle; publish != nil {
+		publishErr = publish(sessionID, snapshot)
+	}
+	if running {
+		return publishErr
 	}
 	pending, pendingErr := r.engine.PendingWorkSnapshot()
 	r.mu.Lock()

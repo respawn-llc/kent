@@ -39,7 +39,6 @@ func (r *RuntimeRegistry) composeTranscriptHydration(
 		return nil, fmt.Errorf("build transcript runtime read model: %w", err)
 	}
 	hydration.RuntimeReadModelUpdate = readModel
-	hydration.ActiveStep = transcriptActiveStepFromRuntimeReadModel(readModel)
 	clearMismatchedActiveFacts(hydration)
 	hydration.SessionStatus, err = runtimeview.TranscriptSessionStatusFromRuntime(entry.engine)
 	if err != nil {
@@ -66,21 +65,6 @@ func (r *RuntimeRegistry) composeTranscriptHydration(
 	return hydration, nil
 }
 
-func transcriptActiveStepFromRuntimeReadModel(
-	update *runtimepb.ReadModelUpdate,
-) *transcriptpb.StepState {
-	active := update.Activity.ActiveStep
-	if active == nil {
-		return nil
-	}
-	return &transcriptpb.StepState{
-		StepId:     active.StepId,
-		Lifecycle:  transcriptpb.StepLifecycle_STEP_LIFECYCLE_STARTED,
-		ActiveKind: active.ActiveKind,
-		Status:     transcriptpb.RunStatus_RUN_STATUS_RUNNING,
-	}
-}
-
 func clearMismatchedActiveFacts(hydration *transcriptpb.Hydration) {
 	if hydration == nil {
 		return
@@ -90,7 +74,6 @@ func clearMismatchedActiveFacts(hydration *transcriptpb.Hydration) {
 		hydration.ActiveAssistants = nil
 		hydration.ActiveThinkingStatus = nil
 		hydration.ActiveReasoningTraces = nil
-		hydration.ActiveStep = nil
 		hydration.ActiveCompaction = nil
 		hydration.InFlightTools = nil
 		return
@@ -113,11 +96,6 @@ func clearMismatchedActiveFacts(hydration *transcriptpb.Hydration) {
 			}
 		}
 		hydration.ActiveReasoningTraces = traces
-	}
-	if hydration.ActiveStep != nil &&
-		(hydration.ActiveStep.StepId != active.StepId ||
-			hydration.ActiveStep.ActiveKind != active.ActiveKind) {
-		hydration.ActiveStep = nil
 	}
 	if hydration.ActiveCompaction != nil && hydration.ActiveCompaction.StepId != active.StepId {
 		hydration.ActiveCompaction = nil

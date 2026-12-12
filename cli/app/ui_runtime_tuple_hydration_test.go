@@ -490,12 +490,6 @@ func runtimeTupleTestRichHydration(runtimeSequence uint64) *transcriptpb.Message
 		CompactText: "reasoning body",
 		Text:        "reasoning body",
 	}}
-	hydration.ActiveStep = &transcriptpb.StepState{
-		StepId:     stepID.String(),
-		Lifecycle:  transcriptpb.StepLifecycle_STEP_LIFECYCLE_STARTED,
-		ActiveKind: runtimepb.ActivityActiveKind_RUNTIME_ACTIVITY_ACTIVE_KIND_USER_TURN,
-		Status:     transcriptpb.RunStatus_RUN_STATUS_RUNNING,
-	}
 	hydration.ActiveCompaction = &transcriptpb.CompactionStatus{
 		StepId: stepID.String(),
 		State:  transcriptpb.CompactionState_COMPACTION_STATE_STARTED,
