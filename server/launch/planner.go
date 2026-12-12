@@ -175,7 +175,7 @@ type RunPromptPreparationContext struct {
 	SkipProviderReadinessValidation bool
 }
 
-func ResolvePromptFacingSnapshotConfig(app config.App, store *session.Store, skipContinuationAgentRoleValidation bool) (runtime.PromptFacingSnapshotConfig, error) {
+func ResolvePromptFacingSnapshotConfig(app config.App, store *session.Store, skipContinuationAgentRoleValidation bool, required []toolspec.ID) (runtime.PromptFacingSnapshotConfig, error) {
 	plan, configured, err := resolvePromptFacingSnapshot(app, store, skipContinuationAgentRoleValidation)
 	if err != nil {
 		return runtime.PromptFacingSnapshotConfig{}, err
@@ -184,6 +184,7 @@ func ResolvePromptFacingSnapshotConfig(app config.App, store *session.Store, ski
 	if err != nil {
 		return runtime.PromptFacingSnapshotConfig{}, err
 	}
+	plan = WithRequiredRunPromptTools(plan, required)
 	return runtime.PromptFacingSnapshotConfig{
 		ConfiguredThinking: defaults.Thinking,
 		Settings:           plan.ActiveSettings,
@@ -254,32 +255,6 @@ func resolvePromptFacingSnapshot(app config.App, store *session.Store, skipValid
 	return plan, target.Settings, err
 }
 
-func (p Planner) PlanSession(ctx context.Context, req SessionRequest) (SessionPlan, error) {
-	if err := validateInitialChatSessionRequest(req); err != nil {
-		return SessionPlan{}, err
-	}
-	if p.ReloadConfig != nil {
-		cfg, err := p.ReloadConfig()
-		if err != nil {
-			return SessionPlan{}, err
-		}
-		p.Config = cfg
-	}
-	if req.Intent.Kind() == serverapi.SessionLaunchIntentOpenExisting {
-		sessionID, _ := req.Intent.SessionID()
-		record, err := p.ResolveExistingSession(ctx, sessionID)
-		if err != nil {
-			return SessionPlan{}, err
-		}
-		return p.planSessionAtDirectory(ctx, req, *record.Meta, nil, record.SessionDir)
-	}
-	store, err := p.openStore(ctx, req)
-	if err != nil {
-		return SessionPlan{}, err
-	}
-	return p.planSessionWithStore(ctx, req, store)
-}
-
 func (p Planner) ResolveExistingSession(ctx context.Context, sessionID runtimeids.SessionID) (session.PersistedSessionRecord, error) {
 	record, err := session.ResolvePersistedSessionRecord(ctx, p.PersistedSessions, sessionID.String())
 	if err != nil {
@@ -323,13 +298,6 @@ func (p Planner) PlanNewSessionWithPreparedOverrides(
 	if req.Intent.Kind() != serverapi.SessionLaunchIntentCreateNew {
 		return SessionPlan{}, nil, errors.New("new-session planning requires a create-new intent")
 	}
-	if p.ReloadConfig != nil {
-		cfg, err := p.ReloadConfig()
-		if err != nil {
-			return SessionPlan{}, nil, err
-		}
-		p.Config = cfg
-	}
 	store, err := p.openStore(ctx, req)
 	if err != nil {
 		return SessionPlan{}, nil, err
@@ -358,6 +326,28 @@ func (p Planner) planSessionAtDirectory(ctx context.Context, req SessionRequest,
 		return SessionPlan{}, err
 	}
 	return p.planSessionWithExecutionContext(ctx, req, meta, store, nil, descriptor)
+}
+
+func (p Planner) PrepareExistingSelection(ctx context.Context, mode Mode, overrides serverapi.RunPromptOverrides, meta session.Meta) (PreparedRunPromptOverrides, serverapi.RunPromptAgentRoleOverride, error) {
+	role, err := overrides.AgentRoleOverride()
+	if err != nil {
+		return PreparedRunPromptOverrides{}, role, err
+	}
+	if mode != ModeHeadless && meta.Locked != nil && role.Present {
+		overrides.AgentRole = nil
+		role = serverapi.RunPromptAgentRoleOverride{}
+	}
+	preparation := RunPromptPreparationContext{Mode: mode, LockedContract: meta.Locked,
+		Rotation: p.Rotation, ConnectionID: meta.ConnectionID, AllocateConnection: true}
+	if !role.Present {
+		target, err := p.SelectedSessionPromptFacingTargetFromMeta(ctx, meta, true)
+		if err != nil {
+			return PreparedRunPromptOverrides{}, role, err
+		}
+		preparation.OmittedTarget = &target
+	}
+	prepared, err := PrepareRunPromptOverridesWithContext(ctx, p.Config, overrides, preparation)
+	return prepared, role, err
 }
 
 func (p Planner) PlanPersistedSessionWithPreparedOverrides(ctx context.Context, req SessionRequest, record session.PersistedSessionRecord, overrides serverapi.RunPromptOverrides, prepared PreparedRunPromptOverrides, options RunPromptOverrideOptions) (SessionPlan, []string, error) {
@@ -597,50 +587,9 @@ func persistedRoleProviderID(settings config.Settings) (string, error) {
 	return selected.Variant.ProviderID, nil
 }
 
-// ApplyRunPromptOverridesWithStore applies overrides through an already-admitted
-// Store. It never reconstructs a Store from the plan.
-func (p Planner) ApplyRunPromptOverridesWithStore(plan SessionPlan, store *session.Store, overrides serverapi.RunPromptOverrides, options RunPromptOverrideOptions) (SessionPlan, []string, error) {
-	if store == nil {
-		return SessionPlan{}, nil, errors.New("session store is required")
-	}
-	next, warnings, err := p.applyRunPromptOverrides(plan, store, overrides, options)
-	if err != nil {
-		return SessionPlan{}, nil, err
-	}
-	capabilities, err := llm.ResolveRuntimeProviderCapabilities(next.ActiveSettings)
-	if err != nil {
-		return SessionPlan{}, nil, err
-	}
-	fastAvailable := llm.SupportsFastModeProvider(capabilities)
-	var chatSettings session.ChatSettings
-	next.ActiveSettings, chatSettings, err = applySessionChatSettingsWithRunOverrides(
-		store.Meta(),
-		next.ActiveSettings,
-		overrides,
-		&fastAvailable,
-	)
-	if err != nil {
-		return SessionPlan{}, nil, err
-	}
-	next.QuestionsEnabled = chatSettings.Questions
-	next.AutoCompactionEnabled = chatSettings.AutoCompaction
-	next, err = finalizeRunPromptOverrides(next, overrides, options)
-	return next, warnings, err
-}
-
-func finalizeRunPromptOverrides(plan SessionPlan, overrides serverapi.RunPromptOverrides, options RunPromptOverrideOptions) (SessionPlan, error) {
-	next, err := WithRequiredRunPromptTools(plan, options.RequiredTools)
-	if err != nil {
-		return SessionPlan{}, err
-	}
-	next, err = withWorkflowThinking(next, options.WorkflowThinking)
-	next.ThinkingOverrideExplicit = strings.TrimSpace(overrides.ThinkingLevel) != ""
-	return next, err
-}
-
-func WithRequiredRunPromptTools(plan SessionPlan, required []toolspec.ID) (SessionPlan, error) {
+func WithRequiredRunPromptTools(plan SessionPlan, required []toolspec.ID) SessionPlan {
 	if len(required) == 0 {
-		return plan, nil
+		return plan
 	}
 	enabled := cloneMapOrEmpty(plan.ActiveSettings.EnabledTools)
 	for _, tool := range required {
@@ -652,7 +601,7 @@ func WithRequiredRunPromptTools(plan SessionPlan, required []toolspec.ID) (Sessi
 	plan.RequiredTools = DedupeSortToolIDs(append(append([]toolspec.ID(nil), plan.RequiredTools...), required...))
 	plan.ActiveSettings.EnabledTools = enabled
 	plan.EnabledTools = DedupeSortToolIDs(append(append([]toolspec.ID(nil), plan.EnabledTools...), required...))
-	return plan, nil
+	return plan
 }
 
 func withWorkflowThinking(plan SessionPlan, mutation workflow.ThinkingMutation) (SessionPlan, error) {
@@ -686,29 +635,6 @@ func withWorkflowThinking(plan SessionPlan, mutation workflow.ThinkingMutation) 
 		plan.ActiveSettings.ThinkingLevel = string(mutation.Value())
 	}
 	return plan, nil
-}
-
-func (p Planner) applyRunPromptOverrides(plan SessionPlan, store *session.Store, overrides serverapi.RunPromptOverrides, options RunPromptOverrideOptions) (SessionPlan, []string, error) {
-	locked := store.Meta().Locked
-	effectiveOverrides := overrides
-	if locked != nil {
-		effectiveOverrides.AgentRole = nil
-	}
-	prepared, err := PrepareRunPromptOverridesWithContext(context.Background(), baseConfigForPlan(plan), effectiveOverrides, RunPromptPreparationContext{
-		Mode:           ModeInteractive,
-		LockedContract: locked,
-		OmittedTarget: &PreparedBaseTarget{
-			ConnectionScope: plan.ConnectionScope,
-			Settings:        plan.ActiveSettings,
-			Source:          plan.Source,
-			EnabledTools:    plan.EnabledTools,
-		},
-	})
-
-	if err != nil {
-		return SessionPlan{}, nil, err
-	}
-	return p.applyPreparedRunPromptTarget(plan, store.Meta(), store.SetContinuationContext, effectiveOverrides, prepared, options)
 }
 
 func baseConfigForPlan(plan SessionPlan) config.App {
@@ -975,7 +901,9 @@ func (p Planner) applyPreparedRunPromptOverrides(plan SessionPlan, meta session.
 	next.QuestionsEnabled = chatSettings.Questions
 	next.AutoCompactionEnabled = chatSettings.AutoCompaction
 	next.ThinkingOverrideExplicit = strings.TrimSpace(overrides.ThinkingLevel) != ""
-	return next, warnings, nil
+	next = WithRequiredRunPromptTools(next, options.RequiredTools)
+	next, err = withWorkflowThinking(next, options.WorkflowThinking)
+	return next, warnings, err
 }
 
 func applySessionChatSettingsWithRunOverrides(
