@@ -13,6 +13,7 @@ import (
 	"core/shared/protoapi"
 	authpb "core/shared/protoapi/gen/kent/api/auth"
 	chatsettingspb "core/shared/protoapi/gen/kent/api/chat_settings"
+	connectionpb "core/shared/protoapi/gen/kent/api/connection"
 	serverpb "core/shared/protoapi/gen/kent/api/server"
 	workflowpb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
@@ -53,9 +54,8 @@ type Remote struct {
 	control        *remoteControlConn
 	draftHandoff   *remoteSessionControl
 	identity       protocol.ServerIdentity
-	attachIntent   *remoteAttachmentIntent
-	attachment     *remoteAttachment
-	expectedRootID atomic.Value // string; empty disables root validation
+	attachment     *connectionpb.AttachmentSuccess
+	expectedRootID atomic.Pointer[string]
 	closed         atomic.Bool
 }
 
@@ -155,21 +155,15 @@ func (c *Remote) RequireRoot(rootID string) error {
 	if c == nil {
 		return errors.New("remote client is required")
 	}
-	c.expectedRootID.Store(rootID)
+	var expected *string
+	if strings.TrimSpace(rootID) != "" {
+		expected = &rootID
+	}
+	c.expectedRootID.Store(expected)
 	c.mu.Lock()
 	identity := c.identity
 	c.mu.Unlock()
-	return validateIdentityRoot(rootID, identity)
-}
-
-func (c *Remote) rootID() string {
-	if c == nil {
-		return ""
-	}
-	if value, ok := c.expectedRootID.Load().(string); ok {
-		return value
-	}
-	return ""
+	return validateIdentityRoot(expected, identity)
 }
 
 func (c *Remote) GetReadiness(ctx context.Context, req *emptypb.Empty) (*serverpb.GetReadinessSuccess, error) {
@@ -708,7 +702,6 @@ func (c *Remote) ensureControl(ctx context.Context) (*remoteControlConn, error) 
 	conn, cleanup, state, err := c.openSetupRPCConnForAttachment(
 		ctx,
 		nil,
-		c.attachIntent,
 		c.attachment,
 	)
 	if err != nil {
@@ -722,9 +715,6 @@ func (c *Remote) ensureControl(ctx context.Context) (*remoteControlConn, error) 
 	c.control = control
 	c.identity = state.identity
 	c.attachment = state.attachment
-	if state.attachment != nil && state.attachment.session != nil {
-		c.attachIntent = newRemoteSessionReattachmentIntent(*state.attachment.session)
-	}
 	return control, nil
 }
 

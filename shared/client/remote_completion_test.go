@@ -6,6 +6,7 @@ import (
 	"io"
 	"sync"
 	"testing"
+	"testing/synctest"
 
 	"core/shared/protoapi"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
@@ -55,7 +56,7 @@ func (c *completionConn) Close() error {
 }
 
 func TestCompletedResponseSurvivesImmediateConnectionEOF(t *testing.T) {
-	for range 100 {
+	synctest.Test(t, func(t *testing.T) {
 		conn := &completionConn{events: make(chan rpcwire.Event, 2), closed: make(chan struct{})}
 		control := newRemoteControlConn(conn)
 		conn.send = func(frame rpcwire.Frame) error {
@@ -71,7 +72,7 @@ func TestCompletedResponseSurvivesImmediateConnectionEOF(t *testing.T) {
 			conn.events <- rpcwire.Event{Err: io.EOF}
 			// A buffered response remains valid even if the reader finishes
 			// processing the following EOF before Send returns.
-			<-control.done
+			synctest.Wait()
 			return nil
 		}
 		method := projectpb.File_kent_api_project_project_proto.Services().
@@ -87,5 +88,5 @@ func TestCompletedResponseSurvivesImmediateConnectionEOF(t *testing.T) {
 		if len(result.GetSuccess().GetProjects()) != 1 {
 			t.Fatalf("completed result missing: %v", result)
 		}
-	}
+	})
 }
