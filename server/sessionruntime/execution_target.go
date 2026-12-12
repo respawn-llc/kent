@@ -288,13 +288,6 @@ func runActiveRuntimeMaintenance(
 	return retire, errors.Join(callbackErr, rollbackErr)
 }
 
-func (a *Authority) ClearWorktreeReminder(ctx context.Context, sessionID string) error {
-	id := runtimeids.SessionIDFromProto(strings.TrimSpace(sessionID))
-	return a.withMaintenanceResource(ctx, id, func(_ context.Context, store *session.Store, _ *agentResource, _ *runtime.Engine) (bool, error) {
-		return false, store.SetWorktreeReminderState(nil)
-	})
-}
-
 func (a *Authority) HasBlockingRuntimeActivity(ctx context.Context, sessionID string) (bool, error) {
 	resource, err := a.activityResource(ctx, sessionID)
 	if err != nil {

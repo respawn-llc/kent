@@ -171,17 +171,9 @@ func (s *Service) resolveCrossWorkspaceEnter(
 	if err != nil {
 		return metadata.SessionWorkspaceRetargetRequest{}, err
 	}
-	match, err := resolveTopologySelector(topology, request.selector)
+	entry, err := transitionDestination(topology, request.selector)
 	if err != nil {
 		return metadata.SessionWorkspaceRetargetRequest{}, err
-	}
-	entry := match.entry
-	if entry.GetMissing() != nil {
-		return metadata.SessionWorkspaceRetargetRequest{}, worktreecontract.NewSelectorError(
-			worktreepb.SelectorErrorKind_WORKTREE_SELECTOR_ERROR_KIND_UNAVAILABLE,
-			request.selector,
-			nil,
-		)
 	}
 	next, err := s.enterTransitionWorktree(ctx, request.workspace, entry)
 	if err != nil {
@@ -191,28 +183,17 @@ func (s *Service) resolveCrossWorkspaceEnter(
 	if err != nil {
 		return metadata.SessionWorkspaceRetargetRequest{}, err
 	}
-	nextTarget := &worktreepb.SessionExecutionTarget{
-		WorkspaceId:      &request.workspace.workspaceID,
-		WorkspaceRoot:    request.workspace.workspaceRoot,
-		CwdRelpath:       ".",
-		EffectiveWorkdir: next.record.CanonicalRoot,
-	}
-	reminder, hasReminder, err := worktreeReminderStateForTransition(nil, previousTarget, next, nextTarget)
-	if err != nil {
+	if err := validatePresentExecutionTargetWorktreeID(previousTarget); err != nil {
 		return metadata.SessionWorkspaceRetargetRequest{}, err
 	}
-	var targetWorktreeID *string
-	if worktreeID := strings.TrimSpace(next.record.ID); worktreeID != "" {
-		targetWorktreeID = &worktreeID
-	}
 	retargetRequest := metadata.SessionWorkspaceRetargetRequest{
-		SessionID:        request.sessionID,
-		WorkspaceRoot:    request.workspace.workspaceRoot,
-		ProjectID:        &request.workspace.projectID,
-		TargetWorktreeID: targetWorktreeID,
+		SessionID:     request.sessionID,
+		WorkspaceRoot: request.workspace.workspaceRoot,
+		ProjectID:     &request.workspace.projectID,
 	}
-	if hasReminder {
-		retargetRequest.WorktreeReminder = &reminder
+	if next != nil {
+		retargetRequest.TargetWorktreeID = &next.record.ID
+		retargetRequest.WorktreeReminder = next.reminder(session.WorktreeReminderModeEnter, request.workspace.workspaceRoot, next.record.CanonicalRoot)
 	}
 	return retargetRequest, nil
 }
@@ -330,17 +311,9 @@ func (s *Service) executeEnterWorktree(ctx context.Context, sessionID string, se
 	if err != nil {
 		return worktreeUnappliedTechnical(err)
 	}
-	match, err := resolveTopologySelector(topology, selector)
+	entry, err := transitionDestination(topology, selector)
 	if err != nil {
 		return worktreeTransitionFailure(err)
-	}
-	entry := match.entry
-	if entry.GetMissing() != nil {
-		return worktreeUnappliedUserCorrectable(worktreecontract.NewSelectorError(
-			worktreepb.SelectorErrorKind_WORKTREE_SELECTOR_ERROR_KIND_UNAVAILABLE,
-			selector,
-			nil,
-		))
 	}
 	apply := func(applyCtx context.Context) error {
 		if topologyIsCurrent(entry, workspaceCtx.target) {
@@ -354,10 +327,9 @@ func (s *Service) executeEnterWorktree(ctx context.Context, sessionID string, se
 		if err != nil {
 			return worktreeTransitionFailure(err)
 		}
-		_, err = s.switchSessionTargetWithSync(applyCtx, workspaceCtx, previous, next, authority, sync)
-		return err
+		return s.switchSessionTarget(applyCtx, workspaceCtx, previous, next, sync)
 	}
-	return applyWorktreeTransition(ctx, authority, apply)
+	return worktreeUnappliedTechnicalUnlessClassified(authority(apply))
 }
 
 func (s *Service) executeLeaveWorktree(ctx context.Context, sessionID string, authority transitionAuthority, sync transitionTargetSync) error {
@@ -377,20 +349,20 @@ func (s *Service) executeLeaveWorktree(ctx context.Context, sessionID string, au
 	if err != nil {
 		return worktreeTransitionFailure(err)
 	}
-	main, err := mainTransitionWorktree(topology, workspaceCtx.workspaceRoot)
-	if err != nil {
+	var main *worktreepb.MainWorkspaceFacts
+	for _, entry := range topology {
+		if main = entry.GetMainWorkspace(); main != nil {
+			break
+		}
+	}
+	if main == nil {
+		return worktreeTransitionFailure(errors.New("main worktree not found"))
+	}
+	if _, err := gitWorktreeFromFacts(main.Git); err != nil {
 		return worktreeTransitionFailure(err)
 	}
 	apply := func(applyCtx context.Context) error {
-		_, err := s.switchSessionTargetWithSync(applyCtx, workspaceCtx, previous, main, authority, sync)
-		return err
-	}
-	return applyWorktreeTransition(ctx, authority, apply)
-}
-
-func applyWorktreeTransition(ctx context.Context, authority transitionAuthority, apply func(context.Context) error) error {
-	if authority == nil {
-		return apply(ctx)
+		return s.switchSessionTarget(applyCtx, workspaceCtx, previous, nil, sync)
 	}
 	return worktreeUnappliedTechnicalUnlessClassified(authority(apply))
 }
@@ -406,44 +378,35 @@ func worktreeTransitionFailure(err error) error {
 	return worktreeUnappliedTechnical(err)
 }
 
-func (s *Service) enterTransitionWorktree(ctx context.Context, workspaceCtx sessionWorkspaceContext, entry *worktreepb.TopologyEntry) (syncedWorktree, error) {
+func transitionDestination(topology []*worktreepb.TopologyEntry, selector string) (*worktreepb.TopologyEntry, error) {
+	match, err := resolveTopologySelector(topology, selector)
+	if err != nil {
+		return nil, err
+	}
+	if match.entry.GetMissing() != nil {
+		return nil, worktreecontract.NewSelectorError(worktreepb.SelectorErrorKind_WORKTREE_SELECTOR_ERROR_KIND_UNAVAILABLE, selector, nil)
+	}
+	return match.entry, nil
+}
+
+func (s *Service) enterTransitionWorktree(ctx context.Context, workspaceCtx sessionWorkspaceContext, entry *worktreepb.TopologyEntry) (*syncedWorktree, error) {
 	switch {
 	case entry.GetRegistered() != nil:
-		record, err := s.metadata.GetWorktreeRecordByID(ctx, entry.GetRegistered().GetKent().GetWorktreeId())
-		if err != nil {
-			return syncedWorktree{}, err
-		}
-		gitEntry, err := gitWorktreeFromFacts(entry.GetRegistered().GetGit())
-		if err != nil {
-			return syncedWorktree{}, err
-		}
-		return syncedWorktree{record: record, git: gitEntry}, nil
+		return s.registeredTransitionWorktree(ctx, entry)
 	case entry.GetExternal() != nil:
 		return s.adoptExternalWorktree(ctx, workspaceCtx.workspaceID, entry.GetExternal().GetGit())
 	case entry.GetMainWorkspace() != nil:
-		gitEntry, err := gitWorktreeFromFacts(entry.GetMainWorkspace().GetGit())
-		if err != nil {
-			return syncedWorktree{}, err
-		}
-		return syncedWorktree{
-			record: metadata.WorktreeRecord{WorkspaceID: workspaceCtx.workspaceID, CanonicalRoot: workspaceCtx.workspaceRoot},
-			git:    gitEntry,
-		}, nil
-	case entry.GetMissing() != nil:
-		return syncedWorktree{}, worktreecontract.NewSelectorError(
-			worktreepb.SelectorErrorKind_WORKTREE_SELECTOR_ERROR_KIND_UNAVAILABLE,
-			entry.GetMissing().GetKent().GetWorktreeId(),
-			nil,
-		)
+		_, err := gitWorktreeFromFacts(entry.GetMainWorkspace().GetGit())
+		return nil, err
 	default:
-		return syncedWorktree{}, errors.New("worktree topology variant is invalid")
+		return nil, errors.New("worktree topology variant is invalid")
 	}
 }
 
-func (s *Service) adoptExternalWorktree(ctx context.Context, workspaceID string, facts *worktreepb.GitFacts) (syncedWorktree, error) {
+func (s *Service) adoptExternalWorktree(ctx context.Context, workspaceID string, facts *worktreepb.GitFacts) (*syncedWorktree, error) {
 	gitEntry, err := gitWorktreeFromFacts(facts)
 	if err != nil {
-		return syncedWorktree{}, err
+		return nil, err
 	}
 	now := time.Now().UTC()
 	record := metadata.WorktreeRecord{
@@ -457,12 +420,12 @@ func (s *Service) adoptExternalWorktree(ctx context.Context, workspaceID string,
 	}
 	record.GitMetadataJSON, err = marshalGitMetadata(gitEntry)
 	if err != nil {
-		return syncedWorktree{}, err
+		return nil, err
 	}
 	if err := s.metadata.UpsertWorktreeRecord(ctx, record); err != nil {
-		return syncedWorktree{}, err
+		return nil, err
 	}
-	return syncedWorktree{record: record, git: gitEntry}, nil
+	return &syncedWorktree{record: record, git: gitEntry}, nil
 }
 
 func (s *Service) currentTransitionWorktree(
@@ -474,54 +437,28 @@ func (s *Service) currentTransitionWorktree(
 		return nil, nil
 	}
 	targetID := strings.TrimSpace(target.Worktree.Id)
-	for _, entry := range topology {
-		id := topologyWorktreeID(entry)
-		if id == nil || strings.TrimSpace(*id) != targetID {
-			continue
-		}
-		switch {
-		case entry.GetRegistered() != nil:
-			record, err := s.metadata.GetWorktreeRecordByID(ctx, targetID)
-			if err != nil {
-				return nil, err
-			}
-			gitEntry, err := gitWorktreeFromFacts(entry.GetRegistered().GetGit())
-			if err != nil {
-				return nil, err
-			}
-			value := syncedWorktree{record: record, git: gitEntry}
-			return &value, nil
-		case entry.GetMissing() != nil:
-			record, err := s.metadata.GetWorktreeRecordByID(ctx, targetID)
-			if err != nil {
-				return nil, err
-			}
-			gitEntry, err := worktreeGitMetadataFromRecord(record)
-			if err != nil {
-				return nil, err
-			}
-			value := syncedWorktree{record: record, git: gitEntry}
-			return &value, nil
-		}
+	entry, found := topologyEntryByWorktreeID(topology, targetID)
+	if !found {
+		return nil, fmt.Errorf("current worktree %q is absent from projected topology: %w", targetID, worktreecontract.ErrWorktreeNotFound)
 	}
-	return nil, fmt.Errorf("current worktree %q is absent from projected topology: %w", targetID, worktreecontract.ErrWorktreeNotFound)
+	return s.registeredTransitionWorktree(ctx, entry)
 }
 
-func mainTransitionWorktree(topology []*worktreepb.TopologyEntry, workspaceRoot string) (syncedWorktree, error) {
-	for _, entry := range topology {
-		switch {
-		case entry.GetMainWorkspace() != nil:
-			gitEntry, err := gitWorktreeFromFacts(entry.GetMainWorkspace().GetGit())
-			if err != nil {
-				return syncedWorktree{}, err
-			}
-			return syncedWorktree{
-				record: metadata.WorktreeRecord{CanonicalRoot: strings.TrimSpace(workspaceRoot)},
-				git:    gitEntry,
-			}, nil
-		}
+func (s *Service) registeredTransitionWorktree(ctx context.Context, entry *worktreepb.TopologyEntry) (*syncedWorktree, error) {
+	record, err := s.metadata.GetWorktreeRecordByID(ctx, topologyKentFacts(entry).GetWorktreeId())
+	if err != nil {
+		return nil, err
 	}
-	return syncedWorktree{}, fmt.Errorf("main worktree not found")
+	var gitEntry GitWorktree
+	if entry.GetMissing() != nil {
+		gitEntry, err = worktreeGitMetadataFromRecord(record)
+	} else {
+		gitEntry, err = gitWorktreeFromFacts(entry.GetRegistered().GetGit())
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &syncedWorktree{record: record, git: gitEntry}, nil
 }
 
 func gitWorktreeFromFacts(facts *worktreepb.GitFacts) (GitWorktree, error) {
