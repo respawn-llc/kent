@@ -13,7 +13,6 @@ import (
 	"core/shared/config"
 	"core/shared/rollbacktarget"
 	"core/shared/textutil"
-	"core/shared/toolspec"
 	"core/shared/transcriptmodel"
 )
 
@@ -106,17 +105,7 @@ func (s *streamingTranscriptScan) ApplyPersistedEvent(record session.EventRecord
 		if callID == "" {
 			return nil
 		}
-		s.completions[callID] = tools.Result{
-			CallID:              completion.CallID,
-			Name:                toolspec.ID(completion.Name),
-			IsError:             completion.IsError,
-			Output:              completion.Output,
-			Summary:             completion.Summary,
-			CondensedText:       completion.CondensedText,
-			Presentation:        completion.Presentation,
-			QuestionAnswer:      cloneAskQuestionAnswer(completion.QuestionAnswer),
-			AnsweredBySessionID: cloneOptionalRuntimeSessionID(completion.AnsweredBySessionID),
-		}
+		s.completions[callID] = completion.Result
 		provenance, provenanceErr := transcriptProvenanceFromRecord(record)
 		if provenanceErr != nil {
 			return provenanceErr

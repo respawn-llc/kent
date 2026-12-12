@@ -228,7 +228,7 @@ func (e *Engine) installGenerationContext(record session.EventRecord, context se
 	items = append(items, output.summary...)
 	items = append(items, llm.ItemsFromMessages(after)...)
 	items = append(items, llm.ItemsFromMessages(output.continuationMessages())...)
-	e.transcriptRuntimeState().chatProjection().prepareGeneration(items, entries)
+	e.transcriptRuntimeState().prepareGeneration(items, entries)
 	e.setGenerationContext(preparedGenerationContext{})
 	return entries, nil
 }

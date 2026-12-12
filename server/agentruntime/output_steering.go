@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -646,7 +647,7 @@ func steerAssistantSourceCompleteIntent(input llm.AssistantSource) steeringInten
 		if err != nil {
 			return err
 		}
-		source, err := e.transcriptRuntimeState().chatProjection().completeStreamingSource(
+		source, err := e.transcriptRuntimeState().completeStreamingSource(
 			stepID, revision, e.CommittedTranscriptEntryCount(), input)
 		if err != nil {
 			return err
@@ -760,6 +761,18 @@ func (e *Engine) emitProjectedHistoryReplacementEntriesRaw(
 
 func cloneToolResult(result tools.Result) tools.Result {
 	copyResult := result
+	copyResult.Summary = textutil.Pointer(result.Summary)
+	copyResult.CondensedText = textutil.Pointer(result.CondensedText)
+	copyResult.CompletedBackgroundSessionID = textutil.Pointer(result.CompletedBackgroundSessionID)
+	copyResult.ModelWarnings = slices.Clone(result.ModelWarnings)
+	if delta := textutil.Pointer(result.PresentationDelta); delta != nil {
+		delta.ShellExitCode = textutil.Pointer(delta.ShellExitCode)
+		delta.WholeFileDeletionFacts = slices.Clone(delta.WholeFileDeletionFacts)
+		for i, fact := range delta.WholeFileDeletionFacts {
+			delta.WholeFileDeletionFacts[i].OperationIDs = slices.Clone(fact.OperationIDs)
+		}
+		copyResult.PresentationDelta = delta
+	}
 	copyResult.Output = append(json.RawMessage(nil), result.Output...)
 	copyResult.Presentation = clonePersistedToolCallMeta(result.Presentation)
 	copyResult.QuestionAnswer = cloneAskQuestionAnswer(result.QuestionAnswer)

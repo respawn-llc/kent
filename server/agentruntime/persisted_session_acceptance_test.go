@@ -273,7 +273,7 @@ func TestPersistedSessionCrashWithBlockedPrefixRepairsWholeUncommittedGroup(t *t
 		if outputKind != wantKind {
 			t.Fatalf("crash repair output kind for %q = %q, want %q", call.ID, outputKind, wantKind)
 		}
-		assertSyntheticFailureOutput(t, completion.Output, completion.Name, missingToolOutputUnavailableMessage)
+		assertSyntheticFailureOutput(t, completion.Output, string(completion.Name), missingToolOutputUnavailableMessage)
 		if !completion.IsError {
 			t.Fatalf(
 				"crash repair for %q = error:%t output:%s",
@@ -505,7 +505,7 @@ func runPersistedEffectRecoveryCase(
 					fixture.outputKind,
 				)
 			}
-			assertSyntheticFailureOutput(t, completion.Output, completion.Name, missingToolOutputUnavailableMessage)
+			assertSyntheticFailureOutput(t, completion.Output, string(completion.Name), missingToolOutputUnavailableMessage)
 			if !completion.IsError {
 				t.Fatalf(
 					"%s recovered neutral completion = error:%t output:%s",

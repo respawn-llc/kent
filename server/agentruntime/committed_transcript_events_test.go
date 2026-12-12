@@ -306,6 +306,9 @@ func TestResultGroupPublishesOneCommittedToolResult(t *testing.T) {
 	}
 	recordResultGroupTestCallStart(t, eng, stepID, call)
 	result := tools.Result{CallID: call.ID, Name: toolspec.ToolExecCommand, Output: json.RawMessage(`{"output":"/tmp","exit_code":0,"truncated":false}`)}
+	result.Summary = textutil.Value("original")
+	result.CondensedText = textutil.Value("condensed")
+	result.PresentationDelta = &transcript.ToolResultPresentationDelta{ShellExitCode: textutil.Value(0)}
 
 	start := len(events)
 	if err := reportAndFlushSingleResult(t, eng, stepID, call, result); err != nil {
@@ -313,6 +316,13 @@ func TestResultGroupPublishesOneCommittedToolResult(t *testing.T) {
 	}
 	if got := events[start:]; len(got) != 1 || got[0].Kind != EventToolCallCompleted || !got[0].CommittedTranscriptChanged {
 		t.Fatalf("result group events = %+v, want one committed tool completion", got)
+	}
+	*result.Summary = "handler"
+	*events[start].ToolResult.CondensedText = "subscriber"
+	*events[start].ToolResult.Presentation.ShellExitCode = 1
+	stored, ok := eng.transcriptRuntimeState().ToolCompletionSnapshot(call.ID)
+	if !ok || *stored.Summary != "original" || *stored.CondensedText != "condensed" || *stored.Presentation.ShellExitCode != 0 {
+		t.Fatalf("committed result changed after delivery: %+v", stored)
 	}
 }
 

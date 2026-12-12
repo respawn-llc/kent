@@ -24,7 +24,6 @@ import (
 )
 
 type preparedFinalizedToolCompletion struct {
-	completion           finalizedToolCompletion
 	storedCompletion     storedToolCompletion
 	backgroundSessionID  string
 	hasBackgroundSession bool
@@ -44,12 +43,11 @@ func (e *Engine) prepareFinalizedToolCompletion(
 	if err != nil {
 		return preparedFinalizedToolCompletion{}, err
 	}
-	completionRecord, err := sessionToolCompletionRecordFromStored(stored)
+	completionRecord, err := sessionToolCompletionRecordFromRuntime(stored.Result, stored.ProviderItems)
 	if err != nil {
 		return preparedFinalizedToolCompletion{}, fmt.Errorf("adapt tool completion record: %w", err)
 	}
 	prepared := preparedFinalizedToolCompletion{
-		completion:           completion,
 		storedCompletion:     stored,
 		backgroundSessionID:  backgroundSessionID,
 		hasBackgroundSession: hasBackgroundSession,
@@ -92,11 +90,10 @@ func (e *Engine) applyPreparedFinalizedToolCompletion(
 	if err != nil {
 		return appliedFinalizedToolCompletion{}, err
 	}
-	e.applyCommittedStoredToolCompletion(
-		prepared.storedCompletion,
-		prepared.backgroundSessionID,
-		prepared.hasBackgroundSession,
-	)
+	e.transcriptRuntimeState().RecordStoredToolCompletion(prepared.storedCompletion)
+	if prepared.hasBackgroundSession {
+		e.backgroundFlow.ConsumePendingBackgroundNotice(prepared.backgroundSessionID)
+	}
 	applied := appliedFinalizedToolCompletion{
 		completionProvenance: completionProvenance,
 	}
@@ -116,17 +113,17 @@ func (e *Engine) applyPreparedFinalizedToolCompletion(
 
 func (e *Engine) publishCommittedFinalizedToolCompletion(
 	completionStepID *string, feedbackStepID *string,
-	completion finalizedToolCompletion,
+	completion preparedFinalizedToolCompletion,
 	completionProvenance, feedbackProvenance *TranscriptCommittedRowProvenance,
 ) error {
-	result := cloneToolResult(completion.Result)
+	result := cloneToolResult(completion.storedCompletion.Result)
 	e.transcriptRuntimeState().CompleteLiveTool(result.CallID)
 	err := e.emitRaw(Event{Kind: EventToolCallCompleted, ToolResult: &result,
 		CommittedTranscriptChanged: true, CommittedProvenance: cloneTranscriptCommittedRowProvenance(completionProvenance)}.withStepID(completionStepID))
-	if completion.OperatorFeedback == nil {
+	if completion.feedback == nil {
 		return err
 	}
-	entry := localEntryChatEntryForStep(*completion.OperatorFeedback, feedbackStepID)
+	entry := localEntryChatEntryForStep(*completion.feedback, feedbackStepID)
 	return errors.Join(err, e.emitRaw(Event{Kind: EventLocalEntryAdded, LocalEntry: entry, CommittedTranscriptChanged: true, CommittedProvenance: cloneTranscriptCommittedRowProvenance(feedbackProvenance)}.withStepID(feedbackStepID)))
 }
 
@@ -155,30 +152,10 @@ func (e *Engine) prepareStoredToolCompletion(
 		return storedToolCompletion{}, "", false, err
 	}
 	payload := storedToolCompletion{
-		CallID:              r.CallID,
-		Name:                string(r.Name),
-		IsError:             r.IsError,
-		ProviderItemOnly:    r.ProviderItemOnly,
-		Output:              append(json.RawMessage(nil), r.Output...),
-		Summary:             r.Summary,
-		CondensedText:       r.CondensedText,
-		Presentation:        r.Presentation,
-		ProviderItems:       e.providerItemsForToolCompletion(r),
-		QuestionAnswer:      cloneAskQuestionAnswer(r.QuestionAnswer),
-		AnsweredBySessionID: cloneOptionalRuntimeSessionID(r.AnsweredBySessionID),
+		Result:        cloneToolResult(r),
+		ProviderItems: e.providerItemsForToolCompletion(r),
 	}
 	return payload, backgroundSessionID, hasBackgroundSession, nil
-}
-
-func (e *Engine) applyCommittedStoredToolCompletion(
-	payload storedToolCompletion,
-	backgroundSessionID string,
-	hasBackgroundSession bool,
-) {
-	e.transcriptRuntimeState().RecordStoredToolCompletion(payload)
-	if hasBackgroundSession {
-		e.backgroundFlow.ConsumePendingBackgroundNotice(backgroundSessionID)
-	}
 }
 
 func (e *Engine) providerItemsForToolCompletion(r tools.Result) []llm.ResponseItem {
