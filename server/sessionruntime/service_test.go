@@ -831,6 +831,10 @@ func TestActivateSessionRuntimePreservesDefaultRoleIdentity(t *testing.T) {
 }
 
 func TestActivateSessionRuntimeReplacesReadyRuntimeAfterAgentSelection(t *testing.T) {
+	synctest.Test(t, testAgentActivationDuringTargetChange)
+}
+
+func testAgentActivationDuringTargetChange(t *testing.T) {
 	fixture := newSessionRuntimeFixture(t)
 	fixture.api = NewAPI(fixture.metadata, fixture.authority, APIOptions{
 		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
@@ -846,7 +850,8 @@ func TestActivateSessionRuntimeReplacesReadyRuntimeAfterAgentSelection(t *testin
 	)
 
 	settings := sessionRuntimeFastSettings(true)
-	err := fixture.api.ActivateSessionRuntime(t.Context(), launch.SessionPlan{Descriptor: activationDescriptor(t, requestfixture.SessionID(t, fixture.store.Meta().SessionID)), ActiveSettings: settings,
+	id := fixture.store.Identity().ID
+	request := launch.SessionPlan{Descriptor: activationDescriptor(t, id), ActiveSettings: settings,
 		QuestionsEnabled:      true,
 		AutoCompactionEnabled: true, ActivationAgentSelection: &session.ChatSettingsState{
 			AgentRole: textutil.Value("worker"), Settings: &session.ChatSettingsOverrides{
@@ -857,11 +862,40 @@ func TestActivateSessionRuntimeReplacesReadyRuntimeAfterAgentSelection(t *testin
 				AutoCompaction: new(true),
 			},
 		}, Source: config.SourceReport{Sources: map[string]config.Origin{}},
+	}
+	binding, err := fixture.metadata.ResolveSessionNavigationBinding(t.Context(), id.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(fixture.config.WorkspaceRoot, "updated")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target, err = config.CanonicalWorkspaceRoot(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	activated := make(chan error, 1)
+	err = fixture.authority.WithCurrentRuntime(t.Context(), id, func(context.Context, *runtimepkg.Engine) error {
+		go func() { activated <- fixture.api.ActivateSessionRuntime(t.Context(), request) }()
+		synctest.Wait()
+		return fixture.metadata.UpdateSessionExecutionTarget(t.Context(), metadata.SessionExecutionTargetUpdate{
+			SessionID: id.String(), Workspace: &metadata.SessionExecutionTargetUpdateWorkspace{ID: binding.WorkspaceId},
+			CwdRelpath: "updated",
+		})
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = <-activated
 	if err != nil {
 		t.Fatalf("ActivateSessionRuntime: %v", err)
 	}
-	if !currentSessionRuntimeEngine(t, fixture.authority, fixture.store.Meta().SessionID).FastModeEnabled() {
+	engine := currentSessionRuntimeEngine(t, fixture.authority, id.String())
+	if got := engine.TranscriptWorkingDir(); got != target {
+		t.Fatalf("replacement working directory = %q, want %q", got, target)
+	}
+	if !engine.FastModeEnabled() {
 		t.Fatal("replacement runtime Fast = false, want selected Agent baseline true")
 	}
 

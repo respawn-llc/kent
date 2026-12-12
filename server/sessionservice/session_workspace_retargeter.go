@@ -108,7 +108,7 @@ func (s *SessionWorkspaceRetargeter) RetargetWorkspace(
 			scheduled = true
 			onScheduled(&worktreepb.ScheduledAcknowledgement{OperationId: operationID.String()})
 		},
-		func(boundaryCtx context.Context, store *session.Store, activeRuntime *sessionruntime.ActiveRuntimeMaintenance) (callbackErr error) {
+		func(boundaryCtx context.Context, store *session.Store, activeRuntime *sessionruntime.ActiveRuntimeMaintenance) error {
 			steerUnplannedFailure := func(cause error) error {
 				if activeRuntime == nil {
 					return cause
@@ -153,16 +153,14 @@ func (s *SessionWorkspaceRetargeter) RetargetWorkspace(
 				return errors.Join(cause, steerErr, persistErr)
 			}
 			applyCtx := boundaryCtx
-			var releaseStarts sessionruntime.SessionStartBlockRelease
+			var releaseStarts *sessionruntime.SessionStartBlock
 			if activeRuntime != nil && currentPlan.CrossProject() {
 				releaseStarts, applyCtx, planErr = s.blockSessionStarts(boundaryCtx, currentPlan.SessionID)
 				if planErr != nil {
 					failureCause = planErr
 					return steerPlannedFailure(planErr)
 				}
-				defer func() {
-					callbackErr = errors.Join(callbackErr, releaseStarts.Close(context.Background()))
-				}()
+				defer releaseStarts.Release()
 			}
 			applied, applyErr := s.applyWorkspaceRetarget(applyCtx, req, store, activeRuntime, activeRuntime != nil)
 			if applyErr != nil {
@@ -223,12 +221,11 @@ func (s *SessionWorkspaceRetargeter) RetargetWorkspace(
 func (s *SessionWorkspaceRetargeter) blockSessionStarts(
 	ctx context.Context,
 	sessionID string,
-) (sessionruntime.SessionStartBlockRelease, context.Context, error) {
+) (*sessionruntime.SessionStartBlock, context.Context, error) {
 	id := runtimeids.SessionIDFromProto(sessionID)
 	release, err := s.authority.BlockSessionStarts(
 		ctx,
 		[]runtimeids.SessionID{id},
-		sessionruntime.SessionStartBlockMaintenance,
 	)
 	if err != nil {
 		return nil, nil, err

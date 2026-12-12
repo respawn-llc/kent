@@ -149,12 +149,9 @@ func (e *execution) finish(runErr error, stopErr error) {
 				e.resource.logger.Logf("runtime.execution.exit scope_id=%s ok", e.scope.ID())
 			}
 		}
-		closeErr = e.resource.releasePin()
+		e.resource.releasePin()
 		if abort {
-			closeErr = errors.Join(
-				closeErr,
-				authority.retireRuntimeAbortResource(context.Background(), e.resource),
-			)
+			closeErr = authority.retireExactResource(context.Background(), e.resource, runtime.QueuedUserMessageFailureClosing)
 		}
 	}
 	finalErr := executionErr

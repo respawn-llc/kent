@@ -485,15 +485,11 @@ func (s *Service) blockSessionStarts(ctx context.Context, sessionIDs []string) (
 	if err != nil || len(ids) == 0 {
 		return func() {}, err
 	}
-	release, err := s.runtimeAuthority.BlockSessionStarts(ctx, ids, sessionruntime.SessionStartBlockMaintenance)
+	release, err := s.runtimeAuthority.BlockSessionStarts(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
-	return func() {
-		if err := release.Close(context.Background()); err != nil {
-			panic(fmt.Sprintf("release project session start block: %v", err))
-		}
-	}, nil
+	return release.Release, nil
 }
 
 func withRuntimeBlockers[T any](

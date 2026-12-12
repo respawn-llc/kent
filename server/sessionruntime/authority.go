@@ -273,7 +273,6 @@ func (a *Authority) CompleteAgentStep(
 		}
 		return exact.resource.withEngine(
 			ctx,
-			exact.resource.ref,
 			func(_ context.Context, engine *runtime.Engine) error {
 				var completionErr error
 				result, completionErr = engine.ApplyWorkflowAgentCompletion(scopeID, stepID, operation)

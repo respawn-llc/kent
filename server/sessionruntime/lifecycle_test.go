@@ -25,6 +25,78 @@ import (
 	"core/shared/toolspec"
 )
 
+func TestWorktreeDeletionRejectsConcurrentSettingsAdmission(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fixture := newSessionRuntimeFixture(t)
+		id := lifecycleSessionID(t, fixture)
+		plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
+		openLifecycleRuntime(t, fixture.authority, id, &plan)
+		block, err := fixture.authority.TryBlockSessionStarts(t.Context(), []runtimeids.SessionID{id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer block.Release()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		err = fixture.authority.WithSessionChatSettings(ctx, id.String(), func(context.Context, *session.Store, *runtime.Engine) (bool, error) {
+			retired, err := fixture.authority.RetireIdleRuntime(ctx, id.String())
+			if retired {
+				t.Error("retired during settings admission")
+			}
+			return false, err
+		})
+		if err != nil {
+			t.Fatalf("deletion should return busy immediately: %v", err)
+		}
+	})
+}
+
+type registrationBarrier struct {
+	entered    chan struct{}
+	release    chan struct{}
+	registered atomic.Bool
+}
+
+func (b *registrationBarrier) ResourceReady(context.Context, AgentResourceDescriptor, *runtime.Engine, AgentResourceObserver) error {
+	close(b.entered)
+	<-b.release
+	b.registered.Store(true)
+	return nil
+}
+
+func (b *registrationBarrier) ResourceDraining(context.Context, AgentResourceDescriptor) error {
+	b.registered.Store(false)
+	return nil
+}
+
+func TestShutdownDrainsRegistrationDuringActivation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fixture := newSessionRuntimeFixture(t)
+		id := lifecycleSessionID(t, fixture)
+		plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
+		barrier := &registrationBarrier{entered: make(chan struct{}), release: make(chan struct{})}
+		authority := fixture.authority
+		authority.options.ResourceLifecycle = barrier
+		opened, closed := make(chan error, 1), make(chan error, 1)
+		go func() {
+			_, err := authority.OpenRuntime(t.Context(), RuntimeOpenRequest{SessionID: id, Runtime: &plan})
+			opened <- err
+		}()
+		select {
+		case <-barrier.entered:
+		case err := <-opened:
+			t.Fatalf("activation bypassed registration: %v", err)
+		}
+		go func() { closed <- authority.Close(t.Context()) }()
+		synctest.Wait()
+		close(barrier.release)
+		openErr, closeErr := <-opened, <-closed
+		if closeErr != nil || barrier.registered.Load() {
+			t.Fatalf("shutdown left registration=%t: open=%v close=%v", barrier.registered.Load(), openErr, closeErr)
+		}
+	})
+}
+
 func TestUnwatchedIdleRuntimeRetiresAfterThreeMinutes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		fixture := newSessionRuntimeFixture(t)
@@ -1063,7 +1135,6 @@ func TestAuthorityTryBlockSessionStartsRejectsInFlightStart(t *testing.T) {
 	_, err := authority.TryBlockSessionStarts(
 		context.Background(),
 		[]runtimeids.SessionID{sessionID},
-		SessionStartBlockMaintenance,
 	)
 	if !errors.Is(err, ErrSessionStartAdmissionBusy) {
 		t.Fatalf("try block session starts while admission is in flight = %v, want ErrSessionStartAdmissionBusy", err)
@@ -1110,7 +1181,6 @@ func TestAuthorityTryBlockSessionStartsLeavesUncontendedBatchMemberUnblocked(t *
 	_, err := authority.TryBlockSessionStarts(
 		context.Background(),
 		[]runtimeids.SessionID{uncontendedSessionID, busySessionID},
-		SessionStartBlockMaintenance,
 	)
 	if !errors.Is(err, ErrSessionStartAdmissionBusy) {
 		t.Fatalf("try block batch with busy member = %v, want ErrSessionStartAdmissionBusy", err)
@@ -1118,14 +1188,11 @@ func TestAuthorityTryBlockSessionStartsLeavesUncontendedBatchMemberUnblocked(t *
 	uncontendedRelease, err := authority.TryBlockSessionStarts(
 		context.Background(),
 		[]runtimeids.SessionID{uncontendedSessionID},
-		SessionStartBlockMaintenance,
 	)
 	if err != nil {
 		t.Fatalf("try block uncontended batch member after rejected batch: %v", err)
 	}
-	if err := uncontendedRelease.Close(context.Background()); err != nil {
-		t.Fatalf("release uncontended session-start block: %v", err)
-	}
+	uncontendedRelease.Release()
 
 	lifecycle.Unblock()
 	result := <-started
@@ -1146,16 +1213,11 @@ func TestAuthorityBlocksSessionStartsDuringMaintenance(t *testing.T) {
 	release, err := fixture.authority.BlockSessionStarts(
 		context.Background(),
 		[]runtimeids.SessionID{sessionID},
-		SessionStartBlockMaintenance,
 	)
 	if err != nil {
 		t.Fatalf("block session starts: %v", err)
 	}
-	t.Cleanup(func() {
-		if err := release.Close(context.Background()); err != nil {
-			t.Errorf("cleanup session-start block: %v", err)
-		}
-	})
+	t.Cleanup(release.Release)
 
 	request := AgentExecutionRequest{
 		Descriptor: mustOpenSessionDescriptor(t, sessionID),
@@ -1202,9 +1264,7 @@ func TestAuthorityBlocksSessionStartsDuringMaintenance(t *testing.T) {
 	if !maintenanceCalled {
 		t.Fatal("authorized maintenance callback did not run")
 	}
-	if err := release.Close(context.Background()); err != nil {
-		t.Fatalf("release session-start block: %v", err)
-	}
+	release.Release()
 }
 
 func TestNilAuthorityHasNoBlockingRuntimeActivity(t *testing.T) {
@@ -1227,29 +1287,19 @@ func TestAuthorityMaintenanceRequiresEveryActiveBlockAuthorization(t *testing.T)
 	outer, err := fixture.authority.BlockSessionStarts(
 		context.Background(),
 		[]runtimeids.SessionID{sessionID},
-		SessionStartBlockMaintenance,
 	)
 	if err != nil {
 		t.Fatalf("block outer session starts: %v", err)
 	}
-	defer func() {
-		if err := outer.Close(context.Background()); err != nil {
-			t.Errorf("release outer session-start block: %v", err)
-		}
-	}()
+	defer outer.Release()
 	inner, err := fixture.authority.BlockSessionStarts(
 		context.Background(),
 		[]runtimeids.SessionID{sessionID},
-		SessionStartBlockMaintenance,
 	)
 	if err != nil {
 		t.Fatalf("block inner session starts: %v", err)
 	}
-	defer func() {
-		if err := inner.Close(context.Background()); err != nil {
-			t.Errorf("release inner session-start block: %v", err)
-		}
-	}()
+	defer inner.Release()
 
 	callbackCalled := false
 	err = fixture.authority.RunSessionMaintenance(

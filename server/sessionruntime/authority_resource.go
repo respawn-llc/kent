@@ -94,8 +94,7 @@ type agentResource struct {
 	pins               int
 	callbacks          int
 	steps              int
-	lifecycleReady     bool
-	lifecycleDraining  bool
+	drainObserver      AgentResourceLifecycle
 	idleDeadline       *time.Time
 	pendingWorkChanged chan struct{}
 	observers          int
@@ -128,19 +127,15 @@ func (r *agentResource) currentExecution() (ExecutionHandle, bool) {
 	return r.current, true
 }
 
-func (r *agentResource) pinLocked() error {
-	if r.rejectsNewUseLocked() {
-		return errors.Join(
-			serverapi.ErrRuntimeUnavailable,
-			fmt.Errorf("agent resource %s generation %d is unavailable", r.ref.SessionID(), r.ref.Generation()),
-		)
-	}
-	r.pins++
-	r.signalLocked()
-	return nil
+func (r *agentResource) busyLocked() bool {
+	return r.current != nil || r.callbacks != 0 || r.steps != 0
 }
 
-func (r *agentResource) releasePin() error {
+func (r *agentResource) inUseLocked() bool {
+	return r.busyLocked() || r.pins != 0
+}
+
+func (r *agentResource) releasePin() {
 	r.mu.Lock()
 	if r.pins <= 0 {
 		panic(fmt.Sprintf("agent resource %s generation %d pin underflow", r.ref.SessionID(), r.ref.Generation()))
@@ -148,34 +143,23 @@ func (r *agentResource) releasePin() error {
 	r.pins--
 	r.signalLocked()
 	r.mu.Unlock()
-	return nil
 }
 
-func (r *agentResource) withEngine(ctx context.Context, ref runtimeids.SessionResourceRef, callback func(context.Context, *runtime.Engine) error) (err error) {
+func (r *agentResource) withEngine(ctx context.Context, callback func(context.Context, *runtime.Engine) error) error {
 	if callback == nil {
 		return errors.New("agent resource callback is required")
 	}
-	if err := ref.Validate(); err != nil {
+	engine, err := r.beginEngineCallback()
+	if err != nil {
 		return err
 	}
-	r.mu.Lock()
-	if r.ref != ref || r.rejectsNewUseLocked() || r.engine == nil {
-		r.mu.Unlock()
-		return errors.Join(
-			serverapi.ErrRuntimeUnavailable,
-			fmt.Errorf("agent resource %s generation %d is unavailable", ref.SessionID(), ref.Generation()),
-		)
-	}
-	engine := r.engine
-	r.callbacks++
-	r.signalLocked()
-	r.mu.Unlock()
-	defer func() {
-		if releaseErr := r.releaseCallback(); releaseErr != nil {
-			err = errors.Join(err, releaseErr)
-		}
-	}()
+	defer r.releaseCallback()
 	return callback(ctx, engine)
+}
+
+func (r *agentResource) unavailable() error {
+	return errors.Join(serverapi.ErrRuntimeUnavailable,
+		fmt.Errorf("agent resource %s generation %d is unavailable", r.ref.SessionID(), r.ref.Generation()))
 }
 
 // withStoreUnderAdmission runs while the caller owns the Session admission
@@ -191,36 +175,15 @@ func (r *agentResource) withStoreUnderAdmission(ctx context.Context, callback fu
 	r.callbacks++
 	r.signalLocked()
 	r.mu.Unlock()
-	defer func() {
-		r.releaseCallbackCount()
-	}()
+	defer r.releaseCallback()
 	return callback(ctx, store)
 }
 
-func (r *agentResource) withEngineUnderAdmission(
-	ctx context.Context,
-	callback func(context.Context, *runtime.Engine) error,
-) error {
-	if callback == nil {
-		return errors.New("agent resource callback is required")
-	}
-	engine, err := r.beginEngineCallbackUnderAdmission()
-	if err != nil {
-		return err
-	}
-	defer r.releaseCallbackCount()
-	return callback(ctx, engine)
-}
-
-func (r *agentResource) beginEngineCallbackUnderAdmission() (*runtime.Engine, error) {
+func (r *agentResource) beginEngineCallback() (*runtime.Engine, error) {
 	r.mu.Lock()
 	if r.rejectsNewUseLocked() || r.engine == nil {
-		ref := r.ref
 		r.mu.Unlock()
-		return nil, errors.Join(
-			serverapi.ErrRuntimeUnavailable,
-			fmt.Errorf("agent resource %s generation %d is unavailable", ref.SessionID(), ref.Generation()),
-		)
+		return nil, r.unavailable()
 	}
 	engine := r.engine
 	r.callbacks++
@@ -229,7 +192,7 @@ func (r *agentResource) beginEngineCallbackUnderAdmission() (*runtime.Engine, er
 	return engine, nil
 }
 
-func (r *agentResource) releaseCallbackCount() {
+func (r *agentResource) releaseCallback() {
 	r.mu.Lock()
 	if r.callbacks <= 0 {
 		panic(fmt.Sprintf("agent resource %s generation %d callback underflow", r.ref.SessionID(), r.ref.Generation()))
@@ -237,11 +200,6 @@ func (r *agentResource) releaseCallbackCount() {
 	r.callbacks--
 	r.signalLocked()
 	r.mu.Unlock()
-}
-
-func (r *agentResource) releaseCallback() error {
-	r.releaseCallbackCount()
-	return nil
 }
 
 func (r *agentResource) publishReady(ctx context.Context) error {
@@ -253,11 +211,7 @@ func (r *agentResource) publishReady(ctx context.Context) error {
 		r.mu.Unlock()
 		return fmt.Errorf("agent resource %s generation %d is not ready", r.ref.SessionID(), r.ref.Generation())
 	}
-	if r.lifecycleReady {
-		r.mu.Unlock()
-		return nil
-	}
-	r.lifecycleReady = true
+	r.drainObserver = r.authority.options.ResourceLifecycle
 	descriptor := r.descriptorLocked()
 	engine := r.engine
 	r.mu.Unlock()
@@ -285,10 +239,8 @@ func (r *agentResource) closeResource(ctx context.Context) error {
 	r.state = AgentResourceDraining
 	r.cancel()
 	r.signalLocked()
-	notifyDraining := r.lifecycleReady && !r.lifecycleDraining && r.authority.options.ResourceLifecycle != nil
-	if notifyDraining {
-		r.lifecycleDraining = true
-	}
+	observer := r.drainObserver
+	r.drainObserver = nil
 	descriptor := r.descriptorLocked()
 	engine := r.engine
 	r.mu.Unlock()
@@ -297,11 +249,11 @@ func (r *agentResource) closeResource(ctx context.Context) error {
 		interruptErr = engine.Interrupt()
 	}
 	var lifecycleErr error
-	if notifyDraining {
-		lifecycleErr = r.authority.options.ResourceLifecycle.ResourceDraining(ctx, descriptor)
+	if observer != nil {
+		lifecycleErr = observer.ResourceDraining(ctx, descriptor)
 	}
 	r.mu.Lock()
-	for r.pins != 0 || r.callbacks != 0 || r.steps != 0 || r.current != nil {
+	for r.inUseLocked() {
 		changed := r.changed
 		r.mu.Unlock()
 		select {
@@ -330,7 +282,7 @@ func (r *agentResource) onStepLifecycle(sessionID string, snapshot runtime.RunSn
 	running := snapshot.Status == runtime.RunStatusRunning
 	r.mu.Lock()
 	if running {
-		if r.rejectsNewStepLocked() {
+		if r.rejectsNewUseLocked() {
 			r.mu.Unlock()
 			return errors.Join(
 				runtime.ErrEngineClosed,
@@ -349,7 +301,7 @@ func (r *agentResource) onStepLifecycle(sessionID string, snapshot runtime.RunSn
 		}
 		r.signalLocked()
 	} else if r.steps == 0 {
-		rejected := r.rejectsNewStepLocked()
+		rejected := r.rejectsNewUseLocked()
 		r.mu.Unlock()
 		if rejected {
 			return nil
@@ -378,10 +330,6 @@ func (r *agentResource) onStepLifecycle(sessionID string, snapshot runtime.RunSn
 }
 
 func (r *agentResource) rejectsNewUseLocked() bool {
-	return r.state != AgentResourceReady
-}
-
-func (r *agentResource) rejectsNewStepLocked() bool {
 	return r.state != AgentResourceReady
 }
 

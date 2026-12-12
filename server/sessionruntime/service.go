@@ -14,7 +14,6 @@ import (
 	"core/server/sessionstore"
 	"core/shared/clientui"
 	"core/shared/serverapi"
-	"core/shared/textutil"
 )
 
 type API struct {
@@ -68,14 +67,6 @@ func appendRecoveredWarning(store *session.Store, provider func() (string, bool,
 	return err
 }
 
-func applyAgentSelection(store *session.Store, target *session.ChatSettingsState) (bool, error) {
-	if target == nil {
-		return false, nil
-	}
-	result, err := store.CommitChatSettingsState(*target)
-	return result.Changed, err
-}
-
 func (s *API) ActivateSessionRuntime(ctx context.Context, req launch.SessionPlan) (err error) {
 	sessionID := req.Descriptor.SessionID()
 	var target serverapi.SessionTarget = serverapi.CanonicalSessionTarget{ID: sessionID}
@@ -91,32 +82,29 @@ func (s *API) ActivateSessionRuntime(ctx context.Context, req launch.SessionPlan
 	resource, err := s.authority.openRuntime(ctx, RuntimeOpenRequest{
 		SessionID: sessionID,
 	}, func(activationCtx context.Context, store *session.Store) (*AgentRuntimePlan, AgentResourceSelection, error) {
-		agentSelectionChanged := false
+		meta := store.Meta()
+		var selection *session.ChatSettingsState
 		if req.ActivationAgentSelection != nil {
 			target := *req.ActivationAgentSelection
-			target.ConnectionID = store.Meta().ConnectionID
-			var targetErr error
-			agentSelectionChanged, targetErr = applyAgentSelection(store, &target)
+			target.ConnectionID = meta.ConnectionID
+			projected, changed, targetErr := session.ProjectChatSettingsState(meta, target)
 			if targetErr != nil {
 				return nil, nil, targetErr
 			}
+			if changed {
+				selection = &target
+				meta = projected
+			}
 		}
-		persisted := store.Meta().ChatSettings
+		persisted := meta.ChatSettings
 		if persisted != nil && req.ThinkingOverrideExplicit {
 			cloned := *persisted
 			cloned.Thinking = nil
 			persisted = &cloned
 		}
-		current := &session.ChatSettingsOverrides{
-			Supervisor:     textutil.Value(req.ActiveSettings.Reviewer.Frequency),
-			Thinking:       textutil.Value(req.ActiveSettings.ThinkingLevel),
-			Fast:           textutil.Value(req.ActiveSettings.PriorityRequestMode),
-			Questions:      &req.QuestionsEnabled,
-			AutoCompaction: &req.AutoCompactionEnabled,
-		}
 		effective, resolveErr := session.ResolveEffectiveChatSettings(
 			persisted,
-			current,
+			nil,
 			session.ChatSettings{
 				Supervisor:     req.ActiveSettings.Reviewer.Frequency,
 				Thinking:       req.ActiveSettings.ThinkingLevel,
@@ -128,16 +116,18 @@ func (s *API) ActivateSessionRuntime(ctx context.Context, req launch.SessionPlan
 		if resolveErr != nil {
 			return nil, nil, resolveErr
 		}
-		req.ActiveSettings.Reviewer.Frequency = effective.Supervisor
-		req.ActiveSettings.ThinkingLevel = effective.Thinking
-		req.ActiveSettings.PriorityRequestMode = effective.Fast
-		req.QuestionsEnabled = effective.Questions
-		req.AutoCompactionEnabled = effective.AutoCompaction
-		plan, planErr := s.interactiveRuntimePlan(ctx, req, sessionID.String())
+		resolved := req
+		resolved.ActiveSettings.Reviewer.Frequency = effective.Supervisor
+		resolved.ActiveSettings.ThinkingLevel = effective.Thinking
+		resolved.ActiveSettings.PriorityRequestMode = effective.Fast
+		resolved.QuestionsEnabled = effective.Questions
+		resolved.AutoCompactionEnabled = effective.AutoCompaction
+		plan, planErr := s.interactiveRuntimePlan(activationCtx, resolved, sessionID.String())
 		if planErr != nil {
 			return nil, nil, planErr
 		}
-		if agentSelectionChanged {
+		if selection != nil {
+			plan.options.AgentSelection = selection
 			return &plan, ReplaceAgentResource{}, nil
 		}
 		return &plan, OpenAgentResource{}, nil
