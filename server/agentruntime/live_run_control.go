@@ -106,6 +106,7 @@ type liveRunCoordinator struct {
 	stoppedPublishingQueueItems map[runtimeids.QueueItemID]struct{}
 	onCompleted                 func(LiveRunResult)
 	readinessChanged            chan struct{}
+	catalogObserver             func(SessionCatalogExecutionChange)
 }
 
 type liveRunGroup struct {
@@ -520,6 +521,7 @@ func (c *liveRunCoordinator) beginStep(snapshot *RunSnapshot) {
 		startedAt:     snapshot.StartedAt,
 		done:          make(chan struct{}),
 	}
+	c.publishCatalogExecutionLocked(SessionCatalogExecutionChange{State: textutil.Value(SessionCatalogExecutionWorking)})
 }
 
 func (c *liveRunCoordinator) finishStep(snapshot *RunSnapshot, status RunStatus, err error, holdGoalLoop bool) map[runtimeids.QueueItemID]struct{} {
@@ -528,6 +530,15 @@ func (c *liveRunCoordinator) finishStep(snapshot *RunSnapshot, status RunStatus,
 		c.publishCompleted(*result)
 	}
 	return stoppedQueueItems
+}
+
+// finishCurrentLocked is the group's termination boundary, including
+// cancellation between Steps.
+func (c *liveRunCoordinator) finishCurrentLocked() {
+	state := catalogExecutionOutcome(c.current.status)
+	c.current = nil
+	c.publishCatalogExecutionLocked(SessionCatalogExecutionChange{State: &state})
+	c.signalReadinessChangedLocked()
 }
 
 func (c *liveRunCoordinator) finishStepDeferred(snapshot *RunSnapshot, status RunStatus, err error, holdGoalLoop bool) (map[runtimeids.QueueItemID]struct{}, *LiveRunResult) {
@@ -566,8 +577,7 @@ func (c *liveRunCoordinator) finishStepDeferred(snapshot *RunSnapshot, status Ru
 		group.taggedQueueItems = nil
 		group.publishingItems = nil
 		group.reservations = 0
-		c.current = nil
-		c.signalReadinessChangedLocked()
+		c.finishCurrentLocked()
 		done = group.done
 		result := liveRunResultForGroup(group)
 		c.mu.Unlock()
@@ -576,8 +586,7 @@ func (c *liveRunCoordinator) finishStepDeferred(snapshot *RunSnapshot, status Ru
 	}
 	group.goalLoopHolding = holdGoalLoop
 	if !group.hasPendingContinuation() {
-		c.current = nil
-		c.signalReadinessChangedLocked()
+		c.finishCurrentLocked()
 		done = group.done
 	}
 	c.mu.Unlock()
@@ -599,8 +608,7 @@ func (c *liveRunCoordinator) finishGoalLoop() {
 	var done chan struct{}
 	group.goalLoopHolding = false
 	if group.status != RunStatusRunning && !group.hasPendingContinuation() {
-		c.current = nil
-		c.signalReadinessChangedLocked()
+		c.finishCurrentLocked()
 		done = group.done
 	}
 	c.mu.Unlock()
@@ -767,8 +775,7 @@ func (c *liveRunCoordinator) rollbackAdmission(admission liveRunAdmission) {
 		group.reservations--
 	}
 	if group.status != RunStatusRunning && !group.hasPendingContinuation() {
-		c.current = nil
-		c.signalReadinessChangedLocked()
+		c.finishCurrentLocked()
 		done = group.done
 	}
 	c.mu.Unlock()
@@ -803,8 +810,7 @@ func (c *liveRunCoordinator) completeQueueItems(ids map[runtimeids.QueueItemID]s
 		group.publishingItems = nil
 	}
 	if group.status != RunStatusRunning && !group.hasPendingContinuation() {
-		c.current = nil
-		c.signalReadinessChangedLocked()
+		c.finishCurrentLocked()
 		done = group.done
 	}
 	c.mu.Unlock()
@@ -855,8 +861,7 @@ func (c *liveRunCoordinator) interruptWhere(matches func(*liveRunGroup) bool) (b
 	group.finishedAt = time.Now().UTC()
 	group.taggedQueueItems = nil
 	group.reservations = 0
-	c.current = nil
-	c.signalReadinessChangedLocked()
+	c.finishCurrentLocked()
 	done := group.done
 	c.mu.Unlock()
 	close(done)

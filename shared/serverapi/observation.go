@@ -18,6 +18,14 @@ type PendingPromptObservation struct {
 	Question  ObservationQuestion
 }
 
+// PendingPromptPrecedes is the ordering of actionable prompts in observations.
+func PendingPromptPrecedes(leftTime time.Time, leftID string, rightTime time.Time, rightID string) bool {
+	if !leftTime.Equal(rightTime) {
+		return leftTime.Before(rightTime)
+	}
+	return leftID < rightID
+}
+
 func FirstPendingPromptObservation(
 	asks []clientui.PendingAsk,
 	approvals []clientui.PendingApproval,
@@ -36,10 +44,7 @@ func FirstPendingPromptObservation(
 		})
 	}
 	sort.SliceStable(prompts, func(i, j int) bool {
-		if !prompts[i].CreatedAt.Equal(prompts[j].CreatedAt) {
-			return prompts[i].CreatedAt.Before(prompts[j].CreatedAt)
-		}
-		return prompts[i].ID < prompts[j].ID
+		return PendingPromptPrecedes(prompts[i].CreatedAt, prompts[i].ID, prompts[j].CreatedAt, prompts[j].ID)
 	})
 	if len(prompts) == 0 {
 		return PendingPromptObservation{}, false

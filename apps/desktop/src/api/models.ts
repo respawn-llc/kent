@@ -117,12 +117,15 @@ export const workspaceCatalogPageSize = 100;
 export type SessionCategory = "main" | "subagent";
 
 export const sessionCatalogPageSize = 50;
+export type SessionCatalogStatus =
+  "working" | "compacting" | "waiting_for_question" | "waiting_for_approval" | "error" | "stopped" | "idle";
 export type SessionCatalogSummary = Readonly<{
   id: string;
   shortID: bigint | null;
   name: string | null;
   firstPromptPreview: string | null;
   updatedAt: number;
+  status: SessionCatalogStatus;
 }>;
 export type SessionCatalogPage = Readonly<{
   projectID: string;

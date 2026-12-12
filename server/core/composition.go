@@ -33,7 +33,6 @@ import (
 	"core/server/runtimecontrol"
 	"core/server/runtimewire"
 	"core/server/serverstatus"
-	"core/server/sessionlaunch"
 	"core/server/sessionnaming"
 	"core/server/sessionruntime"
 	"core/server/sessionservice"
@@ -58,7 +57,6 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
 	"core/shared/textutil"
-	"core/shared/workflowcontract"
 )
 
 func New(cfg config.App, authSupport serverbootstrap.AuthSupport, background *shelltool.Manager) (*Core, error) {
@@ -294,7 +292,11 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 		cleanupNewFailure()
 		return nil, fmt.Errorf("workflow bundle: task dependencies: %w", err)
 	}
-	runtimeRegistry.WithWorkflowEventPublisher(workflowStore.PublishWorkflowEvent)
+	settingsChanges, err := bindSessionCatalog(projectService, runtimeRegistry, workflowStore, runtimeAuthority)
+	if err != nil {
+		cleanupNewFailure()
+		return nil, fmt.Errorf("session catalog: %w", err)
+	}
 	workflowTaskMutations := workflowexecution.NewTaskMutationCoordinator()
 	workflowExecutionTargets := taskExecutionTargetInfrastructure{service: worktreeService, git: gitInspector}
 	workflowRuntimeStarter, err = workflowrunner.NewStarter(cfg, metadataStore, workflowStore, authSupport.AuthManager, runtimeRegistry, workflowrunner.StarterOptions{
@@ -387,16 +389,7 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 		owner:    workflowController,
 	}
 	core := &Core{connectionRotation: connectionRotation, bundles: composeBundles(bundleCompositionInput{
-		settingsChanges: sessionlaunch.NewSettingsBroadcaster(func(id runtimeids.SessionID) error {
-			projectID, err := metadataStore.ResolveSessionProjectID(context.Background(), id.String())
-			if err != nil {
-				return err
-			}
-			return workflowStore.PublishWorkflowEvent(context.Background(), workflowcontract.Event{
-				ProjectID: &projectID, Resource: workflowcontract.EventResourceSessionCatalog,
-				Action: workflowcontract.EventActionUpdated, PrimaryEntityID: projectID,
-			})
-		}),
+		settingsChanges:         settingsChanges,
 		cfg:                     cfg,
 		workspaceConfigResolver: workspaceConfigResolver,
 		authSupport:             authSupport,

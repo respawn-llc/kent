@@ -11,6 +11,7 @@ import (
 
 	"core/server/metadata"
 	"core/server/operation"
+	"core/server/registry"
 	"core/server/sessionruntime"
 	"core/server/workflow"
 	"core/server/workflowexecution"
@@ -25,11 +26,12 @@ import (
 )
 
 type Service struct {
-	metadata          *metadata.Store
-	operations        *operation.OperationOwner
-	runtimeAuthority  *sessionruntime.Authority
-	taskMutations     *workflowexecution.TaskMutationCoordinator
-	workflowExecution interface {
+	metadata              *metadata.Store
+	operations            *operation.OperationOwner
+	sessionCatalogRuntime *registry.RuntimeRegistry
+	runtimeAuthority      *sessionruntime.Authority
+	taskMutations         *workflowexecution.TaskMutationCoordinator
+	workflowExecution     interface {
 		EnsureTaskQuiescent(workflow.TaskID) error
 	}
 	workflowStore *workflowstore.Store
@@ -60,6 +62,11 @@ func (s *Service) WithRuntimeAuthority(authority *sessionruntime.Authority) *Ser
 		return nil
 	}
 	s.runtimeAuthority = authority
+	return s
+}
+
+func (s *Service) WithSessionCatalogRuntime(runtime *registry.RuntimeRegistry) *Service {
+	s.sessionCatalogRuntime = runtime
 	return s
 }
 
@@ -770,6 +777,9 @@ func (s *Service) ListSessionPage(ctx context.Context, req *projectpb.SessionPag
 	if s == nil {
 		return nil, errors.New("project service is required")
 	}
+	if s.sessionCatalogRuntime == nil {
+		return nil, errors.New("session catalog runtime is required")
+	}
 	category := protoapi.SessionCategoryFromProto(req.Category)
 	offset := 0
 	if req.Offset != nil {
@@ -783,7 +793,7 @@ func (s *Service) ListSessionPage(ctx context.Context, req *projectpb.SessionPag
 	if err != nil {
 		return nil, err
 	}
-	return sessionPageToGenerated(page)
+	return sessionPageToGenerated(page, s.sessionCatalogRuntime)
 }
 
 func availabilityForProjectPath(path string) string {
