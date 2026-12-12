@@ -95,7 +95,7 @@ func TestReviewerActivityPublishesInvocationAndTerminalStateToTUI(t *testing.T) 
 				&ongoingSurfaceSpy{},
 				model.ongoingFrameInput,
 				runtimeClient.admitTranscriptMessageState,
-				model.applyAdmittedTranscriptMessageState,
+				model.applyPreparedTranscriptState,
 			)
 			applyReviewerActivityUntil(
 				t,

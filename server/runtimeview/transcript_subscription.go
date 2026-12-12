@@ -67,7 +67,7 @@ func TranscriptHydrationFromSnapshotChecked(
 	if err != nil {
 		return nil, err
 	}
-	hydration.GoalStatus, err = transcriptGoalStatusFromRuntime(runtimeSnapshot.Goal, runtimeSnapshot.GoalSuspended)
+	hydration.GoalStatus, err = transcriptGoalStatusFromRuntime(runtimeSnapshot.Goal)
 	if err != nil {
 		return nil, err
 	}
@@ -140,7 +140,7 @@ func transcriptContextUsageFromRuntime(usage *runtime.ContextUsage) (*runtimepb.
 	return projected, nil
 }
 
-func transcriptGoalStatusFromRuntime(goal *session.GoalState, suspended bool) (*runtimepb.GoalView, error) {
+func transcriptGoalStatusFromRuntime(goal *session.GoalState) (*runtimepb.GoalView, error) {
 	if goal == nil {
 		return nil, nil
 	}
@@ -148,7 +148,7 @@ func transcriptGoalStatusFromRuntime(goal *session.GoalState, suspended bool) (*
 	if err != nil {
 		return nil, err
 	}
-	projected := &runtimepb.GoalView{Goal: core, Suspended: suspended}
+	projected := &runtimepb.GoalView{Goal: core}
 	return projected, nil
 }
 
@@ -165,7 +165,7 @@ func transcriptToolStartsFromRuntime(starts []runtime.TranscriptLiveToolStart) (
 		projected := &transcriptpb.ToolStart{
 			OutputIndex:  textutil.Pointer(start.OutputIndex),
 			StepId:       strings.TrimSpace(start.StepID),
-			ToolCallId:   strings.TrimSpace(start.ToolCallID),
+			ToolCallId:   strings.TrimSpace(string(start.ToolCallID)),
 			ToolName:     strings.TrimSpace(start.ToolName),
 			Presentation: presentation,
 		}
@@ -421,7 +421,7 @@ func transcriptGoalStatus(update runtime.GoalStatusUpdate) (*runtimepb.GoalView,
 	if update.Cleared {
 		return &runtimepb.GoalView{}, nil
 	}
-	return transcriptGoalStatusFromRuntime(&update.State, false)
+	return transcriptGoalStatusFromRuntime(&update.State)
 }
 
 type transcriptBackgroundActivityFacts struct {
@@ -646,7 +646,7 @@ func transcriptToolAbortMessages(evt runtime.Event) ([]*transcriptpb.Event, erro
 	}
 	abort := &transcriptpb.ToolAbort{
 		StepId:     stepID,
-		ToolCallId: strings.TrimSpace(evt.ToolCall.ID),
+		ToolCallId: strings.TrimSpace(string(evt.ToolCall.ID)),
 		Reason:     reason,
 	}
 	if reason == transcriptpb.ToolAbortReason_TOOL_ABORT_REASON_FAILED {
@@ -728,16 +728,21 @@ func transcriptStepStateMessages(evt runtime.Event) ([]*transcriptpb.Event, erro
 		state.Status = transcriptpb.RunStatus_RUN_STATUS_RUNNING
 	case runtime.RunStatusCompleted:
 		state.Status = transcriptpb.RunStatus_RUN_STATUS_COMPLETED
+		if evt.RunState.AssistantFinal != nil {
+			state.FinishDetail = &transcriptpb.StepState_AssistantFinal{AssistantFinal: *evt.RunState.AssistantFinal}
+		}
 	case runtime.RunStatusInterrupted:
 		state.Status = transcriptpb.RunStatus_RUN_STATUS_INTERRUPTED
 	case runtime.RunStatusFailed:
 		state.Status = transcriptpb.RunStatus_RUN_STATUS_FAILED
+		state.FinishDetail = &transcriptpb.StepState_Failure{Failure: transcriptStepFailure(evt.RunState)}
 	}
 	switch evt.RunState.Lifecycle.Phase {
 	case runtime.RunLifecycleRunning:
 		state.Lifecycle = transcriptpb.StepLifecycle_STEP_LIFECYCLE_STARTED
 	case runtime.RunLifecycleFinished:
 		state.Lifecycle = transcriptpb.StepLifecycle_STEP_LIFECYCLE_FINISHED
+		state.IsAgentTurnFinish = evt.RunState.ActiveKind.IsAgentTurn()
 	}
 	return []*transcriptpb.Event{{Payload: &transcriptpb.Event_StepState{StepState: state}}}, nil
 }
@@ -829,7 +834,7 @@ func transcriptRowFromFact(fact runtime.TranscriptCommittedRowFact, identities m
 			return nil, err
 		}
 		row.Row = &transcriptpb.CommittedRow_ToolCall{ToolCall: &transcriptpb.ToolStart{
-			StepId: stepID, ToolCallId: fact.ToolCall.ToolCallID, ToolName: fact.ToolCall.ToolName, Presentation: presentation,
+			StepId: stepID, ToolCallId: string(fact.ToolCall.ToolCallID), ToolName: fact.ToolCall.ToolName, Presentation: presentation,
 		}}
 	case runtime.TranscriptCommittedRowFactTool:
 		presentation, err := transcriptToolPresentation(fact.Tool.ToolName, fact.Tool.Presentation)
@@ -852,7 +857,7 @@ func transcriptRowFromFact(fact runtime.TranscriptCommittedRowFact, identities m
 			ViewedImageKind:          viewedImageKindToProto(fact.Tool.ViewedImageKind),
 			AnsweredBySessionShortId: answererShortID,
 			StepId:                   textutil.Pointer(fact.StepID),
-			ToolCallId:               textutil.OptionalTrimmedString(fact.Tool.ToolCallID),
+			ToolCallId:               textutil.OptionalTrimmedString(string(fact.Tool.ToolCallID)),
 			ToolName:                 textutil.OptionalTrimmedString(fact.Tool.ToolName),
 			Text:                     fact.Tool.Text,
 			IsError:                  fact.Tool.IsError,

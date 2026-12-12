@@ -45,7 +45,7 @@ func (r trackedWorktreeRetargeter) RetargetWorkspace(
 }
 
 func TestCrossWorkspaceEnterAcknowledgesBeforeCompletionAndJoinsOnShutdown(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	source := createNonGitSourceSession(t, env)
 	retargeter := trackedWorktreeRetargeter{
 		canceled: make(chan struct{}), release: make(chan struct{}), context: make(chan context.Context, 1),
@@ -131,7 +131,7 @@ func (r *gatedMutationGitRunner) gate(ctx context.Context, args []string) error 
 func TestDormantWorktreeTransitionContinuesAfterCallerCancellation(t *testing.T) {
 	for _, leaving := range []bool{false, true} {
 		t.Run(map[bool]string{false: "enter", true: "leave"}[leaving], func(t *testing.T) {
-			env := newServiceTestEnv(t)
+			env := newEmulatedServiceTestEnv(t)
 			next := mustCreateWorktree(t, env, "feature/dormant-cancellation")
 			selector := &sharedpb.SessionSelector{Value: &sharedpb.SessionSelector_SessionId{SessionId: env.session.Meta().SessionID}}
 			enter := &worktreepb.EnterRequest{
@@ -144,7 +144,7 @@ func TestDormantWorktreeTransitionContinuesAfterCallerCancellation(t *testing.T)
 				}
 			}
 			runner := &gatedMutationGitRunner{
-				delegate: execGitCommandRunner{}, command: []string{"worktree", "list"},
+				delegate: env.service.git.runner, command: []string{"worktree", "list"},
 				started: make(chan context.Context, 1), release: make(chan struct{}),
 			}
 			env.service.git = NewGitInspector(runner)
@@ -203,7 +203,7 @@ func (r *gatedMutationGitRunner) Output(ctx context.Context, dir string, args ..
 func TestPublicWorktreeMutationContinuesAfterCallerCancellation(t *testing.T) {
 	for _, deleting := range []bool{false, true} {
 		t.Run(map[bool]string{false: "create", true: "delete"}[deleting], func(t *testing.T) {
-			env := newServiceTestEnv(t)
+			env := newEmulatedServiceTestEnv(t)
 			var deleteRequest *worktreepb.DeleteRequest
 			command := []string{"worktree", "add"}
 			if deleting {
@@ -212,7 +212,7 @@ func TestPublicWorktreeMutationContinuesAfterCallerCancellation(t *testing.T) {
 				command = []string{"worktree", "remove"}
 			}
 			runner := &gatedMutationGitRunner{
-				delegate: execGitCommandRunner{}, command: command,
+				delegate: env.service.git.runner, command: command,
 				started: make(chan context.Context, 1), release: make(chan struct{}),
 			}
 			env.service.git = NewGitInspector(runner)

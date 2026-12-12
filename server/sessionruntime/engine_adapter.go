@@ -121,6 +121,8 @@ type authorityRuntimeOptions struct {
 	submitSessionNaming           func(runtimeids.SessionID, string, runtime.SessionNamingInput)
 	connectionRotation            *launch.ConnectionRotation
 	connectionResolver            *authservice.ConnectionResolver
+	configLoaders                 config.Loaders
+	openRunLog                    runlog.OpenSink
 	workspaceMembership           runtimewire.WorkspaceMembership
 	projectWorkspaceContextReader runtime.ProjectWorkspaceContextReader
 	debug                         bool
@@ -137,6 +139,8 @@ func newAuthorityRuntimeOptions(options AuthorityOptions) authorityRuntimeOption
 		submitSessionNaming:           options.SubmitSessionNaming,
 		connectionRotation:            options.ConnectionRotation,
 		connectionResolver:            options.ConnectionResolver,
+		configLoaders:                 options.ConfigLoaders,
+		openRunLog:                    options.OpenRunLog,
 		workspaceMembership:           options.WorkspaceMembership,
 		projectWorkspaceContextReader: options.ProjectWorkspaceContextReader,
 		debug:                         options.Debug,
@@ -231,7 +235,7 @@ func (a *Authority) buildAgentResource(
 		if plan.options.OnLoggingFailure != nil {
 			plan.options.OnLoggingFailure(message)
 		}
-	})
+	}, a.options.openRunLog)
 	if err != nil {
 		cancel()
 		return nil, err
@@ -272,7 +276,7 @@ func (a *Authority) newRuntimeWiringFromPlan(ctx context.Context, resource *agen
 		return nil, err
 	}
 	options := plan.options
-	catalog, err := config.LoadGlobal(config.LoadOptions{ConfigRoot: a.options.persistenceRoot})
+	catalog, err := a.options.configLoaders.LoadGlobal(config.LoadOptions{ConfigRoot: a.options.persistenceRoot})
 	if err != nil {
 		return nil, err
 	}
@@ -285,6 +289,7 @@ func (a *Authority) newRuntimeWiringFromPlan(ctx context.Context, resource *agen
 	wiringOptions := runtimewire.RuntimeWiringOptions{
 		ConnectionScope:    options.ConnectionScope,
 		ConnectionRotation: a.options.connectionRotation,
+		ConfigLoaders:      a.options.configLoaders,
 		SubmitSessionNaming: func(input runtime.SessionNamingInput) {
 			resource.mu.Lock()
 			localTools := resource.localTools

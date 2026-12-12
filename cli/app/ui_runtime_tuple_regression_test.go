@@ -1,11 +1,11 @@
 package app
 
 import (
+	"bytes"
 	"io"
 	"reflect"
 	"testing"
 
-	"core/cli/tui/ongoing"
 	"core/shared/protoapi"
 	chatpb "core/shared/protoapi/gen/kent/api/chat"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
@@ -119,7 +119,7 @@ func TestDelayedTranscriptRuntimeTupleCannotRollBackNewerUnaryState(t *testing.T
 		&ongoingSurfaceSpy{},
 		m.ongoingFrameInput,
 		runtimeClient.admitTranscriptMessageState,
-		m.applyAdmittedTranscriptMessageState,
+		m.applyPreparedTranscriptState,
 	)
 	if _, _, err := controller.Accept(runtimeTupleTestHydration(9, runtimeTupleTestIdleActivity())); err != nil {
 		t.Fatalf("accept initial hydration: %v", err)
@@ -141,6 +141,51 @@ func TestDelayedTranscriptRuntimeTupleCannotRollBackNewerUnaryState(t *testing.T
 	}
 	if step := m.runtimeControlStep(); step != nil {
 		t.Fatalf("delayed running state restored active Step %q", step.StepId)
+	}
+}
+
+func TestOrderedActivityStartsTurnPresentationInEitherArrivalOrder(t *testing.T) {
+	for _, unaryFirst := range []bool{true, false} {
+		t.Run(map[bool]string{true: "unary first", false: "ordered first"}[unaryFirst], func(t *testing.T) {
+			client := newTestSessionRuntimeClient(&countingSessionViewClient{})
+			idle := runtimeTupleTestView(9, runtimeTupleTestIdleActivity())
+			client.storeMainView(idle)
+			m := newProjectedTestUIModel(client)
+			controller := newOngoingTranscriptController(&ongoingSurfaceSpy{}, m.ongoingFrameInput,
+				client.admitTranscriptMessageState, m.applyPreparedTranscriptState)
+			if _, _, err := controller.Accept(runtimeTupleTestHydration(9, idle.Activity)); err != nil {
+				t.Fatal(err)
+			}
+			var output bytes.Buffer
+			m.programStatus = &programStatusEmitter{output: newUITerminalOutput(&output)}
+			running := runtimeTupleTestRunningActivity()
+			running.ActiveStep.OwningAgentTurnStepId = &running.ActiveStep.StepId
+			view := runtimeTupleTestView(10, running)
+			unary := func() {
+				m.applyRuntimeMainViewState(client.storeMainView(view))
+				m.flushProgramStatus()
+			}
+			if unaryFirst {
+				unary()
+				if m.statusLineSpinning() || output.Len() != 0 {
+					t.Fatal("Main View started the Turn presentation ahead of the ordered update")
+				}
+			}
+			if _, _, err := controller.Accept(runtimeTupleTestUpdateMessage(2, 10, running)); err != nil {
+				t.Fatal(err)
+			}
+			if !m.statusLineSpinning() {
+				t.Fatal("ordered Activity did not start the Turn presentation")
+			}
+			m.flushProgramStatus()
+			if !unaryFirst {
+				unary()
+			}
+			assertRuntimeTupleView(t, client.MainView(), view)
+			if got := output.String(); got != "\x1b]7501;state=working:app=kent\x1b\\" {
+				t.Fatalf("terminal output = %q, want one working report", got)
+			}
+		})
 	}
 }
 
@@ -185,7 +230,7 @@ func TestRuntimeMainViewRefreshCommitsOnlyWhenReducerHandlesCandidate(t *testing
 		&ongoingSurfaceSpy{},
 		m.ongoingFrameInput,
 		runtimeClient.admitTranscriptMessageState,
-		m.applyAdmittedTranscriptMessageState,
+		m.applyPreparedTranscriptState,
 	)
 	if _, _, err := controller.Accept(runtimeTupleTestHydration(9, v9.Activity)); err != nil {
 		t.Fatalf("accept initial hydration: %v", err)
@@ -359,23 +404,6 @@ func assertRuntimeTupleView(t *testing.T, got, want *runtimepb.MainView) {
 			want.Version,
 			want.Activity,
 		)
-	}
-}
-
-func assertRuntimeTupleHydrationError(t *testing.T, err error) {
-	t.Helper()
-	if err == nil {
-		t.Fatal("expected stale/conflicting hydration developer error")
-	}
-	developerErr, ok := err.(ongoing.DeveloperError)
-	if !ok {
-		t.Fatalf("hydration error = %T, want ongoing.DeveloperError", err)
-	}
-	if _, ok := developerErr.Facts["current_version"]; !ok {
-		t.Fatalf("hydration error lacks current version diagnostics: %+v", developerErr)
-	}
-	if _, ok := developerErr.Facts["incoming_version"]; !ok {
-		t.Fatalf("hydration error lacks incoming version diagnostics: %+v", developerErr)
 	}
 }
 

@@ -61,4 +61,21 @@ extend buf.validate.StringRules {
     message: "must not have surrounding whitespace"
     expression: "!rule || this == this.trim()"
   }];
+  optional bool project_key = 50009 [(buf.validate.predefined) = {
+    cel: {
+      id: "kent.shared.project_key_length"
+      message: "must contain 2 to 8 characters"
+      expression: "!rule || (size(this) >= 2 && size(this) <= 8)"
+    }
+    cel: {
+      id: "kent.shared.project_key"
+      message: "must start with A-Z and contain only uppercase ASCII letters or digits"
+      expression:
+        "!rule || this == '' || "
+        "(this.charAt(0) >= 'A' && this.charAt(0) <= 'Z' && "
+        "this.split('').all(character, "
+        "(character >= 'A' && character <= 'Z') || "
+        "(character >= '0' && character <= '9')))"
+    }
+  }];
 }

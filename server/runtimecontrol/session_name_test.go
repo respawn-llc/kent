@@ -2,6 +2,7 @@ package runtimecontrol
 
 import (
 	"context"
+	"core/shared/config"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -38,7 +39,7 @@ func TestSetSessionNamePersistsWithoutStartingDormantRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		ConnectionResolver: authservice.NewConnectionResolver(root, nil, nil),
+		ConnectionResolver: authservice.NewConnectionResolver(root, nil, nil, config.Loaders{}),
 		PersistenceRoot:    root,
 		StoreOptions:       metadataStore.AuthoritativeSessionStoreOptions(),
 	})

@@ -456,7 +456,7 @@ export type WorkflowPickerItem = Readonly<{
   description: string;
   version: number;
   isProjectDefault: boolean;
-  validForTaskCreation: boolean;
+  validForExecution: boolean;
   validationErrors: readonly WorkflowValidationError[];
 }>;
 
@@ -496,6 +496,7 @@ export type MarkdownPreview = Readonly<{
 }>;
 
 export type BoardCard = Readonly<{
+  prURL: string | null;
   id: string;
   shortID: string;
   title: string;
@@ -603,11 +604,11 @@ export type BoardNodeCardsPage = Readonly<{
 }>;
 
 export type ApprovalSnapshot = Readonly<{
+  choiceAvailability: "available" | "unavailable";
   sourceNodeName: string;
   targets: readonly Readonly<{ displayName: string }>[];
   commentary: string;
   outputValues: Readonly<Record<string, string>>;
-  version: number;
 }>;
 
 export type AttentionPage = Readonly<{
@@ -655,6 +656,7 @@ export type TaskDetail = Readonly<{
   title: string;
   body: string;
   sourceURL: string | null;
+  prURL: string | null;
   sourceWorkspace: WorkspaceSummary;
   status: TaskStatus;
   actions: TaskActions;

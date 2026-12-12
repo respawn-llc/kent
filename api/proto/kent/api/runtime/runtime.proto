@@ -107,6 +107,11 @@ message ActiveStep {
     defined_only: true
     not_in: [0]
   }];
+  // The Agent Turn owning current execution, even while a boundary Step is visible.
+  optional string owning_agent_turn_step_id = 4 [
+    (buf.validate.field).string.uuid = true,
+    (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true
+  ];
 }
 
 message Activity {
@@ -150,13 +155,6 @@ message GoalView {
     defined_only: true
     not_in: [0]
   }];
-  bool suspended = 3;
-
-  option (buf.validate.message).cel = {
-    id: "kent.runtime.goal_suspension"
-    message: "goal suspension requires an active goal"
-    expression: "!this.suspended || (has(this.goal) && this.goal.status == 1)"
-  };
 }
 
 message WorkflowSessionStatus {

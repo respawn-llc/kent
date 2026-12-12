@@ -76,7 +76,7 @@ func persistAcceptedToolCallIntents(
 }
 
 func TestQuestionBarrierCommitsReadyHostedSiblingBeforeInteraction(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	broker := tools.NewAskQuestionBroker()
 	var engine *Engine
 	var interactionErr error
@@ -145,7 +145,7 @@ func (p approvalBarrierProbe) Call(
 }
 
 func TestApprovalBarrierUsesRuntimeFlushBeforeNestedApprovalVisibility(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	broker := tools.NewAskQuestionBroker()
 	var engine *Engine
 	var interactionErr error

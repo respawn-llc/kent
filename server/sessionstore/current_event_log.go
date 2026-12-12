@@ -282,140 +282,9 @@ func (l *currentEventLog) appendRecords(records []EventRecord) (endOffset int64,
 	return endOffset, nil
 }
 
-func (l *currentEventLog) readSegmentForward(
-	startOffset int64,
-	chunkBytes int64,
-	match func(EventRecord) bool,
-) (_ EventRecordWindow, resultErr error) {
-	if l == nil {
-		return EventRecordWindow{}, fmt.Errorf("current event log is required")
-	}
-	if chunkBytes <= 0 {
-		chunkBytes = activeTailReverseChunkBytes
-	}
-	fp, err := openRegularSessionFile(l.path, "current event log")
-	if err != nil {
-		return EventRecordWindow{}, fmt.Errorf("open current event log: %w", err)
-	}
-	defer func() {
-		if closeErr := fp.Close(); closeErr != nil {
-			resultErr = errors.Join(resultErr, fmt.Errorf("close current event log read: %w", closeErr))
-		}
-	}()
-	info, err := fp.Stat()
-	if err != nil {
-		return EventRecordWindow{}, fmt.Errorf("stat current event log: %w", err)
-	}
-	size := l.boundedReadSize(info.Size())
-	if startOffset <= 0 {
-		startOffset = l.firstEventOffset
-	}
-	if startOffset < l.firstEventOffset {
-		return EventRecordWindow{}, fmt.Errorf(
-			"current event log cursor %d precedes first event offset %d",
-			startOffset,
-			l.firstEventOffset,
-		)
-	}
-	if startOffset >= size {
-		return EventRecordWindow{
-			StartOffset:  size,
-			EndOffset:    size,
-			ReachedStart: size == l.firstEventOffset,
-			ReachedEnd:   true,
-		}, nil
-	}
-	var previousSequence *int64
-	if startOffset > l.firstEventOffset {
-		previous, err := readCurrentEventRecordBeforeOffset(
-			fp,
-			startOffset,
-			l.firstEventOffset,
-			l.version,
-		)
-		if err != nil {
-			return EventRecordWindow{}, err
-		}
-		if previous == nil {
-			return EventRecordWindow{}, fmt.Errorf(
-				"current event log cursor %d has no preceding boundary record",
-				startOffset,
-			)
-		}
-		sequence := previous.Seq()
-		previousSequence = &sequence
-	}
-
-	records := make([]EventRecord, 0)
-	position := startOffset
-	for position < size {
-		record, nextOffset, err := readCurrentEventRecordAtOffset(
-			fp,
-			position,
-			size,
-			chunkBytes,
-			l.version,
-		)
-		if err != nil {
-			return EventRecordWindow{}, err
-		}
-		if record == nil {
-			return EventRecordWindow{
-				Records:      records,
-				StartOffset:  startOffset,
-				EndOffset:    size,
-				ReachedStart: startOffset == l.firstEventOffset,
-				ReachedEnd:   true,
-			}, nil
-		}
-		if previousSequence != nil && record.Seq() <= *previousSequence {
-			return EventRecordWindow{}, fmt.Errorf(
-				"current event record sequence regressed at byte %d: previous=%d current=%d",
-				position,
-				*previousSequence,
-				record.Seq(),
-			)
-		}
-		if len(records) > 0 && match != nil && match(*record) {
-			return EventRecordWindow{
-				Records:      records,
-				StartOffset:  startOffset,
-				EndOffset:    position,
-				ReachedStart: startOffset == l.firstEventOffset,
-			}, nil
-		}
-		records = append(records, *record)
-		sequence := record.Seq()
-		previousSequence = &sequence
-		position = nextOffset
-	}
-	return EventRecordWindow{
-		Records:      records,
-		StartOffset:  startOffset,
-		EndOffset:    size,
-		ReachedStart: startOffset == l.firstEventOffset,
-		ReachedEnd:   true,
-	}, nil
-}
-
-func (l *currentEventLog) readNewestSegmentBackward(
-	chunkBytes int64,
-	match func(EventRecord) bool,
-) (EventRecordWindow, error) {
-	if l == nil {
-		return EventRecordWindow{}, fmt.Errorf("current event log is required")
-	}
-	info, err := os.Stat(l.path)
-	if err != nil {
-		return EventRecordWindow{}, fmt.Errorf("stat current event log: %w", err)
-	}
-	return l.readSegmentBackward(l.boundedReadSize(info.Size()), chunkBytes, match)
-}
-
 func (l *currentEventLog) readActiveSegment() (EventRecordWindow, error) {
 	var matchErr error
-	window, err := l.readNewestSegmentBackward(
-		activeTailReverseChunkBytes,
+	window, err := l.windows(activeTailReverseChunkBytes).newest(
 		func(record EventRecord) bool {
 			kind, err := record.Kind()
 			if err != nil {
@@ -434,204 +303,6 @@ func (l *currentEventLog) readActiveSegment() (EventRecordWindow, error) {
 	return window, nil
 }
 
-func (l *currentEventLog) readRecentRecords(
-	maxRecords int,
-	chunkBytes int64,
-) (_ EventRecordWindow, resultErr error) {
-	if l == nil {
-		return EventRecordWindow{}, fmt.Errorf("current event log is required")
-	}
-	info, err := os.Stat(l.path)
-	if err != nil {
-		return EventRecordWindow{}, fmt.Errorf("stat current event log: %w", err)
-	}
-	size := l.boundedReadSize(info.Size())
-	if maxRecords <= 0 || size == l.firstEventOffset {
-		return EventRecordWindow{
-			StartOffset:  l.firstEventOffset,
-			EndOffset:    size,
-			ReachedStart: true,
-			ReachedEnd:   true,
-		}, nil
-	}
-	seen := 0
-	window, err := l.readSegmentBackward(size, chunkBytes, func(EventRecord) bool {
-		seen++
-		return seen == maxRecords
-	})
-	if err != nil {
-		return EventRecordWindow{}, err
-	}
-	if window.ReachedStart || len(window.Records) == 0 {
-		return window, nil
-	}
-
-	fp, err := openRegularSessionFile(l.path, "current event log")
-	if err != nil {
-		return EventRecordWindow{}, fmt.Errorf("open current event log: %w", err)
-	}
-	defer func() {
-		if closeErr := fp.Close(); closeErr != nil {
-			resultErr = errors.Join(resultErr, fmt.Errorf("close current event log read: %w", closeErr))
-		}
-	}()
-	older, err := readCurrentEventRecordBeforeOffset(
-		fp,
-		window.StartOffset,
-		l.firstEventOffset,
-		l.version,
-	)
-	if err != nil {
-		return EventRecordWindow{}, err
-	}
-	if older == nil {
-		return EventRecordWindow{}, fmt.Errorf(
-			"recent current event window at byte %d has no preceding boundary record",
-			window.StartOffset,
-		)
-	}
-	if older.Seq() >= window.Records[0].Seq() {
-		return EventRecordWindow{}, fmt.Errorf(
-			"current event record sequence regressed across byte %d: older=%d newer=%d",
-			window.StartOffset,
-			older.Seq(),
-			window.Records[0].Seq(),
-		)
-	}
-	return window, nil
-}
-
-func (l *currentEventLog) readSegmentBackward(
-	endOffset int64,
-	chunkBytes int64,
-	match func(EventRecord) bool,
-) (_ EventRecordWindow, resultErr error) {
-	if l == nil {
-		return EventRecordWindow{}, fmt.Errorf("current event log is required")
-	}
-	if chunkBytes <= 0 {
-		chunkBytes = activeTailReverseChunkBytes
-	}
-	fp, err := openRegularSessionFile(l.path, "current event log")
-	if err != nil {
-		return EventRecordWindow{}, fmt.Errorf("open current event log: %w", err)
-	}
-	defer func() {
-		if closeErr := fp.Close(); closeErr != nil {
-			resultErr = errors.Join(resultErr, fmt.Errorf("close current event log read: %w", closeErr))
-		}
-	}()
-	info, err := fp.Stat()
-	if err != nil {
-		return EventRecordWindow{}, fmt.Errorf("stat current event log: %w", err)
-	}
-	size := l.boundedReadSize(info.Size())
-	if endOffset > size {
-		endOffset = size
-	}
-	if endOffset < l.firstEventOffset {
-		return EventRecordWindow{}, fmt.Errorf(
-			"current event log cursor %d precedes first event offset %d",
-			endOffset,
-			l.firstEventOffset,
-		)
-	}
-	if endOffset == l.firstEventOffset {
-		return EventRecordWindow{
-			StartOffset:  l.firstEventOffset,
-			EndOffset:    l.firstEventOffset,
-			ReachedStart: true,
-			ReachedEnd:   endOffset == size,
-		}, nil
-	}
-	atEOF := endOffset == size
-	var newerSequence *int64
-	if endOffset < size {
-		newer, _, err := readCurrentEventRecordAtOffset(fp, endOffset, size, chunkBytes, l.version)
-		if err != nil {
-			return EventRecordWindow{}, err
-		}
-		if newer == nil {
-			return EventRecordWindow{}, fmt.Errorf(
-				"current event log cursor %d does not identify a complete newer record",
-				endOffset,
-			)
-		}
-		sequence := newer.Seq()
-		newerSequence = &sequence
-	}
-
-	reversed := make([]currentEventRecordAtOffset, 0)
-	position := endOffset
-	for position > l.firstEventOffset {
-		line, recordOffset, terminated, err := readPreviousCurrentEventLine(
-			fp,
-			position,
-			l.firstEventOffset,
-		)
-		if err != nil {
-			return EventRecordWindow{}, err
-		}
-		trimmed := bytes.TrimSpace(line)
-		if len(trimmed) == 0 {
-			if !terminated && atEOF && position == endOffset {
-				position = recordOffset
-				continue
-			}
-			return EventRecordWindow{}, fmt.Errorf(
-				"current event log contains an empty event line at byte %d",
-				recordOffset,
-			)
-		}
-		record, err := decodeEventRecordForVersion(l.version, trimmed)
-		if err != nil {
-			if !terminated && atEOF && position == endOffset && !json.Valid(trimmed) {
-				position = recordOffset
-				continue
-			}
-			return EventRecordWindow{}, fmt.Errorf(
-				"decode current event record at byte %d: %w",
-				recordOffset,
-				err,
-			)
-		}
-		if newerSequence != nil && record.Seq() >= *newerSequence {
-			return EventRecordWindow{}, fmt.Errorf(
-				"current event record sequence regressed across byte %d: older=%d newer=%d",
-				position,
-				record.Seq(),
-				*newerSequence,
-			)
-		}
-		reversed = append(reversed, currentEventRecordAtOffset{
-			record: record,
-			offset: recordOffset,
-		})
-		sequence := record.Seq()
-		newerSequence = &sequence
-		position = recordOffset
-		if match != nil && match(record) {
-			break
-		}
-	}
-
-	records := make([]EventRecord, len(reversed))
-	for index := range reversed {
-		records[len(reversed)-1-index] = reversed[index].record
-	}
-	startOffset := l.firstEventOffset
-	if len(reversed) > 0 {
-		startOffset = reversed[len(reversed)-1].offset
-	}
-	return EventRecordWindow{
-		Records:      records,
-		StartOffset:  startOffset,
-		EndOffset:    endOffset,
-		ReachedStart: startOffset == l.firstEventOffset,
-		ReachedEnd:   atEOF,
-	}, nil
-}
-
 func (l *currentEventLog) boundedReadSize(actual int64) int64 {
 	if (l.committedBoundary || l.mode == currentEventLogPersistedSnapshot) && l.lastCompleteOffset < actual {
 		return l.lastCompleteOffset
@@ -639,34 +310,31 @@ func (l *currentEventLog) boundedReadSize(actual int64) int64 {
 	return actual
 }
 
-type currentEventRecordAtOffset struct {
-	record EventRecord
-	offset int64
-}
-
 func readCurrentEventRecordAtOffset(
 	fp *os.File,
 	offset int64,
 	size int64,
-	chunkBytes int64,
+	buffer []byte,
 	version int,
 ) (*EventRecord, int64, error) {
 	if offset >= size {
 		return nil, size, nil
 	}
-	line := make([]byte, 0, chunkBytes)
+	var line []byte
 	position := offset
 	for position < size {
-		chunk := chunkBytes
-		if chunk > size-position {
-			chunk = size - position
-		}
-		piece := make([]byte, chunk)
-		if _, err := fp.ReadAt(piece, position); err != nil && !errors.Is(err, io.EOF) {
+		piece := buffer[:min(int64(len(buffer)), size-position)]
+		n, err := fp.ReadAt(piece, position)
+		if err != nil && !errors.Is(err, io.EOF) {
 			return nil, offset, fmt.Errorf("read current event record at byte %d: %w", offset, err)
 		}
+		piece = piece[:n]
 		if newline := bytes.IndexByte(piece, '\n'); newline >= 0 {
-			line = append(line, piece[:newline]...)
+			if line == nil {
+				line = piece[:newline]
+			} else {
+				line = append(line, piece[:newline]...)
+			}
 			record, err := decodeCompleteCurrentEventLine(line, offset, version)
 			if err != nil {
 				return nil, offset, err
@@ -674,7 +342,12 @@ func readCurrentEventRecordAtOffset(
 			return &record, position + int64(newline) + 1, nil
 		}
 		line = append(line, piece...)
-		position += chunk
+		position += int64(n)
+		if errors.Is(err, io.EOF) {
+			// A record without a newline is readable only at the observed
+			// snapshot boundary, not when that boundary disappeared mid-read.
+			return nil, size, nil
+		}
 	}
 	trimmed := bytes.TrimSpace(line)
 	if len(trimmed) == 0 {
@@ -890,10 +563,15 @@ func readPreviousCurrentEventLine(
 	endOffset int64,
 	firstEventOffset int64,
 ) (line []byte, startOffset int64, terminated bool, err error) {
-	startOffset, lineEnd, terminated, err := previousCurrentEventLineRange(
+	return readPreviousCurrentEventLineBuffered(fp, endOffset, firstEventOffset, make([]byte, eventLogScanChunkSize))
+}
+
+func readPreviousCurrentEventLineBuffered(fp io.ReaderAt, endOffset, firstEventOffset int64, buffer []byte) (line []byte, startOffset int64, terminated bool, err error) {
+	startOffset, lineEnd, terminated, err := previousCurrentEventLineRangeBuffered(
 		fp,
 		endOffset,
 		firstEventOffset,
+		buffer,
 	)
 	if err != nil {
 		return nil, 0, false, err

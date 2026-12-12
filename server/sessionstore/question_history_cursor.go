@@ -10,11 +10,16 @@ import (
 )
 
 type QuestionHistoryCursor struct {
-	fp               *os.File
+	fp          *os.File
+	initialSize int64
+	scanner     questionHistoryScanner
+}
+
+type questionHistoryScanner struct {
+	reader           io.ReaderAt
 	version          int
 	firstEventOffset int64
 	position         int64
-	initialSize      int64
 	maxHandoffs      int
 	historyWindows   int
 	historyOmitted   bool
@@ -47,13 +52,16 @@ func OpenQuestionHistoryCursor(
 		return nil, err
 	}
 	return &QuestionHistoryCursor{
-		fp:               fp,
-		version:          header.Version,
-		firstEventOffset: firstEventOffset,
-		position:         info.Size(),
-		initialSize:      info.Size(),
-		maxHandoffs:      maxHandoffs,
-		historyWindows:   1,
+		fp:          fp,
+		initialSize: info.Size(),
+		scanner: questionHistoryScanner{
+			reader:           fp,
+			version:          header.Version,
+			firstEventOffset: firstEventOffset,
+			position:         info.Size(),
+			maxHandoffs:      maxHandoffs,
+			historyWindows:   1,
+		},
 	}, nil
 }
 
@@ -61,7 +69,7 @@ func (c *QuestionHistoryCursor) Version() int {
 	if c == nil {
 		return 0
 	}
-	return c.version
+	return c.scanner.version
 }
 
 func (c *QuestionHistoryCursor) InitialSize() int64 {
@@ -72,7 +80,7 @@ func (c *QuestionHistoryCursor) InitialSize() int64 {
 }
 
 func (c *QuestionHistoryCursor) HistoryOmitted() bool {
-	return c != nil && c.historyOmitted
+	return c != nil && c.scanner.historyOmitted
 }
 
 func (c *QuestionHistoryCursor) Close() error {
@@ -88,6 +96,10 @@ func (c *QuestionHistoryCursor) Next(ctx context.Context) (*EventRecord, error) 
 	if c == nil || c.fp == nil {
 		return nil, errors.New("Question-history cursor is closed")
 	}
+	return c.scanner.next(ctx)
+}
+
+func (c *questionHistoryScanner) next(ctx context.Context) (*EventRecord, error) {
 	if ctx == nil {
 		return nil, errors.New("Question-history context is required")
 	}
@@ -97,7 +109,7 @@ func (c *QuestionHistoryCursor) Next(ctx context.Context) (*EventRecord, error) 
 	if c.done {
 		return nil, nil
 	}
-	reader := questionHistoryContextReaderAt{ctx: ctx, reader: c.fp}
+	reader := questionHistoryContextReaderAt{ctx: ctx, reader: c.reader}
 	for c.position > c.firstEventOffset {
 		if err := ctx.Err(); err != nil {
 			return nil, err

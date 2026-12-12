@@ -17,6 +17,7 @@ type ConnectionResolver struct {
 	root        string
 	manager     *auth.Manager
 	environment func(string) (string, bool)
+	loadGlobal  func(config.LoadOptions) (config.App, error)
 }
 
 type ResolvedConnection struct {
@@ -25,11 +26,11 @@ type ResolvedConnection struct {
 	Auth       llm.DispatchAuthProvider
 }
 
-func NewConnectionResolver(root string, manager *auth.Manager, environment func(string) (string, bool)) *ConnectionResolver {
+func NewConnectionResolver(root string, manager *auth.Manager, environment func(string) (string, bool), loaders config.Loaders) *ConnectionResolver {
 	if environment == nil {
 		environment = os.LookupEnv
 	}
-	return &ConnectionResolver{root: root, manager: manager, environment: environment}
+	return &ConnectionResolver{root: root, manager: manager, environment: environment, loadGlobal: loaders.LoadGlobal}
 }
 
 func (r *ConnectionResolver) ValidatePersistenceRoot(expected string) error {
@@ -64,7 +65,7 @@ func (r *ConnectionResolver) Resolve(settings config.Settings) (ResolvedConnecti
 }
 
 func (r *ConnectionResolver) resolveTarget(raw *string) (ResolvedConnection, config.Settings, error) {
-	app, err := config.LoadGlobal(config.LoadOptions{ConfigRoot: r.root})
+	app, err := r.loadGlobal(config.LoadOptions{ConfigRoot: r.root})
 	if err != nil {
 		return ResolvedConnection{}, config.Settings{}, err
 	}
@@ -125,7 +126,7 @@ type connectionAuth struct {
 func (a connectionAuth) ResolveDispatchAuth(ctx context.Context) (*llm.DispatchAuth, error) {
 	// Definition edits change credential references for future dispatches;
 	// a runtime client retains only the connection identity.
-	app, err := config.LoadGlobal(config.LoadOptions{ConfigRoot: a.owner.root})
+	app, err := a.owner.loadGlobal(config.LoadOptions{ConfigRoot: a.owner.root})
 	if err != nil {
 		return nil, &llm.AuthError{ConnectionID: &a.id, Err: err}
 	}

@@ -152,7 +152,7 @@ func TestLatestCommittedAssistantFinalAnswerReturnsAbsenceWithoutFinal(t *testin
 
 func TestLatestCommittedAssistantFinalAnswerFailsOnMalformedRelevantEvents(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	eventLog := mustMaterializeTestEventLog(t, store)
 	appendFinalAnswerTestRecord(t, eventLog, finalAnswerMessageRecord(t, llm.Message{
 		Role:    llm.RoleAssistant,

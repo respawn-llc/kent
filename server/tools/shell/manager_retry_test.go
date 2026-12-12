@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -97,7 +98,7 @@ func TestRetryTerminalEventsRedeliversOnlyUndeliveredCompletion(t *testing.T) {
 		t.Fatal("timed out waiting for retried terminal delivery")
 	}
 	if initial.Type != retried.Type ||
-		initial.Snapshot.ActivityID != retried.Snapshot.ActivityID ||
+		!reflect.DeepEqual(initial.Snapshot, retried.Snapshot) ||
 		initial.NoticeSuppressed != retried.NoticeSuppressed ||
 		initial.completion == nil ||
 		retried.completion == nil ||

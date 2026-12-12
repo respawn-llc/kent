@@ -12,7 +12,7 @@ import (
 )
 
 func TestCacheWarningStepIdentitySurvivesLiveSnapshotAndReopen(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	var events []Event
 	cfg := Config{
 		Model: "gpt-6-sol", CacheWarningMode: config.CacheWarningModeVerbose,
@@ -59,6 +59,6 @@ func TestCacheWarningStepIdentitySurvivesLiveSnapshotAndReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.OnEvent = nil
-	reopened := mustNewTestEngine(t, mustOpenTestSession(t, store.Dir()), &fakeClient{}, tools.NewRegistry(), cfg)
+	reopened := mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), &fakeClient{}, tools.NewRegistry(), cfg)
 	assertSnapshot(reopened)
 }

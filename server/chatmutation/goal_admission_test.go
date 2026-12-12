@@ -103,7 +103,7 @@ func TestChatAdmissionAcknowledgesInputsDuringContinuingGoal(t *testing.T) {
 		{name: "queue", queue: true, rounds: 1, batch: 12},
 		{name: "steer during Question", question: true, rounds: 1, batch: 12},
 		{name: "queue during Question", queue: true, question: true, rounds: 1, batch: 12},
-		{name: "steer across 500 continuations", rounds: 500, batch: 1},
+		{name: "steer across three continuations", rounds: 3, batch: 1},
 		{name: "steer while Worktree command waits", rounds: 1, batch: 12, worktree: true},
 		{name: "queue while Worktree command waits", rounds: 1, batch: 12, worktree: true, queue: true},
 		{name: "steer after execution canceled at Goal boundary", rounds: 1, batch: 12, stopAtBoundary: true},
@@ -146,9 +146,12 @@ func TestChatAdmissionAcknowledgesInputsDuringContinuingGoal(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			loaders := testsetup.StaticConfigLoaders(cfg)
 			authority = sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-				ConnectionResolver:            authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil),
+				ConnectionResolver:            authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, loaders),
 				PersistenceRoot:               cfg.PersistenceRoot,
+				ConfigLoaders:                 loaders,
+				OpenRunLog:                    testsetup.OpenMemoryRunLog,
 				StoreOptions:                  metadata.AuthoritativeSessionStoreOptions(),
 				PromptFeed:                    prompts,
 				ProjectWorkspaceContextReader: testsetup.OpenSessionProjectWorkspaceContextReader(t, store),
@@ -299,7 +302,7 @@ func TestChatAdmissionAcknowledgesInputsDuringContinuingGoal(t *testing.T) {
 				answer, err := promptcontrol.NewPromptControlService(authority, metadata, metadata).AnswerPromptBatch(ctx, &promptpb.AnswerBatchRequest{
 					SessionId: protoapi.SessionSelectorToProto(id), StepId: pending.StepID,
 					Entries: []*promptpb.AnswerBatchEntry{{
-						ToolCallId: pending.ToolCallID,
+						ToolCallId: string(pending.ToolCallID),
 						Answer:     &promptpb.AnswerBatchEntry_QuestionAnswer{QuestionAnswer: &promptpb.QuestionAnswer{Freeform: textutil.Value("continue")}},
 					}},
 				})

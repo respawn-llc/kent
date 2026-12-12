@@ -53,7 +53,7 @@ export type TranscriptReasoningDisplayGroup = Readonly<{
 /** The host supplies every family, including live-or-committed variants, without a fallback renderer. */
 export type TranscriptRenderSlots<Output> = Readonly<{
   user(item: Extract<TranscriptRenderItem, { kind: "user" }>): Output;
-  assistant(item: Extract<TranscriptRenderItem, { kind: "assistant" }>): Output;
+  assistant(item: Extract<TranscriptRenderItem, { kind: "assistant" }>, enter: boolean): Output;
   tool(item: Extract<TranscriptRenderItem, { kind: "tool" | "tool_call" }>): Output;
   reasoning(group: TranscriptReasoningDisplayGroup): Output;
   notice(

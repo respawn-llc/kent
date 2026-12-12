@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -33,7 +34,7 @@ func TestSetReviewerEnabledConcurrentWithBusyStep(t *testing.T) {
 }
 
 func testSetReviewerEnabledConcurrentWithBusyStep(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	mainClient := &fakeClient{responses: []llm.Response{
 		{
@@ -99,7 +100,7 @@ func TestSetReviewerDisabledConcurrentWithBusyStepSkipsReviewerForCurrentRun(t *
 }
 
 func testSetReviewerDisabledConcurrentWithBusyStepSkipsReviewerForCurrentRun(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	mainClient := &fakeClient{responses: []llm.Response{
 		{
@@ -293,7 +294,7 @@ func TestHostedWebSearchExecutionRejectsHallucinatedSearchQuery(t *testing.T) {
 }
 
 func TestSubmitUserMessageContinuesAfterHostedToolOnlyTurn(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &fakeClient{responses: []llm.Response{
 		{
@@ -369,7 +370,7 @@ func TestSubmitUserMessageContinuesAfterHostedToolOnlyTurn(t *testing.T) {
 
 func TestMixedAcceptedCallsPersistInProviderOutputOrder(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	var startedCallIDs []string
 	localOne := llm.ToolCall{
 		ID:    "local-one",
@@ -394,8 +395,8 @@ func TestMixedAcceptedCallsPersistInProviderOutputOrder(t *testing.T) {
 				OutputItems: []llm.ResponseItem{
 					{
 						Type:   llm.ResponseItemTypeFunctionCall,
-						ID:     textutil.Value(localOne.ID),
-						CallID: textutil.Value(localOne.ID),
+						ID:     (*string)(textutil.Value(localOne.ID)),
+						CallID: (*string)(textutil.Value(localOne.ID)),
 					},
 					{
 						Type: llm.ResponseItemTypeOther,
@@ -404,8 +405,8 @@ func TestMixedAcceptedCallsPersistInProviderOutputOrder(t *testing.T) {
 					},
 					{
 						Type:   llm.ResponseItemTypeFunctionCall,
-						ID:     textutil.Value(localTwo.ID),
-						CallID: textutil.Value(localTwo.ID),
+						ID:     (*string)(textutil.Value(localTwo.ID)),
+						CallID: (*string)(textutil.Value(localTwo.ID)),
 					},
 				},
 				Usage: llm.Usage{WindowTokens: 200000},
@@ -434,7 +435,7 @@ func TestMixedAcceptedCallsPersistInProviderOutputOrder(t *testing.T) {
 			EnabledTools:  []toolspec.ID{toolspec.ToolExecCommand, toolspec.ToolWebSearch},
 			OnEvent: func(event Event) {
 				if event.Kind == EventToolCallStarted && event.ToolCall != nil {
-					startedCallIDs = append(startedCallIDs, event.ToolCall.ID)
+					startedCallIDs = append(startedCallIDs, string(event.ToolCall.ID))
 				}
 			},
 		},
@@ -462,13 +463,13 @@ func TestMixedAcceptedCallsPersistInProviderOutputOrder(t *testing.T) {
 		}
 		if message.Role != llm.RoleAssistant || len(message.ToolCalls) != len(want) {
 			if message.Role == llm.RoleTool && message.ToolCallID != nil {
-				persistedResults = append(persistedResults, *message.ToolCallID)
+				persistedResults = append(persistedResults, string(*message.ToolCallID))
 			}
 			continue
 		}
 		got := make([]string, len(message.ToolCalls))
 		for index, call := range message.ToolCalls {
-			got[index] = call.ID
+			got[index] = string(call.ID)
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("mixed-tool persisted order = %v, want %v", got, want)
@@ -545,7 +546,7 @@ func TestInvalidMixedAcceptedCallPositionsFailBeforeToolEffects(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			probe := &toolExecutionProbe{}
 			client := &fakeClient{
 				caps: openAIFirstPartyNativeWebSearchCaps(),
@@ -556,7 +557,7 @@ func TestInvalidMixedAcceptedCallPositionsFailBeforeToolEffects(t *testing.T) {
 						Phase:   textutil.Value(llm.MessagePhaseCommentary),
 					},
 					ToolCalls: []llm.ToolCall{{
-						ID:    test.localCallID,
+						ID:    runtimeids.ToolCallID(test.localCallID),
 						Name:  string(toolspec.ToolExecCommand),
 						Input: json.RawMessage(`{"cmd":"true"}`),
 					}},
@@ -608,7 +609,7 @@ func TestInvalidMixedAcceptedCallPositionsFailBeforeToolEffects(t *testing.T) {
 
 func TestHostedOnlyAcceptedCallsPersistInOutputOrder(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{
 		caps: openAIFirstPartyNativeWebSearchCaps(),
 		responses: []llm.Response{
@@ -671,11 +672,11 @@ func TestHostedOnlyAcceptedCallsPersistInOutputOrder(t *testing.T) {
 		}
 		if message.Role != llm.RoleAssistant || len(message.ToolCalls) != len(want) {
 			if message.Role == llm.RoleTool && message.ToolCallID != nil {
-				persistedResults = append(persistedResults, *message.ToolCallID)
+				persistedResults = append(persistedResults, string(*message.ToolCallID))
 			}
 			continue
 		}
-		got := []string{message.ToolCalls[0].ID, message.ToolCalls[1].ID}
+		got := []string{string(message.ToolCalls[0].ID), string(message.ToolCalls[1].ID)}
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("hosted-only persisted order = %v, want %v", got, want)
 		}
@@ -687,7 +688,7 @@ func TestHostedOnlyAcceptedCallsPersistInOutputOrder(t *testing.T) {
 	if !reflect.DeepEqual(persistedResults, want) {
 		t.Fatalf("hosted-only result order = %v, want %v", persistedResults, want)
 	}
-	reopened := mustOpenTestSession(t, store.Dir())
+	reopened := mustOpenFileTestSession(t, store.Dir())
 	restored := mustNewTestEngine(
 		t,
 		reopened,
@@ -705,7 +706,7 @@ func TestHostedOnlyAcceptedCallsPersistInOutputOrder(t *testing.T) {
 
 func TestGrokHostedCustomCallAppearsAfterReopenAndReplaysUnchanged(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	raw := json.RawMessage(`{"type":"custom_tool_call","id":"ctc_pdf","call_id":"as_pdf","name":"pdf_browse","input":"{\"document_id\":\"doc\",\"pages\":\"1\"}"}`)
 	client := &fakeClient{
 		caps: llm.ProviderCapabilities{ProviderID: "grok-oauth-api", SupportsResponsesAPI: true},
@@ -718,7 +719,7 @@ func TestGrokHostedCustomCallAppearsAfterReopenAndReplaysUnchanged(t *testing.T)
 	if _, err := engine.SubmitUserMessage(context.Background(), "browse the PDF"); err != nil {
 		t.Fatal(err)
 	}
-	reopened := mustOpenTestSession(t, store.Dir())
+	reopened := mustOpenFileTestSession(t, store.Dir())
 	restored := mustNewTestEngine(t, reopened, &fakeClient{}, newTestToolRegistry(t), Config{Model: "grok-4.7", ThinkingLevel: "high"})
 	if rows := countHydratedToolRows(mustNewestTranscriptFacts(t, restored), "as_pdf"); rows != 1 {
 		t.Fatalf("hosted PDF rows after reopen = %d, want 1", rows)
@@ -748,7 +749,7 @@ func TestGrokHostedCustomCallAppearsAfterReopenAndReplaysUnchanged(t *testing.T)
 }
 
 func TestSubmitUserMessageContinuesAfterInvalidHostedWebSearch(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	var hostedStart *llm.ToolCall
 
 	client := &fakeClient{responses: []llm.Response{
@@ -848,7 +849,7 @@ func TestSubmitUserMessageContinuesAfterInvalidHostedWebSearch(t *testing.T) {
 }
 
 func TestSubmitUserMessageFinalAnswerWithHostedToolCallMaterializesToolBeforeFinal(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &fakeClient{responses: []llm.Response{
 		{
@@ -924,7 +925,7 @@ func TestSubmitUserMessageFinalAnswerWithHostedToolCallMaterializesToolBeforeFin
 }
 
 func TestSubmitUserMessageCommentaryWithoutToolCallsForcesNextLoop(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &fakeClient{responses: []llm.Response{
 		{
@@ -1000,7 +1001,7 @@ func TestSubmitUserMessageCommentaryWithoutToolCallsForcesNextLoop(t *testing.T)
 }
 
 func TestSubmitUserMessageViewImageToolFollowsModelCapabilities(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{{
 		Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("done")},
 		Usage:     llm.Usage{WindowTokens: 200000},
@@ -1029,7 +1030,7 @@ func TestSubmitUserMessageViewImageToolFollowsModelCapabilities(t *testing.T) {
 }
 
 func TestNewRejectsTransientProviderCapabilityFailure(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	capabilityErr := errors.New("transient auth metadata failure")
 	_, err := New(
@@ -1045,7 +1046,7 @@ func TestNewRejectsTransientProviderCapabilityFailure(t *testing.T) {
 }
 
 func TestEnsureLocked_PersistsProviderCapabilityOverrideOverTransportMetadata(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &fakeClient{
 		caps: llm.ProviderCapabilities{
@@ -1102,7 +1103,7 @@ func TestEnsureLocked_PersistsProviderCapabilityOverrideOverTransportMetadata(t 
 }
 
 func TestSubmitUserMessageMissingPhaseDefaultsToCommentaryAndWarns(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &fakeClient{responses: []llm.Response{
 		{
@@ -1186,7 +1187,7 @@ func TestSubmitUserMessageMissingPhaseDefaultsToCommentaryAndWarns(t *testing.T)
 }
 
 func TestSubmitUserMessageMissingPhaseRemainsTerminal(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &fakeClient{responses: []llm.Response{
 		{
@@ -1228,7 +1229,7 @@ func TestSubmitUserMessageMissingPhaseRemainsTerminal(t *testing.T) {
 }
 
 func TestSubmitUserMessageCompatibleResponsesMissingPhaseRemainsTerminal(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{
 		caps: llm.ProviderCapabilities{
 			ProviderID:           "openai-compatible",

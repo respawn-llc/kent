@@ -162,9 +162,6 @@ export function present(
   admitted: readonly CommittedRow[] = [],
 ): Readonly<{ items: readonly TranscriptRenderItem[]; provisional: readonly TranscriptProvisionalItem[] }> {
   const rows = showLive ? mergeRows(residentRows(segments), pool) : residentRows(segments);
-  const priorKeys = new Map(
-    previous.flatMap((item) => ("row" in item ? [[locatorKey(item.row), item.key]] : [])),
-  );
   const liveKeys = new Set(provisional.map((item) => item.key));
   const promotions = new Map<string, string>();
   const committedCorrelations = new Set<string>();
@@ -181,17 +178,32 @@ export function present(
     remaining.flatMap((item) => (item.kind === "tool" ? [[item.key, item.value] as const] : [])),
   );
   const items: TranscriptRenderItem[] = rows
-    .map((row) =>
-      committedItem(
-        row,
-        priorKeys.get(locatorKey(row)) ?? promotions.get(locatorKey(row)),
-        row.ToolCall === null ? null : (activities.get(toolKey(row.ToolCall.ToolCallID)) ?? null),
-      ),
-    )
-    .filter((item) => item.row.Visibility !== "hidden");
+    .filter((row) => row.Visibility !== "hidden")
+    .map(projectCommittedRows(previous, promotions, activities));
   if (showLive) items.push(...remaining.filter((item) => !represented.has(item.key)));
   if (new Set(items.map((item) => item.key)).size !== items.length) {
     throw new ContractError("Transcript rows compete for one live presentation identity.");
   }
   return { items, provisional: remaining };
+}
+
+function projectCommittedRows(
+  previous: readonly TranscriptRenderItem[],
+  promotions: ReadonlyMap<string, string>,
+  activities: ReadonlyMap<string, Extract<TranscriptProvisionalItem, { kind: "tool" }>["value"]>,
+) {
+  const priorItems = new Map(
+    previous.flatMap((item) => ("row" in item ? [[locatorKey(item.row), item] as const] : [])),
+  );
+  return (row: CommittedRow) => {
+    const locator = locatorKey(row);
+    const prior = priorItems.get(locator);
+    const activity =
+      row.ToolCall === null ? null : (activities.get(toolKey(row.ToolCall.ToolCallID)) ?? null);
+    // Keep unchanged history renderable by reference as new work arrives at the tail.
+    if (prior?.row === row && (prior.kind !== "tool_call" || prior.value.Activity === activity)) {
+      return prior;
+    }
+    return committedItem(row, prior?.key ?? promotions.get(locator), activity);
+  };
 }

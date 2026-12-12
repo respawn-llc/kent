@@ -37,7 +37,7 @@ func TestSemanticCloseDoesNotRereportCompletedCellAndLeavesNoEmptySlot(t *testin
 	t.Parallel()
 	engine := mustNewTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		&fakeClient{},
 		tools.NewRegistry(),
 		Config{Model: "gpt-6-sol"},
@@ -123,7 +123,7 @@ func TestSemanticCloseSteeringFailureAbortsResultGroupWithoutPanicking(t *testin
 	t.Parallel()
 	engine := mustNewTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		&fakeClient{},
 		tools.NewRegistry(),
 		Config{Model: "gpt-6-sol"},

@@ -176,7 +176,7 @@ func streamChildFromParent(
 	if err != nil {
 		return nil, 0, err
 	}
-	child.eventLogCreationVersion = eventLogVersionPointer(parentLog.log.version)
+	child.eventLogCreationVersion = eventLogVersionPointer(parentLog.version())
 	keepChild := false
 	defer func() {
 		if !keepChild {
@@ -206,7 +206,7 @@ func streamChildFromParent(
 	if err != nil {
 		return nil, 0, fmt.Errorf("materialize fork child event log: %w", err)
 	}
-	derived, cutOrdinal, err := streamReplay(parentLog, childLog.log.version, childLog.appendReplayRecordsWithEndByteCursor, targetSeq, thinking.PreserveNativeUpdates)
+	derived, cutOrdinal, err := streamReplay(parentLog, childLog.version(), childLog.appendReplayRecordsWithEndByteCursor, targetSeq, thinking.PreserveNativeUpdates)
 	if err != nil {
 		return nil, 0, fmt.Errorf("stream fork replay events: %w", err)
 	}

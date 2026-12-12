@@ -70,7 +70,7 @@ type steeringMessage struct {
 
 type steeringAssistantCommit struct {
 	message           llm.Message
-	executableCallIDs map[string]struct{}
+	executableCallIDs map[runtimeids.ToolCallID]struct{}
 	result            *steeringAssistantCommitResult
 }
 
@@ -148,7 +148,7 @@ type steeringHistoryReplacement struct {
 
 type steeringResultGroupReport struct {
 	collector          *resultGroupCollector
-	callID             string
+	callID             runtimeids.ToolCallID
 	unit               *resultGroupUnit
 	operationalFailure error
 	outcome            **resultGroupReportOutcome
@@ -237,7 +237,7 @@ func steerMessagesWithPersistenceIntent(priority steeringPriority, eventPolicy s
 
 func steerAssistantCommitIntent(
 	msg llm.Message,
-	executableCallIDs map[string]struct{},
+	executableCallIDs map[runtimeids.ToolCallID]struct{},
 	result *steeringAssistantCommitResult,
 ) steeringIntent {
 	return steeringIntent{
@@ -309,7 +309,7 @@ func steerToolCompletionIntent(result tools.Result) steeringIntent {
 
 func steerResultGroupReportIntent(
 	collector *resultGroupCollector,
-	callID string,
+	callID runtimeids.ToolCallID,
 	unit resultGroupUnit,
 	outcome **resultGroupReportOutcome,
 ) steeringIntent {
@@ -1071,12 +1071,15 @@ func (e *Engine) applySteeringItem(provenance steeringProvenance, item steeringI
 			if err != nil {
 				return err
 			}
-			created, err := e.transcriptRuntimeState().RecordLiveToolStart(eventStepID, *evt.ToolCall)
+			change, err := e.transcriptRuntimeState().RecordLiveToolStart(eventStepID, *evt.ToolCall)
 			if err != nil {
 				return err
 			}
-			if !created {
+			if change == liveToolStartUnchanged {
 				return nil
+			}
+			if change == liveToolStartCreated {
+				e.liveRun.recordToolStart(eventStepID)
 			}
 		}
 		return e.emitRaw(evt)

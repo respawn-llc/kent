@@ -39,7 +39,7 @@ import { createTestServices, startupRoutes, TestAppProviders, type TestAppServic
 import type { NativeBridge } from "../native-bridge";
 import { createTestSidebarController } from "../sidebar";
 import { attentionBase, questionAttention } from "./attention";
-export { taskQuestionPage, questionAttention } from "./attention";
+export { taskApprovalPage, taskQuestionPage, questionAttention } from "./attention";
 
 export {
   taskActionFixture,
@@ -183,11 +183,11 @@ export const taskAttentionResponse = create(taskAttention.TaskAttentionListSucce
         value: {
           approvalId: "approval-1",
           approvalSnapshot: {
+            choiceAvailability: taskAttention.ApprovalChoiceAvailability.AVAILABLE,
             sourceNodeDisplayName: "Implement",
             targets: [{ displayName: "Ship" }],
             commentary: "Looks good",
             outputValues: [{ name: "result", value: "ok" }],
-            workflowRevisionSeen: 7n,
           },
         },
       },

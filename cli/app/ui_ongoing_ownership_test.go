@@ -149,6 +149,7 @@ func TestScratchResetWhileDetailActiveDefersRawSurfaceWriteUntilOngoingOwnsTermi
 	if cmd := m.activateSurface(uiSurfaceTranscriptDetail); cmd == nil {
 		t.Fatal("expected detail activation command")
 	}
+	raw.Reset()
 	if cmd := m.handleOngoingResult(ongoing.Result{Action: ongoing.ResultRequestScratchRehydration, Reason: ongoing.RehydrateReasonSequenceGap}); cmd != nil {
 		t.Fatalf("scratch request while detail active returned command, want nil")
 	}

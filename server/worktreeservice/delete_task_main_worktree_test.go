@@ -165,7 +165,7 @@ func newStructuredTaskDeletionEnv(t *testing.T) *serviceTestEnv {
 	sess := createServiceTestSession(t, store, cfg, binding)
 	runtimeRegistry := registry.NewRuntimeRegistry(store)
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		ConnectionResolver:            authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil),
+		ConnectionResolver:            authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, config.Loaders{}),
 		PersistenceRoot:               cfg.PersistenceRoot,
 		ProjectWorkspaceContextReader: store,
 		StoreOptions:                  store.AuthoritativeSessionStoreOptions(),

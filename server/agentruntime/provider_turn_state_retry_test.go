@@ -92,7 +92,7 @@ func TestToolLoopContinuationReplaysProviderTurnState(t *testing.T) {
 	client := llm.NewResponsesClient(transport, nil)
 	engine := mustNewTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		client,
 		newTestToolRegistry(t, tools.HandlerRegistration{
 			ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand},
@@ -141,7 +141,7 @@ func TestNewAgentTurnStartsWithoutProviderTurnState(t *testing.T) {
 	client := llm.NewResponsesClient(transport, nil)
 	engine := mustNewTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		client,
 		newTestToolRegistry(t, tools.HandlerRegistration{
 			ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand},
@@ -188,7 +188,7 @@ func TestSocketKeepsOpeningAccountDespiteLaterCredentialChanges(t *testing.T) {
 	client := llm.NewResponsesClient(transport, nil)
 	engine := mustNewTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		client,
 		newTestToolRegistry(t, tools.HandlerRegistration{
 			ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand},
@@ -238,7 +238,7 @@ func TestUnidentifiedAccountOmitsAndDoesNotAcceptProviderTurnState(t *testing.T)
 	client := llm.NewResponsesClient(transport, nil)
 	engine := mustNewTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		client,
 		newTestToolRegistry(t, tools.HandlerRegistration{
 			ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand},
@@ -290,7 +290,7 @@ func TestConcurrentSessionsKeepProviderTurnStateIsolatedByAccount(t *testing.T) 
 		client := llm.NewResponsesClient(transport, nil)
 		return mustNewTestEngine(
 			t,
-			mustCreateTestSession(t),
+			mustCreateFileTestSession(t),
 			client,
 			newTestToolRegistry(t, tools.HandlerRegistration{
 				ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand},
@@ -332,7 +332,7 @@ func TestConcurrentSessionsKeepProviderTurnStateIsolatedByAccount(t *testing.T) 
 
 func TestReviewerSharesMainAgentTurnProviderTurnState(t *testing.T) {
 	const firstState = "main-turn-state"
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	mainSessionID := store.Meta().SessionID
 	reviewerSession := reviewerSessionID(mainSessionID)
 	var (
@@ -442,7 +442,7 @@ func TestReviewerMismatchedRouteKeepsInvocationStateIsolated(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			mainSessionID := store.Meta().SessionID
 			reviewerSession := reviewerSessionID(mainSessionID)
 			var (
@@ -577,7 +577,7 @@ func TestLocalCompactionKeepsRoutingStateSeparateFromMainTurn(t *testing.T) {
 	mainClient := llm.NewResponsesClient(newProviderTurnStateTransport(t, server, "account-1"), nil)
 	engine := mustNewTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		mainClient,
 		newTestToolRegistry(t),
 		Config{Model: "gpt-6-sol", CompactionMode: "local"},
@@ -671,7 +671,7 @@ func TestRemoteCompactionRetryAndLocalFallbackKeepTurnStateScopes(t *testing.T) 
 	client := llm.NewResponsesClient(newProviderTurnStateTransport(t, server, "account-1"), nil)
 	engine := mustNewTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		client,
 		newTestToolRegistry(t),
 		Config{Model: "gpt-6-sol", CompactionMode: "native"},
@@ -749,7 +749,7 @@ func TestStandaloneCompactionStartsWithoutPriorAgentTurnState(t *testing.T) {
 	client := llm.NewResponsesClient(newProviderTurnStateTransport(t, server, "account-1"), nil)
 	engine := mustNewTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		client,
 		newTestToolRegistry(t),
 		Config{Model: "gpt-6-sol", CompactionMode: "native"},
@@ -783,7 +783,7 @@ func TestInvalidProviderTurnStateDoesNotChangeSuccessfulModelOutcome(t *testing.
 	t.Cleanup(server.Close)
 
 	client := llm.NewResponsesClient(newProviderTurnStateTransport(t, server, "account-1"), nil)
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
 	answer, err := engine.SubmitUserMessage(t.Context(), "complete normally")
 	if err != nil {
 		t.Fatalf("SubmitUserMessage: %v", err)
@@ -833,7 +833,7 @@ func TestGenerateWithRetryIgnoresRejectedHandshakeTurnState(t *testing.T) {
 	}
 	transport := newProviderTurnStateTransport(t, server, "account-1")
 	client := llm.NewResponsesClient(transport, nil)
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
 	_, err = engine.generateWithRetryClient(context.Background(), runtimeTestStepID("provider-turn-state"), newObservedModelClient(client), llm.Request{
 		Model: "gpt-6-sol", SessionID: textutil.Value("session-1"), CodexDispatch: dispatch,
 		ToolChoiceMode: llm.ToolChoiceModeAutomatic, ReasoningEffort: "high",
@@ -868,7 +868,7 @@ func TestGenerationMissingOutputRebuildIgnoresRejectedHandshakeTurnState(t *test
 	t.Cleanup(server.Close)
 	transport := newProviderTurnStateTransport(t, server, "account-1")
 	client := llm.NewResponsesClient(transport, nil)
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
 	seedDanglingToolCall(t, engine, llm.ToolCall{ID: "missing", Name: "exec_command", Input: []byte(`{}`)})
 	err := engine.stepLifecycle.Run(t.Context(), exclusiveStepOptions{ActiveKind: ActiveKindUserTurn}, func(ctx context.Context, stepID string) error {
 		_, err := engine.generateWithMissingToolOutputRepair(ctx, stepID, func() (llm.Request, error) {

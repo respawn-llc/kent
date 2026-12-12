@@ -22,7 +22,7 @@ func TestOptionalNodeLabelsMigrationAllowsEmptyLabels(t *testing.T) {
 	execSeed(t, db, "script node", `INSERT INTO workflow_nodes (id, workflow_id, node_key, kind, display_name, script_path) VALUES ('label-script', ?, 'script', 'script', 'Script', 'scripts/run.sh')`, workflowTestID(t, "1"))
 	execSeed(t, db, "task", workflowSeedTaskSQL, "label-task", "link-1", 1, "Task", 1000, 1000)
 	insertTaskCurrentNode(t, db, "label-task", "node-agent", nil)
-	insertTaskPendingApproval(t, db, "label-approval", "label-task", "node-agent", nil, 1000)
+	execSeed(t, db, "pending approval", `INSERT INTO task_pending_approvals (id, source_task_id, source_node_id, workflow_version, transition_snapshot_json, materialized_values_json, created_at_unix_ms) VALUES ('label-approval', 'label-task', ?, 1, '{}', '{}', 1000)`, workflowGraphSeedID(t, db, "node-agent"))
 	execSeed(t, db, "transition snapshot", `UPDATE task_pending_approvals SET transition_snapshot_json = json_object('id', ?, 'source_node_id', ?) WHERE id = 'label-approval'`, workflowGraphSeedID(t, db, "group-done"), workflowGraphSeedID(t, db, "node-agent"))
 	execSeed(t, db, "pending branch", `INSERT INTO task_pending_approval_branches (approval_id, transition_branch_key, target_snapshot_json, effective_edge_configuration_json, context_source_resolution_json) VALUES ('label-approval', 'branch', json_object('node_id', ?, 'prior_values', json('{"transition_parameters":{}}')), json_object('id', ?, 'transition_group_id', ?, 'target_node_id', ?), '{}')`, workflowGraphSeedID(t, db, "node-done"), workflowGraphSeedID(t, db, "edge-done-1"), workflowGraphSeedID(t, db, "group-done"), workflowGraphSeedID(t, db, "node-done"))
 
@@ -34,7 +34,7 @@ func TestOptionalNodeLabelsMigrationAllowsEmptyLabels(t *testing.T) {
 		`SELECT * FROM workflow_edges ORDER BY id`,
 		`SELECT * FROM workflows ORDER BY id`,
 		`SELECT * FROM project_workflow_links ORDER BY id`,
-		`SELECT * FROM tasks ORDER BY id`,
+		taskMigrationFactsQuery,
 		`SELECT * FROM task_current_nodes ORDER BY task_id, node_id`,
 		`SELECT * FROM task_pending_approvals ORDER BY id`,
 		`SELECT * FROM task_pending_approval_branches ORDER BY approval_id, transition_branch_key`,
@@ -83,6 +83,15 @@ func TestOptionalNodeLabelsMigrationAllowsEmptyLabels(t *testing.T) {
 		assertSQLiteConstraint(t, db, sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY, `INSERT INTO workflow_nodes (id, workflow_id, node_key, kind, display_name) VALUES ('missing-workflow', x'550e8400e29b41d4a716446655440009', 'missing', 'agent', '')`)
 	})
 }
+
+// Compare the facts present before these migrations, not columns added by later migrations.
+const taskMigrationFactsQuery = `SELECT
+id, project_workflow_link_id, workflow_revision_seen, task_seq, short_id,
+title, body, source_url, source_workspace_id, managed_worktree_id,
+execution_target_mode, execution_target_requested_ref, execution_target_resolved_ref,
+execution_target_commit_oid, execution_target_provenance,
+created_at_unix_ms, updated_at_unix_ms, metadata_json, pending_initial_managed_branch_name
+FROM tasks ORDER BY id`
 
 func optionalNodeLabelMigrationRows(t *testing.T, db *sql.DB, query string) [][]any {
 	t.Helper()

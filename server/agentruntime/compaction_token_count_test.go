@@ -11,7 +11,7 @@ import (
 
 func TestCompletedResponseContextMeasurementAnchorsAcceptedOutput(t *testing.T) {
 	for _, count := range []int{0, 100} {
-		engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, newTestToolRegistry(t), Config{
+		engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, newTestToolRegistry(t), Config{
 			Model: "grok-4.7", ContextWindowTokens: 2_000,
 		})
 		requestItems := llm.ItemsFromMessages([]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("request")}})
@@ -44,7 +44,7 @@ func TestCompletedResponseContextMeasurementAnchorsAcceptedOutput(t *testing.T) 
 		if got := engine.ContextUsage().UsedTokens; got != want {
 			t.Fatalf("grown context = %d, want %d without repeating accepted output", got, want)
 		}
-		reopened := mustNewTestEngine(t, mustOpenTestSession(t, engine.store.Dir()), &fakeClient{}, newTestToolRegistry(t), Config{
+		reopened := mustNewTestEngine(t, mustOpenFileTestSession(t, engine.store.Dir()), &fakeClient{}, newTestToolRegistry(t), Config{
 			Model: "grok-4.7", ContextWindowTokens: 2_000,
 		})
 		if got := reopened.ContextUsage().UsedTokens; got != want {

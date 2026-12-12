@@ -3,6 +3,8 @@ package runtimeview
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
@@ -11,6 +13,9 @@ import (
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/tools"
+	"core/shared/authmodel"
+	"core/shared/config"
+	"core/shared/llmerrors"
 	"core/shared/protoapi"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
@@ -25,7 +30,107 @@ import (
 
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
+
+func TestTranscriptFinishProjectsNamedDispatchMissingCredentials(t *testing.T) {
+	connection := config.ConnectionID("nightly-dev")
+	event := runtime.Event{
+		Kind:   runtime.EventRunStateChanged,
+		StepID: proto.String(uuid.NewString()),
+		RunState: &runtime.RunState{
+			Lifecycle:  runtime.RunLifecycle{Phase: runtime.RunLifecycleFinished},
+			ActiveKind: runtime.ActiveKindUserTurn,
+			Status:     runtime.RunStatusFailed,
+			Failure:    &llmerrors.AuthError{ConnectionID: &connection, Err: fmt.Errorf("private dispatch detail: %w", auth.ErrAuthNotConfigured)},
+		},
+	}
+	events, err := TranscriptMessagesFromRuntimeEventChecked(event, nil)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("finish projection = %v, %v", events, err)
+	}
+	want := &transcriptpb.StepFailure{Reason: &transcriptpb.StepFailure_SignIn{
+		SignIn: &transcriptpb.StepSignIn{ConnectionId: proto.String(string(connection))},
+	}}
+	if !proto.Equal(events[0].GetStepState().GetFailure(), want) {
+		t.Fatalf("named dispatch auth failure = %v", events[0].GetStepState().GetFailure())
+	}
+	event.RunState.Failure = &llmerrors.AuthError{Err: auth.ErrAuthNotConfigured}
+	events, err = TranscriptMessagesFromRuntimeEventChecked(event, nil)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("unnamed finish projection = %v, %v", events, err)
+	}
+	if events[0].GetStepState().GetFailure().GetSignIn() == nil {
+		t.Fatalf("unnamed dispatch auth failure = %v", events[0].GetStepState().GetFailure())
+	}
+	event.RunState.Failure = auth.ErrAuthNotConfigured
+	events, err = TranscriptMessagesFromRuntimeEventChecked(event, nil)
+	if err != nil || len(events) != 1 || events[0].GetStepState().GetFailure().GetSignIn() == nil {
+		t.Fatalf("bare missing credentials = %v, %v", events, err)
+	}
+	event.RunState.Failure = &llmerrors.ProviderAPIError{
+		Code: llmerrors.UnifiedErrorCodeProtocolVersion, Message: "private provider payload",
+	}
+	events, err = TranscriptMessagesFromRuntimeEventChecked(event, nil)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("provider version finish = %v, %v", events, err)
+	}
+	want = &transcriptpb.StepFailure{Reason: &transcriptpb.StepFailure_UpdateKent{UpdateKent: &emptypb.Empty{}}}
+	if !proto.Equal(events[0].GetStepState().GetFailure(), want) {
+		t.Fatalf("provider version finish exported more than update guidance: %v", events[0])
+	}
+	for _, causes := range [][]error{nil, {&llmerrors.ProviderAPIError{Code: llmerrors.UnifiedErrorCodeAuthentication}}} {
+		event.RunState.Failure = &llmerrors.ConnectionsUnavailableError{
+			Members: []llmerrors.UnavailableConnection{{ID: connection}},
+			Causes:  causes,
+		}
+		events, err = TranscriptMessagesFromRuntimeEventChecked(event, nil)
+		if err != nil || len(events) != 1 {
+			t.Fatalf("aggregate finish = %v, %v", events, err)
+		}
+		failure := events[0].GetStepState().GetFailure()
+		if failure.GetConnectionsUnavailable() == nil || protoapi.Validate(failure) != nil {
+			t.Fatalf("expected only the validated aggregate reason, got %v", failure)
+		}
+	}
+}
+
+func TestTranscriptAgentTurnClassificationIsFinishOnly(t *testing.T) {
+	for _, tc := range []struct {
+		phase  runtime.RunLifecyclePhase
+		status runtime.RunStatus
+		finish bool
+	}{
+		{runtime.RunLifecycleRunning, runtime.RunStatusRunning, false},
+		{runtime.RunLifecycleFinished, runtime.RunStatusCompleted, true},
+	} {
+		events, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+			Kind:   runtime.EventRunStateChanged,
+			StepID: proto.String(uuid.NewString()),
+			RunState: &runtime.RunState{
+				Lifecycle:  runtime.RunLifecycle{Phase: tc.phase},
+				ActiveKind: runtime.ActiveKindUserTurn,
+				Status:     tc.status,
+			},
+		}, nil)
+		if err != nil || len(events) != 1 {
+			t.Fatalf("%s projection = %v, %v", tc.phase, events, err)
+		}
+		state := events[0].GetStepState()
+		if state.GetIsAgentTurnFinish() != tc.finish {
+			t.Fatalf("%s projected Turn finish = %t, want %t", tc.phase, state.GetIsAgentTurnFinish(), tc.finish)
+		}
+		if err := protoapi.Validate(state); err != nil {
+			t.Fatal(err)
+		}
+		if !tc.finish {
+			state.IsAgentTurnFinish = true
+			if err := protoapi.Validate(state); err == nil {
+				t.Fatal("started event accepted a Turn finish")
+			}
+		}
+	}
+}
 
 func assertTranscriptRoundTrip(t *testing.T, message *transcriptpb.Message) {
 	t.Helper()
@@ -45,6 +150,62 @@ func assertTranscriptRoundTrip(t *testing.T, message *transcriptpb.Message) {
 	}
 	if !proto.Equal(message, decoded) {
 		t.Fatalf("transcript binary round trip differs: got %v want %v", decoded, message)
+	}
+}
+
+func TestSavedWebSearchFamilyProjectionPreservesResultFacts(t *testing.T) {
+	meta := &transcript.ToolCallMeta{
+		ToolName: string(toolspec.ToolWebSearch), Presentation: transcript.ToolPresentationDefault,
+		RenderBehavior: transcript.ToolCallRenderBehaviorDefault, Command: "saved query",
+		CompactText: "saved compact query", OutputTruncated: true,
+	}
+	saved := *meta
+	starts, err := transcriptToolStartsFromRuntime([]runtime.TranscriptLiveToolStart{{
+		StepID: "22222222-2222-4222-8222-222222222222", ToolCallID: "saved-search",
+		ToolName: meta.ToolName, Presentation: meta,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(starts) != 1 || starts[0].Presentation.Presentation != transcriptpb.ToolPresentationKind_TOOL_PRESENTATION_KIND_WEB_SEARCH {
+		t.Fatalf("projected Web Search start = %v", starts)
+	}
+	locator := transcript.CommittedRowLocator{EventSequence: 17, RowOrdinal: 1}
+	detail := &transcript.WebSearchDetail{
+		Action: transcript.WebSearchSearch{Queries: []string{"first query", "second query"}},
+		Results: []transcript.WebSearchResult{{
+			Title: textutil.Value("saved title"), Destination: textutil.Value("https://example.com"),
+		}},
+		Sources: []string{"https://example.com"},
+	}
+	fact := runtime.TranscriptCommittedRowFact{
+		Kind: runtime.TranscriptCommittedRowFactTool, Locator: locator,
+		Visibility: transcript.EntryVisibilityOngoingCollapsed, Integrity: transcript.RowIntegrityValid,
+		Tool: &runtime.TranscriptToolRowFact{
+			ToolCallID: "saved-search", ToolName: meta.ToolName, Presentation: meta,
+			WebSearch: detail, IsError: false,
+		},
+	}
+	row, err := transcriptRowFromFact(fact, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapted := protoapi.ToolPresentationFromProto(meta.ToolName, row.GetTool().Presentation)
+	if adapted.Presentation != transcript.ToolPresentationWebSearch {
+		t.Fatalf("saved search family = %q", adapted.Presentation)
+	}
+	expectedDetail, err := webSearchDetailToProto(detail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !proto.Equal(row.GetTool().WebSearch, expectedDetail) ||
+		row.Locator.EventSequence != locator.EventSequence || int64(row.Locator.RowOrdinal) != locator.RowOrdinal ||
+		row.GetTool().GetToolCallId() != string(fact.Tool.ToolCallID) {
+		t.Fatalf("saved search result facts changed: %v", row)
+	}
+	adapted.Presentation = saved.Presentation
+	if !reflect.DeepEqual(*adapted, saved) || !reflect.DeepEqual(*meta, saved) {
+		t.Fatalf("reprojection changed saved metadata: source=%+v adapted=%+v", meta, adapted)
 	}
 }
 
@@ -359,7 +520,6 @@ func TestTranscriptHydrationProjectsRuntimeOwnedFacts(t *testing.T) {
 		ActiveCompaction: &runtime.TranscriptCompactionState{StepID: transcriptProjectionStepID, Mode: "auto", Count: 3},
 		ContextUsage:     &runtime.ContextUsage{UsedTokens: 123, WindowTokens: 4000, CacheHitPercent: 25, HasCacheHitPercentage: true},
 		Goal:             &session.GoalState{ID: "goal-1", Objective: "ship", Status: session.GoalStatusActive, CreatedAt: goalTime, UpdatedAt: goalTime},
-		GoalSuspended:    true,
 	}, nil)
 
 	if hydration.ActiveThinkingStatus == nil || hydration.ActiveThinkingStatus.Text != "Planning" ||
@@ -374,7 +534,7 @@ func TestTranscriptHydrationProjectsRuntimeOwnedFacts(t *testing.T) {
 	}
 	if hydration.ContextUsage == nil || hydration.ContextUsage.CacheHitPercent == nil ||
 		*hydration.ContextUsage.CacheHitPercent != 25 || hydration.GoalStatus == nil ||
-		hydration.GoalStatus.Goal == nil || !hydration.GoalStatus.Suspended {
+		hydration.GoalStatus.Goal == nil {
 		t.Fatalf("usage/goal = usage %+v goal %+v", hydration.ContextUsage, hydration.GoalStatus)
 	}
 }
@@ -931,7 +1091,7 @@ func TestUnknownToolExecutionProjectsFinalizedFailedInput(t *testing.T) {
 			scriptedllm.ToolBatch("", call),
 			{
 				ExpectedToolResults: []scriptedllm.ExpectedToolResult{{
-					CallID: call.ID,
+					CallID: string(call.ID),
 					Name:   call.Name,
 				}},
 				Response: scriptedllm.FinalAnswer("done").Response,

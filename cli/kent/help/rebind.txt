@@ -1,5 +1,5 @@
 Usage of kent rebind:
-  kent rebind [--project <project-id>] <session-id> <new-path>
+  kent rebind [--project <project>] <session-id> <new-path>
 
 Retarget a session to an existing workspace path.
 
@@ -9,7 +9,7 @@ source project. If the path is attached to multiple projects but not the source
 project, Kent prints complete commands for selecting each candidate project or
 attaching the path to the source project.
 
---project selects the project explicitly. Kent attaches an unbound target
+--project selects the Project by key or full UUID. Kent attaches an unbound target
 workspace automatically.
 
 For a live session, Kent acknowledges the scheduled move immediately and applies
@@ -23,4 +23,4 @@ move. Workflow-owned sessions cannot move across projects.
 
 Examples:
   kent rebind <session-id> ../moved-workspace
-  kent rebind --project <project-id> <session-id> ../other-project
+  kent rebind --project APP <session-id> ../other-project

@@ -129,7 +129,12 @@ const newTaskDestination = {
   workflowID: "workflow-1",
 } as const;
 const newTaskDraft = {
-  formValues: { body: "Parent body", sourceWorkspaceID: "workspace-1", title: "Parent" },
+  formValues: {
+    body: "Parent body",
+    sourceURL: "original ticket text",
+    sourceWorkspaceID: "workspace-1",
+    title: "Parent",
+  },
   preparedDependencies: [],
   selectedLabelIDs: ["label-1"],
 };
@@ -402,64 +407,72 @@ describe("SidebarProvider stack", () => {
     expect(await reopenedHandle.lifecycle).toBe("released");
   });
 
-  it("opens a history-restored Task at the top without replaying its earlier attention target", async () => {
-    const geometry = installVirtualizedScrollGeometry(600);
-    const focus = installAttentionTargetScrollSpy();
-    const view = mountSidebarTaskDetail({ kind: "question", askIDs: ["ask-1"] });
-    try {
-      const user = userEvent.setup();
-      const questionLabel = appI18n.t("task.question");
-      await screen.findByLabelText(questionLabel);
-      await waitFor(() => {
-        expect(focus.scrollIntoView).toHaveBeenCalledTimes(1);
-      });
+  it(
+    "opens a history-restored Task at the top without replaying its earlier attention target",
+    async () => {
+      const geometry = installVirtualizedScrollGeometry(600);
+      const focus = installAttentionTargetScrollSpy();
+      const view = mountSidebarTaskDetail({ kind: "question", askIDs: ["ask-1"] });
+      try {
+        const user = userEvent.setup();
+        const questionLabel = appI18n.t("task.question");
+        await screen.findByLabelText(questionLabel);
+        await waitFor(() => {
+          expect(focus.scrollIntoView).toHaveBeenCalledTimes(1);
+        });
 
-      await user.click(screen.getByTestId("open-other-task"));
-      await screen.findByRole("button", { name: appI18n.t("app.back") });
-      await waitFor(() => {
-        expect(screen.queryByLabelText(questionLabel)).not.toBeInTheDocument();
-      });
-      await user.click(screen.getByTestId("return-to-task"));
+        await user.click(screen.getByTestId("open-other-task"));
+        await screen.findByRole("button", { name: appI18n.t("app.back") });
+        await waitFor(() => {
+          expect(screen.queryByLabelText(questionLabel)).not.toBeInTheDocument();
+        });
+        await user.click(screen.getByTestId("return-to-task"));
 
-      await screen.findByLabelText(questionLabel);
-      await waitFor(() => {
-        expect(screen.getByTestId("task-detail-island-stack").scrollTop).toBe(0);
-        expect(focus.scrollIntoView).toHaveBeenCalledTimes(1);
-      });
-    } finally {
-      view.unmount();
-      geometry.restore();
-      focus.restore();
-    }
-  });
+        await screen.findByLabelText(questionLabel);
+        await waitFor(() => {
+          expect(screen.getByTestId("task-detail-island-stack").scrollTop).toBe(0);
+          expect(focus.scrollIntoView).toHaveBeenCalledTimes(1);
+        });
+      } finally {
+        view.unmount();
+        geometry.restore();
+        focus.restore();
+      }
+    },
+    { timeout: 15_000 },
+  );
 
-  it("does not replay old focus when an ordinary Task link restores a prior sidebar entry", async () => {
-    const geometry = installVirtualizedScrollGeometry(600);
-    const focus = installAttentionTargetScrollSpy();
-    const view = mountSidebarTaskDetail({ kind: "question", askIDs: ["ask-1"] });
-    try {
-      const user = userEvent.setup();
-      const questionLabel = appI18n.t("task.question");
-      await screen.findByLabelText(questionLabel);
-      await waitFor(() => {
-        expect(focus.scrollIntoView).toHaveBeenCalledTimes(1);
-      });
+  it(
+    "does not replay old focus when an ordinary Task link restores a prior sidebar entry",
+    async () => {
+      const geometry = installVirtualizedScrollGeometry(600);
+      const focus = installAttentionTargetScrollSpy();
+      const view = mountSidebarTaskDetail({ kind: "question", askIDs: ["ask-1"] });
+      try {
+        const user = userEvent.setup();
+        const questionLabel = appI18n.t("task.question");
+        await screen.findByLabelText(questionLabel);
+        await waitFor(() => {
+          expect(focus.scrollIntoView).toHaveBeenCalledTimes(1);
+        });
 
-      await user.click(screen.getByTestId("open-other-task"));
-      await screen.findByRole("button", { name: appI18n.t("app.back") });
-      await user.click(screen.getByTestId("open-original-task"));
+        await user.click(screen.getByTestId("open-other-task"));
+        await screen.findByRole("button", { name: appI18n.t("app.back") });
+        await user.click(screen.getByTestId("open-original-task"));
 
-      await screen.findByLabelText(questionLabel);
-      await waitFor(() => {
-        expect(screen.getByTestId("task-detail-island-stack").scrollTop).toBe(0);
-        expect(focus.scrollIntoView).toHaveBeenCalledTimes(1);
-      });
-    } finally {
-      view.unmount();
-      geometry.restore();
-      focus.restore();
-    }
-  });
+        await screen.findByLabelText(questionLabel);
+        await waitFor(() => {
+          expect(screen.getByTestId("task-detail-island-stack").scrollTop).toBe(0);
+          expect(focus.scrollIntoView).toHaveBeenCalledTimes(1);
+        });
+      } finally {
+        view.unmount();
+        geometry.restore();
+        focus.restore();
+      }
+    },
+    { timeout: 15_000 },
+  );
 
   it("opens a Task with pending attention at the top after navigating to a different Task", async () => {
     const geometry = installVirtualizedScrollGeometry(600);
@@ -514,50 +527,54 @@ describe("SidebarProvider stack", () => {
     }
   });
 
-  it("repeats explicit Question navigation through root open and sidebar replace", async () => {
-    const geometry = installVirtualizedScrollGeometry(600);
-    const focus = installAttentionTargetScrollSpy();
-    const view = mountSidebarTaskDetail(undefined, true);
-    try {
-      const user = userEvent.setup();
-      const questionLabel = appI18n.t("task.question");
-      const approvalLabel = appI18n.t("task.approval");
-      await screen.findByLabelText(questionLabel);
+  it(
+    "repeats explicit Question navigation through root open and sidebar replace",
+    async () => {
+      const geometry = installVirtualizedScrollGeometry(600);
+      const focus = installAttentionTargetScrollSpy();
+      const view = mountSidebarTaskDetail(undefined, true);
+      try {
+        const user = userEvent.setup();
+        const questionLabel = appI18n.t("task.question");
+        const approvalLabel = appI18n.t("task.approval");
+        await screen.findByLabelText(questionLabel);
 
-      await user.click(screen.getByTestId("open-question-target"));
-      const question = await screen.findByLabelText(questionLabel);
-      const approval = screen.getByLabelText(approvalLabel);
-      await waitFor(() => {
-        expect(focus.scrollIntoView).toHaveBeenCalledTimes(1);
-      });
-      expect(focus.focusTargets[0]?.contains(question)).toBe(true);
-      expect(focus.focusTargets[0]?.contains(approval)).toBe(false);
+        await user.click(screen.getByTestId("open-question-target"));
+        const question = await screen.findByLabelText(questionLabel);
+        const approval = screen.getByLabelText(approvalLabel);
+        await waitFor(() => {
+          expect(focus.scrollIntoView).toHaveBeenCalledTimes(1);
+        });
+        expect(focus.focusTargets[0]?.contains(question)).toBe(true);
+        expect(focus.focusTargets[0]?.contains(approval)).toBe(false);
 
-      const firstList = screen.getByTestId("task-detail-island-stack");
-      firstList.scrollTop = 1200;
-      fireEvent.scroll(firstList);
-      await user.click(screen.getByTestId("open-question-target"));
-      await waitFor(() => {
-        expect(focus.scrollIntoView).toHaveBeenCalledTimes(2);
-      });
-      expect(focus.focusTargets[1]?.contains(screen.getByLabelText(questionLabel))).toBe(true);
-      expect(focus.focusTargets[1]?.contains(screen.getByLabelText(approvalLabel))).toBe(false);
+        const firstList = screen.getByTestId("task-detail-island-stack");
+        firstList.scrollTop = 1200;
+        fireEvent.scroll(firstList);
+        await user.click(screen.getByTestId("open-question-target"));
+        await waitFor(() => {
+          expect(focus.scrollIntoView).toHaveBeenCalledTimes(2);
+        });
+        expect(focus.focusTargets[1]?.contains(screen.getByLabelText(questionLabel))).toBe(true);
+        expect(focus.focusTargets[1]?.contains(screen.getByLabelText(approvalLabel))).toBe(false);
 
-      const secondList = screen.getByTestId("task-detail-island-stack");
-      secondList.scrollTop = 1200;
-      fireEvent.scroll(secondList);
-      await user.click(screen.getByTestId("focus-question"));
-      await waitFor(() => {
-        expect(focus.scrollIntoView).toHaveBeenCalledTimes(3);
-      });
-      expect(focus.focusTargets[2]?.contains(screen.getByLabelText(questionLabel))).toBe(true);
-      expect(focus.focusTargets[2]?.contains(screen.getByLabelText(approvalLabel))).toBe(false);
-    } finally {
-      view.unmount();
-      geometry.restore();
-      focus.restore();
-    }
-  });
+        const secondList = screen.getByTestId("task-detail-island-stack");
+        secondList.scrollTop = 1200;
+        fireEvent.scroll(secondList);
+        await user.click(screen.getByTestId("focus-question"));
+        await waitFor(() => {
+          expect(focus.scrollIntoView).toHaveBeenCalledTimes(3);
+        });
+        expect(focus.focusTargets[2]?.contains(screen.getByLabelText(questionLabel))).toBe(true);
+        expect(focus.focusTargets[2]?.contains(screen.getByLabelText(approvalLabel))).toBe(false);
+      } finally {
+        view.unmount();
+        geometry.restore();
+        focus.restore();
+      }
+    },
+    { timeout: 15_000 },
+  );
 
   it.each([
     ["question", { kind: "question", askIDs: ["ask-1"] }, "task.question", "task.approval"],

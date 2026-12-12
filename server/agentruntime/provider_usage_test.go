@@ -19,7 +19,7 @@ func TestProviderUsageObservationsSurviveSessionReopen(t *testing.T) {
 	t.Parallel()
 	for _, withPromptCache := range []bool{true, false} {
 		t.Run(fmt.Sprintf("prompt-cache=%t", withPromptCache), func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			client := &fakeClient{responses: []llm.Response{
 				providerUsageTestResponse(2),
 				providerUsageTestResponse(5),

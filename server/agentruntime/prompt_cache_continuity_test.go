@@ -79,7 +79,7 @@ func TestHeadlessToInteractiveReopenPreservesPromptCachePrefix(t *testing.T) {
 		prompts.HeadlessModeExitPrompt = prevExitPrompt
 	}()
 
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	registry := newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}})
 	headlessResponse := finalOutputItemResponse("headless-ok")
 	headlessResponse.Usage.CachedInputTokens = textutil.Value(4096)
@@ -97,7 +97,7 @@ func TestHeadlessToInteractiveReopenPreservesPromptCachePrefix(t *testing.T) {
 	if err := headlessEngine.Close(); err != nil {
 		t.Fatalf("close headless engine: %v", err)
 	}
-	reopenedStore := mustOpenTestSession(t, store.Dir())
+	reopenedStore := mustOpenFileTestSession(t, store.Dir())
 	interactiveResponse := finalOutputItemResponse("interactive-ok")
 	interactiveResponse.Usage.CachedInputTokens = textutil.Value(4096)
 	interactiveClient := &fakeClient{responses: []llm.Response{interactiveResponse}}
@@ -131,7 +131,7 @@ func TestSkillsPolicyChangesOnlyAtMainContextReconstruction(t *testing.T) {
 	t.Setenv("HOME", home)
 	writeTestFile(t, filepath.Join(workspace, brand.ConfigDirName, "skills", "cache-skill", "SKILL.md"), skillFixtureMarkdown("cache-skill", "cache skill"))
 
-	store := mustCreateNamedTestSessionAt(t, persistence, "ws", workspace)
+	store := mustCreateNamedFileTestSessionAt(t, persistence, "ws", workspace)
 	caps := llm.ProviderCapabilities{
 		ProviderID:               "openai",
 		SupportsResponsesAPI:     true,
@@ -162,7 +162,7 @@ func TestSkillsPolicyChangesOnlyAtMainContextReconstruction(t *testing.T) {
 		t.Fatalf("close enabled engine: %v", err)
 	}
 
-	reopenedStore := mustOpenTestSession(t, store.Dir())
+	reopenedStore := mustOpenFileTestSession(t, store.Dir())
 	disabledPolicy := brand.ResolveSkillPolicy(brand.Settings{SkillToggles: map[string]bool{"cache-skill": false}})
 	disabledClient := &fakeCompactionClient{
 		caps:      caps,
@@ -233,7 +233,7 @@ func TestLiveReloadedSkillsPolicyAppliesOnlyAtCompaction(t *testing.T) {
 	writeTestFile(t, filepath.Join(workspace, brand.ConfigDirName, "skills", "allowed", "SKILL.md"), skillFixtureMarkdown("allowed", "allowed skill"))
 	writeTestFile(t, filepath.Join(workspace, brand.ConfigDirName, "skills", "blocked", "SKILL.md"), skillFixtureMarkdown("blocked", "blocked skill"))
 
-	store := mustCreateNamedTestSessionAt(t, persistence, "ws", workspace)
+	store := mustCreateNamedFileTestSessionAt(t, persistence, "ws", workspace)
 	reloader := &mutablePromptFacingSnapshotReloader{settings: brand.Settings{}}
 	client := &fakeCompactionClient{
 		responses: []llm.Response{finalOutputItemResponse("enabled response")},
@@ -296,7 +296,7 @@ func TestLiveReloadedSkillsPolicyAppliesOnlyAtCompaction(t *testing.T) {
 
 func TestBuildRequest_ReopenPreservesShellStringToolOutputPayload(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{
 		{
 			Assistant: llm.Message{Role: llm.RoleAssistant, Phase: textutil.Value(llm.MessagePhaseCommentary), ToolCalls: []llm.ToolCall{
@@ -322,7 +322,7 @@ func TestBuildRequest_ReopenPreservesShellStringToolOutputPayload(t *testing.T) 
 	if err := engine.Close(); err != nil {
 		t.Fatalf("close engine: %v", err)
 	}
-	reopenedStore := mustOpenTestSession(t, store.Dir())
+	reopenedStore := mustOpenFileTestSession(t, store.Dir())
 	reopened := mustNewTestEngine(t, reopenedStore, client, registry, Config{
 		EnabledTools:  []toolspec.ID{toolspec.ToolExecCommand},
 		ToolPreambles: false,
@@ -391,7 +391,7 @@ func newPromptCacheContinuityFixture(t *testing.T) *promptCacheContinuityFixture
 	writeTestFile(t, filepath.Join(home, brand.ConfigDirName, "skills", "global-cache-skill", "SKILL.md"), skillFixtureMarkdown("global-cache-skill", "Global prompt-cache continuity skill."))
 	writeTestFile(t, filepath.Join(workspaceRoot, brand.ConfigDirName, "skills", "workspace-cache-skill", "SKILL.md"), skillFixtureMarkdown("workspace-cache-skill", "Workspace prompt-cache continuity skill."))
 
-	store := mustCreateNamedTestSessionAt(t, persistenceRoot, "ws", workspaceRoot)
+	store := mustCreateNamedFileTestSessionAt(t, persistenceRoot, "ws", workspaceRoot)
 	clientCaps := llm.ProviderCapabilities{
 		ProviderID:                    "openai",
 		SupportsResponsesAPI:          true,
@@ -431,7 +431,7 @@ func (f *promptCacheContinuityFixture) reopen(t *testing.T) (*Engine, *session.S
 	if err := f.engine.Close(); err != nil {
 		t.Fatalf("close original engine: %v", err)
 	}
-	reopenedStore := mustOpenTestSession(t, f.store.Dir())
+	reopenedStore := mustOpenFileTestSession(t, f.store.Dir())
 	reopened := mustNewTestEngine(t, reopenedStore, f.client, f.registry, f.cfg)
 	return reopened, reopenedStore
 }
@@ -747,9 +747,9 @@ func seq21To28ShapeRequest(t testing.TB, thirdCallInput json.RawMessage) llm.Req
 				},
 				ReasoningItems: []llm.ReasoningItem{{ID: "rs-seq21", EncryptedContent: "encrypted-seq21"}},
 			},
-			{Role: llm.RoleTool, ToolCallID: textutil.Value("call-lines"), Name: textutil.Value(string(toolspec.ToolExecCommand)), Content: textutil.Value(`"42 docs/dev/specs/README.md"`)},
-			{Role: llm.RoleTool, ToolCallID: textutil.Value("call-search"), Name: textutil.Value(string(toolspec.ToolExecCommand)), Content: textutil.Value(`"docs/dev/specs/README.md:1:# Product Specs"`)},
-			{Role: llm.RoleTool, ToolCallID: textutil.Value("call-status"), Name: textutil.Value(string(toolspec.ToolExecCommand)), Content: textutil.Value(`"M\tdocs/dev/specs/README.md"`)},
+			{Role: llm.RoleTool, ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call-lines")), Name: textutil.Value(string(toolspec.ToolExecCommand)), Content: textutil.Value(`"42 docs/dev/specs/README.md"`)},
+			{Role: llm.RoleTool, ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call-search")), Name: textutil.Value(string(toolspec.ToolExecCommand)), Content: textutil.Value(`"docs/dev/specs/README.md:1:# Product Specs"`)},
+			{Role: llm.RoleTool, ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call-status")), Name: textutil.Value(string(toolspec.ToolExecCommand)), Content: textutil.Value(`"M\tdocs/dev/specs/README.md"`)},
 		}),
 		Tools: []llm.Tool{{Name: string(toolspec.ToolExecCommand), Description: "execute command", Schema: mustTestFunctionSchema(t)}}, ReasoningEffort: "high",
 	}

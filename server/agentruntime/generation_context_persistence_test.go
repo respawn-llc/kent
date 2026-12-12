@@ -12,7 +12,7 @@ import (
 
 func TestCompactionPreparationPersistsOutputOnlyOnce(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	var events []Event
 	engine := mustNewTestEngine(t, store, &fakeCompactionClient{
 		compactionResponses: []llm.CompactionResponse{remoteCompactionReplacement(1000, 100, 200000)},
@@ -90,7 +90,7 @@ func TestCompactionPreparationPersistsOutputOnlyOnce(t *testing.T) {
 	if err := engine.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reopened := mustNewTestEngine(t, mustOpenTestSession(t, store.Dir()), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+	reopened := mustNewTestEngine(t, mustOpenFileTestSession(t, store.Dir()), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	restored := buildActiveTurnRequestForTest(t, reopened, nil, true)
 	assertCompactionRequestItemsEqual(t, request.Items, restored.Items)
 	if got := userFact(reopened); !reflect.DeepEqual(got, accepted) {

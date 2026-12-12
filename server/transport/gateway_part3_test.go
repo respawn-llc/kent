@@ -6,8 +6,10 @@ import (
 	"core/internal/testharness/testsetup"
 	serverbootstrap "core/server/bootstrap"
 	"core/server/core"
+	"core/server/metadata"
 	"core/server/sessionstore"
 	shelltool "core/server/tools/shell"
+	"core/server/worktreeservice"
 	remoteclient "core/shared/client"
 	"core/shared/config"
 	"core/shared/protoapi"
@@ -40,7 +42,6 @@ import (
 
 func TestGatewaySessionAttachEstablishesProjectForUnboundServer(t *testing.T) {
 	appCore, server := newUnboundGatewayTestServer(t)
-	testsetup.InitializeGitRepository(t, appCore.Config().WorkspaceRoot)
 	binding, err := appCore.MetadataStore().RegisterWorkspaceBinding(
 		context.Background(),
 		appCore.Config().WorkspaceRoot,
@@ -109,7 +110,7 @@ func newGatewayTestServerWithAuth(t *testing.T, ready bool) (*core.Core, *httpte
 
 func newUnboundGatewayTestServer(t *testing.T) (*core.Core, *httptest.Server) {
 	t.Helper()
-	appCore, _ := newGatewayTestCore(t, false, true)
+	appCore, _ := newGatewayTestCoreWithStore(t, false, true, testsetup.OpenMemoryRecordStore, true, false)
 	if appCore.ProjectID() != "" {
 		t.Fatalf("unbound core project id = %q, want empty", appCore.ProjectID())
 	}
@@ -117,6 +118,16 @@ func newUnboundGatewayTestServer(t *testing.T) (*core.Core, *httptest.Server) {
 }
 
 func newGatewayTestCore(t *testing.T, bindWorkspace bool, ready bool) (*core.Core, *shelltool.Manager) {
+	t.Helper()
+	return newGatewayTestCoreWithStore(t, bindWorkspace, ready, testsetup.OpenMemoryRecordStore, false, false)
+}
+
+func newFileGatewayTestCore(t *testing.T, bindWorkspace bool, ready bool) (*core.Core, *shelltool.Manager) {
+	t.Helper()
+	return newGatewayTestCoreWithStore(t, bindWorkspace, ready, testsetup.OpenStore, false, true)
+}
+
+func newGatewayTestCoreWithStore(t *testing.T, bindWorkspace bool, ready bool, open func(testing.TB, string) *metadata.Store, emulateGit, fileSettings bool) (*core.Core, *shelltool.Manager) {
 	t.Helper()
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -126,13 +137,18 @@ func newGatewayTestCore(t *testing.T, bindWorkspace bool, ready bool) (*core.Cor
 	if err != nil {
 		t.Fatalf("ResolveConfig: %v", err)
 	}
-	metadataStore := testsetup.OpenStore(t, resolved.Config.PersistenceRoot)
+	metadataStore := open(t, resolved.Config.PersistenceRoot)
+	var gitInspector *worktree.GitInspector
+	if emulateGit {
+		git := testsetup.NewGitEmulator()
+		git.RegisterRepository(t, workspace)
+		gitInspector = worktree.NewGitInspector(git)
+	}
 	if bindWorkspace {
 		if _, err := metadataStore.RegisterWorkspaceBinding(t.Context(), workspace); err != nil {
 			t.Fatalf("RegisterWorkspaceBinding: %v", err)
 		}
 	}
-	authSupport := newGatewayTestAuthSupport(t, resolved.Config.PersistenceRoot, ready)
 	resolved.Config.Settings = testsetup.ProviderSettings(resolved.Config.Settings)
 	if !ready {
 		id, err := resolved.Config.Settings.Connection.ConcreteID()
@@ -143,7 +159,14 @@ func newGatewayTestCore(t *testing.T, bindWorkspace bool, ready bool) (*core.Cor
 			Protocol: config.ConnectionChatGPT,
 		}
 	}
-	resolved.Config.Settings = testsetup.WriteProviderSettings(t, resolved.Config.PersistenceRoot, resolved.Config.Settings)
+	var loaders config.Loaders
+	if fileSettings {
+		resolved.Config.Settings = testsetup.WriteProviderSettings(t, resolved.Config.PersistenceRoot, resolved.Config.Settings)
+	} else {
+		resolved.Config = testsetup.ProgrammaticConfigAt(resolved.Config.PersistenceRoot, workspace, resolved.Config.Settings, testsetup.OmitReviewerContextWindow)
+		loaders = testsetup.StaticConfigLoaders(resolved.Config)
+	}
+	authSupport := newGatewayTestAuthSupport(t, resolved.Config.PersistenceRoot, ready, loaders)
 	background, err := serverbootstrap.BuildShellManager(resolved.Config)
 	if err != nil {
 		t.Fatalf("BuildShellManager: %v", err)
@@ -151,6 +174,9 @@ func newGatewayTestCore(t *testing.T, bindWorkspace bool, ready bool) (*core.Cor
 	t.Cleanup(func() { _ = background.Close() })
 	appCore, err := core.NewWithContextOptions(t.Context(), resolved.Config, authSupport, background, core.Options{
 		MetadataStore: metadataStore,
+		GitInspector:  gitInspector,
+		OpenRunLog:    testsetup.OpenMemoryRunLog,
+		ConfigLoaders: loaders,
 	})
 	if err != nil {
 		t.Fatalf("core.New: %v", err)

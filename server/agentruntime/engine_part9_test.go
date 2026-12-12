@@ -16,7 +16,7 @@ import (
 )
 
 func TestMultiRowCompactionEmitsPerRowCommittedCounts(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	var (
 		mu     sync.Mutex
 		events []Event
@@ -58,7 +58,7 @@ func TestMultiRowCompactionEmitsPerRowCommittedCounts(t *testing.T) {
 }
 
 func TestCustomToolResultPersistsAsCustomToolCallOutput(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	patchInput := "*** Begin Patch\n*** Add File: a.txt\n+hi\n*** End Patch\n"
 	client := &fakeClient{responses: []llm.Response{
@@ -128,7 +128,7 @@ func TestRequestToolsExposePatchAsCustomToolOnlyForFirstPartyResponsesProvider(t
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			client := &fakeClient{caps: tt.caps}
 			eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolPatch, Handler: fakeTool{name: toolspec.ToolPatch}}), Config{Model: "gpt-6-sol", EnabledTools: []toolspec.ID{toolspec.ToolPatch}})
 			if _, err := eng.ensureLocked(); err != nil {
@@ -160,7 +160,7 @@ func TestGrokPatchRequestUsesFunctionToolWithLockedOpenAIContract(t *testing.T) 
 		config.ConnectionGrokCLIProxy,
 	} {
 		t.Run(string(protocol), func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			if err := store.MarkModelDispatchLocked(session.LockedContract{
 				Model:        "grok-4.7",
 				EnabledTools: []string{string(toolspec.ToolPatch)},
@@ -207,7 +207,7 @@ func TestGrokPatchRequestUsesFunctionToolWithLockedOpenAIContract(t *testing.T) 
 }
 
 func TestRequestToolsUseActiveProviderCapsForCustomPatchTool(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	if err := store.MarkModelDispatchLocked(session.LockedContract{
 		Model:        "gpt-6-sol",
 		EnabledTools: []string{string(toolspec.ToolPatch)},
@@ -243,7 +243,7 @@ func TestRequestToolsUseActiveProviderCapsForCustomPatchTool(t *testing.T) {
 }
 
 func TestFailedCustomToolResultPersistsAsCustomToolCallOutput(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &fakeClient{responses: []llm.Response{
 		{
@@ -287,7 +287,7 @@ func TestFailedCustomToolResultPersistsAsCustomToolCallOutput(t *testing.T) {
 }
 
 func TestRestoreMessagesPreservesRecoveredMultiToolProviderOrder(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	call1 := llm.ToolCall{ID: "call-1", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"command":"pwd"}`)}
 	call2 := llm.ToolCall{ID: "call-2", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"command":"ls"}`)}
 	if _, _, err := appendTestEvent(t, store, "step", llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call1, call2}}); err != nil {
@@ -304,16 +304,16 @@ func TestRestoreMessagesPreservesRecoveredMultiToolProviderOrder(t *testing.T) {
 	if len(items) != 4 {
 		t.Fatalf("expected 4 restored items, got %d (%+v)", len(items), items)
 	}
-	if items[0].Type != llm.ResponseItemTypeFunctionCall || items[0].CallID == nil || *items[0].CallID != call1.ID {
+	if items[0].Type != llm.ResponseItemTypeFunctionCall || items[0].CallID == nil || *items[0].CallID != string(call1.ID) {
 		t.Fatalf("unexpected restored item[0]: %+v", items[0])
 	}
-	if items[1].Type != llm.ResponseItemTypeFunctionCall || items[1].CallID == nil || *items[1].CallID != call2.ID {
+	if items[1].Type != llm.ResponseItemTypeFunctionCall || items[1].CallID == nil || *items[1].CallID != string(call2.ID) {
 		t.Fatalf("unexpected restored item[1]: %+v", items[1])
 	}
-	if items[2].Type != llm.ResponseItemTypeFunctionCallOutput || items[2].CallID == nil || *items[2].CallID != call1.ID {
+	if items[2].Type != llm.ResponseItemTypeFunctionCallOutput || items[2].CallID == nil || *items[2].CallID != string(call1.ID) {
 		t.Fatalf("unexpected restored item[2]: %+v", items[2])
 	}
-	if items[3].Type != llm.ResponseItemTypeFunctionCallOutput || items[3].CallID == nil || *items[3].CallID != call2.ID {
+	if items[3].Type != llm.ResponseItemTypeFunctionCallOutput || items[3].CallID == nil || *items[3].CallID != string(call2.ID) {
 		t.Fatalf("unexpected restored item[3]: %+v", items[3])
 	}
 }
@@ -323,7 +323,7 @@ func TestStreamingRetryResetsAttemptDeltas(t *testing.T) {
 }
 
 func testStreamingRetryResetsAttemptDeltas(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &fakeStreamClient{}
 
@@ -399,7 +399,7 @@ func (fakeNonRetriableStreamClient) Generate(_ context.Context, _ llm.Request, c
 }
 
 func TestStreamingNonRetriableErrorResetsAttemptDeltas(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	var (
 		mu     sync.Mutex
@@ -463,7 +463,7 @@ func TestStreamingNonRetriableErrorResetsAttemptDeltas(t *testing.T) {
 }
 
 func TestStreamingEmitsReasoningSummaryDeltaEvents(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	var (
 		mu     sync.Mutex
@@ -505,7 +505,7 @@ func TestStreamingEmitsReasoningSummaryDeltaEvents(t *testing.T) {
 }
 
 func TestStreamingIgnoresAsyncLateDeltasAfterGenerateReturns(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	var (
 		mu     sync.Mutex
@@ -568,7 +568,7 @@ func (c gatedLateDeltaClient) Generate(_ context.Context, _ llm.Request, callbac
 }
 
 func TestStreamingBlankFinalClearsLiveAssistantDelta(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	var (
 		mu     sync.Mutex
@@ -627,7 +627,7 @@ func TestStreamingBlankFinalClearsLiveAssistantDelta(t *testing.T) {
 }
 
 func TestAuthErrorsAreNotRetried(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &authFailClient{}
 	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{
@@ -644,7 +644,7 @@ func TestAuthErrorsAreNotRetried(t *testing.T) {
 }
 
 func TestNonRetriableStatusCodesAreNotRetried(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &statusFailClient{}
 	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{
 		Model: "gpt-6-sol",
@@ -669,7 +669,7 @@ func TestNonRetriableStatusCodesAreNotRetried(t *testing.T) {
 }
 
 func TestProviderContractErrorsAreNotRetried(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &providerContractFailClient{}
 	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Model: "gpt-6-sol"})

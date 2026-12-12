@@ -26,7 +26,7 @@ import (
 
 func TestAutoCompactionRemoteReplacesHistoryAndCarriesCompactionItem(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &fakeCompactionClient{
 		responses: []llm.Response{
@@ -102,7 +102,7 @@ func TestAutoCompactionRemoteReplacesHistoryAndCarriesCompactionItem(t *testing.
 
 func TestCompactionDispatchPreparationEmbedsBaseMetaAndPreservedUserMessageAtomically(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	globalConfigDir := t.TempDir()
 	client := &fakeCompactionClient{compactionResponses: []llm.CompactionResponse{{
 		OutputItems: []llm.ResponseItem{llm.ResponseItem{
@@ -224,7 +224,7 @@ func TestCompactionDispatchPreparationEmbedsBaseMetaAndPreservedUserMessageAtomi
 		t.Fatalf("replacement payload order must be stable meta, environment, then carryover: %+v", replacementItems)
 	}
 
-	reopenedStore := mustOpenTestSession(t, store.Dir())
+	reopenedStore := mustOpenFileTestSession(t, store.Dir())
 	reopened := mustNewTestEngine(t, reopenedStore, &fakeClient{}, tools.NewRegistry(), Config{
 		Model:                  "gpt-6-sol",
 		GlobalConfigDir:        globalConfigDir,
@@ -253,7 +253,7 @@ func TestCompactionDispatchPreparationEmbedsBaseMetaAndPreservedUserMessageAtomi
 
 func TestCompactionDispatchCapturesShellsStartedAndFinishedDuringIdleInterval(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	globalConfigDir := t.TempDir()
 	agentsPath := filepath.Join(globalConfigDir, agentsFileName)
 	writeTestFile(t, agentsPath, t.Name()+"/before-compaction")
@@ -480,7 +480,7 @@ func TestCompactionDispatchCapturesShellsStartedAndFinishedDuringIdleInterval(t 
 
 func TestCompactionReplacementOmitsRunningShellReminderWhenNoOwnedShellsRemain(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	manager, err := shelltool.NewManager(t.TempDir(), shelltool.WithMinimumExecToBgTime(time.Millisecond))
 	if err != nil {
 		t.Fatalf("new shell manager: %v", err)
@@ -561,7 +561,7 @@ func TestCompactionReplacementOmitsRunningShellReminderWhenNoOwnedShellsRemain(t
 
 func TestCompactionRunningShellReminderNormalizesAndLimitsCommandPreview(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	manager, err := shelltool.NewManager(t.TempDir(), shelltool.WithMinimumExecToBgTime(time.Millisecond))
 	if err != nil {
 		t.Fatalf("new shell manager: %v", err)
@@ -674,7 +674,7 @@ type committedCompactionFixture struct {
 
 func newCommittedCompactionFixture(t *testing.T, observer session.PersistenceObserver) *committedCompactionFixture {
 	t.Helper()
-	store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(observer))
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(observer))
 	if err := store.MarkModelDispatchLocked(session.LockedContract{
 		Model:             "gpt-6-sol",
 		SystemPrompt:      "stale system prompt",
@@ -760,7 +760,7 @@ func workflowModeMessagesFromItems(items []llm.ResponseItem) []llm.Message {
 
 func TestAutoCompactionRetries400ByCollapsingShellOutput(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 
 	client := &fakeCompactionClient{
 		responses: []llm.Response{

@@ -12,7 +12,7 @@ import (
 
 func TestRunLoggerWritesStepsFile(t *testing.T) {
 	dir := t.TempDir()
-	logger, err := NewRunLogger(dir, nil)
+	logger, err := NewRunLogger(dir, nil, nil)
 	if err != nil {
 		t.Fatalf("NewRunLogger: %v", err)
 	}
@@ -31,7 +31,7 @@ func TestRunLoggerWritesStepsFile(t *testing.T) {
 
 func TestRunLoggerNoopsWhenSessionDirDoesNotExist(t *testing.T) {
 	missingDir := filepath.Join(t.TempDir(), "missing-session")
-	logger, err := NewRunLogger(missingDir, nil)
+	logger, err := NewRunLogger(missingDir, nil, nil)
 	if err != nil {
 		t.Fatalf("NewRunLogger: %v", err)
 	}
@@ -54,7 +54,7 @@ func TestRunLoggerReportsWriteFailureOnce(t *testing.T) {
 	}
 	var diagnostics []string
 	logger := &RunLogger{
-		fp: fp,
+		writer: fp,
 		onDiagnostic: func(message string) {
 			diagnostics = append(diagnostics, message)
 		},

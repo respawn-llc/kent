@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.Kent.Starting" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/kent_launcher_background</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/kent_launcher_mark</item>
+        <item name="postSplashScreenTheme">@android:style/Theme.DeviceDefault.NoActionBar</item>
+    </style>
+</resources>

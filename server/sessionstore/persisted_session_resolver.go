@@ -3,7 +3,6 @@ package session
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 
 	"core/shared/config"
@@ -12,7 +11,7 @@ import (
 
 // PersistedSessionRecord is the authoritative persisted session lookup result.
 // On success, SessionDir must be a non-empty absolute normalized path to the
-// scoped session directory. Meta should be nil only when metadata truly does
+// session artifact directory. Meta should be nil only when metadata truly does
 // not exist for an otherwise valid record.
 type PersistedSessionRecord struct {
 	SessionDir   string
@@ -43,21 +42,6 @@ func ResolvePersistedSessionRecord(ctx context.Context, resolver PersistedSessio
 	}
 	if err := validatePersistedSessionRecord(id, record); err != nil {
 		return PersistedSessionRecord{}, err
-	}
-	return record, nil
-}
-
-func ResolveScopedPersistedSessionRecord(ctx context.Context, resolver PersistedSessionResolver, containerDir string, sessionID string) (PersistedSessionRecord, error) {
-	record, err := ResolvePersistedSessionRecord(ctx, resolver, sessionID)
-	if err != nil {
-		return PersistedSessionRecord{}, err
-	}
-	expectedDir, err := ResolveScopedSessionDir(containerDir, sessionID)
-	if err != nil {
-		return PersistedSessionRecord{}, err
-	}
-	if err := validatePersistedSessionDir(expectedDir, record.SessionDir); err != nil {
-		return PersistedSessionRecord{}, fmt.Errorf("session %q is outside workspace container: %w", strings.TrimSpace(sessionID), ErrOutsideWorkspaceContainer)
 	}
 	return record, nil
 }

@@ -87,6 +87,28 @@ describe("Markdown adapters", () => {
     });
   });
 
+  it.each(["`", "~"])("does not flash a partial %s closing fence as code", async (marker) => {
+    const fence = marker.repeat(3);
+    const code = "const value = 1;";
+    const source = `${fence}text\n${code}\n`;
+    const view = render(<StreamingMarkdown value={`${source}${marker}`} />);
+    await waitFor(() => {
+      expect(codeText(view).map((text) => text.trimEnd())).toEqual([code]);
+    });
+    view.rerender(<StreamingMarkdown value={`${source}${marker.repeat(2)} continues`} />);
+    await waitFor(() => {
+      expect(codeText(view).map((text) => text.trimEnd())).toEqual([`${code}${marker.repeat(2)} continues`]);
+    });
+    view.rerender(<StreamingMarkdown value={`${source}${marker}\n${fence}`} />);
+    await waitFor(() => {
+      expect(codeText(view).map((text) => text.trimEnd())).toEqual([`${code}${marker}`]);
+    });
+    view.rerender(<StaticMarkdown value={`${source}${marker}`} />);
+    await waitFor(() => {
+      expect(codeText(view).map((text) => text.trimEnd())).toEqual([`${code}${marker}`]);
+    });
+  });
+
   it("sanitizes HTML and blocks hostile links", async () => {
     render(
       <TestAppProviders services={createTestServices([])}>
@@ -106,13 +128,22 @@ describe("Markdown adapters", () => {
   });
 
   it.each([
-    [StaticMarkdown, "/Users/nek/My Project/源.ts"],
-    [StreamingMarkdown, "/Users/nek/My%20Project/%E6%BA%90.ts"],
-    [StaticMarkdown, "file:///Users/nek/My%20Project/%E6%BA%90.ts"],
-    [StreamingMarkdown, "file:///Users/nek/My%20Project/%E6%BA%90.ts"],
+    [StaticMarkdown, "/Users/nek/My Project/源.ts", { path: "/Users/nek/My Project/源.ts" }],
+    [StreamingMarkdown, "/Users/nek/My%20Project/%E6%BA%90.ts", { path: "/Users/nek/My Project/源.ts" }],
+    [
+      StaticMarkdown,
+      "file:///Users/nek/My%20Project/%E6%BA%90.ts",
+      { fileUrl: "file:///Users/nek/My%20Project/%E6%BA%90.ts" },
+    ],
+    [
+      StreamingMarkdown,
+      "file:///Users/nek/My%20Project/%E6%BA%90.ts",
+      { fileUrl: "file:///Users/nek/My%20Project/%E6%BA%90.ts" },
+    ],
+    [StaticMarkdown, "file:///C:/work/a%2520%23.txt", { fileUrl: "file:///C:/work/a%2520%23.txt" }],
   ] as const)(
     "opens absolute Markdown file links in the OS-default application",
-    async (Markdown, destination) => {
+    async (Markdown, destination, target) => {
       const user = userEvent.setup();
       const services = fileLinkServices();
       const open = vi.spyOn(services.nativeBridge.files, "openDefault").mockResolvedValue();
@@ -125,7 +156,7 @@ describe("Markdown adapters", () => {
 
       await user.click(await screen.findByRole("link"));
 
-      expect(open).toHaveBeenCalledWith({ path: "/Users/nek/My Project/源.ts" });
+      expect(open).toHaveBeenCalledWith(target);
       expect(external).not.toHaveBeenCalled();
     },
   );
@@ -143,7 +174,7 @@ describe("Markdown adapters", () => {
     await user.pointer({ keys: "[MouseMiddle]", target: screen.getByRole("link") });
 
     expect(open).toHaveBeenCalledTimes(1);
-    expect(open).toHaveBeenCalledWith({ path: "/Users/nek/source.ts" });
+    expect(open).toHaveBeenCalledWith({ fileUrl: "file:///Users/nek/source.ts" });
   });
 
   it.each([StaticMarkdown, StreamingMarkdown])(
@@ -203,7 +234,7 @@ describe("Markdown adapters", () => {
     await user.click(await screen.findByRole("link"));
 
     expect(open).toHaveBeenCalledTimes(1);
-    expect(open).toHaveBeenCalledWith({ path: "/Users/nek/source.ts" });
+    expect(open).toHaveBeenCalledWith({ fileUrl: "file:///Users/nek/source.ts" });
   });
 
   it("reports a failed local file opening through a visible notification", async () => {

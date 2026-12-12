@@ -84,7 +84,7 @@ func TestSubagentCatalogPreservesEquivalentCallableRoles(t *testing.T) {
 		},
 	}
 	builder := newMetaContextBuilder("/tmp/work", "gpt-6-sol", "medium", config.SkillPolicy{}, time.Unix(0, 0)).
-		withSubagents(testsetup.ProgrammaticConfig(t, settings), []toolspec.ID{toolspec.ToolExecCommand})
+		withSubagents(testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow), []toolspec.ID{toolspec.ToolExecCommand})
 	roles, err := builder.renderableSubagentRoles(config.SubagentInvocationContextOrdinary)
 	if err != nil {
 		t.Fatal(err)
@@ -123,7 +123,7 @@ func TestSubagentsMetaMessageUsesFallbackAndRequiresCallerShell(t *testing.T) {
 		},
 	}
 	withShell := newMetaContextBuilder("/tmp/work", "gpt-6-sol", "medium", config.SkillPolicy{}, time.Unix(0, 0)).
-		withSubagents(testsetup.ProgrammaticConfig(t, settings), []toolspec.ID{toolspec.ToolExecCommand})
+		withSubagents(testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow), []toolspec.ID{toolspec.ToolExecCommand})
 	result, err := withShell.Build(metaContextBuildOptions{
 		IncludeSubagents:          true,
 		SubagentInvocationContext: config.SubagentInvocationContextOrdinary,
@@ -136,7 +136,7 @@ func TestSubagentsMetaMessageUsesFallbackAndRequiresCallerShell(t *testing.T) {
 	}
 
 	withoutShell := newMetaContextBuilder("/tmp/work", "gpt-6-sol", "medium", config.SkillPolicy{}, time.Unix(0, 0)).
-		withSubagents(testsetup.ProgrammaticConfig(t, settings), []toolspec.ID{toolspec.ToolPatch})
+		withSubagents(testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow), []toolspec.ID{toolspec.ToolPatch})
 	result, err = withoutShell.Build(metaContextBuildOptions{
 		IncludeSubagents:          true,
 		SubagentInvocationContext: config.SubagentInvocationContextOrdinary,
@@ -171,7 +171,7 @@ func TestSubagentsMetaMessageCurrentNonCallableRoleDoesNotDisableOtherRoles(t *t
 		},
 	}
 	builder := newMetaContextBuilder("/tmp/work", "gpt-6-sol", "medium", config.SkillPolicy{}, time.Unix(0, 0)).
-		withSubagents(testsetup.ProgrammaticConfig(t, settings), []toolspec.ID{toolspec.ToolExecCommand})
+		withSubagents(testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow), []toolspec.ID{toolspec.ToolExecCommand})
 	result, err := builder.Build(metaContextBuildOptions{
 		IncludeSubagents:          true,
 		SubagentInvocationContext: config.SubagentInvocationContextOrdinary,
@@ -235,7 +235,7 @@ func TestSubagentCatalogAppliesInvocationContextPolicy(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			builder := newMetaContextBuilder("/tmp/work", "gpt-6-astra", "medium", config.SkillPolicy{}, time.Unix(0, 0)).
-				withSubagents(testsetup.ProgrammaticConfig(t, tt.settings), []toolspec.ID{toolspec.ToolExecCommand})
+				withSubagents(testsetup.ProgrammaticConfig(t, tt.settings, testsetup.OmitReviewerContextWindow), []toolspec.ID{toolspec.ToolExecCommand})
 			result, err := builder.Build(metaContextBuildOptions{
 				IncludeSubagents:          true,
 				SubagentInvocationContext: tt.context,
@@ -294,12 +294,12 @@ func TestSubagentCatalogUsesSamePolicyOnBaseInjectionAndCompaction(t *testing.T)
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			cfg := Config{
 				Model:           "gpt-6-astra",
 				ThinkingLevel:   "medium",
 				EnabledTools:    []toolspec.ID{toolspec.ToolExecCommand},
-				SubagentCatalog: testsetup.ProgrammaticConfig(t, tt.settings),
+				SubagentCatalog: testsetup.ProgrammaticConfig(t, tt.settings, testsetup.OmitReviewerContextWindow),
 			}
 			eng := mustNewExecTestEngine(t, store, &fakeClient{}, cfg)
 			if tt.workflow {
@@ -357,7 +357,7 @@ func TestSubagentCatalogRemainsVisibleAcrossDepthPreservingSessionPathsAndLimits
 				Model:           "gpt-6-astra",
 				ThinkingLevel:   "medium",
 				EnabledTools:    []toolspec.ID{toolspec.ToolExecCommand},
-				SubagentCatalog: testsetup.ProgrammaticConfig(t, settings),
+				SubagentCatalog: testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow),
 			})
 			if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
 				return eng.steerBaseMetaContextIfNeeded(stepID)
@@ -381,7 +381,7 @@ func TestSubagentCatalogRemainsVisibleAcrossDepthPreservingSessionPathsAndLimits
 
 func TestSubagentCatalogIgnoresPersistedCallerTargetPolicyInBaseAndCompaction(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	current := "current"
 	if err := store.SetContinuationContext(session.ContinuationContext{AgentRole: &current}); err != nil {
 		t.Fatalf("SetContinuationContext: %v", err)
@@ -407,7 +407,7 @@ func TestSubagentCatalogIgnoresPersistedCallerTargetPolicyInBaseAndCompaction(t 
 	eng := mustNewExecTestEngine(t, store, &fakeClient{}, Config{
 		Model:           "gpt-6-astra",
 		EnabledTools:    []toolspec.ID{toolspec.ToolExecCommand},
-		SubagentCatalog: testsetup.ProgrammaticConfig(t, settings),
+		SubagentCatalog: testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow),
 	})
 	if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
 		return eng.steerBaseMetaContextIfNeeded(stepID)
@@ -430,7 +430,7 @@ func TestSubagentCatalogIgnoresPersistedCallerTargetPolicyInBaseAndCompaction(t 
 func runtimeCatalogStoreForPath(t *testing.T, path string) *session.Store {
 	t.Helper()
 	root := t.TempDir()
-	parentAgent := mustCreateTestSessionAt(t, root)
+	parentAgent := mustCreateFileTestSessionAt(t, root)
 	source := mustCreateCatalogDerivedStore(t, root, parentAgent, session.SessionCreationSourceParentAgent)
 
 	switch path {
@@ -454,7 +454,7 @@ func runtimeCatalogStoreForPath(t *testing.T, path string) *session.Store {
 		}
 		return cloned
 	case "resumed":
-		return mustOpenTestSession(t, source.Dir())
+		return mustOpenFileTestSession(t, source.Dir())
 	default:
 		t.Fatalf("unknown catalog path %q", path)
 		return nil
@@ -490,7 +490,7 @@ func mustCreateCatalogDerivedStore(
 func TestCompactionReinjectsSubagentsMetaContext(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	workspace := t.TempDir()
-	store := mustCreateNamedTestSession(t, "ws", workspace)
+	store := mustCreateNamedFileTestSession(t, "ws", workspace)
 	settings := config.Settings{
 		Model:         "gpt-6-sol",
 		ThinkingLevel: "medium",
@@ -509,7 +509,7 @@ func TestCompactionReinjectsSubagentsMetaContext(t *testing.T) {
 		Model:           "gpt-6-sol",
 		ThinkingLevel:   "medium",
 		EnabledTools:    []toolspec.ID{toolspec.ToolExecCommand},
-		SubagentCatalog: testsetup.ProgrammaticConfig(t, settings),
+		SubagentCatalog: testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow),
 	})
 
 	projection, err := eng.generationMetaContextProjection(context.Background(), workflowTaskPromptTriggerCompaction)
@@ -550,7 +550,7 @@ func TestCompactionReinjectedSkillsFollowCurrentPolicy(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store := mustCreateNamedTestSession(t, "ws", workspace)
+			store := mustCreateNamedFileTestSession(t, "ws", workspace)
 			eng := mustNewExecTestEngine(t, store, &fakeClient{}, Config{
 				Model:       "gpt-6-sol",
 				SkillPolicy: tt.policy,
@@ -581,7 +581,7 @@ func TestCompactionReinjectedSkillsFollowCurrentPolicy(t *testing.T) {
 func TestManualCompactionPersistsSubagentCatalogInCanonicalTranscript(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	workspace := t.TempDir()
-	store := mustCreateNamedTestSession(t, "ws", workspace)
+	store := mustCreateNamedFileTestSession(t, "ws", workspace)
 	settings := config.Settings{
 		Model:         "gpt-6-sol",
 		ThinkingLevel: "medium",
@@ -601,7 +601,7 @@ func TestManualCompactionPersistsSubagentCatalogInCanonicalTranscript(t *testing
 		ThinkingLevel:   "medium",
 		CompactionMode:  "local",
 		EnabledTools:    []toolspec.ID{toolspec.ToolExecCommand},
-		SubagentCatalog: testsetup.ProgrammaticConfig(t, settings),
+		SubagentCatalog: testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow),
 	}
 	client := &fakeCompactionClient{responses: []llm.Response{{
 		Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("condensed summary")},

@@ -168,8 +168,10 @@ func TestAgentStepBoundaryDrainsEveryAcceptedSteerBeforeNextRequest(t *testing.T
 }
 
 func TestAgentStepBoundaryDrainsSteersAcceptedWhileFollowingRequestIsPreparing(t *testing.T) {
-	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-	store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	persistence := sessiontest.NewMemoryPersistence(session.EventLogVersionV1)
+	gate := sessiontest.NewPersistenceGate(persistence)
+	root := t.TempDir()
+	store := createRuntimeTestSession(t, persistence, root, "ws", root, session.WithPersistenceObserver(gate))
 	first := commentaryResponse("working", llm.ToolCall{
 		ID:    "live-tail-boundary-tool",
 		Name:  string(toolspec.ToolExecCommand),
@@ -372,7 +374,7 @@ func TestWorktreeTransitionRunsBeforeQueuedHumanProviderTurn(t *testing.T) {
 	releaseTool := make(chan struct{})
 	engine := mustNewTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		client,
 		newTestToolRegistry(t, tools.HandlerRegistration{
 			ID: toolspec.ToolExecCommand,
@@ -465,7 +467,7 @@ func testWorktreeTransitionWaitsForActiveAgentStepBoundary(t *testing.T) {
 	releaseTool := make(chan struct{})
 	engine := mustNewTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		client,
 		newTestToolRegistry(t, tools.HandlerRegistration{
 			ID: toolspec.ToolExecCommand,
@@ -534,7 +536,7 @@ func newHeldReviewerWorktreeEngine(t *testing.T, mainClient llm.Client) (*Engine
 	)
 	engine := mustNewTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		mainClient,
 		tools.NewRegistry(),
 		Config{
@@ -629,7 +631,7 @@ func testWorktreeTransitionUsesReviewerFollowUpStepAtToolBoundary(t *testing.T) 
 	stepLifecycle := &nonOverlappingStepLifecycleSink{}
 	engine := mustNewTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		mainClient,
 		newTestToolRegistry(t, tools.HandlerRegistration{
 			ID: toolspec.ToolExecCommand,
@@ -909,7 +911,7 @@ func TestEngineDefersOrdinaryRuntimeMutationUntilProtectedStepFinishes(t *testin
 func testEngineDefersOrdinaryRuntimeMutationUntilProtectedStepFinishes(t *testing.T) {
 	engine := mustNewTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		&fakeClient{},
 		tools.NewRegistry(),
 		Config{Model: "gpt-6-sol"},
@@ -953,14 +955,14 @@ func testEngineDefersOrdinaryRuntimeMutationUntilProtectedStepFinishes(t *testin
 func TestActiveSessionRuntimeFIFOsAreIndependent(t *testing.T) {
 	first := mustNewTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		&fakeClient{},
 		tools.NewRegistry(),
 		Config{Model: "gpt-6-sol"},
 	)
 	second := mustNewTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		&fakeClient{},
 		tools.NewRegistry(),
 		Config{Model: "gpt-6-sol", SupportedThinkingValues: []string{"low"}},
@@ -994,7 +996,7 @@ func TestEngineAppliesStreamingStateAndItsEventAsOneOrderedMutation(t *testing.T
 func testEngineAppliesStreamingStateAndItsEventAsOneOrderedMutation(t *testing.T) {
 	engine := mustNewTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		&fakeClient{},
 		tools.NewRegistry(),
 		Config{Model: "gpt-6-sol"},
@@ -1047,7 +1049,7 @@ func testForegroundShellReleasesRuntimeFIFOAfterScheduling(t *testing.T) {
 	}
 	engine := mustNewTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		&fakeClient{},
 		newTestToolRegistry(t, tools.HandlerRegistration{
 			ID:      toolspec.ToolExecCommand,
@@ -1088,7 +1090,7 @@ func TestWorktreeTerminalEffectReentersAtTheCurrentRuntimeTail(t *testing.T) {
 func testWorktreeTerminalEffectReentersAtTheCurrentRuntimeTail(t *testing.T) {
 	engine := mustNewTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		&fakeClient{},
 		tools.NewRegistry(),
 		Config{Model: "gpt-6-sol"},
@@ -1151,7 +1153,7 @@ func TestManualCompactionReleasesRuntimeFIFOAfterScheduling(t *testing.T) {
 	}
 	engine := mustNewTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		client,
 		tools.NewRegistry(),
 		Config{Model: "gpt-6-sol", SupportedThinkingValues: []string{"low"}},
@@ -1189,7 +1191,7 @@ func TestSteersAcceptedDuringCompactionFullyDrainIntoTheFollowingAgentStep(t *te
 	}
 	engine := mustNewTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		client,
 		tools.NewRegistry(),
 		Config{Model: "gpt-6-sol", SupportedThinkingValues: []string{"low"}},

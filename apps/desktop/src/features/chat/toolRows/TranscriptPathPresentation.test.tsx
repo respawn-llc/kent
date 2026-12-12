@@ -22,7 +22,7 @@ it("formats the image label without changing its source or offering Copy", async
       ToolName: "view_image",
       Presentation: {
         Presentation: "default",
-        RenderBehavior: "plain",
+        RenderBehavior: "default",
         IsShell: false,
         UserInitiated: false,
         Command: "",

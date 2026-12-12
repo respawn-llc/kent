@@ -70,7 +70,7 @@ func TestRemoteNoAuthUnregisteredWorkspaceBindingCanPrepareRuntime(t *testing.T)
 	cfg.Settings = testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, testsetup.WithResponsesProvider(cfg.Settings, fakeResponses.URL))
 	loadOptions := config.LoadOptions{Model: "gpt-6-sol"}
 	cfg.Settings.Model = loadOptions.Model
-	srv, _, _ := newMemoryAppTestServer(t, cfg, testsetup.OpenStore(t, cfg.PersistenceRoot), loadOptions)
+	srv, _, _ := newMemoryAppTestServer(t, cfg, testsetup.OpenMemoryRecordStore(t, cfg.PersistenceRoot), loadOptions)
 	stopServing := serveAppServer(t, srv)
 	defer stopServing()
 	waitForConfiguredRunPromptDaemon(t, workspace)
@@ -198,7 +198,7 @@ func TestStartSessionServerUsesConfiguredDaemonForPromptRoundTrip(t *testing.T) 
 		t.Fatalf("unexpected ask prompt: %+v", askPrompt)
 	}
 	answerRemoteTranscriptPrompt(t, runtimePlan.Wiring.promptAnswers, askPrompt, clientui.PromptAnswer{
-		ToolCallID:           clientui.ToolCallID(transcriptPromptToolCallID(askPrompt)),
+		ToolCallID:           runtimeids.ToolCallID(transcriptPromptToolCallID(askPrompt)),
 		SelectedOptionNumber: func() *int { selected := 2; return &selected }(),
 	})
 	approvalPrompt := waitForRemoteTranscriptPrompt(t, runtimePlan.Wiring.eventDispatcher.transcriptEvents, "", submissionFailed)
@@ -206,7 +206,7 @@ func TestStartSessionServerUsesConfiguredDaemonForPromptRoundTrip(t *testing.T) 
 		t.Fatalf("unexpected approval prompt: %+v", approvalPrompt)
 	}
 	answerRemoteTranscriptPrompt(t, runtimePlan.Wiring.promptAnswers, approvalPrompt, clientui.PromptAnswer{
-		ToolCallID: clientui.ToolCallID(transcriptPromptToolCallID(approvalPrompt)),
+		ToolCallID: runtimeids.ToolCallID(transcriptPromptToolCallID(approvalPrompt)),
 		Approval: &clientui.ApprovalPromptAnswer{
 			Decision:   clientui.ApprovalDecisionAllowOnce,
 			Commentary: "trusted",

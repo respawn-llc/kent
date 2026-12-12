@@ -1,10 +1,12 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
+	"sync/atomic"
 	"testing"
 
 	checkpoint "core/internal/testharness/pty/analyzer"
@@ -18,7 +20,9 @@ import (
 
 type ptyCheckpointTerminalFile struct {
 	*os.File
-	writer *checkpoint.Writer
+	writer              *checkpoint.Writer
+	failWorkingReport   bool
+	failedWorkingReport atomic.Bool
 }
 
 func newPTYCheckpointTerminalFile(file *os.File) *ptyCheckpointTerminalFile {
@@ -29,6 +33,10 @@ func newPTYCheckpointTerminalFile(file *os.File) *ptyCheckpointTerminalFile {
 }
 
 func (file *ptyCheckpointTerminalFile) Write(payload []byte) (int, error) {
+	if file.failWorkingReport && bytes.Equal(payload, []byte("\x1b]7501;state=working:app=kent\x1b\\")) &&
+		file.failedWorkingReport.CompareAndSwap(false, true) {
+		return 0, errors.New("fixture terminal write failure")
+	}
 	return file.writer.Write(payload)
 }
 
@@ -106,19 +114,47 @@ func runPTYFixtureProcess(t *testing.T, ctx context.Context, processConfig appfi
 		return err
 	}
 	defer runtimePlan.Close()
+	var statusFeed *programStatusFeedPTY
+	scenario := os.Getenv(programStatusFeedPTYEnv)
+	if scenario != "" {
+		statusFeed, err = configureProgramStatusFeedPTY(ctx, request.wiring, scenario)
+		if err != nil {
+			return err
+		}
+	}
+	terminal.failWorkingReport = scenario == programStatusFatalAfterWriteFailure
 	composition, err := composeUIProgram(request, terminal)
 	if err != nil {
 		return err
 	}
 	wrapped := newPTYCheckpointModel(composition.model, terminal.writer, scenarioState)
+	wrapped.programStatusFeed = statusFeed
+	if statusFeed != nil && statusFeed.dormant && statusFeed.blankDetail {
+		composition.model.startupCmds = append(composition.model.startupCmds,
+			composition.model.activateSurface(uiSurfaceTranscriptDetail))
+	}
 	finalModel, err := runUIProgram(composition, wrapped)
 	if err != nil {
 		return err
 	}
-	if _, ok := finalModel.(*ptyCheckpointModel); !ok {
+	final, ok := finalModel.(*ptyCheckpointModel)
+	if !ok {
 		return fmt.Errorf("PTY fixture final model has unexpected type %T", finalModel)
 	}
-	return nil
+	if terminal.failWorkingReport && !terminal.failedWorkingReport.Load() {
+		return errors.New("fixture did not fail the ordinary Program Status write")
+	}
+	if programStatusFatalScenario(scenario) {
+		if err := terminal.writer.Emit(checkpoint.KindScenarioComplete, nil); err != nil {
+			return err
+		}
+		var diagnostic bytes.Buffer
+		if err := writeForcedLocalExitStatus(&diagnostic, final.inner); err != nil {
+			return err
+		}
+		return os.WriteFile(os.Getenv(programStatusFatalDiagnosticPathEnv), diagnostic.Bytes(), 0o600)
+	}
+	return writeForcedLocalExitStatus(composition.output, final.inner)
 }
 
 func serverStartupRequest(t *testing.T, workspaceRoot, persistenceRoot string) serverstartup.Request {

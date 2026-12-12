@@ -14,6 +14,11 @@ desktop mode="":
     just test desktop
     just build desktop
 
+mobile mode="":
+    just _lint mobile {{mode}}
+    just test mobile
+    just build mobile
+
 tui mode="":
     just _lint tui {{mode}}
     just test tui

@@ -240,7 +240,7 @@ func newRealSessionRetargetFixture(t *testing.T, useBlockingObserver bool, sourc
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
 		WorkspaceMembership:           metadataStore,
 		ProjectWorkspaceContextReader: metadataStore,
-		ConnectionResolver:            authservice.NewConnectionResolver(persistenceRoot, nil, nil),
+		ConnectionResolver:            authservice.NewConnectionResolver(persistenceRoot, nil, nil, config.Loaders{}),
 		PersistenceRoot:               persistenceRoot,
 		StoreOptions:                  storeOptions,
 	})

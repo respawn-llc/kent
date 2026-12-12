@@ -44,7 +44,7 @@ A human-facing, project-scoped task identifier formed from the project key plus 
 
 ### Project Key
 
-A short, human-facing, uppercase project prefix applied to new task short IDs. Unique within a persistence root.
+A human-facing, uppercase Project identifier and the prefix of new Task Short IDs. A Project Key is unique within a persistence root. **Project Short ID** is a synonym for Project Key.
 
 ### Workflow Version
 
@@ -466,7 +466,7 @@ The client and Runtime boundary for this attach is defined in [Core Runtime And 
 
 ### Goal
 
-A persistent self/user-declared objective with a continuation loop (nudges, suspend/resume, premature-stop reminders) that drives turns until the goal is completed, paused, or cleared. A goal may be set by the user or by the model itself, including inside a workflow-controlled Session.
+A persistent objective set by the user or the model, including inside a workflow-controlled Session. An Active Goal can drive work across Agent Turns through the Goal Continuation Loop.
 
 ### Goal Continuation Loop
 

@@ -666,9 +666,11 @@ func (fakeShellHandler) Call(_ context.Context, call tools.Call) (tools.Result, 
 	}, nil
 }
 
-var runtimeControlTestSessionPersistence = sessiontest.NewPersistence()
+func newRuntimeControlTestPersistence() *sessiontest.Persistence {
+	return sessiontest.NewMemoryPersistence(session.EventLogVersionV2)
+}
 
-func newRuntimeControlTestStore(t *testing.T, opts ...session.StoreOption) *session.Store {
+func newRuntimeControlTestStore(t *testing.T, persistence *sessiontest.Persistence, opts ...session.StoreOption) *session.Store {
 	t.Helper()
 	workspace := t.TempDir()
 	store, err := session.Create(
@@ -676,7 +678,7 @@ func newRuntimeControlTestStore(t *testing.T, opts ...session.StoreOption) *sess
 		"workspace-x",
 		workspace,
 		sessioncontract.SessionCategoryMain,
-		append(runtimeControlTestSessionPersistence.Options(), opts...)...,
+		append(persistence.Options(), opts...)...,
 	)
 	if err != nil {
 		t.Fatalf("create session store: %v", err)
@@ -686,7 +688,7 @@ func newRuntimeControlTestStore(t *testing.T, opts ...session.StoreOption) *sess
 
 func newRuntimeControlTestEngine(t *testing.T, client llm.Client, registry *tools.Registry, cfg runtime.Config, opts ...session.StoreOption) (*session.Store, *runtime.Engine) {
 	t.Helper()
-	store := newRuntimeControlTestStore(t, opts...)
+	store := newRuntimeControlTestStore(t, newRuntimeControlTestPersistence(), opts...)
 	if client == nil {
 		client = &runtimeControlFakeClient{}
 	}
@@ -752,7 +754,13 @@ func newRuntimeControlTestServiceWithFeeds(
 	opts ...session.StoreOption,
 ) (*session.Store, *runtime.Engine, *Service) {
 	t.Helper()
-	store := newRuntimeControlTestStore(t, opts...)
+	return newRuntimeControlTestServiceWithPersistence(t, newRuntimeControlTestPersistence(), client, registry, cfg, eventFeed, promptFeed, opts...)
+}
+
+func newRuntimeControlTestServiceWithPersistence(t *testing.T, persistence *sessiontest.Persistence, client llm.Client, registry *tools.Registry, cfg runtime.Config,
+	eventFeed sessionruntime.AgentResourceEventFeed, promptFeed sessionruntime.ExecutionPromptFeed, opts ...session.StoreOption) (*session.Store, *runtime.Engine, *Service) {
+	t.Helper()
+	store := newRuntimeControlTestStore(t, persistence, opts...)
 	signal := runtimeControlObserveEvents(&cfg)
 	if cfg.ProjectWorkspaceContextReader == nil {
 		cfg.ProjectWorkspaceContextReader = testsetup.OpenSessionProjectWorkspaceContextReader(t, store)
@@ -762,7 +770,7 @@ func newRuntimeControlTestServiceWithFeeds(
 	}
 	settings := config.DefaultOnboardingSettings()
 	root := t.TempDir()
-	settings = testsetup.WriteProviderSettings(t, root, settings)
+	settings = testsetup.ProviderSettings(settings)
 	settings.Reviewer.Frequency = "off"
 	settings.CompactionMode = config.CompactionModeNative
 	if cfg.Model != "" {
@@ -807,11 +815,14 @@ func newRuntimeControlTestServiceWithFeeds(
 	if err != nil {
 		t.Fatalf("new authority runtime plan: %v", err)
 	}
+	loaders := testsetup.StaticConfigLoaders(testsetup.ProgrammaticConfigAt(root, store.Meta().WorkspaceRoot, settings, testsetup.OmitReviewerContextWindow))
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		ConnectionResolver:            authservice.NewConnectionResolver(root, nil, nil),
+		ConnectionResolver:            authservice.NewConnectionResolver(root, nil, nil, loaders),
 		PersistenceRoot:               root,
+		OpenRunLog:                    testsetup.OpenMemoryRunLog,
+		ConfigLoaders:                 loaders,
 		ProjectWorkspaceContextReader: cfg.ProjectWorkspaceContextReader,
-		StoreOptions:                  append(runtimeControlTestSessionPersistence.Options(), opts...),
+		StoreOptions:                  append(persistence.Options(), opts...),
 		EventFeed:                     eventFeed,
 		PromptFeed:                    promptFeed,
 	})
@@ -853,7 +864,7 @@ func newRuntimeControlTestServiceWithFeeds(
 	metadataStore := testsetup.OpenStore(t, root)
 	service := NewService(authority, metadataStore).
 		WithPromptHistoryStore(history).
-		WithPersistedSessionResolver(runtimeControlTestSessionPersistence)
+		WithPersistedSessionResolver(persistence)
 	return store, engine, service
 }
 
@@ -1594,7 +1605,8 @@ func TestGoalResponseFromRuntimeResultRejectsImpossibleProducerCombinations(t *t
 }
 
 func TestServiceShowGoalReturnsPersistedGoalWithoutRuntime(t *testing.T) {
-	store, _ := newRuntimeControlTestEngine(t, nil, nil, runtime.Config{EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}})
+	persistence := newRuntimeControlTestPersistence()
+	store := newRuntimeControlTestStore(t, persistence)
 	goal, _, err := store.SetGoal("inspect dormant goals", session.GoalActorUser)
 	if err != nil {
 		t.Fatalf("SetGoal: %v", err)
@@ -1604,7 +1616,7 @@ func TestServiceShowGoalReturnsPersistedGoalWithoutRuntime(t *testing.T) {
 		t.Fatalf("SetGoalStatus: %v", err)
 	}
 	sessionID := store.Meta().SessionID
-	service := NewService(nil, nil).WithPersistedSessionResolver(runtimeControlTestSessionPersistence)
+	service := NewService(nil, nil).WithPersistedSessionResolver(persistence)
 
 	resp, err := service.ShowGoal(context.Background(), &runtimepb.GoalShowRequest{SessionId: requestfixture.Selector(t, sessionID)})
 	if err != nil {
@@ -1623,9 +1635,10 @@ func TestServiceShowGoalReturnsPersistedGoalWithoutRuntime(t *testing.T) {
 }
 
 func TestServiceShowGoalReturnsEmptyResponseForPersistedSessionWithoutGoal(t *testing.T) {
-	store, _ := newRuntimeControlTestEngine(t, nil, nil, runtime.Config{})
+	persistence := newRuntimeControlTestPersistence()
+	store := newRuntimeControlTestStore(t, persistence)
 	sessionID := store.Meta().SessionID
-	service := NewService(nil, nil).WithPersistedSessionResolver(runtimeControlTestSessionPersistence)
+	service := NewService(nil, nil).WithPersistedSessionResolver(persistence)
 
 	resp, err := service.ShowGoal(context.Background(), &runtimepb.GoalShowRequest{SessionId: requestfixture.Selector(t, sessionID)})
 	if err != nil {
@@ -1650,7 +1663,7 @@ func TestServiceShowGoalReturnsPersistedSessionResolutionFailures(t *testing.T) 
 		{
 			name: "resolver failure",
 			service: NewService(nil, nil).
-				WithPersistedSessionResolver(runtimeControlTestSessionPersistence),
+				WithPersistedSessionResolver(newRuntimeControlTestPersistence()),
 			wantIs: session.ErrSessionNotFound,
 		},
 		{
@@ -3372,7 +3385,8 @@ func TestServiceRemovePendingWorkIsRuntimeOnly(t *testing.T) {
 }
 
 func TestSetSessionNamePublishesChangedAndUnchangedFeedback(t *testing.T) {
-	store, _, service := newRuntimeControlTestService(t, nil, nil, runtime.Config{})
+	persistence := newRuntimeControlTestPersistence()
+	store, _, service := newRuntimeControlTestServiceWithPersistence(t, persistence, nil, nil, runtime.Config{}, nil, nil)
 	beforeSequence := store.Meta().LastSequence
 	publisher := &runtimeControlSettingPublisher{}
 	service.WithSessionSettingFeedbackPublisher(publisher)
@@ -3397,7 +3411,7 @@ func TestSetSessionNamePublishesChangedAndUnchangedFeedback(t *testing.T) {
 			t.Fatalf("published Session Name feedback = %+v", feedback)
 		}
 	}
-	persisted, err := runtimeControlTestSessionPersistence.Open(store.Dir())
+	persisted, err := persistence.Open(store.Dir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3408,7 +3422,7 @@ func TestSetSessionNamePublishesChangedAndUnchangedFeedback(t *testing.T) {
 	if err := service.SetSessionName(t.Context(), request); err != nil {
 		t.Fatal(err)
 	}
-	persisted, err = runtimeControlTestSessionPersistence.Open(store.Dir())
+	persisted, err = persistence.Open(store.Dir())
 	if err != nil {
 		t.Fatal(err)
 	}

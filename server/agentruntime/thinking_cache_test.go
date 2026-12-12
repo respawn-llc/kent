@@ -43,7 +43,7 @@ func testThinkingChangesPreserveDispatchedPrefix(t *testing.T, selectThinking fu
 				},
 				responses: []llm.Response{finalOutputItemResponse("one"), finalOutputItemResponse("two"), finalOutputItemResponse("three")},
 			}
-			engine := mustNewTestEngine(t, mustCreateTestSession(t), client, tools.NewRegistry(), Config{
+			engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, tools.NewRegistry(), Config{
 				Model: "gpt-6-astra", ThinkingLevel: "xhigh",
 				SupportedThinkingValues: []string{"low", "medium", "high", "xhigh"},
 				SystemPromptFile: &config.SystemPromptFile{

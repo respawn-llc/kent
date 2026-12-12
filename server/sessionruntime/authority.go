@@ -12,11 +12,13 @@ import (
 	"core/server/agentruntime"
 	"core/server/authservice"
 	"core/server/launch"
+	"core/server/runlog"
 	"core/server/runtimewire"
 	"core/server/sessionstore"
 	shelltool "core/server/tools/shell"
 	"core/server/workflow"
 	"core/server/workflowruntime"
+	"core/shared/config"
 	"core/shared/invariant"
 	"core/shared/runtimeids"
 )
@@ -29,6 +31,8 @@ type AuthorityOptions struct {
 	SubmitSessionNaming           func(runtimeids.SessionID, string, runtime.SessionNamingInput)
 	ConnectionRotation            *launch.ConnectionRotation
 	ConnectionResolver            *authservice.ConnectionResolver
+	ConfigLoaders                 config.Loaders
+	OpenRunLog                    runlog.OpenSink
 	WorkspaceMembership           runtimewire.WorkspaceMembership
 	ProjectWorkspaceContextReader runtime.ProjectWorkspaceContextReader
 	Debug                         bool

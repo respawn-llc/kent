@@ -2,6 +2,7 @@ package sessionruntime
 
 import (
 	"context"
+	"core/internal/testharness/testsetup"
 	"encoding/json"
 	"sync"
 	"sync/atomic"
@@ -97,6 +98,8 @@ func TestSupervisorQuestionAfterOriginalExecutionRetires(t *testing.T) {
 	feed := make(authorityPromptFeed, 4)
 	authority := NewAuthority(AuthorityOptions{
 		ConnectionResolver:            fixture.connections,
+		ConfigLoaders:                 fixture.loaders,
+		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		PersistenceRoot:               fixture.config.PersistenceRoot,
 		ProjectWorkspaceContextReader: fixture.metadata,
 		StoreOptions:                  fixture.metadata.AuthoritativeSessionStoreOptions(),

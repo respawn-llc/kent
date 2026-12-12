@@ -634,7 +634,7 @@ func newRoutePolicyFixture(t *testing.T) routePolicyFixture {
 		t.Fatalf("ResolveConfig B: %v", err)
 	}
 	bindingB := registerGatewayTestBinding(t, metadataStore, resolvedB.Config)
-	authSupport := newGatewayTestAuthSupport(t, resolvedA.Config.PersistenceRoot, true)
+	authSupport := newGatewayTestAuthSupport(t, resolvedA.Config.PersistenceRoot, true, config.Loaders{})
 	resolvedA.Config.Settings = testsetup.WriteProviderSettings(t, resolvedA.Config.PersistenceRoot, resolvedA.Config.Settings)
 	background, err := serverbootstrap.BuildShellManager(resolvedA.Config)
 	if err != nil {

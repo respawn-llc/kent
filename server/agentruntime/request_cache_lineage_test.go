@@ -34,7 +34,7 @@ func TestWorkflowCacheFriendlyCompletionModesKeepRequestMetadataStableAcrossCont
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			workflowCfg := testWorkflowConfig(&fakeWorkflowController{}, tt.mode)
 			eng := mustNewWorkflowTestEngine(t, store, &fakeClient{}, workflowCfg, Config{
 				EnabledTools: []toolspec.ID{toolspec.ToolExecCommand},
@@ -134,7 +134,7 @@ func TestCacheWarningSteeringUsesCacheWarningModeVisibility(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			events := make([]Event, 0, 1)
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
 				CacheWarningMode: tt.mode,
 				OnEvent: func(evt Event) {
@@ -172,7 +172,7 @@ func TestPromptCacheResponseAppliesLineageByCommitReceipt(t *testing.T) {
 	t.Parallel()
 	observerErr := errors.New("cache response observer failed")
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-	store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
 		Model:            "gpt-6-sol",
 		CacheWarningMode: config.CacheWarningModeOff,
@@ -243,7 +243,7 @@ func (transportStaticAuth) ResolveDispatchAuth(context.Context) (*llm.DispatchAu
 
 func newCacheWarningTestEngine(t *testing.T, client llm.Client, mode config.CacheWarningMode) (*session.Store, *Engine) {
 	t.Helper()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	return store, mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{CacheWarningMode: mode})
 }
 
@@ -337,7 +337,7 @@ func TestGenerateWithRetryClient_UnknownReuseDoesNotFabricateLoss(t *testing.T) 
 
 func TestNew_RejectsInvalidCacheWarningMode(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	if _, err := New(store, mustMaterializeTestEventLog(t, store), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol", CacheWarningMode: config.CacheWarningMode("bogus")}); err == nil {
 		t.Fatal("expected invalid cache_warning_mode to fail")
 	}
@@ -444,7 +444,7 @@ func TestGenerateWithRetryClient_DoesNotWarnAcrossDistinctCacheKeys(t *testing.T
 
 func TestBuildRequest_SkipsPromptCacheKeyForUnsupportedProvider(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{caps: llm.ProviderCapabilities{ProviderID: "openai-compatible", SupportsResponsesAPI: true}}
 	eng := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	req, err := eng.buildRequestWithExtraItems(context.Background(), "", []llm.ResponseItem{{Type: llm.ResponseItemTypeMessage, Role: textutil.Value(llm.RoleUser), Content: textutil.Value("hello")}}, true)
@@ -461,7 +461,7 @@ func TestBuildRequest_SkipsPromptCacheKeyForUnsupportedProvider(t *testing.T) {
 
 func TestBuildRequest_UsesBasePromptCacheKeyBeforeFirstCompactionWhenProviderSupportsIt(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{caps: llm.ProviderCapabilities{ProviderID: "openai-compatible", SupportsResponsesAPI: true, SupportsPromptCacheKey: true}}
 	eng := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	req, err := eng.buildRequestWithExtraItems(context.Background(), "", []llm.ResponseItem{{Type: llm.ResponseItemTypeMessage, Role: textutil.Value(llm.RoleUser), Content: textutil.Value("hello")}}, true)
@@ -481,7 +481,7 @@ func TestBuildRequest_UsesBasePromptCacheKeyBeforeFirstCompactionWhenProviderSup
 
 func TestBuildRequest_KeepsPromptCacheKeyWithRequestSessionIDAfterCompaction(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{caps: llm.ProviderCapabilities{ProviderID: "openai-compatible", SupportsResponsesAPI: true, SupportsPromptCacheKey: true}}
 	eng := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	eng.compactionRuntimeState().SetCount(1)
@@ -499,7 +499,7 @@ func TestBuildRequest_KeepsPromptCacheKeyWithRequestSessionIDAfterCompaction(t *
 
 func TestBuildRequest_KeepsPromptCacheKeyFromPersistedCompactionOnReopen(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	if _, _, err := appendTestEvent(t, store, "legacy-compact", historyReplacementPayload{
 		Engine: "local",
 		Mode:   string(compactionModeManual),
@@ -528,7 +528,7 @@ func TestBuildRequest_KeepsPromptCacheKeyFromPersistedCompactionOnReopen(t *test
 
 func TestLocalCompactionSummary_UsesMainConversationRequestIdentityAndPrompt(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{
 		caps:      llm.ProviderCapabilities{ProviderID: "openai-compatible", SupportsResponsesAPI: true, SupportsPromptCacheKey: true},
 		responses: []llm.Response{{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("summary")}}},
@@ -626,7 +626,7 @@ func TestResponsesTransport_UsesExpectedSessionHeadersAndPromptCacheKeysAcrossCo
 	}
 	openAIClient := llm.NewResponsesClient(transport, nil)
 
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engineClient := &fakeClient{caps: llm.ProviderCapabilities{ProviderID: "openai", SupportsResponsesAPI: true, SupportsPromptCacheKey: true, IsOpenAIFirstParty: true}}
 	eng := mustNewTestEngine(t, store, engineClient, newTestToolRegistry(t), Config{Model: "gpt-6-sol", Reviewer: ReviewerConfig{Model: "gpt-6-sol"}})
 	send := func(req llm.Request) capturedRequest {
@@ -717,7 +717,7 @@ func TestResponsesTransport_UsesExpectedSessionHeadersAndPromptCacheKeysAcrossCo
 
 func TestReviewerSuggestions_SkipsPromptCacheKeyForUnsupportedProvider(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engineClient := &fakeClient{caps: llm.ProviderCapabilities{ProviderID: "openai", SupportsResponsesAPI: true, SupportsPromptCacheKey: true, IsOpenAIFirstParty: true}}
 	reviewerClient := &fakeClient{caps: llm.ProviderCapabilities{ProviderID: "openai-compatible", SupportsResponsesAPI: true}, responses: []llm.Response{{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value(`{"suggestions":[]}`)}}}}
 	eng := mustNewTestEngine(t, store, engineClient, tools.NewRegistry(), Config{Model: "gpt-6-sol", Reviewer: ReviewerConfig{Model: "gpt-6-sol"}})
@@ -740,7 +740,7 @@ func TestReviewerSuggestions_SkipsPromptCacheKeyForUnsupportedProvider(t *testin
 
 func TestReviewerSuggestions_UsesReviewerClientPromptCacheCapability(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engineClient := &fakeClient{caps: llm.ProviderCapabilities{ProviderID: "openai-compatible", SupportsResponsesAPI: true}}
 	reviewerClient := &fakeClient{
 		caps:      llm.ProviderCapabilities{ProviderID: "openai-compatible", SupportsResponsesAPI: true, SupportsPromptCacheKey: true},
@@ -767,7 +767,7 @@ func TestReviewerSuggestions_UsesReviewerClientPromptCacheCapability(t *testing.
 
 func TestReviewerSuggestions_PromptCacheKeyStaysOnReviewerSessionAfterConversationCompaction(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	if _, _, err := appendTestEvent(t, store, "legacy-compact", historyReplacementPayload{
 		Engine: "local",
 		Mode:   string(compactionModeManual),
@@ -943,7 +943,7 @@ func TestGenerateWithRetryClient_CompactionPreservesMetadataChangeEvidence(t *te
 				if err := eng.Close(); err != nil {
 					t.Fatal(err)
 				}
-				store = mustOpenTestSession(t, store.Dir())
+				store = mustOpenFileTestSession(t, store.Dir())
 				client = &fakeClient{responses: []llm.Response{{Usage: llm.Usage{CachedInputTokens: tt.cachedTokens}}}}
 				eng = mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol", CacheWarningMode: mode})
 			}
@@ -984,7 +984,7 @@ func TestCompactionSummaryPreservesGenerationCacheMetadata(t *testing.T) {
 	t.Parallel()
 	for _, native := range []bool{false, true} {
 		t.Run(map[bool]string{false: "local", true: "native"}[native], func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			client := &fakeCompactionClient{
 				caps: llm.ProviderCapabilities{ProviderID: "openai-compatible", SupportsResponsesAPI: true, SupportsPromptCacheKey: true, SupportsResponsesCompact: true},
 				responses: []llm.Response{
@@ -1049,7 +1049,7 @@ func TestCompactionSummaryPreservesGenerationCacheMetadata(t *testing.T) {
 			if err := eng.Close(); err != nil {
 				t.Fatal(err)
 			}
-			reopened := mustOpenTestSession(t, store.Dir())
+			reopened := mustOpenFileTestSession(t, store.Dir())
 			replayed := mustNewTestEngine(t, reopened, client, tools.NewRegistry(), Config{Model: "gpt-6-sol", CacheWarningMode: config.CacheWarningModeDefault})
 			after := before
 			after.Items = llm.ItemsFromMessages([]llm.Message{{Role: llm.RoleAssistant, Content: textutil.Value("summary")}})
@@ -1128,7 +1128,7 @@ func TestGenerateWithRetryClient_ReplayedCompactionResetsConversationAndReviewer
 		t.Fatalf("close pre-replay engine: %v", err)
 	}
 
-	reopened := mustOpenTestSession(t, store.Dir())
+	reopened := mustOpenFileTestSession(t, store.Dir())
 	replayClient := &fakeClient{responses: []llm.Response{
 		{Usage: llm.Usage{InputTokens: textutil.Value(12), ContextUsage: &llm.ContextUsage{Tokens: 12, MeasurementPoint: llm.ContextMeasurementInput}}},
 		{Usage: llm.Usage{InputTokens: textutil.Value(13), ContextUsage: &llm.ContextUsage{Tokens: 13, MeasurementPoint: llm.ContextMeasurementInput}}},
@@ -1151,7 +1151,7 @@ func TestGenerateWithRetryClient_ReplayedCompactionResetsConversationAndReviewer
 
 func TestGenerateWithRetryClient_RestoreIgnoresRequestObservationWithoutResponse(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	if _, _, err := appendTestEvent(t, store, "legacy-request", persistedCacheRequestObserved{
 		DigestVersion: requestCacheDigestVersion,
 		CacheKey:      "cache-key-1",

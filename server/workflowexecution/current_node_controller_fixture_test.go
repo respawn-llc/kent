@@ -20,7 +20,6 @@ import (
 	"core/server/workflow"
 	"core/server/workflowruntime"
 	"core/server/workflowstore"
-	"core/shared/clientui"
 	"core/shared/config"
 	"core/shared/runtimeids"
 	"core/shared/sessioncontract"
@@ -698,7 +697,7 @@ func (f currentNodeQuestionFixture) answerPromptBatch(
 		return "", err
 	}
 	results, err := f.authority.ResolvePromptBatch(ctx, pending.sessionID, parsedStepID, []sessionruntime.PromptAnswerCommand{{
-		ToolCallID: clientui.ToolCallID(toolCallID),
+		ToolCallID: runtimeids.ToolCallID(toolCallID),
 		Payload:    sessionruntime.PromptQuestionAnswerCommand{Answer: answer},
 	}})
 	if err != nil {
@@ -752,12 +751,8 @@ func newCurrentNodeQuestionFixtureWithPromptFeed(
 	home := t.TempDir()
 	workspace := t.TempDir()
 	t.Setenv("HOME", home)
-	appCfg, err := config.Load(workspace, workspace, config.LoadOptions{})
-	if err != nil {
-		t.Fatalf("config.Load: %v", err)
-	}
-	appCfg.Settings = testsetup.WriteProviderSettings(t, appCfg.PersistenceRoot, appCfg.Settings)
-	metadataStore := testsetup.OpenStore(t, appCfg.PersistenceRoot)
+	appCfg := testsetup.ProgrammaticConfigAt(filepath.Join(home, config.ConfigDirName), workspace, config.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow)
+	metadataStore := testsetup.OpenMemoryRecordStore(t, appCfg.PersistenceRoot)
 	binding, err := metadataStore.RegisterWorkspaceBinding(context.Background(), appCfg.WorkspaceRoot)
 	if err != nil {
 		t.Fatalf("RegisterWorkspaceBinding: %v", err)
@@ -765,8 +760,10 @@ func newCurrentNodeQuestionFixtureWithPromptFeed(
 	store := &currentNodeControllerStore{}
 	var controller *CurrentNodeController
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		ConnectionResolver:            authservice.NewConnectionResolver(appCfg.PersistenceRoot, nil, nil),
+		ConnectionResolver:            authservice.NewConnectionResolver(appCfg.PersistenceRoot, nil, nil, testsetup.StaticConfigLoaders(appCfg)),
+		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		PersistenceRoot:               appCfg.PersistenceRoot,
+		ConfigLoaders:                 testsetup.StaticConfigLoaders(appCfg),
 		ProjectWorkspaceContextReader: metadataStore,
 		StoreOptions:                  metadataStore.AuthoritativeSessionStoreOptions(),
 		PromptFeed:                    promptFeed,

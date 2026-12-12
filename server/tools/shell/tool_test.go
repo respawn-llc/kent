@@ -8,6 +8,7 @@ import (
 	"core/server/tools/shell/postprocess"
 	"core/shared/config"
 	"core/shared/jsoncontract"
+	"core/shared/runtimeids"
 	"core/shared/sessionenv"
 	"core/shared/toolspec"
 	"encoding/base64"
@@ -64,7 +65,7 @@ type shellToolCaller interface {
 func callShellTestTool(t *testing.T, tool shellToolCaller, id string, name toolspec.ID, input map[string]any) tools.Result {
 	t.Helper()
 	rawInput, _ := json.Marshal(input)
-	result, err := tool.Call(shellTestExecutionContext(t, context.Background(), id), tools.Call{ID: id, Name: name, Input: rawInput})
+	result, err := tool.Call(shellTestExecutionContext(t, context.Background(), id), tools.Call{ID: runtimeids.ToolCallID(id), Name: name, Input: rawInput})
 	if err != nil {
 		t.Fatalf("%s call error: %v", name, err)
 	}
@@ -625,7 +626,7 @@ func TestExecCommandEmptyDefaultWorkdirReturnsManagerErrorWithoutExecuting(t *te
 	if managerErr == nil {
 		t.Fatal("expected empty workdir manager error")
 	}
-	got, err := execTool.Call(shellTestExecutionContext(t, context.Background(), call.ID), call)
+	got, err := execTool.Call(shellTestExecutionContext(t, context.Background(), string(call.ID)), call)
 	if err != nil {
 		t.Fatalf("exec_command call returned transport error: %v", err)
 	}
@@ -694,9 +695,9 @@ func TestExecCommandWorkdirValidationErrors(t *testing.T) {
 			if err != nil {
 				t.Fatalf("marshal exec_command input: %v", err)
 			}
-			call := tools.Call{ID: tt.id, Name: toolspec.ToolExecCommand, Input: rawInput}
+			call := tools.Call{ID: runtimeids.ToolCallID(tt.id), Name: toolspec.ToolExecCommand, Input: rawInput}
 			manager := newBackgroundTestManager(t)
-			got, err := NewExecCommandToolWithPostprocessor(workspace, 16_000, 200_000, manager, "", postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeBuiltin})).Call(shellTestExecutionContext(t, context.Background(), call.ID), call)
+			got, err := NewExecCommandToolWithPostprocessor(workspace, 16_000, 200_000, manager, "", postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeBuiltin})).Call(shellTestExecutionContext(t, context.Background(), string(call.ID)), call)
 			if err != nil {
 				t.Fatalf("exec_command call returned transport error: %v", err)
 			}
@@ -1121,7 +1122,7 @@ func TestExecCommandCancellationReturnsUndecoratedBaseError(t *testing.T) {
 		err    error
 	}
 	done := make(chan callResult, 1)
-	ctx = shellTestExecutionContext(t, ctx, call.ID)
+	ctx = shellTestExecutionContext(t, ctx, string(call.ID))
 	go func() {
 		result, err := execTool.Call(ctx, call)
 		done <- callResult{result: result, err: err}
@@ -1175,7 +1176,7 @@ func TestExecCommandReturnsClosedManagerErrorUnchanged(t *testing.T) {
 	if managerErr == nil {
 		t.Fatal("expected closed manager error")
 	}
-	got, err := execTool.Call(shellTestExecutionContext(t, context.Background(), call.ID), call)
+	got, err := execTool.Call(shellTestExecutionContext(t, context.Background(), string(call.ID)), call)
 	if err != nil {
 		t.Fatalf("exec_command call returned transport error: %v", err)
 	}
@@ -1611,31 +1612,57 @@ func TestWriteStdinCompletionTruncationSetsPresentationMetadata(t *testing.T) {
 
 func TestWriteStdinPreservesBackgroundSummaryTruncationMetadata(t *testing.T) {
 	workspace := t.TempDir()
-	manager := newShellTestManager(t, 50*time.Millisecond)
-	execTool := NewExecCommandToolWithPostprocessor(workspace, 16_000, 200_000, manager, "", postprocessfixture.NewRunner(t, postprocess.Settings{Mode: config.ShellPostprocessingModeBuiltin}))
-	stdinTool := NewWriteStdinTool(manager)
-
-	result := callExecCommand(t, execTool, "tty-summary-trunc-1", map[string]any{
-		"cmd":           "read line; head -c 2200000 /dev/zero | tr '\\0' x",
-		"shell":         "/bin/sh",
-		"login":         false,
-		"tty":           true,
-		"yield_time_ms": 50,
+	t.Chdir(workspace)
+	unrelated := filepath.Join(workspace, ".completion")
+	const unrelatedContents = "unrelated completion file"
+	if err := os.WriteFile(unrelated, []byte(unrelatedContents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manager := newMemoryCaptureShellTestManager(t)
+	const owner = "memory-truncation"
+	started := startLargeShellCapture(t, manager, owner, workspace, "read line; head -c 2200000 /dev/zero | tr '\\0' x", true)
+	if running := manager.RunningProcesses(); len(running) != 1 || running[0].ID != started.SessionID || running[0].Workdir != workspace {
+		t.Fatalf("live shell facts without output file: %+v", running)
+	}
+	poll, err := manager.writeStdin(t.Context(), WriteRequest{SessionID: started.SessionID, Input: "go\n", YieldTime: 5 * time.Second})
+	if err != nil || poll.ToolError != "" {
+		t.Fatalf("harvest completion: %+v, %v", poll, err)
+	}
+	if !poll.Truncated {
+		t.Fatalf("harvest did not retain source truncation: %+v", poll)
+	}
+	assertUnrelatedFile := func() {
+		t.Helper()
+		if data, err := os.ReadFile(unrelated); err != nil || string(data) != unrelatedContents {
+			t.Fatalf("completion changed unrelated file: %q, %v", data, err)
+		}
+	}
+	assertUnrelatedFile()
+	var completions []processEvent
+	manager.setProcessEventHandler(func(_ processSnapshot, event processEvent) bool {
+		if event.Type != EventCompleted {
+			return false
+		}
+		completions = append(completions, event)
+		return len(completions) == 2
 	})
-	if result.IsError {
-		t.Fatalf("unexpected exec_command error: %s", string(result.Output))
+	manager.RetryTerminalEvents(owner)
+	manager.RetryTerminalEvents(owner)
+	manager.RetryTerminalEvents(owner)
+	if len(completions) != 2 {
+		t.Fatalf("terminal deliveries = %d, want one declined retry and one accepted retry", len(completions))
 	}
-
-	stdinResult := callWriteStdin(t, stdinTool, "tty-summary-trunc-2", map[string]any{
-		"session_id":    1000,
-		"chars":         "go\n",
-		"yield_time_ms": 5_000,
-	})
-	if stdinResult.IsError {
-		t.Fatalf("unexpected write_stdin error: %s", string(stdinResult.Output))
+	var retainedOutput string
+	for _, event := range completions {
+		if event.NoticeSuppressed || event.completion == nil || event.completion.source != completionOutputFallback || event.completion.removed == 0 {
+			t.Fatalf("retry lost completion facts: %+v", event)
+		}
+		output := event.completion.output.Content()
+		if output == "" || retainedOutput != "" && retainedOutput != output {
+			t.Fatal("retry did not preserve nonempty completion output")
+		}
+		retainedOutput = output
 	}
-	if stdinResult.PresentationDelta == nil || !stdinResult.PresentationDelta.OutputTruncated {
-		t.Fatalf("expected source truncation presentation delta, got %+v", stdinResult.PresentationDelta)
-	}
+	assertUnrelatedFile()
 	waitForManagerCount(t, manager, 0, 3*time.Second)
 }

@@ -1,5 +1,35 @@
 package config
 
+// NewInputApp captures settings declared together as typed inputs.
+func NewInputApp(root, workspace string, settings Settings, source SourceReport) App {
+	baseDir, err := resolveWorktreeBaseDir(root, settings.Worktrees.BaseDir)
+	if err != nil {
+		panic(err)
+	}
+	settings.Worktrees.BaseDir = baseDir
+	InheritReviewerSettings(&settings, source.Sources)
+	return App{AppName: DefaultAppName, PersistenceRoot: root, WorkspaceRoot: workspace, Settings: settings, Source: source}
+}
+
+type Loaders struct {
+	Workspace func(sharedRoot, mainRoot string, options LoadOptions) (App, error)
+	Global    func(options LoadOptions) (App, error)
+}
+
+func (l Loaders) LoadWorkspace(sharedRoot, mainRoot string, options LoadOptions) (App, error) {
+	if l.Workspace != nil {
+		return l.Workspace(sharedRoot, mainRoot, options)
+	}
+	return Load(sharedRoot, mainRoot, options)
+}
+
+func (l Loaders) LoadGlobal(options LoadOptions) (App, error) {
+	if l.Global != nil {
+		return l.Global(options)
+	}
+	return LoadGlobal(options)
+}
+
 // ApplyLoadOptionsToSnapshot applies request-scoped CLI-equivalent overrides
 // to an already loaded application configuration. It performs no filesystem or
 // environment reads, so callers can keep one immutable config snapshot across

@@ -63,7 +63,7 @@ func (p *exactScopeTaskWakeEvents) snapshot() []workflowcontract.Event {
 func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) {
 	persistenceRoot := t.TempDir()
 	workspaceRoot := t.TempDir()
-	persistence := sessiontest.NewPersistence()
+	persistence := sessiontest.NewMemoryPersistence(session.EventLogVersionV2)
 	store, err := session.Create(
 		persistenceRoot,
 		"exact-scope-test",
@@ -81,7 +81,7 @@ func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) 
 
 	settings := config.DefaultOnboardingSettings()
 	settings.Model = "gpt-6-sol"
-	settings = testsetup.WriteProviderSettings(t, persistenceRoot, settings)
+	settings = testsetup.ProviderSettings(settings)
 	filesystemContext, err := runtimewire.NewFilesystemContext(
 		workspaceRoot,
 		workspaceRoot,
@@ -103,9 +103,12 @@ func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) 
 	}
 	events := &exactScopeTaskWakeEvents{}
 	registry := NewRuntimeRegistry(nil).WithWorkflowEventPublisher(events.publish)
+	loaders := testsetup.StaticConfigLoaders(testsetup.ProgrammaticConfigAt(persistenceRoot, workspaceRoot, settings, testsetup.OmitReviewerContextWindow))
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		ConnectionResolver: authservice.NewConnectionResolver(persistenceRoot, nil, nil),
+		ConnectionResolver: authservice.NewConnectionResolver(persistenceRoot, nil, nil, loaders),
 		PersistenceRoot:    persistenceRoot,
+		OpenRunLog:         testsetup.OpenMemoryRunLog,
+		ConfigLoaders:      loaders,
 		ResourceLifecycle:  registry,
 		StoreOptions:       persistence.Options(),
 	})
@@ -187,10 +190,10 @@ func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) 
 		event.PrimaryEntityID != string(workflowRef.CurrentNode.TaskID) ||
 		len(event.RelatedIDs) != 2 ||
 		event.RelatedIDs[0] != sessionID.String() ||
-		event.RelatedIDs[1] != request.ToolCallID {
+		event.RelatedIDs[1] != string(request.ToolCallID) {
 		t.Fatalf("workflow wake event = %+v", event)
 	}
-	if err := registry.PromptResolvedScope(workflowHandle.Scope(), request.ToolCallID); err != nil {
+	if err := registry.PromptResolvedScope(workflowHandle.Scope(), string(request.ToolCallID)); err != nil {
 		t.Fatalf("resolve workflow prompt projection: %v", err)
 	}
 	projected = events.snapshot()
@@ -205,7 +208,7 @@ func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) 
 		cleared.PrimaryEntityID != string(workflowRef.CurrentNode.TaskID) ||
 		len(cleared.RelatedIDs) != 2 ||
 		cleared.RelatedIDs[0] != sessionID.String() ||
-		cleared.RelatedIDs[1] != request.ToolCallID {
+		cleared.RelatedIDs[1] != string(request.ToolCallID) {
 		t.Fatalf("workflow cleared event = %+v", cleared)
 	}
 	if err := workflowHandle.Stop(t.Context()); err != nil {

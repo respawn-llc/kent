@@ -20,7 +20,6 @@ import (
 	"core/server/workflowexecution"
 	"core/server/workflowruntime"
 	"core/server/workflowstore"
-	"core/shared/clientui"
 	"core/shared/config"
 	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
@@ -101,7 +100,7 @@ func workflowViewQuestionAnswer(answer string) tools.AskQuestionAnswer {
 
 func workflowViewApprovalRequest() tools.AskQuestionRequest {
 	return tools.AskQuestionRequest{
-		ToolCallID: uuid.NewString(),
+		ToolCallID: runtimeids.ToolCallID(uuid.NewString()),
 		StepID:     uuid.NewString(),
 		Question:   "Approve this workflow action?",
 		Approval:   true,
@@ -117,12 +116,8 @@ func newCurrentNodeViewFixture(t *testing.T, requiresApproval bool) currentNodeV
 	home := t.TempDir()
 	workspaceRoot := t.TempDir()
 	t.Setenv(config.PersistenceRootEnvName, filepath.Join(home, "kent-root"))
-	cfg, err := config.Load(workspaceRoot, workspaceRoot, config.LoadOptions{})
-	if err != nil {
-		t.Fatalf("config.Load: %v", err)
-	}
-	cfg.Settings = testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, cfg.Settings)
-	metadataStore := testsetup.OpenStore(t, cfg.PersistenceRoot)
+	cfg := testsetup.ProgrammaticConfigAt(filepath.Join(home, "kent-root"), workspaceRoot, config.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow)
+	metadataStore := testsetup.OpenMemoryRecordStore(t, cfg.PersistenceRoot)
 	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
 	if err != nil {
 		t.Fatalf("RegisterWorkspaceBinding: %v", err)
@@ -148,8 +143,10 @@ func newCurrentNodeViewFixture(t *testing.T, requiresApproval bool) currentNodeV
 	}
 	agentNodeID := currentNodeViewNodeID(t, definition, "agent")
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		ConnectionResolver: authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil),
+		ConnectionResolver: authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, testsetup.StaticConfigLoaders(cfg)),
+		OpenRunLog:         testsetup.OpenMemoryRunLog,
 		PersistenceRoot:    cfg.PersistenceRoot,
+		ConfigLoaders:      testsetup.StaticConfigLoaders(cfg),
 		StoreOptions:       metadataStore.AuthoritativeSessionStoreOptions(),
 	})
 	quiescence := &currentNodeViewStatusObservationSource{
@@ -178,7 +175,7 @@ func newCurrentNodeViewFixture(t *testing.T, requiresApproval bool) currentNodeV
 	if err != nil {
 		t.Fatalf("NewTaskDependencies: %v", err)
 	}
-	board, err := NewBoard(metadataStore, definitions, testsetup.QuestionsEnabled("coder"), projection)
+	board, err := NewBoard(metadataStore, definitions, projection)
 	if err != nil {
 		t.Fatalf("NewBoard: %v", err)
 	}
@@ -410,8 +407,10 @@ WHERE task_id = ? AND node_id = ? AND transition_branch_key IS NULL`,
 func (f currentNodeViewFixture) newAgentAuthority(t *testing.T) (*sessionruntime.Authority, sessionruntime.AgentRuntimePlan) {
 	t.Helper()
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		ConnectionResolver:            authservice.NewConnectionResolver(f.cfg.PersistenceRoot, nil, nil),
+		ConnectionResolver:            authservice.NewConnectionResolver(f.cfg.PersistenceRoot, nil, nil, testsetup.StaticConfigLoaders(f.cfg)),
+		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		PersistenceRoot:               f.cfg.PersistenceRoot,
+		ConfigLoaders:                 testsetup.StaticConfigLoaders(f.cfg),
 		ProjectWorkspaceContextReader: f.metadata,
 		StoreOptions:                  f.metadata.AuthoritativeSessionStoreOptions(),
 	})
@@ -426,7 +425,7 @@ func (f currentNodeViewFixture) newAgentAuthority(t *testing.T) (*sessionruntime
 func (f currentNodeViewFixture) startCurrentNodeQuestion(t *testing.T, started startedCurrentNodeViewTask) currentNodeViewQuestion {
 	t.Helper()
 	request := tools.AskQuestionRequest{
-		ToolCallID:             uuid.NewString(),
+		ToolCallID:             runtimeids.ToolCallID(uuid.NewString()),
 		StepID:                 uuid.NewString(),
 		Question:               "Proceed?",
 		Suggestions:            []string{"Yes", "No"},
@@ -524,7 +523,7 @@ func resolveWorkflowViewPrompt(
 		return fmt.Errorf("unsupported prompt resolution %T", resolution)
 	}
 	_, err = authority.ResolvePromptBatch(context.Background(), sessionID, stepID, []sessionruntime.PromptAnswerCommand{{
-		ToolCallID: clientui.ToolCallID(request.ToolCallID),
+		ToolCallID: runtimeids.ToolCallID(request.ToolCallID),
 		Payload:    payload,
 	}})
 	return err

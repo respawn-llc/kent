@@ -7,7 +7,9 @@ import (
 	tuiinput "core/cli/tui/input"
 	"core/shared/clientui"
 	"core/shared/protoapi"
+	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
+	"core/shared/runtimeids"
 	"core/shared/textutil"
 	"errors"
 	"fmt"
@@ -61,6 +63,7 @@ func (c uiAskController) acceptEvent(evt askEvent) tea.Cmd {
 	incomingToolCallID := strings.TrimSpace(transcriptPromptToolCallID(evt.prompt))
 	if m.ask.hasCurrent() && strings.TrimSpace(transcriptPromptToolCallID(m.ask.current.prompt)) == incomingToolCallID {
 		m.ask.current.prompt = evt.prompt
+		m.ask.current.statusPreview = evt.statusPreview
 		return m.scheduleCurrentQuestionProjection()
 	}
 	if !m.ask.hasCurrent() {
@@ -102,6 +105,7 @@ func (c uiAskController) resolvePrompt(toolCallID string) tea.Cmd {
 		return m.scheduleCurrentQuestionProjection()
 	}
 	m.ask.current = nil
+	m.ask.answerAccepted = false
 	m.ask.currentToken = nextNonZeroToken(m.ask.currentToken)
 	m.ask.activeProjection = nil
 	m.ask.latestDesiredProjection = nil
@@ -223,6 +227,9 @@ func (c uiAskController) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case tea.KeyEnter:
 		if !m.askHasVisibleAnswerFocus() {
+			return m, nil
+		}
+		if m.ask.answerAccepted {
 			return m, nil
 		}
 		if m.ask.activeDelivery != nil {
@@ -480,9 +487,9 @@ func (c uiAskController) answer(resp clientui.PromptAnswer, err error) (bool, bo
 		return false, false, nil
 	}
 	if answerToolCallID == "" {
-		resp.ToolCallID = clientui.ToolCallID(currentToolCallID)
+		resp.ToolCallID = runtimeids.ToolCallID(currentToolCallID)
 	} else {
-		resp.ToolCallID = clientui.ToolCallID(answerToolCallID)
+		resp.ToolCallID = runtimeids.ToolCallID(answerToolCallID)
 	}
 	active, cmd, deliveryErr := m.promptAnswers.delivery(m.ask.current.prompt, resp, err)
 	if deliveryErr != nil {
@@ -498,6 +505,7 @@ func (c uiAskController) setActiveAsk(evt askEvent) {
 	current := evt
 	m.ask.currentToken = nextNonZeroToken(m.ask.currentToken)
 	m.ask.current = &current
+	m.ask.answerAccepted = false
 	m.ask.activeProjection = nil
 	m.ask.latestDesiredProjection = nil
 	m.ask.selectedOption = nil
@@ -535,11 +543,14 @@ func (c uiAskController) applyDeliveryResult(result promptAnswerDeliveryResultMs
 	if m == nil || !m.ask.activeDelivery.matches(result.key, result.generation) {
 		return nil
 	}
-	if result.err == nil {
-		return c.resolvePrompt(string(result.key.toolCallID))
-	}
 	c.cancelActiveDelivery()
 	m.activity = uiActivityQuestion
+	if result.err == nil {
+		if result.outcome == promptpb.AnswerBatchOutcome_ANSWER_BATCH_OUTCOME_RESOLVED {
+			m.ask.answerAccepted = true
+		}
+		return nil
+	}
 	if errors.Is(result.err, context.Canceled) || runtimeattach.IsRuntimeConnectionError(result.err) {
 		return nil
 	}

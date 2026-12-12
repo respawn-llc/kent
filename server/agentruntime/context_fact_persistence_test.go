@@ -145,7 +145,7 @@ func TestFailedCompactionContextFactWriteDoesNotFailCompactionOrRetryLater(t *te
 }
 
 func TestSuccessfulAgentStepEstablishesAbsentManualEligibilityFact(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	record := session.PersistedSessionRecord{
 		SessionDir:   store.Dir(),
 		Meta:         textutil.Value(store.Meta()),
@@ -176,7 +176,7 @@ func TestSuccessfulAgentStepEstablishesAbsentManualEligibilityFact(t *testing.T)
 }
 
 func TestSuccessfulCompactionEstablishesBothAbsentContextFacts(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	record := session.PersistedSessionRecord{
 		SessionDir:   store.Dir(),
 		Meta:         textutil.Value(store.Meta()),

@@ -23,7 +23,7 @@ import (
 
 func TestReplaceHistoryDoesNotMutateRuntimeStateWhenEventAppendFails(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
 		t.Fatalf("persist seed message: %v", err)
@@ -73,7 +73,7 @@ func TestReplaceHistoryDoesNotMutateRuntimeStateWhenEventAppendFails(t *testing.
 func TestRestoreMessagesFailsOnMalformedHistoryReplacementPayload(t *testing.T) {
 	t.Parallel()
 	t.Run("non-legacy payload fails materialization", func(t *testing.T) {
-		store := mustCreateTestSession(t)
+		store := mustCreateFileTestSession(t)
 		writeMalformedLegacyHistoryReplacement(t, store, "local")
 
 		_, err := store.MaterializeEventLog()
@@ -87,7 +87,7 @@ func TestRestoreMessagesFailsOnMalformedHistoryReplacementPayload(t *testing.T) 
 	})
 
 	t.Run("legacy reviewer rollback is ignored", func(t *testing.T) {
-		store := mustCreateTestSession(t)
+		store := mustCreateFileTestSession(t)
 		writeMalformedLegacyHistoryReplacement(
 			t,
 			store,
@@ -122,7 +122,7 @@ func TestRestoreMessagesFailsOnMalformedHistoryReplacementPayload(t *testing.T) 
 
 func TestHistoryReplacementResetsDiagnosticDedupe(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	diagnosticKey := "test_diagnostic"
 	if err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, beforeStepID string) error {
@@ -173,7 +173,7 @@ func TestHistoryReplacementResetsDiagnosticDedupe(t *testing.T) {
 
 func TestReopenedSessionHistoryReplacementResetsDiagnosticDedupe(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	diagnosticKey := "test_diagnostic"
 	if err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, beforeStepID string) error {
@@ -200,7 +200,7 @@ func TestReopenedSessionHistoryReplacementResetsDiagnosticDedupe(t *testing.T) {
 		t.Fatalf("persist compaction replacement: receipt=%+v error=%v", receipt, err)
 	}
 
-	reopened := mustOpenTestSession(t, store.Dir())
+	reopened := mustOpenFileTestSession(t, store.Dir())
 	restored := mustNewTestEngine(t, reopened, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	if err := withActiveTestRun(t, restored, ActiveKindUserTurn, func(_ context.Context, afterStepID string) error {
 		return restored.steerPersistedDiagnosticEntry(
@@ -279,7 +279,7 @@ func TestCommittedCompactionHistoryReplacementInvalidatesUsageAcrossImmediateReo
 	t.Parallel()
 	observerErr := errors.New("history replacement metadata observer failure")
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-	store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	engine := mustNewExecTestEngine(t, store, &fakeClient{}, Config{Model: "gpt-6-sol"})
 	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
 		t.Fatalf("persist seed message: %v", err)
@@ -310,7 +310,7 @@ func TestCommittedCompactionHistoryReplacementInvalidatesUsageAcrossImmediateReo
 		t.Fatalf("committed replacement outcome: receipt=%+v error=%v", receipt, err)
 	}
 
-	reopenedStore := mustOpenTestSession(t, store.Dir())
+	reopenedStore := mustOpenFileTestSession(t, store.Dir())
 	if usage := reopenedStore.Meta().UsageState; usage != nil {
 		t.Fatalf("immediate reopen restored pre-compaction usage: %+v", usage)
 	}
@@ -328,7 +328,7 @@ func TestHistoryReplacementAppendObserverFailureUpdatesLiveActiveListForNextTurn
 	t.Parallel()
 	observerErr := errors.New("history replacement observer failure")
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-	store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	client := &fakeClient{responses: []llm.Response{{
 		Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("done")},
 		Usage:     llm.Usage{WindowTokens: 200_000},
@@ -413,7 +413,7 @@ func newCommittedRemoteCompactionFixture(
 ) *committedRemoteCompactionFixture {
 	t.Helper()
 	fixture := &committedRemoteCompactionFixture{
-		store: mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(observer)),
+		store: mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(observer)),
 		client: &fakeCompactionClient{
 			compactionResponses: []llm.CompactionResponse{{
 				OutputItems: []llm.ResponseItem{llm.ResponseItem{
@@ -571,7 +571,7 @@ func TestCompactNowReconcilesLiveUsageWhenFinalUsageObserverFails(t *testing.T) 
 
 	reopened := mustNewTestEngine(
 		t,
-		mustOpenTestSession(t, fixture.store.Dir()),
+		mustOpenFileTestSession(t, fixture.store.Dir()),
 		&fakeClient{},
 		tools.NewRegistry(),
 		Config{Model: "gpt-6-sol"},
@@ -651,7 +651,7 @@ func TestCompactNowClearsContractWhenMetadataObserverFails(t *testing.T) {
 
 func TestRealCompactionClearsPersistedCompactionSoonReminderStateAcrossReopenAndFork(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, &fakeClient{responses: []llm.Response{{
 		Assistant: llm.Message{
 			Role:    llm.RoleAssistant,
@@ -708,7 +708,7 @@ func TestRealCompactionClearsPersistedCompactionSoonReminderStateAcrossReopenAnd
 		t.Fatalf("persist post-compaction fork target: %v", err)
 	}
 
-	reopenedStore := mustOpenTestSession(t, store.Dir())
+	reopenedStore := mustOpenFileTestSession(t, store.Dir())
 	reopened := mustNewTestEngine(t, reopenedStore, &fakeClient{}, tools.NewRegistry(), Config{
 		Model:                 "gpt-6-sol",
 		ContextWindowTokens:   2_000,
@@ -789,7 +789,7 @@ func TestRealCompactionClearsPersistedCompactionSoonReminderStateAcrossReopenAnd
 
 func TestCompactionDispatchTaskAwarenessErrorRetainsPendingSummary(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	countErr := errors.New("workflow task comment count failure")
 	awareness := &failingWorkflowTaskAwarenessSource{}
 	scopeID := runtimeids.NewExecutionScopeID()
@@ -870,7 +870,7 @@ func TestCommittedHistoryReplacementPreventsStaleUsageFromLaterMetadataPersisten
 	replacementErr := errors.New("history replacement observer failure")
 	usageErr := errors.New("compacted usage observer failure")
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-	store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
 		t.Fatalf("persist seed message: %v", err)
@@ -914,7 +914,7 @@ func TestCommittedHistoryReplacementPreventsStaleUsageFromLaterMetadataPersisten
 		t.Fatalf("persist later metadata: %v", err)
 	}
 
-	reopened := mustOpenTestSession(t, store.Dir())
+	reopened := mustOpenFileTestSession(t, store.Dir())
 	usage := reopened.Meta().UsageState
 	if usage == nil || !textutil.EqualOptional(usage.InputTokens, compactedUsage.InputTokens) || usage.WindowTokens != compactedUsage.WindowTokens {
 		t.Fatalf("reopened usage after later metadata persistence: %+v", usage)
@@ -926,7 +926,7 @@ func TestWorkflowBudgetResetFailureKeepsCommittedReplacementLive(t *testing.T) {
 	resetErr := errors.New("workflow protocol budget reset failure")
 	scopeID := runtimeids.NewExecutionScopeID()
 	controller := &workflowBudgetResetFailureController{err: resetErr}
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	var events []Event
 	engine := mustNewWorkflowTestEngine(t, store, &fakeClient{}, &workflowruntime.CurrentNodeExecutionConfig{
 		ScopeID:        scopeID,

@@ -90,8 +90,8 @@ func newSettingsPlan(t *testing.T, workspace string, settings config.Settings) (
 	return newSettingsPlanWithSource(t, workspace, settings, config.SourceReport{})
 }
 
-func sessionPlanWithSnapshot(plan SessionPlan, store *session.Store, containerDir string) SessionPlan {
-	return sessionPlanWithMeta(plan, store.Meta(), containerDir)
+func sessionPlanWithSnapshot(plan SessionPlan, store *session.Store) SessionPlan {
+	return sessionPlanWithMeta(plan, store.Meta())
 }
 
 func newSettingsPlanWithSource(t *testing.T, workspace string, settings config.Settings, source config.SourceReport) (SessionPlan, *session.Store) {
@@ -103,7 +103,7 @@ func newSettingsPlanWithSource(t *testing.T, workspace string, settings config.S
 		ConfiguredModelName: settings.Model,
 		WorkspaceRoot:       workspace,
 		Source:              source,
-	}, store, filepath.Dir(store.Dir())), store
+	}, store), store
 }
 
 func testStoreForPlannerPlan(t *testing.T, planner Planner, plan SessionPlan) *session.Store {

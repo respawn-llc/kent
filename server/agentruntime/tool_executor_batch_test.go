@@ -21,7 +21,7 @@ type concurrentSiblingTool struct {
 }
 
 func (h concurrentSiblingTool) Call(ctx context.Context, call tools.Call) (tools.Result, error) {
-	h.started <- call.ID
+	h.started <- string(call.ID)
 	select {
 	case <-h.release:
 		return tools.Result{Output: json.RawMessage(`{"ok":true}`)}, nil
@@ -50,7 +50,7 @@ func assertWorkflowToolSiblingsConcurrent(t *testing.T, call llm.ToolCall) {
 	started := make(chan string, len(calls))
 	release := make(chan struct{})
 	handler := concurrentSiblingTool{started: started, release: release}
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{},
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{},
 		newTestToolRegistry(t,
 			tools.HandlerRegistration{ID: toolspec.ID(call.Name), Handler: handler},
 		), Config{Model: "gpt-6-sol"})
@@ -171,7 +171,7 @@ func (h durableIntentToolHandler) Call(_ context.Context, call tools.Call) (tool
 			continue
 		}
 		for _, persistedCall := range message.ToolCalls {
-			if persistedCall.CallID == call.ID {
+			if persistedCall.CallID == string(call.ID) {
 				found = true
 			}
 		}
@@ -185,7 +185,7 @@ func (h durableIntentToolHandler) Call(_ context.Context, call tools.Call) (tool
 }
 
 func TestLocalToolHandlerStartsAfterAcceptedIntentIsDurable(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	observed := make(chan durableIntentObservation, 1)
 	call := llm.ToolCall{
 		ID:    "durable-intent",
@@ -226,7 +226,7 @@ func TestExecuteToolCallsCommitsHandlerErrorAsHonestResult(t *testing.T) {
 	handlerErr := errors.New("handler failed")
 	engine := mustNewTestEngine(
 		t,
-		mustCreateTestSession(t),
+		mustCreateFileTestSession(t),
 		&fakeClient{},
 		newTestToolRegistry(t, tools.HandlerRegistration{
 			ID:      toolspec.ToolExecCommand,
@@ -260,7 +260,7 @@ func TestExecuteToolCallsCommitsHandlerErrorAsHonestResult(t *testing.T) {
 }
 
 func TestExecuteSiblingToolCallsIndependentlyAdmitOneApprovalAndCommitOneGroup(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(
 		t,
 		store,
@@ -295,7 +295,7 @@ func TestExecuteSiblingToolCallsIndependentlyAdmitOneApprovalAndCommitOneGroup(t
 	}
 	facts := mustNewestTranscriptFacts(t, engine)
 	for _, call := range calls {
-		if rows := countHydratedToolRows(facts, call.ID); rows != 1 {
+		if rows := countHydratedToolRows(facts, string(call.ID)); rows != 1 {
 			t.Fatalf("projected tool rows for %s = %d, want 1", call.ID, rows)
 		}
 	}

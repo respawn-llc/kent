@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -229,14 +230,23 @@ func TestRunnerBuiltinFileReadAddsTotalLineCountForHeadTailAndPowerShell(t *test
 func TestRunnerBuiltinFileReadSkipsFullHeadTailAndLargeFiles(t *testing.T) {
 	smallPath := writeTextFile(t, "small.txt", "line 1\nline 2\n")
 	largePath := filepath.Join(t.TempDir(), "large.txt")
-	if err := os.WriteFile(largePath, []byte(strings.Repeat("x", 1024*1024+1)), 0o644); err != nil {
-		t.Fatalf("write large file: %v", err)
-	}
+	largeText := strings.Repeat("x", 1024*1024+1)
 	binaryPath := filepath.Join(t.TempDir(), "binary.txt")
 	if err := os.WriteFile(binaryPath, []byte("line 1\x00line 2\n"), 0o644); err != nil {
 		t.Fatalf("write binary file: %v", err)
 	}
-	runner := mustNewRunner(t, Settings{Mode: config.ShellPostprocessingModeBuiltin})
+	runner, err := newRunner(Settings{Mode: config.ShellPostprocessingModeBuiltin, PersistenceRoot: t.TempDir()}, func(path string) (fileReadFacts, error) {
+		if path != largePath {
+			return inspectFileRead(path)
+		}
+		return fileReadFacts{regular: true, size: int64(len(largeText)), open: func() (io.ReadCloser, error) {
+			t.Error("postprocessing must skip the oversized file before opening it")
+			return io.NopCloser(strings.NewReader(largeText)), nil
+		}}, nil
+	})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
 	tests := []struct {
 		name    string
 		command string

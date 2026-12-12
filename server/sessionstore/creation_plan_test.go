@@ -30,10 +30,12 @@ func (o *blockedCloneClock) now() time.Time {
 func TestCommittedCloneReplaysThroughTheOwningSourceStore(t *testing.T) {
 	parent := newSessionTestStoreAt(t, t.TempDir())
 	parentLog := mustMaterializeSessionTestEventLog(t, parent)
-	for range forkReplayFlushEventCount + 1 {
-		if _, _, err := parentLog.AppendRecord(nil, userMessagePayload(t, "before clone")); err != nil {
-			t.Fatal(err)
-		}
+	inputs := make([]EventRecordAppendInput, forkReplayFlushEventCount+1)
+	for index := range inputs {
+		inputs[index] = EventRecordAppendInput{Payload: userMessagePayload(t, "before clone")}
+	}
+	if _, _, err := parentLog.AppendRecordBatchAtomic(inputs); err != nil {
+		t.Fatal(err)
 	}
 	parentMeta := parent.Meta()
 	descriptor, err := NewCreateSessionDescriptor(runtimeids.NewSessionID(), filepath.Dir(parent.Dir()), "workspace", parentMeta.WorkspaceRoot, testSessionCategory)
@@ -119,7 +121,7 @@ func TestResumeCreationPreservesCommittedCloneAndSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	recovered, err := ResumeCreation(record, thinking)
+	recovered, err := ResumeCreation(record, &PersistedSessionRecord{SessionDir: parent.Dir(), Meta: &parentMeta}, thinking)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +160,7 @@ func TestResumeCreationRejectsEstablishedSession(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			meta := cloneMeta(base)
 			test.set(&meta)
-			if _, err := ResumeCreation(PersistedSessionRecord{SessionDir: store.Dir(), Meta: &meta}, ForkThinking{}); err == nil {
+			if _, err := ResumeCreation(PersistedSessionRecord{SessionDir: store.Dir(), Meta: &meta}, nil, ForkThinking{}); err == nil {
 				t.Fatal("established Session granted permission to recreate history")
 			}
 		})
@@ -251,10 +253,12 @@ func TestCommittedClonePreservesSourceContextAndDoesNotReplayTwice(t *testing.T)
 		t.Fatal(err)
 	}
 	parentLog := mustMaterializeSessionTestEventLog(t, parent)
-	for range forkReplayFlushEventCount + 1 {
-		if _, _, err := parentLog.AppendRecord(nil, userMessagePayload(t, "cloned history")); err != nil {
-			t.Fatal(err)
-		}
+	inputs := make([]EventRecordAppendInput, forkReplayFlushEventCount+1)
+	for index := range inputs {
+		inputs[index] = EventRecordAppendInput{Payload: userMessagePayload(t, "cloned history")}
+	}
+	if _, _, err := parentLog.AppendRecordBatchAtomic(inputs); err != nil {
+		t.Fatal(err)
 	}
 	descriptor, err := NewCreateSessionDescriptor(runtimeids.NewSessionID(), filepath.Dir(parent.Dir()), "workspace", parent.Meta().WorkspaceRoot, testSessionCategory)
 	if err != nil {
@@ -381,6 +385,86 @@ func TestCommittedCloneDoesNotHideFailedMetadataPublication(t *testing.T) {
 	}
 	if _, err := MaterializeCommittedClone(t.Context(), plan, log, WithPersistenceObserver(sessionTestPersistence), WithPersistedSessionResolver(sessionTestPersistence)); err == nil {
 		t.Fatal("retry accepted clone without its committed derived metadata")
+	}
+}
+
+func TestResumeCommittedCloneOpensSourceInItsPersistedContainer(t *testing.T) {
+	root := t.TempDir()
+	projectID := "550e8400-e29b-41d4-a716-446655440000"
+	parent := newSessionTestStoreAt(t, filepath.Join(root, "projects", "project-"+projectID, "sessions"))
+	log := mustMaterializeSessionTestEventLog(t, parent)
+	if _, _, err := log.AppendRecord(nil, userMessagePayload(t, "source")); err != nil {
+		t.Fatal(err)
+	}
+	meta := parent.Meta()
+	descriptor, err := NewCreateSessionDescriptor(runtimeids.NewSessionID(), filepath.Join(root, "projects", projectID, "sessions"), meta.WorkspaceContainer, meta.WorkspaceRoot, testSessionCategory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	thinking := ForkThinking{Desired: "medium", PreserveNativeUpdates: true}
+	plan, err := PrepareClone(descriptor, PersistedSessionRecord{SessionDir: parent.Dir(), Meta: &meta}, nil, thinking)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sessionTestPersistence.ObservePersistedStore(t.Context(), plan.Snapshot()); err != nil {
+		t.Fatal(err)
+	}
+	record, err := ResolvePersistedSessionRecord(t.Context(), sessionTestPersistence, descriptor.SessionID().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := ResumeCreation(record, &PersistedSessionRecord{SessionDir: parent.Dir(), Meta: &meta}, thinking)
+	if err != nil || resumed == nil || resumed.SourceDescriptor() == nil {
+		t.Fatalf("ResumeCreation = %v, %v", resumed, err)
+	}
+	source, err := MaterializeSessionDescriptor(root, *resumed.SourceDescriptor(), sessionTestPersistence.options()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened := mustMaterializeSessionTestEventLog(t, source)
+	clone, err := MaterializeCommittedClone(t.Context(), *resumed, reopened, sessionTestPersistence.options()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if clone.Dir() != record.SessionDir || clone.Meta().LastSequence != meta.LastSequence {
+		t.Fatalf("clone = (%q, %d), want (%q, %d)", clone.Dir(), clone.Meta().LastSequence, record.SessionDir, meta.LastSequence)
+	}
+}
+
+func TestCloneRejectsMatchingSessionIDFromAnotherDirectory(t *testing.T) {
+	parent := newSessionTestStore(t)
+	meta := parent.Meta()
+	parentID, err := runtimeids.ParseSessionID(meta.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherPersistence := &testSessionMetadata{records: make(map[string]PersistedSessionRecord)}
+	other, err := NewLazyWithID(parentID, t.TempDir(), meta.WorkspaceContainer, meta.WorkspaceRoot, testSessionCategory, otherPersistence.options()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.EnsureDurable(); err != nil {
+		t.Fatal(err)
+	}
+	otherLog := mustMaterializeSessionTestEventLog(t, other)
+	if _, _, err := otherLog.AppendRecord(nil, userMessagePayload(t, "different artifact")); err != nil {
+		t.Fatal(err)
+	}
+	childID := runtimeids.NewSessionID()
+	descriptor, err := NewCreateSessionDescriptor(childID, t.TempDir(), meta.WorkspaceContainer, meta.WorkspaceRoot, testSessionCategory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := sessionTestPersistence.options()
+	plan, err := PrepareClone(descriptor, PersistedSessionRecord{SessionDir: parent.Dir(), Meta: &meta}, nil, ForkThinking{Desired: "medium"}, options...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := MaterializeClone(t.Context(), plan, otherLog, options...); !errors.Is(err, errResolverRecordSessionDirMismatch) {
+		t.Fatalf("clone from different artifact with matching ID: %v", err)
+	}
+	if _, err := ResolvePersistedSessionRecord(t.Context(), sessionTestPersistence, childID.String()); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("rejected clone published a child Session: %v", err)
 	}
 }
 

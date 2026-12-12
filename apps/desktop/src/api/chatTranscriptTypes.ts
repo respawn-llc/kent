@@ -42,7 +42,6 @@ export type ChatGoalFacts = Readonly<{
     status: "active" | "paused" | "complete";
     created_at: string;
     updated_at: string;
-    Suspended: boolean;
   }> | null;
   Availability: "available" | "agent_capability_missing" | null;
 }>;
@@ -79,8 +78,8 @@ export type ChatPatchPresentation =
       }>[];
     }>;
 export type ChatToolPresentation = Readonly<{
-  Presentation: "default" | "shell" | "ask_question";
-  RenderBehavior: string;
+  Presentation: "default" | "shell" | "ask_question" | "web_search";
+  RenderBehavior: "default" | "shell" | "ask_question";
   IsShell: boolean;
   UserInitiated: boolean;
   Command: string;

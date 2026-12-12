@@ -91,7 +91,7 @@ func StartServeServer(ctx context.Context, req Request) (*ServeServer, error) {
 			cancelSignIn()
 		}
 	}()
-	authSupport, err := serverbootstrap.BuildAuthSupport(signInCtx, root, store, environment.Lookup)
+	authSupport, err := serverbootstrap.BuildAuthSupport(signInCtx, root, store, environment.Lookup, config.Loaders{})
 	if err != nil {
 		return nil, err
 	}
@@ -388,20 +388,13 @@ func (d *startupGatewayDependencies) activate(ctx context.Context, resp *onboard
 		panicOnMetadataMigrationFailure(err)
 		return d.activationError(resp, err)
 	}
-	background, err := serverbootstrap.BuildShellManager(refreshed.Config)
-	if err != nil {
-		return d.activationError(resp, err)
-	}
-	appCore, err := core.NewWithContextOptions(
+	appCore, err := startCore(
 		ctx,
 		refreshed.Config,
 		d.authSupport,
-		background,
 		coreOptionsForBootstrap(d.bootstrap, d.rootLease),
 	)
 	if err != nil {
-		_ = background.Close()
-		panicOnMetadataMigrationFailure(err)
 		return d.activationError(resp, err)
 	}
 	d.rootLease = nil
@@ -566,6 +559,12 @@ func (d *startupGatewayDependencies) ProjectViewClient() apicontract.ProjectView
 func (d *startupGatewayDependencies) WorkflowClient() apicontract.WorkflowService {
 	if c := d.activeCore(); c != nil {
 		return c.WorkflowClient()
+	}
+	return nil
+}
+func (d *startupGatewayDependencies) TaskImportClient() apicontract.TaskImportService {
+	if c := d.activeCore(); c != nil {
+		return c.TaskImportClient()
 	}
 	return nil
 }

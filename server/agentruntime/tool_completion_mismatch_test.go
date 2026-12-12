@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -18,7 +19,7 @@ import (
 
 func TestToolCompletionDeletionMismatchPanicsBeforePersistenceInDebug(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
 		Model: "gpt-6-sol",
 		Debug: true,
@@ -60,7 +61,7 @@ func TestToolCompletionDeletionMismatchPanicsBeforePersistenceInDebug(t *testing
 
 func TestToolCompletionDeletionMismatchReleaseFallbackPersistsRecovery(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
 		Model: "gpt-6-sol",
 	})
@@ -73,7 +74,7 @@ func TestToolCompletionDeletionMismatchReleaseFallbackPersistsRecovery(t *testin
 	}
 	assertDeletionMismatchFallback(t, engine, store, result)
 
-	reopened := mustOpenTestSession(t, store.Dir())
+	reopened := mustOpenFileTestSession(t, store.Dir())
 	restored := mustNewTestEngine(t, reopened, &fakeClient{}, tools.NewRegistry(), Config{
 		Model: "gpt-6-sol",
 	})
@@ -82,7 +83,7 @@ func TestToolCompletionDeletionMismatchReleaseFallbackPersistsRecovery(t *testin
 
 func TestToolCompletionDeletionMismatchDoesNotApplyUncommittedFallback(t *testing.T) {
 	t.Parallel()
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	var emitted []Event
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
 		Model:   "gpt-6-sol",
@@ -123,7 +124,7 @@ func TestToolCompletionDeletionMismatchAppliesCommittedFallbackAfterObserverErro
 	t.Parallel()
 	observerErr := errors.New("mismatch observer failure")
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-	store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	var emitted []Event
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
 		Model:   "gpt-6-sol",
@@ -153,12 +154,12 @@ func TestToolCompletionDeletionMismatchAppliesCommittedFallbackAfterObserverErro
 type mismatchedDeletionTool struct{}
 
 func (mismatchedDeletionTool) Call(_ context.Context, call tools.Call) (tools.Result, error) {
-	return mismatchedDeletionResult(call.ID), nil
+	return mismatchedDeletionResult(string(call.ID)), nil
 }
 
 func TestExecuteToolCallsCommitsCompletionDiagnosticInResultGroup(t *testing.T) {
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-	store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	engine := mustNewTestEngine(
 		t,
 		store,
@@ -214,14 +215,14 @@ func mismatchedDeletionCompletion(t *testing.T, engine *Engine, stepID string) t
 	if _, err := engine.transcriptRuntimeState().RecordLiveToolStart(stepID, normalized); err != nil {
 		t.Fatalf("record live deletion call: %v", err)
 	}
-	return mismatchedDeletionResult(call.ID)
+	return mismatchedDeletionResult(string(call.ID))
 }
 
 func mismatchedDeletionResult(callID string) tools.Result {
 	received := patchformat.WholeFileDeletionOperationID{HunkOrdinal: 9}
 	group := patchformat.WholeFileDeletionGroupID{FirstOperation: received}
 	return tools.Result{
-		CallID: callID,
+		CallID: runtimeids.ToolCallID(callID),
 		Name:   toolspec.ToolPatch,
 		Output: json.RawMessage(`{"ok":true}`),
 		PresentationDelta: &transcript.ToolResultPresentationDelta{
@@ -282,7 +283,7 @@ func assertDeletionMismatchFallback(t *testing.T, engine *Engine, store *session
 		if item.Role != nil && *item.Role == llm.RoleDeveloper {
 			t.Fatalf("operator feedback leaked into provider items: %+v", item)
 		}
-		if isToolOutputItem(item.Type) && item.CallID != nil && *item.CallID == result.CallID {
+		if isToolOutputItem(item.Type) && item.CallID != nil && *item.CallID == string(result.CallID) {
 			outputCount++
 		}
 	}

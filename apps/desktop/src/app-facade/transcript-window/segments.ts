@@ -91,11 +91,9 @@ export function shareSegment(
   return { ...segment, entries };
 }
 
-/** Merge at most two sorted source arrays; overlap has already been validated and shared. */
+/** Merge the bounded sorted pages; overlap has already been validated and shared. */
 export function residentRows(segments: ResidentSegments): readonly CommittedRow[] {
-  const left = segments[0]?.entries ?? [];
-  const right = segments[1]?.entries ?? [];
-  return mergeRows(left, right);
+  return segments.reduce<readonly CommittedRow[]>((rows, segment) => mergeRows(rows, segment.entries), []);
 }
 
 export function mergeRows(

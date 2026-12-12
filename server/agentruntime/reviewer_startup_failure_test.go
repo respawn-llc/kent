@@ -13,7 +13,7 @@ import (
 )
 
 func TestReviewerStartupFailureSurfacesWithoutReenteringProtectedRuntimeFIFO(t *testing.T) {
-	engine := mustNewExecTestEngine(t, mustCreateTestSession(t), &fakeClient{}, Config{Model: "gpt-6-sol"})
+	engine := mustNewExecTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, Config{Model: "gpt-6-sol"})
 	startupErr := errors.New("publish Reviewer activity")
 	done := make(chan error, 1)
 	go func() {
@@ -51,7 +51,7 @@ func TestReviewerPreparationFailureLeavesActivityInactive(t *testing.T) {
 	cfg := reviewerPromptConfig(filepath.Join(t.TempDir(), "missing-reviewer-prompt.md"))
 	cfg.Reviewer.Frequency = "all"
 	cfg.Reviewer.Client = reviewerClient
-	engine := mustNewExecTestEngine(t, mustCreateTestSession(t), &fakeClient{responses: []llm.Response{finalTextResponse("done")}}, cfg)
+	engine := mustNewExecTestEngine(t, mustCreateFileTestSession(t), &fakeClient{responses: []llm.Response{finalTextResponse("done")}}, cfg)
 
 	if _, err := engine.SubmitUserMessage(t.Context(), "hello"); err != nil {
 		t.Fatalf("submit: %v", err)
@@ -73,7 +73,7 @@ func TestReviewerPreparationFailureLeavesActivityInactive(t *testing.T) {
 }
 
 func TestPreparedReviewerReservationBlocksRetirementBeforeInvocation(t *testing.T) {
-	engine := mustNewExecTestEngine(t, mustCreateTestSession(t), &fakeClient{}, Config{Model: "gpt-6-sol"})
+	engine := mustNewExecTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, Config{Model: "gpt-6-sol"})
 	stepID := runtimeTestStepID("reviewer-reservation")
 
 	if !engine.reserveReviewerActivity(stepID) {

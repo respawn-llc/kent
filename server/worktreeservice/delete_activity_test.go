@@ -599,7 +599,7 @@ func TestDeleteWorktreeRejectsInFlightStartAndCompletesUnrelatedWorktree(t *test
 }
 
 func TestDeleteWorktreeRejectsLiveRunAndCompletesUnrelatedWorktree(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	busy := mustCreateWorktree(t, env, "feature/delete-live-run-busy")
 	unrelated := mustCreateWorktree(t, env, "feature/delete-live-run-unrelated")
 	busySession := createServiceTestSession(t, env.store, env.cfg, env.binding)
@@ -671,7 +671,7 @@ func TestDeleteWorktreeRejectsLiveRunAndCompletesUnrelatedWorktree(t *testing.T)
 }
 
 func TestDeleteWorktreeRejectsRunningReviewer(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	busy := mustCreateWorktree(t, env, "feature/delete-running-reviewer-busy")
 	sessionID := env.session.Meta().SessionID
 	updateServiceTestSessionTarget(t, env, sessionID, env.binding.WorkspaceID, busy.WorktreeID, ".")
@@ -749,7 +749,7 @@ func TestDeleteWorktreeRejectsRunningReviewer(t *testing.T) {
 }
 
 func TestDeleteWorktreeRejectsAcceptedPendingTransitionBeforeMovingSessions(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	target := mustCreateWorktree(t, env, "feature/delete-pending-transition")
 	idleSessionID, blockedSessionID, idleState, blockedState := createDeleteTargetSessionPair(t, env, target)
 	_, engine := openDeleteActivityRuntime(t, env, target, blockedSessionID, "delete-pending-transition", deleteActivityTestLLMClient{})
@@ -821,7 +821,7 @@ func TestDeleteWorktreeRejectsAcceptedPendingTransitionBeforeMovingSessions(t *t
 }
 
 func TestDeleteWorktreeRejectsInProgressTransitionBeforeMovingSessions(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	target := mustCreateWorktree(t, env, "feature/delete-in-progress-transition")
 	idleSessionID, blockedSessionID, idleState, blockedState := createDeleteTargetSessionPair(t, env, target)
 	_, engine := openDeleteActivityRuntime(t, env, target, blockedSessionID, "delete-in-progress-transition", deleteActivityTestLLMClient{})
@@ -859,7 +859,7 @@ func TestDeleteWorktreeRejectsInProgressTransitionBeforeMovingSessions(t *testin
 }
 
 func TestDeleteWorktreeRejectsAcceptedQueuedInputBeforeMovingSessions(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	target := mustCreateWorktree(t, env, "feature/delete-queued-input")
 	idleSessionID, blockedSessionID, idleState, blockedState := createDeleteTargetSessionPair(t, env, target)
 	client := deleteActivityObservedLLMClient{requests: make(chan struct{}, 1)}
@@ -959,7 +959,7 @@ func TestDeleteWorktreeRejectsAcceptedQueuedInputBeforeMovingSessions(t *testing
 }
 
 func TestDeleteWorktreeRejectsSelectedWorkflowBeforeProviderWork(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	target := mustCreateWorktree(t, env, "feature/delete-selected-workflow")
 	idleSessionID, blockedSessionID, idleState, blockedState := createDeleteTargetSessionPair(t, env, target)
 	client := deleteActivityObservedLLMClient{requests: make(chan struct{}, 1)}

@@ -2,6 +2,7 @@ package sessionservice
 
 import (
 	"context"
+	"core/shared/config"
 	"errors"
 	"log/slog"
 	"os"
@@ -77,7 +78,7 @@ func newSessionRemovalServiceFixture(t *testing.T) sessionRemovalServiceFixture 
 	t.Helper()
 	cfg, metadataStore, _, persisted := createAuthoritativeSessionLifecycleSession(t, t.TempDir())
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		ConnectionResolver: authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil),
+		ConnectionResolver: authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, config.Loaders{}),
 		PersistenceRoot:    cfg.PersistenceRoot,
 		StoreOptions:       metadataStore.AuthoritativeSessionStoreOptions(),
 	})
@@ -271,7 +272,7 @@ func TestConnectedArchiveHasOverallTimeout(t *testing.T) {
 	cfg, metadataStore, _, persisted := createAuthoritativeSessionLifecycleSession(t, t.TempDir())
 	synctest.Test(t, func(t *testing.T) {
 		authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-			ConnectionResolver: authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil),
+			ConnectionResolver: authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, config.Loaders{}),
 			PersistenceRoot:    cfg.PersistenceRoot,
 			StoreOptions:       metadataStore.AuthoritativeSessionStoreOptions(),
 		})
@@ -313,7 +314,7 @@ func runDisconnectedArchiveTimeoutCase(t *testing.T, debug bool) {
 	outputDir := t.TempDir()
 	synctest.Test(t, func(t *testing.T) {
 		authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-			ConnectionResolver: authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil),
+			ConnectionResolver: authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, config.Loaders{}),
 			PersistenceRoot:    cfg.PersistenceRoot,
 			StoreOptions:       metadataStore.AuthoritativeSessionStoreOptions(),
 		})

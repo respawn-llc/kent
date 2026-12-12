@@ -1,18 +1,19 @@
 ## Mobile stack
 
-| Area | Choice |
-| --- | --- |
-| Platforms | Kotlin Multiplatform for Android and iOS |
-| UI and screen state | Compose Multiplatform with Material 3. FlowMVI containers own screen state independently of Compose. |
-| Dependency injection | Metro |
-| Error handling | ApiResult |
-| API | Kotlin DTOs generated from Kent’s Protobuf schemas. The Kotlin generator is an open decision. |
-| Networking | Ktor Client with OkHttp on Android and Darwin on iOS. Use Kent’s binary WebSocket protocol for API messages. |
-| Navigation | Open decision. |
-| Local storage | SQLDelight with SQLite for features that need relational storage. Draft storage is a separate decision. |
-| Background notifications | Firebase Cloud Messaging for Android and iOS. Push relay hosting and authorization are open decisions. |
-| Crash reporting | Firebase Crashlytics, enabled by default with an opt-out setting. |
-| Unit tests and lint | Kotest without mocks, Detekt for Kotlin, and Android Lint. |
+| Area                     | Choice                                                                                                       |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| Platforms                | Kotlin Multiplatform for Android (minSdk 29) and iOS (deployment target 26.0)                                |
+| UI and screen state      | Compose Multiplatform with Material 3. FlowMVI containers own screen state independently of Compose.         |
+| Dependency injection     | Metro                                                                                                        |
+| Error handling           | ApiResult                                                                                                    |
+| Form validation          | KMP Utils `inputforms` for fast checks of user-entered values.                                               |
+| API                      | Square Wire generates Kotlin DTOs from Kent’s Protobuf schemas into `commonMain`.                            |
+| Networking               | Ktor Client with OkHttp on Android and Darwin on iOS. Use Kent’s binary WebSocket protocol for API messages. |
+| Navigation               | Decompose                                                                                                    |
+| Local storage            | SQLDelight with SQLite for features that need relational storage. Draft storage is a separate decision.      |
+| Background notifications | Official builds use FCM via Kent’s closed-source relay. Self-built iOS apps can use direct APNs.             |
+| Crash reporting          | Firebase Crashlytics, enabled by default with an opt-out setting.                                            |
+| Unit tests and lint      | Kotest without mocks, Detekt for Kotlin, and Android Lint.                                                   |
 
 ## Build and module boundaries
 
@@ -25,7 +26,7 @@ Kent mobile uses one Kotlin Multiplatform build under `apps/mobile`, with shared
 
 ## API and storage
 
-Generate Kotlin DTOs from Kent's existing Protobuf schemas with an established library. Evaluate candidates against the [server API contract](specs/server-api-contract.md), including operation metadata and validation on iOS. If no library qualifies, a handwritten generator requires a separate architecture decision.
+Read operation metadata from the generated Protobuf descriptor set. Follow the [server API contract](specs/server-api-contract.md) when decoding responses and events. For fast feedback on user input, use KMP Utils and small Kotlin validators for checks such as UUID or URL syntax.
 
 Use ApiResult for structured recoverable errors. Use SQLDelight over SQLite when a feature requires relational storage.
 
@@ -34,6 +35,10 @@ Use ApiResult for structured recoverable errors. Use SQLDelight over SQLite when
 Use KSRC for Kotlin dependency source inspection. Write unit tests with Kotest without mocks.
 
 ## Gradle configuration
+
+Use `sh.kent.mobile` as the official Android application ID and iOS bundle identifier. Supply app identifiers, Firebase project settings, and the push relay endpoint through build or deployment configuration. From a clean checkout, a contributor must be able to build and run the debug app against their own server without organization access, Firebase configuration, or release signing credentials. Configure Firebase to test relay-backed push delivery or crash uploads.
+
+For direct APNs, sign the iOS build with your Apple team and enable push for its bundle ID. Configure the matching team ID, key ID, and `.p8` signing key on your Kent server at runtime. For relay delivery, keep provider credentials with the relay operator. Never put private sending keys in the mobile app, source control, or a distributed server binary.
 
 Pin Gradle with the wrapper in `apps/mobile`. Pin Kotlin and Android Gradle Plugin versions in `apps/mobile/gradle/libs.versions.toml`. Put shared build settings in `apps/mobile/gradle.properties`.
 

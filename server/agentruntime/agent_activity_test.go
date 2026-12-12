@@ -16,7 +16,7 @@ import (
 )
 
 func TestSuccessfulModelRequestRecordsActivity(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, &fakeClient{responses: []llm.Response{{
 		Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("done")},
 	}}}, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
@@ -32,7 +32,7 @@ func TestSuccessfulModelRequestRecordsActivity(t *testing.T) {
 func TestOrdinaryToolCompletionRecordsActivity(t *testing.T) {
 	for _, handlerErr := range []error{nil, errors.New("execution failed")} {
 		t.Run(fmt.Sprintf("error=%v", handlerErr != nil), func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			var handler tools.Handler = fakeTool{name: toolspec.ToolExecCommand}
 			if handlerErr != nil {
 				handler = failingToolHandler{err: handlerErr}
@@ -57,7 +57,7 @@ func TestOrdinaryToolCompletionRecordsActivity(t *testing.T) {
 }
 
 func TestInterruptedToolWithoutCompletedOutcomeDoesNotRecordActivity(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	prior := time.Now().Add(-2 * time.Hour)
 	if err := store.RecordAgentActivity(prior); err != nil {
 		t.Fatal(err)
@@ -101,7 +101,7 @@ func TestModelActivityIncludesSilentResponsesAndExcludesFailures(t *testing.T) {
 		{name: "canceled", err: context.Canceled},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			prior := time.Now().Add(-2 * time.Hour)
 			if err := store.RecordAgentActivity(prior); err != nil {
 				t.Fatal(err)
@@ -155,7 +155,7 @@ func TestActivityWriteFailureSurfacesWithoutReplayingTool(t *testing.T) {
 }
 
 func TestBackgroundCompletionUsesFinishTimeAndKeepsNewerActivity(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("done")}}}}
 	engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{Model: "gpt-6-sol", IdleResumeReminderSeconds: textutil.Value(3600)})
 	finished := time.Now().Add(-time.Hour).Truncate(time.Millisecond)
@@ -228,7 +228,7 @@ func TestAccessApprovalWaitOnlyCountsSubsequentExecutedWork(t *testing.T) {
 				}
 				return tools.AskQuestionApproval{Decision: test.decision}, nil
 			})
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			engine := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t,
 				tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: approvalActivityTool{broker}},
 			), Config{Model: "gpt-6-sol"})
@@ -286,7 +286,7 @@ func TestLongToolWorkAndAccessWaitsAtGenerationBoundary(t *testing.T) {
 				}}}
 				client.responses = append(client.responses, llm.Response{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("done")}})
 			}
-			engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: handler}),
+			engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: handler}),
 				Config{Model: "gpt-6-sol", IdleResumeReminderSeconds: textutil.Value(3600)})
 			engine.transcriptRuntimeState().now = func() time.Time { return time.Unix(0, clock.Load()) }
 			if _, err := engine.SubmitUserMessage(t.Context(), "work"); err != nil {

@@ -74,7 +74,11 @@ func taskWorktreeBranch(entry *worktreepb.TopologyEntry) string {
 func createExistingOutsideManagedWorktree(t *testing.T, env *serviceTestEnv, branch string) (string, GitRevision, string) {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), "legacy")
-	runGit(t, env.workspaceRoot, "worktree", "add", "-b", branch, root, "HEAD")
+	if _, err := env.service.git.Add(env.ctx, env.workspaceRoot, root, CreateSpec{
+		CreateBranch: true, BranchName: branch, BaseRef: "HEAD",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	canonicalRoot, err := config.CanonicalWorkspaceRoot(root)
 	if err != nil {
 		t.Fatalf("CanonicalWorkspaceRoot: %v", err)

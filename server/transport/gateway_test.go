@@ -490,10 +490,10 @@ func TestNewGatewayRejectsTypedNilDependencies(t *testing.T) {
 	}
 }
 
-func newGatewayTestAuthSupport(t *testing.T, root string, ready bool) serverbootstrap.AuthSupport {
+func newGatewayTestAuthSupport(t *testing.T, root string, ready bool, loaders config.Loaders) serverbootstrap.AuthSupport {
 	t.Helper()
 	store := auth.NewMemoryStore(auth.EmptyState())
-	authSupport, err := serverbootstrap.BuildAuthSupport(t.Context(), root, store, nil)
+	authSupport, err := serverbootstrap.BuildAuthSupport(t.Context(), root, store, nil, loaders)
 	if err != nil {
 		t.Fatalf("BuildAuthSupport: %v", err)
 	}
@@ -812,7 +812,8 @@ func TestGatewayRejectsMethodsBeforeHandshake(t *testing.T) {
 }
 
 func TestGatewayAuthBootstrapAuthlessConnectionIsReady(t *testing.T) {
-	appCore, server := newGatewayTestServer(t)
+	appCore, _ := newFileGatewayTestCore(t, true, true)
+	server := newGatewayHTTPTestServer(t, appCore)
 	defer func() { _ = appCore.Close() }()
 	defer server.Close()
 
@@ -883,7 +884,8 @@ func TestGatewaySessionTranscriptSubscriptionReturnsHydrationOnDedicatedRoute(t 
 }
 
 func TestGatewayQuestionHistorySubscriptionPassesAttachedSessionPreflight(t *testing.T) {
-	appCore, server := newGatewayTestServer(t)
+	appCore, _ := newFileGatewayTestCore(t, true, true)
+	server := newGatewayHTTPTestServer(t, appCore)
 	defer func() { _ = appCore.Close() }()
 	defer server.Close()
 	store := createGatewayAuthoritativeSession(t, appCore)
@@ -1162,7 +1164,7 @@ func TestGatewayAllowsUnscopedSessionRetargetOutsideServerDefaultProject(t *test
 		t.Fatalf("EnsureDurable foreign: %v", err)
 	}
 
-	authSupport := newGatewayTestAuthSupport(t, resolvedA.Config.PersistenceRoot, true)
+	authSupport := newGatewayTestAuthSupport(t, resolvedA.Config.PersistenceRoot, true, config.Loaders{})
 	background, err := serverbootstrap.BuildShellManager(resolvedA.Config)
 	if err != nil {
 		t.Fatalf("BuildShellManager: %v", err)

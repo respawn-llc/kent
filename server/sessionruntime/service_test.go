@@ -2,6 +2,7 @@ package sessionruntime
 
 import (
 	"context"
+	"core/server/runlog"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -159,7 +160,7 @@ func TestSyncExecutionTargetAfterCompactionDeliversSwitch(t *testing.T) {
 
 func TestLaunchRetainsFirstExplicitToolListAcrossReopening(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		fixture := newSessionRuntimeFixture(t)
+		fixture := newFileSessionRuntimeFixture(t)
 		client := &sessionRuntimeTestLLMClient{responses: []llm.Response{
 			{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("first"), Phase: textutil.Value(llm.MessagePhaseFinal)}, Usage: llm.Usage{WindowTokens: 200000}},
 			{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("summary"), Phase: textutil.Value(llm.MessagePhaseFinal)}, Usage: llm.Usage{WindowTokens: 200000}},
@@ -206,7 +207,7 @@ func TestLaunchRetainsFirstExplicitToolListAcrossReopening(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		projected, _, err := planner.PlanPersistedSessionWithPreparedOverrides(t.Context(), request, *record.Meta, override, prepared, launch.RunPromptOverrideOptions{})
+		projected, _, err := planner.PlanPersistedSessionWithPreparedOverrides(t.Context(), request, record, override, prepared, launch.RunPromptOverrideOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -365,7 +366,7 @@ func TestLaunchRetainsFirstExplicitToolListAcrossReopening(t *testing.T) {
 }
 
 func TestOlderSessionAdoptsToolListAtCompactionBoundary(t *testing.T) {
-	fixture := newSessionRuntimeFixture(t)
+	fixture := newFileSessionRuntimeFixture(t)
 	client := &sessionRuntimeTestLLMClient{}
 	for _, answer := range []string{"first", "before compaction", "summary", "after compaction"} {
 		client.responses = append(client.responses, llm.Response{
@@ -512,7 +513,7 @@ func (c *blockingLLMClient) Generate(_ context.Context, _ llm.Request, _ llm.Str
 }
 
 func TestAppendRecoveredWarningIfNeededPersistsOnce(t *testing.T) {
-	fixture := newSessionRuntimeFixture(t)
+	fixture := newFileSessionRuntimeFixture(t)
 	warning := "generated warning"
 	if err := fixture.store.EnsureDurable(); err != nil {
 		t.Fatalf("EnsureDurable: %v", err)
@@ -617,7 +618,7 @@ func TestAppendRecoveredWarningIfNeededSurfacesProviderError(t *testing.T) {
 }
 
 func TestActivateSessionRuntimeRetainsTargetWhenProjectionFails(t *testing.T) {
-	fixture := newSessionRuntimeFixture(t)
+	fixture := newFileSessionRuntimeFixture(t)
 	id, err := runtimeids.ParseSessionID(fixture.store.Meta().SessionID)
 	if err != nil {
 		t.Fatal(err)
@@ -1240,6 +1241,8 @@ func TestActivateSessionRuntimeUsesActiveShellPostprocessingWithSuppliedManager(
 	t.Cleanup(func() { _ = background.Close() })
 	authority := NewAuthority(AuthorityOptions{
 		ConnectionResolver:            fixture.connections,
+		ConfigLoaders:                 fixture.loaders,
+		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		PersistenceRoot:               fixture.config.PersistenceRoot,
 		WorkspaceMembership:           fixture.metadata,
 		ProjectWorkspaceContextReader: fixture.metadata,
@@ -1326,6 +1329,7 @@ func TestActivateSessionRuntimeUsesActiveShellPostprocessingWithSuppliedManager(
 
 type sessionRuntimeFixture struct {
 	config      config.App
+	loaders     config.Loaders
 	metadata    *metadata.Store
 	store       *session.Store
 	api         *API
@@ -1335,15 +1339,34 @@ type sessionRuntimeFixture struct {
 
 func newSessionRuntimeFixture(t *testing.T) sessionRuntimeFixture {
 	t.Helper()
+	return newSessionRuntimeFixtureWithPersistence(t, testsetup.OpenMemoryRunLog, false)
+}
+
+func newFileSessionRuntimeFixture(t *testing.T) sessionRuntimeFixture {
+	t.Helper()
+	return newSessionRuntimeFixtureWithPersistence(t, testsetup.OpenMemoryRunLog, true)
+}
+
+func newSessionRuntimeFixtureWithPersistence(t *testing.T, open runlog.OpenSink, files bool) sessionRuntimeFixture {
+	t.Helper()
 	home := t.TempDir()
 	workspace := t.TempDir()
 	t.Setenv("HOME", home)
-	appCfg, err := config.Load(workspace, workspace, config.LoadOptions{})
-	if err != nil {
-		t.Fatalf("config.Load: %v", err)
+	root := filepath.Join(home, config.ConfigDirName)
+	appCfg := testsetup.ProgrammaticConfigAt(root, workspace, config.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow)
+	loaders := testsetup.StaticConfigLoaders(appCfg)
+	openStore := testsetup.OpenMemoryRecordStore
+	if files {
+		var err error
+		appCfg, err = config.Load(workspace, workspace, config.LoadOptions{})
+		if err != nil {
+			t.Fatalf("config.Load: %v", err)
+		}
+		appCfg.Settings = testsetup.WriteProviderSettings(t, appCfg.PersistenceRoot, appCfg.Settings)
+		loaders = config.Loaders{}
+		openStore = testsetup.OpenStore
 	}
-	appCfg.Settings = testsetup.WriteProviderSettings(t, appCfg.PersistenceRoot, appCfg.Settings)
-	metadataStore := testsetup.OpenStore(t, appCfg.PersistenceRoot)
+	metadataStore := openStore(t, appCfg.PersistenceRoot)
 	binding, err := metadataStore.RegisterWorkspaceBinding(context.Background(), appCfg.WorkspaceRoot)
 	if err != nil {
 		t.Fatalf("RegisterWorkspaceBinding: %v", err)
@@ -1356,9 +1379,11 @@ func newSessionRuntimeFixture(t *testing.T) sessionRuntimeFixture {
 	if err := store.SetName(new("session-a")); err != nil {
 		t.Fatalf("SetName: %v", err)
 	}
-	connections := authservice.NewConnectionResolver(appCfg.PersistenceRoot, nil, nil)
+	connections := authservice.NewConnectionResolver(appCfg.PersistenceRoot, nil, nil, loaders)
 	authority := NewAuthority(AuthorityOptions{
 		ConnectionResolver:            connections,
+		OpenRunLog:                    open,
+		ConfigLoaders:                 loaders,
 		PersistenceRoot:               appCfg.PersistenceRoot,
 		WorkspaceMembership:           metadataStore,
 		ProjectWorkspaceContextReader: metadataStore,
@@ -1370,5 +1395,5 @@ func newSessionRuntimeFixture(t *testing.T) sessionRuntimeFixture {
 		}
 	})
 	api := NewAPI(metadataStore, authority, APIOptions{})
-	return sessionRuntimeFixture{config: appCfg, metadata: metadataStore, store: store, api: api, authority: authority, connections: connections}
+	return sessionRuntimeFixture{config: appCfg, loaders: loaders, metadata: metadataStore, store: store, api: api, authority: authority, connections: connections}
 }

@@ -2,6 +2,8 @@ package launch
 
 import (
 	"context"
+	"core/internal/testharness/testsetup"
+	"core/server/metadata"
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
 	"core/shared/config"
@@ -91,6 +93,75 @@ func TestPlannerInteractiveReopensSelectedSessionWithinActiveContainer(t *testin
 	}
 }
 
+func TestScopedLaunchRequiresReplanningAfterCrossProjectRebind(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	db := testsetup.OpenStore(t, root)
+	source, err := db.RegisterWorkspaceBinding(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := db.RegisterWorkspaceBinding(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	container := filepath.Join(root, "projects", source.ProjectID, "sessions")
+	oldContainer := filepath.Join(root, "projects", "project-"+source.ProjectID, "sessions")
+	store := createTestSessionInContainer(t, oldContainer, "sessions", source.CanonicalRoot, db.ProjectSessionStoreOptions(source.ProjectID)...)
+	id := mustTypedIntentSessionID(t, store.Meta().SessionID)
+	cfg := loadLaunchConfig(t, source.CanonicalRoot)
+	cfg.PersistenceRoot = root
+	planner := newTestPlanner(cfg, container, db.AuthoritativeSessionStoreOptions()...)
+	planner.ProjectScope, planner.PersistedSessions, planner.ExecutionTargets, planner.SessionProjects = &source.ProjectID, db, db, db
+	request := SessionRequest{Mode: ModeHeadless, Intent: serverapi.OpenExistingSessionLaunchIntent(id)}
+	plan, err := planner.PlanSession(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireSameSessionDir(t, testStoreForPlannerPlan(t, planner, plan).Dir(), store.Dir())
+	record, err := planner.ResolveExistingSession(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	overrides := serverapi.RunPromptOverrides{ThinkingLevel: "medium"}
+	prepared, err := PrepareRunPromptOverridesWithContext(ctx, planner.Config, overrides, RunPromptPreparationContext{Mode: ModeHeadless})
+	if err != nil {
+		t.Fatal(err)
+	}
+	withOverrides, _, err := planner.PlanPersistedSessionWithPreparedOverrides(ctx, request, record, overrides, prepared, RunPromptOverrideOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireSameSessionDir(t, testStoreForPlannerPlan(t, planner, withOverrides).Dir(), store.Dir())
+
+	rebind, err := db.PlanSessionWorkspaceRetarget(ctx, metadata.SessionWorkspaceRetargetRequest{
+		SessionID: id.String(), WorkspaceRoot: target.CanonicalRoot, ProjectID: &target.ProjectID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(rebind.TargetSessionDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(rebind.SourceSessionDir, rebind.TargetSessionDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.CommitSessionWorkspaceRetarget(ctx, rebind, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for _, stale := range []SessionPlan{plan, withOverrides} {
+		if _, err := session.MaterializeSessionDescriptor(root, stale.Descriptor, planner.StoreOptions...); !errors.Is(err, session.ErrSessionNotFound) {
+			t.Fatalf("admit stale launch after cross-Project rebind: %v; want ErrSessionNotFound", err)
+		}
+	}
+	planner.ProjectScope, planner.Config.WorkspaceRoot = &target.ProjectID, target.CanonicalRoot
+	fresh, err := planner.PlanSession(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireSameSessionDir(t, testStoreForPlannerPlan(t, planner, fresh).Dir(), rebind.TargetSessionDir)
+}
+
 func TestPlannerSelectedSessionUsesAuthoritativeMetadata(t *testing.T) {
 	root := t.TempDir()
 	container := filepath.Join(root, "projects", "project-a", "sessions")
@@ -173,6 +244,7 @@ func TestPlannerSelectedSessionIDDoesNotOpenAcrossProjectContainers(t *testing.T
 		projectContainer,
 		persistence,
 	)
+	planner.ProjectScope = new("project-123")
 
 	_, err := planner.PlanSession(context.Background(), SessionRequest{Mode: ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(mustTypedIntentSessionID(t, otherProjectSession.Meta().SessionID))})
 	if err == nil || !errors.Is(err, session.ErrSessionNotFound) {

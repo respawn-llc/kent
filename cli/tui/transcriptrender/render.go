@@ -8,6 +8,7 @@ import (
 
 	"core/cli/internal/pathdisplay"
 	"core/shared/clientui"
+	"core/shared/llmerrors"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/textutil"
 	"core/shared/transcriptmodel"
@@ -769,7 +770,7 @@ func noticeRoleAndText(row *transcriptpb.NoticeRow, visibility transcriptpb.Entr
 	}
 	if row.Reason == transcriptpb.NoticeReason_NOTICE_REASON_CONNECTIONS_UNAVAILABLE {
 		var lines []string
-		lines = append(lines, "Configured connections are unavailable. Retry after cooldown or update the configured connections.")
+		lines = append(lines, "Configured connections are unavailable. "+llmerrors.ConnectionsUnavailableRecoveryAction)
 		for _, member := range row.ConnectionsUnavailable.Members {
 			if member.AvailableAt == nil {
 				lines = append(lines, fmt.Sprintf("%s: already attempted", member.Id))

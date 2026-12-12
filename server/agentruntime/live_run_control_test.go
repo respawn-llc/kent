@@ -467,22 +467,23 @@ func TestQueueMessageForActiveRunCancellationPreventsAcceptance(t *testing.T) {
 }
 
 func TestTryInterruptActiveRunCancelsCompactionStep(t *testing.T) {
-	store := mustCreateTestSession(t)
-	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	stepCtxSeen := make(chan context.Context, 1)
-	done := make(chan error, 1)
-	go func() {
-		done <- eng.stepLifecycle.Run(context.Background(), exclusiveStepOptions{ActiveKind: ActiveKindCompaction}, func(ctx context.Context, stepID string) error {
-			stepCtxSeen <- ctx
-			<-ctx.Done()
-			return ctx.Err()
-		})
-	}()
-	var stepCtx context.Context
-	select {
-	case stepCtx = <-stepCtxSeen:
-	case <-time.After(runtimeTestSynchronizationTimeout):
-		t.Fatal("timed out waiting for compaction step")
+	client := &heldRuntimeCompactionClient{
+		fakeCompactionClient: &fakeCompactionClient{},
+		started:              make(chan struct{}),
+		release:              make(chan struct{}),
+	}
+	finishes := make(chan Event, 2)
+	eng := mustNewTestEngine(t, mustCreateTestSession(t), client, tools.NewRegistry(), Config{Model: "gpt-6-sol", OnEvent: func(event Event) {
+		if event.Kind == EventRunStateChanged {
+			finishes <- event
+		}
+	}})
+	eng.compactionRuntimeState().SetManualCompactionEligible(true)
+	pendingWorkTestNoError(t, eng.CompactContext(t.Context(), ""))
+	pendingWorkTestWait(t, client.started, "standalone compaction")
+	active := eng.ActiveStepSnapshot()
+	if active == nil || active.ActiveKind != ActiveKindCompaction {
+		t.Fatalf("expected live compaction, got %+v", active)
 	}
 
 	stopped, err := eng.TryInterruptActiveRun()
@@ -492,13 +493,23 @@ func TestTryInterruptActiveRunCancelsCompactionStep(t *testing.T) {
 	if !stopped {
 		t.Fatal("compaction live stop reported idle")
 	}
-	select {
-	case <-stepCtx.Done():
-	case <-time.After(runtimeTestSynchronizationTimeout):
-		t.Fatal("compaction step context was not canceled")
+	waitEngineLifecycleTasks(t, eng)
+	if stopped, err := eng.TryInterruptActiveRun(); stopped || err != nil {
+		t.Fatalf("idle Stop = %t, %v", stopped, err)
 	}
-	if err := <-done; !errors.Is(err, context.Canceled) {
-		t.Fatalf("compaction step error = %v, want context canceled", err)
+	select {
+	case finish := <-finishes:
+		if finish.RunState.Lifecycle.Phase != RunLifecycleFinished || finish.RunState.Status != RunStatusInterrupted ||
+			finish.RunState.ActiveKind != ActiveKindCompaction || finish.StepID == nil || *finish.StepID != active.StepID {
+			t.Fatalf("unexpected compaction settlement: %+v", finish.RunState)
+		}
+	case <-time.After(runtimeTestSynchronizationTimeout):
+		t.Fatal("standalone compaction Stop delivered no interrupted finish")
+	}
+	select {
+	case event := <-finishes:
+		t.Fatalf("extra run-state event: %+v", event.RunState)
+	default:
 	}
 }
 
@@ -588,7 +599,7 @@ func TestStopDuringCompactionRestoresRetainedLiveRunContinuation(t *testing.T) {
 	}
 }
 
-func TestStopDuringCompactionSuspendsRetainedGoalLoop(t *testing.T) {
+func TestStopDuringCompactionStopsRetainedGoalLoop(t *testing.T) {
 	client := &goalCompactionClient{
 		heldRuntimeCompactionClient: &heldRuntimeCompactionClient{
 			fakeCompactionClient: &fakeCompactionClient{},
@@ -617,8 +628,8 @@ func TestStopDuringCompactionSuspendsRetainedGoalLoop(t *testing.T) {
 		t.Fatal("Stop did not interrupt compaction")
 	}
 	waitGoalLoopRunning(t, eng, false)
-	if !eng.GoalLoopSuspended() {
-		t.Fatal("Stop during compaction did not suspend the retained Goal continuation")
+	if goal := eng.Goal(); goal == nil || goal.Status != session.GoalStatusActive {
+		t.Fatalf("Stop changed the Active Goal: %+v", goal)
 	}
 	if _, err := handle.Wait(); !errors.Is(err, context.Canceled) {
 		t.Fatalf("retained Goal Live Run outcome = %v, want cancellation", err)
@@ -640,8 +651,7 @@ func (c *goalCompactionClient) Generate(ctx context.Context, request llm.Request
 func TestExclusiveStepEmitRunStateControlsActiveLiveRunGroup(t *testing.T) {
 	store := mustCreateTestSession(t)
 	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	lifecycle := &defaultExclusiveStepLifecycle{engine: eng}
-	eng.stepLifecycle = lifecycle
+	lifecycle := eng.stepLifecycle
 
 	for _, test := range []struct {
 		name        string
@@ -737,8 +747,7 @@ func TestWaitForActiveRunResultReturnsAssistantFinalAnswer(t *testing.T) {
 func TestTryInterruptActiveRunCancelsActiveStepAndWaiters(t *testing.T) {
 	store := mustCreateTestSession(t)
 	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	lifecycle := &defaultExclusiveStepLifecycle{engine: eng}
-	eng.stepLifecycle = lifecycle
+	lifecycle := eng.stepLifecycle
 	started := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
@@ -909,7 +918,7 @@ func TestInstantStopBroadcastsRemovedHumanInputInAcceptanceOrder(t *testing.T) {
 	}
 }
 
-func TestTryInterruptActiveRunPreservesGoalLoopInterruptBookkeeping(t *testing.T) {
+func TestTryInterruptActiveRunStopsGoalWorkWithoutPausingGoal(t *testing.T) {
 	store := mustCreateNamedTestSession(t, "workspace-x", "/tmp/workspace-x")
 	client := newScriptedGoalLoopClient()
 	eng := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}})
@@ -926,8 +935,8 @@ func TestTryInterruptActiveRunPreservesGoalLoopInterruptBookkeeping(t *testing.T
 		t.Fatalf("TryInterruptActiveRun stopped=%t err=%v, want active goal stop", stopped, err)
 	}
 	waitGoalLoopRunning(t, eng, false)
-	if !eng.GoalLoopSuspended() {
-		t.Fatal("ordinary Agent-Turn interrupt did not suspend the active goal loop")
+	if goal := eng.Goal(); goal == nil || goal.Status != session.GoalStatusActive {
+		t.Fatalf("Stop changed the Active Goal: %+v", goal)
 	}
 	if got := client.callCount(); got != 1 {
 		t.Fatalf("model calls after goal interrupt = %d, want 1", got)

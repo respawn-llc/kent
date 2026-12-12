@@ -255,7 +255,7 @@ type projectedAuthorityRuntime struct {
 
 func newProjectedAuthorityUIModel(t *testing.T, client llm.Client, cfg runtime.Config, opts ...UIOption) *uiModel {
 	t.Helper()
-	store, persistence := createAuthoritativeTestSession(t, t.TempDir(), "ws", t.TempDir())
+	store, persistence := createTestSessionWithPersistence(t, t.TempDir(), "ws", t.TempDir(), sessiontest.NewMemoryPersistence(session.EventLogVersionV2))
 	fixture := newProjectedAuthorityRuntime(t, store, persistence, client, cfg)
 	return newProjectedTestUIModel(fixture.client, opts...)
 }
@@ -277,7 +277,7 @@ func newProjectedAuthorityRuntime(
 	}
 	settings := config.DefaultOnboardingSettings()
 	root := t.TempDir()
-	settings = testsetup.WriteProviderSettings(t, root, settings)
+	settings = testsetup.ProviderSettings(settings)
 	settings.Reviewer.Frequency = "off"
 	metadataStore := testsetup.OpenStore(t, filepath.Dir(store.Dir()))
 	testsetup.ImportSessionProjectWorkspaceContext(t, metadataStore, store)
@@ -307,9 +307,12 @@ func newProjectedAuthorityRuntime(
 		t.Fatalf("new projected runtime plan: %v", err)
 	}
 	activity := registry.NewRuntimeRegistry(nil)
+	loaders := testsetup.StaticConfigLoaders(testsetup.ProgrammaticConfigAt(root, store.Meta().WorkspaceRoot, settings, testsetup.OmitReviewerContextWindow))
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		ConnectionResolver:            authservice.NewConnectionResolver(root, nil, nil),
+		ConnectionResolver:            authservice.NewConnectionResolver(root, nil, nil, loaders),
+		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		PersistenceRoot:               root,
+		ConfigLoaders:                 loaders,
 		StoreOptions:                  persistence.Options(),
 		ProjectWorkspaceContextReader: metadataStore,
 		ResourceLifecycle:             activity,

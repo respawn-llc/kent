@@ -21,7 +21,12 @@ const (
 	runtimeTupleIgnore runtimeTupleDecision = iota
 	runtimeTupleApply
 	runtimeTupleRefresh
+	runtimeTupleMatch
 )
+
+func (d runtimeTupleDecision) admitsActivity() bool {
+	return d == runtimeTupleApply || d == runtimeTupleMatch
+}
 
 type runtimeTupleCandidate struct {
 	Version  *runtimepb.ReadModelVersion
@@ -31,7 +36,6 @@ type runtimeTupleCandidate struct {
 type runtimeTupleMergeResult struct {
 	decision runtimeTupleDecision
 	view     *runtimepb.MainView
-	project  bool
 }
 
 func decideRuntimeTuple(
@@ -82,8 +86,17 @@ func applyRuntimeTuple(view *runtimepb.MainView, candidate runtimeTupleCandidate
 	view.Activity = proto.Clone(candidate.Activity).(*runtimepb.Activity)
 }
 
-func runtimeTupleMatchesView(candidate runtimeTupleCandidate, view *runtimepb.MainView) bool {
-	return protoapi.ReadModelVersionsEqual(candidate.Version, view.Version) && runtimeActivitiesEqual(candidate.Activity, view.Activity)
+func classifyRuntimeTuple(current *runtimepb.MainView, candidate runtimeTupleCandidate, ingress runtimeTupleIngress) (runtimeTupleDecision, error) {
+	decision := decideRuntimeTuple(current.Version, candidate.Version, ingress)
+	if decision == runtimeTupleIgnore && protoapi.ReadModelVersionsEqual(candidate.Version, current.Version) {
+		if runtimeActivitiesEqual(candidate.Activity, current.Activity) {
+			return runtimeTupleMatch, nil
+		}
+		if ingress == runtimeTupleIngressHydration {
+			return runtimeTupleIgnore, hydrationRuntimeTupleError(current, candidate)
+		}
+	}
+	return decision, nil
 }
 
 func runtimeActivitiesEqual(left, right *runtimepb.Activity) bool {
@@ -96,7 +109,7 @@ type hydrationRuntimeTupleConflictError struct {
 }
 
 func (e hydrationRuntimeTupleConflictError) Error() string {
-	return "stale or conflicting transcript hydration runtime tuple"
+	return "conflicting transcript hydration runtime tuple"
 }
 
 func (e hydrationRuntimeTupleConflictError) facts() map[string]any {

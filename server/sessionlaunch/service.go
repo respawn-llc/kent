@@ -377,7 +377,7 @@ func (s *Service) PlanLaunchSession(ctx context.Context, req PlanRequest) (PlanR
 }
 
 func (s *Service) planExistingSession(ctx context.Context, planner launch.Planner, req PlanRequest, sessionID runtimeids.SessionID) (PlanResult, error) {
-	record, err := session.ResolvePersistedSessionRecord(ctx, planner.PersistedSessions, sessionID.String())
+	record, err := planner.ResolveExistingSession(ctx, sessionID)
 	if err != nil {
 		return PlanResult{}, err
 	}
@@ -387,7 +387,7 @@ func (s *Service) planExistingSession(ctx context.Context, planner launch.Planne
 		plan, warnings, err := planner.PlanPersistedSessionWithPreparedOverrides(ctx, launch.SessionRequest{
 			Mode: req.Mode, Intent: req.Intent,
 			PreparedPromptFacingTarget: prepared.PromptFacingTarget(),
-		}, meta, req.Overrides, prepared, launch.RunPromptOverrideOptions{AgentSelectionPersisted: true})
+		}, record, req.Overrides, prepared, launch.RunPromptOverrideOptions{AgentSelectionPersisted: true})
 		return s.finalizeLaunchPlan(ctx, plan, warnings, req.selectionWarnings, err)
 	}
 	req = ignoreLockedRunSelection(req, meta)
@@ -408,13 +408,14 @@ func (s *Service) planExistingSession(ctx context.Context, planner launch.Planne
 	if err != nil {
 		return PlanResult{}, err
 	}
+	record.Meta = &meta
 	preparedPromptFacingTarget := preparedOverrides.PromptFacingTarget()
 	plan, warnings, err := planner.PlanPersistedSessionWithPreparedOverrides(ctx, launch.SessionRequest{
 		Mode:                                req.Mode,
 		Intent:                              req.Intent,
 		SkipContinuationAgentRoleValidation: roleOverride.Default,
 		PreparedPromptFacingTarget:          preparedPromptFacingTarget,
-	}, meta, req.Overrides, preparedOverrides, launch.RunPromptOverrideOptions{
+	}, record, req.Overrides, preparedOverrides, launch.RunPromptOverrideOptions{
 		AgentSelectionPersisted: agentSelectionResolved,
 	})
 	plan.ActivationAgentSelection = activationAgentSelection

@@ -76,6 +76,7 @@ type WorktreeSessionPage struct {
 
 type Store struct {
 	persistenceRoot  string
+	sessionRecords   session.RecordStorage
 	db               *sql.DB
 	queries          *sqlitegen.Queries
 	goalObservations *goalObservationBroker
@@ -241,7 +242,7 @@ func OpenAtPath(persistenceRoot string, databasePath string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	store, err := NewStore(trimmedRoot, db)
+	store, err := NewStore(trimmedRoot, db, session.FileRecordStorage())
 	if err != nil {
 		_ = db.Close()
 	}
@@ -249,7 +250,7 @@ func OpenAtPath(persistenceRoot string, databasePath string) (*Store, error) {
 }
 
 // NewStore takes ownership of an initialized metadata database on success.
-func NewStore(persistenceRoot string, db *sql.DB) (*Store, error) {
+func NewStore(persistenceRoot string, db *sql.DB, sessionRecords session.RecordStorage) (*Store, error) {
 	trimmedRoot := strings.TrimSpace(persistenceRoot)
 	if trimmedRoot == "" {
 		return nil, errors.New("persistence root is required")
@@ -257,10 +258,14 @@ func NewStore(persistenceRoot string, db *sql.DB) (*Store, error) {
 	if db == nil {
 		return nil, errors.New("metadata database is required")
 	}
+	if sessionRecords == nil {
+		return nil, errors.New("Session record storage is required")
+	}
 	db.SetMaxOpenConns(sqlitegen.ConnectionPoolSize)
 	db.SetMaxIdleConns(sqlitegen.ConnectionPoolSize)
 	store := &Store{
 		persistenceRoot:  trimmedRoot,
+		sessionRecords:   sessionRecords,
 		db:               db,
 		queries:          sqlitegen.New(db),
 		goalObservations: newGoalObservationBroker(),
@@ -303,22 +308,27 @@ func (s *Store) sessionStoreOptions(observer sessionObserver) []session.StoreOpt
 		session.WithPersistenceObserver(observer),
 		session.WithPersistedSessionResolver(s),
 		session.WithSessionContextFactWriter(s),
+		session.WithRecordStorage(s.sessionRecords),
 	}
+}
+
+func (s *Store) OpenRecordSnapshot(location session.RecordLocation) (session.RecordSnapshot, error) {
+	return s.sessionRecords.OpenSnapshot(location)
 }
 
 func (s *Store) EnsureWorkspaceBinding(ctx context.Context, workspaceRoot string) (Binding, error) {
-	binding, err := s.lookupWorkspaceBinding(ctx, workspaceRoot)
-	if err == nil {
-		return binding, nil
+	resolution, err := s.resolveWorkspaceBindingPath(ctx, workspaceRoot, s.lookupAnyWorkspace)
+	if err != nil {
+		return Binding{}, err
 	}
-	if errors.Is(err, sql.ErrNoRows) {
+	if resolution.Kind == ProjectWorkspacePathUnregistered {
 		return Binding{}, serverapi.ErrWorkspaceNotRegistered
 	}
-	return Binding{}, err
+	return resolution.Binding, nil
 }
 
 func (s *Store) ResolveWorkspacePath(ctx context.Context, workspaceRoot string) (string, *Binding, error) {
-	resolution, err := s.resolveWorkspacePath(ctx, workspaceRoot)
+	resolution, err := s.resolveWorkspaceBindingPath(ctx, workspaceRoot, s.lookupAnyWorkspace, s.worktreePathLookup(nil))
 	if err != nil {
 		return "", nil, err
 	}
@@ -328,54 +338,11 @@ func (s *Store) ResolveWorkspacePath(ctx context.Context, workspaceRoot string) 
 	return resolution.CanonicalRoot, &resolution.Binding, nil
 }
 
-func (s *Store) resolveWorkspacePath(ctx context.Context, workspaceRoot string) (ProjectWorkspacePathResolution, error) {
-	if s == nil || s.queries == nil {
-		return ProjectWorkspacePathResolution{}, errors.New("metadata store is required")
-	}
-	canonicalRoot, err := config.CanonicalWorkspaceRoot(workspaceRoot)
-	if err != nil {
-		return ProjectWorkspacePathResolution{}, err
-	}
-	binding, err := s.lookupWorkspaceBinding(ctx, canonicalRoot)
-	if err == nil {
-		return ProjectWorkspacePathResolution{
-			Kind:          ProjectWorkspacePathWorkspace,
-			CanonicalRoot: canonicalRoot,
-			Binding:       binding,
-		}, nil
-	}
-	if errors.Is(err, sql.ErrNoRows) {
-		// Managed task worktrees are tracked as worktrees rather than standalone
-		// workspace bindings, but project-scoped commands run from the worktree
-		// root still need to resolve to the owning project.
-		worktree, worktreeErr := s.GetWorktreeRecordByCanonicalRoot(ctx, canonicalRoot)
-		if worktreeErr == nil {
-			binding, bindingErr := s.LookupWorkspaceBindingByID(ctx, worktree.WorkspaceID)
-			if bindingErr != nil {
-				return ProjectWorkspacePathResolution{}, bindingErr
-			}
-			return ProjectWorkspacePathResolution{
-				Kind:          ProjectWorkspacePathWorktree,
-				CanonicalRoot: canonicalRoot,
-				Binding:       binding,
-			}, nil
-		}
-		if !errors.Is(worktreeErr, sql.ErrNoRows) {
-			return ProjectWorkspacePathResolution{}, worktreeErr
-		}
-		return ProjectWorkspacePathResolution{
-			Kind:          ProjectWorkspacePathUnregistered,
-			CanonicalRoot: canonicalRoot,
-		}, nil
-	}
-	return ProjectWorkspacePathResolution{}, err
-}
-
 func (s *Store) LookupWorkspaceBindingByID(ctx context.Context, workspaceID string) (Binding, error) {
 	if s == nil || s.queries == nil {
 		return Binding{}, errors.New("metadata store is required")
 	}
-	row, err := s.queries.GetWorkspaceBindingByID(ctx, strings.TrimSpace(workspaceID))
+	row, err := s.lookupWorkspaceBindingRowByID(ctx, workspaceID)
 	if err == nil {
 		return bindingFromWorkspaceFields(
 			row.ProjectID,
@@ -385,24 +352,26 @@ func (s *Store) LookupWorkspaceBindingByID(ctx context.Context, workspaceID stri
 			row.WorkspaceRoot,
 		), nil
 	}
+	return Binding{}, err
+}
+
+func (s *Store) lookupWorkspaceBindingRowByID(ctx context.Context, workspaceID string) (sqlitegen.GetWorkspaceBindingByIDRow, error) {
+	row, err := s.queries.GetWorkspaceBindingByID(ctx, strings.TrimSpace(workspaceID))
 	if errors.Is(err, sql.ErrNoRows) {
-		return Binding{}, serverapi.ErrWorkspaceNotRegistered
+		return row, serverapi.ErrWorkspaceNotRegistered
 	}
-	return Binding{}, fmt.Errorf("lookup workspace binding by id: %w", err)
+	if err != nil {
+		return row, fmt.Errorf("lookup workspace binding by id: %w", err)
+	}
+	return row, nil
 }
 
 func (s *Store) ResolveProjectWorkspaceSelector(ctx context.Context, projectID string, selector serverapi.ProjectWorkspaceSelector) (Binding, error) {
-	if s == nil || s.queries == nil {
-		return Binding{}, errors.New("metadata store is required")
-	}
 	trimmedProjectID := strings.TrimSpace(projectID)
-	if _, err := s.queries.GetProjectDisplayName(ctx, trimmedProjectID); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return Binding{}, fmt.Errorf("%w: %q", serverapi.ErrProjectNotFound, trimmedProjectID)
-		}
-		return Binding{}, fmt.Errorf("check project: %w", err)
-	}
 	if workspaceID := selector.WorkspaceIDValue(); workspaceID != nil {
+		if err := s.requireProject(ctx, trimmedProjectID); err != nil {
+			return Binding{}, err
+		}
 		binding, err := s.LookupWorkspaceBindingByID(ctx, *workspaceID)
 		if err != nil {
 			return Binding{}, err
@@ -412,77 +381,76 @@ func (s *Store) ResolveProjectWorkspaceSelector(ctx context.Context, projectID s
 		}
 		return binding, nil
 	}
-	workspaceRootValue := selector.WorkspaceRootValue()
-	workspaceRoot := *workspaceRootValue
-	absoluteRoot, absErr := filepath.Abs(filepath.Clean(workspaceRoot))
-	lookupByRoot := func(root string) (Binding, error) {
-		row, err := s.queries.GetWorkspaceBindingByProjectAndCanonicalRoot(ctx, sqlitegen.GetWorkspaceBindingByProjectAndCanonicalRootParams{
-			ProjectID:         trimmedProjectID,
-			CanonicalRootPath: root,
-		})
+	resolution, err := s.resolveWorkspaceBindingPath(ctx, *selector.WorkspaceRootValue(), s.projectWorkspaceLookup(trimmedProjectID))
+	if err != nil {
+		return Binding{}, err
+	}
+	if resolution.Kind == ProjectWorkspacePathUnregistered {
+		return Binding{}, serverapi.ErrWorkspaceNotRegistered
+	}
+	return resolution.Binding, nil
+}
+
+func (s *Store) requireProject(ctx context.Context, projectID string) error {
+	if s == nil || s.queries == nil {
+		return errors.New("metadata store is required")
+	}
+	if _, err := s.queries.GetProjectDisplayName(ctx, projectID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return Binding{}, fmt.Errorf("%w: %q", serverapi.ErrWorkspaceNotRegistered, workspaceRoot)
+			return fmt.Errorf("%w: %q", serverapi.ErrProjectNotFound, projectID)
 		}
-		if err != nil {
+		return fmt.Errorf("check project: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) lookupProjectWorkspaceForIdentities(ctx context.Context, projectID string, identities []string) (Binding, error) {
+	for _, root := range identities {
+		binding, err := s.lookupProjectWorkspaceBinding(ctx, projectID, root)
+		if err == nil {
+			return binding, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
 			return Binding{}, fmt.Errorf("lookup workspace binding by path: %w", err)
 		}
-		return bindingFromProjectCanonicalRootRow(row), nil
 	}
-	// Resolve the nearest existing ancestor before appending missing path
-	// components so a removed workspace remains addressable through the
-	// symlinked path it was attached from.
-	canonicalRoot, canonicalErr := canonicalFilesystemPath(workspaceRoot)
-	if canonicalErr != nil {
-		if absErr != nil {
-			return Binding{}, serverapi.WorkspacePathIdentityError{WorkspaceRoot: workspaceRoot, Cause: absErr}
-		}
-		_, statErr := os.Stat(absoluteRoot)
-		if errors.Is(statErr, os.ErrNotExist) {
+	return Binding{}, serverapi.ErrWorkspaceNotRegistered
+}
+
+// A nonempty result with an error permits a stored lexical binding to identify
+// the path. Without a binding the error must surface.
+func workspacePathIdentities(workspaceRoot string) ([]string, error) {
+	absoluteRoot, err := filepath.Abs(filepath.Clean(workspaceRoot))
+	if err != nil {
+		return nil, serverapi.WorkspacePathIdentityError{WorkspaceRoot: workspaceRoot, Cause: err}
+	}
+	canonicalRoot, err := canonicalFilesystemPath(absoluteRoot)
+	if err != nil {
+		identityErr := serverapi.WorkspacePathIdentityError{WorkspaceRoot: workspaceRoot, Cause: err}
+		if _, statErr := os.Stat(absoluteRoot); statErr == nil {
+			return nil, identityErr
+		} else if errors.Is(statErr, os.ErrNotExist) {
 			info, lstatErr := os.Lstat(absoluteRoot)
 			if lstatErr == nil && info.Mode()&os.ModeSymlink != 0 {
-				return Binding{}, serverapi.WorkspacePathIdentityError{WorkspaceRoot: workspaceRoot, Cause: canonicalErr}
+				return nil, identityErr
 			}
 			if lstatErr != nil && !errors.Is(lstatErr, os.ErrNotExist) {
-				return Binding{}, serverapi.WorkspacePathIdentityError{WorkspaceRoot: workspaceRoot, Cause: lstatErr}
+				return nil, serverapi.WorkspacePathIdentityError{WorkspaceRoot: workspaceRoot, Cause: lstatErr}
 			}
-		} else if statErr == nil {
-			return Binding{}, serverapi.WorkspacePathIdentityError{WorkspaceRoot: workspaceRoot, Cause: canonicalErr}
 		}
-		if binding, err := lookupByRoot(filepath.Clean(absoluteRoot)); err == nil {
-			return binding, nil
-		} else if !errors.Is(err, serverapi.ErrWorkspaceNotRegistered) {
-			return Binding{}, err
-		}
-		return Binding{}, serverapi.WorkspacePathIdentityError{WorkspaceRoot: workspaceRoot, Cause: canonicalErr}
-	}
-	binding, err := lookupByRoot(canonicalRoot)
-	if err == nil {
-		return binding, nil
-	}
-	if !errors.Is(err, serverapi.ErrWorkspaceNotRegistered) {
-		return Binding{}, err
+		// A stored lexical attachment can identify a path whose parent is unavailable.
+		return []string{absoluteRoot}, identityErr
 	}
 	// Bindings persisted with a lexical missing-path identity remain
 	// detachable, but only consider that fallback when the selected path is
 	// actually absent so a replaced symlink cannot revive a stale binding.
-	if _, statErr := os.Stat(absoluteRoot); errors.Is(statErr, os.ErrNotExist) {
-		if binding, lexicalErr := lookupByRoot(filepath.Clean(absoluteRoot)); lexicalErr == nil {
-			return binding, nil
-		} else if !errors.Is(lexicalErr, serverapi.ErrWorkspaceNotRegistered) {
-			return Binding{}, lexicalErr
+	identities := []string{canonicalRoot}
+	if absoluteRoot != canonicalRoot {
+		if _, statErr := os.Stat(absoluteRoot); errors.Is(statErr, os.ErrNotExist) {
+			identities = append(identities, absoluteRoot)
 		}
 	}
-	return Binding{}, err
-}
-
-func bindingFromProjectCanonicalRootRow(row sqlitegen.GetWorkspaceBindingByProjectAndCanonicalRootRow) Binding {
-	return bindingFromWorkspaceFields(
-		row.ProjectID,
-		row.ProjectKey,
-		row.ProjectDisplayName,
-		row.WorkspaceID,
-		row.WorkspaceRoot,
-	)
+	return identities, nil
 }
 
 func (s *Store) GetWorkspaceByID(ctx context.Context, workspaceID string) (sqlitegen.Workspace, error) {
@@ -559,13 +527,9 @@ func (s *Store) GetWorktreeRecordByID(ctx context.Context, worktreeID string) (W
 	return worktreeRecordFromParts(row.ID, row.WorkspaceID, row.CanonicalRootPath, row.Managed != 0, row.CreatedBranch != 0, row.OriginSessionID, row.GitMetadataJson, row.CreationBaseCommitOid, row.CreatedAtUnixMs, row.UpdatedAtUnixMs), nil
 }
 
-func (s *Store) GetWorktreeRecordByCanonicalRoot(ctx context.Context, worktreeRoot string) (WorktreeRecord, error) {
+func (s *Store) GetWorktreeRecordByCanonicalRoot(ctx context.Context, canonicalRoot string) (WorktreeRecord, error) {
 	if s == nil || s.queries == nil {
 		return WorktreeRecord{}, errors.New("metadata store is required")
-	}
-	canonicalRoot, err := config.CanonicalWorkspaceRoot(worktreeRoot)
-	if err != nil {
-		return WorktreeRecord{}, err
 	}
 	row, err := s.queries.GetWorktreeByCanonicalRoot(ctx, canonicalRoot)
 	if err != nil {
@@ -725,11 +689,38 @@ func updateSessionExecutionTarget(ctx context.Context, q *sqlitegen.Queries, upd
 
 type WorkspaceUnlinkRuntimeBlocker func(ctx context.Context, sessionIDs []string) ([]serverapi.ProjectWorkspaceUnlinkBlocker, func(), error)
 
+type ProjectSessionArtifact struct {
+	SessionID  string
+	SessionDir string
+}
+
 func (s *Store) ListProjectSessionIDs(ctx context.Context, projectID string) ([]string, error) {
 	if s == nil || s.queries == nil {
 		return nil, errors.New("metadata store is required")
 	}
 	return s.queries.ListProjectSessionIDs(ctx, strings.TrimSpace(projectID))
+}
+
+func (s *Store) ListProjectSessionArtifacts(ctx context.Context, projectID string) ([]ProjectSessionArtifact, error) {
+	if s == nil || s.queries == nil {
+		return nil, errors.New("metadata store is required")
+	}
+	rows, err := s.queries.ListProjectSessionArtifacts(ctx, strings.TrimSpace(projectID))
+	if err != nil {
+		return nil, err
+	}
+	artifacts := make([]ProjectSessionArtifact, 0, len(rows))
+	for _, row := range rows {
+		sessionDir, err := sessionArtifactPathWithinRoot(s.persistenceRoot, row.ArtifactRelpath)
+		if err != nil {
+			return nil, err
+		}
+		artifacts = append(artifacts, ProjectSessionArtifact{
+			SessionID:  row.ID,
+			SessionDir: sessionDir,
+		})
+	}
+	return artifacts, nil
 }
 
 func (s *Store) FilterProjectSessionIDs(ctx context.Context, projectID string, sessionIDs []string) ([]string, error) {
@@ -791,15 +782,25 @@ func (s *Store) lookupWorkspaceBinding(ctx context.Context, workspaceRoot string
 }
 
 func lookupWorkspaceBindingWithQueries(ctx context.Context, q *sqlitegen.Queries, workspaceRoot string) (Binding, error) {
+	// Registration and persistence use the same root identity as the stored row.
 	canonicalRoot, err := config.CanonicalWorkspaceRoot(workspaceRoot)
 	if err != nil {
 		return Binding{}, err
 	}
-	rows, err := q.ListWorkspaceBindingsByCanonicalRoot(ctx, canonicalRoot)
-	if err != nil {
-		return Binding{}, err
+	return lookupWorkspaceBindingForIdentities(ctx, q, []string{canonicalRoot})
+}
+
+func lookupWorkspaceBindingForIdentities(ctx context.Context, q *sqlitegen.Queries, identities []string) (Binding, error) {
+	for _, root := range identities {
+		rows, err := q.ListWorkspaceBindingsByCanonicalRoot(ctx, root)
+		if err != nil {
+			return Binding{}, err
+		}
+		if len(rows) > 0 {
+			return bindingFromCanonicalRootRows(root, rows)
+		}
 	}
-	return bindingFromCanonicalRootRows(canonicalRoot, rows)
+	return Binding{}, sql.ErrNoRows
 }
 
 func bindingFromCanonicalRootRows(canonicalRoot string, rows []sqlitegen.ListWorkspaceBindingsByCanonicalRootRow) (Binding, error) {
@@ -827,7 +828,7 @@ func (s *Store) CreateProjectForWorkspaceWithKey(ctx context.Context, workspaceR
 		return Binding{}, err
 	}
 	now := time.Now().UTC()
-	projectID := "project-" + uuid.NewString()
+	projectID := uuid.NewString()
 	workspaceID := "workspace-" + uuid.NewString()
 	workspaceName := filepath.Base(canonicalRoot)
 	return s.insertWorkspaceBinding(ctx, canonicalRoot, trimmedProjectName, strings.TrimSpace(projectKey), workspaceName, projectID, workspaceID, now, true)
@@ -1384,7 +1385,7 @@ func (s *Store) registerWorkspaceBindingConverged(ctx context.Context, canonical
 	}
 
 	now := time.Now().UTC()
-	projectID := "project-" + uuid.NewString()
+	projectID := uuid.NewString()
 	workspaceID := "workspace-" + uuid.NewString()
 	displayName := filepath.Base(canonicalRoot)
 	if err := q.UpsertProject(ctx, sqlitegen.UpsertProjectParams{
@@ -1677,25 +1678,6 @@ func normalizeProjectKey(raw string) string {
 	return strings.ToUpper(strings.TrimSpace(raw))
 }
 
-func isValidProjectKey(key string) bool {
-	if len(key) < 2 || len(key) > 8 {
-		return false
-	}
-	for i, r := range key {
-		if i == 0 {
-			if r < 'A' || r > 'Z' {
-				return false
-			}
-			continue
-		}
-		if (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
-			continue
-		}
-		return false
-	}
-	return true
-}
-
 func suggestProjectKey(displayName string, projectID string, used map[string]bool) string {
 	base := projectKeyBase(displayName)
 	if len(base) < 2 {
@@ -1707,7 +1689,7 @@ func suggestProjectKey(displayName string, projectID string, used map[string]boo
 	if len(base) > 3 {
 		base = base[:3]
 	}
-	if isValidProjectKey(base) && !used[base] {
+	if protoapi.IsProjectKey(base) && !used[base] {
 		return base
 	}
 	for suffix := 2; ; suffix++ {
@@ -1721,7 +1703,7 @@ func suggestProjectKey(displayName string, projectID string, used map[string]boo
 			prefix = "P"
 		}
 		candidate := prefix + suffixText
-		if isValidProjectKey(candidate) && !used[candidate] {
+		if protoapi.IsProjectKey(candidate) && !used[candidate] {
 			return candidate
 		}
 	}
@@ -1878,6 +1860,7 @@ func (s *Store) ListProjects(ctx context.Context) ([]clientui.ProjectSummary, er
 	for _, row := range rows {
 		out = append(out, clientui.ProjectSummary{
 			ProjectID:   row.ID,
+			ProjectKey:  row.ProjectKey,
 			DisplayName: row.DisplayName,
 			RootPath:    row.RootPath,
 			UpdatedAt:   timeFromStoredTimestamp(row.LatestActivityUnixMs),

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"fmt"
 	"strconv"
 	"sync"
@@ -12,63 +13,67 @@ import (
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/runtimeids"
-	"core/shared/runtimeinput"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"google.golang.org/protobuf/proto"
 )
 
-func TestStaleContentCompleteHydrationFailsBeforeAnySideEffect(t *testing.T) {
+func TestHydrationWithOlderActivityAdmitsRowsAndPrompts(t *testing.T) {
 	runtimeClient := newTestSessionRuntimeClient(&countingSessionViewClient{})
+	runtimeClient.storeMainView(runtimeTupleTestView(9, runtimeTupleTestIdleActivity()))
 	current := runtimeTupleTestView(11, runtimeTupleTestIdleActivity())
-	current.Status.ThinkingLevel = "current"
-	current.Session.SessionName = proto.String("current")
-	runtimeClient.storeMainView(current)
-	m := newProjectedTestUIModel(runtimeClient)
-	m.pendingWorkRefresh = pendingWorkRefreshOwner{
-		sessionID:       ongoingTestSessionID(),
-		generation:      7,
-		collection:      runtimeinput.PendingWork{Items: []runtimeinput.PendingWorkItem{pendingWorkMessageForTest(runtimeinput.PendingWorkLaneSteer, "existing Pending Work")}},
-		successfulFetch: true,
-	}
-	m.reasoningStatusHeader = "existing reasoning"
+	m := sizedTestUIModel(newProjectedTestUIModel(runtimeClient), 80, 3)
+	var output bytes.Buffer
+	m.programStatus = &programStatusEmitter{output: newUITerminalOutput(&output)}
+	m.eventDispatcher = newUIEventDispatcher(nil)
 	surface := &ongoingSurfaceSpy{}
-	controller := newOngoingTranscriptController(
+	m.ongoingTranscript = newOngoingTranscriptController(
 		surface,
 		m.ongoingFrameInput,
 		runtimeClient.admitTranscriptMessageState,
-		m.applyAdmittedTranscriptMessageState,
+		m.applyPreparedTranscriptState,
 	)
-	beforeView := runtimeClient.MainView()
-	beforeActivity := m.runtimeActivityProjection
-	beforeReasoning := m.reasoningStatusHeader
-	beforeAsk := m.ask
-	beforePendingWorkRefresh := m.pendingWorkRefresh
-
 	hydration := runtimeTupleTestRichHydration(10)
-	_, cmd, err := controller.Accept(hydration)
-	assertRuntimeTupleHydrationError(t, err)
-	if cmd != nil {
-		t.Fatal("stale hydration returned a state command")
+	step := hydration.Event.GetHydration().RuntimeReadModelUpdate.Activity.ActiveStep
+	step.OwningAgentTurnStepId = &step.StepId
+	dispatch := func(message *transcriptpb.Message) tea.Cmd {
+		_, cmd := m.Update(uiDispatchedEventMsg{source: m.eventDispatcher, event: ongoingTranscriptEvent{
+			Kind: ongoingTranscriptEventMessage, Message: message,
+		}})
+		return cmd
 	}
-	assertUnchanged(t, "cached main view", runtimeClient.MainView(), beforeView)
-	assertUnchanged(t, "UI activity", m.runtimeActivityProjection, beforeActivity)
-	assertUnchanged(t, "UI reasoning", m.reasoningStatusHeader, beforeReasoning)
-	assertUnchanged(t, "ask controller", m.ask, beforeAsk)
-	assertUnchanged(t, "Pending Work refresh", m.pendingWorkRefresh, beforePendingWorkRefresh)
-	if controller.hydrated || controller.lastSequence != 0 || len(controller.liveReadModel.sections) != 0 {
-		t.Fatalf(
-			"stale hydration changed controller state: hydrated=%t sequence=%d sections=%+v",
-			controller.hydrated,
-			controller.lastSequence,
-			controller.liveReadModel.sections,
-		)
+	dispatch(hydration)
+	if m.ask.hasCurrent() || output.Len() != 0 {
+		t.Fatal("undersized Ongoing applied hydration before enlargement")
 	}
-	if len(surface.calls) != 0 {
-		t.Fatalf("stale hydration reached terminal surface: %+v", surface.calls)
+	_, _ = m.Update(runtimeMainViewRefreshedMsg{token: m.runtimeMainViewToken, view: current})
+	_, resume := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	found := false
+	for _, msg := range collectCmdMessages(t, resume) {
+		if _, ok := msg.(uiDispatchedEventMsg); ok {
+			found = true
+			_, _ = m.Update(msg)
+		}
+	}
+	if !found {
+		t.Fatal("enlargement did not resume the held hydration")
+	}
+	assertRuntimeTupleView(t, runtimeClient.MainView(), current)
+	if m.isBusy() || m.owningTurnID() != nil {
+		t.Fatal("older Activity restored a running Turn")
+	}
+	if !m.ask.hasCurrent() || len(m.ongoingTranscript.liveReadModel.sections) == 0 {
+		t.Fatal("hydration did not supply its pending prompts and rows")
+	}
+	resolved := proto.CloneOf(hydration.Event.GetHydration().PendingPrompts[0])
+	resolved.Status = transcriptpb.PromptStatus_PROMPT_STATUS_RESOLVED
+	dispatch(transcriptTestMessage(2, resolved))
+	if m.ask.hasCurrent() || m.turnStatus.state != uiTurnIdle {
+		t.Fatal("subsequent ordered resolution did not return the Session to idle")
 	}
 }
 
-func TestStaleHydrationDeveloperErrorPanicsInEveryModeBeforeSideEffects(t *testing.T) {
+func TestConflictingHydrationDeveloperErrorPanicsInEveryModeBeforeSideEffects(t *testing.T) {
 	for _, debugMode := range []bool{false, true} {
 		t.Run(map[bool]string{false: "release", true: "debug"}[debugMode], func(t *testing.T) {
 			runtimeClient := newTestSessionRuntimeClient(&countingSessionViewClient{})
@@ -80,10 +85,10 @@ func TestStaleHydrationDeveloperErrorPanicsInEveryModeBeforeSideEffects(t *testi
 				surface,
 				m.ongoingFrameInput,
 				runtimeClient.admitTranscriptMessageState,
-				m.applyAdmittedTranscriptMessageState,
+				m.applyPreparedTranscriptState,
 			)
 			beforeView := runtimeClient.MainView()
-			hydration := runtimeTupleTestRichHydration(10)
+			hydration := runtimeTupleTestRichHydration(11)
 
 			recovered := capturePanic(func() {
 				_ = m.handleOngoingTranscriptEvent(ongoingTranscriptEvent{
@@ -110,7 +115,7 @@ func TestStaleHydrationDeveloperErrorPanicsInEveryModeBeforeSideEffects(t *testi
 			}
 			assertUnchanged(t, "cached main view", runtimeClient.MainView(), beforeView)
 			if len(surface.calls) != 0 {
-				t.Fatalf("stale hydration reached terminal surface: %+v", surface.calls)
+				t.Fatalf("conflicting hydration reached terminal surface: %+v", surface.calls)
 			}
 		})
 	}
@@ -134,7 +139,7 @@ func TestNonStaleContentCompleteHydrationAppliesWholeEvent(t *testing.T) {
 		surface,
 		m.ongoingFrameInput,
 		runtimeClient.admitTranscriptMessageState,
-		m.applyAdmittedTranscriptMessageState,
+		m.applyPreparedTranscriptState,
 	)
 	hydration := runtimeTupleTestRichHydration(11)
 
@@ -180,7 +185,7 @@ func TestHydrationReplacesStaleBackgroundProcessEntries(t *testing.T) {
 		&ongoingSurfaceSpy{},
 		m.ongoingFrameInput,
 		runtimeClient.admitTranscriptMessageState,
-		m.applyAdmittedTranscriptMessageState,
+		m.applyPreparedTranscriptState,
 	)
 	hydration := runtimeTupleTestRichHydration(11)
 	payload := hydration.Event.GetHydration()
@@ -213,7 +218,7 @@ func TestHydrationReplacesStaleCompletedCompactionCountWithoutActiveCompaction(t
 		surface,
 		m.ongoingFrameInput,
 		runtimeClient.admitTranscriptMessageState,
-		m.applyAdmittedTranscriptMessageState,
+		m.applyPreparedTranscriptState,
 	)
 	hydration := runtimeTupleTestRichHydration(11)
 	payload := hydration.Event.GetHydration()
@@ -243,7 +248,7 @@ func TestAcceptedHydrationDoesNotAdvanceCacheWithUnaryRead(t *testing.T) {
 		surface,
 		m.ongoingFrameInput,
 		runtimeClient.admitTranscriptMessageState,
-		m.applyAdmittedTranscriptMessageState,
+		m.applyPreparedTranscriptState,
 	)
 	hydration := runtimeTupleTestRichHydration(11)
 
@@ -262,11 +267,11 @@ func TestAcceptedHydrationDoesNotAdvanceCacheWithUnaryRead(t *testing.T) {
 	if got := reads.mainViewCount.Load(); got != 0 {
 		t.Fatalf("main-view reads after accepted hydration = %d, want 0", got)
 	}
-	if m.runtimeMainViewBusy || m.runtimeMainViewPendingSet {
+	if m.runtimeMainViewInFlight != nil || m.runtimeMainViewPending != nil {
 		t.Fatalf(
 			"accepted hydration scheduled unary refresh: busy=%t pending=%t",
-			m.runtimeMainViewBusy,
-			m.runtimeMainViewPendingSet,
+			m.runtimeMainViewInFlight != nil,
+			m.runtimeMainViewPending != nil,
 		)
 	}
 	assertRuntimeTupleView(t, runtimeClient.MainView(), runtimeTupleTestView(
@@ -288,7 +293,7 @@ func TestRejectedDuplicateHydrationDoesNotStartUnaryRefresh(t *testing.T) {
 		&ongoingSurfaceSpy{},
 		m.ongoingFrameInput,
 		runtimeClient.admitTranscriptMessageState,
-		m.applyAdmittedTranscriptMessageState,
+		m.applyPreparedTranscriptState,
 	)
 	hydration := runtimeTupleTestRichHydration(11)
 	if _, _, err := m.ongoingTranscript.Accept(hydration); err != nil {
@@ -304,11 +309,11 @@ func TestRejectedDuplicateHydrationDoesNotStartUnaryRefresh(t *testing.T) {
 	if got := reads.mainViewCount.Load(); got != 0 {
 		t.Fatalf("rejected duplicate hydration main-view reads = %d, want 0", got)
 	}
-	if m.runtimeMainViewBusy || m.runtimeMainViewPendingSet {
+	if m.runtimeMainViewInFlight != nil || m.runtimeMainViewPending != nil {
 		t.Fatalf(
 			"rejected duplicate hydration scheduled refresh: busy=%t pending=%t",
-			m.runtimeMainViewBusy,
-			m.runtimeMainViewPendingSet,
+			m.runtimeMainViewInFlight != nil,
+			m.runtimeMainViewPending != nil,
 		)
 	}
 }
@@ -330,7 +335,7 @@ func TestHydrationAdmissionSerializesUnaryAndStopRefreshUntilWholeEventCompletes
 		surface,
 		m.ongoingFrameInput,
 		runtimeClient.admitTranscriptMessageState,
-		m.applyAdmittedTranscriptMessageState,
+		m.applyPreparedTranscriptState,
 	)
 	hydration := runtimeTupleTestRichHydration(11)
 	acceptDone := make(chan error, 1)

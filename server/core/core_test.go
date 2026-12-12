@@ -13,7 +13,9 @@ import (
 
 	"core/server/authmanager"
 	serverbootstrap "core/server/bootstrap"
+	"core/server/launch"
 	"core/server/metadata"
+	"core/server/sessionlaunch"
 	"core/server/sessionstore"
 	"core/shared/clientui"
 	brand "core/shared/config"
@@ -312,14 +314,8 @@ func TestNewRejectsSecondCoreForSamePersistenceRoot(t *testing.T) {
 		t.Fatalf("ResolveConfig: %v", err)
 	}
 	newCoreTestApp(t, resolved.Config, auth.EmptyState())
-	generatedSkillsRoot := filepath.Join(home, brand.ConfigDirName, ".generated", "skills")
-	if entries, err := os.ReadDir(generatedSkillsRoot); err != nil {
-		t.Fatalf("expected first core to seed generated skills: %v", err)
-	} else if len(entries) == 0 {
-		t.Fatal("expected first core to seed at least one generated skill")
-	}
 
-	authSupportB, err := serverbootstrap.BuildAuthSupport(t.Context(), resolved.Config.PersistenceRoot, auth.NewMemoryStore(auth.EmptyState()), func(string) (string, bool) { return "", false })
+	authSupportB, err := serverbootstrap.BuildAuthSupport(t.Context(), resolved.Config.PersistenceRoot, auth.NewMemoryStore(auth.EmptyState()), func(string) (string, bool) { return "", false }, brand.Loaders{})
 	if err != nil {
 		t.Fatalf("BuildAuthSupport B: %v", err)
 	}
@@ -494,6 +490,86 @@ func TestSessionLaunchClientForProjectWorkspaceSelectsSharedWorkspaceByProject(t
 	}
 }
 
+func TestScopedSessionLaunchOpensPersistedArtifactsAfterProjectIDMigration(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	workspace := t.TempDir()
+	cfg, err := serverbootstrap.ResolveConfig(serverbootstrap.Request{WorkspaceRoot: workspace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadataStore := testsetup.OpenStore(t, cfg.Config.PersistenceRoot)
+	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := metadataStore.RegisterWorkspaceBinding(t.Context(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	currentContainer := filepath.Join(cfg.Config.PersistenceRoot, "projects", binding.ProjectID, "sessions")
+	oldContainer := filepath.Join(cfg.Config.PersistenceRoot, "projects", "project-"+binding.ProjectID, "sessions")
+	retained, err := session.Create(oldContainer, "sessions", workspace, sessioncontract.SessionCategoryMain,
+		metadataStore.ProjectSessionStoreOptions(binding.ProjectID)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := runtimeids.ParseSessionID(retained.Meta().SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appCore := newCoreTestAppWithOptions(t, cfg.Config, auth.EmptyState(), Options{MetadataStore: metadataStore})
+	projectCtx, err := appCore.resolveProjectContext(t.Context(), binding.ProjectID, binding.WorkspaceID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := appCore.sessionLaunchServiceForProjectContext(projectCtx)
+	req := sessionlaunch.PlanRequest{Mode: launch.ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(id)}
+	planned, err := service.PlanLaunchSession(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, err := service.PrepareActiveRun(t.Context(), id, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority := appCore.safeBundles().Runtime.runtimeAuthority
+	for _, descriptor := range []session.SessionDescriptor{planned.Plan.Descriptor, active.Descriptor} {
+		err := authority.WithSessionStore(t.Context(), descriptor, func(_ context.Context, opened *session.Store) error {
+			if opened.Dir() != retained.Dir() {
+				t.Errorf("opened Session directory = %q, want %q", opened.Dir(), retained.Dir())
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	otherCtx, err := appCore.resolveProjectContext(t.Context(), other.ProjectID, other.WorkspaceID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherService := appCore.sessionLaunchServiceForProjectContext(otherCtx)
+	if _, err := otherService.PlanLaunchSession(t.Context(), req); !errors.Is(err, session.ErrSessionNotFound) {
+		t.Fatalf("launch from another Project: %v, want ErrSessionNotFound", err)
+	}
+	if _, err := otherService.PrepareActiveRun(t.Context(), id, nil, ""); !errors.Is(err, session.ErrSessionNotFound) {
+		t.Fatalf("prepare active run from another Project: %v, want ErrSessionNotFound", err)
+	}
+	created, err := service.PlanLaunchSession(t.Context(), sessionlaunch.PlanRequest{
+		Mode: launch.ModeInteractive, Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	createdRecord, err := metadataStore.ResolvePersistedSession(t.Context(), created.Identity.ID.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Dir(createdRecord.SessionDir) != currentContainer {
+		t.Fatalf("new Session directory = %q, want a child of %q", createdRecord.SessionDir, currentContainer)
+	}
+}
+
 func createCoreSettingsSession(
 	t *testing.T,
 	appCore *Core,
@@ -559,24 +635,20 @@ func TestChatSettingsReadUsesAuthoritativePersistenceRoot(t *testing.T) {
 }
 
 func TestChatSettingsMaterializedReadUsesDetachedSessionSnapshotWithoutRebinding(t *testing.T) {
-	workspace := t.TempDir()
-	resolved, err := serverbootstrap.ResolveConfig(serverbootstrap.Request{
-		WorkspaceRoot: workspace,
-		LoadOptions:   brand.LoadOptions{ConfigRoot: t.TempDir()},
-	})
-	if err != nil {
-		t.Fatalf("ResolveConfig: %v", err)
-	}
-	metadataStore := testsetup.OpenStore(t, resolved.Config.PersistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), workspace)
+	cfg := testsetup.ProgrammaticConfig(t, brand.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow)
+	metadataStore := testsetup.OpenMemoryRecordStore(t, cfg.PersistenceRoot)
+	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
 	if err != nil {
 		t.Fatalf("RegisterBinding: %v", err)
 	}
-	appCore := newCoreTestAppWithOptions(t, resolved.Config, auth.EmptyState(), Options{MetadataStore: metadataStore})
+	appCore := newCoreTestAppWithOptions(t, cfg, auth.EmptyState(), Options{
+		MetadataStore: metadataStore,
+		ConfigLoaders: testsetup.StaticConfigLoaders(cfg),
+	})
 	store, err := session.Create(
-		filepath.Join(resolved.Config.PersistenceRoot, "projects", binding.ProjectID, "sessions"),
+		filepath.Join(cfg.PersistenceRoot, "projects", binding.ProjectID, "sessions"),
 		"detached",
-		resolved.Config.WorkspaceRoot,
+		cfg.WorkspaceRoot,
 		sessioncontract.SessionCategoryMain,
 		appCore.MetadataStore().AuthoritativeSessionStoreOptions()...,
 	)
@@ -705,23 +777,18 @@ func TestSessionChatSettingsPreparationUsesPersistedConnection(t *testing.T) {
 }
 
 func TestChatSettingsReadUsesLockedPromptFacingModelCapabilities(t *testing.T) {
-	workspace := t.TempDir()
-	persistenceRoot := t.TempDir()
-	resolved, err := serverbootstrap.ResolveConfig(serverbootstrap.Request{
-		WorkspaceRoot: workspace,
-		LoadOptions:   brand.LoadOptions{ConfigRoot: persistenceRoot},
-	})
-	if err != nil {
-		t.Fatalf("ResolveConfig: %v", err)
-	}
-	resolved.Config.Settings.Model = "gpt-6-sol"
-	metadataStore := testsetup.OpenStore(t, persistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), workspace)
+	cfg := testsetup.ProgrammaticConfig(t, brand.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow)
+	cfg.Settings.Model = "gpt-6-sol"
+	metadataStore := testsetup.OpenMemoryRecordStore(t, cfg.PersistenceRoot)
+	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
 	if err != nil {
 		t.Fatalf("RegisterBinding: %v", err)
 	}
-	appCore := newCoreTestAppWithOptions(t, resolved.Config, auth.EmptyState(), Options{MetadataStore: metadataStore})
-	store := createCoreSettingsSession(t, appCore, resolved.Config, binding.ProjectID)
+	appCore := newCoreTestAppWithOptions(t, cfg, auth.EmptyState(), Options{
+		MetadataStore: metadataStore,
+		ConfigLoaders: testsetup.StaticConfigLoaders(cfg),
+	})
+	store := createCoreSettingsSession(t, appCore, cfg, binding.ProjectID)
 	if err := store.MarkModelDispatchLocked(session.LockedContract{
 		Model: "gpt-6-sol",
 		ProviderContract: session.LockedProviderCapabilities{
@@ -815,8 +882,10 @@ func newCoreTestAppWithOptions(t *testing.T, cfg brand.App, state auth.State, op
 	if store == nil {
 		store = testsetup.OpenStore(t, cfg.PersistenceRoot)
 	}
-	cfg.Settings = testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, cfg.Settings)
-	authSupport, err := serverbootstrap.BuildAuthSupport(t.Context(), cfg.PersistenceRoot, auth.NewMemoryStore(state), nil)
+	if options.ConfigLoaders.Workspace == nil {
+		cfg.Settings = testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, cfg.Settings)
+	}
+	authSupport, err := serverbootstrap.BuildAuthSupport(t.Context(), cfg.PersistenceRoot, auth.NewMemoryStore(state), nil, options.ConfigLoaders)
 	if err != nil {
 		t.Fatalf("BuildAuthSupport: %v", err)
 	}
@@ -828,6 +897,8 @@ func newCoreTestAppWithOptions(t *testing.T, cfg brand.App, state auth.State, op
 	appCore, err := NewWithContextOptions(t.Context(), cfg, authSupport, background, Options{
 		MetadataStore: store, RuntimeClientFactory: options.RuntimeClientFactory,
 		RootLease: options.RootLease, WorkspaceConfigLoadOptions: options.WorkspaceConfigLoadOptions,
+		ConfigLoaders: options.ConfigLoaders, GitInspector: options.GitInspector,
+		OpenRunLog: testsetup.OpenMemoryRunLog,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)

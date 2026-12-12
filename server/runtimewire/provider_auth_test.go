@@ -59,7 +59,7 @@ func newExpiredConnectionRuntime(t *testing.T, factory RuntimeClientFactory) *ex
 	root := t.TempDir()
 	store := newRuntimeWireSession(t, root, "expired-auth")
 	globalDir := t.TempDir()
-	fixture.resolver = authservice.NewConnectionResolver(globalDir, manager, nil)
+	fixture.resolver = authservice.NewConnectionResolver(globalDir, manager, nil, config.Loaders{})
 	wiring, err := newTestRuntimeWiringWithBackground(t, store, materializedRuntimeWireEventLog(t, store),
 		active, nil, fixture.resolver, nil, nil, requiredRuntimeWireTestOptions(RuntimeWiringOptions{
 			FilesystemContext: runtimeWireFilesystemContext(t, root),

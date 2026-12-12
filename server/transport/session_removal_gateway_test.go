@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"core/shared/config"
 	"errors"
 	"net/http/httptest"
 	"os"
@@ -192,7 +193,7 @@ func newSessionRemovalGatewayFixture(t *testing.T) sessionRemovalGatewayFixture 
 		t.Fatalf("session.Create: %v", err)
 	}
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		ConnectionResolver: authservice.NewConnectionResolver(persistenceRoot, nil, nil),
+		ConnectionResolver: authservice.NewConnectionResolver(persistenceRoot, nil, nil, config.Loaders{}),
 		PersistenceRoot:    persistenceRoot,
 		StoreOptions:       metadataStore.AuthoritativeSessionStoreOptions(),
 	})
@@ -210,7 +211,7 @@ func newSessionRemovalGatewayFixture(t *testing.T) sessionRemovalGatewayFixture 
 
 func newSessionRemovalGatewayRemote(t *testing.T, service apicontract.SessionLifecycleService) *client.Remote {
 	t.Helper()
-	appCore, _ := newGatewayTestCore(t, true, true)
+	appCore, _ := newFileGatewayTestCore(t, true, true)
 	gateway, err := NewGateway(&sessionRemovalGatewayDependencies{
 		Core:      appCore,
 		lifecycle: service,

@@ -20,7 +20,7 @@ func TestProviderUsageExcludesFailedTransportAndRetainsSuccessfulRetry(t *testin
 }
 
 func testProviderUsageExcludesFailedTransportAndRetainsSuccessfulRetry(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{
 		errors:    []error{errors.New("temporary provider failure")},
 		responses: []llm.Response{providerUsageTestResponse(29)},
@@ -49,7 +49,7 @@ func TestProviderUsagePersistenceFailureDoesNotRetryProviderAndRetainsCommittedF
 	t.Parallel()
 	observerErr := errors.New("usage persistence observer failure")
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-	store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	client := &fakeClient{responses: []llm.Response{providerUsageTestResponse(31)}}
 	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	gate.FailAfterCommit(observerErr)

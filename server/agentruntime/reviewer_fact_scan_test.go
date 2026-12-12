@@ -70,7 +70,7 @@ func TestPersistedTranscriptScanReconstructsTypedReviewerFacts(t *testing.T) {
 }
 
 func TestReopenedEngineHydratesTypedReviewerFacts(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	stepID := "11111111-1111-4111-8111-111111111111"
 	feedback := session.ReviewerFeedbackRecord{
 		ID: runtimeids.NewReviewerFeedbackID(), Suggestions: []string{"reopened", "preserve spacing  "},
@@ -91,7 +91,7 @@ func TestReopenedEngineHydratesTypedReviewerFacts(t *testing.T) {
 }
 
 func TestReviewerFactsSurviveNewestAdjacentAndReopenedPages(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	stepID := "11111111-1111-4111-8111-111111111111"
 	feedback := session.ReviewerFeedbackRecord{
 		ID: runtimeids.NewReviewerFeedbackID(), Suggestions: []string{"paged feedback", "second\nline"},
@@ -164,7 +164,7 @@ func TestReviewerFactsSurviveNewestAdjacentAndReopenedPages(t *testing.T) {
 }
 
 func TestReviewerFactsSurviveSessionCloneReplay(t *testing.T) {
-	parent := mustCreateTestSession(t)
+	parent := mustCreateFileTestSession(t)
 	stepID := "11111111-1111-4111-8111-111111111111"
 	feedback := session.ReviewerFeedbackRecord{
 		ID: runtimeids.NewReviewerFeedbackID(), Suggestions: []string{"cloned feedback", "clone source"},
@@ -253,7 +253,7 @@ func TestReviewerFactSteeringCommitFenceMatrix(t *testing.T) {
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Run("uncommitted", func(t *testing.T) {
-				store := mustCreateTestSession(t)
+				store := mustCreateFileTestSession(t)
 				engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 				activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 				defer restoreStep()
@@ -266,7 +266,7 @@ func TestReviewerFactSteeringCommitFenceMatrix(t *testing.T) {
 			t.Run("committed observer error", func(t *testing.T) {
 				observerErr := errors.New("typed Reviewer observer failed")
 				gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-				store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+				store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 				engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 				activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 				defer restoreStep()

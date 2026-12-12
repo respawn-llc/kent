@@ -19,7 +19,6 @@ import (
 	"core/server/workflowexecution"
 	"core/server/workflowruntime"
 	"core/server/workflowstore"
-	"core/shared/clientui"
 	"core/shared/config"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
@@ -108,7 +107,7 @@ func TestCompleteWorkflowTaskForceDoesNotRecloseTaskInterruptedApproval(t *testi
 	feed := &approvalCompletionFeed{pending: make(chan struct{}, 1), resolutionStarted: make(chan struct{}, 2), resolutionRelease: make(chan struct{})}
 	t.Cleanup(feed.release)
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		ConnectionResolver: authservice.NewConnectionResolver(metadataStore.PersistenceRoot(), nil, nil),
+		ConnectionResolver: authservice.NewConnectionResolver(metadataStore.PersistenceRoot(), nil, nil, config.Loaders{}),
 		PersistenceRoot:    metadataStore.PersistenceRoot(),
 		StoreOptions:       metadataStore.AuthoritativeSessionStoreOptions(),
 		PromptFeed:         feed,
@@ -214,7 +213,7 @@ func TestCompleteWorkflowTaskForceDoesNotRecloseTaskInterruptedApproval(t *testi
 	answerDone := make(chan approvalCompletionAsync[[]sessionruntime.PromptAnswerResult], 1)
 	go func() {
 		results, resolveErr := authority.ResolvePromptBatch(context.Background(), sessionID, stepID, []sessionruntime.PromptAnswerCommand{{
-			ToolCallID: clientui.ToolCallID(request.ToolCallID),
+			ToolCallID: runtimeids.ToolCallID(request.ToolCallID),
 			Payload: sessionruntime.PromptApprovalAnswerCommand{Answer: tools.AskQuestionApproval{
 				Decision: tools.AskQuestionApprovalDecisionAllowOnce, Commentary: &commentary,
 			}},

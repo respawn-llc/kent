@@ -25,7 +25,7 @@ import (
 )
 
 func TestSessionConnectionResumeBindingAndReplacement(t *testing.T) {
-	persistence := sessiontest.NewPersistence()
+	persistence := sessiontest.NewMemoryPersistence(session.EventLogVersionV2)
 	store, err := session.Create(t.TempDir(), "workspace", t.TempDir(), sessioncontract.SessionCategoryMain, persistence.Options()...)
 	if err != nil {
 		t.Fatal(err)
@@ -157,7 +157,7 @@ func (s *failingUpdateMetadataExecutionTargetStore) Close() error {
 func TestPlannerHeadlessCreatesNewSessionAndAppliesContinuationContext(t *testing.T) {
 	root := t.TempDir()
 	containerDir := filepath.Join(root, "projects", "project-a", "sessions")
-	persistence := sessiontest.NewPersistence()
+	persistence := sessiontest.NewMemoryPersistence(session.EventLogVersionV2)
 	planner := newTestPlanner(config.App{
 		WorkspaceRoot:   "/tmp/workspace-a",
 		PersistenceRoot: root,
@@ -200,7 +200,7 @@ func TestPlannerReappliesPersistedSubagentRoleSettingsOnResume(t *testing.T) {
 	root := t.TempDir()
 	workspace := t.TempDir()
 	containerDir := filepath.Join(root, "projects", "project-a", "sessions")
-	persistence := sessiontest.NewPersistence()
+	persistence := sessiontest.NewMemoryPersistence(session.EventLogVersionV2)
 	store := createTestSessionInContainer(t, containerDir, "workspace-a", workspace, persistence.Options()...)
 	if err := store.SetContinuationContext(session.ContinuationContext{AgentRole: sessiontest.AgentRole("smart_reviewer")}); err != nil {
 		t.Fatalf("SetContinuationContext: %v", err)
@@ -293,7 +293,7 @@ func TestResumedSessionUsesActiveProviderIdentifierWithoutPersistingIt(t *testin
 func TestResolvePromptFacingSnapshotPlanIncludesEffectiveSessionChatSettings(t *testing.T) {
 	workspace := t.TempDir()
 	loaded := loadLaunchConfig(t, workspace)
-	persistence := sessiontest.NewPersistence()
+	persistence := sessiontest.NewMemoryPersistence(session.EventLogVersionV2)
 	containerDir := filepath.Join(t.TempDir(), "projects", testProjectID, "sessions")
 	store := createTestSessionInContainer(t, containerDir, testWorkspaceContainer, workspace, persistence.Options()...)
 	sessiontest.CommitChatSettingsTestState(t, store, func(settings *session.ChatSettingsOverrides) {
@@ -317,7 +317,7 @@ func TestPlannerIgnoresMissingPersistedSubagentRoleOnResume(t *testing.T) {
 	root := t.TempDir()
 	workspace := t.TempDir()
 	containerDir := filepath.Join(root, "projects", "project-a", "sessions")
-	persistence := sessiontest.NewPersistence()
+	persistence := sessiontest.NewMemoryPersistence(session.EventLogVersionV2)
 	store := createTestSessionInContainer(t, containerDir, "workspace-a", workspace, persistence.Options()...)
 	if err := store.SetContinuationContext(session.ContinuationContext{AgentRole: sessiontest.AgentRole("deleted_role")}); err != nil {
 		t.Fatalf("SetContinuationContext: %v", err)
@@ -552,7 +552,7 @@ func newLockedRoleOverridePlan(t *testing.T, workspace string, settings config.S
 		Source:              source,
 		BaseSource:          source,
 		ModelContractLocked: true,
-	}, store, filepath.Dir(store.Dir())), store
+	}, store), store
 }
 
 func TestPlannerNewChildSessionPreservesParentWorktreeContext(t *testing.T) {
@@ -732,7 +732,7 @@ func TestPlannerHeadlessChildWithRoleUsesFreshSystemPromptSnapshot(t *testing.T)
 		},
 	}
 	containerDir := filepath.Join(cfg.PersistenceRoot, "projects", "project-a", "sessions")
-	persistence := sessiontest.NewPersistence()
+	persistence := sessiontest.NewMemoryPersistence(session.EventLogVersionV2)
 	parent := createTestSessionInContainer(t, containerDir, "workspace-a", workspace, persistence.Options()...)
 	if err := parent.MarkModelDispatchLocked(session.LockedContract{
 		Model:           "locked-parent-model",
@@ -790,7 +790,7 @@ func TestPlannerHeadlessChildWithRoleUsesFreshSystemPromptSnapshot(t *testing.T)
 func TestPlannerNewChildSessionFallsBackWhenParentExecutionTargetIsNotMetadataBacked(t *testing.T) {
 	root := t.TempDir()
 	containerDir := filepath.Join(root, "projects", "project-a", "sessions")
-	persistence := sessiontest.NewPersistence()
+	persistence := sessiontest.NewMemoryPersistence(session.EventLogVersionV2)
 	parent := createTestSessionInContainer(t, containerDir, "workspace-a", "/tmp/workspace-a", persistence.Options()...)
 	if err := parent.SetWorktreeReminderState(&session.WorktreeReminderState{
 		Mode: session.WorktreeReminderModeEnter,
@@ -834,7 +834,7 @@ func TestPlannerNewChildSessionResolvesPreviousSessionAcrossProjectContainers(t 
 	root := t.TempDir()
 	containerA := filepath.Join(root, "projects", "project-a", "sessions")
 	containerB := filepath.Join(root, "projects", "project-b", "sessions")
-	persistence := sessiontest.NewPersistence()
+	persistence := sessiontest.NewMemoryPersistence(session.EventLogVersionV2)
 	parent := createTestSessionInContainer(t, containerB, "workspace-b", "/tmp/workspace-b", persistence.Options()...)
 	if err := parent.MarkModelDispatchLocked(session.LockedContract{Model: "foreign-parent-model"}); err != nil {
 		t.Fatalf("MarkModelDispatchLocked parent: %v", err)
@@ -927,7 +927,7 @@ func TestPlannerInitializesChildFromSourceMetadataWithoutOpeningSessionDirectory
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
 			containerDir := filepath.Join(root, "projects", "project-a", "sessions")
-			persistence := sessiontest.NewPersistence()
+			persistence := sessiontest.NewMemoryPersistence(session.EventLogVersionV2)
 			source := createTestSessionInContainer(t, containerDir, "source-workspace", "/tmp/source-workspace", persistence.Options()...)
 			if err := source.MarkModelDispatchLocked(session.LockedContract{Model: "source-model"}); err != nil {
 				t.Fatalf("MarkModelDispatchLocked source: %v", err)
@@ -1095,7 +1095,7 @@ func TestPlannerNewChildSessionHonorsCanceledContextBeforeParentCopy(t *testing.
 			PersistenceRoot: root,
 		},
 		ContainerDir:      containerDir,
-		PersistedSessions: sessiontest.NewPersistence(),
+		PersistedSessions: sessiontest.NewMemoryPersistence(session.EventLogVersionV2),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -1553,7 +1553,7 @@ func TestPlannerResumePersistedRoleRejectsContextWindowBelowMinimum(t *testing.T
 		},
 	}
 	containerDir := filepath.Join(root, "projects", "project-a", "sessions")
-	persistence := sessiontest.NewPersistence()
+	persistence := sessiontest.NewMemoryPersistence(session.EventLogVersionV2)
 	store := createTestSessionInContainer(t, containerDir, "workspace-a", workspace, persistence.Options()...)
 	if err := store.SetContinuationContext(session.ContinuationContext{AgentRole: sessiontest.AgentRole("worker")}); err != nil {
 		t.Fatalf("SetContinuationContext: %v", err)

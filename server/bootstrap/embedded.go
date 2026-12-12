@@ -33,6 +33,7 @@ type AuthSupport struct {
 	authManager        *auth.Manager
 	connectionResolver *authservice.ConnectionResolver
 	connections        *authservice.BootstrapService
+	lookupEnv          func(string) (string, bool)
 }
 
 func (s AuthSupport) AuthManager() *auth.Manager { return s.authManager }
@@ -40,6 +41,7 @@ func (s AuthSupport) ConnectionResolver() *authservice.ConnectionResolver {
 	return s.connectionResolver
 }
 func (s AuthSupport) Connections() *authservice.BootstrapService { return s.connections }
+func (s AuthSupport) LookupEnv(key string) (string, bool)        { return s.lookupEnv(key) }
 
 func ResolveConfig(req Request) (ConfigPlan, error) {
 	persistenceRoot, err := config.ResolvePersistenceRoot(req.LoadOptions.ConfigRoot)
@@ -57,7 +59,7 @@ func ResolveConfig(req Request) (ConfigPlan, error) {
 	return loadConfig(req.LoadOptions, persistenceRoot, bootstrapPlan)
 }
 
-func BuildAuthSupport(ctx context.Context, root string, store auth.Store, lookupEnv func(string) (string, bool)) (AuthSupport, error) {
+func BuildAuthSupport(ctx context.Context, root string, store auth.Store, lookupEnv func(string) (string, bool), loaders config.Loaders) (AuthSupport, error) {
 	if store == nil {
 		return AuthSupport{}, errors.New("auth store is required")
 	}
@@ -81,11 +83,12 @@ func BuildAuthSupport(ctx context.Context, root string, store auth.Store, lookup
 		config.ConnectionGrokCLIProxy: grokRefresher,
 		config.ConnectionGrokOAuthAPI: grokRefresher,
 	})
-	resolver := authservice.NewConnectionResolver(root, manager, lookupEnv)
+	resolver := authservice.NewConnectionResolver(root, manager, lookupEnv, loaders)
 	return AuthSupport{
 		authManager:        manager,
 		connectionResolver: resolver,
 		connections:        authservice.NewBootstrapService(ctx, resolver, oauthOpts),
+		lookupEnv:          lookupEnv,
 	}, nil
 }
 

@@ -3,10 +3,107 @@ package metadata
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"core/shared/serverapi"
 )
+
+func TestScopedWorkspacePathRetainsMissingWorkspaceOwnershipThroughAlias(t *testing.T) {
+	store, _, source := newMetadataTestStore(t)
+	other, err := store.RegisterWorkspaceBinding(t.Context(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	realParent := t.TempDir()
+	root := filepath.Join(realParent, "workspace")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	binding, err := store.AttachWorkspaceToProject(t.Context(), source.ProjectID, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(root); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(realParent, alias); err != nil {
+		t.Fatal(err)
+	}
+	result, err := store.ResolveProjectWorkspacePath(t.Context(), other.ProjectID, filepath.Join(alias, "workspace"))
+	if err != nil || result.Kind != ProjectWorkspacePathOtherProject || result.CanonicalRoot != binding.CanonicalRoot {
+		t.Fatalf("scoped missing Workspace = %+v, error = %v", result, err)
+	}
+	aliasedRoot := filepath.Join(alias, "workspace")
+	third, err := store.RegisterWorkspaceBinding(t.Context(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AttachWorkspaceToProject(t.Context(), third.ProjectID, aliasedRoot); err != nil {
+		t.Fatal(err)
+	}
+	preferred, err := store.ResolveWorkspacePathPreferringProject(t.Context(), other.ProjectID, aliasedRoot)
+	if err != nil || preferred.Kind != ProjectWorkspacePathWorkspace || preferred.Binding.WorkspaceID != binding.WorkspaceID {
+		t.Fatalf("preferred missing Workspace = %+v, error = %v", preferred, err)
+	}
+	canonical, unscoped, err := store.ResolveWorkspacePath(t.Context(), aliasedRoot)
+	if err != nil || unscoped == nil || unscoped.WorkspaceID != binding.WorkspaceID || canonical != binding.CanonicalRoot {
+		t.Fatalf("unscoped missing Workspace = %+v at %q, error = %v", unscoped, canonical, err)
+	}
+	startup, err := store.EnsureWorkspaceBinding(t.Context(), aliasedRoot)
+	if err != nil || startup.WorkspaceID != binding.WorkspaceID {
+		t.Fatalf("startup missing Workspace = %+v, error = %v", startup, err)
+	}
+	if _, err := store.AttachWorkspaceToProject(t.Context(), third.ProjectID, binding.CanonicalRoot); err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.ResolveWorkspacePathPreferringProject(t.Context(), other.ProjectID, aliasedRoot)
+	if ambiguous, ok := serverapi.AsWorkspaceBindingAmbiguous(err); !ok || len(ambiguous.ProjectIDs) != 2 {
+		t.Fatalf("preferred lookup with two canonical attachments = %v", err)
+	}
+	_, _, err = store.ResolveWorkspacePath(t.Context(), aliasedRoot)
+	if ambiguous, ok := serverapi.AsWorkspaceBindingAmbiguous(err); !ok || len(ambiguous.ProjectIDs) != 2 {
+		t.Fatalf("unscoped lookup with two canonical attachments = %v", err)
+	}
+	missingAlias := filepath.Join(alias, "attached-while-missing")
+	if _, err := store.AttachWorkspaceToProject(t.Context(), source.ProjectID, missingAlias); err != nil {
+		t.Fatal(err)
+	}
+	result, err = store.ResolveProjectWorkspacePath(t.Context(), other.ProjectID, missingAlias)
+	if err != nil || result.Kind != ProjectWorkspacePathOtherProject {
+		t.Fatalf("scoped Workspace attached while missing = %+v, error = %v", result, err)
+	}
+	if err := os.Remove(alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(t.TempDir(), "missing-parent"), alias); err != nil {
+		t.Fatal(err)
+	}
+	for _, resolve := range []func() (string, error){
+		func() (string, error) {
+			_, found, err := store.ResolveWorkspacePath(t.Context(), aliasedRoot)
+			if found == nil {
+				return "", err
+			}
+			return found.ProjectID, err
+		},
+		func() (string, error) {
+			found, err := store.ResolveWorkspacePathPreferringProject(t.Context(), other.ProjectID, aliasedRoot)
+			return found.Binding.ProjectID, err
+		},
+		func() (string, error) {
+			found, err := store.ResolveProjectWorkspacePath(t.Context(), third.ProjectID, aliasedRoot)
+			return found.Binding.ProjectID, err
+		},
+	} {
+		projectID, err := resolve()
+		if err != nil || projectID != third.ProjectID {
+			t.Fatalf("stored Workspace under dangling parent = %q, error = %v", projectID, err)
+		}
+	}
+}
 
 func TestListProjectWorkspaceCatalogPageOrderingAndFormerLimit(t *testing.T) {
 	store, _, source := newMetadataTestStore(t)

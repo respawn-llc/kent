@@ -1,7 +1,7 @@
 import { safeExternalUrl } from "./externalLinks";
 
-export type MarkdownLinkTarget =
-  Readonly<{ kind: "external"; url: string }> | Readonly<{ kind: "file"; path: string }>;
+export type MarkdownFileLinkTarget = Readonly<{ kind: "file"; path: string; fileUrl?: string }>;
+export type MarkdownLinkTarget = Readonly<{ kind: "external"; url: string }> | MarkdownFileLinkTarget;
 
 export function markdownLinkTarget(value: string | undefined): MarkdownLinkTarget | undefined {
   const external = safeExternalUrl(value);
@@ -10,15 +10,19 @@ export function markdownLinkTarget(value: string | undefined): MarkdownLinkTarge
 
   try {
     const absolutePath = value.startsWith("/");
-    const url = absolutePath ? new URL(value, "file:///") : new URL(value);
-    if (!absolutePath && !value.slice(url.protocol.length).startsWith("//")) {
-      return undefined;
-    }
-    const path = localFilePath(url);
-    return path === undefined ? undefined : { kind: "file", path };
+    return absoluteFileTarget(value, absolutePath);
   } catch {
     return undefined;
   }
+}
+
+function absoluteFileTarget(value: string, absolutePath: boolean): MarkdownLinkTarget | undefined {
+  const url = absolutePath ? new URL(value, "file:///") : new URL(value);
+  if (!absolutePath && !value.slice(url.protocol.length).startsWith("//")) return undefined;
+  const path = localFilePath(url);
+  return path === undefined
+    ? undefined
+    : { kind: "file", path, ...(absolutePath ? {} : { fileUrl: url.href }) };
 }
 
 function localFilePath(url: URL): string | undefined {

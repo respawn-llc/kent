@@ -229,7 +229,7 @@ func captureSessionRequest(
 		eventLog,
 		activeSettings,
 		activeToolIDs,
-		authservice.NewConnectionResolver(persistenceRoot, auth.NewManager(authStore, nil), nil),
+		authservice.NewConnectionResolver(persistenceRoot, auth.NewManager(authStore, nil), nil, config.Loaders{}),
 		nil,
 		runtimewire.RuntimeWiringOptions{
 			MainWorkspaceRoot:                   *bootstrap.MainWorkspaceRoot,

@@ -58,6 +58,7 @@ type RuntimeWiringOptions struct {
 	WorkflowPrompt                      *workflowruntime.PromptContract
 	AskQuestionBatchSkipped             func(askquestion.AskQuestionBatchMetadata)
 	PromptFacingSnapshotReloader        runtime.PromptFacingSnapshotReloader
+	ConfigLoaders                       config.Loaders
 	ProviderCapabilitiesOverride        *llm.ProviderCapabilities
 	SkipContinuationAgentRoleValidation bool
 	StepLifecycle                       runtime.StepLifecycleSink
@@ -219,6 +220,7 @@ func NewRuntimeWiringWithBackground(
 			configRoot:                          opts.GlobalConfigDir,
 			mainWorkspaceRoot:                   opts.MainWorkspaceRoot,
 			skipContinuationAgentRoleValidation: opts.SkipContinuationAgentRoleValidation,
+			loaders:                             opts.ConfigLoaders,
 		}
 	}
 	if len(opts.RequiredTools) != 0 {
@@ -313,6 +315,7 @@ type launchPromptFacingSnapshotReloader struct {
 	configRoot                          string
 	mainWorkspaceRoot                   string
 	skipContinuationAgentRoleValidation bool
+	loaders                             config.Loaders
 }
 
 type requiredToolsSnapshotReloader struct {
@@ -335,7 +338,7 @@ func (r requiredToolsSnapshotReloader) ReloadPromptFacingSnapshotConfig(ctx cont
 
 func (r launchPromptFacingSnapshotReloader) ReloadPromptFacingSnapshotConfig(context.Context, string) (runtime.PromptFacingSnapshotConfig, error) {
 	workingDirectory := r.localTools.FilesystemContext().Access.WorkingDirectory.LexicalPath
-	app, err := config.Load(workingDirectory, r.mainWorkspaceRoot, config.LoadOptions{ConfigRoot: r.configRoot})
+	app, err := r.loaders.LoadWorkspace(workingDirectory, r.mainWorkspaceRoot, config.LoadOptions{ConfigRoot: r.configRoot})
 	if err != nil {
 		return runtime.PromptFacingSnapshotConfig{}, err
 	}

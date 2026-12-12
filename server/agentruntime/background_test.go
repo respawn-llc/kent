@@ -39,7 +39,7 @@ func TestBackgroundNoticeSchedulerCancelsQueuedContinuationOnEngineClose(t *test
 }
 
 func TestSteerBackgroundContinuationFailureUsesDeveloperErrorFeedback(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 
 	if err := engine.SteerBackgroundContinuationFailure(errors.New("provider unavailable")); err != nil {
@@ -115,7 +115,7 @@ func TestBackgroundNoticeSchedulerSchedulingRaceWithEngineCloseDoesNotPanic(t *t
 }
 
 func TestBackgroundNoticeSchedulerPreservesNoticeWhenMetaContextPreparationFails(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{}
 	engine := mustNewTestEngine(t, store, client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
 	mustBlockTestEventLogAppends(t, store)
@@ -144,7 +144,7 @@ func TestTerminalBackgroundUpdateQueuesAcrossClosingOrInterruptedStep(t *testing
 		{name: "interrupted", interrupted: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+			engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 			stepID, finish := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 			if test.interrupted {
 				if err := engine.Interrupt(); err != nil {
@@ -205,7 +205,7 @@ func TestTerminalBackgroundUpdateQueuesAcrossClosingOrInterruptedStep(t *testing
 }
 
 func TestTerminalBackgroundUpdateDoesNotQueueWhenRuntimeIsClosed(t *testing.T) {
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	engine.closed.Store(true)
 
 	engine.HandleBackgroundShellUpdate(BackgroundShellEvent{
@@ -220,7 +220,7 @@ func TestTerminalBackgroundUpdateDoesNotQueueWhenRuntimeIsClosed(t *testing.T) {
 }
 
 func TestRuntimeSteeringRejectsClosedEngineWithoutQueueing(t *testing.T) {
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	engine.closed.Store(true)
 
 	err := engine.steerRuntime(
@@ -251,7 +251,7 @@ func TestBackgroundFinalAnswerAppliesRuntimeMutationAtStepBoundary(t *testing.T)
 			return nil
 		},
 	}
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, tools.NewRegistry(), Config{
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, tools.NewRegistry(), Config{
 		Model:                   "gpt-6-sol",
 		SupportedThinkingValues: []string{"low", "medium"},
 	})
@@ -314,7 +314,7 @@ func TestBackgroundNoticeOwnershipFollowsWriteStdinCompletionCommitReceipt(t *te
 		{name: "uncommitted append failure", block: true, wantPending: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 			stepID, finish := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 			defer finish()
@@ -367,7 +367,7 @@ func TestInvalidWriteStdinCompletionProvenanceFailsWithoutPersistence(t *testing
 		{name: "debug", debug: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			store := mustCreateTestSession(t)
+			store := mustCreateFileTestSession(t)
 			engine := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t), Config{
 				Model: "gpt-6-sol",
 				Debug: test.debug,
@@ -417,7 +417,7 @@ func TestInvalidWriteStdinCompletionProvenanceFailsWithoutPersistence(t *testing
 func TestFlushPendingUserInjectionsRestoresOnlyLaterNoticeAfterCommittedObserverFailure(t *testing.T) {
 	observerErr := errors.New("background notice observer failed")
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-	store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	stepID, finish := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer finish()

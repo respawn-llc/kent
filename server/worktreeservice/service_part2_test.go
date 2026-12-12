@@ -28,22 +28,29 @@ import (
 )
 
 func TestDeleteWorktreeBlocksWhenBackgroundProcessUsesDescendantPath(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	busy := mustCreateWorktree(t, env, "feature/delete-blocked-process")
 	unrelated := mustCreateWorktree(t, env, "feature/delete-unrelated-process")
 	busySession := createServiceTestSession(t, env.store, env.cfg, env.binding)
 	updateServiceTestSessionTarget(t, env, busySession.Meta().SessionID, env.binding.WorkspaceID, busy.WorktreeID, ".")
 	state := captureDeleteTargetState(t, env, busySession.Meta().SessionID, busy)
-	env.processes.snapshots = []shelltool.Snapshot{{ID: "proc-1", Command: "sleep 30", Workdir: filepath.Join(busy.CanonicalRoot, "tmp"), Running: true}}
+	process := shelltool.RunningProcess{ID: "proc-1", Command: "sleep 30", Workdir: filepath.Join(busy.CanonicalRoot, "tmp")}
+	env.processes.running = []shelltool.RunningProcess{process}
 
 	_, err := env.service.DeleteWorktree(env.ctx, worktreeDeleteRequest(env, busy.WorktreeID))
 	if !errors.Is(err, worktreecontract.ErrWorktreeBlocked) {
 		t.Fatalf("DeleteWorktree error = %v, want ErrWorktreeBlocked", err)
 	}
-	snapshots := env.processes.CurrentSnapshots()
+	var blocked *worktreecontract.BlockedError
+	if !errors.As(err, &blocked) {
+		t.Fatalf("DeleteWorktree did not return blocker details: %v", err)
+	}
+	if shells := blocked.Details.GetRunningShells(); len(shells) != 1 || shells[0].GetId() != process.ID || shells[0].GetCommand() != process.Command {
+		t.Fatalf("blocking shells = %v, want %v", shells, process)
+	}
 	assertForeignManagementDeleteBlocked(t, env, busy.WorktreeID)
-	if len(snapshots) != 1 || !snapshots[0].Running {
-		t.Fatalf("background process snapshot changed after blocked delete: %+v", snapshots)
+	if running := env.processes.RunningProcesses(); len(running) != 1 || running[0] != process {
+		t.Fatalf("running process changed after blocked delete: %+v", running)
 	}
 	state.assertUnchanged(t, env, busySession.Meta().SessionID, busy.WorktreeID)
 
@@ -54,7 +61,7 @@ func TestDeleteWorktreeBlocksWhenBackgroundProcessUsesDescendantPath(t *testing.
 }
 
 func TestBeginMutationSerializesMutationsByWorkspace(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	otherSession := createServiceTestSession(t, env.store, env.cfg, env.binding)
 
 	firstRelease, _, err := env.service.beginWorkspaceMutation(env.ctx, env.session.Meta().SessionID)
@@ -105,13 +112,10 @@ func TestBeginMutationSerializesMutationsByWorkspace(t *testing.T) {
 }
 
 func TestBeginMutationReacquiresWorkspaceLaneWhenSessionWorkspaceChanges(t *testing.T) {
-	env := newServiceTestEnv(t)
+	env := newEmulatedServiceTestEnv(t)
 	secondWorkspace := t.TempDir()
-	initGitRepo(t, secondWorkspace)
-	secondCfg, err := config.Load(secondWorkspace, secondWorkspace, config.LoadOptions{})
-	if err != nil {
-		t.Fatalf("config.Load second workspace: %v", err)
-	}
+
+	secondCfg := testsetup.ProgrammaticConfigAt(env.cfg.PersistenceRoot, secondWorkspace, env.cfg.Settings, testsetup.OmitReviewerContextWindow)
 	secondBinding, err := env.store.AttachWorkspaceToProject(env.ctx, env.binding.ProjectID, secondCfg.WorkspaceRoot)
 	if err != nil {
 		t.Fatalf("AttachWorkspaceToProject second workspace: %v", err)
@@ -229,17 +233,32 @@ func newServiceTestEnv(t *testing.T) *serviceTestEnv {
 
 func newServiceTestEnvWithResourceLifecycle(t *testing.T, lifecycle sessionruntime.AgentResourceLifecycle) *serviceTestEnv {
 	t.Helper()
+	return newServiceTestEnvWithGit(t, lifecycle, nil)
+}
+
+func newEmulatedServiceTestEnv(t *testing.T) *serviceTestEnv {
+	t.Helper()
+	return newServiceTestEnvWithGit(t, nil, testsetup.NewGitEmulator())
+}
+
+func newServiceTestEnvWithGit(t *testing.T, lifecycle sessionruntime.AgentResourceLifecycle, git *testsetup.GitEmulator) *serviceTestEnv {
+	t.Helper()
 	ctx := context.Background()
 	home := t.TempDir()
 	workspace := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv(config.PersistenceRootEnvName, filepath.Join(home, ".kent-test"))
-	initGitRepo(t, workspace)
-	cfg, err := config.Load(workspace, workspace, config.LoadOptions{})
-	if err != nil {
-		t.Fatalf("config.Load: %v", err)
+	inspector := NewGitInspector(nil)
+	if git == nil {
+		initGitRepo(t, workspace)
+	} else {
+		git.RegisterRepository(t, workspace)
+		inspector = NewGitInspector(git)
 	}
-	cfg.Settings = testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, cfg.Settings)
+	cfg := testsetup.ProgrammaticConfigAt(filepath.Join(home, ".kent-test"), workspace, config.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow)
+	if err := os.MkdirAll(cfg.Settings.Worktrees.BaseDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	store := testsetup.OpenStore(t, cfg.PersistenceRoot)
 	binding, err := store.RegisterWorkspaceBinding(ctx, cfg.WorkspaceRoot)
 	if err != nil {
@@ -252,8 +271,10 @@ func newServiceTestEnvWithResourceLifecycle(t *testing.T, lifecycle sessionrunti
 	sess := createServiceTestSession(t, store, cfg, binding)
 	runtimeRegistry := registry.NewRuntimeRegistry(store).WithExecutionTargetResolver(store.ResolveOptionalSessionExecutionTarget)
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		ConnectionResolver:            authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil),
+		ConnectionResolver:            authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, testsetup.StaticConfigLoaders(cfg)),
+		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		PersistenceRoot:               cfg.PersistenceRoot,
+		ConfigLoaders:                 testsetup.StaticConfigLoaders(cfg),
 		ProjectWorkspaceContextReader: store,
 		StoreOptions:                  store.AuthoritativeSessionStoreOptions(),
 		PromptFeed:                    runtimeRegistry,
@@ -274,7 +295,7 @@ func newServiceTestEnvWithResourceLifecycle(t *testing.T, lifecycle sessionrunti
 	processes := &serviceTestProcessSource{}
 	operations := operation.NewOperationOwner()
 	t.Cleanup(func() { _ = operations.Close() })
-	service := NewService(store, nil, authority, publisher, processes, ServiceOptions{
+	service := NewService(store, inspector, authority, publisher, processes, ServiceOptions{
 		Operations:                    operations,
 		PersistenceRoot:               cfg.PersistenceRoot,
 		BaseDir:                       cfg.Settings.Worktrees.BaseDir,

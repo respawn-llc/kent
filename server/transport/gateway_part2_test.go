@@ -51,7 +51,7 @@ func newGatewayTestServerForConfig(t *testing.T, cfg config.App, store *metadata
 func newGatewayTestServerForConfigOptions(t *testing.T, cfg config.App, store *metadata.Store, options core.Options) (*core.Core, *httptest.Server, *shelltool.Manager) {
 	t.Helper()
 	cfg.Settings = testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, cfg.Settings)
-	authSupport := newGatewayTestAuthSupport(t, cfg.PersistenceRoot, true)
+	authSupport := newGatewayTestAuthSupport(t, cfg.PersistenceRoot, true, options.ConfigLoaders)
 	background, err := serverbootstrap.BuildShellManager(cfg)
 	if err != nil {
 		t.Fatalf("BuildShellManager: %v", err)
@@ -60,6 +60,7 @@ func newGatewayTestServerForConfigOptions(t *testing.T, cfg config.App, store *m
 	appCore, err := core.NewWithContextOptions(context.Background(), cfg, authSupport, background, core.Options{
 		MetadataStore: store, RuntimeClientFactory: options.RuntimeClientFactory,
 		RootLease: options.RootLease, WorkspaceConfigLoadOptions: options.WorkspaceConfigLoadOptions,
+		ConfigLoaders: options.ConfigLoaders,
 	})
 	if err != nil {
 		t.Fatalf("core.NewWithContextOptions: %v", err)
@@ -684,9 +685,9 @@ func TestGatewayProcessAccessWithoutProviderCredentials(t *testing.T) {
 }
 
 func TestGatewayRemoteResolveWorktreeCreateTarget(t *testing.T) {
-	appCore, server := newGatewayTestServer(t)
+	appCore, _ := newGatewayTestCoreWithStore(t, true, true, testsetup.OpenMemoryRecordStore, true, false)
+	server := newGatewayHTTPTestServer(t, appCore)
 	defer server.Close()
-	initGatewayGitWorkspace(t, appCore.Config().WorkspaceRoot)
 
 	store := createGatewayAuthoritativeSession(t, appCore)
 

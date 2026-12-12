@@ -16,7 +16,7 @@ import (
 
 func TestReasoningTraceDurationStartsPerTraceAndSurvivesRetryAndReset(t *testing.T) {
 	t.Run("overlapping traces and measured zero", func(t *testing.T) {
-		store := mustCreateTestSession(t)
+		store := mustCreateFileTestSession(t)
 		engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 		stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 		defer restoreStep()
@@ -98,7 +98,7 @@ func TestReasoningTraceDurationStartsPerTraceAndSurvivesRetryAndReset(t *testing
 	})
 
 	t.Run("failed commit retries from original start", func(t *testing.T) {
-		store := mustCreateTestSession(t)
+		store := mustCreateFileTestSession(t)
 		engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 		activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 		defer restoreStep()
@@ -146,7 +146,7 @@ func TestReasoningTraceDurationStartsPerTraceAndSurvivesRetryAndReset(t *testing
 	})
 
 	t.Run("reset starts a fresh interval and completed-only is absent", func(t *testing.T) {
-		store := mustCreateTestSession(t)
+		store := mustCreateFileTestSession(t)
 		engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 		stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 		defer restoreStep()
@@ -197,7 +197,7 @@ func TestReasoningTraceDurationStartsPerTraceAndSurvivesRetryAndReset(t *testing
 }
 
 func TestReasoningTraceDurationRestoresThroughPersistedTranscript(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
@@ -217,7 +217,7 @@ func TestReasoningTraceDurationRestoresThroughPersistedTranscript(t *testing.T) 
 	if err := engine.Close(); err != nil {
 		t.Fatalf("close original engine: %v", err)
 	}
-	reopenedStore := mustOpenTestSession(t, store.Dir())
+	reopenedStore := mustOpenFileTestSession(t, store.Dir())
 	reopened := mustNewTestEngine(t, reopenedStore, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	if err := reopened.restoreMessages(); err != nil {
 		t.Fatalf("restore persisted transcript: %v", err)
@@ -236,7 +236,7 @@ func TestReasoningTraceDurationRestoresThroughPersistedTranscript(t *testing.T) 
 
 func TestCompletedResponseAbortThenReasoningResetWithoutAssistantStream(t *testing.T) {
 	var events []Event
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{
 		Model:   "gpt-6-sol",
 		OnEvent: func(event Event) { events = append(events, event) },
 	})
@@ -322,7 +322,7 @@ func TestTranscriptReasoningStateRetainsMetadataWithoutChangingPublicIdentity(t 
 
 func TestThinkingStatusReplacesProvisionalHeaderWithoutLosingRealReasoning(t *testing.T) {
 	var events []Event
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{
 		Model: "gpt-6-sol",
 		OnEvent: func(event Event) {
 			if event.Kind == EventReasoningDelta || event.Kind == EventReasoningDeltaReset {
@@ -411,7 +411,7 @@ func TestReconcileReasoningRejectsInvalidCoordinateAndConsumesCommittedTrace(t *
 func TestReconcileReasoningConsumesTraceAfterCommittedObserverError(t *testing.T) {
 	observerErr := errors.New("reasoning observer failed")
 	gate := sessiontest.NewPersistenceGate(runtimeTestSessionPersistence)
-	store := mustCreateTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(gate))
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
@@ -440,7 +440,7 @@ func TestReconcileReasoningConsumesTraceAfterCommittedObserverError(t *testing.T
 }
 
 func TestReconcileReasoningRejectsCompletedIdentityConflictWithStream(t *testing.T) {
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	executor := &defaultStepExecutor{engine: engine}
@@ -471,7 +471,7 @@ func TestReconcileReasoningRejectsCompletedIdentityConflictWithStream(t *testing
 }
 
 func TestReconcileReasoningKeepsTraceWhenCommitIsNotDurable(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
@@ -500,7 +500,7 @@ func TestReconcileReasoningKeepsTraceWhenCommitIsNotDurable(t *testing.T) {
 }
 
 func TestReconcileReasoningPersistsValidUnprovisionedCoordinateAsCompletedOnly(t *testing.T) {
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	executor := &defaultStepExecutor{engine: engine}
@@ -523,7 +523,7 @@ func TestReconcileReasoningPersistsValidUnprovisionedCoordinateAsCompletedOnly(t
 }
 
 func TestReconcileReasoningUsesFirstSeenProvisionalOrder(t *testing.T) {
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	activeStepID, restoreFirstStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	executor := &defaultStepExecutor{engine: engine}
 	firstOutput, secondOutput, part := int64(9), int64(1), int64(0)
@@ -545,7 +545,7 @@ func TestReconcileReasoningUsesFirstSeenProvisionalOrder(t *testing.T) {
 	}
 
 	restoreFirstStep()
-	engine = mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+	engine = mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	reverseOrderStepID, restoreSecondStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreSecondStep()
 	executor = &defaultStepExecutor{engine: engine}
@@ -566,7 +566,7 @@ func TestReconcileReasoningUsesFirstSeenProvisionalOrder(t *testing.T) {
 }
 
 func TestReconcileReasoningRejectsMalformedCompletedOnlyIdentity(t *testing.T) {
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	executor := &defaultStepExecutor{engine: engine}
 	if err := executor.reconcileReasoning(runtimeTestStepID("step"), []llm.ReasoningEntry{{
 		Role:         textPointer(string(transcript.EntryRoleReasoning)),
@@ -591,7 +591,7 @@ func TestRunStepLoopResolvesCompletedOnlyReasoningAtBoundary(t *testing.T) {
 		}},
 		Usage: llm.Usage{WindowTokens: 200_000},
 	}}}
-	engine := mustNewExecTestEngine(t, mustCreateTestSession(t), client, Config{Model: "gpt-6-sol"})
+	engine := mustNewExecTestEngine(t, mustCreateFileTestSession(t), client, Config{Model: "gpt-6-sol"})
 	if _, err := engine.SubmitUserMessage(context.Background(), "turn"); err != nil {
 		t.Fatalf("submit completed-only reasoning turn: %v", err)
 	}
@@ -623,7 +623,7 @@ func TestRunStepLoopNoopAcceptanceCommitsReasoning(t *testing.T) {
 		}},
 		Usage: llm.Usage{WindowTokens: 200_000},
 	}}}
-	engine := mustNewExecTestEngine(t, mustCreateTestSession(t), client, Config{Model: "gpt-6-sol"})
+	engine := mustNewExecTestEngine(t, mustCreateFileTestSession(t), client, Config{Model: "gpt-6-sol"})
 	if _, err := engine.SubmitUserMessage(context.Background(), "turn"); err != nil {
 		t.Fatalf("submit noop reasoning turn: %v", err)
 	}
@@ -727,7 +727,7 @@ func TestReasoningResetClearsEveryTraceAndRetainsStatus(t *testing.T) {
 
 func TestCorrelatedReasoningCommitEmitsOneRowAndConsumesIdentity(t *testing.T) {
 	var events []Event
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
 		Model: "gpt-6-sol", OnEvent: func(event Event) { events = append(events, event) },
 	})
@@ -799,7 +799,7 @@ func TestCorrelatedReasoningCommitEmitsOneRowAndConsumesIdentity(t *testing.T) {
 }
 
 func TestReasoningProjectionDoesNotRewritePersistedText(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()

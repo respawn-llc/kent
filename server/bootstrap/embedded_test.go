@@ -35,7 +35,7 @@ func TestBuildAuthSupportUsesDefaultIssuerAndEnvClientID(t *testing.T) {
 		default:
 			return "", false
 		}
-	})
+	}, config.Loaders{})
 	if err != nil {
 		t.Fatalf("build auth support: %v", err)
 	}

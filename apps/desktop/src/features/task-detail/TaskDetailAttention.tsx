@@ -10,21 +10,20 @@ import { TaskResumeButton } from "./TaskResumeButton";
 import { TaskDetailCopyableValue } from "./TaskDetailCopyableValue";
 import { taskDetailIslandRadius } from "./taskDetailIslandStyles";
 import type { TaskDetailLifecycle } from "./TaskDetailLifecycleActions";
+import { WorkflowParameterOutput } from "@/shared/workflow-parameter-output";
+import { Copy } from "lucide-react";
 
 export { QuestionBox } from "./TaskDetailQuestionForm";
 
 export function ApprovalBox({
   attention,
-  currentVersion,
   mutations,
 }: Readonly<{
   attention: ApprovalAttentionItem;
-  currentVersion: number;
   mutations: TaskDetailLifecycle;
 }>) {
   const { t } = useTranslation();
   const snapshot = attention.approvalSnapshot;
-  const stale = snapshot.version !== currentVersion;
   function approve(): void {
     mutations.approve(attention.approvalID);
   }
@@ -64,10 +63,8 @@ export function ApprovalBox({
             <p className="m-0 whitespace-pre-wrap text-sm text-[var(--color-muted)]">{snapshot.commentary}</p>
           ) : null}
           <ApprovalOutputValues outputValues={snapshot.outputValues} />
-          {stale ? (
-            <p className="m-0 text-sm text-[var(--color-warning)]">
-              <strong>{t("task.staleApproval")}</strong> {t("task.staleApprovalBody")}
-            </p>
+          {snapshot.choiceAvailability === "unavailable" ? (
+            <p className="m-0 text-sm text-[var(--color-warning)]">{t("task.approvalChoiceUnavailable")}</p>
           ) : null}
         </div>
       </Island>
@@ -139,14 +136,20 @@ function ApprovalOutputValues({
     <div className="grid gap-[var(--space-2)]">
       {entries.map(([name, value], index) => (
         <div className="grid gap-[var(--space-2)]" key={name}>
-          <div className="grid gap-[var(--space-1)]">
-            <strong className="text-sm">{name}</strong>
-            <TaskDetailCopyableValue
-              clipboardValue={value}
-              kind={{ kind: "transition_output", outputName: name }}
-            >
-              {value}
-            </TaskDetailCopyableValue>
+          <div className="grid min-w-0 gap-[var(--space-1)] text-sm">
+            <div className="flex min-w-0 items-center gap-[var(--space-2)]">
+              <strong className="[overflow-wrap:anywhere]">{name}</strong>
+              <TaskDetailCopyableValue
+                className="ml-auto shrink-0"
+                clipboardValue={value}
+                kind={{ kind: "transition_output", outputName: name }}
+              >
+                <Copy size={14} />
+              </TaskDetailCopyableValue>
+            </div>
+            <div className="min-w-0 text-[var(--color-muted)]">
+              <WorkflowParameterOutput value={value} />
+            </div>
           </div>
           {index < entries.length - 1 ? (
             <div className="px-[var(--space-2)]">

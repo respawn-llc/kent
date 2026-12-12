@@ -15,7 +15,7 @@ import (
 )
 
 func TestProviderUsageRecordsReviewerOperations(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{providerUsageTestResponse(11)}}
 	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{
 		Model: "gpt-6-sol", Reviewer: ReviewerConfig{Model: "gpt-6-sol"},
@@ -29,7 +29,7 @@ func TestProviderUsageRecordsReviewerOperations(t *testing.T) {
 }
 
 func TestProviderUsageRecordsOperationIdentity(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{providerUsageTestResponse(11)}}
 	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	if _, err := generateInActiveTestRun(
@@ -63,7 +63,7 @@ func TestProviderUsageRecordsOperationIdentity(t *testing.T) {
 }
 
 func TestProviderUsageRecordsLocalCompaction(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{providerUsageTestResponse(13)}}
 	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol", CompactionMode: "local"})
 	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(
@@ -81,7 +81,7 @@ func TestProviderUsageRecordsLocalCompaction(t *testing.T) {
 }
 
 func TestProviderUsageHistorySurvivesCompactionAndReopen(t *testing.T) {
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeCompactionClient{
 		responses:           []llm.Response{providerUsageTestMixedResponse(2), providerUsageTestMixedResponse(5)},
 		compactionResponses: []llm.CompactionResponse{{OutputItems: remoteCompactionReplacement(9, 4, 200_000).OutputItems, Usage: llm.Usage{InputTokens: textutil.Value(9), OutputTokens: textutil.Value(4), ContextUsage: &llm.ContextUsage{Tokens: 9, MeasurementPoint: llm.ContextMeasurementInput}}, ProviderEvidence: providerUsageTestMixedResponse(7).ProviderEvidence}},
@@ -132,14 +132,14 @@ func TestProviderUsageHistorySurvivesCompactionAndReopen(t *testing.T) {
 
 func TestProviderUsageHistoryContinuesFromOldSessionAndPreservesForkIdentity(t *testing.T) {
 	t.Run("old session continuation", func(t *testing.T) {
-		store := mustCreateTestSession(t)
+		store := mustCreateFileTestSession(t)
 		if _, _, err := appendTestEvent(t, store, "old-session", llm.Message{
 			Role:    llm.RoleUser,
 			Content: textutil.Value("historical input"),
 		}); err != nil {
 			t.Fatalf("append old session input: %v", err)
 		}
-		reopened := mustOpenTestSession(t, store.Dir())
+		reopened := mustOpenFileTestSession(t, store.Dir())
 		client := &fakeClient{responses: []llm.Response{providerUsageTestResponse(17)}}
 		engine := mustNewTestEngine(t, reopened, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 		if _, err := generateInActiveTestRun(t, context.Background(), engine, client, providerUsageTestRequest(reopened.Meta().SessionID, false)); err != nil {
@@ -151,7 +151,7 @@ func TestProviderUsageHistoryContinuesFromOldSessionAndPreservesForkIdentity(t *
 	})
 
 	t.Run("fork preserves source evidence", func(t *testing.T) {
-		parent := mustCreateTestSession(t)
+		parent := mustCreateFileTestSession(t)
 		sourceClient := &fakeClient{responses: []llm.Response{providerUsageTestResponse(19)}}
 		sourceEngine := mustNewTestEngine(t, parent, sourceClient, tools.NewRegistry(), Config{Model: "gpt-6-sol", ThinkingLevel: "medium"})
 		if _, err := generateInActiveTestRun(t, context.Background(), sourceEngine, sourceClient, providerUsageTestRequest(parent.Meta().SessionID, false)); err != nil {

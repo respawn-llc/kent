@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"core/shared/runtimeids"
 	"encoding/json"
 	"fmt"
 	"sync/atomic"
@@ -38,7 +39,7 @@ func (h questionBatchCompletionHandler) Call(ctx context.Context, call tools.Cal
 func TestSkippedQuestionCandidatePublishesFinishedBeforeEarlierQuestionAnswer(t *testing.T) {
 	handler := questionBatchCompletionHandler{pending: make(chan struct{}), release: make(chan struct{})}
 	finished := make(chan string, 2)
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{},
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{},
 		newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolAskQuestion, Handler: handler}),
 		Config{Model: "gpt-6-sol", EnabledTools: []toolspec.ID{toolspec.ToolAskQuestion}, OnEvent: func(event Event) {
 			if event.Kind == EventQuestionCandidateFinished && event.FinishedQuestionCandidate != nil {
@@ -97,7 +98,7 @@ func TestExecuteToolCallsMaterializesEveryQuestionBeforeAnyAnswer(t *testing.T) 
 			return nil, context.Cause(ctx)
 		}
 	})
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{},
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{},
 		newTestToolRegistry(t, tools.HandlerRegistration{
 			ID: toolspec.ToolAskQuestion, Handler: tools.NewAskQuestionTool(broker, func() bool { return true }),
 		}), Config{
@@ -112,7 +113,7 @@ func TestExecuteToolCallsMaterializesEveryQuestionBeforeAnyAnswer(t *testing.T) 
 	defer restore()
 	calls := make([]llm.ToolCall, 5)
 	for index := range calls {
-		calls[index] = llm.ToolCall{ID: fmt.Sprintf("ask-%d", index), Name: string(toolspec.ToolAskQuestion), Input: json.RawMessage(`{"question":"Proceed?"}`)}
+		calls[index] = llm.ToolCall{ID: runtimeids.ToolCallID(fmt.Sprintf("ask-%d", index)), Name: string(toolspec.ToolAskQuestion), Input: json.RawMessage(`{"question":"Proceed?"}`)}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -128,7 +129,7 @@ func TestExecuteToolCallsMaterializesEveryQuestionBeforeAnyAnswer(t *testing.T) 
 	for range calls {
 		select {
 		case request := <-pending:
-			seen[request.ToolCallID] = true
+			seen[string(request.ToolCallID)] = true
 			if request.QuestionBatch == nil || request.QuestionBatch.PreparedPromptCount != len(calls) {
 				t.Fatalf("Question has no original batch metadata: %+v", request)
 			}
@@ -157,10 +158,10 @@ func TestFiveSlowQuestionsEmitOneReminderOnlyWhenBatchResumes(t *testing.T) {
 	broker := tools.NewAskQuestionBroker()
 	pending := make(chan tools.AskQuestionRequest, 5)
 	finished := make(chan struct{}, 5)
-	releases := make(map[string]chan struct{}, 5)
+	releases := make(map[runtimeids.ToolCallID]chan struct{}, 5)
 	calls := make([]llm.ToolCall, 5)
 	for index := range calls {
-		id := fmt.Sprintf("ask-%d", index)
+		id := runtimeids.ToolCallID(fmt.Sprintf("ask-%d", index))
 		calls[index] = llm.ToolCall{ID: id, Name: string(toolspec.ToolAskQuestion), Input: json.RawMessage(`{"question":"Proceed?"}`)}
 		releases[id] = make(chan struct{})
 	}
@@ -173,7 +174,7 @@ func TestFiveSlowQuestionsEmitOneReminderOnlyWhenBatchResumes(t *testing.T) {
 			return nil, context.Cause(ctx)
 		}
 	})
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	client := &fakeClient{responses: []llm.Response{
 		{Assistant: llm.Message{Role: llm.RoleAssistant}, ToolCalls: calls},
 		{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("done")}},
@@ -260,7 +261,7 @@ func TestOrdinaryCompletionRecordsActivityBeforeSiblingQuestionAnswer(t *testing
 			return nil, context.Cause(ctx)
 		}
 	})
-	store := mustCreateTestSession(t)
+	store := mustCreateFileTestSession(t)
 	engine := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t,
 		tools.HandlerRegistration{ID: toolspec.ToolAskQuestion, Handler: tools.NewAskQuestionTool(broker, func() bool { return true })},
 		tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}},
@@ -327,7 +328,7 @@ func TestPrepareExecutorToolCallsAssignsQuestionBatchOutsideWorkflow(t *testing.
 			len(call.askQuestionBatch.BatchToolCallIDs) != 2 {
 			t.Fatalf("prepared call %d batch = %+v", index, call.askQuestionBatch)
 		}
-		if call.askQuestionBatch.BatchToolCallIDs[index] != call.call.ID {
+		if call.askQuestionBatch.BatchToolCallIDs[index] != string(call.call.ID) {
 			t.Fatalf("prepared call %d prompt order = %v", index, call.askQuestionBatch.BatchToolCallIDs)
 		}
 	}

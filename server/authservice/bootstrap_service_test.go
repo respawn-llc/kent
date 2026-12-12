@@ -81,7 +81,7 @@ environment_variable = "SERVER_KEY"
 `), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return NewConnectionResolver(root, manager, lookup)
+	return NewConnectionResolver(root, manager, lookup, config.Loaders{})
 }
 
 func TestConnectionOAuthSignInReauthenticationAndFailure(t *testing.T) {

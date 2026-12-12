@@ -59,35 +59,97 @@ func TestServiceUpdateProjectPersistsMetadataForSubsequentReads(t *testing.T) {
 }
 
 func TestServiceDeletesProjectMetadataAndSessionArtifacts(t *testing.T) {
-	store, cfg, binding := newProjectViewMetadataStore(t)
-	sessionDir := filepath.Join(filepath.Join(cfg.PersistenceRoot, "projects"), binding.ProjectID, "sessions")
+	for _, layout := range []struct {
+		name       string
+		pathPrefix string
+	}{
+		{name: "current"},
+		{name: "migrated", pathPrefix: "project-"},
+	} {
+		t.Run(layout.name, func(t *testing.T) {
+			store, cfg, binding := openProjectViewMetadataFixture(t, t.TempDir(), testsetup.OpenStore)
+			sessionDir := filepath.Join(cfg.PersistenceRoot, "projects", layout.pathPrefix+binding.ProjectID, "sessions")
+			created, err := session.Create(sessionDir, filepath.Base(sessionDir), cfg.WorkspaceRoot, sessioncontract.SessionCategoryMain, store.AuthoritativeSessionStoreOptions()...)
+			if err != nil {
+				t.Fatalf("create session: %v", err)
+			}
+			if err := created.SetName(new("delete-me")); err != nil {
+				t.Fatalf("persist session: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(created.Dir(), "events.jsonl"), []byte("{}\n"), 0o644); err != nil {
+				t.Fatalf("write session event: %v", err)
+			}
+			svc := newProjectViewMetadataService(t, store)
+
+			deleted, err := svc.DeleteProject(context.Background(), &projectpb.DeleteProjectRequest{ProjectId: binding.ProjectID})
+			if err != nil {
+				t.Fatalf("DeleteProject: %v", err)
+			}
+			if !deleted.Deleted || len(deleted.Blockers) != 0 {
+				t.Fatalf("delete response = %+v, want deleted", deleted)
+			}
+			if _, err := os.Stat(created.Dir()); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("session dir stat = %v, want not exists", err)
+			}
+			if _, err := svc.GetProjectEdit(context.Background(), &projectpb.ProjectEditGetRequest{ProjectId: binding.ProjectID}); err == nil {
+				t.Fatal("expected deleted project lookup to fail")
+			}
+			if _, err := os.Stat(binding.CanonicalRoot); err != nil {
+				t.Fatalf("workspace root should remain: %v", err)
+			}
+		})
+	}
+}
+
+func TestServiceDeletesProjectWithoutDecodingSessionMetadata(t *testing.T) {
+	store, cfg, binding := openProjectViewMetadataFixture(t, t.TempDir(), testsetup.OpenStore)
+	sessionDir := filepath.Join(cfg.PersistenceRoot, "projects", "project-"+binding.ProjectID, "sessions")
 	created, err := session.Create(sessionDir, filepath.Base(sessionDir), cfg.WorkspaceRoot, sessioncontract.SessionCategoryMain, store.AuthoritativeSessionStoreOptions()...)
 	if err != nil {
 		t.Fatalf("create session: %v", err)
 	}
-	if err := created.SetName(new("delete-me")); err != nil {
-		t.Fatalf("persist session: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(created.Dir(), "events.jsonl"), []byte("{}\n"), 0o644); err != nil {
-		t.Fatalf("write session event: %v", err)
+	if _, err := store.DB().ExecContext(t.Context(),
+		"UPDATE sessions SET continuation_json = ? WHERE id = ?",
+		`{"agent_role":""}`,
+		created.Meta().SessionID,
+	); err != nil {
+		t.Fatalf("persist malformed continuation metadata: %v", err)
 	}
 	svc := newProjectViewMetadataService(t, store)
 
-	deleted, err := svc.DeleteProject(context.Background(), &projectpb.DeleteProjectRequest{ProjectId: binding.ProjectID})
+	deleted, err := svc.DeleteProject(t.Context(), &projectpb.DeleteProjectRequest{ProjectId: binding.ProjectID})
 	if err != nil {
 		t.Fatalf("DeleteProject: %v", err)
 	}
-	if !deleted.Deleted || len(deleted.Blockers) != 0 {
+	if !deleted.Deleted {
 		t.Fatalf("delete response = %+v, want deleted", deleted)
 	}
 	if _, err := os.Stat(created.Dir()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("session dir stat = %v, want not exists", err)
 	}
-	if _, err := svc.GetProjectEdit(context.Background(), &projectpb.ProjectEditGetRequest{ProjectId: binding.ProjectID}); err == nil {
-		t.Fatal("expected deleted project lookup to fail")
+}
+
+func TestServiceDeleteProjectRejectsEscapingSessionArtifactPath(t *testing.T) {
+	store, cfg, binding := openProjectViewMetadataFixture(t, t.TempDir(), testsetup.OpenStore)
+	sessionDir := filepath.Join(cfg.PersistenceRoot, "projects", binding.ProjectID, "sessions")
+	created, err := session.Create(sessionDir, filepath.Base(sessionDir), cfg.WorkspaceRoot, sessioncontract.SessionCategoryMain, store.AuthoritativeSessionStoreOptions()...)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
 	}
-	if _, err := os.Stat(binding.CanonicalRoot); err != nil {
-		t.Fatalf("workspace root should remain: %v", err)
+	if _, err := store.DB().ExecContext(t.Context(),
+		"UPDATE sessions SET artifact_relpath = ? WHERE id = ?",
+		filepath.ToSlash(filepath.Join("..", "outside", created.Meta().SessionID)),
+		created.Meta().SessionID,
+	); err != nil {
+		t.Fatalf("persist escaping artifact path: %v", err)
+	}
+	svc := newProjectViewMetadataService(t, store)
+
+	if _, err := svc.DeleteProject(t.Context(), &projectpb.DeleteProjectRequest{ProjectId: binding.ProjectID}); !errors.Is(err, metadata.ErrPathEscapesPersistenceRoot) {
+		t.Fatalf("DeleteProject error = %v, want persistence-root path rejection", err)
+	}
+	if _, err := svc.GetProjectEdit(t.Context(), &projectpb.ProjectEditGetRequest{ProjectId: binding.ProjectID}); err != nil {
+		t.Fatalf("project metadata after rejected delete: %v", err)
 	}
 }
 
@@ -151,7 +213,7 @@ func TestServiceProjectDeleteRevalidatesWorkflowTasksAtCommit(t *testing.T) {
 }
 
 func TestServiceDeleteProjectBlocksActiveSession(t *testing.T) {
-	store, cfg, binding := newProjectViewMetadataStore(t)
+	store, cfg, binding := openProjectViewMetadataFixture(t, t.TempDir(), testsetup.OpenStore)
 	sessionDir := filepath.Join(filepath.Join(cfg.PersistenceRoot, "projects"), binding.ProjectID, "sessions")
 	created, err := session.Create(sessionDir, filepath.Base(sessionDir), cfg.WorkspaceRoot, sessioncontract.SessionCategoryMain, store.AuthoritativeSessionStoreOptions()...)
 	if err != nil {
@@ -803,6 +865,50 @@ func TestMetadataServiceResolveProjectPathMapsRegisteredWorktreeRootToProject(t 
 	if resolved.Binding == nil || resolved.Binding.ProjectId != binding.ProjectID || resolved.Binding.WorkspaceId != binding.WorkspaceID {
 		t.Fatalf("resolved binding = %+v, want owning project/workspace %+v", resolved.Binding, binding)
 	}
+	exact, err := svc.GetProjectWorkspace(t.Context(), &projectpb.GetProjectWorkspaceRequest{
+		ProjectId: binding.ProjectID,
+		Selector:  &projectpb.GetProjectWorkspaceRequest_WorkspaceRoot{WorkspaceRoot: canonicalWorktreeRoot},
+	})
+	if err != nil || exact.Result != projectpb.ProjectWorkspaceGetResult_PROJECT_WORKSPACE_GET_RESULT_NOT_ATTACHED || exact.Workspace != nil {
+		t.Fatalf("exact lookup of Worktree = %+v, error = %v", exact, err)
+	}
+	alias := filepath.Join(t.TempDir(), "workspace-alias")
+	if err := os.Symlink(binding.CanonicalRoot, alias); err != nil {
+		t.Fatal(err)
+	}
+	exact, err = svc.GetProjectWorkspace(t.Context(), &projectpb.GetProjectWorkspaceRequest{
+		ProjectId: binding.ProjectID,
+		Selector:  &projectpb.GetProjectWorkspaceRequest_WorkspaceRoot{WorkspaceRoot: alias},
+	})
+	if err != nil || exact.Result != projectpb.ProjectWorkspaceGetResult_PROJECT_WORKSPACE_GET_RESULT_NOT_ATTACHED || exact.Workspace != nil {
+		t.Fatalf("exact lookup of unrecorded Workspace alias = %+v, error = %v", exact, err)
+	}
+	other, err := store.RegisterWorkspaceBinding(t.Context(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	attached, err := store.AttachWorkspaceToProject(t.Context(), other.ProjectID, worktreeRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, err = svc.ResolveProjectPath(t.Context(), &projectpb.ResolvePathRequest{
+		Path: worktreeRoot,
+		ProjectSelection: &projectpb.ResolvePathRequest_ProjectId{
+			ProjectId: binding.ProjectID,
+		},
+	})
+	if err != nil || resolved.GetBinding().GetWorkspaceId() != binding.WorkspaceID {
+		t.Fatalf("exact path lookup of an owned Worktree = %+v, error = %v", resolved, err)
+	}
+	resolved, err = svc.ResolveProjectPath(t.Context(), &projectpb.ResolvePathRequest{
+		Path: worktreeRoot,
+		ProjectSelection: &projectpb.ResolvePathRequest_PreferredProjectId{
+			PreferredProjectId: binding.ProjectID,
+		},
+	})
+	if err != nil || resolved.GetBinding().GetWorkspaceId() != attached.WorkspaceID {
+		t.Fatalf("preferred lookup with a unique attached Workspace = %+v, error = %v", resolved, err)
+	}
 }
 
 func TestMetadataServicePlansInteractiveLocalUnboundWorkspace(t *testing.T) {
@@ -1070,11 +1176,14 @@ func newProjectViewRuntimeAuthority(
 	if err != nil {
 		t.Fatalf("parse session ID: %v", err)
 	}
+	loaders := testsetup.StaticConfigLoaders(cfg)
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		ConnectionResolver:            authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil),
+		ConnectionResolver:            authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, loaders),
 		PersistenceRoot:               cfg.PersistenceRoot,
 		ProjectWorkspaceContextReader: store,
 		StoreOptions:                  store.AuthoritativeSessionStoreOptions(),
+		ConfigLoaders:                 loaders,
+		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 	})
 	t.Cleanup(func() {
 		if err := authority.Close(context.Background()); err != nil {
@@ -1083,7 +1192,6 @@ func newProjectViewRuntimeAuthority(
 	})
 
 	settings := cfg.Settings
-	settings = testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, settings)
 	settings.Model = "gpt-6-sol"
 	settings.ModelContextWindow = 200000
 	settings.Reviewer.Frequency = "off"
@@ -1123,12 +1231,13 @@ func newProjectViewMetadataStore(t testing.TB) (*metadata.Store, config.App, met
 
 func newProjectViewMetadataStoreForWorkspace(t testing.TB, workspace string) (*metadata.Store, config.App, metadata.Binding) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
-	cfg, err := config.Load(workspace, workspace, config.LoadOptions{})
-	if err != nil {
-		t.Fatalf("config.Load: %v", err)
-	}
-	store := testsetup.OpenStore(t, cfg.PersistenceRoot)
+	return openProjectViewMetadataFixture(t, workspace, testsetup.OpenMemoryRecordStore)
+}
+
+func openProjectViewMetadataFixture(t testing.TB, workspace string, openStore func(testing.TB, string) *metadata.Store) (*metadata.Store, config.App, metadata.Binding) {
+	t.Helper()
+	cfg := testsetup.ProgrammaticConfigAt(t.TempDir(), workspace, config.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow)
+	store := openStore(t, cfg.PersistenceRoot)
 	binding, err := store.RegisterWorkspaceBinding(context.Background(), cfg.WorkspaceRoot)
 	if err != nil {
 		t.Fatalf("RegisterWorkspaceBinding: %v", err)
