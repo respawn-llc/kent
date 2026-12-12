@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 
 	"core/server/agentruntime"
 	"core/server/launch"
@@ -216,12 +217,9 @@ func (s *Starter) PrepareCurrentNode(
 	}
 	thinking := workflowThinkingMutationFor(input, selection, delivery)
 	prepareTarget := func(ctx context.Context, planner launch.Planner, plan launch.SessionPlan, meta session.Meta, prepared *launch.PreparedRunPromptOverrides) (launch.SessionPlan, error) {
-		var err error
+		required := plan.RequiredTools
 		if selection.Origin == workflow.AssigneeOriginTransitionSelected {
-			plan, err = launch.WithRequiredRunPromptTools(plan, []toolspec.ID{toolspec.ToolAskQuestion})
-			if err != nil {
-				return launch.SessionPlan{}, err
-			}
+			required = append(slices.Clone(required), toolspec.ToolAskQuestion)
 		}
 		if prepared == nil {
 			resolved, err := launch.PrepareRunPromptOverridesWithContext(ctx, planner.Config, overrides, launch.RunPromptPreparationContext{
@@ -235,7 +233,7 @@ func (s *Starter) PrepareCurrentNode(
 			prepared = &resolved
 		}
 		target, _, err := planner.ApplyPreparedRunPromptOverridesFromMeta(plan, meta, overrides, *prepared, launch.RunPromptOverrideOptions{
-			RequiredTools: plan.RequiredTools, WorkflowThinking: thinking,
+			RequiredTools: required, WorkflowThinking: thinking,
 		})
 		return target, err
 	}

@@ -61,32 +61,21 @@ func (s *Service) prepareRunSelection(
 	req PlanRequest,
 	operation *chatsettingspb.MutationOperation,
 ) (runSelection, error) {
-	planner := s.planner
-	if planner.ReloadConfig != nil {
-		snapshot, err := planner.ReloadConfig()
-		if err != nil {
-			return runSelection{}, err
-		}
-		planner.Config, planner.ReloadConfig = snapshot, nil
-	}
-
 	meta := store.Meta()
-	input, _, err := (&Service{planner: planner}).prepareSessionChatSettings(ctx, meta)
+	input, _, err := s.prepareSessionChatSettings(ctx, meta)
 	if err != nil {
 		return runSelection{}, err
 	}
+	planner := s.planner
+	planner.Config = input.Configuration
 
 	req = ignoreLockedRunSelection(req, meta)
-	role, err := req.Overrides.AgentRoleOverride()
-	if err != nil {
-		return runSelection{}, err
-	}
 	if _, err := s.resolveRunCaller(ctx, req.CallerSessionID); err != nil {
 		return runSelection{}, err
 	}
 	baselineMeta := meta
 	baselineMeta.ChatSettings = nil
-	prepared, role, err := prepareExistingSelection(ctx, planner, req, baselineMeta, role)
+	prepared, role, err := planner.PrepareExistingSelection(ctx, req.Mode, req.Overrides, baselineMeta)
 	if err != nil {
 		return runSelection{}, err
 	}
