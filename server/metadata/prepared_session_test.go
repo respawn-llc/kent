@@ -80,11 +80,11 @@ func TestPreparedSessionSharesCallerTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := runtimeids.NewSessionID()
-	descriptor, err := session.NewCreateSessionDescriptor(id, filepath.Join(cfg.PersistenceRoot, "projects", binding.ProjectID, "sessions"), "workspace", cfg.WorkspaceRoot, sessioncontract.SessionCategoryMain)
-	if err != nil {
-		t.Fatal(err)
+	creationTarget := session.CreationTarget{
+		SessionID: id, ContainerDir: filepath.Join(cfg.PersistenceRoot, "projects", binding.ProjectID, "sessions"), ContainerName: "workspace",
+		WorkspaceRoot: cfg.WorkspaceRoot, Category: sessioncontract.SessionCategoryMain,
 	}
-	creation, err := session.PrepareCreation(session.CreationRequest{Descriptor: descriptor})
+	creation, err := session.PrepareCreation(session.CreationRequest{Target: creationTarget})
 	if err != nil {
 		t.Fatal(err)
 	}

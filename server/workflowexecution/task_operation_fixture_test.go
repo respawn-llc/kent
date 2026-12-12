@@ -164,11 +164,11 @@ func (f controllerTaskFixture) prepareSession(ctx context.Context, input workflo
 		planned.SessionID = *input.CurrentNode.SessionID
 	} else {
 		id := runtimeids.NewSessionID()
-		descriptor, err := session.NewCreateSessionDescriptor(id, filepath.Join(f.metadata.PersistenceRoot(), "projects", f.binding.ProjectID, "sessions"), "workspace", f.binding.CanonicalRoot, sessioncontract.SessionCategoryMain)
-		if err != nil {
-			return CurrentNodePreparation{}, err
+		creationTarget := session.CreationTarget{
+			SessionID: id, ContainerDir: filepath.Join(f.metadata.PersistenceRoot(), "projects", f.binding.ProjectID, "sessions"), ContainerName: "workspace",
+			WorkspaceRoot: f.binding.CanonicalRoot, Category: sessioncontract.SessionCategoryMain,
 		}
-		creation, err := session.PrepareCreation(session.CreationRequest{Descriptor: descriptor})
+		creation, err := session.PrepareCreation(session.CreationRequest{Target: creationTarget})
 		if err != nil {
 			return CurrentNodePreparation{}, err
 		}
