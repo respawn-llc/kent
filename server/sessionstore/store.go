@@ -84,41 +84,15 @@ type metadataMutationCheckpoint struct {
 	persistedMetaVersion uint64
 }
 
-type sessionDescriptorData struct {
-	sessionID runtimeids.SessionID
-}
-
-type sessionDescriptorVariant interface {
-	descriptorData() sessionDescriptorData
-}
-
-type openSessionDescriptor struct {
-	sessionDescriptorData
+// SessionDescriptor identifies an existing Session, optionally pinned to its
+// location at launch planning time.
+type SessionDescriptor struct {
+	sessionID   runtimeids.SessionID
 	expectedDir *string
 }
 
-func (d openSessionDescriptor) descriptorData() sessionDescriptorData {
-	return d.sessionDescriptorData
-}
-
-type createSessionDescriptor struct {
-	sessionDescriptorData
-	containerDir  string
-	containerName string
-	workspaceRoot string
-	category      sessioncontract.SessionCategory
-}
-
-func (d createSessionDescriptor) descriptorData() sessionDescriptorData {
-	return d.sessionDescriptorData
-}
-
-type SessionDescriptor struct {
-	value sessionDescriptorVariant
-}
-
 func (d SessionDescriptor) Validate() error {
-	if d.value == nil || d.value.descriptorData().sessionID.IsZero() {
+	if d.sessionID.IsZero() {
 		return errors.New("session descriptor is required")
 	}
 	return nil
@@ -128,9 +102,7 @@ func NewOpenSessionDescriptor(sessionID runtimeids.SessionID) (SessionDescriptor
 	if sessionID.IsZero() {
 		return SessionDescriptor{}, errors.New("session id is required")
 	}
-	return SessionDescriptor{value: openSessionDescriptor{
-		sessionDescriptorData: sessionDescriptorData{sessionID: sessionID},
-	}}, nil
+	return SessionDescriptor{sessionID: sessionID}, nil
 }
 
 // NewScopedOpenSessionDescriptor pins an open to the Session's persisted path at planning time.
@@ -141,71 +113,34 @@ func NewScopedOpenSessionDescriptor(sessionID runtimeids.SessionID, sessionDir s
 	if !filepath.IsAbs(sessionDir) || filepath.Clean(sessionDir) != sessionDir || filepath.Base(sessionDir) != sessionID.String() {
 		return SessionDescriptor{}, errors.New("expected Session directory must be an absolute clean path for the Session ID")
 	}
-	return SessionDescriptor{value: openSessionDescriptor{
-		sessionDescriptorData: sessionDescriptorData{sessionID: sessionID},
-		expectedDir:           &sessionDir,
-	}}, nil
-}
-
-func NewCreateSessionDescriptor(
-	sessionID runtimeids.SessionID,
-	containerDir string,
-	containerName string,
-	workspaceRoot string,
-	category sessioncontract.SessionCategory,
-) (SessionDescriptor, error) {
-	if sessionID.IsZero() {
-		return SessionDescriptor{}, errors.New("new session id must be a canonical UUIDv4")
-	}
-	validatedCategory, err := sessioncontract.ParseSessionCategory(string(category))
-	if err != nil {
-		return SessionDescriptor{}, err
-	}
-	return SessionDescriptor{value: createSessionDescriptor{
-		sessionDescriptorData: sessionDescriptorData{sessionID: sessionID},
-		containerDir:          containerDir,
-		containerName:         containerName,
-		workspaceRoot:         workspaceRoot,
-		category:              validatedCategory,
-	}}, nil
+	return SessionDescriptor{sessionID: sessionID, expectedDir: &sessionDir}, nil
 }
 
 func (d SessionDescriptor) SessionID() runtimeids.SessionID {
 	if err := d.Validate(); err != nil {
 		panic(err.Error())
 	}
-	return d.value.descriptorData().sessionID
+	return d.sessionID
 }
 
 func MaterializeSessionDescriptor(persistenceRoot string, descriptor SessionDescriptor, options ...StoreOption) (*Store, error) {
 	if err := descriptor.Validate(); err != nil {
 		return nil, err
 	}
-	switch value := descriptor.value.(type) {
-	case openSessionDescriptor:
-		opts := normalizeStoreOptions(options...)
-		return resolveAndOpenPersistedSession(opts, func() (PersistedSessionRecord, error) {
-			record, err := resolvePersistedSessionRecord(persistenceRoot, value.sessionID.String(), opts)
-			if err != nil || value.expectedDir == nil {
-				return record, err
-			}
-			if record.SessionDir != *value.expectedDir {
-				return PersistedSessionRecord{}, fmt.Errorf("%w: Session %q moved after launch planning", ErrSessionNotFound, value.sessionID)
-			}
-			if _, err := ResolveScopedSessionDir(filepath.Dir(record.SessionDir), value.sessionID.String()); err != nil {
-				return PersistedSessionRecord{}, err
-			}
-			return record, nil
-		})
-	case createSessionDescriptor:
-		plan, err := PrepareCreation(CreationRequest{Descriptor: descriptor}, options...)
-		if err != nil {
-			return nil, err
+	opts := normalizeStoreOptions(options...)
+	return resolveAndOpenPersistedSession(opts, func() (PersistedSessionRecord, error) {
+		record, err := resolvePersistedSessionRecord(persistenceRoot, descriptor.sessionID.String(), opts)
+		if err != nil || descriptor.expectedDir == nil {
+			return record, err
 		}
-		return MaterializeCreation(context.Background(), plan, options...)
-	default:
-		return nil, fmt.Errorf("unsupported session descriptor %T", descriptor.value)
-	}
+		if record.SessionDir != *descriptor.expectedDir {
+			return PersistedSessionRecord{}, fmt.Errorf("%w: Session %q moved after launch planning", ErrSessionNotFound, descriptor.sessionID)
+		}
+		if _, err := ResolveScopedSessionDir(filepath.Dir(record.SessionDir), descriptor.sessionID.String()); err != nil {
+			return PersistedSessionRecord{}, err
+		}
+		return record, nil
+	})
 }
 
 func Create(workspaceContainerDir, workspaceContainerName, workspaceRoot string, category sessioncontract.SessionCategory, options ...StoreOption) (*Store, error) {
@@ -234,28 +169,23 @@ func Create(workspaceContainerDir, workspaceContainerName, workspaceRoot string,
 }
 
 func NewLazy(workspaceContainerDir, workspaceContainerName, workspaceRoot string, category sessioncontract.SessionCategory, options ...StoreOption) (*Store, error) {
-	return NewLazyWithID(runtimeids.NewSessionID(), workspaceContainerDir, workspaceContainerName, workspaceRoot, category, options...)
+	return CreationTarget{
+		SessionID: runtimeids.NewSessionID(), ContainerDir: workspaceContainerDir, ContainerName: workspaceContainerName,
+		WorkspaceRoot: workspaceRoot, Category: category,
+	}.newStore(options...)
 }
 
-func NewLazyWithID(sessionID runtimeids.SessionID, workspaceContainerDir, workspaceContainerName, workspaceRoot string, category sessioncontract.SessionCategory, options ...StoreOption) (*Store, error) {
-	if sessionID.IsZero() {
+func (target CreationTarget) newStore(options ...StoreOption) (*Store, error) {
+	if target.SessionID.IsZero() {
 		return nil, errors.New("new session id must be a canonical UUIDv4")
 	}
 	storeOpts := normalizeStoreOptions(options...)
-	return newLazyWithIDAndStoreOptions(sessionID, workspaceContainerDir, workspaceContainerName, workspaceRoot, category, storeOpts)
-}
-
-func newLazyWithStoreOptions(workspaceContainerDir, workspaceContainerName, workspaceRoot string, category sessioncontract.SessionCategory, storeOpts storeOptions) (*Store, error) {
-	return newLazyWithIDAndStoreOptions(runtimeids.NewSessionID(), workspaceContainerDir, workspaceContainerName, workspaceRoot, category, storeOpts)
-}
-
-func newLazyWithIDAndStoreOptions(sessionID runtimeids.SessionID, workspaceContainerDir, workspaceContainerName, workspaceRoot string, category sessioncontract.SessionCategory, storeOpts storeOptions) (*Store, error) {
-	validatedCategory, err := sessioncontract.ParseSessionCategory(string(category))
+	validatedCategory, err := sessioncontract.ParseSessionCategory(string(target.Category))
 	if err != nil {
 		return nil, err
 	}
-	sid := sessionID.String()
-	sessionDir := filepath.Join(workspaceContainerDir, sid)
+	sid := target.SessionID.String()
+	sessionDir := filepath.Join(target.ContainerDir, sid)
 	now := storeTimestamp(storeOpts)
 	return &Store{
 		sessionDir: sessionDir,
@@ -264,8 +194,8 @@ func newLazyWithIDAndStoreOptions(sessionID runtimeids.SessionID, workspaceConta
 		meta: Meta{
 			SessionID:                     sid,
 			Category:                      sessionCategoryPointer(validatedCategory),
-			WorkspaceRoot:                 workspaceRoot,
-			WorkspaceContainer:            workspaceContainerName,
+			WorkspaceRoot:                 target.WorkspaceRoot,
+			WorkspaceContainer:            target.ContainerName,
 			CreatedAt:                     now,
 			UpdatedAt:                     now,
 			ActiveWorkflowAssignmentState: &ActiveWorkflowAssignmentState{},

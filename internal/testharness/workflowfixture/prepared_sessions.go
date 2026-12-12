@@ -52,17 +52,11 @@ func PrepareCurrentNodeSessionArtifacts(
 			t.Fatal("prepared Agent Session fixture requires an Execution Root")
 		}
 		id := runtimeids.NewSessionID()
-		descriptor, err := session.NewCreateSessionDescriptor(
-			id,
-			filepath.Join(store.PersistenceRoot(), "projects", input.Task.ProjectID, "sessions"),
-			"workspace",
-			input.ExecutionRoot.SourceWorkspaceRoot,
-			sessioncontract.SessionCategorySubagent,
-		)
-		if err != nil {
-			t.Fatal(err)
+		creationTarget := session.CreationTarget{
+			SessionID: id, ContainerDir: filepath.Join(store.PersistenceRoot(), "projects", input.Task.ProjectID, "sessions"), ContainerName: "workspace",
+			WorkspaceRoot: input.ExecutionRoot.SourceWorkspaceRoot, Category: sessioncontract.SessionCategorySubagent,
 		}
-		creation, err := session.PrepareCreation(session.CreationRequest{Descriptor: descriptor})
+		creation, err := session.PrepareCreation(session.CreationRequest{Target: creationTarget})
 		if err != nil {
 			t.Fatal(err)
 		}

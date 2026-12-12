@@ -652,60 +652,6 @@ func TestOpenRuntimeReturnsRunLoggerCreationError(t *testing.T) {
 	}
 }
 
-func TestNewLazyWithIDUsesExactCanonicalSessionIdentity(t *testing.T) {
-	containerDir := t.TempDir()
-	sessionID := runtimeids.NewSessionID()
-	store, err := session.NewLazyWithID(
-		sessionID,
-		containerDir,
-		"sessions",
-		t.TempDir(),
-		sessioncontract.SessionCategoryMain,
-	)
-	if err != nil {
-		t.Fatalf("new lazy with id: %v", err)
-	}
-	if store.Meta().SessionID != sessionID.String() {
-		t.Fatalf("session id = %q, want %q", store.Meta().SessionID, sessionID)
-	}
-	wantDir := filepath.Join(containerDir, sessionID.String())
-	if store.Dir() != wantDir {
-		t.Fatalf("session dir = %q, want %q", store.Dir(), wantDir)
-	}
-}
-
-func TestNewLazyWithIDRejectsNonCanonicalNewSessionIdentity(t *testing.T) {
-	for name, sessionID := range map[string]runtimeids.SessionID{
-		"zero": {},
-	} {
-		t.Run(name, func(t *testing.T) {
-			_, err := session.NewLazyWithID(
-				sessionID,
-				t.TempDir(),
-				"sessions",
-				t.TempDir(),
-				sessioncontract.SessionCategoryMain,
-			)
-			if err == nil {
-				t.Fatal("new lazy session accepted a non-canonical identity")
-			}
-		})
-	}
-}
-
-func TestNewLazyWithIDPreservesCategoryValidation(t *testing.T) {
-	_, err := session.NewLazyWithID(
-		runtimeids.NewSessionID(),
-		t.TempDir(),
-		"sessions",
-		t.TempDir(),
-		sessioncontract.SessionCategory("invalid"),
-	)
-	if err == nil {
-		t.Fatal("new lazy session accepted an invalid category")
-	}
-}
-
 func TestExecutionRetirementKeepsRetainedRuntimeSteerableUntilDrain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		fixture := newSessionRuntimeFixture(t)
@@ -2449,53 +2395,6 @@ func TestWithSessionStoreSkipsCanceledWaiterAfterAdmission(t *testing.T) {
 	case <-secondCalled:
 		t.Fatal("canceled Store waiter invoked its callback")
 	default:
-	}
-}
-
-func TestAuthorityMaterializesCreateSessionDescriptor(t *testing.T) {
-	fixture := newSessionRuntimeFixture(t)
-	sessionID := runtimeids.NewSessionID()
-	containerDir := filepath.Dir(fixture.store.Dir())
-	descriptor, err := session.NewCreateSessionDescriptor(
-		sessionID,
-		containerDir,
-		filepath.Base(containerDir),
-		fixture.config.WorkspaceRoot,
-		sessioncontract.SessionCategoryMain,
-	)
-	if err != nil {
-		t.Fatalf("new create session descriptor: %v", err)
-	}
-	authority := NewAuthority(AuthorityOptions{
-		ConnectionResolver: fixture.connections,
-		OpenRunLog:         testsetup.OpenMemoryRunLog,
-		PersistenceRoot:    fixture.config.PersistenceRoot,
-		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
-	})
-
-	err = authority.WithSessionStore(context.Background(), descriptor, func(_ context.Context, store *session.Store) error {
-		if store.Meta().SessionID != sessionID.String() {
-			t.Fatalf("materialized session id = %q, want %q", store.Meta().SessionID, sessionID)
-		}
-		wantDir := filepath.Join(containerDir, sessionID.String())
-		if store.Dir() != wantDir {
-			t.Fatalf("materialized session dir = %q, want %q", store.Dir(), wantDir)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("with materialized session store: %v", err)
-	}
-	reopened, err := session.OpenByID(
-		fixture.config.PersistenceRoot,
-		sessionID.String(),
-		fixture.metadata.AuthoritativeSessionStoreOptions()...,
-	)
-	if err != nil {
-		t.Fatalf("reopen materialized session: %v", err)
-	}
-	if reopened.Meta().SessionID != sessionID.String() {
-		t.Fatalf("reopened session id = %q, want %q", reopened.Meta().SessionID, sessionID)
 	}
 }
 

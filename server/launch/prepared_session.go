@@ -117,11 +117,11 @@ func (p Planner) prepareCreation(ctx context.Context, origin serverapi.SessionCr
 	if mode == ModeHeadless {
 		category = sessioncontract.SessionCategorySubagent
 	}
-	descriptor, err := session.NewCreateSessionDescriptor(id, p.ContainerDir, filepath.Base(p.ContainerDir), p.Config.WorkspaceRoot, category)
-	if err != nil {
-		return session.CreationPlan{}, err
+	target := session.CreationTarget{
+		SessionID: id, ContainerDir: p.ContainerDir, ContainerName: filepath.Base(p.ContainerDir),
+		WorkspaceRoot: p.Config.WorkspaceRoot, Category: category,
 	}
-	request := session.CreationRequest{Descriptor: descriptor, InitialChat: initialChat}
+	request := session.CreationRequest{Target: target, InitialChat: initialChat}
 	if origin.Kind() != serverapi.SessionCreateOriginIndependent {
 		sourceID, present := origin.SessionID()
 		if !present {
