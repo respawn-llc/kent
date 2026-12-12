@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -542,6 +543,13 @@ func (s *currentNodeControllerStore) InterruptCurrentNode(ctx context.Context, r
 	return s.InterruptAdmittedCurrentNode(ctx, reference, reason, detail)
 }
 
+func (s *currentNodeControllerStore) PublishCurrentNodeInterruption(ctx context.Context, reference workflow.CurrentNodeReference) error {
+	if s.Store != nil {
+		return s.Store.PublishCurrentNodeInterruption(ctx, reference)
+	}
+	return nil
+}
+
 func (s *currentNodeControllerStore) ReconcileTaskResume(ctx context.Context, taskID workflow.TaskID) error {
 	if s.queueFixture != nil {
 		return s.Store.ReconcileTaskResume(ctx, taskID)
@@ -1074,11 +1082,11 @@ type recordingScriptRunner struct {
 	command   sessionruntime.ScriptCommand
 	started   chan workflow.CurrentNodeReference
 	scripts   map[workflow.CurrentNodeReference]struct{}
-	agents    map[workflow.CurrentNodeReference]struct{}
+	agents    []workflow.CurrentNodeReference
 }
 
 func (r *recordingScriptRunner) UsesScriptPublication(reference workflow.CurrentNodeReference) bool {
-	if _, ok := r.agents[reference]; ok {
+	if slices.ContainsFunc(r.agents, reference.Equal) {
 		return false
 	}
 	if len(r.scripts) == 0 {
@@ -1134,18 +1142,6 @@ func (r *boundedExplicitAdmissionRunner) PrepareCurrentNode(
 	r.entered <- reference
 	<-r.release
 	return errors.New("explicit admission setup released")
-}
-
-type runningAndQueuedGateRunner struct {
-	authority      *sessionruntime.Authority
-	shellPath      string
-	running        workflow.CurrentNodeReference
-	runningStarted chan struct{}
-	runningOnce    sync.Once
-}
-
-func (*runningAndQueuedGateRunner) UsesScriptPublication(workflow.CurrentNodeReference) bool {
-	return false
 }
 
 type runningAndFinalizingScriptRunner struct {
@@ -1239,31 +1235,6 @@ func (r *runningAndFinalizingScriptRunner) PublishCurrentNode(
 		})
 		return err
 	}
-}
-
-func (r *runningAndQueuedGateRunner) PublishCurrentNode(
-	_ context.Context,
-	reference workflow.CurrentNodeReference,
-	_ workflowruntime.TaskPromptDelivery,
-	lease workflowExecutionStart,
-	_ workflowruntime.Controller,
-) error {
-	_, err := startTestWorkflowScript(r.authority, lease, sessionruntime.DetachedScriptExecutionRequest{
-
-		Command: sessionruntime.ScriptCommand{
-			Path: r.shellPath,
-			Args: []string{"-c", "while :; do sleep 1; done"},
-		},
-	})
-	if err != nil {
-		return err
-	}
-	if reference.Equal(r.running) {
-		r.runningOnce.Do(func() {
-			close(r.runningStarted)
-		})
-	}
-	return nil
 }
 
 func (r *parallelExplicitRunner) PublishCurrentNode(

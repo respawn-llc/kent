@@ -336,26 +336,31 @@ func (f *controllerQueueFixture) automatic(controller *CurrentNodeController, re
 }
 
 func (f *controllerQueueFixture) completeAutomatic(controller *CurrentNodeController, taskID workflow.TaskID) error {
-	source, err := f.seed(context.Background(), controller, taskID, false)
+	handle, err := f.startAutomaticCompletion(controller, taskID)
 	if err != nil {
 		return err
 	}
-	completed := make(chan error, 1)
-	handle := startLiveTestWorkflowScript(f.t, controller, controller.authority, source, sessionruntime.DetachedScriptExecutionRequest{
+	return handle.Wait(context.Background())
+}
+
+func (f *controllerQueueFixture) startAutomaticCompletion(controller *CurrentNodeController, taskID workflow.TaskID) (sessionruntime.ExecutionHandle, error) {
+	source, err := f.seed(context.Background(), controller, taskID, false)
+	if err != nil {
+		return nil, err
+	}
+	return startLiveTestWorkflowScript(f.t, controller, controller.authority, source, sessionruntime.DetachedScriptExecutionRequest{
 		Command: sessionruntime.ScriptCommand{Path: "/bin/sh", Args: []string{"-c", "true"}},
 		Finalize: func(ctx context.Context, scope sessionruntime.ExecutionScope, _ sessionruntime.ScriptResult, runErr error) error {
-			if runErr == nil {
-				result, err := controller.CompleteScriptCurrentNode(ctx, workflowruntime.ScriptCompletionRequest{ScopeID: scope.ID(), TransitionID: "split"})
-				runErr = err
-				if err == nil {
-					runErr = result.Continuation.Continue(ctx, nil)
-				}
+			if runErr != nil {
+				return runErr
 			}
-			completed <- runErr
-			return runErr
+			result, err := controller.CompleteScriptCurrentNode(ctx, workflowruntime.ScriptCompletionRequest{ScopeID: scope.ID(), TransitionID: "split"})
+			if err != nil {
+				return err
+			}
+			return result.Continuation.Continue(ctx, nil)
 		},
-	})
-	return errors.Join(<-completed, handle.Wait(context.Background()))
+	}), nil
 }
 
 func (f controllerTaskFixture) branchPlan(t *testing.T) workflowstore.ManualMovePlan {

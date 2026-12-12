@@ -331,6 +331,7 @@ type executionPromptEntry struct {
 	snapshot        ExecutionPromptSnapshot
 	response        chan executionPromptResult
 	publicationDone chan struct{}
+	pendingErr      error
 	approval        *approvalPromptLifecycle
 }
 
@@ -405,8 +406,9 @@ func (s *executionPromptStore) Await(ctx context.Context, req tools.AskQuestionR
 	s.pending[toolCallID] = entry
 	s.mu.Unlock()
 	if err := s.publishPending(snapshot); err != nil {
+		entry.pendingErr = err
 		s.mu.Lock()
-		delete(s.pending, toolCallID)
+		s.removePromptEntryLocked(toolCallID, entry)
 		s.mu.Unlock()
 		close(entry.publicationDone)
 		return nil, err
@@ -420,12 +422,9 @@ func (s *executionPromptStore) Await(ctx context.Context, req tools.AskQuestionR
 	}
 	defer func() {
 		s.mu.Lock()
-		current := s.pending[toolCallID]
-		if current == entry {
-			delete(s.pending, toolCallID)
-		}
+		removed := s.removePromptEntryLocked(toolCallID, entry)
 		s.mu.Unlock()
-		if current == entry {
+		if removed {
 			if err := s.publishResolved(snapshot); err != nil && returnErr == nil {
 				returnErr = err
 			}
@@ -482,6 +481,10 @@ func (s *executionPromptStore) publishClosure(closure executionPromptClosure) er
 	var publicationErr error
 	for _, entry := range closure.questions {
 		<-entry.publicationDone
+		if entry.pendingErr != nil {
+			publicationErr = errors.Join(publicationErr, entry.pendingErr)
+			continue
+		}
 		publicationErr = errors.Join(publicationErr, s.publishResolved(entry.snapshot))
 	}
 	return publicationErr
