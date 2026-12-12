@@ -464,7 +464,7 @@ func (c *CurrentNodeController) FailCurrentNodeScope(
 	}
 	reference := workflowRef.CurrentNode
 	if err := c.runTaskMutation(ctx, reference.TaskID, func(ctx context.Context) error {
-		return c.authority.WithExactExecutions([]sessionruntime.ExecutionHandle{handle}, func() error {
+		return c.authority.WithExactExecution(handle, func() error {
 			c.mu.Lock()
 			if c.closed {
 				c.mu.Unlock()

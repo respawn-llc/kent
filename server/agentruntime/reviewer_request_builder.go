@@ -92,7 +92,7 @@ func (e *Engine) buildReviewerDispatchRequest(
 	factory, err := newDispatchRequestFactory(dispatchRequestIdentity{
 		SessionID:               reviewerSessionID(e.store.Meta().SessionID),
 		StepID:                  active.StepID,
-		CompactionGeneration:    e.compactionRuntimeState().Count(),
+		CompactionGeneration:    e.compaction.Count(),
 		RequestKind:             llm.CodexRequestKindTurn.Optional(),
 		TurnStateLifetime:       llm.NewCodexTurnStateLifetime(),
 		SharedTurnStateLifetime: lifetime,

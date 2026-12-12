@@ -539,18 +539,20 @@ func (f currentNodeViewFixture) newAgentRuntimePlan(t *testing.T) sessionruntime
 	settings.ModelContextWindow = 200_000
 	settings.Reviewer.Frequency = "off"
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		MainWorkspaceRoot:     f.cfg.WorkspaceRoot,
-		Settings:              settings,
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		FilesystemContext: func() tools.FilesystemContext {
-			context, err := runtimewire.NewFilesystemContext(f.cfg.WorkspaceRoot, f.cfg.WorkspaceRoot, "test")
-			if err != nil {
-				t.Fatalf("NewFilesystemContext: %v", err)
-			}
-			return context
-		}(),
-		Client: currentNodeViewLLMClient{},
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			MainWorkspaceRoot:     f.cfg.WorkspaceRoot,
+			Settings:              settings,
+			QuestionsEnabled:      textutil.Value(true),
+			AutoCompactionEnabled: textutil.Value(true),
+			FilesystemContext: func() tools.FilesystemContext {
+				context, err := runtimewire.NewFilesystemContext(f.cfg.WorkspaceRoot, f.cfg.WorkspaceRoot, "test")
+				if err != nil {
+					t.Fatalf("NewFilesystemContext: %v", err)
+				}
+				return context
+			}(),
+			Client: currentNodeViewLLMClient{},
+		},
 	})
 	if err != nil {
 		t.Fatalf("NewAgentRuntimePlan: %v", err)

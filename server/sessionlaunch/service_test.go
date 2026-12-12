@@ -131,10 +131,19 @@ func TestDeletedSessionBindingAllocatesNextMember(t *testing.T) {
 	if !reflect.DeepEqual(replacement.Plan.ActiveSettings.Connection, config.SingleConnection("b")) {
 		t.Fatalf("replacement = %v; want next member b", replacement.Plan.ActiveSettings.Connection)
 	}
-	notice, err := launch.BindSessionConnection(store, &replacement.Plan.ActiveSettings, replacement.Plan.Source.Sources, replacement.Plan.ConnectionScope)
+	next := func(want config.ConnectionID) {
+		t.Helper()
+		got, err := service.planner.Rotation.Prepare(t.Context(), cfg.Settings, true)
+		if err != nil || got != want {
+			t.Fatalf("next assignment = %q, %v; want %q", got, err, want)
+		}
+	}
+	next("a")
+	notice, err := service.planner.Rotation.BindPreparedSessionConnection(t.Context(), store, &replacement.Plan.ActiveSettings, replacement.Plan.Source.Sources, replacement.Plan.ConnectionScope)
 	if err != nil || notice == nil || notice.Previous != "removed" || notice.Current != "b" || *store.Meta().ConnectionID != "b" {
 		t.Fatalf("persisted replacement = %v, %v", notice, err)
 	}
+	next("b")
 }
 
 func TestPreviousSessionChildrenAllocateFreshConnectionsAndResumeSticky(t *testing.T) {
@@ -266,7 +275,7 @@ func TestExplicitUnchangedAgentReplacesDeletedBindingOnce(t *testing.T) {
 	if !reflect.DeepEqual(result.Plan.ActiveSettings.Connection, config.SingleConnection("b")) || result.Plan.ActiveSettings.Model != "gpt-6-luna" {
 		t.Fatalf("replacement settings = %+v", result.Plan.ActiveSettings)
 	}
-	if _, err := launch.BindSessionConnection(store, &result.Plan.ActiveSettings, result.Plan.Source.Sources, result.Plan.ConnectionScope); err != nil {
+	if _, err := service.planner.Rotation.BindPreparedSessionConnection(t.Context(), store, &result.Plan.ActiveSettings, result.Plan.Source.Sources, result.Plan.ConnectionScope); err != nil {
 		t.Fatal(err)
 	}
 	if *store.Meta().ConnectionID != "b" || *store.Meta().Continuation.AgentRole != "worker" {

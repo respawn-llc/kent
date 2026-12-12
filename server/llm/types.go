@@ -306,109 +306,98 @@ func ItemsFromMessages(messages []Message) []ResponseItem {
 	return PrepareResponsesInputItems(out)
 }
 
+func (item ResponseItem) Message() Message {
+	role := RoleUser
+	if item.Role != nil {
+		role = *item.Role
+	}
+	return Message{
+		Role:                 role,
+		MessageType:          item.MessageType,
+		SourcePath:           item.SourcePath,
+		WorktreeContext:      session.CloneWorktreeContext(item.WorktreeContext),
+		Phase:                item.Phase,
+		Content:              textutil.Pointer(item.Content),
+		CompactContent:       item.CompactContent,
+		BackgroundActivityID: item.BackgroundActivityID,
+		BackgroundExitCode:   textutil.Pointer(item.BackgroundExitCode),
+		Name:                 item.Name,
+	}
+}
+
+func (item ResponseItem) ToolOutputMessage(callID runtimeids.ToolCallID) Message {
+	return Message{
+		Role:        RoleTool,
+		MessageType: ToolOutputMessageType(item.Type == ResponseItemTypeCustomToolOutput),
+		ToolCallID:  &callID,
+		Name:        textutil.Pointer(item.Name),
+		Content:     textutil.Value(stringFromJSONRaw(item.Output)),
+	}
+}
+
+func (item ResponseItem) EncryptedReasoning() (ReasoningItem, bool) {
+	id, hasID := textutil.OptionalTrimmed(item.ID)
+	encrypted, hasEncrypted := textutil.OptionalTrimmed(item.EncryptedContent)
+	if !hasID || !hasEncrypted {
+		return ReasoningItem{}, false
+	}
+	return ReasoningItem{Attribution: item.Attribution.Clone(), ID: id, EncryptedContent: encrypted}, true
+}
+
 func MessagesFromItems(items []ResponseItem) []Message {
 	out := make([]Message, 0, len(items))
-	appendAssistant := func() int {
-		out = append(out, Message{Role: RoleAssistant})
-		return len(out) - 1
+	var lastAssistant *int
+	assistant := func() *Message {
+		if lastAssistant == nil {
+			lastAssistant = textutil.Value(len(out))
+			out = append(out, Message{Role: RoleAssistant})
+		}
+		return &out[*lastAssistant]
 	}
-	lastAssistantIdx := -1
 
 	for _, item := range items {
 		switch item.Type {
 		case ResponseItemTypeMessage:
-			role := RoleUser
-			if item.Role != nil {
-				role = *item.Role
-			} else {
-				role = RoleUser
-			}
-			msg := Message{
-				Role:                 role,
-				MessageType:          item.MessageType,
-				SourcePath:           item.SourcePath,
-				WorktreeContext:      session.CloneWorktreeContext(item.WorktreeContext),
-				Phase:                item.Phase,
-				Content:              textutil.Pointer(item.Content),
-				CompactContent:       item.CompactContent,
-				BackgroundActivityID: item.BackgroundActivityID,
-				BackgroundExitCode:   textutil.Pointer(item.BackgroundExitCode),
-				Name:                 item.Name,
-			}
+			msg := item.Message()
 			out = append(out, msg)
-			if role == RoleAssistant {
-				lastAssistantIdx = len(out) - 1
+			if msg.Role == RoleAssistant {
+				lastAssistant = textutil.Value(len(out) - 1)
 			}
-		case ResponseItemTypeFunctionCall:
-			if lastAssistantIdx < 0 || lastAssistantIdx >= len(out) || out[lastAssistantIdx].Role != RoleAssistant {
-				lastAssistantIdx = appendAssistant()
-			}
+		case ResponseItemTypeFunctionCall, ResponseItemTypeCustomToolCall:
+			msg := assistant()
 			callID, present := textutil.FirstOptionalTrimmed(item.CallID, item.ID)
 			if !present {
 				continue
 			}
 			name, _ := textutil.OptionalExact(item.Name)
-			out[lastAssistantIdx].ToolCalls = append(out[lastAssistantIdx].ToolCalls, ToolCall{
+			call := ToolCall{
 				ID:           runtimeids.ToolCallID(callID),
 				Name:         name,
 				Presentation: append(json.RawMessage(nil), item.ToolPresentation...),
-				Input:        normalizeToolInput(string(item.Arguments)),
-			})
-		case ResponseItemTypeCustomToolCall:
-			if lastAssistantIdx < 0 || lastAssistantIdx >= len(out) || out[lastAssistantIdx].Role != RoleAssistant {
-				lastAssistantIdx = appendAssistant()
+				Custom:       ResponseItemTypeIsCustomToolCall(item.Type),
 			}
-			callID, present := textutil.FirstOptionalTrimmed(item.CallID, item.ID)
-			if !present {
-				continue
+			if call.Custom {
+				customInput, _ := textutil.OptionalExact(item.CustomInput)
+				call.CustomInput = textutil.Pointer(item.CustomInput)
+				call.Input = normalizeToolInput(customInput)
+			} else {
+				call.Input = normalizeToolInput(string(item.Arguments))
 			}
-			name, _ := textutil.OptionalExact(item.Name)
-			customInput, _ := textutil.OptionalExact(item.CustomInput)
-			out[lastAssistantIdx].ToolCalls = append(out[lastAssistantIdx].ToolCalls, ToolCall{
-				ID:           runtimeids.ToolCallID(callID),
-				Name:         name,
-				Presentation: append(json.RawMessage(nil), item.ToolPresentation...),
-				Input:        normalizeToolInput(customInput),
-				Custom:       true,
-				CustomInput:  textutil.Pointer(item.CustomInput),
-			})
-		case ResponseItemTypeFunctionCallOutput:
+			msg.ToolCalls = append(msg.ToolCalls, call)
+		case ResponseItemTypeFunctionCallOutput, ResponseItemTypeCustomToolOutput:
 			callID, present := textutil.OptionalTrimmed(item.CallID)
 			if !present {
 				continue
 			}
-			out = append(out, Message{
-				Role:       RoleTool,
-				ToolCallID: textutil.Value(runtimeids.ToolCallID(callID)),
-				Name:       textutil.Pointer(item.Name),
-				Content:    textutil.OptionalTrimmedString(stringFromJSONRaw(item.Output)),
-			})
-			lastAssistantIdx = -1
-		case ResponseItemTypeCustomToolOutput:
-			callID, present := textutil.OptionalTrimmed(item.CallID)
-			if !present {
-				continue
-			}
-			out = append(out, Message{
-				Role: RoleTool, MessageType: textutil.Value(MessageTypeCustomToolCallOutput),
-				ToolCallID: textutil.Value(runtimeids.ToolCallID(callID)), Name: textutil.Pointer(item.Name),
-				Content: textutil.OptionalTrimmedString(stringFromJSONRaw(item.Output)),
-			})
-			lastAssistantIdx = -1
+			msg := item.ToolOutputMessage(runtimeids.ToolCallID(callID))
+			msg.Content = textutil.OptionalTrimmedString(*msg.Content)
+			out = append(out, msg)
+			lastAssistant = nil
 		case ResponseItemTypeReasoning:
-			id, hasID := textutil.OptionalTrimmed(item.ID)
-			encrypted, hasEncrypted := textutil.OptionalTrimmed(item.EncryptedContent)
-			if !hasID || !hasEncrypted {
-				continue
+			if reasoning, ok := item.EncryptedReasoning(); ok {
+				msg := assistant()
+				msg.ReasoningItems = append(msg.ReasoningItems, reasoning)
 			}
-			if lastAssistantIdx < 0 || lastAssistantIdx >= len(out) || out[lastAssistantIdx].Role != RoleAssistant {
-				lastAssistantIdx = appendAssistant()
-			}
-			out[lastAssistantIdx].ReasoningItems = append(out[lastAssistantIdx].ReasoningItems, ReasoningItem{
-				Attribution:      item.Attribution.Clone(),
-				ID:               id,
-				EncryptedContent: encrypted,
-			})
 		}
 	}
 

@@ -77,17 +77,21 @@ func newSupervisorTurnHarnessContext(t *testing.T, ctx context.Context, addition
 	filesystem := runtimeTestFilesystemContext(t, fixture.config.WorkspaceRoot)
 	filesystem.Access.ProjectID = projectID
 	plan, err := NewAgentRuntimePlan(AgentRuntimePlanOptions{
-		Settings: settings, Client: model(h.main),
-		EnabledTools:      append([]toolspec.ID{toolspec.ToolAskQuestion}, additionalTools...),
-		MainWorkspaceRoot: fixture.config.WorkspaceRoot, FilesystemContext: filesystem,
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		ProviderCapabilitiesOverride: &llm.ProviderCapabilities{
-			ProviderID: "openai", SupportsResponsesAPI: true, IsOpenAIFirstParty: true,
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			Settings:              settings,
+			Client:                model(h.main),
+			EnabledTools:          append([]toolspec.ID{toolspec.ToolAskQuestion}, additionalTools...),
+			MainWorkspaceRoot:     fixture.config.WorkspaceRoot,
+			FilesystemContext:     filesystem,
+			QuestionsEnabled:      textutil.Value(true),
+			AutoCompactionEnabled: textutil.Value(true),
+			ProviderCapabilitiesOverride: &llm.ProviderCapabilities{
+				ProviderID: "openai", SupportsResponsesAPI: true, IsOpenAIFirstParty: true,
+			},
+			ReviewerClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
+				return reviewer, nil
+			}),
 		},
-		ReviewerClientFactory: runtimewire.RuntimeClientFactoryFunc(func(context.Context, runtimewire.RuntimeClientRequest) (llm.Client, error) {
-			return reviewer, nil
-		}),
 	})
 	if err != nil {
 		t.Fatal(err)

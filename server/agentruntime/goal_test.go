@@ -146,16 +146,18 @@ func TestAgentGoalPersistsBeforeReminderDrainsAfterToolCompletion(t *testing.T) 
 			Name: string(toolspec.ToolExecCommand),
 		}},
 	}
-	if err := engine.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{assistant})); err != nil {
+	if err := engine.steer(stepID, steerSilentMessageIntent(assistant)); err != nil {
 		t.Fatalf("append assistant tool call: %v", err)
 	}
+	call := assistant.ToolCalls[0]
+	recordResultGroupTestCallStart(t, engine, stepID, call)
 	toolResult := tools.Result{
 		CallID:  "call-shell",
 		Name:    toolspec.ToolExecCommand,
 		Output:  json.RawMessage(`{"output":"ok","exit_code":0,"truncated":false}`),
 		Summary: textutil.Value("ok"),
 	}
-	if err := engine.steer(stepID, steerToolCompletionIntent(toolResult)); err != nil {
+	if err := reportAndFlushSingleResult(t, engine, stepID, call, toolResult); err != nil {
 		t.Fatalf("append tool completion: %v", err)
 	}
 	if err := engine.drainRuntimeOperations(t.Context()); err != nil {
@@ -1182,8 +1184,8 @@ func testManualCompactionSubmittedDuringGoalTurnRunsBeforeNextGoalTurn(t *testin
 	client.waitStarted(t, 1)
 
 	compactDone := make(chan error, 2)
-	go func() { compactDone <- engine.CompactContext(context.Background(), "preserve active goal") }()
-	go func() { compactDone <- engine.CompactContext(context.Background(), "duplicate request") }()
+	go func() { compactDone <- requestManualCompaction(engine, context.Background(), "preserve active goal") }()
+	go func() { compactDone <- requestManualCompaction(engine, context.Background(), "duplicate request") }()
 	synctest.Wait()
 	client.releaseCall(1)
 

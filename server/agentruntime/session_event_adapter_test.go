@@ -204,7 +204,7 @@ func TestSessionToolCompletionRecordAdapterRoundTrip(t *testing.T) {
 		t.Fatalf("adapt session record to completion: %v", err)
 	}
 	if restored.CallID != result.CallID ||
-		restored.Name != string(result.Name) ||
+		restored.Name != result.Name ||
 		restored.IsError != result.IsError ||
 		!reflect.DeepEqual(restored.Output, result.Output) ||
 		!textutil.EqualOptional(restored.Summary, result.Summary) ||
@@ -258,8 +258,7 @@ func TestSessionQuestionCompletionAdapterCarriesTypedAnswer(t *testing.T) {
 				ToolCallID: textutil.Value(result.CallID),
 				Name:       textutil.Value(string(result.Name)),
 			},
-			map[runtimeids.ToolCallID]tools.Result{result.CallID: result},
-			nil,
+			transcriptResults{result.CallID: {result: &result}},
 		)
 		if len(entries) != 1 || entries[0].QuestionAnswer == nil ||
 			!textutil.EqualOptional(entries[0].QuestionAnswer.SelectedOptionNumber, result.QuestionAnswer.SelectedOptionNumber) ||
@@ -332,10 +331,10 @@ func TestChatStoreRestoresTypedQuestionAnswer(t *testing.T) {
 		QuestionAnswer: answer,
 	}
 	store := newChatStore()
-	if err := store.restoreToolCompletionRecord(record); err != nil {
+	if err := store.RestoreToolCompletionRecord(record); err != nil {
 		t.Fatalf("restore typed Question completion into chat store: %v", err)
 	}
-	restored, ok := store.toolCompletions[runtimeids.ToolCallID(record.CallID)]
+	restored, ok := store.ToolCompletionSnapshot(runtimeids.ToolCallID(record.CallID))
 	if !ok || restored.QuestionAnswer == nil ||
 		!textutil.EqualOptional(
 			restored.QuestionAnswer.SelectedOptionNumber,

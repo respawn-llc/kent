@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"core/server/llm"
 	"core/server/tools"
 	"core/shared/clientui"
 	"core/shared/runtimeids"
@@ -26,7 +27,7 @@ func TestPendingWorkProjectsAcceptedMessageAndCompactionOrder(t *testing.T) {
 	admission := runtimeinput.ManualCompactionAdmission{
 		Guidance: &guidance,
 	}
-	if _, err := engine.CompactContextAdmissionWithAcceptance(
+	if err := engine.CompactContextAdmissionWithAcceptance(
 		context.Background(),
 		admission,
 		nil,
@@ -66,6 +67,39 @@ func TestPendingWorkProjectsAcceptedMessageAndCompactionOrder(t *testing.T) {
 	releaseMaintenance()
 }
 
+func TestOperationalWorkStartsInAcceptanceOrder(t *testing.T) {
+	for _, compactFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("compactFirst=%t", compactFirst), func(t *testing.T) {
+			starts := make(chan runtimeinput.PendingWorkItemKind, 2)
+			client := &hookClient{response: finalTextResponse("summary"), beforeReturn: func() error {
+				starts <- runtimeinput.PendingWorkItemKindManualCompaction
+				return nil
+			}}
+			engine := mustNewTestEngine(t, mustCreateTestSession(t), client, tools.NewRegistry(), Config{Model: "gpt-6-sol", CompactionMode: "local"})
+			completeManualEligibilityAgentStep(t, engine)
+			release := pendingWorkTestHoldStep(t, engine, ActiveKindUserTurn)
+			for _, compact := range []bool{compactFirst, !compactFirst} {
+				if compact {
+					pendingWorkTestNoError(t, requestManualCompaction(engine, t.Context(), ""))
+				} else {
+					leave := runtimeinput.PendingWorkWorktreeTransition{Transition: runtimeinput.PendingWorkWorktreeTransitionLeave}
+					_, err := engine.ScheduleWorktreeTransition(t.Context(), clientui.NewWorktreeTransitionID(), leave, func(context.Context) error {
+						starts <- runtimeinput.PendingWorkItemKindWorktreeTransition
+						return nil
+					})
+					pendingWorkTestNoError(t, err)
+				}
+			}
+			accepted := pendingWorkTestSnapshot(t, engine).Items
+			release()
+			waitEngineLifecycleTasks(t, engine)
+			if len(accepted) != 2 || len(starts) != 2 || <-starts != accepted[0].Kind || <-starts != accepted[1].Kind {
+				t.Fatalf("start order diverged from accepted operations: %+v", accepted)
+			}
+		})
+	}
+}
+
 func TestPendingWorkProjectsShellAction(t *testing.T) {
 	engine := pendingWorkTestEngine(t, Config{Model: "gpt-6-sol"})
 	release := pendingWorkTestHoldMaintenance(t, engine)
@@ -92,11 +126,14 @@ func TestPendingWorkCapacityRejectsWithoutMutation(t *testing.T) {
 	engine := pendingWorkTestEngine(t, Config{Model: "gpt-6-sol"})
 	releaseMaintenance := pendingWorkTestHoldMaintenance(t, engine)
 	for index := range runtimeinput.PendingWorkCapacity {
-		if _, err := engine.messageFlow.QueueUserMessage(plainQueuedUserInput(fmt.Sprintf("pending %d", index))); err != nil {
+		if _, err := engine.QueueUserMessage(t.Context(), fmt.Sprintf("pending %d", index)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	before := pendingWorkTestSnapshot(t, engine)
+	if len(before.Items) != runtimeinput.PendingWorkCapacity {
+		t.Fatalf("Pending Work contains %d items, want %d", len(before.Items), runtimeinput.PendingWorkCapacity)
+	}
 
 	_, err := engine.QueueUserInput(context.Background(), plainQueuedUserInput("rejected"))
 	var typed *serverapi.PendingWorkCapacityError
@@ -167,7 +204,7 @@ func TestRemovePendingWorkRestoresTypedMessageAndCompactionInput(t *testing.T) {
 	admission := runtimeinput.ManualCompactionAdmission{
 		Guidance: &guidance,
 	}
-	if _, err := engine.CompactContextAdmissionWithAcceptance(
+	if err := engine.CompactContextAdmissionWithAcceptance(
 		context.Background(),
 		admission,
 		nil,
@@ -201,12 +238,17 @@ func TestStoppedHumanInputPublishesPendingWorkChangedWithoutBlockingList(t *test
 	changed, unblock, delivered := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	engine := pendingWorkTestEngine(t, Config{Model: "gpt-6-sol"})
 	releaseMaintenance := pendingWorkTestHoldMaintenance(t, engine)
-	first := pendingWorkTestMust(t, func() (QueuedUserMessage, error) {
-		return engine.Steer(context.Background(), "stopped", nil)
-	})
-	second := pendingWorkTestMust(t, func() (QueuedUserMessage, error) {
-		return engine.Steer(context.Background(), "retained", nil)
-	})
+	stoppedRun, otherRun := &liveRunGroup{}, &liveRunGroup{}
+	queue := func(text string, run *liveRunGroup) QueuedUserMessage {
+		return pendingWorkTestMust(t, func() (QueuedUserMessage, error) {
+			return engine.messageFlow.queue.QueueItem(QueuedUserMessage{
+				ID:                    runtimeids.NewQueueItemID().String(),
+				Message:               &llm.Message{Role: llm.RoleUser, Content: &text},
+				CanonicalPresentation: text,
+			}, queuedUserMessageAssociation{run: run, steerAdmission: engine.nextPendingWorkSteerAdmission()})
+		})
+	}
+	first, second := queue("stopped", stoppedRun), queue("retained", otherRun)
 	engine.cfg.OnEvent = func(event Event) {
 		switch event.Kind {
 		case EventHumanInputInterrupted:
@@ -220,11 +262,7 @@ func TestStoppedHumanInputPublishesPendingWorkChangedWithoutBlockingList(t *test
 		}
 	}
 
-	go engine.failStoppedLiveRunQueueItems(map[runtimeids.QueueItemID]struct{}{
-		pendingWorkTestMust(t, func() (runtimeids.QueueItemID, error) {
-			return runtimeids.ParseQueueItemID(first.ID)
-		}): {},
-	})
+	go engine.failStoppedLiveRunQueueItems(stoppedRun)
 	pendingWorkTestWait(t, changed, "Pending Work Changed")
 
 	if interruption == nil || len(interruption.Items) != 1 || interruption.Items[0].QueueItemID != first.ID {

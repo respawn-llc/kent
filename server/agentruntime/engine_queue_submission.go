@@ -5,7 +5,6 @@ import (
 	"errors"
 	"time"
 
-	"core/server/llm"
 	"core/server/sessionstore"
 	"core/shared/clientui"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
@@ -39,19 +38,9 @@ func (e *Engine) RunWhenIdle(ctx context.Context, activeKind ActiveKind, fn func
 	if fn == nil {
 		return nil
 	}
-	return runExclusiveStepWhenIdle(ctx, e.stepLifecycle, activeKind, nil, func(context.Context, string) error {
+	return e.stepLifecycle.RunNext(ctx, exclusiveStepOptions{ActiveKind: activeKind}, func(context.Context, string) error {
 		return fn()
 	})
-}
-
-func runExclusiveStepWhenIdle(ctx context.Context, steps *defaultExclusiveStepLifecycle, activeKind ActiveKind, reservation *exclusiveStepReservation, fn func(context.Context, string) error) error {
-	if steps == nil {
-		return errors.New("exclusive step lifecycle is required")
-	}
-	if fn == nil {
-		return nil
-	}
-	return steps.RunNext(ctx, exclusiveStepOptions{ActiveKind: activeKind, Reservation: reservation}, fn)
 }
 
 func (e *Engine) RunWhenIdleBeforeQueuedUserWork(ctx context.Context, activeKind ActiveKind, fn func() error) error {
@@ -95,28 +84,26 @@ func (e *Engine) ScheduleWorktreeTransitionWithAcceptance(
 	err = e.scheduleOperationalPendingWork(ctx, operationalPendingWorkRequest{
 		item:   item,
 		accept: accept,
-		run: func(pendingCtx context.Context, reservation *exclusiveStepReservation, pendingItem runtimeinput.PendingWorkItem) error {
+		run: func(pendingCtx context.Context, reservation *exclusiveStepWaiter) error {
 			e.pauseQueuedUserAutoDrain()
 			defer e.resumeQueuedUserAutoDrain()
-			runErr := runExclusiveStepWhenIdle(
+			runErr := e.stepLifecycle.RunNext(
 				pendingCtx,
-				e.stepLifecycle,
-				ActiveKindRuntimeMaintenance,
-				reservation,
+				exclusiveStepOptions{ActiveKind: ActiveKindRuntimeMaintenance, Reservation: reservation},
 				func(stepCtx context.Context, _ string) error {
 					runErr := fn(stepCtx)
-					if worktreeFailureRequiresTechnicalRestoration(runErr) {
-						runErr = errors.Join(runErr, e.publishPendingWorkTechnicalRestoration(pendingItem))
+					failure := classifyWorktreeSchedulingError(runErr)
+					if failure.indeterminate != nil {
+						e.FailQueuedUserMessages(QueuedUserMessageFailureRuntimeUnavailable)
+					}
+					if failure.technical {
+						runErr = errors.Join(runErr, e.publishPendingWorkTechnicalRestoration(item))
 					}
 					return runErr
 				},
 			)
-			if worktreeFailureIsApplied(runErr) {
+			if classifyWorktreeSchedulingError(runErr).applied {
 				e.surfaceRunError(runErr)
-			}
-			if worktreeFailureIsIndeterminate(runErr) {
-				e.closeAdmissionAfterRuntimeAbort()
-				e.FailQueuedUserMessages(QueuedUserMessageFailureRuntimeUnavailable)
 			}
 			return runErr
 		},
@@ -131,24 +118,19 @@ func (e *Engine) RunExecutionTargetTransition(ctx context.Context, onScheduled f
 	if fn == nil {
 		return nil
 	}
-	reservation := &exclusiveStepReservation{
-		Kind:      exclusiveStepReservationWorktreeTransition,
-		queueable: true,
-	}
-	if err := e.stepLifecycle.AcquireReservation(reservation); err != nil {
+	reservation, err := e.stepLifecycle.reserve(nil)
+	if err != nil {
 		return err
 	}
-	defer e.stepLifecycle.ReleaseReservation(reservation)
+	defer e.stepLifecycle.release(reservation)
 	if onScheduled != nil {
 		onScheduled()
 	}
 	e.pauseQueuedUserAutoDrain()
 	defer e.resumeQueuedUserAutoDrain()
-	return runExclusiveStepWhenIdle(
+	return e.stepLifecycle.RunNext(
 		ctx,
-		e.stepLifecycle,
-		ActiveKindRuntimeMaintenance,
-		reservation,
+		exclusiveStepOptions{ActiveKind: ActiveKindRuntimeMaintenance, Reservation: reservation},
 		func(context.Context, string) error {
 			return fn()
 		},
@@ -171,7 +153,9 @@ func (e *Engine) ApplyWorktreeTransitionTerminal(
 	deferred := submitEngineRuntimeOperation(e, func(operationCtx context.Context) (struct{}, error) {
 		previous := e.WorktreeReminderState()
 		err := apply(operationCtx)
-		if worktreeFailureIsIndeterminate(err) {
+		if classifyWorktreeSchedulingError(err).indeterminate != nil {
+			// Close the FIFO before its worker can pick up another mutation.
+			e.closeAdmissionAfterRuntimeAbort()
 			return struct{}{}, err
 		}
 		if _, fresh := e.generationContextSnapshot().(freshGenerationContext); fresh {
@@ -183,12 +167,18 @@ func (e *Engine) ApplyWorktreeTransitionTerminal(
 	return err
 }
 
-type worktreeSchedulingError struct{ technical, applied, indeterminate bool }
+type worktreeSchedulingError struct {
+	technical, applied bool
+	indeterminate      error
+}
 
 func classifyWorktreeSchedulingError(err error) worktreeSchedulingError {
-	var indeterminate interface{ WorktreeTransitionIndeterminate() }
+	var indeterminate interface {
+		error
+		WorktreeTransitionIndeterminate()
+	}
 	if errors.As(err, &indeterminate) {
-		return worktreeSchedulingError{indeterminate: true}
+		return worktreeSchedulingError{indeterminate: indeterminate}
 	}
 	var applied interface{ WorktreeTransitionApplied() }
 	if errors.As(err, &applied) {
@@ -198,94 +188,65 @@ func classifyWorktreeSchedulingError(err error) worktreeSchedulingError {
 	return worktreeSchedulingError{technical: errors.As(err, &technical)}
 }
 
-func worktreeFailureIsApplied(err error) bool {
-	return classifyWorktreeSchedulingError(err).applied
-}
-
-func worktreeFailureIsIndeterminate(err error) bool {
-	return classifyWorktreeSchedulingError(err).indeterminate
-}
-
-func worktreeFailureRequiresTechnicalRestoration(err error) bool {
-	return classifyWorktreeSchedulingError(err).technical
-}
-
 func (e *Engine) launchIndeterminateWorktreeLifecycleTask(task func(context.Context) error) bool {
 	if task == nil {
 		return false
 	}
 	var indeterminate error
 	return e.launchLifecycleTaskWithCompletion(func(ctx context.Context) *resultGroupFatal {
-		taskErr := task(ctx)
-		if worktreeFailureIsIndeterminate(taskErr) {
-			indeterminate = taskErr
-		}
+		// Step cleanup can join ErrEngineClosed after rollback closes admission.
+		// Report the original target failure through the retirement callback.
+		indeterminate = classifyWorktreeSchedulingError(task(ctx)).indeterminate
 		return nil
 	}, func() {
 		if indeterminate == nil {
 			return
 		}
-		var retirementErr error
 		if e.cfg.LifecycleRuntimeAbort != nil {
-			retirementErr = e.cfg.LifecycleRuntimeAbort()
+			e.surfaceRunErrorRaw(e.cfg.LifecycleRuntimeAbort())
 		}
-		e.surfaceRunErrorRaw(errors.Join(indeterminate, retirementErr))
+		e.surfaceRunErrorRaw(indeterminate)
 	})
 }
 
-func (e *Engine) submitQueuedUserMessages(ctx context.Context, selection userInjectionSelection, onActive func()) (assistant llm.Message, receipt session.CommitReceipt, consumedQueueItemIDs map[string]struct{}, err error) {
+func (e *Engine) submitQueuedUserMessages(ctx context.Context) (attempted *queuedUserMessageAssociation, receipt session.CommitReceipt, err error) {
 	for {
-		if e.failQueuedUserWorkIfTerminal() {
-			return llm.Message{}, receipt, consumedQueueItemIDs, nil
-		}
 		if err := e.waitQueuedUserAutoDrainAllowed(ctx); err != nil {
-			return llm.Message{}, receipt, consumedQueueItemIDs, err
+			return nil, receipt, err
+		}
+		if e.failQueuedUserWorkIfTerminal() {
+			return nil, receipt, nil
+		}
+		next := e.messageFlow.queue.nextRunnable()
+		if next == nil {
+			return nil, receipt, nil
 		}
 		activeKind := ActiveKindUserTurn
-		for _, pending := range e.messageFlow.PendingUserMessageEntries() {
-			if pending.steerAdmission == nil && !pending.autoStart {
-				continue
-			}
-			if pending.message.Shell != nil {
-				activeKind = ActiveKindUserShell
-			}
-			break
+		if next.message.Shell != nil {
+			activeKind = ActiveKindUserShell
 		}
-		err = e.stepLifecycle.Run(ctx, exclusiveStepOptions{EmitRunState: true, ActiveKind: activeKind}, func(stepCtx context.Context, stepID string) error {
-			if onActive != nil {
-				onActive()
-			}
+		err = e.stepLifecycle.Run(ctx, exclusiveStepOptions{EmitRunState: true, ActiveKind: activeKind, QueuedTurn: &receipt}, func(stepCtx context.Context, stepID string) error {
 			if e.failQueuedUserWorkIfTerminal() {
 				return nil
 			}
 			if err := e.ensureMetaContextForRequest(stepCtx, stepID); err != nil {
 				return err
 			}
-			if consumed, shellErr := e.messageFlow.ConsumeShellPrefix(stepCtx, stepID); consumed || shellErr != nil {
-				return shellErr
+			if activeKind == ActiveKindUserShell {
+				return e.messageFlow.ConsumeShellPrefix(stepCtx, stepID)
 			}
-			if !e.messageFlow.HasPendingUserInjections() {
-				return nil
-			}
-			msg, runErr := e.runStepLoopWithPendingUserInjectionObserver(stepCtx, stepID, func(result userInjectionCommitResult) {
+			_, runErr := e.runAgentTurn(stepCtx, stepID, func(result userInjectionCommitResult) {
 				receipt = result.receipt
-				if consumedQueueItemIDs == nil {
-					consumedQueueItemIDs = make(map[string]struct{})
-				}
-				for id := range result.queueItemIDs {
-					consumedQueueItemIDs[id] = struct{}{}
-				}
-			}, selection)
-			assistant = msg
+			}, steersAndQueuedTurn)
 			return runErr
 		})
 		if receipt.Committed || !errors.Is(err, ErrAgentBusy) {
-			return assistant, receipt, consumedQueueItemIDs, err
+			return next.queuedUserMessageAssociation, receipt, err
 		}
 
 		select {
 		case <-ctx.Done():
-			return llm.Message{}, receipt, consumedQueueItemIDs, ctx.Err()
+			return nil, receipt, ctx.Err()
 		case <-time.After(queuedUserSubmissionBusyRetryDelay):
 		}
 	}
@@ -334,6 +295,11 @@ func (e *Engine) HasQueuedUserWork() bool {
 	return e.messageFlow.HasPendingUserInjections() || e.backgroundFlow.HasPendingNotices()
 }
 
+type queuedUserWorker struct {
+	completion runtimeDeferred[struct{}]
+	cancel     context.CancelFunc
+}
+
 func (e *Engine) scheduleQueuedUserInjections() bool {
 	if e == nil {
 		return false
@@ -349,26 +315,24 @@ func (e *Engine) scheduleQueuedUserInjections() bool {
 		return false
 	}
 	e.queuedUserWorkMu.Lock()
-	if !e.messageFlow.HasPendingUserSteers() && !e.hasQueuedUserAutoStart() {
+	if e.messageFlow.queue.nextRunnable() == nil {
 		e.queuedUserWorkMu.Unlock()
 		return false
 	}
-	if e.queuedUserWorkScheduled {
+	if e.queuedUserWorker != nil {
 		e.queuedUserWorkMu.Unlock()
 		return true
 	}
-	completion := newRuntimeDeferred[struct{}]()
 	workerCtx, cancel := context.WithCancel(e.lifecycleCtx)
-	e.queuedUserWorkScheduled = true
-	e.queuedUserWorkCompletion = completion
-	e.queuedUserWorkCancel = cancel
+	worker := &queuedUserWorker{completion: newRuntimeDeferred[struct{}](), cancel: cancel}
+	e.queuedUserWorker = worker
 	e.queuedUserWorkMu.Unlock()
 	if !e.launchLifecycleTask(func(context.Context) *resultGroupFatal {
 		defer cancel()
-		return e.processQueuedUserWork(workerCtx, completion)
+		return e.processQueuedUserWork(workerCtx, worker)
 	}) {
 		cancel()
-		e.clearQueuedUserWorkScheduled(completion, ErrEngineClosed)
+		e.finishQueuedUserWork(worker, nil, ErrEngineClosed)
 		return false
 	}
 	return true
@@ -380,38 +344,27 @@ func (e *Engine) CancelScheduledModelWork() {
 	e.goalLoopState().Stop()
 	e.queuedUserWorkMu.Lock()
 	defer e.queuedUserWorkMu.Unlock()
-	if e.queuedUserWorkCancel != nil {
-		e.queuedUserWorkCancel()
+	if e.queuedUserWorker != nil {
+		e.queuedUserWorker.cancel()
 	}
 }
 
-func (e *Engine) processQueuedUserWork(
-	ctx context.Context,
-	completion runtimeDeferred[struct{}],
-) (runtimeAbort *resultGroupFatal) {
+func (e *Engine) processQueuedUserWork(ctx context.Context, worker *queuedUserWorker) *resultGroupFatal {
 	for {
-		if err := e.waitQueuedUserAutoDrainAllowed(ctx); err != nil {
-			if fatal, abort := resultGroupFatalFromError(err); abort {
-				e.clearQueuedUserWorkScheduled(completion, err)
-				return fatal
-			}
-			e.surfaceRunError(err)
-			e.clearQueuedUserWorkScheduled(completion, err)
-			return nil
-		}
-		_, receipt, _, err := e.submitQueuedUserMessages(ctx, queuedTurnUserInjectionSelection{}, nil)
+		attempted, receipt, err := e.submitQueuedUserMessages(ctx)
 		if err != nil {
 			if fatal, abort := resultGroupFatalFromError(err); abort {
-				e.clearQueuedUserWorkScheduled(completion, err)
+				e.finishQueuedUserWork(worker, nil, err)
 				return fatal
 			}
 			e.surfaceRunError(err)
-			if !receipt.Committed {
-				e.clearQueuedUserWorkScheduled(completion, err)
-				return nil
+			if receipt.Committed {
+				err = nil
+			} else if ctx.Err() != nil || e.closed.Load() {
+				attempted = nil
 			}
 		}
-		if e.clearQueuedUserWorkScheduled(completion, nil) {
+		if e.finishQueuedUserWork(worker, attempted, err) {
 			return nil
 		}
 	}
@@ -423,7 +376,7 @@ func (e *Engine) HasScheduledQueuedUserWork() bool {
 	}
 	e.queuedUserWorkMu.Lock()
 	defer e.queuedUserWorkMu.Unlock()
-	return e.queuedUserWorkScheduled
+	return e.queuedUserWorker != nil
 }
 
 func (e *Engine) WaitForScheduledQueuedUserWork(ctx context.Context) error {
@@ -431,45 +384,26 @@ func (e *Engine) WaitForScheduledQueuedUserWork(ctx context.Context) error {
 		return ErrEngineClosed
 	}
 	e.queuedUserWorkMu.Lock()
-	if !e.queuedUserWorkScheduled {
-		e.queuedUserWorkMu.Unlock()
+	worker := e.queuedUserWorker
+	e.queuedUserWorkMu.Unlock()
+	if worker == nil {
 		return nil
 	}
-	completion := e.queuedUserWorkCompletion
-	e.queuedUserWorkMu.Unlock()
-	_, err := completion.Await(ctx)
+	_, err := worker.completion.Await(ctx)
 	return err
 }
 
-func (e *Engine) clearQueuedUserWorkScheduled(
-	completion runtimeDeferred[struct{}],
-	err error,
-) bool {
+func (e *Engine) finishQueuedUserWork(worker *queuedUserWorker, attempted *queuedUserMessageAssociation, err error) bool {
 	e.queuedUserWorkMu.Lock()
-	if e.queuedUserWorkCompletion.state != completion.state {
-		e.queuedUserWorkMu.Unlock()
-		completion.complete(struct{}{}, err)
-		return true
-	}
-	// Admission schedules under this same lock. Keep the current worker and
-	// its execution owner until accepted steers have drained.
-	if err == nil && (e.messageFlow.HasPendingUserSteers() || e.hasQueuedUserAutoStart()) {
+	// Admissions rely on this worker through terminal publication. Continue
+	// with a successor if the failed input has already left the queue.
+	next := e.messageFlow.queue.nextRunnable()
+	if next != nil && (err == nil || attempted != nil && next.queuedUserMessageAssociation != attempted) {
 		e.queuedUserWorkMu.Unlock()
 		return false
 	}
-	e.queuedUserWorkScheduled = false
-	e.queuedUserWorkCompletion = runtimeDeferred[struct{}]{}
-	e.queuedUserWorkCancel = nil
+	e.queuedUserWorker = nil
 	e.queuedUserWorkMu.Unlock()
-	completion.complete(struct{}{}, err)
+	worker.completion.complete(struct{}{}, err)
 	return true
-}
-
-func (e *Engine) hasQueuedUserAutoStart() bool {
-	for _, pending := range e.messageFlow.PendingUserMessageEntries() {
-		if pending.autoStart && pending.steerAdmission == nil {
-			return true
-		}
-	}
-	return false
 }

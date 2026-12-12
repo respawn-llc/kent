@@ -319,14 +319,14 @@ func newUsageFallbackRuntimeWithReviewer(t *testing.T, persistence *sessiontest.
 		Timeouts:       config.Timeouts{ModelRequestSeconds: 5},
 		Shell:          config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
 	}
-	options := requiredRuntimeWireTestOptions(RuntimeWiringOptions{
-		ClientFactory:      factory,
-		FilesystemContext:  runtimeWireFilesystemContext(t, root),
-		ConnectionRotation: rotation,
-		ConnectionScope:    config.ConnectionScope{Selection: &scope},
-	})
+	inputs := RuntimeInputs{
+		EnabledTools:      enabled,
+		ClientFactory:     factory,
+		FilesystemContext: runtimeWireFilesystemContext(t, root),
+		ConnectionScope:   config.ConnectionScope{Selection: &scope},
+	}
 	if reviewer.Connection != nil {
-		options.Sources = map[string]config.Origin{
+		inputs.Sources = map[string]config.Origin{
 			"reviewer.connection": {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "reviewer.connection"}},
 		}
 	}
@@ -339,7 +339,7 @@ func newUsageFallbackRuntimeWithReviewer(t *testing.T, persistence *sessiontest.
 			}
 		}
 		targets := map[config.ConnectionID]string{"a": a, "b": b}
-		options.ClientFactory = RuntimeClientFactoryFunc(func(_ context.Context, request RuntimeClientRequest) (llm.Client, error) {
+		inputs.ClientFactory = RuntimeClientFactoryFunc(func(_ context.Context, request RuntimeClientRequest) (llm.Client, error) {
 			registration, err := llm.ResolveConnectionVariant(request.Connection.Definition)
 			if err != nil {
 				return nil, err
@@ -357,7 +357,8 @@ func newUsageFallbackRuntimeWithReviewer(t *testing.T, persistence *sessiontest.
 			})
 		})
 	}
-	wiring, err := newTestRuntimeWiringWithBackground(t, store, materializedRuntimeWireEventLog(t, store), settings, enabled, nil, t, nil, options)
+	inputs.Settings = settings
+	wiring, err := newTestRuntimeWiring(t, inputs, RuntimeDependencies{Store: store, ConnectionRotation: rotation, Logger: t})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -435,10 +436,10 @@ func TestUsageFallbackCooldownExpiryKeepsCurrentConnection(t *testing.T) {
 		},
 	}
 	rotation := launch.NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), time.Microsecond)
-	resolve := connectionMaterializer(store, settings, RuntimeWiringOptions{
-		ConnectionRotation: rotation,
-		ConnectionScope:    config.ConnectionScope{Selection: settings.Connection},
-	}, config.Load, func(config.Settings, RuntimeClientPurpose, RuntimeClientFactory, llm.ProviderCapabilities) (llm.Client, error) {
+	resolve := connectionMaterializer(store, RuntimeInputs{
+		Settings:        settings,
+		ConnectionScope: config.ConnectionScope{Selection: settings.Connection},
+	}, RuntimeClientPurposeMain, rotation, config.Load, func(config.Settings, RuntimeClientPurpose, RuntimeClientFactory, llm.ProviderCapabilities) (llm.Client, error) {
 		return nil, errors.New("unchanged connection must not reconstruct its client")
 	})
 	// Exercise eligibility changing during selection without asserting scheduler

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"core/server/launch"
 	"core/server/llm"
 	"core/shared/config"
+	"core/shared/textutil"
 	"core/shared/toolspec"
 )
 
@@ -44,6 +46,37 @@ type RuntimeClientFactoryFunc func(context.Context, RuntimeClientRequest) (llm.C
 
 func (f RuntimeClientFactoryFunc) NewRuntimeClient(ctx context.Context, req RuntimeClientRequest) (llm.Client, error) {
 	return f(ctx, req)
+}
+
+// PreparedRuntimeClient carries a preflight-built client with its Connection.
+// Runtime construction can reuse it only after binding the same definition.
+type PreparedRuntimeClient struct {
+	client     llm.Client
+	connection authservice.ResolvedConnection
+	purpose    RuntimeClientPurpose
+}
+
+func PrepareRuntimeClient(ctx context.Context, factory RuntimeClientFactory, rotation *launch.ConnectionRotation, request RuntimeClientRequest) (*PreparedRuntimeClient, error) {
+	client, err := NewRuntimeClient(ctx, factory, rotation, request)
+	if err != nil {
+		return nil, err
+	}
+	return &PreparedRuntimeClient{client: client, connection: request.Connection, purpose: request.Purpose}, nil
+}
+
+func (p *PreparedRuntimeClient) takeIfBound(id config.ConnectionID, definition config.ProviderConnection) (llm.Client, error) {
+	candidate := p.connection.Definition
+	if p.connection.ID == id && candidate.Protocol == definition.Protocol &&
+		candidate.Capabilities == definition.Capabilities &&
+		textutil.EqualOptional(candidate.Endpoint, definition.Endpoint) &&
+		textutil.EqualOptional(candidate.EnvironmentVariable, definition.EnvironmentVariable) &&
+		textutil.EqualOptional(candidate.SpeechToTextModel, definition.SpeechToTextModel) {
+		return p.client, nil
+	}
+	if closer, ok := p.client.(io.Closer); ok {
+		return nil, closer.Close()
+	}
+	return nil, nil
 }
 
 // NewRuntimeClient keeps the same resolved connection on both construction

@@ -13,7 +13,6 @@ import (
 	"core/shared/config"
 	"core/shared/rollbacktarget"
 	"core/shared/textutil"
-	"core/shared/toolspec"
 	"core/shared/transcriptmodel"
 )
 
@@ -28,11 +27,9 @@ import (
 // streamed in, so the assistant message is buffered until the turn closes (the
 // next non-tool event or end of stream) before its entries are emitted.
 type streamingTranscriptScan struct {
-	pageEntries          []ChatEntry
-	completions          map[runtimeids.ToolCallID]tools.Result
-	completionProvenance map[runtimeids.ToolCallID]*TranscriptCommittedRowProvenance
-	materialized         map[runtimeids.ToolCallID]struct{}
-	cacheWarningMode     config.CacheWarningMode
+	pageEntries      []ChatEntry
+	results          transcriptResults
+	cacheWarningMode config.CacheWarningMode
 
 	turn turnBuffer
 
@@ -40,24 +37,34 @@ type streamingTranscriptScan struct {
 }
 
 type turnBuffer struct {
-	assistant              *llm.Message
-	assistantProvenance    *TranscriptCommittedRowProvenance
-	assistantStepID        *string
-	callIDs                []runtimeids.ToolCallID
-	materialized           []llm.Message
-	materializedProvenance []*TranscriptCommittedRowProvenance
-	materializedSteps      []*string
-	localEntries           []storedLocalEntry
-	localEntryProvenance   []*TranscriptCommittedRowProvenance
-	localEntrySteps        []*string
+	assistant    *bufferedMessage
+	materialized []bufferedMessage
+	feedback     []toolFeedback
+}
+
+type bufferedMessage struct {
+	message    llm.Message
+	provenance *TranscriptCommittedRowProvenance
+	stepID     *string
+}
+
+type toolFeedback struct {
+	callID runtimeids.ToolCallID
+	entry  ChatEntry
+}
+
+type transcriptResults map[runtimeids.ToolCallID]transcriptResult
+
+type transcriptResult struct {
+	result       *tools.Result
+	provenance   *TranscriptCommittedRowProvenance
+	materialized bool
 }
 
 func newStreamingTranscriptScan(cacheWarningMode config.CacheWarningMode) *streamingTranscriptScan {
 	return &streamingTranscriptScan{
-		completions:          make(map[runtimeids.ToolCallID]tools.Result),
-		completionProvenance: make(map[runtimeids.ToolCallID]*TranscriptCommittedRowProvenance),
-		materialized:         make(map[runtimeids.ToolCallID]struct{}),
-		cacheWarningMode:     cacheWarningMode,
+		results:          make(transcriptResults),
+		cacheWarningMode: cacheWarningMode,
 	}
 }
 
@@ -106,53 +113,38 @@ func (s *streamingTranscriptScan) ApplyPersistedEvent(record session.EventRecord
 		if callID == "" {
 			return nil
 		}
-		s.completions[callID] = tools.Result{
-			CallID:              completion.CallID,
-			Name:                toolspec.ID(completion.Name),
-			IsError:             completion.IsError,
-			Output:              completion.Output,
-			Summary:             completion.Summary,
-			CondensedText:       completion.CondensedText,
-			Presentation:        completion.Presentation,
-			QuestionAnswer:      cloneAskQuestionAnswer(completion.QuestionAnswer),
-			AnsweredBySessionID: cloneOptionalRuntimeSessionID(completion.AnsweredBySessionID),
-		}
 		provenance, provenanceErr := transcriptProvenanceFromRecord(record)
 		if provenanceErr != nil {
 			return provenanceErr
 		}
-		s.completionProvenance[callID] = cloneTranscriptCommittedRowProvenance(&provenance)
+		s.results[callID] = transcriptResult{result: &completion.Result, provenance: &provenance}
 	case session.LocalEntryRecord:
 		entry, err := storedLocalEntryFromSessionRecord(payload)
 		if err != nil {
 			return fmt.Errorf("restore session local entry record: %w", err)
 		}
+		provenance, provenanceErr := transcriptProvenanceFromRecord(record)
+		if provenanceErr != nil {
+			return provenanceErr
+		}
+		projected := localEntryChatEntryForStep(entry, stepID)
+		projected.CommittedProvenance = &provenance
 		if entry.AfterToolCallID != nil {
 			callID := *entry.AfterToolCallID
 			if callID == "" {
 				return errors.New("session local entry record: after-tool call identity is empty")
 			}
-			if s.turn.assistant == nil || !s.turnOwnsCall(callID) {
+			if !s.turn.ownsCall(callID) {
 				return fmt.Errorf(
 					"session local entry record: after-tool call identity is outside the buffered assistant turn (call_id=%q)",
 					callID,
 				)
 			}
-			provenance, provenanceErr := transcriptProvenanceFromRecord(record)
-			if provenanceErr != nil {
-				return provenanceErr
-			}
-			s.turn.localEntries = append(s.turn.localEntries, entry)
-			s.turn.localEntryProvenance = append(s.turn.localEntryProvenance, cloneTranscriptCommittedRowProvenance(&provenance))
-			s.turn.localEntrySteps = append(s.turn.localEntrySteps, cloneOptionalStepID(stepID))
+			s.turn.feedback = append(s.turn.feedback, toolFeedback{callID: callID, entry: *projected})
 			return nil
 		}
 		s.closeTurn()
-		provenance, provenanceErr := transcriptProvenanceFromRecord(record)
-		if provenanceErr != nil {
-			return provenanceErr
-		}
-		s.appendLocalEntry(entry, stepID, &provenance)
+		s.appendEntry(*projected)
 	case session.ReviewerFeedbackRecord:
 		s.closeTurn()
 		exactStepID, stepErr := requireStepID(stepID, "restore Reviewer feedback")
@@ -225,35 +217,24 @@ func (s *streamingTranscriptScan) ApplyPersistedEvent(record session.EventRecord
 func (s *streamingTranscriptScan) applyReconstructedMessage(msg llm.Message, provenance *TranscriptCommittedRowProvenance, stepID *string) {
 	if msg.Role == llm.RoleAssistant && len(msg.ToolCalls) > 0 {
 		s.closeTurn()
-		buffered := msg
-		s.turn.assistant = &buffered
-		s.turn.assistantProvenance = cloneTranscriptCommittedRowProvenance(provenance)
-		s.turn.assistantStepID = cloneOptionalStepID(stepID)
-		s.turn.callIDs = s.turn.callIDs[:0]
-		for _, call := range msg.ToolCalls {
-			if callID := call.ID; callID != "" {
-				s.turn.callIDs = append(s.turn.callIDs, callID)
-			}
-		}
+		s.turn.assistant = &bufferedMessage{message: msg, provenance: provenance, stepID: stepID}
 		return
 	}
 	toolCallID, _ := textutil.OptionalValue(msg.ToolCallID)
-	if msg.Role == llm.RoleTool && s.turn.assistant != nil && s.turnOwnsCall(toolCallID) {
-		s.turn.materialized = append(s.turn.materialized, msg)
-		s.turn.materializedProvenance = append(s.turn.materializedProvenance, cloneTranscriptCommittedRowProvenance(provenance))
-		s.turn.materializedSteps = append(s.turn.materializedSteps, cloneOptionalStepID(stepID))
+	if msg.Role == llm.RoleTool && s.turn.ownsCall(toolCallID) {
+		s.turn.materialized = append(s.turn.materialized, bufferedMessage{message: msg, provenance: provenance, stepID: stepID})
 		return
 	}
 	s.closeTurn()
 	s.applyMessage(msg, provenance, stepID)
 }
 
-func (s *streamingTranscriptScan) turnOwnsCall(callID runtimeids.ToolCallID) bool {
-	if callID == "" {
+func (turn *turnBuffer) ownsCall(callID runtimeids.ToolCallID) bool {
+	if turn.assistant == nil || callID == "" {
 		return false
 	}
-	for _, id := range s.turn.callIDs {
-		if id == callID {
+	for _, call := range turn.assistant.message.ToolCalls {
+		if call.ID == callID {
 			return true
 		}
 	}
@@ -261,7 +242,7 @@ func (s *streamingTranscriptScan) turnOwnsCall(callID runtimeids.ToolCallID) boo
 }
 
 func (s *streamingTranscriptScan) applyMessage(msg llm.Message, provenance *TranscriptCommittedRowProvenance, stepID *string) {
-	entries := visibleChatEntriesFromMessage(msg, s.completions, s.materialized)
+	entries := visibleChatEntriesFromMessage(msg, s.results)
 	for index := range entries {
 		entry := &entries[index]
 		if strings.TrimSpace(entry.Role) == "user" && provenance != nil && provenance.EventSequence > 0 {
@@ -271,7 +252,7 @@ func (s *streamingTranscriptScan) applyMessage(msg llm.Message, provenance *Tran
 		entry.StepID = cloneOptionalStepID(stepID)
 		entry.CommittedProvenance = cloneTranscriptCommittedRowProvenance(provenance)
 		if entry.ToolCallID != "" && msg.NativeResponse == nil {
-			if owner := s.completionProvenance[entry.ToolCallID]; owner != nil {
+			if owner := s.results[entry.ToolCallID].provenance; owner != nil {
 				entry.CommittedProvenance = cloneTranscriptCommittedRowProvenance(owner)
 			}
 		}
@@ -297,107 +278,47 @@ func (s *streamingTranscriptScan) closeTurn() {
 	if s.turn.assistant == nil {
 		return
 	}
-	assistant := *s.turn.assistant
-	assistantProvenance := s.turn.assistantProvenance
-	assistantStepID := s.turn.assistantStepID
-	materialized := s.turn.materialized
-	materializedProvenance := s.turn.materializedProvenance
-	materializedSteps := s.turn.materializedSteps
-	callIDs := s.turn.callIDs
-	localEntries := s.turn.localEntries
-	localEntryProvenance := s.turn.localEntryProvenance
-	localEntrySteps := s.turn.localEntrySteps
-
-	if len(materializedSteps) != len(materialized) {
-		panic(fmt.Sprintf("persisted transcript tool-message step identity count mismatch: materialized_count=%d step_id_count=%d", len(materialized), len(materializedSteps)))
-	}
-	if len(localEntrySteps) != len(localEntries) {
-		panic(fmt.Sprintf("persisted transcript local-entry step identity count mismatch: local_entry_count=%d step_id_count=%d", len(localEntries), len(localEntrySteps)))
-	}
-	if len(materializedProvenance) != len(materialized) {
-		panic(fmt.Sprintf("persisted transcript tool-message provenance count mismatch: materialized_count=%d provenance_count=%d", len(materialized), len(materializedProvenance)))
-	}
-	if len(localEntryProvenance) != len(localEntries) {
-		panic(fmt.Sprintf("persisted transcript local-entry provenance count mismatch: local_entry_count=%d provenance_count=%d", len(localEntries), len(localEntryProvenance)))
-	}
-	orderedMaterialized := make([]struct {
-		message    llm.Message
-		provenance *TranscriptCommittedRowProvenance
-		stepID     *string
-	}, len(materialized))
-	for index := range materialized {
-		provenance := materializedProvenance[index]
-		if callID, present := textutil.OptionalValue(materialized[index].ToolCallID); present {
-			if owner := s.completionProvenance[callID]; owner != nil {
-				provenance = owner
-			}
+	assistant := s.turn.assistant
+	native := assistant.message.NativeResponse != nil
+	outputs := s.turn.materialized
+	for index := range outputs {
+		output := &outputs[index]
+		id := *output.message.ToolCallID
+		result := s.results[id]
+		if result.provenance != nil {
+			output.provenance = result.provenance
 		}
-		orderedMaterialized[index] = struct {
-			message    llm.Message
-			provenance *TranscriptCommittedRowProvenance
-			stepID     *string
-		}{
-			message:    materialized[index],
-			provenance: provenance,
-			stepID:     cloneOptionalStepID(materializedSteps[index]),
+		if native {
+			resolved := resolvedToolResultForMessage(output.message, s.results)
+			result.result = &resolved
+		} else {
+			result.materialized = true
 		}
+		s.results[id] = result
 	}
-	sort.SliceStable(orderedMaterialized, func(left, right int) bool {
-		return transcriptCommittedProvenanceBefore(
-			orderedMaterialized[left].provenance,
-			orderedMaterialized[right].provenance,
-		)
+	sort.SliceStable(outputs, func(left, right int) bool {
+		return transcriptCommittedProvenanceBefore(outputs[left].provenance, outputs[right].provenance)
 	})
-	for _, rm := range materialized {
-		if callID, present := textutil.OptionalValue(rm.ToolCallID); present {
-			if assistant.NativeResponse != nil {
-				s.completions[callID] = resolvedToolResultForMessage(rm, s.completions)
-			} else {
-				s.materialized[callID] = struct{}{}
+	s.applyMessage(assistant.message, assistant.provenance, assistant.stepID)
+	for _, feedback := range s.turn.feedback {
+		if !s.results[feedback.callID].materialized {
+			s.appendEntry(feedback.entry)
+		}
+	}
+	for _, output := range outputs {
+		if !native {
+			s.applyMessage(output.message, output.provenance, output.stepID)
+		}
+		for _, feedback := range s.turn.feedback {
+			if feedback.callID == *output.message.ToolCallID {
+				s.appendEntry(feedback.entry)
 			}
 		}
 	}
-	s.applyMessage(assistant, assistantProvenance, assistantStepID)
-	for index, entry := range localEntries {
-		callID := *entry.AfterToolCallID
-		if _, materialized := s.materialized[callID]; materialized {
-			continue
-		}
-		s.appendLocalEntry(entry, localEntrySteps[index], localEntryProvenance[index])
+	for _, call := range assistant.message.ToolCalls {
+		delete(s.results, call.ID)
 	}
-	for _, materializedEntry := range orderedMaterialized {
-		if assistant.NativeResponse == nil {
-			s.applyMessage(materializedEntry.message, materializedEntry.provenance, materializedEntry.stepID)
-		}
-		callID, _ := textutil.OptionalValue(materializedEntry.message.ToolCallID)
-		for localIndex, entry := range localEntries {
-			if entry.AfterToolCallID == nil || *entry.AfterToolCallID != callID {
-				continue
-			}
-			s.appendLocalEntry(entry, localEntrySteps[localIndex], localEntryProvenance[localIndex])
-		}
-	}
-
-	for _, callID := range callIDs {
-		delete(s.completions, callID)
-		delete(s.completionProvenance, callID)
-		delete(s.materialized, callID)
-	}
-	s.turn = turnBuffer{
-		callIDs:                callIDs[:0],
-		materialized:           materialized[:0],
-		materializedProvenance: materializedProvenance[:0],
-		materializedSteps:      materializedSteps[:0],
-		localEntries:           localEntries[:0],
-		localEntryProvenance:   localEntryProvenance[:0],
-		localEntrySteps:        localEntrySteps[:0],
-	}
-}
-
-func (s *streamingTranscriptScan) appendLocalEntry(entry storedLocalEntry, stepID *string, provenance *TranscriptCommittedRowProvenance) {
-	projected := *localEntryChatEntryForStep(entry, stepID)
-	projected.CommittedProvenance = cloneTranscriptCommittedRowProvenance(provenance)
-	s.appendEntry(projected)
+	s.turn = turnBuffer{}
 }
 
 func (s *streamingTranscriptScan) PageSnapshot() ChatSnapshot {

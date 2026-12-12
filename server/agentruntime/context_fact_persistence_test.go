@@ -131,7 +131,7 @@ func TestFailedCompactionContextFactWriteDoesNotFailCompactionOrRetryLater(t *te
 		}}},
 		newTestToolRegistry(t),
 	)
-	engine.compactionRuntimeState().SetManualCompactionEligible(true)
+	engine.compaction.SetManualCompactionEligible(true)
 
 	scheduleManualCompactionAndWait(t, engine)
 	if writer.countWrites != 1 {
@@ -195,7 +195,7 @@ func TestSuccessfulCompactionEstablishesBothAbsentContextFacts(t *testing.T) {
 		newTestToolRegistry(t),
 		Config{Model: "gpt-6-sol", CompactionMode: "local"},
 	)
-	engine.compactionRuntimeState().SetManualCompactionEligible(true)
+	engine.compaction.SetManualCompactionEligible(true)
 
 	scheduleManualCompactionAndWait(t, engine)
 	facts := reopened.ContextFacts()

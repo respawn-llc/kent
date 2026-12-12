@@ -13,8 +13,10 @@ import (
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
 	"core/server/tools"
+	"core/shared/clientui"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	"core/shared/runtimeids"
+	"core/shared/runtimeinput"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 )
@@ -460,6 +462,53 @@ func TestWorktreeTransitionWaitsForActiveAgentStepBoundary(t *testing.T) {
 	synctest.Test(t, testWorktreeTransitionWaitsForActiveAgentStepBoundary)
 }
 
+type indeterminateTargetError struct{ error }
+
+func (indeterminateTargetError) WorktreeTransitionIndeterminate() {}
+
+func TestIndeterminateWorktreeRetiresBeforeQueuedTransition(t *testing.T) {
+	synctest.Test(t, testIndeterminateWorktreeRetiresBeforeQueuedTransition)
+}
+
+func testIndeterminateWorktreeRetiresBeforeQueuedTransition(t *testing.T) {
+	engine := pendingWorkTestEngine(t, Config{
+		Model:                 "gpt-6-sol",
+		LifecycleRuntimeAbort: func() error { return ErrEngineClosed },
+	})
+	release := pendingWorkTestHoldStep(t, engine, ActiveKindUserTurn)
+	started := make(chan struct{}, 1)
+	mutation := make(chan runtimeDeferred[struct{}], 1)
+	leave := runtimeinput.PendingWorkWorktreeTransition{Transition: runtimeinput.PendingWorkWorktreeTransitionLeave}
+	_, err := engine.ScheduleWorktreeTransition(t.Context(), clientui.NewWorktreeTransitionID(), leave, func(ctx context.Context) error {
+		return engine.ApplyWorktreeTransitionTerminal(ctx, func(context.Context) error {
+			mutation <- submitEngineRuntimeOperation(engine, func(context.Context) (struct{}, error) {
+				return struct{}{}, nil
+			})
+			return indeterminateTargetError{errors.New("target rollback failed")}
+		})
+	})
+	pendingWorkTestNoError(t, err)
+	_, err = engine.ScheduleWorktreeTransition(t.Context(), clientui.NewWorktreeTransitionID(), leave, func(context.Context) error {
+		started <- struct{}{}
+		return nil
+	})
+	pendingWorkTestNoError(t, err)
+	release()
+	waitEngineLifecycleTasks(t, engine)
+	synctest.Wait()
+	if engine.ChatSnapshot().StreamingError == "" {
+		t.Fatal("retirement hid the target rollback failure")
+	}
+	if _, err := (<-mutation).Await(t.Context()); !errors.Is(err, ErrEngineClosed) {
+		t.Fatalf("mutation queued behind failed rollback: %v", err)
+	}
+	select {
+	case <-started:
+		t.Fatal("queued transition ran against an indeterminate target")
+	default:
+	}
+}
+
 func testWorktreeTransitionWaitsForActiveAgentStepBoundary(t *testing.T) {
 	toolCall := llm.ToolCall{
 		ID:    "hold-active-step",
@@ -515,6 +564,21 @@ func testWorktreeTransitionWaitsForActiveAgentStepBoundary(t *testing.T) {
 	<-transitionStarted
 	if got := fakeClientCallCount(client); got != 1 {
 		t.Fatalf("ordinary provider continuation started before Worktree: calls=%d", got)
+	}
+
+	queuedCtx, cancel := context.WithCancel(t.Context())
+	queuedDone := make(chan error, 1)
+	go func() {
+		queuedDone <- engine.RunExecutionTargetTransition(queuedCtx, cancel, func() error {
+			return errors.New("canceled transition executed")
+		})
+	}()
+	if err := <-queuedDone; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel queued transition: %v", err)
+	}
+	synctest.Wait()
+	if got := fakeClientCallCount(client); got != 1 {
+		t.Errorf("canceling a later transition resumed the provider during Worktree: calls=%d", got)
 	}
 
 	close(releaseTransition)
@@ -1154,11 +1218,11 @@ func TestManualCompactionReleasesRuntimeFIFOAfterScheduling(t *testing.T) {
 		tools.NewRegistry(),
 		Config{Model: "gpt-6-sol", SupportedThinkingValues: []string{"low"}},
 	)
-	engine.compactionRuntimeState().SetManualCompactionEligible(true)
+	engine.compaction.SetManualCompactionEligible(true)
 
 	compactionDone := make(chan error, 1)
 	go func() {
-		compactionDone <- engine.CompactContext(t.Context(), "")
+		compactionDone <- requestManualCompaction(engine, t.Context(), "")
 	}()
 	if err := <-compactionDone; err != nil {
 		t.Fatalf("schedule manual compaction: %v", err)
@@ -1192,9 +1256,9 @@ func TestSteersAcceptedDuringCompactionFullyDrainIntoTheFollowingAgentStep(t *te
 		tools.NewRegistry(),
 		Config{Model: "gpt-6-sol", SupportedThinkingValues: []string{"low"}},
 	)
-	engine.compactionRuntimeState().SetManualCompactionEligible(true)
+	engine.compaction.SetManualCompactionEligible(true)
 
-	if err := engine.CompactContext(t.Context(), ""); err != nil {
+	if err := requestManualCompaction(engine, t.Context(), ""); err != nil {
 		t.Fatalf("schedule manual compaction: %v", err)
 	}
 	<-client.started

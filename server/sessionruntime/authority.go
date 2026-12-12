@@ -45,20 +45,19 @@ type AuthorityOptions struct {
 }
 
 type Authority struct {
-	mu                 sync.Mutex
-	closed             bool
-	lifecycleCtx       context.Context
-	lifecycleCancel    context.CancelFunc
-	lifecycleWG        sync.WaitGroup
-	nextResource       runtimeids.ResourceGeneration
-	byScope            map[runtimeids.ExecutionScopeID]*execution
-	workflowExecutions map[string]map[runtimeids.WorkflowID]map[workflow.TaskID]map[workflow.CurrentNodeReferenceKey]*execution
-	resources          map[runtimeids.SessionID]*agentResource
-	gates              map[runtimeids.SessionID]*sessionAdmissionGate
-	workflowSessions   WorkflowSessionExecutionOwner
-	options            AuthorityOptions
-	invariantPolicy    invariant.Policy
-	workflowTaskReads  atomic.Pointer[workflowTaskExecutionReadSnapshot]
+	mu                sync.Mutex
+	closed            bool
+	lifecycleCtx      context.Context
+	lifecycleCancel   context.CancelFunc
+	lifecycleWG       sync.WaitGroup
+	nextResource      runtimeids.ResourceGeneration
+	byScope           map[runtimeids.ExecutionScopeID]*execution
+	resources         map[runtimeids.SessionID]*agentResource
+	gates             map[runtimeids.SessionID]*sessionAdmissionGate
+	workflowSessions  WorkflowSessionExecutionOwner
+	options           AuthorityOptions
+	invariantPolicy   invariant.Policy
+	workflowTaskReads atomic.Pointer[workflowTaskExecutionReadSnapshot]
 }
 
 // WorkflowSessionExecutionOwner resolves durable Current Node ownership before
@@ -78,14 +77,13 @@ func NewAuthority(options AuthorityOptions) *Authority {
 	lifecycleCtx, lifecycleCancel := context.WithCancel(context.Background())
 	options.StoreOptions = slices.Clone(options.StoreOptions)
 	authority := &Authority{
-		byScope:            make(map[runtimeids.ExecutionScopeID]*execution),
-		workflowExecutions: make(map[string]map[runtimeids.WorkflowID]map[workflow.TaskID]map[workflow.CurrentNodeReferenceKey]*execution),
-		resources:          make(map[runtimeids.SessionID]*agentResource),
-		gates:              make(map[runtimeids.SessionID]*sessionAdmissionGate),
-		lifecycleCtx:       lifecycleCtx,
-		lifecycleCancel:    lifecycleCancel,
-		options:            options,
-		invariantPolicy:    invariant.OperationalPolicy(options.Debug),
+		byScope:         make(map[runtimeids.ExecutionScopeID]*execution),
+		resources:       make(map[runtimeids.SessionID]*agentResource),
+		gates:           make(map[runtimeids.SessionID]*sessionAdmissionGate),
+		lifecycleCtx:    lifecycleCtx,
+		lifecycleCancel: lifecycleCancel,
+		options:         options,
+		invariantPolicy: invariant.OperationalPolicy(options.Debug),
 	}
 	if authority.options.Background != nil {
 		authority.options.Background.SetEventHandler(authority.routeBackgroundEvent)
@@ -141,19 +139,18 @@ func (a *Authority) ExecutionByCurrentNode(
 	if a == nil || strings.TrimSpace(projectID) == "" || workflowID.IsZero() {
 		return nil, false
 	}
-	key, err := currentNode.Key()
-	if err != nil {
+	if err := currentNode.Validate(); err != nil {
 		return nil, false
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	execution := a.workflowExecutionByCurrentNodeLocked(WorkflowExecutionRef{
 		ProjectID: projectID, WorkflowID: workflowID, CurrentNode: currentNode,
-	}, key)
+	})
 	if execution == nil {
 		return nil, false
 	}
-	return executionHandle{execution: execution}, true
+	return execution, true
 }
 
 // HasLiveWorkflowTaskExecution checks the live execution authority for a
@@ -179,83 +176,24 @@ func (a *Authority) workflowTaskExecutionsLocked(taskID workflow.TaskID) []*exec
 			executions = append(executions, execution)
 		}
 	}
-	sort.Slice(executions, func(i, j int) bool {
-		return executions[i].scope.ID().String() < executions[j].scope.ID().String()
-	})
 	return executions
 }
 
-func (a *Authority) workflowExecutionByCurrentNodeLocked(ref WorkflowExecutionRef, key workflow.CurrentNodeReferenceKey) *execution {
-	byProject := a.workflowExecutions[ref.ProjectID]
-	if byProject == nil {
-		return nil
-	}
-	byWorkflow := byProject[ref.WorkflowID]
-	if byWorkflow == nil {
-		return nil
-	}
-	byTask := byWorkflow[ref.CurrentNode.TaskID]
-	if byTask == nil {
-		return nil
-	}
-	return byTask[key]
+// A finalizing Script still owns its exact completion scope. Its Current
+// Node is already free for a successor, including a loop to the same Node.
+func (e *execution) liveWorkflow() (WorkflowExecutionRef, bool) {
+	ref, ok := e.scope.Workflow()
+	return ref, ok && e.phase != executionPhaseFinalizing
 }
 
-func (a *Authority) addWorkflowExecutionLocked(ref WorkflowExecutionRef, key workflow.CurrentNodeReferenceKey, item *execution) {
-	byProject := a.workflowExecutions[ref.ProjectID]
-	if byProject == nil {
-		byProject = make(map[runtimeids.WorkflowID]map[workflow.TaskID]map[workflow.CurrentNodeReferenceKey]*execution)
-		a.workflowExecutions[ref.ProjectID] = byProject
-	}
-	byWorkflow := byProject[ref.WorkflowID]
-	if byWorkflow == nil {
-		byWorkflow = make(map[workflow.TaskID]map[workflow.CurrentNodeReferenceKey]*execution)
-		byProject[ref.WorkflowID] = byWorkflow
-	}
-	byTask := byWorkflow[ref.CurrentNode.TaskID]
-	if byTask == nil {
-		byTask = make(map[workflow.CurrentNodeReferenceKey]*execution)
-		byWorkflow[ref.CurrentNode.TaskID] = byTask
-	}
-	byTask[key] = item
-}
-
-func (a *Authority) removeWorkflowExecutionLocked(ref WorkflowExecutionRef, key workflow.CurrentNodeReferenceKey, item *execution) bool {
-	byProject := a.workflowExecutions[ref.ProjectID]
-	if byProject == nil {
-		return false
-	}
-	byWorkflow := byProject[ref.WorkflowID]
-	if byWorkflow == nil {
-		return false
-	}
-	byTask := byWorkflow[ref.CurrentNode.TaskID]
-	if byTask == nil || byTask[key] != item {
-		return false
-	}
-	delete(byTask, key)
-	if len(byTask) == 0 {
-		delete(byWorkflow, ref.CurrentNode.TaskID)
-	}
-	if len(byWorkflow) == 0 {
-		delete(byProject, ref.WorkflowID)
-	}
-	if len(byProject) == 0 {
-		delete(a.workflowExecutions, ref.ProjectID)
-	}
-	return true
-}
-
-func (a *Authority) forEachWorkflowExecutionLocked(fn func(*execution)) {
-	for _, byWorkflow := range a.workflowExecutions {
-		for _, byTask := range byWorkflow {
-			for _, byCurrentNode := range byTask {
-				for _, execution := range byCurrentNode {
-					fn(execution)
-				}
-			}
+func (a *Authority) workflowExecutionByCurrentNodeLocked(ref WorkflowExecutionRef) *execution {
+	for _, item := range a.byScope {
+		current, live := item.liveWorkflow()
+		if live && current.ProjectID == ref.ProjectID && current.WorkflowID == ref.WorkflowID && current.CurrentNode.Equal(ref.CurrentNode) {
+			return item
 		}
 	}
+	return nil
 }
 
 func (a *Authority) ExecutionByScope(id runtimeids.ExecutionScopeID) (ExecutionHandle, bool) {
@@ -268,34 +206,13 @@ func (a *Authority) ExecutionByScope(id runtimeids.ExecutionScopeID) (ExecutionH
 	if !ok {
 		return nil, false
 	}
-	return executionHandle{execution: execution}, true
-}
-
-func (a *Authority) exactExecutions(handles []ExecutionHandle) ([]*execution, error) {
-	executions := make([]*execution, 0, len(handles))
-	seen := make(map[*execution]struct{}, len(handles))
-	for _, handle := range handles {
-		exact, ok := handle.(executionHandle)
-		if !ok || exact.execution == nil {
-			return nil, errors.New("execution handle does not belong to this authority")
-		}
-		execution := exact.execution
-		if execution.authority != a {
-			return nil, errors.New("execution handle does not belong to this authority")
-		}
-		if _, duplicate := seen[execution]; duplicate {
-			continue
-		}
-		seen[execution] = struct{}{}
-		executions = append(executions, execution)
-	}
-	sort.Slice(executions, func(i, j int) bool {
-		return executions[i].scope.ID().String() < executions[j].scope.ID().String()
-	})
-	return executions, nil
+	return execution, true
 }
 
 func lockExactExecutions(executions []*execution) {
+	sort.Slice(executions, func(i, j int) bool {
+		return executions[i].scope.ID().String() < executions[j].scope.ID().String()
+	})
 	for _, execution := range executions {
 		execution.exactMu.Lock()
 	}
@@ -307,44 +224,38 @@ func unlockExactExecutions(executions []*execution) {
 	}
 }
 
-func (a *Authority) exactExecutionsLiveLocked(executions []*execution) bool {
-	for _, execution := range executions {
-		if a.byScope[execution.scope.ID()] != execution {
-			return false
-		}
-	}
-	return true
-}
-
-func (a *Authority) exactExecutionsLive(executions []*execution) bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.exactExecutionsLiveLocked(executions)
-}
-
-// WithExactExecutions linearizes an operation against retirement of only the
-// selected execution handles. It deliberately does not retain the Authority
-// mutex while operation runs.
-func (a *Authority) WithExactExecutions(handles []ExecutionHandle, operation func() error) error {
+// WithExactExecution holds the selected scope through the operation while
+// leaving the Authority available for unrelated work and observation.
+func (a *Authority) WithExactExecution(handle ExecutionHandle, operation func() error) error {
 	if a == nil {
 		return errors.New("session runtime authority is required")
-	}
-	if len(handles) == 0 {
-		return ErrExecutionNoLongerLive
 	}
 	if operation == nil {
 		return errors.New("exact execution operation is required")
 	}
-	executions, err := a.exactExecutions(handles)
-	if err != nil {
-		return err
+	exact, ok := handle.(*execution)
+	if !ok || exact == nil || exact.authority != a {
+		return errors.New("execution handle does not belong to this authority")
 	}
-	lockExactExecutions(executions)
-	defer unlockExactExecutions(executions)
-	if !a.exactExecutionsLive(executions) {
+	exact.exactMu.Lock()
+	defer exact.exactMu.Unlock()
+	a.mu.Lock()
+	live := a.byScope[exact.scope.ID()] == exact
+	a.mu.Unlock()
+	if !live {
 		return ErrExecutionNoLongerLive
 	}
 	return operation()
+}
+
+func (a *Authority) withExactExecution(scopeID runtimeids.ExecutionScopeID, operation func(*execution) error) error {
+	handle, ok := a.ExecutionByScope(scopeID)
+	if !ok {
+		return ErrExecutionNoLongerLive
+	}
+	return a.WithExactExecution(handle, func() error {
+		return operation(handle.(*execution))
+	})
 }
 
 func (a *Authority) CompleteAgentStep(
@@ -353,19 +264,14 @@ func (a *Authority) CompleteAgentStep(
 	stepID runtimeids.StepID,
 	operation func() (workflowruntime.CompletionResult, error),
 ) (workflowruntime.CompletionResult, error) {
-	handle, ok := a.ExecutionByScope(scopeID)
-	if !ok {
-		return workflowruntime.CompletionResult{}, ErrExecutionNoLongerLive
-	}
 	var result workflowruntime.CompletionResult
-	err := a.WithExactExecutions([]ExecutionHandle{handle}, func() error {
-		exact := handle.(executionHandle).execution
+	err := a.withExactExecution(scopeID, func(exact *execution) error {
 		if exact.scope.Kind() != ExecutionScopeAgent ||
 			exact.phase != executionPhaseRunning ||
 			exact.resource == nil {
 			return ErrExecutionNoLongerLive
 		}
-		err := exact.resource.withEngine(
+		return exact.resource.withEngine(
 			ctx,
 			exact.resource.ref,
 			func(_ context.Context, engine *runtime.Engine) error {
@@ -374,7 +280,6 @@ func (a *Authority) CompleteAgentStep(
 				return completionErr
 			},
 		)
-		return err
 	})
 	return result, err
 }
@@ -383,13 +288,8 @@ func (a *Authority) CompleteFinalizingScript(
 	scopeID runtimeids.ExecutionScopeID,
 	operation func() (workflowruntime.CompletionResult, error),
 ) (workflowruntime.CompletionResult, error) {
-	handle, ok := a.ExecutionByScope(scopeID)
-	if !ok {
-		return workflowruntime.CompletionResult{}, ErrExecutionNoLongerLive
-	}
 	var result workflowruntime.CompletionResult
-	err := a.WithExactExecutions([]ExecutionHandle{handle}, func() error {
-		exact := handle.(executionHandle).execution
+	err := a.withExactExecution(scopeID, func(exact *execution) error {
 		if exact.scope.Kind() != ExecutionScopeScript ||
 			exact.phase != executionPhaseFinalizing {
 			return ErrExecutionNoLongerLive
@@ -473,10 +373,12 @@ func (a *Authority) StopWorkflowExecutions(ctx context.Context) error {
 		return nil
 	}
 	a.mu.Lock()
-	executions := make(map[runtimeids.ExecutionScopeID]ExecutionHandle)
-	a.forEachWorkflowExecutionLocked(func(running *execution) {
-		executions[running.scope.ID()] = executionHandle{execution: running}
-	})
+	var executions []*execution
+	for _, running := range a.byScope {
+		if _, live := running.liveWorkflow(); live {
+			executions = append(executions, running)
+		}
+	}
 	a.mu.Unlock()
 	for _, running := range executions {
 		running.RequestStop()
@@ -502,7 +404,7 @@ func (a *Authority) Close(ctx context.Context) error {
 	lifecycleCancel := a.lifecycleCancel
 	executions := make([]ExecutionHandle, 0, len(a.byScope))
 	for _, running := range a.byScope {
-		executions = append(executions, executionHandle{execution: running})
+		executions = append(executions, running)
 	}
 	resources := make([]*agentResource, 0, len(a.resources))
 	for _, resource := range a.resources {

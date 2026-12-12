@@ -116,7 +116,7 @@ func TestMissingToolOutputRepairAppendsSyntheticOutputAndRetries(t *testing.T) {
 	if completion == nil || !completion.IsError {
 		t.Fatalf("missing synthetic error completion: %+v", completion)
 	}
-	assertSyntheticFailureOutput(t, completion.Output, completion.Name, missingToolOutputInterruptedMessage)
+	assertSyntheticFailureOutput(t, completion.Output, string(completion.Name), missingToolOutputInterruptedMessage)
 	if warning == nil ||
 		warning.ToolOutputRepair == nil ||
 		warning.ToolOutputRepair.Kind != transcript.ToolOutputRepairLiveProviderRejection ||
@@ -178,7 +178,7 @@ func TestNormalGenerationLive400RepairsCustomCallAndRetriesOnce(t *testing.T) {
 	if outputKind != session.ToolOutputKindCustom {
 		t.Fatalf("normal generation output kind = %q, want custom", outputKind)
 	}
-	assertSyntheticFailureOutput(t, completion.Output, completion.Name, missingToolOutputInterruptedMessage)
+	assertSyntheticFailureOutput(t, completion.Output, string(completion.Name), missingToolOutputInterruptedMessage)
 	if !completion.IsError {
 		t.Fatalf("normal generation live disposition = error:%t output:%s", completion.IsError, completion.Output)
 	}
@@ -359,7 +359,7 @@ func seedDanglingToolCall(t *testing.T, engine *Engine, call llm.ToolCall) strin
 	var originalStepID string
 	if err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
 		originalStepID = stepID
-		return engine.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}}}))
+		return engine.steer(stepID, steerMessageIntent(llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}}))
 	}); err != nil {
 		t.Fatalf("append dangling tool call: %v", err)
 	}
@@ -407,7 +407,7 @@ func TestCompactionRequestedDuringToolExecutionSeesCompletedOutput(t *testing.T)
 		t.Fatalf("turn ended before tool execution: %v", err)
 	case <-tool.started:
 	}
-	err := engine.CompactContext(t.Context(), "")
+	err := requestManualCompaction(engine, t.Context(), "")
 	close(tool.release)
 	if turnErr := <-done; turnErr != nil || err != nil {
 		t.Fatalf("turn: %v, compaction: %v", turnErr, err)
@@ -434,7 +434,7 @@ func TestCompactionMissingToolOutputRepairAppendsAndRetries(t *testing.T) {
 		if factoryErr != nil {
 			return factoryErr
 		}
-		_, _, _, compactErr := eng.compactWithContextRepairRetry(ctx, stepID, eng.transcriptRuntimeState().SnapshotItems(), "", dispatchFactory, modelRequestSingleAttempt)
+		_, _, compactErr := eng.compactRemote(ctx, stepID, eng.transcriptRuntimeState().SnapshotItems(), "", dispatchFactory, modelRequestSingleAttempt)
 		return compactErr
 	})
 	if err != nil {
@@ -448,7 +448,7 @@ func TestCompactionMissingToolOutputRepairAppendsAndRetries(t *testing.T) {
 		t.Fatal("repaired compaction retry did not preserve the call with its synthetic output")
 	}
 	_, completion := repairCompletionRecord(t, store, "missing")
-	assertSyntheticFailureOutput(t, completion.Output, completion.Name, missingToolOutputInterruptedMessage)
+	assertSyntheticFailureOutput(t, completion.Output, string(completion.Name), missingToolOutputInterruptedMessage)
 }
 
 func TestCompactionCheckpointContractErrorReturnsExactRepairedInput(t *testing.T) {
@@ -485,7 +485,7 @@ func TestCompactionCheckpointContractErrorReturnsExactRepairedInput(t *testing.T
 			return factoryErr
 		}
 		var compactErr error
-		_, sentInput, _, compactErr = eng.compactWithContextRepairRetry(ctx, stepID, request.Items, "", dispatchFactory, modelRequestRetriesAllowed)
+		_, sentInput, compactErr = eng.compactRemote(ctx, stepID, request.Items, "", dispatchFactory, modelRequestRetriesAllowed)
 		return compactErr
 	})
 	if !errors.Is(err, checkpointErr) {
@@ -522,7 +522,7 @@ func TestMalformedRemoteCompactionFallbackUsesMissingToolRepairedInput(t *testin
 		ID: "missing", Name: "exec_command", Input: json.RawMessage(`{}`),
 	})
 
-	if err := eng.CompactContext(context.Background(), ""); err != nil {
+	if err := requestManualCompaction(eng, context.Background(), ""); err != nil {
 		t.Fatalf("compact context: %v", err)
 	}
 	waitEngineLifecycleTasks(t, eng)
@@ -595,26 +595,26 @@ func TestCompactionMissingOutputAfterCollapsePanics(t *testing.T) {
 		},
 	}
 	eng := mustNewExecTestEngine(t, store, client, Config{Model: "gpt-6-sol"})
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{
+	if err := eng.steerRuntime(steerMessageIntent(llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{
 		ID:    "call-shell",
 		Name:  "exec_command",
 		Input: json.RawMessage(`{}`),
-	}}}})); err != nil {
+	}}})); err != nil {
 		t.Fatalf("append shell tool call: %v", err)
 	}
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{
+	if err := eng.steerRuntime(steerMessageIntent(llm.Message{
 		Role:       llm.RoleTool,
 		ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call-shell")),
 		Name:       textutil.Value("exec_command"),
 		Content:    textutil.Value(`{"output":"` + strings.Repeat("x", 120_000) + `"}`),
-	}})); err != nil {
+	})); err != nil {
 		t.Fatalf("append shell tool output: %v", err)
 	}
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{
+	if err := eng.steerRuntime(steerMessageIntent(llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{
 		ID:    "call-missing",
 		Name:  "exec_command",
 		Input: json.RawMessage(`{}`),
-	}}}})); err != nil {
+	}}})); err != nil {
 		t.Fatalf("append dangling tool call: %v", err)
 	}
 	request := llm.CompactionRequest{
@@ -634,7 +634,7 @@ func TestCompactionMissingOutputAfterCollapsePanics(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, _, _, compactErr := eng.compactWithContextRepairRetry(ctx, stepID, request.Items, "", dispatchFactory, modelRequestRetriesAllowed)
+		_, _, compactErr := eng.compactRemote(ctx, stepID, request.Items, "", dispatchFactory, modelRequestRetriesAllowed)
 		return compactErr
 	})
 }

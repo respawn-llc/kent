@@ -338,7 +338,7 @@ func (e *Engine) enqueueGoalNotice(
 				return receipt, errors.Join(contextErr, e.steerOrdered(sessionSteeringProvenance(), steerGoalStatusUpdateIntent(update)))
 			})
 		} else {
-			_, err = e.steerGoalNoticeAndStatusRaw(sessionSteeringProvenance(), message, update)
+			err = e.steerOrdered(sessionSteeringProvenance(), steerGoalNoticeAndStatusIntent(message, update))
 		}
 		if err != nil {
 			e.surfaceRunErrorRaw(err)
@@ -399,14 +399,6 @@ func goalStatusClearUpdate(availability *session.GoalAvailability) GoalStatusUpd
 
 func steerGoalStatusUpdateIntent(update GoalStatusUpdate) steeringIntent {
 	return steerEventIntent(Event{Kind: EventGoalStatusUpdated, GoalStatus: &update})
-}
-
-func (e *Engine) steerGoalNoticeAndStatusRaw(
-	provenance steeringProvenance,
-	message llm.Message,
-	update GoalStatusUpdate,
-) (session.CommitReceipt, error) {
-	return e.steerWithCommitReceiptRaw(provenance, steerGoalNoticeAndStatusIntent(message, update))
 }
 
 func (e *Engine) StartGoalLoop() error {
@@ -494,7 +486,7 @@ func (e *Engine) runGoalTurn(ctx context.Context, appendNudge bool) (assistant l
 			return errGoalLoopInactive
 		}
 		if appendNudge {
-			if err := e.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{nudge})); err != nil {
+			if err := e.steer(stepID, steerMessageIntent(nudge)); err != nil {
 				return err
 			}
 		}

@@ -289,7 +289,7 @@ func TestHistoryReplacementSerializesAgainstCommittedLocalEntryAppend(t *testing
 	}
 }
 
-func TestToolResultMirrorMessageDoesNotEmitGenericCommittedAdvance(t *testing.T) {
+func TestResultGroupPublishesOneCommittedToolResult(t *testing.T) {
 	t.Parallel()
 	store := mustCreateFileTestSession(t)
 	events := make([]Event, 0, 16)
@@ -301,20 +301,28 @@ func TestToolResultMirrorMessageDoesNotEmitGenericCommittedAdvance(t *testing.T)
 	defer restoreStep()
 
 	call := llm.ToolCall{ID: "call-1", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"command":"pwd"}`)}
-	if err := eng.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}}})); err != nil {
+	if err := eng.steer(stepID, steerSilentMessageIntent(llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}})); err != nil {
 		t.Fatalf("append assistant message: %v", err)
 	}
+	recordResultGroupTestCallStart(t, eng, stepID, call)
 	result := tools.Result{CallID: call.ID, Name: toolspec.ToolExecCommand, Output: json.RawMessage(`{"output":"/tmp","exit_code":0,"truncated":false}`)}
-	if err := eng.steer(stepID, steerToolCompletionIntent(result)); err != nil {
-		t.Fatalf("persist tool completion: %v", err)
-	}
+	result.Summary = textutil.Value("original")
+	result.CondensedText = textutil.Value("condensed")
+	result.PresentationDelta = &transcript.ToolResultPresentationDelta{ShellExitCode: textutil.Value(0)}
 
 	start := len(events)
-	if err := eng.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleTool, ToolCallID: textutil.Value(call.ID), Name: textutil.Value(string(result.Name)), Content: textutil.Value(string(result.Output))}})); err != nil {
-		t.Fatalf("append tool mirror message: %v", err)
+	if err := reportAndFlushSingleResult(t, eng, stepID, call, result); err != nil {
+		t.Fatalf("persist tool result group: %v", err)
 	}
-	if got := events[start:]; len(got) != 0 {
-		t.Fatalf("expected no generic committed advance for tool mirror message, got %+v", got)
+	if got := events[start:]; len(got) != 1 || got[0].Kind != EventToolCallCompleted || !got[0].CommittedTranscriptChanged {
+		t.Fatalf("result group events = %+v, want one committed tool completion", got)
+	}
+	*result.Summary = "handler"
+	*events[start].ToolResult.CondensedText = "subscriber"
+	*events[start].ToolResult.Presentation.ShellExitCode = 1
+	stored, ok := eng.transcriptRuntimeState().ToolCompletionSnapshot(call.ID)
+	if !ok || *stored.Summary != "original" || *stored.CondensedText != "condensed" || *stored.Presentation.ShellExitCode != 0 {
+		t.Fatalf("committed result changed after delivery: %+v", stored)
 	}
 }
 
@@ -335,7 +343,7 @@ func TestVisibleToolMessageMutationPublishesCommittedEventBeforeLocalEntry(t *te
 		Name:       textutil.Value(string(toolspec.ToolExecCommand)),
 		Content:    textutil.Value(string(mustJSON(map[string]any{"output": "done", "exit_code": 0, "truncated": false}))),
 	}
-	if err := eng.steer(activeStepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{toolMessage})); err != nil {
+	if err := eng.steer(activeStepID, steerMessageIntent(toolMessage)); err != nil {
 		t.Fatalf("append visible tool message: %v", err)
 	}
 	if err := eng.steer(activeStepID, steerLocalEntryIntent(storedLocalEntry{Role: "system", Text: "local note"})); err != nil {
@@ -435,7 +443,7 @@ func TestStepLoopPublishesCommentaryAssistantWithToolCallsBeforeReasoningAndTool
 	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
 
-	if _, err := eng.runStepLoopWithOptions(context.Background(), activeStepID, "off", nil, false); err != nil {
+	if _, err := eng.runStepLoop(context.Background(), activeStepID); err != nil {
 		t.Fatalf("run step loop: %v", err)
 	}
 
@@ -486,7 +494,7 @@ func TestStepLoopPersistsReasoningProgressAsDetailOnly(t *testing.T) {
 	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
 
-	if _, err := eng.runStepLoopWithOptions(context.Background(), activeStepID, "off", nil, false); err != nil {
+	if _, err := eng.runStepLoop(context.Background(), activeStepID); err != nil {
 		t.Fatalf("run step loop: %v", err)
 	}
 

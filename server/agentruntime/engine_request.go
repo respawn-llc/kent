@@ -285,7 +285,7 @@ func (e *Engine) activeDispatchRequestFactory(stepID string, requestKind *llm.Co
 	return newDispatchRequestFactory(dispatchRequestIdentity{
 		SessionID:            e.SessionID(),
 		StepID:               stepID,
-		CompactionGeneration: e.compactionRuntimeState().Count(),
+		CompactionGeneration: e.compaction.Count(),
 		RequestKind:          requestKind,
 		TurnStateLifetime:    lifetime,
 	})

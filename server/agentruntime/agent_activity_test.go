@@ -176,8 +176,7 @@ func TestBackgroundCompletionUsesFinishTimeAndKeepsNewerActivity(t *testing.T) {
 	if got := store.ContextFacts().LastAgentActivityAt; got == nil || !got.Equal(newer) {
 		t.Fatalf("delayed completion replaced newer activity: %v", got)
 	}
-	if err := engine.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true,
-		[]llm.Message{{Role: llm.RoleAssistant, Content: textutil.Value("prior work")}})); err != nil {
+	if err := engine.steerRuntime(steerMessageIntent(llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("prior work")})); err != nil {
 		t.Fatal(err)
 	}
 	engine.transcriptRuntimeState().now = func() time.Time { return newer }

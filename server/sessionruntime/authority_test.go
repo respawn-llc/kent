@@ -242,7 +242,7 @@ func TestDestructiveSessionAdmissionHasOneAtomicWinner(t *testing.T) {
 	}
 }
 
-func TestWithExactExecutionsDoesNotBlockTaskExecutionObservation(t *testing.T) {
+func TestWithExactExecutionDoesNotBlockTaskExecutionObservation(t *testing.T) {
 	sleepPath, err := exec.LookPath("sleep")
 	if err != nil {
 		t.Skipf("sleep executable unavailable: %v", err)
@@ -268,7 +268,7 @@ func TestWithExactExecutionsDoesNotBlockTaskExecutionObservation(t *testing.T) {
 	release := make(chan struct{})
 	operationDone := make(chan error, 1)
 	go func() {
-		operationDone <- authority.WithExactExecutions([]ExecutionHandle{handle}, func() error {
+		operationDone <- authority.WithExactExecution(handle, func() error {
 			close(entered)
 			<-release
 			return nil
@@ -878,7 +878,7 @@ func TestDetachedScriptAdmissionRunsAfterValidationAndBeforePublication(t *testi
 	}
 	admitted := false
 	handle, launch, err := detached.Publish(context.Background(), func() error {
-		if authority.workflowExecutionByCurrentNodeLocked(ref, detached.workflowKey) != nil {
+		if authority.workflowExecutionByCurrentNodeLocked(ref) != nil {
 			return errors.New("Script became live before durable admission")
 		}
 		admitted = true
@@ -1153,10 +1153,11 @@ func TestTerminalScriptIsNotRunningWhileCleanupCompletes(t *testing.T) {
 		}
 	})
 	taskID := workflow.TaskID("task-terminal-script")
+	ref := workflowExecutionRefForTest(t, taskID, "node-terminal-script", nil)
 	finalizeStarted := make(chan struct{})
 	releaseFinalize := make(chan struct{})
 	handle, err := startDetachedScriptExecutionForTest(t, authority, DetachedScriptExecutionRequest{
-		Workflow: workflowExecutionRefForTest(t, taskID, "node-terminal-script", nil),
+		Workflow: ref,
 		Command:  ScriptCommand{Path: truePath},
 		Finalize: func(context.Context, ExecutionScope, ScriptResult, error) error {
 			close(finalizeStarted)
@@ -1195,10 +1196,31 @@ func TestTerminalScriptIsNotRunningWhileCleanupCompletes(t *testing.T) {
 	if selectionCalled {
 		t.Fatal("terminal Script cleanup authorized Task Interrupt")
 	}
+	if _, live := authority.ExecutionByScope(handle.Scope().ID()); !live {
+		t.Fatal("terminal Script lost its completion scope")
+	}
+	if _, live := authority.ExecutionByCurrentNode(ref.ProjectID, ref.WorkflowID, ref.CurrentNode); live {
+		t.Fatal("finalizing Script still occupies its Current Node")
+	}
+	next, err := authority.PrepareDetachedScriptExecution(t.Context(), DetachedScriptExecutionRequest{
+		Workflow: ref, Command: ScriptCommand{Path: truePath},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Cancel()
+	successor, launch, err := next.Publish(t.Context(), func() error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer launch()
 
 	close(releaseFinalize)
 	if err := handle.Wait(context.Background()); err != nil {
 		t.Fatalf("Wait: %v", err)
+	}
+	if live, ok := authority.ExecutionByCurrentNode(ref.ProjectID, ref.WorkflowID, ref.CurrentNode); !ok || live.Scope().ID() != successor.Scope().ID() {
+		t.Fatal("retiring Script displaced its successor")
 	}
 }
 
@@ -1555,12 +1577,15 @@ func TestAgentExecutionBindsAndClearsShellCorrelation(t *testing.T) {
 	settings.ShellOutputMaxChars = 16_000
 	settings.Reviewer.Frequency = "off"
 	plan, err := NewAgentRuntimePlan(AgentRuntimePlanOptions{
-		Settings:          settings,
-		EnabledTools:      []toolspec.ID{toolspec.ToolExecCommand},
-		MainWorkspaceRoot: fixture.config.WorkspaceRoot, FilesystemContext: runtimeTestFilesystemContext(t, fixture.config.WorkspaceRoot),
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		Client:                client,
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			Settings:              settings,
+			EnabledTools:          []toolspec.ID{toolspec.ToolExecCommand},
+			MainWorkspaceRoot:     fixture.config.WorkspaceRoot,
+			FilesystemContext:     runtimeTestFilesystemContext(t, fixture.config.WorkspaceRoot),
+			QuestionsEnabled:      textutil.Value(true),
+			AutoCompactionEnabled: textutil.Value(true),
+			Client:                client,
+		},
 	})
 	if err != nil {
 		t.Fatalf("new runtime plan: %v", err)
@@ -3084,6 +3109,31 @@ func workflowExecutionRefForTestPointer(
 	return &ref
 }
 
+func TestNewAgentRuntimePlanRequiresEffectiveSessionSettings(t *testing.T) {
+	root := t.TempDir()
+	options := AgentRuntimePlanOptions{
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			MainWorkspaceRoot:     root,
+			FilesystemContext:     runtimeTestFilesystemContext(t, root),
+			QuestionsEnabled:      textutil.Value(false),
+			AutoCompactionEnabled: textutil.Value(false),
+		},
+	}
+	if _, err := NewAgentRuntimePlan(options); err != nil {
+		t.Fatalf("explicitly disabled Session Questions and Auto-compaction: %v", err)
+	}
+	noQuestions := options
+	noQuestions.QuestionsEnabled = nil
+	if _, err := NewAgentRuntimePlan(noQuestions); err == nil {
+		t.Fatal("accepted a plan missing effective Session Questions")
+	}
+	noAutoCompaction := options
+	noAutoCompaction.AutoCompactionEnabled = nil
+	if _, err := NewAgentRuntimePlan(noAutoCompaction); err == nil {
+		t.Fatal("accepted a plan missing effective Session Auto-compaction")
+	}
+}
+
 func authorityTestRuntimePlan(t *testing.T, fixture sessionRuntimeFixture, client llm.Client, onEvent ...func(runtime.Event)) AgentRuntimePlan {
 	projectID, err := fixture.metadata.ResolveSessionProjectID(t.Context(), fixture.store.Meta().SessionID)
 	if err != nil {
@@ -3096,11 +3146,14 @@ func authorityTestRuntimePlan(t *testing.T, fixture sessionRuntimeFixture, clien
 	settings.ModelContextWindow = 200000
 	settings.Reviewer.Frequency = "off"
 	options := AgentRuntimePlanOptions{
-		Settings:          settings,
-		MainWorkspaceRoot: fixture.config.WorkspaceRoot, FilesystemContext: filesystem,
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		Client:                client,
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			Settings:              settings,
+			MainWorkspaceRoot:     fixture.config.WorkspaceRoot,
+			FilesystemContext:     filesystem,
+			QuestionsEnabled:      textutil.Value(true),
+			AutoCompactionEnabled: textutil.Value(true),
+			Client:                client,
+		},
 	}
 	if len(onEvent) != 0 {
 		options.OnEvent = onEvent[0]

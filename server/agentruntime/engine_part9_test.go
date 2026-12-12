@@ -251,11 +251,21 @@ func TestRestoreMessagesPreservesRecoveredMultiToolProviderOrder(t *testing.T) {
 	if _, _, err := appendTestEvent(t, store, "step", llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call1, call2}}); err != nil {
 		t.Fatalf("append assistant tool calls: %v", err)
 	}
-	if _, _, err := appendTestEvent(t, store, "step", map[string]any{"call_id": call1.ID, "name": string(toolspec.ToolExecCommand), "is_error": false, "output": json.RawMessage(`{"output":"/tmp"}`)}); err != nil {
-		t.Fatalf("append first tool completion: %v", err)
-	}
-	if _, _, err := appendTestEvent(t, store, "step", map[string]any{"call_id": call2.ID, "name": string(toolspec.ToolExecCommand), "is_error": false, "output": json.RawMessage(`{"output":"a.txt"}`)}); err != nil {
-		t.Fatalf("append second tool completion: %v", err)
+	for _, result := range []tools.Result{
+		{CallID: call1.ID, Name: toolspec.ToolExecCommand, Output: json.RawMessage(`{"output":"/tmp"}`)},
+		{CallID: call2.ID, Name: toolspec.ToolExecCommand, Output: json.RawMessage(`{"output":"a.txt"}`)},
+	} {
+		if _, _, err := appendTestEvent(t, store, "step", storedToolCompletion{
+			Result: result,
+			ProviderItems: []llm.ResponseItem{{
+				Type:   llm.ResponseItemTypeFunctionCallOutput,
+				CallID: textutil.Value(string(result.CallID)),
+				Name:   textutil.Value(string(result.Name)),
+				Output: result.Output,
+			}},
+		}); err != nil {
+			t.Fatalf("append tool completion %q: %v", result.CallID, err)
+		}
 	}
 	restored := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Model: "gpt-6-sol"})
 	items := restored.transcriptRuntimeState().SnapshotItems()

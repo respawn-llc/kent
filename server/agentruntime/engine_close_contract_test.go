@@ -7,6 +7,8 @@ import (
 
 	"core/server/llm"
 	"core/server/tools"
+	"core/shared/clientui"
+	"core/shared/runtimeinput"
 	"core/shared/textutil"
 )
 
@@ -26,6 +28,28 @@ func TestRetirementBeforeSteerAcceptanceRejectsTheMessage(t *testing.T) {
 	}
 }
 
+func TestRetirementBeforeWorktreeAcceptanceRejectsTheTransition(t *testing.T) {
+	engine := pendingWorkTestEngine(t, Config{Model: "gpt-6-sol"})
+	_, err := engine.ScheduleWorktreeTransitionWithAcceptance(t.Context(), clientui.NewWorktreeTransitionID(),
+		runtimeinput.PendingWorkWorktreeTransition{Transition: runtimeinput.PendingWorkWorktreeTransitionLeave},
+		func(commit func() (bool, error)) (bool, error) {
+			if !engine.BeginRetirement() {
+				t.Fatal("idle Runtime could not begin retirement")
+			}
+			accepted, err := commit()
+			if accepted {
+				t.Error("retired Runtime accepted a Worktree transition")
+			}
+			return accepted, err
+		}, func(context.Context) error {
+			t.Error("retired Runtime executed the transition")
+			return nil
+		})
+	if !errors.Is(err, ErrEngineClosed) {
+		t.Fatalf("schedule after retirement: %v", err)
+	}
+}
+
 func TestCloseRejectsUserTurnsAndSteeringWithoutNewWork(t *testing.T) {
 	t.Parallel()
 	store := mustCreateTestSession(t)
@@ -38,7 +62,7 @@ func TestCloseRejectsUserTurnsAndSteeringWithoutNewWork(t *testing.T) {
 	if _, err := engine.SubmitUserMessage(context.Background(), "after-close"); !errors.Is(err, ErrEngineClosed) {
 		t.Fatalf("submit after close error = %v, want ErrEngineClosed", err)
 	}
-	if err := engine.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("after-close")}})); !errors.Is(err, ErrEngineClosed) {
+	if err := engine.steerRuntime(steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("after-close")})); !errors.Is(err, ErrEngineClosed) {
 		t.Fatalf("steer after close error = %v, want ErrEngineClosed", err)
 	}
 	if calls := len(client.calls); calls != 0 {

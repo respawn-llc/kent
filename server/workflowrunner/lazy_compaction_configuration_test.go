@@ -25,6 +25,7 @@ import (
 	"core/server/workflowruntime"
 	"core/server/workflowstore"
 	"core/shared/config"
+	"core/shared/llmerrors"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 )
@@ -204,6 +205,109 @@ func TestLazyCompactAndContinueUsesOutgoingConfiguration(t *testing.T) {
 	if record.Meta.ConnectionID == nil || *record.Meta.ConnectionID != "coder" {
 		t.Fatal("lazy continuation changed the saved binding")
 	}
+}
+
+func TestCompactAndContinueAllocatesDeletedConnectionOnce(t *testing.T) {
+	client := newLazyCompactionClient([]llm.CompactionResponse{workflowPostCompletionCompactionResponse("replacement")})
+	f, approval := prepareLazyCompactionApproval(t, client)
+	source := lazyCompactionSourceMeta(t, f, approval.Source)
+	if retired, err := f.authority.RetireIdleRuntime(t.Context(), source.SessionID); err != nil || !retired {
+		t.Fatalf("retire outgoing Runtime = %t, %v", retired, err)
+	}
+	cfg := f.starter.cfg
+	delete(cfg.Settings.Connections, "coder")
+	cfg.Settings.Connections["a"] = cfg.Settings.Connections["reviewer"]
+	cfg.Settings.Connections["b"] = cfg.Settings.Connections["reviewer"]
+	cfg.Settings.ConnectionOrder = []config.ConnectionID{"a", "b", "reviewer", "test"}
+	members := config.ConnectionSelection{"a", "b"}
+	coder := cfg.Settings.Subagents["coder"]
+	coder.Settings.Connection = &members
+	cfg.Settings.Subagents["coder"] = coder
+	f.changeConfig(t, cfg)
+
+	before := len(f.runtimeRequests())
+	if _, err := f.controller.ApplyPendingApproval(t.Context(), approval.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.waitForModelRequests(t, 3)
+	f.waitForTaskQuiescence(t, approval.Source.TaskID)
+	requests := f.runtimeRequests()[before:]
+	if len(requests) != 2 {
+		t.Fatalf("provider clients built after deleting the saved Connection = %d, want 2", len(requests))
+	}
+	for _, request := range requests {
+		if request.Connection.ID != "a" || request.SessionID != source.SessionID {
+			t.Fatalf("model %q prepared for Session %s with %s; want Session %s with a",
+				request.ActiveSettings.Model, request.SessionID, request.Connection.ID, source.SessionID)
+		}
+	}
+	after, err := f.metadata.ResolvePersistedSession(t.Context(), source.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Meta.ConnectionID == nil || *after.Meta.ConnectionID != "a" {
+		t.Fatalf("saved Connection = %v, want a", after.Meta.ConnectionID)
+	}
+	cfg.Settings.Connection = &members
+	next, err := f.starter.connectionRotation.Prepare(t.Context(), cfg.Settings, true)
+	if err != nil || next != "b" {
+		t.Fatalf("next allocation = %s, %v, want b", next, err)
+	}
+}
+
+func TestCompactAndContinueKeepsConnectionReplacedDuringCompaction(t *testing.T) {
+	client := &replacingLazyCompactionClient{
+		compactingScriptedClient: newLazyCompactionClient([]llm.CompactionResponse{workflowPostCompletionCompactionResponse("replacement")}),
+	}
+	f, approval := prepareLazyCompactionApproval(t, client)
+	source := lazyCompactionSourceMeta(t, f, approval.Source)
+	client.removeConnection = func() {
+		cfg := f.starter.cfg
+		delete(cfg.Settings.Connections, "coder")
+		cfg.Settings.Connections["replacement"] = cfg.Settings.Connections["reviewer"]
+		coder := cfg.Settings.Subagents["coder"]
+		coder.Settings.Connection = config.SingleConnection("replacement")
+		cfg.Settings.Subagents["coder"] = coder
+		f.changeConfig(t, cfg)
+	}
+	if _, err := f.controller.ApplyPendingApproval(t.Context(), approval.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.waitForModelRequests(t, 3)
+	f.waitForTaskQuiescence(t, approval.Source.TaskID)
+	requests := f.runtimeRequests()
+	target := requests[len(requests)-1]
+	outgoing := requests[len(requests)-2]
+	if outgoing.ActiveSettings.Model != "workflow-coder" || outgoing.Connection.ID != "replacement" || outgoing.SessionID != source.SessionID {
+		t.Fatalf("outgoing compaction used %q/%s in Session %s", outgoing.ActiveSettings.Model, outgoing.Connection.ID, outgoing.SessionID)
+	}
+	if target.ActiveSettings.Model != "workflow-reviewer" || target.Connection.ID != "replacement" || target.SessionID != source.SessionID {
+		t.Fatalf("target used %q/%s in Session %s", target.ActiveSettings.Model, target.Connection.ID, target.SessionID)
+	}
+	after, err := f.metadata.ResolvePersistedSession(t.Context(), source.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Meta.ConnectionID == nil || *after.Meta.ConnectionID != "replacement" {
+		t.Fatalf("saved Connection = %v, want replacement", after.Meta.ConnectionID)
+	}
+}
+
+type replacingLazyCompactionClient struct {
+	*compactingScriptedClient
+	removeConnection func()
+}
+
+func (c *replacingLazyCompactionClient) Compact(ctx context.Context, request llm.CompactionRequest) (llm.CompactionResponse, error) {
+	if remove := c.removeConnection; remove != nil {
+		c.removeConnection = nil
+		remove()
+		return llm.CompactionResponse{}, &llm.AuthError{
+			ConnectionID: new(config.ConnectionID("coder")),
+			Err:          &llmerrors.ConnectionRemovedError{ID: "coder"},
+		}
+	}
+	return c.compactingScriptedClient.Compact(ctx, request)
 }
 
 func TestDirectCompactAndContinueTaskInterruptPreservesOutgoingConfiguration(t *testing.T) {

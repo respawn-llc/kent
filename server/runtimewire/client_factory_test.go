@@ -28,10 +28,8 @@ func TestRuntimeClientFactoryCreatesMainAndReviewerClients(t *testing.T) {
 		return &runtimewireCaptureClient{responses: []llm.Response{{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("ok"), Phase: textutil.Value(llm.MessagePhaseFinal)}, Usage: llm.Usage{WindowTokens: 200000}}}}, nil
 	})
 
-	wiring, err := newTestRuntimeWiringWithBackground(t,
-		store,
-		materializedRuntimeWireEventLog(t, store),
-		config.Settings{
+	wiring, err := newTestRuntimeWiring(t, RuntimeInputs{
+		Settings: config.Settings{
 			Model:              "gpt-6-sol",
 			ProviderIdentifier: "factory-agent",
 			ModelContextWindow: 200000,
@@ -39,14 +37,13 @@ func TestRuntimeClientFactoryCreatesMainAndReviewerClients(t *testing.T) {
 			Timeouts:           config.Timeouts{ModelRequestSeconds: 1},
 			Shell:              config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
 		},
-		[]toolspec.ID{toolspec.ToolExecCommand},
-		nil,
-		nil,
-		nil,
-		requiredRuntimeWireTestOptions(RuntimeWiringOptions{FilesystemContext: runtimeWireFilesystemContext(t, root), ClientFactory: factory}))
+		EnabledTools:      []toolspec.ID{toolspec.ToolExecCommand},
+		FilesystemContext: runtimeWireFilesystemContext(t, root),
+		ClientFactory:     factory,
+	}, RuntimeDependencies{Store: store})
 
 	if err != nil {
-		t.Fatalf("NewRuntimeWiringWithBackground: %v", err)
+		t.Fatalf("NewRuntimeWiring: %v", err)
 	}
 	t.Cleanup(func() { _ = wiring.Close() })
 	if len(purposes) != 2 || purposes[0] != RuntimeClientPurposeMain || purposes[1] != RuntimeClientPurposeReviewer {
@@ -60,19 +57,12 @@ func TestRuntimeClientFactoryCreatesMainAndReviewerClients(t *testing.T) {
 func TestRuntimeClientFactoryRejectsDirectClientOverride(t *testing.T) {
 	root := t.TempDir()
 	store := newRuntimeWireSession(t, root, "factory-conflict")
-	_, err := newTestRuntimeWiringWithBackground(t,
-		store,
-		materializedRuntimeWireEventLog(t, store),
-		config.Settings{Model: "gpt-6-sol", ModelContextWindow: 200000, Timeouts: config.Timeouts{ModelRequestSeconds: 1}},
-		nil,
-		nil,
-		nil,
-		nil,
-		requiredRuntimeWireTestOptions(RuntimeWiringOptions{
-			FilesystemContext: runtimeWireFilesystemContext(t, root),
-			Client:            &runtimewireCaptureClient{},
-			ClientFactory:     RuntimeClientFactoryFunc(func(context.Context, RuntimeClientRequest) (llm.Client, error) { return nil, nil }),
-		}))
+	_, err := newTestRuntimeWiring(t, RuntimeInputs{
+		Settings:          config.Settings{Model: "gpt-6-sol", ModelContextWindow: 200000, Timeouts: config.Timeouts{ModelRequestSeconds: 1}},
+		FilesystemContext: runtimeWireFilesystemContext(t, root),
+		Client:            &runtimewireCaptureClient{},
+		ClientFactory:     RuntimeClientFactoryFunc(func(context.Context, RuntimeClientRequest) (llm.Client, error) { return nil, nil }),
+	}, RuntimeDependencies{Store: store})
 
 	if !errors.Is(err, ErrRuntimeClientFactoryConflict) {
 		t.Fatalf("error = %v, want ErrRuntimeClientFactoryConflict", err)
@@ -91,28 +81,21 @@ func TestReviewerRuntimeClientFactoryCanPairWithDirectMainClient(t *testing.T) {
 		return &runtimewireCaptureClient{responses: []llm.Response{{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("review"), Phase: textutil.Value(llm.MessagePhaseFinal)}, Usage: llm.Usage{WindowTokens: 200000}}}}, nil
 	})
 
-	wiring, err := newTestRuntimeWiringWithBackground(t,
-		store,
-		materializedRuntimeWireEventLog(t, store),
-		config.Settings{
+	wiring, err := newTestRuntimeWiring(t, RuntimeInputs{
+		Settings: config.Settings{
 			Model:              "gpt-6-sol",
 			ModelContextWindow: 200000,
 			Reviewer:           config.ReviewerSettings{Frequency: "all", Model: "gpt-6-sol"},
 			Timeouts:           config.Timeouts{ModelRequestSeconds: 1},
 			Shell:              config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
 		},
-		nil,
-		nil,
-		nil,
-		nil,
-		requiredRuntimeWireTestOptions(RuntimeWiringOptions{
-			FilesystemContext:     runtimeWireFilesystemContext(t, root),
-			Client:                &runtimewireCaptureClient{responses: []llm.Response{{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("ok"), Phase: textutil.Value(llm.MessagePhaseFinal)}, Usage: llm.Usage{WindowTokens: 200000}}}},
-			ReviewerClientFactory: factory,
-		}))
+		FilesystemContext:     runtimeWireFilesystemContext(t, root),
+		Client:                &runtimewireCaptureClient{responses: []llm.Response{{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("ok"), Phase: textutil.Value(llm.MessagePhaseFinal)}, Usage: llm.Usage{WindowTokens: 200000}}}},
+		ReviewerClientFactory: factory,
+	}, RuntimeDependencies{Store: store})
 
 	if err != nil {
-		t.Fatalf("NewRuntimeWiringWithBackground: %v", err)
+		t.Fatalf("NewRuntimeWiring: %v", err)
 	}
 	t.Cleanup(func() { _ = wiring.Close() })
 	if reviewerCalls != 1 {
@@ -132,24 +115,23 @@ func TestRuntimeClientFactoryReceivesActivationContext(t *testing.T) {
 		return &runtimewireCaptureClient{responses: []llm.Response{{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("ok"), Phase: textutil.Value(llm.MessagePhaseFinal)}, Usage: llm.Usage{WindowTokens: 200000}}}}, nil
 	})
 
-	wiring, err := newTestRuntimeWiringWithBackground(t,
-		store,
-		materializedRuntimeWireEventLog(t, store),
-		config.Settings{
+	wiring, err := newTestRuntimeWiring(t, RuntimeInputs{
+		Settings: config.Settings{
 			Model:              "gpt-6-sol",
 			ModelContextWindow: 200000,
 			Reviewer:           config.ReviewerSettings{Frequency: "off"},
 			Timeouts:           config.Timeouts{ModelRequestSeconds: 1},
 			Shell:              config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
 		},
-		nil,
-		nil,
-		nil,
-		nil,
-		requiredRuntimeWireTestOptions(RuntimeWiringOptions{FilesystemContext: runtimeWireFilesystemContext(t, root), Context: ctx, ClientFactory: factory}))
+		FilesystemContext: runtimeWireFilesystemContext(t, root),
+		ClientFactory:     factory,
+	}, RuntimeDependencies{
+		Store:   store,
+		Context: ctx,
+	})
 
 	if err != nil {
-		t.Fatalf("NewRuntimeWiringWithBackground: %v", err)
+		t.Fatalf("NewRuntimeWiring: %v", err)
 	}
 	t.Cleanup(func() { _ = wiring.Close() })
 }
@@ -159,23 +141,19 @@ func TestRuntimeClientFactoryErrorDoesNotFallBackToProvider(t *testing.T) {
 	store := newRuntimeWireSession(t, root, "factory-error")
 	wantErr := errors.New("factory failed")
 	calls := 0
-	_, err := newTestRuntimeWiringWithBackground(t,
-		store,
-		materializedRuntimeWireEventLog(t, store),
-		config.Settings{
+	_, err := newTestRuntimeWiring(t, RuntimeInputs{
+		Settings: config.Settings{
 			Model:              "",
 			ModelContextWindow: 200000,
 			Timeouts:           config.Timeouts{ModelRequestSeconds: 1},
 			Shell:              config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
 		},
-		nil,
-		nil,
-		nil,
-		nil,
-		requiredRuntimeWireTestOptions(RuntimeWiringOptions{FilesystemContext: runtimeWireFilesystemContext(t, root), ClientFactory: RuntimeClientFactoryFunc(func(context.Context, RuntimeClientRequest) (llm.Client, error) {
+		FilesystemContext: runtimeWireFilesystemContext(t, root),
+		ClientFactory: RuntimeClientFactoryFunc(func(context.Context, RuntimeClientRequest) (llm.Client, error) {
 			calls++
 			return nil, wantErr
-		})}))
+		}),
+	}, RuntimeDependencies{Store: store})
 
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("error = %v, want factory error", err)
@@ -225,10 +203,8 @@ func TestResumedMainClientPreservesLockedGenerationCapabilities(t *testing.T) {
 		return client, nil
 	})
 
-	wiring, err := newTestRuntimeWiringWithBackground(t,
-		store,
-		materializedRuntimeWireEventLog(t, store),
-		config.Settings{
+	wiring, err := newTestRuntimeWiring(t, RuntimeInputs{
+		Settings: config.Settings{
 			Model:      "operator-alias",
 			Connection: config.SingleConnection("local"),
 			Connections: map[config.ConnectionID]config.ProviderConnection{
@@ -240,14 +216,12 @@ func TestResumedMainClientPreservesLockedGenerationCapabilities(t *testing.T) {
 			Timeouts:           config.Timeouts{ModelRequestSeconds: 1},
 			Shell:              config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
 		},
-		nil,
-		nil,
-		nil,
-		nil,
-		requiredRuntimeWireTestOptions(RuntimeWiringOptions{FilesystemContext: runtimeWireFilesystemContext(t, root), ClientFactory: factory}))
+		FilesystemContext: runtimeWireFilesystemContext(t, root),
+		ClientFactory:     factory,
+	}, RuntimeDependencies{Store: store})
 
 	if err != nil {
-		t.Fatalf("NewRuntimeWiringWithBackground: %v", err)
+		t.Fatalf("NewRuntimeWiring: %v", err)
 	}
 	t.Cleanup(func() { _ = wiring.Close() })
 

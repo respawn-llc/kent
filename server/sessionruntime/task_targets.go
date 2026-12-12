@@ -70,16 +70,14 @@ func (a *Authority) CurrentWorkflowTaskExecutionSnapshots() (map[workflow.TaskID
 
 func (a *Authority) tryWorkflowTaskExecutionSnapshotsLocked() (map[workflow.TaskID]TaskExecutionSnapshot, bool, error) {
 	snapshots := map[workflow.TaskID]TaskExecutionSnapshot{}
-	complete := true
-	var snapshotErr error
-	a.forEachWorkflowExecutionLocked(func(execution *execution) {
-		if snapshotErr != nil || !complete {
-			return
+	for _, execution := range a.byScope {
+		ref, live := execution.liveWorkflow()
+		if !live {
+			continue
 		}
-		complete, snapshotErr = tryAppendTaskExecutionSnapshot(snapshots, execution)
-	})
-	if snapshotErr != nil || !complete {
-		return nil, complete, snapshotErr
+		if complete, err := tryAppendTaskExecutionSnapshot(snapshots, execution, ref); err != nil || !complete {
+			return nil, complete, err
+		}
 	}
 	sortTaskExecutionSnapshots(snapshots)
 	return snapshots, true, nil
@@ -122,6 +120,7 @@ func (a *Authority) CurrentScopedTaskExecutionSnapshots(projectID string, workfl
 func tryAppendTaskExecutionSnapshot(
 	snapshots map[workflow.TaskID]TaskExecutionSnapshot,
 	execution *execution,
+	ref WorkflowExecutionRef,
 ) (bool, error) {
 	var pendingPrompts []PendingPromptReference
 	if _, agentExecution := execution.scope.Resource(); agentExecution {
@@ -132,20 +131,8 @@ func tryAppendTaskExecutionSnapshot(
 			return acquired, err
 		}
 	}
-	return true, appendTaskExecutionSnapshotWithPrompts(snapshots, execution, pendingPrompts)
-}
-
-func appendTaskExecutionSnapshotWithPrompts(
-	snapshots map[workflow.TaskID]TaskExecutionSnapshot,
-	execution *execution,
-	pendingPrompts []PendingPromptReference,
-) error {
-	ref, ok := execution.scope.Workflow()
-	if !ok {
-		return errors.New("workflow execution index contains a non-workflow scope")
-	}
 	if execution.phase != executionPhaseQueued && execution.phase != executionPhaseRunning {
-		return errors.New("live workflow execution has an invalid phase")
+		return true, errors.New("live workflow execution has an invalid phase")
 	}
 	target := TaskExecution{
 		Ref:    ref,
@@ -156,17 +143,17 @@ func appendTaskExecutionSnapshotWithPrompts(
 		target.Agent = &TaskAgentExecutionTarget{SessionID: resource.SessionID()}
 	} else {
 		if execution.script == nil {
-			return errors.New("live workflow script execution is missing its target")
+			return true, errors.New("live workflow script execution is missing its target")
 		}
 		target.Script = &TaskScriptExecutionTarget{Path: execution.script.Path}
 	}
 	if err := target.validate(); err != nil {
-		return err
+		return true, err
 	}
 	snapshot := snapshots[ref.CurrentNode.TaskID]
 	snapshot.Executions = append(snapshot.Executions, target)
 	snapshots[ref.CurrentNode.TaskID] = snapshot
-	return nil
+	return true, nil
 }
 
 func cloneTaskExecutionSnapshots(source map[workflow.TaskID]TaskExecutionSnapshot) map[workflow.TaskID]TaskExecutionSnapshot {
