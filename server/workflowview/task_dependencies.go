@@ -7,393 +7,135 @@ import (
 	"sort"
 	"strings"
 
-	"core/server/metadata"
-	"core/server/metadata/sqlitegen"
 	"core/server/workflow"
 	"core/shared/protoapi"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
-	"core/shared/runtimeids"
 
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 type TaskDependencies struct {
-	queries    *sqlitegen.Queries
+	*TaskDependencyCounter
 	projection *TaskStatusProjection
-	counter    *TaskDependencyCounter
-	policy     workflow.TaskDependencyPolicy
 }
 
-type taskDependencySatisfaction struct {
-	queries   *sqlitegen.Queries
-	projector *TaskProjector
-}
-
-type taskDependencyFactRow struct {
-	direction string
-	taskID    string
-	shortID   string
-	title     string
-	workflow  string
-	status    *taskpb.TaskStatus
-	done      bool
-}
-
-type taskDependencyFacts struct {
-	rows map[taskpb.DependencyDirection][]taskDependencyFactRow
-}
-
-type taskDependencyRowKey struct {
-	direction taskpb.DependencyDirection
-	taskID    string
-}
-
-func NewTaskDependencies(
-	metadataStore *metadata.Store,
-	projection *TaskStatusProjection,
-	counter *TaskDependencyCounter,
-) (*TaskDependencies, error) {
-	if metadataStore == nil || metadataStore.Queries() == nil {
-		return nil, errors.New("metadata store is required")
-	}
+func NewTaskDependencies(projection *TaskStatusProjection, counter *TaskDependencyCounter) (*TaskDependencies, error) {
 	if projection == nil {
 		return nil, errors.New("task status projection is required")
 	}
 	if counter == nil {
 		return nil, errors.New("task dependency counter is required")
 	}
-	return &TaskDependencies{
-		queries:    metadataStore.Queries(),
-		projection: projection,
-		counter:    counter,
-		policy:     workflow.TaskDependencyPolicy{},
-	}, nil
+	return &TaskDependencies{TaskDependencyCounter: counter, projection: projection}, nil
 }
 
-func (d *TaskDependencies) CountUnsatisfiedBlockers(ctx context.Context, taskID string) (int, error) {
-	if d == nil {
-		return 0, errors.New("task dependencies are required")
-	}
-	trimmedTaskID := strings.TrimSpace(taskID)
-	return d.counter.CountUnsatisfiedBlockers(ctx, trimmedTaskID)
-}
-
-func (d *TaskDependencies) ListTaskDependencies(ctx context.Context, taskID string, requestedDirection *taskpb.DependencyDirection) (*taskpb.DependencyListSuccess, error) {
+func (d *TaskDependencies) ListTaskDependencies(ctx context.Context, taskID string, requested *taskpb.DependencyDirection) (*taskpb.DependencyListSuccess, error) {
 	if d == nil {
 		return nil, errors.New("task dependencies are required")
 	}
-	trimmedTaskID := strings.TrimSpace(taskID)
-	subject, err := d.queries.GetTask(ctx, trimmedTaskID)
+	subject, err := d.queries.GetTask(ctx, strings.TrimSpace(taskID))
 	if err != nil {
 		return nil, err
-	}
-	facts, err := d.loadFacts(ctx, trimmedTaskID, false)
-	if err != nil {
-		return nil, err
-	}
-	directions := make([]*taskpb.DependencyListDirection, 0, 2)
-	for _, direction := range []taskpb.DependencyDirection{
-		taskpb.DependencyDirection_DEPENDENCY_DIRECTION_BLOCKED_BY,
-		taskpb.DependencyDirection_DEPENDENCY_DIRECTION_BLOCKS,
-	} {
-		if requestedDirection != nil && *requestedDirection != direction {
-			continue
-		}
-		rows := facts.rows[direction]
-		if len(rows) == 0 {
-			continue
-		}
-		items := projectDependencyItems(rows, direction == taskpb.DependencyDirection_DEPENDENCY_DIRECTION_BLOCKED_BY)
-		projection := &taskpb.DependencyListDirection{
-			Direction:  direction,
-			TotalCount: int32(len(items)),
-			Items:      items,
-		}
-		if direction == taskpb.DependencyDirection_DEPENDENCY_DIRECTION_BLOCKED_BY {
-			unsatisfied := int32(0)
-			for _, row := range rows {
-				if !row.done {
-					unsatisfied++
-				}
-			}
-			projection.UnsatisfiedCount = &unsatisfied
-		}
-		directions = append(directions, projection)
-	}
-	return &taskpb.DependencyListSuccess{
-		TaskId:     subject.ID,
-		ShortId:    subject.ShortID,
-		Directions: directions,
-	}, nil
-}
-
-func (d *TaskDependencies) loadFacts(ctx context.Context, taskID string, blockedOnly bool) (taskDependencyFacts, error) {
-	if d.projection == nil {
-		return taskDependencyFacts{}, errors.New("task status projection is required")
 	}
 	observation, err := d.projection.Observe(nil)
 	if err != nil {
-		return taskDependencyFacts{}, err
+		return nil, err
 	}
-	return d.loadFactsWithQueries(ctx, taskID, blockedOnly, observation, d.queries)
+	facts, err := d.projectTaskDependencies(ctx, subject.ID, observation)
+	if err != nil {
+		return nil, err
+	}
+	result := &taskpb.DependencyListSuccess{
+		TaskId: subject.ID, ShortId: subject.ShortID,
+		Directions: make([]*taskpb.DependencyListDirection, 0, len(facts.Directions)),
+	}
+	for _, direction := range facts.Directions {
+		if direction.TotalCount == 0 || (requested != nil && *requested != direction.Direction) {
+			continue
+		}
+		result.Directions = append(result.Directions, &taskpb.DependencyListDirection{
+			Direction: direction.Direction, TotalCount: direction.TotalCount,
+			UnsatisfiedCount: direction.UnsatisfiedCount, Items: direction.Items,
+		})
+	}
+	return result, nil
 }
 
 func (d *TaskDependencies) projectTaskDependencies(
 	ctx context.Context,
 	taskID string,
 	observation TaskStatusObservation,
-	queries *sqlitegen.Queries,
 ) (*taskpb.TaskDependencies, error) {
-	facts, err := d.loadFactsWithQueries(ctx, taskID, false, observation, queries)
-	if err != nil {
-		return nil, err
-	}
-	return d.projectFacts(facts)
-}
-
-func (d *TaskDependencies) loadFactsWithQueries(
-	ctx context.Context,
-	taskID string,
-	blockedOnly bool,
-	observation TaskStatusObservation,
-	queries *sqlitegen.Queries,
-) (taskDependencyFacts, error) {
-	rows, err := d.relationshipRowsWithQueries(ctx, queries, taskID, blockedOnly)
-	if err != nil {
-		return taskDependencyFacts{}, err
-	}
-	facts := taskDependencyFacts{
-		rows: map[taskpb.DependencyDirection][]taskDependencyFactRow{
-			taskpb.DependencyDirection_DEPENDENCY_DIRECTION_BLOCKED_BY: {},
-			taskpb.DependencyDirection_DEPENDENCY_DIRECTION_BLOCKS:     {},
-		},
-	}
-	if len(rows) == 0 {
-		return facts, nil
-	}
-	taskIDs := make([]string, 0, len(rows))
-	seen := make(map[taskDependencyRowKey]struct{}, len(rows))
-	workflowIDs := make(map[taskDependencyRowKey]runtimeids.WorkflowID, len(rows))
-	for _, row := range rows {
-		direction, err := protoapi.TaskDependencyDirection.Encode(row.Direction)
-		if err != nil {
-			return taskDependencyFacts{}, err
-		}
-		if strings.TrimSpace(row.TaskID) == "" || strings.TrimSpace(row.ShortID) == "" {
-			return taskDependencyFacts{}, fmt.Errorf("task %q dependency projection returned incomplete related Task %q", taskID, row.TaskID)
-		}
-		workflowID := runtimeids.WorkflowID{}
-		if err := workflowID.Scan(row.WorkflowID); err != nil {
-			return taskDependencyFacts{}, fmt.Errorf("task %q dependency projection returned invalid Workflow ID for related Task %q: %w", taskID, row.TaskID, err)
-		}
-		key := taskDependencyRowKey{direction: direction, taskID: row.TaskID}
-		if _, duplicate := seen[key]; duplicate {
-			return taskDependencyFacts{}, fmt.Errorf("task %q dependency projection returned duplicate related Task %q", taskID, row.TaskID)
-		}
-		seen[key] = struct{}{}
-		workflowIDs[key] = workflowID
-		taskIDs = append(taskIDs, row.TaskID)
-	}
-	statuses, err := d.projectDependencyStatuses(ctx, queries, taskIDs, observation)
-	if err != nil {
-		return taskDependencyFacts{}, err
-	}
-	for _, row := range rows {
-		direction, err := protoapi.TaskDependencyDirection.Encode(row.Direction)
-		if err != nil {
-			return taskDependencyFacts{}, err
-		}
-		workflowID := workflowIDs[taskDependencyRowKey{direction: direction, taskID: row.TaskID}]
-		projectedStatus := statuses[workflow.TaskID(row.TaskID)]
-		facts.rows[direction] = append(facts.rows[direction], taskDependencyFactRow{
-			direction: row.Direction,
-			taskID:    row.TaskID,
-			shortID:   row.ShortID,
-			title:     row.Title,
-			workflow:  workflowID.String(),
-			status:    projectedStatus.Status,
-			done:      projectedStatus.Done,
-		})
-	}
-	for direction := range facts.rows {
-		sort.Slice(facts.rows[direction], func(i, j int) bool {
-			left, right := facts.rows[direction][i], facts.rows[direction][j]
-			if left.done != right.done {
-				return !left.done
-			}
-			if left.shortID != right.shortID {
-				return left.shortID < right.shortID
-			}
-			return left.taskID < right.taskID
-		})
-	}
-	return facts, nil
-}
-
-func (d *TaskDependencies) projectDependencyStatuses(
-	ctx context.Context,
-	queries *sqlitegen.Queries,
-	taskIDs []string,
-	observation TaskStatusObservation,
-) (map[workflow.TaskID]workflowTaskStatusFact, error) {
-	ids := make([]workflow.TaskID, 0, len(taskIDs))
-	for _, taskID := range taskIDs {
-		ids = append(ids, workflow.TaskID(taskID))
-	}
-	encodedTaskIDs, err := encodeTaskIDs(ids)
-	if err != nil {
-		return nil, err
-	}
-	projected, err := d.projection.projectedStatuses(ctx, queries, encodedTaskIDs, observation.LiveTaskStatesJSON)
-	if err != nil {
-		return nil, err
-	}
-	return projected, nil
-}
-
-func (d *TaskDependencies) relationshipRows(ctx context.Context, taskID string, blockedOnly bool) ([]sqlitegen.ListTaskDependencyProjectionRowsRow, error) {
-	return d.relationshipRowsWithQueries(ctx, d.queries, taskID, blockedOnly)
-}
-
-func (d *TaskDependencies) relationshipRowsWithQueries(
-	ctx context.Context,
-	queries *sqlitegen.Queries,
-	taskID string,
-	blockedOnly bool,
-) ([]sqlitegen.ListTaskDependencyProjectionRowsRow, error) {
-	if queries == nil {
-		return nil, errors.New("workflow queries are required")
-	}
-	if blockedOnly {
-		return listDependencyBlockerRows(ctx, queries, taskID)
-	}
-	rows, err := queries.ListTaskDependencyProjectionRows(ctx, taskID)
+	rows, err := d.queries.ListTaskDependencyProjectionRows(ctx, taskID)
 	if err != nil {
 		return nil, fmt.Errorf("list task dependencies for %q: %w", taskID, err)
 	}
 	if len(rows) > workflow.MaxTaskDependencies*2 {
-		return nil, fmt.Errorf("task %q has %d direct dependencies, exceeding invariant limit %d per direction", taskID, len(rows), workflow.MaxTaskDependencies)
+		return nil, fmt.Errorf("task %q exceeds dependency limit %d per direction", taskID, workflow.MaxTaskDependencies)
 	}
-	return rows, nil
-}
-
-func listDependencyBlockerRows(
-	ctx context.Context,
-	queries *sqlitegen.Queries,
-	taskID string,
-) ([]sqlitegen.ListTaskDependencyProjectionRowsRow, error) {
-	rows, err := queries.ListTaskDependencyBlockedByProjectionRows(ctx, taskID)
-	if err != nil {
-		return nil, fmt.Errorf("list blocked-by task dependencies for %q: %w", taskID, err)
+	ids := make([]workflow.TaskID, len(rows))
+	for i, row := range rows {
+		ids[i] = workflow.TaskID(row.TaskID)
 	}
-	if len(rows) > workflow.MaxTaskDependencies {
-		return nil, fmt.Errorf("task %q has %d blocked-by dependencies, exceeding invariant limit %d", taskID, len(rows), workflow.MaxTaskDependencies)
-	}
-	out := make([]sqlitegen.ListTaskDependencyProjectionRowsRow, len(rows))
-	for index, row := range rows {
-		out[index] = sqlitegen.ListTaskDependencyProjectionRowsRow{
-			Direction:  row.Direction,
-			TaskID:     row.TaskID,
-			ShortID:    row.ShortID,
-			Title:      row.Title,
-			WorkflowID: row.WorkflowID,
-		}
-	}
-	return out, nil
-}
-
-func (s taskDependencySatisfaction) CountUnsatisfiedBlockers(ctx context.Context, taskID string) (int, error) {
-	if s.queries == nil || s.projector == nil {
-		return 0, errors.New("task dependency satisfaction is required")
-	}
-	rows, err := listDependencyBlockerRows(ctx, s.queries, taskID)
-	if err != nil {
-		return 0, err
-	}
-	if len(rows) == 0 {
-		return 0, nil
-	}
-	taskIDs := make([]string, 0, len(rows))
-	for _, row := range rows {
-		taskIDs = append(taskIDs, row.TaskID)
-	}
-	statuses, err := loadWorkflowTaskStatusFacts(ctx, s.queries, s.projector, taskIDs)
-	if err != nil {
-		return 0, err
-	}
-	count := 0
-	for _, relatedTaskID := range taskIDs {
-		if !statuses[relatedTaskID].Done {
-			count++
-		}
-	}
-	return count, nil
-}
-
-func (d *TaskDependencies) projectFacts(facts taskDependencyFacts) (*taskpb.TaskDependencies, error) {
-	blockedBy := facts.rows[taskpb.DependencyDirection_DEPENDENCY_DIRECTION_BLOCKED_BY]
-	blocks := facts.rows[taskpb.DependencyDirection_DEPENDENCY_DIRECTION_BLOCKS]
-	blockedByAvailability, err := d.addAvailability(len(blockedBy))
+	encoded, err := encodeTaskIDs(ids)
 	if err != nil {
 		return nil, err
 	}
-	blocksAvailability, err := d.addAvailability(len(blocks))
+	statuses, err := projectedStatuses(ctx, d.queries, encoded, observation.LiveTaskStatesJSON)
 	if err != nil {
 		return nil, err
 	}
-	unsatisfied := 0
-	for _, row := range blockedBy {
-		if !row.done {
-			unsatisfied++
-		}
+	result := &taskpb.TaskDependencies{}
+	blockers := &taskpb.DependencyDirectionProjection{
+		Direction:        taskpb.DependencyDirection_DEPENDENCY_DIRECTION_BLOCKED_BY,
+		UnsatisfiedCount: &result.UnsatisfiedBlockerCount,
 	}
-	unsatisfiedCount := int32(unsatisfied)
-	return &taskpb.TaskDependencies{
-		BlockerCount:             int32(len(blockedBy)),
-		UnsatisfiedBlockerCount:  unsatisfiedCount,
-		DirectlyBlockedTaskCount: int32(len(blocks)),
-		Directions: []*taskpb.DependencyDirectionProjection{
-			{
-				Direction:        taskpb.DependencyDirection_DEPENDENCY_DIRECTION_BLOCKED_BY,
-				TotalCount:       int32(len(blockedBy)),
-				UnsatisfiedCount: &unsatisfiedCount,
-				Items:            projectDependencyItems(blockedBy, true),
-				AddAvailability:  blockedByAvailability,
-			},
-			{
-				Direction:       taskpb.DependencyDirection_DEPENDENCY_DIRECTION_BLOCKS,
-				TotalCount:      int32(len(blocks)),
-				Items:           projectDependencyItems(blocks, false),
-				AddAvailability: blocksAvailability,
-			},
-		},
-	}, nil
-}
-
-func projectDependencyItems(rows []taskDependencyFactRow, includeSatisfaction bool) []*taskpb.DependencyItem {
-	items := make([]*taskpb.DependencyItem, 0, len(rows))
+	blocks := &taskpb.DependencyDirectionProjection{Direction: taskpb.DependencyDirection_DEPENDENCY_DIRECTION_BLOCKS}
+	result.Directions = []*taskpb.DependencyDirectionProjection{blockers, blocks}
 	for _, row := range rows {
+		direction, err := protoapi.TaskDependencyDirection.Encode(row.Direction)
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(row.ShortID) == "" {
+			return nil, fmt.Errorf("task %q dependency projection returned incomplete related Task %q", taskID, row.TaskID)
+		}
 		item := &taskpb.DependencyItem{
-			TaskId:     row.taskID,
-			ShortId:    row.shortID,
-			Title:      row.title,
-			WorkflowId: row.workflow,
-			Status:     row.status,
+			TaskId: row.TaskID, ShortId: row.ShortID, Title: row.Title,
+			WorkflowId: row.WorkflowID.String(), Status: statuses[workflow.TaskID(row.TaskID)],
 		}
-		if includeSatisfaction {
-			satisfaction := taskpb.DependencySatisfaction_DEPENDENCY_SATISFACTION_UNSATISFIED
-			if row.done {
-				satisfaction = taskpb.DependencySatisfaction_DEPENDENCY_SATISFACTION_SATISFIED
+		if direction == blockers.Direction {
+			satisfaction := taskpb.DependencySatisfaction_DEPENDENCY_SATISFACTION_SATISFIED
+			if !taskDone(item.Status) {
+				result.UnsatisfiedBlockerCount++
+				satisfaction = taskpb.DependencySatisfaction_DEPENDENCY_SATISFACTION_UNSATISFIED
 			}
 			item.Satisfaction = &satisfaction
+			blockers.Items = append(blockers.Items, item)
+		} else {
+			blocks.Items = append(blocks.Items, item)
 		}
-		items = append(items, item)
 	}
-	return items
+	for _, direction := range result.Directions {
+		// The query orders each direction by Short ID. Keep that order within
+		// each status group.
+		items := direction.Items
+		sort.SliceStable(items, func(i, j int) bool {
+			return !taskDone(items[i].Status) && taskDone(items[j].Status)
+		})
+		direction.TotalCount = int32(len(items))
+		direction.AddAvailability, err = addAvailability(len(items))
+		if err != nil {
+			return nil, err
+		}
+	}
+	result.BlockerCount = blockers.TotalCount
+	result.DirectlyBlockedTaskCount = blocks.TotalCount
+	return result, nil
 }
 
-func (d *TaskDependencies) addAvailability(count int) (*taskpb.DependencyAddAvailability, error) {
-	availability, err := d.policy.AddAvailability(int64(count))
+func addAvailability(count int) (*taskpb.DependencyAddAvailability, error) {
+	availability, err := (workflow.TaskDependencyPolicy{}).AddAvailability(int64(count))
 	if err != nil {
 		return nil, err
 	}

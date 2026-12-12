@@ -123,6 +123,26 @@ func TestCommittedGoalReminderSurvivesCallerCancellation(t *testing.T) {
 	}
 }
 
+func TestExactGoalWriteCanBeInterruptedAtAcceptance(t *testing.T) {
+	store := mustCreateNamedTestSession(t, "workspace-x", "/tmp/workspace-x")
+	var engine *Engine
+	var stopped bool
+	var stopErr error
+	engine = mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t), Config{
+		EnabledTools:         []toolspec.ID{toolspec.ToolAskQuestion},
+		CurrentNodeExecution: &workflowruntime.CurrentNodeExecutionConfig{ScopeID: runtimeids.NewExecutionScopeID()},
+		RuntimeWriteAccepted: func() {
+			stopped, stopErr = engine.TryInterruptActiveRun()
+		},
+	})
+	stepID, finish := holdActiveTestRun(t, engine, ActiveKindUserTurn)
+	defer finish()
+	result, err := engine.ApplyGoalForStep(goalStepIdentity(stepID), CurrentGoalSet{Objective: "active goal", Actor: session.GoalActorAgent})
+	if err != nil || !result.MetadataReceipt.Committed || !stopped || stopErr != nil {
+		t.Fatalf("Goal commit = %v, %v; Stop = %v, %v", result.MetadataReceipt, err, stopped, stopErr)
+	}
+}
+
 func TestAgentGoalPersistsBeforeReminderDrainsAfterToolCompletion(t *testing.T) {
 	store := mustCreateNamedTestSession(t, "workspace-x", "/tmp/workspace-x")
 	engine := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t), Config{

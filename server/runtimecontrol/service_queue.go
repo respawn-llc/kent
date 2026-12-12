@@ -12,16 +12,18 @@ import (
 	"core/shared/serverapi"
 )
 
-func (s *Service) AdmitChatQueuedUserInput(
+func (s *Service) AdmitChatUserTurn(
 	ctx context.Context,
 	sessionIDText string,
+	lane runtimeinput.PendingWorkLane,
 	projection PreparedUserTurn,
 ) (serverapi.ChatInputAdmissionResult, error) {
+	sessionIDText = strings.TrimSpace(sessionIDText)
 	result, err := s.admitPendingInput(ctx, sessionIDText, func(runCtx context.Context, descriptor session.SessionDescriptor, accept runtime.CommandAcceptance) (runtime.QueuedUserMessage, error) {
-		return s.authority.QueueAgentInput(runCtx, descriptor, projection.queuedInput(), accept)
+		return s.authority.SubmitAgentInput(runCtx, descriptor, lane, projection.queuedInput(), accept)
 	})
 	if result.Accepted {
-		result.PromptHistoryFailure = s.recordAcceptedUserTurnHistory(strings.TrimSpace(sessionIDText), projection)
+		result.PromptHistoryFailure = s.recordAcceptedUserTurnHistory(sessionIDText, projection)
 	}
 	return result, err
 }
@@ -53,13 +55,10 @@ func (s *Service) admitPendingInput(
 	if !attempt.Accepted() {
 		return serverapi.ChatInputAdmissionResult{}, err
 	}
-	queueItemID, parseErr := runtimeids.QueueItemIDFromProto(queued.ID)
-	if parseErr != nil {
-		return serverapi.ChatInputAdmissionResult{Accepted: true}, errors.Join(err, parseErr)
-	}
+	queueItemID, parseErr := runtimeids.ParseQueueItemID(queued.ID)
 	return serverapi.ChatInputAdmissionResult{
 		QueueItemID: queueItemID,
 		Disposition: queued.Disposition,
 		Accepted:    true,
-	}, err
+	}, errors.Join(err, parseErr)
 }

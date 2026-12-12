@@ -91,7 +91,8 @@ func (s *Stream) ResizeFrom(dimensions Dimensions, source Chunk, at time.Duratio
 	s.backend.beginChunk(source, s.offset)
 	s.backend.resize(dimensions, at)
 	s.emulator.ResizeEvent(vt.Coord{X: vt.Col(dimensions.Cols), Y: vt.Row(dimensions.Rows)})
-	return nil
+	// The emulator reads the resized cursor asynchronously on its write queue.
+	return s.emulator.Drain()
 }
 
 func (s *Stream) Finish() (Analysis, error) {

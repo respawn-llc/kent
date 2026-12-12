@@ -2,7 +2,6 @@ package sessionruntime
 
 import (
 	"context"
-	"errors"
 
 	"core/server/agentruntime"
 	"core/server/sessionstore"
@@ -15,15 +14,15 @@ func (a *Authority) WithSessionAgentChange(ctx context.Context, sessionID runtim
 	if err := context.Cause(ctx); err != nil {
 		return err
 	}
-	result, err := a.AcceptLifecycleTask(func(runCtx context.Context) (resultErr error) {
-		block, err := a.TryBlockSessionStarts(runCtx, []runtimeids.SessionID{sessionID}, SessionStartBlockMaintenance)
+	result, err := a.AcceptLifecycleTask(func(runCtx context.Context) error {
+		block, err := a.TryBlockSessionStarts(runCtx, []runtimeids.SessionID{sessionID})
 		if err != nil {
 			return err
 		}
-		defer func() { resultErr = errors.Join(resultErr, block.Close(context.Background())) }()
+		defer block.Release()
 		runCtx = block.AuthorizeMaintenance(runCtx)
 		var change bool
-		err = a.withMaintenanceResourceAdmission(runCtx, sessionID, maintenanceAdmissionAuthorized, false, func(ctx context.Context, store *session.Store, _ *agentResource, engine *runtime.Engine) (bool, error) {
+		err = a.withMaintenanceResource(runCtx, sessionID, func(ctx context.Context, store *session.Store, _ *agentResource, engine *runtime.Engine) (bool, error) {
 			var err error
 			change, err = preflight(ctx, store, engine)
 			return false, err
@@ -53,7 +52,7 @@ func (a *Authority) WithSessionAgentChange(ctx context.Context, sessionID runtim
 				return err
 			}
 		}
-		return a.withMaintenanceResourceAdmission(runCtx, sessionID, maintenanceAdmissionAuthorized, false, func(ctx context.Context, store *session.Store, _ *agentResource, engine *runtime.Engine) (bool, error) {
+		return a.withMaintenanceResource(runCtx, sessionID, func(ctx context.Context, store *session.Store, _ *agentResource, engine *runtime.Engine) (bool, error) {
 			if engine == nil {
 				return commit(ctx, store, nil)
 			}

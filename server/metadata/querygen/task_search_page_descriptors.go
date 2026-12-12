@@ -47,7 +47,6 @@ type ListTaskSearchPageDescriptorsRow struct {
 	ShortID            string
 	WorkflowID         runtimeids.WorkflowID
 	TaskTitle          string
-	IsDone             int64
 	StatusKind         interface{}
 	NodeIdsJson        interface{}
 	AttentionTypesJson interface{}
@@ -90,7 +89,6 @@ func (q *Queries) ListTaskSearchPageDescriptors(ctx context.Context, arg ListTas
 			&item.ShortID,
 			&item.WorkflowID,
 			&item.TaskTitle,
-			&item.IsDone,
 			&item.StatusKind,
 			&item.NodeIdsJson,
 			&item.AttentionTypesJson,

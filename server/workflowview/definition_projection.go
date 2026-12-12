@@ -20,7 +20,6 @@ type DefinitionProjection struct {
 type definitionSnapshot struct {
 	domain              workflow.Definition
 	api                 *pb.WorkflowDefinition
-	nodeKinds           map[string]workflow.NodeKind
 	executionValidation workflow.ValidationResult
 }
 
@@ -55,23 +54,26 @@ func (p *DefinitionProjection) snapshot(ctx context.Context, workflowID runtimei
 	if err != nil {
 		return definitionSnapshot{}, err
 	}
-	api, nodeKinds, err := ProjectDefinition(domain, record, p.catalog)
+	return projectDefinitionSnapshot(domain, record, p.catalog)
+}
+
+func projectDefinitionSnapshot(domain workflow.Definition, record workflowstore.WorkflowRecord, catalog workflow.TargetAgentCatalog) (definitionSnapshot, error) {
+	api, err := ProjectDefinition(domain, record, catalog)
 	if err != nil {
 		return definitionSnapshot{}, err
 	}
 	return definitionSnapshot{
 		domain:              domain,
 		api:                 api,
-		nodeKinds:           nodeKinds,
-		executionValidation: definitionExecutionValidation(domain, p.catalog),
+		executionValidation: definitionExecutionValidation(domain, catalog),
 	}, nil
 }
 
 // ProjectDefinition is the canonical pure domain-to-API workflow projection.
-func ProjectDefinition(def workflow.Definition, record workflowstore.WorkflowRecord, catalogs ...workflow.TargetAgentCatalog) (*pb.WorkflowDefinition, map[string]workflow.NodeKind, error) {
+func ProjectDefinition(def workflow.Definition, record workflowstore.WorkflowRecord, catalog workflow.TargetAgentCatalog) (*pb.WorkflowDefinition, error) {
 	projectedRecord, err := ProjectRecord(record)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	api := &pb.WorkflowDefinition{Workflow: projectedRecord}
 	groupKeyByID := make(map[string]string, len(def.NodeGroups))
@@ -85,7 +87,6 @@ func ProjectDefinition(def workflow.Definition, record workflowstore.WorkflowRec
 			SortOrder:   int32(group.SortOrder),
 		})
 	}
-	nodeKinds := make(map[string]workflow.NodeKind, len(def.Nodes))
 	for _, node := range def.Nodes {
 		identity := node.Identity()
 		var scriptPath *string
@@ -107,13 +108,13 @@ func ProjectDefinition(def workflow.Definition, record workflowstore.WorkflowRec
 		}
 		kind, err := protoapi.WorkflowNodeKind.Encode(string(node.Kind()))
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		var completion *pb.CompletionMode
 		if value := workflow.NodeCompletionMode(node); value != "" {
 			mode, err := protoapi.WorkflowCompletionMode.Encode(value)
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			completion = &mode
 		}
@@ -130,7 +131,6 @@ func ProjectDefinition(def workflow.Definition, record workflowstore.WorkflowRec
 			ScriptPath:         scriptPath,
 			JoinInputProviders: projectedJoinProviders,
 		})
-		nodeKinds[nodeID] = node.Kind()
 	}
 	for _, group := range def.TransitionGroups {
 		api.TransitionGroups = append(api.TransitionGroups, &pb.WorkflowTransitionGroup{
@@ -147,7 +147,7 @@ func ProjectDefinition(def workflow.Definition, record workflowstore.WorkflowRec
 		for _, parameter := range edge.Parameters {
 			purpose, err := protoapi.WorkflowParameterPurpose.Encode(string(workflow.CanonicalParameterPurpose(parameter.Purpose)))
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			parameters = append(parameters, &pb.Parameter{Key: parameter.Key, Description: parameter.Description, Purpose: purpose})
 		}
@@ -160,7 +160,7 @@ func ProjectDefinition(def workflow.Definition, record workflowstore.WorkflowRec
 		contextMode, contextErr := protoapi.WorkflowContextMode.Encode(string(edge.ContextMode))
 		source, sourceErr := apiContextSource(edge.ContextSource)
 		if err := errors.Join(assigneeErr, thinkingErr, contextErr, sourceErr); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		api.Edges = append(api.Edges, &pb.WorkflowEdge{
 			Id:                 string(edge.ID),
@@ -179,8 +179,8 @@ func ProjectDefinition(def workflow.Definition, record workflowstore.WorkflowRec
 			OutputRequirements: requirements,
 		})
 	}
-	api.DerivedWiring, err = DerivedWiring(def, catalogs...)
-	return api, nodeKinds, err
+	api.DerivedWiring, err = DerivedWiring(def, catalog)
+	return api, err
 }
 
 func ProjectRecord(record workflowstore.WorkflowRecord) (*pb.WorkflowRecord, error) {

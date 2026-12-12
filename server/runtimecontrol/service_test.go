@@ -1228,7 +1228,15 @@ func TestPreparedLiveSteerObservationAndHistory(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, handle, accepted, err := service.SubmitLiveSteer(t.Context(), runtimeids.NewQueueItemID().String(), prepared, engine, nil)
+			history := runtimeControlPromptHistoryStoresLoad(t, store.Meta().SessionID)
+			history.SetRecordContextError(context.Canceled)
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			_, handle, accepted, err := service.SubmitLiveSteer(ctx, runtimeids.NewQueueItemID().String(), prepared, engine, func(commit func() (bool, error)) (bool, error) {
+				committed, err := commit()
+				stop()
+				return committed, err
+			})
 			if err != nil || !accepted || handle == nil {
 				t.Fatalf("acceptance = %t, handle=%v, err=%v", accepted, handle, err)
 			}
@@ -1237,7 +1245,9 @@ func TestPreparedLiveSteerObservationAndHistory(t *testing.T) {
 			if err != nil || outcome.Status != runtime.RunStatusCompleted {
 				t.Fatalf("outcome = %+v, err=%v", outcome, err)
 			}
-			waitForRuntimeControlPromptHistoryCount(t, runtimeControlPromptHistoryStoresLoad(t, store.Meta().SessionID), prepared.HistoryText(), 1)
+			if count := history.CountText(prepared.HistoryText()); count != 1 {
+				t.Fatalf("accepted history count = %d", count)
+			}
 		})
 	}
 }
@@ -2738,12 +2748,12 @@ func TestServiceAdmitQueuedPromptCommandUsesExpandedExecutionAndCanonicalPresent
 		t.Fatal(err)
 	}
 	prepared.QueueItemID = request.QueueItemId
-	result, err := service.AdmitChatQueuedUserInput(t.Context(), request.SessionId, prepared)
+	result, err := service.AdmitChatUserTurn(t.Context(), request.SessionId, runtimeinput.PendingWorkLaneQueue, prepared)
 	if err != nil {
-		t.Fatalf("AdmitChatQueuedUserInput: %v", err)
+		t.Fatal(err)
 	}
 	if !result.Accepted || result.QueueItemID.IsZero() {
-		t.Fatalf("AdmitChatQueuedUserInput = %+v, want accepted Queue Item", result)
+		t.Fatalf("queue admission = %+v, want accepted Queue Item", result)
 	}
 	status := waitForRuntimeControlQueuedStatus(t, statuses, result.QueueItemID.String(), runtime.QueuedUserMessageAccepted)
 	if status.Text != "/review src" {
@@ -2772,15 +2782,8 @@ func TestServiceAdmitQueuedPromptCommandUsesExpandedExecutionAndCanonicalPresent
 }
 
 func TestServiceChatAdmissionsPreservePromptHistoryFailureAfterAcceptance(t *testing.T) {
-	tests := []struct {
-		name string
-		run  func(*Service, context.Context, string, PreparedUserTurn) (serverapi.ChatInputAdmissionResult, error)
-	}{
-		{name: "Steer", run: (*Service).AdmitChatUserTurn},
-		{name: "Queue", run: (*Service).AdmitChatQueuedUserInput},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
+	for _, lane := range []runtimeinput.PendingWorkLane{runtimeinput.PendingWorkLaneSteer, runtimeinput.PendingWorkLaneQueue} {
+		t.Run(string(lane), func(t *testing.T) {
 			store, engine, service := newRuntimeControlTestService(t, finalResponseRuntimeControlClient(), nil, runtime.Config{})
 			historyErr := errors.New("prompt history unavailable")
 			runtimeControlPromptHistoryStoresLoad(t, store.Meta().SessionID).SetRecordError(historyErr)
@@ -2790,17 +2793,12 @@ func TestServiceChatAdmissionsPreservePromptHistoryFailureAfterAcceptance(t *tes
 				t.Fatal(err)
 			}
 			prepared.QueueItemID = runtimeids.NewQueueItemID().String()
-			result, err := test.run(
-				service,
-				t.Context(),
-				store.Meta().SessionID,
-				prepared,
-			)
+			result, err := service.AdmitChatUserTurn(t.Context(), store.Meta().SessionID, lane, prepared)
 			if err != nil {
-				t.Fatalf("%s admission: %v", test.name, err)
+				t.Fatalf("%s admission: %v", lane, err)
 			}
 			if !result.Accepted || result.QueueItemID.IsZero() {
-				t.Fatalf("%s result = %+v, want accepted Queue Item", test.name, result)
+				t.Fatalf("%s result = %+v, want accepted Queue Item", lane, result)
 			}
 			if !errors.Is(result.PromptHistoryFailure, historyErr) {
 				t.Fatalf("prompt-history failure = %v, want %v", result.PromptHistoryFailure, historyErr)

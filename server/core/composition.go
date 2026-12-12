@@ -268,7 +268,6 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 		cleanupNewFailure()
 		return nil, fmt.Errorf("workflow bundle: definitions: %w", err)
 	}
-	workflowTaskProjector := workflowview.NewTaskProjector()
 	workflowActivity, err := workflowview.NewActivity(metadataStore)
 	if err != nil {
 		cleanupNewFailure()
@@ -292,7 +291,7 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 	}
 	runtimeRegistry.WithWorkflowEventPublisher(workflowStore.PublishWorkflowEvent)
 	workflowTaskMutations := workflowexecution.NewTaskMutationCoordinator()
-	workflowExecutionTargets := taskExecutionTargetInfrastructure{service: worktreeService, git: gitInspector}
+
 	workflowRuntimeStarter, err = workflowrunner.NewStarter(cfg, metadataStore, workflowStore, connections, runtimeRegistry, workflowrunner.StarterOptions{
 		ConnectionRotation:         connectionRotation,
 		WorkspaceConfigLoadOptions: opts.WorkspaceConfigLoadOptions,
@@ -312,7 +311,7 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 		workflowexecution.CurrentNodeControllerConfig{
 			AgentConcurrency: cfg.Settings.Workflow.Concurrency,
 			Attention:        workflowAttentionFinalizer,
-			ExecutionTargets: workflowExecutionTargets,
+			ExecutionTargets: worktreeService,
 		},
 	)
 	if err != nil {
@@ -322,7 +321,6 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 	runtimeAuthority.SetWorkflowSessionExecutionOwner(workflowController)
 	workflowTaskStatusProjection, err := workflowview.NewTaskStatusProjection(
 		workflowStore,
-		workflowTaskProjector,
 		workflowController,
 	)
 	if err != nil {
@@ -339,7 +337,7 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 		cleanupNewFailure()
 		return nil, fmt.Errorf("workflow bundle: task search: %w", err)
 	}
-	workflowTaskDependencies, err := workflowview.NewTaskDependencies(metadataStore, workflowTaskStatusProjection, workflowTaskDependencyCounter)
+	workflowTaskDependencies, err := workflowview.NewTaskDependencies(workflowTaskStatusProjection, workflowTaskDependencyCounter)
 	if err != nil {
 		cleanupNewFailure()
 		return nil, fmt.Errorf("workflow bundle: task dependencies: %w", err)
@@ -370,7 +368,7 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 		TaskSessions:     workflowTaskSessions,
 		Activity:         workflowActivity,
 		Attention:        workflowAttention,
-	}, workflowRoleResolver, workflowTaskMutations, workflowsvc.WithExecutionTargetInfrastructure(workflowExecutionTargets), workflowsvc.WithTaskWorktreeDeleter(taskWorktreeDeleter{service: worktreeService}), workflowsvc.WithCurrentNodeExecution(workflowController), workflowsvc.WithWorkflowAttentionFinalizer(workflowAttentionFinalizer), workflowsvc.WithWorkflowTaskSetupEventPublisher(worktreeService))
+	}, workflowRoleResolver, workflowTaskMutations, workflowsvc.WithExecutionTargetInfrastructure(worktreeService), workflowsvc.WithTaskWorktreeDeleter(taskWorktreeDeleter{service: worktreeService}), workflowsvc.WithCurrentNodeExecution(workflowController), workflowsvc.WithWorkflowAttentionFinalizer(workflowAttentionFinalizer), workflowsvc.WithWorkflowTaskSetupEventPublisher(worktreeService))
 	if err != nil {
 		cleanupNewFailure()
 		return nil, fmt.Errorf("workflow bundle: service: %w", err)
@@ -500,133 +498,6 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 		}
 	}
 	return core, nil
-}
-
-type taskExecutionTargetInfrastructure struct {
-	service *worktree.Service
-	git     *worktree.GitInspector
-}
-
-func (i taskExecutionTargetInfrastructure) InspectProspectiveInitialTaskBranch(ctx context.Context, req workflowsvc.InitialTaskBranchInspectionRequest) error {
-	if i.service == nil {
-		return errors.New("worktree service is required")
-	}
-	return i.service.InspectProspectiveInitialTaskBranch(ctx, req.SourceWorkspaceRoot, req.BranchName)
-}
-
-func (i taskExecutionTargetInfrastructure) AssertInitialTaskBranch(ctx context.Context, req workflowsvc.InitialTaskBranchAssertionRequest) error {
-	if i.service == nil {
-		return errors.New("worktree service is required")
-	}
-	return i.service.AssertInitialTaskBranch(ctx, req.TaskID, req.BranchName)
-}
-
-func (i taskExecutionTargetInfrastructure) ResolveExecutionTarget(ctx context.Context, req workflowsvc.ExecutionTargetResolveRequest) (workflowstore.ExecutionTargetSnapshot, error) {
-	if i.git == nil {
-		return workflowstore.ExecutionTargetSnapshot{}, errors.New("git inspector is required")
-	}
-	if err := req.Selection.Validate(); err != nil {
-		return workflowstore.ExecutionTargetSnapshot{}, err
-	}
-	var revision worktree.GitRevision
-	var err error
-	switch req.Selection.Mode {
-	case workflow.ExecutionTargetModeHead:
-		revision, err = i.git.ResolveHEAD(ctx, req.SourceWorkspaceRoot)
-	case workflow.ExecutionTargetModeDefaultBranch:
-		var defaultBranch worktree.GitDefaultBranch
-		defaultBranch, err = i.git.ResolveDefaultBranch(ctx, req.SourceWorkspaceRoot)
-		if err == nil {
-			revision, err = i.git.ResolveRevision(ctx, req.SourceWorkspaceRoot, defaultBranch.Ref)
-		}
-	case workflow.ExecutionTargetModeCustomRef:
-		revision, err = i.git.ResolveRevision(ctx, req.SourceWorkspaceRoot, *req.Selection.CustomRef)
-	default:
-		return workflowstore.ExecutionTargetSnapshot{}, fmt.Errorf("execution target mode %q is not managed", req.Selection.Mode)
-	}
-	if err != nil {
-		return workflowstore.ExecutionTargetSnapshot{}, err
-	}
-	requestedRef := revision.RequestedRef
-	commitOID := revision.CommitOID
-	return workflowstore.ExecutionTargetSnapshot{
-		Mode:         req.Selection.Mode,
-		RequestedRef: &requestedRef,
-		ResolvedRef:  revision.CanonicalRef,
-		CommitOID:    &commitOID,
-		Provenance:   workflowstore.ExecutionTargetProvenanceResolved,
-	}, nil
-}
-
-func (i taskExecutionTargetInfrastructure) MaterializeExecutionTarget(ctx context.Context, req workflowsvc.ExecutionTargetMaterializeRequest) (workflowsvc.ExecutionTargetMaterialization, error) {
-	if i.service == nil {
-		return workflowsvc.ExecutionTargetMaterialization{}, errors.New("worktree service is required")
-	}
-	if req.Snapshot.Mode == workflow.ExecutionTargetModeNone {
-		prepared, err := i.service.PrepareTaskExecutionRoot(ctx, worktree.TaskExecutionRootPreparationRequest{
-			Purpose: req.Purpose,
-			TaskID:  req.TaskID, SetupOperationID: req.SetupOperationID, SetupRequirement: req.SetupRequirement,
-		})
-		return workflowsvc.ExecutionTargetMaterialization{RetainedPreviousWorktree: prepared.RetainedPreviousWorktree}, err
-	}
-	prepared, err := i.service.PrepareTaskExecutionRoot(ctx, worktree.TaskExecutionRootPreparationRequest{
-		Purpose:          req.Purpose,
-		TaskID:           req.TaskID,
-		SetupOperationID: req.SetupOperationID,
-		BranchName:       req.InitialBranchAssertion,
-		ManagedTarget: &worktree.GitRevision{
-			RequestedRef: *req.Snapshot.RequestedRef,
-			CommitOID:    *req.Snapshot.CommitOID,
-			CanonicalRef: req.Snapshot.ResolvedRef,
-		},
-		SetupRequirement: req.SetupRequirement,
-	})
-	if prepared.Root.Managed == nil {
-		if err == nil {
-			return workflowsvc.ExecutionTargetMaterialization{}, errors.New("prepared task execution root is not managed")
-		}
-		return workflowsvc.ExecutionTargetMaterialization{RetainedPreviousWorktree: prepared.RetainedPreviousWorktree}, err
-	}
-	var retainedWorktree *worktreepb.RegisteredFacts
-	if prepared.Materialization != nil {
-		retainedWorktree = prepared.Materialization.Worktree.GetRegistered()
-	}
-	return workflowsvc.ExecutionTargetMaterialization{
-		RetainedRoot:             prepared.Root.Managed,
-		SetupResult:              prepared.SetupResult,
-		RetainedWorktree:         retainedWorktree,
-		RetainedPreviousWorktree: prepared.RetainedPreviousWorktree,
-	}, err
-}
-
-func (i taskExecutionTargetInfrastructure) RestoreExecutionTarget(ctx context.Context, req workflow.ExecutionTargetRestoreRequest) error {
-	if i.service == nil {
-		return errors.New("worktree service is required")
-	}
-	_, err := i.service.RestoreLockedTaskWorktree(ctx, worktree.LockedTaskWorktreeRestoreRequest{
-		TaskID:           req.TaskID,
-		BranchName:       req.InitialBranchAssertion,
-		SetupOperationID: req.SetupOperationID,
-	})
-	return executionTargetError(err)
-}
-
-func (i taskExecutionTargetInfrastructure) InspectExecutionTarget(ctx context.Context, req workflow.ExecutionTargetRestoreRequest) error {
-	return executionTargetError(i.service.InspectLockedTaskWorktree(ctx, worktree.LockedTaskWorktreeRestoreRequest{
-		TaskID: req.TaskID, BranchName: req.InitialBranchAssertion,
-	}))
-}
-
-func (i taskExecutionTargetInfrastructure) InspectReplacementBranch(ctx context.Context, taskID workflow.TaskID, branch *string) error {
-	return i.service.InspectTaskReplacementBranch(ctx, taskID, branch)
-}
-
-func executionTargetError(err error) error {
-	var locked *worktree.LockedTaskWorktreeError
-	if errors.As(err, &locked) {
-		return &serverapi.WorkflowLockedExecutionTargetError{Cause: serverapi.WorkflowLockedExecutionTargetCause(locked.Cause)}
-	}
-	return err
 }
 
 type workflowApprovalProjection struct {

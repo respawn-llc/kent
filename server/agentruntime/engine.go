@@ -559,58 +559,51 @@ func plainQueuedUserInput(text string) QueuedUserInput {
 }
 
 func (e *Engine) QueueUserMessage(ctx context.Context, text string) (QueuedUserMessage, error) {
-	return e.queueUserInput(ctx, plainQueuedUserInput(text), false, false, nil)
+	return e.queueUserInput(ctx, runtimeinput.PendingWorkLaneQueue, plainQueuedUserInput(text), false, nil)
 }
 
-func (e *Engine) QueueUserInput(ctx context.Context, input QueuedUserInput) (QueuedUserMessage, error) {
-	return e.queueUserInput(ctx, input, false, true, nil)
-}
-
-func (e *Engine) QueueUserInputWithAcceptance(
+func (e *Engine) AdmitUserInput(
 	ctx context.Context,
+	lane runtimeinput.PendingWorkLane,
 	input QueuedUserInput,
 	accept CommandAcceptance,
 ) (QueuedUserMessage, error) {
-	return e.queueUserInput(ctx, input, false, true, accept)
+	return e.queueUserInput(ctx, lane, input, true, accept)
 }
 
 func (e *Engine) queueUserInput(
 	ctx context.Context,
+	lane runtimeinput.PendingWorkLane,
 	input QueuedUserInput,
-	forceAutoDrain bool,
 	autoStart bool,
 	accept CommandAcceptance,
 ) (QueuedUserMessage, error) {
 	if err := input.Validate(); err != nil {
 		return QueuedUserMessage{}, err
 	}
-	return e.queueMessage(ctx, input.ID, llm.Message{Role: llm.RoleUser, Content: textutil.Value(input.ExecutionText)}, input.CanonicalPresentation, textutil.Value(input.ExecutionText), forceAutoDrain, autoStart, accept)
+	return e.queueAction(ctx, lane, QueuedUserMessage{
+		ID: input.ID, Message: &llm.Message{Role: llm.RoleUser, Content: textutil.Value(input.ExecutionText)},
+		CanonicalPresentation: input.CanonicalPresentation,
+	}, textutil.Value(input.ExecutionText), autoStart, accept)
 }
 
 func (e *Engine) QueueAgentSteer(ctx context.Context, steer AgentSteer, accept CommandAcceptance) (QueuedUserMessage, error) {
+	return e.queueAgentSteer(ctx, steer, true, accept)
+}
+
+func (e *Engine) queueAgentSteer(ctx context.Context, steer AgentSteer, autoStart bool, accept CommandAcceptance) (QueuedUserMessage, error) {
 	message := steer.Message()
 	if message.Content == nil {
 		return QueuedUserMessage{}, errInvalidQueuedUserMessage
 	}
-	return e.queueMessage(ctx, runtimeids.NewQueueItemID().String(), message, *message.Content, steer.initialPrompt, true, true, accept)
-}
-
-func (e *Engine) queueMessage(ctx context.Context, id string, message llm.Message, presentation string, namingTask *string, forceAutoDrain, autoStart bool, accept CommandAcceptance) (QueuedUserMessage, error) {
-	if e == nil || e.closed.Load() {
-		return QueuedUserMessage{}, ErrEngineClosed
-	}
-	if ctx != nil {
-		if err := context.Cause(ctx); err != nil {
+	if !autoStart && steer.initialPrompt != nil {
+		if err := e.store.CaptureInitialPromptPreview(*steer.initialPrompt); err != nil {
 			return QueuedUserMessage{}, err
 		}
 	}
-	return e.queueMessageRaw(id, message, presentation, namingTask, forceAutoDrain, autoStart, accept)
-}
-
-func (e *Engine) queueMessageRaw(id string, message llm.Message, presentation string, namingTask *string, forceAutoDrain, autoStart bool, accept CommandAcceptance) (QueuedUserMessage, error) {
-	return e.queueActionRaw(QueuedUserMessage{
-		ID: id, Message: &message, CanonicalPresentation: presentation,
-	}, namingTask, forceAutoDrain, autoStart, accept)
+	return e.queueAction(ctx, runtimeinput.PendingWorkLaneSteer, QueuedUserMessage{
+		ID: runtimeids.NewQueueItemID().String(), Message: &message, CanonicalPresentation: *message.Content,
+	}, steer.initialPrompt, autoStart, accept)
 }
 
 // QueueShellInput accepts executable work in the ordinary Steer/Queue owner.
@@ -619,27 +612,23 @@ func (e *Engine) QueueShellInput(ctx context.Context, id runtimeids.QueueItemID,
 	if id.IsZero() || strings.TrimSpace(command.Command) == "" {
 		return QueuedUserMessage{}, errors.New("Shell requires a Queue Item identity and command")
 	}
-	if lane != runtimeinput.PendingWorkLaneQueue && lane != runtimeinput.PendingWorkLaneSteer {
-		return QueuedUserMessage{}, fmt.Errorf("invalid Shell lane %q", lane)
-	}
+	return e.queueAction(ctx, lane, QueuedUserMessage{
+		ID: id.String(), Shell: &command, CanonicalPresentation: command.CanonicalInput(),
+	}, nil, true, accept)
+}
+
+func (e *Engine) queueAction(ctx context.Context, lane runtimeinput.PendingWorkLane, liveItem QueuedUserMessage, namingTask *string, autoStart bool, accept CommandAcceptance) (QueuedUserMessage, error) {
 	if e == nil || e.closed.Load() {
 		return QueuedUserMessage{}, ErrEngineClosed
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	if err := context.Cause(ctx); err != nil {
 		return QueuedUserMessage{}, err
 	}
-	return e.queueActionRaw(QueuedUserMessage{
-		ID: id.String(), Shell: &command, CanonicalPresentation: command.CanonicalInput(),
-	}, nil, lane == runtimeinput.PendingWorkLaneSteer, true, accept)
-}
-
-func (e *Engine) queueActionRaw(liveItem QueuedUserMessage, namingTask *string, forceAutoDrain, autoStart bool, accept CommandAcceptance) (QueuedUserMessage, error) {
 	if err := e.requirePendingWorkCapacity(); err != nil {
 		return QueuedUserMessage{}, err
-	}
-	lane := runtimeinput.PendingWorkLaneQueue
-	if forceAutoDrain {
-		lane = runtimeinput.PendingWorkLaneSteer
 	}
 	var item QueuedUserMessage
 	var unavailable *LiveRunAdmissionUnavailable
@@ -653,7 +642,7 @@ func (e *Engine) queueActionRaw(liveItem QueuedUserMessage, namingTask *string, 
 			return false, nil
 		}
 		var err error
-		item, err = e.acceptPendingMessage(liveItem, lane, namingTask, autoStart, nil)
+		item, err = e.acceptPendingMessage(ctx, liveItem, lane, namingTask, autoStart, nil)
 		return err == nil, err
 	})
 	if err != nil {
@@ -668,7 +657,7 @@ func (e *Engine) queueActionRaw(liveItem QueuedUserMessage, namingTask *string, 
 	if unavailable == nil {
 		return QueuedUserMessage{}, context.Canceled
 	}
-	if forceAutoDrain && e.waitingForLiveRunStepStart() {
+	if lane == runtimeinput.PendingWorkLaneSteer && e.waitingForLiveRunStepStart() {
 		if accept != nil {
 			return QueuedUserMessage{}, unavailable
 		}
@@ -679,7 +668,7 @@ func (e *Engine) queueActionRaw(liveItem QueuedUserMessage, namingTask *string, 
 	}
 	committed, err = runCommandAcceptance(accept, func() (bool, error) {
 		var queueErr error
-		item, queueErr = e.acceptPendingMessage(liveItem, lane, namingTask, autoStart, nil)
+		item, queueErr = e.acceptPendingMessage(ctx, liveItem, lane, namingTask, autoStart, nil)
 		return queueErr == nil, queueErr
 	})
 	if err := commandAcceptanceResult(committed, err); err != nil {
@@ -691,7 +680,7 @@ func (e *Engine) queueActionRaw(liveItem QueuedUserMessage, namingTask *string, 
 	return item, nil
 }
 
-func (e *Engine) acceptPendingMessage(item QueuedUserMessage, lane runtimeinput.PendingWorkLane, namingTask *string, autoStart bool, reserved *liveRunGroup) (QueuedUserMessage, error) {
+func (e *Engine) acceptPendingMessage(ctx context.Context, item QueuedUserMessage, lane runtimeinput.PendingWorkLane, namingTask *string, autoStart bool, reserved *liveRunGroup) (QueuedUserMessage, error) {
 	e.lifecycleMu.Lock()
 	if e.closed.Load() || e.lifecycleClosed {
 		e.lifecycleMu.Unlock()
@@ -717,7 +706,7 @@ func (e *Engine) acceptPendingMessage(item QueuedUserMessage, lane runtimeinput.
 			disposition = runtimeinput.InputAdmissionStartedShell
 		}
 	}
-	queued, err := e.enqueueForCurrentRun(item, association)
+	queued, err := e.enqueueForCurrentRun(ctx, item, association)
 	queued.Disposition = disposition
 	e.lifecycleMu.Unlock()
 	if err == nil {
@@ -820,16 +809,7 @@ func (e *Engine) SubmitAgentSteerWithHooks(ctx context.Context, steer AgentSteer
 		if err := e.ensureMetaContextForRequest(stepCtx, stepID); err != nil {
 			return err
 		}
-		message := steer.Message()
-		if message.Content == nil {
-			return errInvalidQueuedUserMessage
-		}
-		if steer.initialPrompt != nil {
-			if err := e.store.CaptureInitialPromptPreview(*steer.initialPrompt); err != nil {
-				return err
-			}
-		}
-		item, err := e.queueMessage(stepCtx, runtimeids.NewQueueItemID().String(), message, *message.Content, steer.initialPrompt, true, false, nil)
+		item, err := e.queueAgentSteer(stepCtx, steer, false, nil)
 		if err != nil {
 			return err
 		}
@@ -866,7 +846,7 @@ func (e *Engine) submitUserMessageWithOutcome(ctx context.Context, text string, 
 		if err := e.ensureMetaContextForRequest(stepCtx, stepID); err != nil {
 			return err
 		}
-		item, err := e.queueUserInput(stepCtx, plainQueuedUserInput(text), true, false, accept)
+		item, err := e.queueUserInput(stepCtx, runtimeinput.PendingWorkLaneSteer, plainQueuedUserInput(text), false, accept)
 		if err != nil {
 			return err
 		}

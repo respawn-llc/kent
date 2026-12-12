@@ -113,7 +113,7 @@ func (d *TaskDetail) task(ctx context.Context, taskID string) (*taskpb.TaskDetai
 	if !ok {
 		return nil, fmt.Errorf("task status projection omitted Task %q", taskID)
 	}
-	projectedDependencies, err := d.dependencies.projectTaskDependencies(ctx, taskID, observation, d.queries)
+	projectedDependencies, err := d.dependencies.projectTaskDependencies(ctx, taskID, observation)
 	if err != nil {
 		return nil, err
 	}
@@ -168,7 +168,7 @@ func (d *TaskDetail) task(ctx context.Context, taskID string) (*taskpb.TaskDetai
 		return nil, err
 	}
 	detail := &taskpb.TaskDetail{
-		Summary: taskSummary(task, projected.Status, projected.Done),
+		Summary: taskSummary(task, projected.Status),
 		Project: project,
 		Workflow: &taskpb.TaskWorkflowSummary{
 			WorkflowId:  definition.domain.ID.String(),

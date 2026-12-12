@@ -16,48 +16,27 @@ import (
 func registerSessionLifecycleGatewayBinaryBindings(bindings map[string]gatewayBinaryBinding) error {
 	return errors.Join(
 		registerSessionLifecycleUnary(bindings, "Promote",
-			func() *sessionlaunchpb.SessionPromoteRequest {
-				return &sessionlaunchpb.SessionPromoteRequest{}
-			},
 			apicontract.SessionLifecycleService.Promote),
 		registerSessionLifecycleUnary(bindings, "GetInitialInput",
-			func() *sessionlaunchpb.SessionInitialInputRequest {
-				return &sessionlaunchpb.SessionInitialInputRequest{}
-			},
 			apicontract.SessionLifecycleService.GetInitialInput),
 		registerSessionLifecycleUnary(bindings, "PersistInputDraft",
-			func() *sessionlaunchpb.SessionPersistInputDraftRequest {
-				return &sessionlaunchpb.SessionPersistInputDraftRequest{}
-			},
 			apicontract.SessionLifecycleService.PersistInputDraft),
 		registerSessionLifecycleUnary(bindings, "RetargetWorkspace",
-			func() *sessionlaunchpb.SessionRetargetWorkspaceRequest {
-				return &sessionlaunchpb.SessionRetargetWorkspaceRequest{}
-			},
 			apicontract.SessionLifecycleService.RetargetSessionWorkspace),
 		registerSessionLifecycleUnary(bindings, "ResolveTransition",
-			func() *sessionlaunchpb.SessionResolveTransitionRequest {
-				return &sessionlaunchpb.SessionResolveTransitionRequest{}
-			},
 			apicontract.SessionLifecycleService.ResolveTransition),
 	)
 }
 
-func registerSessionLifecycleUnary[Target runtimeControlTarget, Request interface {
-	proto.Message
-	GetSessionId() Target
-}, Success proto.Message](
+func registerSessionLifecycleUnary[Target runtimeControlTarget, Request sessionRequest[Target, Payload], Success proto.Message, Payload any](
 	bindings map[string]gatewayBinaryBinding,
 	name protoreflect.Name,
-	newRequest func() Request,
 	invoke func(apicontract.SessionLifecycleService, context.Context, Request) (Success, error),
 ) error {
 	return registerGatewayBinaryUnary(bindings,
 		sessionlaunchpb.File_kent_api_session_launch_session_lifecycle_proto.Services().ByName("SessionLifecycleService"),
-		name, gatewayBinaryCoreActiveOrdinary, newRequest,
-		func(request Request) (routeScopeParams, error) {
-			return runtimeControlScope(request.GetSessionId()), nil
-		},
+		name, gatewayBinaryCoreActiveOrdinary,
+		sessionRequestScope[Request, Target, Payload],
 		func(g *Gateway, ctx context.Context, _ *connectionState, request Request) (Success, error) {
 			return invoke(g.deps.SessionLifecycleClient(), ctx, request)
 		},

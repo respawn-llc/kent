@@ -26,9 +26,6 @@ func registerSessionRemovalGatewayBinaryBindings(bindings map[string]gatewayBina
 			service,
 			"Archive",
 			gatewayBinaryCoreActiveOrdinary,
-			func() *sessionlaunchpb.SessionArchiveRequest {
-				return &sessionlaunchpb.SessionArchiveRequest{}
-			},
 			nil,
 			func(
 				g *Gateway,
@@ -56,9 +53,6 @@ func registerSessionRemovalGatewayBinaryBindings(bindings map[string]gatewayBina
 			service,
 			"Delete",
 			gatewayBinaryCoreActiveOrdinary,
-			func() *sessionlaunchpb.SessionDeleteRequest {
-				return &sessionlaunchpb.SessionDeleteRequest{}
-			},
 			nil,
 			func(
 				g *Gateway,

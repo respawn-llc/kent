@@ -254,7 +254,6 @@ func TestBoardDoesNotResolveLiveSessionLabelsForMultipleCards(t *testing.T) {
 	}
 	projection, err := NewTaskStatusProjection(
 		fixture.store,
-		NewTaskProjector(),
 		staticTaskStatusLiveObservationSource{
 			observation: workflowexecution.WorkflowTaskExecutionObservation{
 				Executions: executions,
@@ -364,7 +363,6 @@ func TestBoardListNodeCardsFailsWhenTaskIsDeletedBeforeProjection(t *testing.T) 
 	started := fixture.startTask(t, "Deleted during board read")
 	projection, err := NewTaskStatusProjection(
 		fixture.store,
-		NewTaskProjector(),
 		taskStatusLiveObservationSourceFunc(func(taskIDs []workflow.TaskID) (workflowexecution.WorkflowTaskExecutionObservation, error) {
 			observation, err := fixture.quiescence.ObserveWorkflowTaskExecutions(taskIDs)
 			if err != nil {

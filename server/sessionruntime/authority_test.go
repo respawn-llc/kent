@@ -2164,16 +2164,11 @@ func TestAuthorityWithDormantSessionStoreRejectsBlockedAndClosedAdmission(t *tes
 		release, blockErr := authority.BlockSessionStarts(
 			context.Background(),
 			[]runtimeids.SessionID{sessionID},
-			SessionStartBlockMaintenance,
 		)
 		if blockErr != nil {
 			t.Fatalf("block session starts: %v", blockErr)
 		}
-		t.Cleanup(func() {
-			if releaseErr := release.Close(context.Background()); releaseErr != nil {
-				t.Errorf("release session-start block: %v", releaseErr)
-			}
-		})
+		t.Cleanup(release.Release)
 
 		callbackCalled := false
 		_, admissionErr := authority.WithDormantSessionStore(

@@ -285,7 +285,7 @@ func (e *Engine) queueMessageForActiveRun(ctx context.Context, id string, messag
 		if err := context.Cause(ctx); err != nil {
 			return false, err
 		}
-		queuedItem, queueErr := e.acceptPendingMessage(item, runtimeinput.PendingWorkLaneSteer, namingTask, true, group)
+		queuedItem, queueErr := e.acceptPendingMessage(ctx, item, runtimeinput.PendingWorkLaneSteer, namingTask, true, group)
 		if queueErr != nil {
 			return false, queueErr
 		}
@@ -476,7 +476,7 @@ func (c *liveRunCoordinator) beginAdmission() (*liveRunGroup, error) {
 	return c.current, nil
 }
 
-func (e *Engine) enqueueForCurrentRun(item QueuedUserMessage, association queuedUserMessageAssociation) (QueuedUserMessage, error) {
+func (e *Engine) enqueueForCurrentRun(ctx context.Context, item QueuedUserMessage, association queuedUserMessageAssociation) (QueuedUserMessage, error) {
 	c := e.liveRun
 	if item.Message != nil && item.Message.Role == llm.RoleUser && item.Message.Content != nil {
 		// Reject a stopped join before preparing its preview. Persistence can
@@ -495,6 +495,10 @@ func (e *Engine) enqueueForCurrentRun(item QueuedUserMessage, association queued
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// Stop can cancel the accepting execution while the preview is saving.
+	if err := context.Cause(ctx); err != nil {
+		return QueuedUserMessage{}, err
+	}
 	if association.run != nil && association.run != c.current {
 		return QueuedUserMessage{}, context.Canceled
 	}

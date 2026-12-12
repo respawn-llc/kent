@@ -11,7 +11,6 @@ import (
 func registerSpeechGatewayBinaryBindings(bindings map[string]gatewayBinaryBinding) error {
 	service := speechpb.File_kent_api_speech_speech_proto.Services().ByName("SpeechService")
 	return registerBootstrapUnary(bindings, service, "GetAvailability", gatewayBinaryCoreActiveOrdinary,
-		func() *emptypb.Empty { return &emptypb.Empty{} },
 		func(g *Gateway, ctx context.Context, _ *connectionState, req *emptypb.Empty) (*speechpb.Availability, error) {
 			client := g.deps.SpeechClient()
 			if client == nil {

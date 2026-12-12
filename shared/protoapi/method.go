@@ -21,15 +21,16 @@ type SubscriptionOperations struct {
 	Completion Operation
 }
 
-func ResolveProgressOperation(descriptor protoreflect.MethodDescriptor) (Operation, error) {
+func ResolveProgressOperations(descriptor protoreflect.MethodDescriptor) (Operation, Operation, error) {
 	operation, err := OperationFromDescriptor(descriptor)
 	if err != nil {
-		return Operation{}, err
+		return Operation{}, Operation{}, err
 	}
 	if operation.Options.Kind != sharedpb.OperationKind_OPERATION_KIND_PROGRESS {
-		return Operation{}, fmt.Errorf("%s is not a progress operation", descriptor.FullName())
+		return Operation{}, Operation{}, fmt.Errorf("%s is not a progress operation", descriptor.FullName())
 	}
-	return resolveAssociatedNotification(operation, "progress", operation.Options.Event)
+	event, err := resolveAssociatedNotification(operation, "progress", operation.Options.Event)
+	return operation, event, err
 }
 
 func ResolveSubscriptionOperations(descriptor protoreflect.MethodDescriptor) (SubscriptionOperations, error) {

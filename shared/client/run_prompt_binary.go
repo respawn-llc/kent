@@ -34,6 +34,6 @@ func (c *Remote) RunPrompt(ctx context.Context, request *runpromptpb.Request, pr
 				&sessioncontract.SessionNotFoundError{SessionID: details.SessionId},
 			)
 		}
-		return generatedOperationFailure(failure.Code)
+		return operationCodeError(failure)
 	})
 }

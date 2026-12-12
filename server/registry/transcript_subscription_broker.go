@@ -16,15 +16,9 @@ import (
 
 const transcriptSubscriptionBufferSize = 256
 
-type transcriptSubscriptionBroker struct {
-	mu          sync.Mutex
-	nextID      uint64
-	closed      bool
-	subscribers map[uint64]*transcriptSubscription
-}
-
 type transcriptSubscription struct {
 	ch      chan *transcriptpb.Message
+	feed    *sessionFeedSequencer
 	onClose func()
 
 	mu       sync.Mutex
@@ -35,115 +29,6 @@ type transcriptSubscription struct {
 }
 
 var transcriptContractViolationsPanic bool
-
-func newTranscriptSubscriptionBroker() *transcriptSubscriptionBroker {
-	return &transcriptSubscriptionBroker{subscribers: make(map[uint64]*transcriptSubscription)}
-}
-
-func (b *transcriptSubscriptionBroker) SubscriberCount() int {
-	if b == nil {
-		return 0
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return len(b.subscribers)
-}
-
-func (b *transcriptSubscriptionBroker) Subscribe(hydration *transcriptpb.Event) (*transcriptSubscription, error) {
-	if b == nil {
-		return nil, fmt.Errorf("transcript stream is unavailable: %w", serverapi.ErrStreamUnavailable)
-	}
-	sub := &transcriptSubscription{ch: make(chan *transcriptpb.Message, transcriptSubscriptionBufferSize)}
-	b.mu.Lock()
-	if b.closed {
-		b.mu.Unlock()
-		sub.closeWithError(io.EOF)
-		return sub, nil
-	}
-	id := b.nextID
-	b.nextID++
-	if err := sub.publish(hydration); err != nil {
-		b.mu.Unlock()
-		sub.closeWithError(transcriptPublishError(err))
-		return sub, nil
-	}
-	sub.onClose = func() {
-		b.mu.Lock()
-		delete(b.subscribers, id)
-		b.mu.Unlock()
-	}
-	b.subscribers[id] = sub
-	b.mu.Unlock()
-	return sub, nil
-}
-
-func (b *transcriptSubscriptionBroker) Publish(events []*transcriptpb.Event) {
-	if b == nil || len(events) == 0 {
-		return
-	}
-	b.mu.Lock()
-	if b.closed {
-		b.mu.Unlock()
-		return
-	}
-	subs := make([]*transcriptSubscription, 0, len(b.subscribers))
-	for _, sub := range b.subscribers {
-		subs = append(subs, sub)
-	}
-	b.mu.Unlock()
-	for _, sub := range subs {
-		for _, event := range events {
-			if err := sub.publish(event); err != nil {
-				sub.closeWithError(transcriptPublishError(err))
-				break
-			}
-		}
-	}
-}
-
-func (b *transcriptSubscriptionBroker) Close(err error) {
-	if b == nil {
-		return
-	}
-	b.mu.Lock()
-	if b.closed {
-		b.mu.Unlock()
-		return
-	}
-	b.closed = true
-	subs := b.detachSubscribersLocked()
-	b.mu.Unlock()
-	closeTranscriptSubscribers(subs, err)
-}
-
-func (b *transcriptSubscriptionBroker) CloseSubscribers(err error) {
-	if b == nil {
-		return
-	}
-	subs := b.detachSubscribers()
-	closeTranscriptSubscribers(subs, err)
-}
-
-func (b *transcriptSubscriptionBroker) detachSubscribers() []*transcriptSubscription {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.detachSubscribersLocked()
-}
-
-func (b *transcriptSubscriptionBroker) detachSubscribersLocked() []*transcriptSubscription {
-	subs := make([]*transcriptSubscription, 0, len(b.subscribers))
-	for id, sub := range b.subscribers {
-		subs = append(subs, sub)
-		delete(b.subscribers, id)
-	}
-	return subs
-}
-
-func closeTranscriptSubscribers(subs []*transcriptSubscription, err error) {
-	for _, sub := range subs {
-		sub.closeWithError(err)
-	}
-}
 
 func (s *transcriptSubscription) publish(event *transcriptpb.Event) error {
 	if s == nil {
@@ -422,8 +307,6 @@ func (s *transcriptSubscription) Next(ctx context.Context) (*transcriptpb.Messag
 		if ok {
 			return evt, nil
 		}
-		s.mu.Lock()
-		defer s.mu.Unlock()
 		if s.err != nil {
 			return nil, serverapi.NormalizeStreamError(s.err)
 		}
@@ -446,13 +329,9 @@ func (s *transcriptSubscription) bindObservation(ctx context.Context, release fu
 		release()
 		return
 	}
-	previous := s.onClose
 	stop := context.AfterFunc(ctx, func() { s.closeWithError(context.Cause(ctx)) })
 	s.onClose = func() {
 		stop()
-		if previous != nil {
-			previous()
-		}
 		release()
 	}
 	s.mu.Unlock()
@@ -470,6 +349,7 @@ func (s *transcriptSubscription) closeWithError(err error) {
 	}
 	s.done = true
 	s.err = err
+	s.feed.subscribers.Delete(s)
 	close(s.ch)
 	onClose = s.onClose
 	s.mu.Unlock()

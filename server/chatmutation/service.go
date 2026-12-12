@@ -37,11 +37,7 @@ type RuntimeAdmissionService interface {
 	AdmitChatUserTurn(
 		context.Context,
 		string,
-		runtimecontrol.PreparedUserTurn,
-	) (serverapi.ChatInputAdmissionResult, error)
-	AdmitChatQueuedUserInput(
-		context.Context,
-		string,
+		runtimeinput.PendingWorkLane,
 		runtimecontrol.PreparedUserTurn,
 	) (serverapi.ChatInputAdmissionResult, error)
 	AdmitManualCompaction(
@@ -254,14 +250,14 @@ func (s *Service) Steer(
 	ctx context.Context,
 	request *chatpb.SteerRequest,
 ) (*chatpb.InputMutationSuccess, error) {
-	return s.runInputMutation(ctx, request.Target, request.Activation, request.QueueItemId, request.InitialInputDraft, inputMutationSteer)
+	return s.runInputMutation(ctx, request.Target, request.Activation, request.QueueItemId, request.InitialInputDraft, runtimeinput.PendingWorkLaneSteer)
 }
 
 func (s *Service) Queue(
 	ctx context.Context,
 	request *chatpb.QueueRequest,
 ) (*chatpb.InputMutationSuccess, error) {
-	return s.runInputMutation(ctx, request.Target, request.Activation, request.QueueItemId, request.InitialInputDraft, inputMutationQueue)
+	return s.runInputMutation(ctx, request.Target, request.Activation, request.QueueItemId, request.InitialInputDraft, runtimeinput.PendingWorkLaneQueue)
 }
 
 func (s *Service) Compact(
@@ -318,21 +314,15 @@ func (s *Service) compact(
 	}, nil
 }
 
-type inputMutationOperation string
-
-const (
-	inputMutationSteer inputMutationOperation = "chat_steer"
-	inputMutationQueue inputMutationOperation = "chat_queue"
-)
-
 func (s *Service) mutateInput(
 	scope operation.OperationScope,
 	targetRequest *chatpb.ChatTarget,
 	activation *chatpb.Activation,
 	queueItemID string,
 	initialDraft *string,
-	operation inputMutationOperation,
+	lane runtimeinput.PendingWorkLane,
 ) (*chatpb.InputMutationSuccess, error) {
+	operation := func() string { return "chat_" + string(lane) }
 	ctx := scope.Context()
 	draft := initialDraft
 	var input runtimeinput.Input
@@ -349,30 +339,30 @@ func (s *Service) mutateInput(
 		if target.SessionID.IsZero() {
 			return nil, err
 		}
-		return inputNotAccepted(target.SessionID, operation, err), nil
+		return inputNotAccepted(target.SessionID, operation(), err), nil
 	}
 	if s.admissions == nil {
-		return inputNotAccepted(target.SessionID, operation, errors.New("user-turn admission service is required")), nil
+		return inputNotAccepted(target.SessionID, operation(), errors.New("user-turn admission service is required")), nil
 	}
 	var prepared *runtimecontrol.PreparedUserTurn
 	if shell == nil {
 		turn, err := s.admissions.PrepareUserTurn(ctx, target.SessionID.String(), input)
 		if err != nil {
-			return inputNotAccepted(target.SessionID, operation, err), nil
+			return inputNotAccepted(target.SessionID, operation(), err), nil
 		}
 		turn.QueueItemID = queueItemID
 		prepared = &turn
 		target, err = s.targets.SelectPlacement(ctx, target, turn.Placement)
 		if err != nil {
-			return inputNotAccepted(target.SessionID, operation, err), nil
+			return inputNotAccepted(target.SessionID, operation(), err), nil
 		}
 		if turn.Placement == promptcommands.PlacementFresh {
-			operation = inputMutationSteer
+			lane = runtimeinput.PendingWorkLaneSteer
 		}
 	}
 	target, err = s.openRuntime(scope, target)
 	if err != nil {
-		return inputNotAccepted(target.SessionID, operation, err), nil
+		return inputNotAccepted(target.SessionID, operation(), err), nil
 	}
 	var admissionResult serverapi.ChatInputAdmissionResult
 	var admissionErr error
@@ -381,20 +371,16 @@ func (s *Service) mutateInput(
 		if err != nil {
 			return nil, err
 		}
-		lane := runtimeinput.PendingWorkLaneSteer
-		if operation == inputMutationQueue {
-			lane = runtimeinput.PendingWorkLaneQueue
-		}
 		admissionResult, admissionErr = s.admissions.AdmitChatShellInput(ctx, target.SessionID, id, runtimeinput.ShellCommand{Command: shell.Command}, lane)
 	} else {
-		admissionResult, admissionErr = s.admitInput(ctx, operation, target.SessionID.String(), *prepared)
+		admissionResult, admissionErr = s.admissions.AdmitChatUserTurn(ctx, target.SessionID.String(), lane, *prepared)
 	}
 	if !admissionResult.Accepted {
-		return inputNotAccepted(target.SessionID, operation, admissionErr), nil
+		return inputNotAccepted(target.SessionID, operation(), admissionErr), nil
 	}
 	if admissionResult.QueueItemID.IsZero() {
 		return nil, errors.Join(
-			fmt.Errorf("accepted Chat %s Queue Item identity is required", operation),
+			fmt.Errorf("accepted Chat %s Queue Item identity is required", operation()),
 			admissionErr,
 		)
 	}
@@ -411,7 +397,7 @@ func (s *Service) mutateInput(
 	case runtimeinput.InputAdmissionPendingQueue:
 		acceptedResult.Disposition = chatpb.InputAdmissionDisposition_INPUT_ADMISSION_DISPOSITION_PENDING_QUEUE
 	default:
-		return nil, fmt.Errorf("accepted Chat %s admission disposition is invalid: %q", operation, admissionResult.Disposition)
+		return nil, fmt.Errorf("accepted Chat %s admission disposition is invalid: %q", operation(), admissionResult.Disposition)
 	}
 	switch {
 	case admissionResult.PromptHistoryFailure != nil:
@@ -419,7 +405,7 @@ func (s *Service) mutateInput(
 			errors.Join(admissionResult.PromptHistoryFailure, admissionErr),
 		)
 	case admissionErr != nil:
-		acceptedResult.Diagnostic = acceptedDiagnostic(string(operation), admissionErr)
+		acceptedResult.Diagnostic = acceptedDiagnostic(operation(), admissionErr)
 	}
 	return &chatpb.InputMutationSuccess{
 		Session: &chatpb.ExistingSessionTarget{SessionId: target.SessionID.String()},
@@ -433,7 +419,7 @@ func (s *Service) runInputMutation(
 	activation *chatpb.Activation,
 	queueItemID string,
 	initialDraft *string,
-	kind inputMutationOperation,
+	kind runtimeinput.PendingWorkLane,
 ) (*chatpb.InputMutationSuccess, error) {
 	if s == nil || s.operations == nil {
 		return nil, errors.New("Chat operation owner is required")
@@ -449,25 +435,6 @@ func (s *Service) prepareRuntime(
 	initialDraft string,
 ) (ResolvedTarget, error) {
 	return s.prepareRuntimeWithDraft(scope, targetRequest, &initialDraft)
-}
-
-func (s *Service) admitInput(
-	ctx context.Context,
-	operation inputMutationOperation,
-	sessionID string,
-	prepared runtimecontrol.PreparedUserTurn,
-) (serverapi.ChatInputAdmissionResult, error) {
-	switch operation {
-	case inputMutationSteer:
-		return s.admissions.AdmitChatUserTurn(ctx, sessionID, prepared)
-	case inputMutationQueue:
-		return s.admissions.AdmitChatQueuedUserInput(ctx, sessionID, prepared)
-	default:
-		return serverapi.ChatInputAdmissionResult{}, fmt.Errorf(
-			"unsupported Chat input mutation %q",
-			operation,
-		)
-	}
 }
 
 func activationInput(activation *chatpb.Activation) (string, runtimeinput.Input, error) {
@@ -570,7 +537,7 @@ func compactionNotAcceptedForCause(cause error) *chatpb.CompactionNotAccepted {
 
 func inputNotAccepted(
 	sessionID runtimeids.SessionID,
-	operation inputMutationOperation,
+	operation string,
 	cause error,
 ) *chatpb.InputMutationSuccess {
 	if cause == nil {
@@ -585,7 +552,7 @@ func inputNotAccepted(
 }
 
 func inputNotAcceptedForCause(
-	operation inputMutationOperation,
+	operation string,
 	cause error,
 ) *chatpb.InputNotAccepted {
 	switch {
@@ -635,7 +602,7 @@ func inputNotAcceptedForCause(
 	}
 	return &chatpb.InputNotAccepted{
 		Reason: &chatpb.InputNotAccepted_InternalFailure{
-			InternalFailure: internalFailure(string(operation), cause),
+			InternalFailure: internalFailure(operation, cause),
 		},
 	}
 }

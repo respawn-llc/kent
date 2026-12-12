@@ -15,11 +15,7 @@ import (
 
 func registerRunPromptGatewayBinaryBinding(bindings map[string]gatewayBinaryBinding) error {
 	method := runpromptpb.File_kent_api_run_prompt_run_prompt_proto.Services().ByName("RunService").Methods().ByName("Prompt")
-	operation, err := protoapi.OperationFromDescriptor(method)
-	if err != nil {
-		return err
-	}
-	progressOperation, err := protoapi.ResolveProgressOperation(method)
+	operation, progressOperation, err := protoapi.ResolveProgressOperations(method)
 	if err != nil {
 		return err
 	}

@@ -17,33 +17,24 @@ func registerPromptGatewayBinaryBindings(bindings map[string]gatewayBinaryBindin
 	services := promptpb.File_kent_api_prompt_prompt_proto.Services()
 	return errors.Join(
 		registerPromptUnary(bindings, services.ByName("QuestionService"), "ListPending", GatewayDependencies.AskViewClient,
-			func() *promptpb.ListPendingRequest { return &promptpb.ListPendingRequest{} },
 			apicontract.AskViewService.ListPendingAsksBySession, promptAnswerBatchFailure),
 		registerPromptUnary(bindings, services.ByName("ApprovalService"), "ListPending", GatewayDependencies.ApprovalViewClient,
-			func() *promptpb.ListPendingRequest { return &promptpb.ListPendingRequest{} },
 			apicontract.ApprovalViewService.ListPendingApprovalsBySession, promptAnswerBatchFailure),
 		registerPromptUnary(bindings, services.ByName("AnswerService"), "AnswerBatch", GatewayDependencies.PromptControlClient,
-			func() *promptpb.AnswerBatchRequest { return &promptpb.AnswerBatchRequest{} },
 			apicontract.PromptControlService.AnswerPromptBatch, promptAnswerBatchFailure),
 	)
 }
 
-func registerPromptUnary[Client any, Request interface {
-	proto.Message
-	GetSessionId() *sharedpb.SessionSelector
-}, Success proto.Message](
+func registerPromptUnary[Client any, Request sessionRequest[*sharedpb.SessionSelector, Payload], Success proto.Message, Payload any](
 	bindings map[string]gatewayBinaryBinding,
 	service protoreflect.ServiceDescriptor,
 	method protoreflect.Name,
 	client func(GatewayDependencies) Client,
-	request func() Request,
 	invoke func(Client, context.Context, Request) (Success, error),
 	failure func(error) proto.Message,
 ) error {
 	return registerGatewayBinaryUnary(bindings, service, method, gatewayBinaryCoreActiveOrdinary,
-		request, func(request Request) (routeScopeParams, error) {
-			return routeScopeParams{sessionSelector: request.GetSessionId()}, nil
-		},
+		sessionRequestScope[Request, *sharedpb.SessionSelector, Payload],
 		func(g *Gateway, ctx context.Context, _ *connectionState, request Request) (Success, error) {
 			return invoke(client(g.deps), ctx, request)
 		},

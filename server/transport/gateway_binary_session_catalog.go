@@ -12,7 +12,6 @@ func registerSessionCatalogGatewayBinaryBindings(bindings map[string]gatewayBina
 		bindings,
 		service,
 		"Page",
-		func() *projectpb.SessionPageRequest { return &projectpb.SessionPageRequest{} },
 		apicontract.ProjectViewService.ListSessionPage,
 		binarySessionPageFailure,
 	)

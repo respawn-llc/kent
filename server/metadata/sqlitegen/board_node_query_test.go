@@ -167,12 +167,8 @@ VALUES (?, ?), (?, ?)`,
 			if err != nil {
 				t.Fatalf("list board node tasks: %v", err)
 			}
-			got := make([]string, 0, len(rows))
-			for _, row := range rows {
-				got = append(got, row.ID)
-			}
-			if !slices.Equal(got, testCase.want) {
-				t.Fatalf("task order = %v, want %v", got, testCase.want)
+			if !slices.Equal(rows, testCase.want) {
+				t.Fatalf("task order = %v, want %v", rows, testCase.want)
 			}
 		})
 	}
@@ -188,15 +184,12 @@ VALUES (?, ?), (?, ?)`,
 	if err != nil {
 		t.Fatalf("list middle board page: %v", err)
 	}
-	if got := boardTaskIDs(rows); !slices.Equal(got, []string{"task-3", "task-4", "task-5"}) {
-		t.Fatalf("middle page = %v, want [task-3 task-4 task-5]", got)
+	if !slices.Equal(rows, []string{"task-3", "task-4", "task-5"}) {
+		t.Fatalf("middle page = %v, want [task-3 task-4 task-5]", rows)
 	}
-	if rows[0].DependencySatisfiedCount.Int64 != 1 || rows[0].DependencyTotalCount.Int64 != 1 {
-		t.Fatalf(
-			"middle-page dependency progress = (%d/%d), want (1/1)",
-			rows[0].DependencySatisfiedCount.Int64,
-			rows[0].DependencyTotalCount.Int64,
-		)
+	progress, err := queries.ListTaskDependencyProgressByTasks(t.Context(), rows[:2])
+	if err != nil || len(progress) != 1 || progress[0].TaskID != "task-3" || progress[0].DependencySatisfiedCount != 1 || progress[0].DependencyTotalCount != 1 {
+		t.Fatalf("middle-page dependency progress = %+v, %v", progress, err)
 	}
 	rows, err = queries.ListBoardNodeTasks(context.Background(), boardNodeTasksQueryParams(t,
 		workflowID,
@@ -209,8 +202,8 @@ VALUES (?, ?), (?, ?)`,
 	if err != nil {
 		t.Fatalf("list final board page: %v", err)
 	}
-	if got := boardTaskIDs(rows); !slices.Equal(got, []string{"task-5", "task-6"}) {
-		t.Fatalf("final page = %v, want [task-5 task-6]", got)
+	if !slices.Equal(rows, []string{"task-5", "task-6"}) {
+		t.Fatalf("final page = %v, want [task-5 task-6]", rows)
 	}
 
 	unblocked := sql.NullInt64{Int64: 1, Valid: true}
@@ -225,8 +218,8 @@ VALUES (?, ?), (?, ?)`,
 	if err != nil {
 		t.Fatalf("list unblocked board page: %v", err)
 	}
-	if got := boardTaskIDs(rows); !slices.Equal(got, []string{"task-2", "task-6", "task-5", "task-3", "task-4"}) {
-		t.Fatalf("unblocked page = %v, want [task-2 task-6 task-5 task-3 task-4]", got)
+	if !slices.Equal(rows, []string{"task-2", "task-6", "task-5", "task-3", "task-4"}) {
+		t.Fatalf("unblocked page = %v, want [task-2 task-6 task-5 task-3 task-4]", rows)
 	}
 
 	params := boardNodeTasksQueryParams(t, workflowID, "labels", "asc", 0, 100, unblocked)
@@ -237,17 +230,9 @@ VALUES (?, ?), (?, ?)`,
 	if err != nil {
 		t.Fatalf("list labeled and unblocked board page: %v", err)
 	}
-	if got := boardTaskIDs(rows); !slices.Equal(got, []string{"task-2", "task-6", "task-5"}) {
-		t.Fatalf("labeled and unblocked page = %v, want [task-2 task-6 task-5]", got)
+	if !slices.Equal(rows, []string{"task-2", "task-6", "task-5"}) {
+		t.Fatalf("labeled and unblocked page = %v, want [task-2 task-6 task-5]", rows)
 	}
-}
-
-func boardTaskIDs(rows []ListBoardNodeTasksRow) []string {
-	ids := make([]string, 0, len(rows))
-	for _, row := range rows {
-		ids = append(ids, row.ID)
-	}
-	return ids
 }
 
 func boardNodeTasksQueryParams(

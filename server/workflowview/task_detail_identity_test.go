@@ -110,7 +110,6 @@ func TestTaskDetailByProjectShortIDFailsIfTaskDisappearsBeforeProjection(t *test
 	started := fixture.startTask(t, "Task removed during detail projection")
 	projection, err := NewTaskStatusProjection(
 		fixture.store,
-		NewTaskProjector(),
 		taskStatusLiveObservationSourceFunc(func(taskIDs []workflow.TaskID) (workflowexecution.WorkflowTaskExecutionObservation, error) {
 			observation, err := fixture.quiescence.ObserveWorkflowTaskExecutions(taskIDs)
 			if err != nil {
@@ -125,7 +124,7 @@ func TestTaskDetailByProjectShortIDFailsIfTaskDisappearsBeforeProjection(t *test
 	if err != nil {
 		t.Fatalf("NewTaskStatusProjection: %v", err)
 	}
-	dependencies, err := NewTaskDependencies(fixture.metadata, projection, fixture.dependencyCounter)
+	dependencies, err := NewTaskDependencies(projection, fixture.dependencyCounter)
 	if err != nil {
 		t.Fatalf("NewTaskDependencies: %v", err)
 	}

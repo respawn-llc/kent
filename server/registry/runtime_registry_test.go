@@ -110,30 +110,28 @@ func projectPendingPromptResourceForTest(
 	createdAt time.Time,
 ) {
 	id := resource.SessionID().String()
-	if batch := request.QuestionBatch; batch != nil {
-		prepared := false
-		for _, pending := range registry.ListPendingPrompts(id) {
-			if pending.Resource == resource && pending.Request.StepID == request.StepID && pending.Batch != nil {
-				prepared = true
-			}
-		}
-		if !prepared {
-			if err := registry.pendingPrompts.Prepare(resource, batch.StepID, batch.BatchToolCallIDs); err != nil {
-				panic(err)
-			}
+	entry := registry.authorityEntryByRef(resource)
+	if entry == nil {
+		return
+	}
+	entry.publicationMu.Lock()
+	if !entry.ready() {
+		entry.publicationMu.Unlock()
+		return
+	}
+	if batch := request.QuestionBatch; batch != nil && (entry.batch == nil || entry.batch.stepID != batch.StepID) {
+		if err := entry.prepareBatch(batch.StepID, batch.BatchToolCallIDs); err != nil {
+			panic(err)
 		}
 	}
-	projected := registry.withCurrentAuthorityEntry(resource, func(entry *authorityRuntimeEntry) bool {
-		snapshot, admitted := registry.pendingPrompts.Begin(id, resource, scopeID, request, createdAt)
-		if !admitted {
-			return false
-		}
+	snapshot, admitted := entry.beginPrompt(scopeID, request, createdAt)
+	if admitted {
 		publishPendingPrompt(entry.sessionFeed, id, snapshot, pendingPromptEventPending)
 		registry.publishAttentionPending(id, snapshot)
-		return true
-	})
-	if projected {
-		_ = registry.publishCurrentRuntimeActivity(id)
+	}
+	entry.publicationMu.Unlock()
+	if admitted {
+		_ = registry.publishCurrentRuntimeActivity(entry)
 	}
 }
 
@@ -144,15 +142,17 @@ func resolvePendingPromptResourceForTest(
 	requestID string,
 ) {
 	id := resource.SessionID().String()
-	snapshot, resolved := registry.pendingPrompts.Complete(id, resource, scopeID, requestID)
-	if !resolved {
+	entry := registry.authorityEntryByRef(resource)
+	if entry == nil {
 		return
 	}
-	entry := registry.authorityEntryByRef(resource)
-	if entry != nil {
+	entry.publicationMu.Lock()
+	snapshot, resolved := entry.completePrompt(scopeID, requestID)
+	entry.publicationMu.Unlock()
+	if resolved {
 		registry.publishPromptResolution(entry, id, snapshot)
+		_ = registry.publishCurrentRuntimeActivity(entry)
 	}
-	_ = registry.publishCurrentRuntimeActivity(id)
 }
 
 func (registryRuntimeFakeClient) Generate(context.Context, llm.Request, llm.StreamCallbacks) (llm.Response, error) {
@@ -460,6 +460,7 @@ func TestSessionTranscriptSubscriptionEstablishmentMayFinishWithTerminalDrain(t 
 	}
 	defer func() { _ = result.sub.Close() }()
 	var last *transcriptpb.Message
+	var versions []*runtimepb.ReadModelVersion
 	for {
 		message, err := result.sub.Next(t.Context())
 		if err != nil {
@@ -468,11 +469,21 @@ func TestSessionTranscriptSubscriptionEstablishmentMayFinishWithTerminalDrain(t 
 			}
 			break
 		}
+		if update := message.Event.GetHydration().GetRuntimeReadModelUpdate(); update != nil {
+			versions = append(versions, update.Version)
+		} else if update := message.Event.GetRuntimeReadModelUpdate(); update != nil {
+			versions = append(versions, update.Version)
+		}
 		last = message
 	}
 	if last == nil || last.Event.GetRuntimeReadModelUpdate() == nil ||
 		last.Event.GetRuntimeReadModelUpdate().Activity.State != runtimepb.ActivityState_RUNTIME_ACTIVITY_UNAVAILABLE {
 		t.Fatalf("last message before EOF = %+v, want unavailable Runtime Activity", last)
+	}
+	for _, prior := range versions[:len(versions)-1] {
+		if !protoapi.ReadModelVersionNewerThan(last.Event.GetRuntimeReadModelUpdate().Version, prior) {
+			t.Fatalf("terminal activity version %v superseded by %v", last.Event.GetRuntimeReadModelUpdate().Version, prior)
+		}
 	}
 	if err := <-drainDone; err != nil {
 		t.Fatalf("ResourceDraining: %v", err)
@@ -1245,7 +1256,7 @@ func startRegistryBlockingRuntime(t *testing.T, registry *RuntimeRegistry) (*run
 		done <- err
 	}()
 	<-client.started
-	if err := registry.publishCurrentRuntimeActivity(engine.SessionID()); err != nil {
+	if err := registry.publishCurrentRuntimeActivity(registry.authorityEntryBySession(engine.SessionID())); err != nil {
 		t.Fatalf("publish active runtime: %v", err)
 	}
 	t.Cleanup(func() {
