@@ -26,7 +26,7 @@ func Open(t testing.TB, cfg config.App, store *metadata.Store, options core.Opti
 	if err != nil {
 		t.Fatal(err)
 	}
-	authSupport, err := serverbootstrap.BuildAuthSupport(t.Context(), cfg.PersistenceRoot, auth.NewFileStore(config.GlobalAuthConfigPath(cfg)), environment.Lookup, options.ConfigLoaders)
+	authSupport, err := serverbootstrap.BuildAuthSupport(t.Context(), cfg.PersistenceRoot, auth.NewFileStore(config.GlobalAuthConfigPath(cfg)), environment.Lookup, config.Loaders{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,8 +42,8 @@ func Open(t testing.TB, cfg config.App, store *metadata.Store, options core.Opti
 	appCore, err := core.NewWithContextOptions(t.Context(), cfg, authSupport, background, core.Options{
 		MetadataStore: store, RuntimeClientFactory: options.RuntimeClientFactory,
 		RootLease: options.RootLease, WorkspaceConfigLoadOptions: options.WorkspaceConfigLoadOptions,
-		ConfigLoaders: options.ConfigLoaders, GitInspector: options.GitInspector,
-		OpenRunLog: testsetup.OpenMemoryRunLog,
+		GitInspector: options.GitInspector,
+		OpenRunLog:   testsetup.OpenMemoryRunLog,
 	})
 	if err != nil {
 		t.Fatal(err)

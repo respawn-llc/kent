@@ -438,7 +438,7 @@ func TestUsageFallbackCooldownExpiryKeepsCurrentConnection(t *testing.T) {
 	resolve := connectionMaterializer(store, settings, RuntimeWiringOptions{
 		ConnectionRotation: rotation,
 		ConnectionScope:    config.ConnectionScope{Selection: settings.Connection},
-	}, func(config.Settings, RuntimeClientPurpose, RuntimeClientFactory, llm.ProviderCapabilities) (llm.Client, error) {
+	}, config.Load, func(config.Settings, RuntimeClientPurpose, RuntimeClientFactory, llm.ProviderCapabilities) (llm.Client, error) {
 		return nil, errors.New("unchanged connection must not reconstruct its client")
 	})
 	// Exercise eligibility changing during selection without asserting scheduler

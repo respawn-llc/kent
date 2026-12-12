@@ -245,7 +245,7 @@ func (r *agentResource) releaseCallback() error {
 }
 
 func (r *agentResource) publishReady(ctx context.Context) error {
-	if r.authority.options.resourceLifecycle == nil {
+	if r.authority.options.ResourceLifecycle == nil {
 		return nil
 	}
 	r.mu.Lock()
@@ -261,7 +261,7 @@ func (r *agentResource) publishReady(ctx context.Context) error {
 	descriptor := r.descriptorLocked()
 	engine := r.engine
 	r.mu.Unlock()
-	if err := r.authority.options.resourceLifecycle.ResourceReady(ctx, descriptor, engine, func() (io.Closer, error) {
+	if err := r.authority.options.ResourceLifecycle.ResourceReady(ctx, descriptor, engine, func() (io.Closer, error) {
 		return r.observe()
 	}); err != nil {
 		return err
@@ -285,7 +285,7 @@ func (r *agentResource) closeResource(ctx context.Context) error {
 	r.state = AgentResourceDraining
 	r.cancel()
 	r.signalLocked()
-	notifyDraining := r.lifecycleReady && !r.lifecycleDraining && r.authority.options.resourceLifecycle != nil
+	notifyDraining := r.lifecycleReady && !r.lifecycleDraining && r.authority.options.ResourceLifecycle != nil
 	if notifyDraining {
 		r.lifecycleDraining = true
 	}
@@ -298,7 +298,7 @@ func (r *agentResource) closeResource(ctx context.Context) error {
 	}
 	var lifecycleErr error
 	if notifyDraining {
-		lifecycleErr = r.authority.options.resourceLifecycle.ResourceDraining(ctx, descriptor)
+		lifecycleErr = r.authority.options.ResourceLifecycle.ResourceDraining(ctx, descriptor)
 	}
 	r.mu.Lock()
 	for r.pins != 0 || r.callbacks != 0 || r.steps != 0 || r.current != nil {
@@ -347,10 +347,10 @@ func (r *agentResource) StepBegan(ctx context.Context, snapshot runtime.StepLife
 	}
 	r.signalLocked()
 	r.mu.Unlock()
-	if r.authority.options.stepLifecycle == nil {
+	if r.authority.options.StepLifecycle == nil {
 		return nil
 	}
-	return r.authority.options.stepLifecycle.StepBegan(ctx, snapshot)
+	return r.authority.options.StepLifecycle.StepBegan(ctx, snapshot)
 }
 
 func (r *agentResource) StepEnded(ctx context.Context, snapshot runtime.StepLifecycleSnapshot) error {
@@ -365,8 +365,8 @@ func (r *agentResource) StepEnded(ctx context.Context, snapshot runtime.StepLife
 	}
 	r.mu.Unlock()
 	var publishErr error
-	if r.authority.options.stepLifecycle != nil {
-		publishErr = r.authority.options.stepLifecycle.StepEnded(ctx, snapshot)
+	if r.authority.options.StepLifecycle != nil {
+		publishErr = r.authority.options.StepLifecycle.StepEnded(ctx, snapshot)
 	}
 	pending, pendingErr := r.engine.PendingWorkSnapshot()
 	r.mu.Lock()

@@ -820,7 +820,6 @@ func newRuntimeControlTestServiceWithPersistence(t *testing.T, persistence *sess
 		ConnectionResolver:            authservice.NewConnectionResolver(root, nil, nil, loaders),
 		PersistenceRoot:               root,
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
-		ConfigLoaders:                 loaders,
 		ProjectWorkspaceContextReader: cfg.ProjectWorkspaceContextReader,
 		StoreOptions:                  append(persistence.Options(), opts...),
 		EventFeed:                     eventFeed,

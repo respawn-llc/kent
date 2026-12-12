@@ -95,7 +95,6 @@ func newWorktreeCommandFixtureWithGit(t *testing.T, git *testsetup.GitEmulator) 
 		MetadataStore: metadataStore,
 		GitInspector:  inspector,
 		OpenRunLog:    testsetup.OpenMemoryRunLog,
-		ConfigLoaders: loaders,
 	})
 	if err != nil {
 		t.Fatal(err)

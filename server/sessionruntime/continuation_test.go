@@ -176,7 +176,7 @@ func TestContinuationWakesWhenStartingLiveGroupBecomesReady(t *testing.T) {
 	fixture := newSessionRuntimeFixture(t)
 	id := lifecycleSessionID(t, fixture)
 	barrier := &continuationStartupBarrier{entered: make(chan struct{}), release: make(chan struct{})}
-	fixture.authority.options.stepLifecycle = barrier
+	fixture.authority.options.StepLifecycle = barrier
 	unblockStartup := sync.OnceFunc(func() { close(barrier.release) })
 	defer unblockStartup()
 	client := &ownerlessRetirementLLMClient{firstStarted: make(chan struct{}), releaseFirst: make(chan struct{})}

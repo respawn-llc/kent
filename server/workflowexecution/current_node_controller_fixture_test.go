@@ -763,7 +763,6 @@ func newCurrentNodeQuestionFixtureWithPromptFeed(
 		ConnectionResolver:            authservice.NewConnectionResolver(appCfg.PersistenceRoot, nil, nil, testsetup.StaticConfigLoaders(appCfg)),
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		PersistenceRoot:               appCfg.PersistenceRoot,
-		ConfigLoaders:                 testsetup.StaticConfigLoaders(appCfg),
 		ProjectWorkspaceContextReader: metadataStore,
 		StoreOptions:                  metadataStore.AuthoritativeSessionStoreOptions(),
 		PromptFeed:                    promptFeed,

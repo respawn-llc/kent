@@ -274,7 +274,6 @@ func newServiceTestEnvWithGit(t *testing.T, lifecycle sessionruntime.AgentResour
 		ConnectionResolver:            authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, testsetup.StaticConfigLoaders(cfg)),
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		PersistenceRoot:               cfg.PersistenceRoot,
-		ConfigLoaders:                 testsetup.StaticConfigLoaders(cfg),
 		ProjectWorkspaceContextReader: store,
 		StoreOptions:                  store.AuthoritativeSessionStoreOptions(),
 		PromptFeed:                    runtimeRegistry,

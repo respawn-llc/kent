@@ -1182,7 +1182,6 @@ func newProjectViewRuntimeAuthority(
 		PersistenceRoot:               cfg.PersistenceRoot,
 		ProjectWorkspaceContextReader: store,
 		StoreOptions:                  store.AuthoritativeSessionStoreOptions(),
-		ConfigLoaders:                 loaders,
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 	})
 	t.Cleanup(func() {

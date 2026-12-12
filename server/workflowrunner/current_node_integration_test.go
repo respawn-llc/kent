@@ -312,7 +312,6 @@ func newCurrentNodeRunnerFixtureForConfig(
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		ConnectionRotation:            connectionRotation,
 		ConnectionResolver:            connectionResolver,
-		ConfigLoaders:                 fixture.configLoaders,
 		WorkspaceMembership:           fixture.metadata,
 		ProjectWorkspaceContextReader: fixture.metadata,
 		PersistenceRoot:               cfg.PersistenceRoot,
@@ -352,7 +351,6 @@ func newCurrentNodeRunnerFixtureForConfig(
 	starter, err := NewStarter(cfg, metadataStore, store, connectionResolver, nil, StarterOptions{
 		ConnectionRotation:         connectionRotation,
 		WorkspaceConfigLoadOptions: loadOptions,
-		ConfigLoaders:              fixture.configLoaders,
 		RuntimeAuthority:           fixture.authority,
 		TaskDependencies:           dependencyCounter,
 		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(_ context.Context, request runtimewire.RuntimeClientRequest) (llm.Client, error) {
@@ -587,7 +585,6 @@ func (f *currentNodeRunnerFixture) restartRuntime(t *testing.T) {
 	f.authority = sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
 		ConnectionResolver:            connectionResolver,
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
-		ConfigLoaders:                 f.configLoaders,
 		WorkspaceMembership:           f.metadata,
 		ProjectWorkspaceContextReader: f.metadata,
 		PersistenceRoot:               f.cfg.PersistenceRoot,
@@ -606,7 +603,6 @@ func (f *currentNodeRunnerFixture) restartRuntime(t *testing.T) {
 		t.Fatalf("new restarted Task dependency counter: %v", err)
 	}
 	f.starter, err = NewStarter(f.cfg, f.metadata, f.store, connectionResolver, nil, StarterOptions{
-		ConfigLoaders:    f.configLoaders,
 		RuntimeAuthority: f.authority,
 		TaskDependencies: dependencyCounter,
 		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(_ context.Context, request runtimewire.RuntimeClientRequest) (llm.Client, error) {

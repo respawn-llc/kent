@@ -108,7 +108,6 @@ func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) 
 		ConnectionResolver: authservice.NewConnectionResolver(persistenceRoot, nil, nil, loaders),
 		PersistenceRoot:    persistenceRoot,
 		OpenRunLog:         testsetup.OpenMemoryRunLog,
-		ConfigLoaders:      loaders,
 		ResourceLifecycle:  registry,
 		StoreOptions:       persistence.Options(),
 	})

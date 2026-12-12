@@ -694,7 +694,7 @@ func (a *Authority) withMaintenanceResourceAdmission(
 		if err != nil {
 			return err
 		}
-		store, err := session.MaterializeSessionDescriptor(a.options.persistenceRoot, descriptor, a.options.storeOptions...)
+		store, err := session.MaterializeSessionDescriptor(a.options.PersistenceRoot, descriptor, a.options.StoreOptions...)
 		if err == nil {
 			_, err = callback(ctx, store, nil, nil)
 		}

@@ -2,15 +2,40 @@ package sessionruntime
 
 import (
 	"context"
-	"core/internal/testharness/testsetup"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
+	"core/server/authservice"
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
+	"core/shared/config"
 	"core/shared/runtimeids"
 )
+
+func TestActivationRejectsForeignConnectionRootBeforeOpeningIt(t *testing.T) {
+	fixture := newSessionRuntimeFixture(t)
+	foreign := filepath.Join(t.TempDir(), "foreign")
+	authority := NewAuthority(AuthorityOptions{
+		ConnectionResolver: authservice.NewConnectionResolver(foreign, nil, nil, config.Loaders{}),
+		PersistenceRoot:    fixture.config.PersistenceRoot,
+		OpenRunLog:         testsetup.OpenMemoryRunLog,
+		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
+	})
+	t.Cleanup(func() { _ = authority.Close(context.Background()) })
+	plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
+	if _, err := authority.OpenRuntime(t.Context(), RuntimeOpenRequest{
+		SessionID: lifecycleSessionID(t, fixture), Runtime: &plan,
+	}); err == nil {
+		t.Fatal("activated a Session with a foreign connection catalog")
+	}
+	if _, err := os.Stat(foreign); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("activation touched foreign persistence root: %v", err)
+	}
+}
 
 func TestConnectionReplacementPersistenceFailureDoesNotPublishOrDispatch(t *testing.T) {
 	fixture := newSessionRuntimeFixture(t)
@@ -25,7 +50,6 @@ func TestConnectionReplacementPersistenceFailureDoesNotPublishOrDispatch(t *test
 	var notices int
 	authority := NewAuthority(AuthorityOptions{
 		ConnectionResolver:  fixture.connections,
-		ConfigLoaders:       fixture.loaders,
 		OpenRunLog:          testsetup.OpenMemoryRunLog,
 		PersistenceRoot:     fixture.config.PersistenceRoot,
 		WorkspaceMembership: fixture.metadata,

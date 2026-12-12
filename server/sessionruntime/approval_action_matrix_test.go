@@ -151,7 +151,6 @@ func newApprovalActionHarness(t *testing.T, options approvalActionHarnessOptions
 	authority := NewAuthority(AuthorityOptions{
 		WorkspaceMembership:           fixture.metadata,
 		ConnectionResolver:            fixture.connections,
-		ConfigLoaders:                 fixture.loaders,
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		PersistenceRoot:               fixture.config.PersistenceRoot,
 		ProjectWorkspaceContextReader: fixture.metadata,
