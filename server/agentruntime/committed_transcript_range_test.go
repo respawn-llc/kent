@@ -40,7 +40,7 @@ func TestStepLoopPersistsReasoningAsDetailLocalEntry(t *testing.T) {
 	activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 
-	if _, err := engine.runStepLoopWithOptions(context.Background(), activeStepID, "off", nil, false); err != nil {
+	if _, err := engine.runStepLoop(context.Background(), activeStepID); err != nil {
 		t.Fatalf("run step loop: %v", err)
 	}
 

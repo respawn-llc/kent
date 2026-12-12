@@ -177,9 +177,7 @@ type Engine struct {
 	// queuedUserWorkMu serializes the server-owned continuation that drains
 	// pending steering/user injections once a busy run releases.
 	queuedUserWorkMu         sync.Mutex
-	queuedUserWorkScheduled  bool
-	queuedUserWorkCompletion runtimeDeferred[struct{}]
-	queuedUserWorkCancel     context.CancelFunc
+	queuedUserWorker         *queuedUserWorker
 	queuedUserWorkPauseCount int
 	liveRun                  *liveRunCoordinator
 	// Goal commits and notice admission share an order, independently of EIQ execution.
@@ -341,10 +339,10 @@ func New(
 	}
 	eng.contextPolicy = chatcontext.ResolvePolicy(policySettings, providerCapabilities, store.Meta().Locked)
 	eng.ensureLifecycle()
-	eng.liveRun = newLiveRunCoordinator(eng.publishLiveRunFinished)
 	eng.stepLifecycle = &defaultExclusiveStepLifecycle{engine: eng}
 	eng.backgroundFlow = &defaultBackgroundNoticeScheduler{engine: eng}
 	eng.messageFlow = newDefaultMessageLifecycle(eng)
+	eng.liveRun = newLiveRunCoordinator(eng.messageFlow.queue, eng.publishLiveRunFinished)
 	eng.toolFlow = &defaultToolExecutor{engine: eng}
 	eng.stepFlow = &defaultStepExecutor{engine: eng}
 
@@ -648,69 +646,45 @@ func (e *Engine) queueActionRaw(liveItem QueuedUserMessage, namingTask *string, 
 	if forceAutoDrain {
 		lane = runtimeinput.PendingWorkLaneSteer
 	}
-	for {
-		var item QueuedUserMessage
-		livePublication := false
-		var liveRunReady <-chan struct{}
-		committed, err := runCommandAcceptance(accept, func() (bool, error) {
-			publishing, ready, publicationErr := e.liveRun.beginQueueItemPublication(
-				mustQueueItemID(liveItem.ID),
-				lane,
-				nil,
-			)
-			if publicationErr != nil {
-				return false, publicationErr
-			}
-			liveRunReady = ready
-			if !publishing {
-				return false, nil
-			}
-			livePublication = true
-			queuedItem, queueErr := e.acceptPendingMessage(liveItem, lane, namingTask, autoStart)
-			if queueErr == nil {
-				item = queuedItem
-			}
-			if queueErr != nil {
-				queueItemID := mustQueueItemID(liveItem.ID)
-				e.liveRun.finishQueueItemPublication(queueItemID)
-				e.completeQueuedUserMessages(map[string]struct{}{liveItem.ID: {}})
-				return false, queueErr
-			}
-			return true, nil
-		})
-		if err != nil {
-			return QueuedUserMessage{}, err
-		}
-		if committed {
-			queueItemID := mustQueueItemID(item.ID)
-			if e.liveRun.finishQueueItemPublication(queueItemID) {
-				e.failStoppedLiveRunQueueItems(map[runtimeids.QueueItemID]struct{}{queueItemID: {}})
-			} else if autoStart {
-				e.scheduleQueuedUserInjections()
-			}
-			return item, nil
-		}
-		if livePublication {
-			return QueuedUserMessage{}, context.Canceled
-		}
-		if forceAutoDrain && e.waitingForLiveRunStepStart() {
-			if accept != nil {
-				if liveRunReady == nil {
-					return QueuedUserMessage{}, errors.New("live run admission is unavailable without a readiness notification")
-				}
-				return QueuedUserMessage{}, &LiveRunAdmissionUnavailable{Ready: liveRunReady}
-			}
-			e.outputMutationMu.Lock()
-			e.emitInterruptedHumanInputs([]QueuedUserMessage{liveItem})
-			e.outputMutationMu.Unlock()
-			return liveItem, nil
-		}
-		break
-	}
 	var item QueuedUserMessage
+	var unavailable *LiveRunAdmissionUnavailable
 	committed, err := runCommandAcceptance(accept, func() (bool, error) {
+		e.liveRun.mu.Lock()
+		if e.liveRun.current == nil {
+			unavailable = &LiveRunAdmissionUnavailable{Ready: e.liveRun.readinessChanged}
+		}
+		e.liveRun.mu.Unlock()
+		if unavailable != nil {
+			return false, nil
+		}
+		var err error
+		item, err = e.acceptPendingMessage(liveItem, lane, namingTask, autoStart, nil)
+		return err == nil, err
+	})
+	if err != nil {
+		return QueuedUserMessage{}, err
+	}
+	if committed {
+		if autoStart {
+			e.scheduleQueuedUserInjections()
+		}
+		return item, nil
+	}
+	if unavailable == nil {
+		return QueuedUserMessage{}, context.Canceled
+	}
+	if forceAutoDrain && e.waitingForLiveRunStepStart() {
+		if accept != nil {
+			return QueuedUserMessage{}, unavailable
+		}
+		e.outputMutationMu.Lock()
+		e.emitInterruptedHumanInputs([]QueuedUserMessage{liveItem})
+		e.outputMutationMu.Unlock()
+		return liveItem, nil
+	}
+	committed, err = runCommandAcceptance(accept, func() (bool, error) {
 		var queueErr error
-		item, queueErr = e.acceptPendingMessage(liveItem, lane, namingTask, autoStart)
+		item, queueErr = e.acceptPendingMessage(liveItem, lane, namingTask, autoStart, nil)
 		return queueErr == nil, queueErr
 	})
 	if err := commandAcceptanceResult(committed, err); err != nil {
@@ -722,14 +696,14 @@ func (e *Engine) queueActionRaw(liveItem QueuedUserMessage, namingTask *string, 
 	return item, nil
 }
 
-func (e *Engine) acceptPendingMessage(item QueuedUserMessage, lane runtimeinput.PendingWorkLane, namingTask *string, autoStart bool) (QueuedUserMessage, error) {
+func (e *Engine) acceptPendingMessage(item QueuedUserMessage, lane runtimeinput.PendingWorkLane, namingTask *string, autoStart bool, reserved *liveRunGroup) (QueuedUserMessage, error) {
 	e.lifecycleMu.Lock()
 	if e.closed.Load() || e.lifecycleClosed {
 		e.lifecycleMu.Unlock()
 		return QueuedUserMessage{}, ErrEngineClosed
 	}
 	e.outputMutationMu.Lock()
-	association := queuedUserMessageAssociation{autoStart: autoStart}
+	association := queuedUserMessageAssociation{autoStart: autoStart, run: reserved}
 	disposition := runtimeinput.InputAdmissionPendingQueue
 	switch lane {
 	case runtimeinput.PendingWorkLaneQueue:
@@ -742,20 +716,13 @@ func (e *Engine) acceptPendingMessage(item QueuedUserMessage, lane runtimeinput.
 		e.lifecycleMu.Unlock()
 		return QueuedUserMessage{}, fmt.Errorf("invalid pending message lane %q", lane)
 	}
-	if item.Message != nil && item.Message.Role == llm.RoleUser && item.Message.Content != nil {
-		if err := e.store.CaptureInitialPromptPreview(*item.Message.Content); err != nil {
-			e.outputMutationMu.Unlock()
-			e.lifecycleMu.Unlock()
-			return QueuedUserMessage{}, err
-		}
-	}
 	if autoStart && !e.stepLifecycle.IsBusy() && !e.HasScheduledQueuedUserWork() {
 		disposition = runtimeinput.InputAdmissionStartedTurn
 		if item.Shell != nil {
 			disposition = runtimeinput.InputAdmissionStartedShell
 		}
 	}
-	queued, err := e.messageFlow.QueueUserMessageWithID(item, association)
+	queued, err := e.enqueueForCurrentRun(item, association)
 	queued.Disposition = disposition
 	e.lifecycleMu.Unlock()
 	if err == nil {
@@ -871,7 +838,7 @@ func (e *Engine) SubmitAgentSteerWithHooks(ctx context.Context, steer AgentSteer
 		if err != nil {
 			return err
 		}
-		result, runErr := e.runStepLoopWithPendingUserInjectionOutcomeObserver(stepCtx, stepID, ownedInputFlushObserver(item.ID, onFlushed), steerUserInjections(map[string]struct{}{item.ID: {}}))
+		result, runErr := e.runAgentTurn(stepCtx, stepID, ownedInputFlushObserver(item.ID, onFlushed), steersOnly)
 		if result.FinalAnswer != nil {
 			assistant = *result.FinalAnswer
 		}
@@ -908,7 +875,7 @@ func (e *Engine) submitUserMessageWithOutcome(ctx context.Context, text string, 
 		if err != nil {
 			return err
 		}
-		result, runErr := e.runStepLoopWithPendingUserInjectionOutcomeObserver(stepCtx, stepID, ownedInputFlushObserver(item.ID, onFlushed), steerUserInjections(map[string]struct{}{item.ID: {}}))
+		result, runErr := e.runAgentTurn(stepCtx, stepID, ownedInputFlushObserver(item.ID, onFlushed), steersOnly)
 		outcome = userTurnResultFromStepLoop(result)
 		return runErr
 	})
@@ -980,49 +947,23 @@ func (e *Engine) publishUserShellResult(stepID string, message llm.Message, sour
 }
 
 func (e *Engine) runStepLoop(ctx context.Context, stepID string) (llm.Message, error) {
-	return e.runStepLoopWithPendingUserInjectionObserver(ctx, stepID, nil)
-}
-
-func (e *Engine) runStepLoopWithPendingUserInjectionObserver(ctx context.Context, stepID string, onQueuedUserFlushCommitted func(userInjectionCommitResult), selection ...userInjectionSelection) (llm.Message, error) {
-	result, err := e.runStepLoopWithPendingUserInjectionOutcomeObserver(ctx, stepID, onQueuedUserFlushCommitted, selection...)
+	result, err := e.runAgentTurn(ctx, stepID, nil, steersOnly)
 	if result.FinalAnswer == nil {
 		return llm.Message{}, err
 	}
 	return *result.FinalAnswer, err
 }
 
-func (e *Engine) runStepLoopWithPendingUserInjectionOutcomeObserver(ctx context.Context, stepID string, onQueuedUserFlushCommitted func(userInjectionCommitResult), selection ...userInjectionSelection) (stepLoopResult, error) {
-	reviewerFrequency := e.ReviewerFrequency()
-	reviewerClient := e.reviewerRuntimeState().Client()
-	result, err := e.runStepLoopWithQueuedUserFlushObserver(ctx, stepID, reviewerFrequency, reviewerClient, true, onQueuedUserFlushCommitted, selection...)
+func (e *Engine) runAgentTurn(ctx context.Context, stepID string, onQueuedUserFlushCommitted func(userInjectionCommitResult), selection userInjectionSelection) (stepLoopResult, error) {
+	result, err := e.stepFlow.RunStepLoopWithOptions(ctx, stepID, stepLoopOptions{
+		OnQueuedUserFlushCommitted: onQueuedUserFlushCommitted,
+		UserInputSelection:         selection,
+	})
 	outcome := userTurnResultFromStepLoop(result)
 	if outcome.Kind == UserTurnResultAssistantFinal && outcome.FinalAnswer != nil {
 		e.recordLiveRunAssistantFinalAnswer(stepID, *outcome.FinalAnswer)
 	}
 	return result, err
-}
-
-// runStepLoopWithOptions executes a single assistant/tool loop.
-// reviewerFrequency/reviewerClient are used as the baseline reviewer policy for
-// this run. When refreshReviewerConfigOnResolve is true, the final assistant
-// resolution re-reads current runtime reviewer config so busy-time toggles (for
-// example from /supervisor) affect the currently running step at completion.
-func (e *Engine) runStepLoopWithOptions(ctx context.Context, stepID string, reviewerFrequency string, reviewerClient *observedModelClient, refreshReviewerConfigOnResolve bool) (stepLoopResult, error) {
-	return e.runStepLoopWithQueuedUserFlushObserver(ctx, stepID, reviewerFrequency, reviewerClient, refreshReviewerConfigOnResolve, nil)
-}
-
-func (e *Engine) runStepLoopWithQueuedUserFlushObserver(ctx context.Context, stepID string, reviewerFrequency string, reviewerClient *observedModelClient, refreshReviewerConfigOnResolve bool, onQueuedUserFlushCommitted func(userInjectionCommitResult), selection ...userInjectionSelection) (stepLoopResult, error) {
-	inputSelection := steerUserInjections()
-	if len(selection) > 0 {
-		inputSelection = selection[0]
-	}
-	return e.stepFlow.RunStepLoopWithOptions(ctx, stepID, stepLoopOptions{
-		ReviewerFrequency:              reviewerFrequency,
-		ReviewerClient:                 reviewerClient,
-		RefreshReviewerConfigOnResolve: refreshReviewerConfigOnResolve,
-		OnQueuedUserFlushCommitted:     onQueuedUserFlushCommitted,
-		UserInputSelection:             inputSelection,
-	})
 }
 
 func ownedInputFlushObserver(id string, onFlushed func()) func(userInjectionCommitResult) {

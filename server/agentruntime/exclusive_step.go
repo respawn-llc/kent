@@ -240,7 +240,8 @@ func (s *defaultExclusiveStepLifecycle) publishTerminalStep(
 		if assistant != nil {
 			s.engine.maybeReserveEagerCompaction(snapshot.ActiveKind, *assistant)
 		}
-		if options.EmitRunState && snapshot.ActiveKind == ActiveKindUserTurn {
+		if options.EmitRunState && snapshot.ActiveKind == ActiveKindUserTurn &&
+			(options.QueuedTurn == nil || options.QueuedTurn.Committed) {
 			// Admit Goal work before settling the Live Run that accepted the message.
 			// Its first Step cannot start until this terminal publication ends.
 			goalErr = s.engine.startGoalLoop(false)

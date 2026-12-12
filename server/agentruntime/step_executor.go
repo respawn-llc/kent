@@ -246,11 +246,7 @@ func registerAcceptedOutputPosition(
 	return nil
 }
 
-func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID string, options stepLoopOptions) (stepLoopResult, error) {
-	return s.runStepLoopWithOptions(ctx, stepID, options)
-}
-
-func (s *defaultStepExecutor) runStepLoopWithOptions(ctx context.Context, stepID string, options stepLoopOptions) (result stepLoopResult, runErr error) {
+func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID string, options stepLoopOptions) (result stepLoopResult, runErr error) {
 	e := s.engine
 	defer func() {
 		runErr = errors.Join(runErr, e.messageFlow.FinalizeShellOutcomes(stepID))
@@ -282,7 +278,7 @@ func (s *defaultStepExecutor) runStepLoopWithOptions(ctx context.Context, stepID
 				if err == nil {
 					// The first request commits this turn's Queue item. Rebuilding
 					// that request may accept more Steers, never another Queue item.
-					options.UserInputSelection = steerUserInjections()
+					options.UserInputSelection = steersOnly
 				}
 				return request, err
 			},
@@ -312,6 +308,9 @@ func (s *defaultStepExecutor) runStepLoopWithOptions(ctx context.Context, stepID
 				_ = e.resetReasoningAndClearStreamingState(stepID)
 			},
 		)
+		if errors.Is(err, errQueuedTurnDiscarded) {
+			return stepLoopResult{}, nil
+		}
 		if err != nil {
 			return stepLoopResult{}, err
 		}
@@ -515,11 +514,7 @@ func (s *defaultStepExecutor) runStepLoopWithOptions(ctx context.Context, stepID
 				return stepLoopResult{SilentFinal: true, ExecutedToolCall: executedToolCall}, nil
 			}
 
-			effectiveReviewerFrequency := options.ReviewerFrequency
-			effectiveReviewerClient := options.ReviewerClient
-			if options.RefreshReviewerConfigOnResolve {
-				effectiveReviewerFrequency, effectiveReviewerClient = e.reviewerTurnConfigSnapshot()
-			}
+			effectiveReviewerFrequency, effectiveReviewerClient := e.reviewerTurnConfigSnapshot()
 			if !assistantEventEmitted {
 				if err := e.steer(stepID, steerCommittedAssistantMessageIntent(assistantMsg, assistantProvenance)); err != nil {
 					return stepLoopResult{}, err
@@ -563,10 +558,7 @@ func (s *defaultStepExecutor) buildActiveTurnRequestAtBoundary(
 func (s *defaultStepExecutor) prepareActiveTurnRequest(ctx context.Context, stepID string, options stepLoopOptions, mismatchWarningCommitted *bool, claim *queuedUserMessageClaim) (llm.Request, bool, error) {
 	e := s.engine
 	defer e.messageFlow.ReleasePendingInputClaim(claim)
-	prepared, err := e.messageFlow.PreparePendingUserInjections(claim)
-	if err != nil {
-		return llm.Request{}, false, err
-	}
+	prepared := e.messageFlow.PreparePendingUserInjections(claim)
 	hasConversation, unansweredReminder := e.transcriptRuntimeState().idleResumeEvidence()
 	compactionCount := e.compactionRuntimeState().Count()
 	lastActivity := e.store.ContextFacts().LastAgentActivityAt
