@@ -932,10 +932,8 @@ func (f currentNodeQuestionFixture) pendingPromptCount(taskID workflow.TaskID, t
 	}
 	count := 0
 	for _, execution := range snapshot.Executions {
-		for _, pending := range execution.PendingPrompts {
-			if string(pending.ToolCallID) == toolCallID {
-				count++
-			}
+		if _, pending := execution.PendingPrompts[runtimeids.ToolCallID(toolCallID)]; pending {
+			count++
 		}
 	}
 	return count

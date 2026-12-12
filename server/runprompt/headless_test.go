@@ -30,6 +30,7 @@ import (
 	"core/server/metadata/sqlitegen"
 	"core/server/registry"
 	"core/server/runtimecontrol"
+	"core/server/runtimeview"
 	"core/server/sessionlaunch"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
@@ -568,7 +569,7 @@ type observedPendingPromptSource struct {
 	once        sync.Once
 }
 
-func (s *observedPendingPromptSource) ListPendingPrompts(sessionID string) []registry.PendingPromptSnapshot {
+func (s *observedPendingPromptSource) ListPendingPrompts(sessionID string) []runtimeview.PendingPromptSnapshot {
 	prompts := s.registry.ListPendingPrompts(sessionID)
 	if len(prompts) == 0 {
 		s.once.Do(func() { close(s.initialRead) })

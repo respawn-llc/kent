@@ -535,11 +535,17 @@ func listPendingSessionPrompt(
 	if err != nil {
 		return questionCommandPendingQuestion{}, false, err
 	}
-	prompt, ok := serverapi.FirstPendingPromptObservation(asks, approvals)
-	if !ok {
+	var first *serverapi.ObservationQuestion
+	for i := range asks {
+		first = serverapi.ObservationQuestion{Ask: &asks[i]}.Earliest(first)
+	}
+	for i := range approvals {
+		first = serverapi.ObservationQuestion{Approval: &approvals[i]}.Earliest(first)
+	}
+	if first == nil {
 		return questionCommandPendingQuestion{}, false, nil
 	}
-	return pendingQuestionFromObservation(prompt.Question)
+	return pendingQuestionFromObservation(*first)
 }
 
 func pendingQuestionFromObservation(

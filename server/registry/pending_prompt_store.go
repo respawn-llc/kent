@@ -8,19 +8,12 @@ import (
 	"strings"
 	"time"
 
+	"core/server/runtimeview"
 	"core/server/sessionruntime"
 	askquestion "core/server/tools"
 	"core/shared/clientui"
 	"core/shared/runtimeids"
 )
-
-type PendingPromptSnapshot struct {
-	Request   askquestion.AskQuestionRequest
-	CreatedAt time.Time
-	Resource  runtimeids.SessionResourceRef
-	ScopeID   runtimeids.ExecutionScopeID
-	Batch     *clientui.QuestionBatch
-}
 
 type pendingQuestionBatch struct {
 	stepID         string
@@ -65,7 +58,7 @@ func (e *authorityRuntimeEntry) finishCandidate(stepID, toolCallID string) bool 
 }
 
 // publicationMu owns mutations. Readers use the latest immutable projection.
-func (e *authorityRuntimeEntry) storePrompts(pending map[string]PendingPromptSnapshot) {
+func (e *authorityRuntimeEntry) storePrompts(pending map[string]runtimeview.PendingPromptSnapshot) {
 	if len(pending) == 0 {
 		e.pending.Store(nil)
 		if e.batch != nil && len(e.batch.unmaterialized) == 0 {
@@ -87,30 +80,30 @@ func (e *authorityRuntimeEntry) storePrompts(pending map[string]PendingPromptSna
 	e.pending.Store(&pending)
 }
 
-func (e *authorityRuntimeEntry) beginPrompt(scopeID runtimeids.ExecutionScopeID, req askquestion.AskQuestionRequest, createdAt time.Time) (PendingPromptSnapshot, bool) {
+func (e *authorityRuntimeEntry) beginPrompt(scopeID runtimeids.ExecutionScopeID, req askquestion.AskQuestionRequest, createdAt time.Time) (runtimeview.PendingPromptSnapshot, bool) {
 	toolCallID := strings.TrimSpace(string(req.ToolCallID))
 	if req.QuestionBatch != nil {
 		batch := e.batch
 		if batch == nil || batch.stepID != req.StepID || !slices.Equal(batch.toolCallIDs, req.QuestionBatch.BatchToolCallIDs) {
-			return PendingPromptSnapshot{}, false
+			return runtimeview.PendingPromptSnapshot{}, false
 		}
 		delete(batch.unmaterialized, toolCallID)
 	}
 	pending := maps.Clone(e.prompts())
 	if pending == nil {
-		pending = make(map[string]PendingPromptSnapshot)
+		pending = make(map[string]runtimeview.PendingPromptSnapshot)
 	}
-	pending[toolCallID] = PendingPromptSnapshot{Request: req.Clone(), CreatedAt: createdAt, Resource: e.ref, ScopeID: scopeID}
+	pending[toolCallID] = runtimeview.PendingPromptSnapshot{Request: req.Clone(), CreatedAt: createdAt, ScopeID: scopeID}
 	e.storePrompts(pending)
 	return clonePendingPromptSnapshot(pending[toolCallID]), true
 }
 
-func (e *authorityRuntimeEntry) completePrompt(scopeID runtimeids.ExecutionScopeID, requestID string) (PendingPromptSnapshot, bool) {
+func (e *authorityRuntimeEntry) completePrompt(scopeID runtimeids.ExecutionScopeID, requestID string) (runtimeview.PendingPromptSnapshot, bool) {
 	askID := strings.TrimSpace(requestID)
 	pending := e.prompts()
 	entry, exists := pending[askID]
 	if !exists || entry.ScopeID != scopeID {
-		return PendingPromptSnapshot{}, false
+		return runtimeview.PendingPromptSnapshot{}, false
 	}
 	next := maps.Clone(pending)
 	delete(next, askID)
@@ -118,7 +111,7 @@ func (e *authorityRuntimeEntry) completePrompt(scopeID runtimeids.ExecutionScope
 	return clonePendingPromptSnapshot(entry), true
 }
 
-func (e *authorityRuntimeEntry) prompts() map[string]PendingPromptSnapshot {
+func (e *authorityRuntimeEntry) prompts() map[string]runtimeview.PendingPromptSnapshot {
 	if e != nil {
 		if pending := e.pending.Load(); pending != nil {
 			return *pending
@@ -127,8 +120,8 @@ func (e *authorityRuntimeEntry) prompts() map[string]PendingPromptSnapshot {
 	return nil
 }
 
-func listPendingPrompts(pending map[string]PendingPromptSnapshot) []PendingPromptSnapshot {
-	items := make([]PendingPromptSnapshot, 0, len(pending))
+func listPendingPrompts(pending map[string]runtimeview.PendingPromptSnapshot) []runtimeview.PendingPromptSnapshot {
+	items := make([]runtimeview.PendingPromptSnapshot, 0, len(pending))
 	stepCreatedAt := make(map[string]time.Time)
 	for _, item := range pending {
 		items = append(items, clonePendingPromptSnapshot(item))
@@ -151,7 +144,7 @@ func listPendingPrompts(pending map[string]PendingPromptSnapshot) []PendingPromp
 	return items
 }
 
-func clonePendingPromptSnapshot(snapshot PendingPromptSnapshot) PendingPromptSnapshot {
+func clonePendingPromptSnapshot(snapshot runtimeview.PendingPromptSnapshot) runtimeview.PendingPromptSnapshot {
 	snapshot.Request = snapshot.Request.Clone()
 	if snapshot.Batch != nil {
 		batch := *snapshot.Batch

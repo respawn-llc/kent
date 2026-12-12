@@ -51,7 +51,6 @@ import (
 	"core/server/worktreeservice"
 	"core/shared/config"
 	attentionpb "core/shared/protoapi/gen/kent/api/attention"
-	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
@@ -169,8 +168,7 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 		return nil, fmt.Errorf("projects bundle: metadata service: %w", err)
 	}
 	capabilityFactsService := capabilityfacts.NewService(capabilityfacts.Options{Config: cfg})
-	askService := promptcontrol.NewAskViewService(runtimeRegistry, metadataStore)
-	approvalService := promptcontrol.NewApprovalViewService(runtimeRegistry, metadataStore)
+	promptViews := promptcontrol.NewViewService(runtimeRegistry, metadataStore)
 	processService := processview.NewProcessViewService(background, metadataStore)
 	background.SetBackgroundListChangeHandler(processService.BackgroundListChanged)
 	sessionRuntimeAPI := sessionruntime.NewAPI(metadataStore, runtimeAuthority, sessionruntime.APIOptions{
@@ -275,7 +273,7 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 		metadataStore,
 		workflowDefinitions,
 		runtimeAuthority,
-		workflowViewPendingPromptSource{prompts: runtimeRegistry},
+		runtimeRegistry,
 	)
 	if err != nil {
 		cleanupNewFailure()
@@ -398,8 +396,7 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 		projectViews:            projectViews,
 		authBootstrapService:    authBootstrapService,
 		authStatusService:       authStatusService,
-		askService:              askService,
-		approvalService:         approvalService,
+		promptViews:             promptViews,
 		processService:          processService,
 		promptControlService:    promptControlService,
 		attentionService:        runtimeRegistry,
@@ -496,36 +493,4 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 		}
 	}
 	return core, nil
-}
-
-type workflowViewPendingPromptSource struct {
-	prompts interface {
-		ListPendingPrompts(sessionID string) []registry.PendingPromptSnapshot
-	}
-}
-
-func (s workflowViewPendingPromptSource) ListPendingPrompts(sessionID string) ([]*promptpb.ObservationQuestion, error) {
-	if s.prompts == nil {
-		return nil, nil
-	}
-	items := s.prompts.ListPendingPrompts(sessionID)
-	out := make([]*promptpb.ObservationQuestion, 0, len(items))
-	for _, item := range items {
-		prompt := &promptpb.ObservationQuestion{}
-		if item.Request.Approval {
-			approval, err := registry.ApprovalFromSnapshot(sessionID, item)
-			if err != nil {
-				return nil, err
-			}
-			prompt.Question = &promptpb.ObservationQuestion_Approval{Approval: approval}
-		} else {
-			question, err := registry.QuestionFromSnapshot(sessionID, item)
-			if err != nil {
-				return nil, err
-			}
-			prompt.Question = &promptpb.ObservationQuestion_Ask{Ask: question}
-		}
-		out = append(out, prompt)
-	}
-	return out, nil
 }

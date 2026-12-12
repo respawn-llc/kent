@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"core/server/agentruntime"
+	"core/server/runtimeview"
 	askquestion "core/server/tools"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/runtimeids"
@@ -14,7 +15,7 @@ import (
 func TestPendingPromptStepGroupsAreChronological(t *testing.T) {
 	oldStep := "ffffffff-ffff-4fff-8fff-ffffffffffff"
 	newStep := "11111111-1111-4111-8111-111111111111"
-	pending := map[string]PendingPromptSnapshot{
+	pending := map[string]runtimeview.PendingPromptSnapshot{
 		"old": {Request: askquestion.AskQuestionRequest{StepID: oldStep, ToolCallID: "old"}, CreatedAt: time.Unix(1, 0)},
 		"new": {Request: askquestion.AskQuestionRequest{StepID: newStep, ToolCallID: "new"}, CreatedAt: time.Unix(2, 0)},
 	}
