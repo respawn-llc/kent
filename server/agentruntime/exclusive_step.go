@@ -660,7 +660,7 @@ func (s *defaultExclusiveStepLifecycle) CompleteAgentStepBoundary(ctx context.Co
 	if stepID == nil {
 		return nil
 	}
-	s.engine.compactionRuntimeState().SetManualCompactionEligible(true)
+	s.engine.compaction.SetManualCompactionEligible(true)
 	s.engine.persistManualCompactEligibilityBestEffort(*stepID, true)
 	return s.drainAgentStepBoundary(ctx, *stepID)
 }

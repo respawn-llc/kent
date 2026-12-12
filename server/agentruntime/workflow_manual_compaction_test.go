@@ -71,7 +71,7 @@ func TestActiveWorkflowManualCompactionRestoresCurrentNodeBeforeNextRequest(t *t
 			case <-ctx.Done():
 				t.Fatal("timed out waiting for workflow tool")
 			}
-			if err := engine.CompactContext(ctx, ""); err != nil {
+			if err := requestManualCompaction(engine, ctx, ""); err != nil {
 				t.Fatalf("admit manual compaction during active workflow: %v", err)
 			}
 			releaseTool()

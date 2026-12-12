@@ -23,7 +23,7 @@ func TestBackgroundStepBoundaryDrainsAgentFIFOAndCompletesCompactionBookkeeping(
 	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
 	lifecycle := &defaultExclusiveStepLifecycle{engine: engine}
 	engine.stepLifecycle = lifecycle
-	engine.compactionRuntimeState().SetManualCompactionEligible(false)
+	engine.compaction.SetManualCompactionEligible(false)
 	operationStarted := make(chan struct{})
 	var deferred runtimeDeferred[struct{}]
 
@@ -43,7 +43,7 @@ func TestBackgroundStepBoundaryDrainsAgentFIFOAndCompletesCompactionBookkeeping(
 			if err := lifecycle.CompleteAgentStepBoundary(t.Context()); err != nil {
 				return err
 			}
-			if !engine.compactionRuntimeState().ManualCompactionEligible() {
+			if !engine.compaction.ManualCompactionEligible() {
 				return errors.New("background Agent Step boundary did not enable manual compaction")
 			}
 			select {
@@ -1071,8 +1071,8 @@ func TestManualCompactionReleasesActiveStep(t *testing.T) {
 		t.Fatalf("append seed message: %v", err)
 	}
 
-	eng.compactionRuntimeState().SetManualCompactionEligible(true)
-	if err := eng.CompactContext(context.Background(), ""); err != nil {
+	eng.compaction.SetManualCompactionEligible(true)
+	if err := requestManualCompaction(eng, context.Background(), ""); err != nil {
 		t.Fatalf("compact context: %v", err)
 	}
 	waitEngineLifecycleTasks(t, eng)

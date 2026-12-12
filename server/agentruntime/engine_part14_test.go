@@ -52,7 +52,7 @@ func TestForkedSessionAfterTriggerHandoffDoesNotRequeuePendingHandoff(t *testing
 		t.Fatalf("fork session: %v", err)
 	}
 	forked := mustNewHandoffTestEngine(t, forkedStore, &fakeClient{}, Config{})
-	if forked.handoffRuntimeState().RequestSnapshot() != nil {
+	if forked.compaction.RequestSnapshot() != nil {
 		t.Fatal("fork resumed an unfinished handoff")
 	}
 }
@@ -195,7 +195,7 @@ func TestHandoffCompactionPlacesAtomicHeadlessContextBeforeFutureMessage(t *test
 	if err := eng.steerRuntime(steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("continue")})); err != nil {
 		t.Fatalf("append user message: %v", err)
 	}
-	eng.handoffRuntimeState().QueueRequest("", "resume with tests")
+	eng.compaction.QueueRequest("", "resume with tests")
 
 	if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
 		_, err := eng.applyPendingHandoffIfNeeded(context.Background(), stepID)

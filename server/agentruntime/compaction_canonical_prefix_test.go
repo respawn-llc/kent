@@ -60,7 +60,7 @@ func TestManualRemoteCompactionRebuildsCanonicalPrefixOrder(t *testing.T) {
 		stepID,
 		compactionModeManual,
 		compactionInstructionsInput{},
-		false,
+		modelRequestRetriesAllowed,
 	)
 	restoreStep()
 	if err != nil || !receipt.Committed {

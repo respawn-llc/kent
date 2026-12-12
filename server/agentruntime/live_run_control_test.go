@@ -477,8 +477,8 @@ func TestTryInterruptActiveRunCancelsCompactionStep(t *testing.T) {
 			finishes <- event
 		}
 	}})
-	eng.compactionRuntimeState().SetManualCompactionEligible(true)
-	pendingWorkTestNoError(t, eng.CompactContext(t.Context(), ""))
+	eng.compaction.SetManualCompactionEligible(true)
+	pendingWorkTestNoError(t, requestManualCompaction(eng, t.Context(), ""))
 	pendingWorkTestWait(t, client.started, "standalone compaction")
 	active := eng.ActiveStepSnapshot()
 	if active == nil || active.ActiveKind != ActiveKindCompaction {
@@ -555,8 +555,8 @@ func TestStopDuringCompactionRestoresRetainedLiveRunContinuation(t *testing.T) {
 	pendingWorkTestWait(t, started, "Agent Step")
 	handle, err := eng.CaptureActiveRunResult()
 	pendingWorkTestNoError(t, err)
-	eng.compactionRuntimeState().SetManualCompactionEligible(true)
-	pendingWorkTestNoError(t, eng.CompactContext(t.Context(), ""))
+	eng.compaction.SetManualCompactionEligible(true)
+	pendingWorkTestNoError(t, requestManualCompaction(eng, t.Context(), ""))
 	steer, err := eng.Steer(t.Context(), "retained steer", nil)
 	pendingWorkTestNoError(t, err)
 	queued, err := eng.QueueUserMessage(t.Context(), "retained queue")
@@ -616,8 +616,8 @@ func TestStopDuringCompactionStopsRetainedGoalLoop(t *testing.T) {
 	client.goal.waitStarted(t, 1)
 	handle, err := eng.CaptureActiveRunResult()
 	pendingWorkTestNoError(t, err)
-	eng.compactionRuntimeState().SetManualCompactionEligible(true)
-	pendingWorkTestNoError(t, eng.CompactContext(t.Context(), ""))
+	eng.compaction.SetManualCompactionEligible(true)
+	pendingWorkTestNoError(t, requestManualCompaction(eng, t.Context(), ""))
 	client.goal.releaseCall(1)
 	pendingWorkTestWait(t, client.started, "compaction between Goal Steps")
 

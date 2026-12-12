@@ -497,7 +497,7 @@ func TestBuildRequest_KeepsPromptCacheKeyWithRequestSessionIDAfterCompaction(t *
 	store := mustCreateFileTestSession(t)
 	client := &fakeClient{caps: llm.ProviderCapabilities{ProviderID: "openai-compatible", SupportsResponsesAPI: true, SupportsPromptCacheKey: true}}
 	eng := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	eng.compactionRuntimeState().SetCount(1)
+	eng.compaction.SetCount(1)
 	req, err := eng.buildRequestWithExtraItems(context.Background(), "", []llm.ResponseItem{{Type: llm.ResponseItemTypeMessage, Role: textutil.Value(llm.RoleUser), Content: textutil.Value("hello")}}, true)
 	if err != nil {
 		t.Fatalf("build request: %v", err)
@@ -547,14 +547,18 @@ func TestLocalCompactionSummary_UsesMainConversationRequestIdentityAndPrompt(t *
 		responses: []llm.Response{{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("summary")}}},
 	}
 	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Model: "gpt-6-sol", ThinkingLevel: "medium", EnabledTools: []toolspec.ID{toolspec.ToolExecCommand}})
-	eng.compactionRuntimeState().SetCount(1)
+	eng.compaction.SetCount(1)
 	input := llm.ItemsFromMessages([]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("alpha")}, {Role: llm.RoleAssistant, Content: textutil.Value("beta")}})
 	instructionsInput, err := newCompactionInstructionsInput("keep API details")
 	if err != nil {
 		t.Fatalf("build compaction instructions input: %v", err)
 	}
-	if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, _ string) error {
-		_, summaryErr := eng.localCompactionSummary(context.Background(), input, compactionInstructions(instructionsInput))
+	if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(ctx context.Context, stepID string) error {
+		factory, err := eng.localCompactionDispatchRequestFactory(stepID)
+		if err != nil {
+			return err
+		}
+		_, summaryErr := eng.compactLocal(ctx, stepID, input, compactionInstructions(instructionsInput), factory, modelRequestRetriesAllowed)
 		return summaryErr
 	}); err != nil {
 		t.Fatalf("local compaction summary: %v", err)
@@ -678,7 +682,7 @@ func TestResponsesTransport_UsesExpectedSessionHeadersAndPromptCacheKeysAcrossCo
 		t.Fatalf("reviewer before prompt_cache_key = %q, want %q", got, want)
 	}
 
-	eng.compactionRuntimeState().SetCount(1)
+	eng.compaction.SetCount(1)
 	mainAfterReq := buildActiveTurnRequestForTest(t, eng, userExtra("after"), true)
 	mainAfter := send(mainAfterReq)
 	if got, want := mainAfter.sessionID, store.Meta().SessionID; got != want {
@@ -760,7 +764,7 @@ func TestReviewerSuggestions_UsesReviewerClientPromptCacheCapability(t *testing.
 		responses: []llm.Response{{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value(`{"suggestions":[]}`)}}},
 	}
 	eng := mustNewTestEngine(t, store, engineClient, tools.NewRegistry(), Config{Model: "gpt-6-sol", Reviewer: ReviewerConfig{Model: "gpt-6-sol"}})
-	eng.compactionRuntimeState().SetCount(1)
+	eng.compaction.SetCount(1)
 	if _, err := runReviewerSuggestionsInActiveTestRun(t, context.Background(), eng, reviewerClient); err != nil {
 		t.Fatalf("run reviewer suggestions: %v", err)
 	}
@@ -1030,7 +1034,7 @@ func TestCompactionSummaryPreservesGenerationCacheMetadata(t *testing.T) {
 				t.Fatal(err)
 			}
 			for attempt := 0; attempt < 2; attempt++ {
-				if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, activeStepID string) error {
+				if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(ctx context.Context, activeStepID string) error {
 					if native {
 						req, err := eng.compactionRequest(context.Background(), before.Items, "summarize")
 						if err != nil {
@@ -1039,7 +1043,11 @@ func TestCompactionSummaryPreservesGenerationCacheMetadata(t *testing.T) {
 						_, err = eng.compactWithRetry(context.Background(), activeStepID, newObservedModelClient(client), req, modelRequestRetriesAllowed)
 						return err
 					}
-					_, err := eng.localCompactionSummary(context.Background(), before.Items, "summarize")
+					factory, err := eng.localCompactionDispatchRequestFactory(activeStepID)
+					if err != nil {
+						return err
+					}
+					_, err = eng.compactLocal(ctx, activeStepID, before.Items, "summarize", factory, modelRequestRetriesAllowed)
 					return err
 				}); err != nil {
 					t.Fatal(err)

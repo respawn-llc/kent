@@ -18,24 +18,17 @@ func TestActiveStepSnapshotProjectsAuthoritativeCompactionActivity(t *testing.T)
 		if baseline == nil || baseline.ActiveKind != ActiveKindUserTurn {
 			t.Fatalf("baseline activity = %+v, want active user turn", baseline)
 		}
-		persistence := newCompactionPersistence(engine)
-		for _, activeKind := range []ActiveKind{ActiveKindCompaction} {
-			if err := persistence.setActivity(stepID, compactionModeAuto, 1, activeKind, true); err != nil {
-				t.Fatalf("set %s activity: %v", activeKind, err)
-			}
-			active := engine.ActiveStepSnapshot()
-			if active == nil ||
-				active.StepID != stepID ||
-				active.ActiveKind != activeKind {
-				t.Fatalf("projected %s activity = %+v, baseline %+v", activeKind, active, baseline)
-			}
-			if err := persistence.setActivity(stepID, compactionModeAuto, 0, activeKind, false); err != nil {
-				t.Fatalf("clear %s activity: %v", activeKind, err)
-			}
-			restored := engine.ActiveStepSnapshot()
-			if restored == nil || restored.ActiveKind != ActiveKindUserTurn {
-				t.Fatalf("activity after clearing %s = %+v, want restored user turn", activeKind, restored)
-			}
+		if err := engine.steer(stepID, steerCompactionActivityIntent(compactionModeAuto, 1)); err != nil {
+			return err
+		}
+		if active := engine.ActiveStepSnapshot(); active == nil || active.StepID != stepID || active.ActiveKind != ActiveKindCompaction {
+			t.Fatalf("compaction activity = %+v", active)
+		}
+		if err := engine.steer(stepID, steerCompactionFinishedIntent()); err != nil {
+			return err
+		}
+		if restored := engine.ActiveStepSnapshot(); restored == nil || restored.ActiveKind != ActiveKindUserTurn {
+			t.Fatalf("activity after clearing compaction = %+v", restored)
 		}
 		return nil
 	})

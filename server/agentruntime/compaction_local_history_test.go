@@ -211,7 +211,7 @@ func TestManualCompactionDisabledWhenModeNone(t *testing.T) {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 
-	if _, err := engine.CompactContextAdmissionWithAcceptance(
+	if err := engine.CompactContextAdmissionWithAcceptance(
 		context.Background(),
 		runtimeinput.ManualCompactionAdmission{},
 		nil,

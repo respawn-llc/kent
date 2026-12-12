@@ -593,7 +593,7 @@ func TestLocalCompactionKeepsRoutingStateSeparateFromMainTurn(t *testing.T) {
 		if _, err := mainClient.Generate(ctx, mainRequest, llm.StreamCallbacks{}); err != nil {
 			return err
 		}
-		if _, _, err := engine.compactNow(ctx, stepID, compactionModeManual, compactionInstructionsInput{}, false); err != nil {
+		if _, _, err := engine.compactNow(ctx, stepID, compactionModeManual, compactionInstructionsInput{}, modelRequestRetriesAllowed); err != nil {
 			return err
 		}
 		followupRequest, err := engine.buildActiveTurnDispatchRequest(ctx, stepID, nil, true)
@@ -682,7 +682,7 @@ func TestRemoteCompactionRetryAndLocalFallbackKeepTurnStateScopes(t *testing.T) 
 		if _, err := client.Generate(ctx, request, llm.StreamCallbacks{}); err != nil {
 			return err
 		}
-		if _, _, err := engine.compactNow(ctx, stepID, compactionModeManual, compactionInstructionsInput{}, false); err != nil {
+		if _, _, err := engine.compactNow(ctx, stepID, compactionModeManual, compactionInstructionsInput{}, modelRequestRetriesAllowed); err != nil {
 			return err
 		}
 		request, err = engine.buildActiveTurnDispatchRequest(ctx, stepID, nil, true)
@@ -748,7 +748,7 @@ func TestStandaloneCompactionStartsWithoutPriorAgentTurnState(t *testing.T) {
 		t.Fatalf("SubmitUserMessage: %v", err)
 	}
 	waitEngineLifecycleTasks(t, engine)
-	if err := engine.CompactContext(t.Context(), ""); err != nil {
+	if err := requestManualCompaction(engine, t.Context(), ""); err != nil {
 		t.Fatalf("CompactContext: %v", err)
 	}
 	waitEngineLifecycleTasks(t, engine)

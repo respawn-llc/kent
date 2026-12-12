@@ -302,7 +302,7 @@ func (e *Engine) invalidateCompactedRuntime() {
 	e.lockedContractState().Clear()
 	e.resetPromptCacheObservationBaselines()
 	e.resetLocalDiagnostics()
-	e.compactionRuntimeState().SetSoonReminderIssued(false)
+	e.compaction.SetSoonReminderIssued(false)
 }
 
 func (e *Engine) finishCompactionCommit(stepID string) error {

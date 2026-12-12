@@ -163,7 +163,7 @@ func TestMalformedRemoteCompactionFallbackUsesOverflowRepairedInput(t *testing.T
 		t.Fatalf("persist tool output: %v", err)
 	}
 
-	if err := engine.CompactContext(context.Background(), ""); err != nil {
+	if err := requestManualCompaction(engine, context.Background(), ""); err != nil {
 		t.Fatalf("compact context: %v", err)
 	}
 	waitEngineLifecycleTasks(t, engine)
@@ -383,7 +383,7 @@ func testRemoteCompactionInheritsEffectiveFastMode(t *testing.T) {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 
-	if err := engine.CompactContext(context.Background(), ""); err != nil {
+	if err := requestManualCompaction(engine, context.Background(), ""); err != nil {
 		t.Fatalf("compact context: %v", err)
 	}
 	waitEngineLifecycleTasks(t, engine)
@@ -411,7 +411,7 @@ func TestRemoteCompactionPreservesNativeWebSearchDeclaration(t *testing.T) {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 
-	if err := engine.CompactContext(context.Background(), ""); err != nil {
+	if err := requestManualCompaction(engine, context.Background(), ""); err != nil {
 		t.Fatalf("compact context: %v", err)
 	}
 	waitEngineLifecycleTasks(t, engine)
@@ -441,7 +441,7 @@ func TestRemoteCompactionTransientRetryReusesUnchangedDispatchState(t *testing.T
 		t.Fatalf("persist compaction input: %v", err)
 	}
 
-	if err := engine.CompactContext(context.Background(), ""); err != nil {
+	if err := requestManualCompaction(engine, context.Background(), ""); err != nil {
 		t.Fatalf("compact context: %v", err)
 	}
 	waitEngineLifecycleTasks(t, engine)
@@ -480,7 +480,7 @@ func TestStandaloneCompactionUsesItsOwnCodexTurnIdentity(t *testing.T) {
 	}
 	ordinaryTurnID := codexTurnIDForDispatch(t, client.calls[0].CodexDispatch)
 
-	if err := engine.CompactContext(t.Context(), ""); err != nil {
+	if err := requestManualCompaction(engine, t.Context(), ""); err != nil {
 		t.Fatalf("standalone compaction: %v", err)
 	}
 	waitEngineLifecycleTasks(t, engine)
@@ -504,7 +504,7 @@ func TestRemoteCompactionFailureAndCheckpointFallback(t *testing.T) {
 		engine.cfg.OnEvent = func(event Event) {
 			events = append(events, event)
 		}
-		if err := engine.CompactContext(context.Background(), ""); err != nil {
+		if err := requestManualCompaction(engine, context.Background(), ""); err != nil {
 			t.Fatalf("schedule compaction: %v", err)
 		}
 		waitEngineLifecycleTasks(t, engine)
@@ -527,7 +527,7 @@ func TestRemoteCompactionFailureAndCheckpointFallback(t *testing.T) {
 		engine.cfg.OnEvent = func(event Event) {
 			events = append(events, event)
 		}
-		if err := engine.CompactContext(context.Background(), ""); err != nil {
+		if err := requestManualCompaction(engine, context.Background(), ""); err != nil {
 			t.Fatalf("schedule compaction: %v", err)
 		}
 		waitEngineLifecycleTasks(t, engine)
@@ -536,7 +536,7 @@ func TestRemoteCompactionFailureAndCheckpointFallback(t *testing.T) {
 
 	t.Run("missing checkpoint falls back to local", func(t *testing.T) {
 		_, client, engine := newRemoteCompactionFixture(t, malformedCompactionProviderError())
-		if err := engine.CompactContext(context.Background(), ""); err != nil {
+		if err := requestManualCompaction(engine, context.Background(), ""); err != nil {
 			t.Fatalf("schedule compaction: %v", err)
 		}
 		waitEngineLifecycleTasks(t, engine)
@@ -617,7 +617,7 @@ func TestRemoteCompactionOrdinaryProviderFailuresDoNotFallbackToLocal(t *testing
 			client.compactionErrors = nil
 			client.compactionErr = test.err
 			err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
-				_, _, compactErr := engine.compactNow(test.ctx(), stepID, compactionModeManual, compactionInstructionsInput{}, true)
+				_, _, compactErr := engine.compactNow(test.ctx(), stepID, compactionModeManual, compactionInstructionsInput{}, modelRequestRetriesAllowed)
 				return compactErr
 			})
 			if err == nil {
@@ -658,7 +658,7 @@ func TestMalformedRemoteCompactionPanicsInDebugBeforeLocalFallback(t *testing.T)
 	}()
 
 	_ = withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
-		_, _, compactErr := engine.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, true)
+		_, _, compactErr := engine.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, modelRequestRetriesAllowed)
 		return compactErr
 	})
 }
@@ -670,7 +670,7 @@ func TestMalformedRemoteCompactionLogsSafeDiagnosticAndFallsBackOnce(t *testing.
 		Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("local summary")},
 	}}
 
-	if err := engine.CompactContext(context.Background(), ""); err != nil {
+	if err := requestManualCompaction(engine, context.Background(), ""); err != nil {
 		t.Fatalf("compact context: %v", err)
 	}
 	waitEngineLifecycleTasks(t, engine)
@@ -730,7 +730,7 @@ func TestMalformedRemoteCompactionJoinsLocalFailureAndKeepsOneDiagnostic(t *test
 	client.responses = []llm.Response{{ToolCalls: []llm.ToolCall{{ID: "local-failure", Name: "exec_command"}}}}
 
 	err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
-		_, _, compactErr := engine.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, false)
+		_, _, compactErr := engine.compactNow(context.Background(), stepID, compactionModeManual, compactionInstructionsInput{}, modelRequestRetriesAllowed)
 		return compactErr
 	})
 	var checkpointErr *llm.CompactionCheckpointContractError
@@ -769,7 +769,7 @@ func TestMalformedRemoteCompactionJoinsLocalDispatchFailure(t *testing.T) {
 		if err := engine.steer(stepID, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")})); err != nil {
 			return err
 		}
-		_, _, err := engine.compactNow(ctx, stepID, compactionModeManual, compactionInstructionsInput{}, true)
+		_, _, err := engine.compactNow(ctx, stepID, compactionModeManual, compactionInstructionsInput{}, modelRequestRetriesAllowed)
 		return err
 	})
 	var checkpointErr *llm.CompactionCheckpointContractError

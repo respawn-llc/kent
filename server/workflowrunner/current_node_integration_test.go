@@ -51,6 +51,7 @@ import (
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	worktreepb "core/shared/protoapi/gen/kent/api/worktree"
 	"core/shared/runtimeids"
+	"core/shared/runtimeinput"
 	"core/shared/serverapi"
 	"core/shared/textutil"
 	"core/shared/toolspec"
@@ -3191,7 +3192,7 @@ func TestInteractivePreparedGenerationRestoresWorkflowAssignment(t *testing.T) {
 			sessionID := association.SessionID
 			f.openRetainedRuntime(t, sessionID)
 			if err := f.authority.WithCurrentRuntime(t.Context(), sessionID, func(ctx context.Context, engine *agentruntime.Engine) error {
-				return engine.CompactContext(ctx, "interactive")
+				return engine.CompactContextAdmissionWithAcceptance(ctx, runtimeinput.ManualCompactionAdmission{Guidance: textutil.Value("interactive")}, nil)
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -3517,7 +3518,7 @@ func newActualManualCompactionRecoveryWithOptions(
 		context.Background(),
 		sessionID,
 		func(ctx context.Context, engine *agentruntime.Engine) error {
-			return engine.CompactContext(ctx, "manual recovery")
+			return engine.CompactContextAdmissionWithAcceptance(ctx, runtimeinput.ManualCompactionAdmission{Guidance: textutil.Value("manual recovery")}, nil)
 		},
 	); err != nil {
 		t.Fatalf("schedule actual manual compaction: %v", err)

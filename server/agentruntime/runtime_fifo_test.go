@@ -1218,11 +1218,11 @@ func TestManualCompactionReleasesRuntimeFIFOAfterScheduling(t *testing.T) {
 		tools.NewRegistry(),
 		Config{Model: "gpt-6-sol", SupportedThinkingValues: []string{"low"}},
 	)
-	engine.compactionRuntimeState().SetManualCompactionEligible(true)
+	engine.compaction.SetManualCompactionEligible(true)
 
 	compactionDone := make(chan error, 1)
 	go func() {
-		compactionDone <- engine.CompactContext(t.Context(), "")
+		compactionDone <- requestManualCompaction(engine, t.Context(), "")
 	}()
 	if err := <-compactionDone; err != nil {
 		t.Fatalf("schedule manual compaction: %v", err)
@@ -1256,9 +1256,9 @@ func TestSteersAcceptedDuringCompactionFullyDrainIntoTheFollowingAgentStep(t *te
 		tools.NewRegistry(),
 		Config{Model: "gpt-6-sol", SupportedThinkingValues: []string{"low"}},
 	)
-	engine.compactionRuntimeState().SetManualCompactionEligible(true)
+	engine.compaction.SetManualCompactionEligible(true)
 
-	if err := engine.CompactContext(t.Context(), ""); err != nil {
+	if err := requestManualCompaction(engine, t.Context(), ""); err != nil {
 		t.Fatalf("schedule manual compaction: %v", err)
 	}
 	<-client.started

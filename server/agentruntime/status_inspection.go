@@ -23,7 +23,7 @@ type SkillInspection struct {
 }
 
 func (e *Engine) CompactionCount() int {
-	return e.compactionRuntimeState().Count()
+	return e.compaction.Count()
 }
 
 func InspectSkills(workspaceRoot, globalConfigDir string, policy config.SkillPolicy) ([]SkillInspection, error) {

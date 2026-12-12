@@ -164,7 +164,7 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 				return err
 			}
 		}
-		e.compactionRuntimeState().ApplyWorkflowPostCompletionActivity(
+		e.compaction.ApplyWorkflowPostCompletionActivity(
 			workflowPostCompletionActivityForSessionRecord(payload),
 		)
 	}
@@ -183,8 +183,8 @@ func (m *defaultMessageLifecycle) RestoreMessages() error {
 	if restoredRollbackCandidate != nil {
 		e.transcriptRuntimeState().SetLatestRollbackCandidate(*restoredRollbackCandidate)
 	}
-	e.compactionRuntimeState().SetSoonReminderIssued(reminderIssued)
-	e.compactionRuntimeState().SetManualCompactionEligible(manualEligible)
+	e.compaction.SetSoonReminderIssued(reminderIssued)
+	e.compaction.SetManualCompactionEligible(manualEligible)
 	if err := e.store.SetCompactionSoonReminderIssued(reminderIssued); err != nil {
 		return err
 	}

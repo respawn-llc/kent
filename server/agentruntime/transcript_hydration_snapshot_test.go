@@ -148,9 +148,9 @@ func TestTranscriptHydrationSnapshotProjectsAndResetsRuntimeOwners(t *testing.T)
 	engine := newTranscriptHydrationSnapshotTestEngine(t, &fakeClient{})
 	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindCompaction)
 	defer restoreStep()
-	engine.compactionRuntimeState().SetCount(7)
+	engine.compaction.SetCount(7)
 	if err := engine.steer(stepID,
-		steerCompactionActivityIntent(true, "remote", 8, ActiveKindCompaction),
+		steerCompactionActivityIntent(compactionModeManual, 8),
 		steerEventIntent(Event{Kind: EventCompactionStarted, StepID: exactStepIDPointer(stepID), Compaction: &CompactionStatus{Mode: "remote", Count: 8}}),
 	); err != nil {
 		t.Fatalf("steer active owner events: %v", err)
@@ -174,7 +174,7 @@ func TestTranscriptHydrationSnapshotProjectsAndResetsRuntimeOwners(t *testing.T)
 	}
 
 	if err := engine.steer(stepID,
-		steerCompactionActivityIntent(false, "", 0, ActiveKindCompaction),
+		steerCompactionFinishedIntent(),
 		steerEventIntent(Event{Kind: EventCompactionCompleted, StepID: exactStepIDPointer(stepID)}),
 	); err != nil {
 		t.Fatalf("steer terminal owner events: %v", err)

@@ -215,7 +215,7 @@ func TestFirstPostCompactionInputExcludesIdleReminder(t *testing.T) {
 	if err := engine.steerRuntime(steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("prior input")})); err != nil {
 		t.Fatal(err)
 	}
-	engine.compactionRuntimeState().SetManualCompactionEligible(true)
+	engine.compaction.SetManualCompactionEligible(true)
 	scheduleManualCompactionAndWait(t, engine)
 	if store.ContextFacts().LastAgentActivityAt == nil {
 		t.Fatal("compaction cleared activity")

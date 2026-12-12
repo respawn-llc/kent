@@ -124,7 +124,7 @@ func (e *Engine) applySteering(provenance steeringProvenance, intents ...steerin
 		if err != nil {
 			return receipt, err
 		}
-		e.compactionRuntimeState().ApplyWorkflowPostCompletionActivity(out.activity)
+		e.compaction.ApplyWorkflowPostCompletionActivity(out.activity)
 	}
 	return receipt, nil
 }
@@ -426,16 +426,16 @@ func steerResultGroupCloseIntent(collector *resultGroupCollector) steeringIntent
 	})
 }
 
-func steerCompactionActivityIntent(active bool, mode string, count int, activeKind ActiveKind) steeringIntent {
+func steerCompactionActivityIntent(mode compactionMode, count int) steeringIntent {
 	return steerStepCommand(func(out *steeringOutput, stepID string) error {
-		if active {
-			if !activeKind.Valid() {
-				return errors.New("compaction activity requires a valid active kind")
-			}
-			out.compactionRuntimeState().SetActive(stepID, strings.TrimSpace(mode), count, activeKind)
-		} else {
-			out.compactionRuntimeState().ClearActive(stepID)
-		}
+		out.compaction.SetActive(stepID, mode, count)
+		return out.emitRaw(Event{Kind: EventRuntimeActivityChanged})
+	})
+}
+
+func steerCompactionFinishedIntent() steeringIntent {
+	return steerStepCommand(func(out *steeringOutput, stepID string) error {
+		out.compaction.ClearActive(stepID)
 		return out.emitRaw(Event{Kind: EventRuntimeActivityChanged})
 	})
 }

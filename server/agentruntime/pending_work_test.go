@@ -27,7 +27,7 @@ func TestPendingWorkProjectsAcceptedMessageAndCompactionOrder(t *testing.T) {
 	admission := runtimeinput.ManualCompactionAdmission{
 		Guidance: &guidance,
 	}
-	if _, err := engine.CompactContextAdmissionWithAcceptance(
+	if err := engine.CompactContextAdmissionWithAcceptance(
 		context.Background(),
 		admission,
 		nil,
@@ -70,18 +70,17 @@ func TestPendingWorkProjectsAcceptedMessageAndCompactionOrder(t *testing.T) {
 func TestOperationalWorkStartsInAcceptanceOrder(t *testing.T) {
 	for _, compactFirst := range []bool{true, false} {
 		t.Run(fmt.Sprintf("compactFirst=%t", compactFirst), func(t *testing.T) {
-			engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeClient{
-				responses: []llm.Response{finalTextResponse("summary")},
-			}, tools.NewRegistry(), Config{Model: "gpt-6-sol", CompactionMode: "local"})
+			starts := make(chan runtimeinput.PendingWorkItemKind, 2)
+			client := &hookClient{response: finalTextResponse("summary"), beforeReturn: func() error {
+				starts <- runtimeinput.PendingWorkItemKindManualCompaction
+				return nil
+			}}
+			engine := mustNewTestEngine(t, mustCreateTestSession(t), client, tools.NewRegistry(), Config{Model: "gpt-6-sol", CompactionMode: "local"})
 			completeManualEligibilityAgentStep(t, engine)
 			release := pendingWorkTestHoldStep(t, engine, ActiveKindUserTurn)
-			starts := make(chan runtimeinput.PendingWorkItemKind, 2)
 			for _, compact := range []bool{compactFirst, !compactFirst} {
 				if compact {
-					_, err := engine.CompactContextWithActiveHook(t.Context(), "", func() {
-						starts <- runtimeinput.PendingWorkItemKindManualCompaction
-					})
-					pendingWorkTestNoError(t, err)
+					pendingWorkTestNoError(t, requestManualCompaction(engine, t.Context(), ""))
 				} else {
 					leave := runtimeinput.PendingWorkWorktreeTransition{Transition: runtimeinput.PendingWorkWorktreeTransitionLeave}
 					_, err := engine.ScheduleWorktreeTransition(t.Context(), clientui.NewWorktreeTransitionID(), leave, func(context.Context) error {
@@ -205,7 +204,7 @@ func TestRemovePendingWorkRestoresTypedMessageAndCompactionInput(t *testing.T) {
 	admission := runtimeinput.ManualCompactionAdmission{
 		Guidance: &guidance,
 	}
-	if _, err := engine.CompactContextAdmissionWithAcceptance(
+	if err := engine.CompactContextAdmissionWithAcceptance(
 		context.Background(),
 		admission,
 		nil,

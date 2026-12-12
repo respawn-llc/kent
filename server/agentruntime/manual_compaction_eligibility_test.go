@@ -13,7 +13,7 @@ import (
 
 func completeManualEligibilityAgentStep(t *testing.T, engine *Engine) {
 	t.Helper()
-	engine.compactionRuntimeState().SetManualCompactionEligible(true)
+	engine.compaction.SetManualCompactionEligible(true)
 }
 
 func TestManualCompactionRejectsTooSoonBeforeScheduling(t *testing.T) {
@@ -29,9 +29,9 @@ func TestManualCompactionRejectsTooSoonBeforeScheduling(t *testing.T) {
 		Model:          "gpt-6-sol",
 		CompactionMode: "local",
 	})
-	engine.compactionRuntimeState().SetManualCompactionEligible(false)
+	engine.compaction.SetManualCompactionEligible(false)
 
-	if _, err := engine.CompactContextAdmissionWithAcceptance(
+	if err := engine.CompactContextAdmissionWithAcceptance(
 		t.Context(),
 		runtimeinput.ManualCompactionAdmission{},
 		nil,
@@ -75,7 +75,7 @@ func TestManualCompactionAcceptsAfterAgentStepBoundary(t *testing.T) {
 	}
 	client.mu.Unlock()
 
-	if engine.compactionRuntimeState().ManualCompactionEligible() {
+	if engine.compaction.ManualCompactionEligible() {
 		t.Fatal("successful compaction retained manual eligibility")
 	}
 }
@@ -109,15 +109,15 @@ func TestManualCompactionRevalidatesMutableConditionsAtBoundary(t *testing.T) {
 		{
 			"active compaction",
 			func(engine *Engine) {
-				engine.compactionRuntimeState().SetActive(runtimeTestStepID("other-compaction"), string(compactionModeManual), 1, ActiveKindCompaction)
+				engine.compaction.SetActive(runtimeTestStepID("other-compaction"), compactionModeManual, 1)
 			},
 		},
-		{"too soon", func(engine *Engine) { engine.compactionRuntimeState().SetManualCompactionEligible(false) }},
+		{"too soon", func(engine *Engine) { engine.compaction.SetManualCompactionEligible(false) }},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			engine := pendingWorkTestEngine(t, Config{Model: "gpt-6-sol", CompactionMode: "local"})
-			engine.compactionRuntimeState().SetManualCompactionEligible(true)
+			engine.compaction.SetManualCompactionEligible(true)
 			release := pendingWorkTestHoldMaintenance(t, engine)
 			var terminal *CompactionStatus
 			var events []Event
@@ -146,7 +146,7 @@ func TestManualCompactionRevalidatesMutableConditionsAtBoundary(t *testing.T) {
 func schedulePendingManualCompaction(t *testing.T, engine *Engine) runtimeids.QueueItemID {
 	t.Helper()
 	before := pendingWorkTestSnapshot(t, engine)
-	_, err := engine.CompactContextAdmissionWithAcceptance(
+	err := engine.CompactContextAdmissionWithAcceptance(
 		t.Context(), runtimeinput.ManualCompactionAdmission{}, nil)
 	pendingWorkTestNoError(t, err)
 	for _, item := range pendingWorkTestSnapshot(t, engine).Items {
