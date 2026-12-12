@@ -107,6 +107,7 @@ func (s *Service) switchSessionTarget(
 	ctx context.Context,
 	workspaceCtx sessionWorkspaceContext,
 	previous, next *syncedWorktree,
+	previousReminder *session.WorktreeReminderState,
 	sync transitionTargetSync,
 ) error {
 	nextBaseRoot := workspaceCtx.workspaceRoot
@@ -133,7 +134,7 @@ func (s *Service) switchSessionTarget(
 		if isWorktreeApplied(failure) {
 			return failure
 		}
-		return classifyWorktreeRollback(failure, s.rollbackSessionTargetWithSync(ctx, workspaceCtx, previousTarget, sync))
+		return classifyWorktreeRollback(failure, s.rollbackSessionTargetWithSync(ctx, workspaceCtx, previousTarget, previousReminder, sync))
 	}
 	nextTarget, err := s.metadata.ResolveSessionExecutionTarget(ctx, workspaceCtx.sessionID)
 	if err != nil {
@@ -155,6 +156,7 @@ func (s *Service) rollbackSessionTargetWithSync(
 	ctx context.Context,
 	workspaceCtx sessionWorkspaceContext,
 	previousTarget *worktreepb.SessionExecutionTarget,
+	previousReminder *session.WorktreeReminderState,
 	sync transitionTargetSync,
 ) error {
 	rollbackCtx, cancel := liveRollbackContext(ctx)
@@ -166,7 +168,7 @@ func (s *Service) rollbackSessionTargetWithSync(
 		indeterminate = true
 	}
 	if strings.TrimSpace(previousTarget.EffectiveWorkdir) != "" {
-		if err := sync(rollbackCtx, previousTarget, nil); err != nil {
+		if err := sync(rollbackCtx, previousTarget, previousReminder); err != nil {
 			collected = append(collected, fmt.Errorf("rollback runtime target: %w", err))
 			if !isWorktreeApplied(err) {
 				indeterminate = true

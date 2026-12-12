@@ -480,7 +480,7 @@ func testIndeterminateWorktreeRetiresBeforeQueuedTransition(t *testing.T) {
 	mutation := make(chan runtimeDeferred[struct{}], 1)
 	leave := runtimeinput.PendingWorkWorktreeTransition{Transition: runtimeinput.PendingWorkWorktreeTransitionLeave}
 	_, err := engine.ScheduleWorktreeTransition(t.Context(), clientui.NewWorktreeTransitionID(), leave, func(ctx context.Context) error {
-		return engine.ApplyWorktreeTransitionTerminal(ctx, func(context.Context) error {
+		return engine.ApplyWorktreeTransitionTerminal(ctx, func(context.Context, *session.WorktreeReminderState) error {
 			mutation <- submitEngineRuntimeOperation(engine, func(context.Context) (struct{}, error) {
 				return struct{}{}, nil
 			})
@@ -1163,7 +1163,7 @@ func testWorktreeTerminalEffectReentersAtTheCurrentRuntimeTail(t *testing.T) {
 		transitionDone <- engine.RunExecutionTargetTransition(t.Context(), nil, func() error {
 			close(transitionStarted)
 			<-releaseTransition
-			err := engine.ApplyWorktreeTransitionTerminal(t.Context(), func(context.Context) error {
+			err := engine.ApplyWorktreeTransitionTerminal(t.Context(), func(context.Context, *session.WorktreeReminderState) error {
 				close(terminalApplied)
 				return nil
 			})
