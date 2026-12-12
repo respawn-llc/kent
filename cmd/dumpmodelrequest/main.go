@@ -139,18 +139,8 @@ func captureSessionRequest(
 	if err != nil {
 		return capturedRequest{}, fmt.Errorf("load config: %w", err)
 	}
-	resolved, err := launch.ResolvePromptFacingSnapshotPlan(cfg, store, false)
-	if err != nil {
-		return capturedRequest{}, fmt.Errorf("resolve session launch settings: %w", err)
-	}
-	eventLog, err := store.MaterializeEventLog()
-	if err != nil {
-		return capturedRequest{}, fmt.Errorf("materialize session event log: %w", err)
-	}
-	activeSettings := resolved.ActiveSettings
-	activeToolIDs := resolved.EnabledTools
-	activeSources := resolved.Source.Sources
-	workingDirectory := ""
+	var resolved launch.SessionPlan
+	var workingDirectory, executionRoot string
 	var workflowPrompt *workflowruntime.PromptContract
 	workflowOwned, err := md.SessionHasWorkflowTask(ctx, sessionID)
 	if err != nil {
@@ -164,12 +154,29 @@ func captureSessionRequest(
 		if workflowErr == nil {
 			resolved = workflowInspection.Plan
 			workflowPrompt = workflowInspection.Prompt
-			workingDirectory = workflowInspection.ExecutionRoot
-			activeSettings = resolved.ActiveSettings
-			activeToolIDs = resolved.EnabledTools
-			activeSources = resolved.Source.Sources
+			workingDirectory, executionRoot = workflowInspection.ExecutionRoot, workflowInspection.ExecutionRoot
 		}
 	}
+	if workflowPrompt == nil {
+		resolved, err = launch.ResolvePromptFacingSnapshotPlan(cfg, store, false)
+		if err != nil {
+			return capturedRequest{}, fmt.Errorf("resolve session launch settings: %w", err)
+		}
+		target, targetErr := md.ResolveSessionExecutionTarget(ctx, sessionID)
+		if targetErr != nil {
+			return capturedRequest{}, fmt.Errorf("resolve session execution target: %w", targetErr)
+		}
+		workingDirectory = target.EffectiveWorkdir
+		executionRoot = target.WorkspaceRoot
+		if target.Worktree != nil {
+			executionRoot = target.Worktree.Root
+		}
+	}
+	eventLog, err := store.MaterializeEventLog()
+	if err != nil {
+		return capturedRequest{}, fmt.Errorf("materialize session event log: %w", err)
+	}
+	activeSettings := resolved.ActiveSettings
 	authStore := auth.NewFileStore(config.GlobalAuthConfigPath(cfg))
 	authState, err := authStore.Load(ctx)
 	if err != nil {
@@ -199,18 +206,6 @@ func captureSessionRequest(
 		}
 		mode.AccountID = authState.Connections[*id].AccountID
 	}
-	executionRoot := workingDirectory
-	if workflowPrompt == nil {
-		target, targetErr := md.ResolveSessionExecutionTarget(ctx, sessionID)
-		if targetErr != nil {
-			return capturedRequest{}, fmt.Errorf("resolve session execution target: %w", targetErr)
-		}
-		workingDirectory = target.EffectiveWorkdir
-		executionRoot = target.WorkspaceRoot
-		if target.Worktree != nil {
-			executionRoot = target.Worktree.Root
-		}
-	}
 	var providerCapabilitiesOverride *llm.ProviderCapabilities
 	if forceProviderContract {
 		providerCapabilitiesOverride = &caps
@@ -225,26 +220,27 @@ func captureSessionRequest(
 	}
 	headless := meta.HeadlessActive || workflowPrompt != nil
 	wiring, err := runtimewire.NewRuntimeWiring(
-		store,
-		eventLog,
-		activeSettings,
-		activeToolIDs,
-		authservice.NewConnectionResolver(persistenceRoot, auth.NewManager(authStore, nil), nil, config.Loaders{}),
-		nil,
-		runtimewire.RuntimeWiringOptions{
+		runtimewire.RuntimeInputs{
+			Settings:                            activeSettings,
+			EnabledTools:                        resolved.EnabledTools,
 			MainWorkspaceRoot:                   *bootstrap.MainWorkspaceRoot,
 			QuestionsEnabled:                    textutil.Value(resolved.QuestionsEnabled),
 			AutoCompactionEnabled:               textutil.Value(resolved.AutoCompactionEnabled),
 			FilesystemContext:                   filesystemContext,
-			WorkspaceMembership:                 md,
-			Context:                             ctx,
 			Client:                              inspectionCapabilityClient{capabilities: caps},
 			Headless:                            headless,
-			Sources:                             activeSources,
+			Sources:                             resolved.Source.Sources,
 			SkipContinuationAgentRoleValidation: resolved.SkipContinuationAgentRoleValidation,
 			ProviderCapabilitiesOverride:        providerCapabilitiesOverride,
-			GlobalConfigDir:                     persistenceRoot,
-			WorkflowPrompt:                      workflowPrompt,
+		},
+		runtimewire.RuntimeDependencies{
+			Store:               store,
+			EventLog:            eventLog,
+			ConnectionResolver:  authservice.NewConnectionResolver(persistenceRoot, auth.NewManager(authStore, nil), nil, config.Loaders{}),
+			WorkspaceMembership: md,
+			Context:             ctx,
+			GlobalConfigDir:     persistenceRoot,
+			WorkflowPrompt:      workflowPrompt,
 		},
 	)
 	if err != nil {

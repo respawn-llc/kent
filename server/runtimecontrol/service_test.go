@@ -797,22 +797,24 @@ func newRuntimeControlTestServiceWithPersistence(t *testing.T, persistence *sess
 		})
 	}
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		MainWorkspaceRoot:     store.Meta().WorkspaceRoot,
-		Settings:              settings,
-		EnabledTools:          enabledTools,
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		FilesystemContext: func() tools.FilesystemContext {
-			context, err := runtimewire.NewFilesystemContext(store.Meta().WorkspaceRoot, store.Meta().WorkspaceRoot, "test")
-			if err != nil {
-				t.Fatalf("NewFilesystemContext: %v", err)
-			}
-			return context
-		}(),
-		Client:                       client,
-		ReviewerClientFactory:        reviewerClientFactory,
-		ProviderCapabilitiesOverride: cfg.ProviderCapabilitiesOverride,
-		OnEvent:                      cfg.OnEvent,
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			MainWorkspaceRoot:     store.Meta().WorkspaceRoot,
+			Settings:              settings,
+			EnabledTools:          enabledTools,
+			QuestionsEnabled:      textutil.Value(true),
+			AutoCompactionEnabled: textutil.Value(true),
+			FilesystemContext: func() tools.FilesystemContext {
+				context, err := runtimewire.NewFilesystemContext(store.Meta().WorkspaceRoot, store.Meta().WorkspaceRoot, "test")
+				if err != nil {
+					t.Fatalf("NewFilesystemContext: %v", err)
+				}
+				return context
+			}(),
+			Client:                       client,
+			ReviewerClientFactory:        reviewerClientFactory,
+			ProviderCapabilitiesOverride: cfg.ProviderCapabilitiesOverride,
+		},
+		OnEvent: cfg.OnEvent,
 	})
 	if err != nil {
 		t.Fatalf("new authority runtime plan: %v", err)

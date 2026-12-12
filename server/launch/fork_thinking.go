@@ -36,17 +36,17 @@ func PrepareInteractiveFork(ctx context.Context, app config.App, meta session.Me
 		}
 		thinking = &current.Settings.ThinkingLevel
 	}
-	settings, _, _, _, err := resolveSessionContextSettings(ctx, app, session.Meta{
+	target, _, err := resolveSessionContextSettings(ctx, app, session.Meta{
 		ChatSettings: &session.ChatSettingsOverrides{Thinking: thinking},
 	}, false, rotation, true)
 	if err != nil {
 		return InteractiveForkTarget{}, err
 	}
-	targetThinking, err := resolveForkThinking(settings)
+	targetThinking, err := resolveForkThinking(target.Settings)
 	if err != nil {
 		return InteractiveForkTarget{}, err
 	}
-	connection, err := settings.Connection.ConcreteID()
+	connection, err := target.Settings.Connection.ConcreteID()
 	if err != nil {
 		return InteractiveForkTarget{}, err
 	}

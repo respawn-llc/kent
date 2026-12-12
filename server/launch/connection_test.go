@@ -232,23 +232,24 @@ func TestBindingOneAllowedConnectionParticipatesInGlobalLRU(t *testing.T) {
 		`protocol = "chatgpt-codex"`,
 	)
 	allocator := NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), 0)
-	persistence := sessiontest.NewMemoryPersistence(session.EventLogVersionV2)
-	store := createTestSessionInContainer(t, t.TempDir(), "sessions", app.WorkspaceRoot, persistence.Options()...)
-	scope := config.ConnectionScope{Selection: app.Settings.Connection}
-	if _, err := allocator.BindSessionConnection(t.Context(), store, &app.Settings, app.Source.Sources, scope); err != nil {
+	planner := newTestPlanner(app, t.TempDir(), sessiontest.NewMemoryPersistence(session.EventLogVersionV2).Options()...)
+	planner.Rotation = allocator
+	plan, err := planner.PlanSession(t.Context(), SessionRequest{
+		Mode: ModeInteractive, Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()),
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
+	store := testStoreForPlannerPlan(t, planner, plan)
 	selection := config.ConnectionSelection{"a", "b"}
 	app.Settings.Connection = &selection
-	scope.Selection = &selection
 	got, err := allocator.Prepare(t.Context(), app.Settings, true)
 	if err != nil || got != "b" {
 		t.Fatalf("allocation after binding a = %q, %v; want b", got, err)
 	}
-	if _, err := allocator.BindSessionConnection(t.Context(), store, &app.Settings, app.Source.Sources, scope); err != nil {
+	if _, err := allocator.BindPreparedSessionConnection(t.Context(), store, &plan.ActiveSettings, plan.Source.Sources, plan.ConnectionScope); err != nil {
 		t.Fatal(err)
 	}
-	app.Settings.Connection = &selection
 	got, err = allocator.Prepare(t.Context(), app.Settings, true)
 	if err != nil || got != "a" {
 		t.Fatalf("allocation after resuming a = %q, %v; want a", got, err)
@@ -315,7 +316,7 @@ func TestFreshLaunchUsesAllocatedConnectionWithoutSecondSelection(t *testing.T) 
 		}
 		store := testStoreForPlannerPlan(t, planner, plan)
 		settings := plan.ActiveSettings
-		if _, err := BindSessionConnection(store, &settings, plan.Source.Sources, plan.ConnectionScope); err != nil {
+		if _, err := rotation.BindPreparedSessionConnection(t.Context(), store, &settings, plan.Source.Sources, plan.ConnectionScope); err != nil {
 			t.Fatal(err)
 		}
 		if store.Meta().ConnectionID == nil || *store.Meta().ConnectionID != want {
@@ -357,6 +358,7 @@ func TestSavedConnectionPrecedesCurrentRoleProviderPreparation(t *testing.T) {
 		{name: "undefined role connection", currentDefault: "work", roleConnection: launchTestStringPtr("missing"), saved: "work"},
 		{name: "undefined inherited default", currentDefault: "missing", saved: "work"},
 		{name: "removed binding falls back from a missing top-level selector", currentDefault: "missing", saved: "removed"},
+		{name: "role owns replacement when base selector has no members", currentDefault: "missing", roleConnection: launchTestStringPtr("work"), saved: "removed"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			workspace := t.TempDir()
@@ -365,6 +367,8 @@ func TestSavedConnectionPrecedesCurrentRoleProviderPreparation(t *testing.T) {
 				`[connections.work]`,
 				`protocol = "responses"`,
 				`endpoint = "http://127.0.0.1:1/v1"`,
+				`[connections.z]`,
+				`protocol = "chatgpt-codex"`,
 				`[subagents.worker]`,
 				`model = "gpt-6-sol"`,
 			}
@@ -372,6 +376,9 @@ func TestSavedConnectionPrecedesCurrentRoleProviderPreparation(t *testing.T) {
 				lines = append(lines, fmt.Sprintf("connection = %q", *test.roleConnection))
 			}
 			app := loadLaunchConfig(t, workspace, lines...)
+			if test.roleConnection != nil && test.saved == "removed" {
+				app.Settings.Connection = &config.ConnectionSelection{"missing", "deleted"}
+			}
 			persistence := sessiontest.NewMemoryPersistence(session.EventLogVersionV2)
 			store := createTestSessionInContainer(t, t.TempDir(), "sessions", workspace, persistence.Options()...)
 			if err := store.SetContinuationContext(session.ContinuationContext{AgentRole: sessiontest.AgentRole("worker")}); err != nil {
@@ -400,7 +407,7 @@ func TestSavedConnectionPrecedesCurrentRoleProviderPreparation(t *testing.T) {
 			if err == nil && !reflect.DeepEqual(snapshot.ActiveSettings.Connection, config.SingleConnection("work")) {
 				t.Fatalf("prompt-facing connection = %v", snapshot.ActiveSettings.Connection)
 			}
-			if err == nil && test.roleConnection != nil {
+			if err == nil && test.roleConnection != nil && *test.roleConnection == "missing" {
 				_, err := NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), time.Minute).SelectReplacement(t.Context(), snapshot.ActiveSettings, snapshot.ConnectionScope, nil)
 				if err == nil {
 					t.Fatal("undefined role selection borrowed the saved/global connection")
@@ -414,6 +421,7 @@ func TestSavedConnectionPrecedesCurrentRoleProviderPreparation(t *testing.T) {
 				t.Fatal(err)
 			}
 			planner := newPersistenceBackedTestPlanner(app, filepath.Dir(store.Dir()), persistence)
+			planner.Rotation = NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), 0)
 			plan, err := planner.PlanSession(t.Context(), SessionRequest{
 				Mode: ModeHeadless, Intent: serverapi.OpenExistingSessionLaunchIntent(id),
 			})
@@ -422,6 +430,16 @@ func TestSavedConnectionPrecedesCurrentRoleProviderPreparation(t *testing.T) {
 			}
 			if err == nil && !reflect.DeepEqual(plan.ActiveSettings.Connection, config.SingleConnection("work")) {
 				t.Fatalf("resume connection = %v", plan.ActiveSettings.Connection)
+			}
+			prepared, err := planner.SelectedSessionPromptFacingTargetFromMeta(t.Context(), before, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			preparedPlan, err := planner.PlanSession(t.Context(), SessionRequest{
+				Mode: ModeHeadless, Intent: serverapi.OpenExistingSessionLaunchIntent(id), PreparedPromptFacingTarget: &prepared,
+			})
+			if err != nil || !reflect.DeepEqual(preparedPlan.ActiveSettings.Connection, prepared.Settings.Connection) {
+				t.Fatalf("prepared connection %v, launched %v: %v", prepared.Settings.Connection, preparedPlan.ActiveSettings.Connection, err)
 			}
 			if saved := store.Meta().ConnectionID; saved == nil || *saved != test.saved {
 				t.Fatalf("planning changed stored binding: %v", saved)

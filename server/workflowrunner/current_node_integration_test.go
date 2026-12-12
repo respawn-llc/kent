@@ -796,14 +796,16 @@ func (f *currentNodeRunnerFixture) openRetainedRuntime(
 		t.Fatalf("create retained runtime filesystem context: %v", err)
 	}
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		MainWorkspaceRoot:     f.workspace,
-		Settings:              prepared.ActiveSettings,
-		EnabledTools:          prepared.EnabledTools,
-		FilesystemContext:     askquestion.FilesystemContext{Access: filesystemContext.Access},
-		Sources:               prepared.Sources,
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		Client:                f.client,
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			MainWorkspaceRoot:     f.workspace,
+			Settings:              prepared.ActiveSettings,
+			EnabledTools:          prepared.EnabledTools,
+			FilesystemContext:     askquestion.FilesystemContext{Access: filesystemContext.Access},
+			Sources:               prepared.Sources,
+			QuestionsEnabled:      textutil.Value(true),
+			AutoCompactionEnabled: textutil.Value(true),
+			Client:                f.client,
+		},
 	})
 	if err != nil {
 		t.Fatalf("build retained runtime plan: %v", err)
@@ -2727,9 +2729,16 @@ func TestCompletedReplacementSynchronizesRetainedResidentSessionTools(t *testing
 			}
 			first := f.runtimeRequests()[0]
 			plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-				MainWorkspaceRoot: f.workspace,
-				Settings:          first.ActiveSettings, EnabledTools: first.EnabledTools, FilesystemContext: filesystem,
-				Sources: first.Sources, QuestionsEnabled: textutil.Value(true), AutoCompactionEnabled: textutil.Value(true), Client: f.client,
+				RuntimeInputs: runtimewire.RuntimeInputs{
+					MainWorkspaceRoot:     f.workspace,
+					Settings:              first.ActiveSettings,
+					EnabledTools:          first.EnabledTools,
+					FilesystemContext:     filesystem,
+					Sources:               first.Sources,
+					QuestionsEnabled:      textutil.Value(true),
+					AutoCompactionEnabled: textutil.Value(true),
+					Client:                f.client,
+				},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -2867,14 +2876,16 @@ func TestResumeRetainsEstablishedSessionContractAndAttachedRuntime(t *testing.T)
 			t.Fatalf("NewFilesystemContext: %v", err)
 		}
 		interactivePlan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-			MainWorkspaceRoot:     f.workspace,
-			Settings:              initialRuntime.ActiveSettings,
-			EnabledTools:          initialRuntime.EnabledTools,
-			FilesystemContext:     interactiveFilesystemContext,
-			Sources:               initialRuntime.Sources,
-			QuestionsEnabled:      textutil.Value(true),
-			AutoCompactionEnabled: textutil.Value(true),
-			Client:                f.client,
+			RuntimeInputs: runtimewire.RuntimeInputs{
+				MainWorkspaceRoot:     f.workspace,
+				Settings:              initialRuntime.ActiveSettings,
+				EnabledTools:          initialRuntime.EnabledTools,
+				FilesystemContext:     interactiveFilesystemContext,
+				Sources:               initialRuntime.Sources,
+				QuestionsEnabled:      textutil.Value(true),
+				AutoCompactionEnabled: textutil.Value(true),
+				Client:                f.client,
+			},
 		})
 		if err != nil {
 			t.Fatalf("build attached Session runtime: %v", err)
