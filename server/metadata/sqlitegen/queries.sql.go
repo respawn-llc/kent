@@ -4020,24 +4020,24 @@ WITH board_node_tasks AS (
 )
  AS label_ordinals
     FROM task_records t
-    WHERE t.project_id = ?1
-      AND t.workflow_id = ?2
+    WHERE t.project_id = ?3
+      AND t.workflow_id = ?4
       AND (
-          ?3 = 'none'
+          ?5 = 'none'
           OR (
-              ?3 = 'named'
-              AND ?4 = 'any'
+              ?5 = 'named'
+              AND ?6 = 'any'
               AND (
                   EXISTS (
                       SELECT 1
-                      FROM json_each(?5) selected_label
+                      FROM json_each(?7) selected_label
                       JOIN task_label_assignments assignment INDEXED BY task_label_assignments_label_task_idx
                         ON assignment.label_id = selected_label.value
                       WHERE assignment.task_id = t.id
                   )
                   OR EXISTS (
                       SELECT 1
-                      FROM json_each(?6) excluded_label
+                      FROM json_each(?8) excluded_label
                       WHERE NOT EXISTS (
                           SELECT 1
                           FROM task_label_assignments assignment INDEXED BY task_label_assignments_label_task_idx
@@ -4048,11 +4048,11 @@ WITH board_node_tasks AS (
               )
           )
           OR (
-              ?3 = 'named'
-              AND ?4 = 'all'
+              ?5 = 'named'
+              AND ?6 = 'all'
               AND NOT EXISTS (
                   SELECT 1
-                  FROM json_each(?5) selected_label
+                  FROM json_each(?7) selected_label
                   WHERE NOT EXISTS (
                       SELECT 1
                       FROM task_label_assignments assignment INDEXED BY task_label_assignments_label_task_idx
@@ -4062,14 +4062,14 @@ WITH board_node_tasks AS (
               )
               AND NOT EXISTS (
                   SELECT 1
-                  FROM json_each(?6) excluded_label
+                  FROM json_each(?8) excluded_label
                   JOIN task_label_assignments assignment INDEXED BY task_label_assignments_label_task_idx
                     ON assignment.label_id = excluded_label.value
                   WHERE assignment.task_id = t.id
               )
           )
           OR (
-              ?3 = 'unlabeled'
+              ?5 = 'unlabeled'
               AND NOT EXISTS (
                   SELECT 1
                   FROM task_label_assignments assignment
@@ -4079,8 +4079,8 @@ WITH board_node_tasks AS (
       )
       AND
           (
-              ?7 IS NULL
-              OR CAST(?7 AS INTEGER) = (
+              ?9 IS NULL
+              OR CAST(?9 AS INTEGER) = (
                   NOT EXISTS (
                       SELECT 1
                       FROM task_dependencies dependency INDEXED BY task_dependencies_reverse_idx
@@ -4100,14 +4100,14 @@ WITH board_node_tasks AS (
               SELECT 1
               FROM task_current_nodes current_node
               WHERE current_node.task_id = t.id
-                AND current_node.node_id = ?8
+                AND current_node.node_id = ?10
           )
       )
 ),
 board_sort AS (
     SELECT
-        CAST(?9 AS TEXT) AS sort_field,
-        CAST(?10 AS TEXT) AS sort_direction
+        CAST(?11 AS TEXT) AS sort_field,
+        CAST(?12 AS TEXT) AS sort_direction
 ),
 board_sort_keys AS (
     SELECT
@@ -4125,62 +4125,28 @@ board_sort_keys AS (
         CASE WHEN sort.sort_direction = 'desc' THEN t.task_seq END AS sort_tiebreak_descending
     FROM board_node_tasks t
     CROSS JOIN board_sort sort
-),
-paged_board_tasks AS (
-    SELECT id, task_seq, created_at_unix_ms, updated_at_unix_ms, label_ordinals, sort_null_labels, sort_updated_ascending, sort_updated_descending, sort_created_ascending, sort_created_descending, sort_labels_ascending, sort_labels_descending, sort_short_id_ascending, sort_short_id_descending, sort_tiebreak_ascending, sort_tiebreak_descending
-    FROM board_sort_keys
-    ORDER BY
-        sort_null_labels ASC,
-        sort_updated_ascending ASC,
-        sort_updated_descending DESC,
-        sort_created_ascending ASC,
-        sort_created_descending DESC,
-        sort_labels_ascending ASC,
-        sort_labels_descending DESC,
-        sort_short_id_ascending ASC,
-        sort_short_id_descending DESC,
-        sort_tiebreak_ascending ASC,
-        sort_tiebreak_descending DESC
-    LIMIT ?12 + 1
-    OFFSET ?11
-),
-dependency_progress AS (
-    SELECT
-        td.blocked_task_id AS task_id,
-        CAST(COUNT(*) AS INTEGER) AS dependency_total_count,
-        CAST(SUM(CASE WHEN (
-            SELECT status.is_done
-            FROM workflow_task_status_records status
-            WHERE status.task_id = td.blocker_task_id
-            LIMIT 1
-        ) != 0 THEN 1 ELSE 0 END) AS INTEGER) AS dependency_satisfied_count
-    FROM task_dependencies td INDEXED BY task_dependencies_reverse_idx
-    WHERE td.blocked_task_id IN (
-        SELECT id FROM paged_board_tasks
-    )
-    GROUP BY td.blocked_task_id
 )
-SELECT
-    page.id,
-    dependency_progress.dependency_satisfied_count,
-    dependency_progress.dependency_total_count
-FROM paged_board_tasks page
-LEFT JOIN dependency_progress ON dependency_progress.task_id = page.id
+SELECT id
+FROM board_sort_keys
 ORDER BY
-    page.sort_null_labels ASC,
-    page.sort_updated_ascending ASC,
-    page.sort_updated_descending DESC,
-    page.sort_created_ascending ASC,
-    page.sort_created_descending DESC,
-    page.sort_labels_ascending ASC,
-    page.sort_labels_descending DESC,
-    page.sort_short_id_ascending ASC,
-    page.sort_short_id_descending DESC,
-    page.sort_tiebreak_ascending ASC,
-    page.sort_tiebreak_descending DESC
+    sort_null_labels ASC,
+    sort_updated_ascending ASC,
+    sort_updated_descending DESC,
+    sort_created_ascending ASC,
+    sort_created_descending DESC,
+    sort_labels_ascending ASC,
+    sort_labels_descending DESC,
+    sort_short_id_ascending ASC,
+    sort_short_id_descending DESC,
+    sort_tiebreak_ascending ASC,
+    sort_tiebreak_descending DESC
+LIMIT ?2 + 1
+OFFSET ?1
 `
 
 type ListBoardNodeTasksParams struct {
+	OffsetRows           int64
+	LimitRows            interface{}
 	ProjectID            string
 	WorkflowID           runtimeids.WorkflowID
 	LabelFilterKind      interface{}
@@ -4191,18 +4157,12 @@ type ListBoardNodeTasksParams struct {
 	NodeID               []byte
 	SortField            string
 	SortDirection        string
-	OffsetRows           int64
-	LimitRows            interface{}
 }
 
-type ListBoardNodeTasksRow struct {
-	ID                       string
-	DependencySatisfiedCount sql.NullInt64
-	DependencyTotalCount     sql.NullInt64
-}
-
-func (q *Queries) ListBoardNodeTasks(ctx context.Context, arg ListBoardNodeTasksParams) ([]ListBoardNodeTasksRow, error) {
+func (q *Queries) ListBoardNodeTasks(ctx context.Context, arg ListBoardNodeTasksParams) ([]string, error) {
 	rows, err := q.db.QueryContext(ctx, listBoardNodeTasks,
+		arg.OffsetRows,
+		arg.LimitRows,
 		arg.ProjectID,
 		arg.WorkflowID,
 		arg.LabelFilterKind,
@@ -4213,8 +4173,6 @@ func (q *Queries) ListBoardNodeTasks(ctx context.Context, arg ListBoardNodeTasks
 		arg.NodeID,
 		arg.SortField,
 		arg.SortDirection,
-		arg.OffsetRows,
-		arg.LimitRows,
 	)
 	err = recordQueryError(ctx, err, listBoardNodeTasks, 12)
 
@@ -4222,13 +4180,13 @@ func (q *Queries) ListBoardNodeTasks(ctx context.Context, arg ListBoardNodeTasks
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListBoardNodeTasksRow
+	var items []string
 	for rows.Next() {
-		var i ListBoardNodeTasksRow
-		if err := recordQueryError(ctx, rows.Scan(&i.ID, &i.DependencySatisfiedCount, &i.DependencyTotalCount), listBoardNodeTasks, 12); err != nil {
+		var id string
+		if err := recordQueryError(ctx, rows.Scan(&id), listBoardNodeTasks, 12); err != nil {
 			return nil, err
 		}
-		items = append(items, i)
+		items = append(items, id)
 	}
 	if err := recordQueryError(ctx, rows.Close(), listBoardNodeTasks, 12); err != nil {
 		return nil, err
@@ -5935,58 +5893,6 @@ func (q *Queries) ListTaskCurrentNodesByTasks(ctx context.Context, taskIds []str
 	return items, nil
 }
 
-const listTaskDependencyBlockedByProjectionRows = `-- name: ListTaskDependencyBlockedByProjectionRows :many
-SELECT
-    CAST('blocked-by' AS TEXT) AS direction,
-    related.id AS task_id,
-    related.short_id,
-    related.title,
-    CAST(related.workflow_id AS BLOB) AS workflow_id
-FROM task_dependencies td
-JOIN task_records related ON related.id = td.blocker_task_id
-WHERE td.blocked_task_id = ?1
-ORDER BY related.short_id ASC, related.id ASC
-LIMIT 51
-`
-
-type ListTaskDependencyBlockedByProjectionRowsRow struct {
-	Direction  string
-	TaskID     string
-	ShortID    string
-	Title      string
-	WorkflowID []byte
-}
-
-func (q *Queries) ListTaskDependencyBlockedByProjectionRows(ctx context.Context, taskID string) ([]ListTaskDependencyBlockedByProjectionRowsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listTaskDependencyBlockedByProjectionRows, taskID)
-	err = recordQueryError(ctx, err, listTaskDependencyBlockedByProjectionRows, 1)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListTaskDependencyBlockedByProjectionRowsRow
-	for rows.Next() {
-		var i ListTaskDependencyBlockedByProjectionRowsRow
-		if err := recordQueryError(ctx, rows.Scan(
-			&i.Direction,
-			&i.TaskID,
-			&i.ShortID,
-			&i.Title,
-			&i.WorkflowID,
-		), listTaskDependencyBlockedByProjectionRows, 1); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := recordQueryError(ctx, rows.Close(), listTaskDependencyBlockedByProjectionRows, 1); err != nil {
-		return nil, err
-	}
-	if err := recordQueryError(ctx, rows.Err(), listTaskDependencyBlockedByProjectionRows, 1); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listTaskDependencyNeighborIDs = `-- name: ListTaskDependencyNeighborIDs :many
 SELECT DISTINCT
     CAST(CASE
@@ -6090,7 +5996,7 @@ SELECT
     related.id AS task_id,
     related.short_id,
     related.title,
-    CAST(related.workflow_id AS BLOB) AS workflow_id
+    related.workflow_id
 FROM task_dependencies td
 JOIN task_records related
   ON related.id = CASE
@@ -6108,7 +6014,7 @@ type ListTaskDependencyProjectionRowsRow struct {
 	TaskID     string
 	ShortID    string
 	Title      string
-	WorkflowID []byte
+	WorkflowID runtimeids.WorkflowID
 }
 
 func (q *Queries) ListTaskDependencyProjectionRows(ctx context.Context, taskID string) ([]ListTaskDependencyProjectionRowsRow, error) {
@@ -6225,43 +6131,30 @@ func (q *Queries) ListTaskPendingApprovals(ctx context.Context, taskID string) (
 const listTaskPendingApprovalsByTasks = `-- name: ListTaskPendingApprovalsByTasks :many
 SELECT
     id,
-    source_task_id,
-    source_node_id,
-    source_transition_branch_key,
-    source_session_id,
-    transition_group_id,
-    commentary,
-    materialized_values_json,
-    created_at_unix_ms
+    source_task_id
 FROM task_pending_approvals
 WHERE source_task_id IN (
     SELECT CAST(value AS TEXT)
     FROM json_each(?1)
 )
-ORDER BY source_task_id, created_at_unix_ms, id
 `
 
-func (q *Queries) ListTaskPendingApprovalsByTasks(ctx context.Context, taskIdsJson interface{}) ([]TaskPendingApproval, error) {
+type ListTaskPendingApprovalsByTasksRow struct {
+	ID           string
+	SourceTaskID string
+}
+
+func (q *Queries) ListTaskPendingApprovalsByTasks(ctx context.Context, taskIdsJson interface{}) ([]ListTaskPendingApprovalsByTasksRow, error) {
 	rows, err := q.db.QueryContext(ctx, listTaskPendingApprovalsByTasks, taskIdsJson)
 	err = recordQueryError(ctx, err, listTaskPendingApprovalsByTasks, 1)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []TaskPendingApproval
+	var items []ListTaskPendingApprovalsByTasksRow
 	for rows.Next() {
-		var i TaskPendingApproval
-		if err := recordQueryError(ctx, rows.Scan(
-			&i.ID,
-			&i.SourceTaskID,
-			&i.SourceNodeID,
-			&i.SourceTransitionBranchKey,
-			&i.SourceSessionID,
-			&i.TransitionGroupID,
-			&i.Commentary,
-			&i.MaterializedValuesJson,
-			&i.CreatedAtUnixMs,
-		), listTaskPendingApprovalsByTasks, 1); err != nil {
+		var i ListTaskPendingApprovalsByTasksRow
+		if err := recordQueryError(ctx, rows.Scan(&i.ID, &i.SourceTaskID), listTaskPendingApprovalsByTasks, 1); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -7965,7 +7858,6 @@ effective_status AS (
 
 SELECT
     task_id,
-    is_done,
     CAST(kind AS TEXT) AS kind,
     primary_status_rank,
     CAST(node_ids_json AS TEXT) AS node_ids_json,
@@ -7982,7 +7874,6 @@ type ListWorkflowTaskStatusProjectionByTasksParams struct {
 
 type ListWorkflowTaskStatusProjectionByTasksRow struct {
 	TaskID             string
-	IsDone             int64
 	Kind               string
 	PrimaryStatusRank  interface{}
 	NodeIdsJson        string
@@ -8001,7 +7892,6 @@ func (q *Queries) ListWorkflowTaskStatusProjectionByTasks(ctx context.Context, a
 		var i ListWorkflowTaskStatusProjectionByTasksRow
 		if err := recordQueryError(ctx, rows.Scan(
 			&i.TaskID,
-			&i.IsDone,
 			&i.Kind,
 			&i.PrimaryStatusRank,
 			&i.NodeIdsJson,
@@ -8015,69 +7905,6 @@ func (q *Queries) ListWorkflowTaskStatusProjectionByTasks(ctx context.Context, a
 		return nil, err
 	}
 	if err := recordQueryError(ctx, rows.Err(), listWorkflowTaskStatusProjectionByTasks, 2); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listWorkflowTaskStatusRecordsByTasks = `-- name: ListWorkflowTaskStatusRecordsByTasks :many
-SELECT
-    task_id,
-    is_done,
-    CAST(kind AS TEXT) AS kind,
-    primary_status_rank,
-    CAST(node_ids_json AS TEXT) AS node_ids_json,
-    CAST(attention_types_json AS TEXT) AS attention_types_json
-FROM workflow_task_status_records
-WHERE task_id IN (/*SLICE:task_ids*/?)
-ORDER BY task_id ASC
-`
-
-type ListWorkflowTaskStatusRecordsByTasksRow struct {
-	TaskID             string
-	IsDone             int64
-	Kind               string
-	PrimaryStatusRank  int64
-	NodeIdsJson        string
-	AttentionTypesJson string
-}
-
-func (q *Queries) ListWorkflowTaskStatusRecordsByTasks(ctx context.Context, taskIds []string) ([]ListWorkflowTaskStatusRecordsByTasksRow, error) {
-	query := listWorkflowTaskStatusRecordsByTasks
-	var queryParams []interface{}
-	if len(taskIds) > 0 {
-		for _, v := range taskIds {
-			queryParams = append(queryParams, v)
-		}
-		query = strings.Replace(query, "/*SLICE:task_ids*/?", strings.Repeat(",?", len(taskIds))[1:], 1)
-	} else {
-		query = strings.Replace(query, "/*SLICE:task_ids*/?", "NULL", 1)
-	}
-	rows, err := q.db.QueryContext(ctx, query, queryParams...)
-	err = recordQueryError(ctx, err, query, 1)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListWorkflowTaskStatusRecordsByTasksRow
-	for rows.Next() {
-		var i ListWorkflowTaskStatusRecordsByTasksRow
-		if err := recordQueryError(ctx, rows.Scan(
-			&i.TaskID,
-			&i.IsDone,
-			&i.Kind,
-			&i.PrimaryStatusRank,
-			&i.NodeIdsJson,
-			&i.AttentionTypesJson,
-		), query, 1); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := recordQueryError(ctx, rows.Close(), query, 1); err != nil {
-		return nil, err
-	}
-	if err := recordQueryError(ctx, rows.Err(), query, 1); err != nil {
 		return nil, err
 	}
 	return items, nil

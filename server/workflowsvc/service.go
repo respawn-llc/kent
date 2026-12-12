@@ -643,7 +643,7 @@ func (s *Service) SaveWorkflowGraph(ctx context.Context, req *pb.GraphSaveReques
 		return nil, err
 	}
 	if result.Saved {
-		definition, _, err := workflowview.ProjectDefinition(result.Definition, result.Record, s.roleResolver)
+		definition, err := workflowview.ProjectDefinition(result.Definition, result.Record, s.roleResolver)
 		if err != nil {
 			return nil, err
 		}

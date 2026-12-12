@@ -202,12 +202,11 @@ func (s *TaskSearch) materializeGroups(ctx context.Context, queries *sqlitegen.Q
 		if err != nil {
 			return nil, err
 		}
-		status, err := s.projection.DecodeStatus(TaskStatusInput{
+		status, err := decodeStatus(taskStatusInput{
 			TaskID:             row.TaskID,
 			Kind:               statusKind,
 			NodeIDsJSON:        nodeIDsJSON,
 			AttentionTypesJSON: attentionTypesJSON,
-			Done:               row.IsDone != 0,
 		})
 		if err != nil {
 			return nil, err
@@ -227,7 +226,7 @@ func (s *TaskSearch) materializeGroups(ctx context.Context, queries *sqlitegen.Q
 				ShortId:       row.ShortID,
 				WorkflowId:    row.WorkflowID.String(),
 				Title:         row.TaskTitle,
-				Status:        status.Status,
+				Status:        status,
 				TotalHitCount: total,
 				Hits:          []*taskpb.SearchHit{},
 			})
