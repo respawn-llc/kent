@@ -365,12 +365,10 @@ func (s *Service) PlanLaunchSession(ctx context.Context, req PlanRequest) (PlanR
 			return PlanResult{}, err
 		}
 	}
-	preparedPromptFacingTarget := preparedOverrides.PromptFacingTarget()
 	plan, warnings, err := planner.PlanNewSessionWithPreparedOverrides(ctx, launch.SessionRequest{
 		Mode:                                req.Mode,
 		Intent:                              req.Intent,
 		SkipContinuationAgentRoleValidation: roleOverride.Default,
-		PreparedPromptFacingTarget:          preparedPromptFacingTarget,
 		InitialChat:                         initialChat,
 	}, req.Overrides, preparedOverrides)
 	return s.finalizeLaunchPlan(ctx, plan, warnings, nil, err)
@@ -386,7 +384,6 @@ func (s *Service) planExistingSession(ctx context.Context, planner launch.Planne
 		prepared := *req.preparedSelection
 		plan, warnings, err := planner.PlanPersistedSessionWithPreparedOverrides(ctx, launch.SessionRequest{
 			Mode: req.Mode, Intent: req.Intent,
-			PreparedPromptFacingTarget: prepared.PromptFacingTarget(),
 		}, record, req.Overrides, prepared, launch.RunPromptOverrideOptions{AgentSelectionPersisted: true})
 		return s.finalizeLaunchPlan(ctx, plan, warnings, req.selectionWarnings, err)
 	}
@@ -409,12 +406,10 @@ func (s *Service) planExistingSession(ctx context.Context, planner launch.Planne
 		return PlanResult{}, err
 	}
 	record.Meta = &meta
-	preparedPromptFacingTarget := preparedOverrides.PromptFacingTarget()
 	plan, warnings, err := planner.PlanPersistedSessionWithPreparedOverrides(ctx, launch.SessionRequest{
 		Mode:                                req.Mode,
 		Intent:                              req.Intent,
 		SkipContinuationAgentRoleValidation: roleOverride.Default,
-		PreparedPromptFacingTarget:          preparedPromptFacingTarget,
 	}, record, req.Overrides, preparedOverrides, launch.RunPromptOverrideOptions{
 		AgentSelectionPersisted: agentSelectionResolved,
 	})
@@ -472,7 +467,7 @@ func applyPreparedAgentChatSettings(
 	}
 	var prepared launch.PreparedChatSettings
 	if roleOverride.Present {
-		target := preparedOverrides.PromptFacingTarget()
+		target := preparedOverrides.Target
 		if target == nil {
 			return session.Meta{}, false, nil, fmt.Errorf("prepared Chat Agent %q target is required", targetAgent)
 		}
@@ -489,11 +484,7 @@ func applyPreparedAgentChatSettings(
 	if err != nil {
 		return session.Meta{}, false, nil, err
 	}
-	var targetRole *string
-	if preparedOverrides.NamedTarget != nil {
-		targetRole = textutil.Value(preparedOverrides.NamedTarget.Selector)
-	}
-	target, err := session.ChatSettingsStateFromRole(targetRole, prepared.Baseline)
+	target, err := session.ChatSettingsStateFromRole(preparedOverrides.NamedRole(), prepared.Baseline)
 	if err != nil {
 		return session.Meta{}, false, nil, err
 	}
@@ -589,7 +580,7 @@ func sessionPlanSuccessFromResult(result PlanResult) (*sessionlaunchpb.SessionPl
 		SessionId:           result.Plan.Descriptor.SessionID().String(),
 		ActiveSettings:      settings,
 		SessionName:         textutil.Pointer(result.Plan.SessionName),
-		ModelContractLocked: result.Plan.ModelContractLocked,
+		ModelContractLocked: result.Plan.Locked != nil,
 		Source:              source,
 	}
 	if result.Plan.ConfiguredModelName != "" {

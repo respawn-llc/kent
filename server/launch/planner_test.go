@@ -551,7 +551,6 @@ func newLockedRoleOverridePlan(t *testing.T, workspace string, settings config.S
 		WorkspaceRoot:       workspace,
 		Source:              source,
 		BaseSource:          source,
-		ModelContractLocked: true,
 	}, store), store
 }
 
@@ -1295,7 +1294,7 @@ func TestApplyPreparedRunPromptOverridesWithoutRolePreservesConfiguredModelAndCo
 	if err != nil {
 		t.Fatalf("prepare run prompt overrides: %v", err)
 	}
-	prepared.BaseTarget = nil
+	prepared.Target = nil
 	updated, _, err := (Planner{ContainerDir: filepath.Dir(store.Dir())}).ApplyPreparedRunPromptOverridesWithStore(plan, store, overrides, prepared, RunPromptOverrideOptions{})
 	if err != nil {
 		t.Fatalf("ApplyPreparedRunPromptOverrides: %v", err)
@@ -1525,17 +1524,17 @@ func TestPrepareRunPromptOverridesLockedSessionFastRoleUsesLockedModelForProvide
 	if err != nil {
 		t.Fatalf("prepare locked Session run prompt overrides: %v", err)
 	}
-	if prepared.NamedTarget == nil {
+	if prepared.Target == nil {
 		t.Fatal("expected named fast target")
 	}
-	if prepared.NamedTarget.Settings.Model != locked.Model {
-		t.Fatalf("model = %q, want locked model %q", prepared.NamedTarget.Settings.Model, locked.Model)
+	if prepared.Target.Settings.Model != locked.Model {
+		t.Fatalf("model = %q, want locked model %q", prepared.Target.Settings.Model, locked.Model)
 	}
-	if !prepared.NamedTarget.Settings.PriorityRequestMode {
+	if !prepared.Target.Settings.PriorityRequestMode {
 		t.Fatal("expected fast heuristic priority mode")
 	}
-	if len(prepared.NamedTarget.EnabledTools) != 0 {
-		t.Fatalf("enabled tools = %v, want explicitly locked empty toolset", prepared.NamedTarget.EnabledTools)
+	if len(prepared.Target.EnabledTools) != 0 {
+		t.Fatalf("enabled tools = %v, want explicitly locked empty toolset", prepared.Target.EnabledTools)
 	}
 }
 
