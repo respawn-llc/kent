@@ -268,7 +268,6 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 		cleanupNewFailure()
 		return nil, fmt.Errorf("workflow bundle: definitions: %w", err)
 	}
-	workflowTaskProjector := workflowview.NewTaskProjector()
 	workflowActivity, err := workflowview.NewActivity(metadataStore)
 	if err != nil {
 		cleanupNewFailure()
@@ -322,7 +321,6 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 	runtimeAuthority.SetWorkflowSessionExecutionOwner(workflowController)
 	workflowTaskStatusProjection, err := workflowview.NewTaskStatusProjection(
 		workflowStore,
-		workflowTaskProjector,
 		workflowController,
 	)
 	if err != nil {
@@ -339,7 +337,7 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 		cleanupNewFailure()
 		return nil, fmt.Errorf("workflow bundle: task search: %w", err)
 	}
-	workflowTaskDependencies, err := workflowview.NewTaskDependencies(metadataStore, workflowTaskStatusProjection, workflowTaskDependencyCounter)
+	workflowTaskDependencies, err := workflowview.NewTaskDependencies(workflowTaskStatusProjection, workflowTaskDependencyCounter)
 	if err != nil {
 		cleanupNewFailure()
 		return nil, fmt.Errorf("workflow bundle: task dependencies: %w", err)

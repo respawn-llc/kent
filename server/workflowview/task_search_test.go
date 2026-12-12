@@ -393,7 +393,6 @@ func TestTaskSearchFiltersQueuedAndRunningCurrentNodeExecutions(t *testing.T) {
 	}
 	projection, err := NewTaskStatusProjection(
 		fixture.store,
-		NewTaskProjector(),
 		staticTaskStatusLiveObservationSource{
 			observation: workflowexecution.WorkflowTaskExecutionObservation{
 				Executions: snapshots,
@@ -426,7 +425,6 @@ func TestTaskSearchFiltersWaitingQuestionCurrentNodeExecution(t *testing.T) {
 	question := fixture.startCurrentNodeQuestion(t, startTaskSearchTask(t, fixture, task))
 	projection, err := NewTaskStatusProjection(
 		fixture.store,
-		NewTaskProjector(),
 		&currentNodeViewStatusObservationSource{
 			authority: question.authority,
 			blocked:   fixture.quiescence.blocked,
@@ -452,7 +450,6 @@ func TestTaskSearchProjectsLiveSessionApprovalStatus(t *testing.T) {
 	sessionID := fixture.bindCurrentNodeSession(t, started)
 	projection, err := NewTaskStatusProjection(
 		fixture.store,
-		NewTaskProjector(),
 		staticTaskStatusLiveObservationSource{
 			observation: workflowexecution.WorkflowTaskExecutionObservation{
 				Executions: map[workflow.TaskID]sessionruntime.TaskExecutionSnapshot{

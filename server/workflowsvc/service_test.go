@@ -1035,8 +1035,7 @@ func TestServiceWorkflowTaskReadDoesNotWaitForRuntimeLifecycleOwnership(t *testi
 		_ = controller.Close()
 		_ = authority.Close(context.Background())
 	})
-	projector := workflowview.NewTaskProjector()
-	projection, err := workflowview.NewTaskStatusProjection(service.store, projector, controller)
+	projection, err := workflowview.NewTaskStatusProjection(service.store, controller)
 	if err != nil {
 		t.Fatalf("NewTaskStatusProjection: %v", err)
 	}
@@ -1044,7 +1043,7 @@ func TestServiceWorkflowTaskReadDoesNotWaitForRuntimeLifecycleOwnership(t *testi
 	if err != nil {
 		t.Fatalf("NewTaskDependencyCounter: %v", err)
 	}
-	dependencies, err := workflowview.NewTaskDependencies(metadataStore, projection, dependencyCounter)
+	dependencies, err := workflowview.NewTaskDependencies(projection, dependencyCounter)
 	if err != nil {
 		t.Fatalf("NewTaskDependencies: %v", err)
 	}
@@ -3444,7 +3443,6 @@ func newWorkflowServiceReadModels(
 	if err != nil {
 		t.Fatalf("workflowview.NewDefinitionProjection: %v", err)
 	}
-	projector := workflowview.NewTaskProjector()
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{})
 	t.Cleanup(func() {
 		if err := authority.Close(context.Background()); err != nil {
@@ -3453,7 +3451,6 @@ func newWorkflowServiceReadModels(
 	})
 	projection, err := workflowview.NewTaskStatusProjection(
 		store,
-		projector,
 		workflowViewStatusObservationSource{authority: authority},
 	)
 	if err != nil {
@@ -3475,7 +3472,7 @@ func newWorkflowServiceReadModels(
 	if err != nil {
 		t.Fatalf("workflowview.NewBoard: %v", err)
 	}
-	dependencies, err := workflowview.NewTaskDependencies(metadataStore, projection, dependencyCounter)
+	dependencies, err := workflowview.NewTaskDependencies(projection, dependencyCounter)
 	if err != nil {
 		t.Fatalf("workflowview.NewTaskDependencies: %v", err)
 	}
