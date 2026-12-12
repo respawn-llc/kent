@@ -214,7 +214,6 @@ func (a *Authority) resolveExactApproval(
 		}
 		return execution.resource.withEngine(
 			context.Background(),
-			execution.resource.ref,
 			func(_ context.Context, engine *runtime.Engine) error {
 				return engine.SubmitExactApprovalCommentary(identity, *approval.Commentary)
 			},

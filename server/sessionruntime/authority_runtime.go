@@ -31,6 +31,8 @@ type RuntimeOpenRequest struct {
 	Runtime   *AgentRuntimePlan
 }
 
+type runtimePlanResolver func(context.Context, *session.Store) (*AgentRuntimePlan, AgentResourceSelection, error)
+
 func (a *Authority) OpenRuntime(ctx context.Context, request RuntimeOpenRequest) (runtimeids.SessionResourceRef, error) {
 	return a.openRuntime(ctx, request, nil)
 }
@@ -38,7 +40,7 @@ func (a *Authority) OpenRuntime(ctx context.Context, request RuntimeOpenRequest)
 func (a *Authority) openRuntime(
 	ctx context.Context,
 	request RuntimeOpenRequest,
-	resolvePlan func(context.Context, *session.Store) (*AgentRuntimePlan, AgentResourceSelection, error),
+	resolvePlan runtimePlanResolver,
 ) (runtimeids.SessionResourceRef, error) {
 	if a == nil {
 		return runtimeids.SessionResourceRef{}, errors.New("session runtime authority is required")
@@ -49,49 +51,42 @@ func (a *Authority) openRuntime(
 	if err := context.Cause(ctx); err != nil {
 		return runtimeids.SessionResourceRef{}, err
 	}
-	gate, releaseGate := a.gateFor(request.SessionID)
-	defer releaseGate()
-	gate.lock.Lock()
-	defer gate.lock.Unlock()
-	if len(gate.blocks) != 0 {
-		return runtimeids.SessionResourceRef{}, sessionStartsBlockedError(request.SessionID)
-	}
 	descriptor, err := session.NewOpenSessionDescriptor(request.SessionID)
 	if err != nil {
 		return runtimeids.SessionResourceRef{}, err
 	}
-	var admittedStore *session.Store
-	var resourceSelection AgentResourceSelection = OpenAgentResource{}
-	if resolvePlan != nil {
-		admittedStore, err = a.materializeRuntimeStore(descriptor)
+	var opened runtimeids.SessionResourceRef
+	err = a.withActivationAdmission(ctx, request.SessionID, func() error {
+		resource, err := a.selectResource(ctx, descriptor, request.Runtime, OpenAgentResource{}, resolvePlan)
 		if err != nil {
-			return runtimeids.SessionResourceRef{}, err
+			return err
 		}
-		request.Runtime, resourceSelection, err = resolvePlan(ctx, admittedStore)
-		if err != nil {
-			return runtimeids.SessionResourceRef{}, err
-		}
-		if request.Runtime == nil {
-			return runtimeids.SessionResourceRef{}, errors.New("resolved runtime plan is required")
-		}
-	}
-	var resource *agentResource
-	switch resourceSelection.(type) {
-	case OpenAgentResource:
-		resource, err = a.openResource(ctx, descriptor, request.Runtime, admittedStore)
-	case ReplaceAgentResource:
-		resource, err = a.replaceResource(ctx, descriptor, request.Runtime, admittedStore)
-	default:
-		return runtimeids.SessionResourceRef{}, fmt.Errorf("unsupported runtime open resource selection %T", resourceSelection)
-	}
-	if err != nil {
-		return runtimeids.SessionResourceRef{}, err
-	}
-	resource.acceptRuntimeWrite()
-	return resource.ref, nil
+		resource.acceptRuntimeWrite()
+		opened = resource.ref
+		return nil
+	})
+	return opened, err
 }
 
-func (a *Authority) retireRuntimeAbortResource(ctx context.Context, resource *agentResource) error {
+func (a *Authority) withActivationAdmission(ctx context.Context, id runtimeids.SessionID, activate func() error) error {
+	for {
+		release, err := a.admitSession(ctx, id)
+		if err != nil {
+			return err
+		}
+		err = activate()
+		release()
+		wait, busy := err.(*replacementWait)
+		if !busy {
+			return err
+		}
+		if err := wait.untilChange(ctx); err != nil {
+			return err
+		}
+	}
+}
+
+func (a *Authority) retireExactResource(ctx context.Context, resource *agentResource, reason runtime.QueuedUserMessageFailureReason) error {
 	if resource == nil {
 		return nil
 	}
@@ -101,10 +96,10 @@ func (a *Authority) retireRuntimeAbortResource(ctx context.Context, resource *ag
 	gate.lock.Lock()
 	defer gate.lock.Unlock()
 
-	resource.mu.Lock()
 	a.mu.Lock()
 	admitted := a.resources[sessionID] == resource
 	a.mu.Unlock()
+	resource.mu.Lock()
 	if !admitted || resource.state == AgentResourceClosed {
 		resource.mu.Unlock()
 		return nil
@@ -113,7 +108,7 @@ func (a *Authority) retireRuntimeAbortResource(ctx context.Context, resource *ag
 		descriptor := resource.descriptorLocked()
 		resource.mu.Unlock()
 		return fmt.Errorf(
-			"retire runtime-aborted resource %s generation %d from state %d",
+			"retire resource %s generation %d from state %d",
 			descriptor.Ref.SessionID(),
 			descriptor.Ref.Generation(),
 			descriptor.State,
@@ -121,14 +116,14 @@ func (a *Authority) retireRuntimeAbortResource(ctx context.Context, resource *ag
 	}
 	// A Worktree transition can abort while the outer Agent Step is ending.
 	// Mark the resource as draining before closeResource waits for that Step.
-	_, err := a.closeAdmittedResourceLocked(ctx, resource)
+	_, err := a.closeAdmittedResourceLocked(ctx, resource, reason)
 	return err
 }
 
 // closeAdmittedResourceLocked owns the exact transition from a ready resource
 // admitted for closure to its removal from the live authority. The caller must
 // hold the session admission gate and resource.mu.
-func (a *Authority) closeAdmittedResourceLocked(ctx context.Context, resource *agentResource) (bool, error) {
+func (a *Authority) closeAdmittedResourceLocked(ctx context.Context, resource *agentResource, reason runtime.QueuedUserMessageFailureReason) (bool, error) {
 	sessionID := resource.ref.SessionID()
 	engine := resource.engine
 	resource.state = AgentResourceDraining
@@ -136,7 +131,7 @@ func (a *Authority) closeAdmittedResourceLocked(ctx context.Context, resource *a
 	resource.mu.Unlock()
 
 	if engine != nil {
-		engine.FailQueuedUserMessages(runtime.QueuedUserMessageFailureClosing)
+		engine.FailQueuedUserMessages(reason)
 	}
 	closeErr := resource.closeResource(ctx)
 	resource.mu.Lock()
@@ -152,44 +147,62 @@ func (a *Authority) closeAdmittedResourceLocked(ctx context.Context, resource *a
 	return closed, closeErr
 }
 
-func (a *Authority) selectResource(ctx context.Context, descriptor session.SessionDescriptor, plan *AgentRuntimePlan, selection AgentResourceSelection) (*agentResource, error) {
-	sessionID := descriptor.SessionID()
-	switch selection.(type) {
-	case CurrentAgentResource:
-		a.mu.Lock()
-		resource := a.resources[sessionID]
-		a.mu.Unlock()
-		if resource == nil {
-			return nil, errors.Join(
-				serverapi.ErrRuntimeUnavailable,
-				fmt.Errorf("session %s has no registered runtime", sessionID),
-			)
-		}
-		return resource, nil
-	case OpenAgentResource:
-		return a.openResource(ctx, descriptor, plan, nil)
-	case ReplaceAgentResource:
-		return a.replaceResource(ctx, descriptor, plan, nil)
-	default:
-		return nil, fmt.Errorf("unsupported agent resource selection %T", selection)
-	}
-}
-
-func (a *Authority) openResource(
+// The Session gate serializes selection, replacement and publication.
+func (a *Authority) selectResource(
 	ctx context.Context,
 	descriptor session.SessionDescriptor,
 	plan *AgentRuntimePlan,
-	admittedStore *session.Store,
+	selection AgentResourceSelection,
+	resolvePlan runtimePlanResolver,
 ) (*agentResource, error) {
 	sessionID := descriptor.SessionID()
-	a.mu.Lock()
-	if a.closed {
+	var admittedStore *session.Store
+	var resource *agentResource
+	for {
+		if resolvePlan != nil {
+			var err error
+			admittedStore, err = a.materializeRuntimeStore(descriptor)
+			if err != nil {
+				return nil, err
+			}
+			plan, selection, err = resolvePlan(ctx, admittedStore)
+			if err != nil {
+				return nil, err
+			}
+			if plan == nil {
+				return nil, ErrAgentRuntimePlanRequired
+			}
+		}
+		a.mu.Lock()
+		resource = a.resources[sessionID]
 		a.mu.Unlock()
+		switch selection.(type) {
+		case CurrentAgentResource:
+			if resource == nil {
+				return nil, errors.Join(serverapi.ErrRuntimeUnavailable, fmt.Errorf("session %s has no registered runtime", sessionID))
+			}
+			return resource, nil
+		case ReplaceAgentResource:
+			if resource != nil {
+				if err := a.retireResourceForReplacement(ctx, resource); err != nil {
+					return nil, err
+				}
+				// A Worktree transition can commit during preflight. Resolve
+				// the winning target once the old generation has closed.
+				continue
+			}
+		case OpenAgentResource:
+		default:
+			return nil, fmt.Errorf("unsupported agent resource selection %T", selection)
+		}
+		break
+	}
+	a.mu.Lock()
+	closed := a.closed
+	a.mu.Unlock()
+	if closed {
 		return nil, ErrAuthorityClosed
 	}
-	resource := a.resources[sessionID]
-	a.mu.Unlock()
-	created := false
 	if resource != nil && plan != nil {
 		if err := resource.withStoreUnderAdmission(ctx, func(_ context.Context, store *session.Store) error {
 			return store.AdoptToolSelection(plan.options.ExplicitToolSelection)
@@ -211,19 +224,11 @@ func (a *Authority) openResource(
 			a.mu.Unlock()
 			return nil, errors.Join(ErrAuthorityClosed, resource.closeResource(ctx))
 		}
-		if existing := a.resources[sessionID]; existing != nil {
-			a.mu.Unlock()
-			if err := resource.closeResource(ctx); err != nil {
-				return nil, fmt.Errorf("close redundant session %s runtime: %w", sessionID, err)
-			}
-			resource = existing
-		} else {
-			a.resources[sessionID] = resource
-			created = true
-			a.mu.Unlock()
-		}
-	}
-	if created {
+		// Shutdown joins registration before draining the published generations.
+		a.lifecycleWG.Add(1)
+		defer a.lifecycleWG.Done()
+		a.resources[sessionID] = resource
+		a.mu.Unlock()
 		if err := resource.publishReady(ctx); err != nil {
 			a.mu.Lock()
 			if a.resources[sessionID] == resource {
@@ -251,68 +256,49 @@ func (a *Authority) openResource(
 	return resource, nil
 }
 
-func (a *Authority) replaceResource(
-	ctx context.Context,
-	descriptor session.SessionDescriptor,
-	plan *AgentRuntimePlan,
-	admittedStore *session.Store,
-) (*agentResource, error) {
-	sessionID := descriptor.SessionID()
-	a.mu.Lock()
-	existing := a.resources[sessionID]
-	a.mu.Unlock()
-	if existing != nil {
-		if err := a.retireResourceForReplacement(ctx, existing); err != nil {
-			return nil, err
-		}
+// A callback may itself need admission to move the Session. Release all
+// admission locks before waiting and select the current generation again.
+type replacementWait struct{ changed <-chan struct{} }
+
+func (w *replacementWait) Error() string { return "waiting for runtime replacement" }
+
+func (w *replacementWait) untilChange(ctx context.Context) error {
+	select {
+	case <-w.changed:
+		return nil
+	case <-ctx.Done():
+		return context.Cause(ctx)
 	}
-	return a.openResource(ctx, descriptor, plan, admittedStore)
 }
 
 func (a *Authority) retireResourceForReplacement(ctx context.Context, resource *agentResource) error {
-	for {
-		resource.mu.Lock()
-		switch resource.state {
-		case AgentResourceClosed:
-			resource.mu.Unlock()
-			a.mu.Lock()
-			if a.resources[resource.ref.SessionID()] == resource {
-				delete(a.resources, resource.ref.SessionID())
-			}
-			a.mu.Unlock()
-			return nil
-		case AgentResourceDraining:
-			changed := resource.changed
-			resource.mu.Unlock()
-			select {
-			case <-changed:
-				continue
-			case <-ctx.Done():
-				return context.Cause(ctx)
-			}
-		case AgentResourceReady:
-		default:
-			state := resource.state
-			resource.mu.Unlock()
-			return fmt.Errorf(
-				"session %s runtime generation %d cannot be replaced from state %d",
-				resource.ref.SessionID(),
-				resource.ref.Generation(),
-				state,
-			)
+	resource.mu.Lock()
+	switch resource.state {
+	case AgentResourceClosed:
+		resource.mu.Unlock()
+		a.mu.Lock()
+		if a.resources[resource.ref.SessionID()] == resource {
+			delete(a.resources, resource.ref.SessionID())
 		}
-
-		if resource.current != nil || resource.callbacks != 0 || resource.steps != 0 {
-			changed := resource.changed
-			resource.mu.Unlock()
-			select {
-			case <-changed:
-				continue
-			case <-ctx.Done():
-				return context.Cause(ctx)
-			}
-		}
-		_, closeErr := a.closeAdmittedResourceLocked(ctx, resource)
-		return closeErr
+		a.mu.Unlock()
+		return nil
+	case AgentResourceDraining, AgentResourceReady:
+	default:
+		state := resource.state
+		resource.mu.Unlock()
+		return fmt.Errorf(
+			"session %s runtime generation %d cannot be replaced from state %d",
+			resource.ref.SessionID(),
+			resource.ref.Generation(),
+			state,
+		)
 	}
+
+	if resource.state == AgentResourceDraining || resource.inUseLocked() {
+		changed := resource.changed
+		resource.mu.Unlock()
+		return &replacementWait{changed}
+	}
+	_, closeErr := a.closeAdmittedResourceLocked(ctx, resource, runtime.QueuedUserMessageFailureClosing)
+	return closeErr
 }

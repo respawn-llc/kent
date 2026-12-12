@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 	"time"
+
+	"core/server/agentruntime"
 )
 
 const runtimeIdleInterval = 3 * time.Minute
@@ -51,7 +53,7 @@ func (r *agentResource) runIdleRetirement(ctx context.Context) {
 		}
 		r.updateIdleLocked(len(pending.Items) != 0)
 		var expiry <-chan time.Time
-		if r.idleDeadline != nil && r.current == nil && r.pins == 0 && r.callbacks == 0 && r.steps == 0 {
+		if r.idleDeadline != nil && !r.inUseLocked() {
 			timer.Reset(time.Until(*r.idleDeadline))
 			expiry = timer.C
 		} else {
@@ -100,10 +102,10 @@ func (a *Authority) closeIdleResource(ctx context.Context, resource *agentResour
 	resource.mu.Lock()
 	if !current || resource.state != AgentResourceReady ||
 		resource.idleDeadline == nil || time.Now().Before(*resource.idleDeadline) ||
-		resource.current != nil || resource.pins != 0 || resource.callbacks != 0 || resource.steps != 0 || resource.observers != 0 || len(pending.Items) != 0 {
+		resource.inUseLocked() || resource.observers != 0 || len(pending.Items) != 0 {
 		resource.mu.Unlock()
 		return nil
 	}
-	_, err = a.closeAdmittedResourceLocked(ctx, resource)
+	_, err = a.closeAdmittedResourceLocked(ctx, resource, runtime.QueuedUserMessageFailureClosing)
 	return err
 }

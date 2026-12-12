@@ -374,50 +374,6 @@ func NewService(metadataStore *metadata.Store, gitInspector *GitInspector, autho
 	}
 }
 
-type sessionStartAdmissionMode uint8
-
-const (
-	sessionStartAdmissionWait sessionStartAdmissionMode = iota + 1
-	sessionStartAdmissionTry
-)
-
-func (s *Service) acquireSessionStartAdmission(
-	ctx context.Context,
-	sessionIDs []runtimeids.SessionID,
-	mode sessionStartAdmissionMode,
-) (sessionruntime.SessionStartBlockRelease, error) {
-	if s == nil || s.authority == nil {
-		return nil, errors.New("worktree runtime authority is required")
-	}
-	if len(sessionIDs) == 0 {
-		return nil, errors.New("session ids are required")
-	}
-	switch mode {
-	case sessionStartAdmissionWait:
-		return s.authority.BlockSessionStarts(ctx, sessionIDs, sessionruntime.SessionStartBlockMaintenance)
-	case sessionStartAdmissionTry:
-		return s.authority.TryBlockSessionStarts(ctx, sessionIDs, sessionruntime.SessionStartBlockMaintenance)
-	default:
-		return nil, fmt.Errorf("session start admission mode %d is invalid", mode)
-	}
-}
-
-func releaseSessionStarts(release sessionruntime.SessionStartBlockRelease) {
-	if release == nil {
-		return
-	}
-	if err := release.Close(context.Background()); err != nil {
-		panic(fmt.Sprintf("release worktree session start block: %v", err))
-	}
-}
-
-func authorizeSessionMaintenance(ctx context.Context, release sessionruntime.SessionStartBlockRelease) context.Context {
-	if release == nil {
-		return ctx
-	}
-	return release.AuthorizeMaintenance(ctx)
-}
-
 func (s *Service) Close() error {
 	return nil
 }

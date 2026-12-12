@@ -63,25 +63,22 @@ func (a *Authority) StartAgentExecution(ctx context.Context, request AgentExecut
 	if request.Runner == nil {
 		return nil, errors.New("agent runner is required")
 	}
-	gate, release, err := a.admitSession(ctx, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	return a.startAgentExecutionUnderAdmission(ctx, gate, request, executionAccepted)
+	var handle ExecutionHandle
+	err := a.withActivationAdmission(ctx, sessionID, func() error {
+		var err error
+		handle, err = a.startAgentExecutionUnderAdmission(ctx, request, executionAccepted)
+		return err
+	})
+	return handle, err
 }
 
 func (a *Authority) startAgentExecutionUnderAdmission(
 	ctx context.Context,
-	gate *sessionAdmissionGate,
 	request AgentExecutionRequest,
 	admission executionAdmission,
 ) (ExecutionHandle, error) {
 	sessionID := request.Descriptor.SessionID()
-	if len(gate.blocks) != 0 {
-		return nil, sessionStartsBlockedError(sessionID)
-	}
-	resource, err := a.selectResource(ctx, request.Descriptor, request.Runtime, request.Resource)
+	resource, err := a.selectResource(ctx, request.Descriptor, request.Runtime, request.Resource, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -121,10 +118,10 @@ func (a *Authority) startAgentExecutionUnderAdmission(
 			fmt.Errorf("session %s cannot start an ordinary execution while its workflow activation remains active", sessionID),
 		)
 	}
-	if err := resource.pinLocked(); err != nil {
+	if resource.rejectsNewUseLocked() {
 		resource.mu.Unlock()
 		a.mu.Unlock()
-		return nil, err
+		return nil, resource.unavailable()
 	}
 	scopeID := runtimeids.NewExecutionScopeID()
 	scope := newAgentExecutionScope(scopeID, resource.ref, workflowRef)
@@ -134,8 +131,6 @@ func (a *Authority) startAgentExecutionUnderAdmission(
 		config.ScopeID = scopeID
 		workflowBinding, err = resource.engine.BindCurrentNodeExecution(&config)
 		if err != nil {
-			resource.pins--
-			resource.signalLocked()
 			resource.mu.Unlock()
 			a.mu.Unlock()
 			return nil, fmt.Errorf("bind workflow current node execution: %w", err)
@@ -144,8 +139,6 @@ func (a *Authority) startAgentExecutionUnderAdmission(
 	correlation, err := runtimeids.NewExecutionCorrelation(scope.ID(), resource.ref.Generation())
 	if err != nil {
 		bindingErr := workflowBinding.Close()
-		resource.pins--
-		resource.signalLocked()
 		resource.mu.Unlock()
 		a.mu.Unlock()
 		return nil, errors.Join(a.invariant(
@@ -156,8 +149,6 @@ func (a *Authority) startAgentExecutionUnderAdmission(
 	if resource.localTools != nil {
 		if err := resource.localTools.BindExecutionCorrelation(&correlation); err != nil {
 			bindingErr := workflowBinding.Close()
-			resource.pins--
-			resource.signalLocked()
 			resource.mu.Unlock()
 			a.mu.Unlock()
 			return nil, errors.Join(fmt.Errorf("bind agent execution correlation: %w", err), bindingErr)
@@ -190,6 +181,8 @@ func (a *Authority) startAgentExecutionUnderAdmission(
 			return askHandler(ctx, execution.scope, req)
 		})
 	}
+	// The pin covers cleanup through the final log write, beyond current membership.
+	resource.pins++
 	resource.current = execution
 	if admission == executionAccepted {
 		resource.idleDeadline = nil
@@ -222,7 +215,6 @@ func validateWorkflowAgentExecution(request *WorkflowAgentExecution) error {
 }
 
 type turnAdmission struct {
-	gate     *sessionAdmissionGate
 	resource *agentResource
 	release  func()
 }
@@ -241,18 +233,18 @@ func (a *turnAdmission) acceptance(accept runtime.CommandAcceptance, onAccepted 
 	}
 }
 
-func (a *Authority) admitSession(ctx context.Context, sessionID runtimeids.SessionID) (*sessionAdmissionGate, func(), error) {
+func (a *Authority) admitSession(ctx context.Context, sessionID runtimeids.SessionID) (func(), error) {
 	gate, releaseReference := a.gateFor(sessionID)
 	if err := gate.lock.LockContext(ctx); err != nil {
 		releaseReference()
-		return nil, nil, err
+		return nil, err
 	}
 	if len(gate.blocks) != 0 {
 		gate.lock.Unlock()
 		releaseReference()
-		return nil, nil, sessionStartsBlockedError(sessionID)
+		return nil, sessionStartsBlockedError(sessionID)
 	}
-	return gate, func() {
+	return func() {
 		gate.lock.Unlock()
 		releaseReference()
 	}, nil
@@ -260,7 +252,7 @@ func (a *Authority) admitSession(ctx context.Context, sessionID runtimeids.Sessi
 
 // Turn joining and execution removal share the turn lock, inside the Session gate.
 func (a *Authority) admitCurrentTurn(ctx context.Context, sessionID runtimeids.SessionID) (*turnAdmission, error) {
-	gate, releaseGate, err := a.admitSession(ctx, sessionID)
+	releaseGate, err := a.admitSession(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -270,7 +262,7 @@ func (a *Authority) admitCurrentTurn(ctx context.Context, sessionID runtimeids.S
 	if resource != nil {
 		resource.turnMu.Lock()
 	}
-	return &turnAdmission{gate: gate, resource: resource, release: sync.OnceFunc(func() {
+	return &turnAdmission{resource: resource, release: sync.OnceFunc(func() {
 		if resource != nil {
 			resource.turnMu.Unlock()
 		}
@@ -327,7 +319,7 @@ func (a *turnAdmission) submit(
 	notification := a.resource.changed
 	a.resource.mu.Unlock()
 	var accepted atomic.Bool
-	err := a.resource.withEngineUnderAdmission(ctx, func(ctx context.Context, engine *runtime.Engine) error {
+	err := a.resource.withEngine(ctx, func(ctx context.Context, engine *runtime.Engine) error {
 		return run(ctx, engine, a.acceptance(accept, func() { accepted.Store(true) }))
 	})
 	a.release()
@@ -407,8 +399,14 @@ func (a *Authority) ContinueAgentExecution(ctx context.Context, candidate Contin
 				admission.release()
 				return nil, true, nil
 			}
-			handle, err := a.startAgentExecutionUnderAdmission(ctx, admission.gate, request, executionAccepted)
+			handle, err := a.startAgentExecutionUnderAdmission(ctx, request, executionAccepted)
 			admission.release()
+			if wait, busy := err.(*replacementWait); busy {
+				if err := wait.untilChange(ctx); err != nil {
+					return nil, false, err
+				}
+				return nil, true, nil
+			}
 			return handle, false, err
 		}
 		if preparedResource == nil || *preparedResource != resource.ref {
@@ -498,7 +496,7 @@ func (a *Authority) runAdmittedAgentTurn(
 	run func(context.Context, *runtime.Engine, runtime.CommandAcceptance) error,
 ) agentTurnResult {
 	defer admission.release()
-	gate, resource := admission.gate, admission.resource
+	resource := admission.resource
 	if resource == nil {
 		return agentTurnResult{err: runtimeUnavailableErr(descriptor.SessionID().String())}
 	}
@@ -518,7 +516,7 @@ func (a *Authority) runAdmittedAgentTurn(
 	}
 
 	operationContinues := make(chan bool, 1)
-	handle, err := a.startAgentExecutionUnderAdmission(ctx, gate, AgentExecutionRequest{
+	handle, err := a.startAgentExecutionUnderAdmission(ctx, AgentExecutionRequest{
 		Descriptor: descriptor,
 		Resource:   CurrentAgentResource{},
 		Runner: func(executionCtx context.Context, _ ExecutionScope, bridge AgentRuntimeBridge) error {
