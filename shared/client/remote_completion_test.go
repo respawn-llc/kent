@@ -34,7 +34,11 @@ func TestCanceledSendRetainsCancellationWithTransportFailure(t *testing.T) {
 	}}
 	method := projectpb.File_kent_api_project_project_proto.Services().
 		ByName("ProjectCatalogService").Methods().ByName("List")
-	err := callBinaryRPC(ctx, conn, "canceled-send", method, &projectpb.ProjectListRequest{Limit: 20}, &projectpb.ProjectListResult{})
+	operation, err := protoapi.OperationFromDescriptor(method)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = callBinaryRPC(ctx, conn, "canceled-send", operation, &projectpb.ProjectListRequest{Limit: 20}, &projectpb.ProjectListResult{})
 	if !errors.Is(err, context.Canceled) || !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatalf("canceled send lost cancellation or transport failure: %v", err)
 	}
@@ -78,7 +82,11 @@ func TestCompletedResponseSurvivesImmediateConnectionEOF(t *testing.T) {
 		method := projectpb.File_kent_api_project_project_proto.Services().
 			ByName("ProjectCatalogService").Methods().ByName("List")
 		result := &projectpb.ProjectListResult{}
-		err := control.callBinary(t.Context(), method, &projectpb.ProjectListRequest{Limit: 20}, result)
+		operation, err := protoapi.OperationFromDescriptor(method)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = control.callBinary(t.Context(), operation, &projectpb.ProjectListRequest{Limit: 20}, result)
 		if closeErr := control.Close(); closeErr != nil {
 			t.Fatal(closeErr)
 		}

@@ -7,11 +7,10 @@ import (
 	"sync"
 
 	rpccontract "core/shared/apicontract"
-	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/rpcwire"
-	"core/shared/runtimeids"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
@@ -21,42 +20,26 @@ type remoteSubscription[Event any] struct {
 	once sync.Once
 }
 
+func streamStartError[F proto.Message](_ F, code string, _ proto.Message) error {
+	return generatedOperationFailure(code)
+}
+
 func (c *Remote) SubscribeAttentionNotifications(ctx context.Context, req *emptypb.Empty) (rpccontract.AttentionNotificationSubscription, error) {
 	method := taskpb.File_kent_api_workflow_task_attention_proto.Services().ByName("AttentionNotificationService").Methods().ByName("Subscribe")
-	return subscribeGeneratedBinary(c, ctx, method, req, &taskpb.AttentionNotificationStartResult{},
-		func(failure *taskpb.AttentionNotificationStartError) error {
-			return generatedOperationFailure(failure.Code)
-		},
-		func() *taskpb.AttentionNotificationEvent { return &taskpb.AttentionNotificationEvent{} },
-		func() *sharedpb.StreamCompletion { return &sharedpb.StreamCompletion{} }, binaryStreamCompletionError, nil)
+	return subscribeGeneratedBinary[taskpb.AttentionNotificationEvent](c, ctx, method, req, &taskpb.AttentionNotificationStartResult{},
+		nil, streamStartError, binaryStreamCompletionError)
 }
 
 func (c *Remote) SubscribeWorkflowProject(ctx context.Context, req *pb.ProjectSubscribeRequest) (rpccontract.WorkflowEventSubscription, error) {
-	return subscribeGeneratedBinary(c, ctx, workflowMethod("ProjectSubscriptionService", "Subscribe"), req,
-		&pb.ProjectSubscriptionStartResult{}, func(failure *pb.ProjectSubscriptionStartError) error {
-			return workflowEntityGeneratedError(failure.Code, failure.GetWorkflowNotFound())
-		},
-		func() *pb.ProjectEvent { return &pb.ProjectEvent{} },
-		func() *sharedpb.StreamCompletion { return &sharedpb.StreamCompletion{} }, binaryStreamCompletionError, nil)
+	result := &pb.ProjectSubscriptionStartResult{}
+	return subscribeGeneratedBinary[pb.ProjectEvent](c, ctx, workflowMethod("ProjectSubscriptionService", "Subscribe"), req,
+		result, nil, typedFailure(workflowEntityGeneratedError[*pb.ProjectSubscriptionStartError]), binaryStreamCompletionError)
 }
 
 func (c *Remote) SubscribeWorkflow(ctx context.Context, req *pb.WorkflowSubscribeRequest) (rpccontract.WorkflowEventSubscription, error) {
-	return subscribeGeneratedBinary(c, ctx, workflowMethod("WorkflowSubscriptionService", "Subscribe"), req,
-		&pb.WorkflowSubscriptionStartResult{}, func(failure *pb.WorkflowSubscriptionStartError) error {
-			return workflowEntityGeneratedError(failure.Code, failure.GetWorkflowNotFound())
-		},
-		func() *pb.ProjectEvent { return &pb.ProjectEvent{} },
-		func() *sharedpb.StreamCompletion { return &sharedpb.StreamCompletion{} }, binaryStreamCompletionError, nil)
-}
-
-func (c *Remote) subscriptionAttachment(selector runtimeids.SessionSelector) *remoteAttachmentIntent {
-	c.mu.Lock()
-	attached := c.attachment.GetSession()
-	c.mu.Unlock()
-	if attached != nil {
-		return nil
-	}
-	return sessionAttachmentIntent(selector)
+	result := &pb.WorkflowSubscriptionStartResult{}
+	return subscribeGeneratedBinary[pb.ProjectEvent](c, ctx, workflowMethod("WorkflowSubscriptionService", "Subscribe"), req,
+		result, nil, typedFailure(workflowEntityGeneratedError[*pb.WorkflowSubscriptionStartError]), binaryStreamCompletionError)
 }
 
 func (s *remoteSubscription[Event]) Next(ctx context.Context) (Event, error) {

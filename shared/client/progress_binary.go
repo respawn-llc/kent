@@ -11,11 +11,14 @@ import (
 )
 
 func (c *Remote) callProgress(ctx context.Context, correlation string, method protoreflect.MethodDescriptor, request, result proto.Message, newEvent func() proto.Message, publish func(proto.Message)) error {
-	progressOperation, err := protoapi.ResolveProgressOperation(method)
+	operation, progressOperation, err := protoapi.ResolveProgressOperations(method)
 	if err != nil {
 		return err
 	}
-	frame, operation, err := binaryCallFrame(correlation, method, request, result)
+	if err := requireNotificationType(progressOperation, newEvent()); err != nil {
+		return err
+	}
+	frame, err := binaryCallFrame(correlation, operation, request, result)
 	if err != nil {
 		return err
 	}

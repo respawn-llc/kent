@@ -12,9 +12,6 @@ import (
 	"core/shared/sessioncontract"
 
 	connectionpb "core/shared/protoapi/gen/kent/api/connection"
-	projectpb "core/shared/protoapi/gen/kent/api/project"
-	serverpb "core/shared/protoapi/gen/kent/api/server"
-	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
@@ -74,10 +71,11 @@ func handshakeBinaryRPC(ctx context.Context, conn rpcwire.Conn) (protocol.Server
 	); err != nil {
 		return protocol.ServerIdentity{}, err
 	}
-	if failure := result.GetError(); failure != nil {
-		return protocol.ServerIdentity{}, fmt.Errorf("handshake: %w", handshakeGeneratedError(failure))
+	success, err := decodeGeneratedResult(method.Descriptor, result, handshakeGeneratedError)
+	if err != nil {
+		return protocol.ServerIdentity{}, fmt.Errorf("handshake: %w", err)
 	}
-	identity := result.GetSuccess().GetIdentity()
+	identity := success.GetIdentity()
 	return protocol.ServerIdentity{
 		ProtocolVersion:   identity.GetProtocolVersion(),
 		ServerID:          identity.GetServerId(),
@@ -107,10 +105,8 @@ func handshakeGeneratedError(failure *connectionpb.HandshakeError) error {
 			clientVersion:   protocol.Version,
 			requiredVersion: details.RequiredProtocolVersion,
 		}
-	case "internal_failure":
-		return protoapi.InternalFailureFromProto(failure.GetInternalFailure())
 	default:
-		return generatedOperationFailure(failure.Code)
+		return operationCodeError(failure)
 	}
 }
 
@@ -138,10 +134,11 @@ func attachRemoteBinaryRPC(
 		); err != nil {
 			return nil, err
 		}
-		if failure := result.GetError(); failure != nil {
-			return nil, fmt.Errorf("attach session: %w", attachSessionGeneratedError(failure))
+		success, err := decodeGeneratedResult(method.Descriptor, result, attachSessionGeneratedError)
+		if err != nil {
+			return nil, fmt.Errorf("attach session: %w", err)
 		}
-		return result.GetSuccess(), intent.validateResponse(result.GetSuccess())
+		return success, intent.validateResponse(success)
 	}
 	if intent.project == nil {
 		return nil, errors.New("remote attachment intent is invalid")
@@ -154,21 +151,24 @@ func attachRemoteBinaryRPC(
 	if err := callBinaryRPC(ctx, conn, "attach-project", method, intent.project, result); err != nil {
 		return nil, err
 	}
-	if failure := result.GetError(); failure != nil {
-		return nil, fmt.Errorf("attach project: %w", attachProjectGeneratedError(failure))
+	success, err := decodeGeneratedResult(method.Descriptor, result, attachProjectGeneratedError)
+	if err != nil {
+		return nil, fmt.Errorf("attach project: %w", err)
 	}
-	return result.GetSuccess(), intent.validateResponse(result.GetSuccess())
+	return success, intent.validateResponse(success)
 }
 
 func attachProjectGeneratedError(failure *connectionpb.AttachProjectError) error {
-	return connectionAttachmentGeneratedError(
-		failure.Code,
-		failure.GetProjectNotFound(),
-		failure.GetWorkspaceNotRegistered(),
-		failure.GetProjectUnavailable(),
-		failure.GetServerNotReady(),
-		failure.GetInternalFailure(),
-	)
+	switch failure.Code {
+	case "project_not_found":
+		return projectNotFoundError(failure.GetProjectNotFound())
+	case "workspace_not_registered":
+		return protoapi.WorkspaceNotRegisteredFromProto(failure.GetWorkspaceNotRegistered())
+	case "project_unavailable":
+		return protoapi.ProjectUnavailableFromProto(failure.GetProjectUnavailable())
+	default:
+		return operationCodeError(failure)
+	}
 }
 
 func attachSessionGeneratedError(failure *connectionpb.AttachSessionError) error {
@@ -184,47 +184,19 @@ func attachSessionGeneratedError(failure *connectionpb.AttachSessionError) error
 		return fmt.Errorf("%w: session %q", serverapi.ErrWorkspaceNotRegistered, details.SessionId)
 	case "project_unavailable":
 		return protoapi.ProjectUnavailableFromProto(failure.GetProjectUnavailable())
-	case "server_not_ready":
-		return protoapi.ServerNotReadyFromProto(failure.GetServerNotReady())
-	case "internal_failure":
-		return protoapi.InternalFailureFromProto(failure.GetInternalFailure())
 	default:
-		return generatedOperationFailure(failure.Code)
+		return operationCodeError(failure)
 	}
 }
 
-func connectionAttachmentGeneratedError(
-	code string,
-	notFound *projectpb.ProjectNotFoundDetails,
-	notRegistered *projectpb.WorkspaceNotRegisteredDetails,
-	unavailable *projectpb.ProjectUnavailableDetails,
-	notReady *serverpb.ServerNotReadyDetails,
-	internal *sharedpb.InternalFailureDetails,
-) error {
-	switch code {
-	case "project_not_found":
-		return projectNotFoundError(notFound)
-	case "workspace_not_registered":
-		return protoapi.WorkspaceNotRegisteredFromProto(notRegistered)
-	case "project_unavailable":
-		return protoapi.ProjectUnavailableFromProto(unavailable)
-	case "server_not_ready":
-		return protoapi.ServerNotReadyFromProto(notReady)
-	case "internal_failure":
-		return protoapi.InternalFailureFromProto(internal)
-	default:
-		return generatedOperationFailure(code)
-	}
-}
-
-func connectionMethod(name protoreflect.Name) (protoreflect.MethodDescriptor, error) {
+func connectionMethod(name protoreflect.Name) (protoapi.Operation, error) {
 	service := connectionpb.File_kent_api_connection_connection_proto.Services().ByName("ConnectionService")
 	if service == nil {
-		return nil, fmt.Errorf("generated ConnectionService descriptor is required")
+		return protoapi.Operation{}, fmt.Errorf("generated ConnectionService descriptor is required")
 	}
 	method := service.Methods().ByName(name)
 	if method == nil {
-		return nil, fmt.Errorf("generated ConnectionService.%s descriptor is required", name)
+		return protoapi.Operation{}, fmt.Errorf("generated ConnectionService.%s descriptor is required", name)
 	}
-	return method, nil
+	return protoapi.OperationFromDescriptor(method)
 }

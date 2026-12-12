@@ -171,9 +171,7 @@ func (c *Remote) GetReadiness(ctx context.Context, req *emptypb.Empty) (*serverp
 		bootstrapMethod(serverpb.File_kent_api_server_server_proto, "ServerService", "GetReadiness"),
 		req,
 		&serverpb.GetReadinessResult{},
-		func(failure *serverpb.GetReadinessError) error {
-			return generatedOperationFailure(failure.Code)
-		})
+		operationCodeError)
 }
 
 func (c *Remote) GetUpdateStatus(ctx context.Context, req *emptypb.Empty) (*serverpb.GetUpdateStatusSuccess, error) {
@@ -181,9 +179,7 @@ func (c *Remote) GetUpdateStatus(ctx context.Context, req *emptypb.Empty) (*serv
 		bootstrapMethod(serverpb.File_kent_api_server_server_proto, "ServerService", "GetUpdateStatus"),
 		req,
 		&serverpb.GetUpdateStatusResult{},
-		func(failure *serverpb.GetUpdateStatusError) error {
-			return generatedOperationFailure(failure.Code)
-		})
+		operationCodeError)
 }
 
 func (c *Remote) ProjectID() string {
@@ -211,50 +207,36 @@ func (c *Remote) GetBootstrapStatus(ctx context.Context, req *authpb.GetBootstra
 		bootstrapMethod(authpb.File_kent_api_auth_auth_proto, "AuthService", "GetBootstrapStatus"),
 		req,
 		&authpb.GetBootstrapStatusResult{},
-		func(failure *authpb.GetBootstrapStatusError) error {
-			return authGeneratedError(failure.Code, failure.GetInternalFailure(), failure.GetConnectionFailure())
-		})
+		authGeneratedError)
 }
 
 func (c *Remote) GetConnections(ctx context.Context, req *authpb.GetConnectionsRequest) (*authpb.ConnectionCatalog, error) {
 	return callGeneratedBinary(c, ctx,
 		bootstrapMethod(authpb.File_kent_api_auth_auth_proto, "AuthService", "GetConnections"),
 		req, &authpb.GetConnectionsResult{},
-		func(failure *authpb.GetBootstrapStatusError) error {
-			return authGeneratedError(failure.Code, failure.GetInternalFailure(), failure.GetConnectionFailure())
-		})
+		authGeneratedError)
 }
 
 func (c *Remote) ConfigureConnection(ctx context.Context, req *authpb.ConfigureConnectionRequest) (*emptypb.Empty, error) {
 	return callGeneratedBinary(c, ctx,
 		bootstrapMethod(authpb.File_kent_api_auth_auth_proto, "AuthService", "ConfigureConnection"),
 		req, &authpb.ConfigureConnectionResult{},
-		func(failure *authpb.CompleteBootstrapError) error {
-			return authGeneratedError(failure.Code, failure.GetInternalFailure(), failure.GetConnectionFailure())
-		})
+		authGeneratedError)
 }
 
 func (c *Remote) StartBootstrap(ctx context.Context, req *authpb.StartBootstrapRequest) (*authpb.BootstrapStart, error) {
 	return callGeneratedBinary(c, ctx,
 		bootstrapMethod(authpb.File_kent_api_auth_auth_proto, "AuthService", "StartBootstrap"),
 		req, &authpb.StartBootstrapResult{},
-		func(failure *authpb.CompleteBootstrapError) error {
-			return authGeneratedError(failure.Code, failure.GetInternalFailure(), failure.GetConnectionFailure())
-		})
+		authGeneratedError)
 }
 
 func (c *Remote) CompleteBootstrap(ctx context.Context, req *authpb.CompleteBootstrapRequest) (*authpb.BootstrapCompletion, error) {
-	resp, err := callGeneratedBinary(c, ctx,
+	return callGeneratedBinary(c, ctx,
 		bootstrapMethod(authpb.File_kent_api_auth_auth_proto, "AuthService", "CompleteBootstrap"),
 		req,
 		&authpb.CompleteBootstrapResult{},
-		func(failure *authpb.CompleteBootstrapError) error {
-			return authGeneratedError(failure.Code, failure.GetInternalFailure(), failure.GetConnectionFailure())
-		})
-	if err != nil {
-		return nil, err
-	}
-	return resp, nil
+		authGeneratedError)
 }
 
 func (c *Remote) GetStatus(ctx context.Context, req *authpb.GetStatusRequest) (*authpb.Status, error) {
@@ -262,71 +244,47 @@ func (c *Remote) GetStatus(ctx context.Context, req *authpb.GetStatusRequest) (*
 		bootstrapMethod(authpb.File_kent_api_auth_auth_proto, "AuthService", "GetStatus"),
 		req,
 		&authpb.GetStatusResult{},
-		func(failure *authpb.GetStatusError) error {
-			return authGeneratedError(failure.Code, failure.GetInternalFailure(), nil)
-		})
+		operationCodeError)
 }
 
 func (c *Remote) CreateWorkflow(ctx context.Context, req *workflowpb.CreateRequest) (*workflowpb.CreateSuccess, error) {
 	return callGeneratedBinary(c, ctx, workflowMethod("WorkflowDefinitionService", "Create"), req, &workflowpb.CreateResult{},
-		func(failure *workflowpb.CreateError) error {
-			return generatedOperationFailure(failure.Code)
-		})
+		operationCodeError)
 }
 
 func (c *Remote) CreateAndLinkWorkflowToProject(ctx context.Context, req *workflowpb.CreateAndLinkProjectRequest) (*workflowpb.CreateAndLinkProjectSuccess, error) {
 	return callGeneratedBinary(c, ctx, workflowMethod("WorkflowDefinitionService", "CreateAndLinkProject"), req, &workflowpb.CreateAndLinkProjectResult{},
-		func(failure *workflowpb.CreateAndLinkProjectError) error {
-			return projectNotFoundGeneratedError(failure.Code, failure.GetProjectNotFound())
-		})
+		projectNotFoundGeneratedError)
 }
 
 func (c *Remote) UpdateWorkflow(ctx context.Context, req *workflowpb.UpdateRequest) (*workflowpb.GetSuccess, error) {
 	return callGeneratedBinary(c, ctx, workflowMethod("WorkflowDefinitionService", "Update"), req, &workflowpb.UpdateResult{},
-		func(failure *workflowpb.UpdateError) error {
-			return workflowEntityGeneratedError(failure.Code, failure.GetWorkflowNotFound())
-		})
+		workflowEntityGeneratedError)
 }
 
 func (c *Remote) ListWorkflows(ctx context.Context, req *workflowpb.ListRequest) (*workflowpb.ListSuccess, error) {
 	return callGeneratedBinary(c, ctx, workflowMethod("WorkflowDefinitionService", "List"), req, &workflowpb.ListResult{},
-		func(failure *workflowpb.ListError) error {
-			return generatedOperationFailure(failure.Code)
-		})
+		operationCodeError)
 }
 
 func (c *Remote) GetWorkflow(ctx context.Context, req *workflowpb.GetRequest) (*workflowpb.GetSuccess, error) {
 	return callGeneratedBinary(c, ctx, workflowMethod("WorkflowDefinitionService", "Get"), req, &workflowpb.GetResult{},
-		func(failure *workflowpb.GetError) error {
-			return workflowEntityGeneratedError(failure.Code, failure.GetWorkflowNotFound())
-		})
+		workflowEntityGeneratedError)
 }
 
 func (c *Remote) LinkWorkflowToProject(ctx context.Context, req *workflowpb.LinkProjectRequest) (*workflowpb.LinkProjectSuccess, error) {
 	return callGeneratedBinary(c, ctx, workflowMethod("ProjectLinkService", "Link"), req, &workflowpb.LinkProjectResult{},
-		func(failure *workflowpb.ProjectLinkError) error {
-			if failure.GetProjectNotFound() != nil {
-				return projectNotFoundError(failure.GetProjectNotFound())
-			}
-			return workflowEntityGeneratedError(failure.Code, failure.GetWorkflowNotFound())
-		})
+		workflowProjectLinkGeneratedError)
 }
 
 func (c *Remote) ListProjectWorkflowLinks(ctx context.Context, req *workflowpb.ListProjectLinksRequest) (*workflowpb.ListProjectLinksSuccess, error) {
 	return callGeneratedBinary(c, ctx, workflowMethod("ProjectLinkService", "List"), req, &workflowpb.ListProjectLinksResult{},
-		func(failure *workflowpb.ProjectLinksListError) error {
-			return projectNotFoundGeneratedError(failure.Code, failure.GetProjectNotFound())
-		})
+		projectNotFoundGeneratedError)
 }
 
 func (c *Remote) SetDefaultProjectWorkflowLink(ctx context.Context, req *workflowpb.SetDefaultProjectLinkRequest) (*workflowpb.SetDefaultProjectLinkSuccess, error) {
 	return callGeneratedBinary(c, ctx, workflowMethod("ProjectLinkService", "SetDefault"), req, &workflowpb.SetDefaultProjectLinkResult{},
-		func(failure *workflowpb.SetDefaultProjectLinkError) error {
-			if failure.GetProjectNotFound() != nil {
-				return projectNotFoundError(failure.GetProjectNotFound())
-			}
-			return workflowEntityGeneratedError(failure.Code, failure.GetWorkflowNotFound())
-		})
+		workflowProjectLinkGeneratedError)
 }
 
 func (c *Remote) UnlinkWorkflowFromProject(ctx context.Context, req *workflowpb.UnlinkProjectRequest) (*workflowpb.UnlinkProjectSuccess, error) {
@@ -335,64 +293,48 @@ func (c *Remote) UnlinkWorkflowFromProject(ctx context.Context, req *workflowpb.
 			if detail := failure.GetReplacementDefaultInvalid(); detail != nil {
 				return fmt.Errorf("replacement default workflow link is invalid for link %q", detail.LinkId)
 			}
-			return generatedOperationFailure(failure.Code)
+			return operationCodeError(failure)
 		})
 }
 
 func (c *Remote) PreviewWorkflowDelete(ctx context.Context, req *workflowpb.DeletePreviewRequest) (*workflowpb.DeletePreviewSuccess, error) {
 	return callGeneratedBinary(c, ctx, workflowMethod("WorkflowDefinitionService", "DeletePreview"), req, &workflowpb.DeletePreviewResult{},
-		func(failure *workflowpb.DeletePreviewError) error {
-			return workflowEntityGeneratedError(failure.Code, failure.GetWorkflowNotFound())
-		})
+		workflowEntityGeneratedError)
 }
 
 func (c *Remote) DeleteWorkflow(ctx context.Context, req *workflowpb.DeleteRequest) (*workflowpb.DeleteSuccess, error) {
 	return callGeneratedBinary(c, ctx, workflowMethod("WorkflowDefinitionService", "Delete"), req, &workflowpb.DeleteResult{},
-		func(failure *workflowpb.DeleteError) error {
-			return workflowEntityGeneratedError(failure.Code, failure.GetWorkflowNotFound())
-		})
+		workflowEntityGeneratedError)
 }
 
 func (c *Remote) ValidateWorkflow(ctx context.Context, req *workflowpb.ValidateRequest) (*workflowpb.ValidateResponse, error) {
 	return callGeneratedBinary(c, ctx, workflowMethod("WorkflowDefinitionService", "Validate"), req, &workflowpb.ValidateResult{},
-		func(failure *workflowpb.ValidateError) error {
-			return workflowEntityGeneratedError(failure.Code, failure.GetWorkflowNotFound())
-		})
+		workflowEntityGeneratedError)
 }
 
 func (c *Remote) ValidateWorkflowScriptPath(ctx context.Context, req *workflowpb.ScriptPathValidateRequest) (*workflowpb.ValidateResponse, error) {
 	return callGeneratedBinary(c, ctx, workflowMethod("WorkflowDefinitionService", "ValidateScriptPath"), req, &workflowpb.ValidateScriptPathResult{},
-		func(failure *workflowpb.ValidateScriptPathError) error {
-			return workflowEntityGeneratedError(failure.Code, failure.GetWorkflowNotFound())
-		})
+		workflowEntityGeneratedError)
 }
 
 func (c *Remote) ValidateWorkflowGraphDraft(ctx context.Context, req *workflowpb.GraphValidateDraftRequest) (*workflowpb.GraphValidateDraftSuccess, error) {
 	return callGeneratedBinary(c, ctx, workflowMethod("WorkflowGraphService", "ValidateDraft"), req, &workflowpb.GraphValidateDraftResult{},
-		func(failure *workflowpb.GraphValidateDraftError) error {
-			return workflowEntityGeneratedError(failure.Code, failure.GetWorkflowNotFound())
-		})
+		workflowEntityGeneratedError)
 }
 
 func (c *Remote) DeriveWorkflowGraphWiring(ctx context.Context, req *workflowpb.GraphDeriveWiringRequest) (*workflowpb.GraphDeriveWiringSuccess, error) {
 	return callGeneratedBinary(c, ctx, workflowMethod("WorkflowGraphService", "DeriveWiring"), req, &workflowpb.GraphDeriveWiringResult{},
-		func(failure *workflowpb.GraphDeriveWiringError) error {
-			return workflowEntityGeneratedError(failure.Code, failure.GetWorkflowNotFound())
-		})
+		workflowEntityGeneratedError)
 }
 
 func (c *Remote) PreviewWorkflowGraphSave(ctx context.Context, req *workflowpb.GraphSavePreviewRequest) (*workflowpb.GraphSavePreviewSuccess, error) {
 	return callGeneratedBinary(c, ctx, workflowMethod("WorkflowGraphService", "SavePreview"), req, &workflowpb.GraphSavePreviewResult{},
-		func(failure *workflowpb.GraphSavePreviewError) error {
-			return workflowEntityGeneratedError(failure.Code, failure.GetWorkflowNotFound())
-		})
+		workflowEntityGeneratedError)
 }
 
 func (c *Remote) SaveWorkflowGraph(ctx context.Context, req *workflowpb.GraphSaveRequest) (*workflowpb.GraphSaveSuccess, error) {
 	return callGeneratedBinary(c, ctx, workflowMethod("WorkflowGraphService", "Save"), req, &workflowpb.GraphSaveResult{},
-		func(failure *workflowpb.GraphSaveError) error {
-			return workflowEntityGeneratedError(failure.Code, failure.GetWorkflowNotFound())
-		})
+		workflowEntityGeneratedError)
 }
 
 func (c *Remote) CreateWorkflowTask(ctx context.Context, req *taskpb.CreateRequest) (*taskpb.CreateSuccess, error) {
@@ -408,155 +350,97 @@ func (c *Remote) CreateWorkflowTask(ctx context.Context, req *taskpb.CreateReque
 
 func (c *Remote) AddWorkflowTaskDependency(ctx context.Context, req *taskpb.DependencyAddRequest) (*taskpb.DependencyMutationSuccess, error) {
 	method := taskpb.File_kent_api_workflow_task_lifecycle_proto.Services().ByName("TaskDependencyService").Methods().ByName("Add")
-	return callGeneratedBinary(c, ctx, method, req, &taskpb.DependencyAddResult{}, taskDependencyGeneratedError[*taskpb.DependencyAddError])
+	return callGeneratedBinary(c, ctx, method, req, &taskpb.DependencyAddResult{}, taskDependencyGeneratedError)
 }
 
 func (c *Remote) RemoveWorkflowTaskDependency(ctx context.Context, req *taskpb.DependencyRemoveRequest) (*taskpb.DependencyMutationSuccess, error) {
 	method := taskpb.File_kent_api_workflow_task_lifecycle_proto.Services().ByName("TaskDependencyService").Methods().ByName("Remove")
-	return callGeneratedBinary(c, ctx, method, req, &taskpb.DependencyRemoveResult{}, taskDependencyGeneratedError[*taskpb.DependencyRemoveError])
+	return callGeneratedBinary(c, ctx, method, req, &taskpb.DependencyRemoveResult{}, taskDependencyGeneratedError)
 }
 
 func (c *Remote) ListWorkflowTaskDependencies(ctx context.Context, req *taskpb.DependencyListRequest) (*taskpb.DependencyListSuccess, error) {
 	method := taskpb.File_kent_api_workflow_task_lifecycle_proto.Services().ByName("TaskDependencyService").Methods().ByName("List")
-	return callGeneratedBinary(c, ctx, method, req, &taskpb.DependencyListResult{}, taskEntityGeneratedError[*taskpb.DependencyListError])
+	return callDetailedBinary(c, ctx, method, req, &taskpb.DependencyListResult{}, taskEntityGeneratedError)
 }
 
 func (c *Remote) UpdateWorkflowTask(ctx context.Context, req *taskpb.UpdateRequest) (*taskpb.UpdateSuccess, error) {
 	method := taskpb.File_kent_api_workflow_task_lifecycle_proto.Services().ByName("TaskLifecycleService").Methods().ByName("Update")
-	return callGeneratedBinary(c, ctx, method, req, &taskpb.UpdateResult{}, taskEntityGeneratedError[*taskpb.UpdateError])
+	return callDetailedBinary(c, ctx, method, req, &taskpb.UpdateResult{}, taskEntityGeneratedError)
 }
 
 func (c *Remote) StartWorkflowTask(ctx context.Context, req *taskpb.StartRequest) (*taskpb.StartSuccess, error) {
 	method := taskpb.File_kent_api_workflow_task_lifecycle_proto.Services().ByName("TaskLifecycleService").Methods().ByName("Start")
-	return callGeneratedBinary(c, ctx, method, req, &taskpb.StartResult{},
-		func(failure *taskpb.StartError) error {
-			if conflict := failure.GetStartConflict(); conflict != nil {
-				return &serverapi.WorkflowTaskStartConflictError{TaskID: conflict.TaskId, Reason: serverapi.WorkflowTaskStartConflictAlreadyStarted}
-			}
-			if branch := failure.GetInitialBranch(); branch != nil {
-				return taskInitialBranchGeneratedError(branch)
-			}
-			return taskExecutionGeneratedError(failure)
-		})
+	return callDetailedBinary(c, ctx, method, req, &taskpb.StartResult{}, taskEntityGeneratedError)
 }
 
 func (c *Remote) InterruptWorkflowTask(ctx context.Context, req *taskpb.InterruptRequest) (*emptypb.Empty, error) {
 	method := taskpb.File_kent_api_workflow_task_lifecycle_proto.Services().ByName("TaskLifecycleService").Methods().ByName("Interrupt")
-	return callGeneratedBinary(c, ctx, method, req, &taskpb.InterruptResult{}, taskMutationGeneratedError[*taskpb.InterruptError])
+	return callDetailedBinary(c, ctx, method, req, &taskpb.InterruptResult{}, taskEntityGeneratedError)
 }
 
 func (c *Remote) ResumeWorkflowTask(ctx context.Context, req *taskpb.ResumeRequest) (*taskpb.ResumeSuccess, error) {
 	method := taskpb.File_kent_api_workflow_task_lifecycle_proto.Services().ByName("TaskLifecycleService").Methods().ByName("Resume")
-	return callGeneratedBinary(c, ctx, method, req, &taskpb.ResumeResult{},
-		func(failure *taskpb.ResumeError) error {
-			if detail := failure.GetContextSelectionRequired(); detail != nil {
-				return &serverapi.WorkflowTaskContextSelectionRequiredError{TaskID: detail.TaskId}
-			}
-			if branch := failure.GetInitialBranch(); branch != nil {
-				return taskInitialBranchGeneratedError(branch)
-			}
-			return taskExecutionGeneratedError(failure)
-		})
+	return callDetailedBinary(c, ctx, method, req, &taskpb.ResumeResult{}, taskEntityGeneratedError)
 }
 
 func (c *Remote) ApproveWorkflowTask(ctx context.Context, req *taskpb.ApproveRequest) (*taskpb.ApproveSuccess, error) {
 	method := taskpb.File_kent_api_workflow_task_lifecycle_proto.Services().ByName("TaskLifecycleService").Methods().ByName("Approve")
-	return callGeneratedBinary(c, ctx, method, req, &taskpb.ApproveResult{},
-		func(failure *taskpb.ApproveError) error {
-			if detail := failure.GetContextSelectionRequired(); detail != nil {
-				return &serverapi.WorkflowTaskContextSelectionRequiredError{TaskID: detail.TaskId}
-			}
-			return taskExecutionGeneratedError(failure)
-		})
+	return callDetailedBinary(c, ctx, method, req, &taskpb.ApproveResult{}, taskEntityGeneratedError)
 }
 
 func (c *Remote) PreviewWorkflowTaskMove(ctx context.Context, req *taskpb.MovePreviewRequest) (*taskpb.MovePreviewSuccess, error) {
 	method := taskpb.File_kent_api_workflow_task_lifecycle_proto.Services().ByName("TaskLifecycleService").Methods().ByName("PreviewMove")
-	return callGeneratedBinary(c, ctx, method, req, &taskpb.MovePreviewResult{}, taskEntityGeneratedError[*taskpb.MovePreviewError])
+	return callDetailedBinary(c, ctx, method, req, &taskpb.MovePreviewResult{}, taskEntityGeneratedError)
 }
 
 func (c *Remote) MoveWorkflowTask(ctx context.Context, req *taskpb.MoveRequest) (*taskpb.MoveSuccess, error) {
 	method := taskpb.File_kent_api_workflow_task_lifecycle_proto.Services().ByName("TaskLifecycleService").Methods().ByName("Move")
-	return callGeneratedBinary(c, ctx, method, req, &taskpb.MoveResult{},
-		func(failure *taskpb.MoveError) error {
-			if branch := failure.GetInitialBranch(); branch != nil {
-				return taskInitialBranchGeneratedError(branch)
-			}
-			return taskExecutionGeneratedError(failure)
-		})
+	return callDetailedBinary(c, ctx, method, req, &taskpb.MoveResult{}, taskEntityGeneratedError)
 }
 
 func (c *Remote) CompleteWorkflowTask(ctx context.Context, req *taskpb.CompleteRequest) (*taskpb.CompleteSuccess, error) {
 	method := taskpb.File_kent_api_workflow_task_lifecycle_proto.Services().ByName("TaskLifecycleService").Methods().ByName("Complete")
-	return callGeneratedBinary(c, ctx, method, req, &taskpb.CompleteResult{},
-		func(failure *taskpb.CompleteError) error {
-			switch failure.GetCode() {
-			case "task_not_found":
-				return serverapi.ErrWorkflowTaskNotFound
-			case "completion_target_not_found":
-				return serverapi.ErrWorkflowTaskCompleteTargetNotFound
-			case "completion_selector_ambiguous":
-				return serverapi.ErrWorkflowTaskCompleteSelectorAmbiguous
-			case "execution_target_resolution":
-				return taskExecutionResolutionGeneratedError(failure.GetExecutionTargetResolution())
-			case "locked_execution_target":
-				return taskLockedTargetGeneratedError(failure.GetLockedExecutionTarget())
-			case "initial_branch":
-				return taskInitialBranchGeneratedError(failure.GetInitialBranch())
-			default:
-				return worktreeError(failure)
-			}
-		})
+	return callDetailedBinary(c, ctx, method, req, &taskpb.CompleteResult{}, taskEntityGeneratedError)
 }
 
 func (c *Remote) DeleteWorkflowTask(ctx context.Context, req *taskpb.DeleteRequest) (*taskpb.DeleteSuccess, error) {
 	method := taskpb.File_kent_api_workflow_task_lifecycle_proto.Services().ByName("TaskLifecycleService").Methods().ByName("Delete")
-	return callGeneratedBinary(c, ctx, method, req, &taskpb.DeleteResult{},
-		func(failure *taskpb.DeleteError) error {
-			if failure.GetTaskNotFound() != nil {
-				return serverapi.ErrWorkflowTaskNotFound
-			}
-			return worktreeError(failure)
-		})
+	return callDetailedBinary(c, ctx, method, req, &taskpb.DeleteResult{}, taskEntityGeneratedError)
 }
 
 func (c *Remote) ListWorkflowAttention(ctx context.Context, req *taskpb.AttentionListRequest) (*taskpb.AttentionListSuccess, error) {
 	method := taskpb.File_kent_api_workflow_task_attention_proto.Services().ByName("AttentionReadService").Methods().ByName("List")
-	return callGeneratedBinary(c, ctx, method, req, &taskpb.AttentionListResult{}, func(failure *taskpb.AttentionListError) error {
-		return generatedOperationFailure(failure.Code)
-	})
+	return callGeneratedBinary(c, ctx, method, req, &taskpb.AttentionListResult{}, operationCodeError)
 }
 
 func (c *Remote) ListWorkflowTaskAttention(ctx context.Context, req *taskpb.TaskAttentionListRequest) (*taskpb.TaskAttentionListSuccess, error) {
 	method := taskpb.File_kent_api_workflow_task_attention_proto.Services().ByName("AttentionReadService").Methods().ByName("ListTask")
-	return callGeneratedBinary(c, ctx, method, req, &taskpb.TaskAttentionListResult{}, func(failure *taskpb.TaskAttentionListError) error {
-		return generatedOperationFailure(failure.Code)
-	})
+	return callGeneratedBinary(c, ctx, method, req, &taskpb.TaskAttentionListResult{}, operationCodeError)
 }
 
 func (c *Remote) AddWorkflowTaskComment(ctx context.Context, req *taskpb.CommentAddRequest) (*taskpb.CommentAddSuccess, error) {
 	method := taskpb.File_kent_api_workflow_task_lifecycle_proto.Services().ByName("TaskCommentService").Methods().ByName("Add")
-	return callGeneratedBinary(c, ctx, method, req, &taskpb.CommentAddResult{}, taskEntityGeneratedError[*taskpb.CommentAddError])
+	return callDetailedBinary(c, ctx, method, req, &taskpb.CommentAddResult{}, taskEntityGeneratedError)
 }
 
 func (c *Remote) ListWorkflowTaskComments(ctx context.Context, req *taskpb.TaskOffsetPageRequest) (*taskpb.CommentListSuccess, error) {
 	method := taskpb.File_kent_api_workflow_task_lifecycle_proto.Services().ByName("TaskCommentService").Methods().ByName("List")
-	return callGeneratedBinary(c, ctx, method, req, &taskpb.CommentListResult{}, taskEntityGeneratedError[*taskpb.CommentListError])
+	return callDetailedBinary(c, ctx, method, req, &taskpb.CommentListResult{}, taskEntityGeneratedError)
 }
 
 func (c *Remote) ReplaceWorkflowTaskComment(ctx context.Context, req *taskpb.CommentReplaceRequest) (*emptypb.Empty, error) {
 	method := taskpb.File_kent_api_workflow_task_lifecycle_proto.Services().ByName("TaskCommentService").Methods().ByName("Replace")
-	return callGeneratedBinary(c, ctx, method, req, &taskpb.CommentReplaceResult{}, taskEntityGeneratedError[*taskpb.CommentReplaceError])
+	return callDetailedBinary(c, ctx, method, req, &taskpb.CommentReplaceResult{}, taskEntityGeneratedError)
 }
 
 func (c *Remote) DeleteWorkflowTaskComment(ctx context.Context, req *taskpb.CommentDeleteRequest) (*emptypb.Empty, error) {
 	method := taskpb.File_kent_api_workflow_task_lifecycle_proto.Services().ByName("TaskCommentService").Methods().ByName("Delete")
-	return callGeneratedBinary(c, ctx, method, req, &taskpb.CommentDeleteResult{}, taskEntityGeneratedError[*taskpb.CommentDeleteError])
+	return callDetailedBinary(c, ctx, method, req, &taskpb.CommentDeleteResult{}, taskEntityGeneratedError)
 }
 
 func (c *Remote) ListWorkflowTaskActivity(ctx context.Context, req *taskpb.TaskOffsetPageRequest) (*taskpb.ActivityListSuccess, error) {
 	method := taskpb.File_kent_api_workflow_task_lifecycle_proto.Services().ByName("TaskActivityService").Methods().ByName("List")
-	response, err := callGeneratedBinary(c, ctx, method, req, &taskpb.ActivityListResult{}, taskEntityGeneratedError[*taskpb.ActivityListError])
+	response, err := callDetailedBinary(c, ctx, method, req, &taskpb.ActivityListResult{}, taskEntityGeneratedError)
 	if err != nil {
 		return nil, err
 	}
@@ -570,7 +454,7 @@ func (c *Remote) ListWorkflowTaskActivity(ctx context.Context, req *taskpb.TaskO
 
 func (c *Remote) ListWorkflowTaskSessions(ctx context.Context, req *taskpb.TaskOffsetPageRequest) (*taskpb.SessionListSuccess, error) {
 	method := taskpb.File_kent_api_workflow_task_lifecycle_proto.Services().ByName("TaskSessionService").Methods().ByName("List")
-	return callGeneratedBinary(c, ctx, method, req, &taskpb.SessionListResult{}, taskEntityGeneratedError[*taskpb.SessionListError])
+	return callDetailedBinary(c, ctx, method, req, &taskpb.SessionListResult{}, taskEntityGeneratedError)
 }
 
 func (c *Remote) ListWorkflowTasks(ctx context.Context, req *taskpb.ListRequest) (*taskpb.ListSuccess, error) {
@@ -587,9 +471,7 @@ func (c *Remote) ListWorkflowTasks(ctx context.Context, req *taskpb.ListRequest)
 func (c *Remote) GetWorkflowProjectTaskGroupCounts(ctx context.Context, req *taskpb.ProjectTaskGroupCountsRequest) (*taskpb.ProjectTaskGroupCountsSuccess, error) {
 	method := taskpb.File_kent_api_workflow_task_read_proto.Services().ByName("TaskReadService").Methods().ByName("GetProjectGroupCounts")
 	return callGeneratedBinary(c, ctx, method, req, &taskpb.ProjectTaskGroupCountsResult{},
-		func(failure *taskpb.ProjectTaskGroupCountsError) error {
-			return projectNotFoundGeneratedError(failure.Code, failure.GetProjectNotFound())
-		})
+		projectNotFoundGeneratedError)
 }
 
 func (c *Remote) SearchWorkflowTasks(ctx context.Context, req *taskpb.SearchRequest) (*taskpb.SearchSuccess, error) {
@@ -599,7 +481,7 @@ func (c *Remote) SearchWorkflowTasks(ctx context.Context, req *taskpb.SearchRequ
 			if failure.GetNormalizedTooShort() != nil {
 				return &serverapi.TaskSearchError{Reason: serverapi.TaskSearchErrorReasonNormalizedTooShort}
 			}
-			return generatedOperationFailure(failure.Code)
+			return operationCodeError(failure)
 		})
 	if err != nil {
 		return nil, err
@@ -616,22 +498,22 @@ func (c *Remote) SearchWorkflowTasks(ctx context.Context, req *taskpb.SearchRequ
 
 func (c *Remote) GetWorkflowBoard(ctx context.Context, req *taskpb.BoardGetRequest) (*taskpb.BoardGetSuccess, error) {
 	method := taskpb.File_kent_api_workflow_task_read_proto.Services().ByName("BoardReadService").Methods().ByName("Get")
-	return callGeneratedBinary(c, ctx, method, req, &taskpb.BoardGetResult{}, taskReadGeneratedError[*taskpb.BoardGetError])
+	return callGeneratedBinary(c, ctx, method, req, &taskpb.BoardGetResult{}, taskReadGeneratedError)
 }
 
 func (c *Remote) ListWorkflowBoardNodeCards(ctx context.Context, req *taskpb.BoardNodeCardsListRequest) (*taskpb.BoardNodeCardsListSuccess, error) {
 	method := taskpb.File_kent_api_workflow_task_read_proto.Services().ByName("BoardReadService").Methods().ByName("ListNodeCards")
-	return callGeneratedBinary(c, ctx, method, req, &taskpb.BoardNodeCardsListResult{}, taskReadGeneratedError[*taskpb.BoardNodeCardsListError])
+	return callGeneratedBinary(c, ctx, method, req, &taskpb.BoardNodeCardsListResult{}, taskReadGeneratedError)
 }
 
 func (c *Remote) GetWorkflowTask(ctx context.Context, req *taskpb.GetRequest) (*taskpb.GetSuccess, error) {
 	method := taskpb.File_kent_api_workflow_task_read_proto.Services().ByName("TaskReadService").Methods().ByName("Get")
-	return callGeneratedBinary(c, ctx, method, req, &taskpb.GetResult{}, taskEntityGeneratedError[*taskpb.GetError])
+	return callDetailedBinary(c, ctx, method, req, &taskpb.GetResult{}, taskEntityGeneratedError)
 }
 
 func (c *Remote) ObserveWorkflowTask(ctx context.Context, req *taskpb.ObserveRequest) (*taskpb.ObserveSuccess, error) {
 	method := taskpb.File_kent_api_workflow_task_lifecycle_proto.Services().ByName("TaskObservationService").Methods().ByName("Observe")
-	return callGeneratedBinary(c, ctx, method, req, &taskpb.ObserveResult{}, taskEntityGeneratedError[*taskpb.ObserveError])
+	return callDetailedBinary(c, ctx, method, req, &taskpb.ObserveResult{}, taskEntityGeneratedError)
 }
 
 func (c *Remote) ReadChatSettings(
