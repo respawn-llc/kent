@@ -247,42 +247,48 @@ func (c *Remote) openSetupRPCConnForAttachment(
 	return conn, cleanup, state, nil
 }
 
-func (c *Remote) prepareDraftHandoff(ctx context.Context, selector runtimeids.SessionSelector) (*remoteSessionControl, bool, error) {
-	sessionID := selector.String()
+type subscriptionTarget struct {
+	remote     *Remote
+	attachment *remoteAttachmentIntent
+	candidate  *remoteSessionControl
+}
+
+func (c *Remote) sessionSubscriptionTarget(ctx context.Context, selector runtimeids.SessionSelector, transcript bool) (subscriptionTarget, error) {
 	c.mu.Lock()
-	if c.attachment.GetProject() == nil {
-		c.mu.Unlock()
-		return nil, false, nil
+	attachment, current := c.attachment, c.draftHandoff
+	c.mu.Unlock()
+	if attachment.GetSession() != nil {
+		return subscriptionTarget{remote: c}, nil
+	}
+	intent := sessionAttachmentIntent(selector)
+	if !transcript || attachment.GetProject() == nil {
+		return subscriptionTarget{remote: c, attachment: intent}, nil
 	}
 	// A Project-attached control connection loses access as soon as the Session
 	// moves. Establish the exact-Session control while the source Project still
 	// owns it so the composer draft can be persisted before TUI reattachment.
-	intent := sessionAttachmentIntent(selector)
-	if c.closed.Load() {
-		c.mu.Unlock()
-		return nil, false, errors.New("remote client is closed")
+	if err := c.ensureOpen(); err != nil {
+		return subscriptionTarget{}, err
 	}
-	current := c.draftHandoff
-	if current != nil && current.sessionID == sessionID {
-		c.mu.Unlock()
-		return current, false, nil
+	if current != nil && current.sessionID == selector.String() {
+		return subscriptionTarget{remote: current.remote}, nil
 	}
-	c.mu.Unlock()
 	conn, cleanup, state, err := c.openSetupRPCConn(ctx, intent)
 	if err != nil {
-		return nil, false, err
+		return subscriptionTarget{}, err
 	}
 	if state.attachment.GetSession() == nil {
 		cleanup()
-		return nil, false, errors.New("Session handoff attachment is required")
+		return subscriptionTarget{}, errors.New("Session handoff attachment is required")
 	}
 	handoffRemote := state.remote(c.plan, c.transport, conn)
 	handoffRemote.expectedRootID.Store(c.expectedRootID.Load())
-	return &remoteSessionControl{
+	candidate := &remoteSessionControl{
 		sessionID:      state.attachment.GetSession().SessionId,
 		remote:         handoffRemote,
 		initialControl: handoffRemote.control,
-	}, true, nil
+	}
+	return subscriptionTarget{remote: handoffRemote, candidate: candidate}, nil
 }
 
 func (c *Remote) installDraftHandoff(candidate *remoteSessionControl) error {
@@ -307,7 +313,7 @@ func (c *Remote) installDraftHandoff(candidate *remoteSessionControl) error {
 	return nil
 }
 
-func (c *Remote) draftControl(ctx context.Context, sessionID string) (*remoteControlConn, error) {
+func (c *Remote) draftRemote(sessionID string) (*Remote, error) {
 	if err := c.ensureOpen(); err != nil {
 		return nil, err
 	}
@@ -316,9 +322,9 @@ func (c *Remote) draftControl(ctx context.Context, sessionID string) (*remoteCon
 	handoff := c.draftHandoff
 	c.mu.Unlock()
 	if handoff != nil && handoff.sessionID == sessionID {
-		return handoff.remote.ensureControl(ctx)
+		return handoff.remote, nil
 	}
-	return c.ensureControl(ctx)
+	return c, nil
 }
 
 // TakeSessionHandoff promotes the exact-Session connection prepared by the

@@ -7,48 +7,32 @@ import (
 	"core/shared/protoapi"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
 	"core/shared/serverapi"
+
+	"google.golang.org/protobuf/proto"
 )
 
 func (c *Remote) CreateProject(ctx context.Context, request *projectpb.CreateProjectRequest) (*projectpb.CreateProjectSuccess, error) {
-	return callGeneratedBinary(c, ctx, projectCatalogMethod("Create"), request,
+	return callDetailedBinary(c, ctx, projectCatalogMethod("Create"), request,
 		&projectpb.CreateProjectResult{},
-		projectCreateGeneratedError)
+		projectMutationGeneratedError)
 }
 
 func (c *Remote) UpdateProject(ctx context.Context, request *projectpb.UpdateProjectRequest) (*projectpb.UpdateProjectSuccess, error) {
-	return callGeneratedBinary(c, ctx, projectCatalogMethod("Update"), request,
+	return callDetailedBinary(c, ctx, projectCatalogMethod("Update"), request,
 		&projectpb.UpdateProjectResult{},
-		projectUpdateGeneratedError)
+		projectMutationGeneratedError)
 }
 
 func (c *Remote) SetDefaultWorkspace(ctx context.Context, request *projectpb.SetDefaultWorkspaceRequest) (*projectpb.SetDefaultWorkspaceSuccess, error) {
-	return callGeneratedBinary(c, ctx, projectCatalogMethod("SetDefaultWorkspace"), request,
+	return callDetailedBinary(c, ctx, projectCatalogMethod("SetDefaultWorkspace"), request,
 		&projectpb.SetDefaultWorkspaceResult{},
-		func(failure *projectpb.SetDefaultWorkspaceError) error {
-			return projectWorkspaceMutationGeneratedError(
-				failure.Code,
-				failure.GetProjectNotFound(),
-				failure.GetWorkspaceNotRegistered(),
-				failure.GetWorkspacePathIdentity(),
-				nil,
-				failure.GetWorkspaceMutationFailed(),
-			)
-		})
+		projectMutationGeneratedError)
 }
 
 func (c *Remote) UnlinkWorkspaceFromProject(ctx context.Context, request *projectpb.UnlinkWorkspaceRequest) (*projectpb.UnlinkWorkspaceSuccess, error) {
-	response, err := callGeneratedBinary(c, ctx, projectCatalogMethod("UnlinkWorkspace"), request,
+	response, err := callDetailedBinary(c, ctx, projectCatalogMethod("UnlinkWorkspace"), request,
 		&projectpb.UnlinkWorkspaceResult{},
-		func(failure *projectpb.UnlinkWorkspaceError) error {
-			return projectWorkspaceMutationGeneratedError(
-				failure.Code,
-				failure.GetProjectNotFound(),
-				failure.GetWorkspaceNotRegistered(),
-				failure.GetWorkspacePathIdentity(),
-				failure.GetWorkspaceDetachConflict(),
-				failure.GetWorkspaceMutationFailed(),
-			)
-		})
+		projectMutationGeneratedError)
 	if err != nil {
 		return nil, err
 	}
@@ -65,10 +49,7 @@ func (c *Remote) UnlinkWorkspaceFromProject(ctx context.Context, request *projec
 func (c *Remote) DeleteProject(ctx context.Context, request *projectpb.DeleteProjectRequest) (*projectpb.DeleteProjectSuccess, error) {
 	response, err := callGeneratedBinary(c, ctx, projectCatalogMethod("Delete"), request,
 		&projectpb.DeleteProjectResult{},
-		func(failure *projectpb.DeleteProjectError) error {
-			return projectNotFoundGeneratedError(
-				failure.Code, failure.GetProjectNotFound())
-		})
+		projectNotFoundGeneratedError)
 	if err != nil {
 		return nil, err
 	}
@@ -83,9 +64,9 @@ func (c *Remote) DeleteProject(ctx context.Context, request *projectpb.DeletePro
 }
 
 func (c *Remote) AttachWorkspaceToProject(ctx context.Context, request *projectpb.AttachWorkspaceRequest) (*projectpb.AttachWorkspaceSuccess, error) {
-	response, err := callGeneratedBinary(c, ctx, projectCatalogMethod("AttachWorkspace"), request,
+	response, err := callDetailedBinary(c, ctx, projectCatalogMethod("AttachWorkspace"), request,
 		&projectpb.AttachWorkspaceResult{},
-		projectAttachGeneratedError)
+		projectMutationGeneratedError)
 	if err != nil {
 		return nil, err
 	}
@@ -100,85 +81,32 @@ func (c *Remote) AttachWorkspaceToProject(ctx context.Context, request *projectp
 }
 
 func (c *Remote) RebindWorkspace(ctx context.Context, request *projectpb.RebindWorkspaceRequest) (*projectpb.RebindWorkspaceSuccess, error) {
-	return callGeneratedBinary(c, ctx, projectCatalogMethod("RebindWorkspace"), request,
+	return callDetailedBinary(c, ctx, projectCatalogMethod("RebindWorkspace"), request,
 		&projectpb.RebindWorkspaceResult{},
-		func(failure *projectpb.RebindWorkspaceError) error {
-			switch failure.Code {
-			case "workspace_not_registered":
-				return protoapi.WorkspaceNotRegisteredFromProto(failure.GetWorkspaceNotRegistered())
-			case "workspace_binding_ambiguous":
-				return protoapi.WorkspaceBindingAmbiguousMutationFromProto(failure.GetWorkspaceBindingAmbiguous())
-			case "workspace_already_bound":
-				return serverapi.ErrWorkspaceAlreadyBound
-			case "workspace_path_missing":
-				return serverapi.ErrWorkspacePathMissing
-			default:
-				return generatedOperationFailure(failure.Code)
-			}
-		})
+		projectMutationGeneratedError)
 }
 
-func projectCreateGeneratedError(failure *projectpb.CreateProjectError) error {
-	switch failure.Code {
-	case "project_key_conflict":
-		return projectKeyConflictError(failure.GetProjectKeyConflict())
-	case "workspace_already_bound":
+func projectMutationGeneratedError(code string, detail proto.Message) error {
+	switch typed := detail.(type) {
+	case *projectpb.ProjectKeyConflictDetails:
+		return serverapi.ProjectKeyConflictError{ProjectKey: typed.ProjectKey}
+	case *projectpb.ProjectNotFoundDetails:
+		return projectNotFoundError(typed)
+	case *projectpb.WorkspaceAlreadyBoundDetails:
 		return serverapi.ErrWorkspaceAlreadyBound
-	case "workspace_path_missing":
+	case *projectpb.WorkspacePathMissingDetails:
 		return serverapi.ErrWorkspacePathMissing
-	default:
-		return generatedOperationFailure(failure.Code)
-	}
-}
-
-func projectUpdateGeneratedError(failure *projectpb.UpdateProjectError) error {
-	switch failure.Code {
-	case "project_not_found":
-		return projectNotFoundError(failure.GetProjectNotFound())
-	case "project_key_conflict":
-		return projectKeyConflictError(failure.GetProjectKeyConflict())
-	default:
-		return generatedOperationFailure(failure.Code)
-	}
-}
-
-func projectAttachGeneratedError(failure *projectpb.AttachWorkspaceError) error {
-	switch failure.Code {
-	case "project_not_found":
-		return projectNotFoundError(failure.GetProjectNotFound())
-	case "workspace_already_bound":
-		return serverapi.ErrWorkspaceAlreadyBound
-	case "workspace_path_missing":
-		return serverapi.ErrWorkspacePathMissing
-	default:
-		return generatedOperationFailure(failure.Code)
-	}
-}
-
-func projectWorkspaceMutationGeneratedError(
-	code string,
-	notFound *projectpb.ProjectNotFoundDetails,
-	notRegistered *projectpb.WorkspaceNotRegisteredDetails,
-	pathIdentity *projectpb.WorkspacePathIdentityDetails,
-	detachConflict *projectpb.WorkspaceDetachConflictDetails,
-	mutation *projectpb.WorkspaceMutationDetails,
-) error {
-	switch code {
-	case "project_not_found":
-		return projectNotFoundError(notFound)
-	case "workspace_not_registered":
-		return protoapi.WorkspaceNotRegisteredFromProto(notRegistered)
-	case "workspace_path_identity":
-		return protoapi.WorkspacePathIdentityFromProto(pathIdentity)
-	case "workspace_detach_conflict":
-		return protoapi.WorkspaceDetachConflictFromProto(detachConflict)
-	case "workspace_mutation_failed":
-		return protoapi.WorkspaceMutationFromProto(mutation)
+	case *projectpb.WorkspaceNotRegisteredDetails:
+		return protoapi.WorkspaceNotRegisteredFromProto(typed)
+	case *projectpb.WorkspaceBindingAmbiguousMutationDetails:
+		return protoapi.WorkspaceBindingAmbiguousMutationFromProto(typed)
+	case *projectpb.WorkspacePathIdentityDetails:
+		return protoapi.WorkspacePathIdentityFromProto(typed)
+	case *projectpb.WorkspaceDetachConflictDetails:
+		return protoapi.WorkspaceDetachConflictFromProto(typed)
+	case *projectpb.WorkspaceMutationDetails:
+		return protoapi.WorkspaceMutationFromProto(typed)
 	default:
 		return generatedOperationFailure(code)
 	}
-}
-
-func projectKeyConflictError(details *projectpb.ProjectKeyConflictDetails) error {
-	return serverapi.ProjectKeyConflictError{ProjectKey: details.ProjectKey}
 }

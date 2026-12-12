@@ -20,9 +20,7 @@ func sessionCatalogMethod(name string) protoreflect.MethodDescriptor {
 func (c *Remote) ListSessionPage(ctx context.Context, request *projectpb.SessionPageRequest) (*projectpb.SessionPageSuccess, error) {
 	response, err := callGeneratedBinary(c, ctx, sessionCatalogMethod("Page"), request,
 		&projectpb.SessionPageResult{},
-		func(failure *projectpb.SessionPageError) error {
-			return generatedOperationFailure(failure.Code)
-		})
+		operationCodeError)
 	if err != nil {
 		return nil, err
 	}

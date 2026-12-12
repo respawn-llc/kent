@@ -4,9 +4,7 @@ import (
 	"errors"
 	"fmt"
 
-	"core/shared/protoapi"
 	authpb "core/shared/protoapi/gen/kent/api/auth"
-	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	"core/shared/serverapi"
 
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -28,17 +26,14 @@ func bootstrapMethod(
 	return method
 }
 
-func authGeneratedError(code string, internal *sharedpb.InternalFailureDetails, connection *authpb.ConnectionFailureDetails) error {
-	switch code {
-	case "connection_failure":
-		return &serverapi.ConnectionFailure{Details: connection}
-	case "auth_required":
-		return serverapi.ErrServerAuthRequired
-	case "internal_failure":
-		return protoapi.InternalFailureFromProto(internal)
-	default:
-		return generatedOperationFailure(code)
+func authGeneratedError[Failure interface {
+	GetCode() string
+	GetConnectionFailure() *authpb.ConnectionFailureDetails
+}](failure Failure) error {
+	if details := failure.GetConnectionFailure(); details != nil {
+		return &serverapi.ConnectionFailure{Details: details}
 	}
+	return operationCodeError(failure)
 }
 
 func generatedOperationFailure(code string) error {

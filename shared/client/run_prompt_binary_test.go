@@ -18,7 +18,7 @@ import (
 
 func TestRunPromptRejectsMalformedExpectedProgress(t *testing.T) {
 	method := bootstrapMethod(runpromptpb.File_kent_api_run_prompt_run_prompt_proto, "RunService", "Prompt")
-	progress, err := protoapi.ResolveProgressOperation(method)
+	_, progress, err := protoapi.ResolveProgressOperations(method)
 	if err != nil {
 		t.Fatal(err)
 	}

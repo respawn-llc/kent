@@ -21,6 +21,6 @@ func (c *Remote) ImportTasks(ctx context.Context, request *taskimportpb.Request,
 		if detail := failure.GetImportFailure(); detail != nil {
 			return &serverapi.TaskImportError{Detail: detail}
 		}
-		return generatedOperationFailure(failure.Code)
+		return operationCodeError(failure)
 	})
 }

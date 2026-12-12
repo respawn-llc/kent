@@ -59,7 +59,7 @@ func TestProtocolErrorDecodesWorktreeBlocked(t *testing.T) {
 			{SessionId: "unnamed-session"},
 		}}},
 	} {
-		_, err := decodeGeneratedResult(
+		_, err := decodeResult(
 			worktreeMethod("TransitionService", "Delete"),
 			&worktreepb.DeleteResult{
 				Outcome: &worktreepb.DeleteResult_Error{Error: &worktreepb.DeleteError{
@@ -69,7 +69,7 @@ func TestProtocolErrorDecodesWorktreeBlocked(t *testing.T) {
 					},
 				}},
 			},
-			worktreeError[*worktreepb.DeleteError],
+			byDetail[*worktreepb.DeleteError](worktreeError),
 		)
 		if !errors.Is(err, worktreecontract.ErrWorktreeBlocked) {
 			t.Fatalf("decoded error = %v, want ErrWorktreeBlocked", err)
@@ -89,23 +89,29 @@ func TestProtocolErrorDecodesWorktreePendingWorkCapacity(t *testing.T) {
 		{
 			name: "enter",
 			decode: func() error {
-				return worktreeError(&worktreepb.EnterError{
-					Code: "pending_work_capacity",
-					Detail: &worktreepb.EnterError_PendingWorkCapacity{
-						PendingWorkCapacity: &worktreepb.PendingWorkCapacityDetails{},
-					},
-				})
+				_, err := decodeResult(worktreeMethod("TransitionService", "Enter"), &worktreepb.EnterResult{
+					Outcome: &worktreepb.EnterResult_Error{Error: &worktreepb.EnterError{
+						Code: "pending_work_capacity",
+						Detail: &worktreepb.EnterError_PendingWorkCapacity{
+							PendingWorkCapacity: &worktreepb.PendingWorkCapacityDetails{},
+						},
+					}},
+				}, byDetail[*worktreepb.EnterError](worktreeError))
+				return err
 			},
 		},
 		{
 			name: "leave",
 			decode: func() error {
-				return worktreeError(&worktreepb.LeaveError{
-					Code: "pending_work_capacity",
-					Detail: &worktreepb.LeaveError_PendingWorkCapacity{
-						PendingWorkCapacity: &worktreepb.PendingWorkCapacityDetails{},
-					},
-				})
+				_, err := decodeResult(worktreeMethod("TransitionService", "Leave"), &worktreepb.LeaveResult{
+					Outcome: &worktreepb.LeaveResult_Error{Error: &worktreepb.LeaveError{
+						Code: "pending_work_capacity",
+						Detail: &worktreepb.LeaveError_PendingWorkCapacity{
+							PendingWorkCapacity: &worktreepb.PendingWorkCapacityDetails{},
+						},
+					}},
+				}, byDetail[*worktreepb.LeaveError](worktreeError))
+				return err
 			},
 		},
 	}
@@ -122,7 +128,7 @@ func TestProtocolErrorDecodesWorktreePendingWorkCapacity(t *testing.T) {
 
 func TestProtocolErrorMapsWorkspaceNotRegisteredSentinel(t *testing.T) {
 	workspaceID := "workspace"
-	_, err := decodeGeneratedResult(
+	_, err := decodeResult(
 		worktreeMethod("ListService", "ListWorkspace"),
 		&worktreepb.WorkspaceListResult{
 			Outcome: &worktreepb.WorkspaceListResult_Error{Error: &worktreepb.WorkspaceListError{
@@ -132,7 +138,7 @@ func TestProtocolErrorMapsWorkspaceNotRegisteredSentinel(t *testing.T) {
 				},
 			}},
 		},
-		worktreeError[*worktreepb.WorkspaceListError],
+		byDetail[*worktreepb.WorkspaceListError](worktreeError),
 	)
 	if !errors.Is(err, serverapi.ErrWorkspaceNotRegistered) {
 		t.Fatalf("decoded error = %v, want workspace-not-registered sentinel", err)
@@ -1218,7 +1224,7 @@ func TestProtocolErrorMapsSentinelCodes(t *testing.T) {
 		{
 			name: "auth required",
 			decode: func() error {
-				_, err := decodeGeneratedResult(
+				_, err := decodeResult(
 					worktreeMethod("ListService", "List"),
 					&worktreepb.ListResult{
 						Outcome: &worktreepb.ListResult_Error{Error: &worktreepb.ListError{
@@ -1226,7 +1232,7 @@ func TestProtocolErrorMapsSentinelCodes(t *testing.T) {
 							Detail: &worktreepb.ListError_AuthRequired{AuthRequired: &authpb.AuthRequiredDetails{}},
 						}},
 					},
-					worktreeError[*worktreepb.ListError],
+					byDetail[*worktreepb.ListError](worktreeError),
 				)
 				return err
 			},

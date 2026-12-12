@@ -11,11 +11,7 @@ import (
 
 func registerTaskImportGatewayBinaryBinding(bindings map[string]gatewayBinaryBinding) error {
 	method := taskimportpb.File_kent_api_task_import_task_import_proto.Services().ByName("TaskImportService").Methods().ByName("Import")
-	operation, err := protoapi.OperationFromDescriptor(method)
-	if err != nil {
-		return err
-	}
-	progress, err := protoapi.ResolveProgressOperation(method)
+	operation, progress, err := protoapi.ResolveProgressOperations(method)
 	if err != nil {
 		return err
 	}
