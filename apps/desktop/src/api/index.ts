@@ -43,6 +43,7 @@ export { goalFactFromTranscript } from "./chatGoal";
 export {
   AssistantPhase,
   EntryVisibility,
+  RunStatus,
   NoticeMessageType,
   NoticeReason,
   NoticeSeverity,

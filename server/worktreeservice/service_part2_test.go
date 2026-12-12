@@ -283,7 +283,7 @@ func newServiceTestEnvWithGit(t *testing.T, lifecycle sessionruntime.AgentResour
 			}
 		},
 		ResourceLifecycle: serviceTestResourceLifecycle{delegate: lifecycle, registry: runtimeRegistry},
-		StepLifecycle:     runtimewire.NewStepLifecycleSink(runtimeRegistry),
+		StepLifecycle:     runtimewire.NewStepLifecycle(runtimeRegistry),
 	})
 	t.Cleanup(func() {
 		if err := authority.Close(context.Background()); err != nil {

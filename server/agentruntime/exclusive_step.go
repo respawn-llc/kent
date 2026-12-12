@@ -44,7 +44,6 @@ type exclusiveStepWaiter struct {
 
 type exclusiveRunState struct {
 	sequence          uint64
-	mode              RunMode
 	activeKind        ActiveKind
 	cancel            context.CancelFunc
 	stepID            string
@@ -167,18 +166,11 @@ func (s *defaultExclusiveStepLifecycle) run(ctx context.Context, options exclusi
 	if options.EmitRunState {
 		if snapshot := s.Snapshot(); snapshot != nil {
 			s.engine.beginLiveRunStep(snapshot)
-		}
-	}
-	if options.EmitRunState {
-		if snapshot := s.Snapshot(); snapshot != nil {
-			mode := runModeFromActiveKind(snapshot.ActiveKind)
 			_ = s.engine.steer(stepID, steerEventIntent(Event{Kind: EventRunStateChanged, StepID: exactStepIDPointer(stepID), RunState: &RunState{
-				Lifecycle:  RunningRunLifecycle(mode),
 				ActiveKind: snapshot.ActiveKind,
 				Status:     snapshot.Status,
 				StartedAt:  snapshot.StartedAt,
 			}}))
-
 		}
 	}
 	err = fn(stepCtx, stepID)
@@ -278,10 +270,7 @@ func (s *defaultExclusiveStepLifecycle) publishTerminalStep(
 	}
 	var publicationErr error
 	if publishExternalLifecycle && snapshot != nil && s.engine.cfg.StepLifecycle != nil {
-		if publishErr := s.engine.cfg.StepLifecycle.StepEnded(
-			context.Background(),
-			stepLifecycleSnapshot(s.engine.SessionID(), StepLifecycleTransitionEnded, *snapshot),
-		); publishErr != nil {
+		if publishErr := s.engine.cfg.StepLifecycle(s.engine.SessionID(), *snapshot); publishErr != nil {
 			publicationErr = fmt.Errorf("publish step ended: %w", publishErr)
 			err = errors.Join(err, publicationErr)
 		}
@@ -327,7 +316,6 @@ func (s *defaultExclusiveStepLifecycle) publishStepFinished(
 		return
 	}
 	state := &RunState{
-		Lifecycle:  FinishedRunLifecycle(runModeFromActiveKind(snapshot.ActiveKind)),
 		ActiveKind: snapshot.ActiveKind,
 		Status:     snapshot.Status,
 		StartedAt:  snapshot.StartedAt,
@@ -632,7 +620,6 @@ func (s *defaultExclusiveStepLifecycle) activateLocked(ctx context.Context, opti
 	turnStateLifetime := llm.NewCodexTurnStateLifetime()
 	s.active = &exclusiveRunState{
 		sequence:          s.runSeq,
-		mode:              runModeFromActiveKind(options.ActiveKind),
 		activeKind:        options.ActiveKind,
 		cancel:            cancel,
 		stepID:            stepID,
@@ -645,14 +632,14 @@ func (s *defaultExclusiveStepLifecycle) activateLocked(ctx context.Context, opti
 
 func (s *defaultExclusiveStepLifecycle) publishStepBegan(options exclusiveStepOptions, stepCtx context.Context, stepID string) (context.Context, string, error) {
 	if snapshot := s.Snapshot(); s.activeOwnsExternalLifecycle() && snapshot != nil && s.engine.cfg.StepLifecycle != nil {
-		if err := s.engine.cfg.StepLifecycle.StepBegan(context.Background(), stepLifecycleSnapshot(s.engine.SessionID(), StepLifecycleTransitionBegan, *snapshot)); err != nil {
+		if err := s.engine.cfg.StepLifecycle(s.engine.SessionID(), *snapshot); err != nil {
 			finished := s.snapshotWithFinishedAt(time.Now().UTC(), RunStatusFailed)
 			s.beginTerminalPublication(stepID)
 			if options.EmitRunState {
 				s.publishStepFinished(stepID, finished, err, nil, nil)
 			}
 			if finished != nil {
-				if endErr := s.engine.cfg.StepLifecycle.StepEnded(context.Background(), stepLifecycleSnapshot(s.engine.SessionID(), StepLifecycleTransitionEnded, *finished)); endErr != nil {
+				if endErr := s.engine.cfg.StepLifecycle(s.engine.SessionID(), *finished); endErr != nil {
 					err = errors.Join(err, fmt.Errorf("publish start-failed step ended: %w", endErr))
 				}
 			}
@@ -910,7 +897,6 @@ func (s *defaultExclusiveStepLifecycle) snapshotLocked() *RunSnapshot {
 		StepID:     active.stepID,
 		Status:     RunStatusRunning,
 		ActiveKind: active.activeKind,
-		GoalLoop:   active.activeKind == ActiveKindGoalLoop,
 		StartedAt:  active.startedAt,
 	}
 	if isAgentStepKind(active.activeKind) {
@@ -932,30 +918,9 @@ func (s *defaultExclusiveStepLifecycle) snapshotWithFinishedAt(finishedAt time.T
 		StepID:     s.active.stepID,
 		Status:     status,
 		ActiveKind: s.active.activeKind,
-		GoalLoop:   s.active.activeKind == ActiveKindGoalLoop,
 		StartedAt:  s.active.startedAt,
 		FinishedAt: finishedAt,
 	}
-}
-
-func stepLifecycleSnapshot(sessionID string, transition StepLifecycleTransition, snapshot RunSnapshot) StepLifecycleSnapshot {
-	return StepLifecycleSnapshot{
-		SessionID:   sessionID,
-		StepID:      snapshot.StepID,
-		ActiveKind:  snapshot.ActiveKind,
-		Transition:  transition,
-		Status:      snapshot.Status,
-		StartedAt:   snapshot.StartedAt,
-		FinishedAt:  snapshot.FinishedAt,
-		PublishedAt: time.Now().UTC(),
-	}
-}
-
-func runModeFromActiveKind(kind ActiveKind) RunMode {
-	if kind == ActiveKindGoalLoop {
-		return RunModeGoalLoop
-	}
-	return RunModeTurn
 }
 
 func cloneRunSnapshot(snapshot *RunSnapshot) *RunSnapshot {

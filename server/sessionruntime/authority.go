@@ -40,7 +40,7 @@ type AuthorityOptions struct {
 	StoreOptions                  []session.StoreOption
 	EventFeed                     AgentResourceEventFeed
 	ResourceLifecycle             AgentResourceLifecycle
-	StepLifecycle                 runtime.StepLifecycleSink
+	StepLifecycle                 runtime.StepLifecycle
 	PromptFeed                    ExecutionPromptFeed
 }
 

@@ -190,28 +190,6 @@ func compactNowInActiveTestRun(
 	return result, receipt, err
 }
 
-type blockingStepLifecycleSink struct {
-	endedStarted chan StepLifecycleSnapshot
-	releaseEnded chan struct{}
-}
-
-func newBlockingStepLifecycleSink() *blockingStepLifecycleSink {
-	return &blockingStepLifecycleSink{
-		endedStarted: make(chan StepLifecycleSnapshot, 1),
-		releaseEnded: make(chan struct{}),
-	}
-}
-
-func (s *blockingStepLifecycleSink) StepBegan(context.Context, StepLifecycleSnapshot) error {
-	return nil
-}
-
-func (s *blockingStepLifecycleSink) StepEnded(_ context.Context, snapshot StepLifecycleSnapshot) error {
-	s.endedStarted <- snapshot
-	<-s.releaseEnded
-	return nil
-}
-
 func fakeClientCallCount(client *fakeClient) int {
 	client.mu.Lock()
 	defer client.mu.Unlock()

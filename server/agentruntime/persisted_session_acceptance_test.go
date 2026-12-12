@@ -366,7 +366,7 @@ func TestPersistedSessionGroupCommitPrecedesNextProviderAndStepCompletion(t *tes
 		}
 		if event.Kind == EventRunStateChanged &&
 			event.RunState != nil &&
-			event.RunState.Lifecycle.Phase == RunLifecycleFinished {
+			event.RunState.Status != RunStatusRunning {
 			finishedRunIndex = index
 		}
 	}

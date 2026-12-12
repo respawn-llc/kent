@@ -14,7 +14,7 @@ import { ContractError } from "./errors";
 import { enumValue, safeNumber } from "./chatWire";
 import { projectAvailability } from "./clientProject";
 
-export function activeKind(value: R.ActivityActiveKind): ChatActiveKind {
+function activeKind(value: R.ActivityActiveKind): ChatActiveKind {
   return enumValue(value, {
     [R.ActivityActiveKind.RUNTIME_ACTIVITY_ACTIVE_KIND_USER_TURN]: "user_turn",
     [R.ActivityActiveKind.RUNTIME_ACTIVITY_ACTIVE_KIND_WORKFLOW_TURN]: "workflow_turn",

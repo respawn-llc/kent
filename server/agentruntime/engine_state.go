@@ -179,7 +179,6 @@ func (e *Engine) ActiveStepSnapshot() *RunSnapshot {
 	projected := *snapshot
 	projected.StepID = stepID
 	projected.ActiveKind = activeKind
-	projected.GoalLoop = false
 	return &projected
 }
 

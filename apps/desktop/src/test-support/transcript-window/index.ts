@@ -134,7 +134,6 @@ export function hydration(
     ActiveThinkingStatus: null,
     ActiveReasoningTraces: [],
     InFlightTools: [],
-    ActiveStep: null,
     ActiveCompaction: compaction,
     PendingPrompts: [],
     BackgroundActivities: [],

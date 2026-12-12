@@ -90,7 +90,6 @@ export function hydration(): ChatTranscriptPayloadByKind["hydration"] {
     ActiveAssistants: [],
     ActiveThinkingStatus: null,
     ActiveReasoningTraces: [],
-    ActiveStep: null,
     ActiveCompaction: null,
     InFlightTools: [],
     PendingPrompts: [],

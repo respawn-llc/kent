@@ -13,12 +13,6 @@ import (
 	"core/shared/textutil"
 )
 
-type continuationStartupBarrier struct {
-	entered chan struct{}
-	release chan struct{}
-	once    sync.Once
-}
-
 func TestExecutionStopJoinsQueuedModelWork(t *testing.T) {
 	fixture := newSessionRuntimeFixture(t)
 	id := lifecycleSessionID(t, fixture)
@@ -163,21 +157,18 @@ func TestExecutionStopCancelsScheduledWorkBeforeStep(t *testing.T) {
 	}
 }
 
-func (b *continuationStartupBarrier) StepBegan(context.Context, runtime.StepLifecycleSnapshot) error {
-	b.once.Do(func() { close(b.entered); <-b.release })
-	return nil
-}
-
-func (*continuationStartupBarrier) StepEnded(context.Context, runtime.StepLifecycleSnapshot) error {
-	return nil
-}
-
 func TestContinuationWakesWhenStartingLiveGroupBecomesReady(t *testing.T) {
 	fixture := newSessionRuntimeFixture(t)
 	id := lifecycleSessionID(t, fixture)
-	barrier := &continuationStartupBarrier{entered: make(chan struct{}), release: make(chan struct{})}
-	fixture.authority.options.StepLifecycle = barrier
-	unblockStartup := sync.OnceFunc(func() { close(barrier.release) })
+	entered, release := make(chan struct{}), make(chan struct{})
+	waitAtStart := sync.OnceFunc(func() { close(entered); <-release })
+	fixture.authority.options.StepLifecycle = func(_ string, snapshot runtime.RunSnapshot) error {
+		if snapshot.Status == runtime.RunStatusRunning {
+			waitAtStart()
+		}
+		return nil
+	}
+	unblockStartup := sync.OnceFunc(func() { close(release) })
 	defer unblockStartup()
 	client := &ownerlessRetirementLLMClient{firstStarted: make(chan struct{}), releaseFirst: make(chan struct{})}
 	unblockProvider := sync.OnceFunc(func() { close(client.releaseFirst) })
@@ -196,7 +187,7 @@ func TestContinuationWakesWhenStartingLiveGroupBecomesReady(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	<-barrier.entered
+	<-entered
 	attempted := make(chan struct{})
 	var attemptedOnce sync.Once
 	var observer *runtime.LiveRunWaitHandle

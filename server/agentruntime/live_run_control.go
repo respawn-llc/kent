@@ -484,10 +484,10 @@ func (c *liveRunCoordinator) beginStep(snapshot *RunSnapshot) {
 	if c.current != nil {
 		c.current.stepID = mustStepID(snapshot.StepID)
 		c.current.stepToolStarts = liveStepToolStartsNone
-		c.current.goalLoop = snapshot.GoalLoop
+		c.current.goalLoop = snapshot.ActiveKind == ActiveKindGoalLoop
 		c.current.status = RunStatusRunning
 		// Goal turns do not supply the reply to the message that started the run.
-		if !snapshot.GoalLoop || !c.current.resultKindSet || c.current.resultKind != LiveRunResultAssistantFinalAnswer {
+		if !c.current.goalLoop || !c.current.resultKindSet || c.current.resultKind != LiveRunResultAssistantFinalAnswer {
 			c.current.resultKindSet = false
 			c.current.noFinalReason = LiveRunNoFinalAnswerReasonUnknown
 			c.current.assistantMessage = llm.Message{}
@@ -503,7 +503,7 @@ func (c *liveRunCoordinator) beginStep(snapshot *RunSnapshot) {
 	c.current = &liveRunGroup{
 		id:            runtimeids.NewLiveRunGroupID(),
 		stepID:        mustStepID(snapshot.StepID),
-		goalLoop:      snapshot.GoalLoop,
+		goalLoop:      snapshot.ActiveKind == ActiveKindGoalLoop,
 		status:        RunStatusRunning,
 		noFinalReason: LiveRunNoFinalAnswerReasonUnknown,
 		startedAt:     snapshot.StartedAt,
@@ -528,7 +528,7 @@ func (c *liveRunCoordinator) finishStepDeferred(snapshot *RunSnapshot, status Ru
 		return nil, nil
 	}
 	group.stepID = mustStepID(snapshot.StepID)
-	group.goalLoop = snapshot.GoalLoop
+	group.goalLoop = snapshot.ActiveKind == ActiveKindGoalLoop
 	group.status = status
 	group.err = err
 	group.finishedAt = snapshot.FinishedAt

@@ -236,9 +236,10 @@ func (m *uiModel) owningTurnID() *string {
 }
 
 func (m *uiModel) applyTurnFinish(step *transcriptpb.StepState, preview *string) {
-	if step.Lifecycle != transcriptpb.StepLifecycle_STEP_LIFECYCLE_FINISHED {
+	if step.Status == transcriptpb.RunStatus_RUN_STATUS_RUNNING {
 		return
 	}
+	m.reasoningStatusHeader = ""
 	failure := step.GetFailure()
 	isAbort := failure.GetDisposition() == transcriptpb.StepFailure_DISPOSITION_RUNTIME_ABORTED
 	if step.Status != transcriptpb.RunStatus_RUN_STATUS_INTERRUPTED && !step.IsAgentTurnFinish && !isAbort {

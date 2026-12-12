@@ -579,29 +579,19 @@ func TestWorktreeTransitionRunsWhileReviewerIsActive(t *testing.T) {
 	}
 }
 
-type nonOverlappingStepLifecycleSink struct {
-	mu     sync.Mutex
-	active bool
-}
-
-func (s *nonOverlappingStepLifecycleSink) StepBegan(context.Context, StepLifecycleSnapshot) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.active {
-		return errors.New("overlapping external Engine Step")
+func nonOverlappingStepLifecycle() StepLifecycle {
+	var mu sync.Mutex
+	var active bool
+	return func(_ string, snapshot RunSnapshot) error {
+		mu.Lock()
+		defer mu.Unlock()
+		running := snapshot.Status == RunStatusRunning
+		if running == active {
+			return errors.New("overlapping or unpaired external Engine Step")
+		}
+		active = running
+		return nil
 	}
-	s.active = true
-	return nil
-}
-
-func (s *nonOverlappingStepLifecycleSink) StepEnded(context.Context, StepLifecycleSnapshot) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.active {
-		return errors.New("external Engine Step ended while idle")
-	}
-	s.active = false
-	return nil
 }
 
 func TestWorktreeTransitionUsesReviewerFollowUpStepAtToolBoundary(t *testing.T) {
@@ -628,7 +618,6 @@ func testWorktreeTransitionUsesReviewerFollowUpStepAtToolBoundary(t *testing.T) 
 	}}}
 	toolStarted := make(chan struct{})
 	releaseTool := make(chan struct{})
-	stepLifecycle := &nonOverlappingStepLifecycleSink{}
 	engine := mustNewTestEngine(
 		t,
 		mustCreateFileTestSession(t),
@@ -643,7 +632,7 @@ func testWorktreeTransitionUsesReviewerFollowUpStepAtToolBoundary(t *testing.T) 
 		}),
 		Config{
 			Model:         "gpt-6-sol",
-			StepLifecycle: stepLifecycle,
+			StepLifecycle: nonOverlappingStepLifecycle(),
 			Reviewer: ReviewerConfig{
 				Frequency:     "all",
 				Model:         "gpt-6-sol",

@@ -208,14 +208,21 @@ func TestEnginePublishesLiveRunTerminalFactsThroughSubmitSeam(t *testing.T) {
 		client := &fakeClient{responses: []llm.Response{
 			finalTextResponse("first"),
 		}}
-		stepLifecycle := newBlockingStepLifecycleSink()
+		endedStarted := make(chan struct{}, 1)
+		releaseEnded := make(chan struct{})
 		callbackStarted := make(chan struct{})
 		releaseCallback := make(chan struct{})
 		var terminalCallbacks int
 		var callbackMu sync.Mutex
 		eng := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{
-			Model:         "gpt-6-sol",
-			StepLifecycle: stepLifecycle,
+			Model: "gpt-6-sol",
+			StepLifecycle: func(_ string, snapshot RunSnapshot) error {
+				if snapshot.Status != RunStatusRunning {
+					endedStarted <- struct{}{}
+					<-releaseEnded
+				}
+				return nil
+			},
 			OnEvent: func(event Event) {
 				if event.Kind != EventLiveRunFinished {
 					return
@@ -236,7 +243,7 @@ func TestEnginePublishesLiveRunTerminalFactsThroughSubmitSeam(t *testing.T) {
 			_, err := eng.SubmitUserMessage(context.Background(), "first")
 			firstDone <- err
 		}()
-		<-stepLifecycle.endedStarted
+		<-endedStarted
 		waitHandle, err := eng.CaptureActiveRunResult(context.Background())
 		if err != nil {
 			t.Fatalf("capture active live-run waiter: %v", err)
@@ -246,7 +253,7 @@ func TestEnginePublishesLiveRunTerminalFactsThroughSubmitSeam(t *testing.T) {
 			_, err := waitHandle.Wait()
 			waitDone <- err
 		}()
-		close(stepLifecycle.releaseEnded)
+		close(releaseEnded)
 		<-callbackStarted
 		if err := <-waitDone; err != nil {
 			t.Fatalf("live-run waiter: %v", err)

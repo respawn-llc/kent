@@ -14,7 +14,7 @@ import (
 
 func TestStepLifecyclePublishesRegistryLiveActivity(t *testing.T) {
 	registry := NewRuntimeRegistry(nil)
-	sink := runtimewire.NewStepLifecycleSink(registry)
+	sink := runtimewire.NewStepLifecycle(registry)
 	for kind, wantKind := range map[runtime.ActiveKind]runtimepb.ActivityActiveKind{
 		runtime.ActiveKindGoalLoop:           runtimepb.ActivityActiveKind_RUNTIME_ACTIVITY_ACTIVE_KIND_GOAL_LOOP,
 		runtime.ActiveKindUserShell:          runtimepb.ActivityActiveKind_RUNTIME_ACTIVITY_ACTIVE_KIND_USER_SHELL,

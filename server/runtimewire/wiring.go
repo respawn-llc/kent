@@ -60,7 +60,7 @@ type RuntimeWiringOptions struct {
 	PromptFacingSnapshotReloader        runtime.PromptFacingSnapshotReloader
 	ProviderCapabilitiesOverride        *llm.ProviderCapabilities
 	SkipContinuationAgentRoleValidation bool
-	StepLifecycle                       runtime.StepLifecycleSink
+	StepLifecycle                       runtime.StepLifecycle
 	LifecycleTaskFinished               func()
 	RuntimeWriteAccepted                func()
 	LifecycleRuntimeAbort               func() error

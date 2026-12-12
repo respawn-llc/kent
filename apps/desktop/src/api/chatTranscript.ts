@@ -9,7 +9,7 @@ import {
 import type { ChatTranscriptMessage, ChatTranscriptPayloadByKind as Payloads } from "./chatTranscriptTypes";
 import type { ChatTranscriptPage } from "./chatTypes";
 import { enumValue, safeNumber } from "./chatWire";
-import { activeKind, contextUsage, executionFacts, readModelUpdate } from "./chatReadModel";
+import { contextUsage, executionFacts, readModelUpdate } from "./chatReadModel";
 import { goalFacts } from "./chatGoal";
 import {
   committedTranscriptRow,
@@ -51,23 +51,6 @@ function reasoning(value: T.ReasoningTraceUpdateValid): Payloads["reasoning_trac
     Identity: value.identity,
     CompactText: value.compactText,
     Text: value.text,
-  };
-}
-
-function step(value: T.StepState): Payloads["step_state"] {
-  return {
-    StepID: value.stepId,
-    Lifecycle: enumValue(value.lifecycle, {
-      [T.StepLifecycle.STARTED]: "started",
-      [T.StepLifecycle.FINISHED]: "finished",
-    }),
-    ActiveKind: activeKind(value.activeKind),
-    Status: enumValue(value.status, {
-      [T.RunStatus.RUNNING]: "running",
-      [T.RunStatus.COMPLETED]: "completed",
-      [T.RunStatus.INTERRUPTED]: "interrupted",
-      [T.RunStatus.FAILED]: "failed",
-    }),
   };
 }
 
@@ -155,7 +138,6 @@ function hydration(value: T.HydrationValid): Payloads["hydration"] {
     ActiveThinkingStatus:
       value.activeThinkingStatus === undefined ? null : thinking(value.activeThinkingStatus),
     ActiveReasoningTraces: value.activeReasoningTraces.map(reasoning),
-    ActiveStep: value.activeStep === undefined ? null : step(value.activeStep),
     ActiveCompaction: value.activeCompaction === undefined ? null : compaction(value.activeCompaction),
     InFlightTools: value.inFlightTools.map(transcriptToolStart),
     PendingPrompts: value.pendingPrompts.map(prompt),
@@ -370,7 +352,7 @@ const eventProjections: {
       },
     };
   },
-  stepState: (value, sequence) => ({ sequence, kind: "step_state", payload: step(value) }),
+  stepState: (value, sequence) => ({ sequence, kind: "step_state", payload: value }),
   runtimeReadModelUpdate: (value, sequence) => ({
     sequence,
     kind: "runtime_read_model_update",

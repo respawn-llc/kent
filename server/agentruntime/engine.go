@@ -118,7 +118,7 @@ type Config struct {
 	// assets). Empty falls back to ~/.kent so default-root behavior is preserved.
 	GlobalConfigDir       string
 	OnEvent               func(Event)
-	StepLifecycle         StepLifecycleSink
+	StepLifecycle         StepLifecycle
 	LifecycleTaskFinished func()
 	RuntimeWriteAccepted  func()
 	LifecycleRuntimeAbort func() error
