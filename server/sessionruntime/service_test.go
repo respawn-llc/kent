@@ -1241,7 +1241,6 @@ func TestActivateSessionRuntimeUsesActiveShellPostprocessingWithSuppliedManager(
 	t.Cleanup(func() { _ = background.Close() })
 	authority := NewAuthority(AuthorityOptions{
 		ConnectionResolver:            fixture.connections,
-		ConfigLoaders:                 fixture.loaders,
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		PersistenceRoot:               fixture.config.PersistenceRoot,
 		WorkspaceMembership:           fixture.metadata,
@@ -1329,7 +1328,6 @@ func TestActivateSessionRuntimeUsesActiveShellPostprocessingWithSuppliedManager(
 
 type sessionRuntimeFixture struct {
 	config      config.App
-	loaders     config.Loaders
 	metadata    *metadata.Store
 	store       *session.Store
 	api         *API
@@ -1383,7 +1381,6 @@ func newSessionRuntimeFixtureWithPersistence(t *testing.T, open runlog.OpenSink,
 	authority := NewAuthority(AuthorityOptions{
 		ConnectionResolver:            connections,
 		OpenRunLog:                    open,
-		ConfigLoaders:                 loaders,
 		PersistenceRoot:               appCfg.PersistenceRoot,
 		WorkspaceMembership:           metadataStore,
 		ProjectWorkspaceContextReader: metadataStore,
@@ -1395,5 +1392,5 @@ func newSessionRuntimeFixtureWithPersistence(t *testing.T, open runlog.OpenSink,
 		}
 	})
 	api := NewAPI(metadataStore, authority, APIOptions{})
-	return sessionRuntimeFixture{config: appCfg, loaders: loaders, metadata: metadataStore, store: store, api: api, authority: authority, connections: connections}
+	return sessionRuntimeFixture{config: appCfg, metadata: metadataStore, store: store, api: api, authority: authority, connections: connections}
 }

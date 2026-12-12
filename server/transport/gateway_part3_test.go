@@ -176,7 +176,6 @@ func newGatewayTestCoreWithStore(t *testing.T, bindWorkspace bool, ready bool, o
 		MetadataStore: metadataStore,
 		GitInspector:  gitInspector,
 		OpenRunLog:    testsetup.OpenMemoryRunLog,
-		ConfigLoaders: loaders,
 	})
 	if err != nil {
 		t.Fatalf("core.New: %v", err)

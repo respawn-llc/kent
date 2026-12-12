@@ -640,10 +640,9 @@ func TestChatSettingsMaterializedReadUsesDetachedSessionSnapshotWithoutRebinding
 	if err != nil {
 		t.Fatalf("RegisterBinding: %v", err)
 	}
-	appCore := newCoreTestAppWithOptions(t, cfg, auth.EmptyState(), Options{
+	appCore := openCoreTestApp(t, cfg, auth.EmptyState(), Options{
 		MetadataStore: metadataStore,
-		ConfigLoaders: testsetup.StaticConfigLoaders(cfg),
-	})
+	}, testsetup.StaticConfigLoaders(cfg))
 	store, err := session.Create(
 		filepath.Join(cfg.PersistenceRoot, "projects", binding.ProjectID, "sessions"),
 		"detached",
@@ -783,10 +782,9 @@ func TestChatSettingsReadUsesLockedPromptFacingModelCapabilities(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RegisterBinding: %v", err)
 	}
-	appCore := newCoreTestAppWithOptions(t, cfg, auth.EmptyState(), Options{
+	appCore := openCoreTestApp(t, cfg, auth.EmptyState(), Options{
 		MetadataStore: metadataStore,
-		ConfigLoaders: testsetup.StaticConfigLoaders(cfg),
-	})
+	}, testsetup.StaticConfigLoaders(cfg))
 	store := createCoreSettingsSession(t, appCore, cfg, binding.ProjectID)
 	if err := store.MarkModelDispatchLocked(session.LockedContract{
 		Model: "gpt-6-sol",
@@ -877,14 +875,17 @@ func newCoreTestAppWithLoadOptions(t *testing.T, cfg brand.App, state auth.State
 
 func newCoreTestAppWithOptions(t *testing.T, cfg brand.App, state auth.State, options Options) *Core {
 	t.Helper()
+	cfg.Settings = testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, cfg.Settings)
+	return openCoreTestApp(t, cfg, state, options, brand.Loaders{})
+}
+
+func openCoreTestApp(t *testing.T, cfg brand.App, state auth.State, options Options, loaders brand.Loaders) *Core {
+	t.Helper()
 	store := options.MetadataStore
 	if store == nil {
 		store = testsetup.OpenStore(t, cfg.PersistenceRoot)
 	}
-	if options.ConfigLoaders.Workspace == nil {
-		cfg.Settings = testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, cfg.Settings)
-	}
-	authSupport, err := serverbootstrap.BuildAuthSupport(t.Context(), cfg.PersistenceRoot, auth.NewMemoryStore(state), nil, options.ConfigLoaders)
+	authSupport, err := serverbootstrap.BuildAuthSupport(t.Context(), cfg.PersistenceRoot, auth.NewMemoryStore(state), nil, loaders)
 	if err != nil {
 		t.Fatalf("BuildAuthSupport: %v", err)
 	}
@@ -896,8 +897,7 @@ func newCoreTestAppWithOptions(t *testing.T, cfg brand.App, state auth.State, op
 	appCore, err := NewWithContextOptions(t.Context(), cfg, authSupport, background, Options{
 		MetadataStore: store, RuntimeClientFactory: options.RuntimeClientFactory,
 		RootLease: options.RootLease, WorkspaceConfigLoadOptions: options.WorkspaceConfigLoadOptions,
-		ConfigLoaders: options.ConfigLoaders, GitInspector: options.GitInspector,
-		OpenRunLog: testsetup.OpenMemoryRunLog,
+		GitInspector: options.GitInspector, OpenRunLog: testsetup.OpenMemoryRunLog,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)

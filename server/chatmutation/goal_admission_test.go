@@ -150,7 +150,6 @@ func TestChatAdmissionAcknowledgesInputsDuringContinuingGoal(t *testing.T) {
 			authority = sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
 				ConnectionResolver:            authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, loaders),
 				PersistenceRoot:               cfg.PersistenceRoot,
-				ConfigLoaders:                 loaders,
 				OpenRunLog:                    testsetup.OpenMemoryRunLog,
 				StoreOptions:                  metadata.AuthoritativeSessionStoreOptions(),
 				PromptFeed:                    prompts,

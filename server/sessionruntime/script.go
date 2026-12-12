@@ -81,7 +81,7 @@ func (a *Authority) PrepareDetachedScriptExecution(
 	execution := &execution{
 		authority: a, scope: scope, script: &TaskScriptExecutionTarget{Path: req.Command.Path},
 		ctx: runCtx, cancel: cancel, done: make(chan struct{}),
-		prompts: newExecutionPromptStore(a, scope, a.promptFeed), phase: executionPhaseQueued,
+		prompts: newExecutionPromptStore(a, scope, a.options.PromptFeed), phase: executionPhaseQueued,
 	}
 	return &DetachedScriptExecution{
 		authority: a, execution: execution, process: process,
@@ -92,7 +92,7 @@ func (a *Authority) PrepareDetachedScriptExecution(
 func (d *DetachedScriptExecution) Scope() (ExecutionScope, error) {
 	if d == nil || d.execution == nil {
 		return ExecutionScope{}, sessionRuntimeInvariant(
-			d != nil && d.authority != nil && d.authority.options.debug,
+			d != nil && d.authority != nil && d.authority.options.Debug,
 			"read detached Script execution Scope",
 			errors.New("detached Script execution is uninitialized"),
 		)

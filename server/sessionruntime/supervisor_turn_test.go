@@ -94,7 +94,6 @@ func newSupervisorTurnHarnessContext(t *testing.T, ctx context.Context, addition
 	}
 	h.authority = NewAuthority(AuthorityOptions{
 		ConnectionResolver:            fixture.connections,
-		ConfigLoaders:                 fixture.loaders,
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		PersistenceRoot:               fixture.config.PersistenceRoot,
 		WorkspaceMembership:           fixture.metadata,

@@ -73,16 +73,17 @@ func newTestRuntimeWiringWithBackground(t *testing.T, store *session.Store, even
 		options.ProjectWorkspaceContextReader = testsetup.OpenSessionProjectWorkspaceContextReader(t, store)
 	}
 	active = testsetup.ProviderSettings(active)
+	var loaders config.Loaders
 	if options.Client == nil {
 		testsetup.WriteProviderSettings(t, options.GlobalConfigDir, active)
 	} else {
 		settings := config.DefaultOnboardingSettings()
 		settings.Connection, settings.ConnectionOrder, settings.Connections = active.Connection, active.ConnectionOrder, active.Connections
-		options.ConfigLoaders = testsetup.StaticConfigLoaders(testsetup.ProgrammaticConfigAt(options.GlobalConfigDir, options.MainWorkspaceRoot, settings, testsetup.OmitReviewerContextWindow))
+		loaders = testsetup.StaticConfigLoaders(testsetup.ProgrammaticConfigAt(options.GlobalConfigDir, options.MainWorkspaceRoot, settings, testsetup.OmitReviewerContextWindow))
 	}
 	config.InheritReviewerSettings(&active, options.Sources)
 	if resolver == nil {
-		resolver = authservice.NewConnectionResolver(options.GlobalConfigDir, nil, nil, options.ConfigLoaders)
+		resolver = authservice.NewConnectionResolver(options.GlobalConfigDir, nil, nil, loaders)
 	}
 	return NewRuntimeWiringWithBackground(store, eventLog, active, enabled, resolver, logger, background, options)
 }
@@ -589,7 +590,7 @@ func TestPromptFacingSnapshotReloaderUsesActiveWorkspaceRoot(t *testing.T) {
 	reloader := launchPromptFacingSnapshotReloader{
 		store:             store,
 		localTools:        binding,
-		configRoot:        configRoot,
+		loadWorkspace:     authservice.NewConnectionResolver(configRoot, nil, nil, config.Loaders{}).LoadWorkspace,
 		mainWorkspaceRoot: originalWorkspace,
 	}
 	testsetup.WriteProviderSettings(t, configRoot, config.Settings{})

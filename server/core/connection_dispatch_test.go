@@ -77,10 +77,9 @@ func TestConnectionDispatchPreservesEstablishedGenerationContract(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			app := newCoreTestAppWithOptions(t, cfg, auth.EmptyState(), Options{
+			app := openCoreTestApp(t, cfg, auth.EmptyState(), Options{
 				MetadataStore: meta,
-				ConfigLoaders: testsetup.StaticConfigLoaders(cfg),
-			})
+			}, testsetup.StaticConfigLoaders(cfg))
 			store := createCoreSettingsSession(t, app, cfg, binding.ProjectID)
 			if bound {
 				if err := store.SetConnectionID(*selected); err != nil {

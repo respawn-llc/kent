@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -18,7 +19,6 @@ import (
 	shelltool "core/server/tools/shell"
 	"core/server/workflow"
 	"core/server/workflowruntime"
-	"core/shared/config"
 	"core/shared/invariant"
 	"core/shared/runtimeids"
 )
@@ -31,7 +31,6 @@ type AuthorityOptions struct {
 	SubmitSessionNaming           func(runtimeids.SessionID, string, runtime.SessionNamingInput)
 	ConnectionRotation            *launch.ConnectionRotation
 	ConnectionResolver            *authservice.ConnectionResolver
-	ConfigLoaders                 config.Loaders
 	OpenRunLog                    runlog.OpenSink
 	WorkspaceMembership           runtimewire.WorkspaceMembership
 	ProjectWorkspaceContextReader runtime.ProjectWorkspaceContextReader
@@ -56,9 +55,8 @@ type Authority struct {
 	workflowExecutions map[string]map[runtimeids.WorkflowID]map[workflow.TaskID]map[workflow.CurrentNodeReferenceKey]*execution
 	resources          map[runtimeids.SessionID]*agentResource
 	gates              map[runtimeids.SessionID]*sessionAdmissionGate
-	promptFeed         ExecutionPromptFeed
 	workflowSessions   WorkflowSessionExecutionOwner
-	options            authorityRuntimeOptions
+	options            AuthorityOptions
 	invariantPolicy    invariant.Policy
 	workflowTaskReads  atomic.Pointer[workflowTaskExecutionReadSnapshot]
 }
@@ -78,6 +76,7 @@ func (a *Authority) SetWorkflowSessionExecutionOwner(owner WorkflowSessionExecut
 
 func NewAuthority(options AuthorityOptions) *Authority {
 	lifecycleCtx, lifecycleCancel := context.WithCancel(context.Background())
+	options.StoreOptions = slices.Clone(options.StoreOptions)
 	authority := &Authority{
 		byScope:            make(map[runtimeids.ExecutionScopeID]*execution),
 		workflowExecutions: make(map[string]map[runtimeids.WorkflowID]map[workflow.TaskID]map[workflow.CurrentNodeReferenceKey]*execution),
@@ -85,12 +84,11 @@ func NewAuthority(options AuthorityOptions) *Authority {
 		gates:              make(map[runtimeids.SessionID]*sessionAdmissionGate),
 		lifecycleCtx:       lifecycleCtx,
 		lifecycleCancel:    lifecycleCancel,
-		promptFeed:         options.PromptFeed,
-		options:            newAuthorityRuntimeOptions(options),
+		options:            options,
 		invariantPolicy:    invariant.OperationalPolicy(options.Debug),
 	}
-	if authority.options.background != nil {
-		authority.options.background.SetEventHandler(authority.routeBackgroundEvent)
+	if authority.options.Background != nil {
+		authority.options.Background.SetEventHandler(authority.routeBackgroundEvent)
 	}
 	authority.workflowTaskReads.Store(&workflowTaskExecutionReadSnapshot{
 		executions: map[workflow.TaskID]TaskExecutionSnapshot{},

@@ -40,7 +40,7 @@ func TestFixedRootWorkspaceResolverLoadsWorkspaceAttachedToSeveralProjects(t *te
 			t.Fatal(err)
 		}
 	}
-	app, err := NewFixedRootWorkspaceResolver(store, "", config.LoadOptions{}, config.Loaders{}).Resolve(workspace)
+	app, err := NewFixedRootWorkspaceResolver(store, "", config.LoadOptions{}, config.Load).Resolve(workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestWorkspaceNanoUnknownContextRejectedBeforeUse(t *testing.T) {
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	resolver := NewFixedRootWorkspaceResolver(store, "", config.LoadOptions{}, config.Loaders{})
+	resolver := NewFixedRootWorkspaceResolver(store, "", config.LoadOptions{}, config.Load)
 	if _, err := resolver.Resolve(workspace); err == nil {
 		t.Fatal("unknown nano context accepted with naming disabled")
 	}
@@ -107,7 +107,7 @@ func TestFixedRootWorkspaceResolverUsesMainWorkspacePrivateConfigForManagedWorkt
 			t.Fatal(err)
 		}
 	}
-	app, err := NewFixedRootWorkspaceResolver(store, main, config.LoadOptions{}, config.Loaders{}).Resolve(worktree)
+	app, err := NewFixedRootWorkspaceResolver(store, main, config.LoadOptions{}, config.Load).Resolve(worktree)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestFixedRootWorkspaceResolverRetainsStartupOverridesAcrossFreshLoads(t *te
 	}
 	resolver := NewFixedRootWorkspaceResolver(testsetup.OpenStore(t, configRoot), workspace, config.LoadOptions{
 		Model: "cli-model",
-	}, config.Loaders{})
+	}, config.Load)
 
 	if err := os.MkdirAll(filepath.Join(workspace, ".kent"), 0o755); err != nil {
 		t.Fatalf("create workspace config dir: %v", err)
@@ -175,7 +175,7 @@ func TestFixedRootWorkspaceResolverReportsLoadFailure(t *testing.T) {
 		t.Fatalf("write invalid config: %v", err)
 	}
 
-	if _, err := NewFixedRootWorkspaceResolver(testsetup.OpenStore(t, configRoot), workspace, config.LoadOptions{}, config.Loaders{}).Resolve(workspace); err == nil {
+	if _, err := NewFixedRootWorkspaceResolver(testsetup.OpenStore(t, configRoot), workspace, config.LoadOptions{}, config.Load).Resolve(workspace); err == nil {
 		t.Fatal("Resolve succeeded with invalid fixed-root config")
 	}
 }

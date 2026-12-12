@@ -68,7 +68,6 @@ type Starter struct {
 type StarterOptions struct {
 	ConnectionRotation         *launch.ConnectionRotation
 	WorkspaceConfigLoadOptions config.LoadOptions
-	ConfigLoaders              config.Loaders
 	RuntimeClientFactory       runtimewire.RuntimeClientFactory
 	RuntimeAuthority           *sessionruntime.Authority
 	TaskDependencies           TaskDependencyCounter
@@ -92,7 +91,7 @@ func NewStarter(cfg config.App, metadataStore *metadata.Store, store RuntimeStor
 		connectionRotation:   opts.ConnectionRotation,
 		connectionResolver:   resolver,
 		cfg:                  cfg,
-		workspaceConfig:      chatcontext.NewFixedRootWorkspaceResolver(metadataStore, cfg.WorkspaceRoot, opts.WorkspaceConfigLoadOptions, opts.ConfigLoaders),
+		workspaceConfig:      chatcontext.NewFixedRootWorkspaceResolver(metadataStore, cfg.WorkspaceRoot, opts.WorkspaceConfigLoadOptions, resolver.LoadWorkspace),
 		metadata:             metadataStore,
 		store:                store,
 		attention:            attention,

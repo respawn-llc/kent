@@ -58,7 +58,6 @@ type RuntimeWiringOptions struct {
 	WorkflowPrompt                      *workflowruntime.PromptContract
 	AskQuestionBatchSkipped             func(askquestion.AskQuestionBatchMetadata)
 	PromptFacingSnapshotReloader        runtime.PromptFacingSnapshotReloader
-	ConfigLoaders                       config.Loaders
 	ProviderCapabilitiesOverride        *llm.ProviderCapabilities
 	SkipContinuationAgentRoleValidation bool
 	StepLifecycle                       runtime.StepLifecycleSink
@@ -90,9 +89,6 @@ func NewRuntimeWiringWithBackground(
 	}
 	if opts.Client != nil && opts.ClientFactory != nil {
 		return nil, ErrRuntimeClientFactoryConflict
-	}
-	if resolver == nil {
-		return nil, errors.New("connection resolver is required")
 	}
 	if err := resolver.ValidatePersistenceRoot(opts.GlobalConfigDir); err != nil {
 		return nil, err
@@ -139,11 +135,9 @@ func NewRuntimeWiringWithBackground(
 			factory = opts.ReviewerClientFactory
 		}
 		settings := active
-		app, err := opts.ConfigLoaders.LoadGlobal(config.LoadOptions{ConfigRoot: opts.GlobalConfigDir})
-		if err != nil {
+		if err := resolver.RefreshCatalog(&settings); err != nil {
 			return nil, err
 		}
-		settings.Connections = app.Settings.Connections
 		settings.Connection = selection
 		settings.Model = active.Reviewer.Model
 		settings.ThinkingLevel = active.Reviewer.ThinkingLevel
@@ -222,10 +216,9 @@ func NewRuntimeWiringWithBackground(
 		promptReloader = launchPromptFacingSnapshotReloader{
 			store:                               store,
 			localTools:                          localTools,
-			configRoot:                          opts.GlobalConfigDir,
 			mainWorkspaceRoot:                   opts.MainWorkspaceRoot,
+			loadWorkspace:                       resolver.LoadWorkspace,
 			skipContinuationAgentRoleValidation: opts.SkipContinuationAgentRoleValidation,
-			loaders:                             opts.ConfigLoaders,
 		}
 	}
 	if len(opts.RequiredTools) != 0 {
@@ -244,7 +237,7 @@ func NewRuntimeWiringWithBackground(
 	}
 	eng, err = runtime.New(store, eventLog, preparedConnection.Client, toolRegistry, runtime.Config{
 		InitialConnection:               preparedConnection,
-		ResolveConnection:               connectionMaterializer(store, active, opts, newClient),
+		ResolveConnection:               connectionMaterializer(store, active, opts, resolver.LoadWorkspace, newClient),
 		SessionNaming:                   namingConfig,
 		Model:                           active.Model,
 		Debug:                           active.Debug,
@@ -290,7 +283,7 @@ func NewRuntimeWiringWithBackground(
 			Client:             reviewerClient,
 			ClientFactory:      newReviewerClient,
 			ConnectionID:       reviewerConnectionID,
-			ResolveConnection:  connectionMaterializer(store, reviewerSettings, reviewerOptions, newClient),
+			ResolveConnection:  connectionMaterializer(store, reviewerSettings, reviewerOptions, resolver.LoadWorkspace, newClient),
 			InheritsConnection: !opts.Sources["reviewer.connection"].Declares("reviewer.connection"),
 			ConnectionClientFactory: func(id config.ConnectionID) (llm.Client, error) {
 				return newReviewerConnectionClient(config.SingleConnection(id))
@@ -317,10 +310,9 @@ func NewRuntimeWiringWithBackground(
 type launchPromptFacingSnapshotReloader struct {
 	store                               *session.Store
 	localTools                          *LocalToolRegistryBinding
-	configRoot                          string
 	mainWorkspaceRoot                   string
 	skipContinuationAgentRoleValidation bool
-	loaders                             config.Loaders
+	loadWorkspace                       config.WorkspaceLoader
 }
 
 type requiredToolsSnapshotReloader struct {
@@ -343,7 +335,7 @@ func (r requiredToolsSnapshotReloader) ReloadPromptFacingSnapshotConfig(ctx cont
 
 func (r launchPromptFacingSnapshotReloader) ReloadPromptFacingSnapshotConfig(context.Context, string) (runtime.PromptFacingSnapshotConfig, error) {
 	workingDirectory := r.localTools.FilesystemContext().Access.WorkingDirectory.LexicalPath
-	app, err := r.loaders.LoadWorkspace(workingDirectory, r.mainWorkspaceRoot, config.LoadOptions{ConfigRoot: r.configRoot})
+	app, err := r.loadWorkspace(workingDirectory, r.mainWorkspaceRoot, config.LoadOptions{})
 	if err != nil {
 		return runtime.PromptFacingSnapshotConfig{}, err
 	}

@@ -17,17 +17,17 @@ type FixedRootWorkspaceResolver struct {
 	metadata             *metadata.Store
 	startupWorkspaceRoot string
 	startupLoadOptions   config.LoadOptions
-	loaders              config.Loaders
+	loadWorkspace        config.WorkspaceLoader
 }
 
-func NewFixedRootWorkspaceResolver(store *metadata.Store, startupWorkspaceRoot string, startupLoadOptions config.LoadOptions, loaders config.Loaders) FixedRootWorkspaceResolver {
+func NewFixedRootWorkspaceResolver(store *metadata.Store, startupWorkspaceRoot string, startupLoadOptions config.LoadOptions, loadWorkspace config.WorkspaceLoader) FixedRootWorkspaceResolver {
 	configRoot := store.PersistenceRoot()
 	startupLoadOptions.ConfigRoot = configRoot
 	return FixedRootWorkspaceResolver{
 		metadata:             store,
 		startupWorkspaceRoot: strings.TrimSpace(startupWorkspaceRoot),
 		startupLoadOptions:   startupLoadOptions,
-		loaders:              loaders,
+		loadWorkspace:        loadWorkspace,
 	}
 }
 
@@ -54,7 +54,7 @@ func (r FixedRootWorkspaceResolver) Resolve(workspaceRoot string) (config.App, e
 	if err != nil {
 		return config.App{}, err
 	}
-	app, err := r.loaders.LoadWorkspace(workspaceRoot, mainRoot, loadOptions)
+	app, err := r.loadWorkspace(workspaceRoot, mainRoot, loadOptions)
 	if err == nil {
 		_, err = llm.ResolveNanoTargets(app.Settings)
 	}
