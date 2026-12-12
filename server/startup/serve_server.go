@@ -17,12 +17,9 @@ import (
 	"core/server/authservice"
 	serverbootstrap "core/server/bootstrap"
 	"core/server/capabilityfacts"
-	"core/server/chatcontext"
 	"core/server/core"
-	"core/server/metadata"
 	"core/server/onboardingservice"
 	"core/server/serverstatus"
-	"core/server/sessionview"
 	"core/server/transport"
 	"core/shared/apicontract"
 	"core/shared/config"
@@ -38,14 +35,13 @@ import (
 type ServeServer struct {
 	*core.Core
 	deps         *startupGatewayDependencies
-	cfg          config.App
 	cancelSignIn context.CancelFunc
 }
 
 var localSocketListener = listenLocalSocket
 
 func StartServeServer(ctx context.Context, req Request) (*ServeServer, error) {
-	bootstrapReq := buildRequest(req)
+	bootstrapReq := serverbootstrap.Request(req)
 	root, err := config.ResolvePersistenceRoot(bootstrapReq.LoadOptions.ConfigRoot)
 	if err != nil {
 		return nil, err
@@ -84,6 +80,9 @@ func StartServeServer(ctx context.Context, req Request) (*ServeServer, error) {
 		return nil, err
 	}
 	cfg := resolved.Config
+	if cfg.PersistenceRoot != root {
+		return nil, errors.New("persistence root changed during server startup")
+	}
 	store := auth.NewFileStore(config.GlobalAuthConfigPath(cfg))
 	signInCtx, cancelSignIn := context.WithCancel(ctx)
 	defer func() {
@@ -96,12 +95,12 @@ func StartServeServer(ctx context.Context, req Request) (*ServeServer, error) {
 		return nil, err
 	}
 	if cfg.Source.SettingsFileExists() {
-		appCore, err := startConfiguredCore(ctx, bootstrapReq, cfg, authSupport, rootLease)
+		appCore, err := startCore(ctx, cfg, authSupport, coreOptionsForBootstrap(bootstrapReq, rootLease))
 		if err != nil {
 			return nil, err
 		}
 		transferred = true
-		return &ServeServer{Core: appCore, cfg: appCore.Config(), cancelSignIn: cancelSignIn}, nil
+		return &ServeServer{Core: appCore, cancelSignIn: cancelSignIn}, nil
 	}
 	finalizer, err := onboarding.NewFinalizer(onboarding.Options{
 		Baseline:        cfg.Settings,
@@ -116,7 +115,7 @@ func StartServeServer(ctx context.Context, req Request) (*ServeServer, error) {
 	}
 	deps := newStartupGatewayDependencies(ctx, cfg, bootstrapReq, authSupport, rootLease, finalizer)
 	transferred = true
-	return &ServeServer{deps: deps, cfg: cfg, cancelSignIn: cancelSignIn}, nil
+	return &ServeServer{deps: deps, cancelSignIn: cancelSignIn}, nil
 }
 
 func (s *ServeServer) Serve(ctx context.Context) error {
@@ -147,16 +146,6 @@ func (s *ServeServer) Serve(ctx context.Context) error {
 		rpc.waitRemaining()
 		return serveErr
 	}
-}
-
-func (s *ServeServer) startRPC() (*runningRPC, error) {
-	if s.Core != nil {
-		return startCoreRPC(s.Core)
-	}
-	if s.deps == nil {
-		return nil, errors.New("startup dependencies are required")
-	}
-	return startGatewayRPC(s.deps, s.cfg)
 }
 
 func (s *ServeServer) Close() error {
@@ -216,40 +205,45 @@ func (r *runningRPC) waitRemaining() {
 	}
 }
 
-// startCoreRPC binds the configured TCP control endpoint and derived
-// same-machine Unix socket and serves the Core control surface. The caller owns
-// the returned handle and must call shutdown to release the listeners.
-func startCoreRPC(appCore *core.Core) (*runningRPC, error) {
-	if appCore == nil {
-		return nil, errors.New("server core is required")
+func (s *ServeServer) listenConfig() config.App {
+	if s.Core != nil {
+		return s.Core.Config()
 	}
-	listenCfg := appCore.Config()
-	return startGatewayRPC(appCore, listenCfg)
+	return s.deps.snapshot.Load().cfg
 }
 
-func startGatewayRPC(deps transport.GatewayDependencies, listenCfg config.App) (*runningRPC, error) {
+func (s *ServeServer) startRPC() (*runningRPC, error) {
+	if s.Core == nil && s.deps == nil {
+		return nil, errors.New("startup dependencies are required")
+	}
+	listenCfg := s.listenConfig()
+	identity := newServerIdentity(listenCfg)
+	var gateway *transport.Gateway
+	var status apicontract.ServerStatusService
+	var err error
+	if s.Core != nil {
+		gateway, err = transport.NewGateway(s.Core, identity)
+		status = s.Core.ServerStatusClient()
+	} else {
+		gateway, err = transport.NewStartupGateway(s.deps, identity)
+		status = s.deps
+	}
+	if err != nil {
+		return nil, err
+	}
 	listenAddress := net.JoinHostPort(listenCfg.Settings.ServerHost, strconv.Itoa(listenCfg.Settings.ServerPort))
 	tcpListener, err := net.Listen("tcp", listenAddress)
 	if err != nil {
+		gateway.Close()
 		return nil, fmt.Errorf("listen local control endpoint: %w", err)
 	}
 	listeners := []net.Listener{tcpListener}
-	cleanupFns := []func(){func() { _ = tcpListener.Close() }}
-	if localListener, localCleanup, ok, localErr := localSocketListener(listenCfg); localErr != nil {
+	if localListener, ok, localErr := localSocketListener(listenCfg); localErr != nil {
 		// Derived same-machine UDS is additive only. Configured TCP stays authoritative.
 	} else if ok {
 		listeners = append(listeners, localListener)
-		cleanupFns = append(cleanupFns, localCleanup)
 	}
-	identity := newServerIdentity(listenCfg)
-	gateway, err := transport.NewGateway(deps, identity)
-	if err != nil {
-		for _, cleanup := range cleanupFns {
-			cleanup()
-		}
-		return nil, err
-	}
-	mux := buildServerMux(deps, identity, gateway)
+	mux := buildServerMux(status, identity, gateway)
 	httpServers := make([]*http.Server, 0, len(listeners))
 	errCh := make(chan error, len(listeners))
 	for _, listener := range listeners {
@@ -279,7 +273,7 @@ func newServerIdentity(cfg config.App) protocol.ServerIdentity {
 	}
 }
 
-func buildServerMux(deps transport.GatewayDependencies, identity protocol.ServerIdentity, gateway *transport.Gateway) *http.ServeMux {
+func buildServerMux(statusClient apicontract.ServerStatusService, identity protocol.ServerIdentity, gateway *transport.Gateway) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc(protocol.HealthPath, func(w http.ResponseWriter, r *http.Request) {
 		writeStatusJSON(w, http.StatusOK, map[string]any{
@@ -289,7 +283,6 @@ func buildServerMux(deps transport.GatewayDependencies, identity protocol.Server
 		})
 	})
 	mux.HandleFunc(protocol.ReadinessPath, func(w http.ResponseWriter, r *http.Request) {
-		statusClient := deps.ServerStatusClient()
 		if statusClient == nil {
 			writeStatusJSON(w, http.StatusServiceUnavailable, map[string]any{
 				"ready":           false,
@@ -348,7 +341,7 @@ type startupGatewayDependencies struct {
 type startupDependencySnapshot struct {
 	cfg        config.App
 	core       *core.Core
-	activation error
+	activation *serverapi.ServerNotReadyError
 }
 
 func newStartupGatewayDependencies(ctx context.Context, cfg config.App, bootstrapReq serverbootstrap.Request, authSupport serverbootstrap.AuthSupport, rootLease *core.RootLockLease, finalizer *onboarding.Finalizer) *startupGatewayDependencies {
@@ -356,6 +349,7 @@ func newStartupGatewayDependencies(ctx context.Context, cfg config.App, bootstra
 		ctx = context.Background()
 	}
 	deps := &startupGatewayDependencies{bootstrap: bootstrapReq, authSupport: authSupport, rootLease: rootLease}
+	deps.bootstrap.LoadOptions.ConfigRoot = cfg.PersistenceRoot
 	deps.snapshot.Store(&startupDependencySnapshot{cfg: cfg})
 	deps.finalizer = startupFinalizeService{service: finalizer, activate: deps.activate, activationContext: ctx}
 	return deps
@@ -388,6 +382,8 @@ func (d *startupGatewayDependencies) activate(ctx context.Context, resp *onboard
 		panicOnMetadataMigrationFailure(err)
 		return d.activationError(resp, err)
 	}
+	// Pin the original root across setup while preserving its reported source.
+	refreshed.Config.Source.Sources["persistence_root"] = d.snapshot.Load().cfg.Source.Sources["persistence_root"]
 	appCore, err := startCore(
 		ctx,
 		refreshed.Config,
@@ -404,68 +400,51 @@ func (d *startupGatewayDependencies) activate(ctx context.Context, resp *onboard
 
 func (d *startupGatewayDependencies) activationError(resp *onboardingpb.FinalizeSuccess, err error) error {
 	snapshot := d.snapshot.Load()
-	d.snapshot.Store(&startupDependencySnapshot{cfg: snapshot.cfg, activation: err})
 	settingsPath := resp.GetSettingsPath()
 	diagnostic := err.Error()
-	return serverapi.NewServerNotReadyError(serverapi.ServerNotReadyActivationFailed, serverapi.ServerNotReadyDetails{
+	failure := &serverapi.ServerNotReadyError{Details: &serverpb.ServerNotReadyDetails{
+		Reason:              serverpb.ServerNotReadyReason_SERVER_NOT_READY_REASON_ACTIVATION_FAILED,
 		OnboardingCompleted: true,
 		SettingsPath:        &settingsPath,
 		Diagnostic:          &diagnostic,
-	}, err)
+	}, Cause: err}
+	d.snapshot.Store(&startupDependencySnapshot{cfg: snapshot.cfg, activation: failure})
+	return failure
 }
 
-func (d *startupGatewayDependencies) activeCore() *core.Core { return d.snapshot.Load().core }
-
-func (d *startupGatewayDependencies) RequireCoreActive() error {
-	snapshot := d.snapshot.Load()
-	if snapshot.core != nil {
-		return nil
-	}
+func (snapshot *startupDependencySnapshot) unavailable() *serverapi.ServerNotReadyError {
 	if snapshot.activation != nil {
-		diagnostic := snapshot.activation.Error()
-		return serverapi.NewServerNotReadyError(serverapi.ServerNotReadyActivationFailed, serverapi.ServerNotReadyDetails{Diagnostic: &diagnostic}, snapshot.activation)
+		return snapshot.activation
 	}
-	return serverapi.NewServerNotReadyError(serverapi.ServerNotReadyOnboardingRequired, nil, nil)
+	return serverapi.OnboardingRequired()
 }
 
-func (d *startupGatewayDependencies) snapshotConfig() config.App {
-	return d.snapshot.Load().cfg
+func (d *startupGatewayDependencies) ActiveCore() (transport.GatewayDependencies, error) {
+	snapshot := d.snapshot.Load()
+	if snapshot.core == nil {
+		return nil, snapshot.unavailable()
+	}
+	return snapshot.core, nil
 }
-
-func (d *startupGatewayDependencies) DebugEnabled() bool { return d.snapshot.Load().cfg.Settings.Debug }
 
 func (d *startupGatewayDependencies) GetReadiness(ctx context.Context, req *emptypb.Empty) (*serverpb.GetReadinessSuccess, error) {
 	snapshot := d.snapshot.Load()
+	if snapshot.core != nil {
+		return snapshot.core.ServerStatusClient().GetReadiness(ctx, req)
+	}
 	resp, err := serverstatus.NewServerStatusService(snapshot.cfg, nil).GetReadiness(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	if snapshot.core == nil && resp != nil && resp.Readiness != nil {
-		resp.Readiness.Ready = false
-		diagnosticID := ""
-		reason := serverapi.ServerNotReadyOnboardingRequired
-		if snapshot.activation != nil {
-			reason = serverapi.ServerNotReadyActivationFailed
-			diagnosticID = string(reason) + ":" + snapshot.activation.Error()
-		} else {
-			diagnosticID = string(reason)
-		}
-		cause := &serverpb.ReadinessCause{
-			Code:     string(reason),
-			Severity: serverpb.ReadinessSeverity_READINESS_SEVERITY_ERROR,
-		}
-		if len(resp.Readiness.Causes) > 0 {
-			cause = resp.Readiness.Causes[0]
-			cause.Code = string(reason)
-			cause.Severity = serverpb.ReadinessSeverity_READINESS_SEVERITY_ERROR
-			cause.Summary = nil
-			cause.NextAction = nil
-		}
-		if diagnosticID != "" {
-			cause.DiagnosticId = &diagnosticID
-		}
-		resp.Readiness.Causes = []*serverpb.ReadinessCause{cause}
+	reason := snapshot.unavailable().Code()
+	diagnosticID := reason
+	if snapshot.activation != nil {
+		diagnosticID += ":" + snapshot.activation.Unwrap().Error()
 	}
+	resp.Readiness.Ready = false
+	resp.Readiness.Causes = []*serverpb.ReadinessCause{{
+		Code: reason, Severity: serverpb.ReadinessSeverity_READINESS_SEVERITY_ERROR, DiagnosticId: &diagnosticID,
+	}}
 	return resp, nil
 }
 
@@ -490,14 +469,8 @@ func (s startupFinalizeService) Finalize(ctx context.Context, req *onboardingpb.
 	if err != nil {
 		return nil, err
 	}
-	if s.activate != nil {
-		activationCtx := s.activationContext
-		if activationCtx == nil {
-			activationCtx = context.Background()
-		}
-		if err := s.activate(activationCtx, resp); err != nil {
-			return nil, err
-		}
+	if err := s.activate(s.activationContext, resp); err != nil {
+		return nil, err
 	}
 	return resp, nil
 }
@@ -509,7 +482,7 @@ func (d *startupGatewayDependencies) ConnectionManagementClient() apicontract.Co
 	return d.authSupport.Connections()
 }
 func (d *startupGatewayDependencies) AuthStatusClient() apicontract.AuthStatusService {
-	if c := d.activeCore(); c != nil {
+	if c := d.snapshot.Load().core; c != nil {
 		return c.AuthStatusClient()
 	}
 	return authservice.NewStatusService(d.authSupport.ConnectionResolver(), nil)
@@ -521,195 +494,7 @@ func (d *startupGatewayDependencies) CapabilityFactsClient() apicontract.Capabil
 	}
 	return capabilityfacts.NewService(capabilityfacts.Options{Config: snapshot.cfg, Setup: d.authSupport.Connections()})
 }
-func (d *startupGatewayDependencies) SpeechClient() apicontract.SpeechService {
-	if c := d.activeCore(); c != nil {
-		return c.SpeechClient()
-	}
-	return nil
-}
 func (d *startupGatewayDependencies) ServerStatusClient() apicontract.ServerStatusService { return d }
 func (d *startupGatewayDependencies) OnboardingFinalizeClient() apicontract.OnboardingFinalizeService {
 	return d.finalizer
-}
-
-func (d *startupGatewayDependencies) MetadataStore() *metadata.Store {
-	if c := d.activeCore(); c != nil {
-		return c.MetadataStore()
-	}
-	return nil
-}
-func (d *startupGatewayDependencies) ProjectID() string {
-	if c := d.activeCore(); c != nil {
-		return c.ProjectID()
-	}
-	return ""
-}
-func (d *startupGatewayDependencies) ProjectExists(ctx context.Context, projectID string) error {
-	if c := d.activeCore(); c != nil {
-		return c.ProjectExists(ctx, projectID)
-	}
-	return serverapi.NewServerNotReadyError(serverapi.ServerNotReadyOnboardingRequired, nil, nil)
-}
-func (d *startupGatewayDependencies) ProjectViewClient() apicontract.ProjectViewService {
-	if c := d.activeCore(); c != nil {
-		return c.ProjectViewClient()
-	}
-	return nil
-}
-func (d *startupGatewayDependencies) WorkflowClient() apicontract.WorkflowService {
-	if c := d.activeCore(); c != nil {
-		return c.WorkflowClient()
-	}
-	return nil
-}
-func (d *startupGatewayDependencies) TaskImportClient() apicontract.TaskImportService {
-	if c := d.activeCore(); c != nil {
-		return c.TaskImportClient()
-	}
-	return nil
-}
-func (d *startupGatewayDependencies) SessionBelongsToProject(ctx context.Context, sessionID string, projectID string) error {
-	if c := d.activeCore(); c != nil {
-		return c.SessionBelongsToProject(ctx, sessionID, projectID)
-	}
-	return serverapi.NewServerNotReadyError(serverapi.ServerNotReadyOnboardingRequired, nil, nil)
-}
-func (d *startupGatewayDependencies) SessionViewClient() apicontract.SessionViewService {
-	if c := d.activeCore(); c != nil {
-		return c.SessionViewClient()
-	}
-	return nil
-}
-func (d *startupGatewayDependencies) ViewedImageOriginalOpener() sessionview.ViewedImageOriginalOpener {
-	if c := d.activeCore(); c != nil {
-		return c.ViewedImageOriginalOpener()
-	}
-	return nil
-}
-func (d *startupGatewayDependencies) ChatSettingsClient() apicontract.ChatSettingsService {
-	if c := d.activeCore(); c != nil {
-		return c.ChatSettingsClient()
-	}
-	return nil
-}
-func (d *startupGatewayDependencies) ChatMutationClient() apicontract.ChatMutationService {
-	if c := d.activeCore(); c != nil {
-		return c.ChatMutationClient()
-	}
-	return nil
-}
-func (d *startupGatewayDependencies) SessionLifecycleClient() apicontract.SessionLifecycleService {
-	if c := d.activeCore(); c != nil {
-		return c.SessionLifecycleClient()
-	}
-	return nil
-}
-func (d *startupGatewayDependencies) SessionTranscriptClient() apicontract.SessionTranscriptService {
-	if c := d.activeCore(); c != nil {
-		return c.SessionTranscriptClient()
-	}
-	return nil
-}
-
-func (d *startupGatewayDependencies) GoalObservationClient() apicontract.GoalObservationService {
-	if c := d.activeCore(); c != nil {
-		return c.GoalObservationClient()
-	}
-	return nil
-}
-func (d *startupGatewayDependencies) SessionLaunchClientForProjectWorkspace(ctx context.Context, projectID string, workspaceRoot string) (apicontract.SessionLaunchService, error) {
-	if c := d.activeCore(); c != nil {
-		return c.SessionLaunchClientForProjectWorkspace(ctx, projectID, workspaceRoot)
-	}
-	return nil, serverapi.NewServerNotReadyError(serverapi.ServerNotReadyOnboardingRequired, nil, nil)
-}
-func (d *startupGatewayDependencies) SessionLaunchClientForProjectWorkspaceID(ctx context.Context, projectID string, workspaceID string) (apicontract.SessionLaunchService, error) {
-	if c := d.activeCore(); c != nil {
-		return c.SessionLaunchClientForProjectWorkspaceID(ctx, projectID, workspaceID)
-	}
-	return nil, serverapi.NewServerNotReadyError(serverapi.ServerNotReadyOnboardingRequired, nil, nil)
-}
-func (d *startupGatewayDependencies) SessionChatContextOwner() chatcontext.SessionOwner {
-	if c := d.activeCore(); c != nil {
-		return c.SessionChatContextOwner()
-	}
-	return nil
-}
-func (d *startupGatewayDependencies) RunPromptClientForProjectWorkspace(ctx context.Context, projectID string, workspaceRoot string) (apicontract.RunPromptService, error) {
-	if c := d.activeCore(); c != nil {
-		return c.RunPromptClientForProjectWorkspace(ctx, projectID, workspaceRoot)
-	}
-	return nil, serverapi.NewServerNotReadyError(serverapi.ServerNotReadyOnboardingRequired, nil, nil)
-}
-func (d *startupGatewayDependencies) RunPromptClientForProjectWorkspaceID(ctx context.Context, projectID string, workspaceID string) (apicontract.RunPromptService, error) {
-	if c := d.activeCore(); c != nil {
-		return c.RunPromptClientForProjectWorkspaceID(ctx, projectID, workspaceID)
-	}
-	return nil, serverapi.NewServerNotReadyError(serverapi.ServerNotReadyOnboardingRequired, nil, nil)
-}
-func (d *startupGatewayDependencies) PromptCommandCatalogClientForProjectWorkspace(ctx context.Context, projectID string, workspaceRoot string) (apicontract.PromptCommandCatalogService, error) {
-	if c := d.activeCore(); c != nil {
-		return c.PromptCommandCatalogClientForProjectWorkspace(ctx, projectID, workspaceRoot)
-	}
-	return nil, serverapi.NewServerNotReadyError(serverapi.ServerNotReadyOnboardingRequired, nil, nil)
-}
-func (d *startupGatewayDependencies) RuntimeControlClient() apicontract.RuntimeControlService {
-	if c := d.activeCore(); c != nil {
-		return c.RuntimeControlClient()
-	}
-	return nil
-}
-func (d *startupGatewayDependencies) RuntimeLiveControlClient() apicontract.RuntimeLiveControlService {
-	if c := d.activeCore(); c != nil {
-		return c.RuntimeLiveControlClient()
-	}
-	return nil
-}
-func (d *startupGatewayDependencies) AskViewClient() apicontract.AskViewService {
-	if c := d.activeCore(); c != nil {
-		return c.AskViewClient()
-	}
-	return nil
-}
-func (d *startupGatewayDependencies) ApprovalViewClient() apicontract.ApprovalViewService {
-	if c := d.activeCore(); c != nil {
-		return c.ApprovalViewClient()
-	}
-	return nil
-}
-func (d *startupGatewayDependencies) PromptControlClient() apicontract.PromptControlService {
-	if c := d.activeCore(); c != nil {
-		return c.PromptControlClient()
-	}
-	return nil
-}
-func (d *startupGatewayDependencies) AttentionNotificationClient() apicontract.AttentionNotificationService {
-	if c := d.activeCore(); c != nil {
-		return c.AttentionNotificationClient()
-	}
-	return nil
-}
-func (d *startupGatewayDependencies) ProcessViewClient() apicontract.ProcessViewService {
-	if c := d.activeCore(); c != nil {
-		return c.ProcessViewClient()
-	}
-	return nil
-}
-func (d *startupGatewayDependencies) ProcessObservationClient() apicontract.ProcessObservationService {
-	if c := d.activeCore(); c != nil {
-		return c.ProcessObservationClient()
-	}
-	return nil
-}
-func (d *startupGatewayDependencies) ProcessControlClient() apicontract.ProcessControlService {
-	if c := d.activeCore(); c != nil {
-		return c.ProcessControlClient()
-	}
-	return nil
-}
-func (d *startupGatewayDependencies) WorktreeClient() apicontract.WorktreeService {
-	if c := d.activeCore(); c != nil {
-		return c.WorktreeClient()
-	}
-	return nil
 }

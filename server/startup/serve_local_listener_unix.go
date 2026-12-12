@@ -13,35 +13,31 @@ import (
 	"core/shared/config"
 )
 
-func listenLocalSocket(cfg config.App) (net.Listener, func(), bool, error) {
+func listenLocalSocket(cfg config.App) (net.Listener, bool, error) {
 	socketPath, ok, err := config.ServerLocalRPCSocketPath(cfg.PersistenceRoot)
 	if err != nil || !ok {
-		return nil, nil, ok, err
+		return nil, ok, err
 	}
 	socketDir := filepath.Dir(socketPath)
 	if err := os.MkdirAll(socketDir, 0o700); err != nil {
-		return nil, nil, false, fmt.Errorf("create local unix socket dir: %w", err)
+		return nil, false, fmt.Errorf("create local unix socket dir: %w", err)
 	}
 	if err := os.Chmod(socketDir, 0o700); err != nil {
-		return nil, nil, false, fmt.Errorf("restrict local unix socket dir: %w", err)
+		return nil, false, fmt.Errorf("restrict local unix socket dir: %w", err)
 	}
 	if err := removeStaleSocket(socketPath); err != nil {
-		return nil, nil, false, err
+		return nil, false, err
 	}
 	listener, err := net.Listen("unix", socketPath)
 	if err != nil {
-		return nil, nil, false, fmt.Errorf("listen local unix control endpoint: %w", err)
+		return nil, false, fmt.Errorf("listen local unix control endpoint: %w", err)
 	}
 	if err := os.Chmod(socketPath, 0o600); err != nil {
 		_ = listener.Close()
 		_ = os.Remove(socketPath)
-		return nil, nil, false, fmt.Errorf("restrict local unix control endpoint: %w", err)
+		return nil, false, fmt.Errorf("restrict local unix control endpoint: %w", err)
 	}
-	cleanup := func() {
-		_ = listener.Close()
-		_ = os.Remove(socketPath)
-	}
-	return listener, cleanup, true, nil
+	return listener, true, nil
 }
 
 func removeStaleSocket(path string) error {

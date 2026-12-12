@@ -32,6 +32,7 @@ import (
 	authpb "core/shared/protoapi/gen/kent/api/auth"
 	capabilitypb "core/shared/protoapi/gen/kent/api/capability"
 	onboardingpb "core/shared/protoapi/gen/kent/api/onboarding"
+	projectpb "core/shared/protoapi/gen/kent/api/project"
 	serverpb "core/shared/protoapi/gen/kent/api/server"
 	sessionpb "core/shared/protoapi/gen/kent/api/session"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
@@ -95,7 +96,7 @@ func startServeTestServer(t *testing.T, request Request) *ServeServer {
 
 func newMemoryServeTestServer(t *testing.T, request Request, store *metadata.Store) *ServeServer {
 	t.Helper()
-	req := buildRequest(request)
+	req := serverbootstrap.Request(request)
 	root, err := config.ResolvePersistenceRoot(req.LoadOptions.ConfigRoot)
 	if err != nil {
 		t.Fatal(err)
@@ -146,7 +147,7 @@ func newMemoryServeTestServer(t *testing.T, request Request, store *metadata.Sto
 		if err != nil {
 			t.Fatal(err)
 		}
-		server = &ServeServer{Core: appCore, cfg: cfg}
+		server = &ServeServer{Core: appCore}
 	} else {
 		finalizer, err := onboarding.NewFinalizer(onboarding.Options{
 			Baseline: cfg.Settings, BaselineSources: cfg.Source.Sources,
@@ -157,7 +158,7 @@ func newMemoryServeTestServer(t *testing.T, request Request, store *metadata.Sto
 			t.Fatal(err)
 		}
 		deps := newStartupGatewayDependencies(t.Context(), cfg, req, authSupport, lease, finalizer)
-		server = &ServeServer{deps: deps, cfg: cfg}
+		server = &ServeServer{deps: deps}
 	}
 	server.cancelSignIn = cancelSignIn
 	t.Cleanup(func() { _ = server.Close() })
@@ -533,7 +534,7 @@ func TestServerMuxStreamsViewedImageOriginal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create Gateway: %v", err)
 	}
-	imageServer := httptest.NewServer(buildServerMux(server.Core, newServerIdentity(cfg), gateway))
+	imageServer := httptest.NewServer(buildServerMux(server.Core.ServerStatusClient(), newServerIdentity(cfg), gateway))
 	t.Cleanup(imageServer.Close)
 
 	unrelatedResponse, err := http.Get(imageServer.URL + "/unrelated")
@@ -714,8 +715,8 @@ func TestServeDegradesToTCPWhenDerivedLocalSocketFails(t *testing.T) {
 	workspace := newServeWorkspace(t)
 
 	originalLocalSocketListener := localSocketListener
-	localSocketListener = func(config.App) (net.Listener, func(), bool, error) {
-		return nil, nil, false, errors.New("uds setup failed")
+	localSocketListener = func(config.App) (net.Listener, bool, error) {
+		return nil, false, errors.New("uds setup failed")
 	}
 	t.Cleanup(func() { localSocketListener = originalLocalSocketListener })
 
@@ -826,7 +827,7 @@ func TestMissingConfigServeStartsBootstrapSurfaceBeforeAuthReady(t *testing.T) {
 		t.Fatalf("readiness = %+v, want not ready with onboarding cause", readiness)
 	}
 	cause := readiness.Causes[0]
-	if cause.Code != string(serverapi.ServerNotReadyOnboardingRequired) ||
+	if cause.Code != serverapi.ErrServerNotReadyOnboardingRequired.Code() ||
 		cause.Severity != serverpb.ReadinessSeverity_READINESS_SEVERITY_ERROR ||
 		cause.Summary != nil ||
 		cause.NextAction != nil {
@@ -933,25 +934,36 @@ func startDeferredOnboarding(t *testing.T) *ServeServer {
 
 func TestMissingConfigFinalizePublishesGeneratedSkillsAndActivatesCore(t *testing.T) {
 	server := startDeferredOnboarding(t)
-	layout, err := prompts.GeneratedLayoutFor(server.cfg.PersistenceRoot)
+	startServingTestServer(t, server, server.listenConfig())
+	_ = requireServeResponse(t, http.DefaultClient, config.ServerHTTPBaseURL(server.listenConfig())+protocol.HealthPath, http.StatusOK).Body.Close()
+	remote, err := client.DialConfiguredRemote(t.Context(), server.listenConfig().Connection())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = remote.Close() }()
+	request := &projectpb.ProjectListRequest{Limit: 1}
+	if _, err := remote.ListProjects(t.Context(), request); !errors.Is(err, serverapi.ErrServerNotReadyOnboardingRequired) {
+		t.Fatalf("Project list before onboarding: %v", err)
+	}
+	layout, err := prompts.GeneratedLayoutFor(server.listenConfig().PersistenceRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(layout.GeneratedSkillsRoot); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("generated skills before onboarding: %v, want not found", err)
 	}
-	if _, err := server.deps.OnboardingFinalizeClient().Finalize(t.Context(), &onboardingpb.FinalizeRequest{}); err != nil {
+	if _, err := remote.Finalize(t.Context(), &onboardingpb.FinalizeRequest{}); err != nil {
 		t.Fatal(err)
 	}
-	assertGeneratedSkillsPublished(t, server.cfg.PersistenceRoot)
-	if err := server.deps.RequireCoreActive(); err != nil {
-		t.Fatalf("Core after onboarding: %v", err)
+	assertGeneratedSkillsPublished(t, server.listenConfig().PersistenceRoot)
+	if _, err := remote.ListProjects(t.Context(), request); err != nil {
+		t.Fatalf("Project list after onboarding on the same connection: %v", err)
 	}
 }
 
 func TestMissingConfigFinalizeActivationFailureIsTypedAndRetryConflicts(t *testing.T) {
 	server := startDeferredOnboarding(t)
-	layout, err := prompts.GeneratedLayoutFor(server.cfg.PersistenceRoot)
+	layout, err := prompts.GeneratedLayoutFor(server.listenConfig().PersistenceRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -975,14 +987,23 @@ func TestMissingConfigFinalizeActivationFailureIsTypedAndRetryConflicts(t *testi
 	if !errors.As(err, &pathErr) || pathErr.Path != layout.RecoveryRoot {
 		t.Fatalf("activation cause = %v, want generated recovery path error at %s", readyErr.Unwrap(), layout.RecoveryRoot)
 	}
-	details := readyErr.Details.(serverapi.ServerNotReadyDetails)
+	details := readyErr.Details
 	if !details.OnboardingCompleted || details.SettingsPath == nil || *details.SettingsPath == "" || details.Diagnostic == nil || *details.Diagnostic == "" {
 		t.Fatalf("activation details = %+v", details)
 	}
-	if _, statErr := os.Stat(server.cfg.Source.File(config.FileGlobal).Path); statErr != nil {
+	_, gated := server.deps.ActiveCore()
+	var later *serverapi.ServerNotReadyError
+	if !errors.As(gated, &later) || later.Details.Reason != readyErr.Details.Reason {
+		t.Fatalf("request after activation failure: %v", gated)
+	}
+	saved := later.Details
+	if !saved.OnboardingCompleted || saved.SettingsPath == nil || *saved.SettingsPath != *details.SettingsPath {
+		t.Fatalf("activation lost saved settings: %+v", saved)
+	}
+	if _, statErr := os.Stat(server.listenConfig().Source.File(config.FileGlobal).Path); statErr != nil {
 		t.Fatalf("config should remain written after activation failure: %v", statErr)
 	}
-	competingLease, competingErr := corepkg.AcquireRootLock(server.cfg.PersistenceRoot)
+	competingLease, competingErr := corepkg.AcquireRootLock(server.listenConfig().PersistenceRoot)
 	if competingLease != nil {
 		_ = competingLease.Close()
 	}
@@ -1000,6 +1021,28 @@ func TestMissingConfigFinalizeActivationFailureIsTypedAndRetryConflicts(t *testi
 	_, retryErr := server.deps.OnboardingFinalizeClient().Finalize(context.Background(), &onboardingpb.FinalizeRequest{})
 	if !errors.Is(retryErr, serverapi.ErrOnboardingFinalizeConfigAlreadyExists) {
 		t.Fatalf("retry error = %v, want config_already_exists", retryErr)
+	}
+}
+
+func TestActivationDoesNotPublishSkillsOutsideLeasedRoot(t *testing.T) {
+	server := startDeferredOnboarding(t)
+	startup := server.listenConfig()
+	other := t.TempDir()
+	t.Setenv(config.PersistenceRootEnvName, other)
+	layout, err := prompts.GeneratedLayoutFor(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.deps.OnboardingFinalizeClient().Finalize(t.Context(), &onboardingpb.FinalizeRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	active := server.listenConfig()
+	if active.PersistenceRoot != startup.PersistenceRoot || active.Source.Sources["persistence_root"].Kind != startup.Source.Sources["persistence_root"].Kind {
+		t.Fatal("activation changed the server's persistence root or its source")
+	}
+	assertGeneratedSkillsPublished(t, startup.PersistenceRoot)
+	if _, err := os.Stat(layout.GeneratedSkillsRoot); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("generated support outside leased root: %v", err)
 	}
 }
 
