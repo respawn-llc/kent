@@ -36,9 +36,6 @@ func (s *Starter) PrepareCurrentNode(
 	input workflowstore.CurrentNodeStartContext,
 	delivery workflowruntime.TaskPromptDelivery,
 ) (workflowexecution.CurrentNodePreparation, error) {
-	if s.closed.Load() {
-		return workflowexecution.CurrentNodePreparation{}, errors.New("workflow runtime starter closed")
-	}
 	if input.Node.Kind == workflow.NodeKindScript {
 		_, err := currentNodeScriptCommand(input, s.cfg.PersistenceRoot)
 		return workflowexecution.CurrentNodePreparation{}, err

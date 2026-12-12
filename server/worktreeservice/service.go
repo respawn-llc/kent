@@ -343,10 +343,6 @@ func NewService(metadataStore *metadata.Store, gitInspector *GitInspector, autho
 	}
 }
 
-func (s *Service) Close() error {
-	return nil
-}
-
 func (s *Service) ResolveExecutionTarget(ctx context.Context, sourceRoot string, selection workflow.ExecutionTargetSelection) (workflowstore.ExecutionTargetSnapshot, error) {
 	if s.git == nil {
 		return workflowstore.ExecutionTargetSnapshot{}, errors.New("git inspector is required")

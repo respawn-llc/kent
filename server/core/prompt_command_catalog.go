@@ -160,21 +160,21 @@ func (s *Core) PromptCommandCatalogClientForSession(ctx context.Context, session
 }
 
 func (s *Core) resolvePromptCommandCatalogContext(ctx context.Context, projectID, workspaceRoot string) (projectContext, error) {
-	if s == nil || s.safeBundles().Persistence.metadataStore == nil {
+	if s == nil || s.metadataStore == nil {
 		return projectContext{}, errors.New("metadata store is required")
 	}
 	canonicalRoot, err := config.CanonicalWorkspaceRoot(workspaceRoot)
 	if err != nil {
 		return projectContext{}, err
 	}
-	worktree, err := s.safeBundles().Persistence.metadataStore.GetWorktreeRecordByCanonicalRoot(ctx, canonicalRoot)
+	worktree, err := s.metadataStore.GetWorktreeRecordByCanonicalRoot(ctx, canonicalRoot)
 	if err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
 			return projectContext{}, err
 		}
 		return s.resolveProjectContext(ctx, projectID, "", canonicalRoot)
 	}
-	binding, err := s.safeBundles().Persistence.metadataStore.LookupWorkspaceBindingByID(ctx, worktree.WorkspaceID)
+	binding, err := s.metadataStore.LookupWorkspaceBindingByID(ctx, worktree.WorkspaceID)
 	if err != nil {
 		return projectContext{}, err
 	}

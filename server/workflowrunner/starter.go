@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"sync/atomic"
 	"text/template"
 	"time"
 
@@ -60,7 +59,6 @@ type Starter struct {
 	storeOptions         []session.StoreOption
 	runtimeClientFactory runtimewire.RuntimeClientFactory
 	taskAwarenessSource  workflowruntime.TaskAwarenessSource
-	closed               atomic.Bool
 }
 
 type StarterOptions struct {
@@ -117,9 +115,6 @@ func (s *Starter) bindAgentStart(
 			return nil, err
 		}
 		return func(ctx context.Context, mode workflowruntime.TaskPromptDelivery, onRetire func(), controller workflowruntime.Controller) (sessionruntime.ExecutionHandle, error) {
-			if s.closed.Load() {
-				return nil, errors.New("workflow runtime starter closed")
-			}
 			resource := sessionruntime.AgentResourceSelection(sessionruntime.CurrentAgentResource{})
 			if planned.outgoing != nil {
 				resource = sessionruntime.ReplaceAgentResource{}
@@ -686,13 +681,6 @@ func (s *Starter) resolveCurrentNodeCompletionMode(ctx context.Context, input wo
 
 func (s *Starter) withSessionStore(ctx context.Context, descriptor session.SessionDescriptor, callback func(context.Context, *session.Store) error) error {
 	return s.runtimeAuthority.WithSessionStore(ctx, descriptor, callback)
-}
-
-func (s *Starter) Close() error {
-	if s == nil || s.closed.Swap(true) {
-		return nil
-	}
-	return s.runtimeAuthority.StopWorkflowExecutions(context.Background())
 }
 
 func workflowCompletionModeNeedsProviderCapabilities(selection workflowruntime.CompletionModeSelection) bool {

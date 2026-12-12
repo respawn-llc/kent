@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -82,7 +81,7 @@ func NewWithContextOptions(ctx context.Context, cfg config.App, authSupport serv
 	})
 }
 
-func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.AuthSupport, background *shelltool.Manager, opts Options) (*Core, error) {
+func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.AuthSupport, background *shelltool.Manager, opts Options) (result *Core, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -97,13 +96,19 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 			return nil, fmt.Errorf("persistence bundle: metadata store: %w", err)
 		}
 	}
+	core := &Core{cfg: cfg, metadataStore: metadataStore}
+	defer func() {
+		if result == nil {
+			if closeErr := core.Close(); closeErr != nil {
+				err = errors.Join(err, closeErr)
+			}
+		}
+	}()
 	if err := validateAuthBundleSupport(authSupport, cfg.PersistenceRoot); err != nil {
-		_ = metadataStore.Close()
 		return nil, err
 	}
-	if err := validateRuntimeBundleSupport(background); err != nil {
-		_ = metadataStore.Close()
-		return nil, err
+	if background == nil {
+		return nil, bundleResourceRequiredError("runtime", "background manager")
 	}
 	storeOptions := metadataStore.AuthoritativeSessionStoreOptions()
 	attentionBroker := attentionnotify.NewBroker()
@@ -115,7 +120,6 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 	workspaceConfigResolver := chatcontext.NewFixedRootWorkspaceResolver(metadataStore, cfg.WorkspaceRoot, opts.WorkspaceConfigLoadOptions, connections.LoadWorkspace)
 	nanoInference, err := nano.NewService(cfg.Settings.NanoConcurrency, connectionRotation, connections, opts.RuntimeClientFactory)
 	if err != nil {
-		_ = metadataStore.Close()
 		return nil, err
 	}
 	var namingConsumer *sessionnaming.Service
@@ -162,11 +166,14 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 		runtimeRegistry.SetSleepObserver(observer)
 	}
 	operationOwner := operation.NewOperationOwner()
+	core.runtimeAuthority = runtimeAuthority
+	core.sleep = sleepManager
+	core.operations = operationOwner
 	projectService, err := projectview.NewMetadataService(metadataStore, operationOwner)
 	if err != nil {
-		_ = metadataStore.Close()
 		return nil, fmt.Errorf("projects bundle: metadata service: %w", err)
 	}
+	core.background = background
 	capabilityFactsService := capabilityfacts.NewService(capabilityfacts.Options{Config: cfg})
 	promptViews := promptcontrol.NewViewService(runtimeRegistry, metadataStore)
 	processService := processview.NewProcessViewService(background, metadataStore)
@@ -223,7 +230,6 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 			return config.LoadWorktreeSetupSettings(sourceWorkspaceRoot, cfg.PersistenceRoot)
 		},
 	})
-	projectViews := projectService
 	speechService := speech.NewService(cfg.PersistenceRoot, connectionRotation, connections)
 	authBootstrapService := authSupport.Connections()
 	authStatusService := authservice.NewStatusService(connections, metadataStore)
@@ -238,35 +244,18 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 		WithDebugMode(cfg.Settings.Debug).
 		WithWorkspaceRetargeter(sessionWorkspaceRetargeter).
 		WithNavigationTargetResolver(metadataStore)
-	var workflowRuntimeStarter *workflowrunner.Starter
-	cleanupNewFailure := func() {
-		_ = operationOwner.Close()
-		sleepManager.Close()
-		_ = worktreeService.Close()
-		if workflowController != nil {
-			_ = workflowController.Close()
-		}
-		if workflowRuntimeStarter != nil {
-			_ = workflowRuntimeStarter.Close()
-		}
-		_ = runtimeAuthority.Close(context.Background())
-		_ = metadataStore.Close()
-		_ = background.Close()
-	}
+	core.updates = updateStatusService
 	workflowRoleResolver := workflowconfig.Catalog{App: cfg}
 	workflowStore, err := workflowstore.New(metadataStore, workflowstore.WithRoleResolver(workflowRoleResolver))
 	if err != nil {
-		cleanupNewFailure()
 		return nil, fmt.Errorf("workflow bundle: store: %w", err)
 	}
 	workflowDefinitions, err := workflowview.NewDefinitionProjection(workflowStore)
 	if err != nil {
-		cleanupNewFailure()
 		return nil, fmt.Errorf("workflow bundle: definitions: %w", err)
 	}
 	workflowActivity, err := workflowview.NewActivity(metadataStore)
 	if err != nil {
-		cleanupNewFailure()
 		return nil, fmt.Errorf("workflow bundle: activity: %w", err)
 	}
 	workflowAttention, err := workflowview.NewAttention(
@@ -276,19 +265,17 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 		runtimeRegistry,
 	)
 	if err != nil {
-		cleanupNewFailure()
 		return nil, fmt.Errorf("workflow bundle: attention: %w", err)
 	}
 	workflowAttentionFinalizer := workflowattention.NewFinalizer(workflowStore, attentionBroker)
 	workflowTaskDependencyCounter, err := workflowview.NewTaskDependencyCounter(metadataStore)
 	if err != nil {
-		cleanupNewFailure()
 		return nil, fmt.Errorf("workflow bundle: task dependencies: %w", err)
 	}
 	runtimeRegistry.WithWorkflowEventPublisher(workflowStore.PublishWorkflowEvent)
 	workflowTaskMutations := workflowexecution.NewTaskMutationCoordinator()
 
-	workflowRuntimeStarter, err = workflowrunner.NewStarter(cfg, metadataStore, workflowStore, connections, runtimeRegistry, workflowrunner.StarterOptions{
+	workflowRuntimeStarter, err := workflowrunner.NewStarter(cfg, metadataStore, workflowStore, connections, runtimeRegistry, workflowrunner.StarterOptions{
 		ConnectionRotation:         connectionRotation,
 		WorkspaceConfigLoadOptions: opts.WorkspaceConfigLoadOptions,
 		RuntimeClientFactory:       opts.RuntimeClientFactory,
@@ -296,7 +283,6 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 		TaskDependencies:           workflowTaskDependencyCounter,
 	})
 	if err != nil {
-		cleanupNewFailure()
 		return nil, fmt.Errorf("workflow bundle: runtime starter: %w", err)
 	}
 	workflowController, err = workflowexecution.NewCurrentNodeController(
@@ -311,46 +297,39 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 		},
 	)
 	if err != nil {
-		cleanupNewFailure()
 		return nil, fmt.Errorf("workflow bundle: current node controller: %w", err)
 	}
+	core.controller = workflowController
 	runtimeAuthority.SetWorkflowSessionExecutionOwner(workflowController)
 	workflowTaskStatusProjection, err := workflowview.NewTaskStatusProjection(
 		workflowStore,
 		workflowController,
 	)
 	if err != nil {
-		cleanupNewFailure()
 		return nil, fmt.Errorf("workflow bundle: task status projection: %w", err)
 	}
 	workflowTaskList, err := workflowview.NewTaskList(metadataStore, workflowDefinitions, workflowTaskStatusProjection)
 	if err != nil {
-		cleanupNewFailure()
 		return nil, fmt.Errorf("workflow bundle: task list: %w", err)
 	}
 	workflowTaskSearch, err := workflowview.NewTaskSearch(metadataStore, workflowTaskStatusProjection)
 	if err != nil {
-		cleanupNewFailure()
 		return nil, fmt.Errorf("workflow bundle: task search: %w", err)
 	}
 	workflowTaskDependencies, err := workflowview.NewTaskDependencies(workflowTaskStatusProjection, workflowTaskDependencyCounter)
 	if err != nil {
-		cleanupNewFailure()
 		return nil, fmt.Errorf("workflow bundle: task dependencies: %w", err)
 	}
 	workflowBoard, err := workflowview.NewBoard(metadataStore, workflowDefinitions, workflowTaskStatusProjection)
 	if err != nil {
-		cleanupNewFailure()
 		return nil, fmt.Errorf("workflow bundle: board: %w", err)
 	}
 	workflowTaskDetail, err := workflowview.NewTaskDetail(metadataStore, workflowTaskStatusProjection, workflowTaskDependencies)
 	if err != nil {
-		cleanupNewFailure()
 		return nil, fmt.Errorf("workflow bundle: task detail: %w", err)
 	}
 	workflowTaskSessions, err := workflowview.NewTaskSessions(metadataStore, runtimeRegistry)
 	if err != nil {
-		cleanupNewFailure()
 		return nil, fmt.Errorf("workflow bundle: Task Sessions: %w", err)
 	}
 	projectService.WithWorkflowExecution(workflowTaskMutations, workflowController, workflowStore)
@@ -366,53 +345,40 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 		Attention:        workflowAttention,
 	}, workflowRoleResolver, workflowTaskMutations, workflowsvc.WithExecutionTargetInfrastructure(worktreeService), workflowsvc.WithTaskWorktreeDeleter(worktreeService), workflowsvc.WithCurrentNodeExecution(workflowController), workflowsvc.WithWorkflowAttentionFinalizer(workflowAttentionFinalizer), workflowsvc.WithWorkflowTaskSetupEventPublisher(worktreeService))
 	if err != nil {
-		cleanupNewFailure()
 		return nil, fmt.Errorf("workflow bundle: service: %w", err)
 	}
 	imports := ownedTaskImport{
 		importer: taskimport.New(metadataStore, workflowService, gitInspector, http.DefaultClient, authSupport.LookupEnv),
 		owner:    workflowController,
 	}
-	core := &Core{connectionRotation: connectionRotation, bundles: composeBundles(bundleCompositionInput{
-		settingsChanges: sessionlaunch.NewSettingsBroadcaster(func(id runtimeids.SessionID) error {
-			projectID, err := metadataStore.ResolveSessionProjectID(context.Background(), id.String())
-			if err != nil {
-				return err
-			}
-			return workflowStore.PublishWorkflowEvent(context.Background(), workflowcontract.Event{
-				ProjectID: &projectID, Resource: workflowcontract.EventResourceSessionCatalog,
-				Action: workflowcontract.EventActionUpdated, PrimaryEntityID: projectID,
-			})
-		}),
-		cfg:                     cfg,
-		workspaceConfigResolver: workspaceConfigResolver,
-		capabilityFactsService:  capabilityFactsService,
-		speechService:           speechService,
-		background:              background,
-		rootLease:               opts.RootLease,
-		metadataStore:           metadataStore,
-		runtimeRegistry:         runtimeRegistry,
-		runtimeAuthority:        runtimeAuthority,
-		projectViews:            projectViews,
-		authBootstrapService:    authBootstrapService,
-		authStatusService:       authStatusService,
-		promptViews:             promptViews,
-		processService:          processService,
-		promptControlService:    promptControlService,
-		attentionService:        runtimeRegistry,
-		runtimeControlService:   runtimeControlService,
-		serverStatusService:     serverStatusService,
-		sessionViewService:      sessionViewService,
-		sessionLifecycleService: sessionLifecycleService,
-		updateStatusService:     updateStatusService,
-		workflowService:         workflowService,
-		taskImports:             imports,
-		workflowController:      workflowController,
-		workflowRuntimeStarter:  workflowRuntimeStarter,
-		worktreeService:         worktreeService,
-		sleepManager:            sleepManager,
-		operationOwner:          operationOwner,
-	})}
+	core.settingsChanges = sessionlaunch.NewSettingsBroadcaster(func(id runtimeids.SessionID) error {
+		projectID, err := metadataStore.ResolveSessionProjectID(context.Background(), id.String())
+		if err != nil {
+			return err
+		}
+		return workflowStore.PublishWorkflowEvent(context.Background(), workflowcontract.Event{
+			ProjectID: &projectID, Resource: workflowcontract.EventResourceSessionCatalog,
+			Action: workflowcontract.EventActionUpdated, PrimaryEntityID: projectID,
+		})
+	})
+	core.connectionRotation = connectionRotation
+	core.freshWorkspace = workspaceConfigResolver
+	core.capability = capabilityFactsService
+	core.speech = speechService
+	core.runtimeRegistry = runtimeRegistry
+	core.projectViews = projectService
+	core.authBootstrap = authBootstrapService
+	core.authStatus = authStatusService
+	core.promptViews = promptViews
+	core.processes = processService
+	core.promptControl = promptControlService
+	core.runtimeControls = runtimeControlService
+	core.serverStatus = serverStatusService
+	core.sessionViews = sessionViewService
+	core.sessionLifecycle = sessionLifecycleService
+	core.workflows = workflowService
+	core.imports = imports
+	core.worktrees = worktreeService
 	runtimeControlService.WithSessionSettingsPublisher(chatSettingsService{core: core})
 	namingConsumer = sessionnaming.NewService(nanoInference, runtimeAuthority, workspaceConfigResolver.Resolve, chatSettingsService{core: core}.PublishSessionSettings,
 		func(ctx context.Context, id string, cause error) {
@@ -439,7 +405,7 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 		if err != nil {
 			return nil, err
 		}
-		return core.sessionLaunchServiceForProjectContext(projectCtx), nil
+		return core.newSessionLaunchService(projectCtx), nil
 	}
 	chatTargets := chatmutation.NewTargetResolver(
 		metadataStore,
@@ -460,7 +426,7 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 		sourceSessionLaunch,
 		sessionRuntimeAPI,
 	)
-	core.bundles.Chat.mutations = chatmutation.NewService(
+	core.mutations = chatmutation.NewService(
 		operationOwner,
 		chatTargets,
 		chatRuntimes,
@@ -470,27 +436,19 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 	if strings.TrimSpace(cfg.WorkspaceRoot) != "" {
 		binding, err := metadataStore.EnsureWorkspaceBinding(context.Background(), cfg.WorkspaceRoot)
 		if err != nil && !errors.Is(err, serverapi.ErrWorkspaceNotRegistered) {
-			_ = core.Close()
 			return nil, fmt.Errorf("projects bundle: workspace binding: %w", err)
 		}
 		if err == nil {
-			core.bundles.Projects.projectID = binding.ProjectID
-			projectSessionsDir := filepath.Join(filepath.Join(cfg.PersistenceRoot, "projects"), binding.ProjectID, "sessions")
-			if err := os.MkdirAll(projectSessionsDir, 0o755); err != nil {
-				_ = core.Close()
-				return nil, fmt.Errorf("projects bundle: sessions root: %w", err)
-			}
-			core.bundles.Sessions.sessionLaunch, err = core.SessionLaunchClientForProjectWorkspace(context.Background(), binding.ProjectID, cfg.WorkspaceRoot)
+			core.projectID = binding.ProjectID
+			project, err := core.resolveProjectContext(context.Background(), binding.ProjectID, "", cfg.WorkspaceRoot)
 			if err != nil {
-				_ = core.Close()
 				return nil, fmt.Errorf("sessions bundle: session launch client: %w", err)
 			}
-			core.bundles.Sessions.runPrompt, err = core.RunPromptClientForProjectWorkspace(context.Background(), binding.ProjectID, cfg.WorkspaceRoot)
-			if err != nil {
-				_ = core.Close()
-				return nil, fmt.Errorf("sessions bundle: run prompt client: %w", err)
+			if err := os.MkdirAll(project.sessionDir(), 0o755); err != nil {
+				return nil, fmt.Errorf("projects bundle: sessions root: %w", err)
 			}
 		}
 	}
+	core.rootLease = opts.RootLease
 	return core, nil
 }
