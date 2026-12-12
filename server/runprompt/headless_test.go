@@ -634,10 +634,8 @@ func TestHeadlessSiblingWorkspacePatchUsesProjectBoundary(t *testing.T) {
 	workspace := t.TempDir()
 	sibling := t.TempDir()
 	meta := testsetup.OpenStore(t, root)
-	binding, err := meta.RegisterWorkspaceBinding(ctx, workspace)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, meta, workspace)
+
 	if _, err := meta.AttachWorkspaceToProject(ctx, binding.ProjectID, sibling); err != nil {
 		t.Fatalf("AttachWorkspaceToProject: %v", err)
 	}
@@ -731,10 +729,8 @@ func TestHeadlessChildUsesInheritedExecutionTargetAfterWorktreeReminderWasConsum
 		}
 	}
 	meta := testsetup.OpenStore(t, root)
-	binding, err := meta.RegisterWorkspaceBinding(ctx, workspace)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, meta, workspace)
+
 	containerDir := filepath.Join(root, "projects", binding.ProjectID, "sessions")
 	parent, err := session.Create(
 		containerDir,
@@ -935,10 +931,8 @@ func TestWorkflowCallerDeniedTargetLeavesNoHeadlessLaunchArtifacts(t *testing.T)
 	root := t.TempDir()
 	workspace := t.TempDir()
 	meta := testsetup.OpenStore(t, root)
-	binding, err := meta.RegisterWorkspaceBinding(ctx, workspace)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, meta, workspace)
+
 	containerDir := filepath.Join(root, "projects", binding.ProjectID, "sessions")
 	parent, err := session.Create(containerDir, filepath.Base(containerDir), workspace, sessioncontract.SessionCategoryMain, meta.AuthoritativeSessionStoreOptions()...)
 	if err != nil {
@@ -1163,10 +1157,8 @@ func TestWorkflowCallerLaunchesDefaultAndCustomHeadlessSubagents(t *testing.T) {
 	root := t.TempDir()
 	workspace := t.TempDir()
 	meta := testsetup.OpenStore(t, root)
-	binding, err := meta.RegisterWorkspaceBinding(ctx, workspace)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, meta, workspace)
+
 	containerDir := filepath.Join(root, "projects", binding.ProjectID, "sessions")
 	parent, err := session.Create(containerDir, filepath.Base(containerDir), workspace, sessioncontract.SessionCategoryMain, meta.AuthoritativeSessionStoreOptions()...)
 	if err != nil {

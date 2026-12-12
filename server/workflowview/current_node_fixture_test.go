@@ -27,6 +27,7 @@ import (
 
 	"core/shared/sessioncontract"
 	"core/shared/textutil"
+
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	"github.com/google/uuid"
@@ -118,10 +119,8 @@ func newCurrentNodeViewFixture(t *testing.T, requiresApproval bool) currentNodeV
 	t.Setenv(config.PersistenceRootEnvName, filepath.Join(home, "kent-root"))
 	cfg := testsetup.ProgrammaticConfigAt(filepath.Join(home, "kent-root"), workspaceRoot, config.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow)
 	metadataStore := testsetup.OpenMemoryRecordStore(t, cfg.PersistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, cfg.WorkspaceRoot)
+
 	if err := metadataStore.SetProjectKey(t.Context(), binding.ProjectID, "WOR"); err != nil {
 		t.Fatalf("SetProjectKey: %v", err)
 	}

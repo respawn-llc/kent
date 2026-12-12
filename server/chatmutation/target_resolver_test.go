@@ -248,10 +248,8 @@ func newPlacementFixture(t *testing.T) (config.App, *metadata.Store, *session.St
 	workspace := t.TempDir()
 	cfg := testsetup.ProgrammaticConfigAt(root, workspace, config.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow)
 	store := testsetup.OpenMemoryRecordStore(t, cfg.PersistenceRoot)
-	binding, err := store.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, store, cfg.WorkspaceRoot)
+
 	container := filepath.Join(cfg.PersistenceRoot, "projects", binding.ProjectID, "sessions")
 	source, err := session.Create(container, binding.ProjectID, cfg.WorkspaceRoot, sessioncontract.SessionCategoryMain, store.AuthoritativeSessionStoreOptions()...)
 	if err != nil {

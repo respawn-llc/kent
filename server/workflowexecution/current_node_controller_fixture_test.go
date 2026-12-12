@@ -751,10 +751,7 @@ func newCurrentNodeQuestionFixtureWithPromptFeed(
 	t.Setenv("HOME", home)
 	appCfg := testsetup.ProgrammaticConfigAt(filepath.Join(home, config.ConfigDirName), workspace, config.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow)
 	metadataStore := testsetup.OpenMemoryRecordStore(t, appCfg.PersistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(context.Background(), appCfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, appCfg.WorkspaceRoot)
 	store := &currentNodeControllerStore{}
 	var controller *CurrentNodeController
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{

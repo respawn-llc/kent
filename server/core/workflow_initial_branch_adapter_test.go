@@ -36,10 +36,8 @@ func TestTaskStartReportsExplicitDefaultBranchFailureForNonGitSource(t *testing.
 		t.Fatalf("ResolveConfig: %v", err)
 	}
 	metadataStore := testsetup.OpenStore(t, resolved.Config.PersistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(ctx, resolved.Config.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, resolved.Config.WorkspaceRoot)
+
 	appCore := newCoreTestAppWithOptions(t, resolved.Config, auth.EmptyState(), Options{MetadataStore: metadataStore})
 	if err := appCore.MetadataStore().SetProjectKey(ctx, binding.ProjectID, "DBR"); err != nil {
 		t.Fatalf("SetProjectKey: %v", err)
@@ -123,10 +121,8 @@ func TestTaskExecutionTargetInfrastructureCarriesPostCreationBranchAssertion(t *
 		t.Fatalf("ResolveConfig: %v", err)
 	}
 	metadataStore := testsetup.OpenStore(t, resolved.Config.PersistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(ctx, resolved.Config.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, resolved.Config.WorkspaceRoot)
+
 	appCore := newCoreTestAppWithOptions(t, resolved.Config, auth.EmptyState(), Options{MetadataStore: metadataStore})
 	if err := appCore.bundles.Persistence.metadataStore.SetProjectKey(ctx, binding.ProjectID, "BRA"); err != nil {
 		t.Fatalf("SetProjectKey: %v", err)

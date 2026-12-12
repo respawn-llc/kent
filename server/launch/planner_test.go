@@ -527,10 +527,8 @@ func TestPlannerNewChildSessionPreservesParentWorktreeContext(t *testing.T) {
 	workspace := t.TempDir()
 	cfg := loadLaunchConfig(t, workspace)
 	metadataStore := testsetup.OpenStore(t, cfg.PersistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(ctx, cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, cfg.WorkspaceRoot)
+
 	siblingWorkspace := t.TempDir()
 	canonicalSiblingWorkspace, err := config.CanonicalWorkspaceRoot(siblingWorkspace)
 	if err != nil {
@@ -949,10 +947,8 @@ func TestPlannerNewChildSessionRetainsDurableChildWhenExecutionTargetCopyFails(t
 	workspace := t.TempDir()
 	cfg := loadLaunchConfig(t, workspace)
 	metadataStore := testsetup.OpenStore(t, cfg.PersistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(ctx, cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, cfg.WorkspaceRoot)
+
 	containerDir := filepath.Join(filepath.Join(cfg.PersistenceRoot, "projects"), binding.ProjectID, "sessions")
 	parent := createTestSessionInContainer(t, containerDir, filepath.Base(containerDir), cfg.WorkspaceRoot, metadataStore.AuthoritativeSessionStoreOptions()...)
 	if err := parent.EnsureDurable(); err != nil {

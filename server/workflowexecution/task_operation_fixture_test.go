@@ -66,13 +66,7 @@ func controllerTaskFixtureInStoreWithGraph(
 ) controllerTaskFixture {
 	t.Helper()
 	ctx := context.Background()
-	binding, err := meta.RegisterWorkspaceBinding(ctx, workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := meta.SetProjectKey(ctx, binding.ProjectID, "CTL"); err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, meta, workspace)
 	store, err := workflowstore.New(meta, workflowstore.WithRoleResolver(testsetup.QuestionsEnabled("coder")))
 	if err != nil {
 		t.Fatal(err)

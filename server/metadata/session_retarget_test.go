@@ -27,9 +27,9 @@ func newSessionRetargetFixture(t *testing.T) sessionRetargetFixture {
 	sourceRoot := t.TempDir()
 	cfg := loadMetadataTestConfig(t, sourceRoot, filepath.Join(t.TempDir(), "persistence"))
 	store := openInMemoryMetadataTestStore(t, cfg.PersistenceRoot)
-	source, err := store.RegisterWorkspaceBinding(context.Background(), sourceRoot)
+	source, err := store.CreateProjectForWorkspaceWithKey(context.Background(), sourceRoot, "Project", "")
 	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding source: %v", err)
+		t.Fatalf("CreateProjectForWorkspaceWithKey source: %v", err)
 	}
 	targetProject, err := store.CreateProjectForWorkspaceWithKey(context.Background(), t.TempDir(), "Target", "")
 	if err != nil {

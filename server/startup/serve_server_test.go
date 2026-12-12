@@ -138,9 +138,8 @@ func newMemoryServeTestServer(t *testing.T, request Request, store *metadata.Sto
 		if store == nil {
 			store = testsetup.OpenStore(t, cfg.PersistenceRoot)
 		}
-		if _, err := store.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot); err != nil {
-			t.Fatal(err)
-		}
+		testsetup.ProjectForWorkspace(t, store, cfg.WorkspaceRoot)
+
 		appCore, err := startCore(t.Context(), cfg, authSupport, corepkg.Options{
 			MetadataStore: store, RootLease: lease, WorkspaceConfigLoadOptions: req.LoadOptions,
 		})

@@ -72,10 +72,8 @@ func newTaskRecoveryFixtureWithResumeSteps(
 	resolved.Config.Settings.Reviewer.Frequency = "off"
 	resolved.Config.Settings.Workflow.CompletionMode = config.WorkflowCompletionModeStructuredOutput
 	metadataStore := testsetup.OpenStore(t, resolved.Config.PersistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(ctx, resolved.Config.WorkspaceRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, resolved.Config.WorkspaceRoot)
+
 	first, second := testsetup.NewStartBarrier(), testsetup.NewStartBarrier()
 	f := &taskRecoveryFixture{first: first, second: second, stoppedTarget: make(chan *string, 1)}
 	t.Cleanup(first.Unblock)

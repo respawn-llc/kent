@@ -189,10 +189,8 @@ func newRealSessionRetargetFixture(t *testing.T, useBlockingObserver bool, sourc
 	if err := os.MkdirAll(retargetRoot, 0o755); err != nil {
 		t.Fatalf("MkdirAll retarget: %v", err)
 	}
-	sourceBinding, err := metadataStore.RegisterWorkspaceBinding(ctx, sourceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding source: %v", err)
-	}
+	sourceBinding := testsetup.ProjectForWorkspace(t, metadataStore, sourceRoot)
+
 	targetProject, err := metadataStore.CreateProjectForWorkspaceWithKey(ctx, targetRoot, "Target", "")
 	if err != nil {
 		t.Fatalf("CreateProjectForWorkspace target: %v", err)

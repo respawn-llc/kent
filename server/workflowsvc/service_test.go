@@ -1,7 +1,6 @@
 package workflowsvc
 
 import (
-	"buf.build/go/protovalidate"
 	"context"
 	"core/internal/testharness/workflowfixture"
 	"database/sql"
@@ -15,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"buf.build/go/protovalidate"
 
 	"core/internal/testharness/testsetup"
 	"core/server/metadata"
@@ -40,6 +41,7 @@ import (
 	"core/shared/serverapi"
 	"core/shared/workflowcontract"
 	"core/shared/worktreecontract"
+
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
@@ -3396,10 +3398,8 @@ func newWorkflowServiceTestServiceWithRoleResolver(t *testing.T, resolver workfl
 		t.Fatalf("config.Load: %v", err)
 	}
 	metadataStore := testsetup.OpenStore(t, cfg.PersistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(context.Background(), cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, cfg.WorkspaceRoot)
+
 	if err := metadataStore.SetProjectKey(context.Background(), binding.ProjectID, "WOR"); err != nil {
 		t.Fatalf("SetProjectKey: %v", err)
 	}

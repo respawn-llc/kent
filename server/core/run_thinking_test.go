@@ -67,10 +67,8 @@ thinking_level = "medium"
 	}
 	cfg.Settings = testsetup.WithResponsesProvider(cfg.Settings, provider.URL)
 	app := newCoreTestApp(t, cfg, auth.EmptyState())
-	binding, err := app.MetadataStore().RegisterWorkspaceBinding(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, app.MetadataStore(), workspace)
+
 	store := createCoreSettingsSession(t, app, cfg, binding.ProjectID)
 	client, err := app.RunPromptClientForProjectWorkspace(t.Context(), binding.ProjectID, workspace)
 	if err != nil {

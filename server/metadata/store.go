@@ -202,9 +202,6 @@ func (s *Store) Queries() *sqlitegen.Queries {
 	return s.queries
 }
 
-var registerWorkspaceBindingAfterLookupMissHook func()
-var insertWorkspaceBindingAfterProjectUpsertHook func()
-
 func Open(persistenceRoot string) (*Store, error) {
 	trimmedRoot := strings.TrimSpace(persistenceRoot)
 	if trimmedRoot == "" {
@@ -274,15 +271,6 @@ func NewStore(persistenceRoot string, db *sql.DB, sessionRecords session.RecordS
 		return nil, err
 	}
 	return store, nil
-}
-
-func RegisterBinding(ctx context.Context, persistenceRoot string, workspaceRoot string) (Binding, error) {
-	store, err := Open(persistenceRoot)
-	if err != nil {
-		return Binding{}, err
-	}
-	defer func() { _ = store.Close() }()
-	return store.RegisterWorkspaceBinding(ctx, workspaceRoot)
 }
 
 func (s *Store) Close() error {
@@ -774,15 +762,7 @@ func (s *Store) ListSessionsTargetingWorktreePage(ctx context.Context, worktreeI
 	return page, nil
 }
 
-func (s *Store) lookupWorkspaceBinding(ctx context.Context, workspaceRoot string) (Binding, error) {
-	if s == nil || s.queries == nil {
-		return Binding{}, errors.New("metadata store is required")
-	}
-	return lookupWorkspaceBindingWithQueries(ctx, s.queries, workspaceRoot)
-}
-
 func lookupWorkspaceBindingWithQueries(ctx context.Context, q *sqlitegen.Queries, workspaceRoot string) (Binding, error) {
-	// Registration and persistence use the same root identity as the stored row.
 	canonicalRoot, err := config.CanonicalWorkspaceRoot(workspaceRoot)
 	if err != nil {
 		return Binding{}, err
@@ -822,16 +802,40 @@ func (s *Store) CreateProjectForWorkspaceWithKey(ctx context.Context, workspaceR
 	if s == nil || s.queries == nil {
 		return Binding{}, errors.New("metadata store is required")
 	}
-	trimmedProjectName := strings.TrimSpace(projectName)
+	projectName = strings.TrimSpace(projectName)
 	canonicalRoot, err := config.CanonicalWorkspaceRoot(workspaceRoot)
 	if err != nil {
 		return Binding{}, err
 	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Binding{}, fmt.Errorf("begin project creation: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	q := s.queries.WithTx(tx)
 	now := time.Now().UTC()
 	projectID := uuid.NewString()
-	workspaceID := "workspace-" + uuid.NewString()
-	workspaceName := filepath.Base(canonicalRoot)
-	return s.insertWorkspaceBinding(ctx, canonicalRoot, trimmedProjectName, strings.TrimSpace(projectKey), workspaceName, projectID, workspaceID, now, true)
+	if err := q.UpsertProject(ctx, sqlitegen.UpsertProjectParams{
+		ID: projectID, DisplayName: projectName, MetadataJson: "{}",
+		CreatedAtUnixMs: now.UnixMilli(), UpdatedAtUnixMs: now.UnixMilli(),
+	}); err != nil {
+		return Binding{}, fmt.Errorf("create project: %w", err)
+	}
+	key, err := setInitialProjectKey(ctx, q, projectID, projectName, projectKey, now.UnixMilli())
+	if err != nil {
+		return Binding{}, err
+	}
+	binding, err := insertWorkspaceBinding(ctx, q, workspaceBindingInsert{
+		ProjectID: projectID, ProjectName: projectName, ProjectKey: key,
+		CanonicalRoot: canonicalRoot, UpdatedAt: now, Primary: true,
+	})
+	if err != nil {
+		return Binding{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Binding{}, fmt.Errorf("commit project creation: %w", err)
+	}
+	return binding, nil
 }
 
 type ProjectWorkspaceAttachResult struct {
@@ -1340,94 +1344,6 @@ func (s *Store) lookupProjectWorkspaceBinding(ctx context.Context, projectID str
 	return lookupProjectWorkspaceBindingWithQueries(ctx, s.queries, projectID, canonicalRoot)
 }
 
-func (s *Store) RegisterWorkspaceBinding(ctx context.Context, workspaceRoot string) (Binding, error) {
-	if s == nil || s.queries == nil {
-		return Binding{}, errors.New("metadata store is required")
-	}
-	if binding, err := s.lookupWorkspaceBinding(ctx, workspaceRoot); err == nil {
-		return binding, nil
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		return Binding{}, err
-	}
-	canonicalRoot, err := config.CanonicalWorkspaceRoot(workspaceRoot)
-	if err != nil {
-		return Binding{}, err
-	}
-	if registerWorkspaceBindingAfterLookupMissHook != nil {
-		registerWorkspaceBindingAfterLookupMissHook()
-	}
-	return s.registerWorkspaceBindingConverged(ctx, canonicalRoot)
-}
-
-func (s *Store) registerWorkspaceBindingConverged(ctx context.Context, canonicalRoot string) (Binding, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Binding{}, fmt.Errorf("begin workspace registration tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	q := s.queries.WithTx(tx)
-	if _, err := q.AcquireWorkspaceRegistrationLock(ctx); err != nil {
-		return Binding{}, fmt.Errorf("acquire workspace registration lock: %w", err)
-	}
-	rows, err := q.ListWorkspaceBindingsByCanonicalRoot(ctx, canonicalRoot)
-	if err != nil {
-		return Binding{}, fmt.Errorf("lookup workspace binding: %w", err)
-	}
-	binding, err := bindingFromCanonicalRootRows(canonicalRoot, rows)
-	if err == nil {
-		if err := tx.Commit(); err != nil {
-			return Binding{}, fmt.Errorf("commit workspace registration lookup tx: %w", err)
-		}
-		return binding, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return Binding{}, err
-	}
-
-	now := time.Now().UTC()
-	projectID := uuid.NewString()
-	workspaceID := "workspace-" + uuid.NewString()
-	displayName := filepath.Base(canonicalRoot)
-	if err := q.UpsertProject(ctx, sqlitegen.UpsertProjectParams{
-		ID:              projectID,
-		DisplayName:     displayName,
-		CreatedAtUnixMs: now.UnixMilli(),
-		UpdatedAtUnixMs: now.UnixMilli(),
-		MetadataJson:    "{}",
-	}); err != nil {
-		return Binding{}, fmt.Errorf("upsert project: %w", err)
-	}
-	storedProjectKey, err := setInitialProjectKey(ctx, q, projectID, displayName, "", now.UnixMilli())
-	if err != nil {
-		return Binding{}, err
-	}
-	inserted, err := insertWorkspaceBindingWithQueries(ctx, q, workspaceBindingInsert{
-		ID:            workspaceID,
-		ProjectID:     projectID,
-		CanonicalRoot: canonicalRoot,
-		UpdatedAt:     now,
-		Primary:       true,
-	})
-	if err != nil {
-		return Binding{}, err
-	}
-	if !inserted {
-		return Binding{}, fmt.Errorf("workspace %q could not be registered", canonicalRoot)
-	}
-	if err := tx.Commit(); err != nil {
-		return Binding{}, fmt.Errorf("commit workspace registration tx: %w", err)
-	}
-	return Binding{
-		ProjectID:       projectID,
-		ProjectKey:      storedProjectKey,
-		ProjectName:     displayName,
-		WorkspaceID:     workspaceID,
-		CanonicalRoot:   canonicalRoot,
-		WorkspaceName:   displayName,
-		WorkspaceStatus: availabilityForPath(canonicalRoot),
-	}, nil
-}
-
 func bindingFromCanonicalRootRow(row sqlitegen.ListWorkspaceBindingsByCanonicalRootRow) Binding {
 	return bindingFromWorkspaceFields(
 		row.ProjectID,
@@ -1739,16 +1655,18 @@ func projectKeyBase(value string) string {
 }
 
 type workspaceBindingInsert struct {
-	ID            string
 	ProjectID     string
+	ProjectName   string
+	ProjectKey    string
 	CanonicalRoot string
 	UpdatedAt     time.Time
 	Primary       bool
 }
 
-func insertWorkspaceBindingWithQueries(ctx context.Context, q *sqlitegen.Queries, insert workspaceBindingInsert) (bool, error) {
+func insertWorkspaceBinding(ctx context.Context, q *sqlitegen.Queries, insert workspaceBindingInsert) (Binding, error) {
+	id := "workspace-" + uuid.NewString()
 	rows, err := q.InsertWorkspaceBinding(ctx, sqlitegen.InsertWorkspaceBindingParams{
-		ID:                insert.ID,
+		ID:                id,
 		ProjectID:         insert.ProjectID,
 		CanonicalRootPath: insert.CanonicalRoot,
 		GitMetadataJson:   "{}",
@@ -1756,96 +1674,25 @@ func insertWorkspaceBindingWithQueries(ctx context.Context, q *sqlitegen.Queries
 		UpdatedAtUnixMs:   insert.UpdatedAt.UnixMilli(),
 	})
 	if err != nil {
-		return false, fmt.Errorf("insert workspace binding: %w", err)
-	}
-	if rows == 0 {
-		return false, nil
-	}
-	if !insert.Primary {
-		return true, nil
-	}
-	updatedProject, err := q.SetProjectPrimaryWorkspace(ctx, sqlitegen.SetProjectPrimaryWorkspaceParams{
-		WorkspaceID:     insert.ID,
-		UpdatedAtUnixMs: insert.UpdatedAt.UnixMilli(),
-		ProjectID:       insert.ProjectID,
-	})
-	if err != nil {
-		return false, fmt.Errorf("set project primary workspace: %w", err)
-	}
-	if updatedProject == 0 {
-		return false, fmt.Errorf("%w: %q", serverapi.ErrProjectNotFound, insert.ProjectID)
-	}
-	return true, nil
-}
-
-func (s *Store) insertWorkspaceBinding(ctx context.Context, canonicalRoot string, projectDisplayName string, projectKey string, workspaceDisplayName string, projectID string, workspaceID string, now time.Time, isPrimary bool) (Binding, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return Binding{}, fmt.Errorf("begin workspace binding tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	q := s.queries.WithTx(tx)
-	if err := q.UpsertProject(ctx, sqlitegen.UpsertProjectParams{
-		ID:              projectID,
-		DisplayName:     projectDisplayName,
-		CreatedAtUnixMs: now.UnixMilli(),
-		UpdatedAtUnixMs: now.UnixMilli(),
-		MetadataJson:    "{}",
-	}); err != nil {
-		return Binding{}, fmt.Errorf("upsert project: %w", err)
-	}
-	storedProjectKey, err := setInitialProjectKey(ctx, q, projectID, projectDisplayName, projectKey, now.UnixMilli())
-	if err != nil {
-		return Binding{}, err
-	}
-	if insertWorkspaceBindingAfterProjectUpsertHook != nil {
-		insertWorkspaceBindingAfterProjectUpsertHook()
-	}
-	inserted, err := insertWorkspaceBindingWithQueries(ctx, q, workspaceBindingInsert{
-		ID:            workspaceID,
-		ProjectID:     projectID,
-		CanonicalRoot: canonicalRoot,
-		UpdatedAt:     now,
-		Primary:       isPrimary,
-	})
-	if err != nil {
-		if rollbackErr := tx.Rollback(); rollbackErr != nil {
-			return Binding{}, fmt.Errorf("rollback workspace binding tx: %w", rollbackErr)
-		}
 		return Binding{}, fmt.Errorf("insert workspace binding: %w", err)
 	}
-	if !inserted {
-		if rollbackErr := tx.Rollback(); rollbackErr != nil {
-			return Binding{}, fmt.Errorf("rollback workspace binding tx: %w", rollbackErr)
+	if rows == 0 {
+		return Binding{}, fmt.Errorf("workspace %q could not be attached to project %q", insert.CanonicalRoot, insert.ProjectID)
+	}
+	if insert.Primary {
+		updatedProject, err := q.SetProjectPrimaryWorkspace(ctx, sqlitegen.SetProjectPrimaryWorkspaceParams{
+			WorkspaceID:     id,
+			UpdatedAtUnixMs: insert.UpdatedAt.UnixMilli(),
+			ProjectID:       insert.ProjectID,
+		})
+		if err != nil {
+			return Binding{}, fmt.Errorf("set project primary workspace: %w", err)
 		}
-		if binding, recovered := s.recoverWorkspaceBindingAfterCanonicalRootConflict(ctx, canonicalRoot, workspaceID); recovered {
-			return binding, nil
+		if updatedProject == 0 {
+			return Binding{}, fmt.Errorf("%w: %q", serverapi.ErrProjectNotFound, insert.ProjectID)
 		}
-		return Binding{}, fmt.Errorf("insert workspace binding: canonical root %q conflict was not recoverable", canonicalRoot)
 	}
-	if err := tx.Commit(); err != nil {
-		return Binding{}, fmt.Errorf("commit workspace binding tx: %w", err)
-	}
-	return Binding{
-		ProjectID:       projectID,
-		ProjectKey:      storedProjectKey,
-		ProjectName:     projectDisplayName,
-		WorkspaceID:     workspaceID,
-		CanonicalRoot:   canonicalRoot,
-		WorkspaceName:   workspaceDisplayName,
-		WorkspaceStatus: availabilityForPath(canonicalRoot),
-	}, nil
-}
-
-func (s *Store) recoverWorkspaceBindingAfterCanonicalRootConflict(ctx context.Context, canonicalRoot string, workspaceID string) (Binding, bool) {
-	binding, lookupErr := s.lookupWorkspaceBinding(ctx, canonicalRoot)
-	if lookupErr != nil {
-		return Binding{}, false
-	}
-	if strings.TrimSpace(binding.WorkspaceID) == strings.TrimSpace(workspaceID) {
-		return Binding{}, false
-	}
-	return binding, true
+	return bindingFromWorkspaceFields(insert.ProjectID, insert.ProjectKey, insert.ProjectName, id, insert.CanonicalRoot), nil
 }
 
 func (s *Store) ListProjects(ctx context.Context) ([]clientui.ProjectSummary, error) {
