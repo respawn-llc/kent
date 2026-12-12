@@ -125,7 +125,7 @@ func (r *agentResource) currentExecution() (ExecutionHandle, bool) {
 	if r.current == nil {
 		return nil, false
 	}
-	return executionHandle{execution: r.current}, true
+	return r.current, true
 }
 
 func (r *agentResource) pinLocked() error {

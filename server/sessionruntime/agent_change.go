@@ -49,7 +49,7 @@ func (a *Authority) WithSessionAgentChange(ctx context.Context, sessionID runtim
 			if err := current.awaitDone(runCtx); err != nil {
 				return err
 			}
-			if err := current.stopError(); err != nil {
+			if err := current.stopErr; err != nil {
 				return err
 			}
 		}
