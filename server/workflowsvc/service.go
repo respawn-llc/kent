@@ -90,44 +90,13 @@ func (e *manualMoveNoOpBeforeInterruptError) Error() string {
 }
 
 type executionTargetInfrastructure interface {
-	InspectProspectiveInitialTaskBranch(context.Context, InitialTaskBranchInspectionRequest) error
-	AssertInitialTaskBranch(context.Context, InitialTaskBranchAssertionRequest) error
-	ResolveExecutionTarget(context.Context, ExecutionTargetResolveRequest) (workflowstore.ExecutionTargetSnapshot, error)
-	MaterializeExecutionTarget(context.Context, ExecutionTargetMaterializeRequest) (ExecutionTargetMaterialization, error)
+	InspectProspectiveInitialTaskBranch(context.Context, string, string) error
+	AssertInitialTaskBranch(context.Context, workflow.TaskID, string) error
+	ResolveExecutionTarget(context.Context, string, workflow.ExecutionTargetSelection) (workflowstore.ExecutionTargetSnapshot, error)
+	PrepareTaskExecutionRoot(context.Context, worktree.TaskExecutionRootPreparationRequest) (worktree.TaskWorktreeMaterialization, error)
 	RestoreExecutionTarget(context.Context, workflow.ExecutionTargetRestoreRequest) error
 	InspectExecutionTarget(context.Context, workflow.ExecutionTargetRestoreRequest) error
-	InspectReplacementBranch(context.Context, workflow.TaskID, *string) error
-}
-
-type InitialTaskBranchInspectionRequest struct {
-	SourceWorkspaceRoot string
-	BranchName          string
-}
-
-type InitialTaskBranchAssertionRequest struct {
-	TaskID     workflow.TaskID
-	BranchName string
-}
-
-type ExecutionTargetResolveRequest struct {
-	SourceWorkspaceRoot string
-	Selection           workflow.ExecutionTargetSelection
-}
-
-type ExecutionTargetMaterializeRequest struct {
-	Purpose                worktree.TaskExecutionRootPreparationPurpose
-	TaskID                 workflow.TaskID
-	SetupOperationID       *worktreecontract.SetupOperationID
-	Snapshot               workflowstore.ExecutionTargetSnapshot
-	SetupRequirement       worktreecontract.SetupRequirement
-	InitialBranchAssertion *string
-}
-
-type ExecutionTargetMaterialization struct {
-	RetainedRoot             *workflowstore.ManagedExecutionRoot
-	SetupResult              *worktree.WorktreeSetupResult
-	RetainedWorktree         *worktreepb.RegisteredFacts
-	RetainedPreviousWorktree *worktreepb.RetainedPreviousWorktree
+	InspectTaskReplacementBranch(context.Context, workflow.TaskID, *string) error
 }
 
 var errExecutionTargetInfrastructureRequired = errors.New("execution target infrastructure is required")
@@ -1077,10 +1046,7 @@ func (s *Service) preflightInitialTaskBranch(
 	}
 	if targetContext.Task.ManagedWorktreeID != nil {
 		if requestedBranchName != nil {
-			if err := s.executionTargets.AssertInitialTaskBranch(ctx, InitialTaskBranchAssertionRequest{
-				TaskID:     targetContext.Task.ID,
-				BranchName: *requestedBranchName,
-			}); err != nil {
+			if err := s.executionTargets.AssertInitialTaskBranch(ctx, targetContext.Task.ID, *requestedBranchName); err != nil {
 				return nil, false, err
 			}
 		}
@@ -1099,10 +1065,7 @@ func (s *Service) preflightInitialTaskBranch(
 	if branchName == nil {
 		return nil, false, fmt.Errorf("task %q has no pending initial managed branch", targetContext.Task.ID)
 	}
-	if err := s.executionTargets.InspectProspectiveInitialTaskBranch(ctx, InitialTaskBranchInspectionRequest{
-		SourceWorkspaceRoot: targetContext.SourceWorkspaceRoot,
-		BranchName:          *branchName,
-	}); err != nil {
+	if err := s.executionTargets.InspectProspectiveInitialTaskBranch(ctx, targetContext.SourceWorkspaceRoot, *branchName); err != nil {
 		return nil, false, err
 	}
 	if requestedBranchName != nil && targetContext.Task.ExecutionTarget == nil {
@@ -1152,10 +1115,7 @@ func (s *Service) resolveInitiatingActionTarget(
 			Mode: selection.Mode, Provenance: workflowstore.ExecutionTargetProvenanceResolved,
 		}, nil, nil
 	}
-	snapshot, err := s.executionTargets.ResolveExecutionTarget(ctx, ExecutionTargetResolveRequest{
-		SourceWorkspaceRoot: targetContext.SourceWorkspaceRoot,
-		Selection:           selection,
-	})
+	snapshot, err := s.executionTargets.ResolveExecutionTarget(ctx, targetContext.SourceWorkspaceRoot, selection)
 	if err != nil {
 		if !preflight.explicit {
 			if requirement, ok := configuredTargetSelectionRequirement(selection, err); ok {
@@ -1176,7 +1136,7 @@ func (s *Service) resolveInitiatingActionTarget(
 		return nil, nil, err
 	}
 	if preflight.originalUnavailable != nil {
-		if err := s.executionTargets.InspectReplacementBranch(ctx, targetContext.Task.ID, preflight.initialBranchAssertion); err != nil {
+		if err := s.executionTargets.InspectTaskReplacementBranch(ctx, targetContext.Task.ID, preflight.initialBranchAssertion); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -1224,16 +1184,15 @@ func (s *Service) materializeInitiatingActionTarget(
 	if preflight.originalUnavailable != nil {
 		purpose = worktree.TaskExecutionRootReplacement
 	}
-	materialization, materializationErr := s.executionTargets.MaterializeExecutionTarget(ctx, ExecutionTargetMaterializeRequest{
-		Purpose:                purpose,
-		TaskID:                 taskID,
-		SetupOperationID:       setupOperationID,
-		Snapshot:               *snapshot,
-		SetupRequirement:       worktreecontract.SetupRequirementRequired,
-		InitialBranchAssertion: preflight.initialBranchAssertion,
-	})
+	request := worktree.TaskExecutionRootPreparationRequest{
+		Purpose: purpose, TaskID: taskID, SetupOperationID: setupOperationID, Snapshot: *snapshot,
+	}
+	if snapshot.Mode != workflow.ExecutionTargetModeNone {
+		request.BranchName = preflight.initialBranchAssertion
+	}
+	materialization, materializationErr := s.executionTargets.PrepareTaskExecutionRoot(ctx, request)
 	prepared := preparedInitiatingActionTarget{
-		retainedWorktree:         materialization.RetainedWorktree,
+		retainedWorktree:         materialization.Worktree.GetRegistered(),
 		retainedPreviousWorktree: materialization.RetainedPreviousWorktree,
 		setupResult:              materialization.SetupResult,
 	}
@@ -1257,7 +1216,7 @@ func (s *Service) materializeInitiatingActionTarget(
 		}
 	}
 	if snapshot.Mode != workflow.ExecutionTargetModeNone {
-		root.Managed = materialization.RetainedRoot
+		root.Managed = materialization.ManagedRoot()
 		if root.Managed == nil {
 			if materializationErr == nil {
 				return prepared, errors.New("execution target materialization returned no managed root")

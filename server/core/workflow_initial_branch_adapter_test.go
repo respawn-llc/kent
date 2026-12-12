@@ -17,7 +17,6 @@ import (
 	"core/server/workflow"
 	"core/server/workflowconfig"
 	"core/server/workflowstore"
-	"core/server/workflowsvc"
 	"core/server/worktreeservice"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
@@ -140,42 +139,31 @@ func TestTaskExecutionTargetInfrastructureCarriesPostCreationBranchAssertion(t *
 		t.Fatalf("workflowstore.New: %v", err)
 	}
 	taskID := createCoreInitialBranchTask(t, store, binding.ProjectID)
-	git := worktree.NewGitInspector(nil)
 	worktreeService := appCore.bundles.Worktrees.worktrees.(*worktree.Service)
-	infrastructure := taskExecutionTargetInfrastructure{service: worktreeService, git: git}
 	targetContext, err := store.GetTaskExecutionTargetContext(ctx, taskID)
 	if err != nil {
 		t.Fatalf("GetTaskExecutionTargetContext: %v", err)
 	}
 	branchA := *targetContext.Task.PendingInitialManagedBranchName
-	revision, err := git.ResolveHEAD(ctx, workspace)
+	snapshot, err := worktreeService.ResolveExecutionTarget(ctx, workspace, workflow.ExecutionTargetSelection{Mode: workflow.ExecutionTargetModeHead})
 	if err != nil {
 		t.Fatalf("ResolveHEAD: %v", err)
 	}
-	preparedRoot, err := worktreeService.PrepareTaskExecutionRoot(
+	materialized, err := worktreeService.PrepareTaskExecutionRoot(
 		ctx,
 		worktree.TaskExecutionRootPreparationRequest{
-			TaskID: taskID, ManagedTarget: &revision,
-			SetupRequirement: worktreecontract.SetupRequirementRequired,
+			TaskID: taskID, Snapshot: snapshot,
 		},
 	)
 	if err != nil {
 		t.Fatalf("PrepareTaskExecutionRoot: %v", err)
 	}
-	materialized := preparedRoot.Materialization
-	if materialized == nil {
+	if materialized.Worktree == nil {
 		t.Fatal("managed Task preparation omitted its Worktree")
-	}
-	requestedRef := revision.RequestedRef
-	commitOID := revision.CommitOID
-	snapshot := workflowstore.ExecutionTargetSnapshot{
-		Mode: workflow.ExecutionTargetModeHead, RequestedRef: &requestedRef,
-		ResolvedRef: revision.CanonicalRef, CommitOID: &commitOID,
-		Provenance: workflowstore.ExecutionTargetProvenanceResolved,
 	}
 	plan, err := store.PlanTaskStart(ctx, taskID, &workflowstore.ExecutionTargetCandidate{
 		Snapshot: snapshot,
-		Root:     preparedRoot.Root,
+		Root:     workflowstore.ExecutionRoot{SourceWorkspaceID: binding.WorkspaceID, SourceWorkspaceRoot: targetContext.SourceWorkspaceRoot, Managed: materialized.ManagedRoot()},
 	})
 	if err != nil {
 		t.Fatalf("PlanTaskStart: %v", err)
@@ -184,15 +172,11 @@ func TestTaskExecutionTargetInfrastructureCarriesPostCreationBranchAssertion(t *
 	if _, err := store.CommitTaskStart(ctx, plan, sessions); err != nil {
 		t.Fatalf("CommitTaskStart: %v", err)
 	}
-	if err := infrastructure.AssertInitialTaskBranch(ctx, workflowsvc.InitialTaskBranchAssertionRequest{
-		TaskID: taskID, BranchName: branchA,
-	}); err != nil {
+	if err := worktreeService.AssertInitialTaskBranch(ctx, taskID, branchA); err != nil {
 		t.Fatalf("AssertInitialTaskBranch exact assertion: %v", err)
 	}
 	branchB := "feature/other-branch"
-	err = infrastructure.AssertInitialTaskBranch(ctx, workflowsvc.InitialTaskBranchAssertionRequest{
-		TaskID: taskID, BranchName: branchB,
-	})
+	err = worktreeService.AssertInitialTaskBranch(ctx, taskID, branchB)
 	var mismatch *serverapi.WorkflowTaskInitialBranchError
 	if !errors.As(err, &mismatch) ||
 		mismatch.Reason != serverapi.WorkflowTaskInitialBranchErrorReasonPostCreationMismatch ||
@@ -201,12 +185,12 @@ func TestTaskExecutionTargetInfrastructureCarriesPostCreationBranchAssertion(t *
 		*mismatch.ExistingBranchName != branchA {
 		t.Fatalf("AssertInitialTaskBranch error = %T %+v, want %q versus %q mismatch", err, err, branchB, branchA)
 	}
-	if err := infrastructure.RestoreExecutionTarget(ctx, workflow.ExecutionTargetRestoreRequest{
+	if err := worktreeService.RestoreExecutionTarget(ctx, workflow.ExecutionTargetRestoreRequest{
 		TaskID: taskID, InitialBranchAssertion: &branchA,
 	}); err != nil {
 		t.Fatalf("RestoreExecutionTarget exact assertion reuse: %v", err)
 	}
-	err = infrastructure.RestoreExecutionTarget(ctx, workflow.ExecutionTargetRestoreRequest{
+	err = worktreeService.RestoreExecutionTarget(ctx, workflow.ExecutionTargetRestoreRequest{
 		TaskID: taskID, InitialBranchAssertion: &branchB,
 	})
 	mismatch = nil
