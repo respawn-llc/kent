@@ -443,71 +443,6 @@ func TestCurrentNodeControllerExplicitResumeReconcilesStoppedTaskWithoutNotifica
 	}
 }
 
-func TestCurrentNodeControllerTaskInterruptDrainsReservationOnlyAlongsideLiveScope(t *testing.T) {
-	shellPath, err := exec.LookPath("sh")
-	if err != nil {
-		t.Skipf("sh executable unavailable: %v", err)
-	}
-	queue := newControllerQueueFixture(t, 2)
-	queue.tasks[0].moveBranches(t, queue.tasks[0].branchPlan(t))
-	live := queue.tasks[0].reference(t, 0)
-	reserved := queue.tasks[0].reference(t, 1)
-	store := &currentNodeControllerStore{Store: queue.tasks[0].store, queueFixture: queue}
-	var controller *CurrentNodeController
-	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{})
-	runner := &recordingScriptRunner{
-		authority: authority,
-		command: sessionruntime.ScriptCommand{
-			Path: shellPath,
-			Args: []string{"-c", "trap 'exit 0' TERM; while :; do sleep 1; done"},
-		},
-		started: make(chan workflow.CurrentNodeReference, 1),
-	}
-	controller = newCurrentNodeControllerForTest(t, store, runner, authority, 1)
-	t.Cleanup(func() {
-		if err := controller.Close(); err != nil {
-			t.Errorf("close controller: %v", err)
-		}
-		if err := authority.Close(context.Background()); err != nil {
-			t.Errorf("close authority: %v", err)
-		}
-	})
-
-	startLiveTestWorkflowScript(t, controller, authority, live, sessionruntime.DetachedScriptExecutionRequest{Command: runner.command})
-	waitForRunningCurrentNode(t, authority, live)
-	reservedKey, err := reserved.Key()
-	if err != nil {
-		t.Fatalf("reserved key: %v", err)
-	}
-	controller.mu.Lock()
-	controller.agentCapacityActive = 1
-	controller.automaticReservations[reservedKey] = currentNodeQueuedStart{
-		reference:  reserved,
-		policy:     currentNodeAdmissionAutomaticAgent,
-		completion: newCurrentNodeAdmissionCompletion(),
-		agentCapacityLease: &currentNodeAgentCapacityLease{
-			owner: currentNodeAgentCapacityReservation,
-		},
-	}
-	controller.mu.Unlock()
-
-	if err := controller.Interrupt(context.Background(), InterruptSelector{TaskID: live.TaskID}); err != nil {
-		t.Fatalf("task interrupt: %v", err)
-	}
-	if _, interrupted := store.interruption(reserved); !interrupted {
-		t.Fatal("task interrupt did not persist the drained reservation interruption")
-	}
-	if err := controller.EnsureTaskQuiescent(live.TaskID); err != nil {
-		t.Fatalf("task remains non-quiescent after interrupt: %v", err)
-	}
-	controller.mu.Lock()
-	if controller.agentCapacityActive != 0 {
-		controller.mu.Unlock()
-		t.Fatalf("Agent capacity after draining reservation = %d, want 0", controller.agentCapacityActive)
-	}
-	controller.mu.Unlock()
-}
-
 func TestCurrentNodeControllerInterruptingScriptDoesNotReleaseAgentCapacity(t *testing.T) {
 	shellPath, err := exec.LookPath("sh")
 	if err != nil {
@@ -667,36 +602,6 @@ func TestCurrentNodeControllerTaskInterruptDrainsConcurrencyQueuedWorkAlongsideR
 		if interruption.reason != workflow.CurrentNodeInterruptionReasonUserInterrupt {
 			t.Fatalf("current node %v interruption reason = %q, want user interrupt", reference, interruption.reason)
 		}
-	}
-}
-
-func TestCurrentNodeControllerReservationDoesNotAuthorizeTaskInterrupt(t *testing.T) {
-	reference := currentNodeReferenceForControllerTest(t, "task-reservation-no-live", "node-agent")
-	store := &currentNodeControllerStore{}
-	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{})
-	controller := newCurrentNodeControllerForTest(t, store, &countingCurrentNodeRunner{}, authority, 1)
-	t.Cleanup(func() {
-		if err := controller.Close(); err != nil {
-			t.Errorf("close controller: %v", err)
-		}
-		if err := authority.Close(context.Background()); err != nil {
-			t.Errorf("close authority: %v", err)
-		}
-	})
-
-	key, err := reference.Key()
-	if err != nil {
-		t.Fatalf("reference key: %v", err)
-	}
-	controller.mu.Lock()
-	controller.automaticReservations[key] = currentNodeQueuedStart{reference: reference, policy: currentNodeAdmissionAutomaticAgent}
-	controller.mu.Unlock()
-
-	if err := controller.Interrupt(context.Background(), InterruptSelector{TaskID: reference.TaskID}); !errors.Is(err, ErrNoInterruptibleExecution) {
-		t.Fatalf("reservation-only task interrupt error = %v, want %v", err, ErrNoInterruptibleExecution)
-	}
-	if err := controller.EnsureTaskQuiescent(reference.TaskID); !errors.Is(err, ErrTaskExecutionNotQuiescent) {
-		t.Fatalf("reservation-only task quiescence = %v, want %v", err, ErrTaskExecutionNotQuiescent)
 	}
 }
 

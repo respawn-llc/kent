@@ -267,6 +267,12 @@ func TestEnsureSessionExecutionJoinsConcurrentExplicitAdmission(t *testing.T) {
 	if err != nil || len(nodes) != 1 || nodes[0].SessionID == nil {
 		t.Fatalf("committed target Session: %+v, %v", nodes, err)
 	}
+	if err := controller.EnsureTaskQuiescent(reference.TaskID); !errors.Is(err, ErrTaskExecutionNotQuiescent) {
+		t.Fatalf("Task quiescence before scope publication = %v, want busy", err)
+	}
+	if err := controller.Interrupt(context.Background(), InterruptSelector{TaskID: reference.TaskID}); !errors.Is(err, ErrNoInterruptibleExecution) {
+		t.Fatalf("Task Interrupt before scope publication = %v, want no live execution", err)
+	}
 	finished := make(chan error, 1)
 	go func() {
 		_, err := controller.EnsureSessionExecution(context.Background(), *nodes[0].SessionID)
