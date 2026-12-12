@@ -29,9 +29,9 @@ import (
 func TestListWorktreesMarksNonterminalTaskWorktreeInUse(t *testing.T) {
 	env := newEmulatedServiceTestEnv(t)
 	task, _ := createTaskWorktreeTestTask(t, env)
-	materialized, err := materializeInitialTaskWorktree(env.ctx, env.service, InitialTaskWorktreeMaterializationRequest{
-		TaskID:         task.ID,
-		ResolvedTarget: resolveTaskWorktreeTestHEAD(t, env, env.workspaceRoot),
+	materialized, err := env.service.PrepareTaskExecutionRoot(env.ctx, TaskExecutionRootPreparationRequest{
+		TaskID:   task.ID,
+		Snapshot: taskTargetSnapshot(resolveTaskWorktreeTestHEAD(t, env, env.workspaceRoot)),
 	})
 	if err != nil {
 		t.Fatalf("materialize task Worktree: %v", err)
@@ -110,9 +110,9 @@ func TestListWorktreesExcludesTerminalTaskFromInUse(t *testing.T) {
 func TestListWorktreesMarksMissingTaskWorktreeInUse(t *testing.T) {
 	env := newEmulatedServiceTestEnv(t)
 	task, _ := createTaskWorktreeTestTask(t, env)
-	materialized, err := materializeInitialTaskWorktree(env.ctx, env.service, InitialTaskWorktreeMaterializationRequest{
-		TaskID:         task.ID,
-		ResolvedTarget: resolveTaskWorktreeTestHEAD(t, env, env.workspaceRoot),
+	materialized, err := env.service.PrepareTaskExecutionRoot(env.ctx, TaskExecutionRootPreparationRequest{
+		TaskID:   task.ID,
+		Snapshot: taskTargetSnapshot(resolveTaskWorktreeTestHEAD(t, env, env.workspaceRoot)),
 	})
 	if err != nil {
 		t.Fatalf("materialize task Worktree: %v", err)
