@@ -39,19 +39,9 @@ func (e *Engine) RunWhenIdle(ctx context.Context, activeKind ActiveKind, fn func
 	if fn == nil {
 		return nil
 	}
-	return runExclusiveStepWhenIdle(ctx, e.stepLifecycle, activeKind, nil, func(context.Context, string) error {
+	return e.stepLifecycle.RunNext(ctx, exclusiveStepOptions{ActiveKind: activeKind}, func(context.Context, string) error {
 		return fn()
 	})
-}
-
-func runExclusiveStepWhenIdle(ctx context.Context, steps *defaultExclusiveStepLifecycle, activeKind ActiveKind, reservation *exclusiveStepReservation, fn func(context.Context, string) error) error {
-	if steps == nil {
-		return errors.New("exclusive step lifecycle is required")
-	}
-	if fn == nil {
-		return nil
-	}
-	return steps.RunNext(ctx, exclusiveStepOptions{ActiveKind: activeKind, Reservation: reservation}, fn)
 }
 
 func (e *Engine) RunWhenIdleBeforeQueuedUserWork(ctx context.Context, activeKind ActiveKind, fn func() error) error {
@@ -95,28 +85,26 @@ func (e *Engine) ScheduleWorktreeTransitionWithAcceptance(
 	err = e.scheduleOperationalPendingWork(ctx, operationalPendingWorkRequest{
 		item:   item,
 		accept: accept,
-		run: func(pendingCtx context.Context, reservation *exclusiveStepReservation, pendingItem runtimeinput.PendingWorkItem) error {
+		run: func(pendingCtx context.Context, reservation *exclusiveStepWaiter) error {
 			e.pauseQueuedUserAutoDrain()
 			defer e.resumeQueuedUserAutoDrain()
-			runErr := runExclusiveStepWhenIdle(
+			runErr := e.stepLifecycle.RunNext(
 				pendingCtx,
-				e.stepLifecycle,
-				ActiveKindRuntimeMaintenance,
-				reservation,
+				exclusiveStepOptions{ActiveKind: ActiveKindRuntimeMaintenance, Reservation: reservation},
 				func(stepCtx context.Context, _ string) error {
 					runErr := fn(stepCtx)
-					if worktreeFailureRequiresTechnicalRestoration(runErr) {
-						runErr = errors.Join(runErr, e.publishPendingWorkTechnicalRestoration(pendingItem))
+					failure := classifyWorktreeSchedulingError(runErr)
+					if failure.indeterminate != nil {
+						e.FailQueuedUserMessages(QueuedUserMessageFailureRuntimeUnavailable)
+					}
+					if failure.technical {
+						runErr = errors.Join(runErr, e.publishPendingWorkTechnicalRestoration(item))
 					}
 					return runErr
 				},
 			)
-			if worktreeFailureIsApplied(runErr) {
+			if classifyWorktreeSchedulingError(runErr).applied {
 				e.surfaceRunError(runErr)
-			}
-			if worktreeFailureIsIndeterminate(runErr) {
-				e.closeAdmissionAfterRuntimeAbort()
-				e.FailQueuedUserMessages(QueuedUserMessageFailureRuntimeUnavailable)
 			}
 			return runErr
 		},
@@ -131,24 +119,19 @@ func (e *Engine) RunExecutionTargetTransition(ctx context.Context, onScheduled f
 	if fn == nil {
 		return nil
 	}
-	reservation := &exclusiveStepReservation{
-		Kind:      exclusiveStepReservationWorktreeTransition,
-		queueable: true,
-	}
-	if err := e.stepLifecycle.AcquireReservation(reservation); err != nil {
+	reservation, err := e.stepLifecycle.reserve(nil)
+	if err != nil {
 		return err
 	}
-	defer e.stepLifecycle.ReleaseReservation(reservation)
+	defer e.stepLifecycle.release(reservation)
 	if onScheduled != nil {
 		onScheduled()
 	}
 	e.pauseQueuedUserAutoDrain()
 	defer e.resumeQueuedUserAutoDrain()
-	return runExclusiveStepWhenIdle(
+	return e.stepLifecycle.RunNext(
 		ctx,
-		e.stepLifecycle,
-		ActiveKindRuntimeMaintenance,
-		reservation,
+		exclusiveStepOptions{ActiveKind: ActiveKindRuntimeMaintenance, Reservation: reservation},
 		func(context.Context, string) error {
 			return fn()
 		},
@@ -171,7 +154,9 @@ func (e *Engine) ApplyWorktreeTransitionTerminal(
 	deferred := submitEngineRuntimeOperation(e, func(operationCtx context.Context) (struct{}, error) {
 		previous := e.WorktreeReminderState()
 		err := apply(operationCtx)
-		if worktreeFailureIsIndeterminate(err) {
+		if classifyWorktreeSchedulingError(err).indeterminate != nil {
+			// Close the FIFO before its worker can pick up another mutation.
+			e.closeAdmissionAfterRuntimeAbort()
 			return struct{}{}, err
 		}
 		if _, fresh := e.generationContextSnapshot().(freshGenerationContext); fresh {
@@ -183,12 +168,18 @@ func (e *Engine) ApplyWorktreeTransitionTerminal(
 	return err
 }
 
-type worktreeSchedulingError struct{ technical, applied, indeterminate bool }
+type worktreeSchedulingError struct {
+	technical, applied bool
+	indeterminate      error
+}
 
 func classifyWorktreeSchedulingError(err error) worktreeSchedulingError {
-	var indeterminate interface{ WorktreeTransitionIndeterminate() }
+	var indeterminate interface {
+		error
+		WorktreeTransitionIndeterminate()
+	}
 	if errors.As(err, &indeterminate) {
-		return worktreeSchedulingError{indeterminate: true}
+		return worktreeSchedulingError{indeterminate: indeterminate}
 	}
 	var applied interface{ WorktreeTransitionApplied() }
 	if errors.As(err, &applied) {
@@ -198,38 +189,24 @@ func classifyWorktreeSchedulingError(err error) worktreeSchedulingError {
 	return worktreeSchedulingError{technical: errors.As(err, &technical)}
 }
 
-func worktreeFailureIsApplied(err error) bool {
-	return classifyWorktreeSchedulingError(err).applied
-}
-
-func worktreeFailureIsIndeterminate(err error) bool {
-	return classifyWorktreeSchedulingError(err).indeterminate
-}
-
-func worktreeFailureRequiresTechnicalRestoration(err error) bool {
-	return classifyWorktreeSchedulingError(err).technical
-}
-
 func (e *Engine) launchIndeterminateWorktreeLifecycleTask(task func(context.Context) error) bool {
 	if task == nil {
 		return false
 	}
 	var indeterminate error
 	return e.launchLifecycleTaskWithCompletion(func(ctx context.Context) *resultGroupFatal {
-		taskErr := task(ctx)
-		if worktreeFailureIsIndeterminate(taskErr) {
-			indeterminate = taskErr
-		}
+		// Step cleanup can join ErrEngineClosed after rollback closes admission.
+		// Report the original target failure through the retirement callback.
+		indeterminate = classifyWorktreeSchedulingError(task(ctx)).indeterminate
 		return nil
 	}, func() {
 		if indeterminate == nil {
 			return
 		}
-		var retirementErr error
 		if e.cfg.LifecycleRuntimeAbort != nil {
-			retirementErr = e.cfg.LifecycleRuntimeAbort()
+			e.surfaceRunErrorRaw(e.cfg.LifecycleRuntimeAbort())
 		}
-		e.surfaceRunErrorRaw(errors.Join(indeterminate, retirementErr))
+		e.surfaceRunErrorRaw(indeterminate)
 	})
 }
 
