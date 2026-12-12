@@ -12,6 +12,7 @@ import (
 	"core/server/core"
 	"core/server/metadata"
 	"core/server/sessionstore"
+	"core/shared/config"
 	"core/shared/protoapi"
 	chatpb "core/shared/protoapi/gen/kent/api/chat"
 	chatsettingspb "core/shared/protoapi/gen/kent/api/chat_settings"

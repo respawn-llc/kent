@@ -29,6 +29,7 @@ import (
 
 	"core/shared/apicontract"
 	remoteclient "core/shared/client"
+	"core/shared/config"
 	"core/shared/llmerrors"
 	"core/shared/protoapi"
 	authpb "core/shared/protoapi/gen/kent/api/auth"

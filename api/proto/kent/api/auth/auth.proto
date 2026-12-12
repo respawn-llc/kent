@@ -39,7 +39,10 @@ message BootstrapStatus {
     }
   ];
   BootstrapCallbackTransport callback_transport = 7;
-  AuthMethod method = 8 [(buf.validate.field).enum.defined_only = true];
+  AuthMethod method = 8 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
   string connection_id = 9 [(buf.validate.field).string.(kent.api.shared.connection_id) = true];
 }
 
@@ -129,7 +132,10 @@ message CompleteBootstrapRequest {
 }
 
 message BootstrapCompletion {
-  AuthMethod method = 3 [(buf.validate.field).enum.defined_only = true];
+  AuthMethod method = 3 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
   optional string account_id = 4 [(buf.validate.field).string.min_len = 1];
   optional string email = 5 [(buf.validate.field).string.min_len = 1];
   string connection_id = 6 [(buf.validate.field).string.(kent.api.shared.connection_id) = true];

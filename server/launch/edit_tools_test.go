@@ -1,10 +1,11 @@
 package launch
 
 import (
-	"core/internal/testharness/testsetup"
 	"errors"
+	"path/filepath"
 	"testing"
 
+	"core/internal/testharness/testsetup"
 	"core/server/sessionstore"
 	"core/shared/config"
 	"core/shared/serverapi"

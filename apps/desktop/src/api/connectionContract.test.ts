@@ -138,8 +138,16 @@ describe("Connection Selection identities", () => {
   it("requires the same alphabet in Connection outputs", () => {
     for (const id of ["openai", "local-2_api", "", "Bad", " padded ", "bad/name", "é"]) {
       const checks = [
-        () => validate(BootstrapStatusSchema, create(BootstrapStatusSchema, { connectionId: id })),
-        () => validate(BootstrapCompletionSchema, create(BootstrapCompletionSchema, { connectionId: id })),
+        () =>
+          validate(
+            BootstrapStatusSchema,
+            create(BootstrapStatusSchema, { connectionId: id, method: AuthMethod.NONE }),
+          ),
+        () =>
+          validate(
+            BootstrapCompletionSchema,
+            create(BootstrapCompletionSchema, { connectionId: id, method: AuthMethod.NONE }),
+          ),
         () =>
           validate(
             ConnectionFactsSchema,
