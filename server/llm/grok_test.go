@@ -262,6 +262,50 @@ func TestGrokHTTP529IsConfirmedOverload(t *testing.T) {
 	}
 }
 
+func TestGrokCLIProxyStreamOverloadTypes(t *testing.T) {
+	for _, providerType := range []string{"overloaded_error", "service_unavailable_error"} {
+		for _, protocol := range []config.ConnectionProtocol{
+			config.ConnectionGrokAPIKey, config.ConnectionGrokOAuthAPI, config.ConnectionGrokCLIProxy,
+		} {
+			t.Run(string(protocol)+"/"+providerType, func(t *testing.T) {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = fmt.Fprintf(w,
+						"data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"type\":%q,\"message\":\"fixture overload\"}}}\n\n",
+						providerType,
+					)
+				}))
+				defer server.Close()
+				definition := config.ProviderConnection{Protocol: protocol}
+				if protocol == config.ConnectionGrokAPIKey {
+					definition.EnvironmentVariable = textutil.Value("GROK_API_KEY")
+				}
+				selected, err := ResolveConnectionVariant(definition)
+				if err != nil {
+					t.Fatal(err)
+				}
+				provider, err := NewProviderClient(ProviderClientOptions{
+					Registration: selected, Auth: oauthStaticAuth{},
+					HTTPClient: newRewritingHTTPClient(t, server), ContextWindowTokens: 256_000,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = provider.Generate(t.Context(), Request{
+					Model: "grok-4.7", SessionID: textutil.Value("fixture"),
+					ToolChoiceMode: ToolChoiceModeAutomatic, ReasoningEffort: "high",
+				}, StreamCallbacks{})
+				var providerErr *ProviderAPIError
+				gotOverload := errors.As(err, &providerErr) && providerErr.Code == UnifiedErrorCodeProviderOverload
+				wantOverload := protocol == config.ConnectionGrokCLIProxy
+				if gotOverload != wantOverload {
+					t.Fatalf("provider error = %v, overload = %t, want %t", err, gotOverload, wantOverload)
+				}
+			})
+		}
+	}
+}
+
 func TestGrokRejectsUnsupportedEffortBeforeInference(t *testing.T) {
 	selected, err := ResolveConnectionVariant(config.ProviderConnection{Protocol: config.ConnectionGrokCLIProxy})
 	if err != nil {

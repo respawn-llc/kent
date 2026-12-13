@@ -11,10 +11,16 @@ import (
 func newGrokErrorReducer(providerID string) ProviderErrorReducer {
 	return responsesErrorReducer{
 		providerID: providerID, decode: decodeGrokErrorPayload,
-		classify: func(status *int, code, typ string, source providerErrorSource) UnifiedErrorCode {
-			category := classifyGrokError(status, code, typ)
+		classify: func(status *int, payload responsesErrorPayload, source providerErrorSource) UnifiedErrorCode {
+			category := classifyGrokError(status, payload.Code, payload.Type)
 			if category == UnifiedErrorCodeUnknown && source == providerErrorSourceHTTP &&
 				status != nil && *status == grokOverloadedStatus {
+				return UnifiedErrorCodeProviderOverload
+			}
+			if category == UnifiedErrorCodeUnknown && source == providerErrorSourceStream &&
+				providerID == string(config.ConnectionGrokCLIProxy) &&
+				payload.Origin == responsesErrorOriginNested &&
+				(payload.Type == "overloaded_error" || payload.Type == "service_unavailable_error") {
 				return UnifiedErrorCodeProviderOverload
 			}
 			if category == UnifiedErrorCodeUnknown && status != nil && *status == 402 {

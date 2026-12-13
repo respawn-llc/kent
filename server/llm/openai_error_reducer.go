@@ -18,7 +18,7 @@ import (
 type responsesErrorReducer struct {
 	providerID string
 	decode     func([]byte) (responsesErrorPayload, bool)
-	classify   func(*int, string, string, providerErrorSource) UnifiedErrorCode
+	classify   func(*int, responsesErrorPayload, providerErrorSource) UnifiedErrorCode
 }
 
 type providerErrorSource uint8
@@ -35,8 +35,8 @@ type opaqueProviderErrorReducer struct {
 func newOpenAICompatibleErrorReducer(providerID string) ProviderErrorReducer {
 	return responsesErrorReducer{
 		providerID: strings.TrimSpace(providerID),
-		decode:     decodeResponsesErrorPayload, classify: func(status *int, code, typ string, _ providerErrorSource) UnifiedErrorCode {
-			return classifyOpenAIUnifiedErrorCode(status, code, typ)
+		decode:     decodeResponsesErrorPayload, classify: func(status *int, payload responsesErrorPayload, _ providerErrorSource) UnifiedErrorCode {
+			return classifyOpenAIUnifiedErrorCode(status, payload.Code, payload.Type)
 		},
 	}
 }
@@ -44,9 +44,9 @@ func newOpenAICompatibleErrorReducer(providerID string) ProviderErrorReducer {
 func newChatGPTErrorReducer(providerID string) ProviderErrorReducer {
 	return responsesErrorReducer{
 		providerID: providerID, decode: decodeResponsesErrorPayload,
-		classify: func(status *int, code, typ string, _ providerErrorSource) UnifiedErrorCode {
-			category := classifyOpenAIUnifiedErrorCode(status, code, typ)
-			if category == UnifiedErrorCodeUnknown && (code == "usage_limit_reached" || typ == "usage_limit_reached") {
+		classify: func(status *int, payload responsesErrorPayload, _ providerErrorSource) UnifiedErrorCode {
+			category := classifyOpenAIUnifiedErrorCode(status, payload.Code, payload.Type)
+			if category == UnifiedErrorCodeUnknown && (payload.Code == "usage_limit_reached" || payload.Type == "usage_limit_reached") {
 				return UnifiedErrorCodeUsageExhausted
 			}
 			return category
@@ -130,7 +130,7 @@ func (r responsesErrorReducer) providerError(
 	source providerErrorSource,
 ) *ProviderAPIError {
 	return &ProviderAPIError{
-		ProviderID: r.providerID, StatusCode: status, Code: r.classify(status, payload.Code, payload.Type, source),
+		ProviderID: r.providerID, StatusCode: status, Code: r.classify(status, payload, source),
 		ProviderCode: payload.Code, ProviderType: payload.Type, ProviderParam: payload.Param,
 		Message: payload.Message, Raw: raw, Err: cause,
 	}
@@ -160,7 +160,7 @@ func (r responsesErrorReducer) reduceFromResponse(rawResp *http.Response) (*Prov
 		return &ProviderAPIError{
 			ProviderID: r.providerID,
 			StatusCode: textutil.Value(rawResp.StatusCode),
-			Code:       r.classify(&rawResp.StatusCode, "", "", providerErrorSourceHTTP),
+			Code:       r.classify(&rawResp.StatusCode, responsesErrorPayload{}, providerErrorSourceHTTP),
 			Message:    http.StatusText(rawResp.StatusCode),
 			Raw:        "<empty error body>",
 		}, true
@@ -179,7 +179,7 @@ func (r responsesErrorReducer) reduceFromResponse(rawResp *http.Response) (*Prov
 	return &ProviderAPIError{
 		ProviderID: r.providerID,
 		StatusCode: textutil.Value(rawResp.StatusCode),
-		Code:       r.classify(&rawResp.StatusCode, "", "", providerErrorSourceHTTP),
+		Code:       r.classify(&rawResp.StatusCode, responsesErrorPayload{}, providerErrorSourceHTTP),
 		Message:    raw,
 		Raw:        raw,
 	}, true
@@ -220,11 +220,20 @@ func (r opaqueProviderErrorReducer) reduceFromResponse(rawResp *http.Response) (
 }
 
 type responsesErrorPayload struct {
+	Origin  responsesErrorOrigin
 	Type    string
 	Code    string
 	Param   string
 	Message string
 }
+
+type responsesErrorOrigin uint8
+
+const (
+	responsesErrorOriginTopLevel responsesErrorOrigin = iota + 1
+	responsesErrorOriginNested
+	responsesErrorOriginFlatString
+)
 
 func decodeResponsesErrorPayload(data []byte) (responsesErrorPayload, bool) {
 	if len(bytes.TrimSpace(data)) == 0 || !json.Valid(data) {
@@ -258,6 +267,7 @@ func decodeResponsesErrorPayload(data []byte) (responsesErrorPayload, bool) {
 	}
 	eventType := strings.TrimSpace(envelope.Type)
 	payload := responsesErrorPayload{
+		Origin:  responsesErrorOriginTopLevel,
 		Type:    eventType,
 		Code:    strings.TrimSpace(envelope.Code),
 		Param:   strings.TrimSpace(envelope.Param),
@@ -265,6 +275,7 @@ func decodeResponsesErrorPayload(data []byte) (responsesErrorPayload, bool) {
 	}
 	if strings.TrimSpace(envelope.Error.Code) != "" || strings.TrimSpace(envelope.Error.Message) != "" || strings.TrimSpace(envelope.Error.Type) != "" {
 		payload = responsesErrorPayload{
+			Origin:  responsesErrorOriginNested,
 			Type:    strings.TrimSpace(envelope.Error.Type),
 			Code:    strings.TrimSpace(envelope.Error.Code),
 			Param:   strings.TrimSpace(envelope.Error.Param),
@@ -273,6 +284,7 @@ func decodeResponsesErrorPayload(data []byte) (responsesErrorPayload, bool) {
 	}
 	if strings.TrimSpace(envelope.Response.Error.Code) != "" || strings.TrimSpace(envelope.Response.Error.Message) != "" || strings.TrimSpace(envelope.Response.Error.Type) != "" {
 		payload = responsesErrorPayload{
+			Origin:  responsesErrorOriginNested,
 			Type:    strings.TrimSpace(envelope.Response.Error.Type),
 			Code:    strings.TrimSpace(envelope.Response.Error.Code),
 			Param:   strings.TrimSpace(envelope.Response.Error.Param),
@@ -283,6 +295,7 @@ func decodeResponsesErrorPayload(data []byte) (responsesErrorPayload, bool) {
 		reason := strings.TrimSpace(envelope.Response.IncompleteDetails.Reason)
 		if reason != "" {
 			payload = responsesErrorPayload{
+				Origin:  responsesErrorOriginTopLevel,
 				Type:    eventType,
 				Code:    reason,
 				Param:   "response.incomplete_details.reason",
