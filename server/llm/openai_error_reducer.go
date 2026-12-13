@@ -18,8 +18,15 @@ import (
 type responsesErrorReducer struct {
 	providerID string
 	decode     func([]byte) (responsesErrorPayload, bool)
-	classify   func(*int, string, string) UnifiedErrorCode
+	classify   func(*int, string, string, providerErrorSource) UnifiedErrorCode
 }
+
+type providerErrorSource uint8
+
+const (
+	providerErrorSourceHTTP providerErrorSource = iota + 1
+	providerErrorSourceStream
+)
 
 type opaqueProviderErrorReducer struct {
 	providerID string
@@ -28,14 +35,16 @@ type opaqueProviderErrorReducer struct {
 func newOpenAICompatibleErrorReducer(providerID string) ProviderErrorReducer {
 	return responsesErrorReducer{
 		providerID: strings.TrimSpace(providerID),
-		decode:     decodeResponsesErrorPayload, classify: classifyOpenAIUnifiedErrorCode,
+		decode:     decodeResponsesErrorPayload, classify: func(status *int, code, typ string, _ providerErrorSource) UnifiedErrorCode {
+			return classifyOpenAIUnifiedErrorCode(status, code, typ)
+		},
 	}
 }
 
 func newChatGPTErrorReducer(providerID string) ProviderErrorReducer {
 	return responsesErrorReducer{
 		providerID: providerID, decode: decodeResponsesErrorPayload,
-		classify: func(status *int, code, typ string) UnifiedErrorCode {
+		classify: func(status *int, code, typ string, _ providerErrorSource) UnifiedErrorCode {
 			category := classifyOpenAIUnifiedErrorCode(status, code, typ)
 			if category == UnifiedErrorCodeUnknown && (code == "usage_limit_reached" || typ == "usage_limit_reached") {
 				return UnifiedErrorCodeUsageExhausted
@@ -92,25 +101,36 @@ func (r responsesErrorReducer) reduceFromStreamError(err error, responseStatus *
 	if responseStatus != nil {
 		status = &responseStatus.Code
 	}
-	reduced, ok := r.reducePayload(streamErr.Event.Data, err, status)
+	reduced, ok := r.reducePayload(streamErr.Event.Data, err, status, providerErrorSourceStream)
 	if !ok {
 		raw := truncateError(streamErr.Event.Data)
-		return r.providerError(status, responsesErrorPayload{Message: raw}, raw, err), true
+		return r.providerError(status, responsesErrorPayload{Message: raw}, raw, err, providerErrorSourceStream), true
 	}
 	return reduced, true
 }
 
-func (r responsesErrorReducer) reducePayload(data []byte, cause error, status *int) (*ProviderAPIError, bool) {
+func (r responsesErrorReducer) reducePayload(
+	data []byte,
+	cause error,
+	status *int,
+	source providerErrorSource,
+) (*ProviderAPIError, bool) {
 	payload, ok := r.decode(data)
 	if !ok {
 		return nil, false
 	}
-	return r.providerError(status, payload, string(data), cause), true
+	return r.providerError(status, payload, string(data), cause, source), true
 }
 
-func (r responsesErrorReducer) providerError(status *int, payload responsesErrorPayload, raw string, cause error) *ProviderAPIError {
+func (r responsesErrorReducer) providerError(
+	status *int,
+	payload responsesErrorPayload,
+	raw string,
+	cause error,
+	source providerErrorSource,
+) *ProviderAPIError {
 	return &ProviderAPIError{
-		ProviderID: r.providerID, StatusCode: status, Code: r.classify(status, payload.Code, payload.Type),
+		ProviderID: r.providerID, StatusCode: status, Code: r.classify(status, payload.Code, payload.Type, source),
 		ProviderCode: payload.Code, ProviderType: payload.Type, ProviderParam: payload.Param,
 		Message: payload.Message, Raw: raw, Err: cause,
 	}
@@ -124,12 +144,12 @@ func (r responsesErrorReducer) reduceFromSDK(err error) (*ProviderAPIError, bool
 	if !errors.As(err, &sdkErr) {
 		return nil, false
 	}
-	if reduced, ok := r.reducePayload([]byte(sdkErr.RawJSON()), err, &sdkErr.StatusCode); ok {
+	if reduced, ok := r.reducePayload([]byte(sdkErr.RawJSON()), err, &sdkErr.StatusCode, providerErrorSourceHTTP); ok {
 		return reduced, true
 	}
 	return r.providerError(&sdkErr.StatusCode, responsesErrorPayload{
 		Code: sdkErr.Code, Type: sdkErr.Type, Param: sdkErr.Param, Message: sdkErr.Message,
-	}, sdkErr.RawJSON(), err), true
+	}, sdkErr.RawJSON(), err, providerErrorSourceHTTP), true
 }
 
 func (r responsesErrorReducer) reduceFromResponse(rawResp *http.Response) (*ProviderAPIError, bool) {
@@ -140,7 +160,7 @@ func (r responsesErrorReducer) reduceFromResponse(rawResp *http.Response) (*Prov
 		return &ProviderAPIError{
 			ProviderID: r.providerID,
 			StatusCode: textutil.Value(rawResp.StatusCode),
-			Code:       r.classify(&rawResp.StatusCode, "", ""),
+			Code:       r.classify(&rawResp.StatusCode, "", "", providerErrorSourceHTTP),
 			Message:    http.StatusText(rawResp.StatusCode),
 			Raw:        "<empty error body>",
 		}, true
@@ -150,16 +170,16 @@ func (r responsesErrorReducer) reduceFromResponse(rawResp *http.Response) (*Prov
 	rawResp.Body = io.NopCloser(bytes.NewReader(body))
 	raw := truncateError(body)
 	if readErr != nil {
-		return r.providerError(&rawResp.StatusCode, responsesErrorPayload{Message: raw}, raw, readErr), true
+		return r.providerError(&rawResp.StatusCode, responsesErrorPayload{Message: raw}, raw, readErr, providerErrorSourceHTTP), true
 	}
-	if reduced, ok := r.reducePayload(body, nil, &rawResp.StatusCode); ok {
+	if reduced, ok := r.reducePayload(body, nil, &rawResp.StatusCode, providerErrorSourceHTTP); ok {
 		return reduced, true
 	}
 
 	return &ProviderAPIError{
 		ProviderID: r.providerID,
 		StatusCode: textutil.Value(rawResp.StatusCode),
-		Code:       r.classify(&rawResp.StatusCode, "", ""),
+		Code:       r.classify(&rawResp.StatusCode, "", "", providerErrorSourceHTTP),
 		Message:    raw,
 		Raw:        raw,
 	}, true

@@ -11,7 +11,7 @@ import (
 func newGrokErrorReducer(providerID string) ProviderErrorReducer {
 	return responsesErrorReducer{
 		providerID: providerID, decode: decodeGrokErrorPayload,
-		classify: func(status *int, code, typ string) UnifiedErrorCode {
+		classify: func(status *int, code, typ string, _ providerErrorSource) UnifiedErrorCode {
 			category := classifyGrokError(status, code, typ)
 			if category == UnifiedErrorCodeUnknown && status != nil && *status == 402 {
 				if providerID == string(config.ConnectionGrokCLIProxy) {

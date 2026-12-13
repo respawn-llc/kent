@@ -130,12 +130,14 @@ func TestDeepSeekPaymentRequiredIsUsageExhaustion(t *testing.T) {
 	for _, test := range []struct {
 		status    int
 		exhausted bool
+		overload  bool
 	}{
-		{http.StatusPaymentRequired, true},
-		{http.StatusTooManyRequests, false},
-		{http.StatusUnauthorized, false},
-		{http.StatusBadRequest, false},
-		{http.StatusUnprocessableEntity, false},
+		{http.StatusPaymentRequired, true, false},
+		{http.StatusTooManyRequests, false, false},
+		{http.StatusUnauthorized, false, false},
+		{http.StatusBadRequest, false, false},
+		{http.StatusUnprocessableEntity, false, false},
+		{http.StatusServiceUnavailable, false, true},
 	} {
 		t.Run(http.StatusText(test.status), func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -158,6 +160,11 @@ func TestDeepSeekPaymentRequiredIsUsageExhaustion(t *testing.T) {
 			_, err = client.Generate(t.Context(), Request{
 				Model: "deepseek-flash", SessionID: textutil.Value("session"), ReasoningEffort: "high", ToolChoiceMode: ToolChoiceModeAutomatic,
 			}, StreamCallbacks{})
+			var providerErr *ProviderAPIError
+			gotOverload := errors.As(err, &providerErr) && providerErr.Code == UnifiedErrorCodeProviderOverload
+			if gotOverload != test.overload {
+				t.Fatalf("overload = %t, err = %v", gotOverload, err)
+			}
 			if IsUsageExhaustionError(err) != test.exhausted {
 				t.Fatalf("exhausted = %t, err = %v", test.exhausted, err)
 			}
