@@ -12,6 +12,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"sigs.k8s.io/kustomize/kyaml/yaml"
 	"slices"
 	"testing"
 )
@@ -145,8 +146,12 @@ func TestFileApplyBindsExistingWorkflow(t *testing.T) {
 	}
 	start := workflowfile.Key(workflow.NodeKey(nodeByKind(t, before, workflow.NodeKindStart)))
 	end := workflowfile.Key(workflow.NodeKey(nodeByKind(t, before, workflow.NodeKindTerminal)))
+	var prompt yaml.Node
+	if err := prompt.Encode(map[string]string{"text": "Do work."}); err != nil {
+		t.Fatal(err)
+	}
 	d := workflowfile.Definition{ID: id, Revision: record.Version, Name: "From file", Nodes: workflowfile.Keyed[workflowfile.Node]{start: {Kind: "start"}, end: {Kind: "terminal"}, "agent": {Kind: "agent", Assignee: new("coder")}}, Transitions: workflowfile.Keyed[workflowfile.Transition]{
-		"start": {Source: start, Name: new("Start"), Branches: workflowfile.Keyed[workflowfile.Branch]{"start": {Target: "agent", Prompt: &workflowfile.Prompt{Text: "Do work."}}}},
+		"start": {Source: start, Name: new("Start"), Branches: workflowfile.Keyed[workflowfile.Branch]{"start": {Target: "agent", Prompt: prompt}}},
 		"done":  {Source: "agent", Name: new("Done"), Branches: workflowfile.Keyed[workflowfile.Branch]{"done": {Target: end}}},
 	}}
 	req := FileApplyRequest{Definition: d, Path: filepath.Join(b.CanonicalRoot, "owned.kwf"), Roles: s.roleResolver, Hash: sha256.Sum256([]byte("owned"))}

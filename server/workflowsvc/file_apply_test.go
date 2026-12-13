@@ -18,7 +18,7 @@ import (
 func TestApplyFileRevalidatesUnchangedGraphInSelectedWorkspace(t *testing.T) {
 	ctx, s, b, store := newWorkflowServiceTestContextWithMetadata(t)
 	id := runtimeids.NewWorkflowID()
-	resolver := chatcontext.NewFixedRootWorkspaceResolver(store, "", config.LoadOptions{})
+	resolver := chatcontext.NewFixedRootWorkspaceResolver(store, "", config.LoadOptions{}, config.Loaders{})
 	path := filepath.Join(b.CanonicalRoot, "source.kwf")
 	nodes := []string{"  start: {kind: start}", "  agent: {kind: agent, subagent_role: coder}", "  done: {kind: terminal}"}
 	settingsDir := filepath.Join(b.CanonicalRoot, ".kent")

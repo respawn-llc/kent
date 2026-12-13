@@ -94,7 +94,7 @@ func TestWorkflowValidationReadsSettingsWithoutSetup(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "config.toml"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	resolver := NewFixedRootWorkspaceResolver(store, "", config.LoadOptions{})
+	resolver := NewFixedRootWorkspaceResolver(store, "", config.LoadOptions{}, config.Loaders{})
 	for _, contextRoot := range []*string{nil, &workspace} {
 		app, err := resolver.ReadSettings(contextRoot)
 		if err != nil {
