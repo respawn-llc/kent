@@ -72,9 +72,12 @@ func TestRenameJoinProviderTransition(t *testing.T) {
 	}
 	d.Transitions["complete"] = d.Transitions["finish"]
 	delete(d.Transitions, "finish")
+	d.Nodes["review"] = d.Nodes["joined"]
+	delete(d.Nodes, "joined")
 	raw, _, err := d.Render(Renames{
+		Nodes:       map[Key]Key{"joined": "review"},
 		Transitions: map[Key]Key{"finish": "complete"},
-		Fields:      []FieldEdit{{[]string{"nodes", "joined", "join_inputs", "0", "provider"}, "transition", "complete"}},
+		JoinInputs:  map[Key][]JoinInputEdit{"joined": {{0, FieldEdit{[]string{"provider"}, "transition", "complete"}}}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -87,8 +90,8 @@ func TestRenameJoinProviderTransition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	note, err := root.Pipe(yaml.Lookup("nodes", "joined", "join_inputs", "0", "x-note"))
-	if err != nil || yaml.GetValue(note) != "keep" || got.Nodes["joined"].JoinInputProviders[0].Provider != (BranchRef{"complete", "next"}) {
+	note, err := root.Pipe(yaml.Lookup("nodes", "review", "join_inputs", "0", "x-note"))
+	if err != nil || yaml.GetValue(note) != "keep" || got.Nodes["review"].JoinInputProviders[0].Provider != (BranchRef{"complete", "next"}) {
 		t.Fatal(string(raw), err)
 	}
 }
@@ -102,8 +105,8 @@ func TestAmbiguousJoinProviderPositions(t *testing.T) {
 	if rows := d.Nodes["joined"].JoinInputProviders; len(rows) != 2 || rows[1].InputName != "summary" {
 		t.Fatal(rows)
 	}
-	change := FieldEdit{[]string{"nodes", "joined", "join_inputs", "1", "provider"}, "transition", "complete"}
-	if _, _, err := d.Render(Renames{Fields: []FieldEdit{change}}); err == nil {
+	change := JoinInputEdit{1, FieldEdit{[]string{"provider"}, "transition", "complete"}}
+	if _, _, err := d.Render(Renames{JoinInputs: map[Key][]JoinInputEdit{"joined": {change}}}); err == nil {
 		t.Fatal("accepted an edit with shifted Join provider positions")
 	}
 }

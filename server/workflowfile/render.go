@@ -12,7 +12,14 @@ type Renames struct {
 	Nodes, Groups, Transitions map[Key]Key
 	Branches                   map[BranchRef]BranchRef
 	ParameterLists             []ParameterListEdit
+	JoinInputs                 map[Key][]JoinInputEdit
 	Fields                     []FieldEdit
+}
+
+// JoinInputs is keyed by the opened Node. Position selects its original row.
+type JoinInputEdit struct {
+	Position int
+	FieldEdit
 }
 
 // FieldEdit addresses an existing containing entry after the graph renames.
@@ -95,18 +102,7 @@ func indexedRows(list *yaml.RNode, count int) ([]*yaml.RNode, error) {
 
 func entry(parent *yaml.RNode, path ...string) (*yaml.RNode, error) {
 	for _, part := range path {
-		var lookup yaml.Filter = yaml.Get(part)
-		if parent.YNode().Kind == yaml.SequenceNode && yaml.IsIdxNumber(part) {
-			var rows []struct{}
-			if err := parent.YNode().Decode(&rows); err != nil {
-				return nil, err
-			}
-			if _, err := indexedRows(parent, len(rows)); err != nil {
-				return nil, err
-			}
-			lookup = yaml.Lookup(part)
-		}
-		child, err := parent.Pipe(lookup)
+		child, err := parent.Pipe(yaml.Get(part))
 		if err != nil {
 			return nil, err
 		}
@@ -116,6 +112,23 @@ func entry(parent *yaml.RNode, path ...string) (*yaml.RNode, error) {
 		parent = resolved(child)
 	}
 	return parent, nil
+}
+
+func (change FieldEdit) apply(root *yaml.RNode) error {
+	parent, err := entry(root, change.Parent...)
+	if err != nil {
+		return err
+	}
+	if change.Value != nil {
+		current, err := effectiveField(parent, change.Field)
+		if err != nil {
+			return err
+		}
+		if current != nil && current.YNode().Kind != yaml.ScalarNode {
+			return fmt.Errorf("edit individual fields or rows of %q to preserve extensions", change.Field)
+		}
+	}
+	return setField(parent, change.Field, change.Value)
 }
 
 func (d Document) Render(edit Renames) ([]byte, *SavedEdit, error) {
@@ -165,21 +178,30 @@ func (d Document) Render(edit Renames) ([]byte, *SavedEdit, error) {
 				return nil, nil, err
 			}
 		}
-		for _, change := range edit.Fields {
-			parent, err := entry(root, change.Parent...)
+		for from, changes := range edit.JoinInputs {
+			to, ok := match.Retained.Nodes[workflow.ModelKey(from)]
+			if !ok {
+				return nil, nil, fmt.Errorf("missing retained Join %q", from)
+			}
+			list, err := entry(root, "nodes", string(to), "join_inputs")
 			if err != nil {
 				return nil, nil, err
 			}
-			if change.Value != nil {
-				current, err := effectiveField(parent, change.Field)
-				if err != nil {
+			rows, err := indexedRows(list, len(original.Nodes[from].JoinInputProviders))
+			if err != nil {
+				return nil, nil, err
+			}
+			for _, change := range changes {
+				if change.Position < 0 || change.Position >= len(rows) {
+					return nil, nil, fmt.Errorf("invalid Join %q input position %d", from, change.Position)
+				}
+				if err := change.apply(resolved(rows[change.Position])); err != nil {
 					return nil, nil, err
 				}
-				if current != nil && current.YNode().Kind != yaml.ScalarNode {
-					return nil, nil, fmt.Errorf("edit individual fields or rows of %q to preserve extensions", change.Field)
-				}
 			}
-			if err = setField(parent, change.Field, change.Value); err != nil {
+		}
+		for _, change := range edit.Fields {
+			if err := change.apply(root); err != nil {
 				return nil, nil, err
 			}
 		}
