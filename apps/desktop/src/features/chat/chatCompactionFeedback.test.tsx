@@ -14,7 +14,9 @@ it.each([false, true])(
     const services = createTestServices([]);
     vi.spyOn(services.nativeBridge.window, "isFocused").mockResolvedValue(focused);
     vi.spyOn(services.nativeBridge.notifications, "permissionState").mockResolvedValue("granted");
-    const notify = vi.spyOn(services.nativeBridge.notifications, "notify").mockResolvedValue();
+    const notify = vi
+      .spyOn(services.nativeBridge.notifications, "notifyManualCompaction")
+      .mockResolvedValue();
     const fixture = runtimeApi();
     const host = chatCompactionFeedback(services, target);
     const owner = new RuntimeHarness(fixture.api, target, new QueryClient(), runtimeHost(host));
@@ -80,11 +82,10 @@ it.each([false, true])(
     await waitFor(() => {
       expect(notify).toHaveBeenCalledTimes(1);
     });
-    expect(notify).toHaveBeenCalledWith(
-      expect.objectContaining({
-        target: { kind: "session_prompt", projectID: target.projectID, sessionID: target.sessionID },
-      }),
-    );
+    expect(notify.mock.calls[0]?.[0]).toMatchObject({
+      projectID: target.projectID,
+      sessionID: target.sessionID,
+    });
     owner.dispose();
   },
 );

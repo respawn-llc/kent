@@ -1,6 +1,10 @@
 import * as Effect from "effect/Effect";
 import type * as Atom from "effect/reactivity/Atom";
-import type { NativeNotification, NativeNotificationTarget } from "@app/native-bridge";
+import type {
+  BrowserNotificationBridge,
+  NativeNotification,
+  NativeNotificationTarget,
+} from "@app/native-bridge";
 
 import type {
   AttentionNotification,
@@ -12,6 +16,7 @@ import type { AppServices, DesktopSettings } from "@/app-facade";
 import type { TaskDetailInitialFocus } from "@/app-facade";
 import type { StatusController } from "@/app-facade";
 import { recoverOrThrowDebugFailure } from "@/app-facade";
+import { attentionInterruptionCopyKey } from "@/i18n";
 
 export type SurfaceRecord = Readonly<{
   notification: AttentionNotification;
@@ -27,7 +32,7 @@ export function advancesAttentionNotificationRevision(
 
 const attentionToastIDPrefix = "attention-";
 
-type NativeNotifications = AppServices["nativeBridge"]["notifications"];
+type NativeNotifications = BrowserNotificationBridge;
 type NativeWindow = AppServices["nativeBridge"]["window"];
 type Logger = AppServices["logger"];
 type Translate = (key: string) => string;
@@ -336,18 +341,5 @@ function nonEmpty(value: string | undefined): string | undefined {
 }
 
 function interruptedCurrentNodeFallback(notification: AttentionNotification, t: Translate): string {
-  const fallback = t("app.attention.interruptedCurrentNodeFallback");
-  const reason = nonEmpty(notification.interruptedCurrentNode?.reason);
-  if (reason === undefined) {
-    return fallback;
-  }
-  const reasonCopy: Readonly<Record<string, string>> = {
-    context_selection_required: t("task.contextSelectionRequired"),
-    workflow_protocol_violation_cap: t("app.attention.interruptedCurrentNodeProtocolCap"),
-    workflow_runtime_start_failed: t("app.attention.interruptedCurrentNodeRuntimeFailed"),
-    workflow_script_completion_failed: t("app.attention.interruptedCurrentNodeScriptFailed"),
-    workflow_script_execution_failed: t("app.attention.interruptedCurrentNodeScriptFailed"),
-    workflow_script_failed: t("app.attention.interruptedCurrentNodeScriptFailed"),
-  };
-  return reasonCopy[reason] ?? fallback;
+  return t(attentionInterruptionCopyKey(nonEmpty(notification.interruptedCurrentNode?.reason)));
 }
