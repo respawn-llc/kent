@@ -1,5 +1,5 @@
 import { useMemo, type ReactNode } from "react";
-import { useAtomSet, useAtomSuspense } from "@effect/atom-react";
+import { useAtomSuspense } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as Effect from "effect/Effect";
@@ -34,20 +34,32 @@ export function MainWindowNavigation({
     showNavigationError(status, t, errorMessage(error), "main-window-navigation-error");
   });
   const openSessionChat = useStableCallback(navigation.openSessionChat);
-  const sessionLinkAction = useMemo(
-    () =>
-      Atom.fn<string>()(
-        (url, get) =>
-          Effect.gen(function* () {
-            const sessionID = sessionIDForLink(url, status, t);
-            if (sessionID === undefined) return;
+  const handle = useStableCallback(
+    async (destination: Exclude<NativeMainNavigation, { kind: "sessionLink" }>) => {
+      await nativeBridge.window.focusMain();
+      if (destination.kind === "home") {
+        await navigation.openHome();
+      } else if (destination.kind === "sessionChat") {
+        await navigation.openSessionChat(destination);
+      } else {
+        await navigation.openTask(destination.taskID);
+      }
+    },
+  );
+  const model = useMemo(() => {
+    const action = Atom.fn<NativeMainNavigation>()(
+      (destination, get) =>
+        Effect.gen(function* () {
+          if (destination.kind === "sessionLink") {
+            const sessionID = sessionIDForLink(destination.url, status, t);
+            if (sessionID === undefined) return null;
 
             const startupState = yield* AtomRegistry.toStream(get.registry, startup.state).pipe(
               Stream.filter((state) => state.kind !== "loading"),
               Stream.runHead,
               Effect.map(Option.getOrThrowWith(() => new Error("Startup state observation ended early."))),
             );
-            if (startupState.kind !== "ready") return;
+            if (startupState.kind !== "ready") return null;
 
             yield* Effect.tryPromise(async () =>
               lookupSessionLink({
@@ -59,42 +71,19 @@ export function MainWindowNavigation({
                 t,
               }),
             );
-          }).pipe(
-            Effect.catch((error) =>
-              Effect.sync(() => {
-                showNavigationError(status, t, errorMessage(error));
-              }),
-            ),
-          ),
-        { concurrent: true },
-      ),
-    [api, logger, openSessionChat, startup.state, status, t],
-  );
-  const setSessionLinkAction = useAtomSet(sessionLinkAction, { mode: "value" });
-  const submitSessionLink = useStableCallback(async (url: string) => {
-    setSessionLinkAction(url);
-  });
-  const handle = useStableCallback(async (destination: NativeMainNavigation) => {
-    if (destination.kind === "sessionLink") {
-      await submitSessionLink(destination.url);
-      return;
-    }
-    await nativeBridge.window.focusMain();
-    if (destination.kind === "home") {
-      await navigation.openHome();
-    } else if (destination.kind === "sessionChat") {
-      await navigation.openSessionChat(destination);
-    } else {
-      await navigation.openTask(destination.taskID);
-    }
-  });
-  const model = useMemo(() => {
-    const action = Atom.fn<NativeMainNavigation>()(
-      (destination) =>
-        Effect.tryPromise(async () => handle(destination)).pipe(
+            return null;
+          }
+
+          yield* Effect.tryPromise(async () => handle(destination));
+          return null;
+        }).pipe(
           Effect.catch((error) =>
             Effect.sync(() => {
-              reportFailure(error.cause);
+              if (destination.kind === "sessionLink") {
+                showNavigationError(status, t, errorMessage(error));
+              } else {
+                reportFailure(error.cause);
+              }
             }),
           ),
           Effect.as(null),
@@ -123,7 +112,7 @@ export function MainWindowNavigation({
       { initialValue: null },
     );
     return { action, requests };
-  }, [nativeBridge.window, logger, handle, reportFailure]);
+  }, [api, logger, nativeBridge.window, openSessionChat, startup.state, status, t, handle, reportFailure]);
   useAtomSuspense(model.requests);
   return <>{children}</>;
 }

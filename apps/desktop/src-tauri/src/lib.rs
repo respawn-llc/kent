@@ -639,10 +639,6 @@ async fn set_native_window_glass_tint(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let context = tauri::generate_context!();
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
-    let initial_session_link = main_window::session_link_argument(std::env::args().skip(1));
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-    let initial_session_link = None;
     // WebView2 native file drops disable HTML board dragging on Windows.
     #[cfg(windows)]
     let context = {
@@ -655,10 +651,7 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-        let url = main_window::session_link_argument(args.into_iter().skip(1));
-        if let Err(error) = main_window::activate_from_os(app, url) {
-            eprintln!("Open main window from second launch failed: {error}");
-        }
+        main_window::activate_from_arguments(app, args)
     }));
     #[cfg(target_os = "linux")]
     let builder = builder.plugin(speech_linux::init());
@@ -672,7 +665,7 @@ pub fn run() {
         .manage(AttentionNotificationState::default())
         .manage(speech::SpeechState::default())
         .manage(main_window::State::with_initial_session_link(
-            initial_session_link,
+            main_window::initial_session_link(),
         ))
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {

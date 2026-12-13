@@ -3,9 +3,16 @@ use tauri::{Emitter, Manager};
 
 use crate::AttentionNotificationActivation;
 
+#[derive(Clone, serde::Serialize)]
+#[serde(untagged)]
+enum Destination {
+    Ordinary(OrdinaryDestination),
+    SessionLink(SessionLinkDestination),
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind")]
-pub enum Destination {
+enum OrdinaryDestination {
     #[serde(rename = "home")]
     Home,
     #[serde(rename = "sessionChat", rename_all = "camelCase")]
@@ -13,39 +20,24 @@ pub enum Destination {
         project_id: String,
         session_id: String,
     },
-    #[serde(rename = "sessionLink", rename_all = "camelCase")]
-    SessionLink { url: String },
     #[serde(rename = "taskDetail", rename_all = "camelCase")]
     TaskDetail { task_id: String },
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(tag = "kind")]
+enum SessionLinkDestination {
+    #[serde(rename = "sessionLink", rename_all = "camelCase")]
+    SessionLink { url: String },
 }
 
 #[derive(serde::Deserialize)]
-#[serde(tag = "kind")]
-pub enum NavigationRequest {
-    #[serde(rename = "home")]
-    Home,
-    #[serde(rename = "sessionChat", rename_all = "camelCase")]
-    SessionChat {
-        project_id: String,
-        session_id: String,
-    },
-    #[serde(rename = "taskDetail", rename_all = "camelCase")]
-    TaskDetail { task_id: String },
-}
+#[serde(transparent)]
+pub struct NavigationRequest(OrdinaryDestination);
 
 impl From<NavigationRequest> for Destination {
     fn from(request: NavigationRequest) -> Self {
-        match request {
-            NavigationRequest::Home => Self::Home,
-            NavigationRequest::SessionChat {
-                project_id,
-                session_id,
-            } => Self::SessionChat {
-                project_id,
-                session_id,
-            },
-            NavigationRequest::TaskDetail { task_id } => Self::TaskDetail { task_id },
-        }
+        Self::Ordinary(request.0)
     }
 }
 
@@ -265,7 +257,7 @@ pub fn activate_from_os(app: &tauri::AppHandle, url: Option<String>) -> Result<(
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
-pub fn session_link_argument(arguments: impl IntoIterator<Item = String>) -> Option<String> {
+fn session_link_argument(arguments: impl IntoIterator<Item = String>) -> Option<String> {
     arguments
         .into_iter()
         .filter(|argument| {
@@ -275,6 +267,25 @@ pub fn session_link_argument(arguments: impl IntoIterator<Item = String>) -> Opt
                 .unwrap_or(false)
         })
         .last()
+}
+
+pub fn initial_session_link() -> Option<String> {
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    {
+        session_link_argument(std::env::args().skip(1))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        None
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub fn activate_from_arguments(app: &tauri::AppHandle, arguments: Vec<String>) {
+    let url = session_link_argument(arguments.into_iter().skip(1));
+    if let Err(error) = activate_from_os(app, url) {
+        eprintln!("Open main window from second launch failed: {error}");
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -298,7 +309,7 @@ enum Request {
 }
 
 fn os_session_link_destination(url: String) -> Destination {
-    Destination::SessionLink { url }
+    Destination::SessionLink(SessionLinkDestination::SessionLink { url })
 }
 
 fn open(app: &tauri::AppHandle, request: Option<Request>) -> Result<(), String> {
