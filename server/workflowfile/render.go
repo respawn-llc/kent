@@ -16,7 +16,7 @@ type Renames struct {
 }
 
 // FieldEdit addresses an existing containing entry after the graph renames.
-// A nil value removes the occurrence, not the shared value behind it.
+// Edit retained mappings by child field. Nil removes the occurrence.
 type FieldEdit struct {
 	Parent []string
 	Field  string
@@ -126,20 +126,19 @@ func (d Document) Render(edit Renames) ([]byte, *SavedEdit, error) {
 		if err = editGraph(root, original, d.Definition, match); err != nil {
 			return nil, nil, err
 		}
-		seen := map[BranchRef]bool{}
+		seen := map[*yaml.Node]bool{}
 		for _, rows := range edit.ParameterLists {
 			a, b := rows.Original, rows.Edited
 			oldKey := workflow.BranchKey{Transition: workflow.ModelKey(a.Transition), Branch: workflow.ModelKey(a.Branch)}
 			dest, ok := match.Retained.Branches[oldKey]
-			if !ok || seen[a] || Key(dest.Branch) != b.Branch || Key(dest.Transition) != b.Transition {
+			if !ok || Key(dest.Branch) != b.Branch || Key(dest.Transition) != b.Transition {
 				return nil, nil, fmt.Errorf("invalid Parameter list correspondence for %v", a)
 			}
-			seen[a] = true
 			parent, err := entry(root, "transitions", string(b.Transition), "branches", string(b.Branch))
 			if err != nil {
 				return nil, nil, err
 			}
-			if err := rows.move(parent, original.Transitions[a.Transition].Branches[a.Branch].Parameters, d.Transitions[b.Transition].Branches[b.Branch].Parameters); err != nil {
+			if err := rows.move(parent, original.Transitions[a.Transition].Branches[a.Branch].Parameters, d.Transitions[b.Transition].Branches[b.Branch].Parameters, seen); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -147,6 +146,15 @@ func (d Document) Render(edit Renames) ([]byte, *SavedEdit, error) {
 			parent, err := entry(root, change.Parent...)
 			if err != nil {
 				return nil, nil, err
+			}
+			if change.Value != nil {
+				current, err := effectiveField(parent, change.Field)
+				if err != nil {
+					return nil, nil, err
+				}
+				if current != nil && current.YNode().Kind == yaml.MappingNode {
+					return nil, nil, fmt.Errorf("edit individual fields of %q to preserve extensions", change.Field)
+				}
 			}
 			if err = setField(parent, change.Field, change.Value); err != nil {
 				return nil, nil, err
@@ -184,17 +192,19 @@ func sameKeys[V any](a, b Keyed[V]) bool {
 	return maps.EqualFunc(a, b, func(V, V) bool { return true })
 }
 
-func (edit ParameterListEdit) move(parent *yaml.RNode, old, next []Parameter) error {
-	f := parent.Field("parameters")
-	var items []*yaml.RNode
-	var list *yaml.RNode
-	if f != nil {
-		list = resolved(f.Value)
-		var err error
-		items, err = list.Elements()
-		if err != nil {
-			return err
-		}
+func (edit ParameterListEdit) move(parent *yaml.RNode, old, next []Parameter, seen map[*yaml.Node]bool) error {
+	field, err := parent.Pipe(yaml.LookupCreate(yaml.SequenceNode, "parameters"))
+	if err != nil {
+		return err
+	}
+	list := resolved(field)
+	if seen[list.YNode()] {
+		return fmt.Errorf("repeated edit of shared Parameter list at %v", edit.Edited)
+	}
+	seen[list.YNode()] = true
+	items, err := list.Elements()
+	if err != nil {
+		return err
 	}
 	// The decoder can skip null items. Positions then address different rows.
 	if len(items) != len(old) {
@@ -209,7 +219,7 @@ func (edit ParameterListEdit) move(parent *yaml.RNode, old, next []Parameter) er
 		a, b := old[i], next[j]
 		if (a.Key == nil) != (b.Key == nil) || a.Key != nil && *a.Key != *b.Key {
 			if b.Key == nil {
-				if err := row.PipeE(yaml.Clear("key")); err != nil {
+				if err := setField(row, "key", nil); err != nil {
 					return err
 				}
 			} else if err := setField(row, "key", *b.Key); err != nil {
@@ -228,9 +238,6 @@ func (edit ParameterListEdit) move(parent *yaml.RNode, old, next []Parameter) er
 		}
 		ordered[j] = items[i].YNode()
 	}
-	if list == nil {
-		return setField(parent, "parameters", next)
-	}
 	for j, p := range next {
 		if ordered[j] == nil {
 			ordered[j] = new(yaml.Node)
@@ -243,9 +250,32 @@ func (edit ParameterListEdit) move(parent *yaml.RNode, old, next []Parameter) er
 	return nil
 }
 
+func effectiveField(parent *yaml.RNode, key string) (*yaml.RNode, error) {
+	var fields map[string]yaml.Node
+	if err := parent.YNode().Decode(&fields); err != nil {
+		return nil, err
+	}
+	value, ok := fields[key]
+	if !ok {
+		return nil, nil
+	}
+	return resolved(yaml.NewRNode(&value)), nil
+}
+
 func setField(parent *yaml.RNode, key string, v any) error {
 	if v == nil {
-		return parent.PipeE(yaml.Clear(key))
+		if err := parent.PipeE(yaml.Clear(key)); err != nil {
+			return err
+		}
+		// Clearing a direct override can expose an inherited value.
+		field, err := effectiveField(parent, key)
+		if err != nil {
+			return err
+		}
+		if field != nil {
+			return fmt.Errorf("cannot clear inherited field %q", key)
+		}
+		return nil
 	}
 	var next yaml.Node
 	if err := next.Encode(v); err != nil {

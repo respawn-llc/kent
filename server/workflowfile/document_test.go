@@ -148,6 +148,10 @@ func TestSharedPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	const exact = "  hello\nworld  \n"
+	replace := FieldEdit{[]string{"transitions", "begin", "branches", "check"}, "prompt", map[string]string{"text": exact}}
+	if _, _, err := d.Render(Renames{Fields: []FieldEdit{replace}}); err == nil {
+		t.Fatal("allowed replacement of a shared prompt containing extensions")
+	}
 	raw, _, err := d.Render(Renames{Fields: []FieldEdit{{[]string{"transitions", "begin", "branches", "check", "prompt"}, "text", exact}}})
 	if err != nil {
 		t.Fatal(err)
@@ -192,6 +196,40 @@ func TestSharedTransitionParameters(t *testing.T) {
 		if len(rows) != 2 || *rows[0].Key != "one" || *rows[1].Key != "two" {
 			t.Fatal(string(raw))
 		}
+	}
+}
+
+func TestClearInheritedFields(t *testing.T) {
+	input := strings.NewReplacer("group: team", "<<: {group: team}", "{key: two}", "{<<: {key: two}, key: override}").Replace(sample)
+	d, err := Decode([]byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.Render(Renames{Fields: []FieldEdit{{[]string{"nodes", "work"}, "group", nil}}}); err == nil {
+		t.Error("accepted an inherited group after clear")
+	}
+	ref := BranchRef{"finish", "next"}
+	d.Transitions["finish"].Branches["next"].Parameters[0].Key = nil
+	if _, _, err := d.Render(Renames{ParameterLists: []ParameterListEdit{{ref, ref, map[int]int{0: 0, 1: 1}}}}); err == nil {
+		t.Error("accepted an inherited Parameter key after clear")
+	}
+}
+
+func TestSharedParameterListMovesOnce(t *testing.T) {
+	input := strings.Replace(sample, "parameters: [{key: two}, {key: one}]", "parameters: &rows [{key: two}, {key: one}]}, other: {parameters: *rows", 1)
+	d, err := Decode([]byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var moves []ParameterListEdit
+	for _, key := range []Key{"next", "other"} {
+		ref := BranchRef{"finish", key}
+		rows := d.Transitions["finish"].Branches[key].Parameters
+		rows[0], rows[1] = rows[1], rows[0]
+		moves = append(moves, ParameterListEdit{ref, ref, map[int]int{0: 1, 1: 0}})
+	}
+	if _, _, err := d.Render(Renames{ParameterLists: moves}); err == nil {
+		t.Fatal("replayed positions on the same shared sequence")
 	}
 }
 
