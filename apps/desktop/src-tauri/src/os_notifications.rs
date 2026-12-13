@@ -57,6 +57,12 @@ pub(super) async fn send<R: tauri::Runtime>(
     body: Option<&str>,
 ) -> Result<bool, String> {
     let permission = attention_native_notification_permission_state().await?;
+    if cfg!(debug_assertions) && !matches!(permission, AttentionNotificationPermission::Granted) {
+        attention::log(
+            "System attention skipped",
+            &format!("Notification permission: {permission:?}"),
+        );
+    }
     send_if_granted(permission, async move || {
         let state = app.state::<State>();
         let mut next_backend_id = state.next_backend_id.lock().await;

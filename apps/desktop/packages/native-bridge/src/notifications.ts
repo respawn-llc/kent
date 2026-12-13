@@ -257,12 +257,11 @@ export function createTauriNativeNotifications({
     async retryObservation(): Promise<void> {
       await invoke("retry_attention_observation");
     },
-    async closeToast({ id, target, persistent, presentation }, clicked): Promise<void> {
+    async closeToast({ id, target, presentation }, clicked): Promise<void> {
       if (receiver === undefined) return;
       await invoke("attention_toast_closed", {
         key: receiver,
         activation: { id, target },
-        persistent,
         presentation,
         clicked,
       });

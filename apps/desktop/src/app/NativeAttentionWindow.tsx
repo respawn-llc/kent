@@ -105,7 +105,10 @@ function NativeAttentionRenderer({ bridge }: Readonly<{ bridge: TauriAttentionBr
                 }
                 const { alert } = event;
                 const id = `native-attention-${alert.presentation}`;
+                let closed = false;
                 const close = (clicked: boolean) => {
+                  if (closed) return;
+                  closed = true;
                   void bridge.closeToast(alert, clicked).catch(async (error: unknown) =>
                     logger.append("warn", "Closing the attention notification failed.", {
                       error: errorMessage(error),

@@ -413,7 +413,12 @@ impl Delivery {
                 log("Dismiss previous attention notification", &error);
             }
         }
-        let shown = self.present(app, receivers, surface, &alert).await;
+        let persistent = alert.revision.is_some()
+            || (*mode == Notifications::Automatic
+                && matches!(&surface, Surface::Toast(label, _) if windows.iter().any(|window| window.focused && &window.label == label)));
+        let shown = self
+            .present(app, receivers, surface, &alert, persistent)
+            .await;
         let surface = shown.unwrap_or_else(|error| {
             delivery_failed("Deliver attention notification", &error);
             None
@@ -440,6 +445,7 @@ impl Delivery {
         receivers: &Receivers,
         surface: Surface,
         alert: &Alert,
+        persistent: bool,
     ) -> Result<Option<Shown>, String> {
         match surface {
             Surface::Toast(label, receiver) => {
@@ -453,7 +459,7 @@ impl Delivery {
                         alert: Toast {
                             activation: alert.activation(),
                             presentation: presentation.clone(),
-                            persistent: alert.revision.is_some(),
+                            persistent,
                             title: alert.title.clone(),
                             body: alert.body.clone(),
                             danger: alert.danger,
@@ -602,7 +608,6 @@ pub(super) async fn attention_toast_closed(
     window: tauri::WebviewWindow,
     activation: AttentionNotificationActivation,
     key: ReceiverKey,
-    persistent: bool,
     presentation: String,
     clicked: bool,
 ) {
@@ -615,17 +620,15 @@ pub(super) async fn attention_toast_closed(
     {
         return;
     }
-    if persistent {
+    {
         let mut delivery = owner.delivery.lock().await;
-        let Some(record) = delivery.pending.get_mut(&activation.id) else {
-            return;
-        };
-        if !matches!(&record.surface, Some(Shown::Toast { receiver, presentation: current, .. })
-            if receiver == &key && current == &presentation)
-        {
-            return;
+        if let Some(record) = delivery.pending.get_mut(&activation.id) {
+            if matches!(&record.surface, Some(Shown::Toast { receiver, presentation: current, .. })
+                if receiver == &key && current == &presentation)
+            {
+                record.surface = None;
+            }
         }
-        record.surface = None;
     }
     if clicked {
         crate::main_window::activate(window.app_handle(), activation);
