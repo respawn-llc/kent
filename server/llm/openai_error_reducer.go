@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 
+	"core/shared/config"
 	"core/shared/llmerrors"
 	"core/shared/textutil"
 
@@ -147,11 +148,21 @@ func (r responsesErrorReducer) providerError(
 	cause error,
 	source providerErrorSource,
 ) *ProviderAPIError {
-	return &ProviderAPIError{
+	providerErr := &ProviderAPIError{
 		ProviderID: r.providerID, StatusCode: status, Code: r.classify(status, payload, source),
 		ProviderCode: payload.Code, ProviderType: payload.Type, ProviderParam: payload.Param,
 		Message: payload.Message, Raw: raw, Err: cause,
 	}
+	if providerErr.Code == UnifiedErrorCodeProviderOverload && source == providerErrorSourceStream &&
+		r.providerID == string(config.ConnectionChatGPT) {
+		for _, headers := range payload.RetryAfterHeaders {
+			providerErr.RetryNotBefore = laterRetryMinimum(
+				providerErr.RetryNotBefore,
+				parseRetryAfterMinimum(r.providerID, headers),
+			)
+		}
+	}
+	return providerErr
 }
 
 func (r responsesErrorReducer) reduceFromSDK(err error) (*ProviderAPIError, bool) {
@@ -238,11 +249,17 @@ func (r opaqueProviderErrorReducer) reduceFromResponse(rawResp *http.Response) (
 }
 
 type responsesErrorPayload struct {
-	Origin  responsesErrorOrigin
-	Type    string
-	Code    string
-	Param   string
-	Message string
+	Origin            responsesErrorOrigin
+	Type              string
+	Code              string
+	Param             string
+	Message           string
+	RetryAfterHeaders []http.Header
+}
+
+type responsesRetryHeaders struct {
+	RetryAfter   json.RawMessage `json:"Retry-After"`
+	RetryAfterMS json.RawMessage `json:"Retry-After-Ms"`
 }
 
 type responsesErrorOrigin uint8
@@ -258,25 +275,28 @@ func decodeResponsesErrorPayload(data []byte) (responsesErrorPayload, bool) {
 		return responsesErrorPayload{}, false
 	}
 	var envelope struct {
-		Type    string `json:"type"`
-		Code    string `json:"code"`
-		Param   string `json:"param"`
-		Message string `json:"message"`
+		Type    string                `json:"type"`
+		Code    string                `json:"code"`
+		Param   string                `json:"param"`
+		Message string                `json:"message"`
+		Headers responsesRetryHeaders `json:"headers"`
 		Error   struct {
-			Type    string `json:"type"`
-			Code    string `json:"code"`
-			Param   string `json:"param"`
-			Message string `json:"message"`
+			Type    string                `json:"type"`
+			Code    string                `json:"code"`
+			Param   string                `json:"param"`
+			Message string                `json:"message"`
+			Headers responsesRetryHeaders `json:"headers"`
 		} `json:"error"`
 		Response struct {
 			IncompleteDetails struct {
 				Reason string `json:"reason"`
 			} `json:"incomplete_details"`
 			Error struct {
-				Type    string `json:"type"`
-				Code    string `json:"code"`
-				Param   string `json:"param"`
-				Message string `json:"message"`
+				Type    string                `json:"type"`
+				Code    string                `json:"code"`
+				Param   string                `json:"param"`
+				Message string                `json:"message"`
+				Headers responsesRetryHeaders `json:"headers"`
 			} `json:"error"`
 		} `json:"response"`
 	}
@@ -321,10 +341,46 @@ func decodeResponsesErrorPayload(data []byte) (responsesErrorPayload, bool) {
 			}
 		}
 	}
+	switch eventType {
+	case "error":
+		payload.RetryAfterHeaders = appendResponsesRetryHeaders(payload.RetryAfterHeaders, envelope.Error.Headers)
+		payload.RetryAfterHeaders = appendResponsesRetryHeaders(payload.RetryAfterHeaders, envelope.Headers)
+	case "response.failed":
+		payload.RetryAfterHeaders = appendResponsesRetryHeaders(payload.RetryAfterHeaders, envelope.Response.Error.Headers)
+	}
 	if payload.Code == "" && payload.Message == "" && payload.Type == "" {
 		return responsesErrorPayload{}, false
 	}
 	return payload, true
+}
+
+func appendResponsesRetryHeaders(headers []http.Header, retryHeaders responsesRetryHeaders) []http.Header {
+	header := make(http.Header)
+	if value, ok := responsesRetryHeaderValue(retryHeaders.RetryAfter); ok {
+		header.Set("Retry-After", value)
+	}
+	if value, ok := responsesRetryHeaderValue(retryHeaders.RetryAfterMS); ok {
+		header.Set("Retry-After-Ms", value)
+	}
+	if len(header) == 0 {
+		return headers
+	}
+	return append(headers, header)
+}
+
+func responsesRetryHeaderValue(raw json.RawMessage) (string, bool) {
+	if len(raw) == 0 {
+		return "", false
+	}
+	var value string
+	if err := json.Unmarshal(raw, &value); err == nil {
+		return value, true
+	}
+	var number json.Number
+	if err := json.Unmarshal(raw, &number); err == nil {
+		return number.String(), true
+	}
+	return "", false
 }
 
 func classifyOpenAIUnifiedErrorCode(statusCode *int, providerCode, providerType string) UnifiedErrorCode {

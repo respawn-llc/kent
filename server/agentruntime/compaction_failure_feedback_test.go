@@ -2,9 +2,12 @@ package runtime
 
 import (
 	"encoding/json"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"core/server/llm"
 	"core/server/tools"
@@ -60,7 +63,7 @@ func TestFailedManualCompactionPersistsOneErrorAndPublishesFailureStatus(t *test
 }
 
 func TestFailedEagerCompactionPersistsOneErrorWithoutFailingSuccessfulTurn(t *testing.T) {
-	client := &fakeCompactionClient{errors: []error{nil, &llm.ProviderAPIError{ProviderID: "openai", StatusCode: textutil.Value(503), Code: llm.UnifiedErrorCodeUnknown}}, responses: []llm.Response{{
+	client := &fakeCompactionClient{errors: []error{nil, &llm.ProviderAPIError{ProviderID: "openai", StatusCode: textutil.Value(503), Code: llm.UnifiedErrorCodeProviderOverload}}, responses: []llm.Response{{
 		Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("done")},
 		Usage: llm.Usage{
 			InputTokens: textutil.Value(390_000), WindowTokens: 400_000,
@@ -90,6 +93,84 @@ func TestFailedEagerCompactionPersistsOneErrorWithoutFailingSuccessfulTurn(t *te
 	if len(client.calls) != 2 {
 		t.Fatalf("model calls = %d, want generation and one failed eager compaction", len(client.calls))
 	}
+}
+
+func TestRegularNativeCompactionRetriesProviderOverload(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &fakeCompactionClient{compactionErrors: []error{
+			&llm.ProviderAPIError{Code: llm.UnifiedErrorCodeProviderOverload},
+			nil,
+		}}
+		engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{
+			Model: "gpt-6-sol", CompactionMode: "native",
+		})
+		stepID := runtimeTestStepID("native-compaction-overload")
+		startedAt := time.Now()
+		err := runTestActiveStep(engine, stepID, func() error {
+			request, err := engine.compactionRequest(t.Context(), llm.ItemsFromMessages([]llm.Message{
+				{Role: llm.RoleUser, Content: textutil.Value("history")},
+			}), "summarize")
+			if err != nil {
+				return err
+			}
+			_, err = engine.compactWithRetry(t.Context(), stepID, newObservedModelClient(client), request, modelRequestRetriesAllowed)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(client.compactionCalls) != 2 || time.Since(startedAt) != 20*time.Second {
+			t.Fatalf("native compaction calls=%d elapsed=%s, want retry after 20s", len(client.compactionCalls), time.Since(startedAt))
+		}
+		if !reflect.DeepEqual(client.compactionCalls[0], client.compactionCalls[1]) {
+			t.Fatal("native compaction retry did not reuse its prepared request")
+		}
+	})
+}
+
+func TestRegularLocalCompactionRetriesProviderOverload(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &fakeCompactionClient{
+			errors: []error{
+				&llm.ProviderAPIError{Code: llm.UnifiedErrorCodeProviderOverload},
+				nil,
+			},
+			responses: []llm.Response{{
+				Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("summary")},
+			}},
+		}
+		engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{
+			Model: "gpt-6-sol", CompactionMode: "local",
+		})
+		stepID := runtimeTestStepID("local-compaction-overload")
+		startedAt := time.Now()
+		var result compactionResult
+		err := runTestActiveStep(engine, stepID, func() error {
+			factory, err := engine.localCompactionDispatchRequestFactory(stepID)
+			if err != nil {
+				return err
+			}
+			var compactErr error
+			result, compactErr = engine.compactLocal(
+				t.Context(),
+				stepID,
+				llm.ItemsFromMessages([]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("history")}}),
+				"summarize",
+				factory,
+				modelRequestRetriesAllowed,
+			)
+			return compactErr
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.engine != "local" || len(client.calls) != 2 || time.Since(startedAt) != 20*time.Second {
+			t.Fatalf("local compaction engine=%q calls=%d elapsed=%s, want retry after 20s", result.engine, len(client.calls), time.Since(startedAt))
+		}
+		if !reflect.DeepEqual(client.calls[0], client.calls[1]) {
+			t.Fatal("local compaction retry did not reuse its prepared request")
+		}
+	})
 }
 
 func TestFailedManualCompactionPublishesStatusWhenErrorPersistenceFails(t *testing.T) {

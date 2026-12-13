@@ -327,7 +327,7 @@ func newOpenAIProviderContractError(providerID string, rawResp *http.Response, c
 		status = &rawResp.StatusCode
 	}
 	providerErr := llmerrors.NewProviderContractError(providerID, status, cause)
-	enrichProviderAPIErrorFromResponseHeaders(providerErr, rawResp)
+	enrichProviderAPIErrorFromResponseHeaders(providerID, providerErr, rawResp)
 	return providerErr
 }
 
@@ -341,7 +341,7 @@ func newOpenAIResponsesStreamPrematureEndError(providerID string, rawResp *http.
 		Raw:        message,
 		Err:        cause,
 	}
-	enrichProviderAPIErrorFromResponseHeaders(providerErr, rawResp)
+	enrichProviderAPIErrorFromResponseHeaders(providerID, providerErr, rawResp)
 	return providerErr
 }
 
