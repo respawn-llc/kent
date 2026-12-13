@@ -83,7 +83,11 @@ func resolved(n *yaml.RNode) *yaml.RNode {
 
 func entry(parent *yaml.RNode, path ...string) (*yaml.RNode, error) {
 	for _, part := range path {
-		child, err := parent.Pipe(yaml.Get(part))
+		var lookup yaml.Filter = yaml.Get(part)
+		if parent.YNode().Kind == yaml.SequenceNode && yaml.IsIdxNumber(part) {
+			lookup = yaml.Lookup(part)
+		}
+		child, err := parent.Pipe(lookup)
 		if err != nil {
 			return nil, err
 		}

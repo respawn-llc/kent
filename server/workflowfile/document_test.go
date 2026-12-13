@@ -64,6 +64,35 @@ transitions:
   finish: {from: work, branches: {next: {to: done, parameters: [{key: two}, {key: one}]}}}
 `
 
+func TestRenameJoinProviderTransition(t *testing.T) {
+	input := strings.Replace(sample, "input_name: summary", "input_name: summary, x-note: keep", 1)
+	d, err := Decode([]byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Transitions["complete"] = d.Transitions["finish"]
+	delete(d.Transitions, "finish")
+	raw, _, err := d.Render(Renames{
+		Transitions: map[Key]Key{"finish": "complete"},
+		Fields:      []FieldEdit{{[]string{"nodes", "joined", "join_inputs", "0", "provider"}, "transition", "complete"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := yaml.Parse(string(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	note, err := root.Pipe(yaml.Lookup("nodes", "joined", "join_inputs", "0", "x-note"))
+	if err != nil || yaml.GetValue(note) != "keep" || got.Nodes["joined"].JoinInputProviders[0].Provider != (BranchRef{"complete", "next"}) {
+		t.Fatal(string(raw), err)
+	}
+}
+
 func TestRenderInheritedGraphEdits(t *testing.T) {
 	d, err := Decode([]byte(strings.Replace(sample, "nodes:", "nodes:\n  <<: {work: {kind: agent}}", 1)))
 	if err != nil {
