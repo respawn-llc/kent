@@ -338,6 +338,35 @@ func TestGrokCLIProxyRecognizesFlatStringOverloadCodes(t *testing.T) {
 	}
 }
 
+func TestGrokCLIProxyHonorsExplicitHTTPRetryVeto(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("x-should-retry", "false")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(529)
+		_, _ = io.WriteString(w, `{"error":"fixture overload"}`)
+	}))
+	defer server.Close()
+	selected, err := ResolveConnectionVariant(config.ProviderConnection{Protocol: config.ConnectionGrokCLIProxy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider, err := NewProviderClient(ProviderClientOptions{
+		Registration: selected, Auth: oauthStaticAuth{},
+		HTTPClient: newRewritingHTTPClient(t, server), ContextWindowTokens: 256_000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = provider.Generate(t.Context(), Request{
+		Model: "grok-4.7", SessionID: textutil.Value("fixture"),
+		ToolChoiceMode: ToolChoiceModeAutomatic, ReasoningEffort: "high",
+	}, StreamCallbacks{})
+	var providerErr *ProviderAPIError
+	if !errors.As(err, &providerErr) || providerErr.Code != UnifiedErrorCodeProviderOverload || !providerErr.RetryVeto {
+		t.Fatalf("provider error = %+v, %v, want overload with provider retry veto", providerErr, err)
+	}
+}
+
 func TestGrokRejectsUnsupportedEffortBeforeInference(t *testing.T) {
 	selected, err := ResolveConnectionVariant(config.ProviderConnection{Protocol: config.ConnectionGrokCLIProxy})
 	if err != nil {

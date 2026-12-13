@@ -19,6 +19,7 @@ type responsesErrorReducer struct {
 	providerID string
 	decode     func([]byte) (responsesErrorPayload, bool)
 	classify   func(*int, responsesErrorPayload, providerErrorSource) UnifiedErrorCode
+	retryVeto  func(http.Header) bool
 }
 
 type providerErrorSource uint8
@@ -63,12 +64,29 @@ func (r responsesErrorReducer) Reduce(err error, rawResp *http.Response) (*Provi
 		return reduced, true
 	}
 	if reduced, ok := r.reduceFromSDK(err); ok {
+		retryVetoResponse := rawResp
+		if retryVetoResponse == nil {
+			var sdkErr *openai.Error
+			if errors.As(err, &sdkErr) {
+				retryVetoResponse = sdkErr.Response
+			}
+		}
+		r.applyHTTPRetryVeto(reduced, retryVetoResponse)
 		return reduced, true
 	}
 	if reduced, ok := r.reduceFromResponse(rawResp); ok {
+		r.applyHTTPRetryVeto(reduced, rawResp)
 		return reduced, true
 	}
 	return nil, false
+}
+
+func (r responsesErrorReducer) applyHTTPRetryVeto(providerErr *ProviderAPIError, response *http.Response) {
+	if r.retryVeto == nil || providerErr.Code != UnifiedErrorCodeProviderOverload ||
+		response == nil || response.StatusCode < http.StatusBadRequest || !r.retryVeto(response.Header) {
+		return
+	}
+	providerErr.RetryVeto = true
 }
 
 func (r opaqueProviderErrorReducer) Reduce(err error, rawResp *http.Response) (*ProviderAPIError, bool) {

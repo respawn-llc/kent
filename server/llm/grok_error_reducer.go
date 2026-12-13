@@ -2,6 +2,7 @@ package llm
 
 import (
 	"encoding/json"
+	"net/http"
 	"strings"
 
 	"core/shared/config"
@@ -9,8 +10,15 @@ import (
 )
 
 func newGrokErrorReducer(providerID string) ProviderErrorReducer {
+	var retryVeto func(http.Header) bool
+	if providerID == string(config.ConnectionGrokCLIProxy) {
+		retryVeto = func(headers http.Header) bool {
+			return headers.Get("x-should-retry") == "false"
+		}
+	}
 	return responsesErrorReducer{
 		providerID: providerID, decode: decodeGrokErrorPayload,
+		retryVeto: retryVeto,
 		classify: func(status *int, payload responsesErrorPayload, source providerErrorSource) UnifiedErrorCode {
 			category := classifyGrokError(status, payload.Code, payload.Type)
 			if category == UnifiedErrorCodeUnknown && source == providerErrorSourceHTTP &&
