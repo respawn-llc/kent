@@ -4,6 +4,7 @@ import (
 	"core/server/workflow"
 	"crypto/sha256"
 	"fmt"
+	"maps"
 	"sigs.k8s.io/kustomize/kyaml/yaml"
 )
 
@@ -80,11 +81,27 @@ func resolved(n *yaml.RNode) *yaml.RNode {
 	return n
 }
 
+func entry(parent *yaml.RNode, path ...string) (*yaml.RNode, error) {
+	for _, part := range path {
+		child, err := parent.Pipe(yaml.Get(part))
+		if err != nil {
+			return nil, err
+		}
+		if child == nil {
+			return nil, fmt.Errorf("missing entry %q", part)
+		}
+		parent = resolved(child)
+	}
+	return parent, nil
+}
+
 func (d Document) Render(edit Renames) ([]byte, *SavedEdit, error) {
 	d.SchemaVersion = SchemaVersion
-	pairs := edit.domainPairs()
+	var saved *SavedEdit
 	var raw []byte
 	var err error
+	var original Definition
+	var match workflow.KeyMatch
 	if d.source == nil {
 		raw, err = yaml.Marshal(d.Definition)
 	} else {
@@ -92,11 +109,11 @@ func (d Document) Render(edit Renames) ([]byte, *SavedEdit, error) {
 		if err = yaml.Unmarshal(d.source, &tree); err != nil {
 			return nil, nil, err
 		}
-		var original Definition
 		if err = tree.Decode(&original); err != nil {
 			return nil, nil, err
 		}
-		match, err := workflow.BindGraphKeys(original.GraphKeys(), d.GraphKeys(), pairs, false)
+		saved = &SavedEdit{pairs: edit.domainPairs()}
+		match, err = workflow.BindGraphKeys(original.GraphKeys(), d.GraphKeys(), saved.pairs, false)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -118,37 +135,24 @@ func (d Document) Render(edit Renames) ([]byte, *SavedEdit, error) {
 				return nil, nil, fmt.Errorf("invalid Parameter list correspondence for %v", a)
 			}
 			seen[a] = true
-			parent, err := root.Pipe(yaml.Lookup("transitions", string(b.Transition), "branches", string(b.Branch)))
+			parent, err := entry(root, "transitions", string(b.Transition), "branches", string(b.Branch))
 			if err != nil {
 				return nil, nil, err
 			}
-			if parent == nil {
-				return nil, nil, fmt.Errorf("missing branch %v", b)
-			}
-			if err := rows.move(resolved(parent), original.Transitions[a.Transition].Branches[a.Branch].Parameters, d.Transitions[b.Transition].Branches[b.Branch].Parameters); err != nil {
+			if err := rows.move(parent, original.Transitions[a.Transition].Branches[a.Branch].Parameters, d.Transitions[b.Transition].Branches[b.Branch].Parameters); err != nil {
 				return nil, nil, err
 			}
 		}
 		for _, change := range edit.Fields {
-			parent := root
-			for _, part := range change.Parent {
-				parent, err = parent.Pipe(yaml.Get(part))
-				if err != nil {
-					return nil, nil, err
-				}
-				if parent == nil {
-					return nil, nil, fmt.Errorf("missing entry %q", part)
-				}
-				parent = resolved(parent)
+			parent, err := entry(root, change.Parent...)
+			if err != nil {
+				return nil, nil, err
 			}
 			if err = setField(parent, change.Field, change.Value); err != nil {
 				return nil, nil, err
 			}
 		}
 		raw, err = yaml.Marshal(&tree)
-		if err != nil {
-			return nil, nil, err
-		}
 	}
 	if err != nil {
 		return nil, nil, err
@@ -160,7 +164,24 @@ func (d Document) Render(edit Renames) ([]byte, *SavedEdit, error) {
 	if check.Revision != d.Revision {
 		return nil, nil, fmt.Errorf("revision edit was not applied")
 	}
-	return raw, &SavedEdit{hash: sha256.Sum256(raw), pairs: pairs}, nil
+	if !sameKeys(d.Nodes, check.Nodes) || !sameKeys(d.Groups, check.Groups) || !sameKeys(d.Transitions, check.Transitions) {
+		return nil, nil, fmt.Errorf("saved Workflow has different Node, Group or Transition keys")
+	}
+	// An edit through a shared Transition can also change its other uses.
+	for from, to := range match.Retained.Transitions {
+		want := d.Transitions[Key(to)].Branches
+		if !sameKeys(original.Transitions[Key(from)].Branches, want) && !sameKeys(want, check.Transitions[Key(to)].Branches) {
+			return nil, nil, fmt.Errorf("saved Transition %q has different branch keys", to)
+		}
+	}
+	if saved != nil {
+		saved.hash = sha256.Sum256(raw)
+	}
+	return raw, saved, nil
+}
+
+func sameKeys[V any](a, b Keyed[V]) bool {
+	return maps.EqualFunc(a, b, func(V, V) bool { return true })
 }
 
 func (edit ParameterListEdit) move(parent *yaml.RNode, old, next []Parameter) error {
@@ -175,9 +196,13 @@ func (edit ParameterListEdit) move(parent *yaml.RNode, old, next []Parameter) er
 			return err
 		}
 	}
+	// The decoder can skip null items. Positions then address different rows.
+	if len(items) != len(old) {
+		return fmt.Errorf("cannot match %d authored Parameter entries to %d decoded rows", len(items), len(old))
+	}
 	ordered := make([]*yaml.Node, len(next))
 	for i, j := range edit.Positions {
-		if i < 0 || i >= len(items) || i >= len(old) || j < 0 || j >= len(next) || ordered[j] != nil {
+		if i < 0 || i >= len(old) || j < 0 || j >= len(next) || ordered[j] != nil {
 			return fmt.Errorf("invalid Parameter move %d to %d", i, j)
 		}
 		row := resolved(items[i])
@@ -279,24 +304,29 @@ func editGraph(root *yaml.RNode, old, next Definition, match workflow.KeyMatch) 
 	}
 	keys, p, a := old.GraphKeys(), match.Retained, match.Added
 	for from, to := range p.Transitions {
-		tr := root.Field("transitions")
-		if tr == nil || resolved(tr.Value).Field(string(from)) == nil {
-			continue
-		}
-		parent := resolved(resolved(tr.Value).Field(string(from)).Value)
 		var before, added []workflow.ModelKey
 		kept := map[workflow.ModelKey]workflow.ModelKey{}
 		for k := range old.Transitions[Key(from)].Branches {
 			b := workflow.BranchKey{Transition: from, Branch: workflow.ModelKey(k)}
-			before = append(before, b.Branch)
 			if dest, ok := p.Branches[b]; ok {
 				kept[b.Branch] = dest.Branch
+				if dest.Branch == b.Branch {
+					continue
+				}
 			}
+			before = append(before, b.Branch)
 		}
 		for _, b := range a.Branches {
 			if b.Transition == to {
 				added = append(added, b.Branch)
 			}
+		}
+		if len(before)+len(added) == 0 {
+			continue
+		}
+		parent, err := entry(root, "transitions", string(from))
+		if err != nil {
+			return err
 		}
 		if err := collection(parent, "branches", before, kept, added, func(k Key) any { return next.Transitions[Key(to)].Branches[k] }); err != nil {
 			return err

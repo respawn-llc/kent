@@ -1,11 +1,26 @@
 package workflowfile
 
 import (
+	"crypto/sha256"
 	"errors"
 	"sigs.k8s.io/kustomize/kyaml/yaml"
 	"strings"
 	"testing"
 )
+
+func TestNewDocumentHasNoRenameAuthority(t *testing.T) {
+	d, err := Decode([]byte(sample))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, edit, err := (Document{Definition: d.Definition}).Render(Renames{Nodes: map[Key]Key{"previous": "work"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(edit.PairsFor(sha256.Sum256(raw)).Nodes) != 0 {
+		t.Fatal("new document transferred an existing Node identity")
+	}
+}
 
 func TestRenderRenamedDocument(t *testing.T) {
 	d, err := Decode([]byte(strings.Replace(sample, "transitions:", "transitions:\n  a: {x-origin: first}\n  b: {x-origin: second}", 1)))
@@ -48,6 +63,45 @@ transitions:
   begin: {from: start, branches: {next: {to: work}, check: {to: check}}}
   finish: {from: work, branches: {next: {to: done, parameters: [{key: two}, {key: one}]}}}
 `
+
+func TestRenderInheritedGraphEdits(t *testing.T) {
+	d, err := Decode([]byte(strings.Replace(sample, "nodes:", "nodes:\n  <<: {work: {kind: agent}}", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Revision++
+	d.Nodes["other"] = d.Nodes["work"]
+	delete(d.Nodes, "work")
+	if _, _, err := d.Render(Renames{Nodes: map[Key]Key{"work": "other"}}); err == nil {
+		t.Error("rename exposed an inherited Node at the original key")
+	}
+	d, err = Decode([]byte(`schema_version: 1
+revision: 4
+id: 73fa76c6-86a9-42fa-8408-24be6f5fd07b
+<<: {transitions: {finish: {branches: {next: {to: done}}}}}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Revision++
+	d.Transitions["finish"].Branches["extra"] = Branch{Target: "done"}
+	if _, _, err := d.Render(Renames{}); err == nil {
+		t.Error("accepted missing branch addition")
+	}
+}
+
+func TestInheritedBranchSwap(t *testing.T) {
+	d, err := Decode([]byte(strings.Replace(sample, "transitions:\n  begin:", "transitions:\n  <<:\n    begin:", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := d.Transitions["begin"].Branches
+	b["check"], b["next"] = b["next"], b["check"]
+	a, z := BranchRef{"begin", "check"}, BranchRef{"begin", "next"}
+	if _, _, err := d.Render(Renames{Branches: map[BranchRef]BranchRef{a: z, z: a}}); err == nil {
+		t.Error("accepted skipped branch rename")
+	}
+}
 
 func TestDecodeGraph(t *testing.T) {
 	if _, err := Decode([]byte(strings.Replace(sample, "to: work", "to: work, prompt: {text: 42}", 1))); err != nil {
@@ -113,6 +167,44 @@ func TestSharedPrompt(t *testing.T) {
 	delete(d.Transitions["begin"].Branches, "next")
 	if _, _, err := d.Render(Renames{}); err == nil {
 		t.Fatal("surviving alias lost its definition")
+	}
+}
+
+func TestSharedTransitionParameters(t *testing.T) {
+	input := strings.Replace(sample, "finish: {", "finish: &shared {", 1) + "  alias: *shared\n"
+	d, err := Decode([]byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := BranchRef{"alias", "next"}
+	params := d.Transitions["alias"].Branches["next"].Parameters
+	params[0], params[1] = params[1], params[0]
+	raw, _, err := d.Render(Renames{ParameterLists: []ParameterListEdit{{ref, ref, map[int]int{0: 1, 1: 0}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []Key{"finish", "alias"} {
+		rows := got.Transitions[key].Branches["next"].Parameters
+		if len(rows) != 2 || *rows[0].Key != "one" || *rows[1].Key != "two" {
+			t.Fatal(string(raw))
+		}
+	}
+}
+
+func TestAmbiguousParameterPositions(t *testing.T) {
+	d, err := Decode([]byte(strings.Replace(sample, "{key: two}", "null, {key: two, x-note: keep}", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := BranchRef{"finish", "next"}
+	params := d.Transitions["finish"].Branches["next"].Parameters
+	params[0], params[1] = params[1], params[0]
+	if _, _, err := d.Render(Renames{ParameterLists: []ParameterListEdit{{ref, ref, map[int]int{0: 1, 1: 0}}}}); err == nil {
+		t.Fatal("allowed a move with mismatched authored and decoded row positions")
 	}
 }
 

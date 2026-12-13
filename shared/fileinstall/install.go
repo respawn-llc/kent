@@ -66,7 +66,7 @@ func (o Options) Stage(dir, pattern string, write func(*os.File) error) (string,
 
 // Write returns whether publication succeeded even if staging cleanup failed.
 func (o Options) Write(path string, data []byte, mode Mode, check func(string) error) (published bool, err error) {
-	stage, err := o.Stage(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*", func(f *os.File) error {
+	stage, err := o.Stage(filepath.Dir(path), ".kent-tmp-*", func(f *os.File) error {
 		_, err := f.Write(data)
 		return err
 	})
