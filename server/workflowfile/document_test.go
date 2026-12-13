@@ -77,7 +77,7 @@ func TestRenameJoinProviderTransition(t *testing.T) {
 	raw, _, err := d.Render(Renames{
 		Nodes:       map[Key]Key{"joined": "review"},
 		Transitions: map[Key]Key{"finish": "complete"},
-		JoinInputs:  map[Key][]JoinInputEdit{"joined": {{0, FieldEdit{[]string{"provider"}, "transition", "complete"}}}},
+		JoinInputs:  []JoinInputEdits{providerEdit("joined", 0, "complete")},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -96,6 +96,36 @@ func TestRenameJoinProviderTransition(t *testing.T) {
 	}
 }
 
+func providerEdit(node Key, position int, transition Key) JoinInputEdits {
+	change := JoinInputEdit{position, FieldEdit{[]string{"provider"}, "transition", transition}}
+	return JoinInputEdits{node, []JoinInputEdit{change}}
+}
+
+func TestSharedJoinProviderEditOrder(t *testing.T) {
+	input := strings.NewReplacer("join_inputs: [", "join_inputs: &inputs [", "  done:", "  second: {kind: join, join_inputs: *inputs}\n  done:").Replace(sample)
+	d, err := Decode([]byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	edits := []JoinInputEdits{providerEdit("joined", 0, "begin"), providerEdit("second", 0, "finish")}
+	for _, want := range []Key{"finish", "begin"} {
+		raw, _, err := d.Render(Renames{JoinInputs: edits})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := Decode(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, node := range []Key{"joined", "second"} {
+			if provider := got.Nodes[node].JoinInputProviders[0].Provider; provider.Transition != want {
+				t.Fatalf("%s reopened with %v", node, provider)
+			}
+		}
+		edits[0], edits[1] = edits[1], edits[0]
+	}
+}
+
 func TestAmbiguousJoinProviderPositions(t *testing.T) {
 	input := strings.Replace(sample, "join_inputs: [", "join_inputs: [null, {input_name: first, provider: {transition: begin, branch: check}}, ", 1)
 	d, err := Decode([]byte(input))
@@ -105,8 +135,7 @@ func TestAmbiguousJoinProviderPositions(t *testing.T) {
 	if rows := d.Nodes["joined"].JoinInputProviders; len(rows) != 2 || rows[1].InputName != "summary" {
 		t.Fatal(rows)
 	}
-	change := JoinInputEdit{1, FieldEdit{[]string{"provider"}, "transition", "complete"}}
-	if _, _, err := d.Render(Renames{JoinInputs: map[Key][]JoinInputEdit{"joined": {change}}}); err == nil {
+	if _, _, err := d.Render(Renames{JoinInputs: []JoinInputEdits{providerEdit("joined", 1, "complete")}}); err == nil {
 		t.Fatal("accepted an edit with shifted Join provider positions")
 	}
 }

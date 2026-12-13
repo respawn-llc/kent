@@ -12,11 +12,16 @@ type Renames struct {
 	Nodes, Groups, Transitions map[Key]Key
 	Branches                   map[BranchRef]BranchRef
 	ParameterLists             []ParameterListEdit
-	JoinInputs                 map[Key][]JoinInputEdit
+	JoinInputs                 []JoinInputEdits
 	Fields                     []FieldEdit
 }
 
-// JoinInputs is keyed by the opened Node. Position selects its original row.
+// Keep caller order across Nodes that share a provider through an alias.
+type JoinInputEdits struct {
+	Original Key
+	Changes  []JoinInputEdit
+}
+
 type JoinInputEdit struct {
 	Position int
 	FieldEdit
@@ -178,7 +183,8 @@ func (d Document) Render(edit Renames) ([]byte, *SavedEdit, error) {
 				return nil, nil, err
 			}
 		}
-		for from, changes := range edit.JoinInputs {
+		for _, group := range edit.JoinInputs {
+			from := group.Original
 			to, ok := match.Retained.Nodes[workflow.ModelKey(from)]
 			if !ok {
 				return nil, nil, fmt.Errorf("missing retained Join %q", from)
@@ -191,7 +197,7 @@ func (d Document) Render(edit Renames) ([]byte, *SavedEdit, error) {
 			if err != nil {
 				return nil, nil, err
 			}
-			for _, change := range changes {
+			for _, change := range group.Changes {
 				if change.Position < 0 || change.Position >= len(rows) {
 					return nil, nil, fmt.Errorf("invalid Join %q input position %d", from, change.Position)
 				}
