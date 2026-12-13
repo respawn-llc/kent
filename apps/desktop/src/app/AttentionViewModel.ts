@@ -1,6 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { projectMarkdownText } from "@/ui";
-import { turnCompletionPresentation } from "./turnCompletionPresentation";
 import type { TFunction } from "i18next";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
@@ -285,15 +284,14 @@ export function createAttentionViewModel({
       (event) =>
         Effect.gen(function* () {
           const completed = event.type === "session_turn_end";
+          const preview = completed ? projectMarkdownText(event.assistantContent) : null;
           const notification = completed
             ? {
                 id: `session-turn-end-${event.sequence.toString()}`,
-                ...turnCompletionPresentation({
-                  title: t("app.attention.sessionEnded", {
-                    name: event.sessionName ?? event.shortID?.toString() ?? event.target.sessionID,
-                  }),
-                  body: projectMarkdownText(event.assistantContent),
+                title: t("app.attention.sessionEnded", {
+                  name: event.sessionName ?? event.shortID?.toString() ?? event.target.sessionID,
                 }),
+                ...(preview === null || preview.length === 0 ? {} : { body: preview }),
                 target: event.target,
               }
             : {

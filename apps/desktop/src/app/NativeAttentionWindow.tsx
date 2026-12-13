@@ -47,97 +47,109 @@ function NativeAttentionRenderer({ bridge }: Readonly<{ bridge: TauriAttentionBr
   const status = useStatusController();
   const { t } = useTranslation();
   const refresh = useMemo(() => createAttentionInboxInvalidation(client), [client]);
-  const observation = useMemo(
-    () =>
-      Atom.make(
-        (get) =>
-          bridge
-            .observe(
-              async () => logger.reportObservationOverflow("native-attention"),
-              async (error) =>
-                logger.append("warn", "Releasing the attention receiver failed.", {
-                  error: errorMessage(error),
-                }),
-            )
-            .pipe(
-              Stream.runForEach((event) =>
-                Effect.sync(() => {
-                  if (event.kind === "invalidate") {
-                    get.set(refresh, undefined);
-                    return;
-                  }
-                  if (event.kind === "dismiss") {
-                    status.dismiss(`native-attention-${event.presentation}`);
-                    return;
-                  }
-                  if (event.kind === "failed") {
-                    const { failure } = event;
-                    void logger.append("warn", "Native attention observation failed.", {
-                      kind: failure.kind,
-                      ...(failure.kind === "completion"
-                        ? {
-                            code: String(failure.code),
-                            ...(failure.transcriptCloseReason === null
-                              ? {}
-                              : { transcriptCloseReason: String(failure.transcriptCloseReason) }),
-                          }
-                        : {}),
-                    });
-                    status.push({
-                      id: "native-attention-failed",
-                      tone: "danger",
-                      title: t("app.attention.listenerFailed"),
-                    });
-                    return;
-                  }
-                  const { alert } = event;
-                  const id = `native-attention-${alert.presentation}`;
-                  const close = (clicked: boolean) => {
-                    void bridge.closeToast(alert, clicked).catch(async (error: unknown) =>
-                      logger.append("warn", "Closing the attention notification failed.", {
-                        error: errorMessage(error),
-                        notificationID: alert.id,
+  const observation = useMemo(() => {
+    const failureID = "native-attention-failed";
+    const reportFailure = () => {
+      status.push({
+        id: failureID,
+        tone: "danger",
+        title: t("app.attention.listenerFailed"),
+        actionLabel: t("app.retry"),
+        onAction: () => {
+          status.dismiss(failureID);
+          void bridge.retryObservation().catch(async (error: unknown) => {
+            reportFailure();
+            await logger.append("warn", "Restarting attention observation failed.", {
+              error: errorMessage(error),
+            });
+          });
+        },
+      });
+    };
+    return Atom.make(
+      (get) =>
+        bridge
+          .observe(
+            async () => logger.reportObservationOverflow("native-attention"),
+            async (error) =>
+              logger.append("warn", "Releasing the attention receiver failed.", {
+                error: errorMessage(error),
+              }),
+          )
+          .pipe(
+            Stream.runForEach((event) =>
+              Effect.sync(() => {
+                if (event.kind === "invalidate") {
+                  get.set(refresh, undefined);
+                  return;
+                }
+                if (event.kind === "dismiss") {
+                  status.dismiss(`native-attention-${event.presentation}`);
+                  return;
+                }
+                if (event.kind === "failed") {
+                  const { failure } = event;
+                  void logger.append("warn", "Native attention observation failed.", {
+                    kind: failure.kind,
+                    ...(failure.kind === "completion"
+                      ? {
+                          code: String(failure.code),
+                          ...(failure.transcriptCloseReason === null
+                            ? {}
+                            : { transcriptCloseReason: String(failure.transcriptCloseReason) }),
+                        }
+                      : {}),
+                  });
+                  reportFailure();
+                  return;
+                }
+                const { alert } = event;
+                const id = `native-attention-${alert.presentation}`;
+                const close = (clicked: boolean) => {
+                  void bridge.closeToast(alert, clicked).catch(async (error: unknown) =>
+                    logger.append("warn", "Closing the attention notification failed.", {
+                      error: errorMessage(error),
+                      notificationID: alert.id,
+                    }),
+                  );
+                };
+                status.push({
+                  id,
+                  title: alert.title,
+                  ...(alert.body === null ? {} : { body: alert.body }),
+                  ...(alert.persistent ? { durationMs: Infinity } : {}),
+                  tone: alert.danger ? "danger" : "info",
+                  onClick: () => {
+                    close(true);
+                    status.dismiss(id);
+                  },
+                  ...(!alert.persistent
+                    ? {}
+                    : {
+                        onDismiss: () => {
+                          close(false);
+                        },
                       }),
-                    );
-                  };
-                  status.push({
-                    id,
-                    title: alert.title,
-                    ...(alert.body === null ? {} : { body: alert.body }),
-                    ...(alert.persistent ? { durationMs: Infinity } : {}),
-                    tone: alert.danger ? "danger" : "info",
-                    onClick: () => {
-                      close(true);
-                      status.dismiss(id);
-                    },
-                    ...(!alert.persistent
-                      ? {}
-                      : {
-                          onDismiss: () => {
-                            close(false);
-                          },
-                        }),
-                  });
-                }),
-              ),
-              Effect.catch((error) =>
-                Effect.promise(async () => {
-                  status.push({
-                    id: "native-attention-failed",
-                    tone: "danger",
-                    title: t("app.attention.listenerFailed"),
-                  });
-                  await logger.append("warn", "Listening for attention window events failed.", {
-                    error: errorMessage(error),
-                  });
-                }),
-              ),
-              Effect.as(null),
+                });
+              }),
             ),
-        { initialValue: null },
-      ),
-    [bridge, logger, refresh, status, t],
-  );
+            Effect.catch((error) =>
+              Effect.promise(async () => {
+                status.push({
+                  id: "native-attention-failed",
+                  tone: "danger",
+                  title: t("app.attention.listenerFailed"),
+                });
+                await logger.append("warn", "Listening for attention window events failed.", {
+                  error: errorMessage(error),
+                });
+              }),
+            ),
+            Effect.as(null),
+          ),
+      { initialValue: null },
+    );
+  }, [bridge, logger, refresh, status, t]);
   useAtomSuspense(refresh);
   useAtomSuspense(observation);
   return null;

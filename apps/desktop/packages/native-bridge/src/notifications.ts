@@ -83,6 +83,7 @@ export type TauriAttentionBridge = NotificationCommands &
       reportCleanupFailure: (cause: unknown) => Promise<void>,
     ): Stream.Stream<AttentionWindowEvent, Error>;
     reportPicker(picker: DisplayedChat | null): Promise<void>;
+    retryObservation(): Promise<void>;
     closeToast(alert: AttentionToast, clicked: boolean): Promise<void>;
   }>;
 
@@ -252,6 +253,9 @@ export function createTauriNativeNotifications({
     async reportPicker(displayed): Promise<void> {
       picker = displayed;
       if (receiver !== undefined) await invoke("attention_picker_display", { key: receiver, picker });
+    },
+    async retryObservation(): Promise<void> {
+      await invoke("retry_attention_observation");
     },
     async closeToast({ id, target, persistent, presentation }, clicked): Promise<void> {
       if (receiver === undefined) return;

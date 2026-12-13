@@ -307,6 +307,7 @@ pub fn run() {
             append_gui_log,
             os_notifications::notify_manual_compaction,
             attention::register_attention_receiver,
+            attention::retry_attention_observation,
             attention::unregister_attention_receiver,
             attention::attention_picker_display,
             attention::attention_toast_closed,

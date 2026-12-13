@@ -183,7 +183,6 @@ it("applies Native delivery to a newer revision after activation failed", async 
 });
 import * as Stream from "effect/Stream";
 import { validateNativeNotification } from "@app/native-bridge";
-import { turnCompletionPresentation } from "./turnCompletionPresentation";
 
 it.each(
   (
@@ -192,8 +191,6 @@ it.each(
       { focused: false, title: "Session", delivery: "inApp" },
       { focused: true, title: "Session", delivery: "automatic" },
       { focused: false, title: "Session", delivery: "automatic" },
-      { focused: true, title: "🙂".repeat(90), delivery: "automatic" },
-      { focused: false, title: "🙂".repeat(90), delivery: "automatic" },
     ] as const
   ).flatMap((scenario) =>
     (["session_turn_end", "session_naming_failure"] as const).map((type) => ({ ...scenario, type })),
@@ -283,12 +280,10 @@ it.each(
   expect(inApp ? notify : status.push).not.toHaveBeenCalled();
   const presentation = inApp ? status.push.mock.calls[0]?.[0] : notify.mock.calls[0]?.[0];
   if (type === "session_turn_end") {
-    expect(presentation).toMatchObject(
-      turnCompletionPresentation({
-        title: appI18n.t("app.attention.sessionEnded", { name: title }),
-        body: "Completed work",
-      }),
-    );
+    expect(presentation).toMatchObject({
+      title: appI18n.t("app.attention.sessionEnded", { name: title }),
+      body: "Completed work",
+    });
   }
   await act(async () => {
     if (inApp) status.push.mock.calls[0]?.[0].onClick?.();

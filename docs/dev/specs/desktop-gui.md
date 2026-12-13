@@ -538,6 +538,7 @@
 
 - If the native Desktop app's attention subscription drops transiently, it must resume observation in the background without opening a duplicate subscription. Desktop must log the failure for diagnosis without showing a listener-loss notification. This exception applies only to transient loss of the native attention subscription. Recovery must not affect other requests or replay missed alerts.
 - Inbox lists the global infinite-scrolling attention feed. Task Detail owns Question and Approval actions through its bounded Task attention view.
+- If the native Desktop attention subscription fails to start or ends with a terminal failure, Desktop must show a temporary notice with Retry. Retry must start a new attention subscription only when the previous attempt has failed.
 - Inbox-opened Task Detail can move through the live Inbox order with Previous and Next. After resolution removes the open Task, Next advances to the replacement item. These controls are unavailable outside Inbox.
 - The top Task Detail action opens or focuses the highest-priority unresolved attention. Every unresolved item not awaiting an answer result must offer its applicable inline controls. Preparation failures use the ordinary Task action failure presentation defined by [Workflow Orchestration](workflow-orchestration.md#execution-targets-and-worktrees).
 - Home Inbox shows only task-scoped attention. It has no Workflow-validity badge or section.

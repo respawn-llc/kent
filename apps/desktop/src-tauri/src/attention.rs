@@ -6,11 +6,7 @@ use crate::{attention_stream, os_notifications, AttentionNotificationActivation}
 #[cfg(not(test))]
 use os_notifications::send as send_system;
 use serde::Serialize;
-use std::{
-    collections::HashMap,
-    sync::{Mutex as RegistryLock, OnceLock},
-    time::Duration,
-};
+use std::{collections::HashMap, sync::Mutex as RegistryLock, time::Duration};
 use tauri::{AppHandle, Emitter, Manager};
 #[cfg(test)]
 use tests::send_system;
@@ -84,9 +80,18 @@ fn toast_window(windows: &[Window]) -> Option<&Window> {
 
 #[derive(Default)]
 pub(super) struct Owner {
-    observation: OnceLock<tauri::async_runtime::JoinHandle<()>>,
+    observation: RegistryLock<Observation>,
     delivery: Mutex<Delivery>,
     receivers: Receivers,
+}
+
+#[derive(Default)]
+enum Observation {
+    #[default]
+    NotStarted,
+    Running(tauri::async_runtime::JoinHandle<()>),
+    Stopped,
+    Failed,
 }
 
 #[derive(Default)]
@@ -196,51 +201,56 @@ pub(super) enum WindowEvent {
 
 impl Owner {
     pub(super) fn start(&self, app: &AppHandle) {
+        let mut observation = self.observation.lock().expect("Attention observation");
+        if matches!(*observation, Observation::NotStarted) {
+            if let Err(error) = Self::spawn(app, &mut observation) {
+                log("Could not start attention", error);
+            }
+        }
+    }
+
+    fn spawn(app: &AppHandle, observation: &mut Observation) -> Result<(), &'static str> {
         let launch = app.state::<DesktopLaunch>();
-        let Some(address) = launch
+        let address = launch
             .active_address
             .lock()
             .expect("Desktop address lock")
             .clone()
-        else {
-            log(
-                "Could not start attention",
-                "No active Desktop server address",
-            );
-            return;
-        };
-        self.observation.get_or_init(|| {
-            let app = app.clone();
-            tauri::async_runtime::spawn(async move {
-                let mut recovering = false;
-                loop {
-                    let end = attention_stream::observe(
-                        address.as_str(),
-                        || recovering = true,
-                        |event| {
-                            let app = app.clone();
-                            async move {
-                                app.state::<Owner>().receive(&app, event).await;
-                            }
-                        },
-                        |reason| log("Rejected attention frame", &reason.to_string()),
-                    )
-                    .await;
-                    if end.completed() {
-                        break;
-                    }
-                    let cause = end.to_string();
-                    log("Attention observation ended", &cause);
-                    let owner = app.state::<Owner>();
-                    owner.discard_inactive(&app).await;
-                    if !recovering || !end.transient() {
-                        owner.report_failure(&app, end.failure());
-                        break;
-                    }
-                    tokio::time::sleep(RECONNECT_DELAY).await;
+            .ok_or("No active Desktop server address")?;
+        let app = app.clone();
+        *observation = Observation::Running(tauri::async_runtime::spawn(async move {
+            let mut recovering = false;
+            loop {
+                let end = attention_stream::observe(
+                    address.as_str(),
+                    || recovering = true,
+                    |event| {
+                        let app = app.clone();
+                        async move {
+                            app.state::<Owner>().receive(&app, event).await;
+                        }
+                    },
+                    |reason| log("Rejected attention frame", &reason.to_string()),
+                )
+                .await;
+                let owner = app.state::<Owner>();
+                if end.completed() {
+                    *owner.observation.lock().expect("Attention observation") =
+                        Observation::Stopped;
+                    break;
                 }
-            })
-        });
+                let cause = end.to_string();
+                log("Attention observation ended", &cause);
+                owner.discard_inactive(&app).await;
+                if !recovering || !end.transient() {
+                    *owner.observation.lock().expect("Attention observation") = Observation::Failed;
+                    owner.report_failure(&app, end.failure());
+                    break;
+                }
+                tokio::time::sleep(RECONNECT_DELAY).await;
+            }
+        }));
+        Ok(())
     }
 
     fn report_failure(&self, app: &AppHandle, failure: attention_stream::FailureReport) {
@@ -275,8 +285,11 @@ impl Owner {
     }
 
     pub(super) fn stop(&self) {
-        if let Some(observation) = self.observation.get() {
-            observation.abort();
+        let mut observation = self.observation.lock().expect("Attention observation");
+        if let Observation::Running(task) =
+            std::mem::replace(&mut *observation, Observation::Stopped)
+        {
+            task.abort();
         }
     }
 
@@ -358,6 +371,16 @@ impl Owner {
                 .await;
         });
     }
+}
+
+#[tauri::command]
+pub(super) fn retry_attention_observation(app: AppHandle) -> Result<(), &'static str> {
+    let owner = app.state::<Owner>();
+    let mut observation = owner.observation.lock().expect("Attention observation");
+    if matches!(*observation, Observation::Failed) {
+        Owner::spawn(&app, &mut observation)?;
+    }
+    Ok(())
 }
 
 impl Delivery {
