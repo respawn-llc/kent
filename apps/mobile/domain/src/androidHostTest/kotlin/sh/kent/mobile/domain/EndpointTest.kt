@@ -68,6 +68,8 @@ class EndpointTest :
         }
 
         "complete and malformed user-info are rejected before retention" {
+            val standaloneHost = "wss://qa-user"
+            requireNotNull(Endpoint.classifyDraft(standaloneHost)).text shouldBe standaloneHost
             listOf(
                 "wss://qa-user:qa-password@kent.local",
                 "qa-user:qa-password@kent.local",
