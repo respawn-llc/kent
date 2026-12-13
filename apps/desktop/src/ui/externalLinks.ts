@@ -1,4 +1,4 @@
-const safeProtocols = new Set(["http:", "https:", "mailto:", "kent:"]);
+const safeProtocols = new Set(["http:", "https:", "mailto:"]);
 
 /**
  * Validates a candidate external URL, returning a normalized absolute URL when

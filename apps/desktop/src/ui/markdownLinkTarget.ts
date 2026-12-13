@@ -15,7 +15,7 @@ export function markdownLinkTarget(value: string | undefined): MarkdownLinkTarge
     return undefined;
   }
 
-  const external = safeExternalUrlFromParsed(url);
+  const external = url.protocol === "kent:" ? url.toString() : safeExternalUrlFromParsed(url);
   if (external !== undefined) return { kind: "external", url: external };
   if (!absolutePath && !value.slice(url.protocol.length).startsWith("//")) return undefined;
   if (invalidPathCharacters(value)) return undefined;
