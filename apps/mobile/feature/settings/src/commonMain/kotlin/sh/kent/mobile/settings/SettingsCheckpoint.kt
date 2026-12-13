@@ -11,22 +11,19 @@ import sh.kent.mobile.domain.Endpoint
 
 sealed interface AddressEditor {
     val draft: AddressDraft?
-    val input: Input
+    val text: String get() = draft?.text.orEmpty()
 
-    data class Accepted(override val draft: AddressDraft? = null, override val input: Input = empty(draft?.text)) : AddressEditor {
+    data class Accepted(override val draft: AddressDraft? = null, val input: Input = empty(draft?.text)) : AddressEditor {
         internal fun validate(): Accepted {
             val rule = Rule { value -> if (draft?.endpoint == null) sequenceOf(InvalidServerAddress(value)) else emptySequence() }
             return copy(input = input.value.validate(rule))
         }
     }
 
-    data class Rejected(override val draft: AddressDraft?) : AddressEditor {
-        override val input: Input = empty(draft?.text).validate(Rule { value -> sequenceOf(RejectedServerAddress(value)) })
-    }
+    data class Rejected(override val draft: AddressDraft?) : AddressEditor
 }
 
 internal class InvalidServerAddress(value: String) : ValidationError.Generic(value)
-internal class RejectedServerAddress(value: String) : ValidationError.Generic(value)
 
 @Serializable
 data class SettingsCheckpoint(val address: String?, val validation: Validation) {

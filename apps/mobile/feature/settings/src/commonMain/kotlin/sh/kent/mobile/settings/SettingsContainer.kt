@@ -101,7 +101,10 @@ class SettingsContainer(
                 is SettingsIntent.AddressEdited -> updateState<SettingsState.Content, _> {
                     if (connecting) return@updateState this
                     val edited = when (intent) {
-                        is SettingsIntent.AddressEdited.Admitted -> AddressEditor.Accepted(intent.draft)
+                        is SettingsIntent.AddressEdited.Admitted -> {
+                            if (intent.draft.text == address.text) return@updateState this
+                            AddressEditor.Accepted(intent.draft)
+                        }
                         SettingsIntent.AddressEdited.Rejected -> AddressEditor.Rejected(address.draft)
                     }
                     copy(address = edited, connection = ConnectionStatus.Idle)

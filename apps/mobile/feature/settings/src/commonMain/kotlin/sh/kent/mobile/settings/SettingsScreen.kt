@@ -98,11 +98,12 @@ private fun ServerControls(state: SettingsState.Content) {
     SectionHeading(label = stringResource(resource = Res.string.server))
     FormField(
         label = stringResource(resource = Res.string.server_address),
-        value = address.input.value,
+        value = address.text,
         enabled = !state.connecting,
-        error = address.input.validationMessage(
-            resourceFor = { error -> if (error is RejectedServerAddress) Res.string.address_rejected else Res.string.address_invalid },
-        ),
+        error = when (address) {
+            is AddressEditor.Rejected -> stringResource(resource = Res.string.address_rejected)
+            is AddressEditor.Accepted -> address.input.validationMessage { Res.string.address_invalid }
+        },
         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
         change = { text ->
             when (val draft = Endpoint.classifyDraft(text)) {
