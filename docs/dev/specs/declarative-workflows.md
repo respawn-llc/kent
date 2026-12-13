@@ -50,8 +50,9 @@
 - Project links and defaults, remembered file locations, Recent files, Tasks, Sessions, pending answers and Approvals, worktree locations, and local activity dates must belong to local Kent state.
 - Role definitions, role system prompts, Provider Connections, credentials, and executable scripts must be external to the Workflow file.
 - Kent must accept unknown extra fields, ignore them during execution, and keep them on Save without warnings.
+- Workflow files may use YAML anchors and aliases to share values. The YAML library determines how repeated anchor names and merge inheritance are interpreted.
 - Known values and supported behavior types must undergo ordinary validation.
-- Save must omit fields whose values equal their schema defaults.
+- Kent must use the schema default when a field that has one is absent. Save may omit a default-valued field or write its value explicitly.
 - The default values of `assignee_selection` and `thinking_selection` must be named `default`.
 
 ## Transition prompts
@@ -68,8 +69,8 @@
 - The editor's Save and Apply action must write the file first and then apply that file.
 - If the file saves but Apply fails, Kent must report that the file was saved but not applied.
 - A saved file whose Apply fails must use the ordinary external-update notice and Apply action. Kent must not roll back the file or introduce a separate reconciliation flow.
-- Kent must keep YAML comments when saving. Formatting normalization is allowed.
-- Save must keep comments from omitted default-valued fields as nearby standalone comments. End-of-line comments may move above their associated line.
+- The YAML library determines comment retention and formatting on Save.
+- Editing a shared YAML value through an alias must update the referenced value for all its uses. Save must fail if the YAML library cannot resolve a surviving alias.
 - When a file changes while the editor has local changes, Kent must offer a warning dialog with Cancel, Save copy, Overwrite, and Drop local changes.
 - The user must be able to force-overwrite the file from that dialog.
 - Users must be able to edit Workflows while Tasks run.
@@ -100,6 +101,7 @@
 - A higher revision must undergo full Apply validation even if the authored graph is unchanged.
 - Kent must keep the applied file's content hash and definition revision.
 - If the source file is missing, unreadable, malformed, or uses an unsupported schema, Kent must show a persistent source error and use the last successfully applied definition for ordinary execution and new Task starts.
+- If a Workflow file cannot load due to validation errors, Kent must show the errors as plain text and identify the file so the operator can edit it.
 - Apply must be unavailable until the source is repaired or relocated.
 
 ## Creation and copying
