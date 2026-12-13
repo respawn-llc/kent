@@ -59,12 +59,6 @@ func newDeepSeekErrorReducer(providerID string) ProviderErrorReducer {
 				return UnifiedErrorCodeUsageExhausted
 			}
 			category := classifyResponsesErrorCode(status, payload.Code)
-			if category == UnifiedErrorCodeProviderOverload {
-				if source == providerErrorSourceHTTP && status != nil && *status == http.StatusServiceUnavailable {
-					return category
-				}
-				return UnifiedErrorCodeUnknown
-			}
 			if category == UnifiedErrorCodeUnknown && source == providerErrorSourceHTTP &&
 				status != nil && *status == http.StatusServiceUnavailable {
 				return UnifiedErrorCodeProviderOverload

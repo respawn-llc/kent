@@ -95,82 +95,57 @@ func TestFailedEagerCompactionPersistsOneErrorWithoutFailingSuccessfulTurn(t *te
 	}
 }
 
-func TestRegularNativeCompactionRetriesProviderOverload(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		client := &fakeCompactionClient{compactionErrors: []error{
-			&llm.ProviderAPIError{Code: llm.UnifiedErrorCodeProviderOverload},
-			nil,
-		}}
-		engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{
-			Model: "gpt-6-sol", CompactionMode: "native",
-		})
-		stepID := runtimeTestStepID("native-compaction-overload")
-		startedAt := time.Now()
-		err := runTestActiveStep(engine, stepID, func() error {
-			request, err := engine.compactionRequest(t.Context(), llm.ItemsFromMessages([]llm.Message{
-				{Role: llm.RoleUser, Content: textutil.Value("history")},
-			}), "summarize")
-			if err != nil {
-				return err
-			}
-			_, err = engine.compactWithRetry(t.Context(), stepID, newObservedModelClient(client), request, modelRequestRetriesAllowed)
-			return err
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(client.compactionCalls) != 2 || time.Since(startedAt) != 20*time.Second {
-			t.Fatalf("native compaction calls=%d elapsed=%s, want retry after 20s", len(client.compactionCalls), time.Since(startedAt))
-		}
-		if !reflect.DeepEqual(client.compactionCalls[0], client.compactionCalls[1]) {
-			t.Fatal("native compaction retry did not reuse its prepared request")
-		}
-	})
-}
+func TestRegularCompactionRetriesProviderOverloadThroughManualCompaction(t *testing.T) {
+	for _, mode := range []string{"native", "local"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				overload := &llm.ProviderAPIError{Code: llm.UnifiedErrorCodeProviderOverload}
+				client := &fakeCompactionClient{
+					errors: []error{nil},
+					responses: []llm.Response{
+						finalOutputItemResponse("initial answer"),
+					},
+				}
+				if mode == "native" {
+					client.compactionErrors = []error{overload, nil}
+					client.compactionResponses = []llm.CompactionResponse{remoteCompactionReplacement(100, 10, 200_000)}
+				} else {
+					client.errors = []error{nil, overload, nil}
+					client.responses = append(client.responses, finalOutputItemResponse("summary"))
+				}
+				engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{
+					Model: "gpt-6-sol", CompactionMode: mode,
+				})
+				if _, err := engine.SubmitUserMessage(t.Context(), "prepare regular compaction"); err != nil {
+					t.Fatalf("complete initial Agent Step: %v", err)
+				}
 
-func TestRegularLocalCompactionRetriesProviderOverload(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		client := &fakeCompactionClient{
-			errors: []error{
-				&llm.ProviderAPIError{Code: llm.UnifiedErrorCodeProviderOverload},
-				nil,
-			},
-			responses: []llm.Response{{
-				Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("summary")},
-			}},
-		}
-		engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{
-			Model: "gpt-6-sol", CompactionMode: "local",
+				startedAt := time.Now()
+				scheduleManualCompactionAndWait(t, engine)
+				if elapsed := time.Since(startedAt); elapsed != 20*time.Second {
+					t.Fatalf("compaction recovery elapsed = %s, want initial overload wait", elapsed)
+				}
+
+				client.mu.Lock()
+				defer client.mu.Unlock()
+				if mode == "native" {
+					if len(client.compactionCalls) != 2 || len(client.calls) != 1 {
+						t.Fatalf("native compaction/provider calls = %d/%d, want two/one", len(client.compactionCalls), len(client.calls))
+					}
+					if !reflect.DeepEqual(client.compactionCalls[0], client.compactionCalls[1]) {
+						t.Fatal("native compaction retry did not reuse its prepared request")
+					}
+					return
+				}
+				if len(client.calls) != 3 || len(client.compactionCalls) != 0 {
+					t.Fatalf("local compaction/provider calls = %d/%d, want three/zero", len(client.calls), len(client.compactionCalls))
+				}
+				if !reflect.DeepEqual(client.calls[1], client.calls[2]) {
+					t.Fatal("local compaction retry did not reuse its prepared request")
+				}
+			})
 		})
-		stepID := runtimeTestStepID("local-compaction-overload")
-		startedAt := time.Now()
-		var result compactionResult
-		err := runTestActiveStep(engine, stepID, func() error {
-			factory, err := engine.localCompactionDispatchRequestFactory(stepID)
-			if err != nil {
-				return err
-			}
-			var compactErr error
-			result, compactErr = engine.compactLocal(
-				t.Context(),
-				stepID,
-				llm.ItemsFromMessages([]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("history")}}),
-				"summarize",
-				factory,
-				modelRequestRetriesAllowed,
-			)
-			return compactErr
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if result.engine != "local" || len(client.calls) != 2 || time.Since(startedAt) != 20*time.Second {
-			t.Fatalf("local compaction engine=%q calls=%d elapsed=%s, want retry after 20s", result.engine, len(client.calls), time.Since(startedAt))
-		}
-		if !reflect.DeepEqual(client.calls[0], client.calls[1]) {
-			t.Fatal("local compaction retry did not reuse its prepared request")
-		}
-	})
+	}
 }
 
 func TestFailedManualCompactionPublishesStatusWhenErrorPersistenceFails(t *testing.T) {

@@ -360,6 +360,32 @@ func TestMapOpenAIStreamErrorPayload_UsesSharedStructuredDecoder(t *testing.T) {
 	}
 }
 
+func TestOpenAIOverloadRequiresAProviderErrorEvent(t *testing.T) {
+	for _, event := range []struct {
+		name string
+		data string
+	}{
+		{
+			name: "completed event carrying an error field",
+			data: `{"type":"response.completed","response":{"error":{"code":"server_is_overloaded","message":"busy"}}}`,
+		},
+		{
+			name: "incomplete reason",
+			data: `{"type":"response.incomplete","response":{"incomplete_details":{"reason":"server_is_overloaded"}}}`,
+		},
+	} {
+		t.Run(event.name, func(t *testing.T) {
+			providerErr, ok := newOpenAICompatibleErrorReducer("openai").Reduce(
+				&ssestream.StreamError{Event: ssestream.Event{Data: []byte(event.data)}},
+				&http.Response{StatusCode: http.StatusOK},
+			)
+			if !ok || providerErr.Code == UnifiedErrorCodeProviderOverload {
+				t.Fatalf("non-error event selected overload polling: %+v", providerErr)
+			}
+		})
+	}
+}
+
 func TestMapResponsesRequestError_UsesOpenAIErrorEnvelopeFromRawResponse(t *testing.T) {
 	rawResp := &http.Response{
 		StatusCode: 422,
@@ -401,6 +427,30 @@ func TestMapResponsesRequestError_UsesRetryAfterForProviderOverload(t *testing.T
 	}
 	if delay := providerErr.RetryNotBefore.Sub(startedAt); delay < 45*time.Second || delay > 46*time.Second {
 		t.Fatalf("provider minimum delay = %s, want about 45s", delay)
+	}
+}
+
+func TestMapResponsesRequestErrorUsesSDKResponseRetryAfter(t *testing.T) {
+	startedAt := time.Now()
+	err := &openai.Error{
+		StatusCode: http.StatusServiceUnavailable,
+		Code:       "server_is_overloaded",
+		Response: &http.Response{
+			StatusCode: http.StatusServiceUnavailable,
+			Header:     http.Header{"Retry-After": []string{"120"}},
+		},
+	}
+
+	mapped := newResponsesRequestErrorMapper("openai").Map(err, nil, "openai responses request failed")
+	var providerErr *ProviderAPIError
+	if !errors.As(mapped, &providerErr) || providerErr.Code != UnifiedErrorCodeProviderOverload {
+		t.Fatalf("expected provider overload, got %v", mapped)
+	}
+	if providerErr.RetryNotBefore == nil {
+		t.Fatal("SDK error response minimum was discarded")
+	}
+	if delay := providerErr.RetryNotBefore.Sub(startedAt); delay < 120*time.Second || delay > 121*time.Second {
+		t.Fatalf("provider minimum delay = %s, want about 120s", delay)
 	}
 }
 
@@ -574,6 +624,46 @@ func TestChatGPTResponseFailedUsesNumericRetryAfterMilliseconds(t *testing.T) {
 	}
 	if delay := providerErr.RetryNotBefore.Sub(startedAt); delay < 75*time.Second || delay > 76*time.Second {
 		t.Fatalf("provider minimum delay = %s, want about 75s", delay)
+	}
+}
+
+func TestChatGPTStreamDiagnosticsSurviveInvalidOptionalRetryHeaders(t *testing.T) {
+	for _, test := range []struct {
+		name             string
+		event            string
+		wantCode         UnifiedErrorCode
+		wantMinimumDelay time.Duration
+	}{
+		{
+			name:             "overload keeps nested retry advice",
+			event:            `{"type":"error","headers":false,"error":{"code":"server_is_overloaded","message":"busy","headers":{"Retry-After":"120"}}}`,
+			wantCode:         UnifiedErrorCodeProviderOverload,
+			wantMinimumDelay: 120 * time.Second,
+		},
+		{
+			name:     "quota diagnostic survives wrong-kind advice",
+			event:    `{"type":"error","error":{"code":"usage_limit_reached","message":"limit reached","headers":[]}}`,
+			wantCode: UnifiedErrorCodeUsageExhausted,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			startedAt := time.Now()
+			providerErr, ok := newChatGPTErrorReducer("chatgpt-codex").Reduce(
+				&ssestream.StreamError{Event: ssestream.Event{Data: []byte(test.event)}},
+				nil,
+			)
+			if !ok || providerErr.Code != test.wantCode {
+				t.Fatalf("provider error = %+v, want %s", providerErr, test.wantCode)
+			}
+			if test.wantMinimumDelay > 0 {
+				if providerErr.RetryNotBefore == nil {
+					t.Fatal("valid nested retry advice was discarded")
+				}
+				if delay := providerErr.RetryNotBefore.Sub(startedAt); delay < test.wantMinimumDelay || delay > test.wantMinimumDelay+time.Second {
+					t.Fatalf("retry minimum delay = %s, want about %s", delay, test.wantMinimumDelay)
+				}
+			}
+		})
 	}
 }
 

@@ -27,13 +27,15 @@ func newGrokErrorReducer(providerID string) ProviderErrorReducer {
 			}
 			if category == UnifiedErrorCodeUnknown && source == providerErrorSourceStream &&
 				providerID == string(config.ConnectionGrokCLIProxy) &&
-				payload.Origin == responsesErrorOriginNested &&
+				payload.Origin == responsesErrorOriginError &&
+				payload.EventType == "error" &&
 				(payload.Type == "overloaded_error" || payload.Type == "service_unavailable_error") {
 				return UnifiedErrorCodeProviderOverload
 			}
 			if category == UnifiedErrorCodeUnknown && source == providerErrorSourceStream &&
 				providerID == string(config.ConnectionGrokCLIProxy) &&
 				payload.Origin == responsesErrorOriginFlatString &&
+				payload.EventType == "error" &&
 				(payload.Code == "overloaded_error" || payload.Code == "service_unavailable_error") {
 				return UnifiedErrorCodeProviderOverload
 			}
@@ -65,7 +67,12 @@ func decodeGrokErrorPayload(data []byte) (responsesErrorPayload, bool) {
 		return responsesErrorPayload{}, false
 	}
 	if len(envelope.Response) != 0 {
-		return decodeGrokErrorPayload(envelope.Response)
+		payload, ok := decodeGrokErrorPayload(envelope.Response)
+		if ok {
+			payload.Origin = responsesErrorOriginResponseError
+			payload.EventType = envelope.Type
+		}
+		return payload, ok
 	}
 	var code string
 	if len(envelope.Code) != 0 {
@@ -78,17 +85,23 @@ func decodeGrokErrorPayload(data []byte) (responsesErrorPayload, bool) {
 	}
 	if len(envelope.Error) != 0 {
 		if payload, ok := decodeGrokErrorPayload(envelope.Error); ok {
+			payload.Origin = responsesErrorOriginError
+			payload.EventType = envelope.Type
 			return payload, true
 		}
-		var message string
-		if err := json.Unmarshal(envelope.Error, &message); err == nil {
+		var message *string
+		if err := json.Unmarshal(envelope.Error, &message); err == nil && message != nil {
 			return grokWKEPayload(responsesErrorPayload{
-				Origin: responsesErrorOriginFlatString, Type: envelope.Type, Code: code, Message: message,
+				Origin: responsesErrorOriginFlatString, EventType: envelope.Type,
+				Type: envelope.Type, Code: code, Message: *message,
 			}), true
 		}
 	}
-	if code != "" || envelope.Message != "" {
-		return grokWKEPayload(responsesErrorPayload{Type: envelope.Type, Code: code, Message: envelope.Message}), true
+	if code != "" || envelope.Message != "" || envelope.Type != "" {
+		return grokWKEPayload(responsesErrorPayload{
+			Origin: responsesErrorOriginTopLevel, EventType: envelope.Type,
+			Type: envelope.Type, Code: code, Message: envelope.Message,
+		}), true
 	}
 	return responsesErrorPayload{}, false
 }

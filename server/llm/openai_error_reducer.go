@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"core/shared/config"
 	"core/shared/llmerrors"
@@ -36,18 +39,16 @@ type opaqueProviderErrorReducer struct {
 
 func newOpenAICompatibleErrorReducer(providerID string) ProviderErrorReducer {
 	return responsesErrorReducer{
-		providerID: strings.TrimSpace(providerID),
-		decode:     decodeResponsesErrorPayload, classify: func(status *int, payload responsesErrorPayload, _ providerErrorSource) UnifiedErrorCode {
-			return classifyOpenAIUnifiedErrorCode(status, payload.Code, payload.Type)
-		},
+		providerID: strings.TrimSpace(providerID), decode: decodeResponsesErrorPayload,
+		classify: classifyOpenAIUnifiedErrorCode,
 	}
 }
 
 func newChatGPTErrorReducer(providerID string) ProviderErrorReducer {
 	return responsesErrorReducer{
 		providerID: providerID, decode: decodeResponsesErrorPayload,
-		classify: func(status *int, payload responsesErrorPayload, _ providerErrorSource) UnifiedErrorCode {
-			category := classifyOpenAIUnifiedErrorCode(status, payload.Code, payload.Type)
+		classify: func(status *int, payload responsesErrorPayload, source providerErrorSource) UnifiedErrorCode {
+			category := classifyOpenAIUnifiedErrorCode(status, payload, source)
 			if category == UnifiedErrorCodeUnknown && (payload.Code == "usage_limit_reached" || payload.Type == "usage_limit_reached") {
 				return UnifiedErrorCodeUsageExhausted
 			}
@@ -62,32 +63,36 @@ func newOpaqueProviderErrorReducer(providerID string) ProviderErrorReducer {
 
 func (r responsesErrorReducer) Reduce(err error, rawResp *http.Response) (*ProviderAPIError, bool) {
 	if reduced, ok := r.reduceFromStreamError(err, newResponsesStatus(rawResp)); ok {
+		r.applyHTTPRetryAdvice(reduced, rawResp)
 		return reduced, true
 	}
 	if reduced, ok := r.reduceFromSDK(err); ok {
-		retryVetoResponse := rawResp
-		if retryVetoResponse == nil {
-			var sdkErr *openai.Error
-			if errors.As(err, &sdkErr) {
-				retryVetoResponse = sdkErr.Response
-			}
+		retryAdviceResponse := rawResp
+		var sdkErr *openai.Error
+		if retryAdviceResponse == nil && errors.As(err, &sdkErr) && sdkErr.Response != nil {
+			retryAdviceResponse = sdkErr.Response
 		}
-		r.applyHTTPRetryVeto(reduced, retryVetoResponse)
+		r.applyHTTPRetryAdvice(reduced, retryAdviceResponse)
 		return reduced, true
 	}
 	if reduced, ok := r.reduceFromResponse(rawResp); ok {
-		r.applyHTTPRetryVeto(reduced, rawResp)
+		r.applyHTTPRetryAdvice(reduced, rawResp)
 		return reduced, true
 	}
 	return nil, false
 }
 
-func (r responsesErrorReducer) applyHTTPRetryVeto(providerErr *ProviderAPIError, response *http.Response) {
-	if r.retryVeto == nil || providerErr.Code != UnifiedErrorCodeProviderOverload ||
-		response == nil || response.StatusCode < http.StatusBadRequest || !r.retryVeto(response.Header) {
+func (r responsesErrorReducer) applyHTTPRetryAdvice(providerErr *ProviderAPIError, response *http.Response) {
+	if providerErr == nil || providerErr.Code != UnifiedErrorCodeProviderOverload || response == nil {
 		return
 	}
-	providerErr.RetryVeto = true
+	providerErr.RetryNotBefore = laterRetryMinimum(
+		providerErr.RetryNotBefore,
+		parseRetryAfterMinimum(r.providerID, retryAfterValuesFromHeader(response.Header), time.Now()),
+	)
+	if r.retryVeto != nil && response.StatusCode >= http.StatusBadRequest && r.retryVeto(response.Header) {
+		providerErr.RetryVeto = true
+	}
 }
 
 func (r opaqueProviderErrorReducer) Reduce(err error, rawResp *http.Response) (*ProviderAPIError, bool) {
@@ -155,12 +160,7 @@ func (r responsesErrorReducer) providerError(
 	}
 	if providerErr.Code == UnifiedErrorCodeProviderOverload && source == providerErrorSourceStream &&
 		r.providerID == string(config.ConnectionChatGPT) {
-		for _, headers := range payload.RetryAfterHeaders {
-			providerErr.RetryNotBefore = laterRetryMinimum(
-				providerErr.RetryNotBefore,
-				parseRetryAfterMinimum(r.providerID, headers),
-			)
-		}
+		providerErr.RetryNotBefore = payload.RetryNotBefore
 	}
 	return providerErr
 }
@@ -249,12 +249,32 @@ func (r opaqueProviderErrorReducer) reduceFromResponse(rawResp *http.Response) (
 }
 
 type responsesErrorPayload struct {
-	Origin            responsesErrorOrigin
-	Type              string
-	Code              string
-	Param             string
-	Message           string
-	RetryAfterHeaders []http.Header
+	Origin         responsesErrorOrigin
+	EventType      string
+	Type           string
+	Code           string
+	Param          string
+	Message        string
+	RetryNotBefore *time.Time
+}
+
+type responsesErrorDetails struct {
+	Type    string          `json:"type"`
+	Code    string          `json:"code"`
+	Param   string          `json:"param"`
+	Message string          `json:"message"`
+	Headers json.RawMessage `json:"headers"`
+}
+
+type responsesErrorEnvelope struct {
+	responsesErrorDetails
+	Error    responsesErrorDetails `json:"error"`
+	Response struct {
+		IncompleteDetails struct {
+			Reason string `json:"reason"`
+		} `json:"incomplete_details"`
+		Error responsesErrorDetails `json:"error"`
+	} `json:"response"`
 }
 
 type responsesRetryHeaders struct {
@@ -266,87 +286,70 @@ type responsesErrorOrigin uint8
 
 const (
 	responsesErrorOriginTopLevel responsesErrorOrigin = iota + 1
-	responsesErrorOriginNested
+	responsesErrorOriginError
+	responsesErrorOriginResponseError
 	responsesErrorOriginFlatString
+	responsesErrorOriginIncompleteReason
 )
 
 func decodeResponsesErrorPayload(data []byte) (responsesErrorPayload, bool) {
 	if len(bytes.TrimSpace(data)) == 0 || !json.Valid(data) {
 		return responsesErrorPayload{}, false
 	}
-	var envelope struct {
-		Type    string                `json:"type"`
-		Code    string                `json:"code"`
-		Param   string                `json:"param"`
-		Message string                `json:"message"`
-		Headers responsesRetryHeaders `json:"headers"`
-		Error   struct {
-			Type    string                `json:"type"`
-			Code    string                `json:"code"`
-			Param   string                `json:"param"`
-			Message string                `json:"message"`
-			Headers responsesRetryHeaders `json:"headers"`
-		} `json:"error"`
-		Response struct {
-			IncompleteDetails struct {
-				Reason string `json:"reason"`
-			} `json:"incomplete_details"`
-			Error struct {
-				Type    string                `json:"type"`
-				Code    string                `json:"code"`
-				Param   string                `json:"param"`
-				Message string                `json:"message"`
-				Headers responsesRetryHeaders `json:"headers"`
-			} `json:"error"`
-		} `json:"response"`
-	}
+	var envelope responsesErrorEnvelope
 	if err := json.Unmarshal(data, &envelope); err != nil {
 		return responsesErrorPayload{}, false
 	}
 	eventType := strings.TrimSpace(envelope.Type)
 	payload := responsesErrorPayload{
-		Origin:  responsesErrorOriginTopLevel,
-		Type:    eventType,
-		Code:    strings.TrimSpace(envelope.Code),
-		Param:   strings.TrimSpace(envelope.Param),
-		Message: strings.TrimSpace(envelope.Message),
+		Origin:    responsesErrorOriginTopLevel,
+		EventType: eventType,
+		Type:      eventType,
+		Code:      strings.TrimSpace(envelope.Code),
+		Param:     strings.TrimSpace(envelope.Param),
+		Message:   strings.TrimSpace(envelope.Message),
 	}
 	if strings.TrimSpace(envelope.Error.Code) != "" || strings.TrimSpace(envelope.Error.Message) != "" || strings.TrimSpace(envelope.Error.Type) != "" {
 		payload = responsesErrorPayload{
-			Origin:  responsesErrorOriginNested,
-			Type:    strings.TrimSpace(envelope.Error.Type),
-			Code:    strings.TrimSpace(envelope.Error.Code),
-			Param:   strings.TrimSpace(envelope.Error.Param),
-			Message: strings.TrimSpace(envelope.Error.Message),
+			Origin:    responsesErrorOriginError,
+			EventType: eventType,
+			Type:      strings.TrimSpace(envelope.Error.Type),
+			Code:      strings.TrimSpace(envelope.Error.Code),
+			Param:     strings.TrimSpace(envelope.Error.Param),
+			Message:   strings.TrimSpace(envelope.Error.Message),
 		}
 	}
 	if strings.TrimSpace(envelope.Response.Error.Code) != "" || strings.TrimSpace(envelope.Response.Error.Message) != "" || strings.TrimSpace(envelope.Response.Error.Type) != "" {
 		payload = responsesErrorPayload{
-			Origin:  responsesErrorOriginNested,
-			Type:    strings.TrimSpace(envelope.Response.Error.Type),
-			Code:    strings.TrimSpace(envelope.Response.Error.Code),
-			Param:   strings.TrimSpace(envelope.Response.Error.Param),
-			Message: strings.TrimSpace(envelope.Response.Error.Message),
+			Origin:    responsesErrorOriginResponseError,
+			EventType: eventType,
+			Type:      strings.TrimSpace(envelope.Response.Error.Type),
+			Code:      strings.TrimSpace(envelope.Response.Error.Code),
+			Param:     strings.TrimSpace(envelope.Response.Error.Param),
+			Message:   strings.TrimSpace(envelope.Response.Error.Message),
 		}
 	}
 	if eventType == "response.incomplete" {
 		reason := strings.TrimSpace(envelope.Response.IncompleteDetails.Reason)
 		if reason != "" {
 			payload = responsesErrorPayload{
-				Origin:  responsesErrorOriginTopLevel,
-				Type:    eventType,
-				Code:    reason,
-				Param:   "response.incomplete_details.reason",
-				Message: "response incomplete: " + reason,
+				Origin:    responsesErrorOriginIncompleteReason,
+				EventType: eventType,
+				Type:      eventType,
+				Code:      reason,
+				Param:     "response.incomplete_details.reason",
+				Message:   "response incomplete: " + reason,
 			}
 		}
 	}
 	switch eventType {
 	case "error":
-		payload.RetryAfterHeaders = appendResponsesRetryHeaders(payload.RetryAfterHeaders, envelope.Error.Headers)
-		payload.RetryAfterHeaders = appendResponsesRetryHeaders(payload.RetryAfterHeaders, envelope.Headers)
+		payload.RetryNotBefore = laterRetryMinimum(
+			decodeCodexRetryAdvice(envelope.Error.Headers),
+			decodeCodexRetryAdvice(envelope.Headers),
+		)
 	case "response.failed":
-		payload.RetryAfterHeaders = appendResponsesRetryHeaders(payload.RetryAfterHeaders, envelope.Response.Error.Headers)
+		payload.RetryNotBefore = decodeCodexRetryAdvice(envelope.Response.Error.Headers)
 	}
 	if payload.Code == "" && payload.Message == "" && payload.Type == "" {
 		return responsesErrorPayload{}, false
@@ -354,44 +357,131 @@ func decodeResponsesErrorPayload(data []byte) (responsesErrorPayload, bool) {
 	return payload, true
 }
 
-func appendResponsesRetryHeaders(headers []http.Header, retryHeaders responsesRetryHeaders) []http.Header {
-	header := make(http.Header)
-	if value, ok := responsesRetryHeaderValue(retryHeaders.RetryAfter); ok {
-		header.Set("Retry-After", value)
+func decodeCodexRetryAdvice(raw json.RawMessage) *time.Time {
+	if len(raw) == 0 {
+		return nil
 	}
-	if value, ok := responsesRetryHeaderValue(retryHeaders.RetryAfterMS); ok {
-		header.Set("Retry-After-Ms", value)
+	var headers responsesRetryHeaders
+	if err := json.Unmarshal(raw, &headers); err != nil {
+		return nil
 	}
-	if len(header) == 0 {
-		return headers
-	}
-	return append(headers, header)
+	return parseRetryAfterMinimum(
+		string(config.ConnectionChatGPT),
+		retryAfterValues{
+			RetryAfter:   responseRetryHeaderValue(headers.RetryAfter),
+			RetryAfterMS: responseRetryHeaderValue(headers.RetryAfterMS),
+		},
+		time.Now(),
+	)
 }
 
-func responsesRetryHeaderValue(raw json.RawMessage) (string, bool) {
+func responseRetryHeaderValue(raw json.RawMessage) string {
 	if len(raw) == 0 {
-		return "", false
+		return ""
 	}
 	var value string
 	if err := json.Unmarshal(raw, &value); err == nil {
-		return value, true
+		return value
 	}
 	var number json.Number
 	if err := json.Unmarshal(raw, &number); err == nil {
-		return number.String(), true
+		return number.String()
 	}
-	return "", false
+	return ""
 }
 
-func classifyOpenAIUnifiedErrorCode(statusCode *int, providerCode, providerType string) UnifiedErrorCode {
-	if category := classifyResponsesErrorCode(statusCode, providerCode); category != UnifiedErrorCodeUnknown {
+type retryAfterValues struct {
+	RetryAfter   string
+	RetryAfterMS string
+}
+
+func retryAfterValuesFromHeader(header http.Header) retryAfterValues {
+	return retryAfterValues{
+		RetryAfter:   header.Get("Retry-After"),
+		RetryAfterMS: header.Get("Retry-After-Ms"),
+	}
+}
+
+func parseRetryAfterMinimum(providerID string, values retryAfterValues, now time.Time) *time.Time {
+	firstParty := providerID == string(ProviderOpenAI) || providerID == string(config.ConnectionChatGPT)
+	var retryAt *time.Time
+	if firstParty {
+		retryAt = parseNumericRetryAfter(values.RetryAfterMS, time.Millisecond, now)
+	}
+
+	value := strings.TrimSpace(values.RetryAfter)
+	if value == "" {
+		return retryAt
+	}
+	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil && seconds >= 0 {
+		return laterRetryMinimum(retryAt, parseNumericRetryAfter(value, time.Second, now))
+	}
+	if retryTime, err := http.ParseTime(value); err == nil {
+		return laterRetryMinimum(retryAt, &retryTime)
+	}
+	if firstParty {
+		return laterRetryMinimum(retryAt, parseNumericRetryAfter(value, time.Second, now))
+	}
+	return retryAt
+}
+
+func parseNumericRetryAfter(value string, unit time.Duration, now time.Time) *time.Time {
+	number, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+	if err != nil || math.IsNaN(number) || math.IsInf(number, 0) || number < 0 {
+		return nil
+	}
+	delay := overloadRetryWindow + time.Second
+	if number <= float64(overloadRetryWindow)/float64(unit) {
+		delay = time.Duration(number * float64(unit))
+	}
+	retryAt := now.Add(delay)
+	return &retryAt
+}
+
+func laterRetryMinimum(first, second *time.Time) *time.Time {
+	if first == nil {
+		return second
+	}
+	if second == nil || !second.After(*first) {
+		return first
+	}
+	return second
+}
+
+func classifyOpenAIUnifiedErrorCode(
+	statusCode *int,
+	payload responsesErrorPayload,
+	source providerErrorSource,
+) UnifiedErrorCode {
+	if category := classifyResponsesErrorCode(statusCode, payload.Code); category != UnifiedErrorCodeUnknown {
 		return category
 	}
-	for _, value := range []string{providerCode, providerType} {
+	for _, value := range []string{payload.Code, payload.Type} {
 		switch value {
 		case "insufficient_quota", "credit_balance_exhausted", "organization_spend_limit_exceeded",
 			"project_spend_limit_exceeded", "organization_usage_limit_exceeded":
 			return UnifiedErrorCodeUsageExhausted
+		}
+	}
+	if payload.Code != "server_is_overloaded" {
+		return UnifiedErrorCodeUnknown
+	}
+	switch source {
+	case providerErrorSourceHTTP:
+		if statusCode != nil && *statusCode >= http.StatusBadRequest &&
+			payload.Origin != responsesErrorOriginIncompleteReason {
+			return UnifiedErrorCodeProviderOverload
+		}
+	case providerErrorSourceStream:
+		switch payload.EventType {
+		case "error":
+			if payload.Origin == responsesErrorOriginTopLevel || payload.Origin == responsesErrorOriginError {
+				return UnifiedErrorCodeProviderOverload
+			}
+		case "response.failed":
+			if payload.Origin == responsesErrorOriginResponseError {
+				return UnifiedErrorCodeProviderOverload
+			}
 		}
 	}
 	return UnifiedErrorCodeUnknown
@@ -412,11 +502,6 @@ func classifyResponsesErrorCode(statusCode *int, providerCode string) UnifiedErr
 		"prompt_too_long",
 		"input_too_long":
 		return UnifiedErrorCodeContextLengthOverflow
-	case "server_is_overloaded":
-		if providerCode == "server_is_overloaded" {
-			return UnifiedErrorCodeProviderOverload
-		}
-		return UnifiedErrorCodeUnknown
 	default:
 		return UnifiedErrorCodeUnknown
 	}

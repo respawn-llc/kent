@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -95,15 +96,21 @@ func TestGenerateWithRetryRetryPolicyByToolChoice(t *testing.T) {
 func TestMainAgentStepRetriesOverloadOnThePreparedRequest(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		overload := &llm.ProviderAPIError{Code: llm.UnifiedErrorCodeProviderOverload}
-		client := &fakeClient{errors: []error{overload, nil}}
+		client := &fakeClient{
+			errors: []error{overload, nil},
+			responses: []llm.Response{{
+				Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("recovered")},
+			}},
+		}
 		engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
-		request := llm.Request{Model: "gpt-6-sol", ToolChoiceMode: llm.ToolChoiceModeAutomatic, ReasoningEffort: "high"}
 		startedAt := time.Now()
 
-		if _, err := engine.generateWithRetryClient(t.Context(), runtimeTestStepID("main-step"), newObservedModelClient(client), request, llm.StreamCallbacks{}, nil); err != nil {
+		if _, err := engine.SubmitUserMessage(t.Context(), "recover from provider overload"); err != nil {
 			t.Fatal(err)
 		}
-		if got := fakeClientCallCount(client); got != 2 {
+		client.mu.Lock()
+		defer client.mu.Unlock()
+		if got := len(client.calls); got != 2 {
 			t.Fatalf("provider calls = %d, want one retry after overload", got)
 		}
 		if time.Since(startedAt) != 20*time.Second {
@@ -111,6 +118,38 @@ func TestMainAgentStepRetriesOverloadOnThePreparedRequest(t *testing.T) {
 		}
 		if !reflect.DeepEqual(client.calls[0], client.calls[1]) {
 			t.Fatal("retry did not reuse the prepared request")
+		}
+	})
+}
+
+func TestStopInterruptsMainAgentStepDuringOverloadWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		waitStarted := make(chan struct{})
+		var once sync.Once
+		client := &hookClient{
+			errors: []error{&llm.ProviderAPIError{Code: llm.UnifiedErrorCodeProviderOverload}},
+			beforeReturn: func() error {
+				once.Do(func() { close(waitStarted) })
+				return nil
+			},
+		}
+		engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
+		result := make(chan error, 1)
+		go func() {
+			_, err := engine.SubmitUserMessage(t.Context(), "stop during provider overload wait")
+			result <- err
+		}()
+		<-waitStarted
+		synctest.Wait()
+
+		if interrupted, err := engine.TryInterruptActiveRun(); err != nil || !interrupted {
+			t.Fatalf("ordinary Stop interrupted=%t err=%v", interrupted, err)
+		}
+		if err := <-result; !errors.Is(err, context.Canceled) {
+			t.Fatalf("stopped Agent Step error = %v, want context canceled", err)
+		}
+		if got := hookClientCallCount(client); got != 1 {
+			t.Fatalf("provider calls after Stop = %d, want no retry", got)
 		}
 	})
 }
