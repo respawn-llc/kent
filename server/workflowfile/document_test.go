@@ -93,6 +93,21 @@ func TestRenameJoinProviderTransition(t *testing.T) {
 	}
 }
 
+func TestAmbiguousJoinProviderPositions(t *testing.T) {
+	input := strings.Replace(sample, "join_inputs: [", "join_inputs: [null, {input_name: first, provider: {transition: begin, branch: check}}, ", 1)
+	d, err := Decode([]byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows := d.Nodes["joined"].JoinInputProviders; len(rows) != 2 || rows[1].InputName != "summary" {
+		t.Fatal(rows)
+	}
+	change := FieldEdit{[]string{"nodes", "joined", "join_inputs", "1", "provider"}, "transition", "complete"}
+	if _, _, err := d.Render(Renames{Fields: []FieldEdit{change}}); err == nil {
+		t.Fatal("accepted an edit with shifted Join provider positions")
+	}
+}
+
 func TestRenderInheritedGraphEdits(t *testing.T) {
 	d, err := Decode([]byte(strings.Replace(sample, "nodes:", "nodes:\n  <<: {work: {kind: agent}}", 1)))
 	if err != nil {

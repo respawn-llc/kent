@@ -81,10 +81,29 @@ func resolved(n *yaml.RNode) *yaml.RNode {
 	return n
 }
 
+// Typed decoding skips null rows, shifting all subsequent editor positions.
+func indexedRows(list *yaml.RNode, count int) ([]*yaml.RNode, error) {
+	items, err := list.Elements()
+	if err != nil {
+		return nil, err
+	}
+	if len(items) != count {
+		return nil, fmt.Errorf("cannot match %d authored entries to %d decoded rows", len(items), count)
+	}
+	return items, nil
+}
+
 func entry(parent *yaml.RNode, path ...string) (*yaml.RNode, error) {
 	for _, part := range path {
 		var lookup yaml.Filter = yaml.Get(part)
 		if parent.YNode().Kind == yaml.SequenceNode && yaml.IsIdxNumber(part) {
+			var rows []struct{}
+			if err := parent.YNode().Decode(&rows); err != nil {
+				return nil, err
+			}
+			if _, err := indexedRows(parent, len(rows)); err != nil {
+				return nil, err
+			}
 			lookup = yaml.Lookup(part)
 		}
 		child, err := parent.Pipe(lookup)
@@ -209,13 +228,9 @@ func (edit ParameterListEdit) move(parent *yaml.RNode, old, next []Parameter, se
 	if list.IsTaggedNull() && len(old) == 0 && len(edit.Positions) == 0 {
 		return setField(parent, "parameters", next)
 	}
-	items, err := list.Elements()
+	items, err := indexedRows(list, len(old))
 	if err != nil {
 		return err
-	}
-	// The decoder can skip null items. Positions then address different rows.
-	if len(items) != len(old) {
-		return fmt.Errorf("cannot match %d authored Parameter entries to %d decoded rows", len(items), len(old))
 	}
 	ordered := make([]*yaml.Node, len(next))
 	for i, j := range edit.Positions {
