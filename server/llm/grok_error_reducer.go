@@ -23,6 +23,12 @@ func newGrokErrorReducer(providerID string) ProviderErrorReducer {
 				(payload.Type == "overloaded_error" || payload.Type == "service_unavailable_error") {
 				return UnifiedErrorCodeProviderOverload
 			}
+			if category == UnifiedErrorCodeUnknown && source == providerErrorSourceStream &&
+				providerID == string(config.ConnectionGrokCLIProxy) &&
+				payload.Origin == responsesErrorOriginFlatString &&
+				(payload.Code == "overloaded_error" || payload.Code == "service_unavailable_error") {
+				return UnifiedErrorCodeProviderOverload
+			}
 			if category == UnifiedErrorCodeUnknown && status != nil && *status == 402 {
 				if providerID == string(config.ConnectionGrokCLIProxy) {
 					return UnifiedErrorCodeUsageExhausted
@@ -68,7 +74,9 @@ func decodeGrokErrorPayload(data []byte) (responsesErrorPayload, bool) {
 		}
 		var message string
 		if err := json.Unmarshal(envelope.Error, &message); err == nil {
-			return grokWKEPayload(responsesErrorPayload{Type: envelope.Type, Code: code, Message: message}), true
+			return grokWKEPayload(responsesErrorPayload{
+				Origin: responsesErrorOriginFlatString, Type: envelope.Type, Code: code, Message: message,
+			}), true
 		}
 	}
 	if code != "" || envelope.Message != "" {
