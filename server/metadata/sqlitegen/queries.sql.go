@@ -10336,7 +10336,7 @@ func (q *Queries) ValidateTaskSearchFTS5Expression(ctx context.Context, fts5Expr
 }
 
 const workflowActiveBranchKeys = `-- name: WorkflowActiveBranchKeys :many
-SELECT b.task_id,b.transition_branch_key,b.arrival_values_json FROM task_records t
+SELECT b.task_id,b.transition_branch_key,b.arrival_state FROM task_records t
 JOIN task_active_fanout_branches b ON b.task_id = t.id
 WHERE t.workflow_id = ? ORDER BY b.task_id
 `
@@ -10344,7 +10344,7 @@ WHERE t.workflow_id = ? ORDER BY b.task_id
 type WorkflowActiveBranchKeysRow struct {
 	TaskID              string
 	TransitionBranchKey string
-	ArrivalValuesJson   sql.NullString
+	ArrivalState        string
 }
 
 func (q *Queries) WorkflowActiveBranchKeys(ctx context.Context, workflowID runtimeids.WorkflowID) ([]WorkflowActiveBranchKeysRow, error) {
@@ -10357,7 +10357,7 @@ func (q *Queries) WorkflowActiveBranchKeys(ctx context.Context, workflowID runti
 	var items []WorkflowActiveBranchKeysRow
 	for rows.Next() {
 		var i WorkflowActiveBranchKeysRow
-		if err := recordQueryError(ctx, rows.Scan(&i.TaskID, &i.TransitionBranchKey, &i.ArrivalValuesJson), workflowActiveBranchKeys, 1); err != nil {
+		if err := recordQueryError(ctx, rows.Scan(&i.TaskID, &i.TransitionBranchKey, &i.ArrivalState), workflowActiveBranchKeys, 1); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -10369,6 +10369,24 @@ func (q *Queries) WorkflowActiveBranchKeys(ctx context.Context, workflowID runti
 		return nil, err
 	}
 	return items, nil
+}
+
+const workflowBranchArrival = `-- name: WorkflowBranchArrival :one
+SELECT arrival_values_json FROM task_active_fanout_branches
+WHERE task_id = ? AND transition_branch_key = ? AND arrival_state = 'arrived'
+`
+
+type WorkflowBranchArrivalParams struct {
+	TaskID              string
+	TransitionBranchKey string
+}
+
+func (q *Queries) WorkflowBranchArrival(ctx context.Context, arg WorkflowBranchArrivalParams) (sql.NullString, error) {
+	row := q.db.QueryRowContext(ctx, workflowBranchArrival, arg.TaskID, arg.TransitionBranchKey)
+	var arrival_values_json sql.NullString
+	err := recordQueryError(ctx, row.Scan(&arrival_values_json), workflowBranchArrival, 2)
+
+	return arrival_values_json, err
 }
 
 const workflowHasContinueSessionEdge = `-- name: WorkflowHasContinueSessionEdge :one
@@ -10390,47 +10408,19 @@ func (q *Queries) WorkflowHasContinueSessionEdge(ctx context.Context, workflowID
 	return has_continue_session_edge, err
 }
 
-const workflowLiveBranchScopes = `-- name: WorkflowLiveBranchScopes :many
-SELECT c.task_id,c.transition_branch_key FROM task_records t JOIN task_current_nodes c ON c.task_id = t.id
-WHERE t.workflow_id = ?1 AND c.transition_branch_key IS NOT NULL
-UNION
-SELECT p.source_task_id,p.source_transition_branch_key FROM task_records t JOIN task_pending_approvals p ON p.source_task_id = t.id
-WHERE t.workflow_id = ?1 AND p.source_transition_branch_key IS NOT NULL
-`
-
-type WorkflowLiveBranchScopesRow struct {
-	TaskID              string
-	TransitionBranchKey sql.NullString
-}
-
-func (q *Queries) WorkflowLiveBranchScopes(ctx context.Context, workflowID runtimeids.WorkflowID) ([]WorkflowLiveBranchScopesRow, error) {
-	rows, err := q.db.QueryContext(ctx, workflowLiveBranchScopes, workflowID)
-	err = recordQueryError(ctx, err, workflowLiveBranchScopes, 1)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []WorkflowLiveBranchScopesRow
-	for rows.Next() {
-		var i WorkflowLiveBranchScopesRow
-		if err := recordQueryError(ctx, rows.Scan(&i.TaskID, &i.TransitionBranchKey), workflowLiveBranchScopes, 1); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := recordQueryError(ctx, rows.Close(), workflowLiveBranchScopes, 1); err != nil {
-		return nil, err
-	}
-	if err := recordQueryError(ctx, rows.Err(), workflowLiveBranchScopes, 1); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const workflowPriorParameters = `-- name: WorkflowPriorParameters :many
 SELECT c.task_id,c.node_id,c.transition_branch_key,c.prior_node_values_json FROM task_records t
-JOIN task_current_nodes c ON c.task_id = t.id WHERE t.workflow_id = ?
+JOIN task_current_nodes c ON c.task_id = t.id WHERE t.workflow_id = ?1
+AND EXISTS (
+    SELECT 1 FROM json_each(c.prior_node_values_json, '$.transition_parameters') saved
+    WHERE saved.key IN (SELECT value FROM json_each(CAST(?2 AS TEXT)))
+)
 `
+
+type WorkflowPriorParametersParams struct {
+	WorkflowID runtimeids.WorkflowID
+	KeysJson   string
+}
 
 type WorkflowPriorParametersRow struct {
 	TaskID              string
@@ -10439,9 +10429,9 @@ type WorkflowPriorParametersRow struct {
 	PriorNodeValuesJson string
 }
 
-func (q *Queries) WorkflowPriorParameters(ctx context.Context, workflowID runtimeids.WorkflowID) ([]WorkflowPriorParametersRow, error) {
-	rows, err := q.db.QueryContext(ctx, workflowPriorParameters, workflowID)
-	err = recordQueryError(ctx, err, workflowPriorParameters, 1)
+func (q *Queries) WorkflowPriorParameters(ctx context.Context, arg WorkflowPriorParametersParams) ([]WorkflowPriorParametersRow, error) {
+	rows, err := q.db.QueryContext(ctx, workflowPriorParameters, arg.WorkflowID, arg.KeysJson)
+	err = recordQueryError(ctx, err, workflowPriorParameters, 2)
 	if err != nil {
 		return nil, err
 	}
@@ -10454,15 +10444,15 @@ func (q *Queries) WorkflowPriorParameters(ctx context.Context, workflowID runtim
 			&i.NodeID,
 			&i.TransitionBranchKey,
 			&i.PriorNodeValuesJson,
-		), workflowPriorParameters, 1); err != nil {
+		), workflowPriorParameters, 2); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
 	}
-	if err := recordQueryError(ctx, rows.Close(), workflowPriorParameters, 1); err != nil {
+	if err := recordQueryError(ctx, rows.Close(), workflowPriorParameters, 2); err != nil {
 		return nil, err
 	}
-	if err := recordQueryError(ctx, rows.Err(), workflowPriorParameters, 1); err != nil {
+	if err := recordQueryError(ctx, rows.Err(), workflowPriorParameters, 2); err != nil {
 		return nil, err
 	}
 	return items, nil
@@ -10508,4 +10498,31 @@ func (q *Queries) WorkflowSourcesAtPath(ctx context.Context, arg WorkflowSources
 		return nil, err
 	}
 	return items, nil
+}
+
+const workflowUnresolvedBranchScope = `-- name: WorkflowUnresolvedBranchScope :one
+WITH live AS (
+    SELECT c.task_id,c.transition_branch_key FROM task_current_nodes c
+    WHERE c.transition_branch_key = ?2
+    UNION ALL
+    SELECT p.source_task_id,p.source_transition_branch_key FROM task_pending_approvals p
+    WHERE p.source_transition_branch_key = ?2
+)
+SELECT t.id FROM task_records t JOIN live ON live.task_id=t.id
+WHERE t.workflow_id=?1
+AND NOT EXISTS (SELECT 1 FROM task_active_fanout_branches b WHERE b.task_id=t.id)
+LIMIT 1
+`
+
+type WorkflowUnresolvedBranchScopeParams struct {
+	WorkflowID runtimeids.WorkflowID
+	BranchKey  sql.NullString
+}
+
+func (q *Queries) WorkflowUnresolvedBranchScope(ctx context.Context, arg WorkflowUnresolvedBranchScopeParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, workflowUnresolvedBranchScope, arg.WorkflowID, arg.BranchKey)
+	var id string
+	err := recordQueryError(ctx, row.Scan(&id), workflowUnresolvedBranchScope, 2)
+
+	return id, err
 }

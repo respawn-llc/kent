@@ -3120,13 +3120,21 @@ SELECT EXISTS (
 );
 
 -- name: WorkflowActiveBranchKeys :many
-SELECT b.task_id,b.transition_branch_key,b.arrival_values_json FROM task_records t
+SELECT b.task_id,b.transition_branch_key,b.arrival_state FROM task_records t
 JOIN task_active_fanout_branches b ON b.task_id = t.id
 WHERE t.workflow_id = ? ORDER BY b.task_id;
 
+-- name: WorkflowBranchArrival :one
+SELECT arrival_values_json FROM task_active_fanout_branches
+WHERE task_id = ? AND transition_branch_key = ? AND arrival_state = 'arrived';
+
 -- name: WorkflowPriorParameters :many
 SELECT c.task_id,c.node_id,c.transition_branch_key,c.prior_node_values_json FROM task_records t
-JOIN task_current_nodes c ON c.task_id = t.id WHERE t.workflow_id = ?;
+JOIN task_current_nodes c ON c.task_id = t.id WHERE t.workflow_id = sqlc.arg(workflow_id)
+AND EXISTS (
+    SELECT 1 FROM json_each(c.prior_node_values_json, '$.transition_parameters') saved
+    WHERE saved.key IN (SELECT value FROM json_each(CAST(sqlc.arg(keys_json) AS TEXT)))
+);
 
 -- name: UpdateWorkflowPriorParameters :exec
 UPDATE task_current_nodes SET prior_node_values_json = ? WHERE task_id = ? AND node_id = ? AND transition_branch_key IS sqlc.narg(transition_branch_key);
@@ -3140,12 +3148,18 @@ AND t.workflow_id = sqlc.arg(workflow_id)
 AND EXISTS (SELECT 1 FROM workflow_task_status_records status WHERE status.task_id = t.id AND status.is_done = 0)
 LIMIT 1;
 
--- name: WorkflowLiveBranchScopes :many
-SELECT c.task_id,c.transition_branch_key FROM task_records t JOIN task_current_nodes c ON c.task_id = t.id
-WHERE t.workflow_id = sqlc.arg(workflow_id) AND c.transition_branch_key IS NOT NULL
-UNION
-SELECT p.source_task_id,p.source_transition_branch_key FROM task_records t JOIN task_pending_approvals p ON p.source_task_id = t.id
-WHERE t.workflow_id = sqlc.arg(workflow_id) AND p.source_transition_branch_key IS NOT NULL;
+-- name: WorkflowUnresolvedBranchScope :one
+WITH live AS (
+    SELECT c.task_id,c.transition_branch_key FROM task_current_nodes c
+    WHERE c.transition_branch_key = sqlc.arg(branch_key)
+    UNION ALL
+    SELECT p.source_task_id,p.source_transition_branch_key FROM task_pending_approvals p
+    WHERE p.source_transition_branch_key = sqlc.arg(branch_key)
+)
+SELECT t.id FROM task_records t JOIN live ON live.task_id=t.id
+WHERE t.workflow_id=sqlc.arg(workflow_id)
+AND NOT EXISTS (SELECT 1 FROM task_active_fanout_branches b WHERE b.task_id=t.id)
+LIMIT 1;
 
 -- name: GetTaskActiveFanout :one
 SELECT task_id

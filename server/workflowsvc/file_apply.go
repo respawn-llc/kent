@@ -3,12 +3,11 @@ package workflowsvc
 import (
 	"context"
 	"crypto/sha256"
-	"errors"
 	"os"
 	"path/filepath"
 
 	"core/server/chatcontext"
-	"core/server/metadata"
+	"core/server/workflow"
 	"core/server/workflowconfig"
 	"core/server/workflowfile"
 	"core/server/workflowstore"
@@ -40,25 +39,14 @@ func (s *Service) ApplyWorkflowFile(ctx context.Context, path string, workspaceI
 	if err != nil {
 		return sourceError(workflowfile.DecodeError{Path: resolved, Cause: err})
 	}
-	source, err := s.metadata.ResolveWorkflowSource(ctx, doc.ID, resolved, workspaceID)
-	if err != nil {
-		var conflict metadata.WorkflowSourceConflict
-		if errors.As(err, &conflict) {
-			return sourceError(err)
+	req := workflowstore.FileApplyRequest{Definition: doc.Definition, Path: resolved, WorkspaceID: workspaceID, Hash: sha256.Sum256(data), Confirmation: confirmation, SavedEdit: saved}
+	req.ReadRoles = func(root *string) (workflow.RoleResolver, error) {
+		app, err := settings.ReadSettings(root)
+		if err != nil {
+			return nil, err
 		}
-		return workflowstore.FileApplyResult{}, err
+		return workflowconfig.Catalog{App: app}, nil
 	}
-	hash := sha256.Sum256(data)
-	req := workflowstore.FileApplyRequest{Definition: doc.Definition, Path: resolved, WorkspaceID: workspaceID, Hash: hash, Confirmation: confirmation, ValidationRoot: source.ValidationRoot}
-	if status, done := req.RevisionOutcome(source); done {
-		return workflowstore.FileApplyResult{Outcome: status}, nil
-	}
-	req.SavedEdit = saved
-	app, err := settings.ReadSettings(source.ValidationRoot)
-	if err != nil {
-		return workflowstore.FileApplyResult{}, err
-	}
-	req.Roles = workflowconfig.Catalog{App: app}
 	return runWorkflowGraphMutation(ctx, s, doc.ID, func(ctx context.Context) (workflowstore.FileApplyResult, error) {
 		return s.store.ApplyWorkflowFile(ctx, req)
 	})

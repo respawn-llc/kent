@@ -154,7 +154,7 @@ func TestFileApplyBindsExistingWorkflow(t *testing.T) {
 		"start": {Source: start, Name: new("Start"), Branches: workflowfile.Keyed[workflowfile.Branch]{"start": {Target: "agent", Prompt: prompt}}},
 		"done":  {Source: "agent", Name: new("Done"), Branches: workflowfile.Keyed[workflowfile.Branch]{"done": {Target: end}}},
 	}}
-	req := FileApplyRequest{Definition: d, Path: filepath.Join(b.CanonicalRoot, "owned.kwf"), Roles: s.roleResolver, Hash: sha256.Sum256([]byte("owned"))}
+	req := FileApplyRequest{Definition: d, Path: filepath.Join(b.CanonicalRoot, "owned.kwf"), Hash: sha256.Sum256([]byte("owned"))}
 	apply := func(want ApplyOutcome) {
 		t.Helper()
 		r, err := s.ApplyWorkflowFile(ctx, req)

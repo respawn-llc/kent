@@ -99,7 +99,7 @@ transitions: {}
 		if err != nil {
 			t.Fatal(err)
 		}
-		req := FileApplyRequest{Definition: d.Definition, Path: filepath.Join(b.CanonicalRoot, "renames.kwf"), Hash: sha256.Sum256(raw), SavedEdit: edit, Roles: s.roleResolver}
+		req := FileApplyRequest{Definition: d.Definition, Path: filepath.Join(b.CanonicalRoot, "renames.kwf"), Hash: sha256.Sum256(raw), SavedEdit: edit}
 		result, err := s.ApplyWorkflowFile(ctx, req)
 		if err != nil || result.Outcome != FileApplied || !slices.ContainsFunc(result.Graph.Definition.Nodes, func(n workflow.Node) bool { return workflow.NodeKey(n) == workflow.ModelKey(dest) }) {
 			t.Fatal(result, err)
@@ -143,7 +143,7 @@ transitions:
 		if err != nil {
 			t.Fatal(err)
 		}
-		return FileApplyRequest{Definition: doc.Definition, Path: filepath.Join(b.CanonicalRoot, "flow.kwf"), Hash: sha256.Sum256(raw), Roles: s.roleResolver}
+		return FileApplyRequest{Definition: doc.Definition, Path: filepath.Join(b.CanonicalRoot, "flow.kwf"), Hash: sha256.Sum256(raw)}
 	}
 	initial := observe(1, "split", "review", nil)
 	res, err := s.ApplyWorkflowFile(ctx, initial)

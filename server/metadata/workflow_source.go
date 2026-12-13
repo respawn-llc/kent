@@ -62,12 +62,19 @@ func (e WorkflowSourceConflict) Error() string {
 }
 
 func (s *Store) ResolveWorkflowSource(ctx context.Context, id runtimeids.WorkflowID, resolvedPath string, selectedWorkspace *string) (WorkflowSourceResolution, error) {
-	return ResolveWorkflowSource(ctx, s.queries, id, resolvedPath, selectedWorkspace)
+	return ResolveWorkflowSource(ctx, s.queries, id, resolvedPath, selectedWorkspace, PrepareWorkflowSource)
 }
+
+type WorkflowSourcePhase uint8
+
+const (
+	PrepareWorkflowSource WorkflowSourcePhase = iota
+	PublishWorkflowSource
+)
 
 // ResolveWorkflowSource accepts the already resolved physical path, allowing
 // publication to repeat both ownership checks without touching the filesystem.
-func ResolveWorkflowSource(ctx context.Context, q *sqlitegen.Queries, id runtimeids.WorkflowID, path string, selectedWorkspace *string) (result WorkflowSourceResolution, err error) {
+func ResolveWorkflowSource(ctx context.Context, q *sqlitegen.Queries, id runtimeids.WorkflowID, path string, selectedWorkspace *string, phase WorkflowSourcePhase) (result WorkflowSourceResolution, err error) {
 	roots, err := ancestorPaths(path)
 	if err != nil {
 		return result, err
@@ -119,11 +126,13 @@ func ResolveWorkflowSource(ctx context.Context, q *sqlitegen.Queries, id runtime
 			return result, err
 		}
 	}
-	root, anchor, err := workflowContext(ctx, q, roots, selectedWorkspace, len(matches) == 0)
-	if err != nil {
-		return result, err
+	var anchor *sqlitegen.Workspace
+	if phase == PrepareWorkflowSource || len(matches) == 0 {
+		result.ValidationRoot, anchor, err = workflowContext(ctx, q, roots, selectedWorkspace, len(matches) == 0)
+		if err != nil {
+			return result, err
+		}
 	}
-	result.ValidationRoot = root
 	result.Location.Path = path
 	record, e := q.GetWorkflow(ctx, id)
 	if e == nil {
