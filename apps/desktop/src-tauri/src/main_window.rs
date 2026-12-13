@@ -12,7 +12,7 @@ enum Destination {
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind")]
-enum OrdinaryDestination {
+pub enum OrdinaryDestination {
     #[serde(rename = "home")]
     Home,
     #[serde(rename = "sessionChat", rename_all = "camelCase")]
@@ -31,16 +31,6 @@ enum SessionLinkDestination {
     SessionLink { url: String },
 }
 
-#[derive(serde::Deserialize)]
-#[serde(transparent)]
-pub struct NavigationRequest(OrdinaryDestination);
-
-impl From<NavigationRequest> for Destination {
-    fn from(request: NavigationRequest) -> Self {
-        Self::Ordinary(request.0)
-    }
-}
-
 #[derive(Default)]
 pub struct State {
     opening: Mutex<()>,
@@ -49,9 +39,9 @@ pub struct State {
 }
 
 impl State {
-    pub fn with_initial_session_link(url: Option<String>) -> Self {
+    pub fn initial() -> Self {
         let mut delivery = MainWindow::default();
-        if let Some(url) = url {
+        if let Some(url) = initial_session_link() {
             delivery.navigation.pending = Some(os_session_link_destination(url));
         }
         Self {
@@ -220,11 +210,13 @@ fn show(app: &tauri::AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub async fn open_main_window(
     app: tauri::AppHandle,
-    destination: Option<NavigationRequest>,
+    destination: Option<OrdinaryDestination>,
 ) -> Result<(), String> {
     open(
         &app,
-        destination.map(Destination::from).map(Request::Navigation),
+        destination
+            .map(Destination::Ordinary)
+            .map(Request::Navigation),
     )
 }
 
@@ -269,7 +261,7 @@ fn session_link_argument(arguments: impl IntoIterator<Item = String>) -> Option<
         .last()
 }
 
-pub fn initial_session_link() -> Option<String> {
+fn initial_session_link() -> Option<String> {
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     {
         session_link_argument(std::env::args().skip(1))
@@ -281,11 +273,20 @@ pub fn initial_session_link() -> Option<String> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
-pub fn activate_from_arguments(app: &tauri::AppHandle, arguments: Vec<String>) {
+fn activate_from_arguments(app: &tauri::AppHandle, arguments: Vec<String>) {
     let url = session_link_argument(arguments.into_iter().skip(1));
     if let Err(error) = activate_from_os(app, url) {
         eprintln!("Open main window from second launch failed: {error}");
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub fn install_single_instance_plugin(
+    builder: tauri::Builder<tauri::Wry>,
+) -> tauri::Builder<tauri::Wry> {
+    builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+        activate_from_arguments(app, args)
+    }))
 }
 
 #[cfg(target_os = "macos")]

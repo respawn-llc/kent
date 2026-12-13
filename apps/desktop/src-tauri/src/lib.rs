@@ -650,9 +650,7 @@ pub fn run() {
     };
     let builder = tauri::Builder::default();
     #[cfg(any(target_os = "linux", target_os = "windows"))]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-        main_window::activate_from_arguments(app, args)
-    }));
+    let builder = main_window::install_single_instance_plugin(builder);
     #[cfg(target_os = "linux")]
     let builder = builder.plugin(speech_linux::init());
     builder
@@ -664,9 +662,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AttentionNotificationState::default())
         .manage(speech::SpeechState::default())
-        .manage(main_window::State::with_initial_session_link(
-            main_window::initial_session_link(),
-        ))
+        .manage(main_window::State::initial())
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 speech::close_window(window);
