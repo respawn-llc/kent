@@ -7,7 +7,7 @@ import (
 	"os"
 )
 
-func Replace(stagedPath, path string) error {
+func replace(stagedPath, path string) error {
 	if err := os.Rename(stagedPath, path); err != nil {
 		return fmt.Errorf("install staged file: %w", err)
 	}

@@ -1,10 +1,6 @@
 package workflowfile
 
 import (
-	"errors"
-	"os"
-	"path/filepath"
-
 	"core/shared/fileinstall"
 	"core/shared/pathutil"
 )
@@ -18,22 +14,7 @@ func Filename(name string) *string {
 	return &filename
 }
 
-func Install(path string, data []byte, replace bool) (err error) {
-	f, err := os.CreateTemp(filepath.Dir(path), ".kwf-*")
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if e := os.Remove(f.Name()); e != nil && !errors.Is(e, os.ErrNotExist) {
-			err = errors.Join(err, e)
-		}
-	}()
-	_, err = f.Write(data)
-	if err = errors.Join(err, f.Close()); err != nil {
-		return err
-	}
-	if replace {
-		return fileinstall.Replace(f.Name(), path)
-	}
-	return os.Link(f.Name(), path)
+func Install(path string, data []byte, mode fileinstall.Mode) error {
+	_, err := (fileinstall.Options{}).Write(path, data, mode, nil)
+	return err
 }

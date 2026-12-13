@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"core/shared/config"
+	"core/shared/fileinstall"
 	patchformat "core/shared/transcriptmodel/patchformat"
 )
 
@@ -48,13 +49,14 @@ func sortedCommitStates(state map[string]*patchFileState) []*patchFileState {
 	return out
 }
 
-func cleanupStagedFiles(states []*patchFileState) {
+func cleanupStagedFiles(states []*patchFileState) (err error) {
 	for _, s := range states {
 		if strings.TrimSpace(s.StagedPath) == "" {
 			continue
 		}
-		_ = os.Remove(s.StagedPath)
+		err = errors.Join(err, fileinstall.Cleanup(s.StagedPath))
 	}
+	return err
 }
 
 func commitStagedFiles(
@@ -189,7 +191,7 @@ func commitStagedFiles(
 		if err := revalidateCommitPath(tool, s.NewPath); err != nil {
 			return nil, rollbackAfterFailure(err)
 		}
-		if err := os.Rename(s.StagedPath, s.NewPath); err != nil {
+		if err := fileinstall.Publish(s.StagedPath, s.NewPath, fileinstall.Replace); err != nil {
 			primary := fmt.Errorf("commit write %s: %w", s.NewPath, err)
 			if rollbackErr := rollback(); rollbackErr != nil {
 				return nil, errors.Join(primary, fmt.Errorf("rollback failed: %w", rollbackErr))
@@ -226,26 +228,10 @@ func createStagedFile(targetPath string, data []byte, mode os.FileMode) (string,
 	if base := strings.TrimSpace(filepath.Base(targetPath)); base != "" && base != "." && base != string(filepath.Separator) {
 		pattern = ".kent-patch-" + base + "-*"
 	}
-	file, err := os.CreateTemp(stageDir, pattern)
-	if err != nil {
-		return "", err
-	}
-	path := file.Name()
-	if _, err := file.Write(data); err != nil {
-		_ = file.Close()
-		_ = os.Remove(path)
-		return "", err
-	}
-	if err := file.Chmod(mode); err != nil {
-		_ = file.Close()
-		_ = os.Remove(path)
-		return "", err
-	}
-	if err := file.Close(); err != nil {
-		_ = os.Remove(path)
-		return "", err
-	}
-	return path, nil
+	return (fileinstall.Options{Permissions: &mode}).Stage(stageDir, pattern, func(f *os.File) error {
+		_, err := f.Write(data)
+		return err
+	})
 }
 
 func nearestExistingDirectory(path string) (string, error) {
@@ -295,13 +281,6 @@ func restoreSnapshot(path string, snapshot fileSnapshot) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	tmp := path + ".kent.rollback.tmp"
-	if err := os.WriteFile(tmp, snapshot.Data, snapshot.Mode); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	_, err := (fileinstall.Options{Permissions: &snapshot.Mode}).Write(path, snapshot.Data, fileinstall.Replace, nil)
+	return err
 }

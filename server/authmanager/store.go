@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"core/shared/fileinstall"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -75,36 +76,10 @@ func (s *FileStore) Save(ctx context.Context, state State) error {
 		return fmt.Errorf("create auth directory: %w", err)
 	}
 
-	tmpFile, err := os.CreateTemp(dir, filepath.Base(s.path)+".tmp-*")
-	if err != nil {
-		return fmt.Errorf("create auth tmp: %w", err)
-	}
-	tmpPath := tmpFile.Name()
-	cleanupTmp := true
-	defer func() {
-		if cleanupTmp {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if err := tmpFile.Chmod(authStateFileMode); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("set auth tmp permissions: %w", err)
-	}
-
-	if _, err := tmpFile.Write(data); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("write auth tmp: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("close auth tmp: %w", err)
-	}
-	if err := ensureRegularFile(tmpPath); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, s.path); err != nil {
+	stage := fileinstall.Options{Permissions: new(authStateFileMode)}
+	if _, err := stage.Write(s.path, data, fileinstall.Replace, ensureRegularFile); err != nil {
 		return fmt.Errorf("replace auth state: %w", err)
 	}
-	cleanupTmp = false
 
 	if err := ensureSecureAuthStatePermissions(s.path); err != nil {
 		return err

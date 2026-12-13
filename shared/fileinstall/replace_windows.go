@@ -8,7 +8,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func Replace(stagedPath, path string) error {
+func replace(stagedPath, path string) error {
 	staged, err := windows.UTF16PtrFromString(stagedPath)
 	if err != nil {
 		return fmt.Errorf("encode staged file path: %w", err)

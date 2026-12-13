@@ -133,6 +133,6 @@ func (t *Tool) apply(
 	if err != nil {
 		return nil, err
 	}
-	defer cleanupStagedFiles(states)
-	return commitStagedFiles(t, states, state.deleteTargets)
+	facts, err := commitStagedFiles(t, states, state.deleteTargets)
+	return facts, errors.Join(err, cleanupStagedFiles(states))
 }
