@@ -835,7 +835,7 @@ fn validate_external_url(url: &str) -> Result<(), String> {
         .split_once(':')
         .ok_or_else(|| "External link URL is missing a scheme.".to_string())?;
     match scheme.to_ascii_lowercase().as_str() {
-        "http" | "https" | "mailto" => Ok(()),
+        "http" | "https" | "mailto" | "kent" => Ok(()),
         _ => Err("External link protocol is not allowed.".to_string()),
     }
 }

@@ -18,13 +18,11 @@ export const ChatAssistantMessage = memo(function ChatAssistantMessage({
   previous,
   next,
   enter = false,
-  onSessionLink,
 }: Readonly<{
   item: Extract<TranscriptRenderItem, { kind: "assistant" }>;
   previous?: boolean | undefined;
   next?: boolean | undefined;
   enter?: boolean;
-  onSessionLink?: ((url: string) => void) | undefined;
 }>) {
   const row = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -54,9 +52,9 @@ export const ChatAssistantMessage = memo(function ChatAssistantMessage({
           <AnimatedSize className="justify-start" growthOnly={item.state === "live"} reflowRef={row}>
             <div className="chat-message-content" ref={content}>
               {item.state === "live" ? (
-                <StreamingMarkdown onSessionLink={onSessionLink} value={item.value.Text} />
+                <StreamingMarkdown value={item.value.Text} />
               ) : (
-                <StaticMarkdown onSessionLink={onSessionLink} value={item.value.Text} />
+                <StaticMarkdown value={item.value.Text} />
               )}
               {item.state === "committed" && (
                 <MessageFooter text={item.value.Text} committedAt={item.value.committed_at_unix_ms} />

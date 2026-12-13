@@ -69,33 +69,25 @@ describe("StaticMarkdown task lists", () => {
   });
 });
 
-describe("Chat Session-link destinations", () => {
+describe("Session-link destinations", () => {
   const sessionID = "7cb6142f-40ee-4a68-a65c-dc8f0ca1e78f";
   const canonical = `kent://session/${sessionID}`;
 
-  it.each([
-    { markdown: `[link](${canonical})`, destination: canonical },
-    { markdown: `[link](KENT://session/${sessionID})`, destination: `KENT://session/${sessionID}` },
-    { markdown: `[link](KeNt://session/${sessionID})`, destination: `KeNt://session/${sessionID}` },
-    { markdown: `[link](kent&#58;//session/${sessionID})`, destination: canonical },
-  ])(
-    "submits the rendered Session-link destination without a native href",
-    async ({ markdown, destination }) => {
-      const onSessionLink = vi.fn();
-      const user = userEvent.setup({ delay: null });
-      render(
-        <MarkdownLinkProvider openExternal={vi.fn()}>
-          <StaticMarkdown onSessionLink={onSessionLink} value={markdown} />
-        </MarkdownLinkProvider>,
-      );
-      const action = screen.getByRole("button", { name: "link" });
+  it("opens a Session link through the ordinary external-link handler", async () => {
+    const openExternal = vi.fn();
+    const user = userEvent.setup({ delay: null });
+    render(
+      <MarkdownLinkProvider openExternal={openExternal}>
+        <StaticMarkdown value={`[link](${canonical})`} />
+      </MarkdownLinkProvider>,
+    );
+    const link = screen.getByRole("link", { name: "link" });
 
-      expect(action).not.toHaveAttribute("href");
-      await user.click(action);
+    expect(link).toHaveAttribute("href", canonical);
+    await user.click(link);
 
-      expect(onSessionLink).toHaveBeenCalledWith(destination);
-    },
-  );
+    expect(openExternal).toHaveBeenCalledWith(canonical);
+  });
 });
 
 it("keeps sanitized HTTPS links clickable when URL parsing normalizes path backslashes", async () => {

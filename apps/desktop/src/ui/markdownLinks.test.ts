@@ -38,26 +38,20 @@ describe("Markdown link targets", () => {
     expect(safeExternalUrl(destination)).toBeUndefined();
   });
 
-  it.each(["https://example.com/a?q=b#c", "http://example.com/", "mailto:nek@example.com"])(
-    "preserves the external URL policy: %s",
-    (url) => {
-      expect(markdownLinkTarget(url)).toEqual({ kind: "external", url });
-    },
-  );
+  it.each([
+    "https://example.com/a?q=b#c",
+    "http://example.com/",
+    "mailto:nek@example.com",
+    "kent://session/7cb6142f-40ee-4a68-a65c-dc8f0ca1e78f",
+  ])("preserves the external URL policy: %s", (url) => {
+    expect(markdownLinkTarget(url)).toEqual({ kind: "external", url });
+  });
   it("applies external URL normalization before local-file path restrictions", () => {
     expect(markdownLinkTarget("https://example.com/a\\b")).toEqual({
       kind: "external",
       url: "https://example.com/a/b",
     });
   });
-
-  it.each(["kent://session/7cb6142f-40ee-4a68-a65c-dc8f0ca1e78f", "kent://session/not-a-uuid"])(
-    "keeps Session links as in-app candidates: %s",
-    (url) => {
-      expect(markdownLinkTarget(url)).toEqual({ kind: "session", url });
-      expect(safeExternalUrl(url)).toBeUndefined();
-    },
-  );
 
   it.each([
     undefined,

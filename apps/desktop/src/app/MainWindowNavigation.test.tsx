@@ -1,6 +1,6 @@
 import { createMemoryHistory, Outlet, RouterProvider } from "@tanstack/react-router";
 import { afterEach, expect, it, mock, vi } from "bun:test";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import * as Atom from "effect/reactivity/Atom";
 import * as Stream from "effect/Stream";
 
@@ -10,11 +10,11 @@ import {
   SidebarRootContext,
   SidebarShellContext,
   useAppServices,
-  useSessionLinkAction,
   type AppServices,
 } from "@/app-facade";
 import { StatusContext } from "@/app-facade";
 import type { StartupViewModel } from "@/features/startup";
+import type { NativeMainNavigation } from "@app/native-bridge";
 import { sessionSettingsRead } from "@/test-support/chat-destination";
 import {
   sessionLinkRpcOperationNames,
@@ -65,51 +65,46 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it.each([`kent://session/${sessionID}`, `KENT://session/${sessionID}`, `KeNt://session/${sessionID}`])(
-  "opens a dormant Subagent Session in another Project from Chat Markdown: %s",
-  async (destination) => {
-    const linkedSession = subagentSessionReadFixture(sessionID);
-    const services = createTestServices(chatReadRoutes(linkedSession.route));
-    configureChat(services);
-    const resolveSessionLink = vi.spyOn(services.api, "resolveSessionLink").mockResolvedValue({
-      kind: "resolved",
-      projectID: "linked-project",
-      sessionID,
-    });
-    const attachment = vi.spyOn(services.transport, "attachSession");
-    const { router } = await renderLinkedProject(services, `[Open linked Session](${destination})`);
+it("opens a dormant Subagent Session in another Project from native Session-link delivery", async () => {
+  const linkedSession = subagentSessionReadFixture(sessionID);
+  const services = createTestServices(chatReadRoutes(linkedSession.route));
+  configureChat(services);
+  const resolveSessionLink = vi.spyOn(services.api, "resolveSessionLink").mockResolvedValue({
+    kind: "resolved",
+    projectID: "linked-project",
+    sessionID,
+  });
+  const attachment = vi.spyOn(services.transport, "attachSession");
+  const { router } = await renderLinkedProject(services, "", undefined, [
+    { kind: "sessionLink", url: `kent://session/${sessionID}` },
+  ]);
 
-    fireEvent.click(screen.getByText("Open linked Session"));
-    expect(await screen.findByTestId("chat-shell")).toBeInTheDocument();
-    expect(linkedSession.hasMainViewRead(services.transport.attachedSessionCalls)).toBe(true);
-    expect(router.state.location.pathname).toBe(`/projects/linked-project/sessions/${sessionID}`);
-    expect(resolveSessionLink).toHaveBeenCalledWith(sessionID);
-    expect(attachment).not.toHaveBeenCalled();
-    const rpcOperations = sessionLinkRpcOperationNames(services.transport);
-    const workStartingOperations = sessionLinkWorkStartingOperationNames();
-    expect(rpcOperations.filter((operation) => workStartingOperations.includes(operation))).toEqual([]);
-  },
-);
+  expect(await screen.findByTestId("chat-shell")).toBeInTheDocument();
+  expect(linkedSession.hasMainViewRead(services.transport.attachedSessionCalls)).toBe(true);
+  expect(router.state.location.pathname).toBe(`/projects/linked-project/sessions/${sessionID}`);
+  expect(resolveSessionLink).toHaveBeenCalledWith(sessionID);
+  expect(attachment).not.toHaveBeenCalled();
+  const rpcOperations = sessionLinkRpcOperationNames(services.transport);
+  const workStartingOperations = sessionLinkWorkStartingOperationNames();
+  expect(rpcOperations.filter((operation) => workStartingOperations.includes(operation))).toEqual([]);
+});
 
-it.each([`kent://project/${sessionID}`, "kent://session/not-a-uuid", `kent://session:bad/${sessionID}`])(
-  "rejects a malformed Chat Markdown Session destination without attachment: %s",
-  async (destination) => {
-    const services = createTestServices([]);
-    const resolveSessionLink = vi.spyOn(services.api, "resolveSessionLink");
-    const attachment = vi.spyOn(services.transport, "attachSession");
-    const { notices, router } = await renderLinkedProject(services, `[Open linked Session](${destination})`);
+it("reports a malformed Session link delivered by the native ingress", async () => {
+  const services = createTestServices([]);
+  const resolveSessionLink = vi.spyOn(services.api, "resolveSessionLink");
+  const attachment = vi.spyOn(services.transport, "attachSession");
+  const { notices, router } = await renderLinkedProject(services, "", undefined, [
+    { kind: "sessionLink", url: "kent://session/not-a-uuid" },
+  ]);
 
-    fireEvent.click(screen.getByText("Open linked Session"));
-
-    await waitFor(() => {
-      expect(notices).toHaveLength(1);
-    });
-    expect(notices[0]?.tone).toBe("danger");
-    expect(router.state.location.pathname).toBe("/projects/project-a");
-    expect(resolveSessionLink).not.toHaveBeenCalled();
-    expect(attachment).not.toHaveBeenCalled();
-  },
-);
+  await waitFor(() => {
+    expect(notices).toHaveLength(1);
+  });
+  expect(notices[0]?.tone).toBe("danger");
+  expect(router.state.location.pathname).toBe("/projects/project-a");
+  expect(resolveSessionLink).not.toHaveBeenCalled();
+  expect(attachment).not.toHaveBeenCalled();
+});
 
 it("reports malformed Session links while startup is unavailable", async () => {
   const services = createTestServices([]);
@@ -123,13 +118,9 @@ it("reports malformed Session links while startup is unavailable", async () => {
     })),
     retry: vi.fn(),
   };
-  const { notices, router } = await renderLinkedProject(
-    services,
-    "[Open linked Session](kent://session/not-a-uuid)",
-    startup,
-  );
-
-  fireEvent.click(screen.getByText("Open linked Session"));
+  const { notices, router } = await renderLinkedProject(services, "", startup, [
+    { kind: "sessionLink", url: "kent://session/not-a-uuid" },
+  ]);
 
   await waitFor(() => {
     expect(notices).toHaveLength(1);
@@ -162,6 +153,7 @@ async function renderLinkedProject(
   services: ReturnType<typeof createTestServices>,
   markdown: string,
   startup?: StartupViewModel,
+  nativeNavigation: readonly NativeMainNavigation[] = [],
 ): Promise<Readonly<{ notices: StatusNotice[]; router: ReturnType<typeof createAppRouter> }>> {
   const notices: StatusNotice[] = [];
   const status = {
@@ -176,7 +168,9 @@ async function renderLinkedProject(
   router.update({
     history: createMemoryHistory({ initialEntries: ["/projects/project-a"] }),
   });
-  vi.spyOn(services.nativeBridge.window, "mainNavigationRequests").mockReturnValue(Stream.never);
+  vi.spyOn(services.nativeBridge.window, "mainNavigationRequests").mockReturnValue(
+    nativeNavigation.length === 0 ? Stream.never : Stream.fromIterable(nativeNavigation),
+  );
   render(
     <TestAppProviders services={services} skipAnimations>
       <StatusContext.Provider value={status}>
@@ -189,10 +183,9 @@ async function renderLinkedProject(
 }
 
 function TestProjectDestination({ markdown }: Readonly<{ markdown: string }>) {
-  const openSessionLink = useSessionLinkAction();
   return (
     <main data-testid="project-a">
-      <StaticMarkdown onSessionLink={openSessionLink} value={markdown} />
+      <StaticMarkdown value={markdown} />
     </main>
   );
 }

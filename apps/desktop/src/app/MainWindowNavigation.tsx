@@ -10,8 +10,6 @@ import { useTranslation } from "react-i18next";
 import { errorMessage } from "@/api";
 import {
   parseSessionLink,
-  SessionLinkActionProvider,
-  showNavigationError,
   useAppNavigation,
   useAppServices,
   useStatusController,
@@ -19,7 +17,7 @@ import {
   type AppServices,
   type StatusController,
 } from "@/app-facade";
-import { dismissStatusToast, showStatusLoadingToast, useStableCallback } from "@/ui";
+import { useStableCallback } from "@/ui";
 import type { NativeMainNavigation } from "@app/native-bridge";
 import type { StartupViewModel } from "@/features/startup";
 import type { TFunction } from "i18next";
@@ -127,7 +125,7 @@ export function MainWindowNavigation({
     return { action, requests };
   }, [nativeBridge.window, logger, handle, reportFailure]);
   useAtomSuspense(model.requests);
-  return <SessionLinkActionProvider action={submitSessionLink}>{children}</SessionLinkActionProvider>;
+  return <>{children}</>;
 }
 
 function sessionIDForLink(url: string, status: StatusController, t: TFunction): string | undefined {
@@ -148,8 +146,6 @@ type SessionLinkLookupInput = Readonly<{
 async function lookupSessionLink(input: SessionLinkLookupInput): Promise<void> {
   const { api, logger, openSessionChat, sessionID, status, t } = input;
   const attemptID = `session-link-${crypto.randomUUID()}`;
-  const loadingID = `${attemptID}-loading`;
-  showStatusLoadingToast(loadingID);
   try {
     const resolution = await api.resolveSessionLink(sessionID);
     if (resolution.kind === "unavailable") {
@@ -169,7 +165,19 @@ async function lookupSessionLink(input: SessionLinkLookupInput): Promise<void> {
       error: errorMessage(error),
     });
     showNavigationError(status, t, t("app.sessionLink.openFailed"));
-  } finally {
-    dismissStatusToast(loadingID);
   }
+}
+
+function showNavigationError(
+  status: StatusController,
+  t: TFunction,
+  body: string,
+  id = `main-window-navigation-error-${crypto.randomUUID()}`,
+): void {
+  status.push({
+    id,
+    tone: "danger",
+    title: t("states.error"),
+    body,
+  });
 }

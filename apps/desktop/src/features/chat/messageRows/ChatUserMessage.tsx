@@ -19,7 +19,6 @@ export const ChatUserMessage = memo(function ChatUserMessage(
   props: Readonly<{
     previous?: boolean | undefined;
     next?: boolean | undefined;
-    onSessionLink?: ((url: string) => void) | undefined;
   }> &
     (
       | Readonly<{
@@ -65,7 +64,7 @@ export const ChatUserMessage = memo(function ChatUserMessage(
           <AnimatedSize className="justify-start" reflowRef={row}>
             <div className="chat-message-content">
               <div ref={text}>
-                <StaticMarkdown onSessionLink={props.onSessionLink} value={value} />
+                <StaticMarkdown value={value} />
               </div>
               {item === null ? (
                 <footer className="chat-message-footer">

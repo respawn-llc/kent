@@ -19,6 +19,36 @@ pub enum Destination {
     TaskDetail { task_id: String },
 }
 
+#[derive(serde::Deserialize)]
+#[serde(tag = "kind")]
+pub enum NavigationRequest {
+    #[serde(rename = "home")]
+    Home,
+    #[serde(rename = "sessionChat", rename_all = "camelCase")]
+    SessionChat {
+        project_id: String,
+        session_id: String,
+    },
+    #[serde(rename = "taskDetail", rename_all = "camelCase")]
+    TaskDetail { task_id: String },
+}
+
+impl From<NavigationRequest> for Destination {
+    fn from(request: NavigationRequest) -> Self {
+        match request {
+            NavigationRequest::Home => Self::Home,
+            NavigationRequest::SessionChat {
+                project_id,
+                session_id,
+            } => Self::SessionChat {
+                project_id,
+                session_id,
+            },
+            NavigationRequest::TaskDetail { task_id } => Self::TaskDetail { task_id },
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct State {
     opening: Mutex<()>,
@@ -198,9 +228,12 @@ fn show(app: &tauri::AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub async fn open_main_window(
     app: tauri::AppHandle,
-    destination: Option<Destination>,
+    destination: Option<NavigationRequest>,
 ) -> Result<(), String> {
-    open(&app, destination.map(Request::Navigation))
+    open(
+        &app,
+        destination.map(Destination::from).map(Request::Navigation),
+    )
 }
 
 pub fn open_initial(app: &tauri::AppHandle) -> Result<(), String> {

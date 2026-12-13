@@ -123,7 +123,7 @@ export { Toaster } from "./Sonner";
 export { Popover, PopoverAnchor, PopoverClose, PopoverContent, PopoverTrigger } from "./radix/popover";
 export { HoverPopover } from "./HoverPopover";
 export { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./radix/tooltip";
-export { dismissStatusToast, showStatusLoadingToast, showStatusToast } from "./statusToast";
+export { dismissStatusToast, showStatusToast } from "./statusToast";
 export {
   VirtualizedInfiniteList,
   type VirtualizedInfiniteListProps,

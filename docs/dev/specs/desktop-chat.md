@@ -214,12 +214,13 @@
 
 ## Session links
 
-- A Session link uses the form `kent://session/<session-uuid>` to address an existing Session. Kent uses normal URL parsing and does not require an exact spelling. Chat Markdown passes the rendered destination unchanged to Session-link resolution.
-- Desktop must open Session links clicked in Kent message Markdown.
+- A Session link uses the form `kent://session/<session-uuid>` to address an existing Session. Kent uses normal URL parsing and does not require an exact spelling.
+- Session links in Chat Markdown must behave like ordinary external links. Activating one must use the operating system's URL handler for `kent:`. Development builds do not have to register a handler. Multiple Kent installations on the same system are unsupported.
 - On macOS, Windows, and Linux `.deb` installations, clicking a Session link in an external browser must open it whether Desktop is already open or closed. This also applies to AppImages registered through desktop integration. Kent must not register AppImages itself.
 - Desktop must resolve the Session on the connected Kent server using the usual access checks. Opening a Session link must only navigate to the existing Session. It must not start or resume a run.
 - Desktop must open the linked Chat in the main window and request focus. If the main window is closed, Desktop must open it. Separate Chat windows must stay unchanged.
-- If the link is malformed, Desktop must show an error toast. If the connected server cannot find the Session or allow access to it, Desktop must show the same `Session not found or unavailable` toast for either case. Both failures must keep the current or normal startup page.
+- If Desktop receives a malformed Session link, it must show an error toast. If the connected server cannot find the Session or allow access to it, Desktop must show the same `Session not found or unavailable` toast for either case. Both failures must keep the current or normal startup page.
+- Desktop must keep the current page visible without a loading indicator while resolving a Session link. Once Kent identifies the destination, ordinary Chat loading applies.
 - Operational Session-link lookup failures before Chat opens must keep the current page and show a plain-language diagnostic toast that explains Kent could not verify the Session link. The toast must have no Retry action. Activating the same link again makes a fresh attempt. Chat-loading failures use the existing error and Retry behavior. If the initial connection fails when the link launches Desktop, Retry must open Desktop normally without reopening the link.
 
 ## Chat presentation
