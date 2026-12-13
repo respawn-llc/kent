@@ -256,6 +256,7 @@ export function createChatRuntimeModel(
     observation: get(observationState),
     transcript: get(transcript.snapshot),
     transcriptPresentationUpdate: get(transcript.presentation),
+    jumpPending: get(transcript.jumpPending),
   }));
   const mount = Atom.make((get) => {
     get.mount(scope);
@@ -287,7 +288,7 @@ export function createChatRuntimeModel(
     retryTranscriptObservation,
     resolvePendingPrompts,
     replacePendingPrompts,
-    transcript: { dispatch: transcript.dispatch },
+    transcript: { dispatch: transcript.dispatch, jump: transcript.jump },
   } as const;
 }
 

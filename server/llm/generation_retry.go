@@ -30,7 +30,6 @@ type GenerationRetryOptions struct {
 	SingleAttempt       bool
 	OverloadRetryPolicy *OverloadRetryPolicy
 	NonRetryable        func(error) bool
-	OnOverloadRetryWait func() error
 	Callbacks           StreamCallbacks
 	OnAttemptReset      func()
 	OnAttemptFinished   func()
@@ -119,15 +118,12 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 			return Response{}, err
 		}
 		if options.OverloadRetryPolicy != nil {
-			if retry, decision := options.OverloadRetryPolicy.Next(err, time.Now()); decision != OverloadRetryNotApplicable {
+			decision, waitErr := options.OverloadRetryPolicy.Wait(ctx, err)
+			if waitErr != nil {
+				return Response{}, waitErr
+			}
+			if decision != OverloadRetryNotApplicable {
 				if decision == OverloadRetryStop {
-					break
-				}
-				retryDispatch, err := options.OverloadRetryPolicy.Wait(ctx, retry, options.OnOverloadRetryWait)
-				if err != nil {
-					return Response{}, err
-				}
-				if !retryDispatch {
 					break
 				}
 				continue

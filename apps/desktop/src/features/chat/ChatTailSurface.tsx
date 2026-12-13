@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ArrowDown, Loader2 } from "lucide-react";
 
@@ -29,17 +29,27 @@ export function ChatTranscriptTail({
   const snapshot = useOptionalChatRuntimeSnapshot();
   const actions = useChatTranscriptActions();
   const transcript = snapshot?.transcript ?? null;
-  const latestReloadPending = transcript?.latestReloadPending ?? false;
+  const jumpPending = snapshot?.jumpPending ?? false;
   const { failure, error, showOpening } = useTranscriptFeedback(openingVisible, localMessages);
+  const status = useStatusController();
   const motion = useChatMessageMotion();
   const [scrollRequest, setScrollRequest] = useState<symbol | null>(null);
-  const reloadLatest = () => {
+  const jump = () => {
+    if (owner === null) return;
     motion.dispose();
-    if (transcript?.newer.cursor === null) {
-      setScrollRequest(Symbol("loaded latest transcript page"));
-      return;
-    }
-    actions.dispatch({ kind: "latest-reload-start" });
+    actions.jump({
+      onReady: () => {
+        setScrollRequest(Symbol("jump to latest"));
+      },
+      onError: (error) => {
+        status.push({
+          id: crypto.randomUUID(),
+          title: t("chat.tail.failed"),
+          body: errorMessage(error),
+          tone: "danger",
+        });
+      },
+    });
   };
   if (transcript?.opening.kind === "disposed") return null;
   return (
@@ -97,9 +107,11 @@ export function ChatTranscriptTail({
             owner === null ? null : (
               <JumpToLatest
                 bottomInset={bottomInset ?? 0}
-                visible={!following || latestReloadPending}
-                pending={latestReloadPending}
-                onClick={reloadLatest}
+                visible={!following || jumpPending}
+                pending={jumpPending}
+                onClick={() => {
+                  jump();
+                }}
               />
             )
           }
@@ -116,21 +128,7 @@ function useTranscriptFeedback(
   const { t } = useTranslation();
   const actions = useChatTranscriptActions();
   const snapshot = useOptionalChatRuntimeSnapshot();
-  const status = useStatusController();
   const { transcript, observation } = feedbackSources(snapshot);
-  const latestReloadFailure = transcript?.latestReloadFailure ?? null;
-  const previousReloadFailure = useRef(latestReloadFailure);
-  useEffect(() => {
-    if (latestReloadFailure === previousReloadFailure.current) return;
-    previousReloadFailure.current = latestReloadFailure;
-    if (latestReloadFailure === null) return;
-    status.push({
-      id: crypto.randomUUID(),
-      title: t("chat.tail.failed"),
-      body: errorMessage(latestReloadFailure),
-      tone: "danger",
-    });
-  }, [latestReloadFailure, status, t]);
   const retry = () => {
     if (transcript?.opening.kind === "error") actions.dispatch({ kind: "opening-retry" });
     if (observation?.kind === "error") actions.retry(undefined);

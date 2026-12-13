@@ -281,7 +281,6 @@ function noticeReasonIcon(notice: TranscriptNotice): LucideIcon | undefined {
     case "runtime_diagnostic":
     case "thinking_update":
     case "reasoning_omission":
-    case "provider_overload":
       return undefined;
   }
 }

@@ -365,7 +365,6 @@ func sessionLocalEntryRecordFromRuntime(
 		ToolOutputRepair:       textutil.Pointer(entry.ToolOutputRepair),
 		ProviderModelMismatch:  textutil.Pointer(entry.ProviderModelMismatch),
 		ReasoningOmission:      textutil.Pointer(entry.ReasoningOmission),
-		ProviderOverload:       textutil.Pointer(entry.ProviderOverload),
 		ConnectionFallback:     textutil.Pointer(entry.ConnectionFallback),
 		ConnectionsUnavailable: textutil.Pointer(entry.ConnectionsUnavailable),
 	}
@@ -438,7 +437,6 @@ func storedLocalEntryFromSessionRecord(
 		ToolOutputRepair:       textutil.Pointer(record.ToolOutputRepair),
 		ProviderModelMismatch:  textutil.Pointer(record.ProviderModelMismatch),
 		ReasoningOmission:      textutil.Pointer(record.ReasoningOmission),
-		ProviderOverload:       textutil.Pointer(record.ProviderOverload),
 		ConnectionFallback:     textutil.Pointer(record.ConnectionFallback),
 		ConnectionsUnavailable: textutil.Pointer(record.ConnectionsUnavailable),
 	}, nil

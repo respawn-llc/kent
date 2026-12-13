@@ -15,6 +15,7 @@ const absentSnapshot = Atom.make<ChatRuntimeOwnerSnapshot | null>(null);
 const absentMetadata = Atom.make<Atom.Type<ChatRuntimeOwner["metadata"]> | null>(null);
 const absentAction = Atom.fn(() => Effect.void);
 const absentDispatch = Atom.fn<ChatTranscriptHostInput>()(() => Effect.void);
+const absentJump = Atom.fn<{ onReady(): void; onError(error: Error): void }>()(() => Effect.void);
 
 export function useChatRuntimeOwner(): ChatRuntimeOwner {
   const owner = useOptionalChatRuntimeOwner();
@@ -116,6 +117,7 @@ export function useChatTranscriptActions() {
   const owner = useOptionalChatRuntimeOwner();
   return {
     dispatch: useAtomSet(owner?.transcript.dispatch ?? absentDispatch),
+    jump: useAtomSet(owner?.transcript.jump ?? absentJump),
     retry: useAtomSet(owner?.retryTranscriptObservation ?? absentAction),
   };
 }

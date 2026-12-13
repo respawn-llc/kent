@@ -837,16 +837,6 @@ func firstNonBlankTranscriptValue(values ...string) string {
 }
 
 func localEntryNoticeFact(entry ChatEntry) TranscriptCommittedRowFact {
-	if entry.ProviderOverload != nil {
-		return TranscriptCommittedRowFact{
-			Kind:       TranscriptCommittedRowFactNotice,
-			Visibility: normalizeRuntimeEntryVisibility(entry.Visibility),
-			Notice: &TranscriptNoticeRowFact{
-				Reason:   transcript.NoticeReasonProviderOverload,
-				Severity: transcript.NoticeSeverityInfo,
-			},
-		}
-	}
 	if entry.ConnectionsUnavailable != nil {
 		return TranscriptCommittedRowFact{
 			Kind: TranscriptCommittedRowFactNotice, Visibility: entry.Visibility,

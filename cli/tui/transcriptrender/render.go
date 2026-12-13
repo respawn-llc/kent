@@ -1043,8 +1043,6 @@ func noticeReasonLabel(reason transcriptpb.NoticeReason) string {
 		return transcript.NoticeReasonConnectionFallback
 	case transcriptpb.NoticeReason_NOTICE_REASON_CONNECTIONS_UNAVAILABLE:
 		return transcript.NoticeReasonConnectionsUnavailable
-	case transcriptpb.NoticeReason_NOTICE_REASON_PROVIDER_OVERLOAD:
-		return "The provider is temporarily overloaded. Retrying automatically."
 	default:
 		return "notice"
 	}

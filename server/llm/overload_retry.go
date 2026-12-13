@@ -22,30 +22,23 @@ const (
 	OverloadRetryWait
 )
 
-type OverloadRetrySchedule struct {
-	Delay  time.Duration
-	Notice bool
-}
-
+// OverloadRetryPolicy tracks the polling window for one prepared request.
 type OverloadRetryPolicy struct {
 	windowStartedAt time.Time
 	started         bool
 	retries         uint
-	inEpisode       bool
 }
 
-func (p *OverloadRetryPolicy) Next(err error, now time.Time) (OverloadRetrySchedule, OverloadRetryDecision) {
+// Wait applies the overload schedule and waits before an eligible retry.
+func (p *OverloadRetryPolicy) Wait(ctx context.Context, err error) (OverloadRetryDecision, error) {
 	var providerErr *ProviderAPIError
 	if !errors.As(err, &providerErr) || providerErr.Code != UnifiedErrorCodeProviderOverload {
-		if p.inEpisode {
-			p.inEpisode = false
-			p.retries = 0
-		}
-		return OverloadRetrySchedule{}, OverloadRetryNotApplicable
+		return OverloadRetryNotApplicable, nil
 	}
 	if providerErr.RetryVeto {
-		return OverloadRetrySchedule{}, OverloadRetryStop
+		return OverloadRetryStop, nil
 	}
+	now := time.Now()
 	if !p.started {
 		p.windowStartedAt = now
 		p.started = true
@@ -58,42 +51,24 @@ func (p *OverloadRetryPolicy) Next(err error, now time.Time) (OverloadRetrySched
 	if providerErr.RetryNotBefore != nil {
 		delay = max(delay, providerErr.RetryNotBefore.Sub(now))
 	}
-	if !p.CanWaitOverloadRetry(delay, now) {
-		return OverloadRetrySchedule{}, OverloadRetryStop
+	if !p.canWait(delay, now) {
+		return OverloadRetryStop, nil
 	}
 	p.retries++
-	notice := !p.inEpisode
-	p.inEpisode = true
-	return OverloadRetrySchedule{Delay: delay, Notice: notice}, OverloadRetryWait
+	if err := rpcwire.WaitForRetry(ctx, delay); err != nil {
+		return OverloadRetryStop, err
+	}
+	if !p.canDispatch(time.Now()) {
+		return OverloadRetryStop, nil
+	}
+	return OverloadRetryWait, nil
 }
 
-func (p *OverloadRetryPolicy) CanDispatchOverloadRetry(now time.Time) bool {
+func (p *OverloadRetryPolicy) canDispatch(now time.Time) bool {
 	return !p.started || now.Before(p.windowStartedAt.Add(overloadRetryWindow))
 }
 
-func (p *OverloadRetryPolicy) CanWaitOverloadRetry(delay time.Duration, now time.Time) bool {
+func (p *OverloadRetryPolicy) canWait(delay time.Duration, now time.Time) bool {
 	remaining := p.windowStartedAt.Add(overloadRetryWindow).Sub(now)
 	return p.started && delay > 0 && delay < remaining
-}
-
-func (p *OverloadRetryPolicy) Wait(
-	ctx context.Context,
-	schedule OverloadRetrySchedule,
-	commitNotice func() error,
-) (bool, error) {
-	if !p.CanWaitOverloadRetry(schedule.Delay, time.Now()) {
-		return false, nil
-	}
-	if schedule.Notice && commitNotice != nil {
-		if err := commitNotice(); err != nil {
-			return false, err
-		}
-	}
-	if !p.CanWaitOverloadRetry(schedule.Delay, time.Now()) {
-		return false, nil
-	}
-	if err := rpcwire.WaitForRetry(ctx, schedule.Delay); err != nil {
-		return false, err
-	}
-	return p.CanDispatchOverloadRetry(time.Now()), nil
 }

@@ -202,13 +202,7 @@ func (t *HTTPTransport) generateWebsocket(ctx context.Context, request Responses
 			if !ok {
 				return result, fmt.Errorf("Responses provider has no structured error reducer")
 			}
-			reduced, ok := responsesReducer.reducePayload(
-				event.data,
-				nil,
-				event.status,
-				ProviderErrorSourceStreamEvent,
-				event.kind,
-			)
+			reduced, ok := responsesReducer.reducePayload(event.data, nil, event.status)
 			if !ok {
 				return result, fmt.Errorf("Responses provider emitted an invalid structured error")
 			}
