@@ -74,8 +74,8 @@ type Node struct {
 }
 
 type BranchRef struct {
-	Transition Key `yaml:"transition"`
-	Branch     Key `yaml:"branch"`
+	Transition Key `yaml:"transition,omitempty"`
+	Branch     Key `yaml:"branch,omitempty"`
 }
 type JoinProvider struct {
 	InputName string    `yaml:"input_name"`
@@ -90,8 +90,8 @@ type Transition struct {
 
 type Branch struct {
 	Target            Key                  `yaml:"to,omitempty"`
-	AssigneeSelection Selection            `yaml:"assignee_selection"`
-	ThinkingSelection Selection            `yaml:"thinking_selection"`
+	AssigneeSelection Selection            `yaml:"assignee_selection,omitempty"`
+	ThinkingSelection Selection            `yaml:"thinking_selection,omitempty"`
 	ContextMode       workflow.ContextMode `yaml:"context_mode"`
 	ContextSource     *ContextSource       `yaml:"context_source"`
 	RequiresApproval  bool                 `yaml:"requires_approval"`
@@ -99,7 +99,7 @@ type Branch struct {
 	Parameters        []Parameter          `yaml:"parameters"`
 }
 type Parameter struct {
-	Key         *string                   `yaml:"key"`
+	Key         *string                   `yaml:"key,omitempty"`
 	Description string                    `yaml:"description"`
 	Purpose     workflow.ParameterPurpose `yaml:"purpose"`
 }
@@ -111,6 +111,12 @@ type ContextSource struct {
 // Effective applies v1 defaults equally to decoded and programmatically
 // authored branches without modifying the caller's ordered Parameters.
 func (b Branch) Effective() Branch {
+	if b.AssigneeSelection == "" {
+		b.AssigneeSelection = SelectionDefault
+	}
+	if b.ThinkingSelection == "" {
+		b.ThinkingSelection = SelectionDefault
+	}
 	if b.ContextMode == "" {
 		b.ContextMode = defaultContextMode
 	}
@@ -123,46 +129,24 @@ func (b Branch) Effective() Branch {
 	return b
 }
 
-type Selection uint8
+type Selection string
 
 const (
-	SelectionDefault Selection = iota
-	SelectionPreviousNode
+	SelectionDefault      Selection = "default"
+	SelectionPreviousNode Selection = "previous_node"
 )
 
-func (s Selection) MarshalText() ([]byte, error) {
-	switch s {
-	case SelectionDefault:
-		return []byte("default"), nil
-	case SelectionPreviousNode:
-		return []byte("previous_node"), nil
-	default:
-		return nil, fmt.Errorf("unknown selection %d", s)
-	}
-}
 func (s Selection) Assignee() workflow.AssigneeSelection {
-	if s == SelectionPreviousNode {
-		return workflow.AssigneeSelectionPreviousNode
+	if s == SelectionDefault {
+		return workflow.AssigneeSelectionConfigured
 	}
-	return workflow.AssigneeSelectionConfigured
+	return workflow.AssigneeSelection(s)
 }
 func (s Selection) Thinking() workflow.ThinkingSelection {
-	if s == SelectionPreviousNode {
-		return workflow.ThinkingSelectionPreviousNode
+	if s == SelectionDefault {
+		return workflow.ThinkingSelectionConfigured
 	}
-	return workflow.ThinkingSelectionConfigured
-}
-
-func (s *Selection) UnmarshalText(b []byte) error {
-	switch string(b) {
-	case "default":
-		*s = SelectionDefault
-	case "previous_node":
-		*s = SelectionPreviousNode
-	default:
-		return fmt.Errorf("unknown selection %q", b)
-	}
-	return nil
+	return workflow.ThinkingSelection(s)
 }
 
 func (b Branch) PromptText() (string, error) {

@@ -189,6 +189,42 @@ func TestFileApplyBindsExistingWorkflow(t *testing.T) {
 	if err != nil || !bytes.Equal(source.AppliedHash, req.Hash[:]) {
 		t.Fatal(source, err)
 	}
+	// The old destination is also being renamed. Its existing values follow
+	// that Transition, not the one acquiring its former address.
+	if _, err := s.db.ExecContext(ctx, `UPDATE task_current_nodes SET prior_node_values_json=? WHERE task_id=?`,
+		`{"transition_parameters":{"done":{"summary":"approved"}}}`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	raw, _, err := (workflowfile.Document{Definition: req.Definition}).Render(workflowfile.Renames{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, err := workflowfile.Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened.Revision++
+	opened.Transitions["finish"] = opened.Transitions["done"]
+	opened.Transitions["done"] = opened.Transitions["start"]
+	delete(opened.Transitions, "start")
+	raw, req.SavedEdit, err = opened.Render(workflowfile.Renames{Transitions: map[workflowfile.Key]workflowfile.Key{"start": "done", "done": "finish"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := workflowfile.Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Definition, req.Hash = saved.Definition, sha256.Sum256(raw)
+	apply(FileApplied)
+	nodes, err := s.ListCurrentNodes(ctx, task.ID)
+	if err != nil || len(nodes) != 1 {
+		t.Fatal(nodes, err)
+	}
+	values := nodes[0].PriorValues.TransitionParameters
+	if _, old := values["done"]; old || values["finish"]["summary"] != "approved" {
+		t.Fatal(values)
+	}
 }
 
 func TestFileApplyChecksBothSourceOwnersAtCommit(t *testing.T) {

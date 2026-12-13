@@ -1,6 +1,7 @@
 package workflowsvc
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 
 	"core/server/chatcontext"
 	"core/server/workflow"
+	"core/server/workflowfile"
 	"core/server/workflowstore"
 	"core/shared/config"
 	"core/shared/runtimeids"
@@ -70,6 +72,13 @@ transitions:
 		return slices.ContainsFunc(r.Graph.ValidationResults[workflow.ValidationContextExecution].Errors, func(e workflow.ValidationError) bool { return e.Code == workflow.CodeAgentRoleMissing })
 	}
 	apply(workflowstore.FileSourceError)
+	if err := os.WriteFile(path, []byte("schema_version: 1\nrevision: ["), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var malformed workflowfile.DecodeError
+	if r := apply(workflowstore.FileSourceError); !errors.As(r.SourceError, &malformed) || malformed.Path != path || malformed.Cause == nil {
+		t.Fatal(r.SourceError)
+	}
 	write(1)
 	initial := apply(workflowstore.FileApplied)
 	if missing(initial) {
@@ -79,6 +88,8 @@ transitions:
 	if err != nil {
 		t.Fatal(err)
 	}
+	writeSettings("[broken")
+	apply(workflowstore.FileAlreadyApplied)
 	writeSettings("")
 	slices.Reverse(nodes)
 	write(5)
