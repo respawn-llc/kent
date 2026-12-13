@@ -735,12 +735,9 @@ pub fn run() {
             }
             #[cfg(target_os = "macos")]
             if matches!(event, tauri::RunEvent::Reopen { .. }) {
-                let app = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    if let Err(error) = main_window::open_main_window(app, None).await {
-                        eprintln!("Reopen main window failed: {error}");
-                    }
-                });
+                if let Err(error) = main_window::activate_from_os(app, None) {
+                    eprintln!("Reopen main window failed: {error}");
+                }
             }
             let _ = (app, event);
         });
