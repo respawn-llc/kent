@@ -16,10 +16,11 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func (m *uiModel) applyAdmittedTranscriptMessageState(
-	message *transcriptpb.Message,
+func (m *uiModel) applyPreparedTranscriptState(
+	event ongoingTranscriptEvent,
 	admission runtimeTupleMergeResult,
 ) (command tea.Cmd) {
+	message := event.Message
 	if m == nil {
 		return nil
 	}
@@ -31,7 +32,10 @@ func (m *uiModel) applyAdmittedTranscriptMessageState(
 	}
 	switch message.Event.Payload.(type) {
 	case *transcriptpb.Event_Hydration:
-		return m.applyTranscriptHydration(message.Event.GetHydration(), admission)
+		hydration := message.Event.GetHydration()
+		cmd := m.applyPreparedTranscriptHydration(hydration, admission, event.Previews.questions)
+		m.applyTurnActivity(admission.view.GetActivity(), true, true)
+		return cmd
 	case *transcriptpb.Event_ThinkingStatusUpdate:
 		m.applyTranscriptThinkingStatusUpdate(message.Event.GetThinkingStatusUpdate())
 	case *transcriptpb.Event_ReasoningTraceReset:
@@ -51,10 +55,15 @@ func (m *uiModel) applyAdmittedTranscriptMessageState(
 	case *transcriptpb.Event_HumanInputInterrupted:
 		return m.applyTranscriptHumanInputInterrupted(message.Event.GetHumanInputInterrupted())
 	case *transcriptpb.Event_StepState:
-		m.applyTranscriptStepState(message.Event.GetStepState())
+		step := message.Event.GetStepState()
+		m.applyTranscriptStepState(step)
+		m.applyTurnFinish(step, event.Previews.finish)
 	case *transcriptpb.Event_RuntimeReadModelUpdate:
 		cmd := m.applyTranscriptRuntimeReadModelUpdate(admission)
-		return sequenceCmds(cmd, m.missingPromptRehydrationCmd(admission.view.Session.SessionId))
+		if admission.decision.admitsActivity() {
+			m.applyTurnActivity(admission.view.GetActivity(), false, false)
+		}
+		return sequenceCmds(cmd, m.missingPromptRehydrationCmd(admission.view.GetSession().GetSessionId()))
 	case *transcriptpb.Event_SessionStatus:
 		m.applyTranscriptSessionStatus(message.Event.GetSessionStatus())
 	case *transcriptpb.Event_SessionIdentity:
@@ -84,10 +93,15 @@ func (m *uiModel) applyAdmittedTranscriptMessageState(
 	case *transcriptpb.Event_Prompt:
 		prompt := message.Event.GetPrompt()
 		if prompt.Status == transcriptpb.PromptStatus_PROMPT_STATUS_RESOLVED {
-			return m.askController().resolvePrompt(string(transcriptPromptToolCallID(prompt)))
+			cmd := m.askController().resolvePrompt(string(transcriptPromptToolCallID(prompt)))
+			m.refreshTurnPrompt()
+			return cmd
 		}
-		cmd := m.askController().acceptEvent(m.transcriptPromptEvent(prompt))
+		ask := m.transcriptPromptEvent(prompt)
+		ask.statusPreview = event.Previews.questions[ask.toolCallID()]
+		cmd := m.askController().acceptEvent(ask)
 		m.reconcileMissingPromptRecoveryScope()
+		m.refreshTurnPrompt()
 		return cmd
 	case *transcriptpb.Event_WorktreeTransitionOutcome:
 		return m.reconcileTranscriptWorktreeTransitionOutcome(message.Event.GetWorktreeTransitionOutcome())
@@ -109,9 +123,10 @@ func (m *uiModel) applyConnectionReplacement(replacement *transcriptpb.Connectio
 	)
 }
 
-func (m *uiModel) applyTranscriptHydration(
+func (m *uiModel) applyPreparedTranscriptHydration(
 	hydration *transcriptpb.Hydration,
 	admission runtimeTupleMergeResult,
+	previews map[string]string,
 ) tea.Cmd {
 	var cmds []tea.Cmd
 	cmds = append(cmds, m.applyConnectionReplacement(hydration.ConnectionReplacement))
@@ -119,7 +134,9 @@ func (m *uiModel) applyTranscriptHydration(
 	cmds = append(cmds, m.advancePendingWorkRefreshScope(sessionID))
 	cmds = append(cmds, m.applyTranscriptSessionIdentity(hydration.SessionIdentity))
 	m.applyTranscriptSessionStatus(hydration.SessionStatus)
-	cmds = append(cmds, m.applyTranscriptRuntimeReadModelUpdate(admission))
+	if admission.view != nil {
+		cmds = append(cmds, m.applyTranscriptRuntimeControls(admission.view))
+	}
 
 	m.reasoningStatusHeader = ""
 	if hydration.ActiveThinkingStatus != nil {
@@ -129,7 +146,7 @@ func (m *uiModel) applyTranscriptHydration(
 		m.applyTranscriptStepState(hydration.ActiveStep)
 	}
 
-	cmds = append(cmds, m.reconcileTranscriptPrompts(hydration.PendingPrompts))
+	cmds = append(cmds, m.reconcilePreparedTranscriptPrompts(hydration.PendingPrompts, previews))
 	cmds = append(cmds, m.missingPromptRehydrationCmd(hydration.SessionIdentity.SessionId))
 	currentSessionID := strings.TrimSpace(m.currentRuntimeSessionID())
 	preserved := m.processList.entries[:0]
@@ -211,10 +228,13 @@ func (m *uiModel) applyTranscriptRuntimeReadModelUpdate(admission runtimeTupleMe
 	case runtimeTupleRefresh:
 		return m.startRuntimeMainViewRefresh()
 	}
-	if !admission.project {
+	if admission.decision != runtimeTupleApply {
 		return nil
 	}
-	view := admission.view
+	return m.applyTranscriptRuntimeControls(admission.view)
+}
+
+func (m *uiModel) applyTranscriptRuntimeControls(view *runtimepb.MainView) tea.Cmd {
 	if err := m.applyRuntimeActivityProjection(view.Activity); err != nil {
 		m.activity = uiActivityError
 		return m.sendTransientStatusWithNoticeID(
@@ -287,8 +307,11 @@ func (m *uiModel) applyTranscriptSessionIdentity(identity *transcriptpb.SessionI
 }
 
 func (m *uiModel) resetSessionTranscriptPresentation() tea.Cmd {
+	m.ongoingRehydration.reopen = nil
+	m.programStatus.resetObservation()
+	m.turnStatus = nil
 	m.askController().cancelActiveDelivery()
-	promptCmd := m.reconcileTranscriptPrompts(nil)
+	promptCmd := m.reconcilePreparedTranscriptPrompts(nil, nil)
 	rollbackCmd := m.discardRollbackStateForSessionReplacement()
 	cancelCmd := m.cancelPendingDetailTranscriptRequest()
 	m.detailTranscript.reset()
@@ -380,11 +403,11 @@ func (m *uiModel) transcriptPromptEvent(prompt *transcriptpb.Prompt) askEvent {
 	}
 }
 
-func (m *uiModel) reconcileTranscriptPrompts(prompts []*transcriptpb.Prompt) tea.Cmd {
+func (m *uiModel) reconcilePreparedTranscriptPrompts(prompts []*transcriptpb.Prompt, previews map[string]string) tea.Cmd {
 	cmds := make([]tea.Cmd, 0, len(prompts)+1)
 	present := make(map[string]struct{}, len(prompts))
 	for _, prompt := range prompts {
-		present[string(transcriptPromptToolCallID(prompt))] = struct{}{}
+		present[transcriptPromptToolCallID(prompt)] = struct{}{}
 	}
 	var stale []string
 	if m.ask.hasCurrent() {
@@ -405,6 +428,7 @@ func (m *uiModel) reconcileTranscriptPrompts(prompts []*transcriptpb.Prompt) tea
 	for _, prompt := range prompts {
 		event := m.transcriptPromptEvent(prompt)
 		event.origin = promptDeliveryHydration
+		event.statusPreview = previews[event.toolCallID()]
 		cmds = append(cmds, m.askController().acceptEvent(event))
 	}
 	return batchCmds(cmds...)

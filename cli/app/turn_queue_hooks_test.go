@@ -54,7 +54,7 @@ func newTurnQueueHookTestModel(hooks turnQueueHook) *uiModel {
 		&ongoingSurfaceSpy{},
 		ongoingTestFrameProvider,
 		noopOngoingTranscriptRuntimeAdmission,
-		model.applyAdmittedTranscriptMessageState,
+		model.applyPreparedTranscriptState,
 	)
 	return model
 }

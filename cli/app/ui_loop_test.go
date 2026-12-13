@@ -101,7 +101,7 @@ func TestRunUIProgramSurfacesForcedExitStatusAfterLoopRestoration(t *testing.T) 
 
 func TestNativeProgressRequiresTerminalOutput(t *testing.T) {
 	var output bytes.Buffer
-	if terminalSupportsNativeProgress(&output) {
+	if terminalOutputIsTerminal(&output) {
 		t.Fatal("redirected output was treated as a terminal")
 	}
 }

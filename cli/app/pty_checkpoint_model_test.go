@@ -2,12 +2,14 @@ package app
 
 import (
 	"context"
+	"core/cli/tui"
 	"core/cli/tui/ongoing"
 	checkpoint "core/internal/testharness/pty/analyzer"
 	"core/internal/testharness/pty/appfixture"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"fmt"
 	tea "github.com/charmbracelet/bubbletea"
+	"os"
 	"sync"
 )
 
@@ -16,7 +18,11 @@ type ptyCheckpointModel struct {
 	output                   *checkpoint.Writer
 	scenario                 *ptyCheckpointScenarioState
 	detailPageAppliedPending bool
+	pendingDetailApproval    *uiDispatchedEventMsg
+	programStatusFeed        *programStatusFeedPTY
 }
+
+const ptyApprovalInDetailEnv = "KENT_TEST_PTY_APPROVAL_IN_DETAIL"
 
 type ptyCheckpointScenarioState struct {
 	mu                           sync.Mutex
@@ -154,6 +160,23 @@ func (model *ptyCheckpointModel) Init() tea.Cmd {
 type ptyScenarioCompletedMsg struct{}
 
 func (model *ptyCheckpointModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if feed := model.programStatusFeed; feed != nil && feed.heldRepaint != nil {
+		held := feed.heldRepaint
+		if size, ok := msg.(tea.WindowSizeMsg); ok && held.window != nil && size.Width == 93 && size.Height == 28 {
+			if err := model.output.Emit(checkpoint.KindWindowEnd, held.window); err != nil {
+				panic(err)
+			}
+			held.window = nil
+		}
+	}
+	if dispatched, ok := msg.(uiDispatchedEventMsg); ok && os.Getenv(ptyApprovalInDetailEnv) == "1" {
+		prompt := dispatched.event.Message.GetEvent().GetPrompt()
+		if prompt.GetStatus() == transcriptpb.PromptStatus_PROMPT_STATUS_PENDING && prompt.GetApproval() != nil &&
+			model.inner.(*uiModel).view.Mode() != tui.ModeDetail {
+			model.pendingDetailApproval = &dispatched
+			return model, nil
+		}
+	}
 	promptReadyBefore := ptyCheckpointPromptReady(model.inner)
 	initialDetailLoad := initialDetailLoadCandidate(model.inner, msg)
 	toolStart := ongoingToolStartCandidate(model.inner, msg)
@@ -205,7 +228,12 @@ func (model *ptyCheckpointModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			panic(fmt.Sprintf("emit PTY input-applied checkpoint: message_type=%T error=%v", msg, err))
 		}
 	}
-	return model, cmd
+	if model.pendingDetailApproval != nil && next.(*uiModel).view.Mode() == tui.ModeDetail {
+		event := *model.pendingDetailApproval
+		model.pendingDetailApproval = nil
+		cmd = tea.Batch(cmd, func() tea.Msg { return event })
+	}
+	return model, tea.Batch(cmd, model.programStatusFeed.after(msg, model.output, next))
 }
 
 func ptyCheckpointPromptReady(model tea.Model) bool {

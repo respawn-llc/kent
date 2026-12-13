@@ -3,6 +3,7 @@ package runtimeview
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -12,6 +13,9 @@ import (
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/tools"
+	"core/shared/authmodel"
+	"core/shared/config"
+	"core/shared/llmerrors"
 	"core/shared/protoapi"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
@@ -26,7 +30,107 @@ import (
 
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
+
+func TestTranscriptFinishProjectsNamedDispatchMissingCredentials(t *testing.T) {
+	connection := config.ConnectionID("nightly-dev")
+	event := runtime.Event{
+		Kind:   runtime.EventRunStateChanged,
+		StepID: proto.String(uuid.NewString()),
+		RunState: &runtime.RunState{
+			Lifecycle:  runtime.RunLifecycle{Phase: runtime.RunLifecycleFinished},
+			ActiveKind: runtime.ActiveKindUserTurn,
+			Status:     runtime.RunStatusFailed,
+			Failure:    &llmerrors.AuthError{ConnectionID: &connection, Err: fmt.Errorf("private dispatch detail: %w", auth.ErrAuthNotConfigured)},
+		},
+	}
+	events, err := TranscriptMessagesFromRuntimeEventChecked(event, nil)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("finish projection = %v, %v", events, err)
+	}
+	want := &transcriptpb.StepFailure{Reason: &transcriptpb.StepFailure_SignIn{
+		SignIn: &transcriptpb.StepSignIn{ConnectionId: proto.String(string(connection))},
+	}}
+	if !proto.Equal(events[0].GetStepState().GetFailure(), want) {
+		t.Fatalf("named dispatch auth failure = %v", events[0].GetStepState().GetFailure())
+	}
+	event.RunState.Failure = &llmerrors.AuthError{Err: auth.ErrAuthNotConfigured}
+	events, err = TranscriptMessagesFromRuntimeEventChecked(event, nil)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("unnamed finish projection = %v, %v", events, err)
+	}
+	if events[0].GetStepState().GetFailure().GetSignIn() == nil {
+		t.Fatalf("unnamed dispatch auth failure = %v", events[0].GetStepState().GetFailure())
+	}
+	event.RunState.Failure = auth.ErrAuthNotConfigured
+	events, err = TranscriptMessagesFromRuntimeEventChecked(event, nil)
+	if err != nil || len(events) != 1 || events[0].GetStepState().GetFailure().GetSignIn() == nil {
+		t.Fatalf("bare missing credentials = %v, %v", events, err)
+	}
+	event.RunState.Failure = &llmerrors.ProviderAPIError{
+		Code: llmerrors.UnifiedErrorCodeProtocolVersion, Message: "private provider payload",
+	}
+	events, err = TranscriptMessagesFromRuntimeEventChecked(event, nil)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("provider version finish = %v, %v", events, err)
+	}
+	want = &transcriptpb.StepFailure{Reason: &transcriptpb.StepFailure_UpdateKent{UpdateKent: &emptypb.Empty{}}}
+	if !proto.Equal(events[0].GetStepState().GetFailure(), want) {
+		t.Fatalf("provider version finish exported more than update guidance: %v", events[0])
+	}
+	for _, causes := range [][]error{nil, {&llmerrors.ProviderAPIError{Code: llmerrors.UnifiedErrorCodeAuthentication}}} {
+		event.RunState.Failure = &llmerrors.ConnectionsUnavailableError{
+			Members: []llmerrors.UnavailableConnection{{ID: connection}},
+			Causes:  causes,
+		}
+		events, err = TranscriptMessagesFromRuntimeEventChecked(event, nil)
+		if err != nil || len(events) != 1 {
+			t.Fatalf("aggregate finish = %v, %v", events, err)
+		}
+		failure := events[0].GetStepState().GetFailure()
+		if failure.GetConnectionsUnavailable() == nil || protoapi.Validate(failure) != nil {
+			t.Fatalf("expected only the validated aggregate reason, got %v", failure)
+		}
+	}
+}
+
+func TestTranscriptAgentTurnClassificationIsFinishOnly(t *testing.T) {
+	for _, tc := range []struct {
+		phase  runtime.RunLifecyclePhase
+		status runtime.RunStatus
+		finish bool
+	}{
+		{runtime.RunLifecycleRunning, runtime.RunStatusRunning, false},
+		{runtime.RunLifecycleFinished, runtime.RunStatusCompleted, true},
+	} {
+		events, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+			Kind:   runtime.EventRunStateChanged,
+			StepID: proto.String(uuid.NewString()),
+			RunState: &runtime.RunState{
+				Lifecycle:  runtime.RunLifecycle{Phase: tc.phase},
+				ActiveKind: runtime.ActiveKindUserTurn,
+				Status:     tc.status,
+			},
+		}, nil)
+		if err != nil || len(events) != 1 {
+			t.Fatalf("%s projection = %v, %v", tc.phase, events, err)
+		}
+		state := events[0].GetStepState()
+		if state.GetIsAgentTurnFinish() != tc.finish {
+			t.Fatalf("%s projected Turn finish = %t, want %t", tc.phase, state.GetIsAgentTurnFinish(), tc.finish)
+		}
+		if err := protoapi.Validate(state); err != nil {
+			t.Fatal(err)
+		}
+		if !tc.finish {
+			state.IsAgentTurnFinish = true
+			if err := protoapi.Validate(state); err == nil {
+				t.Fatal("started event accepted a Turn finish")
+			}
+		}
+	}
+}
 
 func assertTranscriptRoundTrip(t *testing.T, message *transcriptpb.Message) {
 	t.Helper()

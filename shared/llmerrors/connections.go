@@ -18,6 +18,8 @@ type ConnectionsUnavailableError struct {
 	Causes  []error
 }
 
+const ConnectionsUnavailableRecoveryAction = "Retry after cooldown or update the configured connections."
+
 func (e *ConnectionsUnavailableError) Error() string {
 	var message strings.Builder
 	message.WriteString("Configured connections are unavailable:")
@@ -29,7 +31,7 @@ func (e *ConnectionsUnavailableError) Error() string {
 			message.WriteString(" (already attempted)")
 		}
 	}
-	message.WriteString(". Retry after cooldown or update the configured connections.")
+	message.WriteString(". " + ConnectionsUnavailableRecoveryAction)
 	for _, cause := range e.Causes {
 		fmt.Fprintf(&message, "\n%v", cause)
 	}
