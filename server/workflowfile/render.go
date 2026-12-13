@@ -16,7 +16,7 @@ type Renames struct {
 }
 
 // FieldEdit addresses an existing containing entry after the graph renames.
-// Edit retained mappings by child field. Nil removes the occurrence.
+// Edit retained collections by child field or tracked row. Nil removes the occurrence.
 type FieldEdit struct {
 	Parent []string
 	Field  string
@@ -152,8 +152,8 @@ func (d Document) Render(edit Renames) ([]byte, *SavedEdit, error) {
 				if err != nil {
 					return nil, nil, err
 				}
-				if current != nil && current.YNode().Kind == yaml.MappingNode {
-					return nil, nil, fmt.Errorf("edit individual fields of %q to preserve extensions", change.Field)
+				if current != nil && current.YNode().Kind != yaml.ScalarNode {
+					return nil, nil, fmt.Errorf("edit individual fields or rows of %q to preserve extensions", change.Field)
 				}
 			}
 			if err = setField(parent, change.Field, change.Value); err != nil {
@@ -202,6 +202,9 @@ func (edit ParameterListEdit) move(parent *yaml.RNode, old, next []Parameter, se
 		return fmt.Errorf("repeated edit of shared Parameter list at %v", edit.Edited)
 	}
 	seen[list.YNode()] = true
+	if list.IsTaggedNull() && len(old) == 0 && len(edit.Positions) == 0 {
+		return setField(parent, "parameters", next)
+	}
 	items, err := list.Elements()
 	if err != nil {
 		return err

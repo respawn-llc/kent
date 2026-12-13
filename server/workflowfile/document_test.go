@@ -215,6 +215,29 @@ func TestClearInheritedFields(t *testing.T) {
 	}
 }
 
+func TestFirstParameterFromNull(t *testing.T) {
+	d, err := Decode([]byte(strings.Replace(sample, "[{key: two}, {key: one}]", "null", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := BranchRef{"finish", "next"}
+	branch := d.Transitions["finish"].Branches["next"]
+	branch.Parameters = []Parameter{{Key: new("summary"), Description: "Report"}}
+	d.Transitions["finish"].Branches["next"] = branch
+	raw, _, err := d.Render(Renames{ParameterLists: []ParameterListEdit{{Original: ref, Edited: ref}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := got.Transitions["finish"].Branches["next"].Parameters
+	if len(rows) != 1 || *rows[0].Key != "summary" || rows[0].Description != "Report" {
+		t.Fatal(string(raw))
+	}
+}
+
 func TestSharedParameterListMovesOnce(t *testing.T) {
 	input := strings.Replace(sample, "parameters: [{key: two}, {key: one}]", "parameters: &rows [{key: two}, {key: one}]}, other: {parameters: *rows", 1)
 	d, err := Decode([]byte(input))
@@ -255,6 +278,10 @@ func TestOrderedParameters(t *testing.T) {
 	ref := BranchRef{"finish", "next"}
 	params := d.Transitions["finish"].Branches["next"].Parameters
 	params[0], params[1] = params[1], params[0]
+	replace := FieldEdit{[]string{"transitions", "finish", "branches", "next"}, "parameters", params}
+	if _, _, err := d.Render(Renames{Fields: []FieldEdit{replace}}); err == nil {
+		t.Fatal("allowed whole-list replacement to discard row extensions")
+	}
 	raw, _, err := d.Render(Renames{ParameterLists: []ParameterListEdit{{ref, ref, map[int]int{0: 1, 1: 0, 2: 2}}}})
 	if err != nil {
 		t.Fatal(err)
