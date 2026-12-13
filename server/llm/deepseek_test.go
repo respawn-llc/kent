@@ -172,6 +172,32 @@ func TestDeepSeekPaymentRequiredIsUsageExhaustion(t *testing.T) {
 	}
 }
 
+func TestDeepSeekStructuredStreamOverloadCodeIsNotAnHTTP503(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"type\":\"error\",\"error\":{\"code\":\"server_is_overloaded\",\"message\":\"fixture\"}}\n\n")
+	}))
+	defer server.Close()
+	registration, err := ResolveConnectionVariant(config.ProviderConnection{
+		Protocol: config.ConnectionDeepSeekAPIKey, EnvironmentVariable: textutil.Value("DEEPSEEK_API_KEY"),
+		Endpoint: textutil.Value(server.URL),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := NewProviderClient(ProviderClientOptions{Registration: registration, Auth: &countingAuth{}, ContextWindowTokens: 1_000_000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Generate(t.Context(), Request{
+		Model: "deepseek-flash", SessionID: textutil.Value("session"), ReasoningEffort: "high", ToolChoiceMode: ToolChoiceModeAutomatic,
+	}, StreamCallbacks{})
+	var providerErr *ProviderAPIError
+	if !errors.As(err, &providerErr) || providerErr.Code == UnifiedErrorCodeProviderOverload {
+		t.Fatalf("stream failure = %v, want ordinary non-overload provider handling", err)
+	}
+}
+
 func TestDeepSeekCatalogPricesAndVision(t *testing.T) {
 	flash, ok := LookupModelCapabilityContract("deepseek-flash")
 	pro, proOK := LookupModelCapabilityContract("deepseek-v4-pro")
