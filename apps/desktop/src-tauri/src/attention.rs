@@ -91,7 +91,9 @@ enum Observation {
     NotStarted,
     Running(tauri::async_runtime::JoinHandle<()>),
     Stopped,
-    Failed,
+    Failed {
+        pending_notice: Option<attention_stream::FailureReport>,
+    },
 }
 
 #[derive(Default)]
@@ -243,8 +245,11 @@ impl Owner {
                 log("Attention observation ended", &cause);
                 owner.discard_inactive(&app).await;
                 if !recovering || !end.transient() {
-                    *owner.observation.lock().expect("Attention observation") = Observation::Failed;
-                    owner.report_failure(&app, end.failure());
+                    *owner.observation.lock().expect("Attention observation") =
+                        Observation::Failed {
+                            pending_notice: Some(end.failure()),
+                        };
+                    owner.report_failure(&app);
                     break;
                 }
                 tokio::time::sleep(RECONNECT_DELAY).await;
@@ -253,7 +258,7 @@ impl Owner {
         Ok(())
     }
 
-    fn report_failure(&self, app: &AppHandle, failure: attention_stream::FailureReport) {
+    fn report_failure(&self, app: &AppHandle) {
         let windows = self.receivers.windows(app);
         let Some(window) = toast_window(&windows) else {
             return;
@@ -262,12 +267,21 @@ impl Owner {
             .receiver
             .as_deref()
             .expect("selected an attention receiver");
-        report(
-            "Show attention failure",
-            self.receivers
-                .send(app, &window.label, key, WindowEvent::Failed { failure })
-                .map(|_| ()),
-        );
+        let mut observation = self.observation.lock().expect("Attention observation");
+        let Observation::Failed { pending_notice } = &mut *observation else {
+            return;
+        };
+        let Some(failure) = pending_notice.clone() else {
+            return;
+        };
+        match self
+            .receivers
+            .send(app, &window.label, key, WindowEvent::Failed { failure })
+        {
+            Ok(true) => *pending_notice = None,
+            Ok(false) => {}
+            Err(error) => log("Show attention failure", &error),
+        }
     }
 
     async fn discard_inactive(&self, app: &AppHandle) {
@@ -377,7 +391,7 @@ impl Owner {
 pub(super) fn retry_attention_observation(app: AppHandle) -> Result<(), &'static str> {
     let owner = app.state::<Owner>();
     let mut observation = owner.observation.lock().expect("Attention observation");
-    if matches!(*observation, Observation::Failed) {
+    if matches!(*observation, Observation::Failed { .. }) {
         Owner::spawn(&app, &mut observation)?;
     }
     Ok(())
@@ -575,6 +589,7 @@ pub(super) fn register_attention_receiver(
     if let Some(previous) = previous {
         Owner::retire_presentations(window.app_handle(), previous.key);
     }
+    owner.report_failure(window.app_handle());
     Owner::window_focused(window.app_handle().clone(), window.label().to_owned());
 }
 
