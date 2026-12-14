@@ -38,12 +38,20 @@ describe("Markdown link targets", () => {
     expect(safeExternalUrl(destination)).toBeUndefined();
   });
 
-  it.each(["https://example.com/a?q=b#c", "http://example.com/", "mailto:nek@example.com"])(
-    "preserves the external URL policy: %s",
-    (url) => {
-      expect(markdownLinkTarget(url)).toEqual({ kind: "external", url });
-    },
-  );
+  it.each([
+    "https://example.com/a?q=b#c",
+    "http://example.com/",
+    "mailto:nek@example.com",
+    "kent://session/7cb6142f-40ee-4a68-a65c-dc8f0ca1e78f",
+  ])("preserves the external URL policy: %s", (url) => {
+    expect(markdownLinkTarget(url)).toEqual({ kind: "external", url });
+  });
+  it("applies external URL normalization before local-file path restrictions", () => {
+    expect(markdownLinkTarget("https://example.com/a\\b")).toEqual({
+      kind: "external",
+      url: "https://example.com/a/b",
+    });
+  });
 
   it.each([
     undefined,
@@ -65,6 +73,7 @@ describe("Markdown link targets", () => {
     "file:///Users/nek/%FF.ts",
     "file:///Users/nek/%00.ts",
     "file:///Users/nek/%5C.ts",
+    "file:///tmp/example\\report.txt",
     "/%2Fexample.com/file.ts",
     "/Users/nek/\nfile.ts",
     "/Users/nek/\\file.ts",

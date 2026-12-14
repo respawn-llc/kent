@@ -152,6 +152,10 @@ class BootstrapErrorTransport implements RpcTransport {
     this.#error = error;
   }
 
+  async attachSession(): Promise<never> {
+    throw this.#error;
+  }
+
   async callDescriptor(): Promise<never> {
     throw this.#error;
   }

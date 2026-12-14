@@ -27,7 +27,7 @@
 - When startup fails, the application shell must be available. Home omits endpoint, version, authentication mode, and other runtime identity.
 - Every Desktop request or observation must make one independent attempt and complete or fail. Desktop must not automatically retry, replace a failed observation, replay an operation, or issue a repair read after failure.
 - Desktop must permit otherwise valid subsequent actions and destination/input-driven reads without a global connectivity gate. Desktop must not pause operations for online status or resume them when connectivity changes. Desktop must support internal transport reuse and required authentication.
-- After failure, Desktop must not discard available content or required drafts and must show the failure in the owning operation or destination. Read failures must offer Retry in their failure state, which may be shared by the screen. Retrying a write must use its ordinary action path. Desktop must not show a global recovery banner.
+- After failure, Desktop must not discard available content or required drafts and must show the failure in the owning operation or destination. Read failures must offer Retry in their failure state, which may be shared by the screen, except for Session-link lookup failures before Chat opens, which follow [Session links](desktop-chat.md#session-links). Retrying a write must use its ordinary action path. Desktop must not show a global recovery banner.
 - Desktop must not refresh reads because of generic window-focus changes, except for the selected Workflow source focus checks defined in [Declarative workflows](declarative-workflows.md#editing-and-external-changes). Online or reconnection changes must not refresh reads. Ordinary domain events, successful actions, destination/input changes, and explicit actions may start their normal independent reads.
 - Processes observation and its failure presentation must follow the [Desktop Chat Processes contract](desktop-chat.md#tools-and-processes).
 - When the operator leaves a destination, Desktop must stop its observations and dispose of its pending local action handling. Submitted mutations must use their ordinary completion behavior, including feedback and content refresh after navigation. Local disposal must not cancel accepted server work or discard navigation-owned drafts.
@@ -92,6 +92,7 @@
 - Closing a Desktop window must close only that window. Desktop must exit when its last window closes.
 - While a Chat popup is open, the operator must be able to open the main Project list on macOS, Windows, and Linux.
 - On macOS, reopening Desktop from the Dock must show the main window.
+- On Windows and Linux, launching Desktop again while it is running must bring its main window forward. If the main window is closed, Desktop must open it.
 - Activating a native notification must open its destination even when the main window has been closed and another Desktop window is open.
 
 - Navigation Chrome must show a small gauge icon beside the theme control with a `Subscription usage` tooltip when at least one configured connection supports subscription usage. It must hide this control when no configured connection supports subscription usage. Determining visibility must not fetch provider quota.

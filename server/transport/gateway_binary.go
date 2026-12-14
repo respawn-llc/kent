@@ -477,7 +477,8 @@ func binaryAttachSessionFailure(
 		sessionID = protoapi.OptionalSessionIDToProto(target.SessionID())
 	}
 	switch {
-	case errors.Is(err, sessioncontract.ErrSessionNotFound):
+	case errors.Is(err, sessioncontract.ErrSessionNotFound),
+		errors.Is(err, errSessionOutsideActiveProject):
 		return &connectionpb.AttachSessionError{
 			Code: "session_not_found",
 			Detail: &connectionpb.AttachSessionError_SessionNotFound{

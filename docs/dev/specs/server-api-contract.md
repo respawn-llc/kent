@@ -39,7 +39,7 @@
 - Notifications and events must not carry connection-local correlation values.
 - Every unary method must declare either multiplexed or dedicated connection policy. An unspecified policy is invalid.
 - Server Update Status, Workflow Task Search, Runtime Submit User Turn, Runtime Compact Context, Runtime Live Stop, Runtime Live Wait, and Runtime Live Watch use dedicated unary connections.
-- Interactive Session opening must promote a Subagent Session through an explicit Session mutation without loading a Runtime. Session planning is data-only.
+- Interactive Session opening must promote a Subagent Session through an explicit Session mutation without loading a Runtime, except when Desktop opens a [Session link](desktop-chat.md#session-links). Opening a Session link in Desktop must not promote a Subagent Session. Session planning is data-only.
 - Subscription, progress, and notification connection behavior derives from operation kind.
 - A dedicated unary call owns one WebSocket and performs the applicable handshake, authentication, and attachment steps on that connection.
 - Caller cancellation closes a dedicated unary connection and stops that caller's waiting and delivery.
