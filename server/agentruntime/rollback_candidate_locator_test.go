@@ -19,7 +19,7 @@ func TestLatestRollbackCandidateLocatorSurvivesCandidateFreeCompactionsAndRestar
 	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{})
 
 	if err := steerInActiveTestRun(t, eng,
-		steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("candidate before several compactions")}}),
+		steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("candidate before several compactions")}),
 	); err != nil {
 		t.Fatalf("persist rollback candidate: %v", err)
 	}
@@ -91,7 +91,7 @@ func TestLatestRollbackCandidateLocatorSurvivesCandidateFreeCompactionsAndRestar
 	}
 
 	if err := steerInActiveTestRun(t, reopened,
-		steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("new prompt to replace in fork")}}),
+		steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("new prompt to replace in fork")}),
 	); err != nil {
 		t.Fatalf("persist fork target: %v", err)
 	}

@@ -17,7 +17,9 @@ import (
 	"core/server/agentruntime"
 	"core/server/llm"
 	"core/server/sessionstore"
+	"core/shared/clientui"
 	"core/shared/runtimeids"
+	"core/shared/runtimeinput"
 	"core/shared/serverapi"
 	"core/shared/textutil"
 	"core/shared/toolspec"
@@ -460,7 +462,7 @@ func TestRuntimeAbortRetiresCurrentOpenAndReplaceResourceGenerations(t *testing.
 			if err != nil {
 				t.Fatalf("start aborting execution: %v", err)
 			}
-			execution := handle.(executionHandle).execution
+			execution := handle.(*execution)
 			failedResource := execution.resource
 			failedRef := failedResource.ref
 			waitErr := handle.Wait(context.Background())
@@ -477,6 +479,134 @@ func TestRuntimeAbortRetiresCurrentOpenAndReplaceResourceGenerations(t *testing.
 			)
 		})
 	}
+}
+
+func TestIndeterminateWorktreeTransitionRetiresRuntimeDuringOuterStepCompletion(t *testing.T) {
+	fixture := newSessionRuntimeFixture(t)
+	sessionID := lifecycleSessionID(t, fixture)
+	lifecycle := &authorityLifecycleProbe{draining: make(chan struct{}, 1)}
+	stepEnding := make(chan struct{})
+	modelStarted, modelRelease, endRelease := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	releaseModel := sync.OnceFunc(func() { close(modelRelease) })
+	releaseEnd := sync.OnceFunc(func() { close(endRelease) })
+	authority := NewAuthority(AuthorityOptions{
+		ConnectionResolver:            fixture.connections,
+		OpenRunLog:                    testsetup.OpenMemoryRunLog,
+		PersistenceRoot:               fixture.config.PersistenceRoot,
+		ProjectWorkspaceContextReader: fixture.metadata,
+		StoreOptions:                  fixture.metadata.AuthoritativeSessionStoreOptions(),
+		ResourceLifecycle:             lifecycle,
+		StepLifecycle: func(_ string, snapshot runtime.RunSnapshot) error {
+			if snapshot.ActiveKind == runtime.ActiveKindUserTurn && snapshot.Status != runtime.RunStatusRunning {
+				close(stepEnding)
+				<-endRelease
+			}
+			return nil
+		},
+	})
+	t.Cleanup(func() {
+		if err := authority.Close(context.Background()); err != nil {
+			t.Errorf("close authority: %v", err)
+		}
+	})
+	t.Cleanup(releaseModel)
+	t.Cleanup(releaseEnd)
+	client := &lifecycleWorktreeClient{started: modelStarted, release: modelRelease}
+	plan := authorityTestRuntimePlan(t, fixture, client)
+	attachment := openLifecycleRuntime(t, authority, sessionID, &plan)
+	turn, err := authority.StartAgentExecution(t.Context(), AgentExecutionRequest{
+		Descriptor: mustOpenSessionDescriptor(t, sessionID),
+		Resource:   CurrentAgentResource{},
+		Runner: func(ctx context.Context, _ ExecutionScope, bridge AgentRuntimeBridge) error {
+			return bridge.WithEngine(ctx, func(ctx context.Context, engine *runtime.Engine) error {
+				_, err := engine.SubmitUserMessage(ctx, "start turn")
+				return err
+			})
+		},
+	})
+	if err != nil {
+		t.Fatalf("start user turn: %v", err)
+	}
+	await := func(ch <-chan struct{}, message string) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-time.After(3 * time.Second):
+			t.Fatal(message)
+		}
+	}
+	select {
+	case <-modelStarted:
+	case <-stepEnding:
+		releaseEnd()
+		await(turn.Done(), "user turn finalization hung")
+		t.Fatalf("user turn ended before the provider request: %v", turn.Wait(t.Context()))
+	case <-time.After(3 * time.Second):
+		t.Fatal("user turn did not reach the model")
+	}
+	rollbackFailed := make(chan struct{})
+	_, err = authority.RunWorktreeTransition(
+		t.Context(),
+		sessionID.String(),
+		clientui.NewWorktreeTransitionID(),
+		runtimeinput.PendingWorkWorktreeTransition{Transition: runtimeinput.PendingWorkWorktreeTransitionLeave},
+		func(_ context.Context, apply WorktreeTransitionAuthority, _ WorktreeTransitionTargetSync, _ func(clientui.WorktreeTransitionOutcome) error) error {
+			return apply(func(context.Context) error {
+				close(rollbackFailed)
+				return &indeterminateWorktreeTargetSyncError{errors.New("rollback failed")}
+			})
+		},
+	)
+	if err != nil {
+		t.Fatalf("schedule Worktree transition: %v", err)
+	}
+	releaseModel()
+	await(rollbackFailed, "Worktree transition did not reach rollback")
+	await(stepEnding, "user turn did not reach terminal publication")
+	await(lifecycle.draining, "failed Worktree rollback did not retire the Runtime while the outer step drained")
+	if err := authority.WithRuntime(t.Context(), attachment, func(context.Context, *runtime.Engine) error {
+		t.Error("retiring Runtime admitted a callback")
+		return nil
+	}); !errors.Is(err, serverapi.ErrRuntimeUnavailable) {
+		t.Fatalf("retiring Runtime access error = %v, want unavailable", err)
+	}
+	releaseEnd()
+	await(turn.Done(), "user turn did not drain")
+	if err := turn.Wait(t.Context()); err == nil {
+		t.Fatal("user turn succeeded after the Runtime aborted")
+	}
+	if calls := client.calls.Load(); calls != 1 {
+		t.Fatalf("provider calls = %d, want only the call before the rollback", calls)
+	}
+	if reopened := openLifecycleRuntime(t, authority, sessionID, &plan); reopened == attachment {
+		t.Fatal("later open reused the failed Runtime generation")
+	}
+}
+
+type lifecycleWorktreeClient struct {
+	started chan struct{}
+	release chan struct{}
+	calls   atomic.Int32
+}
+
+func (*lifecycleWorktreeClient) ProviderCapabilities(context.Context) (llm.ProviderCapabilities, error) {
+	return sessionRuntimeTestProviderCapabilities(), nil
+}
+
+func (c *lifecycleWorktreeClient) Generate(ctx context.Context, _ llm.Request, _ llm.StreamCallbacks) (llm.Response, error) {
+	if c.calls.Add(1) != 1 {
+		return llm.Response{}, errors.New("unexpected model continuation")
+	}
+	close(c.started)
+	select {
+	case <-c.release:
+	case <-ctx.Done():
+		return llm.Response{}, context.Cause(ctx)
+	}
+	return llm.Response{
+		Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("working"), Phase: textutil.Value(llm.MessagePhaseCommentary)},
+		EndTurn:   textutil.Value(false),
+	}, nil
 }
 
 func TestGoalLifecycleDurabilityAbortRetiresCurrentGeneration(t *testing.T) {

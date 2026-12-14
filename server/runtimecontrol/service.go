@@ -311,13 +311,7 @@ func admitManualCompaction(
 	req *runtimepb.CompactContextRequest,
 	accept runtime.CommandAcceptance,
 ) error {
-	_, err := engine.CompactContextAdmissionWithAcceptance(
-		ctx,
-
-		protoapi.ManualCompactionAdmissionFromProto(req.Admission),
-		accept,
-	)
-	return err
+	return engine.CompactContextAdmissionWithAcceptance(ctx, protoapi.ManualCompactionAdmissionFromProto(req.Admission), accept)
 }
 
 func (s *Service) ListPendingWork(ctx context.Context, req *runtimepb.ListPendingWorkRequest) (*runtimepb.ListPendingWorkSuccess, error) {

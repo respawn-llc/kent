@@ -485,11 +485,12 @@ func (e *Engine) prepareResultGroupProjection(
 		}
 		prepared := resultGroupPreparedUnit{completion: completion, completionStart: len(plan.payloads)}
 		plan.payloads = append(plan.payloads, completion.records...)
+		result := completion.storedCompletion.Result
 		output := llm.Message{
 			Role:        llm.RoleTool,
-			Content:     textutil.Value(string(completion.completion.Result.Output)),
-			ToolCallID:  textutil.Value(completion.completion.Result.CallID),
-			Name:        textutil.Value(string(completion.completion.Result.Name)),
+			Content:     textutil.Value(string(result.Output)),
+			ToolCallID:  textutil.Value(result.CallID),
+			Name:        textutil.Value(string(result.Name)),
 			MessageType: llm.ToolOutputMessageType(slot.call.OutputKind == session.ToolOutputKindCustom),
 		}
 		preparedOutput, err := e.prepareMessageProjection(textutil.OptionalExactString(stepID), output)
@@ -523,10 +524,9 @@ func (e *Engine) applyResultGroupProjection(
 	}
 	projected := make([]projectedResultGroupUnit, 0, len(plan.units))
 	for _, unit := range plan.units {
-		if _, live := e.transcriptRuntimeState().liveToolLedger().Lookup(
-			unit.completion.completion.Result.CallID,
-		); !live {
-			return fmt.Errorf("project committed result group: live tool call %q is unavailable", unit.completion.completion.Result.CallID)
+		callID := unit.completion.storedCompletion.CallID
+		if _, live := e.transcriptRuntimeState().liveTools.Lookup(callID); !live {
+			return fmt.Errorf("project committed result group: live tool call %q is unavailable", callID)
 		}
 	}
 	for _, unit := range plan.units {
@@ -534,14 +534,15 @@ func (e *Engine) applyResultGroupProjection(
 		if err != nil {
 			return err
 		}
-		e.transcriptRuntimeState().CompleteLiveTool(unit.completion.completion.Result.CallID)
+		callID := unit.completion.storedCompletion.CallID
+		e.transcriptRuntimeState().CompleteLiveTool(callID)
 		if err := e.applyPreparedMessageProjection(
 			textutil.OptionalExactString(stepID),
 			unit.output,
 		); err != nil {
 			return fmt.Errorf(
 				"append result group output projection %q: %w",
-				unit.completion.completion.Result.CallID,
+				callID,
 				err,
 			)
 		}
@@ -552,7 +553,7 @@ func (e *Engine) applyResultGroupProjection(
 		})
 	}
 	for _, projection := range projected {
-		result := cloneToolResult(projection.unit.completion.completion.Result)
+		result := cloneToolResult(projection.unit.completion.storedCompletion.Result)
 		if err := e.emitResultGroupProjectionEvent(Event{
 			Kind:                       EventToolCallCompleted,
 			StepID:                     exactStepIDPointer(stepID),

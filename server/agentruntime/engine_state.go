@@ -172,14 +172,11 @@ func (e *Engine) ActiveStepSnapshot() *RunSnapshot {
 	if snapshot == nil {
 		return nil
 	}
-	stepID, activeKind, active := e.compactionRuntimeState().ActiveKindSnapshot()
-	if !active {
-		return snapshot
+	if active := e.compaction.ActiveSnapshot(); active != nil {
+		snapshot.StepID = active.StepID
+		snapshot.ActiveKind = ActiveKindCompaction
 	}
-	projected := *snapshot
-	projected.StepID = stepID
-	projected.ActiveKind = activeKind
-	return &projected
+	return snapshot
 }
 
 var ErrActiveStepInactive = errors.New("originating model step is no longer active")
@@ -214,8 +211,8 @@ func messagePreservesLastCommittedAssistantFinalAnswer(message llm.Message) bool
 }
 
 func (e *Engine) ContextUsage() ContextUsage {
-	window := e.compactionPlannerState().contextWindowTokens(e.compactionPlanningSnapshot())
-	used := e.currentTokenUsage()
+	window := int(e.contextPolicy.ContextWindowTokens)
+	used := e.estimatedCurrentTokenUsage()
 	cacheHitPercent, hasCacheHitPercentage := e.usageTrackingState().CacheHitSnapshot()
 	if used < 0 {
 		used = 0
@@ -690,7 +687,7 @@ func (e *Engine) AutoCompactionEnabled() bool {
 }
 
 func (e *Engine) CompactionMode() string {
-	return e.compactionPlannerState().mode(e.contextPolicy)
+	return string(e.contextPolicy.Mode())
 }
 
 func (e *Engine) initReviewerClient() error {
@@ -970,7 +967,7 @@ func (e *Engine) transcriptRuntimeState() *transcriptRuntimeState {
 	defer e.mu.Unlock()
 	if e.transcriptState == nil {
 		e.transcriptState = newTranscriptRuntimeState(transcriptWorkingDir(e.cfg.TranscriptWorkingDir, e.store.Meta().WorkspaceRoot))
-		e.transcriptState.chatProjection().bindTokenEstimator(e.connection.estimator)
+		e.transcriptState.bindTokenEstimator(e.connection.estimator)
 	}
 	return e.transcriptState
 }
@@ -1036,13 +1033,4 @@ func eventShouldCarryContextUsage(evt Event) bool {
 	default:
 		return false
 	}
-}
-
-func (e *Engine) compactionRuntimeState() *compactionRuntimeState {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.compactionState == nil {
-		e.compactionState = newCompactionRuntimeState()
-	}
-	return e.compactionState
 }

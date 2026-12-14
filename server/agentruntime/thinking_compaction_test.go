@@ -39,7 +39,7 @@ func testProviderCompactionFailurePreservesThinkingBaseline(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, stepID string) error {
-		_, _, err := engine.compactNow(t.Context(), stepID, compactionModeManual, compactionInstructionsInput{}, true)
+		_, _, err := engine.compactNow(t.Context(), stepID, compactionModeManual, compactionInstructionsInput{}, modelRequestRetriesAllowed)
 		return err
 	})
 	if !errors.Is(err, providerErr) {

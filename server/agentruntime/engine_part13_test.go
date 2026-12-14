@@ -7,6 +7,8 @@ import (
 	"core/server/sessionstore"
 	"core/server/tools"
 	triggerhandofftool "core/server/tools"
+	"core/shared/config"
+	"core/shared/modelcontract"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 	"core/shared/transcriptmodel"
@@ -41,7 +43,7 @@ func TestRunStepLoopDoesNotDuplicateCompactionSoonReminderAfterAutoCompactionIsD
 		AutoCompactTokenLimit: 1_000,
 		CompactionMode:        "local",
 	})
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}})); err != nil {
+	if err := eng.steerRuntime(steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")})); err != nil {
 		t.Fatalf("append seed message: %v", err)
 	}
 
@@ -58,7 +60,7 @@ func TestRunStepLoopDoesNotDuplicateCompactionSoonReminderAfterAutoCompactionIsD
 	if !changed || enabled {
 		t.Fatalf("expected auto compaction toggle off, changed=%v enabled=%v", changed, enabled)
 	}
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("continue")}})); err != nil {
+	if err := eng.steerRuntime(steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("continue")})); err != nil {
 		t.Fatalf("append user message: %v", err)
 	}
 
@@ -104,29 +106,29 @@ func TestCompactionSoonReminderUsesResponseBaselineAfterTranscriptMutation(t *te
 		ContextWindowTokens:   2_000,
 		AutoCompactTokenLimit: 1_000,
 	})
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}})); err != nil {
+	if err := eng.steerRuntime(steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")})); err != nil {
 		t.Fatalf("append seed message: %v", err)
 	}
 	eng.setLastUsage(llm.Usage{InputTokens: textutil.Value(860), WindowTokens: 2_000, ContextUsage: &llm.ContextUsage{Tokens: 860, MeasurementPoint: llm.ContextMeasurementInput}})
 
 	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
-	if err := newCompactionReminderCoordinator(eng).maybeAppend(context.Background(), activeStepID); err != nil {
+	if err := eng.maybeAppendCompactionReminder(activeStepID); err != nil {
 		t.Fatalf("reminder from response baseline: %v", err)
 	}
 	restoreStep()
-	if !eng.compactionRuntimeState().SoonReminderIssued() {
+	if !eng.compaction.SoonReminderIssued() {
 		t.Fatal("expected response-derived usage to issue the reminder")
 	}
 
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleAssistant, Content: textutil.Value("mutation")}})); err != nil {
+	if err := eng.steerRuntime(steerMessageIntent(llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("mutation")})); err != nil {
 		t.Fatalf("append mutation: %v", err)
 	}
 	afterMutationStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
-	if err := newCompactionReminderCoordinator(eng).maybeAppend(context.Background(), afterMutationStepID); err != nil {
+	if err := eng.maybeAppendCompactionReminder(afterMutationStepID); err != nil {
 		t.Fatalf("reminder after transcript mutation: %v", err)
 	}
 	restoreStep()
-	if !eng.compactionRuntimeState().SoonReminderIssued() {
+	if !eng.compaction.SoonReminderIssued() {
 		t.Fatal("expected reminder to remain issued after transcript growth")
 	}
 }
@@ -138,10 +140,10 @@ func TestTriggerHandoffSchedulesCompactionAndAppendsFutureMessageWithPreservedUs
 		responses: []llm.Response{{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("summary")}}},
 	}
 	eng := mustNewHandoffTestEngine(t, store, client, Config{})
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}})); err != nil {
+	if err := eng.steerRuntime(steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")})); err != nil {
 		t.Fatalf("append seed message: %v", err)
 	}
-	eng.compactionRuntimeState().SetSoonReminderIssued(true)
+	eng.compaction.SetSoonReminderIssued(true)
 	activeCall := llm.ToolCall{ID: "call-handoff-1", Name: string(toolspec.ToolTriggerHandoff), Input: json.RawMessage(`{"summarizer_prompt":"keep API details","future_agent_message":"resume with tests"}`)}
 
 	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
@@ -206,15 +208,10 @@ func TestTriggerHandoffWithProviderCompactionCarriesPreservedUserMessageInOrder(
 		Model:          "gpt-6-sol",
 		CompactionMode: "native",
 	})
-	if err := steerInActiveTestRun(t, eng, steerMessagesWithPersistenceIntent(
-		steeringPriorityNormal,
-		steeringMessageEventDefault,
-		true,
-		[]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("provider handoff carryover")}},
-	)); err != nil {
+	if err := steerInActiveTestRun(t, eng, steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("provider handoff carryover")})); err != nil {
 		t.Fatalf("append carryover prompt: %v", err)
 	}
-	eng.compactionRuntimeState().SetSoonReminderIssued(true)
+	eng.compaction.SetSoonReminderIssued(true)
 	activeCall := llm.ToolCall{
 		ID:    "call-provider-handoff",
 		Name:  string(toolspec.ToolTriggerHandoff),
@@ -251,7 +248,7 @@ func TestTriggerHandoffWithBlankFutureMessageAppendsNoFutureMessage(t *testing.T
 		Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("summary")},
 	}}}
 	eng := mustNewHandoffTestEngine(t, store, client, Config{})
-	eng.compactionRuntimeState().SetSoonReminderIssued(true)
+	eng.compaction.SetSoonReminderIssued(true)
 
 	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	_, futureAdded, err := eng.TriggerHandoff(
@@ -293,11 +290,11 @@ func TestPrepareModelTurnSkipsAutoCompactionAfterPendingHandoffCompaction(t *tes
 		ContextWindowTokens:   2_000,
 		AutoCompactTokenLimit: 1_000,
 	})
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}})); err != nil {
+	if err := eng.steerRuntime(steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")})); err != nil {
 		t.Fatalf("append seed message: %v", err)
 	}
 	eng.setLastUsage(llm.Usage{InputTokens: textutil.Value(1_900), WindowTokens: 2_000, ContextUsage: &llm.ContextUsage{Tokens: 1_900, MeasurementPoint: llm.ContextMeasurementInput}})
-	eng.handoffRuntimeState().QueueRequest("keep runtime details", "")
+	eng.compaction.QueueRequest("keep runtime details", "")
 
 	executor := &defaultStepExecutor{engine: eng}
 	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
@@ -331,11 +328,11 @@ func TestHandoffRequestDeliversOneWorktreeContext(t *testing.T) {
 		ContextWindowTokens:   2_000,
 		AutoCompactTokenLimit: 1_000,
 	})
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}})); err != nil {
+	if err := eng.steerRuntime(steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")})); err != nil {
 		t.Fatalf("append seed message: %v", err)
 	}
 	eng.setLastUsage(llm.Usage{InputTokens: textutil.Value(1_900), WindowTokens: 2_000, ContextUsage: &llm.ContextUsage{Tokens: 1_900, MeasurementPoint: llm.ContextMeasurementInput}})
-	eng.handoffRuntimeState().QueueRequest("keep runtime details", "")
+	eng.compaction.QueueRequest("keep runtime details", "")
 
 	if _, err := eng.SubmitUserMessage(t.Context(), "continue"); err != nil {
 		t.Fatalf("submit handoff continuation: %v", err)
@@ -379,10 +376,10 @@ func TestPendingTriggerHandoffFailsToolCallsAndRetriesLocalSummary(t *testing.T)
 		CompactionMode: "local",
 		EnabledTools:   []toolspec.ID{toolspec.ToolExecCommand, toolspec.ToolWebSearch, toolspec.ToolTriggerHandoff},
 	})
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}})); err != nil {
+	if err := eng.steerRuntime(steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")})); err != nil {
 		t.Fatalf("append seed message: %v", err)
 	}
-	eng.compactionRuntimeState().SetSoonReminderIssued(true)
+	eng.compaction.SetSoonReminderIssued(true)
 
 	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	_, _, err := eng.TriggerHandoff(context.Background(), activeStepID, llm.ToolCall{ID: "call_handoff_tool_retry", Name: string(toolspec.ToolTriggerHandoff)}, "keep API details", "")
@@ -393,8 +390,8 @@ func TestPendingTriggerHandoffFailsToolCallsAndRetriesLocalSummary(t *testing.T)
 		t.Fatalf("apply pending handoff: %v", err)
 	}
 	restoreStep()
-	if eng.handoffRuntimeState().RequestSnapshot() != nil {
-		t.Fatalf("expected successful retry to clear pending handoff, got %+v", eng.handoffRuntimeState().RequestSnapshot())
+	if eng.compaction.RequestSnapshot() != nil {
+		t.Fatalf("expected successful retry to clear pending handoff, got %+v", eng.compaction.RequestSnapshot())
 	}
 	if len(client.calls) != 2 {
 		t.Fatalf("expected local summary retry after failed tool call, got %d requests", len(client.calls))
@@ -426,10 +423,10 @@ func TestPendingTriggerHandoffFailsMalformedToolCallWithEmptyID(t *testing.T) {
 		Usage: llm.Usage{InputTokens: textutil.Value(100), WindowTokens: 2_000, ContextUsage: &llm.ContextUsage{Tokens: 100, MeasurementPoint: llm.ContextMeasurementInput}},
 	}}}
 	eng := mustNewHandoffTestEngine(t, store, client, Config{})
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}})); err != nil {
+	if err := eng.steerRuntime(steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")})); err != nil {
 		t.Fatalf("append seed message: %v", err)
 	}
-	eng.compactionRuntimeState().SetSoonReminderIssued(true)
+	eng.compaction.SetSoonReminderIssued(true)
 
 	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	_, _, err := eng.TriggerHandoff(context.Background(), activeStepID, llm.ToolCall{ID: "call_handoff_empty_id", Name: string(toolspec.ToolTriggerHandoff)}, "keep API details", "resume with tests")
@@ -440,7 +437,7 @@ func TestPendingTriggerHandoffFailsMalformedToolCallWithEmptyID(t *testing.T) {
 		t.Fatalf("expected errLocalCompactionToolCallEmptyID, got %v", err)
 	}
 	restoreStep()
-	if eng.handoffRuntimeState().RequestSnapshot() == nil {
+	if eng.compaction.RequestSnapshot() == nil {
 		t.Fatal("expected malformed handoff failure to keep pending request queued")
 	}
 	if len(client.calls) != 1 {
@@ -495,10 +492,10 @@ func TestPendingTriggerHandoffRetriesCustomToolCallOutput(t *testing.T) {
 		CompactionMode: "local",
 		EnabledTools:   []toolspec.ID{toolspec.ToolPatch, toolspec.ToolTriggerHandoff},
 	}, toolspec.ToolPatch)
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}})); err != nil {
+	if err := eng.steerRuntime(steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")})); err != nil {
 		t.Fatalf("append seed message: %v", err)
 	}
-	eng.compactionRuntimeState().SetSoonReminderIssued(true)
+	eng.compaction.SetSoonReminderIssued(true)
 
 	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	_, _, err := eng.TriggerHandoff(context.Background(), activeStepID, llm.ToolCall{ID: "call_handoff_custom_tool_retry", Name: string(toolspec.ToolTriggerHandoff)}, "keep API details", "")
@@ -577,10 +574,10 @@ func TestPendingTriggerHandoffLeavesRequestPendingWhenSummaryRetryStillToolCalls
 		},
 	}}
 	eng := mustNewHandoffTestEngine(t, store, client, Config{})
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}})); err != nil {
+	if err := eng.steerRuntime(steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")})); err != nil {
 		t.Fatalf("append seed message: %v", err)
 	}
-	eng.compactionRuntimeState().SetSoonReminderIssued(true)
+	eng.compaction.SetSoonReminderIssued(true)
 
 	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	_, _, err := eng.TriggerHandoff(context.Background(), activeStepID, llm.ToolCall{ID: "call_handoff_second_failure", Name: string(toolspec.ToolTriggerHandoff)}, "keep API details", "resume with tests")
@@ -591,10 +588,10 @@ func TestPendingTriggerHandoffLeavesRequestPendingWhenSummaryRetryStillToolCalls
 		t.Fatalf("expected errLocalCompactionAttemptedToolCalls, got %v", err)
 	}
 	restoreStep()
-	if eng.handoffRuntimeState().RequestSnapshot() == nil {
+	if eng.compaction.RequestSnapshot() == nil {
 		t.Fatal("expected failed handoff retry to keep pending request queued")
 	}
-	if got, want := eng.handoffRuntimeState().RequestSnapshot().futureAgentMessage, "resume with tests"; got != want {
+	if got, want := eng.compaction.RequestSnapshot().futureAgentMessage, "resume with tests"; got != want {
 		t.Fatalf("pending future_agent_message after retry failure = %q, want %q", got, want)
 	}
 	if len(client.calls) != 4 {
@@ -637,17 +634,17 @@ func TestPendingTriggerHandoffRetriesAfterCompactionFailure(t *testing.T) {
 		},
 	}}
 	eng := mustNewHandoffTestEngine(t, store, client, Config{})
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}})); err != nil {
+	if err := eng.steerRuntime(steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")})); err != nil {
 		t.Fatalf("append seed message: %v", err)
 	}
-	eng.compactionRuntimeState().SetSoonReminderIssued(true)
+	eng.compaction.SetSoonReminderIssued(true)
 
 	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	_, _, err := eng.TriggerHandoff(context.Background(), activeStepID, llm.ToolCall{ID: "call_handoff_retry", Name: string(toolspec.ToolTriggerHandoff)}, "keep API details", "resume with tests")
 	if err != nil {
 		t.Fatalf("trigger handoff: %v", err)
 	}
-	if eng.handoffRuntimeState().RequestSnapshot() == nil {
+	if eng.compaction.RequestSnapshot() == nil {
 		t.Fatal("expected queued handoff before compaction attempt")
 	}
 
@@ -655,13 +652,13 @@ func TestPendingTriggerHandoffRetriesAfterCompactionFailure(t *testing.T) {
 	if _, err := eng.applyPendingHandoffIfNeeded(context.Background(), activeStepID); err == nil {
 		t.Fatal("expected first pending handoff attempt to fail when compaction summary response is missing")
 	}
-	if eng.handoffRuntimeState().RequestSnapshot() == nil {
+	if eng.compaction.RequestSnapshot() == nil {
 		t.Fatal("expected failed handoff compaction to leave pending request queued for retry")
 	}
-	if got, want := eng.handoffRuntimeState().RequestSnapshot().summarizerPrompt, "keep API details"; got != want {
+	if got, want := eng.compaction.RequestSnapshot().summarizerPrompt, "keep API details"; got != want {
 		t.Fatalf("pending summarizer_prompt after failure = %q, want %q", got, want)
 	}
-	if got, want := eng.handoffRuntimeState().RequestSnapshot().futureAgentMessage, "resume with tests"; got != want {
+	if got, want := eng.compaction.RequestSnapshot().futureAgentMessage, "resume with tests"; got != want {
 		t.Fatalf("pending future_agent_message after failure = %q, want %q", got, want)
 	}
 
@@ -674,8 +671,8 @@ func TestPendingTriggerHandoffRetriesAfterCompactionFailure(t *testing.T) {
 	}
 	restoreStep()
 	buildActiveTurnRequestForTest(t, eng, nil, true)
-	if eng.handoffRuntimeState().RequestSnapshot() != nil {
-		t.Fatalf("expected successful retry to clear pending handoff, got %+v", eng.handoffRuntimeState().RequestSnapshot())
+	if eng.compaction.RequestSnapshot() != nil {
+		t.Fatalf("expected successful retry to clear pending handoff, got %+v", eng.compaction.RequestSnapshot())
 	}
 
 	messages := eng.transcriptRuntimeState().SnapshotMessages()
@@ -725,10 +722,10 @@ func TestRunStepLoopTriggerHandoffOmitsCallAndOutputFromFollowUpRequestAndKeepsF
 		CompactionMode: "local",
 		EnabledTools:   []toolspec.ID{toolspec.ToolExecCommand, toolspec.ToolTriggerHandoff},
 	})
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}})); err != nil {
+	if err := eng.steerRuntime(steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")})); err != nil {
 		t.Fatalf("append seed message: %v", err)
 	}
-	eng.compactionRuntimeState().SetSoonReminderIssued(true)
+	eng.compaction.SetSoonReminderIssued(true)
 
 	activeStepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	msg, err := eng.runStepLoop(context.Background(), activeStepID)
@@ -807,7 +804,7 @@ func TestRunStepLoopInjectsReminderBeforeTriggerHandoff(t *testing.T) {
 		AutoCompactTokenLimit: 10_000,
 		EnabledTools:          []toolspec.ID{toolspec.ToolExecCommand, toolspec.ToolTriggerHandoff},
 	})
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}})); err != nil {
+	if err := eng.steerRuntime(steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")})); err != nil {
 		t.Fatalf("append seed message: %v", err)
 	}
 	eng.setLastUsage(llm.Usage{InputTokens: textutil.Value(8_900), WindowTokens: 20_000, ContextUsage: &llm.ContextUsage{Tokens: 8_900, MeasurementPoint: llm.ContextMeasurementInput}})
@@ -848,22 +845,33 @@ func (o *armedCommittedAppendFailObserver) ObservePersistedStore(_ context.Conte
 	return session.CommitReceipt{}, nil
 }
 
-func TestCacheWarningSteeringPropagatesCommittedAppendError(t *testing.T) {
+func TestCacheWarningObservationPublishesAndPropagatesCommittedAppendError(t *testing.T) {
 	observer := &armedCommittedAppendFailObserver{}
 	dir := t.TempDir()
 	store := mustCreateFileTestSessionAt(t, dir, withRuntimeTestPersistenceObserver(observer))
-	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{})
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}})); err != nil {
-		t.Fatalf("append seed message: %v", err)
-	}
-
-	observer.armed = true
-	err := eng.steer(runtimeTestStepID("step-1"), steerCacheWarningIntent(transcript.CacheWarning{
-		Scope:  transcript.CacheWarningScopeConversation,
-		Reason: transcript.CacheWarningReasonCompaction,
-	}, transcript.EntryVisibilityAuto, false))
+	var warnings []Event
+	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
+		CacheWarningMode: config.CacheWarningModeVerbose,
+		OnEvent: func(event Event) {
+			if event.Kind == EventCacheWarning {
+				warnings = append(warnings, event)
+			}
+		},
+	})
+	err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(ctx context.Context, stepID string) error {
+		observed, err := prepareCacheReuseDropResponse(ctx, eng, stepID)
+		if err != nil {
+			return err
+		}
+		observer.armed = true
+		return observed.complete(modelcontract.ProviderUsageEvidence{}, llm.Usage{CachedInputTokens: textutil.Value(0)})
+	})
 	if !errors.Is(err, errProbeCommittedObserverFailure) {
-		t.Fatalf("cache-warning steer err = %v, want committed append observer error propagated", err)
+		t.Fatalf("cache observation error = %v, want committed append observer error propagated", err)
+	}
+	persisted := persistedCacheWarnings(t, store)
+	if len(persisted) != 1 || len(warnings) != 1 || warnings[0].CommittedProvenance == nil {
+		t.Fatalf("cache warning after committed error: persisted=%+v live=%+v", persisted, warnings)
 	}
 }
 
@@ -875,7 +883,7 @@ func TestRunStepLoopBailsOnCanceledContextWithoutModelCall(t *testing.T) {
 		},
 	}
 	eng := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{})
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("seed")}})); err != nil {
+	if err := eng.steerRuntime(steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")})); err != nil {
 		t.Fatalf("append seed message: %v", err)
 	}
 

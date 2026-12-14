@@ -83,7 +83,7 @@ func testCompactionOutputReopen(t *testing.T, fullBundle bool) {
 		t.TempDir(),
 		t.TempDir(),
 	))
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")})); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 

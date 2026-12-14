@@ -145,10 +145,9 @@ func (e *Engine) commitGenerationContext(ctx context.Context, stepID string, pen
 	if err != nil {
 		return session.CommitReceipt{}, err
 	}
-	receipt, err := e.steerWithCommitReceipt(stepID, steeringIntent{
-		priority: steeringPriorityNormal,
-		items:    []steeringItem{{generationContext: &record}},
-	})
+	receipt, err := e.steerWithCommitReceipt(stepID, steerStepCommand(func(out *steeringOutput, stepID string) error {
+		return out.record(out.commitGenerationContextRaw(stepID, record))
+	}))
 	if receipt.Committed && !e.workflowPromptActive() && e.store.Meta().HeadlessActive != e.cfg.HeadlessMode {
 		err = errors.Join(err, e.store.SetHeadlessActive(e.cfg.HeadlessMode))
 	}
@@ -229,7 +228,7 @@ func (e *Engine) installGenerationContext(record session.EventRecord, context se
 	items = append(items, output.summary...)
 	items = append(items, llm.ItemsFromMessages(after)...)
 	items = append(items, llm.ItemsFromMessages(output.continuationMessages())...)
-	e.transcriptRuntimeState().chatProjection().prepareGeneration(items, entries)
+	e.transcriptRuntimeState().prepareGeneration(items, entries)
 	e.setGenerationContext(preparedGenerationContext{})
 	return entries, nil
 }
@@ -303,7 +302,7 @@ func (e *Engine) invalidateCompactedRuntime() {
 	e.lockedContractState().Clear()
 	e.resetPromptCacheObservationBaselines()
 	e.resetLocalDiagnostics()
-	e.compactionRuntimeState().SetSoonReminderIssued(false)
+	e.compaction.SetSoonReminderIssued(false)
 }
 
 func (e *Engine) finishCompactionCommit(stepID string) error {

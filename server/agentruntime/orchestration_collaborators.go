@@ -9,28 +9,13 @@ import (
 type exclusiveStepOptions struct {
 	EmitRunState bool
 	ActiveKind   ActiveKind
-	Reservation  *exclusiveStepReservation
-}
-
-type exclusiveStepReservationKind uint8
-
-const (
-	exclusiveStepReservationManualCompaction exclusiveStepReservationKind = iota + 1
-	exclusiveStepReservationWorktreeTransition
-)
-
-type exclusiveStepReservation = struct {
-	Kind        exclusiveStepReservationKind
-	queueable   bool
-	pendingWork *pendingOperationalWork
+	Reservation  *exclusiveStepWaiter
+	QueuedTurn   *session.CommitReceipt
 }
 
 type stepLoopOptions struct {
-	ReviewerFrequency              string
-	ReviewerClient                 *observedModelClient
-	RefreshReviewerConfigOnResolve bool
-	OnQueuedUserFlushCommitted     func(userInjectionCommitResult)
-	UserInputSelection             userInjectionSelection
+	OnQueuedUserFlushCommitted func(userInjectionCommitResult)
+	UserInputSelection         userInjectionSelection
 }
 
 func observeQueuedUserFlushCommit(options stepLoopOptions, result userInjectionCommitResult) {
@@ -39,32 +24,18 @@ func observeQueuedUserFlushCommit(options stepLoopOptions, result userInjectionC
 	}
 }
 
-type userInjectionSelection interface {
-	userInjectionSelection()
-}
+type userInjectionSelection uint8
 
-type steerUserInjectionSelection struct {
-	queueItemIDs map[string]struct{}
-}
-
-func (steerUserInjectionSelection) userInjectionSelection() {}
-
-type queuedTurnUserInjectionSelection struct{}
-
-func (queuedTurnUserInjectionSelection) userInjectionSelection() {}
+const (
+	steersOnly userInjectionSelection = iota
+	steersAndQueuedTurn
+)
 
 type userInjectionCommitResult struct {
 	flushed      int
 	startedStep  bool
 	receipt      session.CommitReceipt
 	queueItemIDs map[string]struct{}
-}
-
-func steerUserInjections(queueItemIDs ...map[string]struct{}) userInjectionSelection {
-	if len(queueItemIDs) == 0 {
-		return steerUserInjectionSelection{}
-	}
-	return steerUserInjectionSelection{queueItemIDs: queueItemIDs[0]}
 }
 
 type stepLoopResult struct {

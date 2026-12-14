@@ -10,6 +10,7 @@ import (
 
 	"core/server/llm"
 	"core/server/tools"
+	"core/shared/clientui"
 	"core/shared/runtimeids"
 	"core/shared/runtimeinput"
 	"core/shared/textutil"
@@ -364,6 +365,153 @@ func TestQueuedUserMessageCallerCancellationStopsWaitAndPreventsLaterAcceptance(
 	}
 	if engine.HasQueuedUserWork() {
 		t.Fatal("canceled caller created Pending Work")
+	}
+}
+
+func TestDiscardDuringWorktreeBoundarySkipsQueuedProviderRequest(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	client := &fakeClient{responses: []llm.Response{finalTextResponse("reply")}}
+	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, tools.NewRegistry(), Config{
+		Model: "gpt-6-sol",
+		StepLifecycle: func(_ string, snapshot RunSnapshot) error {
+			if snapshot.Status == RunStatusRunning && snapshot.ActiveKind == ActiveKindUserTurn {
+				close(started)
+				<-release
+			}
+			return nil
+		},
+	})
+	input, err := engine.QueueUserInput(t.Context(), plainQueuedUserInput("discard before provider"))
+	pendingWorkTestNoError(t, err)
+	pendingWorkTestWait(t, started, "model Step admission")
+	discarded := make(chan error, 1)
+	_, err = engine.ScheduleWorktreeTransition(t.Context(), clientui.NewWorktreeTransitionID(),
+		runtimeinput.PendingWorkWorktreeTransition{Transition: runtimeinput.PendingWorkWorktreeTransitionLeave},
+		func(ctx context.Context) error {
+			_, err := engine.RemovePendingWork(ctx, mustQueueItemID(input.ID))
+			discarded <- err
+			return err
+		})
+	pendingWorkTestNoError(t, err)
+	unblock()
+	waitEngineLifecycleTasks(t, engine)
+	pendingWorkTestNoError(t, <-discarded)
+	if calls := fakeClientCallCount(client); calls != 0 {
+		t.Fatalf("provider requests after discard: %d", calls)
+	}
+}
+
+func TestDiscardedShellCannotStartModelWorkUnderShellStep(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	client := &fakeClient{responses: []llm.Response{finalTextResponse("reply")}}
+	var turns int
+	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, tools.NewRegistry(), Config{
+		Model: "gpt-6-sol",
+		StepLifecycle: func(_ string, snapshot RunSnapshot) error {
+			if snapshot.Status == RunStatusRunning {
+				switch snapshot.ActiveKind {
+				case ActiveKindUserShell:
+					close(started)
+					<-release
+				case ActiveKindUserTurn:
+					turns++
+				}
+			}
+			return nil
+		},
+	})
+	id := runtimeids.NewQueueItemID()
+	_, err := engine.QueueShellInput(t.Context(), id, runtimeinput.ShellCommand{Command: "pwd"}, runtimeinput.PendingWorkLaneQueue, nil)
+	pendingWorkTestNoError(t, err)
+	pendingWorkTestWait(t, started, "Shell Step admission")
+	_, err = engine.RemovePendingWork(t.Context(), id)
+	pendingWorkTestNoError(t, err)
+	_, err = engine.QueueUserInput(t.Context(), plainQueuedUserInput("next turn"))
+	pendingWorkTestNoError(t, err)
+	unblock()
+	waitEngineLifecycleTasks(t, engine)
+	if turns != 1 || fakeClientCallCount(client) != 1 {
+		t.Fatalf("model turns = %d, provider requests = %d", turns, fakeClientCallCount(client))
+	}
+}
+
+func TestQueueAdmittedDuringFailedStepCleanupStartsNextTurn(t *testing.T) {
+	client := &fakeClient{responses: []llm.Response{finalTextResponse("reply")}}
+	failed, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	first := true
+	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, tools.NewRegistry(), Config{
+		Model: "gpt-6-sol",
+		StepLifecycle: func(_ string, snapshot RunSnapshot) error {
+			if first && snapshot.Status == RunStatusRunning {
+				first = false
+				return errors.New("step admission failed")
+			}
+			if snapshot.Status == RunStatusFailed {
+				close(failed)
+				<-release
+			}
+			return nil
+		},
+	})
+	queued, err := engine.QueueUserInput(t.Context(), plainQueuedUserInput("discarded"))
+	pendingWorkTestNoError(t, err)
+	pendingWorkTestWait(t, failed, "failed Step publication")
+	_, err = engine.RemovePendingWork(t.Context(), mustQueueItemID(queued.ID))
+	pendingWorkTestNoError(t, err)
+	_, err = engine.QueueUserInput(t.Context(), plainQueuedUserInput("next turn"))
+	pendingWorkTestNoError(t, err)
+	unblock()
+	waitEngineLifecycleTasks(t, engine)
+	if fakeClientCallCount(client) != 1 || engine.HasQueuedUserWork() {
+		t.Fatal("input accepted during failed Step publication lost its worker")
+	}
+}
+
+func TestStopDuringQueuePublicationCannotRemoveLaterInput(t *testing.T) {
+	client := newBlockingThenQueuedClient()
+	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+	done := make(chan error, 1)
+	go func() {
+		_, err := engine.SubmitUserMessage(t.Context(), "start")
+		done <- err
+	}()
+	pendingWorkTestWait(t, client.started, "held provider")
+	input := plainQueuedUserInput("initial input")
+	id := mustQueueItemID(input.ID)
+	_, err := engine.QueueUserInputWithAcceptance(t.Context(), input, func(commit func() (bool, error)) (bool, error) {
+		accepted, err := commit()
+		if !accepted || err != nil {
+			t.Fatalf("queue acceptance = %v, %v", accepted, err)
+		}
+		stopped, err := engine.TryInterruptActiveRun()
+		if !stopped || err != nil {
+			t.Fatalf("Stop = %v, %v", stopped, err)
+		}
+		if pendingWorkTestContains(pendingWorkTestSnapshot(t, engine), id) {
+			t.Error("Stop left a committed Queue item eligible while the acceptance caller was returning")
+			_, err = engine.RemovePendingWork(t.Context(), id)
+			pendingWorkTestNoError(t, err)
+		}
+		input.ExecutionText = "later input"
+		input.CanonicalPresentation = input.ExecutionText
+		_, err = engine.QueueUserInput(t.Context(), input)
+		pendingWorkTestNoError(t, err)
+		return true, nil
+	})
+	close(client.releaseC)
+	pendingWorkTestNoError(t, err)
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("initial turn: %v", err)
+	}
+	waitEngineLifecycleTasks(t, engine)
+	if calls := client.callCount(); calls != 2 {
+		t.Fatalf("provider requests = %d, want the initial turn and the later input", calls)
 	}
 }
 

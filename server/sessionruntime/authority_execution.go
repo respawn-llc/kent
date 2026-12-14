@@ -38,14 +38,6 @@ const (
 	executionAccepted
 )
 
-type workflowExecutionActivity uint8
-
-const (
-	workflowExecutionNotRunning workflowExecutionActivity = iota
-	workflowExecutionQueued
-	workflowExecutionRunning
-)
-
 type ExecutionPromptSnapshot struct {
 	Scope     ExecutionScope
 	Request   tools.AskQuestionRequest
@@ -68,10 +60,10 @@ type execution struct {
 	cancel    context.CancelFunc
 	done      chan struct{}
 
-	resultMu sync.RWMutex
-	runErr   error
-	stopErr  error
-	prompts  executionPromptStore
+	// Published by closing done.
+	runErr  error
+	stopErr error
+	prompts executionPromptStore
 
 	phase     executionPhase
 	admission executionAdmission
@@ -80,81 +72,37 @@ type execution struct {
 	onRetire           func()
 }
 
-func (e *execution) workflowActivity() (workflowExecutionActivity, error) {
-	switch e.phase {
-	case executionPhaseQueued:
-		return workflowExecutionQueued, nil
-	case executionPhaseRunning:
-		return workflowExecutionRunning, nil
-	default:
-		if e.phase < executionPhaseQueued || e.phase > executionPhaseFinalizing {
-			return workflowExecutionNotRunning, fmt.Errorf(
-				"workflow execution scope %s has invalid phase %d",
-				e.scope.ID(),
-				e.phase,
-			)
-		}
-		return workflowExecutionNotRunning, nil
-	}
-}
+func (e *execution) Scope() ExecutionScope { return e.scope }
 
-type executionHandle struct {
-	execution *execution
-}
+func (e *execution) Done() <-chan struct{} { return e.done }
 
-func (h executionHandle) Scope() ExecutionScope {
-	if h.execution == nil {
-		panic("execution handle is uninitialized")
-	}
-	return h.execution.scope
-}
-
-func (h executionHandle) Done() <-chan struct{} {
-	if h.execution == nil {
-		panic("execution handle is uninitialized")
-	}
-	return h.execution.done
-}
-
-func (h executionHandle) Stop(ctx context.Context) error {
-	if h.execution == nil {
-		panic("execution handle is uninitialized")
-	}
-	h.RequestStop()
-	if err := h.execution.awaitDone(ctx); err != nil {
+func (e *execution) Stop(ctx context.Context) error {
+	e.RequestStop()
+	if err := e.awaitDone(ctx); err != nil {
 		return err
 	}
-	return h.execution.stopError()
+	return e.stopErr
 }
 
-func (h executionHandle) RequestStop() bool {
-	if h.execution == nil {
-		panic("execution handle is uninitialized")
-	}
+func (e *execution) RequestStop() bool {
 	select {
-	case <-h.execution.done:
+	case <-e.done:
 		return false
 	default:
-		h.execution.cancel()
+		e.cancel()
 		return true
 	}
 }
 
-func (h executionHandle) Wait(ctx context.Context) error {
-	if h.execution == nil {
-		panic("execution handle is uninitialized")
-	}
-	if err := h.execution.awaitDone(ctx); err != nil {
+func (e *execution) Wait(ctx context.Context) error {
+	if err := e.awaitDone(ctx); err != nil {
 		return err
 	}
-	return h.execution.outcome()
+	return e.runErr
 }
 
-func (h executionHandle) Close(ctx context.Context) error {
-	if h.execution == nil {
-		panic("execution handle is uninitialized")
-	}
-	return h.execution.awaitDone(ctx)
+func (e *execution) Close(ctx context.Context) error {
+	return e.awaitDone(ctx)
 }
 
 func (e *execution) awaitDone(ctx context.Context) error {
@@ -167,18 +115,6 @@ func (e *execution) awaitDone(ctx context.Context) error {
 	case <-ctx.Done():
 		return context.Cause(ctx)
 	}
-}
-
-func (e *execution) outcome() error {
-	e.resultMu.RLock()
-	defer e.resultMu.RUnlock()
-	return e.runErr
-}
-
-func (e *execution) stopError() error {
-	e.resultMu.RLock()
-	defer e.resultMu.RUnlock()
-	return e.stopErr
 }
 
 func (e *execution) finish(runErr error, stopErr error) {
@@ -194,7 +130,7 @@ func (e *execution) finish(runErr error, stopErr error) {
 	if releaseAdmission != nil {
 		releaseAdmission()
 	}
-	cleanupErr = errors.Join(cleanupErr, e.retire())
+	e.retire()
 	authority := e.authority
 	executionErr := runErr
 	if cleanupErr != nil {
@@ -225,10 +161,8 @@ func (e *execution) finish(runErr error, stopErr error) {
 	if closeErr != nil {
 		finalErr = errors.Join(finalErr, closeErr)
 	}
-	e.resultMu.Lock()
 	e.runErr = finalErr
 	e.stopErr = errors.Join(stopErr, cleanupErr, closeErr, abortErr)
-	e.resultMu.Unlock()
 	if e.onRetire != nil {
 		e.onRetire()
 	}
@@ -253,29 +187,17 @@ func runtimeAbortFromError(err error) (bool, error) {
 	return true, nil
 }
 
-func (e *execution) retire() error {
-	authority := e.authority
+func (e *execution) retire() {
 	e.exactMu.Lock()
 	defer e.exactMu.Unlock()
-	authority.mu.Lock()
-	removedScope := false
-	if authority.byScope[e.scope.ID()] == e {
-		delete(authority.byScope, e.scope.ID())
-		removedScope = true
+	e.authority.mu.Lock()
+	defer e.authority.mu.Unlock()
+	if e.authority.byScope[e.scope.ID()] == e {
+		delete(e.authority.byScope, e.scope.ID())
 	}
-	var err error
-	if removedScope {
-		err = e.retireWorkflowLocked()
-	}
-	authority.mu.Unlock()
-	return err
 }
 
-// beginWorkflowFinalization removes a terminal Script from workflow liveness
-// indexes while retaining its Exact Execution Scope for its completion
-// finalizer. A Script becomes terminal when its process exits or Start fails.
-// Its finalizer can still prove Current Node ownership, but no longer
-// authorizes Interrupt or appears in queued/running read models.
+// The Script finalizer needs the exact scope until completion commits.
 func (e *execution) beginWorkflowFinalization() error {
 	e.exactMu.Lock()
 	defer e.exactMu.Unlock()
@@ -299,24 +221,7 @@ func (e *execution) beginWorkflowFinalization() error {
 		)
 	}
 	e.phase = executionPhaseFinalizing
-	err := e.retireWorkflowLocked()
 	e.authority.mu.Unlock()
-	return err
-}
-
-func (e *execution) retireWorkflowLocked() error {
-	workflowRef, hasWorkflow := e.scope.Workflow()
-	if !hasWorkflow {
-		return nil
-	}
-	workflowKey, err := workflowExecutionKeyFor(workflowRef)
-	if err != nil {
-		return e.authority.invariant(
-			"retire Workflow execution association",
-			fmt.Errorf("scope=%s: %w", e.scope.ID(), err),
-		)
-	}
-	e.authority.removeWorkflowExecutionLocked(workflowRef, workflowKey, e)
 	return nil
 }
 

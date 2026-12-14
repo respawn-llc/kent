@@ -233,21 +233,23 @@ func deleteActivityRuntimePlanWithTools(
 	settings.Reviewer.Model = "gpt-6-sol"
 	settings.Reviewer.ThinkingLevel = "low"
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		MainWorkspaceRoot:     workdir,
-		Settings:              settings,
-		EnabledTools:          enabledTools,
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		FilesystemContext: func() tools.FilesystemContext {
-			context, err := runtimewire.NewFilesystemContext(workdir, workdir, "test")
-			if err != nil {
-				t.Fatalf("NewFilesystemContext: %v", err)
-			}
-			return context
-		}(),
-		Client:                client,
-		ReviewerClientFactory: reviewerClientFactory,
-		OnEvent:               eventObserver,
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			MainWorkspaceRoot:     workdir,
+			Settings:              settings,
+			EnabledTools:          enabledTools,
+			QuestionsEnabled:      textutil.Value(true),
+			AutoCompactionEnabled: textutil.Value(true),
+			FilesystemContext: func() tools.FilesystemContext {
+				context, err := runtimewire.NewFilesystemContext(workdir, workdir, "test")
+				if err != nil {
+					t.Fatalf("NewFilesystemContext: %v", err)
+				}
+				return context
+			}(),
+			Client:                client,
+			ReviewerClientFactory: reviewerClientFactory,
+		},
+		OnEvent: eventObserver,
 	})
 	if err != nil {
 		t.Fatalf("NewAgentRuntimePlan: %v", err)

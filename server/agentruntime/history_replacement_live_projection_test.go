@@ -31,12 +31,7 @@ func TestRemoteCompactionReplacementOwnsExactlyOneTranscriptSummary(t *testing.T
 		OnEvent:        func(event Event) { events = append(events, event) },
 	})
 	if err := steerInActiveTestRun(t, engine,
-		steerMessagesWithPersistenceIntent(
-			steeringPriorityNormal,
-			steeringMessageEventNone,
-			true,
-			[]llm.Message{{Role: llm.RoleUser, Content: textutil.Value(preservedUserMessage)}},
-		),
+		steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value(preservedUserMessage)}),
 	); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}

@@ -35,95 +35,51 @@ const (
 	ExecutionScopeScript
 )
 
-type executionScopeData struct {
+type ExecutionScope struct {
 	id       runtimeids.ExecutionScopeID
-	kind     ExecutionScopeKind
+	resource *runtimeids.SessionResourceRef
 	workflow *WorkflowExecutionRef
 }
 
-type executionScopeVariant interface {
-	scopeData() executionScopeData
+func newScriptExecutionScope(id runtimeids.ExecutionScopeID, ref *WorkflowExecutionRef) ExecutionScope {
+	return ExecutionScope{id: id, workflow: cloneWorkflowExecutionRef(ref)}
 }
 
-type agentExecutionScope struct {
-	executionScopeData
-	resource runtimeids.SessionResourceRef
-}
-
-func (s agentExecutionScope) scopeData() executionScopeData {
-	return s.executionScopeData
-}
-
-type scriptExecutionScope struct {
-	executionScopeData
-}
-
-func (s scriptExecutionScope) scopeData() executionScopeData {
-	return s.executionScopeData
-}
-
-type ExecutionScope struct {
-	value executionScopeVariant
-}
-
-func newScriptExecutionScope(
-	id runtimeids.ExecutionScopeID,
-	workflowRef *WorkflowExecutionRef,
-) ExecutionScope {
-	return ExecutionScope{value: scriptExecutionScope{executionScopeData: executionScopeData{
-		id:       id,
-		kind:     ExecutionScopeScript,
-		workflow: cloneWorkflowExecutionRef(workflowRef),
-	}}}
-}
-
-func newAgentExecutionScope(
-	id runtimeids.ExecutionScopeID,
-	resource runtimeids.SessionResourceRef,
-	workflowRef *WorkflowExecutionRef,
-) ExecutionScope {
+func newAgentExecutionScope(id runtimeids.ExecutionScopeID, resource runtimeids.SessionResourceRef, ref *WorkflowExecutionRef) ExecutionScope {
 	if err := resource.Validate(); err != nil {
 		panic(fmt.Sprintf("new agent execution scope: %v", err))
 	}
-	return ExecutionScope{value: agentExecutionScope{
-		executionScopeData: executionScopeData{
-			id:       id,
-			kind:     ExecutionScopeAgent,
-			workflow: cloneWorkflowExecutionRef(workflowRef),
-		},
-		resource: resource,
-	}}
-}
-
-func (s ExecutionScope) data() executionScopeData {
-	if s.value == nil {
-		panic("execution scope is uninitialized")
-	}
-	return s.value.scopeData()
+	return ExecutionScope{id: id, resource: &resource, workflow: cloneWorkflowExecutionRef(ref)}
 }
 
 func (s ExecutionScope) ID() runtimeids.ExecutionScopeID {
-	return s.data().id
+	if s.id.IsZero() {
+		panic("execution scope is uninitialized")
+	}
+	return s.id
 }
 
 func (s ExecutionScope) Kind() ExecutionScopeKind {
-	return s.data().kind
+	s.ID()
+	if s.resource != nil {
+		return ExecutionScopeAgent
+	}
+	return ExecutionScopeScript
 }
 
 func (s ExecutionScope) Workflow() (WorkflowExecutionRef, bool) {
-	workflowRef := s.data().workflow
-	if workflowRef == nil {
+	s.ID()
+	if s.workflow == nil {
 		return WorkflowExecutionRef{}, false
 	}
-	return *workflowRef, true
+	return *s.workflow, true
 }
 
 func (s ExecutionScope) Resource() (runtimeids.SessionResourceRef, bool) {
-	agent, ok := s.value.(agentExecutionScope)
-	if !ok {
+	if s.resource == nil {
 		return runtimeids.SessionResourceRef{}, false
 	}
-	return agent.resource, true
+	return *s.resource, true
 }
 
 func cloneWorkflowExecutionRef(ref *WorkflowExecutionRef) *WorkflowExecutionRef {
@@ -132,11 +88,4 @@ func cloneWorkflowExecutionRef(ref *WorkflowExecutionRef) *WorkflowExecutionRef 
 	}
 	cloned := *ref
 	return &cloned
-}
-
-func workflowExecutionKeyFor(ref WorkflowExecutionRef) (workflow.CurrentNodeReferenceKey, error) {
-	if err := ref.Validate(); err != nil {
-		return nil, err
-	}
-	return ref.CurrentNode.Key()
 }

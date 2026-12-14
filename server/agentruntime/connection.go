@@ -3,10 +3,7 @@ package runtime
 import "core/shared/config"
 
 func (e *Engine) PrepareConnectionReplacement(replacement config.ConnectionReplacement) error {
-	return e.steerRuntime(steeringIntent{
-		priority: steeringPriorityRuntimeEvent,
-		items:    []steeringItem{{connectionReplacement: &replacement}},
-	})
+	return e.steerRuntime(steerConnectionReplacementIntent(replacement))
 }
 
 func (e *Engine) PublishConnectionReplacement() error {

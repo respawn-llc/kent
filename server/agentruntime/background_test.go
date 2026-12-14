@@ -319,6 +319,7 @@ func TestBackgroundNoticeOwnershipFollowsWriteStdinCompletionCommitReceipt(t *te
 			stepID, finish := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 			defer finish()
 			scheduler := engine.backgroundFlow
+			call := prepareWriteStdinResultGroupCall(t, engine, stepID)
 
 			scheduler.QueueDeveloperNotice(llm.Message{
 				Role:    llm.RoleDeveloper,
@@ -334,21 +335,17 @@ func TestBackgroundNoticeOwnershipFollowsWriteStdinCompletionCommitReceipt(t *te
 				}()
 			}
 
-			presentation := transcript.NormalizeToolCallMeta(transcript.ToolCallMeta{ToolName: string(toolspec.ToolWriteStdin)})
-			receipt, _, err := engine.persistToolCompletionRaw(stepID, tools.Result{
-				CallID:                       "write-stdin-call",
+			err := reportAndFlushSingleResult(t, engine, stepID, call, tools.Result{
+				CallID:                       call.ID,
 				Name:                         toolspec.ToolWriteStdin,
 				Output:                       json.RawMessage(`{"background_session_id":42,"background_running":false,"backgrounded":true}`),
-				Presentation:                 &presentation,
 				CompletedBackgroundSessionID: textutil.Value(42),
 			})
-			if receipt.Committed == tt.wantPending {
-				t.Fatalf("completion receipt = %+v, want committed=%t", receipt, !tt.wantPending)
-			}
-			if tt.wantPending && err == nil {
-				t.Fatal("uncommitted completion did not surface append failure")
-			}
-			if !tt.wantPending && err != nil {
+			if tt.block {
+				if fatal, ok := resultGroupFatalFromError(err); !ok || fatal.Committed {
+					t.Fatalf("blocked append error = %v, want uncommitted result group failure", err)
+				}
+			} else if err != nil {
 				t.Fatalf("persist committed completion: %v", err)
 			}
 			if got := scheduler.HasPendingNotices(); got != tt.wantPending {
@@ -372,18 +369,17 @@ func TestInvalidWriteStdinCompletionProvenanceFailsWithoutPersistence(t *testing
 				Model: "gpt-6-sol",
 				Debug: test.debug,
 			})
-			presentation := transcript.NormalizeToolCallMeta(transcript.ToolCallMeta{ToolName: string(toolspec.ToolWriteStdin)})
-
-			persist := func() (session.CommitReceipt, error) {
-				receipt, _, err := engine.persistToolCompletionRaw("step", tools.Result{
-					CallID:                       "write-stdin-call",
+			stepID, finish := holdActiveTestRun(t, engine, ActiveKindUserTurn)
+			defer finish()
+			call := prepareWriteStdinResultGroupCall(t, engine, stepID)
+			persist := func() error {
+				return reportAndFlushSingleResult(t, engine, stepID, call, tools.Result{
+					CallID:                       call.ID,
 					Name:                         toolspec.ToolWriteStdin,
 					Output:                       json.RawMessage(`{"error":"invalid completion"}`),
 					IsError:                      true,
-					Presentation:                 &presentation,
 					CompletedBackgroundSessionID: textutil.Value(0),
 				})
-				return receipt, err
 			}
 
 			if test.debug {
@@ -395,23 +391,34 @@ func TestInvalidWriteStdinCompletionProvenanceFailsWithoutPersistence(t *testing
 						t.Fatalf("debug invalid completion panic = %v, want typed provenance error", recovered)
 					}
 				}()
-				_, _ = persist()
+				_ = persist()
 				t.Fatal("debug invalid completion did not panic")
 			}
 
-			receipt, err := persist()
-			if receipt.Committed {
-				t.Fatal("invalid completion provenance was persisted")
-			}
+			err := persist()
 			var provenanceErr invalidBackgroundCompletionProvenanceError
-			if !errors.As(err, &provenanceErr) {
-				t.Fatalf("persist invalid completion error = %v, want typed provenance error", err)
+			if fatal, ok := resultGroupFatalFromError(err); !ok || fatal.Committed || !errors.As(err, &provenanceErr) {
+				t.Fatalf("persist invalid completion error = %v, want uncommitted group with typed provenance error", err)
 			}
-			if _, found := engine.transcriptRuntimeState().ToolCompletionSnapshot("write-stdin-call"); found {
+			if _, found := engine.transcriptRuntimeState().ToolCompletionSnapshot(call.ID); found {
 				t.Fatal("invalid completion provenance was applied to runtime state")
 			}
 		})
 	}
+}
+
+func prepareWriteStdinResultGroupCall(t *testing.T, engine *Engine, stepID string) llm.ToolCall {
+	t.Helper()
+	call := llm.ToolCall{
+		ID:    "write-stdin-call",
+		Name:  string(toolspec.ToolWriteStdin),
+		Input: json.RawMessage(`{"session_id":42,"chars":""}`),
+	}
+	if err := engine.steer(stepID, steerSilentMessageIntent(llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}})); err != nil {
+		t.Fatalf("persist write_stdin call: %v", err)
+	}
+	recordResultGroupTestCallStart(t, engine, stepID, call)
+	return call
 }
 
 func TestFlushPendingUserInjectionsRestoresOnlyLaterNoticeAfterCommittedObserverFailure(t *testing.T) {

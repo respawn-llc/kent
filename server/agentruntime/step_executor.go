@@ -246,11 +246,7 @@ func registerAcceptedOutputPosition(
 	return nil
 }
 
-func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID string, options stepLoopOptions) (stepLoopResult, error) {
-	return s.runStepLoopWithOptions(ctx, stepID, options)
-}
-
-func (s *defaultStepExecutor) runStepLoopWithOptions(ctx context.Context, stepID string, options stepLoopOptions) (result stepLoopResult, runErr error) {
+func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID string, options stepLoopOptions) (result stepLoopResult, runErr error) {
 	e := s.engine
 	defer func() {
 		runErr = errors.Join(runErr, e.messageFlow.FinalizeShellOutcomes(stepID))
@@ -282,7 +278,7 @@ func (s *defaultStepExecutor) runStepLoopWithOptions(ctx context.Context, stepID
 				if err == nil {
 					// The first request commits this turn's Queue item. Rebuilding
 					// that request may accept more Steers, never another Queue item.
-					options.UserInputSelection = steerUserInjections()
+					options.UserInputSelection = steersOnly
 				}
 				return request, err
 			},
@@ -312,6 +308,9 @@ func (s *defaultStepExecutor) runStepLoopWithOptions(ctx context.Context, stepID
 				_ = e.resetReasoningAndClearStreamingState(stepID)
 			},
 		)
+		if errors.Is(err, errQueuedTurnDiscarded) {
+			return stepLoopResult{}, nil
+		}
 		if err != nil {
 			return stepLoopResult{}, err
 		}
@@ -389,7 +388,7 @@ func (s *defaultStepExecutor) runStepLoopWithOptions(ctx context.Context, stepID
 
 		if !silentFinalAnswer {
 			if phaseTurn.MissingAssistantPhase {
-				if err := e.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeErrorFeedback), Content: textutil.Value(missingAssistantPhaseWarning)}})); err != nil {
+				if err := e.steer(stepID, steerMessageIntent(llm.Message{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeErrorFeedback), Content: textutil.Value(missingAssistantPhaseWarning)})); err != nil {
 					return stepLoopResult{}, err
 				}
 			}
@@ -463,7 +462,7 @@ func (s *defaultStepExecutor) runStepLoopWithOptions(ctx context.Context, stepID
 				continue
 			}
 			if phaseTurn.EnforcePhaseProtocol && !messagePhaseIs(assistantMsg, llm.MessagePhaseFinal) {
-				if err := e.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeErrorFeedback), Content: textutil.Value(commentaryWithoutToolCallsWarning)}})); err != nil {
+				if err := e.steer(stepID, steerMessageIntent(llm.Message{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeErrorFeedback), Content: textutil.Value(commentaryWithoutToolCallsWarning)})); err != nil {
 					return stepLoopResult{}, err
 				}
 				continue
@@ -486,7 +485,7 @@ func (s *defaultStepExecutor) runStepLoopWithOptions(ctx context.Context, stepID
 					content = strings.TrimSpace(*assistantMsg.Content)
 				}
 				if assistantMsg.Content != nil && content == "" && !silentFinalAnswer {
-					if err := e.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeErrorFeedback), Content: textutil.Value(workflowFinalWithoutContentWarning)}})); err != nil {
+					if err := e.steer(stepID, steerMessageIntent(llm.Message{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeErrorFeedback), Content: textutil.Value(workflowFinalWithoutContentWarning)})); err != nil {
 						return stepLoopResult{}, err
 					}
 					continue
@@ -515,11 +514,7 @@ func (s *defaultStepExecutor) runStepLoopWithOptions(ctx context.Context, stepID
 				return stepLoopResult{SilentFinal: true, ExecutedToolCall: executedToolCall}, nil
 			}
 
-			effectiveReviewerFrequency := options.ReviewerFrequency
-			effectiveReviewerClient := options.ReviewerClient
-			if options.RefreshReviewerConfigOnResolve {
-				effectiveReviewerFrequency, effectiveReviewerClient = e.reviewerTurnConfigSnapshot()
-			}
+			effectiveReviewerFrequency, effectiveReviewerClient := e.reviewerTurnConfigSnapshot()
 			if !assistantEventEmitted {
 				if err := e.steer(stepID, steerCommittedAssistantMessageIntent(assistantMsg, assistantProvenance)); err != nil {
 					return stepLoopResult{}, err
@@ -563,12 +558,9 @@ func (s *defaultStepExecutor) buildActiveTurnRequestAtBoundary(
 func (s *defaultStepExecutor) prepareActiveTurnRequest(ctx context.Context, stepID string, options stepLoopOptions, mismatchWarningCommitted *bool, claim *queuedUserMessageClaim) (llm.Request, bool, error) {
 	e := s.engine
 	defer e.messageFlow.ReleasePendingInputClaim(claim)
-	prepared, err := e.messageFlow.PreparePendingUserInjections(claim)
-	if err != nil {
-		return llm.Request{}, false, err
-	}
-	hasConversation, unansweredReminder := e.transcriptRuntimeState().chat.idleResumeEvidence()
-	compactionCount := e.compactionRuntimeState().Count()
+	prepared := e.messageFlow.PreparePendingUserInjections(claim)
+	hasConversation, unansweredReminder := e.transcriptRuntimeState().idleResumeEvidence()
+	compactionCount := e.compaction.Count()
 	lastActivity := e.store.ContextFacts().LastAgentActivityAt
 	if err := s.prepareModelTurn(ctx, stepID, prepared.items...); err != nil {
 		return llm.Request{}, false, err
@@ -577,7 +569,7 @@ func (s *defaultStepExecutor) prepareActiveTurnRequest(ctx context.Context, step
 		return llm.Request{}, false, err
 	}
 	now := e.transcriptRuntimeState().now()
-	if hasConversation && !unansweredReminder && e.compactionRuntimeState().Count() == compactionCount &&
+	if hasConversation && !unansweredReminder && e.compaction.Count() == compactionCount &&
 		idleResumeEligible(e.cfg.IdleResumeReminderSeconds, lastActivity, now) {
 		prepared.prependRuntimeMessages([]llm.Message{{
 			Role:        llm.RoleDeveloper,
@@ -772,7 +764,7 @@ func (s *defaultStepExecutor) prepareCompletedResponse(ctx context.Context, step
 		}
 	}
 	if !acceptedCalls.hasCalls() {
-		e.compactionRuntimeState().SetManualCompactionEligible(true)
+		e.compaction.SetManualCompactionEligible(true)
 		e.persistManualCompactEligibilityBestEffort(stepID, true)
 	}
 	return preparedCompletedResponse{
@@ -812,7 +804,7 @@ func (s *defaultStepExecutor) materializeFinalAnswerToolCalls(ctx context.Contex
 		Phase:     textutil.Value(llm.MessagePhaseCommentary),
 		ToolCalls: calls.toolCalls(),
 	}
-	if err := e.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{toolCallMessage})); err != nil {
+	if err := e.steer(stepID, steerSilentMessageIntent(toolCallMessage)); err != nil {
 		return false, false, err
 	}
 
@@ -905,7 +897,7 @@ func (s *defaultStepExecutor) handleWorkflowCompletionSubmission(ctx context.Con
 		if record.Interrupted {
 			return true, true, nil
 		}
-		if err := e.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeErrorFeedback), Content: textutil.Value(workflowFinalAnswerNudge)}})); err != nil {
+		if err := e.steer(stepID, steerMessageIntent(llm.Message{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeErrorFeedback), Content: textutil.Value(workflowFinalAnswerNudge)})); err != nil {
 			return true, false, err
 		}
 		return true, false, nil
@@ -967,7 +959,7 @@ func (s *defaultStepExecutor) appendWorkflowInvalidCompletionNudge(ctx context.C
 	if renderErr != nil {
 		return false, renderErr
 	}
-	return false, e.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeErrorFeedback), Content: textutil.Value(content)}}))
+	return false, e.steer(stepID, steerMessageIntent(llm.Message{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeErrorFeedback), Content: textutil.Value(content)}))
 }
 
 func (e *Engine) currentWorkflowCompletionInstructions(ctx context.Context) (string, error) {
@@ -984,7 +976,7 @@ func (e *Engine) currentWorkflowCompletionInstructions(ctx context.Context) (str
 
 func (s *defaultStepExecutor) prepareModelTurn(ctx context.Context, stepID string, preview ...llm.ResponseItem) error {
 	e := s.engine
-	handoffRequestPending := e.handoffRuntimeState().RequestSnapshot() != nil
+	handoffRequestPending := e.compaction.RequestSnapshot() != nil
 	if !handoffRequestPending {
 		if err := e.materializePendingExecutionTargetReminders(stepID); err != nil {
 			return err
@@ -1001,20 +993,20 @@ func (s *defaultStepExecutor) prepareModelTurn(ctx context.Context, stepID strin
 		if err := e.materializePendingExecutionTargetReminders(stepID); err != nil {
 			return err
 		}
-		return newCompactionReminderCoordinator(e).maybeAppend(ctx, stepID)
+		return e.maybeAppendCompactionReminder(stepID)
 	}
 	if handoffRequestPending {
 		if err := e.materializePendingExecutionTargetReminders(stepID); err != nil {
 			return err
 		}
 	}
-	if err := e.autoCompactIfNeeded(ctx, stepID, compactionModeAuto, preview...); err != nil {
+	if err := e.autoCompactIfNeeded(ctx, stepID, preview...); err != nil {
 		return err
 	}
 	if err := e.materializePendingExecutionTargetReminders(stepID); err != nil {
 		return err
 	}
-	return newCompactionReminderCoordinator(e).maybeAppend(ctx, stepID)
+	return e.maybeAppendCompactionReminder(stepID)
 }
 
 func committedAssistantMessageFinalizesStreaming(msg llm.Message, visible []ChatEntry) bool {

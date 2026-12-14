@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"core/server/agentruntime"
 	"core/server/chatcontext"
 	"core/server/llm"
 	"core/server/metadata"
@@ -174,23 +175,21 @@ type RunPromptPreparationContext struct {
 	SkipProviderReadinessValidation bool
 }
 
-type PromptFacingSnapshotResolution struct {
-	Settings      config.Settings
-	Source        config.SourceReport
-	ActiveToolIDs []toolspec.ID
-	WebSearchMode string
-}
-
-func ResolvePromptFacingSnapshotConfig(app config.App, store *session.Store, skipContinuationAgentRoleValidation bool) (PromptFacingSnapshotResolution, error) {
-	plan, err := ResolvePromptFacingSnapshotPlan(app, store, skipContinuationAgentRoleValidation)
+func ResolvePromptFacingSnapshotConfig(app config.App, store *session.Store, skipContinuationAgentRoleValidation bool) (runtime.PromptFacingSnapshotConfig, error) {
+	plan, configured, err := resolvePromptFacingSnapshot(app, store, skipContinuationAgentRoleValidation)
 	if err != nil {
-		return PromptFacingSnapshotResolution{}, err
+		return runtime.PromptFacingSnapshotConfig{}, err
 	}
-	return PromptFacingSnapshotResolution{
-		Settings:      plan.ActiveSettings,
-		Source:        plan.Source,
-		ActiveToolIDs: plan.EnabledTools,
-		WebSearchMode: strings.TrimSpace(plan.ActiveSettings.WebSearch),
+	defaults, err := ResolveSessionChatSettings(session.Meta{}, configured)
+	if err != nil {
+		return runtime.PromptFacingSnapshotConfig{}, err
+	}
+	return runtime.PromptFacingSnapshotConfig{
+		ConfiguredThinking: defaults.Thinking,
+		Settings:           plan.ActiveSettings,
+		Source:             plan.Source,
+		ActiveToolIDs:      plan.EnabledTools,
+		WebSearchMode:      strings.TrimSpace(plan.ActiveSettings.WebSearch),
 	}, nil
 }
 
@@ -203,55 +202,29 @@ type ReadOnlySessionContextSettings struct {
 // ResolveReadOnlySessionContextSettings projects current persisted Agent-role
 // and Chat settings from a bounded Meta snapshot.
 func ResolveReadOnlySessionContextSettings(app config.App, meta session.Meta, skipContinuationAgentRoleValidation bool) (ReadOnlySessionContextSettings, error) {
-	active, _, chatSettings, err := resolveReadOnlySessionContextSettings(app, meta, skipContinuationAgentRoleValidation)
+	target, chatSettings, err := resolveSessionContextSettings(context.Background(), app, meta, skipContinuationAgentRoleValidation, nil, false)
 	if err != nil {
 		return ReadOnlySessionContextSettings{}, err
 	}
 	return ReadOnlySessionContextSettings{
-		Settings:              active,
+		Settings:              target.Settings,
 		AutoCompactionEnabled: chatSettings.AutoCompaction,
 		QuestionsEnabled:      chatSettings.Questions,
 	}, nil
 }
 
-func resolveReadOnlySessionContextSettings(
-	app config.App,
-	meta session.Meta,
-	skipContinuationAgentRoleValidation bool,
-) (config.Settings, config.SourceReport, session.ChatSettings, error) {
-	settings, source, chat, _, err := resolveSessionContextSettings(context.Background(), app, meta, skipContinuationAgentRoleValidation, nil, false)
-	return settings, source, chat, err
-}
-
-func resolveSessionContextSettings(ctx context.Context, app config.App, meta session.Meta, skipContinuationAgentRoleValidation bool, rotation *ConnectionRotation, allocate bool) (config.Settings, config.SourceReport, session.ChatSettings, config.ConnectionScope, error) {
-	var selectionErr error
-	app, selectionErr = ApplyRetainedToolSelection(app, meta)
-	if selectionErr != nil {
-		return config.Settings{}, config.SourceReport{}, session.ChatSettings{}, config.ConnectionScope{}, selectionErr
-	}
-	baseActive := EffectiveSettings(app.Settings, meta.Locked)
-	active, source := baseActive, app.Source
-	scope := config.ConnectionScope{Selection: baseActive.Connection}
-	if meta.Continuation != nil {
-		var err error
-		active, source, scope, err = applyPersistedSubagentRoleSettingsWithSelection(ctx, baseActive, source, meta.Continuation.AgentRole, meta.ConnectionID, meta.Locked == nil, !skipContinuationAgentRoleValidation, rotation, allocate)
-		if err != nil {
-			return config.Settings{}, config.SourceReport{}, session.ChatSettings{}, config.ConnectionScope{}, err
-		}
-	}
-	selected, _, err := rotation.ResolveSessionConnection(ctx, active, source, scope, meta.ConnectionID, allocate && session.ContinuationAgentRole(meta) == nil)
+func resolveSessionContextSettings(ctx context.Context, app config.App, meta session.Meta, skipValidation bool, rotation *ConnectionRotation, allocate bool) (PreparedBaseTarget, session.ChatSettings, error) {
+	app, err := ApplyRetainedToolSelection(app, meta)
 	if err != nil {
-		return config.Settings{}, config.SourceReport{}, session.ChatSettings{}, config.ConnectionScope{}, err
+		return PreparedBaseTarget{}, session.ChatSettings{}, err
 	}
-	active.Connection = config.SingleConnection(selected)
-	if err := projectSessionConnection(&active, source, session.Meta{ConnectionID: &selected, Locked: meta.Locked}); err != nil {
-		return config.Settings{}, config.SourceReport{}, session.ChatSettings{}, config.ConnectionScope{}, err
-	}
-	active, chatSettings, err := applySessionChatSettings(meta, active)
+	target, err := resolveSessionAgent(ctx, app, meta, SessionRequest{SkipContinuationAgentRoleValidation: skipValidation}, rotation, allocate)
 	if err != nil {
-		return config.Settings{}, config.SourceReport{}, session.ChatSettings{}, config.ConnectionScope{}, err
+		return PreparedBaseTarget{}, session.ChatSettings{}, err
 	}
-	return active, source, chatSettings, scope, nil
+	var chat session.ChatSettings
+	target.Settings, chat, err = applySessionChatSettings(meta, target.Settings)
+	return target, chat, err
 }
 
 // ResolvePromptFacingSnapshotPlan reconstructs the request-facing session plan
@@ -259,60 +232,26 @@ func resolveSessionContextSettings(ctx context.Context, app config.App, meta ses
 // by diagnostic paths that need the same settings, source, tools, and
 // locked-contract semantics as launch planning.
 func ResolvePromptFacingSnapshotPlan(app config.App, store *session.Store, skipContinuationAgentRoleValidation bool) (SessionPlan, error) {
-	plan, err := resolvePromptFacingSnapshotPlan(app, store, skipContinuationAgentRoleValidation)
-	if err != nil {
-		return SessionPlan{}, err
-	}
-	meta := store.Meta()
-	if meta.Locked != nil && (!meta.Locked.HasEnabledTools || strings.TrimSpace(meta.Locked.WebSearchMode) == "") {
-		backfill, backfillErr := store.BackfillLockedRequestShape(session.LockedRequestShapeBackfill{
-			EnabledTools:    toolspec.IDStrings(plan.EnabledTools),
-			HasEnabledTools: true,
-			WebSearchMode:   strings.TrimSpace(plan.ActiveSettings.WebSearch),
-		})
-		if backfillErr != nil && !backfill.Committed {
-			return SessionPlan{}, backfillErr
-		}
-	}
-	return sessionPlanWithMeta(plan, store.Meta()), nil
+	plan, _, err := resolvePromptFacingSnapshot(app, store, skipContinuationAgentRoleValidation)
+	return plan, err
 }
 
-func resolvePromptFacingSnapshotPlan(app config.App, store *session.Store, skipContinuationAgentRoleValidation bool) (SessionPlan, error) {
+func resolvePromptFacingSnapshot(app config.App, store *session.Store, skipValidation bool) (SessionPlan, config.Settings, error) {
 	if store == nil {
-		return SessionPlan{}, errors.New("session store is required")
+		return SessionPlan{}, config.Settings{}, errors.New("session store is required")
 	}
 	meta := store.Meta()
-	baseActive := EffectiveSettings(app.Settings, meta.Locked)
-	baseSource := app.Source
-	if err := projectSessionConnection(&baseActive, baseSource, meta); err != nil {
-		return SessionPlan{}, err
-	}
-	active, source, chatSettings, scope, err := resolveSessionContextSettings(context.Background(), app, meta, skipContinuationAgentRoleValidation, nil, false)
+	selected, err := ApplyRetainedToolSelection(app, meta)
 	if err != nil {
-		return SessionPlan{}, err
+		return SessionPlan{}, config.Settings{}, err
 	}
-	enabledTools, err := ActiveToolIDsForPlan(active, source, meta.Locked)
+	req := SessionRequest{SkipContinuationAgentRoleValidation: skipValidation}
+	target, err := resolveSessionAgent(context.Background(), selected, meta, req, nil, false)
 	if err != nil {
-		return SessionPlan{}, err
+		return SessionPlan{}, config.Settings{}, err
 	}
-	configuredModelName := app.Settings.Model
-	if meta.Locked == nil {
-		configuredModelName = active.Model
-	}
-	return sessionPlanWithMeta(SessionPlan{
-		ConnectionScope:                     scope,
-		ActiveSettings:                      active,
-		BaseSettings:                        baseActive,
-		EnabledTools:                        enabledTools,
-		ConfiguredModelName:                 configuredModelName,
-		SessionName:                         textutil.Pointer(meta.Name),
-		SkipContinuationAgentRoleValidation: skipContinuationAgentRoleValidation,
-		WorkspaceRoot:                       app.WorkspaceRoot,
-		Source:                              source,
-		BaseSource:                          baseSource,
-		QuestionsEnabled:                    chatSettings.Questions,
-		AutoCompactionEnabled:               chatSettings.AutoCompaction,
-	}, meta), nil
+	plan, err := planSessionSettings(app, target, req, meta, store, session.SessionDescriptor{})
+	return plan, target.Settings, err
 }
 
 func (p Planner) PlanSession(ctx context.Context, req SessionRequest) (SessionPlan, error) {
@@ -474,51 +413,20 @@ func (p Planner) planSessionWithExecutionContext(ctx context.Context, req Sessio
 			)
 		}
 	}
-	baseActive := EffectiveSettings(p.Config.Settings, meta.Locked)
-	baseSource := p.Config.Source
-	// Role membership must inherit the configured selector, not the saved binding.
-	active, source := baseActive, baseSource
-	if meta.ConnectionID != nil {
-		if err := projectSessionConnection(&baseActive, baseSource, meta); err != nil {
-			return SessionPlan{}, err
-		}
-	}
-	var continuationAgentRole *string
-	if meta.Continuation != nil {
-		continuationAgentRole = cloneContinuationRole(meta.Continuation.AgentRole)
-	}
-	scope := config.ConnectionScope{Selection: p.Config.Settings.Connection}
-	enabledTools := []toolspec.ID(nil)
-	var err error
-	if req.PreparedPromptFacingTarget != nil {
-		scope = req.PreparedPromptFacingTarget.ConnectionScope
-		active = cloneSettings(req.PreparedPromptFacingTarget.Settings)
-		source = cloneSourceReport(req.PreparedPromptFacingTarget.Source)
-		enabledTools = append([]toolspec.ID(nil), req.PreparedPromptFacingTarget.EnabledTools...)
-	} else if meta.Continuation != nil {
-		active, source, scope, err = applyPersistedSubagentRoleSettingsWithSelection(ctx, active, source, continuationAgentRole, meta.ConnectionID, meta.Locked == nil, !req.SkipContinuationAgentRoleValidation, p.Rotation, true)
-		if err != nil {
-			return SessionPlan{}, err
-		}
-	}
-	selected, _, err := p.Rotation.ResolveSessionConnection(ctx, active, source, scope, meta.ConnectionID, req.PreparedPromptFacingTarget == nil && continuationAgentRole == nil)
+	target, err := resolveSessionAgent(ctx, p.Config, meta, req, p.Rotation, true)
 	if err != nil {
 		return SessionPlan{}, err
 	}
-	active.Connection = config.SingleConnection(selected)
-	if err := projectSessionConnection(&active, source, session.Meta{ConnectionID: &selected, Locked: meta.Locked}); err != nil {
-		return SessionPlan{}, err
-	}
 	if store != nil && meta.ConnectionID == nil {
-		if err := store.SetConnectionID(selected); err != nil {
+		selected, err := target.Settings.Connection.ConcreteID()
+		if err != nil {
 			return SessionPlan{}, err
 		}
-		meta = store.Meta()
+		if err := store.SetConnectionID(*selected); err != nil {
+			return SessionPlan{}, err
+		}
 	}
-	continuation := session.ContinuationContext{}
-	if meta.Continuation != nil {
-		continuation.AgentRole = continuationAgentRole
-	}
+	continuation := session.ContinuationContext{AgentRole: session.ContinuationAgentRole(meta)}
 	if store != nil {
 		if err := store.SetContinuationContext(continuation); err != nil {
 			return SessionPlan{}, err
@@ -530,13 +438,72 @@ func (p Planner) planSessionWithExecutionContext(ctx context.Context, req Sessio
 			return SessionPlan{}, err
 		}
 	}
+	plan, err := planSessionSettings(p.Config, target, req, meta, store, descriptor)
+	if err != nil {
+		return SessionPlan{}, err
+	}
+	executionContext, err := p.resolveSessionPlanExecutionContext(ctx, meta.SessionID, preparedContext)
+	if err != nil {
+		return SessionPlan{}, err
+	}
+	plan.ExplicitToolSelection = explicitTools
+	plan.ExecutionTarget = executionContext.ExecutionTarget
+	plan.ProjectID = executionContext.ProjectID
+	plan.ManagedWorktreeRoots = append([]string(nil), executionContext.ManagedWorktreeRoots...)
+	return plan, nil
+}
+
+func resolveSessionAgent(ctx context.Context, app config.App, meta session.Meta, req SessionRequest, rotation *ConnectionRotation, allocate bool) (PreparedBaseTarget, error) {
+	// Role membership follows the configured selector before binding the Session.
+	active, source := EffectiveSettings(app.Settings, meta.Locked), cloneSourceReport(app.Source)
+	scope := config.ConnectionScope{Selection: active.Connection}
+	role := session.ContinuationAgentRole(meta)
+	var enabledTools []toolspec.ID
+	if prepared := req.PreparedPromptFacingTarget; prepared != nil {
+		scope = prepared.ConnectionScope
+		active = prepared.Settings.CloneForAgent()
+		source = cloneSourceReport(prepared.Source)
+		enabledTools = append([]toolspec.ID(nil), prepared.EnabledTools...)
+	} else if role != nil {
+		lookup := config.LookupSubagentRole(active, *role)
+		if lookup.Status == config.SubagentRoleLookupPresent {
+			return resolvePersistedRole(ctx, active, source, lookup, meta, !req.SkipContinuationAgentRoleValidation, rotation, allocate)
+		}
+		scope = config.ConnectionScope{UnavailableRole: role}
+	}
+	var selected config.ConnectionID
+	var err error
+	if req.PreparedPromptFacingTarget != nil {
+		selected, _, err = rotation.resolvePreparedConnection(ctx, active, source, scope, meta.ConnectionID)
+	} else {
+		selected, _, err = rotation.ResolveSessionConnection(ctx, active, source, scope, meta.ConnectionID, allocate)
+	}
+	if err != nil {
+		return PreparedBaseTarget{}, err
+	}
+	if err := applySelectedConnection(&active, source, selected, meta.Locked); err != nil {
+		return PreparedBaseTarget{}, err
+	}
+	return PreparedBaseTarget{ConnectionScope: scope, Settings: active, Source: source, EnabledTools: enabledTools}, nil
+}
+
+func planSessionSettings(app config.App, target PreparedBaseTarget, req SessionRequest, meta session.Meta, store *session.Store, descriptor session.SessionDescriptor) (SessionPlan, error) {
+	baseActive := EffectiveSettings(app.Settings, meta.Locked)
+	app.Source = cloneSourceReport(app.Source)
+	selected, err := target.Settings.Connection.ConcreteID()
+	if err != nil {
+		return SessionPlan{}, err
+	}
+	if err := applySelectedConnection(&baseActive, app.Source, *selected, meta.Locked); err != nil {
+		return SessionPlan{}, err
+	}
 	if req.PreparedPromptFacingTarget == nil {
-		enabledTools, err = ActiveToolIDsForPlan(active, source, meta.Locked)
+		target.EnabledTools, err = ActiveToolIDsForPlan(target.Settings, target.Source, meta.Locked)
 		if err != nil {
 			return SessionPlan{}, err
 		}
 	}
-	active, chatSettings, err := applySessionChatSettings(meta, active)
+	active, chatSettings, err := applySessionChatSettings(meta, target.Settings)
 	if err != nil {
 		return SessionPlan{}, err
 	}
@@ -544,7 +511,7 @@ func (p Planner) planSessionWithExecutionContext(ctx context.Context, req Sessio
 		(!meta.Locked.HasEnabledTools || strings.TrimSpace(meta.Locked.WebSearchMode) == "") &&
 		store != nil {
 		backfill, backfillErr := store.BackfillLockedRequestShape(session.LockedRequestShapeBackfill{
-			EnabledTools:    toolspec.IDStrings(enabledTools),
+			EnabledTools:    toolspec.IDStrings(target.EnabledTools),
 			HasEnabledTools: true,
 			WebSearchMode:   strings.TrimSpace(active.WebSearch),
 		})
@@ -555,30 +522,22 @@ func (p Planner) planSessionWithExecutionContext(ctx context.Context, req Sessio
 			meta.Locked = backfill.Locked
 		}
 	}
-	configuredModelName := p.Config.Settings.Model
+	configuredModelName := app.Settings.Model
 	if meta.Locked == nil {
 		configuredModelName = active.Model
 	}
-	executionContext, err := p.resolveSessionPlanExecutionContext(ctx, meta.SessionID, preparedContext)
-	if err != nil {
-		return SessionPlan{}, err
-	}
 	return sessionPlanWithMeta(SessionPlan{
-		ConnectionScope:                     scope,
 		Descriptor:                          descriptor,
+		ConnectionScope:                     target.ConnectionScope,
 		ActiveSettings:                      active,
 		BaseSettings:                        baseActive,
-		EnabledTools:                        enabledTools,
+		EnabledTools:                        target.EnabledTools,
 		ConfiguredModelName:                 configuredModelName,
 		SessionName:                         textutil.Pointer(meta.Name),
 		SkipContinuationAgentRoleValidation: req.SkipContinuationAgentRoleValidation,
-		WorkspaceRoot:                       p.Config.WorkspaceRoot,
-		ExplicitToolSelection:               explicitTools,
-		ExecutionTarget:                     executionContext.ExecutionTarget,
-		ProjectID:                           executionContext.ProjectID,
-		ManagedWorktreeRoots:                append([]string(nil), executionContext.ManagedWorktreeRoots...),
-		Source:                              source,
-		BaseSource:                          baseSource,
+		WorkspaceRoot:                       app.WorkspaceRoot,
+		Source:                              target.Source,
+		BaseSource:                          app.Source,
 		QuestionsEnabled:                    chatSettings.Questions,
 		AutoCompactionEnabled:               chatSettings.AutoCompaction,
 	}, meta), nil
@@ -600,38 +559,30 @@ func (p Planner) resolvePlannedExecutionTarget(ctx context.Context, sessionID st
 	return target, nil
 }
 
-func applyPersistedSubagentRoleSettingsWithSelection(ctx context.Context, base config.Settings, source config.SourceReport, roleName *string, savedConnection *config.ConnectionID, allowModelOverride bool, validate bool, rotation *ConnectionRotation, allocate bool) (config.Settings, config.SourceReport, config.ConnectionScope, error) {
-	if roleName == nil {
-		return base, source, config.ConnectionScope{Selection: base.Connection}, nil
-	}
-	lookup := config.LookupSubagentRole(base, *roleName)
-	if lookup.Status == config.SubagentRoleLookupInvalid {
-		return base, source, config.ConnectionScope{UnavailableRole: roleName}, nil
-	}
-	if lookup.Status == config.SubagentRoleLookupMissing {
-		return base, source, config.ConnectionScope{UnavailableRole: roleName}, nil
-	}
-	providerSettings := cloneSettings(base)
-	providerSettings, err := config.OverlaySubagentRoleProviderSettings(config.App{Settings: providerSettings, Source: source}, lookup.Role)
+func resolvePersistedRole(ctx context.Context, base config.Settings, source config.SourceReport, lookup config.SubagentRoleLookup, meta session.Meta, validate bool, rotation *ConnectionRotation, allocate bool) (PreparedBaseTarget, error) {
+	providerSettings, err := config.OverlaySubagentRoleProviderSettings(config.App{Settings: base, Source: source}, lookup.Role)
 	if err != nil {
-		return config.Settings{}, config.SourceReport{}, config.ConnectionScope{}, err
+		return PreparedBaseTarget{}, err
 	}
 	scope := config.ConnectionScope{Selection: providerSettings.Connection}
 	connectionSource := subagentConnectionSource(source, lookup.Role)
-	connection, _, err := rotation.ResolveSessionConnection(ctx, providerSettings, connectionSource, scope, savedConnection, allocate)
+	connection, _, err := rotation.ResolveSessionConnection(ctx, providerSettings, connectionSource, scope, meta.ConnectionID, allocate)
 	if err != nil {
-		return config.Settings{}, config.SourceReport{}, config.ConnectionScope{}, err
+		return PreparedBaseTarget{}, err
 	}
 	providerSettings.Connection = config.SingleConnection(connection)
 	providerID, err := persistedRoleProviderID(providerSettings)
 	if err != nil {
-		return config.Settings{}, config.SourceReport{}, config.ConnectionScope{}, err
+		return PreparedBaseTarget{}, err
 	}
-	prepared, err := prepareSubagentSettingsFromRole(base, source, *lookup.NormalizedSelector, lookup.Role, &providerID, &connection, allowModelOverride, validate)
+	prepared, err := prepareSubagentSettingsFromRole(base, source, *lookup.NormalizedSelector, lookup.Role, &providerID, &connection, meta.Locked == nil, validate)
 	if err != nil {
-		return config.Settings{}, config.SourceReport{}, config.ConnectionScope{}, err
+		return PreparedBaseTarget{}, err
 	}
-	return prepared.Settings, prepared.Source, scope, nil
+	if err := applySelectedConnection(&prepared.Settings, prepared.Source, connection, meta.Locked); err != nil {
+		return PreparedBaseTarget{}, err
+	}
+	return PreparedBaseTarget{ConnectionScope: scope, Settings: prepared.Settings, Source: prepared.Source}, nil
 }
 
 func persistedRoleProviderID(settings config.Settings) (string, error) {
@@ -716,10 +667,14 @@ func withWorkflowThinking(plan SessionPlan, mutation workflow.ThinkingMutation) 
 	default:
 		return SessionPlan{}, errors.New("workflow thinking mutation is invalid")
 	}
-	plan.ActiveSettings = cloneSettings(plan.ActiveSettings)
 	switch mutation.Kind() {
 	case workflow.ThinkingMutationClear:
+		connection, err := plan.ActiveSettings.Connection.ConcreteID()
+		if err != nil {
+			return SessionPlan{}, err
+		}
 		configured, err := ResolveReadOnlySessionContextSettings(baseConfigForPlan(plan), session.Meta{
+			ConnectionID: connection,
 			Continuation: plan.Continuation,
 			Locked:       plan.Locked,
 		}, plan.SkipContinuationAgentRoleValidation)
@@ -890,7 +845,7 @@ func prepareAgent(ctx context.Context, app config.App, overrides serverapi.RunPr
 		return agentPreparation{}, err
 	}
 	scope := config.ConnectionScope{Selection: providerSettings.Connection}
-	connectionErr := preparation.prepareConnection(ctx, &providerSettings, subagentConnectionSource(overrideConfig.Source, lookup.Role), scope)
+	connectionErr := preparation.prepareConnection(ctx, &providerSettings, subagentConnectionSource(cloneSourceReport(overrideConfig.Source), lookup.Role), scope)
 	selectedProviderID, err := persistedRoleProviderID(providerSettings)
 	if connectionErr != nil {
 		err = connectionErr
@@ -944,7 +899,7 @@ func prepareAgent(ctx context.Context, app config.App, overrides serverapi.RunPr
 }
 
 func prepareTarget(target PreparedBaseTarget, overrideConfig config.App, overrides serverapi.RunPromptOverrides, locked *session.LockedContract, validate bool) (PreparedBaseTarget, error) {
-	resolved := cloneSettings(target.Settings)
+	resolved := target.Settings.CloneForAgent()
 	source := cloneSourceReport(target.Source)
 	enabledTools := append([]toolspec.ID(nil), target.EnabledTools...)
 	var err error
@@ -1080,7 +1035,7 @@ func (p Planner) applyPreparedRunPromptTarget(plan SessionPlan, meta session.Met
 		return sessionPlanWithMeta(plan, meta), nil, nil
 	}
 	plan.ConnectionScope = target.ConnectionScope
-	plan.ActiveSettings = cloneSettings(target.Settings)
+	plan.ActiveSettings = target.Settings.CloneForAgent()
 	plan.Source = cloneSourceReport(target.Source)
 	plan.EnabledTools = append([]toolspec.ID(nil), target.EnabledTools...)
 	if plan.Locked == nil {
@@ -1116,16 +1071,8 @@ func runPromptLoadOptions(overrides serverapi.RunPromptOverrides) config.LoadOpt
 	}
 }
 
-func cloneContinuationRole(role *string) *string {
-	if role == nil {
-		return nil
-	}
-	copyRole := *role
-	return &copyRole
-}
-
 func validateRunPromptOverrideSettings(settings config.Settings, source config.SourceReport) (config.Settings, error) {
-	validated := cloneSettings(settings)
+	validated := settings
 	sources := cloneMapOrEmpty(source.Sources)
 	config.InheritReviewerSettings(&validated, sources)
 	if err := config.ValidateSettingsWithSources(validated, sources); err != nil {
@@ -1160,20 +1107,16 @@ func (p Planner) openStore(ctx context.Context, req SessionRequest) (*session.St
 }
 
 func (p Planner) SelectedSessionPromptFacingTargetFromMeta(ctx context.Context, meta session.Meta, allocateReplacement bool) (PreparedBaseTarget, error) {
-	active, source, _, scope, err := resolveSessionContextSettings(ctx, p.Config, meta, false, p.Rotation, allocateReplacement)
+	target, _, err := resolveSessionContextSettings(ctx, p.Config, meta, false, p.Rotation, allocateReplacement)
 	if err != nil {
 		return PreparedBaseTarget{}, err
 	}
-	enabledTools, err := ActiveToolIDsForPlan(active, source, meta.Locked)
+	target.EnabledTools, err = ActiveToolIDsForPlan(target.Settings, target.Source, meta.Locked)
 	if err != nil {
 		return PreparedBaseTarget{}, err
 	}
-	return PreparedBaseTarget{
-		ConnectionScope: scope,
-		Settings:        cloneSettings(active),
-		Source:          cloneSourceReport(source),
-		EnabledTools:    append([]toolspec.ID(nil), enabledTools...),
-	}, nil
+	target.Settings = target.Settings.CloneForAgent()
+	return target, nil
 }
 
 func (p Planner) createSession(

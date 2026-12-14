@@ -82,12 +82,26 @@ func prepareSimpleResultGroupCall(
 		Name:  string(toolspec.ToolExecCommand),
 		Input: []byte(`{"cmd":"true"}`),
 	}, engine.transcriptWorkingDir())
-	if err := engine.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}}})); err != nil {
+	if err := engine.steer(stepID, steerSilentMessageIntent(llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}})); err != nil {
 		t.Fatalf("persist result group call %s: %v", callID, err)
 	}
+	recordResultGroupTestCallStart(t, engine, stepID, call)
+}
+
+func recordResultGroupTestCallStart(t *testing.T, engine *Engine, stepID string, call llm.ToolCall) {
+	t.Helper()
 	if _, err := engine.transcriptRuntimeState().RecordLiveToolStart(stepID, call); err != nil {
-		t.Fatalf("record live result group call %s: %v", callID, err)
+		t.Fatalf("record live result group call %s: %v", call.ID, err)
 	}
+}
+
+func reportAndFlushSingleResult(t *testing.T, engine *Engine, stepID string, call llm.ToolCall, result tools.Result) error {
+	t.Helper()
+	collector, err := newResultGroupCollector([]resultGroupCallIdentity{resultGroupIdentityFromToolCall(call)})
+	if err != nil {
+		t.Fatalf("new result group for %s: %v", call.ID, err)
+	}
+	return reportAndFlushResult(engine, stepID, collector, resultGroupUnit{result: result})
 }
 
 func reportAndFlushSimpleResultGroup(
@@ -96,12 +110,15 @@ func reportAndFlushSimpleResultGroup(
 	collector *resultGroupCollector,
 	callID string,
 ) error {
-	stepID = runtimeTestStepID(stepID)
+	return reportAndFlushResult(engine, runtimeTestStepID(stepID), collector, testResultGroupUnit(callID))
+}
+
+func reportAndFlushResult(engine *Engine, stepID string, collector *resultGroupCollector, unit resultGroupUnit) error {
 	var outcome *resultGroupReportOutcome
 	return engine.steer(stepID, steerResultGroupReportIntent(
 		collector,
-		runtimeids.ToolCallID(callID),
-		testResultGroupUnit(callID),
+		unit.result.CallID,
+		unit,
 		&outcome,
 	),
 		steerResultGroupFlushIntent(collector),
@@ -278,7 +295,7 @@ func TestResultGroupFlushCommitsOutOfOrderReadyResultsInRosterOrder(t *testing.T
 	for index, call := range calls {
 		normalized[index] = normalizeToolCallForTranscript(call, engine.transcriptWorkingDir())
 	}
-	if err := engine.steer(activeStepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleAssistant, ToolCalls: normalized}})); err != nil {
+	if err := engine.steer(activeStepID, steerSilentMessageIntent(llm.Message{Role: llm.RoleAssistant, ToolCalls: normalized})); err != nil {
 		t.Fatalf("persist result group calls: %v", err)
 	}
 	for _, call := range normalized {

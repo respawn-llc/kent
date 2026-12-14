@@ -109,17 +109,18 @@ func (a *Authority) retireRuntimeAbortResource(ctx context.Context, resource *ag
 		resource.mu.Unlock()
 		return nil
 	}
-	if resource.state != AgentResourceReady ||
-		resource.steps != 0 {
+	if resource.state != AgentResourceReady {
 		descriptor := resource.descriptorLocked()
 		resource.mu.Unlock()
 		return fmt.Errorf(
-			"retire runtime-aborted resource %s generation %d from state %d with live ownership",
+			"retire runtime-aborted resource %s generation %d from state %d",
 			descriptor.Ref.SessionID(),
 			descriptor.Ref.Generation(),
 			descriptor.State,
 		)
 	}
+	// A Worktree transition can abort while the outer Agent Step is ending.
+	// Mark the resource as draining before closeResource waits for that Step.
 	_, err := a.closeAdmittedResourceLocked(ctx, resource)
 	return err
 }

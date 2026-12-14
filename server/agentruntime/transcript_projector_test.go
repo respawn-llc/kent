@@ -7,6 +7,7 @@ import (
 
 	"core/server/llm"
 	"core/server/sessionstore"
+	"core/server/tools"
 	"core/shared/config"
 	"core/shared/textutil"
 	"core/shared/toolspec"
@@ -43,9 +44,7 @@ func TestPersistedTranscriptScanReconstructsPersistedTranscript(t *testing.T) {
 		appendPersistedTranscriptRecord(t, store, llm.Message{Role: llm.RoleUser, Content: textutil.Value("hello")}),
 		appendPersistedTranscriptRecord(t, store, llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "call-1", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{"command":"pwd"}`)}}}),
 		appendPersistedTranscriptRecord(t, store, storedToolCompletion{
-			CallID: "call-1",
-			Name:   string(toolspec.ToolExecCommand),
-			Output: toolOutput,
+			Result: tools.Result{CallID: "call-1", Name: toolspec.ToolExecCommand, Output: toolOutput},
 			ProviderItems: []llm.ResponseItem{{
 				Type:   llm.ResponseItemTypeFunctionCallOutput,
 				CallID: textutil.Value("call-1"),
@@ -108,7 +107,7 @@ func TestPersistedTranscriptScanRestoresMaterializedToolResultFromCompletion(t *
 	output := json.RawMessage(`{"output":"/tmp","exit_code":0,"truncated":false}`)
 	records := []session.EventRecord{
 		appendPersistedTranscriptRecord(t, store, storedToolCompletion{
-			CallID: callID, Name: string(toolspec.ToolExecCommand), Output: output,
+			Result: tools.Result{CallID: callID, Name: toolspec.ToolExecCommand, Output: output},
 			ProviderItems: []llm.ResponseItem{{
 				Type:   llm.ResponseItemTypeFunctionCallOutput,
 				CallID: textutil.Value(callID), Name: textutil.Value(string(toolspec.ToolExecCommand)),
@@ -210,9 +209,11 @@ func TestPersistedTranscriptScanProjectsTypedDeveloperAndToolResultMetadata(t *t
 			}},
 		}),
 		appendPersistedTranscriptRecord(t, store, storedToolCompletion{
-			CallID: callID, Name: string(toolspec.ToolExecCommand), IsError: true,
-			Summary: textutil.Value("permission denied"), CondensedText: textutil.Value("permission denied compact"),
-			Output: json.RawMessage(`{"error":"permission denied"}`),
+			Result: tools.Result{
+				CallID: callID, Name: toolspec.ToolExecCommand, IsError: true,
+				Summary: textutil.Value("permission denied"), CondensedText: textutil.Value("permission denied compact"),
+				Output: json.RawMessage(`{"error":"permission denied"}`),
+			},
 			ProviderItems: []llm.ResponseItem{{
 				Type:   llm.ResponseItemTypeFunctionCallOutput,
 				CallID: textutil.Value(callID), Name: textutil.Value(string(toolspec.ToolExecCommand)),
@@ -348,8 +349,10 @@ func persistedDeletionPresentation(t *testing.T, presentation any) *transcript.T
 			}},
 		}),
 		appendPersistedTranscriptRecord(t, store, storedToolCompletion{
-			CallID: callID, Name: string(toolspec.ToolPatch), Output: json.RawMessage(`{"ok":true}`),
-			Presentation: decoded.Meta,
+			Result: tools.Result{
+				CallID: callID, Name: toolspec.ToolPatch, Output: json.RawMessage(`{"ok":true}`),
+				Presentation: decoded.Meta,
+			},
 			ProviderItems: []llm.ResponseItem{{
 				Type:   llm.ResponseItemTypeCustomToolOutput,
 				CallID: textutil.Value(callID),

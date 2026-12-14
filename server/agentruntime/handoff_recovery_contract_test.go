@@ -15,11 +15,11 @@ import (
 func TestForkedSessionPreservesHandoffHistoryWithoutResumingIt(t *testing.T) {
 	store := mustCreateFileTestSession(t)
 	engine := mustNewHandoffTestEngine(t, store, &fakeClient{}, Config{})
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("first")}})); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("first")})); err != nil {
 		t.Fatalf("persist first user message: %v", err)
 	}
 	handoffCall := persistSuccessfulTriggerHandoff(t, engine, "fork-handoff")
-	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("fork anchor")}})); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("fork anchor")})); err != nil {
 		t.Fatalf("persist fork anchor: %v", err)
 	}
 
@@ -33,7 +33,7 @@ func TestForkedSessionPreservesHandoffHistoryWithoutResumingIt(t *testing.T) {
 		t.Fatalf("fork handoff session: %v", err)
 	}
 	forked := mustNewHandoffTestEngine(t, forkedStore, &fakeClient{}, Config{})
-	if pending := forked.handoffRuntimeState().RequestSnapshot(); pending != nil {
+	if pending := forked.compaction.RequestSnapshot(); pending != nil {
 		t.Fatal("fork resumed unfinished handoff")
 	}
 	assertBoundedTriggerHandoffCompletion(t, forkedStore, string(handoffCall.ID), false)
@@ -54,7 +54,7 @@ func TestTriggerHandoffRejectsUnavailableAdmissionWithoutQueueing(t *testing.T) 
 		{
 			name: "auto compaction disabled",
 			setup: func(engine *Engine) {
-				engine.compactionRuntimeState().SetSoonReminderIssued(true)
+				engine.compaction.SetSoonReminderIssued(true)
 				engine.SetAutoCompactionEnabled(context.Background(), false)
 			},
 			want: errHandoffDisabledByUser,
@@ -73,7 +73,7 @@ func TestTriggerHandoffRejectsUnavailableAdmissionWithoutQueueing(t *testing.T) 
 			if !errors.Is(err, testCase.want) {
 				t.Fatalf("trigger handoff error = %v, want %v", err, testCase.want)
 			}
-			if pending := engine.handoffRuntimeState().RequestSnapshot(); pending != nil {
+			if pending := engine.compaction.RequestSnapshot(); pending != nil {
 				t.Fatalf("rejected trigger-handoff queued request: %+v", pending)
 			}
 		})

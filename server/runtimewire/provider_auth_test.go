@@ -60,12 +60,15 @@ func newExpiredConnectionRuntime(t *testing.T, factory RuntimeClientFactory) *ex
 	store := newRuntimeWireSession(t, root, "expired-auth")
 	globalDir := t.TempDir()
 	fixture.resolver = authservice.NewConnectionResolver(globalDir, manager, nil, config.Loaders{})
-	wiring, err := newTestRuntimeWiringWithBackground(t, store, materializedRuntimeWireEventLog(t, store),
-		active, nil, fixture.resolver, nil, nil, requiredRuntimeWireTestOptions(RuntimeWiringOptions{
-			FilesystemContext: runtimeWireFilesystemContext(t, root),
-			GlobalConfigDir:   globalDir,
-			ClientFactory:     factory,
-		}))
+	wiring, err := newTestRuntimeWiring(t, RuntimeInputs{
+		Settings:          active,
+		FilesystemContext: runtimeWireFilesystemContext(t, root),
+		ClientFactory:     factory,
+	}, RuntimeDependencies{
+		Store:              store,
+		ConnectionResolver: fixture.resolver,
+		GlobalConfigDir:    globalDir,
+	})
 	if err != nil {
 		t.Fatalf("opening Session with saved expired credentials: %v", err)
 	}
@@ -165,8 +168,10 @@ func TestRuntimeNativeThinkingUsesActualConnectionDespiteLockedProvider(t *testi
 			id := config.ConnectionID("actual")
 			active.Connection = config.SingleConnection(id)
 			active.Connections = map[config.ConnectionID]config.ProviderConnection{id: test.actual}
-			wiring, err := newTestRuntimeWiringWithBackground(t, store, materializedRuntimeWireEventLog(t, store),
-				active, nil, nil, nil, nil, requiredRuntimeWireTestOptions(RuntimeWiringOptions{FilesystemContext: runtimeWireFilesystemContext(t, root)}))
+			wiring, err := newTestRuntimeWiring(t, RuntimeInputs{
+				Settings:          active,
+				FilesystemContext: runtimeWireFilesystemContext(t, root),
+			}, RuntimeDependencies{Store: store})
 			if err != nil {
 				t.Fatal(err)
 			}

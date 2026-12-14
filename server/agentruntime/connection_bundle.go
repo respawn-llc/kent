@@ -109,7 +109,7 @@ func (e *Engine) selectConnectionWithPreparation(ctx context.Context, stepID str
 	}
 	e.mu.Lock()
 	e.connection = next
-	e.transcriptState.chatProjection().bindTokenEstimator(next.estimator)
+	e.transcriptState.bindTokenEstimator(next.estimator)
 	e.mu.Unlock()
 	release = current.client
 	notice := config.ConnectionReplacement{Previous: *current.id, Current: *replacement.ID}
@@ -120,10 +120,7 @@ func (e *Engine) selectConnectionWithPreparation(ctx context.Context, stepID str
 		return nil, err
 	}
 	event := Event{Kind: EventConnectionReplaced, ConnectionReplacement: &notice}
-	if err := e.steer(stepID, steeringIntent{
-		priority: steeringPriorityRuntimeEvent,
-		items:    []steeringItem{{connectionReplacement: &notice}, {event: &event}},
-	}); err != nil {
+	if err := e.steer(stepID, steerConnectionReplacementIntent(notice), steerEventIntent(event)); err != nil {
 		return nil, err
 	}
 	return next, nil

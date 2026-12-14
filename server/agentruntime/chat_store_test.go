@@ -14,13 +14,35 @@ import (
 	"core/shared/transcriptmodel"
 )
 
+func (s *chatStore) ToolCompletionSnapshot(id runtimeids.ToolCallID) (tools.Result, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	call := s.calls[id]
+	if call == nil || call.completion == nil {
+		return tools.Result{}, false
+	}
+	return call.completion.Result, true
+}
+
+func (s *chatStore) ToolCompletionCount() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	count := 0
+	for _, call := range s.calls {
+		if call.completion != nil {
+			count++
+		}
+	}
+	return count
+}
+
 func TestLocalEntriesCountWithoutChangingProviderHistory(t *testing.T) {
 	t.Parallel()
 	chat := newChatStoreWithCWD(t.TempDir())
-	if err := chat.appendMessage(nil, llm.Message{Role: llm.RoleUser, Content: textutil.Value("request")}); err != nil {
+	if err := chat.AppendMessage(nil, llm.Message{Role: llm.RoleUser, Content: textutil.Value("request")}); err != nil {
 		t.Fatal(err)
 	}
-	before := chat.snapshotItems()
+	before := chat.SnapshotItems()
 	for _, entry := range []ChatEntry{
 		{Text: " \n"},
 		{Text: "notice"},
@@ -31,12 +53,12 @@ func TestLocalEntriesCountWithoutChangingProviderHistory(t *testing.T) {
 		{ToolOutputRepair: &transcript.ToolOutputRepairNotice{}},
 		{ProviderModelMismatch: &transcript.ProviderModelMismatchNotice{}},
 	} {
-		chat.countLocalEntry(entry)
+		chat.CountLocalEntry(entry)
 	}
-	if got := chat.committedEntryCount(); got != 8 {
+	if got := chat.CommittedEntryCount(); got != 8 {
 		t.Fatalf("committed entries = %d, want user plus seven nonblank or typed entries", got)
 	}
-	if got := chat.snapshotItems(); !reflect.DeepEqual(got, before) {
+	if got := chat.SnapshotItems(); !reflect.DeepEqual(got, before) {
 		t.Fatalf("local entries changed provider history: got %+v, want %+v", got, before)
 	}
 }
@@ -45,15 +67,15 @@ func TestHistoryReplacementCountsProjectedRowsAtCommittedBoundary(t *testing.T) 
 	t.Parallel()
 	chat := newChatStoreWithCWD(t.TempDir())
 	items := llm.ItemsFromMessages([]llm.Message{{Role: llm.RoleUser, Content: textutil.Value("summary")}})
-	chat.replaceHistoryAtCommittedEntryStart(nil, items, textutil.Value(12), []ChatEntry{{}, {Text: "summary"}})
-	if got := chat.committedEntryCount(); got != 14 {
+	chat.ReplaceHistoryAtCommittedEntryStart(nil, items, textutil.Value(12), []ChatEntry{{}, {Text: "summary"}})
+	if got := chat.CommittedEntryCount(); got != 14 {
 		t.Fatalf("committed entries = %d, want boundary plus both projected rows", got)
 	}
-	chat.replaceHistoryAtCommittedEntryStart(nil, items, textutil.Value(3), []ChatEntry{{}})
-	if got := chat.committedEntryCount(); got != 15 {
+	chat.ReplaceHistoryAtCommittedEntryStart(nil, items, textutil.Value(3), []ChatEntry{{}})
+	if got := chat.CommittedEntryCount(); got != 15 {
 		t.Fatalf("committed entries = %d, want existing count plus projected row", got)
 	}
-	if got := chat.snapshotItems(); !reflect.DeepEqual(got, llm.PrepareResponsesInputItems(items)) {
+	if got := chat.SnapshotItems(); !reflect.DeepEqual(got, llm.PrepareResponsesInputItems(items)) {
 		t.Fatalf("replacement provider history = %+v, want %+v", got, items)
 	}
 }
@@ -190,7 +212,7 @@ func TestHistoryReplacementRebasesDanglingToolCallStepOwnership(t *testing.T) {
 	items := llm.ItemsFromMessages([]llm.Message{message})
 
 	live := newChatStoreWithCWD(t.TempDir())
-	if err := live.appendMessage(textutil.OptionalExactString(chatStoreTestStepID), message); err != nil {
+	if err := live.AppendMessage(textutil.OptionalExactString(chatStoreTestStepID), message); err != nil {
 		t.Fatalf("append live message: %v", err)
 	}
 	live.replaceHistory(replacementStepID, items)
@@ -229,7 +251,7 @@ func TestConflictingAssistantToolCallStepReturnsError(t *testing.T) {
 	t.Run("before persistence", func(t *testing.T) {
 		store := mustCreateFileTestSession(t)
 		engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-		intent := steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{message})
+		intent := steerMessageIntent(message)
 		if err := steerInActiveTestRun(t, engine, intent); err != nil {
 			t.Fatalf("append initial tool call: %v", err)
 		}
@@ -321,9 +343,7 @@ func TestBuildRequestPreservesMaterializedToolOutputOrder(t *testing.T) {
 	for _, call := range calls {
 		output := json.RawMessage(`{"ok":true}`)
 		if _, _, err := appendTestEvent(t, store, "step", storedToolCompletion{
-			CallID: call.ID,
-			Name:   call.Name,
-			Output: output,
+			Result: tools.Result{CallID: call.ID, Name: toolspec.ID(call.Name), Output: output},
 			ProviderItems: []llm.ResponseItem{{
 				Type:   llm.ResponseItemTypeFunctionCallOutput,
 				CallID: (*string)(textutil.Value(call.ID)),
@@ -386,9 +406,7 @@ func TestHistoryReplacementPrunesPriorToolWorkingState(t *testing.T) {
 	}
 	for _, call := range calls {
 		if _, _, err := appendTestEvent(t, store, "step", storedToolCompletion{
-			CallID: call.ID,
-			Name:   call.Name,
-			Output: json.RawMessage(`{"ok":true}`),
+			Result: tools.Result{CallID: call.ID, Name: toolspec.ID(call.Name), Output: json.RawMessage(`{"ok":true}`)},
 			ProviderItems: []llm.ResponseItem{{
 				Type:   llm.ResponseItemTypeFunctionCallOutput,
 				CallID: (*string)(textutil.Value(call.ID)),

@@ -24,6 +24,7 @@ import (
 	"core/shared/config"
 	"core/shared/jsoncontract"
 	"core/shared/runtimeids"
+	"core/shared/runtimeinput"
 	"core/shared/sessioncontract"
 	"core/shared/textutil"
 	"core/shared/toolspec"
@@ -183,7 +184,7 @@ func compactNowInActiveTestRun(
 			stepID,
 			mode,
 			instructions,
-			false,
+			modelRequestRetriesAllowed,
 		)
 		return compactErr
 	})
@@ -209,9 +210,14 @@ func scheduleSpeculativeCompactionAndWait(t *testing.T, eng *Engine) {
 	waitEngineLifecycleTasks(t, eng)
 }
 
+func requestManualCompaction(e *Engine, ctx context.Context, args string) error {
+	guidance := runtimeinput.NormalizePendingWorkArgument(args)
+	return e.CompactContextAdmissionWithAcceptance(ctx, runtimeinput.ManualCompactionAdmission{Guidance: textutil.OptionalExactString(guidance)}, nil)
+}
+
 func scheduleManualCompactionAndWait(t *testing.T, eng *Engine) {
 	t.Helper()
-	if err := eng.CompactContext(context.Background(), ""); err != nil {
+	if err := requestManualCompaction(eng, context.Background(), ""); err != nil {
 		t.Fatalf("schedule manual compaction: %v", err)
 	}
 	waitEngineLifecycleTasks(t, eng)
@@ -471,7 +477,7 @@ func mustNewTestEngine(t *testing.T, store *session.Store, client llm.Client, re
 	if err != nil {
 		t.Fatalf("new engine: %v", err)
 	}
-	engine.compactionRuntimeState().SetManualCompactionEligible(true)
+	engine.compaction.SetManualCompactionEligible(true)
 	t.Cleanup(func() {
 		if closeErr := engine.Close(); closeErr != nil && !errors.Is(closeErr, ErrEngineClosed) {
 			t.Errorf("close engine: %v", closeErr)
@@ -717,16 +723,7 @@ func appendTestEvent(
 		}
 		record = adapted
 	case storedToolCompletion:
-		result := tools.Result{
-			CallID:        value.CallID,
-			Name:          toolspec.ID(value.Name),
-			Output:        value.Output,
-			IsError:       value.IsError,
-			Summary:       textutil.Pointer(value.Summary),
-			CondensedText: textutil.Pointer(value.CondensedText),
-			Presentation:  value.Presentation,
-		}
-		adapted, err := sessionToolCompletionRecordFromRuntime(result, value.ProviderItems)
+		adapted, err := sessionToolCompletionRecordFromRuntime(value.Result, value.ProviderItems)
 		if err != nil {
 			return session.EventRecord{}, session.CommitReceipt{}, err
 		}
@@ -735,24 +732,6 @@ func appendTestEvent(
 		record = value
 	case session.ReviewerErrorRecord:
 		record = value
-	case map[string]any:
-		body, err := json.Marshal(value)
-		if err != nil {
-			return session.EventRecord{}, session.CommitReceipt{}, err
-		}
-		var completion storedToolCompletion
-		if err := json.Unmarshal(body, &completion); err != nil {
-			return session.EventRecord{}, session.CommitReceipt{}, err
-		}
-		if len(completion.ProviderItems) == 0 {
-			completion.ProviderItems = []llm.ResponseItem{{
-				Type:   llm.ResponseItemTypeFunctionCallOutput,
-				CallID: (*string)(textutil.Value(completion.CallID)),
-				Name:   textutil.Value(completion.Name),
-				Output: completion.Output,
-			}}
-		}
-		return appendTestEvent(t, store, stepID, completion)
 	default:
 		return session.EventRecord{}, session.CommitReceipt{},
 			fmt.Errorf("unsupported typed test event payload %T", payload)

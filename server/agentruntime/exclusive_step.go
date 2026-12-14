@@ -17,40 +17,34 @@ var ErrAgentBusy = errors.New("agent is busy")
 
 var ErrEngineClosed = errors.New("runtime engine is closed")
 
-var ErrExclusiveStepReservationPending = errors.New("manual compaction is already pending")
-
 type defaultExclusiveStepLifecycle struct {
 	engine *Engine
 
-	mu                 sync.Mutex
-	active             *exclusiveRunState
-	nextWaiters        []*exclusiveStepWaiter
-	heldReservation    *exclusiveStepReservation
-	heldWaiter         *exclusiveStepWaiter
-	reservationWaiters map[*exclusiveStepReservation]*exclusiveStepWaiter
-	reservations       map[*exclusiveStepReservation]struct{}
-	suspended          *exclusiveRunState
-	boundaryReady      bool
-	boundaryDone       chan struct{}
-	runSeq             uint64
-	publicationDepth   uint8
-	publicationDone    chan struct{}
+	mu               sync.Mutex
+	active           *exclusiveRunState
+	nextWaiters      []*exclusiveStepWaiter
+	heldReservation  *exclusiveStepWaiter
+	suspended        *exclusiveRunState
+	boundaryDone     chan struct{}
+	publicationDepth uint8
+	publicationDone  chan struct{}
 }
 
 type exclusiveStepWaiter struct {
-	ready       chan struct{}
-	reservation *exclusiveStepReservation
+	ready chan struct{}
+	// Reserved operations enter the queue at acceptance and retain their
+	// owner through release. Ordinary callers enqueue only when busy.
+	owner       *defaultExclusiveStepLifecycle
+	pendingWork *pendingOperationalWork
 }
 
 type exclusiveRunState struct {
-	sequence          uint64
 	activeKind        ActiveKind
 	cancel            context.CancelFunc
 	stepID            string
 	startedAt         time.Time
 	closing           bool
 	interrupted       bool
-	reservation       *exclusiveStepReservation
 	turnStateLifetime *llm.CodexTurnStateLifetime
 }
 
@@ -62,82 +56,49 @@ func (s *defaultExclusiveStepLifecycle) RunNext(ctx context.Context, options exc
 	return s.run(ctx, options, true, fn)
 }
 
-func (s *defaultExclusiveStepLifecycle) AcquireReservation(reservation *exclusiveStepReservation) error {
-	if reservation == nil || !reservation.Kind.valid() {
-		return errors.New("exclusive step reservation is invalid")
+func (s *defaultExclusiveStepLifecycle) reserve(pending *pendingOperationalWork) (*exclusiveStepWaiter, error) {
+	// BeginRetirement checks for queued work under this same admission lock.
+	s.engine.lifecycleMu.Lock()
+	defer s.engine.lifecycleMu.Unlock()
+	if s.engine.closed.Load() {
+		return nil, ErrEngineClosed
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.reservationPendingLocked(reservation) {
-		return ErrExclusiveStepReservationPending
+	if pending != nil {
+		pending.order = *s.engine.nextPendingWorkSteerAdmission()
 	}
-	if reservation.pendingWork != nil {
-		if reservation.pendingWork.order != 0 {
-			return errors.New("operational Pending Work admission order is already assigned")
-		}
-		reservation.pendingWork.order = *s.engine.nextPendingWorkSteerAdmission()
-	}
-	waiter := &exclusiveStepWaiter{ready: make(chan struct{}), reservation: reservation}
-	if s.reservationWaiters == nil {
-		s.reservationWaiters = make(map[*exclusiveStepReservation]*exclusiveStepWaiter)
-		s.reservations = make(map[*exclusiveStepReservation]struct{})
-	}
-	s.reservationWaiters[reservation] = waiter
-	s.reservations[reservation] = struct{}{}
-	if s.heldReservation == nil {
-		s.heldReservation = reservation
-		s.heldWaiter = waiter
-	}
+	waiter := &exclusiveStepWaiter{ready: make(chan struct{}), owner: s, pendingWork: pending}
 	insertAt := len(s.nextWaiters)
-	if reservation.queueable {
-		for index, queued := range s.nextWaiters {
-			if queued.reservation == nil {
-				select {
-				case <-queued.ready:
-					continue
-				default:
-				}
-				insertAt = index
-				break
-			}
+	for index, queued := range s.nextWaiters {
+		if queued.owner != nil {
+			continue
 		}
+		select {
+		case <-queued.ready:
+			continue
+		default:
+		}
+		insertAt = index
+		break
 	}
-	s.nextWaiters = append(s.nextWaiters, nil)
-	copy(s.nextWaiters[insertAt+1:], s.nextWaiters[insertAt:])
-	s.nextWaiters[insertAt] = waiter
+	s.nextWaiters = slices.Insert(s.nextWaiters, insertAt, waiter)
 	s.notifyNextWaiterLocked()
-	return nil
+	return waiter, nil
 }
 
-func (s *defaultExclusiveStepLifecycle) ReleaseReservation(reservation *exclusiveStepReservation) {
-	if s == nil || s.engine == nil {
-		panic("exclusive step reservation release requires an Engine")
-	}
+func (s *defaultExclusiveStepLifecycle) release(reservation *exclusiveStepWaiter) {
 	s.mu.Lock()
-	if reservation == nil || s.reservations == nil {
+	if reservation == nil || reservation.owner != s {
 		panic("exclusive step reservation release does not match the held reservation")
 	}
-	if _, known := s.reservations[reservation]; !known {
-		panic("exclusive step reservation release does not match the held reservation")
-	}
+	reservation.owner = nil
 	pending := reservation.pendingWork != nil
-	reservation.pendingWork = nil
-	if waiter := s.reservationWaiters[reservation]; waiter != nil {
-		index := slices.Index(s.nextWaiters, waiter)
-		if index >= 0 {
-			s.nextWaiters = append(s.nextWaiters[:index], s.nextWaiters[index+1:]...)
-		}
-		if s.boundaryDone != nil {
-			close(s.boundaryDone)
-			s.boundaryDone = nil
-			s.boundaryReady = false
-		}
-		delete(s.reservationWaiters, reservation)
+	if index := slices.Index(s.nextWaiters, reservation); index >= 0 {
+		s.removeWaiterLocked(index)
 	}
-	delete(s.reservations, reservation)
 	if s.heldReservation == reservation {
 		s.heldReservation = nil
-		s.heldWaiter = nil
 	}
 	s.notifyNextWaiterLocked()
 	s.mu.Unlock()
@@ -148,13 +109,10 @@ func (s *defaultExclusiveStepLifecycle) ReleaseReservation(reservation *exclusiv
 }
 
 func (s *defaultExclusiveStepLifecycle) run(ctx context.Context, options exclusiveStepOptions, waitForNext bool, fn func(stepCtx context.Context, stepID string) error) (err error) {
-	var stepCtx context.Context
-	var stepID string
-	if waitForNext {
-		stepCtx, stepID, err = s.beginNext(ctx, options)
-	} else {
-		stepCtx, stepID, err = s.begin(ctx, options)
+	if ctx == nil {
+		ctx = context.Background()
 	}
+	stepCtx, stepID, err := s.begin(ctx, options, waitForNext)
 	if err != nil {
 		return err
 	}
@@ -282,7 +240,8 @@ func (s *defaultExclusiveStepLifecycle) publishTerminalStep(
 		if assistant != nil {
 			s.engine.maybeReserveEagerCompaction(snapshot.ActiveKind, *assistant)
 		}
-		if options.EmitRunState && snapshot.ActiveKind == ActiveKindUserTurn {
+		if options.EmitRunState && snapshot.ActiveKind == ActiveKindUserTurn &&
+			(options.QueuedTurn == nil || options.QueuedTurn.Committed) {
 			// Admit Goal work before settling the Live Run that accepted the message.
 			// Its first Step cannot start until this terminal publication ends.
 			goalErr = s.engine.startGoalLoop(false)
@@ -402,13 +361,16 @@ func (s *defaultExclusiveStepLifecycle) runCurrentLocked(run *exclusiveRunState)
 	if run == nil {
 		return false
 	}
-	return (s.active != nil && s.active.sequence == run.sequence) ||
-		(s.suspended != nil && s.suspended.sequence == run.sequence)
+	return s.active == run || s.suspended == run
 }
 
 func (s *defaultExclusiveStepLifecycle) IsBusy() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.busyLocked()
+}
+
+func (s *defaultExclusiveStepLifecycle) busyLocked() bool {
 	return s.active != nil || s.heldReservation != nil || s.publicationDepth > 0 || len(s.nextWaiters) > 0
 }
 
@@ -463,170 +425,100 @@ func (s *defaultExclusiveStepLifecycle) closeActiveStepQueue(stepID string) {
 	s.active.closing = true
 }
 
-func (s *defaultExclusiveStepLifecycle) begin(ctx context.Context, options exclusiveStepOptions) (context.Context, string, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := validateExclusiveStepStart(ctx, options); err != nil {
-		return nil, "", err
+func (s *defaultExclusiveStepLifecycle) begin(ctx context.Context, options exclusiveStepOptions, waitForNext bool) (context.Context, string, error) {
+	if !options.ActiveKind.Valid() {
+		return nil, "", errors.New("exclusive step active kind is required")
 	}
 	s.mu.Lock()
-	if s.active != nil || s.heldReservation != nil || s.publicationDepth > 0 || len(s.nextWaiters) > 0 {
-		s.mu.Unlock()
-		return nil, "", ErrAgentBusy
-	}
-	if err := ctx.Err(); err != nil {
+	if err := context.Cause(ctx); err != nil {
 		s.mu.Unlock()
 		return nil, "", err
 	}
-	stepCtx, stepID := s.activateLocked(ctx, options)
-	s.mu.Unlock()
-	return s.publishStepBegan(options, stepCtx, stepID)
-}
-
-func (s *defaultExclusiveStepLifecycle) beginNext(ctx context.Context, options exclusiveStepOptions) (context.Context, string, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := validateExclusiveStepStart(ctx, options); err != nil {
-		return nil, "", err
-	}
-
-	s.mu.Lock()
-	if s.reservationPendingLocked(options.Reservation) {
+	if s.engine.closed.Load() {
 		s.mu.Unlock()
-		return nil, "", ErrExclusiveStepReservationPending
+		return nil, "", ErrEngineClosed
 	}
-	if options.Reservation == nil && s.active == nil && s.heldReservation == nil && s.publicationDepth == 0 && len(s.nextWaiters) == 0 {
+	waiter := options.Reservation
+	if waiter == nil && !s.busyLocked() {
 		stepCtx, stepID := s.activateLocked(ctx, options)
 		s.mu.Unlock()
 		return s.publishStepBegan(options, stepCtx, stepID)
 	}
-	var waiter *exclusiveStepWaiter
-	if options.Reservation != nil {
-		waiter = s.reservationWaiters[options.Reservation]
+	if !waitForNext {
+		s.mu.Unlock()
+		return nil, "", ErrAgentBusy
 	}
 	if waiter == nil {
-		if options.Reservation != nil {
-			s.mu.Unlock()
-			return nil, "", errors.New("exclusive step reservation has no queued boundary token")
-		}
 		waiter = &exclusiveStepWaiter{ready: make(chan struct{})}
 		s.nextWaiters = append(s.nextWaiters, waiter)
+	} else if waiter.owner != s || !slices.Contains(s.nextWaiters, waiter) {
+		s.mu.Unlock()
+		return nil, "", errors.New("exclusive step reservation has no queued boundary token")
 	}
-	s.mu.Unlock()
 
 	for {
+		ready := waiter.ready
+		s.mu.Unlock()
 		select {
 		case <-ctx.Done():
-		case <-waiter.ready:
+		case <-ready:
 		}
-		if err := ctx.Err(); err != nil {
-			idle := s.cancelNextWaiter(waiter)
+		s.mu.Lock()
+		err := context.Cause(ctx)
+		if err == nil && s.engine.closed.Load() {
+			err = ErrEngineClosed
+		}
+		if err != nil {
+			// The reservation owner releases on every exit, including cancellation.
+			if waiter.owner != nil {
+				s.mu.Unlock()
+				return nil, "", err
+			}
+			s.removeWaiterLocked(slices.Index(s.nextWaiters, waiter))
+			s.notifyNextWaiterLocked()
+			idle := !s.busyLocked()
+			s.mu.Unlock()
 			if idle {
 				s.scheduleIdleWork(true)
 			}
-			return nil, "", context.Cause(ctx)
-		}
-
-		stepCtx, stepID, retry, err := s.claimNextWaiter(ctx, options, waiter)
-		if err != nil {
 			return nil, "", err
 		}
-		if retry {
+		if len(s.nextWaiters) == 0 || s.nextWaiters[0] != waiter {
+			s.mu.Unlock()
+			return nil, "", errors.New("exclusive step next-boundary reservation invariant violated")
+		}
+		if !s.canStartNextLocked() {
+			waiter.ready = make(chan struct{})
 			continue
 		}
-		return s.publishStepBegan(options, stepCtx, stepID)
-	}
-}
-
-func (s *defaultExclusiveStepLifecycle) claimNextWaiter(
-	ctx context.Context,
-	options exclusiveStepOptions,
-	waiter *exclusiveStepWaiter,
-) (context.Context, string, bool, error) {
-	var stepCtx context.Context
-	var stepID string
-	retry := false
-	claim := func() (bool, error) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if len(s.nextWaiters) == 0 || s.nextWaiters[0] != waiter {
-			return false, errors.New("exclusive step next-boundary reservation invariant violated")
-		}
-		if err := ctx.Err(); err != nil {
-			return false, context.Cause(ctx)
-		}
-		if s.suspended != nil || (s.active != nil && !s.boundaryReady) || s.publicationDepth > 0 {
-			waiter.ready = make(chan struct{})
-			retry = true
-			return false, nil
-		}
-		pending := waiter.reservation != nil && waiter.reservation.pendingWork != nil
-		if pending {
-			waiter.reservation.pendingWork = nil
-		}
-		s.nextWaiters = s.nextWaiters[1:]
+		pending := waiter.pendingWork != nil
+		waiter.pendingWork = nil
+		s.nextWaiters = slices.Delete(s.nextWaiters, 0, 1)
+		// The queue owns admission until claim. The selected operation then
+		// holds its slot through post-Step effects and explicit release.
+		s.heldReservation = options.Reservation
 		if s.active != nil {
 			s.suspended = s.active
-			s.active = nil
-			s.boundaryReady = false
 		}
-		if waiter == s.heldWaiter {
-			s.heldWaiter = nil
+		stepCtx, stepID := s.activateLocked(ctx, options)
+		s.mu.Unlock()
+		if pending {
+			s.engine.publishPendingWorkChanged()
 		}
-		if options.Reservation != nil {
-			delete(s.reservationWaiters, options.Reservation)
-		}
-		stepCtx, stepID = s.activateLocked(ctx, options)
-		return pending, nil
-	}
-	if waiter.reservation == nil {
-		_, err := claim()
-		return stepCtx, stepID, retry, err
-	}
-	changed, err := claim()
-	if changed {
-		s.engine.publishPendingWorkChanged()
-	}
-	return stepCtx, stepID, retry, err
-}
-
-func validateExclusiveStepStart(ctx context.Context, options exclusiveStepOptions) error {
-	if err := context.Cause(ctx); err != nil {
-		return err
-	}
-	if !options.ActiveKind.Valid() {
-		return errors.New("exclusive step active kind is required")
-	}
-	if options.Reservation != nil && !options.Reservation.Kind.valid() {
-		return errors.New("exclusive step reservation kind is invalid")
-	}
-	return nil
-}
-
-func (kind exclusiveStepReservationKind) valid() bool {
-	switch kind {
-	case exclusiveStepReservationManualCompaction, exclusiveStepReservationWorktreeTransition:
-		return true
-	default:
-		return false
+		return s.publishStepBegan(options, stepCtx, stepID)
 	}
 }
 
 func (s *defaultExclusiveStepLifecycle) activateLocked(ctx context.Context, options exclusiveStepOptions) (context.Context, string) {
 	stepCtx, cancel := context.WithCancel(ctx)
-	s.runSeq++
 	stepID := uuid.NewString()
 	startedAt := time.Now().UTC()
 	turnStateLifetime := llm.NewCodexTurnStateLifetime()
 	s.active = &exclusiveRunState{
-		sequence:          s.runSeq,
 		activeKind:        options.ActiveKind,
 		cancel:            cancel,
 		stepID:            stepID,
 		startedAt:         startedAt,
-		reservation:       options.Reservation,
 		turnStateLifetime: turnStateLifetime,
 	}
 	return stepCtx, stepID
@@ -659,43 +551,23 @@ func (s *defaultExclusiveStepLifecycle) activeOwnsExternalLifecycle() bool {
 	return s.active != nil && s.suspended == nil
 }
 
-func (s *defaultExclusiveStepLifecycle) reservationPendingLocked(reservation *exclusiveStepReservation) bool {
-	if reservation != nil && reservation.queueable {
-		return false
+func (s *defaultExclusiveStepLifecycle) removeWaiterLocked(index int) {
+	s.nextWaiters[index].pendingWork = nil
+	s.nextWaiters = slices.Delete(s.nextWaiters, index, index+1)
+	// Before claim the queue head owns the boundary. After claim only
+	// terminal publication of the nested Step can resume the outer Step.
+	if index == 0 && s.suspended == nil && s.boundaryDone != nil {
+		s.finishBoundaryLocked()
 	}
-	return reservation != nil && s.heldReservation != nil && s.heldReservation != reservation && s.heldReservation.Kind == reservation.Kind
 }
 
-func (s *defaultExclusiveStepLifecycle) cancelNextWaiter(waiter *exclusiveStepWaiter) bool {
-	idle := false
-	s.mu.Lock()
-	if waiter.reservation != nil && waiter.reservation == s.heldReservation {
-		s.mu.Unlock()
-		return false
-	}
-	index := slices.Index(s.nextWaiters, waiter)
-	removed := index >= 0
-	pending := removed && waiter.reservation != nil && waiter.reservation.pendingWork != nil
-	if pending {
-		waiter.reservation.pendingWork = nil
-	}
-	if removed {
-		s.nextWaiters = append(s.nextWaiters[:index], s.nextWaiters[index+1:]...)
-	}
-	s.notifyNextWaiterLocked()
-	idle = removed && s.active == nil && s.publicationDepth == 0 && len(s.nextWaiters) == 0
-	s.mu.Unlock()
-	if pending {
-		s.engine.publishPendingWorkChanged()
-	}
-	return idle
+func (s *defaultExclusiveStepLifecycle) canStartNextLocked() bool {
+	return s.suspended == nil && (s.active == nil || s.boundaryDone != nil) &&
+		s.publicationDepth == 0 && s.heldReservation == nil
 }
 
 func (s *defaultExclusiveStepLifecycle) notifyNextWaiterLocked() {
-	if s.suspended != nil || (s.active != nil && !s.boundaryReady) || s.publicationDepth > 0 || len(s.nextWaiters) == 0 {
-		return
-	}
-	if s.heldReservation != nil && s.heldWaiter == nil {
+	if len(s.nextWaiters) == 0 || !s.canStartNextLocked() {
 		return
 	}
 	select {
@@ -709,13 +581,6 @@ func (s *defaultExclusiveStepLifecycle) scheduleIdleWork(scheduleQueuedUserWork 
 	if !scheduleQueuedUserWork || !s.engine.scheduleQueuedUserInjections() {
 		s.engine.backgroundFlow.ScheduleIfIdle()
 	}
-}
-
-func (s *defaultExclusiveStepLifecycle) end() {
-	s.mu.Lock()
-	s.active = nil
-	s.notifyNextWaiterLocked()
-	s.mu.Unlock()
 }
 
 func (s *defaultExclusiveStepLifecycle) beginTerminalPublication(stepID string) (stoppedStandaloneCompaction bool) {
@@ -734,13 +599,15 @@ func (s *defaultExclusiveStepLifecycle) finishTerminalPublication() {
 	if s.suspended != nil {
 		s.active = s.suspended
 		s.suspended = nil
-		if s.boundaryDone != nil {
-			close(s.boundaryDone)
-			s.boundaryDone = nil
-		}
+		s.finishBoundaryLocked()
 	}
 	s.finishPublicationLocked()
 	s.mu.Unlock()
+}
+
+func (s *defaultExclusiveStepLifecycle) finishBoundaryLocked() {
+	close(s.boundaryDone)
+	s.boundaryDone = nil
 }
 
 func (s *defaultExclusiveStepLifecycle) beginPublicationLocked() {
@@ -781,10 +648,11 @@ func (s *defaultExclusiveStepLifecycle) waitForPublicationLocked() {
 }
 
 func (s *defaultExclusiveStepLifecycle) DrainAgentStepBoundary(ctx context.Context) error {
-	if s.activeAgentStepID() == nil {
+	stepID := s.activeAgentStepID()
+	if stepID == nil {
 		return nil
 	}
-	return s.drainAgentStepBoundary(ctx)
+	return s.drainAgentStepBoundary(ctx, *stepID)
 }
 
 func (s *defaultExclusiveStepLifecycle) CompleteAgentStepBoundary(ctx context.Context) error {
@@ -792,9 +660,9 @@ func (s *defaultExclusiveStepLifecycle) CompleteAgentStepBoundary(ctx context.Co
 	if stepID == nil {
 		return nil
 	}
-	s.engine.compactionRuntimeState().SetManualCompactionEligible(true)
+	s.engine.compaction.SetManualCompactionEligible(true)
 	s.engine.persistManualCompactEligibilityBestEffort(*stepID, true)
-	return s.drainAgentStepBoundary(ctx)
+	return s.drainAgentStepBoundary(ctx, *stepID)
 }
 
 func (s *defaultExclusiveStepLifecycle) activeAgentStepID() *string {
@@ -807,15 +675,11 @@ func (s *defaultExclusiveStepLifecycle) activeAgentStepID() *string {
 	return &stepID
 }
 
-func (s *defaultExclusiveStepLifecycle) drainAgentStepBoundary(ctx context.Context) error {
-	stepID := s.activeAgentStepID()
-	if stepID == nil {
-		return nil
-	}
+func (s *defaultExclusiveStepLifecycle) drainAgentStepBoundary(ctx context.Context, stepID string) error {
 	if err := s.engine.drainRuntimeOperations(ctx); err != nil {
 		return err
 	}
-	if err := s.engine.takeApprovalCommentaryError(*stepID); err != nil {
+	if err := s.engine.takeApprovalCommentaryError(stepID); err != nil {
 		return err
 	}
 	return s.drainBoundaryReservations(ctx)
@@ -824,29 +688,27 @@ func (s *defaultExclusiveStepLifecycle) drainAgentStepBoundary(ctx context.Conte
 func (s *defaultExclusiveStepLifecycle) drainBoundaryReservations(ctx context.Context) error {
 	for {
 		s.mu.Lock()
+		if s.engine.closed.Load() {
+			s.mu.Unlock()
+			return ErrEngineClosed
+		}
 		if s.active == nil || s.suspended != nil || !isAgentStepKind(s.active.activeKind) ||
-			len(s.nextWaiters) == 0 || s.nextWaiters[0].reservation == nil {
+			len(s.nextWaiters) == 0 || s.nextWaiters[0].owner == nil {
 			s.mu.Unlock()
 			return nil
 		}
 		done := make(chan struct{})
 		s.boundaryDone = done
-		s.boundaryReady = true
 		s.notifyNextWaiterLocked()
 		s.mu.Unlock()
 		select {
 		case <-ctx.Done():
 			s.mu.Lock()
-			nested := s.suspended != nil || (s.active != nil && s.active.activeKind == ActiveKindCompaction)
-			if !nested && s.boundaryDone == done {
-				s.boundaryDone = nil
-				s.boundaryReady = false
-				close(done)
+			if s.suspended == nil && s.boundaryDone == done {
+				s.finishBoundaryLocked()
 			}
 			s.mu.Unlock()
-			if nested {
-				<-done
-			}
+			<-done
 			return ctx.Err()
 		case <-done:
 		}
@@ -874,17 +736,7 @@ func (s *defaultExclusiveStepLifecycle) BeginAgentStepBoundary(ctx context.Conte
 			break
 		}
 	}
-	if err := s.engine.takeApprovalCommentaryError(*stepID); err != nil {
-		return err
-	}
-	s.EndAgentStepBoundary()
-	return nil
-}
-
-func (s *defaultExclusiveStepLifecycle) EndAgentStepBoundary() {
-	s.mu.Lock()
-	s.boundaryReady = false
-	s.mu.Unlock()
+	return s.engine.takeApprovalCommentaryError(*stepID)
 }
 
 func (s *defaultExclusiveStepLifecycle) snapshotLocked() *RunSnapshot {

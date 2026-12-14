@@ -54,13 +54,15 @@ func TestConsumptionFollowsServingConnection(t *testing.T) {
 		clients[request.Connection.ID] = client
 		return client, nil
 	})
-	wiring, err := newTestRuntimeWiringWithBackground(t, sessionStore, materializedRuntimeWireEventLog(t, sessionStore),
-		settings, nil, nil, nil, nil,
-		requiredRuntimeWireTestOptions(RuntimeWiringOptions{
-			Context:           t.Context(),
-			FilesystemContext: runtimeWireFilesystemContext(t, root), ClientFactory: factory,
-			ConnectionRotation: rotation,
-		}))
+	wiring, err := newTestRuntimeWiring(t, RuntimeInputs{
+		Settings:          settings,
+		FilesystemContext: runtimeWireFilesystemContext(t, root),
+		ClientFactory:     factory,
+	}, RuntimeDependencies{
+		Store:              sessionStore,
+		Context:            t.Context(),
+		ConnectionRotation: rotation,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

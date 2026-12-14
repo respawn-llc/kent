@@ -76,7 +76,7 @@ func assertInactiveGoalCompaction(t *testing.T, engine *Engine, name string) {
 	t.Helper()
 	stepID, finish := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer finish()
-	if err := engine.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input " + name)}})); err != nil {
+	if err := engine.steer(stepID, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("input " + name)})); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 	_, receipt, err := engine.compactNow(
@@ -84,7 +84,7 @@ func assertInactiveGoalCompaction(t *testing.T, engine *Engine, name string) {
 		stepID,
 		compactionModeManual,
 		compactionInstructionsInput{},
-		false,
+		modelRequestRetriesAllowed,
 	)
 	if err != nil || !receipt.Committed {
 		t.Fatalf("compact inactive goal context: receipt=%+v error=%v", receipt, err)
