@@ -1,20 +1,18 @@
-import { ContractError } from "@/api";
-import { replaceEqualDeep } from "@tanstack/react-query";
+import { committedTranscriptConflict, ContractError, sameCommittedTranscriptRow } from "@/api";
 
-import { committedItem, locatorKey } from "./renderSlots";
+import { locatorKey } from "./renderSlots";
 import type { CommittedRow, ResidentSegments, Segment, TranscriptPageRequest } from "./types";
 
 export function compareRows(left: CommittedRow, right: CommittedRow): number {
   return (
-    left.Locator.event_sequence - right.Locator.event_sequence ||
-    left.Locator.row_ordinal - right.Locator.row_ordinal
+    Number(left.locator.eventSequence - right.locator.eventSequence) ||
+    left.locator.rowOrdinal - right.locator.rowOrdinal
   );
 }
 
 export function validateSegment(segment: Segment): void {
   let previous: CommittedRow | null = null;
   for (const row of segment.entries) {
-    committedItem(row);
     if (previous !== null && compareRows(previous, row) >= 0) {
       throw new ContractError("Transcript segment locators must be unique and in committed order.");
     }
@@ -38,29 +36,15 @@ export function validateAdjacent(segment: Segment, request: TranscriptPageReques
   if (!adjacent) throw new ContractError("Transcript page does not adjoin the requested edge cursor.");
 }
 
-function authoritativePayload(row: CommittedRow): CommittedRow {
-  // Live stream correlation is absent from persisted pages, like Reasoning correlation.
-  if (row.Assistant !== null) {
-    const assistant = { ...row.Assistant, StreamID: null };
-    delete assistant.SourceState;
-    return { ...row, Assistant: assistant };
-  }
-  if (row.ReasoningTrace === null) return row;
-  // Provisional correlation is not part of an authoritative committed Reasoning payload.
-  return { ...row, ReasoningTrace: { ...row.ReasoningTrace, ProvisionalIdentity: null } };
-}
-
 export function completesNativeCall(pending: CommittedRow, completed: CommittedRow): boolean {
   return (
-    pending.Kind === "tool_call" &&
-    completed.Kind === "tool" &&
+    pending.row.case === "toolCall" &&
+    completed.row.case === "tool" &&
     compareRows(pending, completed) === 0 &&
-    pending.ToolCall !== null &&
-    completed.Tool !== null &&
-    pending.ToolCall.ToolCallID === completed.Tool.ToolCallID &&
-    pending.ToolCall.ToolName === completed.Tool.ToolName &&
-    pending.ToolCall.StepID === completed.Tool.StepID &&
-    pending.Integrity === completed.Integrity
+    pending.row.value.toolCallId === completed.row.value.toolCallId &&
+    pending.row.value.toolName === completed.row.value.toolName &&
+    pending.row.value.stepId === completed.row.value.stepId &&
+    pending.integrity === completed.integrity
   );
 }
 
@@ -68,11 +52,8 @@ function shareRow(source: CommittedRow, incoming: CommittedRow): CommittedRow {
   if (source === incoming) return source;
   if (completesNativeCall(source, incoming)) return incoming;
   if (completesNativeCall(incoming, source)) return source;
-  const previous = authoritativePayload(source);
-  if (replaceEqualDeep(previous, authoritativePayload(incoming)) === previous) return source;
-  const error = new ContractError("Recurrent transcript locator carries an incompatible committed payload.");
-  error.cause = { locator: incoming.Locator, resident: source, incoming };
-  throw error;
+  if (sameCommittedTranscriptRow(source, incoming)) return source;
+  throw committedTranscriptConflict(source, incoming);
 }
 
 /** Recurrent rows reference the resident source payload, including rows about to be evicted. */

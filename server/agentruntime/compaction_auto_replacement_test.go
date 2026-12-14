@@ -30,13 +30,15 @@ func TestAutoCompactionRecomputesUsageFromReplacementHistory(t *testing.T) {
 	if err := engine.drainRuntimeOperations(t.Context()); err != nil {
 		t.Fatalf("drain goal setup: %v", err)
 	}
-	if err := steerTestActiveStep(engine, "input", steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 	engine.setLastUsage(llm.Usage{InputTokens: textutil.Value(autoCompactLimit), WindowTokens: 200_000, ContextUsage: &llm.ContextUsage{Tokens: autoCompactLimit, MeasurementPoint: llm.ContextMeasurementInput}})
 
-	stepID := runtimeTestStepID("compact")
-	if err := runTestActiveStep(engine, stepID, func() error {
+	var stepID string
+	if err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, activeStepID string) error {
+		stepID = activeStepID
+
 		return engine.autoCompactIfNeeded(context.Background(), stepID, compactionModeAuto)
 	}); err != nil {
 		t.Fatalf("auto compact: %v", err)
@@ -103,7 +105,7 @@ func TestAutoCompactionLocalCarriesPreservedUserMessageInOrder(t *testing.T) {
 		ContextWindowTokens:   200_000,
 		AutoCompactTokenLimit: 190_000,
 	})
-	if err := steerTestActiveStep(engine, "input", steerMessagesWithPersistenceIntent(
+	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(
 		steeringPriorityNormal,
 		steeringMessageEventNone,
 		true,

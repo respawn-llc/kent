@@ -325,21 +325,8 @@ function applyPendingMetadata(view: ChatMainView, metadata: PendingMetadata): Ch
       ...next,
       status: {
         ...next.status,
-        reviewerFrequency: status.ReviewerFrequency,
-        reviewerEnabled: status.ReviewerEnabled,
         autoCompactionEnabled: status.AutoCompactionEnabled,
-        questionsEnabled: status.QuestionsEnabled,
-        fastModeAvailable: status.FastModeAvailable,
-        fastModeEnabled: status.FastModeEnabled,
-        previousSessionID: status.PreviousSessionID ?? null,
-        parentAgentSessionID: status.ParentAgentSessionID ?? null,
-        navigationTargetSessionID: status.NavigationTargetSessionID ?? null,
-        thinkingLevel: status.ThinkingLevel,
         compactionMode: status.CompactionMode,
-        workflowSession:
-          status.Workflow === null
-            ? null
-            : { taskID: status.Workflow.TaskID, workflowID: status.Workflow.WorkflowID },
       },
     };
   }

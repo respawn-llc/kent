@@ -1,30 +1,30 @@
-import { ContractError, type ChatTranscriptPayloadByKind } from "@/api";
+import type { ChatCommittedValue, ChatTranscriptPayloadByKind } from "@/api";
 
 import type { CommittedRow, ThinkingStatusPresentation } from "./types";
 
 interface CommittedValues {
-  user: NonNullable<CommittedRow["User"]>;
-  assistant: NonNullable<CommittedRow["Assistant"]>;
-  tool: NonNullable<CommittedRow["Tool"]>;
+  user: ChatCommittedValue<"user">;
+  assistant: ChatCommittedValue<"assistant">;
+  tool: ChatCommittedValue<"tool">;
   tool_call: Readonly<{
-    Call: NonNullable<CommittedRow["ToolCall"]>;
+    Call: ChatTranscriptPayloadByKind["tool_start"];
     Activity: ChatTranscriptPayloadByKind["tool_start"] | null;
   }>;
-  reasoning_trace: NonNullable<CommittedRow["ReasoningTrace"]>;
-  notice: NonNullable<CommittedRow["Notice"]>;
-  reviewer_feedback: NonNullable<CommittedRow["ReviewerFeedback"]>;
-  reviewer_error: NonNullable<CommittedRow["ReviewerError"]>;
+  reasoning_trace: ChatCommittedValue<"reasoningTrace">;
+  notice: ChatCommittedValue<"notice">;
+  reviewer_feedback: ChatCommittedValue<"reviewerFeedback">;
+  reviewer_error: ChatCommittedValue<"reviewerError">;
 }
 
 export type TranscriptCommittedItem = {
-  [Kind in CommittedRow["Kind"]]: Readonly<{
+  [Kind in keyof CommittedValues]: Readonly<{
     kind: Kind;
     state: "committed";
     key: string;
     row: CommittedRow;
     value: CommittedValues[Kind];
   }>;
-}[CommittedRow["Kind"]];
+}[keyof CommittedValues];
 
 interface LiveValues {
   assistant: ChatTranscriptPayloadByKind["hydration"]["ActiveAssistants"][number];
@@ -63,12 +63,7 @@ export type TranscriptRenderSlots<Output> = Readonly<{
 }>;
 
 export function locatorKey(row: CommittedRow): string {
-  return `${String(row.Locator.event_sequence)}:${String(row.Locator.row_ordinal)}`;
-}
-
-function required<Value>(value: Value | null): Value {
-  if (value === null) throw new ContractError("Transcript row kind must match its payload.");
-  return value;
+  return `${String(row.locator.eventSequence)}:${String(row.locator.rowOrdinal)}`;
 }
 
 export function committedItem(
@@ -77,22 +72,27 @@ export function committedItem(
   activity: ChatTranscriptPayloadByKind["tool_start"] | null = null,
 ): TranscriptCommittedItem {
   const base = { state: "committed", key, row } as const;
-  switch (row.Kind) {
+  const branch = row.row;
+  switch (branch.case) {
     case "user":
-      return { ...base, kind: row.Kind, value: required(row.User) };
+      return { ...base, kind: "user", value: branch.value };
     case "assistant":
-      return { ...base, kind: row.Kind, value: required(row.Assistant) };
-    case "tool":
-      return { ...base, kind: row.Kind, value: required(row.Tool) };
-    case "tool_call":
-      return { ...base, kind: row.Kind, value: { Call: required(row.ToolCall), Activity: activity } };
-    case "reasoning_trace":
-      return { ...base, kind: row.Kind, value: required(row.ReasoningTrace) };
+      return { ...base, kind: "assistant", value: branch.value };
     case "notice":
-      return { ...base, kind: row.Kind, value: required(row.Notice) };
-    case "reviewer_feedback":
-      return { ...base, kind: row.Kind, value: required(row.ReviewerFeedback) };
-    case "reviewer_error":
-      return { ...base, kind: row.Kind, value: required(row.ReviewerError) };
+      return { ...base, kind: "notice", value: branch.value };
+    case "tool":
+      return { ...base, kind: "tool", value: branch.value };
+    case "toolCall":
+      return {
+        ...base,
+        kind: "tool_call",
+        value: { Call: branch.value, Activity: activity },
+      };
+    case "reasoningTrace":
+      return { ...base, kind: "reasoning_trace", value: branch.value };
+    case "reviewerFeedback":
+      return { ...base, kind: "reviewer_feedback", value: branch.value };
+    case "reviewerError":
+      return { ...base, kind: "reviewer_error", value: branch.value };
   }
 }

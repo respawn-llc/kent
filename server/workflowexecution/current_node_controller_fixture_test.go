@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"core/internal/testharness/testsetup"
+	"core/server/authservice"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/runtimewire"
@@ -759,9 +760,9 @@ func newCurrentNodeQuestionFixtureWithPromptFeed(
 	store := &currentNodeControllerStore{}
 	var controller *CurrentNodeController
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
+		ConnectionResolver:            authservice.NewConnectionResolver(appCfg.PersistenceRoot, nil, nil, testsetup.StaticConfigLoaders(appCfg)),
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		PersistenceRoot:               appCfg.PersistenceRoot,
-		ConfigLoaders:                 testsetup.StaticConfigLoaders(appCfg),
 		ProjectWorkspaceContextReader: metadataStore,
 		StoreOptions:                  metadataStore.AuthoritativeSessionStoreOptions(),
 		PromptFeed:                    promptFeed,

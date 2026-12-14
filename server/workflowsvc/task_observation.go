@@ -16,6 +16,7 @@ import (
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 func (s *Service) ObserveWorkflowTask(ctx context.Context, req *taskpb.ObserveRequest) (*taskpb.ObserveSuccess, error) {
@@ -63,7 +64,7 @@ func (s *Service) observeWorkflowTask(ctx context.Context, req *taskpb.ObserveRe
 	}
 	response := &taskpb.ObserveSuccess{TaskId: detail.Summary.Id, TaskShortId: detail.Summary.ShortId}
 	if detail.Status.Kind == taskpb.TaskStatusKind_TASK_STATUS_KIND_DONE {
-		response.Outcomes = []*taskpb.ObserveOutcome{{Outcome: &taskpb.ObserveOutcome_Done{Done: &taskpb.ObserveDone{}}}}
+		response.Outcomes = []*taskpb.ObserveOutcome{{Outcome: &taskpb.ObserveOutcome_Done{Done: &emptypb.Empty{}}}}
 		return response, true, nil
 	}
 
@@ -136,22 +137,15 @@ func taskQuestion(
 ) (*taskpb.ObserveOutcome, error) {
 	detail := item.GetQuestion()
 	question := detail.GetQuestion()
-	var sessionID string
-	var shortID *int64
-	switch selected := question.GetQuestion().(type) {
-	case *promptpb.ObservationQuestion_Ask:
-		sessionID, shortID = selected.Ask.SessionId, selected.Ask.ShortId
-	case *promptpb.ObservationQuestion_Approval:
-		sessionID, shortID = selected.Approval.SessionId, selected.Approval.ShortId
+	switch question.GetQuestion().(type) {
+	case *promptpb.ObservationQuestion_Ask, *promptpb.ObservationQuestion_Approval:
 	default:
 		return nil, errors.New("task attention has no Question or Approval")
 	}
 	return &taskpb.ObserveOutcome{
 		Outcome: &taskpb.ObserveOutcome_Question{Question: &taskpb.ObserveQuestion{
-			ShortId:   shortID,
-			SessionId: &sessionID,
-			NodeKey:   nodeKey(detail.CurrentNode, keys),
-			Question:  question,
+			NodeKey:  nodeKey(detail.CurrentNode, keys),
+			Question: question,
 		}},
 	}, nil
 }

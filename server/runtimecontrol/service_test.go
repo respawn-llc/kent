@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"core/server/agentruntime"
+	"core/server/authservice"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/promptcommands"
@@ -239,7 +240,7 @@ func mustQueueRuntimeControlMessage(t *testing.T, engine *runtime.Engine, text s
 
 type runtimeControlPromptHistoryStore struct {
 	mu            sync.Mutex
-	records       []metadata.PromptHistoryRecord
+	records       []metadata.PromptHistoryEntry
 	recordErr     error
 	recordCtxErr  error
 	recordEntered chan struct{}
@@ -253,14 +254,14 @@ func newRuntimeControlPromptHistoryStore(sessionID string) *runtimeControlPrompt
 	return store
 }
 
-func (s *runtimeControlPromptHistoryStore) RecordPromptHistoryEntry(ctx context.Context, entry metadata.PromptHistoryEntry) (metadata.PromptHistoryRecord, error) {
+func (s *runtimeControlPromptHistoryStore) RecordPromptHistoryEntry(ctx context.Context, entry metadata.PromptHistoryEntry) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.recordErr != nil {
-		return metadata.PromptHistoryRecord{}, s.recordErr
+		return s.recordErr
 	}
 	if s.recordCtxErr != nil && ctx.Err() != nil {
-		return metadata.PromptHistoryRecord{}, s.recordCtxErr
+		return s.recordCtxErr
 	}
 	if s.recordEntered != nil {
 		close(s.recordEntered)
@@ -269,16 +270,10 @@ func (s *runtimeControlPromptHistoryStore) RecordPromptHistoryEntry(ctx context.
 	if s.recordRelease != nil {
 		<-s.recordRelease
 	}
-	record := metadata.PromptHistoryRecord{
-		Sequence:  int64(len(s.records) + 1),
-		SessionID: entry.SessionID,
-		Text:      entry.Text,
-		CreatedAt: entry.CreatedAt,
-	}
-	s.records = append(s.records, record)
+	s.records = append(s.records, entry)
 	close(s.changed)
 	s.changed = make(chan struct{})
-	return record, nil
+	return nil
 }
 
 func (s *runtimeControlPromptHistoryStore) SetRecordError(err error) {
@@ -352,10 +347,12 @@ func waitForRuntimeControlIdle(t *testing.T, engine *runtime.Engine) {
 	if err := engine.WaitForGoalLoop(t.Context()); err != nil {
 		t.Fatalf("wait for Goal loop: %v", err)
 	}
-	if engine.HasActiveLiveRunGroup() {
-		if _, err := engine.WaitForActiveRunResult(t.Context()); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, runtime.ErrNoActiveLiveRun) {
-			t.Fatalf("wait for active run: %v", err)
-		}
+	handle, err := engine.CaptureActiveRunResult()
+	if err == nil {
+		_, err = handle.Wait(t.Context())
+	}
+	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, runtime.ErrNoActiveLiveRun) {
+		t.Fatalf("wait for active run: %v", err)
 	}
 	value, ok := runtimeControlEventSignals.Load(engine)
 	if !ok {
@@ -820,10 +817,11 @@ func newRuntimeControlTestServiceWithPersistence(t *testing.T, persistence *sess
 	if err != nil {
 		t.Fatalf("new authority runtime plan: %v", err)
 	}
+	loaders := testsetup.StaticConfigLoaders(testsetup.ProgrammaticConfigAt(root, store.Meta().WorkspaceRoot, settings, testsetup.OmitReviewerContextWindow))
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
+		ConnectionResolver:            authservice.NewConnectionResolver(root, nil, nil, loaders),
 		PersistenceRoot:               root,
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
-		ConfigLoaders:                 testsetup.StaticConfigLoaders(testsetup.ProgrammaticConfigAt(root, store.Meta().WorkspaceRoot, settings, testsetup.OmitReviewerContextWindow)),
 		ProjectWorkspaceContextReader: cfg.ProjectWorkspaceContextReader,
 		StoreOptions:                  append(persistence.Options(), opts...),
 		EventFeed:                     eventFeed,
@@ -1228,12 +1226,12 @@ func TestPreparedLiveSteerObservationAndHistory(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, handle, accepted, err := service.SubmitLiveSteer(t.Context(), runtimeids.NewQueueItemID().String(), prepared, engine, t.Context(), nil)
+			_, handle, accepted, err := service.SubmitLiveSteer(t.Context(), runtimeids.NewQueueItemID().String(), prepared, engine, nil)
 			if err != nil || !accepted || handle == nil {
 				t.Fatalf("acceptance = %t, handle=%v, err=%v", accepted, handle, err)
 			}
 			close(client.release)
-			outcome, err := handle.Wait()
+			outcome, err := handle.Wait(t.Context())
 			if err != nil || outcome.Status != runtime.RunStatusCompleted {
 				t.Fatalf("outcome = %+v, err=%v", outcome, err)
 			}
@@ -2975,8 +2973,8 @@ func TestServiceQueuedSteeringDrainsAtNextSafeBoundary(t *testing.T) {
 			t.Fatalf("Send during model generation: %v", result.err)
 		}
 		steered := result.response
-		if steered.GetQueued() == nil || !steered.GetQueued().GetSteered() || steered.GetQueued().GetQueueItemId() == "" {
-			t.Fatalf("Send = %+v, want steering acceptance", steered)
+		if steered.GetQueued() == nil || steered.GetQueued().GetQueueItemId() == "" {
+			t.Fatalf("Send = %+v, want queued acceptance", steered)
 		}
 		waitForRuntimeControlQueuedStatus(t, queuedStatuses, steered.GetQueued().GetQueueItemId(), runtime.QueuedUserMessageAccepted)
 	}
@@ -3052,8 +3050,8 @@ func TestServiceSubmitUserTurnPromptCommandResolvesBeforeActiveRunQueueAdmission
 		t.Fatalf("SubmitUserTurn prompt command while model was thinking: %v", steeringResult.err)
 	}
 	steered := steeringResult.response
-	if steered.GetQueued() == nil || !steered.GetQueued().GetSteered() || steered.GetQueued().GetQueueItemId() == "" {
-		t.Fatalf("SubmitUserTurn prompt command while model was thinking = %+v, want accepted steering", steered)
+	if steered.GetQueued() == nil || steered.GetQueued().GetQueueItemId() == "" {
+		t.Fatalf("SubmitUserTurn prompt command while model was thinking = %+v, want queued acceptance", steered)
 	}
 	status := waitForRuntimeControlQueuedStatus(t, queuedStatuses, steered.GetQueued().GetQueueItemId(), runtime.QueuedUserMessageAccepted)
 	if status.Text != "/review src" {

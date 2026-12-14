@@ -43,7 +43,7 @@ func TestWorkflowPostCompletionCompactionDefersGenerationContextUntilNextRequest
 		Config{Model: "gpt-6-sol"},
 	)
 	workflowIdentity := workflowruntime.CurrentNodePromptIdentity(currentNode)
-	if err := steerTestActiveStep(engine, "assignment", steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{
+	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{
 		Role:        llm.RoleDeveloper,
 		MessageType: textutil.Value(llm.MessageTypeWorkflowMode),
 		SourcePath:  textutil.Value(workflowIdentity),
@@ -51,10 +51,10 @@ func TestWorkflowPostCompletionCompactionDefersGenerationContextUntilNextRequest
 	}})); err != nil {
 		t.Fatalf("persist previous workflow assignment: %v", err)
 	}
-	if err := steerTestActiveStep(engine, "user", steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("workflow carryover")}})); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("workflow carryover")}})); err != nil {
 		t.Fatalf("persist workflow carryover prompt: %v", err)
 	}
-	if err := steerTestActiveStep(engine, "terminal", steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{
+	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{
 		Role:    llm.RoleAssistant,
 		Phase:   textutil.Value(llm.MessagePhaseFinal),
 		Content: textutil.Value("completed terminal output"),
@@ -62,8 +62,7 @@ func TestWorkflowPostCompletionCompactionDefersGenerationContextUntilNextRequest
 		t.Fatalf("persist terminal output: %v", err)
 	}
 
-	stepID := runtimeTestStepID("workflow-post-completion")
-	restoreStep := setTestActiveStep(engine, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	_, receipt, err := engine.compactNow(
 		context.Background(),
 		stepID,
@@ -195,8 +194,10 @@ func TestWorkflowPostCompletionCompactionRestoresBoundaryAndLazyContinuationCons
 	}
 
 	var receipt session.CommitReceipt
-	stepID := runtimeTestStepID("workflow-post-completion")
-	err := runTestActiveStep(fixture.engine, stepID, func() error {
+	var stepID string
+	err := withActiveTestRun(t, fixture.engine, ActiveKindUserTurn, func(_ context.Context, activeStepID string) error {
+		stepID = activeStepID
+
 		var compactErr error
 		_, receipt, compactErr = fixture.engine.compactNow(
 			context.Background(),
@@ -236,7 +237,7 @@ func TestWorkflowPostCompletionCompactionRestoresBoundaryAndLazyContinuationCons
 	}
 
 	stepID = runtimeTestStepID("ordinary-replacement")
-	restoreStep := setTestActiveStep(reopened, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, reopened, ActiveKindUserTurn)
 	receipt, err = replaceTestPreparedHistory(reopened, stepID, "local", compactionModeManual, preparedCompactionHistory{items: llm.ItemsFromMessages([]llm.Message{{
 		Role:        llm.RoleDeveloper,
 		MessageType: textutil.Value(llm.MessageTypeCompactionSummary),
@@ -367,7 +368,7 @@ func TestWorkflowResumeRestoresAssignmentAfterActualWorkflowCompaction(t *testin
 		config,
 		Config{Model: "gpt-6-sol"},
 	)
-	if err := steerTestActiveStep(engine, "assignment", steerMessagesWithPersistenceIntent(
+	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(
 		steeringPriorityNormal,
 		steeringMessageEventDefault,
 		true,
@@ -380,7 +381,7 @@ func TestWorkflowResumeRestoresAssignmentAfterActualWorkflowCompaction(t *testin
 	)); err != nil {
 		t.Fatalf("persist assignment: %v", err)
 	}
-	if err := steerTestActiveStep(engine, "user", steerMessagesWithPersistenceIntent(
+	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(
 		steeringPriorityNormal,
 		steeringMessageEventNone,
 		true,
@@ -388,7 +389,7 @@ func TestWorkflowResumeRestoresAssignmentAfterActualWorkflowCompaction(t *testin
 	)); err != nil {
 		t.Fatalf("persist carryover: %v", err)
 	}
-	if err := steerTestActiveStep(engine, "terminal", steerMessagesWithPersistenceIntent(
+	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(
 		steeringPriorityNormal,
 		steeringMessageEventDefault,
 		true,
@@ -401,8 +402,7 @@ func TestWorkflowResumeRestoresAssignmentAfterActualWorkflowCompaction(t *testin
 		t.Fatalf("persist terminal output: %v", err)
 	}
 
-	stepID := runtimeTestStepID("actual-workflow-compaction")
-	restoreStep := setTestActiveStep(engine, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	_, receipt, err := engine.compactNow(
 		context.Background(),
 		stepID,
@@ -614,7 +614,7 @@ func TestWorkflowContinuationPreservesBoundaryAcrossFailedCACAttempt(t *testing.
 	)
 	commitWorkflowPostCompletionTestSummary(t, engine)
 	headlessType := llm.MessageTypeHeadlessMode
-	if err := steerTestActiveStep(engine, "meta", steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleDeveloper, MessageType: &headlessType}})); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleDeveloper, MessageType: &headlessType}})); err != nil {
 		t.Fatalf("steer canonical meta context: %v", err)
 	}
 
@@ -663,7 +663,7 @@ func TestWorkflowPostCompletionBoundaryPreservesLocalDiagnosticSteering(t *testi
 		t.Fatalf("set post-completion replacement mode: %v", err)
 	}
 
-	if err := steerTestActiveStep(engine, "diagnostic", steerLocalEntryIntent(storedLocalEntry{
+	if err := steerInActiveTestRun(t, engine, steerLocalEntryIntent(storedLocalEntry{
 		Role: string(transcript.EntryRoleDeveloperErrorFeedback),
 		Text: "internal compaction repair",
 	})); err != nil {
@@ -765,10 +765,10 @@ func TestWorkflowPostCompletionCompactionUsesLocalGenerateClient(t *testing.T) {
 		tools.NewRegistry(),
 		Config{Model: "gpt-6-sol", CompactionMode: "local"},
 	)
-	if err := steerTestActiveStep(engine, "user", steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("local workflow carryover")}})); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("local workflow carryover")}})); err != nil {
 		t.Fatalf("persist local workflow carryover prompt: %v", err)
 	}
-	if err := steerTestActiveStep(engine, "terminal", steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{
+	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{
 		Role:    llm.RoleAssistant,
 		Phase:   textutil.Value(llm.MessagePhaseFinal),
 		Content: textutil.Value("completed terminal output"),
@@ -795,7 +795,7 @@ func TestWorkflowPostCompletionCompactionUsesLocalGenerateClient(t *testing.T) {
 
 func commitWorkflowPostCompletionTestSummary(t *testing.T, engine *Engine) {
 	t.Helper()
-	err := runTestActiveStep(engine, runtimeTestStepID("post-completion"), func() error {
+	err := withActiveTestRun(t, engine, ActiveKindUserTurn, func(_ context.Context, _ string) error {
 		output := compactionOutput{
 			summary: llm.ItemsFromMessages([]llm.Message{{
 				Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeCompactionSummary),
@@ -867,7 +867,7 @@ func TestRemoteCompactionRefreshesWorkflowTaskAwareness(t *testing.T) {
 		},
 		Config{Model: "gpt-6-sol"},
 	)
-	if err := steerTestActiveStep(engine, "stale", steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{
+	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{
 		Role:        llm.RoleDeveloper,
 		MessageType: textutil.Value(llm.MessageTypeWorkflowMode),
 		SourcePath:  textutil.Value("stale-workflow"),
@@ -875,12 +875,11 @@ func TestRemoteCompactionRefreshesWorkflowTaskAwareness(t *testing.T) {
 	}})); err != nil {
 		t.Fatalf("persist stale workflow context: %v", err)
 	}
-	if err := steerTestActiveStep(engine, "input", steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 
-	compactionStepID := runtimeTestStepID("compact")
-	restoreStep := setTestActiveStep(engine, compactionStepID)
+	compactionStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	if _, _, err := engine.compactNow(context.Background(), compactionStepID, compactionModeManual, compactionInstructionsInput{}, false); err != nil {
 		t.Fatalf("compact workflow context: %v", err)
 	}
@@ -1013,7 +1012,7 @@ func TestWorkflowRequestAfterCompactionUsesOneCurrentAssignmentPrompt(t *testing
 					mustTestCurrentNodeReference(t, "task", "node", test.existingBranchKey),
 				)
 			}
-			if err := steerTestActiveStep(engine, "input", steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{
+			if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{
 				{
 					Role:        llm.RoleDeveloper,
 					MessageType: textutil.Value(llm.MessageTypeWorkflowMode),
@@ -1092,7 +1091,7 @@ func TestWorkflowResumeDoesNotTreatDormantManualSummaryAsInProgressAssignment(t 
 	source := mustNewTestEngine(t, store, &fakeCompactionClient{
 		compactionResponses: []llm.CompactionResponse{remoteCompactionReplacement(1_000, 100, 200_000)},
 	}, tools.NewRegistry(), Config{Model: "gpt-6-sol", CompactionMode: "native"})
-	if err := steerTestActiveStep(source, "source", steerMessagesWithPersistenceIntent(
+	if err := steerInActiveTestRun(t, source, steerMessagesWithPersistenceIntent(
 		steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{
 			{Role: llm.RoleDeveloper, MessageType: new(llm.MessageTypeWorkflowMode),
 				SourcePath: new("completed-source-assignment"), Content: new("completed source")},
@@ -1172,7 +1171,7 @@ func TestWorkflowHandoffRequestDeliversOneAssignmentAndWorktreeContext(t *testin
 			CurrentNode: reference, TaskShortID: "KENT-42", TransitionPrompt: "Continue the active assignment.",
 		},
 	}, Config{Model: "gpt-6-sol", CompactionMode: "local"})
-	if err := steerTestActiveStep(engine, "seed", steerMessagesWithPersistenceIntent(
+	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(
 		steeringPriorityNormal, steeringMessageEventNone, true,
 		[]llm.Message{{Role: llm.RoleUser, Content: new("seed")}},
 	)); err != nil {
@@ -1218,7 +1217,7 @@ func TestWorkflowCompactionResetsProtocolViolationBudget(t *testing.T) {
 		},
 		Config{Model: "gpt-6-sol"},
 	)
-	if err := steerTestActiveStep(engine, "input", steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 	for want := int64(1); want <= 2; want++ {
@@ -1232,8 +1231,7 @@ func TestWorkflowCompactionResetsProtocolViolationBudget(t *testing.T) {
 		}
 	}
 
-	stepID := runtimeTestStepID("compact")
-	restoreStep := setTestActiveStep(engine, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	_, receipt, err := engine.compactNow(
 		context.Background(),
 		stepID,

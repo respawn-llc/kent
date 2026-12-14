@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"core/internal/testharness/testsetup"
+	"core/server/authservice"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
@@ -1175,11 +1176,12 @@ func newProjectViewRuntimeAuthority(
 	if err != nil {
 		t.Fatalf("parse session ID: %v", err)
 	}
+	loaders := testsetup.StaticConfigLoaders(cfg)
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
+		ConnectionResolver:            authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, loaders),
 		PersistenceRoot:               cfg.PersistenceRoot,
 		ProjectWorkspaceContextReader: store,
 		StoreOptions:                  store.AuthoritativeSessionStoreOptions(),
-		ConfigLoaders:                 testsetup.StaticConfigLoaders(cfg),
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 	})
 	t.Cleanup(func() {

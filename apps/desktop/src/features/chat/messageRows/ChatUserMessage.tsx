@@ -2,6 +2,7 @@ import { useTranslation } from "react-i18next";
 import { Pencil } from "lucide-react";
 import { memo, useEffectEvent, useLayoutEffect, useMemo, useRef } from "react";
 
+import { timestampMillis } from "@/api";
 import type { TranscriptRenderItem } from "@/app-facade";
 import { AnimatedSize, IconTooltipButton, Island, Spinner } from "@/ui";
 import { StaticMarkdown } from "@/ui/markdown";
@@ -33,10 +34,10 @@ export const ChatUserMessage = memo(function ChatUserMessage(
   const row = useRef<HTMLDivElement>(null);
   const previewID = preview?.inputID.toJSONValue() ?? null;
   const sources = useMemo(
-    () => (item !== null ? item.value.QueueItemIDs : previewID === null ? [] : [previewID]),
+    () => (item !== null ? item.value.queueItemIds : previewID === null ? [] : [previewID]),
     [item, previewID],
   );
-  const value = "item" in props ? props.item.value.Text : props.preview.text;
+  const value = "item" in props ? props.item.value.text : props.preview.text;
   useLayoutEffect(() => {
     if (text.current === null) return;
     motion.arrive(sources, text.current);
@@ -74,10 +75,12 @@ export const ChatUserMessage = memo(function ChatUserMessage(
                 </footer>
               ) : (
                 <MessageFooter
-                  text={item.value.Text}
-                  committedAt={item.value.committed_at_unix_ms}
+                  text={item.value.text}
+                  committedAt={
+                    item.value.committedAt === undefined ? null : timestampMillis(item.value.committedAt)
+                  }
                   edit={
-                    item.value.RollbackTargetID == null ? null : (
+                    item.value.rollbackTargetId === undefined ? null : (
                       <IconTooltipButton
                         label={t("chatTranscript.edit")}
                         onClick={() => {

@@ -109,7 +109,7 @@ func TestUsageFallbackContinuesAndSavesReplacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runtimeview.TranscriptTailSegmentFromSegment(page, nil); err != nil {
+	if _, err := runtimeview.PrepareTranscriptSegment(page).Tail(nil); err != nil {
 		t.Fatalf("project reopened fallback through generated validation: %v", err)
 	}
 	var notices []config.ConnectionReplacement
@@ -200,7 +200,7 @@ func testUsageFallbackReviewer(t *testing.T, explicit, unavailable, preparationF
 			if req.Connection.ID == "b" && req.Purpose == RuntimeClientPurposeReviewer {
 				return nil, errors.New("fixture Reviewer resource preparation failure")
 			}
-			return NewRuntimeClient(ctx, nil, req)
+			return NewRuntimeClient(ctx, nil, nil, req)
 		})
 	}
 	persistence := sessiontest.NewMemoryPersistence(session.EventLogVersionV2)
@@ -421,7 +421,7 @@ func TestUsageFallbackUnavailableIsBoundedAfterCooldownExpires(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runtimeview.TranscriptTailSegmentFromSegment(page, nil); err != nil {
+	if _, err := runtimeview.PrepareTranscriptSegment(page).Tail(nil); err != nil {
 		t.Fatalf("project reopened unavailable through generated validation: %v", err)
 	}
 }
@@ -438,7 +438,7 @@ func TestUsageFallbackCooldownExpiryKeepsCurrentConnection(t *testing.T) {
 	resolve := connectionMaterializer(store, settings, RuntimeWiringOptions{
 		ConnectionRotation: rotation,
 		ConnectionScope:    config.ConnectionScope{Selection: settings.Connection},
-	}, func(config.Settings, RuntimeClientPurpose, RuntimeClientFactory, llm.ProviderCapabilities) (llm.Client, error) {
+	}, config.Load, func(config.Settings, RuntimeClientPurpose, RuntimeClientFactory, llm.ProviderCapabilities) (llm.Client, error) {
 		return nil, errors.New("unchanged connection must not reconstruct its client")
 	})
 	// Exercise eligibility changing during selection without asserting scheduler

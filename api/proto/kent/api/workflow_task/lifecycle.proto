@@ -628,7 +628,6 @@ message ActivityItem {
   string activity_id = 1 [(buf.validate.field).string.min_len = 1];
   string task_id = 2 [(buf.validate.field).string.min_len = 1];
   google.protobuf.Timestamp occurred_at = 3 [(buf.validate.field).required = true];
-  google.protobuf.Timestamp updated_at = 4 [(buf.validate.field).required = true];
   oneof activity {
     option (buf.validate.oneof).required = true;
     Comment comment = 5;
@@ -698,20 +697,7 @@ message ObserveRequest {
   }];
 }
 
-message ObserveDone {
-  optional string session_id = 1 [(buf.validate.field).string.uuid = true, (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true];
-  optional string script_path = 2 [(buf.validate.field).string.min_len = 1];
-  optional string node_key = 3 [(buf.validate.field).string.min_len = 1];
-}
-
 message ObserveQuestion {
-  option (buf.validate.message).cel = {
-    id: "kent.workflow_task.observe_question_session_number"
-    message: "short_id requires session_id"
-    expression: "!has(this.short_id) || has(this.session_id)"
-  };
-  optional int64 short_id = 5 [(buf.validate.field).int64 = {gt: 0 lte: 9007199254740991}];
-  optional string session_id = 1 [(buf.validate.field).string.uuid = true, (buf.validate.field).string.(kent.api.shared.canonical_uuid_v4) = true];
   optional string script_path = 2 [(buf.validate.field).string.min_len = 1];
   optional string node_key = 3 [(buf.validate.field).string.min_len = 1];
   kent.api.prompt.ObservationQuestion question = 4 [(buf.validate.field).required = true];
@@ -733,7 +719,7 @@ message ObserveFailure {
 message ObserveOutcome {
   oneof outcome {
     option (buf.validate.oneof).required = true;
-    ObserveDone done = 1;
+    google.protobuf.Empty done = 1;
     ObserveQuestion question = 2;
     ObserveFailure execution_error = 3;
     ObserveFailure interrupted = 4;

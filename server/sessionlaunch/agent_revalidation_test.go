@@ -13,6 +13,7 @@ import (
 
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
+	"core/server/authservice"
 	"core/server/launch"
 	"core/server/metadata"
 	"core/server/operation"
@@ -119,7 +120,8 @@ func agentReplacementFixture(t *testing.T) (config.App, *Service, *metadata.Stor
 	}
 	rotation := launch.NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), 0)
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot: cfg.PersistenceRoot, StoreOptions: db.AuthoritativeSessionStoreOptions(), ConnectionRotation: rotation,
+		ConnectionResolver: authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, config.Loaders{}),
+		PersistenceRoot:    cfg.PersistenceRoot, StoreOptions: db.AuthoritativeSessionStoreOptions(), ConnectionRotation: rotation,
 	})
 	t.Cleanup(func() { _ = authority.Close(context.Background()) })
 	changes := NewSettingsBroadcaster(func(runtimeids.SessionID) error { return nil })

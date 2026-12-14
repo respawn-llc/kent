@@ -2,7 +2,7 @@ import { CornerDownRight, MessageCircleQuestionMark, Star } from "lucide-react";
 import { useId } from "react";
 import { useTranslation } from "react-i18next";
 
-import { sessionDisplayID, type ChatTranscriptCommittedRow } from "@/api";
+import { sessionDisplayID, ToolPresentationKind } from "@/api";
 import { CopyableValue } from "@/shared/copyable-value";
 import { RadioGroup, RadioGroupItem } from "@/ui";
 import { StaticMarkdown } from "@/ui/markdown";
@@ -10,28 +10,26 @@ import { StaticMarkdown } from "@/ui/markdown";
 import { TranscriptCopyAction } from "./TranscriptCopyAction";
 import {
   askQuestionCopyText,
-  isAskQuestionToolRow,
   type TranscriptTool,
   type TranscriptToolPresentation,
 } from "./transcriptAskQuestionPolicy";
 
-export function TranscriptAskQuestionRow({ row }: Readonly<{ row: ChatTranscriptCommittedRow }>) {
+export function TranscriptAskQuestionRow({ tool }: Readonly<{ tool: TranscriptTool }>) {
   const { t } = useTranslation();
-  if (!isAskQuestionToolRow(row) || row.Visibility === "hidden") return null;
-  const tool = row.Tool;
-  const presentation = tool.Presentation;
-  const copyText = askQuestionCopyText(row);
+  const presentation = tool.presentation;
+  if (presentation?.presentation !== ToolPresentationKind.ASK_QUESTION) return null;
+  const copyText = askQuestionCopyText(tool, presentation);
   const answererID =
-    tool.AnsweredBySessionID === null
+    tool.answeredBySessionId === undefined
       ? null
-      : sessionDisplayID(tool.AnsweredBySessionID, tool.AnsweredBySessionShortID);
+      : sessionDisplayID(tool.answeredBySessionId, tool.answeredBySessionShortId ?? null);
   return (
     <div className="chat-transcript-question-row text-sm">
       <MessageCircleQuestionMark
-        className={`mt-1 size-4 shrink-0 ${tool.IsError ? "text-[var(--color-error)]" : "text-[var(--color-success)]"}`}
+        className={`mt-1 size-4 shrink-0 ${tool.isError ? "text-[var(--color-error)]" : "text-[var(--color-success)]"}`}
       />
       <div className="min-w-0">
-        {!tool.IsError && tool.QuestionAnswer == null ? (
+        {!tool.isError && tool.questionAnswer === undefined ? (
           <p className="chat-transcript-row-body">{copyText}</p>
         ) : (
           <AskQuestionBody presentation={presentation} tool={tool} />
@@ -73,18 +71,18 @@ function AskQuestionBody({
   tool: TranscriptTool;
   presentation: TranscriptToolPresentation;
 }>) {
-  const answer = tool.QuestionAnswer;
-  const selectedOptionNumber = tool.IsError ? null : (answer?.SelectedOptionNumber ?? null);
+  const answer = tool.questionAnswer;
+  const selectedOptionNumber = tool.isError ? null : (answer?.selectedOptionNumber ?? null);
   return (
     <div className="chat-transcript-question-body">
-      <StaticMarkdown value={presentation.Question} />
+      <StaticMarkdown value={presentation.question ?? ""} />
       <QuestionOptions
-        isError={tool.IsError}
-        recommendedOptionIndex={presentation.RecommendedOptionIndex}
+        isError={tool.isError}
+        recommendedOptionIndex={presentation.recommendedOptionIndex}
         selectedOptionNumber={selectedOptionNumber}
-        suggestions={presentation.Suggestions}
+        suggestions={presentation.suggestions}
       />
-      <QuestionResponse answer={answer} isError={tool.IsError} text={tool.Text} />
+      <QuestionResponse answer={answer} isError={tool.isError} text={tool.text} />
     </div>
   );
 }
@@ -94,15 +92,15 @@ function QuestionResponse({
   isError,
   text,
 }: Readonly<{
-  answer: NonNullable<NonNullable<ChatTranscriptCommittedRow["Tool"]>["QuestionAnswer"]> | null | undefined;
+  answer: TranscriptTool["questionAnswer"];
   isError: boolean;
   text: string;
 }>) {
   if (isError) {
     return <p className="chat-transcript-row-body chat-transcript-question-error">{text}</p>;
   }
-  if (answer?.Freeform === undefined || answer.Freeform === null) return null;
-  return <QuestionAnswerText text={answer.Freeform} />;
+  if (answer?.freeform === undefined) return null;
+  return <QuestionAnswerText text={answer.freeform} />;
 }
 
 function QuestionOptions({
@@ -112,7 +110,7 @@ function QuestionOptions({
   suggestions,
 }: Readonly<{
   isError: boolean;
-  recommendedOptionIndex: number;
+  recommendedOptionIndex: number | undefined;
   selectedOptionNumber: number | null;
   suggestions: readonly string[];
 }>) {

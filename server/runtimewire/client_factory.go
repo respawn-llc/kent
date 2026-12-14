@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"core/server/authservice"
+	"core/server/launch"
 	"core/server/llm"
 	"core/shared/config"
 	"core/shared/toolspec"
@@ -25,7 +26,6 @@ const (
 )
 
 type RuntimeClientRequest struct {
-	RecordUsage         ConnectionUsageRecorder
 	UsageObserver       llm.UsageObserver
 	Purpose             RuntimeClientPurpose
 	SessionID           string
@@ -35,8 +35,6 @@ type RuntimeClientRequest struct {
 	Connection          authservice.ResolvedConnection
 	RequestCapabilities llm.ProviderCapabilities
 }
-
-type ConnectionUsageRecorder func(context.Context, config.ConnectionID, string, llm.Usage)
 
 type RuntimeClientFactory interface {
 	NewRuntimeClient(context.Context, RuntimeClientRequest) (llm.Client, error)
@@ -50,14 +48,14 @@ func (f RuntimeClientFactoryFunc) NewRuntimeClient(ctx context.Context, req Runt
 
 // NewRuntimeClient keeps the same resolved connection on both construction
 // paths, including Workflow and Supervisor clients.
-func NewRuntimeClient(ctx context.Context, factory RuntimeClientFactory, request RuntimeClientRequest) (llm.Client, error) {
+func NewRuntimeClient(ctx context.Context, factory RuntimeClientFactory, rotation *launch.ConnectionRotation, request RuntimeClientRequest) (llm.Client, error) {
 	request.EnabledTools = append([]toolspec.ID(nil), request.EnabledTools...)
 	request.Sources = maps.Clone(request.Sources)
-	if record := request.RecordUsage; record != nil {
+	if rotation != nil {
 		connectionID := request.Connection.ID
 		request.UsageObserver = func(_ context.Context, model string, usage llm.Usage) {
 			// Bookkeeping belongs to the client's server-owned scope, not a model turn.
-			go record(ctx, connectionID, model, usage)
+			go rotation.RecordUsage(ctx, connectionID, model, usage)
 		}
 	}
 	if factory != nil {

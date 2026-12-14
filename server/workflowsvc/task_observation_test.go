@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"testing"
 	"time"
 
@@ -98,7 +99,7 @@ func TestObserveWorkflowTaskWaitReturnsCurrentWorkFailuresWhenAttentionUnavailab
 		TaskDetail: observationTaskDetailStub{
 			detail: &taskpb.TaskDetail{Summary: &taskpb.TaskSummary{
 				Id: taskID, ProjectId: projectID, WorkflowId: workflowID.String(), ShortId: "T-1",
-			}, Status: &taskpb.TaskStatus{Kind: taskpb.TaskStatusKind_TASK_STATUS_KIND_INTERRUPTED, NativeState: taskpb.TaskNativeState_TASK_NATIVE_STATE_INTERRUPTED}},
+			}, Status: &taskpb.TaskStatus{Kind: taskpb.TaskStatusKind_TASK_STATUS_KIND_INTERRUPTED}},
 			nodes: []workflow.CurrentNode{
 				{
 					Reference: currentNode,
@@ -232,6 +233,23 @@ func TestObserveWorkflowTaskRetainsCompletedQuestionProjection(t *testing.T) {
 			CreatedAt: timestamppb.New(createdAt.Add(time.Second)),
 			Batch:     &promptpb.QuestionBatch{ToolCallIds: []string{"access-1", "ask-1"}, UnmaterializedCount: 1},
 		}}},
+		{Question: &promptpb.ObservationQuestion_Approval{Approval: &promptpb.Approval{
+			SessionId: sessionID.String(), ShortId: &shortID, StepId: stepID.String(), ToolCallId: "approval-1",
+			Question: proto.String("Proceed?"), CreatedAt: timestamppb.New(createdAt),
+			Options: []*promptpb.ApprovalOption{
+				{Decision: promptpb.ApprovalDecision_APPROVAL_DECISION_ALLOW_ONCE},
+			},
+		}}},
+	}
+	for _, prompt := range slices.Clone(prompts) {
+		withoutShortID := proto.Clone(prompt).(*promptpb.ObservationQuestion)
+		switch selected := withoutShortID.Question.(type) {
+		case *promptpb.ObservationQuestion_Ask:
+			selected.Ask.ShortId = nil
+		case *promptpb.ObservationQuestion_Approval:
+			selected.Approval.ShortId = nil
+		}
+		prompts = append(prompts, withoutShortID)
 	}
 	items := make([]*taskpb.AttentionItem, 0, len(prompts))
 	expected := make([]*promptpb.ObservationQuestion, 0, len(prompts))
@@ -278,7 +296,6 @@ func TestObserveWorkflowTaskRetainsCompletedQuestionProjection(t *testing.T) {
 	for i, outcome := range response.Outcomes {
 		question := outcome.GetQuestion()
 		if question == nil || !proto.Equal(question.Question, expected[i]) ||
-			question.GetSessionId() != sessionID.String() || question.ShortId == nil || *question.ShortId != shortID ||
 			question.NodeKey == nil || *question.NodeKey != "implement" {
 			t.Fatalf("observed question %d = %+v, want canonical prompt %+v", i, question, expected[i])
 		}

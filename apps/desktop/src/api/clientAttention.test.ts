@@ -44,6 +44,41 @@ function client(question: pb.QuestionAttention) {
   );
 }
 
+it.each([undefined, "11111111-1111-4111-8111-111111111111"])(
+  "projects an interrupted Current Node with Session %s",
+  async (sessionId) => {
+    const api = new ApiClient(
+      new FakeRpcTransport([
+        {
+          descriptor: pb.AttentionReadService.method.listTask,
+          result: create(pb.TaskAttentionListResultSchema, {
+            outcome: {
+              case: "success",
+              value: {
+                items: [
+                  {
+                    ...base,
+                    detail: {
+                      case: "interruptedCurrentNode",
+                      value: { currentNode: { nodeId: "node-1", sessionId } },
+                    },
+                  },
+                ],
+              },
+            },
+          }),
+        },
+      ]),
+      unexpectedProjectOverflow,
+    );
+    const { items } = await api.listTaskAttention("task-1");
+    expect(items).toHaveLength(1);
+    expect(items[0]?.kind).toBe("interrupted_current_node");
+    if (items[0]?.kind !== "interrupted_current_node") throw new Error("Expected interruption.");
+    expect(items[0].currentNode.sessionID).toBe(sessionId ?? null);
+  },
+);
+
 it("keeps a structured access Approval without question copy", async () => {
   const question = create(pb.QuestionAttentionSchema, {
     currentNode: { nodeId: "node-1" },

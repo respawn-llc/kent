@@ -15,12 +15,18 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
-import type { ChatTranscriptCommittedRow } from "@/api";
+import {
+  EntryVisibility,
+  NoticeMessageType,
+  NoticeReason,
+  NoticeSeverity,
+  type ChatCommittedValue,
+} from "@/api";
 import { firstPresent } from "@/shared/text";
 
 import type { TranscriptFlatRowIconTone } from "./TranscriptFlatRow";
 
-export type TranscriptNotice = NonNullable<ChatTranscriptCommittedRow["Notice"]>;
+export type TranscriptNotice = ChatCommittedValue<"notice">;
 
 export type TranscriptNoticeBody =
   Readonly<{ kind: "markdown"; text: string }> | Readonly<{ kind: "plain_text"; text: string }>;
@@ -50,74 +56,80 @@ export type TranscriptNoticeProse = Readonly<{
 }>;
 
 const markdownMessageTypes = new Set([
-  "agents.md",
-  "skills",
-  "subagents",
-  "workspaces",
-  "environment",
-  "compaction_summary",
-  "headless_mode",
-  "headless_mode_exit",
-  "workflow_mode",
-  "active_goal_continuation",
-  "agent_steer",
+  NoticeMessageType.AGENTS_MD,
+  NoticeMessageType.SKILLS,
+  NoticeMessageType.SUBAGENTS,
+  NoticeMessageType.WORKSPACES,
+  NoticeMessageType.ENVIRONMENT,
+  NoticeMessageType.COMPACTION_SUMMARY,
+  NoticeMessageType.HEADLESS_MODE,
+  NoticeMessageType.HEADLESS_MODE_EXIT,
+  NoticeMessageType.WORKFLOW_MODE,
+  NoticeMessageType.ACTIVE_GOAL_CONTINUATION,
+  NoticeMessageType.AGENT_STEER,
 ]);
 
 const contextMessageTypes = new Set([
   ...markdownMessageTypes,
-  "compaction_soon_reminder",
-  "idle_resume_reminder",
-  "handoff_future_message",
-  "manual_compaction_carryover",
-  "workflow_mode_exit",
-  "worktree_mode",
-  "worktree_mode_exit",
-  "session_rebind",
-  "goal",
-  "background_notice",
+  NoticeMessageType.COMPACTION_SOON_REMINDER,
+  NoticeMessageType.IDLE_RESUME_REMINDER,
+  NoticeMessageType.HANDOFF_FUTURE_MESSAGE,
+  NoticeMessageType.COMPACTION_PRESERVED_USER_MESSAGE,
+  NoticeMessageType.WORKFLOW_MODE_EXIT,
+  NoticeMessageType.WORKTREE_MODE,
+  NoticeMessageType.WORKTREE_MODE_EXIT,
+  NoticeMessageType.SESSION_REBIND,
+  NoticeMessageType.GOAL,
+  NoticeMessageType.BACKGROUND_NOTICE,
 ]);
 
 export function projectNotice(
-  row: ChatTranscriptCommittedRow,
+  visibility: EntryVisibility,
+  notice: TranscriptNotice,
   prose: TranscriptNoticeProse,
 ): TranscriptNoticePolicy | null {
-  const notice = row.Notice;
-  if (notice === null || shouldOmitNotice(row, notice)) return null;
-  if (notice.Reason === "thinking_update") {
+  if (shouldOmitNotice(visibility, notice)) return null;
+  if (notice.reason === NoticeReason.THINKING_UPDATE) {
     return { kind: "compact", summary: prose.compact, icon: Settings, tone: "neutral" };
   }
-  if (notice.Reason === "reasoning_omission" || notice.Reason === "connection_fallback") {
+  if (
+    notice.reason === NoticeReason.REASONING_OMISSION ||
+    notice.reason === NoticeReason.CONNECTION_FALLBACK
+  ) {
     return {
       kind: "compact",
       summary: prose.expanded,
       icon: noticeIcon(notice),
-      tone: notice.Reason === "connection_fallback" ? "warning" : "neutral",
+      tone: notice.reason === NoticeReason.CONNECTION_FALLBACK ? "warning" : "neutral",
     };
   }
 
   const body = isMarkdownNotice(notice)
-    ? ({ kind: "markdown", text: noticeOriginalText({ ...notice, SourcePath: prose.sourcePath }) } as const)
+    ? ({ kind: "markdown", text: noticeOriginalText(notice, prose.sourcePath) } as const)
     : ({ kind: "plain_text", text: prose.expanded } as const);
   const copyText =
-    body.kind === "markdown" && notice.Reason !== "compaction" ? noticeOriginalText(notice) : prose.copyText;
+    body.kind === "markdown" && notice.reason !== NoticeReason.COMPACTION
+      ? noticeOriginalText(notice)
+      : prose.copyText;
   return {
     kind: "disclosure",
-    summary: noticeCompactText({ ...notice, SourcePath: prose.sourcePath }, prose.compact),
+    summary: noticeCompactText(notice, prose),
     icon: noticeIcon(notice),
     iconTone: noticeIconTone(notice),
-    defaultExpanded: noticeDefaultExpanded(notice, row.Visibility),
+    defaultExpanded: noticeDefaultExpanded(notice, visibility),
     body,
     copyText,
   };
 }
 
-function shouldOmitNotice(row: ChatTranscriptCommittedRow, notice: TranscriptNotice): boolean {
-  if (row.Visibility === "hidden") return true;
-  const messageType = notice.MessageType ?? null;
-  if (messageType === "interruption" || notice.Diagnostic?.Code === "reviewer_status") return true;
+function shouldOmitNotice(visibility: EntryVisibility, notice: TranscriptNotice): boolean {
+  if (visibility === EntryVisibility.HIDDEN) return true;
+  const messageType = notice.messageType ?? null;
+  if (messageType === NoticeMessageType.INTERRUPTION || notice.diagnostic?.code === "reviewer_status")
+    return true;
   return (
     isKnownDeveloperContext(notice) &&
-    notice.Reason !== "compaction" &&
+    notice.reason !== NoticeReason.COMPACTION &&
     !hasWorktreeFacts(notice) &&
     noticeRawText(notice) === undefined
   );
@@ -125,168 +137,138 @@ function shouldOmitNotice(row: ChatTranscriptCommittedRow, notice: TranscriptNot
 
 function hasWorktreeFacts(notice: TranscriptNotice): boolean {
   return (
-    (notice.MessageType === "worktree_mode" || notice.MessageType === "worktree_mode_exit") &&
-    notice.Worktree !== undefined &&
-    notice.Worktree !== null
+    (notice.messageType === NoticeMessageType.WORKTREE_MODE ||
+      notice.messageType === NoticeMessageType.WORKTREE_MODE_EXIT) &&
+    notice.worktree !== undefined
   );
 }
 
 function isMarkdownNotice(notice: TranscriptNotice): boolean {
-  if (notice.MessageType === "compaction_summary") {
-    return (
-      notice.Compaction?.Detail !== undefined &&
-      notice.Compaction.Detail !== null &&
-      notice.Compaction.Detail.trim().length > 0
-    );
+  if (notice.messageType === NoticeMessageType.COMPACTION_SUMMARY) {
+    return notice.compaction?.detail !== undefined && notice.compaction.detail.trim().length > 0;
   }
-  return (
-    notice.MessageType !== undefined &&
-    notice.MessageType !== null &&
-    markdownMessageTypes.has(notice.MessageType)
-  );
+  return notice.messageType !== undefined && markdownMessageTypes.has(notice.messageType);
 }
 
 function isKnownDeveloperContext(notice: TranscriptNotice): boolean {
-  return (
-    notice.MessageType !== undefined &&
-    notice.MessageType !== null &&
-    contextMessageTypes.has(notice.MessageType)
-  );
+  return notice.messageType !== undefined && contextMessageTypes.has(notice.messageType);
 }
 
-function noticeOriginalText(notice: TranscriptNotice): string {
+function noticeOriginalText(notice: TranscriptNotice, sourcePath = notice.sourcePath ?? null): string {
   return (
     firstPresent(
-      notice.Compaction?.Detail,
-      notice.Diagnostic?.Detail,
-      notice.LegacyText,
-      notice.CondensedText,
-      notice.CompactLabel,
-      notice.SourcePath,
-    ) ?? notice.Reason
+      notice.compaction?.detail,
+      notice.diagnostic?.detail,
+      notice.legacyText,
+      notice.condensedText,
+      notice.compactLabel,
+      sourcePath,
+    ) ?? noticeReasonLabel(notice)
   );
 }
 
 function noticeRawText(notice: TranscriptNotice): string | undefined {
   return firstPresent(
-    notice.Compaction?.Detail,
-    notice.Diagnostic?.Detail,
-    notice.LegacyText,
-    notice.CondensedText,
-    notice.CompactLabel,
-    notice.SourcePath,
+    notice.compaction?.detail,
+    notice.diagnostic?.detail,
+    notice.legacyText,
+    notice.condensedText,
+    notice.compactLabel,
+    notice.sourcePath,
   );
 }
 
-function noticeCompactText(notice: TranscriptNotice, compactText: string): string {
+export function noticeReasonLabel(notice: TranscriptNotice): string {
+  return NoticeReason[notice.reason].toLowerCase();
+}
+
+function noticeCompactText(notice: TranscriptNotice, { compact, sourcePath }: TranscriptNoticeProse): string {
   if (
-    notice.MessageType === "agent_steer" ||
-    notice.MessageType === "workspaces" ||
-    notice.MessageType === "idle_resume_reminder"
+    notice.messageType === NoticeMessageType.AGENT_STEER ||
+    notice.messageType === NoticeMessageType.WORKSPACES ||
+    notice.messageType === NoticeMessageType.IDLE_RESUME_REMINDER
   )
-    return compactText;
-  const typedText = firstPresent(
-    notice.CompactLabel,
-    notice.CondensedText,
-    notice.LegacyText,
-    notice.SourcePath,
-  );
+    return compact;
+  const typedText = firstPresent(notice.compactLabel, notice.condensedText, notice.legacyText, sourcePath);
   if (typedText !== undefined) return typedText;
-  return firstPresent(compactText, notice.Reason) ?? notice.Reason;
+  return firstPresent(compact) ?? noticeReasonLabel(notice);
 }
 
-function noticeDefaultExpanded(
-  notice: TranscriptNotice,
-  visibility: ChatTranscriptCommittedRow["Visibility"],
-): boolean {
-  if (notice.MessageType === "user_shell_command") return false;
-  if (isKnownDeveloperContext(notice) || notice.Reason === "compaction") return false;
-  if (notice.Diagnostic?.Code === "reviewer_suggestions") return false;
-  if (notice.MessageType === "error_feedback") return true;
+function noticeDefaultExpanded(notice: TranscriptNotice, visibility: EntryVisibility): boolean {
+  if (notice.messageType === NoticeMessageType.USER_SHELL_COMMAND) return false;
+  if (isKnownDeveloperContext(notice) || notice.reason === NoticeReason.COMPACTION) return false;
+  if (notice.diagnostic?.code === "reviewer_suggestions") return false;
+  if (notice.messageType === NoticeMessageType.ERROR_FEEDBACK) return true;
   if (isEmptyUnknownContext(notice, visibility)) return true;
-  if (
-    notice.MessageType === "runtime_diagnostic" ||
-    (notice.Reason === "runtime_diagnostic" && notice.Severity !== "error")
-  ) {
+  if (notice.reason === NoticeReason.RUNTIME_DIAGNOSTIC && notice.severity !== NoticeSeverity.ERROR) {
     return false;
   }
   return true;
 }
 
-function isEmptyUnknownContext(
-  notice: TranscriptNotice,
-  visibility: ChatTranscriptCommittedRow["Visibility"],
-): boolean {
-  const messageType = notice.MessageType;
+function isEmptyUnknownContext(notice: TranscriptNotice, visibility: EntryVisibility): boolean {
+  const messageType = notice.messageType;
   return (
-    visibility === "detail" &&
-    notice.Reason === "runtime_diagnostic" &&
-    messageType !== undefined &&
-    messageType !== null &&
-    notice.Diagnostic?.Code === messageType &&
-    !contextMessageTypes.has(messageType)
+    visibility === EntryVisibility.DETAIL &&
+    notice.reason === NoticeReason.RUNTIME_DIAGNOSTIC &&
+    ((messageType === NoticeMessageType.REVIEWER_FEEDBACK &&
+      notice.diagnostic?.code === "reviewer_feedback") ||
+      (messageType === NoticeMessageType.CUSTOM_TOOL_CALL_OUTPUT &&
+        notice.diagnostic?.code === "custom_tool_call_output"))
   );
 }
 
 function noticeIcon(notice: TranscriptNotice): LucideIcon {
-  if (notice.Background !== undefined && notice.Background !== null) return Hourglass;
-  if (notice.Severity === "error") return CircleX;
+  if (notice.background !== undefined) return Hourglass;
+  if (notice.severity === NoticeSeverity.ERROR) return CircleX;
   const typedIcon = noticeMessageTypeIcon(notice);
   if (typedIcon !== undefined) return typedIcon;
   const reasonIcon = noticeReasonIcon(notice);
   if (reasonIcon !== undefined) return reasonIcon;
   const diagnosticIcon = noticeDiagnosticIcon(notice);
   if (diagnosticIcon !== undefined) return diagnosticIcon;
-  return notice.Severity === "warning" ? TriangleAlert : Info;
+  return notice.severity === NoticeSeverity.WARNING ? TriangleAlert : Info;
 }
 
+const noticeMessageTypeIcons: Partial<Record<NoticeMessageType, LucideIcon>> = {
+  [NoticeMessageType.ERROR_FEEDBACK]: CircleX,
+  [NoticeMessageType.USER_SHELL_COMMAND]: Terminal,
+  [NoticeMessageType.COMPACTION_SOON_REMINDER]: TriangleAlert,
+  [NoticeMessageType.IDLE_RESUME_REMINDER]: RotateCcw,
+  [NoticeMessageType.WORKTREE_MODE]: GitBranch,
+  [NoticeMessageType.WORKTREE_MODE_EXIT]: GitBranch,
+  [NoticeMessageType.WORKFLOW_MODE]: Workflow,
+  [NoticeMessageType.WORKFLOW_MODE_EXIT]: Workflow,
+};
+
 function noticeMessageTypeIcon(notice: TranscriptNotice): LucideIcon | undefined {
-  switch (notice.MessageType) {
-    case undefined:
-    case null:
-      return undefined;
-    case "error_feedback":
-      return CircleX;
-    case "user_shell_command":
-      return Terminal;
-    case "compaction_soon_reminder":
-      return TriangleAlert;
-    case "idle_resume_reminder":
-      return RotateCcw;
-    case "worktree_mode":
-    case "worktree_mode_exit":
-      return GitBranch;
-    case "workflow_mode":
-    case "workflow_mode_exit":
-      return Workflow;
-    default:
-      return undefined;
-  }
+  return notice.messageType === undefined ? undefined : noticeMessageTypeIcons[notice.messageType];
 }
 
 function noticeReasonIcon(notice: TranscriptNotice): LucideIcon | undefined {
-  switch (notice.Reason) {
-    case "compaction":
+  switch (notice.reason) {
+    case NoticeReason.COMPACTION:
       return BroomSparkles;
-    case "cache_warning":
+    case NoticeReason.CACHE_WARNING:
       return Database;
-    case "tool_output_repair":
+    case NoticeReason.TOOL_OUTPUT_REPAIR:
       return Wrench;
-    case "provider_model_mismatch":
-    case "connections_unavailable":
+    case NoticeReason.PROVIDER_MODEL_MISMATCH:
+    case NoticeReason.CONNECTIONS_UNAVAILABLE:
       return Server;
-    case "connection_fallback":
+    case NoticeReason.CONNECTION_FALLBACK:
       return TriangleAlert;
-    case "legacy_untyped_notice":
-    case "runtime_diagnostic":
-    case "thinking_update":
-    case "reasoning_omission":
+    case NoticeReason.LEGACY_UNTYPED_NOTICE:
+    case NoticeReason.RUNTIME_DIAGNOSTIC:
+    case NoticeReason.THINKING_UPDATE:
+    case NoticeReason.REASONING_OMISSION:
+    case NoticeReason.UNSPECIFIED:
       return undefined;
   }
 }
 
 function noticeDiagnosticIcon(notice: TranscriptNotice): LucideIcon | undefined {
-  switch (notice.Diagnostic?.Code) {
+  switch (notice.diagnostic?.code) {
     case undefined:
       return undefined;
     case "reviewer_error":
@@ -299,22 +281,22 @@ function noticeDiagnosticIcon(notice: TranscriptNotice): LucideIcon | undefined 
 }
 
 function noticeIconTone(notice: TranscriptNotice): TranscriptFlatRowIconTone {
-  if (notice.Background != null) {
-    return notice.Background.ExitCode === 0 ? "success" : "error";
+  if (notice.background != null) {
+    return notice.background.exitCode === 0n ? "success" : "error";
   }
   if (
-    notice.Severity === "error" ||
-    notice.MessageType === "error_feedback" ||
-    notice.Diagnostic?.Code === "reviewer_error"
+    notice.severity === NoticeSeverity.ERROR ||
+    notice.messageType === NoticeMessageType.ERROR_FEEDBACK ||
+    notice.diagnostic?.code === "reviewer_error"
   ) {
     return "error";
   }
   if (
-    notice.Severity === "warning" ||
-    notice.MessageType === "compaction_soon_reminder" ||
-    notice.Reason === "cache_warning" ||
-    notice.Reason === "tool_output_repair" ||
-    notice.Reason === "provider_model_mismatch"
+    notice.severity === NoticeSeverity.WARNING ||
+    notice.messageType === NoticeMessageType.COMPACTION_SOON_REMINDER ||
+    notice.reason === NoticeReason.CACHE_WARNING ||
+    notice.reason === NoticeReason.TOOL_OUTPUT_REPAIR ||
+    notice.reason === NoticeReason.PROVIDER_MODEL_MISMATCH
   ) {
     return "warning";
   }

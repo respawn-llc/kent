@@ -11,6 +11,7 @@ import (
 
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
+	"core/server/authservice"
 	"core/server/llm"
 	"core/server/runtimewire"
 	"core/server/sessionruntime"
@@ -80,18 +81,6 @@ func questionDeadlockResponse(call, questionCall int32) llm.Response {
 
 func (*questionDeadlockClient) ProviderCapabilities(context.Context) (llm.ProviderCapabilities, error) {
 	return llm.ProviderCapabilities{ProviderID: "openai", SupportsResponsesAPI: true}, nil
-}
-
-type questionDeadlockStepLifecycle struct {
-	registry *RuntimeRegistry
-}
-
-func (s questionDeadlockStepLifecycle) StepBegan(ctx context.Context, resource sessionruntime.AgentResourceDescriptor, snapshot runtime.StepLifecycleSnapshot) error {
-	return runtimewire.NewStepLifecycleSink(resource.Ref.SessionID().String(), s.registry).StepBegan(ctx, snapshot)
-}
-
-func (s questionDeadlockStepLifecycle) StepEnded(ctx context.Context, resource sessionruntime.AgentResourceDescriptor, snapshot runtime.StepLifecycleSnapshot) error {
-	return runtimewire.NewStepLifecycleSink(resource.Ref.SessionID().String(), s.registry).StepEnded(ctx, snapshot)
 }
 
 func exerciseQuestionResolution(t *testing.T, answer, delayedSupervisor bool) {
@@ -169,11 +158,12 @@ func exerciseQuestionResolution(t *testing.T, answer, delayedSupervisor bool) {
 	}
 	registry := NewRuntimeRegistry(nil).WithExecutionTargetResolver(persistence.ResolveOptionalSessionExecutionTarget)
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
+		ConnectionResolver:            authservice.NewConnectionResolver(root, nil, nil, config.Loaders{}),
 		PersistenceRoot:               root,
 		StoreOptions:                  persistence.AuthoritativeSessionStoreOptions(),
 		ProjectWorkspaceContextReader: persistence,
 		ResourceLifecycle:             registry, PromptFeed: registry,
-		StepLifecycle: questionDeadlockStepLifecycle{registry: registry},
+		StepLifecycle: runtimewire.NewStepLifecycle(registry),
 		EventFeed: func(ref runtimeids.SessionResourceRef, event runtime.Event) {
 			if event.LocalEntry != nil && event.LocalEntry.ReviewerError != nil {
 				t.Logf("Supervisor error: %+v", event.LocalEntry.ReviewerError)

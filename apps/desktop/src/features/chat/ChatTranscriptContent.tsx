@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import type { ChatSessionTarget } from "@/api";
+import { ToolPresentationKind, type ChatSessionTarget } from "@/api";
 import { useOptionalChatRuntimeSnapshot, type TranscriptRenderItem } from "@/app-facade";
 import { useStableCallback } from "@/ui";
 import { useComposerSurface } from "./ChatComposerSurface";
@@ -8,7 +8,6 @@ import { ChatUserMessage, type ChatMessageEditControl } from "./messageRows/Chat
 import { ChatAssistantMessage } from "./messageRows/ChatAssistantMessage";
 import { messageNeighbors } from "./messageRows/messageNeighbors";
 import {
-  isAskQuestionToolRow,
   TranscriptAskQuestionSlot,
   TranscriptNoticeReviewerSlot,
   TranscriptReasoningSlot,
@@ -79,25 +78,26 @@ function Tool({
   target: ChatSessionTarget;
   effectiveWorkdir: string | null;
 }>) {
-  if (item.state === "committed" && isAskQuestionToolRow(item.row))
-    return <TranscriptAskQuestionSlot row={item.row} />;
-  const presentation = item.kind === "tool_call" ? item.value.Call.Presentation : item.value.Presentation;
-  if (presentation?.Presentation === "ask_question") return null;
-  const nonQuestion =
-    presentation == null ? null : { ...presentation, Presentation: presentation.Presentation };
+  const tool = item.kind === "tool_call" ? item.value.Call : item.value;
+  if (tool.presentation?.presentation === ToolPresentationKind.ASK_QUESTION) {
+    return item.state === "committed" && item.kind === "tool" ? (
+      <TranscriptAskQuestionSlot tool={item.value} />
+    ) : null;
+  }
   let slotItem: TranscriptToolSlotItem;
   if (item.kind === "tool_call") {
     slotItem = {
       kind: "call",
-      tool: { ...item.value.Call, Presentation: nonQuestion },
+      tool: item.value.Call,
       activity: item.value.Activity === null ? "inactive" : "active",
     };
   } else if (item.state === "live") {
-    slotItem = { kind: "call", tool: { ...item.value, Presentation: nonQuestion }, activity: "active" };
+    slotItem = { kind: "call", tool: item.value, activity: "active" };
   } else {
     slotItem = {
       kind: "committed",
-      row: { ...item.row, Kind: "tool", Tool: { ...item.value, Presentation: nonQuestion } },
+      locator: item.row.locator,
+      tool: item.value,
     };
   }
   return <TranscriptToolSlot target={target} effectiveWorkdir={effectiveWorkdir} item={slotItem} />;

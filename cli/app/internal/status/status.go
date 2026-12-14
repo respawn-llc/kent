@@ -88,13 +88,13 @@ type Snapshot struct {
 }
 
 type AuthInfo struct {
-	Connection  *authpb.ConnectionFacts
-	Summary     string
-	Details     []string
-	Visible     bool
-	Method      authpb.AuthMethod
-	Provider    string
-	Unavailable bool
+	ConnectionID *string
+	Summary      string
+	Details      []string
+	Visible      bool
+	Method       authpb.AuthMethod
+	Provider     string
+	Unavailable  bool
 }
 
 type GitInfo struct {

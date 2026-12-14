@@ -3,11 +3,7 @@ import { speechAvailability } from "./speech";
 import type * as Stream from "effect/Stream";
 import { attentionNotifications } from "./attentionNotificationSubscription";
 import { create } from "@app/server-api-contract";
-import {
-  ReadinessSeverity,
-  ServerService,
-  type Readiness,
-} from "@app/server-api-contract/gen/kent/api/server/server_pb";
+import { ServerService, type Readiness } from "@app/server-api-contract/gen/kent/api/server/server_pb";
 import type { ApiService, ApiSubscription } from "./apiService";
 import type { ChatApi } from "./chat";
 import type { ProcessScope } from "./processes";
@@ -67,7 +63,6 @@ import type {
   TaskDeleteResponse,
   TaskDependencyDirection,
   TaskDependencyListResponse,
-  TaskDependencyMutationResponse,
   TaskApproveResponse,
   TaskMoveResponse,
   TaskMovePreviewResponse,
@@ -93,7 +88,6 @@ import type {
   TaskListPage,
 } from "./workflowLabels";
 import type { BoardFilter } from "./workflowBoardFilters";
-import { ContractError } from "./errors";
 import { requireUnarySuccess } from "./protobufRpc";
 import type { RpcTransport } from "./transport";
 import type { WorkflowProjectEventHandler } from "./workflowProjectEvents";
@@ -288,17 +282,11 @@ export class ApiClient implements ApiService {
     return workflowLabels.createTask(this.#transport, input);
   }
 
-  async addTaskDependency(
-    blockerTaskID: string,
-    blockedTaskID: string,
-  ): Promise<TaskDependencyMutationResponse> {
+  async addTaskDependency(blockerTaskID: string, blockedTaskID: string): Promise<void> {
     return taskDependencies.addTaskDependency(this.#transport, blockerTaskID, blockedTaskID);
   }
 
-  async removeTaskDependency(
-    blockerTaskID: string,
-    blockedTaskID: string,
-  ): Promise<TaskDependencyMutationResponse> {
+  async removeTaskDependency(blockerTaskID: string, blockedTaskID: string): Promise<void> {
     return taskDependencies.removeTaskDependency(this.#transport, blockerTaskID, blockedTaskID);
   }
 
@@ -321,7 +309,7 @@ export class ApiClient implements ApiService {
     return taskSearch.searchTasks(this.#transport, input, signal);
   }
 
-  async updateTask(input: TaskEditInput): Promise<string> {
+  async updateTask(input: TaskEditInput): Promise<void> {
     return taskLifecycle.updateTask(this.#transport, input);
   }
 
@@ -432,18 +420,8 @@ function projectReadiness(readiness: Readiness): ServerReadiness {
     protocolVersion: readiness.protocolVersion,
     subagentRoles: readiness.subagentRoles.map((role) => ({ name: role.name })),
     causes: readiness.causes.map((cause) => ({
-      code: cause.code,
-      severity: projectReadinessSeverity(cause.severity),
       ...(cause.summary === undefined ? {} : { summary: cause.summary }),
       ...(cause.nextAction === undefined ? {} : { nextAction: cause.nextAction }),
-      ...(cause.diagnosticId === undefined ? {} : { diagnosticID: cause.diagnosticId }),
     })),
   };
-}
-
-function projectReadinessSeverity(severity: ReadinessSeverity): string {
-  if (severity === ReadinessSeverity.ERROR) {
-    return "error";
-  }
-  throw new ContractError("server readiness response contained an unsupported cause severity.");
 }

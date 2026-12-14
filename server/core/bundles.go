@@ -49,8 +49,7 @@ type Bundles struct {
 }
 
 type AuthBundle struct {
-	support       serverbootstrap.AuthSupport
-	authBootstrap apicontract.AuthBootstrapService
+	authBootstrap *authservice.BootstrapService
 	authStatus    apicontract.AuthStatusService
 	serverStatus  apicontract.ServerStatusService
 }
@@ -78,7 +77,6 @@ type PromptBundle struct {
 }
 
 type RuntimeBundle struct {
-	background          *shelltool.Manager
 	runtimeRegistry     *registry.RuntimeRegistry
 	runtimeAuthority    *sessionruntime.Authority
 	runtimeControls     apicontract.RuntimeControlService
@@ -166,7 +164,6 @@ func emptySessionBundle() *SessionBundle {
 type bundleCompositionInput struct {
 	cfg                     config.App
 	workspaceConfigResolver chatcontext.FixedRootWorkspaceResolver
-	authSupport             serverbootstrap.AuthSupport
 	capabilityFactsService  *capabilityfacts.Service
 	speechService           apicontract.SpeechService
 	background              *shelltool.Manager
@@ -199,7 +196,7 @@ type bundleCompositionInput struct {
 
 func composeBundles(in bundleCompositionInput) *Bundles {
 	return &Bundles{
-		Auth:       newAuthBundle(in.authSupport, in.authBootstrapService, in.authStatusService, in.serverStatusService),
+		Auth:       newAuthBundle(in.authBootstrapService, in.authStatusService, in.serverStatusService),
 		Capability: in.capabilityFactsService,
 		Speech:     in.speechService,
 		Chat:       &ChatBundle{},
@@ -250,16 +247,15 @@ func composeBundles(in bundleCompositionInput) *Bundles {
 		Processes:   in.processService,
 		Projects:    newProjectBundle(in.cfg, in.workspaceConfigResolver, in.projectViews),
 		Prompts:     newPromptBundle(in.askService, in.approvalService, in.promptControlService, in.attentionService),
-		Runtime:     newRuntimeBundle(in.background, in.runtimeRegistry, in.runtimeAuthority, in.runtimeControlService),
+		Runtime:     newRuntimeBundle(in.runtimeRegistry, in.runtimeAuthority, in.runtimeControlService),
 		Sessions:    newSessionBundle(in.sessionViewService, in.sessionLifecycleService, in.settingsChanges),
 		Workflows:   &WorkflowBundle{workflows: in.workflowService, imports: in.taskImports},
 		Worktrees:   &WorktreeBundle{worktrees: in.worktreeService},
 	}
 }
 
-func newAuthBundle(authSupport serverbootstrap.AuthSupport, bootstrapService *authservice.BootstrapService, statusService *authservice.StatusService, serverStatusService *serverstatus.ServerStatusService) *AuthBundle {
+func newAuthBundle(bootstrapService *authservice.BootstrapService, statusService *authservice.StatusService, serverStatusService *serverstatus.ServerStatusService) *AuthBundle {
 	return &AuthBundle{
-		support:       authSupport,
 		authBootstrap: bootstrapService,
 		authStatus:    statusService,
 		serverStatus:  serverStatusService,
@@ -290,9 +286,8 @@ func newPromptBundle(askService *promptcontrol.AskViewService, approvalService *
 	}
 }
 
-func newRuntimeBundle(background *shelltool.Manager, runtimeRegistry *registry.RuntimeRegistry, runtimeAuthority *sessionruntime.Authority, runtimeControlService *runtimecontrol.Service) *RuntimeBundle {
+func newRuntimeBundle(runtimeRegistry *registry.RuntimeRegistry, runtimeAuthority *sessionruntime.Authority, runtimeControlService *runtimecontrol.Service) *RuntimeBundle {
 	return &RuntimeBundle{
-		background:          background,
 		runtimeRegistry:     runtimeRegistry,
 		runtimeAuthority:    runtimeAuthority,
 		runtimeControls:     runtimeControlService,
@@ -316,11 +311,15 @@ func newSessionBundle(sessionViewService *sessionview.Service, sessionLifecycleS
 	}
 }
 
-func validateAuthBundleSupport(authSupport serverbootstrap.AuthSupport) error {
-	if authSupport.AuthManager == nil {
+func validateAuthBundleSupport(authSupport serverbootstrap.AuthSupport, persistenceRoot string) error {
+	if authSupport.AuthManager() == nil {
 		return bundleResourceRequiredError("auth", "auth manager")
 	}
-	return nil
+	resolver := authSupport.ConnectionResolver()
+	if resolver == nil {
+		return bundleResourceRequiredError("auth", "connection resolver")
+	}
+	return resolver.ValidatePersistenceRoot(persistenceRoot)
 }
 
 func validateRuntimeBundleSupport(background *shelltool.Manager) error {

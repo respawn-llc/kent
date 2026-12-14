@@ -36,7 +36,7 @@ func TestFinalizerEqualInteractiveChoicesRenderIdentically(t *testing.T) {
 	nullHome := t.TempDir()
 	defaultRoot := t.TempDir()
 	defaultHome := t.TempDir()
-	defaultModel := onboardingpb.ModelChoice{Kind: onboardingpb.ModelKind_MODEL_KIND_KNOWN, ModelId: ptr("gpt-6.2-sol")}
+	defaultModel := onboardingpb.ModelChoice{Kind: onboardingpb.ModelKind_MODEL_KIND_KNOWN, ModelId: ptr(config.DefaultOnboardingSettings().Model)}
 	defaultTheme := onboardingpb.Theme_THEME_AUTO
 	defaultSupervisor := &onboardingpb.SupervisorChoice{Frequency: onboardingpb.SupervisorFrequency_SUPERVISOR_FREQUENCY_EDITS}
 
@@ -60,6 +60,7 @@ func TestFinalizerEqualInteractiveChoicesRenderIdentically(t *testing.T) {
 }
 
 func TestFinalizerDefaultsSelectSupervisorModelOnlyForFirstPartyOpenAI(t *testing.T) {
+	defaultModel := config.DefaultOnboardingSettings().Model
 	theme := onboardingpb.Theme_THEME_AUTO
 	commandsImport := &onboardingpb.ImportSelection{Mode: onboardingpb.ImportMode_IMPORT_MODE_NONE}
 	for _, tc := range []struct {
@@ -68,7 +69,7 @@ func TestFinalizerDefaultsSelectSupervisorModelOnlyForFirstPartyOpenAI(t *testin
 		wantSupervisorModel string
 	}{
 		{name: "first-party OpenAI", endpoint: "https://api.openai.com/v1", wantSupervisorModel: "gpt-6-luna"},
-		{name: "OpenAI-compatible provider", endpoint: "http://localhost:1234/v1", wantSupervisorModel: "gpt-6.2-sol"},
+		{name: "OpenAI-compatible provider", endpoint: "http://localhost:1234/v1", wantSupervisorModel: defaultModel},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -80,9 +81,9 @@ func TestFinalizerDefaultsSelectSupervisorModelOnlyForFirstPartyOpenAI(t *testin
 			}
 
 			settings := loadFinalizedConfig(t, root).Settings
-			if settings.Model != "gpt-6.2-sol" || settings.Reviewer.Frequency == "off" || settings.Reviewer.Model != tc.wantSupervisorModel {
-				t.Fatalf("default settings = model %q, Supervisor %q/%q; want gpt-6.2-sol, enabled/%s",
-					settings.Model, settings.Reviewer.Frequency, settings.Reviewer.Model, tc.wantSupervisorModel)
+			if settings.Model != defaultModel || settings.Reviewer.Frequency == "off" || settings.Reviewer.Model != tc.wantSupervisorModel {
+				t.Fatalf("default settings = model %q, Supervisor %q/%q; want %s, enabled/%s",
+					settings.Model, settings.Reviewer.Frequency, settings.Reviewer.Model, defaultModel, tc.wantSupervisorModel)
 			}
 		})
 	}

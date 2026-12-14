@@ -59,8 +59,9 @@ func newExpiredConnectionRuntime(t *testing.T, factory RuntimeClientFactory) *ex
 	root := t.TempDir()
 	store := newRuntimeWireSession(t, root, "expired-auth")
 	globalDir := t.TempDir()
+	fixture.resolver = authservice.NewConnectionResolver(globalDir, manager, nil, config.Loaders{})
 	wiring, err := newTestRuntimeWiringWithBackground(t, store, materializedRuntimeWireEventLog(t, store),
-		active, nil, manager, nil, nil, requiredRuntimeWireTestOptions(RuntimeWiringOptions{
+		active, nil, fixture.resolver, nil, nil, requiredRuntimeWireTestOptions(RuntimeWiringOptions{
 			FilesystemContext: runtimeWireFilesystemContext(t, root),
 			GlobalConfigDir:   globalDir,
 			ClientFactory:     factory,
@@ -70,7 +71,6 @@ func newExpiredConnectionRuntime(t *testing.T, factory RuntimeClientFactory) *ex
 	}
 	t.Cleanup(func() { _ = wiring.Close() })
 	fixture.wiring, fixture.store, fixture.manager = wiring, store, manager
-	fixture.resolver = authservice.NewConnectionResolver(globalDir, manager, nil, config.Loaders{})
 	return fixture
 }
 
@@ -253,7 +253,7 @@ func TestRuntimeAcceptsNextTurnAfterConnectionReauthentication(t *testing.T) {
 		Target: protoapi.ExistingConnectionTarget(fixture.id), Mode: authpb.BootstrapMode_BOOTSTRAP_MODE_BROWSER_CALLBACK_CODE,
 		CallbackInput: textutil.Value("synthetic-grant"), Continuation: start.Continuation, Force: true,
 	})
-	if err != nil || !result.AuthReady || result.ConnectionId != string(fixture.id) {
+	if err != nil || result.GetConnectionId() != string(fixture.id) {
 		t.Fatalf("re-authentication result = %+v, %v", result, err)
 	}
 	response, err := fixture.wiring.Engine.SubmitUserMessage(t.Context(), "new turn after sign-in")

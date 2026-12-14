@@ -20,7 +20,6 @@ describe("ApiClient Task Activity pagination", () => {
                   activityId: "activity-1",
                   taskId: "task-1",
                   occurredAt: { seconds: 0n, nanos: 2_000_000 },
-                  updatedAt: { seconds: 0n, nanos: 2_000_000 },
                   activity: {
                     case: "sessionStarted",
                     value: { sessionId: "11111111-1111-4111-8111-111111111111", name: "Implementation" },
@@ -57,7 +56,6 @@ describe("ApiClient Task Activity pagination", () => {
                     activityId: "activity-1",
                     taskId: "task-other",
                     occurredAt: { seconds: 0n, nanos: 2_000_000 },
-                    updatedAt: { seconds: 0n, nanos: 2_000_000 },
                     activity: {
                       case: "sessionStarted",
                       value: { sessionId: "11111111-1111-4111-8111-111111111111", name: "Implementation" },

@@ -1,7 +1,17 @@
+import { AssistantPhase, RunStatus } from "@/api";
 import { describe, expect, it } from "bun:test";
 
 import type { ChatTranscriptPayloadByKind } from "@/api";
-import { hydration, idle, page, row, sequences, visit } from "@/test-support/transcript-window";
+import {
+  committed,
+  hydration,
+  idle,
+  kentReasoningIdentity,
+  page,
+  row,
+  sequences,
+  visit,
+} from "@/test-support/transcript-window";
 
 import { TranscriptWindow } from "./index";
 const compacting = {
@@ -49,12 +59,15 @@ describe("transcript live membership and compaction", () => {
       key,
       value: { Text: source.Text, SourceState: "complete" },
     });
-    const accepted = {
-      ...row(1),
-      User: null,
-      Kind: "assistant",
-      Assistant: source,
-    } as const;
+    const accepted = committed(1, {
+      case: "assistant",
+      value: {
+        stepId: source.StepID,
+        streamId: source.StreamID,
+        phase: AssistantPhase.COMMENTARY,
+        text: source.Text,
+      },
+    });
     expect(window.dispatch({ kind: "committed-row", row: accepted }).kind).toBe("accepted");
     expect(window.snapshot.items).toHaveLength(1);
     expect(window.snapshot.items[0]).toMatchObject({ key, state: "committed" });
@@ -62,7 +75,12 @@ describe("transcript live membership and compaction", () => {
       kind: "page-success",
       request: visit(window, "older"),
       page: page(
-        [{ ...accepted, Assistant: { StepID: source.StepID, Phase: source.Phase, Text: source.Text } }],
+        [
+          committed(1, {
+            case: "assistant",
+            value: { stepId: source.StepID, phase: AssistantPhase.COMMENTARY, text: source.Text },
+          }),
+        ],
         null,
         300,
       ),
@@ -74,42 +92,34 @@ describe("transcript live membership and compaction", () => {
   it("completes a native call at its original position without replacing neighboring identities", () => {
     const window = new TranscriptWindow();
     window.dispatch({ kind: "initial-hydration", hydration: hydration([row(1)]) });
-    const pending = {
-      ...row(2),
-      Kind: "tool_call",
-      User: null,
-      ToolCall: { StepID: "step", ToolCallID: "native-call", ToolName: "exec_command" },
-    } as const;
-    const after = {
-      ...row(2),
-      Locator: { event_sequence: 2, row_ordinal: 2 },
-      Kind: "assistant",
-      User: null,
-      Assistant: { StepID: "step", Phase: "final_answer", Text: "answer" },
-    } as const;
+    const pending = committed(2, {
+      case: "toolCall",
+      value: { stepId: "step", toolCallId: "native-call", toolName: "exec_command" },
+    });
+    const after = committed(
+      2,
+      { case: "assistant", value: { stepId: "step", phase: AssistantPhase.FINAL, text: "answer" } },
+      { ordinal: 2 },
+    );
     window.dispatch({ kind: "committed-row", row: pending });
     expect(window.snapshot.items.find((item) => item.kind === "tool_call")?.value.Activity).toBeNull();
-    window.dispatch({ kind: "live-fact", fact: { kind: "tool_start", payload: pending.ToolCall } });
+    const toolStart = pending.row.value;
+    window.dispatch({ kind: "live-fact", fact: { kind: "tool_start", payload: toolStart } });
     expect(window.snapshot.items.find((item) => item.kind === "tool_call")?.value.Activity).toEqual(
-      pending.ToolCall,
+      toolStart,
     );
     window.dispatch({ kind: "committed-row", row: after });
     const keys = window.snapshot.items.map((item) => item.key);
-    const result = {
-      ...pending,
-      Kind: "tool",
-      ToolCall: null,
-      Tool: {
-        StepID: "step",
-        ToolCallID: "native-call",
-        ToolName: "exec_command",
-        Text: "result",
-        IsError: false,
-        ViewedImageKind: null,
-        AnsweredBySessionID: null,
-        AnsweredBySessionShortID: null,
+    const result = committed(2, {
+      case: "tool",
+      value: {
+        stepId: "step",
+        toolCallId: "native-call",
+        toolName: "exec_command",
+        text: "result",
+        isError: false,
       },
-    } as const;
+    });
     expect(window.dispatch({ kind: "committed-row", row: result }).kind).toBe("accepted");
     expect(window.snapshot.items.map((item) => item.key)).toEqual(keys);
     expect(window.snapshot.items.map((item) => item.kind)).toEqual(["user", "tool", "assistant"]);
@@ -146,7 +156,7 @@ describe("transcript live membership and compaction", () => {
     }
     const trace = {
       StepID: "step",
-      Identity: { Kent: "trace" },
+      Identity: kentReasoningIdentity("trace"),
       Text: "real reasoning",
       CompactText: "real reasoning",
     };
@@ -163,10 +173,8 @@ describe("transcript live membership and compaction", () => {
       fact: {
         kind: "step_state",
         payload: {
-          StepID: "step",
-          Lifecycle: "finished",
-          ActiveKind: "user_turn",
-          Status: "completed",
+          stepId: "step",
+          status: RunStatus.COMPLETED,
         },
       },
     });
@@ -192,7 +200,7 @@ describe("transcript live membership and compaction", () => {
         kind: "reasoning_trace_update",
         payload: {
           StepID: "step",
-          Identity: { Kent: "trace" },
+          Identity: kentReasoningIdentity("trace"),
           Text: "reasoning",
           CompactText: "reasoning",
         },
@@ -325,19 +333,15 @@ describe("transcript live membership and compaction", () => {
       },
     });
     expect(window.snapshot.items).toEqual(historical);
-    const promoted = {
-      ...row(50),
-      Kind: "assistant",
-      User: null,
-      Assistant: {
-        StepID: "step",
-        StreamID: "browse-stream",
-        Phase: "commentary",
-        Text: "Committed",
-        CondensedText: "",
-        committed_at_unix_ms: null,
+    const promoted = committed(50, {
+      case: "assistant",
+      value: {
+        stepId: "step",
+        streamId: "browse-stream",
+        phase: AssistantPhase.COMMENTARY,
+        text: "Committed",
       },
-    } as const;
+    });
     window.dispatch({ kind: "committed-row", row: promoted });
     expect(window.snapshot.items).toEqual(historical);
     window.dispatch({
@@ -348,7 +352,7 @@ describe("transcript live membership and compaction", () => {
     expect(sequences(window)).toEqual([10, 20, 30, 40, 50]);
     expect(window.snapshot.items.at(-1)).toMatchObject({ kind: "assistant", state: "committed" });
     const overlap = window.snapshot.items.find(
-      (item) => "row" in item && item.row.Locator.event_sequence === 40,
+      (item) => "row" in item && item.row.locator.eventSequence === 40n,
     );
     expect(overlap && "row" in overlap && overlap.row).toBe(live);
   });
@@ -383,13 +387,16 @@ describe("transcript live membership and compaction", () => {
       state: "live",
       value: { Text: "Draft response" },
     });
-    const committed = {
-      ...row(40),
-      Kind: "assistant",
-      User: null,
-      Assistant: { StepID: "step", StreamID: "stream", Phase: "commentary", Text: "Committed response" },
-    } as const;
-    expect(window.dispatch({ kind: "committed-row", row: committed }).kind).toBe("accepted");
+    const finished = committed(40, {
+      case: "assistant",
+      value: {
+        stepId: "step",
+        streamId: "stream",
+        phase: AssistantPhase.COMMENTARY,
+        text: "Committed response",
+      },
+    });
+    expect(window.dispatch({ kind: "committed-row", row: finished }).kind).toBe("accepted");
     expect(sequences(window)).toEqual([30]);
     expect(window.snapshot.items.at(-1)).toMatchObject({ kind: "assistant", state: "live" });
     window.dispatch({ kind: "compaction-status", status: { ...started, State: "failed" } });
@@ -400,7 +407,7 @@ describe("transcript live membership and compaction", () => {
     expect(window.snapshot.items.at(-1)).toMatchObject({
       kind: "assistant",
       state: "committed",
-      value: committed.Assistant,
+      value: finished.row.value,
     });
   });
 

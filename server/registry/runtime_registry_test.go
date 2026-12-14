@@ -820,7 +820,6 @@ func TestTranscriptHydrationRetiresStepOwnedStateWhenCanonicalRuntimeBecomesIdle
 		Kind:   runtime.EventRunStateChanged,
 		StepID: textutil.Value(registryTestStepID),
 		RunState: &runtime.RunState{
-			Lifecycle:  runtime.RunningRunLifecycle(runtime.RunModeTurn),
 			ActiveKind: runtime.ActiveKindUserTurn,
 			Status:     runtime.RunStatusRunning,
 			StartedAt:  time.Now().UTC(),
@@ -875,10 +874,10 @@ func TestTranscriptHydrationRetiresStepOwnedStateWhenCanonicalRuntimeBecomesIdle
 	defer func() { _ = sub.Close() }()
 	hydration := nextTranscriptMessage(t, sub)
 	payload := hydration.Event.GetHydration()
-	if payload.ActiveStep != nil {
+	if payload.RuntimeReadModelUpdate.Activity.ActiveStep != nil {
 		t.Fatalf(
 			"hydrated active step = %+v, want none after canonical runtime became idle",
-			payload.ActiveStep,
+			payload.RuntimeReadModelUpdate.Activity.ActiveStep,
 		)
 	}
 	if payload.ActiveThinkingStatus != nil || len(payload.ActiveReasoningTraces) != 0 {

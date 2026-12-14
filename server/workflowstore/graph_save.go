@@ -78,7 +78,6 @@ type WorkflowGraphSaveResult struct {
 	Impact               WorkflowGraphSaveImpact
 	EditPolicyImpact     WorkflowGraphEditPolicyImpact
 	Blockers             []WorkflowGraphSaveBlocker
-	ValidationErrors     []workflow.ValidationError
 	Definition           workflow.Definition
 	Record               WorkflowRecord
 	ValidationResults    map[workflow.ValidationContext]workflow.ValidationResult
@@ -93,11 +92,9 @@ type WorkflowGraphSavePlan struct {
 	GraphChanged      bool
 	MetadataChanged   bool
 	Structural        workflowGraphSaveStructuralDescriptor
-	Removed           removedWorkflowGraphRows
 	Impact            WorkflowGraphSaveImpact
-	EditPolicy        WorkflowGraphEditPolicyResult
+	EditPolicyImpact  WorkflowGraphEditPolicyImpact
 	Blockers          []WorkflowGraphSaveBlocker
-	ValidationErrors  []workflow.ValidationError
 	Definition        workflow.Definition
 	Record            WorkflowRecord
 	ValidationResults map[workflow.ValidationContext]workflow.ValidationResult
@@ -226,21 +223,18 @@ func (s *Store) planWorkflowGraphSave(ctx context.Context, q *sqlitegen.Queries,
 		if err != nil {
 			return WorkflowGraphSavePlan{}, err
 		}
-		plan.Removed = structural.Removed
 		plan.Impact = evaluation.Impact
-		plan.EditPolicy = evaluation.EditPolicy
+		plan.EditPolicyImpact = evaluation.EditPolicy.Impact
 	}
 	plan.ValidationResults = workflowscript.EvaluateDefinition(def, []workflow.ValidationContext{
 		workflow.ValidationContextDraft,
 		workflow.ValidationContextExecution,
 	}, s.roleResolver, nil)
 	validation := plan.ValidationResults[workflow.ValidationContextDraft]
-	plan.ValidationErrors = validation.Errors
 	if !graphChanged && !metadataChanged {
 		return plan, nil
 	}
 	blockingValidationErrors := validation.BlockingErrors()
-	plan.ValidationErrors = validation.Errors
 	blockers := workflowGraphSaveBlockers(req, evaluation)
 	blockers = append(blockers, evaluation.EditPolicy.Blockers...)
 	if len(blockingValidationErrors) > 0 {
@@ -306,16 +300,15 @@ func (s *Store) saveWorkflowGraph(ctx context.Context, req WorkflowGraphSaveRequ
 	blockers := workflowGraphSaveBlockers(req, evaluation)
 	blockers = append(blockers, evaluation.EditPolicy.Blockers...)
 	if len(blockers) > 0 {
-		plan.Removed = plan.Structural.Removed
 		plan.Impact = evaluation.Impact
-		plan.EditPolicy = evaluation.EditPolicy
+		plan.EditPolicyImpact = evaluation.EditPolicy.Impact
 		plan.Blockers = blockers
 		return plan.workflowGraphSaveResult(false), nil
 	}
 
 	version := plan.Version
 	if plan.GraphChanged {
-		if err := applyWorkflowGraphSave(ctx, q, plan.WorkflowID, plan.current, plan.Prepared, plan.Removed); err != nil {
+		if err := applyWorkflowGraphSave(ctx, q, plan.WorkflowID, plan.current, plan.Prepared, plan.Structural.Removed); err != nil {
 			return WorkflowGraphSaveResult{}, err
 		}
 		revision, err := s.incrementWorkflowVersion(ctx, q, plan.WorkflowID)
@@ -394,9 +387,8 @@ func (p WorkflowGraphSavePlan) workflowGraphSaveResult(saved bool) WorkflowGraph
 		ConfirmationRequired: workflowGraphSaveHasBlocker(p.Blockers, "confirmation_required"),
 		Version:              p.Version,
 		Impact:               p.Impact,
-		EditPolicyImpact:     p.EditPolicy.Impact,
+		EditPolicyImpact:     p.EditPolicyImpact,
 		Blockers:             p.Blockers,
-		ValidationErrors:     p.ValidationErrors,
 		Definition:           p.Definition,
 		Record:               p.Record,
 		ValidationResults:    p.ValidationResults,

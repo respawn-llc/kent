@@ -97,7 +97,7 @@ func TestSupervisorQuestionAfterOriginalExecutionRetires(t *testing.T) {
 	}
 	feed := make(authorityPromptFeed, 4)
 	authority := NewAuthority(AuthorityOptions{
-		ConfigLoaders:                 fixture.loaders,
+		ConnectionResolver:            fixture.connections,
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		PersistenceRoot:               fixture.config.PersistenceRoot,
 		ProjectWorkspaceContextReader: fixture.metadata,

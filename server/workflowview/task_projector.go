@@ -55,10 +55,6 @@ func (*TaskProjector) DecodeStatus(input TaskStatusInput) (workflowTaskStatusFac
 	if err != nil {
 		return workflowTaskStatusFact{}, fmt.Errorf("workflow task status record for task %q has invalid kind %q", input.TaskID, input.Kind)
 	}
-	nativeState, err := protoapi.TaskNativeState(kind)
-	if err != nil {
-		return workflowTaskStatusFact{}, err
-	}
 	nodeIDs, err := workflowTaskStatusIDs(input.TaskID, "node_ids_json", input.NodeIDsJSON)
 	if err != nil {
 		return workflowTaskStatusFact{}, err
@@ -70,7 +66,6 @@ func (*TaskProjector) DecodeStatus(input TaskStatusInput) (workflowTaskStatusFac
 	return workflowTaskStatusFact{
 		Status: &taskpb.TaskStatus{
 			Kind:           kind,
-			NativeState:    nativeState,
 			NodeIds:        nodeIDs,
 			AttentionTypes: attentionTypes,
 		},

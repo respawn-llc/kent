@@ -2,22 +2,31 @@ import { useTranslation } from "react-i18next";
 import { cx } from "@/ui";
 import { StaticMarkdown } from "@/ui/markdown";
 
-import type { ChatTranscriptCommittedRow } from "@/api";
+import {
+  NoticeMessageType,
+  NoticeReason,
+  NoticeSeverity,
+  timestampMillis,
+  type ChatTranscriptCommittedRow,
+} from "@/api";
 import { basename, usePathFormatter } from "@/app-facade";
 import { firstPresent } from "@/shared/text";
 
-import { projectNotice, type TranscriptNotice, type TranscriptNoticeProse } from "./transcriptNoticePolicy";
+import {
+  noticeReasonLabel,
+  projectNotice,
+  type TranscriptNotice,
+  type TranscriptNoticeProse,
+} from "./transcriptNoticePolicy";
 import { TranscriptFlatRow, type TranscriptFlatRowIconTone } from "./TranscriptFlatRow";
 import { TranscriptDiagnosticRow } from "./TranscriptDiagnosticRow";
 
 export function TranscriptNoticeRow({ row }: Readonly<{ row: ChatTranscriptCommittedRow }>) {
   const { t } = useTranslation();
   const formatPath = usePathFormatter();
-  if (row.Kind !== "notice") return null;
-
-  const notice = row.Notice;
-  if (notice === null) return null;
-  const policy = projectNotice(row, noticeProse(notice, t, formatPath));
+  if (row.row.case !== "notice") return null;
+  const notice = row.row.value;
+  const policy = projectNotice(row.visibility, notice, noticeProse(notice, t, formatPath));
   if (policy === null) return null;
   const Icon = policy.icon;
   if (policy.kind === "compact") {
@@ -40,7 +49,7 @@ export function TranscriptNoticeRow({ row }: Readonly<{ row: ChatTranscriptCommi
       <TranscriptDiagnosticRow
         text={policy.copyText}
         icon={<Icon className="size-4" />}
-        tone={notice.Reason === "cache_warning" ? "warning" : "error"}
+        tone={notice.reason === NoticeReason.CACHE_WARNING ? "warning" : "error"}
       />
     );
   }
@@ -53,7 +62,7 @@ export function TranscriptNoticeRow({ row }: Readonly<{ row: ChatTranscriptCommi
           <StaticMarkdown value={policy.body.text} />
         ) : (
           <p
-            className={`chat-transcript-row-body${notice.MessageType === "user_shell_command" ? " font-mono" : ""}`}
+            className={`chat-transcript-row-body${notice.messageType === NoticeMessageType.USER_SHELL_COMMAND ? " font-mono" : ""}`}
           >
             {policy.body.text}
           </p>
@@ -64,7 +73,12 @@ export function TranscriptNoticeRow({ row }: Readonly<{ row: ChatTranscriptCommi
       icon={<Icon className={cx("size-4", summaryAccent, worktreeIconAccent(notice))} />}
       iconTone={policy.iconTone}
       summary={
-        <span className={cx(summaryAccent, notice.MessageType === "user_shell_command" && "font-mono")}>
+        <span
+          className={cx(
+            summaryAccent,
+            notice.messageType === NoticeMessageType.USER_SHELL_COMMAND && "font-mono",
+          )}
+        >
           {policy.summary}
         </span>
       }
@@ -74,9 +88,9 @@ export function TranscriptNoticeRow({ row }: Readonly<{ row: ChatTranscriptCommi
 
 function isAlwaysVisibleDiagnostic(notice: TranscriptNotice): boolean {
   return (
-    notice.Severity === "error" ||
-    notice.MessageType === "error_feedback" ||
-    notice.Reason === "cache_warning"
+    notice.severity === NoticeSeverity.ERROR ||
+    notice.messageType === NoticeMessageType.ERROR_FEEDBACK ||
+    notice.reason === NoticeReason.CACHE_WARNING
   );
 }
 
@@ -84,13 +98,14 @@ function noticeSummaryAccent(
   notice: TranscriptNotice,
   iconTone: TranscriptFlatRowIconTone,
 ): string | undefined {
-  if (notice.Background != null) return undefined;
+  if (notice.background != null) return undefined;
   if (iconTone === "error") return "text-[var(--color-error)]";
-  return notice.Reason === "compaction" ? "text-[var(--color-secondary)]" : undefined;
+  return notice.reason === NoticeReason.COMPACTION ? "text-[var(--color-secondary)]" : undefined;
 }
 
 function worktreeIconAccent(notice: TranscriptNotice): string | undefined {
-  return notice.MessageType === "worktree_mode" || notice.MessageType === "worktree_mode_exit"
+  return notice.messageType === NoticeMessageType.WORKTREE_MODE ||
+    notice.messageType === NoticeMessageType.WORKTREE_MODE_EXIT
     ? "text-[var(--color-primary)]"
     : undefined;
 }
@@ -105,7 +120,7 @@ function noticeProse(
   return {
     expanded: structuredNoticeText(notice, t, true, formatPath),
     copyText: structuredNoticeText(notice, t, true, (path) => path),
-    sourcePath: notice.SourcePath == null ? null : formatPath(notice.SourcePath),
+    sourcePath: notice.sourcePath == null ? null : formatPath(notice.sourcePath),
     compact: compactNoticeText(notice, t, formatPath),
   };
 }
@@ -115,18 +130,13 @@ function compactNoticeText(
   t: Translate,
   formatPath: (path: string) => string,
 ): string {
-  switch (notice.MessageType) {
-    case "agent_steer":
-      return t("chatTranscript.notice.agentSteer");
-    case "workspaces":
-      return t("chatTranscript.notice.projectWorkspaces");
-    case "idle_resume_reminder":
-      return t("chatTranscript.notice.idleResumeReminder");
-    case undefined:
-    case null:
-    default:
-      return structuredNoticeText(notice, t, false, formatPath);
+  if (notice.messageType === NoticeMessageType.AGENT_STEER) return t("chatTranscript.notice.agentSteer");
+  if (notice.messageType === NoticeMessageType.WORKSPACES)
+    return t("chatTranscript.notice.projectWorkspaces");
+  if (notice.messageType === NoticeMessageType.IDLE_RESUME_REMINDER) {
+    return t("chatTranscript.notice.idleResumeReminder");
   }
+  return structuredNoticeText(notice, t, false, formatPath);
 }
 
 function structuredNoticeText(
@@ -135,73 +145,78 @@ function structuredNoticeText(
   expanded: boolean,
   formatPath: (path: string) => string,
 ): string {
-  const sourcePath = notice.SourcePath == null ? null : formatPath(notice.SourcePath);
+  const sourcePath = notice.sourcePath == null ? null : formatPath(notice.sourcePath);
   const reasonText = reasonNoticeText(notice, t, expanded);
   if (reasonText !== undefined) return reasonText;
   const worktreeText = worktreeNoticeText(notice, t, expanded, formatPath);
   if (worktreeText !== undefined) return worktreeText;
-  if (notice.MessageType === "session_rebind" && notice.Diagnostic?.Detail === undefined) {
+  if (notice.messageType === NoticeMessageType.SESSION_REBIND && notice.diagnostic?.detail === undefined) {
     return t("chatTranscript.notice.sessionRebind");
   }
   return expanded
     ? (firstPresent(
-        notice.Diagnostic?.Detail,
-        notice.LegacyText,
-        notice.CondensedText,
-        notice.CompactLabel,
+        notice.diagnostic?.detail,
+        notice.legacyText,
+        notice.condensedText,
+        notice.compactLabel,
         sourcePath,
-        notice.Reason,
-      ) ?? notice.Reason)
+        noticeReasonLabel(notice),
+      ) ?? noticeReasonLabel(notice))
     : (firstPresent(
-        notice.CondensedText,
-        notice.LegacyText,
-        notice.CompactLabel,
+        notice.condensedText,
+        notice.legacyText,
+        notice.compactLabel,
         sourcePath,
-        notice.Diagnostic?.Detail,
-        notice.Reason,
-      ) ?? notice.Reason);
+        notice.diagnostic?.detail,
+        noticeReasonLabel(notice),
+      ) ?? noticeReasonLabel(notice));
 }
 
 function reasonNoticeText(notice: TranscriptNotice, t: Translate, expanded: boolean): string | undefined {
-  switch (notice.Reason) {
-    case "thinking_update":
-      return t("chatTranscript.notice.thinkingSet", { effort: notice.ThinkingEffort });
-    case "cache_warning":
+  switch (notice.reason) {
+    case NoticeReason.THINKING_UPDATE:
+      return t("chatTranscript.notice.thinkingSet", { effort: notice.thinkingEffort });
+    case NoticeReason.CACHE_WARNING:
       return cacheWarningText(notice, t);
-    case "compaction":
+    case NoticeReason.COMPACTION:
       return compactionText(notice, t, expanded);
-    case "tool_output_repair":
+    case NoticeReason.TOOL_OUTPUT_REPAIR:
       return toolOutputRepairText(notice, t);
-    case "provider_model_mismatch":
+    case NoticeReason.PROVIDER_MODEL_MISMATCH:
       return providerModelMismatchText(notice, t);
-    case "reasoning_omission":
+    case NoticeReason.REASONING_OMISSION:
       return t("chatTranscript.notice.reasoningOmission");
-    case "connection_fallback":
-      return notice.ConnectionFallback == null
-        ? undefined
-        : t("chatTranscript.notice.connectionFallback", {
-            previous: notice.ConnectionFallback.previous_id,
-            current: notice.ConnectionFallback.current_id,
-          });
-    case "connections_unavailable":
+    case NoticeReason.CONNECTION_FALLBACK:
+      return connectionFallbackText(notice, t);
+    case NoticeReason.CONNECTIONS_UNAVAILABLE:
       return connectionsUnavailableText(notice, t);
-    case "legacy_untyped_notice":
-    case "runtime_diagnostic":
+    case NoticeReason.LEGACY_UNTYPED_NOTICE:
+    case NoticeReason.RUNTIME_DIAGNOSTIC:
+    case NoticeReason.UNSPECIFIED:
       return undefined;
   }
 }
 
+function connectionFallbackText(notice: TranscriptNotice, t: Translate): string | undefined {
+  const fallback = notice.connectionFallback;
+  if (fallback === undefined) return undefined;
+  return t("chatTranscript.notice.connectionFallback", {
+    previous: fallback.previousId,
+    current: fallback.currentId,
+  });
+}
+
 function connectionsUnavailableText(notice: TranscriptNotice, t: Translate): string | undefined {
-  const unavailable = notice.ConnectionsUnavailable;
+  const unavailable = notice.connectionsUnavailable;
   if (unavailable == null) return undefined;
   return [
     t("chatTranscript.notice.connectionsUnavailable"),
     ...unavailable.members.map((member) =>
-      member.available_at === null
+      member.availableAt === undefined
         ? t("chatTranscript.notice.connectionAlreadyAttempted", { id: member.id })
         : t("chatTranscript.notice.connectionAvailableAfter", {
             id: member.id,
-            time: new Date(member.available_at).toLocaleString(),
+            time: new Date(timestampMillis(member.availableAt)).toLocaleString(),
           }),
     ),
     ...unavailable.diagnostics,
@@ -209,49 +224,44 @@ function connectionsUnavailableText(notice: TranscriptNotice, t: Translate): str
 }
 
 function cacheWarningText(notice: TranscriptNotice, t: Translate): string | undefined {
-  const warning = notice.CacheWarning;
-  if (warning === undefined || warning === null) return undefined;
+  const warning = notice.cacheWarning;
+  if (warning === undefined) return undefined;
   const reasonKey =
-    warning.Reason === "compaction"
+    warning.reason === "compaction"
       ? "chatTranscript.notice.cacheReasonCompaction"
-      : warning.Reason === "non_postfix"
-        ? warning.Scope === "reviewer"
+      : warning.reason === "non_postfix"
+        ? warning.scope === "reviewer"
           ? "chatTranscript.notice.cacheReasonReviewerNonPostfix"
           : "chatTranscript.notice.cacheReasonNonPostfix"
-        : warning.Reason === "reuse_dropped"
-          ? warning.Scope === "reviewer"
+        : warning.reason === "reuse_dropped"
+          ? warning.scope === "reviewer"
             ? "chatTranscript.notice.cacheReasonReviewerReuseDropped"
             : "chatTranscript.notice.cacheReasonReuseDropped"
           : "chatTranscript.notice.cacheReasonUnknown";
-  const reasonText = t(reasonKey, { reason: warning.Reason });
-  if (warning.LostInputTokens === undefined || warning.LostInputTokens === null) {
+  const reasonText = t(reasonKey, { reason: warning.reason });
+  if (warning.lostInputTokens === undefined) {
     return t("chatTranscript.notice.cacheMiss", { reason: reasonText });
   }
   return t("chatTranscript.notice.cacheMissWithTokens", {
     reason: reasonText,
-    tokens: formatTokenDeltaThousands(warning.LostInputTokens),
+    tokens: formatTokenDeltaThousands(warning.lostInputTokens),
   });
 }
 
 function compactionText(notice: TranscriptNotice, t: Translate, expanded: boolean): string | undefined {
-  const compaction = notice.Compaction;
-  if (compaction === undefined || compaction === null) return undefined;
-  if (
-    expanded &&
-    compaction.Detail !== undefined &&
-    compaction.Detail !== null &&
-    compaction.Detail.trim() !== ""
-  ) {
-    return compaction.Detail;
+  const compaction = notice.compaction;
+  if (compaction === undefined) return undefined;
+  if (expanded && compaction.detail !== undefined && compaction.detail.trim() !== "") {
+    return compaction.detail;
   }
-  return compaction.Count === undefined || compaction.Count === null
+  return compaction.count === undefined
     ? t("chatTranscript.notice.compaction")
-    : t("chatTranscript.notice.compactionCount", { ordinal: formatOrdinal(compaction.Count) });
+    : t("chatTranscript.notice.compactionCount", { ordinal: formatOrdinal(compaction.count) });
 }
 
 function toolOutputRepairText(notice: TranscriptNotice, t: Translate): string | undefined {
-  const repair = notice.ToolOutputRepair;
-  if (repair === undefined || repair === null) return undefined;
+  const repair = notice.toolOutputRepair;
+  if (repair === undefined) return undefined;
   const noun = t(repair.count === 1 ? "chatTranscript.notice.toolCall" : "chatTranscript.notice.toolCalls");
   switch (repair.kind) {
     case "fresh_resource":
@@ -259,17 +269,17 @@ function toolOutputRepairText(notice: TranscriptNotice, t: Translate): string | 
     case "live_provider_rejection":
       return t("chatTranscript.notice.repairLiveProviderRejection", { count: repair.count, noun });
     default:
-      return assertUnreachable(repair.kind);
+      throw new Error("Unsupported tool output repair kind.");
   }
 }
 
 function providerModelMismatchText(notice: TranscriptNotice, t: Translate): string | undefined {
-  const mismatch = notice.ProviderModelMismatch;
-  return mismatch === undefined || mismatch === null
+  const mismatch = notice.providerModelMismatch;
+  return mismatch === undefined
     ? undefined
     : t("chatTranscript.notice.providerModelMismatch", {
-        requested: mismatch.requested_model,
-        served: mismatch.served_model,
+        requested: mismatch.requestedModel,
+        served: mismatch.servedModel,
       });
 }
 
@@ -279,29 +289,24 @@ function worktreeNoticeText(
   expanded: boolean,
   formatPath: (path: string) => string,
 ): string | undefined {
-  const worktree = notice.Worktree;
-  if (worktree === undefined || worktree === null) return undefined;
-  if (expanded && notice.Diagnostic?.Detail !== undefined && notice.Diagnostic.Detail.trim() !== "") {
-    return notice.Diagnostic.Detail;
+  const worktree = notice.worktree;
+  if (worktree === undefined) return undefined;
+  if (expanded && notice.diagnostic?.detail !== undefined && notice.diagnostic.detail.trim() !== "") {
+    return notice.diagnostic.detail;
   }
-  if (notice.MessageType === "worktree_mode") {
+  if (notice.messageType === NoticeMessageType.WORKTREE_MODE) {
     const name =
-      firstPresent(worktree.Branch, basename(worktree.WorktreePath)) ?? t("chatTranscript.notice.worktree");
-    return worktree.EffectiveCwd.trim().length === 0
+      firstPresent(worktree.branch, basename(worktree.worktreePath)) ?? t("chatTranscript.notice.worktree");
+    return worktree.effectiveCwd.trim().length === 0
       ? t("chatTranscript.notice.worktreeEnter", { name })
-      : t("chatTranscript.notice.worktreeEnterCwd", { cwd: formatPath(worktree.EffectiveCwd), name });
+      : t("chatTranscript.notice.worktreeEnterCwd", { cwd: formatPath(worktree.effectiveCwd), name });
   }
-  if (notice.MessageType === "worktree_mode_exit") {
-    return worktree.EffectiveCwd.trim().length === 0
+  if (notice.messageType === NoticeMessageType.WORKTREE_MODE_EXIT) {
+    return worktree.effectiveCwd.trim().length === 0
       ? t("chatTranscript.notice.worktreeExit")
-      : t("chatTranscript.notice.worktreeExitCwd", { cwd: formatPath(worktree.EffectiveCwd) });
+      : t("chatTranscript.notice.worktreeExitCwd", { cwd: formatPath(worktree.effectiveCwd) });
   }
   return undefined;
-}
-
-function assertUnreachable(value: never): never {
-  void value;
-  throw new Error("Unsupported tool output repair kind.");
 }
 
 function formatOrdinal(value: number): string {

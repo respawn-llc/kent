@@ -105,7 +105,7 @@ func (s *Starter) PrepareCurrentNode(
 	var cloneSourceMeta *session.Meta
 	if fresh && input.CurrentNode.SessionID == nil {
 		prepared, err := planner.PrepareSession(ctx, launch.SessionPreparationRequest{
-			Request:   launch.SessionRequest{Mode: launch.ModeHeadless, Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()), PreparedPromptFacingTarget: freshOverrides.PromptFacingTarget()},
+			Request:   launch.SessionRequest{Mode: launch.ModeHeadless, Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()), PreparedPromptFacingTarget: freshOverrides.Target},
 			SessionID: *id, ExecutionTarget: target, ProjectID: input.Task.ProjectID, ManagedWorktreeRoots: roots,
 		})
 		if err != nil {
@@ -218,7 +218,7 @@ func (s *Starter) PrepareCurrentNode(
 		overridesPlan = *freshOverrides
 	} else {
 		overridesPlan, err = launch.PrepareRunPromptOverridesWithContext(ctx, cfg, overrides, launch.RunPromptPreparationContext{
-			Mode: launch.ModeHeadless, ModelLock: meta.Locked, ToolLock: meta.Locked,
+			Mode: launch.ModeHeadless, LockedContract: meta.Locked,
 			Rotation: s.connectionRotation, ConnectionID: meta.ConnectionID,
 			OmittedTarget: &launch.PreparedBaseTarget{ConnectionScope: plan.ConnectionScope, Settings: plan.ActiveSettings, Source: plan.Source, EnabledTools: plan.EnabledTools},
 		})
@@ -343,15 +343,15 @@ func currentNodeSessionExecutionTargetUpdate(root workflowstore.ExecutionRoot, i
 }
 
 func (s *Starter) prepareCurrentNodeClone(ctx context.Context, planner launch.Planner, source session.PersistedSessionRecord, id runtimeids.SessionID) (session.CreationPlan, error) {
-	descriptor, err := session.NewCreateSessionDescriptor(id, planner.ContainerDir, filepath.Base(planner.ContainerDir), planner.Config.WorkspaceRoot, sessioncontract.SessionCategorySubagent)
-	if err != nil {
-		return session.CreationPlan{}, err
+	target := session.CreationTarget{
+		SessionID: id, ContainerDir: planner.ContainerDir, ContainerName: filepath.Base(planner.ContainerDir),
+		WorkspaceRoot: planner.Config.WorkspaceRoot, Category: sessioncontract.SessionCategorySubagent,
 	}
 	thinking, err := launch.ResolveForkThinking(planner.Config, *source.Meta, true)
 	if err != nil {
 		return session.CreationPlan{}, err
 	}
-	return session.PrepareClone(descriptor, source, nil, thinking, s.storeOptions...)
+	return session.PrepareClone(target, source, nil, thinking, s.storeOptions...)
 }
 
 func (p *plannedCurrentNodeSession) materialize(ctx context.Context, starter *Starter, input workflowstore.CurrentNodeStartContext, prepared *preparedCurrentNodeAgentSession, assignment *runtime.WorkflowAssignment) error {

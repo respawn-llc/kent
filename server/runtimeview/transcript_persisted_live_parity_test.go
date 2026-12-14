@@ -55,7 +55,7 @@ func TestIdleReminderProjectsTypedNoticeBeforeHumanInput(t *testing.T) {
 	}
 	var rows []*transcriptpb.CommittedRow
 	for _, event := range events {
-		messages, err := TranscriptMessagesFromRuntimeEventChecked(event, nil)
+		messages, err := PrepareTranscriptEvent(event).Messages(nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -146,7 +146,7 @@ func assertPersistedLiveTranscriptParity(t *testing.T, store *session.Store, eve
 	page, hydration := mustProjectNewestPersistedTranscript(t, store, eventLog)
 	liveRows := make(map[transcript.CommittedRowLocator]*transcriptpb.CommittedRow)
 	for _, event := range events {
-		messages, err := TranscriptMessagesFromRuntimeEventChecked(event, nil)
+		messages, err := PrepareTranscriptEvent(event).Messages(nil)
 		if err != nil {
 			t.Fatalf("project actual live event %q: %v", event.Kind, err)
 		}
@@ -405,7 +405,7 @@ func TestPersistedTranscriptParityAtIntermediateToolCommits(t *testing.T) {
 					t.Errorf("tool outcome %q: failed=%t, expected known=%t failed=%t", result.CallID, result.IsError, exists, isError)
 				}
 			}
-			messages, err := TranscriptMessagesFromRuntimeEventChecked(event, nil)
+			messages, err := PrepareTranscriptEvent(event).Messages(nil)
 			if err != nil {
 				t.Errorf("project intermediate event %q: %v", event.Kind, err)
 				return
@@ -531,7 +531,7 @@ func TestPersistedHistoryReplacementMatchesActualEngineLiveDelivery(t *testing.T
 			if err != nil {
 				t.Fatalf("read pre-compaction segment: %v", err)
 			}
-			beforeWire, err := TranscriptTailSegmentFromSegment(before, nil)
+			beforeWire, err := PrepareTranscriptSegment(before).Tail(nil)
 			if err != nil {
 				t.Fatalf("project pre-compaction segment: %v", err)
 			}
@@ -540,7 +540,7 @@ func TestPersistedHistoryReplacementMatchesActualEngineLiveDelivery(t *testing.T
 			}
 			var beforeLive []*transcriptpb.CommittedRow
 			for _, event := range events {
-				messages, err := TranscriptMessagesFromRuntimeEventChecked(event, nil)
+				messages, err := PrepareTranscriptEvent(event).Messages(nil)
 				if err != nil {
 					t.Fatalf("project pre-compaction live event: %v", err)
 				}
@@ -585,7 +585,7 @@ func TestPersistedHistoryReplacementMatchesActualEngineLiveDelivery(t *testing.T
 					if err != nil {
 						t.Fatalf("read recurrent segment: %v", err)
 					}
-					wire, err := TranscriptTailSegmentFromSegment(recurrent, nil)
+					wire, err := PrepareTranscriptSegment(recurrent).Tail(nil)
 					if err != nil {
 						t.Fatalf("project recurrent segment: %v", err)
 					}
@@ -609,15 +609,12 @@ func mustProjectNewestPersistedTranscript(
 	if err != nil {
 		t.Fatalf("scan newest transcript page: %v", err)
 	}
-	page, err := TranscriptPageFromSegment(
-		store.Meta().SessionID,
-		segment, nil)
+	page, err := PrepareTranscriptSegment(segment).Page(store.Meta().SessionID, nil)
 
 	if err != nil {
 		t.Fatalf("project persisted page: %v", err)
 	}
-	hydration := mustTranscriptHydration(t, runtime.TranscriptHydrationSnapshot{},
-		runtime.TranscriptCommittedRowFactsFromSnapshot(segment.Snapshot), nil)
+	hydration := mustTranscriptHydration(t, runtime.TranscriptHydrationSnapshot{}, runtime.TranscriptCommittedRowFactsFromSnapshot(segment.Snapshot))
 
 	return page, hydration
 }
@@ -682,7 +679,7 @@ func TestPersistedUserRollbackTargetMatchesLiveDelivery(t *testing.T) {
 	}
 	for _, fixture := range liveEvents {
 		t.Run(fixture.name, func(t *testing.T) {
-			liveMessages, err := TranscriptMessagesFromRuntimeEventChecked(fixture.event, nil)
+			liveMessages, err := PrepareTranscriptEvent(fixture.event).Messages(nil)
 			if err != nil {
 				t.Fatalf("project live event: %v", err)
 			}
@@ -728,7 +725,7 @@ func TestPersistedDeveloperNoticeDiagnosticCodeMatchesLiveDelivery(t *testing.T)
 		EventSequence:     record.Seq(),
 		CommittedAtUnixMs: record.CommittedAtUnixMs(),
 	}
-	liveMessages, err := TranscriptMessagesFromRuntimeEventChecked(runtime.Event{
+	liveMessages, err := PrepareTranscriptEvent(runtime.Event{
 		Kind:   runtime.EventConversationUpdated,
 		StepID: textutil.Value(stepID),
 		Message: llm.Message{
@@ -737,7 +734,7 @@ func TestPersistedDeveloperNoticeDiagnosticCodeMatchesLiveDelivery(t *testing.T)
 			Content:     textutil.Value(text),
 		},
 		CommittedProvenance: provenance,
-	}, nil)
+	}).Messages(nil)
 
 	if err != nil {
 		t.Fatalf("project live developer message: %v", err)

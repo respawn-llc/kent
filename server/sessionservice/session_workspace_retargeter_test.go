@@ -14,6 +14,7 @@ import (
 	"core/internal/testharness/scriptedllm"
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
+	"core/server/authservice"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/runtimewire"
@@ -239,6 +240,7 @@ func newRealSessionRetargetFixture(t *testing.T, useBlockingObserver bool, sourc
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
 		WorkspaceMembership:           metadataStore,
 		ProjectWorkspaceContextReader: metadataStore,
+		ConnectionResolver:            authservice.NewConnectionResolver(persistenceRoot, nil, nil, config.Loaders{}),
 		PersistenceRoot:               persistenceRoot,
 		StoreOptions:                  storeOptions,
 	})
@@ -649,6 +651,18 @@ func TestSessionWorkspaceRetargeterSchedulesSelfRebindAtStepBoundary(t *testing.
 	}); err != nil {
 		t.Fatalf("inspect rebound runtime: %v", err)
 	}
+	if err := fixture.authority.RunSessionMaintenance(t.Context(), fixture.childID.String(), func(_ context.Context, _ *session.Store, active *sessionruntime.ActiveRuntimeMaintenance) error {
+		filesystem := active.PreviousFilesystemContext
+		managed := filesystem.ManagedWorktree
+		if filesystem.Access.ProjectID != targetProjectID || managed == nil ||
+			managed.IsForeignManagedWorktreePath(canonicalRetargetTestPath(t, targetWorktreeRoot)) ||
+			!managed.IsForeignManagedWorktreePath(filepath.Join(canonicalRetargetTestPath(t, fixture.managedBase), "sibling", "file.txt")) {
+			t.Errorf("rebound runtime must permit only the selected Worktree under the managed base: %+v", filesystem)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	reopened, err := session.OpenByID(
 		fixture.metadata.PersistenceRoot(),
 		fixture.childID.String(),
@@ -741,7 +755,7 @@ func TestSessionWorkspaceRetargeterPublishesFailureBeforeQueuedModelWorkResumes(
 			case <-time.After(3 * time.Second):
 				t.Fatal("self-rebind was not scheduled")
 			}
-			_, accepted, err := engine.QueueUserMessageForActiveRun(
+			_, _, accepted, err := engine.QueueUserMessageForActiveRun(
 				context.Background(), runtimeids.NewQueueItemID().String(), "continue after the failed move",
 				nil,
 			)
