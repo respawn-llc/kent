@@ -13,7 +13,7 @@
     <string name="server">Server</string>
     <string name="server_address">Server address</string>
     <string name="address_invalid">Enter a server address such as example.com:8080</string>
-    <string name="address_rejected">That edit was rejected. Enter a server address without a path, query, or credentials.</string>
+    <string name="address_rejected">Enter only the host and optional port, such as example.com:8443. You can also prefix the address with wss:// or ws://.</string>
     <string name="connect">Connect</string>
     <string name="retry">Retry</string>
     <string name="connection_success">Connection verified · %1$s</string>
