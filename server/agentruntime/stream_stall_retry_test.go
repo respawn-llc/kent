@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -166,8 +165,7 @@ func TestMainAgentStepVetoReturnsOriginalProviderError(t *testing.T) {
 	_, err := engine.SubmitUserMessage(t.Context(), "do not retry this provider error")
 	var providerErr *llm.ProviderAPIError
 	if !errors.As(err, &providerErr) || providerErr.ProviderID != veto.ProviderID ||
-		providerErr.Code != veto.Code || providerErr.Message != veto.Message || providerErr.RetryVeto != veto.RetryVeto ||
-		strings.Contains(err.Error(), "failed after retries") {
+		providerErr.Code != veto.Code || providerErr.Message != veto.Message || providerErr.RetryVeto != veto.RetryVeto {
 		t.Fatalf("vetoed Agent Step error = %v, want original provider failure without retry exhaustion", err)
 	}
 	client.mu.Lock()

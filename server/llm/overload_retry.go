@@ -36,7 +36,7 @@ func (p *OverloadRetryPolicy) Wait(ctx context.Context, err error) (OverloadRetr
 		return OverloadRetryNotApplicable, nil
 	}
 	if providerErr.RetryVeto {
-		return OverloadRetryStop, nil
+		return OverloadRetryStop, err
 	}
 	now := time.Now()
 	if !p.started {

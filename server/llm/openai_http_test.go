@@ -375,6 +375,10 @@ func TestOpenAIOverloadRequiresAProviderErrorEvent(t *testing.T) {
 			data: `{"type":"response.incomplete","response":{"incomplete_details":{"reason":"server_is_overloaded"}}}`,
 		},
 		{
+			name: "error with malformed nested type",
+			data: `{"type":"error","error":{"type":123,"code":"server_is_overloaded","message":"busy"}}`,
+		},
+		{
 			name:    "HTTP error with completed event envelope",
 			data:    `{"type":"response.completed","response":{"error":{"code":"server_is_overloaded","message":"busy"}}}`,
 			http503: true,
@@ -401,6 +405,67 @@ func TestOpenAIOverloadRequiresAProviderErrorEvent(t *testing.T) {
 			var providerErr *ProviderAPIError
 			if !errors.As(err, &providerErr) || providerErr.Code == UnifiedErrorCodeProviderOverload {
 				t.Fatalf("non-error event selected overload polling: %+v", providerErr)
+			}
+		})
+	}
+}
+
+func TestHTTPTransportUsesFullSDKErrorResponseEnvelope(t *testing.T) {
+	for _, test := range []struct {
+		name                string
+		body                string
+		wantOverload        bool
+		wantRetryAfterDelay time.Duration
+	}{
+		{
+			name:         "completed envelope stays ordinary",
+			body:         `{"type":"response.completed","error":{"code":"server_is_overloaded","message":"busy"}}`,
+			wantOverload: false,
+		},
+		{
+			name:                "valid HTTP overload retains minimum",
+			body:                `{"error":{"type":"server_error","code":"server_is_overloaded","message":"busy"}}`,
+			wantOverload:        true,
+			wantRetryAfterDelay: 120 * time.Second,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Retry-After", "120")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = io.WriteString(w, test.body)
+			}))
+			defer server.Close()
+			transport := newTestHTTPTransport(t, staticAuth{}, testConnectionRegistration(t,
+				config.ProviderConnection{Protocol: config.ConnectionResponses, Endpoint: textutil.Value(server.URL)},
+			))
+			transport.Client = server.Client()
+
+			_, err := transport.Generate(t.Context(), ResponsesRequest{
+				ToolChoiceMode:  ToolChoiceModeAutomatic,
+				Model:           "gpt-6-sol",
+				SessionID:       textutil.Value("sdk-error-envelope"),
+				ReasoningEffort: "high",
+			}, StreamCallbacks{})
+			var providerErr *ProviderAPIError
+			if !errors.As(err, &providerErr) {
+				t.Fatalf("HTTP SDK error = %v, want ProviderAPIError", err)
+			}
+			if overload := providerErr.Code == UnifiedErrorCodeProviderOverload; overload != test.wantOverload {
+				t.Fatalf("HTTP SDK classification = %v, want overload=%t", providerErr.Code, test.wantOverload)
+			}
+			if test.wantRetryAfterDelay == 0 {
+				if providerErr.RetryNotBefore != nil {
+					t.Fatalf("ordinary HTTP SDK error got retry advice: %v", providerErr.RetryNotBefore)
+				}
+				return
+			}
+			if providerErr.RetryNotBefore == nil {
+				t.Fatal("valid HTTP SDK overload lost Retry-After")
+			}
+			if delay := providerErr.RetryNotBefore.Sub(time.Now()); delay < test.wantRetryAfterDelay-time.Second || delay > test.wantRetryAfterDelay {
+				t.Fatalf("HTTP SDK retry minimum = %s, want about %s", delay, test.wantRetryAfterDelay)
 			}
 		})
 	}
@@ -455,6 +520,7 @@ func TestMapResponsesRequestErrorUsesSDKResponseRetryAfter(t *testing.T) {
 	err := &openai.Error{
 		StatusCode: http.StatusServiceUnavailable,
 		Code:       "server_is_overloaded",
+		Type:       "server_error",
 		Response: &http.Response{
 			StatusCode: http.StatusServiceUnavailable,
 			Header:     http.Header{"Retry-After": []string{"120"}},
@@ -706,6 +772,11 @@ func TestChatGPTStreamDiagnosticsSurviveInvalidOptionalRetryHeaders(t *testing.T
 			event:    `{"type":"error","error":{"code":"usage_limit_reached","message":"limit reached","headers":[]}}`,
 			wantCode: UnifiedErrorCodeUsageExhausted,
 		},
+		{
+			name:     "overload ignores invalid header field value",
+			event:    `{"type":"error","error":{"code":"server_is_overloaded","headers":{"Retry-After":"\u000b1800\u000b"}}}`,
+			wantCode: UnifiedErrorCodeProviderOverload,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			startedAt := time.Now()
@@ -723,6 +794,8 @@ func TestChatGPTStreamDiagnosticsSurviveInvalidOptionalRetryHeaders(t *testing.T
 				if delay := providerErr.RetryNotBefore.Sub(startedAt); delay < test.wantMinimumDelay || delay > test.wantMinimumDelay+time.Second {
 					t.Fatalf("retry minimum delay = %s, want about %s", delay, test.wantMinimumDelay)
 				}
+			} else if providerErr.RetryNotBefore != nil {
+				t.Fatalf("invalid or unrelated retry advice was accepted: %v", providerErr.RetryNotBefore)
 			}
 		})
 	}

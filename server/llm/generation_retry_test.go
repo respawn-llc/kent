@@ -48,6 +48,17 @@ func TestGenerationRetryBudgets(t *testing.T) {
 	}
 }
 
+func TestOverloadRetryPolicyReturnsVetoedProviderError(t *testing.T) {
+	veto := &ProviderAPIError{
+		Code:      UnifiedErrorCodeProviderOverload,
+		RetryVeto: true,
+	}
+	decision, err := (&OverloadRetryPolicy{}).Wait(t.Context(), veto)
+	if decision != OverloadRetryStop || err != veto {
+		t.Fatalf("veto policy result = (%v, %v), want stop with original provider error", decision, err)
+	}
+}
+
 func TestGenerationOverloadRetryScheduleGrowsAndCapsBeyondOrdinaryBudget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		startedAt := time.Now()

@@ -17,6 +17,7 @@ import (
 
 	openai "github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/packages/ssestream"
+	"golang.org/x/net/http/httpguts"
 )
 
 type responsesErrorReducer struct {
@@ -66,13 +67,21 @@ func (r responsesErrorReducer) Reduce(err error, rawResp *http.Response) (*Provi
 		r.applyHTTPRetryAdvice(reduced, rawResp)
 		return reduced, true
 	}
-	if reduced, ok := r.reduceFromSDK(err); ok {
-		retryAdviceResponse := rawResp
+	sdkResponse := rawResp
+	if sdkResponse == nil {
 		var sdkErr *openai.Error
-		if retryAdviceResponse == nil && errors.As(err, &sdkErr) && sdkErr.Response != nil {
-			retryAdviceResponse = sdkErr.Response
+		if errors.As(err, &sdkErr) {
+			sdkResponse = sdkErr.Response
 		}
-		r.applyHTTPRetryAdvice(reduced, retryAdviceResponse)
+	}
+	if sdkResponse != nil && sdkResponse.StatusCode >= http.StatusBadRequest && sdkResponse.Body != nil {
+		if reduced, ok := r.reduceFromResponse(sdkResponse); ok {
+			r.applyHTTPRetryAdvice(reduced, sdkResponse)
+			return reduced, true
+		}
+	}
+	if reduced, ok := r.reduceFromSDK(err); ok {
+		r.applyHTTPRetryAdvice(reduced, sdkResponse)
 		return reduced, true
 	}
 	if reduced, ok := r.reduceFromResponse(rawResp); ok {
@@ -259,6 +268,8 @@ type responsesErrorPayload struct {
 	EventType            string
 	EventTypePresent     bool
 	EventTypeValid       bool
+	ErrorTypePresent     bool
+	ErrorTypeValid       bool
 	Type                 string
 	Code                 string
 	Param                string
@@ -325,26 +336,30 @@ func decodeResponsesErrorPayload(data []byte) (responsesErrorPayload, bool) {
 		Param:            strings.TrimSpace(envelope.Param),
 		Message:          strings.TrimSpace(envelope.Message),
 	}
-	errorType, _ := decodeResponsesErrorType(envelope.Error.Type)
+	errorType, errorTypePresent, errorTypeValid := decodeResponsesErrorType(envelope.Error.Type)
 	if strings.TrimSpace(envelope.Error.Code) != "" || strings.TrimSpace(envelope.Error.Message) != "" || errorType != "" {
 		payload = responsesErrorPayload{
 			Origin:           responsesErrorOriginError,
 			EventType:        eventType,
 			EventTypePresent: eventTypePresent,
 			EventTypeValid:   eventTypeValid,
+			ErrorTypePresent: errorTypePresent,
+			ErrorTypeValid:   errorTypeValid,
 			Type:             errorType,
 			Code:             strings.TrimSpace(envelope.Error.Code),
 			Param:            strings.TrimSpace(envelope.Error.Param),
 			Message:          strings.TrimSpace(envelope.Error.Message),
 		}
 	}
-	responseErrorType, _ := decodeResponsesErrorType(envelope.Response.Error.Type)
+	responseErrorType, responseErrorTypePresent, responseErrorTypeValid := decodeResponsesErrorType(envelope.Response.Error.Type)
 	if strings.TrimSpace(envelope.Response.Error.Code) != "" || strings.TrimSpace(envelope.Response.Error.Message) != "" || responseErrorType != "" {
 		payload = responsesErrorPayload{
 			Origin:           responsesErrorOriginResponseError,
 			EventType:        eventType,
 			EventTypePresent: eventTypePresent,
 			EventTypeValid:   eventTypeValid,
+			ErrorTypePresent: responseErrorTypePresent,
+			ErrorTypeValid:   responseErrorTypeValid,
 			Type:             responseErrorType,
 			Code:             strings.TrimSpace(envelope.Response.Error.Code),
 			Param:            strings.TrimSpace(envelope.Response.Error.Param),
@@ -389,24 +404,16 @@ func decodeResponsesEventType(raw json.RawMessage) (string, bool, bool) {
 	return trimmed, true, value != "" && value == trimmed
 }
 
-func decodeResponsesErrorType(raw json.RawMessage) (string, bool) {
+func decodeResponsesErrorType(raw json.RawMessage) (string, bool, bool) {
 	if len(raw) == 0 {
-		return "", false
+		return "", false, true
 	}
 	var value string
 	if err := json.Unmarshal(raw, &value); err != nil {
-		return "", false
+		return "", true, false
 	}
 	value = strings.TrimSpace(value)
-	return value, value != ""
-}
-
-func decodeResponsesExactString(raw json.RawMessage) (string, bool) {
-	var value string
-	if err := json.Unmarshal(raw, &value); err != nil || value == "" || value != strings.TrimSpace(value) {
-		return "", false
-	}
-	return value, true
+	return value, true, value != ""
 }
 
 func codexRetryAfterValue(raw json.RawMessage) string {
@@ -474,7 +481,7 @@ func parseRetryAfterMinimum(providerID string, values retryAfterValues, now time
 }
 
 func parseStandardRetryAfter(value string, now time.Time) (*time.Time, bool) {
-	if strings.ContainsAny(value, "\r\n") {
+	if !httpguts.ValidHeaderFieldValue(value) {
 		return nil, false
 	}
 	value = strings.TrimSpace(value)
@@ -551,6 +558,9 @@ func classifyOpenAIUnifiedErrorCode(
 		}
 	}
 	if payload.Code != "server_is_overloaded" {
+		return UnifiedErrorCodeUnknown
+	}
+	if payload.ErrorTypePresent && !payload.ErrorTypeValid {
 		return UnifiedErrorCodeUnknown
 	}
 	switch source {

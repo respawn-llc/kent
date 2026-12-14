@@ -298,6 +298,11 @@ func TestGrokOverloadEvidence(t *testing.T) {
 			wantProviderType: "overloaded_error",
 		},
 		{
+			name:     "CLI malformed nested diagnostic excluded",
+			protocol: config.ConnectionGrokCLIProxy, stream: true,
+			body: `{"type":"error","error":{"type":"overloaded_error","message":123}}`,
+		},
+		{
 			name:     "CLI flat pair in explicit non-error event excluded",
 			protocol: config.ConnectionGrokCLIProxy, stream: true,
 			body:             `{"type":"response.completed","code":"overloaded_error","error":"busy"}`,

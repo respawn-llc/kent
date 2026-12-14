@@ -43,105 +43,192 @@ func newGrokErrorReducer(providerID string) ProviderErrorReducer {
 const grokOverloadedStatus = 529
 
 func decodeGrokErrorPayload(data []byte) (responsesErrorPayload, bool) {
-	payload, ok := decodeGrokErrorPayloadAt(data)
+	envelope, ok := decodeGrokErrorEnvelope(data)
+	if !ok || !envelope.Valid {
+		return responsesErrorPayload{}, false
+	}
+	payload, ok := grokDiagnosticPayload(envelope)
 	if !ok {
 		return responsesErrorPayload{}, false
 	}
-	payload.GrokOverloadEvidence = grokDirectOverloadEvidence(data)
+	payload.GrokOverloadEvidence = grokDirectOverloadEvidence(envelope)
 	return payload, true
 }
 
-func grokDirectOverloadEvidence(data []byte) bool {
-	var envelope struct {
-		Type  json.RawMessage `json:"type"`
-		Code  json.RawMessage `json:"code"`
-		Error json.RawMessage `json:"error"`
-	}
-	if err := json.Unmarshal(data, &envelope); err != nil {
-		return false
-	}
-	if len(envelope.Type) != 0 {
-		eventType, valid := decodeResponsesExactString(envelope.Type)
-		if !valid || eventType != "error" {
-			return false
-		}
-	}
-	var details struct {
-		Type json.RawMessage `json:"type"`
-	}
-	if err := json.Unmarshal(envelope.Error, &details); err == nil {
-		errorType, valid := decodeResponsesExactString(details.Type)
-		if valid && (errorType == "overloaded_error" || errorType == "service_unavailable_error") {
-			return true
-		}
-	}
-	code, codeValid := decodeResponsesExactString(envelope.Code)
-	if !codeValid || (code != "overloaded_error" && code != "service_unavailable_error") {
-		return false
-	}
-	var errorMessage *string
-	return json.Unmarshal(envelope.Error, &errorMessage) == nil && errorMessage != nil
-}
-
 type grokErrorEnvelope struct {
-	Type     json.RawMessage `json:"type"`
-	Code     json.RawMessage `json:"code"`
-	Param    string          `json:"param"`
-	Message  string          `json:"message"`
-	Error    json.RawMessage `json:"error"`
-	Response json.RawMessage `json:"response"`
+	Type              json.RawMessage `json:"type"`
+	Code              json.RawMessage `json:"code"`
+	Param             json.RawMessage `json:"param"`
+	Message           json.RawMessage `json:"message"`
+	Error             json.RawMessage `json:"error"`
+	Response          json.RawMessage `json:"response"`
+	IncompleteDetails struct {
+		Reason json.RawMessage `json:"reason"`
+	} `json:"incomplete_details"`
 }
 
-func decodeGrokErrorPayloadAt(data []byte) (responsesErrorPayload, bool) {
-	if payload, ok := decodeResponsesErrorPayload(data); ok {
-		return grokWKEPayload(payload), true
-	}
+type grokDecodedEnvelope struct {
+	EventType        string
+	EventTypePresent bool
+	EventTypeValid   bool
+	Code             string
+	CodeValid        bool
+	CodeIsString     bool
+	Param            string
+	Message          string
+	ErrorString      *string
+	ErrorObject      *grokDecodedEnvelope
+	Response         *grokDecodedEnvelope
+	IncompleteReason string
+	Valid            bool
+}
+
+func decodeGrokErrorEnvelope(data []byte) (grokDecodedEnvelope, bool) {
 	var envelope grokErrorEnvelope
 	if err := json.Unmarshal(data, &envelope); err != nil {
-		return responsesErrorPayload{}, false
+		return grokDecodedEnvelope{}, false
 	}
-	if len(envelope.Response) != 0 {
-		return decodeGrokErrorPayloadAt(envelope.Response)
+	decoded, valid := decodeGrokErrorEnvelopeValue(envelope)
+	return decoded, valid
+}
+
+func decodeGrokErrorEnvelopeValue(envelope grokErrorEnvelope) (grokDecodedEnvelope, bool) {
+	eventType, eventTypePresent, eventTypeValid := grokJSONString(envelope.Type, false)
+	code, _, codeIsString, codeValid := grokJSONCode(envelope.Code)
+	param, _, paramValid := grokJSONString(envelope.Param, true)
+	message, _, messageValid := grokJSONString(envelope.Message, true)
+	incompleteReason, _, incompleteReasonValid := grokJSONString(envelope.IncompleteDetails.Reason, true)
+	decoded := grokDecodedEnvelope{
+		EventType: eventType, EventTypePresent: eventTypePresent, EventTypeValid: eventTypeValid,
+		Code: code, CodeIsString: codeIsString, CodeValid: codeValid,
+		Param: param, Message: message,
+		IncompleteReason: incompleteReason,
+		Valid:            codeValid && paramValid && messageValid && incompleteReasonValid,
 	}
-	code := grokRawStringValue(envelope.Code)
-	eventType := grokStringValue(envelope.Type)
 	if len(envelope.Error) != 0 {
 		var message *string
-		if err := json.Unmarshal(envelope.Error, &message); err == nil && message != nil {
-			return grokWKEPayload(responsesErrorPayload{
-				Origin: responsesErrorOriginTopLevel, EventType: eventType, EventTypePresent: len(envelope.Type) != 0,
-				EventTypeValid: len(envelope.Type) == 0 || eventType != "",
-				Type:           eventType, Code: code, Message: *message,
-			}), true
+		if err := json.Unmarshal(envelope.Error, &message); err == nil {
+			decoded.ErrorString = message
+		} else {
+			var nestedEnvelope grokErrorEnvelope
+			if err := json.Unmarshal(envelope.Error, &nestedEnvelope); err != nil {
+				decoded.Valid = false
+			} else {
+				nested, valid := decodeGrokErrorEnvelopeValue(nestedEnvelope)
+				decoded.ErrorObject = &nested
+				decoded.Valid = decoded.Valid && valid && nested.Valid
+			}
 		}
-		if payload, ok := decodeGrokErrorPayloadAt(envelope.Error); ok {
+	}
+	if len(envelope.Response) != 0 {
+		var nestedEnvelope *grokErrorEnvelope
+		if err := json.Unmarshal(envelope.Response, &nestedEnvelope); err != nil {
+			decoded.Valid = false
+		} else if nestedEnvelope != nil {
+			nested, valid := decodeGrokErrorEnvelopeValue(*nestedEnvelope)
+			decoded.Response = &nested
+			decoded.Valid = decoded.Valid && valid && nested.Valid
+		} else {
+			decoded.Valid = false
+		}
+	}
+	return decoded, decoded.Valid
+}
+
+func grokJSONString(raw json.RawMessage, allowNull bool) (string, bool, bool) {
+	if len(raw) == 0 {
+		return "", false, true
+	}
+	var value *string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return "", true, false
+	}
+	if value == nil {
+		return "", true, allowNull
+	}
+	return *value, true, true
+}
+
+func grokJSONCode(raw json.RawMessage) (string, bool, bool, bool) {
+	if len(raw) == 0 {
+		return "", false, false, true
+	}
+	var value *string
+	if err := json.Unmarshal(raw, &value); err == nil {
+		if value == nil {
+			return "", true, false, false
+		}
+		return *value, true, true, true
+	}
+	var number json.Number
+	if err := json.Unmarshal(raw, &number); err == nil && number != "" {
+		return "", true, false, true
+	}
+	return "", true, false, false
+}
+
+func grokDiagnosticPayload(envelope grokDecodedEnvelope) (responsesErrorPayload, bool) {
+	eventType := strings.TrimSpace(envelope.EventType)
+	incompleteReason := envelope.IncompleteReason
+	if incompleteReason == "" && envelope.Response != nil {
+		incompleteReason = envelope.Response.IncompleteReason
+	}
+	if eventType == "response.incomplete" && incompleteReason != "" {
+		return grokWKEPayload(responsesErrorPayload{
+			Origin: responsesErrorOriginIncompleteReason, EventType: eventType,
+			EventTypePresent: envelope.EventTypePresent, EventTypeValid: envelope.EventTypeValid,
+			Type: eventType, Code: incompleteReason,
+			Param:   "response.incomplete_details.reason",
+			Message: "response incomplete: " + incompleteReason,
+		}), true
+	}
+	if envelope.Response != nil {
+		if payload, ok := grokDiagnosticPayload(*envelope.Response); ok && grokHasDiagnostic(payload) {
+			payload.Origin = responsesErrorOriginResponseError
 			return payload, true
 		}
 	}
-	if code != "" || envelope.Message != "" || len(envelope.Type) != 0 {
+	if envelope.ErrorObject != nil {
+		if payload, ok := grokDiagnosticPayload(*envelope.ErrorObject); ok {
+			payload.Origin = responsesErrorOriginError
+			return payload, true
+		}
+	}
+	if envelope.ErrorString != nil {
 		return grokWKEPayload(responsesErrorPayload{
 			Origin: responsesErrorOriginTopLevel, EventType: eventType,
-			EventTypePresent: len(envelope.Type) != 0,
-			EventTypeValid:   len(envelope.Type) == 0 || eventType != "",
-			Type:             eventType, Code: code, Message: strings.TrimSpace(envelope.Message),
+			EventTypePresent: envelope.EventTypePresent, EventTypeValid: envelope.EventTypeValid,
+			Type: eventType, Code: envelope.Code, Param: strings.TrimSpace(envelope.Param),
+			Message: *envelope.ErrorString,
+		}), true
+	}
+	if envelope.Code != "" || envelope.Message != "" || eventType != "" {
+		return grokWKEPayload(responsesErrorPayload{
+			Origin: responsesErrorOriginTopLevel, EventType: eventType,
+			EventTypePresent: envelope.EventTypePresent, EventTypeValid: envelope.EventTypeValid,
+			Type: eventType, Code: envelope.Code, Param: strings.TrimSpace(envelope.Param),
+			Message: strings.TrimSpace(envelope.Message),
 		}), true
 	}
 	return responsesErrorPayload{}, false
 }
 
-func grokStringValue(raw json.RawMessage) string {
-	return strings.TrimSpace(grokRawStringValue(raw))
+func grokHasDiagnostic(payload responsesErrorPayload) bool {
+	return payload.Code != "" || payload.Type != "" || payload.Param != "" || payload.Message != ""
 }
 
-func grokRawStringValue(raw json.RawMessage) string {
-	if len(raw) == 0 {
-		return ""
+func grokDirectOverloadEvidence(envelope grokDecodedEnvelope) bool {
+	if !envelope.Valid || (envelope.EventTypePresent &&
+		(!envelope.EventTypeValid || envelope.EventType != "error")) {
+		return false
 	}
-	var value string
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return ""
+	if envelope.ErrorObject != nil {
+		errorType := envelope.ErrorObject.EventType
+		return envelope.ErrorObject.EventTypeValid && envelope.ErrorObject.EventTypePresent &&
+			(errorType == "overloaded_error" || errorType == "service_unavailable_error")
 	}
-	return value
+	return envelope.ErrorString != nil && envelope.CodeValid && envelope.CodeIsString &&
+		(envelope.Code == "overloaded_error" || envelope.Code == "service_unavailable_error")
 }
 
 func grokWKEPayload(payload responsesErrorPayload) responsesErrorPayload {

@@ -124,10 +124,6 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 			}
 			if decision != OverloadRetryNotApplicable {
 				if decision == OverloadRetryStop {
-					var providerErr *ProviderAPIError
-					if errors.As(err, &providerErr) && providerErr.RetryVeto {
-						return Response{}, err
-					}
 					break
 				}
 				continue

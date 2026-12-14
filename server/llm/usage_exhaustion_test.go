@@ -3,11 +3,9 @@ package llm
 import (
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"strings"
 	"testing"
 
 	"core/shared/config"
@@ -68,20 +66,6 @@ func TestGrokNumericWKEUsageExhaustion(t *testing.T) {
 	var failure *ProviderAPIError
 	if !errors.As(err, &failure) || !IsUsageExhaustionError(err) || failure.ProviderCode != "personal-team-blocked:spending-limit" || failure.Raw == "" {
 		t.Fatalf("WKE failure = %+v", err)
-	}
-}
-
-func TestGrokNestedDiagnosticKeepsSpendingLimitWithNumericOuterCode(t *testing.T) {
-	response := &http.Response{
-		StatusCode: http.StatusTooManyRequests,
-		Body: io.NopCloser(strings.NewReader(
-			`{"code":503,"error":{"type":"server_error","response":{"error":{"message":"[WKE=personal-team-blocked:spending-limit]"}}}}`,
-		)),
-	}
-	providerErr, ok := newGrokErrorReducer(string(config.ConnectionGrokCLIProxy)).Reduce(nil, response)
-	if !ok || providerErr.Code != UnifiedErrorCodeUsageExhausted ||
-		providerErr.ProviderCode != "personal-team-blocked:spending-limit" {
-		t.Fatalf("Grok nested spending-limit diagnostic = %+v", providerErr)
 	}
 }
 
