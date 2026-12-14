@@ -26,7 +26,6 @@ func TestTaskDetailDependenciesUseOneStatusObservation(t *testing.T) {
 	calls := 0
 	projection, err := NewTaskStatusProjection(
 		fixture.store,
-		NewTaskProjector(),
 		countingTaskStatusLiveObservationSource{
 			source: fixture.quiescence,
 			calls:  &calls,
@@ -35,7 +34,7 @@ func TestTaskDetailDependenciesUseOneStatusObservation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewTaskStatusProjection: %v", err)
 	}
-	dependencies, err := NewTaskDependencies(fixture.metadata, projection, fixture.dependencyCounter)
+	dependencies, err := NewTaskDependencies(projection, fixture.dependencyCounter)
 	if err != nil {
 		t.Fatalf("NewTaskDependencies: %v", err)
 	}
@@ -313,13 +312,12 @@ func taskDetailWithObservation(
 	t.Helper()
 	projection, err := NewTaskStatusProjection(
 		fixture.store,
-		NewTaskProjector(),
 		staticTaskStatusLiveObservationSource{observation: observation},
 	)
 	if err != nil {
 		t.Fatalf("NewTaskStatusProjection: %v", err)
 	}
-	dependencies, err := NewTaskDependencies(fixture.metadata, projection, fixture.dependencyCounter)
+	dependencies, err := NewTaskDependencies(projection, fixture.dependencyCounter)
 	if err != nil {
 		t.Fatalf("NewTaskDependencies: %v", err)
 	}
@@ -641,7 +639,6 @@ func TestTaskListPreservesAllLiveAttentionThroughCanonicalStatus(t *testing.T) {
 	sessionID := fixture.bindCurrentNodeSession(t, started)
 	projection, err := NewTaskStatusProjection(
 		fixture.store,
-		NewTaskProjector(),
 		staticTaskStatusLiveObservationSource{
 			observation: workflowexecution.WorkflowTaskExecutionObservation{
 				Executions: map[workflow.TaskID]sessionruntime.TaskExecutionSnapshot{
@@ -717,7 +714,6 @@ func TestTaskListProjectsDurableDoneRunningAndQueued(t *testing.T) {
 	}
 	projection, err := NewTaskStatusProjection(
 		fixture.store,
-		NewTaskProjector(),
 		staticTaskStatusLiveObservationSource{
 			observation: workflowexecution.WorkflowTaskExecutionObservation{
 				Executions: map[workflow.TaskID]sessionruntime.TaskExecutionSnapshot{

@@ -219,7 +219,7 @@ func (a *Authority) RunSessionMaintenanceAtStepBoundary(
 	if origin != nil {
 		admission = maintenanceAdmissionExactStepBoundary
 	}
-	return a.withMaintenanceResourceAdmission(ctx, id, admission, false, func(runCtx context.Context, store *session.Store, resource *agentResource, engine *runtime.Engine) (bool, error) {
+	return a.withMaintenanceResourceAdmission(ctx, id, admission, func(runCtx context.Context, store *session.Store, resource *agentResource, engine *runtime.Engine) (bool, error) {
 		if resource == nil {
 			if origin != nil {
 				return false, runtime.ErrActiveStepInactive
@@ -382,8 +382,11 @@ func (a *Authority) RetireIdleRuntime(ctx context.Context, sessionID string) (bo
 	}
 	gate, releaseGate := a.gateFor(id)
 	defer releaseGate()
-	if err := gate.lock.LockContext(ctx); err != nil {
+	if err := context.Cause(ctx); err != nil {
 		return false, err
+	}
+	if !gate.lock.TryLock() {
+		return false, nil
 	}
 	defer gate.lock.Unlock()
 	a.mu.Lock()
@@ -394,17 +397,13 @@ func (a *Authority) RetireIdleRuntime(ctx context.Context, sessionID string) (bo
 	}
 	resource.mu.Lock()
 	if resource.state != AgentResourceReady ||
-		resource.current != nil ||
-		resource.pins != 0 ||
-		resource.callbacks != 0 ||
-		resource.steps != 0 ||
+		resource.inUseLocked() ||
 		resource.engine == nil ||
 		!resource.engine.BeginRetirement() {
 		resource.mu.Unlock()
 		return false, nil
 	}
-	closed, err := a.closeAdmittedResourceLocked(ctx, resource)
-	return closed, err
+	return a.closeAdmittedResourceLocked(ctx, resource, runtime.QueuedUserMessageFailureClosing)
 }
 
 func (a *Authority) routeBackgroundEvent(event shelltool.Event) bool {
@@ -489,7 +488,7 @@ func (a *Authority) deliverBackgroundEvent(resource *agentResource, event shellt
 	resource.mu.Unlock()
 	if queueNotice && current == nil {
 		delivered := false
-		err := resource.withEngine(context.Background(), resource.ref, func(_ context.Context, engine *runtime.Engine) error {
+		err := resource.withEngine(context.Background(), func(_ context.Context, engine *runtime.Engine) error {
 			if recordErr := engine.RecordBackgroundShellUpdate(backgroundEvent); recordErr != nil {
 				return recordErr
 			}
@@ -507,7 +506,7 @@ func (a *Authority) deliverBackgroundEvent(resource *agentResource, event shellt
 		}
 	}
 	delivered := false
-	err := resource.withEngine(context.Background(), resource.ref, func(_ context.Context, engine *runtime.Engine) error {
+	err := resource.withEngine(context.Background(), func(_ context.Context, engine *runtime.Engine) error {
 		engine.HandleBackgroundShellUpdate(backgroundEvent, queueNotice)
 		delivered = true
 		return nil
@@ -653,14 +652,13 @@ const (
 )
 
 func (a *Authority) withMaintenanceResource(ctx context.Context, sessionID runtimeids.SessionID, callback maintenanceCallback) error {
-	return a.withMaintenanceResourceAdmission(ctx, sessionID, maintenanceAdmissionAuthorized, false, callback)
+	return a.withMaintenanceResourceAdmission(ctx, sessionID, maintenanceAdmissionAuthorized, callback)
 }
 
 func (a *Authority) withMaintenanceResourceAdmission(
 	ctx context.Context,
 	sessionID runtimeids.SessionID,
 	admission maintenanceAdmission,
-	serializeCallback bool,
 	callback maintenanceCallback,
 ) error {
 	if a == nil {
@@ -675,15 +673,9 @@ func (a *Authority) withMaintenanceResourceAdmission(
 	gate, releaseGate := a.gateFor(sessionID)
 	defer releaseGate()
 	gate.lock.Lock()
-	if block := gate.unauthorizedMaintenanceBlock(ctx); block != nil &&
-		((admission != maintenanceAdmissionExactStepBoundary &&
-			admission != maintenanceAdmissionSessionChatSettings) ||
-			block.reason != SessionStartBlockMaintenance) {
+	if admission == maintenanceAdmissionAuthorized && !gate.maintenanceAuthorized(ctx) {
 		gate.lock.Unlock()
-		return errors.Join(
-			ErrSessionStartsBlocked,
-			fmt.Errorf("session %s maintenance is blocked by session start block %d", sessionID, block.reason),
-		)
+		return sessionStartsBlockedError(sessionID)
 	}
 	a.mu.Lock()
 	resource := a.resources[sessionID]
@@ -700,47 +692,29 @@ func (a *Authority) withMaintenanceResourceAdmission(
 		}
 		return err
 	}
-	engine, err := resource.beginEngineCallbackUnderAdmission()
+	engine, err := resource.beginEngineCallback()
 	if err != nil {
 		gate.lock.Unlock()
 		return err
 	}
 	store := resource.store
-	if !serializeCallback {
+	if admission != maintenanceAdmissionSessionChatSettings {
 		gate.lock.Unlock()
 	}
 	retire := false
 	err = func() error {
-		defer resource.releaseCallbackCount()
+		defer resource.releaseCallback()
 		var callbackErr error
 		retire, callbackErr = callback(ctx, store, resource, engine)
 		return callbackErr
 	}()
-	if serializeCallback {
+	if admission == maintenanceAdmissionSessionChatSettings {
 		gate.lock.Unlock()
 	}
 	if retire {
-		err = errors.Join(err, a.retireExactResource(ctx, resource))
+		err = errors.Join(err, a.retireExactResource(context.WithoutCancel(ctx), resource, runtime.QueuedUserMessageFailureRuntimeUnavailable))
 	}
 	return err
-}
-
-func (a *Authority) retireExactResource(ctx context.Context, resource *agentResource) error {
-	sessionID := resource.ref.SessionID()
-	gate, releaseGate := a.gateFor(sessionID)
-	defer releaseGate()
-	gate.lock.Lock()
-	defer gate.lock.Unlock()
-	a.mu.Lock()
-	if a.resources[sessionID] != resource {
-		a.mu.Unlock()
-		return nil
-	}
-	delete(a.resources, sessionID)
-	a.mu.Unlock()
-
-	resource.engine.FailQueuedUserMessages(runtime.QueuedUserMessageFailureRuntimeUnavailable)
-	return resource.closeResource(ctx)
 }
 
 func normalizeTarget(target *worktreepb.SessionExecutionTarget, reminder *session.WorktreeReminderState) (*worktreepb.SessionExecutionTarget, *session.WorktreeReminderState, error) {

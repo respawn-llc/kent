@@ -7,6 +7,7 @@ import (
 
 	"core/shared/clientui"
 	"core/shared/protoapi"
+	connectionpb "core/shared/protoapi/gen/kent/api/connection"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
 	"core/shared/serverapi"
 )
@@ -16,7 +17,9 @@ func TestProjectAttachmentUnavailableError(t *testing.T) {
 		ProjectId: "project", RootPath: "/project",
 		Availability: projectpb.ProjectAvailability_PROJECT_AVAILABILITY_INACCESSIBLE,
 	}
-	err := connectionAttachmentGeneratedError("project_unavailable", nil, nil, details, nil, nil)
+	err := attachProjectGeneratedError(&connectionpb.AttachProjectError{
+		Code: "project_unavailable", Detail: &connectionpb.AttachProjectError_ProjectUnavailable{ProjectUnavailable: details},
+	})
 	var unavailable serverapi.ProjectUnavailableError
 	if !errors.Is(err, serverapi.ErrProjectUnavailable) || !errors.As(err, &unavailable) {
 		t.Fatalf("attachment error = %v, want typed unavailable project", err)

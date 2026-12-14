@@ -14,25 +14,18 @@ func registerProjectMutationGatewayBinaryBindings(bindings map[string]gatewayBin
 	service := projectpb.File_kent_api_project_project_proto.Services().ByName("ProjectCatalogService")
 	return errors.Join(
 		registerProjectViewUnary(bindings, service, "Create",
-			func() *projectpb.CreateProjectRequest { return &projectpb.CreateProjectRequest{} },
 			apicontract.ProjectViewService.CreateProject, binaryProjectCreateFailure),
 		registerProjectViewUnary(bindings, service, "Update",
-			func() *projectpb.UpdateProjectRequest { return &projectpb.UpdateProjectRequest{} },
 			apicontract.ProjectViewService.UpdateProject, binaryProjectUpdateFailure),
 		registerProjectViewUnary(bindings, service, "SetDefaultWorkspace",
-			func() *projectpb.SetDefaultWorkspaceRequest { return &projectpb.SetDefaultWorkspaceRequest{} },
 			apicontract.ProjectViewService.SetDefaultWorkspace, binaryProjectSetDefaultWorkspaceFailure),
 		registerProjectViewUnary(bindings, service, "AttachWorkspace",
-			func() *projectpb.AttachWorkspaceRequest { return &projectpb.AttachWorkspaceRequest{} },
 			apicontract.ProjectViewService.AttachWorkspaceToProject, binaryProjectAttachWorkspaceFailure),
 		registerProjectViewUnary(bindings, service, "RebindWorkspace",
-			func() *projectpb.RebindWorkspaceRequest { return &projectpb.RebindWorkspaceRequest{} },
 			apicontract.ProjectViewService.RebindWorkspace, binaryProjectRebindWorkspaceFailure),
 		registerProjectViewUnary(bindings, service, "UnlinkWorkspace",
-			func() *projectpb.UnlinkWorkspaceRequest { return &projectpb.UnlinkWorkspaceRequest{} },
 			apicontract.ProjectViewService.UnlinkWorkspaceFromProject, binaryProjectUnlinkWorkspaceFailure),
 		registerProjectViewUnary(bindings, service, "Delete",
-			func() *projectpb.DeleteProjectRequest { return &projectpb.DeleteProjectRequest{} },
 			apicontract.ProjectViewService.DeleteProject, binaryProjectDeleteFailure),
 	)
 }

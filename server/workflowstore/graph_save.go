@@ -43,14 +43,13 @@ type WorkflowGraphSaveMetadata struct {
 }
 
 type WorkflowGraphSaveImpact struct {
-	RemovedNodeGroupCount         int64
-	RemovedNodeCount              int64
-	RemovedTransitionGroupCount   int64
-	RemovedEdgeCount              int64
-	RemovedEntities               []WorkflowGraphEntityReference
-	NodeTaskReferenceCount        int64
-	CurrentNodeTaskReferenceCount int64
-	EdgeTaskReferenceCount        int64
+	RemovedNodeGroupCount       int64
+	RemovedNodeCount            int64
+	RemovedTransitionGroupCount int64
+	RemovedEdgeCount            int64
+	RemovedEntities             []WorkflowGraphEntityReference
+	NodeTaskReferenceCount      int64
+	EdgeTaskReferenceCount      int64
 }
 
 const (
@@ -83,62 +82,16 @@ type WorkflowGraphSaveResult struct {
 	ValidationResults    map[workflow.ValidationContext]workflow.ValidationResult
 }
 
-type WorkflowGraphSavePlan struct {
-	WorkflowID        runtimeids.WorkflowID
-	Version           int64
-	Prepared          preparedWorkflowGraphSave
-	current           preparedWorkflowGraphSave
-	Metadata          *WorkflowGraphSaveMetadata
-	GraphChanged      bool
-	MetadataChanged   bool
-	Structural        workflowGraphSaveStructuralDescriptor
-	Impact            WorkflowGraphSaveImpact
-	EditPolicyImpact  WorkflowGraphEditPolicyImpact
-	Blockers          []WorkflowGraphSaveBlocker
-	Definition        workflow.Definition
-	Record            WorkflowRecord
-	ValidationResults map[workflow.ValidationContext]workflow.ValidationResult
-}
-
-type workflowGraphSaveLaneContext struct {
-	store      *Store
-	workflowID runtimeids.WorkflowID
-}
-
-type workflowGraphSaveLaneContextKey struct{}
-
-func (s *Store) RunWorkflowGraphSaveOperation(
-	ctx context.Context,
-	workflowID runtimeids.WorkflowID,
-	operation func(context.Context) (WorkflowGraphSaveResult, error),
-) (WorkflowGraphSaveResult, error) {
-	if operation == nil {
-		return WorkflowGraphSaveResult{}, errors.New("workflow graph save operation is required")
-	}
-	if active, ok := ctx.Value(workflowGraphSaveLaneContextKey{}).(workflowGraphSaveLaneContext); ok &&
-		active.store == s &&
-		active.workflowID == workflowID {
-		return operation(ctx)
-	}
-	if s.graphSaves == nil {
-		return WorkflowGraphSaveResult{}, errors.New("workflow graph save lanes are required")
-	}
-	lease, err := s.graphSaves.Acquire(ctx, workflowID)
-	if err != nil {
-		return WorkflowGraphSaveResult{}, err
-	}
-	defer lease.Release()
-	return operation(context.WithValue(ctx, workflowGraphSaveLaneContextKey{}, workflowGraphSaveLaneContext{
-		store:      s,
-		workflowID: workflowID,
-	}))
+type workflowGraphSavePlan struct {
+	WorkflowGraphSaveResult
+	Prepared     preparedWorkflowGraphSave
+	current      preparedWorkflowGraphSave
+	Metadata     *WorkflowGraphSaveMetadata
+	GraphChanged bool
+	Structural   workflowGraphSaveStructuralDescriptor
 }
 
 func (s *Store) PreviewWorkflowGraphSave(ctx context.Context, req WorkflowGraphSaveRequest) (WorkflowGraphSaveResult, error) {
-	return s.previewWorkflowGraphSave(ctx, req)
-}
-
-func (s *Store) previewWorkflowGraphSave(ctx context.Context, req WorkflowGraphSaveRequest) (WorkflowGraphSaveResult, error) {
 	plan, err := s.prepareWorkflowGraphSave(ctx, req)
 	if err != nil {
 		return WorkflowGraphSaveResult{}, err
@@ -146,43 +99,41 @@ func (s *Store) previewWorkflowGraphSave(ctx context.Context, req WorkflowGraphS
 	return plan.workflowGraphSaveResult(false), nil
 }
 
-func (s *Store) prepareWorkflowGraphSave(ctx context.Context, req WorkflowGraphSaveRequest) (WorkflowGraphSavePlan, error) {
+func (s *Store) prepareWorkflowGraphSave(ctx context.Context, req WorkflowGraphSaveRequest) (workflowGraphSavePlan, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return WorkflowGraphSavePlan{}, fmt.Errorf("begin workflow graph save preparation: %w", err)
+		return workflowGraphSavePlan{}, fmt.Errorf("begin workflow graph save preparation: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 	plan, err := s.planWorkflowGraphSave(ctx, s.queries.WithTx(tx), req)
 	if err != nil {
-		return WorkflowGraphSavePlan{}, err
+		return workflowGraphSavePlan{}, err
 	}
 	if err := tx.Commit(); err != nil {
-		return WorkflowGraphSavePlan{}, fmt.Errorf("commit workflow graph save preparation: %w", err)
+		return workflowGraphSavePlan{}, fmt.Errorf("commit workflow graph save preparation: %w", err)
 	}
 	return plan, nil
 }
 
-func (s *Store) planWorkflowGraphSave(ctx context.Context, q *sqlitegen.Queries, req WorkflowGraphSaveRequest) (WorkflowGraphSavePlan, error) {
+func (s *Store) planWorkflowGraphSave(ctx context.Context, q *sqlitegen.Queries, req WorkflowGraphSaveRequest) (workflowGraphSavePlan, error) {
 	workflowID := req.WorkflowID
 	current, err := q.GetWorkflow(ctx, workflowID)
 	if err != nil {
-		return WorkflowGraphSavePlan{}, err
+		return workflowGraphSavePlan{}, err
 	}
-	plan := WorkflowGraphSavePlan{
-		WorkflowID: workflowID,
-		Version:    current.Version,
-	}
+	var plan workflowGraphSavePlan
+	plan.Version = current.Version
 	if current.Version != req.ExpectedVersion {
 		plan.Blockers = workflowGraphSaveVersionChangedBlockers(current.Version)
 		return plan, nil
 	}
 	if err := validateWorkflowGraphSaveIdentities(req); err != nil {
-		return WorkflowGraphSavePlan{}, err
+		return workflowGraphSavePlan{}, err
 	}
 	record := workflowRecordFromGetWorkflow(current)
 	metadata, metadataChanged, err := prepareWorkflowGraphSaveMetadata(record.Name, record.Description, record.ExecutionTargetPolicy, req.Metadata)
 	if err != nil {
-		return WorkflowGraphSavePlan{}, err
+		return workflowGraphSavePlan{}, err
 	}
 	displayName := record.Name
 	if metadata != nil {
@@ -194,69 +145,61 @@ func (s *Store) planWorkflowGraphSave(ctx context.Context, q *sqlitegen.Queries,
 	}
 	prepared, def, err := prepareWorkflowGraphSave(workflowID, displayName, executionTargetPolicy, req)
 	if err != nil {
-		return WorkflowGraphSavePlan{}, err
+		return workflowGraphSavePlan{}, err
 	}
 	currentGraph, err := currentWorkflowGraphSavePrepared(ctx, q, workflowID)
 	if err != nil {
-		return WorkflowGraphSavePlan{}, err
+		return workflowGraphSavePlan{}, err
 	}
 	if err := validateWorkflowGraphAdditionIdentityOwnership(currentGraph, prepared); err != nil {
-		return WorkflowGraphSavePlan{}, err
+		return workflowGraphSavePlan{}, err
 	}
 	graphChanged := !workflowGraphSavePreparedEqual(currentGraph, prepared)
-	structural := describeWorkflowGraphSave(currentGraph, prepared)
-	plan = WorkflowGraphSavePlan{
-		WorkflowID:      workflowID,
-		Version:         current.Version,
-		Prepared:        prepared,
-		current:         currentGraph,
-		Metadata:        metadata,
-		GraphChanged:    graphChanged,
-		MetadataChanged: metadataChanged,
-		Structural:      structural,
-		Definition:      def,
-		Record:          record,
+	plan.Prepared = prepared
+	plan.current = currentGraph
+	if metadataChanged {
+		plan.Metadata = metadata
 	}
-	var evaluation workflowGraphSaveDynamicImpact
-	if (graphChanged || metadataChanged) && current.Version == req.ExpectedVersion {
-		evaluation, err = evaluateWorkflowGraphSaveDynamicImpact(ctx, q, workflowID, structural)
-		if err != nil {
-			return WorkflowGraphSavePlan{}, err
+	plan.GraphChanged = graphChanged
+	plan.Changed = graphChanged || metadataChanged
+	plan.Definition = def
+	plan.Record = record
+	if plan.Changed {
+		plan.Structural = describeWorkflowGraphSave(currentGraph, prepared)
+		if err := plan.evaluateImpact(ctx, q, req); err != nil {
+			return workflowGraphSavePlan{}, err
 		}
-		plan.Impact = evaluation.Impact
-		plan.EditPolicyImpact = evaluation.EditPolicy.Impact
+		if err := plan.loadActivity(ctx, q, workflowID); err != nil {
+			return workflowGraphSavePlan{}, err
+		}
 	}
 	plan.ValidationResults = workflowscript.EvaluateDefinition(def, []workflow.ValidationContext{
 		workflow.ValidationContextDraft,
 		workflow.ValidationContextExecution,
 	}, s.roleResolver, nil)
 	validation := plan.ValidationResults[workflow.ValidationContextDraft]
-	if !graphChanged && !metadataChanged {
+	if !plan.Changed {
 		return plan, nil
 	}
 	blockingValidationErrors := validation.BlockingErrors()
-	blockers := workflowGraphSaveBlockers(req, evaluation)
-	blockers = append(blockers, evaluation.EditPolicy.Blockers...)
 	if len(blockingValidationErrors) > 0 {
-		blockers = append(blockers, WorkflowGraphSaveBlocker{
+		plan.Blockers = append(plan.Blockers, WorkflowGraphSaveBlocker{
 			Code:             "validation_failed",
 			Message:          "Workflow graph has blocking validation errors.",
 			Count:            int64(len(blockingValidationErrors)),
 			AffectedEntities: workflowGraphEntityReferencesFromValidationErrors(blockingValidationErrors),
 		})
 	}
-	plan.Blockers = blockers
 	return plan, nil
 }
 
 func (s *Store) SaveWorkflowGraph(ctx context.Context, req WorkflowGraphSaveRequest) (WorkflowGraphSaveResult, error) {
-	return s.RunWorkflowGraphSaveOperation(ctx, req.WorkflowID, func(ctx context.Context) (WorkflowGraphSaveResult, error) {
-		return s.saveWorkflowGraph(ctx, req)
-	})
-}
-
-func (s *Store) saveWorkflowGraph(ctx context.Context, req WorkflowGraphSaveRequest) (WorkflowGraphSaveResult, error) {
 	workflowID := req.WorkflowID
+	lease, err := s.graphSaves.Acquire(ctx, workflowID)
+	if err != nil {
+		return WorkflowGraphSaveResult{}, err
+	}
+	defer lease.Release()
 	plan, err := s.prepareWorkflowGraphSave(ctx, req)
 	if err != nil {
 		return WorkflowGraphSaveResult{}, err
@@ -264,7 +207,7 @@ func (s *Store) saveWorkflowGraph(ctx context.Context, req WorkflowGraphSaveRequ
 	if len(plan.Blockers) > 0 {
 		return plan.workflowGraphSaveResult(false), nil
 	}
-	if !plan.GraphChanged && !plan.MetadataChanged {
+	if !plan.Changed {
 		return plan.workflowGraphSaveResult(true), nil
 	}
 
@@ -293,83 +236,54 @@ func (s *Store) saveWorkflowGraph(ctx context.Context, req WorkflowGraphSaveRequ
 		plan.Blockers = workflowGraphSaveVersionChangedBlockers(current.Version)
 		return plan.workflowGraphSaveResult(false), nil
 	}
-	evaluation, err := evaluateWorkflowGraphSaveDynamicImpact(ctx, q, plan.WorkflowID, plan.Structural)
-	if err != nil {
+	// A successful save reports the prepared impact. A blocked commit reports
+	// the current references so the operator can inspect the conflict.
+	recheck := plan
+	if err := recheck.evaluateImpact(ctx, q, req); err != nil {
 		return WorkflowGraphSaveResult{}, err
 	}
-	blockers := workflowGraphSaveBlockers(req, evaluation)
-	blockers = append(blockers, evaluation.EditPolicy.Blockers...)
-	if len(blockers) > 0 {
-		plan.Impact = evaluation.Impact
-		plan.EditPolicyImpact = evaluation.EditPolicy.Impact
-		plan.Blockers = blockers
-		return plan.workflowGraphSaveResult(false), nil
+	if len(recheck.Blockers) > 0 {
+		if err := recheck.loadActivity(ctx, q, workflowID); err != nil {
+			return WorkflowGraphSaveResult{}, err
+		}
+		return recheck.workflowGraphSaveResult(false), nil
 	}
 
-	version := plan.Version
 	if plan.GraphChanged {
-		if err := applyWorkflowGraphSave(ctx, q, plan.WorkflowID, plan.current, plan.Prepared, plan.Structural.Removed); err != nil {
+		if err := applyWorkflowGraphSave(ctx, q, workflowID, plan.current, plan.Prepared, plan.Structural.Removed); err != nil {
 			return WorkflowGraphSaveResult{}, err
 		}
-		revision, err := s.incrementWorkflowVersion(ctx, q, plan.WorkflowID)
-		if err != nil {
-			return WorkflowGraphSaveResult{}, err
-		}
-		version = revision
 	}
-	if plan.MetadataChanged && plan.Metadata != nil {
+	if plan.Metadata != nil {
 		if plan.Metadata.ExecutionTargetPolicy == nil {
 			return WorkflowGraphSaveResult{}, errors.New("prepared workflow execution target policy is required")
 		}
 		customRef := workflowCustomRefForQuery(plan.Metadata.ExecutionTargetPolicy.CustomRef)
-		if plan.GraphChanged {
-			updated, err := q.UpdateWorkflowMetadataWithoutVersion(ctx, sqlitegen.UpdateWorkflowMetadataWithoutVersionParams{
-				ID:                       plan.WorkflowID,
-				Name:                     plan.Metadata.Name,
-				Description:              plan.Metadata.Description,
-				ExecutionTargetPolicy:    string(plan.Metadata.ExecutionTargetPolicy.Mode),
-				ExecutionTargetCustomRef: customRef,
-				UpdatedAtUnixMs:          s.now().UnixMilli(),
-			})
-			if err != nil {
-				return WorkflowGraphSaveResult{}, fmt.Errorf("update workflow metadata: %w", err)
-			}
-			if updated != 1 {
-				return WorkflowGraphSaveResult{}, sql.ErrNoRows
-			}
-		} else {
-			updated, err := q.UpdateWorkflowMetadata(ctx, sqlitegen.UpdateWorkflowMetadataParams{
-				ID:                       plan.WorkflowID,
-				Name:                     plan.Metadata.Name,
-				Description:              plan.Metadata.Description,
-				ExecutionTargetPolicy:    string(plan.Metadata.ExecutionTargetPolicy.Mode),
-				ExecutionTargetCustomRef: customRef,
-				UpdatedAtUnixMs:          s.now().UnixMilli(),
-			})
-			if err != nil {
-				return WorkflowGraphSaveResult{}, fmt.Errorf("update workflow metadata: %w", err)
-			}
-			if updated != 1 {
-				return WorkflowGraphSaveResult{}, sql.ErrNoRows
-			}
-			version++
+		plan.Version, err = q.UpdateWorkflowMetadata(ctx, sqlitegen.UpdateWorkflowMetadataParams{
+			ID:                       workflowID,
+			Name:                     plan.Metadata.Name,
+			Description:              plan.Metadata.Description,
+			ExecutionTargetPolicy:    string(plan.Metadata.ExecutionTargetPolicy.Mode),
+			ExecutionTargetCustomRef: customRef,
+			UpdatedAtUnixMs:          s.now().UnixMilli(),
+		})
+		if err != nil {
+			return WorkflowGraphSaveResult{}, fmt.Errorf("update workflow metadata: %w", err)
+		}
+		plan.Record.Name = plan.Metadata.Name
+		plan.Record.Description = plan.Metadata.Description
+		plan.Record.ExecutionTargetPolicy = *plan.Metadata.ExecutionTargetPolicy
+	} else {
+		plan.Version, err = s.incrementWorkflowVersion(ctx, q, workflowID)
+		if err != nil {
+			return WorkflowGraphSaveResult{}, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return WorkflowGraphSaveResult{}, err
 	}
-	result := plan.workflowGraphSaveResult(true)
-	result.Version = version
-	record := plan.Record
-	record.Version = version
-	if plan.MetadataChanged && plan.Metadata != nil {
-		record.Name = plan.Metadata.Name
-		record.Description = plan.Metadata.Description
-		record.ExecutionTargetPolicy = *plan.Metadata.ExecutionTargetPolicy
-	}
-	result.Record = record
-	result.Definition = plan.Definition
-	return result, nil
+	plan.Record.Version = plan.Version
+	return plan.workflowGraphSaveResult(true), nil
 }
 
 func deferWorkflowGraphForeignKeys(ctx context.Context, tx *sql.Tx) error {
@@ -379,20 +293,11 @@ func deferWorkflowGraphForeignKeys(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
-func (p WorkflowGraphSavePlan) workflowGraphSaveResult(saved bool) WorkflowGraphSaveResult {
-	return WorkflowGraphSaveResult{
-		Saved:                saved,
-		Changed:              p.GraphChanged || p.MetadataChanged,
-		CanSave:              len(p.Blockers) == 0,
-		ConfirmationRequired: workflowGraphSaveHasBlocker(p.Blockers, "confirmation_required"),
-		Version:              p.Version,
-		Impact:               p.Impact,
-		EditPolicyImpact:     p.EditPolicyImpact,
-		Blockers:             p.Blockers,
-		Definition:           p.Definition,
-		Record:               p.Record,
-		ValidationResults:    p.ValidationResults,
-	}
+func (p workflowGraphSavePlan) workflowGraphSaveResult(saved bool) WorkflowGraphSaveResult {
+	p.Saved = saved
+	p.CanSave = len(p.Blockers) == 0
+	p.ConfirmationRequired = workflowGraphSaveHasBlocker(p.Blockers, "confirmation_required")
+	return p.WorkflowGraphSaveResult
 }
 
 type preparedWorkflowGraphSave struct {
@@ -493,41 +398,6 @@ func prepareWorkflowGraphSave(workflowID runtimeids.WorkflowID, displayName stri
 	return prepared, def, nil
 }
 
-func describeWorkflowGraphSave(current preparedWorkflowGraphSave, next preparedWorkflowGraphSave) workflowGraphSaveStructuralDescriptor {
-	removed := removedWorkflowGraphRows{}
-	nextGroups := workflowGraphNodeGroupIDs(next.nodeGroups)
-	for _, group := range current.nodeGroups {
-		if !nextGroups[group.ID] {
-			removed.nodeGroups = append(removed.nodeGroups, group.ID)
-		}
-	}
-	nextNodes := workflowGraphNodeIDs(next.nodes)
-	for _, node := range current.nodes {
-		id := node.ID
-		if !nextNodes[id] {
-			removed.nodes = append(removed.nodes, id)
-		}
-	}
-	nextTransitionGroups := workflowGraphTransitionGroupIDs(next.transitionGroups)
-	for _, group := range current.transitionGroups {
-		id := group.ID
-		if !nextTransitionGroups[id] {
-			removed.transitionGroups = append(removed.transitionGroups, id)
-		}
-	}
-	nextEdges := workflowGraphEdgeIDs(next.edges)
-	for _, edge := range current.edges {
-		id := edge.ID
-		if !nextEdges[id] {
-			removed.edges = append(removed.edges, id)
-		}
-	}
-	return workflowGraphSaveStructuralDescriptor{
-		Removed:    removed,
-		EditPolicy: describeWorkflowGraphEditPolicy(current, next),
-	}
-}
-
 func validateWorkflowGraphAdditionIdentityOwnership(current preparedWorkflowGraphSave, next preparedWorkflowGraphSave) error {
 	currentTypes := make(map[string]map[workflowcontract.WorkflowGraphEntityType]bool)
 	indexCurrent := func(entityType workflowcontract.WorkflowGraphEntityType, ids []string) {
@@ -575,15 +445,14 @@ func workflowGraphRecordIDs[T any](entities []T, id func(T) string) []string {
 	return ids
 }
 
-func workflowGraphSaveBlockers(req WorkflowGraphSaveRequest, evaluation workflowGraphSaveDynamicImpact) []WorkflowGraphSaveBlocker {
-	impact := evaluation.Impact
+func workflowGraphSaveBlockers(req WorkflowGraphSaveRequest, impact WorkflowGraphSaveImpact, nodes, edges []WorkflowGraphEntityReference) []WorkflowGraphSaveBlocker {
 	blockers := []WorkflowGraphSaveBlocker{}
-	if impact.CurrentNodeTaskReferenceCount > 0 {
+	if impact.NodeTaskReferenceCount > 0 {
 		blockers = append(blockers, WorkflowGraphSaveBlocker{
 			Code:             "node_task_references",
 			Message:          "Removed workflow nodes are referenced by current task state.",
-			Count:            impact.CurrentNodeTaskReferenceCount,
-			AffectedEntities: evaluation.RemovedNodeTaskReferenceEntities,
+			Count:            impact.NodeTaskReferenceCount,
+			AffectedEntities: nodes,
 		})
 	}
 	if impact.EdgeTaskReferenceCount > 0 {
@@ -591,7 +460,7 @@ func workflowGraphSaveBlockers(req WorkflowGraphSaveRequest, evaluation workflow
 			Code:             "edge_task_references",
 			Message:          "Removed workflow edges are referenced by existing tasks.",
 			Count:            impact.EdgeTaskReferenceCount,
-			AffectedEntities: evaluation.RemovedEdgeTaskReferenceEntities,
+			AffectedEntities: edges,
 		})
 	}
 	removedCount := impact.RemovedNodeCount + impact.RemovedTransitionGroupCount + impact.RemovedEdgeCount
@@ -621,13 +490,6 @@ func workflowGraphSaveVersionChangedBlockers(version int64) []WorkflowGraphSaveB
 		Count:            version,
 		AffectedEntities: []WorkflowGraphEntityReference{},
 	}}
-}
-
-func WorkflowGraphSaveVersionChangedResult(version int64) WorkflowGraphSaveResult {
-	return WorkflowGraphSavePlan{
-		Version:  version,
-		Blockers: workflowGraphSaveVersionChangedBlockers(version),
-	}.workflowGraphSaveResult(false)
 }
 
 func workflowGraphSaveConfirmationMatches(req WorkflowGraphSaveRequest, impact WorkflowGraphSaveImpact) bool {
@@ -687,107 +549,35 @@ func workflowGraphEntityReferencesFromValidationErrors(errors []workflow.Validat
 	return canonicalWorkflowGraphEntityReferences(entities)
 }
 
-func workflowGraphSavePreparedEqual(left preparedWorkflowGraphSave, right preparedWorkflowGraphSave) bool {
-	leftComparable := workflowGraphSaveComparable(left)
-	rightComparable := workflowGraphSaveComparable(right)
-	return slices.EqualFunc(leftComparable.NodeGroups, rightComparable.NodeGroups, func(left, right comparableWorkflowGraphSaveNodeGroup) bool {
-		return left.ID == right.ID && left.WorkflowID == right.WorkflowID && left.Key == right.Key &&
-			textutil.EqualOptional(left.DisplayName, right.DisplayName) && left.SortOrder == right.SortOrder
-	}) &&
-		slices.EqualFunc(leftComparable.Nodes, rightComparable.Nodes, comparableWorkflowGraphSaveNodesEqual) &&
-		slices.Equal(leftComparable.TransitionGroups, rightComparable.TransitionGroups) &&
-		slices.EqualFunc(leftComparable.Edges, rightComparable.Edges, comparableWorkflowGraphSaveEdgesEqual)
-}
-
-type comparableWorkflowGraphSave struct {
-	NodeGroups       []comparableWorkflowGraphSaveNodeGroup
-	Nodes            []comparableWorkflowGraphSaveNode
-	TransitionGroups []comparableWorkflowGraphSaveTransitionGroup
-	Edges            []comparableWorkflowGraphSaveEdge
-}
-
-type comparableWorkflowGraphSaveNodeGroup struct {
-	ID          string
-	WorkflowID  runtimeids.WorkflowID
-	Key         workflow.ModelKey
-	DisplayName *string
-	SortOrder   int64
-}
-
-type comparableWorkflowGraphSaveNode struct {
-	ID                 workflow.NodeID
-	WorkflowID         runtimeids.WorkflowID
-	Key                workflow.ModelKey
-	Kind               workflow.NodeKind
-	DisplayName        string
-	GroupID            *string
-	SubagentRole       string
-	CompletionMode     string
-	ScriptPath         string
-	JoinInputProviders []workflow.JoinInputProvider
-	SortOrder          int64
-}
-
-type comparableWorkflowGraphSaveTransitionGroup struct {
-	ID           workflow.TransitionGroupID
-	WorkflowID   runtimeids.WorkflowID
-	SourceNodeID workflow.NodeID
-	TransitionID workflow.TransitionID
-	DisplayName  string
-	Description  string
-	SortOrder    int64
-}
-
-type comparableWorkflowGraphSaveEdge struct {
-	ID                workflow.EdgeID
-	WorkflowID        runtimeids.WorkflowID
-	TransitionGroupID workflow.TransitionGroupID
-	Key               workflow.ModelKey
-	TargetNodeID      workflow.NodeID
-	AssigneeSelection workflow.AssigneeSelection
-	ThinkingSelection workflow.ThinkingSelection
-	RequiresApproval  bool
-	ContextMode       workflow.ContextMode
-	ContextSource     workflow.ContextSource
-	PromptTemplate    string
-	Parameters        []workflow.Parameter
-	SortOrder         int64
-}
-
-func comparableWorkflowGraphSaveNodesEqual(item comparableWorkflowGraphSaveNode, other comparableWorkflowGraphSaveNode) bool {
-	return item.ID == other.ID && item.WorkflowID == other.WorkflowID && item.Key == other.Key && item.Kind == other.Kind && item.DisplayName == other.DisplayName && textutil.EqualOptional(item.GroupID, other.GroupID) && item.SubagentRole == other.SubagentRole && item.CompletionMode == other.CompletionMode && item.ScriptPath == other.ScriptPath && item.SortOrder == other.SortOrder && slices.Equal(item.JoinInputProviders, other.JoinInputProviders)
-}
-
-func comparableWorkflowGraphSaveEdgesEqual(item comparableWorkflowGraphSaveEdge, other comparableWorkflowGraphSaveEdge) bool {
-	return item.ID == other.ID && item.WorkflowID == other.WorkflowID && item.TransitionGroupID == other.TransitionGroupID && item.Key == other.Key && item.TargetNodeID == other.TargetNodeID && item.AssigneeSelection == other.AssigneeSelection && item.ThinkingSelection == other.ThinkingSelection && item.RequiresApproval == other.RequiresApproval && item.ContextMode == other.ContextMode && item.ContextSource == other.ContextSource && item.PromptTemplate == other.PromptTemplate && item.SortOrder == other.SortOrder && slices.Equal(item.Parameters, other.Parameters)
-}
-
-func workflowGraphSaveComparable(prepared preparedWorkflowGraphSave) comparableWorkflowGraphSave {
-	out := comparableWorkflowGraphSave{
-		NodeGroups:       make([]comparableWorkflowGraphSaveNodeGroup, 0, len(prepared.nodeGroups)),
-		Nodes:            make([]comparableWorkflowGraphSaveNode, 0, len(prepared.nodes)),
-		TransitionGroups: make([]comparableWorkflowGraphSaveTransitionGroup, 0, len(prepared.transitionGroups)),
-		Edges:            make([]comparableWorkflowGraphSaveEdge, 0, len(prepared.edges)),
-	}
-	for index, group := range prepared.nodeGroups {
-		out.NodeGroups = append(out.NodeGroups, comparableWorkflowGraphSaveNodeGroup{ID: group.ID, WorkflowID: group.WorkflowID, Key: group.Key, DisplayName: normalizeNodeGroupName(group.DisplayName), SortOrder: int64(index * 100)})
-	}
-	for index, node := range prepared.nodes {
-		var groupID *string
-		if node.GroupID != nil {
-			trimmed := strings.TrimSpace(*node.GroupID)
-			groupID = &trimmed
-		}
-		out.Nodes = append(out.Nodes, comparableWorkflowGraphSaveNode{ID: node.ID, WorkflowID: node.WorkflowID, Key: node.Key, Kind: node.Kind, DisplayName: strings.TrimSpace(node.DisplayName), GroupID: groupID, SubagentRole: strings.TrimSpace(node.SubagentRole), CompletionMode: nodeCompletionMode(node), ScriptPath: strings.TrimSpace(node.ScriptPath), JoinInputProviders: node.JoinInputProviders, SortOrder: int64(index * 100)})
-	}
-	for index, group := range prepared.transitionGroups {
-		out.TransitionGroups = append(out.TransitionGroups, comparableWorkflowGraphSaveTransitionGroup{ID: group.ID, WorkflowID: group.WorkflowID, SourceNodeID: group.SourceNodeID, TransitionID: workflow.TransitionID(strings.TrimSpace(string(group.TransitionID))), DisplayName: strings.TrimSpace(group.DisplayName), Description: strings.TrimSpace(group.Description), SortOrder: int64(index * 100)})
-	}
-	for index, edge := range prepared.edges {
-		contextSource := workflow.CanonicalContextSource(edge.ContextSource)
-		out.Edges = append(out.Edges, comparableWorkflowGraphSaveEdge{ID: edge.ID, WorkflowID: edge.WorkflowID, TransitionGroupID: edge.TransitionGroupID, Key: edge.Key, TargetNodeID: edge.TargetNodeID, AssigneeSelection: workflow.CanonicalAssigneeSelection(edge.AssigneeSelection), ThinkingSelection: workflow.CanonicalThinkingSelection(edge.ThinkingSelection), RequiresApproval: edge.RequiresApproval, ContextMode: edge.ContextMode, ContextSource: contextSource, PromptTemplate: strings.TrimSpace(edge.PromptTemplate), Parameters: edge.Parameters, SortOrder: int64(index * 100)})
-	}
-	return out
+// Slice position owns order. Only authored fields participate in change detection;
+// input bindings and output requirements are derived from the graph.
+func workflowGraphSavePreparedEqual(left, right preparedWorkflowGraphSave) bool {
+	return slices.EqualFunc(left.nodeGroups, right.nodeGroups, func(a, b NodeGroupRecord) bool {
+		return a.ID == b.ID && a.WorkflowID == b.WorkflowID && a.Key == b.Key &&
+			textutil.EqualOptional(normalizeNodeGroupName(a.DisplayName), normalizeNodeGroupName(b.DisplayName))
+	}) && slices.EqualFunc(left.nodes, right.nodes, func(a, b NodeRecord) bool {
+		return a.ID == b.ID && a.WorkflowID == b.WorkflowID && a.Key == b.Key && a.Kind == b.Kind &&
+			strings.TrimSpace(a.DisplayName) == strings.TrimSpace(b.DisplayName) &&
+			textutil.EqualOptional(a.GroupID, b.GroupID) &&
+			strings.TrimSpace(a.SubagentRole) == strings.TrimSpace(b.SubagentRole) &&
+			nodeCompletionMode(a) == nodeCompletionMode(b) &&
+			strings.TrimSpace(a.ScriptPath) == strings.TrimSpace(b.ScriptPath) &&
+			slices.Equal(a.JoinInputProviders, b.JoinInputProviders)
+	}) && slices.EqualFunc(left.transitionGroups, right.transitionGroups, func(a, b TransitionGroupRecord) bool {
+		return a.ID == b.ID && a.WorkflowID == b.WorkflowID && a.SourceNodeID == b.SourceNodeID &&
+			strings.TrimSpace(string(a.TransitionID)) == strings.TrimSpace(string(b.TransitionID)) &&
+			strings.TrimSpace(a.DisplayName) == strings.TrimSpace(b.DisplayName) &&
+			strings.TrimSpace(a.Description) == strings.TrimSpace(b.Description)
+	}) && slices.EqualFunc(left.edges, right.edges, func(a, b EdgeRecord) bool {
+		return a.ID == b.ID && a.WorkflowID == b.WorkflowID && a.Key == b.Key &&
+			a.TransitionGroupID == b.TransitionGroupID && a.TargetNodeID == b.TargetNodeID &&
+			workflow.CanonicalAssigneeSelection(a.AssigneeSelection) == workflow.CanonicalAssigneeSelection(b.AssigneeSelection) &&
+			workflow.CanonicalThinkingSelection(a.ThinkingSelection) == workflow.CanonicalThinkingSelection(b.ThinkingSelection) &&
+			a.RequiresApproval == b.RequiresApproval && a.ContextMode == b.ContextMode &&
+			workflow.CanonicalContextSource(a.ContextSource) == workflow.CanonicalContextSource(b.ContextSource) &&
+			strings.TrimSpace(a.PromptTemplate) == strings.TrimSpace(b.PromptTemplate) &&
+			slices.Equal(a.Parameters, b.Parameters)
+	})
 }
 
 func applyWorkflowGraphSave(ctx context.Context, q *sqlitegen.Queries, workflowID runtimeids.WorkflowID, current preparedWorkflowGraphSave, prepared preparedWorkflowGraphSave, removed removedWorkflowGraphRows) error {
@@ -1078,36 +868,4 @@ func expectAffectedRowCount(count int64, err error, op string) error {
 		return fmt.Errorf("%s: %w", op, sql.ErrNoRows)
 	}
 	return nil
-}
-
-func workflowGraphNodeGroupIDs(groups []NodeGroupRecord) map[string]bool {
-	out := make(map[string]bool, len(groups))
-	for _, group := range groups {
-		out[group.ID] = true
-	}
-	return out
-}
-
-func workflowGraphNodeIDs(nodes []NodeRecord) map[workflow.NodeID]bool {
-	out := make(map[workflow.NodeID]bool, len(nodes))
-	for _, node := range nodes {
-		out[node.ID] = true
-	}
-	return out
-}
-
-func workflowGraphTransitionGroupIDs(groups []TransitionGroupRecord) map[workflow.TransitionGroupID]bool {
-	out := make(map[workflow.TransitionGroupID]bool, len(groups))
-	for _, group := range groups {
-		out[group.ID] = true
-	}
-	return out
-}
-
-func workflowGraphEdgeIDs(edges []EdgeRecord) map[workflow.EdgeID]bool {
-	out := make(map[workflow.EdgeID]bool, len(edges))
-	for _, edge := range edges {
-		out[edge.ID] = true
-	}
-	return out
 }

@@ -276,10 +276,8 @@ func TestAttentionAndDetailProjectLiveQuestionFromExactScope(t *testing.T) {
 	started := fixture.startTask(t, "Question")
 	unrelated := fixture.startTask(t, "Unrelated")
 	question := fixture.startCurrentNodeQuestion(t, started)
-	projector := NewTaskProjector()
 	questionProjection, err := NewTaskStatusProjection(
 		fixture.store,
-		projector,
 		&currentNodeViewStatusObservationSource{
 			authority: question.authority,
 			blocked:   fixture.quiescence.blocked,
@@ -380,7 +378,7 @@ func TestAttentionAndDetailProjectLiveQuestionFromExactScope(t *testing.T) {
 	if len(unrelatedAttention.Items) != 0 {
 		t.Fatalf("unrelated task attention = %+v, want none", unrelatedAttention.Items)
 	}
-	dependencies, err := NewTaskDependencies(fixture.metadata, questionProjection, fixture.dependencyCounter)
+	dependencies, err := NewTaskDependencies(questionProjection, fixture.dependencyCounter)
 	if err != nil {
 		t.Fatalf("NewTaskDependencies: %v", err)
 	}

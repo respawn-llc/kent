@@ -13,13 +13,7 @@ import (
 	"core/shared/runtimeids"
 )
 
-type SessionStartBlockReason uint8
-
 var ErrSessionStartAdmissionBusy = errors.New("session start admission is busy")
-
-const (
-	SessionStartBlockMaintenance SessionStartBlockReason = iota + 1
-)
 
 type SessionInUseError struct {
 	SessionID runtimeids.SessionID
@@ -29,40 +23,23 @@ func (e *SessionInUseError) Error() string {
 	return fmt.Sprintf("Session %q is in use", e.SessionID)
 }
 
-type SessionStartBlockRelease interface {
-	AuthorizeMaintenance(context.Context) context.Context
-	Close(context.Context) error
-}
-
-type sessionAdmissionBlock struct {
-	reason SessionStartBlockReason
-}
-
 type sessionAdmissionLock struct {
 	permit chan struct{}
 }
 
 type sessionAdmissionGate struct {
 	lock   sessionAdmissionLock
-	blocks map[*sessionAdmissionBlock]struct{}
+	blocks map[*SessionStartBlock]struct{}
 	users  int
 }
 
-type sessionStartBlockRelease struct {
+type SessionStartBlock struct {
 	authority  *Authority
 	sessionIDs []runtimeids.SessionID
-	block      *sessionAdmissionBlock
-
-	mu       sync.Mutex
-	released bool
+	once       sync.Once
 }
 
-type sessionMaintenanceAuthorizationContextKey struct{}
-
-type sessionMaintenanceAuthorization struct {
-	block  *sessionAdmissionBlock
-	parent *sessionMaintenanceAuthorization
-}
+type maintenanceAuthorization struct{ block *SessionStartBlock }
 
 func newSessionAdmissionLock() sessionAdmissionLock {
 	permit := make(chan struct{}, 1)
@@ -130,7 +107,7 @@ func (a *Authority) gateFor(sessionID runtimeids.SessionID) (*sessionAdmissionGa
 	}
 }
 
-func (a *Authority) BlockSessionStarts(ctx context.Context, sessionIDs []runtimeids.SessionID, reason SessionStartBlockReason) (SessionStartBlockRelease, error) {
+func (a *Authority) BlockSessionStarts(ctx context.Context, sessionIDs []runtimeids.SessionID) (*SessionStartBlock, error) {
 	if a == nil {
 		return nil, errors.New("session runtime authority is required")
 	}
@@ -141,30 +118,24 @@ func (a *Authority) BlockSessionStarts(ctx context.Context, sessionIDs []runtime
 	if err != nil {
 		return nil, err
 	}
-	release, err := a.newSessionStartBlockRelease(reason)
-	if err != nil {
-		return nil, err
-	}
+	block := &SessionStartBlock{authority: a}
 	for _, sessionID := range normalizedSessionIDs {
 		gate, releaseGate := a.gateFor(sessionID)
 		gate.lock.Lock()
 		if err := context.Cause(ctx); err != nil {
 			gate.lock.Unlock()
 			releaseGate()
-			return nil, errors.Join(err, release.Close(context.Background()))
+			block.Release()
+			return nil, err
 		}
-		if gate.blocks == nil {
-			gate.blocks = make(map[*sessionAdmissionBlock]struct{})
-		}
-		gate.blocks[release.block] = struct{}{}
-		release.sessionIDs = append(release.sessionIDs, sessionID)
+		block.addLocked(sessionID, gate)
 		gate.lock.Unlock()
 		releaseGate()
 	}
-	return release, nil
+	return block, nil
 }
 
-func (a *Authority) TryBlockSessionStarts(ctx context.Context, sessionIDs []runtimeids.SessionID, reason SessionStartBlockReason) (SessionStartBlockRelease, error) {
+func (a *Authority) TryBlockSessionStarts(ctx context.Context, sessionIDs []runtimeids.SessionID) (*SessionStartBlock, error) {
 	if a == nil {
 		return nil, errors.New("session runtime authority is required")
 	}
@@ -175,10 +146,7 @@ func (a *Authority) TryBlockSessionStarts(ctx context.Context, sessionIDs []runt
 	if err != nil {
 		return nil, err
 	}
-	release, err := a.newSessionStartBlockRelease(reason)
-	if err != nil {
-		return nil, err
-	}
+	block := &SessionStartBlock{authority: a}
 	type lockedGate struct {
 		sessionID runtimeids.SessionID
 		gate      *sessionAdmissionGate
@@ -210,23 +178,17 @@ func (a *Authority) TryBlockSessionStarts(ctx context.Context, sessionIDs []runt
 		}
 	}
 	for _, entry := range locked {
-		if entry.gate.blocks == nil {
-			entry.gate.blocks = make(map[*sessionAdmissionBlock]struct{})
-		}
-		entry.gate.blocks[release.block] = struct{}{}
-		release.sessionIDs = append(release.sessionIDs, entry.sessionID)
+		block.addLocked(entry.sessionID, entry.gate)
 	}
-	return release, nil
+	return block, nil
 }
 
-func (a *Authority) newSessionStartBlockRelease(reason SessionStartBlockReason) (*sessionStartBlockRelease, error) {
-	if reason == 0 {
-		return nil, errors.New("session start block reason is required")
+func (b *SessionStartBlock) addLocked(id runtimeids.SessionID, gate *sessionAdmissionGate) {
+	if gate.blocks == nil {
+		gate.blocks = make(map[*SessionStartBlock]struct{})
 	}
-	return &sessionStartBlockRelease{
-		authority: a,
-		block:     &sessionAdmissionBlock{reason: reason},
-	}, nil
+	gate.blocks[b] = struct{}{}
+	b.sessionIDs = append(b.sessionIDs, id)
 }
 
 func normalizeSessionStartBlockSessionIDs(sessionIDs []runtimeids.SessionID) ([]runtimeids.SessionID, error) {
@@ -252,65 +214,36 @@ func sessionStartAdmissionBusyError(sessionID runtimeids.SessionID) error {
 	return errors.Join(ErrSessionStartAdmissionBusy, fmt.Errorf("session %s admission is busy", sessionID))
 }
 
-func (r *sessionStartBlockRelease) AuthorizeMaintenance(ctx context.Context) context.Context {
+func (b *SessionStartBlock) AuthorizeMaintenance(ctx context.Context) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if r == nil || r.block == nil {
-		return ctx
-	}
-	parent, _ := ctx.Value(sessionMaintenanceAuthorizationContextKey{}).(*sessionMaintenanceAuthorization)
-	return context.WithValue(ctx, sessionMaintenanceAuthorizationContextKey{}, &sessionMaintenanceAuthorization{
-		block:  r.block,
-		parent: parent,
+	return context.WithValue(ctx, maintenanceAuthorization{b}, true)
+}
+
+func (b *SessionStartBlock) Release() {
+	b.once.Do(func() {
+		for index := len(b.sessionIDs) - 1; index >= 0; index-- {
+			id := b.sessionIDs[index]
+			gate, release := b.authority.gateFor(id)
+			gate.lock.Lock()
+			if _, exists := gate.blocks[b]; !exists {
+				panic(fmt.Sprintf("session start block for session %s underflow", id))
+			}
+			delete(gate.blocks, b)
+			gate.lock.Unlock()
+			release()
+		}
 	})
 }
 
-func (r *sessionStartBlockRelease) Close(context.Context) error {
-	if r == nil {
-		return nil
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.released {
-		return nil
-	}
-	for index := len(r.sessionIDs) - 1; index >= 0; index-- {
-		sessionID := r.sessionIDs[index]
-		gate, releaseGate := r.authority.gateFor(sessionID)
-		gate.lock.Lock()
-		if _, exists := gate.blocks[r.block]; !exists {
-			panic(fmt.Sprintf("session start block %d for session %s underflow", r.block.reason, sessionID))
-		}
-		delete(gate.blocks, r.block)
-		gate.lock.Unlock()
-		releaseGate()
-	}
-	r.released = true
-	return nil
-}
-
-func (g *sessionAdmissionGate) unauthorizedMaintenanceBlock(ctx context.Context) *sessionAdmissionBlock {
+func (g *sessionAdmissionGate) maintenanceAuthorized(ctx context.Context) bool {
 	for block := range g.blocks {
-		if !maintenanceAuthorized(ctx, block) {
-			return block
+		if ctx.Value(maintenanceAuthorization{block}) != true {
+			return false
 		}
 	}
-	return nil
-}
-
-func maintenanceAuthorized(ctx context.Context, block *sessionAdmissionBlock) bool {
-	if ctx == nil || block == nil {
-		return false
-	}
-	authorization, _ := ctx.Value(sessionMaintenanceAuthorizationContextKey{}).(*sessionMaintenanceAuthorization)
-	for authorization != nil {
-		if authorization.block == block {
-			return true
-		}
-		authorization = authorization.parent
-	}
-	return false
+	return true
 }
 
 func sessionStartsBlockedError(sessionID runtimeids.SessionID) error {
@@ -321,7 +254,7 @@ func (a *Authority) WithDestructiveSessionAdmission(
 	ctx context.Context,
 	sessionID runtimeids.SessionID,
 	callback func(context.Context) error,
-) (resultErr error) {
+) error {
 	if a == nil {
 		return errors.New("session runtime authority is required")
 	}
@@ -337,14 +270,11 @@ func (a *Authority) WithDestructiveSessionAdmission(
 	release, err := a.BlockSessionStarts(
 		ctx,
 		[]runtimeids.SessionID{sessionID},
-		SessionStartBlockMaintenance,
 	)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		resultErr = errors.Join(resultErr, release.Close(context.Background()))
-	}()
+	defer release.Release()
 
 	gate, releaseGate := a.gateFor(sessionID)
 	defer releaseGate()
@@ -366,15 +296,13 @@ func (a *Authority) WithDestructiveSessionAdmission(
 	if resource != nil {
 		resource.mu.Lock()
 		if resource.state != AgentResourceReady ||
-			resource.current != nil ||
-			resource.callbacks != 0 ||
-			resource.steps != 0 ||
+			resource.busyLocked() ||
 			resource.engine == nil ||
 			!resource.engine.BeginRetirement() {
 			resource.mu.Unlock()
 			return &SessionInUseError{SessionID: sessionID}
 		}
-		closed, closeErr := a.closeAdmittedResourceLocked(ctx, resource)
+		closed, closeErr := a.closeAdmittedResourceLocked(ctx, resource, runtime.QueuedUserMessageFailureClosing)
 		if closeErr != nil {
 			return closeErr
 		}
@@ -404,26 +332,22 @@ func (a *Authority) WithSessionStore(ctx context.Context, descriptor session.Ses
 	}
 	gate, releaseGate := a.gateFor(sessionID)
 	defer releaseGate()
-	var resource *agentResource
-	callbackErr := func() error {
-		gate.lock.Lock()
-		defer gate.lock.Unlock()
-		if err := context.Cause(ctx); err != nil {
-			return err
-		}
-		a.mu.Lock()
-		resource = a.resources[sessionID]
-		a.mu.Unlock()
-		if resource != nil {
-			return resource.withStoreUnderAdmission(ctx, callback)
-		}
-		store, err := session.MaterializeSessionDescriptor(a.options.PersistenceRoot, descriptor, a.options.StoreOptions...)
-		if err != nil {
-			return err
-		}
-		return callback(ctx, store)
-	}()
-	return callbackErr
+	gate.lock.Lock()
+	defer gate.lock.Unlock()
+	if err := context.Cause(ctx); err != nil {
+		return err
+	}
+	a.mu.Lock()
+	resource := a.resources[sessionID]
+	a.mu.Unlock()
+	if resource != nil {
+		return resource.withStoreUnderAdmission(ctx, callback)
+	}
+	store, err := session.MaterializeSessionDescriptor(a.options.PersistenceRoot, descriptor, a.options.StoreOptions...)
+	if err != nil {
+		return err
+	}
+	return callback(ctx, store)
 }
 
 type DormantSessionStoreAdmission struct {
@@ -484,7 +408,7 @@ func (a *Authority) WithSessionChatSettings(
 		return errors.New("Session Chat settings callback is required")
 	}
 	id := runtimeids.SessionIDFromProto(strings.TrimSpace(sessionID))
-	return a.withMaintenanceResourceAdmission(ctx, id, maintenanceAdmissionSessionChatSettings, true, func(
+	return a.withMaintenanceResourceAdmission(ctx, id, maintenanceAdmissionSessionChatSettings, func(
 		runCtx context.Context,
 		store *session.Store,
 		_ *agentResource,

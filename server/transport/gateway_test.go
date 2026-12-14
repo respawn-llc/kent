@@ -119,6 +119,7 @@ func (gatewayChatLifecycleAdmission) PrepareUserTurn(ctx context.Context, sessio
 func (a gatewayChatLifecycleAdmission) AdmitChatUserTurn(
 	context.Context,
 	string,
+	runtimeinput.PendingWorkLane,
 	runtimecontrol.PreparedUserTurn,
 ) (serverapi.ChatInputAdmissionResult, error) {
 	close(a.accepted)
@@ -126,14 +127,6 @@ func (a gatewayChatLifecycleAdmission) AdmitChatUserTurn(
 		QueueItemID: a.queueItemID,
 		Accepted:    true,
 	}, nil
-}
-
-func (gatewayChatLifecycleAdmission) AdmitChatQueuedUserInput(
-	context.Context,
-	string,
-	runtimecontrol.PreparedUserTurn,
-) (serverapi.ChatInputAdmissionResult, error) {
-	panic("unexpected Queue admission")
 }
 
 func (gatewayChatLifecycleAdmission) AdmitManualCompaction(

@@ -286,15 +286,7 @@ SET
     updated_at_unix_ms = sqlc.arg(updated_at_unix_ms)
 WHERE id = sqlc.arg(id);
 
--- name: UpdateWorkflowInfoWithoutVersion :execrows
-UPDATE workflows
-SET
-    name = sqlc.arg(name),
-    description = sqlc.arg(description),
-    updated_at_unix_ms = sqlc.arg(updated_at_unix_ms)
-WHERE id = sqlc.arg(id);
-
--- name: UpdateWorkflowMetadata :execrows
+-- name: UpdateWorkflowMetadata :one
 UPDATE workflows
 SET
     name = sqlc.arg(name),
@@ -303,17 +295,8 @@ SET
     execution_target_custom_ref = sqlc.narg(execution_target_custom_ref),
     version = version + 1,
     updated_at_unix_ms = sqlc.arg(updated_at_unix_ms)
-WHERE id = sqlc.arg(id);
-
--- name: UpdateWorkflowMetadataWithoutVersion :execrows
-UPDATE workflows
-SET
-    name = sqlc.arg(name),
-    description = sqlc.arg(description),
-    execution_target_policy = sqlc.arg(execution_target_policy),
-    execution_target_custom_ref = sqlc.narg(execution_target_custom_ref),
-    updated_at_unix_ms = sqlc.arg(updated_at_unix_ms)
-WHERE id = sqlc.arg(id);
+WHERE id = sqlc.arg(id)
+RETURNING version;
 
 -- name: IncrementWorkflowVersion :one
 UPDATE workflows
@@ -1154,18 +1137,6 @@ WHERE id IN (
 )
 ORDER BY id ASC;
 
--- name: ListWorkflowTaskStatusRecordsByTasks :many
-SELECT
-    task_id,
-    is_done,
-    CAST(kind AS TEXT) AS kind,
-    primary_status_rank,
-    CAST(node_ids_json AS TEXT) AS node_ids_json,
-    CAST(attention_types_json AS TEXT) AS attention_types_json
-FROM workflow_task_status_records
-WHERE task_id IN (sqlc.slice('task_ids'))
-ORDER BY task_id ASC;
-
 -- name: ListWorkflowTaskStatusProjectionByTasks :many
 WITH
 requested_task_ids AS (
@@ -1178,7 +1149,6 @@ args AS (
 {{taskStatusProjection "" "(SELECT live_task_states_json FROM args)" ""}}
 SELECT
     task_id,
-    is_done,
     CAST(kind AS TEXT) AS kind,
     primary_status_rank,
     CAST(node_ids_json AS TEXT) AS node_ids_json,
@@ -3135,20 +3105,12 @@ ORDER BY created_at_unix_ms, id;
 -- name: ListTaskPendingApprovalsByTasks :many
 SELECT
     id,
-    source_task_id,
-    source_node_id,
-    source_transition_branch_key,
-    source_session_id,
-    transition_group_id,
-    commentary,
-    materialized_values_json,
-    created_at_unix_ms
+    source_task_id
 FROM task_pending_approvals
 WHERE source_task_id IN (
     SELECT CAST(value AS TEXT)
     FROM json_each(sqlc.arg(task_ids_json))
-)
-ORDER BY source_task_id, created_at_unix_ms, id;
+);
 
 -- name: GetTaskPendingApproval :one
 SELECT
@@ -3217,7 +3179,7 @@ SELECT
     related.id AS task_id,
     related.short_id,
     related.title,
-    CAST(related.workflow_id AS BLOB) AS workflow_id
+    related.workflow_id
 FROM task_dependencies td
 JOIN task_records related
   ON related.id = CASE
@@ -3228,20 +3190,6 @@ WHERE td.blocker_task_id = sqlc.arg(task_id)
    OR td.blocked_task_id = sqlc.arg(task_id)
 ORDER BY direction ASC, related.short_id ASC, related.id ASC
 LIMIT 101;
-
-
--- name: ListTaskDependencyBlockedByProjectionRows :many
-SELECT
-    CAST('blocked-by' AS TEXT) AS direction,
-    related.id AS task_id,
-    related.short_id,
-    related.title,
-    CAST(related.workflow_id AS BLOB) AS workflow_id
-FROM task_dependencies td
-JOIN task_records related ON related.id = td.blocker_task_id
-WHERE td.blocked_task_id = sqlc.arg(task_id)
-ORDER BY related.short_id ASC, related.id ASC
-LIMIT 51;
 
 
 -- name: ListTaskDependencyNeighborIDs :many
@@ -3406,39 +3354,13 @@ board_sort_keys AS (
         CASE WHEN sort.sort_direction = 'desc' THEN t.task_seq END AS sort_tiebreak_descending
     FROM board_node_tasks t
     CROSS JOIN board_sort sort
-),
-paged_board_tasks AS (
-    SELECT *
-    FROM board_sort_keys
-    ORDER BY
-{{template "boardSortOrder" "        "}}
-    LIMIT sqlc.arg(limit_rows) + 1
-    OFFSET sqlc.arg(offset_rows)
-),
-dependency_progress AS (
-    SELECT
-        td.blocked_task_id AS task_id,
-        CAST(COUNT(*) AS INTEGER) AS dependency_total_count,
-        CAST(SUM(CASE WHEN (
-            SELECT status.is_done
-            FROM workflow_task_status_records status
-            WHERE status.task_id = td.blocker_task_id
-            LIMIT 1
-        ) != 0 THEN 1 ELSE 0 END) AS INTEGER) AS dependency_satisfied_count
-    FROM task_dependencies td INDEXED BY task_dependencies_reverse_idx
-    WHERE td.blocked_task_id IN (
-        SELECT id FROM paged_board_tasks
-    )
-    GROUP BY td.blocked_task_id
 )
-SELECT
-    page.id,
-    dependency_progress.dependency_satisfied_count,
-    dependency_progress.dependency_total_count
-FROM paged_board_tasks page
-LEFT JOIN dependency_progress ON dependency_progress.task_id = page.id
+SELECT id
+FROM board_sort_keys
 ORDER BY
-{{template "boardSortOrder" "    page."}};
+{{template "boardSortOrder" "    "}}
+LIMIT sqlc.arg(limit_rows) + 1
+OFFSET sqlc.arg(offset_rows);
 
 
 -- name: CountWorktreesByWorkspace :one
@@ -3736,7 +3658,6 @@ matching_sources AS (
         task.short_id,
         task.workflow_id,
         task.title AS task_title,
-        status.is_done,
         status.kind AS status_kind,
         status.node_ids_json,
         status.attention_types_json,
@@ -3796,7 +3717,6 @@ matching_sources AS (
         task.short_id,
         task.workflow_id,
         task.title AS task_title,
-        status.is_done,
         status.kind AS status_kind,
         status.node_ids_json,
         status.attention_types_json,
@@ -3988,7 +3908,6 @@ SELECT
     ranked_sources.short_id,
     ranked_sources.workflow_id,
     ranked_sources.task_title,
-    ranked_sources.is_done,
     ranked_sources.status_kind,
     ranked_sources.node_ids_json,
     ranked_sources.attention_types_json,

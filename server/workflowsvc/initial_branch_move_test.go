@@ -2,6 +2,7 @@ package workflowsvc
 
 import (
 	"context"
+	"core/server/worktreeservice"
 	"database/sql"
 	"errors"
 	"path/filepath"
@@ -152,9 +153,9 @@ func TestServiceManualMoveCarriesBranchAssertionAndDoesNotApplyOnMismatch(t *tes
 		mismatch.Reason != serverapi.WorkflowTaskInitialBranchErrorReasonPostCreationMismatch {
 		t.Fatalf("MoveWorkflowTask error = %T %v, want post-creation mismatch", err, err)
 	}
-	if targets.materializeRequest.InitialBranchAssertion == nil ||
-		*targets.materializeRequest.InitialBranchAssertion != branchName {
-		t.Fatalf("materialization assertion = %v, want %q", targets.materializeRequest.InitialBranchAssertion, branchName)
+	if targets.materializeRequest.BranchName == nil ||
+		*targets.materializeRequest.BranchName != branchName {
+		t.Fatalf("materialization assertion = %v, want %q", targets.materializeRequest.BranchName, branchName)
 	}
 	if len(execution.started) != 0 {
 		t.Fatalf("move started execution after branch mismatch: %v", execution.started)
@@ -190,20 +191,20 @@ func TestServiceManualMoveAcceptedBranchReturnsConflictWhenFinalRevalidationBeco
 			CommitOID: &commitOID, Provenance: workflowstore.ExecutionTargetProvenanceResolved,
 		},
 	}
-	targets.materialize = func(taskID workflow.TaskID) (ExecutionTargetMaterialization, error) {
+	targets.materialize = func(taskID workflow.TaskID) (worktree.TaskWorktreeMaterialization, error) {
 		targetContext, err := service.store.GetTaskExecutionTargetContext(ctx, taskID)
 		if err != nil {
-			return ExecutionTargetMaterialization{}, err
+			return worktree.TaskWorktreeMaterialization{}, err
 		}
 		if targetContext.Task.PendingInitialManagedBranchName == nil {
-			return ExecutionTargetMaterialization{}, errors.New("pending initial managed branch is absent")
+			return worktree.TaskWorktreeMaterialization{}, errors.New("pending initial managed branch is absent")
 		}
 		materializedBranch = *targetContext.Task.PendingInitialManagedBranchName
 		if err := metadataStore.UpsertWorktreeRecord(ctx, metadata.WorktreeRecord{
 			ID: worktreeID, WorkspaceID: binding.WorkspaceID,
 			CanonicalRoot: worktreeRoot, Managed: true, CreatedBranch: true,
 		}); err != nil {
-			return ExecutionTargetMaterialization{}, err
+			return worktree.TaskWorktreeMaterialization{}, err
 		}
 		updated, err := metadataStore.Queries().BindInitialTaskManagedWorktree(ctx, sqlitegen.BindInitialTaskManagedWorktreeParams{
 			ManagedWorktreeID: sql.NullString{String: worktreeID, Valid: true},
@@ -211,13 +212,13 @@ func TestServiceManualMoveAcceptedBranchReturnsConflictWhenFinalRevalidationBeco
 			TaskID:            string(taskID),
 		})
 		if err != nil {
-			return ExecutionTargetMaterialization{}, err
+			return worktree.TaskWorktreeMaterialization{}, err
 		}
 		if updated != 1 {
-			return ExecutionTargetMaterialization{}, errors.New("initial Worktree bind did not update the Task")
+			return worktree.TaskWorktreeMaterialization{}, errors.New("initial Worktree bind did not update the Task")
 		}
 		root := workflowstore.ManagedExecutionRoot{WorktreeID: worktreeID, Root: worktreeRoot}
-		return ExecutionTargetMaterialization{RetainedRoot: &root}, nil
+		return testMaterialization(root.WorktreeID, root.Root), nil
 	}
 	service.executionTargets = targets
 	execution.interruptHook = func() {

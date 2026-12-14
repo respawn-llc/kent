@@ -42,6 +42,12 @@ type GoalCommandResult struct {
 
 type CurrentGoalOperation interface{ currentGoalOperation() }
 
+func (result GoalCommandResult) Accepted() bool {
+	return result.Disposition == GoalCommandNoop ||
+		result.MetadataReceipt.Committed ||
+		result.NoticeReceipt.Committed
+}
+
 type CurrentGoalSet struct {
 	Objective string
 	Actor     session.GoalActor
@@ -116,14 +122,25 @@ func (e *Engine) GoalLoopContinuationEnforced() bool {
 }
 
 func (e *Engine) SetGoal(ctx context.Context, objective string, actor session.GoalActor) (GoalCommandResult, error) {
-	return e.setGoalRuntime(ctx, objective, actor, false)
+	return e.publishGoalMutation(e.setGoalRuntime(objective, actor, false))
 }
 
 func (e *Engine) SetGoalAndStartLoop(ctx context.Context, objective string, actor session.GoalActor) (GoalCommandResult, error) {
-	return e.setGoalRuntime(ctx, objective, actor, true)
+	return e.publishGoalMutation(e.setGoalRuntime(objective, actor, true))
 }
 
-func (e *Engine) setGoalRuntime(ctx context.Context, objective string, actor session.GoalActor, startLoop bool) (GoalCommandResult, error) {
+func (e *Engine) setGoalRuntime(objective string, actor session.GoalActor, startLoop bool) (GoalCommandResult, error) {
+	return e.mutateGoal(func() (GoalCommandResult, error) {
+		if startLoop {
+			if err := e.RequireGoalLoopStartAllowed(); err != nil {
+				return GoalCommandResult{}, err
+			}
+		}
+		return e.setGoalRaw(objective, actor, startLoop)
+	})
+}
+
+func (e *Engine) mutateGoal(apply func() (GoalCommandResult, error)) (GoalCommandResult, error) {
 	if e == nil {
 		return GoalCommandResult{}, ErrEngineClosed
 	}
@@ -132,12 +149,16 @@ func (e *Engine) setGoalRuntime(ctx context.Context, objective string, actor ses
 	if e.closed.Load() {
 		return GoalCommandResult{}, ErrEngineClosed
 	}
-	if startLoop {
-		if err := e.RequireGoalLoopStartAllowed(); err != nil {
-			return GoalCommandResult{}, err
-		}
+	return apply()
+}
+
+// Stop can hold the Session resource while interrupting the active Step.
+// Notify the Session only after releasing both the Goal and Step locks.
+func (e *Engine) publishGoalMutation(result GoalCommandResult, err error) (GoalCommandResult, error) {
+	if result.Accepted() {
+		e.runtimeWriteAccepted()
 	}
-	return e.setGoalRaw(objective, actor, startLoop)
+	return result, err
 }
 
 func (e *Engine) ValidateGoalSet(objective string, actor session.GoalActor) error {
@@ -174,27 +195,21 @@ func (e *Engine) setGoalRaw(objective string, actor session.GoalActor, startLoop
 }
 
 func (e *Engine) SetGoalStatus(ctx context.Context, status session.GoalStatus, actor session.GoalActor) (GoalCommandResult, error) {
-	return e.setGoalStatusRuntime(ctx, status, actor, true, false)
+	return e.publishGoalMutation(e.setGoalStatusRuntime(status, actor, true, false))
 }
 
 func (e *Engine) SetGoalStatusWithoutGoalLoopStart(ctx context.Context, status session.GoalStatus, actor session.GoalActor) (GoalCommandResult, error) {
-	return e.setGoalStatusRuntime(ctx, status, actor, false, false)
+	return e.publishGoalMutation(e.setGoalStatusRuntime(status, actor, false, false))
 }
 
 func (e *Engine) SetGoalStatusAndStartLoop(ctx context.Context, status session.GoalStatus, actor session.GoalActor) (GoalCommandResult, error) {
-	return e.setGoalStatusRuntime(ctx, status, actor, true, true)
+	return e.publishGoalMutation(e.setGoalStatusRuntime(status, actor, true, true))
 }
 
-func (e *Engine) setGoalStatusRuntime(ctx context.Context, status session.GoalStatus, actor session.GoalActor, requireGoalLoopStart bool, startLoop bool) (GoalCommandResult, error) {
-	if e == nil {
-		return GoalCommandResult{}, ErrEngineClosed
-	}
-	e.goalMutationMu.Lock()
-	defer e.goalMutationMu.Unlock()
-	if e.closed.Load() {
-		return GoalCommandResult{}, ErrEngineClosed
-	}
-	return e.setGoalStatusRaw(status, actor, requireGoalLoopStart, startLoop)
+func (e *Engine) setGoalStatusRuntime(status session.GoalStatus, actor session.GoalActor, requireGoalLoopStart bool, startLoop bool) (GoalCommandResult, error) {
+	return e.mutateGoal(func() (GoalCommandResult, error) {
+		return e.setGoalStatusRaw(status, actor, requireGoalLoopStart, startLoop)
+	})
 }
 
 func (e *Engine) setGoalStatusRaw(status session.GoalStatus, actor session.GoalActor, requireGoalLoopStart bool, startLoop bool) (GoalCommandResult, error) {
@@ -237,14 +252,9 @@ func (e *Engine) setGoalStatusRaw(status session.GoalStatus, actor session.GoalA
 	return result, errors.Join(noticeErr, e.startGoalLoop(noticeAccepted))
 }
 
-func (e *Engine) ApplyGoalForStep(stepID runtimeids.StepID, operation CurrentGoalOperation) (GoalCommandResult, error) {
-	result, _, err := e.applyGoalForActiveStep(&stepID, operation)
-	return result, err
-}
-
-func (e *Engine) applyGoalForActiveStep(expectedStep *runtimeids.StepID, operation CurrentGoalOperation) (GoalCommandResult, bool, error) {
+func (e *Engine) ApplyGoalForStep(expectedStep runtimeids.StepID, operation CurrentGoalOperation) (GoalCommandResult, error) {
 	if e == nil {
-		return GoalCommandResult{}, false, ErrEngineClosed
+		return GoalCommandResult{}, ErrEngineClosed
 	}
 	var result GoalCommandResult
 	applied, err := e.stepLifecycle.WithActiveStep(func(stepID string) error {
@@ -252,39 +262,37 @@ func (e *Engine) applyGoalForActiveStep(expectedStep *runtimeids.StepID, operati
 		if stepID == "" {
 			return errors.New("active Step identity is required")
 		}
-		if expectedStep != nil && stepID != expectedStep.String() {
+		if stepID != expectedStep.String() {
 			return ErrAgentGoalStepInactive
 		}
 		var err error
 		startLoop := !e.currentNodeExecutionActive()
 		switch operation := operation.(type) {
 		case CurrentGoalSet:
-			result, err = e.setGoalRuntime(context.Background(), operation.Objective, operation.Actor, startLoop)
+			result, err = e.setGoalRuntime(operation.Objective, operation.Actor, startLoop)
 		case CurrentGoalStatus:
-			result, err = e.setGoalStatusRuntime(context.Background(), operation.Status, operation.Actor, startLoop, startLoop)
+			result, err = e.setGoalStatusRuntime(operation.Status, operation.Actor, startLoop, startLoop)
 		case CurrentGoalClear:
-			result, err = e.ClearGoal(context.Background(), operation.Actor)
+			result, err = e.clearGoalRuntime(operation.Actor)
 		default:
 			return errors.New("invalid goal mutation")
 		}
 		return err
 	})
-	if err == nil && expectedStep != nil && !applied {
+	if err == nil && !applied {
 		err = ErrAgentGoalStepInactive
 	}
-	return result, applied, err
+	return e.publishGoalMutation(result, err)
 }
 
 func (e *Engine) ClearGoal(ctx context.Context, actor session.GoalActor) (GoalCommandResult, error) {
-	if e == nil {
-		return GoalCommandResult{}, ErrEngineClosed
-	}
-	e.goalMutationMu.Lock()
-	defer e.goalMutationMu.Unlock()
-	if e.closed.Load() {
-		return GoalCommandResult{}, ErrEngineClosed
-	}
-	return e.clearGoalRaw(actor)
+	return e.publishGoalMutation(e.clearGoalRuntime(actor))
+}
+
+func (e *Engine) clearGoalRuntime(actor session.GoalActor) (GoalCommandResult, error) {
+	return e.mutateGoal(func() (GoalCommandResult, error) {
+		return e.clearGoalRaw(actor)
+	})
 }
 
 func (e *Engine) clearGoalRaw(actor session.GoalActor) (GoalCommandResult, error) {

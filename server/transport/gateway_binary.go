@@ -63,7 +63,6 @@ func productionGatewayBinaryBindings() (map[string]gatewayBinaryBinding, error) 
 		service,
 		"Handshake",
 		gatewayBinaryPreCoreExclusive,
-		func() *connectionpb.HandshakeRequest { return &connectionpb.HandshakeRequest{} },
 		nil,
 		invokeBinaryHandshake,
 		binaryHandshakeFailure,
@@ -75,7 +74,6 @@ func productionGatewayBinaryBindings() (map[string]gatewayBinaryBinding, error) 
 		service,
 		"AttachProject",
 		gatewayBinaryCoreActiveExclusive,
-		func() *connectionpb.AttachProjectRequest { return &connectionpb.AttachProjectRequest{} },
 		nil,
 		invokeBinaryAttachProject,
 		binaryAttachProjectFailure,
@@ -87,7 +85,6 @@ func productionGatewayBinaryBindings() (map[string]gatewayBinaryBinding, error) 
 		service,
 		"AttachSession",
 		gatewayBinaryCoreActiveExclusive,
-		func() *connectionpb.AttachSessionRequest { return &connectionpb.AttachSessionRequest{} },
 		func(request *connectionpb.AttachSessionRequest) (routeScopeParams, error) {
 			return routeScopeParams{
 				sessionSelector:           request.SessionId,
@@ -99,102 +96,89 @@ func productionGatewayBinaryBindings() (map[string]gatewayBinaryBinding, error) 
 	); err != nil {
 		return nil, err
 	}
-	if err := registerBootstrapGatewayBinaryBindings(bindings); err != nil {
-		return nil, err
-	}
-	if err := registerSpeechGatewayBinaryBindings(bindings); err != nil {
-		return nil, err
-	}
-	if err := registerProjectReadGatewayBinaryBindings(bindings); err != nil {
-		return nil, err
-	}
-	if err := registerWorkflowGatewayBinaryBindings(bindings); err != nil {
-		return nil, err
-	}
-	if err := registerWorkflowLabelGatewayBinaryBindings(bindings); err != nil {
-		return nil, err
-	}
-	if err := registerWorkflowTaskGatewayBinaryBindings(bindings); err != nil {
-		return nil, err
-	}
-	if err := registerWorkflowStreamsGatewayBinaryBindings(bindings); err != nil {
-		return nil, err
-	}
-	if err := registerAttentionNotificationGatewayBinaryBindings(bindings); err != nil {
-		return nil, err
-	}
-	if err := registerProjectMutationGatewayBinaryBindings(bindings); err != nil {
-		return nil, err
-	}
-	if err := registerSessionCatalogGatewayBinaryBindings(bindings); err != nil {
-		return nil, err
-	}
-	if err := registerSessionLaunchGatewayBinaryBindings(bindings); err != nil {
-		return nil, err
-	}
-	if err := registerSessionLifecycleGatewayBinaryBindings(bindings); err != nil {
-		return nil, err
-	}
-	if err := registerSessionViewGatewayBinaryBindings(bindings); err != nil {
-		return nil, err
-	}
-	if err := registerSessionStreamsGatewayBinaryBindings(bindings); err != nil {
-		return nil, err
-	}
-	if err := registerRuntimeControlGatewayBinaryBindings(bindings); err != nil {
-		return nil, err
-	}
-	if err := registerRuntimeLiveGatewayBinaryBindings(bindings); err != nil {
-		return nil, err
-	}
-	if err := registerPromptGatewayBinaryBindings(bindings); err != nil {
-		return nil, err
-	}
-	if err := registerPromptCatalogGatewayBinaryBindings(bindings); err != nil {
-		return nil, err
-	}
-	if err := registerRunPromptGatewayBinaryBinding(bindings); err != nil {
-		return nil, err
-	}
-	if err := registerTaskImportGatewayBinaryBinding(bindings); err != nil {
-		return nil, err
-	}
-	if err := registerProcessGatewayBinaryBindings(bindings); err != nil {
-		return nil, err
-	}
-	if err := registerSessionRemovalGatewayBinaryBindings(bindings); err != nil {
-		return nil, err
-	}
-	if err := registerChatGatewayBinaryBindings(bindings); err != nil {
-		return nil, err
-	}
-	if err := registerGoalGatewayBinaryBindings(bindings); err != nil {
-		return nil, err
-	}
-	if err := registerChatSettingsGatewayBinaryBindings(bindings); err != nil {
-		return nil, err
-	}
-	if err := registerChatContextGatewayBinaryBindings(bindings); err != nil {
-		return nil, err
-	}
-	if err := registerWorktreeGatewayBinaryBindings(bindings); err != nil {
-		return nil, err
-	}
-	if err := registerWorktreeSetupGatewayBinaryBinding(bindings); err != nil {
-		return nil, err
+	for _, register := range []func(map[string]gatewayBinaryBinding) error{
+		registerBootstrapGatewayBinaryBindings,
+		registerSpeechGatewayBinaryBindings,
+		registerProjectReadGatewayBinaryBindings,
+		registerWorkflowGatewayBinaryBindings,
+		registerWorkflowLabelGatewayBinaryBindings,
+		registerWorkflowTaskGatewayBinaryBindings,
+		registerWorkflowStreamsGatewayBinaryBindings,
+		registerAttentionNotificationGatewayBinaryBindings,
+		registerProjectMutationGatewayBinaryBindings,
+		registerSessionCatalogGatewayBinaryBindings,
+		registerSessionLaunchGatewayBinaryBindings,
+		registerSessionLifecycleGatewayBinaryBindings,
+		registerSessionViewGatewayBinaryBindings,
+		registerSessionStreamsGatewayBinaryBindings,
+		registerRuntimeControlGatewayBinaryBindings,
+		registerRuntimeLiveGatewayBinaryBindings,
+		registerPromptGatewayBinaryBindings,
+		registerPromptCatalogGatewayBinaryBindings,
+		registerRunPromptGatewayBinaryBinding,
+		registerTaskImportGatewayBinaryBinding,
+		registerProcessGatewayBinaryBindings,
+		registerSessionRemovalGatewayBinaryBindings,
+		registerChatGatewayBinaryBindings,
+		registerGoalGatewayBinaryBindings,
+		registerChatSettingsGatewayBinaryBindings,
+		registerChatContextGatewayBinaryBindings,
+		registerWorktreeGatewayBinaryBindings,
+		registerWorktreeSetupGatewayBinaryBinding,
+	} {
+		if err := register(bindings); err != nil {
+			return nil, err
+		}
 	}
 	return bindings, nil
 }
 
+type gatewayRequest[Payload any] interface {
+	proto.Message
+	*Payload
+}
+
+func newGatewayBinding[Request gatewayRequest[Payload], Payload any](
+	operation protoapi.Operation,
+	policy gatewayBinaryExecutionPolicy,
+	scope func(Request) (routeScopeParams, error),
+	failure func(*Gateway, *connectionState, Request, error) proto.Message,
+) gatewayBinaryBinding {
+	binding := gatewayBinaryBinding{
+		operation: operation,
+		policy:    policy,
+		request:   func() proto.Message { return Request(new(Payload)) },
+		failure: func(g *Gateway, state *connectionState, message proto.Message, err error) proto.Message {
+			if details, ok := binaryServerNotReadyDetails(err); ok {
+				return gatewayBinaryFailureResult(operation.Descriptor, details)
+			}
+			request, ok := message.(Request)
+			if message != nil && !ok {
+				err = fmt.Errorf("%s request type is invalid: %w", operation.Name, err)
+			}
+			return gatewayBinaryFailureResult(operation.Descriptor, failure(g, state, request, err))
+		},
+	}
+	if scope != nil {
+		binding.scope = func(message proto.Message) (routeScopeParams, error) {
+			request, ok := message.(Request)
+			if !ok {
+				return routeScopeParams{}, fmt.Errorf("%s request type is invalid", operation.Name)
+			}
+			return scope(request)
+		}
+	}
+	return binding
+}
+
 func registerGatewayBinaryUnary[
-	Request proto.Message,
-	Success proto.Message,
+	Request gatewayRequest[Payload],
+	Success proto.Message, Payload any,
 ](
 	bindings map[string]gatewayBinaryBinding,
 	service protoreflect.ServiceDescriptor,
 	methodName protoreflect.Name,
 	policy gatewayBinaryExecutionPolicy,
-	newRequest func() Request,
 	scope func(Request) (routeScopeParams, error),
 	invoke func(*Gateway, context.Context, *connectionState, Request) (Success, error),
 	failureDetail func(*Gateway, *connectionState, Request, error) proto.Message,
@@ -203,7 +187,7 @@ func registerGatewayBinaryUnary[
 	if service == nil {
 		return fmt.Errorf("generated service descriptor is required")
 	}
-	if newRequest == nil || invoke == nil || failureDetail == nil {
+	if invoke == nil || failureDetail == nil {
 		return fmt.Errorf("generated %s.%s unary binding is incomplete", service.Name(), methodName)
 	}
 	method := service.Methods().ByName(methodName)
@@ -214,46 +198,23 @@ func registerGatewayBinaryUnary[
 	if err != nil {
 		return err
 	}
-	binding := gatewayBinaryBinding{
-		operation: operation,
-		policy:    policy,
-		request: func() proto.Message {
-			return newRequest()
-		},
-		invoke: func(
-			g *Gateway,
-			ctx context.Context,
-			state *connectionState,
-			message proto.Message,
-			_ func(proto.Message) error,
-		) (proto.Message, error) {
-			request, ok := message.(Request)
-			if !ok {
-				return nil, fmt.Errorf("%s request type is invalid", operation.Name)
-			}
-			response, err := invoke(g, ctx, state, request)
-			if err != nil {
-				return nil, err
-			}
-			return protoapi.SuccessResult(method, response)
-		},
-		failure: func(g *Gateway, state *connectionState, message proto.Message, err error) proto.Message {
-			if details, ok := binaryServerNotReadyDetails(err); ok {
-				return gatewayBinaryFailureResult(method, details)
-			}
-			var request Request
-			if message != nil {
-				typed, ok := message.(Request)
-				if !ok {
-					return gatewayBinaryFailureResult(
-						method,
-						failureDetail(g, state, request, fmt.Errorf("%s request type is invalid: %w", operation.Name, err)),
-					)
-				}
-				request = typed
-			}
-			return gatewayBinaryFailureResult(method, failureDetail(g, state, request, err))
-		},
+	binding := newGatewayBinding(operation, policy, scope, failureDetail)
+	binding.invoke = func(
+		g *Gateway,
+		ctx context.Context,
+		state *connectionState,
+		message proto.Message,
+		_ func(proto.Message) error,
+	) (proto.Message, error) {
+		request, ok := message.(Request)
+		if !ok {
+			return nil, fmt.Errorf("%s request type is invalid", operation.Name)
+		}
+		response, err := invoke(g, ctx, state, request)
+		if err != nil {
+			return nil, err
+		}
+		return protoapi.SuccessResult(method, response)
 	}
 	if len(validationFailure) > 1 {
 		return fmt.Errorf("generated %s.%s unary binding has multiple validation failure classifiers", service.Name(), methodName)
@@ -275,17 +236,6 @@ func registerGatewayBinaryUnary[
 		}
 	}
 	bindings[operation.Name] = binding
-	if scope != nil {
-		binding = bindings[operation.Name]
-		binding.scope = func(message proto.Message) (routeScopeParams, error) {
-			request, ok := message.(Request)
-			if !ok {
-				return routeScopeParams{}, fmt.Errorf("%s request type is invalid", operation.Name)
-			}
-			return scope(request)
-		}
-		bindings[operation.Name] = binding
-	}
 	return nil
 }
 

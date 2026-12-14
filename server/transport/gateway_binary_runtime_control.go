@@ -60,7 +60,6 @@ func binaryRuntimeControlFailure(err error) proto.Message {
 func registerRuntimeControlGatewayBinaryBindings(bindings map[string]gatewayBinaryBinding) error {
 	return errors.Join(
 		registerRuntimeControlUnary(bindings, GatewayDependencies.RuntimeControlClient, runtimepb.File_kent_api_runtime_runtime_proto.Services().ByName("SettingsService"), "SetSessionName",
-			func() *runtimepb.SetSessionNameRequest { return &runtimepb.SetSessionNameRequest{} },
 			func(client apicontract.RuntimeControlService, ctx context.Context, request *runtimepb.SetSessionNameRequest) (*emptypb.Empty, error) {
 				if err := client.SetSessionName(ctx, request); err != nil {
 					return nil, err
@@ -68,7 +67,6 @@ func registerRuntimeControlGatewayBinaryBindings(bindings map[string]gatewayBina
 				return &emptypb.Empty{}, nil
 			}),
 		registerRuntimeControlUnary(bindings, GatewayDependencies.RuntimeControlClient, transcriptpb.File_kent_api_transcript_transcript_proto.Services().ByName("AppendService"), "AppendCommittedEntry",
-			func() *transcriptpb.AppendCommittedEntryRequest { return &transcriptpb.AppendCommittedEntryRequest{} },
 			func(client apicontract.RuntimeControlService, ctx context.Context, request *transcriptpb.AppendCommittedEntryRequest) (*emptypb.Empty, error) {
 				if err := client.AppendCommittedEntry(ctx, request); err != nil {
 					return nil, err
@@ -76,10 +74,8 @@ func registerRuntimeControlGatewayBinaryBindings(bindings map[string]gatewayBina
 				return &emptypb.Empty{}, nil
 			}),
 		registerRuntimeControlUnary(bindings, GatewayDependencies.RuntimeControlClient, runtimepb.File_kent_api_runtime_runtime_proto.Services().ByName("TurnService"), "SubmitUserTurn",
-			func() *runtimepb.SubmitUserTurnRequest { return &runtimepb.SubmitUserTurnRequest{} },
 			apicontract.RuntimeControlService.SubmitUserTurn),
 		registerRuntimeControlUnary(bindings, GatewayDependencies.RuntimeControlClient, runtimepb.File_kent_api_runtime_runtime_proto.Services().ByName("TurnService"), "CompactContext",
-			func() *runtimepb.CompactContextRequest { return &runtimepb.CompactContextRequest{} },
 			func(client apicontract.RuntimeControlService, ctx context.Context, request *runtimepb.CompactContextRequest) (*emptypb.Empty, error) {
 				if err := client.CompactContext(ctx, request); err != nil {
 					return nil, err
@@ -87,13 +83,10 @@ func registerRuntimeControlGatewayBinaryBindings(bindings map[string]gatewayBina
 				return &emptypb.Empty{}, nil
 			}),
 		registerRuntimeControlUnary(bindings, runtimePendingWorkClient, runtimepb.File_kent_api_runtime_runtime_proto.Services().ByName("TurnService"), "ListPendingWork",
-			func() *runtimepb.ListPendingWorkRequest { return &runtimepb.ListPendingWorkRequest{} },
 			apicontract.RuntimePendingWorkService.ListPendingWork),
 		registerRuntimeControlUnary(bindings, runtimePendingWorkClient, runtimepb.File_kent_api_runtime_runtime_proto.Services().ByName("TurnService"), "RemovePendingWork",
-			func() *runtimepb.RemovePendingWorkRequest { return &runtimepb.RemovePendingWorkRequest{} },
 			apicontract.RuntimePendingWorkService.RemovePendingWork),
 		registerRuntimeControlUnary(bindings, GatewayDependencies.RuntimeControlClient, promptpb.File_kent_api_prompt_prompt_proto.Services().ByName("HistoryService"), "Record",
-			func() *promptpb.RecordHistoryRequest { return &promptpb.RecordHistoryRequest{} },
 			func(client apicontract.RuntimeControlService, ctx context.Context, request *promptpb.RecordHistoryRequest) (*emptypb.Empty, error) {
 				if err := client.RecordPromptHistory(ctx, request); err != nil {
 					return nil, err
@@ -101,19 +94,14 @@ func registerRuntimeControlGatewayBinaryBindings(bindings map[string]gatewayBina
 				return &emptypb.Empty{}, nil
 			}),
 		registerRuntimeControlUnary(bindings, GatewayDependencies.RuntimeControlClient, runtimepb.File_kent_api_runtime_runtime_proto.Services().ByName("GoalService"), "Show",
-			func() *runtimepb.GoalShowRequest { return &runtimepb.GoalShowRequest{} },
 			apicontract.RuntimeControlService.ShowGoal),
 		registerRuntimeControlUnary(bindings, GatewayDependencies.RuntimeControlClient, runtimepb.File_kent_api_runtime_runtime_proto.Services().ByName("GoalService"), "Pause",
-			func() *runtimepb.GoalMutationRequest { return &runtimepb.GoalMutationRequest{} },
 			apicontract.RuntimeControlService.PauseGoal),
 		registerRuntimeControlUnary(bindings, GatewayDependencies.RuntimeControlClient, runtimepb.File_kent_api_runtime_runtime_proto.Services().ByName("GoalService"), "Resume",
-			func() *runtimepb.GoalMutationRequest { return &runtimepb.GoalMutationRequest{} },
 			apicontract.RuntimeControlService.ResumeGoal),
 		registerRuntimeControlUnary(bindings, GatewayDependencies.RuntimeControlClient, runtimepb.File_kent_api_runtime_runtime_proto.Services().ByName("GoalService"), "Complete",
-			func() *runtimepb.GoalMutationRequest { return &runtimepb.GoalMutationRequest{} },
 			apicontract.RuntimeControlService.CompleteGoal),
 		registerRuntimeControlUnary(bindings, GatewayDependencies.RuntimeControlClient, runtimepb.File_kent_api_runtime_runtime_proto.Services().ByName("GoalService"), "Clear",
-			func() *runtimepb.GoalClearRequest { return &runtimepb.GoalClearRequest{} },
 			apicontract.RuntimeControlService.ClearGoal),
 	)
 }
@@ -122,34 +110,32 @@ type runtimeControlTarget interface {
 	string | *sharedpb.SessionSelector
 }
 
-type runtimeControlRequest[Target runtimeControlTarget] interface {
-	proto.Message
+type sessionRequest[Target runtimeControlTarget, Payload any] interface {
+	gatewayRequest[Payload]
 	GetSessionId() Target
 }
 
-func runtimeControlScope[Target runtimeControlTarget](target Target) routeScopeParams {
-	switch value := any(target).(type) {
+func sessionRequestScope[Request sessionRequest[Target, Payload], Target runtimeControlTarget, Payload any](request Request) (routeScopeParams, error) {
+	switch value := any(request.GetSessionId()).(type) {
 	case string:
-		return routeScopeParams{sessionID: value}
+		return routeScopeParams{sessionID: value}, nil
 	case *sharedpb.SessionSelector:
-		return routeScopeParams{sessionSelector: value}
+		return routeScopeParams{sessionSelector: value}, nil
 	default:
 		panic("invalid Runtime control target")
 	}
 }
 
-func registerRuntimeControlUnary[Service any, Target runtimeControlTarget, Request runtimeControlRequest[Target], Success proto.Message](
+func registerRuntimeControlUnary[Service any, Target runtimeControlTarget, Request sessionRequest[Target, Payload], Success proto.Message, Payload any](
 	bindings map[string]gatewayBinaryBinding, resolve func(GatewayDependencies) Service, service protoreflect.ServiceDescriptor, method protoreflect.Name,
-	newRequest func() Request, invoke func(Service, context.Context, Request) (Success, error),
+	invoke func(Service, context.Context, Request) (Success, error),
 	failure ...func(Request, error) proto.Message,
 ) error {
 	if len(failure) > 1 {
 		return errors.New("runtime unary binding accepts one failure classifier")
 	}
-	return registerGatewayBinaryUnary(bindings, service, method, gatewayBinaryCoreActiveOrdinary, newRequest,
-		func(request Request) (routeScopeParams, error) {
-			return runtimeControlScope(request.GetSessionId()), nil
-		},
+	return registerGatewayBinaryUnary(bindings, service, method, gatewayBinaryCoreActiveOrdinary,
+		sessionRequestScope[Request, Target, Payload],
 		func(g *Gateway, ctx context.Context, _ *connectionState, request Request) (Success, error) {
 			client := resolve(g.deps)
 			if any(client) == nil {
