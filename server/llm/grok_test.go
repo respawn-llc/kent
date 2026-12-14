@@ -280,6 +280,18 @@ func TestGrokOverloadEvidence(t *testing.T) {
 			wantProviderCode: "overloaded_error", checkProviderCode: true,
 		},
 		{
+			name:     "CLI flat null event kind excluded",
+			protocol: config.ConnectionGrokCLIProxy, stream: true,
+			body:             `{"type":null,"code":"overloaded_error","error":"busy"}`,
+			wantProviderCode: "overloaded_error", checkProviderCode: true,
+		},
+		{
+			name:     "CLI flat padded code excluded",
+			protocol: config.ConnectionGrokCLIProxy, stream: true,
+			body:             `{"code":" overloaded_error ","error":"busy"}`,
+			wantProviderCode: " overloaded_error ", checkProviderCode: true,
+		},
+		{
 			name:     "CLI nested type in explicit non-error event excluded",
 			protocol: config.ConnectionGrokCLIProxy, stream: true,
 			body:             `{"type":"response.completed","error":{"type":"overloaded_error","code":503}}`,

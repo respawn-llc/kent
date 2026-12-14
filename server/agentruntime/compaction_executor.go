@@ -183,6 +183,10 @@ func (e *Engine) compactWithRetry(ctx context.Context, stepID string, client *ob
 			}
 			if decision != llm.OverloadRetryNotApplicable {
 				if decision == llm.OverloadRetryStop {
+					var providerErr *llm.ProviderAPIError
+					if errors.As(err, &providerErr) && providerErr.RetryVeto {
+						return llm.CompactionResponse{}, err
+					}
 					break
 				}
 				continue

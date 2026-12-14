@@ -148,6 +148,63 @@ func TestRegularCompactionRetriesProviderOverloadThroughManualCompaction(t *test
 	}
 }
 
+func TestRegularCompactionVetoReturnsOriginalProviderError(t *testing.T) {
+	for _, mode := range []string{"native", "local"} {
+		t.Run(mode, func(t *testing.T) {
+			veto := &llm.ProviderAPIError{
+				ProviderID: "grok-cli-proxy", Code: llm.UnifiedErrorCodeProviderOverload,
+				RetryVeto: true, Message: "proxy declined retry",
+			}
+			client := &fakeCompactionClient{
+				errors:    []error{nil},
+				responses: []llm.Response{finalOutputItemResponse("initial answer")},
+			}
+			if mode == "native" {
+				client.compactionErrors = []error{veto}
+				client.compactionResponses = []llm.CompactionResponse{remoteCompactionReplacement(100, 10, 200_000)}
+			} else {
+				client.errors = []error{nil, veto}
+				client.responses = []llm.Response{finalOutputItemResponse("initial answer")}
+			}
+			var events []Event
+			engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t), Config{
+				Model: "gpt-6-sol", CompactionMode: mode,
+				OnEvent: func(event Event) { events = append(events, event) },
+			})
+			if _, err := engine.SubmitUserMessage(t.Context(), "prepare compaction"); err != nil {
+				t.Fatalf("complete initial Agent Step: %v", err)
+			}
+
+			scheduleManualCompactionAndWait(t, engine)
+			var failureEvents int
+			for _, event := range events {
+				if event.Kind != EventCompactionFailed {
+					continue
+				}
+				failureEvents++
+				if event.Compaction == nil || event.Compaction.Error != veto.Error() {
+					t.Fatalf("compaction veto error = %q, want original provider error %q", event.Compaction.Error, veto.Error())
+				}
+			}
+			if failureEvents != 1 {
+				t.Fatalf("compaction failure events = %d, want one", failureEvents)
+			}
+
+			client.mu.Lock()
+			defer client.mu.Unlock()
+			if mode == "native" {
+				if len(client.compactionCalls) != 1 || len(client.calls) != 1 {
+					t.Fatalf("native compaction/provider calls = %d/%d, want one/one", len(client.compactionCalls), len(client.calls))
+				}
+				return
+			}
+			if len(client.calls) != 2 || len(client.compactionCalls) != 0 {
+				t.Fatalf("local compaction/provider calls = %d/%d, want two/zero", len(client.calls), len(client.compactionCalls))
+			}
+		})
+	}
+}
+
 func TestFailedManualCompactionPublishesStatusWhenErrorPersistenceFails(t *testing.T) {
 	store := mustCreateFileTestSession(t)
 	client := &compactionCallbackClient{fakeCompactionClient: &fakeCompactionClient{

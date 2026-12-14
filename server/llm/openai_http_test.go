@@ -362,8 +362,9 @@ func TestMapOpenAIStreamErrorPayload_UsesSharedStructuredDecoder(t *testing.T) {
 
 func TestOpenAIOverloadRequiresAProviderErrorEvent(t *testing.T) {
 	for _, event := range []struct {
-		name string
-		data string
+		name    string
+		data    string
+		http503 bool
 	}{
 		{
 			name: "completed event carrying an error field",
@@ -373,13 +374,32 @@ func TestOpenAIOverloadRequiresAProviderErrorEvent(t *testing.T) {
 			name: "incomplete reason",
 			data: `{"type":"response.incomplete","response":{"incomplete_details":{"reason":"server_is_overloaded"}}}`,
 		},
+		{
+			name:    "HTTP error with completed event envelope",
+			data:    `{"type":"response.completed","response":{"error":{"code":"server_is_overloaded","message":"busy"}}}`,
+			http503: true,
+		},
 	} {
 		t.Run(event.name, func(t *testing.T) {
-			providerErr, ok := newOpenAICompatibleErrorReducer("openai").Reduce(
-				&ssestream.StreamError{Event: ssestream.Event{Data: []byte(event.data)}},
-				&http.Response{StatusCode: http.StatusOK},
-			)
-			if !ok || providerErr.Code == UnifiedErrorCodeProviderOverload {
+			var err error
+			if event.http503 {
+				response := &http.Response{
+					StatusCode: http.StatusServiceUnavailable,
+					Body:       io.NopCloser(strings.NewReader(event.data)),
+				}
+				err = newResponsesRequestErrorMapper("openai").Map(nil, response, "Responses request failed")
+			} else {
+				providerErr, ok := newOpenAICompatibleErrorReducer("openai").Reduce(
+					&ssestream.StreamError{Event: ssestream.Event{Data: []byte(event.data)}},
+					&http.Response{StatusCode: http.StatusOK},
+				)
+				if !ok || providerErr.Code == UnifiedErrorCodeProviderOverload {
+					t.Fatalf("non-error event selected overload polling: %+v", providerErr)
+				}
+				return
+			}
+			var providerErr *ProviderAPIError
+			if !errors.As(err, &providerErr) || providerErr.Code == UnifiedErrorCodeProviderOverload {
 				t.Fatalf("non-error event selected overload polling: %+v", providerErr)
 			}
 		})

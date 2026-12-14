@@ -3,9 +3,11 @@ package llm
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 
 	"core/shared/config"
@@ -69,26 +71,42 @@ func TestGrokNumericWKEUsageExhaustion(t *testing.T) {
 	}
 }
 
+func TestGrokNestedDiagnosticKeepsSpendingLimitWithNumericOuterCode(t *testing.T) {
+	response := &http.Response{
+		StatusCode: http.StatusTooManyRequests,
+		Body: io.NopCloser(strings.NewReader(
+			`{"code":503,"error":{"type":"server_error","response":{"error":{"message":"[WKE=personal-team-blocked:spending-limit]"}}}}`,
+		)),
+	}
+	providerErr, ok := newGrokErrorReducer(string(config.ConnectionGrokCLIProxy)).Reduce(nil, response)
+	if !ok || providerErr.Code != UnifiedErrorCodeUsageExhausted ||
+		providerErr.ProviderCode != "personal-team-blocked:spending-limit" {
+		t.Fatalf("Grok nested spending-limit diagnostic = %+v", providerErr)
+	}
+}
+
 func TestGrokUsageExhaustionSignals(t *testing.T) {
 	for _, test := range []struct {
-		protocol  config.ConnectionProtocol
-		status    int
-		body      string
-		exhausted bool
+		protocol         config.ConnectionProtocol
+		status           int
+		body             string
+		exhausted        bool
+		wantProviderCode string
 	}{
-		{config.ConnectionGrokCLIProxy, 402, `{"error":"fixture credit requirement"}`, true},
-		{config.ConnectionGrokOAuthAPI, 402, `{"error":"fixture credit requirement"}`, false},
-		{config.ConnectionGrokAPIKey, 402, `{"error":"fixture credit requirement"}`, false},
-		{config.ConnectionGrokOAuthAPI, 403, `{"error":{"code":"personal-team-blocked:spending-limit","message":"fixture"}}`, true},
-		{config.ConnectionGrokCLIProxy, 429, `{"code":"429","error":"fixture [WKE=personal-team-blocked:spending-limit]"}`, true},
-		{config.ConnectionGrokOAuthAPI, 429, `{"code":429,"error":"fixture rate limit"}`, false},
-		{config.ConnectionGrokOAuthAPI, 403, `{"error":"fixture permission"}`, false},
-		{config.ConnectionGrokCLIProxy, 429, `{"code":429,"error":"fixture [WKE=personal-team-blocked:spending-limit"}`, false},
-		{config.ConnectionGrokCLIProxy, 429, `{"code":429,"error":"fixture [WKE=unknown]"}`, false},
-		{config.ConnectionGrokCLIProxy, 429, `{"code":429,"error":"fixture [WKE= personal-team-blocked:spending-limit]"}`, false},
-		{config.ConnectionGrokCLIProxy, 401, `{"code":429,"error":"fixture [WKE=personal-team-blocked:spending-limit]"}`, false},
-		{config.ConnectionGrokCLIProxy, 426, `{"code":"personal-team-blocked:spending-limit","error":"fixture"}`, false},
-		{config.ConnectionGrokAPIKey, 429, `{"error":{"code":"insufficient_quota","message":"fixture"}}`, false},
+		{config.ConnectionGrokCLIProxy, 402, `{"error":"fixture credit requirement"}`, true, ""},
+		{config.ConnectionGrokOAuthAPI, 402, `{"error":"fixture credit requirement"}`, false, ""},
+		{config.ConnectionGrokAPIKey, 402, `{"error":"fixture credit requirement"}`, false, ""},
+		{config.ConnectionGrokOAuthAPI, 403, `{"error":{"code":"personal-team-blocked:spending-limit","message":"fixture"}}`, true, ""},
+		{config.ConnectionGrokCLIProxy, 429, `{"code":"429","error":"fixture [WKE=personal-team-blocked:spending-limit]"}`, true, ""},
+		{config.ConnectionGrokCLIProxy, 429, `{"code":503,"error":{"type":"server_error","response":{"error":{"message":"[WKE=personal-team-blocked:spending-limit]"}}}}`, true, "personal-team-blocked:spending-limit"},
+		{config.ConnectionGrokOAuthAPI, 429, `{"code":429,"error":"fixture rate limit"}`, false, ""},
+		{config.ConnectionGrokOAuthAPI, 403, `{"error":"fixture permission"}`, false, ""},
+		{config.ConnectionGrokCLIProxy, 429, `{"code":429,"error":"fixture [WKE=personal-team-blocked:spending-limit"}`, false, ""},
+		{config.ConnectionGrokCLIProxy, 429, `{"code":429,"error":"fixture [WKE=unknown]"}`, false, ""},
+		{config.ConnectionGrokCLIProxy, 429, `{"code":429,"error":"fixture [WKE= personal-team-blocked:spending-limit]"}`, false, ""},
+		{config.ConnectionGrokCLIProxy, 401, `{"code":429,"error":"fixture [WKE=personal-team-blocked:spending-limit]"}`, false, ""},
+		{config.ConnectionGrokCLIProxy, 426, `{"code":"personal-team-blocked:spending-limit","error":"fixture"}`, false, ""},
+		{config.ConnectionGrokAPIKey, 429, `{"error":{"code":"insufficient_quota","message":"fixture"}}`, false, ""},
 	} {
 		t.Run(string(test.protocol)+"/"+http.StatusText(test.status)+"/"+test.body, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -113,6 +131,9 @@ func TestGrokUsageExhaustionSignals(t *testing.T) {
 			var failure *ProviderAPIError
 			if !errors.As(err, &failure) || IsUsageExhaustionError(err) != test.exhausted || failure.Raw == "" {
 				t.Fatalf("classified Grok failure = %v", err)
+			}
+			if test.wantProviderCode != "" && failure.ProviderCode != test.wantProviderCode {
+				t.Fatalf("Grok provider code = %q, want %q", failure.ProviderCode, test.wantProviderCode)
 			}
 			if test.status == http.StatusPaymentRequired && !test.exhausted {
 				if failure.Code != llmerrors.UnifiedErrorCodeEntitlement || !IsNonRetriableModelError(err) {

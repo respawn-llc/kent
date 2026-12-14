@@ -450,9 +450,9 @@ Idle-resume reminder behavior is defined in [Idle Resume Reminder](idle-resume-r
 
 ### Model provider overload
 
-- When a supported model provider reports confirmed overload during a main Agent Step or regular compaction, Kent must keep that work active and retry on the same Provider Connection unless the Grok CLI proxy veto below applies. This applies to interactive, Headless, and Workflow Sessions. Speculative compaction, Reviewer, and helper requests must keep their existing retry behavior.
+- When a supported model provider reports confirmed overload during a main Agent Step or regular compaction, Kent must keep that work active and retry the same prepared request on the same Provider Connection unless the Grok CLI proxy veto below applies. This applies to interactive, Headless, and Workflow Sessions. Speculative compaction, Reviewer, and helper requests must keep their existing retry behavior.
 - Kent must recognize overload from documented provider-specific error codes, error types, or HTTP statuses with documented overload meaning. A generic Responses-compatible endpoint must report an explicit structured overload code. Error-message wording and undocumented signals must not trigger extended retries.
-- When a confirmed overload response from the Grok CLI proxy explicitly says not to retry an otherwise eligible main Agent Step or regular compaction request, Kent must report the original provider error without another attempt.
+- When a confirmed HTTP overload rejection from the Grok CLI proxy includes the exact `x-should-retry: false` header, Kent must report the original provider error without another attempt for an otherwise eligible main Agent Step or regular compaction request.
 - A failed attempt with unfinished streamed output must remain eligible for overload retries when Kent's ordinary retry rules permit retrying that attempt.
 - Kent must wait 20 seconds before the first retry and double the scheduled delay for each subsequent overload up to five minutes. When the provider specifies a longer minimum wait, Kent must honor it without extending the retry window.
 - Kent must not start an overload retry at or after 30 minutes from the first confirmed overload. An in-flight attempt must keep its normal request timeout.

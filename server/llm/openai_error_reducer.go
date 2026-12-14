@@ -146,6 +146,8 @@ func (r responsesErrorReducer) reducePayload(
 	}
 	if payload.EventType == "" {
 		payload.EventType = eventKind
+		payload.EventTypePresent = eventKind != ""
+		payload.EventTypeValid = eventKind != ""
 	}
 	return r.providerError(status, payload, string(data), cause, source), true
 }
@@ -164,7 +166,7 @@ func (r responsesErrorReducer) providerError(
 	}
 	if providerErr.Code == UnifiedErrorCodeProviderOverload && source == providerErrorSourceStream &&
 		r.providerID == string(config.ConnectionChatGPT) {
-		providerErr.RetryNotBefore = payload.RetryNotBefore
+		providerErr.RetryNotBefore = codexRetryMinimum(payload.CodexRetryAdvice, payload.EventType, time.Now())
 	}
 	return providerErr
 }
@@ -253,17 +255,20 @@ func (r opaqueProviderErrorReducer) reduceFromResponse(rawResp *http.Response) (
 }
 
 type responsesErrorPayload struct {
-	Origin         responsesErrorOrigin
-	EventType      string
-	Type           string
-	Code           string
-	Param          string
-	Message        string
-	RetryNotBefore *time.Time
+	Origin               responsesErrorOrigin
+	EventType            string
+	EventTypePresent     bool
+	EventTypeValid       bool
+	Type                 string
+	Code                 string
+	Param                string
+	Message              string
+	CodexRetryAdvice     codexRetryAdvice
+	GrokOverloadEvidence bool
 }
 
 type responsesErrorDetails struct {
-	Type    string          `json:"type"`
+	Type    json.RawMessage `json:"type"`
 	Code    string          `json:"code"`
 	Param   string          `json:"param"`
 	Message string          `json:"message"`
@@ -272,6 +277,7 @@ type responsesErrorDetails struct {
 
 type responsesErrorEnvelope struct {
 	responsesErrorDetails
+	Type     json.RawMessage       `json:"type"`
 	Error    responsesErrorDetails `json:"error"`
 	Response struct {
 		IncompleteDetails struct {
@@ -285,15 +291,19 @@ type responsesRetryHeaders struct {
 	RetryAfter json.RawMessage `json:"Retry-After"`
 }
 
+type codexRetryAdvice struct {
+	ErrorHeader         string
+	EventHeader         string
+	ResponseErrorHeader string
+}
+
 type responsesErrorOrigin uint8
 
 const (
 	responsesErrorOriginTopLevel responsesErrorOrigin = iota + 1
 	responsesErrorOriginError
 	responsesErrorOriginResponseError
-	responsesErrorOriginFlatString
 	responsesErrorOriginIncompleteReason
-	responsesErrorOriginNestedDiagnostic
 )
 
 func decodeResponsesErrorPayload(data []byte) (responsesErrorPayload, bool) {
@@ -304,56 +314,62 @@ func decodeResponsesErrorPayload(data []byte) (responsesErrorPayload, bool) {
 	if err := json.Unmarshal(data, &envelope); err != nil {
 		return responsesErrorPayload{}, false
 	}
-	eventType := strings.TrimSpace(envelope.Type)
+	eventType, eventTypePresent, eventTypeValid := decodeResponsesEventType(envelope.Type)
 	payload := responsesErrorPayload{
-		Origin:    responsesErrorOriginTopLevel,
-		EventType: eventType,
-		Type:      eventType,
-		Code:      strings.TrimSpace(envelope.Code),
-		Param:     strings.TrimSpace(envelope.Param),
-		Message:   strings.TrimSpace(envelope.Message),
+		Origin:           responsesErrorOriginTopLevel,
+		EventType:        eventType,
+		EventTypePresent: eventTypePresent,
+		EventTypeValid:   eventTypeValid,
+		Type:             eventType,
+		Code:             strings.TrimSpace(envelope.Code),
+		Param:            strings.TrimSpace(envelope.Param),
+		Message:          strings.TrimSpace(envelope.Message),
 	}
-	if strings.TrimSpace(envelope.Error.Code) != "" || strings.TrimSpace(envelope.Error.Message) != "" || strings.TrimSpace(envelope.Error.Type) != "" {
+	errorType, _ := decodeResponsesErrorType(envelope.Error.Type)
+	if strings.TrimSpace(envelope.Error.Code) != "" || strings.TrimSpace(envelope.Error.Message) != "" || errorType != "" {
 		payload = responsesErrorPayload{
-			Origin:    responsesErrorOriginError,
-			EventType: eventType,
-			Type:      strings.TrimSpace(envelope.Error.Type),
-			Code:      strings.TrimSpace(envelope.Error.Code),
-			Param:     strings.TrimSpace(envelope.Error.Param),
-			Message:   strings.TrimSpace(envelope.Error.Message),
+			Origin:           responsesErrorOriginError,
+			EventType:        eventType,
+			EventTypePresent: eventTypePresent,
+			EventTypeValid:   eventTypeValid,
+			Type:             errorType,
+			Code:             strings.TrimSpace(envelope.Error.Code),
+			Param:            strings.TrimSpace(envelope.Error.Param),
+			Message:          strings.TrimSpace(envelope.Error.Message),
 		}
 	}
-	if strings.TrimSpace(envelope.Response.Error.Code) != "" || strings.TrimSpace(envelope.Response.Error.Message) != "" || strings.TrimSpace(envelope.Response.Error.Type) != "" {
+	responseErrorType, _ := decodeResponsesErrorType(envelope.Response.Error.Type)
+	if strings.TrimSpace(envelope.Response.Error.Code) != "" || strings.TrimSpace(envelope.Response.Error.Message) != "" || responseErrorType != "" {
 		payload = responsesErrorPayload{
-			Origin:    responsesErrorOriginResponseError,
-			EventType: eventType,
-			Type:      strings.TrimSpace(envelope.Response.Error.Type),
-			Code:      strings.TrimSpace(envelope.Response.Error.Code),
-			Param:     strings.TrimSpace(envelope.Response.Error.Param),
-			Message:   strings.TrimSpace(envelope.Response.Error.Message),
+			Origin:           responsesErrorOriginResponseError,
+			EventType:        eventType,
+			EventTypePresent: eventTypePresent,
+			EventTypeValid:   eventTypeValid,
+			Type:             responseErrorType,
+			Code:             strings.TrimSpace(envelope.Response.Error.Code),
+			Param:            strings.TrimSpace(envelope.Response.Error.Param),
+			Message:          strings.TrimSpace(envelope.Response.Error.Message),
 		}
 	}
 	if eventType == "response.incomplete" {
 		reason := strings.TrimSpace(envelope.Response.IncompleteDetails.Reason)
 		if reason != "" {
 			payload = responsesErrorPayload{
-				Origin:    responsesErrorOriginIncompleteReason,
-				EventType: eventType,
-				Type:      eventType,
-				Code:      reason,
-				Param:     "response.incomplete_details.reason",
-				Message:   "response incomplete: " + reason,
+				Origin:           responsesErrorOriginIncompleteReason,
+				EventType:        eventType,
+				EventTypePresent: eventTypePresent,
+				EventTypeValid:   eventTypeValid,
+				Type:             eventType,
+				Code:             reason,
+				Param:            "response.incomplete_details.reason",
+				Message:          "response incomplete: " + reason,
 			}
 		}
 	}
-	switch eventType {
-	case "error":
-		payload.RetryNotBefore = laterRetryMinimum(
-			decodeCodexRetryAdvice(envelope.Error.Headers),
-			decodeCodexRetryAdvice(envelope.Headers),
-		)
-	case "response.failed":
-		payload.RetryNotBefore = decodeCodexRetryAdvice(envelope.Response.Error.Headers)
+	payload.CodexRetryAdvice = codexRetryAdvice{
+		ErrorHeader:         codexRetryAfterValue(envelope.Error.Headers),
+		EventHeader:         codexRetryAfterValue(envelope.Headers),
+		ResponseErrorHeader: codexRetryAfterValue(envelope.Response.Error.Headers),
 	}
 	if payload.Code == "" && payload.Message == "" && payload.Type == "" {
 		return responsesErrorPayload{}, false
@@ -361,16 +377,61 @@ func decodeResponsesErrorPayload(data []byte) (responsesErrorPayload, bool) {
 	return payload, true
 }
 
-func decodeCodexRetryAdvice(raw json.RawMessage) *time.Time {
+func decodeResponsesEventType(raw json.RawMessage) (string, bool, bool) {
 	if len(raw) == 0 {
-		return nil
+		return "", false, true
+	}
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return "", true, false
+	}
+	trimmed := strings.TrimSpace(value)
+	return trimmed, true, value != "" && value == trimmed
+}
+
+func decodeResponsesErrorType(raw json.RawMessage) (string, bool) {
+	if len(raw) == 0 {
+		return "", false
+	}
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return "", false
+	}
+	value = strings.TrimSpace(value)
+	return value, value != ""
+}
+
+func decodeResponsesExactString(raw json.RawMessage) (string, bool) {
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil || value == "" || value != strings.TrimSpace(value) {
+		return "", false
+	}
+	return value, true
+}
+
+func codexRetryAfterValue(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
 	}
 	var headers responsesRetryHeaders
 	if err := json.Unmarshal(raw, &headers); err != nil {
+		return ""
+	}
+	return responseRetryHeaderValue(headers.RetryAfter)
+}
+
+func codexRetryMinimum(advice codexRetryAdvice, eventType string, now time.Time) *time.Time {
+	switch eventType {
+	case "error":
+		errorMinimum, _ := parseStandardRetryAfter(advice.ErrorHeader, now)
+		eventMinimum, _ := parseStandardRetryAfter(advice.EventHeader, now)
+		return laterRetryMinimum(errorMinimum, eventMinimum)
+	case "response.failed":
+		retryAt, _ := parseStandardRetryAfter(advice.ResponseErrorHeader, now)
+		return retryAt
+	default:
 		return nil
 	}
-	retryAt, _ := parseStandardRetryAfter(responseRetryHeaderValue(headers.RetryAfter), time.Now())
-	return retryAt
 }
 
 func responseRetryHeaderValue(raw json.RawMessage) string {
@@ -413,6 +474,9 @@ func parseRetryAfterMinimum(providerID string, values retryAfterValues, now time
 }
 
 func parseStandardRetryAfter(value string, now time.Time) (*time.Time, bool) {
+	if strings.ContainsAny(value, "\r\n") {
+		return nil, false
+	}
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return nil, false
@@ -491,11 +555,16 @@ func classifyOpenAIUnifiedErrorCode(
 	}
 	switch source {
 	case providerErrorSourceHTTP:
-		if statusCode != nil && *statusCode >= http.StatusBadRequest &&
+		validEventKind := !payload.EventTypePresent ||
+			(payload.EventTypeValid && (payload.EventType == "error" || payload.EventType == "response.failed"))
+		if statusCode != nil && *statusCode >= http.StatusBadRequest && validEventKind &&
 			payload.Origin != responsesErrorOriginIncompleteReason {
 			return UnifiedErrorCodeProviderOverload
 		}
 	case providerErrorSourceStream:
+		if !payload.EventTypeValid {
+			return UnifiedErrorCodeUnknown
+		}
 		switch payload.EventType {
 		case "error":
 			if payload.Origin == responsesErrorOriginTopLevel || payload.Origin == responsesErrorOriginError {
