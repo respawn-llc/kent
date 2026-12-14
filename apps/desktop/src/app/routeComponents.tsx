@@ -12,6 +12,7 @@ import { SettingsDestination } from "@/features/settings";
 import { useQuery } from "@tanstack/react-query";
 import { queryKeys, useAppServices, type HomeDestination } from "@/app-facade";
 import { AppChrome } from "./AppChrome";
+import { WindowChromeFrame } from "./WindowChromeFrame";
 import {
   readBrowserStorage,
   readLastProjectRoute,
@@ -63,12 +64,12 @@ export function RootRoute() {
   }
 
   return (
-    <AppChrome>
-      <RoutePersistence />
-      <StartupGate>
+    <StartupGate frame={WindowChromeFrame}>
+      <AppChrome>
+        <RoutePersistence />
         <RouteTransitionFrame />
-      </StartupGate>
-    </AppChrome>
+      </AppChrome>
+    </StartupGate>
   );
 }
 

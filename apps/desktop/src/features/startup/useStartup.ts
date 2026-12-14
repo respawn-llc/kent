@@ -27,7 +27,14 @@ type StartupState =
   | Readonly<{ kind: "loading" }>
   | Readonly<{ kind: "ready"; readiness: ServerReadiness }>
   | Readonly<{ kind: "server-missing"; detail: string }>
-  | Readonly<{ kind: "error"; titleKey: string; body: string; details: string | null }>;
+  | Readonly<{ kind: "onboarding" }>
+  | Readonly<{
+      kind: "error";
+      titleKey: string;
+      body: string;
+      details: string | null;
+      action: "update" | "retry" | "check";
+    }>;
 
 export type StartupViewModel = ReturnType<typeof useStartup>;
 
@@ -38,7 +45,7 @@ export function useStartup() {
   const [model] = useState(() => createStartupModel(services, client, t));
   const state = useAtomValue(model.state);
   const retry = useAtomSet(model.retry);
-  return state.kind === "error" || state.kind === "server-missing" ? { ...state, retry } : state;
+  return state.kind === "loading" || state.kind === "ready" ? state : { ...state, retry };
 }
 
 function createStartupModel(services: AppServices, client: QueryClient, t: TFunction) {
@@ -68,7 +75,7 @@ function projectStartup(
   protocolVersion: AppServices["protocolVersion"],
   t: TFunction,
 ): StartupState {
-  if (readiness.isPending) {
+  if (readiness.isPending || (readiness.isFetching && !readiness.data?.ready)) {
     return { kind: "loading" };
   }
   if (readiness.isError) {
@@ -76,7 +83,7 @@ function projectStartup(
       return startupError(
         "startup.updateTitle",
         t("startup.updateSameBuild"),
-        t("startup.unknownFailure"),
+        "update",
         errorMessage(readiness.error),
       );
     }
@@ -95,15 +102,8 @@ function projectStartup(
     return startupError(
       "startup.errorTitle",
       t("startup.readFailureHelp"),
-      t("startup.unknownFailure"),
+      "retry",
       errorMessage(readiness.error),
-    );
-  }
-  if (!readiness.data.ready) {
-    return startupError(
-      "startup.errorTitle",
-      readinessCause(readiness.data, t("startup.readinessFailed")),
-      t("startup.unknownFailure"),
     );
   }
   if (readiness.data.protocolVersion !== protocolVersion) {
@@ -114,30 +114,45 @@ function projectStartup(
         t("startup.serverProtocol", { protocol: readiness.data.protocolVersion }),
         t("startup.updateSameBuild"),
       ),
-      t("startup.unknownFailure"),
+      "update",
     );
   }
+  if (!readiness.data.ready) return blockedStartup(readiness.data, t);
   return { kind: "ready", readiness: readiness.data };
+}
+
+function blockedStartup(readiness: ServerReadiness, t: TFunction): StartupState {
+  const cause = readiness.causes[0];
+  if (!cause) return startupError("startup.errorTitle", t("startup.readinessFailed"), "check");
+  switch (cause.code) {
+    case "onboarding_required":
+      return { kind: "onboarding" };
+    case "activation_failed":
+      return startupError(
+        "startup.activationTitle",
+        t("startup.activationHelp"),
+        "check",
+        cause.diagnosticID,
+      );
+    case "unauthenticated":
+      return startupError("startup.authTitle", t("startup.authHelp"), "check");
+    default:
+      return startupError(
+        "startup.errorTitle",
+        [cause.summary, cause.nextAction].filter(Boolean).join(" ") || t("startup.readinessFailed"),
+        "check",
+        cause.diagnosticID,
+      );
+  }
 }
 
 function startupError(
   titleKey: string,
   body: string,
-  fallbackBody: string,
+  action: "update" | "retry" | "check",
   details: string | null = null,
 ): StartupState {
-  return { kind: "error", titleKey, body: body.length > 0 ? body : fallbackBody, details };
-}
-
-function readinessCause(readiness: ServerReadiness, fallbackBody: string): string {
-  const cause = readiness.causes[0];
-  if (cause === undefined) {
-    return fallbackBody;
-  }
-  const body = [cause.summary, cause.nextAction]
-    .filter((part): part is string => part !== undefined)
-    .join(" ");
-  return body.length > 0 ? body : fallbackBody;
+  return { kind: "error", titleKey, body, action, details };
 }
 
 function protocolMismatchBody(

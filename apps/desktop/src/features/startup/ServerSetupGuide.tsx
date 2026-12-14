@@ -5,6 +5,7 @@ import { Server } from "lucide-react";
 import { useOpenExternalLink } from "@/app-facade";
 import { serverSetupDocsUrl } from "@/shared/product-links";
 import { Button, EmptyState } from "@/ui";
+import { ConnectionForm } from "@/shared/connection";
 
 export type ServerSetupGuideProps = Readonly<{
   detail: string;
@@ -44,6 +45,7 @@ export function ServerSetupGuide({ detail, onCheckAgain }: ServerSetupGuideProps
           {t("serverSetup.detailLabel")}: {detail}
         </p>
       ) : null}
+      <ConnectionForm startup />
     </EmptyState>
   );
 }

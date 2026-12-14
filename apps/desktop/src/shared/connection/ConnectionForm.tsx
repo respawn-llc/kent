@@ -52,7 +52,7 @@ export function ConnectionForm({ startup = false }: Readonly<{ startup?: boolean
           setDraft(event.target.value);
         }}
         action={
-          mode === "restart" ? (
+          !startup ? (
             <ControlTooltip label={t("settings.saveConnection")} className="shrink-0">
               <Button
                 type="submit"
@@ -68,7 +68,7 @@ export function ConnectionForm({ startup = false }: Readonly<{ startup?: boolean
           ) : undefined
         }
       />
-      {mode === "mainStartup" && (
+      {startup && (
         <Button
           className="justify-self-start"
           type="submit"
