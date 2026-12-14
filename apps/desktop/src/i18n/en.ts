@@ -217,8 +217,7 @@ export const englishResources = {
     startup: {
       errorTitle: "Startup blocked",
       updateTitle: "Update Kent",
-      unknownTitle: "Unexpected startup failure",
-      unknownBody: "Check local GUI logs and retry after the service is healthy.",
+      setupPending: "The server is still waiting for onboarding.",
       onboardingTitle: "Kent onboarding is not completed",
       onboardingHelp:
         "Open a terminal on the server and run <command>kent</command> to complete onboarding before using Kent Desktop.",

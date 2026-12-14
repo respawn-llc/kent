@@ -6,6 +6,8 @@ import { BoardRoute } from "@/features/board";
 import { ChatDestination } from "@/features/chat";
 import { createProjectTasksViewMemory, HomeRoute, ProjectTasksSurface } from "@/features/home";
 import { StartupGate } from "@/features/startup";
+import { servicesForEndpoint } from "./startup/appEnvironment";
+import { SpeechRecoveryProvider } from "@/shared/speech-input";
 import { StandaloneTaskRoute } from "@/features/task-detail";
 import { LoadingState } from "@/ui";
 import { SettingsDestination } from "@/features/settings";
@@ -57,18 +59,22 @@ export function RootRoute() {
   const isNativeDialogWindow = pathname.startsWith("/native-dialog/");
   if (isNativeDialogWindow) {
     return (
-      <StartupGate>
-        <Outlet />
+      <StartupGate servicesForEndpoint={servicesForEndpoint}>
+        <SpeechRecoveryProvider>
+          <Outlet />
+        </SpeechRecoveryProvider>
       </StartupGate>
     );
   }
 
   return (
-    <StartupGate frame={WindowChromeFrame}>
-      <AppChrome>
-        <RoutePersistence />
-        <RouteTransitionFrame />
-      </AppChrome>
+    <StartupGate frame={WindowChromeFrame} servicesForEndpoint={servicesForEndpoint}>
+      <SpeechRecoveryProvider>
+        <AppChrome>
+          <RoutePersistence />
+          <RouteTransitionFrame />
+        </AppChrome>
+      </SpeechRecoveryProvider>
     </StartupGate>
   );
 }

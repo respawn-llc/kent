@@ -10,14 +10,22 @@ import { ConnectionForm } from "@/shared/connection";
 export type ServerSetupGuideProps = Readonly<{
   detail: string;
   onCheckAgain: () => void;
+  connect: (address: string) => Promise<void>;
+  checking: boolean;
 }>;
 
-export function ServerSetupGuide({ detail, onCheckAgain }: ServerSetupGuideProps): ReactElement {
+export function ServerSetupGuide({
+  detail,
+  onCheckAgain,
+  connect,
+  checking,
+}: ServerSetupGuideProps): ReactElement {
   const { t } = useTranslation();
   const openExternalLink = useOpenExternalLink();
 
   return (
     <EmptyState
+      contentWidth="full"
       actions={
         <>
           <Button
@@ -29,7 +37,12 @@ export function ServerSetupGuide({ detail, onCheckAgain }: ServerSetupGuideProps
           >
             {t("serverSetup.openDocs")}
           </Button>
-          <Button data-testid="server-setup-check-again" onClick={onCheckAgain} variant="secondary">
+          <Button
+            data-testid="server-setup-check-again"
+            disabled={checking}
+            onClick={onCheckAgain}
+            variant="secondary"
+          >
             {t("serverSetup.checkAgain")}
           </Button>
         </>
@@ -45,7 +58,7 @@ export function ServerSetupGuide({ detail, onCheckAgain }: ServerSetupGuideProps
           {t("serverSetup.detailLabel")}: {detail}
         </p>
       ) : null}
-      <ConnectionForm startup />
+      <ConnectionForm startup={connect} checking={checking} />
     </EmptyState>
   );
 }
