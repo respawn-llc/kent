@@ -6,7 +6,7 @@ Each use of Decision Models must have its own `[decision.features.<feature>]` ta
 
 The `system_one` Connection type must use the same protocol for local oMLX and compatible hosted endpoints. Kent must support named yes-probability questions through this protocol. The operator must be able to choose an installed native Decision Model on oMLX without a cloud account. Each question must identify its answer within the batch. Kent must reject an incomplete or invalid batch response.
 
-The built-in Decision Model catalog must describe Jev and OpenAI GPT-6 Luna with their respective protocols and context windows. A catalog entry must not enable an unsupported protocol. An explicit context window must override the catalog value. An unknown model must require an explicit window.
+The built-in Decision Model catalog must specify the supported protocols and context window for each model. A catalog entry must not enable an unsupported protocol. An explicit context window must override the catalog value. An unknown model must require an explicit window.
 
 Kent must support direct OpenAI Decisions and Perplexity Decisions Connections and OpenRouter decision routing. Each must accept the same named yes-probability questions.
 

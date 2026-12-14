@@ -5,14 +5,17 @@ import (
 	"core/shared/serverapi"
 )
 
-func available(settings config.Settings, context config.SubagentInvocationContext) []string {
-	names := config.AvailableSubagentRoleNames(settings, false)
+func Available(settings config.Settings, context config.SubagentInvocationContext) []string {
+	names := append([]string{config.DefaultSubagentRole}, config.AvailableSubagentRoleNames(settings, false)...)
 	out := make([]string, 0, len(names))
 	for _, name := range names {
 		lookup := config.LookupSubagentRole(settings, name)
 		if roleTargetAllowed(settings, context, lookup) {
 			out = append(out, name)
 		}
+	}
+	if len(out) == 1 && out[0] == config.BuiltInSubagentRoleFast {
+		return nil
 	}
 	return out
 }

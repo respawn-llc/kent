@@ -1,22 +1,21 @@
-package launch
+package session
 
 import (
 	"context"
 	"errors"
 	"fmt"
 
-	"core/server/sessionstore"
 	"core/shared/config"
 	"core/shared/protocol"
 	"core/shared/runtimeids"
 )
 
-type parentAgentDepthPolicy struct {
-	sessions session.PersistedSessionResolver
+func (s *Store) CheckChildDepth(maxDepth int, debug bool) error {
+	return CheckChildDepth(context.Background(), s.options.resolver, s.Meta(), maxDepth, debug)
 }
 
-func (p parentAgentDepthPolicy) enforce(ctx context.Context, immediate session.Meta, maxDepth int, debug bool) error {
-	if p.sessions == nil {
+func CheckChildDepth(ctx context.Context, sessions PersistedSessionResolver, immediate Meta, maxDepth int, debug bool) error {
+	if sessions == nil {
 		return errors.New("persisted session resolver is required")
 	}
 	if maxDepth < 0 || maxDepth > config.MaxSupportedSubagentDepth {
@@ -48,8 +47,8 @@ func (p parentAgentDepthPolicy) enforce(ctx context.Context, immediate session.M
 		}
 		seen[ancestorID] = struct{}{}
 		visited = append(visited, ancestorID)
-		record, err := p.sessions.ResolvePersistedSession(ctx, ancestorID.String())
-		if errors.Is(err, session.ErrSessionNotFound) {
+		record, err := sessions.ResolvePersistedSession(ctx, ancestorID.String())
+		if errors.Is(err, ErrSessionNotFound) {
 			return nil
 		}
 		if err != nil {
@@ -65,10 +64,7 @@ func (p parentAgentDepthPolicy) enforce(ctx context.Context, immediate session.M
 		if resolvedID != ancestorID {
 			return fmt.Errorf("persisted parent-agent session id mismatch: requested %q, resolved %q", ancestorID, resolvedID)
 		}
-		current = session.Meta{
-			SessionID:            record.Meta.SessionID,
-			ParentAgentSessionID: record.Meta.ParentAgentSessionID,
-		}
+		current = *record.Meta
 	}
 	return nil
 }
