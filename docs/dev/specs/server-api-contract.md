@@ -27,6 +27,7 @@
 
 - Protobuf services and typed Kent method options own operation request types, response types, operation kind, and unary connection policy.
 - Generated descriptors are the sole operation identity and route-metadata authority.
+- Mobile Settings Connect may use one handwritten binding for `ConnectionService.Handshake`. This exception must not extend to other operations or change the wire contract.
 - Active operation names use strict lower-snake `<package>.<service>.<method>` form with no service elision and no `kent` prefix.
 - Each nonempty package segment must start with an ASCII lowercase letter and contain only ASCII lowercase letters, digits, or underscores.
 - Service and method identifiers convert from PascalCase to lower snake case by splitting before an uppercase letter when a lowercase letter or digit precedes it, and before the final uppercase letter of an uppercase run when a lowercase letter follows it.

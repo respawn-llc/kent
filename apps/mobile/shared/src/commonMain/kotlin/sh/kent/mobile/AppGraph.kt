@@ -1,12 +1,23 @@
 package sh.kent.mobile
 
-import androidx.compose.runtime.staticCompositionLocalOf
-import dev.zacsweers.metro.DependencyGraph
-import dev.zacsweers.metro.createGraph
+import co.touchlab.kermit.Logger
+import dev.zacsweers.metro.BindingContainer
+import sh.kent.mobile.arch.StoreBindings
+import sh.kent.mobile.domain.PrivateSettings
+import sh.kent.mobile.domain.SettingsManager
+import sh.kent.mobile.local.LocalBindings
+import sh.kent.mobile.local.PrivateBindings
+import sh.kent.mobile.settings.data.SettingsBindings
 
-@DependencyGraph
-interface AppGraph
+@BindingContainer(includes = [LocalBindings::class, PrivateBindings::class, SettingsBindings::class, StoreBindings::class])
+internal object AppBindings
 
-internal val LocalAppGraph = staticCompositionLocalOf<AppGraph> { error("App graph was not provided") }
+internal interface AppGraph {
+    val navigation: AppNavigation.Factory
+    val privateSettings: SettingsManager<PrivateSettings>
+}
 
-fun createAppGraph(): AppGraph = createGraph<AppGraph>()
+internal fun AppGraph.navigationFactory(): AppNavigation.Factory {
+    Logger.setTag("Kent")
+    return navigation
+}

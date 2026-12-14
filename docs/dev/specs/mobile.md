@@ -21,8 +21,12 @@ For build and module decisions, see [Mobile architecture](../mobile-architecture
 
 - The mobile app must connect to one already configured and operational Kent server.
 - Users must be able to enter the server address manually and change it in Settings.
+- In Settings, users enter a server address and select Connect. Settings must show green success feedback only after the WebSocket opens and the Kent handshake succeeds on that socket. The app must close the socket after the exchange. This action must not save a configured server, open a Session, or subscribe to updates.
+- Settings must use `wss://` for an address without a scheme and must preserve an explicitly entered WebSocket scheme. Only Debug builds may use `ws://` where the platform permits it. Release builds must reject `ws://` before attempting to connect.
+- If an encrypted Settings Connect attempt fails, the app must not retry it over unencrypted WebSocket.
 - If the server is unreachable or its protocol version differs from the app's, the connection screen must explain the failure, let the user edit the address, and offer Retry.
-- After the first successful connection, the app must open Inbox.
+- Connection recovery may retry opening the socket. Once a socket opens, the app must send its handshake once. The app must not automatically replay non-idempotent operations.
+- After the first successful connection to its configured server, the app must open Inbox.
 - Changing the configured server must restart the mobile app against the new address.
 - Users must provide network reachability and protection for their connection.
 - Mobile must follow the [server API contract](server-api-contract.md).
@@ -33,16 +37,31 @@ For build and module decisions, see [Mobile architecture](../mobile-architecture
 ## Layout
 
 - Android and iOS must use one adaptive interface for phones, tablets, and foldables.
-- When space permits two panes, users must be able to open any page in the secondary pane with its own navigation stack.
+- When space permits two panes, users must be able to open eligible pages in the secondary pane. The secondary pane must have its own navigation stack. Full-screen-only pages must open full screen.
+- When users open Settings from the app root, Settings must open beside the root if both panes fit and full screen otherwise.
 - When a vertical hinge separates the two panes, the app must place one pane on each side.
+- Mobile must use the motion behavior provided by the platform and its UI components. The app must not override that behavior for Reduced Motion or Low Power.
+- Pages must block input during navigation stack animations. Resizing, configuration changes, and folding must accept input normally.
+- On wide windows, modal sheets must use Material’s centered placement with a pane-width cap.
+- A full-screen destination must use the whole content area with its ordinary layout across the crease.
 - When the layout narrows to one pane with a secondary destination open, the app must show that destination full screen. Back must close it and reveal the destination that was on the primary pane.
+- A foldable layout with a navigation rail must place it on the right. The app must keep content and controls clear of system-reserved areas in both layouts.
+- Each destination must show a loading or error state when work affects the entire destination. A pending action that affects only its own control must show progress in that control without replacing the destination.
 
 ## Appearance settings
 
 - Appearance must offer System, Light, and Dark. Clock format must offer System, 12-hour, and 24-hour. Both preferences must default to System and follow device changes until the user selects an override.
 - Kent must use its brand colors by default. On platforms that supply device colors, Appearance must offer an opt-in switch for them.
+- The default mobile palette uses Expressive surfaces in light and dark modes, with Kent blue buttons and selectors and bright orange accents. Follow the [brand color proportions](brand.md#color-palette).
 - Changes must apply across open destinations without a restart and survive an app restart. The mobile UI must use English.
 - Both platforms must use Material 3 Expressive styling and motion. H1 and H2 must use Montserrat Alternates. Headings from H3 down, subheadings, body text, and overlines must use Nunito. Code and other monospace text must use Monaspace Neon.
+- The app root must render with System Appearance defaults while it reads saved preferences and apply those preferences when available.
+- If saved Appearance preferences cannot load, Settings must show its error state without Retry.
+- If Settings cannot save an Appearance change, Settings must show its error state. The saved preference must govern the app's appearance.
+
+## Private data
+
+- The Android app must encrypt private data even if dedicated hardware key protection is unavailable. If encrypted data is corrupt, the app may reset it to encrypted defaults but must never accept the corrupt payload or store private data unencrypted.
 
 ## Inbox
 
