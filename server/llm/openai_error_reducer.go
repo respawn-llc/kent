@@ -21,14 +21,23 @@ import (
 )
 
 type responsesErrorReducer struct {
-	providerID string
-	decode     func([]byte) responsesErrorDecodeResult
-	classify   func(*int, responsesErrorPayload, providerErrorSource) UnifiedErrorCode
-	retryVeto  func(http.Header) bool
+	providerID      string
+	decode          func([]byte) responsesErrorDecodeResult
+	classify        func(*int, responsesErrorPayload, providerErrorSource) UnifiedErrorCode
+	retryVeto       func(http.Header) bool
+	httpDiagnostics responsesHTTPDiagnosticAuthority
 }
+
+type responsesHTTPDiagnosticAuthority uint8
+
+const (
+	responsesHTTPDiagnosticsSDK responsesHTTPDiagnosticAuthority = iota
+	responsesHTTPDiagnosticsDecoded
+)
 
 type responsesErrorDecodeResult struct {
 	Payload         responsesErrorPayload
+	HTTPPayload     responsesErrorPayload
 	Valid           bool
 	EnvelopeDecoded bool
 }
@@ -109,23 +118,24 @@ func (r responsesErrorReducer) reduceFromHTTPResponse(
 			return r.providerError(&rawResp.StatusCode, responsesErrorPayload{Message: raw}, raw, errors.Join(cause, readErr), providerErrorSourceHTTP), true
 		}
 		decoded := r.decode(body)
-		if decoded.Valid {
-			return r.providerError(&rawResp.StatusCode, decoded.Payload, string(body), cause, providerErrorSourceHTTP), true
-		}
-		if reduced, ok := r.reduceFromSDK(cause); ok {
-			if decoded.EnvelopeDecoded && reduced.Code == UnifiedErrorCodeProviderOverload {
-				reduced.Code = UnifiedErrorCodeUnknown
+		payload, sdkPayloadAvailable := sdkHTTPErrorPayload(cause)
+		switch {
+		case r.httpDiagnostics == responsesHTTPDiagnosticsDecoded && decoded.Valid:
+			payload = decoded.Payload
+		case decoded.Valid && decoded.HTTPPayload.ExactCode == "server_is_overloaded":
+			payload = decoded.HTTPPayload
+		case sdkPayloadAvailable:
+			payload = responsesHTTPPayloadWithEnvelopeFacts(payload, decoded)
+		case responsesErrorPayloadHasDiagnostic(decoded.HTTPPayload):
+			payload = decoded.HTTPPayload
+			if !decoded.Valid {
+				payload.ExactCode = ""
 			}
-			return reduced, true
+		case decoded.Valid:
+			payload = decoded.Payload
+			payload.ExactCode = ""
 		}
-		return &ProviderAPIError{
-			ProviderID: r.providerID,
-			StatusCode: textutil.Value(rawResp.StatusCode),
-			Code:       r.classify(&rawResp.StatusCode, responsesErrorPayload{}, providerErrorSourceHTTP),
-			Message:    raw,
-			Raw:        raw,
-			Err:        cause,
-		}, true
+		return r.providerError(&rawResp.StatusCode, payload, raw, cause, providerErrorSourceHTTP), true
 	}
 	if reduced, ok := r.reduceFromSDK(cause); ok {
 		return reduced, true
@@ -237,12 +247,48 @@ func (r responsesErrorReducer) reduceFromSDK(err error) (*ProviderAPIError, bool
 	if !errors.As(err, &sdkErr) {
 		return nil, false
 	}
-	if reduced, ok := r.reducePayload([]byte(sdkErr.RawJSON()), err, &sdkErr.StatusCode, providerErrorSourceHTTP, ""); ok {
-		return reduced, true
+	payload, _ := sdkHTTPErrorPayload(err)
+	return r.providerError(&sdkErr.StatusCode, payload, sdkErr.RawJSON(), err, providerErrorSourceHTTP), true
+}
+
+func sdkHTTPErrorPayload(err error) (responsesErrorPayload, bool) {
+	var sdkErr *openai.Error
+	if !errors.As(err, &sdkErr) {
+		return responsesErrorPayload{}, false
 	}
-	return r.providerError(&sdkErr.StatusCode, responsesErrorPayload{
-		Code: sdkErr.Code, Type: sdkErr.Type, Param: sdkErr.Param, Message: sdkErr.Message,
-	}, sdkErr.RawJSON(), err, providerErrorSourceHTTP), true
+	payload := responsesErrorPayload{
+		Origin: responsesErrorOriginError, Code: strings.TrimSpace(sdkErr.Code), ExactCode: sdkErr.Code,
+		Type: strings.TrimSpace(sdkErr.Type), Param: strings.TrimSpace(sdkErr.Param),
+		Message:          strings.TrimSpace(sdkErr.Message),
+		ErrorTypePresent: sdkErr.Type != "", ErrorTypeValid: sdkErr.Type != "",
+	}
+	return payload, responsesErrorPayloadHasDiagnostic(payload)
+}
+
+func responsesHTTPPayloadWithEnvelopeFacts(
+	payload responsesErrorPayload,
+	decoded responsesErrorDecodeResult,
+) responsesErrorPayload {
+	if !decoded.EnvelopeDecoded {
+		payload.ExactCode = ""
+		return payload
+	}
+	payload.EventType = decoded.HTTPPayload.EventType
+	payload.EventTypePresent = decoded.HTTPPayload.EventTypePresent
+	payload.EventTypeValid = decoded.HTTPPayload.EventTypeValid
+	payload.Origin = decoded.HTTPPayload.Origin
+	payload.ErrorTypePresent = decoded.HTTPPayload.ErrorTypePresent
+	payload.ErrorTypeValid = decoded.HTTPPayload.ErrorTypeValid
+	if decoded.Valid {
+		payload.ExactCode = decoded.HTTPPayload.ExactCode
+	} else {
+		payload.ExactCode = ""
+	}
+	return payload
+}
+
+func responsesErrorPayloadHasDiagnostic(payload responsesErrorPayload) bool {
+	return payload.Code != "" || payload.Type != "" || payload.Param != "" || payload.Message != ""
 }
 
 func (r opaqueProviderErrorReducer) reduceFromResponse(rawResp *http.Response) (*ProviderAPIError, bool) {
@@ -288,6 +334,7 @@ type responsesErrorPayload struct {
 	ErrorTypeValid       bool
 	Type                 string
 	Code                 string
+	ExactCode            string
 	Param                string
 	Message              string
 	CodexRetryAdvice     codexRetryAdvice
@@ -312,21 +359,27 @@ type responsesResponseEnvelope struct {
 }
 
 type responsesErrorDetails struct {
-	Type    json.RawMessage `json:"type"`
-	Code    json.RawMessage `json:"code"`
-	Param   json.RawMessage `json:"param"`
-	Message json.RawMessage `json:"message"`
-	Headers json.RawMessage `json:"headers"`
+	Type     json.RawMessage `json:"type"`
+	Code     json.RawMessage `json:"code"`
+	Param    json.RawMessage `json:"param"`
+	Message  json.RawMessage `json:"message"`
+	Headers  json.RawMessage `json:"headers"`
+	Error    json.RawMessage `json:"error"`
+	Response json.RawMessage `json:"response"`
 }
 
 type responsesDecodedDetails struct {
-	TypePresent bool
-	TypeValid   bool
-	Type        string
-	Code        string
-	Param       string
-	Message     string
-	Headers     json.RawMessage
+	TypePresent    bool
+	TypeValid      bool
+	Type           string
+	ExactType      string
+	Code           string
+	ExactCode      string
+	Param          string
+	Message        string
+	Headers        json.RawMessage
+	NestedError    json.RawMessage
+	NestedResponse json.RawMessage
 }
 
 type responsesErrorDecodingOptions struct {
@@ -335,12 +388,14 @@ type responsesErrorDecodingOptions struct {
 }
 
 type responsesDirectErrorFacts struct {
-	EventType        string
-	EventTypePresent bool
-	EventTypeValid   bool
-	TopLevelCodeText string
-	ErrorDetails     responsesDecodedDetails
-	FlatError        bool
+	EventType            string
+	EventTypePresent     bool
+	EventTypeValid       bool
+	TopLevelCodeText     string
+	ErrorDetails         responsesDecodedDetails
+	ResponseErrorDetails responsesDecodedDetails
+	FlatError            bool
+	HTTPPayload          responsesErrorPayload
 }
 
 type responsesRetryHeaders struct {
@@ -367,8 +422,10 @@ func decodeResponsesErrorPayload(data []byte) responsesErrorDecodeResult {
 	if !ok {
 		return responsesErrorDecodeResult{}
 	}
-	payload, valid := responsesErrorPayloadFromEnvelope(envelope, responsesErrorDecodingOptions{})
-	return responsesErrorDecodeResult{Payload: payload, Valid: valid, EnvelopeDecoded: true}
+	payload, facts, valid := projectResponsesErrorEnvelope(envelope, responsesErrorDecodingOptions{})
+	return responsesErrorDecodeResult{
+		Payload: payload, HTTPPayload: facts.HTTPPayload, Valid: valid, EnvelopeDecoded: true,
+	}
 }
 
 func decodeResponsesErrorEnvelope(data []byte) (responsesErrorEnvelope, bool) {
@@ -380,14 +437,6 @@ func decodeResponsesErrorEnvelope(data []byte) (responsesErrorEnvelope, bool) {
 		return responsesErrorEnvelope{}, false
 	}
 	return envelope, true
-}
-
-func responsesErrorPayloadFromEnvelope(
-	envelope responsesErrorEnvelope,
-	options responsesErrorDecodingOptions,
-) (responsesErrorPayload, bool) {
-	payload, _, ok := projectResponsesErrorEnvelope(envelope, options)
-	return payload, ok
 }
 
 func projectResponsesErrorEnvelope(
@@ -409,6 +458,7 @@ func projectResponsesErrorEnvelope(
 		EventTypeValid:   eventTypeValid,
 		Type:             eventType,
 		Code:             responsesDecodedCode(code, options),
+		ExactCode:        code,
 		Param:            strings.TrimSpace(param),
 		Message:          strings.TrimSpace(message),
 	}
@@ -429,6 +479,7 @@ func projectResponsesErrorEnvelope(
 			EventTypeValid:   eventTypeValid,
 			Type:             eventType,
 			Code:             responsesDecodedCode(code, options),
+			ExactCode:        code,
 			Param:            strings.TrimSpace(param),
 			Message:          strings.TrimSpace(errorString),
 		}
@@ -442,13 +493,15 @@ func projectResponsesErrorEnvelope(
 			ErrorTypeValid:   errorDetails.TypeValid,
 			Type:             errorDetails.Type,
 			Code:             responsesDecodedCode(errorDetails.Code, options),
+			ExactCode:        errorDetails.ExactCode,
 			Param:            strings.TrimSpace(errorDetails.Param),
 			Message:          strings.TrimSpace(errorDetails.Message),
 		}
 	}
+	directFacts.HTTPPayload = payload
 	response, responseValid := decodeResponsesResponseEnvelope(envelope.Response)
 	if !responseValid {
-		return responsesErrorPayload{}, responsesDirectErrorFacts{}, false
+		return payload, directFacts, false
 	}
 	var responseErrorDetails responsesDecodedDetails
 	var responseErrorPresent bool
@@ -457,8 +510,9 @@ func projectResponsesErrorEnvelope(
 			allowGrokCodes: options.allowGrokCodes,
 		})
 		if !errorValid {
-			return responsesErrorPayload{}, responsesDirectErrorFacts{}, false
+			return payload, directFacts, false
 		}
+		directFacts.ResponseErrorDetails = responseErrorDetails
 		responseErrorPresent = responseErrorDetails.Code != "" || responseErrorDetails.Message != "" || responseErrorDetails.Type != ""
 	}
 	if responseErrorPresent {
@@ -471,6 +525,7 @@ func projectResponsesErrorEnvelope(
 			ErrorTypeValid:   responseErrorDetails.TypeValid,
 			Type:             responseErrorDetails.Type,
 			Code:             responsesDecodedCode(responseErrorDetails.Code, options),
+			ExactCode:        responseErrorDetails.ExactCode,
 			Param:            strings.TrimSpace(responseErrorDetails.Param),
 			Message:          strings.TrimSpace(responseErrorDetails.Message),
 		}
@@ -491,6 +546,7 @@ func projectResponsesErrorEnvelope(
 				EventTypeValid:   eventTypeValid,
 				Type:             eventType,
 				Code:             reason,
+				ExactCode:        reason,
 				Param:            "response.incomplete_details.reason",
 				Message:          "response incomplete: " + reason,
 			}
@@ -502,7 +558,7 @@ func projectResponsesErrorEnvelope(
 		ResponseErrorHeader: codexRetryAfterValue(responseErrorDetails.Headers),
 	}
 	if payload.Code == "" && payload.Message == "" && payload.Type == "" {
-		return responsesErrorPayload{}, responsesDirectErrorFacts{}, false
+		return payload, directFacts, false
 	}
 	return payload, directFacts, true
 }
@@ -537,6 +593,7 @@ func decodeResponsesDetails(raw json.RawMessage, options responsesErrorDecodingO
 		return responsesDecodedDetails{}, false, "", false
 	}
 	typ, typePresent, typeValid := decodeResponsesErrorType(details.Type)
+	exactType, _ := decodeResponsesString(details.Type)
 	code, codeValid := decodeResponsesCode(details.Code, options.allowGrokCodes)
 	param, paramValid := decodeResponsesOptionalString(details.Param)
 	message, messageValid := decodeResponsesOptionalString(details.Message)
@@ -544,9 +601,10 @@ func decodeResponsesDetails(raw json.RawMessage, options responsesErrorDecodingO
 		return responsesDecodedDetails{}, false, "", false
 	}
 	return responsesDecodedDetails{
-		TypePresent: typePresent, TypeValid: typeValid, Type: typ,
-		Code: strings.TrimSpace(code), Param: strings.TrimSpace(param),
+		TypePresent: typePresent, TypeValid: typeValid, Type: typ, ExactType: exactType,
+		Code: responsesDecodedCode(code, options), ExactCode: code, Param: strings.TrimSpace(param),
 		Message: strings.TrimSpace(message), Headers: details.Headers,
+		NestedError: details.Error, NestedResponse: details.Response,
 	}, false, "", true
 }
 
@@ -764,7 +822,7 @@ func classifyOpenAIUnifiedErrorCode(
 			return UnifiedErrorCodeUsageExhausted
 		}
 	}
-	if payload.Code != "server_is_overloaded" {
+	if payload.ExactCode != "server_is_overloaded" {
 		return UnifiedErrorCodeUnknown
 	}
 	if payload.ErrorTypePresent && !payload.ErrorTypeValid {

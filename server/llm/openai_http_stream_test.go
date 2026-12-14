@@ -1165,7 +1165,7 @@ func TestGenerate_MapsProviderOverloadCodeWithoutMessageMatching(t *testing.T) {
 	}
 	authentication := classifyOpenAIUnifiedErrorCode(
 		textutil.Value(http.StatusUnauthorized),
-		responsesErrorPayload{Code: "server_is_overloaded", Origin: responsesErrorOriginTopLevel, EventType: "error"},
+		responsesErrorPayload{Code: "server_is_overloaded", ExactCode: "server_is_overloaded", Origin: responsesErrorOriginTopLevel, EventType: "error"},
 		providerErrorSourceHTTP,
 	)
 	unknown := classifyOpenAIUnifiedErrorCode(

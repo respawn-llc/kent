@@ -379,6 +379,11 @@ func TestOpenAIOverloadRequiresAProviderErrorEvent(t *testing.T) {
 			data: `{"type":"error","error":{"type":123,"code":"server_is_overloaded","message":"busy"}}`,
 		},
 		{
+			name:    "HTTP overload code with surrounding spaces is not exact",
+			data:    `{"error":{"code":" server_is_overloaded ","message":"busy"}}`,
+			http503: true,
+		},
+		{
 			name:    "HTTP error with completed event envelope",
 			data:    `{"type":"response.completed","response":{"error":{"code":"server_is_overloaded","message":"busy"}}}`,
 			http503: true,
@@ -433,6 +438,15 @@ func TestHTTPTransportUsesFullSDKErrorResponseEnvelope(t *testing.T) {
 			name:      "SDK quota diagnostic survives unrelated response field",
 			body:      `{"error":{"code":"insufficient_quota","message":"quota exceeded"},"response":"request-id"}`,
 			wantQuota: true,
+		},
+		{
+			name:      "SDK quota diagnostic keeps authority over response error",
+			body:      `{"error":{"code":"insufficient_quota","message":"quota exceeded"},"response":{"error":{"code":"rate_limit_exceeded","message":"rate limited"}}}`,
+			wantQuota: true,
+		},
+		{
+			name: "response overload code cannot replace ordinary HTTP rejection",
+			body: `{"error":{"code":"rate_limit_exceeded","message":"rate limited"},"response":{"error":{"code":"server_is_overloaded","message":"busy"}}}`,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {

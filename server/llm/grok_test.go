@@ -181,6 +181,7 @@ func TestGrokFailuresKeepDiagnosticsWithoutRetryOrAuthFallback(t *testing.T) {
 	}{
 		{"expired sign-in", 401, `{"error":{"code":"invalid_token","message":"fixture expired token"}}`, "invalid_token", true},
 		{"safety refusal", 403, `{"error":"fixture safety refusal","code":"permission-denied"}`, "permission-denied", false},
+		{"nested authentication failure with spending marker", 403, `{"error":{"message":"request failed","error":{"code":"invalid_token","message":"[WKE=personal-team-blocked:spending-limit]"}}}`, "invalid_token", true},
 		{"subscription spending limit", 402, `{"error":"fixture credit requirement","code":"personal-team-blocked:spending-limit"}`, "personal-team-blocked:spending-limit", false},
 		{"subscription entitlement", 403, `{"error":"fixture entitlement requirement","code":"personal-team-blocked:spending-limit"}`, "personal-team-blocked:spending-limit", false},
 		{"protocol version", 426, `{"error":"fixture client update required","code":"client_version_unsupported"}`, "client_version_unsupported", false},
@@ -242,6 +243,7 @@ func TestGrokOverloadEvidence(t *testing.T) {
 		{name: "public HTTP 529", protocol: config.ConnectionGrokAPIKey, status: 529, body: `{"error":"fixture overload"}`, wantOverload: true},
 		{name: "OAuth HTTP 529", protocol: config.ConnectionGrokOAuthAPI, status: 529, body: `{"error":"fixture overload"}`, wantOverload: true},
 		{name: "CLI proxy HTTP 529 veto", protocol: config.ConnectionGrokCLIProxy, status: 529, body: `{"error":"fixture overload"}`, retryVeto: true, wantOverload: true, wantRetryVeto: true},
+		{name: "CLI proxy HTTP 529 without diagnostics", protocol: config.ConnectionGrokCLIProxy, status: 529, body: `{}`, wantOverload: true},
 		{name: "HTTP 503 body overload code", protocol: config.ConnectionGrokAPIKey, status: 503, body: `{"error":{"code":"server_is_overloaded","message":"busy"}}`, wantProviderCode: "server_is_overloaded", checkProviderCode: true, wantMessage: "busy"},
 		{
 			name:     "CLI nested type overloaded_error with numeric code",
@@ -254,6 +256,12 @@ func TestGrokOverloadEvidence(t *testing.T) {
 			protocol: config.ConnectionGrokCLIProxy, stream: true, wantOverload: true,
 			body:             `{"type":"error","error":{"type":"service_unavailable_error","code":503,"message":"fixture overload"}}`,
 			wantProviderType: "service_unavailable_error", wantMessage: "fixture overload",
+		},
+		{
+			name:     "CLI nested padded overload type is diagnostic only",
+			protocol: config.ConnectionGrokCLIProxy, stream: true,
+			body:             `{"type":"error","error":{"type":" overloaded_error ","code":503,"message":"fixture overload"}}`,
+			wantProviderType: "overloaded_error", wantMessage: "fixture overload",
 		},
 		{
 			name:     "public nested type excluded",
