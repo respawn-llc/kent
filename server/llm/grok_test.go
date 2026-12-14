@@ -246,7 +246,7 @@ func TestGrokOverloadEvidence(t *testing.T) {
 		{
 			name:     "CLI nested type overloaded_error with numeric code",
 			protocol: config.ConnectionGrokCLIProxy, stream: true, wantOverload: true,
-			body:             `{"type":"error","error":{"type":"overloaded_error","code":503}}`,
+			body:             `{"error":{"type":"overloaded_error","code":503}}`,
 			wantProviderType: "overloaded_error",
 		},
 		{
@@ -264,20 +264,38 @@ func TestGrokOverloadEvidence(t *testing.T) {
 		{
 			name:     "CLI flat overloaded_error",
 			protocol: config.ConnectionGrokCLIProxy, stream: true, wantOverload: true,
-			body:             `{"type":"error","code":"overloaded_error","error":"fixture overload"}`,
+			body:             `{"code":"overloaded_error","error":"fixture overload"}`,
 			wantProviderCode: "overloaded_error", checkProviderCode: true, wantMessage: "fixture overload",
 		},
 		{
 			name:     "CLI flat service_unavailable_error",
 			protocol: config.ConnectionGrokCLIProxy, stream: true, wantOverload: true,
-			body:             `{"type":"error","code":"service_unavailable_error","error":"fixture overload"}`,
+			body:             `{"code":"service_unavailable_error","error":"fixture overload"}`,
 			wantProviderCode: "service_unavailable_error", checkProviderCode: true, wantMessage: "fixture overload",
 		},
 		{
 			name:     "CLI flat null error excluded",
 			protocol: config.ConnectionGrokCLIProxy, stream: true,
-			body:             `{"type":"error","code":"overloaded_error","error":null}`,
+			body:             `{"code":"overloaded_error","error":null}`,
 			wantProviderCode: "overloaded_error", checkProviderCode: true,
+		},
+		{
+			name:     "CLI nested type in explicit non-error event excluded",
+			protocol: config.ConnectionGrokCLIProxy, stream: true,
+			body:             `{"type":"response.completed","error":{"type":"overloaded_error","code":503}}`,
+			wantProviderType: "overloaded_error",
+		},
+		{
+			name:     "CLI flat pair in explicit non-error event excluded",
+			protocol: config.ConnectionGrokCLIProxy, stream: true,
+			body:             `{"type":"response.completed","code":"overloaded_error","error":"busy"}`,
+			wantProviderCode: "overloaded_error", checkProviderCode: true,
+		},
+		{
+			name:     "CLI recursive nested type remains diagnostic only",
+			protocol: config.ConnectionGrokCLIProxy, stream: true,
+			body:             `{"type":"error","code":503,"error":{"error":{"type":"overloaded_error"}}}`,
+			wantProviderType: "overloaded_error",
 		},
 		{
 			name:     "public HTTP veto ignored",

@@ -125,7 +125,7 @@ func (r responsesErrorReducer) reduceFromStreamError(err error, responseStatus *
 	if responseStatus != nil {
 		status = &responseStatus.Code
 	}
-	reduced, ok := r.reducePayload(streamErr.Event.Data, err, status, providerErrorSourceStream)
+	reduced, ok := r.reducePayload(streamErr.Event.Data, err, status, providerErrorSourceStream, "")
 	if !ok {
 		raw := truncateError(streamErr.Event.Data)
 		return r.providerError(status, responsesErrorPayload{Message: raw}, raw, err, providerErrorSourceStream), true
@@ -138,10 +138,14 @@ func (r responsesErrorReducer) reducePayload(
 	cause error,
 	status *int,
 	source providerErrorSource,
+	eventKind string,
 ) (*ProviderAPIError, bool) {
 	payload, ok := r.decode(data)
 	if !ok {
 		return nil, false
+	}
+	if payload.EventType == "" {
+		payload.EventType = eventKind
 	}
 	return r.providerError(status, payload, string(data), cause, source), true
 }
@@ -173,7 +177,7 @@ func (r responsesErrorReducer) reduceFromSDK(err error) (*ProviderAPIError, bool
 	if !errors.As(err, &sdkErr) {
 		return nil, false
 	}
-	if reduced, ok := r.reducePayload([]byte(sdkErr.RawJSON()), err, &sdkErr.StatusCode, providerErrorSourceHTTP); ok {
+	if reduced, ok := r.reducePayload([]byte(sdkErr.RawJSON()), err, &sdkErr.StatusCode, providerErrorSourceHTTP, ""); ok {
 		return reduced, true
 	}
 	return r.providerError(&sdkErr.StatusCode, responsesErrorPayload{
@@ -201,7 +205,7 @@ func (r responsesErrorReducer) reduceFromResponse(rawResp *http.Response) (*Prov
 	if readErr != nil {
 		return r.providerError(&rawResp.StatusCode, responsesErrorPayload{Message: raw}, raw, readErr, providerErrorSourceHTTP), true
 	}
-	if reduced, ok := r.reducePayload(body, nil, &rawResp.StatusCode, providerErrorSourceHTTP); ok {
+	if reduced, ok := r.reducePayload(body, nil, &rawResp.StatusCode, providerErrorSourceHTTP, ""); ok {
 		return reduced, true
 	}
 
@@ -278,8 +282,7 @@ type responsesErrorEnvelope struct {
 }
 
 type responsesRetryHeaders struct {
-	RetryAfter   json.RawMessage `json:"Retry-After"`
-	RetryAfterMS json.RawMessage `json:"Retry-After-Ms"`
+	RetryAfter json.RawMessage `json:"Retry-After"`
 }
 
 type responsesErrorOrigin uint8
@@ -290,6 +293,7 @@ const (
 	responsesErrorOriginResponseError
 	responsesErrorOriginFlatString
 	responsesErrorOriginIncompleteReason
+	responsesErrorOriginNestedDiagnostic
 )
 
 func decodeResponsesErrorPayload(data []byte) (responsesErrorPayload, bool) {
@@ -365,14 +369,8 @@ func decodeCodexRetryAdvice(raw json.RawMessage) *time.Time {
 	if err := json.Unmarshal(raw, &headers); err != nil {
 		return nil
 	}
-	return parseRetryAfterMinimum(
-		string(config.ConnectionChatGPT),
-		retryAfterValues{
-			RetryAfter:   responseRetryHeaderValue(headers.RetryAfter),
-			RetryAfterMS: responseRetryHeaderValue(headers.RetryAfterMS),
-		},
-		time.Now(),
-	)
+	retryAt, _ := parseStandardRetryAfter(responseRetryHeaderValue(headers.RetryAfter), time.Now())
+	return retryAt
 }
 
 func responseRetryHeaderValue(raw json.RawMessage) string {
@@ -404,25 +402,46 @@ func retryAfterValuesFromHeader(header http.Header) retryAfterValues {
 
 func parseRetryAfterMinimum(providerID string, values retryAfterValues, now time.Time) *time.Time {
 	firstParty := providerID == string(ProviderOpenAI) || providerID == string(config.ConnectionChatGPT)
-	var retryAt *time.Time
+	retryAt, standardRetryAfter := parseStandardRetryAfter(values.RetryAfter, now)
 	if firstParty {
-		retryAt = parseNumericRetryAfter(values.RetryAfterMS, time.Millisecond, now)
+		retryAt = laterRetryMinimum(retryAt, parseNumericRetryAfter(values.RetryAfterMS, time.Millisecond, now))
 	}
-
-	value := strings.TrimSpace(values.RetryAfter)
-	if value == "" {
-		return retryAt
-	}
-	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil && seconds >= 0 {
-		return laterRetryMinimum(retryAt, parseNumericRetryAfter(value, time.Second, now))
-	}
-	if retryTime, err := http.ParseTime(value); err == nil {
-		return laterRetryMinimum(retryAt, &retryTime)
-	}
-	if firstParty {
-		return laterRetryMinimum(retryAt, parseNumericRetryAfter(value, time.Second, now))
+	if firstParty && !standardRetryAfter {
+		retryAt = laterRetryMinimum(retryAt, parseNumericRetryAfter(values.RetryAfter, time.Second, now))
 	}
 	return retryAt
+}
+
+func parseStandardRetryAfter(value string, now time.Time) (*time.Time, bool) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil, false
+	}
+	seconds, err := strconv.ParseUint(value, 10, 64)
+	if err == nil {
+		maxSeconds := uint64(math.MaxInt64 / int64(time.Second))
+		if seconds > maxSeconds {
+			return retryMinimumAfter(now, time.Duration(math.MaxInt64)), true
+		}
+		return retryMinimumAfter(now, time.Duration(seconds)*time.Second), true
+	}
+	var numberErr *strconv.NumError
+	if errors.As(err, &numberErr) && errors.Is(numberErr.Err, strconv.ErrRange) {
+		validDecimal := true
+		for _, char := range value {
+			if char < '0' || char > '9' {
+				validDecimal = false
+				break
+			}
+		}
+		if validDecimal {
+			return retryMinimumAfter(now, time.Duration(math.MaxInt64)), true
+		}
+	}
+	if retryAt, parseErr := http.ParseTime(value); parseErr == nil {
+		return &retryAt, true
+	}
+	return nil, false
 }
 
 func parseNumericRetryAfter(value string, unit time.Duration, now time.Time) *time.Time {
@@ -430,10 +449,14 @@ func parseNumericRetryAfter(value string, unit time.Duration, now time.Time) *ti
 	if err != nil || math.IsNaN(number) || math.IsInf(number, 0) || number < 0 {
 		return nil
 	}
-	delay := overloadRetryWindow + time.Second
-	if number <= float64(overloadRetryWindow)/float64(unit) {
-		delay = time.Duration(number * float64(unit))
+	scaled := number * float64(unit)
+	if math.IsInf(scaled, 0) || scaled >= float64(math.MaxInt64) {
+		return retryMinimumAfter(now, time.Duration(math.MaxInt64))
 	}
+	return retryMinimumAfter(now, time.Duration(scaled))
+}
+
+func retryMinimumAfter(now time.Time, delay time.Duration) *time.Time {
 	retryAt := now.Add(delay)
 	return &retryAt
 }

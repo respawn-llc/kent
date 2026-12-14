@@ -611,19 +611,60 @@ func TestChatGPTResponseFailedUsesRetryAfterFromResponseErrorHeaders(t *testing.
 	}
 }
 
-func TestChatGPTResponseFailedUsesNumericRetryAfterMilliseconds(t *testing.T) {
-	startedAt := time.Now()
-	providerErr, ok := newChatGPTErrorReducer("chatgpt-codex").Reduce(
-		&ssestream.StreamError{Event: ssestream.Event{Data: []byte(
-			`{"type":"response.failed","response":{"error":{"code":"server_is_overloaded","headers":{"Retry-After-Ms":75000}}}}`,
-		)}},
-		nil,
-	)
-	if !ok || providerErr.RetryNotBefore == nil {
-		t.Fatalf("expected Codex retry minimum from numeric header, got %+v", providerErr)
+func TestChatGPTStreamIgnoresUndocumentedNumericRetryHints(t *testing.T) {
+	for _, event := range []string{
+		`{"type":"error","error":{"code":"server_is_overloaded","headers":{"Retry-After":"45.5"}}}`,
+		`{"type":"error","error":{"code":"server_is_overloaded","headers":{"Retry-After-Ms":75000}}}`,
+		`{"type":"response.failed","response":{"error":{"code":"server_is_overloaded","headers":{"Retry-After-Ms":75000}}}}`,
+	} {
+		providerErr, ok := newChatGPTErrorReducer("chatgpt-codex").Reduce(
+			&ssestream.StreamError{Event: ssestream.Event{Data: []byte(event)}},
+			nil,
+		)
+		if !ok || providerErr.Code != UnifiedErrorCodeProviderOverload {
+			t.Fatalf("Codex provider overload = %+v", providerErr)
+		}
+		if providerErr.RetryNotBefore != nil {
+			t.Fatalf("Codex accepted an undocumented numeric retry hint: %+v", providerErr.RetryNotBefore)
+		}
 	}
-	if delay := providerErr.RetryNotBefore.Sub(startedAt); delay < 75*time.Second || delay > 76*time.Second {
-		t.Fatalf("provider minimum delay = %s, want about 75s", delay)
+}
+
+func TestMapResponsesRequestErrorSaturatesOverflowingRetryAfterDelta(t *testing.T) {
+	for _, test := range []struct {
+		name             string
+		value            string
+		wantMinimumDelay bool
+	}{
+		{name: "valid overflowing decimal", value: "18446744073709551616", wantMinimumDelay: true},
+		{name: "invalid overflowing value", value: "18446744073709551616x"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			startedAt := time.Now()
+			rawResp := &http.Response{
+				StatusCode: http.StatusServiceUnavailable,
+				Header:     http.Header{"Retry-After": []string{test.value}},
+				Body: io.NopCloser(strings.NewReader(
+					`{"error":{"type":"server_error","code":"server_is_overloaded","message":"busy"}}`,
+				)),
+			}
+			err := newResponsesRequestErrorMapper("openai-compatible").Map(nil, rawResp, "Responses request failed")
+			var providerErr *ProviderAPIError
+			if !errors.As(err, &providerErr) || providerErr.Code != UnifiedErrorCodeProviderOverload {
+				t.Fatalf("expected structured provider overload, got %v", err)
+			}
+			if test.wantMinimumDelay {
+				if providerErr.RetryNotBefore == nil || providerErr.RetryNotBefore.Sub(startedAt) <= overloadRetryWindow {
+					t.Fatalf("overflowing Retry-After was dropped or wrapped: %v", providerErr.RetryNotBefore)
+				}
+				decision, waitErr := (&OverloadRetryPolicy{}).Wait(t.Context(), providerErr)
+				if waitErr != nil || decision != OverloadRetryStop {
+					t.Fatalf("retry policy decision=%v err=%v, want cutoff stop", decision, waitErr)
+				}
+			} else if providerErr.RetryNotBefore != nil {
+				t.Fatalf("invalid Retry-After created a provider minimum: %v", providerErr.RetryNotBefore)
+			}
+		})
 	}
 }
 

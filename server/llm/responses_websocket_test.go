@@ -532,6 +532,26 @@ func TestResponsesSocketErrorsRetainProviderFactsWithoutHandshakeStatus(t *testi
 	}
 }
 
+func TestChatGPTWebsocketOverloadUsesValidatedImplicitErrorKind(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serveResponsesTestWebsocket(t, w, r, func(json.RawMessage) []string {
+			return []string{`{"error":{"code":"server_is_overloaded","message":"busy"}}`}
+		})
+	}))
+	defer server.Close()
+	transport := newCanonicalOAuthTestTransport(t, server)
+	defer transport.Close()
+
+	_, err := transport.Generate(t.Context(), testCodexResponsesRequest(newTestCodexDispatch(t)), StreamCallbacks{})
+	var providerErr *ProviderAPIError
+	if !errors.As(err, &providerErr) || providerErr.Code != UnifiedErrorCodeProviderOverload {
+		t.Fatalf("Codex websocket error = %+v, want provider overload", err)
+	}
+	if providerErr.ProviderCode != "server_is_overloaded" {
+		t.Fatalf("Codex websocket provider code = %q", providerErr.ProviderCode)
+	}
+}
+
 func TestResponsesSocketRejectsInvalidFramesBeforeTerminal(t *testing.T) {
 	for name, event := range map[string]string{
 		"malformed":        `{"type":`,
