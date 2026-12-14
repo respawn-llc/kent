@@ -78,6 +78,8 @@ func TestGrokUsageExhaustionSignals(t *testing.T) {
 		wantProviderCode string
 	}{
 		{config.ConnectionGrokCLIProxy, 402, `{"error":"fixture credit requirement"}`, true, ""},
+		{config.ConnectionGrokCLIProxy, 429, `{"error":{"code":null,"message":"[WKE=personal-team-blocked:spending-limit]"}}`, true, "personal-team-blocked:spending-limit"},
+		{config.ConnectionGrokCLIProxy, 429, `{"response":null,"code":null,"message":"[WKE=personal-team-blocked:spending-limit]"}`, true, "personal-team-blocked:spending-limit"},
 		{config.ConnectionGrokOAuthAPI, 402, `{"error":"fixture credit requirement"}`, false, ""},
 		{config.ConnectionGrokAPIKey, 402, `{"error":"fixture credit requirement"}`, false, ""},
 		{config.ConnectionGrokOAuthAPI, 403, `{"error":{"code":"personal-team-blocked:spending-limit","message":"fixture"}}`, true, ""},

@@ -163,10 +163,11 @@ func TestMainAgentStepVetoReturnsOriginalProviderError(t *testing.T) {
 	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
 
 	_, err := engine.SubmitUserMessage(t.Context(), "do not retry this provider error")
-	var providerErr *llm.ProviderAPIError
-	if !errors.As(err, &providerErr) || providerErr.ProviderID != veto.ProviderID ||
-		providerErr.Code != veto.Code || providerErr.Message != veto.Message || providerErr.RetryVeto != veto.RetryVeto {
+	if err == nil || err.Error() != veto.Error() {
 		t.Fatalf("vetoed Agent Step error = %v, want original provider failure without retry exhaustion", err)
+	}
+	if got := engine.ChatSnapshot().StreamingError; got != veto.Error() {
+		t.Fatalf("vetoed Agent Step presentation = %q, want original provider failure", got)
 	}
 	client.mu.Lock()
 	defer client.mu.Unlock()

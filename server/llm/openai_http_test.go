@@ -415,6 +415,7 @@ func TestHTTPTransportUsesFullSDKErrorResponseEnvelope(t *testing.T) {
 		name                string
 		body                string
 		wantOverload        bool
+		wantQuota           bool
 		wantRetryAfterDelay time.Duration
 	}{
 		{
@@ -427,6 +428,11 @@ func TestHTTPTransportUsesFullSDKErrorResponseEnvelope(t *testing.T) {
 			body:                `{"error":{"type":"server_error","code":"server_is_overloaded","message":"busy"}}`,
 			wantOverload:        true,
 			wantRetryAfterDelay: 120 * time.Second,
+		},
+		{
+			name:      "SDK quota diagnostic survives unrelated response field",
+			body:      `{"error":{"code":"insufficient_quota","message":"quota exceeded"},"response":"request-id"}`,
+			wantQuota: true,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -455,11 +461,20 @@ func TestHTTPTransportUsesFullSDKErrorResponseEnvelope(t *testing.T) {
 			if overload := providerErr.Code == UnifiedErrorCodeProviderOverload; overload != test.wantOverload {
 				t.Fatalf("HTTP SDK classification = %v, want overload=%t", providerErr.Code, test.wantOverload)
 			}
+			if exhausted := IsUsageExhaustionError(err); exhausted != test.wantQuota {
+				t.Fatalf("HTTP SDK usage exhaustion = %t, want %t: %v", exhausted, test.wantQuota, err)
+			}
 			if test.wantRetryAfterDelay == 0 {
 				if providerErr.RetryNotBefore != nil {
 					t.Fatalf("ordinary HTTP SDK error got retry advice: %v", providerErr.RetryNotBefore)
 				}
+				if test.wantQuota && providerErr.Err == nil {
+					t.Fatal("SDK quota classification lost its original SDK failure")
+				}
 				return
+			}
+			if providerErr.Err == nil {
+				t.Fatal("HTTP overload reduction lost its original SDK failure")
 			}
 			if providerErr.RetryNotBefore == nil {
 				t.Fatal("valid HTTP SDK overload lost Retry-After")
@@ -468,6 +483,42 @@ func TestHTTPTransportUsesFullSDKErrorResponseEnvelope(t *testing.T) {
 				t.Fatalf("HTTP SDK retry minimum = %s, want about %s", delay, test.wantRetryAfterDelay)
 			}
 		})
+	}
+}
+
+func TestHTTPNoBodyUsesSDKErrorDiagnostics(t *testing.T) {
+	sdkErr := &openai.Error{
+		StatusCode: http.StatusTooManyRequests,
+		Code:       "insufficient_quota",
+		Message:    "quota exceeded",
+	}
+	providerErr, ok := newOpenAICompatibleErrorReducer("openai").Reduce(sdkErr, &http.Response{
+		StatusCode: http.StatusTooManyRequests,
+		Body:       http.NoBody,
+	})
+	if !ok || providerErr.Code != UnifiedErrorCodeUsageExhausted || providerErr.Err != sdkErr {
+		t.Fatalf("SDK diagnostics with an empty captured body = %+v, want original quota failure", providerErr)
+	}
+}
+
+func TestHTTPMalformedNestedTypeCannotAuthorizeSDKOverload(t *testing.T) {
+	sdkErr := &openai.Error{
+		StatusCode: http.StatusServiceUnavailable,
+		Type:       "server_error",
+		Code:       "server_is_overloaded",
+		Message:    "busy",
+	}
+	providerErr, ok := newOpenAICompatibleErrorReducer("openai").Reduce(sdkErr, &http.Response{
+		StatusCode: http.StatusServiceUnavailable,
+		Body: io.NopCloser(strings.NewReader(
+			`{"error":{"type":123,"code":"server_is_overloaded","message":"busy"}}`,
+		)),
+	})
+	if !ok || providerErr.Code == UnifiedErrorCodeProviderOverload {
+		t.Fatalf("malformed nested error type authorized overload polling: %+v", providerErr)
+	}
+	if providerErr.Code != UnifiedErrorCodeUnknown || providerErr.ProviderCode != "server_is_overloaded" {
+		t.Fatalf("SDK diagnostics were not preserved without overload authorization: %+v", providerErr)
 	}
 }
 
@@ -775,6 +826,11 @@ func TestChatGPTStreamDiagnosticsSurviveInvalidOptionalRetryHeaders(t *testing.T
 		{
 			name:     "overload ignores invalid header field value",
 			event:    `{"type":"error","error":{"code":"server_is_overloaded","headers":{"Retry-After":"\u000b1800\u000b"}}}`,
+			wantCode: UnifiedErrorCodeProviderOverload,
+		},
+		{
+			name:     "overload ignores non-HTTP unicode whitespace",
+			event:    "{\"type\":\"error\",\"error\":{\"code\":\"server_is_overloaded\",\"headers\":{\"Retry-After\":\"\\u00a01800\\u00a0\"}}}",
 			wantCode: UnifiedErrorCodeProviderOverload,
 		},
 	} {
