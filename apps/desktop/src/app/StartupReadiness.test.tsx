@@ -6,11 +6,11 @@ import { createAppRouter } from "./routes";
 import { ChatPromptPresenceProvider } from "@/app-facade";
 import { deferred } from "@/test-support/chat-runtime";
 
-it("waits for terminal setup before starting live subscriptions", async () => {
+it.each(["onboarding", "protocol"])("rechecks %s before starting live subscriptions", async (blockerKind) => {
   const services = createTestServices(startupRoutes);
   const blocked = {
     ready: false,
-    protocolVersion: services.protocolVersion,
+    protocolVersion: blockerKind === "protocol" ? crypto.randomUUID() : services.protocolVersion,
     globalConfigPath: null,
     subagentRoles: [],
     causes: [{ code: "onboarding_required", severity: "error" }],

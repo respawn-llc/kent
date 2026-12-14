@@ -60,7 +60,7 @@ export function ConnectionForm({
               disabled={checking || action.isPending}
               loading={action.isPending}
             >
-              {t("settings.connect")}
+              {t(connect ? "settings.connect" : "settings.saveConnection")}
             </Button>
           ) : (
             <ControlTooltip label={t("settings.saveConnection")} className="shrink-0">

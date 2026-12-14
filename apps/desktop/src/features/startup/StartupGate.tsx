@@ -83,28 +83,22 @@ function StartupError({
       details={startup.kind === "error" ? startup.details : null}
       chromePadding
       reveal={false}
-      {...(startup.kind === "onboarding" || startup.action === "update"
-        ? {}
-        : {
-            onRetry: startup.retry,
-            retryLabel: t(startup.action === "retry" ? "app.retry" : "startup.checkSetup"),
-          })}
       title={t(startup.kind === "onboarding" ? "startup.onboardingTitle" : startup.titleKey)}
     >
       <div className="grid w-[min(28rem,75vw)] gap-[var(--space-6)] pt-[var(--space-2)]">
-        {startup.kind === "onboarding" && (
-          <Button
-            className="justify-self-center"
-            variant="primary"
-            disabled={startup.checking || startup.connecting}
-            loading={startup.checking && !startup.connecting}
-            onClick={() => {
-              startup.retry();
-            }}
-          >
-            {t("startup.checkSetup")}
-          </Button>
-        )}
+        <Button
+          className="justify-self-center"
+          variant="primary"
+          disabled={startup.checking || startup.connecting}
+          loading={startup.checking && !startup.connecting}
+          onClick={() => {
+            startup.retry();
+          }}
+        >
+          {t(
+            startup.kind === "onboarding" || startup.action === "check" ? "startup.checkSetup" : "app.retry",
+          )}
+        </Button>
         <ConnectionForm startup={startup.connect} checking={startup.checking} />
       </div>
     </ErrorState>

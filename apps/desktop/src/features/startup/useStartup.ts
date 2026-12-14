@@ -83,8 +83,11 @@ function createStartupModel(
   const setupNotice = "setup-incomplete";
   const check = async () => {
     const result = await observer.refetch();
-    if (projectStartup(result, protocolVersion, t).kind === "onboarding") {
+    const outcome = projectStartup(result, protocolVersion, t);
+    if (outcome.kind === "onboarding") {
       status.push({ id: setupNotice, tone: "info", title: t("startup.setupPending") });
+    } else if (outcome.kind === "error") {
+      status.push({ id: setupNotice, tone: "danger", title: t(outcome.titleKey) });
     } else {
       status.dismiss(setupNotice);
     }
@@ -92,7 +95,8 @@ function createStartupModel(
   const connecting = mutationPendingAtom(client, { mutationKey: queryKeys.readiness });
   const retry = Atom.fn(() =>
     Effect.promise(async () => {
-      if (!client.isMutating({ mutationKey: queryKeys.readiness })) await check();
+      if (!observer.getCurrentResult().isFetching && !client.isMutating({ mutationKey: queryKeys.readiness }))
+        await check();
     }),
   );
   const connect = async (address: string) => {
