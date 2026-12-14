@@ -30,7 +30,7 @@ By default, the supervisor runs after answers that include successful file edits
 ```toml
 [reviewer]
 frequency = "edits"
-model = "gpt-6-astra"
+model = "gpt-6.3-astra"
 ```
 
 Set `reviewer.verbose_output = true` to show the full supervisor feedback in the terminal transcript.

@@ -72,11 +72,12 @@ func TestConsumptionResolvesModelPricing(t *testing.T) {
 	}
 }
 
-func TestGPT62Consumption(t *testing.T) {
+func TestGPT6Consumption(t *testing.T) {
 	for _, test := range []struct {
 		model string
 		want  int64
 	}{
+		{"gpt-6.3-astra", 114_400},
 		{"gpt-6.2-astra", 114_400},
 		{"gpt-6.2-sol", 28_600},
 	} {
