@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 	"strings"
 
 	"core/shared/apicontract"
@@ -54,25 +53,12 @@ func projectKeyForGuidance(ctx context.Context, remote apicontract.ProjectViewSe
 	return key
 }
 
-func presentWorkspaceAmbiguity(ctx context.Context, remote apicontract.ProjectViewService, err error, selectionHint string) error {
+func presentWorkspaceAmbiguity(err error, selectionHint string) error {
 	ambiguous, ok := serverapi.AsWorkspaceBindingAmbiguous(err)
 	if !ok {
 		return err
 	}
-	projects, lookupErr := loadProjectList(ctx, remote)
-	if lookupErr != nil {
-		return fmt.Errorf("multiple projects use %q. %s. Could not load project names: %w", ambiguous.CanonicalRoot, selectionHint, lookupErr)
-	}
-	var names []string
-	for _, project := range projects {
-		if slices.Contains(ambiguous.ProjectIDs, project.ProjectID) {
-			names = append(names, fmt.Sprintf("%q (%s)", project.DisplayName, project.ProjectKey))
-		}
-	}
-	if len(names) == 0 {
-		names = append(names, "run `kent project list` to see the current projects")
-	}
-	return fmt.Errorf("multiple projects use %q: %s. %s", ambiguous.CanonicalRoot, strings.Join(names, ", "), selectionHint)
+	return fmt.Errorf("multiple projects use %q. Run `kent project list` to see available Project keys. %s", ambiguous.CanonicalRoot, selectionHint)
 }
 
 const rerunWithProject = "Rerun this command with --project <project> to select the target Project"

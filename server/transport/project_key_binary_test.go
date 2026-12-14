@@ -7,7 +7,6 @@ import (
 	projectpb "core/shared/protoapi/gen/kent/api/project"
 
 	"github.com/google/uuid"
-	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 func TestProjectKeyBinaryDistinguishesInvalidMissingAndResolved(t *testing.T) {
@@ -39,7 +38,7 @@ func TestProjectKeyBinaryDistinguishesInvalidMissingAndResolved(t *testing.T) {
 		t.Fatal(err)
 	}
 	var listed projectpb.ProjectListResult
-	callGatewayDescriptor(t, conn, "list-project-keys", methods.ByName("List"), &emptypb.Empty{}, &listed)
+	callGatewayDescriptor(t, conn, "list-project-keys", methods.ByName("List"), &projectpb.ProjectListRequest{Limit: 20}, &listed)
 	var key string
 	for _, summary := range listed.GetSuccess().GetProjects() {
 		if summary.GetProjectId() == binding.ProjectID {

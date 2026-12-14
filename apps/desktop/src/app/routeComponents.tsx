@@ -6,12 +6,15 @@ import { BoardRoute } from "@/features/board";
 import { ChatDestination } from "@/features/chat";
 import { createProjectTasksViewMemory, HomeRoute, ProjectTasksSurface } from "@/features/home";
 import { StartupGate } from "@/features/startup";
+import { servicesForEndpoint } from "./startup/appEnvironment";
+import { SpeechRecoveryProvider } from "@/shared/speech-input";
 import { StandaloneTaskRoute } from "@/features/task-detail";
 import { LoadingState } from "@/ui";
 import { SettingsDestination } from "@/features/settings";
 import { useQuery } from "@tanstack/react-query";
 import { queryKeys, useAppServices, type HomeDestination } from "@/app-facade";
 import { AppChrome } from "./AppChrome";
+import { WindowChromeFrame } from "./WindowChromeFrame";
 import {
   readBrowserStorage,
   readLastProjectRoute,
@@ -56,19 +59,23 @@ export function RootRoute() {
   const isNativeDialogWindow = pathname.startsWith("/native-dialog/");
   if (isNativeDialogWindow) {
     return (
-      <StartupGate>
-        <Outlet />
+      <StartupGate servicesForEndpoint={servicesForEndpoint}>
+        <SpeechRecoveryProvider>
+          <Outlet />
+        </SpeechRecoveryProvider>
       </StartupGate>
     );
   }
 
   return (
-    <AppChrome>
-      <RoutePersistence />
-      <StartupGate>
-        <RouteTransitionFrame />
-      </StartupGate>
-    </AppChrome>
+    <StartupGate frame={WindowChromeFrame} servicesForEndpoint={servicesForEndpoint}>
+      <SpeechRecoveryProvider>
+        <AppChrome>
+          <RoutePersistence />
+          <RouteTransitionFrame />
+        </AppChrome>
+      </SpeechRecoveryProvider>
+    </StartupGate>
   );
 }
 

@@ -8,6 +8,12 @@ import (
 	"core/shared/config"
 )
 
+type ConnectionRemovedError struct{ ID config.ConnectionID }
+
+func (e *ConnectionRemovedError) Error() string {
+	return fmt.Sprintf("provider connection %q is no longer defined", e.ID)
+}
+
 type UnavailableConnection struct {
 	ID          config.ConnectionID
 	AvailableAt *time.Time
