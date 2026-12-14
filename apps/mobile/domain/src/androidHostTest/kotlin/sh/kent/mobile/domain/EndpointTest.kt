@@ -32,7 +32,7 @@ class EndpointTest :
         }
 
         "ordinary incomplete addresses remain editable exactly as entered" {
-            listOf("ws://kent.local:1", "wss://[2001:db8::7]:$TestPort").forEach { address ->
+            listOf("ws://kent.local:1", "wss://[2001:db8::7]:$TestPort", "2001:db8::7").forEach { address ->
                 for (length in 0..address.length) {
                     val prefix = address.take(length)
                     requireNotNull(Endpoint.classifyDraft(prefix)).text shouldBe prefix

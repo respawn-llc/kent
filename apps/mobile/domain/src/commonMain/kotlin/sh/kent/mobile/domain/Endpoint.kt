@@ -29,7 +29,14 @@ value class Endpoint private constructor(val url: Url) {
                 text.count { it == ':' } > 1 && text.all { it.isIpv6DraftCharacter() } -> "[$text]"
                 else -> text
             }
-            if (!authority.isAddressDraft()) return null
+            if (!authority.isAddressDraft()) {
+                val groups = text.split(':', limit = 3)
+                return if (scheme == null && groups.size == 2 && groups.all { it.length in 1..4 && it.all(Char::isHexDigit) }) {
+                    AddressDraft(text, null)
+                } else {
+                    null
+                }
+            }
             return AddressDraft(text, parse(authority, scheme ?: URLProtocol.WSS))
         }
 

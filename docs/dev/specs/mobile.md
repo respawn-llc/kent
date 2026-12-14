@@ -41,7 +41,7 @@ For build and module decisions, see [Mobile architecture](../mobile-architecture
 - When users open Settings from the app root, Settings must open beside the root if both panes fit and full screen otherwise.
 - When a vertical hinge separates the two panes, the app must place one pane on each side.
 - Mobile must use the motion behavior provided by the platform and its UI components. The app must not override that behavior for Reduced Motion or Low Power.
-- Page navigation must use Decompose’s input blocking during stack animations. Resizing, configuration changes, and folding must accept input normally.
+- Pages must block input during navigation stack animations. Resizing, configuration changes, and folding must accept input normally.
 - On wide windows, modal sheets must use Material’s centered placement with a pane-width cap.
 - A full-screen destination must use the whole content area with its ordinary layout across the crease.
 - When the layout narrows to one pane with a secondary destination open, the app must show that destination full screen. Back must close it and reveal the destination that was on the primary pane.
