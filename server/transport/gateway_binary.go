@@ -473,8 +473,7 @@ func binaryServerNotReadyDetails(err error) (*serverpb.ServerNotReadyDetails, bo
 	if !errors.As(err, &notReady) {
 		return nil, false
 	}
-	details, conversionErr := protoapi.ServerNotReadyToProto(notReady)
-	return details, conversionErr == nil
+	return notReady.Details, true
 }
 
 func connectionSessionAttachmentTargetDetails(
@@ -669,9 +668,11 @@ func (g *Gateway) dispatchBinary(
 	}
 	switch binding.policy {
 	case gatewayBinaryCoreActiveOrdinary, gatewayBinaryCoreActiveExclusive:
-		if err := g.requireCoreActive(); err != nil {
+		active, err := g.activeGateway()
+		if err != nil {
 			return fail(err)
 		}
+		g = active
 	}
 	payloadField := request.call.ProtoReflect().Descriptor().Fields().ByName("payload")
 	if !request.call.ProtoReflect().Has(payloadField) {

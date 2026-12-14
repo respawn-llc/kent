@@ -128,7 +128,7 @@ func decodeResult[Success any, Failure proto.Message, Result generatedUnaryResul
 		}
 	case *serverpb.ServerNotReadyDetails:
 		if code == "server_not_ready" {
-			return zeroSuccess, protoapi.ServerNotReadyFromProto(platform)
+			return zeroSuccess, &serverapi.ServerNotReadyError{Details: platform}
 		}
 	case *sharedpb.InternalFailureDetails:
 		if code == "internal_failure" {

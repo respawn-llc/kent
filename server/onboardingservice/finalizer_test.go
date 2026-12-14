@@ -630,11 +630,11 @@ func TestFinalizerReturnsSelectedProviderDiscoveryError(t *testing.T) {
 	if !errors.As(err, &finalizeErr) {
 		t.Fatalf("error = %T %v, want OnboardingFinalizeError", err, err)
 	}
-	if finalizeErr.Code != serverapi.OnboardingFinalizeImportFailed {
-		t.Fatalf("code = %q, want import_failed", finalizeErr.Code)
+	if !errors.Is(err, serverapi.ErrOnboardingFinalizeImportFailed) {
+		t.Fatalf("code = %q, want import_failed", finalizeErr.Failure.Code)
 	}
-	details := finalizeErr.Details.(serverapi.OnboardingImportFailedDetails)
-	if details.Operation != serverapi.OnboardingImportOperationDiscover || details.ImportProviderID == nil || *details.ImportProviderID != *selection.ImportProviderId ||
+	details := finalizeErr.Failure.GetImportFailed()
+	if details.Operation != onboardingpb.ImportOperation_IMPORT_OPERATION_DISCOVER || details.ImportProviderId == nil || *details.ImportProviderId != *selection.ImportProviderId ||
 		details.SourceRootPath == nil || *details.SourceRootPath != *selection.SourceRootPath {
 		t.Fatalf("details = %+v, want selected provider discover failure", details)
 	}
@@ -811,12 +811,12 @@ func TestFinalizerReturnsTargetExistsForRequestedImportBlockedByTarget(t *testin
 	if !errors.As(err, &finalizeErr) {
 		t.Fatalf("error = %T %v, want OnboardingFinalizeError", err, err)
 	}
-	if finalizeErr.Code != serverapi.OnboardingFinalizeImportUnavailable {
-		t.Fatalf("code = %q, want import_unavailable", finalizeErr.Code)
+	if !errors.Is(err, serverapi.ErrOnboardingFinalizeImportUnavailable) {
+		t.Fatalf("code = %q, want import_unavailable", finalizeErr.Failure.Code)
 	}
-	details := finalizeErr.Details.(serverapi.OnboardingImportUnavailableDetails)
-	if details.ReasonCode != serverapi.OnboardingImportReasonTargetExists {
-		t.Fatalf("reason = %q, want target_exists", details.ReasonCode)
+	details := finalizeErr.Failure.GetImportUnavailable()
+	if details.Reason != onboardingpb.ImportUnavailableReason_IMPORT_UNAVAILABLE_REASON_TARGET_EXISTS {
+		t.Fatalf("reason = %q, want target_exists", details.Reason)
 	}
 	if _, err := os.Stat(filepath.Join(root, "config.toml")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("config should remain absent, stat err=%v", err)
@@ -837,8 +837,8 @@ func TestFinalizerRollsBackEarlierImportWhenLaterImportSelectionFails(t *testing
 	if !errors.As(err, &finalizeErr) {
 		t.Fatalf("error = %T %v, want OnboardingFinalizeError", err, err)
 	}
-	if finalizeErr.Code != serverapi.OnboardingFinalizeImportUnavailable {
-		t.Fatalf("code = %q, want import_unavailable", finalizeErr.Code)
+	if !errors.Is(err, serverapi.ErrOnboardingFinalizeImportUnavailable) {
+		t.Fatalf("code = %q, want import_unavailable", finalizeErr.Failure.Code)
 	}
 	if _, err := os.Lstat(filepath.Join(root, "skills")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("skills import should be rolled back, stat err=%v", err)
@@ -893,7 +893,7 @@ func TestFinalizerRejectsDuplicateNormalizedDisabledSkillNames(t *testing.T) {
 	if !errors.As(err, &finalizeErr) {
 		t.Fatalf("error = %T %v, want OnboardingFinalizeError", err, err)
 	}
-	details := finalizeErr.Details.(serverapi.OnboardingInvalidRequestDetails)
+	details := finalizeErr.Failure.GetInvalidRequest()
 	if len(details.FieldErrors) != 1 || details.FieldErrors[0].Field != "disabled_skill_names.1" || details.FieldErrors[0].Code != "duplicate" {
 		t.Fatalf("field errors = %+v, want duplicate second disabled skill", details.FieldErrors)
 	}
@@ -919,7 +919,7 @@ func TestFinalizerRejectsNativeCompactionForSelectedConnection(t *testing.T) {
 	if !errors.As(err, &finalizeErr) {
 		t.Fatalf("error = %T %v, want OnboardingFinalizeError", err, err)
 	}
-	details := finalizeErr.Details.(serverapi.OnboardingInvalidRequestDetails)
+	details := finalizeErr.Failure.GetInvalidRequest()
 	if len(details.FieldErrors) != 1 || details.FieldErrors[0].Field != "compaction" || details.FieldErrors[0].Code != "unsupported_for_provider" {
 		t.Fatalf("field errors = %+v", details.FieldErrors)
 	}
