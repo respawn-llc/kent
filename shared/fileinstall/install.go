@@ -11,6 +11,8 @@ type Mode uint8
 
 const (
 	Create Mode = iota
+	Rename
+	// Replace uses write-through on Windows for Workflow and Session event logs.
 	Replace
 )
 
@@ -20,6 +22,8 @@ func Publish(staged, path string, mode Mode) error {
 	switch mode {
 	case Create:
 		return os.Link(staged, path)
+	case Rename:
+		return os.Rename(staged, path)
 	case Replace:
 		return replace(staged, path)
 	default:

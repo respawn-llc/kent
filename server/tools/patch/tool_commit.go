@@ -3,6 +3,7 @@ package patch
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -49,14 +50,15 @@ func sortedCommitStates(state map[string]*patchFileState) []*patchFileState {
 	return out
 }
 
-func cleanupStagedFiles(states []*patchFileState) (err error) {
+func cleanupStagedFiles(states []*patchFileState) {
 	for _, s := range states {
 		if strings.TrimSpace(s.StagedPath) == "" {
 			continue
 		}
-		err = errors.Join(err, fileinstall.Cleanup(s.StagedPath))
+		if err := fileinstall.Cleanup(s.StagedPath); err != nil {
+			slog.Warn("clean up staged patch file", "error", err)
+		}
 	}
-	return err
 }
 
 func commitStagedFiles(
@@ -191,7 +193,7 @@ func commitStagedFiles(
 		if err := revalidateCommitPath(tool, s.NewPath); err != nil {
 			return nil, rollbackAfterFailure(err)
 		}
-		if err := fileinstall.Publish(s.StagedPath, s.NewPath, fileinstall.Replace); err != nil {
+		if err := fileinstall.Publish(s.StagedPath, s.NewPath, fileinstall.Rename); err != nil {
 			primary := fmt.Errorf("commit write %s: %w", s.NewPath, err)
 			if rollbackErr := rollback(); rollbackErr != nil {
 				return nil, errors.Join(primary, fmt.Errorf("rollback failed: %w", rollbackErr))
@@ -281,6 +283,6 @@ func restoreSnapshot(path string, snapshot fileSnapshot) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	_, err := (fileinstall.Options{Permissions: &snapshot.Mode}).Write(path, snapshot.Data, fileinstall.Replace, nil)
+	_, err := (fileinstall.Options{Permissions: &snapshot.Mode}).Write(path, snapshot.Data, fileinstall.Rename, nil)
 	return err
 }

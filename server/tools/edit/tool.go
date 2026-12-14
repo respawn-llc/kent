@@ -309,7 +309,7 @@ func writeAtomicallyIfUnchanged(path string, data []byte, before os.FileInfo, be
 	if beforeMutation != nil {
 		check = func(string) error { return beforeMutation() }
 	}
-	if _, err := stage.Write(path, data, fileinstall.Replace, check); err != nil {
+	if _, err := stage.Write(path, data, fileinstall.Rename, check); err != nil {
 		return err
 	}
 	if dir, err := os.Open(filepath.Dir(path)); err == nil {

@@ -77,7 +77,7 @@ func (s *FileStore) Save(ctx context.Context, state State) error {
 	}
 
 	stage := fileinstall.Options{Permissions: new(authStateFileMode)}
-	if _, err := stage.Write(s.path, data, fileinstall.Replace, ensureRegularFile); err != nil {
+	if _, err := stage.Write(s.path, data, fileinstall.Rename, ensureRegularFile); err != nil {
 		return fmt.Errorf("replace auth state: %w", err)
 	}
 

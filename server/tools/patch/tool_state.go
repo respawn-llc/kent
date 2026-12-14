@@ -250,7 +250,8 @@ func (s *applyState) prepareCommitStates() ([]*patchFileState, error) {
 	states := sortedCommitStates(s.state)
 	for _, fileState := range states {
 		if err := revalidateCommitPath(s.tool, fileState.NewPath); err != nil {
-			return nil, errors.Join(err, cleanupStagedFiles(states))
+			cleanupStagedFiles(states)
+			return nil, err
 		}
 		text := strings.Join(fileState.Content, "\n")
 		if len(fileState.Content) > 0 && !strings.HasSuffix(text, "\n") {
@@ -258,7 +259,8 @@ func (s *applyState) prepareCommitStates() ([]*patchFileState, error) {
 		}
 		staged, err := createStagedFile(fileState.NewPath, []byte(text), fileState.Mode)
 		if err != nil {
-			return nil, internalFailure(fileState.NewPath, fmt.Sprintf("stage write failed: %v", errors.Join(err, cleanupStagedFiles(states))))
+			cleanupStagedFiles(states)
+			return nil, internalFailure(fileState.NewPath, fmt.Sprintf("stage write failed: %v", err))
 		}
 		fileState.StagedPath = staged
 	}

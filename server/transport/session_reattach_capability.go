@@ -82,7 +82,7 @@ func sessionReattachAuthorityFromKey(key []byte) (*sessionReattachAuthority, err
 
 func writeSessionReattachAuthorityKey(path string, key []byte) error {
 	stage := fileinstall.Options{Permissions: new(os.FileMode(0600))}
-	if _, err := stage.Write(path, key, fileinstall.Replace, nil); err != nil {
+	if _, err := stage.Write(path, key, fileinstall.Rename, nil); err != nil {
 		return fmt.Errorf("replace Session reattach authority: %w", err)
 	}
 	return nil

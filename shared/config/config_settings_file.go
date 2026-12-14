@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/BurntSushi/toml"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -128,9 +129,13 @@ func installSettingsFile(path string, contents string, replace bool) (bool, erro
 	}
 	mode := fileinstall.Create
 	if replace {
-		mode = fileinstall.Replace
+		mode = fileinstall.Rename
 	}
 	installed, err := (fileinstall.Options{Sync: true}).Write(path, []byte(contents), mode, nil)
+	if installed && err != nil {
+		slog.Warn("clean up staged settings file", "error", err)
+		return true, nil
+	}
 	if !replace && errors.Is(err, os.ErrExist) {
 		return false, nil
 	}
