@@ -3,8 +3,11 @@ package workflowsvc
 import (
 	"context"
 	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"unicode/utf8"
 
 	"core/server/chatcontext"
 	"core/server/workflow"
@@ -20,6 +23,9 @@ func (s *Service) ApplyWorkflowFile(ctx context.Context, path string, workspaceI
 	sourceError := func(err error) (workflowstore.FileApplyResult, error) {
 		return workflowstore.FileApplyResult{Outcome: workflowstore.FileSourceError, SourceError: err}, nil
 	}
+	if workspaceID != nil {
+		workspaceID = new(strings.TrimSpace(*workspaceID))
+	}
 	if workspaceID != nil && !filepath.IsAbs(path) {
 		w, err := s.metadata.GetWorkspaceByID(ctx, *workspaceID)
 		if err != nil {
@@ -30,6 +36,16 @@ func (s *Service) ApplyWorkflowFile(ctx context.Context, path string, workspaceI
 	resolved, err := config.ResolveExistingPathRealPath(path)
 	if err != nil {
 		return sourceError(err)
+	}
+	if !utf8.ValidString(resolved) {
+		return sourceError(fmt.Errorf("invalid UTF-8 in Workflow path %q", resolved))
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return sourceError(err)
+	}
+	if !info.Mode().IsRegular() {
+		return sourceError(fmt.Errorf("expected a regular Workflow file at %q", resolved))
 	}
 	data, err := os.ReadFile(resolved)
 	if err != nil {

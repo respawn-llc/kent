@@ -30,6 +30,7 @@
 
 ## Linked locations
 
+- Apply must accept only paths that resolve to regular files with UTF-8 paths.
 - When establishing a source from a Project, Kent must record the containing attached workspace and relative file path. If no attached workspace contains the file, Kent must record the absolute server-side path.
 - On first Apply without a Project, Kent must record the nearest known containing workspace and relative file path when only one Workspace uses that root. If no known workspace contains the file or multiple Workspaces use the nearest root, Kent must record the absolute server-side path.
 - Attaching a Workflow through an equivalent path must keep its existing source location. If that location is absolute, moving a linked Project's workspace must not retarget it.

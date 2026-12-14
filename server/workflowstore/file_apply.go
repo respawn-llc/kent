@@ -110,6 +110,11 @@ func (s *Store) prepareFileApply(ctx context.Context, f FileApplyRequest) (req W
 			return
 		}
 	}
+	// Settings resolution needs the same connection pool. Release the source
+	// and graph snapshot before calling it, even with a single free connection.
+	if err = tx.Commit(); err != nil {
+		return
+	}
 	def, moves, err := resolveFileGraph(d, before, f.SavedEdit.PairsFor(f.Hash))
 	if err != nil {
 		plan = WorkflowGraphSavePlan{WorkflowID: d.ID, Version: record.Version, Record: record}
@@ -140,7 +145,7 @@ func (s *Store) prepareFileApply(ctx context.Context, f FileApplyRequest) (req W
 			return
 		}
 	}
-	plan, err = s.planGraph(ctx, q, req, record, current, opts, source.ValidationRoot)
+	plan, err = s.planGraph(ctx, s.queries, req, record, current, opts, source.ValidationRoot)
 	if err != nil {
 		return
 	}
@@ -149,11 +154,8 @@ func (s *Store) prepareFileApply(ctx context.Context, f FileApplyRequest) (req W
 	}
 	if len(plan.Blockers) > 0 && publication.references != nil {
 		var blockers []WorkflowGraphSaveBlocker
-		blockers, err = s.fileImpact(ctx, q, publication.references, plan.Definition, nil)
+		blockers, err = s.fileImpact(ctx, s.queries, publication.references, plan.Definition, nil)
 		plan.Blockers = append(plan.Blockers, blockers...)
-	}
-	if err == nil {
-		err = tx.Commit()
 	}
 	return
 }

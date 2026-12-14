@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -80,6 +81,16 @@ transitions:
 		t.Fatal(r.SourceError)
 	}
 	write(1)
+	if runtime.GOOS == "linux" {
+		invalid := filepath.Join(b.CanonicalRoot, "flow\xff.kwf")
+		if err := os.Link(path, invalid); err != nil {
+			t.Fatal(err)
+		}
+		if r, err := s.ApplyWorkflowFile(ctx, invalid, nil, resolver, nil, nil); err != nil || r.Outcome != workflowstore.FileSourceError {
+			t.Fatal(r, err)
+		}
+	}
+	b.WorkspaceID = " " + b.WorkspaceID + " "
 	initial := apply(workflowstore.FileApplied)
 	if missing(initial) {
 		t.Fatal(initial.Graph.ValidationResults)

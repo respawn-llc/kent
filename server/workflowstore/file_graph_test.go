@@ -2,6 +2,7 @@ package workflowstore
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"core/server/metadata/sqlitegen"
 	"core/server/workflow"
@@ -63,6 +65,7 @@ func TestFileGraphMatchesScopedRenamesBeforeKeys(t *testing.T) {
 
 func TestFileApplyDocumentOnlyRenames(t *testing.T) {
 	ctx, s, b := newTestStoreContext(t)
+	s.db.SetMaxOpenConns(1)
 	d, err := workflowfile.Decode([]byte(fmt.Sprintf(`schema_version: 1
 revision: 1
 id: %s
@@ -100,6 +103,12 @@ transitions: {}
 			t.Fatal(err)
 		}
 		req := FileApplyRequest{Definition: d.Definition, Path: filepath.Join(b.CanonicalRoot, "renames.kwf"), Hash: sha256.Sum256(raw), SavedEdit: edit}
+		req.ReadRoles = func(*string) (workflow.RoleResolver, error) {
+			read, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			_, err := s.queries.GetWorkspaceByID(read, b.WorkspaceID)
+			return nil, err
+		}
 		result, err := s.ApplyWorkflowFile(ctx, req)
 		if err != nil || result.Outcome != FileApplied || !slices.ContainsFunc(result.Graph.Definition.Nodes, func(n workflow.Node) bool { return workflow.NodeKey(n) == workflow.ModelKey(dest) }) {
 			t.Fatal(result, err)
