@@ -14,10 +14,8 @@ func TestWorkspaceAuthorityFailureUsesDiagnosticPolicy(t *testing.T) {
 	for _, debug := range []bool{false, true} {
 		t.Run(map[bool]string{false: "production", true: "debug"}[debug], func(t *testing.T) {
 			store := testsetup.OpenStore(t, t.TempDir())
-			binding, err := store.RegisterWorkspaceBinding(t.Context(), t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
+			binding := testsetup.ProjectForWorkspace(t, store, t.TempDir())
+
 			filesystem, err := NewFilesystemContext(binding.CanonicalRoot, binding.CanonicalRoot, binding.ProjectID)
 			if err != nil {
 				t.Fatal(err)
@@ -50,10 +48,8 @@ func TestWorkspaceAuthorityFailureUsesDiagnosticPolicy(t *testing.T) {
 
 func TestWorkspaceAuthorityPoolWaitCanBeCanceledWithoutApproval(t *testing.T) {
 	store := testsetup.OpenStore(t, t.TempDir())
-	binding, err := store.RegisterWorkspaceBinding(t.Context(), t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, store, t.TempDir())
+
 	filesystem, err := NewFilesystemContext(binding.CanonicalRoot, binding.CanonicalRoot, binding.ProjectID)
 	if err != nil {
 		t.Fatal(err)

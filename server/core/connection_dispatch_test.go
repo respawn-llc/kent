@@ -73,10 +73,8 @@ func TestConnectionDispatchPreservesEstablishedGenerationContract(t *testing.T) 
 			settings.Reviewer.Frequency = "off"
 			cfg := testsetup.ProgrammaticConfig(t, settings, testsetup.OmitReviewerContextWindow)
 			meta := testsetup.OpenMemoryRecordStore(t, cfg.PersistenceRoot)
-			binding, err := meta.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
-			if err != nil {
-				t.Fatal(err)
-			}
+			binding := testsetup.ProjectForWorkspace(t, meta, cfg.WorkspaceRoot)
+
 			app := openCoreTestApp(t, cfg, auth.EmptyState(), Options{
 				MetadataStore: meta,
 			}, testsetup.StaticConfigLoaders(cfg))

@@ -12,8 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -55,9 +53,9 @@ func TestEnsureWorkspaceBindingDoesNotRegisterUnknownWorkspace(t *testing.T) {
 		t.Fatalf("expected no registered projects, got %+v", projects)
 	}
 
-	binding, err := store.RegisterWorkspaceBinding(context.Background(), cfg.WorkspaceRoot)
+	binding, err := store.CreateProjectForWorkspaceWithKey(context.Background(), cfg.WorkspaceRoot, "Project", "")
 	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
+		t.Fatalf("CreateProjectForWorkspaceWithKey: %v", err)
 	}
 	if binding.ProjectID == "" || binding.WorkspaceID == "" {
 		t.Fatalf("expected registered binding ids, got %+v", binding)
@@ -127,9 +125,9 @@ func TestResolveWorkspacePathLeavesNestedDirectoryUnbound(t *testing.T) {
 	}
 	store, cfg := newMetadataTestStoreForWorkspace(t, workspace)
 
-	binding, err := store.RegisterWorkspaceBinding(context.Background(), cfg.WorkspaceRoot)
+	binding, err := store.CreateProjectForWorkspaceWithKey(context.Background(), cfg.WorkspaceRoot, "Project", "")
 	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
+		t.Fatalf("CreateProjectForWorkspaceWithKey: %v", err)
 	}
 
 	canonicalNested, resolved, err := store.ResolveWorkspacePath(context.Background(), nested)
@@ -147,9 +145,9 @@ func TestResolveWorkspacePathLeavesNestedDirectoryUnbound(t *testing.T) {
 		t.Fatalf("EnsureWorkspaceBinding nested error = %v, want ErrWorkspaceNotRegistered", err)
 	}
 
-	registered, err := store.RegisterWorkspaceBinding(context.Background(), nested)
+	registered, err := store.CreateProjectForWorkspaceWithKey(context.Background(), nested, "Project", "")
 	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding nested: %v", err)
+		t.Fatalf("CreateProjectForWorkspaceWithKey nested: %v", err)
 	}
 	if registered.CanonicalRoot == binding.CanonicalRoot {
 		t.Fatalf("expected nested registration to create its own workspace, got %+v", registered)
@@ -188,13 +186,13 @@ func TestAttachWorkspaceToProjectAllowsNestedPathAsSeparateWorkspace(t *testing.
 	store, cfg := newMetadataTestStoreForWorkspace(t, workspace)
 	otherCfg := loadMetadataTestConfig(t, other, cfg.PersistenceRoot)
 
-	binding, err := store.RegisterWorkspaceBinding(context.Background(), cfg.WorkspaceRoot)
+	binding, err := store.CreateProjectForWorkspaceWithKey(context.Background(), cfg.WorkspaceRoot, "Project", "")
 	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding workspace: %v", err)
+		t.Fatalf("CreateProjectForWorkspaceWithKey workspace: %v", err)
 	}
-	otherBinding, err := store.RegisterWorkspaceBinding(context.Background(), otherCfg.WorkspaceRoot)
+	otherBinding, err := store.CreateProjectForWorkspaceWithKey(context.Background(), otherCfg.WorkspaceRoot, "Project", "")
 	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding other: %v", err)
+		t.Fatalf("CreateProjectForWorkspaceWithKey other: %v", err)
 	}
 
 	resolved, err := store.AttachWorkspaceToProject(context.Background(), binding.ProjectID, nested)
@@ -605,9 +603,9 @@ func TestWorkspaceUnlinkRuntimePreparationDoesNotBlockUnrelatedMetadata(t *testi
 	if err != nil {
 		t.Fatalf("AttachWorkspaceToProject: %v", err)
 	}
-	other, err := store.RegisterWorkspaceBinding(ctx, t.TempDir())
+	other, err := store.CreateProjectForWorkspaceWithKey(ctx, t.TempDir(), "Project", "")
 	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding other project: %v", err)
+		t.Fatalf("CreateProjectForWorkspaceWithKey other project: %v", err)
 	}
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -882,13 +880,13 @@ func TestRebindWorkspaceRejectsInvalidTargets(t *testing.T) {
 
 	store, cfg := newMetadataTestStoreForWorkspace(t, oldWorkspace)
 	otherCfg := loadMetadataTestConfig(t, otherWorkspace, cfg.PersistenceRoot)
-	oldBinding, err := store.RegisterWorkspaceBinding(context.Background(), cfg.WorkspaceRoot)
+	oldBinding, err := store.CreateProjectForWorkspaceWithKey(context.Background(), cfg.WorkspaceRoot, "Project", "")
 	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding oldWorkspace: %v", err)
+		t.Fatalf("CreateProjectForWorkspaceWithKey oldWorkspace: %v", err)
 	}
-	_, err = store.RegisterWorkspaceBinding(context.Background(), otherCfg.WorkspaceRoot)
+	_, err = store.CreateProjectForWorkspaceWithKey(context.Background(), otherCfg.WorkspaceRoot, "Project", "")
 	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding otherWorkspace: %v", err)
+		t.Fatalf("CreateProjectForWorkspaceWithKey otherWorkspace: %v", err)
 	}
 	_, err = store.AttachWorkspaceToProject(context.Background(), oldBinding.ProjectID, projectWorkspace)
 	if err != nil {
@@ -920,13 +918,13 @@ func TestRebindWorkspaceAllowsTargetPathUsedByAnotherProject(t *testing.T) {
 
 	store, cfg := newMetadataTestStoreForWorkspace(t, oldWorkspace)
 	targetCfg := loadMetadataTestConfig(t, sharedTarget, cfg.PersistenceRoot)
-	oldBinding, err := store.RegisterWorkspaceBinding(context.Background(), cfg.WorkspaceRoot)
+	oldBinding, err := store.CreateProjectForWorkspaceWithKey(context.Background(), cfg.WorkspaceRoot, "Project", "")
 	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding oldWorkspace: %v", err)
+		t.Fatalf("CreateProjectForWorkspaceWithKey oldWorkspace: %v", err)
 	}
-	targetBinding, err := store.RegisterWorkspaceBinding(context.Background(), targetCfg.WorkspaceRoot)
+	targetBinding, err := store.CreateProjectForWorkspaceWithKey(context.Background(), targetCfg.WorkspaceRoot, "Project", "")
 	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding sharedTarget: %v", err)
+		t.Fatalf("CreateProjectForWorkspaceWithKey sharedTarget: %v", err)
 	}
 	rebound, err := store.RebindWorkspace(context.Background(), oldWorkspace, sharedTarget)
 	if err != nil {
@@ -949,8 +947,8 @@ func TestRebindWorkspaceRejectsAmbiguousOldPath(t *testing.T) {
 	newWorkspace := t.TempDir()
 	store, cfg := newMetadataTestStoreForWorkspace(t, oldWorkspace)
 
-	if _, err := store.RegisterWorkspaceBinding(context.Background(), cfg.WorkspaceRoot); err != nil {
-		t.Fatalf("RegisterWorkspaceBinding oldWorkspace: %v", err)
+	if _, err := store.CreateProjectForWorkspaceWithKey(context.Background(), cfg.WorkspaceRoot, "Project", ""); err != nil {
+		t.Fatalf("CreateProjectForWorkspaceWithKey oldWorkspace: %v", err)
 	}
 	if _, err := store.CreateProjectForWorkspaceWithKey(context.Background(), cfg.WorkspaceRoot, "second", ""); err != nil {
 		t.Fatalf("CreateProjectForWorkspace duplicate: %v", err)
@@ -1382,95 +1380,46 @@ func TestRebindWorkspaceExpectedBindingRejectsOldRootReuse(t *testing.T) {
 	}
 }
 
-func TestRegisterWorkspaceBindingConvergesUnderConcurrentFirstRegistration(t *testing.T) {
-	ctx := context.Background()
-	workspace := t.TempDir()
-	cfg := loadMetadataTestConfig(t, workspace, filepath.Join(t.TempDir(), "persistence"))
-	open := metadataTestStoreOpener(t, cfg.PersistenceRoot)
-	storeA, storeB := open(), open()
-
-	barrier := make(chan struct{})
-	var once sync.Once
-	var reached atomic.Int32
-	registerWorkspaceBindingAfterLookupMissHook = func() {
-		if reached.Add(1) == 2 {
-			once.Do(func() { close(barrier) })
-		}
-		<-barrier
+func TestConcurrentWorkspaceAttachmentReturnsOneBinding(t *testing.T) {
+	store, _, project, open := newReopenableMetadataTestStore(t)
+	dir := t.TempDir()
+	target := filepath.Join(dir, "repo ")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		registerWorkspaceBindingAfterLookupMissHook = nil
-		once.Do(func() { close(barrier) })
-	})
-
-	results := make(chan Binding, 2)
-	errs := make(chan error, 2)
-	run := func(store *Store) {
-		binding, err := store.RegisterWorkspaceBinding(ctx, cfg.WorkspaceRoot)
-		if err != nil {
-			errs <- err
-			return
-		}
-		results <- binding
+	root := filepath.Join(dir, "alias")
+	if err := os.Symlink(target, root); err != nil {
+		t.Fatal(err)
 	}
-	go run(storeA)
-	go run(storeB)
-
-	bindings := make([]Binding, 0, 2)
-	for len(bindings) < 2 {
-		select {
-		case err := <-errs:
-			t.Fatalf("RegisterWorkspaceBinding concurrent call: %v", err)
-		case binding := <-results:
-			bindings = append(bindings, binding)
-		}
+	type outcome struct {
+		ProjectWorkspaceAttachResult
+		err error
 	}
-	if bindings[0].ProjectID != bindings[1].ProjectID || bindings[0].WorkspaceID != bindings[1].WorkspaceID {
-		t.Fatalf("concurrent bindings diverged: %+v vs %+v", bindings[0], bindings[1])
+	results := make(chan outcome, 2)
+	for _, db := range []*Store{store, open()} {
+		go func() {
+			result, err := db.AttachWorkspaceToProjectWithResult(t.Context(), project.ProjectID, root)
+			results <- outcome{result, err}
+		}()
 	}
-	resolved, err := storeA.EnsureWorkspaceBinding(ctx, cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("EnsureWorkspaceBinding after concurrent registration: %v", err)
-	}
-	if resolved.ProjectID != bindings[0].ProjectID || resolved.WorkspaceID != bindings[0].WorkspaceID {
-		t.Fatalf("resolved binding mismatch: got %+v want %+v", resolved, bindings[0])
-	}
-	var projectCount int
-	if err := storeA.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM projects").Scan(&projectCount); err != nil {
-		t.Fatalf("count projects: %v", err)
-	}
-	if projectCount != 1 {
-		t.Fatalf("project count = %d, want 1", projectCount)
-	}
-	var workspaceCount int
-	if err := storeA.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspaces").Scan(&workspaceCount); err != nil {
-		t.Fatalf("count workspaces: %v", err)
-	}
-	if workspaceCount != 1 {
-		t.Fatalf("workspace count = %d, want 1", workspaceCount)
+	first, second := <-results, <-results
+	if first.err != nil || second.err != nil || first.Attached == second.Attached || first.Binding != second.Binding {
+		t.Fatalf("concurrent attachment outcomes: %+v, %+v", first, second)
 	}
 }
 
-func TestInsertWorkspaceBindingRollsBackProjectOnWorkspaceFailure(t *testing.T) {
-	ctx := context.Background()
+func TestCreateProjectRollsBackOnWorkspaceFailure(t *testing.T) {
 	store, cfg := newMetadataTestStoreWithoutBinding(t)
-	canonicalRoot, err := config.CanonicalWorkspaceRoot(cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("CanonicalWorkspaceRoot: %v", err)
+	if _, err := store.db.ExecContext(t.Context(), `CREATE TRIGGER reject_workspace BEFORE INSERT ON workspaces
+		BEGIN SELECT RAISE(ABORT, 'workspace insertion failed'); END`); err != nil {
+		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	insertWorkspaceBindingAfterProjectUpsertHook = cancel
-	t.Cleanup(func() { insertWorkspaceBindingAfterProjectUpsertHook = nil })
-	_, err = store.insertWorkspaceBinding(ctx, canonicalRoot, filepath.Base(canonicalRoot), "", filepath.Base(canonicalRoot), "project-cancelled", "workspace-cancelled", time.Now().UTC(), true)
-	if err == nil {
-		t.Fatal("expected insertWorkspaceBinding to fail after context cancellation")
+	if _, err := store.CreateProjectForWorkspaceWithKey(t.Context(), cfg.WorkspaceRoot, "Project", ""); err == nil {
+		t.Fatal("expected Project creation to fail")
 	}
-	var projectCount int
-	if err := store.db.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM projects WHERE id = ?", "project-cancelled").Scan(&projectCount); err != nil {
-		t.Fatalf("count cancelled project: %v", err)
-	}
-	if projectCount != 0 {
-		t.Fatalf("expected cancelled project insert to roll back, got %d rows", projectCount)
+	var count int
+	if err := store.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM projects").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("projects after failed Workspace insertion: %d, err=%v", count, err)
 	}
 }
 

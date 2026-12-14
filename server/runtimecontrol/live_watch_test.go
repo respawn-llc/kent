@@ -15,6 +15,7 @@ import (
 	"core/server/attentionnotify"
 	"core/server/llm"
 	"core/server/registry"
+	"core/server/runtimeview"
 	"core/server/tools"
 	servicecontract "core/shared/apicontract"
 	"core/shared/clientui"
@@ -35,18 +36,18 @@ func mustRuntimeControlStepID(t *testing.T) runtimeids.StepID {
 }
 
 type liveWatchPromptSourceStub struct {
-	items  []registry.PendingPromptSnapshot
+	items  []runtimeview.PendingPromptSnapshot
 	listed chan struct{}
 }
 
-func (s liveWatchPromptSourceStub) ListPendingPrompts(string) []registry.PendingPromptSnapshot {
+func (s liveWatchPromptSourceStub) ListPendingPrompts(string) []runtimeview.PendingPromptSnapshot {
 	if s.listed != nil {
 		select {
 		case s.listed <- struct{}{}:
 		default:
 		}
 	}
-	return append([]registry.PendingPromptSnapshot(nil), s.items...)
+	return append([]runtimeview.PendingPromptSnapshot(nil), s.items...)
 }
 
 type failingLiveWatchAttention struct{ err error }
@@ -61,19 +62,19 @@ func (f failingLiveWatchAttention) SubscribeSessionAttentionNotifications(contex
 
 type liveWatchMutablePromptSource struct {
 	mu    sync.RWMutex
-	items []registry.PendingPromptSnapshot
+	items []runtimeview.PendingPromptSnapshot
 }
 
-func (s *liveWatchMutablePromptSource) ListPendingPrompts(string) []registry.PendingPromptSnapshot {
+func (s *liveWatchMutablePromptSource) ListPendingPrompts(string) []runtimeview.PendingPromptSnapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return append([]registry.PendingPromptSnapshot(nil), s.items...)
+	return append([]runtimeview.PendingPromptSnapshot(nil), s.items...)
 }
 
-func (s *liveWatchMutablePromptSource) set(items ...registry.PendingPromptSnapshot) {
+func (s *liveWatchMutablePromptSource) set(items ...runtimeview.PendingPromptSnapshot) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.items = append([]registry.PendingPromptSnapshot(nil), items...)
+	s.items = append([]runtimeview.PendingPromptSnapshot(nil), items...)
 }
 
 type liveWatchObservedAttention struct {
@@ -146,7 +147,7 @@ func TestLiveWatchReturnsInitialPendingQuestionWhenNoRunIsActive(t *testing.T) {
 	sessionID := store.Meta().SessionID
 	attention := registry.NewRuntimeRegistry(service.metadata).WithAttentionNotifications(attentionnotify.NewBroker(), testharness.SessionNavigationBinding)
 	service.WithLiveWatchPromptSources(
-		liveWatchPromptSourceStub{items: []registry.PendingPromptSnapshot{{
+		liveWatchPromptSourceStub{items: []runtimeview.PendingPromptSnapshot{{
 			Request:   tools.AskQuestionRequest{ToolCallID: "ask-1", StepID: mustRuntimeControlStepID(t).String(), Question: "Continue?"},
 			CreatedAt: time.Now().UTC(),
 		}}},
@@ -230,12 +231,11 @@ func TestLiveWatchPromptWakeWinsWhileRunIsBlocked(t *testing.T) {
 	<-observed.subscribed
 
 	now := time.Now().UTC()
-	askView.set(registry.PendingPromptSnapshot{
+	askView.set(runtimeview.PendingPromptSnapshot{
 		Request:   tools.AskQuestionRequest{ToolCallID: "ask-1", StepID: mustRuntimeControlStepID(t).String(), Question: "Continue?"},
 		CreatedAt: now,
 	})
 	if err := broker.PublishPending(
-		attentionnotify.RoutingScope{Kind: attentionnotify.RoutingSessionPrompt, SessionID: store.Meta().SessionID},
 		clientui.AttentionNotification{
 			ID:         clientui.AttentionNotificationID{Kind: clientui.AttentionNotificationKindQuestion, UUID: "ask-1"},
 			OccurredAt: now,

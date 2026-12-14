@@ -86,10 +86,8 @@ func resolveGatewayTestConfig(t *testing.T, workspace string) serverbootstrap.Co
 
 func registerGatewayTestBinding(t *testing.T, store *metadata.Store, cfg config.App) metadata.Binding {
 	t.Helper()
-	binding, err := store.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, store, cfg.WorkspaceRoot)
+
 	return binding
 }
 

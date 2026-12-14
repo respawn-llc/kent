@@ -148,10 +148,11 @@ func TestRuntimeNativeThinkingUsesActualConnectionDespiteLockedProvider(t *testi
 		{name: "custom actual with native locked", actual: custom, locked: firstParty},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			lockedCaps, err := llm.ResolveConnectionCapabilities(test.locked)
+			lockedProvider, err := llm.ResolveProviderConnection(test.locked)
 			if err != nil {
 				t.Fatal(err)
 			}
+			lockedCaps := lockedProvider.Capabilities
 			root := t.TempDir()
 			store := newRuntimeWireSession(t, root, "locked-provider-thinking")
 			if err := store.AdoptOriginalThinkingEffort("high"); err != nil {
@@ -229,18 +230,14 @@ func TestRuntimeAcceptsNextTurnAfterConnectionReauthentication(t *testing.T) {
 	}
 	client := &http.Client{Transport: httpclient.NewURLRewriteTransport(target, server.Client().Transport, "")}
 	fixture := newExpiredConnectionRuntime(t, RuntimeClientFactoryFunc(func(ctx context.Context, request RuntimeClientRequest) (llm.Client, error) {
-		capabilities, err := llm.ResolveConnectionCapabilities(request.Connection.Definition)
-		if err != nil {
-			return nil, err
-		}
-		selected, err := llm.ResolveConnectionVariant(request.Connection.Definition)
+		provider, err := llm.ResolveProviderConnection(request.Connection.Definition)
 		if err != nil {
 			return nil, err
 		}
 		return llm.NewProviderClient(llm.ProviderClientOptions{
-			Registration: selected, Model: request.ActiveSettings.Model, Auth: request.Connection.Auth,
+			Registration: provider.Registration, Model: request.ActiveSettings.Model, Auth: request.Connection.Auth,
 			HTTPClient: client, ContextWindowTokens: request.ActiveSettings.ModelContextWindow,
-			ProviderCapabilitiesOverride: &capabilities, RequestCapabilities: &request.RequestCapabilities,
+			ProviderCapabilitiesOverride: &provider.Capabilities, RequestCapabilities: &request.RequestCapabilities,
 		})
 	}))
 	if _, err := fixture.wiring.Engine.SubmitUserMessage(t.Context(), "failed turn"); !errors.Is(err, auth.ErrOAuthRefreshFailed) {

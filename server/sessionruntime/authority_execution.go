@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -331,6 +330,7 @@ type executionPromptEntry struct {
 	snapshot        ExecutionPromptSnapshot
 	response        chan executionPromptResult
 	publicationDone chan struct{}
+	pendingErr      error
 	approval        *approvalPromptLifecycle
 }
 
@@ -405,8 +405,9 @@ func (s *executionPromptStore) Await(ctx context.Context, req tools.AskQuestionR
 	s.pending[toolCallID] = entry
 	s.mu.Unlock()
 	if err := s.publishPending(snapshot); err != nil {
+		entry.pendingErr = err
 		s.mu.Lock()
-		delete(s.pending, toolCallID)
+		s.removePromptEntryLocked(toolCallID, entry)
 		s.mu.Unlock()
 		close(entry.publicationDone)
 		return nil, err
@@ -420,12 +421,9 @@ func (s *executionPromptStore) Await(ctx context.Context, req tools.AskQuestionR
 	}
 	defer func() {
 		s.mu.Lock()
-		current := s.pending[toolCallID]
-		if current == entry {
-			delete(s.pending, toolCallID)
-		}
+		removed := s.removePromptEntryLocked(toolCallID, entry)
 		s.mu.Unlock()
-		if current == entry {
+		if removed {
 			if err := s.publishResolved(snapshot); err != nil && returnErr == nil {
 				returnErr = err
 			}
@@ -482,6 +480,10 @@ func (s *executionPromptStore) publishClosure(closure executionPromptClosure) er
 	var publicationErr error
 	for _, entry := range closure.questions {
 		<-entry.publicationDone
+		if entry.pendingErr != nil {
+			publicationErr = errors.Join(publicationErr, entry.pendingErr)
+			continue
+		}
 		publicationErr = errors.Join(publicationErr, s.publishResolved(entry.snapshot))
 	}
 	return publicationErr
@@ -517,44 +519,25 @@ func (s *executionPromptStore) hasPendingID(requestID string) bool {
 	return exists
 }
 
-func (s *executionPromptStore) pendingReferences() ([]PendingPromptReference, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.pendingReferencesLocked()
-}
-
-func (s *executionPromptStore) tryPendingReferences() ([]PendingPromptReference, bool, error) {
+func (s *executionPromptStore) tryPendingReferences() (PendingPromptReferences, bool, error) {
 	if !s.mu.TryRLock() {
 		return nil, false, nil
 	}
 	defer s.mu.RUnlock()
-	references, err := s.pendingReferencesLocked()
-	return references, true, err
-}
-
-func (s *executionPromptStore) pendingReferencesLocked() ([]PendingPromptReference, error) {
-	references := make([]PendingPromptReference, 0, len(s.pending))
+	references := make(PendingPromptReferences, len(s.pending))
 	for requestID, entry := range s.pending {
 		if entry == nil {
-			return nil, errors.New("pending prompt store contains a nil entry")
+			return nil, true, errors.New("pending prompt store contains a nil entry")
 		}
-		reference := PendingPromptReference{
-			ToolCallID: runtimeids.ToolCallID(requestID),
-		}
+		reference := PendingPromptReference{StepID: entry.snapshot.Request.StepID}
 		if entry.snapshot.Request.Approval {
 			reference.Kind = PendingPromptKindSessionApproval
 		} else {
 			reference.Kind = PendingPromptKindQuestion
 		}
-		references = append(references, reference)
+		references[runtimeids.ToolCallID(requestID)] = reference
 	}
-	sort.Slice(references, func(i, j int) bool {
-		if references[i].ToolCallID != references[j].ToolCallID {
-			return references[i].ToolCallID < references[j].ToolCallID
-		}
-		return references[i].Kind < references[j].Kind
-	})
-	return references, nil
+	return references, true, nil
 }
 
 func (s *executionPromptStore) publishPending(snapshot ExecutionPromptSnapshot) error {

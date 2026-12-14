@@ -17,7 +17,7 @@ func TestSessionShortIDsAreStableAcrossUpdatesAndProjects(t *testing.T) {
 	first := createMetadataTestSession(t, store, cfg, binding)
 	otherConfig := cfg
 	otherConfig.WorkspaceRoot = t.TempDir()
-	otherBinding, err := store.RegisterWorkspaceBinding(t.Context(), otherConfig.WorkspaceRoot)
+	otherBinding, err := store.CreateProjectForWorkspaceWithKey(t.Context(), otherConfig.WorkspaceRoot, "Project", "")
 	if err != nil {
 		t.Fatal(err)
 	}

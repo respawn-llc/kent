@@ -66,13 +66,7 @@ func controllerTaskFixtureInStoreWithGraph(
 ) controllerTaskFixture {
 	t.Helper()
 	ctx := context.Background()
-	binding, err := meta.RegisterWorkspaceBinding(ctx, workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := meta.SetProjectKey(ctx, binding.ProjectID, "CTL"); err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, meta, workspace)
 	store, err := workflowstore.New(meta, workflowstore.WithRoleResolver(testsetup.QuestionsEnabled("coder")))
 	if err != nil {
 		t.Fatal(err)
@@ -155,9 +149,9 @@ func controllerTaskFixtureInStoreWithGraph(
 	}
 }
 
-func (f controllerTaskFixture) prepareSession(ctx context.Context, input workflowstore.CurrentNodeStartContext) (CurrentNodePreparation, error) {
+func (f controllerTaskFixture) prepareSession(ctx context.Context, input workflowstore.CurrentNodeStartContext) (*workflowstore.PlannedCurrentNodeSession, error) {
 	if input.Node.Kind == workflow.NodeKindScript {
-		return CurrentNodePreparation{}, nil
+		return nil, nil
 	}
 	planned := &workflowstore.PlannedCurrentNodeSession{CurrentNode: input.CurrentNode.Reference}
 	if input.CurrentNode.SessionID != nil {
@@ -170,18 +164,18 @@ func (f controllerTaskFixture) prepareSession(ctx context.Context, input workflo
 		}
 		creation, err := session.PrepareCreation(session.CreationRequest{Target: creationTarget})
 		if err != nil {
-			return CurrentNodePreparation{}, err
+			return nil, err
 		}
 		snapshot, err := f.metadata.PrepareSessionSnapshot(ctx, creation.Snapshot(), metadata.SessionExecutionTargetUpdate{
 			SessionID: id.String(), Workspace: &metadata.SessionExecutionTargetUpdateWorkspace{ID: f.binding.WorkspaceID}, CwdRelpath: ".",
 		})
 		if err != nil {
-			return CurrentNodePreparation{}, err
+			return nil, err
 		}
 		planned.SessionID, planned.Snapshot = id, &snapshot
 		f.creations[id] = creation
 	}
-	return CurrentNodePreparation{Session: planned, Assignment: completedCurrentNodeAssignmentSteer{receipt: session.CommitReceipt{Committed: true}}}, nil
+	return planned, nil
 }
 
 func (f controllerTaskFixture) reference(t *testing.T, index int) workflow.CurrentNodeReference {
@@ -222,13 +216,13 @@ func (f *controllerQueueFixture) store() *currentNodeControllerStore {
 	return &currentNodeControllerStore{Store: f.tasks[0].store, queueFixture: f}
 }
 
-func (f *controllerQueueFixture) prepare(ctx context.Context, input workflowstore.CurrentNodeStartContext) (CurrentNodePreparation, error) {
+func (f *controllerQueueFixture) prepareSession(ctx context.Context, input workflowstore.CurrentNodeStartContext) (*workflowstore.PlannedCurrentNodeSession, error) {
 	for _, task := range f.tasks {
 		if task.task.ID == input.Task.ID {
 			return task.prepareSession(ctx, input)
 		}
 	}
-	return CurrentNodePreparation{}, errors.New("queue fixture has no matching Task")
+	return nil, errors.New("queue fixture has no matching Task")
 }
 
 func (f *controllerQueueFixture) seed(ctx context.Context, controller *CurrentNodeController, taskID workflow.TaskID, approval bool) (workflow.CurrentNodeReference, error) {
@@ -282,12 +276,12 @@ func (f *controllerQueueFixture) seed(ctx context.Context, controller *CurrentNo
 	}
 	var sessions []workflowstore.PlannedCurrentNodeSession
 	for _, input := range plan.StartContexts() {
-		prepared, err := task.prepareSession(ctx, input)
+		planned, err := task.prepareSession(ctx, input)
 		if err != nil {
 			return workflow.CurrentNodeReference{}, err
 		}
-		if prepared.Session != nil {
-			sessions = append(sessions, *prepared.Session)
+		if planned != nil {
+			sessions = append(sessions, *planned)
 		}
 	}
 	started, err := task.store.CommitTaskStart(ctx, plan, sessions)
@@ -334,33 +328,39 @@ func (f *controllerQueueFixture) automatic(controller *CurrentNodeController, re
 		if seen[reference.TaskID] {
 			continue
 		}
-		source, err := f.seed(context.Background(), controller, reference.TaskID, false)
-		if err != nil {
+		if err := f.completeAutomatic(controller, reference.TaskID); err != nil {
 			f.t.Fatal(err)
 		}
 		seen[reference.TaskID] = true
-		completed := make(chan error, 1)
-		handle := startLiveTestWorkflowScript(f.t, controller, controller.authority, source, sessionruntime.DetachedScriptExecutionRequest{
-			Command: sessionruntime.ScriptCommand{Path: "/bin/sh", Args: []string{"-c", "true"}},
-			Finalize: func(ctx context.Context, scope sessionruntime.ExecutionScope, _ sessionruntime.ScriptResult, runErr error) error {
-				if runErr == nil {
-					result, err := controller.CompleteScriptCurrentNode(ctx, workflowruntime.ScriptCompletionRequest{ScopeID: scope.ID(), TransitionID: "split"})
-					runErr = err
-					if err == nil {
-						runErr = result.Continuation.Continue(ctx, nil)
-					}
-				}
-				completed <- runErr
-				return runErr
-			},
-		})
-		if err := <-completed; err != nil {
-			f.t.Fatal(err)
-		}
-		if err := handle.Wait(context.Background()); err != nil {
-			f.t.Fatal(err)
-		}
 	}
+}
+
+func (f *controllerQueueFixture) completeAutomatic(controller *CurrentNodeController, taskID workflow.TaskID) error {
+	handle, err := f.startAutomaticCompletion(controller, taskID)
+	if err != nil {
+		return err
+	}
+	return handle.Wait(context.Background())
+}
+
+func (f *controllerQueueFixture) startAutomaticCompletion(controller *CurrentNodeController, taskID workflow.TaskID) (sessionruntime.ExecutionHandle, error) {
+	source, err := f.seed(context.Background(), controller, taskID, false)
+	if err != nil {
+		return nil, err
+	}
+	return startLiveTestWorkflowScript(f.t, controller, controller.authority, source, sessionruntime.DetachedScriptExecutionRequest{
+		Command: sessionruntime.ScriptCommand{Path: "/bin/sh", Args: []string{"-c", "true"}},
+		Finalize: func(ctx context.Context, scope sessionruntime.ExecutionScope, _ sessionruntime.ScriptResult, runErr error) error {
+			if runErr != nil {
+				return runErr
+			}
+			result, err := controller.CompleteScriptCurrentNode(ctx, workflowruntime.ScriptCompletionRequest{ScopeID: scope.ID(), TransitionID: "split"})
+			if err != nil {
+				return err
+			}
+			return result.Continuation.Continue(ctx, nil)
+		},
+	}), nil
 }
 
 func (f controllerTaskFixture) branchPlan(t *testing.T) workflowstore.ManualMovePlan {
@@ -396,11 +396,11 @@ func (f controllerTaskFixture) moveBranches(t *testing.T, plan workflowstore.Man
 	ctx := context.Background()
 	var sessions []workflowstore.PlannedCurrentNodeSession
 	for _, input := range plan.StartContexts() {
-		prepared, err := f.prepareSession(ctx, input)
+		planned, err := f.prepareSession(ctx, input)
 		if err != nil {
 			t.Fatal(err)
 		}
-		sessions = append(sessions, *prepared.Session)
+		sessions = append(sessions, *planned)
 	}
 	moved, err := f.store.CommitManualMove(ctx, plan, sessions)
 	if err != nil {
@@ -421,17 +421,25 @@ func (r controllerTaskRunner) PrepareCurrentNode(ctx context.Context, input work
 			return CurrentNodePreparation{}, err
 		}
 	}
-	return r.fixture.prepareSession(ctx, input)
+	if input.Node.Kind == workflow.NodeKindScript {
+		return CurrentNodePreparation{}, nil
+	}
+	planned, err := r.fixture.prepareSession(ctx, input)
+	if err != nil {
+		return CurrentNodePreparation{}, err
+	}
+	reference := input.CurrentNode.Reference
+	start := func(ctx context.Context, delivery workflowruntime.TaskPromptDelivery, _ func(), _ workflowruntime.Controller) (sessionruntime.ExecutionHandle, error) {
+		if r.start != nil {
+			return r.start(ctx, reference, delivery)
+		}
+		<-ctx.Done()
+		return nil, errors.New("controller test startup stopped")
+	}
+	return NewAgentPreparation(planned, func(context.Context) (AgentStart, error) { return start, nil }), nil
 }
 func (r controllerTaskRunner) PrepareScriptPublication(context.Context, workflow.CurrentNodeReference, workflowruntime.Controller) (CurrentNodeScriptPublication, error) {
 	return nil, nil
-}
-func (r controllerTaskRunner) StartAgentCurrentNode(ctx context.Context, reference workflow.CurrentNodeReference, delivery workflowruntime.TaskPromptDelivery, _ CurrentNodeAssignmentSteer, _ func(), _ workflowruntime.Controller) (sessionruntime.ExecutionHandle, error) {
-	if r.start != nil {
-		return r.start(ctx, reference, delivery)
-	}
-	<-ctx.Done()
-	return nil, errors.New("controller test startup stopped")
 }
 
 func (f controllerTaskFixture) controller(t *testing.T, runner CurrentNodePublicationRunner) *CurrentNodeController {

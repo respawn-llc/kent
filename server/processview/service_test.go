@@ -25,6 +25,7 @@ import (
 	processpb "core/shared/protoapi/gen/kent/api/process"
 	"core/shared/serverapi"
 	"core/shared/toolspec"
+
 	"google.golang.org/protobuf/proto"
 )
 
@@ -480,10 +481,8 @@ func newProcessViewFixtureWithMembership(
 	workspace := t.TempDir()
 	root := t.TempDir()
 	owner := testsetup.OpenStore(t, root)
-	binding, err := owner.RegisterWorkspaceBinding(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, owner, workspace)
+
 	if err := owner.ImportSessionSnapshot(t.Context(), session.PersistedStoreSnapshot{
 		SessionDir: filepath.Join(root, "projects", binding.ProjectID, "sessions", "session-1"),
 		Meta: session.Meta{

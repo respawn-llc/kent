@@ -234,7 +234,7 @@ func TestBindingOneAllowedConnectionParticipatesInGlobalLRU(t *testing.T) {
 	allocator := NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), 0)
 	planner := newTestPlanner(app, t.TempDir(), sessiontest.NewMemoryPersistence(session.EventLogVersionV2).Options()...)
 	planner.Rotation = allocator
-	plan, err := planner.PlanSession(t.Context(), SessionRequest{
+	plan, err := planNewTestSession(t.Context(), planner, SessionRequest{
 		Mode: ModeInteractive, Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()),
 	})
 	if err != nil {
@@ -282,13 +282,13 @@ func TestAllocatedMemberCapabilitiesPreserveAuthoredModelAndPrompt(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		target := prepared.Target
-		if target == nil || target.Settings.Model != "operator-model" || !reflect.DeepEqual(target.Settings.SystemPromptFile, prompt) {
+		target := prepared.target
+		if target.Settings.Model != "operator-model" || !reflect.DeepEqual(target.Settings.SystemPromptFile, prompt) {
 			t.Fatalf("authored model/prompt changed: %+v", target)
 		}
 		if !reflect.DeepEqual(target.Settings.Connection, config.SingleConnection(want.id)) ||
-			prepared.ProviderCapabilities == nil || prepared.ProviderCapabilities.SupportsFastMode != want.fast {
-			t.Fatalf("actual-member preparation = %+v, capabilities=%+v", target, prepared.ProviderCapabilities)
+			prepared.providerCapabilities.SupportsFastMode != want.fast {
+			t.Fatalf("actual-member preparation = %+v, capabilities=%+v", target, prepared.providerCapabilities)
 		}
 	}
 }
@@ -305,7 +305,7 @@ func TestFreshLaunchUsesAllocatedConnectionWithoutSecondSelection(t *testing.T) 
 	planner := newTestPlanner(app, t.TempDir(), sessiontest.NewMemoryPersistence(session.EventLogVersionV2).Options()...)
 	planner.Rotation = rotation
 	for _, want := range []config.ConnectionID{"a", "b", "a"} {
-		plan, err := planner.PlanSession(t.Context(), SessionRequest{
+		plan, err := planNewTestSession(t.Context(), planner, SessionRequest{
 			Mode: ModeInteractive, Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()),
 		})
 		if err != nil {
@@ -326,7 +326,7 @@ func TestFreshLaunchUsesAllocatedConnectionWithoutSecondSelection(t *testing.T) 
 	app.Settings.Connection = config.SingleConnection("a")
 	delete(app.Settings.Connections, "a")
 	planner.Config = app
-	plan, err := planner.PlanSession(t.Context(), SessionRequest{
+	plan, err := planNewTestSession(t.Context(), planner, SessionRequest{
 		Mode: ModeInteractive, Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()),
 	})
 	if err != nil {
@@ -422,7 +422,7 @@ func TestSavedConnectionPrecedesCurrentRoleProviderPreparation(t *testing.T) {
 			}
 			planner := newPersistenceBackedTestPlanner(app, filepath.Dir(store.Dir()), persistence)
 			planner.Rotation = NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), 0)
-			plan, err := planner.PlanSession(t.Context(), SessionRequest{
+			plan, err := planExistingTestSession(t.Context(), planner, SessionRequest{
 				Mode: ModeHeadless, Intent: serverapi.OpenExistingSessionLaunchIntent(id),
 			})
 			if (err != nil) != test.wantError {
@@ -430,16 +430,6 @@ func TestSavedConnectionPrecedesCurrentRoleProviderPreparation(t *testing.T) {
 			}
 			if err == nil && !reflect.DeepEqual(plan.ActiveSettings.Connection, config.SingleConnection("work")) {
 				t.Fatalf("resume connection = %v", plan.ActiveSettings.Connection)
-			}
-			prepared, err := planner.SelectedSessionPromptFacingTargetFromMeta(t.Context(), before, true)
-			if err != nil {
-				t.Fatal(err)
-			}
-			preparedPlan, err := planner.PlanSession(t.Context(), SessionRequest{
-				Mode: ModeHeadless, Intent: serverapi.OpenExistingSessionLaunchIntent(id), PreparedPromptFacingTarget: &prepared,
-			})
-			if err != nil || !reflect.DeepEqual(preparedPlan.ActiveSettings.Connection, prepared.Settings.Connection) {
-				t.Fatalf("prepared connection %v, launched %v: %v", prepared.Settings.Connection, preparedPlan.ActiveSettings.Connection, err)
 			}
 			if saved := store.Meta().ConnectionID; saved == nil || *saved != test.saved {
 				t.Fatalf("planning changed stored binding: %v", saved)
@@ -466,7 +456,7 @@ func TestPreparedAgentReplacementStaysInsideConfiguredSelection(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			target := prepared.Target
+			target := prepared.target
 			selected, err := rotation.SelectReplacement(t.Context(), target.Settings, target.ConnectionScope, map[config.ConnectionID]struct{}{"a": {}})
 			if err != nil || selected != "b" {
 				t.Fatalf("role fallback = %s, %v", selected, err)

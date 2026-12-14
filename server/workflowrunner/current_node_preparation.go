@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 
 	"core/server/agentruntime"
 	"core/server/launch"
@@ -35,9 +36,6 @@ func (s *Starter) PrepareCurrentNode(
 	input workflowstore.CurrentNodeStartContext,
 	delivery workflowruntime.TaskPromptDelivery,
 ) (workflowexecution.CurrentNodePreparation, error) {
-	if s.closed.Load() {
-		return workflowexecution.CurrentNodePreparation{}, errors.New("workflow runtime starter closed")
-	}
 	if input.Node.Kind == workflow.NodeKindScript {
 		_, err := currentNodeScriptCommand(input, s.cfg.PersistenceRoot)
 		return workflowexecution.CurrentNodePreparation{}, err
@@ -110,7 +108,7 @@ func (s *Starter) PrepareCurrentNode(
 	}
 	if fresh && input.CurrentNode.SessionID == nil {
 		prepared, err := planner.PrepareSession(ctx, launch.SessionPreparationRequest{
-			Request:   launch.SessionRequest{Mode: launch.ModeHeadless, Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()), PreparedPromptFacingTarget: freshOverrides.Target},
+			Request:   launch.SessionRequest{Mode: launch.ModeHeadless, Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()), PreparedOverrides: freshOverrides},
 			SessionID: *id, ExecutionTarget: target, ProjectID: input.Task.ProjectID, ManagedWorktreeRoots: roots,
 		})
 		if err != nil {
@@ -132,7 +130,7 @@ func (s *Starter) PrepareCurrentNode(
 			}
 			preparation.creation = &creation
 			meta = creation.Snapshot().Meta
-			meta.ConnectionID, err = freshOverrides.Target.Settings.Connection.ConcreteID()
+			meta.ConnectionID, err = freshOverrides.ConnectionID()
 			if err != nil {
 				return workflowexecution.CurrentNodePreparation{}, err
 			}
@@ -216,12 +214,9 @@ func (s *Starter) PrepareCurrentNode(
 	}
 	thinking := workflowThinkingMutationFor(input, selection, delivery)
 	prepareTarget := func(ctx context.Context, planner launch.Planner, plan launch.SessionPlan, meta session.Meta, prepared *launch.PreparedRunPromptOverrides) (launch.SessionPlan, error) {
-		var err error
+		required := plan.RequiredTools
 		if selection.Origin == workflow.AssigneeOriginTransitionSelected {
-			plan, err = launch.WithRequiredRunPromptTools(plan, []toolspec.ID{toolspec.ToolAskQuestion})
-			if err != nil {
-				return launch.SessionPlan{}, err
-			}
+			required = append(slices.Clone(required), toolspec.ToolAskQuestion)
 		}
 		if prepared == nil {
 			resolved, err := launch.PrepareRunPromptOverridesWithContext(ctx, planner.Config, overrides, launch.RunPromptPreparationContext{
@@ -234,8 +229,8 @@ func (s *Starter) PrepareCurrentNode(
 			}
 			prepared = &resolved
 		}
-		target, _, err := planner.ApplyPreparedRunPromptOverridesFromMeta(plan, meta, overrides, *prepared, launch.RunPromptOverrideOptions{
-			RequiredTools: plan.RequiredTools, WorkflowThinking: thinking,
+		target, _, err := planner.ApplyPreparedRunPromptOverridesFromMeta(plan, meta, *prepared, launch.RunPromptOverrideOptions{
+			RequiredTools: required, WorkflowThinking: thinking,
 		})
 		return target, err
 	}
@@ -329,14 +324,7 @@ func (s *Starter) PrepareCurrentNode(
 		}
 		binding.Snapshot = &snapshot
 	}
-	return workflowexecution.CurrentNodePreparation{
-		Session: binding,
-		Assignment: &currentNodeAgentAssignmentSteer{
-			reference: input.CurrentNode.Reference, input: input, prepared: prepared,
-			starter: s, assignment: assignment, ready: make(chan struct{}),
-			planned: preparation, delivery: delivery,
-		},
-	}, nil
+	return workflowexecution.NewAgentPreparation(binding, s.bindAgentStart(input, preparation, prepared, assignment, thinking, delivery)), nil
 }
 
 func (s *Starter) finalizeCurrentNodeAgent(ctx context.Context, input workflowstore.CurrentNodeStartContext, prepared preparedCurrentNodeAgentSession) (preparedCurrentNodeAgentSession, runtime.WorkflowAssignment, error) {

@@ -116,10 +116,7 @@ func (a *Authority) buildAgentResource(
 		if err != nil {
 			return nil, err
 		}
-		required, err := launch.WithRequiredRunPromptTools(launch.SessionPlan{ActiveSettings: copiedPlan.options.Settings, EnabledTools: copiedPlan.options.EnabledTools}, copiedPlan.options.RequiredTools)
-		if err != nil {
-			return nil, err
-		}
+		required := launch.WithRequiredRunPromptTools(launch.SessionPlan{ActiveSettings: copiedPlan.options.Settings, EnabledTools: copiedPlan.options.EnabledTools}, copiedPlan.options.RequiredTools)
 		copiedPlan.options.Settings, copiedPlan.options.EnabledTools = required.ActiveSettings, required.EnabledTools
 		if required.QuestionsEnabled {
 			copiedPlan.options.QuestionsEnabled = textutil.Value(true)

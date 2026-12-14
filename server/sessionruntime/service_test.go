@@ -38,6 +38,20 @@ import (
 	"core/shared/toolspec"
 )
 
+func planActivation(ctx context.Context, planner launch.Planner, request launch.SessionRequest) (launch.SessionPlan, error) {
+	id, _ := request.Intent.SessionID()
+	record, err := planner.ResolveExistingSession(ctx, id)
+	if err != nil {
+		return launch.SessionPlan{}, err
+	}
+	prepared, _, err := planner.PrepareExistingSelection(ctx, request.Mode, serverapi.RunPromptOverrides{}, *record.Meta)
+	if err != nil {
+		return launch.SessionPlan{}, err
+	}
+	plan, _, err := planner.PlanPersistedSessionWithPreparedOverrides(ctx, request, record, prepared, launch.RunPromptOverrideOptions{})
+	return plan, err
+}
+
 func activationDescriptor(t testing.TB, id runtimeids.SessionID) session.SessionDescriptor {
 	t.Helper()
 	descriptor, err := session.NewOpenSessionDescriptor(id)
@@ -191,7 +205,7 @@ func TestLaunchRetainsFirstExplicitToolListAcrossReopening(t *testing.T) {
 			t.Fatal(err)
 		}
 		request := launch.SessionRequest{Mode: launch.ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(id)}
-		plan, err := planner.PlanSession(t.Context(), request)
+		plan, err := planActivation(t.Context(), planner, request)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -208,7 +222,7 @@ func TestLaunchRetainsFirstExplicitToolListAcrossReopening(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		projected, _, err := planner.PlanPersistedSessionWithPreparedOverrides(t.Context(), request, record, override, prepared, launch.RunPromptOverrideOptions{})
+		projected, _, err := planner.PlanPersistedSessionWithPreparedOverrides(t.Context(), request, record, prepared, launch.RunPromptOverrideOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -251,7 +265,7 @@ func TestLaunchRetainsFirstExplicitToolListAcrossReopening(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			reopened, err := planner.PlanSession(t.Context(), request)
+			reopened, err := planActivation(t.Context(), planner, request)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -262,7 +276,7 @@ func TestLaunchRetainsFirstExplicitToolListAcrossReopening(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		reopened, err := planner.PlanSession(t.Context(), request)
+		reopened, err := planActivation(t.Context(), planner, request)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -325,7 +339,7 @@ func TestLaunchRetainsFirstExplicitToolListAcrossReopening(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		forkPlan, err := planner.PlanSession(t.Context(), launch.SessionRequest{Mode: launch.ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(childID)})
+		forkPlan, err := planActivation(t.Context(), planner, launch.SessionRequest{Mode: launch.ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(childID)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -389,7 +403,7 @@ func TestOlderSessionAdoptsToolListAtCompactionBoundary(t *testing.T) {
 			t.Fatal(err)
 		}
 		planner := launch.Planner{Config: cfg, ContainerDir: filepath.Dir(fixture.store.Dir()), PersistedSessions: fixture.metadata, ExecutionTargets: fixture.metadata, SessionProjects: fixture.metadata, ManagedWorktreeRoots: fixture.metadata}
-		plan, err := planner.PlanSession(t.Context(), launch.SessionRequest{Mode: launch.ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(id)})
+		plan, err := planActivation(t.Context(), planner, launch.SessionRequest{Mode: launch.ModeInteractive, Intent: serverapi.OpenExistingSessionLaunchIntent(id)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -945,7 +959,7 @@ func TestActivateSessionRuntimeRevalidatesSettingsChangedAfterPlanning(t *testin
 		PersistedSessions: fixture.metadata, ExecutionTargets: fixture.metadata,
 		SessionProjects: fixture.metadata, ManagedWorktreeRoots: fixture.metadata,
 	}
-	plan, err := planner.PlanSession(t.Context(), launch.SessionRequest{
+	plan, err := planActivation(t.Context(), planner, launch.SessionRequest{
 		Mode:   launch.ModeInteractive,
 		Intent: serverapi.OpenExistingSessionLaunchIntent(fixture.store.Identity().ID),
 	})
@@ -1400,10 +1414,8 @@ func newSessionRuntimeFixtureWithPersistence(t *testing.T, open runlog.OpenSink,
 		openStore = testsetup.OpenStore
 	}
 	metadataStore := openStore(t, appCfg.PersistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(context.Background(), appCfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, appCfg.WorkspaceRoot)
+
 	projectSessionsDir := filepath.Join(filepath.Join(appCfg.PersistenceRoot, "projects"), binding.ProjectID, "sessions")
 	store, err := session.Create(projectSessionsDir, filepath.Base(projectSessionsDir), appCfg.WorkspaceRoot, sessioncontract.SessionCategoryMain, metadataStore.AuthoritativeSessionStoreOptions()...)
 	if err != nil {

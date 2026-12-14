@@ -109,7 +109,7 @@ func TestPreparePreviousSessionChildAllocatesFreshRoleConnection(t *testing.T) {
 		},
 	}
 	planner.Rotation = NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), 0)
-	parent, err := planner.PlanSession(t.Context(), SessionRequest{
+	parent, err := planNewTestSession(t.Context(), planner, SessionRequest{
 		Mode: ModeInteractive, Intent: serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin()),
 	})
 	if err != nil {
@@ -201,10 +201,8 @@ func TestPlanPreparedRetainedSessionLeavesMetadataUnchanged(t *testing.T) {
 func TestSubagentCreationLeavesNameAbsentAndAllowsAuthoredName(t *testing.T) {
 	root, workspace := t.TempDir(), t.TempDir()
 	persistence := testsetup.OpenStore(t, root)
-	binding, err := persistence.RegisterWorkspaceBinding(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, persistence, workspace)
+
 	store, err := session.Create(
 		filepath.Join(root, "projects", binding.ProjectID, "sessions"), binding.WorkspaceName,
 		workspace, sessioncontract.SessionCategorySubagent, persistence.AuthoritativeSessionStoreOptions()...,

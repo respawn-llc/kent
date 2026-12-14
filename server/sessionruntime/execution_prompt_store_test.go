@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"core/server/tools"
@@ -163,6 +164,37 @@ func TestExecutionPromptStoreRejectsPromptWhenPendingPublicationFails(t *testing
 	}
 }
 
+func TestPendingPublicationFailureReleasesClaimedApproval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		feed := newGatedPromptFeed()
+		feed.pendingErr = errors.New("pending publication failed")
+		store := newExecutionPromptStoreForTest(t, feed)
+		step := promptBatchStepID(t)
+		request := promptBatchApproval("target", step, time.Now()).snapshot.Request
+		waiter := make(chan error, 1)
+		go func() {
+			_, err := store.Await(t.Context(), request)
+			waiter <- err
+		}()
+		<-feed.pendingStarted
+		submission := make(chan error, 1)
+		go func() {
+			_, err := store.ResolvePromptBatch(t.Context(), step, []PromptAnswerCommand{
+				promptApprovalAnswer("target", tools.AskQuestionApprovalDecisionAllowOnce, nil),
+			})
+			submission <- err
+		}()
+		synctest.Wait()
+		close(feed.allowPending)
+		if err := <-waiter; !errors.Is(err, feed.pendingErr) {
+			t.Fatalf("waiting tool: %v", err)
+		}
+		if err := <-submission; !errors.Is(err, feed.pendingErr) {
+			t.Fatalf("claimed approval: %v", err)
+		}
+	})
+}
+
 func batchedPromptRequest(id string, ordinal int) tools.AskQuestionRequest {
 	return tools.AskQuestionRequest{
 		ToolCallID: runtimeids.ToolCallID(id),
@@ -201,6 +233,7 @@ func newExecutionPromptStoreForTest(t *testing.T, feed ExecutionPromptFeed) exec
 }
 
 type gatedPromptFeed struct {
+	pendingErr        error
 	pendingStarted    chan struct{}
 	allowPending      chan struct{}
 	pendingPublished  chan struct{}
@@ -226,7 +259,7 @@ func (f *gatedPromptFeed) PromptPendingScope(
 	close(f.pendingStarted)
 	<-f.allowPending
 	close(f.pendingPublished)
-	return nil
+	return f.pendingErr
 }
 
 func (f *gatedPromptFeed) PromptResolvedScope(

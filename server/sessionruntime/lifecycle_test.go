@@ -623,7 +623,7 @@ func TestIndeterminateWorktreeTransitionRetiresRuntimeDuringOuterStepCompletion(
 		clientui.NewWorktreeTransitionID(),
 		runtimeinput.PendingWorkWorktreeTransition{Transition: runtimeinput.PendingWorkWorktreeTransitionLeave},
 		func(_ context.Context, apply WorktreeTransitionAuthority, _ WorktreeTransitionTargetSync, _ func(clientui.WorktreeTransitionOutcome) error) error {
-			return apply(func(context.Context) error {
+			return apply(func(context.Context, *session.WorktreeReminderState) error {
 				close(rollbackFailed)
 				return &indeterminateWorktreeTargetSyncError{errors.New("rollback failed")}
 			})

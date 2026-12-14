@@ -1232,7 +1232,7 @@ func TestDeleteTaskWorktreeRejectsInFlightStartUnchanged(t *testing.T) {
 
 	deleted := make(chan error, 1)
 	go func() {
-		_, deleteErr := env.service.DeleteTaskWorktree(env.ctx, DeleteTaskWorktreeRequest{TaskID: string(task.ID)})
+		_, deleteErr := env.service.DeleteTaskWorktree(env.ctx, string(task.ID))
 		deleted <- deleteErr
 	}()
 	select {

@@ -135,9 +135,8 @@ func startConfiguredDaemonFixture(
 	if store == nil {
 		store = testsetup.OpenStore(t, cfg.PersistenceRoot)
 	}
-	if _, err := store.RegisterWorkspaceBinding(t.Context(), workspace); err != nil {
-		t.Fatal(err)
-	}
+	testsetup.ProjectForWorkspace(t, store, workspace)
+
 	daemon, _, background := newMemoryAppTestServer(t, cfg, store, loadOptions)
 	t.Cleanup(func() {
 		if err := daemon.Close(); err != nil {

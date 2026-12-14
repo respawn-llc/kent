@@ -30,7 +30,6 @@ type recordingQuestionAttention struct {
 
 func (*recordingQuestionAttention) PrepareTaskQuestionBatch(
 	askquestion.AskQuestionBatchMetadata,
-	string,
 	*clientui.AttentionNotificationTarget,
 	string,
 	time.Time,

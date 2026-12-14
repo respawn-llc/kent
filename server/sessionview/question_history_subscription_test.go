@@ -26,10 +26,8 @@ func TestQuestionHistoryProjectsRetainedAnswererIdentities(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			root, workspace := t.TempDir(), t.TempDir()
 			metadataStore := testsetup.OpenStore(t, root)
-			binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), workspace)
-			if err != nil {
-				t.Fatal(err)
-			}
+			binding := testsetup.ProjectForWorkspace(t, metadataStore, workspace)
+
 			answerer, err := session.Create(filepath.Join(root, "projects", binding.ProjectID, "sessions"), binding.WorkspaceName, workspace, sessioncontract.SessionCategoryMain, metadataStore.AuthoritativeSessionStoreOptions()...)
 			if err != nil {
 				t.Fatal(err)

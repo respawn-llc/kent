@@ -81,10 +81,8 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut, namingFails bool
 		t.Fatal(err)
 	}
 	meta := testsetup.OpenStore(t, root)
-	binding, err := meta.RegisterWorkspaceBinding(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, meta, workspace)
+
 	worktree, worktreeID := filepath.Join(root, "worktrees", "naming"), uuid.NewString()
 	if err := meta.UpsertWorktreeRecord(t.Context(), metadata.WorktreeRecord{
 		ID: worktreeID, WorkspaceID: binding.WorkspaceID, CanonicalRoot: worktree, Managed: true,
@@ -131,7 +129,7 @@ func testNamingAfterExecutionTargetChange(t *testing.T, optOut, namingFails bool
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := app.bundles.Runtime.runtimeAuthority.SyncExecutionTarget(t.Context(), id, target, nil); err != nil {
+	if err := app.runtimeAuthority.SyncExecutionTarget(t.Context(), id, target, nil); err != nil {
 		t.Fatal(err)
 	}
 	input, err := protoapi.UserTurnInputToProto(runtimeinput.Text("Fix invoice totals"))

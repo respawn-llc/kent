@@ -17,6 +17,7 @@ import (
 	"core/server/agentruntime"
 	"core/server/attentionnotify"
 	"core/server/llm"
+	"core/server/runtimeview"
 	"core/server/sessionruntime"
 	askquestion "core/server/tools"
 	"core/shared/clientui"
@@ -95,7 +96,7 @@ func projectPendingPromptForTest(registry *RuntimeRegistry, sessionID string, re
 func resolvePendingPromptForTest(registry *RuntimeRegistry, sessionID string, requestID string) {
 	for _, prompt := range registry.ListPendingPrompts(sessionID) {
 		if prompt.Request.ToolCallID == runtimeids.ToolCallID(requestID) {
-			resolvePendingPromptResourceForTest(registry, prompt.Resource, prompt.ScopeID, requestID)
+			resolvePendingPromptResourceForTest(registry, registry.authorityEntryBySession(sessionID).ref, prompt.ScopeID, requestID)
 			return
 		}
 	}
@@ -934,7 +935,7 @@ func TestExecutionPromptProjectionRetainsExactAuthorityGeneration(t *testing.T) 
 	resolvePendingPromptResourceForTest(registry, predecessor, predecessorScope, string(request.ToolCallID))
 
 	items := registry.ListPendingPrompts(sessionID.String())
-	if len(items) != 1 || items[0].Resource != successor || items[0].ScopeID != successorScope {
+	if len(items) != 1 || registry.authorityEntryBySession(sessionID.String()).ref != successor || items[0].ScopeID != successorScope {
 		t.Fatalf("pending prompts after stale resolution = %+v, want exact successor", items)
 	}
 }
@@ -1005,7 +1006,7 @@ func TestResourceDrainingResolvesPendingPromptBeforeClosingStreams(t *testing.T)
 func TestPromptProjectionPreservesOrderedAccessTargets(t *testing.T) {
 	targets := []clientui.FileAccessTarget{{RequestedPath: "alias/first", ResolvedPath: "/outside/target"}, {RequestedPath: "alias/second", ResolvedPath: "/outside/target"}}
 	for _, eventType := range []pendingPromptEventType{pendingPromptEventPending, pendingPromptEventResolved} {
-		got, err := transcriptPendingPromptFromSnapshot(runtimeids.NewSessionID().String(), PendingPromptSnapshot{
+		got, err := transcriptPendingPromptFromSnapshot(runtimeids.NewSessionID().String(), runtimeview.PendingPromptSnapshot{
 			CreatedAt: time.Now().UTC(),
 			Request: askquestion.AskQuestionRequest{
 				ToolCallID: "approval-1", StepID: registryTestStepID, Approval: true, AccessTargets: targets,

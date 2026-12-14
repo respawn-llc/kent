@@ -12,6 +12,7 @@ import (
 	"core/server/authservice"
 	"core/server/llm"
 	"core/server/metadata"
+	"core/server/runtimeview"
 	"core/server/runtimewire"
 	"core/server/sessionruntime"
 	"core/server/sessionstore"
@@ -21,12 +22,12 @@ import (
 	"core/server/workflowruntime"
 	"core/server/workflowstore"
 	"core/shared/config"
-	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
 
 	"core/shared/sessioncontract"
 	"core/shared/textutil"
+
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	"github.com/google/uuid"
@@ -118,10 +119,8 @@ func newCurrentNodeViewFixture(t *testing.T, requiresApproval bool) currentNodeV
 	t.Setenv(config.PersistenceRootEnvName, filepath.Join(home, "kent-root"))
 	cfg := testsetup.ProgrammaticConfigAt(filepath.Join(home, "kent-root"), workspaceRoot, config.DefaultOnboardingSettings(), testsetup.OmitReviewerContextWindow)
 	metadataStore := testsetup.OpenMemoryRecordStore(t, cfg.PersistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, cfg.WorkspaceRoot)
+
 	if err := metadataStore.SetProjectKey(t.Context(), binding.ProjectID, "WOR"); err != nil {
 		t.Fatalf("SetProjectKey: %v", err)
 	}
@@ -560,7 +559,7 @@ func (f currentNodeViewFixture) newAgentRuntimePlan(t *testing.T) sessionruntime
 
 func (f currentNodeViewFixture) attention(t *testing.T) *Attention {
 	t.Helper()
-	attention, err := NewAttention(f.metadata, mustDefinitionProjection(t, f.store), f.authority, emptyCurrentNodeViewPrompts{})
+	attention, err := NewAttention(f.metadata, mustDefinitionProjection(t, f.store), f.authority, currentNodeViewPrompts{})
 	if err != nil {
 		t.Fatalf("NewAttention: %v", err)
 	}
@@ -706,16 +705,8 @@ func (currentNodeViewLLMClient) ProviderCapabilities(context.Context) (llm.Provi
 	return llm.InferProviderCapabilities("openai")
 }
 
-type currentNodeViewPrompts struct {
-	bySession map[string][]*promptpb.ObservationQuestion
-}
+type currentNodeViewPrompts map[string][]runtimeview.PendingPromptSnapshot
 
-func (p currentNodeViewPrompts) ListPendingPrompts(sessionID string) ([]*promptpb.ObservationQuestion, error) {
-	return append([]*promptpb.ObservationQuestion(nil), p.bySession[sessionID]...), nil
-}
-
-type emptyCurrentNodeViewPrompts struct{}
-
-func (emptyCurrentNodeViewPrompts) ListPendingPrompts(string) ([]*promptpb.ObservationQuestion, error) {
-	return nil, nil
+func (p currentNodeViewPrompts) ListPendingPrompts(sessionID string) []runtimeview.PendingPromptSnapshot {
+	return p[sessionID]
 }

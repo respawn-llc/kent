@@ -30,16 +30,16 @@ func (e *CurrentNodeInterruptionPostCommitDiagnostic) Error() string {
 	return fmt.Sprintf("current node interruption %v committed with a Task event diagnostic", e.Reference)
 }
 
-func currentNodeInterruptionPostCommitDiagnostic(
-	reference workflow.CurrentNodeReference,
-	cause error,
-) error {
-	if cause == nil {
+// PublishCurrentNodeInterruption delivers the Task event after the caller
+// releases its mutation lock for the committed interruption.
+func (s *Store) PublishCurrentNodeInterruption(ctx context.Context, reference workflow.CurrentNodeReference) error {
+	err := s.publishCurrentNodeTaskEvent(ctx, reference.TaskID, workflowcontract.EventActionInterrupted)
+	if err == nil {
 		return nil
 	}
 	return errors.Join(
 		&CurrentNodeInterruptionPostCommitDiagnostic{Reference: reference},
-		cause,
+		err,
 	)
 }
 
@@ -529,10 +529,7 @@ func (s *Store) InterruptAdmittedCurrentNode(
 	if interrupted != 1 {
 		return sql.ErrNoRows
 	}
-	return currentNodeInterruptionPostCommitDiagnostic(
-		reference,
-		s.publishCurrentNodeTaskEvent(ctx, reference.TaskID, workflowcontract.EventActionInterrupted),
-	)
+	return nil
 }
 
 // InterruptCurrentNode records an interruption for ready or admitted
@@ -563,10 +560,7 @@ func (s *Store) InterruptCurrentNode(
 	if interrupted != 1 {
 		return sql.ErrNoRows
 	}
-	return currentNodeInterruptionPostCommitDiagnostic(
-		reference,
-		s.publishCurrentNodeTaskEvent(ctx, reference.TaskID, workflowcontract.EventActionInterrupted),
-	)
+	return nil
 }
 
 func (s *Store) ReplaceUserInterruptionWithAssignmentFailure(
@@ -603,10 +597,7 @@ func (s *Store) ReplaceUserInterruptionWithAssignmentFailure(
 	if replaced != 1 {
 		return sql.ErrNoRows
 	}
-	return currentNodeInterruptionPostCommitDiagnostic(
-		reference,
-		s.publishCurrentNodeTaskEvent(ctx, reference.TaskID, workflowcontract.EventActionInterrupted),
-	)
+	return s.PublishCurrentNodeInterruption(ctx, reference)
 }
 
 // ReconcileTaskResume is called only by explicit Resume while Workflow

@@ -197,10 +197,8 @@ func beginGatewayPendingPrompt(t *testing.T, broker *attentionnotify.Broker, ses
 		kind = clientui.AttentionNotificationKindApproval
 	}
 	target := clientui.AttentionNotificationTarget{Kind: clientui.AttentionNotificationTargetSessionPrompt, ProjectID: "project-1", SessionID: sessionID}
-	scope := attentionnotify.RoutingScope{Kind: attentionnotify.RoutingSessionPrompt, SessionID: sessionID}
 	if request.AttentionTarget != nil && request.AttentionTarget.Kind == clientui.AttentionNotificationTargetWorkflowTask {
 		target = *request.AttentionTarget
-		scope = attentionnotify.RoutingScope{Kind: attentionnotify.RoutingWorkflowTask, TaskID: target.TaskID, SessionID: sessionID}
 	}
 	notification := clientui.AttentionNotification{
 		ID:         clientui.AttentionNotificationID{Kind: kind, UUID: string(request.ToolCallID)},
@@ -213,7 +211,7 @@ func beginGatewayPendingPrompt(t *testing.T, broker *attentionnotify.Broker, ses
 			Preview: request.Question, DisplayCount: 1,
 		}
 	}
-	if err := broker.PublishPending(scope, notification); err != nil {
+	if err := broker.PublishPending(notification); err != nil {
 		t.Fatalf("publish pending prompt: %v", err)
 	}
 }
