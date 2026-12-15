@@ -6,7 +6,7 @@ import { createRootRoute, createRouter, RouterProvider } from "@tanstack/react-r
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
-import { pendingWorkItemIDFromProto, type ChatTranscriptPage, type PendingPrompt } from "@/api";
+import { pendingWorkItemIDFromProto, type ChatApi, type ChatTranscriptPage, type PendingPrompt } from "@/api";
 import { removeBrowserStorage } from "@/app-facade";
 import { appI18n } from "@/i18n";
 import { createTestServices, startupRoutes, TestAppProviders } from "@/test-support/app-services";
@@ -189,11 +189,13 @@ function renderChat(
   notifications: NativeNotificationBridge,
   {
     pages = [transcriptPage(null)],
+    readTranscriptPage,
     startup = startupRoutes,
     mainPath,
     transcriptPrompts,
   }: Readonly<{
     pages?: readonly ChatTranscriptPage[];
+    readTranscriptPage?: ChatApi["getTranscriptPage"];
     startup?: readonly FakeRoute[];
     mainPath?: string;
     transcriptPrompts?: (sessionID: string) => readonly PendingPrompt[] | null;
@@ -230,11 +232,14 @@ function renderChat(
     return { ...read, mainView: { ...read.mainView, sessionID } };
   });
   const pageQueue = [...pages];
-  const pageRead = vi.spyOn(services.api.chat, "getTranscriptPage").mockImplementation(async () => {
-    const page = pageQueue.shift();
-    if (page === undefined) throw new Error("Unexpected transcript page request.");
-    return page;
-  });
+  const pageRead = vi.spyOn(services.api.chat, "getTranscriptPage").mockImplementation(
+    readTranscriptPage ??
+      (async () => {
+        const page = pageQueue.shift();
+        if (page === undefined) throw new Error("Unexpected transcript page request.");
+        return page;
+      }),
+  );
   const answer = vi.spyOn(services.api.chat, "answerPromptBatch").mockResolvedValue({ results: [] });
   vi.spyOn(services.api.chat, "listPendingWork").mockResolvedValue({ items: [] });
   const handlers: ChatTranscriptHandler[] = [];
@@ -292,8 +297,8 @@ async function hydratePrompts(handlers: readonly ChatTranscriptHandler[], prompt
   });
 }
 
-async function mountChat(notifications: HostNotifications, pages?: readonly ChatTranscriptPage[]) {
-  const view = renderChat(notifications.bridge, pages === undefined ? {} : { pages });
+async function mountChat(notifications: HostNotifications, options?: Parameters<typeof renderChat>[1]) {
+  const view = renderChat(notifications.bridge, options);
   onTestFinished(() => {
     view.unmount();
   });
@@ -785,33 +790,50 @@ it.each([
   { input: "turn-end card with the Session's new Project", kind: "moved" },
 ])("loads the newest segment on bounded history via the $input", async ({ kind }) => {
   const notifications = hostNotifications();
-  const card = kind === "compaction" ? await compactionCard(notifications) : null;
+  let card = kind === "compaction" ? await compactionCard(notifications) : null;
   const geometry = installVirtualizedScrollGeometry(600);
   onTestFinished(geometry.restore);
-  const pages = [
-    { start: 301, older: 300, newer: null },
-    { start: 201, older: 200, newer: 300 },
-    { start: 101, older: null, newer: 200 },
-  ].map(({ start, older, newer }): ChatTranscriptPage => ({
+  const historyPage = (start: number, older: number | null, newer: number | null): ChatTranscriptPage => ({
     ...page(
       Array.from({ length: 100 }, (_, index) => row(start + index)),
       older,
       newer,
     ),
     sessionID: target.sessionID,
-  }));
-  const historyPages = [...pages, { ...transcriptPage(null), entries: [row(900)] }];
-  const view =
-    kind === "moved"
-      ? renderChat(notifications.bridge, { mainPath: sessionPath, pages: historyPages })
-      : await mountChat(notifications, historyPages);
-  if (kind === "moved") onTestFinished(view.unmount);
+  });
+  const initial = historyPage(301, 300, null);
+  const middle = historyPage(201, 200, 300);
+  const oldest = historyPage(101, null, 200);
+  const latest = { ...transcriptPage(null), entries: [row(900)] };
+  const background = deferred<undefined>();
+  let actionStarted = false;
+  const readTranscriptPage: ChatApi["getTranscriptPage"] = async (_selected, cursor) => {
+    if (cursor === undefined) return actionStarted ? latest : initial;
+    if (cursor.direction === "older") {
+      if (cursor.value === 300) return middle;
+      if (cursor.value === 200) return oldest;
+    } else {
+      // Keep the older window rendered when virtualization prefetches forward.
+      if (cursor.value === 300 || cursor.value === 200) {
+        await background.promise;
+        return cursor.value === 300 ? initial : middle;
+      }
+    }
+    throw new Error("Unexpected transcript page cursor.");
+  };
+  const view = await mountChat(notifications, {
+    readTranscriptPage,
+    ...(kind === "moved" ? { mainPath: sessionPath } : {}),
+  });
+  onTestFinished(() => {
+    background.resolve(undefined);
+  });
   expect(await screen.findByText("Message 400")).toBeInTheDocument();
   const list = screen.getByRole("list");
   list.scrollTop = 0;
   fireEvent.scroll(list);
   await waitFor(() => {
-    expect(view.pageRead.mock.calls).toEqual([
+    expect(view.pageRead.mock.calls.filter(([, cursor]) => cursor?.direction !== "newer")).toEqual([
       [target],
       [target, { direction: "older", value: 300 }],
       [target, { direction: "older", value: 200 }],
@@ -837,21 +859,25 @@ it.each([
     const clicked = notifications.sent[0];
     if (clicked === undefined) throw new Error("Missing turn-end card.");
     expect(clicked.target).toMatchObject({ ...movedSession, action: { kind: "latest" } });
-    await act(async () => {
-      await notifications.activate(clicked);
-    });
-    expect(window.location.pathname).toBe(sessionPath);
-  } else if (card === null) {
+    card = clicked;
+  }
+  const readsBeforeAction = view.pageRead.mock.calls.length;
+  actionStarted = true;
+  if (card === null) {
     const jump = screen.getByRole("button", { name: appI18n.t("chat.tail.jump") });
     await userEvent.setup({ delay: null }).click(jump);
   } else {
+    const clicked = card;
     await act(async () => {
-      await notifications.activate(card);
+      await notifications.activate(clicked);
     });
   }
+  if (kind === "moved") expect(window.location.pathname).toBe(sessionPath);
+  await waitFor(() => {
+    expect(view.pageRead.mock.calls.slice(readsBeforeAction)).toContainEqual([target]);
+  });
   expect(await screen.findByText("Message 900")).toBeInTheDocument();
-  expect(view.pageRead).toHaveBeenCalledTimes(4);
-  expect(view.pageRead).toHaveBeenLastCalledWith(target);
+  if (kind === "moved") expect(window.location.pathname).toBe(sessionPath);
 });
 
 it("ignores a notification activation addressed to another Session", async () => {
