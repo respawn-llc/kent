@@ -21,8 +21,7 @@ export function useChatHistoryBookmark(projectID: string, routeSessionID: string
       const location = history.location;
       const entry = expected.current;
       if (
-        entry === null ||
-        location.href !== entry.href ||
+        entry?.href !== location.href ||
         location.state.__TSR_index !== entry.state.__TSR_index ||
         location.state.__TSR_key !== entry.state.__TSR_key
       )
