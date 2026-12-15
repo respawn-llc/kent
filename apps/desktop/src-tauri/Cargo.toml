@@ -6,6 +6,13 @@ authors = ["Respawn LLC <support@respawn.pro>"]
 edition = "2021"
 license = "AGPL-3.0-only"
 
+[workspace]
+members = ["vendor/mac-usernotifications"]
+default-members = ["."]
+
+[patch.crates-io]
+mac-usernotifications = { path = "vendor/mac-usernotifications" }
+
 [lib]
 name = "app_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
