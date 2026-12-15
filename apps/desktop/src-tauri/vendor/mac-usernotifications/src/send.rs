@@ -13,6 +13,9 @@ use objc2_foundation::{NSArray, NSError, NSString, NSUUID};
 use objc2_user_notifications::{UNNotification, UNNotificationRequest, UNUserNotificationCenter};
 use std::{fmt, future::Future, ptr::NonNull, time::Duration};
 
+#[cfg(test)]
+mod tests;
+
 /// Couples a `request_id` to a response receiver, auto-deregistering on drop.
 struct PendingGuard {
     request_id: String,
@@ -23,20 +26,12 @@ impl PendingGuard {
     fn new(request_id: String, rx: oneshot::Receiver<NotificationResponse>) -> Self {
         Self { request_id, rx }
     }
-
-    /// Consume the guard and return the receiver, skipping deregistration.
-    fn into_receiver(self) -> oneshot::Receiver<NotificationResponse> {
-        let manual = std::mem::ManuallyDrop::new(self);
-        // SAFETY: we are consuming `self` via ManuallyDrop, so Drop won't run.
-        // We move `rx` out of the ManuallyDrop'd value before it is forgotten.
-        unsafe { std::ptr::read(&manual.rx) }
-    }
 }
 
 impl Drop for PendingGuard {
     fn drop(&mut self) {
-        // If the guard is dropped without being consumed (timeout, cancel),
-        // clean up the sender so the PENDING map doesn't leak.
+        // Close before deregistering so a late worker cannot register this sender.
+        self.rx.close();
         delegate::deregister_response_sender(&self.request_id);
     }
 }
@@ -88,10 +83,13 @@ impl NotificationHandle {
     ///
     /// `UNUserNotificationCenter` has no native TTL; the close is performed
     /// by this crate calling [`close_delivered`] when the timer fires.
-    pub async fn response(self) -> Result<NotificationResponse, Error> {
-        let notification_id = self.notification_id.clone();
-        let receiver = self.guard.into_receiver();
-        let delegate_future = async { receiver.await.map_err(|_| Error::NotificationRejected) };
+    pub async fn response(mut self) -> Result<NotificationResponse, Error> {
+        let notification_id = self.notification_id;
+        let delegate_future = async {
+            (&mut self.guard.rx)
+                .await
+                .map_err(|_| Error::NotificationRejected)
+        };
 
         if let Some(duration) = self.timeout {
             future::or(delegate_future, async move {

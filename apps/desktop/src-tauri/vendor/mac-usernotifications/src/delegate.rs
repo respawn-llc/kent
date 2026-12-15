@@ -42,10 +42,10 @@ pub(crate) fn register_response_sender(
     request_id: String,
     tx: oneshot::Sender<NotificationResponse>,
 ) {
-    pending()
-        .lock()
-        .expect("pending map poisoned")
-        .insert(request_id, tx);
+    let mut pending = pending().lock().expect("pending map poisoned");
+    if !tx.is_canceled() {
+        pending.insert(request_id, tx);
+    }
 }
 
 pub(crate) fn take_response_sender(

@@ -404,20 +404,26 @@ fn show_attention_notification(
     activation: AttentionNotificationActivation,
     notification: notify_rust::Notification,
 ) -> Result<(), String> {
+    use futures_util::future::{AbortHandle, Abortable};
+
     close_existing_attention_notification_record(&active, backend_id)?;
     let handle = mac_usernotifications::Notification::from(&notification)
         .send_blocking()
         .map_err(|error| format!("Send native attention notification failed: {error}"))?;
+    let (abort, registration) = AbortHandle::new_pair();
     insert_attention_notification_record(
         &active,
         backend_id,
         token,
         Box::new(MacAttentionNotificationCloser {
-            notification_id: attention_notification_backend_key(backend_id),
+            notification_id: handle.notification_id().to_owned(),
+            abort,
         }),
     )?;
     tauri::async_runtime::spawn(async move {
-        let response = handle.response().await;
+        let Ok(response) = Abortable::new(handle.response(), registration).await else {
+            return;
+        };
         if remove_attention_notification_record_without_closing(&active, backend_id, token) {
             match response {
                 Ok(response) if response.is_default_action() => {
@@ -573,16 +579,9 @@ fn remove_attention_notification_record_without_closing(
         .unwrap_or(false)
 }
 
+#[cfg(windows)]
 fn attention_notification_backend_key(backend_id: u32) -> String {
     format!("kent-attention-{backend_id}")
-}
-
-#[cfg(target_os = "macos")]
-fn configure_attention_notification_identity(
-    notification: &mut notify_rust::Notification,
-    backend_id: u32,
-) {
-    notification.id(attention_notification_backend_key(backend_id));
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -602,7 +601,7 @@ fn configure_attention_notification_identity(
     notification.app_id(&attention_notification_backend_key(backend_id));
 }
 
-#[cfg(not(any(unix, windows)))]
+#[cfg(not(any(all(unix, not(target_os = "macos")), windows)))]
 fn configure_attention_notification_identity(
     _notification: &mut notify_rust::Notification,
     _backend_id: u32,
@@ -612,11 +611,14 @@ fn configure_attention_notification_identity(
 #[cfg(target_os = "macos")]
 struct MacAttentionNotificationCloser {
     notification_id: String,
+    abort: futures_util::future::AbortHandle,
 }
 
 #[cfg(target_os = "macos")]
 impl AttentionNotificationCloser for MacAttentionNotificationCloser {
     fn close(self: Box<Self>) -> Result<(), String> {
+        self.abort.abort();
+        mac_usernotifications::blocking::cancel_pending(&self.notification_id);
         mac_usernotifications::blocking::close_delivered(&self.notification_id);
         Ok(())
     }
