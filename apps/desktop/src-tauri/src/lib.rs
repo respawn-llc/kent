@@ -11,6 +11,8 @@ use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
 
 mod clipboard;
+#[cfg(target_os = "macos")]
+mod macos_reopen;
 mod main_window;
 mod native_glass;
 mod settings;
@@ -775,6 +777,10 @@ pub fn run() {
         .run(|app, event| {
             #[cfg(target_os = "macos")]
             if matches!(event, tauri::RunEvent::Reopen { .. }) {
+                if macos_reopen::is_notification_reopen() {
+                    // The notification response delivers the action to the addressed window.
+                    return;
+                }
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
                     if let Err(error) = main_window::open_main_window(app, None).await {
