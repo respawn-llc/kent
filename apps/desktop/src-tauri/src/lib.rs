@@ -361,8 +361,8 @@ fn show_attention_notification(
     notification: notify_rust::Notification,
 ) -> Result<(), String> {
     close_existing_attention_notification_record(&active, backend_id)?;
-    let handle = notification
-        .show()
+    let handle = mac_usernotifications::Notification::from(&notification)
+        .send_blocking()
         .map_err(|error| format!("Send native attention notification failed: {error}"))?;
     insert_attention_notification_record(
         &active,
@@ -372,14 +372,17 @@ fn show_attention_notification(
             notification_id: attention_notification_backend_key(backend_id),
         }),
     )?;
-    tauri::async_runtime::spawn_blocking(move || {
-        handle.wait_for_action(|action| {
-            let was_active =
-                remove_attention_notification_record_without_closing(&active, backend_id, token);
-            if action != "__closed" && was_active {
-                main_window::activate(&app, activation);
+    tauri::async_runtime::spawn(async move {
+        let response = handle.response().await;
+        if remove_attention_notification_record_without_closing(&active, backend_id, token) {
+            match response {
+                Ok(response) if response.is_default_action() => {
+                    main_window::activate(&app, activation);
+                }
+                Ok(_) => {}
+                Err(error) => eprintln!("Await native attention notification failed: {error}"),
             }
-        });
+        }
     });
     Ok(())
 }
