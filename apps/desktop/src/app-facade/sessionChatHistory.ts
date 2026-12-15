@@ -17,3 +17,12 @@ export const sessionChatHistoryStateSchema = z.looseObject({
 
 export type SessionChatCatalogOrigin = z.output<typeof sessionChatCatalogOriginSchema>;
 export type SessionChatHistoryState = z.output<typeof sessionChatHistoryStateSchema>;
+
+export function resolveChatHistorySessionID(
+  state: unknown,
+  projectID: string,
+  routeSessionID: string | null,
+): string | null {
+  const bookmark = sessionChatHistoryStateSchema.parse(state).sessionChat;
+  return bookmark?.projectID === projectID ? (bookmark.deliveredSessionID ?? routeSessionID) : routeSessionID;
+}

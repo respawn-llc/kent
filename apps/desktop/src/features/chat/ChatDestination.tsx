@@ -176,11 +176,7 @@ function ChatDestinationShell({
           <ChatTranscriptContent
             target={target}
             notification={
-              target !== null &&
-              notification?.target.projectID === target.projectID &&
-              notification.target.sessionID === target.sessionID
-                ? notification
-                : null
+              target !== null && notification?.target.sessionID === target.sessionID ? notification : null
             }
             effectiveWorkdir={executionTarget?.effectiveWorkdir ?? null}
             bottomInset={bottomInset}

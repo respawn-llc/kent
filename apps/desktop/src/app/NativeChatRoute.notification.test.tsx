@@ -6,20 +6,21 @@ import { createRootRoute, createRouter, RouterProvider } from "@tanstack/react-r
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
-import type { ChatTranscriptPage, PendingPrompt } from "@/api";
+import { pendingWorkItemIDFromProto, type ChatTranscriptPage, type PendingPrompt } from "@/api";
 import { removeBrowserStorage } from "@/app-facade";
 import { appI18n } from "@/i18n";
 import { createTestServices, startupRoutes, TestAppProviders } from "@/test-support/app-services";
 import {
   attentionSubscriptionRoute,
   emitAttentionPending,
+  emitSessionTurnEnd,
   sessionApprovalNotification,
   sessionQuestionNotification,
   sessionSettingsSubscriptionRoute,
   worktreeBrowserFixtureRoute,
   type FakeRoute,
 } from "@/test-support/api";
-import { sessionSettingsRead, sessionWithPrompts } from "@/test-support/chat-destination";
+import { catalog, opening, sessionSettingsRead, sessionWithPrompts } from "@/test-support/chat-destination";
 import { globalAttentionPage, globalAttentionRoute } from "@/test-support/attention";
 import { approval, question } from "@/test-support/chat-prompts";
 import {
@@ -190,10 +191,12 @@ function renderChat(
     pages = [transcriptPage(null)],
     startup = startupRoutes,
     mainPath,
+    transcriptPrompts,
   }: Readonly<{
     pages?: readonly ChatTranscriptPage[];
     startup?: readonly FakeRoute[];
     mainPath?: string;
+    transcriptPrompts?: (sessionID: string) => readonly PendingPrompt[] | null;
   }> = {},
 ) {
   const bridge = withBasicNotifications(createBrowserNativeBridge({ platform: "macos" }), notifications);
@@ -201,7 +204,7 @@ function renderChat(
     vi.spyOn(bridge.window, "isFocused").mockResolvedValue(false);
     vi.spyOn(bridge.window, "focusMain").mockResolvedValue(undefined);
   }
-  const services = createTestServices(
+  const testServices = createTestServices(
     [
       ...startup,
       worktreeBrowserFixtureRoute(),
@@ -210,10 +213,22 @@ function renderChat(
     ],
     bridge,
   );
-  vi.spyOn(services.api.chat, "getSettings").mockResolvedValue(sessionSettingsRead());
+  const base = testServices.initialSettings;
+  const initialSettings = { ...base, saved: { ...base.saved, reducedMotion: true } };
+  vi.spyOn(bridge.settings, "read").mockResolvedValue(initialSettings);
+  const services = { ...testServices, initialSettings };
+  vi.spyOn(services.api.chat, "getSettings").mockImplementation(async (selected) => {
+    if (selected.kind === "new_chat") return catalog;
+    const settings = sessionSettingsRead();
+    return { ...settings, session: { ...settings.session, sessionID: selected.sessionID } };
+  });
+  vi.spyOn(services.api.chat, "getCommandCatalog").mockResolvedValue([]);
   vi.spyOn(services.api.chat, "getDraft").mockResolvedValue({ input: "", protectedInput: null });
   vi.spyOn(services.api.chat, "persistDraft").mockResolvedValue();
-  vi.spyOn(services.api.chat, "getMainView").mockResolvedValue(mainViewRead());
+  vi.spyOn(services.api.chat, "getMainView").mockImplementation(async ({ sessionID }) => {
+    const read = mainViewRead();
+    return { ...read, mainView: { ...read.mainView, sessionID } };
+  });
   const pageQueue = [...pages];
   const pageRead = vi.spyOn(services.api.chat, "getTranscriptPage").mockImplementation(async () => {
     const page = pageQueue.shift();
@@ -223,9 +238,11 @@ function renderChat(
   const answer = vi.spyOn(services.api.chat, "answerPromptBatch").mockResolvedValue({ results: [] });
   vi.spyOn(services.api.chat, "listPendingWork").mockResolvedValue({ items: [] });
   const handlers: ChatTranscriptHandler[] = [];
-  vi.spyOn(services.api.chat, "subscribeTranscript").mockImplementation(() =>
+  vi.spyOn(services.api.chat, "subscribeTranscript").mockImplementation(({ sessionID }) =>
     transcriptSource((handler) => {
       handlers.push(handler);
+      const prompts = transcriptPrompts?.(sessionID) ?? null;
+      if (prompts !== null) handler.onEvent(promptHydration(prompts, sessionID));
       return { close: vi.fn() };
     }),
   );
@@ -256,13 +273,22 @@ const twoQuestions: readonly PendingPrompt[] = [
   question("Q2", { question: "Q2 choose?", suggestions: ["Q2 one", "Q2 two"], batch }),
 ];
 
+function promptHydration(prompts: readonly PendingPrompt[], sessionID = target.sessionID) {
+  const base = hydration();
+  return {
+    sequence: 1,
+    kind: "hydration",
+    payload: {
+      ...base,
+      SessionIdentity: { ...base.SessionIdentity, SessionID: sessionID },
+      PendingPrompts: prompts.map((prompt) => ({ state: "pending" as const, prompt })),
+    },
+  } as const;
+}
+
 async function hydratePrompts(handlers: readonly ChatTranscriptHandler[], prompts: readonly PendingPrompt[]) {
   await act(async () => {
-    handlers[0]?.onEvent({
-      sequence: 1,
-      kind: "hydration",
-      payload: { ...hydration(), PendingPrompts: prompts.map((prompt) => ({ state: "pending", prompt })) },
-    });
+    handlers[0]?.onEvent(promptHydration(prompts));
   });
 }
 
@@ -277,16 +303,59 @@ async function mountChat(notifications: HostNotifications, pages?: readonly Chat
   return view;
 }
 
-async function questionCard(
-  notifications: HostNotifications,
-  toolCallID: string,
-  sessionID = target.sessionID,
-) {
+async function questionCard(notifications: HostNotifications, toolCallID: string, address = target) {
   return captureNativeNotification(
     notifications,
-    sessionQuestionNotification({ uuid: toolCallID, projectID: target.projectID, sessionID, revision: 1n }),
+    sessionQuestionNotification({ uuid: toolCallID, ...address, revision: 1n }),
   );
 }
+
+async function submitDeliveringSession(
+  view: ReturnType<typeof renderChat>,
+  input: string,
+  sessionID: string,
+) {
+  const steer = vi.spyOn(view.services.api.chat, "steer").mockResolvedValueOnce({
+    sessionID,
+    outcome: {
+      kind: "accepted",
+      disposition: "started_turn",
+      queueItemID: pendingWorkItemIDFromProto("99999999-9999-4999-8999-999999999999"),
+      diagnostic: null,
+    },
+  });
+  const user = userEvent.setup({ delay: null });
+  await user.click(await screen.findByRole("textbox"));
+  await user.paste(input);
+  const send = () => screen.getByRole<HTMLButtonElement>("button", { name: appI18n.t("chatComposer.send") });
+  await waitFor(() => {
+    expect(send().disabled).toBe(false);
+  });
+  await user.click(send());
+  return steer;
+}
+
+async function fillQuestionDrafts() {
+  const user = userEvent.setup({ delay: null });
+  expect(await screen.findByText("Q1 choose?")).toBeInTheDocument();
+  await user.type(screen.getByRole("textbox", { name: appI18n.t("task.commentary") }), "first draft");
+  await user.click(screen.getByRole("button", { name: appI18n.t("chat.picker.next") }));
+  expect(await screen.findByText("Q2 choose?")).toBeInTheDocument();
+  await user.type(screen.getByRole("textbox", { name: appI18n.t("task.commentary") }), "second draft");
+}
+
+async function expectQuestionDraftsAfterSelectingFirst() {
+  expect(await screen.findByText("Q1 choose?")).toBeInTheDocument();
+  expect(screen.getByDisplayValue("first draft")).toBeInTheDocument();
+  await userEvent
+    .setup({ delay: null })
+    .click(screen.getByRole("button", { name: appI18n.t("chat.picker.next") }));
+  expect(await screen.findByText("Q2 choose?")).toBeInTheDocument();
+  expect(screen.getByDisplayValue("second draft")).toBeInTheDocument();
+}
+
+const sessionPath = `/projects/${target.projectID}/sessions/${target.sessionID}`;
+const movedSession = { ...target, projectID: "project-2" };
 
 async function compactionCard(notifications: HostNotifications): Promise<SentNotification> {
   const sender = sessionWithPrompts((services) => {
@@ -481,6 +550,91 @@ it("selects the addressed question in an already open main-window Session", asyn
   expect(view.answer).not.toHaveBeenCalled();
 });
 
+it("keeps the delivered New Chat Session and both question drafts when its card is clicked", async () => {
+  const notifications = hostNotifications();
+  const newChatPath = `/projects/${target.projectID}/chat`;
+  const view = renderChat(notifications.bridge, {
+    mainPath: newChatPath,
+    pages: [transcriptPage(null), transcriptPage(null)],
+    transcriptPrompts: (sessionID) => (sessionID === target.sessionID ? twoQuestions : null),
+  });
+  onTestFinished(view.unmount);
+  vi.spyOn(view.services.api, "listWorkspaces").mockResolvedValue({
+    projectID: target.projectID,
+    offset: 0,
+    workspaces: [opening.workspace],
+    nextOffset: null,
+  });
+  const send = await submitDeliveringSession(view, "Start a Session", target.sessionID);
+  expect(send.mock.calls[0]?.slice(0, 2)).toEqual([
+    expect.objectContaining({ kind: "new_chat", projectID: target.projectID }),
+    { kind: "text", text: "Start a Session" },
+  ]);
+  await waitFor(() => {
+    expect(view.handlers).toHaveLength(1);
+  });
+  expect(window.location.pathname).toBe(newChatPath);
+  await fillQuestionDrafts();
+  const clicked = await questionCard(notifications, "Q1");
+  await act(async () => {
+    await notifications.activate(clicked);
+  });
+  await expectQuestionDraftsAfterSelectingFirst();
+  expect(window.location.pathname).toBe(newChatPath);
+  expect(view.answer).not.toHaveBeenCalled();
+});
+
+it("opens the parent and focuses its addressed question while a delivered child is displayed", async () => {
+  const notifications = hostNotifications();
+  const childID = "22222222-2222-4222-8222-222222222222";
+  const parentPage = { ...transcriptPage(null), entries: [row(11)] };
+  let parentPrompts: readonly PendingPrompt[] | null = null;
+  const view = renderChat(notifications.bridge, {
+    mainPath: sessionPath,
+    pages: [parentPage, { ...transcriptPage(null), sessionID: childID, entries: [row(22)] }, parentPage],
+    transcriptPrompts: (sessionID) => (sessionID === target.sessionID ? parentPrompts : null),
+  });
+  onTestFinished(view.unmount);
+  expect(await screen.findByText("Message 11")).toBeInTheDocument();
+  const send = await submitDeliveringSession(view, "/review check changes", childID);
+  expect(send.mock.calls[0]?.slice(0, 2)).toEqual([
+    { kind: "session", ...target },
+    expect.objectContaining({ kind: "command", catalogIdentity: "prompt:review" }),
+  ]);
+  expect(await screen.findByText("Message 22")).toBeInTheDocument();
+  expect(window.location.pathname).toBe(sessionPath);
+  parentPrompts = twoQuestions;
+  const clicked = await questionCard(notifications, "Q2");
+  await act(async () => {
+    await notifications.activate(clicked);
+  });
+  expect(await screen.findByText("Q2 choose?")).toBeInTheDocument();
+  expect(screen.queryByText("Message 22")).not.toBeInTheDocument();
+  expect(view.answer).not.toHaveBeenCalled();
+});
+
+it("focuses a question in the open Session after its card reports a different Project", async () => {
+  const notifications = hostNotifications();
+  const view = renderChat(notifications.bridge, {
+    mainPath: sessionPath,
+    pages: [transcriptPage(null), transcriptPage(null)],
+    transcriptPrompts: (sessionID) => (sessionID === target.sessionID ? twoQuestions : null),
+  });
+  onTestFinished(view.unmount);
+  await waitFor(() => {
+    expect(view.handlers).toHaveLength(1);
+  });
+  expect(await screen.findByText("Q1 choose?")).toBeInTheDocument();
+  const clicked = await questionCard(notifications, "Q2", movedSession);
+  expect(clicked.target).toMatchObject(movedSession);
+  await act(async () => {
+    await notifications.activate(clicked);
+  });
+  expect(await screen.findByText("Q2 choose?")).toBeInTheDocument();
+  expect(window.location.pathname).toBe(sessionPath);
+  expect(view.answer).not.toHaveBeenCalled();
+});
+
 it.each([
   { kind: "Question", toolCallID: "Q2", card: sessionQuestionNotification, visible: "Q2 choose?" },
   { kind: "Approval", toolCallID: "A2", card: sessionApprovalNotification, visible: "Allow second?" },
@@ -527,25 +681,20 @@ it.each([
   expect(view.answer).not.toHaveBeenCalled();
 });
 
-it("focuses the clicked question and preserves both picker drafts", async () => {
+it.each([
+  { project: "the pop-out's Project", address: target },
+  { project: "the Session's new Project", address: movedSession },
+])("selects the pop-out question and keeps both drafts for a card from $project", async ({ address }) => {
   const notifications = hostNotifications();
   const view = await mountChat(notifications);
   await hydratePrompts(view.handlers, twoQuestions);
-  const user = userEvent.setup({ delay: null });
-  expect(await screen.findByText("Q1 choose?")).toBeInTheDocument();
-  await user.type(screen.getByRole("textbox", { name: appI18n.t("task.commentary") }), "first draft");
-  await user.click(screen.getByRole("button", { name: appI18n.t("chat.picker.next") }));
-  expect(await screen.findByText("Q2 choose?")).toBeInTheDocument();
-  await user.type(screen.getByRole("textbox", { name: appI18n.t("task.commentary") }), "second draft");
-  const clicked = await questionCard(notifications, "Q1");
+  await fillQuestionDrafts();
+  const clicked = await questionCard(notifications, "Q1", address);
+  expect(clicked.target).toMatchObject(address);
   await act(async () => {
     await notifications.activate(clicked);
   });
-  expect(await screen.findByText("Q1 choose?")).toBeInTheDocument();
-  expect(screen.getByDisplayValue("first draft")).toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: appI18n.t("chat.picker.next") }));
-  expect(await screen.findByText("Q2 choose?")).toBeInTheDocument();
-  expect(screen.getByDisplayValue("second draft")).toBeInTheDocument();
+  await expectQuestionDraftsAfterSelectingFirst();
   expect(view.answer).not.toHaveBeenCalled();
 });
 
@@ -631,11 +780,12 @@ it("shows an empty picker when every question resolved before the click arrives"
 });
 
 it.each([
-  { input: "jump button", native: false },
-  { input: "compaction card", native: true },
-])("loads the newest segment on bounded history via the $input", async ({ native }) => {
+  { input: "jump button", kind: "jump" },
+  { input: "compaction card", kind: "compaction" },
+  { input: "turn-end card with the Session's new Project", kind: "moved" },
+])("loads the newest segment on bounded history via the $input", async ({ kind }) => {
   const notifications = hostNotifications();
-  const card = native ? await compactionCard(notifications) : null;
+  const card = kind === "compaction" ? await compactionCard(notifications) : null;
   const geometry = installVirtualizedScrollGeometry(600);
   onTestFinished(geometry.restore);
   const pages = [
@@ -650,7 +800,12 @@ it.each([
     ),
     sessionID: target.sessionID,
   }));
-  const view = await mountChat(notifications, [...pages, { ...transcriptPage(null), entries: [row(900)] }]);
+  const historyPages = [...pages, { ...transcriptPage(null), entries: [row(900)] }];
+  const view =
+    kind === "moved"
+      ? renderChat(notifications.bridge, { mainPath: sessionPath, pages: historyPages })
+      : await mountChat(notifications, historyPages);
+  if (kind === "moved") onTestFinished(view.unmount);
   expect(await screen.findByText("Message 400")).toBeInTheDocument();
   const list = screen.getByRole("list");
   list.scrollTop = 0;
@@ -664,10 +819,29 @@ it.each([
   });
   list.scrollTop = 0;
   fireEvent.scroll(list);
-  expect(await screen.findByText("Message 101")).toBeInTheDocument();
+  await waitFor(() => {
+    expect(screen.getByText("Message 101")).toBeInTheDocument();
+    expect(screen.queryByText("Message 400")).not.toBeInTheDocument();
+  });
   expect(screen.queryByTestId("error-state")).not.toBeInTheDocument();
-  expect(screen.queryByText("Message 400")).not.toBeInTheDocument();
-  if (card === null) {
+  if (kind === "moved") {
+    await waitFor(() => {
+      expect(notifications.receiverCount()).toBe(1);
+    });
+    await act(async () => {
+      emitSessionTurnEnd(view.services.transport, { ...movedSession, sessionName: "Moved Session" });
+    });
+    await waitFor(() => {
+      expect(notifications.sent).toHaveLength(1);
+    });
+    const clicked = notifications.sent[0];
+    if (clicked === undefined) throw new Error("Missing turn-end card.");
+    expect(clicked.target).toMatchObject({ ...movedSession, action: { kind: "latest" } });
+    await act(async () => {
+      await notifications.activate(clicked);
+    });
+    expect(window.location.pathname).toBe(sessionPath);
+  } else if (card === null) {
     const jump = screen.getByRole("button", { name: appI18n.t("chat.tail.jump") });
     await userEvent.setup({ delay: null }).click(jump);
   } else {
@@ -687,7 +861,10 @@ it("ignores a notification activation addressed to another Session", async () =>
   expect(await screen.findByText("Q1 choose?")).toBeInTheDocument();
   const user = userEvent.setup({ delay: null });
   await user.type(screen.getByRole("textbox", { name: appI18n.t("task.commentary") }), "local draft");
-  const clicked = await questionCard(notifications, "Q2", "22222222-2222-4222-8222-222222222222");
+  const clicked = await questionCard(notifications, "Q2", {
+    ...target,
+    sessionID: "22222222-2222-4222-8222-222222222222",
+  });
   await act(async () => {
     await notifications.activate(clicked);
   });

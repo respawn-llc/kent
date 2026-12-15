@@ -11,6 +11,8 @@ import type {
 } from "@app/native-bridge";
 import { errorMessage } from "@/api";
 import {
+  newChatRoutePath,
+  resolveChatHistorySessionID,
   sessionChatRoutePath,
   useAppServices,
   type AppNavigation,
@@ -23,6 +25,7 @@ import { useStableCallback } from "@/ui";
 type PendingNotification = Readonly<{
   target: NativeNotificationSessionTarget;
   pathname: string;
+  entryIndex: number;
 }>;
 
 const ChatNotificationContext = createContext<Readonly<{
@@ -34,20 +37,24 @@ const ChatNotificationContext = createContext<Readonly<{
 export function ChatNotificationScope({ children }: Readonly<{ children: ReactNode }>) {
   const router = useRouter();
   const pathname = useLocation({ select: (location) => location.pathname });
+  const entryIndex = useLocation({ select: (location) => location.state.__TSR_index });
   const [pending, setPending] = useState<PendingNotification | null>(null);
-  if (pending !== null && pending.pathname !== pathname) setPending(null);
+  const belongsToEntry =
+    pending !== null && pending.pathname === pathname && pending.entryIndex === entryIndex;
+  if (pending !== null && !belongsToEntry) setPending(null);
   const consume = useCallback((handled: PendingNotification) => {
     setPending((current) => (current === handled ? null : current));
   }, []);
   const publish = useCallback(
     (target: NativeNotificationSessionTarget) => {
-      setPending({ target, pathname: router.state.location.pathname });
+      const { pathname, state } = router.state.location;
+      setPending({ target, pathname, entryIndex: state.__TSR_index });
     },
     [router],
   );
   const context = useMemo(
-    () => ({ pending: pending?.pathname === pathname ? pending : null, publish, consume }),
-    [pathname, pending, publish, consume],
+    () => ({ pending: belongsToEntry ? pending : null, publish, consume }),
+    [belongsToEntry, pending, publish, consume],
   );
   return <ChatNotificationContext.Provider value={context}>{children}</ChatNotificationContext.Provider>;
 }
@@ -62,31 +69,33 @@ export function useOpenAttentionSession(openSessionChat: AppNavigation["openSess
     }
     if (scope === null)
       throw new Error("Opening a Session notification requires the window notification scope.");
-    const matches = () =>
-      router.matchRoute({
-        to: sessionChatRoutePath,
-        params: { projectId: target.projectID, sessionId: target.sessionID },
-      }) !== false;
-    if (!matches()) await openSessionChat(target);
-    if (matches()) scope.publish({ kind: "session_prompt", ...target, action });
+    const isCurrentSession = () => {
+      const { location, matches } = router.state;
+      return matches.some((route) => {
+        if (route.routeId !== sessionChatRoutePath && route.routeId !== newChatRoutePath) return false;
+        return (
+          resolveChatHistorySessionID(
+            location.state,
+            route.params.projectId,
+            route.routeId === sessionChatRoutePath ? route.params.sessionId : null,
+          ) === target.sessionID
+        );
+      });
+    };
+    if (!isCurrentSession()) {
+      await openSessionChat(target);
+      if (!isCurrentSession()) return;
+    }
+    scope.publish({ kind: "session_prompt", ...target, action });
   });
 }
 
-export function useChatNotificationIntent(
-  projectID: string,
-  sessionID: string | null,
-): ChatNotificationIntent | null {
+export function useChatNotificationIntent(): ChatNotificationIntent | null {
   const scope = useContext(ChatNotificationContext);
   const pending = scope?.pending ?? null;
   const consume = scope?.consume;
   return useMemo(() => {
-    if (
-      pending === null ||
-      consume === undefined ||
-      pending.target.projectID !== projectID ||
-      pending.target.sessionID !== sessionID
-    )
-      return null;
+    if (pending === null || consume === undefined) return null;
     return {
       target: pending.target,
       action: pending.target.action,
@@ -94,10 +103,10 @@ export function useChatNotificationIntent(
         consume(pending);
       },
     };
-  }, [pending, consume, projectID, sessionID]);
+  }, [pending, consume]);
 }
 
-export function NativeChatNotificationReceiver({ projectID, sessionID }: SessionChatTarget) {
+export function NativeChatNotificationReceiver({ sessionID }: Pick<SessionChatTarget, "sessionID">) {
   const services = useAppServices();
   const publish = useContext(ChatNotificationContext)?.publish;
   const observation = useMemo(
@@ -105,17 +114,12 @@ export function NativeChatNotificationReceiver({ projectID, sessionID }: Session
       Atom.make(
         services.nativeBridge.capabilities.platform === "macos"
           ? observeNativeNotificationActivations(services, ({ target }) => {
-              if (
-                target.kind === "session_prompt" &&
-                target.projectID === projectID &&
-                target.sessionID === sessionID
-              )
-                publish?.(target);
+              if (target.kind === "session_prompt" && target.sessionID === sessionID) publish?.(target);
             })
           : Effect.succeed(null),
         { initialValue: null },
       ),
-    [services, projectID, sessionID, publish],
+    [services, sessionID, publish],
   );
   useAtomMount(observation);
   return null;

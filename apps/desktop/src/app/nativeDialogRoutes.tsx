@@ -44,7 +44,7 @@ export function createNativeDialogRoutes(rootRoute: RootRoute<Register>) {
     const { projectID, sessionID } = chat;
     return (
       <ChatNotificationScope key={`${projectID}:${sessionID}`}>
-        <NativeChatNotificationReceiver projectID={projectID} sessionID={sessionID} />
+        <NativeChatNotificationReceiver sessionID={sessionID} />
         <StartupGate>
           <NativeChatRoute projectID={projectID} sessionID={sessionID} />
         </StartupGate>

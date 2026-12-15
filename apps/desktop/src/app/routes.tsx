@@ -1,4 +1,4 @@
-import { createRoute, createRouter, createRootRoute } from "@tanstack/react-router";
+import { createRoute, createRouter, createRootRoute, useLocation } from "@tanstack/react-router";
 import { z } from "zod";
 
 import { workflowIDSchema } from "@/api";
@@ -80,7 +80,12 @@ const taskRoute = createRoute({
 const chatRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: sessionChatRoutePath,
-  component: ChatRoute,
+  component: function SessionChatHistoryEntry() {
+    // Opening the route again can create a new entry at the same URL. In-place delivery
+    // replaces the bookmark within its current entry and keeps the mounted chat.
+    const entryIndex = useLocation({ select: (location) => location.state.__TSR_index });
+    return <ChatRoute key={entryIndex} />;
+  },
 });
 const newChatRoute = createRoute({
   getParentRoute: () => rootRoute,

@@ -16,7 +16,7 @@ export function NativeChatRoute({
   sessionID,
 }: Readonly<{ projectID: string; sessionID: string }>) {
   const { nativeBridge } = useAppServices();
-  const notification = useChatNotificationIntent(projectID, sessionID);
+  const notification = useChatNotificationIntent();
   const mainPaneRef = useRef<HTMLDivElement>(null);
   const { push } = useStatusController();
   const { t } = useTranslation();

@@ -246,7 +246,7 @@ function ChatRouteContent({
   sessionID,
 }: Readonly<{ projectID: string; sessionID: string | null }>) {
   const bookmark = useChatHistoryBookmark(projectID, sessionID);
-  const notification = useChatNotificationIntent(projectID, bookmark.sessionID);
+  const notification = useChatNotificationIntent();
   const appNavigation = useAppNavigation();
   const { open } = useOwnedSidebarRoots();
   const navigation = {
