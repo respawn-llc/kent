@@ -1,27 +1,30 @@
-import { useRouter } from "@tanstack/react-router";
-import { useRef, useState } from "react";
+import { useLocation, useRouter } from "@tanstack/react-router";
+import { useLayoutEffect, useRef, useState } from "react";
 import { resolveChatHistorySessionID, sessionChatHistoryStateSchema } from "./sessionChatHistory";
 
 export function useChatHistoryBookmark(projectID: string, routeSessionID: string | null) {
   const { history } = useRouter();
-  const [opening] = useState(() => {
-    const { href, state } = history.location;
-    return {
-      href,
-      index: state.__TSR_index,
-      key: state.__TSR_key,
-      sessionID: resolveChatHistorySessionID(state, projectID, routeSessionID),
-    };
-  });
-  const expected = useRef({ href: opening.href, index: opening.index, key: opening.key });
+  const { state } = useLocation();
+  const { __TSR_index: index, __TSR_key: key } = state;
+  const [openingSessionID] = useState(() => resolveChatHistorySessionID(state, projectID, routeSessionID));
+  const expected = useRef<Pick<typeof history.location, "href" | "state"> | null>(null);
+  useLayoutEffect(() => {
+    // The mounted chat can outlive a history entry when navigation targets the same Session.
+    const location = history.location;
+    if (location.state.__TSR_index === index && location.state.__TSR_key === key) {
+      expected.current = location;
+    }
+  }, [history, index, key]);
   return {
-    sessionID: opening.sessionID,
+    sessionID: openingSessionID,
     delivered: (sessionID: string) => {
       const location = history.location;
+      const entry = expected.current;
       if (
-        location.href !== expected.current.href ||
-        location.state.__TSR_index !== expected.current.index ||
-        location.state.__TSR_key !== expected.current.key
+        entry === null ||
+        location.href !== entry.href ||
+        location.state.__TSR_index !== entry.state.__TSR_index ||
+        location.state.__TSR_key !== entry.state.__TSR_key
       )
         return;
       const state = sessionChatHistoryStateSchema.parse(location.state);
@@ -38,12 +41,7 @@ export function useChatHistoryBookmark(projectID: string, routeSessionID: string
         },
         { ignoreBlocker: true },
       );
-      const replaced = history.location;
-      expected.current = {
-        href: replaced.href,
-        index: replaced.state.__TSR_index,
-        key: replaced.state.__TSR_key,
-      };
+      expected.current = history.location;
     },
   };
 }

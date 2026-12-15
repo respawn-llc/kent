@@ -1,15 +1,20 @@
 import { afterEach, expect, it, onTestFinished, vi } from "bun:test";
 import { useAtomMount, useAtomSuspense } from "@effect/atom-react";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { createRootRoute, createRouter, RouterProvider } from "@tanstack/react-router";
+import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from "@tanstack/react-router";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
 import { pendingWorkItemIDFromProto, type ChatApi, type ChatTranscriptPage, type PendingPrompt } from "@/api";
 import { removeBrowserStorage } from "@/app-facade";
 import { appI18n } from "@/i18n";
-import { createTestServices, startupRoutes, TestAppProviders } from "@/test-support/app-services";
+import {
+  createTestServices,
+  startupRoutes,
+  TestAppProviders,
+  type TestAppServices,
+} from "@/test-support/app-services";
 import {
   attentionSubscriptionRoute,
   emitAttentionPending,
@@ -37,6 +42,8 @@ import { installVirtualizedScrollGeometry } from "@/test-support/resize-observer
 import { page, row } from "@/test-support/transcript-window";
 import {
   createTauriNativeNotifications,
+  nativeObservation,
+  type NativeMainNavigation,
   type NativeNotificationActivation,
   type NativeNotificationBridge,
   type NativeNotificationTarget,
@@ -192,13 +199,17 @@ function renderChat(
     readTranscriptPage,
     startup = startupRoutes,
     mainPath,
+    isolatedPopOutSessionID,
     transcriptPrompts,
+    configure,
   }: Readonly<{
     pages?: readonly ChatTranscriptPage[];
     readTranscriptPage?: ChatApi["getTranscriptPage"];
     startup?: readonly FakeRoute[];
     mainPath?: string;
+    isolatedPopOutSessionID?: string;
     transcriptPrompts?: (sessionID: string) => readonly PendingPrompt[] | null;
+    configure?(services: TestAppServices): void;
   }> = {},
 ) {
   const bridge = withBasicNotifications(createBrowserNativeBridge({ platform: "macos" }), notifications);
@@ -251,25 +262,38 @@ function renderChat(
       return { close: vi.fn() };
     }),
   );
-  removeBrowserStorage("local", "desktop.lastProjectRoute");
-  removeBrowserStorage("session", "desktop.routeRestoreChecked");
-  window.history.replaceState(
-    null,
-    "",
-    mainPath ?? `/native-dialog/chat?projectID=${target.projectID}&sessionID=${target.sessionID}`,
-  );
-  if (mainPath !== undefined) {
-    const view = render(<AppRoot services={services} />);
-    return { ...view, services, handlers, pageRead, answer };
+  configure?.(services);
+  const view = renderChatWindow(services, mainPath, isolatedPopOutSessionID);
+  return { ...view, services, handlers, pageRead, answer };
+}
+
+function renderChatWindow(
+  services: TestAppServices,
+  mainPath: string | undefined,
+  isolatedPopOutSessionID: string | undefined,
+) {
+  const popOutPath = `/native-dialog/chat?projectID=${target.projectID}&sessionID=${isolatedPopOutSessionID ?? target.sessionID}`;
+  if (isolatedPopOutSessionID === undefined) {
+    removeBrowserStorage("local", "desktop.lastProjectRoute");
+    removeBrowserStorage("session", "desktop.routeRestoreChecked");
+    window.history.replaceState(null, "", mainPath ?? popOutPath);
   }
-  const root = createRootRoute({ component: RootRoute });
-  const router = createRouter({ routeTree: root.addChildren(createNativeDialogRoutes(root)) });
-  const view = render(
+  if (mainPath !== undefined) {
+    return render(<AppRoot services={services} />);
+  }
+  // RootRoute reads the document URL, which belongs to main in the two-window fixture.
+  const root = createRootRoute(isolatedPopOutSessionID === undefined ? { component: RootRoute } : {});
+  const router = createRouter({
+    ...(isolatedPopOutSessionID === undefined
+      ? {}
+      : { history: createMemoryHistory({ initialEntries: [popOutPath] }) }),
+    routeTree: root.addChildren(createNativeDialogRoutes(root)),
+  });
+  return render(
     <AppProviders services={services}>
       <RouterProvider router={router} />
     </AppProviders>,
   );
-  return { ...view, services, handlers, pageRead, answer };
 }
 
 const batch = { toolCallIDs: ["Q1", "Q2"], unmaterializedCount: 0 };
@@ -586,6 +610,111 @@ it("keeps the delivered New Chat Session and both question drafts when its card 
   });
   await expectQuestionDraftsAfterSelectingFirst();
   expect(window.location.pathname).toBe(newChatPath);
+  expect(view.answer).not.toHaveBeenCalled();
+});
+
+it.each([
+  { origin: "the parent Session opened from the catalog", sameSession: true },
+  { origin: "a different Session", sameSession: false },
+])("opens Parent Chat from a pop-out while main shows $origin", async ({ sameSession }) => {
+  const parentName = "Catalog parent";
+  const childID = "22222222-2222-4222-8222-222222222222";
+  const childPath = `/projects/${target.projectID}/sessions/${childID}`;
+  const readTranscriptPage: ChatApi["getTranscriptPage"] = async ({ sessionID }) => ({
+    ...transcriptPage(null),
+    sessionID,
+    entries: sessionID === childID ? [row(22)] : [],
+  });
+  const receiver = deferred<(destination: NativeMainNavigation) => void>();
+  const releaseFocus = deferred<undefined>();
+  const view = renderChat(hostNotifications().bridge, {
+    mainPath: sameSession ? `/?projectId=${target.projectID}` : childPath,
+    readTranscriptPage,
+    transcriptPrompts: (sessionID) => (sessionID === target.sessionID ? twoQuestions : null),
+    configure({ api, nativeBridge }) {
+      vi.spyOn(nativeBridge.window, "mainNavigationRequests").mockImplementation((reportOverflow) =>
+        nativeObservation<NativeMainNavigation>(async (emit) => {
+          receiver.resolve(emit);
+          return () => undefined;
+        }, reportOverflow),
+      );
+      vi.spyOn(nativeBridge.window, "focusMain").mockReturnValue(releaseFocus.promise);
+      vi.spyOn(api, "getProjectEdit").mockResolvedValue({
+        projectID: target.projectID,
+        displayName: "Kent",
+        projectKey: "KNT",
+      });
+      vi.spyOn(api, "listSessionPage").mockImplementation(async (projectID, category, offset) => ({
+        projectID,
+        category,
+        offset,
+        nextOffset: null,
+        sessions: [
+          {
+            id: target.sessionID,
+            category,
+            name: parentName,
+            shortID: null,
+            firstPromptPreview: null,
+            updatedAt: 1,
+          },
+        ],
+      }));
+    },
+  });
+  onTestFinished(() => {
+    view.unmount();
+    releaseFocus.resolve(undefined);
+  });
+  const mainWindow = within(view.container);
+  const user = userEvent.setup({ delay: null });
+  if (sameSession) {
+    await user.click(await mainWindow.findByRole("tab", { name: appI18n.t("home.prototype.sessions") }));
+    await user.click(await mainWindow.findByRole("button", { name: parentName }));
+    await fillQuestionDrafts();
+    expect(mainWindow.getByDisplayValue("second draft")).toBeInTheDocument();
+  } else {
+    expect(await mainWindow.findByText("Message 22")).toBeInTheDocument();
+  }
+  const { container: childContainer, unmount: unmountChild } = renderChat(hostNotifications().bridge, {
+    isolatedPopOutSessionID: childID,
+    readTranscriptPage,
+    configure({ api, nativeBridge }) {
+      const settings = sessionSettingsRead();
+      vi.spyOn(api.chat, "getSettings").mockResolvedValue({
+        ...settings,
+        session: { ...settings.session, sessionID: childID, previousSessionID: target.sessionID },
+      });
+      vi.spyOn(nativeBridge.window, "requestMainNavigation").mockImplementation(async (destination) => {
+        const emit = await receiver.promise;
+        emit(destination);
+      });
+    },
+  });
+  onTestFinished(unmountChild);
+  const childWindow = within(childContainer);
+  expect(await childWindow.findByText("Message 22")).toBeInTheDocument();
+  await user.hover(childWindow.getByRole("button", { name: appI18n.t("chatSettings.open") }));
+  await user.click(await screen.findByRole("button", { name: appI18n.t("chatSettings.toParentChat") }));
+  await waitFor(() => {
+    expect(view.services.nativeBridge.window.focusMain).toHaveBeenCalledTimes(1);
+  });
+  await act(async () => {
+    releaseFocus.resolve(undefined);
+  });
+
+  expect(window.location.pathname).toBe(sessionPath);
+  if (sameSession) {
+    expect(mainWindow.getByRole("textbox", { name: appI18n.t("task.commentary") })).toHaveValue(
+      "second draft",
+    );
+    expect(mainWindow.getByText("Q2 choose?")).toBeInTheDocument();
+    await user.click(mainWindow.getByRole("button", { name: appI18n.t("chat.picker.previous") }));
+    await expectQuestionDraftsAfterSelectingFirst();
+  } else {
+    expect(await mainWindow.findByText("Q1 choose?")).toBeInTheDocument();
+  }
+  expect(mainWindow.queryByText("Message 22")).not.toBeInTheDocument();
   expect(view.answer).not.toHaveBeenCalled();
 });
 
