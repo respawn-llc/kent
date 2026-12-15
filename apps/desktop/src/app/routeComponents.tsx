@@ -1,5 +1,5 @@
-import { getRouteApi, Outlet, useLocation, useMatch } from "@tanstack/react-router";
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { getRouteApi, Outlet, useMatch } from "@tanstack/react-router";
+import { lazy, Suspense, useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 
 import { BoardRoute } from "@/features/board";
@@ -15,7 +15,6 @@ import { AppChrome } from "./AppChrome";
 import {
   readBrowserStorage,
   readLastProjectRoute,
-  resolveChatHistorySessionID,
   sessionChatRoutePath,
   newChatRoutePath,
   useAppNavigation,
@@ -218,29 +217,12 @@ export function TaskRoute() {
 export function ChatRoute() {
   const params = chatRouteApi.useParams();
   return (
-    <SessionChatHistoryOpening
+    <ChatRouteOpening
       key={`${params.projectId}:${params.sessionId}`}
       projectID={params.projectId}
       sessionID={params.sessionId}
     />
   );
-}
-
-function SessionChatHistoryOpening({
-  projectID,
-  sessionID,
-}: Readonly<{ projectID: string; sessionID: string }>) {
-  const { state } = useLocation();
-  const entryIndex = state.__TSR_index;
-  const effectiveSession = resolveChatHistorySessionID(state, projectID, sessionID);
-  const [entry, setEntry] = useState({ entryIndex, effectiveSession, generation: 0 });
-  if (entry.entryIndex !== entryIndex || entry.effectiveSession !== effectiveSession) {
-    // A replacement records the Session adopted by the mounted chat. A new
-    // history position only needs a fresh chat if it opens a different Session.
-    const retargeted = entry.entryIndex !== entryIndex && entry.effectiveSession !== effectiveSession;
-    setEntry({ entryIndex, effectiveSession, generation: entry.generation + (retargeted ? 1 : 0) });
-  }
-  return <ChatRouteOpening key={entry.generation} projectID={projectID} sessionID={sessionID} />;
 }
 
 export function NewChatRoute() {
@@ -252,18 +234,18 @@ function ChatRouteOpening({
   projectID,
   sessionID,
 }: Readonly<{ projectID: string; sessionID: string | null }>) {
+  const bookmark = useChatHistoryBookmark(projectID, sessionID);
   return (
-    <SidebarRootOwner>
-      <ChatRouteContent projectID={projectID} sessionID={sessionID} />
+    <SidebarRootOwner key={bookmark.generation}>
+      <ChatRouteContent projectID={projectID} bookmark={bookmark} />
     </SidebarRootOwner>
   );
 }
 
 function ChatRouteContent({
   projectID,
-  sessionID,
-}: Readonly<{ projectID: string; sessionID: string | null }>) {
-  const bookmark = useChatHistoryBookmark(projectID, sessionID);
+  bookmark,
+}: Readonly<{ projectID: string; bookmark: ReturnType<typeof useChatHistoryBookmark> }>) {
   const notification = useChatNotificationIntent();
   const appNavigation = useAppNavigation();
   const { open } = useOwnedSidebarRoots();

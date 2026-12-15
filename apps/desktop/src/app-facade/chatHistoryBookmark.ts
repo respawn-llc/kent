@@ -6,24 +6,45 @@ export function useChatHistoryBookmark(projectID: string, routeSessionID: string
   const { history } = useRouter();
   const { state } = useLocation();
   const { __TSR_index: index, __TSR_key: key } = state;
-  const [openingSessionID] = useState(() => resolveChatHistorySessionID(state, projectID, routeSessionID));
-  const expected = useRef<Pick<typeof history.location, "href" | "state"> | null>(null);
+  const effectiveSession = resolveChatHistorySessionID(state, projectID, routeSessionID);
+  const [opening, setOpening] = useState({
+    index,
+    effectiveSession,
+    openingSession: effectiveSession,
+    generation: 0,
+  });
+  if (opening.index !== index || opening.effectiveSession !== effectiveSession) {
+    // In-place delivery replaces the bookmark and keeps the model that adopted
+    // the Session. Navigation to another position can open a different model.
+    const retargeted =
+      routeSessionID !== null && opening.index !== index && opening.effectiveSession !== effectiveSession;
+    setOpening({
+      index,
+      effectiveSession,
+      openingSession: retargeted ? effectiveSession : opening.openingSession,
+      generation: opening.generation + (retargeted ? 1 : 0),
+    });
+  }
+  const generation = opening.generation;
+  const expected = useRef<Readonly<{ location: typeof history.location; generation: number }> | null>(null);
   useLayoutEffect(() => {
     // The mounted chat can outlive a history entry when navigation targets the same Session.
     const location = history.location;
     if (location.state.__TSR_index === index && location.state.__TSR_key === key) {
-      expected.current = location;
+      expected.current = { location, generation };
     }
-  }, [history, index, key]);
+  }, [history, index, key, generation]);
   return {
-    sessionID: openingSessionID,
+    generation,
+    sessionID: opening.openingSession,
     delivered: (sessionID: string) => {
       const location = history.location;
       const entry = expected.current;
       if (
-        entry?.href !== location.href ||
-        location.state.__TSR_index !== entry.state.__TSR_index ||
-        location.state.__TSR_key !== entry.state.__TSR_key
+        entry?.generation !== generation ||
+        location.href !== entry.location.href ||
+        location.state.__TSR_index !== entry.location.state.__TSR_index ||
+        location.state.__TSR_key !== entry.location.state.__TSR_key
       )
         return;
       const state = sessionChatHistoryStateSchema.parse(location.state);
@@ -40,7 +61,7 @@ export function useChatHistoryBookmark(projectID: string, routeSessionID: string
         },
         { ignoreBlocker: true },
       );
-      expected.current = history.location;
+      expected.current = { location: history.location, generation };
     },
   };
 }
