@@ -1,5 +1,5 @@
 use objc2::MainThreadMarker;
-use objc2_core_services::{keySenderPIDAttr, typeAppleEvent, typeSInt32};
+use objc2_core_services::{keySenderPIDAttr, typeAppleEvent};
 use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventManager};
 
 /// Inspect the current event synchronously inside AppKit's reopen callback.
@@ -35,9 +35,7 @@ fn current_apple_event_sender(_: MainThreadMarker) -> Option<libc::pid_t> {
             return None;
         }
         let sender = current.attributeDescriptorForKeyword(keySenderPIDAttr)?;
-        if sender.descriptorType() != typeSInt32 {
-            return None;
-        }
+        // int32Value coerces the descriptor to typeSInt32 and returns 0 on error.
         let pid = sender.int32Value();
         (pid > 0).then_some(pid)
     }
