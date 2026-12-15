@@ -38,6 +38,11 @@ async function notifyCompletion(services: AppServices, target: ChatSessionTarget
     id: `compaction:${target.sessionID}`,
     title: appI18n.t("chatComposer.context.completedTitle"),
     body: appI18n.t("chatComposer.context.completedBody"),
-    target: { kind: "session_prompt", projectID: target.projectID, sessionID: target.sessionID },
+    target: {
+      kind: "session_prompt",
+      projectID: target.projectID,
+      sessionID: target.sessionID,
+      action: { kind: "latest" },
+    },
   });
 }

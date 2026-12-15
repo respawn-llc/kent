@@ -3,6 +3,7 @@ import { LogicalPosition } from "@tauri-apps/api/dpi";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { NativeWindowGlassStatus } from "./windowGlass";
+import { appendTauriWarning } from "./logging";
 
 export type NativeDialogWindowOptions = Readonly<{
   label: string;
@@ -18,11 +19,19 @@ export type NativeDialogWindowOptions = Readonly<{
 
 export type NativeDialogOpenResult = "created" | "reused";
 
+export function nativeChatDialogLabel(sessionID: string): string {
+  return `chat-${sessionID}`;
+}
+
+export function nativeDialogWindowLabel(label: string): string {
+  return label.startsWith("native-dialog-") ? label : `native-dialog-${label}`;
+}
+
 export async function openNativeDialogWindow(
   options: NativeDialogWindowOptions,
 ): Promise<NativeDialogOpenResult> {
   const url = routeWithParams(options.route, options.params);
-  const label = options.label.startsWith("native-dialog-") ? options.label : `native-dialog-${options.label}`;
+  const label = nativeDialogWindowLabel(options.label);
   const existing = await WebviewWindow.getByLabel(label);
   if (existing !== null) {
     await bringDialogToFront(existing);
@@ -113,21 +122,10 @@ async function applyNativeWindowGlass(label: string): Promise<NativeWindowGlassS
 
 async function appendDialogGlassWarning(label: string, error: unknown): Promise<void> {
   try {
-    await invoke("append_gui_log", {
-      entry: JSON.stringify({
-        context: { error: nativeErrorMessage(error), label },
-        level: "warn",
-        message: "Native dialog glass application failed.",
-        occurredAt: new Date().toISOString(),
-      }),
-    });
+    await appendTauriWarning("Native dialog glass application failed.", error, { label });
   } catch {
     return;
   }
-}
-
-function nativeErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 async function bringDialogToFront(window: WebviewWindow): Promise<void> {

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ArrowDown, Loader2 } from "lucide-react";
 
@@ -10,11 +10,20 @@ import {
   useChatTranscriptActions,
 } from "@/app-facade";
 import { TranscriptWindowView, type TranscriptWindowViewProps } from "@/shared/transcript-window";
-import { ErrorState, IconTooltipButton, InfiniteListBoundary, LoadingState, useOpacityExit } from "@/ui";
+import {
+  ErrorState,
+  IconTooltipButton,
+  InfiniteListBoundary,
+  LoadingState,
+  useOpacityExit,
+  useStableCallback,
+} from "@/ui";
 
 import "./chatTail.css";
 import { chatOperationFailureMessage } from "./chatSettingsPresentation";
 import { useChatMessageMotion } from "./ChatMessageMotion";
+import { useComposerSurface } from "./ChatComposerSurface";
+import type { ChatNotificationIntent } from "./ChatDestination";
 
 export function ChatTranscriptTail({
   slots,
@@ -22,8 +31,9 @@ export function ChatTranscriptTail({
   openingVisible = true,
   bottomInset,
   localMessages,
+  notification,
 }: Pick<TranscriptWindowViewProps, "slots" | "estimateSize" | "bottomInset" | "localMessages"> &
-  Readonly<{ openingVisible?: boolean }>) {
+  Readonly<{ openingVisible?: boolean; notification: ChatNotificationIntent | null }>) {
   const { t } = useTranslation();
   const owner = useOptionalChatRuntimeOwner();
   const snapshot = useOptionalChatRuntimeSnapshot();
@@ -34,7 +44,7 @@ export function ChatTranscriptTail({
   const status = useStatusController();
   const motion = useChatMessageMotion();
   const [scrollRequest, setScrollRequest] = useState<symbol | null>(null);
-  const jump = () => {
+  const jump = useStableCallback(() => {
     if (owner === null) return;
     motion.dispose();
     actions.jump({
@@ -50,7 +60,8 @@ export function ChatTranscriptTail({
         });
       },
     });
-  };
+  });
+  useNotificationAction(notification, jump, snapshot);
   if (transcript?.opening.kind === "disposed") return null;
   return (
     <div
@@ -116,6 +127,26 @@ export function ChatTranscriptTail({
       </div>
     </div>
   );
+}
+
+function useNotificationAction(
+  notification: ChatNotificationIntent | null,
+  jump: () => void,
+  snapshot: ReturnType<typeof useOptionalChatRuntimeSnapshot>,
+) {
+  const { promptPicker } = useComposerSurface();
+  const apply = useStableCallback((intent: ChatNotificationIntent) => {
+    if (intent.action.kind === "latest") jump();
+    else promptPicker?.focusPrompt(intent.action.toolCallID);
+    intent.consume();
+  });
+  const ready =
+    notification?.action.kind === "latest"
+      ? snapshot?.transcript.opening.kind === "ready"
+      : snapshot?.observation.kind === "observing" && promptPicker !== null;
+  useLayoutEffect(() => {
+    if (notification !== null && ready) apply(notification);
+  }, [notification, ready, apply]);
 }
 
 function useTranscriptFeedback(

@@ -5,7 +5,7 @@ import type { TFunction } from "i18next";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import * as Atom from "effect/reactivity/Atom";
-import type { NativeNotificationActivation, NativeNotificationTarget } from "@app/native-bridge";
+import type { NativeNotificationTarget, SessionNotificationAction } from "@app/native-bridge";
 import {
   errorMessage,
   type AttentionNotification,
@@ -15,7 +15,7 @@ import {
 import {
   queryKeys,
   type AppServices,
-  type AppNavigation,
+  type SessionChatTarget,
   type SidebarRootController,
   type StatusController,
   recoverOrThrowDebugFailure,
@@ -35,6 +35,7 @@ import {
   taskDetailInitialFocus,
   type SurfaceRecord,
 } from "./attentionNotificationSurfaces";
+import { observeNativeNotificationActivations } from "./chatNotifications";
 
 type PresentationInputs = Readonly<{
   focused: boolean | null;
@@ -56,7 +57,7 @@ export function createAttentionViewModel({
   t: TFunction;
   status: StatusController;
   roots: SidebarRootController;
-  openSessionChat: AppNavigation["openSessionChat"];
+  openSessionChat(target: SessionChatTarget, action?: SessionNotificationAction): Promise<void>;
   inputs: () => PresentationInputs;
 }>) {
   return Atom.make((get) => {
@@ -87,6 +88,16 @@ export function createAttentionViewModel({
     const openTarget = Effect.fn("openAttentionTarget")(function* (
       target: AttentionNotificationTarget | NativeNotificationTarget,
     ) {
+      if (
+        target.kind === "session_prompt" &&
+        "action" in target &&
+        bridge.capabilities.platform === "macos"
+      ) {
+        yield* Effect.tryPromise(async () =>
+          openSessionChat({ projectID: target.projectID, sessionID: target.sessionID }, target.action),
+        );
+        return;
+      }
       yield* Effect.tryPromise(async () => bridge.window.focusMain()).pipe(
         Effect.catch((error) =>
           Effect.promise(async () =>
@@ -287,7 +298,10 @@ export function createAttentionViewModel({
                 showFailure();
                 return;
               }
-              await bridge.notifications.notify(notification);
+              await bridge.notifications.notify({
+                ...notification,
+                target: { ...event.target, action: { kind: "latest" } },
+              });
             }).pipe(
               Effect.catch((error) =>
                 Effect.promise(async () =>
@@ -350,23 +364,9 @@ export function createAttentionViewModel({
       { initialValue: null },
     );
     const activation = Atom.make(
-      bridge.notifications
-        .activations(async () => logger.reportObservationOverflow("notification-activation"))
-        .pipe(
-          Stream.runForEach((value: NativeNotificationActivation) =>
-            Effect.sync(() => {
-              get.set(activate, { target: value.target, notification: null });
-            }),
-          ),
-          Effect.catch((error) =>
-            Effect.promise(async () =>
-              logger.append("warn", "Listening for native attention notification activation failed.", {
-                error: errorMessage(error),
-              }),
-            ),
-          ),
-          Effect.as(null),
-        ),
+      observeNativeNotificationActivations(services, (value) => {
+        get.set(activate, { target: value.target, notification: null });
+      }),
       { initialValue: null },
     );
     const permission = Atom.make(

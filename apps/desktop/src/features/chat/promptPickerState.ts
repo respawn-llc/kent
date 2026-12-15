@@ -53,13 +53,14 @@ export type PickerAction =
     }>
   | Readonly<{ kind: "pointer-confirm"; selection: PickerSelection; originToolCallID: string }>
   | Readonly<{ kind: "commentary"; text: string; toolCallID?: string }>
+  | Readonly<{ kind: "focus_prompt"; toolCallID: string }>
   | Readonly<{ kind: "navigate"; direction: -1 | 1 }>;
 export type PickerTransition = Readonly<{
   state: PickerState;
   effect: "none" | "focus-field" | "submit";
 }>;
 
-type PickerEditAction = Exclude<PickerAction, { kind: "sync" | "navigate" }>;
+type PickerEditAction = Exclude<PickerAction, { kind: "sync" | "navigate" | "focus_prompt" }>;
 
 export function emptyPickerState(): PickerState {
   return { current: null, drafts: new Map(), batchToolCallIDs: [] };
@@ -79,6 +80,12 @@ export function transitionPicker(
   if (synchronized === null) return { state: emptyPickerState(), effect: "none" };
   const { batch, state } = synchronized;
   const { current } = state;
+  if (action.kind === "focus_prompt") {
+    return {
+      state: state.drafts.has(action.toolCallID) ? { ...state, current: action.toolCallID } : state,
+      effect: "none",
+    };
+  }
   if (current === null || action.kind === "sync") return { state, effect: "none" };
   if (!actionOriginIsCurrent(action, current)) return { state, effect: "none" };
   const currentState: MutablePickerState = {

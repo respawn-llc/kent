@@ -2,10 +2,11 @@ import { useMemo, type ReactNode } from "react";
 import { PictureInPicture } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useBlocker } from "@tanstack/react-router";
-import { errorMessage } from "@/api";
+import { errorMessage, type ChatSessionTarget } from "@/api";
 import type { ChatDestinationOpening } from "./ChatDestinationViewModel";
 import {
   ChatRuntimeProvider,
+  type SessionNotificationAction,
   useAppServices,
   useChatRuntimePresentation,
   useStatusController,
@@ -33,6 +34,12 @@ import { chatOperationFailureMessage } from "./chatSettingsPresentation";
 import { useSessionSettingsObservation } from "./useSessionSettingsObservation";
 import { SpeechDestinationProvider } from "@/shared/speech-input";
 
+export type ChatNotificationIntent = Readonly<{
+  target: Pick<ChatSessionTarget, "projectID" | "sessionID">;
+  action: SessionNotificationAction;
+  consume(): void;
+}>;
+
 export function ChatDestination(props: Parameters<typeof ChatDestinationContent>[0]) {
   return (
     <SpeechDestinationProvider>
@@ -45,6 +52,7 @@ function ChatDestinationContent(
   props: Readonly<{
     opening: ChatDestinationOpening;
     navigation: ChatDestinationNavigation;
+    notification?: ChatNotificationIntent | null;
     onSessionDelivered?(sessionID: string): void;
     onPopOutCreated?(projectID: string): Promise<void>;
     openCreatedSession?(sessionID: string): Promise<void>;
@@ -74,6 +82,7 @@ function ChatDestinationContent(
         chips={chips}
         openingVisible={openingVisible}
         navigation={props.navigation}
+        notification={props.notification ?? null}
         onPopOutCreated={props.onPopOutCreated}
       />
     </ChatRuntimeProvider>
@@ -85,12 +94,14 @@ function ChatDestinationShell({
   chips,
   openingVisible,
   navigation,
+  notification,
   onPopOutCreated,
 }: Readonly<{
   destination: ReturnType<typeof useChatDestination>;
   chips: ReactNode;
   openingVisible: boolean;
   navigation: ChatDestinationNavigation;
+  notification: ChatNotificationIntent | null;
   onPopOutCreated: ((projectID: string) => Promise<void>) | undefined;
 }>) {
   const { sessionName, goal, mainView, activeProcessCount } = useChatRuntimePresentation();
@@ -164,6 +175,13 @@ function ChatDestinationShell({
         content={(_, bottomInset) => (
           <ChatTranscriptContent
             target={target}
+            notification={
+              target !== null &&
+              notification?.target.projectID === target.projectID &&
+              notification.target.sessionID === target.sessionID
+                ? notification
+                : null
+            }
             effectiveWorkdir={executionTarget?.effectiveWorkdir ?? null}
             bottomInset={bottomInset}
             openingVisible={openingVisible}

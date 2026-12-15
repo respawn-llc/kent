@@ -1,5 +1,5 @@
-use std::sync::Mutex;
-use tauri::{Emitter, Manager};
+use std::{collections::HashMap, sync::Mutex};
+use tauri::{Emitter, EventTarget, Manager};
 
 use crate::AttentionNotificationActivation;
 
@@ -20,14 +20,49 @@ pub enum Destination {
 #[derive(Default)]
 pub struct State {
     opening: Mutex<()>,
-    delivery: Mutex<MainWindow>,
+    navigation: Mutex<Delivery<Destination>>,
+    notifications: Mutex<HashMap<String, Delivery<AttentionNotificationActivation>>>,
     startup_finished: Mutex<bool>,
 }
 
 impl State {
     pub fn closed(&self) {
         self.finish_startup();
-        *self.delivery.lock().expect("Main window state poisoned") = MainWindow::default();
+        *self
+            .navigation
+            .lock()
+            .expect("Main navigation state poisoned") = Delivery::default();
+    }
+
+    pub fn remove_notification_window(&self, label: &str) {
+        self.notifications
+            .lock()
+            .expect("Notification delivery state poisoned")
+            .remove(label);
+    }
+
+    pub fn loading(&self, label: &str) {
+        let mut notifications = self
+            .notifications
+            .lock()
+            .expect("Notification delivery state poisoned");
+        if let Some(notification) = notifications.get_mut(label) {
+            notification.ready = false;
+        }
+    }
+
+    fn send_notification(
+        &self,
+        app: &tauri::AppHandle,
+        label: &str,
+        activation: AttentionNotificationActivation,
+    ) -> Result<(), String> {
+        self.notifications
+            .lock()
+            .map_err(|error| error.to_string())?
+            .entry(label.to_owned())
+            .or_default()
+            .send(app, label, NOTIFICATION, activation)
     }
 
     pub fn initial_startup(&self) -> bool {
@@ -76,12 +111,6 @@ pub fn complete_main_startup(window: tauri::WebviewWindow, state: tauri::State<'
     }
 }
 
-#[derive(Default)]
-struct MainWindow {
-    navigation: Delivery<Destination>,
-    notification: Delivery<AttentionNotificationActivation>,
-}
-
 struct Delivery<T> {
     ready: bool,
     pending: Option<T>,
@@ -97,9 +126,15 @@ impl<T> Default for Delivery<T> {
 }
 
 impl<T: Clone + serde::Serialize> Delivery<T> {
-    fn send(&mut self, app: &tauri::AppHandle, event: &str, value: T) -> Result<(), String> {
+    fn send(
+        &mut self,
+        app: &tauri::AppHandle,
+        label: &str,
+        event: &str,
+        value: T,
+    ) -> Result<(), String> {
         if self.ready {
-            app.emit_to("main", event, value)
+            app.emit_to(EventTarget::webview_window(label), event, value)
                 .map_err(|error| error.to_string())
         } else {
             // Navigation is a destination, not a queue of work: the latest click wins.
@@ -108,9 +143,19 @@ impl<T: Clone + serde::Serialize> Delivery<T> {
         }
     }
 
-    fn ready(&mut self, app: &tauri::AppHandle, event: &str) -> Result<(), String> {
+    fn set_ready(
+        &mut self,
+        app: &tauri::AppHandle,
+        label: &str,
+        event: &str,
+        ready: bool,
+    ) -> Result<(), String> {
+        if !ready {
+            self.ready = false;
+            return Ok(());
+        }
         if let Some(value) = &self.pending {
-            app.emit_to("main", event, value)
+            app.emit_to(EventTarget::webview_window(label), event, value)
                 .map_err(|error| error.to_string())?;
         }
         self.pending = None;
@@ -150,11 +195,7 @@ pub fn create(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
     Ok(window)
 }
 
-fn show(app: &tauri::AppHandle) -> Result<(), String> {
-    let window = match app.get_webview_window("main") {
-        Some(window) => window,
-        None => create(app)?,
-    };
+fn show(window: &tauri::WebviewWindow) -> Result<(), String> {
     window.unminimize().map_err(|error| error.to_string())?;
     window.show().map_err(|error| error.to_string())?;
     window.set_focus().map_err(|error| error.to_string())
@@ -178,14 +219,19 @@ fn open(app: &tauri::AppHandle, request: Option<Request>) -> Result<(), String> 
     // Window creation dispatches to the UI thread. Its lifecycle callbacks must
     // remain free to reset delivery without waiting for creation to finish.
     let _opening = state.opening.lock().map_err(|error| error.to_string())?;
-    show(app)?;
-    let mut delivery = state.delivery.lock().map_err(|error| error.to_string())?;
+    let window = match app.get_webview_window("main") {
+        Some(window) => window,
+        None => create(app)?,
+    };
+    show(&window)?;
     match request {
-        Some(Request::Navigation(destination)) => {
-            delivery.navigation.send(app, NAVIGATION, destination)
-        }
+        Some(Request::Navigation(destination)) => state
+            .navigation
+            .lock()
+            .map_err(|error| error.to_string())?
+            .send(app, window.label(), NAVIGATION, destination),
         Some(Request::Notification(activation)) => {
-            delivery.notification.send(app, NOTIFICATION, activation)
+            state.send_notification(app, window.label(), activation)
         }
         None => Ok(()),
     }
@@ -203,19 +249,72 @@ pub async fn main_window_ready(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     channel: Channel,
+    ready: bool,
 ) -> Result<(), String> {
-    if window.label() != "main" {
-        return Err("Only the main window can register navigation delivery".into());
-    }
+    let label = window.label();
     let state = app.state::<State>();
-    let mut state = state.delivery.lock().map_err(|error| error.to_string())?;
     match channel {
-        Channel::Navigation => state.navigation.ready(&app, NAVIGATION),
-        Channel::Notification => state.notification.ready(&app, NOTIFICATION),
+        Channel::Navigation if label == "main" => state
+            .navigation
+            .lock()
+            .map_err(|error| error.to_string())?
+            .set_ready(&app, label, NAVIGATION, ready),
+        Channel::Navigation => Err("Only the main window can register navigation delivery".into()),
+        Channel::Notification if ready => state
+            .notifications
+            .lock()
+            .map_err(|error| error.to_string())?
+            .entry(label.to_owned())
+            .or_default()
+            .set_ready(&app, label, NOTIFICATION, ready),
+        Channel::Notification => {
+            state.loading(label);
+            Ok(())
+        }
     }
 }
 
 pub fn activate(app: &tauri::AppHandle, activation: AttentionNotificationActivation) {
+    #[cfg(target_os = "macos")]
+    if let crate::AttentionNotificationTarget::SessionPrompt {
+        window_label: Some(label),
+        ..
+    } = &activation.target
+    {
+        let label = label.clone();
+        let handle = app.clone();
+        if let Err(error) =
+            app.run_on_main_thread(move || show_session_notification(&handle, &label, activation))
+        {
+            eprintln!("Open attention notification failed: {error}");
+        }
+        return;
+    }
+    activate_main(app, activation);
+}
+
+#[cfg(target_os = "macos")]
+fn show_session_notification(
+    app: &tauri::AppHandle,
+    label: &str,
+    activation: AttentionNotificationActivation,
+) {
+    let Some(window) = app.get_webview_window(label) else {
+        activate_main(app, activation);
+        return;
+    };
+    // Choose and show the live window on the UI thread, alongside its lifecycle events.
+    let send = || {
+        show(&window)?;
+        app.state::<State>()
+            .send_notification(app, window.label(), activation)
+    };
+    if let Err(error) = send() {
+        eprintln!("Open attention notification failed: {error}");
+    }
+}
+
+fn activate_main(app: &tauri::AppHandle, activation: AttentionNotificationActivation) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         if let Err(error) = open(&app, Some(Request::Notification(activation))) {

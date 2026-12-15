@@ -9,12 +9,14 @@ import { SidebarProvider } from "./sidebarProvider";
 import { sidebarDestinationPolicy } from "./sidebarDestinationPolicy";
 import { SidebarHost } from "./sidebar";
 import { WindowChromeFrame } from "./WindowChromeFrame";
+import { useChatNotificationIntent } from "./chatNotifications";
 
 export function NativeChatRoute({
   projectID,
   sessionID,
 }: Readonly<{ projectID: string; sessionID: string }>) {
   const { nativeBridge } = useAppServices();
+  const notification = useChatNotificationIntent(projectID, sessionID);
   const mainPaneRef = useRef<HTMLDivElement>(null);
   const { push } = useStatusController();
   const { t } = useTranslation();
@@ -62,6 +64,7 @@ export function NativeChatRoute({
           <ChatDestination
             opening={{ kind: "session", projectID, sessionID }}
             navigation={navigation}
+            notification={notification}
             openCreatedSession={openChildSession}
           />
         </SidebarRootOwner>

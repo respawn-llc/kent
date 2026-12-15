@@ -315,7 +315,7 @@ const handleNativeDeliveryError = Effect.fn("handleNativeDeliveryError")(functio
 });
 
 function nativeNotification(notification: AttentionNotification, t: Translate): NativeNotification {
-  const target = nativeTarget(notification.target);
+  const target = nativeTarget(notification);
   if (target === null) {
     throw new Error("Attention notification target is not native-openable.");
   }
@@ -327,8 +327,11 @@ function nativeNotification(notification: AttentionNotification, t: Translate): 
   };
 }
 
-function nativeTarget(target: AttentionNotification["target"]): NativeNotificationTarget | null {
-  if (target.kind === "session_prompt") return target;
+function nativeTarget({ target, id }: AttentionNotification): NativeNotificationTarget | null {
+  if (target.kind === "session_prompt") {
+    if (id.kind !== "question" && id.kind !== "approval") return null;
+    return { ...target, action: { kind: "focus_prompt", toolCallID: id.uuid } };
+  }
   const focus = taskDetailInitialFocus(target.focus);
   if (focus.kind === "dependencies") {
     return null;

@@ -34,7 +34,51 @@ struct NativeContext {
 #[serde(rename_all = "camelCase")]
 struct AttentionNotificationActivation {
     id: String,
-    target: serde_json::Value,
+    target: AttentionNotificationTarget,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum AttentionNotificationTarget {
+    TaskDetail {
+        #[serde(rename = "taskID")]
+        task_id: String,
+        focus: TaskNotificationFocus,
+    },
+    SessionPrompt {
+        #[serde(rename = "projectID")]
+        project_id: String,
+        #[serde(rename = "sessionID")]
+        session_id: String,
+        action: SessionNotificationAction,
+        #[cfg(target_os = "macos")]
+        #[serde(rename = "windowLabel", skip_serializing)]
+        window_label: Option<String>,
+    },
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum TaskNotificationFocus {
+    Question {
+        #[serde(rename = "askIDs")]
+        ask_ids: Vec<String>,
+    },
+    Approval {
+        #[serde(rename = "approvalID")]
+        approval_id: String,
+    },
+    InterruptedCurrentNode,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum SessionNotificationAction {
+    Latest,
+    FocusPrompt {
+        #[serde(rename = "toolCallID")]
+        tool_call_id: String,
+    },
 }
 
 #[derive(serde::Deserialize)]
@@ -44,7 +88,7 @@ struct AttentionNotificationRequest {
     id: String,
     title: String,
     body: Option<String>,
-    target: serde_json::Value,
+    target: AttentionNotificationTarget,
 }
 
 #[derive(serde::Serialize)]
@@ -660,14 +704,19 @@ pub fn run() {
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 speech::close_window(window);
+                let state = window.state::<main_window::State>();
+                state.remove_notification_window(window.label());
                 if window.label() == "main" {
-                    window.state::<main_window::State>().closed();
+                    state.closed();
                 }
             }
         })
         .on_page_load(|webview, payload| {
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
                 speech::close_window(&webview.window());
+                webview
+                    .state::<main_window::State>()
+                    .loading(webview.label());
             }
         })
         .setup(|app| {
@@ -865,6 +914,14 @@ mod tests {
         }
     }
 
+    struct FailingAttentionNotificationCloser;
+
+    impl AttentionNotificationCloser for FailingAttentionNotificationCloser {
+        fn close(self: Box<Self>) -> Result<(), String> {
+            Err("close failed".to_string())
+        }
+    }
+
     #[test]
     fn remove_attention_notification_closes_native_surface() {
         let state = AttentionNotificationState::default();
@@ -976,6 +1033,72 @@ mod tests {
         assert!(first_closed.load(Ordering::SeqCst));
         assert!(!second_closed.load(Ordering::SeqCst));
         assert!(state.active.lock().expect("active lock").contains_key(&42));
+
+        assert!(remove_attention_notification_record_without_closing(
+            &state.active,
+            42,
+            2
+        ));
+        assert!(!second_closed.load(Ordering::SeqCst));
+        assert!(state.active.lock().expect("active lock").is_empty());
+    }
+
+    #[test]
+    fn callback_after_consumed_attention_notification_is_rejected() {
+        let state = AttentionNotificationState::default();
+        let closed = Arc::new(AtomicBool::new(false));
+        insert_attention_notification_record(
+            &state.active,
+            42,
+            7,
+            Box::new(RecordingAttentionNotificationCloser {
+                closed: closed.clone(),
+            }),
+        )
+        .expect("insert notification");
+
+        assert!(remove_attention_notification_record_without_closing(
+            &state.active,
+            42,
+            7
+        ));
+        assert!(!remove_attention_notification_record_without_closing(
+            &state.active,
+            42,
+            7
+        ));
+
+        assert!(!closed.load(Ordering::SeqCst));
+        assert!(state.active.lock().expect("active lock").is_empty());
+    }
+
+    #[test]
+    fn closer_failure_releases_only_its_own_attention_notification_record() {
+        let state = AttentionNotificationState::default();
+        let other_closed = Arc::new(AtomicBool::new(false));
+        insert_attention_notification_record(
+            &state.active,
+            42,
+            1,
+            Box::new(FailingAttentionNotificationCloser),
+        )
+        .expect("insert failing notification");
+        insert_attention_notification_record(
+            &state.active,
+            43,
+            2,
+            Box::new(RecordingAttentionNotificationCloser {
+                closed: other_closed.clone(),
+            }),
+        )
+        .expect("insert healthy notification");
+
+        assert!(remove_attention_notification_backend(&state, 42).is_err());
+
+        let active = state.active.lock().expect("active lock");
+        assert!(!active.contains_key(&42));
+        assert!(active.contains_key(&43));
+        assert!(!other_closed.load(Ordering::SeqCst));
     }
 
     #[cfg(unix)]

@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
   isPermissionGranted as tauriIsPermissionGranted,
   requestPermission as tauriRequestPermission,
@@ -10,6 +10,8 @@ import { nativeObservation, type NativeOverflowReporter } from "./observation";
 
 import { tauriPlatformSupportsNativeNotifications, type NativePlatform } from "./capabilities";
 import { NativeNotificationIDMapper } from "./notificationIds";
+import { nativeChatDialogLabel, nativeDialogWindowLabel } from "./dialogs";
+import { appendTauriWarning } from "./logging";
 
 export type NativeNotificationPermission = "denied" | "granted" | "prompt" | "unsupported";
 
@@ -36,9 +38,17 @@ export type NativeNotificationTaskDetailTarget = Readonly<{
     | NativeNotificationInterruptedCurrentNodeFocus;
 }>;
 
-export type NativeNotificationTarget =
-  | NativeNotificationTaskDetailTarget
-  | Readonly<{ kind: "session_prompt"; projectID: string; sessionID: string }>;
+export type NativeNotificationTarget = NativeNotificationTaskDetailTarget | NativeNotificationSessionTarget;
+
+export type NativeNotificationSessionTarget = Readonly<{
+  kind: "session_prompt";
+  projectID: string;
+  sessionID: string;
+  action: SessionNotificationAction;
+}>;
+
+export type SessionNotificationAction =
+  Readonly<{ kind: "latest" }> | Readonly<{ kind: "focus_prompt"; toolCallID: string }>;
 
 export type NativeNotification = Readonly<{
   id: string;
@@ -124,7 +134,9 @@ export function createTauriNativeNotifications(
   if (!tauriPlatformSupportsNativeNotifications(options.platform)) {
     return createUnavailableNativeNotifications();
   }
-  return createTauriDesktopNativeNotifications(options.backend ?? defaultTauriNotificationBackend());
+  return createTauriDesktopNativeNotifications(
+    options.backend ?? defaultTauriNotificationBackend(options.platform),
+  );
 }
 
 export function createBrowserNativeNotifications(
@@ -234,16 +246,26 @@ function createTauriDesktopNativeNotifications(backend: TauriNotificationBackend
   };
 }
 
-function defaultTauriNotificationBackend(): TauriNotificationBackend {
+function defaultTauriNotificationBackend(platform: NativePlatform): TauriNotificationBackend {
+  const setReady = async (ready: boolean) => invoke("main_window_ready", { channel: "notification", ready });
   return {
     isPermissionGranted: tauriIsPermissionGranted,
     async onActivated(handler: (activation: NativeNotificationActivation) => void): Promise<() => void> {
-      const unlisten = await listen<unknown>(tauriActivationEvent, (event) => {
+      const current = getCurrentWebviewWindow();
+      const unlisten = await current.listen<unknown>(tauriActivationEvent, (event) => {
         handler(nativeNotificationActivation(event.payload));
       });
       try {
-        await invoke("main_window_ready", { channel: "notification" });
-        return unlisten;
+        await setReady(true);
+        return () => {
+          void setReady(false)
+            .catch(async (error: unknown) =>
+              appendTauriWarning("Clearing native notification readiness failed.", error, {
+                label: current.label,
+              }),
+            )
+            .finally(unlisten);
+        };
       } catch (error) {
         unlisten();
         throw error;
@@ -254,7 +276,16 @@ function defaultTauriNotificationBackend(): TauriNotificationBackend {
     },
     requestPermission: tauriRequestPermission,
     async send(notification: TauriNotificationRequest): Promise<void> {
-      await invoke("send_attention_notification", { notification });
+      const { target } = notification;
+      await invoke("send_attention_notification", {
+        notification: {
+          ...notification,
+          target:
+            platform === "macos" && target.kind === "session_prompt"
+              ? { ...target, windowLabel: nativeDialogWindowLabel(nativeChatDialogLabel(target.sessionID)) }
+              : target,
+        },
+      });
     },
   };
 }
@@ -285,6 +316,10 @@ const nativeNotificationActivationSchema = z.object({
       kind: z.literal("session_prompt"),
       projectID: nonEmptyID,
       sessionID: nonEmptyID,
+      action: z.discriminatedUnion("kind", [
+        z.object({ kind: z.literal("latest") }),
+        z.object({ kind: z.literal("focus_prompt"), toolCallID: nonEmptyID }),
+      ]),
     }),
   ]),
 });

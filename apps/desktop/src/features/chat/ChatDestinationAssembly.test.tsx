@@ -19,6 +19,9 @@ import {
   changedIdentity,
   deferred,
   hydration,
+  runtimeApi,
+  runtimeHost,
+  RuntimeHarness,
   target as sessionTarget,
   transcriptPage,
 } from "@/test-support/chat-runtime";
@@ -1038,4 +1041,61 @@ it("keeps an admitted prompt submission pending through Pending Work read recove
     expect(screen.queryByRole("radio", { name: option })).not.toBeInTheDocument();
   });
   expect(view.answer).toHaveBeenCalledTimes(1);
+});
+
+it("jumps to the newest segment once two older pages drop the loaded end", async () => {
+  const segment = (
+    start: number,
+    older: number | null,
+    newer: number | null,
+  ): ReturnType<typeof transcriptPage> => ({
+    ...transcriptPage(older),
+    entries: Array.from({ length: 100 }, (_, index) => row(start + index)),
+    hasMoreAbove: older !== null,
+    newerCursor: newer,
+    hasMoreBelow: newer !== null,
+  });
+  const newest = deferred<ReturnType<typeof transcriptPage>>();
+  const fixture = runtimeApi({
+    pages: [
+      Promise.resolve(segment(301, 300, null)),
+      Promise.resolve(segment(201, 200, 300)),
+      Promise.resolve(segment(101, 100, 200)),
+      newest.promise,
+    ],
+  });
+  const owner = new RuntimeHarness(fixture.api, sessionTarget, new QueryClient(), runtimeHost());
+  owner.start();
+  try {
+    await waitFor(() => {
+      expect(owner.snapshot.transcript.opening.kind).toBe("ready");
+    });
+    for (const cursor of [200, 100]) {
+      owner.transcript.dispatch({ kind: "edge-visit", direction: "older", older: true, newer: false });
+      await waitFor(() => {
+        expect(owner.snapshot.transcript.older.cursor).toBe(cursor);
+      });
+    }
+    expect(owner.snapshot.transcript.newer.cursor).not.toBeNull();
+    const onReady = vi.fn();
+    const onError = vi.fn();
+    owner.transcript.jump({ onReady, onError });
+    await waitFor(() => {
+      expect(fixture.getTranscriptPage).toHaveBeenCalledTimes(4);
+    });
+    await act(async () => {
+      newest.resolve(segment(901, null, null));
+    });
+    await waitFor(() => {
+      expect(onReady).toHaveBeenCalledTimes(1);
+    });
+    expect(onError).not.toHaveBeenCalled();
+    expect(
+      owner.snapshot.transcript.items.some(
+        (item) => "row" in item && item.row.Locator.event_sequence === 901,
+      ),
+    ).toBe(true);
+  } finally {
+    owner.dispose();
+  }
 });

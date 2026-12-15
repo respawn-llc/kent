@@ -27,6 +27,7 @@ import {
 } from "@/app-facade";
 import { RouteTransitionFrame } from "./RouteTransitionFrame";
 import { useWindowChromeTitle } from "@/app-facade";
+import { ChatNotificationScope, useChatNotificationIntent } from "./chatNotifications";
 
 const LazyWorkflowEditorRoute = lazy(async () => {
   const module = await import("@/features/workflow-editor");
@@ -54,20 +55,18 @@ export function RootRoute() {
   const isNativeDialogWindow =
     typeof window !== "undefined" && window.location.pathname.startsWith("/native-dialog/");
   if (isNativeDialogWindow) {
-    return (
-      <StartupGate>
-        <Outlet />
-      </StartupGate>
-    );
+    return <Outlet />;
   }
 
   return (
-    <AppChrome>
-      <RoutePersistence />
-      <StartupGate>
-        <RouteTransitionFrame />
-      </StartupGate>
-    </AppChrome>
+    <ChatNotificationScope>
+      <AppChrome>
+        <RoutePersistence />
+        <StartupGate>
+          <RouteTransitionFrame />
+        </StartupGate>
+      </AppChrome>
+    </ChatNotificationScope>
   );
 }
 
@@ -247,6 +246,7 @@ function ChatRouteContent({
   sessionID,
 }: Readonly<{ projectID: string; sessionID: string | null }>) {
   const bookmark = useChatHistoryBookmark(projectID, sessionID);
+  const notification = useChatNotificationIntent(projectID, bookmark.sessionID);
   const appNavigation = useAppNavigation();
   const { open } = useOwnedSidebarRoots();
   const navigation = {
@@ -267,6 +267,7 @@ function ChatRouteContent({
           : { kind: "session", projectID, sessionID: bookmark.sessionID }
       }
       navigation={navigation}
+      notification={notification}
       onSessionDelivered={bookmark.delivered}
       onPopOutCreated={appNavigation.back}
     />

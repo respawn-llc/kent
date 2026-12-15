@@ -3,6 +3,7 @@ import type { ChatSessionTarget } from "@/api";
 import { useOptionalChatRuntimeSnapshot, type TranscriptRenderItem } from "@/app-facade";
 import { useComposerSurface } from "./ChatComposerSurface";
 import { ChatTranscriptTail } from "./ChatTailSurface";
+import type { ChatNotificationIntent } from "./ChatDestination";
 import { ChatUserMessage, type ChatMessageEditControl } from "./messageRows/ChatUserMessage";
 import { ChatAssistantMessage } from "./messageRows/ChatAssistantMessage";
 import { messageNeighbors } from "./messageRows/messageNeighbors";
@@ -22,12 +23,14 @@ export function ChatTranscriptContent({
   openingVisible,
   bottomInset,
   target,
+  notification,
   effectiveWorkdir,
 }: Readonly<{
   edit: ChatMessageEditControl;
   openingVisible: boolean;
   bottomInset: number;
   target: ChatSessionTarget | null;
+  notification: ChatNotificationIntent | null;
   effectiveWorkdir: string | null;
 }>) {
   const snapshot = useOptionalChatRuntimeSnapshot();
@@ -47,6 +50,7 @@ export function ChatTranscriptContent({
   return (
     <ChatTranscriptTail
       bottomInset={bottomInset}
+      notification={notification}
       openingVisible={openingVisible}
       estimateSize={estimateSize}
       localMessages={localMessages}

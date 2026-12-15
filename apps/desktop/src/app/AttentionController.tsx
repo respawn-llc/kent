@@ -19,6 +19,7 @@ import {
 } from "@/app-facade";
 import { useStableCallback } from "@/ui";
 import { createAttentionViewModel } from "./AttentionViewModel";
+import { useOpenAttentionSession } from "./chatNotifications";
 
 export function AttentionController() {
   return (
@@ -39,7 +40,7 @@ function OwnedAttentionController() {
   const settings = useDesktopSettings();
   const navigation = useAppNavigation();
   const inputs = useStableCallback(() => ({ focused, picker, delivery: settings.saved.notifications }));
-  const openSessionChat = useStableCallback(navigation.openSessionChat);
+  const openSessionChat = useOpenAttentionSession(navigation.openSessionChat);
   const description = useMemo(
     () =>
       createAttentionViewModel({

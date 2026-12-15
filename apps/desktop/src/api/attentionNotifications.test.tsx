@@ -1,7 +1,16 @@
 import { describe, expect, it } from "bun:test";
 import { create } from "@app/server-api-contract";
 import * as pb from "@app/server-api-contract/gen/kent/api/workflow_task/attention_pb";
-import { FakeRpcTransport, unexpectedProjectOverflow } from "@/test-support/api";
+import {
+  attentionSubscriptionRoute,
+  emitAttentionPending,
+  emitAttentionResolved,
+  emitSessionTurnEnd,
+  FakeRpcTransport,
+  questionAttentionID,
+  unexpectedProjectOverflow,
+  workflowTaskInterruptedNotification,
+} from "@/test-support/api";
 import { ApiClient } from "./client";
 import type { AttentionNotificationEvent } from "./attentionNotifications";
 import { act, renderHook, waitFor } from "@testing-library/react";
@@ -13,6 +22,7 @@ import * as Effect from "effect/Effect";
 
 const service = pb.AttentionNotificationService.method;
 const occurredAt = { seconds: 1_789_578_000n, nanos: 0 };
+const questionID = questionAttentionID("batch-1");
 const sessionTarget = create(pb.AttentionNotificationTargetSchema, {
   kind: pb.AttentionNotificationTargetKind.ATTENTION_NOTIFICATION_TARGET_SESSION_PROMPT,
   target: {
@@ -21,7 +31,7 @@ const sessionTarget = create(pb.AttentionNotificationTargetSchema, {
   },
 });
 const question = create(pb.AttentionNotificationSchema, {
-  id: { kind: pb.AttentionNotificationKind.QUESTION, uuid: "batch-1" },
+  id: questionID,
   kind: pb.AttentionNotificationKind.QUESTION,
   occurredAt,
   revision: 1n,
@@ -39,14 +49,7 @@ const question = create(pb.AttentionNotificationSchema, {
 });
 
 async function observe() {
-  const transport = new FakeRpcTransport([
-    {
-      subscriptionDescriptor: service.subscribe,
-      startResult: create(pb.AttentionNotificationStartResultSchema, {
-        outcome: { case: "success", value: {} },
-      }),
-    },
-  ]);
+  const transport = new FakeRpcTransport([attentionSubscriptionRoute()]);
   const events: AttentionNotificationEvent[] = [];
   const errors: Error[] = [];
   const observation = Atom.make(
@@ -71,18 +74,6 @@ async function observe() {
   });
   await act(async () => undefined);
   return { transport, events, errors, view };
-}
-
-function pending(transport: FakeRpcTransport, value: pb.AttentionNotification) {
-  transport.emitDescriptor(
-    service.subscribe,
-    service.event,
-    create(pb.AttentionNotificationEventSchema, {
-      sequence: 1n,
-      type: pb.AttentionNotificationEventType.ATTENTION_NOTIFICATION_EVENT_PENDING,
-      payload: { case: "pending", value },
-    }),
-  );
 }
 
 function taskTarget(focus: pb.AttentionNotificationTaskFocus) {
@@ -116,16 +107,8 @@ describe("attention notification API", () => {
 
   it("delivers Session Questions and resolution with Project and Session navigation identity", async () => {
     const { transport, events, errors } = await observe();
-    pending(transport, question);
-    transport.emitDescriptor(
-      service.subscribe,
-      service.event,
-      create(pb.AttentionNotificationEventSchema, {
-        sequence: 2n,
-        type: pb.AttentionNotificationEventType.ATTENTION_NOTIFICATION_EVENT_RESOLVED,
-        payload: { case: "resolved", value: { id: question.id, kind: question.kind, occurredAt } },
-      }),
-    );
+    emitAttentionPending(transport, question);
+    emitAttentionResolved(transport, questionID, 2n);
     await waitFor(() => {
       expect(events).toHaveLength(2);
     });
@@ -147,7 +130,7 @@ describe("attention notification API", () => {
       { type: "resolved", sequence: 2, id: { kind: "question", uuid: "batch-1" } },
     ]);
     expect(() => {
-      pending(
+      emitAttentionPending(
         transport,
         create(pb.AttentionNotificationSchema, {
           ...question,
@@ -162,7 +145,7 @@ describe("attention notification API", () => {
 
   it("delivers Task Question batches and reports malformed binary events", async () => {
     const { transport, events, errors } = await observe();
-    pending(
+    emitAttentionPending(
       transport,
       create(pb.AttentionNotificationSchema, {
         ...question,
@@ -193,9 +176,98 @@ describe("attention notification API", () => {
     expect(events).toHaveLength(1);
   });
 
+  it("preserves the whole Workflow Task address for interruptions", async () => {
+    const { transport, events } = await observe();
+    emitAttentionPending(
+      transport,
+      workflowTaskInterruptedNotification({
+        uuid: "node-9",
+        reason: "workflow_runtime_failed",
+        revision: 1n,
+        projectID: "project-9",
+        workflowID: "22222222-2222-4222-8222-222222222222",
+        taskID: "task-9",
+        taskShortID: "KT-9",
+        taskTitle: "Same Task",
+        sessionID: "33333333-3333-4333-8333-333333333333",
+        currentNodeID: "node-9",
+        currentNodeBranchKey: "branch-9",
+      }),
+    );
+    await waitFor(() => {
+      expect(events).toHaveLength(1);
+    });
+    expect(events[0]).toMatchObject({
+      type: "pending",
+      pending: {
+        kind: "interrupted_current_node",
+        target: {
+          kind: "workflow_task",
+          projectID: "project-9",
+          workflowID: "22222222-2222-4222-8222-222222222222",
+          taskID: "task-9",
+          taskShortID: "KT-9",
+          taskTitle: "Same Task",
+          sessionID: "33333333-3333-4333-8333-333333333333",
+          currentNodeID: "node-9",
+          currentNodeBranchKey: "branch-9",
+          focus: { kind: "interrupted_current_node" },
+        },
+      },
+    });
+  });
+
+  it("preserves Session turn-end and naming-failure addresses", async () => {
+    const { transport, events } = await observe();
+    emitSessionTurnEnd(transport, {
+      projectID: "project-a",
+      sessionID: "11111111-1111-4111-8111-111111111111",
+      shortID: 7n,
+      sessionName: "Shared name",
+      assistantContent: "Done",
+    });
+    transport.emitDescriptor(
+      service.subscribe,
+      service.event,
+      create(pb.AttentionNotificationEventSchema, {
+        sequence: 2n,
+        type: pb.AttentionNotificationEventType.ATTENTION_NOTIFICATION_EVENT_SESSION_NAMING_FAILURE,
+        payload: {
+          case: "sessionNamingFailure",
+          value: {
+            projectId: "project-b",
+            sessionId: "22222222-2222-4222-8222-222222222222",
+            error: {},
+          },
+        },
+      }),
+    );
+    await waitFor(() => {
+      expect(events).toHaveLength(2);
+    });
+    expect(events).toMatchObject([
+      {
+        type: "session_turn_end",
+        target: {
+          kind: "session_prompt",
+          projectID: "project-a",
+          sessionID: "11111111-1111-4111-8111-111111111111",
+        },
+      },
+      {
+        type: "session_naming_failure",
+        target: {
+          kind: "session_prompt",
+          projectID: "project-b",
+          sessionID: "22222222-2222-4222-8222-222222222222",
+        },
+      },
+    ]);
+  });
+
   it("preserves structured Approval access targets without inventing a message", async () => {
     const { transport, events } = await observe();
-    pending(
+    emitAttentionPending(
       transport,
       create(pb.AttentionNotificationSchema, {
         id: { kind: pb.AttentionNotificationKind.APPROVAL, uuid: "approval-1" },
@@ -240,7 +312,7 @@ describe("attention notification API", () => {
 
   it("keeps Workflow Approval and interrupted Current Node states distinct", async () => {
     const { transport, events } = await observe();
-    pending(
+    emitAttentionPending(
       transport,
       create(pb.AttentionNotificationSchema, {
         id: { kind: pb.AttentionNotificationKind.WORKFLOW_APPROVAL, uuid: "approval-1" },
@@ -256,7 +328,7 @@ describe("attention notification API", () => {
         ),
       }),
     );
-    pending(
+    emitAttentionPending(
       transport,
       create(pb.AttentionNotificationSchema, {
         id: { kind: pb.AttentionNotificationKind.INTERRUPTED_CURRENT_NODE, uuid: "node-1" },
@@ -298,7 +370,7 @@ describe("attention notification API", () => {
   it("rejects a Task Question focus that differs from the prepared batch", async () => {
     const { transport, events } = await observe();
     expect(() => {
-      pending(
+      emitAttentionPending(
         transport,
         create(pb.AttentionNotificationSchema, {
           ...question,

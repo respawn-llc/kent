@@ -6,6 +6,8 @@ import { InvalidNativeDialogRoute } from "./InvalidNativeDialogRoute";
 import { taskDetailNativeDialogPath } from "./sidebarPopOut";
 import { nativeChatRoutePath } from "@/app-facade";
 import { NativeChatRoute } from "./NativeChatRoute";
+import { StartupGate } from "@/features/startup";
+import { ChatNotificationScope, NativeChatNotificationReceiver } from "./chatNotifications";
 
 const optionalSearchString = z.string().catch("");
 
@@ -32,8 +34,22 @@ export function createNativeDialogRoutes(rootRoute: RootRoute<Register>) {
 
   function ChatNativeRoute() {
     const { chat } = chatRoute.useSearch();
-    if (chat.kind === "invalid") return <InvalidNativeDialogRoute />;
-    return <NativeChatRoute key={chat.sessionID} projectID={chat.projectID} sessionID={chat.sessionID} />;
+    if (chat.kind === "invalid") {
+      return (
+        <StartupGate>
+          <InvalidNativeDialogRoute />
+        </StartupGate>
+      );
+    }
+    const { projectID, sessionID } = chat;
+    return (
+      <ChatNotificationScope key={`${projectID}:${sessionID}`}>
+        <NativeChatNotificationReceiver projectID={projectID} sessionID={sessionID} />
+        <StartupGate>
+          <NativeChatRoute projectID={projectID} sessionID={sessionID} />
+        </StartupGate>
+      </ChatNotificationScope>
+    );
   }
   const taskDetailWindowRoute = createRoute({
     getParentRoute: () => rootRoute,
@@ -45,10 +61,11 @@ export function createNativeDialogRoutes(rootRoute: RootRoute<Register>) {
   function TaskDetailNativeRoute() {
     const search = taskDetailSearchSchema.parse(taskDetailWindowRoute.useSearch());
     const taskID = search.taskID.trim();
-    if (taskID.length === 0) {
-      return <InvalidNativeDialogRoute />;
-    }
-    return <TaskDetailWindowRoute taskID={taskID} />;
+    return (
+      <StartupGate>
+        {taskID.length === 0 ? <InvalidNativeDialogRoute /> : <TaskDetailWindowRoute taskID={taskID} />}
+      </StartupGate>
+    );
   }
 
   return [taskDetailWindowRoute, chatRoute] as const;
