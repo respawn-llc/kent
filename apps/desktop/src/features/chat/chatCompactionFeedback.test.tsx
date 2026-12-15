@@ -82,7 +82,12 @@ it.each([false, true])(
     });
     expect(notify).toHaveBeenCalledWith(
       expect.objectContaining({
-        target: { kind: "session_prompt", projectID: target.projectID, sessionID: target.sessionID },
+        target: {
+          kind: "session_prompt",
+          projectID: target.projectID,
+          sessionID: target.sessionID,
+          action: { kind: "latest" },
+        },
       }),
     );
     owner.dispose();
