@@ -26,19 +26,21 @@ func DefaultGenerationRetrySchedule() GenerationRetrySchedule {
 type GenerationAttempt func(context.Context, StreamCallbacks, func()) (Response, error)
 
 type GenerationRetryOptions struct {
-	Schedule          GenerationRetrySchedule
-	SingleAttempt     bool
-	NonRetryable      func(error) bool
-	Callbacks         StreamCallbacks
-	OnAttemptReset    func()
-	OnAttemptFinished func()
+	Schedule            GenerationRetrySchedule
+	SingleAttempt       bool
+	OverloadRetryPolicy *OverloadRetryPolicy
+	NonRetryable        func(error) bool
+	Callbacks           StreamCallbacks
+	OnAttemptReset      func()
+	OnAttemptFinished   func()
 }
 
 // GenerateWithRetry owns generation-attempt policy; callers retain observation
 // and streaming presentation around each provider attempt.
 func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options GenerationRetryOptions) (Response, error) {
 	var lastErr error
-	for i := 0; ; i++ {
+	ordinaryRetries := 0
+	for {
 		var emitted, reasoningEmitted bool
 		var done atomic.Bool
 		callbacks := options.Callbacks
@@ -115,6 +117,18 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 		if options.SingleAttempt {
 			return Response{}, err
 		}
+		if options.OverloadRetryPolicy != nil {
+			decision, waitErr := options.OverloadRetryPolicy.Wait(ctx, err)
+			if waitErr != nil {
+				return Response{}, waitErr
+			}
+			if decision != OverloadRetryNotApplicable {
+				if decision == OverloadRetryStop {
+					break
+				}
+				continue
+			}
+		}
 		delays := options.Schedule.Failures
 		if errors.Is(err, ErrModelStreamStalled) {
 			delays = options.Schedule.StreamStalls
@@ -122,12 +136,13 @@ func GenerateWithRetry(ctx context.Context, attempt GenerationAttempt, options G
 		if llmerrors.IsMessageLimitError(err) {
 			delays = delays[:min(len(delays), 3)]
 		}
-		if i >= len(delays) {
+		if ordinaryRetries >= len(delays) {
 			break
 		}
-		if err := rpcwire.WaitForRetry(ctx, delays[i]); err != nil {
+		if err := rpcwire.WaitForRetry(ctx, delays[ordinaryRetries]); err != nil {
 			return Response{}, err
 		}
+		ordinaryRetries++
 	}
 	return Response{}, fmt.Errorf("model generation failed after retries: %w", lastErr)
 }

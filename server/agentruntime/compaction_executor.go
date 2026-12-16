@@ -146,8 +146,13 @@ func (e *Engine) compactWithRetry(ctx context.Context, stepID string, client *ob
 
 	delays := retryPolicy.delays(compactionRetryDelays)
 	var lastErr error
+	ordinaryRetries := 0
+	var overloadPolicy *llm.OverloadRetryPolicy
+	if retryPolicy.overloadRetriesAllowed() {
+		overloadPolicy = &llm.OverloadRetryPolicy{}
+	}
 	publishedProviderDiagnostics := make(map[llm.CodexTurnStateDiagnosticCategory]struct{}, 2)
-	for i := 0; i <= len(delays); i++ {
+	for {
 		resp, err := client.compactObserved(ctx, observed, func() {
 			e.publishProviderTurnStateDiagnostics(stepID, observed.request.CodexDispatch, publishedProviderDiagnostics)
 		})
@@ -168,15 +173,28 @@ func (e *Engine) compactWithRetry(ctx context.Context, stepID string, client *ob
 			return llm.CompactionResponse{}, err
 		}
 		lastErr = err
-		if i == len(delays) {
-			if retryPolicy == modelRequestSingleAttempt {
-				return llm.CompactionResponse{}, err
-			}
-			break
-		}
-		if err := rpcwire.WaitForRetry(ctx, delays[i]); err != nil {
+		if retryPolicy == modelRequestSingleAttempt {
 			return llm.CompactionResponse{}, err
 		}
+		if overloadPolicy != nil {
+			decision, waitErr := overloadPolicy.Wait(ctx, err)
+			if waitErr != nil {
+				return llm.CompactionResponse{}, waitErr
+			}
+			if decision != llm.OverloadRetryNotApplicable {
+				if decision == llm.OverloadRetryStop {
+					break
+				}
+				continue
+			}
+		}
+		if ordinaryRetries >= len(delays) {
+			break
+		}
+		if err := rpcwire.WaitForRetry(ctx, delays[ordinaryRetries]); err != nil {
+			return llm.CompactionResponse{}, err
+		}
+		ordinaryRetries++
 	}
 	return llm.CompactionResponse{}, fmt.Errorf("compaction request failed after retries: %w", lastErr)
 }

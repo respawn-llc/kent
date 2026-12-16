@@ -181,6 +181,7 @@ func TestGrokFailuresKeepDiagnosticsWithoutRetryOrAuthFallback(t *testing.T) {
 	}{
 		{"expired sign-in", 401, `{"error":{"code":"invalid_token","message":"fixture expired token"}}`, "invalid_token", true},
 		{"safety refusal", 403, `{"error":"fixture safety refusal","code":"permission-denied"}`, "permission-denied", false},
+		{"nested authentication failure with spending marker", 403, `{"error":{"message":"request failed","error":{"code":"invalid_token","message":"[WKE=personal-team-blocked:spending-limit]"}}}`, "invalid_token", true},
 		{"subscription spending limit", 402, `{"error":"fixture credit requirement","code":"personal-team-blocked:spending-limit"}`, "personal-team-blocked:spending-limit", false},
 		{"subscription entitlement", 403, `{"error":"fixture entitlement requirement","code":"personal-team-blocked:spending-limit"}`, "personal-team-blocked:spending-limit", false},
 		{"protocol version", 426, `{"error":"fixture client update required","code":"client_version_unsupported"}`, "client_version_unsupported", false},
@@ -219,6 +220,173 @@ func TestGrokFailuresKeepDiagnosticsWithoutRetryOrAuthFallback(t *testing.T) {
 			}
 			if requests != 1 {
 				t.Fatalf("failed request replayed %d times", requests)
+			}
+		})
+	}
+}
+
+func TestGrokOverloadEvidence(t *testing.T) {
+	tests := []struct {
+		name              string
+		protocol          config.ConnectionProtocol
+		status            int
+		body              string
+		stream            bool
+		retryVeto         bool
+		wantOverload      bool
+		wantRetryVeto     bool
+		wantProviderCode  string
+		checkProviderCode bool
+		wantProviderType  string
+		wantMessage       string
+	}{
+		{name: "public HTTP 529", protocol: config.ConnectionGrokAPIKey, status: 529, body: `{"error":"fixture overload"}`, wantOverload: true},
+		{name: "OAuth HTTP 529", protocol: config.ConnectionGrokOAuthAPI, status: 529, body: `{"error":"fixture overload"}`, wantOverload: true},
+		{name: "CLI proxy HTTP 529 veto", protocol: config.ConnectionGrokCLIProxy, status: 529, body: `{"error":"fixture overload"}`, retryVeto: true, wantOverload: true, wantRetryVeto: true},
+		{name: "CLI proxy HTTP 529 without diagnostics", protocol: config.ConnectionGrokCLIProxy, status: 529, body: `{}`, wantOverload: true},
+		{name: "HTTP 503 body overload code", protocol: config.ConnectionGrokAPIKey, status: 503, body: `{"error":{"code":"server_is_overloaded","message":"busy"}}`, wantProviderCode: "server_is_overloaded", checkProviderCode: true, wantMessage: "busy"},
+		{
+			name:     "CLI nested type overloaded_error with numeric code",
+			protocol: config.ConnectionGrokCLIProxy, stream: true, wantOverload: true,
+			body:             `{"error":{"type":"overloaded_error","code":503}}`,
+			wantProviderType: "overloaded_error",
+		},
+		{
+			name:     "CLI nested type service_unavailable_error with numeric code",
+			protocol: config.ConnectionGrokCLIProxy, stream: true, wantOverload: true,
+			body:             `{"type":"error","error":{"type":"service_unavailable_error","code":503,"message":"fixture overload"}}`,
+			wantProviderType: "service_unavailable_error", wantMessage: "fixture overload",
+		},
+		{
+			name:     "CLI nested padded overload type is diagnostic only",
+			protocol: config.ConnectionGrokCLIProxy, stream: true,
+			body:             `{"type":"error","error":{"type":" overloaded_error ","code":503,"message":"fixture overload"}}`,
+			wantProviderType: "overloaded_error", wantMessage: "fixture overload",
+		},
+		{
+			name:     "public nested type excluded",
+			protocol: config.ConnectionGrokOAuthAPI, stream: true,
+			body:             `{"type":"error","error":{"type":"overloaded_error","code":503,"message":"fixture overload"}}`,
+			wantProviderType: "overloaded_error", wantMessage: "fixture overload",
+		},
+		{
+			name:     "CLI flat overloaded_error",
+			protocol: config.ConnectionGrokCLIProxy, stream: true, wantOverload: true,
+			body:             `{"code":"overloaded_error","error":"fixture overload"}`,
+			wantProviderCode: "overloaded_error", checkProviderCode: true, wantMessage: "fixture overload",
+		},
+		{
+			name:     "CLI flat service_unavailable_error",
+			protocol: config.ConnectionGrokCLIProxy, stream: true, wantOverload: true,
+			body:             `{"code":"service_unavailable_error","error":"fixture overload"}`,
+			wantProviderCode: "service_unavailable_error", checkProviderCode: true, wantMessage: "fixture overload",
+		},
+		{
+			name:     "CLI flat null error excluded",
+			protocol: config.ConnectionGrokCLIProxy, stream: true,
+			body:             `{"code":"overloaded_error","error":null}`,
+			wantProviderCode: "overloaded_error", checkProviderCode: true,
+		},
+		{
+			name:     "CLI flat null event kind excluded",
+			protocol: config.ConnectionGrokCLIProxy, stream: true,
+			body:             `{"type":null,"code":"overloaded_error","error":"busy"}`,
+			wantProviderCode: "overloaded_error", checkProviderCode: true,
+		},
+		{
+			name:     "CLI flat padded code excluded",
+			protocol: config.ConnectionGrokCLIProxy, stream: true,
+			body:             `{"code":" overloaded_error ","error":"busy"}`,
+			wantProviderCode: " overloaded_error ", checkProviderCode: true,
+		},
+		{
+			name:     "CLI nested type in explicit non-error event excluded",
+			protocol: config.ConnectionGrokCLIProxy, stream: true,
+			body:             `{"type":"response.completed","error":{"type":"overloaded_error","code":503}}`,
+			wantProviderType: "overloaded_error",
+		},
+		{
+			name:     "CLI malformed nested diagnostic excluded",
+			protocol: config.ConnectionGrokCLIProxy, stream: true,
+			body: `{"type":"error","error":{"type":"overloaded_error","message":123}}`,
+		},
+		{
+			name:     "CLI flat pair in explicit non-error event excluded",
+			protocol: config.ConnectionGrokCLIProxy, stream: true,
+			body:             `{"type":"response.completed","code":"overloaded_error","error":"busy"}`,
+			wantProviderCode: "overloaded_error", checkProviderCode: true,
+		},
+		{
+			name:     "CLI recursive nested type remains diagnostic only",
+			protocol: config.ConnectionGrokCLIProxy, stream: true,
+			body:             `{"type":"error","code":503,"error":{"error":{"type":"overloaded_error"}}}`,
+			wantProviderType: "overloaded_error",
+		},
+		{
+			name:     "public HTTP veto ignored",
+			protocol: config.ConnectionGrokAPIKey, status: 529, body: `{"error":"fixture overload"}`,
+			retryVeto: true, wantOverload: true,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if test.retryVeto {
+					w.Header().Set("x-should-retry", "false")
+				}
+				if test.stream {
+					if test.protocol != config.ConnectionGrokCLIProxy {
+						serveResponsesTestWebsocket(t, w, r, func(json.RawMessage) []string {
+							return []string{test.body}
+						})
+						return
+					}
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = fmt.Fprintf(w, "data: %s\n\n", test.body)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(test.status)
+				_, _ = io.WriteString(w, test.body)
+			}))
+			defer server.Close()
+			definition := config.ProviderConnection{Protocol: test.protocol}
+			if test.protocol == config.ConnectionGrokAPIKey {
+				definition.EnvironmentVariable = textutil.Value("GROK_API_KEY")
+			}
+			selected, err := ResolveConnectionVariant(definition)
+			if err != nil {
+				t.Fatal(err)
+			}
+			provider, err := NewProviderClient(ProviderClientOptions{
+				Registration: selected, Auth: oauthStaticAuth{},
+				HTTPClient: newRewritingHTTPClient(t, server), ContextWindowTokens: 256_000,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = provider.Generate(t.Context(), Request{
+				Model: "grok-4.7", SessionID: textutil.Value("fixture"),
+				ToolChoiceMode: ToolChoiceModeAutomatic, ReasoningEffort: "high",
+			}, StreamCallbacks{})
+			var providerErr *ProviderAPIError
+			if !errors.As(err, &providerErr) {
+				t.Fatalf("provider error = %v, want structured provider error", err)
+			}
+			if got := providerErr.Code == UnifiedErrorCodeProviderOverload; got != test.wantOverload {
+				t.Fatalf("provider error = %v, overload=%t want=%t", err, got, test.wantOverload)
+			}
+			if providerErr.RetryVeto != test.wantRetryVeto {
+				t.Fatalf("provider retry veto = %t, want %t", providerErr.RetryVeto, test.wantRetryVeto)
+			}
+			if test.checkProviderCode && providerErr.ProviderCode != test.wantProviderCode {
+				t.Fatalf("provider code = %q, want %q", providerErr.ProviderCode, test.wantProviderCode)
+			}
+			if test.wantProviderType != "" && providerErr.ProviderType != test.wantProviderType {
+				t.Fatalf("provider type = %q, want %q", providerErr.ProviderType, test.wantProviderType)
+			}
+			if test.wantMessage != "" && providerErr.Message != test.wantMessage {
+				t.Fatalf("provider message = %q, want %q", providerErr.Message, test.wantMessage)
 			}
 		})
 	}

@@ -1,7 +1,9 @@
 package llm
 
 import (
+	"bytes"
 	"encoding/json"
+	"net/http"
 	"strings"
 
 	"core/shared/config"
@@ -9,10 +11,25 @@ import (
 )
 
 func newGrokErrorReducer(providerID string) ProviderErrorReducer {
+	var retryVeto func(http.Header) bool
+	if providerID == string(config.ConnectionGrokCLIProxy) {
+		retryVeto = func(headers http.Header) bool {
+			return headers.Get("x-should-retry") == "false"
+		}
+	}
 	return responsesErrorReducer{
 		providerID: providerID, decode: decodeGrokErrorPayload,
-		classify: func(status *int, code, typ string) UnifiedErrorCode {
-			category := classifyGrokError(status, code, typ)
+		retryVeto: retryVeto, httpDiagnostics: responsesHTTPDiagnosticsDecoded,
+		classify: func(status *int, payload responsesErrorPayload, source providerErrorSource) UnifiedErrorCode {
+			category := classifyGrokError(status, payload.Code, payload.Type)
+			if category == UnifiedErrorCodeUnknown && source == providerErrorSourceHTTP &&
+				status != nil && *status == grokOverloadedStatus {
+				return UnifiedErrorCodeProviderOverload
+			}
+			if category == UnifiedErrorCodeUnknown && source == providerErrorSourceStream &&
+				providerID == string(config.ConnectionGrokCLIProxy) && payload.GrokOverloadEvidence {
+				return UnifiedErrorCodeProviderOverload
+			}
 			if category == UnifiedErrorCodeUnknown && status != nil && *status == 402 {
 				if providerID == string(config.ConnectionGrokCLIProxy) {
 					return UnifiedErrorCodeUsageExhausted
@@ -24,45 +41,43 @@ func newGrokErrorReducer(providerID string) ProviderErrorReducer {
 	}
 }
 
-func decodeGrokErrorPayload(data []byte) (responsesErrorPayload, bool) {
-	if payload, ok := decodeResponsesErrorPayload(data); ok {
-		return grokWKEPayload(payload), true
+const grokOverloadedStatus = 529
+
+func decodeGrokErrorPayload(data []byte) responsesErrorDecodeResult {
+	envelope, ok := decodeResponsesErrorEnvelope(data)
+	if !ok {
+		return responsesErrorDecodeResult{}
 	}
-	var envelope struct {
-		Type     string          `json:"type"`
-		Code     json.RawMessage `json:"code"`
-		Message  string          `json:"message"`
-		Error    json.RawMessage `json:"error"`
-		Response json.RawMessage `json:"response"`
-	}
-	if err := json.Unmarshal(data, &envelope); err != nil {
-		return responsesErrorPayload{}, false
-	}
-	if len(envelope.Response) != 0 {
-		return decodeGrokErrorPayload(envelope.Response)
-	}
-	var code string
-	if len(envelope.Code) != 0 {
-		var numeric json.Number
-		if err := json.Unmarshal(envelope.Code, &numeric); err != nil {
-			if err := json.Unmarshal(envelope.Code, &code); err != nil {
-				return responsesErrorPayload{}, false
-			}
+	payload, directFacts, ok := projectResponsesErrorEnvelope(envelope, responsesErrorDecodingOptions{
+		allowGrokCodes: true,
+		allowFlatError: true,
+	})
+	if !ok {
+		return responsesErrorDecodeResult{
+			HTTPPayload:     directFacts.HTTPPayload,
+			EnvelopeDecoded: true,
 		}
 	}
-	if len(envelope.Error) != 0 {
-		if payload, ok := decodeGrokErrorPayload(envelope.Error); ok {
-			return payload, true
-		}
-		var message string
-		if err := json.Unmarshal(envelope.Error, &message); err == nil {
-			return grokWKEPayload(responsesErrorPayload{Type: envelope.Type, Code: code, Message: message}), true
-		}
+	payload = selectGrokDiagnostic(directFacts, payload)
+	payload = grokWKEPayload(payload)
+	payload.GrokOverloadEvidence = grokDirectOverloadEvidence(directFacts)
+	return responsesErrorDecodeResult{
+		Payload: payload, HTTPPayload: payload, Valid: true, EnvelopeDecoded: true,
 	}
-	if code != "" || envelope.Message != "" {
-		return grokWKEPayload(responsesErrorPayload{Type: envelope.Type, Code: code, Message: envelope.Message}), true
+}
+
+func grokDirectOverloadEvidence(facts responsesDirectErrorFacts) bool {
+	if facts.EventTypePresent && (!facts.EventTypeValid || facts.EventType != "error") {
+		return false
 	}
-	return responsesErrorPayload{}, false
+	if facts.ErrorDetails.TypePresent {
+		return facts.ErrorDetails.TypeValid &&
+			(facts.ErrorDetails.ExactType == "overloaded_error" || facts.ErrorDetails.ExactType == "service_unavailable_error")
+	}
+	if !facts.FlatError {
+		return false
+	}
+	return facts.TopLevelCodeText == "overloaded_error" || facts.TopLevelCodeText == "service_unavailable_error"
 }
 
 func grokWKEPayload(payload responsesErrorPayload) responsesErrorPayload {
@@ -73,15 +88,73 @@ func grokWKEPayload(payload responsesErrorPayload) responsesErrorPayload {
 	if payload.Code != "" {
 		return payload
 	}
-	_, rest, present := strings.Cut(payload.Message, "[WKE=")
-	if !present {
-		return payload
-	}
-	tag, _, closed := strings.Cut(rest, "]")
-	if closed && tag == "personal-team-blocked:spending-limit" {
-		payload.Code = tag
+	if hasGrokSpendingLimitTag(payload.Message) {
+		payload.Code = "personal-team-blocked:spending-limit"
 	}
 	return payload
+}
+
+func selectGrokDiagnostic(
+	facts responsesDirectErrorFacts,
+	fallback responsesErrorPayload,
+) responsesErrorPayload {
+	for _, nested := range []struct {
+		value  json.RawMessage
+		origin responsesErrorOrigin
+	}{
+		{facts.ResponseErrorDetails.NestedResponse, responsesErrorOriginResponseError},
+		{facts.ResponseErrorDetails.NestedError, responsesErrorOriginResponseError},
+		{facts.ErrorDetails.NestedResponse, responsesErrorOriginError},
+		{facts.ErrorDetails.NestedError, responsesErrorOriginError},
+	} {
+		if payload, found := grokNestedDiagnostic(nested.value, nested.origin); found {
+			payload.EventType = fallback.EventType
+			payload.EventTypePresent = fallback.EventTypePresent
+			payload.EventTypeValid = fallback.EventTypeValid
+			return payload
+		}
+	}
+	return fallback
+}
+
+func grokNestedDiagnostic(
+	raw json.RawMessage,
+	origin responsesErrorOrigin,
+) (responsesErrorPayload, bool) {
+	if !hasGrokJSONValue(raw) {
+		return responsesErrorPayload{}, false
+	}
+	envelope, ok := decodeResponsesErrorEnvelope(raw)
+	if !ok {
+		var message string
+		if err := json.Unmarshal(raw, &message); err != nil {
+			return responsesErrorPayload{}, false
+		}
+		envelope = responsesErrorEnvelope{Error: raw}
+	}
+	payload, facts, valid := projectResponsesErrorEnvelope(envelope, responsesErrorDecodingOptions{
+		allowGrokCodes: true,
+		allowFlatError: true,
+	})
+	if !valid {
+		return responsesErrorPayload{}, false
+	}
+	payload = selectGrokDiagnostic(facts, payload)
+	payload.Origin = origin
+	return payload, true
+}
+
+func hasGrokJSONValue(raw json.RawMessage) bool {
+	return len(raw) != 0 && !bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
+
+func hasGrokSpendingLimitTag(message string) bool {
+	_, rest, present := strings.Cut(message, "[WKE=")
+	if !present {
+		return false
+	}
+	tag, _, closed := strings.Cut(rest, "]")
+	return closed && tag == "personal-team-blocked:spending-limit"
 }
 
 func classifyGrokError(status *int, code, providerType string) UnifiedErrorCode {

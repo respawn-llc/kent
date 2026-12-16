@@ -532,6 +532,55 @@ func TestResponsesSocketErrorsRetainProviderFactsWithoutHandshakeStatus(t *testi
 	}
 }
 
+func TestChatGPTWebsocketOverloadUsesValidatedImplicitErrorKind(t *testing.T) {
+	for _, test := range []struct {
+		name             string
+		event            string
+		wantMinimumDelay time.Duration
+	}{
+		{
+			name: "implicit error retains nested Retry-After",
+			event: `{"error":{"code":"server_is_overloaded","message":"busy",` +
+				`"headers":{"Retry-After":"120"}}}`,
+			wantMinimumDelay: 120 * time.Second,
+		},
+		{
+			name:  "invalid header does not suppress overload",
+			event: `{"type":"error","error":{"code":"server_is_overloaded","message":"busy","headers":{"Retry-After":"\n1800\n"}}}`,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				serveResponsesTestWebsocket(t, w, r, func(json.RawMessage) []string {
+					return []string{test.event}
+				})
+			}))
+			defer server.Close()
+			transport := newCanonicalOAuthTestTransport(t, server)
+			defer transport.Close()
+
+			_, err := transport.Generate(t.Context(), testCodexResponsesRequest(newTestCodexDispatch(t)), StreamCallbacks{})
+			var providerErr *ProviderAPIError
+			if !errors.As(err, &providerErr) || providerErr.Code != UnifiedErrorCodeProviderOverload {
+				t.Fatalf("Codex websocket error = %+v, want provider overload", err)
+			}
+			if providerErr.ProviderCode != "server_is_overloaded" {
+				t.Fatalf("Codex websocket provider code = %q", providerErr.ProviderCode)
+			}
+			if test.wantMinimumDelay > 0 {
+				if providerErr.RetryNotBefore == nil {
+					t.Fatal("implicit Codex error kind lost its Retry-After minimum")
+				}
+				if delay := providerErr.RetryNotBefore.Sub(time.Now()); delay < test.wantMinimumDelay-time.Second || delay > test.wantMinimumDelay {
+					t.Fatalf("Codex retry minimum = %s, want about %s", delay, test.wantMinimumDelay)
+				}
+			} else if providerErr.RetryNotBefore != nil {
+				t.Fatalf("Codex accepted an invalid Retry-After value: %v", providerErr.RetryNotBefore)
+			}
+		})
+	}
+}
+
 func TestResponsesSocketRejectsInvalidFramesBeforeTerminal(t *testing.T) {
 	for name, event := range map[string]string{
 		"malformed":        `{"type":`,

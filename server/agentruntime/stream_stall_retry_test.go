@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"core/server/llm"
 	"core/shared/textutil"
@@ -90,6 +93,112 @@ func TestGenerateWithRetryRetryPolicyByToolChoice(t *testing.T) {
 	}
 }
 
+func TestMainAgentStepRetriesOverloadOnThePreparedRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		overload := &llm.ProviderAPIError{Code: llm.UnifiedErrorCodeProviderOverload}
+		client := &fakeClient{
+			errors: []error{overload, nil},
+			responses: []llm.Response{{
+				Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("recovered")},
+			}},
+		}
+		engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
+		startedAt := time.Now()
+
+		if _, err := engine.SubmitUserMessage(t.Context(), "recover from provider overload"); err != nil {
+			t.Fatal(err)
+		}
+		client.mu.Lock()
+		defer client.mu.Unlock()
+		if got := len(client.calls); got != 2 {
+			t.Fatalf("provider calls = %d, want one retry after overload", got)
+		}
+		if time.Since(startedAt) != 20*time.Second {
+			t.Fatalf("recovery elapsed = %s, want the initial overload wait", time.Since(startedAt))
+		}
+		if !reflect.DeepEqual(client.calls[0], client.calls[1]) {
+			t.Fatal("retry did not reuse the prepared request")
+		}
+	})
+}
+
+func TestStopInterruptsMainAgentStepDuringOverloadWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		waitStarted := make(chan struct{})
+		var once sync.Once
+		client := &hookClient{
+			errors: []error{&llm.ProviderAPIError{Code: llm.UnifiedErrorCodeProviderOverload}},
+			beforeReturn: func() error {
+				once.Do(func() { close(waitStarted) })
+				return nil
+			},
+		}
+		engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
+		result := make(chan error, 1)
+		go func() {
+			_, err := engine.SubmitUserMessage(t.Context(), "stop during provider overload wait")
+			result <- err
+		}()
+		<-waitStarted
+		synctest.Wait()
+
+		if interrupted, err := engine.TryInterruptActiveRun(); err != nil || !interrupted {
+			t.Fatalf("ordinary Stop interrupted=%t err=%v", interrupted, err)
+		}
+		if err := <-result; !errors.Is(err, context.Canceled) {
+			t.Fatalf("stopped Agent Step error = %v, want context canceled", err)
+		}
+		if got := hookClientCallCount(client); got != 1 {
+			t.Fatalf("provider calls after Stop = %d, want no retry", got)
+		}
+	})
+}
+
+func TestMainAgentStepVetoReturnsOriginalProviderError(t *testing.T) {
+	veto := &llm.ProviderAPIError{
+		ProviderID: "grok-cli-proxy", Code: llm.UnifiedErrorCodeProviderOverload,
+		RetryVeto: true, Message: "proxy declined retry",
+	}
+	client := &fakeClient{errors: []error{veto}}
+	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
+
+	_, err := engine.SubmitUserMessage(t.Context(), "do not retry this provider error")
+	if err == nil || err.Error() != veto.Error() {
+		t.Fatalf("vetoed Agent Step error = %v, want original provider failure without retry exhaustion", err)
+	}
+	if got := engine.ChatSnapshot().StreamingError; got != veto.Error() {
+		t.Fatalf("vetoed Agent Step presentation = %q, want original provider failure", got)
+	}
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	if len(client.calls) != 1 {
+		t.Fatalf("provider calls = %d, want one vetoed attempt", len(client.calls))
+	}
+}
+
+func TestReviewerOverloadUsesTheExistingRetrySchedule(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		overload := &llm.ProviderAPIError{Code: llm.UnifiedErrorCodeProviderOverload}
+		client := &fakeClient{
+			errors:    []error{overload, overload, overload, overload, overload, nil},
+			responses: []llm.Response{{Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value(`{"suggestions":[]}`)}}},
+		}
+		engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, newTestToolRegistry(t), Config{
+			Model: "gpt-6-sol",
+			Reviewer: ReviewerConfig{
+				Model: "gpt-6-sol",
+			},
+		})
+		startedAt := time.Now()
+		if _, err := runReviewerSuggestionsTestActiveStep(t.Context(), engine, "reviewer-overload", client); err != nil {
+			t.Fatal(err)
+		}
+		if len(client.calls) != 6 || time.Since(startedAt) != 31*time.Second {
+			t.Fatalf("Reviewer calls=%d elapsed=%s, want the existing ordinary retry schedule", len(client.calls), time.Since(startedAt))
+		}
+	})
+}
+
 type retryingEventsClient struct {
 	fakeClient
 	attempts int
@@ -100,7 +209,7 @@ func (c *retryingEventsClient) Generate(_ context.Context, _ llm.Request, callba
 	callbacks.OnAssistantDelta(llm.AssistantDelta{Text: "x"})
 	callbacks.OnReasoningSummaryDelta(llm.ReasoningSummaryDelta{Text: "x"})
 	if c.attempts == 1 {
-		return llm.Response{ToolCalls: []llm.ToolCall{{ID: "incomplete", Name: "exec_command"}}}, &llm.ProviderAPIError{Code: llm.UnifiedErrorCodeUnknown}
+		return llm.Response{ToolCalls: []llm.ToolCall{{ID: "incomplete", Name: "exec_command"}}}, &llm.ProviderAPIError{Code: llm.UnifiedErrorCodeProviderOverload}
 	}
 	return llm.Response{}, nil
 }
@@ -123,12 +232,12 @@ func testRequiredRetryClearsIncompleteAssistantReasoningAndTools(t *testing.T) {
 		t.Fatalf("required retry = response:%+v error:%v sequence:%v", resp, err, sequence)
 	}
 }
-func TestRetryBudgetResetsAfterSuccessAndRetainsOverloadCause(t *testing.T) {
-	synctest.Test(t, testRetryBudgetResetsAfterSuccessAndRetainsOverloadCause)
+func TestRetryBudgetResetsAfterSuccessAndRetainsOrdinaryFailureCause(t *testing.T) {
+	synctest.Test(t, testRetryBudgetResetsAfterSuccessAndRetainsOrdinaryFailureCause)
 }
 
-func testRetryBudgetResetsAfterSuccessAndRetainsOverloadCause(t *testing.T) {
-	cause := &llm.ProviderAPIError{StatusCode: textutil.Value(200), Code: llm.UnifiedErrorCodeProviderOverload}
+func testRetryBudgetResetsAfterSuccessAndRetainsOrdinaryFailureCause(t *testing.T) {
+	cause := &llm.ProviderAPIError{StatusCode: textutil.Value(200), Code: llm.UnifiedErrorCodeUnknown}
 	client := &fakeClient{errors: []error{&llm.ProviderAPIError{ProviderID: "openai", StatusCode: textutil.Value(503), Code: llm.UnifiedErrorCodeUnknown}, nil, cause, cause, cause, cause, cause, cause}}
 	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), client, newTestToolRegistry(t), Config{Model: "gpt-6-sol"})
 	if _, err := engine.generateWithRetryClient(context.Background(), runtimeTestStepID("first"), newObservedModelClient(client), llm.Request{Model: "gpt-6-sol", ToolChoiceMode: llm.ToolChoiceModeAutomatic, ReasoningEffort: "high"}, llm.StreamCallbacks{}, nil); err != nil {

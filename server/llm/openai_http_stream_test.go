@@ -1163,8 +1163,18 @@ func TestGenerate_MapsProviderOverloadCodeWithoutMessageMatching(t *testing.T) {
 	if providerErr.Code != UnifiedErrorCodeProviderOverload || providerErr.ProviderCode != "server_is_overloaded" || !HasHTTPStatus(providerErr, http.StatusOK) {
 		t.Fatalf("unexpected provider overload: %+v", providerErr)
 	}
-	if got := classifyOpenAIUnifiedErrorCode(textutil.Value(http.StatusUnauthorized), "server_is_overloaded", ""); got != UnifiedErrorCodeAuthentication || classifyOpenAIUnifiedErrorCode(textutil.Value(http.StatusOK), "SERVER_IS_OVERLOADED", "") != UnifiedErrorCodeUnknown {
-		t.Fatalf("terminal HTTP status classification = %q, want %q", got, UnifiedErrorCodeAuthentication)
+	authentication := classifyOpenAIUnifiedErrorCode(
+		textutil.Value(http.StatusUnauthorized),
+		responsesErrorPayload{Code: "server_is_overloaded", ExactCode: "server_is_overloaded", Origin: responsesErrorOriginTopLevel, EventType: "error"},
+		providerErrorSourceHTTP,
+	)
+	unknown := classifyOpenAIUnifiedErrorCode(
+		textutil.Value(http.StatusOK),
+		responsesErrorPayload{Code: "SERVER_IS_OVERLOADED", Origin: responsesErrorOriginTopLevel, EventType: "error"},
+		providerErrorSourceStream,
+	)
+	if authentication != UnifiedErrorCodeAuthentication || unknown != UnifiedErrorCodeUnknown {
+		t.Fatalf("terminal classifications authentication=%q unknown=%q", authentication, unknown)
 	}
 }
 func TestGenerate_MapsResponseErrorEventToProviderAPIError(t *testing.T) {

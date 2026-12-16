@@ -48,6 +48,160 @@ func TestGenerationRetryBudgets(t *testing.T) {
 	}
 }
 
+func TestOverloadRetryPolicyReturnsVetoedProviderError(t *testing.T) {
+	veto := &ProviderAPIError{
+		Code:      UnifiedErrorCodeProviderOverload,
+		RetryVeto: true,
+	}
+	decision, err := (&OverloadRetryPolicy{}).Wait(t.Context(), veto)
+	if decision != OverloadRetryStop || err != veto {
+		t.Fatalf("veto policy result = (%v, %v), want stop with original provider error", decision, err)
+	}
+}
+
+func TestGenerationOverloadRetryScheduleGrowsAndCapsBeyondOrdinaryBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		startedAt := time.Now()
+		attempts := 0
+		attemptTimes := make([]time.Duration, 0, 7)
+		_, err := GenerateWithRetry(t.Context(), func(context.Context, StreamCallbacks, func()) (Response, error) {
+			attempts++
+			attemptTimes = append(attemptTimes, time.Since(startedAt))
+			if attempts == 7 {
+				return Response{}, nil
+			}
+			return Response{}, &ProviderAPIError{Code: UnifiedErrorCodeProviderOverload}
+		}, GenerationRetryOptions{
+			Schedule:            GenerationRetrySchedule{Failures: []time.Duration{time.Second}},
+			OverloadRetryPolicy: &OverloadRetryPolicy{},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []time.Duration{0, 20 * time.Second, 60 * time.Second, 140 * time.Second, 5 * time.Minute, 10 * time.Minute, 15 * time.Minute}
+		if attempts != len(want) {
+			t.Fatalf("attempts=%d, want %d", attempts, len(want))
+		}
+		for index, wantTime := range want {
+			if attemptTimes[index] != wantTime {
+				t.Fatalf("attempt %d started at %s, want %s", index+1, attemptTimes[index], wantTime)
+			}
+		}
+	})
+}
+
+func TestGenerationOverloadRetryHonorsProviderMinimum(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		startedAt := time.Now()
+		attempts := 0
+		attemptTimes := make([]time.Duration, 0, 2)
+		_, err := GenerateWithRetry(t.Context(), func(context.Context, StreamCallbacks, func()) (Response, error) {
+			attempts++
+			attemptTimes = append(attemptTimes, time.Since(startedAt))
+			if attempts == 1 {
+				retryAt := time.Now().Add(45 * time.Second)
+				return Response{}, &ProviderAPIError{Code: UnifiedErrorCodeProviderOverload, RetryNotBefore: &retryAt}
+			}
+			return Response{}, nil
+		}, GenerationRetryOptions{
+			Schedule:            GenerationRetrySchedule{Failures: []time.Duration{time.Second}},
+			OverloadRetryPolicy: &OverloadRetryPolicy{},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if attempts != 2 || len(attemptTimes) != 2 || attemptTimes[1] != 45*time.Second {
+			t.Fatalf("attempts=%d attempt times=%v, want a 45s provider minimum", attempts, attemptTimes)
+		}
+	})
+}
+
+func TestGenerationOrdinaryFailureKeepsTheOverloadWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		startedAt := time.Now()
+		attempts := 0
+		attemptTimes := make([]time.Duration, 0, 4)
+		_, err := GenerateWithRetry(t.Context(), func(context.Context, StreamCallbacks, func()) (Response, error) {
+			attempts++
+			attemptTimes = append(attemptTimes, time.Since(startedAt))
+			switch attempts {
+			case 1, 3:
+				return Response{}, &ProviderAPIError{Code: UnifiedErrorCodeProviderOverload}
+			case 2:
+				return Response{}, io.ErrUnexpectedEOF
+			default:
+				return Response{}, nil
+			}
+		}, GenerationRetryOptions{
+			Schedule:            GenerationRetrySchedule{Failures: []time.Duration{3 * time.Second}},
+			OverloadRetryPolicy: &OverloadRetryPolicy{},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []time.Duration{0, 20 * time.Second, 23 * time.Second, 63 * time.Second}
+		if attempts != len(want) {
+			t.Fatalf("attempts=%d, want %d", attempts, len(want))
+		}
+		for index, wantTime := range want {
+			if attemptTimes[index] != wantTime {
+				t.Fatalf("attempt %d started at %s, want %s", index+1, attemptTimes[index], wantTime)
+			}
+		}
+	})
+}
+
+func TestGenerationOverloadRetryDoesNotStartAnAttemptPastTheWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		startedAt := time.Now()
+		attempts := 0
+		_, err := GenerateWithRetry(t.Context(), func(context.Context, StreamCallbacks, func()) (Response, error) {
+			attempts++
+			return Response{}, &ProviderAPIError{Code: UnifiedErrorCodeProviderOverload}
+		}, GenerationRetryOptions{
+			Schedule:            GenerationRetrySchedule{Failures: []time.Duration{time.Second}},
+			OverloadRetryPolicy: &OverloadRetryPolicy{},
+		})
+		var providerErr *ProviderAPIError
+		if !errors.As(err, &providerErr) || providerErr.Code != UnifiedErrorCodeProviderOverload {
+			t.Fatalf("expected terminal provider overload, got %v", err)
+		}
+		if attempts != 9 || time.Since(startedAt) != 25*time.Minute {
+			t.Fatalf("attempts=%d elapsed=%s, want no dispatch at the 30-minute boundary", attempts, time.Since(startedAt))
+		}
+	})
+}
+
+func TestGenerationStopCancelsAnActiveOverloadWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		startedAt := time.Now()
+		failureReturned := make(chan struct{})
+		go func() {
+			<-failureReturned
+			time.Sleep(5 * time.Second)
+			cancel()
+		}()
+
+		attempts := 0
+		_, err := GenerateWithRetry(ctx, func(context.Context, StreamCallbacks, func()) (Response, error) {
+			attempts++
+			close(failureReturned)
+			return Response{}, &ProviderAPIError{Code: UnifiedErrorCodeProviderOverload}
+		}, GenerationRetryOptions{
+			Schedule:            GenerationRetrySchedule{Failures: []time.Duration{time.Second}},
+			OverloadRetryPolicy: &OverloadRetryPolicy{},
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("retry wait error = %v, want Stop cancellation", err)
+		}
+		if attempts != 1 || time.Since(startedAt) != 5*time.Second {
+			t.Fatalf("attempts=%d elapsed=%s, want cancellation during the active wait", attempts, time.Since(startedAt))
+		}
+	})
+}
+
 func TestGenerationMessageLimitRetryCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())

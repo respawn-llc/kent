@@ -17,14 +17,26 @@ const (
 	// Each provider dispatch is single-attempt. Compaction's specified
 	// tool-call correction and overflow repairs may dispatch corrected requests.
 	modelRequestSingleAttempt
+	modelRequestRetriesAllowedWithoutOverload
 )
 
 func (p modelRequestRetryPolicy) delays(standard []time.Duration) []time.Duration {
 	switch p {
-	case modelRequestRetriesAllowed:
+	case modelRequestRetriesAllowed, modelRequestRetriesAllowedWithoutOverload:
 		return standard
 	case modelRequestSingleAttempt:
 		return nil
+	default:
+		panic("invalid model request retry policy")
+	}
+}
+
+func (p modelRequestRetryPolicy) overloadRetriesAllowed() bool {
+	switch p {
+	case modelRequestRetriesAllowed:
+		return true
+	case modelRequestSingleAttempt, modelRequestRetriesAllowedWithoutOverload:
+		return false
 	default:
 		panic("invalid model request retry policy")
 	}
