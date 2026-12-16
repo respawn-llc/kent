@@ -291,6 +291,8 @@ jobs:
         run: just install _apps-dependencies
       - name: Prepare Desktop web assets
         run: just build _desktop-web
+      - name: Build Windows native Desktop
+        run: just _lint _desktop-native build
       - name: Check Windows native Desktop
         run: just _lint _desktop-native check
 

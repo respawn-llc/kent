@@ -26,7 +26,6 @@ export type SettingsStartupFailure = Readonly<{
 }>;
 
 export async function createDefaultAppServices(): Promise<AppServices | SettingsStartupFailure> {
-  installProductionContextMenuGuard(import.meta.env.PROD);
   const bootstrapNativeBridge = createAutoNativeBridge("unknown");
   const platform = await bootstrapNativeBridge.app.resolvePlatform().catch(() => "unknown" as const);
   applyNativePlatform(platform);
@@ -49,6 +48,9 @@ export async function createDefaultAppServices(): Promise<AppServices | Settings
   const context = await nativeBridge.app
     .resolveContext()
     .catch((error: unknown) => new StartupConfigurationError(errorMessage(error)));
+  installProductionContextMenuGuard(
+    import.meta.env.PROD && (context instanceof Error || !context.debugBuild),
+  );
   if (context instanceof Error) {
     await logger.append("error", "Native context resolution failed.", {
       error: context.message,

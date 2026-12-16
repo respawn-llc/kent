@@ -7,6 +7,7 @@ import { Check, ChevronRight } from "lucide-react";
 import { cn } from "../classes";
 import { radixIslandSurfaceContentClassName } from "./radix-island-surface";
 import type { IslandLevel } from "../islandSurfaceStyles";
+import { useMenuHistoryPresentationRef } from "../OverlayHistory";
 
 function DropdownMenu({ ...props }: React.ComponentProps<typeof DropdownMenuPrimitive.Root>) {
   return <DropdownMenuPrimitive.Root data-slot="dropdown-menu" {...props} />;
@@ -50,14 +51,17 @@ function DropdownMenuSubTrigger({
 function DropdownMenuSubContent({
   className,
   level,
+  ref,
   sideOffset = 6,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.SubContent> &
   Readonly<{ level?: IslandLevel | undefined }>) {
+  const contentRef = useMenuHistoryPresentationRef(ref);
   return (
     <DropdownMenuPrimitive.SubContent
       className={cn(dropdownMenuContentClassName(level), className)}
       data-slot="dropdown-menu-sub-content"
+      ref={contentRef}
       sideOffset={sideOffset}
       {...props}
     />
@@ -69,10 +73,12 @@ function DropdownMenuContent({
   className,
   collisionPadding = 12,
   level,
+  ref,
   sideOffset = 6,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.Content> &
   Readonly<{ level?: IslandLevel | undefined }>) {
+  const contentRef = useMenuHistoryPresentationRef(ref);
   return (
     <DropdownMenuPrimitive.Portal>
       <DropdownMenuPrimitive.Content
@@ -80,6 +86,7 @@ function DropdownMenuContent({
         className={cn(dropdownMenuContentClassName(level), className)}
         collisionPadding={collisionPadding}
         data-slot="dropdown-menu-content"
+        ref={contentRef}
         sideOffset={sideOffset}
         {...props}
       />

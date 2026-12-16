@@ -12,7 +12,7 @@ import {
 } from "@xyflow/react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import { TooltipProvider } from "@/ui";
+import { TooltipProvider, useHistoryGestureSurfaceRef } from "@/ui";
 import {
   connectWorkflowGraphNodes,
   groupIDFromPoint,
@@ -191,6 +191,7 @@ function WorkflowGraphCanvasInner({
 }>) {
   const instance = useReactFlow();
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const historyGestureSurfaceRef = useHistoryGestureSurfaceRef(rootRef);
   const reconnectEndpointRef = useRef<WorkflowGraphReconnectEndpointState | null>(null);
   const connectionGestureRef = useRef<Readonly<{ nodeID: string; start: ConnectionGesturePoint }> | null>(
     null,
@@ -380,7 +381,7 @@ function WorkflowGraphCanvasInner({
           event.currentTarget.focus({ preventScroll: true });
         }
       }}
-      ref={rootRef}
+      ref={historyGestureSurfaceRef}
       tabIndex={-1}
     >
       <ReactFlow

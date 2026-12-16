@@ -97,15 +97,17 @@ describe("Markdown adapters", () => {
     });
     view.rerender(<StreamingMarkdown value={`${source}${marker.repeat(2)} continues`} />);
     await waitFor(() => {
-      expect(codeText(view).map((text) => text.trimEnd())).toEqual([`${code}${marker.repeat(2)} continues`]);
+      expect(codeText(view).map((text) => text.trimEnd())).toEqual([
+        `${code}\n${marker.repeat(2)} continues`,
+      ]);
     });
     view.rerender(<StreamingMarkdown value={`${source}${marker}\n${fence}`} />);
     await waitFor(() => {
-      expect(codeText(view).map((text) => text.trimEnd())).toEqual([`${code}${marker}`]);
+      expect(codeText(view).map((text) => text.trimEnd())).toEqual([`${code}\n${marker}`]);
     });
     view.rerender(<StaticMarkdown value={`${source}${marker}`} />);
     await waitFor(() => {
-      expect(codeText(view).map((text) => text.trimEnd())).toEqual([`${code}${marker}`]);
+      expect(codeText(view).map((text) => text.trimEnd())).toEqual([`${code}\n${marker}`]);
     });
   });
 

@@ -20,7 +20,7 @@ import { ProjectLabelsProvider, useProjectLabelFilter } from "@/shared/labels";
 import { BoardTaskDeleteDialog } from "./BoardTaskDeleteDialog";
 import { useBoardDeleteConfirmation, useBoardTaskDeletions } from "./BoardTaskDeletion";
 import { WorkflowValidationIssues } from "@/shared/workflow-validation";
-import { ErrorState, FloatingNoticeIsland, LoadingState, Spinner } from "@/ui";
+import { ErrorState, FloatingNoticeIsland, LoadingState, Spinner, useHistoryGestureSurfaceRef } from "@/ui";
 import { BoardHorizontalScrollbar } from "./BoardHorizontalScrollbar";
 import { BoardRailMotionController } from "./BoardRailMotionController";
 import type { BoardColumnDisclosureAction } from "./BoardColumns";
@@ -208,6 +208,7 @@ function BoardContent({
   const { push } = useStatusController();
   const { api, logger } = useAppServices();
   const scrollportRef = useRef<HTMLDivElement | null>(null);
+  const historyGestureSurfaceRef = useHistoryGestureSurfaceRef(scrollportRef);
   const actions = useBoardTaskActions(board.projectID);
   const deletions = useBoardTaskDeletions();
   const reportActionError = useCallback(
@@ -416,9 +417,9 @@ function BoardContent({
           dropAnimation={pendingCardMove === null ? undefined : null}
         >
           <div
-            className="h-full min-h-0 min-w-0 w-full overflow-x-auto hide-scrollbar"
+            className="h-full min-h-0 min-w-0 w-full overflow-x-auto overscroll-x-contain hide-scrollbar"
             data-testid="board-scrollport"
-            ref={scrollportRef}
+            ref={historyGestureSurfaceRef}
             role="list"
           >
             <BoardTaskChatContext.Provider value={{ openSession, report: reportNavigationError }}>

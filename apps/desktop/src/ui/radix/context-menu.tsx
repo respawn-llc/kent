@@ -6,6 +6,7 @@ import * as ContextMenuPrimitive from "@radix-ui/react-context-menu";
 import { cn } from "../classes";
 import { radixIslandSurfaceContentClassName } from "./radix-island-surface";
 import type { IslandLevel } from "../islandSurfaceStyles";
+import { useMenuHistoryPresentationRef } from "../OverlayHistory";
 
 function ContextMenu({ ...props }: React.ComponentProps<typeof ContextMenuPrimitive.Root>) {
   return <ContextMenuPrimitive.Root data-slot="context-menu" {...props} />;
@@ -18,9 +19,11 @@ function ContextMenuTrigger({ ...props }: React.ComponentProps<typeof ContextMen
 function ContextMenuContent({
   className,
   level,
+  ref,
   ...props
 }: React.ComponentProps<typeof ContextMenuPrimitive.Content> &
   Readonly<{ level?: IslandLevel | undefined }>) {
+  const contentRef = useMenuHistoryPresentationRef(ref);
   return (
     <ContextMenuPrimitive.Portal>
       <ContextMenuPrimitive.Content
@@ -33,6 +36,7 @@ function ContextMenuContent({
           className,
         )}
         data-slot="context-menu-content"
+        ref={contentRef}
         {...props}
       />
     </ContextMenuPrimitive.Portal>

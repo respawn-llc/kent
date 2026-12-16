@@ -1,5 +1,6 @@
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties, type Ref } from "react";
 
+import { useHistoryGestureSurfaceRef } from "./HistoryGestureSurfaces";
 import {
   highlightSyntax,
   resolveSyntaxLanguage,
@@ -16,6 +17,7 @@ export type SyntaxHighlightedCodeProps = Readonly<{
 }>;
 
 export function SyntaxHighlightedCode({ code, languageHint, lineClassName }: SyntaxHighlightedCodeProps) {
+  const scrollportRef = useHistoryGestureSurfaceRef<HTMLPreElement>();
   const canonicalLanguage = languageHint === undefined ? undefined : resolveSyntaxLanguage(languageHint);
   const [highlighted, setHighlighted] = useState<{
     language: SyntaxLanguage;
@@ -52,17 +54,19 @@ export function SyntaxHighlightedCode({ code, languageHint, lineClassName }: Syn
     currentFailure.language === canonicalLanguage &&
     currentFailure.source === code
   ) {
-    return <PlainCode code={code} lineClassName={lineClassName} />;
+    return <PlainCode code={code} lineClassName={lineClassName} scrollportRef={scrollportRef} />;
   }
   const current = highlighted;
   const tokens =
     current !== null && current.language === canonicalLanguage && current.source === code
       ? current.tokens
       : null;
-  if (tokens === null) return <PlainCode code={code} lineClassName={lineClassName} />;
+  if (tokens === null) {
+    return <PlainCode code={code} lineClassName={lineClassName} scrollportRef={scrollportRef} />;
+  }
 
   return (
-    <pre className="syntax-highlighted-code">
+    <pre className="syntax-highlighted-code" ref={scrollportRef}>
       <code>{renderCodeLines(code, tokens, lineClassName)}</code>
     </pre>
   );
@@ -71,12 +75,14 @@ export function SyntaxHighlightedCode({ code, languageHint, lineClassName }: Syn
 function PlainCode({
   code,
   lineClassName,
+  scrollportRef,
 }: Readonly<{
   code: string;
   lineClassName?: ((lineIndex: number) => string | undefined) | undefined;
+  scrollportRef: Ref<HTMLPreElement>;
 }>) {
   return (
-    <pre className="syntax-highlighted-code">
+    <pre className="syntax-highlighted-code" ref={scrollportRef}>
       <code>{renderCodeLines(code, null, lineClassName)}</code>
     </pre>
   );

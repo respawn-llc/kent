@@ -158,6 +158,8 @@ pub fn create(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
         .min_inner_size(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
         .build()
         .map_err(|error| error.to_string())?;
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    crate::native_navigation_gestures::install_for_main_window(app);
     #[cfg(any(target_os = "macos", windows))]
     if config.transparent {
         let glass_window = window.clone();

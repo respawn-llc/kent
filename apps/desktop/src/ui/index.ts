@@ -45,6 +45,26 @@ export type { HelpHintProps } from "./HelpHint";
 export { DisabledInteractionGuard } from "./DisabledInteractionGuard";
 export type { DisabledInteractionGuardProps } from "./DisabledInteractionGuard";
 export { compactDialogWidth, Dialog } from "./Dialog";
+export {
+  OverlayHistoryProvider,
+  useOverlayHistoryBoundary,
+  useOverlayHistoryPresentation,
+  useOverlayHistoryPresentations,
+} from "./OverlayHistory";
+export type { OverlayHistoryBoundary, OverlayHistoryPresentation } from "./OverlayHistory";
+export {
+  HistoryGestureSurfaceProvider,
+  useHistoryGestureSurfaceBoundary,
+  useHistoryGestureSurfaceBounds,
+  useHistoryGestureSidebar,
+  useHistoryGestureSurfaceRef,
+  useHistoryGestureSidebarRef,
+} from "./HistoryGestureSurfaces";
+export type {
+  HistoryGestureSidebarBounds,
+  HistoryGestureSurfaceBoundary,
+  HistoryGestureSurfaceBounds,
+} from "./HistoryGestureSurfaces";
 export { CommandPaletteDialog } from "./CommandPaletteDialog";
 export type { CommandPaletteDialogProps } from "./CommandPaletteDialog";
 export { FieldShell, TextArea, TextInput } from "./Field";

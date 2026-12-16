@@ -15,6 +15,7 @@ import {
 
 import { Checkbox } from "./radix/checkbox";
 import { markdownLinkTarget } from "./markdownLinkTarget";
+import { useHistoryGestureSurfaceRef } from "./HistoryGestureSurfaces";
 import { syntaxHighlightingLanguageHints } from "./syntaxHighlighting";
 import { SyntaxHighlightedCode } from "./SyntaxHighlightedCode";
 import { projectMarkdownText } from "./taskBodyMarkdownText";
@@ -87,7 +88,8 @@ const richComponents = {
   input: MarkdownTaskListCheckbox,
   li: MarkdownTaskListItem,
   p: "div",
-} satisfies Pick<Components, "a" | "input" | "li" | "p">;
+  pre: MarkdownPre,
+} satisfies Pick<Components, "a" | "input" | "li" | "p" | "pre">;
 
 export function StaticMarkdown({
   disabled = false,
@@ -226,6 +228,11 @@ function MarkdownTaskListCheckbox({ checked, type }: ComponentProps<"input"> & E
         : { "aria-label": taskListItem.taskListItemToggleLabel(checkedFromSource) })}
     />
   );
+}
+
+function MarkdownPre(props: ComponentProps<"pre"> & ExtraProps) {
+  const scrollportRef = useHistoryGestureSurfaceRef<HTMLPreElement>();
+  return <pre {...props} ref={scrollportRef} />;
 }
 
 function taskListChecked(value: string, sourceOffset: number): boolean {

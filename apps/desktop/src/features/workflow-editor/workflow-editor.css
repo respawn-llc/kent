@@ -2,6 +2,10 @@
   --xy-background-color: transparent;
 }
 
+.workflow-editor-canvas .react-flow {
+  overscroll-behavior-x: contain;
+}
+
 .workflow-editor-canvas .react-flow__node.workflow-graph-layer-group {
   z-index: 1 !important;
 }
