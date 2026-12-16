@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 
+	"core/shared/fileinstall"
 	"core/shared/runtimeids"
 	"github.com/klauspost/compress/zstd"
 )
@@ -128,52 +129,29 @@ func prepareSessionArchive(
 	sessionID runtimeids.SessionID,
 	sessionDir string,
 	outputPath string,
-) (_ *preparedSessionArchive, resultErr error) {
-	temp, err := os.CreateTemp(
+) (*preparedSessionArchive, error) {
+	stage, err := (fileinstall.Options{}).Stage(
 		filepath.Dir(outputPath),
 		"."+filepath.Base(outputPath)+".tmp-*",
+		func(temp *os.File) error {
+			tempInfo, err := temp.Stat()
+			if err != nil {
+				return err
+			}
+			encoder, err := zstd.NewWriter(temp, zstd.WithEncoderLevel(zstd.EncoderLevelFromZstd(11)), zstd.WithEncoderConcurrency(1))
+			if err != nil {
+				return err
+			}
+			tarWriter := tar.NewWriter(encoder)
+			resolvedRoot, err := filepath.EvalSymlinks(sessionDir)
+			if err != nil {
+				err = &ArchivePathError{Path: sessionDir, Err: err}
+			} else {
+				err = writeSessionArchive(ctx, tarWriter, sessionID, resolvedRoot, tempInfo)
+			}
+			return errors.Join(err, tarWriter.Close(), encoder.Close())
+		},
 	)
-	if err != nil {
-		return nil, &ArchivePathError{
-			Path: outputPath,
-			Err:  err,
-		}
-	}
-	prepared := &preparedSessionArchive{outputPath: outputPath, tempPath: temp.Name()}
-	defer func() {
-		if resultErr != nil {
-			resultErr = errors.Join(resultErr, prepared.cleanup())
-		}
-	}()
-
-	tempInfo, err := temp.Stat()
-	if err != nil {
-		err = errors.Join(err, temp.Close())
-		return nil, &ArchivePathError{
-			Path: outputPath,
-			Err:  err,
-		}
-	}
-	encoder, err := zstd.NewWriter(
-		temp,
-		zstd.WithEncoderLevel(zstd.EncoderLevelFromZstd(11)),
-		zstd.WithEncoderConcurrency(1),
-	)
-	if err != nil {
-		err = errors.Join(err, temp.Close())
-		return nil, &ArchivePathError{
-			Path: outputPath,
-			Err:  err,
-		}
-	}
-	tarWriter := tar.NewWriter(encoder)
-	resolvedRoot, err := filepath.EvalSymlinks(sessionDir)
-	if err != nil {
-		err = &ArchivePathError{Path: sessionDir, Err: err}
-	} else {
-		err = writeSessionArchive(ctx, tarWriter, sessionID, resolvedRoot, tempInfo)
-	}
-	err = errors.Join(err, tarWriter.Close(), encoder.Close(), temp.Close())
 	if err != nil {
 		var sourceFailure *ArchivePathError
 		if errors.As(err, &sourceFailure) {
@@ -184,7 +162,7 @@ func prepareSessionArchive(
 			Err:  err,
 		}
 	}
-	return prepared, nil
+	return &preparedSessionArchive{outputPath: outputPath, tempPath: stage}, nil
 }
 
 func writeSessionArchive(
@@ -249,7 +227,7 @@ func writeSessionArchive(
 }
 
 func (archive *preparedSessionArchive) publish() error {
-	if err := os.Link(archive.tempPath, archive.outputPath); err != nil {
+	if err := fileinstall.Publish(archive.tempPath, archive.outputPath, fileinstall.Create); err != nil {
 		cleanupErr := archive.cleanup()
 		if errors.Is(err, fs.ErrExist) {
 			return errors.Join(
@@ -272,7 +250,7 @@ func (archive *preparedSessionArchive) publish() error {
 }
 
 func (archive *preparedSessionArchive) cleanup() error {
-	if err := os.Remove(archive.tempPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := fileinstall.Cleanup(archive.tempPath); err != nil {
 		return &ArchivePathError{
 			Path: archive.tempPath,
 			Err:  err,
