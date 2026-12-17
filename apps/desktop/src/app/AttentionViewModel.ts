@@ -5,7 +5,11 @@ import type { TFunction } from "i18next";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import * as Atom from "effect/reactivity/Atom";
-import type { NativeNotificationTarget, SessionNotificationAction } from "@app/native-bridge";
+import type {
+  NativeNotificationRemovalReason,
+  NativeNotificationTarget,
+  SessionNotificationAction,
+} from "@app/native-bridge";
 import {
   errorMessage,
   type AttentionNotification,
@@ -78,8 +82,9 @@ export function createAttentionViewModel({
         ).pipe(Effect.as(null)),
       { concurrent: true, initialValue: null },
     );
-    const remove = Atom.fn<string>()(
-      (id) => removeActiveNotification(bridge.notifications, logger, id).pipe(Effect.as(null)),
+    const remove = Atom.fn<Readonly<{ id: string; reason?: NativeNotificationRemovalReason }>>()(
+      ({ id, reason }) =>
+        removeActiveNotification(bridge.notifications, logger, id, reason).pipe(Effect.as(null)),
       {
         concurrent: true,
         initialValue: null,
@@ -162,7 +167,11 @@ export function createAttentionViewModel({
         }),
       { concurrent: true, initialValue: null },
     );
-    const suppress = (get: Atom.AtomContext, notification: AttentionNotification): boolean => {
+    const suppress = (
+      get: Atom.AtomContext,
+      notification: AttentionNotification,
+      reason?: NativeNotificationRemovalReason,
+    ): boolean => {
       const { focused, picker } = inputs();
       if (
         notification.target.kind !== "session_prompt" ||
@@ -174,7 +183,7 @@ export function createAttentionViewModel({
       const id = attentionNotificationIDKey(notification.id);
       if (get.once(surfaces).get(id)?.state === "toast") status.dismiss(attentionToastID(id));
       setSurface(get, surfaces, id, { notification, state: "dismissed" });
-      get.set(remove, id);
+      get.set(remove, reason === undefined ? { id } : { id, reason });
       return true;
     };
     const showToast = (get: Atom.AtomContext, notification: AttentionNotification) => {
@@ -236,7 +245,8 @@ export function createAttentionViewModel({
     const focusChanged = Atom.fn<undefined>()(
       () =>
         Effect.sync(() => {
-          for (const record of get.once(surfaces).values()) suppress(get, record.notification);
+          const reason = bridge.capabilities.platform === "macos" ? "focus_changed" : undefined;
+          for (const record of get.once(surfaces).values()) suppress(get, record.notification, reason);
           return null;
         }),
       { concurrent: true, initialValue: null },
@@ -341,7 +351,7 @@ export function createAttentionViewModel({
                   else {
                     const id = attentionNotificationIDKey(value.event.id);
                     dismissSurface(get, surfaces, status, id);
-                    get.set(remove, id);
+                    get.set(remove, { id });
                   }
                 } else if (value.kind === "error") {
                   get.set(reportFailure, value.error);

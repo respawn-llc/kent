@@ -1,6 +1,10 @@
 import * as Effect from "effect/Effect";
 import type * as Atom from "effect/reactivity/Atom";
-import type { NativeNotification, NativeNotificationTarget } from "@app/native-bridge";
+import type {
+  NativeNotification,
+  NativeNotificationRemovalReason,
+  NativeNotificationTarget,
+} from "@app/native-bridge";
 
 import type {
   AttentionNotification,
@@ -145,12 +149,16 @@ export const removeActiveNotification: (
   notifications: NativeNotifications,
   logger: Logger,
   id: string,
+  reason?: NativeNotificationRemovalReason,
 ) => Effect.Effect<void> = Effect.fn("removeActiveNotification")(function* (
   notifications: NativeNotifications,
   logger: Logger,
   id: string,
+  reason?: NativeNotificationRemovalReason,
 ): Effect.fn.Return<void> {
-  yield* Effect.tryPromise(async () => notifications.removeActive(id)).pipe(
+  yield* Effect.tryPromise(async () =>
+    reason === undefined ? notifications.removeActive(id) : notifications.removeActive(id, reason),
+  ).pipe(
     Effect.catch((error) =>
       Effect.promise(async () =>
         logger.append("warn", "Removing native attention notification failed.", {

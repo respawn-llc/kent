@@ -84,6 +84,7 @@ export {
   type NativeNotificationApprovalFocus,
   type NativeNotificationPermission,
   type NativeNotificationQuestionFocus,
+  type NativeNotificationRemovalReason,
   type NativeNotificationTarget,
   type NativeNotificationTaskDetailTarget,
   type NativeNotificationSessionTarget,

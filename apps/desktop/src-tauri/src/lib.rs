@@ -102,6 +102,12 @@ enum AttentionNotificationPermission {
     Unsupported,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum AttentionNotificationRemovalReason {
+    FocusChanged,
+}
+
 #[derive(Default)]
 struct AttentionNotificationState {
     active: Arc<Mutex<HashMap<u32, AttentionNotificationRecord>>>,
@@ -114,6 +120,10 @@ struct AttentionNotificationRecord {
 }
 
 trait AttentionNotificationCloser: Send {
+    fn retire_on_focus_change(&self) -> bool {
+        true
+    }
+
     fn close(self: Box<Self>) -> Result<(), String>;
 }
 
@@ -295,11 +305,12 @@ fn send_attention_notification(
 fn remove_attention_notification(
     state: tauri::State<'_, AttentionNotificationState>,
     backend_id: u32,
+    reason: Option<AttentionNotificationRemovalReason>,
 ) -> Result<(), String> {
     if backend_id == 0 {
         return Err("Attention notification backend id is required.".to_string());
     }
-    remove_attention_notification_backend(&state, backend_id)
+    close_existing_attention_notification_record(&state.active, backend_id, reason)
 }
 
 #[tauri::command]
@@ -408,7 +419,7 @@ fn show_attention_notification(
 ) -> Result<(), String> {
     use futures_util::future::{AbortHandle, Abortable};
 
-    close_existing_attention_notification_record(&active, backend_id)?;
+    close_existing_attention_notification_record(&active, backend_id, None)?;
     let handle = mac_usernotifications::Notification::from(&notification)
         .send_blocking()
         .map_err(|error| format!("Send native attention notification failed: {error}"))?;
@@ -419,6 +430,7 @@ fn show_attention_notification(
         token,
         Box::new(MacAttentionNotificationCloser {
             notification_id: handle.notification_id().to_owned(),
+            response_registration: handle.response_registration(),
             abort,
         }),
     )?;
@@ -448,7 +460,7 @@ fn show_attention_notification(
     activation: AttentionNotificationActivation,
     notification: notify_rust::Notification,
 ) -> Result<(), String> {
-    close_existing_attention_notification_record(&active, backend_id)?;
+    close_existing_attention_notification_record(&active, backend_id, None)?;
     let handle = Arc::new(
         notification
             .show()
@@ -492,7 +504,7 @@ fn show_attention_notification(
     activation: AttentionNotificationActivation,
     notification: notify_rust::Notification,
 ) -> Result<(), String> {
-    close_existing_attention_notification_record(&active, backend_id)?;
+    close_existing_attention_notification_record(&active, backend_id, None)?;
     let handle = notification
         .show()
         .map_err(|error| format!("Send native attention notification failed: {error}"))?;
@@ -544,22 +556,28 @@ fn insert_attention_notification_record(
 fn close_existing_attention_notification_record(
     active: &Arc<Mutex<HashMap<u32, AttentionNotificationRecord>>>,
     backend_id: u32,
+    reason: Option<AttentionNotificationRemovalReason>,
 ) -> Result<(), String> {
-    let record = active
-        .lock()
-        .map_err(|_| "Attention notification state lock poisoned.".to_string())?
-        .remove(&backend_id);
+    let record = {
+        let mut active = active
+            .lock()
+            .map_err(|_| "Attention notification state lock poisoned.".to_string())?;
+        if matches!(
+            reason,
+            Some(AttentionNotificationRemovalReason::FocusChanged)
+        ) && active
+            .get(&backend_id)
+            .is_some_and(|record| !record.closer.retire_on_focus_change())
+        {
+            // The response waiter still needs this generation's token.
+            return Ok(());
+        }
+        active.remove(&backend_id)
+    };
     if let Some(record) = record {
         record.closer.close()?;
     }
     Ok(())
-}
-
-fn remove_attention_notification_backend(
-    state: &AttentionNotificationState,
-    backend_id: u32,
-) -> Result<(), String> {
-    close_existing_attention_notification_record(&state.active, backend_id)
 }
 
 fn remove_attention_notification_record_without_closing(
@@ -613,11 +631,16 @@ fn configure_attention_notification_identity(
 #[cfg(target_os = "macos")]
 struct MacAttentionNotificationCloser {
     notification_id: String,
+    response_registration: mac_usernotifications::ResponseRegistration,
     abort: futures_util::future::AbortHandle,
 }
 
 #[cfg(target_os = "macos")]
 impl AttentionNotificationCloser for MacAttentionNotificationCloser {
+    fn retire_on_focus_change(&self) -> bool {
+        self.response_registration.retire_unless_default_received()
+    }
+
     fn close(self: Box<Self>) -> Result<(), String> {
         self.abort.abort();
         mac_usernotifications::blocking::cancel_pending(&self.notification_id);

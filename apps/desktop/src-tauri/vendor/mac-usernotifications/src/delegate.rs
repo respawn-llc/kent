@@ -55,7 +55,7 @@ impl ResponseRegistration {
         previous
     }
 
-    pub(crate) fn retire(&self) -> RegistrationState {
+    pub(crate) fn retire_waiting(&self) -> RegistrationState {
         self.transition_from_waiting(RegistrationState::Retired)
     }
 
@@ -64,7 +64,7 @@ impl ResponseRegistration {
     /// A default action already accepted by the delegate takes precedence over
     /// this retirement, even after the response future has consumed it.
     pub fn retire_unless_default_received(&self) -> bool {
-        self.retire() != RegistrationState::DefaultReceived
+        self.retire_waiting() != RegistrationState::DefaultReceived
     }
 }
 
@@ -95,18 +95,18 @@ pub(crate) fn register_response_sender(
 
 pub(crate) fn take_response_sender(
     request_id: &str,
-    is_default: bool,
+    action_identifier: &str,
 ) -> Option<oneshot::Sender<NotificationResponse>> {
+    let next = if action_identifier == default_action_id() {
+        RegistrationState::DefaultReceived
+    } else {
+        RegistrationState::Retired
+    };
     let mut pending = pending().lock().expect("pending map poisoned");
     let entry = pending.get(request_id)?;
     if entry.tx.is_canceled() {
         return None;
     }
-    let next = if is_default {
-        RegistrationState::DefaultReceived
-    } else {
-        RegistrationState::Retired
-    };
     if entry.registration.transition_from_waiting(next) == RegistrationState::Waiting {
         pending.remove(request_id).map(|entry| entry.tx)
     } else {
@@ -168,7 +168,7 @@ define_class!(
         ) {
             let request_id = response.notification().request().identifier().to_string();
             let action_id = response.actionIdentifier().to_string();
-            let sender = take_response_sender(&request_id, action_id == default_action_id());
+            let sender = take_response_sender(&request_id, &action_id);
 
             log::debug!(
                 "didReceiveNotificationResponse \

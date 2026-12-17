@@ -38,7 +38,7 @@ impl Drop for PendingGuard {
     fn drop(&mut self) {
         // Close before deregistering so a late worker cannot register this sender.
         self.rx.close();
-        self.registration.retire();
+        self.registration.retire_waiting();
         delegate::deregister_response_sender(&self.request_id, &self.registration);
     }
 }
@@ -140,7 +140,7 @@ async fn poll_until_dismissed(
         futures_timer::Delay::new(DISMISS_POLL_INTERVAL).await;
         let delivered = get_delivered_notification_ids().await;
         if !delivered.contains(&notification_id) {
-            if registration.retire() == RegistrationState::Waiting {
+            if registration.retire_waiting() == RegistrationState::Waiting {
                 return Ok(NotificationResponse::dismissed(notification_id));
             }
             // The delegate may have taken the sender after this poll checked

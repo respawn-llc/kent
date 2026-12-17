@@ -62,12 +62,14 @@ export type NativeNotificationActivation = Readonly<{
   target: NativeNotificationTarget;
 }>;
 
+export type NativeNotificationRemovalReason = "focus_changed";
+
 export type NativeNotificationBridge = Readonly<{
   permissionState(): Promise<NativeNotificationPermission>;
   requestPermission(): Promise<NativeNotificationPermission>;
   notify(message: NativeNotification): Promise<void>;
   activations(reportOverflow: NativeOverflowReporter): Stream.Stream<NativeNotificationActivation, Error>;
-  removeActive(id: string): Promise<void>;
+  removeActive(id: string, reason?: NativeNotificationRemovalReason): Promise<void>;
 }>;
 
 type WebNotificationInstance = Readonly<{
@@ -100,7 +102,7 @@ type TauriNotificationBackend = Readonly<{
   requestPermission(): Promise<NotificationPermission>;
   send(notification: TauriNotificationRequest): Promise<void>;
   onActivated(handler: (activation: NativeNotificationActivation) => void): Promise<() => void>;
-  removeActive(backendID: number): Promise<void>;
+  removeActive(backendID: number, reason?: NativeNotificationRemovalReason): Promise<void>;
 }>;
 
 const tauriActivationEvent = "app://attention-notification-activated";
@@ -240,8 +242,8 @@ function createTauriDesktopNativeNotifications(backend: TauriNotificationBackend
       });
     },
     activations: (reportOverflow) => nativeObservation(backend.onActivated, reportOverflow),
-    async removeActive(id: string): Promise<void> {
-      await backend.removeActive(mapper.resolveBackendID(id));
+    async removeActive(id: string, ...reason: [NativeNotificationRemovalReason?]): Promise<void> {
+      await backend.removeActive(mapper.resolveBackendID(id), ...reason);
     },
   };
 }
@@ -271,8 +273,11 @@ function defaultTauriNotificationBackend(platform: NativePlatform): TauriNotific
         throw error;
       }
     },
-    async removeActive(backendID: number): Promise<void> {
-      await invoke("remove_attention_notification", { backendId: backendID });
+    async removeActive(backendID: number, reason?: NativeNotificationRemovalReason): Promise<void> {
+      await invoke("remove_attention_notification", {
+        backendId: backendID,
+        ...(platform === "macos" && reason !== undefined ? { reason } : {}),
+      });
     },
     requestPermission: tauriRequestPermission,
     async send(notification: TauriNotificationRequest): Promise<void> {
