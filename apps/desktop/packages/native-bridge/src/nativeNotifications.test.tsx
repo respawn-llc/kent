@@ -348,6 +348,28 @@ describe("native notification activation host boundary", () => {
     clearMocks();
   });
 
+  it("forwards picker focus removal to macOS with the same backend ID as ordinary removal", async () => {
+    const removals: unknown[] = [];
+    mockIPC((command, payload) => {
+      if (command !== "remove_attention_notification") throw new Error(`Unexpected command: ${command}`);
+      removals.push(payload);
+      return null;
+    });
+    const notifications = createTauriNativeNotifications({ platform: "macos" });
+    const removeOnFocus: (id: string, reason: "focus_changed") => Promise<void> =
+      notifications.removeActive;
+    await removeOnFocus("session-a", "focus_changed");
+    await notifications.removeActive("session-a");
+
+    const removal = z.object({
+      backendId: z.number().int().positive(),
+      reason: z.string().optional(),
+    });
+    const [onFocus, ordinary] = z.tuple([removal, removal]).parse(removals);
+    expect(onFocus).toEqual({ backendId: ordinary.backendId, reason: "focus_changed" });
+    expect(ordinary.reason).not.toBe("focus_changed");
+  });
+
   it("subscribes activations on the current WebviewWindow instead of the Any target", async () => {
     const listener = registrationSignal<ListenRequest>();
     mockIPC((command, payload) => {

@@ -30,14 +30,15 @@ import {
 
 type DeliveryFixtureOptions = Readonly<{
   picker?: Readonly<{ projectID: string; sessionID: string }> | null;
+  platform?: NonNullable<Parameters<typeof createBrowserNativeBridge>[0]>["platform"];
 }>;
 
 async function deliveryFixture(
   initial: DesktopSettings["notifications"],
-  focused: boolean,
+  initialFocus: boolean,
   options: DeliveryFixtureOptions = {},
 ) {
-  const browser = createBrowserNativeBridge();
+  const browser = createBrowserNativeBridge({ platform: options.platform ?? "browser" });
   let activationHandler: ((activation: NativeNotificationActivation) => void) | undefined;
   const activationStream = Stream.callback<NativeNotificationActivation>((queue) =>
     Effect.sync(() => {
@@ -51,6 +52,7 @@ async function deliveryFixture(
     activations: () => activationStream,
   });
   const picker = options.picker ?? null;
+  let focused = initialFocus;
   let saved = await bridge.settings.change({ field: "notifications", value: initial });
   const services = createTestServices([attentionSubscriptionRoute()], bridge);
   const notify = vi.spyOn(bridge.notifications, "notify").mockResolvedValue();
@@ -71,6 +73,7 @@ async function deliveryFixture(
       return {
         surfaces: useAtomValue(model.surfaces),
         activate: useAtomSet(model.activate),
+        focusChanged: useAtomSet(model.focusChanged),
         shell: useSidebarShell(),
       };
     },
@@ -84,9 +87,9 @@ async function deliveryFixture(
       emitQuestionBatchRevision(services.transport, revision);
     });
   };
-  const emitPending = async (notification: Parameters<typeof emitAttentionPending>[1]) => {
+  const emitPending = async (notification: Parameters<typeof emitAttentionPending>[1], sequence = 1n) => {
     await act(async () => {
-      emitAttentionPending(services.transport, notification);
+      emitAttentionPending(services.transport, notification, sequence);
     });
   };
   const emitResolved = async (id: Parameters<typeof emitAttentionResolved>[1], sequence: bigint) => {
@@ -119,6 +122,12 @@ async function deliveryFixture(
     openWindow,
     status,
     openSessionChat,
+    setFocus: async (focus: boolean) => {
+      await act(async () => {
+        focused = focus;
+        view.result.current.focusChanged(undefined);
+      });
+    },
     save: async (delivery: DesktopSettings["notifications"]) => {
       await act(async () => {
         saved = await bridge.settings.change({ field: "notifications", value: delivery });
@@ -610,6 +619,43 @@ it("keeps a Session card silent while its focused picker already owns it", async
   expect(fixture.status.push).not.toHaveBeenCalled();
   expect(fixture.notify).not.toHaveBeenCalled();
   expect(fixture.focusMain).not.toHaveBeenCalled();
+});
+
+it("marks removal on picker focus only for a native notification belonging to that Session", async () => {
+  const picker = { projectID: "project-a", sessionID: sessionA };
+  const fixture = await deliveryFixture("native", false, { picker, platform: "macos" });
+  const owned = { kind: "question", uuid: "picker-focus" } as const;
+  const neighbor = { kind: "question", uuid: "other-session" } as const;
+
+  await fixture.emitPending(
+    sessionQuestionNotification({ uuid: owned.uuid, ...picker, revision: 1n }),
+  );
+  await fixture.emitPending(
+    sessionQuestionNotification({
+      uuid: neighbor.uuid,
+      projectID: picker.projectID,
+      sessionID: sessionB,
+      revision: 1n,
+    }),
+    2n,
+  );
+  await waitFor(() => {
+    expect(fixture.view.result.current.surfaces.get(attentionNotificationIDKey(owned))?.state).toBe("native");
+    expect(fixture.view.result.current.surfaces.get(attentionNotificationIDKey(neighbor))?.state).toBe("native");
+  });
+
+  await fixture.setFocus(true);
+  await waitFor(() => {
+    expect(fixture.removeActive).toHaveBeenCalledTimes(1);
+  });
+  expect(fixture.removeActive).toHaveBeenCalledWith(attentionNotificationIDKey(owned), "focus_changed");
+  expect(fixture.view.result.current.surfaces.get(attentionNotificationIDKey(neighbor))?.state).toBe("native");
+
+  await fixture.emitResolved(questionAttentionID(neighbor.uuid), 3n);
+  await waitFor(() => {
+    expect(fixture.removeActive).toHaveBeenCalledWith(attentionNotificationIDKey(neighbor));
+  });
+  expect(fixture.openSessionChat).not.toHaveBeenCalled();
 });
 
 it("does not open a replaced toast target and opens the latest target", async () => {
