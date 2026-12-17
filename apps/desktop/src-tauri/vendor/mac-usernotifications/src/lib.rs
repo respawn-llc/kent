@@ -124,6 +124,7 @@ pub mod response;
 pub use crate::{
     action::Action,
     auth::{get_notification_settings, request_auth},
+    delegate::ResponseRegistration,
     error::Error,
     interrupt::InterruptionLevel,
     notification::Notification,

@@ -1,7 +1,8 @@
 use crate::{
     Error,
     action::ActionCategory,
-    check_bundle, delegate,
+    check_bundle,
+    delegate::{self, RegistrationState, ResponseRegistration},
     notification::{Notification, NotificationContent},
     response::NotificationResponse,
     worker,
@@ -19,12 +20,17 @@ mod tests;
 /// Couples a `request_id` to a response receiver, auto-deregistering on drop.
 struct PendingGuard {
     request_id: String,
+    registration: ResponseRegistration,
     rx: oneshot::Receiver<NotificationResponse>,
 }
 
 impl PendingGuard {
     fn new(request_id: String, rx: oneshot::Receiver<NotificationResponse>) -> Self {
-        Self { request_id, rx }
+        Self {
+            request_id,
+            registration: ResponseRegistration::new(),
+            rx,
+        }
     }
 }
 
@@ -32,7 +38,8 @@ impl Drop for PendingGuard {
     fn drop(&mut self) {
         // Close before deregistering so a late worker cannot register this sender.
         self.rx.close();
-        delegate::deregister_response_sender(&self.request_id);
+        self.registration.retire();
+        delegate::deregister_response_sender(&self.request_id, &self.registration);
     }
 }
 
@@ -73,6 +80,11 @@ impl NotificationHandle {
         &self.notification_id
     }
 
+    /// Get the response registration for this request, shared with its waiter.
+    pub fn response_registration(&self) -> ResponseRegistration {
+        self.guard.registration.clone()
+    }
+
     /// Wait for the user's response.
     ///
     /// Resolves when the user interacts with or dismisses the notification.
@@ -102,7 +114,11 @@ impl NotificationHandle {
             // No action buttons → macOS never fires didReceiveNotificationResponse on
             // a silent dismiss. Race the delegate future against a poll loop that
             // resolves as soon as the notification disappears from deliveredNotifications.
-            future::or(delegate_future, poll_until_dismissed(notification_id)).await
+            future::or(
+                delegate_future,
+                poll_until_dismissed(notification_id, &self.guard.registration),
+            )
+            .await
         } else {
             delegate_future.await
         }
@@ -116,12 +132,20 @@ const DISMISS_POLL_INTERVAL: Duration = Duration::from_millis(500);
 ///
 /// Used as a fallback for buttonless notifications where macOS does not fire
 /// `didReceiveNotificationResponse` on a silent dismiss.
-async fn poll_until_dismissed(notification_id: String) -> Result<NotificationResponse, Error> {
+async fn poll_until_dismissed(
+    notification_id: String,
+    registration: &ResponseRegistration,
+) -> Result<NotificationResponse, Error> {
     loop {
         futures_timer::Delay::new(DISMISS_POLL_INTERVAL).await;
         let delivered = get_delivered_notification_ids().await;
         if !delivered.contains(&notification_id) {
-            return Ok(NotificationResponse::dismissed(notification_id));
+            if registration.retire() == RegistrationState::Waiting {
+                return Ok(NotificationResponse::dismissed(notification_id));
+            }
+            // The delegate may have taken the sender after this poll checked
+            // the receiver. Let the receiver deliver the response.
+            return std::future::pending().await;
         }
     }
 }
@@ -129,7 +153,7 @@ async fn poll_until_dismissed(notification_id: String) -> Result<NotificationRes
 /// Core sending logic: dispatch to worker, register response sender, schedule request.
 fn send_inner(
     notification: Notification,
-    response_tx: Option<oneshot::Sender<NotificationResponse>>,
+    response: Option<(ResponseRegistration, oneshot::Sender<NotificationResponse>)>,
     request_id: String,
 ) -> impl Future<Output = Result<(), Error>> + Send + 'static {
     let (scheduled_tx, scheduled_rx) = worker::sender::<Result<(), Error>>();
@@ -155,8 +179,8 @@ fn send_inner(
             content.setCategoryIdentifier(&NSString::from_str(&category_id));
         }
 
-        if let Some(tx) = response_tx {
-            delegate::register_response_sender(request_id.clone(), tx);
+        if let Some((registration, tx)) = response {
+            delegate::register_response_sender(request_id.clone(), registration, tx);
         }
 
         use objc2_user_notifications::UNTimeIntervalNotificationTrigger;
@@ -353,7 +377,12 @@ pub async fn send_and_wait_for_delivery(
     let has_actions = !notification.actions.is_empty();
     let guard = PendingGuard::new(request_id.clone(), response_rx);
 
-    send_inner(notification, Some(response_tx), request_id.clone()).await?;
+    send_inner(
+        notification,
+        Some((guard.registration.clone(), response_tx)),
+        request_id.clone(),
+    )
+    .await?;
 
     Ok(NotificationHandle {
         notification_id: request_id,
@@ -377,25 +406,8 @@ pub async fn send_and_wait_for_delivery(
 /// If a timeout was set, the notification is auto-closed when it elapses and
 /// the response has [`NotificationResponse::is_timed_out`] set to `true`.
 pub async fn send_with_actions(notification: Notification) -> Result<NotificationResponse, Error> {
-    check_bundle()?;
-
-    let request_id = notification
-        .notification_id
-        .clone()
-        .unwrap_or_else(|| NSUUID::new().UUIDString().to_string());
-    let (response_tx, response_rx) = oneshot::channel();
-    let timeout = notification.action_timeout;
-    let has_actions = !notification.actions.is_empty();
-    let guard = PendingGuard::new(request_id.clone(), response_rx);
-
-    send_inner(notification, Some(response_tx), request_id.clone()).await?;
-
-    NotificationHandle {
-        notification_id: request_id,
-        guard,
-        timeout,
-        has_actions,
-    }
-    .response()
-    .await
+    send_and_wait_for_delivery(notification)
+        .await?
+        .response()
+        .await
 }

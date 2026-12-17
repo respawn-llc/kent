@@ -17,7 +17,7 @@
 
 use std::{
     collections::HashMap,
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use futures_channel::oneshot;
@@ -28,37 +28,104 @@ use objc2_user_notifications::{
     UNTextInputNotificationResponse, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
 
-use crate::response::NotificationResponse;
+use crate::response::{NotificationResponse, default_action_id};
 
-/// Global map: request-id -> response sender.
-static PENDING: OnceLock<Mutex<HashMap<String, oneshot::Sender<NotificationResponse>>>> =
-    OnceLock::new();
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RegistrationState {
+    Waiting,
+    DefaultReceived,
+    Retired,
+}
 
-fn pending() -> &'static Mutex<HashMap<String, oneshot::Sender<NotificationResponse>>> {
+/// A single notification request's response registration.
+#[derive(Clone, Debug)]
+pub struct ResponseRegistration(Arc<Mutex<RegistrationState>>);
+
+impl ResponseRegistration {
+    pub(crate) fn new() -> Self {
+        Self(Arc::new(Mutex::new(RegistrationState::Waiting)))
+    }
+
+    fn transition_from_waiting(&self, next: RegistrationState) -> RegistrationState {
+        let mut state = self.0.lock().expect("response registration poisoned");
+        let previous = *state;
+        if previous == RegistrationState::Waiting {
+            *state = next;
+        }
+        previous
+    }
+
+    pub(crate) fn retire(&self) -> RegistrationState {
+        self.transition_from_waiting(RegistrationState::Retired)
+    }
+
+    /// Retire a waiting registration and return whether removal can proceed.
+    ///
+    /// A default action already accepted by the delegate takes precedence over
+    /// this retirement, even after the response future has consumed it.
+    pub fn retire_unless_default_received(&self) -> bool {
+        self.retire() != RegistrationState::DefaultReceived
+    }
+}
+
+struct PendingResponse {
+    registration: ResponseRegistration,
+    tx: oneshot::Sender<NotificationResponse>,
+}
+
+fn pending() -> &'static Mutex<HashMap<String, PendingResponse>> {
+    static PENDING: OnceLock<Mutex<HashMap<String, PendingResponse>>> = OnceLock::new();
     PENDING.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 pub(crate) fn register_response_sender(
     request_id: String,
+    registration: ResponseRegistration,
     tx: oneshot::Sender<NotificationResponse>,
 ) {
-    let mut pending = pending().lock().expect("pending map poisoned");
-    if !tx.is_canceled() {
-        pending.insert(request_id, tx);
-    }
+    let replaced = {
+        let mut pending = pending().lock().expect("pending map poisoned");
+        if tx.is_canceled() {
+            return;
+        }
+        pending.insert(request_id, PendingResponse { registration, tx })
+    };
+    drop(replaced);
 }
 
 pub(crate) fn take_response_sender(
     request_id: &str,
+    is_default: bool,
 ) -> Option<oneshot::Sender<NotificationResponse>> {
-    pending()
-        .lock()
-        .expect("pending map poisoned")
-        .remove(request_id)
+    let mut pending = pending().lock().expect("pending map poisoned");
+    let entry = pending.get(request_id)?;
+    if entry.tx.is_canceled() {
+        return None;
+    }
+    let next = if is_default {
+        RegistrationState::DefaultReceived
+    } else {
+        RegistrationState::Retired
+    };
+    if entry.registration.transition_from_waiting(next) == RegistrationState::Waiting {
+        pending.remove(request_id).map(|entry| entry.tx)
+    } else {
+        None
+    }
 }
 
-pub(crate) fn deregister_response_sender(request_id: &str) {
-    let removed = take_response_sender(request_id);
+pub(crate) fn deregister_response_sender(request_id: &str, registration: &ResponseRegistration) {
+    let removed = {
+        let mut pending = pending().lock().expect("pending map poisoned");
+        if pending
+            .get(request_id)
+            .is_some_and(|entry| Arc::ptr_eq(&entry.registration.0, &registration.0))
+        {
+            pending.remove(request_id)
+        } else {
+            None
+        }
+    };
     if removed.is_some() {
         log::debug!("deregistered pending sender for {request_id:?}");
     }
@@ -101,6 +168,7 @@ define_class!(
         ) {
             let request_id = response.notification().request().identifier().to_string();
             let action_id = response.actionIdentifier().to_string();
+            let sender = take_response_sender(&request_id, action_id == default_action_id());
 
             log::debug!(
                 "didReceiveNotificationResponse \
@@ -116,7 +184,7 @@ define_class!(
                 log::debug!("reply text = {text:?}");
             }
 
-            if let Some(tx) = take_response_sender(&request_id) {
+            if let Some(tx) = sender {
                 let resp =
                     NotificationResponse::from_objc(request_id.clone(), action_id, reply_text);
                 if tx.send(resp).is_err() {
@@ -126,10 +194,7 @@ define_class!(
                     );
                 }
             } else {
-                log::debug!(
-                    "no pending sender for request {request_id:?} \
-                     (fire-and-forget notification)"
-                );
+                log::debug!("no live response registration for request {request_id:?}");
             }
 
             completion_handler.call(());

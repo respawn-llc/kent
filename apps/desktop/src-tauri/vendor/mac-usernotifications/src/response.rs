@@ -77,7 +77,7 @@ fn dismiss_action_id() -> &'static str {
 }
 
 /// Returns the default action identifier string, cached for the process lifetime.
-fn default_action_id() -> &'static str {
+pub(crate) fn default_action_id() -> &'static str {
     static CACHED: OnceLock<String> = OnceLock::new();
     CACHED.get_or_init(|| {
         // SAFETY: same rationale as `dismiss_action_id`.

@@ -7,11 +7,13 @@ The license files come from the release's upstream Git commit,
 
 The Desktop Cargo workspace resolves both its direct dependency and `notify-rust`'s
 dependency to this package. The local manifest keeps the runtime dependencies and
-features from the release. In `delegate.rs`, response delivery and deregistration
-share the crate-private `take_response_sender` operation. The response future in
-`send.rs` retains its registration guard until completion or cancellation. The
-guard closes the channel before removing its sender; the worker checks for a
-closed channel under the registration lock.
+features from the release. The delegate, response guard and Desktop's macOS
+closer share the state of each response registration. The delegate records a
+default action when taking its sender. A delivered-notification snapshot can
+synthesize a dismissal only by retiring a waiting registration. Desktop uses
+the same retirement operation for automatic removal on picker focus. The guard
+closes the channel before deregistering its sender; the worker checks for a
+closed channel under the pending map lock.
 
-Remove this copy when a registry release provides equivalent response-registration
-cleanup and passes Kent's macOS notification replacement and removal checks.
+Remove this copy when a registry release provides equivalent response handling
+and passes Kent's macOS click, replacement and removal checks.
