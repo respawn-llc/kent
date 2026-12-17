@@ -219,3 +219,17 @@ pub(crate) fn install() {
         delegate
     });
 }
+
+#[cfg(test)]
+pub(crate) mod tests {
+    pub(crate) fn assert_request_released(request_id: &str) {
+        // The delegate refuses cancelled responses even if their registrations leak.
+        assert!(
+            !super::pending()
+                .lock()
+                .expect("pending lock")
+                .contains_key(request_id),
+            "registration for {request_id} was not released"
+        );
+    }
+}

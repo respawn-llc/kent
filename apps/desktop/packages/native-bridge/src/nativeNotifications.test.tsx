@@ -356,8 +356,7 @@ describe("native notification activation host boundary", () => {
       return null;
     });
     const notifications = createTauriNativeNotifications({ platform: "macos" });
-    const removeOnFocus: (id: string, reason: "focus_changed") => Promise<void> =
-      notifications.removeActive;
+    const removeOnFocus: (id: string, reason: "focus_changed") => Promise<void> = notifications.removeActive;
     await removeOnFocus("session-a", "focus_changed");
     await notifications.removeActive("session-a");
 

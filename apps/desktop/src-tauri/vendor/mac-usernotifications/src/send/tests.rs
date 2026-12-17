@@ -1,4 +1,7 @@
-use super::{NotificationHandle, NotificationResponse, PendingGuard, delegate};
+use super::{
+    NotificationHandle, NotificationResponse, PendingGuard, ResponseRegistration, delegate,
+};
+use crate::response::default_action_id;
 use futures_channel::oneshot;
 use futures_lite::future::{block_on, poll_once};
 
@@ -6,8 +9,10 @@ fn assert_independent_delivery(
     request_id: &str,
     receiver: oneshot::Receiver<NotificationResponse>,
 ) {
-    let response = NotificationResponse::dismissed(request_id.to_owned());
-    delegate::take_response_sender(request_id)
+    let action_id = default_action_id();
+    let response =
+        NotificationResponse::from_objc(request_id.to_owned(), action_id.to_owned(), None);
+    delegate::take_response_sender(request_id, action_id)
         .expect("an unrelated request must keep its sender")
         .send(response.clone())
         .expect("the unrelated request must still accept its response");
@@ -19,13 +24,18 @@ fn cancelling_a_waiting_response_unregisters_only_its_request() {
     let request_id = "response-wait-cancelled";
     let other_id = "response-wait-cancelled-neighbor";
     let (other_sender, other_receiver) = oneshot::channel();
-    delegate::register_response_sender(other_id.to_owned(), other_sender);
+    delegate::register_response_sender(
+        other_id.to_owned(),
+        ResponseRegistration::new(),
+        other_sender,
+    );
 
     let (sender, receiver) = oneshot::channel();
-    delegate::register_response_sender(request_id.to_owned(), sender);
+    let guard = PendingGuard::new(request_id.to_owned(), receiver);
+    delegate::register_response_sender(request_id.to_owned(), guard.registration.clone(), sender);
     let handle = NotificationHandle {
         notification_id: request_id.to_owned(),
-        guard: PendingGuard::new(request_id.to_owned(), receiver),
+        guard,
         timeout: None,
         has_actions: false,
     };
@@ -33,7 +43,8 @@ fn cancelling_a_waiting_response_unregisters_only_its_request() {
     assert!(block_on(poll_once(response.as_mut())).is_none());
     drop(response);
 
-    let cancelled_sender = delegate::take_response_sender(request_id);
+    delegate::tests::assert_request_released(request_id);
+    let cancelled_sender = delegate::take_response_sender(request_id, default_action_id());
     assert_independent_delivery(other_id, other_receiver);
     assert!(
         cancelled_sender.is_none(),
@@ -47,12 +58,19 @@ fn worker_registration_after_guard_drop_does_not_leave_a_sender() {
     let other_id = "response-cancelled-before-registration-neighbor";
     let (sender, receiver) = oneshot::channel();
     let (other_sender, other_receiver) = oneshot::channel();
-    delegate::register_response_sender(other_id.to_owned(), other_sender);
+    delegate::register_response_sender(
+        other_id.to_owned(),
+        ResponseRegistration::new(),
+        other_sender,
+    );
 
-    drop(PendingGuard::new(request_id.to_owned(), receiver));
-    delegate::register_response_sender(request_id.to_owned(), sender);
+    let guard = PendingGuard::new(request_id.to_owned(), receiver);
+    let registration = guard.registration.clone();
+    drop(guard);
+    delegate::register_response_sender(request_id.to_owned(), registration, sender);
 
-    let cancelled_sender = delegate::take_response_sender(request_id);
+    delegate::tests::assert_request_released(request_id);
+    let cancelled_sender = delegate::take_response_sender(request_id, default_action_id());
     assert_independent_delivery(other_id, other_receiver);
     assert!(
         cancelled_sender.is_none(),

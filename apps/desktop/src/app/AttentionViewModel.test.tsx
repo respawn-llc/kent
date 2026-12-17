@@ -627,9 +627,7 @@ it("marks removal on picker focus only for a native notification belonging to th
   const owned = { kind: "question", uuid: "picker-focus" } as const;
   const neighbor = { kind: "question", uuid: "other-session" } as const;
 
-  await fixture.emitPending(
-    sessionQuestionNotification({ uuid: owned.uuid, ...picker, revision: 1n }),
-  );
+  await fixture.emitPending(sessionQuestionNotification({ uuid: owned.uuid, ...picker, revision: 1n }));
   await fixture.emitPending(
     sessionQuestionNotification({
       uuid: neighbor.uuid,
@@ -641,7 +639,9 @@ it("marks removal on picker focus only for a native notification belonging to th
   );
   await waitFor(() => {
     expect(fixture.view.result.current.surfaces.get(attentionNotificationIDKey(owned))?.state).toBe("native");
-    expect(fixture.view.result.current.surfaces.get(attentionNotificationIDKey(neighbor))?.state).toBe("native");
+    expect(fixture.view.result.current.surfaces.get(attentionNotificationIDKey(neighbor))?.state).toBe(
+      "native",
+    );
   });
 
   await fixture.setFocus(true);
@@ -649,7 +649,9 @@ it("marks removal on picker focus only for a native notification belonging to th
     expect(fixture.removeActive).toHaveBeenCalledTimes(1);
   });
   expect(fixture.removeActive).toHaveBeenCalledWith(attentionNotificationIDKey(owned), "focus_changed");
-  expect(fixture.view.result.current.surfaces.get(attentionNotificationIDKey(neighbor))?.state).toBe("native");
+  expect(fixture.view.result.current.surfaces.get(attentionNotificationIDKey(neighbor))?.state).toBe(
+    "native",
+  );
 
   await fixture.emitResolved(questionAttentionID(neighbor.uuid), 3n);
   await waitFor(() => {

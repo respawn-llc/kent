@@ -924,9 +924,8 @@ fn trim_log_if_needed(path: &Path, append_bytes: u64) -> Result<(), String> {
 mod tests {
     use super::{
         clean_path, close_existing_attention_notification_record,
-        insert_attention_notification_record, remove_attention_notification_backend,
-        remove_attention_notification_record_without_closing, AttentionNotificationCloser,
-        AttentionNotificationState,
+        insert_attention_notification_record, remove_attention_notification_record_without_closing,
+        AttentionNotificationCloser, AttentionNotificationState,
     };
     use std::path::{Path, PathBuf};
     use std::sync::{
@@ -967,7 +966,8 @@ mod tests {
         )
         .expect("insert notification");
 
-        remove_attention_notification_backend(&state, 42).expect("remove notification");
+        close_existing_attention_notification_record(&state.active, 42, None)
+            .expect("remove notification");
 
         assert!(closed.load(Ordering::SeqCst));
         assert!(state.active.lock().expect("active lock").is_empty());
@@ -1012,7 +1012,8 @@ mod tests {
         )
         .expect("insert first notification");
 
-        close_existing_attention_notification_record(&state.active, 42).expect("close previous");
+        close_existing_attention_notification_record(&state.active, 42, None)
+            .expect("close previous");
 
         insert_attention_notification_record(
             &state.active,
@@ -1026,7 +1027,8 @@ mod tests {
 
         assert!(first_closed.load(Ordering::SeqCst));
         assert!(!second_closed.load(Ordering::SeqCst));
-        remove_attention_notification_backend(&state, 42).expect("remove replacement");
+        close_existing_attention_notification_record(&state.active, 42, None)
+            .expect("remove replacement");
         assert!(second_closed.load(Ordering::SeqCst));
     }
 
@@ -1044,7 +1046,8 @@ mod tests {
             }),
         )
         .expect("insert first notification");
-        close_existing_attention_notification_record(&state.active, 42).expect("close previous");
+        close_existing_attention_notification_record(&state.active, 42, None)
+            .expect("close previous");
         insert_attention_notification_record(
             &state.active,
             42,
@@ -1124,7 +1127,7 @@ mod tests {
         )
         .expect("insert healthy notification");
 
-        assert!(remove_attention_notification_backend(&state, 42).is_err());
+        assert!(close_existing_attention_notification_record(&state.active, 42, None).is_err());
 
         let active = state.active.lock().expect("active lock");
         assert!(!active.contains_key(&42));
