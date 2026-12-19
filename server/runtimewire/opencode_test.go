@@ -72,6 +72,8 @@ const (
 
 	opencodeReasoningID   = "rs_opencode_fixture"
 	opencodeReasoningText = "Check that the tool sees no API key.\nThen record one invocation."
+	opencodeHostedSearch  = "ws_opencode_fixture"
+	opencodeHostedAnswer  = "Hosted action fixture finished."
 )
 
 type capturedOpenCodeRequest struct {
@@ -1064,8 +1066,37 @@ func TestOpenCodeFailedStreamKeepsSyntheticKeyOutOfDiagnostics(t *testing.T) {
 	}
 }
 
+func writeOpenCodeHostedActionResponse(w http.ResponseWriter, searchID, action string) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	search := `{"type":"web_search_call","id":` + strconv.Quote(searchID) +
+		`,"status":"completed","action":{"type":` + strconv.Quote(action) + `,"query":"fixture"}}`
+	message := `{"type":"message","id":"msg_opencode_hosted_fixture","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":` + strconv.Quote(opencodeHostedAnswer) + `}]}`
+	_, _ = w.Write([]byte(
+		"data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":" + search + "}\n\n" +
+			"data: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":" + message + "}\n\n" +
+			"data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"id\":\"resp_opencode_hosted_fixture\",\"output\":[" + search + "," + message + "]}}\n\n" +
+			"data: [DONE]\n\n"))
+}
+
+func assertOpenCodeCompletedStreamContractError(t *testing.T, err error) {
+	t.Helper()
+	var failure *llmerrors.ProviderAPIError
+	if !errors.As(err, &failure) || failure.Code != llmerrors.UnifiedErrorCodeProviderContract ||
+		!llmerrors.HasHTTPStatus(failure, http.StatusOK) {
+		t.Errorf("completed SSE returned %T; expected a typed HTTP 200 provider contract failure", err)
+	}
+	if failure != nil && (strings.Contains(failure.Message, opencodeBearer) || strings.Contains(failure.Raw, opencodeBearer)) {
+		t.Error("structured stream finalization error disclosed the synthetic bearer")
+	}
+	for cause := err; cause != nil; cause = errors.Unwrap(cause) {
+		if strings.Contains(cause.Error(), opencodeBearer) {
+			t.Error("returned stream error chain disclosed the synthetic bearer")
+			break
+		}
+	}
+}
+
 func TestOpenCodeCompletedStreamContractErrorKeepsSyntheticKeyOutOfDiagnostics(t *testing.T) {
-	const answer = "Hosted action fixture finished."
 	for _, mode := range []config.ConnectionID{"go", "console"} {
 		for _, debug := range []bool{false, true} {
 			for _, invalidAction := range []bool{false, true} {
@@ -1075,14 +1106,7 @@ func TestOpenCodeCompletedStreamContractErrorKeepsSyntheticKeyOutOfDiagnostics(t
 						action = opencodeBearer
 					}
 					captured := installOpenCodeResponsesFixture(t, func(w http.ResponseWriter, _ capturedOpenCodeRequest, _ int) {
-						w.Header().Set("Content-Type", "text/event-stream")
-						search := `{"type":"web_search_call","id":"ws_opencode_fixture","status":"completed","action":{"type":` + strconv.Quote(action) + `,"query":"fixture"}}`
-						message := `{"type":"message","id":"msg_opencode_hosted_fixture","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":` + strconv.Quote(answer) + `}]}`
-						_, _ = w.Write([]byte(
-							"data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":" + search + "}\n\n" +
-								"data: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":" + message + "}\n\n" +
-								"data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"id\":\"resp_opencode_hosted_fixture\",\"output\":[" + search + "," + message + "]}}\n\n" +
-								"data: [DONE]\n\n"))
+						writeOpenCodeHostedActionResponse(w, opencodeHostedSearch, action)
 					})
 					store := newOpenCodeSession(t, mode)
 					settings := openCodeRuntimeSettings(mode)
@@ -1094,20 +1118,7 @@ func TestOpenCodeCompletedStreamContractErrorKeepsSyntheticKeyOutOfDiagnostics(t
 					wantOutcome := "completed"
 					if invalidAction {
 						wantOutcome = "failed"
-						var failure *llmerrors.ProviderAPIError
-						if !errors.As(err, &failure) || failure.Code != llmerrors.UnifiedErrorCodeProviderContract ||
-							!llmerrors.HasHTTPStatus(failure, http.StatusOK) {
-							t.Fatalf("completed SSE returned %T; expected a typed HTTP 200 provider contract failure", err)
-						}
-						if strings.Contains(failure.Message, opencodeBearer) || strings.Contains(failure.Raw, opencodeBearer) {
-							t.Error("structured stream finalization error disclosed the synthetic bearer")
-						}
-						for cause := err; cause != nil; cause = errors.Unwrap(cause) {
-							if strings.Contains(cause.Error(), opencodeBearer) {
-								t.Error("returned stream error chain disclosed the synthetic bearer")
-								break
-							}
-						}
+						assertOpenCodeCompletedStreamContractError(t, err)
 						if len(liveFailures) != 1 {
 							t.Errorf("live failed Steps = %d, want one", len(liveFailures))
 						}
@@ -1131,7 +1142,7 @@ func TestOpenCodeCompletedStreamContractErrorKeepsSyntheticKeyOutOfDiagnostics(t
 					if bound := reopened.Meta().ConnectionID; bound == nil || *bound != mode || openCodeReplacement(t, rows) != nil {
 						t.Error("SSE finalization changed the saved connection")
 					}
-					if !invalidAction && !slices.ContainsFunc(rows, func(row *transcriptpb.CommittedRow) bool { return row.GetAssistant().GetText() == answer }) {
+					if !invalidAction && !slices.ContainsFunc(rows, func(row *transcriptpb.CommittedRow) bool { return row.GetAssistant().GetText() == opencodeHostedAnswer }) {
 						t.Error("supported action control lost the final assistant answer")
 					}
 					data, err := os.ReadFile(logs.Name())
@@ -1149,6 +1160,104 @@ func TestOpenCodeCompletedStreamContractErrorKeepsSyntheticKeyOutOfDiagnostics(t
 					assertOpenCodeSecretExcluded(t, store.Meta().WorkspaceRoot)
 				})
 			}
+		}
+	}
+}
+
+func TestOpenCodeFinalizedItemKeepsSyntheticKeyOutOfResumedHistory(t *testing.T) {
+	for _, mode := range []struct {
+		id   config.ConnectionID
+		path string
+	}{{"go", goResponses}, {"console", consoleResponses}} {
+		for _, echo := range []bool{false, true} {
+			t.Run(string(mode.id)+"/echo="+strconv.FormatBool(echo), func(t *testing.T) {
+				itemID := opencodeHostedSearch
+				if echo {
+					itemID += "_" + opencodeBearer
+				}
+				captured := installOpenCodeResponsesFixture(t, func(w http.ResponseWriter, _ capturedOpenCodeRequest, index int) {
+					if index == 0 {
+						writeOpenCodeHostedActionResponse(w, itemID, "search")
+						return
+					}
+					blackbox.WriteCompletedResponseStream(w, "Resumed fixture finished.", 1, 1)
+				})
+				store := newOpenCodeSession(t, mode.id)
+				sessionID := store.Meta().SessionID
+				settings := openCodeRuntimeSettings(mode.id)
+				members := config.ConnectionSelection{"go", "console"}
+				wiring, rotation, _ := openCodeRuntime(t, store, settings, members, 5*time.Minute, openCodeLookup)
+				err := openCodeSubmit(t, wiring.Engine)
+				if echo {
+					assertOpenCodeCompletedStreamContractError(t, err)
+				} else if err != nil {
+					t.Errorf("supported action control returned %T", err)
+				}
+				if count, cooling := len(captured()), rotation.CoolingDown(mode.id); count != 1 || cooling {
+					t.Fatalf("first turn: requests = %d, selected connection in cooldown = %t", count, cooling)
+				}
+				if err := wiring.Close(); err != nil {
+					t.Fatal(err)
+				}
+
+				reopened := reopenOpenCodeStore(t, store)
+				window, err := materializedRuntimeWireEventLog(t, reopened).ReadRecentRecords(64)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var savedSearch bool
+				for _, record := range window.Records {
+					payload, err := record.Payload()
+					if err != nil {
+						t.Fatalf("decode reopened Session record: %T", err)
+					}
+					message, ok := payload.(session.MessageRecord)
+					if !ok || message.NativeResponse == nil {
+						continue
+					}
+					// Payload decoded the event codec's byte slices. On disk these items are base64.
+					for _, item := range message.NativeResponse.Items {
+						if bytes.Contains(item, []byte(opencodeBearer)) {
+							t.Error("decoded native item in the reopened Session contains the synthetic bearer")
+						}
+						var identity struct {
+							Type string `json:"type"`
+							ID   string `json:"id"`
+						}
+						if err := json.Unmarshal(item, &identity); err != nil {
+							t.Fatalf("decode persisted native item: %T", err)
+						}
+						savedSearch = savedSearch || (identity.Type == "web_search_call" && identity.ID == itemID)
+					}
+				}
+				if !echo && !savedSearch {
+					t.Error("control hosted action is absent from the reopened Session")
+				}
+
+				resumed, _, _ := openCodeRuntime(t, reopened, settings, members, 5*time.Minute, openCodeLookup)
+				if err := openCodeSubmit(t, resumed.Engine); err != nil {
+					t.Fatalf("turn after reopening returned %T", err)
+				}
+				requests := captured()
+				if len(requests) != 2 {
+					t.Fatalf("provider requests = %d, want one per turn", len(requests))
+				}
+				for _, request := range requests {
+					assertOpenCodeDispatch(t, request, mode.path, sessionID, opencodeModel, false)
+				}
+				input, err := json.Marshal(requests[1].input)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if bytes.Contains(input, []byte(opencodeBearer)) {
+					t.Error("resumed Responses input contains the synthetic bearer")
+				}
+				if !echo && !slices.ContainsFunc(requests[1].input, func(item map[string]any) bool {
+					return item["type"] == "web_search_call" && item["id"] == itemID
+				}) {
+					t.Error("control hosted action is absent from the resumed Responses input")
+				}
+			})
 		}
 	}
 }
