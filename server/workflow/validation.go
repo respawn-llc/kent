@@ -86,7 +86,7 @@ func (s *validationState) validateShape() {
 
 func (s *validationState) validateExecutionTargetPolicy() {
 	policy := s.def.ExecutionTargetPolicy.Canonical()
-	if !validExecutionTargetPolicyMode(policy.Mode) {
+	if !policy.Mode.ValidPolicyMode() {
 		s.addHard(CodeInvalidExecutionTargetPolicy, "execution target policy mode is invalid", ValidationError{WorkflowID: WorkflowIDPointer(s.def.ID)})
 		return
 	}

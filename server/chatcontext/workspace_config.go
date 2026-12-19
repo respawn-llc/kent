@@ -30,6 +30,21 @@ func NewFixedRootWorkspaceResolver(store *metadata.Store, startupWorkspaceRoot s
 }
 
 func (r FixedRootWorkspaceResolver) Resolve(workspaceRoot string) (config.App, error) {
+	return r.workspace(workspaceRoot, r.loadWorkspace)
+}
+
+func (r FixedRootWorkspaceResolver) ReadSettings(workspaceRoot *string) (config.App, error) {
+	root := r.metadata.PersistenceRoot()
+	if workspaceRoot == nil {
+		return config.ReadGlobalSettings(config.LoadOptions{ConfigRoot: root})
+	}
+	return r.workspace(*workspaceRoot, func(shared, main string, options config.LoadOptions) (config.App, error) {
+		options.ConfigRoot = root
+		return config.ReadWorkspaceSettings(shared, main, options)
+	})
+}
+
+func (r FixedRootWorkspaceResolver) workspace(workspaceRoot string, load config.WorkspaceLoader) (config.App, error) {
 	var loadOptions config.LoadOptions
 	if r.startupWorkspaceRoot != "" {
 		requestedRoot, err := config.CanonicalWorkspaceRoot(workspaceRoot)
@@ -48,7 +63,7 @@ func (r FixedRootWorkspaceResolver) Resolve(workspaceRoot string) (config.App, e
 	if err != nil {
 		return config.App{}, err
 	}
-	app, err := r.loadWorkspace(workspaceRoot, mainRoot, loadOptions)
+	app, err := load(workspaceRoot, mainRoot, loadOptions)
 	if err == nil {
 		_, err = llm.ResolveNanoTargets(app.Settings)
 	}
