@@ -469,6 +469,31 @@ func TestUsageFallbackZeroRetainsOriginalFailure(t *testing.T) {
 	}
 }
 
+func TestLiveSessionReplacesDeletedConnectionOnDispatch(t *testing.T) {
+	a, aCalls := usageFailureEndpoint(t, 401, nil)
+	c, err := blackbox.StartResponsesStub([]blackbox.RequiredOperation{{
+		ID: uuid.New(), Route: blackbox.RouteResponses, Outcome: blackbox.OutcomeStream,
+		ResponsePhase: blackbox.NewResponsePhase(blackbox.ResponsePhaseFinal),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Stop() })
+	wiring, store := newUsageFallbackRuntime(t, nil, launch.NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), 0), a, a, config.CompactionModeLocal)
+	testsetup.WriteProviderSettings(t, store.Meta().WorkspaceRoot, config.Settings{
+		Connection: config.SingleConnection("c"),
+		Connections: map[config.ConnectionID]config.ProviderConnection{
+			"c": {Protocol: config.ConnectionResponses, Endpoint: textutil.Value(c.URL())},
+		},
+	})
+	if _, err := wiring.Engine.SubmitUserMessage(t.Context(), "hello"); err != nil {
+		t.Fatal(err)
+	}
+	if aCalls.Load() != 0 || len(c.Snapshot().Observed) != 1 || *store.Meta().ConnectionID != "c" {
+		t.Fatalf("binding %v, calls a=%d c=%d", *store.Meta().ConnectionID, aCalls.Load(), len(c.Snapshot().Observed))
+	}
+}
+
 func TestUsageFallbackSavesReplacementBeforeOrdinaryFailure(t *testing.T) {
 	fault := usageExhaustionFixture(t)
 	a, aCalls := usageFailureEndpoint(t, 429, fault)

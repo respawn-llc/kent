@@ -6,12 +6,15 @@ import { BoardRoute } from "@/features/board";
 import { ChatDestination } from "@/features/chat";
 import { createProjectTasksViewMemory, HomeRoute, ProjectTasksSurface } from "@/features/home";
 import { StartupGate, useStartup } from "@/features/startup";
+import { servicesForEndpoint } from "./startup/appEnvironment";
+import { SpeechRecoveryProvider } from "@/shared/speech-input";
 import { StandaloneTaskRoute } from "@/features/task-detail";
 import { LoadingState } from "@/ui";
 import { SettingsDestination } from "@/features/settings";
 import { useQuery } from "@tanstack/react-query";
 import { queryKeys, useAppServices, type HomeDestination } from "@/app-facade";
 import { AppChrome } from "./AppChrome";
+import { WindowChromeFrame } from "./WindowChromeFrame";
 import {
   readBrowserStorage,
   readLastProjectRoute,
@@ -55,22 +58,26 @@ let routeRestoreCheckedFallback = false;
 export function RootRoute() {
   const pathname = useLocation({ select: (location) => location.pathname });
   const { nativeBridge } = useAppServices();
-  const startup = useStartup();
+  const startup = useStartup(servicesForEndpoint);
   const isNativeDialogWindow = pathname.startsWith("/native-dialog/");
   if (isNativeDialogWindow) {
     return (
       <StartupGate startup={startup}>
-        <Outlet />
+        <SpeechRecoveryProvider>
+          <Outlet />
+        </SpeechRecoveryProvider>
       </StartupGate>
     );
   }
   const application = (
-    <AppChrome>
-      <RoutePersistence />
-      <StartupGate startup={startup}>
-        <RouteTransitionFrame />
-      </StartupGate>
-    </AppChrome>
+    <StartupGate startup={startup} frame={WindowChromeFrame}>
+      <SpeechRecoveryProvider>
+        <AppChrome>
+          <RoutePersistence />
+          <RouteTransitionFrame />
+        </AppChrome>
+      </SpeechRecoveryProvider>
+    </StartupGate>
   );
   return nativeBridge.app.isMainWindow() ? (
     <MainWindowNavigation startup={startup}>{application}</MainWindowNavigation>

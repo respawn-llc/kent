@@ -221,13 +221,19 @@ export const englishResources = {
       moreHits_other: "{{count}} more hits",
     },
     startup: {
-      readyTitle: "Kent service ready",
       errorTitle: "Startup blocked",
       updateTitle: "Update Kent",
-      unknownTitle: "Unexpected startup failure",
-      unknownBody: "Check local GUI logs and retry after the service is healthy.",
-      unknownFailure: "Unknown startup failure",
-      readinessFailed: "Readiness check failed.",
+      setupPending: "The server is still waiting for onboarding.",
+      onboardingTitle: "Kent onboarding is not completed",
+      onboardingHelp:
+        "Open a terminal on the server and run <command>kent</command> to complete onboarding before using Kent Desktop.",
+      checkSetup: "Check setup status",
+      activationTitle: "Kent could not start",
+      activationHelp: "Check the server logs, correct the startup error and restart the Kent server.",
+      authTitle: "Sign in to Kent",
+      authHelp: "Open Kent in a terminal on the server and sign in, then check setup status.",
+      readinessFailed:
+        "The Kent server is not ready. Check its logs for startup errors or connect to another server.",
       readFailureHelp:
         "Kent could not check whether the server is ready. Try again. If it keeps failing, check the server logs and include the details below when reporting the problem.",
       clientProtocol: "Client protocol {{protocol}}.",

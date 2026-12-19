@@ -38,7 +38,6 @@ var overrides = []string{
 	"AGENT=" + config.Command,
 	"TERM=dumb",
 	"COLORTERM=",
-	"CI=1",
 	"NO_COLOR=1",
 	"CLICOLOR=0",
 	"CLICOLOR_FORCE=0",

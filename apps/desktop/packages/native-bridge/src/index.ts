@@ -123,7 +123,6 @@ export type NativeBridge = Readonly<{
     resolvePlatform(): Promise<NativePlatform>;
     resolveContext(): Promise<NativeContext>;
     isMainWindow(): boolean;
-    reloadHome(address: string): void;
   }>;
   window: Readonly<{
     setTitle(title: string): Promise<void>;
@@ -218,11 +217,6 @@ export function createBrowserNativeBridge(options: BrowserNativeBridgeOptions = 
     settings: createBrowserSettings(options.serverEndpoint),
     app: {
       isMainWindow: () => !window.location.pathname.startsWith("/native-dialog/"),
-      reloadHome: (address) => {
-        const url = new URL("/", window.location.href);
-        url.searchParams.set("appRpcEndpoint", address);
-        window.location.assign(url);
-      },
       async resolvePlatform(): Promise<NativePlatform> {
         return capabilities.platform;
       },
@@ -297,9 +291,6 @@ export function createTauriNativeBridge(platform: NativePlatform = "unknown"): N
     settings: createTauriSettings(),
     app: {
       isMainWindow: () => getCurrentWindow().label === "main",
-      reloadHome: () => {
-        window.location.assign("/");
-      },
       async resolvePlatform(): Promise<NativePlatform> {
         return normalizeNativePlatform(await invoke<string>("resolve_native_platform"));
       },
