@@ -2,6 +2,7 @@ import { useMemo, useState, type ReactElement, type ReactNode } from "react";
 
 import {
   AnimatedReveal,
+  InfiniteListBoundary,
   VirtualizedInfiniteList,
   type VirtualizedEndAnchoring,
   type VirtualizedInfiniteListBoundaryState,
@@ -22,7 +23,7 @@ import "./transcriptWindow.css";
 
 type TranscriptWindowViewInput = Extract<
   TranscriptWindowInput,
-  { kind: "edge-visit" | "retry" | "history-viewport" }
+  { kind: "edge-visit" | "retry" | "retry-gap" | "history-viewport" | "history-scroll" }
 >;
 
 export type TranscriptWindowViewProps = Readonly<{
@@ -41,17 +42,16 @@ export type TranscriptWindowViewProps = Readonly<{
   tailFailure?: ReactElement | undefined;
 }>;
 
+type AuxiliaryItem =
+  | Readonly<{ kind: "local-message"; key: string; content: ReactElement }>
+  | Readonly<{ kind: "status"; key: "thinking-status-tail" }>
+  | Readonly<{ kind: "failure"; key: "transcript-failure-tail" }>
+  | Readonly<{ kind: "history-gap"; key: string; boundary: VirtualizedInfiniteListBoundaryState }>;
 type ViewItem =
   | Exclude<TranscriptRenderItem, { kind: "reasoning_trace" }>
   | TranscriptReasoningDisplayGroup
-  | Readonly<{ kind: "local-message"; key: string; content: ReactElement }>
-  | Readonly<{ kind: "status"; key: "thinking-status-tail" }>
-  | Readonly<{ kind: "failure"; key: "transcript-failure-tail" }>;
-type TranscriptSourceItem =
-  | TranscriptRenderItem
-  | Readonly<{ kind: "local-message"; key: string; content: ReactElement }>
-  | Readonly<{ kind: "status"; key: "thinking-status-tail" }>
-  | Readonly<{ kind: "failure"; key: "transcript-failure-tail" }>;
+  | AuxiliaryItem;
+type TranscriptSourceItem = TranscriptRenderItem | AuxiliaryItem;
 type ReasoningGroupIdentity = Readonly<{ key: string; memberKeys: readonly string[] }>;
 type ReasoningTraceItem = TranscriptReasoningDisplayGroup["members"][number];
 type ReasoningMembers = Readonly<{
@@ -86,15 +86,14 @@ export function TranscriptWindowView({
 }: TranscriptWindowViewProps) {
   const [atEnd, setAtEnd] = useState(false);
   const [atTail, setAtTail] = useState(false);
-  const sourceItems = transcriptViewItems(snapshot, tailFailure !== undefined, localMessages);
-  const items = useReasoningDisplayGroups(sourceItems);
-  const entering = useArrivals(items, presentationUpdate, localMessages);
   const emitInput = useStableCallback(onInput);
-  const observeViewport = useStableCallback(
-    (visible: readonly ViewItem[], edges: Readonly<Record<TranscriptDirection, boolean>>) => {
-      emitInput({ kind: "history-viewport", rows: visible.flatMap(visibleCommittedRows), edges });
-    },
+  const boundaryCopy = { retryLabel, errorMessage: boundaryErrorMessage };
+  const sourceItems = transcriptViewItems(snapshot, tailFailure !== undefined, localMessages);
+  const items = useReasoningDisplayGroups(
+    insertGapBoundaries(sourceItems, snapshot, boundaryCopy, emitInput),
   );
+  const entering = useArrivals(items, presentationUpdate, localMessages);
+  const observeViewport = useHistoryViewportObserver(snapshot, emitInput);
   const edges = windowEdges(snapshot);
   const { olderAvailable, newerAvailable, older, newer, opening, thinkingStatus } = edges;
   const olderPage = transcriptPagination(older);
@@ -110,11 +109,7 @@ export function TranscriptWindowView({
       newerAvailable,
       localMessages,
       transcriptRowArrived: items.some(
-        (item) =>
-          item.kind !== "status" &&
-          item.kind !== "failure" &&
-          item.kind !== "local-message" &&
-          entering.has(presentationKey(item)),
+        (item) => isTranscriptRow(item) && entering.has(presentationKey(item)),
       ),
     },
     following,
@@ -128,18 +123,12 @@ export function TranscriptWindowView({
       newer: direction === "newer" && newerAvailable,
     });
   });
-  const previousBoundary = transcriptBoundary(
-    older,
-    "older",
-    { retryLabel, errorMessage: boundaryErrorMessage },
-    emitInput,
-  );
-  const nextBoundary = transcriptBoundary(
-    newer,
-    "newer",
-    { retryLabel, errorMessage: boundaryErrorMessage },
-    emitInput,
-  );
+  const previousBoundary = transcriptBoundary(older, boundaryCopy, () => {
+    emitInput({ kind: "retry", direction: "older" });
+  });
+  const nextBoundary = transcriptBoundary(newer, boundaryCopy, () => {
+    emitInput({ kind: "retry", direction: "newer" });
+  });
   const pinnedItemKeys = useMemo(
     () => new Set(snapshot?.activeAssistants.map((item) => item.key)),
     [snapshot?.activeAssistants],
@@ -169,8 +158,8 @@ export function TranscriptWindowView({
         isFetchingNextPage={newerPage.fetching}
         isFetchingPreviousPage={olderPage.fetching}
         items={items}
-        onViewportItems={snapshot?.canTrimHistory ? observeViewport : undefined}
-        readingAnchorSelection={readingSelection(snapshot?.selection, atTail && !newerAvailable)}
+        onViewportItems={observeViewport}
+        readingAnchorSelection={readingSelection(snapshot?.selection, atTail && !newerAvailable, emitInput)}
         pinnedItemKeys={pinnedItemKeys}
         loadMoreKey={newerPage.key}
         nextBoundary={nextBoundary}
@@ -183,6 +172,9 @@ export function TranscriptWindowView({
         previousBoundary={previousBoundary}
         previousLoadKey={olderPage.key}
         renderItem={(item) => {
+          if (item.kind === "history-gap") {
+            return <InfiniteListBoundary direction="interior" state={item.boundary} />;
+          }
           const enter = entering.has(presentationKey(item));
           if (item.kind === "assistant") {
             return <div className={transcriptContentClassName}>{slots.assistant(item, enter)}</div>;
@@ -211,19 +203,50 @@ function visibleCommittedRows(
   return "row" in item ? [item.row] : [];
 }
 
+function useHistoryViewportObserver(
+  snapshot: TranscriptWindowSnapshot | null,
+  onInput: (input: TranscriptWindowViewInput) => void,
+) {
+  const observe = useStableCallback(
+    (visible: readonly ViewItem[], edges: Readonly<Record<TranscriptDirection, boolean>>) => {
+      onInput({
+        kind: "history-viewport",
+        rows: visible.flatMap((item) => visibleCommittedRows(item).map(({ Locator }) => ({ Locator }))),
+        edges,
+      });
+    },
+  );
+  return snapshot?.selection !== undefined || snapshot?.canTrimHistory ? observe : undefined;
+}
+
 function isMessage(item: ViewItem): boolean {
   return item.kind === "user" || item.kind === "assistant" || item.kind === "local-message";
 }
 
-function readingSelection(selection: TranscriptWindowSnapshot["selection"], following: boolean) {
+function isTranscriptRow(item: ViewItem) {
+  return "state" in item || item.kind === "reasoning_group";
+}
+
+function readingSelection(
+  selection: TranscriptWindowSnapshot["selection"],
+  following: boolean,
+  onInput: (input: TranscriptWindowViewInput) => void,
+) {
   return selection === undefined
     ? undefined
-    : { revision: selection, following, capture: captureReadingAnchor };
+    : {
+        revision: selection,
+        following,
+        capture: captureReadingAnchor,
+        onScrollIntent: () => {
+          onInput({ kind: "history-scroll" });
+        },
+      };
 }
 
 function captureReadingAnchor(visible: readonly VisibleReadingItem<ViewItem>[]) {
   const captured = visible.flatMap(({ item, top }) =>
-    item.kind === "status" || item.kind === "failure"
+    item.kind === "status" || item.kind === "failure" || item.kind === "history-gap"
       ? []
       : [
           {
@@ -331,7 +354,7 @@ function ViewItemContent({
   slots,
   thinkingStatus,
 }: Readonly<{
-  item: Exclude<ViewItem, { kind: "assistant" }>;
+  item: Exclude<ViewItem, { kind: "assistant" | "history-gap" }>;
   tailFailure: ReactElement | undefined;
   slots: TranscriptWindowViewProps["slots"];
   thinkingStatus: TranscriptWindowSnapshot["thinkingStatus"];
@@ -625,29 +648,38 @@ function needsExactTailFollow(
   );
 }
 
+type BoundaryCopy = Readonly<{
+  retryLabel: string;
+  errorMessage: (error: Error) => string;
+}>;
+
+function insertGapBoundaries(
+  items: readonly TranscriptSourceItem[],
+  snapshot: TranscriptWindowSnapshot | null,
+  copy: BoundaryCopy,
+  onInput: (input: TranscriptWindowViewInput) => void,
+): readonly TranscriptSourceItem[] {
+  const gaps = snapshot?.historyGaps;
+  if (!gaps?.length) return items;
+  return items.flatMap<TranscriptSourceItem>((item) => {
+    if (!("row" in item)) return [item];
+    const gap = gaps.find(({ before }) => compareTranscriptLocators(before, item.row.Locator) === 0);
+    if (gap === undefined) return [item];
+    const boundary = transcriptBoundary(gap.boundary, copy, () => {
+      onInput({ kind: "retry-gap", leftCursor: gap.leftCursor });
+    });
+    return boundary === undefined
+      ? [item]
+      : [{ kind: "history-gap", key: `history-gap:${String(gap.leftCursor)}`, boundary }, item];
+  });
+}
+
 function transcriptBoundary(
   boundary: TranscriptWindowSnapshot[TranscriptDirection] | null,
-  direction: TranscriptDirection,
-  copy: Readonly<{
-    retryLabel: string;
-    errorMessage: (error: Error) => string;
-  }>,
-  onInput: (input: TranscriptWindowViewInput) => void,
+  copy: BoundaryCopy,
+  onRetry: () => void,
 ): VirtualizedInfiniteListBoundaryState | undefined {
-  if (boundary === null) return undefined;
-  switch (boundary.kind) {
-    case "idle":
-      return undefined;
-    case "loading":
-      return { state: "loading" };
-    case "error":
-      return {
-        state: "error",
-        message: copy.errorMessage(boundary.error),
-        retryLabel: copy.retryLabel,
-        onRetry: () => {
-          onInput({ kind: "retry", direction });
-        },
-      };
-  }
+  if (boundary?.kind === "loading") return { state: "loading" };
+  if (boundary?.kind !== "error") return undefined;
+  return { state: "error", message: copy.errorMessage(boundary.error), retryLabel: copy.retryLabel, onRetry };
 }

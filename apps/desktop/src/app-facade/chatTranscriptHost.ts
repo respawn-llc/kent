@@ -22,7 +22,17 @@ export type ChatTranscriptPageInput =
   Readonly<{ kind: "newest" }> | Readonly<{ kind: "older" | "newer"; cursor: number }>;
 export type ChatTranscriptHostInput = Extract<
   TranscriptWindowInput,
-  { kind: "edge-visit" | "opening-retry" | "retry" | "tail-following" | "history-viewport" | "selection" }
+  {
+    kind:
+      | "edge-visit"
+      | "opening-retry"
+      | "retry"
+      | "retry-gap"
+      | "tail-following"
+      | "history-viewport"
+      | "history-scroll"
+      | "selection";
+  }
 >;
 export type ChatTranscriptPresentationUpdate = Readonly<{
   kind: "content" | "membership" | "replacement" | "append";
@@ -134,7 +144,7 @@ export function createChatTranscriptModel(
         return yield* Effect.fail(new ChatTranscriptFailure(result.error));
       if (
         input.kind === "tail-following" ||
-        (input.kind === "history-viewport" && result.kind === "obsolete")
+        ((input.kind === "history-viewport" || input.kind === "history-scroll") && result.kind === "obsolete")
       )
         return;
       if (result.kind === "accepted")
@@ -150,6 +160,7 @@ export function createChatTranscriptModel(
     const jump = Effect.fnUntraced(function* (input: NonNullable<Atom.Type<typeof jumpRequest>>) {
       if (ended() || get.once(jumpPending)) return;
       if (transcript.snapshot.newer.cursor === null) {
+        yield* apply({ kind: "history-scroll" });
         input.onReady();
         return;
       }

@@ -2,16 +2,22 @@ import { ContractError } from "@/api";
 import { replaceEqualDeep } from "@tanstack/react-query";
 
 import { committedItem, locatorKey } from "./renderSlots";
-import type { CommittedRow, ResidentSegments, Segment, TranscriptPageRequest } from "./types";
+import type {
+  CommittedRow,
+  ResidentSegments,
+  Segment,
+  TranscriptLocator,
+  TranscriptPageRequest,
+} from "./types";
 
-export function compareRows(left: CommittedRow, right: CommittedRow): number {
+export function compareRows(
+  left: { Locator: TranscriptLocator },
+  right: { Locator: TranscriptLocator },
+): number {
   return compareTranscriptLocators(left.Locator, right.Locator);
 }
 
-export function compareTranscriptLocators(
-  left: CommittedRow["Locator"],
-  right: CommittedRow["Locator"],
-): number {
+export function compareTranscriptLocators(left: TranscriptLocator, right: TranscriptLocator): number {
   return left.event_sequence - right.event_sequence || left.row_ordinal - right.row_ordinal;
 }
 

@@ -11,6 +11,7 @@ export type ReadingAnchorSelection<T> = Readonly<{
   revision: object;
   following: boolean;
   capture: (visible: readonly VisibleReadingItem<T>[]) => ReadingAnchorResolver<T> | null;
+  onScrollIntent: () => void;
 }>;
 
 export function useReadingAnchor<T>(
@@ -47,6 +48,7 @@ export function useReadingAnchor<T>(
     },
     cancel: () => {
       setOrigin(null);
+      selection?.onScrollIntent();
     },
   };
 }
