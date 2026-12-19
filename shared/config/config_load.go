@@ -38,6 +38,16 @@ func LoadGlobal(opts LoadOptions) (App, error) {
 	return loaded.App, err
 }
 
+func ReadGlobalSettings(opts LoadOptions) (App, error) {
+	loaded, err := resolveSettings(nil, opts)
+	return loaded.App, err
+}
+
+func ReadWorkspaceSettings(sharedRoot, mainRoot string, opts LoadOptions) (App, error) {
+	loaded, err := resolveSettings(&workspaceConfigRoots{Shared: sharedRoot, Main: &mainRoot}, opts)
+	return loaded.App, err
+}
+
 func LoadInteractive(sharedRoot, mainWorkspaceRoot string, opts LoadOptions) (App, ClientSettings, error) {
 	if strings.TrimSpace(mainWorkspaceRoot) == "" {
 		return App{}, ClientSettings{}, errors.New("Main Workspace root is required")
