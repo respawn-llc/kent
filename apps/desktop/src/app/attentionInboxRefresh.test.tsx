@@ -79,7 +79,7 @@ describe("open Inbox attention refresh", () => {
       [...startupRoutes, globalAttentionRoute(() => globalAttentionPage([]))],
       nativeBridge,
     );
-    const notify = vi.spyOn(services.nativeBridge.notifications, "notify").mockResolvedValue(undefined);
+    const notify = vi.spyOn(nativeBridge.notifications, "notify").mockResolvedValue(undefined);
     render(<AppRoot services={services} />);
     await waitFor(() => {
       expect(screen.getByTestId("home-route-root")).toBeInTheDocument();
