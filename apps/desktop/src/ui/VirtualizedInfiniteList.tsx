@@ -239,7 +239,8 @@ function VirtualizedInfiniteListContent<TItem>({
     itemsLength: items.length,
   });
   const { count, itemStartIndex } = layout;
-  const reading = useReadingAnchor(readingAnchorSelection, items, endAnchoring?.scrollRequest);
+  const scrollRequest = endAnchoring?.scrollRequest;
+  const reading = useReadingAnchor(readingAnchorSelection, items, scrollRequest);
   const anchorIndex = readingAnchorIndex(reading.anchor, items, itemStartIndex, getItemKey);
   const pinnedIndexes = usePinnedIndexes({
     anchorIndex,
@@ -283,7 +284,7 @@ function VirtualizedInfiniteListContent<TItem>({
   });
   useLayoutEffect(() => {
     applyScrollRequest(virtualizer);
-  }, [endAnchoring?.scrollRequest, applyScrollRequest, virtualizer]);
+  }, [scrollRequest, applyScrollRequest, virtualizer]);
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange = resolveVirtualizedResizePolicy(
     nonAdjustingResizeItemKey,
     endAnchoring !== undefined,
@@ -370,7 +371,7 @@ function VirtualizedInfiniteListContent<TItem>({
     enabled: endAnchoring !== undefined,
     hasOlder: hasPreviousPage,
     hasNewer: hasNextPage,
-    jump: endAnchoring?.scrollRequest?.kind === "jump" ? endAnchoring.scrollRequest : undefined,
+    scrollRequest,
     onKeyboardScroll: reading.cancel,
     selection: readingAnchorSelection,
   });

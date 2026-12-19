@@ -10,6 +10,7 @@ import { committedItem, type TranscriptProvisionalItem } from "./renderSlots";
 import { detailedTranscript, includesTranscriptItem, type TranscriptSelection } from "./selection";
 import { committedCorrelation, present, reduceLive } from "./live";
 import { thinkingStatus } from "./thinkingStatus";
+import { gapStart, rebuildGaps, retainGaps, visibleGaps, type Gap } from "./historyGaps";
 import type { CompactionLifecycle } from "./compaction";
 import type {
   Segment,
@@ -31,15 +32,6 @@ export const residentPageLimit = 3;
 type Frontier = Readonly<Record<TranscriptDirection, number | null>>;
 export type Placement =
   Readonly<{ kind: "exterior" | "origin" }> | Readonly<{ kind: "gap"; leftCursor: number }>;
-type Gap = Readonly<{
-  leftCursor: number;
-  rightCursor: number;
-  read: Readonly<{
-    direction: TranscriptDirection;
-    boundary: TranscriptBoundary;
-    restartAfterRead?: true;
-  }> | null;
-}>;
 type ReadingOrigin = Readonly<{ locator: TranscriptLocator; page: Frontier }>;
 type ReadingPosition = Readonly<{ origin: ReadingOrigin; seek: "message" | "origin" | "paused" }>;
 export const exterior = { kind: "exterior" } as const;
@@ -141,24 +133,6 @@ export function rebasedFrontier(
     older: before[0] === after[0] ? frontier.older : original.older,
     newer: before.at(-1) === after.at(-1) ? frontier.newer : original.newer,
   };
-}
-
-function visibleGaps(segments: ResidentSegments): readonly Gap[] {
-  return segments.flatMap((left, index) => {
-    const right = segments[index + 1];
-    if (left.newerCursor === null || right?.olderCursor == null || left.newerCursor === right.olderCursor)
-      return [];
-    return [{ leftCursor: left.newerCursor, rightCursor: right.olderCursor, read: null }];
-  });
-}
-
-function retainGaps(gaps: readonly Gap[], segments: ResidentSegments): readonly Gap[] {
-  const boundaries = visibleGaps(segments);
-  return gaps.filter((gap) =>
-    boundaries.some(
-      (boundary) => boundary.leftCursor === gap.leftCursor && boundary.rightCursor === gap.rightCursor,
-    ),
-  );
 }
 
 export function gapBoundaries(state: State): NonNullable<TranscriptWindowSnapshot["historyGaps"]> {
@@ -309,67 +283,6 @@ function selectionBoundaries(state: State, segments: ResidentSegments, expanding
       return crossesGap(from, to) ? [gap] : [];
     }),
   };
-}
-
-function rebuildGaps(
-  segments: ResidentSegments,
-  retained: readonly Gap[],
-  selectionExpanded = false,
-): readonly Gap[] {
-  return visibleGaps(segments).map((gap) => {
-    const previous = retained.find((candidate) => candidate.leftCursor === gap.leftCursor)?.read;
-    if (previous?.boundary.kind !== "error" && previous?.boundary.kind !== "loading") return gap;
-    return {
-      ...gap,
-      read:
-        selectionExpanded && previous.boundary.cursor !== gapStart(gap, previous.direction)
-          ? { ...previous, restartAfterRead: true }
-          : previous,
-    };
-  });
-}
-
-function gapStart(gap: Gap, direction: TranscriptDirection): number {
-  return direction === "newer" ? gap.leftCursor : gap.rightCursor;
-}
-
-export function advanceGap(
-  gap: Gap,
-  {
-    direction,
-    cursor,
-    inserted,
-    hasContent,
-  }: Readonly<{
-    direction: TranscriptDirection;
-    cursor: number;
-    inserted: ResidentSegments;
-    hasContent: boolean;
-  }>,
-): readonly Gap[] {
-  const remaining =
-    cursor === gapStart(gap, direction === "newer" ? "older" : "newer")
-      ? []
-      : [
-          {
-            leftCursor: hasContent && direction === "newer" ? cursor : gap.leftCursor,
-            rightCursor: hasContent && direction === "older" ? cursor : gap.rightCursor,
-            read: { direction, boundary: { kind: "idle" as const, cursor } },
-          },
-        ];
-  if (!gap.read?.restartAfterRead) return remaining;
-  if (!hasContent) return [{ ...gap, read: null }];
-  // The admitted page still belongs to this gap. Its insertion splits off any
-  // earlier pages skipped under the previous selection, with their original cursors.
-  return visibleGaps(inserted).flatMap((part) => {
-    const next = remaining.find(
-      (candidate) => candidate.leftCursor === part.leftCursor && candidate.rightCursor === part.rightCursor,
-    );
-    if (next !== undefined) return [next];
-    return gapStart(part, direction) === gapStart(gap, direction)
-      ? [{ ...part, read: { direction, boundary: { kind: "idle", cursor: gapStart(part, direction) } } }]
-      : [];
-  });
 }
 
 function matchingAdmission(

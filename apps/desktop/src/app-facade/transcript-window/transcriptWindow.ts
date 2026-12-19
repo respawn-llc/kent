@@ -1,6 +1,7 @@
 import { ContractError } from "@/api";
 
 import { mergeRows, shareSegment, validateAdjacent, validateTail } from "./segments";
+import { advanceGap } from "./historyGaps";
 import type { TranscriptSelection } from "./selection";
 import { hydratedLive } from "./live";
 import {
@@ -12,7 +13,6 @@ import {
   activityContinues,
 } from "./compaction";
 import {
-  advanceGap,
   admitRows,
   admitLiveFact,
   emptyState,
