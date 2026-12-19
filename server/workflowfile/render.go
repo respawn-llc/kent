@@ -167,7 +167,7 @@ func (d Document) Render(edit Renames) ([]byte, *SavedEdit, error) {
 		if err = editGraph(root, original, d.Definition, match); err != nil {
 			return nil, nil, err
 		}
-		seen := map[*yaml.Node]bool{}
+		writes := parameterWrites{lists: map[*yaml.Node]bool{}, values: map[*yaml.Node]string{}}
 		for _, rows := range edit.ParameterLists {
 			a, b := rows.Original, rows.Edited
 			oldKey := workflow.BranchKey{Transition: workflow.ModelKey(a.Transition), Branch: workflow.ModelKey(a.Branch)}
@@ -179,7 +179,7 @@ func (d Document) Render(edit Renames) ([]byte, *SavedEdit, error) {
 			if err != nil {
 				return nil, nil, err
 			}
-			if err := rows.move(parent, original.Transitions[a.Transition].Branches[a.Branch].Parameters, d.Transitions[b.Transition].Branches[b.Branch].Parameters, seen); err != nil {
+			if err := rows.move(parent, original.Transitions[a.Transition].Branches[a.Branch].Parameters, d.Transitions[b.Transition].Branches[b.Branch].Parameters, writes); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -243,16 +243,43 @@ func sameKeys[V any](a, b Keyed[V]) bool {
 	return maps.EqualFunc(a, b, func(V, V) bool { return true })
 }
 
-func (edit ParameterListEdit) move(parent *yaml.RNode, old, next []Parameter, seen map[*yaml.Node]bool) error {
+// Positions have no write order. All edits of a shared scalar must agree.
+type parameterWrites struct {
+	lists  map[*yaml.Node]bool
+	values map[*yaml.Node]string
+}
+
+func (writes parameterWrites) set(row *yaml.RNode, field, value string) error {
+	if f := row.Field(field); f != nil {
+		target := resolved(f.Value).YNode()
+		if prior, ok := writes.values[target]; ok {
+			if prior != value {
+				return fmt.Errorf("conflicting edits to shared Parameter %q", field)
+			}
+			return nil
+		}
+	}
+	if err := setField(row, field, value); err != nil {
+		return err
+	}
+	target, err := entry(row, field)
+	if err != nil {
+		return err
+	}
+	writes.values[target.YNode()] = value
+	return nil
+}
+
+func (edit ParameterListEdit) move(parent *yaml.RNode, old, next []Parameter, writes parameterWrites) error {
 	field, err := parent.Pipe(yaml.LookupCreate(yaml.SequenceNode, "parameters"))
 	if err != nil {
 		return err
 	}
 	list := resolved(field)
-	if seen[list.YNode()] {
+	if writes.lists[list.YNode()] {
 		return fmt.Errorf("repeated edit of shared Parameter list at %v", edit.Edited)
 	}
-	seen[list.YNode()] = true
+	writes.lists[list.YNode()] = true
 	if list.IsTaggedNull() && len(old) == 0 && len(edit.Positions) == 0 {
 		return setField(parent, "parameters", next)
 	}
@@ -272,17 +299,17 @@ func (edit ParameterListEdit) move(parent *yaml.RNode, old, next []Parameter, se
 				if err := setField(row, "key", nil); err != nil {
 					return err
 				}
-			} else if err := setField(row, "key", *b.Key); err != nil {
+			} else if err := writes.set(row, "key", *b.Key); err != nil {
 				return err
 			}
 		}
 		if a.Description != b.Description {
-			if err := setField(row, "description", b.Description); err != nil {
+			if err := writes.set(row, "description", b.Description); err != nil {
 				return err
 			}
 		}
 		if a.Purpose != b.Purpose && !(a.Purpose == "" && b.Purpose == defaultParameterPurpose) {
-			if err := setField(row, "purpose", b.Purpose); err != nil {
+			if err := writes.set(row, "purpose", string(b.Purpose)); err != nil {
 				return err
 			}
 		}

@@ -345,6 +345,36 @@ func TestAmbiguousParameterPositions(t *testing.T) {
 	}
 }
 
+func TestSharedParameterDescription(t *testing.T) {
+	input := strings.Replace(sample, "{key: two}, {key: one}", "{key: two, description: &desc original}, {key: one, description: *desc}", 1)
+	d, err := Decode([]byte(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := BranchRef{"finish", "next"}
+	edit := Renames{ParameterLists: []ParameterListEdit{{ref, ref, map[int]int{0: 0, 1: 1}}}}
+	rows := d.Transitions["finish"].Branches["next"].Parameters
+	rows[0].Description, rows[1].Description = "first", "second"
+	if _, _, err := d.Render(edit); err == nil {
+		t.Fatal("accepted conflicting descriptions for one shared value")
+	}
+	for _, description := range []string{"original", "second"} {
+		rows[0].Description = description
+		raw, _, err := d.Render(edit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reopened, err := Decode(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := reopened.Transitions["finish"].Branches["next"].Parameters
+		if got[0].Description != "second" || got[1].Description != "second" {
+			t.Fatal(got)
+		}
+	}
+}
+
 func TestOrderedParameters(t *testing.T) {
 	input := strings.Replace(sample, "{key: two}, {key: one}", "{key: null, x: first}, {x: second}, {key: '', x: third}", 1)
 	d, err := Decode([]byte(input))
