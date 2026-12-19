@@ -249,17 +249,21 @@ describe("committed Ask Question rows", () => {
       integrity: T.RowIntegrity.VALID,
       locator: { eventSequence: 1n, rowOrdinal: 1 },
     };
-    for (const seconds of [-1n, 0n, 1n]) {
+    for (const [seconds, nanos] of [
+      [-1n, 0],
+      [0n, 0],
+      [1n, 123_456_789],
+    ] as const) {
       const row = create(T.CommittedRowSchema, {
         ...base,
-        row: { case: "user", value: { text: "hello", committedAt: { seconds, nanos: 0 } } },
+        row: { case: "user", value: { text: "hello", committedAt: { seconds, nanos } } },
       });
       const delivered = committedTranscriptRow(
         decode(T.CommittedRowSchema, encode(T.CommittedRowSchema, row)),
       ).row;
       if (delivered.case !== "user" || delivered.value.committedAt === undefined)
         throw new Error("Missing User time.");
-      expect(timestampMillis(delivered.value.committedAt)).toBe(Number(seconds) * 1000);
+      expect(delivered.value.committedAt).toMatchObject({ seconds, nanos });
     }
     const trace = create(T.CommittedRowSchema, {
       ...base,
