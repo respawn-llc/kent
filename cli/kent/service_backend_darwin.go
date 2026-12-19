@@ -242,10 +242,17 @@ func writeLaunchdServicePlist(ctx context.Context, spec serviceSpec, registratio
 		return "", fmt.Errorf("create LaunchAgents dir: %w", err)
 	}
 	if !force {
-		existing, err := readLaunchdRegistrationDocument(ctx, path)
+		existingData, err := os.ReadFile(path)
 		switch {
 		case err == nil:
-			if !sameLaunchdRegistrationExceptPATH(existing, *registration) {
+			if err := validateLaunchdPlist(ctx, existingData); err != nil {
+				return "", fmt.Errorf("validate existing launchd registration: %w", err)
+			}
+			existing, err := decodeLaunchdRegistrationDocument(existingData)
+			if err != nil {
+				return "", fmt.Errorf("decode existing launchd registration: %w", err)
+			}
+			if !launchdRegistrationMayBeUpdatedWithoutForce(existing, *registration) {
 				return "", fmt.Errorf(brand.ServiceDisplayName+" is already installed at %s; use --force to rewrite it", path)
 			}
 		case errors.Is(err, os.ErrNotExist):
@@ -328,7 +335,7 @@ func (launchdServiceBackend) Status(ctx context.Context, spec serviceSpec) (serv
 	pid := launchdPID(output)
 	command := parseLaunchdPrintProgramArguments(output)
 	if len(command) == 0 {
-		command = readLaunchdRegisteredCommand(ctx, path)
+		command = readLaunchdRegisteredCommand(path)
 	}
 	return serviceStatus{
 		Backend:     "launchd",
@@ -565,8 +572,8 @@ func replaceStaleLaunchdService(ctx context.Context, spec serviceSpec, path stri
 	return nil
 }
 
-func readLaunchdRegisteredCommand(ctx context.Context, path string) []string {
-	registration, err := readLaunchdRegistrationDocument(ctx, path)
+func readLaunchdRegisteredCommand(path string) []string {
+	registration, err := readLaunchdRegistrationDocument(path)
 	if err != nil {
 		return nil
 	}
@@ -589,18 +596,15 @@ func launchdCommandArguments(registration launchdRegistration) []string {
 	return arguments
 }
 
-func readLaunchdRegistrationDocument(ctx context.Context, path string) (launchdRegistration, error) {
+func readLaunchdRegistrationDocument(path string) (launchdRegistration, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	return decodeLaunchdRegistrationDocument(ctx, data)
+	return decodeLaunchdRegistrationDocument(data)
 }
 
-func decodeLaunchdRegistrationDocument(ctx context.Context, data []byte) (launchdRegistration, error) {
-	if err := validateLaunchdPlist(ctx, data); err != nil {
-		return nil, fmt.Errorf("validate launchd plist: %w", err)
-	}
+func decodeLaunchdRegistrationDocument(data []byte) (launchdRegistration, error) {
 	var registration launchdRegistration
 	if _, err := plist.Unmarshal(data, &registration); err != nil {
 		return nil, fmt.Errorf("decode launchd plist: %w", err)
@@ -622,7 +626,7 @@ func validateLaunchdPlist(ctx context.Context, data []byte) error {
 	return nil
 }
 
-func sameLaunchdRegistrationExceptPATH(existing, desired launchdRegistration) bool {
+func launchdRegistrationMayBeUpdatedWithoutForce(existing, desired launchdRegistration) bool {
 	existingWithoutPATH, existingOK := launchdRegistrationWithoutPATH(existing)
 	desiredWithoutPATH, desiredOK := launchdRegistrationWithoutPATH(desired)
 	return existingOK && desiredOK && reflect.DeepEqual(existingWithoutPATH, desiredWithoutPATH)
@@ -716,23 +720,25 @@ func parseLaunchdPrintProgramArguments(output string) []string {
 }
 
 func renderLaunchdPlist(registration launchdRegistration) ([]byte, error) {
-	rendered, err := plist.Marshal(registration, plist.XMLFormat)
+	environment, ok := registration["EnvironmentVariables"].(map[string]any)
+	if !ok {
+		return nil, errors.New("launchd registration has no environment variables")
+	}
+	path, ok := environment["PATH"].(string)
+	if !ok {
+		return nil, errors.New("launchd registration has no PATH value")
+	}
+	encodedPathPlist, err := plist.Marshal(map[string]any{"PATH": path}, plist.XMLFormat)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("encode launchd PATH: %w", err)
 	}
-	var decoded launchdRegistration
-	if _, err := plist.Unmarshal(rendered, &decoded); err != nil {
-		return nil, fmt.Errorf("decode encoded launchd plist: %w", err)
+	var encodedEnvironment map[string]any
+	if _, err := plist.Unmarshal(encodedPathPlist, &encodedEnvironment); err != nil {
+		return nil, fmt.Errorf("decode encoded launchd PATH: %w", err)
 	}
-	if !reflect.DeepEqual(decoded, registration) {
-		originalEnvironment, _ := registration["EnvironmentVariables"].(map[string]any)
-		encodedEnvironment, _ := decoded["EnvironmentVariables"].(map[string]any)
-		originalPath, hasPath := originalEnvironment["PATH"].(string)
-		encodedPath, hasEncodedPath := encodedEnvironment["PATH"].(string)
-		if hasPath && (!hasEncodedPath || originalPath != encodedPath) {
-			return nil, errors.New("the login-shell PATH contains a character that the launchd plist cannot preserve; correct that PATH entry in the login-shell configuration and retry")
-		}
-		return nil, errors.New("encoded launchd plist changes registration values")
+	encodedPath, ok := encodedEnvironment["PATH"].(string)
+	if !ok || encodedPath != path {
+		return nil, errors.New("the login-shell PATH contains a character that the launchd plist cannot preserve; correct that PATH entry in the login-shell configuration and retry")
 	}
-	return rendered, nil
+	return plist.Marshal(registration, plist.XMLFormat)
 }
