@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "bun:test";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { pendingWorkItemIDFromProto } from "@/api";
+import type { PendingWorkItemID } from "@/api";
 import { appI18n } from "@/i18n";
 import { approvalDecisionLabel } from "@/shared/prompt-presentation";
 import { approval, question } from "@/test-support/chat-prompts";
@@ -376,7 +376,7 @@ it("reads complete message text from live Markdown rows in the detailed view", a
 });
 
 it("projects live tool and reasoning activity independently and preserves one user echo and one final stream", async () => {
-  const queueID = pendingWorkItemIDFromProto("99999999-9999-4999-8999-999999999999");
+  let submittedID: PendingWorkItemID | undefined;
   const toolProbe = "previous data lookup";
   const action = deferred<Awaited<ReturnType<Chat["services"]["api"]["chat"]["steer"]>>>();
   const entries = [
@@ -385,7 +385,10 @@ it("projects live tool and reasoning activity independently and preserves one us
     reasoning(3, text.reason),
   ];
   const { chat, hydrate, send } = mountedChat(entries, (services) => {
-    vi.spyOn(services.api.chat, "steer").mockReturnValue(action.promise);
+    vi.spyOn(services.api.chat, "steer").mockImplementation(async (_, __, id) => {
+      submittedID = id;
+      return action.promise;
+    });
   });
   const initial = hydration().RuntimeReadModelUpdate;
   await hydrate({
@@ -404,6 +407,8 @@ it("projects live tool and reasoning activity independently and preserves one us
   await waitFor(() => {
     expect(chat.services.api.chat.steer).toHaveBeenCalledTimes(1);
   });
+  const queueID = submittedID;
+  if (queueID === undefined) throw new Error("Missing submitted identity");
   await act(async () => {
     action.resolve({
       sessionID: target.sessionID,
