@@ -94,6 +94,17 @@ func (emptyWorkspaceMembership) FindContainingProjectWorkspace(context.Context, 
 	return nil, nil
 }
 
+func TestRuntimeWiringRejectsMissingResolver(t *testing.T) {
+	workspace := t.TempDir()
+	store := newRuntimeWireSession(t, workspace, "missing-resolver")
+	_, err := NewRuntimeWiringWithBackground(store, materializedRuntimeWireEventLog(t, store),
+		runtimeWireShellSettings(config.ShellPostprocessingModeBuiltin, nil), nil, nil, nil, nil,
+		requiredRuntimeWireTestOptions(RuntimeWiringOptions{FilesystemContext: runtimeWireFilesystemContext(t, workspace)}))
+	if err == nil {
+		t.Fatal("runtime wiring accepted a missing connection resolver")
+	}
+}
+
 func TestRuntimeWiringRequiresEffectiveSessionSettings(t *testing.T) {
 	for name, options := range map[string]RuntimeWiringOptions{
 		"Questions":       {AutoCompactionEnabled: textutil.Value(true)},
