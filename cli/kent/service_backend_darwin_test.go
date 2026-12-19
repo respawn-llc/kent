@@ -168,3 +168,10 @@ func TestDecodeLaunchdRegistrationDocumentRejectsMultipleValues(t *testing.T) {
 		t.Fatal("property-list document with multiple values decoded successfully")
 	}
 }
+
+func TestDecodeLaunchdRegistrationDocumentRejectsDictionaryKeyWithoutValue(t *testing.T) {
+	document := []byte(`<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>Label</key><string>kent</string><key>Unexpected</key><key>ProgramArguments</key><array><string>/usr/bin/kent</string></array></dict></plist>`)
+	if _, err := decodeLaunchdRegistrationDocument(document); err == nil {
+		t.Fatal("property-list dictionary with a key missing its value decoded successfully")
+	}
+}

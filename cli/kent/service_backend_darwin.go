@@ -177,17 +177,14 @@ func accountLoginShell(ctx context.Context, username string) (string, error) {
 }
 
 func runLoginShellForPath(ctx context.Context, account *user.User, shell string) (path string, resultErr error) {
-	captureFile, err := os.CreateTemp("", "kent-service-path-*")
+	captureDir, err := os.MkdirTemp("", "kent-service-path-*")
 	if err != nil {
-		return "", fmt.Errorf("create login-shell PATH capture file: %w", err)
+		return "", fmt.Errorf("create login-shell PATH capture directory: %w", err)
 	}
-	capturePath := captureFile.Name()
-	if err := captureFile.Close(); err != nil {
-		return "", fmt.Errorf("close login-shell PATH capture file: %w", errors.Join(err, os.Remove(capturePath)))
-	}
+	capturePath := filepath.Join(captureDir, "path")
 	defer func() {
-		if err := os.Remove(capturePath); err != nil && !errors.Is(err, os.ErrNotExist) {
-			resultErr = errors.Join(resultErr, fmt.Errorf("remove login-shell PATH capture file: %w", err))
+		if err := os.RemoveAll(captureDir); err != nil {
+			resultErr = errors.Join(resultErr, fmt.Errorf("remove login-shell PATH capture directory: %w", err))
 			path = ""
 		}
 	}()
@@ -615,7 +612,11 @@ func decodeLaunchdRegistrationDocument(data []byte) (launchdRegistration, error)
 func validateLaunchdXMLDocument(data []byte) error {
 	decoder := xml.NewDecoder(bytes.NewReader(data))
 	decoder.Strict = true
-	depth := 0
+	type element struct {
+		name                    string
+		awaitingDictionaryValue bool
+	}
+	stack := make([]element, 0)
 	rootSeen := false
 	rootClosed := false
 	valueSeen := false
@@ -629,6 +630,7 @@ func validateLaunchdXMLDocument(data []byte) error {
 		}
 		switch typed := token.(type) {
 		case xml.StartElement:
+			depth := len(stack)
 			switch depth {
 			case 0:
 				if rootSeen || rootClosed || typed.Name.Local != "plist" {
@@ -636,24 +638,52 @@ func validateLaunchdXMLDocument(data []byte) error {
 				}
 				rootSeen = true
 			case 1:
-				if valueSeen {
+				if valueSeen || stack[0].name != "plist" {
 					return errors.New("property-list XML must contain one value")
 				}
 				valueSeen = true
 			}
-			depth++
+			if depth > 0 {
+				parent := &stack[depth-1]
+				switch parent.name {
+				case "dict":
+					if parent.awaitingDictionaryValue {
+						if typed.Name.Local == "key" {
+							return errors.New("property-list dictionary key is missing its value")
+						}
+						parent.awaitingDictionaryValue = false
+					} else {
+						if typed.Name.Local != "key" {
+							return errors.New("property-list dictionary value is missing its key")
+						}
+						parent.awaitingDictionaryValue = true
+					}
+				case "array":
+					if typed.Name.Local == "key" {
+						return errors.New("property-list array cannot contain a dictionary key")
+					}
+				}
+			}
+			stack = append(stack, element{name: typed.Name.Local})
 		case xml.EndElement:
-			depth--
-			if depth == 0 {
+			if len(stack) == 0 || stack[len(stack)-1].name != typed.Name.Local {
+				return errors.New("property-list XML has mismatched elements")
+			}
+			closed := stack[len(stack)-1]
+			if closed.name == "dict" && closed.awaitingDictionaryValue {
+				return errors.New("property-list dictionary key is missing its value")
+			}
+			stack = stack[:len(stack)-1]
+			if len(stack) == 0 {
 				rootClosed = true
 			}
 		case xml.CharData:
-			if (depth == 0 || depth == 1) && strings.TrimSpace(string(typed)) != "" {
+			if (len(stack) == 0 || len(stack) == 1) && strings.TrimSpace(string(typed)) != "" {
 				return errors.New("property-list XML has content outside its value")
 			}
 		}
 	}
-	if !rootSeen || !rootClosed || depth != 0 || !valueSeen {
+	if !rootSeen || !rootClosed || len(stack) != 0 || !valueSeen {
 		return errors.New("property-list XML is incomplete")
 	}
 	return nil
