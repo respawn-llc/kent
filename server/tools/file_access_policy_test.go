@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"unicode"
@@ -49,6 +50,62 @@ func newFileAccessPolicyForTest(t *testing.T, config FileAccessPolicyConfig) *Fi
 func nonTemporaryDirectoryForTest(t *testing.T) string {
 	t.Helper()
 	return testsetup.NonTemporaryDirectory(t, "kent-file-access-", IsPathInTemporaryDir)
+}
+
+func assertFileAccessPolicyAllowsWithoutApproval(t *testing.T, target string) {
+	assertFileAccessPolicyAllowsWithoutApprovalInMode(t, FileAccessMutation, target)
+}
+
+func assertFileAccessPolicyAllowsWithoutApprovalInMode(t *testing.T, mode FileAccessMode, target string) {
+	t.Helper()
+	approvalCalls := 0
+	policy := newFileAccessPolicyForTest(t, FileAccessPolicyConfig{
+		Context:               filesystemContextForTest(t, nonTemporaryDirectoryForTest(t)),
+		Mode:                  mode,
+		AllowOutsideWorkspace: false,
+		Approver: testFileAccessApprover(func(context.Context, FileAccessApprovalRequest) (FileAccessApproval, error) {
+			approvalCalls++
+			return FileAccessApproval{Kind: FileAccessApprovalDeny}, nil
+		}),
+	})
+	outcome := policy.BeginCall().Authorize(context.Background(), target, target)
+	if !outcome.IsAllowed() {
+		t.Fatalf("authorize cache target = %+v", outcome)
+	}
+	if approvalCalls != 0 {
+		t.Fatalf("approval calls = %d, want 0", approvalCalls)
+	}
+}
+
+func assertFileAccessPolicyRequestsApproval(t *testing.T, target string) {
+	t.Helper()
+	approvalCalls := 0
+	policy := newFileAccessPolicyForTest(t, FileAccessPolicyConfig{
+		Context:               filesystemContextForTest(t, nonTemporaryDirectoryForTest(t)),
+		Mode:                  FileAccessMutation,
+		AllowOutsideWorkspace: false,
+		Approver: testFileAccessApprover(func(context.Context, FileAccessApprovalRequest) (FileAccessApproval, error) {
+			approvalCalls++
+			return FileAccessApproval{Kind: FileAccessApprovalDeny}, nil
+		}),
+	})
+	outcome := policy.BeginCall().Authorize(context.Background(), target, target)
+	if outcome.Kind != FileAccessDeniedByUser {
+		t.Fatalf("authorize ordinary path = %+v", outcome)
+	}
+	if approvalCalls != 1 {
+		t.Fatalf("approval calls = %d, want 1", approvalCalls)
+	}
+}
+
+func setUserHomeForFileAccessTest(t *testing.T, home string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Setenv("USERPROFILE", home)
+		t.Setenv("LOCALAPPDATA", nonTemporaryDirectoryForTest(t))
+		return
+	}
+	t.Setenv("HOME", home)
 }
 
 func TestFileAccessLearnsAttachedRootUntilRuntimeEnds(t *testing.T) {
@@ -213,6 +270,265 @@ func TestFileAccessPolicyConfiguredAndTemporaryAllowancesBypassApproval(t *testi
 			}
 		})
 	}
+}
+
+func TestFileAccessPolicyAllowsNestedHomeCacheWithoutApproval(t *testing.T) {
+	home := nonTemporaryDirectoryForTest(t)
+	setUserHomeForFileAccessTest(t, home)
+	cacheFile := filepath.Join(home, ".cache", "busy-task-flow", "run", "live-verification.md")
+	if err := os.MkdirAll(filepath.Dir(cacheFile), 0o755); err != nil {
+		t.Fatalf("create cache fixture: %v", err)
+	}
+	if err := os.WriteFile(cacheFile, []byte("fixture"), 0o644); err != nil {
+		t.Fatalf("write cache fixture: %v", err)
+	}
+
+	for _, test := range []struct {
+		name string
+		mode FileAccessMode
+	}{
+		{name: "mutation", mode: FileAccessMutation},
+		{name: "read", mode: FileAccessRead},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			assertFileAccessPolicyAllowsWithoutApprovalInMode(t, test.mode, cacheFile)
+		})
+	}
+}
+
+func TestFileAccessPolicyAllowsCacheCreationTargetWithoutApproval(t *testing.T) {
+	home := nonTemporaryDirectoryForTest(t)
+	setUserHomeForFileAccessTest(t, home)
+	target := filepath.Join(home, ".cache", "busy-task-flow", "new-run", "created.md")
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatalf("create cache parent: %v", err)
+	}
+	assertFileAccessPolicyAllowsWithoutApproval(t, target)
+}
+
+func TestFileAccessPolicyAllowsMacOSUserCacheWithoutApproval(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS cache path")
+	}
+	home := nonTemporaryDirectoryForTest(t)
+	t.Setenv("HOME", home)
+	cacheFile := filepath.Join(home, "Library", "Caches", "kent", "fixture.md")
+	if err := os.MkdirAll(filepath.Dir(cacheFile), 0o755); err != nil {
+		t.Fatalf("create cache fixture: %v", err)
+	}
+	if err := os.WriteFile(cacheFile, []byte("fixture"), 0o644); err != nil {
+		t.Fatalf("write cache fixture: %v", err)
+	}
+	assertFileAccessPolicyAllowsWithoutApproval(t, cacheFile)
+}
+
+func TestFileAccessPolicyAllowsXDGCacheHomeWithoutApproval(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux XDG cache path")
+	}
+	home := nonTemporaryDirectoryForTest(t)
+	cacheRoot := nonTemporaryDirectoryForTest(t)
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", cacheRoot)
+	cacheFile := filepath.Join(cacheRoot, "kent", "fixture.md")
+	if err := os.MkdirAll(filepath.Dir(cacheFile), 0o755); err != nil {
+		t.Fatalf("create cache fixture: %v", err)
+	}
+	if err := os.WriteFile(cacheFile, []byte("fixture"), 0o644); err != nil {
+		t.Fatalf("write cache fixture: %v", err)
+	}
+	assertFileAccessPolicyAllowsWithoutApproval(t, cacheFile)
+}
+
+func TestFileAccessPolicyRequiresSafeXDGCacheHome(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux XDG cache path")
+	}
+	for _, test := range []struct {
+		name  string
+		setup func(t *testing.T) (home string, xdg string, target string)
+	}{
+		{
+			name: "relative",
+			setup: func(t *testing.T) (string, string, string) {
+				home := nonTemporaryDirectoryForTest(t)
+				targetRoot := nonTemporaryDirectoryForTest(t)
+				workingDirectory, err := os.Getwd()
+				if err != nil {
+					t.Fatalf("resolve working directory: %v", err)
+				}
+				relativeRoot, err := filepath.Rel(workingDirectory, targetRoot)
+				if err != nil {
+					t.Fatalf("make relative cache path: %v", err)
+				}
+				return home, relativeRoot, filepath.Join(targetRoot, "fixture.md")
+			},
+		},
+		{
+			name: "home",
+			setup: func(t *testing.T) (string, string, string) {
+				home := nonTemporaryDirectoryForTest(t)
+				return home, home, filepath.Join(home, "outside-cache", "fixture.md")
+			},
+		},
+		{
+			name: "home through symlink",
+			setup: func(t *testing.T) (string, string, string) {
+				home := nonTemporaryDirectoryForTest(t)
+				alias := filepath.Join(nonTemporaryDirectoryForTest(t), "home-alias")
+				if err := os.Symlink(home, alias); err != nil {
+					t.Skipf("directory symlink unavailable: %v", err)
+				}
+				return home, alias, filepath.Join(home, "outside-cache", "fixture.md")
+			},
+		},
+		{
+			name: "ancestor of home",
+			setup: func(t *testing.T) (string, string, string) {
+				ancestor := nonTemporaryDirectoryForTest(t)
+				home := filepath.Join(ancestor, "home")
+				if err := os.MkdirAll(home, 0o755); err != nil {
+					t.Fatalf("create home fixture: %v", err)
+				}
+				return home, ancestor, filepath.Join(ancestor, "outside-home", "fixture.md")
+			},
+		},
+		{
+			name: "ancestor of home through symlink",
+			setup: func(t *testing.T) (string, string, string) {
+				ancestor := nonTemporaryDirectoryForTest(t)
+				home := filepath.Join(ancestor, "home")
+				if err := os.MkdirAll(home, 0o755); err != nil {
+					t.Fatalf("create home fixture: %v", err)
+				}
+				alias := filepath.Join(nonTemporaryDirectoryForTest(t), "ancestor-alias")
+				if err := os.Symlink(ancestor, alias); err != nil {
+					t.Skipf("directory symlink unavailable: %v", err)
+				}
+				return home, alias, filepath.Join(ancestor, "outside-home", "fixture.md")
+			},
+		},
+		{
+			name: "filesystem root",
+			setup: func(t *testing.T) (string, string, string) {
+				home := nonTemporaryDirectoryForTest(t)
+				targetRoot := nonTemporaryDirectoryForTest(t)
+				return home, string(filepath.Separator), filepath.Join(targetRoot, "fixture.md")
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			home, xdg, target := test.setup(t)
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_CACHE_HOME", xdg)
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				t.Fatalf("create control fixture: %v", err)
+			}
+			if err := os.WriteFile(target, []byte("fixture"), 0o644); err != nil {
+				t.Fatalf("write control fixture: %v", err)
+			}
+			assertFileAccessPolicyRequestsApproval(t, target)
+		})
+	}
+}
+
+func TestFileAccessPolicyAllowsOnlySelectedWindowsCacheRoots(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows cache paths")
+	}
+	home := nonTemporaryDirectoryForTest(t)
+	localAppData := nonTemporaryDirectoryForTest(t)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("LOCALAPPDATA", localAppData)
+
+	for _, relative := range []string{
+		filepath.Join("pip", "Cache"),
+		"D3DSCache",
+	} {
+		t.Run(relative, func(t *testing.T) {
+			cacheFile := filepath.Join(localAppData, relative, "fixture.bin")
+			if err := os.MkdirAll(filepath.Dir(cacheFile), 0o755); err != nil {
+				t.Fatalf("create cache fixture: %v", err)
+			}
+			if err := os.WriteFile(cacheFile, []byte("fixture"), 0o644); err != nil {
+				t.Fatalf("write cache fixture: %v", err)
+			}
+			assertFileAccessPolicyAllowsWithoutApproval(t, cacheFile)
+		})
+	}
+
+	ordinaryFile := filepath.Join(localAppData, "ordinary", "fixture.txt")
+	if err := os.MkdirAll(filepath.Dir(ordinaryFile), 0o755); err != nil {
+		t.Fatalf("create LocalAppData control: %v", err)
+	}
+	if err := os.WriteFile(ordinaryFile, []byte("fixture"), 0o644); err != nil {
+		t.Fatalf("write LocalAppData control: %v", err)
+	}
+	assertFileAccessPolicyRequestsApproval(t, ordinaryFile)
+}
+
+func TestFileAccessPolicyCacheBoundaryUsesResolvedDestination(t *testing.T) {
+	home := nonTemporaryDirectoryForTest(t)
+	setUserHomeForFileAccessTest(t, home)
+	cacheRoot := filepath.Join(home, ".cache")
+	cacheTarget := filepath.Join(cacheRoot, "kent", "inside.md")
+	outsideRoot := nonTemporaryDirectoryForTest(t)
+	outsideTarget := filepath.Join(outsideRoot, "outside.md")
+	for _, target := range []string{cacheTarget, outsideTarget} {
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			t.Fatalf("create target directory: %v", err)
+		}
+		if err := os.WriteFile(target, []byte("fixture"), 0o644); err != nil {
+			t.Fatalf("write target: %v", err)
+		}
+	}
+
+	alias := filepath.Join(nonTemporaryDirectoryForTest(t), "cache-alias")
+	if err := os.Symlink(cacheRoot, alias); err != nil {
+		t.Skipf("directory symlink unavailable: %v", err)
+	}
+	escape := filepath.Join(cacheRoot, "escape")
+	if err := os.Symlink(outsideRoot, escape); err != nil {
+		t.Skipf("directory symlink unavailable: %v", err)
+	}
+
+	approvalCalls := 0
+	policy := newFileAccessPolicyForTest(t, FileAccessPolicyConfig{
+		Context:               filesystemContextForTest(t, nonTemporaryDirectoryForTest(t)),
+		Mode:                  FileAccessMutation,
+		AllowOutsideWorkspace: false,
+		Approver: testFileAccessApprover(func(context.Context, FileAccessApprovalRequest) (FileAccessApproval, error) {
+			approvalCalls++
+			return FileAccessApproval{Kind: FileAccessApprovalDeny}, nil
+		}),
+	})
+	aliasTarget := filepath.Join(alias, "kent", "inside.md")
+	outcome := policy.BeginCall().Authorize(context.Background(), aliasTarget, cacheTarget)
+	if !outcome.IsAllowed() {
+		t.Fatalf("authorize alias into cache = %+v", outcome)
+	}
+
+	escapedRequest := filepath.Join(escape, "outside.md")
+	outcome = policy.BeginCall().Authorize(context.Background(), escapedRequest, outsideTarget)
+	if outcome.Kind != FileAccessDeniedByUser {
+		t.Fatalf("authorize target escaping cache = %+v", outcome)
+	}
+	if approvalCalls != 1 {
+		t.Fatalf("approval calls = %d, want 1", approvalCalls)
+	}
+}
+
+func TestFileAccessPolicyDoesNotTrustCacheSibling(t *testing.T) {
+	home := nonTemporaryDirectoryForTest(t)
+	setUserHomeForFileAccessTest(t, home)
+	target := filepath.Join(home, ".cache-neighbor", "fixture.md")
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatalf("create sibling fixture: %v", err)
+	}
+	if err := os.WriteFile(target, []byte("fixture"), 0o644); err != nil {
+		t.Fatalf("write sibling fixture: %v", err)
+	}
+	assertFileAccessPolicyRequestsApproval(t, target)
 }
 
 func TestFileAccessPolicyAllowOnceIsExactAndCallScoped(t *testing.T) {
@@ -407,7 +723,12 @@ func TestFileAccessPolicySurfacesDenialAndApprovalFailure(t *testing.T) {
 
 func TestFileAccessPolicyPathDenyWinsBeforeEveryAllowPath(t *testing.T) {
 	workspace := nonTemporaryDirectoryForTest(t)
-	deniedRoot := t.TempDir()
+	home := nonTemporaryDirectoryForTest(t)
+	setUserHomeForFileAccessTest(t, home)
+	deniedRoot := filepath.Join(home, ".cache", "protected")
+	if err := os.MkdirAll(deniedRoot, 0o755); err != nil {
+		t.Fatalf("create denied cache root: %v", err)
+	}
 	target := filepath.Join(deniedRoot, "file.txt")
 	policyConfig, err := CompileLiteralTreePathDenyPolicy(deniedRoot, "deny generated")
 	if err != nil {
@@ -505,7 +826,12 @@ func TestFileAccessPolicyPathIdentityFailurePrecedesApproval(t *testing.T) {
 }
 
 func TestFileAccessPolicyMutationDeniesForeignManagedWorktreeBeforeApproval(t *testing.T) {
-	base := nonTemporaryDirectoryForTest(t)
+	home := nonTemporaryDirectoryForTest(t)
+	setUserHomeForFileAccessTest(t, home)
+	base := filepath.Join(home, ".cache", "worktrees")
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		t.Fatalf("create managed worktree base: %v", err)
+	}
 	current := filepath.Join(base, "current")
 	foreign := filepath.Join(base, "foreign")
 	for _, root := range []string{current, foreign} {

@@ -69,6 +69,7 @@ type FileAccessReason string
 const (
 	FileAccessReasonTrustedRoot     FileAccessReason = "trusted_root"
 	FileAccessReasonTemporaryAllow  FileAccessReason = "temporary_allow"
+	FileAccessReasonCacheAllow      FileAccessReason = "cache_allow"
 	FileAccessReasonConfiguredAllow FileAccessReason = "configured_allow"
 	FileAccessReasonCallAllow       FileAccessReason = "call_allow"
 	FileAccessReasonAllowOnce       FileAccessReason = "allow_once"
@@ -148,6 +149,7 @@ type FileAccessPolicy struct {
 	permissions           *WorkspacePermissions
 	context               FilesystemContext
 	mode                  FileAccessMode
+	cacheRoots            []string
 	allowOutsideWorkspace bool
 	approver              FileAccessApprover
 	pathDenyPolicy        PathDenyPolicy
@@ -172,10 +174,15 @@ func NewFileAccessPolicy(config FileAccessPolicyConfig) (*FileAccessPolicy, erro
 	if config.Mode == FileAccessRead && len(config.PathDenyPolicy.rules) > 0 {
 		return nil, errors.New("read file access policy cannot contain mutation path-deny rules")
 	}
+	cacheRoots, err := nativeFileCacheRoots()
+	if err != nil {
+		return nil, fmt.Errorf("resolve native cache roots: %w", err)
+	}
 	return &FileAccessPolicy{
 		permissions:           config.Permissions,
 		context:               config.Context.Clone(),
 		mode:                  config.Mode,
+		cacheRoots:            cacheRoots,
 		allowOutsideWorkspace: config.AllowOutsideWorkspace,
 		approver:              config.Approver,
 		pathDenyPolicy:        config.PathDenyPolicy,
@@ -457,6 +464,13 @@ func (p *FileAccessPolicy) authorizationReason(resolvedPath string) (*FileAccess
 	if IsPathInTemporaryDir(resolvedPath) {
 		return fileAccessReason(FileAccessReasonTemporaryAllow), nil
 	}
+	insideCache, err := p.isWithinCacheRoot(resolvedPath)
+	if err != nil {
+		return nil, fmt.Errorf("cache boundary check: %w", err)
+	}
+	if insideCache {
+		return fileAccessReason(FileAccessReasonCacheAllow), nil
+	}
 	if p.allowOutsideWorkspace {
 		return fileAccessReason(FileAccessReasonConfiguredAllow), nil
 	}
@@ -473,6 +487,19 @@ func (p *FileAccessPolicy) authorizationReason(resolvedPath string) (*FileAccess
 		return fileAccessReason(FileAccessReasonSessionAllow), nil
 	}
 	return nil, nil
+}
+
+func (p *FileAccessPolicy) isWithinCacheRoot(path string) (bool, error) {
+	identity, err := config.CanonicalPathIdentity(path)
+	if err != nil {
+		return false, err
+	}
+	for _, root := range p.cacheRoots {
+		if pathWithinRoot(identity, root) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func fileAccessReason(reason FileAccessReason) *FileAccessReason {
