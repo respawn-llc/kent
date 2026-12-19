@@ -1,6 +1,10 @@
 import { useMemo } from "react";
 import type { ChatSessionTarget } from "@/api";
-import { useOptionalChatRuntimeSnapshot, type TranscriptRenderItem } from "@/app-facade";
+import {
+  isAskQuestionToolRow,
+  useOptionalChatRuntimeSnapshot,
+  type TranscriptRenderItem,
+} from "@/app-facade";
 import { useStableCallback } from "@/ui";
 import { useComposerSurface } from "./ChatComposerSurface";
 import { ChatTranscriptTail } from "./ChatTailSurface";
@@ -8,7 +12,6 @@ import { ChatUserMessage, type ChatMessageEditControl } from "./messageRows/Chat
 import { ChatAssistantMessage } from "./messageRows/ChatAssistantMessage";
 import { messageNeighbors } from "./messageRows/messageNeighbors";
 import {
-  isAskQuestionToolRow,
   TranscriptAskQuestionSlot,
   TranscriptNoticeReviewerSlot,
   TranscriptReasoningSlot,

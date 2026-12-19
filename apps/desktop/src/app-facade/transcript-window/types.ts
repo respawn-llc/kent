@@ -1,6 +1,7 @@
 import type { ChatTranscriptPage, ChatTranscriptPayloadByKind, ContractError } from "@/api";
 
 import type { TranscriptProvisionalItem, TranscriptRenderItem } from "./renderSlots";
+import type { TranscriptSelection } from "./selection";
 
 export type CommittedRow = ChatTranscriptPayloadByKind["committed_row"];
 export type Hydration = ChatTranscriptPayloadByKind["hydration"];
@@ -32,6 +33,7 @@ export type TranscriptPageRequest = Readonly<{
   cursor: number;
 }>;
 export type TranscriptWindowInput =
+  | Readonly<{ kind: "selection"; selection: TranscriptSelection }>
   | Readonly<{ kind: "committed-row"; row: CommittedRow }>
   | Readonly<{ kind: "live-fact"; fact: TranscriptLiveFact }>
   | Readonly<{ kind: "runtime-activity"; activity: RuntimeActivity }>
@@ -64,6 +66,7 @@ export type TranscriptBoundary =
   | Readonly<{ kind: "loading"; cursor: number }>
   | Readonly<{ kind: "error"; cursor: number; error: Error }>;
 export type TranscriptWindowSnapshot = Readonly<{
+  selection?: TranscriptSelection;
   canTrimHistory?: boolean;
   showsLive: boolean;
   thinkingStatus: ThinkingStatusPresentation | null;

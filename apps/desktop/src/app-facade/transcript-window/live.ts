@@ -7,6 +7,7 @@ import {
   type TranscriptRenderItem,
 } from "./renderSlots";
 import { mergeRows, residentRows } from "./segments";
+import { includesTranscriptItem, type TranscriptSelection } from "./selection";
 import type { CommittedRow, Hydration, ResidentSegments, TranscriptLiveFact } from "./types";
 
 type Reasoning = Hydration["ActiveReasoningTraces"][number];
@@ -152,11 +153,13 @@ export function present(
     pool,
     provisional,
     showLive,
+    selection,
   }: Readonly<{
     segments: ResidentSegments;
     pool: readonly CommittedRow[];
     provisional: readonly TranscriptProvisionalItem[];
     showLive: boolean;
+    selection: TranscriptSelection;
   }>,
   previous: readonly TranscriptRenderItem[],
   admitted: readonly CommittedRow[] = [],
@@ -178,9 +181,12 @@ export function present(
     remaining.flatMap((item) => (item.kind === "tool" ? [[item.key, item.value] as const] : [])),
   );
   const items: TranscriptRenderItem[] = rows
-    .filter((row) => row.Visibility !== "hidden")
-    .map(projectCommittedRows(previous, promotions, activities));
-  if (showLive) items.push(...remaining.filter((item) => !represented.has(item.key)));
+    .map(projectCommittedRows(previous, promotions, activities))
+    .filter((item) => includesTranscriptItem(selection, item));
+  if (showLive)
+    items.push(
+      ...remaining.filter((item) => !represented.has(item.key) && includesTranscriptItem(selection, item)),
+    );
   if (new Set(items.map((item) => item.key)).size !== items.length) {
     throw new ContractError("Transcript rows compete for one live presentation identity.");
   }

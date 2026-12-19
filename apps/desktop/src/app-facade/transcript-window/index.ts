@@ -1,4 +1,11 @@
 export { TranscriptWindow } from "./transcriptWindow";
+export {
+  detailedTranscript,
+  isAskQuestionToolRow,
+  transcriptDetails,
+  type TranscriptAskQuestionToolRow,
+  type TranscriptSelection,
+} from "./selection";
 export type {
   TranscriptCommittedItem,
   TranscriptReasoningDisplayGroup,

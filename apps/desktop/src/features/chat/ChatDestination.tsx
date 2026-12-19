@@ -32,6 +32,8 @@ import { ChatProcessesChip } from "./ChatProcessesChip";
 import { chatOperationFailureMessage } from "./chatSettingsPresentation";
 import { useSessionSettingsObservation } from "./useSessionSettingsObservation";
 import { SpeechDestinationProvider } from "@/shared/speech-input";
+import { ChatHistoryControls } from "./ChatHistoryControls";
+import { useChatHistoryControls, type ChatHistoryControlsModel } from "./useChatHistoryControls";
 
 export function ChatDestination(props: Parameters<typeof ChatDestinationContent>[0]) {
   return (
@@ -51,6 +53,7 @@ function ChatDestinationContent(
   }>,
 ) {
   const destination = useChatDestination(props);
+  const historyControls = useChatHistoryControls();
   const { target, settings, composer } = destination;
   useBlocker({ enableBeforeUnload: false, shouldBlockFn: async () => !(await composer.flushDraft()) });
   const { api, logger } = useAppServices();
@@ -58,8 +61,13 @@ function ChatDestinationContent(
   const openingPending =
     destination.workspaceUnresolved || !("settingsChip" in settings) || composer.draft.kind === "loading";
   const host = useMemo(
-    () => ({ logger, ...composer.observation, ...destination.worktreeObservation }),
-    [logger, composer.observation, destination.worktreeObservation],
+    () => ({
+      logger,
+      ...composer.observation,
+      ...destination.worktreeObservation,
+      transcriptSelection: historyControls.selection,
+    }),
+    [logger, composer.observation, destination.worktreeObservation, historyControls.selection],
   );
   const chips = (
     <div className="flex min-w-0 items-center gap-[var(--space-1)]">
@@ -70,6 +78,7 @@ function ChatDestinationContent(
   return (
     <ChatRuntimeProvider api={api} target={target?.kind === "session" ? target : null} host={host}>
       <ChatDestinationShell
+        historyControls={historyControls}
         destination={destination}
         chips={chips}
         openingVisible={openingVisible}
@@ -81,12 +90,14 @@ function ChatDestinationContent(
 }
 
 function ChatDestinationShell({
+  historyControls,
   destination,
   chips,
   openingVisible,
   navigation,
   onPopOutCreated,
 }: Readonly<{
+  historyControls: ChatHistoryControlsModel;
   destination: ReturnType<typeof useChatDestination>;
   chips: ReactNode;
   openingVisible: boolean;
@@ -119,7 +130,7 @@ function ChatDestinationShell({
   const state: ChatShellState = editRequest.isPending
     ? { kind: "loading" }
     : chatReadState(destination, mainView, worktrees, t);
-  const chromeAction = useMemo(
+  const popOutAction = useMemo(
     () =>
       target === null || onPopOutCreated === undefined || !nativeBridge.capabilities.dialogWindows ? null : (
         <IconTooltipButton
@@ -155,6 +166,15 @@ function ChatDestinationShell({
       editModel.request,
     ],
   );
+  const chromeAction = useMemo(
+    () => (
+      <>
+        <ChatHistoryControls {...historyControls} />
+        {popOutAction}
+      </>
+    ),
+    [historyControls, popOutAction],
+  );
   return (
     <ChatComposerSurface composer={destination.composer} enabled={!editRequest.isPending}>
       <ChatShell
@@ -182,6 +202,7 @@ function ChatDestinationShell({
         composer={(_, layout) => (
           <ChatComposer
             {...layout}
+            historyControls={historyControls}
             editorRef={destination.editorRef}
             settings={destination.settings}
             settingsChip={chips}

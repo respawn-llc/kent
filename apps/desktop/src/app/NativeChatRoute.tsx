@@ -8,6 +8,7 @@ import {
   openNativeChat,
   useStatusController,
   useAppNavigation,
+  useCurrentWindowChromeAction,
 } from "@/app-facade";
 import { errorMessage } from "@/api";
 import { useTranslation } from "react-i18next";
@@ -87,8 +88,9 @@ function NativeChatFrame({
   sessionID,
   mainPaneRef,
 }: Readonly<{ children: ReactNode; sessionID: string; mainPaneRef: RefObject<HTMLDivElement | null> }>) {
+  const action = useCurrentWindowChromeAction();
   return (
-    <WindowChromeFrame defaultTitle={sessionID}>
+    <WindowChromeFrame defaultTitle={sessionID} controls={action}>
       <div
         className="min-h-0 min-w-0 flex-1 overflow-visible"
         ref={mainPaneRef}

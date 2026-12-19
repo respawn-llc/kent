@@ -2,6 +2,7 @@ import { ContractError } from "@/api";
 
 import { compareRows, mergeRows, rowBatch, shareSegment, validateAdjacent, validateTail } from "./segments";
 import type { TranscriptProvisionalItem } from "./renderSlots";
+import { detailedTranscript, includesTranscriptItem, type TranscriptSelection } from "./selection";
 import { committedCorrelation, hydratedLive, present, reduceLive } from "./live";
 import { thinkingStatus } from "./thinkingStatus";
 import {
@@ -30,6 +31,7 @@ import type {
 
 const residentPageLimit = 3;
 type State = Readonly<{
+  selection: TranscriptSelection;
   segments: ResidentSegments;
   trimEdge: TranscriptDirection;
   viewport: Extract<TranscriptWindowInput, { kind: "history-viewport" }> | null;
@@ -67,7 +69,10 @@ function project(state: State, admitted: readonly CommittedRow[] = []): State {
       ...state.snapshot,
       showsLive: showsLive(state),
       items: presentation.items,
-      activeAssistants: presentation.provisional.filter((item) => item.kind === "assistant"),
+      activeAssistants: presentation.provisional.filter(
+        (item): item is Extract<TranscriptProvisionalItem, { kind: "assistant" }> =>
+          item.kind === "assistant" && includesTranscriptItem(state.selection, item),
+      ),
       thinkingStatus: showsLive(state) ? thinkingStatus(state.activity, latestStatus) : null,
     },
   };
@@ -126,8 +131,9 @@ function install(
   );
 }
 
-function emptyState(opening: "loading" | "disposed"): State {
+function emptyState(opening: "loading" | "disposed", selection = detailedTranscript): State {
   return {
+    selection,
     segments: [],
     trimEdge: "older",
     viewport: null,
@@ -139,6 +145,7 @@ function emptyState(opening: "loading" | "disposed"): State {
     provisional: [],
     pending: null,
     snapshot: {
+      selection,
       canTrimHistory: false,
       showsLive: false,
       thinkingStatus: null,
@@ -207,7 +214,11 @@ function withCompactionTrim(state: State, pages: ResidentSegments | null, tail: 
 /** One mounted host owns this controller and executes its effects; no transport work happens here. */
 export class TranscriptWindow {
   private openingAttempt = Symbol("transcript opening");
-  private state = emptyState("loading");
+  private state: State;
+
+  constructor(selection = detailedTranscript) {
+    this.state = emptyState("loading", selection);
+  }
 
   get openingPermit(): symbol {
     return this.openingAttempt;
@@ -227,6 +238,14 @@ export class TranscriptWindow {
       if ("hydration" in input) {
         return this.hydrate(input.hydration, input.kind);
       }
+      if (input.kind === "selection") {
+        this.state = project({
+          ...this.state,
+          selection: input.selection,
+          snapshot: { ...this.snapshot, selection: input.selection },
+        });
+        return { kind: "accepted", effects: [] };
+      }
       return this.reduce(input);
     } catch (error) {
       if (!(error instanceof ContractError)) throw error;
@@ -235,7 +254,7 @@ export class TranscriptWindow {
   }
 
   private reduce(
-    input: Exclude<TranscriptWindowInput, { kind: "dispose" } | { hydration: Hydration }>,
+    input: Exclude<TranscriptWindowInput, { kind: "dispose" | "selection" } | { hydration: Hydration }>,
   ): TranscriptWindowResult {
     if (input.kind === "tail-following") {
       this.followingTail = input.following;
