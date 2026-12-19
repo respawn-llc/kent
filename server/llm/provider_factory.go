@@ -11,6 +11,7 @@ import (
 	"core/server/httpcompression"
 	"core/shared/config"
 	"core/shared/modelcontract"
+	"core/shared/runtimeids"
 	"core/shared/textutil"
 )
 
@@ -23,6 +24,7 @@ const (
 	ProviderAnthropic Provider = "anthropic"
 	ProviderGrok      Provider = "grok"
 	ProviderDeepSeek  Provider = "deepseek"
+	ProviderOpenCode  Provider = "opencode"
 )
 
 type ProviderClientOptions struct {
@@ -30,6 +32,7 @@ type ProviderClientOptions struct {
 	Registration ProviderVariantRegistration
 	Model        string
 	ConnectionID *config.ConnectionID
+	SessionID    *runtimeids.SessionID
 
 	Auth                         DispatchAuthProvider
 	HTTPClient                   *http.Client
@@ -157,6 +160,14 @@ func providerContracts() []ProviderContract {
 			ModelContracts: []ModelCapabilityContract{
 				deepseekModelContract("deepseek-flash", TokenPricing{300, 6, 1_200}, true),
 				deepseekModelContract("deepseek-v4-pro", TokenPricing{1_320, 44, 3_960}, false),
+			},
+		},
+		{
+			Provider:  ProviderOpenCode,
+			NewClient: newResponsesProviderClient,
+			ProviderVariants: []ProviderVariantContract{
+				openCodeVariant(config.ConnectionOpenCodeGo, "https://opencode.ai/inference/go/openai/v1"),
+				openCodeVariant(config.ConnectionOpenCodeConsole, "https://opencode.ai/inference/openai/v1"),
 			},
 		},
 		{
@@ -454,6 +465,12 @@ func newResponsesHTTPTransport(opts ProviderClientOptions) (*HTTPTransport, erro
 		return nil, err
 	}
 	transport.ConnectionID = opts.ConnectionID
+	if opts.Registration.Provider == ProviderOpenCode {
+		if opts.SessionID == nil || opts.SessionID.IsZero() {
+			return nil, fmt.Errorf("%w: OpenCode requires a Kent Session UUID", ErrInvalidRequest)
+		}
+		transport.registration.Variant.ResponsesPolicy = openCodeResponsesPolicy{sessionID: *opts.SessionID}
+	}
 	transport.Debug = opts.Debug
 	if opts.HTTPClient != nil {
 		transport.Client = opts.HTTPClient

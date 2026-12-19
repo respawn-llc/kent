@@ -130,7 +130,7 @@ func (r *ConnectionResolver) ResolveDefinitionAuth(ctx context.Context, id confi
 		return nil, err
 	}
 	switch definition.Protocol {
-	case config.ConnectionResponses, config.ConnectionGrokAPIKey, config.ConnectionDeepSeekAPIKey:
+	case config.ConnectionResponses, config.ConnectionGrokAPIKey, config.ConnectionDeepSeekAPIKey, config.ConnectionOpenCodeGo, config.ConnectionOpenCodeConsole:
 		if definition.EnvironmentVariable == nil {
 			return nil, nil
 		}

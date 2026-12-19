@@ -6,38 +6,38 @@ import (
 	"net/http"
 	"strings"
 
-	"core/shared/config"
-
 	"github.com/openai/openai-go/v3/responses"
 	"github.com/openai/openai-go/v3/shared"
 )
 
-type deepseekResponsesPolicy struct{}
+type plainResponsesPolicy struct{}
 
-func (deepseekResponsesPolicy) isHostedCustomToolCall(string) bool { return false }
+func (plainResponsesPolicy) isHostedCustomToolCall(string) bool { return false }
 
-func (deepseekResponsesPolicy) usage(raw responses.ResponseUsage, window int) (Usage, error) {
+func (plainResponsesPolicy) usage(raw responses.ResponseUsage, window int) (Usage, error) {
 	return openAIResponsesPolicy{}.usage(raw, window)
 }
 
-func (deepseekResponsesPolicy) compact(context.Context, *HTTPTransport, ResponsesRequest, responsesDispatchPreparation, int) (ResponsesCompactionResponse, error) {
-	return ResponsesCompactionResponse{}, fmt.Errorf("provider %s does not support remote compaction", config.ConnectionDeepSeekAPIKey)
+func (plainResponsesPolicy) compact(_ context.Context, transport *HTTPTransport, _ ResponsesRequest, _ responsesDispatchPreparation, _ int) (ResponsesCompactionResponse, error) {
+	return ResponsesCompactionResponse{}, fmt.Errorf("provider %s does not support remote compaction", transport.registration.Variant.ProviderID)
 }
 
-func (deepseekResponsesPolicy) reasoningDelta(entry ReasoningEntry) ReasoningSummaryDelta {
+func (plainResponsesPolicy) reasoningDelta(entry ReasoningEntry) ReasoningSummaryDelta {
 	return ReasoningSummaryDelta{
 		SourceCoordinate: CloneReasoningSourceCoordinate(entry.SourceCoordinate),
 		ItemIdentity:     CloneReasoningItemIdentity(entry.ItemIdentity), Role: reasoningRoleSummary, Text: entry.Text,
 	}
 }
 
-func (deepseekResponsesPolicy) reasoningEntries(entries []ReasoningEntry) []ReasoningEntry {
+func (plainResponsesPolicy) reasoningEntries(entries []ReasoningEntry) []ReasoningEntry {
 	return entries
 }
 
-func (deepseekResponsesPolicy) prepareDispatch(string, string, *CodexDispatchContext, *responses.ResponseNewParamsServiceTier, ProviderVariantContract) (*codexDispatchProjection, error) {
+func (plainResponsesPolicy) prepareDispatch(string, string, *CodexDispatchContext, *responses.ResponseNewParamsServiceTier, ProviderVariantContract) (*codexDispatchProjection, error) {
 	return nil, nil
 }
+
+type deepseekResponsesPolicy struct{ plainResponsesPolicy }
 
 func (deepseekResponsesPolicy) requestHeaders(string, ResponsesRequest, responsesDispatchPreparation) http.Header {
 	return http.Header{}

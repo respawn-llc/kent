@@ -416,6 +416,8 @@ func SuggestConnectionID(protocol ConnectionProtocol, connections map[Connection
 		prefix = "grok"
 	} else if protocol == ConnectionDeepSeekAPIKey {
 		prefix = "deepseek"
+	} else if protocol.IsOpenCode() {
+		prefix = string(protocol)
 	}
 	for number := 1; ; number++ {
 		id := ConnectionID(fmt.Sprintf("%s-%d", prefix, number))
