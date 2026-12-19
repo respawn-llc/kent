@@ -725,6 +725,13 @@ func renderLaunchdPlist(registration launchdRegistration) ([]byte, error) {
 		return nil, fmt.Errorf("decode encoded launchd plist: %w", err)
 	}
 	if !reflect.DeepEqual(decoded, registration) {
+		originalEnvironment, _ := registration["EnvironmentVariables"].(map[string]any)
+		encodedEnvironment, _ := decoded["EnvironmentVariables"].(map[string]any)
+		originalPath, hasPath := originalEnvironment["PATH"].(string)
+		encodedPath, hasEncodedPath := encodedEnvironment["PATH"].(string)
+		if hasPath && (!hasEncodedPath || originalPath != encodedPath) {
+			return nil, errors.New("the login-shell PATH contains a character that the launchd plist cannot preserve; correct that PATH entry in the login-shell configuration and retry")
+		}
 		return nil, errors.New("encoded launchd plist changes registration values")
 	}
 	return rendered, nil
