@@ -1179,7 +1179,6 @@ func newProjectViewRuntimeAuthority(
 	loaders := testsetup.StaticConfigLoaders(cfg)
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
 		ConnectionResolver:            authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, loaders),
-		PersistenceRoot:               cfg.PersistenceRoot,
 		ProjectWorkspaceContextReader: store,
 		StoreOptions:                  store.AuthoritativeSessionStoreOptions(),
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,

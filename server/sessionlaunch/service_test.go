@@ -925,7 +925,7 @@ func TestPlanLaunchSessionUsesResolvedCallerWorkflowOrigin(t *testing.T) {
 	cfg.Settings.Subagents["worker"] = blocked
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
 		ConnectionResolver: authservice.NewConnectionResolver(persistenceRoot, nil, nil, config.Loaders{}),
-		PersistenceRoot:    persistenceRoot, StoreOptions: meta.AuthoritativeSessionStoreOptions(),
+		StoreOptions:       meta.AuthoritativeSessionStoreOptions(),
 	})
 	t.Cleanup(func() { _ = authority.Close(context.Background()) })
 	settingsOwner := ChatSettingsOwner{Authority: authority, Registry: registry.NewRuntimeRegistry(nil)}

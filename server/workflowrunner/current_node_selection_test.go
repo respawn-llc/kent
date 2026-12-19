@@ -38,12 +38,12 @@ func TestTransitionSelectedQuestionsSurviveRetainedToolsAndCompaction(t *testing
 	)
 	f.client = client
 	var err error
-	f.starter.cfg, err = config.ApplyLoadOptionsToSnapshot(f.starter.cfg, config.LoadOptions{Tools: "exec_command"})
+	f.cfg, err = config.ApplyLoadOptionsToSnapshot(f.cfg, config.LoadOptions{Tools: "exec_command"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNative
-	f.changeConfig(t, f.starter.cfg)
+	f.cfg.Settings.CompactionMode = config.CompactionModeNative
+	f.changeConfig(t, f.cfg)
 	prepared, err := f.starter.PrepareCurrentNode(t.Context(), input, workflowruntime.TaskPromptDeliveryResume)
 	if err != nil {
 		t.Fatal(err)
@@ -110,8 +110,8 @@ func TestTransitionSelectedQuestionsSurviveRetainedToolsAndCompaction(t *testing
 	}); err != nil {
 		t.Fatal(err)
 	}
-	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNative
-	f.changeConfig(t, f.starter.cfg)
+	f.cfg.Settings.CompactionMode = config.CompactionModeNative
+	f.changeConfig(t, f.cfg)
 	f.restartRuntime(t)
 	if _, err := f.controller.ResumeTask(t.Context(), input.Task.ID, nil); err != nil {
 		t.Fatal(err)
@@ -243,8 +243,8 @@ func TestCurrentNodeStartUsesConfiguredFallbackThinking(t *testing.T) {
 
 func TestCurrentNodeStartFailsWhenMaterializedRoleIsRemovedFromConfig(t *testing.T) {
 	f, input := newMaterializedRoleSelectionStart(t)
-	delete(f.starter.cfg.Settings.Subagents, "reviewer")
-	f.changeConfig(t, f.starter.cfg)
+	delete(f.cfg.Settings.Subagents, "reviewer")
+	f.changeConfig(t, f.cfg)
 	if input.ExecutionRoot == nil {
 		t.Fatal("current node start context omitted execution root")
 	}

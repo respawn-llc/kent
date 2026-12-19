@@ -33,9 +33,9 @@ For build and module decisions, see [Mobile architecture](../mobile-architecture
 ## Layout
 
 - Android and iOS must use one adaptive interface for phones, tablets, and foldables.
-- On iOS, portrait windows show one pane. In landscape, when a secondary page is open, the two panes divide the available content width equally. Full-screen pages use the whole content area. The layout does not depend on fold posture or hinge and camera geometry.
-- On Android, when space permits two panes, users must be able to open a page in the secondary pane. When a vertical hinge separates the panes, the app must place one pane on each side.
-- Each secondary pane has its own navigation stack.
+- On iOS, portrait windows must show one pane. In landscape, when a secondary page is open, the two panes must divide the available content width equally. Full-screen pages must use the whole content area. The layout must be independent of fold posture and hinge and camera geometry.
+- On Android, the app must support two panes when space permits. When a vertical hinge separates the panes, the app must place one pane on each side.
+- On both platforms, the secondary pane must accept only pages designed for it. Each secondary pane must have its own navigation stack.
 - When the layout narrows to one pane with a secondary destination open, the app must show that destination full screen. Back must close it and reveal the destination that was on the primary pane.
 
 ## Appearance settings

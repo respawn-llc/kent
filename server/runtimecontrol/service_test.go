@@ -822,7 +822,6 @@ func newRuntimeControlTestServiceWithPersistence(t *testing.T, persistence *sess
 	loaders := testsetup.StaticConfigLoaders(testsetup.ProgrammaticConfigAt(root, store.Meta().WorkspaceRoot, settings, testsetup.OmitReviewerContextWindow))
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
 		ConnectionResolver:            authservice.NewConnectionResolver(root, nil, nil, loaders),
-		PersistenceRoot:               root,
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		ProjectWorkspaceContextReader: cfg.ProjectWorkspaceContextReader,
 		StoreOptions:                  append(persistence.Options(), opts...),

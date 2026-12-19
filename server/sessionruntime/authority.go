@@ -35,7 +35,6 @@ type AuthorityOptions struct {
 	WorkspaceMembership           runtimewire.WorkspaceMembership
 	ProjectWorkspaceContextReader runtime.ProjectWorkspaceContextReader
 	Debug                         bool
-	PersistenceRoot               string
 	Background                    *shelltool.Manager
 	StoreOptions                  []session.StoreOption
 	EventFeed                     AgentResourceEventFeed

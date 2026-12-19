@@ -81,7 +81,21 @@ export async function createDefaultAppServices(): Promise<AppServices | Settings
       storageNamespace: null,
     };
   }
-  const endpoint = browserEndpoint ?? context.serverEndpoint;
+  return servicesForEndpoint(
+    { nativeBridge, initialSettings, logger, homePath: context.homePath },
+    browserEndpoint ?? context.serverEndpoint,
+  );
+}
+
+export function servicesForEndpoint(
+  {
+    nativeBridge,
+    initialSettings,
+    logger,
+    homePath,
+  }: Pick<AppServices, "nativeBridge" | "initialSettings" | "logger" | "homePath">,
+  endpoint: string,
+): AppServices {
   const api = new ApiClient(
     createRpcTransport(endpoint, (error) => {
       void logger.append("error", "Invalid server response.", {
@@ -95,7 +109,7 @@ export async function createDefaultAppServices(): Promise<AppServices | Settings
     initialSettings,
     speech: createSpeechTransfer(nativeBridge, endpoint),
     endpoint,
-    homePath: context.homePath,
+    homePath,
     logger,
     nativeBridge,
     protocolVersion,

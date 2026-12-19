@@ -145,7 +145,6 @@ func newCurrentNodeViewFixture(t *testing.T, requiresApproval bool) currentNodeV
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
 		ConnectionResolver: authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, testsetup.StaticConfigLoaders(cfg)),
 		OpenRunLog:         testsetup.OpenMemoryRunLog,
-		PersistenceRoot:    cfg.PersistenceRoot,
 		StoreOptions:       metadataStore.AuthoritativeSessionStoreOptions(),
 	})
 	quiescence := &currentNodeViewStatusObservationSource{
@@ -408,7 +407,6 @@ func (f currentNodeViewFixture) newAgentAuthority(t *testing.T) (*sessionruntime
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
 		ConnectionResolver:            authservice.NewConnectionResolver(f.cfg.PersistenceRoot, nil, nil, testsetup.StaticConfigLoaders(f.cfg)),
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
-		PersistenceRoot:               f.cfg.PersistenceRoot,
 		ProjectWorkspaceContextReader: f.metadata,
 		StoreOptions:                  f.metadata.AuthoritativeSessionStoreOptions(),
 	})

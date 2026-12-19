@@ -39,7 +39,7 @@ func (s *Starter) PrepareCurrentNode(
 		return workflowexecution.CurrentNodePreparation{}, errors.New("workflow runtime starter closed")
 	}
 	if input.Node.Kind == workflow.NodeKindScript {
-		_, err := currentNodeScriptCommand(input, s.cfg.PersistenceRoot)
+		_, err := currentNodeScriptCommand(input, s.connectionResolver.PersistenceRoot())
 		return workflowexecution.CurrentNodePreparation{}, err
 	}
 	if input.Node.Kind != workflow.NodeKindAgent {
