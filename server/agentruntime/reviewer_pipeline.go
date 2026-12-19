@@ -240,10 +240,12 @@ func (e *Engine) applyReviewerProviderResult(
 ) error {
 	originProvenance := steeringProvenance{exactStep: &prepared.originStepID}
 	if result.err != nil {
-		return e.steerOrdered(
-			originProvenance,
-			steerReviewerErrorIntent(result.err.Error()),
-		)
+		_, failure := runtimeProviderFailure(result.err)
+		detail := result.err.Error()
+		if failure.Refusal == nil && failure.Unavailable == nil {
+			return e.steerOrdered(originProvenance, steerReviewerErrorIntent(detail))
+		}
+		return e.steerOrdered(originProvenance, (steeringReviewerError{detail: detail, failure: &failure}).intent())
 	}
 	suggestions := result.suggestions.Suggestions
 	if len(suggestions) == 0 {

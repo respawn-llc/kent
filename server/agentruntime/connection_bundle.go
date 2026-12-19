@@ -25,6 +25,7 @@ type ConnectionSelectionRequest struct {
 	Failed  *config.ConnectionID
 	Reason  ConnectionSelectionReason
 	Visited map[config.ConnectionID]struct{}
+	Refusal *llmerrors.ProviderRefusal
 }
 
 type PreparedConnection struct {
@@ -116,6 +117,7 @@ func (e *Engine) selectConnectionWithPreparation(ctx context.Context, stepID str
 	if err := e.steer(stepID, steerLocalEntryIntent(storedLocalEntry{
 		Visibility: transcript.EntryVisibilityOngoing, Role: string(transcript.EntryRoleSystem),
 		ConnectionFallback: &notice,
+		ProviderRefusal:    request.Refusal,
 	})); err != nil {
 		return nil, err
 	}
@@ -156,13 +158,18 @@ func withConnectionFallback[T any](
 			return result, err
 		}
 		causes = append(causes, err)
+		refusal := llmerrors.ProviderRefusalFromError(err)
 		next, selectionErr := selectConnection(ctx, ConnectionSelectionRequest{
 			Reason: reason, Failed: textutil.Pointer(current.id), Visited: maps.Clone(visited),
+			Refusal: refusal,
 		})
 		if selectionErr != nil {
 			var unavailable *llmerrors.ConnectionsUnavailableError
 			if errors.As(selectionErr, &unavailable) {
 				return zero, &llmerrors.ConnectionsUnavailableError{Members: unavailable.Members, Causes: causes}
+			}
+			if refusal != nil {
+				return zero, errors.Join(err, selectionErr)
 			}
 			return zero, selectionErr
 		}

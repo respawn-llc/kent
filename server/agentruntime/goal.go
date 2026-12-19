@@ -615,26 +615,58 @@ func (e *Engine) steerRuntimeErrorFeedback(err error) (string, error) {
 }
 
 func runtimeErrorFeedback(err error) (string, steeringIntent) {
+	message, failure := runtimeProviderFailure(err)
+	if failure.Unavailable != nil {
+		return message, steerLocalEntryIntent(storedLocalEntry{
+			Visibility: transcript.EntryVisibilityAuto, Role: string(transcript.EntryRoleDeveloperErrorFeedback),
+			ConnectionsUnavailable: failure.Unavailable,
+		})
+	}
+	detail := message
+	if failure.Refusal != nil {
+		detail = providerRefusalDetail(err, failure.Refusal.Reason)
+	}
+	return message, steerLocalEntryIntent(storedLocalEntry{
+		Visibility:      transcript.EntryVisibilityAuto,
+		Role:            string(transcript.EntryRoleDeveloperErrorFeedback),
+		Text:            detail,
+		ProviderRefusal: failure.Refusal,
+	})
+}
+
+func providerRefusalDetail(err error, reason llmerrors.ProviderRefusalReason) string {
+	var incompatible *llm.RetainedContextCompatibilityError
+	if errors.As(err, &incompatible) {
+		return incompatible.Error()
+	}
+	var provider *llmerrors.ProviderAPIError
+	if reason == llmerrors.OpenCodeAccessDenied && errors.As(err, &provider) {
+		return provider.Message
+	}
+	return ""
+}
+
+func runtimeProviderFailure(err error) (string, transcript.ProviderFailure) {
 	var unavailable *llmerrors.ConnectionsUnavailableError
 	if errors.As(err, &unavailable) {
 		notice := &transcript.ConnectionsUnavailableNotice{Members: unavailable.Members}
 		for _, cause := range unavailable.Causes {
-			notice.Diagnostics = append(notice.Diagnostics, cause.Error())
+			if refusal := llmerrors.ProviderRefusalFromError(cause); refusal != nil {
+				notice.ProviderRefusals = append(notice.ProviderRefusals, *refusal)
+			} else {
+				notice.Diagnostics = append(notice.Diagnostics, cause.Error())
+			}
 		}
-		return err.Error(), steerLocalEntryIntent(storedLocalEntry{
-			Visibility: transcript.EntryVisibilityAuto, Role: string(transcript.EntryRoleDeveloperErrorFeedback),
-			ConnectionsUnavailable: notice,
-		})
+		return err.Error(), transcript.ProviderFailure{Unavailable: notice}
+	}
+	if refusal := llmerrors.ProviderRefusalFromError(err); refusal != nil {
+		return err.Error(), transcript.ProviderFailure{Refusal: refusal}
 	}
 	message := strings.TrimSpace(llm.UserFacingError(err))
 	if message == "" {
 		message = err.Error()
 	}
-	return message, steerLocalEntryIntent(storedLocalEntry{
-		Visibility: transcript.EntryVisibilityAuto,
-		Role:       string(transcript.EntryRoleDeveloperErrorFeedback),
-		Text:       message,
-	})
+	return message, transcript.ProviderFailure{}
 }
 
 func (e *Engine) shouldContinueGoalLoop(ctx context.Context) bool {

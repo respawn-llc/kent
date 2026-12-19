@@ -20,7 +20,7 @@ func openCodeVariant(protocol config.ConnectionProtocol, baseURL string) Provide
 		ReasoningType:      textutil.Value(modelcontract.ReasoningTypeUnencrypted),
 		ResponsesPolicy:    openCodeResponsesPolicy{},
 		RequestCompression: httpcompression.ContentCodingIdentity,
-		NewErrorReducer:    newOpenAICompatibleErrorReducer,
+		NewErrorReducer:    newOpenCodeErrorReducer,
 		Capabilities: ProviderCapabilities{
 			ProviderID:           string(protocol),
 			SupportsResponsesAPI: true,

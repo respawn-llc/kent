@@ -10,6 +10,7 @@ import (
 	"core/server/llm"
 	"core/shared/config"
 	"core/shared/llmerrors"
+	"core/shared/textutil"
 )
 
 type ConnectionResolver struct {
@@ -57,10 +58,13 @@ func (r *ConnectionResolver) resolveTarget(raw *string) (ResolvedConnection, con
 	return connection, app.Settings, err
 }
 
-func (r *ConnectionResolver) apiKey(id config.ConnectionID, name string) (string, error) {
+func (r *ConnectionResolver) apiKey(id config.ConnectionID, protocol config.ConnectionProtocol, name string) (string, error) {
 	value, present := r.environment(name)
 	if !present || value == "" {
-		return "", fmt.Errorf("connection %s requires server environment variable %s; set it in %s or the server launch environment, then restart the server", id, name, filepath.Join(r.root, ".env"))
+		return "", &llmerrors.MissingAPIKeyError{
+			ConnectionID: id, Protocol: protocol,
+			Environment: llmerrors.APIKeyEnvironment{Variable: name, EnvFile: textutil.Value(filepath.Join(r.root, ".env"))},
+		}
 	}
 	return value, nil
 }
@@ -69,6 +73,7 @@ type connectionSnapshot struct {
 	connection ResolvedConnection
 	settings   config.Settings
 	oauth      *auth.OAuthMethod
+	apiKey     *string
 	failure    error
 	pending    *pendingConnection
 }
@@ -94,7 +99,12 @@ func (r *ConnectionResolver) snapshot(ctx context.Context, raw *string) (connect
 			snapshot.failure = fmt.Errorf("connection %s: %w; sign in to this connection", connection.ID, auth.ErrAuthNotConfigured)
 		}
 	} else if name := connection.Definition.EnvironmentVariable; name != nil {
-		_, snapshot.failure = r.apiKey(connection.ID, *name)
+		key, err := r.apiKey(connection.ID, connection.Definition.Protocol, *name)
+		if err != nil {
+			snapshot.failure = err
+		} else if connection.Definition.Protocol == config.ConnectionOpenCodeGo {
+			snapshot.apiKey = &key
+		}
 	}
 	return snapshot, nil
 }
@@ -135,7 +145,7 @@ func (r *ConnectionResolver) ResolveDefinitionAuth(ctx context.Context, id confi
 			return nil, nil
 		}
 		name := *definition.EnvironmentVariable
-		value, err := r.apiKey(id, name)
+		value, err := r.apiKey(id, definition.Protocol, name)
 		if err != nil {
 			return nil, err
 		}

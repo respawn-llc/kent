@@ -31,8 +31,9 @@ func reviewerErrorChatEntryFromSessionRecord(
 		Visibility:          transcript.EntryVisibilityOngoing,
 		CommittedProvenance: cloneTranscriptCommittedRowProvenance(provenance),
 		ReviewerError: &ReviewerErrorChatEntry{
-			ID:     record.ID,
-			Detail: record.Detail,
+			ID:      record.ID,
+			Detail:  record.Detail,
+			Failure: record.Failure,
 		},
 	}
 }

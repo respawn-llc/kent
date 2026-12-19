@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 
+	"core/cli/tui/transcriptrender"
 	authpb "core/shared/protoapi/gen/kent/api/auth"
 )
 
@@ -98,6 +99,9 @@ func subscriptionInfoFromFacts(facts *authpb.SubscriptionFacts) SubscriptionInfo
 	if !facts.GetApplicable() {
 		return SubscriptionInfo{}
 	}
+	if facts.GetQuotaSource() == authpb.SubscriptionQuotaSource_SUBSCRIPTION_QUOTA_SOURCE_OPENCODE_GO {
+		return openCodeSubscriptionInfo(facts)
+	}
 	if facts.GetFailure() != nil {
 		cause := strings.TrimSpace(facts.GetFailure().GetCause())
 		summary := "Subscription unavailable: " + cause
@@ -122,6 +126,33 @@ func subscriptionInfoFromFacts(facts *authpb.SubscriptionFacts) SubscriptionInfo
 		FailureClassification: facts.FailureClassification,
 		Windows:               subscriptionWindowsFromFacts(facts.GetWindows()),
 	}
+}
+
+func openCodeSubscriptionInfo(facts *authpb.SubscriptionFacts) SubscriptionInfo {
+	info := SubscriptionInfo{
+		Applicable: true, Summary: "OpenCode Go usage", QuotaSource: facts.QuotaSource,
+	}
+	if failure := facts.GetOpencodeGoFailure(); failure != nil {
+		switch failure.Reason {
+		case authpb.OpenCodeGoUsageFailureReason_OPEN_CODE_GO_USAGE_FAILURE_REASON_API_KEY_MISSING:
+			info.Error = transcriptrender.SetAPIKeyEnvironmentAction(failure.GetApiKeyEnvironment())
+		case authpb.OpenCodeGoUsageFailureReason_OPEN_CODE_GO_USAGE_FAILURE_REASON_API_KEY_REJECTED:
+			info.Error = transcriptrender.OpenCodeReplaceKeyAction
+		case authpb.OpenCodeGoUsageFailureReason_OPEN_CODE_GO_USAGE_FAILURE_REASON_SUBSCRIPTION_UNAVAILABLE:
+			info.Error = transcriptrender.OpenCodeCheckSubscriptionAction
+		default:
+			info.Error = "OpenCode Go usage is temporarily unavailable. Reopen /status to check again."
+		}
+		info.Summary += ": " + info.Error
+		return info
+	}
+	for _, window := range facts.GetOpencodeGoWindows() {
+		info.Windows = append(info.Windows, SubscriptionWindow{
+			Label:       transcriptrender.OpenCodeGoWindowLabel(window.Window),
+			UsedPercent: float64(window.GetUsedPercent()), ResetAt: window.GetResetAt().AsTime(),
+		})
+	}
+	return info
 }
 
 func subscriptionWindowsFromFacts(facts []*authpb.SubscriptionWindowFacts) []SubscriptionWindow {
@@ -267,6 +298,10 @@ func authDisplayProviderLabel(provider string) string {
 		return "OpenAI"
 	case "openai-compatible":
 		return "OpenAI-compatible"
+	case "opencode-go":
+		return "OpenCode Go"
+	case "opencode-console":
+		return "OpenCode Console"
 	default:
 		return strings.TrimSpace(provider)
 	}

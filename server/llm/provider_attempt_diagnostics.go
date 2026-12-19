@@ -97,6 +97,10 @@ func (a *providerAttemptDiagnostic) observeResponse(eventType string, response r
 }
 
 func (a *providerAttemptDiagnostic) finish(ctx context.Context, response *http.Response, err error) {
+	a.finishWithCredential(ctx, response, err, nil)
+}
+
+func (a *providerAttemptDiagnostic) finishWithCredential(ctx context.Context, response *http.Response, err error, credential *string) {
 	if a == nil {
 		return
 	}
@@ -111,7 +115,11 @@ func (a *providerAttemptDiagnostic) finish(ctx context.Context, response *http.R
 	var requestID *string
 	if response != nil {
 		status = textutil.Value(response.StatusCode)
-		requestID = textutil.OptionalTrimmedString(response.Header.Get("x-request-id"))
+		id := response.Header.Get("x-request-id")
+		if credential != nil {
+			id = sanitizeOpenCodeDiagnostic(id, *credential, 100)
+		}
+		requestID = textutil.OptionalTrimmedString(id)
 	}
 	var code *UnifiedErrorCode
 	var providerError *ProviderAPIError
