@@ -102,10 +102,11 @@ it("keeps a visible commentary anchor when tools between it and a final answer a
   const option = await identifyOptions(user, [text.comment, tools]);
   await choose(user, option(text.comment), true);
   await choose(user, option(tools), true);
+  const commentaryStart = rowStart(list, text.comment);
   act(() => {
     geometry.resize(list, 180);
   });
-  scroll(list, rowStart(list, text.comment) - 13, "older");
+  scroll(list, commentaryStart - 13, "older");
   await settleLayout();
   expect(rowTop(list, text.comment)).toBe(13);
   const distance = rowTop(list, text.final) - rowTop(list, text.comment);
@@ -143,10 +144,11 @@ it("preserves the first surviving detail after the prior visible tool rows disap
   await choose(user, option(toolProbe), true);
   await choose(user, option(text.reason), true);
   const list = screen.getByRole("list");
+  const toolStart = rowStart(list, toolProbe);
   act(() => {
     geometry.resize(list, 160);
   });
-  scroll(list, rowStart(list, toolProbe) + 10, "older");
+  scroll(list, toolStart + 10, "older");
   await settleLayout();
   const offset = rowTop(list, text.reason);
   expect(rowTop(list, toolProbe)).toBe(-10);
@@ -192,10 +194,11 @@ it("preserves the message offset when different checkboxes show the same number 
   expectOrder(command, anchor);
   const list = screen.getByRole("list");
   const originalHeight = list.scrollHeight;
+  const initialStart = rowStart(list, anchor);
   act(() => {
     geometry.resize(list, 160);
   });
-  scroll(list, rowStart(list, anchor) - 13, "older");
+  scroll(list, initialStart - 13, "older");
   await settleLayout();
   const originalStart = rowStart(list, anchor);
   expect(rowTop(list, anchor)).toBe(13);
@@ -812,9 +815,8 @@ it("uses the current choice on a newly compacted tail and follows a new answer",
   const compaction = {
     StepID: activity.ActiveStep.StepID,
     Mode: "manual",
-    Count: status.SessionStatus.CompactionCount,
   } as const;
-  const finished = compaction.Count + 1;
+  const finished = status.SessionStatus.CompactionCount + 1;
   const carryover = notice(10, text.carryover, "info", "manual_compaction_carryover");
   await send(
     {
@@ -822,7 +824,7 @@ it("uses the current choice on a newly compacted tail and follows a new answer",
       sequence: 2,
       payload: { Version: { ...status.RuntimeReadModelUpdate.Version, Sequence: 3 }, Activity: activity },
     },
-    { kind: "compaction_status", sequence: 3, payload: { ...compaction, State: "started" } },
+    { kind: "compaction_status", sequence: 3, payload: { ...compaction, State: "started", Count: 0 } },
     { kind: "committed_row", sequence: 4, payload: carryover },
     {
       kind: "compaction_status",
