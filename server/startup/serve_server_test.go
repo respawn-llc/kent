@@ -97,7 +97,7 @@ func startServeTestServer(t *testing.T, request Request) *ServeServer {
 func newMemoryServeTestServer(t *testing.T, request Request, store *metadata.Store) *ServeServer {
 	t.Helper()
 	req := serverbootstrap.Request(request)
-	root, err := config.ResolvePersistenceRoot(req.LoadOptions.ConfigRoot)
+	root, origin, err := config.ResolvePersistenceRootWithOrigin(req.LoadOptions.ConfigRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,11 +123,13 @@ func newMemoryServeTestServer(t *testing.T, request Request, store *metadata.Sto
 	if err := proxyhttp.Configure(proxy); err != nil {
 		t.Fatal(err)
 	}
+	req.LoadOptions.ConfigRoot = root
 	resolved, err := serverbootstrap.ResolveConfig(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg := resolved.Config
+	cfg.Source.Sources["persistence_root"] = origin
 	signInCtx, cancelSignIn := context.WithCancel(t.Context())
 	t.Cleanup(cancelSignIn)
 	authSupport, err := serverbootstrap.BuildAuthSupport(signInCtx, root, auth.NewFileStore(config.GlobalAuthConfigPath(cfg)), environment.Lookup, config.Loaders{})
@@ -920,11 +922,7 @@ func startDeferredOnboarding(t *testing.T) *ServeServer {
 	t.Setenv("HOME", t.TempDir())
 	configureServeTestServerPort(t)
 
-	server, err := StartServeServer(t.Context(), Request{WorkspaceRoot: workspace, WorkspaceRootExplicit: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = server.Close() })
+	server := startServeTestServer(t, Request{WorkspaceRoot: workspace, WorkspaceRootExplicit: true})
 	if server.Core != nil || server.deps == nil {
 		t.Fatal("expected missing-config serve startup surface")
 	}
