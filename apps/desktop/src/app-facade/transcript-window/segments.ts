@@ -5,10 +5,14 @@ import { committedItem, locatorKey } from "./renderSlots";
 import type { CommittedRow, ResidentSegments, Segment, TranscriptPageRequest } from "./types";
 
 export function compareRows(left: CommittedRow, right: CommittedRow): number {
-  return (
-    left.Locator.event_sequence - right.Locator.event_sequence ||
-    left.Locator.row_ordinal - right.Locator.row_ordinal
-  );
+  return compareTranscriptLocators(left.Locator, right.Locator);
+}
+
+export function compareTranscriptLocators(
+  left: CommittedRow["Locator"],
+  right: CommittedRow["Locator"],
+): number {
+  return left.event_sequence - right.event_sequence || left.row_ordinal - right.row_ordinal;
 }
 
 export function validateSegment(segment: Segment): void {

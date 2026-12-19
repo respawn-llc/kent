@@ -5,16 +5,18 @@ import {
   VirtualizedInfiniteList,
   type VirtualizedEndAnchoring,
   type VirtualizedInfiniteListBoundaryState,
+  type VisibleReadingItem,
   useStableCallback,
 } from "@/ui";
-import type {
-  ChatTranscriptPresentationUpdate,
-  TranscriptReasoningDisplayGroup,
-  TranscriptDirection,
-  TranscriptRenderItem,
-  TranscriptRenderSlots,
-  TranscriptWindowInput,
-  TranscriptWindowSnapshot,
+import {
+  compareTranscriptLocators,
+  type ChatTranscriptPresentationUpdate,
+  type TranscriptReasoningDisplayGroup,
+  type TranscriptDirection,
+  type TranscriptRenderItem,
+  type TranscriptRenderSlots,
+  type TranscriptWindowInput,
+  type TranscriptWindowSnapshot,
 } from "@/app-facade";
 import "./transcriptWindow.css";
 
@@ -103,6 +105,7 @@ export function TranscriptWindowView({
       opening,
       update: presentationUpdate,
       explicit: scrollRequest,
+      selection: snapshot?.selection,
       bottomInset,
       newerAvailable,
       localMessages,
@@ -167,6 +170,7 @@ export function TranscriptWindowView({
         isFetchingPreviousPage={olderPage.fetching}
         items={items}
         onViewportItems={snapshot?.canTrimHistory ? observeViewport : undefined}
+        readingAnchorSelection={readingSelection(snapshot?.selection, atTail && !newerAvailable)}
         pinnedItemKeys={pinnedItemKeys}
         loadMoreKey={newerPage.key}
         nextBoundary={nextBoundary}
@@ -205,6 +209,68 @@ function visibleCommittedRows(
 ): Extract<TranscriptRenderItem, { state: "committed" }>["row"][] {
   if (item.kind === "reasoning_group") return item.members.flatMap(visibleCommittedRows);
   return "row" in item ? [item.row] : [];
+}
+
+function isMessage(item: ViewItem): boolean {
+  return item.kind === "user" || item.kind === "assistant" || item.kind === "local-message";
+}
+
+function readingSelection(selection: TranscriptWindowSnapshot["selection"], following: boolean) {
+  return selection === undefined
+    ? undefined
+    : { revision: selection, following, capture: captureReadingAnchor };
+}
+
+function captureReadingAnchor(visible: readonly VisibleReadingItem<ViewItem>[]) {
+  const captured = visible.flatMap(({ item, top }) =>
+    item.kind === "status" || item.kind === "failure"
+      ? []
+      : [
+          {
+            key: presentationKey(item),
+            memberKeys: item.kind === "reasoning_group" ? item.members.map((member) => member.key) : [],
+            message: isMessage(item),
+            top,
+          },
+        ],
+  );
+  if (captured.length === 0) return null;
+  const locator = visible.flatMap(({ item }) => visibleCommittedRows(item))[0]?.Locator;
+  return (current: readonly ViewItem[]) => resolveReadingAnchor(captured, locator, current);
+}
+
+function resolveReadingAnchor(
+  captured: readonly Readonly<{
+    key: string;
+    memberKeys: readonly string[];
+    message: boolean;
+    top: number;
+  }>[],
+  locator: ReturnType<typeof visibleCommittedRows>[number]["Locator"] | undefined,
+  current: readonly ViewItem[],
+) {
+  const keys = new Map(current.map((item) => [presentationKey(item), item] as const));
+  const survivors = captured.flatMap(({ key, top, message, memberKeys }) => {
+    if (keys.has(key)) return [{ key, top, message }];
+    if (memberKeys.length === 0) return [];
+    const group = current.find(
+      (candidate) =>
+        candidate.kind === "reasoning_group" &&
+        candidate.members.some((member) => memberKeys.includes(member.key)),
+    );
+    return group === undefined ? [] : [{ key: presentationKey(group), top, message: false }];
+  });
+  const survivor = survivors.find((candidate) => candidate.message) ?? survivors[0];
+  if (survivor !== undefined) return survivor;
+  if (locator === undefined) return null;
+  let predecessor: ViewItem | undefined;
+  for (const item of current) {
+    if (!isMessage(item) || !("row" in item)) continue;
+    const order = compareTranscriptLocators(item.row.Locator, locator);
+    if (order >= 0) return { key: presentationKey(item), top: 0 };
+    predecessor = item;
+  }
+  return predecessor === undefined ? null : { key: presentationKey(predecessor), top: 0 };
 }
 
 function windowEdges(snapshot: TranscriptWindowSnapshot | null) {
@@ -300,6 +366,7 @@ function transcriptPagination(boundary: TranscriptWindowSnapshot["older"] | null
 }
 
 type TranscriptEndInput = Readonly<{
+  selection: TranscriptWindowSnapshot["selection"];
   opening: TranscriptWindowSnapshot["opening"]["kind"] | "local";
   update: ChatTranscriptPresentationUpdate | undefined;
   explicit: symbol | null | undefined;
@@ -502,16 +569,7 @@ function useTranscriptEndRequest(
   const [request, setRequest] = useState<VirtualizedEndAnchoring["scrollRequest"]>(() =>
     input.opening === "ready" ? { kind: "open" } : null,
   );
-  if (
-    previous.update === input.update &&
-    previous.explicit === input.explicit &&
-    previous.opening === input.opening &&
-    previous.bottomInset === input.bottomInset &&
-    previous.newerAvailable === input.newerAvailable &&
-    sameLocalMessageMembership(previous.localMessages, input.localMessages)
-  ) {
-    return request;
-  }
+  if (sameEndInput(previous, input)) return request;
   setPrevious(input);
   const kind = transcriptEndRequestKind(
     previous,
@@ -526,6 +584,18 @@ function useTranscriptEndRequest(
   return request;
 }
 
+function sameEndInput(left: TranscriptEndInput, right: TranscriptEndInput): boolean {
+  return (
+    left.update === right.update &&
+    left.selection === right.selection &&
+    left.explicit === right.explicit &&
+    left.opening === right.opening &&
+    left.bottomInset === right.bottomInset &&
+    left.newerAvailable === right.newerAvailable &&
+    sameLocalMessageMembership(left.localMessages, right.localMessages)
+  );
+}
+
 function transcriptEndRequestKind(
   previous: TranscriptEndInput,
   current: TranscriptEndInput,
@@ -534,8 +604,7 @@ function transcriptEndRequestKind(
 ): NonNullable<VirtualizedEndAnchoring["scrollRequest"]>["kind"] | null {
   if (current.explicit != null && previous.explicit !== current.explicit) return "jump";
   if (previous.opening !== "ready" && current.opening === "ready") return "open";
-  // New rows go before Thinking Status, so the virtualizer's last key is stable.
-  if (following.exact && insertsTranscriptRows(update, current.transcriptRowArrived)) return "follow";
+  if (following.exact && needsExactTailFollow(previous, current, update)) return "follow";
   if (!following.near) return null;
   if (previous.bottomInset !== current.bottomInset) return "follow";
   if (!sameLocalMessageMembership(previous.localMessages, current.localMessages)) return "follow";
@@ -543,11 +612,17 @@ function transcriptEndRequestKind(
   return null;
 }
 
-function insertsTranscriptRows(
+function needsExactTailFollow(
+  previous: TranscriptEndInput,
+  current: TranscriptEndInput,
   update: ChatTranscriptPresentationUpdate["kind"] | undefined,
-  transcriptRowArrived: boolean,
 ) {
-  return update === "append" || (update === "content" && transcriptRowArrived);
+  // New rows go before Thinking Status, so the virtualizer's last key is stable.
+  return (
+    previous.selection !== current.selection ||
+    update === "append" ||
+    (update === "content" && current.transcriptRowArrived)
+  );
 }
 
 function transcriptBoundary(

@@ -1,4 +1,5 @@
 export { TranscriptWindow } from "./transcriptWindow";
+export { compareTranscriptLocators } from "./segments";
 export {
   detailedTranscript,
   isAskQuestionToolRow,
