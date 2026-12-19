@@ -43,7 +43,10 @@ func (r *ConnectionResolver) Resolve(settings config.Settings) (ResolvedConnecti
 		return ResolvedConnection{}, err
 	}
 	id := *selected
-	return ResolvedConnection{ID: id, Definition: definition, Auth: connectionAuth{owner: r, id: id}}, nil
+	return ResolvedConnection{
+		ID: id, Definition: definition,
+		Auth: connectionAuth{owner: r, id: id, protocol: definition.Protocol, endpoint: textutil.Pointer(definition.Endpoint)},
+	}, nil
 }
 
 func (r *ConnectionResolver) resolveTarget(raw *string) (ResolvedConnection, config.Settings, error) {
@@ -110,13 +113,15 @@ func (r *ConnectionResolver) snapshot(ctx context.Context, raw *string) (connect
 }
 
 type connectionAuth struct {
-	owner *ConnectionResolver
-	id    config.ConnectionID
+	owner    *ConnectionResolver
+	id       config.ConnectionID
+	protocol config.ConnectionProtocol
+	endpoint *string
 }
 
 func (a connectionAuth) ResolveDispatchAuth(ctx context.Context) (*llm.DispatchAuth, error) {
-	// Definition edits change credential references for future dispatches;
-	// a runtime client retains only the connection identity.
+	// Credential references can change between dispatches. The runtime
+	// client's protocol and destination are fixed at construction.
 	app, err := a.owner.loadGlobal(config.LoadOptions{ConfigRoot: a.owner.root})
 	if err != nil {
 		return nil, &llm.AuthError{ConnectionID: &a.id, Err: err}
@@ -124,6 +129,10 @@ func (a connectionAuth) ResolveDispatchAuth(ctx context.Context) (*llm.DispatchA
 	definition, present := app.Settings.Connections[a.id]
 	if !present {
 		return nil, &llm.AuthError{ConnectionID: &a.id, Err: &llmerrors.ConnectionRemovedError{ID: a.id}}
+	}
+	if definition.Protocol != a.protocol || !textutil.EqualOptional(definition.Endpoint, a.endpoint) {
+		return nil, &llm.AuthError{ConnectionID: &a.id, Err: fmt.Errorf(
+			"provider connection %q changed its protocol or endpoint; start a new session or restore the original protocol and endpoint", a.id)}
 	}
 	return a.owner.ResolveDefinitionAuth(ctx, a.id, definition)
 }

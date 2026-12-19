@@ -8,8 +8,11 @@ export function providerRefusalText(refusal: ChatProviderRefusal, t: TFunction):
   let diagnosis: string;
   if (refusal.reason === "missingKey") {
     diagnosis = openCodeMissingKey(t, refusal);
-  } else if (refusal.reason === "goQuotaExhausted" && refusal.period !== null) {
-    diagnosis = t("subscriptionUsage.openCode.goQuotaExhaustedWindow", {
+  } else if (
+    (refusal.reason === "goQuotaExhausted" || refusal.reason === "rateLimited") &&
+    refusal.period !== null
+  ) {
+    diagnosis = t(`subscriptionUsage.openCode.${refusal.reason}Window`, {
       window: t(`subscriptionUsage.${refusal.period}`),
     });
   } else {
@@ -34,8 +37,11 @@ export function providerRefusalText(refusal: ChatProviderRefusal, t: TFunction):
 }
 
 export function connectionsUnavailableText(unavailable: ChatConnectionsUnavailable, t: TFunction): string {
+  const refusals = unavailable.providerRefusals ?? [];
+  const lastRefusal = refusals.at(-1);
   return [
     t("chatTranscript.notice.connectionsUnavailable"),
+    ...(lastRefusal === undefined ? [] : [providerRefusalText(lastRefusal, t)]),
     ...unavailable.members.map((member) =>
       member.available_at === null
         ? t("chatTranscript.notice.connectionAlreadyAttempted", { id: member.id })
@@ -44,7 +50,7 @@ export function connectionsUnavailableText(unavailable: ChatConnectionsUnavailab
             time: new Date(member.available_at).toLocaleString(),
           }),
     ),
-    ...(unavailable.providerRefusals ?? []).map((refusal) => providerRefusalText(refusal, t)),
+    ...refusals.slice(0, -1).map((refusal) => providerRefusalText(refusal, t)),
     ...unavailable.diagnostics,
   ].join("\n");
 }

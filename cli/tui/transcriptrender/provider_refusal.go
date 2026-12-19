@@ -42,16 +42,20 @@ func ProviderRefusalText(refusal *transcriptpb.ProviderRefusalFacts) string {
 	}
 	var diagnosis string
 	switch refusal.Reason {
-	case transcriptpb.ProviderRefusalReason_PROVIDER_REFUSAL_REASON_OPENCODE_GO_QUOTA_EXHAUSTED:
-		diagnosis = "OpenCode Go usage limit reached."
-		if window := OpenCodeGoWindowLabel(refusal.GetWindow()); window != "" {
-			diagnosis = fmt.Sprintf("OpenCode Go usage limit reached (%s).", window)
+	case transcriptpb.ProviderRefusalReason_PROVIDER_REFUSAL_REASON_OPENCODE_GO_QUOTA_EXHAUSTED,
+		transcriptpb.ProviderRefusalReason_PROVIDER_REFUSAL_REASON_OPENCODE_RATE_LIMITED:
+		exhausted := refusal.Reason == transcriptpb.ProviderRefusalReason_PROVIDER_REFUSAL_REASON_OPENCODE_GO_QUOTA_EXHAUSTED
+		diagnosis = "OpenCode rate-limited the request"
+		if exhausted {
+			diagnosis = "OpenCode Go usage limit reached"
 		}
-		if refusal.ResetAt == nil {
+		if window := OpenCodeGoWindowLabel(refusal.GetWindow()); window != "" {
+			diagnosis += fmt.Sprintf(" (%s)", window)
+		}
+		diagnosis += "."
+		if exhausted && refusal.ResetAt == nil {
 			diagnosis += " Check OpenCode Go usage in /status for reset times."
 		}
-	case transcriptpb.ProviderRefusalReason_PROVIDER_REFUSAL_REASON_OPENCODE_RATE_LIMITED:
-		diagnosis = "OpenCode rate-limited the request."
 	case transcriptpb.ProviderRefusalReason_PROVIDER_REFUSAL_REASON_OPENCODE_BILLING_REQUIRED:
 		diagnosis = "OpenCode declined the charge. Check the workspace balance, credit or invoices in OpenCode Console → Billing."
 	case transcriptpb.ProviderRefusalReason_PROVIDER_REFUSAL_REASON_OPENCODE_CREDIT_LIMIT_EXCEEDED:

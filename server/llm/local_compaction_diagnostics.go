@@ -34,22 +34,22 @@ type compactionOutputDiagnostic struct {
 	refusalPresent   bool
 }
 
-func describeCompactionOutput(eventType string, response responses.Response) *compactionOutputDiagnostic {
+func (a *providerAttemptDiagnostic) describeCompactionOutput(eventType string, response responses.Response) *compactionOutputDiagnostic {
 	output := &compactionOutputDiagnostic{
-		terminalEvent: boundedDiagnosticMetadata(eventType),
+		terminalEvent: a.boundedDiagnosticMetadata(eventType),
 		itemCount:     len(response.Output),
 		items:         make([]compactionOutputItemDiagnostic, 0, min(len(response.Output), compactionDiagnosticItemLimit)),
 	}
 	if response.JSON.Status.Valid() {
-		output.status = textutil.Value(boundedDiagnosticMetadata(string(response.Status)))
+		output.status = textutil.Value(a.boundedDiagnosticMetadata(string(response.Status)))
 	}
 	if response.JSON.IncompleteDetails.Valid() && response.IncompleteDetails.JSON.Reason.Valid() {
-		output.incompleteReason = textutil.Value(boundedDiagnosticMetadata(response.IncompleteDetails.Reason))
+		output.incompleteReason = textutil.Value(a.boundedDiagnosticMetadata(response.IncompleteDetails.Reason))
 	}
 	for index, item := range response.Output {
-		detail := compactionOutputItemDiagnostic{Type: boundedDiagnosticMetadata(item.Type)}
+		detail := compactionOutputItemDiagnostic{Type: a.boundedDiagnosticMetadata(item.Type)}
 		if item.JSON.Phase.Valid() {
-			detail.Phase = textutil.Value(boundedDiagnosticMetadata(string(item.Phase)))
+			detail.Phase = textutil.Value(a.boundedDiagnosticMetadata(string(item.Phase)))
 		}
 		for _, part := range item.Content {
 			switch part.Type {
@@ -119,6 +119,10 @@ func (a *providerAttemptDiagnostic) diagnoseEmptyLocalCompaction(ctx context.Con
 	)
 }
 
-func boundedDiagnosticMetadata(value string) string {
-	return value[:min(len(value), 64)]
+func (a *providerAttemptDiagnostic) boundedDiagnosticMetadata(value string) string {
+	const limit = 64
+	if a.credential != nil {
+		return sanitizeOpenCodeDiagnostic(value, *a.credential, limit)
+	}
+	return value[:min(len(value), limit)]
 }

@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"core/shared/config"
 	"core/shared/llmerrors"
@@ -30,23 +32,71 @@ func newOpenCodeErrorReducer(providerID string) ProviderErrorReducer {
 	}}
 }
 
-type openCodeErrorEnvelope struct {
-	Error    json.RawMessage `json:"error"`
-	Metadata json.RawMessage `json:"metadata"`
+type openCodeErrorObject map[string]json.RawMessage
+
+// Match JSON names exactly and reject repeated keys in objects that supply
+// refusal facts. The enclosing json.Unmarshal validates the entire document.
+func (o *openCodeErrorObject) UnmarshalJSON(raw []byte) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	token, err := decoder.Token()
+	if err != nil {
+		return err
+	}
+	if token == nil {
+		*o = nil
+		return nil
+	}
+	if token != json.Delim('{') {
+		return errors.New("expected an OpenCode error object")
+	}
+	fields := make(openCodeErrorObject)
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		key, ok := token.(string)
+		if !ok {
+			return errors.New("expected an OpenCode error object key")
+		}
+		if _, repeated := fields[key]; repeated {
+			return errors.New("duplicate OpenCode error object key")
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return err
+		}
+		fields[key] = value
+	}
+	*o = fields
+	return nil
 }
 
-type openCodeErrorData struct {
-	Error struct {
-		Type    string `json:"type"`
-		Code    string `json:"code"`
-		Message string `json:"message"`
+func (o openCodeErrorObject) text(key string) string {
+	var value string
+	if raw, present := o[key]; present {
+		_ = json.Unmarshal(raw, &value)
 	}
-	Metadata struct {
-		LimitName string `json:"limitName"`
-		ResetsAt  string `json:"resetsAt"`
-		Reason    string `json:"reason"`
-		Workspace string `json:"workspace"`
+	return value
+}
+
+func readOpenCodeError(body io.Reader) (failure, metadata openCodeErrorObject) {
+	const maxBodyBytes = 64 * 1024
+	raw, err := io.ReadAll(io.LimitReader(body, maxBodyBytes+1))
+	if err != nil || len(raw) > maxBodyBytes || !utf8.Valid(raw) {
+		return nil, nil
 	}
+	var envelope openCodeErrorObject
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		return nil, nil
+	}
+	if field, ok := envelope["error"]; ok && json.Unmarshal(field, &failure) != nil {
+		return nil, nil
+	}
+	if field, ok := envelope["metadata"]; ok && json.Unmarshal(field, &metadata) != nil {
+		return nil, nil
+	}
+	return failure, metadata
 }
 
 func (r openCodeErrorReducer) Reduce(err error, response *http.Response) (*ProviderAPIError, bool) {
@@ -57,24 +107,18 @@ func (r openCodeErrorReducer) Reduce(err error, response *http.Response) (*Provi
 		}
 		return r.reduceFromStreamError(err, newResponsesStatus(response))
 	}
-	var data openCodeErrorData
+	var failure, metadata openCodeErrorObject
 	if response.Body != nil {
 		defer response.Body.Close()
-		var envelope openCodeErrorEnvelope
-		if json.NewDecoder(io.LimitReader(response.Body, 64*1024)).Decode(&envelope) == nil {
-			// The envelope has valid JSON. Type errors in optional fields leave
-			// those fields absent without masking a valid nested error type.
-			_ = json.Unmarshal(envelope.Error, &data.Error)
-			_ = json.Unmarshal(envelope.Metadata, &data.Metadata)
-		}
+		failure, metadata = readOpenCodeError(response.Body)
 	}
 	status := response.StatusCode
-	typ := data.Error.Type
+	typ, code := failure.text("type"), failure.text("code")
 	goRoute := r.providerID == string(config.ConnectionOpenCodeGo)
 	result := &ProviderAPIError{
 		ProviderID: r.providerID, StatusCode: &status,
-		Code:         classifyResponsesErrorCode(&status, data.Error.Code),
-		ProviderType: typ, ProviderCode: data.Error.Code, Message: data.Error.Message,
+		Code:         classifyResponsesErrorCode(&status, code),
+		ProviderType: typ, ProviderCode: code, Message: failure.text("message"),
 	}
 	var refusal *llmerrors.ProviderRefusal
 	switch status {
@@ -84,7 +128,7 @@ func (r openCodeErrorReducer) Reduce(err error, response *http.Response) (*Provi
 		refusal = &llmerrors.ProviderRefusal{Reason: llmerrors.OpenCodeAccessDenied}
 		if typ == "authentication_error" || typ == "AuthError" {
 			refusal.Reason, result.Code = llmerrors.OpenCodeAPIKeyRejected, UnifiedErrorCodeAuthentication
-		} else if goRoute && (typ == "EntitlementError" || (typ == "permission_error" && data.Metadata.Workspace != "" && openCodeSubscriptionStanding(data.Metadata.Reason))) {
+		} else if goRoute && (typ == "EntitlementError" || (typ == "permission_error" && metadata.text("workspace") != "" && openCodeSubscriptionStanding(metadata.text("reason")))) {
 			refusal.Reason, result.Code = llmerrors.OpenCodeGoUnavailable, llmerrors.UnifiedErrorCodeEntitlement
 		}
 	case http.StatusPaymentRequired:
@@ -100,8 +144,8 @@ func (r openCodeErrorReducer) Reduce(err error, response *http.Response) (*Provi
 			refusal.Reason, result.Code = llmerrors.OpenCodeGoQuotaExhausted, UnifiedErrorCodeUsageExhausted
 		}
 		if goRoute {
-			refusal.Window = openCodeQuotaWindow(data.Metadata.LimitName)
-			if at, err := time.Parse(time.RFC3339, data.Metadata.ResetsAt); err == nil && !at.IsZero() {
+			refusal.Window = openCodeQuotaWindow(metadata.text("limitName"))
+			if at, err := time.Parse(time.RFC3339, metadata.text("resetsAt")); err == nil && !at.IsZero() {
 				refusal.ResetAt = &at
 			}
 		}

@@ -160,7 +160,7 @@ func consumeResponsesStream(
 	attempt *providerAttemptDiagnostic,
 	errorMapper responsesRequestErrorMapper,
 ) (result ResponsesResponse, err error) {
-	defer func() { attempt.finishWithCredential(ctx, rawResp, err, errorMapper.credential) }()
+	defer func() { attempt.finish(ctx, rawResp, err) }()
 	providerID := variant.ProviderID
 	accumulator := newResponseStreamAccumulator(callbacks, windowTokens, variant.ResponsesPolicy)
 	accumulator.attempt = attempt
@@ -482,7 +482,7 @@ func (t *HTTPTransport) compactResponsesTriggerV2(ctx context.Context, request R
 		payload,
 	)
 	attempt := t.startProviderAttempt(ctx, request, responsesDispatchPreparation{
-		mode: mode, variant: variant, projection: projection,
+		authHeader: authHeader, mode: mode, variant: variant, projection: projection,
 	}, requestEvidence.RequestedServiceTier, providerAttemptCompact)
 	defer func() { attempt.finish(ctx, rawResp, err) }()
 	stream := service.NewStreaming(watchdog.ctx, payload, reqOpts...)

@@ -4,6 +4,7 @@ export const openCodeEnglish = {
   goQuotaExhaustedWindow: "OpenCode Go usage limit reached ({{window}}).",
   checkReset: "Check Subscription usage for reset times.",
   rateLimited: "OpenCode rate-limited the request.",
+  rateLimitedWindow: "OpenCode rate-limited the request ({{window}}).",
   billingRequired:
     "OpenCode declined the charge. Check the workspace balance, credit or invoices in OpenCode Console → Billing.",
   creditLimitExceeded:
