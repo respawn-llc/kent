@@ -43,7 +43,7 @@ func TestChatAgentMutationAllocatesActualMemberAndPreservesUnchangedBinding(t *t
 	rotation := launch.NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), 0)
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
 		ConnectionResolver: authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, config.Loaders{}),
-		PersistenceRoot:    cfg.PersistenceRoot, StoreOptions: db.AuthoritativeSessionStoreOptions(), ConnectionRotation: rotation,
+		StoreOptions:       db.AuthoritativeSessionStoreOptions(), ConnectionRotation: rotation,
 	})
 	t.Cleanup(func() { _ = authority.Close(context.Background()) })
 	changes := NewSettingsBroadcaster(func(runtimeids.SessionID) error { return nil })

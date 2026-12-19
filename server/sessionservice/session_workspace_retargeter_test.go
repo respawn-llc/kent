@@ -239,7 +239,6 @@ func newRealSessionRetargetFixture(t *testing.T, useBlockingObserver bool, sourc
 		WorkspaceMembership:           metadataStore,
 		ProjectWorkspaceContextReader: metadataStore,
 		ConnectionResolver:            authservice.NewConnectionResolver(persistenceRoot, nil, nil, config.Loaders{}),
-		PersistenceRoot:               persistenceRoot,
 		StoreOptions:                  storeOptions,
 	})
 	t.Cleanup(func() {

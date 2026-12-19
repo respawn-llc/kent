@@ -87,9 +87,6 @@ type RuntimeDependencies struct {
 	SubmitAgentSteer              func(context.Context, runtime.AgentSteer) error
 	// Inspection supplies an already materialized Workflow Execution prompt.
 	WorkflowPrompt *workflowruntime.PromptContract
-	// GlobalConfigDir is the absolute persistence root that owns model-visible
-	// global context (AGENTS.md, system prompt, skills).
-	GlobalConfigDir string
 }
 
 func NewRuntimeWiring(opts RuntimeInputs, deps RuntimeDependencies) (*RuntimeWiring, error) {
@@ -104,11 +101,8 @@ func NewRuntimeWiring(opts RuntimeInputs, deps RuntimeDependencies) (*RuntimeWir
 	if opts.Client != nil && (opts.ClientFactory != nil || opts.PreparedClient != nil) {
 		return nil, ErrRuntimeClientFactoryConflict
 	}
-	if err := resolver.ValidatePersistenceRoot(deps.GlobalConfigDir); err != nil {
-		return nil, err
-	}
 	shellPostprocessor, err := postprocess.NewRunner(postprocess.Settings{
-		PersistenceRoot: deps.GlobalConfigDir,
+		PersistenceRoot: resolver.PersistenceRoot(),
 		Mode:            active.Shell.PostprocessingMode,
 		HookPath:        active.Shell.PostprocessHook,
 	})
@@ -215,7 +209,7 @@ func NewRuntimeWiring(opts RuntimeInputs, deps RuntimeDependencies) (*RuntimeWir
 		Logger:                   deps.Logger,
 		Background:               deps.Background,
 		ShellPostprocessor:       shellPostprocessor,
-		GlobalConfigDir:          deps.GlobalConfigDir,
+		GlobalConfigDir:          resolver.PersistenceRoot(),
 		Debug:                    active.Debug,
 		TriggerHandoffController: func() triggerhandofftool.TriggerHandoffController { return eng },
 		QuestionsEnabledGetter: func() bool {
@@ -284,7 +278,7 @@ func NewRuntimeWiring(opts RuntimeInputs, deps RuntimeDependencies) (*RuntimeWir
 		BackgroundShellManager:          background,
 		AskQuestionBatchSkipped:         opts.AskQuestionBatchSkipped,
 		TranscriptWorkingDir:            workingDirectory,
-		GlobalConfigDir:                 deps.GlobalConfigDir,
+		GlobalConfigDir:                 resolver.PersistenceRoot(),
 		WorkflowPreCompactionTokenLimit: config.ResolveWorkflowPreCompactionTokens(active),
 		Reviewer: runtime.ReviewerConfig{
 			Frequency:          active.Reviewer.Frequency,

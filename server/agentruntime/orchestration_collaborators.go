@@ -15,7 +15,7 @@ type exclusiveStepOptions struct {
 
 type stepLoopOptions struct {
 	OnQueuedUserFlushCommitted func(userInjectionCommitResult)
-	UserInputSelection         userInjectionSelection
+	QueuedInput                *queuedUserMessage
 }
 
 func observeQueuedUserFlushCommit(options stepLoopOptions, result userInjectionCommitResult) {
@@ -23,13 +23,6 @@ func observeQueuedUserFlushCommit(options stepLoopOptions, result userInjectionC
 		options.OnQueuedUserFlushCommitted(result)
 	}
 }
-
-type userInjectionSelection uint8
-
-const (
-	steersOnly userInjectionSelection = iota
-	steersAndQueuedTurn
-)
 
 type userInjectionCommitResult struct {
 	flushed      int

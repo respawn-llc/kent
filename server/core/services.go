@@ -1,6 +1,7 @@
 package core
 
 import (
+	"errors"
 	"sync"
 
 	"core/server/authservice"
@@ -63,13 +64,20 @@ type Core struct {
 	closeErr   error
 }
 
-func validateAuthBundleSupport(authSupport serverbootstrap.AuthSupport, persistenceRoot string) error {
+func bindConnections(authSupport serverbootstrap.AuthSupport, persistenceRoot string) (*authservice.ConnectionResolver, error) {
 	if authSupport.AuthManager() == nil {
-		return bundleResourceRequiredError("auth", "auth manager")
+		return nil, bundleResourceRequiredError("auth", "auth manager")
 	}
 	resolver := authSupport.ConnectionResolver()
 	if resolver == nil {
-		return bundleResourceRequiredError("auth", "connection resolver")
+		return nil, bundleResourceRequiredError("auth", "connection resolver")
 	}
-	return resolver.ValidatePersistenceRoot(persistenceRoot)
+	root, err := config.NormalizePersistenceRoot(persistenceRoot)
+	if err != nil {
+		return nil, err
+	}
+	if resolver.PersistenceRoot() != root {
+		return nil, errors.New("supplied connection resolver belongs to a different persistence root")
+	}
+	return resolver, nil
 }

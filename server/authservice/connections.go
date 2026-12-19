@@ -2,11 +2,9 @@ package authservice
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"core/server/authmanager"
 	"core/server/llm"
@@ -34,6 +32,8 @@ func NewConnectionResolver(root string, manager *auth.Manager, environment func(
 	return &ConnectionResolver{root: root, manager: manager, environment: environment, loaders: loaders}
 }
 
+func (r *ConnectionResolver) PersistenceRoot() string { return r.root }
+
 func (r *ConnectionResolver) globalConfig() (config.App, error) {
 	return r.loaders.LoadGlobal(config.LoadOptions{ConfigRoot: r.root})
 }
@@ -51,27 +51,6 @@ func (r *ConnectionResolver) RefreshCatalog(settings *config.Settings) error {
 func (r *ConnectionResolver) LoadWorkspace(sharedRoot, mainRoot string, options config.LoadOptions) (config.App, error) {
 	options.ConfigRoot = r.root
 	return r.loaders.LoadWorkspace(sharedRoot, mainRoot, options)
-}
-
-func (r *ConnectionResolver) ValidatePersistenceRoot(expected string) error {
-	if r == nil {
-		return errors.New("connection resolver is required")
-	}
-	if strings.TrimSpace(r.root) == "" || strings.TrimSpace(expected) == "" {
-		return errors.New("connection resolver and consumer require explicit persistence roots")
-	}
-	resolverRoot, err := config.ResolvePersistenceRoot(r.root)
-	if err != nil {
-		return err
-	}
-	expectedRoot, err := config.ResolvePersistenceRoot(expected)
-	if err != nil {
-		return err
-	}
-	if resolverRoot != expectedRoot {
-		return errors.New("supplied connection resolver belongs to a different persistence root")
-	}
-	return nil
 }
 
 func (r *ConnectionResolver) Resolve(settings config.Settings) (ResolvedConnection, error) {

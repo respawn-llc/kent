@@ -67,7 +67,6 @@ func newExpiredConnectionRuntime(t *testing.T, factory RuntimeClientFactory) *ex
 	}, RuntimeDependencies{
 		Store:              store,
 		ConnectionResolver: fixture.resolver,
-		GlobalConfigDir:    globalDir,
 	})
 	if err != nil {
 		t.Fatalf("opening Session with saved expired credentials: %v", err)

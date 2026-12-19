@@ -239,7 +239,6 @@ func captureSessionRequest(
 			ConnectionResolver:  authservice.NewConnectionResolver(persistenceRoot, auth.NewManager(authStore, nil), nil, config.Loaders{}),
 			WorkspaceMembership: md,
 			Context:             ctx,
-			GlobalConfigDir:     persistenceRoot,
 			WorkflowPrompt:      workflowPrompt,
 		},
 	)

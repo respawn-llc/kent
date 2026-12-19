@@ -37,8 +37,7 @@ func TestCompactionEnablesAstraImageHandlerInExistingRuntime(t *testing.T) {
 		FilesystemContext: runtimeWireFilesystemContext(t, root),
 		Client:            client,
 	}, RuntimeDependencies{
-		Store:           store,
-		GlobalConfigDir: t.TempDir(),
+		Store: store,
 	})
 
 	if err != nil {

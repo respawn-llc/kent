@@ -69,8 +69,11 @@ func prepareRuntimeWiringFixture(t *testing.T, inputs RuntimeInputs, deps Runtim
 		deps.WorkspaceMembership = emptyWorkspaceMembership{}
 	}
 	inputs.MainWorkspaceRoot = inputs.FilesystemContext.Access.ExecutionTargetRoot.LexicalPath
-	if deps.GlobalConfigDir == "" {
-		deps.GlobalConfigDir = inputs.MainWorkspaceRoot
+	root := inputs.MainWorkspaceRoot
+	if deps.ConnectionResolver != nil {
+		root = deps.ConnectionResolver.PersistenceRoot()
+	} else if root == "" {
+		root = t.TempDir()
 	}
 	if deps.ProjectWorkspaceContextReader == nil {
 		deps.ProjectWorkspaceContextReader = testsetup.OpenSessionProjectWorkspaceContextReader(t, deps.Store)
@@ -79,15 +82,15 @@ func prepareRuntimeWiringFixture(t *testing.T, inputs RuntimeInputs, deps Runtim
 	active := testsetup.ProviderSettings(inputs.Settings)
 	var loaders config.Loaders
 	if inputs.Client == nil {
-		testsetup.WriteProviderSettings(t, deps.GlobalConfigDir, active)
+		testsetup.WriteProviderSettings(t, root, active)
 	} else {
 		settings := config.DefaultOnboardingSettings()
 		settings.Connection, settings.ConnectionOrder, settings.Connections = active.Connection, active.ConnectionOrder, active.Connections
-		loaders = testsetup.StaticConfigLoaders(testsetup.ProgrammaticConfigAt(deps.GlobalConfigDir, inputs.MainWorkspaceRoot, settings, testsetup.OmitReviewerContextWindow))
+		loaders = testsetup.StaticConfigLoaders(testsetup.ProgrammaticConfigAt(root, inputs.MainWorkspaceRoot, settings, testsetup.OmitReviewerContextWindow))
 	}
 	config.InheritReviewerSettings(&active, inputs.Sources)
 	if deps.ConnectionResolver == nil {
-		deps.ConnectionResolver = authservice.NewConnectionResolver(deps.GlobalConfigDir, nil, nil, loaders)
+		deps.ConnectionResolver = authservice.NewConnectionResolver(root, nil, nil, loaders)
 	}
 	inputs.Settings = active
 	return inputs, deps
@@ -131,37 +134,6 @@ func TestRuntimeWiringRequiresAndAppliesEffectiveSessionSettings(t *testing.T) {
 			if wiring, err := NewRuntimeWiring(invalid, deps); err == nil {
 				t.Cleanup(func() { _ = wiring.Close() })
 				t.Fatalf("wiring accepted missing Session %s setting", tc.name)
-			}
-		})
-	}
-}
-
-func TestRuntimeWiringRequiresResolverForItsPersistenceRoot(t *testing.T) {
-	workspace := t.TempDir()
-	root := t.TempDir()
-	store := newRuntimeWireSession(t, workspace, "resolver-root")
-	for _, tc := range []struct {
-		name         string
-		resolverRoot string
-		wantWiring   bool
-	}{
-		{name: "different root", resolverRoot: t.TempDir()},
-		{name: "same normalized root", resolverRoot: root + "/.", wantWiring: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			wiring, err := newTestRuntimeWiring(t, RuntimeInputs{
-				Settings:          runtimeWireShellSettings(config.ShellPostprocessingModeBuiltin, nil),
-				FilesystemContext: runtimeWireFilesystemContext(t, workspace),
-			}, RuntimeDependencies{
-				Store:              store,
-				ConnectionResolver: authservice.NewConnectionResolver(tc.resolverRoot, nil, nil, config.Loaders{}),
-				GlobalConfigDir:    root,
-			})
-			if err == nil {
-				t.Cleanup(func() { _ = wiring.Close() })
-			}
-			if tc.wantWiring != (err == nil) {
-				t.Fatalf("wiring accepted = %t, want %t: %v", err == nil, tc.wantWiring, err)
 			}
 		})
 	}
@@ -272,8 +244,7 @@ func TestRuntimeWiringSnapshotsActiveDebugSettingForToolCompletionMismatch(t *te
 		FilesystemContext: runtimeWireFilesystemContext(t, root),
 		Client:            client,
 	}, RuntimeDependencies{
-		Store:           store,
-		GlobalConfigDir: t.TempDir(),
+		Store: store,
 	})
 
 	if err != nil {
@@ -1646,8 +1617,7 @@ func TestRuntimeWiringVisionDefaults(t *testing.T) {
 				Sources:           sources,
 				FilesystemContext: runtimeWireFilesystemContext(t, root),
 			}, RuntimeDependencies{
-				Store:           store,
-				GlobalConfigDir: t.TempDir(),
+				Store: store,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -1740,8 +1710,7 @@ func TestRuntimeWiringRawImageDetailUsesSelectedConnectionVariant(t *testing.T) 
 				Client:            &runtimewireCaptureClient{},
 				FilesystemContext: runtimeWireFilesystemContext(t, root),
 			}, RuntimeDependencies{
-				Store:           store,
-				GlobalConfigDir: t.TempDir(),
+				Store: store,
 			})
 			if err != nil {
 				t.Fatal(err)

@@ -4,10 +4,10 @@ import "strings"
 
 const firstPromptPreviewMaxChars = 120
 
-// Typed initial assignments are developer messages, so their original task
-// must be supplied separately from the model-visible agent-steer envelope.
-func (s *Store) CaptureInitialPromptPreview(content string) error {
-	_, err := s.updateMetadata(func(next *Meta) (metadataEdit, error) {
+// CaptureInitialPromptPreview reports whether it persisted a new preview.
+// Typed initial assignments supply their task separately from the agent-steer envelope.
+func (s *Store) CaptureInitialPromptPreview(content string) (CommitReceipt, error) {
+	return s.updateMetadata(func(next *Meta) (metadataEdit, error) {
 		if err := s.requireMetadataPersistenceLocked(); err != nil {
 			return metadataUnchanged, err
 		}
@@ -16,7 +16,6 @@ func (s *Store) CaptureInitialPromptPreview(content string) error {
 		}
 		return metadataUnchanged, nil
 	})
-	return err
 }
 
 func (m *Meta) captureFirstPromptPreview(content string) bool {

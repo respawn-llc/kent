@@ -50,7 +50,7 @@ type WorkflowAttentionRegistry interface {
 type Starter struct {
 	connectionRotation   *launch.ConnectionRotation
 	connectionResolver   *authservice.ConnectionResolver
-	cfg                  config.App
+	settings             config.Settings
 	workspaceConfig      chatcontext.FixedRootWorkspaceResolver
 	metadata             *metadata.Store
 	store                RuntimeStore
@@ -62,22 +62,16 @@ type Starter struct {
 }
 
 type StarterOptions struct {
-	ConnectionRotation         *launch.ConnectionRotation
-	WorkspaceConfigLoadOptions config.LoadOptions
-	RuntimeClientFactory       runtimewire.RuntimeClientFactory
-	RuntimeAuthority           *sessionruntime.Authority
-	TaskDependencies           TaskDependencyCounter
+	ConnectionRotation   *launch.ConnectionRotation
+	WorkspaceConfig      chatcontext.FixedRootWorkspaceResolver
+	RuntimeClientFactory runtimewire.RuntimeClientFactory
+	RuntimeAuthority     *sessionruntime.Authority
+	TaskDependencies     TaskDependencyCounter
 }
 
-func NewStarter(cfg config.App, metadataStore *metadata.Store, store RuntimeStore, resolver *authservice.ConnectionResolver, attention WorkflowAttentionRegistry, opts StarterOptions) (*Starter, error) {
-	if strings.TrimSpace(cfg.PersistenceRoot) == "" {
-		return nil, errors.New("workflow runtime persistence root is required")
-	}
+func NewStarter(settings config.Settings, metadataStore *metadata.Store, store RuntimeStore, resolver *authservice.ConnectionResolver, attention WorkflowAttentionRegistry, opts StarterOptions) (*Starter, error) {
 	if metadataStore == nil || store == nil || resolver == nil || opts.RuntimeAuthority == nil || opts.TaskDependencies == nil {
 		return nil, errors.New("workflow runtime dependencies are required")
-	}
-	if err := resolver.ValidatePersistenceRoot(cfg.PersistenceRoot); err != nil {
-		return nil, err
 	}
 	taskAwarenessSource, err := NewTaskAwarenessSource(store, opts.TaskDependencies)
 	if err != nil {
@@ -86,8 +80,8 @@ func NewStarter(cfg config.App, metadataStore *metadata.Store, store RuntimeStor
 	return &Starter{
 		connectionRotation:   opts.ConnectionRotation,
 		connectionResolver:   resolver,
-		cfg:                  cfg,
-		workspaceConfig:      chatcontext.NewFixedRootWorkspaceResolver(metadataStore, cfg.WorkspaceRoot, opts.WorkspaceConfigLoadOptions, resolver.LoadWorkspace),
+		settings:             settings,
+		workspaceConfig:      opts.WorkspaceConfig,
 		metadata:             metadataStore,
 		store:                store,
 		attention:            attention,
@@ -171,7 +165,7 @@ func (s *Starter) workflowAssignmentPersistenceContext(
 ) runtime.PersistedWorkflowAssignmentContext {
 	return runtime.PersistedWorkflowAssignmentContext{
 		Workdir:                       prepared.root.EffectiveRoot(),
-		GlobalConfigDir:               s.cfg.PersistenceRoot,
+		GlobalConfigDir:               s.connectionResolver.PersistenceRoot(),
 		Model:                         prepared.plan.ActiveSettings.Model,
 		ThinkingLevel:                 prepared.plan.ActiveSettings.ThinkingLevel,
 		ProjectWorkspaceContextReader: s.metadata,
@@ -277,7 +271,7 @@ func (s *Starter) startCurrentNodeAgent(
 		runtimeids.NewExecutionScopeID(),
 		taskPromptDelivery,
 		prepared.mode,
-		s.cfg.Settings.Workflow.MaxInvalidCompletionAttempts,
+		s.settings.Workflow.MaxInvalidCompletionAttempts,
 		prepared.plan.ActiveSettings.Workflow.UseRequiredToolCalls,
 		controller,
 		s.taskAwarenessSource,
@@ -326,11 +320,9 @@ func (s *Starter) currentNodeAgentAssignment(
 		return runtime.WorkflowAssignment{}, err
 	}
 	return runtime.WorkflowAssignment{
-		ContextMode:    input.ContextMode,
-		CompletionMode: prepared.mode,
+		ContextMode: input.ContextMode,
 		Prompt: workflowruntime.PromptContract{
 			Identity:               workflowruntime.CurrentNodePromptIdentity(input.CurrentNode.Reference),
-			CompletionMode:         prepared.mode,
 			UseAutomaticToolChoice: !prepared.plan.ActiveSettings.Workflow.UseRequiredToolCalls,
 			Instructions:           instructions,
 			Transitions:            workflowCompletionTransitions(input.TransitionOptions, input.TransitionIDs),
@@ -355,7 +347,7 @@ func (s *Starter) buildCurrentNodeAgentRuntimePlan(
 	if prepared.root.Managed != nil {
 		roots.Worktree = &root
 	}
-	options, err := sessionruntime.RuntimeOptionsForRoot(prepared.plan, s.cfg.Settings.Worktrees.BaseDir, roots)
+	options, err := sessionruntime.RuntimeOptionsForRoot(prepared.plan, s.settings.Worktrees.BaseDir, roots)
 	if err != nil {
 		return sessionruntime.AgentRuntimePlan{}, err
 	}
@@ -652,21 +644,20 @@ func renderCurrentNodePrompt(ctx context.Context, store *metadata.Store, text st
 	return renderWorkflowPrompt(text, prepared)
 }
 
-func (s *Starter) resolveCurrentNodeCompletionMode(ctx context.Context, input workflowstore.CurrentNodeStartContext, plan launch.SessionPlan) (workflowruntime.CompletionMode, error) {
+func (s *Starter) resolveCurrentNodeCompletionMode(input workflowstore.CurrentNodeStartContext, plan launch.SessionPlan) (workflowruntime.CompletionMode, error) {
+	configured := s.settings.Workflow.CompletionMode
 	if plan.WorkflowSnapshot != nil {
 		mode, err := workflowruntime.ParseCompletionMode(string(plan.WorkflowSnapshot.CompletionMode))
 		if err != nil {
 			return "", fmt.Errorf("parse retained Session completion mode: %w", err)
 		}
-		return mode, nil
-	}
-	configured := s.cfg.Settings.Workflow.CompletionMode
-	if input.Node.CompletionMode != "" {
+		configured = config.WorkflowCompletionMode(mode)
+	} else if input.Node.CompletionMode != "" {
 		configured = config.WorkflowCompletionMode(input.Node.CompletionMode)
 	}
 	selection := workflowruntime.CompletionModeSelection{ConfiguredMode: configured, HasContinueSessionEdge: input.HasContinueSessionOutgoingEdge, ShellAvailable: toolIDEnabled(plan.EnabledTools, toolspec.ToolExecCommand)}
 	if workflowCompletionModeNeedsProviderCapabilities(selection) {
-		provider, err := llm.ResolveEffectiveProviderCapabilities(plan.Locked, plan.ActiveSettings)
+		provider, err := llm.ResolveRuntimeProviderCapabilities(plan.ActiveSettings)
 		if err != nil {
 			return "", err
 		}

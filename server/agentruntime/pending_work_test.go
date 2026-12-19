@@ -241,7 +241,7 @@ func TestStoppedHumanInputPublishesPendingWorkChangedWithoutBlockingList(t *test
 	stoppedRun, otherRun := &liveRunGroup{}, &liveRunGroup{}
 	queue := func(text string, run *liveRunGroup) QueuedUserMessage {
 		return pendingWorkTestMust(t, func() (QueuedUserMessage, error) {
-			return engine.messageFlow.queue.QueueItem(QueuedUserMessage{
+			return enqueueTestMessage(engine.messageFlow.queue, QueuedUserMessage{
 				ID:                    runtimeids.NewQueueItemID().String(),
 				Message:               &llm.Message{Role: llm.RoleUser, Content: &text},
 				CanonicalPresentation: text,

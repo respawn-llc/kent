@@ -313,7 +313,6 @@ func newProjectedAuthorityRuntime(
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
 		ConnectionResolver:            authservice.NewConnectionResolver(root, nil, nil, loaders),
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
-		PersistenceRoot:               root,
 		StoreOptions:                  persistence.Options(),
 		ProjectWorkspaceContextReader: metadataStore,
 		ResourceLifecycle:             activity,

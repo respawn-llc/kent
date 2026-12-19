@@ -420,6 +420,8 @@ function projectReadiness(readiness: Readiness): ServerReadiness {
     protocolVersion: readiness.protocolVersion,
     subagentRoles: readiness.subagentRoles.map((role) => ({ name: role.name })),
     causes: readiness.causes.map((cause) => ({
+      code: cause.code,
+      ...(cause.diagnosticId === undefined ? {} : { diagnosticID: cause.diagnosticId }),
       ...(cause.summary === undefined ? {} : { summary: cause.summary }),
       ...(cause.nextAction === undefined ? {} : { nextAction: cause.nextAction }),
     })),

@@ -16,7 +16,7 @@ func TestQueuedUserMessageStorePreservesTypedAgentSteer(t *testing.T) {
 	steer := NewAgentSteer(runtimeids.SessionIdentity{ID: sourceID}, "report status")
 	message := steer.Message()
 	admission := pendingWorkSteerAdmission(1)
-	item, err := (&queuedUserMessageStore{}).QueueItem(QueuedUserMessage{
+	item, err := enqueueTestMessage(&queuedUserMessageStore{}, QueuedUserMessage{
 		ID:                    runtimeids.NewQueueItemID().String(),
 		Message:               &message,
 		CanonicalPresentation: "report status",
@@ -70,10 +70,10 @@ func TestQueuedUserMessageStoreRetainsShellOutcomeAcrossRelease(t *testing.T) {
 		CanonicalPresentation: "pwd",
 	}
 	run := &liveRunGroup{}
-	if _, err := store.QueueItem(item, queuedUserMessageAssociation{run: run, autoStart: true}); err != nil {
+	if _, err := enqueueTestMessage(store, item, queuedUserMessageAssociation{run: run, autoStart: true}); err != nil {
 		t.Fatal(err)
 	}
-	claim := store.ClaimShellPrefix()
+	claim := store.ClaimQueuedTurn(store.nextRunnable())
 	if claim == nil {
 		t.Fatal("no pending Shell action claimed")
 	}
@@ -91,7 +91,7 @@ func TestQueuedUserMessageStoreRetainsShellOutcomeAcrossRelease(t *testing.T) {
 	if removed := store.ReleaseClaim(claim); len(removed) != 0 {
 		t.Fatalf("Stop restored executed Shell as unstarted input: %+v", removed)
 	}
-	claimedAgain := store.ClaimShellPrefix()
+	claimedAgain := store.ClaimQueuedTurn(store.nextRunnable())
 	if claimedAgain == nil || len(claimedAgain.items) != 1 || claimedAgain.items[0].shellOutcome == nil {
 		t.Fatalf("released Shell action has no result to settle: %+v", claimedAgain)
 	}
@@ -115,7 +115,7 @@ func TestQueuedUserMessageStoreCanDiscardOldestQueueInputAfterClaimRelease(t *te
 	queueUserInputForTest(t, store, first, queuedUserMessageAssociation{autoStart: true})
 	queueUserInputForTest(t, store, steer, queuedUserMessageAssociation{steerAdmission: &admission})
 	queueUserInputForTest(t, store, second, queuedUserMessageAssociation{autoStart: true})
-	claim := store.ClaimQueuedTurn()
+	claim := store.ClaimQueuedTurn(store.nextRunnable())
 	if claim == nil {
 		t.Fatal("no eligible Queue or Steer items claimed")
 	}
@@ -133,7 +133,7 @@ func TestQueuedUserMessageStoreCanDiscardOldestQueueInputAfterClaimRelease(t *te
 	if _, discarded := store.DiscardItem(first.ID); !discarded {
 		t.Fatal("released Queue item could not be discarded")
 	}
-	next := store.ClaimQueuedTurn()
+	next := store.ClaimQueuedTurn(store.nextRunnable())
 	if next == nil || len(next.items) != 2 || next.items[0].message.ID != steer.ID || next.items[1].message.ID != second.ID {
 		t.Fatalf("replacement claim did not take the Steer and next eligible Queue item: %+v", next)
 	}
@@ -149,18 +149,18 @@ func TestQueuedUserMessageStoreRejectsDuplicatePendingIdentity(t *testing.T) {
 			Content: textutil.Value("first"),
 		},
 	}
-	if _, err := store.QueueItem(item, queuedUserMessageAssociation{}); err != nil {
+	if _, err := enqueueTestMessage(store, item, queuedUserMessageAssociation{}); err != nil {
 		t.Fatalf("QueueItem first: %v", err)
 	}
 	item.Message = &llm.Message{Role: llm.RoleUser, Content: textutil.Value("second")}
-	if _, err := store.QueueItem(item, queuedUserMessageAssociation{}); !errors.Is(err, errDuplicateQueuedUserMessageID) {
+	if _, err := enqueueTestMessage(store, item, queuedUserMessageAssociation{}); !errors.Is(err, errDuplicateQueuedUserMessageID) {
 		t.Fatalf("QueueItem duplicate error = %v, want duplicate identity rejection", err)
 	}
 }
 
 func queueUserInputForTest(t *testing.T, store *queuedUserMessageStore, input QueuedUserInput, association queuedUserMessageAssociation) {
 	t.Helper()
-	_, err := store.QueueItem(QueuedUserMessage{
+	_, err := enqueueTestMessage(store, QueuedUserMessage{
 		ID:                    input.ID,
 		Message:               &llm.Message{Role: llm.RoleUser, Content: textutil.Value(input.ExecutionText)},
 		CanonicalPresentation: input.CanonicalPresentation,
@@ -168,6 +168,14 @@ func queueUserInputForTest(t *testing.T, store *queuedUserMessageStore, input Qu
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+func enqueueTestMessage(store *queuedUserMessageStore, item QueuedUserMessage, association queuedUserMessageAssociation) (QueuedUserMessage, error) {
+	if err := store.validateAdmission(item); err != nil {
+		return QueuedUserMessage{}, err
+	}
+	store.enqueue(item, association)
+	return item, nil
 }
 
 func TestQueuedUserMessageFlushGroupsKeepAgentSteersSeparate(t *testing.T) {

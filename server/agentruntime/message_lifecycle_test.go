@@ -106,7 +106,7 @@ func queueMessageLifecycleTestSteers(t *testing.T, engine *Engine, texts ...stri
 	for _, text := range texts {
 		steer := NewAgentSteer(runtimeids.SessionIdentity{ID: runtimeids.NewSessionID()}, text)
 		admission := engine.nextPendingWorkSteerAdmission()
-		item, err := engine.messageFlow.queue.QueueItem(
+		item, err := enqueueTestMessage(engine.messageFlow.queue,
 			QueuedUserMessage{
 				ID:                    runtimeids.NewQueueItemID().String(),
 				Message:               textutil.Value(steer.Message()),

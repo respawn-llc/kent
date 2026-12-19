@@ -104,7 +104,8 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 			}
 		}
 	}()
-	if err := validateAuthBundleSupport(authSupport, cfg.PersistenceRoot); err != nil {
+	connections, err := bindConnections(authSupport, metadataStore.PersistenceRoot())
+	if err != nil {
 		return nil, err
 	}
 	if background == nil {
@@ -116,7 +117,6 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 	runtimeRegistry.WithTranscriptContractViolationPanic(cfg.Settings.Debug)
 	var workflowController *workflowexecution.CurrentNodeController
 	connectionRotation := launch.NewConnectionRotation(metadataStore, time.Duration(cfg.Settings.ConnectionUsageFallbackSeconds)*time.Second)
-	connections := authSupport.ConnectionResolver()
 	workspaceConfigResolver := chatcontext.NewFixedRootWorkspaceResolver(metadataStore, cfg.WorkspaceRoot, opts.WorkspaceConfigLoadOptions, connections.LoadWorkspace)
 	nanoInference, err := nano.NewService(cfg.Settings.NanoConcurrency, connectionRotation, connections, opts.RuntimeClientFactory)
 	if err != nil {
@@ -133,7 +133,6 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 		WorkspaceMembership:           metadataStore,
 		ProjectWorkspaceContextReader: metadataStore,
 		Debug:                         cfg.Settings.Debug,
-		PersistenceRoot:               cfg.PersistenceRoot,
 		Background:                    background,
 		StoreOptions:                  storeOptions,
 		PromptFeed:                    runtimeRegistry,
@@ -274,13 +273,12 @@ func newCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.Au
 	}
 	runtimeRegistry.WithWorkflowEventPublisher(workflowStore.PublishWorkflowEvent)
 	workflowTaskMutations := workflowexecution.NewTaskMutationCoordinator()
-
-	workflowRuntimeStarter, err := workflowrunner.NewStarter(cfg, metadataStore, workflowStore, connections, runtimeRegistry, workflowrunner.StarterOptions{
-		ConnectionRotation:         connectionRotation,
-		WorkspaceConfigLoadOptions: opts.WorkspaceConfigLoadOptions,
-		RuntimeClientFactory:       opts.RuntimeClientFactory,
-		RuntimeAuthority:           runtimeAuthority,
-		TaskDependencies:           workflowTaskDependencyCounter,
+	workflowRuntimeStarter, err := workflowrunner.NewStarter(cfg.Settings, metadataStore, workflowStore, connections, runtimeRegistry, workflowrunner.StarterOptions{
+		ConnectionRotation:   connectionRotation,
+		WorkspaceConfig:      workspaceConfigResolver,
+		RuntimeClientFactory: opts.RuntimeClientFactory,
+		RuntimeAuthority:     runtimeAuthority,
+		TaskDependencies:     workflowTaskDependencyCounter,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("workflow bundle: runtime starter: %w", err)
