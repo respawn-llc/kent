@@ -30,6 +30,7 @@ export type TranscriptWindowViewProps = Readonly<{
   onInput: (input: TranscriptWindowViewInput) => void;
   presentationUpdate?: ChatTranscriptPresentationUpdate | undefined;
   scrollRequest?: symbol | null | undefined;
+  scrollRequestBehavior?: NonNullable<VirtualizedEndAnchoring["scrollRequest"]>["behavior"] | undefined;
   bottomInset?: number | undefined;
   overlay?: ((following: boolean) => ReactNode) | undefined;
   tailFailure?: ReactElement | undefined;
@@ -73,6 +74,7 @@ export function TranscriptWindowView({
   onInput,
   presentationUpdate,
   scrollRequest,
+  scrollRequestBehavior = "smooth",
   overlay,
   bottomInset = 0,
   tailFailure,
@@ -92,6 +94,7 @@ export function TranscriptWindowView({
       opening,
       update: presentationUpdate,
       explicit: scrollRequest,
+      explicitBehavior: scrollRequestBehavior,
       bottomInset,
       newerAvailable,
       localMessages,
@@ -260,7 +263,8 @@ function transcriptPagination(boundary: TranscriptWindowSnapshot["older"] | null
 type TranscriptEndInput = Readonly<{
   opening: TranscriptWindowSnapshot["opening"]["kind"] | "local";
   update: ChatTranscriptPresentationUpdate | undefined;
-  explicit: symbol | null | undefined;
+  explicit: TranscriptWindowViewProps["scrollRequest"];
+  explicitBehavior: NonNullable<TranscriptWindowViewProps["scrollRequestBehavior"]>;
   bottomInset: number;
   newerAvailable: boolean;
   localMessages: NonNullable<TranscriptWindowViewProps["localMessages"]>;
@@ -482,7 +486,7 @@ function transcriptEndBehavior(
   if (previous.opening !== "ready" && current.opening === "ready") return "auto";
   if (following && previous.bottomInset !== current.bottomInset) return "auto";
   if (following && !sameLocalMessageMembership(previous.localMessages, current.localMessages)) return "auto";
-  if (current.explicit != null && previous.explicit !== current.explicit) return "smooth";
+  if (current.explicit != null && previous.explicit !== current.explicit) return current.explicitBehavior;
   if (!following || previous.update === current.update || current.update === undefined) return null;
   const behavior: Record<ChatTranscriptPresentationUpdate["kind"], "auto" | "smooth" | null> = {
     replacement: "auto",

@@ -25,6 +25,9 @@ import { useChatMessageMotion } from "./ChatMessageMotion";
 import { useComposerSurface } from "./ChatComposerSurface";
 import type { ChatNotificationIntent } from "./ChatDestination";
 
+type JumpBehavior = NonNullable<TranscriptWindowViewProps["scrollRequestBehavior"]>;
+type JumpRequest = Readonly<{ key: symbol; behavior: JumpBehavior }>;
+
 export function ChatTranscriptTail({
   slots,
   estimateSize,
@@ -43,13 +46,13 @@ export function ChatTranscriptTail({
   const { failure, error, showOpening } = useTranscriptFeedback(openingVisible, localMessages);
   const status = useStatusController();
   const motion = useChatMessageMotion();
-  const [scrollRequest, setScrollRequest] = useState<symbol | null>(null);
-  const jump = useStableCallback(() => {
+  const [scrollRequest, setScrollRequest] = useState<JumpRequest | null>(null);
+  const jump = useStableCallback((behavior: JumpBehavior) => {
     if (owner === null) return;
     motion.dispose();
     actions.jump({
       onReady: () => {
-        setScrollRequest(Symbol("jump to latest"));
+        setScrollRequest({ key: Symbol("jump to latest"), behavior });
       },
       onError: (error) => {
         status.push({
@@ -102,7 +105,8 @@ export function ChatTranscriptTail({
           snapshot={transcript}
           presentationUpdate={snapshot?.transcriptPresentationUpdate}
           localMessages={localMessages}
-          scrollRequest={scrollRequest}
+          scrollRequest={scrollRequest?.key}
+          scrollRequestBehavior={scrollRequest?.behavior}
           slots={slots}
           estimateSize={estimateSize}
           retryLabel={t("app.retry")}
@@ -118,7 +122,7 @@ export function ChatTranscriptTail({
                 visible={!following || jumpPending}
                 pending={jumpPending}
                 onClick={() => {
-                  jump();
+                  jump("smooth");
                 }}
               />
             )
@@ -131,12 +135,12 @@ export function ChatTranscriptTail({
 
 function useNotificationAction(
   notification: ChatNotificationIntent | null,
-  jump: () => void,
+  jump: (behavior: JumpBehavior) => void,
   snapshot: ReturnType<typeof useOptionalChatRuntimeSnapshot>,
 ) {
   const { promptPicker } = useComposerSurface();
   const apply = useStableCallback((intent: ChatNotificationIntent) => {
-    if (intent.action.kind === "latest") jump();
+    if (intent.action.kind === "latest") jump("auto");
     else promptPicker?.focusPrompt(intent.action.toolCallID);
     intent.consume();
   });
