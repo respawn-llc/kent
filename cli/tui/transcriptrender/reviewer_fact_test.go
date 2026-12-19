@@ -4,12 +4,15 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
+	authpb "core/shared/protoapi/gen/kent/api/auth"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/runtimeids"
 
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/durationpb"
 )
 
 func TestTypedReviewerFeedbackRendersCountCollapsedAndMarkdownExpanded(t *testing.T) {
@@ -70,6 +73,49 @@ func TestTypedReviewerErrorRendersExpandedDiagnostic(t *testing.T) {
 	}
 	if strings.TrimSpace(renderedDetail) != strings.TrimSpace(row.GetReviewerError().Detail) {
 		t.Fatalf("Reviewer error detail was not preserved: got %q", renderedDetail)
+	}
+}
+
+func TestOpenCodeReviewerErrorRendersProviderRefusalFacts(t *testing.T) {
+	window := authpb.OpenCodeGoQuotaWindow_OPEN_CODE_GO_QUOTA_WINDOW_FIVE_HOURS
+	reason := &transcriptpb.ProviderRefusalFacts{
+		ConnectionId: "team", Reason: transcriptpb.ProviderRefusalReason_PROVIDER_REFUSAL_REASON_OPENCODE_GO_QUOTA_EXHAUSTED,
+		Window: &window, RetryAfter: durationpb.New(120 * time.Second),
+	}
+	row := &transcriptpb.CommittedRow{
+		Visibility: transcriptpb.EntryVisibility_ENTRY_VISIBILITY_ONGOING,
+		Integrity:  transcriptpb.RowIntegrity_ROW_INTEGRITY_VALID,
+		Row: &transcriptpb.CommittedRow_ReviewerError{ReviewerError: &transcriptpb.ReviewerErrorRow{
+			Id:     runtimeids.NewReviewerErrorID().String(),
+			StepId: mustReviewerStepID(t).String(),
+			Detail: "Reviewer generation failed",
+			ProviderFailure: &transcriptpb.ReviewerErrorRow_ProviderRefusal{
+				ProviderRefusal: reason,
+			},
+		}},
+	}
+	original := RenderCommittedRow(row, 100, "dark", ModeOngoing)
+	if original.Group != GroupReviewerError || len(original.Lines) == 0 {
+		t.Fatalf("Reviewer error presentation = %+v", original)
+	}
+	for _, change := range []func(*transcriptpb.ProviderRefusalFacts){
+		func(f *transcriptpb.ProviderRefusalFacts) { f.ConnectionId = "other-team" },
+		func(f *transcriptpb.ProviderRefusalFacts) {
+			w := authpb.OpenCodeGoQuotaWindow_OPEN_CODE_GO_QUOTA_WINDOW_WEEK
+			f.Window = &w
+		},
+		func(f *transcriptpb.ProviderRefusalFacts) { f.RetryAfter = durationpb.New(7 * time.Minute) },
+		func(f *transcriptpb.ProviderRefusalFacts) {
+			f.Reason = transcriptpb.ProviderRefusalReason_PROVIDER_REFUSAL_REASON_OPENCODE_CREDIT_LIMIT_EXCEEDED
+			f.Window, f.RetryAfter = nil, nil
+		},
+	} {
+		variant := proto.Clone(row).(*transcriptpb.CommittedRow)
+		change(variant.GetReviewerError().GetProviderRefusal())
+		got := RenderCommittedRow(variant, 100, "dark", ModeOngoing)
+		if got.Group != GroupReviewerError || reflect.DeepEqual(original.Lines, got.Lines) {
+			t.Errorf("Reviewer omitted structured refusal %v", variant.GetReviewerError().GetProviderRefusal())
+		}
 	}
 }
 

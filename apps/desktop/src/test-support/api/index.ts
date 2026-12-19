@@ -5,6 +5,7 @@ export {
   emitSessionSettingsSnapshot,
 } from "./sessionSettingsFixtures";
 export { attentionSubscriptionRoute, emitQuestionBatchRevision } from "./attentionFixtures";
+export { openCodeGoQuotaRoute, openCodeRefusalPageRoute } from "./openCodeFixtures";
 import {
   create,
   decode,

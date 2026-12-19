@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 
 import { ChatRuntimeProvider, useChatRuntimeOwner } from "@/app-facade";
 import { appI18n } from "@/i18n";
+import { openCodeGoQuotaRoute } from "@/test-support/api";
 import { createTestServices, TestAppProviders } from "@/test-support/app-services";
 import {
   deferred,
@@ -26,6 +27,36 @@ import { useQueryClient } from "@tanstack/react-query";
 import { createChatComposerViewModel } from "./ChatComposerViewModel";
 import type { ChatSettingsTarget } from "@/api";
 import type { ComposerSubmission } from "./ComposerInputViewModel";
+
+it("shows the three Go percentages and keeps compaction available in Chat Context", async () => {
+  const connectionId = "team-go";
+  const quota = openCodeGoQuotaRoute(connectionId);
+  const services = createTestServices([quota]);
+  vi.spyOn(services.api.chat, "getMainView").mockResolvedValue(mainViewRead());
+  vi.spyOn(services.api.chat, "getTranscriptPage").mockResolvedValue(transcriptPage(null));
+  vi.spyOn(services.api.chat, "subscribeTranscript").mockReturnValue(
+    transcriptSource(() => ({ close: vi.fn() })),
+  );
+  render(
+    <TestAppProviders skipAnimations services={services}>
+      <ChatRuntimeProvider api={services.api} target={target} host={runtimeHost()}>
+        <SessionChatContext compact={vi.fn()} />
+      </ChatRuntimeProvider>
+    </TestAppProviders>,
+  );
+  const meter = await screen.findByRole("button", { name: "10%" });
+  await userEvent.setup({ delay: null }).hover(meter);
+  expect(
+    await screen.findByRole("button", { name: appI18n.t("chatComposer.context.compact") }),
+  ).toBeEnabled();
+  expect(await screen.findByText(connectionId)).toBeVisible();
+  for (const percent of [100, 70, 0]) {
+    const formatted = new Intl.NumberFormat(appI18n.language).format(percent);
+    expect(
+      await screen.findByText(appI18n.t("subscriptionUsage.remaining", { percent: formatted })),
+    ).toBeVisible();
+  }
+});
 
 it("presents admitted usage and policy updates from the ordinary observation", async () => {
   const services = createTestServices([]);
