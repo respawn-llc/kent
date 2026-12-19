@@ -87,6 +87,7 @@ export type {
   ChatTranscriptPayloadByKind,
   ChatWorkspaceSelector,
 } from "./chat";
+export type { ChatConnectionsUnavailable, ChatProviderRefusal } from "./chatTranscriptTypes";
 export type {
   BoardNodeCardsInput,
   PromptAnswerBatchInput,

@@ -1,9 +1,11 @@
+import type { SubscriptionUsage } from "@/api";
+
 export function presentUsageWindow(
   window: Readonly<{
     usedPercent: number;
     contributions: Readonly<{ build: number | null; chat: number | null }> | null;
   }>,
-  source: "chatgpt" | "grok" | null,
+  source: SubscriptionUsage["source"],
 ) {
   const used = clamp(window.usedPercent);
   const percent = source === "grok" ? used : 100 - used;

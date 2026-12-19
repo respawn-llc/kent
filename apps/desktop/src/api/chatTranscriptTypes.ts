@@ -1,3 +1,5 @@
+import type { OpenCodeGoQuotaPeriod } from "./subscriptionUsage";
+
 import type { PromptUpdate } from "./promptModels";
 import type { SessionCategory } from "./models";
 import type { SessionSettingFeedback } from "@app/server-api-contract/gen/kent/api/transcript/transcript_pb";
@@ -103,6 +105,29 @@ export type ChatReasoningIdentity = Readonly<{
   Provider?: Readonly<{ ItemID: string; SummaryIndex: number }> | null;
   Kent?: string | null;
 }>;
+export type ChatProviderRefusal = Readonly<{
+  connectionID: string;
+  reason:
+    | "rateLimited"
+    | "goQuotaExhausted"
+    | "billingRequired"
+    | "creditLimitExceeded"
+    | "missingKey"
+    | "rejectedKey"
+    | "subscriptionUnavailable"
+    | "accessDenied";
+  period: OpenCodeGoQuotaPeriod | null;
+  retryAfterSeconds: number | null;
+  resetAt: number | null;
+  environmentVariable: string | null;
+  envFile: string | null;
+}>;
+export type ChatConnectionsUnavailable = Readonly<{
+  members: readonly Readonly<{ id: string; available_at: number | null }>[];
+  diagnostics: readonly string[];
+  providerRefusals?: readonly ChatProviderRefusal[];
+}>;
+
 export type ChatNotice = Readonly<{
   StepID?: string | null;
   Reason:
@@ -115,6 +140,7 @@ export type ChatNotice = Readonly<{
     | "reasoning_omission"
     | "connection_fallback"
     | "connections_unavailable"
+    | "provider_refusal"
     | "thinking_update";
   Severity: "info" | "warning" | "error";
   MessageType?: string | null;
@@ -138,11 +164,13 @@ export type ChatNotice = Readonly<{
   ToolOutputRepair?: Readonly<{ kind: "fresh_resource" | "live_provider_rejection"; count: number }> | null;
   ProviderModelMismatch?: Readonly<{ requested_model: string; served_model: string }> | null;
   ReasoningOmission?: Readonly<{ count: number }> | null;
-  ConnectionFallback?: Readonly<{ previous_id: string; current_id: string }> | null;
-  ConnectionsUnavailable?: Readonly<{
-    members: readonly Readonly<{ id: string; available_at: number | null }>[];
-    diagnostics: readonly string[];
+  ConnectionFallback?: Readonly<{
+    previous_id: string;
+    current_id: string;
+    providerRefusal?: ChatProviderRefusal;
   }> | null;
+  ConnectionsUnavailable?: ChatConnectionsUnavailable | null;
+  ProviderRefusal?: ChatProviderRefusal;
   Diagnostic?: ChatDiagnostic | null;
   Background?: Readonly<{ ActivityID: string; ProcessID: string; ExitCode?: number | null }> | null;
   CondensedText?: string | null;
@@ -208,7 +236,14 @@ export type ChatCommittedRow = Readonly<{
     Suggestions: readonly string[];
     SuggestionCount: number;
   }> | null;
-  ReviewerError: Readonly<{ ID: string; StepID: string; Detail: string }> | null;
+  ReviewerError: Readonly<{
+    ID: string;
+    StepID: string;
+    Detail: string;
+    providerFailure?:
+      | Readonly<{ kind: "refusal"; facts: ChatProviderRefusal }>
+      | Readonly<{ kind: "unavailable"; facts: ChatConnectionsUnavailable }>;
+  }> | null;
 }>;
 type AssistantFacts = Readonly<{
   StepID: string;

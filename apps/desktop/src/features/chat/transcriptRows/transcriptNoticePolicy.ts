@@ -274,6 +274,7 @@ function noticeReasonIcon(notice: TranscriptNotice): LucideIcon | undefined {
       return Wrench;
     case "provider_model_mismatch":
     case "connections_unavailable":
+    case "provider_refusal":
       return Server;
     case "connection_fallback":
       return TriangleAlert;

@@ -7,6 +7,7 @@ import { StaticMarkdown } from "@/ui/markdown";
 import { reviewerFeedbackCopyText } from "./transcriptReviewerPolicy";
 import { TranscriptFlatRow } from "./TranscriptFlatRow";
 import { TranscriptDiagnosticRow } from "./TranscriptDiagnosticRow";
+import { connectionsUnavailableText, providerRefusalText } from "./providerRefusalText";
 
 export function TranscriptReviewerRow({ row }: Readonly<{ row: ChatTranscriptCommittedRow }>) {
   const { t } = useTranslation();
@@ -37,11 +38,12 @@ export function TranscriptReviewerRow({ row }: Readonly<{ row: ChatTranscriptCom
     );
   }
   if (row.ReviewerError === null) throw new Error("Reviewer error row is missing its payload.");
-  return (
-    <TranscriptDiagnosticRow
-      text={row.ReviewerError.Detail}
-      icon={<CircleX className="size-4" />}
-      tone="error"
-    />
-  );
+  const failure = row.ReviewerError.providerFailure;
+  const detail =
+    failure === undefined
+      ? row.ReviewerError.Detail
+      : failure.kind === "refusal"
+        ? providerRefusalText(failure.facts, t)
+        : connectionsUnavailableText(failure.facts, t);
+  return <TranscriptDiagnosticRow text={detail} icon={<CircleX className="size-4" />} tone="error" />;
 }
