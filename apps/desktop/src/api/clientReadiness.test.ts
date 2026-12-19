@@ -46,7 +46,7 @@ it("keeps readiness facts used by startup and configuration views", async () => 
     globalConfigPath: "/kent/config.toml",
     protocolVersion,
     subagentRoles: [{ name: "default" }, { name: "coder" }],
-    causes: [guidance],
+    causes: [{ code: "unauthenticated", diagnosticID: "auth-readiness", ...guidance }],
   });
 });
 

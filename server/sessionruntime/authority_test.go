@@ -72,7 +72,6 @@ func TestAuthorityShutdownDuringResourceRetirement(t *testing.T) {
 	authority := NewAuthority(AuthorityOptions{
 		ConnectionResolver: fixture.connections,
 		OpenRunLog:         testsetup.OpenMemoryRunLog,
-		PersistenceRoot:    fixture.config.PersistenceRoot,
 		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 		ResourceLifecycle:  lifecycle,
 	})
@@ -133,7 +132,6 @@ func TestDestructiveSessionAdmissionHasOneAtomicWinner(t *testing.T) {
 	authority := NewAuthority(AuthorityOptions{
 		ConnectionResolver: fixture.connections,
 		OpenRunLog:         testsetup.OpenMemoryRunLog,
-		PersistenceRoot:    fixture.config.PersistenceRoot,
 		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 		ResourceLifecycle:  lifecycle,
 	})
@@ -460,7 +458,6 @@ func TestAuthorityCloseCancelsLifecycleStartWaitingForSessionAdmission(t *testin
 	authority := NewAuthority(AuthorityOptions{
 		ConnectionResolver: fixture.connections,
 		OpenRunLog:         testsetup.OpenMemoryRunLog,
-		PersistenceRoot:    fixture.config.PersistenceRoot,
 		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 	})
 	descriptor := mustOpenSessionDescriptor(t, sessionID)
@@ -661,7 +658,6 @@ func TestExecutionRetirementKeepsRetainedRuntimeSteerableUntilDrain(t *testing.T
 		authority := NewAuthority(AuthorityOptions{
 			ConnectionResolver: fixture.connections,
 			OpenRunLog:         testsetup.OpenMemoryRunLog,
-			PersistenceRoot:    fixture.config.PersistenceRoot,
 			StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 			ResourceLifecycle:  lifecycle,
 		})
@@ -763,7 +759,6 @@ func newAuthorityWithEventFeed(t *testing.T, fixture sessionRuntimeFixture, feed
 	authority := NewAuthority(AuthorityOptions{
 		ConnectionResolver: fixture.connections,
 		OpenRunLog:         testsetup.OpenMemoryRunLog,
-		PersistenceRoot:    fixture.config.PersistenceRoot,
 		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 		EventFeed:          feed,
 	})
@@ -806,7 +801,6 @@ func TestExactWorkflowExecutionCannotBeLiveAsAgentAndScript(t *testing.T) {
 	authority := NewAuthority(AuthorityOptions{
 		ConnectionResolver: fixture.connections,
 		OpenRunLog:         testsetup.OpenMemoryRunLog,
-		PersistenceRoot:    fixture.config.PersistenceRoot,
 		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 	})
 	t.Cleanup(func() {
@@ -1342,7 +1336,6 @@ func TestStaleRuntimeReferenceCannotAffectReplacement(t *testing.T) {
 	authority := NewAuthority(AuthorityOptions{
 		ConnectionResolver: fixture.connections,
 		OpenRunLog:         testsetup.OpenMemoryRunLog,
-		PersistenceRoot:    fixture.config.PersistenceRoot,
 		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 	})
 	t.Cleanup(func() {
@@ -1419,7 +1412,6 @@ func TestResourceReplacementDoesNotWaitForObservation(t *testing.T) {
 	authority := NewAuthority(AuthorityOptions{
 		ConnectionResolver: fixture.connections,
 		OpenRunLog:         testsetup.OpenMemoryRunLog,
-		PersistenceRoot:    fixture.config.PersistenceRoot,
 		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 		ResourceLifecycle:  lifecycle,
 	})
@@ -1593,7 +1585,6 @@ func TestAgentExecutionBindsAndClearsShellCorrelation(t *testing.T) {
 	authority := NewAuthority(AuthorityOptions{
 		ConnectionResolver:            fixture.connections,
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
-		PersistenceRoot:               fixture.config.PersistenceRoot,
 		ProjectWorkspaceContextReader: fixture.metadata,
 		StoreOptions:                  fixture.metadata.AuthoritativeSessionStoreOptions(),
 		Background:                    manager,
@@ -2036,7 +2027,6 @@ func TestDormantSessionStoreCallbacksAreSerialized(t *testing.T) {
 	authority := NewAuthority(AuthorityOptions{
 		ConnectionResolver: fixture.connections,
 		OpenRunLog:         testsetup.OpenMemoryRunLog,
-		PersistenceRoot:    fixture.config.PersistenceRoot,
 		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 	})
 	descriptor, err := session.NewOpenSessionDescriptor(sessionID)
@@ -2093,7 +2083,6 @@ func TestAuthorityWithDormantSessionStoreAdmitsExactlyOnePath(t *testing.T) {
 	authority := NewAuthority(AuthorityOptions{
 		ConnectionResolver: fixture.connections,
 		OpenRunLog:         testsetup.OpenMemoryRunLog,
-		PersistenceRoot:    fixture.config.PersistenceRoot,
 		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 	})
 	t.Cleanup(func() {
@@ -2153,7 +2142,6 @@ func TestAuthorityWithDormantSessionStoreRejectsBlockedAndClosedAdmission(t *tes
 		authority := NewAuthority(AuthorityOptions{
 			ConnectionResolver: fixture.connections,
 			OpenRunLog:         testsetup.OpenMemoryRunLog,
-			PersistenceRoot:    fixture.config.PersistenceRoot,
 			StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 		})
 		t.Cleanup(func() {
@@ -2191,7 +2179,6 @@ func TestAuthorityWithDormantSessionStoreRejectsBlockedAndClosedAdmission(t *tes
 		authority := NewAuthority(AuthorityOptions{
 			ConnectionResolver: fixture.connections,
 			OpenRunLog:         testsetup.OpenMemoryRunLog,
-			PersistenceRoot:    fixture.config.PersistenceRoot,
 			StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 		})
 		if closeErr := authority.Close(context.Background()); closeErr != nil {
@@ -2223,7 +2210,6 @@ func TestAuthorityWithDormantSessionStoreSelectsLiveForEveryRegisteredResourceSt
 	authority := NewAuthority(AuthorityOptions{
 		ConnectionResolver: fixture.connections,
 		OpenRunLog:         testsetup.OpenMemoryRunLog,
-		PersistenceRoot:    fixture.config.PersistenceRoot,
 		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 		PromptFeed:         feed,
 	})
@@ -2282,7 +2268,6 @@ func TestAuthorityWithDormantSessionStoreBlocksRuntimeRegistrationUntilCallbackR
 	authority := NewAuthority(AuthorityOptions{
 		ConnectionResolver: fixture.connections,
 		OpenRunLog:         testsetup.OpenMemoryRunLog,
-		PersistenceRoot:    fixture.config.PersistenceRoot,
 		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 	})
 	t.Cleanup(func() {
@@ -2354,7 +2339,6 @@ func TestWithSessionStoreSkipsCanceledWaiterAfterAdmission(t *testing.T) {
 	authority := NewAuthority(AuthorityOptions{
 		ConnectionResolver: fixture.connections,
 		OpenRunLog:         testsetup.OpenMemoryRunLog,
-		PersistenceRoot:    fixture.config.PersistenceRoot,
 		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 	})
 	t.Cleanup(func() {
@@ -2429,7 +2413,6 @@ func TestPromptResponseResolvesCurrentExactExecutionScope(t *testing.T) {
 	authority := NewAuthority(AuthorityOptions{
 		ConnectionResolver: fixture.connections,
 		OpenRunLog:         testsetup.OpenMemoryRunLog,
-		PersistenceRoot:    fixture.config.PersistenceRoot,
 		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 		PromptFeed:         feed,
 	})
@@ -2572,7 +2555,6 @@ func TestPendingPromptKeepsExactExecutionInterruptibleWithoutActiveRuntimeStep(t
 			authority := NewAuthority(AuthorityOptions{
 				ConnectionResolver: fixture.connections,
 				OpenRunLog:         testsetup.OpenMemoryRunLog,
-				PersistenceRoot:    fixture.config.PersistenceRoot,
 				StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 				PromptFeed:         feed,
 			})
@@ -2723,7 +2705,6 @@ func TestCurrentTaskExecutionSnapshotExposesPendingPromptKinds(t *testing.T) {
 	authority := NewAuthority(AuthorityOptions{
 		ConnectionResolver: fixture.connections,
 		OpenRunLog:         testsetup.OpenMemoryRunLog,
-		PersistenceRoot:    fixture.config.PersistenceRoot,
 		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 		PromptFeed:         feed,
 	})
@@ -2809,7 +2790,6 @@ func TestCurrentTaskExecutionSnapshotRejectsDuplicatePendingToolCallIDs(t *testi
 	authority := NewAuthority(AuthorityOptions{
 		ConnectionResolver: fixture.connections,
 		OpenRunLog:         testsetup.OpenMemoryRunLog,
-		PersistenceRoot:    fixture.config.PersistenceRoot,
 		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 		PromptFeed:         feed,
 	})
@@ -2882,7 +2862,6 @@ func TestAuthorityResolvePromptBatchUsesExactFullKey(t *testing.T) {
 	authority := NewAuthority(AuthorityOptions{
 		ConnectionResolver: fixture.connections,
 		OpenRunLog:         testsetup.OpenMemoryRunLog,
-		PersistenceRoot:    fixture.config.PersistenceRoot,
 		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 		PromptFeed:         feed,
 	})
@@ -2947,7 +2926,6 @@ func TestQuestionCompletionReplacesRetainedRuntimeAfterDrain(t *testing.T) {
 	authority := NewAuthority(AuthorityOptions{
 		ConnectionResolver: fixture.connections,
 		OpenRunLog:         testsetup.OpenMemoryRunLog,
-		PersistenceRoot:    fixture.config.PersistenceRoot,
 		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 		PromptFeed:         promptFeed,
 		ResourceLifecycle:  lifecycle,

@@ -1,72 +1,106 @@
-import type { ReactElement, ReactNode } from "react";
-import { useEffect } from "react";
-import { useTranslation } from "react-i18next";
+import type { ComponentType, ReactElement, ReactNode } from "react";
+import { Fragment, useEffect } from "react";
+import { Trans, useTranslation } from "react-i18next";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 
-import { ErrorState, LoadingState } from "@/ui";
+import { Button, ErrorState, LoadingState } from "@/ui";
 import { ServerSetupGuide } from "./ServerSetupGuide";
-import { useStartup } from "./useStartup";
+import { useStartup, type EndpointFactory } from "./useStartup";
+import { AppServicesProvider } from "@/app-facade";
 import { ConnectionForm } from "@/shared/connection";
 
 export type StartupGateProps = Readonly<{
   children: ReactNode;
+  servicesForEndpoint: EndpointFactory;
+  frame?: ComponentType<{ children: ReactNode }>;
 }>;
 
-export function StartupGate({ children }: StartupGateProps): ReactElement {
-  const startup = useStartup();
+export function StartupGate({
+  children,
+  servicesForEndpoint,
+  frame: Frame = Fragment,
+}: StartupGateProps): ReactElement {
+  const startup = useStartup(servicesForEndpoint);
   const location = useLocation();
   const navigate = useNavigate();
-  const { t } = useTranslation();
-  const startupTitleKey = startup.kind === "error" ? startup.titleKey : "";
+  const updateRequired = startup.kind === "error" && startup.action === "update";
 
   useEffect(() => {
-    if (startupTitleKey !== "startup.updateTitle") {
+    if (!updateRequired) {
       return;
     }
     if (location.pathname === "/") {
       return;
     }
     void navigate({ to: "/", search: {}, replace: true });
-  }, [location.pathname, navigate, startupTitleKey]);
+  }, [location.pathname, navigate, updateRequired]);
 
-  if (startup.kind === "loading") {
-    return <LoadingState chromePadding reveal={false} />;
-  }
-
-  if (startup.kind === "server-missing") {
-    return (
-      <StartupConnection>
-        <ServerSetupGuide detail={startup.detail} onCheckAgain={startup.retry} />
-      </StartupConnection>
-    );
-  }
-
-  if (startup.kind === "error") {
-    return (
-      <StartupConnection>
-        <ErrorState
-          body={startup.body}
-          details={startup.details}
-          chromePadding
-          onRetry={startup.retry}
-          reveal={false}
-          retryLabel={t("app.retry")}
-          title={t(startup.titleKey)}
-        />
-      </StartupConnection>
-    );
-  }
-
-  return <>{children}</>;
+  if (startup.kind === "ready")
+    return <AppServicesProvider services={startup.services}>{children}</AppServicesProvider>;
+  return (
+    <Frame>
+      <div className="grid h-full min-h-0 w-full overflow-auto">
+        {startup.kind === "loading" ? (
+          <LoadingState contentWidth="full" chromePadding reveal={false} />
+        ) : startup.kind === "server-missing" ? (
+          <ServerSetupGuide
+            detail={startup.detail}
+            onCheckAgain={startup.retry}
+            connect={startup.connect}
+            checking={startup.checking || startup.connecting}
+          />
+        ) : (
+          <StartupError startup={startup} />
+        )}
+      </div>
+    </Frame>
+  );
 }
 
-function StartupConnection({ children }: Readonly<{ children: ReactNode }>) {
+function StartupError({
+  startup,
+}: {
+  startup: Extract<ReturnType<typeof useStartup>, { kind: "onboarding" | "error" }>;
+}) {
+  const { t } = useTranslation();
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-auto">
-      {children}
-      <div className="mx-auto w-full max-w-xl p-[var(--space-5)]">
-        <ConnectionForm startup />
+    <ErrorState
+      contentWidth="full"
+      body={
+        startup.kind === "onboarding" ? (
+          <Trans
+            i18nKey="startup.onboardingHelp"
+            components={{
+              command: (
+                <code className="rounded-[var(--radius-s)] bg-[var(--color-island-2)] px-1.5 py-0.5 font-mono" />
+              ),
+            }}
+          />
+        ) : (
+          startup.body
+        )
+      }
+      details={startup.kind === "error" ? startup.details : null}
+      chromePadding
+      reveal={false}
+      title={t(startup.kind === "onboarding" ? "startup.onboardingTitle" : startup.titleKey)}
+    >
+      <div className="grid w-[min(28rem,75vw)] gap-[var(--space-6)] pt-[var(--space-2)]">
+        <Button
+          className="justify-self-center"
+          variant="primary"
+          disabled={startup.checking || startup.connecting}
+          loading={startup.checking && !startup.connecting}
+          onClick={() => {
+            startup.retry();
+          }}
+        >
+          {t(
+            startup.kind === "onboarding" || startup.action === "check" ? "startup.checkSetup" : "app.retry",
+          )}
+        </Button>
+        <ConnectionForm startup={startup.connect} checking={startup.checking} />
       </div>
-    </div>
+    </ErrorState>
   );
 }

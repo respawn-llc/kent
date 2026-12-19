@@ -343,7 +343,7 @@ func (a *Authority) WithSessionStore(ctx context.Context, descriptor session.Ses
 	if resource != nil {
 		return resource.withStoreUnderAdmission(ctx, callback)
 	}
-	store, err := session.MaterializeSessionDescriptor(a.options.PersistenceRoot, descriptor, a.options.StoreOptions...)
+	store, err := a.materializeRuntimeStore(descriptor)
 	if err != nil {
 		return err
 	}
@@ -389,7 +389,7 @@ func (a *Authority) WithDormantSessionStore(
 	if resource != nil {
 		return DormantSessionStoreAdmission{RuntimeAvailable: true}, nil
 	}
-	store, err := session.MaterializeSessionDescriptor(a.options.PersistenceRoot, descriptor, a.options.StoreOptions...)
+	store, err := a.materializeRuntimeStore(descriptor)
 	if err != nil {
 		return DormantSessionStoreAdmission{}, err
 	}

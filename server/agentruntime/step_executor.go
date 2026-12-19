@@ -278,7 +278,7 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 				if err == nil {
 					// The first request commits this turn's Queue item. Rebuilding
 					// that request may accept more Steers, never another Queue item.
-					options.UserInputSelection = steersOnly
+					options.QueuedInput = nil
 				}
 				return request, err
 			},
@@ -308,9 +308,6 @@ func (s *defaultStepExecutor) RunStepLoopWithOptions(ctx context.Context, stepID
 				_ = e.resetReasoningAndClearStreamingState(stepID)
 			},
 		)
-		if errors.Is(err, errQueuedTurnDiscarded) {
-			return stepLoopResult{}, nil
-		}
 		if err != nil {
 			return stepLoopResult{}, err
 		}
@@ -541,7 +538,7 @@ func (s *defaultStepExecutor) buildActiveTurnRequestAtBoundary(
 		if err := ctx.Err(); err != nil {
 			return llm.Request{}, err
 		}
-		claim, err := s.engine.messageFlow.ProcessPendingShellActions(ctx, stepID, options.UserInputSelection)
+		claim, err := s.engine.messageFlow.ProcessPendingShellActions(ctx, stepID, options.QueuedInput)
 		if err != nil {
 			return llm.Request{}, err
 		}

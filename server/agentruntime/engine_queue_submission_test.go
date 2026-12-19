@@ -15,6 +15,7 @@ import (
 	"core/shared/runtimeids"
 	"core/shared/runtimeinput"
 	"core/shared/textutil"
+	"core/shared/toolspec"
 )
 
 func TestPostTurnQueueDeliversOneItemPerTurnWhileSteersBatch(t *testing.T) {
@@ -374,9 +375,15 @@ func TestDiscardDuringWorktreeBoundarySkipsQueuedProviderRequest(t *testing.T) {
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()
 	client := &fakeClient{responses: []llm.Response{finalTextResponse("reply")}}
-	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, tools.NewRegistry(), Config{
+	var completed []ActiveKind
+	engine := mustNewTestEngine(t, mustCreateTestSession(t), client, newTestToolRegistry(t, tools.HandlerRegistration{
+		ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand, out: mustJSON("shell output")},
+	}), Config{
 		Model: "gpt-6-sol",
 		StepLifecycle: func(_ string, snapshot RunSnapshot) error {
+			if snapshot.Status == RunStatusCompleted && (snapshot.ActiveKind == ActiveKindUserTurn || snapshot.ActiveKind == ActiveKindUserShell) {
+				completed = append(completed, snapshot.ActiveKind)
+			}
 			if snapshot.Status == RunStatusRunning && snapshot.ActiveKind == ActiveKindUserTurn {
 				close(started)
 				<-release
@@ -387,6 +394,8 @@ func TestDiscardDuringWorktreeBoundarySkipsQueuedProviderRequest(t *testing.T) {
 	input, err := engine.AdmitUserInput(t.Context(), runtimeinput.PendingWorkLaneQueue, plainQueuedUserInput("discard before provider"), nil)
 	pendingWorkTestNoError(t, err)
 	pendingWorkTestWait(t, started, "model Step admission")
+	_, err = engine.QueueShellInput(t.Context(), runtimeids.NewQueueItemID(), runtimeinput.ShellCommand{Command: "pwd"}, runtimeinput.PendingWorkLaneQueue, nil)
+	pendingWorkTestNoError(t, err)
 	discarded := make(chan error, 1)
 	_, err = engine.ScheduleWorktreeTransition(t.Context(), clientui.NewWorktreeTransitionID(),
 		runtimeinput.PendingWorkWorktreeTransition{Transition: runtimeinput.PendingWorkWorktreeTransitionLeave},
@@ -401,6 +410,9 @@ func TestDiscardDuringWorktreeBoundarySkipsQueuedProviderRequest(t *testing.T) {
 	pendingWorkTestNoError(t, <-discarded)
 	if calls := fakeClientCallCount(client); calls != 0 {
 		t.Fatalf("provider requests after discard: %d", calls)
+	}
+	if len(completed) != 1 || completed[0] != ActiveKindUserShell {
+		t.Fatalf("completed Steps after discard: %v, want only Shell", completed)
 	}
 }
 

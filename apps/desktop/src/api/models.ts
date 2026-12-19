@@ -35,6 +35,8 @@ export type {
 } from "./workflowExecutionTarget";
 
 export type ServerCause = Readonly<{
+  code: string;
+  diagnosticID?: string;
   summary?: string;
   nextAction?: string;
 }>;

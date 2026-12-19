@@ -8,6 +8,7 @@ import (
 	"core/server/launch"
 	"core/server/llm"
 	"core/server/sessionstore"
+	"core/server/workflowruntime"
 	"core/shared/config"
 )
 
@@ -36,6 +37,12 @@ func materializeConnection(
 	transportCapabilities, err := llm.ResolveConnectionCapabilities(definition)
 	if err != nil {
 		return nil, err
+	}
+	if purpose == RuntimeClientPurposeWorkflow {
+		snapshot := store.Meta().WorkflowSnapshot
+		if snapshot != nil && snapshot.CompletionMode == workflowruntime.CompletionModeStructuredOutput && !workflowruntime.ProviderSupportsStructuredOutput(transportCapabilities) {
+			return nil, workflowruntime.ErrStructuredOutputUnsupported
+		}
 	}
 	capabilities = llm.EffectiveProviderCapabilities(&capabilities, transportCapabilities)
 	estimator, err := llm.ResolveConnectionTokenEstimator(definition)

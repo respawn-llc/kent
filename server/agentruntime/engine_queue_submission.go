@@ -233,11 +233,11 @@ func (e *Engine) submitQueuedUserMessages(ctx context.Context) (attempted *queue
 				return err
 			}
 			if activeKind == ActiveKindUserShell {
-				return e.messageFlow.ConsumeShellPrefix(stepCtx, stepID)
+				return e.messageFlow.ConsumeShellPrefix(stepCtx, stepID, next)
 			}
 			_, runErr := e.runAgentTurn(stepCtx, stepID, func(result userInjectionCommitResult) {
 				receipt = result.receipt
-			}, steersAndQueuedTurn)
+			}, next)
 			return runErr
 		})
 		if receipt.Committed || !errors.Is(err, ErrAgentBusy) {

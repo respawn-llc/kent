@@ -102,7 +102,6 @@ func newSessionViewRuntimeFixture(t *testing.T, store *session.Store, client llm
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
 		ConnectionResolver:            authservice.NewConnectionResolver(root, nil, nil, testsetup.StaticConfigLoaders(cfg)),
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
-		PersistenceRoot:               root,
 		ProjectWorkspaceContextReader: metadataStore,
 		StoreOptions:                  sessionViewTestPersistence.Options(),
 		ResourceLifecycle:             activity,

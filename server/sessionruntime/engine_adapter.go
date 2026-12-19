@@ -69,10 +69,10 @@ func NewAgentRuntimePlan(options AgentRuntimePlanOptions) (AgentRuntimePlan, err
 }
 
 func (a *Authority) materializeRuntimeStore(descriptor session.SessionDescriptor) (*session.Store, error) {
-	if a.options.PersistenceRoot == "" {
-		return nil, errors.New("authority persistence root is required")
+	if a.options.ConnectionResolver == nil {
+		return nil, errors.New("authority connection resolver is required")
 	}
-	return session.MaterializeSessionDescriptor(a.options.PersistenceRoot, descriptor, a.options.StoreOptions...)
+	return session.MaterializeSessionDescriptor(a.options.ConnectionResolver.PersistenceRoot(), descriptor, a.options.StoreOptions...)
 }
 
 func (a *Authority) buildAgentResource(
@@ -196,9 +196,6 @@ func (a *Authority) newRuntimeWiringFromPlan(ctx context.Context, resource *agen
 	options := plan.options
 	inputs := options.RuntimeInputs
 	inputs.Sources = maps.Clone(inputs.Sources)
-	if err := a.options.ConnectionResolver.ValidatePersistenceRoot(a.options.PersistenceRoot); err != nil {
-		return nil, err
-	}
 	if err := a.options.ConnectionResolver.RefreshCatalog(&inputs.Settings); err != nil {
 		return nil, err
 	}
@@ -222,7 +219,6 @@ func (a *Authority) newRuntimeWiringFromPlan(ctx context.Context, resource *agen
 		WorkspaceMembership:           a.options.WorkspaceMembership,
 		ProjectWorkspaceContextReader: a.options.ProjectWorkspaceContextReader,
 		Context:                       resource.ctx,
-		GlobalConfigDir:               a.options.PersistenceRoot,
 		StepLifecycle:                 resource.onStepLifecycle,
 		RuntimeWriteAccepted:          resource.acceptRuntimeWrite,
 		LifecycleTaskFinished: func() {

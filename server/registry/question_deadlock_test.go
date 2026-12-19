@@ -163,7 +163,6 @@ func exerciseQuestionResolution(t *testing.T, answer, delayedSupervisor bool) {
 	registry := NewRuntimeRegistry(nil).WithExecutionTargetResolver(persistence.ResolveOptionalSessionExecutionTarget)
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
 		ConnectionResolver:            authservice.NewConnectionResolver(root, nil, nil, config.Loaders{}),
-		PersistenceRoot:               root,
 		StoreOptions:                  persistence.AuthoritativeSessionStoreOptions(),
 		ProjectWorkspaceContextReader: persistence,
 		ResourceLifecycle:             registry, PromptFeed: registry,

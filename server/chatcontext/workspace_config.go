@@ -21,8 +21,6 @@ type FixedRootWorkspaceResolver struct {
 }
 
 func NewFixedRootWorkspaceResolver(store *metadata.Store, startupWorkspaceRoot string, startupLoadOptions config.LoadOptions, loadWorkspace config.WorkspaceLoader) FixedRootWorkspaceResolver {
-	configRoot := store.PersistenceRoot()
-	startupLoadOptions.ConfigRoot = configRoot
 	return FixedRootWorkspaceResolver{
 		metadata:             store,
 		startupWorkspaceRoot: strings.TrimSpace(startupWorkspaceRoot),
@@ -32,11 +30,7 @@ func NewFixedRootWorkspaceResolver(store *metadata.Store, startupWorkspaceRoot s
 }
 
 func (r FixedRootWorkspaceResolver) Resolve(workspaceRoot string) (config.App, error) {
-	configRoot := strings.TrimSpace(r.startupLoadOptions.ConfigRoot)
-	if configRoot == "" {
-		return config.App{}, errors.New("fixed config root is required")
-	}
-	loadOptions := config.LoadOptions{ConfigRoot: configRoot}
+	var loadOptions config.LoadOptions
 	if r.startupWorkspaceRoot != "" {
 		requestedRoot, err := config.CanonicalWorkspaceRoot(workspaceRoot)
 		if err != nil {
