@@ -34,7 +34,11 @@ export type Placement =
 type Gap = Readonly<{
   leftCursor: number;
   rightCursor: number;
-  read: Readonly<{ direction: TranscriptDirection; boundary: TranscriptBoundary }> | null;
+  read: Readonly<{
+    direction: TranscriptDirection;
+    boundary: TranscriptBoundary;
+    restartAfterRead?: true;
+  }> | null;
 }>;
 type ReadingOrigin = Readonly<{ locator: TranscriptLocator; page: Frontier }>;
 type ReadingPosition = Readonly<{ origin: ReadingOrigin; seek: "message" | "origin" | "paused" }>;
@@ -71,8 +75,12 @@ export function showsLive(state: State): boolean {
   );
 }
 
-export function useful(segment: Segment, selection: TranscriptSelection): boolean {
-  return segment.entries.some((row) => includesRow(selection, row));
+export function useful(
+  segment: Segment,
+  selection: TranscriptSelection,
+  live: readonly CommittedRow[] = [],
+): boolean {
+  return segmentRows(segment, live).some((row) => includesRow(selection, row));
 }
 
 function includesRow(selection: TranscriptSelection, row: CommittedRow): boolean {
@@ -83,9 +91,10 @@ function segmentEdge(
   segment: Segment | undefined,
   selection: TranscriptSelection,
   edge: TranscriptDirection,
+  live: readonly CommittedRow[] = [],
 ) {
-  const rows = segment?.entries;
-  if (rows === undefined) return undefined;
+  if (segment === undefined) return undefined;
+  const rows = segmentRows(segment, live);
   if (edge === "older") return rows.find((row) => includesRow(selection, row));
   for (let index = rows.length - 1; index >= 0; index--) {
     const row = rows[index];
@@ -94,12 +103,28 @@ function segmentEdge(
   return undefined;
 }
 
-function countsPage(segment: Segment, selection: TranscriptSelection): boolean {
-  return !selection.conversationOnly || useful(segment, selection);
+function segmentRows(segment: Segment, live: readonly CommittedRow[]): readonly CommittedRow[] {
+  return segment.hasMoreBelow || live.length === 0 ? segment.entries : mergeRows(segment.entries, live);
 }
 
-export function residentCount(segments: ResidentSegments, selection: TranscriptSelection): number {
-  return segments.filter((segment) => countsPage(segment, selection)).length;
+function countsPage(
+  segment: Segment,
+  selection: TranscriptSelection,
+  live: readonly CommittedRow[],
+): boolean {
+  return !selection.conversationOnly || useful(segment, selection, live);
+}
+
+export function residentCount(
+  segments: ResidentSegments,
+  selection: TranscriptSelection,
+  live: readonly CommittedRow[] = [],
+): number {
+  return segments.filter((segment) => countsPage(segment, selection, live)).length;
+}
+
+export function visibleLiveRows(state: State): readonly CommittedRow[] {
+  return showsLive(state) ? state.pool : [];
 }
 
 export function originalFrontier(segments: ResidentSegments): Frontier {
@@ -140,20 +165,25 @@ export function gapBoundaries(state: State): NonNullable<TranscriptWindowSnapsho
   return state.gaps.flatMap(({ leftCursor, read }) => {
     if (read === null || read.boundary.kind === "idle") return [];
     const index = state.segments.findIndex((segment) => segment.newerCursor === leftCursor);
-    const before = readableSegmentEdge(state, index + 1, "older");
-    return index < 0 || before === undefined
+    if (index < 0) return [];
+    const right = readableSegmentEdge(state, index + 1, "older");
+    const left = right === undefined ? readableSegmentEdge(state, index, "newer") : undefined;
+    const anchor = right ?? left;
+    return anchor === undefined
       ? []
-      : [{ leftCursor, before: before.Locator, boundary: read.boundary }];
+      : [
+          {
+            leftCursor,
+            anchor: anchor.Locator,
+            side: right === undefined ? "after" : "before",
+            boundary: read.boundary,
+          },
+        ];
   });
 }
 
 function readableSegmentEdge(state: State, index: number, direction: TranscriptDirection) {
-  const segment = state.segments[index];
-  if (segment?.hasMoreBelow === false && showsLive(state)) {
-    const rows = mergeRows(segment.entries, state.pool);
-    return segmentEdge({ ...segment, entries: rows }, state.selection, direction);
-  }
-  return segmentEdge(segment, state.selection, direction);
+  return segmentEdge(state.segments[index], state.selection, direction, visibleLiveRows(state));
 }
 
 function rebaseBoundary(
@@ -179,7 +209,15 @@ export function updateBoundary(
   return {
     ...state,
     gaps: state.gaps.map((gap) =>
-      gap.leftCursor === placement.leftCursor ? { ...gap, read: { direction, boundary } } : gap,
+      gap.leftCursor !== placement.leftCursor
+        ? gap
+        : {
+            ...gap,
+            read:
+              gap.read?.restartAfterRead && boundary.kind === "idle"
+                ? null
+                : { ...gap.read, direction, boundary },
+          },
     ),
   };
 }
@@ -215,7 +253,7 @@ export function selectWindow(state: State, selection: TranscriptSelection, follo
       [...selection.details].some((detail) => !state.selection.details.has(detail)));
   const frontier = expanding && segments.length > 0 ? originalFrontier(segments) : state.frontier;
   const retainedGaps = retainGaps(state.gaps, segments);
-  const gaps = expanding ? rebuildGaps(segments, retainedGaps) : retainedGaps;
+  const gaps = expanding ? rebuildGaps(segments, retainedGaps, true) : retainedGaps;
   const pending = matchingAdmission(state.pending, frontier, gaps);
   const boundary = (direction: TranscriptDirection) =>
     rebaseBoundary(
@@ -240,12 +278,64 @@ export function selectWindow(state: State, selection: TranscriptSelection, follo
   });
 }
 
-function rebuildGaps(segments: ResidentSegments, retained: readonly Gap[]): readonly Gap[] {
+function rebuildGaps(
+  segments: ResidentSegments,
+  retained: readonly Gap[],
+  selectionExpanded = false,
+): readonly Gap[] {
   return visibleGaps(segments).map((gap) => {
-    const previous = retained.find((candidate) => candidate.leftCursor === gap.leftCursor);
-    return previous?.read?.boundary.kind === "error" || previous?.read?.boundary.kind === "loading"
-      ? previous
-      : gap;
+    const previous = retained.find((candidate) => candidate.leftCursor === gap.leftCursor)?.read;
+    if (previous?.boundary.kind !== "error" && previous?.boundary.kind !== "loading") return gap;
+    return {
+      ...gap,
+      read:
+        selectionExpanded && previous.boundary.cursor !== gapStart(gap, previous.direction)
+          ? { ...previous, restartAfterRead: true }
+          : previous,
+    };
+  });
+}
+
+function gapStart(gap: Gap, direction: TranscriptDirection): number {
+  return direction === "newer" ? gap.leftCursor : gap.rightCursor;
+}
+
+export function advanceGap(
+  gap: Gap,
+  {
+    direction,
+    cursor,
+    inserted,
+    hasContent,
+  }: Readonly<{
+    direction: TranscriptDirection;
+    cursor: number;
+    inserted: ResidentSegments;
+    hasContent: boolean;
+  }>,
+): readonly Gap[] {
+  const remaining =
+    cursor === gapStart(gap, direction === "newer" ? "older" : "newer")
+      ? []
+      : [
+          {
+            leftCursor: hasContent && direction === "newer" ? cursor : gap.leftCursor,
+            rightCursor: hasContent && direction === "older" ? cursor : gap.rightCursor,
+            read: { direction, boundary: { kind: "idle" as const, cursor } },
+          },
+        ];
+  if (!gap.read?.restartAfterRead) return remaining;
+  if (!hasContent) return [{ ...gap, read: null }];
+  // The admitted page still belongs to this gap. Its insertion splits off any
+  // earlier pages skipped under the previous selection, with their original cursors.
+  return visibleGaps(inserted).flatMap((part) => {
+    const next = remaining.find(
+      (candidate) => candidate.leftCursor === part.leftCursor && candidate.rightCursor === part.rightCursor,
+    );
+    if (next !== undefined) return [next];
+    return gapStart(part, direction) === gapStart(gap, direction)
+      ? [{ ...part, read: { direction, boundary: { kind: "idle", cursor: gapStart(part, direction) } } }]
+      : [];
   });
 }
 
@@ -282,28 +372,37 @@ export function gapReadAtViewport(state: State, viewport: NonNullable<State["vie
   for (const gap of state.gaps) {
     if (gap.read !== null && gap.read.boundary.kind !== "idle") continue;
     const index = state.segments.findIndex((segment) => segment.newerCursor === gap.leftCursor);
-    const left = segmentEdge(state.segments[index], state.selection, "newer");
+    if (index < 0) continue;
+    const left = readableSegmentEdge(state, index, "newer");
     const right = readableSegmentEdge(state, index + 1, "older");
-    if (left === undefined || right === undefined) continue;
+    if (left === undefined) continue;
     const visible =
       viewport.rows.some((row) => compareRows(row, left) <= 0) &&
-      viewport.rows.some((row) => compareRows(row, right) >= 0);
+      (right === undefined
+        ? viewport.edges.newer && viewport.rows.some((row) => compareRows(row, left) === 0)
+        : viewport.rows.some((row) => compareRows(row, right) >= 0));
     if (visible) return gapRead(state, gap, viewport, right);
   }
   return null;
 }
 
-function gapRead(state: State, gap: Gap, viewport: NonNullable<State["viewport"]>, right: CommittedRow) {
+function gapRead(
+  state: State,
+  gap: Gap,
+  viewport: NonNullable<State["viewport"]>,
+  right: CommittedRow | undefined,
+) {
   const message = viewport.rows.find((row) =>
     state.snapshot.items.some(
       (item) => item.state === "committed" && isMessage(item.kind) && compareRows(item.row, row) === 0,
     ),
   );
   const direction =
-    gap.read?.direction ?? (message !== undefined && compareRows(message, right) >= 0 ? "older" : "newer");
+    gap.read?.direction ??
+    (right !== undefined && message !== undefined && compareRows(message, right) >= 0 ? "older" : "newer");
   return {
     direction,
-    cursor: gap.read?.boundary.cursor ?? (direction === "newer" ? gap.leftCursor : gap.rightCursor),
+    cursor: gap.read?.boundary.cursor ?? gapStart(gap, direction),
     placement: { kind: "gap", leftCursor: gap.leftCursor } as const,
   };
 }
@@ -355,7 +454,7 @@ export function gapsAfterExteriorRead(state: State, segments: ResidentSegments):
 
 export function exteriorCanGrow(state: State, retained: ResidentSegments, direction: TranscriptDirection) {
   return (
-    residentCount(retained, state.selection) < residentPageLimit ||
+    residentCount(retained, state.selection, visibleLiveRows(state)) < residentPageLimit ||
     state.viewport?.edges[direction] === true ||
     state.reading?.seek === "message"
   );
@@ -388,7 +487,8 @@ export function project(state: State, admitted: readonly CommittedRow[] = []): S
     snapshot: {
       ...state.snapshot,
       canTrimHistory:
-        residentCount(state.segments, state.selection) >= residentPageLimit || state.gaps.length > 0,
+        residentCount(state.segments, state.selection, visibleLiveRows(state)) >= residentPageLimit ||
+        state.gaps.length > 0,
       historyGaps: gapBoundaries(state),
       showsLive: showsLive(state),
       items: presentation.items,
@@ -503,13 +603,14 @@ export function emptyState(opening: "loading" | "disposed", selection?: Transcri
   };
 }
 
+type HistoryViewport = Pick<State, "viewport" | "selection"> & Readonly<{ live?: readonly CommittedRow[] }>;
+
 function outsideViewport(
   candidate: Segment | undefined,
   edge: TranscriptDirection,
-  viewport: State["viewport"],
-  selection: TranscriptSelection,
+  { viewport, selection, live }: HistoryViewport,
 ): boolean {
-  const boundary = segmentEdge(candidate, selection, edge === "older" ? "newer" : "older");
+  const boundary = segmentEdge(candidate, selection, edge === "older" ? "newer" : "older", live);
   if (boundary === undefined) return true;
   if (viewport === null) return false;
   return (
@@ -523,18 +624,18 @@ function outsideViewport(
 export function trimOutsideViewport(
   segments: ResidentSegments,
   edge: TranscriptDirection,
-  viewport: State["viewport"],
-  selection: TranscriptSelection,
+  history: HistoryViewport,
 ): ResidentSegments {
+  const { selection, live = [] } = history;
   let count = 0;
-  let usefulCount = residentCount(segments, selection);
+  let usefulCount = residentCount(segments, selection, live);
   while (
     count < segments.length &&
     usefulCount >= residentPageLimit &&
-    outsideViewport(segments.at(edge === "older" ? count : -1 - count), edge, viewport, selection)
+    outsideViewport(segments.at(edge === "older" ? count : -1 - count), edge, history)
   ) {
     const segment = segments[edge === "older" ? count : segments.length - 1 - count];
-    if (segment !== undefined && countsPage(segment, selection)) usefulCount--;
+    if (segment !== undefined && countsPage(segment, selection, live)) usefulCount--;
     count++;
   }
   if (count === 0) return segments;

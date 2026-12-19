@@ -18,16 +18,33 @@ function keyboardScrollDelta(event: KeyboardEvent<HTMLDivElement>): number {
   return event.shiftKey ? -1 : 1;
 }
 
-export function useHistoryPagingDirection(
-  enabled: boolean,
-  hasOlder: boolean,
-  hasNewer: boolean,
-  onKeyboardScroll: () => void,
-) {
-  const [direction, setDirection] = useState<"older" | "newer">("older");
+export function useHistoryPagingDirection({
+  enabled,
+  hasOlder,
+  hasNewer,
+  onKeyboardScroll,
+  selection,
+}: Readonly<{
+  enabled: boolean;
+  hasOlder: boolean;
+  hasNewer: boolean;
+  onKeyboardScroll: () => void;
+  selection: Readonly<{ revision: object; following: boolean }> | undefined;
+}>) {
+  const revision = selection?.revision;
+  const [intent, setIntent] = useState<{ direction: "older" | "newer"; revision: object | undefined }>({
+    direction: "older",
+    revision,
+  });
+  // A new presentation at the live end may expose the older edge as the
+  // content shrinks. The previous scroll toward the tail does not apply to it.
+  const direction =
+    intent.revision !== revision && selection?.following === true ? "older" : intent.direction;
+  if (intent.revision !== revision) setIntent({ direction, revision });
   const touchY = useRef<number | null>(null);
   const move = (delta: number) => {
-    if (enabled && delta !== 0) setDirection(delta < 0 ? "older" : "newer");
+    const next = delta < 0 ? "older" : "newer";
+    if (enabled && delta !== 0 && next !== direction) setIntent({ direction: next, revision });
   };
   return {
     older: hasOlder && (!enabled || direction === "older"),

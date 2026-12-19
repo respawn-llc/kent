@@ -72,7 +72,8 @@ export type TranscriptWindowSnapshot = Readonly<{
   canTrimHistory?: boolean;
   historyGaps?: readonly Readonly<{
     leftCursor: number;
-    before: CommittedRow["Locator"];
+    anchor: TranscriptLocator;
+    side: "before" | "after";
     boundary: Exclude<TranscriptBoundary, { kind: "idle" }>;
   }>[];
   showsLive: boolean;

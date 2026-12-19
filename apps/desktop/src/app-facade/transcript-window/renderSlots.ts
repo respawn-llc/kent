@@ -1,6 +1,7 @@
 import { ContractError, type ChatTranscriptPayloadByKind } from "@/api";
 
 import type { CommittedRow, ThinkingStatusPresentation } from "./types";
+import { toolDisplay, type CommittedToolDisplay, type UnfinishedToolDisplay } from "./toolDisplay";
 
 interface CommittedValues {
   user: NonNullable<CommittedRow["User"]>;
@@ -23,7 +24,12 @@ export type TranscriptCommittedItem = {
     key: string;
     row: CommittedRow;
     value: CommittedValues[Kind];
-  }>;
+  }> &
+    (Kind extends "tool"
+      ? Readonly<{ display: CommittedToolDisplay }>
+      : Kind extends "tool_call"
+        ? Readonly<{ display: UnfinishedToolDisplay }>
+        : object);
 }[CommittedRow["Kind"]];
 
 interface LiveValues {
@@ -38,11 +44,16 @@ type LiveItem = {
     state: "live";
     key: string;
     value: LiveValues[Kind];
-  }>;
+  }> &
+    (Kind extends "tool" ? Readonly<{ display: UnfinishedToolDisplay }> : object);
 }[keyof LiveValues];
 
 export type TranscriptProvisionalItem = LiveItem;
-export type TranscriptRenderItem = TranscriptCommittedItem | TranscriptProvisionalItem;
+export type TranscriptItem = TranscriptCommittedItem | TranscriptProvisionalItem;
+type Renderable<Item> = Item extends { display: infer Display }
+  ? Item & Readonly<{ display: Exclude<Display, { kind: "prompt" }> }>
+  : Item;
+export type TranscriptRenderItem = Renderable<TranscriptItem>;
 export type TranscriptReasoningTraceItem = Extract<TranscriptRenderItem, { kind: "reasoning_trace" }>;
 export type TranscriptReasoningDisplayGroup = Readonly<{
   kind: "reasoning_group";
@@ -82,10 +93,19 @@ export function committedItem(
       return { ...base, kind: row.Kind, value: required(row.User) };
     case "assistant":
       return { ...base, kind: row.Kind, value: required(row.Assistant) };
-    case "tool":
-      return { ...base, kind: row.Kind, value: required(row.Tool) };
-    case "tool_call":
-      return { ...base, kind: row.Kind, value: { Call: required(row.ToolCall), Activity: activity } };
+    case "tool": {
+      const value = required(row.Tool);
+      return { ...base, kind: row.Kind, value, display: toolDisplay(value.Presentation, row) };
+    }
+    case "tool_call": {
+      const call = required(row.ToolCall);
+      return {
+        ...base,
+        kind: row.Kind,
+        value: { Call: call, Activity: activity },
+        display: toolDisplay(call.Presentation),
+      };
+    }
     case "reasoning_trace":
       return { ...base, kind: row.Kind, value: required(row.ReasoningTrace) };
     case "notice":

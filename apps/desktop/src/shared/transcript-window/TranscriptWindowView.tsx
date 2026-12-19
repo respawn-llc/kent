@@ -663,14 +663,22 @@ function insertGapBoundaries(
   if (!gaps?.length) return items;
   return items.flatMap<TranscriptSourceItem>((item) => {
     if (!("row" in item)) return [item];
-    const gap = gaps.find(({ before }) => compareTranscriptLocators(before, item.row.Locator) === 0);
-    if (gap === undefined) return [item];
-    const boundary = transcriptBoundary(gap.boundary, copy, () => {
-      onInput({ kind: "retry-gap", leftCursor: gap.leftCursor });
-    });
-    return boundary === undefined
-      ? [item]
-      : [{ kind: "history-gap", key: `history-gap:${String(gap.leftCursor)}`, boundary }, item];
+    const adjacent = gaps.filter(({ anchor }) => compareTranscriptLocators(anchor, item.row.Locator) === 0);
+    if (adjacent.length === 0) return [item];
+    const placement: Record<"before" | "after", AuxiliaryItem[]> = { before: [], after: [] };
+    for (const gap of adjacent) {
+      const boundary = transcriptBoundary(gap.boundary, copy, () => {
+        onInput({ kind: "retry-gap", leftCursor: gap.leftCursor });
+      });
+      if (boundary !== undefined) {
+        placement[gap.side].push({
+          kind: "history-gap",
+          key: `history-gap:${String(gap.leftCursor)}`,
+          boundary,
+        });
+      }
+    }
+    return [...placement.before, item, ...placement.after];
   });
 }
 

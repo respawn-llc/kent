@@ -8,6 +8,7 @@ import {
 } from "./renderSlots";
 import { mergeRows, residentRows } from "./segments";
 import { includesTranscriptItem, type TranscriptSelection } from "./selection";
+import { toolDisplay } from "./toolDisplay";
 import type { CommittedRow, Hydration, ResidentSegments, TranscriptLiveFact } from "./types";
 
 type Reasoning = Hydration["ActiveReasoningTraces"][number];
@@ -54,7 +55,13 @@ function assistant(value: Hydration["ActiveAssistants"][number]): TranscriptProv
 }
 
 function tool(value: Hydration["InFlightTools"][number]): TranscriptProvisionalItem {
-  return { kind: "tool", state: "live", key: toolKey(value.ToolCallID), value };
+  return {
+    kind: "tool",
+    state: "live",
+    key: toolKey(value.ToolCallID),
+    value,
+    display: toolDisplay(value.Presentation),
+  };
 }
 
 function reasoning(value: Reasoning): TranscriptProvisionalItem {
@@ -182,10 +189,15 @@ export function present(
   );
   const items: TranscriptRenderItem[] = rows
     .map(projectCommittedRows(previous, promotions, activities))
-    .filter((item) => includesTranscriptItem(selection, item));
+    .filter((item): item is TranscriptRenderItem & { state: "committed" } =>
+      includesTranscriptItem(selection, item),
+    );
   if (showLive)
     items.push(
-      ...remaining.filter((item) => !represented.has(item.key) && includesTranscriptItem(selection, item)),
+      ...remaining.filter(
+        (item): item is TranscriptRenderItem & { state: "live" } =>
+          !represented.has(item.key) && includesTranscriptItem(selection, item),
+      ),
     );
   if (new Set(items.map((item) => item.key)).size !== items.length) {
     throw new ContractError("Transcript rows compete for one live presentation identity.");

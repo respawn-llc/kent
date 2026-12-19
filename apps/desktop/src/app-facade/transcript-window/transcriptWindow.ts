@@ -12,6 +12,7 @@ import {
   activityContinues,
 } from "./compaction";
 import {
+  advanceGap,
   admitRows,
   admitLiveFact,
   emptyState,
@@ -34,6 +35,7 @@ import {
   trimOutsideViewport,
   updateBoundary,
   useful,
+  visibleLiveRows,
   withCompactionTrim,
   type Placement,
   type State,
@@ -258,7 +260,9 @@ export class TranscriptWindow {
     const trimEdge = direction === "older" ? "newer" : "older";
     const resident = residentExteriorPage(this.state, page, direction, hasContent);
     const retained =
-      resident === null ? segments : trimOutsideViewport(segments, trimEdge, viewport, selection);
+      resident === null
+        ? segments
+        : trimOutsideViewport(segments, trimEdge, { selection, viewport, live: visibleLiveRows(this.state) });
     if (resident !== null && !exteriorCanGrow(this.state, retained, direction)) {
       this.state = {
         ...this.state,
@@ -293,25 +297,20 @@ export class TranscriptWindow {
     direction: TranscriptDirection,
     hasContent: boolean,
   ): void {
-    const { segments, gaps, frontier, selection, trimEdge, viewport } = this.state;
+    const { segments, gaps, frontier, trimEdge } = this.state;
     const gap = gaps.find((candidate) => candidate.leftCursor === leftCursor);
     const leftIndex = segments.findIndex((segment) => segment.newerCursor === leftCursor);
     const cursor = direction === "newer" ? page.newerCursor : page.olderCursor;
     if (gap === undefined || leftIndex < 0 || cursor === null) {
       throw new ContractError("Transcript gap request has no resident neighbors.");
     }
-    const remaining = gaps.filter((candidate) => candidate !== gap);
-    if (cursor !== (direction === "newer" ? gap.rightCursor : gap.leftCursor)) {
-      remaining.push({
-        leftCursor: hasContent && direction === "newer" ? cursor : gap.leftCursor,
-        rightCursor: hasContent && direction === "older" ? cursor : gap.rightCursor,
-        read: { direction, boundary: { kind: "idle", cursor } },
-      });
-    }
     const inserted = hasContent
       ? [...segments.slice(0, leftIndex + 1), page, ...segments.slice(leftIndex + 1)]
       : segments;
-    const retained = this.trimResident(inserted, trimEdge, viewport, selection);
+    const remaining = gaps.flatMap((candidate) =>
+      candidate === gap ? advanceGap(gap, { direction, cursor, inserted, hasContent }) : [candidate],
+    );
+    const retained = this.trimResident(inserted, trimEdge);
     this.state = install(
       { ...this.state, gaps: remaining },
       {
@@ -325,13 +324,13 @@ export class TranscriptWindow {
   }
 
   private trimHistory(viewport: NonNullable<State["viewport"]>): TranscriptWindowResult {
-    const { segments, trimEdge, pending, selection, frontier } = this.state;
+    const { segments, trimEdge, pending, frontier } = this.state;
     this.state = { ...this.state, viewport };
     if (pending !== null) return { kind: "obsolete", effects: [] };
     const reading = this.continueReading();
     if (reading !== null) return reading;
     if (viewport.rows.length === 0) return { kind: "obsolete", effects: [] };
-    const retained = this.trimResident(segments, trimEdge, viewport, selection);
+    const retained = this.trimResident(segments, trimEdge);
     if (retained !== segments) {
       this.state = install(this.state, {
         segments: retained,
@@ -378,16 +377,13 @@ export class TranscriptWindow {
     return null;
   }
 
-  private trimResident(
-    segments: ResidentSegments,
-    edge: TranscriptDirection,
-    viewport: State["viewport"],
-    selection: TranscriptSelection,
-  ): ResidentSegments {
-    const trimmed = trimOutsideViewport(segments, edge, viewport, selection);
-    return residentCount(trimmed, selection) <= residentPageLimit
+  private trimResident(segments: ResidentSegments, edge: TranscriptDirection): ResidentSegments {
+    const { selection, viewport } = this.state;
+    const history = { selection, viewport, live: visibleLiveRows(this.state) };
+    const trimmed = trimOutsideViewport(segments, edge, history);
+    return residentCount(trimmed, selection, history.live) <= residentPageLimit
       ? trimmed
-      : trimOutsideViewport(trimmed, edge === "older" ? "newer" : "older", viewport, selection);
+      : trimOutsideViewport(trimmed, edge === "older" ? "newer" : "older", history);
   }
 
   private retry(direction: TranscriptDirection): TranscriptWindowResult {
@@ -542,7 +538,7 @@ export class TranscriptWindow {
       : history;
     return residentCount(retained, selection) >= residentPageLimit && !this.followingTail
       ? retained
-      : [...trimOutsideViewport(retained, "older", viewport, selection), compacted];
+      : [...trimOutsideViewport(retained, "older", { viewport, selection }), compacted];
   }
 
   private activity(activity: RuntimeActivity): TranscriptWindowResult {

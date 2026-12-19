@@ -1,11 +1,10 @@
 import type { ChatTranscriptCommittedRow, ChatTranscriptPayloadByKind } from "@/api";
+import type { TranscriptNonQuestionToolPresentation } from "@/app-facade";
+
+export type { TranscriptNonQuestionToolPresentation } from "@/app-facade";
 
 type TranscriptToolStart = ChatTranscriptPayloadByKind["tool_start"];
 type TranscriptTool = NonNullable<ChatTranscriptCommittedRow["Tool"]>;
-type TranscriptToolPresentation = NonNullable<TranscriptTool["Presentation"]>;
-
-export type TranscriptNonQuestionToolPresentation = Omit<TranscriptToolPresentation, "Presentation"> &
-  Readonly<{ Presentation: "default" | "shell" | "web_search" }>;
 
 export type TranscriptToolCall = Omit<TranscriptToolStart, "Presentation"> &
   Readonly<{ Presentation?: TranscriptNonQuestionToolPresentation | null }>;

@@ -1,10 +1,6 @@
 import { useMemo } from "react";
 import type { ChatSessionTarget } from "@/api";
-import {
-  isAskQuestionToolRow,
-  useOptionalChatRuntimeSnapshot,
-  type TranscriptRenderItem,
-} from "@/app-facade";
+import { useOptionalChatRuntimeSnapshot, type TranscriptRenderItem } from "@/app-facade";
 import { useStableCallback } from "@/ui";
 import { useComposerSurface } from "./ChatComposerSurface";
 import { ChatTranscriptTail } from "./ChatTailSurface";
@@ -82,25 +78,21 @@ function Tool({
   target: ChatSessionTarget;
   effectiveWorkdir: string | null;
 }>) {
-  if (item.state === "committed" && isAskQuestionToolRow(item.row))
-    return <TranscriptAskQuestionSlot row={item.row} />;
-  const presentation = item.kind === "tool_call" ? item.value.Call.Presentation : item.value.Presentation;
-  if (presentation?.Presentation === "ask_question") return null;
-  const nonQuestion =
-    presentation == null ? null : { ...presentation, Presentation: presentation.Presentation };
+  if (item.display.kind === "question") return <TranscriptAskQuestionSlot row={item.display.row} />;
+  const { presentation } = item.display;
   let slotItem: TranscriptToolSlotItem;
   if (item.kind === "tool_call") {
     slotItem = {
       kind: "call",
-      tool: { ...item.value.Call, Presentation: nonQuestion },
+      tool: { ...item.value.Call, Presentation: presentation },
       activity: item.value.Activity === null ? "inactive" : "active",
     };
   } else if (item.state === "live") {
-    slotItem = { kind: "call", tool: { ...item.value, Presentation: nonQuestion }, activity: "active" };
+    slotItem = { kind: "call", tool: { ...item.value, Presentation: presentation }, activity: "active" };
   } else {
     slotItem = {
       kind: "committed",
-      row: { ...item.row, Kind: "tool", Tool: { ...item.value, Presentation: nonQuestion } },
+      row: { ...item.row, Kind: "tool", Tool: { ...item.value, Presentation: presentation } },
     };
   }
   return <TranscriptToolSlot target={target} effectiveWorkdir={effectiveWorkdir} item={slotItem} />;

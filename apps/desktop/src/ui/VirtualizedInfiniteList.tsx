@@ -361,12 +361,13 @@ function VirtualizedInfiniteListContent<TItem>({
 
   // A short history window can expose both edges. Loading the opposite edge
   // after every prepend would evict the history the reader is scrolling into.
-  const historyDirection = useHistoryPagingDirection(
-    endAnchoring !== undefined,
-    hasPreviousPage,
-    hasNextPage,
-    reading.cancel,
-  );
+  const historyDirection = useHistoryPagingDirection({
+    enabled: endAnchoring !== undefined,
+    hasOlder: hasPreviousPage,
+    hasNewer: hasNextPage,
+    onKeyboardScroll: reading.cancel,
+    selection: readingAnchorSelection,
+  });
   useVirtualizedLoadMore({
     atEdge: resolvePreviousLoadEdge({
       getItemKey,
