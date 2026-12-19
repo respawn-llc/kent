@@ -16,7 +16,7 @@ export function nativeEmitter<A, E>(queue: Queue.Enqueue<A, E>, reportOverflow: 
 }
 
 export function nativeObservation<A>(
-  register: (emit: (value: A) => void) => Promise<() => void>,
+  register: (emit: (value: A) => void) => Promise<() => void | Promise<void>>,
   reportOverflow: NativeOverflowReporter,
 ): Stream.Stream<A, Error> {
   return Stream.callback<A, Error>(
@@ -27,7 +27,7 @@ export function nativeObservation<A>(
           try: async () => register(nativeEmitter(queue, reportOverflow)),
           catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
         }),
-        (cleanup) => Effect.sync(cleanup),
+        (cleanup) => Effect.promise(async () => cleanup()),
       ).pipe(Effect.catch((error) => Queue.fail(queue, error)));
     }),
     { bufferSize: 1000, strategy: "dropping" },
