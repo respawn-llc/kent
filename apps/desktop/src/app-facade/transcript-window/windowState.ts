@@ -251,9 +251,7 @@ export function selectWindow(state: State, selection: TranscriptSelection, follo
     !selection.conversationOnly ||
     (state.selection.conversationOnly &&
       [...selection.details].some((detail) => !state.selection.details.has(detail)));
-  const frontier = expanding && segments.length > 0 ? originalFrontier(segments) : state.frontier;
-  const retainedGaps = retainGaps(state.gaps, segments);
-  const gaps = expanding ? rebuildGaps(segments, retainedGaps, true) : retainedGaps;
+  const { frontier, gaps } = selectionBoundaries(state, segments, expanding);
   const pending = matchingAdmission(state.pending, frontier, gaps);
   const boundary = (direction: TranscriptDirection) =>
     rebaseBoundary(
@@ -276,6 +274,41 @@ export function selectWindow(state: State, selection: TranscriptSelection, follo
     reading: readingAfterSelection(reading, expanding, segments),
     snapshot: { ...state.snapshot, selection, older: boundary("older"), newer: boundary("newer") },
   });
+}
+
+function selectionBoundaries(state: State, segments: ResidentSegments, expanding: boolean) {
+  const retained = retainGaps(state.gaps, segments);
+  const first = segments[0];
+  const last = segments.at(-1);
+  if (first === undefined || last === undefined) return { frontier: state.frontier, gaps: retained };
+  if (expanding) {
+    return { frontier: originalFrontier(segments), gaps: rebuildGaps(segments, retained, true) };
+  }
+  if (segments.length === state.segments.length || state.gaps.length === 0) {
+    return { frontier: state.frontier, gaps: retained };
+  }
+  // Hidden pages can disappear from between two visible pages. Carry any unresolved
+  // gap into the resulting span, whose original cursors now define the admitted edge.
+  const oldGaps = new Set(state.gaps.map(({ leftCursor }) => leftCursor));
+  const crossesGap = (from: number, to: number) =>
+    state.segments
+      .slice(from, to)
+      .some(({ newerCursor }) => newerCursor !== null && oldGaps.has(newerCursor));
+  return {
+    frontier: {
+      older: crossesGap(0, state.segments.indexOf(first)) ? first.olderCursor : state.frontier.older,
+      newer: crossesGap(state.segments.indexOf(last), state.segments.length - 1)
+        ? last.newerCursor
+        : state.frontier.newer,
+    },
+    gaps: visibleGaps(segments).flatMap((gap) => {
+      const previous = retained.find(({ leftCursor }) => leftCursor === gap.leftCursor);
+      if (previous !== undefined) return [previous];
+      const from = state.segments.findIndex(({ newerCursor }) => newerCursor === gap.leftCursor);
+      const to = state.segments.findIndex(({ olderCursor }) => olderCursor === gap.rightCursor);
+      return crossesGap(from, to) ? [gap] : [];
+    }),
+  };
 }
 
 function rebuildGaps(
@@ -348,7 +381,15 @@ function matchingAdmission(
   const { placement, request } = pending;
   switch (placement.kind) {
     case "gap":
-      return gaps.some((gap) => gap.leftCursor === placement.leftCursor) ? pending : null;
+      return gaps.some(
+        ({ leftCursor, read }) =>
+          leftCursor === placement.leftCursor &&
+          read?.direction === request.direction &&
+          read.boundary.kind === "loading" &&
+          read.boundary.cursor === request.cursor,
+      )
+        ? pending
+        : null;
     case "origin":
       return pending;
     case "exterior":

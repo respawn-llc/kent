@@ -252,6 +252,7 @@ function VirtualizedInfiniteListContent<TItem>({
   const {
     applyScrollRequest,
     cancelScrollRequest,
+    publishFittingEnd,
     options: endOptions,
   } = useVirtualizedEndAnchoring(endAnchoring);
   const flowLayout = endAnchoring !== undefined && !horizontal;
@@ -298,6 +299,10 @@ function VirtualizedInfiniteListContent<TItem>({
     items,
     scrollElement: scrollRef,
     virtualizer,
+  });
+  useLayoutEffect(() => {
+    // Filtering can shrink the committed content without a scroll or viewport resize event.
+    if (flowLayout) publishFittingEnd(virtualizer);
   });
   const flowBlock = resolveVirtualizedFlowBlock(virtualItems, virtualizer.range, flowLayout);
   const visibleIndexes = virtualizedVisibleIndexes(virtualizer);
@@ -365,6 +370,7 @@ function VirtualizedInfiniteListContent<TItem>({
     enabled: endAnchoring !== undefined,
     hasOlder: hasPreviousPage,
     hasNewer: hasNextPage,
+    jump: endAnchoring?.scrollRequest?.kind === "jump" ? endAnchoring.scrollRequest : undefined,
     onKeyboardScroll: reading.cancel,
     selection: readingAnchorSelection,
   });

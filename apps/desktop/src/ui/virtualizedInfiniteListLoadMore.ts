@@ -22,29 +22,35 @@ export function useHistoryPagingDirection({
   enabled,
   hasOlder,
   hasNewer,
+  jump,
   onKeyboardScroll,
   selection,
 }: Readonly<{
   enabled: boolean;
   hasOlder: boolean;
   hasNewer: boolean;
+  jump: object | undefined;
   onKeyboardScroll: () => void;
   selection: Readonly<{ revision: object; following: boolean }> | undefined;
 }>) {
   const revision = selection?.revision;
-  const [intent, setIntent] = useState<{ direction: "older" | "newer"; revision: object | undefined }>({
-    direction: "older",
-    revision,
-  });
-  // A new presentation at the live end may expose the older edge as the
-  // content shrinks. The previous scroll toward the tail does not apply to it.
+  const [intent, setIntent] = useState<{
+    direction: "older" | "newer";
+    revision: object | undefined;
+    jump: object | undefined;
+  }>({ direction: "older", revision, jump });
+  // Jump replaces the reading window. A selection change at the tail can
+  // also expose the older edge as the content shrinks.
+  const windowChanged = jump !== undefined && intent.jump !== jump;
   const direction =
-    intent.revision !== revision && selection?.following === true ? "older" : intent.direction;
-  if (intent.revision !== revision) setIntent({ direction, revision });
+    windowChanged || (intent.revision !== revision && selection?.following === true)
+      ? "older"
+      : intent.direction;
+  if (intent.revision !== revision || intent.jump !== jump) setIntent({ direction, revision, jump });
   const touchY = useRef<number | null>(null);
   const move = (delta: number) => {
     const next = delta < 0 ? "older" : "newer";
-    if (enabled && delta !== 0 && next !== direction) setIntent({ direction: next, revision });
+    if (enabled && delta !== 0 && next !== direction) setIntent({ direction: next, revision, jump });
   };
   return {
     older: hasOlder && (!enabled || direction === "older"),

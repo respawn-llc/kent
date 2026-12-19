@@ -22,22 +22,24 @@ export function useReadingAnchor<T>(
   const visible = useRef<ReadingAnchorResolver<T> | null>(null);
   const [origin, setOrigin] = useState<ReadingAnchorResolver<T> | null>(null);
   const committed = useRef({ revision: selection?.revision, request });
+  const following = selection?.following === true;
 
   const update = () => {
     const previous = committed.current;
     committed.current = { revision: selection?.revision, request };
-    if (request !== previous.request && request?.kind === "jump") {
+    if (following || (request !== previous.request && request?.kind === "jump")) {
+      if (origin === null) return false;
       setOrigin(null);
       return true;
     }
     if (previous.revision === selection?.revision) return false;
     // Measure against the preceding committed layout. A second layout pass
     // pins the resolved row before it can be scrolled into the visible range.
-    const next = selection?.following === true ? null : (visible.current ?? origin);
+    const next = visible.current ?? origin;
     setOrigin(() => next);
     return true;
   };
-  const anchor = origin?.(items) ?? null;
+  const anchor = following ? null : (origin?.(items) ?? null);
   return {
     anchor,
     top: anchor?.top,
