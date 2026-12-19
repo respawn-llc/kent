@@ -68,6 +68,29 @@
 - Once creation succeeds, the Session must be ordinarily discoverable even when the following operation fails or its response is lost. Desktop never rolls it back, infers the later outcome, replays it, or reconciles it.
 - If concurrent first actions create several Sessions, Desktop applies delivered creation results in delivery order. Each delivered Session becomes the current state of the same Chat destination. Desktop must show the last delivered result, and every created Session must be discoverable.
 
+## Conversation only
+
+Chat has one infinite-scrolling transcript with a live assistant tail. It must not expose the TUI's Ongoing Mode and Detail Mode split. Each Chat must open in the detailed view. This view must show every committed transcript item except items whose explicit hidden classification requires omission.
+
+Chat chrome must offer a `Conversation only` toggle in the main window and in separate Chat windows. The toggle must show its state and stay available while the operator reads history or answers a prompt. The toggle and its options must have localized names and support keyboard operation.
+
+With `Conversation only` on, Chat must show user messages and every assistant final answer in transcript order. Chat must use Kent's message classification for both streaming and committed answers, including final answers that precede tool calls.
+
+While `Conversation only` is on, a menu beside the toggle must offer independent checkboxes for these additions. Each Chat must open with all boxes unchecked. Chat must keep the selections across view changes for the lifetime of that open Chat.
+
+| Checkbox | Rows to include |
+|---|---|
+| Agent comments | Assistant commentary |
+| Reasoning | Reasoning Traces |
+| Tools and results | Tool calls and their results, including tool failures and Approval outcomes, except Ask Question rows |
+| Questions and answers | Historical Ask Question rows, including canceled and interrupted Questions |
+| Errors | Standalone error notices, including runtime errors, and Reviewer errors |
+| Other events | All other eligible rows, including context, user messages carried across compaction, warnings, and Reviewer feedback |
+
+Chat must apply the selection immediately to loaded history, pages as they arrive, and live output from the start of each item. It must omit unchecked rows entirely, including collapsed headers, actions, and spacing. Visibility requirements for individual transcript rows in this specification apply to the detailed view and to rows included in `Conversation only`. Each included row must retain its ordinary presentation and actions.
+
+The controls must affect only transcript presentation in the current Chat. Both views must follow the same Thinking Status, prompt, notification, and transcript recovery rules. Switching views or changing a checkbox must preserve the composer draft, active Question or Approval, and any answer in progress.
+
 ## Transcript
 
 - Workspaces reminders must appear wherever Desktop displays the transcript, using the Subagents context presentation and the collapsed label `Project workspaces`.
@@ -80,7 +103,6 @@
 - Error-message rows and cache warnings show their text once, always expanded, without a disclosure header. Visible text is limited to 600 characters followed by an ellipsis when truncated. Copy uses the full original text. Failed tool calls use their ordinary expandable presentation.
 - Expanded Patch and Edit headers show `Edited:` and animate the header path list out of view. Collapsing restores that list. Expanded diff paths use the server-provided compact display path and show the same colored addition and removal counts as the collapsed list.
 
-- Chat has one infinite-scrolling transcript with a live assistant tail. It must not expose the TUI's Ongoing Mode and Detail Mode split. It shows every committed transcript item except items whose explicit hidden classification requires omission.
 - Expandable non-conversational items have compact and full presentations. Web Search must start collapsed and must become expandable after completion only when useful provider-supplied content is available, such as links or results. Empty data and technical metadata alone must not make Web Search expandable. Expansion is local to the visible row and returns to that row type's default after the row leaves and re-enters the viewport. Expanded rows alone show their actions.
 - Expanded flat rows use the transcript width without a nested island. They are borderless and neutral except for the semantic color of their leading status icon. The leading icon represents the row type. Patch/Edit additionally colors addition/removal counts and diff lines with their corresponding semantic colors. The compact line uses the existing typed compact label or preview as its text, adds no separate textual type label, and shows available status or actions. When no compact text is supplied, Desktop derives the same typed presentation as the TUI. The compact line toggles expansion without taking row-specific actions.
 - Flat rows use stable content-specific leading icons and communicate warning, error, or success through icon color. When failure is the row's primary meaning, the leading icon is an explicit error icon.
@@ -191,6 +213,10 @@
 - Every eligible message event written by Kent includes committed time. Kent must not change earlier events. Committed time is optional in persisted and wire contracts.
 - Clients and servers must use matching protocol versions. Kent provides no timestamp capability negotiation or fallback.
 - The transcript normally holds up to three adjacent segments. The third segment lets the reader cross a history boundary while keeping the previous content in view. When the reader reaches an edge and the viewport still intersects all loaded segments, Chat must allow additional segments to load so the reader can continue. As the reader scrolls, Chat must trim excess segments that have left the viewport. Loading an adjacent segment occurs at that transcript edge without replacing visible content or the viewport. On failure, only that boundary row changes to an actionable Retry for the same opaque cursor. At the oldest edge, no start-of-session marker is shown.
+- In `Conversation only`, Chat must apply the window limit to adjacent segments with visible content. To fill the viewport or continue scrolling in either direction, Chat must page past consecutive segments containing only hidden rows, even when the newest segment has no visible rows. Chat must stop paging when it fills the requested area, reaches the end of history in that direction, or encounters a read failure. Chat must release skipped segments and allow the operator to read their details again when the selection changes.
+- When a view or checkbox changes at the live end, Chat must keep following the tail. While the operator reads history, Chat must keep the first visible message that survives the change at its reading position as far as the scroll range permits. If only details stay in view, Chat must keep the first surviving row in place.
+- If all visible history rows disappear, Chat must show the next included message in transcript order, or the preceding one when there is no later message. If the selection yields no rows, the operator must still be able to switch back to details at that part of the transcript.
+- When the operator restores details, Chat must keep the current reading position while it loads the surrounding rows. The operator must be able to expand commands, results, and diffs there. A change of view or selection must treat revealed history as existing content and preserve the progress of a visible Streaming Message.
 - Transcript hydration contains one bounded newest segment and its authoritative older-history boundary. When older history exists, that boundary contains the opaque cursor required to load it.
 - Committed live rows must be available when the operator browses an older segment.
 - While compaction is active, rows committed during that compaction must be outside the visible transcript. If compaction ends without successful replacement, those rows enter the transcript in committed order.
