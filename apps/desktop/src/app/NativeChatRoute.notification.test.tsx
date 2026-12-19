@@ -1009,6 +1009,49 @@ it.each([
   if (kind === "moved") expect(window.location.pathname).toBe(sessionPath);
 });
 
+it.each(["jump button", "compaction card"] as const)(
+  "returns the pop-out viewport to its loaded tail via the %s",
+  async (input) => {
+    const notifications = hostNotifications();
+    const card = input === "compaction card" ? await compactionCard(notifications) : null;
+    const geometry = installVirtualizedScrollGeometry(600, { settleSmoothScroll: true });
+    onTestFinished(geometry.restore);
+    const tailRows = Array.from({ length: 60 }, (_, index) => row(index + 1));
+    const view = await mountChat(notifications, {
+      pages: [{ ...transcriptPage(null), entries: tailRows }],
+    });
+    const lastMessage = "Message 60";
+    await screen.findByText(lastMessage);
+    const list = screen.getByRole("list");
+    const distanceToEnd = () => list.scrollHeight - list.clientHeight - list.scrollTop;
+    await waitFor(() => {
+      expect(list.scrollTop).toBeGreaterThan(2 * list.clientHeight);
+      expect(distanceToEnd()).toBeLessThanOrEqual(1);
+    });
+
+    fireEvent.wheel(list, { deltaY: -2 * list.clientHeight });
+    list.scrollTop -= 2 * list.clientHeight;
+    fireEvent.scroll(list);
+    const jump = await screen.findByRole("button", { name: appI18n.t("chat.tail.jump") });
+    expect(distanceToEnd()).toBeGreaterThan(list.clientHeight);
+
+    if (card === null) {
+      await userEvent.setup({ delay: null }).click(jump);
+    } else {
+      expect(card.target).toMatchObject({ ...target, action: { kind: "latest" } });
+      await act(async () => {
+        await notifications.activate(card);
+      });
+    }
+
+    await waitFor(() => {
+      expect(distanceToEnd()).toBeLessThanOrEqual(1);
+    });
+    expect(within(list).getByText(lastMessage)).toBeInTheDocument();
+    expect(view.pageRead.mock.calls).toEqual([[target]]);
+  },
+);
+
 it("ignores a notification activation addressed to another Session", async () => {
   const notifications = hostNotifications();
   const view = await mountChat(notifications);
