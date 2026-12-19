@@ -112,7 +112,6 @@ type taskObservationWatchResult struct {
 
 type taskObservationWatchFixture struct {
 	ctx       context.Context
-	cancel    context.CancelFunc
 	projectID string
 	taskID    string
 	detailMu  *sync.RWMutex
@@ -154,7 +153,7 @@ func newTaskObservationWatchFixture(
 	}, events: events}
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	fixture := &taskObservationWatchFixture{
-		ctx: ctx, cancel: cancel, projectID: projectID, taskID: taskID, detailMu: detailMu,
+		ctx: ctx, projectID: projectID, taskID: taskID, detailMu: detailMu,
 		detail: detail, attention: attention, events: events,
 		result: make(chan taskObservationWatchResult, 1),
 	}

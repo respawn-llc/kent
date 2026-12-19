@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -85,9 +86,12 @@ func taskObservationSubcommand(args []string, stdout io.Writer, stderr io.Writer
 		return taskObservationJSON(ctx, stdout, mode, *project, positionals[0], excludedPromptKinds)
 	}
 	return runWorkflowCommandSession(stderr, func(cfg config.Connection, remote *client.Remote) int {
-		_, response, err := observeWorkflowTask(ctx, cfg, remote, *project, positionals[0], mode, excludedPromptKinds)
+		detail, response, err := observeWorkflowTask(ctx, cfg, remote, *project, positionals[0], mode, excludedPromptKinds)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
+			if detail != nil && errors.Is(err, context.Canceled) {
+				return 130
+			}
 			return 1
 		}
 		return writeTaskObservation(stdout, stderr, response, *project, len(excludedPromptKinds) > 0)

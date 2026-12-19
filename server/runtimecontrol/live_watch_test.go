@@ -343,7 +343,7 @@ func TestLiveWatchSurfacesAttentionStreamFailureWhileRunIsBlocked(t *testing.T) 
 
 func TestLiveWatchPromptWakeWinsWhileRunIsBlocked(t *testing.T) {
 	client := newLiveWatchBlockingClient()
-	fixture := startLiveWatchFixture(t, client, client.started, nil, nil, nil)
+	fixture := startLiveWatchFixture(t, client, client.started, nil, nil)
 	now := time.Now().UTC()
 	fixture.prompts.set(liveWatchQuestionSnapshot(
 		"ask-1", mustRuntimeControlStepID(t).String(), "Continue?", now,
@@ -362,7 +362,7 @@ func TestLiveWatchWaitsPastExcludedNotificationForEligiblePrompt(t *testing.T) {
 	excludedKinds := []promptpb.ObservationPromptKind{
 		promptpb.ObservationPromptKind_OBSERVATION_PROMPT_KIND_QUESTION,
 	}
-	fixture := startLiveWatchFixture(t, client, client.started, nil, excludedKinds, nil)
+	fixture := startLiveWatchFixture(t, client, client.started, nil, excludedKinds)
 	stepID := mustRuntimeControlStepID(t).String()
 	now := time.Unix(100, 0).UTC()
 	ask := liveWatchQuestionSnapshot("ask-1", stepID, "Continue?", now)
@@ -423,13 +423,11 @@ type liveWatchFixtureResult struct {
 type liveWatchFixture struct {
 	sessionID runtimeids.SessionID
 	ctx       context.Context
-	cancel    context.CancelFunc
 	prompts   *liveWatchMutablePromptSource
 	broker    *attentionnotify.Broker
 	watchDone chan liveWatchFixtureResult
 	runDone   chan error
 	interrupt func() error
-	release   func()
 	completed bool
 }
 
@@ -439,7 +437,6 @@ func startLiveWatchFixture(
 	started <-chan struct{},
 	initialPrompts []registry.PendingPromptSnapshot,
 	excluded []promptpb.ObservationPromptKind,
-	release func(),
 ) *liveWatchFixture {
 	t.Helper()
 	store, engine, service := newRuntimeControlTestService(t, model, nil, runtime.Config{})
@@ -455,7 +452,6 @@ func startLiveWatchFixture(
 	fixture := &liveWatchFixture{
 		sessionID: mustRuntimeControlSessionID(t, store.Meta().SessionID),
 		ctx:       ctx,
-		cancel:    cancel,
 		prompts: &liveWatchMutablePromptSource{
 			items:  append([]registry.PendingPromptSnapshot(nil), initialPrompts...),
 			listed: make(chan struct{}, 5),
@@ -464,10 +460,9 @@ func startLiveWatchFixture(
 		watchDone: make(chan liveWatchFixtureResult, 1),
 		runDone:   runDone,
 		interrupt: engine.Interrupt,
-		release:   release,
 	}
 	t.Cleanup(func() {
-		fixture.cancel()
+		cancel()
 		if fixture.completed {
 			return
 		}
@@ -496,11 +491,7 @@ func startLiveWatchFixture(
 	attention := registry.NewRuntimeRegistry(service.metadata).WithAttentionNotifications(
 		fixture.broker, testharness.SessionNavigationBinding,
 	)
-	observed := &liveWatchObservedAttention{
-		AttentionNotificationService: attention,
-		subscribed:                   make(chan struct{}),
-	}
-	service.WithLiveWatchPromptSources(fixture.prompts, observed)
+	service.WithLiveWatchPromptSources(fixture.prompts, attention)
 	sessionSelector := requestfixture.Selector(t, fixture.sessionID.String())
 	go func() {
 		response, err := service.LiveWatch(ctx, &promptpb.LiveWatchRequest{
@@ -509,11 +500,6 @@ func startLiveWatchFixture(
 		})
 		fixture.watchDone <- liveWatchFixtureResult{response: response, err: err}
 	}()
-	select {
-	case <-observed.subscribed:
-	case <-ctx.Done():
-		t.Fatalf("LiveWatch did not subscribe: %v", ctx.Err())
-	}
 	fixture.waitForProjection(t)
 	return fixture
 }
@@ -576,9 +562,8 @@ func TestLiveWatchReturnsTerminalResultAfterBothPromptKindsExcluded(t *testing.T
 			promptpb.ObservationPromptKind_OBSERVATION_PROMPT_KIND_QUESTION,
 			promptpb.ObservationPromptKind_OBSERVATION_PROMPT_KIND_APPROVAL,
 		},
-		func() { close(client.release) },
 	)
-	fixture.release()
+	close(client.release)
 	observed := fixture.observe(t)
 	final := observed.response.GetOutcome().GetFinalAnswer()
 	if observed.err != nil || final == nil || final.GetResult() != "done" {
@@ -636,8 +621,8 @@ func TestLiveWatchCancellationWhileRunIsBlocked(t *testing.T) {
 
 func TestLiveWatchTerminalCompletionWinsWhileRunIsBlocked(t *testing.T) {
 	client := newLiveWatchReleasableFinalClient()
-	fixture := startLiveWatchFixture(t, client, client.started, nil, nil, func() { close(client.release) })
-	fixture.release()
+	fixture := startLiveWatchFixture(t, client, client.started, nil, nil)
+	close(client.release)
 	observed := fixture.observe(t)
 	if observed.err != nil || observed.response.GetOutcome().GetFinalAnswer() == nil {
 		t.Fatalf("LiveWatch result = %+v, want final answer", observed)
