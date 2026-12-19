@@ -5,7 +5,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -181,6 +180,11 @@ func runLoginShellForPath(ctx context.Context, account *user.User, shell string)
 	if err != nil {
 		return "", fmt.Errorf("create login-shell PATH capture directory: %w", err)
 	}
+	absoluteCaptureDir, err := filepath.Abs(captureDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve login-shell PATH capture directory: %w", errors.Join(err, os.RemoveAll(captureDir)))
+	}
+	captureDir = absoluteCaptureDir
 	capturePath := filepath.Join(captureDir, "path")
 	defer func() {
 		if err := os.RemoveAll(captureDir); err != nil {
@@ -594,97 +598,26 @@ func readLaunchdRegistrationDocument(path string) (launchdRegistration, error) {
 }
 
 func decodeLaunchdRegistrationDocument(data []byte) (launchdRegistration, error) {
-	var registration launchdRegistration
-	format, err := plist.Unmarshal(data, &registration)
-	if err != nil {
-		return nil, fmt.Errorf("decode launchd plist: %w", err)
+	if err := validateLaunchdPlist(data); err != nil {
+		return nil, fmt.Errorf("validate launchd plist: %w", err)
 	}
-	if format == plist.XMLFormat {
-		if err := validateLaunchdXMLDocument(data); err != nil {
-			return nil, fmt.Errorf("validate launchd plist: %w", err)
-		}
+	var registration launchdRegistration
+	if _, err := plist.Unmarshal(data, &registration); err != nil {
+		return nil, fmt.Errorf("decode launchd plist: %w", err)
 	}
 	return registration, nil
 }
 
-// The plist codec returns after its first value, so validate the XML envelope
-// contains exactly one complete value before comparing the registration.
-func validateLaunchdXMLDocument(data []byte) error {
-	decoder := xml.NewDecoder(bytes.NewReader(data))
-	decoder.Strict = true
-	type element struct {
-		name                    string
-		awaitingDictionaryValue bool
-	}
-	stack := make([]element, 0)
-	rootSeen := false
-	rootClosed := false
-	valueSeen := false
-	for {
-		token, err := decoder.Token()
-		if errors.Is(err, io.EOF) {
-			break
+func validateLaunchdPlist(data []byte) error {
+	command := exec.Command("/usr/bin/plutil", "-lint", "-")
+	command.Stdin = bytes.NewReader(data)
+	output, err := command.CombinedOutput()
+	if err != nil {
+		detail := strings.TrimSpace(string(output))
+		if detail == "" {
+			return fmt.Errorf("macOS plutil rejected the registration: %w", err)
 		}
-		if err != nil {
-			return err
-		}
-		switch typed := token.(type) {
-		case xml.StartElement:
-			depth := len(stack)
-			switch depth {
-			case 0:
-				if rootSeen || rootClosed || typed.Name.Local != "plist" {
-					return errors.New("property-list XML must have one plist root")
-				}
-				rootSeen = true
-			case 1:
-				if valueSeen || stack[0].name != "plist" {
-					return errors.New("property-list XML must contain one value")
-				}
-				valueSeen = true
-			}
-			if depth > 0 {
-				parent := &stack[depth-1]
-				switch parent.name {
-				case "dict":
-					if parent.awaitingDictionaryValue {
-						if typed.Name.Local == "key" {
-							return errors.New("property-list dictionary key is missing its value")
-						}
-						parent.awaitingDictionaryValue = false
-					} else {
-						if typed.Name.Local != "key" {
-							return errors.New("property-list dictionary value is missing its key")
-						}
-						parent.awaitingDictionaryValue = true
-					}
-				case "array":
-					if typed.Name.Local == "key" {
-						return errors.New("property-list array cannot contain a dictionary key")
-					}
-				}
-			}
-			stack = append(stack, element{name: typed.Name.Local})
-		case xml.EndElement:
-			if len(stack) == 0 || stack[len(stack)-1].name != typed.Name.Local {
-				return errors.New("property-list XML has mismatched elements")
-			}
-			closed := stack[len(stack)-1]
-			if closed.name == "dict" && closed.awaitingDictionaryValue {
-				return errors.New("property-list dictionary key is missing its value")
-			}
-			stack = stack[:len(stack)-1]
-			if len(stack) == 0 {
-				rootClosed = true
-			}
-		case xml.CharData:
-			if (len(stack) == 0 || len(stack) == 1) && strings.TrimSpace(string(typed)) != "" {
-				return errors.New("property-list XML has content outside its value")
-			}
-		}
-	}
-	if !rootSeen || !rootClosed || len(stack) != 0 || !valueSeen {
-		return errors.New("property-list XML is incomplete")
+		return fmt.Errorf("macOS plutil rejected the registration: %w: %s", err, detail)
 	}
 	return nil
 }

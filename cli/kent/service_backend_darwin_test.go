@@ -175,3 +175,24 @@ func TestDecodeLaunchdRegistrationDocumentRejectsDictionaryKeyWithoutValue(t *te
 		t.Fatal("property-list dictionary with a key missing its value decoded successfully")
 	}
 }
+
+func TestDecodeLaunchdRegistrationDocumentRejectsBooleanContent(t *testing.T) {
+	document := []byte(`<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>KeepAlive</key><true>bogus</true></dict></plist>`)
+	if _, err := decodeLaunchdRegistrationDocument(document); err == nil {
+		t.Fatal("property-list boolean with content decoded successfully")
+	}
+}
+
+func TestDecodeLaunchdRegistrationDocumentRejectsUnexpectedXMLContent(t *testing.T) {
+	documents := map[string][]byte{
+		"nested boolean value":   []byte(`<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>KeepAlive</key><true><false/></true></dict></plist>`),
+		"text inside dictionary": []byte(`<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>unexpected<key>KeepAlive</key><true/></dict></plist>`),
+	}
+	for name, document := range documents {
+		t.Run(name, func(t *testing.T) {
+			if _, err := decodeLaunchdRegistrationDocument(document); err == nil {
+				t.Fatal("property-list with unexpected XML content decoded successfully")
+			}
+		})
+	}
+}
