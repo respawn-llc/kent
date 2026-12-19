@@ -145,6 +145,31 @@ func TestOpenCodeOrdinaryThrottlingWindowRendersInNoticeAndReviewer(t *testing.T
 	}
 }
 
+func TestOpenCodeReviewerRendersAllowedDetailWithRefusalInSameRow(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		reason transcriptpb.ProviderRefusalReason
+		detail string
+	}{
+		{"gateway", transcriptpb.ProviderRefusalReason_PROVIDER_REFUSAL_REASON_OPENCODE_ACCESS_DENIED, "Fixture gateway denied access to the selected model."},
+		{"incompatible", transcriptpb.ProviderRefusalReason_PROVIDER_REFUSAL_REASON_OPENCODE_GO_QUOTA_EXHAUSTED, "Fixture replacement cannot use retained context."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reason := &transcriptpb.ProviderRefusalFacts{ConnectionId: "team-go", Reason: tc.reason}
+			row := openCodeReviewerRefusalRow(t, reason)
+			for _, detail := range []string{tc.detail, tc.detail + " See the fixture recovery instruction."} {
+				row.GetReviewerError().Detail = detail
+				rendered := RenderCommittedRow(row, 160, "dark", ModeOngoing)
+				lines := renderedNoticeTextLines(rendered)
+				if rendered.Group != GroupReviewerError || !slices.Contains(lines, ProviderRefusalText(reason)) ||
+					!slices.Contains(lines, detail) {
+					t.Error("the Reviewer row must contain both the refusal and the supplied detail")
+				}
+			}
+		})
+	}
+}
+
 func openCodeReviewerRefusalRow(t *testing.T, facts *transcriptpb.ProviderRefusalFacts) *transcriptpb.CommittedRow {
 	t.Helper()
 	return &transcriptpb.CommittedRow{

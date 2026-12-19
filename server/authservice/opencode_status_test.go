@@ -49,7 +49,7 @@ func openCodeUsageJSON(t *testing.T, edit func(map[string]*openCodeUsageWindowFi
 }
 
 func TestOpenCodeUsageReadsOnlyGoAndKeepsQuotaWindows(t *testing.T) {
-	body := openCodeUsageJSON(t, nil)
+	body := openCodeUsageJSON(t, nil) + " \t\r\n"
 	for _, both := range []bool{false, true} {
 		name := "console-only"
 		if both {
@@ -125,6 +125,8 @@ func TestOpenCodeUsageKeepsConfiguredConnectionAndClassifiesFailures(t *testing.
 		{"network", 0, "", unavailable},
 		{"server", http.StatusServiceUnavailable, `{"error":{"type":"server_error"}}`, unavailable},
 		{"invalid-json", http.StatusOK, `{"usage":`, unavailable},
+		{"truncated-tail", http.StatusOK, openCodeUsageJSON(t, nil) + ` {"usage":`, unavailable},
+		{"second-json-value", http.StatusOK, openCodeUsageJSON(t, nil) + ` {}`, unavailable},
 		{"missing-month", http.StatusOK, openCodeUsageJSON(t, func(w map[string]*openCodeUsageWindowFixture) { delete(w, "monthly") }), unavailable},
 		{"missing-percent", http.StatusOK, openCodeUsageJSON(t, func(w map[string]*openCodeUsageWindowFixture) { w["rolling"].Percent = nil }), unavailable},
 		{"outside-range", http.StatusOK, openCodeUsageJSON(t, func(w map[string]*openCodeUsageWindowFixture) { w["monthly"].Percent = textutil.Value(101.0) }), unavailable},

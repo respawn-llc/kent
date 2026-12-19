@@ -8,6 +8,7 @@ import {
   openCodeBillingFailurePageRoute,
   openCodeOrdinaryThrottlingPageRoute,
   openCodeRefusalPageRoute,
+  openCodeReviewerDetailPageRoute,
   openCodeSwitchPageRoute,
 } from "@/test-support/api";
 import { createTestServices, TestAppProviders } from "@/test-support/app-services";
@@ -105,6 +106,58 @@ it("shows the reported window for ordinary OpenCode throttling in both transcrip
     expect(row).not.toHaveTextContent(other);
   }
 });
+
+it.each([
+  {
+    reason: "accessDenied",
+    detail: "Fixture gateway denied access to the selected model.",
+  },
+  {
+    reason: "goQuotaExhausted",
+    detail: "Fixture replacement cannot use retained context.",
+  },
+] as const)(
+  "shows and copies $reason and its detail in one Reviewer row after opening",
+  async ({ reason, detail }) => {
+    const user = userEvent.setup();
+    const sessionId = crypto.randomUUID();
+    const stepId = crypto.randomUUID();
+    const errorId = crypto.randomUUID();
+    const connectionId = "team-go";
+    const refusal = appI18n.t("subscriptionUsage.openCode.connectionDiagnosis", {
+      connection: connectionId,
+      diagnosis: appI18n.t(`subscriptionUsage.openCode.${reason}`),
+    });
+    for (const diagnostic of [detail, `${detail} See the fixture recovery instruction.`]) {
+      const view = await renderOpenCodeFailures(
+        sessionId,
+        openCodeReviewerDetailPageRoute(sessionId, {
+          connectionId,
+          stepId,
+          errorId,
+          detail: diagnostic,
+          reason,
+        }),
+        ["reviewer_error"],
+      );
+      try {
+        const row = within(await screen.findByRole("article"));
+        const paragraph = row.getByRole("paragraph");
+        expect(paragraph).toBeVisible();
+        expect(paragraph).toHaveTextContent(refusal);
+        expect(paragraph).toHaveTextContent(diagnostic);
+        await navigator.clipboard.writeText(`fixture-${crypto.randomUUID()}`);
+        await user.click(row.getByRole("button", { name: appI18n.t("chatTranscript.copy") }));
+        await waitFor(async () => {
+          expect(await navigator.clipboard.readText()).toContain(diagnostic);
+        });
+        expect(await navigator.clipboard.readText()).toContain(refusal);
+      } finally {
+        view.unmount();
+      }
+    }
+  },
+);
 
 it("keeps the terminal Console Billing action visible and all refusal and cooldown facts copyable", async () => {
   const user = userEvent.setup();

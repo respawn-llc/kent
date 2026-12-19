@@ -10,6 +10,7 @@ export {
   openCodeGoQuotaRoute,
   openCodeOrdinaryThrottlingPageRoute,
   openCodeRefusalPageRoute,
+  openCodeReviewerDetailPageRoute,
   openCodeSwitchPageRoute,
 } from "./openCodeFixtures";
 import {

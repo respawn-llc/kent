@@ -100,6 +100,42 @@ export function openCodeOrdinaryThrottlingPageRoute(sessionId: string, connectio
   return openCodeFailurePageRoute(sessionId, throttling);
 }
 
+export function openCodeReviewerDetailPageRoute(
+  sessionId: string,
+  fixture: Readonly<{
+    connectionId: string;
+    stepId: string;
+    errorId: string;
+    detail: string;
+    reason: "accessDenied" | "goQuotaExhausted";
+  }>,
+): FakeRoute {
+  const row = create(T.CommittedRowSchema, {
+    visibility: T.EntryVisibility.ONGOING,
+    integrity: T.RowIntegrity.VALID,
+    locator: { eventSequence: 1n, rowOrdinal: 1 },
+    row: {
+      case: "reviewerError",
+      value: {
+        id: fixture.errorId,
+        stepId: fixture.stepId,
+        detail: fixture.detail,
+        providerFailure: {
+          case: "providerRefusal",
+          value: {
+            connectionId: fixture.connectionId,
+            reason:
+              fixture.reason === "accessDenied"
+                ? T.ProviderRefusalReason.OPENCODE_ACCESS_DENIED
+                : T.ProviderRefusalReason.OPENCODE_GO_QUOTA_EXHAUSTED,
+          },
+        },
+      },
+    },
+  });
+  return openCodeTranscriptPageRoute(sessionId, [row]);
+}
+
 type CoolingConnectionFixture = Readonly<{ id: string; availableAtSeconds: number }>;
 
 export function openCodeBillingFailurePageRoute(
