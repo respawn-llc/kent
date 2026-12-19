@@ -32,6 +32,8 @@ import (
 	"core/shared/llmerrors"
 	"core/shared/protoapi"
 	authpb "core/shared/protoapi/gen/kent/api/auth"
+	projectpb "core/shared/protoapi/gen/kent/api/project"
+	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 	"core/shared/textutil"
 	"core/shared/toolspec"
@@ -350,6 +352,44 @@ func openCodeTranscript(t *testing.T, store *session.Store) []*transcriptpb.Comm
 	if err != nil {
 		t.Fatal(err)
 	}
+	hydration, err := runtimeview.TranscriptHydrationFromSnapshotChecked(runtime.TranscriptHydrationSnapshot{}, tail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Supply the required idle Session context around the reopened transcript.
+	hydration.SessionIdentity = &transcriptpb.SessionIdentity{
+		SessionId: store.Meta().SessionID,
+		Category:  projectpb.SessionCategory_SESSION_CATEGORY_MAIN,
+	}
+	hydration.SessionStatus = &transcriptpb.SessionStatus{
+		ReviewerFrequency: "off", ThinkingLevel: "medium", CompactionMode: "local",
+	}
+	hydration.RuntimeReadModelUpdate = &runtimepb.ReadModelUpdate{
+		Version: &runtimepb.ReadModelVersion{Epoch: "reopen-fixture", Generation: 1, Sequence: 1},
+		Activity: &runtimepb.Activity{
+			State:          runtimepb.ActivityState_RUNTIME_ACTIVITY_REGISTERED_IDLE,
+			Reviewer:       runtimepb.ReviewerActivity_REVIEWER_ACTIVITY_INACTIVE,
+			QueueAccepting: true,
+		},
+	}
+	hydrationMessage := &transcriptpb.Message{
+		Sequence: 1, Event: &transcriptpb.Event{Payload: &transcriptpb.Event_Hydration{Hydration: hydration}},
+	}
+	pageResult := &transcriptpb.PageResult{Outcome: &transcriptpb.PageResult_Success{
+		Success: &transcriptpb.PageSuccess{Transcript: wirePage},
+	}}
+	for _, wire := range []struct {
+		name    string
+		payload proto.Message
+	}{{"hydration notification", hydrationMessage}, {"transcript page", pageResult}} {
+		encoded, err := protoapi.Encode(wire.payload)
+		if err != nil {
+			t.Errorf("encode reopened %s: %v", wire.name, err)
+		}
+		if bytes.Contains(encoded, []byte(opencodeBearer)) {
+			t.Errorf("reopened %s disclosed the synthetic bearer", wire.name)
+		}
+	}
 	if len(tail.Entries) != len(wirePage.Entries) {
 		t.Fatal("hydration and transcript page returned different row counts")
 	}
@@ -357,25 +397,32 @@ func openCodeTranscript(t *testing.T, store *session.Store) []*transcriptpb.Comm
 		if !proto.Equal(entry, wirePage.Entries[i]) {
 			t.Errorf("hydration and page row %d differ", i)
 		}
-		if err := protoapi.Validate(entry); err != nil {
-			t.Errorf("row %d does not satisfy the transcript wire contract: %v", i, err)
-		}
 	}
 	return tail.Entries
 }
 
 func openCodeLiveTranscript(t *testing.T, events []runtime.Event) (rows []*transcriptpb.CommittedRow, completedSteps []string) {
 	t.Helper()
-	for _, event := range events {
-		messages, err := runtimeview.TranscriptMessagesFromRuntimeEventChecked(event, nil)
+	for _, runtimeEvent := range events {
+		messages, err := runtimeview.TranscriptMessagesFromRuntimeEventChecked(runtimeEvent, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, message := range messages {
-			if step := message.GetStepState(); step.GetIsAgentTurnFinish() && step.GetFailure() == nil {
+		for _, event := range messages {
+			if step := event.GetStepState(); step.GetIsAgentTurnFinish() && step.GetFailure() == nil {
 				completedSteps = append(completedSteps, step.GetStepId())
 			}
-			if row := message.GetCommittedRow(); row != nil {
+			if row := event.GetCommittedRow(); row != nil {
+				if row.GetReviewerError() != nil {
+					message := &transcriptpb.Message{Sequence: 2, Event: event}
+					encoded, err := protoapi.Encode(message)
+					if err != nil {
+						t.Errorf("encode live Reviewer notification: %v", err)
+					}
+					if bytes.Contains(encoded, []byte(opencodeBearer)) {
+						t.Error("live Reviewer notification disclosed the synthetic bearer")
+					}
+				}
 				rows = append(rows, row)
 			}
 		}
@@ -1017,6 +1064,95 @@ func TestOpenCodeFailedStreamKeepsSyntheticKeyOutOfDiagnostics(t *testing.T) {
 	}
 }
 
+func TestOpenCodeCompletedStreamContractErrorKeepsSyntheticKeyOutOfDiagnostics(t *testing.T) {
+	const answer = "Hosted action fixture finished."
+	for _, mode := range []config.ConnectionID{"go", "console"} {
+		for _, debug := range []bool{false, true} {
+			for _, invalidAction := range []bool{false, true} {
+				t.Run(string(mode)+"/debug="+strconv.FormatBool(debug)+"/invalid-action="+strconv.FormatBool(invalidAction), func(t *testing.T) {
+					action := "search"
+					if invalidAction {
+						action = opencodeBearer
+					}
+					captured := installOpenCodeResponsesFixture(t, func(w http.ResponseWriter, _ capturedOpenCodeRequest, _ int) {
+						w.Header().Set("Content-Type", "text/event-stream")
+						search := `{"type":"web_search_call","id":"ws_opencode_fixture","status":"completed","action":{"type":` + strconv.Quote(action) + `,"query":"fixture"}}`
+						message := `{"type":"message","id":"msg_opencode_hosted_fixture","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":` + strconv.Quote(answer) + `}]}`
+						_, _ = w.Write([]byte(
+							"data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":" + search + "}\n\n" +
+								"data: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":" + message + "}\n\n" +
+								"data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"id\":\"resp_opencode_hosted_fixture\",\"output\":[" + search + "," + message + "]}}\n\n" +
+								"data: [DONE]\n\n"))
+					})
+					store := newOpenCodeSession(t, mode)
+					settings := openCodeRuntimeSettings(mode)
+					settings.Debug = debug
+					logs := openCodeDebugLog(t)
+					wiring, rotation, events := openCodeRuntime(t, store, settings, config.ConnectionSelection{"go", "console"}, 5*time.Minute, openCodeLookup)
+					err := openCodeSubmit(t, wiring.Engine)
+					liveFailures := openCodeStepFailures(t, events())
+					wantOutcome := "completed"
+					if invalidAction {
+						wantOutcome = "failed"
+						var failure *llmerrors.ProviderAPIError
+						if !errors.As(err, &failure) || failure.Code != llmerrors.UnifiedErrorCodeProviderContract ||
+							!llmerrors.HasHTTPStatus(failure, http.StatusOK) {
+							t.Fatalf("completed SSE returned %T; expected a typed HTTP 200 provider contract failure", err)
+						}
+						if strings.Contains(failure.Message, opencodeBearer) || strings.Contains(failure.Raw, opencodeBearer) {
+							t.Error("structured stream finalization error disclosed the synthetic bearer")
+						}
+						for cause := err; cause != nil; cause = errors.Unwrap(cause) {
+							if strings.Contains(cause.Error(), opencodeBearer) {
+								t.Error("returned stream error chain disclosed the synthetic bearer")
+								break
+							}
+						}
+						if len(liveFailures) != 1 {
+							t.Errorf("live failed Steps = %d, want one", len(liveFailures))
+						}
+					} else if err != nil || len(liveFailures) != 0 {
+						t.Errorf("supported action control returned %T and %d failed Steps", err, len(liveFailures))
+					}
+					requests := captured()
+					if len(requests) != 1 || rotation.CoolingDown(mode) {
+						t.Fatalf("requests = %d, selected connection in cooldown = %t", len(requests), rotation.CoolingDown(mode))
+					}
+					route := goResponses
+					if mode == "console" {
+						route = consoleResponses
+					}
+					assertOpenCodeDispatch(t, requests[0], route, store.Meta().SessionID, opencodeModel, false)
+					if err := wiring.Close(); err != nil {
+						t.Fatal(err)
+					}
+					reopened := reopenOpenCodeStore(t, store)
+					rows := openCodeTranscript(t, reopened)
+					if bound := reopened.Meta().ConnectionID; bound == nil || *bound != mode || openCodeReplacement(t, rows) != nil {
+						t.Error("SSE finalization changed the saved connection")
+					}
+					if !invalidAction && !slices.ContainsFunc(rows, func(row *transcriptpb.CommittedRow) bool { return row.GetAssistant().GetText() == answer }) {
+						t.Error("supported action control lost the final assistant answer")
+					}
+					data, err := os.ReadFile(logs.Name())
+					if err != nil {
+						t.Fatal(err)
+					}
+					attempts := readOpenCodeCredentialAttemptLog(t, data, store.Meta().SessionID, mode)
+					if debug {
+						if len(attempts) != 1 || attempts[0].Outcome != wantOutcome || attempts[0].HTTPStatus == nil || *attempts[0].HTTPStatus != http.StatusOK {
+							t.Errorf("debug log recorded %d matching attempts; want one HTTP 200 attempt with outcome %s", len(attempts), wantOutcome)
+						}
+					} else if len(attempts) != 0 {
+						t.Errorf("debug disabled: got %d debug attempts", len(attempts))
+					}
+					assertOpenCodeSecretExcluded(t, store.Meta().WorkspaceRoot)
+				})
+			}
+		}
+	}
+}
+
 func TestOpenCodeSuccessfulStreamKeepsBillingWithoutEchoedCredential(t *testing.T) {
 	const answer = "Balance-paid fixture finished."
 	const safeResponseID, safeTier, servedModel = "fixture-paid-response", "default", "fixture-other-model"
@@ -1484,27 +1620,33 @@ func TestOpenCodeGoExhaustionWithoutReplacementCarriesTiming(t *testing.T) {
 
 func TestOpenCodeReviewerRefusalsKeepStepProvenanceAcrossDelivery(t *testing.T) {
 	const denial = "Reviewer requires access to the selected model."
+	const mainAnswer = "Main response finished."
 	for _, tc := range []struct {
-		name        string
-		explicit    bool
-		startStatus int
-		succeed     bool
-		blocked     bool
+		name         string
+		explicit     bool
+		startStatus  int
+		succeed      bool
+		blocked      bool
+		singleReason *transcriptpb.ProviderRefusalReason
 	}{
-		{"explicit-go-429", true, 429, false, false},
-		{"explicit-go-402", true, 402, false, false},
-		{"inherited-go-429-console-402", false, 429, false, false},
-		{"inherited-go-402-console-success", false, 402, true, false},
-		{"inherited-go-ordinary-403", false, 403, false, false},
-		{"inherited-go-429-incompatible", false, 429, false, true},
+		{name: "explicit-go-429", explicit: true, startStatus: http.StatusTooManyRequests},
+		{name: "explicit-go-402", explicit: true, startStatus: http.StatusPaymentRequired},
+		{name: "explicit-go-ordinary-402", explicit: true, startStatus: http.StatusPaymentRequired, singleReason: textutil.Value(refusalBilling)},
+		{name: "explicit-go-401", explicit: true, startStatus: http.StatusUnauthorized, singleReason: textutil.Value(refusalBadKey)},
+		{name: "inherited-go-429-console-402", startStatus: http.StatusTooManyRequests},
+		{name: "inherited-go-402-console-success", startStatus: http.StatusPaymentRequired, succeed: true},
+		{name: "inherited-go-ordinary-403", startStatus: http.StatusForbidden},
+		{name: "inherited-go-429-incompatible", startStatus: http.StatusTooManyRequests, blocked: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			captured := installOpenCodeResponsesFixture(t, func(w http.ResponseWriter, req capturedOpenCodeRequest, i int) {
 				if i == 0 {
-					blackbox.WriteCompletedResponseStream(w, "Main response finished.", 1, 1)
+					blackbox.WriteCompletedResponseStream(w, mainAnswer, 1, 1)
 					return
 				}
 				switch {
+				case tc.singleReason != nil:
+					writeOpenCodeRefusal(w, tc.startStatus, `{"error":{"message":"`+opencodeBearer+`"}}`, "")
 				case req.path == goResponses && tc.startStatus == http.StatusForbidden:
 					writeOpenCodeRefusal(w, http.StatusForbidden, `{"error":{"type":"permission_error","message":`+strconv.Quote(denial)+`}}`, "")
 				case req.path == goResponses && tc.startStatus == 429:
@@ -1572,7 +1714,7 @@ func TestOpenCodeReviewerRefusalsKeepStepProvenanceAcrossDelivery(t *testing.T) 
 				if row.GetReviewerError() != nil {
 					snapshotErrors = append(snapshotErrors, row)
 				}
-				if row.GetAssistant() != nil {
+				if row.GetAssistant().GetText() == mainAnswer {
 					mainVisible = true
 				}
 				if row.GetNotice().GetProviderRefusal() != nil || row.GetNotice().GetConnectionsUnavailable() != nil {
@@ -1597,11 +1739,23 @@ func TestOpenCodeReviewerRefusalsKeepStepProvenanceAcrossDelivery(t *testing.T) 
 				}
 			}
 			if len(snapshotErrors) != 1 || len(liveErrors) != 1 || !proto.Equal(snapshotErrors[0], liveErrors[0]) {
-				t.Fatalf("Reviewer failure should be one identical live and saved row: live=%v saved=%v", liveErrors, snapshotErrors)
+				t.Fatalf("want one identical live and saved Reviewer row; got %d live and %d saved", len(liveErrors), len(snapshotErrors))
 			}
 			failure := snapshotErrors[0].GetReviewerError()
-			if len(completedSteps) != 1 || failure.GetStepId() != completedSteps[0] || failure.GetId() == "" || failure.GetDetail() == "" {
-				t.Errorf("Reviewer response lost its source step %v: %v", completedSteps, failure)
+			if len(completedSteps) != 1 || failure.GetStepId() != completedSteps[0] || failure.GetId() == "" {
+				t.Error("Reviewer row lost its identity or its original Step")
+			}
+			if strings.TrimSpace(failure.GetDetail()) == "" || strings.Contains(failure.GetDetail(), opencodeBearer) {
+				t.Error("Reviewer row needs a nonblank detail that excludes the synthetic bearer")
+			}
+			if tc.singleReason != nil {
+				facts := failure.GetProviderRefusal()
+				if facts.GetConnectionId() != "go" || facts.GetReason() != *tc.singleReason ||
+					failure.GetConnectionsUnavailable() != nil || rotation.CoolingDown("go") || rotation.CoolingDown("console") {
+					t.Error("explicit Reviewer must deliver one typed refusal on the configured connection")
+				}
+				assertOpenCodeSecretExcluded(t, store.Meta().WorkspaceRoot)
+				return
 			}
 			if tc.blocked || tc.startStatus == http.StatusForbidden {
 				facts := failure.GetProviderRefusal()
