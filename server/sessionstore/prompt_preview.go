@@ -4,22 +4,22 @@ import "strings"
 
 const firstPromptPreviewMaxChars = 120
 
-// Typed initial assignments are developer messages, so their original task
-// must be supplied separately from the model-visible agent-steer envelope.
-func (s *Store) CaptureInitialPromptPreview(content string) error {
+// CaptureInitialPromptPreview reports whether it persisted a new preview.
+// Typed initial assignments supply their task separately from the agent-steer envelope.
+func (s *Store) CaptureInitialPromptPreview(content string) (CommitReceipt, error) {
 	s.mutationMu.Lock()
 	defer s.mutationMu.Unlock()
 	s.mu.Lock()
 	if err := s.requireMetadataPersistenceLocked(); err != nil {
 		s.mu.Unlock()
-		return err
+		return CommitReceipt{}, err
 	}
 	checkpoint := s.metadataMutationCheckpointLocked()
 	if !s.captureFirstPromptPreviewLocked(content) {
 		s.mu.Unlock()
-		return nil
+		return CommitReceipt{}, nil
 	}
-	return s.unlockAndObservePersistence(checkpoint)
+	return s.persistMetadataMutationWithCommitReceiptLocked(checkpoint)
 }
 
 func (s *Store) captureFirstPromptPreviewLocked(content string) bool {

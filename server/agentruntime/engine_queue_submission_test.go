@@ -474,16 +474,110 @@ func TestQueueAdmittedDuringFailedStepCleanupStartsNextTurn(t *testing.T) {
 	}
 }
 
-func TestStoppedExecutionCannotEnqueueAfterPromptPreview(t *testing.T) {
+func TestCanceledInputDoesNotBecomeFirstPromptPreview(t *testing.T) {
+	store := mustCreateFileTestSessionAt(t, t.TempDir())
+	client := &fakeClient{responses: []llm.Response{finalTextResponse("reply")}}
+	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	_, err := engine.AdmitUserInput(ctx, runtimeinput.PendingWorkLaneSteer, plainQueuedUserInput("first"), func(commit func() (bool, error)) (bool, error) {
+		stop()
+		return commit()
+	})
+	if !errors.Is(err, context.Canceled) || engine.HasQueuedUserWork() {
+		t.Fatalf("canceled input: %v, queued=%t", err, engine.HasQueuedUserWork())
+	}
+	_, err = engine.AdmitUserInput(t.Context(), runtimeinput.PendingWorkLaneQueue, plainQueuedUserInput("second"), nil)
+	pendingWorkTestNoError(t, err)
+	waitEngineLifecycleTasks(t, engine)
+	if got := mustOpenFileTestSession(t, store.Dir()).Meta().FirstPromptPreview; got != "second" {
+		t.Fatalf("first prompt preview = %q, want %q", got, "second")
+	}
+}
+
+func TestFirstPromptRemainsAcceptedWhenCanceledAfterPreviewCommit(t *testing.T) {
 	observer := newCallbackPersistenceObserver(runtimeTestSessionPersistence)
 	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(observer))
 	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
-	ctx, stop := context.WithCancel(t.Context())
-	defer stop()
-	observer.Arm(stop)
-	_, err := engine.AdmitUserInput(ctx, runtimeinput.PendingWorkLaneSteer, plainQueuedUserInput("first"), nil)
-	if !errors.Is(err, context.Canceled) || engine.HasQueuedUserWork() {
-		t.Fatalf("input after Stop during preview: %v, queued=%t", err, engine.HasQueuedUserWork())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	observer.Arm(cancel)
+	item, err := engine.QueueUserMessage(ctx, "first")
+	pendingWorkTestNoError(t, err)
+	if !errors.Is(ctx.Err(), context.Canceled) {
+		t.Fatal("cancellation did not race the first prompt write")
+	}
+	if !pendingWorkTestContains(pendingWorkTestSnapshot(t, engine), mustQueueItemID(item.ID)) {
+		t.Fatal("accepted input is missing from Pending Work")
+	}
+	if got := mustOpenFileTestSession(t, store.Dir()).Meta().FirstPromptPreview; got != "first" {
+		t.Fatalf("first prompt preview = %q, want %q", got, "first")
+	}
+}
+
+func TestStopRestoresFirstPromptAcceptedDuringPreviewCommit(t *testing.T) {
+	observer := newCallbackPersistenceObserver(runtimeTestSessionPersistence)
+	store := mustCreateFileTestSessionAt(t, t.TempDir(), session.WithPersistenceObserver(observer))
+	restored := make(chan InterruptedHumanInput, 1)
+	engine := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
+		Model: "gpt-6-sol",
+		OnEvent: func(event Event) {
+			if event.HumanInputInterrupted != nil {
+				for _, item := range event.HumanInputInterrupted.Items {
+					restored <- item
+				}
+			}
+		},
+	})
+	shellStarted := make(chan struct{})
+	shellDone := make(chan error, 1)
+	go func() {
+		shellDone <- engine.stepLifecycle.Run(t.Context(), exclusiveStepOptions{ActiveKind: ActiveKindUserShell, EmitRunState: true}, func(ctx context.Context, _ string) error {
+			close(shellStarted)
+			<-ctx.Done()
+			return ctx.Err()
+		})
+	}()
+	pendingWorkTestWait(t, shellStarted, "Shell Step")
+	run, err := engine.CaptureActiveRunResult()
+	pendingWorkTestNoError(t, err)
+
+	persisted, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	observer.Arm(func() {
+		close(persisted)
+		<-release
+	})
+	id := runtimeids.NewQueueItemID()
+	submitted := make(chan error, 1)
+	go func() {
+		_, _, _, err := engine.QueueUserMessageForActiveRun(t.Context(), id.String(), "first", nil)
+		submitted <- err
+	}()
+	pendingWorkTestWait(t, persisted, "committed first-prompt preview")
+	stopped := make(chan error, 1)
+	go func() {
+		_, err := engine.TryInterruptActiveRun()
+		stopped <- err
+	}()
+	pendingWorkTestWait(t, run.Done(), "interrupted Live Run")
+	unblock()
+	pendingWorkTestNoError(t, <-submitted)
+	pendingWorkTestNoError(t, <-stopped)
+	if err := <-shellDone; !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted Shell: %v", err)
+	}
+	select {
+	case got := <-restored:
+		if got.QueueItemID != id.String() {
+			t.Fatalf("restored input = %s, want %s", got.QueueItemID, id)
+		}
+	default:
+		t.Fatal("Stop did not restore the accepted input")
+	}
+	if engine.HasQueuedUserWork() {
+		t.Fatal("interrupted input is still pending")
 	}
 }
 

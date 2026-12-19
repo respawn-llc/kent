@@ -597,7 +597,7 @@ func (e *Engine) queueAgentSteer(ctx context.Context, steer AgentSteer, autoStar
 		return QueuedUserMessage{}, errInvalidQueuedUserMessage
 	}
 	if !autoStart && steer.initialPrompt != nil {
-		if err := e.store.CaptureInitialPromptPreview(*steer.initialPrompt); err != nil {
+		if _, err := e.store.CaptureInitialPromptPreview(*steer.initialPrompt); err != nil {
 			return QueuedUserMessage{}, err
 		}
 	}
@@ -706,24 +706,32 @@ func (e *Engine) acceptPendingMessage(ctx context.Context, item QueuedUserMessag
 			disposition = runtimeinput.InputAdmissionStartedShell
 		}
 	}
-	queued, err := e.enqueueForCurrentRun(ctx, item, association)
-	queued.Disposition = disposition
+	item.Disposition = disposition
+	interrupted, err := e.enqueueForCurrentRun(ctx, item, association)
 	e.lifecycleMu.Unlock()
 	if err == nil {
-		if namingTask != nil {
-			e.captureSessionNamingRaw(*namingTask)
+		if !interrupted {
+			if namingTask != nil {
+				e.captureSessionNamingRaw(*namingTask)
+			}
+			if association.steerAdmission != nil && item.Message != nil {
+				e.markSupervisorSteerRaw(*item.Message)
+			}
 		}
-		if association.steerAdmission != nil && queued.Message != nil {
-			e.markSupervisorSteerRaw(*queued.Message)
+		e.emitQueuedUserMessageStatus(item, QueuedUserMessageAccepted, "", false)
+		if interrupted {
+			e.emitInterruptedHumanInputs([]QueuedUserMessage{item})
 		}
-		e.emitQueuedUserMessageStatus(queued, QueuedUserMessageAccepted, "", false)
 	}
 	e.outputMutationMu.Unlock()
 	if err == nil {
 		e.runtimeWriteAccepted()
 		e.publishPendingWorkChanged()
 	}
-	return queued, err
+	if err != nil {
+		return QueuedUserMessage{}, err
+	}
+	return item, nil
 }
 
 func (e *Engine) waitingForLiveRunStepStart() bool {

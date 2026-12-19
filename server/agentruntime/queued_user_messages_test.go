@@ -16,7 +16,7 @@ func TestQueuedUserMessageStorePreservesTypedAgentSteer(t *testing.T) {
 	steer := NewAgentSteer(runtimeids.SessionIdentity{ID: sourceID}, "report status")
 	message := steer.Message()
 	admission := pendingWorkSteerAdmission(1)
-	item, err := (&queuedUserMessageStore{}).QueueItem(QueuedUserMessage{
+	item, err := enqueueTestMessage(&queuedUserMessageStore{}, QueuedUserMessage{
 		ID:                    runtimeids.NewQueueItemID().String(),
 		Message:               &message,
 		CanonicalPresentation: "report status",
@@ -70,7 +70,7 @@ func TestQueuedUserMessageStoreRetainsShellOutcomeAcrossRelease(t *testing.T) {
 		CanonicalPresentation: "pwd",
 	}
 	run := &liveRunGroup{}
-	if _, err := store.QueueItem(item, queuedUserMessageAssociation{run: run, autoStart: true}); err != nil {
+	if _, err := enqueueTestMessage(store, item, queuedUserMessageAssociation{run: run, autoStart: true}); err != nil {
 		t.Fatal(err)
 	}
 	claim := store.ClaimShellPrefix()
@@ -149,18 +149,18 @@ func TestQueuedUserMessageStoreRejectsDuplicatePendingIdentity(t *testing.T) {
 			Content: textutil.Value("first"),
 		},
 	}
-	if _, err := store.QueueItem(item, queuedUserMessageAssociation{}); err != nil {
+	if _, err := enqueueTestMessage(store, item, queuedUserMessageAssociation{}); err != nil {
 		t.Fatalf("QueueItem first: %v", err)
 	}
 	item.Message = &llm.Message{Role: llm.RoleUser, Content: textutil.Value("second")}
-	if _, err := store.QueueItem(item, queuedUserMessageAssociation{}); !errors.Is(err, errDuplicateQueuedUserMessageID) {
+	if _, err := enqueueTestMessage(store, item, queuedUserMessageAssociation{}); !errors.Is(err, errDuplicateQueuedUserMessageID) {
 		t.Fatalf("QueueItem duplicate error = %v, want duplicate identity rejection", err)
 	}
 }
 
 func queueUserInputForTest(t *testing.T, store *queuedUserMessageStore, input QueuedUserInput, association queuedUserMessageAssociation) {
 	t.Helper()
-	_, err := store.QueueItem(QueuedUserMessage{
+	_, err := enqueueTestMessage(store, QueuedUserMessage{
 		ID:                    input.ID,
 		Message:               &llm.Message{Role: llm.RoleUser, Content: textutil.Value(input.ExecutionText)},
 		CanonicalPresentation: input.CanonicalPresentation,
@@ -168,6 +168,14 @@ func queueUserInputForTest(t *testing.T, store *queuedUserMessageStore, input Qu
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+func enqueueTestMessage(store *queuedUserMessageStore, item QueuedUserMessage, association queuedUserMessageAssociation) (QueuedUserMessage, error) {
+	if err := store.validateAdmission(item); err != nil {
+		return QueuedUserMessage{}, err
+	}
+	store.enqueue(item, association)
+	return item, nil
 }
 
 func TestQueuedUserMessageFlushGroupsKeepAgentSteersSeparate(t *testing.T) {
