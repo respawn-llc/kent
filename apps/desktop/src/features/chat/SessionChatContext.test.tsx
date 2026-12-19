@@ -1,7 +1,7 @@
 import { transcriptSource, type ChatTranscriptHandler } from "@/test-support/chat-runtime";
 import { expect, it, vi } from "bun:test";
 import { useAtomSet } from "@effect/atom-react";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, isInaccessible, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { ChatRuntimeProvider, useChatRuntimeOwner } from "@/app-facade";
@@ -52,8 +52,11 @@ it("shows the three Go percentages and keeps compaction available in Chat Contex
   expect(await screen.findByText(connectionId)).toBeVisible();
   for (const percent of [100, 70, 0]) {
     const formatted = new Intl.NumberFormat(appI18n.language).format(percent);
+    const remaining = appI18n.t("subscriptionUsage.remaining", { percent: formatted });
     expect(
-      await screen.findByText(appI18n.t("subscriptionUsage.remaining", { percent: formatted })),
+      await screen.findByText(
+        (text, element) => text === remaining && element !== null && !isInaccessible(element),
+      ),
     ).toBeVisible();
   }
 });
