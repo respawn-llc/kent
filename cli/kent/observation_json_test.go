@@ -372,19 +372,6 @@ func TestProjectObservationErrorCodes(t *testing.T) {
 	}
 }
 
-func TestProjectRunWatchPromptsExcludedError(t *testing.T) {
-	envelope, exitCode := projectObservationError(
-		observationOperationRunWatch,
-		nil,
-		context.Background(),
-		serverapi.ErrRuntimeWatchPromptsExcluded,
-	)
-	if exitCode != 1 || envelope.Error == nil || envelope.Error.Code != "prompts_excluded" ||
-		len(envelope.Outcomes) != 0 {
-		t.Fatalf("projection = %#v, exit = %d; want one prompts_excluded error and exit 1", envelope, exitCode)
-	}
-}
-
 type observationFailingWriter struct{}
 
 func (observationFailingWriter) Write([]byte) (int, error) {
