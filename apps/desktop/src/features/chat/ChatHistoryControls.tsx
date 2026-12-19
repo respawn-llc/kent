@@ -22,7 +22,12 @@ export function ChatHistoryControls({
   const setSelection = useAtomSet(selectionAtom);
   const label = t("chat.history.conversationOnly");
   return (
-    <div className="flex shrink-0 items-center" onKeyDown={(event) => { moveFocus(event, "chrome"); }}>
+    <div
+      className="flex shrink-0 items-center"
+      onKeyDown={(event) => {
+        moveFocus(event, "chrome");
+      }}
+    >
       <ControlTooltip label={label}>
         <Button
           ref={setButton}
@@ -31,9 +36,9 @@ export function ChatHistoryControls({
           aria-keyshortcuts="F6"
           size="icon-sm"
           variant={selection.conversationOnly ? "secondary" : "ghost"}
-          onClick={() =>
-            { setSelection((current) => ({ ...current, conversationOnly: !current.conversationOnly })); }
-          }
+          onClick={() => {
+            setSelection((current) => ({ ...current, conversationOnly: !current.conversationOnly }));
+          }}
         >
           <MessagesSquare aria-hidden="true" size={16} strokeWidth={1.125} />
         </Button>

@@ -221,7 +221,9 @@ export function createChatTranscriptModel(
     get.mount(dispatch);
     get.mount(jump);
     if (selection !== undefined)
-      get.subscribe(selection, (current) => { get.set(dispatch, { kind: "selection", selection: current }); });
+      get.subscribe(selection, (current) => {
+        get.set(dispatch, { kind: "selection", selection: current });
+      });
     get.set(requestPage, { kind: "opening", permit: get(scope).transcript.openingPermit });
     return null;
   });
