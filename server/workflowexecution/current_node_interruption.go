@@ -286,6 +286,11 @@ func (c *CurrentNodeController) drainQueuedAdmissionsLocked(
 		admission.start.completion.resolve(nil, ErrTaskExecutionNotQuiescent)
 		drained = append(drained, admission.key)
 	}
+	for _, admission := range c.admissions {
+		if admission.stage == currentNodeAdmissionAssigning && admission.start.reference.TaskID == taskID {
+			drain(admission)
+		}
+	}
 	queued := c.explicitQueue[:0]
 	for _, admission := range c.explicitQueue {
 		if admission.start.reference.TaskID == taskID {

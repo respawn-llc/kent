@@ -96,7 +96,8 @@ type currentNodeQueuedStart struct {
 type currentNodeAdmissionStage uint8
 
 const (
-	currentNodeAdmissionQueued currentNodeAdmissionStage = iota
+	currentNodeAdmissionAssigning currentNodeAdmissionStage = iota
+	currentNodeAdmissionQueued
 	currentNodeAdmissionPreparing
 	currentNodeAdmissionStarting
 )
@@ -354,25 +355,42 @@ func classifyCurrentNodeAdmission(receipt session.CommitReceipt, err error) erro
 	panic(fmt.Sprintf("Current Node admission commit certainty is indeterminate: %v", err))
 }
 
-func (c *CurrentNodeController) enqueueAutomaticStart(start currentNodeQueuedStart) {
+func (c *CurrentNodeController) failAssignments(ctx context.Context, admissions []*currentNodeAdmission, cause error) error {
+	var interrupted []workflow.CurrentNodeReference
+	err := c.runTaskMutation(ctx, admissions[0].start.reference.TaskID, func(ctx context.Context) error {
+		starts := make([]currentNodeQueuedStart, 0, len(admissions))
+		c.mu.Lock()
+		for _, admission := range admissions {
+			if c.admissions[admission.key] != admission || admission.stage != currentNodeAdmissionAssigning {
+				continue
+			}
+			delete(c.admissions, admission.key)
+			admission.start.completion.resolve(nil, cause)
+			starts = append(starts, admission.start)
+		}
+		c.mu.Unlock()
+		var err error
+		interrupted, err = c.interruptCurrentNodeStartFailures(ctx, starts, false, cause)
+		return err
+	})
+	return errors.Join(cause, err, c.publishCurrentNodeInterruptions(ctx, interrupted, reasonCurrentNodeRuntimeStartFailed))
+}
+
+func (c *CurrentNodeController) enqueueAutomaticStart(admission *currentNodeAdmission) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.closed || c.closing {
+	if c.closed || c.closing || c.admissions[admission.key] != admission || admission.stage != currentNodeAdmissionAssigning {
 		return
 	}
-	if err := c.queueStartLocked(start); err != nil {
-		c.workerErr = errors.Join(c.workerErr, err)
-	}
+	admission.stage = currentNodeAdmissionQueued
+	c.automaticQueue.append(admission)
+	c.wakeAdmissionWorker()
 }
 
 func (c *CurrentNodeController) queueExplicitStartLocked(start currentNodeQueuedStart) error {
 	if start.policy != currentNodeAdmissionExplicitOverride {
 		return errors.New("explicit current node start cannot be automatic")
 	}
-	return c.queueStartLocked(start)
-}
-
-func (c *CurrentNodeController) queueStartLocked(start currentNodeQueuedStart) error {
 	key, err := start.reference.Key()
 	if err != nil {
 		return err
@@ -385,11 +403,7 @@ func (c *CurrentNodeController) queueStartLocked(start currentNodeQueuedStart) e
 	}
 	admission := &currentNodeAdmission{key: key, start: start, stage: currentNodeAdmissionQueued}
 	c.admissions[key] = admission
-	if start.policy.isAutomatic() {
-		c.automaticQueue.append(admission)
-	} else {
-		c.explicitQueue = append(c.explicitQueue, admission)
-	}
+	c.explicitQueue = append(c.explicitQueue, admission)
 	c.wakeAdmissionWorker()
 	return nil
 }
