@@ -34,27 +34,31 @@ func openCodeStringEchoesCredential(value *string, credential string) bool {
 }
 
 func safeOpenCodeEvidenceJSON(raw *json.RawMessage, credential string) *json.RawMessage {
-	if raw == nil {
+	if raw == nil || !openCodeJSONIsCredentialFree(bytes.NewReader(*raw), credential) {
 		return nil
 	}
-	decoder := json.NewDecoder(bytes.NewReader(*raw))
+	return raw
+}
+
+func openCodeJSONIsCredentialFree(payload io.Reader, credential string) bool {
+	decoder := json.NewDecoder(payload)
 	decoder.UseNumber()
 	for {
 		token, err := decoder.Token()
 		if errors.Is(err, io.EOF) {
-			return raw
+			return true
 		}
 		if err != nil {
-			return nil
+			return false
 		}
 		switch value := token.(type) {
 		case string:
 			if strings.Contains(value, credential) {
-				return nil
+				return false
 			}
 		case json.Number:
 			if strings.Contains(value.String(), credential) {
-				return nil
+				return false
 			}
 		}
 	}

@@ -184,6 +184,17 @@ func consumeResponsesStream(
 			)
 			break
 		}
+		if errorMapper.credential != nil {
+			switch eventType {
+			case "response.output_item.added", "response.output_item.done":
+				// Items may reach stream callbacks as well as native conversation history.
+				if !openCodeJSONIsCredentialFree(strings.NewReader(event.Item.RawJSON()), *errorMapper.credential) {
+					return ResponsesResponse{}, errorMapper.contractError(
+						rawResp, errors.New("OpenCode Responses output item failed credential validation"),
+					)
+				}
+			}
+		}
 		accumulator.Consume(event)
 		if err := accumulator.Err(providerID, newResponsesStatus(rawResp)); err != nil {
 			return ResponsesResponse{}, errorMapper.Map(err, rawResp, "read responses stream events")
