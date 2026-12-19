@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -51,6 +53,7 @@ const (
 	opencodeGo        = "opencode-go"
 	opencodeConsole   = "opencode-console"
 	opencodeAgentName = "kent-fixture"
+	opencodeTurn      = "Continue the integration fixture."
 	goResponses       = "/inference/go/openai/v1/responses"
 	consoleResponses  = "/inference/openai/v1/responses"
 
@@ -90,14 +93,30 @@ type capturedOpenCodeRequest struct {
 func installOpenCodeResponsesFixture(t *testing.T, handler func(http.ResponseWriter, capturedOpenCodeRequest, int)) func() []capturedOpenCodeRequest {
 	t.Helper()
 	return captureOpenCodeResponses(t, func(w http.ResponseWriter, request capturedOpenCodeRequest, index int) {
-		if request.authorization != "Bearer "+opencodeBearer {
-			t.Error("provider request did not use the selected server environment key")
-		}
+		assertOpenCodeFixtureBearer(t, request)
 		handler(w, request, index)
 	})
 }
 
+func assertOpenCodeFixtureBearer(t *testing.T, request capturedOpenCodeRequest) {
+	t.Helper()
+	if request.authorization != "Bearer "+opencodeBearer {
+		t.Error("provider request did not use the selected server environment key")
+	}
+}
+
 func captureOpenCodeResponses(t *testing.T, handler func(http.ResponseWriter, capturedOpenCodeRequest, int), additionalRoutes ...string) func() []capturedOpenCodeRequest {
+	t.Helper()
+	return captureOpenCodeResponsesTransport(t, func(req *http.Request, event capturedOpenCodeRequest, index int) (*http.Response, error) {
+		recorder := httptest.NewRecorder()
+		handler(recorder, event, index)
+		response := recorder.Result()
+		response.Request = req
+		return response, nil
+	}, additionalRoutes...)
+}
+
+func captureOpenCodeResponsesTransport(t *testing.T, respond func(*http.Request, capturedOpenCodeRequest, int) (*http.Response, error), additionalRoutes ...string) func() []capturedOpenCodeRequest {
 	t.Helper()
 	var mu sync.Mutex
 	var captured []capturedOpenCodeRequest
@@ -132,7 +151,15 @@ func captureOpenCodeResponses(t *testing.T, handler func(http.ResponseWriter, ca
 			Cache    json.RawMessage `json:"prompt_cache_key"`
 			Store    bool            `json:"store"`
 		}{}
-		decoder := json.NewDecoder(req.Body)
+		input, err := io.ReadAll(req.Body)
+		closeErr := req.Body.Close()
+		if err := errors.Join(err, closeErr); err != nil {
+			t.Errorf("read Responses request: %v", err)
+			return nil, err
+		}
+		req = req.Clone(req.Context())
+		req.Body = io.NopCloser(bytes.NewReader(input))
+		decoder := json.NewDecoder(bytes.NewReader(input))
 		decoder.UseNumber()
 		if err := decoder.Decode(&body); err != nil {
 			t.Errorf("decode Responses request: %v", err)
@@ -154,11 +181,7 @@ func captureOpenCodeResponses(t *testing.T, handler func(http.ResponseWriter, ca
 		index := len(captured)
 		captured = append(captured, event)
 		mu.Unlock()
-		recorder := httptest.NewRecorder()
-		handler(recorder, event, index)
-		response := recorder.Result()
-		response.Request = req
-		return response, nil
+		return respond(req, event, index)
 	})
 	t.Cleanup(func() { http.DefaultTransport = before })
 	return func() []capturedOpenCodeRequest {
@@ -326,7 +349,7 @@ func newOpenCodeSession(t *testing.T, binding config.ConnectionID) *session.Stor
 
 func openCodeSubmit(t *testing.T, engine *runtime.Engine) error {
 	t.Helper()
-	_, err := engine.SubmitUserMessage(t.Context(), "Continue the integration fixture.")
+	_, err := engine.SubmitUserMessage(t.Context(), opencodeTurn)
 	awaitRuntimeWireReviewer(t, engine, 5*time.Second, 5*time.Millisecond)
 	return err
 }
@@ -405,31 +428,38 @@ func openCodeTranscript(t *testing.T, store *session.Store) []*transcriptpb.Comm
 
 func openCodeLiveTranscript(t *testing.T, events []runtime.Event) (rows []*transcriptpb.CommittedRow, completedSteps []string) {
 	t.Helper()
-	for _, runtimeEvent := range events {
-		messages, err := runtimeview.TranscriptMessagesFromRuntimeEventChecked(runtimeEvent, nil)
-		if err != nil {
-			t.Fatal(err)
+	for _, event := range openCodeLiveEvents(t, events) {
+		if step := event.GetStepState(); step.GetIsAgentTurnFinish() && step.GetFailure() == nil {
+			completedSteps = append(completedSteps, step.GetStepId())
 		}
-		for _, event := range messages {
-			if step := event.GetStepState(); step.GetIsAgentTurnFinish() && step.GetFailure() == nil {
-				completedSteps = append(completedSteps, step.GetStepId())
-			}
-			if row := event.GetCommittedRow(); row != nil {
-				if row.GetReviewerError() != nil {
-					message := &transcriptpb.Message{Sequence: 2, Event: event}
-					encoded, err := protoapi.Encode(message)
-					if err != nil {
-						t.Errorf("encode live Reviewer notification: %v", err)
-					}
-					if bytes.Contains(encoded, []byte(opencodeBearer)) {
-						t.Error("live Reviewer notification disclosed the synthetic bearer")
-					}
+		if row := event.GetCommittedRow(); row != nil {
+			if row.GetReviewerError() != nil {
+				message := &transcriptpb.Message{Sequence: 2, Event: event}
+				encoded, err := protoapi.Encode(message)
+				if err != nil {
+					t.Errorf("encode live Reviewer notification: %v", err)
 				}
-				rows = append(rows, row)
+				if bytes.Contains(encoded, []byte(opencodeBearer)) {
+					t.Error("live Reviewer notification disclosed the synthetic bearer")
+				}
 			}
+			rows = append(rows, row)
 		}
 	}
 	return rows, completedSteps
+}
+
+func openCodeLiveEvents(t *testing.T, events []runtime.Event) []*transcriptpb.Event {
+	t.Helper()
+	var result []*transcriptpb.Event
+	for _, event := range events {
+		messages, err := runtimeview.TranscriptMessagesFromRuntimeEventChecked(event, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result = append(result, messages...)
+	}
+	return result
 }
 
 func assertOpenCodeDispatch(t *testing.T, got capturedOpenCodeRequest, route, sessionID, model string, reviewer bool) {
@@ -835,29 +865,28 @@ func assertOpenCodeSecretExcluded(t *testing.T, root string) {
 // Keep error assertions pinned to the Session's public runtime and transcript boundaries.
 func openCodeStepFailures(t *testing.T, events []runtime.Event) []*transcriptpb.StepFailure {
 	t.Helper()
+	return openCodeLiveFailures(t, openCodeLiveEvents(t, events))
+}
+
+func openCodeLiveFailures(t *testing.T, events []*transcriptpb.Event) []*transcriptpb.StepFailure {
+	t.Helper()
 	var result []*transcriptpb.StepFailure
-	for _, event := range events {
-		messages, err := runtimeview.TranscriptMessagesFromRuntimeEventChecked(event, nil)
+	for _, message := range events {
+		encoded, err := proto.Marshal(message)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, message := range messages {
-			encoded, err := proto.Marshal(message)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if bytes.Contains(encoded, []byte(opencodeBearer)) {
-				t.Error("a live RPC transcript event disclosed the synthetic bearer")
-			}
-			failure := message.GetStepState().GetFailure()
-			if failure == nil {
-				continue
-			}
-			if failure.GetSignIn() != nil {
-				t.Error("OpenCode failure requested OAuth sign-in")
-			}
-			result = append(result, failure)
+		if bytes.Contains(encoded, []byte(opencodeBearer)) {
+			t.Error("a live RPC transcript event disclosed the synthetic bearer")
 		}
+		failure := message.GetStepState().GetFailure()
+		if failure == nil {
+			continue
+		}
+		if failure.GetSignIn() != nil {
+			t.Error("OpenCode failure requested OAuth sign-in")
+		}
+		result = append(result, failure)
 	}
 	return result
 }
@@ -1201,34 +1230,16 @@ func TestOpenCodeFinalizedItemKeepsSyntheticKeyOutOfResumedHistory(t *testing.T)
 				}
 
 				reopened := reopenOpenCodeStore(t, store)
-				window, err := materializedRuntimeWireEventLog(t, reopened).ReadRecentRecords(64)
-				if err != nil {
-					t.Fatal(err)
-				}
 				var savedSearch bool
-				for _, record := range window.Records {
-					payload, err := record.Payload()
-					if err != nil {
-						t.Fatalf("decode reopened Session record: %T", err)
+				for _, item := range openCodeSafeRecentNativeItems(t, reopened) {
+					var identity struct {
+						Type string `json:"type"`
+						ID   string `json:"id"`
 					}
-					message, ok := payload.(session.MessageRecord)
-					if !ok || message.NativeResponse == nil {
-						continue
+					if err := json.Unmarshal(item, &identity); err != nil {
+						t.Fatalf("decode persisted native item: %T", err)
 					}
-					// Payload decoded the event codec's byte slices. On disk these items are base64.
-					for _, item := range message.NativeResponse.Items {
-						if bytes.Contains(item, []byte(opencodeBearer)) {
-							t.Error("decoded native item in the reopened Session contains the synthetic bearer")
-						}
-						var identity struct {
-							Type string `json:"type"`
-							ID   string `json:"id"`
-						}
-						if err := json.Unmarshal(item, &identity); err != nil {
-							t.Fatalf("decode persisted native item: %T", err)
-						}
-						savedSearch = savedSearch || (identity.Type == "web_search_call" && identity.ID == itemID)
-					}
+					savedSearch = savedSearch || (identity.Type == "web_search_call" && identity.ID == itemID)
 				}
 				if !echo && !savedSearch {
 					t.Error("control hosted action is absent from the reopened Session")
@@ -1258,6 +1269,281 @@ func TestOpenCodeFinalizedItemKeepsSyntheticKeyOutOfResumedHistory(t *testing.T)
 					t.Error("control hosted action is absent from the resumed Responses input")
 				}
 			})
+		}
+	}
+}
+
+func openCodeSafeRecentNativeItems(t *testing.T, store *session.Store) []json.RawMessage {
+	t.Helper()
+	window, err := materializedRuntimeWireEventLog(t, store).ReadRecentRecords(64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result []json.RawMessage
+	for _, record := range window.Records {
+		payload, err := record.Payload()
+		if err != nil {
+			t.Fatalf("decode reopened Session record: %T", err)
+		}
+		message, ok := payload.(session.MessageRecord)
+		if !ok || message.NativeResponse == nil {
+			continue
+		}
+		// Payload decoded the event codec's byte slices. On disk these items are base64.
+		for _, item := range message.NativeResponse.Items {
+			if bytes.Contains(item, []byte(opencodeBearer)) {
+				t.Error("decoded native item in the reopened Session contains the synthetic bearer")
+			}
+			result = append(result, json.RawMessage(item))
+		}
+	}
+	return result
+}
+
+type openCodeReasoningStreamFrame struct {
+	event, text string
+}
+
+type openCodeLiveTextFixture struct {
+	assistant []string
+	reasoning []openCodeReasoningStreamFrame
+	summary   string
+}
+
+const (
+	openCodeSummaryDelta     = "response.reasoning_summary_text.delta"
+	openCodeSummaryTextDone  = "response.reasoning_summary_text.done"
+	openCodeSummaryPartAdded = "response.reasoning_summary_part.added"
+	openCodeSummaryPartDone  = "response.reasoning_summary_part.done"
+)
+
+func (fixture openCodeLiveTextFixture) serve(w http.ResponseWriter, r *http.Request, release <-chan struct{}) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	controller := http.NewResponseController(w)
+	sequence := 0
+	send := func(kind string, values map[string]any) {
+		values["type"] = kind
+		values["sequence_number"] = sequence
+		sequence++
+		data, err := json.Marshal(values)
+		if err != nil {
+			panic("invalid Responses stream fixture")
+		}
+		_, _ = w.Write([]byte("data: " + string(data) + "\n\n"))
+	}
+	summaryPart := func(text string) map[string]any { return map[string]any{"type": "summary_text", "text": text} }
+	reasoning := map[string]any{"type": "reasoning", "id": opencodeReasoningID, "status": "in_progress", "summary": []any{}}
+	const messageID = "msg_open_code_live"
+	message := map[string]any{"type": "message", "id": messageID, "role": "assistant", "phase": "final_answer", "status": "in_progress", "content": []any{}}
+	send("response.output_item.added", map[string]any{"item": reasoning, "output_index": 0})
+	for _, frame := range fixture.reasoning {
+		values := map[string]any{"item_id": opencodeReasoningID, "output_index": 0, "summary_index": 0}
+		switch frame.event {
+		case openCodeSummaryDelta:
+			values["delta"] = frame.text
+		case openCodeSummaryTextDone:
+			values["text"] = frame.text
+		case openCodeSummaryPartAdded, openCodeSummaryPartDone:
+			values["part"] = summaryPart(frame.text)
+		default:
+			panic("unexpected reasoning event in fixture")
+		}
+		send(frame.event, values)
+	}
+	send("response.output_item.added", map[string]any{"item": message, "output_index": 1})
+	for _, fragment := range fixture.assistant {
+		send("response.output_text.delta", map[string]any{"item_id": messageID, "output_index": 1, "content_index": 0, "delta": fragment})
+	}
+	if release != nil {
+		if err := controller.Flush(); err != nil {
+			return
+		}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+	}
+	reasoning["status"] = "completed"
+	reasoning["summary"] = []any{summaryPart(fixture.summary)}
+	message["status"] = "completed"
+	message["content"] = []any{map[string]any{"type": "output_text", "text": strings.Join(fixture.assistant, ""), "annotations": []any{}}}
+	send("response.output_item.done", map[string]any{"item": reasoning, "output_index": 0})
+	send("response.output_item.done", map[string]any{"item": message, "output_index": 1})
+	send("response.completed", map[string]any{"response": map[string]any{
+		"id": "resp_open_code_live", "status": "completed", "output": []any{reasoning, message},
+	}})
+	_, _ = w.Write([]byte("data: [DONE]\n\n"))
+}
+
+func TestOpenCodeLiveTextKeepsSyntheticKeyOutOfTranscript(t *testing.T) {
+	const answerStart = "A plain answer arrives while the provider is still generating. "
+	const answerEnd = "The rest arrives in another fragment."
+	const summaryStart = "A plain reasoning summary is already visible during generation. "
+	const summaryEnd = "More reasoning follows."
+	safeAnswer := []string{answerStart, answerEnd}
+	safeReasoning := []openCodeReasoningStreamFrame{{openCodeSummaryDelta, summaryStart}, {openCodeSummaryDelta, summaryEnd}}
+	// Each prefix and suffix is delivered in a separate event belonging to the same source.
+	left, right := opencodeBearer[:len(opencodeBearer)/2], opencodeBearer[len(opencodeBearer)/2:]
+	for _, mode := range []struct {
+		id   config.ConnectionID
+		path string
+	}{{"go", goResponses}, {"console", consoleResponses}} {
+		for _, scenario := range []struct {
+			name    string
+			clean   bool
+			fixture openCodeLiveTextFixture
+		}{
+			{"clean", true, openCodeLiveTextFixture{safeAnswer, safeReasoning, summaryStart + summaryEnd}},
+			{"assistant-delta", false, openCodeLiveTextFixture{[]string{answerStart, opencodeBearer}, safeReasoning, summaryStart + summaryEnd}},
+			{"assistant-split-deltas", false, openCodeLiveTextFixture{[]string{answerStart, left, right}, safeReasoning, summaryStart + summaryEnd}},
+			{"reasoning-text-delta", false, openCodeLiveTextFixture{safeAnswer, []openCodeReasoningStreamFrame{{openCodeSummaryDelta, opencodeBearer}}, opencodeBearer}},
+			{"reasoning-split-deltas", false, openCodeLiveTextFixture{safeAnswer, []openCodeReasoningStreamFrame{{openCodeSummaryDelta, left}, {openCodeSummaryDelta, right}}, opencodeBearer}},
+			{"reasoning-text-done", false, openCodeLiveTextFixture{safeAnswer, []openCodeReasoningStreamFrame{{openCodeSummaryDelta, summaryStart}, {openCodeSummaryTextDone, opencodeBearer}}, opencodeBearer}},
+			{"reasoning-part-added", false, openCodeLiveTextFixture{safeAnswer, []openCodeReasoningStreamFrame{{openCodeSummaryPartAdded, opencodeBearer}}, opencodeBearer}},
+			{"reasoning-part-done", false, openCodeLiveTextFixture{safeAnswer, []openCodeReasoningStreamFrame{{openCodeSummaryPartAdded, summaryStart}, {openCodeSummaryPartDone, opencodeBearer}}, opencodeBearer}},
+			{"reasoning-part-then-text", false, openCodeLiveTextFixture{safeAnswer, []openCodeReasoningStreamFrame{{openCodeSummaryPartAdded, left}, {openCodeSummaryDelta, right}}, opencodeBearer}},
+		} {
+			t.Run(string(mode.id)+"/"+scenario.name, func(t *testing.T) {
+				terminal := make(chan struct{})
+				release := sync.OnceFunc(func() { close(terminal) })
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if scenario.clean {
+						scenario.fixture.serve(w, r, terminal)
+						return
+					}
+					scenario.fixture.serve(w, r, nil)
+				}))
+				t.Cleanup(server.Close)
+				defer release()
+				target, err := url.Parse(server.URL)
+				if err != nil {
+					t.Fatal(err)
+				}
+				transport := httpclient.NewURLRewriteTransport(target, server.Client().Transport, "")
+				captured := captureOpenCodeResponsesTransport(t, func(req *http.Request, _ capturedOpenCodeRequest, _ int) (*http.Response, error) {
+					return transport.RoundTrip(req)
+				})
+				store := newOpenCodeSession(t, mode.id)
+				sessionID := store.Meta().SessionID
+				settings := openCodeRuntimeSettings(mode.id)
+				settings.Debug = true
+				logs := openCodeDebugLog(t)
+				changed := make(chan struct{}, 1)
+				wiring, rotation, events := openCodeRuntime(t, store, settings, config.ConnectionSelection{"go", "console"},
+					5*time.Minute, openCodeLookup, func(runtime.Event) {
+						select {
+						case changed <- struct{}{}:
+						default:
+						}
+					})
+				if scenario.clean {
+					finished := make(chan error, 1)
+					go func() {
+						_, err := wiring.Engine.SubmitUserMessage(t.Context(), opencodeTurn)
+						finished <- err
+					}()
+					awaitOpenCodeLiveText(t, changed, events, answerStart+answerEnd, summaryStart+summaryEnd)
+					release()
+					if err := <-finished; err != nil {
+						t.Errorf("clean stream returned %T", err)
+					}
+				} else {
+					assertOpenCodeCompletedStreamContractError(t, openCodeSubmit(t, wiring.Engine))
+				}
+				requests := captured()
+				if len(requests) != 1 || rotation.CoolingDown(mode.id) {
+					t.Fatalf("live step: requests = %d, selected connection in cooldown = %t", len(requests), rotation.CoolingDown(mode.id))
+				}
+				assertOpenCodeDispatch(t, requests[0], mode.path, sessionID, opencodeModel, false)
+				assertOpenCodeFixtureBearer(t, requests[0])
+				messages := openCodeLiveEvents(t, events())
+				failures := openCodeLiveFailures(t, messages)
+				// Keep every published prefix, including output subsequently reset by a failed step.
+				assertOpenCodeLiveTextSafe(t, messages)
+				wantFailures := 1
+				if scenario.clean {
+					wantFailures = 0
+					if !slices.ContainsFunc(messages, func(event *transcriptpb.Event) bool {
+						step := event.GetStepState()
+						return step.GetIsAgentTurnFinish() && step.GetStatus() == transcriptpb.RunStatus_RUN_STATUS_COMPLETED
+					}) {
+						t.Error("live Transcript did not report the completed clean turn")
+					}
+				}
+				if len(failures) != wantFailures {
+					t.Errorf("live terminal failures = %d, want %d", len(failures), wantFailures)
+				}
+				if err := wiring.Close(); err != nil {
+					t.Fatal(err)
+				}
+				reopened := reopenOpenCodeStore(t, store)
+				rows := openCodeTranscript(t, reopened)
+				if scenario.clean && !slices.ContainsFunc(rows, func(row *transcriptpb.CommittedRow) bool {
+					return row.GetAssistant().GetText() == answerStart+answerEnd
+				}) {
+					t.Error("clean response was not committed to the Transcript")
+				}
+				openCodeSafeRecentNativeItems(t, reopened)
+				data, err := os.ReadFile(logs.Name())
+				if err != nil {
+					t.Fatal(err)
+				}
+				readOpenCodeCredentialAttemptLog(t, data, sessionID, mode.id)
+				assertOpenCodeSecretExcluded(t, store.Meta().WorkspaceRoot)
+			})
+		}
+	}
+}
+
+func awaitOpenCodeLiveText(t *testing.T, changed <-chan struct{}, events func() []runtime.Event, answer, summary string) {
+	t.Helper()
+	timer := time.NewTimer(4 * time.Second)
+	defer timer.Stop()
+	for {
+		var assistant *transcriptpb.AssistantDelta
+		var reasoning *transcriptpb.ReasoningTraceUpdate
+		for _, event := range openCodeLiveEvents(t, events()) {
+			if delta := event.GetAssistantDelta(); assistant == nil && delta != nil && delta.GetStreamId() != "" && delta.OutputIndex != nil && *delta.OutputIndex == 1 {
+				assistant = delta
+			}
+			if update := event.GetReasoningTraceUpdate(); update != nil {
+				provider := update.GetIdentity().GetProvider()
+				if provider.GetItemId() == opencodeReasoningID && provider.SummaryIndex != nil && *provider.SummaryIndex == 0 &&
+					update.OutputIndex != nil && *update.OutputIndex == 0 {
+					reasoning = update
+				}
+			}
+		}
+		if assistant != nil && reasoning != nil {
+			if !strings.HasPrefix(answer, assistant.GetDelta()) || !strings.HasPrefix(summary, reasoning.GetText()) {
+				t.Error("live assistant or reasoning text differed from the clean response")
+			}
+			return
+		}
+		select {
+		case <-changed:
+		case <-timer.C:
+			t.Errorf("before provider completion, live assistant delta received = %t, live reasoning update received = %t", assistant != nil, reasoning != nil)
+			return
+		}
+	}
+}
+
+func assertOpenCodeLiveTextSafe(t *testing.T, events []*transcriptpb.Event) {
+	t.Helper()
+	assistant := make(map[string]string)
+	for _, event := range events {
+		if delta := event.GetAssistantDelta(); delta != nil {
+			stream := delta.GetStreamId()
+			assistant[stream] += delta.GetDelta()
+			if strings.Contains(assistant[stream], opencodeBearer) {
+				t.Error("concatenated live assistant deltas disclosed the synthetic bearer")
+			}
+		}
+		if update := event.GetReasoningTraceUpdate(); update != nil &&
+			(strings.Contains(update.GetText(), opencodeBearer) || strings.Contains(update.GetCompactText(), opencodeBearer)) {
+			t.Error("a live reasoning trace update disclosed the synthetic bearer")
 		}
 	}
 }
