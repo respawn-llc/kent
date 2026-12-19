@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -149,7 +150,6 @@ type FileAccessPolicy struct {
 	permissions           *WorkspacePermissions
 	context               FilesystemContext
 	mode                  FileAccessMode
-	cacheRoots            []string
 	allowOutsideWorkspace bool
 	approver              FileAccessApprover
 	pathDenyPolicy        PathDenyPolicy
@@ -174,15 +174,10 @@ func NewFileAccessPolicy(config FileAccessPolicyConfig) (*FileAccessPolicy, erro
 	if config.Mode == FileAccessRead && len(config.PathDenyPolicy.rules) > 0 {
 		return nil, errors.New("read file access policy cannot contain mutation path-deny rules")
 	}
-	cacheRoots, err := nativeFileCacheRoots()
-	if err != nil {
-		return nil, fmt.Errorf("resolve native cache roots: %w", err)
-	}
 	return &FileAccessPolicy{
 		permissions:           config.Permissions,
 		context:               config.Context.Clone(),
 		mode:                  config.Mode,
-		cacheRoots:            cacheRoots,
 		allowOutsideWorkspace: config.AllowOutsideWorkspace,
 		approver:              config.Approver,
 		pathDenyPolicy:        config.PathDenyPolicy,
@@ -464,11 +459,7 @@ func (p *FileAccessPolicy) authorizationReason(resolvedPath string) (*FileAccess
 	if IsPathInTemporaryDir(resolvedPath) {
 		return fileAccessReason(FileAccessReasonTemporaryAllow), nil
 	}
-	insideCache, err := p.isWithinCacheRoot(resolvedPath)
-	if err != nil {
-		return nil, fmt.Errorf("cache boundary check: %w", err)
-	}
-	if insideCache {
+	if p.isWithinCacheRoot(resolvedPath) {
 		return fileAccessReason(FileAccessReasonCacheAllow), nil
 	}
 	if p.allowOutsideWorkspace {
@@ -489,17 +480,18 @@ func (p *FileAccessPolicy) authorizationReason(resolvedPath string) (*FileAccess
 	return nil, nil
 }
 
-func (p *FileAccessPolicy) isWithinCacheRoot(path string) (bool, error) {
-	identity, err := config.CanonicalPathIdentity(path)
-	if err != nil {
-		return false, err
-	}
-	for _, root := range p.cacheRoots {
-		if pathWithinRoot(identity, root) {
-			return true, nil
+func (p *FileAccessPolicy) isWithinCacheRoot(resolvedPath string) bool {
+	for _, root := range nativeFileCacheRoots() {
+		inside, err := filesystemRootContains(root, resolvedPath)
+		if err != nil {
+			slog.Warn("native file cache boundary check failed", "path", resolvedPath, "cache_root", root.RealPath, "error", err)
+			continue
+		}
+		if inside {
+			return true
 		}
 	}
-	return false, nil
+	return false
 }
 
 func fileAccessReason(reason FileAccessReason) *FileAccessReason {
@@ -556,15 +548,12 @@ func filesystemRootContains(root FilesystemRoot, real string) (bool, error) {
 	if root.RealPath == "" {
 		return false, nil
 	}
-	rel, relErr := filepath.Rel(root.RealPath, real)
-	if relErr == nil {
-		if rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
-			return true, nil
-		}
-	}
-
+	_, relErr := filepath.Rel(root.RealPath, real)
 	if root.Info == nil {
-		return false, nil
+		return relErr == nil && pathWithinExactRoot(real, root.RealPath), nil
+	}
+	if relErr == nil && pathWithinExactRoot(real, root.RealPath) {
+		return true, nil
 	}
 
 	current := real
@@ -592,6 +581,18 @@ func filesystemRootContains(root FilesystemRoot, real string) (bool, error) {
 	}
 
 	return false, nil
+}
+
+func pathWithinExactRoot(path string, root string) bool {
+	path = filepath.Clean(path)
+	root = filepath.Clean(root)
+	if path == root {
+		return true
+	}
+	if !strings.HasSuffix(root, string(filepath.Separator)) {
+		root += string(filepath.Separator)
+	}
+	return strings.HasPrefix(path, root)
 }
 
 func cloneOptionalString(value *string) *string {
