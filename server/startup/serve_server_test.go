@@ -920,7 +920,11 @@ func startDeferredOnboarding(t *testing.T) *ServeServer {
 	t.Setenv("HOME", t.TempDir())
 	configureServeTestServerPort(t)
 
-	server := startServeTestServer(t, Request{WorkspaceRoot: workspace, WorkspaceRootExplicit: true})
+	server, err := StartServeServer(t.Context(), Request{WorkspaceRoot: workspace, WorkspaceRootExplicit: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
 	if server.Core != nil || server.deps == nil {
 		t.Fatal("expected missing-config serve startup surface")
 	}
@@ -932,15 +936,21 @@ func startDeferredOnboarding(t *testing.T) *ServeServer {
 	return server
 }
 
-func TestMissingConfigFinalizePublishesGeneratedSkillsAndActivatesCore(t *testing.T) {
-	server := startDeferredOnboarding(t)
+func dialDeferredOnboarding(t *testing.T, server *ServeServer) *client.Remote {
+	t.Helper()
 	startServingTestServer(t, server, server.listenConfig())
 	_ = requireServeResponse(t, http.DefaultClient, config.ServerHTTPBaseURL(server.listenConfig())+protocol.HealthPath, http.StatusOK).Body.Close()
 	remote, err := client.DialConfiguredRemote(t.Context(), server.listenConfig().Connection())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = remote.Close() }()
+	t.Cleanup(func() { _ = remote.Close() })
+	return remote
+}
+
+func TestMissingConfigFinalizePublishesGeneratedSkillsAndActivatesCore(t *testing.T) {
+	server := startDeferredOnboarding(t)
+	remote := dialDeferredOnboarding(t, server)
 	request := &projectpb.ProjectListRequest{Limit: 1}
 	if _, err := remote.ListProjects(t.Context(), request); !errors.Is(err, serverapi.ErrServerNotReadyOnboardingRequired) {
 		t.Fatalf("Project list before onboarding: %v", err)
@@ -975,7 +985,8 @@ func TestMissingConfigFinalizeActivationFailureIsTypedAndRetryConflicts(t *testi
 	if err := os.WriteFile(layout.RecoveryRoot, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err = server.deps.OnboardingFinalizeClient().Finalize(context.Background(), &onboardingpb.FinalizeRequest{})
+	remote := dialDeferredOnboarding(t, server)
+	_, err = remote.Finalize(t.Context(), &onboardingpb.FinalizeRequest{})
 	if !errors.Is(err, serverapi.ErrServerNotReadyActivationFailed) {
 		t.Fatalf("finalize error = %v, want activation_failed", err)
 	}
@@ -984,14 +995,15 @@ func TestMissingConfigFinalizeActivationFailureIsTypedAndRetryConflicts(t *testi
 		t.Fatalf("finalize error = %T %v, want ServerNotReadyError", err, err)
 	}
 	var pathErr *os.PathError
-	if !errors.As(err, &pathErr) || pathErr.Path != layout.RecoveryRoot {
-		t.Fatalf("activation cause = %v, want generated recovery path error at %s", readyErr.Unwrap(), layout.RecoveryRoot)
+	_, activation := server.deps.ActiveCore()
+	if !errors.As(activation, &pathErr) || pathErr.Path != layout.RecoveryRoot {
+		t.Fatalf("activation cause = %v, want generated recovery path error at %s", activation, layout.RecoveryRoot)
 	}
 	details := readyErr.Details
 	if !details.OnboardingCompleted || details.SettingsPath == nil || *details.SettingsPath == "" || details.Diagnostic == nil || *details.Diagnostic == "" {
 		t.Fatalf("activation details = %+v", details)
 	}
-	_, gated := server.deps.ActiveCore()
+	_, gated := remote.ListProjects(t.Context(), &projectpb.ProjectListRequest{Limit: 1})
 	var later *serverapi.ServerNotReadyError
 	if !errors.As(gated, &later) || later.Details.Reason != readyErr.Details.Reason {
 		t.Fatalf("request after activation failure: %v", gated)
@@ -1018,7 +1030,7 @@ func TestMissingConfigFinalizeActivationFailureIsTypedAndRetryConflicts(t *testi
 	if readiness.Ready || len(readiness.Causes) == 0 || readiness.Causes[0].DiagnosticId == nil || *readiness.Causes[0].DiagnosticId == "" {
 		t.Fatalf("readiness response after activation failure = %+v", readiness)
 	}
-	_, retryErr := server.deps.OnboardingFinalizeClient().Finalize(context.Background(), &onboardingpb.FinalizeRequest{})
+	_, retryErr := remote.Finalize(t.Context(), &onboardingpb.FinalizeRequest{})
 	if !errors.Is(retryErr, serverapi.ErrOnboardingFinalizeConfigAlreadyExists) {
 		t.Fatalf("retry error = %v, want config_already_exists", retryErr)
 	}
@@ -1034,7 +1046,7 @@ func TestActivationDoesNotPublishSkillsOutsideLeasedRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := server.deps.OnboardingFinalizeClient().Finalize(t.Context(), &onboardingpb.FinalizeRequest{}); err != nil {
-		t.Fatal(err)
+		t.Fatalf("finalize: %v (cause: %v)", err, errors.Unwrap(err))
 	}
 	active := server.listenConfig()
 	if active.PersistenceRoot != startup.PersistenceRoot || active.Source.Sources["persistence_root"].Kind != startup.Source.Sources["persistence_root"].Kind {

@@ -42,7 +42,7 @@ var localSocketListener = listenLocalSocket
 
 func StartServeServer(ctx context.Context, req Request) (*ServeServer, error) {
 	bootstrapReq := serverbootstrap.Request(req)
-	root, err := config.ResolvePersistenceRoot(bootstrapReq.LoadOptions.ConfigRoot)
+	root, origin, err := config.ResolvePersistenceRootWithOrigin(bootstrapReq.LoadOptions.ConfigRoot)
 	if err != nil {
 		return nil, err
 	}
@@ -74,15 +74,14 @@ func StartServeServer(ctx context.Context, req Request) (*ServeServer, error) {
 	if err := proxyhttp.Configure(proxy); err != nil {
 		return nil, err
 	}
+	bootstrapReq.LoadOptions.ConfigRoot = root
 	resolved, err := serverbootstrap.ResolveConfig(bootstrapReq)
 	if err != nil {
 		panicOnMetadataMigrationFailure(err)
 		return nil, err
 	}
 	cfg := resolved.Config
-	if cfg.PersistenceRoot != root {
-		return nil, errors.New("persistence root changed during server startup")
-	}
+	cfg.Source.Sources["persistence_root"] = origin
 	store := auth.NewFileStore(config.GlobalAuthConfigPath(cfg))
 	signInCtx, cancelSignIn := context.WithCancel(ctx)
 	defer func() {
@@ -349,7 +348,6 @@ func newStartupGatewayDependencies(ctx context.Context, cfg config.App, bootstra
 		ctx = context.Background()
 	}
 	deps := &startupGatewayDependencies{bootstrap: bootstrapReq, authSupport: authSupport, rootLease: rootLease}
-	deps.bootstrap.LoadOptions.ConfigRoot = cfg.PersistenceRoot
 	deps.snapshot.Store(&startupDependencySnapshot{cfg: cfg})
 	deps.finalizer = startupFinalizeService{service: finalizer, activate: deps.activate, activationContext: ctx}
 	return deps

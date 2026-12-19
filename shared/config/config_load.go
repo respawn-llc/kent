@@ -57,11 +57,17 @@ type loadedConfig struct {
 // ResolvePersistenceRoot resolves the config+data root using the production
 // precedence: an explicit flag, KENT_PERSISTENCE_ROOT, then ~/.kent.
 func ResolvePersistenceRoot(explicitRoot string) (string, error) {
-	root, _ := resolveConfigRoot(LoadOptions{ConfigRoot: explicitRoot})
+	root, _, err := ResolvePersistenceRootWithOrigin(explicitRoot)
+	return root, err
+}
+
+func ResolvePersistenceRootWithOrigin(explicitRoot string) (string, Origin, error) {
+	root, origin := resolveConfigRoot(LoadOptions{ConfigRoot: explicitRoot})
 	if root == "" {
 		root = DefaultPersistence
 	}
-	return NormalizePersistenceRoot(root)
+	path, err := NormalizePersistenceRoot(root)
+	return path, origin, err
 }
 
 func loadAll(roots *workspaceConfigRoots, opts LoadOptions) (loadedConfig, error) {
