@@ -26,7 +26,7 @@ import { useComposerSurface } from "./ChatComposerSurface";
 import type { ChatNotificationIntent } from "./ChatDestination";
 
 type JumpBehavior = NonNullable<TranscriptWindowViewProps["scrollRequestBehavior"]>;
-type JumpRequest = Readonly<{ key: symbol; behavior: JumpBehavior }>;
+type JumpRequest = Readonly<{ scrollRequest: symbol; scrollRequestBehavior: JumpBehavior }>;
 
 export function ChatTranscriptTail({
   slots,
@@ -52,7 +52,7 @@ export function ChatTranscriptTail({
     motion.dispose();
     actions.jump({
       onReady: () => {
-        setScrollRequest({ key: Symbol("jump to latest"), behavior });
+        setScrollRequest({ scrollRequest: Symbol("jump to latest"), scrollRequestBehavior: behavior });
       },
       onError: (error) => {
         status.push({
@@ -105,8 +105,7 @@ export function ChatTranscriptTail({
           snapshot={transcript}
           presentationUpdate={snapshot?.transcriptPresentationUpdate}
           localMessages={localMessages}
-          scrollRequest={scrollRequest?.key}
-          scrollRequestBehavior={scrollRequest?.behavior}
+          {...scrollRequest}
           slots={slots}
           estimateSize={estimateSize}
           retryLabel={t("app.retry")}
