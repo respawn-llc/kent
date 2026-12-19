@@ -35,15 +35,9 @@ function hasCommittedBranch(value: T.CommittedRowValid): value is ChatCommittedR
 function validateCommittedTime(time: T.UserRow["committedAt"]): void {
   if (time === undefined) return;
   const { seconds, nanos } = time;
-  // Timestamp represents calendar years 0001–9999; committed time has millisecond precision.
-  if (
-    seconds < -62_135_596_800n ||
-    seconds > 253_402_300_799n ||
-    nanos < 0 ||
-    nanos >= 1_000_000_000 ||
-    nanos % 1_000_000 !== 0
-  )
-    throw new ContractError("Transcript committed time is not a valid millisecond-precision timestamp.");
+  // Protobuf Timestamp represents calendar years 0001–9999.
+  if (seconds < -62_135_596_800n || seconds > 253_402_300_799n || nanos < 0 || nanos >= 1_000_000_000)
+    throw new ContractError("Transcript committed time is invalid.");
 }
 
 export function sameCommittedTranscriptRow(left: ChatCommittedRow, right: ChatCommittedRow): boolean {

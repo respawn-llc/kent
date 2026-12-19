@@ -70,7 +70,6 @@ func TestEnrichAppliesAgentShellDefaults(t *testing.T) {
 	want := map[string]string{
 		"AGENT":                     "kent",
 		"TERM":                      "dumb",
-		"CI":                        "1",
 		"NO_COLOR":                  "1",
 		"GIT_TERMINAL_PROMPT":       "0",
 		"DOCKER_CLI_HINTS":          "false",
@@ -85,6 +84,16 @@ func TestEnrichAppliesAgentShellDefaults(t *testing.T) {
 		if env[key] != wantValue {
 			t.Fatalf("%s = %q, want %q", key, env[key], wantValue)
 		}
+	}
+	if _, present := env["CI"]; present {
+		t.Fatalf("CI = %q, want absent when not inherited", env["CI"])
+	}
+}
+
+func TestEnrichPreservesInheritedCI(t *testing.T) {
+	env := envMap(t, EnrichShellEnv([]string{"CI=0"}))
+	if got := env["CI"]; got != "0" {
+		t.Fatalf("CI = %q, want inherited value 0", got)
 	}
 }
 

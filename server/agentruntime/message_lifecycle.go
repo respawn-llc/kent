@@ -247,10 +247,10 @@ func (p *preparedUserInjections) prependRuntimeMessages(messages []llm.Message) 
 	p.items = append(llm.ItemsFromMessages(messages), p.items...)
 }
 
-func (m *defaultMessageLifecycle) ConsumeShellPrefix(ctx context.Context, stepID string) error {
-	claim := m.queue.ClaimShellPrefix()
+func (m *defaultMessageLifecycle) ConsumeShellPrefix(ctx context.Context, stepID string, admitted *queuedUserMessage) error {
+	claim := m.queue.ClaimQueuedTurn(admitted)
 	if claim == nil {
-		return nil
+		return context.Canceled
 	}
 	defer func() {
 		m.engine.removeStoppedLiveRunQueueItems(func() []QueuedUserMessage { return m.queue.ReleaseClaim(claim) })
@@ -310,27 +310,18 @@ func (m *defaultMessageLifecycle) settleCompletedShells(stepID string, claim *qu
 	return result
 }
 
-func (m *defaultMessageLifecycle) claimPendingInputs(selection userInjectionSelection) (*queuedUserMessageClaim, error) {
-	switch selection {
-	case steersAndQueuedTurn:
-		return m.queue.ClaimQueuedTurn(), nil
-	case steersOnly:
-		return m.queue.ClaimSteers(), nil
-	default:
-		return nil, fmt.Errorf("unsupported user injection selection %d", selection)
-	}
-}
-
-var errQueuedTurnDiscarded = errors.New("queued turn discarded before its first request")
-
-func (m *defaultMessageLifecycle) ProcessPendingShellActions(ctx context.Context, stepID string, selection userInjectionSelection) (*queuedUserMessageClaim, error) {
-	claim, err := m.claimPendingInputs(selection)
-	if selection == steersAndQueuedTurn && (claim == nil || claim.items[0].message.Shell != nil) {
-		m.ReleasePendingInputClaim(claim)
-		return nil, errQueuedTurnDiscarded
-	}
-	if err != nil || claim == nil {
-		return claim, err
+func (m *defaultMessageLifecycle) ProcessPendingShellActions(ctx context.Context, stepID string, admitted *queuedUserMessage) (*queuedUserMessageClaim, error) {
+	var claim *queuedUserMessageClaim
+	if admitted != nil {
+		claim = m.queue.ClaimQueuedTurn(admitted)
+		if claim == nil {
+			return nil, context.Canceled
+		}
+	} else {
+		claim = m.queue.ClaimSteers()
+		if claim == nil {
+			return nil, nil
+		}
 	}
 	if err := m.executeClaimShells(ctx, stepID, claim); err != nil {
 		m.engine.removeStoppedLiveRunQueueItems(func() []QueuedUserMessage { return m.queue.ReleaseClaim(claim) })

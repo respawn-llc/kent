@@ -597,7 +597,7 @@ func (e *Engine) queueAgentSteer(ctx context.Context, steer AgentSteer, autoStar
 		return QueuedUserMessage{}, errInvalidQueuedUserMessage
 	}
 	if !autoStart && steer.initialPrompt != nil {
-		if err := e.store.CaptureInitialPromptPreview(*steer.initialPrompt); err != nil {
+		if _, err := e.store.CaptureInitialPromptPreview(*steer.initialPrompt); err != nil {
 			return QueuedUserMessage{}, err
 		}
 	}
@@ -706,24 +706,32 @@ func (e *Engine) acceptPendingMessage(ctx context.Context, item QueuedUserMessag
 			disposition = runtimeinput.InputAdmissionStartedShell
 		}
 	}
-	queued, err := e.enqueueForCurrentRun(ctx, item, association)
-	queued.Disposition = disposition
+	item.Disposition = disposition
+	interrupted, err := e.enqueueForCurrentRun(ctx, item, association)
 	e.lifecycleMu.Unlock()
 	if err == nil {
-		if namingTask != nil {
-			e.captureSessionNamingRaw(*namingTask)
+		if !interrupted {
+			if namingTask != nil {
+				e.captureSessionNamingRaw(*namingTask)
+			}
+			if association.steerAdmission != nil && item.Message != nil {
+				e.markSupervisorSteerRaw(*item.Message)
+			}
 		}
-		if association.steerAdmission != nil && queued.Message != nil {
-			e.markSupervisorSteerRaw(*queued.Message)
+		e.emitQueuedUserMessageStatus(item, QueuedUserMessageAccepted, "", false)
+		if interrupted {
+			e.emitInterruptedHumanInputs([]QueuedUserMessage{item})
 		}
-		e.emitQueuedUserMessageStatus(queued, QueuedUserMessageAccepted, "", false)
 	}
 	e.outputMutationMu.Unlock()
 	if err == nil {
 		e.runtimeWriteAccepted()
 		e.publishPendingWorkChanged()
 	}
-	return queued, err
+	if err != nil {
+		return QueuedUserMessage{}, err
+	}
+	return item, nil
 }
 
 func (e *Engine) waitingForLiveRunStepStart() bool {
@@ -813,7 +821,7 @@ func (e *Engine) SubmitAgentSteerWithHooks(ctx context.Context, steer AgentSteer
 		if err != nil {
 			return err
 		}
-		result, runErr := e.runAgentTurn(stepCtx, stepID, ownedInputFlushObserver(item.ID, onFlushed), steersOnly)
+		result, runErr := e.runAgentTurn(stepCtx, stepID, ownedInputFlushObserver(item.ID, onFlushed), nil)
 		if result.FinalAnswer != nil {
 			assistant = *result.FinalAnswer
 		}
@@ -850,7 +858,7 @@ func (e *Engine) submitUserMessageWithOutcome(ctx context.Context, text string, 
 		if err != nil {
 			return err
 		}
-		result, runErr := e.runAgentTurn(stepCtx, stepID, ownedInputFlushObserver(item.ID, onFlushed), steersOnly)
+		result, runErr := e.runAgentTurn(stepCtx, stepID, ownedInputFlushObserver(item.ID, onFlushed), nil)
 		outcome = userTurnResultFromStepLoop(result)
 		return runErr
 	})
@@ -922,17 +930,17 @@ func (e *Engine) publishUserShellResult(stepID string, message llm.Message, sour
 }
 
 func (e *Engine) runStepLoop(ctx context.Context, stepID string) (llm.Message, error) {
-	result, err := e.runAgentTurn(ctx, stepID, nil, steersOnly)
+	result, err := e.runAgentTurn(ctx, stepID, nil, nil)
 	if result.FinalAnswer == nil {
 		return llm.Message{}, err
 	}
 	return *result.FinalAnswer, err
 }
 
-func (e *Engine) runAgentTurn(ctx context.Context, stepID string, onQueuedUserFlushCommitted func(userInjectionCommitResult), selection userInjectionSelection) (stepLoopResult, error) {
+func (e *Engine) runAgentTurn(ctx context.Context, stepID string, onQueuedUserFlushCommitted func(userInjectionCommitResult), queued *queuedUserMessage) (stepLoopResult, error) {
 	result, err := e.stepFlow.RunStepLoopWithOptions(ctx, stepID, stepLoopOptions{
 		OnQueuedUserFlushCommitted: onQueuedUserFlushCommitted,
-		UserInputSelection:         selection,
+		QueuedInput:                queued,
 	})
 	outcome := userTurnResultFromStepLoop(result)
 	if outcome.Kind == UserTurnResultAssistantFinal && outcome.FinalAnswer != nil {

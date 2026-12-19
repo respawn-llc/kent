@@ -321,12 +321,20 @@ func (c *CurrentNodeController) completeLiveCurrentNode(
 			if err != nil {
 				return err
 			}
+			continuation := &currentNodeCompletionContinuation{controller: c}
 			for index := range starts {
+				key, err := starts[index].reference.Key()
+				if err != nil {
+					return err
+				}
 				starts[index].scheduling = workflow.CurrentNodeSchedulingReady
 				starts[index].policy = currentNodeAdmissionAutomaticAgent
 				if starts[index].nodeKind == workflow.NodeKindScript {
 					starts[index].policy = currentNodeAdmissionAutomaticScript
 				}
+				continuation.admissions = append(continuation.admissions, &currentNodeAdmission{
+					key: key, start: starts[index], stage: currentNodeAdmissionAssigning,
+				})
 			}
 			committed, err := validateAndCommit(func() (workflowruntime.CompletionResult, error) {
 				c.mu.Lock()
@@ -351,7 +359,7 @@ func (c *CurrentNodeController) completeLiveCurrentNode(
 					State:           workflowruntime.CompletionStateApplied,
 					CommittedResult: outcome.CurrentNodeCompletionResult,
 					Diagnostic:      outcome.PostCommitDiagnostic,
-					Continuation:    &currentNodeCompletionContinuation{controller: c, starts: starts},
+					Continuation:    continuation,
 				}, nil
 			})
 			if err != nil {
@@ -365,6 +373,11 @@ func (c *CurrentNodeController) completeLiveCurrentNode(
 			// Exact completion retires that admission so a self-loop can queue.
 			if admission := c.admissions[sourceKey]; admission != nil && admission.stage == currentNodeAdmissionStarting {
 				delete(c.admissions, sourceKey)
+			}
+			// Interrupt must see every committed successor before assignment
+			// delivery can let any sibling start.
+			for _, admission := range continuation.admissions {
+				c.admissions[admission.key] = admission
 			}
 			c.mu.Unlock()
 			result = committed
@@ -394,7 +407,7 @@ func (c *CurrentNodeController) restoreExecutionRoot(ctx context.Context, inputs
 
 type currentNodeCompletionContinuation struct {
 	controller *CurrentNodeController
-	starts     []currentNodeQueuedStart
+	admissions []*currentNodeAdmission
 }
 
 func (p *currentNodeCompletionContinuation) Continue(
@@ -402,31 +415,30 @@ func (p *currentNodeCompletionContinuation) Continue(
 	preparationErr error,
 ) error {
 	c := p.controller
-	starts := p.starts
 	ctx = context.WithoutCancel(ctx)
-	if preparationErr != nil {
-		diagnostic, recoveryErr := c.recoverCurrentNodeStartFailures(ctx, starts, false, preparationErr)
-		return errors.Join(preparationErr, recoveryErr, diagnostic)
-	}
-	if len(starts) == 0 {
+	if len(p.admissions) == 0 {
 		c.wakeAdmissionWorker()
-		return nil
+		return preparationErr
 	}
-	diagnostics := make([]error, len(starts))
+	if preparationErr != nil {
+		return c.failAssignments(ctx, p.admissions, preparationErr)
+	}
+	diagnostics := make([]error, len(p.admissions))
 	var branches sync.WaitGroup
-	branches.Add(len(starts))
-	for i, start := range starts {
+	branches.Add(len(p.admissions))
+	for i, admission := range p.admissions {
 		go func() {
 			defer branches.Done()
+			start := admission.start
 			if start.nodeKind == workflow.NodeKindAgent {
 				launch, err := start.assignment(ctx)
 				diagnostics[i] = err
 				if launch == nil {
-					diagnostics[i] = errors.Join(err, c.handleAdmissionFailure(start, false, err))
+					diagnostics[i] = c.failAssignments(ctx, []*currentNodeAdmission{admission}, err)
 					return
 				}
 			}
-			c.enqueueAutomaticStart(start)
+			c.enqueueAutomaticStart(admission)
 		}()
 	}
 	branches.Wait()
@@ -530,7 +542,7 @@ func (c *CurrentNodeController) Close() error {
 	c.closed = true
 	c.closing = false
 	for key, admission := range c.admissions {
-		if admission.stage == currentNodeAdmissionQueued {
+		if admission.stage == currentNodeAdmissionQueued || admission.stage == currentNodeAdmissionAssigning {
 			delete(c.admissions, key)
 			admission.start.completion.resolve(nil, errors.New("current node workflow controller shut down before admission"))
 		}

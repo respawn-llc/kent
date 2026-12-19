@@ -27,6 +27,7 @@ import (
 	agentruntime "core/server/agentruntime"
 	"core/server/attentionnotify"
 	"core/server/authservice"
+	"core/server/chatcontext"
 	"core/server/launch"
 	"core/server/llm"
 	"core/server/metadata"
@@ -142,33 +143,6 @@ func workflowPostCompletionCompactionResponse(summary string) llm.CompactionResp
 			EncryptedContent: textutil.Value("encrypted"),
 		}},
 		Usage: llm.Usage{InputTokens: textutil.Value(1_000), OutputTokens: textutil.Value(100), WindowTokens: 200_000, ContextUsage: &llm.ContextUsage{Tokens: 1_000, MeasurementPoint: llm.ContextMeasurementInput}},
-	}
-}
-
-func TestNewStarterRequiresResolverForItsPersistenceRoot(t *testing.T) {
-	fixture := newCurrentNodeRunnerFixture(t)
-	dependencies, err := workflowview.NewTaskDependencyCounter(fixture.metadata)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		name         string
-		resolverRoot string
-		wantStarter  bool
-	}{
-		{name: "different root", resolverRoot: t.TempDir()},
-		{name: "same normalized root", resolverRoot: fixture.cfg.PersistenceRoot + "/.", wantStarter: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := NewStarter(fixture.cfg, fixture.metadata, fixture.store,
-				authservice.NewConnectionResolver(tc.resolverRoot, nil, nil, fixture.configLoaders), nil, StarterOptions{
-					RuntimeAuthority: fixture.authority,
-					TaskDependencies: dependencies,
-				})
-			if tc.wantStarter != (err == nil) {
-				t.Fatalf("starter accepted = %t, want %t: %v", err == nil, tc.wantStarter, err)
-			}
-		})
 	}
 }
 
@@ -311,7 +285,6 @@ func newCurrentNodeRunnerFixtureForConfig(
 		ConnectionResolver:            connectionResolver,
 		WorkspaceMembership:           fixture.metadata,
 		ProjectWorkspaceContextReader: fixture.metadata,
-		PersistenceRoot:               cfg.PersistenceRoot,
 		StoreOptions:                  storeOptions,
 		PromptFeed:                    fixture.runtimes,
 		EventFeed: func(resource runtimeids.SessionResourceRef, event agentruntime.Event) {
@@ -340,11 +313,11 @@ func newCurrentNodeRunnerFixtureForConfig(
 	if err != nil {
 		t.Fatalf("new Task dependency counter: %v", err)
 	}
-	starter, err := NewStarter(cfg, metadataStore, store, connectionResolver, nil, StarterOptions{
-		ConnectionRotation:         connectionRotation,
-		WorkspaceConfigLoadOptions: loadOptions,
-		RuntimeAuthority:           fixture.authority,
-		TaskDependencies:           dependencyCounter,
+	starter, err := NewStarter(cfg.Settings, metadataStore, store, connectionResolver, nil, StarterOptions{
+		ConnectionRotation: connectionRotation,
+		WorkspaceConfig:    chatcontext.NewFixedRootWorkspaceResolver(metadataStore, cfg.WorkspaceRoot, loadOptions, connectionResolver.LoadWorkspace),
+		RuntimeAuthority:   fixture.authority,
+		TaskDependencies:   dependencyCounter,
 		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(_ context.Context, request runtimewire.RuntimeClientRequest) (llm.Client, error) {
 			fixture.mu.Lock()
 			fixture.clientRequests = append(fixture.clientRequests, request)
@@ -574,7 +547,6 @@ func (f *currentNodeRunnerFixture) restartRuntime(t *testing.T) {
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
 		WorkspaceMembership:           f.metadata,
 		ProjectWorkspaceContextReader: f.metadata,
-		PersistenceRoot:               f.cfg.PersistenceRoot,
 		StoreOptions:                  storeOptions,
 		PromptFeed:                    f.runtimes,
 		EventFeed: func(resource runtimeids.SessionResourceRef, event agentruntime.Event) {
@@ -589,7 +561,8 @@ func (f *currentNodeRunnerFixture) restartRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new restarted Task dependency counter: %v", err)
 	}
-	f.starter, err = NewStarter(f.cfg, f.metadata, f.store, connectionResolver, nil, StarterOptions{
+	f.starter, err = NewStarter(f.cfg.Settings, f.metadata, f.store, connectionResolver, nil, StarterOptions{
+		WorkspaceConfig:  chatcontext.NewFixedRootWorkspaceResolver(f.metadata, f.cfg.WorkspaceRoot, config.LoadOptions{}, connectionResolver.LoadWorkspace),
 		RuntimeAuthority: f.authority,
 		TaskDependencies: dependencyCounter,
 		RuntimeClientFactory: runtimewire.RuntimeClientFactoryFunc(func(_ context.Context, request runtimewire.RuntimeClientRequest) (llm.Client, error) {
@@ -1597,7 +1570,7 @@ func TestCurrentNodeAgentWritesToSiblingWorkspaceThroughCreatedRuntime(t *testin
 		}),
 		ScriptedFinalAnswer("done"),
 	)
-	f.starter.cfg, err = config.ApplyLoadOptionsToSnapshot(f.starter.cfg, config.LoadOptions{Tools: "edit"})
+	f.cfg, err = config.ApplyLoadOptionsToSnapshot(f.cfg, config.LoadOptions{Tools: "edit"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2304,8 +2277,8 @@ func TestCompactAndContinueSessionEstablishesTargetRoleGeneration(t *testing.T) 
 		ScriptedFinalAnswer(`{"commentary":"reviewed"}`),
 	)
 	f := newCurrentNodeRunnerFixtureWithClient(t, client)
-	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNative
-	f.changeConfig(t, f.starter.cfg)
+	f.cfg.Settings.CompactionMode = config.CompactionModeNative
+	f.changeConfig(t, f.cfg)
 	configureCompactionThinking(t, f)
 	workflowID := createCurrentNodeTwoStepWorkflow(
 		t,
@@ -2381,8 +2354,8 @@ func TestWorkflowPostCompletionCompactionReachesCACTargetWithoutSecondSummary(t 
 		ScriptedFinalAnswer(`{"commentary":"target done"}`),
 	)
 	f := newCurrentNodeRunnerFixtureWithClient(t, client)
-	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNative
-	f.changeConfig(t, f.starter.cfg)
+	f.cfg.Settings.CompactionMode = config.CompactionModeNative
+	f.changeConfig(t, f.cfg)
 	workflowID := createCurrentNodeThreeStepWorkflow(
 		t,
 		f.store,
@@ -2432,11 +2405,11 @@ func TestPostCommitDiagnosticPreservesApprovalAndCACBoundary(t *testing.T) {
 		ScriptedFinalAnswer(`{"commentary":"target"}`),
 	)
 	f := newCurrentNodeRunnerFixtureWithPersistenceGate(t, client)
-	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNative
-	f.changeConfig(t, f.starter.cfg)
+	f.cfg.Settings.CompactionMode = config.CompactionModeNative
+	f.changeConfig(t, f.cfg)
 	threshold := 1
-	f.starter.cfg.Settings.Workflow.PreCompactionTokens = &threshold
-	f.changeConfig(t, f.starter.cfg)
+	f.cfg.Settings.Workflow.PreCompactionTokens = &threshold
+	f.changeConfig(t, f.cfg)
 	var observed atomic.Bool
 	f.persistenceGate.FailAfterCommitWhen(func(session.PersistedStoreSnapshot) bool {
 		return len(client.CompactionCalls()) > 0 && observed.Swap(true)
@@ -2515,8 +2488,8 @@ func runDisabledCACResumeAfterConfigurationChange(t *testing.T, keepRuntimeOpen 
 		ScriptedFinalAnswer(`{"commentary":"resumed target done"}`),
 	)
 	f := newCurrentNodeRunnerFixtureWithClient(t, client)
-	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNone
-	f.changeConfig(t, f.starter.cfg)
+	f.cfg.Settings.CompactionMode = config.CompactionModeNone
+	f.changeConfig(t, f.cfg)
 	workflowID := createCurrentNodeThreeStepWorkflow(
 		t,
 		f.store,
@@ -2544,8 +2517,8 @@ func runDisabledCACResumeAfterConfigurationChange(t *testing.T, keepRuntimeOpen 
 	if keepRuntimeOpen {
 		f.openRetainedRuntime(t, *interrupted.SessionID)
 	}
-	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNative
-	f.changeConfig(t, f.starter.cfg)
+	f.cfg.Settings.CompactionMode = config.CompactionModeNative
+	f.changeConfig(t, f.cfg)
 	if _, err := f.controller.ResumeTask(context.Background(), task.ID, nil); err != nil {
 		t.Fatalf("resume disabled CAC target: %v", err)
 	}
@@ -2599,11 +2572,11 @@ func TestWorkflowPostCompletionCompactionPreservesOrdinaryContinueReplacementKey
 		ScriptedRuntimeError(ErrScriptedRuntime),
 	)
 	f := newCurrentNodeRunnerFixtureWithClient(t, client)
-	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNative
-	f.changeConfig(t, f.starter.cfg)
+	f.cfg.Settings.CompactionMode = config.CompactionModeNative
+	f.changeConfig(t, f.cfg)
 	threshold := 1
-	f.starter.cfg.Settings.Workflow.PreCompactionTokens = &threshold
-	f.changeConfig(t, f.starter.cfg)
+	f.cfg.Settings.Workflow.PreCompactionTokens = &threshold
+	f.changeConfig(t, f.cfg)
 	workflowID := createCurrentNodeThreeStepWorkflowWithTransition(
 		t,
 		f.store,
@@ -3150,8 +3123,8 @@ func TestInteractivePreparedGenerationRestoresWorkflowAssignment(t *testing.T) {
 			}, []llm.CompactionResponse{workflowPostCompletionCompactionResponse("interactive summary")},
 				steps...)
 			f := newCurrentNodeRunnerFixtureWithClient(t, client)
-			f.starter.cfg.Settings.CompactionMode = config.CompactionModeNative
-			f.changeConfig(t, f.starter.cfg)
+			f.cfg.Settings.CompactionMode = config.CompactionModeNative
+			f.changeConfig(t, f.cfg)
 			workflowID := createCurrentNodeLinearWorkflow(t, f.store, "Interactive takeover",
 				[]currentNodeWorkflowStep{
 					{kind: workflow.NodeKindAgent, role: "coder", prompt: "Source assignment."},
@@ -3483,8 +3456,8 @@ func newActualManualCompactionRecoveryWithOptions(
 	} else {
 		f = newCurrentNodeRunnerFixtureWithClient(t, client)
 	}
-	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNative
-	f.changeConfig(t, f.starter.cfg)
+	f.cfg.Settings.CompactionMode = config.CompactionModeNative
+	f.changeConfig(t, f.cfg)
 	workflowID := createCurrentNodeAgentWorkflow(t, f.store)
 	task := f.createTask(t, workflowID)
 	currentNode := f.startTask(t, task)
@@ -3530,8 +3503,8 @@ func TestResumeRestoresAssignmentBeforeOpenRuntimeReplacement(t *testing.T) {
 		if got := f.retainedRuntimeCompactionMode(t, recovery.sessionID); got != string(config.CompactionModeNative) {
 			t.Fatalf("retained runtime compaction mode before replacement = %q, want native", got)
 		}
-		f.starter.cfg.Settings.CompactionMode = config.CompactionModeLocal
-		f.changeConfig(t, f.starter.cfg)
+		f.cfg.Settings.CompactionMode = config.CompactionModeLocal
+		f.changeConfig(t, f.cfg)
 
 		if _, err := f.controller.ResumeTask(context.Background(), recovery.task.ID, nil); err != nil {
 			t.Fatalf("resume retained Session with replacement: %v", err)
@@ -3555,8 +3528,8 @@ func TestResumeAssignmentFailurePreventsOpenRuntimeReplacementAndRetries(t *test
 		recovery := newActualManualCompactionRecoveryWithResponseGate(t, true)
 		t.Cleanup(recovery.responseGate.releaseResponse)
 		f := recovery.fixture
-		f.starter.cfg.Settings.CompactionMode = config.CompactionModeLocal
-		f.changeConfig(t, f.starter.cfg)
+		f.cfg.Settings.CompactionMode = config.CompactionModeLocal
+		f.changeConfig(t, f.cfg)
 		identity := workflowruntime.CurrentNodePromptIdentity(recovery.currentNode)
 		failureMatched := f.failWhenWorkflowAssignmentPersists(t, identity, cause)
 
@@ -3620,8 +3593,8 @@ func TestCompactAndContinueResumeRestoresAssignmentAfterPreActivationCompaction(
 		ScriptedFinalAnswer(`{"commentary":"resumed target"}`),
 	)
 	f := newCurrentNodeRunnerFixtureWithPersistenceGate(t, client)
-	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNative
-	f.changeConfig(t, f.starter.cfg)
+	f.cfg.Settings.CompactionMode = config.CompactionModeNative
+	f.changeConfig(t, f.cfg)
 	workflowID := createCurrentNodeTwoStepWorkflow(
 		t,
 		f.store,
@@ -3883,13 +3856,13 @@ func TestCurrentNodeRuntimePreparationFailureLeavesTaskUnstarted(t *testing.T) {
 	f := newMemoryCurrentNodeRunnerFixture(t)
 	workflowID := createCurrentNodeAgentWorkflow(t, f.store)
 	task := f.createTask(t, workflowID)
-	definition := f.starter.cfg.Settings.Connections[(*f.starter.cfg.Settings.Connection)[0]]
+	definition := f.cfg.Settings.Connections[(*f.cfg.Settings.Connection)[0]]
 	definition.Capabilities = config.ProviderCapabilitiesOverride{
 		ProviderID:           "test",
 		SupportsResponsesAPI: true,
 	}
-	f.starter.cfg.Settings.Connections[(*f.starter.cfg.Settings.Connection)[0]] = definition
-	f.changeConfig(t, f.starter.cfg)
+	f.cfg.Settings.Connections[(*f.cfg.Settings.Connection)[0]] = definition
+	f.changeConfig(t, f.cfg)
 	f.mu.Lock()
 	f.clientErr = errors.New("provider unavailable")
 	f.mu.Unlock()
@@ -3980,8 +3953,8 @@ func TestFanoutContinuationFreshBranchSettingsAndOriginalSourceResume(t *testing
 			Input: json.RawMessage(`{"transition":"finish_source"}`),
 		}),
 	)
-	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNone
-	f.changeConfig(t, f.starter.cfg)
+	f.cfg.Settings.CompactionMode = config.CompactionModeNone
+	f.changeConfig(t, f.cfg)
 	workflowID, branches := createCurrentNodeFanoutContinuationWorkflow(t, f.store, false)
 	resumeID := workflow.NodeID(runtimeids.NewGraphEntityID())
 	resumeGroup := workflow.TransitionGroupID(runtimeids.NewGraphEntityID())
@@ -4289,12 +4262,12 @@ func TestWorkflowPostCompletionCompactsFanoutSourceBeforeBranchClones(t *testing
 				ScriptedFinalAnswer(`{"commentary":"branch b"}`),
 			)
 			f := newCurrentNodeRunnerFixtureForConfig(t, client, false, config.LoadOptions{Tools: "patch"}, true, testsetup.OpenStore)
-			f.starter.cfg.Settings.CompactionMode = config.CompactionModeNative
-			f.changeConfig(t, f.starter.cfg)
+			f.cfg.Settings.CompactionMode = config.CompactionModeNative
+			f.changeConfig(t, f.cfg)
 			threshold := 1
-			f.starter.cfg.Settings.Workflow.PreCompactionTokens = &threshold
-			f.changeConfig(t, f.starter.cfg)
-			incoming := f.starter.cfg
+			f.cfg.Settings.Workflow.PreCompactionTokens = &threshold
+			f.changeConfig(t, f.cfg)
+			incoming := f.cfg
 			var file strings.Builder
 			file.WriteString("model = \"workflow-base\"\ncompaction_mode = \"native\"\n[workflow]\ncompletion_mode = \"structured_output\"\npre_compaction_tokens = 1\n[reviewer]\nfrequency = \"off\"\n")
 			for name, tool := range map[string]toolspec.ID{"coder": toolspec.ToolExecCommand, "reviewer": toolspec.ToolWriteStdin} {
@@ -4315,13 +4288,13 @@ func TestWorkflowPostCompletionCompactsFanoutSourceBeforeBranchClones(t *testing
 			if err != nil {
 				t.Fatal(err)
 			}
-			f.starter.cfg, err = config.ApplyLoadOptionsToSnapshot(incoming, config.LoadOptions{Tools: "patch"})
+			f.cfg, err = config.ApplyLoadOptionsToSnapshot(incoming, config.LoadOptions{Tools: "patch"})
 			if err != nil {
 				t.Fatal(err)
 			}
 			if !committed {
-				f.starter.cfg.Settings.CompactionMode = config.CompactionModeNone
-				f.changeConfig(t, f.starter.cfg)
+				f.cfg.Settings.CompactionMode = config.CompactionModeNone
+				f.changeConfig(t, f.cfg)
 			}
 			workflowID, branchNodeIDs := createCurrentNodeFanoutWorkflow(t, f.store, true, workflow.ContextModeCompactAndContinueSession)
 			workflowfixture.SaveStoreGraph(t, t.Context(), f.store, workflowID, func(_ workflow.Definition, request *workflowstore.WorkflowGraphSaveRequest) {
@@ -4343,7 +4316,6 @@ func TestWorkflowPostCompletionCompactsFanoutSourceBeforeBranchClones(t *testing
 			if len(client.CompactionCalls()) != sourceCalls {
 				t.Fatalf("fan-out source post-completion compactions = %d, want %d", len(client.CompactionCalls()), sourceCalls)
 			}
-			f.starter.cfg = incoming
 			f.cfg = incoming
 			f.changeConfig(t, incoming)
 			f.restartRuntime(t)

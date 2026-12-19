@@ -108,7 +108,6 @@ func TestCompleteWorkflowTaskForceDoesNotRecloseTaskInterruptedApproval(t *testi
 	t.Cleanup(feed.release)
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
 		ConnectionResolver: authservice.NewConnectionResolver(metadataStore.PersistenceRoot(), nil, nil, config.Loaders{}),
-		PersistenceRoot:    metadataStore.PersistenceRoot(),
 		StoreOptions:       metadataStore.AuthoritativeSessionStoreOptions(),
 		PromptFeed:         feed,
 	})

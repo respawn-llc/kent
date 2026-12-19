@@ -114,7 +114,6 @@ func TestPromptPendingScopePublishesTaskWakeOnlyFromWorkflowScope(t *testing.T) 
 	loaders := testsetup.StaticConfigLoaders(testsetup.ProgrammaticConfigAt(persistenceRoot, workspaceRoot, settings, testsetup.OmitReviewerContextWindow))
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
 		ConnectionResolver: authservice.NewConnectionResolver(persistenceRoot, nil, nil, loaders),
-		PersistenceRoot:    persistenceRoot,
 		OpenRunLog:         testsetup.OpenMemoryRunLog,
 		ResourceLifecycle:  registry,
 		StoreOptions:       persistence.Options(),

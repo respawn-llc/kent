@@ -765,7 +765,6 @@ func newCurrentNodeQuestionFixtureWithPromptFeed(
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
 		ConnectionResolver:            authservice.NewConnectionResolver(appCfg.PersistenceRoot, nil, nil, testsetup.StaticConfigLoaders(appCfg)),
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
-		PersistenceRoot:               appCfg.PersistenceRoot,
 		ProjectWorkspaceContextReader: metadataStore,
 		StoreOptions:                  metadataStore.AuthoritativeSessionStoreOptions(),
 		PromptFeed:                    promptFeed,

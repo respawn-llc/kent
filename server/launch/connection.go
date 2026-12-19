@@ -63,11 +63,18 @@ func (r *ConnectionRotation) CoolingDown(id config.ConnectionID) bool {
 }
 
 func (r *ConnectionRotation) SelectReplacement(ctx context.Context, settings config.Settings, scope config.ConnectionScope, visited map[config.ConnectionID]struct{}) (config.ConnectionID, error) {
+	if err := useReplacementSelection(&settings, scope); err != nil {
+		return "", err
+	}
+	return r.prepare(ctx, settings, true, visited)
+}
+
+func useReplacementSelection(settings *config.Settings, scope config.ConnectionScope) error {
 	if scope.UnavailableRole != nil {
-		return "", fmt.Errorf("configured Agent role %q is unavailable; restore it before replacing its connection", *scope.UnavailableRole)
+		return fmt.Errorf("configured Agent role %q is unavailable; restore it before replacing its connection", *scope.UnavailableRole)
 	}
 	settings.Connection = scope.Selection
-	return r.prepare(ctx, settings, true, visited)
+	return nil
 }
 
 func (r *ConnectionRotation) RecordExhaustion(id config.ConnectionID) {
@@ -254,20 +261,25 @@ func (r *ConnectionRotation) ResolveSessionConnection(
 	return selected, &config.ConnectionReplacement{Previous: *saved, Current: selected}, nil
 }
 
-func (r *ConnectionRotation) BindPreparedSessionConnection(ctx context.Context, store *session.Store, settings *config.Settings, sources map[string]config.Origin, scope config.ConnectionScope) (*config.ConnectionReplacement, error) {
-	saved := store.Meta().ConnectionID
+func (r *ConnectionRotation) ApplyPreparedSessionConnection(ctx context.Context, meta session.Meta, settings *config.Settings, sources map[string]config.Origin, scope config.ConnectionScope) (config.ConnectionID, *config.ConnectionReplacement, error) {
 	source := config.SourceReport{Sources: sources}
-	selected, replacement, err := r.resolvePreparedConnection(ctx, *settings, source, scope, saved)
+	selected, replacement, err := r.resolvePreparedConnection(ctx, *settings, source, scope, meta.ConnectionID)
+	if err != nil {
+		return "", nil, err
+	}
+	return selected, replacement, applySelectedConnection(settings, source, selected, meta.Locked)
+}
+
+func (r *ConnectionRotation) BindPreparedSessionConnection(ctx context.Context, store *session.Store, settings *config.Settings, sources map[string]config.Origin, scope config.ConnectionScope) (*config.ConnectionReplacement, error) {
+	meta := store.Meta()
+	selected, replacement, err := r.ApplyPreparedSessionConnection(ctx, meta, settings, sources, scope)
 	if err != nil {
 		return nil, err
 	}
-	if saved == nil || *saved != selected {
+	if meta.ConnectionID == nil || *meta.ConnectionID != selected {
 		if err := store.SetConnectionID(selected); err != nil {
 			return nil, err
 		}
-	}
-	if err := applySelectedConnection(settings, source, selected, store.Meta().Locked); err != nil {
-		return nil, err
 	}
 	return replacement, nil
 }
@@ -290,10 +302,9 @@ func (r *ConnectionRotation) resolvePreparedConnection(ctx context.Context, sett
 		}
 		return *planned, &config.ConnectionReplacement{Previous: *saved, Current: *planned}, nil
 	}
-	if scope.UnavailableRole != nil {
-		return "", nil, fmt.Errorf("configured Agent role %q is unavailable; restore it before replacing its connection", *scope.UnavailableRole)
+	if err := useReplacementSelection(&settings, scope); err != nil {
+		return "", nil, err
 	}
-	settings.Connection = scope.Selection
 	return r.ResolveSessionConnection(ctx, settings, source, scope, saved, true)
 }
 

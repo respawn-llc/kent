@@ -152,7 +152,6 @@ func newApprovalActionHarness(t *testing.T, options approvalActionHarnessOptions
 		WorkspaceMembership:           fixture.metadata,
 		ConnectionResolver:            fixture.connections,
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
-		PersistenceRoot:               fixture.config.PersistenceRoot,
 		ProjectWorkspaceContextReader: fixture.metadata,
 		StoreOptions:                  storeOptions,
 		PromptFeed:                    feed,

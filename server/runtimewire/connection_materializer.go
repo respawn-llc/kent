@@ -8,6 +8,7 @@ import (
 	"core/server/launch"
 	"core/server/llm"
 	"core/server/sessionstore"
+	"core/server/workflowruntime"
 	"core/shared/config"
 )
 
@@ -30,7 +31,12 @@ func materializeConnection(
 	if err != nil {
 		return nil, err
 	}
-	capabilities := provider.RequestCapabilities(store.Meta().Locked, opts.ProviderCapabilitiesOverride)
+	meta := store.Meta()
+	if snapshot := meta.WorkflowSnapshot; purpose == RuntimeClientPurposeWorkflow && snapshot != nil &&
+		snapshot.CompletionMode == workflowruntime.CompletionModeStructuredOutput && !workflowruntime.ProviderSupportsStructuredOutput(provider.Capabilities) {
+		return nil, workflowruntime.ErrStructuredOutputUnsupported
+	}
+	capabilities := provider.RequestCapabilities(meta.Locked, opts.ProviderCapabilitiesOverride)
 	client := opts.Client
 	if opts.PreparedClient != nil {
 		client, err = opts.PreparedClient.takeIfBound(*id, definition)

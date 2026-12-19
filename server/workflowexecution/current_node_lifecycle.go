@@ -380,20 +380,28 @@ func (c *CurrentNodeController) resumeTask(
 	}
 	var watchedCompletion *currentNodeAdmissionCompletion
 	result, err := runCurrentNodeTaskMutation(ctx, c, taskID, func(ctx context.Context) (TaskResumeResult, error) {
+		// A failed admission can still be publishing its interruption. Join
+		// its result even when persistence already offers Resume again.
+		if watch != nil {
+			key, err := watch.Key()
+			if err != nil {
+				return TaskResumeResult{}, err
+			}
+			c.mu.Lock()
+			err = c.ensureTaskAvailableLocked(taskID)
+			if err == nil {
+				watchedCompletion = c.currentNodeAdmissionLocked(key)
+			}
+			c.mu.Unlock()
+			if err != nil || watchedCompletion != nil {
+				return TaskResumeResult{Outcome: TaskResumeNoOp}, err
+			}
+		}
 		classification, err := c.classifyTaskResume(ctx, taskID, watch)
 		if err != nil {
 			return TaskResumeResult{}, err
 		}
 		if len(classification.resumable) == 0 && len(classification.alreadyResumed) != 0 {
-			if watch != nil {
-				key, err := watch.Key()
-				if err != nil {
-					return TaskResumeResult{}, err
-				}
-				c.mu.Lock()
-				watchedCompletion = c.currentNodeAdmissionLocked(key)
-				c.mu.Unlock()
-			}
 			return TaskResumeResult{
 				Outcome:      TaskResumeNoOp,
 				CurrentNodes: classification.alreadyResumed,

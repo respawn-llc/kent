@@ -39,7 +39,6 @@ func TestSetSessionNamePersistsWithoutStartingDormantRuntime(t *testing.T) {
 	}
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
 		ConnectionResolver: authservice.NewConnectionResolver(root, nil, nil, config.Loaders{}),
-		PersistenceRoot:    root,
 		StoreOptions:       metadataStore.AuthoritativeSessionStoreOptions(),
 	})
 	t.Cleanup(func() {

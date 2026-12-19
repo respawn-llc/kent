@@ -79,7 +79,6 @@ func newSessionRemovalServiceFixture(t *testing.T) sessionRemovalServiceFixture 
 	cfg, metadataStore, _, persisted := createAuthoritativeSessionLifecycleSession(t, t.TempDir())
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
 		ConnectionResolver: authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, config.Loaders{}),
-		PersistenceRoot:    cfg.PersistenceRoot,
 		StoreOptions:       metadataStore.AuthoritativeSessionStoreOptions(),
 	})
 	t.Cleanup(func() {
@@ -273,7 +272,6 @@ func TestConnectedArchiveHasOverallTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
 			ConnectionResolver: authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, config.Loaders{}),
-			PersistenceRoot:    cfg.PersistenceRoot,
 			StoreOptions:       metadataStore.AuthoritativeSessionStoreOptions(),
 		})
 		defer func() {
@@ -315,7 +313,6 @@ func runDisconnectedArchiveTimeoutCase(t *testing.T, debug bool) {
 	synctest.Test(t, func(t *testing.T) {
 		authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
 			ConnectionResolver: authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, config.Loaders{}),
-			PersistenceRoot:    cfg.PersistenceRoot,
 			StoreOptions:       metadataStore.AuthoritativeSessionStoreOptions(),
 		})
 		defer func() {
