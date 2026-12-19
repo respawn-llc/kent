@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -65,6 +66,9 @@ const (
 	refusalBadKey   = transcriptpb.ProviderRefusalReason_PROVIDER_REFUSAL_REASON_OPENCODE_API_KEY_REJECTED
 	opencodeToolID  = "call_opencode_fixture"
 	opencodeToolVal = "result_for_open_code"
+
+	opencodeReasoningID   = "rs_opencode_fixture"
+	opencodeReasoningText = "Check that the tool sees no API key.\nThen record one invocation."
 )
 
 type capturedOpenCodeRequest struct {
@@ -277,13 +281,33 @@ func assertOpenCodeDispatch(t *testing.T, got capturedOpenCodeRequest, route, se
 
 func writeOpenCodeToolResponse(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/event-stream")
-	reasoning := `{"type":"reasoning","id":"rs_opencode_fixture","summary":[{"type":"summary_text","text":"I will run the requested tool."}]}`
+	reasoning := `{"type":"reasoning","id":` + strconv.Quote(opencodeReasoningID) +
+		`,"summary":[{"type":"summary_text","text":"Prepare the tool call."}],"content":[{"type":"reasoning_text","text":` +
+		strconv.Quote(opencodeReasoningText) + `}]}`
 	item := `{"type":"function_call","id":"fc_opencode_fixture","call_id":"` + opencodeToolID +
 		`","name":"exec_command","arguments":"{\"cmd\":\"test -z \\\"${` + opencodeEnv + `+present}\\\" && printf x >> opencode-marker && printf ` + opencodeToolVal + `\",\"shell\":\"/bin/sh\",\"login\":false}"}`
 	_, _ = w.Write([]byte("data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":" + reasoning + "}\n\n" +
 		"data: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":" + item + "}\n\n" +
 		"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"open-code-tool\",\"output\":[" + reasoning + "," + item + "]}}\n\n" +
 		"data: [DONE]\n\n"))
+}
+
+func assertOpenCodeVerbatimReasoning(t *testing.T, got capturedOpenCodeRequest, stage string) {
+	t.Helper()
+	want := []any{map[string]any{"type": "reasoning_text", "text": opencodeReasoningText}}
+	var count int
+	for _, item := range got.input {
+		if item["type"] != "reasoning" || item["id"] != opencodeReasoningID {
+			continue
+		}
+		count++
+		if !reflect.DeepEqual(item["content"], want) {
+			t.Errorf("%s: reasoning content = %#v, want exact provider reasoning %#v", stage, item["content"], want)
+		}
+	}
+	if count != 1 {
+		t.Errorf("%s: reasoning item %s appears %d times, want one", stage, opencodeReasoningID, count)
+	}
 }
 
 func assertOpenCodeToolOutput(t *testing.T, got capturedOpenCodeRequest) {
@@ -365,6 +389,7 @@ func TestOpenCodeInteractiveResponsesCarrySessionIdentityForMainAndReviewer(t *t
 				t.Fatalf("provider requests = %d, want 5 main requests and 4 Reviewer requests", len(requests))
 			}
 			var reviewers int
+			var continuations []capturedOpenCodeRequest
 			for i, req := range requests {
 				id, model := sessionID, opencodeModel
 				if i >= len(requests)-2 {
@@ -373,6 +398,8 @@ func TestOpenCodeInteractiveResponsesCarrySessionIdentityForMainAndReviewer(t *t
 				if req.reviewer {
 					reviewers++
 					model = opencodeReviewer
+				} else if i > 0 && id == sessionID {
+					continuations = append(continuations, req)
 				}
 				assertOpenCodeDispatch(t, req, mode.path, id, model, req.reviewer)
 			}
@@ -392,7 +419,13 @@ func TestOpenCodeInteractiveResponsesCarrySessionIdentityForMainAndReviewer(t *t
 			}) {
 				t.Error("main assistant SSE delta was not delivered to the Session")
 			}
-			assertOpenCodeToolOutput(t, requests[1])
+			if len(continuations) != 3 {
+				t.Fatalf("main requests after tool = %d, want continuation, next turn, and resume", len(continuations))
+			}
+			for i, stage := range []string{"tool continuation", "next turn", "resume"} {
+				assertOpenCodeVerbatimReasoning(t, continuations[i], stage)
+			}
+			assertOpenCodeToolOutput(t, continuations[0])
 			if binding := reopened.Meta().ConnectionID; binding == nil || *binding != mode.id {
 				t.Errorf("resumed session binding = %v, want %s", binding, mode.id)
 			}
@@ -434,6 +467,8 @@ func TestOpenCodeUsageFallbackReplaysFailedRequestWithCompletedTool(t *testing.T
 	}
 	assertOpenCodeToolOutput(t, requests[1])
 	assertOpenCodeToolOutput(t, requests[2])
+	assertOpenCodeVerbatimReasoning(t, requests[1], "Go tool continuation")
+	assertOpenCodeVerbatimReasoning(t, requests[2], "Console retry")
 	if !reflect.DeepEqual(requests[1].input, requests[2].input) {
 		t.Error("Console retry changed the already prepared request input")
 	}
@@ -442,11 +477,8 @@ func TestOpenCodeUsageFallbackReplaysFailedRequestWithCompletedTool(t *testing.T
 		!slices.ContainsFunc(requests[1].input[first:], func(item map[string]any) bool {
 			arguments, ok := item["arguments"].(string)
 			return item["type"] == "function_call" && item["call_id"] == opencodeToolID && ok && json.Valid([]byte(arguments))
-		}) ||
-		!slices.ContainsFunc(requests[1].input[first:], func(item map[string]any) bool {
-			return item["type"] == "reasoning" && item["id"] == "rs_opencode_fixture" && item["summary"] != nil
 		}) {
-		t.Fatal("refused continuation lacked the user message, tool arguments or reasoning")
+		t.Fatal("refused continuation lacked the user message or tool arguments")
 	}
 	if _, err := wiring.Engine.SubmitUserMessage(t.Context(), nextTurn); err != nil {
 		t.Fatal(err)
@@ -477,10 +509,12 @@ func TestOpenCodeUsageFallbackReplaysFailedRequestWithCompletedTool(t *testing.T
 	prior := requests[2].input[first:]
 	for _, step := range []struct {
 		index              int
+		stage              string
 		previous, nextUser string
-	}{{3, fallbackAnswer, nextTurn}, {4, nextAnswer, resumeTurn}} {
+	}{{3, "next turn after fallback", fallbackAnswer, nextTurn}, {4, "resume after fallback", nextAnswer, resumeTurn}} {
 		req := requests[step.index]
 		assertOpenCodeDispatch(t, req, consoleResponses, store.Meta().SessionID, opencodeModel, false)
+		assertOpenCodeVerbatimReasoning(t, req, step.stage)
 		start := slices.IndexFunc(req.input, openCodeMessage("user", firstTurn))
 		if start < 0 || len(req.input)-start < len(prior) || !reflect.DeepEqual(prior, req.input[start:start+len(prior)]) {
 			t.Fatalf("request %d lost or changed retained conversation", step.index)

@@ -60,14 +60,13 @@ model = "glm-5.4"
 		t.Fatal(err)
 	}
 	const syntheticKey = "fixture-opencode-4ac2de"
-	const providerReason = "The selected model is unavailable for this conversation"
 	t.Setenv("KENT_TEST_OPENCODE_INTERACTIVE_KEY", syntheticKey)
 	type request struct {
 		model, id, path string
 	}
 	type fixtureResponse struct {
 		release <-chan struct{}
-		refusal bool
+		refusal *string
 	}
 	requests := make(chan request, 8)
 	responses := make(chan fixtureResponse, 1)
@@ -114,12 +113,12 @@ model = "glm-5.4"
 			return nil, t.Context().Err()
 		}
 		recorder := httptest.NewRecorder()
-		if reply.refusal {
+		if reply.refusal != nil {
 			recorder.Header().Set("Content-Type", "application/json")
 			recorder.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(recorder).Encode(map[string]any{
 				"error": map[string]string{
-					"type": "invalid_request_error", "code": "model_not_found", "message": providerReason + ": " + syntheticKey,
+					"type": "invalid_request_error", "code": "model_not_found", "message": *reply.refusal + ": " + syntheticKey,
 				},
 			})
 		} else {
@@ -150,10 +149,14 @@ model = "glm-5.4"
 			t.Fatal("no provider request observed")
 		}
 	}
-	turn := func(live *runtimeLaunchPlan, text string, want request, status transcriptpb.RunStatus) *transcriptpb.CommittedRow {
+	turn := func(live *runtimeLaunchPlan, text string, want request, refusal *string) *transcriptpb.CommittedRow {
 		t.Helper()
 		release := make(chan struct{})
-		responses <- fixtureResponse{release: release, refusal: status == transcriptpb.RunStatus_RUN_STATUS_FAILED}
+		responses <- fixtureResponse{release: release, refusal: refusal}
+		status := transcriptpb.RunStatus_RUN_STATUS_COMPLETED
+		if refusal != nil {
+			status = transcriptpb.RunStatus_RUN_STATUS_FAILED
+		}
 		accepted, err := submitRuntimeClientForTest(t, live.Wiring, text)
 		requireQueuedAppTestUserTurn(t, accepted, err)
 		feedback := awaitOpenCodeStep(t, live.Wiring, release, accepted.Queued.ID, status)
@@ -165,9 +168,8 @@ model = "glm-5.4"
 	initial, live := open(freshIntent, textutil.Value("flash"))
 	targetID := sessionLifecycleSessionID(t, initial.SessionID)
 	const goPath = "/inference/go/openai/v1/responses"
-	const completed = transcriptpb.RunStatus_RUN_STATUS_COMPLETED
 	flashRequest := request{"deepseek-v4.1-flash", initial.SessionID, goPath}
-	turn(live, "Start the interactive fixture.", flashRequest, completed)
+	turn(live, "Start the interactive fixture.", flashRequest, nil)
 	closeRuntimeLaunchPlan(t, live)
 	if _, err := server.remote.ConfigureConnection(t.Context(), &authpb.ConfigureConnectionRequest{
 		Change: &authpb.ConfigureConnectionRequest_DefaultConnectionId{DefaultConnectionId: "balance"},
@@ -183,7 +185,7 @@ model = "glm-5.4"
 	if reopened.SessionID != initial.SessionID {
 		t.Fatal("resume selected a different Session")
 	}
-	turn(resumed, "Continue after reopening the Session.", flashRequest, completed)
+	turn(resumed, "Continue after reopening the Session.", flashRequest, nil)
 
 	changeAgent := func(role string) {
 		t.Helper()
@@ -196,24 +198,39 @@ model = "glm-5.4"
 		}
 	}
 	changeAgent("glm")
-	turn(resumed, "Continue with the new Agent.", request{"glm-5.4", initial.SessionID, goPath}, completed)
+	turn(resumed, "Continue with the new Agent.", request{"glm-5.4", initial.SessionID, goPath}, nil)
 	changeAgent("flash")
-	feedback := turn(resumed, "Continue after changing the model.", flashRequest, transcriptpb.RunStatus_RUN_STATUS_FAILED)
+	reasons := []string{
+		"The selected model is unavailable for this conversation",
+		"The workspace does not have access to the selected model",
+	}
+	var feedback []*transcriptpb.CommittedRow
+	for _, reason := range reasons {
+		row := turn(resumed, "Continue after changing the model.", flashRequest, &reason)
+		if strings.Contains(row.String(), syntheticKey) {
+			t.Error("provider echoed the synthetic key into the transcript subscription")
+		}
+		feedback = append(feedback, row)
+	}
+	if feedback[0].GetNotice().GetDiagnostic().GetDetail() == feedback[1].GetNotice().GetDiagnostic().GetDetail() {
+		t.Error("the delivered diagnosis was identical for different gateway reasons with the same HTTP status and error code")
+	}
 	page, err := server.remote.GetSessionTranscriptPage(t.Context(), &transcriptpb.PageRequest{
 		SessionId: protoapi.SessionSelectorToProto(targetID),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var surfaced bool
-	for _, row := range page.GetTranscript().GetEntries() {
-		surfaced = surfaced || proto.Equal(row, feedback)
+	entries := page.GetTranscript().GetEntries()
+	for _, row := range entries {
 		if strings.Contains(row.String(), syntheticKey) {
 			t.Error("provider echoed the synthetic key into the page")
 		}
 	}
-	if !surfaced {
-		t.Error("the provider's continuation refusal was missing from the Session transcript")
+	for i, delivered := range feedback {
+		if !slices.ContainsFunc(entries, func(row *transcriptpb.CommittedRow) bool { return proto.Equal(row, delivered) }) {
+			t.Errorf("delivered gateway refusal %d was missing or different in the Session transcript", i+1)
+		}
 	}
 	reloaded, err := fixture.daemon.MetadataStore().ResolvePersistedSession(t.Context(), initial.SessionID)
 	if err != nil || reloaded.Meta == nil || reloaded.Meta.ConnectionID == nil || *reloaded.Meta.ConnectionID != "subscription" {
@@ -228,6 +245,7 @@ func awaitOpenCodeStep(t *testing.T, wiring *runtimeWiring, releaseResponse chan
 	}
 	wait := time.After(5 * time.Second)
 	var stepID string
+	var userLocator *transcriptpb.CommittedRowLocator
 	var finished bool
 	var feedback *transcriptpb.CommittedRow
 	for {
@@ -260,11 +278,20 @@ func awaitOpenCodeStep(t *testing.T, wiring *runtimeWiring, releaseResponse chan
 					if stepID == "" {
 						t.Fatal("committed user turn has no Step ID")
 					}
+					userLocator = row.GetLocator()
+					if userLocator == nil {
+						t.Fatal("committed user turn has no transcript locator")
+					}
 					close(releaseResponse)
 				}
+				locator := row.GetLocator()
 				diagnostic := row.GetNotice().GetDiagnostic()
-				if stepID != "" && diagnostic.GetCode() == string(transcript.EntryRoleDeveloperErrorFeedback) &&
-					diagnostic.GetDetail() != "" {
+				// The diagnostic can have no Step ID. Use the committed user row
+				// as the lower bound to exclude previous turns during hydration.
+				if userLocator != nil && locator != nil &&
+					(locator.EventSequence > userLocator.EventSequence ||
+						locator.EventSequence == userLocator.EventSequence && locator.RowOrdinal > userLocator.RowOrdinal) &&
+					diagnostic.GetCode() == string(transcript.EntryRoleDeveloperErrorFeedback) && diagnostic.GetDetail() != "" {
 					feedback = row
 				}
 			}
