@@ -243,7 +243,6 @@ func captureSessionRequest(
 			Sources:                             activeSources,
 			SkipContinuationAgentRoleValidation: resolved.SkipContinuationAgentRoleValidation,
 			ProviderCapabilitiesOverride:        providerCapabilitiesOverride,
-			GlobalConfigDir:                     persistenceRoot,
 			WorkflowPrompt:                      workflowPrompt,
 		},
 	)

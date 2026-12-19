@@ -218,7 +218,6 @@ func TestWatchingDefersRetirementUntilLastObserverLeaves(t *testing.T) {
 		authority := NewAuthority(AuthorityOptions{
 			ConnectionResolver: fixture.connections,
 			OpenRunLog:         testsetup.OpenMemoryRunLog,
-			PersistenceRoot:    fixture.config.PersistenceRoot,
 			StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 			ResourceLifecycle:  lifecycle,
 		})
@@ -408,7 +407,6 @@ func TestRuntimeAbortRetiresCurrentOpenAndReplaceResourceGenerations(t *testing.
 			authority := NewAuthority(AuthorityOptions{
 				ConnectionResolver: fixture.connections,
 				OpenRunLog:         testsetup.OpenMemoryRunLog,
-				PersistenceRoot:    fixture.config.PersistenceRoot,
 				StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 				ResourceLifecycle:  lifecycle,
 			})
@@ -489,7 +487,6 @@ func TestGoalLifecycleDurabilityAbortRetiresCurrentGeneration(t *testing.T) {
 	authority := NewAuthority(AuthorityOptions{
 		ConnectionResolver:            fixture.connections,
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
-		PersistenceRoot:               fixture.config.PersistenceRoot,
 		ProjectWorkspaceContextReader: fixture.metadata,
 		StoreOptions:                  fixture.metadata.AuthoritativeSessionStoreOptions(),
 		ResourceLifecycle:             lifecycle,
@@ -677,7 +674,6 @@ func TestOwnerlessRuntimeStepPublishesResourceLifecycle(t *testing.T) {
 	authority := NewAuthority(AuthorityOptions{
 		ConnectionResolver:            fixture.connections,
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
-		PersistenceRoot:               fixture.config.PersistenceRoot,
 		ProjectWorkspaceContextReader: fixture.metadata,
 		StoreOptions:                  fixture.metadata.AuthoritativeSessionStoreOptions(),
 		StepLifecycle: func(id string, snapshot runtime.RunSnapshot) error {
@@ -796,7 +792,6 @@ func newLifecycleAuthority(t *testing.T, fixture sessionRuntimeFixture, observer
 	authority := NewAuthority(AuthorityOptions{
 		ConnectionResolver: fixture.connections,
 		OpenRunLog:         testsetup.OpenMemoryRunLog,
-		PersistenceRoot:    fixture.config.PersistenceRoot,
 		StoreOptions:       storeOptions,
 		ResourceLifecycle:  lifecycle,
 	})
@@ -831,7 +826,6 @@ func TestFreshResourceRepairFailureDoesNotPublishResourceReady(t *testing.T) {
 	authority := NewAuthority(AuthorityOptions{
 		ConnectionResolver: fixture.connections,
 		OpenRunLog:         testsetup.OpenMemoryRunLog,
-		PersistenceRoot:    fixture.config.PersistenceRoot,
 		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 		ResourceLifecycle:  ready,
 	})
@@ -883,7 +877,6 @@ func TestFreshResourceRepairCompletesBeforeResourceReady(t *testing.T) {
 	authority := NewAuthority(AuthorityOptions{
 		ConnectionResolver: fixture.connections,
 		OpenRunLog:         testsetup.OpenMemoryRunLog,
-		PersistenceRoot:    fixture.config.PersistenceRoot,
 		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 		ResourceLifecycle:  ready,
 	})
@@ -1215,7 +1208,6 @@ func TestAuthorityBlockingRuntimeActivityIncludesDrainingResource(t *testing.T) 
 	authority := NewAuthority(AuthorityOptions{
 		ConnectionResolver: fixture.connections,
 		OpenRunLog:         testsetup.OpenMemoryRunLog,
-		PersistenceRoot:    fixture.config.PersistenceRoot,
 		StoreOptions:       fixture.metadata.AuthoritativeSessionStoreOptions(),
 		ResourceLifecycle:  lifecycle,
 	})

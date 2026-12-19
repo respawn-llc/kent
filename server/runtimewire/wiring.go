@@ -65,9 +65,6 @@ type RuntimeWiringOptions struct {
 	RuntimeWriteAccepted                func()
 	LifecycleRuntimeAbort               func() error
 	SubmitAgentSteer                    func(context.Context, runtime.AgentSteer) error
-	// GlobalConfigDir is the absolute persistence root that owns model-visible
-	// global context (AGENTS.md, system prompt, skills).
-	GlobalConfigDir string
 }
 
 func NewRuntimeWiring(store *session.Store, eventLog session.MaterializedEventLog, active config.Settings, enabledTools []toolspec.ID, resolver *authservice.ConnectionResolver, logger Logger, opts RuntimeWiringOptions) (*RuntimeWiring, error) {
@@ -90,11 +87,8 @@ func NewRuntimeWiringWithBackground(
 	if opts.Client != nil && opts.ClientFactory != nil {
 		return nil, ErrRuntimeClientFactoryConflict
 	}
-	if err := resolver.ValidatePersistenceRoot(opts.GlobalConfigDir); err != nil {
-		return nil, err
-	}
 	shellPostprocessor, err := postprocess.NewRunner(postprocess.Settings{
-		PersistenceRoot: opts.GlobalConfigDir,
+		PersistenceRoot: resolver.PersistenceRoot(),
 		Mode:            active.Shell.PostprocessingMode,
 		HookPath:        active.Shell.PostprocessHook,
 	})
@@ -197,7 +191,7 @@ func NewRuntimeWiringWithBackground(
 		Logger:                   logger,
 		Background:               background,
 		ShellPostprocessor:       shellPostprocessor,
-		GlobalConfigDir:          opts.GlobalConfigDir,
+		GlobalConfigDir:          resolver.PersistenceRoot(),
 		Debug:                    active.Debug,
 		TriggerHandoffController: func() triggerhandofftool.TriggerHandoffController { return eng },
 		QuestionsEnabledGetter: func() bool {
@@ -271,7 +265,7 @@ func NewRuntimeWiringWithBackground(
 		BackgroundShellManager:          background,
 		AskQuestionBatchSkipped:         opts.AskQuestionBatchSkipped,
 		TranscriptWorkingDir:            workingDirectory,
-		GlobalConfigDir:                 opts.GlobalConfigDir,
+		GlobalConfigDir:                 resolver.PersistenceRoot(),
 		WorkflowPreCompactionTokenLimit: config.ResolveWorkflowPreCompactionTokens(active),
 		Reviewer: runtime.ReviewerConfig{
 			Frequency:          active.Reviewer.Frequency,

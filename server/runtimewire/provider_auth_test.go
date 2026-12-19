@@ -63,7 +63,6 @@ func newExpiredConnectionRuntime(t *testing.T, factory RuntimeClientFactory) *ex
 	wiring, err := newTestRuntimeWiringWithBackground(t, store, materializedRuntimeWireEventLog(t, store),
 		active, nil, fixture.resolver, nil, nil, requiredRuntimeWireTestOptions(RuntimeWiringOptions{
 			FilesystemContext: runtimeWireFilesystemContext(t, root),
-			GlobalConfigDir:   globalDir,
 			ClientFactory:     factory,
 		}))
 	if err != nil {

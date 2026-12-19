@@ -47,7 +47,6 @@ func TestServiceOpenExistingSessionDoesNotWaitForActiveRuntime(t *testing.T) {
 	sessionID := mustSessionLaunchIntentID(t, store.Meta().SessionID)
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
 		ConnectionResolver: authservice.NewConnectionResolver(root, nil, nil, config.Loaders{}),
-		PersistenceRoot:    root,
 		StoreOptions:       persistence.Options(),
 	})
 	t.Cleanup(func() {

@@ -123,8 +123,8 @@ func testFanoutResumeAfterSourceCompactionFailure(t *testing.T, restart bool) {
 		ScriptedFinalAnswer(`{"commentary":"branch b"}`),
 	)
 	f := newCurrentNodeRunnerFixtureWithClient(t, client)
-	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNative
-	f.changeConfig(t, f.starter.cfg)
+	f.cfg.Settings.CompactionMode = config.CompactionModeNative
+	f.changeConfig(t, f.cfg)
 	workflowID, branchNodeIDs := createCurrentNodeFanoutWorkflow(t, f.store, false, workflow.ContextModeCompactAndContinueSession)
 	task := f.createTask(t, workflowID)
 	f.startTask(t, task)

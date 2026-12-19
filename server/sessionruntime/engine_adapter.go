@@ -117,10 +117,10 @@ func cloneStringPointer(value *string) *string {
 }
 
 func (a *Authority) materializeRuntimeStore(descriptor session.SessionDescriptor) (*session.Store, error) {
-	if a.options.PersistenceRoot == "" {
-		return nil, errors.New("authority persistence root is required")
+	if a.options.ConnectionResolver == nil {
+		return nil, errors.New("authority connection resolver is required")
 	}
-	return session.MaterializeSessionDescriptor(a.options.PersistenceRoot, descriptor, a.options.StoreOptions...)
+	return session.MaterializeSessionDescriptor(a.options.ConnectionResolver.PersistenceRoot(), descriptor, a.options.StoreOptions...)
 }
 
 func (a *Authority) buildAgentResource(
@@ -239,9 +239,6 @@ func (a *Authority) newRuntimeWiringFromPlan(ctx context.Context, resource *agen
 		return nil, err
 	}
 	options := plan.options
-	if err := a.options.ConnectionResolver.ValidatePersistenceRoot(a.options.PersistenceRoot); err != nil {
-		return nil, err
-	}
 	if err := a.options.ConnectionResolver.RefreshCatalog(&options.Settings); err != nil {
 		return nil, err
 	}
@@ -274,7 +271,6 @@ func (a *Authority) newRuntimeWiringFromPlan(ctx context.Context, resource *agen
 		PromptFacingSnapshotReloader:        options.PromptFacingSnapshotReloader,
 		ProviderCapabilitiesOverride:        options.ProviderCapabilitiesOverride,
 		SkipContinuationAgentRoleValidation: options.SkipContinuationAgentRoleValidation,
-		GlobalConfigDir:                     a.options.PersistenceRoot,
 		FilesystemContext:                   options.FilesystemContext,
 		StepLifecycle:                       resource.onStepLifecycle,
 		RuntimeWriteAccepted:                resource.acceptRuntimeWrite,

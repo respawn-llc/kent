@@ -39,7 +39,7 @@ func (s *Starter) PrepareScriptPublication(
 	if input.Node.Kind != workflow.NodeKindScript {
 		return nil, nil
 	}
-	command, err := currentNodeScriptCommand(input, s.cfg.PersistenceRoot)
+	command, err := currentNodeScriptCommand(input, s.connectionResolver.PersistenceRoot())
 	if err != nil {
 		return nil, err
 	}
