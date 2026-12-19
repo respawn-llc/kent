@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"core/shared/config"
+	"core/shared/pathutil"
 )
 
 const workspacePathKeyMaxBytes = 24
@@ -383,20 +384,8 @@ func normalizeWorkspacePathKey(sourceFolder string) string {
 	if len(normalized) > workspacePathKeyMaxBytes {
 		normalized = strings.TrimRight(normalized[:workspacePathKeyMaxBytes], "-")
 	}
-	if normalized == "" || isWindowsReservedPathKey(normalized) {
+	if normalized == "" || pathutil.WindowsReservedFilename(normalized) {
 		return "workspace"
 	}
 	return normalized
-}
-
-func isWindowsReservedPathKey(value string) bool {
-	switch strings.ToLower(strings.TrimSuffix(value, ".")) {
-	case "con", "prn", "aux", "nul", "clock$":
-		return true
-	}
-	lower := strings.ToLower(value)
-	if len(lower) == 4 && (strings.HasPrefix(lower, "com") || strings.HasPrefix(lower, "lpt")) {
-		return lower[3] >= '1' && lower[3] <= '9'
-	}
-	return false
 }

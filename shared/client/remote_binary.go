@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"core/shared/protoapi"
 	"core/shared/rpcwire"
@@ -16,6 +17,8 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
+
+const controlWriteTimeout = 5 * time.Second
 
 type remoteBinaryResponse struct {
 	result  *sharedpb.Result
@@ -187,7 +190,16 @@ func (c *remoteControlConn) callBinary(ctx context.Context, operation protoapi.O
 	if err := c.registerPending(id, responseCh); err != nil {
 		return err
 	}
-	if err := c.conn.Send(ctx, frame); err != nil {
+	if err := ctx.Err(); err != nil {
+		c.removePending(id)
+		return err
+	}
+	// An interrupted WebSocket write closes the socket. Bound the frame write
+	// independently; caller cancellation belongs to this call's response wait.
+	writeCtx, cancelWrite := context.WithTimeout(context.WithoutCancel(ctx), controlWriteTimeout)
+	err = c.conn.Send(writeCtx, frame)
+	cancelWrite()
+	if err != nil {
 		c.removePending(id)
 		return errors.Join(err, ctx.Err())
 	}
