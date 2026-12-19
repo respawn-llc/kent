@@ -294,6 +294,42 @@ func TestRemoteLiveWatchRejectsMalformedResponse(t *testing.T) {
 	}
 }
 
+func TestRemoteLiveWatchDecodesPromptsExcludedWithSessionIdentity(t *testing.T) {
+	sessionID := "018fdd67-89ab-4cde-8123-456789abcdef"
+	shortID := int64(42)
+	method := promptpb.File_kent_api_prompt_prompt_proto.Services().ByName("LiveWatchService").Methods().ByName("Watch")
+	server := newRemoteTestServer(t, func(ws *websocket.Conn) {
+		acceptRemoteHandshake(t, ws)
+		correlation := receiveRemoteDescriptorCallIfOpen(t, ws, method, &promptpb.LiveWatchRequest{})
+		if correlation == nil {
+			return
+		}
+		sendRemoteDescriptorResult(t, ws, method, correlation, &promptpb.LiveWatchResult{
+			Outcome: &promptpb.LiveWatchResult_Error{Error: &promptpb.LiveWatchError{
+				Code: "prompts_excluded",
+				Detail: &promptpb.LiveWatchError_PromptsExcluded{PromptsExcluded: &sharedpb.SessionIdentity{
+					SessionId: sessionID, ShortId: &shortID,
+				}},
+			}},
+		})
+	})
+	remote, err := DialRemoteURL(context.Background(), "ws"+server.URL[len("http"):])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = remote.Close() }()
+	_, err = remote.LiveWatch(context.Background(), &promptpb.LiveWatchRequest{
+		SessionId: requestfixture.Selector(t, sessionID),
+	})
+	var target *serverapi.SessionTargetError
+	if !errors.Is(err, serverapi.ErrRuntimeWatchPromptsExcluded) ||
+		!errors.As(err, &target) || target.Projection() == nil ||
+		target.Projection().ID.String() != sessionID || target.Projection().ShortID == nil ||
+		target.Projection().ShortID.Int64() != shortID {
+		t.Fatalf("LiveWatch error = %v, target = %v; want prompts-excluded error with projected Session identity", err, target)
+	}
+}
+
 func TestRemoteLiveWaitRejectsMalformedResponse(t *testing.T) {
 	method := runtimepb.File_kent_api_runtime_runtime_proto.Services().ByName("LiveService").Methods().ByName("Wait")
 	server := newRemoteTestServer(t, func(ws *websocket.Conn) {

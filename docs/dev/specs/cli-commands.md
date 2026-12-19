@@ -305,7 +305,7 @@
 - Headless execution runs one prompt with ordinary Session persistence and no inline answering.
 - Headless Run must allow ordinary Questions and access Approvals through the shared pending-Question experience defined in [Core Tools And Runtime Integration](core-runtime-tools.md#questions-and-approvals).
 - When an ordinary Question or access Approval becomes pending, the launching Run command must exit with code 0. Ending that CLI observation must leave the pending prompt and server-owned execution available for the existing answer and continuation behavior.
-- Run must present a pending Question or access Approval through the same Question presentation and directly targeted answer template as Run watch, including in quiet mode.
+- Headless Run must present a pending Question or access Approval through the same Question presentation and directly targeted answer template as unfiltered Run watch, including in quiet mode.
 - Run JSON output must distinguish a pending Question or access Approval from a Final answer and include the structured pending prompt and its Session answer target.
 - For an existing Session selected with `--continue` or `--session`, Run must steer already-active execution and wait for that execution's ordinary outcome. An idle Session must use ordinary continuation behavior.
 - A saved Goal must not block headless continuation. Run observes work that continues an Active Goal after the submitted prompt as part of the same run, under the ordinary Goal rules.
@@ -356,25 +356,26 @@
 - Run wait emits no progress.
 - `kent run watch <session-id>` observes the selected Session's active execution once.
 - Run watch requires a Session ID and rejects attempts by a Session to target itself.
-- Run watch returns immediately when its initial pending projection contains a regular Question or access request.
+- Run watch returns immediately when its initial pending projection contains a regular Question or access request eligible under the [Observation Prompt Filters](#observation-prompt-filters).
 - Run watch returns a Final answer, no-final result, Execution error, or Interrupted outcome captured from the selected active execution.
 - Otherwise Run watch waits for an attention or terminal event from that active execution.
-- An attention event triggers another pending projection. Run watch returns a Question or access request only when that projection contains it.
-- If a prompt is resolved before the event-triggered projection, Run watch waits for another observable prompt or terminal outcome.
+- An attention event triggers another pending projection. Run watch returns a Question or access request only when that projection contains an eligible prompt.
+- If a prompt is resolved before the event-triggered projection and no other eligible prompt is present, Run watch waits for another eligible prompt or terminal outcome.
 - If Run watch starts with no active execution and no pending Question or access request, it fails with the no-active-execution error.
+- If Run watch starts with no active execution and only excluded prompts are pending, it must report that only excluded prompts are pending in both output modes and exit 1.
 - Run watch must not return a result from an earlier execution or wait for another execution to start.
 - Run watch is Session-scoped. It cannot target Script Nodes or follow a Session's Task into Script work.
 - Run watch renders a Question through the same live-prompt presentation as `kent question --session`.
-- Run watch then prints a blank line and a directly targeted answer template.
-- A suggested Question uses `Answer with: kent question answer --session <session-id> --option <number> [--commentary "optional freeform answer or additions"]`.
-- A freeform Question uses `Answer with: kent question answer --session <session-id> --commentary "<answer>"`.
-- An access request always uses the numbered-option answer template. The terminal must resolve labels locally from the live prompt's ordered typed Approval decisions.
-- Task watch must use the same answer templates with its Task or Session target and any required Project selector.
+- When unfiltered Run watch shows a pending prompt in human output, it must then print a blank line and a directly targeted answer template.
+- For headless Run and unfiltered watch, the answer template for a suggested Question uses `Answer with: kent question answer --session <session-id> --option <number> [--commentary "optional freeform answer or additions"]`.
+- For headless Run and unfiltered watch, the answer template for a freeform Question uses `Answer with: kent question answer --session <session-id> --commentary "<answer>"`.
+- Headless Run and unfiltered watch must use the numbered-option answer template for an access request. When rendering an access request, the terminal must resolve labels locally from the live prompt's ordered typed Approval decisions.
+- Unfiltered Task watch must use the same answer templates with its Task or Session target and any required Project selector.
 - Run watch renders a Final answer and continuation hint through the same presentation as Run wait.
 - Human Run wait and watch use the no-final-result presentation and exit code 1.
 - Run watch prints authoritative reason and diagnostic text for Execution error and Interrupted outcomes.
 - Human Run watch exits 0 after a Question or Final answer, 1 after an Execution error, and 130 after an Interrupted outcome or explicit stop.
-- Run control commands accept only `--persistence-root`, plus `--output-mode=json` for wait and watch.
+- Run control commands accept only `--persistence-root`, plus `--output-mode=json` for wait and watch and the [Observation Prompt Filters](#observation-prompt-filters) for watch.
 - Run control commands reject workspace, model, provider, agent, timeout, tools, and progress flags.
 - Headless stdin is not a steering channel.
 - `kent worktree list`, `create`, and `delete` must accept `--project <project>` and `--workspace <workspace-id>`.
@@ -429,12 +430,28 @@
 - Task done is durable. Task wait behavior is independent of a transient projection.
 - Task watch subscribes before its first Task projection.
 - The initial projection and each matching Task event trigger a new Task projection.
-- Task watch returns a Task Question or access request, current-work Interrupted outcome, or current Session or Script Execution error only when that projection contains the outcome.
+- Task watch returns an eligible Task Question or access request, current-work Interrupted outcome, or current Session or Script Execution error only when that projection contains the outcome.
 - A transient Question, access request, Interrupted outcome, or Execution error that disappears before projection is not guaranteed to be returned.
 - Task watch returns when a projection reports that the Task is done.
 - Task watch ignores Workflow Transition Approvals and successful intermediate Node completion.
 - Typed stream, cancellation, and observation failures must be reported as failures.
 - Without JSON mode, Task observation uses the human output and exit behavior specified above.
+
+## Observation Prompt Filters
+
+- `kent task watch` and `kent run watch` must accept `--ignore-questions` to exclude Questions and `--ignore-approvals` to exclude Session access requests. Callers may use either flag alone or both together.
+- The corresponding wait commands must not accept either flag.
+- Watch must apply the exclusions to each prompt independently before choosing an outcome from the initial or any later projection.
+- Watch must preserve the order and output of eligible outcomes except for the human prompt hint below. Excluding a prompt must not prevent watch from returning another eligible outcome.
+- If the projection contains only excluded prompts and watch can still observe eligible outcomes, it must continue waiting for them through its existing event notifications.
+- Excluding a prompt must not answer or dismiss it.
+- When Task watch or Run watch shows an eligible prompt in human output with an exclusion enabled, it must direct the caller to review pending prompts in the Session rather than print a direct answer command. The prompt shown by filtered watch might not be the prompt the ordinary answer command selects.
+
+## Observation Command Help
+
+- The wait and watch `--help` pages for each command pair must explain their default return conditions, human and JSON output, and exit behavior. Each page must explain how its command differs from its sibling and refer to the sibling rather than repeat shared guidance.
+- Wait help must explain that wait already ignores prompts and show an example of waiting through them.
+- Watch help must explain that its filters affect observation only. It must show an example of watching for prompts and point to wait for waiting through them.
 
 ## Observation JSON
 
@@ -470,7 +487,8 @@
 - A Run Execution error produces `status: "error"` and exit 1.
 - A Run Interrupted outcome produces `status: "interrupted"` and exit 130.
 - An operational failure contains `status: "error"` and top-level `error: {"code":"…","message":"…"}` and omits `outcomes`.
-- Stable operational error codes are `usage`, `target_not_found`, `no_active_execution`, `interrupted`, `timeout`, `unavailable`, `invalid_response`, and `runtime`.
+- Stable operational error codes are `usage`, `target_not_found`, `no_active_execution`, `prompts_excluded`, `interrupted`, `timeout`, `unavailable`, `invalid_response`, and `runtime`.
+- Run watch uses `prompts_excluded` when there is no active execution and only excluded prompts are pending.
 - Numeric server and RPC transport codes are not exposed.
 - Usage errors exit 2.
 - Other operational errors exit 1.

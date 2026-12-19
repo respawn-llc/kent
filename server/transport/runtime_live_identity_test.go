@@ -60,3 +60,45 @@ func TestLiveControlErrorsRetainNumericTargetIdentityOverGateway(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveWatchPromptsExcludedErrorEncodesSessionIdentity(t *testing.T) {
+	sessionID := runtimeids.NewSessionID()
+	shortID, err := runtimeids.NewSessionShortID(42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cause := serverapi.WithSessionTarget(
+		serverapi.ProjectedSessionTarget{Identity: runtimeids.SessionIdentity{ID: sessionID, ShortID: &shortID}},
+		serverapi.ErrRuntimeWatchPromptsExcluded,
+	)
+	bindings := make(map[string]gatewayBinaryBinding)
+	if err := registerRuntimeLiveGatewayBinaryBindings(bindings); err != nil {
+		t.Fatalf("register Runtime live bindings: %v", err)
+	}
+	method := promptpb.File_kent_api_prompt_prompt_proto.Services().ByName("LiveWatchService").Methods().ByName("Watch")
+	operation, err := protoapi.OperationFromDescriptor(method)
+	if err != nil {
+		t.Fatalf("Watch operation: %v", err)
+	}
+	binding, ok := bindings[operation.Name]
+	if !ok || binding.failure == nil {
+		t.Fatalf("LiveWatch binding %q is missing", operation.Name)
+	}
+	wire := binding.failure(nil, nil, &promptpb.LiveWatchRequest{}, cause)
+	encoded, err := protoapi.Marshal(wire)
+	if err != nil {
+		t.Fatalf("marshal LiveWatch failure: %v", err)
+	}
+	result := &promptpb.LiveWatchResult{}
+	if err := protoapi.Unmarshal(encoded, result); err != nil {
+		t.Fatalf("decode LiveWatch failure: %v", err)
+	}
+	if result.GetError() == nil || result.GetError().GetCode() != "prompts_excluded" {
+		t.Fatalf("LiveWatch failure result = %v, want prompts_excluded", result)
+	}
+	identity := result.GetError().GetPromptsExcluded()
+	if identity == nil || identity.SessionId != sessionID.String() ||
+		identity.ShortId == nil || *identity.ShortId != shortID.Int64() {
+		t.Fatalf("prompts_excluded identity = %v, want %s/%d", identity, sessionID, shortID.Int64())
+	}
+}

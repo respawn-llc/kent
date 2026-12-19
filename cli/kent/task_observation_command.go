@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -14,6 +13,7 @@ import (
 	"core/shared/client"
 	"core/shared/config"
 	"core/shared/protoapi"
+	promptpb "core/shared/protoapi/gen/kent/api/prompt"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
 	"core/shared/runtimeids"
 )
@@ -26,15 +26,39 @@ func taskWatchSubcommand(args []string, stdout io.Writer, stderr io.Writer) int 
 	return taskObservationSubcommand(args, stdout, stderr, taskpb.ObservationMode_OBSERVATION_MODE_WATCH)
 }
 
+func taskObservationUsage(mode taskpb.ObservationMode) commandUsage {
+	if mode == taskpb.ObservationMode_OBSERVATION_MODE_WATCH {
+		return leafCommandUsage(
+			config.Command+" task watch [--project <project>] [--json] [--ignore-questions] [--ignore-approvals] <task>",
+			"Observe Task outcomes, including pending prompts.",
+			"Returns Task Done, interruptions, execution errors, and pending Questions or access Approvals.",
+			"--ignore-questions and --ignore-approvals independently exclude prompts from the report; prompts remain pending.",
+			"Human output shows outcomes and prompt hints; filtered prompts point to Session review. --json writes the stable envelope.",
+			"Exit 0 for ordinary outcomes, 1 for failure, 130 for interruption, and 2 for usage.",
+			"Example: "+config.Command+" task watch KNT-123",
+			"To wait through prompts for Task completion or failure, use "+config.Command+" task wait.",
+		)
+	}
+	return leafCommandUsage(
+		config.Command+" task wait [--project <project>] [--json] <task>",
+		"Wait for Task Done, interruption, or a current-work failure; pending prompts are ignored.",
+		"Questions and access Approvals do not return from wait; handle them normally while work continues.",
+		"Human and --json output use the formats and exit behavior described by task watch.",
+		"Example: "+config.Command+" task wait KNT-123",
+		"Use "+config.Command+" task watch to observe and handle prompts.",
+	)
+}
+
 func taskObservationSubcommand(args []string, stdout io.Writer, stderr io.Writer, mode taskpb.ObservationMode) int {
 	var diagnostics bytes.Buffer
 	modeName := protoapi.TaskObservationMode.FromProto(mode)
-	fs := newCommandFlagSet(config.Command+" task "+modeName, &diagnostics, leafCommandUsage(
-		config.Command+" task "+modeName+" <task>",
-		"Wait for a Workflow Task outcome.",
-	))
+	fs := newCommandFlagSet(config.Command+" task "+modeName, &diagnostics, taskObservationUsage(mode))
 	project := fs.String("project", ".", "Project key, UUID, or path")
 	jsonOut := fs.Bool("json", false, "write a stable JSON envelope")
+	filters := &observationPromptFilters{}
+	if mode == taskpb.ObservationMode_OBSERVATION_MODE_WATCH {
+		filters = registerObservationPromptFilterFlags(fs)
+	}
 	positionals, ok, code := parseInterspersedPositionals(fs, args)
 	if !ok {
 		if code == 0 {
@@ -54,32 +78,30 @@ func taskObservationSubcommand(args []string, stdout io.Writer, stderr io.Writer
 		fmt.Fprintln(stderr, "task reference is required")
 		return 2
 	}
+	excludedPromptKinds := filters.excludedKinds()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if *jsonOut {
-		return taskObservationJSON(ctx, stdout, mode, *project, positionals[0])
+		return taskObservationJSON(ctx, stdout, mode, *project, positionals[0], excludedPromptKinds)
 	}
 	return runWorkflowCommandSession(stderr, func(cfg config.Connection, remote *client.Remote) int {
-		detail, err := resolveWorkflowTask(ctx, cfg, remote, remote, *project, positionals[0])
+		_, response, err := observeWorkflowTask(ctx, cfg, remote, *project, positionals[0], mode, excludedPromptKinds)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
-		response, err := remote.ObserveWorkflowTask(ctx, &taskpb.ObserveRequest{
-			TaskId: detail.Summary.Id, ProjectId: detail.Summary.ProjectId, Mode: mode,
-		})
-		if err != nil {
-			fmt.Fprintln(stderr, err)
-			if errors.Is(err, context.Canceled) {
-				return 130
-			}
-			return 1
-		}
-		return writeTaskObservation(stdout, stderr, response, *project)
+		return writeTaskObservation(stdout, stderr, response, *project, len(excludedPromptKinds) > 0)
 	})
 }
 
-func taskObservationJSON(ctx context.Context, stdout io.Writer, mode taskpb.ObservationMode, projectRef string, ref string) int {
+func taskObservationJSON(
+	ctx context.Context,
+	stdout io.Writer,
+	mode taskpb.ObservationMode,
+	projectRef string,
+	ref string,
+	excludedPromptKinds []promptpb.ObservationPromptKind,
+) int {
 	cfg, remote, err := openBindingCommandRemoteLifecycle(ctx, ".")
 	var closeFn func() error
 	if remote != nil {
@@ -92,14 +114,11 @@ func taskObservationJSON(ctx context.Context, stdout io.Writer, mode taskpb.Obse
 	if err != nil {
 		return emitObservationError(stdout, operation, nil, ctx, err, nil, closeFn)
 	}
-	detail, err := resolveWorkflowTask(ctx, cfg, remote, remote, projectRef, ref)
-	if err != nil {
-		return emitObservationError(stdout, operation, nil, ctx, err, nil, closeFn)
+	detail, response, err := observeWorkflowTask(ctx, cfg, remote, projectRef, ref, mode, excludedPromptKinds)
+	var target observationJSONTarget
+	if detail != nil {
+		target = observationTargetTask(detail.Summary.Id)
 	}
-	target := observationTargetTask(detail.Summary.Id)
-	response, err := remote.ObserveWorkflowTask(ctx, &taskpb.ObserveRequest{
-		TaskId: detail.Summary.Id, ProjectId: detail.Summary.ProjectId, Mode: mode,
-	})
 	if err != nil {
 		return emitObservationError(stdout, operation, target, ctx, err, nil, closeFn)
 	}
@@ -119,7 +138,36 @@ func taskObservationJSON(ctx context.Context, stdout io.Writer, mode taskpb.Obse
 	return emitObservationJSONWithCleanup(stdout, envelope, exitCode, nil, closeFn)
 }
 
-func writeTaskObservation(stdout io.Writer, stderr io.Writer, response *taskpb.ObserveSuccess, projectRef string) int {
+func observeWorkflowTask(
+	ctx context.Context,
+	cfg config.Connection,
+	remote *client.Remote,
+	projectRef string,
+	ref string,
+	mode taskpb.ObservationMode,
+	excludedPromptKinds []promptpb.ObservationPromptKind,
+) (*taskpb.TaskDetail, *taskpb.ObserveSuccess, error) {
+	detail, err := resolveWorkflowTask(ctx, cfg, remote, remote, projectRef, ref)
+	if err != nil {
+		return nil, nil, err
+	}
+	response, err := remote.ObserveWorkflowTask(ctx, &taskpb.ObserveRequest{
+		TaskId: detail.Summary.Id, ProjectId: detail.Summary.ProjectId, Mode: mode,
+		ExcludedPromptKinds: excludedPromptKinds,
+	})
+	if err != nil {
+		return detail, nil, err
+	}
+	return detail, response, nil
+}
+
+func writeTaskObservation(
+	stdout io.Writer,
+	stderr io.Writer,
+	response *taskpb.ObserveSuccess,
+	projectRef string,
+	filtersEnabled bool,
+) int {
 	if stderr == nil {
 		stderr = io.Discard
 	}
@@ -163,7 +211,7 @@ func writeTaskObservation(stdout io.Writer, stderr io.Writer, response *taskpb.O
 				hintArgs = append(hintArgs, "--project", projectRef)
 			}
 			writeTaskOutcomeDiscriminator(stdout, &displayID, detail.ScriptPath, detail.NodeKey)
-			writeObservedQuestion(stdout, question, observationQuestionHint(hintArgs, question))
+			writeObservedQuestionForWatch(stdout, question, hintArgs, filtersEnabled, "")
 		case *taskpb.ObserveOutcome_ExecutionError:
 			if err := writeTaskObservationFailure(stdout, selected.ExecutionError); err != nil {
 				fmt.Fprintln(stderr, err)

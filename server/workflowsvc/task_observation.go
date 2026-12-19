@@ -121,9 +121,12 @@ func (s *Service) observeWorkflowTask(ctx context.Context, req *taskpb.ObserveRe
 			if _, ok := item.GetDetail().(*taskpb.AttentionItem_Question); !ok {
 				continue
 			}
-			outcome, err := taskQuestion(item, nodeKeys)
+			outcome, kind, err := taskQuestion(item, nodeKeys)
 			if err != nil {
 				return nil, false, err
+			}
+			if slices.Contains(req.ExcludedPromptKinds, kind) {
+				continue
 			}
 			response.Outcomes = append(response.Outcomes, outcome)
 		}
@@ -134,20 +137,24 @@ func (s *Service) observeWorkflowTask(ctx context.Context, req *taskpb.ObserveRe
 func taskQuestion(
 	item *taskpb.AttentionItem,
 	keys map[string]string,
-) (*taskpb.ObserveOutcome, error) {
+) (*taskpb.ObserveOutcome, promptpb.ObservationPromptKind, error) {
 	detail := item.GetQuestion()
 	question := detail.GetQuestion()
+	var kind promptpb.ObservationPromptKind
 	switch question.GetQuestion().(type) {
-	case *promptpb.ObservationQuestion_Ask, *promptpb.ObservationQuestion_Approval:
+	case *promptpb.ObservationQuestion_Ask:
+		kind = promptpb.ObservationPromptKind_OBSERVATION_PROMPT_KIND_QUESTION
+	case *promptpb.ObservationQuestion_Approval:
+		kind = promptpb.ObservationPromptKind_OBSERVATION_PROMPT_KIND_APPROVAL
 	default:
-		return nil, errors.New("task attention has no Question or Approval")
+		return nil, promptpb.ObservationPromptKind_OBSERVATION_PROMPT_KIND_UNSPECIFIED, errors.New("task attention has no Question or Approval")
 	}
 	return &taskpb.ObserveOutcome{
 		Outcome: &taskpb.ObserveOutcome_Question{Question: &taskpb.ObserveQuestion{
 			NodeKey:  nodeKey(detail.CurrentNode, keys),
 			Question: question,
 		}},
-	}, nil
+	}, kind, nil
 }
 
 func taskCurrentNodeFailure(

@@ -128,7 +128,7 @@ func TestIdleSteerHintDoesNotEchoSubmittedMessage(t *testing.T) {
 }
 
 func TestRunWatchStreamFailureDoesNotUseInterruptExitCode(t *testing.T) {
-	run := func(context.Context, app.Options, runtimeids.SessionSelector) app.RunLiveWatchResult {
+	run := func(context.Context, app.Options, runtimeids.SessionSelector, []promptpb.ObservationPromptKind) app.RunLiveWatchResult {
 		return app.RunLiveWatchResult{Error: fmt.Errorf("%w: %v", serverapi.ErrStreamFailed, context.Canceled)}
 	}
 	if code := runLiveWatchSubcommandWithCleanup([]string{runtimeids.NewSessionID().String()}, run); code != 1 {
@@ -137,7 +137,7 @@ func TestRunWatchStreamFailureDoesNotUseInterruptExitCode(t *testing.T) {
 }
 
 func TestRunWatchCallerCancellationKeepsInterruptExitCode(t *testing.T) {
-	run := func(context.Context, app.Options, runtimeids.SessionSelector) app.RunLiveWatchResult {
+	run := func(context.Context, app.Options, runtimeids.SessionSelector, []promptpb.ObservationPromptKind) app.RunLiveWatchResult {
 		return app.RunLiveWatchResult{Error: context.Canceled}
 	}
 	if code := runLiveWatchSubcommandWithCleanup([]string{runtimeids.NewSessionID().String()}, run); code != 130 {
@@ -160,7 +160,7 @@ func TestTaskObservationRendersDiscriminatorAndTaskTargetForOneQuestion(t *testi
 	}
 	var output bytes.Buffer
 	projectRef := "workspace path/$branch"
-	if code := writeTaskObservation(&output, io.Discard, response, projectRef); code != 0 {
+	if code := writeTaskObservation(&output, io.Discard, response, projectRef, false); code != 0 {
 		t.Fatalf("writeTaskObservation exit code = %d", code)
 	}
 	text := output.String()
@@ -206,7 +206,7 @@ func TestTaskObservationUsesSessionTargetsForParallelQuestions(t *testing.T) {
 		},
 	}
 	var output bytes.Buffer
-	if code := writeTaskObservation(&output, io.Discard, response, "."); code != 0 {
+	if code := writeTaskObservation(&output, io.Discard, response, ".", false); code != 0 {
 		t.Fatalf("writeTaskObservation exit code = %d", code)
 	}
 	text := output.String()
