@@ -82,7 +82,7 @@ func (launchdServiceBackend) Install(ctx context.Context, spec serviceSpec, forc
 	if err != nil {
 		return err
 	}
-	path, err := writeLaunchdServicePlist(spec, registration, force)
+	path, err := writeLaunchdServicePlist(ctx, spec, registration, force)
 	if err != nil {
 		return err
 	}
@@ -226,7 +226,7 @@ func runLoginShellForPath(ctx context.Context, account *user.User, shell string)
 	return strings.TrimSuffix(string(pathContents), "\n"), nil
 }
 
-func writeLaunchdServicePlist(spec serviceSpec, registration *launchdRegistration, force bool) (string, error) {
+func writeLaunchdServicePlist(ctx context.Context, spec serviceSpec, registration *launchdRegistration, force bool) (string, error) {
 	rendered, err := renderLaunchdPlist(*registration)
 	if err != nil {
 		return "", fmt.Errorf("encode launchd plist: %w", err)
@@ -242,7 +242,7 @@ func writeLaunchdServicePlist(spec serviceSpec, registration *launchdRegistratio
 		return "", fmt.Errorf("create LaunchAgents dir: %w", err)
 	}
 	if !force {
-		existing, err := readLaunchdRegistrationDocument(path)
+		existing, err := readLaunchdRegistrationDocument(ctx, path)
 		switch {
 		case err == nil:
 			if !sameLaunchdRegistrationExceptPATH(existing, *registration) {
@@ -326,9 +326,9 @@ func (launchdServiceBackend) Status(ctx context.Context, spec serviceSpec) (serv
 	}
 	loaded, output := launchdLoaded(ctx)
 	pid := launchdPID(output)
-	command := readLaunchdRegisteredCommand(path)
-	if loadedCommand := parseLaunchdPrintProgramArguments(output); len(loadedCommand) > 0 {
-		command = loadedCommand
+	command := parseLaunchdPrintProgramArguments(output)
+	if len(command) == 0 {
+		command = readLaunchdRegisteredCommand(ctx, path)
 	}
 	return serviceStatus{
 		Backend:     "launchd",
@@ -565,8 +565,8 @@ func replaceStaleLaunchdService(ctx context.Context, spec serviceSpec, path stri
 	return nil
 }
 
-func readLaunchdRegisteredCommand(path string) []string {
-	registration, err := readLaunchdRegistrationDocument(path)
+func readLaunchdRegisteredCommand(ctx context.Context, path string) []string {
+	registration, err := readLaunchdRegistrationDocument(ctx, path)
 	if err != nil {
 		return nil
 	}
@@ -589,16 +589,16 @@ func launchdCommandArguments(registration launchdRegistration) []string {
 	return arguments
 }
 
-func readLaunchdRegistrationDocument(path string) (launchdRegistration, error) {
+func readLaunchdRegistrationDocument(ctx context.Context, path string) (launchdRegistration, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	return decodeLaunchdRegistrationDocument(data)
+	return decodeLaunchdRegistrationDocument(ctx, data)
 }
 
-func decodeLaunchdRegistrationDocument(data []byte) (launchdRegistration, error) {
-	if err := validateLaunchdPlist(data); err != nil {
+func decodeLaunchdRegistrationDocument(ctx context.Context, data []byte) (launchdRegistration, error) {
+	if err := validateLaunchdPlist(ctx, data); err != nil {
 		return nil, fmt.Errorf("validate launchd plist: %w", err)
 	}
 	var registration launchdRegistration
@@ -608,8 +608,8 @@ func decodeLaunchdRegistrationDocument(data []byte) (launchdRegistration, error)
 	return registration, nil
 }
 
-func validateLaunchdPlist(data []byte) error {
-	command := exec.Command("/usr/bin/plutil", "-lint", "-")
+func validateLaunchdPlist(ctx context.Context, data []byte) error {
+	command := exec.CommandContext(ctx, "/usr/bin/plutil", "-lint", "-")
 	command.Stdin = bytes.NewReader(data)
 	output, err := command.CombinedOutput()
 	if err != nil {
@@ -716,5 +716,16 @@ func parseLaunchdPrintProgramArguments(output string) []string {
 }
 
 func renderLaunchdPlist(registration launchdRegistration) ([]byte, error) {
-	return plist.Marshal(registration, plist.XMLFormat)
+	rendered, err := plist.Marshal(registration, plist.XMLFormat)
+	if err != nil {
+		return nil, err
+	}
+	var decoded launchdRegistration
+	if _, err := plist.Unmarshal(rendered, &decoded); err != nil {
+		return nil, fmt.Errorf("decode encoded launchd plist: %w", err)
+	}
+	if !reflect.DeepEqual(decoded, registration) {
+		return nil, errors.New("encoded launchd plist changes registration values")
+	}
+	return rendered, nil
 }

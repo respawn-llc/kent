@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -44,13 +45,30 @@ func TestRenderLaunchdPlistRoundTripsOrderedPATH(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render registration: %v", err)
 	}
-	decoded, err := decodeLaunchdRegistrationDocument(rendered)
+	decoded, err := decodeLaunchdRegistrationDocument(context.Background(), rendered)
 	if err != nil {
 		t.Fatalf("decode rendered registration: %v", err)
 	}
 	environment, ok := decoded["EnvironmentVariables"].(map[string]any)
 	if !ok || len(environment) != 1 || environment["PATH"] != path {
 		t.Fatalf("decoded environment = %#v, want PATH round-tripped in order", decoded["EnvironmentVariables"])
+	}
+}
+
+func TestRenderLaunchdPlistRejectsPATHThatCannotRoundTrip(t *testing.T) {
+	registration, err := launchdRegistrationFromCapturedPATH(
+		serviceSpec{
+			Executable: "/Users/example/bin/kent",
+			Arguments:  []string{"serve"},
+		},
+		"/Users/example/Tools\x01",
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("prepare registration: %v", err)
+	}
+	if _, err := renderLaunchdPlist(*registration); err == nil {
+		t.Fatal("rendered registration after changing the captured PATH")
 	}
 }
 
@@ -157,28 +175,28 @@ func TestLaunchdRegistrationDifferencesOnlyAllowPATHChanges(t *testing.T) {
 
 func TestDecodeLaunchdRegistrationDocumentRejectsIncompletePlist(t *testing.T) {
 	document := []byte(`<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>Label</key><string>kent</string></dict>`)
-	if _, err := decodeLaunchdRegistrationDocument(document); err == nil {
+	if _, err := decodeLaunchdRegistrationDocument(context.Background(), document); err == nil {
 		t.Fatal("incomplete property-list document decoded successfully")
 	}
 }
 
 func TestDecodeLaunchdRegistrationDocumentRejectsMultipleValues(t *testing.T) {
 	document := []byte(`<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>Label</key><string>kent</string></dict><dict/> </plist>`)
-	if _, err := decodeLaunchdRegistrationDocument(document); err == nil {
+	if _, err := decodeLaunchdRegistrationDocument(context.Background(), document); err == nil {
 		t.Fatal("property-list document with multiple values decoded successfully")
 	}
 }
 
 func TestDecodeLaunchdRegistrationDocumentRejectsDictionaryKeyWithoutValue(t *testing.T) {
 	document := []byte(`<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>Label</key><string>kent</string><key>Unexpected</key><key>ProgramArguments</key><array><string>/usr/bin/kent</string></array></dict></plist>`)
-	if _, err := decodeLaunchdRegistrationDocument(document); err == nil {
+	if _, err := decodeLaunchdRegistrationDocument(context.Background(), document); err == nil {
 		t.Fatal("property-list dictionary with a key missing its value decoded successfully")
 	}
 }
 
 func TestDecodeLaunchdRegistrationDocumentRejectsBooleanContent(t *testing.T) {
 	document := []byte(`<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>KeepAlive</key><true>bogus</true></dict></plist>`)
-	if _, err := decodeLaunchdRegistrationDocument(document); err == nil {
+	if _, err := decodeLaunchdRegistrationDocument(context.Background(), document); err == nil {
 		t.Fatal("property-list boolean with content decoded successfully")
 	}
 }
@@ -190,7 +208,7 @@ func TestDecodeLaunchdRegistrationDocumentRejectsUnexpectedXMLContent(t *testing
 	}
 	for name, document := range documents {
 		t.Run(name, func(t *testing.T) {
-			if _, err := decodeLaunchdRegistrationDocument(document); err == nil {
+			if _, err := decodeLaunchdRegistrationDocument(context.Background(), document); err == nil {
 				t.Fatal("property-list with unexpected XML content decoded successfully")
 			}
 		})
