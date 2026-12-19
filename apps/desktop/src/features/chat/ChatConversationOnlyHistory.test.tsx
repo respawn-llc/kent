@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, expect, it, vi } from "bun:test";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ChatTranscriptPage } from "@/api";
 import { appI18n } from "@/i18n";
 import {
   assistant,
   choose,
+  closeOptions,
   entry,
   expandTool,
   expectOrder,
@@ -13,6 +14,7 @@ import {
   history,
   identifyOptions,
   measureOffsets,
+  menuTrigger,
   mountedChat,
   notice,
   reasoning,
@@ -384,10 +386,7 @@ function cursorFor(segment: Segment) {
 
 function historyPage(segment: Segment): ChatTranscriptPage {
   const index = segments.indexOf(segment);
-  const olderCursor = cursorFor(segment);
-  const newerCursor = nextCursor(segment);
-  const entries = segmentRows(segment, (index + 1) * 100);
-  return { ...transcriptPage(olderCursor), newerCursor, hasMoreBelow: newerCursor !== null, entries };
+  return boundedPage(cursorFor(segment), nextCursor(segment), segmentRows(segment, (index + 1) * 100));
 }
 
 function segmentRows(segment: Segment, firstSequence: number): ChatTranscriptPage["entries"] {
@@ -421,13 +420,12 @@ function seek(direction: PageRead["direction"], page: Segment): PageRead {
   return { direction, value };
 }
 
-function makeLongChat() {
+function mountPagedHistory(tail: ChatTranscriptPage, height: number, itemHeight = rowHeight) {
   const measureObservedHeight = (element: HTMLElement) =>
     element.firstElementChild?.hasAttribute("data-virtual-boundary")
       ? 48
-      : transcriptRowHeight(element, historyRowHeight);
+      : transcriptRowHeight(element, itemHeight);
   measureOffsets(measureObservedHeight);
-  const tail = historyPage("T");
   const requests: (PageRead | null)[] = [];
   const pending: ReturnType<typeof deferred<ChatTranscriptPage>>[] = [];
   const mounting = mountedChat(
@@ -441,9 +439,9 @@ function makeLongChat() {
         return request.promise;
       });
     },
-    { olderCursor: tail.olderCursor, height: historyViewportHeight, measureObservedHeight },
+    { olderCursor: tail.olderCursor, height, measureObservedHeight },
   );
-  let observed = 0;
+  let observed = 1; // mountedChat.hydrate waits for the opening request.
   async function take(read: PageRead | null) {
     await waitFor(() => {
       expect(requests.slice(observed)).toEqual([read]);
@@ -454,30 +452,36 @@ function makeLongChat() {
     if (request === undefined) throw new Error("Missing admitted page read.");
     return request;
   }
-  async function deliver(read: PageRead | null, page: Segment) {
+  async function deliverPage(read: PageRead | null, page: ChatTranscriptPage) {
     const request = await take(read);
     await act(async () => {
-      request.resolve(historyPage(page));
+      request.resolve(page);
     });
     await settleLayout();
   }
   async function stable() {
     await settleLayout();
+    expect(requests[0]).toBeNull();
     expect(requests).toHaveLength(observed);
     expect(pending).toHaveLength(0);
   }
+  return { ...mounting, requests, take, deliverPage, stable };
+}
+
+function makeLongChat() {
+  const fixture = mountPagedHistory(historyPage("T"), historyViewportHeight, historyRowHeight);
+  const deliver = async (read: PageRead | null, page: Segment) =>
+    fixture.deliverPage(read, historyPage(page));
   async function openCompact(user: User) {
-    await mounting.hydrate();
+    await fixture.hydrate();
     expect(await history().findByText(tailMarker)).toBeVisible();
-    expect(requests[0]).toBeNull();
-    observed++;
     await setCompact(user, true);
     expect(history().queryByText(tailMarker)).not.toBeInTheDocument();
     await deliver(seek("older", "C"), "C");
-    await stable();
+    await fixture.stable();
     return screen.getByRole("list");
   }
-  return { ...mounting, requests, openCompact, take, deliver, stable };
+  return { ...fixture, openCompact, deliver };
 }
 
 async function olderEdge(list: HTMLElement) {
@@ -507,6 +511,201 @@ function expectAboveScreen(list: HTMLElement, marker: string) {
   if (row === undefined) throw new Error(`Missing transcript fixture row: ${marker}`);
   expect(rowTop(list, marker) + row.offsetHeight).toBeLessThanOrEqual(0);
 }
+
+function boundedPage(
+  older: number | null,
+  newer: number | null,
+  entries: ChatTranscriptPage["entries"],
+): ChatTranscriptPage {
+  return { ...transcriptPage(older), newerCursor: newer, hasMoreBelow: newer !== null, entries };
+}
+
+async function showHistoryDetail(user: User, detail: "errors" | "tools") {
+  await user.click(menuTrigger());
+  const option = await screen.findByRole("menuitemcheckbox", {
+    name: appI18n.t(`chat.history.${detail}`),
+    checked: false,
+  });
+  await user.click(option);
+  await closeOptions(user);
+}
+
+it("keeps a subscribed message in the current segment while earlier pages fill its viewport", async () => {
+  reduceMotion();
+  const user = userEvent.setup({ delay: null });
+  const latest = "Report follow-up sent from the current turn";
+  const markers = ["January report request", "February report request", "March report request"] as const;
+  const tail = boundedPage(300, null, [notice(40, text.carryover, "info", "manual_compaction_carryover")]);
+  const fixture = mountPagedHistory(tail, 260);
+  await fixture.hydrate();
+  const list = screen.getByRole("list");
+  await setCompact(user, true);
+  expect(history().queryByText(text.carryover)).not.toBeInTheDocument();
+  await fixture.send({ kind: "committed_row", sequence: 2, payload: userRow(41, latest) });
+  for (const [index, older, newer] of [
+    [2, 200, 300],
+    [1, 100, 200],
+    [0, null, 100],
+  ] as const) {
+    await olderEdge(list);
+    expectOnScreen(list, latest);
+    await fixture.deliverPage(
+      { direction: "older", value: newer },
+      boundedPage(older, newer, [userRow(10 * (index + 1), markers[index])]),
+    );
+  }
+  await fixture.stable();
+  expect(history().getAllByText(latest)).toHaveLength(1);
+  expectOrder(...markers, latest);
+  for (const marker of [...markers, latest]) expectOnScreen(list, marker);
+});
+
+it("recovers already skipped tools when the selection expands during an interior page read", async () => {
+  reduceMotion();
+  const user = userEvent.setup({ delay: null });
+  const first = "Start the invoice audit";
+  const last = "The invoice audit is ready";
+  const details = [
+    "Read the invoice register",
+    "Check duplicate invoices",
+    "Compare the audit totals",
+  ] as const;
+  const detailPage = (index: 0 | 1 | 2) =>
+    boundedPage((index + 1) * 100, (index + 2) * 100, [
+      tool((index + 2) * 10, details[index], `Fixture: invoice audit ${String(index + 1)}`),
+    ]);
+  const fixture = mountPagedHistory(boundedPage(400, null, [assistant(50, last)]), 300);
+  await fixture.hydrate();
+  await setCompact(user, true);
+  const list = screen.getByRole("list");
+  for (const index of [2, 1, 0] as const) {
+    await olderEdge(list);
+    const page = detailPage(index);
+    await fixture.deliverPage({ direction: "older", value: (index + 2) * 100 }, page);
+  }
+  await fixture.deliverPage({ direction: "older", value: 100 }, boundedPage(null, 100, [userRow(10, first)]));
+  await fixture.stable();
+  expectOnScreen(list, first);
+  expectOnScreen(list, last);
+  const anchor = rowTop(list, first);
+
+  await showHistoryDetail(user, "errors");
+  await fixture.deliverPage({ direction: "newer", value: 100 }, detailPage(0));
+  const inFlight = await fixture.take({ direction: "newer", value: 200 });
+  expect(history().queryByText(details[0])).not.toBeInTheDocument();
+  const admitted = fixture.requests.length;
+  await setCompact(user, false);
+  expect(fixture.requests).toHaveLength(admitted);
+  expect(rowTop(list, first)).toBe(anchor);
+  await act(async () => {
+    inFlight.resolve(detailPage(1));
+  });
+  expect(await history().findByText(details[1])).toBeVisible();
+
+  const remaining = new Map([
+    [100, detailPage(0)],
+    [300, detailPage(2)],
+  ]);
+  while (remaining.size > 0) {
+    const candidates: (PageRead | null | undefined)[] = Array.from(remaining.keys(), (value) => ({
+      direction: "newer",
+      value,
+    }));
+    // The accepted page can split the gap. Either remaining part may be read first.
+    const expectedIndex = admitted + 2 - remaining.size;
+    await waitFor(() => {
+      expect(candidates).toContainEqual(fixture.requests[expectedIndex]);
+    });
+    const read = fixture.requests[expectedIndex];
+    const page = read == null ? undefined : remaining.get(read.value);
+    if (read == null || page === undefined)
+      throw new Error("Expected an adjacent read for a missing tool page.");
+    await fixture.deliverPage(read, page);
+    remaining.delete(read.value);
+  }
+  await fixture.stable();
+  expectOrder(first, ...details, last);
+  for (const marker of [first, ...details, last]) {
+    expect(history().getAllByText(marker)).toHaveLength(1);
+    expectOnScreen(list, marker);
+  }
+  expect(rowTop(list, first)).toBe(anchor);
+});
+
+it("offers Retry when restoring tools beyond the last message at a filtered-empty tail", async () => {
+  reduceMotion();
+  const user = userEvent.setup({ delay: null });
+  const first = "Review the expense ledger";
+  const detail = "Inspect ledger entries";
+  const result = "Fixture: ledger reconciliation output";
+  const newest = "Ledger reminder from the previous turn";
+  const fixture = mountPagedHistory(boundedPage(200, null, [notice(30, newest, "warning")]), 240);
+  await fixture.hydrate();
+  await setCompact(user, true);
+  const list = screen.getByRole("list");
+  const page = boundedPage(100, 200, [tool(20, detail, result)]);
+  await fixture.deliverPage({ direction: "older", value: 200 }, page);
+  await fixture.deliverPage({ direction: "older", value: 100 }, boundedPage(null, 100, [userRow(10, first)]));
+  await newerEdge(list);
+  await fixture.stable();
+  expectOnScreen(list, first);
+  expect(history().queryByText(detail)).not.toBeInTheDocument();
+  expect(history().queryByText(newest)).not.toBeInTheDocument();
+  const anchor = rowTop(list, first);
+  await showHistoryDetail(user, "tools");
+  const boundary = { direction: "newer", value: 100 } as const;
+  const blocked = await fixture.take(boundary);
+  await act(async () => {
+    blocked.reject(new Error("Fixture: unavailable ledger page"));
+  });
+  const retry = await retryButton(list);
+  expect(screen.getAllByRole("button", { name: appI18n.t("app.retry") })).toEqual([retry]);
+  expect(rowTop(list, first)).toBe(anchor);
+  await fixture.stable();
+  await user.click(retry);
+  await fixture.deliverPage(boundary, page);
+  await fixture.stable();
+  expectOrder(first, detail);
+  expect(rowTop(list, first)).toBe(anchor);
+  expect(history().queryByText(newest)).not.toBeInTheDocument();
+  await expandTool(user, detail, result);
+});
+
+it.each(["no gesture", "scroll down"] as const)(
+  "loads earlier messages when compacting the tail at the bottom after %s",
+  async (gesture) => {
+    reduceMotion();
+    const tools = Array.from({ length: 24 }, (_, i) =>
+      tool(100 + i, `Check account ${String(i + 1)}`, `Fixture: account ${String(i + 1)}`),
+    );
+    const fixture = mountPagedHistory(boundedPage(null, null, tools), 200);
+    const list = await screen.findByRole("list");
+    await waitFor(() => {
+      expect(list.scrollTop).toBe(800);
+    });
+    // Publish the older boundary after the newest page has opened at the bottom.
+    await fixture.hydrate({ TailSegment: { Entries: tools, OlderCursor: 100, HasMoreAbove: true } });
+    const working = appI18n.t("chatTranscript.working");
+    expect(await history().findByText(working)).toBeVisible();
+    await fixture.stable();
+    expect(list.scrollHeight).toBe(1000);
+    expect(list.clientHeight).toBe(200);
+    expect(list.scrollTop).toBe(800);
+    if (gesture === "scroll down") fireEvent.wheel(list, { deltaY: 100 });
+    await fixture.stable();
+
+    await setCompact(userEvent.setup({ delay: null }), true);
+    expect(history().getByText(working)).toBeVisible();
+    expect(history().queryByText("Check account 24")).not.toBeInTheDocument();
+    const earlier = Array.from({ length: 6 }, (_, i) =>
+      userRow(10 + i, `Reconcile account ${String(i + 1)}`),
+    );
+    await fixture.deliverPage({ direction: "older", value: 100 }, boundedPage(null, 100, earlier));
+    await fixture.stable();
+    expectOnScreen(list, "Reconcile account 6");
+    expectOrder("Reconcile account 6", working);
+  },
+);
 
 async function rereadNewerConversation(
   fixture: ReturnType<typeof makeLongChat>,
