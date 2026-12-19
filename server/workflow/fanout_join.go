@@ -4,6 +4,8 @@ import "strings"
 
 // FanoutJoinResolution maps each frozen branch to its arrival at the current Join.
 type FanoutJoinResolution struct {
+	Fanout          TransitionGroup
+	InitialEdges    map[TransitionBranchKey]Edge
 	Join            Node
 	BranchJoinEdges map[TransitionBranchKey]Edge
 }
@@ -113,11 +115,21 @@ func ResolveFanoutJoin(def Definition, branchKeys []TransitionBranchKey) (Fanout
 	if !ok {
 		return FanoutJoinResolution{}, false
 	}
+	initial := make(map[TransitionBranchKey]Edge, len(branches))
 	arrivals := make(map[TransitionBranchKey]Edge, len(branches))
 	for _, branch := range branches {
-		arrivals[branch.key] = *branch.arrival
+		key := branchKeyForEdge(branch.initial)
+		initial[key] = branch.initial
+		arrivals[key] = *branch.arrival
 	}
-	return FanoutJoinResolution{Join: t.nodesByID[branches[0].arrival.TargetNodeID], BranchJoinEdges: arrivals}, true
+	return FanoutJoinResolution{
+		Fanout: t.groupsByID[branches[0].initial.TransitionGroupID], InitialEdges: initial,
+		Join: t.nodesByID[branches[0].arrival.TargetNodeID], BranchJoinEdges: arrivals,
+	}, true
+}
+
+func branchKeyForEdge(edge Edge) TransitionBranchKey {
+	return TransitionBranchKey(strings.TrimSpace(string(edge.Key)))
 }
 
 func (t definitionTopology) resolveFanoutJoin(def Definition, keys []TransitionBranchKey) ([]fanoutBranch, bool) {
@@ -139,7 +151,7 @@ func (t definitionTopology) resolveFanoutJoin(def Definition, keys []TransitionB
 		}
 		seen := make(map[TransitionBranchKey]bool, len(edges))
 		for _, edge := range edges {
-			key := TransitionBranchKey(strings.TrimSpace(string(edge.Key)))
+			key := branchKeyForEdge(edge)
 			if expected[key] {
 				seen[key] = true
 			}
@@ -170,14 +182,14 @@ func (t definitionTopology) arrivals(edges []Edge) ([]fanoutBranch, bool) {
 		if len(branches) > 0 && branches[0].arrival.TargetNodeID != branch.arrival.TargetNodeID {
 			return nil, false
 		}
-		branch.key = TransitionBranchKey(strings.TrimSpace(string(edge.Key)))
+		branch.initial = edge
 		branches = append(branches, branch)
 	}
 	return branches, true
 }
 
 type fanoutBranch struct {
-	key           TransitionBranchKey
+	initial       Edge
 	pathNodes     map[NodeID]bool
 	joinDistances map[NodeID]int
 	arrival       *Edge
