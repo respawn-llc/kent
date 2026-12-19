@@ -71,31 +71,45 @@ export function installAnimatedHeightGeometry(initialHeight: number, scale = 1) 
   };
 }
 
-export function installVirtualizedScrollGeometry(viewportHeight: number): Readonly<{
+export function installVirtualizedScrollGeometry(
+  viewportHeight: number,
+  measureObservedHeight?: (element: HTMLElement) => number | undefined,
+): Readonly<{
   resize(element: HTMLElement, height: number): void;
   restore(): void;
 }> {
   const originalResizeObserver = globalThis.ResizeObserver;
-  const observers = new Set<{
-    targets: Set<Element>;
-    callback: ResizeObserverCallback;
-    observer: ResizeObserver;
-  }>();
-  globalThis.ResizeObserver = class implements ResizeObserver {
-    readonly targets = new Set<Element>();
+  const observers = new Set<TestResizeObserver>();
+  class TestResizeObserver extends ControlledResizeObserver {
     constructor(callback: ResizeObserverCallback) {
-      observers.add({ targets: this.targets, callback, observer: this });
+      super(callback);
+      observers.add(this);
     }
-    observe(target: Element) {
-      this.targets.add(target);
+    override observe(target: Element) {
+      super.observe(target);
+      if (measureObservedHeight === undefined || !(target instanceof HTMLElement)) return;
+      // The virtualizer can defer measuring new rows until the observer delivers a size.
+      requestAnimationFrame(() => {
+        if (!this.targets.has(target) || !target.isConnected) return;
+        const height = measureObservedHeight(target);
+        if (height !== undefined) this.resize(target, height);
+      });
     }
-    unobserve(target: Element) {
-      this.targets.delete(target);
+    resize(target: HTMLElement, height: number) {
+      if (!this.targets.has(target)) return;
+      const box = [{ inlineSize: 800, blockSize: height }];
+      this.notify([
+        {
+          target,
+          borderBoxSize: box,
+          contentBoxSize: box,
+          devicePixelContentBoxSize: box,
+          contentRect: new DOMRect(0, 0, 800, height),
+        },
+      ]);
     }
-    disconnect() {
-      this.targets.clear();
-    }
-  };
+  }
+  globalThis.ResizeObserver = TestResizeObserver;
   const clientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
   const scrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
   const scrollTo = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollTo");
@@ -138,16 +152,8 @@ export function installVirtualizedScrollGeometry(viewportHeight: number): Readon
   return {
     resize(element, height) {
       if (element.getAttribute("role") === "list") viewportHeight = height;
-      const box = [{ inlineSize: 800, blockSize: height }];
-      const entry: ResizeObserverEntry = {
-        target: element,
-        borderBoxSize: box,
-        contentBoxSize: box,
-        devicePixelContentBoxSize: box,
-        contentRect: new DOMRect(0, 0, 800, height),
-      };
-      for (const record of observers) {
-        if (record.targets.has(element)) record.callback([entry], record.observer);
+      for (const observer of observers) {
+        observer.resize(element, height);
       }
     },
     restore() {
@@ -220,25 +226,26 @@ export function installResizeObserverGeometry(): ResizeObserverGeometryHarness {
 
 class ControlledResizeObserver implements ResizeObserver {
   readonly #callback: ResizeObserverCallback;
+  protected readonly targets = new Set<Element>();
 
   constructor(callback: ResizeObserverCallback) {
     this.#callback = callback;
   }
 
   disconnect(): void {
-    return;
+    this.targets.clear();
   }
 
-  observe(): void {
-    return;
+  observe(target: Element): void {
+    this.targets.add(target);
   }
 
-  unobserve(): void {
-    return;
+  unobserve(target: Element): void {
+    this.targets.delete(target);
   }
 
-  notify(): void {
-    this.#callback([], this);
+  notify(entries: ResizeObserverEntry[] = []): void {
+    this.#callback(entries, this);
   }
 }
 

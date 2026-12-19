@@ -10,14 +10,13 @@ import { StaticMarkdown } from "@/ui/markdown";
 import { TranscriptCopyAction } from "./TranscriptCopyAction";
 import {
   askQuestionCopyText,
-  isAskQuestionToolRow,
+  type TranscriptAskQuestionToolRow,
   type TranscriptTool,
   type TranscriptToolPresentation,
 } from "./transcriptAskQuestionPolicy";
 
-export function TranscriptAskQuestionRow({ row }: Readonly<{ row: ChatTranscriptCommittedRow }>) {
+export function TranscriptAskQuestionRow({ row }: Readonly<{ row: TranscriptAskQuestionToolRow }>) {
   const { t } = useTranslation();
-  if (!isAskQuestionToolRow(row) || row.Visibility === "hidden") return null;
   const tool = row.Tool;
   const presentation = tool.Presentation;
   const copyText = askQuestionCopyText(row);

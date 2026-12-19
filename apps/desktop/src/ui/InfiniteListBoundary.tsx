@@ -106,7 +106,7 @@ export function InfiniteListBoundary({
   direction,
   state,
 }: Readonly<{
-  direction: "initial" | "previous" | "next" | "replacement";
+  direction: "initial" | "previous" | "next" | "replacement" | "interior";
   state: VirtualizedInfiniteListBoundaryState;
 }>) {
   return (

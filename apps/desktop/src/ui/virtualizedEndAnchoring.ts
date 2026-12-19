@@ -77,6 +77,10 @@ export function useVirtualizedEndAnchoring(mode: VirtualizedEndAnchoring | undef
   return {
     applyScrollRequest,
     cancelScrollRequest,
+    publishFittingEnd: (instance: ListVirtualizer) => {
+      const element = instance.scrollElement;
+      if (element !== null && element.scrollHeight <= element.clientHeight) publish(instance);
+    },
     options:
       mode === undefined
         ? {}

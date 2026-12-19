@@ -1,20 +1,9 @@
+import type { TranscriptAskQuestionToolRow } from "@/app-facade";
 import type { ChatTranscriptCommittedRow } from "@/api";
 
+export { isAskQuestionToolRow, type TranscriptAskQuestionToolRow } from "@/app-facade";
 export type TranscriptTool = NonNullable<ChatTranscriptCommittedRow["Tool"]>;
 export type TranscriptToolPresentation = NonNullable<TranscriptTool["Presentation"]>;
-type TranscriptAskQuestionPresentation = Omit<TranscriptToolPresentation, "Presentation"> &
-  Readonly<{ Presentation: "ask_question" }>;
-
-export type TranscriptAskQuestionToolRow = Omit<ChatTranscriptCommittedRow, "Kind" | "Tool"> &
-  Readonly<{
-    Kind: "tool";
-    Tool: Omit<TranscriptTool, "Presentation"> &
-      Readonly<{ Presentation: TranscriptAskQuestionPresentation }>;
-  }>;
-
-export function isAskQuestionToolRow(row: ChatTranscriptCommittedRow): row is TranscriptAskQuestionToolRow {
-  return row.Kind === "tool" && row.Tool?.Presentation?.Presentation === "ask_question";
-}
 
 export function askQuestionCopyText(row: TranscriptAskQuestionToolRow): string {
   const tool = row.Tool;

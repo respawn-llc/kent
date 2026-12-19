@@ -55,7 +55,7 @@ export function WindowChromeFrame({
         }}
       />
       <div
-        className={`app-region-no-drag fixed top-[8px] z-30 flex h-6 items-center ${macOS ? "left-[var(--native-home-link-left-macos)]" : "right-[var(--space-4)]"}`}
+        className={`fixed top-[8px] z-30 flex h-6 items-center ${macOS ? "pointer-events-none left-[var(--native-home-link-left-macos)] right-[var(--space-4)] [&>*]:pointer-events-auto" : "app-region-no-drag right-[var(--space-4)]"}`}
         data-testid="app-chrome-navigation"
       >
         {controls}

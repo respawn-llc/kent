@@ -1,8 +1,10 @@
 import type { ChatTranscriptPage, ChatTranscriptPayloadByKind, ContractError } from "@/api";
 
 import type { TranscriptProvisionalItem, TranscriptRenderItem } from "./renderSlots";
+import type { TranscriptSelection } from "./selection";
 
 export type CommittedRow = ChatTranscriptPayloadByKind["committed_row"];
+export type TranscriptLocator = CommittedRow["Locator"];
 export type Hydration = ChatTranscriptPayloadByKind["hydration"];
 export type RuntimeActivity = ChatTranscriptPayloadByKind["runtime_read_model_update"]["Activity"];
 export type CompactionStatus = ChatTranscriptPayloadByKind["compaction_status"];
@@ -32,14 +34,16 @@ export type TranscriptPageRequest = Readonly<{
   cursor: number;
 }>;
 export type TranscriptWindowInput =
+  | Readonly<{ kind: "selection"; selection: TranscriptSelection }>
   | Readonly<{ kind: "committed-row"; row: CommittedRow }>
   | Readonly<{ kind: "live-fact"; fact: TranscriptLiveFact }>
   | Readonly<{ kind: "runtime-activity"; activity: RuntimeActivity }>
   | Readonly<{ kind: "compaction-status"; status: CompactionStatus }>
   | Readonly<{ kind: "tail-following"; following: boolean }>
+  | Readonly<{ kind: "history-scroll" }>
   | Readonly<{
       kind: "history-viewport";
-      rows: readonly CommittedRow[];
+      rows: readonly Readonly<{ Locator: TranscriptLocator }>[];
       edges: Readonly<Record<TranscriptDirection, boolean>>;
     }>
   | Readonly<{ kind: "opening-success"; permit: symbol; page: ChatTranscriptPage }>
@@ -48,8 +52,7 @@ export type TranscriptWindowInput =
       kind: "initial-hydration" | "scratch-hydration" | "reattachment-hydration";
       hydration: Hydration;
     }>
-  // Direction is the latest deliberate travel direction. Only a new deliberate edge visit emits this
-  // input, never layout or a settled request. Visits during a pending read are consumed, not queued.
+  // The viewport can visit a new cursor at the same edge after a page settles.
   | Readonly<{ kind: "edge-visit"; direction: TranscriptDirection; older: boolean; newer: boolean }>
   | Readonly<{ kind: "page-success"; request: TranscriptPageRequest; page: ChatTranscriptPage }>
   | Readonly<{ kind: "page-failure"; request: TranscriptPageRequest; error: Error }>
@@ -58,13 +61,21 @@ export type TranscriptWindowInput =
   | Readonly<{ kind: "observation-loss" }>
   | Readonly<{ kind: "opening-retry" }>
   | Readonly<{ kind: "retry"; direction: TranscriptDirection }>
+  | Readonly<{ kind: "retry-gap"; leftCursor: number }>
   | Readonly<{ kind: "dispose" }>;
 export type TranscriptBoundary =
   | Readonly<{ kind: "idle"; cursor: number | null }>
   | Readonly<{ kind: "loading"; cursor: number }>
   | Readonly<{ kind: "error"; cursor: number; error: Error }>;
 export type TranscriptWindowSnapshot = Readonly<{
+  selection?: TranscriptSelection;
   canTrimHistory?: boolean;
+  historyGaps?: readonly Readonly<{
+    leftCursor: number;
+    anchor: TranscriptLocator;
+    side: "before" | "after";
+    boundary: Exclude<TranscriptBoundary, { kind: "idle" }>;
+  }>[];
   showsLive: boolean;
   thinkingStatus: ThinkingStatusPresentation | null;
   items: readonly TranscriptRenderItem[];
