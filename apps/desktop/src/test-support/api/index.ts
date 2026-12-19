@@ -5,7 +5,13 @@ export {
   emitSessionSettingsSnapshot,
 } from "./sessionSettingsFixtures";
 export { attentionSubscriptionRoute, emitQuestionBatchRevision } from "./attentionFixtures";
-export { openCodeGoQuotaRoute, openCodeRefusalPageRoute, openCodeSwitchPageRoute } from "./openCodeFixtures";
+export {
+  openCodeBillingFailurePageRoute,
+  openCodeGoQuotaRoute,
+  openCodeOrdinaryThrottlingPageRoute,
+  openCodeRefusalPageRoute,
+  openCodeSwitchPageRoute,
+} from "./openCodeFixtures";
 import {
   create,
   decode,

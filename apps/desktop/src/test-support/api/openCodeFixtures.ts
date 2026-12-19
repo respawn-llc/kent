@@ -84,8 +84,55 @@ export function openCodeRefusalPageRoute(
     ],
     providerRefusals: [quota, credit],
   });
+  return openCodeFailurePageRoute(sessionId, [quota, credit, exhausted]);
+}
+
+export function openCodeOrdinaryThrottlingPageRoute(sessionId: string, connectionId: string): FakeRoute {
+  const throttling = [OpenCodeGoQuotaWindow.WEEK, OpenCodeGoQuotaWindow.MONTH].map((window) =>
+    create(T.ProviderRefusalFactsSchema, {
+      connectionId,
+      window,
+      reason: T.ProviderRefusalReason.OPENCODE_RATE_LIMITED,
+      retryAfter: { seconds: 2n, nanos: 0 },
+      resetAt: { seconds: 1893474000n, nanos: 0 },
+    }),
+  );
+  return openCodeFailurePageRoute(sessionId, throttling);
+}
+
+type CoolingConnectionFixture = Readonly<{ id: string; availableAtSeconds: number }>;
+
+export function openCodeBillingFailurePageRoute(
+  sessionId: string,
+  goMembers: readonly (CoolingConnectionFixture & { window: "week" | "fiveHours" })[],
+  consoleMember: CoolingConnectionFixture,
+): FakeRoute {
+  const unavailable = create(T.ConnectionsUnavailableSchema, {
+    members: [...goMembers, consoleMember].map(({ id, availableAtSeconds }) => ({
+      id,
+      availableAt: { seconds: BigInt(availableAtSeconds), nanos: 0 },
+    })),
+    providerRefusals: [
+      ...goMembers.map(({ id, window }) => ({
+        connectionId: id,
+        window: window === "week" ? OpenCodeGoQuotaWindow.WEEK : OpenCodeGoQuotaWindow.FIVE_HOURS,
+        reason: T.ProviderRefusalReason.OPENCODE_GO_QUOTA_EXHAUSTED,
+      })),
+      {
+        connectionId: consoleMember.id,
+        reason: T.ProviderRefusalReason.OPENCODE_CREDIT_LIMIT_EXCEEDED,
+      },
+    ],
+  });
+  return openCodeFailurePageRoute(sessionId, [unavailable]);
+}
+
+function openCodeFailurePageRoute(
+  sessionId: string,
+  failures: readonly (T.ProviderRefusalFacts | T.ConnectionsUnavailable)[],
+): FakeRoute {
   const common = { visibility: T.EntryVisibility.ONGOING, integrity: T.RowIntegrity.VALID };
-  const rows = [quota, credit, exhausted].flatMap((facts, index) => {
+  const rows = failures.flatMap((facts, index) => {
     const locator = { eventSequence: BigInt(index + 1), rowOrdinal: 1 };
     const providerFailure =
       facts.$typeName === "kent.api.transcript.ConnectionsUnavailable"

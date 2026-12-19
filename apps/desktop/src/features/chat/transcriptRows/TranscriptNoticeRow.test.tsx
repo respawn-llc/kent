@@ -1,9 +1,15 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeAll, expect, it } from "bun:test";
 import type { ChatTranscriptCommittedRow } from "@/api";
 import { appI18n, initializeI18n } from "@/i18n";
-import { openCodeRefusalPageRoute, openCodeSwitchPageRoute } from "@/test-support/api";
+import {
+  type FakeRoute,
+  openCodeBillingFailurePageRoute,
+  openCodeOrdinaryThrottlingPageRoute,
+  openCodeRefusalPageRoute,
+  openCodeSwitchPageRoute,
+} from "@/test-support/api";
 import { createTestServices, TestAppProviders } from "@/test-support/app-services";
 import { target as sessionTarget } from "@/test-support/chat-runtime";
 
@@ -11,6 +17,25 @@ import { TranscriptNoticeRow } from "./TranscriptNoticeRow";
 import { TranscriptNoticeReviewerSlot } from "./TranscriptNoticeReviewerSlot";
 
 beforeAll(initializeI18n);
+
+async function renderOpenCodeFailures(
+  sessionId: string,
+  route: FakeRoute,
+  kinds: readonly ChatTranscriptCommittedRow["Kind"][],
+) {
+  const services = createTestServices([route]);
+  const page = await services.api.chat.getTranscriptPage({ ...sessionTarget, sessionID: sessionId });
+  expect(page.entries.map((row) => row.Kind)).toEqual([...kinds]);
+  return render(
+    <TestAppProviders skipAnimations services={services}>
+      {page.entries.map((row) => (
+        <article key={`${String(row.Locator.event_sequence)}:${String(row.Locator.row_ordinal)}`}>
+          <TranscriptNoticeReviewerSlot row={row} />
+        </article>
+      ))}
+    </TestAppProviders>,
+  );
+}
 
 it.each([
   ["different-connection", [0, 1, 4, 5]],
@@ -25,31 +50,15 @@ it.each([
     const goId = `go-${crypto.randomUUID()}`;
     const consoleId = `console-${crypto.randomUUID()}`;
     const readDisplayedRows = async (version: "baseline" | typeof variant) => {
-      const services = createTestServices([
+      const view = await renderOpenCodeFailures(
+        sessionId,
         openCodeRefusalPageRoute(
           sessionId,
           version === "different-connection" ? `renamed-${goId}` : goId,
           consoleId,
           version === "different-connection" ? "baseline" : version,
         ),
-      ]);
-      const page = await services.api.chat.getTranscriptPage({ ...sessionTarget, sessionID: sessionId });
-      expect(page.entries.map((row) => row.Kind)).toEqual([
-        "reviewer_error",
-        "notice",
-        "reviewer_error",
-        "notice",
-        "reviewer_error",
-        "notice",
-      ]);
-      const view = render(
-        <TestAppProviders skipAnimations services={services}>
-          {page.entries.map((row) => (
-            <article key={`${String(row.Locator.event_sequence)}:${String(row.Locator.row_ordinal)}`}>
-              <TranscriptNoticeReviewerSlot row={row} />
-            </article>
-          ))}
-        </TestAppProviders>,
+        ["reviewer_error", "notice", "reviewer_error", "notice", "reviewer_error", "notice"],
       );
       try {
         return await waitFor(() => {
@@ -73,6 +82,83 @@ it.each([
     ]);
   },
 );
+
+it("shows the reported window for ordinary OpenCode throttling in both transcript rows", async () => {
+  const sessionId = crypto.randomUUID();
+  await renderOpenCodeFailures(
+    sessionId,
+    openCodeOrdinaryThrottlingPageRoute(sessionId, `go-${crypto.randomUUID()}`),
+    ["reviewer_error", "notice", "reviewer_error", "notice"],
+  );
+  const [weeklyReviewer, weeklyNotice, monthlyReviewer, monthlyNotice] =
+    await screen.findAllByRole("article");
+  const week = appI18n.t("subscriptionUsage.week");
+  const month = appI18n.t("subscriptionUsage.month");
+  for (const [row, window, other] of [
+    [weeklyReviewer, week, month],
+    [weeklyNotice, week, month],
+    [monthlyReviewer, month, week],
+    [monthlyNotice, month, week],
+  ] as const) {
+    expect(row).toBeVisible();
+    expect(row).toHaveTextContent(window);
+    expect(row).not.toHaveTextContent(other);
+  }
+});
+
+it("keeps the terminal Console Billing action visible and all refusal and cooldown facts copyable", async () => {
+  const user = userEvent.setup();
+  const sessionId = crypto.randomUUID();
+  const goMembers = (
+    [
+      [`go-east-${"inference-".repeat(22)}fixture`, "week"],
+      [`go-west-${"inference-".repeat(22)}fixture`, "fiveHours"],
+    ] as const
+  ).map(([id, window], index) => ({
+    id,
+    window,
+    availableAtSeconds: 1893456300 + index * 60,
+  }));
+  const consoleMember = { id: "console-balance", availableAtSeconds: 1893456420 };
+  await renderOpenCodeFailures(
+    sessionId,
+    openCodeBillingFailurePageRoute(sessionId, goMembers, consoleMember),
+    ["reviewer_error", "notice"],
+  );
+  const diagnosis = (connection: string, detail: string) =>
+    appI18n.t("subscriptionUsage.openCode.connectionDiagnosis", { connection, diagnosis: detail });
+  const billing = diagnosis(consoleMember.id, appI18n.t("subscriptionUsage.openCode.creditLimitExceeded"));
+  const goReasons = goMembers.map(({ id, window }) =>
+    diagnosis(
+      id,
+      appI18n.t("subscriptionUsage.openCode.goQuotaExhaustedWindow", {
+        window: appI18n.t(`subscriptionUsage.${window}`),
+      }),
+    ),
+  );
+  for (const article of await screen.findAllByRole("article")) {
+    const row = within(article);
+    const diagnostic = row.getByRole("paragraph");
+    expect(diagnostic).toBeVisible();
+    expect(diagnostic.textContent.length).toBeLessThanOrEqual(601);
+    expect(diagnostic).toHaveTextContent(billing);
+    await navigator.clipboard.writeText(`fixture-${crypto.randomUUID()}`);
+    await user.click(row.getByRole("button", { name: appI18n.t("chatTranscript.copy") }));
+    await waitFor(async () => {
+      const copied = await navigator.clipboard.readText();
+      expect(copied.length).toBeGreaterThan(600);
+      for (const reason of [...goReasons, billing]) expect(copied).toContain(reason);
+      for (const { id, availableAtSeconds } of [...goMembers, consoleMember]) {
+        expect(copied).toContain(
+          appI18n.t("chatTranscript.notice.connectionAvailableAfter", {
+            id,
+            time: new Date(availableAtSeconds * 1000).toLocaleString(),
+          }),
+        );
+      }
+    });
+  }
+});
 
 it("keeps the complete connection-switch warning visible without disclosure", async () => {
   const previous = "previous-connection-".repeat(50);
