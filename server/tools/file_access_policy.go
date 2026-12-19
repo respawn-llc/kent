@@ -187,6 +187,7 @@ func NewFileAccessPolicy(config FileAccessPolicyConfig) (*FileAccessPolicy, erro
 type FileAccessCall struct {
 	policy      *FileAccessPolicy
 	prepared    bool
+	cacheRoots  []FilesystemRoot
 	disclosures map[string]preparedFileAccessTarget
 	authorized  map[string]struct{}
 }
@@ -281,6 +282,7 @@ func (c *FileAccessCall) Prepare(ctx context.Context, targets []FileAccessTarget
 	}
 
 	p := c.policy
+	c.cacheRoots = nativeFileCacheRoots()
 	ordered := make([]FileAccessTarget, 0, len(targets))
 	outside := make([]FileAccessTarget, 0, len(targets))
 	disclosures := make(map[string]preparedFileAccessTarget, len(targets))
@@ -328,7 +330,7 @@ func (c *FileAccessCall) Prepare(ctx context.Context, targets []FileAccessTarget
 		disclosures[target.RequestedPath] = prepared
 		ordered = append(ordered, prepared.target)
 
-		reason, err := p.authorizationReason(target.ResolvedPath)
+		reason, err := p.authorizationReason(target.ResolvedPath, c.cacheRoots)
 		if err != nil {
 			return FileAccessOutcome{Kind: FileAccessPolicyFailed, Request: p.request(target.RequestedPath, target.ResolvedPath), Cause: err}
 		}
@@ -431,7 +433,7 @@ func (c *FileAccessCall) authorizePrepared(requestedPath string, resolvedPath st
 			Cause:   fmt.Errorf("file access target %q changed after approval", requestedPath),
 		}
 	}
-	reason, err := p.authorizationReason(resolvedPath)
+	reason, err := p.authorizationReason(resolvedPath, c.cacheRoots)
 	if err != nil {
 		return FileAccessOutcome{Kind: FileAccessPolicyFailed, Request: req, Cause: err}
 	}
@@ -448,7 +450,7 @@ func (c *FileAccessCall) authorizePrepared(requestedPath string, resolvedPath st
 	return FileAccessOutcome{Kind: FileAccessAllowed, Request: req, Reason: FileAccessReasonCallAllow}
 }
 
-func (p *FileAccessPolicy) authorizationReason(resolvedPath string) (*FileAccessReason, error) {
+func (p *FileAccessPolicy) authorizationReason(resolvedPath string, cacheRoots []FilesystemRoot) (*FileAccessReason, error) {
 	insideWorkspace, err := p.isWithinTrustedRoot(resolvedPath)
 	if err != nil {
 		return nil, fmt.Errorf("workspace boundary check: %w", err)
@@ -459,7 +461,7 @@ func (p *FileAccessPolicy) authorizationReason(resolvedPath string) (*FileAccess
 	if IsPathInTemporaryDir(resolvedPath) {
 		return fileAccessReason(FileAccessReasonTemporaryAllow), nil
 	}
-	if p.isWithinCacheRoot(resolvedPath) {
+	if p.isWithinCacheRoot(resolvedPath, cacheRoots) {
 		return fileAccessReason(FileAccessReasonCacheAllow), nil
 	}
 	if p.allowOutsideWorkspace {
@@ -480,8 +482,8 @@ func (p *FileAccessPolicy) authorizationReason(resolvedPath string) (*FileAccess
 	return nil, nil
 }
 
-func (p *FileAccessPolicy) isWithinCacheRoot(resolvedPath string) bool {
-	for _, root := range nativeFileCacheRoots() {
+func (p *FileAccessPolicy) isWithinCacheRoot(resolvedPath string, cacheRoots []FilesystemRoot) bool {
+	for _, root := range cacheRoots {
 		inside, err := filesystemRootContains(root, resolvedPath)
 		if err != nil {
 			slog.Warn("native file cache boundary check failed", "path", resolvedPath, "cache_root", root.RealPath, "error", err)
@@ -548,11 +550,11 @@ func filesystemRootContains(root FilesystemRoot, real string) (bool, error) {
 	if root.RealPath == "" {
 		return false, nil
 	}
-	_, relErr := filepath.Rel(root.RealPath, real)
+	relative, relErr := filepath.Rel(root.RealPath, real)
 	if root.Info == nil {
-		return relErr == nil && pathWithinExactRoot(real, root.RealPath), nil
+		return relErr == nil && relativePathIsWithinRoot(relative), nil
 	}
-	if relErr == nil && pathWithinExactRoot(real, root.RealPath) {
+	if relErr == nil && relativePathIsWithinRoot(relative) {
 		return true, nil
 	}
 
@@ -583,16 +585,9 @@ func filesystemRootContains(root FilesystemRoot, real string) (bool, error) {
 	return false, nil
 }
 
-func pathWithinExactRoot(path string, root string) bool {
-	path = filepath.Clean(path)
-	root = filepath.Clean(root)
-	if path == root {
-		return true
-	}
-	if !strings.HasSuffix(root, string(filepath.Separator)) {
-		root += string(filepath.Separator)
-	}
-	return strings.HasPrefix(path, root)
+func relativePathIsWithinRoot(relative string) bool {
+	return relative == "." ||
+		(relative != ".." && !filepath.IsAbs(relative) && !strings.HasPrefix(relative, ".."+string(filepath.Separator)))
 }
 
 func cloneOptionalString(value *string) *string {

@@ -101,9 +101,6 @@ func TestFileAccessPolicyAllowsCacheCreationTargetWithoutApproval(t *testing.T) 
 	home := nonTemporaryDirectoryForTest(t)
 	setUserHomeForFileAccessTest(t, home)
 	target := filepath.Join(home, ".cache", "busy-task-flow", "new-run", "created.md")
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		t.Fatalf("create cache parent: %v", err)
-	}
 	assertFileAccessPolicyAllowsWithoutApproval(t, target)
 }
 
@@ -340,6 +337,15 @@ func TestFileAccessPolicyMissingLocalAppDataPreservesOrdinaryAccess(t *testing.T
 	workspace := nonTemporaryDirectoryForTest(t)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("LOCALAPPDATA", "")
+	homeCacheFile := filepath.Join(home, ".cache", "fixture.md")
+	if err := os.MkdirAll(filepath.Dir(homeCacheFile), 0o755); err != nil {
+		t.Fatalf("create home cache: %v", err)
+	}
+	if err := os.WriteFile(homeCacheFile, []byte("fixture"), 0o644); err != nil {
+		t.Fatalf("write home cache fixture: %v", err)
+	}
+	assertFileAccessPolicyAllowsWithoutApproval(t, homeCacheFile)
+
 	target := filepath.Join(workspace, "workspace.md")
 	if err := os.WriteFile(target, []byte("fixture"), 0o644); err != nil {
 		t.Fatalf("write workspace fixture: %v", err)
@@ -365,6 +371,23 @@ func TestFileAccessPolicyMissingLocalAppDataPreservesOrdinaryAccess(t *testing.T
 	if harness.approvalCalls != 1 {
 		t.Fatalf("approval calls = %d, want 1", harness.approvalCalls)
 	}
+}
+
+func TestFileAccessPolicyUncreatedLocalAppDataPreservesHomeCache(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows LocalAppData")
+	}
+	home := nonTemporaryDirectoryForTest(t)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("LOCALAPPDATA", filepath.Join(nonTemporaryDirectoryForTest(t), "not-created"))
+	target := filepath.Join(home, ".cache", "fixture.md")
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatalf("create home cache: %v", err)
+	}
+	if err := os.WriteFile(target, []byte("fixture"), 0o644); err != nil {
+		t.Fatalf("write home cache fixture: %v", err)
+	}
+	assertFileAccessPolicyAllowsWithoutApproval(t, target)
 }
 
 func TestFileAccessPolicyCacheBoundaryUsesResolvedDestination(t *testing.T) {
@@ -413,6 +436,59 @@ func TestFileAccessPolicyCacheBoundaryUsesResolvedDestination(t *testing.T) {
 	if harness.approvalCalls != 1 {
 		t.Fatalf("approval calls = %d, want 1", harness.approvalCalls)
 	}
+}
+
+func TestFileAccessPolicyRejectsHomeWideCacheRedirect(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("home cache redirection")
+	}
+	home := nonTemporaryDirectoryForTest(t)
+	setUserHomeForFileAccessTest(t, home)
+	if err := os.Symlink(home, filepath.Join(home, ".cache")); err != nil {
+		t.Skipf("directory symlink unavailable: %v", err)
+	}
+	target := filepath.Join(home, "ordinary.md")
+	if err := os.WriteFile(target, []byte("fixture"), 0o644); err != nil {
+		t.Fatalf("write ordinary fixture: %v", err)
+	}
+	assertFileAccessPolicyRequestsApproval(t, target)
+}
+
+func TestFileAccessPolicyRejectsAncestorCacheRedirect(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("home cache redirection")
+	}
+	ancestor := nonTemporaryDirectoryForTest(t)
+	home := filepath.Join(ancestor, "home")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatalf("create home fixture: %v", err)
+	}
+	setUserHomeForFileAccessTest(t, home)
+	if err := os.Symlink(ancestor, filepath.Join(home, ".cache")); err != nil {
+		t.Skipf("directory symlink unavailable: %v", err)
+	}
+	target := filepath.Join(ancestor, "ordinary.md")
+	if err := os.WriteFile(target, []byte("fixture"), 0o644); err != nil {
+		t.Fatalf("write ordinary fixture: %v", err)
+	}
+	assertFileAccessPolicyRequestsApproval(t, target)
+}
+
+func TestFileAccessPolicyAllowsNarrowCacheRedirect(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("home cache redirection")
+	}
+	home := nonTemporaryDirectoryForTest(t)
+	cache := nonTemporaryDirectoryForTest(t)
+	setUserHomeForFileAccessTest(t, home)
+	if err := os.Symlink(cache, filepath.Join(home, ".cache")); err != nil {
+		t.Skipf("directory symlink unavailable: %v", err)
+	}
+	target := filepath.Join(cache, "fixture.md")
+	if err := os.WriteFile(target, []byte("fixture"), 0o644); err != nil {
+		t.Fatalf("write redirected cache fixture: %v", err)
+	}
+	assertFileAccessPolicyAllowsWithoutApproval(t, target)
 }
 
 func TestFileAccessPolicyDoesNotTrustCacheSibling(t *testing.T) {

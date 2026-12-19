@@ -34,6 +34,7 @@
 - On Windows, recognize `~/.cache` and only `pip\Cache` and `D3DSCache` under LocalAppData.
 - On Linux, recognize `~/.cache` and an absolute `XDG_CACHE_HOME` that does not resolve to the server user's home, an ancestor of home, or `/`. A separate cache directory outside home is allowed.
 - Commit focused automated coverage of the shared approval rules and reuse the existing native-tool integration coverage. Do not build a separate integration suite for the cache allowance.
+- A redirected fixed cache root may qualify when its destination is narrower than the server user's home boundary; the home directory and its ancestors are excluded under the approved XDG boundary. With Windows LocalAppData unavailable, `~/.cache` remains eligible when it resolves to its conventional home-cache location.
 - Have separate QA exercise all three native tools using disposable caches and Workspaces. Use `edit` on a fixture at `~/.cache/busy-task-flow/<task>/kent/<run>/live-verification.md`, create a file with `patch`, and open a fixture with `view_image`. Verify no outside-Workspace approval for those operations or an alias into a recognized cache. Verify ordinary approval for a neighboring non-cache path and a link out of a cache. Verify that an edit to a sibling managed Worktree inside a cache is denied without an approval prompt.
 - Record runtime evidence for macOS, Linux, and Windows, including platform-specific cache paths and Windows junctions. Cross-compilation does not count as runtime evidence. Do not touch real user caches.
 
@@ -55,6 +56,11 @@
    - Discover cache roots during the shared authorization decision. Skip and diagnose unusable optional roots so policy creation and ordinary approval remain available.
    - Reuse resolved filesystem roots and targets for containment. Accept directory roots only, preserve actual filesystem identity, and keep the Windows LocalAppData boundary to the approved cache children.
    - Consolidate cache policy coverage in a dedicated test file and verify unusable XDG and LocalAppData settings preserve ordinary access.
+5. [x] Correct valid implementation-review findings within the approved Design.
+   - [x] Keep `~/.cache` available on Windows when LocalAppData is missing or unusable, while excluding home-cache redirects that cover the home directory or an ancestor.
+   - [x] Resolve Windows junction destinations before admitting the two named LocalAppData cache roots. Remove redundant overlapping root admission and keep cache discovery to once per authorization call.
+   - [x] Preserve first-write access beneath a missing conventional cache root and use one component-aware lexical containment check.
+   - [x] Keep Windows runtime verification assigned to separate QA; cross-compilation is recorded as build evidence only.
 
 ## Testing
 
