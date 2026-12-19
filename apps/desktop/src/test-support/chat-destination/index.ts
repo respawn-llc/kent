@@ -41,3 +41,13 @@ export {
   type User,
 } from "./conversation";
 export { chromeID, ChromeSurface } from "./conversationChrome";
+export {
+  boundedPage,
+  expectOnScreen,
+  mountPagedHistory,
+  olderEdge,
+  rowHeight,
+  setHistoryDetail,
+  transcriptRowHeight,
+  type PageRead,
+} from "./history";

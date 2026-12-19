@@ -5,30 +5,35 @@ import type { ChatTranscriptPage } from "@/api";
 import { appI18n } from "@/i18n";
 import {
   assistant,
+  boundedPage,
   choose,
-  closeOptions,
   entry,
   expandTool,
+  expectOnScreen,
   expectOrder,
   handler,
   history,
   identifyOptions,
   measureOffsets,
-  menuTrigger,
   mountedChat,
+  mountPagedHistory,
   notice,
+  olderEdge,
   reasoning,
   reduceMotion,
   reportPatch,
+  rowHeight,
   rowStart,
   rowTop,
   scroll,
   setCompact,
+  setHistoryDetail,
   settleLayout,
   text,
   tool,
+  transcriptRowHeight,
   userRow,
-  type Chat,
+  type PageRead,
   type User,
 } from "@/test-support/chat-destination";
 import { deferred, hydration, transcriptPage } from "@/test-support/chat-runtime";
@@ -42,13 +47,6 @@ beforeEach(() => {
 afterEach(() => {
   restoreStorage();
 });
-
-type PageRead = NonNullable<Parameters<Chat["services"]["api"]["chat"]["getTranscriptPage"]>[1]>;
-const rowHeight = 40;
-
-function transcriptRowHeight(element: HTMLElement, height = rowHeight) {
-  return element.getAttribute("role") === "listitem" ? height : undefined;
-}
 
 function measureTranscriptRows(height = rowHeight) {
   measureOffsets((element) => transcriptRowHeight(element, height));
@@ -420,54 +418,6 @@ function seek(direction: PageRead["direction"], page: Segment): PageRead {
   return { direction, value };
 }
 
-function mountPagedHistory(tail: ChatTranscriptPage, height: number, itemHeight = rowHeight) {
-  const measureObservedHeight = (element: HTMLElement) =>
-    element.firstElementChild?.hasAttribute("data-virtual-boundary")
-      ? 48
-      : transcriptRowHeight(element, itemHeight);
-  measureOffsets(measureObservedHeight);
-  const requests: (PageRead | null)[] = [];
-  const pending: ReturnType<typeof deferred<ChatTranscriptPage>>[] = [];
-  const mounting = mountedChat(
-    tail.entries,
-    (services) => {
-      vi.spyOn(services.api.chat, "getTranscriptPage").mockImplementation(async (_, read) => {
-        requests.push(read ?? null);
-        if (requests.length === 1 && read === undefined) return tail;
-        const request = deferred<ChatTranscriptPage>();
-        pending.push(request);
-        return request.promise;
-      });
-    },
-    { olderCursor: tail.olderCursor, height, measureObservedHeight },
-  );
-  let observed = 1; // mountedChat.hydrate waits for the opening request.
-  async function take(read: PageRead | null) {
-    await waitFor(() => {
-      expect(requests.slice(observed)).toEqual([read]);
-    });
-    observed++;
-    expect(pending).toHaveLength(1);
-    const request = pending.shift();
-    if (request === undefined) throw new Error("Missing admitted page read.");
-    return request;
-  }
-  async function deliverPage(read: PageRead | null, page: ChatTranscriptPage) {
-    const request = await take(read);
-    await act(async () => {
-      request.resolve(page);
-    });
-    await settleLayout();
-  }
-  async function stable() {
-    await settleLayout();
-    expect(requests[0]).toBeNull();
-    expect(requests).toHaveLength(observed);
-    expect(pending).toHaveLength(0);
-  }
-  return { ...mounting, requests, take, deliverPage, stable };
-}
-
 function makeLongChat() {
   const fixture = mountPagedHistory(historyPage("T"), historyViewportHeight, historyRowHeight);
   const deliver = async (read: PageRead | null, page: Segment) =>
@@ -484,11 +434,6 @@ function makeLongChat() {
   return { ...fixture, openCompact, deliver };
 }
 
-async function olderEdge(list: HTMLElement) {
-  scroll(list, 0, "older");
-  await settleLayout();
-}
-
 async function newerEdge(list: HTMLElement) {
   scroll(list, list.scrollHeight - list.clientHeight, "newer");
   await settleLayout();
@@ -500,34 +445,10 @@ async function moveToB(fixture: ReturnType<typeof makeLongChat>, list: HTMLEleme
   await fixture.stable();
 }
 
-function expectOnScreen(list: HTMLElement, marker: string) {
-  const top = rowTop(list, marker);
-  expect(top).toBeGreaterThanOrEqual(0);
-  expect(top).toBeLessThan(list.clientHeight);
-}
-
 function expectAboveScreen(list: HTMLElement, marker: string) {
   const row = entry(marker);
   if (row === undefined) throw new Error(`Missing transcript fixture row: ${marker}`);
   expect(rowTop(list, marker) + row.offsetHeight).toBeLessThanOrEqual(0);
-}
-
-function boundedPage(
-  older: number | null,
-  newer: number | null,
-  entries: ChatTranscriptPage["entries"],
-): ChatTranscriptPage {
-  return { ...transcriptPage(older), newerCursor: newer, hasMoreBelow: newer !== null, entries };
-}
-
-async function showHistoryDetail(user: User, detail: "errors" | "tools") {
-  await user.click(menuTrigger());
-  const option = await screen.findByRole("menuitemcheckbox", {
-    name: appI18n.t(`chat.history.${detail}`),
-    checked: false,
-  });
-  await user.click(option);
-  await closeOptions(user);
 }
 
 it("keeps a subscribed message in the current segment while earlier pages fill its viewport", async () => {
@@ -589,7 +510,7 @@ it("recovers already skipped tools when the selection expands during an interior
   expectOnScreen(list, last);
   const anchor = rowTop(list, first);
 
-  await showHistoryDetail(user, "errors");
+  await setHistoryDetail(user, "errors");
   await fixture.deliverPage({ direction: "newer", value: 100 }, detailPage(0));
   const inFlight = await fixture.take({ direction: "newer", value: 200 });
   expect(history().queryByText(details[0])).not.toBeInTheDocument();
@@ -652,7 +573,7 @@ it("offers Retry when restoring tools beyond the last message at a filtered-empt
   expect(history().queryByText(detail)).not.toBeInTheDocument();
   expect(history().queryByText(newest)).not.toBeInTheDocument();
   const anchor = rowTop(list, first);
-  await showHistoryDetail(user, "tools");
+  await setHistoryDetail(user, "tools");
   const boundary = { direction: "newer", value: 100 } as const;
   const blocked = await fixture.take(boundary);
   await act(async () => {
@@ -793,6 +714,41 @@ it("releases hidden segments, scans them in both directions after eviction, and 
   expect(history().getAllByText(gapMarker("G1"))).toHaveLength(1);
   await expandTool(user, gapMarker("G1"), gapPayload("G1"));
 });
+
+it.each(["older", "newer"] as const)(
+  "fills a compact-empty tail after Jump to latest following a scroll toward %s messages",
+  async (direction) => {
+    reduceMotion();
+    const user = userEvent.setup({ delay: null });
+    const fixture = makeLongChat();
+    const list = await fixture.openCompact(user);
+    await moveToB(fixture, list);
+    await olderEdge(list);
+    for (const page of ["G4", "G3", "G2", "G1", "A3"] as const) {
+      await fixture.deliver(seek("older", page), page);
+    }
+    const start = rowStart(list, firstMarker("B")) + 4 * historyRowHeight;
+    scroll(list, start, "older");
+    await fixture.stable();
+    const offset = start + (direction === "older" ? -1 : 1) * historyRowHeight;
+    scroll(list, offset, direction);
+    await fixture.stable();
+    expect(list.scrollTop).toBe(offset);
+    expectOnScreen(list, "B message 6");
+    expect(history().queryByText(lastMarker("C"))).not.toBeInTheDocument();
+
+    await user.click(await screen.findByRole("button", { name: appI18n.t("chat.tail.jump") }));
+    await fixture.deliver(null, "T");
+    expect(history().queryByText("B message 6")).not.toBeInTheDocument();
+    expect(history().queryByText(tailMarker)).not.toBeInTheDocument();
+    await fixture.deliver(seek("older", "C"), "C");
+    await fixture.stable();
+    expectOnScreen(list, lastMarker("C"));
+    expect(history().getAllByText(lastMarker("C"))).toHaveLength(1);
+    expect(history().queryByText(tailMarker)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: appI18n.t("chat.tail.jump") })).not.toBeInTheDocument();
+  },
+);
 
 it.each(["success", "failure"] as const)(
   "applies the current mode to the exterior page already in flight, with %s recovery",
