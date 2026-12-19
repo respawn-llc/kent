@@ -104,7 +104,7 @@ func (e *Engine) CompactContextForWorkflowContinuation(ctx context.Context) erro
 	if !e.WorkflowContinuationCompactionRequired() {
 		return nil
 	}
-	_, err := e.compactionFlow.CompactContextForWorkflowPostCompletion(ctx)
+	_, err := e.compactionFlow.compactWorkflowContext(ctx, catalogCompactionExecution)
 	return err
 }
 
@@ -114,7 +114,7 @@ func (e *Engine) WorkflowContinuationCompactionRequired() bool {
 
 func (e *Engine) CompactContextForWorkflowPostCompletion(ctx context.Context) (session.CommitReceipt, error) {
 	e.ensureOrchestrationCollaborators()
-	return e.compactionFlow.CompactContextForWorkflowPostCompletion(ctx)
+	return e.compactionFlow.compactWorkflowContext(ctx, catalogCompactionPhase)
 }
 
 // SubmitWorkflowContinuationTurn consumes the prepared compaction boundary
@@ -209,6 +209,7 @@ func (c *defaultContextCompactor) scheduleManualCompaction(
 				pendingCtx,
 				ActiveKindCompaction,
 				compactionModeManual,
+				catalogCompactionExecution,
 
 				instructions,
 				true,
@@ -251,11 +252,12 @@ func (e *Engine) manualCompactionAdmissionError() error {
 	return ErrManualCompactionTooSoon
 }
 
-func (c *defaultContextCompactor) CompactContextForWorkflowPostCompletion(ctx context.Context) (session.CommitReceipt, error) {
+func (c *defaultContextCompactor) compactWorkflowContext(ctx context.Context, purpose catalogCompactionPurpose) (session.CommitReceipt, error) {
 	return c.compactContext(
 		ctx,
 		ActiveKindCompaction,
 		compactionModeWorkflowPostCompletion,
+		purpose,
 
 		compactionInstructionsInput{},
 		false,
@@ -275,7 +277,7 @@ func (c *defaultContextCompactor) compactManualContext(ctx context.Context, inst
 		return session.CommitReceipt{}, err
 	}
 	defer c.steps.ReleaseReservation(reservation)
-	return c.compactContext(ctx, ActiveKindCompaction, compactionModeManual, instructions, true, reservation, onActive, accept, requireEligibility)
+	return c.compactContext(ctx, ActiveKindCompaction, compactionModeManual, catalogCompactionExecution, instructions, true, reservation, onActive, accept, requireEligibility)
 }
 
 func isAgentStepKind(kind ActiveKind) bool {
@@ -314,6 +316,7 @@ func (c *defaultContextCompactor) compactContext(
 	ctx context.Context,
 	activeKind ActiveKind,
 	mode compactionMode,
+	purpose catalogCompactionPurpose,
 
 	instructions compactionInstructionsInput,
 	includePreservedUserMessage bool,
@@ -326,7 +329,11 @@ func (c *defaultContextCompactor) compactContext(
 	e.pauseQueuedUserAutoDrain()
 	defer e.resumeQueuedUserAutoDrain()
 	var receipt session.CommitReceipt
-	err := c.steps.RunNext(ctx, exclusiveStepOptions{ActiveKind: activeKind, Reservation: reservation}, func(stepCtx context.Context, stepID string) error {
+	var execution *catalogCompactionStep
+	if purpose == catalogCompactionExecution {
+		execution = &catalogCompactionStep{}
+	}
+	err := c.steps.RunNext(ctx, exclusiveStepOptions{ActiveKind: activeKind, Reservation: reservation, CatalogCompaction: execution}, func(stepCtx context.Context, stepID string) error {
 		if _, pending := e.generationContextSnapshot().(pendingGenerationContext); pending {
 			return nil
 		}
@@ -345,13 +352,23 @@ func (c *defaultContextCompactor) compactContext(
 		if onActive != nil {
 			onActive()
 		}
+		// Preparing a fresh Session performs real work before the compaction
+		// phase can start. Prepared Sessions still reach the phase's no-op
+		// guards before establishing a new execution.
+		if _, fresh := e.generationContextSnapshot().(freshGenerationContext); fresh {
+			planningSnapshot := e.compactionPlanningSnapshot()
+			if e.compactionPlannerState().mode(planningSnapshot.policy) != "none" {
+				e.startCatalogCompactionExecution(execution)
+			}
+		}
 		if err := e.ensureMetaContextForCompaction(stepCtx, stepID); err != nil {
+			e.startCatalogCompactionExecution(execution)
 			if requireEligibility {
 				return c.reportManualCompactionTechnicalFailure(stepID, err)
 			}
 			return err
 		}
-		_, compactReceipt, err := e.compactNowWithAcceptance(stepCtx, stepID, activeKind, mode, instructions, includePreservedUserMessage, accept, modelRequestRetriesAllowed)
+		_, compactReceipt, err := e.compactNowWithAcceptance(stepCtx, stepID, activeKind, mode, execution, instructions, includePreservedUserMessage, accept, modelRequestRetriesAllowed)
 		receipt = compactReceipt
 		if err == nil || receipt.Committed {
 			e.handoffRuntimeState().ClearRequest()
@@ -434,6 +451,7 @@ func (e *Engine) maybeReserveEagerCompaction(activeKind ActiveKind, resultKind L
 				ActiveKindCompaction,
 
 				compactionModeAuto,
+				nil,
 				compactionInstructionsInput{},
 				false,
 				nil,
@@ -539,7 +557,7 @@ func (e *Engine) currentTokenUsage() int {
 }
 
 func (e *Engine) compactNow(ctx context.Context, stepID string, mode compactionMode, instructionsInput compactionInstructionsInput, includePreservedUserMessage bool) (compactionResult, session.CommitReceipt, error) {
-	return e.compactNowWithAcceptance(ctx, stepID, ActiveKindCompaction, mode, instructionsInput, includePreservedUserMessage, nil, modelRequestRetriesAllowed)
+	return e.compactNowWithAcceptance(ctx, stepID, ActiveKindCompaction, mode, nil, instructionsInput, includePreservedUserMessage, nil, modelRequestRetriesAllowed)
 }
 
 func (e *Engine) compactNowWithAcceptance(
@@ -548,6 +566,7 @@ func (e *Engine) compactNowWithAcceptance(
 	activeKind ActiveKind,
 
 	mode compactionMode,
+	execution *catalogCompactionStep,
 	instructionsInput compactionInstructionsInput,
 	includePreservedUserMessage bool,
 	accept CommandAcceptance,
@@ -569,6 +588,9 @@ func (e *Engine) compactNowWithAcceptance(
 	if len(input) == 0 {
 		return compactionResult{}, session.CommitReceipt{}, nil
 	}
+
+	finishCatalogCompaction := e.beginCatalogCompaction(execution)
+	defer finishCatalogCompaction()
 
 	providerID := e.connectionSnapshot().transportCapabilities.ProviderID
 	persistence := newCompactionPersistence(e)

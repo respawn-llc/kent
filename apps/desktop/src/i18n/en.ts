@@ -6,6 +6,7 @@ import { chatGoalEnglish } from "./chatGoalEn";
 import { executionTargetEnglish } from "./executionTargetEn";
 import { speechEnglish } from "./speechEn";
 import { subscriptionUsageEnglish } from "./subscriptionUsageEn";
+import { projectContentEnglish } from "./projectContentEn";
 
 export const englishResources = {
   translation: {
@@ -264,45 +265,7 @@ export const englishResources = {
       primaryWorkspace: "Primary workspace",
       openProject: "Open project",
       editProject: "Edit {{name}}",
-      prototype: {
-        projectContent: "Project content",
-        tasks: "Tasks",
-        sessions: "Sessions",
-        subagents: "Subagents",
-        projectTasksGrid: "Project tasks",
-        dependenciesColumn: "Dependencies",
-        stageColumn: "Stage",
-        idColumn: "ID",
-        titleColumn: "Title",
-        workflowColumn: "Workflow",
-        editTaskLabels: "Edit labels for {{shortID}}",
-        statusGroups: {
-          active: "Active",
-          backlog: "Backlog",
-          done: "Done",
-        },
-        statusDescriptions: {
-          waiting_question: "Needs an answer",
-          waiting_approval: "Needs approval",
-          interrupted: "Stopped and available to resume",
-          running: "Executing now",
-          queued: "Waiting to execute",
-          active: "In progress",
-          backlog: "Not started",
-          done: "Completed",
-        },
-        taskGroupCount_one: "{{group}}, {{count}} task",
-        taskGroupCount_other: "{{group}}, {{count}} tasks",
-        noLinkedWorkflowsTitle: "No linked workflows",
-        noLinkedWorkflowsBody: "Link a workflow before creating tasks.",
-        noTasksTitle: "No tasks yet",
-        noTasksBody: "Create a task to start work in this project.",
-        jumpToTop: "Jump to top",
-        jumpToBottom: "Jump to bottom",
-        noSessionsTitle: "No sessions",
-        noSessionsBody: "Persisted chats will appear here.",
-        noPromptPreview: "No prompt preview",
-      },
+      prototype: projectContentEnglish,
     },
     chat: { ...chatEnglish, goal: chatGoalEnglish },
     projectEdit: {

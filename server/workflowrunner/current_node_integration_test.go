@@ -45,6 +45,7 @@ import (
 	"core/server/workflowview"
 	"core/server/worktreeservice"
 	"core/shared/config"
+	projectpb "core/shared/protoapi/gen/kent/api/project"
 	runtimepb "core/shared/protoapi/gen/kent/api/runtime"
 	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
@@ -299,7 +300,7 @@ func newCurrentNodeRunnerFixtureForConfig(
 			session.WithPersistedSessionResolver(persisted),
 		}
 	}
-	fixture.runtimes = registry.NewRuntimeRegistry(nil)
+	fixture.runtimes = registry.NewRuntimeRegistry(fixture.metadata)
 	connectionRotation := launch.NewConnectionRotation(testsetup.OpenStore(t, t.TempDir()), 0)
 	var controller *workflowexecution.CurrentNodeController
 	fixture.authority = sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
@@ -574,7 +575,7 @@ func (f *currentNodeRunnerFixture) restartRuntime(t *testing.T) {
 		t.Fatalf("close pre-restart runtime authority: %v", err)
 	}
 
-	f.runtimes = registry.NewRuntimeRegistry(nil)
+	f.runtimes = registry.NewRuntimeRegistry(f.metadata)
 	storeOptions := f.metadata.AuthoritativeSessionStoreOptions()
 	f.authority = sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
 		OpenRunLog:                    testsetup.OpenMemoryRunLog,
@@ -2353,6 +2354,27 @@ func TestCompactAndContinueSessionEstablishesTargetRoleGeneration(t *testing.T) 
 }
 
 func TestWorkflowPostCompletionCompactionReachesCACTargetWithoutSecondSummary(t *testing.T) {
+	t.Run("complete", func(t *testing.T) {
+		testWorkflowPostCompletionCAC(t, false)
+	})
+	t.Run("interrupt-target", func(t *testing.T) {
+		testWorkflowPostCompletionCAC(t, true)
+	})
+}
+
+func testWorkflowPostCompletionCAC(t *testing.T, interrupt bool) {
+	t.Helper()
+	targetStarted, targetRelease := make(chan context.Context, 1), make(chan struct{})
+	target := ScriptedFinalAnswer(`{"commentary":"target done"}`)
+	target.BeforeResponse = func(ctx context.Context) error {
+		targetStarted <- ctx
+		select {
+		case <-targetRelease:
+			return nil
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		}
+	}
 	client := NewCompactingScriptedClient(
 		llm.ProviderCapabilities{
 			ProviderID:               "test",
@@ -2384,9 +2406,11 @@ func TestWorkflowPostCompletionCompactionReachesCACTargetWithoutSecondSummary(t 
 				Input: json.RawMessage(`{"transition":"next_2","commentary":"second done"}`),
 			},
 		),
-		ScriptedFinalAnswer(`{"commentary":"target done"}`),
+		target,
 	)
 	f := newCurrentNodeRunnerFixtureWithClient(t, client)
+	release := sync.OnceFunc(func() { close(targetRelease) })
+	t.Cleanup(release)
 	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNative
 	f.changeConfig(t, f.starter.cfg)
 	workflowID := createCurrentNodeThreeStepWorkflow(
@@ -2401,10 +2425,25 @@ func TestWorkflowPostCompletionCompactionReachesCACTargetWithoutSecondSummary(t 
 	f.startTask(t, task)
 	approval := f.waitForPendingApproval(t, task.ID)
 	f.waitForTaskQuiescence(t, approval.Source.TaskID)
+	source := lazyCompactionSourceMeta(t, f, approval.Source)
+	requireWorkflowCatalogStatus(t, f, source.SessionID, projectpb.SessionStatus_SESSION_STATUS_IDLE)
+	if calls := client.CompactionCalls(); len(calls) != 1 {
+		t.Fatalf("pre-Approval compaction calls = %d, want one", len(calls))
+	}
 	if _, err := f.controller.ApplyPendingApproval(context.Background(), approval.ID); err != nil {
 		t.Fatalf("apply CAC target Approval: %v", err)
 	}
+	var targetCtx context.Context
+	select {
+	case targetCtx = <-targetStarted:
+	case <-time.After(currentNodeRunnerWait):
+		t.Fatal("actual target request never reached provider")
+	}
 	requests := f.waitForModelRequests(t, 3)
+	if requests[2].SessionID == nil || *requests[2].SessionID != source.SessionID {
+		t.Fatalf("target request did not reuse Session %s", source.SessionID)
+	}
+	requireWorkflowCatalogStatus(t, f, *requests[2].SessionID, projectpb.SessionStatus_SESSION_STATUS_WORKING)
 
 	requireToolCompletionRequests(t, requests[1:2])
 	if requests[2].StructuredOutput == nil {
@@ -2426,6 +2465,83 @@ func TestWorkflowPostCompletionCompactionReachesCACTargetWithoutSecondSummary(t 
 	if requests[1].PromptCacheKey == "" || requests[2].PromptCacheKey == "" ||
 		requests[1].PromptCacheKey != requests[2].PromptCacheKey {
 		t.Fatalf("source/target cache keys = %q/%q, want the same non-empty Session key", requests[1].PromptCacheKey, requests[2].PromptCacheKey)
+	}
+	want := projectpb.SessionStatus_SESSION_STATUS_IDLE
+	if interrupt {
+		if err := f.controller.Interrupt(t.Context(), workflowexecution.InterruptSelector{TaskID: task.ID}); err != nil {
+			t.Fatalf("interrupt running Workflow target: %v", err)
+		}
+		select {
+		case <-targetCtx.Done():
+		case <-time.After(currentNodeRunnerWait):
+			t.Fatal("Workflow Interrupt did not cancel held target request")
+		}
+		want = projectpb.SessionStatus_SESSION_STATUS_STOPPED
+	} else {
+		release()
+	}
+	f.waitForTaskQuiescence(t, task.ID)
+	if interrupt {
+		nodes, err := f.store.ListCurrentNodes(t.Context(), task.ID)
+		if err != nil || len(nodes) != 1 || nodes[0].Scheduling == nil || nodes[0].Scheduling.Interruption == nil {
+			t.Fatalf("target not durably interrupted: %v, %v", nodes, err)
+		}
+	}
+	requireWorkflowCatalogStatus(t, f, source.SessionID, want)
+	if interrupt {
+		sessionID, err := runtimeids.ParseSessionID(source.SessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.authority.WithCurrentRuntime(t.Context(), sessionID, func(_ context.Context, engine *agentruntime.Engine) error {
+			if engine.WorkflowContinuationCompactionRequired() {
+				t.Fatal("interrupted target consumed the committed compaction boundary")
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if len(approval.Branches) != 1 || approval.Branches[0].Target == nil {
+			t.Fatal("CAC Approval does not identify a single continuation")
+		}
+		targetRef := approval.Branches[0].Target.Reference
+		input, err := f.store.ResolveCurrentNodeStartContext(t.Context(), targetRef)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if input.ContextMode != workflow.ContextModeCompactAndContinueSession ||
+			input.CurrentNode.SessionID == nil || *input.CurrentNode.SessionID != sessionID {
+			t.Fatal("target is not an existing CAC continuation of the interrupted Session")
+		}
+		preparation, err := f.starter.PrepareCurrentNode(t.Context(), input, workflowruntime.TaskPromptDeliveryAssignment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if preparation.Session == nil || preparation.Session.SessionID != sessionID {
+			t.Fatal("CAC preparation did not retain the interrupted Session identity")
+		}
+		assignment, ok := preparation.Assignment.(workflowexecution.CurrentNodeAssignmentPreparation)
+		if !ok {
+			t.Fatal("CAC continuation has no assignment preparation")
+		}
+		// Exercise the actual Starter prepare/materialize phase separately from
+		// admission of the next model turn. The committed boundary skips CAC.
+		if err := assignment.Prepare(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := preparation.Assignment.Wait(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if calls := client.CompactionCalls(); len(calls) != 1 {
+			t.Fatalf("CAC short-circuit made a second compaction request: %d calls", len(calls))
+		}
+		if requests := client.Requests(); len(requests) != 3 {
+			t.Fatalf("CAC preparation unexpectedly started a new model turn: %d requests", len(requests))
+		}
+		if _, active := f.authority.SessionExecution(sessionID); active {
+			t.Fatal("CAC preparation left an active Session execution")
+		}
+		requireWorkflowCatalogStatus(t, f, source.SessionID, projectpb.SessionStatus_SESSION_STATUS_STOPPED)
 	}
 }
 

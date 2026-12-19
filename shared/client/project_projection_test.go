@@ -29,6 +29,7 @@ func TestSessionPageCategoryValidation(t *testing.T) {
 			Sessions: []*projectpb.SessionSummary{{
 				SessionId: id.String(),
 				UpdatedAt: timestamppb.Now(),
+				Status:    projectpb.SessionStatus_SESSION_STATUS_IDLE,
 			}},
 		}
 		if !tt.valid {
@@ -44,5 +45,32 @@ func TestSessionPageCategoryValidation(t *testing.T) {
 		if len(summaries) != 1 || summaries[0].SessionID != id || protoapi.SessionCategoryFromProto(wire.Category) != tt.category {
 			t.Fatalf("page %v: got %v", tt.wire, summaries)
 		}
+	}
+}
+
+func TestSessionSummaryStatusValidation(t *testing.T) {
+	for _, status := range []projectpb.SessionStatus{
+		projectpb.SessionStatus_SESSION_STATUS_WORKING,
+		projectpb.SessionStatus_SESSION_STATUS_COMPACTING,
+		projectpb.SessionStatus_SESSION_STATUS_WAITING_FOR_QUESTION,
+		projectpb.SessionStatus_SESSION_STATUS_WAITING_FOR_APPROVAL,
+		projectpb.SessionStatus_SESSION_STATUS_ERROR,
+		projectpb.SessionStatus_SESSION_STATUS_STOPPED,
+		projectpb.SessionStatus_SESSION_STATUS_IDLE,
+		projectpb.SessionStatus_SESSION_STATUS_UNSPECIFIED,
+		projectpb.SessionStatus(999),
+	} {
+		t.Run(status.String(), func(t *testing.T) {
+			wire := &projectpb.SessionSummary{
+				SessionId: runtimeids.NewSessionID().String(),
+				UpdatedAt: timestamppb.Now(),
+				Status:    status,
+			}
+			err := protoapi.Validate(wire)
+			invalid := status == projectpb.SessionStatus_SESSION_STATUS_UNSPECIFIED || status == projectpb.SessionStatus(999)
+			if (err != nil) != invalid {
+				t.Fatalf("validation of status %v: %v, want rejection=%v", status, err, invalid)
+			}
+		})
 	}
 }

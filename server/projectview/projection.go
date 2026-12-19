@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"core/server/metadata"
+	"core/server/registry"
 	"core/shared/clientui"
 	"core/shared/protoapi"
 	projectpb "core/shared/protoapi/gen/kent/api/project"
@@ -123,7 +124,7 @@ func projectWorkspaceGetSelectorFromGenerated(request *projectpb.GetProjectWorks
 	return serverapi.NewProjectWorkspaceSelectorForRoot(request.Selector.(*projectpb.GetProjectWorkspaceRequest_WorkspaceRoot).WorkspaceRoot)
 }
 
-func sessionPageToGenerated(page metadata.SessionPage) (*projectpb.SessionPageSuccess, error) {
+func sessionPageToGenerated(page metadata.SessionPage, runtime *registry.RuntimeRegistry) (*projectpb.SessionPageSuccess, error) {
 	category, err := protoapi.SessionCategoryToProto(page.Category)
 	if err != nil {
 		return nil, err
@@ -142,6 +143,7 @@ func sessionPageToGenerated(page metadata.SessionPage) (*projectpb.SessionPageSu
 				summary.FirstPromptPreview,
 			),
 			UpdatedAt: timestamppb.New(summary.UpdatedAt),
+			Status:    runtime.SessionCatalogStatus(summary.SessionID),
 		}
 		success.Sessions = append(success.Sessions, session)
 	}
