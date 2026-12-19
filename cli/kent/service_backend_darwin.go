@@ -3,18 +3,30 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
+	"os/user"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"syscall"
 	"time"
 
 	brand "core/shared/config"
+	"howett.net/plist"
+)
+
+const (
+	launchctlExecutable     = "/bin/launchctl"
+	loginShellBootstrapPath = "/usr/bin:/bin:/usr/sbin:/sbin"
+	loginShellPathCommand   = `/usr/bin/printf '%s\0' "$PATH" > /dev/fd/3` + "\n"
 )
 
 // Sentinel launchd reload/restart errors. Dynamic diagnostic detail (pids,
@@ -27,6 +39,16 @@ var (
 )
 
 type launchdServiceBackend struct{}
+
+type launchdPropertyList struct {
+	Label                string            `plist:"Label"`
+	ProgramArguments     []string          `plist:"ProgramArguments"`
+	RunAtLoad            bool              `plist:"RunAtLoad"`
+	KeepAlive            bool              `plist:"KeepAlive"`
+	StandardOutPath      string            `plist:"StandardOutPath"`
+	StandardErrorPath    string            `plist:"StandardErrorPath"`
+	EnvironmentVariables map[string]string `plist:"EnvironmentVariables,omitempty"`
+}
 
 var launchdServiceShutdownTimeout = 5 * time.Second
 var launchdServiceShutdownPollInterval = 100 * time.Millisecond
@@ -65,7 +87,11 @@ func (launchdServiceBackend) Name() string {
 }
 
 func (launchdServiceBackend) Install(ctx context.Context, spec serviceSpec, force bool, start bool) error {
-	path, err := writeLaunchdServicePlist(spec, force)
+	registration, err := prepareLaunchdRegistration(ctx, spec)
+	if err != nil {
+		return err
+	}
+	path, err := writeLaunchdServicePlist(spec, registration, force)
 	if err != nil {
 		return err
 	}
@@ -77,7 +103,134 @@ func (launchdServiceBackend) Install(ctx context.Context, spec serviceSpec, forc
 	return nil
 }
 
-func writeLaunchdServicePlist(spec serviceSpec, force bool) (string, error) {
+func prepareLaunchdRegistration(ctx context.Context, spec serviceSpec) (*launchdPropertyList, error) {
+	rawPath, captureErr := captureLoginShellPath(ctx)
+	return launchdRegistrationFromCapturedPATH(spec, rawPath, captureErr)
+}
+
+func launchdRegistrationFromCapturedPATH(
+	spec serviceSpec,
+	rawPath string,
+	captureErr error,
+) (*launchdPropertyList, error) {
+	if captureErr != nil {
+		return nil, fmt.Errorf("capture PATH from the macOS account's login shell; correct the login-shell configuration and retry: %w", captureErr)
+	}
+	path, err := absoluteLoginShellPath(rawPath)
+	if err != nil {
+		return nil, fmt.Errorf("capture PATH from the macOS account's login shell; correct the login-shell configuration and retry: %w", err)
+	}
+	return &launchdPropertyList{
+		Label:             serviceLaunchdLabel,
+		ProgramArguments:  serviceCommand(spec),
+		RunAtLoad:         true,
+		KeepAlive:         true,
+		StandardOutPath:   spec.StdoutLogPath,
+		StandardErrorPath: spec.StderrLogPath,
+		EnvironmentVariables: map[string]string{
+			"PATH": path,
+		},
+	}, nil
+}
+
+func absoluteLoginShellPath(rawPath string) (string, error) {
+	entries := strings.Split(rawPath, string(os.PathListSeparator))
+	absolute := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if filepath.IsAbs(entry) {
+			absolute = append(absolute, entry)
+		}
+	}
+	if len(absolute) == 0 {
+		return "", errors.New("login shell PATH contains no absolute directories")
+	}
+	return strings.Join(absolute, string(os.PathListSeparator)), nil
+}
+
+func captureLoginShellPath(ctx context.Context) (string, error) {
+	account, err := user.Current()
+	if err != nil {
+		return "", fmt.Errorf("look up current macOS account: %w", err)
+	}
+	shell, err := accountLoginShell(ctx, account.Username)
+	if err != nil {
+		return "", err
+	}
+	return runLoginShellForPath(ctx, account, shell)
+}
+
+func accountLoginShell(ctx context.Context, username string) (string, error) {
+	command := exec.CommandContext(ctx, "/usr/bin/dscl", "-plist", "/Search", "-read", "/Users/"+username, "UserShell")
+	command.Env = []string{"PATH=" + loginShellBootstrapPath}
+	command.Stderr = io.Discard
+	output, err := command.Output()
+	if err != nil {
+		return "", fmt.Errorf("read the configured account login shell from Directory Services: %w", err)
+	}
+	var result struct {
+		Shell []string `plist:"dsAttrTypeStandard:UserShell"`
+	}
+	if _, err := plist.Unmarshal(output, &result); err != nil {
+		return "", fmt.Errorf("decode the configured account login shell: %w", err)
+	}
+	if len(result.Shell) != 1 || !filepath.IsAbs(result.Shell[0]) {
+		return "", errors.New("Directory Services did not return one absolute account login shell")
+	}
+	return result.Shell[0], nil
+}
+
+func runLoginShellForPath(ctx context.Context, account *user.User, shell string) (string, error) {
+	readPipe, writePipe, err := os.Pipe()
+	if err != nil {
+		return "", fmt.Errorf("create login-shell PATH capture: %w", err)
+	}
+	defer readPipe.Close()
+	defer writePipe.Close()
+
+	command := exec.CommandContext(ctx, shell, "-l")
+	command.Env = []string{
+		"HOME=" + account.HomeDir,
+		"USER=" + account.Username,
+		"LOGNAME=" + account.Username,
+		"SHELL=" + shell,
+		"PATH=" + loginShellBootstrapPath,
+	}
+	command.Stdin = strings.NewReader(loginShellPathCommand)
+	command.ExtraFiles = []*os.File{writePipe}
+	if err := command.Start(); err != nil {
+		return "", fmt.Errorf("start the configured account login shell: %w", err)
+	}
+	writeErr := writePipe.Close()
+	stopReadOnCancel := context.AfterFunc(ctx, func() {
+		_ = readPipe.SetReadDeadline(time.Now())
+	})
+	defer stopReadOnCancel()
+
+	path, readErr := bufio.NewReader(readPipe).ReadBytes(0)
+	if readErr == nil {
+		path = path[:len(path)-1]
+	}
+	waitErr := command.Wait()
+	if writeErr != nil {
+		return "", fmt.Errorf("close login-shell PATH capture: %w", writeErr)
+	}
+	if ctx.Err() != nil {
+		return "", fmt.Errorf("capture login-shell PATH before the command deadline: %w", ctx.Err())
+	}
+	if waitErr != nil {
+		return "", fmt.Errorf("run the configured account login shell: %w", waitErr)
+	}
+	if readErr != nil {
+		return "", fmt.Errorf("read login-shell PATH: %w", readErr)
+	}
+	return string(path), nil
+}
+
+func writeLaunchdServicePlist(spec serviceSpec, registration *launchdPropertyList, force bool) (string, error) {
+	rendered, err := renderLaunchdPlist(registration)
+	if err != nil {
+		return "", fmt.Errorf("encode launchd plist: %w", err)
+	}
 	if err := ensureServiceLogDir(spec); err != nil {
 		return "", err
 	}
@@ -88,12 +241,15 @@ func writeLaunchdServicePlist(spec serviceSpec, force bool) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", fmt.Errorf("create LaunchAgents dir: %w", err)
 	}
-	rendered := []byte(renderLaunchdPlist(spec))
 	if !force {
-		existing, err := os.ReadFile(path)
+		existing, err := readLaunchdRegistrationDocument(path)
 		switch {
 		case err == nil:
-			if !bytes.Equal(existing, rendered) {
+			desired, err := decodeLaunchdRegistrationDocument(rendered)
+			if err != nil {
+				return "", fmt.Errorf("decode generated launchd plist: %w", err)
+			}
+			if !sameLaunchdRegistrationExceptPATH(existing, desired) {
 				return "", fmt.Errorf(brand.ServiceDisplayName+" is already installed at %s; use --force to rewrite it", path)
 			}
 		case errors.Is(err, os.ErrNotExist):
@@ -135,7 +291,7 @@ func (launchdServiceBackend) Start(ctx context.Context, spec serviceSpec) error 
 	if loaded, _ := launchdLoaded(ctx); !loaded {
 		return bootstrapLaunchdService(ctx, spec, path)
 	}
-	_, err = runServiceCommand(ctx, "launchctl", "kickstart", "-k", fmt.Sprintf("gui/%d", os.Getuid())+"/"+serviceLaunchdLabel)
+	_, err = runServiceCommand(ctx, launchctlExecutable, "kickstart", "-k", fmt.Sprintf("gui/%d", os.Getuid())+"/"+serviceLaunchdLabel)
 	return err
 }
 
@@ -143,7 +299,7 @@ func (launchdServiceBackend) Stop(ctx context.Context, spec serviceSpec) error {
 	if loaded, _ := launchdLoaded(ctx); !loaded {
 		return nil
 	}
-	_, err := runServiceCommand(ctx, "launchctl", "bootout", fmt.Sprintf("gui/%d", os.Getuid())+"/"+serviceLaunchdLabel)
+	_, err := runServiceCommand(ctx, launchctlExecutable, "bootout", fmt.Sprintf("gui/%d", os.Getuid())+"/"+serviceLaunchdLabel)
 	return err
 }
 
@@ -158,11 +314,7 @@ func (launchdServiceBackend) Restart(ctx context.Context, spec serviceSpec) erro
 		}
 		return fmt.Errorf("stat launchd plist: %w", err)
 	}
-	path, err = writeLaunchdServicePlist(spec, true)
-	if err != nil {
-		return err
-	}
-	return reloadLaunchdService(ctx, spec, path)
+	return launchdServiceBackend{}.Install(ctx, spec, true, true)
 }
 
 func (launchdServiceBackend) Status(ctx context.Context, spec serviceSpec) (serviceStatus, error) {
@@ -197,7 +349,7 @@ func (launchdServiceBackend) Status(ctx context.Context, spec serviceSpec) (serv
 
 func reloadLaunchdService(ctx context.Context, spec serviceSpec, path string) error {
 	if loaded, _ := launchdLoaded(ctx); loaded {
-		if _, err := runServiceCommand(ctx, "launchctl", "bootout", fmt.Sprintf("gui/%d", os.Getuid())+"/"+serviceLaunchdLabel); err != nil {
+		if _, err := runServiceCommand(ctx, launchctlExecutable, "bootout", fmt.Sprintf("gui/%d", os.Getuid())+"/"+serviceLaunchdLabel); err != nil {
 			return err
 		}
 		if err := waitForLaunchdServiceShutdown(ctx, spec); err != nil {
@@ -374,7 +526,7 @@ func launchdShutdownBlockDetail(spec serviceSpec, healthStatus string, healthPID
 }
 
 func bootstrapLaunchdService(ctx context.Context, spec serviceSpec, path string) error {
-	if _, err := runServiceCommand(ctx, "launchctl", "bootstrap", fmt.Sprintf("gui/%d", os.Getuid()), path); err != nil {
+	if _, err := runServiceCommand(ctx, launchctlExecutable, "bootstrap", fmt.Sprintf("gui/%d", os.Getuid()), path); err != nil {
 		if !isTransientLaunchdBootstrapError(err) {
 			return err
 		}
@@ -388,7 +540,7 @@ func isTransientLaunchdBootstrapError(err error) bool {
 	if !errors.As(err, &commandErr) {
 		return false
 	}
-	return commandErr.Name == "launchctl" && commandErr.Result.Code == 5
+	return commandErr.Name == launchctlExecutable && commandErr.Result.Code == 5
 }
 
 // isLaunchdServiceAbsentError reports whether a launchctl command failed because
@@ -400,80 +552,121 @@ func isLaunchdServiceAbsentError(err error) bool {
 	if !errors.As(err, &commandErr) {
 		return false
 	}
-	return commandErr.Name == "launchctl" && commandErr.Result.Code == 3
+	return commandErr.Name == launchctlExecutable && commandErr.Result.Code == 3
 }
 
 func replaceStaleLaunchdService(ctx context.Context, spec serviceSpec, path string, cause error) error {
 	target := fmt.Sprintf("gui/%d", os.Getuid()) + "/" + serviceLaunchdLabel
-	if _, err := runServiceCommand(ctx, "launchctl", "bootout", target); err != nil && !isLaunchdServiceAbsentError(err) {
+	if _, err := runServiceCommand(ctx, launchctlExecutable, "bootout", target); err != nil && !isLaunchdServiceAbsentError(err) {
 		return errors.Join(cause, err)
 	}
 	if err := waitForLaunchdServiceShutdown(ctx, spec); err != nil {
 		return errors.Join(cause, err)
 	}
-	if _, err := runServiceCommand(ctx, "launchctl", "bootstrap", fmt.Sprintf("gui/%d", os.Getuid()), path); err != nil {
+	if _, err := runServiceCommand(ctx, launchctlExecutable, "bootstrap", fmt.Sprintf("gui/%d", os.Getuid()), path); err != nil {
 		return errors.Join(cause, err)
 	}
 	return nil
 }
 
 func readLaunchdRegisteredCommand(path string) []string {
-	data, err := os.ReadFile(path)
+	registration, err := readLaunchdRegistrationDocument(path)
 	if err != nil {
 		return nil
 	}
-	return parseLaunchdProgramArguments(data)
+	rawArguments, ok := registration["ProgramArguments"].([]any)
+	if !ok {
+		return nil
+	}
+	arguments := make([]string, 0, len(rawArguments))
+	for _, rawArgument := range rawArguments {
+		argument, ok := rawArgument.(string)
+		if !ok {
+			return nil
+		}
+		arguments = append(arguments, argument)
+	}
+	return arguments
 }
 
-func parseLaunchdProgramArguments(data []byte) []string {
+func readLaunchdRegistrationDocument(path string) (map[string]any, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return decodeLaunchdRegistrationDocument(data)
+}
+
+func decodeLaunchdRegistrationDocument(data []byte) (map[string]any, error) {
+	var registration map[string]any
+	format, err := plist.Unmarshal(data, &registration)
+	if err != nil {
+		return nil, fmt.Errorf("decode launchd plist: %w", err)
+	}
+	if format == plist.XMLFormat {
+		if err := validateLaunchdXMLDocument(data); err != nil {
+			return nil, fmt.Errorf("validate launchd plist: %w", err)
+		}
+	}
+	return registration, nil
+}
+
+// The plist codec can return after the dictionary and accept a missing </plist>.
+func validateLaunchdXMLDocument(data []byte) error {
 	decoder := xml.NewDecoder(bytes.NewReader(data))
-	lastKey := ""
-	inProgramArguments := false
-	args := []string{}
-	for {
-		token, err := decoder.Token()
-		if err != nil {
-			return args
-		}
-		switch typed := token.(type) {
-		case xml.StartElement:
-			switch typed.Name.Local {
-			case "key":
-				lastKey = strings.TrimSpace(readXMLText(decoder, "key"))
-			case "array":
-				if lastKey == "ProgramArguments" {
-					inProgramArguments = true
-				}
-			case "string":
-				text := readXMLText(decoder, "string")
-				if inProgramArguments {
-					args = append(args, text)
-				}
-			}
-		case xml.EndElement:
-			if typed.Name.Local == "array" && inProgramArguments {
-				return args
-			}
-		}
+	var document struct {
+		XMLName xml.Name `xml:"plist"`
 	}
+	if err := decoder.Decode(&document); err != nil {
+		return err
+	}
+	if document.XMLName.Local != "plist" {
+		return fmt.Errorf("root element is %q", document.XMLName.Local)
+	}
+	var trailing struct {
+		XMLName xml.Name
+	}
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return errors.New("multiple XML documents")
+		}
+		return err
+	}
+	return nil
 }
 
-func readXMLText(decoder *xml.Decoder, endElement string) string {
-	var builder strings.Builder
-	for {
-		token, err := decoder.Token()
-		if err != nil {
-			return builder.String()
-		}
-		switch typed := token.(type) {
-		case xml.CharData:
-			builder.Write([]byte(typed))
-		case xml.EndElement:
-			if typed.Name.Local == endElement {
-				return builder.String()
-			}
+func sameLaunchdRegistrationExceptPATH(existing, desired map[string]any) bool {
+	existingWithoutPATH, existingOK := launchdRegistrationWithoutPATH(existing)
+	desiredWithoutPATH, desiredOK := launchdRegistrationWithoutPATH(desired)
+	return existingOK && desiredOK && reflect.DeepEqual(existingWithoutPATH, desiredWithoutPATH)
+}
+
+func launchdRegistrationWithoutPATH(registration map[string]any) (map[string]any, bool) {
+	normalized := make(map[string]any, len(registration))
+	for key, value := range registration {
+		normalized[key] = value
+	}
+
+	environment, exists := normalized["EnvironmentVariables"]
+	if !exists {
+		return normalized, true
+	}
+	environmentVariables, ok := environment.(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	remainingEnvironment := make(map[string]any, len(environmentVariables))
+	for key, value := range environmentVariables {
+		if key != "PATH" {
+			remainingEnvironment[key] = value
 		}
 	}
+	if len(remainingEnvironment) == 0 {
+		delete(normalized, "EnvironmentVariables")
+	} else {
+		normalized["EnvironmentVariables"] = remainingEnvironment
+	}
+	return normalized, true
 }
 
 func launchdPlistPath() (string, error) {
@@ -485,7 +678,7 @@ func launchdPlistPath() (string, error) {
 }
 
 func launchdLoaded(ctx context.Context) (bool, string) {
-	result, err := runServiceCommand(ctx, "launchctl", "print", fmt.Sprintf("gui/%d", os.Getuid())+"/"+serviceLaunchdLabel)
+	result, err := runServiceCommand(ctx, launchctlExecutable, "print", fmt.Sprintf("gui/%d", os.Getuid())+"/"+serviceLaunchdLabel)
 	if err != nil {
 		return false, strings.TrimSpace(strings.Join([]string{result.Stdout, result.Stderr}, "\n"))
 	}
@@ -535,42 +728,6 @@ func parseLaunchdPrintProgramArguments(output string) []string {
 	return nil
 }
 
-func renderLaunchdPlist(spec serviceSpec) string {
-	var builder strings.Builder
-	builder.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n")
-	builder.WriteString(`<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">` + "\n")
-	builder.WriteString("<plist version=\"1.0\">\n<dict>\n")
-	writeLaunchdString(&builder, "Label", serviceLaunchdLabel)
-	builder.WriteString("\t<key>ProgramArguments</key>\n\t<array>\n")
-	for _, arg := range serviceCommand(spec) {
-		builder.WriteString("\t\t<string>")
-		_ = xml.EscapeText(&builder, []byte(arg))
-		builder.WriteString("</string>\n")
-	}
-	builder.WriteString("\t</array>\n")
-	writeLaunchdBool(&builder, "RunAtLoad", true)
-	writeLaunchdBool(&builder, "KeepAlive", true)
-	writeLaunchdString(&builder, "StandardOutPath", spec.StdoutLogPath)
-	writeLaunchdString(&builder, "StandardErrorPath", spec.StderrLogPath)
-	builder.WriteString("</dict>\n</plist>\n")
-	return builder.String()
-}
-
-func writeLaunchdString(builder *strings.Builder, key string, value string) {
-	builder.WriteString("\t<key>")
-	_ = xml.EscapeText(builder, []byte(key))
-	builder.WriteString("</key>\n\t<string>")
-	_ = xml.EscapeText(builder, []byte(value))
-	builder.WriteString("</string>\n")
-}
-
-func writeLaunchdBool(builder *strings.Builder, key string, value bool) {
-	builder.WriteString("\t<key>")
-	_ = xml.EscapeText(builder, []byte(key))
-	builder.WriteString("</key>\n")
-	if value {
-		builder.WriteString("\t<true/>\n")
-	} else {
-		builder.WriteString("\t<false/>\n")
-	}
+func renderLaunchdPlist(registration *launchdPropertyList) ([]byte, error) {
+	return plist.Marshal(registration, plist.XMLFormat)
 }

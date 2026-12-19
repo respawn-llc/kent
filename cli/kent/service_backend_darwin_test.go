@@ -1,0 +1,163 @@
+//go:build darwin
+
+package main
+
+import (
+	"errors"
+	"strings"
+	"testing"
+)
+
+func TestCaptureFailureDoesNotProduceLaunchdRegistrationUpdate(t *testing.T) {
+	captureErr := errors.New("login shell failed")
+	spec := serviceSpec{
+		Executable: "/Users/example/bin/kent",
+		Arguments:  []string{"serve"},
+	}
+
+	registration, err := launchdRegistrationFromCapturedPATH(spec, "", captureErr)
+	if !errors.Is(err, captureErr) {
+		t.Fatalf("preparation error = %v, want capture failure", err)
+	}
+	if registration != nil {
+		t.Fatalf("failed capture yielded a registration update: %#v", registration)
+	}
+}
+
+func TestRenderLaunchdPlistRoundTripsOrderedPATH(t *testing.T) {
+	path := strings.Join([]string{
+		"/Users/example/Tools & <LFS>",
+		"/Users/example/Another Tool's bin",
+	}, ":")
+	registration, err := launchdRegistrationFromCapturedPATH(
+		serviceSpec{
+			Executable: "/Users/example/bin/kent",
+			Arguments:  []string{"serve"},
+		},
+		path,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("prepare registration: %v", err)
+	}
+	rendered, err := renderLaunchdPlist(registration)
+	if err != nil {
+		t.Fatalf("render registration: %v", err)
+	}
+	decoded, err := decodeLaunchdRegistrationDocument(rendered)
+	if err != nil {
+		t.Fatalf("decode rendered registration: %v", err)
+	}
+	environment, ok := decoded["EnvironmentVariables"].(map[string]any)
+	if !ok || len(environment) != 1 || environment["PATH"] != path {
+		t.Fatalf("decoded environment = %#v, want PATH round-tripped in order", decoded["EnvironmentVariables"])
+	}
+}
+
+func TestLaunchdRegistrationDifferencesOnlyAllowPATHChanges(t *testing.T) {
+	registration := func(environment map[string]any, label string) map[string]any {
+		document := map[string]any{
+			"Label":            label,
+			"ProgramArguments": []any{"/Users/example/bin/kent", "serve"},
+			"VendorField":      "preserved",
+		}
+		if environment != nil {
+			document["EnvironmentVariables"] = environment
+		}
+		return document
+	}
+
+	tests := []struct {
+		name     string
+		existing map[string]any
+		desired  map[string]any
+		want     bool
+	}{
+		{
+			name:     "add PATH",
+			existing: registration(nil, "kent"),
+			desired: registration(map[string]any{
+				"PATH": "/usr/bin:/bin",
+			}, "kent"),
+			want: true,
+		},
+		{
+			name: "change PATH",
+			existing: registration(map[string]any{
+				"PATH": "/usr/bin:/bin",
+			}, "kent"),
+			desired: registration(map[string]any{
+				"PATH": "/custom/bin:/usr/bin:/bin",
+			}, "kent"),
+			want: true,
+		},
+		{
+			name:     "empty environment matches absent environment",
+			existing: registration(map[string]any{}, "kent"),
+			desired: registration(map[string]any{
+				"PATH": "/usr/bin:/bin",
+			}, "kent"),
+			want: true,
+		},
+		{
+			name: "preserve and compare other environment values",
+			existing: registration(map[string]any{
+				"PATH":     "/usr/bin:/bin",
+				"OTHER":    "old",
+				"ANOTHER":  "preserved",
+				"LANGUAGE": "en",
+			}, "kent"),
+			desired: registration(map[string]any{
+				"PATH":     "/custom/bin:/usr/bin:/bin",
+				"OTHER":    "new",
+				"ANOTHER":  "preserved",
+				"LANGUAGE": "en",
+			}, "kent"),
+			want: false,
+		},
+		{
+			name: "non-PATH environment entry",
+			existing: registration(map[string]any{
+				"OTHER": "preserved",
+			}, "kent"),
+			desired: registration(map[string]any{
+				"PATH": "/usr/bin:/bin",
+			}, "kent"),
+			want: false,
+		},
+		{
+			name:     "other registration field",
+			existing: registration(nil, "old label"),
+			desired: registration(map[string]any{
+				"PATH": "/usr/bin:/bin",
+			}, "kent"),
+			want: false,
+		},
+		{
+			name:     "unknown registration field",
+			existing: registration(nil, "kent"),
+			desired: func() map[string]any {
+				document := registration(map[string]any{
+					"PATH": "/usr/bin:/bin",
+				}, "kent")
+				document["VendorField"] = "changed"
+				return document
+			}(),
+			want: false,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := sameLaunchdRegistrationExceptPATH(test.existing, test.desired); got != test.want {
+				t.Fatalf("registration equivalence = %t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
+func TestDecodeLaunchdRegistrationDocumentRejectsIncompletePlist(t *testing.T) {
+	document := []byte(`<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>Label</key><string>kent</string></dict>`)
+	if _, err := decodeLaunchdRegistrationDocument(document); err == nil {
+		t.Fatal("incomplete property-list document decoded successfully")
+	}
+}

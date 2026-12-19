@@ -296,6 +296,14 @@
 - Goal CLI never mutates Session storage directly. It submits Goal commands to the server.
 - Any `kent service` command that affects server state detects invocation by Kent itself and refuses to run because it is human-only.
 
+### macOS service PATH
+
+- `kent service install` and `kent service restart` must refresh the background server’s `PATH` from the macOS account’s non-interactive login shell, even when the invoking process has a minimal environment.
+- Kent must omit empty and relative `PATH` entries and preserve the order of the absolute directories.
+- Kent must not copy other shell environment variables into the service registration.
+- On an otherwise matching registration, `kent service install` must add or refresh `PATH` without `--force`. Any other registration difference must still require `--force`.
+- If Kent cannot obtain a usable `PATH`, the command must fail before changing or stopping the service. It must report the cause and how to retry without dumping shell startup output.
+
 ## Headless Run And Shared Control
 
 - `kent run "prompt"` is the headless and subagent interface.
