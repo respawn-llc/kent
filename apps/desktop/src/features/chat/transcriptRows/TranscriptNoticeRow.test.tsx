@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeAll, expect, it } from "bun:test";
 import type { ChatTranscriptCommittedRow } from "@/api";
 import { appI18n, initializeI18n } from "@/i18n";
-import { openCodeRefusalPageRoute } from "@/test-support/api";
+import { openCodeRefusalPageRoute, openCodeSwitchPageRoute } from "@/test-support/api";
 import { createTestServices, TestAppProviders } from "@/test-support/app-services";
 import { target as sessionTarget } from "@/test-support/chat-runtime";
 
@@ -106,6 +106,38 @@ it("keeps the complete connection-switch warning visible without disclosure", as
     );
   });
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
+});
+
+it("shows OpenCode credit exhaustion on the visible connection switch notice", async () => {
+  const sessionId = crypto.randomUUID();
+  const previous = "fixturegosubscription";
+  const current = "fixtureconsolebalance";
+  const services = createTestServices([openCodeSwitchPageRoute(sessionId, previous, current)]);
+  const page = await services.api.chat.getTranscriptPage({ ...sessionTarget, sessionID: sessionId });
+  render(
+    <TestAppProviders skipAnimations services={services}>
+      {page.entries.map((row) => (
+        <article key={String(row.Locator.event_sequence)}>
+          <TranscriptNoticeRow row={row} />
+        </article>
+      ))}
+    </TestAppProviders>,
+  );
+  const segmenter = new Intl.Segmenter(undefined, { granularity: "word" });
+  const [unqualified, quota, credit] = await waitFor(() => {
+    const articles = screen.getAllByRole("article");
+    expect(articles).toHaveLength(3);
+    return articles.map((article) => {
+      expect(article).toBeVisible();
+      const text = article.innerText.trim();
+      const words = Array.from(segmenter.segment(text), ({ segment }) => segment);
+      expect(words).toContain(previous);
+      expect(words).toContain(current);
+      return text;
+    });
+  });
+  expect(credit).not.toBe(unqualified);
+  expect(credit).not.toBe(quota);
 });
 
 it("collapses structured worktree summaries without touching model-visible details", async () => {

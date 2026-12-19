@@ -10,10 +10,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
+	"core/cli/tui/ongoing"
 	"core/internal/testharness/httpclient"
 	"core/internal/testharness/pty/blackbox"
 	"core/internal/testharness/requestfixture"
@@ -26,6 +26,8 @@ import (
 	"core/shared/serverapi"
 	"core/shared/textutil"
 	"core/shared/transcriptmodel"
+
+	"google.golang.org/protobuf/proto"
 )
 
 func TestOpenCodeInteractiveResumeAndAgentChangeKeepSessionIdentity(t *testing.T) {
@@ -58,13 +60,22 @@ model = "glm-5.4"
 		t.Fatal(err)
 	}
 	const syntheticKey = "fixture-opencode-4ac2de"
-	const providerReason = "The selected model does not accept a previous tool message"
+	const providerReason = "The selected model is unavailable for this conversation"
 	t.Setenv("KENT_TEST_OPENCODE_INTERACTIVE_KEY", syntheticKey)
 	type request struct {
 		model, id, path string
 	}
+	type fixtureResponse struct {
+		release <-chan struct{}
+		refusal bool
+	}
 	requests := make(chan request, 8)
-	var refuseNext atomic.Bool
+	responses := make(chan fixtureResponse, 1)
+	beforeStartup := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = beforeStartup })
+	fixture := startConfiguredDaemonFixture(t, workspace, serverstartup.Request{WorkspaceRoot: workspace, WorkspaceRootExplicit: true}, nil)
+	server := fixture.attachRemoteSessionServer(t, Options{WorkspaceRoot: workspace}, newHeadlessAuthInteractor())
+	// Startup installs the configured proxy transport in this process.
 	transport := http.DefaultTransport
 	http.DefaultTransport = httpclient.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
 		if ip := net.ParseIP(r.URL.Hostname()); r.URL.Scheme == "http" && ip.IsLoopback() {
@@ -79,6 +90,7 @@ model = "glm-5.4"
 			Model string `json:"model"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Errorf("decode provider request: %v", err)
 			return nil, err
 		}
 		select {
@@ -86,13 +98,28 @@ model = "glm-5.4"
 		default:
 			return nil, errors.New("too many fixture requests")
 		}
+		var reply fixtureResponse
+		select {
+		case reply = <-responses:
+		default:
+			return nil, errors.New("unexpected provider request without a queued fixture response")
+		}
+		// Keep the Step active until the subscriber has observed the queued turn.
+		// A lazily attached runtime can publish the user row in its hydration tail.
+		select {
+		case <-reply.release:
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		case <-t.Context().Done():
+			return nil, t.Context().Err()
+		}
 		recorder := httptest.NewRecorder()
-		if refuseNext.Swap(false) {
+		if reply.refusal {
 			recorder.Header().Set("Content-Type", "application/json")
-			recorder.WriteHeader(http.StatusBadRequest)
+			recorder.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(recorder).Encode(map[string]any{
 				"error": map[string]string{
-					"type": "invalid_request_error", "message": providerReason + ": " + syntheticKey,
+					"type": "invalid_request_error", "code": "model_not_found", "message": providerReason + ": " + syntheticKey,
 				},
 			})
 		} else {
@@ -102,10 +129,7 @@ model = "glm-5.4"
 		response.Request = r
 		return response, nil
 	})
-	t.Cleanup(func() { http.DefaultTransport = transport })
 
-	fixture := startConfiguredDaemonFixture(t, workspace, serverstartup.Request{WorkspaceRoot: workspace, WorkspaceRootExplicit: true}, nil)
-	server := fixture.attachRemoteSessionServer(t, Options{WorkspaceRoot: workspace}, newHeadlessAuthInteractor())
 	open := func(intent serverapi.SessionLaunchIntent, role *string) (sessionLaunchPlan, *runtimeLaunchPlan) {
 		t.Helper()
 		plan, live := prepareAppRuntimePlan(t, server, sessionLaunchRequest{
@@ -126,19 +150,24 @@ model = "glm-5.4"
 			t.Fatal("no provider request observed")
 		}
 	}
-	turn := func(live *runtimeLaunchPlan, want request) {
+	turn := func(live *runtimeLaunchPlan, text string, want request, status transcriptpb.RunStatus) *transcriptpb.CommittedRow {
 		t.Helper()
-		accepted, err := submitRuntimeClientForTest(t, live.Wiring, "Interactive fixture turn.")
+		release := make(chan struct{})
+		responses <- fixtureResponse{release: release, refusal: status == transcriptpb.RunStatus_RUN_STATUS_FAILED}
+		accepted, err := submitRuntimeClientForTest(t, live.Wiring, text)
 		requireQueuedAppTestUserTurn(t, accepted, err)
-		awaitOpenCodeStep(t, live.Wiring.eventDispatcher.transcriptEvents, accepted.Queued.ID, transcriptpb.RunStatus_RUN_STATUS_COMPLETED)
+		feedback := awaitOpenCodeStep(t, live.Wiring, release, accepted.Queued.ID, status)
 		assertRequest(want)
+		return feedback
 	}
 
 	freshIntent := serverapi.CreateNewSessionLaunchIntent(serverapi.IndependentSessionCreateOrigin())
 	initial, live := open(freshIntent, textutil.Value("flash"))
 	targetID := sessionLifecycleSessionID(t, initial.SessionID)
 	const goPath = "/inference/go/openai/v1/responses"
-	turn(live, request{"deepseek-v4.1-flash", initial.SessionID, goPath})
+	const completed = transcriptpb.RunStatus_RUN_STATUS_COMPLETED
+	flashRequest := request{"deepseek-v4.1-flash", initial.SessionID, goPath}
+	turn(live, "Start the interactive fixture.", flashRequest, completed)
 	closeRuntimeLaunchPlan(t, live)
 	if _, err := server.remote.ConfigureConnection(t.Context(), &authpb.ConfigureConnectionRequest{
 		Change: &authpb.ConfigureConnectionRequest_DefaultConnectionId{DefaultConnectionId: "balance"},
@@ -154,7 +183,7 @@ model = "glm-5.4"
 	if reopened.SessionID != initial.SessionID {
 		t.Fatal("resume selected a different Session")
 	}
-	turn(resumed, request{"deepseek-v4.1-flash", initial.SessionID, goPath})
+	turn(resumed, "Continue after reopening the Session.", flashRequest, completed)
 
 	changeAgent := func(role string) {
 		t.Helper()
@@ -167,13 +196,9 @@ model = "glm-5.4"
 		}
 	}
 	changeAgent("glm")
-	turn(resumed, request{"glm-5.4", initial.SessionID, goPath})
+	turn(resumed, "Continue with the new Agent.", request{"glm-5.4", initial.SessionID, goPath}, completed)
 	changeAgent("flash")
-	refuseNext.Store(true)
-	accepted, err := submitRuntimeClientForTest(t, resumed.Wiring, "Continue after changing the model.")
-	requireQueuedAppTestUserTurn(t, accepted, err)
-	failedStep := awaitOpenCodeStep(t, resumed.Wiring.eventDispatcher.transcriptEvents, accepted.Queued.ID, transcriptpb.RunStatus_RUN_STATUS_FAILED)
-	assertRequest(request{"deepseek-v4.1-flash", initial.SessionID, goPath})
+	feedback := turn(resumed, "Continue after changing the model.", flashRequest, transcriptpb.RunStatus_RUN_STATUS_FAILED)
 	page, err := server.remote.GetSessionTranscriptPage(t.Context(), &transcriptpb.PageRequest{
 		SessionId: protoapi.SessionSelectorToProto(targetID),
 	})
@@ -182,11 +207,7 @@ model = "glm-5.4"
 	}
 	var surfaced bool
 	for _, row := range page.GetTranscript().GetEntries() {
-		notice := row.GetNotice()
-		if notice.GetStepId() == failedStep && notice.GetDiagnostic().GetCode() == string(transcript.EntryRoleDeveloperErrorFeedback) &&
-			notice.GetDiagnostic().GetDetail() != "" {
-			surfaced = true
-		}
+		surfaced = surfaced || proto.Equal(row, feedback)
 		if strings.Contains(row.String(), syntheticKey) {
 			t.Error("provider echoed the synthetic key into the page")
 		}
@@ -200,38 +221,62 @@ model = "glm-5.4"
 	}
 }
 
-func awaitOpenCodeStep(t *testing.T, events <-chan ongoingTranscriptEvent, queueID string, want transcriptpb.RunStatus) string {
+func awaitOpenCodeStep(t *testing.T, wiring *runtimeWiring, releaseResponse chan<- struct{}, queueID string, want transcriptpb.RunStatus) *transcriptpb.CommittedRow {
 	t.Helper()
 	if queueID == "" {
 		t.Fatal("accepted user turn has no queue ID")
 	}
-	wait := time.NewTimer(5 * time.Second)
-	defer wait.Stop()
+	wait := time.After(5 * time.Second)
 	var stepID string
+	var finished bool
+	var feedback *transcriptpb.CommittedRow
 	for {
 		select {
-		case <-wait.C:
-			t.Fatalf("no Step finish for queued turn %s (step %s)", queueID, stepID)
-		case event, ok := <-events:
-			if !ok || event.Kind == ongoingTranscriptEventLoss {
-				t.Fatal("Session transcript closed before the queued turn finished")
+		case <-wait:
+			t.Fatalf("queued turn %s: Step %s finished=%t, observed diagnostic=%t", queueID, stepID, finished, feedback != nil)
+		case event, ok := <-wiring.eventDispatcher.transcriptEvents:
+			if !ok || event.Kind == ongoingTranscriptEventFailure {
+				t.Fatalf("Session transcript closed before the queued turn finished: %v", event.Err)
+			}
+			if event.Kind == ongoingTranscriptEventLoss {
+				// Agent replacement stops the old runtime and the UI reopens observation.
+				wiring.requestTranscriptOpen(ongoing.RehydrateReasonSequenceGap)
+				continue
 			}
 			if event.Kind != ongoingTranscriptEventMessage {
 				continue
 			}
 			message := event.Message.GetEvent()
-			if user := message.GetCommittedRow().GetUser(); slices.Contains(user.GetQueueItemIds(), queueID) {
-				stepID = user.GetStepId()
-				if stepID == "" {
-					t.Fatal("committed user turn has no Step ID")
+			var rows []*transcriptpb.CommittedRow
+			switch payload := message.GetPayload().(type) {
+			case *transcriptpb.Event_CommittedRow:
+				rows = []*transcriptpb.CommittedRow{payload.CommittedRow}
+			case *transcriptpb.Event_Hydration:
+				rows = payload.Hydration.GetTailSegment().GetEntries()
+			}
+			for _, row := range rows {
+				if user := row.GetUser(); stepID == "" && slices.Contains(user.GetQueueItemIds(), queueID) {
+					stepID = user.GetStepId()
+					if stepID == "" {
+						t.Fatal("committed user turn has no Step ID")
+					}
+					close(releaseResponse)
+				}
+				diagnostic := row.GetNotice().GetDiagnostic()
+				if stepID != "" && diagnostic.GetCode() == string(transcript.EntryRoleDeveloperErrorFeedback) &&
+					diagnostic.GetDetail() != "" {
+					feedback = row
 				}
 			}
 			if step := message.GetStepState(); stepID != "" && step.GetStepId() == stepID &&
 				step.GetLifecycle() == transcriptpb.StepLifecycle_STEP_LIFECYCLE_FINISHED {
 				if !step.GetIsAgentTurnFinish() || step.GetStatus() != want {
-					t.Fatalf("Step %s finished with %v, want Agent Turn status %v", stepID, step.GetStatus(), want)
+					t.Fatalf("Step %s finished with %v, want Agent Turn status %v; failure facts: %v", stepID, step.GetStatus(), want, step.GetFailure())
 				}
-				return stepID
+				finished = true
+			}
+			if finished && (want != transcriptpb.RunStatus_RUN_STATUS_FAILED || feedback != nil) {
+				return feedback
 			}
 		}
 	}

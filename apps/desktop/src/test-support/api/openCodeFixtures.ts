@@ -125,6 +125,38 @@ export function openCodeRefusalPageRoute(
     });
     return [reviewer, notice];
   });
+  return openCodeTranscriptPageRoute(sessionId, rows);
+}
+
+export function openCodeSwitchPageRoute(sessionId: string, previousId: string, currentId: string): FakeRoute {
+  const causes = [
+    undefined,
+    T.ProviderRefusalReason.OPENCODE_GO_QUOTA_EXHAUSTED,
+    T.ProviderRefusalReason.OPENCODE_CREDIT_LIMIT_EXCEEDED,
+  ];
+  const rows = causes.map((reason, index) =>
+    create(T.CommittedRowSchema, {
+      visibility: T.EntryVisibility.ONGOING,
+      integrity: T.RowIntegrity.VALID,
+      locator: { eventSequence: BigInt(index + 1), rowOrdinal: 1 },
+      row: {
+        case: "notice",
+        value: {
+          reason: T.NoticeReason.CONNECTION_FALLBACK,
+          severity: T.NoticeSeverity.WARNING,
+          connectionFallback: {
+            previousId,
+            currentId,
+            ...(reason === undefined ? {} : { providerRefusal: { connectionId: previousId, reason } }),
+          },
+        },
+      },
+    }),
+  );
+  return openCodeTranscriptPageRoute(sessionId, rows);
+}
+
+function openCodeTranscriptPageRoute(sessionId: string, rows: T.CommittedRow[]): FakeRoute {
   const descriptor = T.ReadService.method.getPage;
   return {
     descriptor,
