@@ -348,10 +348,6 @@ func (s *Starter) finalizeCurrentNodeAgent(ctx context.Context, input workflowst
 	if err != nil {
 		return preparedCurrentNodeAgentSession{}, runtime.WorkflowAssignment{}, err
 	}
-	prepared.mode, err = s.resolveCurrentNodeCompletionMode(ctx, input, prepared.plan)
-	if err != nil {
-		return preparedCurrentNodeAgentSession{}, runtime.WorkflowAssignment{}, err
-	}
 	if _, err := s.buildCurrentNodeAgentRuntimePlan(input, prepared); err != nil {
 		return preparedCurrentNodeAgentSession{}, runtime.WorkflowAssignment{}, err
 	}
@@ -411,15 +407,23 @@ func (p *plannedCurrentNodeSession) materialize(ctx context.Context, starter *St
 		*prepared, *assignment = target, targetAssignment
 	}
 	return starter.withSessionStore(ctx, prepared.plan.Descriptor, func(_ context.Context, store *session.Store) error {
-		if store.Meta().ConnectionID == nil {
-			if _, err := prepared.plan.ActiveSettings.SelectedConnection(); err != nil {
-				return err
-			}
-			id, err := prepared.plan.ActiveSettings.Connection.ConcreteID()
-			if err != nil {
-				return err
-			}
-			if err := store.SetConnectionID(*id); err != nil {
+		plan := &prepared.plan
+		if err := starter.connectionResolver.RefreshCatalog(&plan.ActiveSettings); err != nil {
+			return err
+		}
+		meta := store.Meta()
+		id, _, err := starter.connectionRotation.ApplyPreparedSessionConnection(ctx, meta, &plan.ActiveSettings, plan.Source.Sources, plan.ConnectionScope)
+		if err != nil {
+			return err
+		}
+		mode, err := starter.resolveCurrentNodeCompletionMode(input, *plan)
+		if err != nil {
+			return err
+		}
+		prepared.mode = mode
+		assignment.CompletionMode, assignment.Prompt.CompletionMode = mode, mode
+		if meta.ConnectionID == nil {
+			if err := store.SetConnectionID(id); err != nil {
 				return err
 			}
 		}

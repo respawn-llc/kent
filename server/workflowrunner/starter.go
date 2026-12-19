@@ -391,11 +391,9 @@ func (s *Starter) currentNodeAgentAssignment(
 		return runtime.WorkflowAssignment{}, err
 	}
 	return runtime.WorkflowAssignment{
-		ContextMode:    input.ContextMode,
-		CompletionMode: prepared.mode,
+		ContextMode: input.ContextMode,
 		Prompt: workflowruntime.PromptContract{
 			Identity:               workflowruntime.CurrentNodePromptIdentity(input.CurrentNode.Reference),
-			CompletionMode:         prepared.mode,
 			UseAutomaticToolChoice: !prepared.plan.ActiveSettings.Workflow.UseRequiredToolCalls,
 			Instructions:           instructions,
 			Transitions:            workflowCompletionTransitions(input.TransitionOptions, input.TransitionIDs),
@@ -717,21 +715,20 @@ func renderCurrentNodePrompt(ctx context.Context, store *metadata.Store, text st
 	return renderWorkflowPrompt(text, prepared)
 }
 
-func (s *Starter) resolveCurrentNodeCompletionMode(ctx context.Context, input workflowstore.CurrentNodeStartContext, plan launch.SessionPlan) (workflowruntime.CompletionMode, error) {
+func (s *Starter) resolveCurrentNodeCompletionMode(input workflowstore.CurrentNodeStartContext, plan launch.SessionPlan) (workflowruntime.CompletionMode, error) {
+	configured := s.cfg.Settings.Workflow.CompletionMode
 	if plan.WorkflowSnapshot != nil {
 		mode, err := workflowruntime.ParseCompletionMode(string(plan.WorkflowSnapshot.CompletionMode))
 		if err != nil {
 			return "", fmt.Errorf("parse retained Session completion mode: %w", err)
 		}
-		return mode, nil
-	}
-	configured := s.cfg.Settings.Workflow.CompletionMode
-	if input.Node.CompletionMode != "" {
+		configured = config.WorkflowCompletionMode(mode)
+	} else if input.Node.CompletionMode != "" {
 		configured = config.WorkflowCompletionMode(input.Node.CompletionMode)
 	}
 	selection := workflowruntime.CompletionModeSelection{ConfiguredMode: configured, HasContinueSessionEdge: input.HasContinueSessionOutgoingEdge, ShellAvailable: toolIDEnabled(plan.EnabledTools, toolspec.ToolExecCommand)}
 	if workflowCompletionModeNeedsProviderCapabilities(selection) {
-		provider, err := llm.ResolveEffectiveProviderCapabilities(plan.Locked, plan.ActiveSettings)
+		provider, err := llm.ResolveRuntimeProviderCapabilities(plan.ActiveSettings)
 		if err != nil {
 			return "", err
 		}

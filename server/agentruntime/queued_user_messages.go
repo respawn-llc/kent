@@ -38,23 +38,16 @@ func (m queuedUserMessage) runnable() bool {
 func (s *queuedUserMessageStore) nextRunnable() *queuedUserMessage {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.nextRunnableLocked()
+}
+
+func (s *queuedUserMessageStore) nextRunnableLocked() *queuedUserMessage {
 	for _, pending := range s.items {
 		if pending.claim == nil && pending.runnable() {
 			return &pending.queuedUserMessage
 		}
 	}
 	return nil
-}
-
-func (s *queuedUserMessageStore) ClaimShellPrefix() *queuedUserMessageClaim {
-	selected := false
-	return s.claim(func(pending queuedUserMessage) bool {
-		if selected || !pending.runnable() {
-			return false
-		}
-		selected = true
-		return pending.message.Shell != nil
-	})
 }
 
 func (s *queuedUserMessageStore) SetShellOutcome(claim *queuedUserMessageClaim, index int, outcome userShellOutcome) {
@@ -129,17 +122,26 @@ func (s *queuedUserMessageStore) ClaimSteers() *queuedUserMessageClaim {
 	})
 }
 
-func (s *queuedUserMessageStore) ClaimQueuedTurn() *queuedUserMessageClaim {
+// The Step admits one exact action. Discard stays available through the
+// worktree boundary; a successor needs its own Step if that action disappears.
+func (s *queuedUserMessageStore) ClaimQueuedTurn(admitted *queuedUserMessage) *queuedUserMessageClaim {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.nextRunnableLocked()
+	if next == nil || next.queuedUserMessageAssociation != admitted.queuedUserMessageAssociation {
+		return nil
+	}
 	selectedQueue := false
-	return s.claim(func(pending queuedUserMessage) bool {
+	return s.claimLocked(func(pending queuedUserMessage) bool {
+		if next.message.Shell != nil {
+			return pending.queuedUserMessageAssociation == next.queuedUserMessageAssociation
+		}
 		if pending.steerAdmission != nil {
 			return true
 		}
 		if !pending.autoStart || selectedQueue {
 			return false
 		}
-		// Select the FIFO head under the same lock that claims delivery, so
-		// discarding it before the boundary allows the next item to take its turn.
 		selectedQueue = true
 		return true
 	})
@@ -151,6 +153,10 @@ func (s *queuedUserMessageStore) claim(selected func(queuedUserMessage) bool) *q
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.claimLocked(selected)
+}
+
+func (s *queuedUserMessageStore) claimLocked(selected func(queuedUserMessage) bool) *queuedUserMessageClaim {
 	var claim *queuedUserMessageClaim
 	for index := range s.items {
 		pending := &s.items[index]

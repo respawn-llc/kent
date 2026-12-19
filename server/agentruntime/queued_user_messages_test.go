@@ -73,7 +73,7 @@ func TestQueuedUserMessageStoreRetainsShellOutcomeAcrossRelease(t *testing.T) {
 	if _, err := store.QueueItem(item, queuedUserMessageAssociation{run: run, autoStart: true}); err != nil {
 		t.Fatal(err)
 	}
-	claim := store.ClaimShellPrefix()
+	claim := store.ClaimQueuedTurn(store.nextRunnable())
 	if claim == nil {
 		t.Fatal("no pending Shell action claimed")
 	}
@@ -91,7 +91,7 @@ func TestQueuedUserMessageStoreRetainsShellOutcomeAcrossRelease(t *testing.T) {
 	if removed := store.ReleaseClaim(claim); len(removed) != 0 {
 		t.Fatalf("Stop restored executed Shell as unstarted input: %+v", removed)
 	}
-	claimedAgain := store.ClaimShellPrefix()
+	claimedAgain := store.ClaimQueuedTurn(store.nextRunnable())
 	if claimedAgain == nil || len(claimedAgain.items) != 1 || claimedAgain.items[0].shellOutcome == nil {
 		t.Fatalf("released Shell action has no result to settle: %+v", claimedAgain)
 	}
@@ -115,7 +115,7 @@ func TestQueuedUserMessageStoreCanDiscardOldestQueueInputAfterClaimRelease(t *te
 	queueUserInputForTest(t, store, first, queuedUserMessageAssociation{autoStart: true})
 	queueUserInputForTest(t, store, steer, queuedUserMessageAssociation{steerAdmission: &admission})
 	queueUserInputForTest(t, store, second, queuedUserMessageAssociation{autoStart: true})
-	claim := store.ClaimQueuedTurn()
+	claim := store.ClaimQueuedTurn(store.nextRunnable())
 	if claim == nil {
 		t.Fatal("no eligible Queue or Steer items claimed")
 	}
@@ -133,7 +133,7 @@ func TestQueuedUserMessageStoreCanDiscardOldestQueueInputAfterClaimRelease(t *te
 	if _, discarded := store.DiscardItem(first.ID); !discarded {
 		t.Fatal("released Queue item could not be discarded")
 	}
-	next := store.ClaimQueuedTurn()
+	next := store.ClaimQueuedTurn(store.nextRunnable())
 	if next == nil || len(next.items) != 2 || next.items[0].message.ID != steer.ID || next.items[1].message.ID != second.ID {
 		t.Fatalf("replacement claim did not take the Steer and next eligible Queue item: %+v", next)
 	}

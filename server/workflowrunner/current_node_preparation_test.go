@@ -2,6 +2,7 @@ package workflowrunner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 	"core/server/workflowstore"
 	"core/shared/config"
 	"core/shared/runtimeids"
+	"core/shared/toolspec"
 )
 
 func TestCompactAndContinuePreparesAnUnboundSessionWithOneAssignment(t *testing.T) {
@@ -113,9 +115,14 @@ func TestCompactAndContinueChildSessionsAllocateFreshConnections(t *testing.T) {
 }
 
 func TestRuntimeUsesBoundConnectionWhenPreparedMemberDisappears(t *testing.T) {
-	f := newCurrentNodeRunnerFixture(t, ScriptedFinalAnswer(`{"commentary":"done"}`))
+	f := newCurrentNodeRunnerFixture(t, ScriptedToolBatch("done", llm.ToolCall{
+		ID: "finish", Name: string(toolspec.ToolCompleteNode), Input: json.RawMessage(`{"commentary":"done"}`),
+	}))
 	cfg := f.starter.cfg
-	cfg.Settings.Connections["other"] = cfg.Settings.Connections["test"]
+	cfg.Settings.Workflow.UseRequiredToolCalls = false
+	other := cfg.Settings.Connections["test"]
+	other.Capabilities = config.ProviderCapabilitiesOverride{ProviderID: "openai-compatible", SupportsResponsesAPI: false}
+	cfg.Settings.Connections["other"] = other
 	cfg.Settings.ConnectionOrder = []config.ConnectionID{"test", "other"}
 	members := config.ConnectionSelection{"test", "other"}
 	cfg.Settings.Connection = &members
@@ -135,7 +142,7 @@ func TestRuntimeUsesBoundConnectionWhenPreparedMemberDisappears(t *testing.T) {
 		}
 		return client, nil
 	})
-	task := f.createTask(t, createCurrentNodeAgentWorkflow(t, f.store))
+	task := f.createTask(t, createCurrentNodeAgentWorkflowWithCompletionMode(t, f.store, string(config.WorkflowCompletionModeAuto)))
 	f.startTask(t, task)
 	f.waitForTaskQuiescence(t, task.ID)
 	requests := f.runtimeRequests()
@@ -152,6 +159,10 @@ func TestRuntimeUsesBoundConnectionWhenPreparedMemberDisappears(t *testing.T) {
 	if observed := len(superseded.Requests()); observed != 0 {
 		t.Errorf("superseded client received %d model requests", observed)
 	}
+	if snapshot := f.onlyProjectSessionMeta(t).WorkflowSnapshot; snapshot == nil || snapshot.CompletionMode != workflowruntime.CompletionModeTool {
+		t.Errorf("replacement completion snapshot = %+v, want tool", snapshot)
+	}
+	requireToolCompletionRequests(t, f.client.Requests())
 	if len(f.client.Requests()) != 1 {
 		nodes, err := f.store.ListCurrentNodes(t.Context(), task.ID)
 		for _, node := range nodes {
