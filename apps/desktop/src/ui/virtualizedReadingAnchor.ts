@@ -1,0 +1,127 @@
+import { useLayoutEffect, useRef, useState } from "react";
+import type { Virtualizer } from "@tanstack/react-virtual";
+import type { VirtualizedEndAnchoring } from "./virtualizedEndAnchoring";
+
+type ListVirtualizer = Virtualizer<HTMLDivElement, Element>;
+
+export type VisibleReadingItem<T> = Readonly<{ item: T; top: number }>;
+export type ReadingAnchor = Readonly<{ key: string; top: number }>;
+type ReadingAnchorResolver<T> = (current: readonly T[]) => ReadingAnchor | null;
+export type ReadingAnchorSelection<T> = Readonly<{
+  revision: object;
+  following: boolean;
+  capture: (visible: readonly VisibleReadingItem<T>[]) => ReadingAnchorResolver<T> | null;
+  onScrollIntent: () => void;
+}>;
+
+export function useReadingAnchor<T>(
+  selection: ReadingAnchorSelection<T> | undefined,
+  items: readonly T[],
+  request: VirtualizedEndAnchoring["scrollRequest"] | undefined,
+) {
+  const visible = useRef<ReadingAnchorResolver<T> | null>(null);
+  const [origin, setOrigin] = useState<ReadingAnchorResolver<T> | null>(null);
+  const committed = useRef({ revision: selection?.revision, request });
+
+  const update = () => {
+    const previous = committed.current;
+    committed.current = { revision: selection?.revision, request };
+    if (request !== previous.request && request?.kind === "jump") {
+      setOrigin(null);
+      return true;
+    }
+    if (previous.revision === selection?.revision) return false;
+    // Measure against the preceding committed layout. A second layout pass
+    // pins the resolved row before it can be scrolled into the visible range.
+    const next = selection?.following === true ? null : (visible.current ?? origin);
+    setOrigin(() => next);
+    return true;
+  };
+  const anchor = origin?.(items) ?? null;
+  return {
+    anchor,
+    top: anchor?.top,
+    enabled: selection !== undefined,
+    update,
+    capture: (next: readonly VisibleReadingItem<T>[]) => {
+      if (next.length > 0) visible.current = selection?.capture(next) ?? null;
+    },
+    cancel: () => {
+      setOrigin(null);
+      selection?.onScrollIntent();
+    },
+  };
+}
+
+export function readingAnchorIndex<T>(
+  anchor: ReadingAnchor | null,
+  items: readonly T[],
+  itemStartIndex: number,
+  getItemKey: (item: T) => string,
+): number | null {
+  if (anchor === null) return null;
+  const index = items.findIndex((item) => getItemKey(item) === anchor.key);
+  return index < 0 ? null : itemStartIndex + index;
+}
+
+export function useRestoreReadingAnchor<T>({
+  anchorIndex,
+  anchorTop,
+  capture,
+  update,
+  enabled,
+  itemStartIndex,
+  items,
+  scrollElement,
+  virtualizer,
+}: Readonly<{
+  anchorIndex: number | null;
+  anchorTop: number | undefined;
+  capture: (visible: readonly VisibleReadingItem<T>[]) => void;
+  update: () => boolean;
+  enabled: boolean;
+  itemStartIndex: number;
+  items: readonly T[];
+  scrollElement: Readonly<{ current: HTMLDivElement | null }>;
+  virtualizer: ListVirtualizer;
+}>) {
+  const captureViewport = () => {
+    const element = scrollElement.current;
+    if (element === null || !enabled) return;
+    const start = element.scrollTop;
+    const end = start + element.clientHeight;
+    capture(
+      virtualizer.getVirtualItems().flatMap((measurement) => {
+        const item = items[measurement.index - itemStartIndex];
+        return item !== undefined && measurement.start < end && measurement.end > start
+          ? [{ item, top: measurement.start - start }]
+          : [];
+      }),
+    );
+  };
+  useLayoutEffect(() => {
+    if (update()) return;
+    const element = scrollElement.current;
+    if (element !== null && anchorIndex !== null && anchorTop !== undefined) {
+      const start = virtualizer.getVirtualItems().find((item) => item.index === anchorIndex)?.start;
+      if (start !== undefined) {
+        const maximum = Math.max(0, element.scrollHeight - element.clientHeight);
+        restoreVerticalAnchor(virtualizer, element, { start, top: anchorTop, maximum });
+      }
+    }
+    captureViewport();
+  });
+  return captureViewport;
+}
+
+export function restoreVerticalAnchor(
+  virtualizer: ListVirtualizer,
+  element: HTMLDivElement,
+  row: Readonly<{ start: number; top: number; maximum: number | null }>,
+) {
+  const offset = row.start - row.top;
+  const target = row.maximum === null ? offset : Math.min(row.maximum, Math.max(0, offset));
+  if (row.maximum !== null && element.scrollTop === target) return;
+  element.scrollTop = target;
+  virtualizer.scrollToOffset(target, { behavior: "auto" });
+}

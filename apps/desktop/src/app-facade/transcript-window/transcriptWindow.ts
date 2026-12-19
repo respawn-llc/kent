@@ -1,9 +1,8 @@
 import { ContractError } from "@/api";
 
-import { compareRows, mergeRows, rowBatch, shareSegment, validateAdjacent, validateTail } from "./segments";
-import type { TranscriptProvisionalItem } from "./renderSlots";
-import { committedCorrelation, hydratedLive, present, reduceLive } from "./live";
-import { thinkingStatus } from "./thinkingStatus";
+import { mergeRows, shareSegment, validateAdjacent, validateTail } from "./segments";
+import type { TranscriptSelection } from "./selection";
+import { hydratedLive } from "./live";
 import {
   beginStage,
   bindStatus,
@@ -11,16 +10,40 @@ import {
   compactionStep,
   sameCompaction,
   activityContinues,
-  type CompactionLifecycle,
 } from "./compaction";
+import {
+  admitRows,
+  admitLiveFact,
+  emptyState,
+  extendHistory,
+  exterior,
+  exteriorCanGrow,
+  gapBoundaries,
+  gapReadAtViewport,
+  gapsAfterExteriorRead,
+  install,
+  messageInDirection,
+  originalFrontier,
+  project,
+  rebasedFrontier,
+  residentCount,
+  residentExteriorPage,
+  residentPageLimit,
+  selectWindow,
+  showsLive,
+  trimOutsideViewport,
+  updateBoundary,
+  useful,
+  withCompactionTrim,
+  type Placement,
+  type State,
+} from "./windowState";
 import type {
   Segment,
-  CommittedRow,
   Hydration,
   RuntimeActivity,
   CompactionStatus,
   ResidentSegments,
-  TranscriptBoundary,
   TranscriptDirection,
   TranscriptPageRequest,
   TranscriptWindowInput,
@@ -28,186 +51,14 @@ import type {
   TranscriptWindowSnapshot,
 } from "./types";
 
-const residentPageLimit = 3;
-type State = Readonly<{
-  segments: ResidentSegments;
-  trimEdge: TranscriptDirection;
-  viewport: Extract<TranscriptWindowInput, { kind: "history-viewport" }> | null;
-  pool: readonly CommittedRow[];
-  checkpoint: number | null;
-  activity: RuntimeActivity | null;
-  latestStatus: Hydration["ActiveThinkingStatus"];
-  lifecycle: CompactionLifecycle;
-  provisional: readonly TranscriptProvisionalItem[];
-  pending: Readonly<{ request: TranscriptPageRequest; previous: TranscriptBoundary }> | null;
-  snapshot: TranscriptWindowSnapshot;
-}>;
-
-function showsLive(state: State): boolean {
-  const tail = state.segments.at(-1);
-  return (
-    tail !== undefined &&
-    !tail.hasMoreBelow &&
-    (state.lifecycle?.kind !== "stage" || state.lifecycle.presentation === "continuous-live")
-  );
-}
-
-function project(state: State, admitted: readonly CommittedRow[] = []): State {
-  const latestStatus =
-    state.activity?.State === "awaiting_prompt" ||
-    state.activity?.ActiveStep?.StepID !== state.latestStatus?.StepID
-      ? null
-      : state.latestStatus;
-  const presentation = present({ ...state, showLive: showsLive(state) }, state.snapshot.items, admitted);
-  return {
-    ...state,
-    latestStatus,
-    provisional: presentation.provisional,
-    snapshot: {
-      ...state.snapshot,
-      showsLive: showsLive(state),
-      items: presentation.items,
-      activeAssistants: presentation.provisional.filter((item) => item.kind === "assistant"),
-      thinkingStatus: showsLive(state) ? thinkingStatus(state.activity, latestStatus) : null,
-    },
-  };
-}
-
-function admitRows(state: State, rows: readonly CommittedRow[]): State {
-  const batch = rowBatch(rows);
-  validateTail(batch);
-  rows.forEach(committedCorrelation);
-  const lifecycle = state.lifecycle;
-  if (lifecycle?.kind === "stage") {
-    const shared = shareSegment(batch, [], lifecycle.rows);
-    return { ...state, lifecycle: { ...lifecycle, rows: mergeRows(lifecycle.rows, shared.entries) } };
-  }
-  const shared = shareSegment(batch, state.segments, state.pool);
-  const pool = mergeRows(state.pool, shared.entries);
-  return project({ ...state, pool }, rows);
-}
-
-function install(
-  state: State,
-  installation: Readonly<{
-    segments: ResidentSegments;
-    operation: "replace" | "insert";
-    admitted: readonly CommittedRow[];
-    stagingPresentation: "preserve-live" | "page-only";
-  }>,
-): State {
-  const { segments, operation, admitted, stagingPresentation } = installation;
-  const lifecycle =
-    stagingPresentation === "page-only" && state.lifecycle?.kind === "stage"
-      ? { ...state.lifecycle, presentation: "page-only" as const }
-      : state.lifecycle;
-  function boundary(direction: TranscriptDirection, cursor: number | null): TranscriptBoundary {
-    const previous = state.snapshot[direction];
-    return operation === "insert" && previous.kind === "error" && previous.cursor === cursor
-      ? previous
-      : { kind: "idle", cursor };
-  }
-  return project(
-    {
-      ...state,
-      segments,
-      viewport: operation === "replace" ? null : state.viewport,
-      lifecycle,
-      pending: null,
-      snapshot: {
-        ...state.snapshot,
-        canTrimHistory: segments.length >= residentPageLimit,
-        older: boundary("older", segments[0]?.olderCursor ?? null),
-        newer: boundary("newer", segments.at(-1)?.newerCursor ?? null),
-        opening: { kind: "ready" },
-      },
-    },
-    admitted,
-  );
-}
-
-function emptyState(opening: "loading" | "disposed"): State {
-  return {
-    segments: [],
-    trimEdge: "older",
-    viewport: null,
-    pool: [],
-    checkpoint: null,
-    activity: null,
-    latestStatus: null,
-    lifecycle: null,
-    provisional: [],
-    pending: null,
-    snapshot: {
-      canTrimHistory: false,
-      showsLive: false,
-      thinkingStatus: null,
-      items: [],
-      activeAssistants: [],
-      older: { kind: "idle", cursor: null },
-      newer: { kind: "idle", cursor: null },
-      opening: { kind: opening },
-    },
-  };
-}
-
-function outsideViewport(
-  candidate: Segment | undefined,
-  edge: TranscriptDirection,
-  viewport: State["viewport"],
-): boolean {
-  const boundary = candidate?.entries.at(edge === "older" ? -1 : 0);
-  if (boundary === undefined) return true;
-  if (viewport === null) return false;
-  return (
-    viewport.rows.length > 0 &&
-    viewport.rows.every((row) =>
-      edge === "older" ? compareRows(row, boundary) > 0 : compareRows(row, boundary) < 0,
-    )
-  );
-}
-
-function trimOutsideViewport(
-  segments: ResidentSegments,
-  edge: TranscriptDirection,
-  viewport: State["viewport"],
-): ResidentSegments {
-  let count = 0;
-  while (
-    segments.length - count >= residentPageLimit &&
-    outsideViewport(segments.at(edge === "older" ? count : -1 - count), edge, viewport)
-  )
-    count++;
-  if (count === 0) return segments;
-  return edge === "older" ? segments.slice(count) : segments.slice(0, -count);
-}
-
-function extendHistory(segments: ResidentSegments, page: Segment, older: boolean): ResidentSegments {
-  const edge = segments.at(older ? 0 : -1);
-  // A page without visible rows can advance the boundary without taking up a viewport slot.
-  if (
-    segments.length >= residentPageLimit &&
-    edge !== undefined &&
-    page.entries.every((row) => row.Visibility === "hidden")
-  ) {
-    return older
-      ? [{ ...edge, olderCursor: page.olderCursor, hasMoreAbove: page.hasMoreAbove }, ...segments.slice(1)]
-      : [
-          ...segments.slice(0, -1),
-          { ...edge, newerCursor: page.newerCursor, hasMoreBelow: page.hasMoreBelow },
-        ];
-  }
-  return older ? [page, ...segments] : [...segments, page];
-}
-
-function withCompactionTrim(state: State, pages: ResidentSegments | null, tail: Segment): State {
-  return pages?.at(-1) === tail ? { ...state, trimEdge: "older" } : state;
-}
-
 /** One mounted host owns this controller and executes its effects; no transport work happens here. */
 export class TranscriptWindow {
   private openingAttempt = Symbol("transcript opening");
-  private state = emptyState("loading");
+  private state: State;
+
+  constructor(selection?: TranscriptSelection) {
+    this.state = emptyState("loading", selection);
+  }
 
   get openingPermit(): symbol {
     return this.openingAttempt;
@@ -227,6 +78,10 @@ export class TranscriptWindow {
       if ("hydration" in input) {
         return this.hydrate(input.hydration, input.kind);
       }
+      if (input.kind === "selection") {
+        this.state = selectWindow(this.state, input.selection, this.followingTail);
+        return { kind: "accepted", effects: [] };
+      }
       return this.reduce(input);
     } catch (error) {
       if (!(error instanceof ContractError)) throw error;
@@ -235,12 +90,13 @@ export class TranscriptWindow {
   }
 
   private reduce(
-    input: Exclude<TranscriptWindowInput, { kind: "dispose" } | { hydration: Hydration }>,
+    input: Exclude<TranscriptWindowInput, { kind: "dispose" | "selection" } | { hydration: Hydration }>,
   ): TranscriptWindowResult {
     if (input.kind === "tail-following") {
       this.followingTail = input.following;
       return { kind: "obsolete", effects: [] };
     }
+    if (input.kind === "history-scroll") return this.pauseReading();
     if (input.kind === "observation-loss") return this.discardProvisional();
     if (input.kind === "opening-retry") return this.retryOpening();
     if ("permit" in input) return this.opening(input);
@@ -249,24 +105,24 @@ export class TranscriptWindow {
       return { kind: "accepted", effects: [] };
     }
     if (input.kind === "live-fact") {
-      const fact = input.fact;
-      if (fact.kind === "thinking_status_update") {
-        this.state = project({ ...this.state, latestStatus: fact.payload });
-      } else {
-        this.state = project({
-          ...this.state,
-          latestStatus:
-            fact.kind === "step_state" &&
-            fact.payload.Lifecycle === "finished" &&
-            fact.payload.StepID === this.state.latestStatus?.StepID
-              ? null
-              : this.state.latestStatus,
-          provisional: reduceLive(this.state.provisional, fact),
-        });
-      }
+      this.state = admitLiveFact(this.state, input.fact);
       return { kind: "accepted", effects: [] };
     }
     return this.reduceWindowOperation(input);
+  }
+
+  private pauseReading(): TranscriptWindowResult {
+    const { reading, pending } = this.state;
+    if (reading === null) return { kind: "obsolete", effects: [] };
+    this.state = { ...this.state, reading: { ...reading, seek: "paused" } };
+    if (pending?.placement.kind !== "origin") return { kind: "obsolete", effects: [] };
+    this.state = updateBoundary(
+      { ...this.state, pending: null },
+      pending.request.direction,
+      pending.placement,
+      pending.previous,
+    );
+    return { kind: "accepted", effects: [] };
   }
 
   private reduceWindowOperation(
@@ -275,6 +131,7 @@ export class TranscriptWindow {
       | { kind: "replace-window" }
       | { kind: "edge-visit" }
       | { kind: "retry" }
+      | { kind: "retry-gap" }
       | { kind: "page-failure" | "page-success" }
       | { kind: "runtime-activity" }
       | { kind: "compaction-status" }
@@ -288,6 +145,8 @@ export class TranscriptWindow {
         return this.visit(input);
       case "retry":
         return this.retry(input.direction);
+      case "retry-gap":
+        return this.retryGap(input.leftCursor);
       case "page-failure":
       case "page-success":
         return this.completePage(input);
@@ -347,71 +206,207 @@ export class TranscriptWindow {
     input: Extract<TranscriptWindowInput, { kind: "page-success" | "page-failure" }>,
   ): TranscriptWindowResult {
     if (!this.currentRequest(input.request)) return { kind: "obsolete", effects: [] };
+    const { segments, selection, pending } = this.state;
+    if (pending === null) throw new ContractError("Transcript page has no admission.");
+    const { direction, cursor } = input.request;
     if (input.kind === "page-failure") {
-      this.state = {
-        ...this.state,
-        pending: null,
-        snapshot: {
-          ...this.snapshot,
-          [input.request.direction]: { kind: "error", cursor: input.request.cursor, error: input.error },
-        },
-      };
+      this.state = project(
+        updateBoundary({ ...this.state, pending: null }, direction, pending.placement, {
+          kind: "error",
+          cursor,
+          error: input.error,
+        }),
+      );
       return { kind: "accepted", effects: [] };
     }
     validateAdjacent(input.page, input.request);
-    const { segments, viewport } = this.state;
-    if (segments.length === 0) throw new ContractError("Transcript edge request has no resident neighbor.");
-    const older = input.request.direction === "older";
-    const trimEdge = older ? "newer" : "older";
-    const retained = trimOutsideViewport(segments, trimEdge, viewport);
-    if (retained.length >= residentPageLimit && viewport?.edges[input.request.direction] !== true) {
+    const page = shareSegment(input.page, segments, this.state.pool);
+    const hasContent = useful(page, selection);
+    switch (pending.placement.kind) {
+      case "gap":
+        this.completeGap(page, pending.placement.leftCursor, direction, hasContent);
+        break;
+      case "origin":
+        this.completeOrigin(page, pending, hasContent);
+        break;
+      case "exterior":
+        this.completeExterior(page, pending, hasContent);
+    }
+    return { kind: "accepted", effects: [] };
+  }
+
+  private completeOrigin(page: Segment, pending: NonNullable<State["pending"]>, hasContent: boolean) {
+    const { reading } = this.state;
+    const state = updateBoundary(
+      { ...this.state, reading: hasContent || reading === null ? null : { ...reading, seek: "message" } },
+      pending.request.direction,
+      pending.placement,
+      pending.previous,
+    );
+    this.state = install(state, {
+      segments: hasContent || !page.hasMoreBelow ? [page] : [],
+      frontier: { older: page.olderCursor, newer: page.newerCursor },
+      operation: "insert",
+      admitted: page.entries,
+      stagingPresentation: page.hasMoreBelow ? "preserve-live" : "page-only",
+    });
+  }
+
+  private completeExterior(page: Segment, pending: NonNullable<State["pending"]>, hasContent: boolean) {
+    const { segments, frontier, selection, viewport } = this.state;
+    const { direction } = pending.request;
+    const trimEdge = direction === "older" ? "newer" : "older";
+    const resident = residentExteriorPage(this.state, page, direction, hasContent);
+    const retained =
+      resident === null ? segments : trimOutsideViewport(segments, trimEdge, viewport, selection);
+    if (resident !== null && !exteriorCanGrow(this.state, retained, direction)) {
       this.state = {
         ...this.state,
         pending: null,
         snapshot: {
           ...this.snapshot,
-          [input.request.direction]: { kind: "idle", cursor: input.request.cursor },
+          [direction]: pending.previous,
         },
       };
-      return { kind: "accepted", effects: [] };
+      return;
     }
-    const page = shareSegment(input.page, segments, this.state.pool);
+    const next = resident === null ? retained : extendHistory(retained, resident, direction);
+    const nextFrontier = {
+      ...rebasedFrontier(frontier, segments, retained),
+      [direction]: direction === "older" ? page.olderCursor : page.newerCursor,
+    };
     this.state = install(
-      { ...this.state, trimEdge },
+      { ...this.state, trimEdge, gaps: gapsAfterExteriorRead(this.state, next) },
       {
-        segments: extendHistory(retained, page, older),
+        segments: next,
+        frontier: nextFrontier,
         operation: "insert",
-        admitted: input.page.entries,
-        stagingPresentation: input.page.hasMoreBelow ? "preserve-live" : "page-only",
+        admitted: page.entries,
+        stagingPresentation: page.hasMoreBelow ? "preserve-live" : "page-only",
       },
     );
-    return { kind: "accepted", effects: [] };
+  }
+
+  private completeGap(
+    page: Segment,
+    leftCursor: number,
+    direction: TranscriptDirection,
+    hasContent: boolean,
+  ): void {
+    const { segments, gaps, frontier, selection, trimEdge, viewport } = this.state;
+    const gap = gaps.find((candidate) => candidate.leftCursor === leftCursor);
+    const leftIndex = segments.findIndex((segment) => segment.newerCursor === leftCursor);
+    const cursor = direction === "newer" ? page.newerCursor : page.olderCursor;
+    if (gap === undefined || leftIndex < 0 || cursor === null) {
+      throw new ContractError("Transcript gap request has no resident neighbors.");
+    }
+    const remaining = gaps.filter((candidate) => candidate !== gap);
+    if (cursor !== (direction === "newer" ? gap.rightCursor : gap.leftCursor)) {
+      remaining.push({
+        leftCursor: hasContent && direction === "newer" ? cursor : gap.leftCursor,
+        rightCursor: hasContent && direction === "older" ? cursor : gap.rightCursor,
+        read: { direction, boundary: { kind: "idle", cursor } },
+      });
+    }
+    const inserted = hasContent
+      ? [...segments.slice(0, leftIndex + 1), page, ...segments.slice(leftIndex + 1)]
+      : segments;
+    const retained = this.trimResident(inserted, trimEdge, viewport, selection);
+    this.state = install(
+      { ...this.state, gaps: remaining },
+      {
+        segments: retained,
+        frontier: rebasedFrontier(frontier, inserted, retained),
+        operation: "insert",
+        admitted: page.entries,
+        stagingPresentation: "preserve-live",
+      },
+    );
   }
 
   private trimHistory(viewport: NonNullable<State["viewport"]>): TranscriptWindowResult {
-    const { segments, trimEdge, pending } = this.state;
-    if (segments.length < residentPageLimit) return { kind: "obsolete", effects: [] };
+    const { segments, trimEdge, pending, selection, frontier } = this.state;
     this.state = { ...this.state, viewport };
-    if (pending !== null || viewport.rows.length === 0) return { kind: "obsolete", effects: [] };
-    const trimmed = trimOutsideViewport(segments, trimEdge, viewport);
-    const retained =
-      trimmed.length > residentPageLimit
-        ? trimOutsideViewport(trimmed, trimEdge === "older" ? "newer" : "older", viewport)
-        : trimmed;
-    if (retained === segments) return { kind: "obsolete", effects: [] };
-    this.state = install(this.state, {
-      segments: retained,
-      operation: "insert",
-      admitted: [],
-      stagingPresentation: "preserve-live",
-    });
-    return { kind: "accepted", effects: [] };
+    if (pending !== null) return { kind: "obsolete", effects: [] };
+    const reading = this.continueReading();
+    if (reading !== null) return reading;
+    if (viewport.rows.length === 0) return { kind: "obsolete", effects: [] };
+    const retained = this.trimResident(segments, trimEdge, viewport, selection);
+    if (retained !== segments) {
+      this.state = install(this.state, {
+        segments: retained,
+        frontier: rebasedFrontier(frontier, segments, retained),
+        operation: "insert",
+        admitted: [],
+        stagingPresentation: "preserve-live",
+      });
+    }
+    const gap = gapReadAtViewport(this.state, viewport);
+    if (gap !== null) return this.begin(gap.direction, gap.cursor, gap.placement);
+    return retained === segments ? { kind: "obsolete", effects: [] } : { kind: "accepted", effects: [] };
+  }
+
+  private continueReading(): TranscriptWindowResult | null {
+    const { reading, segments, frontier, selection, pool } = this.state;
+    if (reading === null || reading.seek === "paused") return null;
+    if (reading.seek === "origin") {
+      const direction = reading.origin.page.newer === null ? "newer" : "older";
+      const cursor = reading.origin.page[direction === "older" ? "newer" : "older"];
+      const boundary = this.snapshot[direction];
+      if (cursor !== null && boundary.kind === "idle") {
+        return this.begin(direction, cursor, { kind: "origin" });
+      }
+      return { kind: "obsolete", effects: [] };
+    }
+    const message = (direction: TranscriptDirection) =>
+      segments.some((segment) =>
+        segment.entries.some((row) => messageInDirection(row, selection, reading.origin, direction)),
+      ) ||
+      (frontier.newer === null &&
+        pool.some((row) => messageInDirection(row, selection, reading.origin, direction)));
+    for (const direction of ["newer", "older"] as const) {
+      if (message(direction)) {
+        this.state = { ...this.state, reading: null };
+        return null;
+      }
+      const cursor = frontier[direction];
+      if (cursor === null) continue;
+      return this.snapshot[direction].kind === "idle"
+        ? this.begin(direction, cursor)
+        : { kind: "obsolete", effects: [] };
+    }
+    return null;
+  }
+
+  private trimResident(
+    segments: ResidentSegments,
+    edge: TranscriptDirection,
+    viewport: State["viewport"],
+    selection: TranscriptSelection,
+  ): ResidentSegments {
+    const trimmed = trimOutsideViewport(segments, edge, viewport, selection);
+    return residentCount(trimmed, selection) <= residentPageLimit
+      ? trimmed
+      : trimOutsideViewport(trimmed, edge === "older" ? "newer" : "older", viewport, selection);
   }
 
   private retry(direction: TranscriptDirection): TranscriptWindowResult {
     const boundary = this.snapshot[direction];
     if (this.state.pending !== null || boundary.kind !== "error") return { kind: "accepted", effects: [] };
-    return this.begin(direction, boundary.cursor);
+    const reading = this.state.reading;
+    const placement =
+      reading?.seek === "origin" &&
+      reading.origin.page[direction === "older" ? "newer" : "older"] === boundary.cursor
+        ? ({ kind: "origin" } as const)
+        : exterior;
+    return this.begin(direction, boundary.cursor, placement);
+  }
+
+  private retryGap(leftCursor: number): TranscriptWindowResult {
+    const read = this.state.gaps.find((gap) => gap.leftCursor === leftCursor)?.read;
+    if (this.state.pending !== null || read?.boundary.kind !== "error")
+      return { kind: "accepted", effects: [] };
+    return this.begin(read.direction, read.boundary.cursor, { kind: "gap", leftCursor });
   }
 
   private currentRequest(request: TranscriptPageRequest): boolean {
@@ -425,6 +420,10 @@ export class TranscriptWindow {
 
   private visit(input: Extract<TranscriptWindowInput, { kind: "edge-visit" }>): TranscriptWindowResult {
     if (this.state.pending !== null) return { kind: "accepted", effects: [] };
+    if (this.state.reading !== null) {
+      const reading = this.continueReading();
+      if (reading !== null) return reading;
+    }
     const preferred = input.direction;
     const directions: readonly TranscriptDirection[] = [preferred, preferred === "older" ? "newer" : "older"];
     for (const direction of directions) {
@@ -436,13 +435,28 @@ export class TranscriptWindow {
     return { kind: "accepted", effects: [] };
   }
 
-  private begin(direction: TranscriptDirection, cursor: number): TranscriptWindowResult {
+  private begin(
+    direction: TranscriptDirection,
+    cursor: number,
+    placement: Placement = exterior,
+  ): TranscriptWindowResult {
     const request = { admission: Symbol("transcript edge"), direction, cursor };
-    this.state = {
-      ...this.state,
-      pending: { request, previous: this.snapshot[direction] },
-      snapshot: { ...this.snapshot, [direction]: { kind: "loading", cursor } },
-    };
+    const previous =
+      placement.kind !== "gap"
+        ? this.snapshot[direction]
+        : (this.state.gaps.find((gap) => gap.leftCursor === placement.leftCursor)?.read?.boundary ??
+          ({ kind: "idle", cursor } as const));
+    this.state = project(
+      updateBoundary(
+        {
+          ...this.state,
+          pending: { request, placement, previous },
+        },
+        direction,
+        placement,
+        { kind: "loading", cursor },
+      ),
+    );
     return { kind: "accepted", effects: [{ kind: "page-request", request }] };
   }
 
@@ -495,11 +509,17 @@ export class TranscriptWindow {
       kind === "scratch-hydration" && checkpoint === this.state.checkpoint
         ? this.afterCompaction(shared)
         : null;
+    const segments = appended ?? [shared];
     this.state = install(withCompactionTrim(next, appended, shared), {
-      segments: appended ?? [shared],
+      segments,
+      frontier:
+        appended === null
+          ? originalFrontier(segments)
+          : rebasedFrontier(this.state.frontier, this.state.segments, segments),
       operation: appended === null ? "replace" : "insert",
       admitted: segment.entries,
       stagingPresentation: "preserve-live",
+      preserveOpeningRead: kind === "initial-hydration",
     });
     return {
       kind: "accepted",
@@ -516,9 +536,13 @@ export class TranscriptWindow {
     if (tail.olderCursor === cursor) return [...segments.slice(0, -1), compacted];
     const previous = { ...tail, newerCursor: cursor, hasMoreBelow: true };
     const history = [...segments.slice(0, -1), previous];
-    return history.length >= residentPageLimit && !this.followingTail
-      ? history
-      : [...trimOutsideViewport(history, "older", this.state.viewport), compacted];
+    const { selection, viewport } = this.state;
+    const retained = selection.conversationOnly
+      ? history.filter((segment) => useful(segment, selection))
+      : history;
+    return residentCount(retained, selection) >= residentPageLimit && !this.followingTail
+      ? retained
+      : [...trimOutsideViewport(retained, "older", viewport, selection), compacted];
   }
 
   private activity(activity: RuntimeActivity): TranscriptWindowResult {
@@ -568,9 +592,11 @@ export class TranscriptWindow {
   private completeCompaction(checkpoint: number): TranscriptWindowResult {
     const pending = this.state.pending;
     const liveWasVisible = showsLive(this.state);
-    let snapshot = this.snapshot;
-    if (pending !== null) snapshot = { ...snapshot, [pending.request.direction]: pending.previous };
-    const resident = this.state.segments;
+    const state =
+      pending === null
+        ? this.state
+        : updateBoundary(this.state, pending.request.direction, pending.placement, pending.previous);
+    const resident = state.segments;
     const tail = resident.at(-1);
     const settledTail =
       tail === undefined ||
@@ -580,14 +606,14 @@ export class TranscriptWindow {
         ? null
         : { ...tail, entries: mergeRows(tail.entries, this.state.pool) };
     const completed = {
-      ...this.state,
+      ...state,
       segments: settledTail === null ? resident : [...resident.slice(0, -1), settledTail],
       checkpoint,
       lifecycle: null,
       pool: [],
       provisional: [],
       pending: null,
-      snapshot: { ...snapshot, activeAssistants: [] },
+      snapshot: { ...state.snapshot, historyGaps: gapBoundaries(state), activeAssistants: [] },
     };
     this.state = liveWasVisible ? project(completed) : completed;
     return { kind: "accepted", effects: [{ kind: "scratch-rehydration" }] };

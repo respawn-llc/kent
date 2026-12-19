@@ -18,7 +18,12 @@ function keyboardScrollDelta(event: KeyboardEvent<HTMLDivElement>): number {
   return event.shiftKey ? -1 : 1;
 }
 
-export function useHistoryPagingDirection(enabled: boolean, hasOlder: boolean, hasNewer: boolean) {
+export function useHistoryPagingDirection(
+  enabled: boolean,
+  hasOlder: boolean,
+  hasNewer: boolean,
+  onKeyboardScroll: () => void,
+) {
   const [direction, setDirection] = useState<"older" | "newer">("older");
   const touchY = useRef<number | null>(null);
   const move = (delta: number) => {
@@ -30,7 +35,9 @@ export function useHistoryPagingDirection(enabled: boolean, hasOlder: boolean, h
     wheel: move,
     keyDown: enabled
       ? (event: KeyboardEvent<HTMLDivElement>) => {
-          move(keyboardScrollDelta(event));
+          const delta = keyboardScrollDelta(event);
+          if (delta !== 0) onKeyboardScroll();
+          move(delta);
         }
       : undefined,
     touchStart: (y: number | undefined) => {

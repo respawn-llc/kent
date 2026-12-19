@@ -15,13 +15,24 @@ import {
   type TranscriptWindowInput,
   type TranscriptWindowResult,
   type TranscriptLiveFact,
+  type TranscriptSelection,
 } from "./transcript-window";
 
 export type ChatTranscriptPageInput =
   Readonly<{ kind: "newest" }> | Readonly<{ kind: "older" | "newer"; cursor: number }>;
 export type ChatTranscriptHostInput = Extract<
   TranscriptWindowInput,
-  { kind: "edge-visit" | "opening-retry" | "retry" | "tail-following" | "history-viewport" }
+  {
+    kind:
+      | "edge-visit"
+      | "opening-retry"
+      | "retry"
+      | "retry-gap"
+      | "tail-following"
+      | "history-viewport"
+      | "history-scroll"
+      | "selection";
+  }
 >;
 export type ChatTranscriptPresentationUpdate = Readonly<{
   kind: "content" | "membership" | "replacement" | "append";
@@ -73,8 +84,11 @@ export function createChatTranscriptModel(
   api: TranscriptPageApi,
   target: ChatSessionTarget,
   onOpeningFailure: (error: Error) => void,
+  selection?: Atom.Atom<TranscriptSelection>,
 ) {
-  const window = Atom.make(() => new TranscriptWindow());
+  const window = Atom.make(
+    (get) => new TranscriptWindow(selection === undefined ? undefined : get.once(selection)),
+  );
   const presentation = Atom.make<ChatTranscriptPresentationUpdate>({ kind: "membership" });
   const snapshot = Atom.make((get) => get(window).snapshot);
   const jumpRequest = Atom.make<Readonly<{ onReady(): void; onError(error: Error): void }> | null>(null);
@@ -130,7 +144,7 @@ export function createChatTranscriptModel(
         return yield* Effect.fail(new ChatTranscriptFailure(result.error));
       if (
         input.kind === "tail-following" ||
-        (input.kind === "history-viewport" && result.kind === "obsolete")
+        ((input.kind === "history-viewport" || input.kind === "history-scroll") && result.kind === "obsolete")
       )
         return;
       if (result.kind === "accepted")
@@ -146,6 +160,7 @@ export function createChatTranscriptModel(
     const jump = Effect.fnUntraced(function* (input: NonNullable<Atom.Type<typeof jumpRequest>>) {
       if (ended() || get.once(jumpPending)) return;
       if (transcript.snapshot.newer.cursor === null) {
+        yield* apply({ kind: "history-scroll" });
         input.onReady();
         return;
       }
@@ -216,6 +231,10 @@ export function createChatTranscriptModel(
     get.mount(requestPage);
     get.mount(dispatch);
     get.mount(jump);
+    if (selection !== undefined)
+      get.subscribe(selection, (current) => {
+        get.set(dispatch, { kind: "selection", selection: current });
+      });
     get.set(requestPage, { kind: "opening", permit: get(scope).transcript.openingPermit });
     return null;
   });
