@@ -50,7 +50,7 @@ const target = {
 } as const;
 
 it.each([
-  ["sub-millisecond precision", { seconds: 0n, nanos: 1 }],
+  ["seconds underflow", { seconds: -62_135_596_801n, nanos: 0 }],
   ["negative nanos", { seconds: 0n, nanos: -1 }],
   ["nanos overflow", { seconds: 0n, nanos: 1_000_000_000 }],
   ["seconds overflow", { seconds: 253_402_300_800n, nanos: 0 }],

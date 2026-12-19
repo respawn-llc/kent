@@ -12,6 +12,22 @@ import (
 	"core/shared/runtimeids"
 )
 
+func TestActivationRejectsMissingConnectionResolver(t *testing.T) {
+	fixture := newSessionRuntimeFixture(t)
+	authority := NewAuthority(AuthorityOptions{
+		OpenRunLog:          testsetup.OpenMemoryRunLog,
+		WorkspaceMembership: fixture.metadata,
+		StoreOptions:        fixture.metadata.AuthoritativeSessionStoreOptions(),
+	})
+	t.Cleanup(func() { _ = authority.Close(context.Background()) })
+	plan := authorityTestRuntimePlan(t, fixture, &sessionRuntimeTestLLMClient{})
+	if _, err := authority.OpenRuntime(t.Context(), RuntimeOpenRequest{
+		SessionID: lifecycleSessionID(t, fixture), Runtime: &plan,
+	}); err == nil {
+		t.Fatal("activated a Session without a connection resolver")
+	}
+}
+
 func TestConnectionReplacementPersistenceFailureDoesNotPublishOrDispatch(t *testing.T) {
 	fixture := newSessionRuntimeFixture(t)
 	if err := fixture.store.SetConnectionID("removed"); err != nil {
