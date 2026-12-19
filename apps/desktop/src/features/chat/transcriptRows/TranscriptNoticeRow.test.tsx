@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeAll, expect, it } from "bun:test";
 import type { ChatTranscriptCommittedRow } from "@/api";
@@ -12,26 +12,67 @@ import { TranscriptNoticeReviewerSlot } from "./TranscriptNoticeReviewerSlot";
 
 beforeAll(initializeI18n);
 
-it("renders connection-specific OpenCode refusals from committed Reviewer and notice rows", async () => {
-  const sessionId = crypto.randomUUID();
-  const connectionId = `team-${crypto.randomUUID()}`;
-  const services = createTestServices([openCodeRefusalPageRoute(sessionId, connectionId)]);
-  const page = await services.api.chat.getTranscriptPage({ ...sessionTarget, sessionID: sessionId });
-  expect(page.entries.map((row) => row.Kind)).toEqual(["reviewer_error", "notice"]);
-  render(
-    <TestAppProviders skipAnimations services={services}>
-      {page.entries.map((row) => (
-        <article key={row.Locator.event_sequence} aria-label={row.Kind}>
-          <TranscriptNoticeReviewerSlot row={row} />
-        </article>
-      ))}
-    </TestAppProviders>,
-  );
-  for (const kind of ["reviewer_error", "notice"]) {
-    const row = within(screen.getByRole("article", { name: kind }));
-    expect(await row.findByText((text) => text.includes(connectionId))).toBeVisible();
-  }
-});
+it.each([
+  ["different-connection", [0, 1, 4, 5]],
+  ["different-window", [0, 1, 4, 5]],
+  ["different-retry", [0, 1, 4, 5]],
+  ["different-reset", [0, 1, 4, 5]],
+  ["ordinary-throttle", [2, 3, 4, 5]],
+] as const)(
+  "carries OpenCode %s through Reviewer and notice, including the exhausted set",
+  async (variant, affected) => {
+    const sessionId = crypto.randomUUID();
+    const goId = `go-${crypto.randomUUID()}`;
+    const consoleId = `console-${crypto.randomUUID()}`;
+    const readDisplayedRows = async (version: "baseline" | typeof variant) => {
+      const services = createTestServices([
+        openCodeRefusalPageRoute(
+          sessionId,
+          version === "different-connection" ? `renamed-${goId}` : goId,
+          consoleId,
+          version === "different-connection" ? "baseline" : version,
+        ),
+      ]);
+      const page = await services.api.chat.getTranscriptPage({ ...sessionTarget, sessionID: sessionId });
+      expect(page.entries.map((row) => row.Kind)).toEqual([
+        "reviewer_error",
+        "notice",
+        "reviewer_error",
+        "notice",
+        "reviewer_error",
+        "notice",
+      ]);
+      const view = render(
+        <TestAppProviders skipAnimations services={services}>
+          {page.entries.map((row) => (
+            <article key={`${String(row.Locator.event_sequence)}:${String(row.Locator.row_ordinal)}`}>
+              <TranscriptNoticeReviewerSlot row={row} />
+            </article>
+          ))}
+        </TestAppProviders>,
+      );
+      try {
+        return await waitFor(() => {
+          const rows = screen.getAllByRole("article");
+          expect(rows).toHaveLength(6);
+          return rows.map((row) => {
+            expect(row).toBeVisible();
+            const value = row.textContent.trim();
+            expect(value).toBeTruthy();
+            return value;
+          });
+        });
+      } finally {
+        view.unmount();
+      }
+    };
+    const baseline = await readDisplayedRows("baseline");
+    const changed = await readDisplayedRows(variant);
+    expect(changed.flatMap((text, index) => (text === baseline[index] ? [] : [index]))).toEqual([
+      ...affected,
+    ]);
+  },
+);
 
 it("keeps the complete connection-switch warning visible without disclosure", async () => {
   const previous = "previous-connection-".repeat(50);

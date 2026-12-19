@@ -54,41 +54,77 @@ export function openCodeGoQuotaRoute(connectionId: string): FakeRoute {
   };
 }
 
-export function openCodeRefusalPageRoute(sessionId: string, connectionId: string): FakeRoute {
-  const refusal = {
-    connectionId,
+export type OpenCodeRefusalFixtureVariant =
+  "baseline" | "different-window" | "different-retry" | "different-reset" | "ordinary-throttle";
+
+export function openCodeRefusalPageRoute(
+  sessionId: string,
+  goId: string,
+  consoleId: string,
+  variant: OpenCodeRefusalFixtureVariant,
+): FakeRoute {
+  const quota = create(T.ProviderRefusalFactsSchema, {
+    connectionId: goId,
     reason: T.ProviderRefusalReason.OPENCODE_GO_QUOTA_EXHAUSTED,
-    window: OpenCodeGoQuotaWindow.FIVE_HOURS,
-    retryAfter: { seconds: 120n, nanos: 0 },
-  };
+    window: variant === "different-window" ? OpenCodeGoQuotaWindow.WEEK : OpenCodeGoQuotaWindow.FIVE_HOURS,
+    retryAfter: { seconds: variant === "different-retry" ? 420n : 120n, nanos: 0 },
+    resetAt: { seconds: variant === "different-reset" ? 1925010000n : 1893474000n, nanos: 0 },
+  });
+  const credit = create(T.ProviderRefusalFactsSchema, {
+    connectionId: consoleId,
+    reason:
+      variant === "ordinary-throttle"
+        ? T.ProviderRefusalReason.OPENCODE_RATE_LIMITED
+        : T.ProviderRefusalReason.OPENCODE_CREDIT_LIMIT_EXCEEDED,
+  });
+  const exhausted = create(T.ConnectionsUnavailableSchema, {
+    members: [
+      { id: goId, availableAt: { seconds: 1893456300n, nanos: 0 } },
+      { id: consoleId, availableAt: { seconds: 1893456360n, nanos: 0 } },
+    ],
+    providerRefusals: [quota, credit],
+  });
   const common = { visibility: T.EntryVisibility.ONGOING, integrity: T.RowIntegrity.VALID };
-  const rows = [
-    create(T.CommittedRowSchema, {
+  const rows = [quota, credit, exhausted].flatMap((facts, index) => {
+    const locator = { eventSequence: BigInt(index + 1), rowOrdinal: 1 };
+    const providerFailure =
+      facts.$typeName === "kent.api.transcript.ConnectionsUnavailable"
+        ? ({ case: "connectionsUnavailable", value: facts } as const)
+        : ({ case: "providerRefusal", value: facts } as const);
+    const reviewer = create(T.CommittedRowSchema, {
       ...common,
-      locator: { eventSequence: 1n, rowOrdinal: 1 },
+      locator,
       row: {
         case: "reviewerError",
         value: {
           id: crypto.randomUUID(),
           stepId: crypto.randomUUID(),
           detail: "Reviewer generation failed",
-          providerFailure: { case: "providerRefusal", value: refusal },
+          providerFailure,
         },
       },
-    }),
-    create(T.CommittedRowSchema, {
+    });
+    const notice = create(T.CommittedRowSchema, {
       ...common,
-      locator: { eventSequence: 2n, rowOrdinal: 1 },
+      locator: { ...locator, rowOrdinal: 2 },
       row: {
         case: "notice",
         value: {
-          reason: T.NoticeReason.PROVIDER_REFUSAL,
           severity: T.NoticeSeverity.ERROR,
-          providerRefusal: refusal,
+          ...(providerFailure.case === "providerRefusal"
+            ? {
+                reason: T.NoticeReason.PROVIDER_REFUSAL,
+                providerRefusal: providerFailure.value,
+              }
+            : {
+                reason: T.NoticeReason.CONNECTIONS_UNAVAILABLE,
+                connectionsUnavailable: providerFailure.value,
+              }),
         },
       },
-    }),
-  ];
+    });
+    return [reviewer, notice];
+  });
   const descriptor = T.ReadService.method.getPage;
   return {
     descriptor,

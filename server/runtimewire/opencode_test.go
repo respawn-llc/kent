@@ -1,9 +1,11 @@
 package runtimewire
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,6 +24,7 @@ import (
 	"core/server/agentruntime"
 	"core/server/authservice"
 	"core/server/launch"
+	"core/server/llm"
 	"core/server/runtimeview"
 	"core/server/sessionstore"
 	"core/shared/config"
@@ -31,6 +35,7 @@ import (
 	"core/shared/textutil"
 	"core/shared/toolspec"
 
+	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -69,11 +74,7 @@ type capturedOpenCodeRequest struct {
 		Type string `json:"type"`
 		Name string `json:"name"`
 	}
-	input []struct {
-		Type   string          `json:"type"`
-		CallID string          `json:"call_id"`
-		Output json.RawMessage `json:"output"`
-	}
+	input []map[string]any
 }
 
 func installOpenCodeResponsesFixture(t *testing.T, handler func(http.ResponseWriter, capturedOpenCodeRequest, int)) func() []capturedOpenCodeRequest {
@@ -102,12 +103,8 @@ func installOpenCodeResponsesFixture(t *testing.T, handler func(http.ResponseWri
 				Type string `json:"type"`
 				Name string `json:"name"`
 			} `json:"tools"`
-			Input *[]struct {
-				Type   string          `json:"type"`
-				CallID string          `json:"call_id"`
-				Output json.RawMessage `json:"output"`
-			} `json:"input"`
-			Text struct {
+			Input []map[string]any `json:"input"`
+			Text  struct {
 				Format struct {
 					Type string `json:"type"`
 				} `json:"format"`
@@ -118,7 +115,9 @@ func installOpenCodeResponsesFixture(t *testing.T, handler func(http.ResponseWri
 			Cache    json.RawMessage `json:"prompt_cache_key"`
 			Store    bool            `json:"store"`
 		}{}
-		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+		decoder := json.NewDecoder(req.Body)
+		decoder.UseNumber()
+		if err := decoder.Decode(&body); err != nil {
 			t.Errorf("decode Responses request: %v", err)
 			return nil, err
 		}
@@ -127,13 +126,10 @@ func installOpenCodeResponsesFixture(t *testing.T, handler func(http.ResponseWri
 		}
 		event := capturedOpenCodeRequest{
 			path: req.URL.Path, sessionID: req.Header.Get("x-opencode-session"), userAgent: req.Header.Get("User-Agent"),
-			model: body.Model, stream: body.Stream, reviewer: body.Text.Format.Type == "json_schema",
+			model: body.Model, stream: body.Stream, reviewer: body.Text.Format.Type == "json_schema", input: body.Input,
 		}
 		if body.Tools != nil {
 			event.tools = *body.Tools
-		}
-		if body.Input != nil {
-			event.input = *body.Input
 		}
 		mu.Lock()
 		index := len(captured)
@@ -219,25 +215,10 @@ func newOpenCodeSession(t *testing.T, binding config.ConnectionID) *session.Stor
 	return store
 }
 
-func awaitOpenCodeReviewer(t *testing.T, engine *runtime.Engine) {
-	t.Helper()
-	deadline := time.NewTimer(5 * time.Second)
-	defer deadline.Stop()
-	tick := time.NewTicker(5 * time.Millisecond)
-	defer tick.Stop()
-	for engine.ReviewerActive() {
-		select {
-		case <-deadline.C:
-			t.Fatal("Reviewer did not finish")
-		case <-tick.C:
-		}
-	}
-}
-
 func openCodeSubmit(t *testing.T, engine *runtime.Engine) error {
 	t.Helper()
 	_, err := engine.SubmitUserMessage(t.Context(), "Continue the integration fixture.")
-	awaitOpenCodeReviewer(t, engine)
+	awaitRuntimeWireReviewer(t, engine, 5*time.Second, 5*time.Millisecond)
 	return err
 }
 
@@ -296,10 +277,12 @@ func assertOpenCodeDispatch(t *testing.T, got capturedOpenCodeRequest, route, se
 
 func writeOpenCodeToolResponse(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/event-stream")
+	reasoning := `{"type":"reasoning","id":"rs_opencode_fixture","summary":[{"type":"summary_text","text":"I will run the requested tool."}]}`
 	item := `{"type":"function_call","id":"fc_opencode_fixture","call_id":"` + opencodeToolID +
 		`","name":"exec_command","arguments":"{\"cmd\":\"test -z \\\"${` + opencodeEnv + `+present}\\\" && printf x >> opencode-marker && printf ` + opencodeToolVal + `\",\"shell\":\"/bin/sh\",\"login\":false}"}`
-	_, _ = w.Write([]byte("data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":" + item + "}\n\n" +
-		"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"open-code-tool\",\"output\":[" + item + "]}}\n\n" +
+	_, _ = w.Write([]byte("data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":" + reasoning + "}\n\n" +
+		"data: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":" + item + "}\n\n" +
+		"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"open-code-tool\",\"output\":[" + reasoning + "," + item + "]}}\n\n" +
 		"data: [DONE]\n\n"))
 }
 
@@ -307,12 +290,12 @@ func assertOpenCodeToolOutput(t *testing.T, got capturedOpenCodeRequest) {
 	t.Helper()
 	var n int
 	for _, item := range got.input {
-		if item.Type != "function_call_output" || item.CallID != opencodeToolID {
+		if item["type"] != "function_call_output" || item["call_id"] != opencodeToolID {
 			continue
 		}
 		n++
-		var output string
-		if err := json.Unmarshal(item.Output, &output); err != nil || !strings.Contains(output, opencodeToolVal) ||
+		output, ok := item["output"].(string)
+		if !ok || !slices.Contains(strings.Split(output, "\n"), opencodeToolVal) ||
 			strings.Contains(output, opencodeBearer) {
 			t.Error("function_call_output lost the completed tool value or disclosed the bearer")
 		}
@@ -419,19 +402,27 @@ func TestOpenCodeInteractiveResponsesCarrySessionIdentityForMainAndReviewer(t *t
 
 func TestOpenCodeUsageFallbackReplaysFailedRequestWithCompletedTool(t *testing.T) {
 	t.Setenv(opencodeEnv, opencodeBearer)
+	const firstTurn = "Run a safe tool before answering."
+	const nextTurn = "Continue the same conversation on Console."
+	const resumeTurn = "Continue the restored conversation."
+	const fallbackAnswer = "Completed on Console."
+	const nextAnswer = "Still on Console."
 	captured := installOpenCodeResponsesFixture(t, func(w http.ResponseWriter, req capturedOpenCodeRequest, i int) {
 		switch i {
 		case 0:
 			writeOpenCodeToolResponse(w)
 		case 1:
 			writeOpenCodeRefusal(w, http.StatusTooManyRequests, goLimitError, "120")
+		case 2:
+			blackbox.WriteCompletedResponseStream(w, fallbackAnswer, 1, 1)
 		default:
-			blackbox.WriteCompletedResponseStream(w, "Completed on Console.", 1, 1)
+			blackbox.WriteCompletedResponseStream(w, nextAnswer, 1, 1)
 		}
 	})
 	store := newOpenCodeSession(t, "go")
-	wiring, rotation, _ := openCodeRuntime(t, store, openCodeRuntimeSettings("go"), config.ConnectionSelection{"go", "console"}, 5*time.Minute, openCodeLookup)
-	if err := openCodeSubmit(t, wiring.Engine); err != nil {
+	members := config.ConnectionSelection{"go", "console"}
+	wiring, rotation, _ := openCodeRuntime(t, store, openCodeRuntimeSettings("go"), members, 5*time.Minute, openCodeLookup)
+	if _, err := wiring.Engine.SubmitUserMessage(t.Context(), firstTurn); err != nil {
 		t.Fatal(err)
 	}
 	requests := captured()
@@ -446,6 +437,23 @@ func TestOpenCodeUsageFallbackReplaysFailedRequestWithCompletedTool(t *testing.T
 	if !reflect.DeepEqual(requests[1].input, requests[2].input) {
 		t.Error("Console retry changed the already prepared request input")
 	}
+	first := slices.IndexFunc(requests[1].input, openCodeMessage("user", firstTurn))
+	if first < 0 ||
+		!slices.ContainsFunc(requests[1].input[first:], func(item map[string]any) bool {
+			arguments, ok := item["arguments"].(string)
+			return item["type"] == "function_call" && item["call_id"] == opencodeToolID && ok && json.Valid([]byte(arguments))
+		}) ||
+		!slices.ContainsFunc(requests[1].input[first:], func(item map[string]any) bool {
+			return item["type"] == "reasoning" && item["id"] == "rs_opencode_fixture" && item["summary"] != nil
+		}) {
+		t.Fatal("refused continuation lacked the user message, tool arguments or reasoning")
+	}
+	if _, err := wiring.Engine.SubmitUserMessage(t.Context(), nextTurn); err != nil {
+		t.Fatal(err)
+	}
+	if err := wiring.Close(); err != nil {
+		t.Fatal(err)
+	}
 	if contents, err := os.ReadFile(filepath.Join(store.Meta().WorkspaceRoot, "opencode-marker")); err != nil || string(contents) != "x" {
 		t.Fatalf("tool side effect = %q, %v; want exactly one execution in a credential-free environment", contents, err)
 	}
@@ -457,7 +465,115 @@ func TestOpenCodeUsageFallbackReplaysFailedRequestWithCompletedTool(t *testing.T
 	if replacement.GetPreviousId() != "go" || replacement.GetCurrentId() != "console" {
 		t.Errorf("saved switch notice = %v", replacement)
 	}
+	assertOpenCodeGoRefusal(t, replacement.GetProviderRefusal())
+	resumed, _, _ := openCodeRuntime(t, reopened, openCodeRuntimeSettings("console"), members, 5*time.Minute, openCodeLookup)
+	if _, err := resumed.Engine.SubmitUserMessage(t.Context(), resumeTurn); err != nil {
+		t.Fatal(err)
+	}
+	requests = captured()
+	if len(requests) != 5 {
+		t.Fatalf("provider requests after next turn and resume = %d, want five", len(requests))
+	}
+	prior := requests[2].input[first:]
+	for _, step := range []struct {
+		index              int
+		previous, nextUser string
+	}{{3, fallbackAnswer, nextTurn}, {4, nextAnswer, resumeTurn}} {
+		req := requests[step.index]
+		assertOpenCodeDispatch(t, req, consoleResponses, store.Meta().SessionID, opencodeModel, false)
+		start := slices.IndexFunc(req.input, openCodeMessage("user", firstTurn))
+		if start < 0 || len(req.input)-start < len(prior) || !reflect.DeepEqual(prior, req.input[start:start+len(prior)]) {
+			t.Fatalf("request %d lost or changed retained conversation", step.index)
+		}
+		remaining := req.input[start+len(prior):]
+		assistant := slices.IndexFunc(remaining, openCodeMessage("assistant", step.previous))
+		if assistant < 0 || !slices.ContainsFunc(remaining[assistant+1:], openCodeMessage("user", step.nextUser)) {
+			t.Fatalf("request %d lost the previous answer or the next user message", step.index)
+		}
+		prior = req.input[start:]
+	}
 	assertOpenCodeSecretExcluded(t, store.Meta().WorkspaceRoot)
+}
+
+func openCodeMessage(role, text string) func(map[string]any) bool {
+	return func(item map[string]any) bool {
+		if item["type"] != "message" || item["role"] != role {
+			return false
+		}
+		content, ok := item["content"].([]any)
+		return ok && slices.ContainsFunc(content, func(part any) bool {
+			entry, ok := part.(map[string]any)
+			return ok && entry["text"] == text
+		})
+	}
+}
+
+func TestOpenCodeFallbackPreservesRefusalWhenRetainedContextBlocksReplacement(t *testing.T) {
+	const candidateHost = "candidate.invalid"
+	captured := installOpenCodeResponsesFixture(t, func(w http.ResponseWriter, _ capturedOpenCodeRequest, _ int) {
+		writeOpenCodeRefusal(w, http.StatusTooManyRequests, goLimitError, "120")
+	})
+	gotGo := http.DefaultTransport
+	var candidateRequests atomic.Int32
+	http.DefaultTransport = httpclient.RoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Hostname() == candidateHost {
+			candidateRequests.Add(1)
+			return nil, errors.New("incompatible candidate must not receive retained context")
+		}
+		return gotGo.RoundTrip(req)
+	})
+	t.Cleanup(func() { http.DefaultTransport = gotGo })
+	store := newOpenCodeSession(t, "go")
+	const checkpoint = "opaque-fixture-checkpoint"
+	log := materializedRuntimeWireEventLog(t, store)
+	stepID := uuid.NewString()
+	_, receipt, err := log.AppendHistoryReplacement(&stepID, session.HistoryReplacementRecord{
+		Engine: string(session.CompactionEngineRemote), Mode: session.CompactionModeManual,
+		Items: []session.ProviderHistoryItem{{
+			Type:             session.ProviderHistoryItemTypeCompaction,
+			Raw:              json.RawMessage(`{"type":"compaction","encrypted_content":"` + checkpoint + `"}`),
+			EncryptedContent: textutil.Value(checkpoint),
+		}},
+	})
+	if err != nil || !receipt.Committed {
+		t.Fatalf("persist active Responses checkpoint: %v, %v", receipt, err)
+	}
+	settings := openCodeRuntimeSettings("go")
+	settings.Connections["incompatible"] = config.ProviderConnection{
+		Protocol:     config.ConnectionResponses,
+		Endpoint:     textutil.Value("https://" + candidateHost + "/v1"),
+		Capabilities: config.ProviderCapabilitiesOverride{ProviderID: "incompatible"},
+	}
+	settings.ConnectionOrder = append(settings.ConnectionOrder, "incompatible")
+	wiring, rotation, _ := openCodeRuntime(t, store, settings, config.ConnectionSelection{"go", "incompatible"}, 5*time.Minute, openCodeLookup)
+	err = openCodeSubmit(t, wiring.Engine)
+	var incompatibility *llm.RetainedContextCompatibilityError
+	var original *llmerrors.ProviderAPIError
+	if !errors.As(err, &incompatibility) || incompatibility.ItemType != llm.ResponseItemTypeCompaction ||
+		!errors.As(err, &original) || !llmerrors.HasHTTPStatus(original, http.StatusTooManyRequests) ||
+		!llmerrors.IsUsageExhaustionError(original) || original.ConnectionID == nil || *original.ConnectionID != "go" {
+		t.Errorf("terminal error lost the original Go quota refusal or the replacement incompatibility: %v", err)
+	}
+	requests := captured()
+	if len(requests) != 1 || candidateRequests.Load() != 0 ||
+		!slices.ContainsFunc(requests[0].input, func(item map[string]any) bool {
+			return item["type"] == "compaction" && item["encrypted_content"] == checkpoint
+		}) {
+		t.Fatalf("checkpoint dispatch: original attempts=%d, incompatible candidate attempts=%d", len(requests), candidateRequests.Load())
+	}
+	assertOpenCodeDispatch(t, requests[0], goResponses, store.Meta().SessionID, opencodeModel, false)
+	reopened := reopenOpenCodeStore(t, store)
+	rows := openCodeTranscript(t, reopened)
+	if bound := reopened.Meta().ConnectionID; bound == nil || *bound != "go" || openCodeReplacement(t, rows) != nil ||
+		!rotation.CoolingDown("go") || rotation.CoolingDown("incompatible") {
+		t.Errorf("incompatible selection changed binding or cooldown: binding=%v, Go=%t, candidate=%t",
+			bound, rotation.CoolingDown("go"), rotation.CoolingDown("incompatible"))
+	}
+	refusals := openCodeProviderRefusals(rows)
+	if len(refusals) != 1 {
+		t.Fatalf("terminal Go refusal facts = %v, want the original refusal", refusals)
+	}
+	assertOpenCodeGoRefusal(t, refusals[0])
 }
 
 func openCodeReplacement(t *testing.T, rows []*transcriptpb.CommittedRow) *transcriptpb.ConnectionReplacement {
@@ -517,6 +633,13 @@ func openCodeStepFailures(t *testing.T, events []runtime.Event) []*transcriptpb.
 			t.Fatal(err)
 		}
 		for _, message := range messages {
+			encoded, err := proto.Marshal(message)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(encoded, []byte(opencodeBearer)) {
+				t.Fatal("a live RPC transcript event disclosed the synthetic bearer")
+			}
 			failure := message.GetStepState().GetFailure()
 			if failure == nil {
 				continue
@@ -563,12 +686,23 @@ func TestOpenCodeGenerationKeyFailuresDoNotSwitchOrSignIn(t *testing.T) {
 				store := newOpenCodeSession(t, mode)
 				settings := openCodeRuntimeSettings(mode)
 				settings.Debug = true
+				logs, err := os.CreateTemp(t.TempDir(), "server-attempts-*.jsonl")
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = logs.Close() })
+				previousLogger := slog.Default()
+				slog.SetDefault(slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+				t.Cleanup(func() { slog.SetDefault(previousLogger) })
 				wiring, rotation, events := openCodeRuntime(t, store, settings, config.ConnectionSelection{"go", "console"}, 5*time.Minute,
 					func(name string) (string, bool) { return test.key, test.present && name == opencodeEnv })
-				err := openCodeSubmit(t, wiring.Engine)
+				err = openCodeSubmit(t, wiring.Engine)
 				bound := reopenOpenCodeStore(t, store).Meta().ConnectionID
 				if err == nil || bound == nil || *bound != mode || rotation.CoolingDown(mode) {
-					t.Fatalf("credential refusal outcome: error=%v binding=%v cooling=%t", err, bound, rotation.CoolingDown(mode))
+					t.Fatalf("credential refusal outcome: error=%T binding=%v cooling=%t", err, bound, rotation.CoolingDown(mode))
+				}
+				if strings.Contains(err.Error(), opencodeBearer) {
+					t.Error("the returned error disclosed the synthetic bearer")
 				}
 				var authFailure *llmerrors.AuthError
 				var apiFailure *llmerrors.ProviderAPIError
@@ -579,8 +713,10 @@ func TestOpenCodeGenerationKeyFailuresDoNotSwitchOrSignIn(t *testing.T) {
 					}
 				} else {
 					wantCalls = 1
-					if !errors.As(err, &apiFailure) {
-						t.Errorf("rejected key failure = %T, want dispatched ProviderAPIError", err)
+					if !errors.As(err, &apiFailure) || !llmerrors.HasHTTPStatus(apiFailure, http.StatusUnauthorized) {
+						t.Errorf("rejected key failure = %T, want dispatched 401 ProviderAPIError", err)
+					} else if strings.Contains(apiFailure.Message, opencodeBearer) || strings.Contains(apiFailure.Raw, opencodeBearer) {
+						t.Error("the structured provider error disclosed the synthetic bearer")
 					}
 				}
 				if got := captured(); len(got) != wantCalls {
@@ -601,13 +737,52 @@ func TestOpenCodeGenerationKeyFailuresDoNotSwitchOrSignIn(t *testing.T) {
 					live.GetApiKeyEnvironment().GetEnvFile() != filepath.Join(store.Meta().WorkspaceRoot, "server-config", ".env")) {
 					t.Error("live missing-key facts did not identify the server-side variable and .env path")
 				}
+				if err := wiring.Close(); err != nil {
+					t.Fatal(err)
+				}
+				data, err := os.ReadFile(logs.Name())
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertOpenCodeCredentialAttemptLog(t, data, store.Meta().SessionID, mode, wantCalls)
 				assertOpenCodeSecretExcluded(t, store.Meta().WorkspaceRoot)
 			})
 		}
 	}
 }
 
+func assertOpenCodeCredentialAttemptLog(t *testing.T, data []byte, sessionID string, mode config.ConnectionID, wantCalls int) {
+	t.Helper()
+	if bytes.Contains(data, []byte(opencodeBearer)) {
+		t.Error("the server debug log disclosed the synthetic bearer")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	n := 0
+	for decoder.More() {
+		var record struct {
+			Kind         string              `json:"kind"`
+			SessionID    string              `json:"session_id"`
+			ConnectionID config.ConnectionID `json:"connection_id"`
+			Operation    string              `json:"operation"`
+			HTTPStatus   *int                `json:"http_status"`
+		}
+		if err := decoder.Decode(&record); err != nil {
+			t.Fatalf("decode provider attempt log: %T", err)
+		}
+		if record.SessionID == sessionID && record.ConnectionID == mode && record.Kind == "finished" && record.Operation == "generation" {
+			n++
+			if record.HTTPStatus == nil || *record.HTTPStatus != http.StatusUnauthorized {
+				t.Errorf("finished provider attempt had HTTP status %v, want 401", record.HTTPStatus)
+			}
+		}
+	}
+	if n != wantCalls {
+		t.Errorf("finished OpenCode provider attempts in debug log = %d, want %d", n, wantCalls)
+	}
+}
+
 func TestOpenCodeFallbackUsesOnlyVerifiedGenerationSignals(t *testing.T) {
+	const continuationRefusal = "The selected model does not accept a previous tool message"
 	for _, tc := range []struct {
 		name         string
 		start        config.ConnectionID
@@ -624,6 +799,7 @@ func TestOpenCodeFallbackUsesOnlyVerifiedGenerationSignals(t *testing.T) {
 		{"console-is-not-go", "console", 429, goLimitError, refusalRate, false},
 		{"stream-error-is-not-http-refusal", "go", 200, goLimitError, 0, false},
 		{"ordinary-403", "go", 403, `{"type":"error","error":{"type":"permission_error","message":"Denied."}}`, refusalDenied, false},
+		{"continuation-refusal", "go", 400, `{"error":{"type":"invalid_request_error","message":"` + continuationRefusal + `"}}`, 0, false},
 		{"go-subscription-access", "go", 403, `{"type":"error","error":{"type":"permission_error","message":"Denied."},"metadata":{"workspace":"wrk_go","reason":"ended"}}`, refusalNoGo, false},
 		{"unknown-go-402", "go", 402, `{"type":"error","error":{"message":"fixture"},"metadata":{"source":"go_balance"}}`, refusalBilling, false},
 		{"unknown-console-402", "console", 402, `{"error":{"message":"fixture"}}`, refusalBilling, false},
@@ -693,10 +869,60 @@ func TestOpenCodeFallbackUsesOnlyVerifiedGenerationSignals(t *testing.T) {
 					t.Errorf("persisted refusal diagnostics = %v", refusals)
 				}
 			}
+			if tc.status == http.StatusBadRequest {
+				var failure *llmerrors.ProviderAPIError
+				if !errors.As(err, &failure) || !llmerrors.HasHTTPStatus(failure, http.StatusBadRequest) || failure.Message != continuationRefusal {
+					t.Errorf("continuation refusal lost the provider's reason: %v", err)
+				}
+			}
 			if tc.status == http.StatusPaymentRequired && len(requests) != 1 {
 				t.Errorf("terminal payment refusal was sent %d times", len(requests))
 			}
 		})
+	}
+}
+
+func TestOpenCodeRepeatedOrdinary429SurfacesRetryWithoutQuotaReset(t *testing.T) {
+	const retrySeconds = "2"
+	captured := installOpenCodeResponsesFixture(t, func(w http.ResponseWriter, _ capturedOpenCodeRequest, _ int) {
+		writeOpenCodeRefusal(w, http.StatusTooManyRequests, `{"error":{"message":"Too many requests."}}`, retrySeconds)
+	})
+	store := newOpenCodeSession(t, "go")
+	wiring, rotation, events := openCodeRuntime(t, store, openCodeRuntimeSettings("go"), config.ConnectionSelection{"go", "console"}, 5*time.Minute, openCodeLookup)
+	err := openCodeSubmit(t, wiring.Engine)
+	if !llmerrors.HasHTTPStatus(err, http.StatusTooManyRequests) || llmerrors.IsUsageExhaustionError(err) {
+		t.Errorf("terminal ordinary throttling = %v", err)
+	}
+	attempts := captured()
+	if len(attempts) == 0 {
+		t.Fatal("ordinary throttling scenario did not dispatch")
+	}
+	for _, req := range attempts {
+		assertOpenCodeDispatch(t, req, goResponses, store.Meta().SessionID, opencodeModel, false)
+	}
+	reopened := reopenOpenCodeStore(t, store)
+	rows := openCodeTranscript(t, reopened)
+	if bound := reopened.Meta().ConnectionID; bound == nil || *bound != "go" || openCodeReplacement(t, rows) != nil ||
+		rotation.CoolingDown("go") || rotation.CoolingDown("console") {
+		t.Errorf("ordinary throttling changed binding or cooldown: binding=%v, Go=%t, Console=%t",
+			bound, rotation.CoolingDown("go"), rotation.CoolingDown("console"))
+	}
+	if failures := openCodeStepFailures(t, events()); len(failures) != 1 {
+		t.Errorf("failed live steps = %d, want one", len(failures))
+	}
+	for _, row := range rows {
+		if row.GetNotice().GetConnectionsUnavailable() != nil {
+			t.Error("ordinary 429 reported exhaustion of the connection set")
+		}
+	}
+	refusals := openCodeProviderRefusals(rows)
+	if len(refusals) != 1 {
+		t.Fatalf("terminal throttling facts = %v, want one", refusals)
+	}
+	refusal := refusals[0]
+	if refusal.GetConnectionId() != "go" || refusal.GetReason() != refusalRate || refusal.Window != nil ||
+		refusal.GetRetryAfter() == nil || refusal.GetRetryAfter().AsDuration() != 2*time.Second || refusal.GetResetAt() != nil {
+		t.Errorf("terminal ordinary 429 = %v; want Go rate limit with Retry-After only", refusal)
 	}
 }
 
@@ -982,7 +1208,9 @@ func TestOpenCodeReviewerRefusalsKeepStepProvenanceAcrossDelivery(t *testing.T) 
 			if len(unavailable.GetProviderRefusals()) != 2 || len(unavailable.GetMembers()) != 2 {
 				t.Fatalf("Reviewer exhausted set lost causes or member timing: %v", unavailable)
 			}
+			var refusalIDs []string
 			for _, refusal := range unavailable.GetProviderRefusals() {
+				refusalIDs = append(refusalIDs, refusal.GetConnectionId())
 				switch refusal.GetConnectionId() {
 				case "go":
 					assertOpenCodeGoRefusal(t, refusal)
@@ -993,6 +1221,10 @@ func TestOpenCodeReviewerRefusalsKeepStepProvenanceAcrossDelivery(t *testing.T) 
 				default:
 					t.Errorf("unexpected Reviewer refusal = %v", refusal)
 				}
+			}
+			slices.Sort(refusalIDs)
+			if !slices.Equal(refusalIDs, []string{"console", "go"}) {
+				t.Errorf("Reviewer refusal connections = %v, want one each for Console and Go", refusalIDs)
 			}
 			memberIDs := map[string]bool{}
 			for _, member := range unavailable.GetMembers() {

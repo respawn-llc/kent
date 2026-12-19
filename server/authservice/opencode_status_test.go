@@ -1,6 +1,7 @@
 package authservice
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -20,14 +21,35 @@ import (
 const (
 	openCodeTestEnv = "KENT_TEST_OPENCODE_STATUS_KEY"
 	openCodeTestKey = "fixture-opencode-27a78677-a81a"
-	openCodeUsage   = `{"usage":{
-		"rolling":{"status":"ok","percent":0,"resetsAt":"2026-12-19T17:00:00Z"},
-		"weekly":{"status":"ok","percent":30,"resetsAt":"2026-12-21T00:00:00Z"},
-		"monthly":{"status":"rate-limited","percent":100,"resetsAt":"2027-01-03T08:13:59Z"}
-	}}`
 )
 
+type openCodeUsageWindowFixture struct {
+	Status   string   `json:"status"`
+	Percent  *float64 `json:"percent,omitempty"`
+	ResetsAt string   `json:"resetsAt"`
+}
+
+func openCodeUsageJSON(t *testing.T, edit func(map[string]*openCodeUsageWindowFixture)) string {
+	t.Helper()
+	windows := map[string]*openCodeUsageWindowFixture{
+		"rolling": {Status: "ok", Percent: textutil.Value(0.0), ResetsAt: "2026-12-19T17:00:00Z"},
+		"weekly":  {Status: "ok", Percent: textutil.Value(30.0), ResetsAt: "2026-12-21T00:00:00Z"},
+		"monthly": {Status: "rate-limited", Percent: textutil.Value(100.0), ResetsAt: "2027-01-03T08:13:59Z"},
+	}
+	if edit != nil {
+		edit(windows)
+	}
+	body, err := json.Marshal(struct {
+		Usage map[string]*openCodeUsageWindowFixture `json:"usage"`
+	}{Usage: windows})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
+}
+
 func TestOpenCodeUsageReadsOnlyGoAndKeepsQuotaWindows(t *testing.T) {
+	body := openCodeUsageJSON(t, nil)
 	for _, both := range []bool{false, true} {
 		name := "console-only"
 		if both {
@@ -39,7 +61,7 @@ func TestOpenCodeUsageReadsOnlyGoAndKeepsQuotaWindows(t *testing.T) {
 			withStatusTransport(t, func(req *http.Request) (*http.Response, error) {
 				requests++
 				assertOpenCodeUsageRequest(t, req)
-				return statusJSONResponse(http.StatusOK, openCodeUsage, req), nil
+				return statusJSONResponse(http.StatusOK, body, req), nil
 			})
 			catalog, err := NewBootstrapService(t.Context(), resolver, auth.OpenAIOAuthOptions{}).GetConnections(t.Context(), &authpb.GetConnectionsRequest{})
 			if err != nil {
@@ -103,12 +125,12 @@ func TestOpenCodeUsageKeepsConfiguredConnectionAndClassifiesFailures(t *testing.
 		{"network", 0, "", unavailable},
 		{"server", http.StatusServiceUnavailable, `{"error":{"type":"server_error"}}`, unavailable},
 		{"invalid-json", http.StatusOK, `{"usage":`, unavailable},
-		{"missing-month", http.StatusOK, `{"usage":{}}`, unavailable},
-		{"missing-percent", http.StatusOK, strings.Replace(openCodeUsage, `"percent":0,`, "", 1), unavailable},
-		{"outside-range", http.StatusOK, strings.Replace(openCodeUsage, `"percent":100`, `"percent":101`, 1), unavailable},
-		{"fractional-percent", http.StatusOK, strings.Replace(openCodeUsage, `"percent":30`, `"percent":30.5`, 1), unavailable},
-		{"invalid-reset", http.StatusOK, strings.Replace(openCodeUsage, `"2027-01-03T08:13:59Z"`, `"unknown"`, 1), unavailable},
-		{"unknown-status", http.StatusOK, strings.Replace(openCodeUsage, `"rate-limited"`, `"unknown"`, 1), unavailable},
+		{"missing-month", http.StatusOK, openCodeUsageJSON(t, func(w map[string]*openCodeUsageWindowFixture) { delete(w, "monthly") }), unavailable},
+		{"missing-percent", http.StatusOK, openCodeUsageJSON(t, func(w map[string]*openCodeUsageWindowFixture) { w["rolling"].Percent = nil }), unavailable},
+		{"outside-range", http.StatusOK, openCodeUsageJSON(t, func(w map[string]*openCodeUsageWindowFixture) { w["monthly"].Percent = textutil.Value(101.0) }), unavailable},
+		{"fractional-percent", http.StatusOK, openCodeUsageJSON(t, func(w map[string]*openCodeUsageWindowFixture) { w["weekly"].Percent = textutil.Value(30.5) }), unavailable},
+		{"invalid-reset", http.StatusOK, openCodeUsageJSON(t, func(w map[string]*openCodeUsageWindowFixture) { w["monthly"].ResetsAt = "unknown" }), unavailable},
+		{"unknown-status", http.StatusOK, openCodeUsageJSON(t, func(w map[string]*openCodeUsageWindowFixture) { w["monthly"].Status = "unknown" }), unavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			key, present := openCodeTestKey, true
