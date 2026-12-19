@@ -11,15 +11,14 @@ import (
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
-	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 func registerProjectReadGatewayBinaryBindings(bindings map[string]gatewayBinaryBinding) error {
 	service := projectpb.File_kent_api_project_project_proto.Services().ByName("ProjectCatalogService")
 	return errors.Join(
 		registerProjectViewUnary(bindings, service, "List",
-			func() *emptypb.Empty { return &emptypb.Empty{} },
-			apicontract.ProjectViewService.ListProjects, internalProjectFailure[*emptypb.Empty]),
+			func() *projectpb.ProjectListRequest { return &projectpb.ProjectListRequest{} },
+			apicontract.ProjectViewService.ListProjects, internalProjectFailure[*projectpb.ProjectListRequest]),
 		registerProjectViewUnary(bindings, service, "ListHome",
 			func() *projectpb.ProjectHomeListRequest { return &projectpb.ProjectHomeListRequest{} },
 			apicontract.ProjectViewService.ListProjectHome, internalProjectFailure[*projectpb.ProjectHomeListRequest]),

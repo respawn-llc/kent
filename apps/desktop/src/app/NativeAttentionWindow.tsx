@@ -54,6 +54,7 @@ function NativeAttentionRenderer({ bridge }: Readonly<{ bridge: TauriAttentionBr
         id: failureID,
         tone: "danger",
         title: t("app.attention.listenerFailed"),
+        dismissible: false,
         actionLabel: t("app.retry"),
         onAction: () => {
           status.dismiss(failureID);
@@ -139,7 +140,7 @@ function NativeAttentionRenderer({ bridge }: Readonly<{ bridge: TauriAttentionBr
             Effect.catch((error) =>
               Effect.promise(async () => {
                 status.push({
-                  id: "native-attention-failed",
+                  id: "native-attention-window-events-failed",
                   tone: "danger",
                   title: t("app.attention.listenerFailed"),
                 });

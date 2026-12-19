@@ -153,6 +153,7 @@
 - When the user explicitly changes the Agent in an unlocked Session through Chat Settings, Kent must select and persist the chosen Agent's current connection. Locked Sessions must not change their Agent or connection.
 - Workflow Compact-and-Continue reusing the same Session ID must use its saved connection for compaction and target-role activation without changing assignment order except under Automatic usage fallback. A child with a new Session ID must select a fresh connection, following the context-preservation and failure/interruption boundaries in [Workflow orchestration](workflow-orchestration.md).
 - If the saved ID is absent from connection definitions, Kent must resolve the replacement from the Session's current role or the unroled default, persist it, and show a notice naming the old and new IDs before the next request. Confirmation must not be required.
+- If an open Session detects the deletion before sending a provider request, Kent must apply the same replacement rules and continue that request on the selected connection. This must work even when automatic usage fallback is disabled.
 - Sessions without a saved ID must bind from their current role/default on first resume. Binding must not change their established model/request contract.
 - Invalid or missing replacement references must block dispatch. Expired credentials and network/provider failures must not cause automatic replacement except for confirmed exhaustion under Automatic usage fallback.
 - Manual ID renaming may require re-authentication. Kent need not coordinate renaming.
@@ -197,7 +198,7 @@
 - The server must validate connection definitions and references. Terminal forms must not define separate validation rules.
 - `/login` and `/logout` must both appear in terminal slash-command suggestions for every authentication type.
 - `/logout` must list existing Provider Connections without an Add choice. Opening the list or selecting a connection must not delete anything.
-- After selection, `/logout` must ask for confirmation naming the connection and explain that Sessions using it lose access. When a Session reopens, Kent must switch it to another available connection when its configuration permits. Otherwise, its next request is interrupted.
+- After selection, `/logout` must ask for confirmation naming the connection and explain that Sessions using it lose access to that connection. Affected Sessions must follow the Session Binding rules.
 - The choices must be Yes and No, with No selected by default. Choosing No or canceling confirmation must return to the connection list. Canceling the list must return to chat.
 - While a removal-page read or removal write is pending, navigation must not close the page. Ctrl+C must keep its global interrupt-or-exit behavior without returning to chat during a pending request.
 - Confirmed removal must delete the selected connection's global definition and saved OAuth credentials, including saved account identity. Removal must leave other connections, configuration references, environment secrets, and Session history unchanged. Removal must not revoke access at the provider.

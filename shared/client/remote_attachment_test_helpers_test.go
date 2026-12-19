@@ -15,7 +15,6 @@ import (
 	"golang.org/x/net/websocket"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
-	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -126,7 +125,7 @@ func handleRemoteProjectListFrame(
 	if call.Operation != operation.Name {
 		return false, nil
 	}
-	if err := protoapi.Decode(call.Payload, &emptypb.Empty{}); err != nil {
+	if err := protoapi.Decode(call.Payload, &projectpb.ProjectListRequest{}); err != nil {
 		return true, err
 	}
 	resultFrame, err := remoteProjectListResultFrame(projectID, call.Correlation)
