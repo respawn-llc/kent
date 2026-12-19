@@ -45,7 +45,9 @@ export function useReadingAnchor<T>(
     capture: (next: readonly VisibleReadingItem<T>[]) => {
       if (next.length > 0) visible.current = selection?.capture(next) ?? null;
     },
-    cancel: () => setOrigin(null),
+    cancel: () => {
+      setOrigin(null);
+    },
   };
 }
 
