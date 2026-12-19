@@ -37,9 +37,10 @@ For build and module decisions, see [Mobile architecture](../mobile-architecture
 ## Layout
 
 - Android and iOS must use one adaptive interface for phones, tablets, and foldables.
-- When space permits two panes, users must be able to open eligible pages in the secondary pane. The secondary pane must have its own navigation stack. Full-screen-only pages must open full screen.
-- When users open Settings from the app root, Settings must open beside the root if both panes fit and full screen otherwise.
-- When a vertical hinge separates the two panes, the app must place one pane on each side.
+- On iOS, portrait windows must show one pane. In landscape, when a secondary page is open, the two panes must divide the available content width equally. Full-screen pages must use the whole content area. The layout must be independent of fold posture and hinge and camera geometry.
+- On Android, the app must support two panes when space permits. When a vertical hinge separates the panes, the app must place one pane on each side.
+- On both platforms, the secondary pane must accept only pages designed for it. Each secondary pane must have its own navigation stack.
+- When users open Settings from the app root, Settings must open beside the root in a two-pane layout and full screen in a single-pane layout.
 - Mobile must use the motion behavior provided by the platform and its UI components. The app must not override that behavior for Reduced Motion or Low Power.
 - Pages must block input during navigation stack animations. Resizing, configuration changes, and folding must accept input normally.
 - On wide windows, modal sheets must use Material’s centered placement with a pane-width cap.

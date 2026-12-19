@@ -383,7 +383,7 @@ func resolveWorktreeTransitionWorkspace(ctx context.Context, remote *client.Remo
 	defer cancel()
 	resolved, err := remote.ResolveProjectPath(rpcCtx, request)
 	if err != nil {
-		return nil, presentWorkspaceAmbiguity(ctx, remote, err, rerunWithProject)
+		return nil, presentWorkspaceAmbiguity(err, rerunWithProject)
 	}
 	workspace := resolved.GetBinding()
 	if workspace == nil {
@@ -739,7 +739,7 @@ func openWorktreeManagementRemote(ctx context.Context, selection worktreeSelecti
 	} else {
 		binding, err = resolveWorkspaceBinding(ctx, discoveryRemote, cfg.WorkspaceRoot)
 		if err != nil {
-			return nil, serverapi.ProjectBinding{}, presentWorkspaceAmbiguity(ctx, discoveryRemote, err, rerunWithProject)
+			return nil, serverapi.ProjectBinding{}, presentWorkspaceAmbiguity(err, rerunWithProject)
 		}
 	}
 	if selection.workspace != nil {

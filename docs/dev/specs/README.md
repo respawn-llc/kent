@@ -10,6 +10,7 @@ Area specs:
 - `idle-resume-reminder.md`: idle timing, reminder eligibility, configuration, and conversation placement.
 - `provider-connections.md`: named provider access, connection selection, credentials, Session binding, terminal login, and configuration cutover.
 - `nano-inference.md`: small-model inference configuration, invocation, concurrency, and feature switches.
+- `decision-models.md`: typed decisions, Decision configuration, and Nano fallback.
 - `runtime-steering-loop.md`: Active Session Runtime mutation ownership, accepted mutation order, protected Agent Steps, Step Boundaries, and next-Step selection.
 - `cli-commands.md`: CLI command behavior, accepted inputs, human output, machine-readable output, and exit codes.
 - `project-workspaces.md`: Project-workspace relationships, detach safety, and API selection.
