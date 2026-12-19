@@ -40,7 +40,7 @@ func TestRenderLaunchdPlistRoundTripsOrderedPATH(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prepare registration: %v", err)
 	}
-	rendered, err := renderLaunchdPlist(registration)
+	rendered, err := renderLaunchdPlist(*registration)
 	if err != nil {
 		t.Fatalf("render registration: %v", err)
 	}
@@ -55,8 +55,8 @@ func TestRenderLaunchdPlistRoundTripsOrderedPATH(t *testing.T) {
 }
 
 func TestLaunchdRegistrationDifferencesOnlyAllowPATHChanges(t *testing.T) {
-	registration := func(environment map[string]any, label string) map[string]any {
-		document := map[string]any{
+	registration := func(environment map[string]any, label string) launchdRegistration {
+		document := launchdRegistration{
 			"Label":            label,
 			"ProgramArguments": []any{"/Users/example/bin/kent", "serve"},
 			"VendorField":      "preserved",
@@ -69,8 +69,8 @@ func TestLaunchdRegistrationDifferencesOnlyAllowPATHChanges(t *testing.T) {
 
 	tests := []struct {
 		name     string
-		existing map[string]any
-		desired  map[string]any
+		existing launchdRegistration
+		desired  launchdRegistration
 		want     bool
 	}{
 		{
@@ -136,7 +136,7 @@ func TestLaunchdRegistrationDifferencesOnlyAllowPATHChanges(t *testing.T) {
 		{
 			name:     "unknown registration field",
 			existing: registration(nil, "kent"),
-			desired: func() map[string]any {
+			desired: func() launchdRegistration {
 				document := registration(map[string]any{
 					"PATH": "/usr/bin:/bin",
 				}, "kent")
@@ -159,5 +159,12 @@ func TestDecodeLaunchdRegistrationDocumentRejectsIncompletePlist(t *testing.T) {
 	document := []byte(`<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>Label</key><string>kent</string></dict>`)
 	if _, err := decodeLaunchdRegistrationDocument(document); err == nil {
 		t.Fatal("incomplete property-list document decoded successfully")
+	}
+}
+
+func TestDecodeLaunchdRegistrationDocumentRejectsMultipleValues(t *testing.T) {
+	document := []byte(`<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>Label</key><string>kent</string></dict><dict/> </plist>`)
+	if _, err := decodeLaunchdRegistrationDocument(document); err == nil {
+		t.Fatal("property-list document with multiple values decoded successfully")
 	}
 }

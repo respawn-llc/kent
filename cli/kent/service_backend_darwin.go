@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/xml"
@@ -26,7 +25,8 @@ import (
 const (
 	launchctlExecutable     = "/bin/launchctl"
 	loginShellBootstrapPath = "/usr/bin:/bin:/usr/sbin:/sbin"
-	loginShellPathCommand   = `/usr/bin/printf '%s\0' "$PATH" > /dev/fd/3` + "\n"
+	loginShellPathFileEnv   = "KENT_SERVICE_PATH_CAPTURE_FILE"
+	loginShellPathCommand   = `/usr/bin/printenv PATH > "$KENT_SERVICE_PATH_CAPTURE_FILE"`
 )
 
 // Sentinel launchd reload/restart errors. Dynamic diagnostic detail (pids,
@@ -40,15 +40,7 @@ var (
 
 type launchdServiceBackend struct{}
 
-type launchdPropertyList struct {
-	Label                string            `plist:"Label"`
-	ProgramArguments     []string          `plist:"ProgramArguments"`
-	RunAtLoad            bool              `plist:"RunAtLoad"`
-	KeepAlive            bool              `plist:"KeepAlive"`
-	StandardOutPath      string            `plist:"StandardOutPath"`
-	StandardErrorPath    string            `plist:"StandardErrorPath"`
-	EnvironmentVariables map[string]string `plist:"EnvironmentVariables,omitempty"`
-}
+type launchdRegistration map[string]any
 
 var launchdServiceShutdownTimeout = 5 * time.Second
 var launchdServiceShutdownPollInterval = 100 * time.Millisecond
@@ -103,7 +95,7 @@ func (launchdServiceBackend) Install(ctx context.Context, spec serviceSpec, forc
 	return nil
 }
 
-func prepareLaunchdRegistration(ctx context.Context, spec serviceSpec) (*launchdPropertyList, error) {
+func prepareLaunchdRegistration(ctx context.Context, spec serviceSpec) (*launchdRegistration, error) {
 	rawPath, captureErr := captureLoginShellPath(ctx)
 	return launchdRegistrationFromCapturedPATH(spec, rawPath, captureErr)
 }
@@ -112,7 +104,7 @@ func launchdRegistrationFromCapturedPATH(
 	spec serviceSpec,
 	rawPath string,
 	captureErr error,
-) (*launchdPropertyList, error) {
+) (*launchdRegistration, error) {
 	if captureErr != nil {
 		return nil, fmt.Errorf("capture PATH from the macOS account's login shell; correct the login-shell configuration and retry: %w", captureErr)
 	}
@@ -120,14 +112,19 @@ func launchdRegistrationFromCapturedPATH(
 	if err != nil {
 		return nil, fmt.Errorf("capture PATH from the macOS account's login shell; correct the login-shell configuration and retry: %w", err)
 	}
-	return &launchdPropertyList{
-		Label:             serviceLaunchdLabel,
-		ProgramArguments:  serviceCommand(spec),
-		RunAtLoad:         true,
-		KeepAlive:         true,
-		StandardOutPath:   spec.StdoutLogPath,
-		StandardErrorPath: spec.StderrLogPath,
-		EnvironmentVariables: map[string]string{
+	arguments := serviceCommand(spec)
+	programArguments := make([]any, len(arguments))
+	for index, argument := range arguments {
+		programArguments[index] = argument
+	}
+	return &launchdRegistration{
+		"Label":             serviceLaunchdLabel,
+		"ProgramArguments":  programArguments,
+		"RunAtLoad":         true,
+		"KeepAlive":         true,
+		"StandardOutPath":   spec.StdoutLogPath,
+		"StandardErrorPath": spec.StderrLogPath,
+		"EnvironmentVariables": map[string]any{
 			"PATH": path,
 		},
 	}, nil
@@ -179,55 +176,57 @@ func accountLoginShell(ctx context.Context, username string) (string, error) {
 	return result.Shell[0], nil
 }
 
-func runLoginShellForPath(ctx context.Context, account *user.User, shell string) (string, error) {
-	readPipe, writePipe, err := os.Pipe()
+func runLoginShellForPath(ctx context.Context, account *user.User, shell string) (path string, resultErr error) {
+	captureFile, err := os.CreateTemp("", "kent-service-path-*")
 	if err != nil {
-		return "", fmt.Errorf("create login-shell PATH capture: %w", err)
+		return "", fmt.Errorf("create login-shell PATH capture file: %w", err)
 	}
-	defer readPipe.Close()
-	defer writePipe.Close()
+	capturePath := captureFile.Name()
+	if err := captureFile.Close(); err != nil {
+		return "", fmt.Errorf("close login-shell PATH capture file: %w", errors.Join(err, os.Remove(capturePath)))
+	}
+	defer func() {
+		if err := os.Remove(capturePath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			resultErr = errors.Join(resultErr, fmt.Errorf("remove login-shell PATH capture file: %w", err))
+			path = ""
+		}
+	}()
 
-	command := exec.CommandContext(ctx, shell, "-l")
+	shellName := filepath.Base(shell)
+	commandArguments := []string{"-l", "-c", loginShellPathCommand}
+	commandName := "-" + shellName
+	switch shellName {
+	case "csh", "tcsh":
+		commandArguments = []string{"-c", loginShellPathCommand}
+	case "fish":
+		commandArguments = []string{"--login", "-c", loginShellPathCommand}
+		commandName = shellName
+	}
+	command := exec.CommandContext(ctx, shell, commandArguments...)
+	command.Args[0] = commandName
 	command.Env = []string{
 		"HOME=" + account.HomeDir,
 		"USER=" + account.Username,
 		"LOGNAME=" + account.Username,
 		"SHELL=" + shell,
 		"PATH=" + loginShellBootstrapPath,
+		loginShellPathFileEnv + "=" + capturePath,
 	}
-	command.Stdin = strings.NewReader(loginShellPathCommand)
-	command.ExtraFiles = []*os.File{writePipe}
-	if err := command.Start(); err != nil {
-		return "", fmt.Errorf("start the configured account login shell: %w", err)
+	if err := command.Run(); err != nil {
+		if ctx.Err() != nil {
+			return "", fmt.Errorf("capture login-shell PATH before the command deadline: %w", ctx.Err())
+		}
+		return "", fmt.Errorf("run the configured account login shell: %w", err)
 	}
-	writeErr := writePipe.Close()
-	stopReadOnCancel := context.AfterFunc(ctx, func() {
-		_ = readPipe.SetReadDeadline(time.Now())
-	})
-	defer stopReadOnCancel()
-
-	path, readErr := bufio.NewReader(readPipe).ReadBytes(0)
-	if readErr == nil {
-		path = path[:len(path)-1]
+	pathContents, err := os.ReadFile(capturePath)
+	if err != nil {
+		return "", fmt.Errorf("read login-shell PATH capture file: %w", err)
 	}
-	waitErr := command.Wait()
-	if writeErr != nil {
-		return "", fmt.Errorf("close login-shell PATH capture: %w", writeErr)
-	}
-	if ctx.Err() != nil {
-		return "", fmt.Errorf("capture login-shell PATH before the command deadline: %w", ctx.Err())
-	}
-	if waitErr != nil {
-		return "", fmt.Errorf("run the configured account login shell: %w", waitErr)
-	}
-	if readErr != nil {
-		return "", fmt.Errorf("read login-shell PATH: %w", readErr)
-	}
-	return string(path), nil
+	return strings.TrimSuffix(string(pathContents), "\n"), nil
 }
 
-func writeLaunchdServicePlist(spec serviceSpec, registration *launchdPropertyList, force bool) (string, error) {
-	rendered, err := renderLaunchdPlist(registration)
+func writeLaunchdServicePlist(spec serviceSpec, registration *launchdRegistration, force bool) (string, error) {
+	rendered, err := renderLaunchdPlist(*registration)
 	if err != nil {
 		return "", fmt.Errorf("encode launchd plist: %w", err)
 	}
@@ -245,11 +244,7 @@ func writeLaunchdServicePlist(spec serviceSpec, registration *launchdPropertyLis
 		existing, err := readLaunchdRegistrationDocument(path)
 		switch {
 		case err == nil:
-			desired, err := decodeLaunchdRegistrationDocument(rendered)
-			if err != nil {
-				return "", fmt.Errorf("decode generated launchd plist: %w", err)
-			}
-			if !sameLaunchdRegistrationExceptPATH(existing, desired) {
+			if !sameLaunchdRegistrationExceptPATH(existing, *registration) {
 				return "", fmt.Errorf(brand.ServiceDisplayName+" is already installed at %s; use --force to rewrite it", path)
 			}
 		case errors.Is(err, os.ErrNotExist):
@@ -574,6 +569,10 @@ func readLaunchdRegisteredCommand(path string) []string {
 	if err != nil {
 		return nil
 	}
+	return launchdCommandArguments(registration)
+}
+
+func launchdCommandArguments(registration launchdRegistration) []string {
 	rawArguments, ok := registration["ProgramArguments"].([]any)
 	if !ok {
 		return nil
@@ -589,7 +588,7 @@ func readLaunchdRegisteredCommand(path string) []string {
 	return arguments
 }
 
-func readLaunchdRegistrationDocument(path string) (map[string]any, error) {
+func readLaunchdRegistrationDocument(path string) (launchdRegistration, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -597,8 +596,8 @@ func readLaunchdRegistrationDocument(path string) (map[string]any, error) {
 	return decodeLaunchdRegistrationDocument(data)
 }
 
-func decodeLaunchdRegistrationDocument(data []byte) (map[string]any, error) {
-	var registration map[string]any
+func decodeLaunchdRegistrationDocument(data []byte) (launchdRegistration, error) {
+	var registration launchdRegistration
 	format, err := plist.Unmarshal(data, &registration)
 	if err != nil {
 		return nil, fmt.Errorf("decode launchd plist: %w", err)
@@ -611,38 +610,63 @@ func decodeLaunchdRegistrationDocument(data []byte) (map[string]any, error) {
 	return registration, nil
 }
 
-// The plist codec can return after the dictionary and accept a missing </plist>.
+// The plist codec returns after its first value, so validate the XML envelope
+// contains exactly one complete value before comparing the registration.
 func validateLaunchdXMLDocument(data []byte) error {
 	decoder := xml.NewDecoder(bytes.NewReader(data))
-	var document struct {
-		XMLName xml.Name `xml:"plist"`
-	}
-	if err := decoder.Decode(&document); err != nil {
-		return err
-	}
-	if document.XMLName.Local != "plist" {
-		return fmt.Errorf("root element is %q", document.XMLName.Local)
-	}
-	var trailing struct {
-		XMLName xml.Name
-	}
-	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		if err == nil {
-			return errors.New("multiple XML documents")
+	decoder.Strict = true
+	depth := 0
+	rootSeen := false
+	rootClosed := false
+	valueSeen := false
+	for {
+		token, err := decoder.Token()
+		if errors.Is(err, io.EOF) {
+			break
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		switch typed := token.(type) {
+		case xml.StartElement:
+			switch depth {
+			case 0:
+				if rootSeen || rootClosed || typed.Name.Local != "plist" {
+					return errors.New("property-list XML must have one plist root")
+				}
+				rootSeen = true
+			case 1:
+				if valueSeen {
+					return errors.New("property-list XML must contain one value")
+				}
+				valueSeen = true
+			}
+			depth++
+		case xml.EndElement:
+			depth--
+			if depth == 0 {
+				rootClosed = true
+			}
+		case xml.CharData:
+			if (depth == 0 || depth == 1) && strings.TrimSpace(string(typed)) != "" {
+				return errors.New("property-list XML has content outside its value")
+			}
+		}
+	}
+	if !rootSeen || !rootClosed || depth != 0 || !valueSeen {
+		return errors.New("property-list XML is incomplete")
 	}
 	return nil
 }
 
-func sameLaunchdRegistrationExceptPATH(existing, desired map[string]any) bool {
+func sameLaunchdRegistrationExceptPATH(existing, desired launchdRegistration) bool {
 	existingWithoutPATH, existingOK := launchdRegistrationWithoutPATH(existing)
 	desiredWithoutPATH, desiredOK := launchdRegistrationWithoutPATH(desired)
 	return existingOK && desiredOK && reflect.DeepEqual(existingWithoutPATH, desiredWithoutPATH)
 }
 
-func launchdRegistrationWithoutPATH(registration map[string]any) (map[string]any, bool) {
-	normalized := make(map[string]any, len(registration))
+func launchdRegistrationWithoutPATH(registration launchdRegistration) (launchdRegistration, bool) {
+	normalized := make(launchdRegistration, len(registration))
 	for key, value := range registration {
 		normalized[key] = value
 	}
@@ -728,6 +752,6 @@ func parseLaunchdPrintProgramArguments(output string) []string {
 	return nil
 }
 
-func renderLaunchdPlist(registration *launchdPropertyList) ([]byte, error) {
+func renderLaunchdPlist(registration launchdRegistration) ([]byte, error) {
 	return plist.Marshal(registration, plist.XMLFormat)
 }
