@@ -528,6 +528,7 @@ func newActiveMetaContextBuilder(store *session.Store, executionRoot, model, thi
 		withEnvironmentCWD(roots.environmentCWD).
 		withGlobalConfigDir(globalConfigDir)
 	builder.sessionShortID = store.Identity().ShortID
+	builder.callerStore = store
 	return builder
 }
 

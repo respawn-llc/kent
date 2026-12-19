@@ -309,7 +309,7 @@ func newPTYCheckpointOngoingModel(t *testing.T, writer *analyzer.Writer) *uiMode
 		surface,
 		model.ongoingFrameInput,
 		runtimeClient.admitTranscriptMessageState,
-		model.applyAdmittedTranscriptMessageState)
+		model.applyPreparedTranscriptState)
 	if _, _, err := model.ongoingTranscript.Accept(ongoingHydrationMessage(1)); err != nil {
 		t.Fatalf("accept initial hydration: %v", err)
 	}
@@ -356,9 +356,9 @@ func ptyCheckpointAssistantStreamID() *string {
 
 func newPendingPTYDetailCheckpointModel(t *testing.T) (*uiModel, *uiPendingDetailTranscriptRequest) {
 	t.Helper()
-	model := newProjectedClosedUIModel(
+	model := sizedTestUIModel(newProjectedClosedUIModel(
 		&runtimeControlFakeClient{},
-		WithUISessionID(detailTestSessionID))
+		WithUISessionID(detailTestSessionID)), 80, 24)
 	model.view = mustUpdateTUIModel(t, model.view, tea.KeyMsg{Type: tea.KeyShiftTab})
 	model.activeSurface = uiSurfaceTranscriptDetail
 	_, cancel := context.WithCancel(context.Background())

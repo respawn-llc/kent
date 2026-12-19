@@ -40,7 +40,7 @@ func testQuestionBatchAnswers(t *testing.T, hydrated, resolutionFirst, freeform 
 			&ongoingSurfaceSpy{},
 			model.ongoingFrameInput,
 			noopOngoingTranscriptRuntimeAdmission,
-			model.applyAdmittedTranscriptMessageState,
+			model.applyPreparedTranscriptState,
 		)
 		message := questionHydrationMessage(first)
 		message.Event.GetHydration().PendingPrompts = append(message.Event.GetHydration().PendingPrompts, second)
@@ -67,7 +67,8 @@ func testQuestionBatchAnswers(t *testing.T, hydrated, resolutionFirst, freeform 
 		nextProjection = apply(askEventMsg{event: askEvent{resolvedToolCallID: "batch-first"}})
 		apply(result)
 	} else {
-		nextProjection = apply(result)
+		apply(result)
+		nextProjection = apply(askEventMsg{event: askEvent{resolvedToolCallID: "batch-first"}})
 	}
 	firstRequest := requirePromptAnswerBatchRequest(t, control)
 	if entry := requireQuestionAnswerEntry(t, firstRequest); entry.ToolCallId != first.GetQuestion().ToolCallId ||
@@ -113,6 +114,7 @@ func testQuestionBatchAnswers(t *testing.T, hydrated, resolutionFirst, freeform 
 		secondRequest.StepId != firstRequest.StepId {
 		t.Fatalf("second answer targeted the wrong Question or Step: %v", secondRequest)
 	}
+	apply(askEventMsg{event: askEvent{resolvedToolCallID: "batch-second"}})
 	if model.ask.hasCurrent() || model.inputMode() != uiInputModeMain || model.activity != uiActivityRunning {
 		t.Fatal("answering the batch did not restore the main composer and running activity")
 	}

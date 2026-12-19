@@ -4,6 +4,7 @@ import type { TFunction } from "i18next";
 import {
   acceptSavedDesktopSettings,
   queryAction,
+  queryKeys,
   requestSettingsRestart,
   SettingsCommandError,
   type AppServices,
@@ -14,25 +15,27 @@ import { errorMessage } from "@/api";
 export function createConnectionViewModel({
   services,
   client,
-  mode,
+  connect,
   status,
   t,
 }: Readonly<{
   services: AppServices;
   client: QueryClient;
-  mode: "mainStartup" | "restart";
+  connect: ((address: string) => Promise<void>) | undefined;
   status: StatusController;
   t: TFunction;
 }>) {
   const draft = Atom.make<string | null>(null);
   const action = queryAction(
     new MutationObserver(client, {
-      mutationFn: async (address: string) => services.nativeBridge.settings.connect(address, mode),
+      ...(connect ? { mutationKey: queryKeys.readiness } : {}),
+      mutationFn: async (address: string) =>
+        services.nativeBridge.settings.connect(address, connect ? "mainStartup" : "restart"),
       retry: false,
       networkMode: "always",
-      onSuccess: (saved) => {
+      onSuccess: async (saved) => {
         const snapshot = acceptSavedDesktopSettings(client, saved);
-        if (mode === "mainStartup") services.nativeBridge.app.reloadHome(saved.serverAddress);
+        if (connect) await connect(saved.serverAddress);
         else if (snapshot !== undefined) requestSettingsRestart(snapshot, services, status, t);
       },
       onError: (error) => {

@@ -115,7 +115,7 @@ func (r *defaultReviewerPipeline) runPrepared(ctx context.Context, prepared prep
 				return e.selectConnectionWithPreparation(ctx, prepared.originStepID.String(), request, prepare)
 			}
 			bundle := prepared.connection
-			if bundle.id != nil && e.cfg.Reviewer.ResolveConnection != nil {
+			if request.Reason != ConnectionRemoved && bundle.id != nil && e.cfg.Reviewer.ResolveConnection != nil {
 				request.Current = *bundle.id
 				replacement, err := e.cfg.Reviewer.ResolveConnection(ctx, request)
 				if err != nil {

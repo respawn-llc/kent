@@ -16,7 +16,6 @@ type ongoingTranscriptReadModel struct {
 	sections         map[ongoing.FrameSectionKind]ongoing.FrameSection
 	pendingTools     []ongoingPendingTool
 	pendingToolIndex map[string]int
-	pendingPrompts   keyedOngoingLiveItems[ongoingToolCallID, *transcriptpb.Prompt]
 }
 
 type ongoingPendingTool struct {
@@ -24,37 +23,15 @@ type ongoingPendingTool struct {
 	tool *transcriptpb.ToolStart
 }
 
-type keyedOngoingLiveItems[K comparable, T any] struct {
-	order []K
-	items map[K]T
-}
-
-type ongoingLiveItemID string
-
-type ongoingToolCallID string
-
 func newOngoingTranscriptReadModel() ongoingTranscriptReadModel {
 	return ongoingTranscriptReadModel{
 		sections:         map[ongoing.FrameSectionKind]ongoing.FrameSection{},
 		pendingToolIndex: map[string]int{},
-		pendingPrompts:   newKeyedOngoingLiveItems[ongoingToolCallID, *transcriptpb.Prompt](),
 	}
 }
 
 func (m *ongoingTranscriptReadModel) reset() {
 	*m = newOngoingTranscriptReadModel()
-}
-
-func (m *ongoingTranscriptReadModel) setSection(kind ongoing.FrameSectionKind, lines []string) {
-	lines = terminalSafeFrameLines(lines)
-	if len(lines) == 0 {
-		m.removeSection(kind)
-		return
-	}
-	if _, exists := m.sections[kind]; !exists {
-		m.sectionOrder = append(m.sectionOrder, kind)
-	}
-	m.sections[kind] = ongoing.FrameSection{Kind: kind, Lines: append([]string(nil), lines...)}
 }
 
 func (m *ongoingTranscriptReadModel) setStyledSection(kind ongoing.FrameSectionKind, lines []transcriptrender.Line) {
@@ -128,56 +105,6 @@ func (m *ongoingTranscriptReadModel) refreshPendingToolSection(width int, spinne
 	section := m.sections[ongoing.FrameSectionPendingTools]
 	section.OutputIndexes = indexes
 	m.sections[ongoing.FrameSectionPendingTools] = section
-}
-
-func (m *ongoingTranscriptReadModel) applyPendingPrompt(prompt *transcriptpb.Prompt) {
-	id := ongoingToolCallID(strings.TrimSpace(transcriptPromptToolCallID(prompt)))
-	if prompt.Status != transcriptpb.PromptStatus_PROMPT_STATUS_PENDING {
-		m.pendingPrompts.remove(id)
-		m.refreshPendingPromptSection(80)
-		return
-	}
-	m.pendingPrompts.set(id, prompt)
-	m.refreshPendingPromptSection(80)
-}
-
-func (m *ongoingTranscriptReadModel) refreshPendingPromptSection(width int) {
-	m.setSection(ongoing.FrameSectionPendingPrompt, terminalSafeFrameLinesForWidth(pendingPromptListLines(m.pendingPrompts.values()), width))
-}
-
-func newKeyedOngoingLiveItems[K comparable, T any]() keyedOngoingLiveItems[K, T] {
-	return keyedOngoingLiveItems[K, T]{items: map[K]T{}}
-}
-
-func (items *keyedOngoingLiveItems[K, T]) set(id K, value T) {
-	if _, exists := items.items[id]; !exists {
-		items.order = append(items.order, id)
-	}
-	items.items[id] = value
-}
-
-func (items *keyedOngoingLiveItems[K, T]) remove(id K) {
-	if _, exists := items.items[id]; !exists {
-		return
-	}
-	delete(items.items, id)
-	filtered := items.order[:0]
-	for _, current := range items.order {
-		if current != id {
-			filtered = append(filtered, current)
-		}
-	}
-	items.order = filtered
-}
-
-func (items keyedOngoingLiveItems[K, T]) values() []T {
-	out := make([]T, 0, len(items.order))
-	for _, id := range items.order {
-		if value, exists := items.items[id]; exists {
-			out = append(out, value)
-		}
-	}
-	return out
 }
 
 func panicOngoingTranscriptReadModelDeveloperError(operation, reason string, facts map[string]any) {

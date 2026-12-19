@@ -383,8 +383,19 @@ func (s *ResponsesStub) completeRequired() {
 }
 
 func (s *ResponsesStub) writeOperationResponse(ctx context.Context, writer http.ResponseWriter, route Route, operation *RequiredOperation) {
+	if operation != nil && operation.Release != nil {
+		select {
+		case <-ctx.Done():
+			return
+		case <-operation.Release:
+		}
+	}
 	if operation != nil && operation.Outcome == OutcomeProviderFailure {
-		http.Error(writer, "declared provider failure", http.StatusBadGateway)
+		status := http.StatusBadGateway
+		if operation.FailureHTTPStatus != nil {
+			status = *operation.FailureHTTPStatus
+		}
+		http.Error(writer, "declared provider failure", status)
 		return
 	}
 	switch route {

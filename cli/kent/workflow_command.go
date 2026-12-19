@@ -1454,12 +1454,12 @@ func listWorkflowPage(ctx context.Context, remote apicontract.WorkflowService, r
 
 func resolveWorkflowProjectID(ctx context.Context, cfg config.Connection, remote apicontract.ProjectViewService, ref string) (string, error) {
 	id, err := resolveProjectRef(ctx, cfg, remote, ref)
-	return id, presentWorkspaceAmbiguity(ctx, remote, err, rerunWithProject)
+	return id, presentWorkspaceAmbiguity(err, rerunWithProject)
 }
 
 func resolveWorkflowLinkProjectID(ctx context.Context, cfg config.Connection, remote apicontract.ProjectViewService, ref string) (string, error) {
 	id, err := resolveProjectRef(ctx, cfg, remote, ref)
-	return id, presentWorkspaceAmbiguity(ctx, remote, err, "Rerun this command with the desired Project key as its first argument")
+	return id, presentWorkspaceAmbiguity(err, "Rerun this command with the desired Project key as its first argument")
 }
 
 func resolveProjectRef(ctx context.Context, cfg config.Connection, remote apicontract.ProjectViewService, ref string) (string, error) {

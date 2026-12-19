@@ -45,6 +45,24 @@
 - Headless commands, Workflow commands, JSON output, redirected output, Desktop, and the server do not emit native progress.
 - The interactive TUI clears native progress best-effort whenever it exits.
 
+## Program Status
+
+- Kent must report [Program Status (OSC 7501)](https://www.superlogical.com/rex/docs/build/program-status) by default in the interactive Session TUI, in both Ongoing Mode and Detail Mode. Startup, login, and noninteractive commands must not report Program Status.
+- Kent must report `idle` when the chat composer is ready for input, even before the first Session exists. Session pickers must not report Program Status.
+- Kent must not emit Program Status reports to redirected or machine-readable output.
+- Kent must not probe for Program Status support or expose a Program Status setting. The native progress setting must not affect Program Status.
+- Kent must report one root record per terminal pane with the stable app identifier `kent`.
+- Kent must report `working` during an active Agent Turn. While the Session needs an answer to a Question or a decision on an Approval, Kent must report `blocked` with reason `question` or `permission`, respectively.
+- When an Agent Turn succeeds, Kent must report `done`. A subsequent Agent Turn started by the Supervisor must follow the same rules as any other Agent Turn.
+- When the TUI receives an abnormal Agent Turn or Session outcome, Kent must report `error`. When a fatal error closes the TUI through its fatal-error exit path, Kent must report `error` if terminal output is available. Recoverable errors that do not stop the turn must not be reported as `error`.
+- Kent must log a failed Program Status write and attempt the next eligible report, including a later fatal report. An ordinary Program Status write failure must leave the Session TUI open without showing a status-line notice.
+- Server shutdown may close the Session subscription before the TUI receives a final outcome. Subscription closure alone must not produce an `error` report.
+- When a user interrupts or stops active work, Kent must report `idle`.
+- While the TUI stays attached to a Session, Kent must leave `done` and `error` in place until new work starts. An ordinary quit must not clear either result. The terminal decides when to stop showing the result.
+- On reopen or reconnect, including when resize reopens the Session subscription, Kent must report current activity and the pending prompt, or `idle` if no work is active. Kent must report settled outcomes as they occur without retaining them for reopen. A repaint that keeps the subscription open must not replace a settled result. Program Status and the TUI must reflect the same authoritative Session activity and outcomes.
+- For a pending Approval, the report message must say “Waits for approval”. For a pending Question, it must preview the Question. For a successful Agent Turn, it must preview the final answer or use the native completion message if there is no final answer. For `error`, it must preview the operator-facing error when available. Each message must fit on one human-readable line within the protocol's limits.
+- Reports for `working` and `idle` must omit the message. All reports must omit the title and numeric progress.
+
 ## Markdown hyperlinks
 
 - Kent emits OSC 8 for valid Markdown link destinations on every terminal.
