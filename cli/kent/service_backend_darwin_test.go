@@ -40,13 +40,9 @@ func TestRenderLaunchdPlistRoundTripsOrderedPATH(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prepare registration: %v", err)
 	}
-	rendered, err := renderLaunchdPlist(*registration)
+	_, decoded, err := renderLaunchdPlist(*registration)
 	if err != nil {
 		t.Fatalf("render registration: %v", err)
-	}
-	decoded, err := decodeLaunchdRegistrationDocument(rendered)
-	if err != nil {
-		t.Fatalf("decode rendered registration: %v", err)
 	}
 	environment, ok := decoded["EnvironmentVariables"].(map[string]any)
 	if !ok || len(environment) != 1 || environment["PATH"] != path {
@@ -66,7 +62,7 @@ func TestRenderLaunchdPlistRejectsPATHThatCannotRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prepare registration: %v", err)
 	}
-	if _, err := renderLaunchdPlist(*registration); err == nil {
+	if _, _, err := renderLaunchdPlist(*registration); err == nil {
 		t.Fatal("rendered registration after changing the captured PATH")
 	}
 }
@@ -126,10 +122,52 @@ func TestLaunchdInstallEligibilityAllowsOnlyPATHChanges(t *testing.T) {
 			}, "kent"),
 			want: false,
 		},
+		{
+			name: "compare the registration that will be written",
+			existing: func() launchdRegistration {
+				document := registration(map[string]any{
+					"PATH": "/usr/bin:/bin",
+				}, "kent")
+				document["ProgramArguments"] = []any{"/tmp/Kent\uFFFD/kent", "serve"}
+				document["StandardOutPath"] = "/tmp/Kent\uFFFD/stdout"
+				return document
+			}(),
+			desired: func() launchdRegistration {
+				document := registration(map[string]any{
+					"PATH": "/custom/bin:/usr/bin:/bin",
+				}, "kent")
+				document["ProgramArguments"] = []any{"/tmp/Kent\x01/kent", "serve"}
+				document["StandardOutPath"] = "/tmp/Kent\x01/stdout"
+				return document
+			}(),
+			want: true,
+		},
+		{
+			name: "require force when encoding changes the registered executable",
+			existing: func() launchdRegistration {
+				document := registration(map[string]any{
+					"PATH": "/usr/bin:/bin",
+				}, "kent")
+				document["ProgramArguments"] = []any{"/tmp/Kent\x01/kent", "serve"}
+				return document
+			}(),
+			desired: func() launchdRegistration {
+				document := registration(map[string]any{
+					"PATH": "/custom/bin:/usr/bin:/bin",
+				}, "kent")
+				document["ProgramArguments"] = []any{"/tmp/Kent\x01/kent", "serve"}
+				return document
+			}(),
+			want: false,
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := launchdRegistrationMayBeUpdatedWithoutForce(test.existing, test.desired); got != test.want {
+			_, renderedRegistration, err := renderLaunchdPlist(test.desired)
+			if err != nil {
+				t.Fatalf("render desired registration: %v", err)
+			}
+			if got := launchdRegistrationMayBeUpdatedWithoutForce(test.existing, renderedRegistration); got != test.want {
 				t.Fatalf("install eligibility = %t, want %t", got, test.want)
 			}
 		})

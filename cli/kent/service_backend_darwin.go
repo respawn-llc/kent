@@ -227,7 +227,7 @@ func runLoginShellForPath(ctx context.Context, account *user.User, shell string)
 }
 
 func writeLaunchdServicePlist(ctx context.Context, spec serviceSpec, registration *launchdRegistration, force bool) (string, error) {
-	rendered, err := renderLaunchdPlist(*registration)
+	rendered, renderedRegistration, err := renderLaunchdPlist(*registration)
 	if err != nil {
 		return "", fmt.Errorf("encode launchd plist: %w", err)
 	}
@@ -252,7 +252,7 @@ func writeLaunchdServicePlist(ctx context.Context, spec serviceSpec, registratio
 			if err != nil {
 				return "", fmt.Errorf("decode existing launchd registration: %w", err)
 			}
-			if !launchdRegistrationMayBeUpdatedWithoutForce(existing, *registration) {
+			if !launchdRegistrationMayBeUpdatedWithoutForce(existing, renderedRegistration) {
 				return "", fmt.Errorf(brand.ServiceDisplayName+" is already installed at %s; use --force to rewrite it", path)
 			}
 		case errors.Is(err, os.ErrNotExist):
@@ -719,26 +719,30 @@ func parseLaunchdPrintProgramArguments(output string) []string {
 	return nil
 }
 
-func renderLaunchdPlist(registration launchdRegistration) ([]byte, error) {
+func renderLaunchdPlist(registration launchdRegistration) ([]byte, launchdRegistration, error) {
 	environment, ok := registration["EnvironmentVariables"].(map[string]any)
 	if !ok {
-		return nil, errors.New("launchd registration has no environment variables")
+		return nil, nil, errors.New("launchd registration has no environment variables")
 	}
 	path, ok := environment["PATH"].(string)
 	if !ok {
-		return nil, errors.New("launchd registration has no PATH value")
+		return nil, nil, errors.New("launchd registration has no PATH value")
 	}
-	encodedPathPlist, err := plist.Marshal(map[string]any{"PATH": path}, plist.XMLFormat)
+	rendered, err := plist.Marshal(registration, plist.XMLFormat)
 	if err != nil {
-		return nil, fmt.Errorf("encode launchd PATH: %w", err)
+		return nil, nil, err
 	}
-	var encodedEnvironment map[string]any
-	if _, err := plist.Unmarshal(encodedPathPlist, &encodedEnvironment); err != nil {
-		return nil, fmt.Errorf("decode encoded launchd PATH: %w", err)
+	renderedRegistration, err := decodeLaunchdRegistrationDocument(rendered)
+	if err != nil {
+		return nil, nil, fmt.Errorf("decode encoded launchd plist: %w", err)
 	}
-	encodedPath, ok := encodedEnvironment["PATH"].(string)
+	renderedEnvironment, ok := renderedRegistration["EnvironmentVariables"].(map[string]any)
+	if !ok {
+		return nil, nil, errors.New("encoded launchd plist has no environment variables")
+	}
+	encodedPath, ok := renderedEnvironment["PATH"].(string)
 	if !ok || encodedPath != path {
-		return nil, errors.New("the login-shell PATH contains a character that the launchd plist cannot preserve; correct that PATH entry in the login-shell configuration and retry")
+		return nil, nil, errors.New("the login-shell PATH contains a character that the launchd plist cannot preserve; correct that PATH entry in the login-shell configuration and retry")
 	}
-	return plist.Marshal(registration, plist.XMLFormat)
+	return rendered, renderedRegistration, nil
 }
