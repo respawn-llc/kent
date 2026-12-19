@@ -101,6 +101,9 @@ func NewRuntimeWiring(opts RuntimeInputs, deps RuntimeDependencies) (*RuntimeWir
 	if opts.Client != nil && (opts.ClientFactory != nil || opts.PreparedClient != nil) {
 		return nil, ErrRuntimeClientFactoryConflict
 	}
+	if resolver == nil {
+		return nil, errors.New("connection resolver is required")
+	}
 	shellPostprocessor, err := postprocess.NewRunner(postprocess.Settings{
 		PersistenceRoot: resolver.PersistenceRoot(),
 		Mode:            active.Shell.PostprocessingMode,
