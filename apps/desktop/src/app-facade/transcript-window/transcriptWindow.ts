@@ -99,6 +99,7 @@ function install(
     operation: "replace" | "insert";
     admitted: readonly CommittedRow[];
     stagingPresentation: "preserve-live" | "page-only";
+    preserveOpeningRead?: boolean;
   }>,
 ): State {
   const { segments, operation, admitted, stagingPresentation } = installation;
@@ -106,8 +107,10 @@ function install(
     stagingPresentation === "page-only" && state.lifecycle?.kind === "stage"
       ? { ...state.lifecycle, presentation: "page-only" as const }
       : state.lifecycle;
+  const pending = openingPageAdmission(state, segments, installation.preserveOpeningRead === true);
   function boundary(direction: TranscriptDirection, cursor: number | null): TranscriptBoundary {
     const previous = state.snapshot[direction];
+    if (pending?.request.direction === direction) return previous;
     return operation === "insert" && previous.kind === "error" && previous.cursor === cursor
       ? previous
       : { kind: "idle", cursor };
@@ -118,7 +121,7 @@ function install(
       segments,
       viewport: operation === "replace" ? null : state.viewport,
       lifecycle,
-      pending: null,
+      pending,
       snapshot: {
         ...state.snapshot,
         canTrimHistory: segments.length >= residentPageLimit,
@@ -129,6 +132,14 @@ function install(
     },
     admitted,
   );
+}
+
+function openingPageAdmission(state: State, segments: ResidentSegments, preserve: boolean): State["pending"] {
+  const pending = state.pending;
+  if (!preserve || pending === null) return null;
+  const { direction, cursor } = pending.request;
+  const current = direction === "older" ? segments[0]?.olderCursor : segments.at(-1)?.newerCursor;
+  return current === cursor ? pending : null;
 }
 
 function emptyState(opening: "loading" | "disposed", selection = detailedTranscript): State {
@@ -519,6 +530,7 @@ export class TranscriptWindow {
       operation: appended === null ? "replace" : "insert",
       admitted: segment.entries,
       stagingPresentation: "preserve-live",
+      preserveOpeningRead: kind === "initial-hydration",
     });
     return {
       kind: "accepted",
