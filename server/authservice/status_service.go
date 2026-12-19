@@ -330,7 +330,17 @@ func fetchStatusPayload[T any](request *http.Request, operation string) (T, erro
 		return zero, errors.Join(statusErr, decodeErr, closeErr)
 	}
 	var payload T
-	decodeErr := json.NewDecoder(response.Body).Decode(&payload)
+	decoder := json.NewDecoder(response.Body)
+	decodeErr := decoder.Decode(&payload)
+	if decodeErr == nil {
+		_, tailErr := decoder.Token()
+		switch {
+		case tailErr == nil:
+			decodeErr = errors.New("unexpected data after the status document")
+		case !errors.Is(tailErr, io.EOF):
+			decodeErr = tailErr
+		}
+	}
 	closeErr := response.Body.Close()
 	if decodeErr != nil {
 		return zero, errors.Join(fmt.Errorf("decode %s response: %w", operation, decodeErr), closeErr)

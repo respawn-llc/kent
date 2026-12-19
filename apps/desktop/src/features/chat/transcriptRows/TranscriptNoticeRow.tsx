@@ -41,7 +41,7 @@ export function TranscriptNoticeRow({ row }: Readonly<{ row: ChatTranscriptCommi
       <TranscriptDiagnosticRow
         text={policy.copyText}
         icon={<Icon className="size-4" />}
-        tone={notice.Reason === "cache_warning" ? "warning" : "error"}
+        tone={notice.Severity === "warning" || notice.Reason === "cache_warning" ? "warning" : "error"}
       />
     );
   }
@@ -77,7 +77,8 @@ function isAlwaysVisibleDiagnostic(notice: TranscriptNotice): boolean {
   return (
     notice.Severity === "error" ||
     notice.MessageType === "error_feedback" ||
-    notice.Reason === "cache_warning"
+    notice.Reason === "cache_warning" ||
+    notice.Reason === "provider_refusal"
   );
 }
 
@@ -196,13 +197,14 @@ function connectionNoticeText(
     case "connection_fallback": {
       const replacement = notice.ConnectionFallback;
       if (replacement == null) return undefined;
-      const summary = t("chatTranscript.notice.connectionFallback", {
-        previous: replacement.previous_id,
-        current: replacement.current_id,
-      });
-      return replacement.providerRefusal === undefined
-        ? summary
-        : `${summary} · ${providerRefusalText(replacement.providerRefusal, t)}`;
+      const refusal = replacement.providerRefusal;
+      const summary = t(
+        refusal !== undefined && refusal.connectionID !== replacement.previous_id
+          ? "chatTranscript.notice.connectionReplacement"
+          : "chatTranscript.notice.connectionFallback",
+        { previous: replacement.previous_id, current: replacement.current_id },
+      );
+      return refusal === undefined ? summary : `${summary} · ${providerRefusalText(refusal, t)}`;
     }
     case "connections_unavailable":
       return notice.ConnectionsUnavailable == null
@@ -210,8 +212,7 @@ function connectionNoticeText(
         : connectionsUnavailableText(notice.ConnectionsUnavailable, t);
     case "provider_refusal": {
       if (notice.ProviderRefusal === undefined) return undefined;
-      const text = providerRefusalText(notice.ProviderRefusal, t);
-      return notice.Diagnostic == null ? text : `${text}\n${notice.Diagnostic.Detail}`;
+      return providerRefusalText(notice.ProviderRefusal, t, notice.Diagnostic?.Detail);
     }
   }
 }

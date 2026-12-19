@@ -80,6 +80,14 @@ func ProviderRefusalText(refusal *transcriptpb.ProviderRefusalFacts) string {
 	return refusal.ConnectionId + ": " + diagnosis
 }
 
+func providerRefusalDiagnosticText(refusal *transcriptpb.ProviderRefusalFacts, detail string) string {
+	text := ProviderRefusalText(refusal)
+	if detail != "" {
+		return text + "\n" + detail
+	}
+	return text
+}
+
 func connectionsUnavailableText(unavailable *transcriptpb.ConnectionsUnavailable) string {
 	lines := []string{"Configured connections are unavailable. " + llmerrors.ConnectionsUnavailableRecoveryAction}
 	for _, member := range unavailable.Members {

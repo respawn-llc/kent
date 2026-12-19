@@ -176,7 +176,7 @@ func renderCommittedRow(
 		errorRow := row.GetReviewerError()
 		switch failure := errorRow.ProviderFailure.(type) {
 		case *transcriptpb.ReviewerErrorRow_ProviderRefusal:
-			return Row{Group: GroupReviewerError, Lines: renderTextBlockWithOptions(StyleRoleError, ProviderRefusalText(failure.ProviderRefusal), "", width, mode, toolMeta{}, textBlockOptions{forceFull: true})}
+			return Row{Group: GroupReviewerError, Lines: renderTextBlockWithOptions(StyleRoleError, providerRefusalDiagnosticText(failure.ProviderRefusal, errorRow.Detail), "", width, mode, toolMeta{}, textBlockOptions{forceFull: true})}
 		case *transcriptpb.ReviewerErrorRow_ConnectionsUnavailable:
 			return Row{Group: GroupReviewerError, Lines: renderTextBlockWithOptions(StyleRoleError, connectionsUnavailableText(failure.ConnectionsUnavailable), "", width, mode, toolMeta{}, textBlockOptions{forceFull: true})}
 		default:
@@ -773,7 +773,10 @@ func noticeRoleAndText(row *transcriptpb.NoticeRow, visibility transcriptpb.Entr
 			role = StyleRoleWarning
 		}
 		replacement := row.ConnectionFallback
-		text := fmt.Sprintf("Switched connection from %s to %s because usage was exhausted", replacement.PreviousId, replacement.CurrentId)
+		text := fmt.Sprintf("Switched connection from %s to %s", replacement.PreviousId, replacement.CurrentId)
+		if replacement.ProviderRefusal == nil || replacement.ProviderRefusal.ConnectionId == replacement.PreviousId {
+			text += " because usage was exhausted"
+		}
 		if refusal := ProviderRefusalText(replacement.ProviderRefusal); refusal != "" {
 			text += "\n" + refusal
 		}
@@ -783,11 +786,7 @@ func noticeRoleAndText(row *transcriptpb.NoticeRow, visibility transcriptpb.Entr
 		return role, connectionsUnavailableText(row.ConnectionsUnavailable)
 	}
 	if row.Reason == transcriptpb.NoticeReason_NOTICE_REASON_PROVIDER_REFUSAL {
-		text := ProviderRefusalText(row.ProviderRefusal)
-		if row.Diagnostic != nil {
-			text += "\n" + row.Diagnostic.Detail
-		}
-		return role, text
+		return role, providerRefusalDiagnosticText(row.ProviderRefusal, row.GetDiagnostic().GetDetail())
 	}
 	if isError && row.Reason == transcriptpb.NoticeReason_NOTICE_REASON_LEGACY_UNTYPED_NOTICE && row.LegacyText != nil {
 		return role, *row.LegacyText

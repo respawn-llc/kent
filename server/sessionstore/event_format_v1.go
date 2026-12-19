@@ -688,11 +688,16 @@ func (r ReviewerErrorRecord) validate() error {
 	if r.ID.IsZero() {
 		return fmt.Errorf("reviewer error identity is required")
 	}
+	if r.Failure != nil {
+		if err := r.Failure.Validate(); err != nil {
+			return err
+		}
+		if r.Failure.Refusal != nil {
+			return nil
+		}
+	}
 	if strings.TrimSpace(r.Detail) == "" {
 		return fmt.Errorf("reviewer error detail is required")
-	}
-	if r.Failure != nil {
-		return r.Failure.Validate()
 	}
 	return nil
 }

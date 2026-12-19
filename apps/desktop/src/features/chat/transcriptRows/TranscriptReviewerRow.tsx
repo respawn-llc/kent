@@ -43,7 +43,7 @@ export function TranscriptReviewerRow({ row }: Readonly<{ row: ChatTranscriptCom
     failure === undefined
       ? row.ReviewerError.Detail
       : failure.kind === "refusal"
-        ? providerRefusalText(failure.facts, t)
+        ? providerRefusalText(failure.facts, t, row.ReviewerError.Detail)
         : connectionsUnavailableText(failure.facts, t);
   return <TranscriptDiagnosticRow text={detail} icon={<CircleX className="size-4" />} tone="error" />;
 }

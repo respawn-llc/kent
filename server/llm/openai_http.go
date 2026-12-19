@@ -198,7 +198,7 @@ func consumeResponsesStream(
 	if streamErr != nil {
 		err := streamErr
 		if accumulator.hasCompleted() && !callerCanceledStreamRead(ctx) {
-			return responseFromStreamAccumulator(accumulator, providerID, rawResp, requestEvidence)
+			return responseFromStreamAccumulator(accumulator, providerID, rawResp, requestEvidence, errorMapper.credential)
 		}
 		if rawResp != nil && rawResp.StatusCode >= 300 {
 			return ResponsesResponse{}, errorMapper.Map(err, rawResp, "read responses stream events")
@@ -248,7 +248,7 @@ func consumeResponsesStream(
 			),
 		)
 	}
-	return responseFromStreamAccumulator(accumulator, providerID, rawResp, requestEvidence)
+	return responseFromStreamAccumulator(accumulator, providerID, rawResp, requestEvidence, errorMapper.credential)
 }
 
 func responseFromStreamAccumulator(
@@ -256,6 +256,7 @@ func responseFromStreamAccumulator(
 	providerID string,
 	rawResp *http.Response,
 	requestEvidence modelcontract.ProviderUsageEvidence,
+	openCodeCredential *string,
 ) (ResponsesResponse, error) {
 	response, err := accumulator.Response()
 	if err != nil {
@@ -265,6 +266,9 @@ func responseFromStreamAccumulator(
 		)
 	}
 	response.ProviderEvidence.ServedModel = servedModelMetadata(rawResp, optionalStringValue(response.ProviderEvidence.ServedModel))
+	if openCodeCredential != nil {
+		protectOpenCodeResponseEvidence(&response.ProviderEvidence, *openCodeCredential)
+	}
 	response.attemptDiagnostic = accumulator.attempt
 	response.ReasoningIncluded = reasoningIncludedMetadata(rawResp)
 	response.ProviderEvidence.ProviderID = requestEvidence.ProviderID
@@ -512,7 +516,7 @@ func (t *HTTPTransport) compactResponsesTriggerV2(ctx context.Context, request R
 	if !accumulator.hasCompleted() {
 		return ResponsesCompactionResponse{}, newOpenAIProviderContractError(variant.ProviderID, rawResp, errors.New(openAIResponsesStreamEndedBeforeTerminalMessage))
 	}
-	response, err := responseFromStreamAccumulator(accumulator, variant.ProviderID, rawResp, requestEvidence)
+	response, err := responseFromStreamAccumulator(accumulator, variant.ProviderID, rawResp, requestEvidence, nil)
 	if err != nil {
 		return ResponsesCompactionResponse{}, err
 	}

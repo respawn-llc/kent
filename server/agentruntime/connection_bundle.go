@@ -103,6 +103,16 @@ func (e *Engine) selectConnectionWithPreparation(ctx context.Context, stepID str
 		}
 	}
 	if replacement == nil {
+		if request.Refusal != nil && request.Failed != nil && current.id != nil && *request.Failed != *current.id {
+			// A concurrent request already changed the binding. The retry can
+			// use it, but the original provider refusal still belongs to this Step.
+			if err := e.steer(stepID, steerLocalEntryIntent(storedLocalEntry{
+				Visibility: transcript.EntryVisibilityOngoing, Role: string(transcript.EntryRoleWarning),
+				ProviderRefusal: request.Refusal,
+			})); err != nil {
+				return nil, err
+			}
+		}
 		return next, nil
 	}
 	if err := e.store.SetConnectionID(*replacement.ID); err != nil {

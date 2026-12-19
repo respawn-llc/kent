@@ -4,7 +4,7 @@ import { formatDuration } from "@/app-facade";
 import { appI18n } from "@/i18n";
 import { openCodeMissingKey } from "@/shared/subscription-usage";
 
-export function providerRefusalText(refusal: ChatProviderRefusal, t: TFunction): string {
+export function providerRefusalText(refusal: ChatProviderRefusal, t: TFunction, detail?: string): string {
   let diagnosis: string;
   if (refusal.reason === "missingKey") {
     diagnosis = openCodeMissingKey(t, refusal);
@@ -33,7 +33,8 @@ export function providerRefusalText(refusal: ChatProviderRefusal, t: TFunction):
       }),
     );
   }
-  return parts.join(" ");
+  const text = parts.join(" ");
+  return detail ? `${text}\n${detail}` : text;
 }
 
 export function connectionsUnavailableText(unavailable: ChatConnectionsUnavailable, t: TFunction): string {

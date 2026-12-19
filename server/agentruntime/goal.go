@@ -615,16 +615,12 @@ func (e *Engine) steerRuntimeErrorFeedback(err error) (string, error) {
 }
 
 func runtimeErrorFeedback(err error) (string, steeringIntent) {
-	message, failure := runtimeProviderFailure(err)
+	message, detail, failure := runtimeProviderFailure(err)
 	if failure.Unavailable != nil {
 		return message, steerLocalEntryIntent(storedLocalEntry{
 			Visibility: transcript.EntryVisibilityAuto, Role: string(transcript.EntryRoleDeveloperErrorFeedback),
 			ConnectionsUnavailable: failure.Unavailable,
 		})
-	}
-	detail := message
-	if failure.Refusal != nil {
-		detail = providerRefusalDetail(err, failure.Refusal.Reason)
 	}
 	return message, steerLocalEntryIntent(storedLocalEntry{
 		Visibility:      transcript.EntryVisibilityAuto,
@@ -646,7 +642,7 @@ func providerRefusalDetail(err error, reason llmerrors.ProviderRefusalReason) st
 	return ""
 }
 
-func runtimeProviderFailure(err error) (string, transcript.ProviderFailure) {
+func runtimeProviderFailure(err error) (message, detail string, failure transcript.ProviderFailure) {
 	var unavailable *llmerrors.ConnectionsUnavailableError
 	if errors.As(err, &unavailable) {
 		notice := &transcript.ConnectionsUnavailableNotice{Members: unavailable.Members}
@@ -657,16 +653,16 @@ func runtimeProviderFailure(err error) (string, transcript.ProviderFailure) {
 				notice.Diagnostics = append(notice.Diagnostics, cause.Error())
 			}
 		}
-		return err.Error(), transcript.ProviderFailure{Unavailable: notice}
+		return err.Error(), "", transcript.ProviderFailure{Unavailable: notice}
 	}
 	if refusal := llmerrors.ProviderRefusalFromError(err); refusal != nil {
-		return err.Error(), transcript.ProviderFailure{Refusal: refusal}
+		return err.Error(), providerRefusalDetail(err, refusal.Reason), transcript.ProviderFailure{Refusal: refusal}
 	}
-	message := strings.TrimSpace(llm.UserFacingError(err))
+	message = strings.TrimSpace(llm.UserFacingError(err))
 	if message == "" {
 		message = err.Error()
 	}
-	return message, transcript.ProviderFailure{}
+	return message, message, transcript.ProviderFailure{}
 }
 
 func (e *Engine) shouldContinueGoalLoop(ctx context.Context) bool {

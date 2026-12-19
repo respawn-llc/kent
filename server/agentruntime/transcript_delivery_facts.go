@@ -867,10 +867,14 @@ func localEntryNoticeFact(entry ChatEntry) TranscriptCommittedRowFact {
 		}
 	}
 	if entry.ProviderRefusal != nil {
+		severity := transcript.NoticeSeverityError
+		if entry.Role == string(transcript.EntryRoleWarning) {
+			severity = transcript.NoticeSeverityWarning
+		}
 		return TranscriptCommittedRowFact{
 			Kind: TranscriptCommittedRowFactNotice, Visibility: entry.Visibility,
 			Notice: &TranscriptNoticeRowFact{
-				Reason: transcript.NoticeReasonProviderRefusal, Severity: transcript.NoticeSeverityError,
+				Reason: transcript.NoticeReasonProviderRefusal, Severity: severity,
 				ProviderRefusal:  entry.ProviderRefusal,
 				DiagnosticDetail: entry.Text,
 			},

@@ -220,7 +220,7 @@ func (t *HTTPTransport) generateWebsocket(ctx context.Context, request Responses
 			if !abort() {
 				return result, ctx.Err()
 			}
-			result, err = responseFromStreamAccumulator(accumulator, preparation.variant.ProviderID, handshake, evidence)
+			result, err = responseFromStreamAccumulator(accumulator, preparation.variant.ProviderID, handshake, evidence, nil)
 			if err != nil {
 				return result, err
 			}

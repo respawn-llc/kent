@@ -71,8 +71,10 @@ func (f ProviderFailure) Validate() error {
 }
 
 type ConnectionNoticeFacts struct {
-	Fallback              *config.ConnectionReplacement
-	Unavailable           *ConnectionsUnavailableNotice
+	Fallback    *config.ConnectionReplacement
+	Unavailable *ConnectionsUnavailableNotice
+	// Refusal identifies the dispatched attempt, which may precede the
+	// previous binding when Agent and Reviewer requests overlap.
 	Refusal               *llmerrors.ProviderRefusal
 	ToolOutputRepair      *ToolOutputRepairNotice
 	ProviderModelMismatch *ProviderModelMismatchNotice
@@ -88,9 +90,6 @@ func (facts ConnectionNoticeFacts) Validate() error {
 	}
 	if err := (ProviderFailure{Refusal: facts.Refusal, Unavailable: facts.Unavailable}).Validate(); err != nil {
 		return err
-	}
-	if facts.Fallback != nil && facts.Refusal != nil && facts.Fallback.Previous != facts.Refusal.ConnectionID {
-		return errors.New("provider refusal does not match the previous connection")
 	}
 	if facts.Fallback != nil && facts.Unavailable != nil ||
 		facts.ToolOutputRepair != nil || facts.ProviderModelMismatch != nil || facts.ReasoningOmission != nil {
