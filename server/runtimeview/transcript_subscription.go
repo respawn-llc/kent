@@ -913,11 +913,19 @@ func transcriptRowFromFact(fact runtime.TranscriptCommittedRowFact, identities m
 		if fact.StepID == nil {
 			return nil, fmt.Errorf("runtime transcript Reviewer error row fact is missing its payload or Step")
 		}
-		row.Row = &transcriptpb.CommittedRow_ReviewerError{ReviewerError: &transcriptpb.ReviewerErrorRow{
+		reviewer := &transcriptpb.ReviewerErrorRow{
 			Id:     fact.ReviewerError.ID.String(),
 			StepId: *fact.StepID,
 			Detail: fact.ReviewerError.Detail,
-		}}
+		}
+		if failure := fact.ReviewerError.Failure; failure != nil {
+			if failure.Refusal != nil {
+				reviewer.ProviderFailure = &transcriptpb.ReviewerErrorRow_ProviderRefusal{ProviderRefusal: providerRefusalToProto(failure.Refusal)}
+			} else if failure.Unavailable != nil {
+				reviewer.ProviderFailure = &transcriptpb.ReviewerErrorRow_ConnectionsUnavailable{ConnectionsUnavailable: connectionsUnavailableToProto(failure.Unavailable)}
+			}
+		}
+		row.Row = &transcriptpb.CommittedRow_ReviewerError{ReviewerError: reviewer}
 	}
 	return row, nil
 }
@@ -983,6 +991,7 @@ func transcriptNoticeFromFact(stepID *string, fact *runtime.TranscriptNoticeRowF
 		transcript.NoticeReasonReasoningOmission:      transcriptpb.NoticeReason_NOTICE_REASON_REASONING_OMISSION,
 		transcript.NoticeReasonConnectionFallback:     transcriptpb.NoticeReason_NOTICE_REASON_CONNECTION_FALLBACK,
 		transcript.NoticeReasonConnectionsUnavailable: transcriptpb.NoticeReason_NOTICE_REASON_CONNECTIONS_UNAVAILABLE,
+		transcript.NoticeReasonProviderRefusal:        transcriptpb.NoticeReason_NOTICE_REASON_PROVIDER_REFUSAL,
 	}
 	reason := reasons[strings.TrimSpace(fact.Reason)]
 	severities := map[string]transcriptpb.NoticeSeverity{
@@ -1069,20 +1078,17 @@ func transcriptNoticeFromFact(stepID *string, fact *runtime.TranscriptNoticeRowF
 	if fact.ConnectionFallback != nil {
 		notice.ConnectionFallback = &transcriptpb.ConnectionReplacement{
 			PreviousId: string(fact.ConnectionFallback.Previous), CurrentId: string(fact.ConnectionFallback.Current),
+			ProviderRefusal: providerRefusalToProto(fact.ProviderRefusal),
 		}
+	} else {
+		notice.ProviderRefusal = providerRefusalToProto(fact.ProviderRefusal)
 	}
-	if fact.ConnectionsUnavailable != nil {
-		notice.ConnectionsUnavailable = &transcriptpb.ConnectionsUnavailable{Diagnostics: fact.ConnectionsUnavailable.Diagnostics}
-		for _, member := range fact.ConnectionsUnavailable.Members {
-			projected := &transcriptpb.UnavailableConnection{Id: string(member.ID)}
-			if member.AvailableAt != nil {
-				projected.AvailableAt = timestamppb.New(*member.AvailableAt)
-			}
-			notice.ConnectionsUnavailable.Members = append(notice.ConnectionsUnavailable.Members, projected)
-		}
-	}
+	notice.ConnectionsUnavailable = connectionsUnavailableToProto(fact.ConnectionsUnavailable)
 	diagnosticCode := strings.TrimSpace(fact.DiagnosticCode)
 	diagnosticDetail := fact.DiagnosticDetail
+	if fact.ProviderRefusal != nil && strings.TrimSpace(diagnosticDetail) != "" {
+		diagnosticCode = string(fact.ProviderRefusal.Reason)
+	}
 	if diagnosticCode != "" || strings.TrimSpace(diagnosticDetail) != "" {
 		notice.Diagnostic = &transcriptpb.Diagnostic{
 			Code:   diagnosticCode,

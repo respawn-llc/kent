@@ -7,7 +7,8 @@ import * as Clock from "effect/Clock";
 import { RotateCw } from "lucide-react";
 import { AnimatePresence } from "motion/react";
 import { useTranslation } from "react-i18next";
-import { errorMessage, type SubscriptionUsage, type SubscriptionWindow } from "@/api";
+import { errorMessage, SubscriptionReadError, type SubscriptionUsage, type SubscriptionWindow } from "@/api";
+import { openCodeMissingKey } from "./openCodeKeyRecovery";
 import { formatDuration } from "@/app-facade";
 import {
   AnimatedChipSummary,
@@ -87,6 +88,16 @@ export function UsageContent({
 type UsageRow = Readonly<{ id: string; data: SubscriptionUsage | null | undefined; error: unknown }>;
 
 function ConnectionUsage({ row }: Readonly<{ row: UsageRow }>) {
+  const { t } = useTranslation();
+  const goFailure = row.error instanceof SubscriptionReadError ? row.error.goFailure : null;
+  const diagnostic =
+    goFailure === null
+      ? errorMessage(row.error)
+      : goFailure.reason === "missingKey"
+        ? openCodeMissingKey(t, goFailure)
+        : goFailure.reason === "temporarilyUnavailable"
+          ? t("subscriptionUsage.goTemporarilyUnavailable")
+          : t(`subscriptionUsage.openCode.${goFailure.reason}`);
   return (
     <AnimatedReveal>
       <AnimatedSize contentClassName="subscription-usage-connection">
@@ -103,11 +114,11 @@ function ConnectionUsage({ row }: Readonly<{ row: UsageRow }>) {
           <div className="grid">
             <AnimatePresence>
               <AnimatedReveal
-                key={errorMessage(row.error)}
+                key={diagnostic}
                 className="subscription-usage-error col-start-1 row-start-1"
                 variant="fade"
               >
-                {errorMessage(row.error)}
+                {diagnostic}
               </AnimatedReveal>
             </AnimatePresence>
           </div>
@@ -126,7 +137,12 @@ function UsageWindows({ usage }: Readonly<{ usage: SubscriptionUsage }>) {
   const now = AsyncResult.isSuccess(tick) ? tick.value : null;
   return usage.windows.map((window) => (
     <UsageWindow
-      key={JSON.stringify([window.bucket, window.durationSeconds, window.limitName, window.meteredFeature])}
+      key={JSON.stringify([
+        window.bucket,
+        window.period ?? window.durationSeconds,
+        window.limitName,
+        window.meteredFeature,
+      ])}
       window={window}
       source={usage.source}
       now={now}
@@ -141,15 +157,15 @@ function UsageWindow({
 }: Readonly<{ window: SubscriptionWindow; source: SubscriptionUsage["source"]; now: number | null }>) {
   const { t, i18n } = useTranslation();
   const presentation = presentUsageWindow(window, source);
+  const duration =
+    window.period === undefined
+      ? formatDuration(window.durationSeconds, i18n.language)
+      : t(`subscriptionUsage.${window.period}`);
   return (
     <div className="subscription-usage-window">
       <div className="subscription-usage-window-label">
         <span>
-          {window.bucket === "additional"
-            ? t("subscriptionUsage.additional", {
-                duration: formatDuration(window.durationSeconds, i18n.language),
-              })
-            : formatDuration(window.durationSeconds, i18n.language)}
+          {window.bucket === "additional" ? t("subscriptionUsage.additional", { duration }) : duration}
           {window.limitName === null ? null : ` · ${window.limitName}`}
           {window.meteredFeature === null ? null : ` · ${window.meteredFeature}`}
         </span>

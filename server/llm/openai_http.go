@@ -126,6 +126,10 @@ func (t *HTTPTransport) Generate(ctx context.Context, request ResponsesRequest, 
 
 	requestEvidence := t.providerUsageRequestEvidence(request, preparation, payload)
 	attempt := t.startProviderAttempt(ctx, request, preparation, requestEvidence.RequestedServiceTier, providerAttemptGenerate)
+	errorMapper := responsesRequestErrorMapper{
+		providerID: preparation.variant.ProviderID,
+		credential: openCodeErrorCredential(preparation.variant.ProviderID, preparation.authHeader),
+	}
 	stream := service.NewStreaming(ctx, payload, reqOpts...)
 	defer func() { _ = stream.Close() }()
 
@@ -140,6 +144,7 @@ func (t *HTTPTransport) Generate(ctx context.Context, request ResponsesRequest, 
 		callbacks,
 		requestEvidence,
 		attempt,
+		errorMapper,
 	)
 }
 
@@ -153,8 +158,9 @@ func consumeResponsesStream(
 	callbacks StreamCallbacks,
 	requestEvidence modelcontract.ProviderUsageEvidence,
 	attempt *providerAttemptDiagnostic,
+	errorMapper responsesRequestErrorMapper,
 ) (result ResponsesResponse, err error) {
-	defer func() { attempt.finish(ctx, rawResp, err) }()
+	defer func() { attempt.finishWithCredential(ctx, rawResp, err, errorMapper.credential) }()
 	providerID := variant.ProviderID
 	accumulator := newResponseStreamAccumulator(callbacks, windowTokens, variant.ResponsesPolicy)
 	accumulator.attempt = attempt
@@ -181,7 +187,7 @@ func consumeResponsesStream(
 		}
 		accumulator.Consume(event)
 		if err := accumulator.Err(providerID, newResponsesStatus(rawResp)); err != nil {
-			return ResponsesResponse{}, newResponsesRequestErrorMapper(providerID).Map(err, rawResp, "read responses stream events")
+			return ResponsesResponse{}, errorMapper.Map(err, rawResp, "read responses stream events")
 		}
 	}
 	observeCodexTurnStateResponseHeader(dispatch, rawResp, &headersObserved)
@@ -195,7 +201,7 @@ func consumeResponsesStream(
 			return responseFromStreamAccumulator(accumulator, providerID, rawResp, requestEvidence)
 		}
 		if rawResp != nil && rawResp.StatusCode >= 300 {
-			return ResponsesResponse{}, newResponsesRequestErrorMapper(providerID).Map(err, rawResp, "read responses stream events")
+			return ResponsesResponse{}, errorMapper.Map(err, rawResp, "read responses stream events")
 		}
 		if rawResp != nil && isResponsesStreamFramingError(err) {
 			return ResponsesResponse{}, fmt.Errorf(
@@ -217,7 +223,7 @@ func consumeResponsesStream(
 				),
 			)
 		}
-		return ResponsesResponse{}, newResponsesRequestErrorMapper(providerID).Map(err, rawResp, "read responses stream events")
+		return ResponsesResponse{}, errorMapper.Map(err, rawResp, "read responses stream events")
 	}
 	if !accumulator.hasCompleted() {
 		if rawResp == nil {
@@ -385,6 +391,9 @@ func (t *HTTPTransport) identifyProviderError(err error) {
 	var providerErr *ProviderAPIError
 	if errors.As(err, &providerErr) {
 		providerErr.ConnectionID = textutil.Pointer(t.ConnectionID)
+		if providerErr.Refusal != nil && t.ConnectionID != nil {
+			providerErr.Refusal.ConnectionID = *t.ConnectionID
+		}
 	}
 }
 

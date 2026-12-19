@@ -1,8 +1,10 @@
 import * as T from "@app/server-api-contract/gen/kent/api/transcript/transcript_pb";
 import type {
   ChatCommittedRow,
+  ChatConnectionsUnavailable,
   ChatDiagnostic,
   ChatNotice,
+  ChatProviderRefusal,
   ChatReasoningIdentity,
   ChatWebSearchDetail,
 } from "./chatTranscriptTypes";
@@ -11,6 +13,7 @@ import { timestampMillis } from "./clientTime";
 import { toolPresentation } from "./chatToolPresentation";
 import { ContractError } from "./errors";
 import { pendingWorkItemIDFromProto } from "./pendingWork";
+import { openCodeGoQuotaPeriod } from "./openCodeQuota";
 
 export function diagnostic(value: T.Diagnostic | undefined): ChatDiagnostic | null {
   return value === undefined ? null : { Code: value.code, Detail: value.detail };
@@ -94,6 +97,7 @@ function notice(value: T.NoticeRow): ChatNotice {
       [T.NoticeReason.REASONING_OMISSION]: "reasoning_omission",
       [T.NoticeReason.CONNECTION_FALLBACK]: "connection_fallback",
       [T.NoticeReason.CONNECTIONS_UNAVAILABLE]: "connections_unavailable",
+      [T.NoticeReason.PROVIDER_REFUSAL]: "provider_refusal",
     }),
     Severity: enumValue(value.severity, {
       [T.NoticeSeverity.INFO]: "info",
@@ -148,6 +152,7 @@ function noticeDiagnostics(
   | "ReasoningOmission"
   | "ConnectionFallback"
   | "ConnectionsUnavailable"
+  | "ProviderRefusal"
   | "Diagnostic"
   | "Background"
 > {
@@ -168,17 +173,17 @@ function noticeDiagnostics(
         : {
             previous_id: value.connectionFallback.previousId,
             current_id: value.connectionFallback.currentId,
+            ...(value.connectionFallback.providerRefusal === undefined
+              ? {}
+              : { providerRefusal: providerRefusal(value.connectionFallback.providerRefusal) }),
           },
     ConnectionsUnavailable:
       value.connectionsUnavailable === undefined
         ? null
-        : {
-            members: value.connectionsUnavailable.members.map((member) => ({
-              id: member.id,
-              available_at: member.availableAt === undefined ? null : timestampMillis(member.availableAt),
-            })),
-            diagnostics: value.connectionsUnavailable.diagnostics,
-          },
+        : connectionsUnavailable(value.connectionsUnavailable),
+    ...(value.providerRefusal === undefined
+      ? {}
+      : { ProviderRefusal: providerRefusal(value.providerRefusal) }),
     Diagnostic: diagnostic(value.diagnostic),
     Background:
       value.background === undefined
@@ -189,6 +194,56 @@ function noticeDiagnostics(
             ExitCode: value.background.exitCode === undefined ? null : safeNumber(value.background.exitCode),
           },
   };
+}
+
+function providerRefusal(facts: T.ProviderRefusalFacts): ChatProviderRefusal {
+  return {
+    connectionID: facts.connectionId,
+    reason: enumValue(facts.reason, {
+      [T.ProviderRefusalReason.OPENCODE_RATE_LIMITED]: "rateLimited",
+      [T.ProviderRefusalReason.OPENCODE_GO_QUOTA_EXHAUSTED]: "goQuotaExhausted",
+      [T.ProviderRefusalReason.OPENCODE_BILLING_REQUIRED]: "billingRequired",
+      [T.ProviderRefusalReason.OPENCODE_CREDIT_LIMIT_EXCEEDED]: "creditLimitExceeded",
+      [T.ProviderRefusalReason.OPENCODE_API_KEY_MISSING]: "missingKey",
+      [T.ProviderRefusalReason.OPENCODE_API_KEY_REJECTED]: "rejectedKey",
+      [T.ProviderRefusalReason.OPENCODE_GO_SUBSCRIPTION_UNAVAILABLE]: "subscriptionUnavailable",
+      [T.ProviderRefusalReason.OPENCODE_ACCESS_DENIED]: "accessDenied",
+    }),
+    period: facts.window === undefined ? null : openCodeGoQuotaPeriod(facts.window),
+    retryAfterSeconds:
+      facts.retryAfter === undefined
+        ? null
+        : safeNumber(facts.retryAfter.seconds) + facts.retryAfter.nanos / 1e9,
+    resetAt: facts.resetAt === undefined ? null : timestampMillis(facts.resetAt),
+    environmentVariable: facts.apiKeyEnvironment?.environmentVariable ?? null,
+    envFile: facts.apiKeyEnvironment?.envFile ?? null,
+  };
+}
+
+function connectionsUnavailable(facts: T.ConnectionsUnavailable): ChatConnectionsUnavailable {
+  return {
+    members: facts.members.map((member) => ({
+      id: member.id,
+      available_at: member.availableAt === undefined ? null : timestampMillis(member.availableAt),
+    })),
+    diagnostics: facts.diagnostics,
+    ...(facts.providerRefusals.length === 0
+      ? {}
+      : { providerRefusals: facts.providerRefusals.map(providerRefusal) }),
+  };
+}
+
+function reviewerFailure(facts: T.ReviewerErrorRow["providerFailure"]) {
+  switch (facts.case) {
+    case "providerRefusal":
+      return { providerFailure: { kind: "refusal", facts: providerRefusal(facts.value) } } as const;
+    case "connectionsUnavailable":
+      return {
+        providerFailure: { kind: "unavailable", facts: connectionsUnavailable(facts.value) },
+      } as const;
+    case undefined:
+      return {};
+  }
 }
 
 function toolOutputRepair(value: T.ToolOutputRepair): NonNullable<ChatNotice["ToolOutputRepair"]> {
@@ -275,6 +330,7 @@ export function committedRow(value: T.CommittedRowValid): ChatCommittedRow {
           ID: row.value.id,
           StepID: row.value.stepId,
           Detail: row.value.detail,
+          ...reviewerFailure(row.value.providerFailure),
         },
       };
     case undefined:

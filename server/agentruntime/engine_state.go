@@ -12,6 +12,7 @@ import (
 	"core/server/sessionstore"
 	"core/server/workflow"
 	"core/shared/config"
+	"core/shared/llmerrors"
 	"core/shared/rollbacktarget"
 	"core/shared/runtimeids"
 	"core/shared/sessioncontract"
@@ -850,6 +851,7 @@ type storedLocalEntry struct {
 	ReasoningOmission      *transcript.ReasoningOmissionNotice      `json:"reasoning_omission,omitempty"`
 	ConnectionFallback     *config.ConnectionReplacement            `json:"connection_fallback,omitempty"`
 	ConnectionsUnavailable *transcript.ConnectionsUnavailableNotice `json:"connections_unavailable,omitempty"`
+	ProviderRefusal        *llmerrors.ProviderRefusal               `json:"provider_refusal,omitempty"`
 	// AfterToolCallID keeps atomically persisted operator feedback visually
 	// attached after the tool result that caused it.
 	AfterToolCallID *runtimeids.ToolCallID `json:"after_tool_call_id,omitempty"`

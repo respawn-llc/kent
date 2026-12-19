@@ -11,6 +11,7 @@ import (
 
 	"core/shared/config"
 	"core/shared/invariant"
+	"core/shared/llmerrors"
 	"core/shared/modelcontract"
 	"core/shared/runtimeids"
 	"core/shared/transcriptmodel"
@@ -396,6 +397,7 @@ type LocalEntryRecord struct {
 	ReasoningOmission      *transcript.ReasoningOmissionNotice      `json:"reasoning_omission,omitempty"`
 	ConnectionFallback     *config.ConnectionReplacement            `json:"connection_fallback,omitempty"`
 	ConnectionsUnavailable *transcript.ConnectionsUnavailableNotice `json:"connections_unavailable,omitempty"`
+	ProviderRefusal        *llmerrors.ProviderRefusal               `json:"provider_refusal,omitempty"`
 }
 
 type ReviewerFeedbackRecord struct {
@@ -405,8 +407,9 @@ type ReviewerFeedbackRecord struct {
 }
 
 type ReviewerErrorRecord struct {
-	ID     runtimeids.ReviewerErrorID `json:"id"`
-	Detail string                     `json:"detail"`
+	ID      runtimeids.ReviewerErrorID  `json:"id"`
+	Detail  string                      `json:"detail"`
+	Failure *transcript.ProviderFailure `json:"provider_failure,omitempty"`
 }
 
 type CompactionMode string
@@ -622,7 +625,7 @@ func (r LocalEntryRecord) validate() error {
 	if strings.TrimSpace(r.Role) == "" {
 		return fmt.Errorf("role is required")
 	}
-	if r.Text == nil && r.ToolOutputRepair == nil && r.ProviderModelMismatch == nil && r.ReasoningOmission == nil && r.ConnectionFallback == nil && r.ConnectionsUnavailable == nil {
+	if r.Text == nil && r.ToolOutputRepair == nil && r.ProviderModelMismatch == nil && r.ReasoningOmission == nil && r.ConnectionFallback == nil && r.ConnectionsUnavailable == nil && r.ProviderRefusal == nil {
 		return fmt.Errorf("text or typed notice facts are required")
 	}
 	if r.Text != nil && strings.TrimSpace(*r.Text) == "" {
@@ -638,7 +641,7 @@ func (r LocalEntryRecord) validate() error {
 		return fmt.Errorf("reasoning omission facts are invalid")
 	}
 	if err := (transcript.ConnectionNoticeFacts{
-		Fallback: r.ConnectionFallback, Unavailable: r.ConnectionsUnavailable,
+		Fallback: r.ConnectionFallback, Unavailable: r.ConnectionsUnavailable, Refusal: r.ProviderRefusal,
 		ToolOutputRepair: r.ToolOutputRepair, ProviderModelMismatch: r.ProviderModelMismatch, ReasoningOmission: r.ReasoningOmission,
 	}).Validate(); err != nil {
 		return err
@@ -687,6 +690,9 @@ func (r ReviewerErrorRecord) validate() error {
 	}
 	if strings.TrimSpace(r.Detail) == "" {
 		return fmt.Errorf("reviewer error detail is required")
+	}
+	if r.Failure != nil {
+		return r.Failure.Validate()
 	}
 	return nil
 }

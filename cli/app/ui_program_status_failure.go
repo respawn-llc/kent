@@ -1,6 +1,7 @@
 package app
 
 import (
+	"core/cli/tui/transcriptrender"
 	"core/shared/authmodel"
 	"core/shared/config"
 	"core/shared/llmerrors"
@@ -24,6 +25,8 @@ func stepFailurePreview(failure *transcriptpb.StepFailure) *string {
 		} else {
 			message = llmerrors.UserFacingError(auth.ErrAuthNotConfigured)
 		}
+	case *transcriptpb.StepFailure_ApiKeyRefusal:
+		message = transcriptrender.ProviderRefusalText(reason.ApiKeyRefusal)
 	case *transcriptpb.StepFailure_ConnectionsUnavailable:
 		message = llmerrors.ConnectionsUnavailableRecoveryAction
 	case *transcriptpb.StepFailure_ProviderSelection:

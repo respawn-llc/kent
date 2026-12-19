@@ -6,6 +6,7 @@ import (
 	"core/server/sessionstore"
 	"core/server/tools"
 	"core/shared/config"
+	"core/shared/llmerrors"
 	"core/shared/runtimeids"
 	"core/shared/textutil"
 	"core/shared/toolspec"
@@ -50,6 +51,7 @@ type ChatEntry struct {
 	ReasoningOmission      *transcript.ReasoningOmissionNotice
 	ConnectionFallback     *config.ConnectionReplacement
 	ConnectionsUnavailable *transcript.ConnectionsUnavailableNotice
+	ProviderRefusal        *llmerrors.ProviderRefusal
 	ThinkingEffort         *string
 	ToolCall               *transcript.ToolCallMeta
 	CommittedProvenance    *TranscriptCommittedRowProvenance
@@ -63,8 +65,9 @@ type ReviewerFeedbackChatEntry struct {
 }
 
 type ReviewerErrorChatEntry struct {
-	ID     runtimeids.ReviewerErrorID
-	Detail string
+	ID      runtimeids.ReviewerErrorID
+	Detail  string
+	Failure *transcript.ProviderFailure
 }
 
 type ChatSnapshot struct {
@@ -554,7 +557,7 @@ func cloneTranscriptStreamID(streamID *uuid.UUID) *uuid.UUID {
 }
 
 func (s *chatStore) countLocalEntry(entry ChatEntry) {
-	if strings.TrimSpace(entry.Text) == "" && entry.CacheWarning == nil && entry.ToolOutputRepair == nil && entry.ProviderModelMismatch == nil && entry.ReasoningOmission == nil && entry.ConnectionFallback == nil && entry.ConnectionsUnavailable == nil && entry.ReviewerFeedback == nil && entry.ReviewerError == nil {
+	if strings.TrimSpace(entry.Text) == "" && entry.CacheWarning == nil && entry.ToolOutputRepair == nil && entry.ProviderModelMismatch == nil && entry.ReasoningOmission == nil && entry.ConnectionFallback == nil && entry.ConnectionsUnavailable == nil && entry.ProviderRefusal == nil && entry.ReviewerFeedback == nil && entry.ReviewerError == nil {
 		return
 	}
 	s.mu.Lock()

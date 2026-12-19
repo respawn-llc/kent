@@ -1,14 +1,78 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeAll, expect, it } from "bun:test";
-
 import type { ChatTranscriptCommittedRow } from "@/api";
 import { appI18n, initializeI18n } from "@/i18n";
+import { openCodeRefusalPageRoute, openCodeSwitchPageRoute } from "@/test-support/api";
 import { createTestServices, TestAppProviders } from "@/test-support/app-services";
+import { target as sessionTarget } from "@/test-support/chat-runtime";
 
 import { TranscriptNoticeRow } from "./TranscriptNoticeRow";
+import { TranscriptNoticeReviewerSlot } from "./TranscriptNoticeReviewerSlot";
 
 beforeAll(initializeI18n);
+
+it.each([
+  ["different-connection", [0, 1, 4, 5]],
+  ["different-window", [0, 1, 4, 5]],
+  ["different-retry", [0, 1, 4, 5]],
+  ["different-reset", [0, 1, 4, 5]],
+  ["ordinary-throttle", [2, 3, 4, 5]],
+] as const)(
+  "carries OpenCode %s through Reviewer and notice, including the exhausted set",
+  async (variant, affected) => {
+    const sessionId = crypto.randomUUID();
+    const goId = `go-${crypto.randomUUID()}`;
+    const consoleId = `console-${crypto.randomUUID()}`;
+    const readDisplayedRows = async (version: "baseline" | typeof variant) => {
+      const services = createTestServices([
+        openCodeRefusalPageRoute(
+          sessionId,
+          version === "different-connection" ? `renamed-${goId}` : goId,
+          consoleId,
+          version === "different-connection" ? "baseline" : version,
+        ),
+      ]);
+      const page = await services.api.chat.getTranscriptPage({ ...sessionTarget, sessionID: sessionId });
+      expect(page.entries.map((row) => row.Kind)).toEqual([
+        "reviewer_error",
+        "notice",
+        "reviewer_error",
+        "notice",
+        "reviewer_error",
+        "notice",
+      ]);
+      const view = render(
+        <TestAppProviders skipAnimations services={services}>
+          {page.entries.map((row) => (
+            <article key={`${String(row.Locator.event_sequence)}:${String(row.Locator.row_ordinal)}`}>
+              <TranscriptNoticeReviewerSlot row={row} />
+            </article>
+          ))}
+        </TestAppProviders>,
+      );
+      try {
+        return await waitFor(() => {
+          const rows = screen.getAllByRole("article");
+          expect(rows).toHaveLength(6);
+          return rows.map((row) => {
+            expect(row).toBeVisible();
+            const value = row.textContent.trim();
+            expect(value).toBeTruthy();
+            return value;
+          });
+        });
+      } finally {
+        view.unmount();
+      }
+    };
+    const baseline = await readDisplayedRows("baseline");
+    const changed = await readDisplayedRows(variant);
+    expect(changed.flatMap((text, index) => (text === baseline[index] ? [] : [index]))).toEqual([
+      ...affected,
+    ]);
+  },
+);
 
 it("keeps the complete connection-switch warning visible without disclosure", async () => {
   const previous = "previous-connection-".repeat(50);
@@ -42,6 +106,38 @@ it("keeps the complete connection-switch warning visible without disclosure", as
     );
   });
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
+});
+
+it("shows OpenCode credit exhaustion on the visible connection switch notice", async () => {
+  const sessionId = crypto.randomUUID();
+  const previous = "fixturegosubscription";
+  const current = "fixtureconsolebalance";
+  const services = createTestServices([openCodeSwitchPageRoute(sessionId, previous, current)]);
+  const page = await services.api.chat.getTranscriptPage({ ...sessionTarget, sessionID: sessionId });
+  render(
+    <TestAppProviders skipAnimations services={services}>
+      {page.entries.map((row) => (
+        <article key={String(row.Locator.event_sequence)}>
+          <TranscriptNoticeRow row={row} />
+        </article>
+      ))}
+    </TestAppProviders>,
+  );
+  const segmenter = new Intl.Segmenter(undefined, { granularity: "word" });
+  const [unqualified, quota, credit] = await waitFor(() => {
+    const articles = screen.getAllByRole("article");
+    expect(articles).toHaveLength(3);
+    return articles.map((article) => {
+      expect(article).toBeVisible();
+      const text = article.innerText.trim();
+      const words = Array.from(segmenter.segment(text), ({ segment }) => segment);
+      expect(words).toContain(previous);
+      expect(words).toContain(current);
+      return text;
+    });
+  });
+  expect(credit).not.toBe(unqualified);
+  expect(credit).not.toBe(quota);
 });
 
 it("collapses structured worktree summaries without touching model-visible details", async () => {

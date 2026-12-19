@@ -88,6 +88,8 @@ const (
 	ConnectionGrokOAuthAPI           ConnectionProtocol = "grok-oauth-api"
 	ConnectionGrokAPIKey             ConnectionProtocol = "grok-api-key"
 	ConnectionDeepSeekAPIKey         ConnectionProtocol = "deepseek-api-key"
+	ConnectionOpenCodeGo             ConnectionProtocol = "opencode-go"
+	ConnectionOpenCodeConsole        ConnectionProtocol = "opencode-console"
 	DefaultOpenAIResponsesEndpoint                      = "https://api.openai.com/v1"
 	DefaultDeepSeekResponsesEndpoint                    = "https://api.deepseek.com"
 )
@@ -107,6 +109,14 @@ func (p ConnectionProtocol) IsSubscription() bool {
 	default:
 		return false
 	}
+}
+
+func (p ConnectionProtocol) SupportsSubscriptionUsage() bool {
+	return p.IsSubscription() || p == ConnectionOpenCodeGo
+}
+
+func (p ConnectionProtocol) IsOpenCode() bool {
+	return p == ConnectionOpenCodeGo || p == ConnectionOpenCodeConsole
 }
 
 type ConnectionReferenceError struct {
@@ -153,6 +163,13 @@ func (c ProviderConnection) Validate() error {
 		}
 		if c.EnvironmentVariable == nil || strings.TrimSpace(*c.EnvironmentVariable) == "" {
 			return fmt.Errorf("Grok API-key connections require an environment-variable name")
+		}
+	case ConnectionOpenCodeGo, ConnectionOpenCodeConsole:
+		if c.Endpoint != nil {
+			return fmt.Errorf("%s connections use the official endpoint", c.Protocol)
+		}
+		if c.EnvironmentVariable == nil || strings.TrimSpace(*c.EnvironmentVariable) == "" {
+			return fmt.Errorf("%s connections require an environment-variable name", c.Protocol)
 		}
 	case ConnectionDeepSeekAPIKey:
 		if c.EnvironmentVariable == nil || strings.TrimSpace(*c.EnvironmentVariable) == "" {

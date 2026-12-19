@@ -96,7 +96,8 @@ type steeringReviewerFeedback struct {
 }
 
 type steeringReviewerError struct {
-	detail string
+	detail  string
+	failure *transcript.ProviderFailure
 }
 
 type steeringCommittedAssistantMessage struct {
@@ -280,7 +281,11 @@ func steerReviewerFeedbackIntent(suggestions []string, visibility transcript.Ent
 }
 
 func steerReviewerErrorIntent(detail string) steeringIntent {
-	return steeringIntent{priority: steeringPriorityNormal, items: []steeringItem{{reviewerError: &steeringReviewerError{detail: detail}}}}
+	return (steeringReviewerError{detail: detail}).intent()
+}
+
+func (failure steeringReviewerError) intent() steeringIntent {
+	return steeringIntent{priority: steeringPriorityNormal, items: []steeringItem{{reviewerError: &failure}}}
 }
 
 func steerHistoryReplacementIntent(engine string, mode compactionMode, compactionNumber int, lastCommittedAssistantFinalAnswer *string, output compactionOutput) steeringIntent {
@@ -1000,7 +1005,7 @@ func (e *Engine) applySteeringItem(provenance steeringProvenance, item steeringI
 			return exactErr
 		}
 		id := runtimeids.NewReviewerErrorID()
-		record := session.ReviewerErrorRecord{ID: id, Detail: item.reviewerError.detail}
+		record := session.ReviewerErrorRecord{ID: id, Detail: item.reviewerError.detail, Failure: item.reviewerError.failure}
 		appended, receipt, err := e.eventLog.AppendRecord(provenance.stepID(), record)
 		item.recordCommitReceipt(receipt)
 		if receipt.Committed {
