@@ -18,6 +18,8 @@ func TestSessionSelectorsNormalizeWithoutChangingIdentity(t *testing.T) {
 		{"kent://session/7fd3bc93-f11c-4814-87d0-b60f10e6dd5c", "7fd3bc93-f11c-4814-87d0-b60f10e6dd5c"},
 		{"KeNt://user@SESSION:443/7fd3bc93-f11c-4814-87d0-b60f10e6dd5c?source=dashboard#chat", "7fd3bc93-f11c-4814-87d0-b60f10e6dd5c"},
 		{"kent://session/%37fd3bc93-f11c-4814-87d0-b60f10e6dd5c", "7fd3bc93-f11c-4814-87d0-b60f10e6dd5c"},
+		{"kent://session/extra/../7fd3bc93-f11c-4814-87d0-b60f10e6dd5c", "7fd3bc93-f11c-4814-87d0-b60f10e6dd5c"},
+		{"kent://session/%2e%2e/7fd3bc93-f11c-4814-87d0-b60f10e6dd5c", "7fd3bc93-f11c-4814-87d0-b60f10e6dd5c"},
 	} {
 		t.Run(tc.input, func(t *testing.T) {
 			selector, err := runtimeids.ParseSessionSelector(tc.input)

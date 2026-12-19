@@ -1,6 +1,6 @@
 import { createMemoryHistory, Outlet, RouterProvider } from "@tanstack/react-router";
 import { afterEach, expect, it, mock, vi } from "bun:test";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import * as Atom from "effect/reactivity/Atom";
 import * as Stream from "effect/Stream";
 
@@ -24,7 +24,7 @@ import {
   worktreeBrowserFixtureRoute,
   workspaceWorktreeBrowserFixtureRoute,
 } from "@/test-support/api";
-import { transcriptPage } from "@/test-support/chat-runtime";
+import { deferred, transcriptPage } from "@/test-support/chat-runtime";
 import { TestAppProviders, createTestServices } from "@/test-support/app-services";
 import { createTestSidebarController, createTestSidebarShell } from "@/test-support/sidebar";
 import { StaticMarkdown } from "@/ui/markdown";
@@ -35,7 +35,7 @@ const sessionID = "123e4567-e89b-42d3-a456-426614174000";
 const sidebarRoots = createTestSidebarController();
 const sidebarShell = createTestSidebarShell();
 let currentMarkdown = "";
-let currentStartup: StartupViewModel | undefined;
+let currentStartup: Pick<StartupViewModel, "state" | "target"> | undefined;
 
 const actualRouteComponents = await import("./routeComponents");
 await mock.module("./routeComponents", () => ({
@@ -89,6 +89,43 @@ it("opens a dormant Subagent Session in another Project from native Session-link
   expect(rpcOperations.filter((operation) => workStartingOperations.includes(operation))).toEqual([]);
 });
 
+it("does not let a late earlier Session link replace a later opened choice", async () => {
+  const earlierSessionID = "123e4567-e89b-42d3-a456-426614174001";
+  const earlierLookup = deferred<Awaited<ReturnType<AppServices["api"]["resolveSessionLink"]>>>();
+  const linkedSession = subagentSessionReadFixture(sessionID);
+  const services = createTestServices(chatReadRoutes(linkedSession.route));
+  configureChat(services);
+  const resolveSessionLink = vi
+    .spyOn(services.api, "resolveSessionLink")
+    .mockImplementation(async (linkedSessionID) =>
+      linkedSessionID === earlierSessionID
+        ? earlierLookup.promise
+        : Promise.resolve({ kind: "resolved", projectID: "linked-project", sessionID }),
+    );
+  const { router } = await renderLinkedProject(services, "", undefined, [
+    { kind: "sessionLink", url: `kent://session/${earlierSessionID}` },
+    { kind: "sessionLink", url: `kent://session/${sessionID}` },
+  ]);
+
+  expect(await screen.findByTestId("chat-shell")).toBeInTheDocument();
+  expect(router.state.location.pathname).toBe(`/projects/linked-project/sessions/${sessionID}`);
+  await waitFor(() => {
+    expect(resolveSessionLink).toHaveBeenCalledTimes(2);
+  });
+
+  await act(async () => {
+    earlierLookup.resolve({
+      kind: "resolved",
+      projectID: "earlier-project",
+      sessionID: earlierSessionID,
+    });
+    await earlierLookup.promise;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+  expect(router.state.location.pathname).toBe(`/projects/linked-project/sessions/${sessionID}`);
+});
+
 it("reports a malformed Session link delivered by the native ingress", async () => {
   const services = createTestServices([]);
   const resolveSessionLink = vi.spyOn(services.api, "resolveSessionLink");
@@ -109,14 +146,15 @@ it("reports a malformed Session link delivered by the native ingress", async () 
 it("reports malformed Session links while startup is unavailable", async () => {
   const services = createTestServices([]);
   const resolveSessionLink = vi.spyOn(services.api, "resolveSessionLink");
-  const startup: StartupViewModel = {
+  const startup: Pick<StartupViewModel, "state" | "target"> = {
     state: Atom.make(() => ({
       kind: "error" as const,
       titleKey: "startup.errorTitle",
       body: "Startup failed.",
       details: null,
+      action: "retry" as const,
     })),
-    retry: vi.fn(),
+    target: () => services,
   };
   const { notices, router } = await renderLinkedProject(services, "", startup, [
     { kind: "sessionLink", url: "kent://session/not-a-uuid" },
@@ -152,7 +190,7 @@ function configureChat(services: ReturnType<typeof createTestServices>): void {
 async function renderLinkedProject(
   services: ReturnType<typeof createTestServices>,
   markdown: string,
-  startup?: StartupViewModel,
+  startup?: Pick<StartupViewModel, "state" | "target">,
   nativeNavigation: readonly NativeMainNavigation[] = [],
 ): Promise<Readonly<{ notices: StatusNotice[]; router: ReturnType<typeof createAppRouter> }>> {
   const notices: StatusNotice[] = [];
@@ -190,7 +228,7 @@ function TestProjectDestination({ markdown }: Readonly<{ markdown: string }>) {
   );
 }
 
-function readyStartup(services: Pick<AppServices, "protocolVersion">): StartupViewModel {
+function readyStartup(services: AppServices): Pick<StartupViewModel, "state" | "target"> {
   return {
     state: Atom.make(() => ({
       kind: "ready" as const,
@@ -202,6 +240,6 @@ function readyStartup(services: Pick<AppServices, "protocolVersion">): StartupVi
         causes: [],
       },
     })),
-    retry: vi.fn(),
+    target: () => services,
   };
 }

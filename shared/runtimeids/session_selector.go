@@ -94,7 +94,10 @@ func parseSessionLink(raw string) (SessionID, bool, error) {
 			Cause: fmt.Errorf("invalid Session link host %q", parsed.Hostname()),
 		}
 	}
-	id, err := ParseSessionID(strings.TrimPrefix(parsed.Path, "/"))
+	// Desktop's URL parser normalizes dot segments, so resolve the parsed path
+	// here to keep the CLI's accepted Session-link paths consistent.
+	path := parsed.ResolveReference(&url.URL{Path: parsed.Path}).Path
+	id, err := ParseSessionID(strings.TrimPrefix(path, "/"))
 	if err != nil {
 		return SessionID{}, true, &InvalidSessionLinkError{Cause: fmt.Errorf("invalid Session link: %w", err)}
 	}

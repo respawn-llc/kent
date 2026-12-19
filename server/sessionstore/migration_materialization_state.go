@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"core/shared/fileinstall"
 	"core/shared/textutil"
 )
 
@@ -472,23 +473,9 @@ func installCurrentEventLog(
 	if err != nil {
 		return fmt.Errorf("create staged event log %s: %w", stagePath, err)
 	}
-	defer func() {
-		if stage != nil {
-			if closeErr := stage.Close(); closeErr != nil {
-				resultErr = errors.Join(resultErr, fmt.Errorf("close staged event log: %w", closeErr))
-			}
-		}
-	}()
-	if err := writeStaged(stage); err != nil {
-		return err
+	if err := (fileinstall.Options{Sync: true}).Finish(stage, writeStaged); err != nil {
+		return fmt.Errorf("stage event log: %w", err)
 	}
-	if err := stage.Sync(); err != nil {
-		return fmt.Errorf("sync staged event log: %w", err)
-	}
-	if err := stage.Close(); err != nil {
-		return fmt.Errorf("close staged event log: %w", err)
-	}
-	stage = nil
 	stagedLog, err := openCurrentEventLog(stagePath, currentEventLogReadOnly)
 	if err != nil {
 		return fmt.Errorf("validate staged event log: %w", err)
@@ -498,7 +485,7 @@ func installCurrentEventLog(
 			return err
 		}
 	}
-	if err := atomicallyReplaceEventLog(stagePath, eventsPath); err != nil {
+	if err := fileinstall.Publish(stagePath, eventsPath, fileinstall.Replace); err != nil {
 		return err
 	}
 	onCommitted()

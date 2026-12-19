@@ -15,6 +15,10 @@ sql:
         emit_json_tags: false
         emit_interface: false
         overrides:
+          - column: "workflow_sources.applied_hash"
+            go_type:
+              type: "byte"
+              slice: true
           - db_type: "BLOB"
             go_type:
               import: "core/shared/runtimeids"

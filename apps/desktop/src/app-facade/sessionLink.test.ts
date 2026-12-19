@@ -18,6 +18,8 @@ it.each([
   `kent://SESSION/${sessionID}?source=dashboard#chat`,
   `kent://user@session:443/${sessionID}?source=dashboard#chat`,
   `kent://session/%37${sessionID.slice(1)}`,
+  `kent://session/extra/../${sessionID}`,
+  `kent://session/%2e%2e/${sessionID}`,
 ])("resolves the Session ID from ordinary URL parts: %s", (input) => {
   expect(parseSessionLink(input)).toEqual({ kind: "valid", sessionID });
 });

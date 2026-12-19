@@ -13,6 +13,7 @@ export type StatusNotice = Readonly<{
   onClick?: () => void;
   onDismiss?: () => void;
   durationMs?: number;
+  dismissible?: false;
 }>;
 
 type ToastDispatcher = (message: ReactNode, options?: ExternalToast) => string | number;
@@ -33,8 +34,10 @@ function toastOptions(notice: StatusNotice): ExternalToast {
   const action =
     notice.onClick === undefined && notice.actionLabel !== undefined && notice.onAction !== undefined
       ? { action: { label: notice.actionLabel, onClick: notice.onAction } }
-      : {};
-  const durationOption = notice.durationMs !== undefined ? { duration: notice.durationMs } : {};
+      : undefined;
+  const requiresAction = notice.dismissible === false && action !== undefined;
+  const duration = requiresAction ? Infinity : notice.durationMs;
+  const durationOption = duration !== undefined ? { duration } : {};
   const dismissOption = notice.onDismiss !== undefined ? { onDismiss: notice.onDismiss } : {};
   const descriptionOption =
     notice.onClick !== undefined || notice.body === undefined || notice.body.length === 0
@@ -45,7 +48,8 @@ function toastOptions(notice: StatusNotice): ExternalToast {
     ...descriptionOption,
     ...dismissOption,
     ...durationOption,
-    closeButton: true,
+    closeButton: !requiresAction,
+    dismissible: !requiresAction,
     id: notice.id,
   };
   return options;

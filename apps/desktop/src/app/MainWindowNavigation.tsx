@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { useAtomSuspense } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -25,11 +25,17 @@ import type { TFunction } from "i18next";
 export function MainWindowNavigation({
   children,
   startup,
-}: Readonly<{ children: ReactNode; startup: StartupViewModel }>) {
-  const { api, logger, nativeBridge } = useAppServices();
+}: Readonly<{
+  children: ReactNode;
+  startup: Pick<StartupViewModel, "state" | "target">;
+}>) {
+  const { logger, nativeBridge } = useAppServices();
+  const startupState = startup.state;
+  const startupTarget = startup.target;
   const navigation = useAppNavigation();
   const status = useStatusController();
   const { t } = useTranslation();
+  const [sessionLinkNavigationOrder] = useState(() => ({ next: 0, lastOpened: 0 }));
   const reportFailure = useStableCallback((error: unknown) => {
     showNavigationError(status, t, errorMessage(error), "main-window-navigation-error");
   });
@@ -53,22 +59,28 @@ export function MainWindowNavigation({
           if (destination.kind === "sessionLink") {
             const sessionID = sessionIDForLink(destination.url, status, t);
             if (sessionID === undefined) return null;
+            const requestOrder = ++sessionLinkNavigationOrder.next;
 
-            const startupState = yield* AtomRegistry.toStream(get.registry, startup.state).pipe(
+            const startupResult = yield* AtomRegistry.toStream(get.registry, startupState).pipe(
               Stream.filter((state) => state.kind !== "loading"),
               Stream.runHead,
               Effect.map(Option.getOrThrowWith(() => new Error("Startup state observation ended early."))),
             );
-            if (startupState.kind !== "ready") return null;
+            if (startupResult.kind !== "ready") return null;
 
             yield* Effect.tryPromise(async () =>
               lookupSessionLink({
-                api,
+                api: startupTarget().api,
                 logger,
                 openSessionChat,
                 sessionID,
                 status,
                 t,
+                canOpenSession() {
+                  if (requestOrder < sessionLinkNavigationOrder.lastOpened) return false;
+                  sessionLinkNavigationOrder.lastOpened = requestOrder;
+                  return true;
+                },
               }),
             );
             return null;
@@ -112,7 +124,18 @@ export function MainWindowNavigation({
       { initialValue: null },
     );
     return { action, requests };
-  }, [api, logger, nativeBridge.window, openSessionChat, startup.state, status, t, handle, reportFailure]);
+  }, [
+    logger,
+    nativeBridge.window,
+    openSessionChat,
+    sessionLinkNavigationOrder,
+    startupState,
+    startupTarget,
+    status,
+    t,
+    handle,
+    reportFailure,
+  ]);
   useAtomSuspense(model.requests);
   return <>{children}</>;
 }
@@ -130,10 +153,11 @@ type SessionLinkLookupInput = Readonly<{
   sessionID: string;
   status: StatusController;
   t: TFunction;
+  canOpenSession(): boolean;
 }>;
 
 async function lookupSessionLink(input: SessionLinkLookupInput): Promise<void> {
-  const { api, logger, openSessionChat, sessionID, status, t } = input;
+  const { api, canOpenSession, logger, openSessionChat, sessionID, status, t } = input;
   const attemptID = `session-link-${crypto.randomUUID()}`;
   try {
     const resolution = await api.resolveSessionLink(sessionID);
@@ -145,6 +169,7 @@ async function lookupSessionLink(input: SessionLinkLookupInput): Promise<void> {
       });
       return;
     }
+    if (!canOpenSession()) return;
     await openSessionChat({
       projectID: resolution.projectID,
       sessionID: resolution.sessionID,
