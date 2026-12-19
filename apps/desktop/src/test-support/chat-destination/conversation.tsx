@@ -198,10 +198,18 @@ function reasoning(sequence: number, summary: string): Row {
 function mountedChat(
   entries: readonly Row[],
   configure?: Parameters<typeof sessionWithPrompts>[0],
-  { olderCursor = null, height = 600 }: Readonly<{ olderCursor?: number | null; height?: number }> = {},
+  {
+    olderCursor = null,
+    height = 600,
+    measureObservedHeight,
+  }: Readonly<{
+    olderCursor?: number | null;
+    height?: number;
+    measureObservedHeight?: Parameters<typeof installVirtualizedScrollGeometry>[1];
+  }> = {},
 ) {
   const restoreFrame = installAnimationFrameTestSupport();
-  const geometry = installVirtualizedScrollGeometry(height);
+  const geometry = installVirtualizedScrollGeometry(height, measureObservedHeight);
   const page = { ...transcriptPage(olderCursor), entries };
   const chat = sessionWithPrompts(
     (services) => {

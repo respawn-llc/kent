@@ -44,8 +44,12 @@ afterEach(() => {
 type PageRead = NonNullable<Parameters<Chat["services"]["api"]["chat"]["getTranscriptPage"]>[1]>;
 const rowHeight = 40;
 
+function transcriptRowHeight(element: HTMLElement, height = rowHeight) {
+  return element.getAttribute("role") === "listitem" ? height : undefined;
+}
+
 function measureTranscriptRows(height = rowHeight) {
-  measureOffsets((element) => (element.getAttribute("role") === "listitem" ? height : undefined));
+  measureOffsets((element) => transcriptRowHeight(element, height));
 }
 
 it.each([9, 0])(
@@ -354,8 +358,12 @@ type Segment = (typeof segments)[number];
 const cursorByPage = new Map(
   segments.map((segment, index) => [segment, index === 0 ? null : 701 + index * 179]),
 );
+const messagesPerPage = 24;
+const historyRowHeight = 120;
+const historyViewportHeight = 5 * historyRowHeight;
+const conversationPageHeight = messagesPerPage * historyRowHeight;
 const firstMarker = (segment: Segment) => `${segment} message 1`;
-const lastMarker = (segment: Segment) => `${segment} message 24`;
+const lastMarker = (segment: Segment) => `${segment} message ${String(messagesPerPage)}`;
 const gapMarker = (segment: Segment) => `Details from ${segment}`;
 const gapPayload = (segment: Segment) => `Fixture: result in segment ${segment}`;
 const tailMarker = "Active-tail command 23";
@@ -390,7 +398,7 @@ function segmentRows(segment: Segment, firstSequence: number): ChatTranscriptPag
       tool(firstSequence + i, `Active-tail command ${String(i + 1)}`, `Fixture: output ${String(i + 1)}`),
     );
   }
-  const messages = Array.from({ length: 24 }, (_, i) =>
+  const messages = Array.from({ length: messagesPerPage }, (_, i) =>
     userRow(firstSequence + i * 2, `${segment} message ${String(i + 1)}`),
   );
   return segment === "B"
@@ -414,7 +422,11 @@ function seek(direction: PageRead["direction"], page: Segment): PageRead {
 }
 
 function makeLongChat() {
-  measureTranscriptRows();
+  const measureObservedHeight = (element: HTMLElement) =>
+    element.firstElementChild?.hasAttribute("data-virtual-boundary")
+      ? 48
+      : transcriptRowHeight(element, historyRowHeight);
+  measureOffsets(measureObservedHeight);
   const tail = historyPage("T");
   const requests: (PageRead | null)[] = [];
   const pending: ReturnType<typeof deferred<ChatTranscriptPage>>[] = [];
@@ -429,7 +441,7 @@ function makeLongChat() {
         return request.promise;
       });
     },
-    { olderCursor: tail.olderCursor, height: 200 },
+    { olderCursor: tail.olderCursor, height: historyViewportHeight, measureObservedHeight },
   );
   let observed = 0;
   async function take(read: PageRead | null) {
@@ -507,7 +519,7 @@ async function rereadNewerConversation(
   await fixture.deliver(seek("newer", page), page);
   const first = firstMarker(page);
   expectOrder(lastMarker(neighbor), first);
-  scroll(list, rowStart(list, first) + 240, "newer");
+  scroll(list, rowStart(list, first) + 6 * historyRowHeight, "newer");
   await settleLayout();
   expectOnScreen(list, `${page} message 8`);
   await fixture.stable();
@@ -519,8 +531,10 @@ it("releases hidden segments, scans them in both directions after eviction, and 
   const fixture = makeLongChat();
   const list = await fixture.openCompact(user);
   await moveToB(fixture, list);
-  scroll(list, 400, "older");
-  await settleLayout();
+  // B and C fill the window. Start inside B, clear of the range that triggers older reads.
+  scroll(list, 10 * historyRowHeight, "older");
+  await fixture.stable();
+  expectOnScreen(list, "B message 12");
   const option = await identifyOptions(user, [toolsOptionProbe]);
   await fixture.stable();
   await olderEdge(list);
@@ -603,6 +617,7 @@ it.each(["success", "failure"] as const)(
     const request = seek("older", "G4");
     const read = await fixture.take(request);
     const anchor = firstMarker("B");
+    expectOnScreen(list, anchor);
     const before = rowTop(list, anchor);
     const admittedCount = fixture.requests.length;
     await setCompact(user, false);
@@ -670,7 +685,7 @@ it("keeps a fourth conversation segment while it intersects the viewport and rer
   const a3 = await fixture.take(seek("older", "A3"));
   // Keep B and C in view as A3 arrives, before the trim rule can release C.
   act(() => {
-    fixture.geometry.resize(list, 6200);
+    fixture.geometry.resize(list, 4 * conversationPageHeight);
   });
   await settleLayout();
   expectOnScreen(list, firstMarker("B"));
@@ -684,8 +699,10 @@ it("keeps a fourth conversation segment while it intersects the viewport and rer
   expectOnScreen(list, firstMarker("B"));
   expectOnScreen(list, lastMarker("C"));
   const a2 = await fixture.take(seek("older", "A2"));
+  // Fit three full conversations plus one row. The scroll limit places part of
+  // A2 in view when the older page is inserted before A3.
   act(() => {
-    fixture.geometry.resize(list, 2000);
+    fixture.geometry.resize(list, 3 * conversationPageHeight + historyRowHeight);
   });
   await settleLayout();
   expectOnScreen(list, firstMarker("A3"));
@@ -696,6 +713,7 @@ it("keeps a fourth conversation segment while it intersects the viewport and rer
   await settleLayout();
   const firstOnScreen = lastMarker("A2");
   const lastOnScreen = firstMarker("C");
+  expect(await history().findByText(firstOnScreen)).toBeVisible();
   scroll(list, rowStart(list, firstOnScreen) - 5, "older");
   await settleLayout();
   expectOnScreen(list, firstOnScreen);
@@ -705,12 +723,12 @@ it("keeps a fourth conversation segment while it intersects the viewport and rer
   expectOrder(firstOnScreen, firstMarker("A3"), firstMarker("B"), lastOnScreen);
   await fixture.stable();
   act(() => {
-    fixture.geometry.resize(list, 200);
+    fixture.geometry.resize(list, historyViewportHeight);
   });
   await olderEdge(list);
   await fixture.deliver(seek("older", "A1"), "A1");
   // Move well into A1 before returning; A3 and C have left the viewport.
-  scroll(list, rowStart(list, lastMarker("A1")) - 480, "older");
+  scroll(list, rowStart(list, lastMarker("A1")) - 12 * historyRowHeight, "older");
   await settleLayout();
   expectOnScreen(list, "A1 message 14");
   await fixture.stable();
