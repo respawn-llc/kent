@@ -193,7 +193,11 @@ func TestAgentPickerAdoptedSessionLoadFailureRetry(t *testing.T) {
 			}
 			defer composition.close()
 			model := composition.model
-			model.Update(newSessionSettingsReadResult(t, model.loadNewSessionSettingsCmd(nil)))
+			settings := newSessionSettingsReadResult(t, model.loadNewSessionSettingsCmd(nil))
+			if settings.err != nil {
+				t.Fatalf("load New Chat settings: %v", settings.err)
+			}
+			model.Update(settings)
 			loadErr := errors.New("Session settings load failed")
 			model.observeSession = func(ctx context.Context, id runtimeids.SessionID) (sessionLaunchPlan, *runtimeLaunchPlan, error) {
 				if loadErr != nil {
@@ -201,7 +205,11 @@ func TestAgentPickerAdoptedSessionLoadFailureRetry(t *testing.T) {
 				}
 				return request.observeSession(ctx, id)
 			}
-			created := model.newSessionInputCmd("$ true", runtimeinput.Shell("true"), newSessionInputEnter)().(newSessionActionDoneMsg)
+			submit := model.newSessionInputCmd("$ true", runtimeinput.Shell("true"), newSessionInputEnter)
+			if submit == nil {
+				t.Fatalf("New Chat rejected input after settings load; readiness: %v", settings.readiness)
+			}
+			created := submit().(newSessionActionDoneMsg)
 			if created.err != nil {
 				t.Fatal(created.err)
 			}

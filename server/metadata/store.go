@@ -1094,6 +1094,9 @@ func (s *Store) UnlinkProjectWorkspaceWithRuntimeBlockers(ctx context.Context, p
 			WorkspaceID: trimmedWorkspaceID,
 		}
 	}
+	if err := PreserveWorkflowPaths(ctx, q, trimmedProjectID, &trimmedWorkspaceID); err != nil {
+		return nil, err
+	}
 	rows, err := q.DeleteWorkspaceBindingByID(ctx, sqlitegen.DeleteWorkspaceBindingByIDParams{ProjectID: trimmedProjectID, WorkspaceID: trimmedWorkspaceID})
 	if err != nil {
 		return nil, fmt.Errorf("delete workspace binding: %w", err)

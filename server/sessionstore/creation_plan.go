@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"core/shared/fileinstall"
 	"core/shared/runtimeids"
 	"core/shared/sessioncontract"
 	"core/shared/textutil"
@@ -427,7 +428,7 @@ func (fileRecordStorage) InstallCreation(ctx context.Context, creation RecordCre
 	}
 	// Link installs the completed file atomically without replacing anything
 	// another writer may have created. The staging link is then disposable.
-	if err := os.Link(stagedPath, eventsPath); err != nil {
+	if err := fileinstall.Publish(stagedPath, eventsPath, fileinstall.Create); err != nil {
 		return fmt.Errorf("publish created Session event log: %w", err)
 	}
 	if cloneSnapshot != nil {
