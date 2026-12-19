@@ -163,6 +163,7 @@ func consumeResponsesStream(
 	providerID := variant.ProviderID
 	accumulator := newResponseStreamAccumulator(callbacks, windowTokens, variant.ResponsesPolicy)
 	accumulator.attempt = attempt
+	accumulator.openCodeCredential = errorMapper.credential
 	headersObserved := false
 	var eventValidationErr error
 	observeCodexTurnStateResponseHeader(dispatch, rawResp, &headersObserved)
@@ -183,17 +184,6 @@ func consumeResponsesStream(
 				errors.New("OpenAI-compatible Responses stream emitted an event without a valid type"),
 			)
 			break
-		}
-		if errorMapper.credential != nil {
-			switch eventType {
-			case "response.output_item.added", "response.output_item.done":
-				// Items may reach stream callbacks as well as native conversation history.
-				if !openCodeJSONIsCredentialFree(strings.NewReader(event.Item.RawJSON()), *errorMapper.credential) {
-					return ResponsesResponse{}, errorMapper.contractError(
-						rawResp, errors.New("OpenCode Responses output item failed credential validation"),
-					)
-				}
-			}
 		}
 		accumulator.Consume(event)
 		if err := accumulator.Err(providerID, newResponsesStatus(rawResp)); err != nil {
