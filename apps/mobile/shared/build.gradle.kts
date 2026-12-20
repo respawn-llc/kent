@@ -14,7 +14,6 @@ kotlin {
         binaries.framework {
             baseName = "KentShared"
             export(projects.infra.navigation)
-            linkerOpts("-lsqlite3")
         }
     }
 

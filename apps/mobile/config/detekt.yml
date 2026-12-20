@@ -13,6 +13,8 @@ kent-mobile:
     - "**/infra/navigation/**"
   ImplicitUnitExpressionBody:
     active: true
+  SealedWhenTypeBranch:
+    active: true
 config:
   validation: true
   warningsAsErrors: true

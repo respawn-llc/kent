@@ -11,7 +11,8 @@ import com.arkivanov.decompose.router.stack.navigate
 import com.arkivanov.decompose.router.stack.pop
 import kotlinx.serialization.KSerializer
 
-class PaneStack<R : Any, T : Any>(context: ComponentContext, initial: R, serializer: KSerializer<R>, factory: (R, ComponentContext) -> T) {
+internal class PaneStack<R : Any, T : Any>(context: ComponentContext, initial: R, serializer: KSerializer<R>, factory: (R, ComponentContext) -> T) {
+    val backHandler = context.backHandler
     val navigation = StackNavigation<R>()
     val children = context.childStack(navigation, serializer, initial, childFactory = factory)
 }
@@ -24,31 +25,23 @@ class AdaptiveNavigator<R : Any, T : Any>(
     factory: (R, NavigationComponent) -> T,
 ) {
     private val childFactory = { route: R, child: ComponentContext -> factory(route, NavigationComponent(child)) }
-    val primary = PaneStack(context, initial, serializer, childFactory)
+    internal val primary = PaneStack(context, initial, serializer, childFactory)
     private val slot = SlotNavigation<R>()
-    val secondary = context.childSlot(slot, serializer, key = "secondary", childFactory = { route, child -> PaneStack(child, route, serializer, childFactory) })
-    internal val backHandler = context.backHandler
-    internal val canGoBack get() = secondary.value.child != null || primary.children.value.backStack.isNotEmpty()
-
-    internal fun presentation(twoPanesFit: Boolean): PanePresentation<T> {
-        val first = primary.children.value
-        val active = secondary.value.child?.instance
-        val detail = active?.children?.value?.active
-        val split = detail != null && twoPanesFit && primaryPermitsPane() && eligible(detail.configuration)
-        return PanePresentation(
-            main = if (split) first.active.instance else detail?.instance ?: first.active.instance,
-            side = detail?.instance?.takeIf { split },
-            mainBack = !split && (detail != null || first.backStack.isNotEmpty()),
-        )
+    internal val secondary = context.childSlot(slot, serializer, key = "secondary", handleBackButton = true) { route, child ->
+        PaneStack(child, route, serializer, childFactory)
     }
+
+    internal fun showsSideBySide(twoPanesFit: Boolean, primaryRoute: R, secondaryRoute: R?): Boolean =
+        twoPanesFit && (primaryRoute == initial || eligible(primaryRoute)) && secondaryRoute != null && eligible(secondaryRoute)
 
     fun open(route: R, wide: Boolean) {
         val active = secondary.value.child?.instance
-        val visible = presentation(wide)
-        if (primary.children.value.active.configuration == route && visible.main === primary.children.value.active.instance) return
+        val primaryRoute = primary.children.value.active.configuration
+        val split = showsSideBySide(wide, primaryRoute, active?.children?.value?.active?.configuration)
+        if (primaryRoute == route && (active == null || split)) return
         when {
             active != null -> active.select(route)
-            wide && eligible(route) && primaryPermitsPane() -> slot.activate(route)
+            showsSideBySide(wide, primaryRoute, route) -> slot.activate(route)
             else -> primary.select(route)
         }
     }
@@ -65,11 +58,4 @@ class AdaptiveNavigator<R : Any, T : Any>(
     private fun PaneStack<R, T>.select(route: R) = navigation.navigate { stack ->
         if (stack.last() == route) stack else stack.filterNot { it == route } + route
     }
-
-    private fun primaryPermitsPane(): Boolean {
-        val route = primary.children.value.active.configuration
-        return route == initial || eligible(route)
-    }
 }
-
-internal data class PanePresentation<T : Any>(val main: T, val side: T?, val mainBack: Boolean)

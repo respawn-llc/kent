@@ -9,5 +9,5 @@ import dev.zacsweers.metro.SingleIn
 object StoreBindings {
     @Provides
     @SingleIn(AppScope::class)
-    fun configuration(mode: BuildMode): StoreConfiguration = StoreConfiguration(mode)
+    fun configuration(buildFlags: BuildFlags): StoreConfiguration = StoreConfiguration(buildFlags)
 }

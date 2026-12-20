@@ -4,7 +4,6 @@ package sh.kent.mobile.local
 
 import androidx.datastore.core.CorruptionException
 import co.touchlab.kermit.Logger
-import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.COpaquePointerVar
 import kotlinx.cinterop.MemScope
 import kotlinx.cinterop.addressOf
@@ -24,6 +23,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okio.Buffer
+import okio.IOException
 import okio.Sink
 import okio.Source
 import okio.Timeout
@@ -33,15 +33,12 @@ import platform.CoreFoundation.CFDataCreateMutable
 import platform.CoreFoundation.CFDataGetBytes
 import platform.CoreFoundation.CFDataGetLength
 import platform.CoreFoundation.CFDataRef
-import platform.CoreFoundation.CFDictionaryCreateMutable
 import platform.CoreFoundation.CFDictionarySetValue
 import platform.CoreFoundation.CFMutableDataRef
 import platform.CoreFoundation.CFMutableDictionaryRef
 import platform.CoreFoundation.CFRangeMake
 import platform.CoreFoundation.CFRelease
-import platform.CoreFoundation.CFStringCreateWithCString
 import platform.CoreFoundation.kCFBooleanTrue
-import platform.CoreFoundation.kCFStringEncodingUTF8
 import platform.Security.SecItemAdd
 import platform.Security.SecItemCopyMatching
 import platform.Security.SecItemUpdate
@@ -56,10 +53,11 @@ import platform.Security.kSecClassGenericPassword
 import platform.Security.kSecReturnData
 import platform.Security.kSecValueData
 import pro.respawn.apiresult.ApiResult
-import pro.respawn.apiresult.orElse
-import sh.kent.mobile.domain.PrivateSettings
-import sh.kent.mobile.domain.SettingsManager
-import sh.kent.mobile.domain.SettingsStorageFailure
+import pro.respawn.apiresult.mapError
+import pro.respawn.apiresult.orThrow
+import sh.kent.mobile.domain.settings.PrivateSettings
+import sh.kent.mobile.domain.settings.SettingsManager
+import sh.kent.mobile.domain.settings.SettingsStorageFailure
 
 internal actual fun AppStorage.privateSettings(defaultValue: PrivateSettings): SettingsManager<PrivateSettings> =
     KeychainSettings(privateSettingsService, JsonSettingsSerializer(defaultValue, PrivateSettings.serializer()))
@@ -94,10 +92,10 @@ private class KeychainSettings(
     private suspend fun load(): PrivateSettings = state.value ?: read().also { state.value = it }
 
     private inline fun <R> query(block: MemScope.(CFMutableDictionaryRef) -> R): R = memScoped {
-        val query = dictionary()
+        val query = unretainedCFDictionary()
         CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword)
-        CFDictionarySetValue(query, kSecAttrService, text(service))
-        CFDictionarySetValue(query, kSecAttrAccount, text(PrivateSettingsAccount))
+        CFDictionarySetValue(query, kSecAttrService, cfString(service))
+        CFDictionarySetValue(query, kSecAttrAccount, cfString(PrivateSettingsAccount))
         block(query)
     }
 
@@ -109,20 +107,24 @@ private class KeychainSettings(
         if (status == errSecItemNotFound) return@query serializer.defaultValue
         checkStatus(status, "read")
         val source = KeychainDataSource(checkNotNull(data).reinterpret()).buffer()
-        ApiResult { serializer.readFrom(source) }.orElse { cause ->
-            if (cause !is CorruptionException) throw cause
-            Logger.w { "Private settings Keychain item has invalid data" }
-            throw SettingsStorageFailure(CorruptionException("Invalid private settings Keychain data"))
-        }
+        ApiResult { serializer.readFrom(source) }
+            .mapError<CorruptionException, _> {
+                Logger.w { "Private settings Keychain item has invalid data" }
+                SettingsStorageFailure(CorruptionException("Invalid private settings Keychain data"))
+            }
+            .mapError<IOException, _>(::SettingsStorageFailure)
+            .orThrow()
     }
 
     private suspend fun write(value: PrivateSettings) = query { query ->
         val data = checkNotNull(CFDataCreateMutable(null, 0))
         defer { CFRelease(data) }
         val sink = KeychainDataSink(data).buffer()
-        serializer.writeTo(value, sink)
-        sink.emit()
-        val changes = dictionary()
+        ApiResult {
+            serializer.writeTo(value, sink)
+            sink.emit()
+        }.mapError<IOException, _>(::SettingsStorageFailure).orThrow()
+        val changes = unretainedCFDictionary()
         CFDictionarySetValue(changes, kSecValueData, data)
         val status = SecItemUpdate(query, changes)
         if (status == errSecItemNotFound) {
@@ -173,14 +175,6 @@ private class KeychainDataSink(private val data: CFMutableDataRef) : Sink {
     override fun timeout(): Timeout = Timeout.NONE
     override fun flush() = Unit
     override fun close() = Unit
-}
-
-private fun MemScope.dictionary(): CFMutableDictionaryRef = checkNotNull(CFDictionaryCreateMutable(null, 0, null, null)).also {
-    defer { CFRelease(it) }
-}
-
-private fun MemScope.text(value: String): COpaquePointer = checkNotNull(CFStringCreateWithCString(null, value, kCFStringEncodingUTF8)).also {
-    defer { CFRelease(it) }
 }
 
 private fun checkStatus(status: Int, operation: String) {

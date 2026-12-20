@@ -1,9 +1,7 @@
 package sh.kent.mobile.navigation
 
-import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -16,10 +14,13 @@ import com.arkivanov.decompose.router.slot.dismiss
 import kotlinx.serialization.KSerializer
 
 sealed interface ModalContent {
-    @Composable fun Content()
+    interface Dialog : ModalContent {
+        @Composable fun Content(onDismissRequest: () -> Unit)
+    }
 
-    interface Dialog : ModalContent
-    interface Sheet : ModalContent
+    interface Sheet : ModalContent {
+        @Composable fun Content()
+    }
 }
 
 class ModalNavigator<R : Any>(parent: NavigationComponent, serializer: KSerializer<R>, create: (R, NavigationComponent) -> ModalContent) {
@@ -40,13 +41,12 @@ class ModalNavigator<R : Any>(parent: NavigationComponent, serializer: KSerializ
         val state by slot.subscribeAsState()
         val entry = state.child?.instance ?: return
         key(entry) {
-            val content: @Composable () -> Unit = { entry.component.Content { entry.content.Content() } }
-            when (entry.content) {
-                is ModalContent.Dialog -> BasicAlertDialog(onDismissRequest = ::dismiss) {
-                    Surface { content() }
-                }
-                is ModalContent.Sheet -> ModalBottomSheet(onDismissRequest = ::dismiss, sheetMaxWidth = paneWidth) {
-                    content()
+            entry.component.Content {
+                when (val content = entry.content) {
+                    is ModalContent.Dialog -> content.Content(onDismissRequest = ::dismiss)
+                    is ModalContent.Sheet -> ModalBottomSheet(onDismissRequest = ::dismiss, sheetMaxWidth = paneWidth) {
+                        content.Content()
+                    }
                 }
             }
         }

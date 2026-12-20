@@ -1,12 +1,9 @@
 package sh.kent.mobile.androidapp
 
 import android.app.Application
-import sh.kent.mobile.arch.BuildMode
-import sh.kent.mobile.createAndroidNavigation
+import sh.kent.mobile.AndroidApp
+import sh.kent.mobile.arch.BuildFlags
 
 class KentApplication : Application() {
-    val navigation by lazy {
-        val mode = if (BuildConfig.DEBUG) BuildMode.Debug else BuildMode.Release
-        createAndroidNavigation(this, mode)
-    }
+    val app by lazy { AndroidApp(this, if (BuildConfig.DEBUG) BuildFlags.Debug else BuildFlags.Release) }
 }

@@ -11,11 +11,12 @@ import dev.zacsweers.metro.SingleIn
 import kotlinx.coroutines.flow.catch
 import okio.FileSystem
 import pro.respawn.apiresult.ApiResult
-import pro.respawn.apiresult.orElse
+import pro.respawn.apiresult.mapError
+import pro.respawn.apiresult.orThrow
 import pro.respawn.apiresult.unit
-import sh.kent.mobile.domain.SettingsManager
-import sh.kent.mobile.domain.SettingsStorageFailure
-import sh.kent.mobile.domain.UISettings
+import sh.kent.mobile.domain.settings.SettingsManager
+import sh.kent.mobile.domain.settings.SettingsStorageFailure
+import sh.kent.mobile.domain.settings.UISettings
 
 @BindingContainer
 object LocalBindings {
@@ -31,9 +32,11 @@ object LocalBindings {
 }
 
 internal class DataStoreSettingsManager<T>(private val store: DataStore<T>) : SettingsManager<T> {
-    override val data = store.data.catch { throw it.classifyStorageFailure() }
+    override val data = store.data.catch { throw if (it is Exception) it.classifyStorageFailure() else it }
 
-    override suspend fun update(transform: (T) -> T): Unit = ApiResult { store.updateData(transform) }.unit().orElse { throw it.classifyStorageFailure() }
+    override suspend fun update(transform: (T) -> T): Unit = ApiResult { store.updateData(transform) }.unit()
+        .mapError { it.classifyStorageFailure() }
+        .orThrow()
 }
 
-private fun Throwable.classifyStorageFailure(): Throwable = if (this is IOException || this is okio.IOException) SettingsStorageFailure(this) else this
+private fun Exception.classifyStorageFailure(): Exception = if (this is IOException || this is okio.IOException) SettingsStorageFailure(this) else this

@@ -9,31 +9,46 @@ import dev.detekt.api.Rule
 import dev.detekt.api.RuleSet
 import dev.detekt.api.RuleSetId
 import dev.detekt.api.RuleSetProvider
+import org.jetbrains.kotlin.analysis.api.KaSession
 import org.jetbrains.kotlin.analysis.api.analyze
 import org.jetbrains.kotlin.analysis.api.symbols.KaCallableSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaClassKind
+import org.jetbrains.kotlin.analysis.api.symbols.KaClassLikeSymbol
 import org.jetbrains.kotlin.analysis.api.symbols.KaNamedClassSymbol
+import org.jetbrains.kotlin.analysis.api.symbols.KaSymbolModality
 import org.jetbrains.kotlin.analysis.api.symbols.KaTypeAliasSymbol
 import org.jetbrains.kotlin.idea.references.mainReference
+import org.jetbrains.kotlin.lexer.KtTokens
+import org.jetbrains.kotlin.psi.KtBinaryExpression
 import org.jetbrains.kotlin.psi.KtBinaryExpressionWithTypeRHS
 import org.jetbrains.kotlin.psi.KtBlockExpression
 import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtCallableReferenceExpression
 import org.jetbrains.kotlin.psi.KtCatchClause
+import org.jetbrains.kotlin.psi.KtDeclaration
 import org.jetbrains.kotlin.psi.KtDeclarationContainer
 import org.jetbrains.kotlin.psi.KtDeclarationWithBody
 import org.jetbrains.kotlin.psi.KtDotQualifiedExpression
 import org.jetbrains.kotlin.psi.KtExpression
 import org.jetbrains.kotlin.psi.KtFile
+import org.jetbrains.kotlin.psi.KtIfExpression
 import org.jetbrains.kotlin.psi.KtImportDirective
+import org.jetbrains.kotlin.psi.KtLabeledExpression
+import org.jetbrains.kotlin.psi.KtLoopExpression
 import org.jetbrains.kotlin.psi.KtNameReferenceExpression
 import org.jetbrains.kotlin.psi.KtNamedDeclaration
 import org.jetbrains.kotlin.psi.KtNamedFunction
+import org.jetbrains.kotlin.psi.KtPropertyAccessor
+import org.jetbrains.kotlin.psi.KtPsiUtil
 import org.jetbrains.kotlin.psi.KtQualifiedExpression
 import org.jetbrains.kotlin.psi.KtReturnExpression
 import org.jetbrains.kotlin.psi.KtSafeQualifiedExpression
 import org.jetbrains.kotlin.psi.KtSimpleNameExpression
+import org.jetbrains.kotlin.psi.KtTryExpression
 import org.jetbrains.kotlin.psi.KtTypeParameterListOwner
 import org.jetbrains.kotlin.psi.KtUserType
+import org.jetbrains.kotlin.psi.KtWhenConditionWithExpression
+import org.jetbrains.kotlin.psi.KtWhenExpression
 import org.jetbrains.kotlin.psi.psiUtil.anyDescendantOfType
 import org.jetbrains.kotlin.psi.psiUtil.parents
 
@@ -48,6 +63,7 @@ class MobileRuleSet : RuleSetProvider {
             ::ForbiddenMobileApiUsage,
             ::DecomposeBoundary,
             ::ImplicitUnitExpressionBody,
+            ::SealedWhenTypeBranch,
         ),
     )
 }
@@ -207,21 +223,65 @@ private fun PsiElement.hasVisibleDeclaration(name: String): Boolean {
 }
 
 private class ImplicitUnitExpressionBody(config: Config) :
-    Rule(config, "Use an expression body for a function whose only statement is a Unit call."),
+    Rule(config, "Use an expression body for a function whose only statement is a Unit expression."),
     RequiresAnalysisApi {
     override fun visitNamedFunction(function: KtNamedFunction) {
         super.visitNamedFunction(function)
         val statement = function.bodyBlockExpression?.statements?.singleOrNull() ?: return
-        when (statement) {
-            is KtCallExpression -> Unit
-            is KtDotQualifiedExpression -> if (statement.selectorExpression !is KtCallExpression) return
-            is KtSafeQualifiedExpression -> if (statement.selectorExpression !is KtCallExpression) return
-            else -> return
+        val expression = KtPsiUtil.safeDeparenthesize(statement)
+        when (expression) {
+            is KtDeclaration, is KtLoopExpression, is KtReturnExpression -> return
+            is KtBinaryExpression -> if (KtTokens.ALL_ASSIGNMENTS.contains(expression.operationToken)) return
         }
-        if (statement.anyDescendantOfType<KtReturnExpression> { it.getLabelName() == null }) return
         analyze(statement) {
-            if (statement.expressionType?.isUnitType == true) {
-                reportAt(statement, description)
+            val type = statement.expressionType ?: return
+            if (type.hasFlexibleNullability || !type.semanticallyEquals(builtinTypes.unit)) return
+            if (!canUseAsValue(expression)) return
+            if (statement.anyDescendantOfType<KtReturnExpression> { it.returnsFrom(function) }) return
+            reportAt(statement, description)
+        }
+    }
+
+    // Only these result positions inherit the enclosing expression's exhaustiveness requirements.
+    private fun KaSession.canUseAsValue(expression: KtExpression): Boolean = when (val value = KtPsiUtil.safeDeparenthesize(expression)) {
+        is KtIfExpression -> value.then?.let { canUseAsValue(it) } == true && value.`else`?.let { canUseAsValue(it) } == true
+        is KtWhenExpression -> (value.elseExpression != null || requiresExhaustiveWhen(value)) &&
+            value.entries.all { it.expression?.let { branch -> canUseAsValue(branch) } == true }
+        is KtBlockExpression -> value.statements.lastOrNull()?.let { canUseAsValue(it) } ?: true
+        is KtTryExpression -> canUseAsValue(value.tryBlock) && value.catchClauses.all { it.catchBody?.let { canUseAsValue(it) } == true }
+        is KtLabeledExpression -> value.baseExpression?.let { canUseAsValue(it) } == true
+        else -> true
+    }
+
+    private fun KaSession.requiresExhaustiveWhen(expression: KtWhenExpression): Boolean {
+        val subject = expression.subjectExpression?.expressionType ?: return false
+        val subjectClass = subject.expandedSymbol
+        return subject.isBooleanType || subjectClass?.classKind == KaClassKind.ENUM_CLASS || subjectClass?.modality == KaSymbolModality.SEALED
+    }
+
+    private fun KtReturnExpression.returnsFrom(function: KtNamedFunction) =
+        getLabelName() == null && parents.firstOrNull { it is KtNamedFunction || it is KtPropertyAccessor } == function
+}
+
+private class SealedWhenTypeBranch(config: Config) :
+    Rule(config, "Use an is check for a singleton alternative in a sealed when expression."),
+    RequiresAnalysisApi {
+    override fun visitWhenExpression(expression: KtWhenExpression) {
+        super.visitWhenExpression(expression)
+        val subject = expression.subjectExpression ?: return
+        analyze(expression) {
+            val sealedType = subject.expressionType?.expandedSymbol ?: return
+            if (sealedType.modality != KaSymbolModality.SEALED) return
+            expression.entries.flatMap { it.conditions.filterIsInstance<KtWhenConditionWithExpression>() }.forEach { condition ->
+                val value = condition.expression ?: return@forEach
+                val branch = KtPsiUtil.safeDeparenthesize(value)
+                val reference = (if (branch is KtQualifiedExpression) branch.selectorExpression else branch)
+                    as? KtNameReferenceExpression ?: return@forEach
+                if (reference.mainReference.resolveToSymbol() !is KaClassLikeSymbol) return@forEach
+                val branchType = branch.expressionType ?: return@forEach
+                if (branchType.expandedSymbol?.classKind?.isObject == true && branchType.isSubtypeOf(sealedType)) {
+                    reportAt(condition, description)
+                }
             }
         }
     }

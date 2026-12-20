@@ -4,7 +4,7 @@ import android.app.Application
 import dev.zacsweers.metro.Inject
 import okio.Path.Companion.toOkioPath
 
-actual class AppStorage @Inject constructor(private val application: Application) {
-    internal val filesDirectory get() = application.filesDir.toOkioPath()
-    internal actual val appearanceFile get() = filesDirectory / AppearanceFileName
+@Inject
+actual class AppStorage(private val application: Application) {
+    internal actual val filesDirectory get() = application.filesDir.toOkioPath()
 }

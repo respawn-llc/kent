@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -21,10 +22,11 @@ import org.jetbrains.compose.resources.stringResource
 import pro.respawn.flowmvi.api.IntentReceiver
 import pro.respawn.flowmvi.compose.dsl.subscribe
 import pro.respawn.flowmvi.dsl.send
-import sh.kent.mobile.domain.Brightness
-import sh.kent.mobile.domain.ClockFormat
+import sh.kent.mobile.domain.ConnectionFailure
 import sh.kent.mobile.domain.Endpoint
-import sh.kent.mobile.domain.UISettings
+import sh.kent.mobile.domain.settings.Brightness
+import sh.kent.mobile.domain.settings.ClockFormat
+import sh.kent.mobile.domain.settings.UISettings
 import sh.kent.mobile.settings.resources.Res
 import sh.kent.mobile.settings.resources.address_invalid
 import sh.kent.mobile.settings.resources.address_rejected
@@ -35,6 +37,7 @@ import sh.kent.mobile.settings.resources.clock_hours_24
 import sh.kent.mobile.settings.resources.connect
 import sh.kent.mobile.settings.resources.connection_encryption_required
 import sh.kent.mobile.settings.resources.connection_invalid_response
+import sh.kent.mobile.settings.resources.connection_platform_blocked
 import sh.kent.mobile.settings.resources.connection_rejected
 import sh.kent.mobile.settings.resources.connection_success
 import sh.kent.mobile.settings.resources.connection_unreachable
@@ -54,45 +57,40 @@ import sh.kent.mobile.ui.DestinationProgress
 import sh.kent.mobile.ui.FormField
 import sh.kent.mobile.ui.KentButton
 import sh.kent.mobile.ui.KentSelector
-import sh.kent.mobile.ui.LocalSuccessColor
+import sh.kent.mobile.ui.LocalizedError
 import sh.kent.mobile.ui.SectionHeading
-import sh.kent.mobile.ui.UISettingsRead
+import sh.kent.mobile.ui.success
 import sh.kent.mobile.ui.validationMessage
 
 @Composable
-fun SettingsScreen(container: SettingsContainer, preferences: UISettingsRead, supportsColors: Boolean): Unit = with(container.store) {
+fun SettingsScreen(container: SettingsContainer, supportsColors: Boolean): Unit = with(container.store) {
     val state by subscribe()
-    SettingsContent(state = state, preferences = preferences, supportsColors = supportsColors)
+    SettingsContent(state = state, supportsColors = supportsColors)
 }
 
 @Composable
 context(_: IntentReceiver<SettingsIntent>)
-private fun SettingsContent(state: SettingsState, preferences: UISettingsRead, supportsColors: Boolean): Unit = when (preferences) {
-    is UISettingsRead.Failed -> DestinationError(message = stringResource(resource = Res.string.settings_error))
-    UISettingsRead.Loading -> DestinationProgress()
-    is UISettingsRead.Loaded -> when (state) {
-        is SettingsState.Error -> DestinationError(message = stringResource(resource = Res.string.settings_error))
-        is SettingsState.Content -> SettingsForm(
-            state = state,
-            appearance = preferences.effective,
-            supportsColors = supportsColors,
-        )
-    }
+private fun SettingsContent(state: SettingsState, supportsColors: Boolean): Unit = when (val appearance = state.appearance) {
+    is AppearanceState.Error -> DestinationError(message = LocalizedError(Res.string.settings_error).message())
+    is AppearanceState.Loading -> DestinationProgress()
+    is AppearanceState.Content -> SettingsForm(state = state, appearance = appearance.preferences, supportsColors = supportsColors)
 }
 
 @Composable
 context(_: IntentReceiver<SettingsIntent>)
-private fun SettingsForm(state: SettingsState.Content, appearance: UISettings, supportsColors: Boolean) =
-    Column(modifier = Modifier.verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(text = stringResource(resource = Res.string.settings), style = MaterialTheme.typography.displayLarge)
-        SectionHeading(label = stringResource(resource = Res.string.appearance))
-        AppearanceControls(appearance = appearance, supportsColors = supportsColors)
-        ServerControls(state = state)
-    }
+private fun SettingsForm(state: SettingsState, appearance: UISettings, supportsColors: Boolean) = Column(
+    modifier = Modifier.verticalScroll(rememberScrollState()).safeDrawingPadding().padding(20.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp),
+) {
+    Text(text = stringResource(resource = Res.string.settings), style = MaterialTheme.typography.displayLarge)
+    SectionHeading(label = stringResource(resource = Res.string.appearance))
+    AppearanceControls(appearance = appearance, supportsColors = supportsColors)
+    ServerControls(state = state)
+}
 
 @Composable
 context(_: IntentReceiver<SettingsIntent>)
-private fun ServerControls(state: SettingsState.Content) {
+private fun ServerControls(state: SettingsState) {
     val connection = state.connection
     val address = state.address
     SectionHeading(label = stringResource(resource = Res.string.server))
@@ -101,7 +99,7 @@ private fun ServerControls(state: SettingsState.Content) {
         value = address.text,
         enabled = !state.connecting,
         error = when (address) {
-            is AddressEditor.Rejected -> stringResource(resource = Res.string.address_rejected)
+            is AddressEditor.Rejected -> LocalizedError(Res.string.address_rejected).message()
             is AddressEditor.Accepted -> address.input.validationMessage { Res.string.address_invalid }
         },
         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
@@ -113,31 +111,31 @@ private fun ServerControls(state: SettingsState.Content) {
         },
     )
     KentButton(
-        label = stringResource(resource = if (connection is ConnectionStatus.Failure) Res.string.retry else Res.string.connect),
+        label = stringResource(resource = if (connection is ConnectionStatus.Failed) Res.string.retry else Res.string.connect),
         enabled = address is AddressEditor.Accepted,
         loading = state.connecting,
         onClick = { SettingsIntent.ConnectClicked.send() },
     )
     when (connection) {
-        ConnectionStatus.Idle, ConnectionStatus.Connecting -> Unit
+        is ConnectionStatus.Idle, is ConnectionStatus.Connecting -> Unit
         is ConnectionStatus.Connected -> Text(
             text = stringResource(resource = Res.string.connection_success, formatArgs = arrayOf(connection.version)),
-            color = LocalSuccessColor.current,
+            color = MaterialTheme.colorScheme.success,
         )
-        is ConnectionStatus.Failure -> Text(
-            text = when (connection) {
-                is ConnectionStatus.Failure.VersionMismatch -> stringResource(
-                    resource = Res.string.connection_version_mismatch,
-                    formatArgs = arrayOf(connection.required),
-                )
-                ConnectionStatus.Failure.Unreachable -> stringResource(resource = Res.string.connection_unreachable)
-                ConnectionStatus.Failure.InvalidResponse -> stringResource(resource = Res.string.connection_invalid_response)
-                ConnectionStatus.Failure.ServerRejected -> stringResource(resource = Res.string.connection_rejected)
-                ConnectionStatus.Failure.EncryptionRequired -> stringResource(resource = Res.string.connection_encryption_required)
-            },
+        is ConnectionStatus.Failed -> Text(
+            text = connection.failure.localizedError().message(),
             color = MaterialTheme.colorScheme.error,
         )
     }
+}
+
+private fun ConnectionFailure.localizedError(): LocalizedError = when (this) {
+    is ConnectionFailure.VersionMismatch -> LocalizedError(Res.string.connection_version_mismatch, required)
+    is ConnectionFailure.Unreachable -> LocalizedError(Res.string.connection_unreachable)
+    is ConnectionFailure.InvalidResponse -> LocalizedError(Res.string.connection_invalid_response)
+    is ConnectionFailure.Server -> LocalizedError(Res.string.connection_rejected)
+    is ConnectionFailure.EncryptionRequired -> LocalizedError(Res.string.connection_encryption_required)
+    is ConnectionFailure.PlatformBlocked -> LocalizedError(Res.string.connection_platform_blocked)
 }
 
 @Composable
@@ -169,10 +167,16 @@ private fun AppearanceControls(appearance: UISettings, supportsColors: Boolean) 
             )
         }
     }
-    if (supportsColors) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(text = stringResource(resource = Res.string.device_colors))
-            Switch(checked = appearance.deviceColors, onCheckedChange = { SettingsIntent.DeviceColorsChanged(it).send() })
-        }
-    }
+    if (supportsColors) DeviceColorsSwitch(appearance.deviceColors)
+}
+
+@Composable
+context(_: IntentReceiver<SettingsIntent>)
+private fun DeviceColorsSwitch(checked: Boolean) = Row(
+    modifier = Modifier.fillMaxWidth(),
+    horizontalArrangement = Arrangement.SpaceBetween,
+    verticalAlignment = Alignment.CenterVertically,
+) {
+    Text(text = stringResource(resource = Res.string.device_colors))
+    Switch(checked = checked, onCheckedChange = { SettingsIntent.DeviceColorsChanged(it).send() })
 }

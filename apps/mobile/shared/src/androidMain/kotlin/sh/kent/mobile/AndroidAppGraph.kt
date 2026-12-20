@@ -1,20 +1,25 @@
 package sh.kent.mobile
 
 import android.app.Application
+import androidx.compose.runtime.Composable
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.DependencyGraph
 import dev.zacsweers.metro.Provides
 import dev.zacsweers.metro.createGraphFactory
-import sh.kent.mobile.arch.BuildMode
-import sh.kent.mobile.navigation.NavigationComponent
+import sh.kent.mobile.arch.BuildFlags
 
-fun createAndroidNavigation(application: Application, mode: BuildMode): (NavigationComponent) -> AppNavigation =
-    createGraphFactory<AndroidAppGraph.Factory>().create(application, mode).navigationFactory()::create
+class AndroidApp(application: Application, flags: BuildFlags) {
+    private val graph = createGraphFactory<AndroidAppGraph.Factory>().create(application, flags)
+    val navigation = graph.navigationFactory()::create
+
+    @Composable
+    fun Content(navigation: AppNavigation) = App(navigation = navigation, preferences = graph.uiSettings)
+}
 
 @DependencyGraph(scope = AppScope::class, bindingContainers = [AppBindings::class])
 internal interface AndroidAppGraph : AppGraph {
     @DependencyGraph.Factory
     fun interface Factory {
-        fun create(@Provides application: Application, @Provides mode: BuildMode): AndroidAppGraph
+        fun create(@Provides application: Application, @Provides flags: BuildFlags): AndroidAppGraph
     }
 }

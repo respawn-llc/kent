@@ -4,13 +4,16 @@ import pro.respawn.apiresult.ApiResult
 
 data class PeerIdentity(val serverId: String, val version: String)
 
-sealed class ConnectionFailure : Exception() {
-    data class VersionMismatch(val required: String) : ConnectionFailure()
-    data class Unreachable(override val cause: Exception) : ConnectionFailure()
-    data class InvalidResponse(override val cause: Exception? = null) : ConnectionFailure()
-    data class Server(val code: String, val payload: ByteArray) : ConnectionFailure()
-    class EncryptionRequired : ConnectionFailure()
+sealed interface ConnectionFailure {
+    data class VersionMismatch(val required: String) : ConnectionFailure
+    data object Unreachable : ConnectionFailure
+    data object InvalidResponse : ConnectionFailure
+    data object Server : ConnectionFailure
+    data object EncryptionRequired : ConnectionFailure
+    data object PlatformBlocked : ConnectionFailure
 }
+
+class ConnectionException(val failure: ConnectionFailure, cause: Exception? = null) : Exception(null, cause)
 
 fun interface ConnectionRepository {
     suspend fun connect(endpoint: Endpoint): ApiResult<PeerIdentity>

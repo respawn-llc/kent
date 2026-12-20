@@ -11,7 +11,6 @@ kotlin {
         api(libs.decompose)
         api(libs.navigation.compose)
         api(libs.flow.essenty)
-        api(libs.flow.savedstate)
         implementation(libs.coroutines)
         implementation(libs.compose.foundation)
         implementation(libs.compose.material3)

@@ -26,7 +26,10 @@ import sh.kent.mobile.ui.resources.nunito
 private val successLight = Color(0xFF1B6B39)
 private val successDark = Color(0xFF82D994)
 
-val LocalSuccessColor = staticCompositionLocalOf<Color> { error("Missing Kent success color") }
+private val LocalSuccessColor = staticCompositionLocalOf<Color> { error("Missing Kent success color") }
+
+val ColorScheme.success: Color
+    @Composable get() = LocalSuccessColor.current
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable

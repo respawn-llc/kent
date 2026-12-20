@@ -2,37 +2,30 @@ package sh.kent.mobile.settings
 
 import kotlinx.serialization.Serializable
 import pro.respawn.kmmutils.inputforms.Input
-import pro.respawn.kmmutils.inputforms.Rule
-import pro.respawn.kmmutils.inputforms.ValidationError
 import pro.respawn.kmmutils.inputforms.dsl.empty
-import pro.respawn.kmmutils.inputforms.dsl.validate
 import sh.kent.mobile.domain.AddressDraft
 import sh.kent.mobile.domain.Endpoint
+import sh.kent.mobile.domain.validation.Validations
 
 sealed interface AddressEditor {
     val draft: AddressDraft?
     val text: String get() = draft?.text.orEmpty()
 
     data class Accepted(override val draft: AddressDraft? = null, val input: Input = empty(draft?.text)) : AddressEditor {
-        internal fun validate(): Accepted {
-            val rule = Rule { value -> if (draft?.endpoint == null) sequenceOf(InvalidServerAddress(value)) else emptySequence() }
-            return copy(input = input.value.validate(rule))
-        }
+        internal fun validate(): Accepted = copy(input = Validations.serverAddress(draft))
     }
 
     data class Rejected(override val draft: AddressDraft?) : AddressEditor
 }
-
-internal class InvalidServerAddress(value: String) : ValidationError.Generic(value)
 
 @Serializable
 data class SettingsCheckpoint(val address: String?, val validation: Validation) {
     @Serializable
     enum class Validation { Unvalidated, Validated, Rejected }
 
-    internal fun restore(): SettingsState {
+    internal fun restore(): AddressEditor {
         val draft = address?.let(Endpoint::classifyDraft)
-        val editor = if (address != null && draft == null) {
+        return if (address != null && draft == null) {
             AddressEditor.Rejected(null)
         } else {
             when (validation) {
@@ -41,7 +34,6 @@ data class SettingsCheckpoint(val address: String?, val validation: Validation) 
                 Validation.Rejected -> AddressEditor.Rejected(draft)
             }
         }
-        return SettingsState.Content(address = editor)
     }
 }
 
@@ -52,9 +44,3 @@ internal fun AddressEditor.checkpoint(): SettingsCheckpoint {
     }
     return SettingsCheckpoint(draft?.text, validation)
 }
-
-internal val SettingsState.addressEditor: AddressEditor
-    get() = when (this) {
-        is SettingsState.Content -> address
-        is SettingsState.Error -> address
-    }

@@ -4,9 +4,10 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.BindingContainer
 import dev.zacsweers.metro.Provides
 import dev.zacsweers.metro.SingleIn
-import sh.kent.mobile.domain.PrivateSettings
-import sh.kent.mobile.domain.SettingsManager
+import sh.kent.mobile.domain.settings.PrivateSettings
+import sh.kent.mobile.domain.settings.SettingsManager
 
+// Selects the iOS Keychain item and contributes to the Android file names, key alias, and associated data.
 internal const val PrivateSettingsAccount = "settings"
 
 @BindingContainer

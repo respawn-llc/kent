@@ -3,6 +3,7 @@ package sh.kent.mobile.domain
 import io.kotest.core.spec.style.FreeSpec
 import io.kotest.matchers.shouldBe
 import io.ktor.http.URLProtocol
+import io.ktor.http.encodedPath
 
 private const val TestPort = 8443
 
@@ -31,14 +32,28 @@ class EndpointTest :
                 }
         }
 
+        "padding and an optional rpc path resolve to the same connection target" {
+            listOf("localhost:80", "ws://kent.local:8080", "wss://[::1]:$TestPort", "2001:db8::7").forEach { address ->
+                val target = requireNotNull(Endpoint.classifyDraft(address)?.endpoint).url
+                target.encodedPath shouldBe "/rpc"
+                listOf("$address ", "$address/rpc", "\t $address/rpc \n").forEach { text ->
+                    val draft = requireNotNull(Endpoint.classifyDraft(text))
+                    draft.text shouldBe text
+                    draft.endpoint?.url shouldBe target
+                }
+            }
+        }
+
         "ordinary incomplete addresses remain editable exactly as entered" {
-            listOf("ws://kent.local:1", "wss://[2001:db8::7]:$TestPort", "2001:db8::7").forEach { address ->
+            val paddedAddress = "  ws://kent.local:8080/rpc  "
+            listOf("ws://kent.local:1", "wss://[2001:db8::7]:$TestPort", "2001:db8::7", paddedAddress).forEach { address ->
                 for (length in 0..address.length) {
                     val prefix = address.take(length)
                     requireNotNull(Endpoint.classifyDraft(prefix)).text shouldBe prefix
                 }
             }
-            listOf("", "wss:/", "wss://", "kent.local:", "wss://[2001:db8:").forEach { text ->
+            val partialPaths = listOf("/", "/r", "/rp").map { "  ws://kent.local:8080$it" }
+            (listOf("", "wss:/", "wss://", "kent.local:", "wss://[2001:db8:") + partialPaths).forEach { text ->
                 val draft = requireNotNull(Endpoint.classifyDraft(text))
                 draft.text shouldBe text
                 draft.endpoint shouldBe null
@@ -49,7 +64,7 @@ class EndpointTest :
             listOf(
                 "bad name", "-invalid.local", "256.0.0.1", "127.1", "01.2.3.4", "[::::]", "[192.168.1.4]", "[192.168.1.4::]",
                 "localhost:0", "localhost:-1", "localhost:+80", "localhost:8.0",
-                "localhost:65536", "localhost: 80", "localhost:80 ",
+                "localhost:65536", "localhost: 80", "localhost:80 /rpc",
             ).forEach { text ->
                 val draft = requireNotNull(Endpoint.classifyDraft(text))
                 draft.text shouldBe text
@@ -79,6 +94,8 @@ class EndpointTest :
                 "wss://qa-user:qa-password@",
                 "wss://kent.local:qa-password",
                 "wss://qa-user%40kent.local",
+                " wss://qa-user:qa-password@kent.local/rpc ",
+                " wss://qa-user:qa-password@/rpc ",
             ).forEach { text -> Endpoint.classifyDraft(text) shouldBe null }
         }
 
@@ -88,6 +105,9 @@ class EndpointTest :
                 "kent.local/path", "wss://kent.local/path/qa-token",
                 "kent.local?token=qa-token", "wss://kent.local?", "wss://kent.local?&&",
                 "kent.local#qa-token", "wss://kent.local#", "wss://kent.local\\qa-token",
+                " https://kent.local/rpc ", " wss:///rpc ",
+                " kent.local/RPC ", " kent.local/rpc/ ", " kent.local//rpc ",
+                " kent.local/rpc?token=qa-token ", " kent.local/rpc#qa-token ",
             ).forEach { text -> Endpoint.classifyDraft(text) shouldBe null }
         }
     })

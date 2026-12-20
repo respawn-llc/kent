@@ -1,34 +1,22 @@
-import com.android.build.api.dsl.KotlinMultiplatformAndroidLibraryTarget
+import sh.kent.mobile.buildlogic.GenerateProtocolVersion
 
 plugins {
-    id("mobile.compose")
+    id("mobile.kmp")
     alias(libs.plugins.metro)
 }
 
-val protocolResources = layout.buildDirectory.dir("protocolResources")
-val copyProtocolVersion by tasks.registering(Sync::class) {
-    from(rootProject.layout.projectDirectory.file("../../shared/protocol/version.json")) {
-        into("files")
-    }
-    into(protocolResources)
-}
-
-compose.resources {
-    packageOfResClass = "sh.kent.mobile.network.resources"
-    customDirectory("commonMain", copyProtocolVersion.map { protocolResources.get() })
+val generateProtocolVersion = tasks.register<GenerateProtocolVersion>("generateProtocolVersion") {
+    definition.set(rootProject.layout.projectDirectory.file("../../shared/protocol/version.json"))
+    sources.set(layout.buildDirectory.dir("generated/protocol/commonMain"))
 }
 
 kotlin {
-    targets.withType<KotlinMultiplatformAndroidLibraryTarget>().configureEach {
-        androidResources.enable = true
-    }
+    sourceSets.commonMain { kotlin.srcDir(generateProtocolVersion.flatMap { it.sources }) }
     sourceSets.commonMain.dependencies {
         api(projects.domain)
         api(libs.ktor.client.core)
         implementation(libs.ktor.client.websockets)
         implementation(libs.wire.runtime)
-        implementation(libs.serialization.json)
-        implementation(libs.compose.resources)
         api(libs.apiresult)
     }
     sourceSets.androidMain.dependencies { implementation(libs.ktor.client.okhttp) }

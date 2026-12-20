@@ -8,8 +8,9 @@ import platform.Foundation.NSApplicationSupportDirectory
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSUserDomainMask
 
-actual class AppStorage @Inject constructor() {
-    internal actual val appearanceFile get() = applicationSupport() / AppearanceFileName
+@Inject
+actual class AppStorage {
+    internal actual val filesDirectory get() = applicationSupport()
     internal val privateSettingsService = "sh.kent.mobile.private"
 
     @OptIn(ExperimentalForeignApi::class)

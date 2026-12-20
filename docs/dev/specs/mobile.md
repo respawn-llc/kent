@@ -22,13 +22,15 @@ For build and module decisions, see [Mobile architecture](../mobile-architecture
 - The mobile app must connect to one already configured and operational Kent server.
 - Users must be able to enter the server address manually and change it in Settings.
 - In Settings, users enter a server address and select Connect. Settings must show green success feedback only after the WebSocket opens and the Kent handshake succeeds on that socket. The app must close the socket after the exchange. This action must not save a configured server, open a Session, or subscribe to updates.
-- Settings must use `wss://` for an address without a scheme and must preserve an explicitly entered WebSocket scheme. Only Debug builds may use `ws://` where the platform permits it. Release builds must reject `ws://` before attempting to connect.
+- When the user submits an address, Settings must ignore surrounding whitespace and accept the address with or without the `/rpc` path. Settings must connect to `/rpc` in either case.
+- Settings must use `wss://` for an address without a scheme. All build variants must honor explicit `ws://` and `wss://` where the platform permits the connection. When the platform identifies a policy block, Settings must report that refusal.
 - If an encrypted Settings Connect attempt fails, the app must not retry it over unencrypted WebSocket.
 - If the server is unreachable or its protocol version differs from the app's, the connection screen must explain the failure, let the user edit the address, and offer Retry.
 - Connection recovery may retry opening the socket. Once a socket opens, the app must send its handshake once. The app must not automatically replay non-idempotent operations.
 - After the first successful connection to its configured server, the app must open Inbox.
 - Changing the configured server must restart the mobile app against the new address.
 - Users must provide network reachability and protection for their connection.
+- During server setup, a phone must be able to connect to a Kent server on the same Wi-Fi network using its local IP address and explicit `ws://`. The app must request local network permission when the platform requires it. After permission is granted, this connection must not require a VPN, proxy, redirect, or custom certificate.
 - Mobile must follow the [server API contract](server-api-contract.md).
 - Mobile must require a live connection for server operations.
 - Mobile must give users local feedback on invalid input when the check is fast and needs no server state. The server must validate submitted requests and check facts such as whether a referenced Task exists.
@@ -43,10 +45,11 @@ For build and module decisions, see [Mobile architecture](../mobile-architecture
 - When users open Settings from the app root, Settings must open beside the root in a two-pane layout and full screen in a single-pane layout.
 - Mobile must use the motion behavior provided by the platform and its UI components. The app must not override that behavior for Reduced Motion or Low Power.
 - Pages must block input during navigation stack animations. Resizing, configuration changes, and folding must accept input normally.
+- On platforms that provide a progressive Back gesture, mobile navigation must preserve the gesture's progress, cancellation, and completion.
 - On wide windows, modal sheets must use Material’s centered placement with a pane-width cap.
 - A full-screen destination must use the whole content area with its ordinary layout across the crease.
 - When the layout narrows to one pane with a secondary destination open, the app must show that destination full screen. Back must close it and reveal the destination that was on the primary pane.
-- A foldable layout with a navigation rail must place it on the right. The app must keep content and controls clear of system-reserved areas in both layouts.
+- A foldable layout with a navigation rail must place it on the right. The app must keep interactive controls clear of system-reserved areas in both layouts. Destination backgrounds may fill the entire available window or pane.
 - Each destination must show a loading or error state when work affects the entire destination. A pending action that affects only its own control must show progress in that control without replacing the destination.
 
 ## Appearance settings
@@ -57,6 +60,7 @@ For build and module decisions, see [Mobile architecture](../mobile-architecture
 - Changes must apply across open destinations without a restart and survive an app restart. The mobile UI must use English.
 - Both platforms must use Material 3 Expressive styling and motion. H1 and H2 must use Montserrat Alternates. Headings from H3 down, subheadings, body text, and overlines must use Nunito. Code and other monospace text must use Monaspace Neon.
 - The app root must render with System Appearance defaults while it reads saved preferences and apply those preferences when available.
+- Outside a destination, the app must render with System Appearance defaults if saved preferences cannot load.
 - If saved Appearance preferences cannot load, Settings must show its error state without Retry.
 - If Settings cannot save an Appearance change, Settings must show its error state. The saved preference must govern the app's appearance.
 

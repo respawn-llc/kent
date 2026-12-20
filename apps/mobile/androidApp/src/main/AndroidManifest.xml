@@ -8,6 +8,7 @@
         <activity
             android:name=".MainActivity"
             android:configChanges="allKnown"
+            android:enableOnBackInvokedCallback="true"
             android:exported="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
