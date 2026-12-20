@@ -85,6 +85,11 @@
    - [x] Adjust Windows QA expectations so unresolved junction operations receive no cache exemption and do not write absent approval; ordinary approval or the existing resolution error satisfies the check.
    - [x] Run focused tests, server lint, Go build, and diff checks.
    - [x] Commit the correction round.
+10. [x] Keep cache-specific path checks separate from ordinary Workspace containment.
+   - [x] Keep the ordinary single-root containment behavior direct, while sharing its exact lexical comparison and only the mechanical ancestry walk with cache inspection.
+   - [x] Keep cache root matching to one ancestry pass and a single any-root result, without mode flags or per-root match state.
+   - [x] Run focused tests, server lint, Go build, and diff checks.
+   - [x] Commit the correction round.
 
 ## Testing
 

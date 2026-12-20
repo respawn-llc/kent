@@ -1,11 +1,14 @@
 package tools
 
 import (
+	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 
 	"core/shared/config"
 )
@@ -95,7 +98,7 @@ func resolveNativeCacheDirectory(path string) (FilesystemRoot, bool) {
 		slog.Warn("native file cache root unavailable", "path", path, "error", err)
 		return FilesystemRoot{}, false
 	}
-	info, _, resolved, err := inspectFilesystemPath(realPath, nil, true, false)
+	info, _, resolved, err := inspectNativeCachePath(realPath, nil, false)
 	if err != nil {
 		slog.Warn("native file cache root path inspection failed", "path", path, "resolved_path", realPath, "error", err)
 		return FilesystemRoot{}, false
@@ -112,6 +115,70 @@ func resolveNativeCacheDirectory(path string) (FilesystemRoot, bool) {
 		return FilesystemRoot{}, false
 	}
 	return FilesystemRoot{LexicalPath: path, RealPath: realPath, Info: info}, true
+}
+
+func inspectNativeCachePath(path string, roots []FilesystemRoot, allowFileAncestors bool) (os.FileInfo, bool, bool, error) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return nil, false, false, fmt.Errorf("resolve absolute native cache path %q: %w", path, err)
+	}
+	inside := false
+	for _, root := range roots {
+		if filesystemRootLexicallyContains(root.RealPath, absolute) {
+			inside = true
+			break
+		}
+	}
+
+	var terminalInfo os.FileInfo
+	terminal := true
+	resolved := true
+	err = walkFilesystemAncestors(absolute, func(component string, _ bool) (bool, error) {
+		info, err := os.Lstat(component)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				terminal = false
+				return false, nil
+			}
+			if errors.Is(err, syscall.ENOTDIR) {
+				if !allowFileAncestors {
+					resolved = false
+					return true, nil
+				}
+				terminal = false
+				return false, nil
+			}
+			return false, fmt.Errorf("inspect native cache path component %q: %w", component, err)
+		}
+
+		// Go reports unresolved Windows mount points as irregular non-directories.
+		// Non-surrogate Cloud Files directories retain ModeDir alongside ModeIrregular.
+		if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeIrregular != 0 && !info.IsDir() {
+			resolved = false
+			return true, nil
+		}
+		if !terminal && !info.IsDir() && !allowFileAncestors {
+			resolved = false
+			return true, nil
+		}
+		if terminal {
+			terminalInfo = info
+		}
+		if !inside {
+			for _, root := range roots {
+				if root.Info != nil && os.SameFile(info, root.Info) {
+					inside = true
+					break
+				}
+			}
+		}
+		terminal = false
+		return false, nil
+	})
+	if err != nil {
+		return nil, false, false, err
+	}
+	return terminalInfo, inside, resolved, nil
 }
 
 func nativeFileCacheHomeRoot(homeCache FilesystemRoot, exists bool) []FilesystemRoot {
@@ -152,7 +219,7 @@ func nativeCachePathsEqual(left string, right string, leftInfo os.FileInfo) bool
 	if !caseInsensitivePlatform || !strings.EqualFold(left, right) || leftInfo == nil {
 		return false
 	}
-	rightInfo, _, resolved, err := inspectFilesystemPath(right, nil, true, false)
+	rightInfo, _, resolved, err := inspectNativeCachePath(right, nil, false)
 	if err != nil || !resolved || rightInfo == nil {
 		return false
 	}
