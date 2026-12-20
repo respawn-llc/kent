@@ -564,6 +564,7 @@ function outsideViewport(
   edge: TranscriptDirection,
   { viewport, selection, live }: HistoryViewport,
 ): boolean {
+  if (candidate?.hasMoreBelow === false && viewport?.liveRowsVisible === true) return false;
   const boundary = segmentEdge(candidate, selection, edge === "older" ? "newer" : "older", live);
   if (boundary === undefined) return true;
   if (viewport === null) return false;

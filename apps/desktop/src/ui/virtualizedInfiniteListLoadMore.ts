@@ -93,10 +93,8 @@ export type LoadMoreDecision = Readonly<{
   lastLoadMoreKey: string | null;
 }>;
 
-// resolveLoadMore decides whether to request the next page. loadMoreKey only
-// advances when a fetch succeeds, so a fetch that settles without advancing it
-// (failed or canceled) releases the suppression — otherwise the same key would
-// stay permanently blocked and scrolling could never retry the failed page.
+// The vertical latch belongs to the current boundary. A different boundary
+// releases it even when the reader hasn't reached that edge yet.
 export function resolveLoadMore({
   atBottom,
   hasNextPage,
@@ -114,9 +112,6 @@ export function resolveLoadMore({
   orientation: "vertical" | "horizontal";
   wasFetchingNextPage: boolean;
 }>): LoadMoreDecision {
-  if (orientation === "horizontal" && !atBottom && lastLoadMoreKey !== null) {
-    return { shouldLoad: false, lastLoadMoreKey: null };
-  }
   if (
     orientation === "vertical" &&
     wasFetchingNextPage &&
@@ -128,7 +123,8 @@ export function resolveLoadMore({
   if (atBottom && hasNextPage && !isFetchingNextPage && lastLoadMoreKey !== loadMoreKey) {
     return { shouldLoad: true, lastLoadMoreKey: loadMoreKey };
   }
-  return { shouldLoad: false, lastLoadMoreKey };
+  const keepKey = orientation === "vertical" ? lastLoadMoreKey === loadMoreKey : atBottom;
+  return { shouldLoad: false, lastLoadMoreKey: keepKey ? lastLoadMoreKey : null };
 }
 
 export function resolvePreviousLoadEdge<TItem>({

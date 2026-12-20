@@ -44,6 +44,7 @@ export type TranscriptWindowInput =
   | Readonly<{
       kind: "history-viewport";
       rows: readonly Readonly<{ Locator: TranscriptLocator }>[];
+      liveRowsVisible?: true;
       edges: Readonly<Record<TranscriptDirection, boolean>>;
     }>
   | Readonly<{ kind: "opening-success"; permit: symbol; page: ChatTranscriptPage }>

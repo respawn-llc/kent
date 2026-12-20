@@ -212,11 +212,18 @@ function useHistoryViewportObserver(
       onInput({
         kind: "history-viewport",
         rows: visible.flatMap((item) => visibleCommittedRows(item).map(({ Locator }) => ({ Locator }))),
+        ...(snapshot?.showsLive && visible.some(isLiveTailRow) ? { liveRowsVisible: true } : {}),
         edges,
       });
     },
   );
   return snapshot?.selection !== undefined || snapshot?.canTrimHistory ? observe : undefined;
+}
+
+function isLiveTailRow(item: ViewItem): boolean {
+  if (item.kind === "local-message") return true;
+  if (item.kind === "reasoning_group") return item.members.some((member) => member.state === "live");
+  return "state" in item && item.state === "live";
 }
 
 function isMessage(item: ViewItem): boolean {
