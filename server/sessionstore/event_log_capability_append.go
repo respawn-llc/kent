@@ -3,6 +3,7 @@ package session
 import (
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"core/shared/transcriptmodel"
@@ -35,11 +36,57 @@ type EventRecordBatchAppendResult struct {
 	EndByteCursor *int64
 }
 
-func (c MaterializedEventLog) AppendModelInputRecords(stepID *string, payloads []EventRecordPayload, originalThinking *string) (EventRecordBatchAppendResult, error) {
+// TranscriptWriter is borrowed by the steering reducer for a single batch.
+// Copies and bound method values share the same revocable lease.
+type TranscriptWriter struct {
+	lease *transcriptWriterLease
+}
+
+type transcriptWriterLease struct {
+	mu  sync.Mutex
+	log *MaterializedEventLog
+}
+
+func (c MaterializedEventLog) BorrowTranscriptWriter() TranscriptWriter {
+	return TranscriptWriter{lease: &transcriptWriterLease{log: &c}}
+}
+
+func (w TranscriptWriter) Release() {
+	w.lease.mu.Lock()
+	defer w.lease.mu.Unlock()
+	w.lease.log = nil
+}
+
+func (w TranscriptWriter) lockActiveLog() (*MaterializedEventLog, error) {
+	if w.lease != nil {
+		w.lease.mu.Lock()
+		if log := w.lease.log; log != nil && log.store != nil {
+			return log, nil
+		}
+		w.lease.mu.Unlock()
+	}
+	return nil, errors.New("transcript append requires an active writer")
+}
+
+func (w TranscriptWriter) appendInputs(inputs []EventRecordAppendInput, transition recordMetadataTransition) (recordAppendOutcome, error) {
+	c, err := w.lockActiveLog()
+	if err != nil {
+		return recordAppendOutcome{}, err
+	}
+	defer w.lease.mu.Unlock()
+	return c.appendRecordInputsAtomic(inputs, transition)
+}
+
+func (w TranscriptWriter) AppendModelInputRecords(stepID *string, payloads []EventRecordPayload, originalThinking *string) (EventRecordBatchAppendResult, error) {
 	if err := ValidateOriginalThinkingEffort(originalThinking); err != nil {
 		return EventRecordBatchAppendResult{}, err
 	}
 	if len(payloads) == 0 {
+		c, err := w.lockActiveLog()
+		if err != nil {
+			return EventRecordBatchAppendResult{}, err
+		}
+		defer w.lease.mu.Unlock()
 		if originalThinking != nil && c.store.Meta().OriginalThinkingEffort == nil {
 			err := c.store.AdoptOriginalThinkingEffort(*originalThinking)
 			return EventRecordBatchAppendResult{}, err
@@ -50,7 +97,7 @@ func (c MaterializedEventLog) AppendModelInputRecords(stepID *string, payloads [
 	for i, payload := range payloads {
 		inputs[i] = EventRecordAppendInput{StepID: stepID, Payload: payload}
 	}
-	outcome, err := c.appendRecordInputsAtomic(inputs, func(meta *Meta) (bool, error) {
+	outcome, err := w.appendInputs(inputs, func(meta *Meta) (bool, error) {
 		if originalThinking != nil {
 			adoptOriginalThinkingEffort(meta, *originalThinking)
 		}
@@ -61,11 +108,11 @@ func (c MaterializedEventLog) AppendModelInputRecords(stepID *string, payloads [
 	}, err
 }
 
-func (c MaterializedEventLog) AppendRecord(
+func (w TranscriptWriter) AppendRecord(
 	stepID *string,
 	payload EventRecordPayload,
 ) (EventRecord, CommitReceipt, error) {
-	outcome, err := c.appendRecordInputsAtomic([]EventRecordAppendInput{{
+	outcome, err := w.appendInputs([]EventRecordAppendInput{{
 		StepID: stepID, Payload: payload,
 	}}, nil)
 	if len(outcome.records) != 1 {
@@ -80,7 +127,7 @@ func (c MaterializedEventLog) AppendRecord(
 	return outcome.records[0], CommitReceipt{Committed: outcome.committed}, err
 }
 
-func (c MaterializedEventLog) AppendRecordsAtomic(
+func (w TranscriptWriter) AppendRecordsAtomic(
 	stepID *string,
 	payloads []EventRecordPayload,
 ) ([]EventRecord, CommitReceipt, error) {
@@ -88,36 +135,23 @@ func (c MaterializedEventLog) AppendRecordsAtomic(
 	for index, payload := range payloads {
 		inputs[index] = EventRecordAppendInput{StepID: stepID, Payload: payload}
 	}
-	return c.AppendRecordBatchAtomic(inputs)
+	return w.AppendRecordBatchAtomic(inputs)
 }
 
-func (c MaterializedEventLog) AppendRecordBatchAtomic(inputs []EventRecordAppendInput) ([]EventRecord, CommitReceipt, error) {
-	outcome, err := c.appendRecordInputsAtomic(inputs, nil)
+func (w TranscriptWriter) AppendRecordBatchAtomic(inputs []EventRecordAppendInput) ([]EventRecord, CommitReceipt, error) {
+	outcome, err := w.appendInputs(inputs, nil)
 	return outcome.records, CommitReceipt{Committed: outcome.committed}, err
-}
-
-func (c MaterializedEventLog) appendReplayRecordsWithEndByteCursor(
-	records []EventRecord,
-) (recordAppendOutcome, error) {
-	return c.appendReplayRecords(records, true)
 }
 
 func (c MaterializedEventLog) appendReplayRecords(
 	records []EventRecord,
-	requireEndByteCursor bool,
 ) (recordAppendOutcome, error) {
-	if requireEndByteCursor && c.store == nil {
-		return recordAppendOutcome{}, errors.New(
-			"materialized event log owning Store is required",
-		)
-	}
 	inputs, err := replayRecordInputs(records)
 	if err != nil {
 		return recordAppendOutcome{}, err
 	}
 	outcome, err := c.appendRecordInputsAtomic(inputs, nil)
-	if err == nil && requireEndByteCursor &&
-		(outcome.endByteCursor == nil || *outcome.endByteCursor <= 0) {
+	if err == nil && (outcome.endByteCursor == nil || *outcome.endByteCursor <= 0) {
 		err = errors.New(
 			"replayed typed records did not produce a positive event-log byte cursor",
 		)
@@ -146,11 +180,11 @@ func replayRecordInputs(records []EventRecord) ([]EventRecordAppendInput, error)
 	return inputs, nil
 }
 
-func (c MaterializedEventLog) AppendHistoryReplacement(
+func (w TranscriptWriter) AppendHistoryReplacement(
 	stepID *string,
 	record HistoryReplacementRecord,
 ) (EventRecord, CommitReceipt, error) {
-	outcome, err := c.appendRecordInputsAtomic([]EventRecordAppendInput{{
+	outcome, err := w.appendInputs([]EventRecordAppendInput{{
 		StepID: stepID, Payload: record,
 	}}, func(meta *Meta) (bool, error) {
 		*meta = ProjectSnapshotBoundary(*meta, SnapshotBoundaryCompaction)
@@ -168,11 +202,13 @@ func (c MaterializedEventLog) AppendHistoryReplacement(
 	return outcome.records[0], CommitReceipt{Committed: outcome.committed}, err
 }
 
-func (c MaterializedEventLog) AppendGeneratedRecoveredWarning(
-	record LocalEntryRecord,
-) (CommitReceipt, error) {
+func (s *Store) AppendGeneratedRecoveredWarning(warning string) (CommitReceipt, error) {
+	c, err := s.MaterializeEventLog()
+	if err != nil {
+		return CommitReceipt{}, err
+	}
 	outcome, err := c.appendRecordInputsAtomic([]EventRecordAppendInput{{
-		Payload: record,
+		Payload: LocalEntryRecord{Visibility: EntryVisibilityOngoing, Role: "warning", Text: &warning},
 	}}, func(meta *Meta) (bool, error) {
 		if meta.GeneratedRecoveredWarningIssued {
 			return false, nil
@@ -197,16 +233,11 @@ func (c MaterializedEventLog) AppendGeneratedRecoveredWarning(
 	}
 }
 
-func (c MaterializedEventLog) AppendRecordWithEndByteCursor(
+func (w TranscriptWriter) AppendRecordWithEndByteCursor(
 	stepID *string,
 	payload EventRecordPayload,
 ) (EventRecordAppendResult, error) {
-	if c.store == nil {
-		return EventRecordAppendResult{}, errors.New(
-			"materialized event log owning Store is required",
-		)
-	}
-	outcome, err := c.appendRecordInputsAtomic([]EventRecordAppendInput{{
+	outcome, err := w.appendInputs([]EventRecordAppendInput{{
 		StepID: stepID, Payload: payload,
 	}}, nil)
 	result := EventRecordAppendResult{

@@ -204,7 +204,7 @@ func TestFreshPlacementCreatesDurablePreviousSessionChild(t *testing.T) {
 					t.Fatal(err)
 				}
 				content := "earlier user turn"
-				if _, _, err := log.AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleUser, Content: &content}); err != nil {
+				if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleUser, Content: &content}); err != nil {
 					t.Fatal(err)
 				}
 				state = runtimepb.ActivityState_RUNTIME_ACTIVITY_REGISTERED_IDLE

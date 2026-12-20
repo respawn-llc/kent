@@ -66,6 +66,51 @@ func (o *blockingAfterPersistenceObserver) ObserveEventLogReconciliation(
 	return downstream.ObserveEventLogReconciliation(ctx, reconciliation)
 }
 
+func TestTranscriptWriterReleaseWaitsForActiveAppend(t *testing.T) {
+	persistence := &testSessionMetadata{records: map[string]PersistedSessionRecord{}}
+	observer := newBlockingAfterPersistenceObserver(persistence)
+	store, err := Create(t.TempDir(), "workspace-x", "/tmp/work", testSessionCategory,
+		WithPersistenceObserver(observer), WithPersistedSessionResolver(persistence))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := mustMaterializeSessionTestEventLog(t, store).BorrowTranscriptWriter()
+	appendRecord := writer.AppendRecord
+	observer.Arm()
+	appended := make(chan error, 1)
+	go func() {
+		_, _, err := appendRecord(nil, sessionTestMessage(MessageRoleUser, "input"))
+		appended <- err
+	}()
+	select {
+	case <-observer.blocked:
+	case err := <-appended:
+		t.Fatalf("append returned before persistence: %v", err)
+	case <-time.After(2 * time.Second):
+		close(observer.release)
+		t.Fatal("append did not reach persistence")
+	}
+	released := make(chan struct{})
+	go func() {
+		writer.Release()
+		close(released)
+	}()
+	select {
+	case <-released:
+		t.Error("writer released during active append")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(observer.release)
+	if err := <-appended; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-released:
+	case <-time.After(2 * time.Second):
+		t.Fatal("writer release blocked after append")
+	}
+}
+
 func TestConcurrentOpenCannotRecoverActiveAppendTransaction(t *testing.T) {
 	persistence := &testSessionMetadata{records: map[string]PersistedSessionRecord{}}
 	observer := newBlockingAfterPersistenceObserver(persistence)
@@ -90,7 +135,7 @@ func TestConcurrentOpenCannotRecoverActiveAppendTransaction(t *testing.T) {
 	observer.Arm()
 	appendDone := make(chan appendOutcome, 1)
 	go func() {
-		record, _, err := log.AppendRecord(
+		record, _, err := log.BorrowTranscriptWriter().AppendRecord(
 			sessionTestStringPointer("step-1"),
 			sessionTestMessage(MessageRoleAssistant, "first"),
 		)
@@ -158,7 +203,7 @@ func TestConcurrentOpenCannotRecoverActiveAppendTransaction(t *testing.T) {
 		t.Fatalf("recovered committed time = %+v, want %d", recovered, appended.record.CommittedAtUnixMs().UnixMs())
 	}
 
-	second, _, err := log.AppendRecord(
+	second, _, err := log.BorrowTranscriptWriter().AppendRecord(
 		sessionTestStringPointer("step-2"),
 		sessionTestMessage(MessageRoleAssistant, "second"),
 	)

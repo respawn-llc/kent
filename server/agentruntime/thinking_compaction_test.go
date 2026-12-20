@@ -109,7 +109,7 @@ func TestLocalCompactionKeepsCommittedThinkingAcrossToolRetry(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, _, err := log.AppendRecord(textutil.Value("prior-step"), session.ConfigurationUpdateRecord{Item: history}); err != nil {
+				if _, _, err := log.BorrowTranscriptWriter().AppendRecord(textutil.Value("prior-step"), session.ConfigurationUpdateRecord{Item: history}); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -67,7 +67,7 @@ func persistRetainedItems(t *testing.T, store *session.Store, items []llm.Respon
 	}
 	stepID := runtimeTestStepID("retained")
 	log := mustMaterializeTestEventLog(t, store)
-	if _, _, err := log.AppendRecord(&stepID, replacement); err != nil {
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(&stepID, replacement); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -230,7 +230,7 @@ func TestLegacyCheckpointAttributionUsesOnlyActiveCompactionEvidence(t *testing.
 			stepID := runtimeTestStepID("retained")
 			appendObservation := func() {
 				t.Helper()
-				if _, _, err := log.AppendRecord(&stepID, session.CacheResponseObservationRecord{
+				if _, _, err := log.BorrowTranscriptWriter().AppendRecord(&stepID, session.CacheResponseObservationRecord{
 					OperationID: textutil.Value(uuid.NewString()), ObservedAt: textutil.Value(time.Now()),
 					SessionID: textutil.Value(store.Meta().SessionID), Purpose: &test.purpose,
 					ProviderUsage: &modelcontract.ProviderUsageEvidence{ProviderID: textutil.Value("openai"), RequestedModel: "gpt-6-sol"},
@@ -323,7 +323,7 @@ func testLegacyReasoningEvidence(t *testing.T, providers []string, want *modelco
 	store := mustCreateFileTestSession(t)
 	stepID := runtimeTestStepID("producer")
 	log := mustMaterializeTestEventLog(t, store)
-	if _, _, err := log.AppendRecord(&stepID, session.MessageRecord{
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(&stepID, session.MessageRecord{
 		Role:           session.MessageRoleAssistant,
 		ReasoningItems: []session.MessageReasoningRecord{{ID: "rs_legacy", EncryptedContent: "legacy-opaque"}},
 	}); err != nil {
@@ -341,7 +341,7 @@ func testLegacyReasoningEvidence(t *testing.T, providers []string, want *modelco
 		for _, override := range overrides {
 			observationStep = override(&observation)
 		}
-		if _, _, err := log.AppendRecord(&observationStep, observation); err != nil {
+		if _, _, err := log.BorrowTranscriptWriter().AppendRecord(&observationStep, observation); err != nil {
 			t.Fatal(err)
 		}
 	}

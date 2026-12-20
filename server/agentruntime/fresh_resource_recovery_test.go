@@ -87,7 +87,7 @@ func TestFreshResourceRepairIsCauseIndependentAndDoesNotReplayTools(t *testing.T
 				if err != nil {
 					t.Fatalf("prepare committed prefix: %v", err)
 				}
-				if _, _, err := mustMaterializeTestEventLog(t, store).AppendRecord(
+				if _, _, err := mustMaterializeTestEventLog(t, store).BorrowTranscriptWriter().AppendRecord(
 					textutil.Value(stepID),
 					record,
 				); err != nil {

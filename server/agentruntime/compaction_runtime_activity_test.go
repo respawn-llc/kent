@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"core/server/agentruntime/internal/steering"
 	"testing"
 )
 
@@ -18,13 +19,13 @@ func TestActiveStepSnapshotProjectsAuthoritativeCompactionActivity(t *testing.T)
 		if baseline == nil || baseline.ActiveKind != ActiveKindUserTurn {
 			t.Fatalf("baseline activity = %+v, want active user turn", baseline)
 		}
-		if err := engine.steer(stepID, steerCompactionActivityIntent(compactionModeAuto, 1)); err != nil {
+		if err := engine.steer(stepID, steering.CompactionActivity[*outputReducer](compactionModeAuto, 1)); err != nil {
 			return err
 		}
 		if active := engine.ActiveStepSnapshot(); active == nil || active.StepID != stepID || active.ActiveKind != ActiveKindCompaction {
 			t.Fatalf("compaction activity = %+v", active)
 		}
-		if err := engine.steer(stepID, steerCompactionFinishedIntent()); err != nil {
+		if err := engine.steer(stepID, steering.CompactionFinished[*outputReducer]()); err != nil {
 			return err
 		}
 		if restored := engine.ActiveStepSnapshot(); restored == nil || restored.ActiveKind != ActiveKindUserTurn {

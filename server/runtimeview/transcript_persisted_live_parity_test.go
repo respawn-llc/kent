@@ -33,7 +33,7 @@ func TestIdleReminderProjectsTypedNoticeBeforeHumanInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := log.AppendRecord(textutil.Value(projectionStepID), session.MessageRecord{
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(textutil.Value(projectionStepID), session.MessageRecord{
 		Role: session.MessageRoleAssistant, Content: textutil.Value("prior work"),
 	}); err != nil {
 		t.Fatal(err)
@@ -628,7 +628,7 @@ func TestPersistedUserRollbackTargetMatchesLiveDelivery(t *testing.T) {
 		t.Fatalf("materialize event log: %v", err)
 	}
 	stepID := transcriptProjectionStepID
-	record, _, err := eventLog.AppendRecord(&stepID, session.MessageRecord{
+	record, _, err := eventLog.BorrowTranscriptWriter().AppendRecord(&stepID, session.MessageRecord{
 		Role:    session.MessageRoleUser,
 		Content: textutil.Value(text),
 	})
@@ -707,7 +707,7 @@ func TestPersistedDeveloperNoticeDiagnosticCodeMatchesLiveDelivery(t *testing.T)
 	}
 	stepID := transcriptProjectionStepID
 	messageType := session.MessageTypeEnvironment
-	record, _, err := eventLog.AppendRecord(&stepID, session.MessageRecord{
+	record, _, err := eventLog.BorrowTranscriptWriter().AppendRecord(&stepID, session.MessageRecord{
 		Role:        session.MessageRoleDeveloper,
 		MessageType: &messageType,
 		Content:     textutil.Value(text),

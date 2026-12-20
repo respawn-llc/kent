@@ -24,7 +24,7 @@ func appendMetadataMessage(t *testing.T, store *session.Store, stepID string, ro
 	}
 	step := stepID
 	text := content
-	record, receipt, err := eventLog.AppendRecord(&step, session.MessageRecord{
+	record, receipt, err := eventLog.BorrowTranscriptWriter().AppendRecord(&step, session.MessageRecord{
 		Role:    role,
 		Content: &text,
 	})

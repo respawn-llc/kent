@@ -36,7 +36,7 @@ func TestActiveWorkflowAssignmentProjectionMigratesPersistedAssignment(t *testin
 	if err != nil {
 		t.Fatalf("materialize event log: %v", err)
 	}
-	if _, receipt, err := eventLog.AppendRecord(nil, MessageRecord{
+	if _, receipt, err := eventLog.BorrowTranscriptWriter().AppendRecord(nil, MessageRecord{
 		Role:        MessageRoleDeveloper,
 		MessageType: &messageType,
 		Content:     &content,
@@ -84,7 +84,7 @@ func TestActiveWorkflowAssignmentProjectionMigrationDoesNotScanPastRecentWindow(
 	if err != nil {
 		t.Fatalf("materialize event log: %v", err)
 	}
-	if _, receipt, err := eventLog.AppendRecordsAtomic(nil, payloads); err != nil || !receipt.Committed {
+	if _, receipt, err := eventLog.BorrowTranscriptWriter().AppendRecordsAtomic(nil, payloads); err != nil || !receipt.Committed {
 		t.Fatalf("append migration window fixture = %+v, %v", receipt, err)
 	}
 	if err := store.mutateAndPersist(func(meta *Meta) error {

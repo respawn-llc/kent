@@ -13,7 +13,7 @@ import (
 	"core/shared/transcriptmodel"
 )
 
-func TestAppendCommittedEntryEmitsRealtimeLocalEntryEvent(t *testing.T) {
+func TestReviewerSuggestionsEmitRealtimeLocalEntryEvent(t *testing.T) {
 	store := mustCreateFileTestSession(t)
 	var events []Event
 	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
@@ -29,7 +29,7 @@ func TestAppendCommittedEntryEmitsRealtimeLocalEntryEvent(t *testing.T) {
 		Text:          "Supervisor suggested:\n1. Add verification notes.",
 		CondensedText: textutil.Value("Supervisor made 1 suggestion."),
 	}
-	if err := eng.steer(activeStepID, steerLocalEntryIntent(entry)); err != nil {
+	if err := seedStepLocal(eng, activeStepID, entry); err != nil {
 		t.Fatalf("append persisted local entry: %v", err)
 	}
 	if len(events) != 1 || events[0].Kind != EventLocalEntryAdded || events[0].LocalEntry == nil {
@@ -67,7 +67,7 @@ func TestAppendPersistedLocalEntryRejectsInvalidRecords(t *testing.T) {
 	store := mustCreateFileTestSession(t)
 	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	for _, entry := range tests {
-		if err := eng.steer(runtimeTestStepID("step-1"), steerLocalEntryIntent(entry)); err == nil {
+		if err := seedStepLocal(eng, runtimeTestStepID("step-1"), entry); err == nil {
 			t.Fatalf("invalid local entry persistence succeeded: %+v", entry)
 		}
 		if snapshot := eng.ChatSnapshot(); len(snapshot.Entries) != 0 {
@@ -83,7 +83,7 @@ func TestAppendPersistedLocalEntryRejectsInvalidRecords(t *testing.T) {
 	}
 }
 
-func TestAppendCommittedEntryWithCondensedTextSkipsBlankEntries(t *testing.T) {
+func TestUnknownOperatorFeedbackCannotPublishAChatEntry(t *testing.T) {
 	store := mustCreateFileTestSession(t)
 	var events []Event
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t), Config{
@@ -91,9 +91,11 @@ func TestAppendCommittedEntryWithCondensedTextSkipsBlankEntries(t *testing.T) {
 		OnEvent: func(evt Event) { events = append(events, evt) },
 	})
 
-	eng.AppendCommittedEntryWithCondensedText(t.Context(), "user", "   ", "ignored")
+	if err := eng.ReportOperatorFeedback(t.Context(), OperatorFeedback{Kind: 255, Text: "invalid", NoticeID: "notice"}); err == nil {
+		t.Fatal("accepted unknown feedback kind")
+	}
 	if len(events) != 0 || len(eng.ChatSnapshot().Entries) != 0 {
-		t.Fatalf("blank local entry changed state: events=%+v snapshot=%+v", events, eng.ChatSnapshot())
+		t.Fatalf("invalid feedback changed state: events=%+v snapshot=%+v", events, eng.ChatSnapshot())
 	}
 }
 

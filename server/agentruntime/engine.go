@@ -10,6 +10,8 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"core/server/agentruntime/internal/eiq"
+	"core/server/agentruntime/internal/steering"
 	"core/server/chatcontext"
 	"core/server/llm"
 	"core/server/sessionstore"
@@ -159,9 +161,9 @@ type Engine struct {
 	lifecycleWG             sync.WaitGroup
 	lifecycleClosed         bool
 	closed                  atomic.Bool
-	runtimeFIFO             *runtimeOperationFIFO
+	runtimeFIFO             *eiq.Queue[runtimeReducer]
 	approvalCommentaryMu    sync.Mutex
-	approvalCommentary      map[string][]runtimeDeferred[struct{}]
+	approvalCommentary      map[string][]eiq.Deferred[struct{}]
 	pendingWorkSteerOrdinal atomic.Uint64
 
 	store                       *session.Store
@@ -386,7 +388,7 @@ func New(
 		return nil, fmt.Errorf("runtime construction retained %d dangling tool call(s) after repair", len(dangling))
 	}
 	eng.restorePersistedUsageState(meta.UsageState)
-	eng.runtimeFIFO = newRuntimeOperationFIFO()
+	eng.runtimeFIFO = eiq.New(runtimeReducer{eng})
 	return eng, nil
 }
 
@@ -406,7 +408,7 @@ func (e *Engine) Close() error {
 		return nil
 	}
 	e.ensureLifecycle()
-	e.runtimeFIFO.beginClose()
+	e.runtimeFIFO.BeginClose()
 	interruptErr := e.Interrupt()
 	e.lifecycleMu.Lock()
 	if e.lifecycleClosed {
@@ -422,7 +424,7 @@ func (e *Engine) Close() error {
 	}
 	e.lifecycleWG.Wait()
 	e.runtimeFIFO.Close()
-	abortErr := e.steerLifecycleClose(steerLiveToolAbortIntent("canceled"))
+	abortErr := e.steerLifecycleClose(steering.LiveToolAbort[*outputReducer]("canceled"))
 	var main *observedModelClient
 	if connection := e.connectionSnapshot(); connection != nil {
 		main = connection.client
@@ -439,7 +441,7 @@ func (e *Engine) BeginRetirement() bool {
 	if e.lifecycleClosed || e.closed.Load() {
 		return true
 	}
-	if e.hasRetirementBlockers() || !e.runtimeFIFO.beginCloseIfIdle() {
+	if e.hasRetirementBlockers() || !e.runtimeFIFO.BeginCloseIfIdle() {
 		return false
 	}
 	e.closed.Store(true)
@@ -474,7 +476,7 @@ func (e *Engine) closeAdmissionAfterRuntimeAbort() {
 		return
 	}
 	e.closed.Store(true)
-	e.runtimeFIFO.beginClose()
+	e.runtimeFIFO.BeginClose()
 }
 
 func (e *Engine) ensureLifecycle() {
@@ -783,11 +785,7 @@ func (e *Engine) Interrupt() error {
 }
 
 func (e *Engine) PersistInterruption() error {
-	return e.steerInterruption(steerMessageIntent(llm.Message{
-		Role:        llm.RoleDeveloper,
-		MessageType: textutil.Value(llm.MessageTypeInterruption),
-		Content:     textutil.Value(interruptMessage),
-	}))
+	return e.steerInterruption(steering.Interruption[*outputReducer]())
 }
 
 func (e *Engine) SubmitUserMessage(ctx context.Context, text string) (assistant llm.Message, err error) {
@@ -891,7 +889,7 @@ func (e *Engine) SubmitWorkflowTurn(ctx context.Context) (result WorkflowTurnRes
 }
 
 type userShellOutcome struct {
-	message *llm.Message
+	output *string
 }
 
 // The caller owns execution. This core neither acquires another execution nor
@@ -914,19 +912,11 @@ func (e *Engine) executeUserShell(ctx context.Context, stepID string, command ru
 	if err := json.Unmarshal(result.Output, &output); err != nil {
 		return outcome, errors.Join(execErr, fmt.Errorf("shell tool returned non-text output: %w", err))
 	}
-	outcome.message = &llm.Message{
-		Role: llm.RoleUser, MessageType: textutil.Value(llm.MessageTypeUserShellCommand),
-		Content:        textutil.Value(fmt.Sprintf("User ran a shell command:\n<command>%s</command>\n%s", command.Command, output)),
-		CompactContent: textutil.Value(command.Command),
-	}
+	outcome.output = &output
 	if !registered {
 		execErr = errors.Join(execErr, errUnknownTool)
 	}
 	return outcome, execErr
-}
-
-func (e *Engine) publishUserShellResult(stepID string, message llm.Message, source *runtimeids.QueueItemID) (session.CommitReceipt, error) {
-	return e.steerWithCommitReceipt(stepID, messageCommand(message, steeringMessageEventDefault, source))
 }
 
 func (e *Engine) runStepLoop(ctx context.Context, stepID string) (llm.Message, error) {
@@ -1230,12 +1220,7 @@ func (e *Engine) executeAcceptedToolCallsCoordinated(
 				normalizeErr,
 			))
 		}
-		if err := e.steer(stepID, steerEventIntent(Event{
-			Kind:                       EventToolCallStarted,
-			StepID:                     exactStepIDPointer(stepID),
-			ToolCall:                   &normalized,
-			CommittedTranscriptChanged: true,
-		})); err != nil {
+		if err := e.steer(stepID, steering.ToolStarted[*outputReducer](normalized, nil)); err != nil {
 			return abortBeforeLocalExecution(
 				fmt.Errorf(
 					"persist hosted tool started (call_id=%s tool=%s): %w",
@@ -1300,9 +1285,7 @@ func (e *Engine) coordinateAcceptedResponsePostJoinForOwner(
 	if active == nil || active.StepID != stepID || active.ActiveKind != ActiveKindUserShell {
 		return e.coordinateAcceptedResponsePostJoin(stepID, prepared, collector, executeErr)
 	}
-	deferred := submitEngineRuntimeOperation(e, func(context.Context) (acceptedResponsePostJoinOutcome, error) {
-		return e.coordinateAcceptedResponsePostJoin(stepID, prepared, collector, executeErr)
-	})
+	deferred, _ := queue(e, eiq.PostJoin[runtimeReducer](postJoin{stepID, prepared, collector, executeErr}))
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1313,6 +1296,17 @@ func (e *Engine) coordinateAcceptedResponsePostJoinForOwner(
 		}
 	}
 	return outcome, err
+}
+
+type postJoin struct {
+	stepID     string
+	prepared   []executorToolCall
+	collector  *resultGroupCollector
+	executeErr error
+}
+
+func (r runtimeReducer) PostJoin(_ context.Context, p postJoin) (acceptedResponsePostJoinOutcome, error) {
+	return r.engine.coordinateAcceptedResponsePostJoin(p.stepID, p.prepared, p.collector, p.executeErr)
 }
 
 type acceptedResponsePostJoinOutcome struct {
@@ -1369,8 +1363,7 @@ func (e *Engine) coordinateAcceptedResponsePostJoin(
 		}
 	}
 	closeErr := e.steerRuntimeClose(
-		stepID,
-		steerResultGroupCloseIntent(collector),
+		stepID, steering.ResultGroupClose[*outputReducer](collector),
 	)
 	if fatal := collector.fatalSnapshot(); fatal != nil {
 		return acceptedResponsePostJoinOutcome{}, fatal

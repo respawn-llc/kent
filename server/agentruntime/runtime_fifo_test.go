@@ -9,6 +9,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"core/server/agentruntime/internal/eiq"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/sessionstore/sessiontest"
@@ -20,78 +21,6 @@ import (
 	"core/shared/textutil"
 	"core/shared/toolspec"
 )
-
-func TestRuntimeOperationFIFOCompletesTypedOperationsInAcceptanceOrder(t *testing.T) {
-	synctest.Test(t, testRuntimeOperationFIFOCompletesTypedOperationsInAcceptanceOrder)
-}
-
-func testRuntimeOperationFIFOCompletesTypedOperationsInAcceptanceOrder(t *testing.T) {
-	fifo := newRuntimeOperationFIFO()
-	t.Cleanup(fifo.Close)
-
-	firstStarted := make(chan struct{})
-	releaseFirst := make(chan struct{})
-	first := submitRuntimeOperation(fifo, func(context.Context) (int, error) {
-		close(firstStarted)
-		<-releaseFirst
-		return 41, nil
-	})
-	<-firstStarted
-
-	secondStarted := make(chan struct{})
-	second := submitRuntimeOperation(fifo, func(context.Context) (string, error) {
-		close(secondStarted)
-		return "second", nil
-	})
-	synctest.Wait()
-	select {
-	case <-secondStarted:
-		t.Fatal("second Runtime operation started before the first completed")
-	default:
-	}
-
-	close(releaseFirst)
-	firstResult, err := first.Await(t.Context())
-	if err != nil || firstResult != 41 {
-		t.Fatalf("first Runtime operation = %d, %v; want 41, nil", firstResult, err)
-	}
-	secondResult, err := second.Await(t.Context())
-	if err != nil || secondResult != "second" {
-		t.Fatalf("second Runtime operation = %q, %v; want second, nil", secondResult, err)
-	}
-}
-
-func TestRuntimeOperationFIFODefersAcceptedOperationsUntilTheProtectedStepBoundary(t *testing.T) {
-	synctest.Test(t, testRuntimeOperationFIFODefersAcceptedOperationsUntilTheProtectedStepBoundary)
-}
-
-func testRuntimeOperationFIFODefersAcceptedOperationsUntilTheProtectedStepBoundary(t *testing.T) {
-	fifo := newRuntimeOperationFIFO()
-	t.Cleanup(fifo.Close)
-	if err := fifo.Pause(t.Context()); err != nil {
-		t.Fatalf("pause Runtime operations: %v", err)
-	}
-
-	started := make(chan struct{})
-	deferred := submitRuntimeOperation(fifo, func(context.Context) (string, error) {
-		close(started)
-		return "applied", nil
-	})
-	synctest.Wait()
-	select {
-	case <-started:
-		t.Fatal("Runtime operation applied during a protected Agent Step")
-	default:
-	}
-
-	if err := fifo.Drain(t.Context()); err != nil {
-		t.Fatalf("drain Runtime operations at Step Boundary: %v", err)
-	}
-	result, err := deferred.Await(t.Context())
-	if err != nil || result != "applied" {
-		t.Fatalf("deferred Runtime operation = %q, %v; want applied, nil", result, err)
-	}
-}
 
 func TestAgentStepBoundaryDrainsEveryAcceptedSteerBeforeNextRequest(t *testing.T) {
 	first := commentaryResponse("working", llm.ToolCall{
@@ -316,59 +245,6 @@ func TestAgentStepBoundaryDrainsSteersAcceptedWhileFollowingRequestIsPreparing(t
 	}
 }
 
-func TestRuntimeOperationFIFOLongOwnerReentersAtTheCurrentTail(t *testing.T) {
-	fifo := newRuntimeOperationFIFO()
-	t.Cleanup(fifo.Close)
-
-	var mu sync.Mutex
-	applied := make([]string, 0, 3)
-	record := func(value string) {
-		mu.Lock()
-		applied = append(applied, value)
-		mu.Unlock()
-	}
-
-	longOwnerStarted := make(chan struct{})
-	releaseLongOwner := make(chan struct{})
-	longOwnerDone := make(chan error, 1)
-	scheduled := submitRuntimeOperation(fifo, func(context.Context) (struct{}, error) {
-		record("scheduled")
-		go func() {
-			close(longOwnerStarted)
-			<-releaseLongOwner
-			_, err := submitRuntimeOperation(fifo, func(context.Context) (struct{}, error) {
-				record("terminal")
-				return struct{}{}, nil
-			}).Await(t.Context())
-			longOwnerDone <- err
-		}()
-		return struct{}{}, nil
-	})
-	if _, err := scheduled.Await(t.Context()); err != nil {
-		t.Fatalf("schedule long owner: %v", err)
-	}
-	<-longOwnerStarted
-
-	later := submitRuntimeOperation(fifo, func(context.Context) (struct{}, error) {
-		record("later")
-		return struct{}{}, nil
-	})
-	close(releaseLongOwner)
-	if _, err := later.Await(t.Context()); err != nil {
-		t.Fatalf("apply later Runtime mutation: %v", err)
-	}
-	if err := <-longOwnerDone; err != nil {
-		t.Fatalf("apply long-owner terminal mutation: %v", err)
-	}
-
-	mu.Lock()
-	got := slices.Clone(applied)
-	mu.Unlock()
-	if want := []string{"scheduled", "later", "terminal"}; !slices.Equal(got, want) {
-		t.Fatalf("Runtime operation order = %v, want %v", got, want)
-	}
-}
-
 func TestWorktreeTransitionRunsBeforeQueuedHumanProviderTurn(t *testing.T) {
 	toolCall := llm.ToolCall{
 		ID:    "hold-preceding-step",
@@ -477,13 +353,12 @@ func testIndeterminateWorktreeRetiresBeforeQueuedTransition(t *testing.T) {
 	})
 	release := pendingWorkTestHoldStep(t, engine, ActiveKindUserTurn)
 	started := make(chan struct{}, 1)
-	mutation := make(chan runtimeDeferred[struct{}], 1)
+	mutation := make(chan eiq.Deferred[bool], 1)
 	leave := runtimeinput.PendingWorkWorktreeTransition{Transition: runtimeinput.PendingWorkWorktreeTransitionLeave}
 	_, err := engine.ScheduleWorktreeTransition(t.Context(), clientui.NewWorktreeTransitionID(), leave, func(ctx context.Context) error {
 		return engine.ApplyWorktreeTransitionTerminal(ctx, func(context.Context, *session.WorktreeReminderState) error {
-			mutation <- submitEngineRuntimeOperation(engine, func(context.Context) (struct{}, error) {
-				return struct{}{}, nil
-			})
+			deferred, _ := queue(engine, eiq.AutoCompaction[runtimeReducer](false))
+			mutation <- deferred
 			return indeterminateTargetError{errors.New("target rollback failed")}
 		})
 	})
@@ -755,212 +630,24 @@ func testWorktreeTransitionUsesReviewerFollowUpStepAtToolBoundary(t *testing.T) 
 	}
 }
 
-func TestRuntimeOperationFIFOPropagatesTypedFailure(t *testing.T) {
-	fifo := newRuntimeOperationFIFO()
-	t.Cleanup(fifo.Close)
-	wantErr := errors.New("typed failure")
-
-	result, err := submitRuntimeOperation(fifo, func(context.Context) (int, error) {
-		return 73, wantErr
-	}).Await(t.Context())
-	if result != 73 || !errors.Is(err, wantErr) {
-		t.Fatalf("typed Runtime result = %d, %v; want 73, %v", result, err, wantErr)
-	}
-}
-
-func TestRuntimeOperationFIFOIdleDrainWaitsForAcceptedWork(t *testing.T) {
-	synctest.Test(t, testRuntimeOperationFIFOIdleDrainWaitsForAcceptedWork)
-}
-
-func testRuntimeOperationFIFOIdleDrainWaitsForAcceptedWork(t *testing.T) {
-	fifo := newRuntimeOperationFIFO()
-	t.Cleanup(fifo.Close)
-	started := make(chan struct{})
-	release := make(chan struct{})
-	submitRuntimeOperation(fifo, func(context.Context) (struct{}, error) {
-		close(started)
-		<-release
-		return struct{}{}, nil
-	})
-	<-started
-
-	drained := make(chan error, 1)
-	go func() {
-		drained <- fifo.Drain(t.Context())
-	}()
-	synctest.Wait()
-	select {
-	case err := <-drained:
-		t.Fatalf("Idle drain completed before accepted work: %v", err)
-	default:
-	}
-	close(release)
-	if err := <-drained; err != nil {
-		t.Fatalf("Idle drain: %v", err)
-	}
-}
-
-func TestRuntimeOperationFIFOPauseCutoffDetectsAcceptanceAfterIdleDrain(t *testing.T) {
-	fifo := newRuntimeOperationFIFO()
-	t.Cleanup(fifo.Close)
-
-	drainedThrough, err := fifo.drainThrough(t.Context())
-	if err != nil {
-		t.Fatalf("idle drain: %v", err)
-	}
-	applied := submitRuntimeOperation(fifo, func(context.Context) (struct{}, error) {
-		return struct{}{}, nil
-	})
-	if _, err := applied.Await(t.Context()); err != nil {
-		t.Fatalf("accepted Runtime operation: %v", err)
-	}
-	pausedThrough, err := fifo.pauseThrough(t.Context())
-	if err != nil {
-		t.Fatalf("pause after acceptance: %v", err)
-	}
-	if pausedThrough <= drainedThrough {
-		t.Fatalf(
-			"pause cutoff = %d, want newer than preceding drain cutoff %d",
-			pausedThrough,
-			drainedThrough,
-		)
-	}
-}
-
-func TestRuntimeOperationFIFOCanceledPauseDoesNotSuspendLaterAcceptedWork(t *testing.T) {
-	synctest.Test(t, testRuntimeOperationFIFOCanceledPauseDoesNotSuspendLaterAcceptedWork)
-}
-
-func testRuntimeOperationFIFOCanceledPauseDoesNotSuspendLaterAcceptedWork(t *testing.T) {
-	fifo := newRuntimeOperationFIFO()
-	t.Cleanup(fifo.Close)
-	firstStarted := make(chan struct{})
-	releaseFirst := make(chan struct{})
-	submitRuntimeOperation(fifo, func(context.Context) (struct{}, error) {
-		close(firstStarted)
-		<-releaseFirst
-		return struct{}{}, nil
-	})
-	<-firstStarted
-
-	secondStarted := make(chan struct{})
-	submitRuntimeOperation(fifo, func(context.Context) (struct{}, error) {
-		close(secondStarted)
-		return struct{}{}, nil
-	})
-
-	pauseCtx, cancelPause := context.WithCancel(t.Context())
-	pauseDone := make(chan error, 1)
-	go func() { pauseDone <- fifo.Pause(pauseCtx) }()
-	synctest.Wait()
-	fifo.mu.Lock()
-	pauseRequested := fifo.pauseDone != nil
-	fifo.mu.Unlock()
-	if !pauseRequested {
-		t.Fatal("Runtime FIFO did not accept the pause request")
-	}
-	cancelPause()
-	if err := <-pauseDone; !errors.Is(err, context.Canceled) {
-		t.Fatalf("canceled pause error = %v, want context canceled", err)
-	}
-
-	drained := make(chan error, 1)
-	go func() { drained <- fifo.Drain(t.Context()) }()
-	close(releaseFirst)
-	<-secondStarted
-	if err := <-drained; err != nil {
-		t.Fatalf("drain after pause cancellation: %v", err)
-	}
-}
-
-func TestRuntimeOperationFIFOCloseCancelsCurrentAndRejectsQueuedAndNewWork(t *testing.T) {
-	fifo := newRuntimeOperationFIFO()
-	currentStarted := make(chan struct{})
-	current := submitRuntimeOperation(fifo, func(ctx context.Context) (string, error) {
-		close(currentStarted)
-		<-ctx.Done()
-		return "current", context.Cause(ctx)
-	})
-	<-currentStarted
-	queuedStarted := make(chan struct{})
-	queued := submitRuntimeOperation(fifo, func(context.Context) (string, error) {
-		close(queuedStarted)
-		return "queued", nil
-	})
-
-	closed := make(chan struct{})
-	go func() {
-		fifo.Close()
-		close(closed)
-	}()
-	<-closed
-	currentResult, currentErr := current.Await(t.Context())
-	if currentResult != "current" || !errors.Is(currentErr, context.Canceled) {
-		t.Fatalf("current Runtime result = %q, %v; want current, canceled", currentResult, currentErr)
-	}
-	queuedResult, queuedErr := queued.Await(t.Context())
-	if queuedResult != "" || !errors.Is(queuedErr, ErrEngineClosed) {
-		t.Fatalf("queued Runtime result = %q, %v; want zero, Runtime closed", queuedResult, queuedErr)
-	}
-	select {
-	case <-queuedStarted:
-		t.Fatal("queued Runtime operation started during close")
-	default:
-	}
-	newResult, newErr := submitRuntimeOperation(fifo, func(context.Context) (string, error) {
-		return "new", nil
-	}).Await(t.Context())
-	if newResult != "" || !errors.Is(newErr, ErrEngineClosed) {
-		t.Fatalf("new Runtime result = %q, %v; want zero, Runtime closed", newResult, newErr)
-	}
-}
-
-func TestRuntimeOperationFIFOCloseWhileIdle(t *testing.T) {
-	fifo := newRuntimeOperationFIFO()
-	fifo.Close()
-}
-
-func TestRuntimeDeferredCallerCancellationDoesNotCancelAcceptedWork(t *testing.T) {
-	fifo := newRuntimeOperationFIFO()
-	t.Cleanup(fifo.Close)
-	started := make(chan struct{})
-	release := make(chan struct{})
-	deferred := submitRuntimeOperation(fifo, func(context.Context) (string, error) {
-		close(started)
-		<-release
-		return "applied", nil
-	})
-	<-started
-
-	canceled, cancel := context.WithCancel(t.Context())
-	cancel()
-	if result, err := deferred.Await(canceled); result != "" || !errors.Is(err, context.Canceled) {
-		t.Fatalf("canceled wait = %q, %v; want zero, canceled", result, err)
-	}
-	close(release)
-	if result, err := deferred.Await(t.Context()); result != "applied" || err != nil {
-		t.Fatalf("accepted Runtime operation = %q, %v; want applied, nil", result, err)
-	}
-}
-
-func TestRuntimeOperationFIFORejectsTheTenThousandthPendingOperation(t *testing.T) {
-	fifo := newRuntimeOperationFIFO()
-	t.Cleanup(fifo.Close)
-	if err := fifo.Pause(t.Context()); err != nil {
-		t.Fatalf("pause Runtime FIFO: %v", err)
-	}
-	for range maxPendingRuntimeOperations {
-		submitRuntimeOperation(fifo, func(context.Context) (struct{}, error) {
-			return struct{}{}, nil
-		})
-	}
-	defer func() {
-		if recovered := recover(); recovered == nil {
-			t.Fatal("10,000th pending Runtime operation did not panic")
+func TestQueuedAutoCompactionUpdatesReportChangesInOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		engine := pendingWorkTestEngine(t, Config{Model: "gpt-6-sol"})
+		release := pendingWorkTestHoldStep(t, engine, ActiveKindUserTurn)
+		for _, update := range []struct{ enabled, changed bool }{{false, true}, {false, false}, {true, true}} {
+			go func() {
+				changed, enabled, err := engine.SetAutoCompactionEnabled(t.Context(), update.enabled)
+				if err != nil || changed != update.changed || enabled != update.enabled {
+					t.Errorf("set %+v: changed=%v enabled=%v err=%v", update, changed, enabled, err)
+				}
+			}()
+			synctest.Wait()
 		}
-	}()
-	submitRuntimeOperation(fifo, func(context.Context) (struct{}, error) {
-		return struct{}{}, nil
+		release()
+		synctest.Wait()
+		if !engine.AutoCompactionEnabled() {
+			t.Error("last queued setting did not take effect")
+		}
 	})
 }
 
@@ -990,7 +677,7 @@ func testEngineDefersOrdinaryRuntimeMutationUntilProtectedStepFinishes(t *testin
 
 	mutationDone := make(chan error, 1)
 	go func() {
-		mutationDone <- engine.AppendCommittedEntry(t.Context(), "system", "after boundary")
+		mutationDone <- engine.ReportOperatorFeedback(t.Context(), OperatorFeedback{Kind: FeedbackCommandInfo, Text: "after boundary", NoticeID: "notice"})
 	}()
 	synctest.Wait()
 	select {
@@ -1027,25 +714,11 @@ func TestActiveSessionRuntimeFIFOsAreIndependent(t *testing.T) {
 		tools.NewRegistry(),
 		Config{Model: "gpt-6-sol", SupportedThinkingValues: []string{"low"}},
 	)
-	firstStarted := make(chan struct{})
-	releaseFirst := make(chan struct{})
-	blocked := submitEngineRuntimeOperation(first, func(context.Context) (struct{}, error) {
-		close(firstStarted)
-		<-releaseFirst
-		return struct{}{}, nil
+	err := first.ApplyWorktreeTransitionTerminal(t.Context(), func(context.Context, *session.WorktreeReminderState) error {
+		return second.SetThinkingLevel(t.Context(), "low")
 	})
-	<-firstStarted
-
-	secondDone := make(chan error, 1)
-	go func() {
-		secondDone <- second.SetThinkingLevel(t.Context(), "low")
-	}()
-	if err := <-secondDone; err != nil {
+	if err != nil {
 		t.Fatalf("second Session Runtime mutation: %v", err)
-	}
-	close(releaseFirst)
-	if _, err := blocked.Await(t.Context()); err != nil {
-		t.Fatalf("release first Session Runtime operation: %v", err)
 	}
 }
 
@@ -1147,6 +820,43 @@ func TestWorktreeTerminalEffectReentersAtTheCurrentRuntimeTail(t *testing.T) {
 	synctest.Test(t, testWorktreeTerminalEffectReentersAtTheCurrentRuntimeTail)
 }
 
+func TestWorktreeTerminalRunsUntilOwnerFinishesDuringClose(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		engine := pendingWorkTestEngine(t, Config{Model: "gpt-6-sol"})
+		caller, cancel := context.WithCancel(t.Context())
+		closed := make(chan error, 1)
+		err := engine.ApplyWorktreeTransitionTerminal(caller, func(terminal context.Context, _ *session.WorktreeReminderState) error {
+			cancel()
+			if err := context.Cause(terminal); err != nil {
+				t.Errorf("caller canceled admitted worktree commit: %v", err)
+			}
+			queued := make(chan error, 1)
+			go func() {
+				queued <- engine.ApplyWorktreeTransitionTerminal(t.Context(), func(context.Context, *session.WorktreeReminderState) error { return nil })
+			}()
+			synctest.Wait()
+			go func() { closed <- engine.Close() }()
+			<-terminal.Done()
+			if err := <-queued; !errors.Is(err, ErrEngineClosed) {
+				t.Errorf("queued worktree commit during close: %v", err)
+			}
+			synctest.Wait()
+			select {
+			case err := <-closed:
+				t.Fatalf("engine closed during worktree commit: %v", err)
+			default:
+			}
+			return context.Cause(terminal)
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("worktree commit cancellation: %v", err)
+		}
+		if err := <-closed; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 func testWorktreeTerminalEffectReentersAtTheCurrentRuntimeTail(t *testing.T) {
 	engine := mustNewTestEngine(
 		t,
@@ -1163,33 +873,26 @@ func testWorktreeTerminalEffectReentersAtTheCurrentRuntimeTail(t *testing.T) {
 		transitionDone <- engine.RunExecutionTargetTransition(t.Context(), nil, func() error {
 			close(transitionStarted)
 			<-releaseTransition
-			err := engine.ApplyWorktreeTransitionTerminal(t.Context(), func(context.Context, *session.WorktreeReminderState) error {
+			return engine.ApplyWorktreeTransitionTerminal(t.Context(), func(context.Context, *session.WorktreeReminderState) error {
 				close(terminalApplied)
 				return nil
 			})
-			return err
 		})
 	}()
 	<-transitionStarted
 
-	laterStarted := make(chan struct{})
-	releaseLater := make(chan struct{})
-	later := submitEngineRuntimeOperation(engine, func(context.Context) (struct{}, error) {
-		close(laterStarted)
-		<-releaseLater
-		return struct{}{}, nil
-	})
-	<-laterStarted
-	close(releaseTransition)
-	synctest.Wait()
-	select {
-	case <-terminalApplied:
-		t.Fatal("Worktree terminal effect bypassed the current Runtime tail")
-	default:
-	}
+	err := engine.ApplyWorktreeTransitionTerminal(t.Context(), func(context.Context, *session.WorktreeReminderState) error {
+		close(releaseTransition)
+		synctest.Wait()
+		select {
+		case <-terminalApplied:
+			t.Fatal("Worktree terminal effect bypassed the current Runtime tail")
+		default:
+		}
 
-	close(releaseLater)
-	if _, err := later.Await(t.Context()); err != nil {
+		return nil
+	})
+	if err != nil {
 		t.Fatalf("later Runtime mutation: %v", err)
 	}
 	if err := <-transitionDone; err != nil {

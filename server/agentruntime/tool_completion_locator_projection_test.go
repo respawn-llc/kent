@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/tools"
 	"core/shared/runtimeids"
@@ -25,7 +26,7 @@ func TestResultGroupToolCompletionLocatorsMatchLiveDeliveryAndReopen(t *testing.
 		{ID: "call-1", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{}`)},
 		{ID: "call-2", Name: string(toolspec.ToolExecCommand), Input: json.RawMessage(`{}`)},
 	}
-	if err := engine.steer(activeStepID, steerSilentMessageIntent(llm.Message{Role: llm.RoleAssistant, ToolCalls: calls})); err != nil {
+	if err := seedMessages(engine, &activeStepID, steeringMessageEventNone, llm.Message{Role: llm.RoleAssistant, ToolCalls: calls}); err != nil {
 		t.Fatalf("append assistant tool calls: %v", err)
 	}
 	for _, call := range calls {
@@ -43,7 +44,7 @@ func TestResultGroupToolCompletionLocatorsMatchLiveDeliveryAndReopen(t *testing.
 			t.Fatalf("report result %s: %v", result.CallID, err)
 		}
 	}
-	if err := engine.steer(activeStepID, steerResultGroupFlushIntent(collector)); err != nil {
+	if err := engine.steer(activeStepID, steering.ResultGroupFlush[*outputReducer](collector)); err != nil {
 		t.Fatalf("flush tool results: %v", err)
 	}
 	liveLocators := make(map[string]transcript.CommittedRowLocator, len(results))
@@ -114,10 +115,7 @@ func TestQuestionAnswererSurvivesV1HydrationAndTranscriptPages(t *testing.T) {
 		Name:  string(toolspec.ToolAskQuestion),
 		Input: json.RawMessage(`{"question":"Choose","suggestions":["option"]}`),
 	}
-	if err := engine.steer(
-		activeStepID,
-		steerSilentMessageIntent(llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}}),
-	); err != nil {
+	if err := seedMessages(engine, &activeStepID, steeringMessageEventNone, llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}}); err != nil {
 		t.Fatalf("append Question tool call: %v", err)
 	}
 	recordResultGroupTestCallStart(t, engine, activeStepID, call)

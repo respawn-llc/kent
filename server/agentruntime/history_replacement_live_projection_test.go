@@ -30,9 +30,7 @@ func TestRemoteCompactionReplacementOwnsExactlyOneTranscriptSummary(t *testing.T
 		CompactionMode: "native",
 		OnEvent:        func(event Event) { events = append(events, event) },
 	})
-	if err := steerInActiveTestRun(t, engine,
-		steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value(preservedUserMessage)}),
-	); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value(preservedUserMessage)}); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 	scheduleManualCompactionAndWait(t, engine)

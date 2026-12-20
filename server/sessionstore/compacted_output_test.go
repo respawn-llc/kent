@@ -32,12 +32,12 @@ func TestCompactedOutputSurvivesReopenAndClone(t *testing.T) {
 				t.Fatal(err)
 			}
 			prompt := "continue the work"
-			user, err := log.AppendRecordWithEndByteCursor(nil, session.MessageRecord{Role: session.MessageRoleUser, Content: &prompt})
+			user, err := log.BorrowTranscriptWriter().AppendRecordWithEndByteCursor(nil, session.MessageRecord{Role: session.MessageRoleUser, Content: &prompt})
 			if err != nil {
 				t.Fatal(err)
 			}
 			assignmentType, assignment := session.MessageTypeWorkflowMode, "source assignment"
-			if _, _, err := log.AppendRecord(nil, session.MessageRecord{
+			if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, session.MessageRecord{
 				Role: session.MessageRoleDeveloper, MessageType: &assignmentType, Content: &assignment,
 			}); err != nil {
 				t.Fatal(err)
@@ -84,20 +84,20 @@ func TestCompactedOutputSurvivesReopenAndClone(t *testing.T) {
 			}
 			invalid := record
 			invalid.CompactionNumber = textutil.Value(0)
-			if _, receipt, err := log.AppendHistoryReplacement(nil, invalid); err == nil || receipt.Committed {
+			if _, receipt, err := log.BorrowTranscriptWriter().AppendHistoryReplacement(nil, invalid); err == nil || receipt.Committed {
 				t.Fatalf("invalid pending summary committed: receipt=%+v err=%v", receipt, err)
 			}
 			invalid = record
 			invalidOutput := *record.CompactedOutput
 			invalidOutput.ContinuingCurrentNode = &session.CompactionCurrentNode{TaskID: "task"}
 			invalid.CompactedOutput = &invalidOutput
-			if _, receipt, err := log.AppendHistoryReplacement(nil, invalid); err == nil || receipt.Committed {
+			if _, receipt, err := log.BorrowTranscriptWriter().AppendHistoryReplacement(nil, invalid); err == nil || receipt.Committed {
 				t.Fatalf("invalid Current Node origin committed: receipt=%+v err=%v", receipt, err)
 			}
 			if meta := store.Meta(); meta.Locked == nil || meta.OriginalThinkingEffort == nil || meta.UsageState == nil {
 				t.Fatal("rejected summary reset outgoing context")
 			}
-			appended, receipt, err := log.AppendHistoryReplacement(nil, record)
+			appended, receipt, err := log.BorrowTranscriptWriter().AppendHistoryReplacement(nil, record)
 			if err != nil || !receipt.Committed {
 				t.Fatalf("append: receipt=%+v err=%v", receipt, err)
 			}
@@ -128,7 +128,7 @@ func TestCompactedOutputSurvivesReopenAndClone(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertCopiedPendingCompactedOutput(t, child, want.(session.HistoryReplacementRecord))
-			target, _, err := reopenedLog.AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleUser, Content: &prompt})
+			target, _, err := reopenedLog.BorrowTranscriptWriter().AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleUser, Content: &prompt})
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -163,7 +163,7 @@ func TestCompactionDispatchPreparationEmbedsBaseMetaAndPreservedUserMessageAtomi
 	))
 	stepID, restoreStep := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer restoreStep()
-	if err := eng.steer(stepID, steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")})); err != nil {
+	if err := seedMessages(eng, &stepID, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")}); err != nil {
 		t.Fatalf("append seed message: %v", err)
 	}
 
@@ -324,7 +324,7 @@ func TestCompactionDispatchCapturesShellsStartedAndFinishedDuringIdleInterval(t 
 		BackgroundShellManager: manager,
 		GlobalConfigDir:        globalConfigDir,
 	})
-	if err := steerInActiveTestRun(t, eng, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("compact this")})); err != nil {
+	if err := seedActiveMessages(t, eng, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("compact this")}); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 
@@ -513,7 +513,7 @@ func TestCompactionReplacementOmitsRunningShellReminderWhenNoOwnedShellsRemain(t
 		Model:                  "gpt-6-sol",
 		BackgroundShellManager: manager,
 	})
-	if err := steerInActiveTestRun(t, eng, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("compact this")})); err != nil {
+	if err := seedActiveMessages(t, eng, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("compact this")}); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 	if _, _, err := compactNowInActiveTestRun(t, eng, compactionModeManual, compactionInstructionsInput{}); err != nil {
@@ -591,7 +591,7 @@ func TestCompactionRunningShellReminderNormalizesAndLimitsCommandPreview(t *test
 		Model:                  "gpt-6-sol",
 		BackgroundShellManager: manager,
 	})
-	if err := steerInActiveTestRun(t, eng, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("compact this")})); err != nil {
+	if err := seedActiveMessages(t, eng, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("compact this")}); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 	if _, _, err := compactNowInActiveTestRun(t, eng, compactionModeManual, compactionInstructionsInput{}); err != nil {
@@ -690,7 +690,7 @@ func newCommittedCompactionFixture(t *testing.T, observer session.PersistenceObs
 		Model:   "gpt-6-sol",
 		OnEvent: func(event Event) { fixture.events = append(fixture.events, event) },
 	})
-	if err := fixture.engine.steer(runtimeTestStepID("step-1"), steerMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")})); err != nil {
+	if err := seedMessages(fixture.engine, textutil.Value(runtimeTestStepID("step-1")), steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")}); err != nil {
 		t.Fatalf("append seed message: %v", err)
 	}
 	fixture.engine.compaction.SetSoonReminderIssued(true)

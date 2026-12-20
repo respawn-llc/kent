@@ -122,12 +122,12 @@ func TestSessionCommitFailureRecoversFromDatabaseOutcome(t *testing.T) {
 			}
 			fault.err, fault.committed = errors.New("append commit acknowledgement failed"), committed
 			content := "first result"
-			_, receipt, err := log.AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleAssistant, Content: &content})
+			_, receipt, err := log.BorrowTranscriptWriter().AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleAssistant, Content: &content})
 			if receipt.Committed != committed || (err == nil) != committed {
 				t.Fatalf("append committed=%v receipt=%+v error=%v", committed, receipt, err)
 			}
 			content = "next result"
-			if _, receipt, err := log.AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleAssistant, Content: &content}); err != nil || !receipt.Committed {
+			if _, receipt, err := log.BorrowTranscriptWriter().AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleAssistant, Content: &content}); err != nil || !receipt.Committed {
 				t.Fatalf("next append failed: receipt=%+v error=%v", receipt, err)
 			}
 			wantSequence := int64(1)

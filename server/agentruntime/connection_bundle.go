@@ -5,11 +5,11 @@ import (
 	"errors"
 	"maps"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/shared/config"
 	"core/shared/llmerrors"
 	"core/shared/textutil"
-	"core/shared/transcriptmodel"
 )
 
 type ConnectionSelectionReason uint8
@@ -113,14 +113,10 @@ func (e *Engine) selectConnectionWithPreparation(ctx context.Context, stepID str
 	e.mu.Unlock()
 	release = current.client
 	notice := config.ConnectionReplacement{Previous: *current.id, Current: *replacement.ID}
-	if err := e.steer(stepID, steerLocalEntryIntent(storedLocalEntry{
-		Visibility: transcript.EntryVisibilityOngoing, Role: string(transcript.EntryRoleSystem),
-		ConnectionFallback: &notice,
-	})); err != nil {
+	if err := e.steer(stepID, steering.ConnectionFallback[*outputReducer](notice)); err != nil {
 		return nil, err
 	}
-	event := Event{Kind: EventConnectionReplaced, ConnectionReplacement: &notice}
-	if err := e.steer(stepID, steerConnectionReplacementIntent(notice), steerEventIntent(event)); err != nil {
+	if err := e.steer(stepID, steering.ConnectionReplacement[*outputReducer](notice), steering.ConnectionReplaced[*outputReducer](notice)); err != nil {
 		return nil, err
 	}
 	return next, nil

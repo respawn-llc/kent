@@ -15,7 +15,7 @@ func TestCompactionAllowsConcurrentContextUsageReads(t *testing.T) {
 	engine := mustNewTestEngine(t, mustCreateTestSession(t), &fakeCompactionClient{
 		compactionResponses: []llm.CompactionResponse{remoteCompactionReplacement(1_000, 100, 200_000)},
 	}, tools.NewRegistry(), Config{Model: "gpt-6-sol", CompactionMode: "native"})
-	if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")})); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")}); err != nil {
 		t.Fatal(err)
 	}
 	started, stop, stopped := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -58,7 +58,7 @@ func TestPreparedCompactionRetainsHeadlessTransitionOnReopen(t *testing.T) {
 			engine := mustNewTestEngine(t, store, &fakeCompactionClient{
 				compactionResponses: []llm.CompactionResponse{remoteCompactionReplacement(1_000, 100, 200_000)},
 			}, tools.NewRegistry(), Config{Model: "gpt-6-sol", HeadlessMode: headless})
-			if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")})); err != nil {
+			if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")}); err != nil {
 				t.Fatal(err)
 			}
 			if _, receipt, err := compactNowInActiveTestRun(t, engine, compactionModeManual, compactionInstructionsInput{}); err != nil || !receipt.Committed {
@@ -106,7 +106,7 @@ func TestPreparingCompactionCountsSavedOutputOnce(t *testing.T) {
 			engine := mustNewTestEngine(t, mustCreateTestSession(t), client, tools.NewRegistry(), Config{
 				Model: "gpt-6-sol", CompactionMode: mode,
 			})
-			if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")})); err != nil {
+			if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")}); err != nil {
 				t.Fatal(err)
 			}
 			if _, receipt, err := compactNowInActiveTestRun(t, engine, compactionModeManual, compactionInstructionsInput{}); err != nil || !receipt.Committed {
@@ -144,7 +144,7 @@ func TestCompactionKindsLeaveContextPendingUntilLiveDispatch(t *testing.T) {
 				engine := mustNewTestEngine(t, mustCreateTestSession(t), client, tools.NewRegistry(), Config{
 					Model: "gpt-6-sol", CompactionMode: providerMode,
 				})
-				if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")})); err != nil {
+				if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("seed")}); err != nil {
 					t.Fatal(err)
 				}
 				if _, receipt, err := compactNowInActiveTestRun(t, engine, mode, compactionInstructionsInput{}); err != nil || !receipt.Committed {

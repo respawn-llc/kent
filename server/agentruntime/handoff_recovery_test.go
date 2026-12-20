@@ -16,7 +16,7 @@ func TestReopenedSessionDoesNotResumeUnfinishedHandoff(t *testing.T) {
 	t.Parallel()
 	store := mustCreateFileTestSession(t)
 	engine := mustNewHandoffTestEngine(t, store, &fakeClient{}, Config{})
-	if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")})); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 		t.Fatalf("persist seed message: %v", err)
 	}
 
@@ -192,7 +192,7 @@ func TestReopenedSessionAfterTriggerHandoffDoesNotRequeueWhenAnyCompactionAlread
 	t.Parallel()
 	store := mustCreateFileTestSession(t)
 	engine := mustNewHandoffTestEngine(t, store, &fakeClient{}, Config{})
-	if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")})); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 		t.Fatalf("persist seed message: %v", err)
 	}
 	handoffCall := persistSuccessfulTriggerHandoff(t, engine, "satisfied-handoff-call")
@@ -229,7 +229,7 @@ func TestReopenedSessionAfterFailedTriggerHandoffDoesNotRequeuePendingHandoff(t 
 	t.Parallel()
 	store := mustCreateFileTestSession(t)
 	engine := mustNewHandoffTestEngine(t, store, &fakeClient{}, Config{})
-	if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")})); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 		t.Fatalf("persist seed message: %v", err)
 	}
 	activeStepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
@@ -241,12 +241,12 @@ func TestReopenedSessionAfterFailedTriggerHandoffDoesNotRequeuePendingHandoff(t 
 			"future_agent_message": "continue",
 		}),
 	}
-	if err := engine.steer(activeStepID, steerSilentMessageIntent(llm.Message{
+	if err := seedMessages(engine, &activeStepID, steeringMessageEventNone, llm.Message{
 		Role:      llm.RoleAssistant,
 		Phase:     textutil.Value(llm.MessagePhaseCommentary),
 		Content:   textutil.Value("handoff"),
 		ToolCalls: []llm.ToolCall{handoffCall},
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("persist trigger-handoff call: %v", err)
 	}
 	recordResultGroupTestCallStart(t, engine, activeStepID, handoffCall)
@@ -294,7 +294,7 @@ func TestManualCompactionClearsQueuedTriggerHandoff(t *testing.T) {
 		},
 	}}
 	engine := mustNewHandoffTestEngine(t, store, client, Config{})
-	if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")})); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 		t.Fatalf("persist seed message: %v", err)
 	}
 	engine.compaction.SetSoonReminderIssued(true)
@@ -393,7 +393,7 @@ func TestReopenedSessionAfterTriggerHandoffUsesStableRequestSessionAndOmitsLinge
 		Usage:     llm.Usage{InputTokens: textutil.Value(200), WindowTokens: 2_000, ContextUsage: &llm.ContextUsage{Tokens: 200, MeasurementPoint: llm.ContextMeasurementInput}},
 	}}}
 	engine := mustNewHandoffTestEngine(t, store, client, Config{})
-	if err := steerInActiveTestRun(t, engine, steerSilentMessageIntent(llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")})); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 		t.Fatalf("persist seed message: %v", err)
 	}
 	persistSuccessfulTriggerHandoff(t, engine, "reopened-handoff-call")
@@ -508,12 +508,12 @@ func persistSuccessfulTriggerHandoff(t *testing.T, engine *Engine, callID string
 			"future_agent_message": "continue",
 		}),
 	}
-	if err := engine.steer(activeStepID, steerSilentMessageIntent(llm.Message{
+	if err := seedMessages(engine, &activeStepID, steeringMessageEventNone, llm.Message{
 		Role:      llm.RoleAssistant,
 		Phase:     textutil.Value(llm.MessagePhaseCommentary),
 		Content:   textutil.Value("handoff"),
 		ToolCalls: []llm.ToolCall{handoffCall},
-	})); err != nil {
+	}); err != nil {
 		t.Fatalf("persist trigger-handoff call: %v", err)
 	}
 	recordResultGroupTestCallStart(t, engine, activeStepID, handoffCall)
