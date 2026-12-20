@@ -1032,6 +1032,13 @@ func (e *Engine) generateRepairAttempt(ctx context.Context, stepID string, conne
 		if err != nil {
 			return successfulRequestCandidate{}, err
 		}
+		// Request preparation may compact the previous Run. Record this Run
+		// only once its generation has been prepared for dispatch.
+		if !e.workflowPromptActive() {
+			if err := e.store.SetHeadlessActive(e.cfg.HeadlessMode); err != nil {
+				return successfulRequestCandidate{}, err
+			}
+		}
 		var emitted atomic.Bool
 		wrapped := callbacks
 		if callbacks.OnAssistantSourceComplete != nil {
