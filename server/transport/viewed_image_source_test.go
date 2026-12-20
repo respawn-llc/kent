@@ -182,7 +182,7 @@ func TestViewedImageHTTPRequiresActiveCore(t *testing.T) {
 		Path:            "original.png",
 		ProtocolVersion: protocol.Version,
 	})
-	gatedGateway, err := NewGateway(&workflowCoreGate{
+	gatedGateway, err := NewStartupGateway(&workflowCoreGate{
 		Core:    fixture.appCore,
 		failure: errors.New("Core is not active"),
 	}, gatewayTestIdentity())

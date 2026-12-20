@@ -26,7 +26,7 @@ func registerBootstrapGatewayBinaryBindings(bindings map[string]gatewayBinaryBin
 		registerBootstrapUnary(bindings, serverService, "GetReadiness", gatewayBinaryPreCoreOrdinary,
 			invokeBinaryServerReadiness, binaryServerReadinessFailure),
 		registerBootstrapUnary(bindings, serverService, "GetUpdateStatus", gatewayBinaryPreCoreOrdinary,
-			invokeBinaryUpdateStatus, binaryUpdateStatusFailure),
+			invokeBinaryUpdateStatus, binaryAuthReadinessFailure),
 		registerBootstrapUnary(bindings, authService, "GetConnections", gatewayBinaryPreCoreOrdinary,
 			invokeBinaryGetConnections, binaryAuthFailure),
 		registerBootstrapUnary(bindings, authService, "ConfigureConnection", gatewayBinaryPreCoreOrdinary,
@@ -47,11 +47,11 @@ func registerBootstrapGatewayBinaryBindings(bindings map[string]gatewayBinaryBin
 }
 
 func invokeBinaryGetConnections(g *Gateway, ctx context.Context, _ *connectionState, req *authpb.GetConnectionsRequest) (*authpb.ConnectionCatalog, error) {
-	return g.deps.ConnectionManagementClient().GetConnections(ctx, req)
+	return g.bootstrap.ConnectionManagementClient().GetConnections(ctx, req)
 }
 
 func invokeBinaryConfigureConnection(g *Gateway, ctx context.Context, _ *connectionState, req *authpb.ConfigureConnectionRequest) (*emptypb.Empty, error) {
-	return g.deps.ConnectionManagementClient().ConfigureConnection(ctx, req)
+	return g.bootstrap.ConnectionManagementClient().ConfigureConnection(ctx, req)
 }
 
 func registerBootstrapUnary[
@@ -79,7 +79,7 @@ func invokeBinaryServerReadiness(
 	_ *connectionState,
 	message *emptypb.Empty,
 ) (*serverpb.GetReadinessSuccess, error) {
-	statusClient := g.deps.ServerStatusClient()
+	statusClient := g.bootstrap.ServerStatusClient()
 	if statusClient == nil {
 		return nil, errors.New("server status client is required")
 	}
@@ -100,7 +100,7 @@ func invokeBinaryUpdateStatus(
 	_ *connectionState,
 	message *emptypb.Empty,
 ) (*serverpb.GetUpdateStatusSuccess, error) {
-	statusClient := g.deps.ServerStatusClient()
+	statusClient := g.bootstrap.ServerStatusClient()
 	if statusClient == nil {
 		return nil, errors.New("server status client is required")
 	}
@@ -117,7 +117,7 @@ func invokeBinaryAuthBootstrapStatus(
 	_ *connectionState,
 	message *authpb.GetBootstrapStatusRequest,
 ) (*authpb.BootstrapStatus, error) {
-	client := g.deps.AuthBootstrapClient()
+	client := g.bootstrap.AuthBootstrapClient()
 	if client == nil {
 		return nil, serverapi.ErrServerAuthRequired
 	}
@@ -125,7 +125,7 @@ func invokeBinaryAuthBootstrapStatus(
 }
 
 func invokeBinaryAuthStartBootstrap(g *Gateway, ctx context.Context, _ *connectionState, message *authpb.StartBootstrapRequest) (*authpb.BootstrapStart, error) {
-	client := g.deps.AuthBootstrapClient()
+	client := g.bootstrap.AuthBootstrapClient()
 	if client == nil {
 		return nil, serverapi.ErrServerAuthRequired
 	}
@@ -138,7 +138,7 @@ func invokeBinaryAuthCompleteBootstrap(
 	_ *connectionState,
 	message *authpb.CompleteBootstrapRequest,
 ) (*authpb.BootstrapCompletion, error) {
-	client := g.deps.AuthBootstrapClient()
+	client := g.bootstrap.AuthBootstrapClient()
 	if client == nil {
 		return nil, serverapi.ErrServerAuthRequired
 	}
@@ -155,7 +155,7 @@ func invokeBinaryAuthStatus(
 	_ *connectionState,
 	message *authpb.GetStatusRequest,
 ) (*authpb.Status, error) {
-	client := g.deps.AuthStatusClient()
+	client := g.bootstrap.AuthStatusClient()
 	if client == nil {
 		return nil, serverapi.ErrServerAuthRequired
 	}
@@ -172,9 +172,9 @@ func invokeBinaryOnboardingFinalize(
 	_ *connectionState,
 	message *onboardingpb.FinalizeRequest,
 ) (*onboardingpb.FinalizeSuccess, error) {
-	client := g.deps.OnboardingFinalizeClient()
+	client := g.bootstrap.OnboardingFinalizeClient()
 	if client == nil {
-		return nil, serverapi.NewServerNotReadyError(serverapi.ServerNotReadyOnboardingRequired, nil, nil)
+		return nil, serverapi.OnboardingRequired()
 	}
 	success, err := client.Finalize(ctx, message)
 	if err != nil {
@@ -189,7 +189,7 @@ func invokeBinaryCapabilityFacts(
 	_ *connectionState,
 	message *capabilitypb.GetFactsRequest,
 ) (*capabilitypb.Facts, error) {
-	client := g.deps.CapabilityFactsClient()
+	client := g.bootstrap.CapabilityFactsClient()
 	if client == nil {
 		return nil, errors.New("capability facts client is required")
 	}
@@ -201,20 +201,6 @@ func invokeBinaryCapabilityFacts(
 }
 
 func binaryServerReadinessFailure(err error) proto.Message {
-	return binaryInternalFailure(err)
-}
-
-func binaryUpdateStatusFailure(err error) proto.Message {
-	if errors.Is(err, serverapi.ErrServerAuthRequired) || errors.Is(err, auth.ErrAuthNotConfigured) {
-		return &authpb.AuthRequiredDetails{}
-	}
-	var notReady *serverapi.ServerNotReadyError
-	if errors.As(err, &notReady) {
-		details, conversionErr := protoapi.ServerNotReadyToProto(notReady)
-		if conversionErr == nil {
-			return details
-		}
-	}
 	return binaryInternalFailure(err)
 }
 
@@ -235,17 +221,7 @@ func binaryAuthReadinessFailure(err error) proto.Message {
 func binaryOnboardingFinalizeFailure(err error) proto.Message {
 	var finalizeErr *serverapi.OnboardingFinalizeError
 	if errors.As(err, &finalizeErr) {
-		converted, conversionErr := protoapi.OnboardingFinalizeErrorToProto(finalizeErr)
-		if conversionErr == nil {
-			return converted
-		}
-	}
-	var notReady *serverapi.ServerNotReadyError
-	if errors.As(err, &notReady) {
-		details, conversionErr := protoapi.ServerNotReadyToProto(notReady)
-		if conversionErr == nil {
-			return details
-		}
+		return finalizeErr.Failure
 	}
 	return binaryInternalFailure(err)
 }

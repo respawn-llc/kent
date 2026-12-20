@@ -32,7 +32,15 @@ var ErrGatewayDependenciesRequired = errors.New("gateway dependencies are requir
 const canceledByClientMessage = "request canceled by client"
 
 type Gateway struct {
-	deps                  GatewayDependencies
+	*gatewayHost
+	deps GatewayDependencies
+}
+
+// A request uses the Core selected at admission. Connection state belongs
+// to the host across activation and across all concurrent requests.
+type gatewayHost struct {
+	bootstrap             GatewayBootstrap
+	activeCore            func() (GatewayDependencies, error)
 	identity              protocol.ServerIdentity
 	registration          gatewayRegistration
 	sessionReattachMu     sync.Mutex
@@ -43,58 +51,29 @@ type Gateway struct {
 	connections           sync.WaitGroup
 }
 
-type GatewayDependencies interface {
-	GatewayServerStatusDependencies
-	GatewayAuthDependencies
-	GatewayCapabilityFactsDependencies
-	GatewaySpeechDependencies
-	GatewayOnboardingDependencies
-	GatewayProjectDependencies
-	GatewaySessionDependencies
-	GatewayChatDependencies
-	GatewayRuntimeDependencies
-	GatewayPromptDependencies
-	GatewayPromptCommandDependencies
-	GatewayProcessDependencies
-	GatewayWorktreeDependencies
-}
-
-type GatewayStartupLifecycle interface {
-	RequireCoreActive() error
-}
-
-type GatewayServerStatusDependencies interface {
+type GatewayBootstrap interface {
 	ServerStatusClient() apicontract.ServerStatusService
-}
-
-type GatewayAuthDependencies interface {
 	AuthBootstrapClient() apicontract.AuthBootstrapService
 	ConnectionManagementClient() apicontract.ConnectionManagementService
 	AuthStatusClient() apicontract.AuthStatusService
-}
-
-type GatewayCapabilityFactsDependencies interface {
 	CapabilityFactsClient() apicontract.CapabilityFactsService
-}
-
-type GatewaySpeechDependencies interface {
-	SpeechClient() apicontract.SpeechService
-}
-
-type GatewayOnboardingDependencies interface {
 	OnboardingFinalizeClient() apicontract.OnboardingFinalizeService
 }
 
-type GatewayProjectDependencies interface {
+type GatewayStartup interface {
+	GatewayBootstrap
+	ActiveCore() (GatewayDependencies, error)
+}
+
+type GatewayDependencies interface {
+	GatewayBootstrap
+	SpeechClient() apicontract.SpeechService
 	MetadataStore() *metadata.Store
 	ProjectID() string
 	ProjectExists(context.Context, string) error
 	ProjectViewClient() apicontract.ProjectViewService
 	WorkflowClient() apicontract.WorkflowService
 	TaskImportClient() apicontract.TaskImportService
-}
-
-type GatewaySessionDependencies interface {
 	SessionBelongsToProject(context.Context, string, string) error
 	ChatSettingsClient() apicontract.ChatSettingsService
 	SessionViewClient() apicontract.SessionViewService
@@ -106,35 +85,17 @@ type GatewaySessionDependencies interface {
 	SessionChatContextOwner() chatcontext.SessionOwner
 	RunPromptClientForProjectWorkspace(context.Context, string, string) (apicontract.RunPromptService, error)
 	RunPromptClientForProjectWorkspaceID(context.Context, string, string) (apicontract.RunPromptService, error)
-}
-
-type GatewayChatDependencies interface {
 	ChatMutationClient() apicontract.ChatMutationService
-}
-
-type GatewayRuntimeDependencies interface {
 	RuntimeControlClient() apicontract.RuntimeControlService
 	RuntimeLiveControlClient() apicontract.RuntimeLiveControlService
-}
-
-type GatewayPromptDependencies interface {
 	AskViewClient() apicontract.AskViewService
 	ApprovalViewClient() apicontract.ApprovalViewService
 	PromptControlClient() apicontract.PromptControlService
 	AttentionNotificationClient() apicontract.AttentionNotificationService
-}
-
-type GatewayPromptCommandDependencies interface {
 	PromptCommandCatalogClientForProjectWorkspace(context.Context, string, string) (apicontract.PromptCommandCatalogService, error)
-}
-
-type GatewayProcessDependencies interface {
 	ProcessViewClient() apicontract.ProcessViewService
 	ProcessObservationClient() apicontract.ProcessObservationService
 	ProcessControlClient() apicontract.ProcessControlService
-}
-
-type GatewayWorktreeDependencies interface {
 	WorktreeClient() apicontract.WorktreeService
 }
 
@@ -165,6 +126,23 @@ type connectionState struct {
 }
 
 func NewGateway(deps GatewayDependencies, identity protocol.ServerIdentity) (*Gateway, error) {
+	g, err := newGatewayHost(deps, identity)
+	if err != nil {
+		return nil, err
+	}
+	return &Gateway{gatewayHost: g, deps: deps}, nil
+}
+
+func NewStartupGateway(deps GatewayStartup, identity protocol.ServerIdentity) (*Gateway, error) {
+	g, err := newGatewayHost(deps, identity)
+	if err != nil {
+		return nil, err
+	}
+	g.activeCore = deps.ActiveCore
+	return &Gateway{gatewayHost: g}, nil
+}
+
+func newGatewayHost(deps GatewayBootstrap, identity protocol.ServerIdentity) (*gatewayHost, error) {
 	if isNilGatewayDependencies(deps) {
 		return nil, ErrGatewayDependenciesRequired
 	}
@@ -179,8 +157,8 @@ func NewGateway(deps GatewayDependencies, identity protocol.ServerIdentity) (*Ga
 		return nil, fmt.Errorf("validate Gateway registration: %w", err)
 	}
 	connectionLifecycle, closeConnections := context.WithCancel(context.Background())
-	return &Gateway{
-		deps:                deps,
+	return &gatewayHost{
+		bootstrap:           deps,
 		identity:            identity,
 		registration:        registration,
 		connectionLifecycle: connectionLifecycle,
@@ -218,7 +196,7 @@ func (g *Gateway) sessionReattachAuthority() (*sessionReattachAuthority, error) 
 	return authority, nil
 }
 
-func isNilGatewayDependencies(deps GatewayDependencies) bool {
+func isNilGatewayDependencies(deps GatewayBootstrap) bool {
 	if deps == nil {
 		return true
 	}
@@ -376,12 +354,15 @@ func (g *Gateway) gatewayRequestScheduleForEstablished(request gatewayEstablishe
 	return gatewayRequestSchedule{kind: gatewayRequestScheduleOrdinary}
 }
 
-func (g *Gateway) requireCoreActive() error {
-	lifecycle, ok := g.deps.(GatewayStartupLifecycle)
-	if !ok {
-		return nil
+func (g *Gateway) activeGateway() (*Gateway, error) {
+	if g.deps != nil {
+		return g, nil
 	}
-	return lifecycle.RequireCoreActive()
+	core, err := g.activeCore()
+	if err != nil {
+		return nil, err
+	}
+	return &Gateway{gatewayHost: g.gatewayHost, deps: core}, nil
 }
 
 func (g *Gateway) receiveEstablishedRequest(ctx context.Context, conn rpcwire.Conn) (gatewayEstablishedRequest, error) {

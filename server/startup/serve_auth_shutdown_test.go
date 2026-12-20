@@ -65,19 +65,19 @@ func TestServeShutdownCancelsSignInBeforeDraining(t *testing.T) {
 				}
 				defer func() { _ = listener.Close() }()
 				previous := localSocketListener
-				localSocketListener = func(config.App) (net.Listener, func(), bool, error) {
-					return listener, func() { _ = listener.Close() }, true, nil
+				localSocketListener = func(config.App) (net.Listener, bool, error) {
+					return listener, true, nil
 				}
 				defer func() { localSocketListener = previous }()
 				shutdown = func() { _ = listener.Close() }
 				expectedError = net.ErrClosed
 			}
 			served := make(chan error, 1)
-			releaseServeTestPortForConfig(server.cfg)
+			releaseServeTestPortForConfig(server.listenConfig())
 			go func() { served <- server.Serve(serveCtx) }()
-			response := waitForServeResponse(t, http.DefaultClient, config.ServerHTTPBaseURL(server.cfg)+protocol.HealthPath)
+			response := waitForServeResponse(t, http.DefaultClient, config.ServerHTTPBaseURL(server.listenConfig())+protocol.HealthPath)
 			_ = response.Body.Close()
-			remote, err := client.DialRemoteURL(t.Context(), config.ServerRPCURL(server.cfg))
+			remote, err := client.DialRemoteURL(t.Context(), config.ServerRPCURL(server.listenConfig()))
 			if err != nil {
 				t.Fatal(err)
 			}
