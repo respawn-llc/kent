@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"core/server/tools"
-	"core/shared/config"
 	"core/shared/imagefileio"
 	"core/shared/toolspec"
 )
@@ -248,11 +247,15 @@ func (t *Tool) resolvePathTarget(path string) (string, error) {
 		candidate = filepath.Join(t.fileAccess.WorkingDirectory().LexicalPath, candidate)
 	}
 	candidate = filepath.Clean(candidate)
-	real, err := config.ResolveExistingPathRealPath(candidate)
+	abs, err := filepath.Abs(candidate)
+	if err != nil {
+		return "", fmt.Errorf("resolve absolute path %q: %w", path, err)
+	}
+	real, err := filepath.EvalSymlinks(abs)
 	if err != nil {
 		return "", fmt.Errorf("resolve path %q: %w", path, err)
 	}
-	return real, nil
+	return filepath.Clean(real), nil
 }
 
 func (t *Tool) logOutsideWorkspaceApproval(outcome tools.FileAccessOutcome) {

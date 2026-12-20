@@ -4,11 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"core/shared/clientui"
 	"core/shared/config"
@@ -453,22 +451,18 @@ func (c *FileAccessCall) authorizePrepared(requestedPath string, resolvedPath st
 
 func (c *FileAccessCall) authorizationReason(resolvedPath string) (*FileAccessReason, error) {
 	p := c.policy
-	insideWorkspace, workspaceErr := p.isWithinTrustedRoot(resolvedPath)
-	if workspaceErr != nil && !errors.Is(workspaceErr, syscall.ENOTDIR) {
-		return nil, fmt.Errorf("workspace boundary check: %w", workspaceErr)
+	insideWorkspace, err := p.isWithinTrustedRoot(resolvedPath)
+	if err != nil {
+		return nil, fmt.Errorf("workspace boundary check: %w", err)
 	}
-	if workspaceErr == nil && insideWorkspace {
+	if insideWorkspace {
 		return fileAccessReason(FileAccessReasonTrustedRoot), nil
 	}
-	if workspaceErr == nil && IsPathInTemporaryDir(resolvedPath) {
+	if IsPathInTemporaryDir(resolvedPath) {
 		return fileAccessReason(FileAccessReasonTemporaryAllow), nil
 	}
-	insideCache := p.isWithinCacheRoot(resolvedPath, c.loadCacheRoots())
-	if insideCache {
+	if p.isWithinCacheRoot(resolvedPath, c.loadCacheRoots()) {
 		return fileAccessReason(FileAccessReasonCacheAllow), nil
-	}
-	if workspaceErr != nil {
-		return nil, fmt.Errorf("workspace boundary check: %w", workspaceErr)
 	}
 	if p.allowOutsideWorkspace {
 		return fileAccessReason(FileAccessReasonConfiguredAllow), nil
@@ -494,18 +488,6 @@ func (c *FileAccessCall) loadCacheRoots() []FilesystemRoot {
 		c.cacheRootsLoaded = true
 	}
 	return c.cacheRoots
-}
-
-func (p *FileAccessPolicy) isWithinCacheRoot(resolvedPath string, cacheRoots []FilesystemRoot) bool {
-	if len(cacheRoots) == 0 {
-		return false
-	}
-	_, inside, resolved, err := inspectNativeCachePath(resolvedPath, cacheRoots, true)
-	if err != nil {
-		slog.Warn("native file cache target path inspection failed", "path", resolvedPath, "error", err)
-		return false
-	}
-	return resolved && inside
 }
 
 func fileAccessReason(reason FileAccessReason) *FileAccessReason {
@@ -562,33 +544,42 @@ func filesystemRootContains(root FilesystemRoot, real string) (bool, error) {
 	if root.RealPath == "" {
 		return false, nil
 	}
-	relative, relErr := filepath.Rel(root.RealPath, real)
-	if relErr == nil && relativePathIsWithinRoot(relative) {
-		return true, nil
+	rel, relErr := filepath.Rel(root.RealPath, real)
+	if relErr == nil {
+		if rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
+			return true, nil
+		}
 	}
+
 	if root.Info == nil {
 		return false, nil
 	}
 
-	inside := false
-	err := walkFilesystemAncestors(real, func(path string, isRoot bool) (bool, error) {
-		info, statErr := os.Stat(path)
+	current := real
+	for {
+		info, statErr := os.Stat(current)
 		if statErr != nil {
-			if errors.Is(statErr, os.ErrNotExist) {
-				if isRoot {
-					return false, fmt.Errorf("stat candidate path %q: %w", real, statErr)
-				}
-				return false, nil
+			if !errors.Is(statErr, os.ErrNotExist) {
+				return false, fmt.Errorf("stat candidate path %q: %w", current, statErr)
 			}
-			return false, fmt.Errorf("stat candidate path %q: %w", path, statErr)
+			next := filepath.Dir(current)
+			if next == current {
+				return false, fmt.Errorf("stat candidate path %q: %w", real, statErr)
+			}
+			current = next
+			continue
 		}
 		if os.SameFile(info, root.Info) {
-			inside = true
 			return true, nil
 		}
-		return false, nil
-	})
-	return inside, err
+		next := filepath.Dir(current)
+		if next == current {
+			break
+		}
+		current = next
+	}
+
+	return false, nil
 }
 
 func filesystemRootLexicallyContains(root string, candidate string) bool {
@@ -599,24 +590,6 @@ func filesystemRootLexicallyContains(root string, candidate string) bool {
 	relative, err := filepath.Rel(root, candidate)
 	return err == nil && relativePathIsWithinRoot(relative) &&
 		filepath.Clean(filepath.Join(root, relative)) == candidate
-}
-
-func walkFilesystemAncestors(path string, visit func(string, bool) (bool, error)) error {
-	current := path
-	for {
-		parent := filepath.Dir(current)
-		stop, err := visit(current, parent == current)
-		if err != nil {
-			return err
-		}
-		if stop {
-			return nil
-		}
-		if parent == current {
-			return nil
-		}
-		current = parent
-	}
 }
 
 func relativePathIsWithinRoot(relative string) bool {

@@ -29,7 +29,7 @@ func IsPathInTemporaryDir(path string) bool {
 	}
 	abs = filepath.Clean(abs)
 	for _, root := range tempFileRoots() {
-		if pathWithinRoot(abs, root) {
+		if pathWithinTemporaryRoot(abs, root) {
 			return true
 		}
 	}
@@ -97,7 +97,7 @@ func existingTemporaryPathAliases(path string) []string {
 	return aliases
 }
 
-func pathWithinRoot(path, root string) bool {
+func pathWithinTemporaryRoot(path, root string) bool {
 	if path == "" || root == "" {
 		return false
 	}

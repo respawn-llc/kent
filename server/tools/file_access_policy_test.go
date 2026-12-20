@@ -62,34 +62,6 @@ func setUserHomeForFileAccessTest(t *testing.T, home string) {
 	t.Setenv("HOME", home)
 }
 
-func TestWorkspacePermissionsAcceptMetadataFreeWindowsCaseAlias(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("Windows filepath.Rel case behavior")
-	}
-	rootPath := filepath.Join(t.TempDir(), "WorkspaceRoot")
-	if err := os.Mkdir(rootPath, 0o755); err != nil {
-		t.Fatalf("create attached Workspace root: %v", err)
-	}
-	alias, ok := findCaseVariantExistingAliasForTest(rootPath)
-	if !ok {
-		t.Skip("filesystem does not provide a case-variant alias")
-	}
-	root := FilesystemRoot{LexicalPath: rootPath, RealPath: rootPath}
-	permissions := NewWorkspacePermissions(func(context.Context, string, string) (*FilesystemRoot, error) {
-		return &root, nil
-	})
-	target := filepath.Join(alias, "fixture.md")
-
-	learned, err := permissions.Learn(t.Context(), "test", target)
-	if err != nil || !learned {
-		t.Fatalf("learn metadata-free attached Workspace = %t, %v", learned, err)
-	}
-	inside, err := permissions.Contains(target)
-	if err != nil || !inside {
-		t.Fatalf("metadata-free attached Workspace contains target = %t, %v", inside, err)
-	}
-}
-
 func TestFileAccessLearnsAttachedRootUntilRuntimeEnds(t *testing.T) {
 	working := t.TempDir()
 	secondary := filesystemRootForTest(t, nonTemporaryDirectoryForTest(t))
