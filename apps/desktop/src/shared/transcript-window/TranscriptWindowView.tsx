@@ -19,6 +19,12 @@ import {
   type TranscriptWindowInput,
   type TranscriptWindowSnapshot,
 } from "@/app-facade";
+import {
+  transcriptBoundary,
+  transcriptPagination,
+  windowEdges,
+  type BoundaryCopy,
+} from "./transcriptWindowBoundaries";
 import "./transcriptWindow.css";
 
 type TranscriptWindowViewInput = Extract<
@@ -94,16 +100,13 @@ export function TranscriptWindowView({
   );
   const entering = useArrivals(items, presentationUpdate, localMessages);
   const observeViewport = useHistoryViewportObserver(snapshot, emitInput);
-  const older = snapshot?.older ?? null;
-  const newer = snapshot?.newer ?? null;
-  const olderAvailable = older?.cursor != null;
-  const newerAvailable = newer?.cursor != null;
+  const { olderAvailable, newerAvailable, older, newer, opening, thinkingStatus } = windowEdges(snapshot);
   const olderPage = transcriptPagination(older);
   const newerPage = transcriptPagination(newer);
   const following = atEnd && !newerAvailable;
   const nativeRequest = useTranscriptEndRequest(
     {
-      opening: snapshot?.opening.kind ?? "local",
+      opening,
       update: presentationUpdate,
       explicit: scrollRequest,
       selection: snapshot?.selection,
@@ -187,7 +190,7 @@ export function TranscriptWindowView({
                 item={item}
                 tailFailure={tailFailure}
                 slots={slots}
-                thinkingStatus={snapshot?.thinkingStatus ?? null}
+                thinkingStatus={thinkingStatus}
               />
             </AnimatedReveal>
           );
@@ -376,14 +379,6 @@ function ViewItemContent({
     case "reviewer_error":
       return slots.notice(item);
   }
-}
-
-function transcriptPagination(boundary: TranscriptWindowSnapshot["older"] | null) {
-  return {
-    available: boundary !== null && boundary.cursor !== null && boundary.kind !== "error",
-    fetching: boundary?.kind === "loading",
-    key: boundary?.cursor?.toString(),
-  };
 }
 
 type TranscriptEndInput = Readonly<{
@@ -646,11 +641,6 @@ function needsExactTailFollow(
   );
 }
 
-type BoundaryCopy = Readonly<{
-  retryLabel: string;
-  errorMessage: (error: Error) => string;
-}>;
-
 function insertGapBoundaries(
   items: readonly TranscriptSourceItem[],
   snapshot: TranscriptWindowSnapshot | null,
@@ -678,14 +668,4 @@ function insertGapBoundaries(
     }
     return [...placement.before, item, ...placement.after];
   });
-}
-
-function transcriptBoundary(
-  boundary: TranscriptWindowSnapshot[TranscriptDirection] | null,
-  copy: BoundaryCopy,
-  onRetry: () => void,
-): VirtualizedInfiniteListBoundaryState | undefined {
-  if (boundary?.kind === "loading") return { state: "loading" };
-  if (boundary?.kind !== "error") return undefined;
-  return { state: "error", message: copy.errorMessage(boundary.error), retryLabel: copy.retryLabel, onRetry };
 }
