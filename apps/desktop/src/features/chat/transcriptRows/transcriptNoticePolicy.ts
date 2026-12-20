@@ -35,9 +35,7 @@ export const decisionNoticeKeys = {
   [NoticeReason.DECISION_FIT_FAILURE]: "chatTranscript.notice.decision_fit_failure",
 } as const;
 
-export function decisionNoticeReason(
-  reason: NoticeReason,
-): reason is keyof typeof decisionNoticeKeys {
+export function decisionNoticeReason(reason: NoticeReason): reason is keyof typeof decisionNoticeKeys {
   return Object.hasOwn(decisionNoticeKeys, reason);
 }
 

@@ -17,45 +17,42 @@ it.each(
     ["Use the approved fixture.\n\n---\n\nCheck its output."],
     ["Use the approved fixture.", "Keep **this text** literal.\nCheck the final output."],
   ].map((instructions) => ({ instructions })),
-)(
-  "shows a disclosure only for nonempty preserved instructions: $instructions",
-  async ({ instructions }) => {
-    const user = userEvent.setup();
-    const row = committed(
-      1,
-      {
-        case: "notice",
-        value: {
-          reason: NoticeReason.PRESERVED_INSTRUCTIONS,
-          severity: NoticeSeverity.INFO,
-          preservedInstructions: instructions,
-        },
+)("shows a disclosure only for nonempty preserved instructions: $instructions", async ({ instructions }) => {
+  const user = userEvent.setup();
+  const row = committed(
+    1,
+    {
+      case: "notice",
+      value: {
+        reason: NoticeReason.PRESERVED_INSTRUCTIONS,
+        severity: NoticeSeverity.INFO,
+        preservedInstructions: instructions,
       },
-      { visibility: EntryVisibility.ONGOING_COLLAPSED },
-    );
-    const view = render(
-      <TestAppProviders skipAnimations services={createTestServices([])}>
-        <TranscriptNoticeRow row={row} />
-      </TestAppProviders>,
-    );
-    if (instructions.length === 0) {
-      expect(view.container).toBeEmptyDOMElement();
-      return;
-    }
-    const summary = appI18n.t("chatTranscript.notice.preservedInstructions", { count: instructions.length });
-    expect(screen.getByText(summary)).toBeVisible();
-    expect(view.container.textContent).toBe(summary);
-    await user.click(screen.getByRole("button", { name: appI18n.t("app.expand") }));
-    const expanded = instructions.join("\n\n");
-    await waitFor(() => {
-      expect(view.container.textContent).toContain(expanded);
-    });
-    await user.click(screen.getByRole("button", { name: appI18n.t("chatTranscript.copy") }));
-    await waitFor(async () => {
-      expect(await navigator.clipboard.readText()).toBe(expanded);
-    });
-  },
-);
+    },
+    { visibility: EntryVisibility.ONGOING_COLLAPSED },
+  );
+  const view = render(
+    <TestAppProviders skipAnimations services={createTestServices([])}>
+      <TranscriptNoticeRow row={row} />
+    </TestAppProviders>,
+  );
+  if (instructions.length === 0) {
+    expect(view.container).toBeEmptyDOMElement();
+    return;
+  }
+  const summary = appI18n.t("chatTranscript.notice.preservedInstructions", { count: instructions.length });
+  expect(screen.getByText(summary)).toBeVisible();
+  expect(view.container.textContent).toBe(summary);
+  await user.click(screen.getByRole("button", { name: appI18n.t("app.expand") }));
+  const expanded = instructions.join("\n\n");
+  await waitFor(() => {
+    expect(view.container.textContent).toContain(expanded);
+  });
+  await user.click(screen.getByRole("button", { name: appI18n.t("chatTranscript.copy") }));
+  await waitFor(async () => {
+    expect(await navigator.clipboard.readText()).toBe(expanded);
+  });
+});
 
 it("keeps the complete connection-switch warning visible without disclosure", async () => {
   const previous = "previous-connection-".repeat(50);
