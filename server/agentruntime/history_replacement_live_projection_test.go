@@ -31,15 +31,7 @@ func TestRemoteCompactionReplacementOwnsExactlyOneTranscriptSummary(t *testing.T
 		CompactionMode: "native",
 		OnEvent:        func(event Event) { events = append(events, event) },
 	})
-	if err := steerTestActiveStep(engine,
-		"input",
-		steerMessagesWithPersistenceIntent(
-			steeringPriorityNormal,
-			steeringMessageEventNone,
-			true,
-			[]llm.Message{{Role: llm.RoleUser, Content: textutil.Value(preservedUserMessage)}},
-		),
-	); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value(preservedUserMessage)}); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 	scheduleManualCompactionAndWait(t, engine)
@@ -116,14 +108,14 @@ func assertSingleCompactionSummaryAndPreservedUserFact(
 		if fact.Kind != TranscriptCommittedRowFactNotice || fact.Notice == nil {
 			continue
 		}
-		switch fact.Notice.MessageType {
-		case llm.MessageTypeCompactionSummary:
+		switch {
+		case fact.Notice.MessageType == llm.MessageTypeCompactionSummary:
 			summaries++
-		case llm.MessageTypeCompactionPreservedUserMessage:
-			if fact.Notice.DiagnosticDetail != wantPreservedUserMessage {
+		case fact.Notice.Reason == transcript.NoticeReasonPreservedInstructions:
+			if !reflect.DeepEqual(fact.Notice.PreservedInstructions, []string{wantPreservedUserMessage}) {
 				t.Fatalf(
-					"preserved user detail = %q, want %q",
-					fact.Notice.DiagnosticDetail,
+					"preserved instructions = %q, want one instruction %q",
+					fact.Notice.PreservedInstructions,
 					wantPreservedUserMessage,
 				)
 			}
@@ -168,30 +160,19 @@ func TestHistoryReplacementProjectsPreservedUserContextWithoutReplayingUserTurns
 		},
 	})
 
-	if err := steerTestActiveStep(engine,
-		"compaction",
+	if err := steerInActiveTestRun(t, engine,
 		steerTestPreparedHistoryIntent("local", compactionModeAuto, 1, nil, preparedCompactionHistory{items: items}),
 	); err != nil {
 		t.Fatalf("persist history replacement: %v", err)
 	}
 
 	live := make([]TranscriptCommittedRowFact, 0)
-	projectedRows := 0
 	for index := range events {
 		event := events[index]
 		if event.Kind != EventLocalEntryAdded || !event.LocalEntryProjected {
 			continue
 		}
-		if !event.CommittedEntryStartSet ||
-			event.CommittedEntryStart != projectedRows ||
-			event.CommittedEntryCount != projectedRows+1 {
-			t.Fatalf("projected row coordinates = %+v at index %d", event, projectedRows)
-		}
-		projectedRows++
 		live = append(live, TranscriptCommittedRowFactsFromEvent(event)...)
-	}
-	if projectedRows == 0 || len(live) == 0 {
-		t.Fatalf("history replacement emitted no projected transcript facts: %+v", events)
 	}
 	if len(live) != 4 {
 		t.Fatalf("projected transcript facts = %+v, want summary, two preserved messages, and environment", live)
@@ -302,9 +283,8 @@ func TestEligibleHistoryReplacementTimestampParityAcrossPersistedAndLiveProjecti
 			Content:     textutil.Value("replacement summary"),
 		},
 	})
-	if err := steerTestActiveStep(
-		engine,
-		"eligible replacement",
+	if err := steerInActiveTestRun(
+		t, engine,
 		steerTestPreparedHistoryIntent("local", compactionModeAuto, 1, nil, preparedCompactionHistory{items: items}),
 	); err != nil {
 		t.Fatalf("persist eligible history replacement: %v", err)

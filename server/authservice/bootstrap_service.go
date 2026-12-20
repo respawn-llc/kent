@@ -37,7 +37,7 @@ func (s *BootstrapService) GetBootstrapStatus(ctx context.Context, req *authpb.G
 	method := authstatus.ConnectionAuthMethod(snapshot.connection.Definition)
 	status := &authpb.BootstrapStatus{
 		ConnectionId: string(snapshot.connection.ID), Method: method,
-		AuthReady: snapshot.failure == nil, AuthRequired: method != authpb.AuthMethod_AUTH_METHOD_NONE,
+		AuthReady: snapshot.failure == nil,
 	}
 	switch method {
 	case authpb.AuthMethod_AUTH_METHOD_OAUTH:
@@ -170,7 +170,7 @@ func (s *BootstrapService) CompleteBootstrap(_ context.Context, req *authpb.Comp
 	if snapshot.failure != nil {
 		return nil, snapshot.failure
 	}
-	result := &authpb.BootstrapCompletion{ConnectionId: string(snapshot.connection.ID), Method: method, AuthReady: true}
+	result := &authpb.BootstrapCompletion{ConnectionId: string(snapshot.connection.ID), Method: method}
 	if snapshot.oauth != nil {
 		result.AccountId = textutil.OptionalTrimmedString(snapshot.oauth.AccountID)
 		result.Email = textutil.OptionalTrimmedString(snapshot.oauth.Email)

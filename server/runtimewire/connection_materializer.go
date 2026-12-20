@@ -5,24 +5,20 @@ import (
 	"fmt"
 
 	"core/server/agentruntime"
+	"core/server/launch"
 	"core/server/llm"
 	"core/server/sessionstore"
+	"core/server/workflowruntime"
 	"core/shared/config"
 )
 
 func materializeConnection(
 	store *session.Store,
-	settings config.Settings,
-	opts RuntimeWiringOptions,
+	opts RuntimeInputs,
+	purpose RuntimeClientPurpose,
 	newClient func(config.Settings, RuntimeClientPurpose, RuntimeClientFactory, llm.ProviderCapabilities) (llm.Client, error),
 ) (*runtime.PreparedConnection, error) {
-	capabilities, err := llm.ResolveEffectiveProviderCapabilities(store.Meta().Locked, settings)
-	if err != nil {
-		return nil, err
-	}
-	if opts.ProviderCapabilitiesOverride != nil {
-		capabilities = *opts.ProviderCapabilitiesOverride
-	}
+	settings := opts.Settings
 	definition, err := settings.SelectedConnection()
 	if err != nil {
 		return nil, err
@@ -31,41 +27,74 @@ func materializeConnection(
 	if err != nil {
 		return nil, err
 	}
-	transportCapabilities, err := llm.ResolveConnectionCapabilities(definition)
+	provider, err := llm.ResolveProviderConnection(definition)
 	if err != nil {
 		return nil, err
 	}
-	capabilities = llm.EffectiveProviderCapabilities(&capabilities, transportCapabilities)
-	estimator, err := llm.ResolveConnectionTokenEstimator(definition)
-	if err != nil {
-		return nil, err
+	meta := store.Meta()
+	if snapshot := meta.WorkflowSnapshot; purpose == RuntimeClientPurposeWorkflow && snapshot != nil &&
+		snapshot.CompletionMode == workflowruntime.CompletionModeStructuredOutput && !workflowruntime.ProviderSupportsStructuredOutput(provider.Capabilities) {
+		return nil, workflowruntime.ErrStructuredOutputUnsupported
 	}
-	variant, err := llm.ResolveConnectionVariant(definition)
-	if err != nil {
-		return nil, err
-	}
+	capabilities := provider.RequestCapabilities(meta.Locked, opts.ProviderCapabilitiesOverride)
 	client := opts.Client
+	if opts.PreparedClient != nil {
+		client, err = opts.PreparedClient.takeIfBound(*id, definition)
+		if err != nil {
+			return nil, fmt.Errorf("close superseded provider client: %w", err)
+		}
+	}
 	if client == nil {
-		client, err = newClient(settings, RuntimeClientPurposeMain, opts.ClientFactory, capabilities)
+		client, err = newClient(settings, purpose, opts.ClientFactory, capabilities)
 		if err != nil {
 			return nil, err
 		}
 	}
 	return &runtime.PreparedConnection{
-		ID: id, Client: client, TokenEstimator: estimator,
-		RequestCapabilities: capabilities, TransportCapabilities: transportCapabilities,
-		RawImageOriginalDetail: variant.Variant.Capabilities.IsOpenAIFirstParty,
+		ID: id, Client: client, TokenEstimator: provider.TokenEstimator,
+		RequestCapabilities: capabilities, TransportCapabilities: provider.Capabilities,
+		RawImageOriginalDetail: provider.Registration.Variant.Capabilities.IsOpenAIFirstParty,
 	}, nil
 }
 
 func connectionMaterializer(
 	store *session.Store,
-	active config.Settings,
-	opts RuntimeWiringOptions,
+	opts RuntimeInputs,
+	purpose RuntimeClientPurpose,
+	rotation *launch.ConnectionRotation,
+	loadWorkspace config.WorkspaceLoader,
 	newClient func(config.Settings, RuntimeClientPurpose, RuntimeClientFactory, llm.ProviderCapabilities) (llm.Client, error),
 ) runtime.ConnectionResolver {
+	active := opts.Settings
+	prepare := func(selection *config.ConnectionSelection, definitions map[config.ConnectionID]config.ProviderConnection) (*runtime.PreparedConnection, error) {
+		replacement := opts
+		replacement.Client = nil
+		replacement.PreparedClient = nil
+		replacement.Settings.Connection, replacement.Settings.Connections = selection, definitions
+		return materializeConnection(store, replacement, purpose, newClient)
+	}
 	return func(ctx context.Context, request runtime.ConnectionSelectionRequest) (*runtime.PreparedConnection, error) {
-		rotation := opts.ConnectionRotation
+		if request.Reason == runtime.ConnectionRemoved {
+			if request.Failed == nil || *request.Failed != request.Current {
+				return nil, nil
+			}
+			app, err := loadWorkspace(opts.FilesystemContext.Access.WorkingDirectory.LexicalPath, opts.MainWorkspaceRoot, config.LoadOptions{})
+			if err != nil {
+				return nil, err
+			}
+			target, err := (launch.Planner{Config: app, Rotation: rotation}).SelectedSessionPromptFacingTargetFromMeta(ctx, store.Meta(), true)
+			if err != nil {
+				return nil, err
+			}
+			id, err := target.Settings.Connection.ConcreteID()
+			if err != nil {
+				return nil, err
+			}
+			if _, attempted := request.Visited[*id]; attempted {
+				return nil, fmt.Errorf("replacement connection %q was already attempted", *id)
+			}
+			return prepare(target.Settings.Connection, target.Settings.Connections)
+		}
 		if !rotation.FallbackEnabled() {
 			return nil, nil
 		}
@@ -93,10 +122,6 @@ func connectionMaterializer(
 		if id == request.Current {
 			return nil, nil
 		}
-		settings := active
-		settings.Connection = config.SingleConnection(id)
-		replacementOptions := opts
-		replacementOptions.Client = nil
-		return materializeConnection(store, settings, replacementOptions, newClient)
+		return prepare(config.SingleConnection(id), active.Connections)
 	}
 }

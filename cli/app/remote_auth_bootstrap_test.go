@@ -62,14 +62,13 @@ func (c *stubAuthBootstrapClient) CompleteBootstrap(_ context.Context, req *auth
 	if c.completeResp != nil {
 		return c.completeResp, nil
 	}
-	return &authpb.BootstrapCompletion{AuthReady: true, Method: authpb.AuthMethod_AUTH_METHOD_OAUTH, ConnectionId: "test"}, nil
+	return &authpb.BootstrapCompletion{Method: authpb.AuthMethod_AUTH_METHOD_OAUTH, ConnectionId: "test"}, nil
 }
 
 func TestRemoteAuthReadinessAllowsOptionalAuthForHeadlessClients(t *testing.T) {
 	connection := config.ConnectionID("connection")
 	remote := &stubAuthBootstrapClient{status: &authpb.BootstrapStatus{
-		Method:       authpb.AuthMethod_AUTH_METHOD_NONE,
-		AuthRequired: false,
+		Method: authpb.AuthMethod_AUTH_METHOD_NONE,
 	}}
 
 	if err := ensureRemoteAuthReady(t.Context(), remote, config.Settings{Connection: config.SingleConnection(connection)}, newHeadlessAuthInteractor()); err != nil {
@@ -85,7 +84,6 @@ func TestRemoteAuthReadinessBootstrapsAPIKeyForHeadlessClients(t *testing.T) {
 	remote := &stubAuthBootstrapClient{status: &authpb.BootstrapStatus{
 		Method:       authpb.AuthMethod_AUTH_METHOD_API_KEY,
 		ConnectionId: string(connection),
-		AuthRequired: true,
 	}}
 
 	if err := ensureRemoteAuthReady(t.Context(), remote, config.Settings{Connection: config.SingleConnection(connection)}, newHeadlessAuthInteractor()); err != nil {
@@ -100,12 +98,28 @@ func TestRemoteAuthReadinessBootstrapsAPIKeyForHeadlessClients(t *testing.T) {
 	}
 }
 
+func TestRemoteAuthReadinessReturnsAPIKeyBootstrapFailure(t *testing.T) {
+	connection := config.ConnectionID("connection")
+	failure := serverapi.NewConnectionFailure(authpb.ConnectionFailureReason_CONNECTION_FAILURE_REASON_NOT_FOUND, &connection)
+	remote := &stubAuthBootstrapClient{
+		status: &authpb.BootstrapStatus{
+			Method:       authpb.AuthMethod_AUTH_METHOD_API_KEY,
+			ConnectionId: string(connection),
+		},
+		completeErr: failure,
+	}
+
+	err := ensureRemoteAuthReady(t.Context(), remote, config.Settings{Connection: config.SingleConnection(connection)}, newHeadlessAuthInteractor())
+	if !errors.Is(err, failure) {
+		t.Fatalf("ensureRemoteAuthReady error = %v, want server credential failure", err)
+	}
+}
+
 func TestRemoteAuthReadinessReportsUnavailableOAuthForHeadlessClients(t *testing.T) {
 	connection := config.ConnectionID("connection")
 	remote := &stubAuthBootstrapClient{status: &authpb.BootstrapStatus{
 		Method:         authpb.AuthMethod_AUTH_METHOD_OAUTH,
 		ConnectionId:   "connection",
-		AuthRequired:   true,
 		SupportedModes: []authpb.BootstrapMode{authpb.BootstrapMode_BOOTSTRAP_MODE_DEVICE_CODE},
 	}}
 
@@ -121,8 +135,7 @@ func TestRemoteAuthReadinessReportsUnavailableOAuthForHeadlessClients(t *testing
 func TestRemoteAuthReadinessRequiresInteractorForUnreadyAuth(t *testing.T) {
 	connection := config.ConnectionID("connection")
 	remote := &stubAuthBootstrapClient{status: &authpb.BootstrapStatus{
-		Method:       authpb.AuthMethod_AUTH_METHOD_NONE,
-		AuthRequired: false,
+		Method: authpb.AuthMethod_AUTH_METHOD_OAUTH,
 	}}
 
 	err := ensureRemoteAuthReady(t.Context(), remote, config.Settings{Connection: config.SingleConnection(connection)}, nil)
@@ -171,7 +184,6 @@ func TestRemoteAuthBootstrapForwardsDeviceContinuation(t *testing.T) {
 
 func testRemoteDeviceContinuation(t *testing.T, protocol authpb.ConnectionProtocol) {
 	remote := &stubAuthBootstrapClient{status: &authpb.BootstrapStatus{
-		AuthRequired:   true,
 		SupportedModes: []authpb.BootstrapMode{authpb.BootstrapMode_BOOTSTRAP_MODE_DEVICE_CODE},
 	}, protocol: &protocol}
 	opened := false
@@ -234,7 +246,6 @@ func TestRemoteAuthBootstrapHybridBrowserAcceptsCallbackOrPaste(t *testing.T) {
 			listener := &stubOAuthCallbackListener{callback: authui.OAuthBrowserCallback{Code: "code-1"}}
 			remote := &stubAuthBootstrapClient{status: &authpb.BootstrapStatus{
 				AuthReady:         false,
-				AuthRequired:      true,
 				CallbackTransport: &authpb.BootstrapCallbackTransport{BindAddress: "127.0.0.1:1455", RedirectHost: "localhost", CallbackPath: "/auth/callback"},
 				SupportedModes: []authpb.BootstrapMode{
 					authpb.BootstrapMode_BOOTSTRAP_MODE_BROWSER_CALLBACK_URL,
@@ -268,7 +279,6 @@ func TestRemoteAuthBootstrapHybridBrowserCancelClosesListener(t *testing.T) {
 	listener := &stubOAuthCallbackListener{}
 	remote := &stubAuthBootstrapClient{status: &authpb.BootstrapStatus{
 		AuthReady:         false,
-		AuthRequired:      true,
 		CallbackTransport: &authpb.BootstrapCallbackTransport{BindAddress: "127.0.0.1:1455", RedirectHost: "localhost", CallbackPath: "/auth/callback"},
 		SupportedModes: []authpb.BootstrapMode{
 			authpb.BootstrapMode_BOOTSTRAP_MODE_BROWSER_CALLBACK_URL,
@@ -304,7 +314,6 @@ func TestRemoteAuthBootstrapRejectsMismatchedOAuthState(t *testing.T) {
 	listener := &stubOAuthCallbackListener{}
 	remote := &stubAuthBootstrapClient{status: &authpb.BootstrapStatus{
 		AuthReady:         false,
-		AuthRequired:      true,
 		CallbackTransport: &authpb.BootstrapCallbackTransport{BindAddress: "127.0.0.1:1455", RedirectHost: "localhost", CallbackPath: "/auth/callback"},
 		SupportedModes: []authpb.BootstrapMode{
 			authpb.BootstrapMode_BOOTSTRAP_MODE_BROWSER_CALLBACK_URL,

@@ -8,6 +8,7 @@ import (
 	"core/server/core"
 	"core/server/metadata"
 	"core/server/sessionstore"
+	shelltool "core/server/tools/shell"
 	"core/server/worktreeservice"
 	remoteclient "core/shared/client"
 	"core/shared/config"
@@ -41,13 +42,10 @@ import (
 
 func TestGatewaySessionAttachEstablishesProjectForUnboundServer(t *testing.T) {
 	appCore, server := newUnboundGatewayTestServer(t)
-	binding, err := appCore.MetadataStore().RegisterWorkspaceBinding(
-		context.Background(),
-		appCore.Config().WorkspaceRoot,
-	)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, appCore.MetadataStore(),
+
+		appCore.Config().WorkspaceRoot)
+
 	store, err := session.Create(
 		filepath.Join(appCore.Config().PersistenceRoot, "projects", binding.ProjectID, "sessions"),
 		filepath.Base(appCore.Config().WorkspaceRoot),
@@ -101,10 +99,10 @@ func newGatewayTestServer(t *testing.T) (*core.Core, *httptest.Server) {
 	return appCore, server
 }
 
-func newGatewayTestServerWithAuth(t *testing.T, ready bool) (*core.Core, *httptest.Server, serverbootstrap.AuthSupport) {
+func newGatewayTestServerWithAuth(t *testing.T, ready bool) (*core.Core, *httptest.Server, *shelltool.Manager) {
 	t.Helper()
-	appCore, authSupport := newGatewayTestCore(t, true, ready)
-	return appCore, newGatewayHTTPTestServer(t, appCore), authSupport
+	appCore, background := newGatewayTestCore(t, true, ready)
+	return appCore, newGatewayHTTPTestServer(t, appCore), background
 }
 
 func newUnboundGatewayTestServer(t *testing.T) (*core.Core, *httptest.Server) {
@@ -116,17 +114,17 @@ func newUnboundGatewayTestServer(t *testing.T) (*core.Core, *httptest.Server) {
 	return appCore, newGatewayHTTPTestServer(t, appCore)
 }
 
-func newGatewayTestCore(t *testing.T, bindWorkspace bool, ready bool) (*core.Core, serverbootstrap.AuthSupport) {
+func newGatewayTestCore(t *testing.T, bindWorkspace bool, ready bool) (*core.Core, *shelltool.Manager) {
 	t.Helper()
 	return newGatewayTestCoreWithStore(t, bindWorkspace, ready, testsetup.OpenMemoryRecordStore, false, false)
 }
 
-func newFileGatewayTestCore(t *testing.T, bindWorkspace bool, ready bool) (*core.Core, serverbootstrap.AuthSupport) {
+func newFileGatewayTestCore(t *testing.T, bindWorkspace bool, ready bool) (*core.Core, *shelltool.Manager) {
 	t.Helper()
 	return newGatewayTestCoreWithStore(t, bindWorkspace, ready, testsetup.OpenStore, false, true)
 }
 
-func newGatewayTestCoreWithStore(t *testing.T, bindWorkspace bool, ready bool, open func(testing.TB, string) *metadata.Store, emulateGit, fileSettings bool) (*core.Core, serverbootstrap.AuthSupport) {
+func newGatewayTestCoreWithStore(t *testing.T, bindWorkspace bool, ready bool, open func(testing.TB, string) *metadata.Store, emulateGit, fileSettings bool) (*core.Core, *shelltool.Manager) {
 	t.Helper()
 	home := t.TempDir()
 	workspace := t.TempDir()
@@ -144,11 +142,9 @@ func newGatewayTestCoreWithStore(t *testing.T, bindWorkspace bool, ready bool, o
 		gitInspector = worktree.NewGitInspector(git)
 	}
 	if bindWorkspace {
-		if _, err := metadataStore.RegisterWorkspaceBinding(t.Context(), workspace); err != nil {
-			t.Fatalf("RegisterWorkspaceBinding: %v", err)
-		}
+		testsetup.ProjectForWorkspace(t, metadataStore, workspace)
+
 	}
-	authSupport := newGatewayTestAuthSupport(t, resolved.Config.PersistenceRoot, ready)
 	resolved.Config.Settings = testsetup.ProviderSettings(resolved.Config.Settings)
 	if !ready {
 		id, err := resolved.Config.Settings.Connection.ConcreteID()
@@ -166,6 +162,7 @@ func newGatewayTestCoreWithStore(t *testing.T, bindWorkspace bool, ready bool, o
 		resolved.Config = testsetup.ProgrammaticConfigAt(resolved.Config.PersistenceRoot, workspace, resolved.Config.Settings, testsetup.OmitReviewerContextWindow)
 		loaders = testsetup.StaticConfigLoaders(resolved.Config)
 	}
+	authSupport := newGatewayTestAuthSupport(t, resolved.Config.PersistenceRoot, ready, loaders)
 	background, err := serverbootstrap.BuildShellManager(resolved.Config)
 	if err != nil {
 		t.Fatalf("BuildShellManager: %v", err)
@@ -175,12 +172,11 @@ func newGatewayTestCoreWithStore(t *testing.T, bindWorkspace bool, ready bool, o
 		MetadataStore: metadataStore,
 		GitInspector:  gitInspector,
 		OpenRunLog:    testsetup.OpenMemoryRunLog,
-		ConfigLoaders: loaders,
 	})
 	if err != nil {
 		t.Fatalf("core.New: %v", err)
 	}
-	return appCore, authSupport
+	return appCore, background
 }
 
 func newGatewayHTTPTestServer(t *testing.T, appCore *core.Core) *httptest.Server {

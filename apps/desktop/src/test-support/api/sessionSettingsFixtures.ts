@@ -27,14 +27,12 @@ export function openSessionSettingsSubscription(transport: FakeRpcTransport): vo
 export function emitSessionSettingsSnapshot(
   transport: FakeRpcTransport,
   sessionID: string,
-  name: string | null,
   questionsEnabled: boolean,
 ): void {
   transport.emitDescriptor(
     ChatSettingsService.method.subscribe,
     ChatSettingsService.method.event,
     create(SettingsSnapshotSchema, {
-      sessionName: name ?? undefined,
       session: { sessionId: sessionID },
       settings: {
         selectedAgent: { role: "default", model: "local", thinking: "none" },

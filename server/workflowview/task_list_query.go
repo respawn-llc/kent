@@ -157,7 +157,7 @@ func (l *TaskList) queryRows(ctx context.Context, req workflowTaskListQueryReque
 		if !row.ID.Valid {
 			continue
 		}
-		statusFact, err := l.projection.DecodeStatus(TaskStatusInput{
+		status, err := decodeStatus(taskStatusInput{
 			TaskID:             row.ID.String,
 			Kind:               row.Kind.String,
 			NodeIDsJSON:        row.NodeIdsJson.String,
@@ -199,7 +199,7 @@ func (l *TaskList) queryRows(ctx context.Context, req workflowTaskListQueryReque
 			CreatedAt:    timestamppb.New(time.UnixMilli(row.CreatedAtUnixMs.Int64)),
 			UpdatedAt:    timestamppb.New(time.UnixMilli(row.UpdatedAtUnixMs.Int64)),
 			ColumnKeys:   columnKeys,
-			Status:       statusFact.Status,
+			Status:       status,
 		})
 	}
 	return result, nil

@@ -119,7 +119,6 @@ func TestQueuedUserMessageFlushAfterFinalAssistantWithReasoningPublishesReasonin
 			committedEvents,
 		)
 	}
-	assertRuntimeEventsAdvanceCommittedFrontierContiguously(t, committedEvents)
 }
 
 func committedTranscriptEventsWithEntries(events []Event) []Event {
@@ -128,40 +127,12 @@ func committedTranscriptEventsWithEntries(events []Event) []Event {
 		if !evt.CommittedTranscriptChanged {
 			continue
 		}
-		if len(TranscriptEntriesFromEvent(evt)) == 0 {
+		if len(TranscriptCommittedRowFactsFromEvent(evt)) == 0 {
 			continue
 		}
 		out = append(out, evt)
 	}
 	return out
-}
-
-func assertRuntimeEventsAdvanceCommittedFrontierContiguously(t *testing.T, events []Event) {
-	t.Helper()
-	if len(events) == 0 {
-		t.Fatal("expected committed transcript events")
-	}
-	frontier := -1
-	for _, evt := range events {
-		entries := TranscriptEntriesFromEvent(evt)
-		if len(entries) == 0 {
-			continue
-		}
-		if !evt.CommittedEntryStartSet {
-			t.Fatalf("committed transcript event missing start: %+v", evt)
-		}
-		eventEnd := evt.CommittedEntryStart + len(entries)
-		if frontier >= 0 && eventEnd <= frontier {
-			if evt.Kind == EventToolCallStarted {
-				continue
-			}
-			t.Fatalf("committed transcript event range overlaps previous emitted range: frontier=%d event=%+v entries=%+v all=%+v", frontier, evt, entries, events)
-		}
-		if frontier >= 0 && evt.CommittedEntryStart != frontier {
-			t.Fatalf("committed transcript event range is not contiguous: frontier=%d event=%+v entries=%+v all=%+v", frontier, evt, entries, events)
-		}
-		frontier = eventEnd
-	}
 }
 
 func TestModelResponseEventCarriesContextUsage(t *testing.T) {
@@ -237,7 +208,7 @@ func TestRequestMessagesPreserveANSIEscapes(t *testing.T) {
 
 	eng := mustNewTestEngine(t, store, client, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{})
 
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value(seedContent)}})); err != nil {
+	if err := seedMessages(eng, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value(seedContent)}); err != nil {
 		t.Fatalf("append seed message: %v", err)
 	}
 
@@ -359,11 +330,7 @@ func TestQueuedUserMessageOwnerDiscardRemovesExactEntry(t *testing.T) {
 		t.Fatal("expected duplicate queued item removed")
 	}
 
-	messageFlow := eng.messageFlow.(*defaultMessageLifecycle)
-	var messages []QueuedUserMessage
-	if messageFlow != nil && messageFlow.queue != nil {
-		messages = messageFlow.queue.Snapshot()
-	}
+	messages := eng.messageFlow.PendingUserMessages()
 	if len(messages) != 2 || messages[0].ID != first.ID || mustQueuedUserMessageText(t, messages[0]) != "same" || mustQueuedUserMessageText(t, messages[1]) != "other" {
 		t.Fatalf("unexpected pending queue after discard: %+v", messages)
 	}
@@ -388,7 +355,7 @@ func TestContextUsageUsesLastUsageWhenAvailable(t *testing.T) {
 func TestContextUsageFallsBackToEstimatedTokens(t *testing.T) {
 	t.Parallel()
 	eng := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{ContextWindowTokens: 410_000})
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("estimate me")}})); err != nil {
+	if err := seedMessages(eng, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("estimate me")}); err != nil {
 		t.Fatalf("append message: %v", err)
 	}
 
@@ -426,7 +393,7 @@ func TestContextUsageUsesEstimatedTokensWhenLastUsageIsStale(t *testing.T) {
 	t.Parallel()
 	eng := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{ContextWindowTokens: 410_000})
 	eng.setLastUsage(llm.Usage{InputTokens: textutil.Value(100), OutputTokens: textutil.Value(0), WindowTokens: 410_000, ContextUsage: &llm.ContextUsage{Tokens: 100, MeasurementPoint: llm.ContextMeasurementInput}})
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value(strings.Repeat("x", 1600))}})); err != nil {
+	if err := seedMessages(eng, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value(strings.Repeat("x", 1600))}); err != nil {
 		t.Fatalf("append message: %v", err)
 	}
 
@@ -445,12 +412,12 @@ func TestContextUsageUsesEstimatedTokensWhenLastUsageIsStale(t *testing.T) {
 func TestContextUsageAddsOnlyPostCheckpointEstimateDelta(t *testing.T) {
 	t.Parallel()
 	eng := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{ContextWindowTokens: 410_000})
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value(strings.Repeat("seed-", 100))}})); err != nil {
+	if err := seedMessages(eng, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value(strings.Repeat("seed-", 100))}); err != nil {
 		t.Fatalf("append seed message: %v", err)
 	}
 	checkpointEstimate := llm.EstimateItemsTokens(eng.connectionSnapshot().estimator, eng.transcriptRuntimeState().SnapshotItems())
 	eng.setLastUsage(llm.Usage{InputTokens: textutil.Value(900), OutputTokens: textutil.Value(120), WindowTokens: 410_000, ContextUsage: &llm.ContextUsage{Tokens: 900, MeasurementPoint: llm.ContextMeasurementInput}})
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value(strings.Repeat("delta-", 40))}})); err != nil {
+	if err := seedMessages(eng, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value(strings.Repeat("delta-", 40))}); err != nil {
 		t.Fatalf("append delta message: %v", err)
 	}
 
@@ -493,12 +460,12 @@ func TestContextUsageDoesNotInflateInlineImagePayloadByBase64Length(t *testing.T
 
 	eng := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Model: "gpt-6-sol", ContextWindowTokens: 410_000})
 	eng.setLastUsage(llm.Usage{InputTokens: textutil.Value(100), OutputTokens: textutil.Value(0), WindowTokens: 410_000, ContextUsage: &llm.ContextUsage{Tokens: 100, MeasurementPoint: llm.ContextMeasurementInput}})
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{
+	if err := seedMessages(eng, nil, steeringMessageEventDefault, llm.Message{
 		Role:       llm.RoleTool,
 		ToolCallID: (*runtimeids.ToolCallID)(textutil.Value("call-1")),
 		Name:       textutil.Value(string(toolspec.ToolViewImage)),
 		Content:    textutil.Value(`[{"type":"input_image","image_url":"data:image/png;base64,` + strings.Repeat("A", 24_000) + `"}]`),
-	}})); err != nil {
+	}); err != nil {
 		t.Fatalf("append tool message: %v", err)
 	}
 

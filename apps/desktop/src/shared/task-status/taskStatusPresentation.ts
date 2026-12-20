@@ -5,30 +5,18 @@ export function taskStatusTone(status: TaskStatus): BadgeTone {
   if (status.kind === "done") {
     return "success";
   }
-  if (status.kind === "running" || status.kind === "queued" || status.nativeState === "running") {
+  if (status.kind === "running" || status.kind === "queued") {
     return "info";
   }
-  if (isInterruptedOrFailed(status)) {
+  if (status.kind === "interrupted") {
     return "danger";
   }
-  if (isWaitingOrAttention(status)) {
+  if (
+    status.kind === "waiting_approval" ||
+    status.kind === "waiting_question" ||
+    status.attentionTypes.length > 0
+  ) {
     return "warning";
   }
   return "neutral";
-}
-
-function isInterruptedOrFailed(status: TaskStatus): boolean {
-  return (
-    status.kind === "interrupted" || status.nativeState === "interrupted" || status.nativeState === "failed"
-  );
-}
-
-function isWaitingOrAttention(status: TaskStatus): boolean {
-  return (
-    status.kind === "waiting_approval" ||
-    status.kind === "waiting_question" ||
-    status.nativeState === "waiting_approval" ||
-    status.nativeState === "waiting_ask" ||
-    status.attentionTypes.length > 0
-  );
 }

@@ -68,7 +68,6 @@ type GatewayServerStatusDependencies interface {
 }
 
 type GatewayAuthDependencies interface {
-	AuthManager() *auth.Manager
 	AuthBootstrapClient() apicontract.AuthBootstrapService
 	ConnectionManagementClient() apicontract.ConnectionManagementService
 	AuthStatusClient() apicontract.AuthStatusService

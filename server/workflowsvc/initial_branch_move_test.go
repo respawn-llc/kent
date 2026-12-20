@@ -2,6 +2,7 @@ package workflowsvc
 
 import (
 	"context"
+	"core/server/worktreeservice"
 	"database/sql"
 	"errors"
 	"path/filepath"
@@ -9,17 +10,15 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/workflowfixture"
 	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
-	"core/server/sessionstore"
 	"core/server/workflow"
 	"core/server/workflowexecution"
 	"core/server/workflowstore"
 	pb "core/shared/protoapi/gen/kent/api/workflow_definition"
 	taskpb "core/shared/protoapi/gen/kent/api/workflow_task"
-	"core/shared/runtimeids"
 	"core/shared/serverapi"
-	"core/shared/sessioncontract"
 )
 
 func TestServiceManualMoveNoOpRejectsExplicitBranchWithoutPendingMutation(t *testing.T) {
@@ -154,9 +153,9 @@ func TestServiceManualMoveCarriesBranchAssertionAndDoesNotApplyOnMismatch(t *tes
 		mismatch.Reason != serverapi.WorkflowTaskInitialBranchErrorReasonPostCreationMismatch {
 		t.Fatalf("MoveWorkflowTask error = %T %v, want post-creation mismatch", err, err)
 	}
-	if targets.materializeRequest.InitialBranchAssertion == nil ||
-		*targets.materializeRequest.InitialBranchAssertion != branchName {
-		t.Fatalf("materialization assertion = %v, want %q", targets.materializeRequest.InitialBranchAssertion, branchName)
+	if targets.materializeRequest.BranchName == nil ||
+		*targets.materializeRequest.BranchName != branchName {
+		t.Fatalf("materialization assertion = %v, want %q", targets.materializeRequest.BranchName, branchName)
 	}
 	if len(execution.started) != 0 {
 		t.Fatalf("move started execution after branch mismatch: %v", execution.started)
@@ -192,20 +191,20 @@ func TestServiceManualMoveAcceptedBranchReturnsConflictWhenFinalRevalidationBeco
 			CommitOID: &commitOID, Provenance: workflowstore.ExecutionTargetProvenanceResolved,
 		},
 	}
-	targets.materialize = func(taskID workflow.TaskID) (ExecutionTargetMaterialization, error) {
+	targets.materialize = func(taskID workflow.TaskID) (worktree.TaskWorktreeMaterialization, error) {
 		targetContext, err := service.store.GetTaskExecutionTargetContext(ctx, taskID)
 		if err != nil {
-			return ExecutionTargetMaterialization{}, err
+			return worktree.TaskWorktreeMaterialization{}, err
 		}
 		if targetContext.Task.PendingInitialManagedBranchName == nil {
-			return ExecutionTargetMaterialization{}, errors.New("pending initial managed branch is absent")
+			return worktree.TaskWorktreeMaterialization{}, errors.New("pending initial managed branch is absent")
 		}
 		materializedBranch = *targetContext.Task.PendingInitialManagedBranchName
 		if err := metadataStore.UpsertWorktreeRecord(ctx, metadata.WorktreeRecord{
 			ID: worktreeID, WorkspaceID: binding.WorkspaceID,
 			CanonicalRoot: worktreeRoot, Managed: true, CreatedBranch: true,
 		}); err != nil {
-			return ExecutionTargetMaterialization{}, err
+			return worktree.TaskWorktreeMaterialization{}, err
 		}
 		updated, err := metadataStore.Queries().BindInitialTaskManagedWorktree(ctx, sqlitegen.BindInitialTaskManagedWorktreeParams{
 			ManagedWorktreeID: sql.NullString{String: worktreeID, Valid: true},
@@ -213,13 +212,13 @@ func TestServiceManualMoveAcceptedBranchReturnsConflictWhenFinalRevalidationBeco
 			TaskID:            string(taskID),
 		})
 		if err != nil {
-			return ExecutionTargetMaterialization{}, err
+			return worktree.TaskWorktreeMaterialization{}, err
 		}
 		if updated != 1 {
-			return ExecutionTargetMaterialization{}, errors.New("initial Worktree bind did not update the Task")
+			return worktree.TaskWorktreeMaterialization{}, errors.New("initial Worktree bind did not update the Task")
 		}
 		root := workflowstore.ManagedExecutionRoot{WorktreeID: worktreeID, Root: worktreeRoot}
-		return ExecutionTargetMaterialization{RetainedRoot: &root}, nil
+		return testMaterialization(root.WorktreeID, root.Root), nil
 	}
 	service.executionTargets = targets
 	execution.interruptHook = func() {
@@ -298,51 +297,6 @@ func workflowServiceTestManualMoveAssignments(
 		ctx context.Context,
 		inputs []workflowstore.CurrentNodeStartContext,
 	) ([]workflowstore.PlannedCurrentNodeSession, error) {
-		assignments := make([]workflowstore.PlannedCurrentNodeSession, 0, len(inputs))
-		for _, input := range inputs {
-			if input.Node.Kind != workflow.NodeKindAgent {
-				continue
-			}
-			if input.CurrentNode.SessionID != nil {
-				assignments = append(assignments, workflowstore.PlannedCurrentNodeSession{
-					CurrentNode: input.CurrentNode.Reference,
-					SessionID:   *input.CurrentNode.SessionID,
-				})
-				continue
-			}
-			sessionID := runtimeids.NewSessionID()
-			descriptor, err := session.NewCreateSessionDescriptor(
-				sessionID,
-				filepath.Join(metadataStore.PersistenceRoot(), "projects", input.Task.ProjectID, "sessions"),
-				filepath.Base(input.ExecutionRoot.SourceWorkspaceRoot),
-				input.ExecutionRoot.SourceWorkspaceRoot,
-				sessioncontract.SessionCategoryMain,
-			)
-			if err != nil {
-				return nil, err
-			}
-			creation, err := session.PrepareCreation(session.CreationRequest{Descriptor: descriptor})
-			if err != nil {
-				return nil, err
-			}
-			target := metadata.SessionExecutionTargetUpdate{
-				SessionID:  sessionID.String(),
-				Workspace:  &metadata.SessionExecutionTargetUpdateWorkspace{ID: input.ExecutionRoot.SourceWorkspaceID},
-				CwdRelpath: ".",
-			}
-			if input.ExecutionRoot.Managed != nil {
-				target.Worktree = &metadata.SessionExecutionTargetUpdateWorktree{ID: input.ExecutionRoot.Managed.WorktreeID}
-			}
-			snapshot, err := metadataStore.PrepareSessionSnapshot(ctx, creation.Snapshot(), target)
-			if err != nil {
-				return nil, err
-			}
-			assignments = append(assignments, workflowstore.PlannedCurrentNodeSession{
-				CurrentNode: input.CurrentNode.Reference,
-				SessionID:   sessionID,
-				Snapshot:    &snapshot,
-			})
-		}
-		return assignments, nil
+		return workflowfixture.PrepareCurrentNodeSessions(t, ctx, metadataStore, inputs), nil
 	}
 }

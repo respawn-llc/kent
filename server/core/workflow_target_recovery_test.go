@@ -72,10 +72,8 @@ func newTaskRecoveryFixtureWithResumeSteps(
 	resolved.Config.Settings.Reviewer.Frequency = "off"
 	resolved.Config.Settings.Workflow.CompletionMode = config.WorkflowCompletionModeStructuredOutput
 	metadataStore := testsetup.OpenStore(t, resolved.Config.PersistenceRoot)
-	binding, err := metadataStore.RegisterWorkspaceBinding(ctx, resolved.Config.WorkspaceRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, resolved.Config.WorkspaceRoot)
+
 	first, second := testsetup.NewStartBarrier(), testsetup.NewStartBarrier()
 	f := &taskRecoveryFixture{first: first, second: second, stoppedTarget: make(chan *string, 1)}
 	t.Cleanup(first.Unblock)
@@ -503,7 +501,7 @@ func TestWorkflowMoveFromDoneRetainsFailedCandidateWithoutAdoption(t *testing.T)
 	f.first.Unblock()
 	testsetup.RequireUntil(t, time.Now().Add(10*time.Second), 10*time.Millisecond, func() bool {
 		nodes, err := f.store.ListCurrentNodes(context.Background(), f.task.ID)
-		live, liveErr := f.app.bundles.Runtime.runtimeAuthority.HasLiveWorkflowTaskExecution(f.task.ID)
+		live, liveErr := f.app.runtimeAuthority.HasLiveWorkflowTaskExecution(f.task.ID)
 		return err == nil && liveErr == nil && !live && len(nodes) == 1 && nodes[0].Scheduling == nil
 	}, "source Task did not reach Done")
 	testsetup.RunGit(t, f.binding.CanonicalRoot, "worktree", "remove", "--force", f.original.CanonicalRoot)

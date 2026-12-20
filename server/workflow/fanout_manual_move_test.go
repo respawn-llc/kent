@@ -1,10 +1,50 @@
 package workflow_test
 
 import (
+	"fmt"
 	"testing"
 
 	"core/server/workflow"
 )
+
+func TestFrozenFanoutRequiresOneArrivalPathPerBranch(t *testing.T) {
+	def := fanoutWorkflow(t)
+	keys := []workflow.TransitionBranchKey{"split_b", "split_a"}
+	resolution, ok := workflow.ResolveFanoutJoin(def, keys)
+	if !ok || resolution.BranchJoinEdges["split_a"].Key != "join_a" || resolution.BranchJoinEdges["split_b"].Key != "join_b" {
+		t.Fatalf("frozen branches resolved to %v", resolution)
+	}
+	if _, ok := workflow.ResolveFanoutJoin(def, []workflow.TransitionBranchKey{" split_a ", "split_b"}); ok {
+		t.Fatal("accepted a different frozen branch identity")
+	}
+
+	// Each decision reconverges before the next one. All paths share the
+	// same final edge, but a frozen branch cannot identify a unique route.
+	source := workflow.NodeID("node_impl_a")
+	for i := range 32 {
+		key := fmt.Sprintf("step_%d", i)
+		target := workflow.NodeID(key)
+		def.Nodes = append(def.Nodes, testAgentNode(def.ID, target, workflow.ModelKey(key), key, workflow.NodeFields{SubagentRole: "coder"}))
+		for _, choice := range []string{"left", "right"} {
+			id := workflow.TransitionGroupID(key + "_" + choice)
+			def.TransitionGroups = append(def.TransitionGroups, workflow.TransitionGroup{WorkflowID: def.ID, ID: id, SourceNodeID: source, TransitionID: workflow.TransitionID(id)})
+			def.Edges = append(def.Edges, workflow.Edge{WorkflowID: def.ID, ID: workflow.EdgeID(id), Key: workflow.ModelKey(id), TransitionGroupID: id, TargetNodeID: target})
+		}
+		source = target
+	}
+	for i := range def.TransitionGroups {
+		if def.TransitionGroups[i].ID == "group_impl_a_join" {
+			def.TransitionGroups[i].SourceNodeID = source
+		}
+	}
+	if _, ok := workflow.ResolveFanoutJoin(def, keys); ok {
+		t.Fatal("accepted ambiguous arrival")
+	}
+	scope := workflow.ResolvePromptSessionNodeScope(def, source, "node_join", nil)
+	if scope.BranchKey == nil || *scope.BranchKey != "split_a" {
+		t.Fatalf("branch membership lost after reconvergence: %+v", scope)
+	}
+}
 
 func TestSerialTransitionRequiresFanoutSiblings(t *testing.T) {
 	def := fanoutWorkflow(t)

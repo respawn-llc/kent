@@ -183,7 +183,7 @@ func TestMetaContextProjectionUsesCanonicalStablePrefixAcrossEmissionOrders(t *t
 		t.Fatalf("canonical projection changed with emission order: forward=%+v reverse=%+v", got, want)
 	}
 
-	reviewerItems, err := buildReviewerRequestItemsWithBuilder(reviewerItemsFromMessages(base), builder, false)
+	reviewerItems, err := buildReviewerRequestItemsWithBuilder(reviewerItemsFromMessages(base), builder)
 	if err != nil {
 		t.Fatalf("build reviewer projection: %v", err)
 	}
@@ -227,7 +227,6 @@ func TestReviewerReconstructionPlacesActiveGoalBeforeTranscriptBoundary(t *testi
 			{Role: llm.RoleUser, Content: textutil.Value("request")},
 		}),
 		newMetaContextBuilder(t.TempDir(), "model", "", config.SkillPolicy{}, time.Unix(0, 0)),
-		false,
 	)
 	if err != nil {
 		t.Fatalf("build reviewer request: %v", err)
@@ -283,7 +282,6 @@ func TestReviewerReconstructionUsesLatestMetaContextMode(t *testing.T) {
 			{Role: llm.RoleUser, Content: textutil.Value("request")},
 		}),
 		newMetaContextBuilder(t.TempDir(), "model", "", config.SkillPolicy{}, time.Unix(0, 0)),
-		false,
 	)
 	if err != nil {
 		t.Fatalf("build reviewer request: %v", err)
@@ -318,7 +316,6 @@ func TestReviewerReconstructionPreservesLatestWorkflowExit(t *testing.T) {
 			{Role: llm.RoleUser, Content: textutil.Value("request")},
 		}),
 		newMetaContextBuilder(t.TempDir(), "model", "", config.SkillPolicy{}, time.Unix(0, 0)),
-		false,
 	)
 	if err != nil {
 		t.Fatalf("build reviewer request: %v", err)

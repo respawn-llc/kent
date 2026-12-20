@@ -14,6 +14,7 @@ import (
 	"core/internal/testharness/scriptedllm"
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
+	"core/server/authservice"
 	"core/server/llm"
 	"core/server/metadata"
 	"core/server/runtimewire"
@@ -188,10 +189,8 @@ func newRealSessionRetargetFixture(t *testing.T, useBlockingObserver bool, sourc
 	if err := os.MkdirAll(retargetRoot, 0o755); err != nil {
 		t.Fatalf("MkdirAll retarget: %v", err)
 	}
-	sourceBinding, err := metadataStore.RegisterWorkspaceBinding(ctx, sourceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding source: %v", err)
-	}
+	sourceBinding := testsetup.ProjectForWorkspace(t, metadataStore, sourceRoot)
+
 	targetProject, err := metadataStore.CreateProjectForWorkspaceWithKey(ctx, targetRoot, "Target", "")
 	if err != nil {
 		t.Fatalf("CreateProjectForWorkspace target: %v", err)
@@ -239,7 +238,7 @@ func newRealSessionRetargetFixture(t *testing.T, useBlockingObserver bool, sourc
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
 		WorkspaceMembership:           metadataStore,
 		ProjectWorkspaceContextReader: metadataStore,
-		PersistenceRoot:               persistenceRoot,
+		ConnectionResolver:            authservice.NewConnectionResolver(persistenceRoot, nil, nil, config.Loaders{}),
 		StoreOptions:                  storeOptions,
 	})
 	t.Cleanup(func() {
@@ -294,27 +293,29 @@ func (f realSessionRetargetFixture) openRuntime(t *testing.T) {
 func (f realSessionRetargetFixture) runtimePlan(t *testing.T, client llm.Client, enabled ...toolspec.ID) sessionruntime.AgentRuntimePlan {
 	t.Helper()
 	plan, err := sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		MainWorkspaceRoot: f.sourceBinding.CanonicalRoot,
-		EnabledTools:      enabled,
-		Settings: testsetup.WriteProviderSettings(t, f.metadata.PersistenceRoot(), config.Settings{
-			Model:    "gpt-6-sol",
-			Reviewer: config.ReviewerSettings{Frequency: "off"},
-			Shell:    config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
-		}),
-		QuestionsEnabled:      textutil.Value(true),
-		AutoCompactionEnabled: textutil.Value(true),
-		FilesystemContext: func() tools.FilesystemContext {
-			context, err := runtimewire.NewFilesystemContext(f.sourceBinding.CanonicalRoot, f.sourceBinding.CanonicalRoot, f.sourceBinding.ProjectID)
-			if err != nil {
-				t.Fatalf("NewFilesystemContext: %v", err)
-			}
-			context.ManagedWorktree, err = tools.NewManagedWorktreePathContext(f.managedBase, nil, nil)
-			if err != nil {
-				t.Fatalf("NewManagedWorktreePathContext: %v", err)
-			}
-			return context
-		}(),
-		Client: client,
+		RuntimeInputs: runtimewire.RuntimeInputs{
+			MainWorkspaceRoot: f.sourceBinding.CanonicalRoot,
+			EnabledTools:      enabled,
+			Settings: testsetup.WriteProviderSettings(t, f.metadata.PersistenceRoot(), config.Settings{
+				Model:    "gpt-6-sol",
+				Reviewer: config.ReviewerSettings{Frequency: "off"},
+				Shell:    config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
+			}),
+			QuestionsEnabled:      textutil.Value(true),
+			AutoCompactionEnabled: textutil.Value(true),
+			FilesystemContext: func() tools.FilesystemContext {
+				context, err := runtimewire.NewFilesystemContext(f.sourceBinding.CanonicalRoot, f.sourceBinding.CanonicalRoot, f.sourceBinding.ProjectID)
+				if err != nil {
+					t.Fatalf("NewFilesystemContext: %v", err)
+				}
+				context.ManagedWorktree, err = tools.NewManagedWorktreePathContext(f.managedBase, nil, nil)
+				if err != nil {
+					t.Fatalf("NewManagedWorktreePathContext: %v", err)
+				}
+				return context
+			}(),
+			Client: client,
+		},
 	})
 	if err != nil {
 		t.Fatalf("NewAgentRuntimePlan: %v", err)
@@ -649,6 +650,18 @@ func TestSessionWorkspaceRetargeterSchedulesSelfRebindAtStepBoundary(t *testing.
 	}); err != nil {
 		t.Fatalf("inspect rebound runtime: %v", err)
 	}
+	if err := fixture.authority.RunSessionMaintenance(t.Context(), fixture.childID.String(), func(_ context.Context, _ *session.Store, active *sessionruntime.ActiveRuntimeMaintenance) error {
+		filesystem := active.PreviousFilesystemContext
+		managed := filesystem.ManagedWorktree
+		if filesystem.Access.ProjectID != targetProjectID || managed == nil ||
+			managed.IsForeignManagedWorktreePath(canonicalRetargetTestPath(t, targetWorktreeRoot)) ||
+			!managed.IsForeignManagedWorktreePath(filepath.Join(canonicalRetargetTestPath(t, fixture.managedBase), "sibling", "file.txt")) {
+			t.Errorf("rebound runtime must permit only the selected Worktree under the managed base: %+v", filesystem)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	reopened, err := session.OpenByID(
 		fixture.metadata.PersistenceRoot(),
 		fixture.childID.String(),
@@ -741,7 +754,7 @@ func TestSessionWorkspaceRetargeterPublishesFailureBeforeQueuedModelWorkResumes(
 			case <-time.After(3 * time.Second):
 				t.Fatal("self-rebind was not scheduled")
 			}
-			_, accepted, err := engine.QueueUserMessageForActiveRun(
+			_, _, accepted, err := engine.QueueUserMessageForActiveRun(
 				context.Background(), runtimeids.NewQueueItemID().String(), "continue after the failed move",
 				nil,
 			)

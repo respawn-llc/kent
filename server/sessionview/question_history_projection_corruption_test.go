@@ -73,7 +73,7 @@ func TestQuestionHistoryProjectionHandlesMalformedCompletionPresentation(t *test
 				if err != nil {
 					t.Fatalf("materialize v2 projection fixture: %v", err)
 				}
-				records, receipt, err := log.AppendRecordsAtomic(nil, []session.EventRecordPayload{completion})
+				records, receipt, err := log.BorrowTranscriptWriter().AppendRecordsAtomic(nil, []session.EventRecordPayload{completion})
 				if err != nil || !receipt.Committed || len(records) != 1 {
 					t.Fatalf(
 						"append v2 projection fixture: records=%d receipt=%+v error=%v",

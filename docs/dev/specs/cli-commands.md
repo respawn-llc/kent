@@ -14,8 +14,10 @@
 ### Project selection
 
 - Every CLI Project selector accepts a Project Key or a canonical Project UUID. Project Keys are the preferred identifiers in CLI output, help, examples, and instructions for agents. JSON output uses canonical UUIDs for Project ID fields.
-- `kent project list` must show each Project's name, Project Key, and primary Workspace path in a readable list. `--json` must return a list with full Project IDs, names, and canonical paths.
-- When a command needs one Project and its Workspace is attached to multiple Projects, the error must name the candidate Projects, show their Project Keys, and explain how to select one in that command.
+- `kent project list` must show one server-paginated list of Project names, Project Keys, and primary Workspace paths. Projects are ordered by latest visible Session activity, using Project update time when no visible Session exists, then by ascending Project ID for ties.
+- `--offset` defaults to zero and accepts values through 2,147,483,647. `--limit` defaults to 20 and accepts values from 1 through 100. The command must validate both flags and print standard next-offset guidance to stderr when another page exists.
+- `kent project list --json` must return the page as a JSON array with full Project IDs, Project Keys, names, and canonical paths.
+- When a command needs one Project and its Workspace is attached to multiple Projects, the error must direct the operator to `kent project list` and explain how to select one in that command. It must omit candidate Projects.
 - `kent project [path]` prints the selected Project Key. `kent project --project <project> [path]` must select the attachment to that Project.
 - `kent task show` must accept a full Task ID or a globally unique Task Short ID when the current Workspace does not identify a single Project. An explicit `--project` must be resolved before using it to look up a Task Short ID.
 
@@ -118,10 +120,10 @@
 - Project, attach, and rebind commands use the configured daemon and never take local ownership of persistence.
 - If the target belongs to exactly one Project, `kent rebind <session-id> <path>` must select that Project, including when it differs from the Session's source Project.
 - If the target belongs to both the source and other Projects, path-only rebind must select the source binding.
-- If the target belongs to several Projects but not the source Project, path-only rebind must fail without mutation, identify the source Session and Project, and give complete commands to attach it to the source Project or select each candidate with `--project`.
+- If the target belongs to several Projects but not the source Project, path-only rebind must fail without mutation, identify the source Session and Project, and give complete commands to attach the target to the source Project and retry.
 - `kent rebind --project <project> <session-id> <path>` must select the explicit Project. It may attach an unbound target path to the explicit Project, but rejects a path already attached only to other Projects.
 - Failed rebinds never change bindings or Session attachment.
-- Immediate rebind errors and deferred failure notifications must explain known failure reasons in plaintext rather than expose internal error codes. They must include useful diagnostic details and provide complete corrective commands for ambiguous or conflicting Project selection.
+- Immediate rebind errors and deferred failure notifications must explain known failure reasons in plaintext. For ambiguous or conflicting Project selection, they must direct the operator to `kent project list` and show how to retry with `--project` and the original Session and path. They must omit candidate Projects.
 - Rebind error codes must be available to machine consumers. Plaintext explanations need not be translatable, and their exact wording is not a fixed contract.
 - Sessions attached to Workflow Nodes cannot move across Projects.
 - For a live Session, `kent rebind` must return a scheduled acknowledgement for every caller. The move must follow the execution-target transition rules in Core Runtime Tools, preserving the running agent and queued input.
@@ -177,7 +179,7 @@
 - Kent must assign each new Session a Session Short ID from one increasing sequence across Projects within its persistence root.
 - Assigned Session Short IDs must be unchanged across restarts. Kent must never reassign them after Session deletion.
 - Kent must leave existing Sessions without a Session Short ID unnumbered, including when they are resumed or displayed.
-- Every CLI command that accepts a Session selector must accept its full UUID or assigned Session Short ID.
+- Every CLI command that accepts a Session selector must accept its full UUID, assigned Session Short ID, or [Session link](desktop-chat.md#session-links). A Session link must behave the same as its UUID, including when passed to `kent --session`.
 - Numeric selectors must represent positive decimal numbers. Leading zeros must be accepted and normalized to the unpadded number. Signs, zero, negative numbers, whitespace, and out-of-range values must be rejected.
 - Ordinary CLI output must use the assigned Session Short ID wherever Kent presents a Session selector. For an unnumbered Session, it must use the full UUID. The diagnostic `kent session-id` output must also include the full UUID.
 - Technical JSON output must use full UUID Session identities.
@@ -233,6 +235,9 @@
 - The server must supply typed Approval decisions in authoritative option order. The terminal must resolve their display labels locally.
 - The show command writes `No questions pending` and succeeds when no ordinary Question or access request is pending.
 - `kent question answer` requires `--option <one-based-number>`, non-blank `--commentary <text>`, or both.
+- Without `--question-id`, `kent question answer` must select the first pending prompt in the selected Session.
+- The `--question-id <id>` flag must be used with `--session <session-id>` and must select that exact pending ordinary Question or access request. It must accept the `question_id` from observation JSON together with that outcome's `answer_target.session_id`.
+- When no pending prompt matches `--question-id`, the command must exit with status 1 and submit no answer.
 - When an agent invokes the answer command, it must send the invoking agent's Session identity separately from the selected target Session. Server validation and the direct-parent Question-answer restriction are defined in [Questions And Approvals](core-runtime-tools.md#questions-and-approvals).
 - An ordinary Question supports numbered options and freeform answers.
 - A live internal access request requires `--option`. Kent maps that option through the authoritative ordered option object and submits the typed decision with optional `--commentary` through the shared server-owned Approval action.
@@ -303,7 +308,7 @@
 - Headless execution runs one prompt with ordinary Session persistence and no inline answering.
 - Headless Run must allow ordinary Questions and access Approvals through the shared pending-Question experience defined in [Core Tools And Runtime Integration](core-runtime-tools.md#questions-and-approvals).
 - When an ordinary Question or access Approval becomes pending, the launching Run command must exit with code 0. Ending that CLI observation must leave the pending prompt and server-owned execution available for the existing answer and continuation behavior.
-- Run must present a pending Question or access Approval through the same Question presentation and directly targeted answer template as Run watch, including in quiet mode.
+- Headless Run must present a pending Question or access Approval through the same Question presentation and directly targeted answer template as unfiltered Run watch, including in quiet mode.
 - Run JSON output must distinguish a pending Question or access Approval from a Final answer and include the structured pending prompt and its Session answer target.
 - For an existing Session selected with `--continue` or `--session`, Run must steer already-active execution and wait for that execution's ordinary outcome. An idle Session must use ordinary continuation behavior.
 - A saved Goal must not block headless continuation. Run observes work that continues an Active Goal after the submitted prompt as part of the same run, under the ordinary Goal rules.
@@ -346,7 +351,7 @@
 - Run stop returns after direct exact-live cancellation. Cancellation closes pending Question and access-request calls through the ordinary interrupted execution outcome. Pending human Steering for the stopped execution is removed when that execution unwinds. The CLI neither waits for that cleanup nor promises restoration.
 - `kent run wait <session-id>` waits for an active Session's final result.
 - `kent run wait …` always selects the Run wait command. A headless prompt beginning with `wait` uses `kent run -- wait …`.
-- Run wait requires a canonical UUIDv4 Session ID or Session Short ID, rejects attempts by a Session to target itself, and fails without final-answer output if no execution is active.
+- Run wait requires a [Session selector](#session-selectors-and-presentation), rejects attempts by a Session to target itself, and fails without final-answer output if no execution is active.
 - Run wait stays blocked while a regular Question or access request is pending.
 - Run wait returns only for a Final answer, no-final result, Execution error, or Interrupted outcome.
 - An explicit stop is an Interrupted outcome.
@@ -354,25 +359,26 @@
 - Run wait emits no progress.
 - `kent run watch <session-id>` observes the selected Session's active execution once.
 - Run watch requires a Session ID and rejects attempts by a Session to target itself.
-- Run watch returns immediately when its initial pending projection contains a regular Question or access request.
+- Run watch returns immediately when its initial pending projection contains a regular Question or access request eligible under the [Observation Prompt Filters](#observation-prompt-filters).
 - Run watch returns a Final answer, no-final result, Execution error, or Interrupted outcome captured from the selected active execution.
 - Otherwise Run watch waits for an attention or terminal event from that active execution.
-- An attention event triggers another pending projection. Run watch returns a Question or access request only when that projection contains it.
-- If a prompt is resolved before the event-triggered projection, Run watch waits for another observable prompt or terminal outcome.
+- An attention event triggers another pending projection. Run watch returns a Question or access request only when that projection contains an eligible prompt.
+- If a prompt is resolved before the event-triggered projection and no other eligible prompt is present, Run watch waits for another eligible prompt or terminal outcome.
 - If Run watch starts with no active execution and no pending Question or access request, it fails with the no-active-execution error.
+- If Run watch starts with no active execution and only excluded prompts are pending, it must report that only excluded prompts are pending in both output modes and exit 1.
 - Run watch must not return a result from an earlier execution or wait for another execution to start.
 - Run watch is Session-scoped. It cannot target Script Nodes or follow a Session's Task into Script work.
 - Run watch renders a Question through the same live-prompt presentation as `kent question --session`.
-- Run watch then prints a blank line and a directly targeted answer template.
-- A suggested Question uses `Answer with: kent question answer --session <session-id> --option <number> [--commentary "optional freeform answer or additions"]`.
-- A freeform Question uses `Answer with: kent question answer --session <session-id> --commentary "<answer>"`.
-- An access request always uses the numbered-option answer template. The terminal must resolve labels locally from the live prompt's ordered typed Approval decisions.
-- Task watch must use the same answer templates with its Task or Session target and any required Project selector.
+- When unfiltered Run watch shows a pending prompt in human output, it must then print a blank line and a directly targeted answer template.
+- For headless Run and unfiltered watch, the answer template for a suggested Question uses `Answer with: kent question answer --session <session-id> --option <number> [--commentary "optional freeform answer or additions"]`.
+- For headless Run and unfiltered watch, the answer template for a freeform Question uses `Answer with: kent question answer --session <session-id> --commentary "<answer>"`.
+- Headless Run and unfiltered watch must use the numbered-option answer template for an access request. When rendering an access request, the terminal must resolve labels locally from the live prompt's ordered typed Approval decisions.
+- Unfiltered Task watch must use the same answer templates with its Task or Session target and any required Project selector.
 - Run watch renders a Final answer and continuation hint through the same presentation as Run wait.
 - Human Run wait and watch use the no-final-result presentation and exit code 1.
 - Run watch prints authoritative reason and diagnostic text for Execution error and Interrupted outcomes.
 - Human Run watch exits 0 after a Question or Final answer, 1 after an Execution error, and 130 after an Interrupted outcome or explicit stop.
-- Run control commands accept only `--persistence-root`, plus `--output-mode=json` for wait and watch.
+- Run control commands accept only `--persistence-root`, plus `--output-mode=json` for wait and watch and the [Observation Prompt Filters](#observation-prompt-filters) for watch.
 - Run control commands reject workspace, model, provider, agent, timeout, tools, and progress flags.
 - Headless stdin is not a steering channel.
 - `kent worktree list`, `create`, and `delete` must accept `--project <project>` and `--workspace <workspace-id>`.
@@ -427,12 +433,28 @@
 - Task done is durable. Task wait behavior is independent of a transient projection.
 - Task watch subscribes before its first Task projection.
 - The initial projection and each matching Task event trigger a new Task projection.
-- Task watch returns a Task Question or access request, current-work Interrupted outcome, or current Session or Script Execution error only when that projection contains the outcome.
+- Task watch returns an eligible Task Question or access request, current-work Interrupted outcome, or current Session or Script Execution error only when that projection contains the outcome.
 - A transient Question, access request, Interrupted outcome, or Execution error that disappears before projection is not guaranteed to be returned.
 - Task watch returns when a projection reports that the Task is done.
 - Task watch ignores Workflow Transition Approvals and successful intermediate Node completion.
 - Typed stream, cancellation, and observation failures must be reported as failures.
 - Without JSON mode, Task observation uses the human output and exit behavior specified above.
+
+## Observation Prompt Filters
+
+- `kent task watch` and `kent run watch` must accept `--ignore-questions` to exclude Questions and `--ignore-approvals` to exclude Session access requests. Callers may use either flag alone or both together.
+- The corresponding wait commands must not accept either flag.
+- Watch must apply the exclusions to each prompt independently before choosing an outcome from the initial or any later projection.
+- Watch must preserve the order and output of eligible outcomes except for the human prompt hint below. Excluding a prompt must not prevent watch from returning another eligible outcome.
+- If the projection contains only excluded prompts and watch can still observe eligible outcomes, it must continue waiting for them through its existing event notifications.
+- Excluding a prompt must not answer or dismiss it.
+- When Task watch or Run watch shows an eligible prompt in human output with an exclusion enabled, it must direct the caller to review pending prompts in the Session. Exact answer targeting must use the prompt ID in JSON.
+
+## Observation Command Help
+
+- The wait and watch `--help` pages for each command pair must explain their default return conditions, human and JSON output, and exit behavior. Each page must explain how its command differs from its sibling and refer to the sibling rather than repeat shared guidance.
+- Wait help must explain that wait already ignores prompts and show an example of waiting through them.
+- Watch help must explain that its filters affect observation only. It must show an example of watching for prompts and point to wait for waiting through them.
 
 ## Observation JSON
 
@@ -451,6 +473,7 @@
 - Each outcome is a flat object whose `kind` selects its remaining fields.
 - Outcome kinds are `question`, `final_answer`, `execution_error`, `interrupted`, and `task_done`.
 - A Question outcome contains `question_id`, `text`, ordered `suggestions`, optional one-based `recommended_option_index`, and `answer_target: {"session_id":"…"}`.
+- The `question_id` and `answer_target.session_id` pair must identify the exact pending prompt for `kent question answer`.
 - A freeform Question uses an empty `suggestions` array.
 - An access-request Question must map the server's ordered typed Approval decisions to locally resolved labels in `suggestions` and omit `recommended_option_index`.
 - A Final answer outcome may contain `result`, `session_name`, `warnings`, and `duration_ms`.
@@ -468,7 +491,8 @@
 - A Run Execution error produces `status: "error"` and exit 1.
 - A Run Interrupted outcome produces `status: "interrupted"` and exit 130.
 - An operational failure contains `status: "error"` and top-level `error: {"code":"…","message":"…"}` and omits `outcomes`.
-- Stable operational error codes are `usage`, `target_not_found`, `no_active_execution`, `interrupted`, `timeout`, `unavailable`, `invalid_response`, and `runtime`.
+- Stable operational error codes are `usage`, `target_not_found`, `no_active_execution`, `prompts_excluded`, `interrupted`, `timeout`, `unavailable`, `invalid_response`, and `runtime`.
+- Run watch uses `prompts_excluded` when there is no active execution and only excluded prompts are pending.
 - Numeric server and RPC transport codes are not exposed.
 - Usage errors exit 2.
 - Other operational errors exit 1.

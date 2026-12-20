@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"testing"
 
+	"core/internal/testharness/testsetup"
 	"core/server/authmanager"
 	"core/server/launch"
 	"core/server/sessionstore"
@@ -56,10 +57,8 @@ connection = "missing"
 					t.Fatal(err)
 				}
 				app := newCoreTestApp(t, cfg, auth.EmptyState())
-				binding, err := app.MetadataStore().RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot)
-				if err != nil {
-					t.Fatal(err)
-				}
+				binding := testsetup.ProjectForWorkspace(t, app.MetadataStore(), cfg.WorkspaceRoot)
+
 				store := createCoreSettingsSession(t, app, cfg, binding.ProjectID)
 				if err := store.SetContinuationContext(session.ContinuationContext{AgentRole: textutil.Value("worker")}); err != nil {
 					t.Fatal(err)
@@ -191,10 +190,8 @@ model = %q
 		t.Fatal(err)
 	}
 	app := newCoreTestApp(t, cfg, auth.EmptyState())
-	binding, err := app.MetadataStore().RegisterWorkspaceBinding(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, app.MetadataStore(), workspace)
+
 	store := createCoreSettingsSession(t, app, cfg, binding.ProjectID)
 	state, err := session.ChatSettingsStateFromCompleteSettings("worker", session.ChatSettings{
 		Supervisor: "edits", Thinking: "high", Questions: false, AutoCompaction: false,

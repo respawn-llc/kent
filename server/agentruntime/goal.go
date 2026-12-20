@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"core/prompts"
+	"core/server/agentruntime/internal/eiq"
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/shared/llmerrors"
@@ -41,6 +43,12 @@ type GoalCommandResult struct {
 }
 
 type CurrentGoalOperation interface{ currentGoalOperation() }
+
+func (result GoalCommandResult) Accepted() bool {
+	return result.Disposition == GoalCommandNoop ||
+		result.MetadataReceipt.Committed ||
+		result.NoticeReceipt.Committed
+}
 
 type CurrentGoalSet struct {
 	Objective string
@@ -116,14 +124,25 @@ func (e *Engine) GoalLoopContinuationEnforced() bool {
 }
 
 func (e *Engine) SetGoal(ctx context.Context, objective string, actor session.GoalActor) (GoalCommandResult, error) {
-	return e.setGoalRuntime(ctx, objective, actor, false)
+	return e.publishGoalMutation(e.setGoalRuntime(objective, actor, false))
 }
 
 func (e *Engine) SetGoalAndStartLoop(ctx context.Context, objective string, actor session.GoalActor) (GoalCommandResult, error) {
-	return e.setGoalRuntime(ctx, objective, actor, true)
+	return e.publishGoalMutation(e.setGoalRuntime(objective, actor, true))
 }
 
-func (e *Engine) setGoalRuntime(ctx context.Context, objective string, actor session.GoalActor, startLoop bool) (GoalCommandResult, error) {
+func (e *Engine) setGoalRuntime(objective string, actor session.GoalActor, startLoop bool) (GoalCommandResult, error) {
+	return e.mutateGoal(func() (GoalCommandResult, error) {
+		if startLoop {
+			if err := e.RequireGoalLoopStartAllowed(); err != nil {
+				return GoalCommandResult{}, err
+			}
+		}
+		return e.setGoalRaw(objective, actor, startLoop)
+	})
+}
+
+func (e *Engine) mutateGoal(apply func() (GoalCommandResult, error)) (GoalCommandResult, error) {
 	if e == nil {
 		return GoalCommandResult{}, ErrEngineClosed
 	}
@@ -132,12 +151,16 @@ func (e *Engine) setGoalRuntime(ctx context.Context, objective string, actor ses
 	if e.closed.Load() {
 		return GoalCommandResult{}, ErrEngineClosed
 	}
-	if startLoop {
-		if err := e.RequireGoalLoopStartAllowed(); err != nil {
-			return GoalCommandResult{}, err
-		}
+	return apply()
+}
+
+// Stop can hold the Session resource while interrupting the active Step.
+// Notify the Session only after releasing both the Goal and Step locks.
+func (e *Engine) publishGoalMutation(result GoalCommandResult, err error) (GoalCommandResult, error) {
+	if result.Accepted() {
+		e.runtimeWriteAccepted()
 	}
-	return e.setGoalRaw(objective, actor, startLoop)
+	return result, err
 }
 
 func (e *Engine) ValidateGoalSet(objective string, actor session.GoalActor) error {
@@ -174,27 +197,21 @@ func (e *Engine) setGoalRaw(objective string, actor session.GoalActor, startLoop
 }
 
 func (e *Engine) SetGoalStatus(ctx context.Context, status session.GoalStatus, actor session.GoalActor) (GoalCommandResult, error) {
-	return e.setGoalStatusRuntime(ctx, status, actor, true, false)
+	return e.publishGoalMutation(e.setGoalStatusRuntime(status, actor, true, false))
 }
 
 func (e *Engine) SetGoalStatusWithoutGoalLoopStart(ctx context.Context, status session.GoalStatus, actor session.GoalActor) (GoalCommandResult, error) {
-	return e.setGoalStatusRuntime(ctx, status, actor, false, false)
+	return e.publishGoalMutation(e.setGoalStatusRuntime(status, actor, false, false))
 }
 
 func (e *Engine) SetGoalStatusAndStartLoop(ctx context.Context, status session.GoalStatus, actor session.GoalActor) (GoalCommandResult, error) {
-	return e.setGoalStatusRuntime(ctx, status, actor, true, true)
+	return e.publishGoalMutation(e.setGoalStatusRuntime(status, actor, true, true))
 }
 
-func (e *Engine) setGoalStatusRuntime(ctx context.Context, status session.GoalStatus, actor session.GoalActor, requireGoalLoopStart bool, startLoop bool) (GoalCommandResult, error) {
-	if e == nil {
-		return GoalCommandResult{}, ErrEngineClosed
-	}
-	e.goalMutationMu.Lock()
-	defer e.goalMutationMu.Unlock()
-	if e.closed.Load() {
-		return GoalCommandResult{}, ErrEngineClosed
-	}
-	return e.setGoalStatusRaw(status, actor, requireGoalLoopStart, startLoop)
+func (e *Engine) setGoalStatusRuntime(status session.GoalStatus, actor session.GoalActor, requireGoalLoopStart bool, startLoop bool) (GoalCommandResult, error) {
+	return e.mutateGoal(func() (GoalCommandResult, error) {
+		return e.setGoalStatusRaw(status, actor, requireGoalLoopStart, startLoop)
+	})
 }
 
 func (e *Engine) setGoalStatusRaw(status session.GoalStatus, actor session.GoalActor, requireGoalLoopStart bool, startLoop bool) (GoalCommandResult, error) {
@@ -237,14 +254,9 @@ func (e *Engine) setGoalStatusRaw(status session.GoalStatus, actor session.GoalA
 	return result, errors.Join(noticeErr, e.startGoalLoop(noticeAccepted))
 }
 
-func (e *Engine) ApplyGoalForStep(stepID runtimeids.StepID, operation CurrentGoalOperation) (GoalCommandResult, error) {
-	result, _, err := e.applyGoalForActiveStep(&stepID, operation)
-	return result, err
-}
-
-func (e *Engine) applyGoalForActiveStep(expectedStep *runtimeids.StepID, operation CurrentGoalOperation) (GoalCommandResult, bool, error) {
-	if e == nil || e.stepLifecycle == nil {
-		return GoalCommandResult{}, false, ErrEngineClosed
+func (e *Engine) ApplyGoalForStep(expectedStep runtimeids.StepID, operation CurrentGoalOperation) (GoalCommandResult, error) {
+	if e == nil {
+		return GoalCommandResult{}, ErrEngineClosed
 	}
 	var result GoalCommandResult
 	applied, err := e.stepLifecycle.WithActiveStep(func(stepID string) error {
@@ -252,39 +264,37 @@ func (e *Engine) applyGoalForActiveStep(expectedStep *runtimeids.StepID, operati
 		if stepID == "" {
 			return errors.New("active Step identity is required")
 		}
-		if expectedStep != nil && stepID != expectedStep.String() {
+		if stepID != expectedStep.String() {
 			return ErrAgentGoalStepInactive
 		}
 		var err error
 		startLoop := !e.currentNodeExecutionActive()
 		switch operation := operation.(type) {
 		case CurrentGoalSet:
-			result, err = e.setGoalRuntime(context.Background(), operation.Objective, operation.Actor, startLoop)
+			result, err = e.setGoalRuntime(operation.Objective, operation.Actor, startLoop)
 		case CurrentGoalStatus:
-			result, err = e.setGoalStatusRuntime(context.Background(), operation.Status, operation.Actor, startLoop, startLoop)
+			result, err = e.setGoalStatusRuntime(operation.Status, operation.Actor, startLoop, startLoop)
 		case CurrentGoalClear:
-			result, err = e.ClearGoal(context.Background(), operation.Actor)
+			result, err = e.clearGoalRuntime(operation.Actor)
 		default:
 			return errors.New("invalid goal mutation")
 		}
 		return err
 	})
-	if err == nil && expectedStep != nil && !applied {
+	if err == nil && !applied {
 		err = ErrAgentGoalStepInactive
 	}
-	return result, applied, err
+	return e.publishGoalMutation(result, err)
 }
 
 func (e *Engine) ClearGoal(ctx context.Context, actor session.GoalActor) (GoalCommandResult, error) {
-	if e == nil {
-		return GoalCommandResult{}, ErrEngineClosed
-	}
-	e.goalMutationMu.Lock()
-	defer e.goalMutationMu.Unlock()
-	if e.closed.Load() {
-		return GoalCommandResult{}, ErrEngineClosed
-	}
-	return e.clearGoalRaw(actor)
+	return e.publishGoalMutation(e.clearGoalRuntime(actor))
+}
+
+func (e *Engine) clearGoalRuntime(actor session.GoalActor) (GoalCommandResult, error) {
+	return e.mutateGoal(func() (GoalCommandResult, error) {
+		return e.clearGoalRaw(actor)
+	})
 }
 
 func (e *Engine) clearGoalRaw(actor session.GoalActor) (GoalCommandResult, error) {
@@ -311,44 +321,48 @@ func (e *Engine) enqueueGoalNotice(
 	kind GoalNoticeKind,
 	update GoalStatusUpdate,
 ) (bool, error) {
-	var goal *session.GoalState
-	if !update.Cleared {
-		goal = &update.State
-	}
-	message, err := goalNoticeMessage(kind, goal)
-	if err != nil {
-		return false, err
-	}
-	_, accepted := trySubmitEngineRuntimeOperation(e, func(ctx context.Context) (struct{}, error) {
-		if kind == GoalNoticeSet {
-			e.outputMutationMu.Lock()
-			e.captureSessionNamingRaw(update.State.Objective)
-			e.outputMutationMu.Unlock()
-		}
-		message = normalizeMessageForTranscript(message, e.transcriptWorkingDir())
-		var err error
-		if _, fresh := e.generationContextSnapshot().(freshGenerationContext); fresh && kind == GoalNoticeSet && !e.workflowPromptActive() {
-			err = e.initializeFreshMetaContext(ctx, func(result metaContextBuildResult) (session.CommitReceipt, error) {
-				result.ActiveGoalContinuation = []llm.Message{message}
-				result.sessionMode = metaContextSessionModeGoal
-				receipt, contextErr := e.steerSessionMetaContextBuildResult(result)
-				if !receipt.Committed {
-					return receipt, contextErr
-				}
-				return receipt, errors.Join(contextErr, e.steerOrdered(sessionSteeringProvenance(), steerGoalStatusUpdateIntent(update)))
-			})
-		} else {
-			_, err = e.steerGoalNoticeAndStatusRaw(sessionSteeringProvenance(), message, update)
-		}
-		if err != nil {
-			e.surfaceRunErrorRaw(err)
-		}
-		return struct{}{}, err
-	})
+	_, accepted := sendIntent(e, eiq.GoalNotice[runtimeReducer](goalNotice{kind, update}))
 	if !accepted {
 		return false, ErrEngineClosed
 	}
 	return true, nil
+}
+
+type goalNotice struct {
+	kind   GoalNoticeKind
+	update GoalStatusUpdate
+}
+
+func (r runtimeReducer) GoalNotice(ctx context.Context, n goalNotice) (struct{}, error) {
+	e := r.engine
+	kind, update := n.kind, n.update
+	if kind == GoalNoticeSet {
+		e.outputMutationMu.Lock()
+		e.captureSessionNamingRaw(update.State.Objective)
+		e.outputMutationMu.Unlock()
+	}
+	var err error
+	if _, fresh := e.generationContextSnapshot().(freshGenerationContext); fresh && kind == GoalNoticeSet && !e.workflowPromptActive() {
+		err = e.initializeFreshMetaContext(ctx, func(result metaContextBuildResult) (session.CommitReceipt, error) {
+			message, err := goalNoticeMessage(kind, &update.State)
+			if err != nil {
+				return session.CommitReceipt{}, err
+			}
+			result.ActiveGoalContinuation = []llm.Message{message}
+			result.sessionMode = metaContextSessionModeGoal
+			receipt, contextErr := e.steerSessionMetaContextBuildResult(result)
+			if !receipt.Committed {
+				return receipt, contextErr
+			}
+			return receipt, errors.Join(contextErr, e.steerOrdered(sessionSteeringProvenance(), steering.GoalStatusUpdated[*outputReducer](update)))
+		})
+	} else {
+		err = e.steerOrdered(sessionSteeringProvenance(), steering.GoalNoticeAndStatus[*outputReducer](kind, update))
+	}
+	if err != nil {
+		e.surfaceRunErrorRaw(err)
+	}
+	return struct{}{}, err
 }
 
 func (e *Engine) cascadeCompleteActiveGoalOnWorkflowCompletion(stepID string) {
@@ -365,11 +379,7 @@ func (e *Engine) cascadeCompleteActiveGoalOnWorkflowCompletion(stepID string) {
 		return
 	}
 	reportErr := func(err error) {
-		_ = e.steer(stepID, steerLocalEntryIntent(storedLocalEntry{
-			Visibility: transcript.EntryVisibilityAuto,
-			Role:       string(transcript.EntryRoleDeveloperErrorFeedback),
-			Text:       "Failed to auto-complete active goal on workflow completion: " + err.Error(),
-		}))
+		_ = e.steer(stepID, steering.OperatorFeedback[*outputReducer]("Failed to auto-complete active goal on workflow completion: "+err.Error(), nil))
 	}
 	availability, err := e.GoalAvailability()
 	if err != nil {
@@ -397,18 +407,6 @@ func goalStatusClearUpdate(availability *session.GoalAvailability) GoalStatusUpd
 	return GoalStatusUpdate{Cleared: true}
 }
 
-func steerGoalStatusUpdateIntent(update GoalStatusUpdate) steeringIntent {
-	return steerEventIntent(Event{Kind: EventGoalStatusUpdated, GoalStatus: &update})
-}
-
-func (e *Engine) steerGoalNoticeAndStatusRaw(
-	provenance steeringProvenance,
-	message llm.Message,
-	update GoalStatusUpdate,
-) (session.CommitReceipt, error) {
-	return e.steerWithCommitReceiptRaw(provenance, steerGoalNoticeAndStatusIntent(message, update))
-}
-
 func (e *Engine) StartGoalLoop() error {
 	return e.startGoalLoop(true)
 }
@@ -417,7 +415,6 @@ func (e *Engine) startGoalLoop(firstTurnAlreadyPrompted bool) error {
 	if e == nil {
 		return nil
 	}
-	e.ensureOrchestrationCollaborators()
 	if !e.goalActive() {
 		return nil
 	}
@@ -450,7 +447,7 @@ func (e *Engine) finishGoalLoop() {
 		e.launchGoalLoopTask(true)
 		return
 	}
-	e.finishLiveRunGoalLoop()
+	e.liveRun.finishGoalLoop()
 }
 
 func (e *Engine) runGoalLoop(ctx context.Context, firstTurnAlreadyPrompted bool) *resultGroupFatal {
@@ -477,7 +474,6 @@ func (e *Engine) runGoalLoop(ctx context.Context, firstTurnAlreadyPrompted bool)
 }
 
 func (e *Engine) runGoalTurn(ctx context.Context, appendNudge bool) (assistant llm.Message, err error) {
-	e.ensureOrchestrationCollaborators()
 	err = e.stepLifecycle.Run(ctx, exclusiveStepOptions{EmitRunState: true, ActiveKind: ActiveKindGoalLoop}, func(stepCtx context.Context, stepID string) error {
 		if !e.shouldContinueGoalLoop(stepCtx) {
 			if cause := context.Cause(stepCtx); cause != nil {
@@ -488,7 +484,7 @@ func (e *Engine) runGoalTurn(ctx context.Context, appendNudge bool) (assistant l
 		if err := e.ensureMetaContextForRequest(stepCtx, stepID); err != nil {
 			return err
 		}
-		nudge, active := e.goalContinuation().nudgeMessage()
+		goal, active := e.goalContinuation().activeGoal()
 		if !active {
 			if cause := context.Cause(stepCtx); cause != nil {
 				return cause
@@ -496,7 +492,7 @@ func (e *Engine) runGoalTurn(ctx context.Context, appendNudge bool) (assistant l
 			return errGoalLoopInactive
 		}
 		if appendNudge {
-			if err := e.steer(stepID, steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{nudge})); err != nil {
+			if err := e.steer(stepID, steering.GoalNudge[*outputReducer](goal)); err != nil {
 				return err
 			}
 		}
@@ -527,9 +523,6 @@ func (e *Engine) surfaceRunError(err error) {
 		func(intent steeringIntent) error {
 			return e.steerRuntime(intent)
 		},
-		func(message string) {
-			e.SetStreamingError(message)
-		},
 	)
 }
 
@@ -538,11 +531,6 @@ func (e *Engine) surfaceRunErrorForStep(stepID string, err error) {
 		err,
 		func(intent steeringIntent) error {
 			return e.steer(stepID, intent)
-		},
-		func(message string) {
-			_ = e.applyStreamingStateMutationForStep(stepID, func(state *transcriptRuntimeState) {
-				state.SetStreamingError(message)
-			})
 		},
 	)
 }
@@ -553,18 +541,12 @@ func (e *Engine) surfaceRunErrorRaw(err error) {
 		func(intent steeringIntent) error {
 			return e.steerOrdered(sessionSteeringProvenance(), intent)
 		},
-		func(message string) {
-			_ = e.applyStreamingStateMutationRaw(func(state *transcriptRuntimeState) {
-				state.SetStreamingError(message)
-			})
-		},
 	)
 }
 
 func (e *Engine) surfaceRunErrorWith(
 	err error,
 	steer func(steeringIntent) error,
-	setStreamingError func(string),
 ) {
 	if _, fatal := resultGroupFatalFromError(err); fatal {
 		return
@@ -583,13 +565,9 @@ func (e *Engine) surfaceRunErrorWith(
 		if message == "" {
 			message = err.Error()
 		}
-		_ = steer(steerLocalEntryIntent(storedLocalEntry{
-			Visibility: transcript.EntryVisibilityAuto,
-			Role:       string(transcript.EntryRoleDeveloperErrorFeedback),
-			Text:       "Failed to persist run error: " + appendErr.Error(),
-		}))
+		_ = steer(steering.OperatorFeedback[*outputReducer]("Failed to persist run error: "+appendErr.Error(), nil))
 	}
-	setStreamingError(message)
+	_ = steer(steering.StreamingErrorUpdated[*outputReducer](&message))
 }
 
 func runtimeAbortFeedbackMessage(fatal *resultGroupFatal) string {
@@ -621,20 +599,13 @@ func runtimeErrorFeedback(err error) (string, steeringIntent) {
 		for _, cause := range unavailable.Causes {
 			notice.Diagnostics = append(notice.Diagnostics, cause.Error())
 		}
-		return err.Error(), steerLocalEntryIntent(storedLocalEntry{
-			Visibility: transcript.EntryVisibilityAuto, Role: string(transcript.EntryRoleDeveloperErrorFeedback),
-			ConnectionsUnavailable: notice,
-		})
+		return err.Error(), steering.ConnectionsUnavailable[*outputReducer](*notice)
 	}
 	message := strings.TrimSpace(llm.UserFacingError(err))
 	if message == "" {
 		message = err.Error()
 	}
-	return message, steerLocalEntryIntent(storedLocalEntry{
-		Visibility: transcript.EntryVisibilityAuto,
-		Role:       string(transcript.EntryRoleDeveloperErrorFeedback),
-		Text:       message,
-	})
+	return message, steering.OperatorFeedback[*outputReducer](message, nil)
 }
 
 func (e *Engine) shouldContinueGoalLoop(ctx context.Context) bool {
@@ -647,11 +618,11 @@ func (e *Engine) shouldContinueGoalLoop(ctx context.Context) bool {
 	return e.goalLoopState().CanContinue() && e.goalActive()
 }
 
-func (e *Engine) shouldHoldLiveRunForGoalLoopContinuation(snapshot *RunSnapshot, status RunStatus) bool {
-	if e == nil || snapshot == nil || status != RunStatusCompleted {
+func (e *Engine) shouldHoldLiveRunForGoalLoopContinuation(snapshot *RunSnapshot) bool {
+	if snapshot.Status != RunStatusCompleted {
 		return false
 	}
-	return (snapshot.GoalLoop || snapshot.ActiveKind == ActiveKindUserTurn) && e.GoalLoopContinuationEnforced()
+	return (snapshot.ActiveKind == ActiveKindGoalLoop || snapshot.ActiveKind == ActiveKindUserTurn) && e.GoalLoopContinuationEnforced()
 }
 
 func (e *Engine) goalActive() bool {

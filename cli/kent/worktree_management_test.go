@@ -78,7 +78,11 @@ func newWorktreeCommandFixtureWithGit(t *testing.T, git *testsetup.GitEmulator) 
 		cfg.Settings = testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, cfg.Settings)
 	}
 	metadataStore := openStore(t, cfg.PersistenceRoot)
-	authSupport, err := bootstrap.BuildAuthSupport(t.Context(), cfg.PersistenceRoot, auth.NewMemoryStore(auth.EmptyState()), nil)
+	var loaders config.Loaders
+	if git != nil {
+		loaders = testsetup.StaticConfigLoaders(cfg)
+	}
+	authSupport, err := bootstrap.BuildAuthSupport(t.Context(), cfg.PersistenceRoot, auth.NewMemoryStore(auth.EmptyState()), nil, loaders)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,32 +91,23 @@ func newWorktreeCommandFixtureWithGit(t *testing.T, git *testsetup.GitEmulator) 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = background.Close() })
-	var loaders config.Loaders
-	if git != nil {
-		loaders = testsetup.StaticConfigLoaders(cfg)
-	}
 	app, err := core.NewWithContextOptions(t.Context(), cfg, authSupport, background, core.Options{
 		MetadataStore: metadataStore,
 		GitInspector:  inspector,
 		OpenRunLog:    testsetup.OpenMemoryRunLog,
-		ConfigLoaders: loaders,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = app.Close() })
 	store := app.MetadataStore()
-	a, err := store.RegisterWorkspaceBinding(context.Background(), root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	a := testsetup.ProjectForWorkspace(t, store, root)
+
 	bRoot, otherRoot := t.TempDir(), t.TempDir()
 	initialize(t, bRoot)
 	initialize(t, otherRoot)
-	other, err := store.RegisterWorkspaceBinding(context.Background(), otherRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
+	other := testsetup.ProjectForWorkspace(t, store, otherRoot)
+
 	b, err := store.AttachWorkspaceToProject(context.Background(), other.ProjectID, bRoot)
 	if err != nil {
 		t.Fatal(err)
@@ -830,10 +825,8 @@ func TestWorktreeEnterSelectsProjectForSharedWorkspace(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else {
-				third, err := store.RegisterWorkspaceBinding(t.Context(), t.TempDir())
-				if err != nil {
-					t.Fatal(err)
-				}
+				third := testsetup.ProjectForWorkspace(t, store, t.TempDir())
+
 				for _, projectID := range []string{other.ProjectID, third.ProjectID} {
 					if _, err := store.AttachWorkspaceToProject(t.Context(), projectID, worktree.Git.CanonicalRoot); err != nil {
 						t.Fatal(err)

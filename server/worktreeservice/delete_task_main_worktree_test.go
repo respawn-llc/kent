@@ -11,6 +11,7 @@ import (
 
 	"core/internal/testharness/testsetup"
 	"core/internal/testharness/workflowfixture"
+	"core/server/authservice"
 	"core/server/metadata"
 	"core/server/metadata/sqlitegen"
 	"core/server/operation"
@@ -104,7 +105,7 @@ func TestDeleteTaskWorktreeBlocksGitMainBeforeCleanupSideEffects(t *testing.T) {
 		t.Fatalf("GetWorktreeRecordByID before delete: %v", err)
 	}
 
-	_, err = env.service.DeleteTaskWorktree(env.ctx, DeleteTaskWorktreeRequest{TaskID: string(task.ID)})
+	_, err = env.service.DeleteTaskWorktree(env.ctx, string(task.ID))
 	if !errors.Is(err, worktreecontract.ErrWorktreeBlocked) {
 		t.Fatalf("DeleteTaskWorktree error = %v, want ErrWorktreeBlocked", err)
 	}
@@ -153,10 +154,8 @@ func newStructuredTaskDeletionEnv(t *testing.T) *serviceTestEnv {
 		t.Fatalf("config.Load: %v", err)
 	}
 	store := testsetup.OpenStore(t, cfg.PersistenceRoot)
-	binding, err := store.RegisterWorkspaceBinding(ctx, cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, store, cfg.WorkspaceRoot)
+
 	workspaceRoot, err := config.CanonicalWorkspaceRoot(cfg.WorkspaceRoot)
 	if err != nil {
 		t.Fatalf("CanonicalWorkspaceRoot: %v", err)
@@ -164,7 +163,7 @@ func newStructuredTaskDeletionEnv(t *testing.T) *serviceTestEnv {
 	sess := createServiceTestSession(t, store, cfg, binding)
 	runtimeRegistry := registry.NewRuntimeRegistry(store)
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot:               cfg.PersistenceRoot,
+		ConnectionResolver:            authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, config.Loaders{}),
 		ProjectWorkspaceContextReader: store,
 		StoreOptions:                  store.AuthoritativeSessionStoreOptions(),
 	})

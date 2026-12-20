@@ -25,7 +25,7 @@ func TestWorkflowNativeThinkingChangesPreserveDispatchedPrefix(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return engine.SetWorkflowThinkingValue(value)
+		return applyAssignmentThinking(t, engine, workflow.SetThinking(value))
 	})
 }
 

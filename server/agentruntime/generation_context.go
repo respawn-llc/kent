@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"core/prompts"
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/workflow"
@@ -40,7 +41,7 @@ func (e *Engine) setGenerationContext(generation generationContext) {
 }
 
 type compactionOutput struct {
-	selectedMessages      []string
+	preservedInstructions *session.CompactionPreservedInstructions
 	summary               []llm.ResponseItem
 	continuingCurrentNode *workflow.CurrentNodeReference
 	preservedUserMessage  *llm.Message
@@ -62,8 +63,8 @@ func (e *Engine) estimatedProviderHistoryTokens() int {
 
 func (output compactionOutput) continuationMessages() []llm.Message {
 	var messages []llm.Message
-	if len(output.selectedMessages) > 0 {
-		messages = append(messages, selectedUserReminder(output.selectedMessages))
+	if output.preservedInstructions != nil {
+		messages = append(messages, selectedUserReminder(*output.preservedInstructions))
 	}
 	for _, message := range []*llm.Message{output.preservedUserMessage, output.futureAgentMessage} {
 		if message != nil {
@@ -71,6 +72,13 @@ func (output compactionOutput) continuationMessages() []llm.Message {
 		}
 	}
 	return messages
+}
+
+func (output compactionOutput) preservedMessages() []string {
+	if output.preservedInstructions == nil {
+		return nil
+	}
+	return output.preservedInstructions.Messages
 }
 
 func continuationPrefix(engine session.CompactionEngine, meta metaContextProjection) []llm.Message {
@@ -153,13 +161,7 @@ func (e *Engine) commitGenerationContext(ctx context.Context, stepID string, pen
 	if err != nil {
 		return session.CommitReceipt{}, err
 	}
-	receipt, err := e.steerWithCommitReceipt(stepID, steeringIntent{
-		priority: steeringPriorityNormal,
-		items:    []steeringItem{{generationContext: &record}},
-	})
-	if receipt.Committed && !e.workflowPromptActive() && e.store.Meta().HeadlessActive != e.cfg.HeadlessMode {
-		err = errors.Join(err, e.store.SetHeadlessActive(e.cfg.HeadlessMode))
-	}
+	receipt, err := e.steerWithCommitReceipt(stepID, steering.GenerationContext[*outputReducer](record))
 	if err != nil {
 		return receipt, err
 	}
@@ -169,20 +171,27 @@ func (e *Engine) commitGenerationContext(ctx context.Context, stepID string, pen
 	return receipt, nil
 }
 
-func (e *Engine) commitGenerationContextRaw(stepID string, record session.GenerationContextRecord) (session.CommitReceipt, error) {
+func (out *outputReducer) GenerationContext(record session.GenerationContextRecord) error {
+	stepID, err := out.requireExactStepID()
+	if err != nil {
+		return err
+	}
+	return out.record(out.commitGenerationContextRaw(stepID, record))
+}
+
+func (e *outputReducer) commitGenerationContextRaw(stepID string, record session.GenerationContextRecord) (session.CommitReceipt, error) {
 	if _, pending := e.generationContextSnapshot().(pendingGenerationContext); !pending {
 		return session.CommitReceipt{}, errors.New("generation context requires pending compaction output")
 	}
-	appended, receipt, err := e.eventLog.AppendRecord(textutil.OptionalExactString(stepID), record)
+	appended, receipt, err := e.writer.AppendRecord(textutil.OptionalExactString(stepID), record)
 	if !receipt.Committed {
 		return receipt, err
 	}
-	start := e.CommittedTranscriptEntryCount()
 	entries, installErr := e.installGenerationContext(appended, record)
 	if installErr != nil {
 		return receipt, errors.Join(err, installErr)
 	}
-	return receipt, errors.Join(err, e.emitProjectedHistoryReplacementEntriesRaw(stepID, start, entries))
+	return receipt, errors.Join(err, e.emitProjectedHistoryReplacementEntriesRaw(stepID, entries))
 }
 
 func generationContextMessages(record session.GenerationContextRecord) (before, after []llm.Message, err error) {
@@ -238,13 +247,13 @@ func (e *Engine) installGenerationContext(record session.EventRecord, context se
 	items = append(items, output.summary...)
 	items = append(items, llm.ItemsFromMessages(after)...)
 	items = append(items, llm.ItemsFromMessages(output.continuationMessages())...)
-	e.transcriptRuntimeState().chatProjection().prepareGeneration(items, entries, output.selectedMessages)
+	e.transcriptRuntimeState().prepareGeneration(items, entries, output.preservedMessages())
 	e.setGenerationContext(preparedGenerationContext{})
 	return entries, nil
 }
 
 func compactionOutputFromRecord(record session.CompactedOutput) (compactionOutput, error) {
-	output := compactionOutput{selectedMessages: record.SelectedMessages}
+	output := compactionOutput{preservedInstructions: record.PreservedInstructions}
 	if record.ContinuingCurrentNode != nil {
 		reference, err := record.ContinuingCurrentNode.Reference()
 		if err != nil {
@@ -277,7 +286,7 @@ func compactionOutputFromRecord(record session.CompactedOutput) (compactionOutpu
 }
 
 func compactedOutputRecord(output compactionOutput) (session.CompactedOutput, error) {
-	record := session.CompactedOutput{SelectedMessages: output.selectedMessages}
+	record := session.CompactedOutput{PreservedInstructions: output.preservedInstructions}
 	if node := output.continuingCurrentNode; node != nil {
 		record.ContinuingCurrentNode = &session.CompactionCurrentNode{TaskID: node.TaskID, NodeID: node.NodeID}
 		if branch, present := node.TransitionBranchKey(); present {
@@ -305,7 +314,7 @@ func (e *Engine) invalidateCompactedRuntime() {
 	e.lockedContractState().Clear()
 	e.resetPromptCacheObservationBaselines()
 	e.resetLocalDiagnostics()
-	e.compactionRuntimeState().SetSoonReminderIssued(false)
+	e.compaction.SetSoonReminderIssued(false)
 }
 
 func (e *Engine) finishCompactionCommit(stepID string) error {

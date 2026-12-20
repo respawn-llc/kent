@@ -27,10 +27,9 @@ func testProviderUsageExcludesFailedTransportAndRetainsSuccessfulRetry(t *testin
 	}
 	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 
-	if _, err := generateTestActiveStep(
-		context.Background(),
+	if _, err := generateInActiveTestRun(
+		t, context.Background(),
 		engine,
-		"retry-usage",
 		client,
 		providerUsageTestRequest(store.Meta().SessionID, false),
 	); err != nil {
@@ -55,10 +54,9 @@ func TestProviderUsagePersistenceFailureDoesNotRetryProviderAndRetainsCommittedF
 	engine := mustNewTestEngine(t, store, client, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	gate.FailAfterCommit(observerErr)
 
-	_, err := generateTestActiveStep(
-		context.Background(),
+	_, err := generateInActiveTestRun(
+		t, context.Background(),
 		engine,
-		"persist-usage",
 		client,
 		providerUsageTestRequest(store.Meta().SessionID, false),
 	)

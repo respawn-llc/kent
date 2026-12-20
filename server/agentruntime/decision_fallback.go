@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/shared/config"
 	"core/shared/transcriptmodel"
@@ -84,7 +85,15 @@ func logDecisionBatchFailure(ctx context.Context, step, operation string, connec
 }
 
 func (e *Engine) decisionWarning(step, reason string, connection config.ConnectionID) {
-	if err := e.steer(step, steerLocalEntryIntent(storedLocalEntry{Visibility: transcript.EntryVisibilityOngoing, Role: string(transcript.EntryRoleWarning), Decision: &transcript.DecisionNotice{Reason: reason, Connection: connection}})); err != nil {
+	if err := e.steer(step, steering.DecisionNotice[*outputReducer](transcript.DecisionNotice{Reason: reason, Connection: connection})); err != nil {
 		slog.Error("publish compaction decision warning", "error", err)
 	}
+}
+
+func (out *outputReducer) DecisionNotice(notice transcript.DecisionNotice) error {
+	return out.local(storedLocalEntry{
+		Visibility: transcript.EntryVisibilityOngoing,
+		Role:       string(transcript.EntryRoleWarning),
+		Decision:   &notice,
+	})
 }

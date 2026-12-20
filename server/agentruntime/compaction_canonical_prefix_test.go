@@ -50,18 +50,18 @@ func TestManualRemoteCompactionRebuildsCanonicalPrefixOrder(t *testing.T) {
 	if err := store.SetHeadlessActive(true); err != nil {
 		t.Fatalf("enable headless context: %v", err)
 	}
-	if err := steerTestActiveStep(engine, "input", steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventNone, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("input")}})); err != nil {
+	if err := seedActiveMessages(t, engine, steeringMessageEventNone, llm.Message{Role: llm.RoleUser, Content: textutil.Value("input")}); err != nil {
 		t.Fatalf("persist compaction input: %v", err)
 	}
 
-	stepID := runtimeTestStepID("compact")
-	restoreStep := setTestActiveStep(engine, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	_, receipt, err := engine.compactNow(
 		context.Background(),
 		stepID,
 		compactionModeManual,
-		compactionInstructionsInput{})
-
+		compactionInstructionsInput{},
+		modelRequestRetriesAllowed,
+	)
 	restoreStep()
 	if err != nil || !receipt.Committed {
 		t.Fatalf("compact remote context: receipt=%+v error=%v", receipt, err)

@@ -100,7 +100,7 @@ type ProcessObservationService interface {
 }
 
 type ProjectViewService interface {
-	ListProjects(ctx context.Context, req *emptypb.Empty) (*projectpb.ProjectListSuccess, error)
+	ListProjects(ctx context.Context, req *projectpb.ProjectListRequest) (*projectpb.ProjectListSuccess, error)
 	ListProjectHome(ctx context.Context, req *projectpb.ProjectHomeListRequest) (*projectpb.ProjectHomeListSuccess, error)
 	ResolveProjectKey(ctx context.Context, req *projectpb.ResolveKeyRequest) (*projectpb.ResolveKeySuccess, error)
 	ResolveProjectPath(ctx context.Context, req *projectpb.ResolvePathRequest) (*projectpb.ResolvePathSuccess, error)
@@ -148,7 +148,7 @@ type ServerStatusService interface {
 
 type RuntimeControlService interface {
 	SetSessionName(ctx context.Context, req *runtimepb.SetSessionNameRequest) error
-	AppendCommittedEntry(ctx context.Context, req *transcriptpb.AppendCommittedEntryRequest) error
+	ReportOperatorFeedback(ctx context.Context, req *transcriptpb.ReportOperatorFeedbackRequest) error
 	SubmitUserTurn(ctx context.Context, req *runtimepb.SubmitUserTurnRequest) (*runtimepb.SubmitUserTurnSuccess, error)
 	CompactContext(ctx context.Context, req *runtimepb.CompactContextRequest) error
 	RecordPromptHistory(ctx context.Context, req *promptpb.RecordHistoryRequest) error

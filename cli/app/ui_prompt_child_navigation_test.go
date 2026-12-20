@@ -46,7 +46,7 @@ func TestPromptCommandFollowsServerSelectedSession(t *testing.T) {
 					t.Fatal(err)
 				}
 				text := "earlier conversation"
-				_, receipt, err := eventLog.AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleUser, Content: &text})
+				_, receipt, err := eventLog.BorrowTranscriptWriter().AppendRecord(nil, session.MessageRecord{Role: session.MessageRoleUser, Content: &text})
 				if err != nil || !receipt.Committed {
 					t.Fatalf("establish parent conversation: receipt=%+v error=%v", receipt, err)
 				}

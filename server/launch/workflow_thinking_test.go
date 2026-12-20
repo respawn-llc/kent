@@ -1,6 +1,7 @@
 package launch
 
 import (
+	"path/filepath"
 	"testing"
 
 	"core/server/workflow"
@@ -16,26 +17,20 @@ func TestApplyRunPromptOverridesAppliesWorkflowThinkingAfterRoleResolution(t *te
 		Settings:    config.Settings{Model: "workflow-reviewer"},
 		Sources:     map[string]config.Origin{"model": {Kind: config.SourceInput, Property: config.PropertyAddress{Key: "model"}}},
 	}
-	plan := newLoadedConfigPlan(t, workspace, loaded)
+	plan, store := newLoadedConfigPlan(t, workspace, loaded)
 	role := "reviewer"
 	thinking, err := workflow.NewThinkingValue("max")
 	if err != nil {
 		t.Fatalf("NewThinkingValue: %v", err)
 	}
-	planner, err := testPlannerForPlan(plan)
-	if err != nil {
-		t.Fatalf("testPlannerForPlan: %v", err)
-	}
-	store := testStoreForPlanForOverride(plan)
-	updated, _, err := planner.ApplyRunPromptOverridesWithStore(
-		plan,
+	updated, _, err := applyTestRunPromptOverrides(t.Context(), plan,
 		store,
 		serverapi.RunPromptOverrides{AgentRole: &role},
 
 		RunPromptOverrideOptions{WorkflowThinking: workflow.SetThinking(thinking)})
 
 	if err != nil {
-		t.Fatalf("ApplyRunPromptOverridesWithStore: %v", err)
+		t.Fatalf("apply prepared overrides: %v", err)
 	}
 	if updated.ActiveSettings.Model != "workflow-reviewer" {
 		t.Fatalf("model = %q, want workflow-reviewer", updated.ActiveSettings.Model)
@@ -48,21 +43,15 @@ func TestApplyRunPromptOverridesAppliesWorkflowThinkingAfterRoleResolution(t *te
 func TestApplyRunPromptOverridesClearsWorkflowThinking(t *testing.T) {
 	workspace := t.TempDir()
 	loaded := loadLaunchConfig(t, workspace)
-	plan := newLoadedConfigPlan(t, workspace, loaded)
-	planner, err := testPlannerForPlan(plan)
-	if err != nil {
-		t.Fatalf("testPlannerForPlan: %v", err)
-	}
-	store := testStoreForPlanForOverride(plan)
-	updated, _, err := planner.ApplyRunPromptOverridesWithStore(
-		plan,
+	plan, store := newLoadedConfigPlan(t, workspace, loaded)
+	updated, _, err := applyTestRunPromptOverrides(t.Context(), plan,
 		store,
 		serverapi.RunPromptOverrides{},
 
 		RunPromptOverrideOptions{WorkflowThinking: workflow.ClearThinking()})
 
 	if err != nil {
-		t.Fatalf("ApplyRunPromptOverridesWithStore: %v", err)
+		t.Fatalf("apply prepared overrides: %v", err)
 	}
 	if updated.ActiveSettings.ThinkingLevel != loaded.Settings.ThinkingLevel {
 		t.Fatalf("thinking level = %q, want configured %q", updated.ActiveSettings.ThinkingLevel, loaded.Settings.ThinkingLevel)
@@ -71,12 +60,8 @@ func TestApplyRunPromptOverridesClearsWorkflowThinking(t *testing.T) {
 
 func TestPreparedOverridesApplyWorkflowThinkingWithoutWritingRetainedSession(t *testing.T) {
 	loaded := loadLaunchConfig(t, t.TempDir())
-	plan := newLoadedConfigPlan(t, loaded.WorkspaceRoot, loaded)
-	planner, err := testPlannerForPlan(plan)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store := testStoreForPlanForOverride(plan)
+	plan, store := newLoadedConfigPlan(t, loaded.WorkspaceRoot, loaded)
+	planner := Planner{ContainerDir: filepath.Dir(store.Dir())}
 	before := store.Meta()
 	prepared, err := PrepareRunPromptOverridesWithContext(t.Context(), loaded, serverapi.RunPromptOverrides{}, RunPromptPreparationContext{
 		Mode: ModeHeadless, SkipProviderReadinessValidation: true,
@@ -88,7 +73,7 @@ func TestPreparedOverridesApplyWorkflowThinkingWithoutWritingRetainedSession(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	updated, _, err := planner.ApplyPreparedRunPromptOverridesFromMeta(plan, before, serverapi.RunPromptOverrides{}, prepared, RunPromptOverrideOptions{
+	updated, _, err := planner.ApplyPreparedRunPromptOverridesFromMeta(plan, before, prepared, RunPromptOverrideOptions{
 		WorkflowThinking: workflow.SetThinking(thinking),
 	})
 	if err != nil {

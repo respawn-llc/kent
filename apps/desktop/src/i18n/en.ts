@@ -6,6 +6,7 @@ import { chatGoalEnglish } from "./chatGoalEn";
 import { executionTargetEnglish } from "./executionTargetEn";
 import { speechEnglish } from "./speechEn";
 import { subscriptionUsageEnglish } from "./subscriptionUsageEn";
+import attentionEnglish from "./attentionEn.json";
 
 export const englishResources = {
   translation: {
@@ -94,24 +95,15 @@ export const englishResources = {
       continue: "Continue",
       confirm: "Confirm",
       retry: "Try again",
+      sessionLink: {
+        invalid: "This Session link is malformed.",
+        opening: "Opening Session…",
+        openFailed: "Could not verify this Session link with the server. Try activating it again.",
+        unavailable: "Session not found or unavailable",
+      },
       collapse: "Collapse",
       expand: "Expand",
-      attention: {
-        sessionEnded: "Session ended: {{name}}",
-        sessionNamingFailed: "Session naming failed",
-        sessionNamingFailureHelp: "You can name this session manually. Check the server logs for details.",
-        listenerFailed: "Live attention updates stopped",
-        open: "Open",
-        questionTitle: "Question",
-        approvalTitle: "Action required",
-        interruptedCurrentNodeTitle: "Current Node interrupted",
-        questionFallback: "question from agent",
-        approvalFallback: "action required",
-        interruptedCurrentNodeFallback: "current node interrupted",
-        interruptedCurrentNodeScriptFailed: "The workflow script did not complete successfully.",
-        interruptedCurrentNodeRuntimeFailed: "The workflow execution stopped unexpectedly.",
-        interruptedCurrentNodeProtocolCap: "The workflow execution exceeded its safety limit.",
-      },
+      attention: attentionEnglish,
     },
     chatTranscript: {
       thinking: "Thinking...",
@@ -145,6 +137,8 @@ export const englishResources = {
         cacheReasonUnknown: "{{reason}}",
         compaction: "Context compacted",
         compactionCount: "Context compacted for the {{ordinal}} time.",
+        preservedInstructions_one: "Preserved {{count}} user instruction",
+        preservedInstructions_other: "Preserved {{count}} user instructions",
         repairFreshResource: "Closed {{count}} {{noun}} with no committed output while restoring the session",
         repairLiveProviderRejection:
           "Closed {{count}} interrupted {{noun}} with a synthetic result to repair the transcript after a provider error",
@@ -220,13 +214,19 @@ export const englishResources = {
       moreHits_other: "{{count}} more hits",
     },
     startup: {
-      readyTitle: "Kent service ready",
       errorTitle: "Startup blocked",
       updateTitle: "Update Kent",
-      unknownTitle: "Unexpected startup failure",
-      unknownBody: "Check local GUI logs and retry after the service is healthy.",
-      unknownFailure: "Unknown startup failure",
-      readinessFailed: "Readiness check failed.",
+      setupPending: "The server is still waiting for onboarding.",
+      onboardingTitle: "Kent onboarding is not completed",
+      onboardingHelp:
+        "Open a terminal on the server and run <command>kent</command> to complete onboarding before using Kent Desktop.",
+      checkSetup: "Check setup status",
+      activationTitle: "Kent could not start",
+      activationHelp: "Check the server logs, correct the startup error and restart the Kent server.",
+      authTitle: "Sign in to Kent",
+      authHelp: "Open Kent in a terminal on the server and sign in, then check setup status.",
+      readinessFailed:
+        "The Kent server is not ready. Check its logs for startup errors or connect to another server.",
       readFailureHelp:
         "Kent could not check whether the server is ready. Try again. If it keeps failing, check the server logs and include the details below when reporting the problem.",
       clientProtocol: "Client protocol {{protocol}}.",
@@ -489,8 +489,7 @@ export const englishResources = {
     },
     task: {
       approvalChoiceUnavailable: "The selected transition is unavailable. Move this Task to continue.",
-      contextSelectionRequired:
-        "Move this Task and choose its context to continue. Move replaces all parallel positions and Join progress; existing conversations and files are preserved.",
+      contextSelectionRequired: attentionEnglish.interruptionCopy.contextSelectionRequired,
       accessApprovalIntro: "Agent wants to access a batch of files, but {{count}} are outside workspace dir:",
       accessApprovalSingle: "Agent wants to access a file {{path}}.",
       accessApprovalSingleQuestion: "Allow?",

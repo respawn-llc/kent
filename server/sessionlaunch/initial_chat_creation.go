@@ -1,7 +1,6 @@
 package sessionlaunch
 
 import (
-	"errors"
 	"slices"
 
 	"core/server/launch"
@@ -44,24 +43,20 @@ func prepareInitialChatCreation(
 	creation InitialChatCreation,
 	prepared launch.PreparedRunPromptOverrides,
 ) (*session.ChatDraftState, error) {
-	target := prepared.PromptFacingTarget()
-	if target == nil || prepared.ProviderCapabilities == nil {
-		return nil, errors.New("prepared initial Chat target and capabilities are required")
-	}
-	capabilities, err := launch.PrepareChatSettingsForPreparedTarget(*target, llm.SupportsFastModeProvider(*prepared.ProviderCapabilities))
+	capabilities, err := prepared.ChatSettings()
 	if err != nil {
 		return nil, err
 	}
 	settings := capabilities.Baseline
 	agent := config.DefaultSubagentRole
-	if prepared.NamedTarget != nil {
-		agent = prepared.NamedTarget.Selector
+	if role := prepared.NamedRole(); role != nil {
+		agent = *role
 	}
 	if creation.Settings.AgentRole == agent {
 		settings.Supervisor = creation.Settings.Supervisor
 		if creation.Settings.Thinking != nil {
 			thinking := *creation.Settings.Thinking
-			_, enumerated := llm.LookupModelCapabilityContract(target.Settings.Model)
+			_, enumerated := llm.LookupModelCapabilityContract(prepared.Model())
 			if len(capabilities.SupportedThinkingValues) > 0 &&
 				(!enumerated || slices.Contains(capabilities.SupportedThinkingValues, thinking)) {
 				settings.Thinking = thinking

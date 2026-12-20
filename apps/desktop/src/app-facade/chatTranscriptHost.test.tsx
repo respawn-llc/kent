@@ -57,7 +57,7 @@ it("fulfills a pending Jump from replacement hydration and ignores its delayed n
   });
   expect(
     view.owner.snapshot.transcript.items.flatMap((item) =>
-      "row" in item ? [item.row.Locator.event_sequence] : [],
+      "row" in item ? [Number(item.row.locator.eventSequence)] : [],
     ),
   ).toEqual([50]);
   expect(view.onError).not.toHaveBeenCalled();
@@ -125,7 +125,7 @@ it("starts another independent newest read after hydration fulfills a still-unre
   expect(view.onError).not.toHaveBeenCalled();
   expect(
     view.owner.snapshot.transcript.items.flatMap((item) =>
-      "row" in item ? [item.row.Locator.event_sequence] : [],
+      "row" in item ? [Number(item.row.locator.eventSequence)] : [],
     ),
   ).toEqual([80]);
   view.owner.dispose();
@@ -144,7 +144,7 @@ it("does not wait for an adjacent read and ignores that read after Jump replaces
   });
   expect(
     view.owner.snapshot.transcript.items.flatMap((item) =>
-      "row" in item ? [item.row.Locator.event_sequence] : [],
+      "row" in item ? [Number(item.row.locator.eventSequence)] : [],
     ),
   ).toEqual([80]);
   view.owner.dispose();

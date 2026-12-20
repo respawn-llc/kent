@@ -10,6 +10,7 @@ func TestSessionFlagsNormalizeSelectors(t *testing.T) {
 	}{
 		{commonFlags{SessionID: "00123", ContinueID: "123"}, "123", true},
 		{commonFlags{ContinueID: "7fd3bc93-f11c-4814-87d0-b60f10e6dd5c"}, "7fd3bc93-f11c-4814-87d0-b60f10e6dd5c", true},
+		{commonFlags{SessionID: "kent://session/7fd3bc93-f11c-4814-87d0-b60f10e6dd5c"}, "7fd3bc93-f11c-4814-87d0-b60f10e6dd5c", true},
 		{commonFlags{SessionID: " 123"}, "", false},
 		{commonFlags{ContinueID: "+123"}, "", false},
 		{commonFlags{SessionID: "0"}, "", false},

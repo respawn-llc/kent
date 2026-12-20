@@ -103,6 +103,7 @@ _desktop-native command="check" *args:
     if [ "{{command}}" = "fmt" ]; then
         cargo fmt --manifest-path apps/desktop/src-tauri/Cargo.toml {{args}}
     else
+        just _gen-descriptor
         cargo {{command}} --manifest-path apps/desktop/src-tauri/Cargo.toml --locked {{args}}
     fi
 

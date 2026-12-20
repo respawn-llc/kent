@@ -185,7 +185,7 @@ func TestMainViewFromRuntimeBundlesStatusAndSession(t *testing.T) {
 	finalAnswer := "final answer"
 	finalPhase := session.MessagePhaseFinal
 	stepID := projectionStepID
-	if _, _, err := eventLog.AppendRecord(
+	if _, _, err := eventLog.BorrowTranscriptWriter().AppendRecord(
 		&stepID,
 		session.MessageRecord{
 			Role:    session.MessageRoleAssistant,

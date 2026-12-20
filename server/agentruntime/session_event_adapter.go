@@ -300,36 +300,20 @@ func storedToolCompletionFromSessionRecord(
 		providerItems = append(providerItems, providerItem)
 	}
 	return storedToolCompletion{
-		CallID:              runtimeids.ToolCallID(record.CallID),
-		Name:                record.Name,
-		IsError:             record.IsError,
-		ProviderItemOnly:    record.OutputKind == session.ToolOutputKindProviderItemOnly,
-		Output:              append(json.RawMessage(nil), record.Output...),
-		Summary:             textutil.Pointer(record.Summary),
-		CondensedText:       textutil.Pointer(record.CondensedText),
-		Presentation:        presentation,
-		ProviderItems:       providerItems,
-		QuestionAnswer:      questionAnswerFromSession(record.QuestionAnswer),
-		AnsweredBySessionID: cloneOptionalRuntimeSessionID(record.AnsweredBySessionID),
+		Result: tools.Result{
+			CallID:              runtimeids.ToolCallID(record.CallID),
+			Name:                toolspec.ID(record.Name),
+			IsError:             record.IsError,
+			ProviderItemOnly:    record.OutputKind == session.ToolOutputKindProviderItemOnly,
+			Output:              append(json.RawMessage(nil), record.Output...),
+			Summary:             textutil.Pointer(record.Summary),
+			CondensedText:       textutil.Pointer(record.CondensedText),
+			Presentation:        presentation,
+			QuestionAnswer:      questionAnswerFromSession(record.QuestionAnswer),
+			AnsweredBySessionID: cloneOptionalRuntimeSessionID(record.AnsweredBySessionID),
+		},
+		ProviderItems: providerItems,
 	}, nil
-}
-
-func sessionToolCompletionRecordFromStored(
-	completion storedToolCompletion,
-) (session.ToolCompletionRecord, error) {
-	result := tools.Result{
-		CallID:              completion.CallID,
-		Name:                toolspec.ID(completion.Name),
-		IsError:             completion.IsError,
-		ProviderItemOnly:    completion.ProviderItemOnly,
-		Output:              append(json.RawMessage(nil), completion.Output...),
-		Summary:             completion.Summary,
-		CondensedText:       completion.CondensedText,
-		Presentation:        completion.Presentation,
-		QuestionAnswer:      cloneAskQuestionAnswer(completion.QuestionAnswer),
-		AnsweredBySessionID: cloneOptionalRuntimeSessionID(completion.AnsweredBySessionID),
-	}
-	return sessionToolCompletionRecordFromRuntime(result, completion.ProviderItems)
 }
 
 func cloneOptionalRuntimeSessionID(id *runtimeids.SessionID) *runtimeids.SessionID {

@@ -10,6 +10,7 @@ import (
 	"core/server/metadata"
 	serverstartup "core/server/startup"
 	"core/server/tools"
+	shelltool "core/server/tools/shell"
 	"core/shared/client"
 	"core/shared/clientui"
 	"core/shared/config"
@@ -31,7 +32,8 @@ import (
 )
 
 type configuredDaemonFixture struct {
-	daemon *serverstartup.ServeServer
+	daemon     *serverstartup.ServeServer
+	background *shelltool.Manager
 }
 
 type appTestModelToolCall struct {
@@ -133,10 +135,9 @@ func startConfiguredDaemonFixture(
 	if store == nil {
 		store = testsetup.OpenStore(t, cfg.PersistenceRoot)
 	}
-	if _, err := store.RegisterWorkspaceBinding(t.Context(), workspace); err != nil {
-		t.Fatal(err)
-	}
-	daemon, _ := newMemoryAppTestServer(t, cfg, store, loadOptions)
+	testsetup.ProjectForWorkspace(t, store, workspace)
+
+	daemon, _, background := newMemoryAppTestServer(t, cfg, store, loadOptions)
 	t.Cleanup(func() {
 		if err := daemon.Close(); err != nil {
 			t.Errorf("ServeServer.Close: %v", err)
@@ -145,7 +146,7 @@ func startConfiguredDaemonFixture(
 	stopServing := serveAppServer(t, daemon)
 	t.Cleanup(stopServing)
 	waitForConfiguredRemoteIdentity(t, workspace)
-	return &configuredDaemonFixture{daemon: daemon}
+	return &configuredDaemonFixture{daemon: daemon, background: background}
 }
 
 func (f *configuredDaemonFixture) attachRemoteSessionServer(

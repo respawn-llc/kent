@@ -17,7 +17,7 @@ func TestPromptHistoryRecordsAndListsByInsertionSequence(t *testing.T) {
 	sessionID := createMetadataTestSession(t, store, cfg, binding).Meta().SessionID
 	now := time.UnixMilli(123).UTC()
 
-	first, err := store.RecordPromptHistoryEntry(ctx, PromptHistoryEntry{
+	err := store.RecordPromptHistoryEntry(ctx, PromptHistoryEntry{
 		SessionID: sessionID,
 		Text:      "first",
 		CreatedAt: now,
@@ -25,7 +25,7 @@ func TestPromptHistoryRecordsAndListsByInsertionSequence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("record first: %v", err)
 	}
-	second, err := store.RecordPromptHistoryEntry(ctx, PromptHistoryEntry{
+	err = store.RecordPromptHistoryEntry(ctx, PromptHistoryEntry{
 		SessionID: sessionID,
 		Text:      "second",
 		CreatedAt: now,
@@ -33,10 +33,6 @@ func TestPromptHistoryRecordsAndListsByInsertionSequence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("record second: %v", err)
 	}
-	if first.Sequence >= second.Sequence {
-		t.Fatalf("sequences not increasing: first=%d second=%d", first.Sequence, second.Sequence)
-	}
-
 	history, err := store.ReadPromptHistory(ctx, sessionID)
 	if err != nil {
 		t.Fatalf("read prompt history: %v", err)
@@ -61,7 +57,7 @@ func TestPromptHistoryReadsNewestRecordedTailWithoutPruningPersistence(t *testin
 			CreatedAt: time.UnixMilli(int64(entryCount - index)).UTC(),
 		}
 		entries = append(entries, entry)
-		if _, err := store.RecordPromptHistoryEntry(ctx, entry); err != nil {
+		if err := store.RecordPromptHistoryEntry(ctx, entry); err != nil {
 			t.Fatalf("record prompt %d: %v", index, err)
 		}
 	}
@@ -80,12 +76,28 @@ func TestPromptHistoryReadsNewestRecordedTailWithoutPruningPersistence(t *testin
 		}
 	}
 
-	repeated, err := store.RecordPromptHistoryEntry(ctx, entries[0])
-	if err != nil {
+	var persistedCount int
+	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM session_prompt_history_entries WHERE session_id = ?`, sessionID).Scan(&persistedCount); err != nil {
+		t.Fatalf("count persisted prompts: %v", err)
+	}
+	if persistedCount != entryCount {
+		t.Fatalf("persisted count = %d, want %d", persistedCount, entryCount)
+	}
+
+	if err := store.RecordPromptHistoryEntry(ctx, entries[0]); err != nil {
 		t.Fatalf("repeat omitted oldest prompt: %v", err)
 	}
-	if repeated.Sequence <= int64(entryCount) || repeated.Text != entries[0].Text {
-		t.Fatalf("repeated omitted prompt = %+v, want a new appended row for %q", repeated, entries[0].Text)
+	history, err = store.ReadPromptHistory(ctx, sessionID)
+	if err != nil {
+		t.Fatalf("read history after repeat: %v", err)
+	}
+	want := make([]string, 0, serverapi.SessionPromptHistoryMaxEntries)
+	for _, entry := range entries[entryCount-serverapi.SessionPromptHistoryMaxEntries+1:] {
+		want = append(want, entry.Text)
+	}
+	want = append(want, entries[0].Text)
+	if !reflect.DeepEqual(history, want) {
+		t.Fatalf("history after repeat = %q, want %q", history, want)
 	}
 }
 
@@ -99,41 +111,68 @@ func TestPromptHistoryRepeatedExplicitInvocationAppendsDistinctRows(t *testing.T
 		Text:      "/status",
 	}
 
-	first, err := store.RecordPromptHistoryEntry(ctx, entry)
-	if err != nil {
+	if err := store.RecordPromptHistoryEntry(ctx, entry); err != nil {
 		t.Fatalf("record initial: %v", err)
 	}
-	second, err := store.RecordPromptHistoryEntry(ctx, entry)
-	if err != nil {
+	if err := store.RecordPromptHistoryEntry(ctx, entry); err != nil {
 		t.Fatalf("record repeated invocation: %v", err)
 	}
-	if second.Sequence <= first.Sequence {
-		t.Fatalf("repeated invocation did not append: first=%+v second=%+v", first, second)
+	history, err := store.ReadPromptHistory(ctx, sessionID)
+	if err != nil {
+		t.Fatalf("read repeated invocations: %v", err)
+	}
+	if !reflect.DeepEqual(history, []string{entry.Text, entry.Text}) {
+		t.Fatalf("history = %q, want two identical invocations", history)
 	}
 }
 
-func TestQueuedPromptHistoryRecordsPlainPromptRow(t *testing.T) {
+func TestPromptHistoryPersistsExactTextAndSessionScope(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store, cfg, binding := newMetadataTestStore(t)
+	store, cfg, binding, reopen := newReopenableMetadataTestStore(t)
 	sessionID := createMetadataTestSession(t, store, cfg, binding).Meta().SessionID
+	otherSessionID := createMetadataTestSession(t, store, cfg, binding).Meta().SessionID
+	text := " \tqueued text\r\n  café 👋\n "
+	createdAt := time.UnixMilli(123).UTC()
 
-	record, err := store.RecordPromptHistoryEntry(ctx, PromptHistoryEntry{
+	err := store.RecordPromptHistoryEntry(ctx, PromptHistoryEntry{
 		SessionID: sessionID,
-		Text:      "queued text",
+		Text:      text,
+		CreatedAt: createdAt,
 	})
 	if err != nil {
 		t.Fatalf("record queued: %v", err)
 	}
-	if record.SessionID != sessionID || record.Text != "queued text" {
-		t.Fatalf("queued record = %+v", record)
+	if err := store.RecordPromptHistoryEntry(ctx, PromptHistoryEntry{
+		SessionID: otherSessionID,
+		Text:      "other session",
+	}); err != nil {
+		t.Fatalf("record other session: %v", err)
 	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+	store = reopen()
 
 	history, err := store.ReadPromptHistory(ctx, sessionID)
 	if err != nil {
 		t.Fatalf("read prompt history: %v", err)
 	}
-	if !reflect.DeepEqual(history, []string{"queued text"}) {
+	if !reflect.DeepEqual(history, []string{text}) {
 		t.Fatalf("history = %+v", history)
+	}
+	otherHistory, err := store.ReadPromptHistory(ctx, otherSessionID)
+	if err != nil {
+		t.Fatalf("read other session history: %v", err)
+	}
+	if !reflect.DeepEqual(otherHistory, []string{"other session"}) {
+		t.Fatalf("other session history = %q", otherHistory)
+	}
+	var persistedCreatedAt int64
+	if err := store.db.QueryRowContext(ctx, `SELECT created_at_unix_ms FROM session_prompt_history_entries WHERE session_id = ?`, sessionID).Scan(&persistedCreatedAt); err != nil {
+		t.Fatalf("read persisted timestamp: %v", err)
+	}
+	if persistedCreatedAt != createdAt.UnixMilli() {
+		t.Fatalf("persisted timestamp = %d, want %d", persistedCreatedAt, createdAt.UnixMilli())
 	}
 }

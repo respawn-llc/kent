@@ -12,7 +12,19 @@ import (
 	serverpb "core/shared/protoapi/gen/kent/api/server"
 	sessionlaunchpb "core/shared/protoapi/gen/kent/api/session_launch"
 	"core/shared/serverapi"
+	"google.golang.org/protobuf/proto"
 )
+
+func TestUnknownFailureRetainsWireDetails(t *testing.T) {
+	failure := &projectpb.ProjectListError{Code: "future_failure"}
+	failure.ProtoReflect().SetUnknown([]byte{0xa0, 0x06, 0x01})
+	result := &projectpb.ProjectListResult{Outcome: &projectpb.ProjectListResult_Error{Error: failure}}
+	_, err := decodeGeneratedResult(projectCatalogMethod("List"), result, operationCodeError)
+	var unknown interface{ WireFailure() proto.Message }
+	if !errors.As(err, &unknown) || !proto.Equal(unknown.WireFailure(), failure) {
+		t.Fatalf("lost unknown failure: %v", err)
+	}
+}
 
 func TestGeneratedOperationAuthenticationFailures(t *testing.T) {
 	tests := []struct {
@@ -20,11 +32,11 @@ func TestGeneratedOperationAuthenticationFailures(t *testing.T) {
 		decode func() error
 	}{
 		{"project create", func() error {
-			_, err := decodeGeneratedResult(projectCatalogMethod("Create"),
+			_, err := decodeResult(projectCatalogMethod("Create"),
 				&projectpb.CreateProjectResult{Outcome: &projectpb.CreateProjectResult_Error{
 					Error: &projectpb.CreateProjectError{Code: "auth_required",
 						Detail: &projectpb.CreateProjectError_AuthRequired{AuthRequired: &authpb.AuthRequiredDetails{}}},
-				}}, projectCreateGeneratedError)
+				}}, byDetail[*projectpb.CreateProjectError](projectMutationGeneratedError))
 			return err
 		}},
 		{"chat settings", func() error {

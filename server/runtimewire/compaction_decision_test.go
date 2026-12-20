@@ -28,6 +28,7 @@ import (
 	"core/server/sessionstore/sessiontest"
 	"core/shared/config"
 	authpb "core/shared/protoapi/gen/kent/api/auth"
+	"core/shared/runtimeinput"
 	"core/shared/sessioncontract"
 	"core/shared/textutil"
 	"core/shared/transcriptmodel"
@@ -194,7 +195,7 @@ func compactDecisionSession(t *testing.T, wiring *runtimewire.RuntimeWiring) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	if err := wiring.Engine.CompactContext(ctx, ""); err != nil {
+	if err := wiring.Engine.CompactContextAdmissionWithAcceptance(ctx, runtimeinput.ManualCompactionAdmission{}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := wiring.Engine.RunWhenIdle(ctx, runtime.ActiveKindRuntimeMaintenance, func() error { return nil }); err != nil {
@@ -333,11 +334,13 @@ model_context_window = 16000
 		admit = service.Admit
 	}
 	delivery := &decisionWarningDelivery{}
-	wiring, err := runtimewire.NewRuntimeWiring(store, log, app.Settings, nil, manager, nil, runtimewire.RuntimeWiringOptions{
-		FilesystemContext: runtimewirefixture.FilesystemContext(t, root), GlobalConfigDir: configRoot, MainWorkspaceRoot: root,
-		Client: client, AdmitNano: admit, OnEvent: delivery.onEvent, Sources: app.Source.Sources,
+	wiring, err := runtimewire.NewRuntimeWiring(runtimewire.RuntimeInputs{
+		Settings: app.Settings, FilesystemContext: runtimewirefixture.FilesystemContext(t, root), MainWorkspaceRoot: root,
+		Client: client, Sources: app.Source.Sources,
 		QuestionsEnabled: textutil.Value(true), AutoCompactionEnabled: textutil.Value(true),
-		WorkspaceMembership: metadata, ProjectWorkspaceContextReader: metadata, Environment: environment,
+	}, runtimewire.RuntimeDependencies{
+		Store: store, EventLog: log, ConnectionResolver: resolver, AdmitNano: admit, OnEvent: delivery.onEvent,
+		WorkspaceMembership: metadata, ProjectWorkspaceContextReader: metadata,
 	})
 	if err != nil {
 		t.Fatal(err)

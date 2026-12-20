@@ -29,6 +29,7 @@ import (
 
 	"core/shared/apicontract"
 	remoteclient "core/shared/client"
+	"core/shared/config"
 	"core/shared/llmerrors"
 	"core/shared/protoapi"
 	authpb "core/shared/protoapi/gen/kent/api/auth"
@@ -53,7 +54,6 @@ import (
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
-	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 type gatewayChatLifecycleDependencies struct {
@@ -119,6 +119,7 @@ func (gatewayChatLifecycleAdmission) PrepareUserTurn(ctx context.Context, sessio
 func (a gatewayChatLifecycleAdmission) AdmitChatUserTurn(
 	context.Context,
 	string,
+	runtimeinput.PendingWorkLane,
 	runtimecontrol.PreparedUserTurn,
 ) (serverapi.ChatInputAdmissionResult, error) {
 	close(a.accepted)
@@ -126,14 +127,6 @@ func (a gatewayChatLifecycleAdmission) AdmitChatUserTurn(
 		QueueItemID: a.queueItemID,
 		Accepted:    true,
 	}, nil
-}
-
-func (gatewayChatLifecycleAdmission) AdmitChatQueuedUserInput(
-	context.Context,
-	string,
-	runtimecontrol.PreparedUserTurn,
-) (serverapi.ChatInputAdmissionResult, error) {
-	panic("unexpected Queue admission")
 }
 
 func (gatewayChatLifecycleAdmission) AdmitManualCompaction(
@@ -490,15 +483,15 @@ func TestNewGatewayRejectsTypedNilDependencies(t *testing.T) {
 	}
 }
 
-func newGatewayTestAuthSupport(t *testing.T, root string, ready bool) serverbootstrap.AuthSupport {
+func newGatewayTestAuthSupport(t *testing.T, root string, ready bool, loaders config.Loaders) serverbootstrap.AuthSupport {
 	t.Helper()
 	store := auth.NewMemoryStore(auth.EmptyState())
-	authSupport, err := serverbootstrap.BuildAuthSupport(t.Context(), root, store, nil)
+	authSupport, err := serverbootstrap.BuildAuthSupport(t.Context(), root, store, nil, loaders)
 	if err != nil {
 		t.Fatalf("BuildAuthSupport: %v", err)
 	}
 	if ready {
-		if err := authSupport.AuthManager.SaveOAuth(context.Background(), "test", auth.OAuthMethod{
+		if err := authSupport.AuthManager().SaveOAuth(context.Background(), "test", auth.OAuthMethod{
 			AccessToken: "test-token",
 		}); err != nil {
 			t.Fatalf("SaveOAuth: %v", err)
@@ -601,7 +594,7 @@ func TestGatewayHandshakeAndProjectList(t *testing.T) {
 		t.Fatal("Project List descriptor is required")
 	}
 	result := &projectpb.ProjectListResult{}
-	callGatewayDescriptor(t, conn, "2", projectList, &emptypb.Empty{}, result)
+	callGatewayDescriptor(t, conn, "2", projectList, &projectpb.ProjectListRequest{Limit: 20}, result)
 	if result.GetError() != nil {
 		t.Fatalf("Project List error: %+v", result.GetError())
 	}
@@ -825,7 +818,7 @@ func TestGatewayAuthBootstrapAuthlessConnectionIsReady(t *testing.T) {
 		Target: protoapi.ExistingConnectionTarget("test"),
 		Mode:   authpb.BootstrapMode_BOOTSTRAP_MODE_NONE,
 	})
-	if !complete.AuthReady || complete.Method != authpb.AuthMethod_AUTH_METHOD_NONE {
+	if complete.Method != authpb.AuthMethod_AUTH_METHOD_NONE {
 		t.Fatalf("CompleteBootstrap auth-less = %+v", complete)
 	}
 
@@ -1164,7 +1157,7 @@ func TestGatewayAllowsUnscopedSessionRetargetOutsideServerDefaultProject(t *test
 		t.Fatalf("EnsureDurable foreign: %v", err)
 	}
 
-	authSupport := newGatewayTestAuthSupport(t, resolvedA.Config.PersistenceRoot, true)
+	authSupport := newGatewayTestAuthSupport(t, resolvedA.Config.PersistenceRoot, true, config.Loaders{})
 	background, err := serverbootstrap.BuildShellManager(resolvedA.Config)
 	if err != nil {
 		t.Fatalf("BuildShellManager: %v", err)
@@ -1270,7 +1263,7 @@ func TestGatewayComposerDraftRoundTripKeepsServerAvailable(t *testing.T) {
 	if initialInput.Input != "visible draft" {
 		t.Fatalf("initial input = %+v, want visible draft", initialInput)
 	}
-	projects, err := remote.ListProjects(context.Background(), &emptypb.Empty{})
+	projects, err := remote.ListProjects(context.Background(), &projectpb.ProjectListRequest{Limit: 20})
 	if err != nil {
 		t.Fatalf("follow-up ListProjects: %v", err)
 	}

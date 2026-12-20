@@ -202,8 +202,7 @@ func TestPersistedSessionCrashWithBlockedPrefixRepairsWholeUncommittedGroup(t *t
 			{source: acceptedResponseCallLocal, index: 1},
 		},
 	}
-	const stepID = "crash-unclosed-step"
-	restoreStep := setTestActiveStep(engine, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	persistAcceptedToolCallIntents(t, engine, stepID, accepted)
 	collector, err := newResultGroupCollector([]resultGroupCallIdentity{
@@ -274,7 +273,7 @@ func TestPersistedSessionCrashWithBlockedPrefixRepairsWholeUncommittedGroup(t *t
 		if outputKind != wantKind {
 			t.Fatalf("crash repair output kind for %q = %q, want %q", call.ID, outputKind, wantKind)
 		}
-		assertSyntheticFailureOutput(t, completion.Output, completion.Name, missingToolOutputUnavailableMessage)
+		assertSyntheticFailureOutput(t, completion.Output, string(completion.Name), missingToolOutputUnavailableMessage)
 		if !completion.IsError {
 			t.Fatalf(
 				"crash repair for %q = error:%t output:%s",
@@ -367,7 +366,7 @@ func TestPersistedSessionGroupCommitPrecedesNextProviderAndStepCompletion(t *tes
 		}
 		if event.Kind == EventRunStateChanged &&
 			event.RunState != nil &&
-			event.RunState.Lifecycle.Phase == RunLifecycleFinished {
+			event.RunState.Status != RunStatusRunning {
 			finishedRunIndex = index
 		}
 	}
@@ -449,8 +448,7 @@ func runPersistedEffectRecoveryCase(
 		}),
 		Config{Model: "gpt-6-sol"},
 	)
-	stepID := runtimeTestStepID("effect-step")
-	restoreStep := setTestActiveStep(engine, stepID)
+	stepID, restoreStep := holdActiveTestRun(t, engine, ActiveKindUserTurn)
 	defer restoreStep()
 	calls := questionBarrierAcceptedCalls()
 	calls.local[0] = fixture.call
@@ -507,7 +505,7 @@ func runPersistedEffectRecoveryCase(
 					fixture.outputKind,
 				)
 			}
-			assertSyntheticFailureOutput(t, completion.Output, completion.Name, missingToolOutputUnavailableMessage)
+			assertSyntheticFailureOutput(t, completion.Output, string(completion.Name), missingToolOutputUnavailableMessage)
 			if !completion.IsError {
 				t.Fatalf(
 					"%s recovered neutral completion = error:%t output:%s",

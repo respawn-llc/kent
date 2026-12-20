@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"core/server/llm"
@@ -36,13 +37,13 @@ func (e *Engine) installHistoryReplacement(record session.EventRecord, replaceme
 		cache.RestoreMetadata(replacement.CacheMetadata)
 	}
 	mode := session.CompactionMode(replacement.Mode)
-	if err := e.compactionRuntimeState().SetHistoryReplacementMode(&mode); err != nil {
+	if err := e.compaction.SetHistoryReplacementMode(mode); err != nil {
 		return nil, fmt.Errorf("install history replacement mode: %w", err)
 	}
 	if replacement.CompactionNumber != nil {
-		e.compactionRuntimeState().SetCount(*replacement.CompactionNumber)
+		e.compaction.SetCount(*replacement.CompactionNumber)
 	} else {
-		count := e.compactionRuntimeState().IncrementCount()
+		count := e.compaction.IncrementCount()
 		stepID, _ := textutil.OptionalExact(record.StepID())
 		e.persistCompletedCompactionFactsBestEffort(stepID, count)
 	}
@@ -79,15 +80,7 @@ func compactionBoundaryMatcher(matchErr *error) func(session.EventRecord) bool {
 func transcriptEntriesFromHistoryReplacement(replacement historyReplacementPayload) []ChatEntry {
 	items, compactionNumber := replacement.Items, replacement.CompactionNumber
 	if replacement.Output != nil {
-		items = llm.CloneResponseItems(replacement.Output.summary)
-		for _, message := range replacement.Output.selectedMessages {
-			items = append(items, llm.ItemsFromMessages([]llm.Message{{Role: llm.RoleUser, Content: textutil.Value(message)}})...)
-		}
-		for _, message := range []*llm.Message{replacement.Output.preservedUserMessage, replacement.Output.futureAgentMessage} {
-			if message != nil {
-				items = append(items, llm.ItemsFromMessages([]llm.Message{*message})...)
-			}
-		}
+		items = replacement.Output.summary
 	}
 	entries := make([]ChatEntry, 0, len(items)+1)
 	hasCompactionSummary := false
@@ -113,6 +106,21 @@ func transcriptEntriesFromHistoryReplacement(replacement historyReplacementPaylo
 		walker.Apply(item)
 	}
 	walker.Flush()
+	if output := replacement.Output; output != nil {
+		if output.preservedInstructions != nil {
+			messageType := llm.MessageTypeCompactionPreservedUserMessage
+			entries = append(entries, ChatEntry{
+				Visibility:            messageTypeTranscriptVisibility(&messageType),
+				Role:                  string(transcript.EntryRoleCompactionPreservedUserMessage),
+				PreservedInstructions: slices.Clone(output.preservedInstructions.Messages),
+			})
+		}
+		for _, message := range []*llm.Message{output.preservedUserMessage, output.futureAgentMessage} {
+			if message != nil {
+				entries = append(entries, VisibleChatEntriesFromMessage(*message)...)
+			}
+		}
+	}
 
 	// Empty legacy replacements are segment boundaries only. Non-empty
 	// replacements represent compacted working sets and always receive a notice.

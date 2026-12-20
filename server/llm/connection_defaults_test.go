@@ -18,6 +18,7 @@ func TestConnectionDefaultsDeriveOnlyUnresolvedContext(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			settings := config.DefaultOnboardingSettings()
+			settings.Model = "gpt-6.2-sol"
 			settings.Connection = config.SingleConnection("subscription")
 			settings.Connections = map[config.ConnectionID]config.ProviderConnection{
 				"subscription": {Protocol: config.ConnectionChatGPT},

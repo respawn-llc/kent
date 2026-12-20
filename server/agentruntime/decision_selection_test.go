@@ -11,6 +11,7 @@ import (
 	"core/server/llm"
 	"core/shared/config"
 	"core/shared/textutil"
+	"core/shared/transcriptmodel"
 )
 
 func TestCompactionSelectionUsesInclusiveCutoff(t *testing.T) {
@@ -38,25 +39,25 @@ func TestCompactionSelectionUsesInclusiveCutoff(t *testing.T) {
 	}
 	eng := mustNewExecTestEngine(t, mustCreateFileTestSession(t), &fakeCompactionClient{responses: []llm.Response{finalOutputItemResponse("summary"), finalOutputItemResponse("second summary")}}, Config{Decision: decision, Model: "gpt-6-sol", CompactionMode: "local"})
 	for _, v := range []string{"first", "second", "third"} {
-		if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value(v)}})); err != nil {
+		if err := seedMessages(eng, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value(v)}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	completeManualEligibilityAgentStep(t, eng)
 	scheduleManualCompactionAndWait(t, eng)
 	out := eng.generationContextSnapshot().(pendingGenerationContext).replacement.Output
-	if calls != 1 || !slices.Equal(out.selectedMessages, []string{"first", "third"}) {
-		t.Fatalf("calls=%d selected=%v", calls, out.selectedMessages)
+	if calls != 1 || !slices.Equal(out.preservedMessages(), []string{"first", "third"}) {
+		t.Fatalf("calls=%d selected=%v", calls, out.preservedMessages())
 	}
 	buildActiveTurnRequestForTest(t, eng, nil, true)
-	if err := eng.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value("fourth")}})); err != nil {
+	if err := seedMessages(eng, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value("fourth")}); err != nil {
 		t.Fatal(err)
 	}
 	completeManualEligibilityAgentStep(t, eng)
 	scheduleManualCompactionAndWait(t, eng)
 	out = eng.generationContextSnapshot().(pendingGenerationContext).replacement.Output
-	if calls != 2 || !slices.Equal(out.selectedMessages, []string{"first", "third"}) {
-		t.Fatalf("failed selection calls=%d survivors=%v", calls, out.selectedMessages)
+	if calls != 2 || !slices.Equal(out.preservedMessages(), []string{"first", "third"}) {
+		t.Fatalf("failed selection calls=%d survivors=%v", calls, out.preservedMessages())
 	}
 }
 
@@ -82,24 +83,42 @@ func TestSelectedMessagesFitReplacement(t *testing.T) {
 	}
 	engine := mustNewExecTestEngine(t, mustCreateFileTestSession(t), &fakeCompactionClient{compactionResponses: []llm.CompactionResponse{remoteCompactionReplacement(100, 1, 16000), remoteCompactionReplacement(100, 1, 16000)}}, Config{Decision: d, Model: "gpt-6-sol", CompactionMode: "native", ContextWindowTokens: 16000, MaxTokens: 128})
 	large := strings.Repeat("large ", 15000)
-	run := func(messages []string) []string {
+	run := func(messages []string) TranscriptSegmentPage {
 		t.Helper()
 		for _, text := range messages {
-			if err := engine.steerRuntime(steerMessagesWithPersistenceIntent(steeringPriorityNormal, steeringMessageEventDefault, true, []llm.Message{{Role: llm.RoleUser, Content: textutil.Value(text)}})); err != nil {
+			if err := seedMessages(engine, nil, steeringMessageEventDefault, llm.Message{Role: llm.RoleUser, Content: textutil.Value(text)}); err != nil {
 				t.Fatal(err)
 			}
 		}
 		completeManualEligibilityAgentStep(t, engine)
 		scheduleManualCompactionAndWait(t, engine)
-		return engine.generationContextSnapshot().(pendingGenerationContext).replacement.Output.selectedMessages
+		return mustEngineNewestSegmentPage(t, engine)
+	}
+	reminders := func(page TranscriptSegmentPage) [][]string {
+		var result [][]string
+		for _, fact := range TranscriptCommittedRowFactsFromSnapshot(page.Snapshot) {
+			if fact.Notice != nil && fact.Notice.Reason == transcript.NoticeReasonPreservedInstructions {
+				result = append(result, fact.Notice.PreservedInstructions)
+			}
+		}
+		return result
 	}
 	input := []string{"first", large, "third"}
-	if got := run(input); !slices.Equal(got, []string{"first", "third"}) {
-		t.Fatalf("saved %d messages; expected only the two fitting instructions", len(got))
+	want := []string{"first", "third"}
+	if got := reminders(run(input)); len(got) != 1 || !slices.Equal(got[0], want) {
+		t.Fatalf("expected one reminder with the two fitting instructions, got %d reminders", len(got))
 	}
 	buildActiveTurnRequestForTest(t, engine, nil, true)
-	if got := run([]string{"fourth"}); len(got) != 0 {
-		t.Fatalf("empty selection saved %d messages", len(got))
+	newest := run([]string{"fourth"})
+	if got := reminders(newest); len(got) != 0 {
+		t.Fatalf("empty selection projected %d reminders", len(got))
+	}
+	older, err := engine.TranscriptSegmentPage(newest.OlderCursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reminders(older); len(got) != 1 || !slices.Equal(got[0], want) {
+		t.Fatalf("previous page: expected one reminder with the two fitting instructions, got %d reminders", len(got))
 	}
 	if len(batches) != 2 || !slices.Equal(batches[0], input) || !slices.Equal(batches[1], []string{"first", "third", "fourth"}) {
 		t.Fatal("next compaction did not use only saved survivors and new input")
@@ -131,8 +150,7 @@ func TestDecisionRetriesThenUsesConfiguredNano(t *testing.T) {
 		}, nil
 	})
 	eng := mustNewExecTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, Config{Decision: d})
-	step := runtimeTestStepID("decision")
-	done := setTestActiveStep(eng, step)
+	step, done := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer done()
 	got, err := eng.selectInstructions(t.Context(), step, []string{"a", "b", "c"})
 	if err != nil || calls != 2 || nano != 1 || !slices.Equal(got, []string{"b", "c"}) {
@@ -160,8 +178,7 @@ func TestCompactionDecisionSplitsOverflow(t *testing.T) {
 	}
 	setDecisionTestTarget(d)
 	eng := mustNewExecTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, Config{Decision: d})
-	step := runtimeTestStepID("decision")
-	done := setTestActiveStep(eng, step)
+	step, done := holdActiveTestRun(t, eng, ActiveKindUserTurn)
 	defer done()
 	got, err := eng.selectInstructions(t.Context(), step, []string{"first", "oversize", "third", "fourth"})
 	if err != nil || !slices.Equal(got, []string{"first", "third", "fourth"}) || len(batches) != 5 {

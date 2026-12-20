@@ -2,16 +2,19 @@ package runtime
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"time"
+
+	"core/server/agentruntime/internal/steering"
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/shared/config"
 	"core/shared/modelcontract"
 	"core/shared/textutil"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
+
 	"github.com/google/uuid"
-	"time"
 )
 
 type CompactionDecision struct {
@@ -51,7 +54,7 @@ func (o decisionObservation) dispatch(body []byte) error {
 	}
 	prefix := extendPromptCacheDigest(make([]byte, sha256.Size), metadata)
 	record := session.CacheRequestObservationRecord{DigestVersion: session.CacheDigestV1, ChunkCount: 2, TerminalHash: hex.EncodeToString(extendPromptCacheDigest(prefix, body)), MetadataHash: textutil.Value(hex.EncodeToString(prefix)), OperationID: &o.operation, ConnectionID: &o.connection, Purpose: textutil.Value(modelcontract.ProviderOperationPurposeCompactionDecision)}
-	_, _, err = o.engine.eventLog.AppendRecord(&o.step, record)
+	err = o.engine.steer(o.step, steering.CacheRequest[*outputReducer](record))
 	return observationFailure(err)
 }
 
@@ -60,7 +63,7 @@ func (o decisionObservation) response(evidence modelcontract.ProviderUsageEviden
 	if usage != nil {
 		record.CachedInputTokens = usage.CachedInputTokens
 	}
-	_, err := o.engine.steerWithCommitReceipt(o.step, providerObservationIntent(steeringProviderObservation{records: []session.EventRecordPayload{record}}))
+	err := o.engine.steer(o.step, steering.ProviderObservation[*outputReducer](record, nil))
 	return observationFailure(err)
 }
 

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"core/internal/testharness/testsetup"
 	"core/server/workflow"
 )
 
@@ -452,15 +453,13 @@ func TestAddTaskDependencyRejectsCrossProjectAndReciprocalPairs(t *testing.T) {
 	blocker := createTask(t, ctx, store, CreateTaskRequest{ProjectID: binding.ProjectID, WorkflowID: &workflowID, Title: "Blocker", Body: "Body"})
 	blocked := createTask(t, ctx, store, CreateTaskRequest{ProjectID: binding.ProjectID, WorkflowID: &workflowID, Title: "Blocked", Body: "Body"})
 
-	otherBinding, err := store.metadata.RegisterWorkspaceBinding(ctx, t.TempDir())
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding for second project: %v", err)
-	}
+	otherBinding := testsetup.ProjectForWorkspace(t, store.metadata, t.TempDir())
+
 	otherWorkflowID := createValidWorkflow(t, ctx, store)
 	linkWorkflow(t, ctx, store, otherBinding.ProjectID, otherWorkflowID, true)
 	otherTask := createTask(t, ctx, store, CreateTaskRequest{ProjectID: otherBinding.ProjectID, WorkflowID: &otherWorkflowID, Title: "Other", Body: "Body"})
 
-	_, err = store.AddTaskDependency(ctx, TaskDependencyAddRequest{BlockerTaskID: blocker.ID, BlockedTaskID: otherTask.ID})
+	_, err := store.AddTaskDependency(ctx, TaskDependencyAddRequest{BlockerTaskID: blocker.ID, BlockedTaskID: otherTask.ID})
 	assertTaskDependencyPolicyError(t, err, workflow.TaskDependencyProjectMismatch)
 
 	if _, err := store.AddTaskDependency(ctx, TaskDependencyAddRequest{BlockerTaskID: blocker.ID, BlockedTaskID: blocked.ID}); err != nil {

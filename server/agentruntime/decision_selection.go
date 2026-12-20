@@ -10,21 +10,47 @@ import (
 
 	"core/prompts"
 	"core/server/llm"
+	"core/server/sessionstore"
 )
+
+func (e *Engine) fitCompactionInstructions(ctx context.Context, out *compactionOutput, engine session.CompactionEngine, input, preview []llm.ResponseItem) error {
+	locked, err := e.ensureLocked()
+	if err != nil {
+		return err
+	}
+	request, err := e.generationRequestShape(ctx, locked, true, false)
+	if err != nil {
+		return err
+	}
+	meta, _ := splitMetaContextItems(input)
+	collector := newMetaContextCollector(nil)
+	collector.addMessages(meta)
+	projection := collector.result().Projection()
+	known := append(continuationPrefix(engine, projection), e.compactionRunningShellReminder()...)
+	known = append(known, projection.Environment...)
+	request.Items = append(llm.ItemsFromMessages(known), preview...)
+	budget := int(e.contextPolicy.ContextWindowTokens) - request.MaxTokens
+	return out.fitSelectedMessages(e.connectionSnapshot().estimator, request, budget)
+}
 
 func (out *compactionOutput) fitSelectedMessages(estimator llm.TokenEstimator, request llm.Request, budget int) error {
 	overhead, err := llm.EstimateRequestTokens(estimator, request)
 	if err != nil {
 		return err
 	}
-	messages := out.selectedMessages
-	out.selectedMessages = nil
-	available := budget - overhead - out.estimateTokens(estimator)
+	instructions := *out.preservedInstructions
+	messages := instructions.Messages
+	withoutReminder := *out
+	withoutReminder.preservedInstructions = nil
+	available := budget - overhead - withoutReminder.estimateTokens(estimator)
 	fits := func(messages []string) bool {
-		return len(messages) == 0 || llm.EstimateItemsTokens(estimator, llm.ItemsFromMessages([]llm.Message{selectedUserReminder(messages)})) <= available
+		if len(messages) == 0 {
+			return true
+		}
+		reminder := selectedUserReminder(session.CompactionPreservedInstructions{Introduction: instructions.Introduction, Messages: messages})
+		return llm.EstimateItemsTokens(estimator, llm.ItemsFromMessages([]llm.Message{reminder})) <= available
 	}
 	if fits(messages) {
-		out.selectedMessages = messages
 		return nil
 	}
 	type ranked struct{ index, size int }
@@ -47,7 +73,12 @@ func (out *compactionOutput) fitSelectedMessages(estimator llm.TokenEstimator, r
 		return kept
 	}
 	drop := sort.Search(len(messages), func(n int) bool { return fits(survivors(n)) })
-	out.selectedMessages = survivors(drop)
+	instructions.Messages = survivors(drop)
+	if len(instructions.Messages) == 0 {
+		out.preservedInstructions = nil
+	} else {
+		out.preservedInstructions = &instructions
+	}
 	return nil
 }
 

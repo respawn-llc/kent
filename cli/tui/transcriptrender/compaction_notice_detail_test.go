@@ -1,9 +1,47 @@
 package transcriptrender
 
 import (
-	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
+	"strings"
 	"testing"
+
+	transcriptpb "core/shared/protoapi/gen/kent/api/transcript"
 )
+
+func TestPreservedInstructionsRenderInOriginalOrder(t *testing.T) {
+	for _, instructions := range [][]string{nil, {"Use the approved fixture.\n\n---\n\nCheck its output."}, {"Use the approved fixture.", "Keep **this text** literal.\nCheck the final output."}} {
+		row := &transcriptpb.CommittedRow{
+			Visibility: transcriptpb.EntryVisibility_ENTRY_VISIBILITY_ONGOING_COLLAPSED,
+			Integrity:  transcriptpb.RowIntegrity_ROW_INTEGRITY_VALID,
+			Row: &transcriptpb.CommittedRow_Notice{Notice: &transcriptpb.NoticeRow{
+				Reason:                transcriptpb.NoticeReason_NOTICE_REASON_PRESERVED_INSTRUCTIONS,
+				Severity:              transcriptpb.NoticeSeverity_NOTICE_SEVERITY_INFO,
+				PreservedInstructions: instructions,
+			}},
+		}
+		detail := RenderDetailPresentation(row, 80, "dark")
+		ongoing := RenderCommittedRow(row, 80, "dark", ModeOngoing)
+		if len(instructions) == 0 {
+			if detail.Expandable || len(detail.Collapsed)+len(detail.Expanded)+len(ongoing.Lines) != 0 {
+				t.Fatalf("empty preserved instructions rendered: %+v, %+v", detail, ongoing)
+			}
+			continue
+		}
+		if !detail.Expandable || len(detail.Collapsed) != 1 || !detailLinesEqual(detail.Collapsed, ongoing.Lines) {
+			t.Fatalf("expected the same summary in detail and ongoing, expandable in detail: %+v, %+v", detail, ongoing)
+		}
+		content := PlainLines(detail.Expanded)
+		wantLines := strings.Split(strings.Join(instructions, "\n\n"), "\n")
+		if len(content) != len(wantLines) {
+			t.Fatalf("rendered %d lines, want %d: %q", len(content), len(wantLines), content)
+		}
+		for i, want := range wantLines {
+			if !strings.HasSuffix(content[i], want) {
+				t.Fatalf("rendered line %d = %q, want it to end with %q", i+1, content[i], want)
+			}
+		}
+		t.Logf("Collapsed: %s\nExpanded:\n%s", detail.Collapsed[0].Plain(), strings.Join(content, "\n"))
+	}
+}
 
 func TestExpandedCompactionNoticesUseNormalTextRole(t *testing.T) {
 	for _, test := range []struct {

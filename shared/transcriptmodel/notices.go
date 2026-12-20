@@ -22,6 +22,7 @@ const (
 	NoticeReasonReasoningOmission      = "reasoning_omission"
 	NoticeReasonConnectionFallback     = "connection_fallback"
 	NoticeReasonConnectionsUnavailable = "connections_unavailable"
+	NoticeReasonPreservedInstructions  = "preserved_instructions"
 
 	NoticeSeverityInfo    = "info"
 	NoticeSeverityWarning = "warning"

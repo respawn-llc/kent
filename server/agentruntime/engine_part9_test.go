@@ -15,49 +15,6 @@ import (
 	"testing/synctest"
 )
 
-func TestMultiRowCompactionEmitsPerRowCommittedCounts(t *testing.T) {
-	store := mustCreateFileTestSession(t)
-	var (
-		mu     sync.Mutex
-		events []Event
-	)
-	eng := mustNewTestEngine(t, store, &fakeClient{}, tools.NewRegistry(), Config{
-		OnEvent: func(evt Event) {
-			mu.Lock()
-			events = append(events, evt)
-			mu.Unlock()
-		},
-	})
-	stepID := runtimeTestStepID("step-compact")
-	restoreStep := setTestActiveStep(eng, stepID)
-	defer restoreStep()
-	if _, err := replaceTestPreparedHistory(eng, stepID, "local", compactionModeManual, preparedCompactionHistory{items: llm.ItemsFromMessages([]llm.Message{
-		{Role: llm.RoleUser, MessageType: textutil.Value(llm.MessageTypeCompactionSummary), Content: textutil.Value("summary one")},
-		{Role: llm.RoleAssistant, Phase: textutil.Value(llm.MessagePhaseFinal), Content: textutil.Value("summary two")},
-	})}); err != nil {
-		t.Fatalf("replace history: %v", err)
-	}
-
-	mu.Lock()
-	defer mu.Unlock()
-	rows := 0
-	for _, evt := range events {
-		if evt.Kind != EventLocalEntryAdded || !evt.CommittedTranscriptChanged {
-			continue
-		}
-		rows++
-		if !evt.CommittedEntryStartSet {
-			t.Fatal("compaction row event missing CommittedEntryStartSet")
-		}
-		if got, want := evt.CommittedEntryCount, evt.CommittedEntryStart+1; got != want {
-			t.Fatalf("compaction row committed count = %d, want per-row %d (start %d)", got, want, evt.CommittedEntryStart)
-		}
-	}
-	if rows < 2 {
-		t.Fatalf("expected >=2 projected compaction rows, got %d", rows)
-	}
-}
-
 func TestCustomToolResultPersistsAsCustomToolCallOutput(t *testing.T) {
 	store := mustCreateFileTestSession(t)
 
@@ -175,12 +132,12 @@ func TestGrokPatchRequestUsesFunctionToolWithLockedOpenAIContract(t *testing.T) 
 			if protocol == config.ConnectionGrokAPIKey {
 				connection.EnvironmentVariable = textutil.Value("GROK_KEY")
 			}
-			caps, err := llm.ResolveConnectionCapabilities(connection)
+			resolved, err := llm.ResolveProviderConnection(connection)
 			if err != nil {
 				t.Fatalf("resolve Grok capabilities: %v", err)
 			}
 			client := &fakeClient{
-				caps: caps,
+				caps: resolved.Capabilities,
 				responses: []llm.Response{{
 					Assistant: llm.Message{Role: llm.RoleAssistant, Content: textutil.Value("done"), Phase: textutil.Value(llm.MessagePhaseFinal)},
 					Usage:     llm.Usage{WindowTokens: 200000},
@@ -294,11 +251,21 @@ func TestRestoreMessagesPreservesRecoveredMultiToolProviderOrder(t *testing.T) {
 	if _, _, err := appendTestEvent(t, store, "step", llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call1, call2}}); err != nil {
 		t.Fatalf("append assistant tool calls: %v", err)
 	}
-	if _, _, err := appendTestEvent(t, store, "step", map[string]any{"call_id": call1.ID, "name": string(toolspec.ToolExecCommand), "is_error": false, "output": json.RawMessage(`{"output":"/tmp"}`)}); err != nil {
-		t.Fatalf("append first tool completion: %v", err)
-	}
-	if _, _, err := appendTestEvent(t, store, "step", map[string]any{"call_id": call2.ID, "name": string(toolspec.ToolExecCommand), "is_error": false, "output": json.RawMessage(`{"output":"a.txt"}`)}); err != nil {
-		t.Fatalf("append second tool completion: %v", err)
+	for _, result := range []tools.Result{
+		{CallID: call1.ID, Name: toolspec.ToolExecCommand, Output: json.RawMessage(`{"output":"/tmp"}`)},
+		{CallID: call2.ID, Name: toolspec.ToolExecCommand, Output: json.RawMessage(`{"output":"a.txt"}`)},
+	} {
+		if _, _, err := appendTestEvent(t, store, "step", storedToolCompletion{
+			Result: result,
+			ProviderItems: []llm.ResponseItem{{
+				Type:   llm.ResponseItemTypeFunctionCallOutput,
+				CallID: textutil.Value(string(result.CallID)),
+				Name:   textutil.Value(string(result.Name)),
+				Output: result.Output,
+			}},
+		}); err != nil {
+			t.Fatalf("append tool completion %q: %v", result.CallID, err)
+		}
 	}
 	restored := mustNewTestEngine(t, store, &fakeClient{}, newTestToolRegistry(t, tools.HandlerRegistration{ID: toolspec.ToolExecCommand, Handler: fakeTool{name: toolspec.ToolExecCommand}}), Config{Model: "gpt-6-sol"})
 	items := restored.transcriptRuntimeState().SnapshotItems()

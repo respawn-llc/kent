@@ -22,13 +22,13 @@ func (a *Authority) WithRuntime(ctx context.Context, ref runtimeids.SessionResou
 	a.mu.Lock()
 	resource := a.resources[ref.SessionID()]
 	a.mu.Unlock()
-	if resource == nil {
+	if resource == nil || resource.ref != ref {
 		return errors.Join(
 			serverapi.ErrRuntimeUnavailable,
 			fmt.Errorf("agent resource %s generation %d is unavailable", ref.SessionID(), ref.Generation()),
 		)
 	}
-	return resource.withEngine(ctx, ref, callback)
+	return resource.withEngine(ctx, callback)
 }
 
 func (a *Authority) WithCurrentRuntime(ctx context.Context, sessionID runtimeids.SessionID, callback func(context.Context, *runtime.Engine) error) error {
@@ -44,7 +44,7 @@ func (a *Authority) WithCurrentRuntime(ctx context.Context, sessionID runtimeids
 			fmt.Errorf("session %s has no active runtime available", sessionID),
 		)
 	}
-	return resource.withEngine(ctx, resource.ref, callback)
+	return resource.withEngine(ctx, callback)
 }
 
 func (a *Authority) WithLiveExecutionRuntime(
@@ -85,7 +85,7 @@ func (a *Authority) WithRetainedWorkflowRuntime(
 	if callback == nil {
 		return errors.New("retained workflow runtime callback is required")
 	}
-	admission, _, err := a.admitAgentTurn(ctx, sessionID)
+	admission, err := a.admitAgentTurn(ctx, sessionID, nil)
 	if err != nil {
 		return err
 	}
@@ -93,7 +93,7 @@ func (a *Authority) WithRetainedWorkflowRuntime(
 	if admission.resource == nil {
 		return runtimeUnavailableErr(sessionID.String())
 	}
-	return admission.resource.withEngineUnderAdmission(ctx, func(ctx context.Context, engine *runtime.Engine) error {
+	return admission.resource.withEngine(ctx, func(ctx context.Context, engine *runtime.Engine) error {
 		if !engine.CurrentNodeExecutionConfigured() {
 			return errors.Join(
 				serverapi.ErrRuntimeNoActiveRun,
@@ -200,23 +200,27 @@ func (a *Authority) InterruptSession(
 	resource.mu.Unlock()
 	a.mu.Unlock()
 	if execution == nil {
+		// Replacement holds admission while draining Engine callbacks.
+		gate, releaseGate := a.gateFor(sessionID)
+		defer releaseGate()
+		if err := gate.lock.LockContext(ctx); err != nil {
+			return false, err
+		}
+		defer gate.lock.Unlock()
+		a.mu.Lock()
+		selected := a.resources[sessionID] == resource
+		a.mu.Unlock()
+		if !selected {
+			return false, nil
+		}
 		var interrupted bool
-		err := resource.withEngine(ctx, resource.ref, func(_ context.Context, engine *runtime.Engine) error {
-			gate, releaseGate := a.gateFor(sessionID)
-			defer releaseGate()
-			if err := gate.lock.LockContext(ctx); err != nil {
-				return err
-			}
-			defer gate.lock.Unlock()
-			resource.mu.Lock()
-			successor := resource.current != nil
-			resource.mu.Unlock()
-			if successor {
+		err := resource.withEngine(ctx, func(_ context.Context, engine *runtime.Engine) error {
+			if _, successor := resource.currentExecution(); successor {
 				return nil
 			}
-			var err error
-			interrupted, err = engine.TryInterruptActiveRun()
-			return err
+			var interruptErr error
+			interrupted, interruptErr = engine.TryInterruptActiveRun()
+			return interruptErr
 		})
 		return interrupted, err
 	}

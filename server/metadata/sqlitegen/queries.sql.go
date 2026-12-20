@@ -323,6 +323,47 @@ func (q *Queries) AllocateSessionShortID(ctx context.Context, maxShortID int64) 
 	return column_1, err
 }
 
+const anchoredWorkflowPaths = `-- name: AnchoredWorkflowPaths :many
+SELECT s.workflow_id, w.canonical_root_path, s.path
+FROM workspaces w JOIN workflow_sources s ON s.workspace_id = w.id
+WHERE w.project_id = ?1 AND (?2 IS NULL OR w.id = ?2)
+`
+
+type AnchoredWorkflowPathsParams struct {
+	ProjectID   string
+	WorkspaceID interface{}
+}
+
+type AnchoredWorkflowPathsRow struct {
+	WorkflowID        runtimeids.WorkflowID
+	CanonicalRootPath string
+	Path              string
+}
+
+func (q *Queries) AnchoredWorkflowPaths(ctx context.Context, arg AnchoredWorkflowPathsParams) ([]AnchoredWorkflowPathsRow, error) {
+	rows, err := q.db.QueryContext(ctx, anchoredWorkflowPaths, arg.ProjectID, arg.WorkspaceID)
+	err = recordQueryError(ctx, err, anchoredWorkflowPaths, 2)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AnchoredWorkflowPathsRow
+	for rows.Next() {
+		var i AnchoredWorkflowPathsRow
+		if err := recordQueryError(ctx, rows.Scan(&i.WorkflowID, &i.CanonicalRootPath, &i.Path), anchoredWorkflowPaths, 2); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := recordQueryError(ctx, rows.Close(), anchoredWorkflowPaths, 2); err != nil {
+		return nil, err
+	}
+	if err := recordQueryError(ctx, rows.Err(), anchoredWorkflowPaths, 2); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const bindInitialTaskManagedWorktree = `-- name: BindInitialTaskManagedWorktree :execrows
 UPDATE tasks
 SET
@@ -2698,6 +2739,23 @@ func (q *Queries) GetWorkflowNode(ctx context.Context, id []byte) (GetWorkflowNo
 	return i, err
 }
 
+const getWorkflowSource = `-- name: GetWorkflowSource :one
+SELECT workflow_id, workspace_id, path, applied_hash FROM workflow_sources WHERE workflow_id = ?
+`
+
+func (q *Queries) GetWorkflowSource(ctx context.Context, workflowID runtimeids.WorkflowID) (WorkflowSource, error) {
+	row := q.db.QueryRowContext(ctx, getWorkflowSource, workflowID)
+	var i WorkflowSource
+	err := recordQueryError(ctx, row.Scan(
+		&i.WorkflowID,
+		&i.WorkspaceID,
+		&i.Path,
+		&i.AppliedHash,
+	), getWorkflowSource, 1)
+
+	return i, err
+}
+
 const getWorkspaceBindingByID = `-- name: GetWorkspaceBindingByID :one
 SELECT
     p.id AS project_id,
@@ -2927,28 +2985,6 @@ func (q *Queries) HasTaskPendingApprovalForCurrentNode(ctx context.Context, arg 
 	return exists, err
 }
 
-const incrementWorkflowVersion = `-- name: IncrementWorkflowVersion :one
-UPDATE workflows
-SET
-    version = version + 1,
-    updated_at_unix_ms = ?1
-WHERE id = ?2
-RETURNING version
-`
-
-type IncrementWorkflowVersionParams struct {
-	UpdatedAtUnixMs int64
-	ID              runtimeids.WorkflowID
-}
-
-func (q *Queries) IncrementWorkflowVersion(ctx context.Context, arg IncrementWorkflowVersionParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, incrementWorkflowVersion, arg.UpdatedAtUnixMs, arg.ID)
-	var version int64
-	err := recordQueryError(ctx, row.Scan(&version), incrementWorkflowVersion, 2)
-
-	return version, err
-}
-
 const insertProjectLabel = `-- name: InsertProjectLabel :one
 INSERT INTO project_labels (
     id,
@@ -3049,7 +3085,7 @@ func (q *Queries) InsertProjectWorkflowLink(ctx context.Context, arg InsertProje
 	return err
 }
 
-const insertSessionPromptHistoryEntry = `-- name: InsertSessionPromptHistoryEntry :one
+const insertSessionPromptHistoryEntry = `-- name: InsertSessionPromptHistoryEntry :exec
 INSERT INTO session_prompt_history_entries (
     session_id,
     text,
@@ -3059,11 +3095,6 @@ INSERT INTO session_prompt_history_entries (
     ?2,
     ?3
 )
-RETURNING
-    sequence,
-    session_id,
-    text,
-    created_at_unix_ms
 `
 
 type InsertSessionPromptHistoryEntryParams struct {
@@ -3072,17 +3103,10 @@ type InsertSessionPromptHistoryEntryParams struct {
 	CreatedAtUnixMs int64
 }
 
-func (q *Queries) InsertSessionPromptHistoryEntry(ctx context.Context, arg InsertSessionPromptHistoryEntryParams) (SessionPromptHistoryEntry, error) {
-	row := q.db.QueryRowContext(ctx, insertSessionPromptHistoryEntry, arg.SessionID, arg.Text, arg.CreatedAtUnixMs)
-	var i SessionPromptHistoryEntry
-	err := recordQueryError(ctx, row.Scan(
-		&i.Sequence,
-		&i.SessionID,
-		&i.Text,
-		&i.CreatedAtUnixMs,
-	), insertSessionPromptHistoryEntry, 3)
-
-	return i, err
+func (q *Queries) InsertSessionPromptHistoryEntry(ctx context.Context, arg InsertSessionPromptHistoryEntryParams) error {
+	_, err := q.db.ExecContext(ctx, insertSessionPromptHistoryEntry, arg.SessionID, arg.Text, arg.CreatedAtUnixMs)
+	err = recordQueryError(ctx, err, insertSessionPromptHistoryEntry, 3)
+	return err
 }
 
 const insertTask = `-- name: InsertTask :exec
@@ -3398,7 +3422,7 @@ func (q *Queries) InsertTaskPendingApproval(ctx context.Context, arg InsertTaskP
 	return err
 }
 
-const insertWorkflow = `-- name: InsertWorkflow :exec
+const insertWorkflow = `-- name: InsertWorkflow :execrows
 INSERT INTO workflows (
     id,
     name,
@@ -3417,7 +3441,7 @@ INSERT INTO workflows (
     ?6,
     ?7,
     ?8
-)
+) ON CONFLICT(id) DO NOTHING
 `
 
 type InsertWorkflowParams struct {
@@ -3431,8 +3455,8 @@ type InsertWorkflowParams struct {
 	UpdatedAtUnixMs          int64
 }
 
-func (q *Queries) InsertWorkflow(ctx context.Context, arg InsertWorkflowParams) error {
-	_, err := q.db.ExecContext(ctx, insertWorkflow,
+func (q *Queries) InsertWorkflow(ctx context.Context, arg InsertWorkflowParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertWorkflow,
 		arg.ID,
 		arg.Name,
 		arg.Description,
@@ -3444,7 +3468,10 @@ func (q *Queries) InsertWorkflow(ctx context.Context, arg InsertWorkflowParams) 
 	)
 	err = recordQueryError(ctx, err, insertWorkflow, 8)
 
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const insertWorkflowInputBinding = `-- name: InsertWorkflowInputBinding :exec
@@ -4032,24 +4059,24 @@ WITH board_node_tasks AS (
 )
  AS label_ordinals
     FROM task_records t
-    WHERE t.project_id = ?1
-      AND t.workflow_id = ?2
+    WHERE t.project_id = ?3
+      AND t.workflow_id = ?4
       AND (
-          ?3 = 'none'
+          ?5 = 'none'
           OR (
-              ?3 = 'named'
-              AND ?4 = 'any'
+              ?5 = 'named'
+              AND ?6 = 'any'
               AND (
                   EXISTS (
                       SELECT 1
-                      FROM json_each(?5) selected_label
+                      FROM json_each(?7) selected_label
                       JOIN task_label_assignments assignment INDEXED BY task_label_assignments_label_task_idx
                         ON assignment.label_id = selected_label.value
                       WHERE assignment.task_id = t.id
                   )
                   OR EXISTS (
                       SELECT 1
-                      FROM json_each(?6) excluded_label
+                      FROM json_each(?8) excluded_label
                       WHERE NOT EXISTS (
                           SELECT 1
                           FROM task_label_assignments assignment INDEXED BY task_label_assignments_label_task_idx
@@ -4060,11 +4087,11 @@ WITH board_node_tasks AS (
               )
           )
           OR (
-              ?3 = 'named'
-              AND ?4 = 'all'
+              ?5 = 'named'
+              AND ?6 = 'all'
               AND NOT EXISTS (
                   SELECT 1
-                  FROM json_each(?5) selected_label
+                  FROM json_each(?7) selected_label
                   WHERE NOT EXISTS (
                       SELECT 1
                       FROM task_label_assignments assignment INDEXED BY task_label_assignments_label_task_idx
@@ -4074,14 +4101,14 @@ WITH board_node_tasks AS (
               )
               AND NOT EXISTS (
                   SELECT 1
-                  FROM json_each(?6) excluded_label
+                  FROM json_each(?8) excluded_label
                   JOIN task_label_assignments assignment INDEXED BY task_label_assignments_label_task_idx
                     ON assignment.label_id = excluded_label.value
                   WHERE assignment.task_id = t.id
               )
           )
           OR (
-              ?3 = 'unlabeled'
+              ?5 = 'unlabeled'
               AND NOT EXISTS (
                   SELECT 1
                   FROM task_label_assignments assignment
@@ -4091,8 +4118,8 @@ WITH board_node_tasks AS (
       )
       AND
           (
-              ?7 IS NULL
-              OR CAST(?7 AS INTEGER) = (
+              ?9 IS NULL
+              OR CAST(?9 AS INTEGER) = (
                   NOT EXISTS (
                       SELECT 1
                       FROM task_dependencies dependency INDEXED BY task_dependencies_reverse_idx
@@ -4112,14 +4139,14 @@ WITH board_node_tasks AS (
               SELECT 1
               FROM task_current_nodes current_node
               WHERE current_node.task_id = t.id
-                AND current_node.node_id = ?8
+                AND current_node.node_id = ?10
           )
       )
 ),
 board_sort AS (
     SELECT
-        CAST(?9 AS TEXT) AS sort_field,
-        CAST(?10 AS TEXT) AS sort_direction
+        CAST(?11 AS TEXT) AS sort_field,
+        CAST(?12 AS TEXT) AS sort_direction
 ),
 board_sort_keys AS (
     SELECT
@@ -4137,62 +4164,28 @@ board_sort_keys AS (
         CASE WHEN sort.sort_direction = 'desc' THEN t.task_seq END AS sort_tiebreak_descending
     FROM board_node_tasks t
     CROSS JOIN board_sort sort
-),
-paged_board_tasks AS (
-    SELECT id, task_seq, created_at_unix_ms, updated_at_unix_ms, label_ordinals, sort_null_labels, sort_updated_ascending, sort_updated_descending, sort_created_ascending, sort_created_descending, sort_labels_ascending, sort_labels_descending, sort_short_id_ascending, sort_short_id_descending, sort_tiebreak_ascending, sort_tiebreak_descending
-    FROM board_sort_keys
-    ORDER BY
-        sort_null_labels ASC,
-        sort_updated_ascending ASC,
-        sort_updated_descending DESC,
-        sort_created_ascending ASC,
-        sort_created_descending DESC,
-        sort_labels_ascending ASC,
-        sort_labels_descending DESC,
-        sort_short_id_ascending ASC,
-        sort_short_id_descending DESC,
-        sort_tiebreak_ascending ASC,
-        sort_tiebreak_descending DESC
-    LIMIT ?12 + 1
-    OFFSET ?11
-),
-dependency_progress AS (
-    SELECT
-        td.blocked_task_id AS task_id,
-        CAST(COUNT(*) AS INTEGER) AS dependency_total_count,
-        CAST(SUM(CASE WHEN (
-            SELECT status.is_done
-            FROM workflow_task_status_records status
-            WHERE status.task_id = td.blocker_task_id
-            LIMIT 1
-        ) != 0 THEN 1 ELSE 0 END) AS INTEGER) AS dependency_satisfied_count
-    FROM task_dependencies td INDEXED BY task_dependencies_reverse_idx
-    WHERE td.blocked_task_id IN (
-        SELECT id FROM paged_board_tasks
-    )
-    GROUP BY td.blocked_task_id
 )
-SELECT
-    page.id,
-    dependency_progress.dependency_satisfied_count,
-    dependency_progress.dependency_total_count
-FROM paged_board_tasks page
-LEFT JOIN dependency_progress ON dependency_progress.task_id = page.id
+SELECT id
+FROM board_sort_keys
 ORDER BY
-    page.sort_null_labels ASC,
-    page.sort_updated_ascending ASC,
-    page.sort_updated_descending DESC,
-    page.sort_created_ascending ASC,
-    page.sort_created_descending DESC,
-    page.sort_labels_ascending ASC,
-    page.sort_labels_descending DESC,
-    page.sort_short_id_ascending ASC,
-    page.sort_short_id_descending DESC,
-    page.sort_tiebreak_ascending ASC,
-    page.sort_tiebreak_descending DESC
+    sort_null_labels ASC,
+    sort_updated_ascending ASC,
+    sort_updated_descending DESC,
+    sort_created_ascending ASC,
+    sort_created_descending DESC,
+    sort_labels_ascending ASC,
+    sort_labels_descending DESC,
+    sort_short_id_ascending ASC,
+    sort_short_id_descending DESC,
+    sort_tiebreak_ascending ASC,
+    sort_tiebreak_descending DESC
+LIMIT ?2 + 1
+OFFSET ?1
 `
 
 type ListBoardNodeTasksParams struct {
+	OffsetRows           int64
+	LimitRows            interface{}
 	ProjectID            string
 	WorkflowID           runtimeids.WorkflowID
 	LabelFilterKind      interface{}
@@ -4203,18 +4196,12 @@ type ListBoardNodeTasksParams struct {
 	NodeID               []byte
 	SortField            string
 	SortDirection        string
-	OffsetRows           int64
-	LimitRows            interface{}
 }
 
-type ListBoardNodeTasksRow struct {
-	ID                       string
-	DependencySatisfiedCount sql.NullInt64
-	DependencyTotalCount     sql.NullInt64
-}
-
-func (q *Queries) ListBoardNodeTasks(ctx context.Context, arg ListBoardNodeTasksParams) ([]ListBoardNodeTasksRow, error) {
+func (q *Queries) ListBoardNodeTasks(ctx context.Context, arg ListBoardNodeTasksParams) ([]string, error) {
 	rows, err := q.db.QueryContext(ctx, listBoardNodeTasks,
+		arg.OffsetRows,
+		arg.LimitRows,
 		arg.ProjectID,
 		arg.WorkflowID,
 		arg.LabelFilterKind,
@@ -4225,8 +4212,6 @@ func (q *Queries) ListBoardNodeTasks(ctx context.Context, arg ListBoardNodeTasks
 		arg.NodeID,
 		arg.SortField,
 		arg.SortDirection,
-		arg.OffsetRows,
-		arg.LimitRows,
 	)
 	err = recordQueryError(ctx, err, listBoardNodeTasks, 12)
 
@@ -4234,13 +4219,13 @@ func (q *Queries) ListBoardNodeTasks(ctx context.Context, arg ListBoardNodeTasks
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListBoardNodeTasksRow
+	var items []string
 	for rows.Next() {
-		var i ListBoardNodeTasksRow
-		if err := recordQueryError(ctx, rows.Scan(&i.ID, &i.DependencySatisfiedCount, &i.DependencyTotalCount), listBoardNodeTasks, 12); err != nil {
+		var id string
+		if err := recordQueryError(ctx, rows.Scan(&id), listBoardNodeTasks, 12); err != nil {
 			return nil, err
 		}
-		items = append(items, i)
+		items = append(items, id)
 	}
 	if err := recordQueryError(ctx, rows.Close(), listBoardNodeTasks, 12); err != nil {
 		return nil, err
@@ -5234,8 +5219,15 @@ FROM projects p
 LEFT JOIN workspaces w ON w.id = p.primary_workspace_id AND w.project_id = p.id
 LEFT JOIN sessions s ON s.project_id = p.id AND s.launch_visible <> 0
 GROUP BY p.id, p.project_key, p.display_name, w.canonical_root_path, p.updated_at_unix_ms
-ORDER BY latest_activity_unix_ms DESC
+ORDER BY latest_activity_unix_ms DESC, p.id ASC
+LIMIT CAST(COALESCE(?2, (SELECT COUNT(*) FROM projects)) AS INTEGER)
+OFFSET ?1
 `
+
+type ListProjectsParams struct {
+	OffsetRows int64
+	LimitRows  sql.NullInt64
+}
 
 type ListProjectsRow struct {
 	ID                   string
@@ -5245,9 +5237,9 @@ type ListProjectsRow struct {
 	LatestActivityUnixMs int64
 }
 
-func (q *Queries) ListProjects(ctx context.Context) ([]ListProjectsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listProjects)
-	err = recordQueryError(ctx, err, listProjects, 0)
+func (q *Queries) ListProjects(ctx context.Context, arg ListProjectsParams) ([]ListProjectsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listProjects, arg.OffsetRows, arg.LimitRows)
+	err = recordQueryError(ctx, err, listProjects, 2)
 	if err != nil {
 		return nil, err
 	}
@@ -5261,15 +5253,15 @@ func (q *Queries) ListProjects(ctx context.Context) ([]ListProjectsRow, error) {
 			&i.DisplayName,
 			&i.RootPath,
 			&i.LatestActivityUnixMs,
-		), listProjects, 0); err != nil {
+		), listProjects, 2); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
 	}
-	if err := recordQueryError(ctx, rows.Close(), listProjects, 0); err != nil {
+	if err := recordQueryError(ctx, rows.Close(), listProjects, 2); err != nil {
 		return nil, err
 	}
-	if err := recordQueryError(ctx, rows.Err(), listProjects, 0); err != nil {
+	if err := recordQueryError(ctx, rows.Err(), listProjects, 2); err != nil {
 		return nil, err
 	}
 	return items, nil
@@ -5940,58 +5932,6 @@ func (q *Queries) ListTaskCurrentNodesByTasks(ctx context.Context, taskIds []str
 	return items, nil
 }
 
-const listTaskDependencyBlockedByProjectionRows = `-- name: ListTaskDependencyBlockedByProjectionRows :many
-SELECT
-    CAST('blocked-by' AS TEXT) AS direction,
-    related.id AS task_id,
-    related.short_id,
-    related.title,
-    CAST(related.workflow_id AS BLOB) AS workflow_id
-FROM task_dependencies td
-JOIN task_records related ON related.id = td.blocker_task_id
-WHERE td.blocked_task_id = ?1
-ORDER BY related.short_id ASC, related.id ASC
-LIMIT 51
-`
-
-type ListTaskDependencyBlockedByProjectionRowsRow struct {
-	Direction  string
-	TaskID     string
-	ShortID    string
-	Title      string
-	WorkflowID []byte
-}
-
-func (q *Queries) ListTaskDependencyBlockedByProjectionRows(ctx context.Context, taskID string) ([]ListTaskDependencyBlockedByProjectionRowsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listTaskDependencyBlockedByProjectionRows, taskID)
-	err = recordQueryError(ctx, err, listTaskDependencyBlockedByProjectionRows, 1)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListTaskDependencyBlockedByProjectionRowsRow
-	for rows.Next() {
-		var i ListTaskDependencyBlockedByProjectionRowsRow
-		if err := recordQueryError(ctx, rows.Scan(
-			&i.Direction,
-			&i.TaskID,
-			&i.ShortID,
-			&i.Title,
-			&i.WorkflowID,
-		), listTaskDependencyBlockedByProjectionRows, 1); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := recordQueryError(ctx, rows.Close(), listTaskDependencyBlockedByProjectionRows, 1); err != nil {
-		return nil, err
-	}
-	if err := recordQueryError(ctx, rows.Err(), listTaskDependencyBlockedByProjectionRows, 1); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listTaskDependencyNeighborIDs = `-- name: ListTaskDependencyNeighborIDs :many
 SELECT DISTINCT
     CAST(CASE
@@ -6095,7 +6035,7 @@ SELECT
     related.id AS task_id,
     related.short_id,
     related.title,
-    CAST(related.workflow_id AS BLOB) AS workflow_id
+    related.workflow_id
 FROM task_dependencies td
 JOIN task_records related
   ON related.id = CASE
@@ -6113,7 +6053,7 @@ type ListTaskDependencyProjectionRowsRow struct {
 	TaskID     string
 	ShortID    string
 	Title      string
-	WorkflowID []byte
+	WorkflowID runtimeids.WorkflowID
 }
 
 func (q *Queries) ListTaskDependencyProjectionRows(ctx context.Context, taskID string) ([]ListTaskDependencyProjectionRowsRow, error) {
@@ -6230,43 +6170,30 @@ func (q *Queries) ListTaskPendingApprovals(ctx context.Context, taskID string) (
 const listTaskPendingApprovalsByTasks = `-- name: ListTaskPendingApprovalsByTasks :many
 SELECT
     id,
-    source_task_id,
-    source_node_id,
-    source_transition_branch_key,
-    source_session_id,
-    transition_group_id,
-    commentary,
-    materialized_values_json,
-    created_at_unix_ms
+    source_task_id
 FROM task_pending_approvals
 WHERE source_task_id IN (
     SELECT CAST(value AS TEXT)
     FROM json_each(?1)
 )
-ORDER BY source_task_id, created_at_unix_ms, id
 `
 
-func (q *Queries) ListTaskPendingApprovalsByTasks(ctx context.Context, taskIdsJson interface{}) ([]TaskPendingApproval, error) {
+type ListTaskPendingApprovalsByTasksRow struct {
+	ID           string
+	SourceTaskID string
+}
+
+func (q *Queries) ListTaskPendingApprovalsByTasks(ctx context.Context, taskIdsJson interface{}) ([]ListTaskPendingApprovalsByTasksRow, error) {
 	rows, err := q.db.QueryContext(ctx, listTaskPendingApprovalsByTasks, taskIdsJson)
 	err = recordQueryError(ctx, err, listTaskPendingApprovalsByTasks, 1)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []TaskPendingApproval
+	var items []ListTaskPendingApprovalsByTasksRow
 	for rows.Next() {
-		var i TaskPendingApproval
-		if err := recordQueryError(ctx, rows.Scan(
-			&i.ID,
-			&i.SourceTaskID,
-			&i.SourceNodeID,
-			&i.SourceTransitionBranchKey,
-			&i.SourceSessionID,
-			&i.TransitionGroupID,
-			&i.Commentary,
-			&i.MaterializedValuesJson,
-			&i.CreatedAtUnixMs,
-		), listTaskPendingApprovalsByTasks, 1); err != nil {
+		var i ListTaskPendingApprovalsByTasksRow
+		if err := recordQueryError(ctx, rows.Scan(&i.ID, &i.SourceTaskID), listTaskPendingApprovalsByTasks, 1); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -7219,7 +7146,6 @@ SELECT
     'comment' AS kind,
     c.id AS source_id,
     c.updated_at_unix_ms AS occurred_at_unix_ms,
-    c.updated_at_unix_ms AS updated_at_unix_ms,
     CAST(NULL AS TEXT) AS session_name
 FROM task_comments c
 WHERE c.task_id = ?3
@@ -7231,7 +7157,6 @@ SELECT
     'session_started' AS kind,
     s.id AS source_id,
     s.created_at_unix_ms AS occurred_at_unix_ms,
-    s.created_at_unix_ms AS updated_at_unix_ms,
     s.name AS session_name
 FROM sessions s
 WHERE s.task_id = ?3
@@ -7251,7 +7176,6 @@ type ListWorkflowTaskActivityRowsRow struct {
 	Kind             string
 	SourceID         string
 	OccurredAtUnixMs int64
-	UpdatedAtUnixMs  int64
 	SessionName      sql.NullString
 }
 
@@ -7270,7 +7194,6 @@ func (q *Queries) ListWorkflowTaskActivityRows(ctx context.Context, arg ListWork
 			&i.Kind,
 			&i.SourceID,
 			&i.OccurredAtUnixMs,
-			&i.UpdatedAtUnixMs,
 			&i.SessionName,
 		), listWorkflowTaskActivityRows, 3); err != nil {
 			return nil, err
@@ -7974,7 +7897,6 @@ effective_status AS (
 
 SELECT
     task_id,
-    is_done,
     CAST(kind AS TEXT) AS kind,
     primary_status_rank,
     CAST(node_ids_json AS TEXT) AS node_ids_json,
@@ -7991,7 +7913,6 @@ type ListWorkflowTaskStatusProjectionByTasksParams struct {
 
 type ListWorkflowTaskStatusProjectionByTasksRow struct {
 	TaskID             string
-	IsDone             int64
 	Kind               string
 	PrimaryStatusRank  interface{}
 	NodeIdsJson        string
@@ -8010,7 +7931,6 @@ func (q *Queries) ListWorkflowTaskStatusProjectionByTasks(ctx context.Context, a
 		var i ListWorkflowTaskStatusProjectionByTasksRow
 		if err := recordQueryError(ctx, rows.Scan(
 			&i.TaskID,
-			&i.IsDone,
 			&i.Kind,
 			&i.PrimaryStatusRank,
 			&i.NodeIdsJson,
@@ -8024,69 +7944,6 @@ func (q *Queries) ListWorkflowTaskStatusProjectionByTasks(ctx context.Context, a
 		return nil, err
 	}
 	if err := recordQueryError(ctx, rows.Err(), listWorkflowTaskStatusProjectionByTasks, 2); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listWorkflowTaskStatusRecordsByTasks = `-- name: ListWorkflowTaskStatusRecordsByTasks :many
-SELECT
-    task_id,
-    is_done,
-    CAST(kind AS TEXT) AS kind,
-    primary_status_rank,
-    CAST(node_ids_json AS TEXT) AS node_ids_json,
-    CAST(attention_types_json AS TEXT) AS attention_types_json
-FROM workflow_task_status_records
-WHERE task_id IN (/*SLICE:task_ids*/?)
-ORDER BY task_id ASC
-`
-
-type ListWorkflowTaskStatusRecordsByTasksRow struct {
-	TaskID             string
-	IsDone             int64
-	Kind               string
-	PrimaryStatusRank  int64
-	NodeIdsJson        string
-	AttentionTypesJson string
-}
-
-func (q *Queries) ListWorkflowTaskStatusRecordsByTasks(ctx context.Context, taskIds []string) ([]ListWorkflowTaskStatusRecordsByTasksRow, error) {
-	query := listWorkflowTaskStatusRecordsByTasks
-	var queryParams []interface{}
-	if len(taskIds) > 0 {
-		for _, v := range taskIds {
-			queryParams = append(queryParams, v)
-		}
-		query = strings.Replace(query, "/*SLICE:task_ids*/?", strings.Repeat(",?", len(taskIds))[1:], 1)
-	} else {
-		query = strings.Replace(query, "/*SLICE:task_ids*/?", "NULL", 1)
-	}
-	rows, err := q.db.QueryContext(ctx, query, queryParams...)
-	err = recordQueryError(ctx, err, query, 1)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListWorkflowTaskStatusRecordsByTasksRow
-	for rows.Next() {
-		var i ListWorkflowTaskStatusRecordsByTasksRow
-		if err := recordQueryError(ctx, rows.Scan(
-			&i.TaskID,
-			&i.IsDone,
-			&i.Kind,
-			&i.PrimaryStatusRank,
-			&i.NodeIdsJson,
-			&i.AttentionTypesJson,
-		), query, 1); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := recordQueryError(ctx, rows.Close(), query, 1); err != nil {
-		return nil, err
-	}
-	if err := recordQueryError(ctx, rows.Err(), query, 1); err != nil {
 		return nil, err
 	}
 	return items, nil
@@ -8428,6 +8285,99 @@ type MoveTaskToWorkflowParams struct {
 func (q *Queries) MoveTaskToWorkflow(ctx context.Context, arg MoveTaskToWorkflowParams) error {
 	_, err := q.db.ExecContext(ctx, moveTaskToWorkflow, arg.ProjectWorkflowLinkID, arg.WorkflowRevisionSeen, arg.ID)
 	err = recordQueryError(ctx, err, moveTaskToWorkflow, 3)
+	return err
+}
+
+const nearestWorkflowWorkspaces = `-- name: NearestWorkflowWorkspaces :many
+SELECT w.id, w.project_id, w.canonical_root_path, w.git_metadata_json, w.created_at_unix_ms, w.updated_at_unix_ms FROM workspaces w
+WHERE canonical_root_path = (
+    SELECT a.value FROM json_each(CAST(?1 AS TEXT)) a
+    WHERE EXISTS (SELECT 1 FROM workspaces hit WHERE hit.canonical_root_path = a.value)
+    ORDER BY CAST(a.key AS INTEGER) LIMIT 1
+) LIMIT 2
+`
+
+func (q *Queries) NearestWorkflowWorkspaces(ctx context.Context, ancestorsJson string) ([]Workspace, error) {
+	rows, err := q.db.QueryContext(ctx, nearestWorkflowWorkspaces, ancestorsJson)
+	err = recordQueryError(ctx, err, nearestWorkflowWorkspaces, 1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Workspace
+	for rows.Next() {
+		var i Workspace
+		if err := recordQueryError(ctx, rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.CanonicalRootPath,
+			&i.GitMetadataJson,
+			&i.CreatedAtUnixMs,
+			&i.UpdatedAtUnixMs,
+		), nearestWorkflowWorkspaces, 1); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := recordQueryError(ctx, rows.Close(), nearestWorkflowWorkspaces, 1); err != nil {
+		return nil, err
+	}
+	if err := recordQueryError(ctx, rows.Err(), nearestWorkflowWorkspaces, 1); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const ongoingBranchSession = `-- name: OngoingBranchSession :one
+SELECT a.session_id,t.id AS task_id FROM session_workflow_node_associations a
+JOIN sessions s ON s.id = a.session_id
+JOIN task_records t ON t.id = s.task_id
+WHERE a.node_id = ?1 AND a.transition_branch_key = ?2
+AND t.workflow_id = ?3
+AND EXISTS (SELECT 1 FROM workflow_task_status_records status WHERE status.task_id = t.id AND status.is_done = 0)
+LIMIT 1
+`
+
+type OngoingBranchSessionParams struct {
+	NodeID     []byte
+	BranchKey  sql.NullString
+	WorkflowID runtimeids.WorkflowID
+}
+
+type OngoingBranchSessionRow struct {
+	SessionID string
+	TaskID    string
+}
+
+func (q *Queries) OngoingBranchSession(ctx context.Context, arg OngoingBranchSessionParams) (OngoingBranchSessionRow, error) {
+	row := q.db.QueryRowContext(ctx, ongoingBranchSession, arg.NodeID, arg.BranchKey, arg.WorkflowID)
+	var i OngoingBranchSessionRow
+	err := recordQueryError(ctx, row.Scan(&i.SessionID, &i.TaskID), ongoingBranchSession, 3)
+
+	return i, err
+}
+
+const putWorkflowSource = `-- name: PutWorkflowSource :exec
+INSERT INTO workflow_sources(workflow_id, workspace_id, path, applied_hash) VALUES (?, ?, ?, ?)
+ON CONFLICT(workflow_id) DO UPDATE SET workspace_id = excluded.workspace_id, path = excluded.path, applied_hash = excluded.applied_hash
+`
+
+type PutWorkflowSourceParams struct {
+	WorkflowID  runtimeids.WorkflowID
+	WorkspaceID sql.NullString
+	Path        string
+	AppliedHash []byte
+}
+
+func (q *Queries) PutWorkflowSource(ctx context.Context, arg PutWorkflowSourceParams) error {
+	_, err := q.db.ExecContext(ctx, putWorkflowSource,
+		arg.WorkflowID,
+		arg.WorkspaceID,
+		arg.Path,
+		arg.AppliedHash,
+	)
+	err = recordQueryError(ctx, err, putWorkflowSource, 4)
+
 	return err
 }
 
@@ -8973,6 +8923,21 @@ func (q *Queries) SetProjectPrimaryWorkspace(ctx context.Context, arg SetProject
 	return result.RowsAffected()
 }
 
+const setWorkflowAbsoluteSource = `-- name: SetWorkflowAbsoluteSource :exec
+UPDATE workflow_sources SET workspace_id = NULL, path = ? WHERE workflow_id = ?
+`
+
+type SetWorkflowAbsoluteSourceParams struct {
+	Path       string
+	WorkflowID runtimeids.WorkflowID
+}
+
+func (q *Queries) SetWorkflowAbsoluteSource(ctx context.Context, arg SetWorkflowAbsoluteSourceParams) error {
+	_, err := q.db.ExecContext(ctx, setWorkflowAbsoluteSource, arg.Path, arg.WorkflowID)
+	err = recordQueryError(ctx, err, setWorkflowAbsoluteSource, 2)
+	return err
+}
+
 const touchTaskUpdatedAt = `-- name: TouchTaskUpdatedAt :execrows
 UPDATE tasks
 SET updated_at_unix_ms = ?1
@@ -9357,37 +9322,6 @@ func (q *Queries) UpdateWorkflowInfo(ctx context.Context, arg UpdateWorkflowInfo
 	return result.RowsAffected()
 }
 
-const updateWorkflowInfoWithoutVersion = `-- name: UpdateWorkflowInfoWithoutVersion :execrows
-UPDATE workflows
-SET
-    name = ?1,
-    description = ?2,
-    updated_at_unix_ms = ?3
-WHERE id = ?4
-`
-
-type UpdateWorkflowInfoWithoutVersionParams struct {
-	Name            string
-	Description     string
-	UpdatedAtUnixMs int64
-	ID              runtimeids.WorkflowID
-}
-
-func (q *Queries) UpdateWorkflowInfoWithoutVersion(ctx context.Context, arg UpdateWorkflowInfoWithoutVersionParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, updateWorkflowInfoWithoutVersion,
-		arg.Name,
-		arg.Description,
-		arg.UpdatedAtUnixMs,
-		arg.ID,
-	)
-	err = recordQueryError(ctx, err, updateWorkflowInfoWithoutVersion, 4)
-
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
 const updateWorkflowMetadata = `-- name: UpdateWorkflowMetadata :execrows
 UPDATE workflows
 SET
@@ -9395,9 +9329,9 @@ SET
     description = ?2,
     execution_target_policy = ?3,
     execution_target_custom_ref = ?4,
-    version = version + 1,
-    updated_at_unix_ms = ?5
-WHERE id = ?6
+    version = ?5,
+    updated_at_unix_ms = ?6
+WHERE id = ?7
 `
 
 type UpdateWorkflowMetadataParams struct {
@@ -9405,6 +9339,7 @@ type UpdateWorkflowMetadataParams struct {
 	Description              string
 	ExecutionTargetPolicy    string
 	ExecutionTargetCustomRef sql.NullString
+	Version                  int64
 	UpdatedAtUnixMs          int64
 	ID                       runtimeids.WorkflowID
 }
@@ -9415,47 +9350,11 @@ func (q *Queries) UpdateWorkflowMetadata(ctx context.Context, arg UpdateWorkflow
 		arg.Description,
 		arg.ExecutionTargetPolicy,
 		arg.ExecutionTargetCustomRef,
+		arg.Version,
 		arg.UpdatedAtUnixMs,
 		arg.ID,
 	)
-	err = recordQueryError(ctx, err, updateWorkflowMetadata, 6)
-
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const updateWorkflowMetadataWithoutVersion = `-- name: UpdateWorkflowMetadataWithoutVersion :execrows
-UPDATE workflows
-SET
-    name = ?1,
-    description = ?2,
-    execution_target_policy = ?3,
-    execution_target_custom_ref = ?4,
-    updated_at_unix_ms = ?5
-WHERE id = ?6
-`
-
-type UpdateWorkflowMetadataWithoutVersionParams struct {
-	Name                     string
-	Description              string
-	ExecutionTargetPolicy    string
-	ExecutionTargetCustomRef sql.NullString
-	UpdatedAtUnixMs          int64
-	ID                       runtimeids.WorkflowID
-}
-
-func (q *Queries) UpdateWorkflowMetadataWithoutVersion(ctx context.Context, arg UpdateWorkflowMetadataWithoutVersionParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, updateWorkflowMetadataWithoutVersion,
-		arg.Name,
-		arg.Description,
-		arg.ExecutionTargetPolicy,
-		arg.ExecutionTargetCustomRef,
-		arg.UpdatedAtUnixMs,
-		arg.ID,
-	)
-	err = recordQueryError(ctx, err, updateWorkflowMetadataWithoutVersion, 6)
+	err = recordQueryError(ctx, err, updateWorkflowMetadata, 7)
 
 	if err != nil {
 		return 0, err
@@ -9499,6 +9398,29 @@ func (q *Queries) UpdateWorkflowNodeKey(ctx context.Context, arg UpdateWorkflowN
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const updateWorkflowPriorParameters = `-- name: UpdateWorkflowPriorParameters :exec
+UPDATE task_current_nodes SET prior_node_values_json = ? WHERE task_id = ? AND node_id = ? AND transition_branch_key IS ?4
+`
+
+type UpdateWorkflowPriorParametersParams struct {
+	PriorNodeValuesJson string
+	TaskID              string
+	NodeID              []byte
+	TransitionBranchKey sql.NullString
+}
+
+func (q *Queries) UpdateWorkflowPriorParameters(ctx context.Context, arg UpdateWorkflowPriorParametersParams) error {
+	_, err := q.db.ExecContext(ctx, updateWorkflowPriorParameters,
+		arg.PriorNodeValuesJson,
+		arg.TaskID,
+		arg.NodeID,
+		arg.TransitionBranchKey,
+	)
+	err = recordQueryError(ctx, err, updateWorkflowPriorParameters, 4)
+
+	return err
 }
 
 const updateWorkflowTransitionGroupKey = `-- name: UpdateWorkflowTransitionGroupKey :execrows
@@ -10200,6 +10122,60 @@ func (q *Queries) ValidateTaskSearchFTS5Expression(ctx context.Context, fts5Expr
 	return items, nil
 }
 
+const workflowActiveBranchKeys = `-- name: WorkflowActiveBranchKeys :many
+SELECT b.task_id,b.transition_branch_key,b.arrival_state FROM task_records t
+JOIN task_active_fanout_branches b ON b.task_id = t.id
+WHERE t.workflow_id = ? ORDER BY b.task_id
+`
+
+type WorkflowActiveBranchKeysRow struct {
+	TaskID              string
+	TransitionBranchKey string
+	ArrivalState        string
+}
+
+func (q *Queries) WorkflowActiveBranchKeys(ctx context.Context, workflowID runtimeids.WorkflowID) ([]WorkflowActiveBranchKeysRow, error) {
+	rows, err := q.db.QueryContext(ctx, workflowActiveBranchKeys, workflowID)
+	err = recordQueryError(ctx, err, workflowActiveBranchKeys, 1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkflowActiveBranchKeysRow
+	for rows.Next() {
+		var i WorkflowActiveBranchKeysRow
+		if err := recordQueryError(ctx, rows.Scan(&i.TaskID, &i.TransitionBranchKey, &i.ArrivalState), workflowActiveBranchKeys, 1); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := recordQueryError(ctx, rows.Close(), workflowActiveBranchKeys, 1); err != nil {
+		return nil, err
+	}
+	if err := recordQueryError(ctx, rows.Err(), workflowActiveBranchKeys, 1); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const workflowBranchArrival = `-- name: WorkflowBranchArrival :one
+SELECT arrival_values_json FROM task_active_fanout_branches
+WHERE task_id = ? AND transition_branch_key = ? AND arrival_state = 'arrived'
+`
+
+type WorkflowBranchArrivalParams struct {
+	TaskID              string
+	TransitionBranchKey string
+}
+
+func (q *Queries) WorkflowBranchArrival(ctx context.Context, arg WorkflowBranchArrivalParams) (sql.NullString, error) {
+	row := q.db.QueryRowContext(ctx, workflowBranchArrival, arg.TaskID, arg.TransitionBranchKey)
+	var arrival_values_json sql.NullString
+	err := recordQueryError(ctx, row.Scan(&arrival_values_json), workflowBranchArrival, 2)
+
+	return arrival_values_json, err
+}
+
 const workflowHasContinueSessionEdge = `-- name: WorkflowHasContinueSessionEdge :one
 SELECT CAST(EXISTS (
     SELECT 1
@@ -10217,4 +10193,123 @@ func (q *Queries) WorkflowHasContinueSessionEdge(ctx context.Context, workflowID
 	err := recordQueryError(ctx, row.Scan(&has_continue_session_edge), workflowHasContinueSessionEdge, 1)
 
 	return has_continue_session_edge, err
+}
+
+const workflowPriorParameters = `-- name: WorkflowPriorParameters :many
+SELECT c.task_id,c.node_id,c.transition_branch_key,c.prior_node_values_json FROM task_records t
+JOIN task_current_nodes c ON c.task_id = t.id WHERE t.workflow_id = ?1
+AND EXISTS (
+    SELECT 1 FROM json_each(c.prior_node_values_json, '$.transition_parameters') saved
+    WHERE saved.key IN (SELECT value FROM json_each(CAST(?2 AS TEXT)))
+)
+`
+
+type WorkflowPriorParametersParams struct {
+	WorkflowID runtimeids.WorkflowID
+	KeysJson   string
+}
+
+type WorkflowPriorParametersRow struct {
+	TaskID              string
+	NodeID              []byte
+	TransitionBranchKey sql.NullString
+	PriorNodeValuesJson string
+}
+
+func (q *Queries) WorkflowPriorParameters(ctx context.Context, arg WorkflowPriorParametersParams) ([]WorkflowPriorParametersRow, error) {
+	rows, err := q.db.QueryContext(ctx, workflowPriorParameters, arg.WorkflowID, arg.KeysJson)
+	err = recordQueryError(ctx, err, workflowPriorParameters, 2)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkflowPriorParametersRow
+	for rows.Next() {
+		var i WorkflowPriorParametersRow
+		if err := recordQueryError(ctx, rows.Scan(
+			&i.TaskID,
+			&i.NodeID,
+			&i.TransitionBranchKey,
+			&i.PriorNodeValuesJson,
+		), workflowPriorParameters, 2); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := recordQueryError(ctx, rows.Close(), workflowPriorParameters, 2); err != nil {
+		return nil, err
+	}
+	if err := recordQueryError(ctx, rows.Err(), workflowPriorParameters, 2); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const workflowSourcesAtPath = `-- name: WorkflowSourcesAtPath :many
+SELECT s.workflow_id, s.workspace_id, s.path, s.applied_hash FROM workflow_sources s WHERE s.workspace_id IS NULL AND s.path = ?1
+UNION
+SELECT s.workflow_id, s.workspace_id, s.path, s.applied_hash FROM json_each(CAST(?2 AS TEXT)) a
+CROSS JOIN workspaces w ON w.canonical_root_path = json_extract(a.value, '$.root')
+CROSS JOIN workflow_sources s ON s.workspace_id = w.id AND s.path = json_extract(a.value, '$.path')
+`
+
+type WorkflowSourcesAtPathParams struct {
+	Path          string
+	LocationsJson string
+}
+
+func (q *Queries) WorkflowSourcesAtPath(ctx context.Context, arg WorkflowSourcesAtPathParams) ([]WorkflowSource, error) {
+	rows, err := q.db.QueryContext(ctx, workflowSourcesAtPath, arg.Path, arg.LocationsJson)
+	err = recordQueryError(ctx, err, workflowSourcesAtPath, 2)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WorkflowSource
+	for rows.Next() {
+		var i WorkflowSource
+		if err := recordQueryError(ctx, rows.Scan(
+			&i.WorkflowID,
+			&i.WorkspaceID,
+			&i.Path,
+			&i.AppliedHash,
+		), workflowSourcesAtPath, 2); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := recordQueryError(ctx, rows.Close(), workflowSourcesAtPath, 2); err != nil {
+		return nil, err
+	}
+	if err := recordQueryError(ctx, rows.Err(), workflowSourcesAtPath, 2); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const workflowUnresolvedBranchScope = `-- name: WorkflowUnresolvedBranchScope :one
+WITH live AS (
+    SELECT c.task_id,c.transition_branch_key FROM task_current_nodes c
+    WHERE c.transition_branch_key = ?2
+    UNION ALL
+    SELECT p.source_task_id,p.source_transition_branch_key FROM task_pending_approvals p
+    WHERE p.source_transition_branch_key = ?2
+)
+SELECT t.id FROM task_records t JOIN live ON live.task_id=t.id
+WHERE t.workflow_id=?1
+AND NOT EXISTS (SELECT 1 FROM task_active_fanout_branches b WHERE b.task_id=t.id)
+LIMIT 1
+`
+
+type WorkflowUnresolvedBranchScopeParams struct {
+	WorkflowID runtimeids.WorkflowID
+	BranchKey  sql.NullString
+}
+
+func (q *Queries) WorkflowUnresolvedBranchScope(ctx context.Context, arg WorkflowUnresolvedBranchScopeParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, workflowUnresolvedBranchScope, arg.WorkflowID, arg.BranchKey)
+	var id string
+	err := recordQueryError(ctx, row.Scan(&id), workflowUnresolvedBranchScope, 2)
+
+	return id, err
 }

@@ -3,11 +3,9 @@ package launch
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 
 	"core/internal/testharness/testsetup"
@@ -26,8 +24,6 @@ const (
 	testWorkspaceContainer = "workspace-a"
 	testProjectID          = "project-a"
 )
-
-var testSessionStores sync.Map
 
 func newTestPlanner(cfg config.App, containerDir string, storeOptions ...session.StoreOption) Planner {
 	cfg.Settings = testsetup.ProviderSettings(cfg.Settings)
@@ -69,15 +65,14 @@ func createTestSessionInContainer(t *testing.T, containerDir, workspaceContainer
 	if err != nil {
 		t.Fatalf("create session: %v", err)
 	}
-	testSessionStores.Store(store.Meta().SessionID, store)
 	return store
 }
 
-func applyRunPromptOverridesNoWarnings(t *testing.T, plan SessionPlan, overrides serverapi.RunPromptOverrides) SessionPlan {
+func applyRunPromptOverridesNoWarnings(t *testing.T, plan SessionPlan, store *session.Store, overrides serverapi.RunPromptOverrides) SessionPlan {
 	t.Helper()
-	updated, warnings, err := ApplyRunPromptOverrides(plan, overrides)
+	updated, warnings, err := applyTestRunPromptOverrides(t.Context(), plan, store, overrides, RunPromptOverrideOptions{})
 	if err != nil {
-		t.Fatalf("ApplyRunPromptOverrides: %v", err)
+		t.Fatal(err)
 	}
 	if len(warnings) != 0 {
 		t.Fatalf("unexpected warnings: %+v", warnings)
@@ -85,12 +80,62 @@ func applyRunPromptOverridesNoWarnings(t *testing.T, plan SessionPlan, overrides
 	return updated
 }
 
-func newLoadedConfigPlan(t *testing.T, workspace string, loaded config.App) SessionPlan {
+func applyTestRunPromptOverrides(ctx context.Context, plan SessionPlan, store *session.Store, overrides serverapi.RunPromptOverrides, options RunPromptOverrideOptions) (SessionPlan, []string, error) {
+	prepared, err := PrepareRunPromptOverridesWithContext(ctx, baseConfigForPlan(plan), overrides, RunPromptPreparationContext{
+		Mode:           ModeInteractive,
+		LockedContract: store.Meta().Locked,
+		OmittedTarget: &PreparedBaseTarget{
+			ConnectionScope: plan.ConnectionScope,
+			Settings:        plan.ActiveSettings,
+			Source:          plan.Source,
+			EnabledTools:    plan.EnabledTools,
+		},
+	})
+	if err != nil {
+		return SessionPlan{}, nil, err
+	}
+	return (Planner{}).ApplyPreparedRunPromptOverridesWithStore(plan, store, prepared, options)
+}
+
+func planNewTestSession(ctx context.Context, planner Planner, req SessionRequest) (SessionPlan, error) {
+	plan, _, err := planNewTestSessionWithOverrides(ctx, planner, req, serverapi.RunPromptOverrides{})
+	return plan, err
+}
+
+func planNewTestSessionWithOverrides(ctx context.Context, planner Planner, req SessionRequest, overrides serverapi.RunPromptOverrides) (SessionPlan, []string, error) {
+	prepared, err := PrepareRunPromptOverridesWithContext(ctx, planner.Config, overrides, RunPromptPreparationContext{
+		Mode: req.Mode, Rotation: planner.Rotation, AllocateConnection: true,
+	})
+	if err != nil {
+		return SessionPlan{}, nil, err
+	}
+	return planner.PlanNewSessionWithPreparedOverrides(ctx, req, prepared)
+}
+
+func planExistingTestSession(ctx context.Context, planner Planner, req SessionRequest) (SessionPlan, error) {
+	return planExistingTestSessionWithOverrides(ctx, planner, req, serverapi.RunPromptOverrides{})
+}
+
+func planExistingTestSessionWithOverrides(ctx context.Context, planner Planner, req SessionRequest, overrides serverapi.RunPromptOverrides) (SessionPlan, error) {
+	id, _ := req.Intent.SessionID()
+	record, err := planner.ResolveExistingSession(ctx, id)
+	if err != nil {
+		return SessionPlan{}, err
+	}
+	prepared, _, err := planner.PrepareExistingSelection(ctx, req.Mode, overrides, *record.Meta)
+	if err != nil {
+		return SessionPlan{}, err
+	}
+	plan, _, err := planner.PlanPersistedSessionWithPreparedOverrides(ctx, req, record, prepared, RunPromptOverrideOptions{})
+	return plan, err
+}
+
+func newLoadedConfigPlan(t *testing.T, workspace string, loaded config.App) (SessionPlan, *session.Store) {
 	t.Helper()
 	return newSettingsPlanWithSource(t, workspace, loaded.Settings, loaded.Source)
 }
 
-func newSettingsPlan(t *testing.T, workspace string, settings config.Settings) SessionPlan {
+func newSettingsPlan(t *testing.T, workspace string, settings config.Settings) (SessionPlan, *session.Store) {
 	t.Helper()
 	return newSettingsPlanWithSource(t, workspace, settings, config.SourceReport{})
 }
@@ -99,25 +144,16 @@ func sessionPlanWithSnapshot(plan SessionPlan, store *session.Store) SessionPlan
 	return sessionPlanWithMeta(plan, store.Meta())
 }
 
-func newSettingsPlanWithSource(t *testing.T, workspace string, settings config.Settings, source config.SourceReport) SessionPlan {
+func newSettingsPlanWithSource(t *testing.T, workspace string, settings config.Settings, source config.SourceReport) (SessionPlan, *session.Store) {
 	t.Helper()
-	store := createTestSessionInContainer(t, filepath.Join(t.TempDir(), "projects", "project-a", "sessions"), "workspace-a", workspace)
+	store := createTestSession(t, workspace)
 	return sessionPlanWithSnapshot(SessionPlan{
 		ActiveSettings:      settings,
 		EnabledTools:        []toolspec.ID{toolspec.ToolExecCommand},
 		ConfiguredModelName: settings.Model,
 		WorkspaceRoot:       workspace,
 		Source:              source,
-	}, store)
-}
-
-func testStoreForPlan(t *testing.T, plan SessionPlan) *session.Store {
-	t.Helper()
-	if value, ok := testSessionStores.Load(plan.Descriptor.SessionID().String()); ok {
-		return value.(*session.Store)
-	}
-	t.Fatalf("no test store registered for session %q", plan.Descriptor.SessionID())
-	return nil
+	}, store), store
 }
 
 func testStoreForPlannerPlan(t *testing.T, planner Planner, plan SessionPlan) *session.Store {
@@ -127,75 +163,6 @@ func testStoreForPlannerPlan(t *testing.T, planner Planner, plan SessionPlan) *s
 		t.Fatalf("materialize session descriptor: %v", err)
 	}
 	return store
-}
-
-func testPlannerForPlan(plan SessionPlan) (Planner, error) {
-	_, ok := testSessionStores.Load(plan.Descriptor.SessionID().String())
-	if !ok {
-		return Planner{}, fmt.Errorf("no test store registered for session %q", plan.Descriptor.SessionID())
-	}
-	return Planner{}, nil
-}
-
-func ApplyRunPromptOverrides(plan SessionPlan, overrides serverapi.RunPromptOverrides) (SessionPlan, []string, error) {
-	planner, err := testPlannerForPlan(plan)
-	if err != nil {
-		return SessionPlan{}, nil, err
-	}
-	store := testStoreForPlanForOverride(plan)
-	if store == nil {
-		return SessionPlan{}, nil, fmt.Errorf("no test store registered for session %q", plan.Descriptor.SessionID())
-	}
-	return planner.applyRunPromptOverridesWithBudgetApplier(plan, store, overrides, RunPromptOverrideOptions{}, applyDerivedModelContextBudgetOverrides)
-}
-
-func ApplyRunPromptOverridesWithOptions(plan SessionPlan, overrides serverapi.RunPromptOverrides, options RunPromptOverrideOptions) (SessionPlan, []string, error) {
-	planner, err := testPlannerForPlan(plan)
-	if err != nil {
-		return SessionPlan{}, nil, err
-	}
-	store := testStoreForPlanForOverride(plan)
-	if store == nil {
-		return SessionPlan{}, nil, fmt.Errorf("no test store registered for session %q", plan.Descriptor.SessionID())
-	}
-	return planner.applyRunPromptOverridesWithBudgetApplier(plan, store, overrides, options, applyDerivedModelContextBudgetOverrides)
-}
-
-func ApplyPreparedRunPromptOverrides(plan SessionPlan, overrides serverapi.RunPromptOverrides, prepared PreparedRunPromptOverrides) (SessionPlan, []string, error) {
-	planner, err := testPlannerForPlan(plan)
-	if err != nil {
-		return SessionPlan{}, nil, err
-	}
-	store := testStoreForPlanForOverride(plan)
-	if store == nil {
-		return SessionPlan{}, nil, fmt.Errorf("no test store registered for session %q", plan.Descriptor.SessionID())
-	}
-	return planner.applyPreparedRunPromptOverridesWithBudgetApplier(
-		plan,
-		store.Meta(),
-		store.SetContinuationContext,
-		overrides,
-		prepared,
-		RunPromptOverrideOptions{},
-		applyDerivedModelContextBudgetOverrides,
-	)
-}
-
-func applyRunPromptOverridesWithBudgetApplier(plan SessionPlan, overrides serverapi.RunPromptOverrides, options RunPromptOverrideOptions, applyBudget modelContextBudgetApplier) (SessionPlan, []string, error) {
-	planner, err := testPlannerForPlan(plan)
-	if err != nil {
-		return SessionPlan{}, nil, err
-	}
-	store := testStoreForPlanForOverride(plan)
-	return planner.applyRunPromptOverridesWithBudgetApplier(plan, store, overrides, options, applyBudget)
-}
-
-func testStoreForPlanForOverride(plan SessionPlan) *session.Store {
-	value, ok := testSessionStores.Load(plan.Descriptor.SessionID().String())
-	if !ok {
-		return nil
-	}
-	return value.(*session.Store)
 }
 
 func loadLaunchConfig(t *testing.T, workspace string, configLines ...string) config.App {
@@ -253,10 +220,8 @@ func createMetadataBackedSession(
 	continuation session.ContinuationContext,
 ) *session.Store {
 	t.Helper()
-	binding, err := metadataStore.RegisterWorkspaceBinding(t.Context(), workspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, metadataStore, workspaceRoot)
+
 	containerDir := filepath.Join(filepath.Join(config.App{PersistenceRoot: persistenceRoot}.PersistenceRoot, "projects"), binding.ProjectID, "sessions")
 	store := createTestSessionInContainer(
 		t,

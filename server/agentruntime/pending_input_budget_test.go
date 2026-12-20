@@ -9,6 +9,7 @@ import (
 	"core/server/llm"
 	"core/server/sessionstore"
 	"core/server/tools"
+	"core/shared/runtimeinput"
 	"core/shared/textutil"
 	"core/shared/toolspec"
 )
@@ -67,7 +68,7 @@ func TestPendingBudgetRebuildSelectsNewSteerAndExcludesQueue(t *testing.T) {
 	}()
 	pendingWorkTestWait(t, preparation.started, "preparation")
 	unselected := strings.Repeat("unselected ", 100000)
-	queued, err := engine.QueueUserInput(t.Context(), plainQueuedUserInput(unselected))
+	queued, err := engine.AdmitUserInput(t.Context(), runtimeinput.PendingWorkLaneQueue, plainQueuedUserInput(unselected), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

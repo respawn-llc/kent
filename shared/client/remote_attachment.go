@@ -5,92 +5,53 @@ import (
 	"fmt"
 	"strings"
 
+	"core/shared/protoapi"
+	connectionpb "core/shared/protoapi/gen/kent/api/connection"
+	sharedpb "core/shared/protoapi/gen/kent/api/shared"
 	"core/shared/runtimeids"
 )
 
-type remoteProjectWorkspaceSelection struct {
-	workspaceID   *string
-	workspaceRoot *string
-}
-
-type remoteProjectAttachmentIntent struct {
-	projectID string
-	workspace *remoteProjectWorkspaceSelection
-}
-
-type remoteSessionAttachmentIntent struct {
-	sessionID          runtimeids.SessionSelector
-	reattachCapability *string
-}
-
 type remoteAttachmentIntent struct {
-	project *remoteProjectAttachmentIntent
-	session *remoteSessionAttachmentIntent
+	project *connectionpb.AttachProjectRequest
+	session *connectionpb.AttachSessionRequest
 }
 
-type remoteAttachment struct {
-	project *ProjectAttachment
-	session *remoteSessionAttachment
-}
-
-// ProjectAttachment is the caller-facing binding established by Connection
-// setup. The generated Connection messages remain confined to the wire edge.
+// ProjectAttachment is the caller-facing binding established by Connection setup.
 type ProjectAttachment struct {
 	ProjectID     string
 	WorkspaceID   string
 	WorkspaceRoot string
-	selection     *remoteProjectAttachmentSelection
-}
-
-type remoteSessionAttachment struct {
-	projectID          string
-	workspaceID        string
-	workspaceRoot      string
-	sessionID          string
-	reattachCapability string
-}
-
-type remoteProjectAttachmentSelection struct {
-	workspaceID   *string
-	requestedRoot *string
-	canonicalRoot *string
 }
 
 func newRemoteDefaultProjectAttachmentIntent(projectID string) (*remoteAttachmentIntent, error) {
 	if err := validateRemoteAttachmentField("project ID", projectID); err != nil {
 		return nil, err
 	}
-	return newRemoteProjectAttachmentIntent(remoteProjectAttachmentIntent{projectID: projectID}), nil
+	return &remoteAttachmentIntent{project: &connectionpb.AttachProjectRequest{ProjectId: projectID}}, nil
 }
 
 func newRemoteProjectWorkspaceIDAttachmentIntent(projectID string, workspaceID string) (*remoteAttachmentIntent, error) {
-	if err := validateRemoteAttachmentField("project ID", projectID); err != nil {
+	intent, err := newRemoteDefaultProjectAttachmentIntent(projectID)
+	if err != nil {
 		return nil, err
 	}
 	if err := validateRemoteAttachmentField("workspace ID", workspaceID); err != nil {
 		return nil, err
 	}
-	return newRemoteProjectAttachmentIntent(remoteProjectAttachmentIntent{
-		projectID: projectID,
-		workspace: &remoteProjectWorkspaceSelection{workspaceID: &workspaceID},
-	}), nil
+	intent.project.Workspace = &connectionpb.AttachProjectRequest_WorkspaceId{WorkspaceId: workspaceID}
+	return intent, nil
 }
 
 func newRemoteProjectWorkspaceRootAttachmentIntent(projectID string, workspaceRoot string) (*remoteAttachmentIntent, error) {
-	if err := validateRemoteAttachmentField("project ID", projectID); err != nil {
+	intent, err := newRemoteDefaultProjectAttachmentIntent(projectID)
+	if err != nil {
 		return nil, err
 	}
 	if err := validateRemoteAttachmentField("workspace root", workspaceRoot); err != nil {
 		return nil, err
 	}
-	return newRemoteProjectAttachmentIntent(remoteProjectAttachmentIntent{
-		projectID: projectID,
-		workspace: &remoteProjectWorkspaceSelection{workspaceRoot: &workspaceRoot},
-	}), nil
-}
-
-func newRemoteProjectAttachmentIntent(request remoteProjectAttachmentIntent) *remoteAttachmentIntent {
-	return &remoteAttachmentIntent{project: &request}
+	intent.project.Workspace = &connectionpb.AttachProjectRequest_WorkspaceRoot{WorkspaceRoot: workspaceRoot}
+	return intent, nil
 }
 
 func newRemoteSessionAttachmentIntent(sessionID string) (*remoteAttachmentIntent, error) {
@@ -105,156 +66,77 @@ func newRemoteSessionAttachmentIntent(sessionID string) (*remoteAttachmentIntent
 }
 
 func sessionAttachmentIntent(selector runtimeids.SessionSelector) *remoteAttachmentIntent {
-	return &remoteAttachmentIntent{session: &remoteSessionAttachmentIntent{sessionID: selector}}
+	return &remoteAttachmentIntent{session: &connectionpb.AttachSessionRequest{SessionId: protoapi.SessionSelectorToProto(selector)}}
 }
 
-func newRemoteSessionReattachmentIntent(attachment remoteSessionAttachment) *remoteAttachmentIntent {
-	capability := attachment.reattachCapability
-	id := runtimeids.SessionIDFromProto(attachment.sessionID)
-	return &remoteAttachmentIntent{session: &remoteSessionAttachmentIntent{
-		sessionID:          id,
-		reattachCapability: &capability,
-	}}
-}
-
-func (i *remoteAttachmentIntent) projectRequest() (remoteProjectAttachmentIntent, bool) {
-	if i == nil || i.project == nil || i.session != nil {
-		return remoteProjectAttachmentIntent{}, false
+// Reconnect with the original Project selection or the canonical Session and
+// capability from the most recent successful handshake.
+func reattachmentIntent(binding *connectionpb.AttachmentSuccess) *remoteAttachmentIntent {
+	if session := binding.GetSession(); session != nil {
+		intent := sessionAttachmentIntent(runtimeids.SessionIDFromProto(session.SessionId))
+		intent.session.ReattachCapability = &session.ReattachCapability
+		return intent
 	}
-	return *i.project, true
-}
-
-func (i *remoteAttachmentIntent) sessionRequest() (remoteSessionAttachmentIntent, bool) {
-	if i == nil || i.session == nil || i.project != nil {
-		return remoteSessionAttachmentIntent{}, false
+	project := binding.GetProject()
+	if project == nil {
+		return nil
 	}
-	return *i.session, true
-}
-
-func (i *remoteAttachmentIntent) sessionID() (string, bool) {
-	request, present := i.sessionRequest()
-	if !present {
-		return "", false
+	request := &connectionpb.AttachProjectRequest{ProjectId: project.ProjectId}
+	switch selection := project.WorkspaceSelection.(type) {
+	case *connectionpb.ProjectAttachment_SelectedById:
+		request.Workspace = &connectionpb.AttachProjectRequest_WorkspaceId{WorkspaceId: selection.SelectedById.WorkspaceId}
+	case *connectionpb.ProjectAttachment_SelectedByRoot:
+		request.Workspace = &connectionpb.AttachProjectRequest_WorkspaceRoot{WorkspaceRoot: selection.SelectedByRoot.RequestedRoot}
 	}
-	return request.sessionID.String(), true
+	return &remoteAttachmentIntent{project: request}
 }
 
-func (i *remoteAttachmentIntent) validateResponse(response remoteAttachment) error {
-	if request, present := i.projectRequest(); present {
-		if response.project == nil || response.session != nil {
-			return errors.New("project attach returned a non-project attachment")
+func (i *remoteAttachmentIntent) validateResponse(response *connectionpb.AttachmentSuccess) error {
+	if i.session != nil {
+		session := response.GetSession()
+		if session == nil {
+			return errors.New("session attach returned a non-session attachment")
 		}
-		binding := response.project
-		if binding.ProjectID != request.projectID {
-			return fmt.Errorf("project attach returned project %q, want %q", binding.ProjectID, request.projectID)
-		}
-		if (request.workspace == nil) != (binding.selection == nil) {
-			return errors.New("project attach returned a different workspace selection")
-		}
-		if request.workspace == nil {
-			return nil
-		}
-		if request.workspace.workspaceID != nil {
-			if binding.selection.workspaceID == nil || *binding.selection.workspaceID != *request.workspace.workspaceID {
-				return fmt.Errorf("project attach returned workspace %q, want %q", binding.WorkspaceID, *request.workspace.workspaceID)
-			}
-			return nil
-		}
-		if binding.selection.requestedRoot == nil ||
-			binding.selection.canonicalRoot == nil ||
-			*binding.selection.requestedRoot != *request.workspace.workspaceRoot {
-			return fmt.Errorf("project attach returned a different requested workspace root")
-		}
-		if *binding.selection.canonicalRoot != binding.WorkspaceRoot {
-			return errors.New("project attach returned inconsistent canonical workspace root")
+		if id, canonical := i.session.SessionId.Value.(*sharedpb.SessionSelector_SessionId); canonical && session.SessionId != id.SessionId {
+			return fmt.Errorf("session attach returned session %q, want %q", session.SessionId, id.SessionId)
 		}
 		return nil
 	}
-	request, present := i.sessionRequest()
-	if !present {
-		return errors.New("remote attachment intent is invalid")
+	project := response.GetProject()
+	if project == nil {
+		return errors.New("project attach returned a non-project attachment")
 	}
-	if response.session == nil || response.project != nil {
-		return errors.New("session attach returned a non-session attachment")
+	if project.ProjectId != i.project.ProjectId {
+		return fmt.Errorf("project attach returned project %q, want %q", project.ProjectId, i.project.ProjectId)
 	}
-	if id, canonical := request.sessionID.(runtimeids.SessionID); canonical && response.session.sessionID != id.String() {
-		return fmt.Errorf("session attach returned session %q, want %q", response.session.sessionID, request.sessionID)
+	switch requested := i.project.Workspace.(type) {
+	case nil:
+		if project.WorkspaceSelection != nil {
+			return errors.New("project attach returned a different workspace selection")
+		}
+	case *connectionpb.AttachProjectRequest_WorkspaceId:
+		if project.GetSelectedById().GetWorkspaceId() != requested.WorkspaceId {
+			return fmt.Errorf("project attach returned workspace %q, want %q", project.WorkspaceId, requested.WorkspaceId)
+		}
+	case *connectionpb.AttachProjectRequest_WorkspaceRoot:
+		selection := project.GetSelectedByRoot()
+		if selection.GetRequestedRoot() != requested.WorkspaceRoot {
+			return errors.New("project attach returned a different requested workspace root")
+		}
+	default:
+		return errors.New("unknown workspace selection")
 	}
 	return nil
 }
 
-func remoteAttachmentProjectBinding(response *remoteAttachment) (ProjectAttachment, bool) {
-	if response == nil {
-		return ProjectAttachment{}, false
+func remoteAttachmentProjectBinding(response *connectionpb.AttachmentSuccess) (ProjectAttachment, bool) {
+	if project := response.GetProject(); project != nil {
+		return ProjectAttachment{ProjectID: project.ProjectId, WorkspaceID: project.WorkspaceId, WorkspaceRoot: project.WorkspaceRoot}, true
 	}
-	if response.project != nil && response.session == nil {
-		return *response.project, true
-	}
-	if response.session != nil && response.project == nil {
-		return ProjectAttachment{
-			ProjectID:     response.session.projectID,
-			WorkspaceID:   response.session.workspaceID,
-			WorkspaceRoot: response.session.workspaceRoot,
-		}, true
+	if session := response.GetSession(); session != nil {
+		return ProjectAttachment{ProjectID: session.ProjectId, WorkspaceID: session.WorkspaceId, WorkspaceRoot: session.WorkspaceRoot}, true
 	}
 	return ProjectAttachment{}, false
-}
-
-func validateReattachedBinding(expected *remoteAttachment, actual *remoteAttachment) error {
-	switch {
-	case expected == nil && actual == nil:
-		return nil
-	case expected == nil:
-		return errors.New("unscoped remote reconnect unexpectedly attached")
-	case actual == nil:
-		return errors.New("attached remote reconnect omitted attachment")
-	case expected.session != nil &&
-		expected.project == nil &&
-		actual.session != nil &&
-		actual.project == nil &&
-		expected.session.sessionID == actual.session.sessionID:
-		return nil
-	case expected.equal(*actual):
-		return nil
-	default:
-		return errors.New("remote reconnect attachment changed")
-	}
-}
-
-func (a remoteAttachment) equal(other remoteAttachment) bool {
-	switch {
-	case a.project != nil && a.session == nil && other.project != nil && other.session == nil:
-		return a.project.equal(*other.project)
-	case a.session != nil && a.project == nil && other.session != nil && other.project == nil:
-		return *a.session == *other.session
-	default:
-		return false
-	}
-}
-
-func (a ProjectAttachment) equal(other ProjectAttachment) bool {
-	if a.ProjectID != other.ProjectID ||
-		a.WorkspaceID != other.WorkspaceID ||
-		a.WorkspaceRoot != other.WorkspaceRoot {
-		return false
-	}
-	switch {
-	case a.selection == nil && other.selection == nil:
-		return true
-	case a.selection == nil || other.selection == nil:
-		return false
-	case a.selection.workspaceID != nil || other.selection.workspaceID != nil:
-		return a.selection.workspaceID != nil &&
-			other.selection.workspaceID != nil &&
-			*a.selection.workspaceID == *other.selection.workspaceID
-	default:
-		return a.selection.requestedRoot != nil &&
-			other.selection.requestedRoot != nil &&
-			a.selection.canonicalRoot != nil &&
-			other.selection.canonicalRoot != nil &&
-			*a.selection.requestedRoot == *other.selection.requestedRoot &&
-			*a.selection.canonicalRoot == *other.selection.canonicalRoot
-	}
 }
 
 func validateRemoteAttachmentField(name string, value string) error {

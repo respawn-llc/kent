@@ -35,7 +35,7 @@ func (e *Engine) buildReviewerRequest(ctx context.Context) (llm.Request, error) 
 	if err := llm.ValidateModelReasoningEffort(reviewerCfg.Model, effort); err != nil {
 		return llm.Request{}, err
 	}
-	reviewerItems, err := buildReviewerRequestItemsWithBuilder(e.transcriptRuntimeState().SnapshotItems(), newActiveMetaContextBuilder(e.store, e.transcriptWorkingDir(), e.cfg.Model, e.ThinkingLevel(), e.cfg.GlobalConfigDir, e.cfg.SkillPolicy, e.reviewerMetaTimestamp()), e.cfg.HeadlessMode)
+	reviewerItems, err := buildReviewerRequestItemsWithBuilder(e.transcriptRuntimeState().SnapshotItems(), newActiveMetaContextBuilder(e.store, e.transcriptWorkingDir(), e.cfg.Model, e.ThinkingLevel(), e.cfg.GlobalConfigDir, e.cfg.SkillPolicy, e.reviewerMetaTimestamp()))
 	if err != nil {
 		return llm.Request{}, err
 	}
@@ -92,7 +92,7 @@ func (e *Engine) buildReviewerDispatchRequest(
 	factory, err := newDispatchRequestFactory(dispatchRequestIdentity{
 		SessionID:               reviewerSessionID(e.store.Meta().SessionID),
 		StepID:                  active.StepID,
-		CompactionGeneration:    e.compactionRuntimeState().Count(),
+		CompactionGeneration:    e.compaction.Count(),
 		RequestKind:             llm.CodexRequestKindTurn.Optional(),
 		TurnStateLifetime:       llm.NewCodexTurnStateLifetime(),
 		SharedTurnStateLifetime: lifetime,

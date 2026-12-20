@@ -6,14 +6,11 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"text/template"
 	"time"
 
 	"core/prompts"
 	"core/server/agentruntime"
-	"core/server/authmanager"
 	"core/server/authservice"
 	"core/server/chatcontext"
 	"core/server/launch"
@@ -32,7 +29,6 @@ import (
 	"core/shared/config"
 	"core/shared/runtimeids"
 	"core/shared/serverapi"
-	"core/shared/textutil"
 	"core/shared/toolspec"
 )
 
@@ -52,10 +48,9 @@ type WorkflowAttentionRegistry interface {
 }
 
 type Starter struct {
-	recordUsage          runtimewire.ConnectionUsageRecorder
 	connectionRotation   *launch.ConnectionRotation
-	connections          *authservice.ConnectionResolver
-	cfg                  config.App
+	connectionResolver   *authservice.ConnectionResolver
+	settings             config.Settings
 	workspaceConfig      chatcontext.FixedRootWorkspaceResolver
 	metadata             *metadata.Store
 	store                RuntimeStore
@@ -64,25 +59,18 @@ type Starter struct {
 	storeOptions         []session.StoreOption
 	runtimeClientFactory runtimewire.RuntimeClientFactory
 	taskAwarenessSource  workflowruntime.TaskAwarenessSource
-	closed               atomic.Bool
 }
 
 type StarterOptions struct {
-	RecordUsage                runtimewire.ConnectionUsageRecorder
-	ConnectionRotation         *launch.ConnectionRotation
-	WorkspaceConfigLoadOptions config.LoadOptions
-	ConfigLoaders              config.Loaders
-	Environment                func(string) (string, bool)
-	RuntimeClientFactory       runtimewire.RuntimeClientFactory
-	RuntimeAuthority           *sessionruntime.Authority
-	TaskDependencies           TaskDependencyCounter
+	ConnectionRotation   *launch.ConnectionRotation
+	WorkspaceConfig      chatcontext.FixedRootWorkspaceResolver
+	RuntimeClientFactory runtimewire.RuntimeClientFactory
+	RuntimeAuthority     *sessionruntime.Authority
+	TaskDependencies     TaskDependencyCounter
 }
 
-func NewStarter(cfg config.App, metadataStore *metadata.Store, store RuntimeStore, authManager *auth.Manager, attention WorkflowAttentionRegistry, opts StarterOptions) (*Starter, error) {
-	if strings.TrimSpace(cfg.PersistenceRoot) == "" {
-		return nil, errors.New("workflow runtime persistence root is required")
-	}
-	if metadataStore == nil || store == nil || opts.RuntimeAuthority == nil || opts.TaskDependencies == nil {
+func NewStarter(settings config.Settings, metadataStore *metadata.Store, store RuntimeStore, resolver *authservice.ConnectionResolver, attention WorkflowAttentionRegistry, opts StarterOptions) (*Starter, error) {
+	if metadataStore == nil || store == nil || resolver == nil || opts.RuntimeAuthority == nil || opts.TaskDependencies == nil {
 		return nil, errors.New("workflow runtime dependencies are required")
 	}
 	taskAwarenessSource, err := NewTaskAwarenessSource(store, opts.TaskDependencies)
@@ -90,11 +78,10 @@ func NewStarter(cfg config.App, metadataStore *metadata.Store, store RuntimeStor
 		return nil, err
 	}
 	return &Starter{
-		recordUsage:          opts.RecordUsage,
 		connectionRotation:   opts.ConnectionRotation,
-		connections:          authservice.NewConnectionResolver(cfg.PersistenceRoot, authManager, opts.Environment, opts.ConfigLoaders),
-		cfg:                  cfg,
-		workspaceConfig:      chatcontext.NewFixedRootWorkspaceResolver(metadataStore, cfg.WorkspaceRoot, opts.WorkspaceConfigLoadOptions, opts.ConfigLoaders),
+		connectionResolver:   resolver,
+		settings:             settings,
+		workspaceConfig:      opts.WorkspaceConfig,
 		metadata:             metadataStore,
 		store:                store,
 		attention:            attention,
@@ -105,68 +92,59 @@ func NewStarter(cfg config.App, metadataStore *metadata.Store, store RuntimeStor
 	}, nil
 }
 
-type currentNodeAgentAssignmentSteer struct {
-	reference  workflow.CurrentNodeReference
-	input      workflowstore.CurrentNodeStartContext
-	prepared   preparedCurrentNodeAgentSession
-	starter    *Starter
-	assignment runtime.WorkflowAssignment
-	ready      chan struct{}
-	mu         sync.Mutex
-	started    bool
-	receipt    session.CommitReceipt
-	err        error
-	planned    plannedCurrentNodeSession
-	delivery   workflowruntime.TaskPromptDelivery
+func (s *Starter) bindAgentStart(
+	input workflowstore.CurrentNodeStartContext,
+	planned plannedCurrentNodeSession,
+	prepared preparedCurrentNodeAgentSession,
+	assignment runtime.WorkflowAssignment,
+	thinking workflow.ThinkingMutation,
+	delivery workflowruntime.TaskPromptDelivery,
+) workflowexecution.CurrentNodeAssignment {
+	return func(ctx context.Context) (workflowexecution.AgentStart, error) {
+		if err := planned.materialize(ctx, s, input, &prepared, &assignment); err != nil {
+			return nil, err
+		}
+		receipt, err := s.deliverAssignment(ctx, prepared, assignment, thinking, delivery)
+		if !receipt.Committed {
+			return nil, err
+		}
+		return func(ctx context.Context, mode workflowruntime.TaskPromptDelivery, onRetire func(), controller workflowruntime.Controller) (sessionruntime.ExecutionHandle, error) {
+			resource := sessionruntime.AgentResourceSelection(sessionruntime.CurrentAgentResource{})
+			if planned.outgoing != nil {
+				resource = sessionruntime.ReplaceAgentResource{}
+			}
+			return s.startCurrentNodeAgent(ctx, input, prepared, resource, mode, onRetire, controller)
+		}, err
+	}
 }
 
-func (s *currentNodeAgentAssignmentSteer) Prepare(ctx context.Context) error {
-	if s == nil {
-		return errors.New("current node agent assignment steer is required")
-	}
-	selection, err := currentNodeAgentExecutionSelection(s.input)
-	if err != nil {
-		return err
-	}
-	thinkingMutation := workflowThinkingMutationFor(s.input, selection, s.delivery)
-	s.mu.Lock()
-	if s.started {
-		ready := s.ready
-		s.mu.Unlock()
-		select {
-		case <-ready:
-			return s.err
-		case <-ctx.Done():
-			return context.Cause(ctx)
-		}
-	}
-	s.started = true
-	s.mu.Unlock()
-
-	err = s.planned.materialize(ctx, s.starter, s.input, &s.prepared, &s.assignment)
+func (s *Starter) deliverAssignment(
+	ctx context.Context,
+	prepared preparedCurrentNodeAgentSession,
+	assignment runtime.WorkflowAssignment,
+	thinkingMutation workflow.ThinkingMutation,
+	delivery workflowruntime.TaskPromptDelivery,
+) (session.CommitReceipt, error) {
 	var steer runtime.WorkflowAssignmentSteer
-	var admission sessionruntime.DormantSessionStoreAdmission
-	if err == nil {
-		admission, err = s.starter.runtimeAuthority.WithDormantSessionStore(ctx, s.prepared.plan.Descriptor, func(operationCtx context.Context, store *session.Store) error {
-			var steerErr error
-			persistenceContext := s.starter.workflowAssignmentPersistenceContext(s.prepared)
-			persistenceContext.ThinkingMutation = thinkingMutation
-			if s.delivery == workflowruntime.TaskPromptDeliveryResume {
-				steer, steerErr = runtime.SteerPersistedWorkflowAssignmentForResume(operationCtx, store, s.assignment, persistenceContext)
-			} else {
-				steer, steerErr = runtime.SteerPersistedWorkflowAssignment(operationCtx, store, s.assignment, persistenceContext)
-			}
-			return steerErr
-		})
-	}
+	admission, err := s.runtimeAuthority.WithDormantSessionStore(ctx, prepared.plan.Descriptor, func(operationCtx context.Context, store *session.Store) error {
+		var steerErr error
+		persistenceContext := s.workflowAssignmentPersistenceContext(prepared)
+		persistenceContext.ThinkingMutation = thinkingMutation
+		if delivery == workflowruntime.TaskPromptDeliveryResume {
+			steer, steerErr = runtime.SteerPersistedWorkflowAssignmentForResume(operationCtx, store, assignment, persistenceContext)
+		} else {
+			steer, steerErr = runtime.SteerPersistedWorkflowAssignment(operationCtx, store, assignment, persistenceContext)
+		}
+		return steerErr
+	})
 	if err == nil && admission.RuntimeAvailable {
-		err = s.starter.runtimeAuthority.WithCurrentRuntime(ctx, s.prepared.plan.Descriptor.SessionID(), func(_ context.Context, engine *runtime.Engine) error {
-			if s.delivery == workflowruntime.TaskPromptDeliveryResume {
+		err = s.runtimeAuthority.WithCurrentRuntime(ctx, prepared.plan.Descriptor.SessionID(), func(_ context.Context, engine *runtime.Engine) error {
+			if delivery == workflowruntime.TaskPromptDeliveryResume {
 				var steerErr error
-				steer, steerErr = engine.SteerWorkflowAssignmentResume(ctx, s.assignment)
+				steer, steerErr = engine.SteerWorkflowAssignmentResume(ctx, assignment)
 				return steerErr
 			}
-			snapshot, snapshotErr := runtime.NewWorkflowAssignmentSnapshot(s.assignment)
+			snapshot, snapshotErr := runtime.NewWorkflowAssignmentSnapshot(assignment)
 			if snapshotErr != nil {
 				return snapshotErr
 			}
@@ -176,16 +154,10 @@ func (s *currentNodeAgentAssignmentSteer) Prepare(ctx context.Context) error {
 			return steerErr
 		})
 	}
-	var receipt session.CommitReceipt
-	if err == nil {
-		receipt, err = steer.Wait(ctx)
+	if err != nil {
+		return session.CommitReceipt{}, err
 	}
-	s.mu.Lock()
-	s.receipt = receipt
-	s.err = err
-	close(s.ready)
-	s.mu.Unlock()
-	return err
+	return steer.Wait(ctx)
 }
 
 func (s *Starter) workflowAssignmentPersistenceContext(
@@ -193,7 +165,7 @@ func (s *Starter) workflowAssignmentPersistenceContext(
 ) runtime.PersistedWorkflowAssignmentContext {
 	return runtime.PersistedWorkflowAssignmentContext{
 		Workdir:                       prepared.root.EffectiveRoot(),
-		GlobalConfigDir:               s.cfg.PersistenceRoot,
+		GlobalConfigDir:               s.connectionResolver.PersistenceRoot(),
 		Model:                         prepared.plan.ActiveSettings.Model,
 		ThinkingLevel:                 prepared.plan.ActiveSettings.ThinkingLevel,
 		ProjectWorkspaceContextReader: s.metadata,
@@ -201,53 +173,6 @@ func (s *Starter) workflowAssignmentPersistenceContext(
 		SubagentCatalog:               config.App{Settings: prepared.plan.ActiveSettings, Source: prepared.plan.Source},
 		EnabledTools:                  workflowRuntimeEnabledTools(prepared.plan.EnabledTools),
 	}
-}
-
-func (s *currentNodeAgentAssignmentSteer) Wait(ctx context.Context) (session.CommitReceipt, error) {
-	if s == nil {
-		return session.CommitReceipt{}, errors.New("current node agent assignment steer is required")
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	select {
-	case <-s.ready:
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return s.receipt, s.err
-	case <-ctx.Done():
-		return session.CommitReceipt{}, context.Cause(ctx)
-	}
-}
-
-func (s *Starter) StartAgentCurrentNode(
-	ctx context.Context,
-	reference workflow.CurrentNodeReference,
-	taskPromptDelivery workflowruntime.TaskPromptDelivery,
-	assignmentSteer workflowexecution.CurrentNodeAssignmentSteer,
-	onRetire func(),
-	controller workflowruntime.Controller,
-) (sessionruntime.ExecutionHandle, error) {
-	if s == nil || s.closed.Load() {
-		return nil, errors.New("workflow runtime starter closed")
-	}
-	assignment, ok := assignmentSteer.(*currentNodeAgentAssignmentSteer)
-	if !ok || assignment == nil || assignment.starter != s || !assignment.reference.Equal(reference) {
-		return nil, fmt.Errorf("current node %v received incompatible assignment %T", reference, assignmentSteer)
-	}
-	resource := sessionruntime.AgentResourceSelection(sessionruntime.CurrentAgentResource{})
-	if assignment.planned.outgoing != nil {
-		resource = sessionruntime.ReplaceAgentResource{}
-	}
-	return s.startCurrentNodeAgent(
-		ctx,
-		assignment.input,
-		assignment.prepared,
-		resource,
-		taskPromptDelivery,
-		onRetire,
-		controller,
-	)
 }
 
 func (s *Starter) currentNodeResumeUsesPreparedSession(
@@ -346,7 +271,7 @@ func (s *Starter) startCurrentNodeAgent(
 		runtimeids.NewExecutionScopeID(),
 		taskPromptDelivery,
 		prepared.mode,
-		s.cfg.Settings.Workflow.MaxInvalidCompletionAttempts,
+		s.settings.Workflow.MaxInvalidCompletionAttempts,
 		prepared.plan.ActiveSettings.Workflow.UseRequiredToolCalls,
 		controller,
 		s.taskAwarenessSource,
@@ -395,11 +320,9 @@ func (s *Starter) currentNodeAgentAssignment(
 		return runtime.WorkflowAssignment{}, err
 	}
 	return runtime.WorkflowAssignment{
-		ContextMode:    input.ContextMode,
-		CompletionMode: prepared.mode,
+		ContextMode: input.ContextMode,
 		Prompt: workflowruntime.PromptContract{
 			Identity:               workflowruntime.CurrentNodePromptIdentity(input.CurrentNode.Reference),
-			CompletionMode:         prepared.mode,
 			UseAutomaticToolChoice: !prepared.plan.ActiveSettings.Workflow.UseRequiredToolCalls,
 			Instructions:           instructions,
 			Transitions:            workflowCompletionTransitions(input.TransitionOptions, input.TransitionIDs),
@@ -411,7 +334,7 @@ func (s *Starter) currentNodeAgentAssignment(
 type preparedCurrentNodeAgentSession struct {
 	root   workflowstore.ExecutionRoot
 	plan   launch.SessionPlan
-	client llm.Client
+	client *runtimewire.PreparedRuntimeClient
 	mode   workflowruntime.CompletionMode
 }
 
@@ -419,34 +342,29 @@ func (s *Starter) buildCurrentNodeAgentRuntimePlan(
 	input workflowstore.CurrentNodeStartContext,
 	prepared preparedCurrentNodeAgentSession,
 ) (sessionruntime.AgentRuntimePlan, error) {
-	filesystemContext, err := runtimewire.NewFilesystemContext(prepared.root.EffectiveRoot(), prepared.root.EffectiveRoot(), input.Task.ProjectID)
+	root := prepared.root.EffectiveRoot()
+	roots := runtimewire.ExecutionRoots{Workspace: prepared.plan.ExecutionTarget.WorkspaceRoot, Workdir: root}
+	if prepared.root.Managed != nil {
+		roots.Worktree = &root
+	}
+	options, err := sessionruntime.RuntimeOptionsForRoot(prepared.plan, s.settings.Worktrees.BaseDir, roots)
 	if err != nil {
 		return sessionruntime.AgentRuntimePlan{}, err
 	}
-	pathContext, err := s.currentNodeManagedWorktreePathContext(prepared.plan, prepared.root)
-	if err != nil {
-		return sessionruntime.AgentRuntimePlan{}, err
+	options.RequiredTools = prepared.plan.RequiredTools
+	options.EnabledTools = workflowRuntimeEnabledTools(prepared.plan.EnabledTools)
+	options.PreparedClient = prepared.client
+	options.ClientFactory = s.runtimeClientFactory
+	options.StartLogLines = []string{fmt.Sprintf("workflow.runtime.start task_id=%s session_id=%s node_id=%s execution_root=%s model=%s", input.Task.ID, prepared.plan.Descriptor.SessionID(), input.Node.ID, root, prepared.plan.ActiveSettings.Model)}
+	options.AskQuestionBatchSkipped = func(batch askquestion.AskQuestionBatchMetadata) {
+		if s.attention == nil {
+			return
+		}
+		if err := workflowattention.PrepareSkippedTaskQuestionBatch(s.attention, currentNodeQuestionContext(input, prepared.plan.Descriptor.SessionID().String()), batch, time.Now().UTC()); err != nil {
+			slog.Warn("prepare skipped current-node workflow question batch failed", "task_id", input.Task.ID, "node_id", input.Node.ID, "error", err)
+		}
 	}
-	return sessionruntime.NewAgentRuntimePlan(sessionruntime.AgentRuntimePlanOptions{
-		ConnectionScope:       prepared.plan.ConnectionScope,
-		MainWorkspaceRoot:     prepared.plan.ExecutionTarget.WorkspaceRoot,
-		ExplicitToolSelection: prepared.plan.ExplicitToolSelection,
-		RequiredTools:         prepared.plan.RequiredTools,
-		Settings:              prepared.plan.ActiveSettings, EnabledTools: workflowRuntimeEnabledTools(prepared.plan.EnabledTools),
-		FilesystemContext: askquestion.FilesystemContext{Access: filesystemContext.Access, ManagedWorktree: pathContext}, Sources: prepared.plan.Source.Sources, Client: prepared.client,
-		QuestionsEnabled:      textutil.Value(prepared.plan.QuestionsEnabled),
-		AutoCompactionEnabled: textutil.Value(prepared.plan.AutoCompactionEnabled),
-		ReviewerClientFactory: s.runtimeClientFactory,
-		StartLogLines:         []string{fmt.Sprintf("workflow.runtime.start task_id=%s session_id=%s node_id=%s execution_root=%s model=%s", input.Task.ID, prepared.plan.Descriptor.SessionID(), input.Node.ID, prepared.root.EffectiveRoot(), prepared.plan.ActiveSettings.Model)},
-		AskQuestionBatchSkipped: func(batch askquestion.AskQuestionBatchMetadata) {
-			if s.attention == nil {
-				return
-			}
-			if err := workflowattention.PrepareSkippedTaskQuestionBatch(s.attention, currentNodeQuestionContext(input, prepared.plan.Descriptor.SessionID().String()), batch, time.Now().UTC()); err != nil {
-				slog.Warn("prepare skipped current-node workflow question batch failed", "task_id", input.Task.ID, "node_id", input.Node.ID, "error", err)
-			}
-		},
-	})
+	return sessionruntime.NewAgentRuntimePlan(options)
 }
 
 func (s *Starter) currentNodeAgentRunner(
@@ -707,17 +625,6 @@ func (s *Starter) applyCurrentNodeSessionExecutionTarget(ctx context.Context, in
 	return s.runtimeAuthority.SyncExecutionTarget(ctx, descriptor.SessionID().String(), target, update.WorktreeReminder)
 }
 
-func (s *Starter) currentNodeManagedWorktreePathContext(plan launch.SessionPlan, root workflowstore.ExecutionRoot) (*askquestion.ManagedWorktreePathContext, error) {
-	if strings.TrimSpace(s.cfg.Settings.Worktrees.BaseDir) == "" {
-		return nil, nil
-	}
-	var currentRoot *string
-	if root.Managed != nil {
-		currentRoot = &root.Managed.Root
-	}
-	return askquestion.NewManagedWorktreePathContext(s.cfg.Settings.Worktrees.BaseDir, currentRoot, plan.ManagedWorktreeRoots)
-}
-
 func workflowSessionNameFromCurrentNode(input workflowstore.CurrentNodeStartContext) (string, error) {
 	taskID := input.Task.ShortID
 	if taskID == "" {
@@ -737,21 +644,20 @@ func renderCurrentNodePrompt(ctx context.Context, store *metadata.Store, text st
 	return renderWorkflowPrompt(text, prepared)
 }
 
-func (s *Starter) resolveCurrentNodeCompletionMode(ctx context.Context, input workflowstore.CurrentNodeStartContext, plan launch.SessionPlan) (workflowruntime.CompletionMode, error) {
+func (s *Starter) resolveCurrentNodeCompletionMode(input workflowstore.CurrentNodeStartContext, plan launch.SessionPlan) (workflowruntime.CompletionMode, error) {
+	configured := s.settings.Workflow.CompletionMode
 	if plan.WorkflowSnapshot != nil {
 		mode, err := workflowruntime.ParseCompletionMode(string(plan.WorkflowSnapshot.CompletionMode))
 		if err != nil {
 			return "", fmt.Errorf("parse retained Session completion mode: %w", err)
 		}
-		return mode, nil
-	}
-	configured := s.cfg.Settings.Workflow.CompletionMode
-	if input.Node.CompletionMode != "" {
+		configured = config.WorkflowCompletionMode(mode)
+	} else if input.Node.CompletionMode != "" {
 		configured = config.WorkflowCompletionMode(input.Node.CompletionMode)
 	}
 	selection := workflowruntime.CompletionModeSelection{ConfiguredMode: configured, HasContinueSessionEdge: input.HasContinueSessionOutgoingEdge, ShellAvailable: toolIDEnabled(plan.EnabledTools, toolspec.ToolExecCommand)}
 	if workflowCompletionModeNeedsProviderCapabilities(selection) {
-		provider, err := llm.ResolveEffectiveProviderCapabilities(plan.Locked, plan.ActiveSettings)
+		provider, err := llm.ResolveRuntimeProviderCapabilities(plan.ActiveSettings)
 		if err != nil {
 			return "", err
 		}
@@ -768,20 +674,13 @@ func (s *Starter) withSessionStore(ctx context.Context, descriptor session.Sessi
 	return s.runtimeAuthority.WithSessionStore(ctx, descriptor, callback)
 }
 
-func (s *Starter) Close() error {
-	if s == nil || s.closed.Swap(true) {
-		return nil
-	}
-	return s.runtimeAuthority.StopWorkflowExecutions(context.Background())
-}
-
 func workflowCompletionModeNeedsProviderCapabilities(selection workflowruntime.CompletionModeSelection) bool {
 	return selection.ConfiguredMode == config.WorkflowCompletionModeStructuredOutput || ((selection.ConfiguredMode == config.WorkflowCompletionModeAuto || selection.ConfiguredMode == "") && selection.ShellAvailable && !selection.HasContinueSessionEdge)
 }
 
-func (s *Starter) newWorkflowProviderClient(ctx context.Context, plan launch.SessionPlan) (llm.Client, error) {
+func (s *Starter) newWorkflowProviderClient(ctx context.Context, plan launch.SessionPlan) (*runtimewire.PreparedRuntimeClient, error) {
 	active := plan.ActiveSettings
-	connection, err := s.connections.Resolve(active)
+	connection, err := s.connectionResolver.Resolve(active)
 	if err != nil {
 		return nil, err
 	}
@@ -789,13 +688,13 @@ func (s *Starter) newWorkflowProviderClient(ctx context.Context, plan launch.Ses
 	if err != nil {
 		return nil, err
 	}
-	return runtimewire.NewRuntimeClient(ctx, s.runtimeClientFactory, runtimewire.RuntimeClientRequest{
+	request := runtimewire.RuntimeClientRequest{
 		Purpose: runtimewire.RuntimeClientPurposeWorkflow, SessionID: plan.Descriptor.SessionID().String(),
 		ActiveSettings: active, EnabledTools: plan.EnabledTools,
 		Sources: plan.Source.Sources, Connection: connection,
 		RequestCapabilities: capabilities,
-		RecordUsage:         s.recordUsage,
-	})
+	}
+	return runtimewire.PrepareRuntimeClient(ctx, s.runtimeClientFactory, s.connectionRotation, request)
 }
 
 func workflowPromptOverrides(role string) serverapi.RunPromptOverrides {

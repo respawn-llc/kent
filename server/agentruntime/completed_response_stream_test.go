@@ -72,7 +72,7 @@ func TestCompletedResponseActiveStreamFinalizesOnce(t *testing.T) {
 		assistant.Message.Role != llm.RoleAssistant ||
 		assistant.Message.Phase == nil ||
 		*assistant.Message.Phase != llm.MessagePhaseFinal ||
-		!assistant.CommittedEntryStartSet {
+		!assistant.CommittedTranscriptChanged || assistant.CommittedProvenance == nil {
 		t.Fatalf(
 			"stream finalization facts = delta:%+v assistant:%+v reset:%+v",
 			delta,
@@ -303,7 +303,7 @@ func assertReasoningPrecedesFinalAnswer(
 	assistantPhase *llm.MessagePhase,
 ) {
 	t.Helper()
-	committed := durableTranscriptProjectionEvents(events)
+	committed := committedTranscriptEventsWithEntries(events)
 	var reasoningEventIndex, assistantEventIndex *int
 	reasoningEventCount, assistantEventCount := 0, 0
 	for index, event := range committed {
@@ -439,7 +439,7 @@ func TestCompletedResponseWithoutActiveStreamPublishesNoStreamTerminal(t *testin
 		assistant.Message.Role != llm.RoleAssistant ||
 		assistant.Message.Phase == nil ||
 		*assistant.Message.Phase != llm.MessagePhaseFinal ||
-		!assistant.CommittedEntryStartSet {
+		!assistant.CommittedTranscriptChanged || assistant.CommittedProvenance == nil {
 		t.Fatalf("non-streamed final assistant event = %+v", assistant)
 	}
 }
@@ -665,7 +665,7 @@ func assertSupersededStreamPrecedesFinalContinuation(t *testing.T, events []Even
 		finalAssistant.Message.Role != llm.RoleAssistant ||
 		finalAssistant.Message.Phase == nil ||
 		*finalAssistant.Message.Phase != llm.MessagePhaseFinal ||
-		!finalAssistant.CommittedEntryStartSet {
+		!finalAssistant.CommittedTranscriptChanged || finalAssistant.CommittedProvenance == nil {
 		t.Fatalf(
 			"%s stream facts = first_delta:%+v first_reset:%+v second_delta:%+v final:%+v",
 			label,
@@ -787,7 +787,7 @@ func TestCompletedResponseFinalAnswerWithToolsFinalizesAfterToolPersistence(t *t
 		finalAssistant.Message.Role != llm.RoleAssistant ||
 		finalAssistant.Message.Phase == nil ||
 		*finalAssistant.Message.Phase != llm.MessagePhaseFinal ||
-		!finalAssistant.CommittedEntryStartSet {
+		!finalAssistant.CommittedTranscriptChanged || finalAssistant.CommittedProvenance == nil {
 		t.Fatalf(
 			"final-attached tool stream facts = delta:%+v start:%+v completion:%+v final:%+v terminal:%+v",
 			delta,
@@ -1140,7 +1140,7 @@ func TestWorkflowCompletionControllerFailureEndsTurnWithoutProtocolViolation(t *
 	}
 }
 
-func TestCompletedResponseFinalizationUsesActiveSegmentCoordinatesAfterCompaction(t *testing.T) {
+func TestCompletedResponseCorrelatesFinalizationWithPostCompactionStream(t *testing.T) {
 	t.Parallel()
 	first := scriptedllm.FinalAnswer("first")
 	first.StreamDeltas = []llm.AssistantDelta{{Text: "first", Phase: llm.MessagePhaseFinal}}
@@ -1161,8 +1161,7 @@ func TestCompletedResponseFinalizationUsesActiveSegmentCoordinatesAfterCompactio
 	if _, err := engine.SubmitUserMessage(context.Background(), "first input"); err != nil {
 		t.Fatalf("submit pre-compaction message: %v", err)
 	}
-	if err := steerTestActiveStep(engine,
-		"compaction",
+	if err := steerInActiveTestRun(t, engine,
 		steerTestPreparedHistoryIntent("local", compactionModeAuto, 1, nil, preparedCompactionHistory{items: nil}),
 	); err != nil {
 		t.Fatalf("persist history replacement: %v", err)
@@ -1194,11 +1193,10 @@ func TestCompletedResponseFinalizationUsesActiveSegmentCoordinatesAfterCompactio
 		delta.AssistantTranscriptStreamID == nil ||
 		len(finalized.AssistantStreamCorrelations) != 1 ||
 		delta.AssistantStreamMetadata == nil ||
-		!finalized.CommittedEntryStartSet {
+		!finalized.CommittedTranscriptChanged || finalized.CommittedProvenance == nil {
 		t.Fatalf("post-compaction stream finalization events = %+v", events)
 	}
-	if delta.AssistantStreamMetadata.BaseCommittedEntryCount != finalized.CommittedEntryStart ||
-		finalized.CommittedEntryStart < activeSegmentStart ||
+	if delta.AssistantStreamMetadata.BaseCommittedEntryCount != activeSegmentStart+1 ||
 		*delta.AssistantTranscriptStreamID != finalized.AssistantStreamCorrelations[0].StreamID {
 		t.Fatalf(
 			"post-compaction stream coordinates = delta:%+v finalized:%+v active_segment_start=%d",

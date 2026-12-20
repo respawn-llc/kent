@@ -115,7 +115,6 @@ func newMemoryServeTestServer(t *testing.T, request Request, store *metadata.Sto
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Environment = environment.Lookup
 	proxy, err := config.ResolveServerProxy(root, environment.FileLookup)
 	if err != nil {
 		t.Fatal(err)
@@ -130,7 +129,7 @@ func newMemoryServeTestServer(t *testing.T, request Request, store *metadata.Sto
 	cfg := resolved.Config
 	signInCtx, cancelSignIn := context.WithCancel(t.Context())
 	t.Cleanup(cancelSignIn)
-	authSupport, err := serverbootstrap.BuildAuthSupport(signInCtx, root, auth.NewFileStore(config.GlobalAuthConfigPath(cfg)), req.Environment)
+	authSupport, err := serverbootstrap.BuildAuthSupport(signInCtx, root, auth.NewFileStore(config.GlobalAuthConfigPath(cfg)), environment.Lookup, config.Loaders{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,9 +138,8 @@ func newMemoryServeTestServer(t *testing.T, request Request, store *metadata.Sto
 		if store == nil {
 			store = testsetup.OpenStore(t, cfg.PersistenceRoot)
 		}
-		if _, err := store.RegisterWorkspaceBinding(t.Context(), cfg.WorkspaceRoot); err != nil {
-			t.Fatal(err)
-		}
+		testsetup.ProjectForWorkspace(t, store, cfg.WorkspaceRoot)
+
 		appCore, err := startCore(t.Context(), cfg, authSupport, corepkg.Options{
 			MetadataStore: store, RootLease: lease, WorkspaceConfigLoadOptions: req.LoadOptions,
 		})
@@ -153,7 +151,7 @@ func newMemoryServeTestServer(t *testing.T, request Request, store *metadata.Sto
 		finalizer, err := onboarding.NewFinalizer(onboarding.Options{
 			Baseline: cfg.Settings, BaselineSources: cfg.Source.Sources,
 			PersistenceRoot: root, WorkspaceRoot: cfg.WorkspaceRoot,
-			SettingsPath: cfg.Source.File(config.FileGlobal).Path, Connections: authSupport.Connections,
+			SettingsPath: cfg.Source.File(config.FileGlobal).Path, Connections: authSupport.Connections(),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -225,7 +223,7 @@ func TestStartupConvertsOldSubscriptionAndRequiresSignIn(t *testing.T) {
 				t.Fatal(err)
 			}
 			status, err := server.AuthBootstrapClient().GetBootstrapStatus(context.Background(), &authpb.GetBootstrapStatusRequest{Target: protoapi.ExistingConnectionTarget(*id)})
-			if err != nil || status.AuthReady || !status.AuthRequired {
+			if err != nil || status.AuthReady || status.Method != authpb.AuthMethod_AUTH_METHOD_OAUTH {
 				t.Fatalf("subscription must be available for sign-in: %+v, %v", status, err)
 			}
 		})

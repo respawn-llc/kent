@@ -13,6 +13,7 @@ import (
 	"core/internal/testharness/requestfixture"
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
+	"core/server/authservice"
 	"core/server/launch"
 	"core/server/metadata"
 	"core/server/operation"
@@ -40,7 +41,7 @@ func appendSessionMessage(t *testing.T, store *session.Store, stepID string, rol
 	}
 	step := stepID
 	message := content
-	record, receipt, err := eventLog.AppendRecord(&step, session.MessageRecord{
+	record, receipt, err := eventLog.BorrowTranscriptWriter().AppendRecord(&step, session.MessageRecord{
 		Role:    role,
 		Content: &message,
 	})
@@ -83,7 +84,7 @@ func userMessageSeqAt(t *testing.T, store *session.Store, n int) int64 {
 
 func newTestSessionLifecycleService(t *testing.T, root string, owner *metadata.Store) *SessionLifecycleService {
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot:               root,
+		ConnectionResolver:            authservice.NewConnectionResolver(root, nil, nil, config.Loaders{}),
 		ProjectWorkspaceContextReader: owner,
 		StoreOptions:                  owner.AuthoritativeSessionStoreOptions(),
 	})
@@ -155,10 +156,8 @@ func createPersistedSession(t *testing.T, openStore func(testing.TB, string) *me
 	persistenceRoot := t.TempDir()
 	sessionServiceTestPersistence := openStore(t, persistenceRoot)
 	workspace := t.TempDir()
-	binding, err := sessionServiceTestPersistence.RegisterWorkspaceBinding(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, sessionServiceTestPersistence, workspace)
+
 	containerDir := filepath.Join(persistenceRoot, "projects", binding.ProjectID, "sessions")
 	store, err := session.Create(containerDir, "workspace-x", workspace, sessioncontract.SessionCategoryMain, sessionServiceTestPersistence.AuthoritativeSessionStoreOptions()...)
 	if err != nil {
@@ -172,10 +171,8 @@ func createAuthoritativeSessionLifecycleSession(t *testing.T, workspaceRoot stri
 	cfg := config.App{PersistenceRoot: t.TempDir(), WorkspaceRoot: workspaceRoot}
 	cfg.Settings = testsetup.WriteProviderSettings(t, cfg.PersistenceRoot, config.DefaultOnboardingSettings())
 	store := testsetup.OpenStore(t, cfg.PersistenceRoot)
-	binding, err := store.RegisterWorkspaceBinding(context.Background(), cfg.WorkspaceRoot)
-	if err != nil {
-		t.Fatalf("RegisterWorkspaceBinding: %v", err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, store, cfg.WorkspaceRoot)
+
 	sess, err := session.Create(
 		filepath.Join(filepath.Join(cfg.PersistenceRoot, "projects"), binding.ProjectID, "sessions"),
 		filepath.Base(cfg.WorkspaceRoot),
@@ -588,10 +585,8 @@ func TestServiceResolveTransitionForkRollbackCreatesFork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	otherProject, err := metadataStore.RegisterWorkspaceBinding(t.Context(), t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	otherProject := testsetup.ProjectForWorkspace(t, metadataStore, t.TempDir())
+
 	if _, err := metadataStore.AttachWorkspaceToProject(t.Context(), otherProject.ProjectID, cfg.WorkspaceRoot); err != nil {
 		t.Fatal(err)
 	}
@@ -759,7 +754,7 @@ func TestServiceForkAndCloneLeaveSourceBindingUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := log.AppendRecord(nil, session.ConfigurationUpdateRecord{Item: session.ProviderHistoryItem{
+	if _, _, err := log.BorrowTranscriptWriter().AppendRecord(nil, session.ConfigurationUpdateRecord{Item: session.ProviderHistoryItem{
 		Type: session.ProviderHistoryItemTypeConfigurationUpdate, ConfigurationEffort: new("low"),
 		Raw: []byte(`{"type":"configuration_update","reasoning":{"effort":"low"}}`),
 	}}); err != nil {
@@ -771,7 +766,8 @@ func TestServiceForkAndCloneLeaveSourceBindingUnchanged(t *testing.T) {
 		t.Fatalf("initial allocation = %s, %v", allocated, err)
 	}
 	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot: cfg.PersistenceRoot, StoreOptions: metadataStore.AuthoritativeSessionStoreOptions(),
+		ConnectionResolver: authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, config.Loaders{}),
+		StoreOptions:       metadataStore.AuthoritativeSessionStoreOptions(),
 		ConnectionRotation: rotation,
 	})
 	t.Cleanup(func() {
@@ -940,8 +936,8 @@ func TestServiceResolveTransitionForkRollbackActivatesChildInPreservedWorktree(t
 	}
 
 	runtimeAuthority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{
-		PersistenceRoot: cfg.PersistenceRoot,
-		StoreOptions:    metadataStore.AuthoritativeSessionStoreOptions(),
+		ConnectionResolver: authservice.NewConnectionResolver(cfg.PersistenceRoot, nil, nil, config.Loaders{}),
+		StoreOptions:       metadataStore.AuthoritativeSessionStoreOptions(),
 	})
 	t.Cleanup(func() {
 		if err := runtimeAuthority.Close(context.Background()); err != nil {
@@ -1013,10 +1009,8 @@ func TestServiceGetInitialInputResolvesSessionAcrossProjects(t *testing.T) {
 	root := t.TempDir()
 	sessionServiceTestPersistence := testsetup.OpenMemoryRecordStore(t, root)
 	workspace := t.TempDir()
-	binding, err := sessionServiceTestPersistence.RegisterWorkspaceBinding(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, sessionServiceTestPersistence, workspace)
+
 	containerB := filepath.Join(root, "projects", binding.ProjectID, "sessions")
 	store, err := session.Create(
 		containerB,
@@ -1046,10 +1040,8 @@ func TestServicePersistInputDraftResolvesSessionAcrossProjects(t *testing.T) {
 	root := t.TempDir()
 	sessionServiceTestPersistence := testsetup.OpenMemoryRecordStore(t, root)
 	workspace := t.TempDir()
-	binding, err := sessionServiceTestPersistence.RegisterWorkspaceBinding(t.Context(), workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
+	binding := testsetup.ProjectForWorkspace(t, sessionServiceTestPersistence, workspace)
+
 	containerB := filepath.Join(root, "projects", binding.ProjectID, "sessions")
 	store, err := session.Create(
 		containerB,

@@ -132,8 +132,7 @@ func runtimeEventDigest(evt runtime.Event) string {
 		parts = append(
 			parts,
 			string(evt.RunState.Status),
-			string(evt.RunState.Lifecycle.Phase),
-			string(evt.RunState.Lifecycle.Mode),
+			string(evt.RunState.ActiveKind),
 		)
 	}
 	if evt.Background != nil {
@@ -210,7 +209,7 @@ func FormatRuntimeEvent(evt runtime.Event) string {
 		}
 	case runtime.EventRunStateChanged:
 		if evt.RunState != nil {
-			return fmt.Sprintf("runtime.event kind=%s step_id=%s run_phase=%s", evt.Kind, stepID, evt.RunState.Lifecycle.Phase)
+			return fmt.Sprintf("runtime.event kind=%s step_id=%s status=%s active_kind=%s", evt.Kind, stepID, evt.RunState.Status, evt.RunState.ActiveKind)
 		}
 	case runtime.EventBackgroundUpdated:
 		if evt.Background != nil {

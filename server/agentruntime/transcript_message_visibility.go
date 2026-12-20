@@ -281,7 +281,7 @@ func compactLabelForMessage(msg llm.Message) string {
 	case llm.MessageTypeHandoffFutureMessage:
 		return "Future-agent context"
 	case llm.MessageTypeCompactionPreservedUserMessage:
-		return "Last user message preserved for compaction"
+		return ""
 	default:
 		if msg.Role == llm.RoleDeveloper && strings.TrimSpace(string(messageType)) != "" {
 			return "Developer context: " + strings.TrimSpace(string(messageType))
