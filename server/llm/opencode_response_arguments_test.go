@@ -16,7 +16,7 @@ import (
 )
 
 func TestOpenCodeCompletedResponseRejectsCredentialInToolArguments(t *testing.T) {
-	const syntheticCredential = "fixture-value-for-argument-isolation"
+	const syntheticCredential = `fixture-value-with-"quoted-part"`
 	providers := []struct {
 		id         string
 		credential *string
@@ -92,6 +92,10 @@ func checkCompletedToolArguments(t *testing.T, variant ProviderVariantContract, 
 	if err := json.Unmarshal(wireItem, &item); err != nil {
 		t.Fatal("could not decode SDK fixture output item")
 	}
+	wantRejection := credential != nil && value == *credential
+	if credential != nil {
+		checkToolArgumentFixtureEncoding(t, item, custom, *credential, wantRejection)
+	}
 	var completion responses.Response
 	if err := json.Unmarshal([]byte(`{"id":"resp_fixture","status":"completed","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`), &completion); err != nil {
 		t.Fatal("could not decode SDK fixture completion")
@@ -104,7 +108,6 @@ func checkCompletedToolArguments(t *testing.T, variant ProviderVariantContract, 
 	mapper := responsesRequestErrorMapper{providerID: variant.ProviderID, credential: credential}
 	resp, err := responseFromStreamAccumulator(accumulator, &http.Response{StatusCode: http.StatusOK}, evidence, mapper)
 
-	wantRejection := credential != nil && value == *credential
 	if wantRejection && err != nil {
 		var providerErr *ProviderAPIError
 		if !errors.As(err, &providerErr) {
@@ -156,5 +159,26 @@ func checkCompletedToolArguments(t *testing.T, variant ProviderVariantContract, 
 	}
 	if wantRejection {
 		t.Error("accepted a tool call and native output where credential validation should reject completion")
+	}
+}
+
+func checkToolArgumentFixtureEncoding(t *testing.T, item responses.ResponseOutputItemUnion, custom bool, credential string, wantDecodedMatch bool) {
+	t.Helper()
+	var outerArguments string
+	if custom {
+		outerArguments = item.AsCustomToolCall().Input
+	} else {
+		outerArguments = item.AsFunctionCall().Arguments
+	}
+	var decoded completedToolArgumentsFixture
+	if err := json.Unmarshal([]byte(outerArguments), &decoded); err != nil || len(decoded.Nested.Values) != 1 {
+		t.Fatal("expected one decoded fixture value")
+	}
+	// The outer item scan sees the arguments as a single string.
+	outerMatch := openCodeStringEchoesCredential(&outerArguments, credential)
+	decodedMatch := decoded.Nested.Values[0] == credential
+	t.Logf("fixture: outer argument contains sample=%t, decoded value matches sample=%t", outerMatch, decodedMatch)
+	if outerMatch || decodedMatch != wantDecodedMatch {
+		t.Fatal("fixture does not distinguish the outer argument string from the decoded value")
 	}
 }
