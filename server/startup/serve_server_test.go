@@ -156,7 +156,7 @@ func newMemoryServeTestServer(t *testing.T, request Request, store *metadata.Sto
 		if err != nil {
 			t.Fatal(err)
 		}
-		deps := newStartupGatewayDependencies(t.Context(), cfg, req, authSupport, lease, finalizer)
+		deps := newStartupGatewayDependencies(t.Context(), cfg, req, authSupport, lease, finalizer, nil)
 		server = &ServeServer{deps: deps}
 	}
 	server.cancelSignIn = cancelSignIn

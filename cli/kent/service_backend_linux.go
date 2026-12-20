@@ -9,8 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	brand "core/shared/config"
+	"core/shared/protocol"
 )
 
 type systemdServiceBackend struct{}
@@ -23,7 +25,14 @@ func (systemdServiceBackend) Name() string {
 	return "systemd"
 }
 
-func (systemdServiceBackend) Install(ctx context.Context, spec serviceSpec, force bool, start bool) error {
+func (systemdServiceBackend) Install(ctx context.Context, spec serviceSpec, force bool, start bool) (resultErr error) {
+	if start {
+		defer func() {
+			if resultErr != nil {
+				resultErr = serviceStartupFailure(spec, resultErr)
+			}
+		}()
+	}
 	if err := ensureServiceLogDir(spec); err != nil {
 		return err
 	}
@@ -66,9 +75,48 @@ func (systemdServiceBackend) Install(ctx context.Context, spec serviceSpec, forc
 		if _, err := runServiceCommand(ctx, "systemctl", "--user", "restart", serviceSystemdUnitName); err != nil {
 			return err
 		}
+		if err := waitForSystemdServiceStartup(ctx, spec); err != nil {
+			return err
+		}
 	}
 	installed = true
 	return nil
+}
+
+func waitForSystemdServiceStartup(ctx context.Context, spec serviceSpec) error {
+	if ctx == nil {
+		return errors.New("service startup context is required")
+	}
+	var lastErr error
+	for {
+		status, statusErr := systemdServiceBackend{}.Status(ctx, spec)
+		if statusErr == nil {
+			healthStatus, healthPID := probeServiceHealth(ctx, spec)
+			if status.Loaded && status.Running && status.PID > 0 &&
+				healthStatus == protocol.HealthStatusOK && healthPID == status.PID {
+				return nil
+			}
+			lastErr = fmt.Errorf(
+				"systemd loaded=%t running=%t main_pid=%d health=%s health_pid=%d",
+				status.Loaded,
+				status.Running,
+				status.PID,
+				healthStatus,
+				healthPID,
+			)
+		} else {
+			lastErr = statusErr
+		}
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("systemd service did not become healthy before the service action deadline: %w", errors.Join(err, lastErr))
+		}
+		timer := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+		case <-timer.C:
+		}
+	}
 }
 
 func (systemdServiceBackend) Uninstall(ctx context.Context, spec serviceSpec, stop bool) error {

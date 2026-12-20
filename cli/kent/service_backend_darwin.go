@@ -7,12 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
-	"os/exec"
-	"os/user"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"syscall"
 	"time"
@@ -22,10 +18,7 @@ import (
 )
 
 const (
-	launchctlExecutable     = "/bin/launchctl"
-	loginShellBootstrapPath = "/usr/bin:/bin:/usr/sbin:/sbin"
-	loginShellPathFileEnv   = "KENT_SERVICE_PATH_CAPTURE_FILE"
-	loginShellPathCommand   = `/usr/bin/printenv PATH > "$KENT_SERVICE_PATH_CAPTURE_FILE"`
+	launchctlExecutable = "/bin/launchctl"
 )
 
 // Sentinel launchd reload/restart errors. Dynamic diagnostic detail (pids,
@@ -77,12 +70,15 @@ func (launchdServiceBackend) Name() string {
 	return "launchd"
 }
 
-func (launchdServiceBackend) Install(ctx context.Context, spec serviceSpec, force bool, start bool) error {
-	registration, err := prepareLaunchdRegistration(ctx, spec)
-	if err != nil {
-		return err
+func (launchdServiceBackend) Install(ctx context.Context, spec serviceSpec, force bool, start bool) (resultErr error) {
+	if start {
+		defer func() {
+			if resultErr != nil {
+				resultErr = serviceStartupFailure(spec, resultErr)
+			}
+		}()
 	}
-	path, err := writeLaunchdServicePlist(ctx, spec, registration, force)
+	path, err := writeLaunchdServicePlist(spec, force)
 	if err != nil {
 		return err
 	}
@@ -94,140 +90,8 @@ func (launchdServiceBackend) Install(ctx context.Context, spec serviceSpec, forc
 	return nil
 }
 
-func prepareLaunchdRegistration(ctx context.Context, spec serviceSpec) (*launchdRegistration, error) {
-	rawPath, captureErr := captureLoginShellPath(ctx)
-	return launchdRegistrationFromCapturedPATH(spec, rawPath, captureErr)
-}
-
-func launchdRegistrationFromCapturedPATH(
-	spec serviceSpec,
-	rawPath string,
-	captureErr error,
-) (*launchdRegistration, error) {
-	if captureErr != nil {
-		return nil, fmt.Errorf("capture PATH from the macOS account's login shell; correct the login-shell configuration and retry: %w", captureErr)
-	}
-	path, err := absoluteLoginShellPath(rawPath)
-	if err != nil {
-		return nil, fmt.Errorf("capture PATH from the macOS account's login shell; correct the login-shell configuration and retry: %w", err)
-	}
-	arguments := serviceCommand(spec)
-	programArguments := make([]any, len(arguments))
-	for index, argument := range arguments {
-		programArguments[index] = argument
-	}
-	return &launchdRegistration{
-		"Label":             serviceLaunchdLabel,
-		"ProgramArguments":  programArguments,
-		"RunAtLoad":         true,
-		"KeepAlive":         true,
-		"StandardOutPath":   spec.StdoutLogPath,
-		"StandardErrorPath": spec.StderrLogPath,
-		"EnvironmentVariables": map[string]any{
-			"PATH": path,
-		},
-	}, nil
-}
-
-func absoluteLoginShellPath(rawPath string) (string, error) {
-	entries := strings.Split(rawPath, string(os.PathListSeparator))
-	absolute := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		if filepath.IsAbs(entry) {
-			absolute = append(absolute, entry)
-		}
-	}
-	if len(absolute) == 0 {
-		return "", errors.New("login shell PATH contains no absolute directories")
-	}
-	return strings.Join(absolute, string(os.PathListSeparator)), nil
-}
-
-func captureLoginShellPath(ctx context.Context) (string, error) {
-	account, err := user.Current()
-	if err != nil {
-		return "", fmt.Errorf("look up current macOS account: %w", err)
-	}
-	shell, err := accountLoginShell(ctx, account.Username)
-	if err != nil {
-		return "", err
-	}
-	return runLoginShellForPath(ctx, account, shell)
-}
-
-func accountLoginShell(ctx context.Context, username string) (string, error) {
-	command := exec.CommandContext(ctx, "/usr/bin/dscl", "-plist", "/Search", "-read", "/Users/"+username, "UserShell")
-	command.Env = []string{"PATH=" + loginShellBootstrapPath}
-	command.Stderr = io.Discard
-	output, err := command.Output()
-	if err != nil {
-		return "", fmt.Errorf("read the configured account login shell from Directory Services: %w", err)
-	}
-	var result struct {
-		Shell []string `plist:"dsAttrTypeStandard:UserShell"`
-	}
-	if _, err := plist.Unmarshal(output, &result); err != nil {
-		return "", fmt.Errorf("decode the configured account login shell: %w", err)
-	}
-	if len(result.Shell) != 1 || !filepath.IsAbs(result.Shell[0]) {
-		return "", errors.New("Directory Services did not return one absolute account login shell")
-	}
-	return result.Shell[0], nil
-}
-
-func runLoginShellForPath(ctx context.Context, account *user.User, shell string) (path string, resultErr error) {
-	captureDir, err := os.MkdirTemp("", "kent-service-path-*")
-	if err != nil {
-		return "", fmt.Errorf("create login-shell PATH capture directory: %w", err)
-	}
-	absoluteCaptureDir, err := filepath.Abs(captureDir)
-	if err != nil {
-		return "", fmt.Errorf("resolve login-shell PATH capture directory: %w", errors.Join(err, os.RemoveAll(captureDir)))
-	}
-	captureDir = absoluteCaptureDir
-	capturePath := filepath.Join(captureDir, "path")
-	defer func() {
-		if err := os.RemoveAll(captureDir); err != nil {
-			resultErr = errors.Join(resultErr, fmt.Errorf("remove login-shell PATH capture directory: %w", err))
-			path = ""
-		}
-	}()
-
-	shellName := filepath.Base(shell)
-	commandArguments := []string{"-l", "-c", loginShellPathCommand}
-	commandName := "-" + shellName
-	switch shellName {
-	case "csh", "tcsh":
-		commandArguments = []string{"-c", loginShellPathCommand}
-	case "fish":
-		commandArguments = []string{"--login", "-c", loginShellPathCommand}
-		commandName = shellName
-	}
-	command := exec.CommandContext(ctx, shell, commandArguments...)
-	command.Args[0] = commandName
-	command.Env = []string{
-		"HOME=" + account.HomeDir,
-		"USER=" + account.Username,
-		"LOGNAME=" + account.Username,
-		"SHELL=" + shell,
-		"PATH=" + loginShellBootstrapPath,
-		loginShellPathFileEnv + "=" + capturePath,
-	}
-	if err := command.Run(); err != nil {
-		if ctx.Err() != nil {
-			return "", fmt.Errorf("capture login-shell PATH before the command deadline: %w", ctx.Err())
-		}
-		return "", fmt.Errorf("run the configured account login shell: %w", err)
-	}
-	pathContents, err := os.ReadFile(capturePath)
-	if err != nil {
-		return "", fmt.Errorf("read login-shell PATH capture file: %w", err)
-	}
-	return strings.TrimSuffix(string(pathContents), "\n"), nil
-}
-
-func writeLaunchdServicePlist(ctx context.Context, spec serviceSpec, registration *launchdRegistration, force bool) (string, error) {
-	rendered, renderedRegistration, err := renderLaunchdPlist(*registration)
+func writeLaunchdServicePlist(spec serviceSpec, force bool) (string, error) {
+	rendered, err := renderLaunchdPlist(spec)
 	if err != nil {
 		return "", fmt.Errorf("encode launchd plist: %w", err)
 	}
@@ -245,14 +109,7 @@ func writeLaunchdServicePlist(ctx context.Context, spec serviceSpec, registratio
 		existingData, err := os.ReadFile(path)
 		switch {
 		case err == nil:
-			if err := validateLaunchdPlist(ctx, existingData); err != nil {
-				return "", fmt.Errorf("validate existing launchd registration: %w", err)
-			}
-			existing, err := decodeLaunchdRegistrationDocument(existingData)
-			if err != nil {
-				return "", fmt.Errorf("decode existing launchd registration: %w", err)
-			}
-			if !launchdRegistrationMayBeUpdatedWithoutForce(existing, renderedRegistration) {
+			if !bytes.Equal(existingData, rendered) {
 				return "", fmt.Errorf(brand.ServiceDisplayName+" is already installed at %s; use --force to rewrite it", path)
 			}
 		case errors.Is(err, os.ErrNotExist):
@@ -429,15 +286,14 @@ func waitForLaunchdServiceProcessExit(ctx context.Context, pid int) error {
 }
 
 func waitForLaunchdServiceStartup(ctx context.Context, spec serviceSpec) error {
-	timeout := launchdServiceShutdownTimeout
-	if timeout <= 0 {
-		timeout = 5 * time.Second
-	}
 	interval := launchdServiceShutdownPollInterval
 	if interval <= 0 {
 		interval = 100 * time.Millisecond
 	}
-	deadline := time.Now().Add(timeout)
+	deadline, hasDeadline := ctx.Deadline()
+	if !hasDeadline {
+		deadline = time.Now().Add(30 * time.Second)
+	}
 	lastDetail := ""
 	for {
 		loaded, output := launchdLoaded(ctx)
@@ -612,54 +468,6 @@ func decodeLaunchdRegistrationDocument(data []byte) (launchdRegistration, error)
 	return registration, nil
 }
 
-func validateLaunchdPlist(ctx context.Context, data []byte) error {
-	command := exec.CommandContext(ctx, "/usr/bin/plutil", "-lint", "-")
-	command.Stdin = bytes.NewReader(data)
-	output, err := command.CombinedOutput()
-	if err != nil {
-		detail := strings.TrimSpace(string(output))
-		if detail == "" {
-			return fmt.Errorf("macOS plutil rejected the registration: %w", err)
-		}
-		return fmt.Errorf("macOS plutil rejected the registration: %w: %s", err, detail)
-	}
-	return nil
-}
-
-func launchdRegistrationMayBeUpdatedWithoutForce(existing, desired launchdRegistration) bool {
-	existingWithoutPATH, existingOK := launchdRegistrationWithoutPATH(existing)
-	desiredWithoutPATH, desiredOK := launchdRegistrationWithoutPATH(desired)
-	return existingOK && desiredOK && reflect.DeepEqual(existingWithoutPATH, desiredWithoutPATH)
-}
-
-func launchdRegistrationWithoutPATH(registration launchdRegistration) (launchdRegistration, bool) {
-	normalized := make(launchdRegistration, len(registration))
-	for key, value := range registration {
-		normalized[key] = value
-	}
-
-	environment, exists := normalized["EnvironmentVariables"]
-	if !exists {
-		return normalized, true
-	}
-	environmentVariables, ok := environment.(map[string]any)
-	if !ok {
-		return nil, false
-	}
-	remainingEnvironment := make(map[string]any, len(environmentVariables))
-	for key, value := range environmentVariables {
-		if key != "PATH" {
-			remainingEnvironment[key] = value
-		}
-	}
-	if len(remainingEnvironment) == 0 {
-		delete(normalized, "EnvironmentVariables")
-	} else {
-		normalized["EnvironmentVariables"] = remainingEnvironment
-	}
-	return normalized, true
-}
-
 func launchdPlistPath() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -719,30 +527,14 @@ func parseLaunchdPrintProgramArguments(output string) []string {
 	return nil
 }
 
-func renderLaunchdPlist(registration launchdRegistration) ([]byte, launchdRegistration, error) {
-	environment, ok := registration["EnvironmentVariables"].(map[string]any)
-	if !ok {
-		return nil, nil, errors.New("launchd registration has no environment variables")
+func renderLaunchdPlist(spec serviceSpec) ([]byte, error) {
+	registration := launchdRegistration{
+		"Label":             serviceLaunchdLabel,
+		"ProgramArguments":  serviceCommand(spec),
+		"RunAtLoad":         true,
+		"KeepAlive":         true,
+		"StandardOutPath":   spec.StdoutLogPath,
+		"StandardErrorPath": spec.StderrLogPath,
 	}
-	path, ok := environment["PATH"].(string)
-	if !ok {
-		return nil, nil, errors.New("launchd registration has no PATH value")
-	}
-	rendered, err := plist.Marshal(registration, plist.XMLFormat)
-	if err != nil {
-		return nil, nil, err
-	}
-	renderedRegistration, err := decodeLaunchdRegistrationDocument(rendered)
-	if err != nil {
-		return nil, nil, fmt.Errorf("decode encoded launchd plist: %w", err)
-	}
-	renderedEnvironment, ok := renderedRegistration["EnvironmentVariables"].(map[string]any)
-	if !ok {
-		return nil, nil, errors.New("encoded launchd plist has no environment variables")
-	}
-	encodedPath, ok := renderedEnvironment["PATH"].(string)
-	if !ok || encodedPath != path {
-		return nil, nil, errors.New("the login-shell PATH contains a character that the launchd plist cannot preserve; correct that PATH entry in the login-shell configuration and retry")
-	}
-	return rendered, renderedRegistration, nil
+	return plist.Marshal(registration, plist.XMLFormat)
 }

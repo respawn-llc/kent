@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !darwin && !linux && !windows
 
 package main
 
@@ -11,4 +11,8 @@ import (
 func serviceHostRun(_ serviceSpec, _ io.Writer, stderr io.Writer) int {
 	fmt.Fprintln(stderr, brand.Command+" service run is only supported on Windows; on this platform the service manager runs `"+brand.Command+" serve` directly")
 	return 2
+}
+
+func serviceHostArguments(persistenceRoot string) []string {
+	return serviceServeArguments(persistenceRoot)
 }

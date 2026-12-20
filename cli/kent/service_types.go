@@ -170,7 +170,7 @@ func defaultLoadServiceSpec() (serviceSpec, error) {
 	return serviceSpec{
 		Config:        cfg,
 		Executable:    executable,
-		Arguments:     serviceServeArguments(cfg.PersistenceRoot),
+		Arguments:     serviceHostArguments(cfg.PersistenceRoot),
 		LogDir:        logDir,
 		StdoutLogPath: filepath.Join(logDir, serviceStdoutLogName),
 		StderrLogPath: filepath.Join(logDir, serviceStderrLogName),
@@ -210,6 +210,10 @@ func ensureServiceLogDir(spec serviceSpec) error {
 		return fmt.Errorf("create service log dir: %w", err)
 	}
 	return nil
+}
+
+func serviceStartupFailure(spec serviceSpec, cause error) error {
+	return fmt.Errorf("%w; check the service stderr log at %s for the startup cause", cause, spec.StderrLogPath)
 }
 
 func serviceCommand(spec serviceSpec) []string {

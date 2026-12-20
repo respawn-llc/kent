@@ -8,12 +8,19 @@ import (
 
 	"core/prompts"
 	serverbootstrap "core/server/bootstrap"
+	"core/server/commandenv"
 	"core/server/core"
 	"core/server/metadata"
 	"core/shared/config"
 )
 
-type Request serverbootstrap.Request
+type Request struct {
+	WorkspaceRoot         string
+	WorkspaceRootExplicit bool
+	SessionID             string
+	LoadOptions           config.LoadOptions
+	UserService           bool
+}
 
 func startCore(ctx context.Context, cfg config.App, authSupport serverbootstrap.AuthSupport, opts core.Options) (*core.Core, error) {
 	if opts.RootLease == nil {
@@ -44,9 +51,23 @@ func panicOnMetadataMigrationFailure(err error) {
 	}
 }
 
-func coreOptionsForBootstrap(req serverbootstrap.Request, rootLease *core.RootLockLease) core.Options {
+func coreOptionsForBootstrap(
+	req serverbootstrap.Request,
+	rootLease *core.RootLockLease,
+	serviceEnvironment *commandenv.ServiceEnvironment,
+) core.Options {
 	return core.Options{
 		RootLease:                  rootLease,
 		WorkspaceConfigLoadOptions: req.LoadOptions,
+		ServiceEnvironment:         serviceEnvironment,
+	}
+}
+
+func buildRequest(req Request) serverbootstrap.Request {
+	return serverbootstrap.Request{
+		WorkspaceRoot:         req.WorkspaceRoot,
+		WorkspaceRootExplicit: req.WorkspaceRootExplicit,
+		SessionID:             req.SessionID,
+		LoadOptions:           req.LoadOptions,
 	}
 }
