@@ -109,13 +109,13 @@ func (a *responseStreamAccumulator) Consume(evt responses.ResponseStreamEventUni
 			}
 		}
 		if a.callbacks.OnOutputItem != nil && evt.Item.Type != "message" && evt.Item.Type != "reasoning" {
-			items, _, _, _, _, _, _, err := parseOutputItems([]responses.ResponseOutputItemUnion{evt.Item}, a.policy)
+			output := indexedResponseOutputItem{Item: evt.Item, OutputIndex: evt.OutputIndex}
+			items, _, _, _, _, _, _, err := parseIndexedOutputItems([]indexedResponseOutputItem{output}, a.policy, a.openCodeCredential)
 			if err != nil {
-				a.responseError = &responseStreamError{ProviderContract: &responseStreamProviderContract{Message: err.Error()}}
+				a.recordProviderContractError(err)
 				return
 			}
 			for _, item := range items {
-				item.OutputIndex = evt.OutputIndex
 				a.callbacks.OnOutputItem(item)
 			}
 		}
@@ -332,7 +332,7 @@ func (a *responseStreamAccumulator) Response() (ResponsesResponse, error) {
 		return ResponsesResponse{}, err
 	}
 	output := a.finalizedOutput
-	parsedItems, parsedText, parsedPhase, parsedProviderPhase, parsedCalls, parsedReasoning, parsedReasoningItems, err := parseIndexedOutputItems(output, a.policy)
+	parsedItems, parsedText, parsedPhase, parsedProviderPhase, parsedCalls, parsedReasoning, parsedReasoningItems, err := parseIndexedOutputItems(output, a.policy, a.openCodeCredential)
 	if err != nil {
 		return ResponsesResponse{}, err
 	}
