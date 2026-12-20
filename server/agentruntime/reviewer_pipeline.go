@@ -12,10 +12,6 @@ import (
 	"core/shared/transcriptmodel"
 )
 
-type defaultReviewerPipeline struct {
-	engine *Engine
-}
-
 func completeReviewerActivityError(e *Engine, stepID string) error {
 	if err := e.completeReviewerActivity(stepID); err != nil {
 		return fmt.Errorf("complete Reviewer activity: %w", err)
@@ -23,8 +19,8 @@ func completeReviewerActivityError(e *Engine, stepID string) error {
 	return nil
 }
 
-func (r *defaultReviewerPipeline) ShouldRunTurn(frequency string, reviewerClient *observedModelClient, patchEditsApplied bool) bool {
-	if reviewerClient == nil {
+func (e *Engine) shouldRunReviewerTurn(frequency string, reviewerClient *observedModelClient, patchEditsApplied bool) bool {
+	if e.liveRun.supervisorTriggered() || reviewerClient == nil {
 		return false
 	}
 	switch strings.ToLower(strings.TrimSpace(frequency)) {
@@ -39,7 +35,7 @@ func (r *defaultReviewerPipeline) ShouldRunTurn(frequency string, reviewerClient
 	}
 }
 
-func (r *defaultReviewerPipeline) Prepare(
+func (e *Engine) prepareReviewerRequest(
 	ctx context.Context,
 	stepID string,
 	reviewerClient *observedModelClient,
@@ -51,16 +47,16 @@ func (r *defaultReviewerPipeline) Prepare(
 	if err != nil {
 		return preparedReviewerRequest{}, err
 	}
-	bundle := r.engine.connectionSnapshot()
-	if r.engine.cfg.Reviewer.InheritsConnection && bundle.id != nil {
-		reviewerClient, err = r.engine.reviewerClientForConnection(bundle)
+	bundle := e.connectionSnapshot()
+	if e.cfg.Reviewer.InheritsConnection && bundle.id != nil {
+		reviewerClient, err = e.reviewerClientForConnection(bundle)
 		if err != nil {
 			return preparedReviewerRequest{}, err
 		}
 	} else {
-		bundle = &connectionBundle{id: r.engine.cfg.Reviewer.ConnectionID, client: reviewerClient}
+		bundle = &connectionBundle{id: e.cfg.Reviewer.ConnectionID, client: reviewerClient}
 	}
-	req, err := r.engine.buildReviewerDispatchRequest(ctx, stepID)
+	req, err := e.buildReviewerDispatchRequest(ctx, stepID)
 	if err != nil {
 		return preparedReviewerRequest{}, fmt.Errorf("build Reviewer request: %w", err)
 	}
@@ -72,21 +68,21 @@ func (r *defaultReviewerPipeline) Prepare(
 	}, nil
 }
 
-func (r *defaultReviewerPipeline) Run(
+func (e *Engine) runReviewer(
 	ctx context.Context,
 	prepared preparedReviewerRequest,
 ) reviewerProviderResult {
-	resp, err := r.runPrepared(ctx, prepared)
+	resp, err := e.dispatchReviewerRequest(ctx, prepared)
 	if err != nil {
 		return reviewerProviderResult{err: err}
 	}
 	if ctx.Err() == nil {
-		r.engine.recordAgentActivity(prepared.originStepID.String(), r.engine.transcriptRuntimeState().now())
+		e.recordAgentActivity(prepared.originStepID.String(), e.transcriptRuntimeState().now())
 	}
 	result := reviewerSuggestionsResult{}
 	if resp.Assistant.Content != nil {
 		result.Suggestions = parseReviewerSuggestionsObject(
-			r.engine.reviewerSuggestionsContract,
+			e.reviewerSuggestionsContract,
 			*resp.Assistant.Content,
 		)
 	}
@@ -101,8 +97,7 @@ func (e *Engine) reviewerClientForConnection(bundle *connectionBundle) (*observe
 	})
 }
 
-func (r *defaultReviewerPipeline) runPrepared(ctx context.Context, prepared preparedReviewerRequest) (llm.Response, error) {
-	e := r.engine
+func (e *Engine) dispatchReviewerRequest(ctx context.Context, prepared preparedReviewerRequest) (llm.Response, error) {
 	var attempt reviewerAttempt
 	return withConnectionFallback(ctx, func(ctx context.Context, request ConnectionSelectionRequest) (*connectionBundle, error) {
 		deferred := submitEngineRuntimeOperation(e, func(ctx context.Context) (*connectionBundle, error) {
@@ -165,12 +160,11 @@ func (e *Engine) startReviewer(
 	ctx context.Context,
 	stepID string,
 	reviewerClient *observedModelClient,
-	pipeline reviewerPipeline,
 ) error {
 	if e.ReviewerActive() {
 		return nil
 	}
-	prepared, prepareErr := pipeline.Prepare(ctx, stepID, reviewerClient)
+	prepared, prepareErr := e.prepareReviewerRequest(ctx, stepID, reviewerClient)
 	if prepareErr != nil {
 		var err error
 		prepared.originStepID, err = runtimeids.ParseStepID(stepID)
@@ -197,7 +191,7 @@ func (e *Engine) startReviewer(
 				e.releaseReviewerActivity(stepID)
 				return nil
 			}
-			result = pipeline.Run(lifecycleCtx, prepared)
+			result = e.runReviewer(lifecycleCtx, prepared)
 		}
 		deferred := submitEngineRuntimeOperation(e, func(context.Context) (struct{}, error) {
 			return struct{}{}, e.applyReviewerProviderResult(prepared, result)

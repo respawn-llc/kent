@@ -7,7 +7,7 @@ import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { ContractError, type ChatTranscriptMessage } from "@/api";
 import { hydration, runtimeApi, target } from "@/test-support/chat-runtime";
-import { row } from "@/test-support/transcript-window";
+import { committed, row } from "@/test-support/transcript-window";
 import { observeChatTranscript, type ChatTranscriptDelivery } from "./chatTranscriptObservation";
 
 async function observe() {
@@ -58,7 +58,6 @@ const unavailable: ChatTranscriptMessage = {
       ActiveStep: null,
       Reviewer: "inactive",
       QueueAccepting: false,
-      DiagnosticRecovery: false,
     },
   },
 };
@@ -124,7 +123,7 @@ it.each([
         kind: "committed_row",
         payload: {
           ...row(eventSequence),
-          Locator: { event_sequence: eventSequence, row_ordinal: rowOrdinal },
+          locator: { ...row(eventSequence).locator, rowOrdinal },
         },
       }),
     );
@@ -144,27 +143,20 @@ it.each([
 ])(
   "keeps the append frontier across native tool completion ($hydrated, $nextEvent)",
   async ({ hydrated, nextEvent, accepted }) => {
-    const pending = {
-      ...row(11),
-      Kind: "tool_call",
-      User: null,
-      ToolCall: { StepID: "step", ToolCallID: "native-call", ToolName: "exec_command" },
-    } as const;
-    const completed = {
-      ...pending,
-      Kind: "tool",
-      ToolCall: null,
-      Tool: {
-        StepID: "step",
-        ToolCallID: "native-call",
-        ToolName: "exec_command",
-        Text: "result",
-        IsError: false,
-        ViewedImageKind: null,
-        AnsweredBySessionID: null,
-        AnsweredBySessionShortID: null,
+    const pending = committed(11, {
+      case: "toolCall",
+      value: { stepId: "step", toolCallId: "native-call", toolName: "exec_command" },
+    });
+    const completed = committed(11, {
+      case: "tool",
+      value: {
+        stepId: "step",
+        toolCallId: "native-call",
+        toolName: "exec_command",
+        text: "result",
+        isError: false,
       },
-    } as const;
+    });
     const view = await observe();
     await act(async () => {
       let sequence = 1;

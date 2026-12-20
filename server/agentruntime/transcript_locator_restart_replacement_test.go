@@ -24,7 +24,7 @@ func TestHistoryReplacementLocatorsSurviveReopenAsOneBoundedBatch(t *testing.T) 
 		{Role: llm.RoleUser, Content: textutil.Value("preserved")},
 		{Role: llm.RoleDeveloper, MessageType: textutil.Value(llm.MessageTypeEnvironment), Content: textutil.Value("environment")},
 	})
-	if err := steerTestActiveStep(engine, "compaction", steerTestPreparedHistoryIntent("local", compactionModeManual, 1, nil, preparedCompactionHistory{items: items})); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerTestPreparedHistoryIntent("local", compactionModeManual, 1, nil, preparedCompactionHistory{items: items})); err != nil {
 		t.Fatalf("persist history replacement: %v", err)
 	}
 
@@ -109,7 +109,7 @@ func TestHandoffContextPayloadAgreesAcrossPageAndHydration(t *testing.T) {
 	} {
 		messages = append(messages, llm.Message{Role: llm.RoleDeveloper, MessageType: textutil.Value(kind), Content: textutil.Value("context\n\ncontent\n")})
 	}
-	if err := steerTestActiveStep(engine, "compaction", steerTestPreparedHistoryIntent("local", compactionModeHandoff, 4, nil, preparedCompactionHistory{items: llm.ItemsFromMessages(messages)})); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerTestPreparedHistoryIntent("local", compactionModeHandoff, 4, nil, preparedCompactionHistory{items: llm.ItemsFromMessages(messages)})); err != nil {
 		t.Fatal(err)
 	}
 	page := TranscriptCommittedRowFactsFromSnapshot(mustEngineNewestSegmentPage(t, engine).Snapshot)
@@ -144,7 +144,7 @@ func TestHistoryReplacementLocatorsSkipFilteredToolCallEntries(t *testing.T) {
 		},
 		{Role: llm.RoleUser, Content: textutil.Value("visible user")},
 	})
-	if err := steerTestActiveStep(engine, "compaction", steerTestPreparedHistoryIntent("local", compactionModeManual, 1, nil, preparedCompactionHistory{items: items})); err != nil {
+	if err := steerInActiveTestRun(t, engine, steerTestPreparedHistoryIntent("local", compactionModeManual, 1, nil, preparedCompactionHistory{items: items})); err != nil {
 		t.Fatalf("persist history replacement: %v", err)
 	}
 
@@ -172,7 +172,6 @@ func TestHistoryReplacementEmissionReturnsMissingOrdinalError(t *testing.T) {
 	engine := mustNewTestEngine(t, mustCreateFileTestSession(t), &fakeClient{}, tools.NewRegistry(), Config{Model: "gpt-6-sol"})
 	err := engine.emitProjectedHistoryReplacementEntriesRaw(
 		runtimeTestStepID("step-1"),
-		0,
 		[]ChatEntry{{
 			StepID:     exactStepIDPointer(runtimeTestStepID("step-1")),
 			Role:       "user",

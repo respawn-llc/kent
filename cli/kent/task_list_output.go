@@ -15,7 +15,16 @@ type taskStatusJSON struct {
 
 func taskStatusOutput(status *taskpb.TaskStatus) taskStatusJSON {
 	kind := protoapi.TaskStatusKind.FromProto(status.Kind)
-	native := protoapi.TaskNativeStateName.FromProto(status.NativeState)
+	// native_state is part of the CLI JSON contract, not a separate Task status.
+	native := kind
+	switch status.Kind {
+	case taskpb.TaskStatusKind_TASK_STATUS_KIND_DONE:
+		native = "terminal"
+	case taskpb.TaskStatusKind_TASK_STATUS_KIND_WAITING_QUESTION:
+		native = "waiting_ask"
+	case taskpb.TaskStatusKind_TASK_STATUS_KIND_BACKLOG:
+		native = "active"
+	}
 	out := taskStatusJSON{Kind: kind, NativeState: native, NodeIDs: status.NodeIds}
 	for _, attention := range status.AttentionTypes {
 		name := protoapi.TaskAttentionKind.FromProto(attention)

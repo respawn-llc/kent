@@ -42,7 +42,7 @@ func TestBrokerDeliversTaskDetailPendingAndTargetlessResolvedToDesktop(t *testin
 	if pending.Pending.Target.Kind != clientui.AttentionNotificationTargetWorkflowTask {
 		t.Fatalf("pending target = %+v", pending.Pending.Target)
 	}
-	fixture.publishResolved(scope, notification.ID, notification.Kind, testTime().Add(time.Second))
+	fixture.publishResolved(scope, notification.ID, testTime().Add(time.Second))
 	resolved := fixture.next(sub)
 	if resolved.Sequence != 2 || resolved.Type != clientui.AttentionNotificationEventResolved || !attentionNotificationEventIDMatches(resolved, notification.ID) || resolved.Pending != nil {
 		t.Fatalf("resolved event = %+v", resolved)
@@ -94,7 +94,7 @@ func TestBrokerDeliversScopedResolvedWithoutActiveID(t *testing.T) {
 	fixture := newBrokerFixture(t)
 	sub := fixture.subscribeDesktop()
 	approvalID := attentionNotificationID(clientui.AttentionNotificationKindApproval, "transition-1")
-	fixture.publishResolved(RoutingScope{Kind: RoutingWorkflowTask}, approvalID, clientui.AttentionNotificationKindApproval, testTime())
+	fixture.publishResolved(RoutingScope{Kind: RoutingWorkflowTask}, approvalID, testTime())
 	event := fixture.next(sub)
 	if event.Type != clientui.AttentionNotificationEventResolved || !attentionNotificationEventIDMatches(event, approvalID) {
 		t.Fatalf("resolved event = %+v", event)
@@ -192,9 +192,9 @@ func (f brokerFixture) publishPending(scope RoutingScope, notification clientui.
 	f.noError("PublishPending", f.PublishPending(scope, notification))
 }
 
-func (f brokerFixture) publishResolved(scope RoutingScope, id clientui.AttentionNotificationID, kind clientui.AttentionNotificationKind, occurredAt time.Time) {
+func (f brokerFixture) publishResolved(scope RoutingScope, id clientui.AttentionNotificationID, occurredAt time.Time) {
 	f.Helper()
-	f.noError("PublishResolved", f.PublishResolved(scope, id, kind, occurredAt))
+	f.noError("PublishResolved", f.PublishResolved(scope, id, occurredAt))
 }
 
 func (f brokerFixture) next(sub *Subscription) clientui.AttentionNotificationEvent {
@@ -253,7 +253,6 @@ func attentionNotificationEventIDMatches(event clientui.AttentionNotificationEve
 func testQuestionNotification(id string, revision uint64) clientui.AttentionNotification {
 	return clientui.AttentionNotification{
 		ID:         attentionNotificationID(clientui.AttentionNotificationKindQuestion, id),
-		Kind:       clientui.AttentionNotificationKindQuestion,
 		OccurredAt: testTime(),
 		Revision:   revision,
 		Question: &clientui.AttentionNotificationQuestionState{
@@ -267,7 +266,6 @@ func testQuestionNotification(id string, revision uint64) clientui.AttentionNoti
 func testSessionPromptNotification(id string) clientui.AttentionNotification {
 	return clientui.AttentionNotification{
 		ID:         attentionNotificationID(clientui.AttentionNotificationKindQuestion, id),
-		Kind:       clientui.AttentionNotificationKindQuestion,
 		OccurredAt: testTime(),
 		Revision:   1,
 		Target: clientui.AttentionNotificationTarget{

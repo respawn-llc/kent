@@ -98,7 +98,7 @@ func newMemorySmokeEnvironment(t *testing.T, operations []blackbox.RequiredOpera
 		_ = probe.Close()
 		t.Fatal(err)
 	}
-	appCore, _ := corefixture.Open(t, cfg, testsetup.OpenStore(t, root), core.Options{})
+	appCore, _, _ := corefixture.Open(t, cfg, testsetup.OpenStore(t, root), core.Options{})
 	server := &serverstartup.ServeServer{Core: appCore}
 	if err := probe.Close(); err != nil {
 		t.Fatal(err)

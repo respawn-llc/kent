@@ -8,14 +8,12 @@ import (
 	"strings"
 	"sync"
 
-	"core/server/authmanager"
 	"core/server/chatcontext"
 	"core/server/launch"
 	"core/server/metadata"
 	"core/server/runprompt"
 	"core/server/sessionlaunch"
 	"core/server/sessionview"
-	shelltool "core/server/tools/shell"
 	"core/shared/apicontract"
 	"core/shared/clientui"
 	"core/shared/config"
@@ -360,36 +358,11 @@ func (s *Core) Config() config.App {
 	return s.safeBundles().Projects.cfg
 }
 
-func (s *Core) DebugEnabled() bool {
-	return s != nil && s.Config().Settings.Debug
-}
-
 func (s *Core) MetadataStore() *metadata.Store {
 	if s == nil {
 		return nil
 	}
 	return s.safeBundles().Persistence.metadataStore
-}
-
-func (s *Core) OAuthOptions() auth.OpenAIOAuthOptions {
-	if s == nil {
-		return auth.OpenAIOAuthOptions{}
-	}
-	return s.safeBundles().Auth.support.OAuthOptions
-}
-
-func (s *Core) AuthManager() *auth.Manager {
-	if s == nil {
-		return nil
-	}
-	return s.safeBundles().Auth.support.AuthManager
-}
-
-func (s *Core) Background() *shelltool.Manager {
-	if s == nil {
-		return nil
-	}
-	return s.safeBundles().Runtime.background
 }
 
 func (s *Core) SessionViewClient() apicontract.SessionViewService {
@@ -447,14 +420,19 @@ func (s *Core) ProjectViewClient() apicontract.ProjectViewService {
 }
 
 func (s *Core) AuthBootstrapClient() apicontract.AuthBootstrapService {
-	if s == nil {
+	service := s.safeBundles().Auth.authBootstrap
+	if service == nil {
 		return nil
 	}
-	return s.safeBundles().Auth.authBootstrap
+	return service
 }
 
 func (s *Core) ConnectionManagementClient() apicontract.ConnectionManagementService {
-	return s.safeBundles().Auth.support.Connections
+	service := s.safeBundles().Auth.authBootstrap
+	if service == nil {
+		return nil
+	}
+	return service
 }
 
 func (s *Core) AuthStatusClient() apicontract.AuthStatusService {

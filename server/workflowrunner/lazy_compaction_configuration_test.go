@@ -83,7 +83,7 @@ func TestCompactAndContinuePreservesAccountDespiteChangedAssignmentOrder(t *test
 	}
 	endpointA, endpointB := proxy("a", a.URL()), proxy("b", b.URL())
 	f := newCurrentNodeRunnerFixtureWithLoadOptions(t, config.LoadOptions{})
-	cfg := &f.starter.cfg
+	cfg := &f.cfg
 	cfg.Settings.Model = "gpt-6-sol"
 	cfg.Settings.CompactionMode = config.CompactionModeNone
 	cfg.Settings.Workflow.CompletionMode = config.WorkflowCompletionModeAuto
@@ -220,8 +220,8 @@ func TestDirectCompactAndContinueTaskInterruptPreservesOutgoingConfiguration(t *
 		release: make(chan struct{}),
 	}
 	f := newCurrentNodeRunnerFixtureWithClient(t, client)
-	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNative
-	f.changeConfig(t, f.starter.cfg)
+	f.cfg.Settings.CompactionMode = config.CompactionModeNative
+	f.changeConfig(t, f.cfg)
 	configureCompactionThinking(t, f)
 	var once sync.Once
 	unblock := func() { once.Do(func() { close(client.release) }) }
@@ -268,7 +268,7 @@ func TestDirectCompactAndContinueTaskInterruptPreservesOutgoingConfiguration(t *
 		t.Fatal("interrupted direct continuation generated target input or lost the source Session")
 	}
 	meta := lazyCompactionSourceMeta(t, f, source)
-	settings, err := launch.ResolveReadOnlySessionContextSettings(f.starter.cfg, meta, false)
+	settings, err := launch.ResolveReadOnlySessionContextSettings(f.cfg, meta, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,8 +295,8 @@ func prepareLazyCompactionApproval(t *testing.T, client currentNodeRunnerClient)
 	f := newCurrentNodeRunnerFixtureWithClient(t, client)
 	// Enable compaction only after outgoing completion to exercise an
 	// un-precompacted Session at the lazy continuation boundary.
-	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNone
-	f.changeConfig(t, f.starter.cfg)
+	f.cfg.Settings.CompactionMode = config.CompactionModeNone
+	f.changeConfig(t, f.cfg)
 	configureCompactionThinking(t, f)
 	task := f.createTask(t, createCurrentNodeThreeStepWorkflow(
 		t, f.store, "Lazy compaction configuration",
@@ -307,21 +307,21 @@ func prepareLazyCompactionApproval(t *testing.T, client currentNodeRunnerClient)
 	f.startTask(t, task)
 	approval := f.waitForPendingApproval(t, task.ID)
 	f.waitForTaskQuiescence(t, task.ID)
-	f.starter.cfg.Settings.CompactionMode = config.CompactionModeNative
-	f.changeConfig(t, f.starter.cfg)
+	f.cfg.Settings.CompactionMode = config.CompactionModeNative
+	f.changeConfig(t, f.cfg)
 	return f, approval
 }
 
 func configureCompactionThinking(t *testing.T, f *currentNodeRunnerFixture) {
 	t.Helper()
-	if f.starter.cfg.Settings.Connections == nil {
-		f.starter.cfg.Settings.Connections = make(map[config.ConnectionID]config.ProviderConnection)
+	if f.cfg.Settings.Connections == nil {
+		f.cfg.Settings.Connections = make(map[config.ConnectionID]config.ProviderConnection)
 	}
 	for role, effort := range map[string]string{"coder": "low", "reviewer": "high"} {
-		settings := f.starter.cfg.Settings.Subagents[role]
+		settings := f.cfg.Settings.Subagents[role]
 		id := config.ConnectionID(role)
 		settings.Settings.Connection = config.SingleConnection(id)
-		f.starter.cfg.Settings.Connections[id] = config.ProviderConnection{Protocol: config.ConnectionChatGPT}
+		f.cfg.Settings.Connections[id] = config.ProviderConnection{Protocol: config.ConnectionChatGPT}
 		settings.Sources["connection"] = config.Origin{Kind: config.SourceInput, Property: config.PropertyAddress{Key: "connection"}}
 		settings.Settings.ThinkingLevel = effort
 		settings.Settings.ModelCapabilities.SupportsReasoningEffort = true
@@ -329,10 +329,10 @@ func configureCompactionThinking(t *testing.T, f *currentNodeRunnerFixture) {
 
 		settings.Sources["model_capabilities"] = config.Origin{Kind: config.SourceInput, Property: config.PropertyAddress{Key: "model_capabilities"}}
 
-		f.starter.cfg.Settings.Subagents[role] = settings
+		f.cfg.Settings.Subagents[role] = settings
 	}
-	f.starter.cfg.Settings = testsetup.ProviderSettings(f.starter.cfg.Settings)
-	f.changeConfig(t, f.starter.cfg)
+	f.cfg.Settings = testsetup.ProviderSettings(f.cfg.Settings)
+	f.changeConfig(t, f.cfg)
 }
 
 func TestLazyCompactAndContinueFailureRetainsOutgoingConfiguration(t *testing.T) {

@@ -23,7 +23,7 @@ func TestStartupAttachDoesNotRequireProviderSelection(t *testing.T) {
 	if _, err := store.RegisterWorkspaceBinding(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
-	daemon, _ := newMemoryAppTestServer(t, cfg, store, config.LoadOptions{})
+	daemon, _, _ := newMemoryAppTestServer(t, cfg, store, config.LoadOptions{})
 	t.Cleanup(serveAppServer(t, daemon))
 	waitForConfiguredRunPromptDaemon(t, workspace)
 	connection, err := config.LoadConnectionDiscovery(workspace, config.LoadOptions{})
@@ -51,7 +51,7 @@ func TestNewSessionMissingConnectionCredentialsDoesNotOpenLogin(t *testing.T) {
 	if _, err := store.RegisterWorkspaceBinding(t.Context(), workspace); err != nil {
 		t.Fatal(err)
 	}
-	daemon, _ := newMemoryAppTestServer(t, cfg, store, config.LoadOptions{})
+	daemon, _, _ := newMemoryAppTestServer(t, cfg, store, config.LoadOptions{})
 	t.Cleanup(serveAppServer(t, daemon))
 	waitForConfiguredRunPromptDaemon(t, workspace)
 	opened := false

@@ -325,8 +325,8 @@ func (m *uiModel) runtimeControlCommand(operation runtimeControlOperation, mutat
 	var interrupt *uiPendingInterrupt
 	if operation == runtimeControlInterrupt {
 		interrupt = &uiPendingInterrupt{sessionID: runtimeids.SessionIDFromProto(sessionID)}
-		if m.currentStepID != "" {
-			stepID, err := runtimeids.ParseStepID(m.currentStepID)
+		if step := m.runtimeControlStep(); step != nil {
+			stepID, err := runtimeids.ParseStepID(step.StepId)
 			if err != nil {
 				panic(err)
 			}

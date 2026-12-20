@@ -24,7 +24,7 @@ import (
 	"core/internal/testharness/scriptedllm"
 	"core/internal/testharness/testsetup"
 	"core/server/agentruntime"
-	"core/server/authmanager"
+	"core/server/authservice"
 	"core/server/llm"
 	"core/server/metadata/sqlitegen"
 	"core/server/runtimewire/toolcontracts"
@@ -58,36 +58,51 @@ func requiredRuntimeWireTestOptions(options RuntimeWiringOptions) RuntimeWiringO
 	options.QuestionsEnabled = textutil.Value(true)
 	options.AutoCompactionEnabled = textutil.Value(true)
 	options.MainWorkspaceRoot = options.FilesystemContext.Access.ExecutionTargetRoot.LexicalPath
-	if options.GlobalConfigDir == "" {
-		options.GlobalConfigDir = options.MainWorkspaceRoot
-	}
 	return options
 }
 
-func newTestRuntimeWiringWithBackground(t *testing.T, store *session.Store, eventLog session.MaterializedEventLog, active config.Settings, enabled []toolspec.ID, manager *auth.Manager, logger Logger, background *shelltool.Manager, options RuntimeWiringOptions) (*RuntimeWiring, error) {
+func newTestRuntimeWiringWithBackground(t *testing.T, store *session.Store, eventLog session.MaterializedEventLog, active config.Settings, enabled []toolspec.ID, resolver *authservice.ConnectionResolver, logger Logger, background *shelltool.Manager, options RuntimeWiringOptions) (*RuntimeWiring, error) {
 	t.Helper()
-	if options.GlobalConfigDir == "" {
-		options.GlobalConfigDir = t.TempDir()
-	}
 	if store != nil && options.ProjectWorkspaceContextReader == nil {
 		options.ProjectWorkspaceContextReader = testsetup.OpenSessionProjectWorkspaceContextReader(t, store)
 	}
+	root := options.MainWorkspaceRoot
+	if resolver != nil {
+		root = resolver.PersistenceRoot()
+	} else if root == "" {
+		root = t.TempDir()
+	}
 	active = testsetup.ProviderSettings(active)
+	var loaders config.Loaders
 	if options.Client == nil {
-		testsetup.WriteProviderSettings(t, options.GlobalConfigDir, active)
+		testsetup.WriteProviderSettings(t, root, active)
 	} else {
 		settings := config.DefaultOnboardingSettings()
 		settings.Connection, settings.ConnectionOrder, settings.Connections = active.Connection, active.ConnectionOrder, active.Connections
-		options.ConfigLoaders = testsetup.StaticConfigLoaders(testsetup.ProgrammaticConfigAt(options.GlobalConfigDir, options.MainWorkspaceRoot, settings, testsetup.OmitReviewerContextWindow))
+		loaders = testsetup.StaticConfigLoaders(testsetup.ProgrammaticConfigAt(root, options.MainWorkspaceRoot, settings, testsetup.OmitReviewerContextWindow))
 	}
 	config.InheritReviewerSettings(&active, options.Sources)
-	return NewRuntimeWiringWithBackground(store, eventLog, active, enabled, manager, logger, background, options)
+	if resolver == nil {
+		resolver = authservice.NewConnectionResolver(root, nil, nil, loaders)
+	}
+	return NewRuntimeWiringWithBackground(store, eventLog, active, enabled, resolver, logger, background, options)
 }
 
 type emptyWorkspaceMembership struct{}
 
 func (emptyWorkspaceMembership) FindContainingProjectWorkspace(context.Context, string, string) (*sqlitegen.Workspace, error) {
 	return nil, nil
+}
+
+func TestRuntimeWiringRejectsMissingResolver(t *testing.T) {
+	workspace := t.TempDir()
+	store := newRuntimeWireSession(t, workspace, "missing-resolver")
+	_, err := NewRuntimeWiringWithBackground(store, materializedRuntimeWireEventLog(t, store),
+		runtimeWireShellSettings(config.ShellPostprocessingModeBuiltin, nil), nil, nil, nil, nil,
+		requiredRuntimeWireTestOptions(RuntimeWiringOptions{FilesystemContext: runtimeWireFilesystemContext(t, workspace)}))
+	if err == nil {
+		t.Fatal("runtime wiring accepted a missing connection resolver")
+	}
 }
 
 func TestRuntimeWiringRequiresEffectiveSessionSettings(t *testing.T) {
@@ -210,7 +225,7 @@ func TestRuntimeWiringSnapshotsActiveDebugSettingForToolCompletionMismatch(t *te
 		nil,
 		nil,
 		nil,
-		requiredRuntimeWireTestOptions(RuntimeWiringOptions{FilesystemContext: runtimeWireFilesystemContext(t, root), Client: client, GlobalConfigDir: t.TempDir()}))
+		requiredRuntimeWireTestOptions(RuntimeWiringOptions{FilesystemContext: runtimeWireFilesystemContext(t, root), Client: client}))
 
 	if err != nil {
 		t.Fatalf("NewRuntimeWiringWithBackground: %v", err)
@@ -556,7 +571,7 @@ func TestPromptFacingSnapshotReloaderUsesActiveWorkspaceRoot(t *testing.T) {
 	reloader := launchPromptFacingSnapshotReloader{
 		store:             store,
 		localTools:        binding,
-		configRoot:        configRoot,
+		loadWorkspace:     authservice.NewConnectionResolver(configRoot, nil, nil, config.Loaders{}).LoadWorkspace,
 		mainWorkspaceRoot: originalWorkspace,
 	}
 	testsetup.WriteProviderSettings(t, configRoot, config.Settings{})
@@ -1511,7 +1526,7 @@ func TestNewRuntimeWiringRejectsEmptyModelAfterBypassingConfigDefaults(t *testin
 			Shell: config.ShellSettings{PostprocessingMode: config.ShellPostprocessingModeBuiltin},
 		},
 		[]toolspec.ID{toolspec.ToolExecCommand},
-		auth.NewManager(auth.NewMemoryStore(auth.EmptyState()), nil),
+		nil,
 		nil,
 		nil,
 		requiredRuntimeWireTestOptions(RuntimeWiringOptions{FilesystemContext: runtimeWireFilesystemContext(t, root)}))
@@ -1589,7 +1604,6 @@ func TestRuntimeWiringVisionDefaults(t *testing.T) {
 				requiredRuntimeWireTestOptions(RuntimeWiringOptions{
 					Client: client, Sources: sources,
 					FilesystemContext: runtimeWireFilesystemContext(t, root),
-					GlobalConfigDir:   t.TempDir(),
 				}),
 			)
 			if err != nil {
@@ -1683,7 +1697,6 @@ func TestRuntimeWiringRawImageDetailUsesSelectedConnectionVariant(t *testing.T) 
 				requiredRuntimeWireTestOptions(RuntimeWiringOptions{
 					Client:            &runtimewireCaptureClient{},
 					FilesystemContext: runtimeWireFilesystemContext(t, root),
-					GlobalConfigDir:   t.TempDir(),
 				}),
 			)
 			if err != nil {

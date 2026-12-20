@@ -187,40 +187,21 @@ func (c *CurrentNodeController) EnsureSessionExecution(
 func (c *CurrentNodeController) currentNodeAdmissionLocked(
 	key workflow.CurrentNodeReferenceKey,
 ) *currentNodeAdmissionCompletion {
-	for _, start := range c.explicitQueue {
-		startKey, err := start.reference.Key()
-		if err != nil {
-			panic(fmt.Sprintf("inspect explicit admission queue: %v", err))
-		}
-		if startKey == key {
-			return start.completion
-		}
+	admission := c.admissions[key]
+	if admission == nil {
+		return nil
 	}
-	for entry := c.automaticQueue.first; entry != nil; entry = entry.globalNext {
-		startKey, err := entry.start.reference.Key()
-		if err != nil {
-			panic(fmt.Sprintf("inspect automatic admission queue: %v", err))
-		}
-		if startKey == key {
-			start := c.automaticQueue.remove(entry)
-			delete(c.queued, key)
-			start.policy = currentNodeAdmissionExplicitOverride
-			c.explicitQueue = append(c.explicitQueue, start)
-			c.explicitQueued[key] = struct{}{}
-			c.wakeAdmissionWorker()
-			return start.completion
-		}
+	if admission.automaticEntry != nil {
+		c.promoteAdmissionLocked(admission.automaticEntry)
+		c.wakeAdmissionWorker()
 	}
-	if start, exists := c.explicitReservations[key]; exists {
-		return start.completion
-	}
-	if start, exists := c.automaticReservations[key]; exists {
-		return start.completion
-	}
-	if start, exists := c.admissionWorkers[key]; exists {
-		return start.completion
-	}
-	return nil
+	return admission.start.completion
+}
+
+func (c *CurrentNodeController) promoteAdmissionLocked(entry *currentNodeAutomaticQueueEntry) {
+	admission := c.automaticQueue.remove(entry)
+	admission.start.policy = currentNodeAdmissionExplicitOverride
+	c.explicitQueue = append(c.explicitQueue, admission)
 }
 
 // PromoteConcurrencyQueuedTask moves automatic Current Nodes waiting for agent
@@ -240,17 +221,9 @@ func (c *CurrentNodeController) PromoteConcurrencyQueuedTask(
 		if c.closed {
 			return errors.New("current node workflow controller is closed")
 		}
-		starts := c.automaticQueue.removeTask(taskID)
-		for _, start := range starts {
-			key, err := start.reference.Key()
-			if err != nil {
-				return err
-			}
-			delete(c.queued, key)
-			start.policy = currentNodeAdmissionExplicitOverride
-			c.explicitQueue = append(c.explicitQueue, start)
-			c.explicitQueued[key] = struct{}{}
-			promoted = append(promoted, workflow.CurrentNode{Reference: start.reference})
+		for entry := c.automaticQueue.taskHead(taskID); entry != nil; entry = c.automaticQueue.taskHead(taskID) {
+			c.promoteAdmissionLocked(entry)
+			promoted = append(promoted, workflow.CurrentNode{Reference: entry.start.reference})
 		}
 		return nil
 	})
@@ -462,7 +435,7 @@ func (c *CurrentNodeController) resumeTask(
 		}
 		for _, reference := range eligible {
 			key, _ := reference.Key()
-			if c.currentNodeOwnedLocked(key) {
+			if c.admissions[key] != nil {
 				c.mu.Unlock()
 				return TaskResumeResult{}, errors.Join(
 					errors.Join(resumeErrs...),
@@ -719,36 +692,16 @@ func (c *CurrentNodeController) ensureTaskQuiescentLocked(taskID workflow.TaskID
 }
 
 func (c *CurrentNodeController) taskExecutionQuiescentLocked(taskID workflow.TaskID) bool {
-	if c.interrupts.taskActive(taskID) {
-		return false
-	}
-	for entry := c.automaticQueue.first; entry != nil; entry = entry.globalNext {
-		start := entry.start
-		if start.reference.TaskID == taskID {
-			return false
+	return !c.interrupts.taskActive(taskID) && !c.taskHasAdmissionsLocked(taskID)
+}
+
+func (c *CurrentNodeController) taskHasAdmissionsLocked(taskID workflow.TaskID) bool {
+	for _, admission := range c.admissions {
+		if admission.start.reference.TaskID == taskID {
+			return true
 		}
 	}
-	for _, intent := range c.automaticReservations {
-		if intent.reference.TaskID == taskID {
-			return false
-		}
-	}
-	for _, start := range c.explicitQueue {
-		if start.reference.TaskID == taskID {
-			return false
-		}
-	}
-	for _, start := range c.explicitReservations {
-		if start.reference.TaskID == taskID {
-			return false
-		}
-	}
-	for _, start := range c.admissionWorkers {
-		if start.reference.TaskID == taskID {
-			return false
-		}
-	}
-	return true
+	return false
 }
 
 func (c *CurrentNodeController) ensureTaskAvailableLocked(taskID workflow.TaskID) error {

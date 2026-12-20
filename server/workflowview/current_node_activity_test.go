@@ -148,6 +148,11 @@ func TestActivityUsesActivityIDAsEqualTimeTieBreakerAndReflectsCommentEdits(t *t
 	if len(page.Items) != 2 || page.Items[0].GetComment() == nil || page.Items[0].GetComment().Id != first.ID {
 		t.Fatalf("edited activity page = %+v", page.Items)
 	}
+	edited := page.Items[0]
+	if edited.OccurredAt.AsTime().UnixMilli() != editedAt ||
+		edited.GetComment().UpdatedAt.AsTime().UnixMilli() != editedAt {
+		t.Fatalf("edited activity timestamps = %+v, want %d", edited, editedAt)
+	}
 }
 
 func TestActivityPaginatesLargeTaskHistoryByOffset(t *testing.T) {

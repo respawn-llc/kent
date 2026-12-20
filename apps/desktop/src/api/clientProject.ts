@@ -166,7 +166,7 @@ export async function createProject(
   displayName: string,
   projectKey: string,
   workspaceRoot: string,
-): Promise<ProjectMutationBindingModel> {
+): Promise<Readonly<{ projectID: string }>> {
   const method = ProjectCatalogService.method.create;
   const success = requireUnarySuccess(
     method,
@@ -179,7 +179,7 @@ export async function createProject(
       }),
     ),
   );
-  return projectMutationBinding(success.binding);
+  return { projectID: success.binding.projectId };
 }
 
 export async function attachWorkspace(
@@ -273,7 +273,6 @@ export async function deleteProject(
     await transport.callDescriptor(method, create(method.input, { projectId: projectID })),
   );
   return {
-    projectID: success.projectId,
     deleted: success.deleted,
     blockers: success.blockers.map((blocker) => ({
       code: blocker.code,

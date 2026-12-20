@@ -17,37 +17,35 @@ type FixedRootWorkspaceResolver struct {
 	metadata             *metadata.Store
 	startupWorkspaceRoot string
 	startupLoadOptions   config.LoadOptions
-	loaders              config.Loaders
+	loadWorkspace        config.WorkspaceLoader
 }
 
-func NewFixedRootWorkspaceResolver(store *metadata.Store, startupWorkspaceRoot string, startupLoadOptions config.LoadOptions, loaders config.Loaders) FixedRootWorkspaceResolver {
-	configRoot := store.PersistenceRoot()
-	startupLoadOptions.ConfigRoot = configRoot
+func NewFixedRootWorkspaceResolver(store *metadata.Store, startupWorkspaceRoot string, startupLoadOptions config.LoadOptions, loadWorkspace config.WorkspaceLoader) FixedRootWorkspaceResolver {
 	return FixedRootWorkspaceResolver{
 		metadata:             store,
 		startupWorkspaceRoot: strings.TrimSpace(startupWorkspaceRoot),
 		startupLoadOptions:   startupLoadOptions,
-		loaders:              loaders,
+		loadWorkspace:        loadWorkspace,
 	}
 }
 
 func (r FixedRootWorkspaceResolver) Resolve(workspaceRoot string) (config.App, error) {
-	return r.workspace(workspaceRoot, r.loaders.LoadWorkspace)
+	return r.workspace(workspaceRoot, r.loadWorkspace)
 }
 
 func (r FixedRootWorkspaceResolver) ReadSettings(workspaceRoot *string) (config.App, error) {
+	root := r.metadata.PersistenceRoot()
 	if workspaceRoot == nil {
-		return config.ReadGlobalSettings(config.LoadOptions{ConfigRoot: r.startupLoadOptions.ConfigRoot})
+		return config.ReadGlobalSettings(config.LoadOptions{ConfigRoot: root})
 	}
-	return r.workspace(*workspaceRoot, config.ReadWorkspaceSettings)
+	return r.workspace(*workspaceRoot, func(shared, main string, options config.LoadOptions) (config.App, error) {
+		options.ConfigRoot = root
+		return config.ReadWorkspaceSettings(shared, main, options)
+	})
 }
 
-func (r FixedRootWorkspaceResolver) workspace(workspaceRoot string, load func(string, string, config.LoadOptions) (config.App, error)) (config.App, error) {
-	configRoot := strings.TrimSpace(r.startupLoadOptions.ConfigRoot)
-	if configRoot == "" {
-		return config.App{}, errors.New("fixed config root is required")
-	}
-	loadOptions := config.LoadOptions{ConfigRoot: configRoot}
+func (r FixedRootWorkspaceResolver) workspace(workspaceRoot string, load config.WorkspaceLoader) (config.App, error) {
+	var loadOptions config.LoadOptions
 	if r.startupWorkspaceRoot != "" {
 		requestedRoot, err := config.CanonicalWorkspaceRoot(workspaceRoot)
 		if err != nil {

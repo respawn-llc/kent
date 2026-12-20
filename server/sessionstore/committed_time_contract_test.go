@@ -172,8 +172,12 @@ func TestReplayPreservesPresentTimeThroughForkCloneAndReplacementRebase(t *testi
 	if err != nil {
 		t.Fatalf("create source replacement: %v", err)
 	}
-	if _, err := log.AppendReplayRecords([]EventRecord{absent, user, replacement}); err != nil {
-		t.Fatalf("replay source records: %v", err)
+	sourceInputs, err := replayRecordInputs([]EventRecord{absent, user, replacement})
+	if err != nil {
+		t.Fatalf("prepare source replay records: %v", err)
+	}
+	if _, receipt, err := log.AppendRecordBatchAtomic(sourceInputs); err != nil || !receipt.Committed {
+		t.Fatalf("replay source records: receipt=%+v err=%v", receipt, err)
 	}
 	fillers := make([]EventRecordPayload, forkReplayFlushEventCount-2)
 	for index := range fillers {
@@ -192,8 +196,12 @@ func TestReplayPreservesPresentTimeThroughForkCloneAndReplacementRebase(t *testi
 	if err != nil {
 		t.Fatalf("create post-flush source message: %v", err)
 	}
-	if _, err := log.AppendReplayRecords([]EventRecord{postFlush}); err != nil {
-		t.Fatalf("replay post-flush source message: %v", err)
+	postFlushInputs, err := replayRecordInputs([]EventRecord{postFlush})
+	if err != nil {
+		t.Fatalf("prepare post-flush replay record: %v", err)
+	}
+	if _, receipt, err := log.AppendRecordBatchAtomic(postFlushInputs); err != nil || !receipt.Committed {
+		t.Fatalf("replay post-flush source message: receipt=%+v err=%v", receipt, err)
 	}
 	target, _, err := log.AppendRecord(nil, MessageRecord{Role: MessageRoleUser, Content: stringPointer("target")})
 	if err != nil {

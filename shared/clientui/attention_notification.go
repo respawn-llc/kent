@@ -47,7 +47,6 @@ type AttentionNotificationEvent struct {
 	Type                 AttentionNotificationEventType    `json:"type"`
 	Pending              *AttentionNotification            `json:"pending,omitempty"`
 	ID                   *AttentionNotificationID          `json:"id,omitempty"`
-	Kind                 AttentionNotificationKind         `json:"kind,omitempty"`
 	OccurredAt           *time.Time                        `json:"occurred_at,omitempty"`
 }
 
@@ -58,7 +57,6 @@ type AttentionNotificationID struct {
 
 type AttentionNotification struct {
 	ID                     AttentionNotificationID                           `json:"id"`
-	Kind                   AttentionNotificationKind                         `json:"kind"`
 	OccurredAt             time.Time                                         `json:"occurred_at"`
 	Revision               uint64                                            `json:"revision"`
 	Question               *AttentionNotificationQuestionState               `json:"question,omitempty"`
@@ -79,8 +77,7 @@ type AttentionNotificationApprovalState struct {
 }
 
 type AttentionNotificationWorkflowApprovalState struct {
-	ApprovalID string `json:"approval_id"`
-	Message    string `json:"message,omitempty"`
+	Message string `json:"message,omitempty"`
 }
 
 type AttentionNotificationInterruptedCurrentNodeState struct {

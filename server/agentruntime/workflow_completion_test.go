@@ -904,14 +904,12 @@ func TestWorkflowModeInitialAssignmentQueriesTaskAwarenessOnlyForNewInstructions
 	workflowCfg.TaskAwarenessSource = source
 	eng := mustNewWorkflowTestEngine(t, mustCreateTestSession(t), &fakeClient{}, workflowCfg, Config{})
 
-	initialStepID := runtimeTestStepID("initial")
-	if err := runTestActiveStep(eng, initialStepID, func() error {
+	if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, initialStepID string) error {
 		return eng.steerWorkflowModeIfNeeded(context.Background(), initialStepID)
 	}); err != nil {
 		t.Fatalf("prepare initial assignment: %v", err)
 	}
-	followUpStepID := runtimeTestStepID("follow-up")
-	if err := runTestActiveStep(eng, followUpStepID, func() error {
+	if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, followUpStepID string) error {
 		return eng.steerWorkflowModeIfNeeded(context.Background(), followUpStepID)
 	}); err != nil {
 		t.Fatalf("prepare same-assignment follow-up: %v", err)
@@ -992,8 +990,10 @@ func TestWorkflowShellAndUnstructuredModesOmitDynamicCompletionMetadata(t *testi
 			eng := mustNewWorkflowTestEngine(t, store, &fakeClient{}, workflowCfg, Config{
 				EnabledTools: []toolspec.ID{toolspec.ToolExecCommand},
 			})
-			stepID := runtimeTestStepID("step")
-			if err := runTestActiveStep(eng, stepID, func() error {
+			var stepID string
+			if err := withActiveTestRun(t, eng, ActiveKindUserTurn, func(_ context.Context, activeStepID string) error {
+				stepID = activeStepID
+
 				return eng.ensureMetaContextForRequest(context.Background(), stepID)
 			}); err != nil {
 				t.Fatalf("ensure meta context: %v", err)
