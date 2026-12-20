@@ -1787,7 +1787,7 @@ func (s *Service) ApproveWorkflowTask(ctx context.Context, req *taskpb.ApproveRe
 		} else if approvalID != "" {
 			approval, err := s.store.PendingApproval(ctx, workflow.ApprovalID(approvalID))
 			if err != nil {
-				if errors.Is(err, sql.ErrNoRows) {
+				if errors.Is(err, workflowstore.ErrPendingApprovalNotFound) {
 					return nil, &serverapi.WorkflowTaskApprovalSelectionError{
 						Details: &taskpb.ApprovalSelectionDetails{
 							Reason: taskpb.ApprovalSelectionReason_APPROVAL_SELECTION_REASON_NO_LONGER_PENDING,
@@ -1870,14 +1870,17 @@ func (s *Service) selectTaskApproval(
 	ctx context.Context,
 	target *taskpb.ApproveTaskTarget,
 ) (workflow.ApprovalID, error) {
-	if _, err := s.readModels.TaskDetail.GetTask(ctx, target.TaskId); err != nil {
-		return "", err
-	}
 	approvals, err := s.store.ListPendingApprovals(ctx, workflow.TaskID(target.TaskId))
 	if err != nil {
 		return "", err
 	}
 	if len(approvals) == 0 {
+		if _, err := s.store.TaskExecutionScope(ctx, workflow.TaskID(target.TaskId)); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return "", serverapi.ErrWorkflowTaskNotFound
+			}
+			return "", err
+		}
 		taskID := target.TaskId
 		return "", &serverapi.WorkflowTaskApprovalSelectionError{
 			Details: &taskpb.ApprovalSelectionDetails{
@@ -1889,16 +1892,22 @@ func (s *Service) selectTaskApproval(
 	matches := make([]workflow.ApprovalID, 0, len(approvals))
 	candidates := make([]*taskpb.ApprovalSelectionCandidate, 0, len(approvals))
 	for _, approval := range approvals {
-		snapshot := workflowview.ProjectApprovalSnapshot(approval)
+		var transitionKey *string
+		if group := approval.Transition.Group; group != nil {
+			key := string(group.TransitionID)
+			transitionKey = &key
+		}
+		sourceNodeKey := approval.Transition.SourceNodeKey
 		candidate := &taskpb.ApprovalSelectionCandidate{
-			TransitionKey: snapshot.TransitionKey,
-			SourceNodeKey: snapshot.SourceNodeKey,
+			TransitionKey: transitionKey,
+			SourceNodeKey: &sourceNodeKey,
 		}
 		candidates = append(candidates, candidate)
-		if target.TransitionKey != nil && snapshot.GetTransitionKey() != *target.TransitionKey {
+		if target.TransitionKey != nil &&
+			(candidate.TransitionKey == nil || *candidate.TransitionKey != *target.TransitionKey) {
 			continue
 		}
-		if target.SourceNodeKey != nil && snapshot.GetSourceNodeKey() != *target.SourceNodeKey {
+		if target.SourceNodeKey != nil && *candidate.SourceNodeKey != *target.SourceNodeKey {
 			continue
 		}
 		matches = append(matches, approval.ID)

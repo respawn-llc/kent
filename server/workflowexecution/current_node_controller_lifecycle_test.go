@@ -609,6 +609,122 @@ func TestCurrentNodeControllerSteersApprovalTargetBeforeStartingIt(t *testing.T)
 	}
 }
 
+type pendingApprovalLookupBarrierStore struct {
+	*currentNodeControllerStore
+	mu           sync.Mutex
+	initialReads int
+	ready        chan struct{}
+	release      chan struct{}
+	releaseOnce  sync.Once
+}
+
+func (s *pendingApprovalLookupBarrierStore) PendingApproval(
+	ctx context.Context,
+	id workflow.ApprovalID,
+) (workflow.PendingApproval, error) {
+	approval, err := s.currentNodeControllerStore.PendingApproval(ctx, id)
+	s.mu.Lock()
+	wait := s.initialReads < 2
+	if wait {
+		s.initialReads++
+	}
+	s.mu.Unlock()
+	if wait {
+		s.ready <- struct{}{}
+		select {
+		case <-s.release:
+		case <-ctx.Done():
+			return workflow.PendingApproval{}, context.Cause(ctx)
+		}
+	}
+	return approval, err
+}
+
+func TestCurrentNodeControllerReportsConcurrentResolvedApprovalAsNoLongerPending(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	queue := newControllerQueueFixture(t, 1)
+	target := queue.tasks[0].reference(t, 0)
+	store := &pendingApprovalLookupBarrierStore{
+		currentNodeControllerStore: queue.store(),
+		ready:                      make(chan struct{}, 2),
+		release:                    make(chan struct{}),
+	}
+	authority := sessionruntime.NewAuthority(sessionruntime.AuthorityOptions{})
+	controller, err := NewCurrentNodeController(
+		store,
+		currentNodeTestPublicationRunner{
+			runner: &countingCurrentNodeRunner{}, authority: authority, store: store.currentNodeControllerStore,
+		},
+		authority,
+		queue.tasks[0].mutations,
+		CurrentNodeControllerConfig{AgentConcurrency: 1},
+	)
+	if err != nil {
+		t.Fatalf("NewCurrentNodeController: %v", err)
+	}
+	release := func() {
+		store.releaseOnce.Do(func() { close(store.release) })
+	}
+	t.Cleanup(func() {
+		release()
+		_ = controller.Close()
+		_ = authority.Close(context.Background())
+	})
+
+	source, err := queue.seed(ctx, controller, target.TaskID, true)
+	if err != nil {
+		t.Fatalf("seed gated Task: %v", err)
+	}
+	plan, err := queue.tasks[0].store.PlanCurrentNodeCompletion(ctx, workflowstore.CurrentNodeCompletionRequest{
+		Source: source, TransitionID: "split",
+	})
+	if err != nil {
+		t.Fatalf("PlanCurrentNodeCompletion: %v", err)
+	}
+	completed, err := queue.tasks[0].store.CommitCurrentNodeCompletion(ctx, plan, nil)
+	if err != nil || completed.PendingApproval == nil {
+		t.Fatalf("CommitCurrentNodeCompletion = %+v, err = %v; want pending Approval", completed, err)
+	}
+
+	results := make(chan error, 2)
+	for range 2 {
+		go func() {
+			_, err := controller.ApplyPendingApproval(ctx, completed.PendingApproval.ID)
+			results <- err
+		}()
+	}
+	for range 2 {
+		select {
+		case <-store.ready:
+		case <-time.After(2 * time.Second):
+			t.Fatal("both approval requests did not read the selected gate")
+		}
+	}
+	release()
+
+	applied := 0
+	noLongerPending := 0
+	for range 2 {
+		select {
+		case err := <-results:
+			switch {
+			case err == nil:
+				applied++
+			case errors.Is(err, workflowstore.ErrPendingApprovalNotFound):
+				noLongerPending++
+			default:
+				t.Fatalf("ApplyPendingApproval error = %v, want applied or no-longer-pending", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("approval requests did not finish")
+		}
+	}
+	if applied != 1 || noLongerPending != 1 {
+		t.Fatalf("approval outcomes = applied %d, no-longer-pending %d; want one of each", applied, noLongerPending)
+	}
+}
+
 func TestCurrentNodeControllerDoesNotMakeUnassignedApprovalTargetResumable(t *testing.T) {
 	queue := newControllerQueueFixture(t, 1)
 	target := queue.tasks[0].reference(t, 0)

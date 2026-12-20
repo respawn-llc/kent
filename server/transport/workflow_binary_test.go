@@ -98,6 +98,18 @@ func TestTaskMoveValidationRoundTrip(t *testing.T) {
 	}
 }
 
+func TestBinaryTaskApproveFailureMapsOnlyTypedTaskLookupAsNotFound(t *testing.T) {
+	request := &taskpb.ApproveRequest{
+		Target: &taskpb.ApproveRequest_Task{Task: &taskpb.ApproveTaskTarget{TaskId: "missing-task"}},
+	}
+	if _, ok := binaryTaskApproveFailure(request, serverapi.ErrWorkflowTaskNotFound).(*taskpb.TaskNotFoundDetails); !ok {
+		t.Fatal("typed Task lookup failure did not map to TaskNotFoundDetails")
+	}
+	if _, ok := binaryTaskApproveFailure(request, sql.ErrNoRows).(*taskpb.TaskNotFoundDetails); ok {
+		t.Fatal("unclassified database no-row error was reported as a missing Task")
+	}
+}
+
 func (s *taskStartResolutionFailureService) StartWorkflowTask(context.Context, *taskpb.StartRequest) (*taskpb.StartSuccess, error) {
 	return nil, s.failure
 }

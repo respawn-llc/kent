@@ -59,17 +59,22 @@ func writeWorkflowTaskApprovalSelectorValidationError(stderr io.Writer, err erro
 }
 
 func workflowTaskApprovalSelector(details *taskpb.ApprovalSelectionDetails) string {
-	var flags []string
-	if details.TransitionKey != nil {
-		flags = append(flags, "--transition "+*details.TransitionKey)
-	}
-	if details.SourceNodeKey != nil {
-		flags = append(flags, "--from "+*details.SourceNodeKey)
-	}
+	flags := workflowTaskApprovalSelectorFlags(details.TransitionKey, details.SourceNodeKey)
 	if len(flags) == 0 {
 		return ""
 	}
 	return " for " + strings.Join(flags, " ")
+}
+
+func workflowTaskApprovalSelectorFlags(transitionKey, sourceNodeKey *string) []string {
+	flags := make([]string, 0, 2)
+	if transitionKey != nil {
+		flags = append(flags, "--transition "+*transitionKey)
+	}
+	if sourceNodeKey != nil {
+		flags = append(flags, "--from "+*sourceNodeKey)
+	}
+	return flags
 }
 
 func writeWorkflowTaskApprovalCandidates(
@@ -78,13 +83,7 @@ func writeWorkflowTaskApprovalCandidates(
 ) {
 	selectors := make([]string, 0, len(candidates))
 	for _, candidate := range candidates {
-		var flags []string
-		if candidate.TransitionKey != nil {
-			flags = append(flags, "--transition "+*candidate.TransitionKey)
-		}
-		if candidate.SourceNodeKey != nil {
-			flags = append(flags, "--from "+*candidate.SourceNodeKey)
-		}
+		flags := workflowTaskApprovalSelectorFlags(candidate.TransitionKey, candidate.SourceNodeKey)
 		if len(flags) != 0 {
 			selectors = append(selectors, strings.Join(flags, " "))
 		}

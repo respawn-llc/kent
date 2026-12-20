@@ -168,6 +168,40 @@ func TestPendingApprovalCannotFollowTransitionMovedToAnotherSource(t *testing.T)
 	}
 }
 
+func TestPendingApprovalCommitReportsResolvedApprovalAsNoLongerPending(t *testing.T) {
+	ctx, store, binding := newTestStoreContext(t)
+	workflowID := createMaterializedCurrentNodeWorkflow(t, ctx, store)
+	requireApprovalOnWorkflowEdge(t, ctx, store, workflowID, "review")
+	linkWorkflow(t, ctx, store, binding.ProjectID, workflowID, true)
+	task := createDefaultTask(t, ctx, store, binding.ProjectID)
+	source := startTask(t, ctx, store, task.ID).Mutation.Created[0]
+	completed, err := completeCurrentNode(t, store, ctx, CurrentNodeCompletionRequest{
+		Source: source.Reference, TransitionID: "review", OutputValues: map[string]string{"summary": "ready"},
+	})
+	if err != nil || completed.PendingApproval == nil {
+		t.Fatalf("CompleteCurrentNode = %+v, err = %v; want pending Approval", completed, err)
+	}
+
+	plan, err := store.PlanPendingApproval(ctx, completed.PendingApproval.ID)
+	if err != nil {
+		t.Fatalf("PlanPendingApproval: %v", err)
+	}
+	sessions := plannedSessionsForStoreTest(t, ctx, store, plan.StartContexts())
+	removed, err := store.queries.DeleteTaskPendingApproval(ctx, completed.PendingApproval.ID.String())
+	if err != nil || removed != 1 {
+		t.Fatalf("remove pending Approval before cutover = %d, err = %v; want one removed", removed, err)
+	}
+
+	_, err = store.CommitPendingApproval(ctx, plan, sessions)
+	if !errors.Is(err, ErrPendingApprovalNotFound) {
+		t.Fatalf("CommitPendingApproval error = %v, want %v", err, ErrPendingApprovalNotFound)
+	}
+	currentNodes, err := store.ListCurrentNodes(ctx, task.ID)
+	if err != nil || len(currentNodes) != 1 || !currentNodes[0].Reference.Equal(source.Reference) {
+		t.Fatalf("Current Nodes after stale approval commit = %+v, err = %v; want unchanged source", currentNodes, err)
+	}
+}
+
 func TestPendingApprovalInputMismatchKeepsOriginalChoicePending(t *testing.T) {
 	ctx, store, binding := newTestStoreContext(t)
 	workflowID := createMaterializedCurrentNodeWorkflow(t, ctx, store)

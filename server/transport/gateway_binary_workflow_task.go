@@ -169,7 +169,7 @@ func binaryTaskApproveFailure(request *taskpb.ApproveRequest, err error) proto.M
 	if detail := binaryTaskExecutionDetail(err); detail != nil {
 		return detail
 	}
-	if request.GetTask() != nil && errors.Is(err, sql.ErrNoRows) {
+	if request.GetTask() != nil && errors.Is(err, serverapi.ErrWorkflowTaskNotFound) {
 		taskID := request.GetTask().TaskId
 		return &taskpb.TaskNotFoundDetails{TaskId: &taskID}
 	}

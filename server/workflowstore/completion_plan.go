@@ -216,9 +216,6 @@ func (s *Store) CommitCurrentNodeCompletion(ctx context.Context, prepared Curren
 func (s *Store) PlanPendingApproval(ctx context.Context, id workflow.ApprovalID) (prepared PendingApprovalPlan, resultErr error) {
 	facts, err := pendingApprovalByID(ctx, s.queries, id)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return PendingApprovalPlan{}, ErrPendingApprovalNotFound
-		}
 		return PendingApprovalPlan{}, err
 	}
 	defer func() {

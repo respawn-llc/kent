@@ -25,7 +25,7 @@ func (s *Store) PendingApproval(ctx context.Context, approvalID workflow.Approva
 	}
 	approval, ok := approvals[approvalID]
 	if !ok {
-		return workflow.PendingApproval{}, sql.ErrNoRows
+		return workflow.PendingApproval{}, ErrPendingApprovalNotFound
 	}
 	return approval, nil
 }

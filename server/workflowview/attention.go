@@ -128,7 +128,9 @@ func (a *Attention) ListTaskForObservation(
 
 	durable := make([]attentionCandidate, 0, len(approvals))
 	for _, approval := range approvals {
+		// Observation uses the raw Approval UUID for internal deduplication and ordering; the feed uses the SQL cursor ID.
 		durable = append(durable, attentionCandidate{item: approvalAttentionItem(
+			approval.ID.String(),
 			task.ProjectID, task.WorkflowID.String(), task.ID, task.ShortID, task.Title,
 			approval, approval.CreatedAt,
 		)})
@@ -209,6 +211,7 @@ func durableCandidate(row sqlitegen.ListWorkflowDurableAttentionCandidatesRow, a
 			return nil, fmt.Errorf("approval attention candidate %q is no longer pending for task %q", approvalID, row.TaskID)
 		}
 		return approvalAttentionItem(
+			row.ID,
 			row.ProjectID, row.WorkflowID.String(), row.TaskID, row.ShortID, row.Title,
 			approval, time.UnixMilli(row.OccurredAtUnixMs),
 		), nil
@@ -250,6 +253,7 @@ func durableCandidate(row sqlitegen.ListWorkflowDurableAttentionCandidatesRow, a
 }
 
 func approvalAttentionItem(
+	itemID string,
 	projectID string,
 	workflowID string,
 	taskID string,
@@ -260,7 +264,7 @@ func approvalAttentionItem(
 ) *taskpb.AttentionItem {
 	approvalID := approval.ID.String()
 	return &taskpb.AttentionItem{
-		Id:          approvalAttentionItemID(approval.ID),
+		Id:          itemID,
 		ProjectId:   projectID,
 		WorkflowId:  workflowID,
 		TaskId:      taskID,
@@ -271,10 +275,6 @@ func approvalAttentionItem(
 		}},
 		OccurredAt: timestamppb.New(occurredAt),
 	}
-}
-
-func approvalAttentionItemID(id workflow.ApprovalID) string {
-	return "approval:" + id.String()
 }
 
 func ProjectApprovalSnapshot(approval workflow.PendingApproval) *taskpb.ApprovalSnapshot {

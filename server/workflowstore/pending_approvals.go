@@ -50,6 +50,9 @@ func (s *Store) IsCurrentNodeExecutionEligible(ctx context.Context, reference wo
 func pendingApprovalByID(ctx context.Context, q *sqlitegen.Queries, id workflow.ApprovalID) (pendingApprovalFacts, error) {
 	row, err := q.GetTaskPendingApproval(ctx, id.String())
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return pendingApprovalFacts{}, ErrPendingApprovalNotFound
+		}
 		return pendingApprovalFacts{}, err
 	}
 	return pendingApprovalHeaderFromRow(row)
